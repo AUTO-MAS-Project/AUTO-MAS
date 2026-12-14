@@ -363,20 +363,20 @@ class PluginMeta(ConfigEntry):
     info: Info = Field(default_factory=Info, description="目录项")
 
     @staticmethod
-    def _locale() -> str:
-        """读取当前请求的插件展示语言，供名称、描述与标签选择使用。"""
-        return plugin_locale.get()
+    def _locale_fallbacks() -> tuple[str, ...]:
+        """名称、描述和标签使用同一回退顺序，兼容插件旧词表的别名。"""
+        fallbacks = {
+            "zh-CN": ("zh-CN", "zh_CN", "en-US", "en"),
+            "zh-TW": ("zh-TW", "zh_TW", "zh-CN", "zh_CN", "en-US", "en"),
+            "en-US": ("en-US", "en", "zh-CN", "zh_CN"),
+            "ja-JP": ("ja-JP", "ja", "en-US", "en", "zh-CN", "zh_CN"),
+        }
+        return fallbacks.get(plugin_locale.get(), fallbacks["en-US"])
 
     @staticmethod
     def _pick_str(mapping: dict[str, str]) -> str:
         """按当前语言和固定回退顺序选择非空文本，均缺失时选择任一非空文本或返回空串。"""
-        locale = PluginMeta._locale()
-        fallbacks = {
-            "zh-CN": ("zh-CN", "zh_CN", "en-US", "en"),
-            "en-US": ("en-US", "en", "zh-CN", "zh_CN"),
-            "ja-JP": ("ja-JP", "ja", "en-US", "en", "zh-CN", "zh_CN"),
-        }
-        for key in fallbacks[locale]:
+        for key in PluginMeta._locale_fallbacks():
             value = mapping.get(key)
             if isinstance(value, str) and value:
                 return value
@@ -388,13 +388,7 @@ class PluginMeta(ConfigEntry):
     @staticmethod
     def _pick_tags(mapping: dict[str, list[str]]) -> list[str]:
         """按当前语言和固定回退顺序选择非空标签列表，返回独立副本，无可用标签时返回空列表。"""
-        locale = PluginMeta._locale()
-        fallbacks = {
-            "zh-CN": ("zh-CN", "zh_CN", "en-US", "en"),
-            "en-US": ("en-US", "en", "zh-CN", "zh_CN"),
-            "ja-JP": ("ja-JP", "ja", "en-US", "en", "zh-CN", "zh_CN"),
-        }
-        for key in fallbacks[locale]:
+        for key in PluginMeta._locale_fallbacks():
             value = mapping.get(key)
             if isinstance(value, list) and value:
                 return list(value)

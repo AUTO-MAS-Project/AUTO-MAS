@@ -4,7 +4,7 @@ import enUS from './bootstrap/en-US.json'
 import jaJP from './bootstrap/ja-JP.json'
 import zhCN from './bootstrap/zh-CN.json'
 import zhTW from './bootstrap/zh-TW.json'
-import { fallbackLocales, i18n, normalizeLocale } from './index'
+import { fallbackLocales, i18n, normalizeLocale, type LocaleMessages } from './index'
 import desktopSession from '../../electron/services/desktopSessionMessages.json'
 
 const flatten = (node: unknown, prefix = ''): [string, string][] =>
@@ -14,27 +14,32 @@ const flatten = (node: unknown, prefix = ''): [string, string][] =>
         flatten(v, prefix ? `${prefix}.${k}` : k)
       )
 
-const catalogEntries = (
-  locale: keyof typeof desktopSession,
-  bootstrap: unknown,
-  filename: string
-): [string, string][] => [
-  ...flatten(bootstrap, 'bootstrap'),
-  ...flatten(desktopSession[locale], 'bootstrap.desktopSession'),
-  ...Object.entries(
+const coreEntries = (filename: string): [string, string][] =>
+  Object.entries(
     JSON.parse(
       readFileSync(new URL(`../../../res/i18n/${filename}.json`, import.meta.url), 'utf8')
     ) as Record<string, string>
-  ),
+  )
+
+const catalogEntries = (
+  locale: keyof typeof desktopSession,
+  bootstrap: unknown,
+  core: [string, string][]
+): [string, string][] => [
+  ...flatten(bootstrap, 'bootstrap'),
+  ...flatten(desktopSession[locale], 'bootstrap.desktopSession'),
+  ...core,
 ]
 
-const zhEntries = catalogEntries('zh-CN', zhCN, 'zh_CN')
-const zhTwEntries = catalogEntries('zh-TW', zhTW, 'zh_TW')
+const coreZhCN = coreEntries('zh_CN')
+const coreZhTW = coreEntries('zh_TW')
+const zhEntries = catalogEntries('zh-CN', zhCN, coreZhCN)
+const zhTwEntries = catalogEntries('zh-TW', zhTW, coreZhTW)
 // 简体中文是源语言；所有语言的消息语法都需要校验。
 const TRANSLATIONS = [
   ['zh-TW', zhTwEntries],
-  ['en-US', catalogEntries('en-US', enUS, 'en')],
-  ['ja-JP', catalogEntries('ja-JP', jaJP, 'ja')],
+  ['en-US', catalogEntries('en-US', enUS, coreEntries('en'))],
+  ['ja-JP', catalogEntries('ja-JP', jaJP, coreEntries('ja'))],
 ] as const
 
 describe('繁体中文', () => {
@@ -42,6 +47,7 @@ describe('繁体中文', () => {
     ['zh-TW', 'zh-TW'],
     ['zh-Hant', 'zh-TW'],
     ['zh-Hant-HK', 'zh-TW'],
+    ['zh-Hant-SG', 'zh-TW'],
     ['zh_HK', 'zh-TW'],
     ['zh-MO', 'zh-TW'],
     ['zh-Hans-TW', 'zh-CN'],
@@ -53,14 +59,31 @@ describe('繁体中文', () => {
     expect(normalizeLocale(input)).toBe(expected)
   })
 
-  it('保留词条键与插值，并为未提供繁中译文的插件回退到简中', () => {
+  it('逐项核对宿主、启动页和原生弹窗词表的键与插值', () => {
     const params = (value: string) => value.match(/\{[A-Za-z_]\w*\}/g)?.sort() ?? []
     const schema = (entries: [string, string][]) =>
       Object.fromEntries(entries.map(([key, value]) => [key, params(value)]))
-    expect(schema(zhTwEntries)).toEqual(schema(zhEntries))
+    expect(schema(coreZhTW)).toEqual(schema(coreZhCN))
+    expect(schema(flatten(zhTW))).toEqual(schema(flatten(zhCN)))
+    expect(schema(flatten(desktopSession['zh-TW']))).toEqual(
+      schema(flatten(desktopSession['zh-CN']))
+    )
+  })
+
+  it('显示繁中文案，缺词时回退到简中', () => {
     expect(zhTW.locale['zh-TW']).toBe('繁體中文')
     expect(fallbackLocales('zh-TW')).toEqual(['zh-TW', 'zh-CN'])
     expect(i18n.global.t('bootstrap.locale.zh-TW', {}, { locale: 'zh-TW' })).toBe('繁體中文')
+    const original = i18n.global.getLocaleMessage('zh-CN')
+    try {
+      i18n.global.setLocaleMessage<LocaleMessages>('zh-CN', {
+        ...original,
+        plugins: { fixture: { label: '简中插件' } },
+      })
+      expect(i18n.global.t('plugins.fixture.label', {}, { locale: 'zh-TW' })).toBe('简中插件')
+    } finally {
+      i18n.global.setLocaleMessage('zh-CN', original)
+    }
   })
 })
 

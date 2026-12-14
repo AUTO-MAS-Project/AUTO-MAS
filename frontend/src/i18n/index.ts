@@ -10,14 +10,14 @@ import zhCN from './bootstrap/zh-CN.json'
 import zhTW from './bootstrap/zh-TW.json'
 import desktopSessionMessages from '../../electron/services/desktopSessionMessages.json'
 
-import { normalizeLocale, SUPPORTED_LOCALES, type AppLocale } from '../../electron/utils/appLocale'
-
-export {
+import {
   normalizeLocale,
   SUPPORTED_LOCALES,
   UNRECOGNIZED_LOCALE,
   type AppLocale,
 } from '../../electron/utils/appLocale'
+
+export { normalizeLocale, SUPPORTED_LOCALES, UNRECOGNIZED_LOCALE, type AppLocale }
 
 /** 缺少词条的语言回退到简体中文源语言。 */
 const SOURCE_LOCALE: AppLocale = 'zh-CN'
@@ -35,6 +35,7 @@ export const bootstrapMessages: Record<AppLocale, LocaleMessages> = {
 }
 
 export function fallbackLocales(locale: AppLocale): AppLocale[] {
+  // 繁中缺词时优先用仍可读的简中；日文缺词时先用英文。
   if (locale === 'ja-JP') return [locale, 'en-US', SOURCE_LOCALE]
   return locale === SOURCE_LOCALE ? [locale] : [locale, SOURCE_LOCALE]
 }
@@ -55,6 +56,8 @@ export const i18n = createI18n({
   // 中国語しか無いキーを日本語話者に見せるより、英語の方が読める。
   fallbackLocale: {
     'ja-JP': ['en-US', SOURCE_LOCALE],
+    // 繁中（包括未翻译的插件）直接回退简中，不先切到英文。
+    'zh-TW': [SOURCE_LOCALE],
     default: [SOURCE_LOCALE],
   },
   // 英文词表是部分覆盖的，缺失 key 回退中文属预期行为，不必告警。

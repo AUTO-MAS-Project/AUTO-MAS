@@ -43,6 +43,7 @@ let savedLocale: AppLocale = locale.value
 function applyLocale(next: AppLocale): void {
   i18n.global.locale.value = next
   dayjs.locale(DAYJS_LOCALE[next])
+  // 这里同步网页语义与辅助技术；主进程原生弹窗则独立读取已保存的语言，未设置时跟随系统。
   if (typeof document !== 'undefined') document.documentElement.lang = next
 }
 
