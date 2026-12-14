@@ -260,6 +260,30 @@ async def test_same_endpoint_remute_after_failed_restore(manager, fake_audio, tm
 
 
 @pytest.mark.asyncio
+async def test_remute_on_new_device_after_failed_restore(manager, fake_audio):
+    """关闭开关时 A 还原失败，切到 B 再打开，B 必须真的静音。"""
+    await manager.mute()
+    assert manager._current == SystemMuteState("endpoint-a", False)
+
+    # 关闭开关时音频服务暂不可用，A 的还原失败，只留在待办里。
+    fake_audio.restore_ok = False
+    await manager.restore()
+
+    assert manager._pending == [SystemMuteState("endpoint-a", False)]
+    assert manager._current is None
+
+    # 服务恢复，用户把默认输出换到有声的 B，再打开开关。
+    fake_audio.restore_ok = True
+    fake_audio.endpoint_id = "endpoint-b"
+    fake_audio.muted = False
+    await manager.mute()
+
+    assert fake_audio.mute_calls == 2
+    assert fake_audio.muted is True
+    assert manager._current == SystemMuteState("endpoint-b", False)
+
+
+@pytest.mark.asyncio
 async def test_other_endpoint_failure_does_not_block_remute(
     manager, fake_audio, tmp_path
 ):

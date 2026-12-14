@@ -265,14 +265,13 @@ class _StartupMute:
             return True
         failed: list[SystemMuteState] = []
         for state in self._pending:
-            if await self._restore_state(state):
-                # 按端点身份清理：同端点重新静音时记录的是「已静音」，与最早那条的
-                # 旧值不同，比整条记录会把当前静音状态漏清掉。
-                if self._current is not None and (
-                    self._current.endpoint_id == state.endpoint_id
-                ):
-                    self._current = None
-            else:
+            # 这次静音已经进入还原流程：无论还原成功与否都结束「本次已应用」的状态。
+            # 失败的那条留在待办里继续重试，但不能挡住随后对新默认设备的静音。
+            if self._current is not None and (
+                self._current.endpoint_id == state.endpoint_id
+            ):
+                self._current = None
+            if not await self._restore_state(state):
                 failed.append(state)
         if len(failed) != len(self._pending):
             # 只有全部失败时才会相等；这里只用来省一次无意义的文件重写，
