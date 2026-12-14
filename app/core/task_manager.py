@@ -103,6 +103,9 @@ class CycleScheduleChanged(RuntimeError):
 
 class _TaskManager:
     task_ended: Signal = Signal()
+    # 「停止全部」屏障解除且确认空闲后发出。屏障期间任务结束信号会被订阅者判为
+    # 不空闲，一次性收尾（如启动静音还原）需要在这里补一次，而不是重发 task_ended。
+    all_stopped: Signal = Signal()
 
     @property
     def idle(self) -> bool:
@@ -507,6 +510,14 @@ class _TaskManager:
                 raise failures[0][1]
         finally:
             self._stopping_all = False
+        # 屏障解除后补一次空闲通知：停止过程里发出的 task_ended 都会被订阅者当成
+        # 「还有停止流程在跑」跳过，这里才是真正全部结束的时点。订阅者失败不能反过
+        # 来把「停止全部」判成失败，任务本身已经停完了。
+        if self.idle:
+            try:
+                await self.all_stopped.send_async(self)
+            except Exception:
+                logger.opt(exception=True).warning("停止全部后的空闲通知处理失败")
 
     @property
     def creating_count(self) -> int:

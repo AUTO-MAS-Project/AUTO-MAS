@@ -7,9 +7,10 @@
 
 本模块把给定 PID 的音频会话设为指定静音状态并回报先前的状态，供调用方记录还原；
 按进程的函数不碰系统音量、不碰其他进程。另有 ``mute_system_once`` / ``restore_system``
-用于“启动时静音”开关：只切换系统默认输出端点的静音位，并返回切换前的状态，调用方
-必须用该状态还原，避免把用户原本就静音的设备误取消静音。异步接口**绝不向调用方抛
-异常**——静音是启动流程的附赠动作，任何失败都不应拖垮模拟器启动或宿主关闭。
+用于“启动时静音”开关：只切换系统默认输出端点的静音位，并返回「端点 ID + 切换前
+状态」，调用方必须按端点 ID 还原——只存布尔值会在任务期间换了默认输出时写错设备，
+把旧状态扣到耳机上、还留着原来那台静音。异步接口**绝不向调用方抛异常**——静音是
+启动流程的附赠动作，任何失败都不应拖垮模拟器启动或宿主关闭。
 
 会话枚举基于 pycaw（Windows Core Audio 的 COM 封装）：COM 按线程初始化，每轮操作
 各自 CoInitialize、用完即释放，COM 对象不跨线程复用。注意音频会话是**惰性**的：
@@ -20,9 +21,11 @@ import asyncio
 from collections.abc import Iterable
 
 import comtypes
-from pycaw.pycaw import AudioUtilities
+from pycaw.constants import DEVICE_STATE, EDataFlow, ERole
+from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
 
 from app.utils import get_logger
+from app.utils.contracts.audio import SystemMuteState
 
 logger = get_logger("音频会话管理")
 
@@ -92,27 +95,74 @@ async def restore_processes(states: dict[int, bool]) -> dict[int, bool]:
         return {}
 
 
-def _set_system_muted(muted: bool) -> bool:
-    """切换系统默认输出端点的静音位，返回切换前的状态。
+def _endpoint(device_id: str | None = None):
+    """取当前默认输出端点，或按设备 ID 找回同一台设备；找不到返回 ``None``。
 
-    必须在工作线程内调用（COM 按线程初始化）。只操作默认播放设备，不遍历所有
-    输出设备，也不改音量标量。
+    必须在工作线程内调用（COM 按线程初始化）。按 ID 查找包含未激活的设备：
+    用户可能只是切走了默认输出，设备还在，状态要还回去。
+    """
+    enumerator = AudioUtilities.GetDeviceEnumerator()
+    if device_id is None:
+        return enumerator.GetDefaultAudioEndpoint(
+            EDataFlow.eRender.value, ERole.eMultimedia.value
+        )
+    collection = enumerator.EnumAudioEndpoints(
+        EDataFlow.eRender.value, DEVICE_STATE.MASK_ALL.value
+    )
+    if collection is None:
+        return None
+    for index in range(collection.GetCount()):
+        device = collection.Item(index)
+        if device is not None and device.GetId() == device_id:
+            return device
+    return None
+
+
+def _endpoint_volume(device):
+    interface = device.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None)
+    return interface.QueryInterface(IAudioEndpointVolume)
+
+
+def _set_system_muted(muted: bool) -> SystemMuteState | None:
+    """静音当前默认输出端点，返回它的设备 ID 和静音前的状态。
+
+    必须在工作线程内调用（COM 按线程初始化）。只操作默认播放设备，不改音量标量。
     """
     comtypes.CoInitialize()
     try:
-        endpoint = AudioUtilities.GetSpeakers().EndpointVolume
-        previous = bool(endpoint.GetMute())
-        endpoint.SetMute(1 if muted else 0, None)
-        return previous
+        device = _endpoint()
+        if device is None:
+            return None
+        volume = _endpoint_volume(device)
+        previous = bool(volume.GetMute())
+        volume.SetMute(1 if muted else 0, None)
+        return SystemMuteState(endpoint_id=device.GetId(), muted=previous)
     finally:
         comtypes.CoUninitialize()
 
 
-async def mute_system_once() -> bool | None:
-    """静音系统默认输出端点并返回静音前的状态；失败返回 ``None``。
+def _restore_endpoint(state: SystemMuteState) -> bool | None:
+    """把记录里的端点恢复成 ``state.muted``；端点已不存在时返回 ``None``。
 
-    调用方必须保存返回值并在结束时传给 :func:`restore_system`，否则用户原本就
-    静音的设备可能被误取消静音。失败只记日志不外抛。
+    必须在工作线程内调用（COM 按线程初始化）。找不到设备就什么都不改，绝不把
+    旧状态写到「现在恰好是默认输出」的另一台设备上。
+    """
+    comtypes.CoInitialize()
+    try:
+        device = _endpoint(state.endpoint_id)
+        if device is None:
+            return None
+        _endpoint_volume(device).SetMute(1 if state.muted else 0, None)
+        return True
+    finally:
+        comtypes.CoUninitialize()
+
+
+async def mute_system_once() -> SystemMuteState | None:
+    """静音系统默认输出端点并返回可还原的状态；失败返回 ``None``。
+
+    调用方必须保存返回值并在结束时传给 :func:`restore_system`：只记布尔值会在
+    任务期间换了默认输出时把旧状态写到新设备上。失败只记日志不外抛。
     """
     try:
         return await asyncio.to_thread(_set_system_muted, True)
@@ -121,14 +171,20 @@ async def mute_system_once() -> bool | None:
         return None
 
 
-async def restore_system(previous: bool) -> bool:
-    """把系统默认输出端点恢复到 ``previous``，成功返回 ``True``。
+async def restore_system(state: SystemMuteState) -> bool:
+    """把记录里的端点恢复到 ``state.muted``，成功返回 ``True``。
 
-    失败只记日志不外抛，避免拖住任务结束或宿主关闭。
+    端点已被拔掉或移除时视为无需恢复（返回 ``True``），让调用方可以丢掉记录；
+    真正的失败只记日志不外抛，避免拖住任务结束或宿主关闭。
     """
     try:
-        await asyncio.to_thread(_set_system_muted, previous)
-        return True
+        outcome = await asyncio.to_thread(_restore_endpoint, state)
     except Exception:  # noqa: BLE001 - 恢复失败不应阻断调用方流程
-        logger.opt(exception=True).warning("恢复系统默认输出静音状态失败")
+        logger.opt(exception=True).warning(
+            f"恢复系统默认输出静音状态失败: {state.endpoint_id}"
+        )
         return False
+    if outcome is None:
+        logger.info("记录里的输出端点已不存在，跳过恢复")
+        return True
+    return outcome
