@@ -137,7 +137,13 @@ HSR 的 M7A 和 SRA 分别在 `engineSources` 内声明目录、日期文件名�
 
 ## 托管与账号配置变更
 
-`UserConfigMode` 的成员 `SCRIPT`、`USER` 与 `DIRECT` 沿用已持久化的值 `脚本`、`用户` 与 `直控`。新专项按实际来源配置声明字段。
+账号基类用 `info.mode` 表示脚本配置来源。专项只声明实际支持的选项。读取旧配置时，基类会将旧值转换为当前值，保存时写入当前值。
+
+| 配置来源 | `UserConfigMode` 成员 | 当前值 | 兼容读取的旧值 |
+| --- | --- | --- | --- |
+| 托管共享配置 | `SCRIPT` | `shared` | `脚本`、`简洁` |
+| 账号独立配置 | `USER` | `independent` | `用户`、`详细`、`自定义` |
+| 脚本原生配置 | `DIRECT` | `native` | `直控` |
 
 订阅托管集合的运行时 `add` 和 `remove` 处理外部资源。`CollectionChangeEvent.add_arguments` 保留暂存时的输入快照和 `regenerate_uuids`。`source_uid` 有值时表示整套托管复制，嵌套账号用新 UID。宿主会在同一配置事务中复制通用数据并改名账号目录。只复用 MaaFW 项目的入口只复制项目，不触发整套托管复制。
 
@@ -157,7 +163,9 @@ HSR 的 M7A 和 SRA 分别在 `engineSources` 内声明目录、日期文件名�
 
 大型数据升级统一维护在 `app/core/config/upgrade.py`，`AppConfig.check_data()` 只调用 `upgrade_data()`。该文件集中历史版本段、JSON→YAML 转换、专项和游戏插件接手、旧 M9A 修复及迁移通知；按版本标明准备和提交边界，v2 文档在当前配置激活、保存成功后才推进检查点。游戏绑定改用 `@parent` 的转换沿用独立的一次性迁移记录。
 
-数据版本 `v2.3 → v2.4` 在托管激活前处理 MAA 和 SRC 的旧账号。如果 `Notify_CustomWebhooks` 有成员且 `custom_webhooks` 为空，宿主先备份原文件，再移除空集合，由 `legacy` 读取旧成员。新集合已有成员时沿用新集合。配置激活和保存都成功后才推进版本号。
+从 `v2.3` 升级到 `v2.4` 时，宿主在托管激活前检查 MAA 和 SRC 的旧账号。如果 `Notify_CustomWebhooks` 有成员，而同一账号的 `custom_webhooks` 为空，宿主先备份 `scripts.yaml`，再移除遮蔽旧数据的空集合。新集合已有成员时保留新集合。
+
+MAA 和 SRC 专项在各自的账号模型中为 `custom_webhooks` 声明 `legacy(group="", name="Notify_CustomWebhooks")`。配置框架在新集合缺失时按该声明迁移旧集合，保留成员标识和顺序。配置激活并保存成功后，宿主才将数据版本更新到 `v2.4`。
 
 ### 原生配置导入
 
