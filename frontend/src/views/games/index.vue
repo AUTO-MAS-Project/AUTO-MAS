@@ -155,6 +155,7 @@ const targetOrder = useLocalStorage<string[]>('auto-mas.games.target-order', [],
 const orderedRows = computed(() => {
   const order = Array.isArray(targetOrder.value) ? targetOrder.value : []
   const positions = new Map(order.map((uid, index) => [uid, index]))
+  // 同一轮出现多个新目标时，按宿主返回的相对顺序追加。
   return [...api.rows.value].sort(
     (left, right) =>
       (positions.get(left.uid) ?? order.length) - (positions.get(right.uid) ?? order.length)

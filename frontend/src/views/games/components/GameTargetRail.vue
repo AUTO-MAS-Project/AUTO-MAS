@@ -154,7 +154,7 @@ function saveOrder(rows: GameRow[]): void {
   if (!canReorder.value || rows.length !== props.rows.length) return
   const ids = rows.map(row => row.uid)
   const movedUids = new Set(ids)
-  if (!props.rows.every(row => movedUids.has(row.uid))) return
+  if (movedUids.size !== ids.length || !props.rows.every(row => movedUids.has(row.uid))) return
   emit('reorder', ids)
 }
 
