@@ -3864,13 +3864,18 @@ class MaaFWRunner:
                     f"任务未完成，本轮剩余任务已跳过: {display_name}: {message}"
                 )
                 break
-            completed_tasks.append(task.name)
             # 我们自己的停止（用户、超时、打转、信号）和脚本侧 post_stop 上面都已分流；
-            # 走到这里还执行过 StopTask 的，是项目 pipeline 自己让它停的。照旧算完成，
-            # 只是不能说成「任务完成」。
+            # 走到这里还执行过 StopTask 的，是项目自己让它停的。
+            # - 命名 pipeline 节点（如按设计提前收尾的节点）：照旧记入 completed_tasks 并标被停止；
+            # - Context::run_action_direct 合成的 ``action/StopTask/<uuid>``（如回主界面保护拦停）：
+            #   不记入 completed_tasks，避免重试去重、周期记账与完成计数把未执行的任务当成已完成。
             project_stop_node = self._take_project_stop_node()
             if project_stop_node is not None:
-                self._project_stopped_indexes.append(len(completed_tasks) - 1)
+                if not project_stop_node.startswith(
+                    f"action/{MAAFW_STOP_TASK_ACTION}/"
+                ):
+                    completed_tasks.append(task.name)
+                    self._project_stopped_indexes.append(len(completed_tasks) - 1)
                 self._mark_task_outcome(OUTCOME_SUCCEEDED, CATEGORY_PROJECT_STOPPED)
                 self._log_detail(
                     f"{DETAIL_LOG_PREFIX}节点 {project_stop_node or '?'} 执行了 "
@@ -3878,6 +3883,7 @@ class MaaFWRunner:
                 )
                 self.send_log(f"{PROJECT_STOPPED_LOG_PREFIX}{display_name}")
             else:
+                completed_tasks.append(task.name)
                 self._mark_task_outcome(OUTCOME_SUCCEEDED)
                 self.send_log(f"任务完成: {display_name}")
             time.sleep(0.1)
