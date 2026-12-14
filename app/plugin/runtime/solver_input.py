@@ -473,7 +473,9 @@ def resolve_target_sdk(
     if source_root_for_target is not None:
         try:
             src_ver = source_core_version(
-                source_root_for_target, commit=commit_for_source
+                source_root_for_target,
+                commit=commit_for_source,
+                require_project=staged_source_root is not None,
             )
         except CoreMetadataError as exc:
             raise SolverInputError("CORE_METADATA_ERROR", str(exc)) from exc

@@ -8,6 +8,7 @@ websockets==15.0.1
 aiofiles==24.1.0
 httpx[socks]==0.28.1
 gitpython==3.1.45
+gitdb==4.0.12
 plyer==2.1.0
 windows-toasts==1.3.1; sys_platform == 'win32'
 psutil==7.0.0

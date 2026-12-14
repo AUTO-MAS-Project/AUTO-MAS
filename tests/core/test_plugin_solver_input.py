@@ -582,6 +582,27 @@ async def test_online_and_offline_produce_equivalent_solver_input(
     assert "gone_adapter" not in by_name
 
 
+def test_staged_sdk_requires_project_declaration(tmp_path: Path):
+    version_file = tmp_path / "plugins/auto_mas_core/src/auto_mas_core/_version.py"
+    version_file.parent.mkdir(parents=True)
+    version_file.write_text('__version__ = "5.10.0b2"\n', encoding="utf-8")
+
+    with pytest.raises(SolverInputError) as missing:
+        resolve_target_sdk(staged_source_root=tmp_path)
+    assert missing.value.code == "CORE_METADATA_ERROR"
+
+    project_file = version_file.parents[2] / "pyproject.toml"
+    project_file.write_text(
+        '[project]\ndynamic = ["version"]\n'
+        "[tool.setuptools.dynamic]\n"
+        'version = { attr = "auto_mas_core._version.__version__" }\n',
+        encoding="utf-8",
+    )
+    assert resolve_target_sdk(staged_source_root=tmp_path).version == Version(
+        "5.10.0b2"
+    )
+
+
 def test_sdk_pep440_matching_and_dev_vs_release_distinction(tmp_path: Path):
     """AC1：按实际 auto-mas-core 包版本与 PEP 440 匹配目标，严格区分开发修订与发行 SDK。"""
     # 1) 安装载体中的开发修订 .dev1
@@ -1183,10 +1204,10 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
 
 @pytest.mark.parametrize(
     ("layout", "sdk_declaration"),
-    [("loose", "static"), ("packed", "dynamic"), ("detached", None)],
+    [("loose", "static"), ("packed", "dynamic"), ("detached", "static")],
 )
 def test_runtime_staged_commit_uses_pinned_objects_without_system_git(
-    tmp_path: Path, layout: str, sdk_declaration: str | None
+    tmp_path: Path, layout: str, sdk_declaration: str
 ):
     """安装包的独立暂存即使已经 pack，也能读同一提交的 SDK、版本与宿主锁。"""
     repo = tmp_path / "candidate" / "repo"
@@ -1219,19 +1240,16 @@ def test_runtime_staged_commit_uses_pinned_objects_without_system_git(
     fallback_sdk = "98.0.0" if sdk_declaration == "static" else expected_sdk
     sdk_path.write_text(f'__version__ = "{fallback_sdk}"\n', encoding="utf-8")
     files.append(sdk_file)
-    if sdk_declaration is not None:
-        version_field = (
-            f'version = "{expected_sdk}"'
-            if sdk_declaration == "static"
-            else (
-                'dynamic = ["version"]\n[tool.setuptools.dynamic]\n'
-                'version = {attr = "auto_mas_core._version.__version__"}'
-            )
+    version_field = (
+        f'version = "{expected_sdk}"'
+        if sdk_declaration == "static"
+        else (
+            'dynamic = ["version"]\n[tool.setuptools.dynamic]\n'
+            'version = {attr = "auto_mas_core._version.__version__"}'
         )
-        (repo / sdk_project).write_text(
-            f"[project]\n{version_field}\n", encoding="utf-8"
-        )
-        files.append(sdk_project)
+    )
+    (repo / sdk_project).write_text(f"[project]\n{version_field}\n", encoding="utf-8")
+    files.append(sdk_project)
     run_git("add", "--", *files)
     run_git(
         "-c",

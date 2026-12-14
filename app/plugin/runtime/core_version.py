@@ -26,7 +26,9 @@ class CoreVersionConflict(ValueError):
     """目标环境存在多份 Core，无法确定实际版本。"""
 
 
-def source_core_version(repo_root: Path, *, commit: str | None = None) -> Version:
+def source_core_version(
+    repo_root: Path, *, commit: str | None = None, require_project: bool = False
+) -> Version:
     """只读目标源码的静态版本；历史动态声明仅解析原版本文件，不执行代码。"""
 
     def read(relative: Path) -> bytes:
@@ -38,15 +40,21 @@ def source_core_version(repo_root: Path, *, commit: str | None = None) -> Versio
         try:
             project_source = read(CORE_PROJECT)
         except FileNotFoundError:
+            if require_project:
+                raise
             project_source = None
         if project_source is not None:
             document = tomllib.loads(project_source.decode("utf-8"))
-            version = document["project"].get("version")
-            if isinstance(version, str):
+            project = document["project"]
+            version = project.get("version")
+            dynamic_version = "version" in project.get("dynamic", [])
+            if isinstance(version, str) and not dynamic_version:
                 return Version(version)
             dynamic = document.get("tool", {}).get("setuptools", {}).get("dynamic", {})
             if (
-                dynamic.get("version", {}).get("attr")
+                version is not None
+                or not dynamic_version
+                or dynamic.get("version", {}).get("attr")
                 != "auto_mas_core._version.__version__"
             ):
                 raise ValueError("缺少有效的 SDK 版本声明")
