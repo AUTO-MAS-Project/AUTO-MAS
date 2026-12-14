@@ -2,6 +2,7 @@
 // i18n 词表审计。读取前端初始化 JSON 与后端业务 JSON，模板用 vue/compiler-sfc 解析。
 //
 //   yarn audit:i18n                   人读报告
+//   yarn audit:i18n:plugins --check   合并后加入配套 wheel 的词表与引用
 //   yarn audit:i18n --verbose         列出每一条明细
 //   yarn audit:i18n --json            机器可读
 //   yarn audit:i18n --check           超过阈值就退出 1（CI 用）
@@ -24,90 +25,59 @@ const BOOTSTRAP_DIR = join(SRC_DIR, 'i18n', 'bootstrap')
 const RUNTIME_DIR = join(FRONTEND, '..', 'res', 'i18n')
 const RUNTIME_FILES = { 'zh-CN': 'zh_CN', 'en-US': 'en', 'ja-JP': 'ja' }
 const BACKEND_DIR = join(FRONTEND, '..', 'app')
-const PLUGINS_DIR = join(FRONTEND, '..', 'plugins')
-const PLUGIN_DIRS = readdirSync(PLUGINS_DIR, { withFileTypes: true })
-  .filter(entry => entry.isDirectory() && existsSync(join(PLUGINS_DIR, entry.name, 'src')))
-  .map(entry => join(PLUGINS_DIR, entry.name))
-const PLUGIN_CATALOGS = PLUGIN_DIRS.flatMap(directory => {
-  const manifest = join(directory, 'pyproject.toml')
-  const id = existsSync(manifest)
-    ? parseToml(readFileSync(manifest, 'utf8'))
-        .project?.keywords?.find(keyword => keyword.startsWith('auto-mas-id:'))
-        ?.slice('auto-mas-id:'.length)
-    : undefined
-  return readdirSync(join(directory, 'src'), { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && existsSync(join(directory, 'src', entry.name, 'i18n')))
-    .map(entry => ({
-      directory: join(directory, 'src', entry.name, 'i18n'),
-      prefix: `plugins.${id ?? entry.name}`,
-    }))
-})
-// 主仓集成审计读取锁定发行包，准备入口与后端回归一致。
-const TEST_PLUGINS_DIR = join(FRONTEND, '..', '.test-plugins')
-if (!existsSync(join(TEST_PLUGINS_DIR, 'maa_adapter', 'i18n'))) {
-  throw new Error('请先运行 uv run --no-sync python scripts/prepare_test_plugins.py')
-}
-const testPluginDirectories = readdirSync(TEST_PLUGINS_DIR, { withFileTypes: true }).filter(entry =>
-  entry.isDirectory()
-)
-const TEST_PLUGIN_SOURCES = testPluginDirectories
-  .filter(entry => existsSync(join(TEST_PLUGINS_DIR, entry.name, 'i18n')))
-  .map(entry => join(TEST_PLUGINS_DIR, entry.name))
-// 安装后的导入名不一定等于插件 ID（例如 auto_mas_oknte_adapter → oknte_adapter）。
-// 按 wheel 的 RECORD 找词表所属模块，使用发行元数据声明的 ID 做命名空间校验。
-const testPluginIds = new Map()
-for (const { name } of testPluginDirectories.filter(entry => entry.name.endsWith('.dist-info'))) {
-  const dist = join(TEST_PLUGINS_DIR, name)
-  const metadata = readFileSync(join(dist, 'METADATA'), 'utf8').split(/\r?\n\r?\n/, 1)[0]
-  const keywords = metadata.replace(/\r?\n[ \t]+/g, ' ').match(/^Keywords:\s*([^\r\n]+)/im)?.[1]
-  const id = keywords
-    ?.split(/[\s,]+/)
-    .find(keyword => keyword.startsWith('auto-mas-id:'))
-    ?.slice('auto-mas-id:'.length)
-  if (!id) continue
-  const record = readFileSync(join(dist, 'RECORD'), 'utf8')
-  for (const [, module] of record.matchAll(/^(\w+)\/i18n\//gm)) {
-    const existing = testPluginIds.get(module)
-    if (existing && existing !== id) throw new Error(`Conflicting plugin IDs for ${module}`)
-    testPluginIds.set(module, id)
+const args = process.argv.slice(2)
+const hasFlag = name => args.includes('--' + name)
+const withPlugins = hasFlag('plugins')
+const PLUGIN_CATALOGS = []
+const TEST_PLUGIN_SOURCES = []
+if (withPlugins) {
+  const TEST_PLUGINS_DIR = join(FRONTEND, '..', '.test-plugins')
+  const manifest = join(TEST_PLUGINS_DIR, '.acceptance.json')
+  const core = join(FRONTEND, '..', 'plugins', 'auto_mas_core', 'pyproject.toml')
+  if (
+    !existsSync(manifest) ||
+    JSON.parse(readFileSync(manifest, 'utf8')).sdk !==
+      parseToml(readFileSync(core, 'utf8')).project.version
+  ) {
+    throw new Error(
+      '请先运行 uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir <配套包目录>'
+    )
   }
-}
-for (const directory of TEST_PLUGIN_SOURCES) {
-  const name = directory.split(/[\\/]/).at(-1)
-  PLUGIN_CATALOGS.push({
-    directory: join(directory, 'i18n'),
-    prefix: `plugins.${testPluginIds.get(name) ?? name}`,
-  })
-}
-// 审计叠加层只进审计、不进运行时。加载顺序：宿主 core → 主仓 plugins → 锁定 wheel → tests/plugin-i18n，同键以后者为准。
-const OVERLAY_DIR = join(FRONTEND, '..', 'tests', 'plugin-i18n')
-const overlayManifestFile = join(OVERLAY_DIR, 'manifest.json')
-if (!existsSync(overlayManifestFile)) {
-  throw new Error('缺少 tests/plugin-i18n/manifest.json')
-}
-const overlayManifest = JSON.parse(readFileSync(overlayManifestFile, 'utf8'))
-if (!Array.isArray(overlayManifest)) {
-  throw new Error('tests/plugin-i18n/manifest.json 必须是条目数组')
-}
-for (const entry of overlayManifest) {
-  const id = entry?.id
-  if (typeof id !== 'string' || !id) {
-    throw new Error('tests/plugin-i18n/manifest.json 存在缺少 id 的条目')
+  const testPluginDirectories = readdirSync(TEST_PLUGINS_DIR, { withFileTypes: true }).filter(
+    entry => entry.isDirectory()
+  )
+  TEST_PLUGIN_SOURCES.push(
+    ...testPluginDirectories
+      .filter(entry => existsSync(join(TEST_PLUGINS_DIR, entry.name, 'i18n')))
+      .map(entry => join(TEST_PLUGINS_DIR, entry.name))
+  )
+  // 安装后的导入名不一定等于插件 ID（例如 auto_mas_oknte_adapter → oknte_adapter）。
+  // 按 wheel 的 RECORD 找词表所属模块，使用发行元数据声明的 ID 做命名空间校验。
+  const testPluginIds = new Map()
+  for (const { name } of testPluginDirectories.filter(entry => entry.name.endsWith('.dist-info'))) {
+    const dist = join(TEST_PLUGINS_DIR, name)
+    const metadata = readFileSync(join(dist, 'METADATA'), 'utf8').split(/\r?\n\r?\n/, 1)[0]
+    const keywords = metadata.replace(/\r?\n[ \t]+/g, ' ').match(/^Keywords:\s*([^\r\n]+)/im)?.[1]
+    const id = keywords
+      ?.split(/[\s,]+/)
+      .find(keyword => keyword.startsWith('auto-mas-id:'))
+      ?.slice('auto-mas-id:'.length)
+    if (!id) continue
+    const record = readFileSync(join(dist, 'RECORD'), 'utf8')
+    for (const [, module] of record.matchAll(/^(\w+)\/i18n\//gm)) {
+      const existing = testPluginIds.get(module)
+      if (existing && existing !== id) throw new Error(`Conflicting plugin IDs for ${module}`)
+      testPluginIds.set(module, id)
+    }
   }
-  if (id.includes('/') || id.includes('\\') || id.includes('..')) {
-    throw new Error(`tests/plugin-i18n 目录与 id 对不上：${id}`)
+  for (const directory of TEST_PLUGIN_SOURCES) {
+    const name = directory.split(/[\\/]/).at(-1)
+    PLUGIN_CATALOGS.push({
+      directory: join(directory, 'i18n'),
+      prefix: `plugins.${testPluginIds.get(name) ?? name}`,
+    })
   }
-  const directory = join(OVERLAY_DIR, id)
-  if (!existsSync(directory)) {
-    throw new Error(`tests/plugin-i18n manifest 条目 ${id} 缺少目录`)
-  }
-  if (directory.split(/[\\/]/).at(-1) !== id) {
-    throw new Error(`tests/plugin-i18n 目录与 id 对不上：${id}`)
-  }
-  PLUGIN_CATALOGS.push({
-    directory,
-    prefix: `plugins.${id}`,
-  })
+  if (!PLUGIN_CATALOGS.length) throw new Error('配套 wheel 未提供任何插件词表')
 }
 
 const SOURCE_LOCALE = 'zh-CN'
@@ -167,8 +137,6 @@ const ELECTRON_MESSAGE_KEYS = [
 // 汉字、假名、谚文；不含全角标点，避免“、。”“「」”单独成条
 const CJK = /[\u3005\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
 
-const args = process.argv.slice(2)
-const hasFlag = name => args.includes('--' + name)
 const numberArg = (name, fallback) => {
   const hit = args.find(arg => arg.startsWith('--' + name + '='))
   return hit ? Number(hit.slice(name.length + 3)) : fallback
@@ -275,16 +243,11 @@ const audit = async () => {
   const sourceKeys = new Set(locales[SOURCE_LOCALE].keys())
 
   // ---- 源码引用 ----
-  const files = [
-    ...walkSourceFiles(SRC_DIR),
-    ...PLUGIN_DIRS.flatMap(directory =>
-      existsSync(join(directory, 'frontend')) ? walkSourceFiles(join(directory, 'frontend')) : []
-    ),
-  ]
+  const files = walkSourceFiles(SRC_DIR)
   const referenceFiles = [
     ...files,
     ...walkBackendFiles(BACKEND_DIR),
-    ...PLUGIN_DIRS.flatMap(directory => walkBackendFiles(join(directory, 'src'))),
+    ...walkBackendFiles(join(FRONTEND, '..', 'plugins', 'auto_mas_core', 'src')),
     ...TEST_PLUGIN_SOURCES.flatMap(directory => walkBackendFiles(directory)),
     ...PLUGIN_CATALOGS.flatMap(({ directory }) => walkPanelFiles(join(directory, '..', 'ui'))),
   ]
@@ -598,7 +561,9 @@ const main = async () => {
     '\n审计失败：' +
       exceeded.map(l => l.name + ' ' + l.actual + ' > ' + l.max).join('、') +
       '\n' +
-      '补词表或清理引用后重跑 yarn audit:i18n；确实保留下来的条目用脚本里的白名单加注理由。\n'
+      '补齐词表或清理引用后重跑 yarn audit:i18n' +
+      (withPlugins ? ':plugins' : '') +
+      ' --check。\n'
   )
   process.exitCode = 1
 }

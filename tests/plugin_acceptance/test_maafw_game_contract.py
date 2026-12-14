@@ -122,7 +122,7 @@ async def test_runner_device_services_use_explicit_account_handle(
 async def test_manager_account_loop_preserves_explicit_device_ownership(
     isolated_app_paths, monkeypatch, tmp_path, package, manager_name, inner_name, cancel
 ):
-    plugin = pytest.importorskip(package).PLUGIN
+    plugin = importlib.import_module(package).PLUGIN
     module = importlib.import_module(package + ".manager")
     account_module = importlib.import_module(package + ".account_run")
     games = ConfigCollection.build(GameEntry)

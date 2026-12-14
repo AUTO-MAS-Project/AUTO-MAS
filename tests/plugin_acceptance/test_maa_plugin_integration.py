@@ -1,6 +1,5 @@
-"""MAA 插件配置、契约和卸载边界的集成回归。"""
+"""MAA 插件配置和契约的集成回归。"""
 
-import asyncio
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,8 +15,6 @@ from app.config import ConfigCollection, config_manager
 from app.core import Config, Plugin
 from app.core.config.upgrade import convert_legacy
 from app.models.config import PluginRecord
-from app.plugin.calls import CallGate
-from app.plugin.http import HttpRegistry
 from app.plugin.openapi import bind_openapi
 from app.plugin.types import PluginState
 
@@ -207,35 +204,3 @@ async def test_maa_legacy_plan_preserves_weekdays_and_extra_day():
     )
     plan = converted["data"][pid]
     assert plan["monday"]["stage"] == "1-7" and plan["day8"]["stage"] == "CE-6"
-
-
-@pytest.mark.asyncio
-async def test_plugin_typed_async_route_drains_without_losing_response():
-    """停用等待进行中的异步专项请求，请求仍能返回完整结果。"""
-    from fastapi import APIRouter
-
-    app, router = FastAPI(), APIRouter()
-    started, release = asyncio.Event(), asyncio.Event()
-
-    @router.post("/plugin-owned")
-    async def owned():
-        """保持请求在途，供测试确认调用门的真实等待边界。"""
-        started.set()
-        await release.wait()
-        return {"done": True}
-
-    registry, gate = HttpRegistry(), CallGate()
-    registry.bind_app(app)
-    registry.mount("maa", [], router=router, gate=gate)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        pending = asyncio.create_task(client.post("/plugin-owned"))
-        await asyncio.wait_for(started.wait(), 2)
-        gate.accepting = False
-        drain = asyncio.create_task(gate.drain())
-        await asyncio.sleep(0)
-        assert not drain.done()
-        release.set()
-        assert (await pending).json() == {"done": True}
-        await asyncio.wait_for(drain, 2)

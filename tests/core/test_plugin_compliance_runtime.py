@@ -17,17 +17,6 @@ from app.plugin.frontend import MountedFrontend
 from tests.wheel_support import write_record
 
 
-@pytest.fixture(autouse=True)
-def isolated_installed_plugins():
-    """合规运行期用例只发现其临时发行包，避免加载并卸载 .test-plugins 污染后续专项测试。"""
-    test_plugins = Path(__file__).resolve().parents[2] / ".test-plugins"
-    with pytest.MonkeyPatch.context() as isolated:
-        isolated.setattr(
-            sys, "path", [item for item in sys.path if item != str(test_plugins)]
-        )
-        yield
-
-
 def _make_plugin(
     root: Path,
     *,
