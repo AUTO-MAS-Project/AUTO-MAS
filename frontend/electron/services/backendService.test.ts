@@ -190,7 +190,7 @@ const helloLine = line({
   capabilities: ['stdin.cancel', 'state.v1', 'log.stream', 'stdin.shutdown', 'stdin.status'],
 })
 
-const runningStateLine = line({
+const runningState = {
   ...base,
   type: 'state',
   sequence: 4,
@@ -198,7 +198,8 @@ const runningStateLine = line({
   status: 'running',
   message: '后端运行中',
   details: { baseUrl: 'http://127.0.0.1:36163', pid: 9001 },
-})
+}
+const runningStateLine = line(runningState)
 
 const stoppedResultLine = line({
   ...base,
@@ -340,15 +341,22 @@ describe('Runtime 启动与退出', () => {
     backend.close(0)
   })
 
-  it('uses the supervised backend PID and accepts the same normal completion before HTTP returns', async () => {
+  it('uses the latest backend PID after Runtime restarts it and accepts exit before HTTP returns', async () => {
     const service = createService()
     mockSpawn()
     const startup = service.startBackend()
     const backend = await passEnvironmentEnsure()
     backend.stdout.feed(helloLine + runningStateLine)
     expect(await startup).toEqual({ success: true })
+    const first = service.reserveUpgradeShutdown()
+    expect(first.pid).toBe(9001)
+    backend.stdout.feed(
+      line({ ...runningState, sequence: 5, details: { ...runningState.details, pid: 9002 } })
+    )
+    expect(() => first.close()).toThrow('受监督的后端已变化')
+    first.release()
     const shutdown = service.reserveUpgradeShutdown()
-    expect(shutdown.pid).toBe(9001)
+    expect(shutdown.pid).toBe(9002)
     const fetch = vi.fn(async (_url: URL, _init: RequestInit) => {
       backend.stdout.feed(stoppedResultLine)
       backend.close(0)

@@ -691,12 +691,20 @@ it.each(['已恢复接单', '未确认接单'])(
       startReason: 'update_restart',
       timedResumeFrom: gate.timedResumeFrom,
     })
-    await expect(readFile(activePath())).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await historyRecord(operationId)).toMatchObject({ operationId, status: 'cancelled' })
     if (resume === '已恢复接单') {
+      expect(mocks.restart).toHaveBeenCalledBefore(mocks.settle)
+      await expect(readFile(activePath())).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await historyRecord(operationId)).toMatchObject({ operationId, status: 'cancelled' })
       expect(gate.active).toBe(false)
       expect(app.snapshot.status).toBe('cancelled')
     } else {
+      expect(mocks.settle).not.toHaveBeenCalled()
+      expect(await activeRecord()).toMatchObject({
+        operationId,
+        status: 'needs_repair',
+        failureEvidence: { outcome: 'startup_failed', failedStage: 'draining_and_preparing' },
+      })
+      await expect(readFile(historyPath(operationId))).rejects.toMatchObject({ code: 'ENOENT' })
       expect(app.snapshot.status).toBe('failed')
       expect(app.snapshot.conflictReport).toMatchObject({
         retryable: false,
@@ -1058,6 +1066,22 @@ it.each([true, false])(
     }
   }
 )
+
+it('安装器启动失败且旧后端重启失败时保留交接记录和原生锁', async () => {
+  setupPreparation()
+  mocks.spawn.mockImplementationOnce(() => childProcess('error'))
+  mocks.restart.mockResolvedValueOnce({ success: false, error: '重启失败' })
+  const operationId = await begin()
+  await waitForFailure()
+  expect(app.snapshot.message).toContain('重启失败')
+  expect(mocks.settle).not.toHaveBeenCalled()
+  expect(await activeRecord()).toMatchObject({
+    operationId,
+    status: 'needs_repair',
+    failureEvidence: { outcome: 'startup_failed', failedStage: 'handoff_pending' },
+  })
+  expect(await readFile(ops(operationId, 'native.uv.lock'), 'utf8')).toBe(lock)
+})
 
 it.each(['创建失败', '启动文件被替换', '锁被改写', '关闭请求丢失'] as const)(
   '%s 时确认未交付再恢复旧版',

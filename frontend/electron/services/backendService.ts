@@ -273,7 +273,8 @@ export class BackendService {
       pid,
       closed: handle.closed,
       close: () => {
-        if (this.runtimeHandle !== handle) throw new Error('受监督的后端已变化')
+        if (this.runtimeHandle !== handle || this.backendPid !== pid)
+          throw new Error('受监督的后端已变化')
         return this.requestHandoffControl('close', { reason: 'update_restart' })
       },
       stop: () => this.stopForHandoff(handle),
@@ -615,15 +616,19 @@ export class BackendService {
           // 就绪的唯一判据是 backend.run 阶段进入 running 且带 baseUrl；其他阶段即便
           // status 同名也不算，baseUrl 必须取自事件本身而不是自行假定端口。
           if (event.stage !== 'backend.run' || event.status !== 'running') return
-          if (readyReported) return
           const baseUrl = readRuntimeBaseUrl(event.details)
           if (!baseUrl) {
             logger.warn('Runtime 报告 backend.run running 但未携带 baseUrl，忽略该事件')
             return
           }
-          readyReported = true
+          // Runtime 自动重拉后会在同一监督句柄上再次报告就绪，启动只结算一次。
           const pid = event.details.pid
-          if (typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0) backendPid = pid
+          if (typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0) {
+            backendPid = pid
+            if (this.runtimeHandle === handle) this.backendPid = pid
+          }
+          if (readyReported) return
+          readyReported = true
           logger.info(
             `[启动计时] 桌面/Runtime 报告后端就绪，阶段 ${(performance.now() - superviseStartedAt).toFixed(1)} ms`
           )

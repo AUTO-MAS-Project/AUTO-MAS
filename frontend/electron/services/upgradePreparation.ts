@@ -464,6 +464,25 @@ export class UpgradePreparation {
             if (client.hasActiveSessions || results.at(-1)?.status === 'rejected')
               throw new Error('候选进程尚未退出')
             journal.check()
+            shutdown?.release()
+            // 旧后端重新接单后才能结案。恢复未确认时保留本次操作、候选和原生锁。
+            if (stopped) {
+              try {
+                await this.restart(record.timedResumeFrom)
+              } catch (error) {
+                record.status = 'needs_repair'
+                Object.assign(record.failureEvidence, {
+                  outcome: 'startup_failed',
+                  failedStage: record.stage,
+                  code: 'BACKEND_RESTART_FAILED',
+                  retryable: false,
+                  persistAsActiveNeedsRepair: true,
+                  recoveryResult: 'repair_required',
+                })
+                journal.save(record)
+                throw error
+              }
+            }
             const cancelled = signal.aborted
             Object.assign(record.failureEvidence, {
               outcome: cancelled ? 'cancelled' : 'prepare_failed',
@@ -477,12 +496,6 @@ export class UpgradePreparation {
             if (await handoff.settle()) throw new Error('候选目录仍待清理')
             journal.archive(operationId)
             await proof.dispose()
-            shutdown?.release()
-            if (stopped) {
-              assertHeld()
-              ensureIdle(appRoot)
-              await this.restart(record.timedResumeFrom)
-            }
           } catch (error) {
             throw new RecoveryUnconfirmed(
               '升级恢复未完成，已保留操作记录。' +
