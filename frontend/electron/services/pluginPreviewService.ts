@@ -183,10 +183,7 @@ export class PluginPreviewService {
     })
     const timeout = AbortSignal.timeout(210_000)
     const signal = AbortSignal.any([control, timeout])
-    const stop = () =>
-      client.stop().catch(error => logger.warn(`停止插件预检 Runtime 失败：${String(error)}`))
-    signal.addEventListener('abort', stop, { once: true })
-    try {
+    const read = async (): Promise<OnlinePluginPreview> => {
       signal.throwIfAborted()
       if (session.supportsSolve === undefined) {
         const version = await client.run(['version'])
@@ -254,6 +251,27 @@ export class PluginPreviewService {
       if ('status' in result) return respondInputError(result)
       if ('report' in result) return respond(result.report)
       return { ...result, choices: session.choices }
+    }
+
+    // 整包预检停机超时后，命令可能永远收不到 close。让取消方继续核对写入状态。
+    let rejectStop: ((error: unknown) => void) | undefined
+    const stopFailed =
+      materials &&
+      new Promise<never>((_, reject) => {
+        rejectStop = reject
+      })
+    let stopping: Promise<void> | undefined
+    const stop = () => {
+      if (materials && stopping) return stopping
+      stopping = client.stop().catch(error => {
+        logger.warn(`停止插件预检 Runtime 失败：${String(error)}`)
+        rejectStop?.(error)
+      })
+      return stopping
+    }
+    signal.addEventListener('abort', stop, { once: true })
+    try {
+      return await (stopFailed ? Promise.race([read(), stopFailed]) : read())
     } finally {
       signal.removeEventListener('abort', stop)
       await stop()

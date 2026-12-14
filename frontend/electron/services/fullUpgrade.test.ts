@@ -448,6 +448,26 @@ it('候选版本被撤回时保留排除项，要求重算', async () => {
   expect(app.snapshot.review).toBeUndefined()
 })
 
+it('上一轮 Runtime 仍在写入时重算返回可重试的失败，保留目录并撤销旧确认', async () => {
+  await app.start(version, settings)
+  const { operationId } = app.snapshot.review!
+  const [writer] = mocks.stage.mock.calls[0]
+  writer.hasActiveSessions = true
+  const result = await app.recalculate(operationId, [])
+  expect(result).toMatchObject({
+    status: 'failed',
+    message: expect.stringContaining('候选源码仍在写入'),
+    conflictReport: { retryable: true },
+  })
+  expect(result.review).toBeUndefined()
+  expect(mocks.stage).toHaveBeenCalledOnce()
+  expect((await stat(join(root, 'runtime', 'candidates', operationId))).isDirectory()).toBe(true)
+  writer.hasActiveSessions = false
+  await app.start(version, settings)
+  expect(app.snapshot.status).toBe('awaiting_confirmation')
+  expect(app.snapshot.review!.operationId).not.toBe(operationId)
+})
+
 it.each(['超时', '成功'])(
   '取消同号重算时按本轮 Runtime 停写结果清理候选目录（%s）',
   async result => {
@@ -459,9 +479,9 @@ it.each(['超时', '成功'])(
     mocks.stage.mockImplementationOnce(client => {
       client.hasActiveSessions = true
       client.stop = async () => {
-        stage.resolve()
         if (result === '超时') throw new Error('停止超时')
         client.hasActiveSessions = false
+        stage.resolve()
       }
       entered.resolve()
       return stage.promise
@@ -470,7 +490,10 @@ it.each(['超时', '成功'])(
     await entered.promise
     if (result === '超时') {
       await expect(app.cancel()).rejects.toThrow('候选源码仍在写入')
-      expect(app.snapshot.status).not.toBe('cancelled')
+      expect(app.snapshot).toMatchObject({
+        status: 'failed',
+        message: expect.stringContaining('已保留'),
+      })
       expect((await stat(dir)).isDirectory()).toBe(true)
     } else {
       await app.cancel()
@@ -478,6 +501,11 @@ it.each(['超时', '成功'])(
       await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' })
     }
     await pending
+    // 停机超时的命令到此才迟到返回，不能重新进入求解或确认。
+    stage.resolve()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(app.snapshot.review).toBeUndefined()
+    expect(mocks.solve).toHaveBeenCalledOnce()
   }
 )
 

@@ -178,6 +178,7 @@ export class UpgradePreview {
     return hasOperationLease(client) && capabilities.includes('operation.coordinator.v1')
   }
 
+  /** 先撤销旧确认。停写未确认时保留目录和写入方，禁止复用或删除。 */
   async reset() {
     await this.proof?.dispose()
     this.proof = undefined
@@ -194,7 +195,7 @@ export class UpgradePreview {
   private async stage(client: RuntimeClient, operationId: string, signal: AbortSignal) {
     const { target } = this
     const stagedSourceDir = `runtime/candidates/${operationId}/repo`
-    // 同号重算复用目录，但每次暂存都由新的 Runtime 客户端写入。
+    // 安装版各轮客户端使用同一 installRoot，重算只更新写入方，保留首次创建时的目录校验。
     if (this.source) this.source.writer = client
     else {
       const root = await realpath(client.appRoot)

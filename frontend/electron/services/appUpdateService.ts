@@ -385,10 +385,13 @@ export class AppUpdateService {
           message: null,
         }
         this.emit('preview')
-      } catch (error) {
+      } catch (failure) {
         if (signal.aborted) return
-        if (!(error instanceof PluginConflictError && error.preview))
-          await this.fullUpgrade?.cancel()
+        let error = failure
+        if (!(failure instanceof PluginConflictError && failure.preview))
+          await this.fullUpgrade?.cancel().catch(cleanupError => {
+            error = cleanupError
+          })
         if (signal.aborted) return
         const message = error instanceof Error ? error.message : String(error)
         this.snapshot = {
@@ -492,7 +495,7 @@ export class AppUpdateService {
     return Promise.race([confirmed, this.running.then(() => this.snapshot)])
   }
 
-  private upgradeFailed(version: string, message: string, retryable: boolean) {
+  private upgradeFailed(version: string | null, message: string, retryable: boolean) {
     const phase = this.snapshot.preparation?.phase
     this.snapshot = {
       ...initial(),
@@ -739,7 +742,17 @@ export class AppUpdateService {
     const snapshot = this.snapshot
     await this.running
     if (this.snapshot !== snapshot) return
-    await upgrade.cancel()
+    try {
+      await upgrade.cancel()
+    } catch (error) {
+      if (this.snapshot === snapshot)
+        this.upgradeFailed(
+          snapshot.version,
+          error instanceof Error ? error.message : String(error),
+          false
+        )
+      throw error
+    }
     if (this.snapshot !== snapshot) return
     this.snapshot = { ...initial(), status: 'cancelled' }
     this.emit('cancelled')
