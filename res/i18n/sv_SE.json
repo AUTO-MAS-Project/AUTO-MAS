@@ -608,7 +608,7 @@
   "core.edit.expandRulesArea": "Klicka för att utöka regelredigeringsområdet",
   "core.edit.expression": "Uttryck",
   "core.edit.expressionGuide": "Uttrycksguide",
-  "core.edit.expressionSyntaxHint": "Släpp regexen i $() för att extrahera innehåll. Supports + (gå med på samma linje), ; (gå med en radbrytning), \"\" (bokstavliga värden) och funktionskedjor. Lämna tom för att returnera hela linjen.",
+  "core.edit.expressionSyntaxHint": "Omge det reguljära uttrycket med $() för att extrahera innehåll. Du kan använda + (sammanfoga på samma rad), ; (sammanfoga med radbrytning), \"\" (literala värden) och funktionskedjor. Lämna fältet tomt för att få tillbaka hela raden.",
   "core.edit.extraArgumentsUsedWhen": "Extra argument som används vid start av skriptuppgiften; se onlinedokument för syntaxen",
   "core.edit.extractFieldsFromWindow": "Extrahera fält från ett fönster som är bundet av start- och slutmönster",
   "core.edit.extractionPattern": "Extraktionsmönster",
