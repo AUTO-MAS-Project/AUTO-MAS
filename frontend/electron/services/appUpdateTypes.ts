@@ -1,3 +1,5 @@
+import type { OnlinePluginPreview, PluginConflictReport } from './runtime/pluginConflictReport'
+
 type ChangelogData = Record<string, Record<string, string[]>>
 
 export interface AppUpdateCheck {
@@ -26,6 +28,8 @@ export interface AppUpdateSnapshot {
   speed: number
   file: string | null
   message: string | null
+  conflictReport?: PluginConflictReport
+  conflictPreview?: OnlinePluginPreview
 }
 export interface AppUpdateEvent {
   type: 'progress' | 'completed' | 'failed' | 'cancelled'

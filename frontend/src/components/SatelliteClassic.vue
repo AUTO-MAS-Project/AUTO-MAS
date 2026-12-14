@@ -24,6 +24,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useTheme } from '@/composables/useTheme'
 import { useScriptApi } from '@/composables/useScriptApi'
+import { fetchPluginScriptTypes } from '@/composables/usePluginScriptTypes'
 import {
   buildOrbitModules,
   centerIconUrl,
@@ -194,15 +195,15 @@ function waitBackendReady(): Promise<void> {
 
 async function initScene(): Promise<void> {
   let userScripts: Awaited<ReturnType<typeof getScripts>> = []
+  let declarations: Awaited<ReturnType<typeof fetchPluginScriptTypes>> | undefined
   try {
-    userScripts = await getScripts()
+    ;[userScripts, declarations] = await Promise.all([getScripts(), fetchPluginScriptTypes()])
   } catch (err) {
     logger.warn(`获取脚本列表失败，按空集合处理: ${String(err)}`)
   }
   if (!container.value || isUnmounted) return
 
-  // 只有用户建过的脚本才上轨道：每种脚本类型一颗，通用 MFW 每个项目一颗、用项目自己的图标
-  const modules = buildOrbitModules(userScripts)
+  const modules = buildOrbitModules(userScripts, declarations?.byScriptKey.values() ?? [], t)
   setSatelliteScriptKeys(orbitKeysByScriptId(modules))
   if (modules.length === 0) {
     logger.info('没有可显示的卫星模块，仅渲染中心图标和轨道')

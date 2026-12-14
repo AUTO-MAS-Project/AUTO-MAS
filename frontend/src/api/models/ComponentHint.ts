@@ -24,6 +24,7 @@ export type ComponentHint = {
     min?: (number | null);
     max?: (number | null);
     precision?: number;
+    span?: number;
     step?: number;
     options?: (Array<OptionHint> | null);
     multiple?: boolean;

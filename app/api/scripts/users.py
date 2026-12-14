@@ -209,6 +209,7 @@ async def get_user(user: UserGetIn = Body(...)) -> UserGetOut:
     status_code=200,
 )
 async def get_user_config_dir(user: UserConfigDirIn = Body(...)) -> UserConfigDirOut:
+    """[兼容旧前端，待移除] 新编辑器通过专项声明的通用触发器打开目录。"""
 
     try:
         user_config_dir = await Config.get_user_config_dir(user.scriptId, user.userId)

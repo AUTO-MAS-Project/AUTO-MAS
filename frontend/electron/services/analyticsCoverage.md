@@ -33,7 +33,7 @@
 | T023 | `user_create_finished`：自动/手动建号结果 | 已接入 |
 | T024 | `user_manage_finished`：账号删除、启停与批量管理 | 已接入 |
 | T025 | `config_write_finished`：配置保存失败率 | 已接入（成功 1/10 随机采样） |
-| T026 | 账号配置草稿与联动保存 | 复用 `config_write_finished`（`owner_kind=user`） |
+| T026 | 账号配置草稿与联动保存 | 复用 `config_write_finished`（`owner_kind=user`），包含默认账号预设与来源、覆写卡片，不重复采集 |
 | T027 | `config_mode_changed`：托管、原生、查看模式切换 | 已接入 |
 | T028 | `native_config_action_finished`：原生配置打开、查看与保存 | 已接入 |
 | T029 | `config_restore_finished`：配置恢复完成率 | 已接入 |

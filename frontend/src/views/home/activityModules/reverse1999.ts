@@ -9,7 +9,7 @@ export const buildReverse1999ActivityPresentation = (
   const presentation = buildSraActivityPresentation(context)
   presentation.activities.source = {
     label: context.t('core.home.sra.poweredByM9A'),
-    url: 'https://api.1999.fan',
+    url: 'https://github.com/MAA1999/M9A',
   }
   presentation.activities.accent = '#e0484f'
   presentation.activities.items = presentation.activities.items

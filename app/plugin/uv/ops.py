@@ -441,13 +441,16 @@ async def install(
                     partial=True,
                 )
         if not result.ok:
+            payload = {
+                "outcome": "query_incomplete" if result.incomplete else "unsolvable",
+                "stage": "candidate.solve",
+                "detail": result.detail,
+                "conflicts": list(result.conflicts),
+            }
             if result.incomplete:
                 raise PluginPrecheckError(
                     incomplete_message(result),
-                    payload={
-                        "detail": result.detail,
-                        "conflicts": list(result.conflicts),
-                    },
+                    payload=payload,
                 )
             if minimum is not None:
                 raise PluginError(
@@ -460,16 +463,13 @@ async def install(
                         result,
                         unavailable,
                     ),
-                    payload={
-                        "detail": result.detail,
-                        "conflicts": list(result.conflicts),
-                    },
+                    payload=payload,
                 )
             summary = conflict_summary(result)
             raise PluginError(
                 "插件与共享环境的依赖无法共同满足"
                 + (f"：涉及 {summary}" if summary else ""),
-                payload={"detail": result.detail, "conflicts": list(result.conflicts)},
+                payload=payload,
             )
         if dry_run:
             return False

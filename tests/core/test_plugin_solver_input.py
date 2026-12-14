@@ -9,6 +9,7 @@ import site
 import sqlite3
 import subprocess
 import sys
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,14 @@ from app.plugin.runtime.solver_input import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def baseline_sdk_version() -> str | None:
+    try:
+        return metadata.version("auto-mas-core")
+    except metadata.PackageNotFoundError:
+        return None
 
 
 def _write_dist(
@@ -329,7 +338,7 @@ def _build_fixture_data_root(
 
 @pytest.mark.asyncio
 async def test_online_and_offline_produce_equivalent_solver_input(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, baseline_sdk_version: str | None
 ):
     """AC1：相同平台、源、目标 SDK 和插件集合下，在线 HTTP 与离线只读 CLI 产出完全等价。"""
     sdk_version = str(source_core_version(ROOT))
@@ -483,7 +492,10 @@ async def test_online_and_offline_produce_equivalent_solver_input(
             "/api/plugin/solver-input", json=target_request
         )
         assert target_online.status_code == 200, target_online.text
-        assert target_online.json() == json.loads(target_offline.stdout)
+        assert target_online.json() == {
+            **json.loads(target_offline.stdout),
+            "baselineSdkVersion": baseline_sdk_version,
+        }
         target_solver = target_online.json()["solverInput"]
         assert target_solver["hostConstraints"] == ["anyio==7.0"]
         assert target_solver["sdkPinnedPackages"] == [
@@ -498,8 +510,8 @@ async def test_online_and_offline_produce_equivalent_solver_input(
     assert resp.status_code == 200, resp.text
     online = resp.json()
 
-    # 两条入口产出必须完全等价（含求解输入、摘要、展示插件条目和冲突列表）
-    assert online == offline
+    # 两条入口的求解结果等价，在线入口另附当前进程实际安装的 SDK 版本。
+    assert online == {**offline, "baselineSdkVersion": baseline_sdk_version}
     assert offline["status"] == "ok"
     assert offline["readyToSolve"] is False
     (conflict,) = offline["uninstallConflicts"]
@@ -1403,7 +1415,7 @@ def test_checks_apply_to_target_inferred_from_source(tmp_path, kind, target, cod
 @pytest.mark.asyncio
 @pytest.mark.parametrize("managed_layout", [True, False], ids=["managed", "legacy"])
 async def test_solver_reads_plugins_from_the_active_layout(
-    tmp_path, monkeypatch, managed_layout
+    tmp_path, monkeypatch, managed_layout, baseline_sdk_version
 ):
     venv_root = tmp_path / "venv"
     venv_root.mkdir()
@@ -1508,9 +1520,12 @@ async def test_solver_reads_plugins_from_the_active_layout(
         response = await client.post("/api/plugin/solver-input", json=body)
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result == build_offline_solver_input(
-        SolverInputRequest.model_validate(body), data_root=tmp_path, repo_root=ROOT
-    )
+    assert result == {
+        **build_offline_solver_input(
+            SolverInputRequest.model_validate(body), data_root=tmp_path, repo_root=ROOT
+        ),
+        "baselineSdkVersion": baseline_sdk_version,
+    }
     requirements = result["solverInput"]["requirements"]
     consumer = next(
         plugin for plugin in result["plugins"] if plugin["pluginName"] == "consumer"

@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from app.plugin.runtime.core_version import source_core_version
-from tests.wheel_support import write_record
+from tests.wheel_support import library_wheel, write_record
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "frontend/e2e/fixtures"
@@ -47,10 +47,34 @@ def test_extra_wheel_enables_declared_plugin_and_checks_batch(tmp_path):
         "read_wheel_manifest"
     ]
     sources = {"e2e-probe-adapter": wheel}
-    required = tmp_path / "required.txt"
-    required.write_text("e2e-probe-adapter==1.0.0\nmissing-library==1.0.0\n")
-    with pytest.raises(ValueError, match="missing-library"):
-        manifest_reader(sources, required_packages=required)
+    required = tmp_path / "packages.toml"
+    plugin = '[plugins]\ne2e-probe-adapter = "e2e_probe_adapter"\n'
+    required.write_text('libraries = ["sample-lib"]\n' + plugin)
+    with pytest.raises(ValueError, match="sample-lib"):
+        manifest_reader(sources, required_packages=required, sdk_version=sdk)
+
+    library = library_wheel(tmp_path)
+    batch = {**sources, "sample-lib": library}
+    with pytest.raises(ValueError, match="auto-mas-core==0.9.9"):
+        manifest_reader(batch, required_packages=required, sdk_version="0.9.9")
+
+    prepare = runpy.run_path(str(ROOT / "scripts/prepare_test_plugins.py"))["prepare"]
+    target = tmp_path / "installed"
+    prepare(tmp_path, required, target)
+    assert (target / "e2e_probe_adapter/__init__.py").is_file()
+    assert json.loads((target / ".acceptance.json").read_text())["sdk"] == str(sdk)
+
+    duplicate = tmp_path / "another-artifact" / wheel.name
+    duplicate.parent.mkdir()
+    duplicate.write_bytes(wheel.read_bytes())
+    with pytest.raises(ValueError, match="重复提供"):
+        prepare(tmp_path, required, target)
+
+    required.write_text(
+        "libraries = []\n" + plugin + 'sample-lib = "expected_adapter"\n'
+    )
+    with pytest.raises(ValueError, match="expected_adapter"):
+        manifest_reader(batch, required_packages=required, sdk_version=sdk)
 
     data = tmp_path / "data"
     data.mkdir()

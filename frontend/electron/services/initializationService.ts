@@ -21,6 +21,7 @@ import {
 
 // 导入日志服务
 import { getLogger } from './logger'
+import { installBlockMessage } from './installGuard'
 import { canRetryStartup } from './startupRecovery'
 import { localStartupAttempt, inStartupOperation } from './startupHardware/monitor'
 const logger = getLogger('初始化服务')
@@ -100,6 +101,7 @@ export class InitializationService {
   }
 
   private desktopStartup: Promise<InitializationResult> | null = null
+  private startupInstallBlock: string | null = null
   private desktopState: {
     runtimeMode: RuntimeLaunchMode
     flowKind: 'startup' | 'first-run' | 'update'
@@ -147,6 +149,19 @@ export class InitializationService {
     this.desktopStartup = Promise.resolve()
       .then(async () => {
         if (this.closing) return this.cancelledStartup()
+        if (fullInitialization && preferences.version !== preferences.initializedVersion) {
+          this.startupInstallBlock = await installBlockMessage(undefined, preferences)
+          if (this.closing) return this.cancelledStartup()
+          if (this.startupInstallBlock) {
+            return {
+              success: false,
+              completedStages: [],
+              failedStage: 'python' as const,
+              error: this.startupInstallBlock,
+              retryable: false,
+            }
+          }
+        }
         let prepareEnvironment = fullInitialization
         for (let attempt = 1; attempt <= 2; attempt += 1) {
           if (this.closing) return this.cancelledStartup()
@@ -227,6 +242,11 @@ export class InitializationService {
     return this.desktopStartup
   }
 
+  /** 失败页沿用启动时的安装拒绝原因，放行前仍要检查当前安装标记。 */
+  async runtimeUpdateBlockMessage(): Promise<string | null> {
+    return this.startupInstallBlock ?? installBlockMessage()
+  }
+
   /** 显式重试或修复才清除终态；启动期间不允许另一条环境变更链插入。 */
   resetDesktopStartup(): void {
     if (this.desktopState?.state === 'running') throw new Error('启动尚未结束，请稍后再试')
@@ -234,6 +254,10 @@ export class InitializationService {
     if (this.environmentOperation) throw new Error('运行环境操作尚未结束，请稍后再试。')
     this.desktopStartup = null
     this.desktopState = null
+  }
+
+  get isClosing(): boolean {
+    return this.closing
   }
 
   get isEnvironmentBusy(): boolean {
@@ -381,6 +405,20 @@ export class InitializationService {
     onProgress?: InitializationProgressCallback,
     startBackend: boolean = true
   ): Promise<InitializationResult> {
+    // 覆盖升级时版本对不上会先走这里：在 Runtime 对齐、bootstrap 之前确认安装程序已结束，
+    // 否则会在新旧文件混合的目录上同步源码和依赖。
+    const blocked = await installBlockMessage()
+    if (this.closing) return this.cancelledStartup()
+    if (blocked) {
+      logger.warn(`覆盖安装未确认结束，取消初始化：${blocked}`)
+      return {
+        success: false,
+        completedStages: [],
+        failedStage: 'python',
+        error: blocked,
+        retryable: false,
+      }
+    }
     const runtimeService = this.getRuntimeService()
     logger.info('Runtime managed 模式：以 bootstrap 完成全部准备工作')
     const totalStages = startBackend ? 7 : 6
