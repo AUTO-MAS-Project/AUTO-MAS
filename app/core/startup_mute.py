@@ -266,12 +266,17 @@ class _StartupMute:
         failed: list[SystemMuteState] = []
         for state in self._pending:
             if await self._restore_state(state):
-                if self._current == state:
+                # 按端点身份清理：同端点重新静音时记录的是「已静音」，与最早那条的
+                # 旧值不同，比整条记录会把当前静音状态漏清掉。
+                if self._current is not None and (
+                    self._current.endpoint_id == state.endpoint_id
+                ):
                     self._current = None
             else:
                 failed.append(state)
         if len(failed) != len(self._pending):
-            # 成功的那几条立刻出列，退出时不会再按旧值覆盖用户期间手动改过的状态
+            # 只有全部失败时才会相等；这里只用来省一次无意义的文件重写，
+            # 不再是「要不要清空待办」的判据（空列表会走到 _delete_state）。
             self._pending = failed
             await asyncio.to_thread(_write_records, _state_path(), list(failed))
         return not failed

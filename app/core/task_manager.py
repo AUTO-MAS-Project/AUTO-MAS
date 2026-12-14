@@ -127,6 +127,9 @@ class _TaskManager:
         self._finished: deque[TaskFinishedSnapshotItem] = deque(maxlen=10)
         self._stopping_all = False
         self._creating = 0
+        # 创建窗口内确实有任务结束过（结束通知会被订阅者判为不空闲而略过）。
+        # 只有它为真时才在计数归零后补空闲通知，单纯受理跳过不算任务结束。
+        self._ended_in_creation = False
         self._creation_idle = asyncio.Event()
         self._creation_idle.set()
         self._stop_task: asyncio.Task[None] | None = None
@@ -517,16 +520,19 @@ class _TaskManager:
                 self._notify_all_stopped()
 
     def _creation_settled(self) -> None:
-        """创建流程收尾：计数归零且真的空闲时补一次空闲通知。
+        """创建流程收尾：确实有任务在窗口内结束过，才在空闲时补一次通知。
 
         唯一的任务在创建期间被单独停止时，它的结束信号会因「还在创建」被订阅者判为
         不空闲而略过；这种停止也不走「停止全部」的补通知，所以要在计数归零后补上。
+        只是受理被跳过（例如循环排期被改到未来）时没有任务结束，不能补通知，否则会在
+        第一轮真正开始前就把静音解除掉。
         """
         self._creating -= 1
         if self._creating:
             return
         self._creation_idle.set()
-        if self.idle:
+        ended, self._ended_in_creation = self._ended_in_creation, False
+        if ended and self.idle:
             self._notify_all_stopped()
 
     def _notify_all_stopped(self) -> None:
@@ -815,6 +821,10 @@ class _TaskManager:
                 },
             )
             self._prune_recent()
+            if self._creating:
+                # 创建窗口还没关，订阅者会按「不空闲」跳过这次结束；记下来让
+                # _creation_settled() 在窗口关闭后补一次空闲通知。
+                self._ended_in_creation = True
             await self.task_ended.send_async(self, task=info)
         finally:
             self._finishing.remove(info.uid)

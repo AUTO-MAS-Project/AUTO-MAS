@@ -232,6 +232,34 @@ def test_legacy_schema_one_record_is_still_read(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_same_endpoint_remute_after_failed_restore(manager, fake_audio, tmp_path):
+    """同端点旧值是有声、恢复失败后重新静音，再开启开关时不能被 _current 短路。"""
+    orphan = SystemMuteState("endpoint-a", False)
+    startup_mute._write_records(tmp_path / "startup-mute.json", [orphan])
+    fake_audio.fail_endpoints = {"endpoint-a"}
+    await manager.recover()
+    assert manager._pending == [orphan]
+
+    # 上次没还回去，设备此刻仍是静音；重新静音读到的是「已静音」。
+    fake_audio.muted = True
+    await manager.mute()
+    assert manager._current == SystemMuteState("endpoint-a", True)
+    assert manager._pending == [orphan]
+
+    fake_audio.fail_endpoints = set()
+    await manager.restore()
+
+    assert manager._current is None
+    assert manager._pending == []
+    assert fake_audio.restored == [orphan]
+
+    await manager.mute()
+
+    assert fake_audio.mute_calls == 2
+    assert fake_audio.muted is True
+
+
+@pytest.mark.asyncio
 async def test_other_endpoint_failure_does_not_block_remute(
     manager, fake_audio, tmp_path
 ):
@@ -258,10 +286,47 @@ async def test_other_endpoint_failure_does_not_block_remute(
     assert fake_audio.mute_calls == 2
     assert fake_audio.muted is True
 
+    # 两台设备的记录并存时按登记顺序还原：先 A 后 B。
+    fake_audio.fail_endpoints = set()
+    await manager.restore()
+
+    assert manager._pending == []
+    assert fake_audio.restored[-2:] == [
+        orphan,
+        SystemMuteState("endpoint-b", False),
+    ]
+
 
 @pytest.mark.asyncio
 async def test_creation_window_close_notifies_idle():
     """唯一的任务在创建期间被单独停止后，计数归零时要补一次空闲通知。"""
+    from app.core import task_manager as task_manager_module
+
+    manager = task_manager_module._TaskManager()
+    seen = []
+
+    async def record(sender):
+        seen.append(sender)
+
+    task_manager_module._TaskManager.all_stopped.connect(record)
+    try:
+        manager._running.clear()
+        manager._creating = 1
+        manager._ended_in_creation = True
+        manager._creation_idle.clear()
+
+        manager._creation_settled()
+
+        await asyncio.gather(*manager._all_stopped_tasks, return_exceptions=True)
+        assert manager._creation_idle.is_set()
+        assert seen == [manager]
+    finally:
+        task_manager_module._TaskManager.all_stopped.disconnect(record)
+
+
+@pytest.mark.asyncio
+async def test_creation_settled_skips_notice_when_no_task_ended():
+    """受理被跳过（如循环排期改到未来）没有任务结束，不能提前解除静音。"""
     from app.core import task_manager as task_manager_module
 
     manager = task_manager_module._TaskManager()
@@ -280,7 +345,7 @@ async def test_creation_window_close_notifies_idle():
 
         await asyncio.gather(*manager._all_stopped_tasks, return_exceptions=True)
         assert manager._creation_idle.is_set()
-        assert seen == [manager]
+        assert seen == []
     finally:
         task_manager_module._TaskManager.all_stopped.disconnect(record)
 
