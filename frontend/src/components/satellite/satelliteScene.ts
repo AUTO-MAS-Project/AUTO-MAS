@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
-import type { ScriptType } from '@/types/script'
+
 import { createRainbowIcon, type RainbowIcon } from './centerRainbow'
 import {
   CENTER_PRESS_SCALE_X,
@@ -68,7 +68,7 @@ type IconMesh = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
 interface Satellite extends SatelliteTile {
   /** 卫星键，运行状态按它取 */
   key: string
-  type: ScriptType
+  type: string
   label: string
   iconCanvas: HTMLCanvasElement
   slot: SatelliteSlot
@@ -91,9 +91,9 @@ interface Satellite extends SatelliteTile {
 }
 
 export interface SatelliteSceneModule {
-  /** 卫星键：一般就是脚本类型，通用 MFW 每个项目一颗 */
+  /** 卫星键：每个游戏一颗 */
   key: string
-  scriptType: ScriptType
+  game: string
   label: string
   iconUrl: string
   /** iconUrl 加载不出来时换用的图标 */
@@ -321,7 +321,7 @@ export class SatelliteScene {
       const satellite: Satellite = {
         ...tile,
         key: modules[index].key,
-        type: modules[index].scriptType,
+        type: modules[index].game,
         label: modules[index].label,
         iconCanvas,
         slot: getSatelliteSlot(index, modules.length),
@@ -693,7 +693,7 @@ export class SatelliteScene {
     this.reveal?.effect.dismiss(time)
   }
 
-  satelliteType(index: number): ScriptType | null {
+  satelliteGame(index: number): string | null {
     return this.satellites[index]?.type ?? null
   }
 

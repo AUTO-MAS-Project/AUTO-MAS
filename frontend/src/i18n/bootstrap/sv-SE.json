@@ -289,6 +289,7 @@
     "recover": "Tillbaka till initialisering"
   },
   "apiErrors": {
+    "pluginPanelUnavailable": "Pluginets gränssnitt är inte tillgängligt.",
     "settingsLoadFailed": "Misslyckades med att ladda inställningar",
     "pluginPanelFallback": "Pluginpanelen är inte tillgänglig. Använda den inbyggda redaktören."
   }

@@ -19,15 +19,17 @@ from app.utils.common.process.runner import popen_scoped
 from app.utils.common.process.scope import TaskProcessScope, current_process_scope
 
 
-def test_desktop_session_keeps_builtin_support_when_whimbox_is_a_plugin():
-    from whimbox_adapter.config import WhimboxConfig
+def test_desktop_session_keeps_builtin_support_without_plugin():
+    from app.models.config import GeneralConfig, ScriptEntry
 
-    from app.models.config import GeneralConfig
+    class UnregisteredScript(ScriptEntry):
+        pass
 
     general = GeneralConfig.build(payload={"Game": {"Enabled": False}})
     assert lifecycle.task_unavailable_reason(general) is None
     assert (
-        lifecycle.task_unavailable_reason(WhimboxConfig.build()) == "plugin_unavailable"
+        lifecycle.task_unavailable_reason(UnregisteredScript.build())
+        == "plugin_unavailable"
     )
 
 

@@ -86,7 +86,7 @@ import {
 import { StatusChip } from '@/components/ui'
 import { useConfirm } from '@/composables/useConfirm'
 import { Service } from '@/api'
-import { gameActionHint, type GameRow } from '@/types/games'
+import { gameActionHint, gameInfoText, type GameRow } from '@/types/games'
 import { useGamesApi } from '@/composables/useGamesApi'
 import { useGameTriggers } from '@/composables/useGameTriggers'
 import { isTargetInUse, resolveEditableGameTarget } from '../gamePresentation'
@@ -103,7 +103,7 @@ const hint = (field: string) => gameActionHint(props.game, props.game.uid, field
 const canRun = (field: string) => hint(field)?.editable === true
 const targetName = computed(() => props.game.document.info?.name || t('core.emulator.unnamed'))
 const displayPath = computed(() => {
-  const path = props.game.document.info?.path
+  const path = gameInfoText(props.game.document.info, 'path')
   if (path) return path
   return props.game.type.type === 'general_emulator' ? t('core.games.noLaunchProgram') : ''
 })

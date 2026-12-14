@@ -3,21 +3,12 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { BAAHConfig } from './BAAHConfig';
-import type { BetterGIConfig } from './BetterGIConfig';
 import type { ConfigEditorContext } from './ConfigEditorContext';
 import type { GeneralConfig } from './GeneralConfig';
-import type { HSRConfig } from './HSRConfig';
-import type { M9AConfig } from './M9AConfig';
-import type { MaaConfig } from './MaaConfig';
 import type { MaaEndConfig } from './MaaEndConfig';
-import type { MaaFWConfig } from './MaaFWConfig';
-import type { MSSConfig } from './MSSConfig';
 import type { OkNteConfig } from './OkNteConfig';
-import type { OkwwConfig } from './OkwwConfig';
+import type { ScriptEntry } from './ScriptEntry';
 import type { ScriptIndexItem } from './ScriptIndexItem';
-import type { SrcConfig } from './SrcConfig';
-import type { WhimboxConfig } from './WhimboxConfig';
-import type { ZzzOdConfig } from './ZzzOdConfig';
 export type ScriptGetOut = {
     /**
      * 状态码
@@ -40,5 +31,5 @@ export type ScriptGetOut = {
     /**
      * 托管数据字典, key来自于index列表的uid
      */
-    data: Record<string, (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | MaaConfig | OkwwConfig | ZzzOdConfig | WhimboxConfig | SrcConfig | BetterGIConfig | HSRConfig | MaaFWConfig | M9AConfig | MSSConfig)>;
+    data: Record<string, (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | ScriptEntry)>;
 };
