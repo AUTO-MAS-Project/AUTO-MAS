@@ -2,10 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import {
+  firstRunBackupReceipt,
   handoffFixture,
+  preservedPair,
   startupFixture,
   withOperationLease,
   success,
+  successFor,
   writeBackupArchive,
   writeReleasePreset,
   nativeLock,
@@ -148,18 +151,11 @@ describe('安装与换入', () => {
             restoreManifest: active,
           })
         if (scenario === 'unverified' && read().stage === 'rolling_back')
-          return success({
-            oldBackendExited: true,
-            sourceDir: `runtime/previous/${id}/repo`,
-            venvDir: `runtime/previous/${id}/venv`,
-          })
+          return success({ oldBackendExited: true, ...preservedPair(id) })
         return success({
           oldBackendExited: true,
           nextStage: command === 'swap' || scenario === 'moved' ? 'verifying_boot' : undefined,
-          preservedPrevious: {
-            venvDir: `runtime/previous/${id}/venv`,
-            sourceDir: `runtime/previous/${id}/repo`,
-          },
+          preservedPrevious: preservedPair(id),
           candidateVerification:
             scenario === 'unverified'
               ? undefined
@@ -378,19 +374,7 @@ describe('安装与换入', () => {
           return success({ oldBackendExited: true, sourceCommit: installedCommit })
         if (command === 'backup-quiescent') {
           expect(read().stage).toBe('backing_up')
-          return success({
-            oldBackendExited: true,
-            backup: {
-              executor: 'none',
-              verifiedAtStop: 'not_needed',
-              directories: ['config', 'data', 'history'],
-              backupId: null,
-              archivePath: null,
-              archiveSha256: null,
-              completedAt: null,
-              restoreRequiredBeforeConfigLoad: false,
-            },
-          })
+          return success({ oldBackendExited: true, backup: firstRunBackupReceipt() })
         }
         if (command === 'swap') {
           expect(read().stage).toBe('swapping')
@@ -566,11 +550,6 @@ describe('安装与换入', () => {
     const replan = scenario === 'replan' || scenario === 'still-revoked'
     let revoked = false
     let activeOpId = id
-    const forOp = (opId: string, details: Record<string, unknown> = {}) => {
-      const response = success(details)
-      response.hello.operationId = response.result.operationId = opId
-      return response
-    }
     const candidateFor = (opId: string) => ({
       operationId: opId,
       stagedSourceDir: `runtime/candidates/${opId}/repo`,
@@ -581,7 +560,7 @@ describe('安装与换入', () => {
       solveCandidate: vi.fn(async (input: { operationId: string }) =>
         scenario === 'unsolvable'
           ? {
-              ...forOp(input.operationId),
+              ...successFor(input.operationId),
               success: false,
               conflictReport: {
                 code: 'DEPENDENCY_UNSOLVABLE',
@@ -592,7 +571,7 @@ describe('安装与换入', () => {
                 retryable: false,
               },
             }
-          : forOp(input.operationId, { lockSha256 })
+          : successFor(input.operationId, { lockSha256 })
       ),
       withOperationLease,
       run: vi.fn(async (argv: string[]) => {
@@ -602,7 +581,7 @@ describe('安装与换入', () => {
           const opIndex = argv.indexOf('--operation-id')
           const opId = opIndex >= 0 ? argv[opIndex + 1] : id
           activeOpId = opId
-          return forOp(opId, {
+          return successFor(opId, {
             stagedSourceDir: `runtime/candidates/${opId}/repo`,
             commit: installedCommit,
             version: installedVersion,
@@ -614,10 +593,10 @@ describe('安装与换入', () => {
         success({ environmentDigest: 'sha256:' + sha256('active') })
       ),
       prepareCandidate: vi.fn(async (input: { operationId: string }) =>
-        forOp(input.operationId, candidateFor(input.operationId))
+        successFor(input.operationId, candidateFor(input.operationId))
       ),
       verifyCandidate: vi.fn(async (input: { operationId: string }) =>
-        forOp(input.operationId, {
+        successFor(input.operationId, {
           ...candidateFor(input.operationId),
           verified: true,
           lockSha256,
@@ -634,12 +613,10 @@ describe('安装与换入', () => {
         })
       ),
       operation: vi.fn(async (command: string, operationId: string) => {
-        if (operationId !== activeOpId) {
-          return forOp(operationId, { oldBackendExited: true })
-        }
+        if (operationId !== activeOpId) return successFor(operationId, { oldBackendExited: true })
         if (command === 'backup-quiescent') {
           expect(read().stage).toBe('backing_up')
-          return forOp(operationId, {
+          return successFor(operationId, {
             oldBackendExited: true,
             backup: {
               ...fixture.backup,
@@ -653,24 +630,21 @@ describe('安装与换入', () => {
         }
         if (command === 'swap') {
           expect(read().stage).toBe('swapping')
-          return forOp(operationId, {
+          return successFor(operationId, {
             oldBackendExited: true,
             nextStage: 'verifying_boot',
-            preservedPrevious: {
-              venvDir: `runtime/previous/${operationId}/venv`,
-              sourceDir: `runtime/previous/${operationId}/repo`,
-            },
+            preservedPrevious: preservedPair(operationId),
           })
         }
         if (command === 'recover') {
           expect(read().stage).toBe('rolling_back')
-          return forOp(operationId, {
+          return successFor(operationId, {
             oldBackendExited: true,
             recoveryResult: 'retained_new_sdk_restored_data',
           })
         }
-        if (command === 'settle') return forOp(operationId, { cleanupPending: false })
-        return forOp(operationId, { oldBackendExited: true })
+        if (command === 'settle') return successFor(operationId, { cleanupPending: false })
+        return successFor(operationId, { oldBackendExited: true })
       }),
     }
     revocation.baseline.mockResolvedValue({

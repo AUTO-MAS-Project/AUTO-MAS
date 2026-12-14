@@ -162,6 +162,35 @@ export function createHandoffRuntime<T extends Record<string, unknown>>(override
   }
 }
 
+export function successFor(
+  operationId: string,
+  details: Record<string, unknown> = {}
+): RuntimeRunResult {
+  const run = success(details)
+  run.hello.operationId = run.result.operationId = operationId
+  return run
+}
+
+export function firstRunBackupReceipt() {
+  return {
+    executor: 'none',
+    verifiedAtStop: 'not_needed',
+    directories: ['config', 'data', 'history'],
+    backupId: null,
+    archivePath: null,
+    archiveSha256: null,
+    completedAt: null,
+    restoreRequiredBeforeConfigLoad: false,
+  }
+}
+
+export function preservedPair(operationId: string) {
+  return {
+    venvDir: `runtime/previous/${operationId}/venv`,
+    sourceDir: `runtime/previous/${operationId}/repo`,
+  }
+}
+
 export function success(details: Record<string, unknown> = {}): RuntimeRunResult {
   const common = {
     operationId: id,

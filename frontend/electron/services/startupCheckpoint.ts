@@ -378,6 +378,29 @@ function isUnappliedFullUpgradeForBaseline(
   return !initializedVersion || compareVersions(initializedVersion, version) === 0
 }
 
+export async function cancelActiveCheckpoint(
+  appRoot: string,
+  manifest: Record<string, unknown>,
+  checkpoint: StartupCheckpoint,
+  handoff: OperationHandoff,
+  assertHeld: () => void,
+  beforeBoot = true
+) {
+  const revision = replaceCheckpoint(
+    activeManifest(appRoot),
+    checkpoint.revision,
+    { ...manifest, stage: 'completed', status: 'cancelled' },
+    assertHeld
+  )
+  await archiveCompletedHandoff(
+    appRoot,
+    { operationId: checkpoint.operationId, revision },
+    handoff,
+    assertHeld,
+    beforeBoot
+  )
+}
+
 export async function cancelUnappliedFullUpgrade(
   runtime: StartupHandoffRuntime,
   appRoot: string,
@@ -395,23 +418,7 @@ export async function cancelUnappliedFullUpgrade(
       if (!isUnappliedFullUpgradeForBaseline(manifest, version, initializedVersion))
         throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '当前交接记录已离开可取消阶段。')
       await handoff.verifyTakeover()
-      const revision = replaceCheckpoint(
-        activeManifest(appRoot),
-        checkpoint.revision,
-        {
-          ...manifest,
-          stage: 'completed',
-          status: 'cancelled',
-        },
-        assertHeld
-      )
-      await archiveCompletedHandoff(
-        appRoot,
-        { operationId: checkpoint.operationId, revision },
-        handoff,
-        assertHeld,
-        true
-      )
+      await cancelActiveCheckpoint(appRoot, manifest, checkpoint, handoff, assertHeld)
     }
   )
 }
@@ -688,13 +695,7 @@ export async function discardStartupRepairCandidate(
     async (current, operation, assertHeld) => {
       await operation.discardCandidate()
       if (current.kind === 'same_sdk_hot_update') {
-        const revision = replaceCheckpoint(
-          activeManifest(appRoot),
-          record.revision,
-          { ...current, stage: 'completed', status: 'cancelled' },
-          assertHeld
-        )
-        await archiveCompletedHandoff(appRoot, { operationId, revision }, operation, assertHeld)
+        await cancelActiveCheckpoint(appRoot, current, record, operation, assertHeld, false)
       }
     }
   )

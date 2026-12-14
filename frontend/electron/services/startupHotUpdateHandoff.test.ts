@@ -5,10 +5,12 @@ import { createHash } from 'node:crypto'
 import {
   createHandoffRuntime,
   handoffFixture,
+  preservedPair,
   startupFixture,
   withOperationLease,
   writeBackupArchive,
   success,
+  successFor,
   id,
 } from '../../tests/startupHandoff'
 import type { RuntimeRunResult } from './runtime/client'
@@ -64,12 +66,7 @@ describe('热更与中断恢复', () => {
     record.userDecisions = { confirmedAt: '2026-12-07T02:50:30Z', confirmedUninstalls: [] }
     record.processHandoff = fixture.processHandoff
     const revision = JSON.stringify(record)
-    function receipt(details: Record<string, unknown>) {
-      const run = success(details)
-      run.hello.operationId = op
-      run.result.operationId = op
-      return run
-    }
+    const receipt = (details: Record<string, unknown>) => successFor(op, details)
     fs.writeFileSync(active, revision)
     const selected = await checkStartupHandoff(root, appVersion, appVersion)
     expect(selected?.checkpoint).toEqual({ operationId: op, revision })
@@ -110,11 +107,7 @@ describe('热更与中断恢复', () => {
       const stage = read().stage
       switch (command) {
         case 'verify-takeover':
-          return receipt({
-            oldBackendExited: true,
-            venvDir: `runtime/previous/${op}/venv`,
-            sourceDir: `runtime/previous/${op}/repo`,
-          })
+          return receipt({ oldBackendExited: true, ...preservedPair(op) })
         case 'backup-quiescent':
           expect(stage).toBe('backing_up')
           return receipt({
@@ -137,13 +130,7 @@ describe('热更与中断恢复', () => {
           return receipt({
             oldBackendExited: true,
             nextStage: 'verifying_boot',
-            preservedPrevious:
-              scenario === 'swap-unconfirmed'
-                ? undefined
-                : {
-                    venvDir: `runtime/previous/${op}/venv`,
-                    sourceDir: `runtime/previous/${op}/repo`,
-                  },
+            preservedPrevious: scenario === 'swap-unconfirmed' ? undefined : preservedPair(op),
           })
         case 'settle':
           expect(stage).toBe('completed')
@@ -326,11 +313,7 @@ describe('热更与中断恢复', () => {
     })
     const operation = vi.fn(async command => {
       if (command === 'verify-takeover')
-        return success({
-          oldBackendExited: true,
-          sourceDir: `runtime/previous/${id}/repo`,
-          venvDir: `runtime/previous/${id}/venv`,
-        })
+        return success({ oldBackendExited: true, ...preservedPair(id) })
       if (command === 'settle') {
         expect(read()).toMatchObject({
           stage: 'completed',

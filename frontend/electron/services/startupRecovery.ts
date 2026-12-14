@@ -37,7 +37,7 @@ import {
 } from './runtime/pluginConflictReport'
 
 import {
-  archiveCompletedHandoff,
+  cancelActiveCheckpoint,
   isUnseededFirstRunDirectory,
   preserveCheckpoint,
   supersedesPendingUpgrade,
@@ -91,6 +91,18 @@ export {
   recoverInterruptedInstallation,
   resumeInterruptedCandidateSwap,
 } from './startupTransition'
+
+function asOperationFailure(
+  error: unknown,
+  code: string,
+  failedStage: string,
+  retryable: boolean,
+  message: string
+) {
+  return error instanceof OperationFailure
+    ? error
+    : new OperationFailure(code, failedStage, retryable, message)
+}
 
 function currentOwner() {
   return {
@@ -207,18 +219,13 @@ export async function checkInstalledEnvironment(
     assertHeld()
     if (!failure) {
       if (checkpoint && pending) {
-        const settled = { ...pending.manifest, stage: 'completed', status: 'cancelled' }
-        const revision = replaceCheckpoint(
-          activeManifest(appRoot),
-          checkpoint.revision,
-          settled,
-          assertHeld
-        )
-        await archiveCompletedHandoff(
+        await cancelActiveCheckpoint(
           appRoot,
-          { operationId: checkpoint.operationId, revision },
+          pending.manifest,
+          checkpoint,
           new OperationHandoff(runtime, appRoot, config.dataRoot, checkpoint.operationId),
-          assertHeld
+          assertHeld,
+          false
         )
       }
       return
@@ -946,15 +953,13 @@ export async function resumePluginChange(
           session.manifest.stage === 'draining_and_preparing')
       ) {
         // 未生成候选的在线计划不能替用户再次确认，保持原环境，重新走启动检查。
-        session.update({ stage: 'completed', status: 'cancelled' })
-        await archiveCompletedHandoff(
+        await cancelActiveCheckpoint(
           appRoot,
+          session.manifest,
           { operationId, revision: session.revision },
           handoff,
-          assertHeld,
-          true
+          assertHeld
         )
-
         return 'cancelled' as const
       }
       const checkBaseline = async () => {
@@ -1011,14 +1016,13 @@ export async function resumePluginChange(
       } catch (error) {
         signal.throwIfAborted()
         return session.repair(
-          error instanceof OperationFailure
-            ? error
-            : new OperationFailure(
-                'STARTUP_PLUGIN_PREPARE_FAILED',
-                'candidate.prepare',
-                true,
-                '插件准备失败。'
-              ),
+          asOperationFailure(
+            error,
+            'STARTUP_PLUGIN_PREPARE_FAILED',
+            'candidate.prepare',
+            true,
+            '插件准备失败。'
+          ),
           'prepare_failed'
         )
       }
@@ -1132,15 +1136,13 @@ export async function applyPreparedHotUpdate(
       } catch (error) {
         signal.throwIfAborted()
         await ensureInstallerIdle(appRoot)
-        const failure =
-          error instanceof OperationFailure
-            ? error
-            : new OperationFailure(
-                'STARTUP_HOTUPDATE_FAILED',
-                'candidate.verify',
-                true,
-                '热更预检失败，请重试。'
-              )
+        const failure = asOperationFailure(
+          error,
+          'STARTUP_HOTUPDATE_FAILED',
+          'candidate.verify',
+          true,
+          '热更预检失败，请重试。'
+        )
         return session.repair(
           failure,
           failure.code === 'YANK_QUERY_INCOMPLETE' ? 'query_incomplete' : 'prepare_failed',
