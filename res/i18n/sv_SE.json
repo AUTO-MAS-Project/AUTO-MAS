@@ -2407,7 +2407,7 @@
   "core.setting.notify.openclawQqCommandWhitelist": "Gruppkommandomedlem tillåten lista",
   "core.setting.notify.openclawQqConnecting": "Ansluter",
   "core.setting.notify.openclawQqDiscoveredGroups": "{count} grupper upptäcktes automatiskt",
-  "core.setting.notify.openclawQqGroupCommandHint": "Nämn boten och skicka “重试 managed script name” eller “启动队列 queue name”. Ange ett medlems-ID per rad. Nämn boten med “我的ID” för att få ditt ID. Det är inte ditt QQ-nummer. Sparade ändringar gäller alla upptäckta grupper.",
+  "core.setting.notify.openclawQqGroupCommandHint": "Nämn boten och skicka “retry <det hanterade skriptets fullständiga namn>” eller “start <köns fullständiga namn>”. Ange ett medlems-ID per rad. Nämn boten med “myid” för att få ditt ID. Det är inte ditt QQ-nummer. Sparade ändringar gäller alla upptäckta grupper.",
   "core.setting.notify.openclawQqGroupHint": "Privat chatt skickar till den bundna användaren; Grupper skickar till varje upptäckt grupp; Alla skickar till båda. I den senaste QQ kan gruppägaren lägga till sin egen bot och tillåta proaktiva meddelanden. Håll MAS online när du lägger till eller nämner bot för att upptäcka grupper. Lämna en grupp eller inaktivera mottagningen tar bort det. QQ behörigheter och kursgränser gäller.",
   "core.setting.notify.openclawQqGroupTarget": "Grupper",
   "core.setting.notify.openclawQqGroupsError": "Kunde inte ladda gruppstatus. Förfriska att försöka igen.",

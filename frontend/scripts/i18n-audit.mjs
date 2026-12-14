@@ -22,7 +22,7 @@ const FRONTEND = dirname(dirname(fileURLToPath(import.meta.url)))
 const SRC_DIR = join(FRONTEND, 'src')
 const BOOTSTRAP_DIR = join(SRC_DIR, 'i18n', 'bootstrap')
 const RUNTIME_DIR = join(FRONTEND, '..', 'res', 'i18n')
-// Keep each runtime filename and its plugin compatibility alias in one place.
+// 统一维护各语言的运行时文件名及插件兼容别名。
 const LOCALE_CATALOGS = {
   'zh-CN': { runtime: 'zh_CN' },
   'en-US': { runtime: 'en' },
