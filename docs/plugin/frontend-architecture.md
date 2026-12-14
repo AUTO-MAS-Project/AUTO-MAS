@@ -189,7 +189,7 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 2. **不自己实现 `usePanel`**。`shared/` 里出现 `saveConfig` / `update` 的本地实现即违规（把 `panel-sdk.d.ts` 复制到 `env.d.ts` 除外）。
 3. **不新建写队列**。除 `useSaveQueue` 外任何模块出现 promise 链串行配置写入，即违规。
 4. **宿主不出现下游名字**。`frontend/src/{host,components,utils,plugins}/` 下不得新增 `pluginId` / `scriptType` / `planType` / 游戏名硬编码（`components/satellite/` 彩蛋与 `views/` 内插件中心除外）。
-5. **词表三份键集完全相等**：推荐文件名为 `i18n/{zh-CN,en-US,ja-JP}.json`（后端同时接受兼容名 `zh_CN.json` / `en.json` / `ja.json`，新文件用推荐名）。
+5. **词表键集保持一致**：基础词表为 `i18n/{zh-CN,en-US,ja-JP}.json`，提供繁中时另加同键集的 `i18n/zh-TW.json`。宿主接受下划线兼容名 `zh_CN.json` / `zh_TW.json` 和旧名 `en.json` / `ja.json`，新文件请用推荐名。
 6. **词表审计三层输入，叠加层只进审计**：主仓词表审计输入分三层，后一层覆盖前一层同键：第一层为宿主 `res/i18n` 与主仓 `plugins/*/src/*/i18n`；第二层为 `tests/requirements-plugins.txt` 锁定的已发布 wheel；第三层为 `tests/plugin-i18n/` 增量叠加层。叠加层只进审计、不进运行时，`I18nManager` 不得读取。叠加层只放锁定 wheel 尚未提供、且当前宿主检出仍在引用的 `plugins.*` 键，禁止整包拷贝，禁止把插件键加回宿主 `res/i18n`。锁表只在正式发版后更新；发版并更新锁表后必须删掉已被新 wheel 覆盖的叠加层键，该插件若已无剩余增量则删除其目录和 manifest 条目。
 7. **样式不出作用域**：非 SFC scoped 的 CSS 必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 内。
 8. **不新增 `ui_blocks`**。新页面一律走 `pages` + `bindings`。

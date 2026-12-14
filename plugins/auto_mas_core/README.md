@@ -1,14 +1,17 @@
 <!-- auto-mas:i18n
 {
   "display_name_i18n": {
+    "zh_TW": "AUTO-MAS 核心",
     "zh_CN": "AUTO-MAS 核心",
     "en": "AUTO-MAS Core"
   },
   "description_i18n": {
+    "zh_TW": "AUTO-MAS 核心系統外掛與開發者 SDK",
     "zh_CN": "AUTO-MAS 核心系统插件与开发者 SDK",
     "en": "AUTO-MAS core system plugin and developer SDK"
   },
   "tags_i18n": {
+    "zh_TW": ["核心","SDK"],
     "zh_CN": [
       "核心",
       "SDK"
