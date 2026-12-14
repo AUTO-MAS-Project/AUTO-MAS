@@ -5,7 +5,9 @@ import { useHomeActivitySource } from './useHomeActivitySource'
 /** 与后端 Reverse1999ActivityService 对齐的请求超时 */
 const FETCH_TIMEOUT_MS = 20_000
 
-const SOURCE_URL = 'https://api.1999.fan/api/data/activity/cn.json'
+// 活动表由上游 M9A 项目维护（原 api.1999.fan 已失效）
+const SOURCE_URL =
+  'https://raw.githubusercontent.com/MAA1999/M9A/refs/heads/main/data/activity/cn.json'
 const DISPLAY_NAME = '1999'
 const BANNER_URL = 'https://re.bluepoch.com/assets/img/BG.jpg'
 
