@@ -751,6 +751,7 @@ def test_cold_start_rejects_legacy_oknte_without_plugin(tmp_path):
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
+from importlib import metadata
 import shutil
 import sqlite3
 import sys
@@ -775,6 +776,10 @@ queue = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a205"
 first = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a206"
 second = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a207"
 fixture = Path(sys.argv[1])
+distribution = next(
+    item for item in metadata.distributions(path=[str(fixture)])
+    if item.metadata["Name"] == "auto-mas-oknte-adapter"
+)
 
 async def recover():
     # 只模拟装包传输。宿主发现、身份检查、启用和旧配置接手使用配套 wheel。
@@ -787,7 +792,7 @@ async def recover():
         site = uv.site_dir()
         for name in (
             "auto_mas_oknte_adapter",
-            "auto_mas_oknte_adapter-0.1.1.dist-info",
+            f"auto_mas_oknte_adapter-{distribution.version}.dist-info",
         ):
             shutil.copytree(fixture / name, site / name)
         return False
@@ -801,7 +806,7 @@ async def recover():
             await Config.check_data(prepare_plugins=Plugin.initialize)
             assert calls == ["auto-mas-oknte-adapter>=0.1.1"]
             record = Config.plugin_registry.by_name("oknte_adapter")
-            assert record.info.version == "0.1.1"
+            assert record.info.version == distribution.version
             assert Config.ScriptConfig[general].Info.Name == "原通用托管"
             adapter = Config.ScriptConfig[script]
             account = adapter.UserData[user]

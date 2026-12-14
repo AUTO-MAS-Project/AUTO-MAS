@@ -1,35 +1,34 @@
 import { Service } from '@/api'
+import { MaaPrivateApi } from '@/plugins/maaApi'
 import { apiOutcome, observeFeature } from '@/utils/featureAnalytics'
 
 /** 专项独有的导入、保存和实例入口；读接口继承原客户端，不增加观测。 */
 export class AdapterSetupService extends Service {
-  static override importInfrastructureApiScriptsUserInfrastructurePost = (
-    ...args: Parameters<typeof Service.importInfrastructureApiScriptsUserInfrastructurePost>
+  static importInfrastructureApiScriptsUserInfrastructurePost = (
+    ...args: Parameters<typeof MaaPrivateApi.importInfrastructure>
   ) =>
     observeFeature(
       'adapter_setup_finished',
       { script_type: 'MAA', operation_kind: 'import', engine_kind: 'unknown' },
-      () => Service.importInfrastructureApiScriptsUserInfrastructurePost(...args),
+      () => MaaPrivateApi.importInfrastructure(...args),
       apiOutcome
     )
-  static override setInfrastPlanSelectApiScriptsUserInfrastructurePlanSelectPost = (
-    ...args: Parameters<
-      typeof Service.setInfrastPlanSelectApiScriptsUserInfrastructurePlanSelectPost
-    >
+  static setInfrastPlanSelectApiScriptsUserInfrastructurePlanSelectPost = (
+    ...args: Parameters<typeof MaaPrivateApi.selectInfrastructurePlan>
   ) =>
     observeFeature(
       'adapter_setup_finished',
       { script_type: 'MAA', operation_kind: 'save', engine_kind: 'unknown' },
-      () => Service.setInfrastPlanSelectApiScriptsUserInfrastructurePlanSelectPost(...args),
+      () => MaaPrivateApi.selectInfrastructurePlan(...args),
       apiOutcome
     )
-  static override parseMaaCultivateImportApiScriptsMaaCultivateImportPost = (
-    ...args: Parameters<typeof Service.parseMaaCultivateImportApiScriptsMaaCultivateImportPost>
+  static parseMaaCultivateImportApiScriptsMaaCultivateImportPost = (
+    ...args: Parameters<typeof MaaPrivateApi.parseCultivateImport>
   ) =>
     observeFeature(
       'adapter_setup_finished',
       { script_type: 'MAA', operation_kind: 'preview', engine_kind: 'unknown' },
-      () => Service.parseMaaCultivateImportApiScriptsMaaCultivateImportPost(...args),
+      () => MaaPrivateApi.parseCultivateImport(...args),
       apiOutcome
     )
 }

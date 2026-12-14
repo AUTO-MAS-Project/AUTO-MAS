@@ -36,5 +36,5 @@ export type ScriptCreateOut = {
     /**
      * 托管配置数据
      */
-    data: (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | MaaConfig | OkwwConfig | ZzzOdConfig | WhimboxConfig | SrcConfig | BetterGIConfig | HSRConfig | MaaFWConfig | M9AConfig | MSSConfig);
+    data: (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | BetterGIConfig | HSRConfig | M9AConfig | MaaConfig | MaaFWConfig | MSSConfig | OkwwConfig | SrcConfig | WhimboxConfig | ZzzOdConfig);
 };

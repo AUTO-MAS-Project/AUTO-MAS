@@ -201,9 +201,14 @@ def _task_running() -> bool:
 
         return any(
             info.mode == "AutoProxy"
-            and info.current_index >= 0
-            and info.script_list[info.current_index].info.execution_session.kind
-            == "main"
+            and (
+                info._extra_script_running
+                or (
+                    info.current_index >= 0
+                    and info.script_list[info.current_index].info.execution_session.kind
+                    == "main"
+                )
+            )
             for info in TaskManager.task_info.values()
         )
     except Exception as exc:

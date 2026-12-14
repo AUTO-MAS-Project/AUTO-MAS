@@ -141,12 +141,8 @@ class ExecutionSessionManager:
     ) -> None:
         slot = self._slots.get(target)
         if slot:
-            if not attached:
-                if keep is True and slot.origin == "task_created":
-                    slot.origin = "manual_opened"
-                elif keep is False and slot.origin == "manual_opened":
-                    # 关闭有任务的预览时，任务收尾后重新交给空闲策略。
-                    slot.origin = "task_created"
+            # 预览显示/后台保持只改变连接状态，不改变真实创建来源。
+            # 任务创建的会话仍由任务结束回收，手动创建或接管的会话保持原归属。
             slot.preview_attached = attached
             self._schedule(target, slot)
 
@@ -314,8 +310,22 @@ class ExecutionSessionManager:
         for slot in self._slots.values():
             if not slot.ready.done():
                 slot.cancel.set()
-        for target in list(self._slots):
-            result = await self.request_close(target, mode=None, force=True)
+        for target, slot in list(self._slots.items()):
+            # 立即进入关闭态；尚未就绪的任务会话在 _close 内确认是否接管。
+            mode: CloseMode | None
+            if slot.origin in ("adopted", "manual_opened"):
+                mode = "disconnect"
+            elif not slot.ready.done():
+                mode = None
+            elif (
+                not slot.ready.cancelled()
+                and slot.ready.exception() is None
+                and slot.ready.result().adopted
+            ):
+                mode = "disconnect"
+            else:
+                mode = "logoff"
+            result = await self.request_close(target, mode=mode, force=True)
             if not result.closed:
                 raise SessionUnavailable(result.reason)
 
@@ -357,7 +367,11 @@ class ExecutionSessionManager:
             return CloseResult(True)
         try:
             if mode is None:
-                mode = "disconnect" if session.adopted else "logoff"
+                mode = (
+                    "disconnect"
+                    if slot.origin in ("adopted", "manual_opened") or session.adopted
+                    else "logoff"
+                )
             result = await slot.provider.request_close(
                 session.session_id, mode=mode, force=force
             )

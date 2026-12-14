@@ -17,7 +17,6 @@ import type { PluginConfigUpdateOut } from '../models/PluginConfigUpdateOut';
 import type { QueueItemReorderIn } from '../models/QueueItemReorderIn';
 import type { QueueItemUpdateIn } from '../models/QueueItemUpdateIn';
 import type { QueueUpdateIn } from '../models/QueueUpdateIn';
-import type { ScriptDeleteIn } from '../models/ScriptDeleteIn';
 import type { ScriptReorderIn } from '../models/ScriptReorderIn';
 import type { ScriptTemplateImportIn } from '../models/ScriptTemplateImportIn';
 import type { ScriptUpdateIn } from '../models/ScriptUpdateIn';
@@ -25,86 +24,13 @@ import type { SettingUpdateIn } from '../models/SettingUpdateIn';
 import type { TimeSetReorderIn } from '../models/TimeSetReorderIn';
 import type { TimeSetUpdateIn } from '../models/TimeSetUpdateIn';
 import type { ToolsUpdateIn } from '../models/ToolsUpdateIn';
-import type { UserInfrastPlanSelectIn } from '../models/UserInfrastPlanSelectIn';
-import type { UserInfrastPlanSelectOut } from '../models/UserInfrastPlanSelectOut';
 import type { UserReorderIn } from '../models/UserReorderIn';
-import type { UserSetIn } from '../models/UserSetIn';
 import type { UserUpdateIn } from '../models/UserUpdateIn';
 import type { WebhookUpdateIn_WebhookInput_ } from '../models/WebhookUpdateIn_WebhookInput_';
 import type { CancelablePromise } from '../core/CancelablePromise';
 import { OpenAPI } from '../core/OpenAPI';
 import { request as __request } from '../core/request';
 export class UpdateService {
-    /**
-     * 提交目录项的安装触发器
-     * 按目录配置类型校验并保存局部补丁，命令身份由独立操作入口提供。
-     * @param requestBody
-     * @param locale
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updatePluginCatalogApiPluginCatalogUpdatePost(
-        requestBody: PluginCatalogUpdateIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_catalog/update',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 修改插件自有配置（凭注册表项定位）
-     * 按插件实际配置类型校验并保存局部补丁，返回配置更新结果。
-     * @param requestBody
-     * @param locale
-     * @returns PluginConfigUpdateOut Successful Response
-     * @throws ApiError
-     */
-    public static updatePluginConfigApiPluginConfigUpdatePost(
-        requestBody: PluginConfigUpdateIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginConfigUpdateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_config/update',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 更新工具配置
-     * 更新工具配置
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updateToolsApiToolsUpdatePost(
-        requestBody: ToolsUpdateIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
     /**
      * 更新托管配置信息
      * @param requestBody
@@ -429,6 +355,26 @@ export class UpdateService {
         });
     }
     /**
+     * 更新工具配置
+     * 更新工具配置
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static updateToolsApiToolsUpdatePost(
+        requestBody: ToolsUpdateIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
      * 更新配置
      * 更新配置
      * @param requestBody
@@ -468,17 +414,23 @@ export class UpdateService {
         });
     }
     /**
-     * 导入基建配置文件
+     * 提交目录项的安装触发器
+     * 按目录配置类型校验并保存局部补丁，命令身份由独立操作入口提供。
      * @param requestBody
+     * @param locale
      * @returns OutBase Successful Response
      * @throws ApiError
      */
-    public static importInfrastructureApiScriptsUserInfrastructurePost(
-        requestBody: UserSetIn,
+    public static updatePluginCatalogApiPluginCatalogUpdatePost(
+        requestBody: PluginCatalogUpdateIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/scripts/user/infrastructure',
+            url: '/api/plugin_catalog/update',
+            query: {
+                'locale': locale,
+            },
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -487,36 +439,23 @@ export class UpdateService {
         });
     }
     /**
-     * 设置基建班次
+     * 修改插件自有配置（凭注册表项定位）
+     * 按插件实际配置类型校验并保存局部补丁，返回配置更新结果。
      * @param requestBody
-     * @returns UserInfrastPlanSelectOut Successful Response
+     * @param locale
+     * @returns PluginConfigUpdateOut Successful Response
      * @throws ApiError
      */
-    public static setInfrastPlanSelectApiScriptsUserInfrastructurePlanSelectPost(
-        requestBody: UserInfrastPlanSelectIn,
-    ): CancelablePromise<UserInfrastPlanSelectOut> {
+    public static updatePluginConfigApiPluginConfigUpdatePost(
+        requestBody: PluginConfigUpdateIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/scripts/user/infrastructure/plan-select',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
+            url: '/api/plugin_config/update',
+            query: {
+                'locale': locale,
             },
-        });
-    }
-    /**
-     * 手动刷新 MAA 养成材料数据与干员目录
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static refreshMaaCultivateDataApiScriptsMaaCultivateRefreshPost(
-        requestBody: ScriptDeleteIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/maa/cultivate/refresh',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

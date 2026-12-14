@@ -5,6 +5,7 @@
 import type { MaaFWConfig_action } from './MaaFWConfig_action';
 import type { MaaFWConfig_Device } from './MaaFWConfig_Device';
 import type { MaaFWConfig_Embedded } from './MaaFWConfig_Embedded';
+import type { MaaFWConfig_execution_session } from './MaaFWConfig_execution_session';
 import type { MaaFWConfig_Game } from './MaaFWConfig_Game';
 import type { MaaFWConfig_Info } from './MaaFWConfig_Info';
 import type { MaaFWConfig_plugin_game } from './MaaFWConfig_plugin_game';
@@ -16,6 +17,10 @@ import type { MaaFWConfig_ui } from './MaaFWConfig_ui';
 import type { MaaFWConfig_Update } from './MaaFWConfig_Update';
 export type MaaFWConfig = {
     ui?: (MaaFWConfig_ui | null);
+    /**
+     * 执行会话
+     */
+    execution_session?: (MaaFWConfig_execution_session | null);
     /**
      * 游戏与设备
      */

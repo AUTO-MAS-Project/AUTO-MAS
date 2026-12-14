@@ -9,10 +9,9 @@ import {
   type ScriptGetOut,
   type ScriptCreateIn,
   type ScriptReorderIn,
-  type ScriptMirrorCdkData,
-  GetService,
   Service,
 } from '@/api'
+import { MaaPrivateApi, type ScriptMirrorCdkData } from '@/plugins/maaApi'
 import type { ScriptDetail, ScriptType } from '@/types/script'
 import { fetchPluginScriptTypes } from './usePluginScriptTypes'
 import { useAudioPlayer } from '@/composables/useAudioPlayer'
@@ -89,10 +88,7 @@ export function useScriptApi() {
 
   const queryMirrorCdk = async (cdk: string): Promise<ScriptMirrorCdkData> => {
     try {
-      const response = await GetService.queryScriptMirrorCdkApiScriptsMirrorCdkPost({
-        type: 'MAA',
-        cdk,
-      })
+      const response = await MaaPrivateApi.queryMirrorCdk(cdk)
       if (response.code === 200) return response.data
     } catch {
       // 查询失败只显示状态，不把可能携带凭据的异常写入日志。

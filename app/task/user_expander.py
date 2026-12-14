@@ -267,7 +267,11 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                                 user, status="异常", reason=str(error)
                             )
                             await record_resource_failure(
-                                self.script_info, user, stage="账号", error=error
+                                self.script_info,
+                                user,
+                                stage="账号",
+                                error=error,
+                                history=getattr(self, "history", None),
                             )
                             continue
                 worker = self.build_worker(

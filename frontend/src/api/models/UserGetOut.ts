@@ -40,5 +40,5 @@ export type UserGetOut = {
     /**
      * 账号数据字典, key来自于index列表的uid
      */
-    data: Record<string, (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | MaaUserConfig | OkwwUserConfig | ZzzOdUserConfig | WhimboxUserConfig | SrcUserConfig | BetterGIUserConfig | HSRUserConfig | MaaFWUserConfig | M9AUserConfig | MSSUserConfig)>;
+    data: Record<string, (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | BetterGIUserConfig | HSRUserConfig | M9AUserConfig | MaaUserConfig | MaaFWUserConfig | MSSUserConfig | OkwwUserConfig | SrcUserConfig | WhimboxUserConfig | ZzzOdUserConfig)>;
 };

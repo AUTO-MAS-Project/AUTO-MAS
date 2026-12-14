@@ -64,6 +64,55 @@ def change_client(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stopping", [False, True])
+async def test_stop_retry_clears_error_and_cancels_login_prompt(
+    scheduler, monkeypatch, stopping
+):
+    from app.execution_session import child_provider
+
+    manager = scheduler[0]
+    monkeypatch.setattr(core, "TaskManager", manager)
+    monkeypatch.setattr(type(manager), "stopping_all", property(lambda self: stopping))
+    gate = change_drain._ChangeGate()
+    gate.begin("update", "wait")
+    gate._active = change_drain.replace(gate.active, policy="stop")
+    gate._stop_error = "上次停止失败"
+    monkeypatch.setattr(child_provider, "prompt", {"id": "pending-login"})
+    answer = asyncio.get_running_loop().create_future()
+    monkeypatch.setattr(child_provider, "_answer", answer)
+
+    gate.upgrade_to_stop("update")
+    assert gate.snapshot()["stopError"] is None
+    assert answer.done() and answer.result() is None
+
+
+@pytest.mark.asyncio
+async def test_stop_retry_does_not_start_session_shutdown_during_state_check(
+    scheduler, monkeypatch
+):
+    from app import execution_session
+
+    monkeypatch.setattr(core, "TaskManager", scheduler[0])
+    gate = change_drain._ChangeGate()
+    gate.begin("update", "wait")
+    gate._active = change_drain.replace(gate.active, policy="stop")
+    closing = AsyncMock()
+    sessions = SimpleNamespace(active=True, shutdown=closing)
+    monkeypatch.setattr(execution_session, "sessions", sessions)
+    gate.upgrade_to_stop("update")
+    # 状态检查不启动异步收尾，轮询仍按既有契约发起且只发起一次。
+    assert gate._draining_sessions is None
+    assert gate.snapshot()["isDrained"] is False
+    pending = gate._draining_sessions
+    assert gate.snapshot()["isDrained"] is False
+    assert gate._draining_sessions is pending
+    await pending
+    closing.assert_awaited_once()
+    sessions.active = False
+    assert gate.is_drained
+
+
+@pytest.mark.asyncio
 async def test_backup_requires_drained_owner_and_distinguishes_flush_failure(
     scheduler, change_client, monkeypatch, tmp_path
 ):

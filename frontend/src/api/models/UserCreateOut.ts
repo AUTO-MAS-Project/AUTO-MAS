@@ -36,5 +36,5 @@ export type UserCreateOut = {
     /**
      * 账号配置数据
      */
-    data: (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | MaaUserConfig | OkwwUserConfig | ZzzOdUserConfig | WhimboxUserConfig | SrcUserConfig | BetterGIUserConfig | HSRUserConfig | MaaFWUserConfig | M9AUserConfig | MSSUserConfig);
+    data: (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | BetterGIUserConfig | HSRUserConfig | M9AUserConfig | MaaUserConfig | MaaFWUserConfig | MSSUserConfig | OkwwUserConfig | SrcUserConfig | WhimboxUserConfig | ZzzOdUserConfig);
 };

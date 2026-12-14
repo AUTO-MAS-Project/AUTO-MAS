@@ -8,7 +8,7 @@ export type ZzzOdConfig_plugin_game = {
      */
     readonly unavailable_reason?: (string | null);
     /**
-     * 游戏目标；- 表示未选择
+     * 游戏客户端
      */
     game_id?: (string | null);
     /**

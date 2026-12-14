@@ -3,6 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { MaaEndConfig_action } from './MaaEndConfig_action';
+import type { MaaEndConfig_execution_session } from './MaaEndConfig_execution_session';
 import type { MaaEndConfig_Game } from './MaaEndConfig_Game';
 import type { MaaEndConfig_Info } from './MaaEndConfig_Info';
 import type { MaaEndConfig_plugin_game } from './MaaEndConfig_plugin_game';
@@ -12,6 +13,10 @@ import type { MaaEndConfig_ui } from './MaaEndConfig_ui';
 import type { MaaEndConfig_Update } from './MaaEndConfig_Update';
 export type MaaEndConfig = {
     ui?: (MaaEndConfig_ui | null);
+    /**
+     * 执行会话
+     */
+    execution_session?: (MaaEndConfig_execution_session | null);
     game?: (MaaEndConfig_plugin_game | null);
     /**
      * 原生配置操作

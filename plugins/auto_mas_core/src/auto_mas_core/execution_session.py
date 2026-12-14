@@ -7,6 +7,7 @@ from app.execution_session.child_session.preview import (
     desktop_frames,
 )
 from app.execution_session.errors import SessionUnavailable
+from app.execution_session.services import is_worker
 
 __all__ = [
     "ExecutionSessionSpec",
@@ -14,4 +15,5 @@ __all__ = [
     "authenticated_local_tool",
     "connected_session_id",
     "desktop_frames",
+    "is_worker",
 ]

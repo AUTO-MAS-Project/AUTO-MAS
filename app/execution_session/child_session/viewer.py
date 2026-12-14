@@ -129,6 +129,8 @@ class RdpViewer:
         self.remote_size: tuple[int, int] | None = None
         self.started = time.monotonic()
         self.closing = False
+        self._tick_due = False
+        self._disconnect_seen = False
         self.window_state = "visible" if owner is not None else "hidden"
         self.phase = "connecting"
         self.last_observation: tuple | None = None
@@ -431,6 +433,9 @@ class RdpViewer:
         return bool(moved)
 
     def queue_event(self, name: str, *args: int) -> None:
+        if name == "disconnected":
+            # 关闭时仍需接收 STA 断开确认，但不能再向宿主报告运行态变化。
+            self._disconnect_seen = True
         if not self.closing:
             self.event_queue.put((name, args))
             post = bind(
@@ -611,7 +616,7 @@ class RdpViewer:
                 self.handle_events()
                 return 0
             elif message == WM_TIMER:
-                self.tick()
+                self._tick_due = True
                 return 0
         except Exception as exc:
             self.report(
@@ -756,19 +761,86 @@ class RdpViewer:
                     pass
             translate(C.byref(message))
             dispatch(C.byref(message))
+            if self._tick_due and not self.closing:
+                self._tick_due = False
+                # tick 可关闭 ActiveX；必须在窗口过程返回后执行，避免同步销毁重入。
+                try:
+                    self.tick()
+                except Exception as exc:
+                    self.report(
+                        "viewer_error",
+                        code=type(exc).__name__,
+                        nativeCode=getattr(exc, "winerror", None),
+                    )
+                    self.phase = "disconnected"
+                    self.report(
+                        "state",
+                        state=self.phase,
+                        code="viewer_failed",
+                        sessionId=self.session_id,
+                    )
+
+    def _wait_disconnected(self) -> None:
+        from comtypes import COMError
+
+        peek = bind(
+            user32,
+            "PeekMessageW",
+            W.BOOL,
+            C.POINTER(W.MSG),
+            W.HWND,
+            W.UINT,
+            W.UINT,
+            W.UINT,
+        )
+        translate = bind(user32, "TranslateMessage", W.BOOL, C.POINTER(W.MSG))
+        dispatch = bind(user32, "DispatchMessageW", C.c_ssize_t, C.POINTER(W.MSG))
+        deadline = time.monotonic() + 5
+        message = W.MSG()
+        while not self._disconnect_seen and time.monotonic() < deadline:
+            try:
+                if self.rdp is None or int(self.rdp.Connected) == 0:
+                    return
+            except COMError:
+                # 控件已失去 COM 连接时不再访问其状态。
+                return
+            if peek(C.byref(message), None, 0, 0, 1):  # PM_REMOVE
+                translate(C.byref(message))
+                dispatch(C.byref(message))
+            else:
+                time.sleep(0.01)
 
     def close(self) -> None:
+        from comtypes import COMError
+
+        if self.closing:
+            return
         self.closing = True
+        self._tick_due = False
+        self.report("viewer_step", step="close_start")
+        if self.preview:
+            bind(user32, "KillTimer", W.BOOL, W.HWND, C.c_size_t)(self.preview, 1)
         try:
-            if self.rdp is not None and self.rdp.Connected:
-                self.rdp.Disconnect()
+            if self.rdp is not None:
+                try:
+                    connected = int(self.rdp.Connected) != 0
+                except COMError:
+                    connected = False
+                if connected:
+                    self.report("viewer_step", step="close_disconnect_start")
+                    self.rdp.Disconnect()
+                    self.report("viewer_step", step="close_disconnect_returned")
+                    self.report("viewer_step", step="close_wait_disconnected")
+                    self._wait_disconnected()
         finally:
             try:
                 if self.events is not None:
+                    self.report("viewer_step", step="close_events_disconnect")
                     self.events.disconnect()
             finally:
                 self.events = self.active_object = self.rdp = None
                 if self.preview:
+                    self.report("viewer_step", step="close_destroy_window")
                     destroy = bind(user32, "DestroyWindow", W.BOOL, W.HWND)
                     destroy(self.preview)
                     self.preview = self.host = None
@@ -776,3 +848,4 @@ class RdpViewer:
                     user32, "UnregisterClassW", W.BOOL, W.LPCWSTR, W.HINSTANCE
                 )
                 unregister(WINDOW_CLASS, self.instance)
+                self.report("viewer_step", step="close_done")

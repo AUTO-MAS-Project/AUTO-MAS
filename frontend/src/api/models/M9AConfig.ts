@@ -5,6 +5,7 @@
 import type { M9AConfig_action } from './M9AConfig_action';
 import type { M9AConfig_Device } from './M9AConfig_Device';
 import type { M9AConfig_Embedded } from './M9AConfig_Embedded';
+import type { M9AConfig_execution_session } from './M9AConfig_execution_session';
 import type { M9AConfig_Game } from './M9AConfig_Game';
 import type { M9AConfig_Info } from './M9AConfig_Info';
 import type { M9AConfig_plugin_game } from './M9AConfig_plugin_game';
@@ -16,6 +17,10 @@ import type { M9AConfig_ui } from './M9AConfig_ui';
 import type { M9AConfig_Update } from './M9AConfig_Update';
 export type M9AConfig = {
     ui?: (M9AConfig_ui | null);
+    /**
+     * 执行会话
+     */
+    execution_session?: (M9AConfig_execution_session | null);
     /**
      * 游戏与设备
      */

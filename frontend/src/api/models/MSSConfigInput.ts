@@ -5,6 +5,7 @@
 import type { MSSConfig_actionInput } from './MSSConfig_actionInput';
 import type { MSSConfig_DeviceInput } from './MSSConfig_DeviceInput';
 import type { MSSConfig_EmbeddedInput } from './MSSConfig_EmbeddedInput';
+import type { MSSConfig_execution_sessionInput } from './MSSConfig_execution_sessionInput';
 import type { MSSConfig_GameInput } from './MSSConfig_GameInput';
 import type { MSSConfig_InfoInput } from './MSSConfig_InfoInput';
 import type { MSSConfig_plugin_gameInput } from './MSSConfig_plugin_gameInput';
@@ -13,6 +14,10 @@ import type { MSSConfig_SelectionInput } from './MSSConfig_SelectionInput';
 import type { MSSConfig_TaskInput } from './MSSConfig_TaskInput';
 import type { MSSConfig_UpdateInput } from './MSSConfig_UpdateInput';
 export type MSSConfigInput = {
+    /**
+     * 执行会话
+     */
+    execution_session?: (MSSConfig_execution_sessionInput | null);
     /**
      * 游戏与设备
      */

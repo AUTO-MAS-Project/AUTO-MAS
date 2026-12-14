@@ -4,6 +4,7 @@
 /* eslint-disable */
 import type { HSRConfig_actionInput } from './HSRConfig_actionInput';
 import type { HSRConfig_CloudInput } from './HSRConfig_CloudInput';
+import type { HSRConfig_execution_sessionInput } from './HSRConfig_execution_sessionInput';
 import type { HSRConfig_GameInput } from './HSRConfig_GameInput';
 import type { HSRConfig_InfoInput } from './HSRConfig_InfoInput';
 import type { HSRConfig_ManagedInput } from './HSRConfig_ManagedInput';
@@ -15,6 +16,10 @@ import type { HSRConfig_TaskOptInput } from './HSRConfig_TaskOptInput';
 import type { HSRConfig_TaskSwitchInput } from './HSRConfig_TaskSwitchInput';
 import type { HSRConfig_UpdateInput } from './HSRConfig_UpdateInput';
 export type HSRConfigInput = {
+    /**
+     * 执行会话
+     */
+    execution_session?: (HSRConfig_execution_sessionInput | null);
     game?: (HSRConfig_plugin_gameInput | null);
     /**
      * 原生配置操作

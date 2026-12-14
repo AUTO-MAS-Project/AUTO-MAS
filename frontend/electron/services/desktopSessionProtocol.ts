@@ -70,7 +70,6 @@ export interface DesktopQueueResult {
   code: string
   label: string
   reason?:
-    | 'admin_required'
     | 'unsupported_config'
     | 'plugin_unavailable'
     | 'environment_change_pending'

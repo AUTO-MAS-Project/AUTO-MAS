@@ -24,5 +24,5 @@ export type ScriptUpdateIn = {
     /**
      * 托管更新数据
      */
-    data: (GeneralConfigInput | OkNteConfigInput | MaaEndConfigInput | BAAHConfigInput | MaaConfigInput | OkwwConfigInput | ZzzOdConfigInput | WhimboxConfigInput | SrcConfigInput | BetterGIConfigInput | HSRConfigInput | MaaFWConfigInput | M9AConfigInput | MSSConfigInput);
+    data: (GeneralConfigInput | OkNteConfigInput | MaaEndConfigInput | BAAHConfigInput | BetterGIConfigInput | HSRConfigInput | M9AConfigInput | MaaConfigInput | MaaFWConfigInput | MSSConfigInput | OkwwConfigInput | SrcConfigInput | WhimboxConfigInput | ZzzOdConfigInput);
 };

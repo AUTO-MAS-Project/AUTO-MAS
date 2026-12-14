@@ -1,7 +1,6 @@
 """「打开分身并启动任务」的单次选择。不修改托管、队列项或常规启动的会话设置。"""
 
 from dataclasses import dataclass
-from typing import Literal
 from uuid import UUID
 
 from app.execution_session import ExecutionSessionSpec
@@ -19,7 +18,7 @@ class Candidate:
     item_id: UUID
     script_id: UUID
     label: str
-    reason: Literal["unsupported_config", "admin_required", "plugin_unavailable"] | None
+    reason: ExecutionSessionReason | None
 
 
 async def preview(target: UUID) -> list[Candidate]:
@@ -72,12 +71,9 @@ async def launch(target: UUID, confirmed_main: set[tuple[UUID, UUID]]) -> UUID |
 
 async def query_task_reason(entry: object) -> ExecutionSessionReason | None:
     from app.core import Plugin
-    from app.utils import IS_ELEVATED
 
-    check = ExecutionSessionCheckContext(CHILD, IS_ELEVATED)
-    reason: (
-        Literal["unsupported_config", "admin_required", "plugin_unavailable"] | None
-    ) = "unsupported_config"
+    check = ExecutionSessionCheckContext(CHILD)
+    reason: ExecutionSessionReason | None = "unsupported_config"
     if isinstance(entry, ScriptEntry):
         try:
             with Plugin.execution_adapter(entry) as (decl, _):

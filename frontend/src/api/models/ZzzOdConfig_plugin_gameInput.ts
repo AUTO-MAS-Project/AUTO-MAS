@@ -4,7 +4,7 @@
 /* eslint-disable */
 export type ZzzOdConfig_plugin_gameInput = {
     /**
-     * 游戏目标；- 表示未选择
+     * 游戏客户端
      */
     game_id?: (string | null);
     /**

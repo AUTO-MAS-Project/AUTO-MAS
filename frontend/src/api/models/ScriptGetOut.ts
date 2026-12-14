@@ -40,5 +40,5 @@ export type ScriptGetOut = {
     /**
      * 托管数据字典, key来自于index列表的uid
      */
-    data: Record<string, (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | MaaConfig | OkwwConfig | ZzzOdConfig | WhimboxConfig | SrcConfig | BetterGIConfig | HSRConfig | MaaFWConfig | M9AConfig | MSSConfig)>;
+    data: Record<string, (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | BetterGIConfig | HSRConfig | M9AConfig | MaaConfig | MaaFWConfig | MSSConfig | OkwwConfig | SrcConfig | WhimboxConfig | ZzzOdConfig)>;
 };

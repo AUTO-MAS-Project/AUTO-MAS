@@ -13,6 +13,7 @@ from app.execution_session import (
     ExecutionSessionManager,
     ExecutionSessionSpec,
 )
+from app.execution_session.errors import SessionUnavailable
 from app.execution_session.types import (
     CloseResult,
     EnvironmentProbeResult,
@@ -22,6 +23,179 @@ from app.execution_session.types import (
 child = ExecutionSessionSpec.resolve("child_session")
 ready = ReadySession(child, 7, "test", 42)
 windows = pytest.mark.skipif(sys.platform != "win32", reason="Windows 会话")
+
+
+@windows
+@pytest.mark.parametrize("completion", ["event", "connected", "com_error", "timeout"])
+def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
+    monkeypatch, completion
+):
+    import itertools
+    import queue
+
+    from comtypes import COMError
+
+    from app.execution_session.child_session import viewer as module
+
+    viewer = object.__new__(module.RdpViewer)
+    viewer.preview, viewer.host, viewer.instance = 1, 2, 3
+    viewer.closing = viewer._tick_due = viewer._disconnect_seen = False
+    viewer.active_object = None
+    viewer.event_queue = queue.SimpleQueue()
+    reports, calls = [], []
+    viewer.report = lambda event, **data: reports.append((event, data))
+    inside = False
+    done = False
+    state = {"complete": False, "peek": 0}
+
+    class Rdp:
+        @property
+        def Connected(self):
+            if state["complete"] and completion == "com_error":
+                raise COMError(-1, "disconnected", None)
+            return int(not state["complete"] or completion in ("event", "timeout"))
+
+        def Disconnect(self):
+            assert not inside
+            calls.append("disconnect")
+
+    viewer.rdp = Rdp()
+
+    def detach_events():
+        assert state["complete"] or completion == "timeout"
+        assert viewer.rdp is not None
+        calls.append("events_disconnect")
+
+    viewer.events = SimpleNamespace(disconnect=detach_events)
+
+    def get_message(pointer, *args):
+        pointer._obj.message = module.WM_TIMER
+        return 1
+
+    def peek_message(pointer, *args):
+        state["peek"] += 1
+        if state["peek"] == 1 or completion == "timeout":
+            return 0
+        pointer._obj.message = 123
+        return 1
+
+    def dispatch(pointer):
+        nonlocal inside
+        inside = True
+        try:
+            if pointer._obj.message == module.WM_TIMER:
+                viewer.on_message(viewer.preview, module.WM_TIMER, 1, 0)
+                assert calls == []  # timer handler never invokes tick/close
+            else:
+                calls.append("disconnect_callback")
+                state["complete"] = True
+                if completion == "event":
+                    module.RdpEvents(viewer).OnDisconnected(0)
+                    assert viewer._disconnect_seen
+        finally:
+            inside = False
+        return 0
+
+    def destroy(hwnd):
+        assert not inside
+        assert viewer.rdp is viewer.events is viewer.active_object is None
+        calls.append("destroy")
+        return 1
+
+    functions = {
+        "GetMessageW": get_message,
+        "PeekMessageW": peek_message,
+        "DispatchMessageW": dispatch,
+        "TranslateMessage": lambda *args: 1,
+        "KillTimer": lambda *args: calls.append("kill_timer"),
+        "DestroyWindow": destroy,
+        "UnregisterClassW": lambda *args: calls.append("unregister"),
+    }
+    monkeypatch.setattr(
+        module,
+        "bind",
+        lambda library, name, *args: functions.get(name, lambda *args: 0),
+    )
+    monkeypatch.setattr(module.time, "sleep", lambda delay: calls.append("sleep"))
+    if completion == "timeout":
+        monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
+        clock = itertools.count()
+
+    def tick():
+        nonlocal done
+        assert not inside
+        viewer.close()
+        done = True
+
+    viewer.tick = tick
+    viewer.pump_until(lambda: done)
+    assert calls[:3] == ["kill_timer", "disconnect", "sleep"]
+    assert calls[-3:] == ["events_disconnect", "destroy", "unregister"]
+    assert calls.count("sleep") <= 5
+    assert viewer.event_queue.empty()
+    assert [data["step"] for event, data in reports if event == "viewer_step"] == [
+        "close_start",
+        "close_disconnect_start",
+        "close_disconnect_returned",
+        "close_wait_disconnected",
+        "close_events_disconnect",
+        "close_destroy_window",
+        "close_done",
+    ]
+    assert not any(event == "state" for event, _ in reports)
+
+
+@windows
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [TimeoutError, SessionUnavailable, OSError])
+@pytest.mark.parametrize("outcome", ["gone", "logoff", "remains", "disconnect"])
+async def test_failed_close_command_stops_host_and_confirms_logoff(
+    monkeypatch, failure, outcome
+):
+    from app.execution_session.child_session import native, preview
+
+    provider = ChildSessionProvider()
+    provider.session = ready
+    provider.unmanaged = AsyncMock(return_value=())
+    provider._command = AsyncMock(side_effect=failure("host stuck"))
+    monkeypatch.setattr(provider, "is_active", lambda: True)
+    monkeypatch.setattr(preview, "stop_previews", AsyncMock())
+    calls = []
+    current = None if outcome == "gone" else 7
+
+    async def shutdown():
+        calls.append("shutdown")
+        provider.session = None
+
+    def child_session():
+        assert calls[0] == "shutdown"
+        calls.append("query")
+        return current
+
+    def logoff(session_id):
+        nonlocal current
+        assert session_id == 7 and calls[0] == "shutdown"
+        calls.append("logoff")
+        if outcome == "logoff":
+            current = None
+
+    provider._shutdown = AsyncMock(side_effect=shutdown)
+    monkeypatch.setattr(native, "child_session", child_session)
+    monkeypatch.setattr(native, "logoff_child", logoff)
+    result = await provider.request_close(
+        7, mode="disconnect" if outcome == "disconnect" else "logoff"
+    )
+    provider._shutdown.assert_awaited_once()
+    assert result == (
+        CloseResult(False, "logoff_failed")
+        if outcome == "remains"
+        else CloseResult(True)
+    )
+    assert ("logoff" in calls) is (outcome in ("logoff", "remains"))
+    if outcome == "disconnect":
+        assert calls == ["shutdown"]
+    else:
+        provider.unmanaged.assert_awaited_once()
 
 
 def registered(policy="logoff", adopted=False):
@@ -62,7 +236,7 @@ async def test_idle_close_after_queue_reuse_and_preview_detach(policy):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("manual", "adopted", "mode"),
-    [(True, False, "logoff"), (False, True, "disconnect")],
+    [(True, False, "disconnect"), (False, True, "disconnect")],
 )
 async def test_pinned_and_adopted_survive_idle(manual, adopted, mode):
     manager, provider = registered(adopted=adopted)
@@ -73,6 +247,42 @@ async def test_pinned_and_adopted_survive_idle(manual, adopted, mode):
     provider.request_close.assert_not_awaited()
     await manager.shutdown()
     provider.request_close.assert_awaited_once_with(7, mode=mode, force=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize("adopted", [False, True])
+async def test_shutdown_waits_for_ready_and_preserves_session_origin(manual, adopted):
+    manager, provider = registered(policy="keep")
+    started, stopping, complete = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def connect(target, *, cancel_event):
+        started.set()
+        await cancel_event.wait()
+        stopping.set()
+        await complete.wait()
+        return replace(ready, adopted=adopted)
+
+    provider.ensure_ready = connect
+    acquiring = asyncio.create_task(
+        manager.acquire_session_lease(child, preview=manual)
+    )
+    async with asyncio.timeout(3):
+        await started.wait()
+        closing = asyncio.create_task(manager.shutdown())
+        await stopping.wait()
+        from app.execution_session.errors import SessionConflict
+
+        with pytest.raises(SessionConflict):
+            await manager.acquire_session_lease(child)
+        complete.set()
+        lease = await acquiring
+        lease.release()
+        await closing
+    provider.request_close.assert_awaited_once_with(
+        7, mode="disconnect" if manual or adopted else "logoff", force=True
+    )
+    assert not manager.active
 
 
 @pytest.mark.asyncio
@@ -109,8 +319,15 @@ async def test_explicit_logoff_and_command_isolation(monkeypatch):
     assert provider.events.empty()
 
 
+@windows
 @pytest.mark.asyncio
-async def test_logoff_failed_event_does_not_invalidate_session(monkeypatch):
+async def test_logoff_failed_event_recovers_without_disconnected_invalidation(
+    monkeypatch,
+):
+    from unittest.mock import Mock
+
+    from app.execution_session.child_session import native
+
     provider = ChildSessionProvider()
     provider.session = ready
     lost = []
@@ -137,10 +354,14 @@ async def test_logoff_failed_event_does_not_invalidate_session(monkeypatch):
 
     monkeypatch.setattr(provider, "send", send)
     monkeypatch.setattr(provider, "is_active", lambda: True)
+    monkeypatch.setattr(native, "child_session", lambda: 7)
+    logoff = Mock()
+    monkeypatch.setattr(native, "logoff_child", logoff)
     result = await provider.request_close(7, mode="logoff", force=True)
     assert result == CloseResult(False, "logoff_failed")
     assert not lost
-    assert provider.session is ready
+    assert provider.session is None
+    logoff.assert_called_once_with(7)
 
 
 @pytest.mark.asyncio
@@ -302,6 +523,33 @@ async def test_unmanaged_apps_prevent_automatic_logoff(monkeypatch):
     result = await provider.request_close(7)
     assert result == CloseResult(False, "close_blocked", ("editor.exe",))
     assert provider.session is ready
+
+
+@pytest.mark.asyncio
+async def test_explicit_logoff_requires_force_for_unmanaged_apps(monkeypatch):
+    provider = ChildSessionProvider()
+    provider.session = ready
+    manager = ExecutionSessionManager(policy=lambda: "keep")
+    manager.register(provider)
+    monkeypatch.setattr(
+        provider, "probe_environment", lambda: EnvironmentProbeResult(True)
+    )
+    monkeypatch.setattr(provider, "ensure_ready", AsyncMock(return_value=ready))
+    monkeypatch.setattr(provider, "unmanaged", AsyncMock(return_value=("editor.exe",)))
+    monkeypatch.setattr(provider, "is_active", lambda: True)
+    close = AsyncMock(return_value={"state": "idle"})
+    monkeypatch.setattr(provider, "_command", close)
+    monkeypatch.setattr(provider, "_shutdown", AsyncMock())
+    async with await manager.acquire_session_lease(child, preview=True):
+        pass
+    assert await manager.request_close(
+        child, mode="logoff", force=False
+    ) == CloseResult(False, "close_blocked", ("editor.exe",))
+    close.assert_not_awaited()
+    assert manager.active
+    assert (await manager.request_close(child, mode="logoff", force=True)).closed
+    close.assert_awaited_once_with("close", "state", logoff=True)
+    assert not manager.active
 
 
 @windows

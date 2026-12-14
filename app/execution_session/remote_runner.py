@@ -6,10 +6,12 @@ import secrets
 import sys
 from contextlib import AsyncExitStack
 from dataclasses import asdict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import psutil
+from pydantic import SecretBytes, SecretStr
 
 from . import mirror
 from .errors import SessionUnavailable, SessionUnsupported
@@ -20,9 +22,205 @@ from .provider import WorkerHandle
 from .types import WorkerLaunchSpec
 
 if TYPE_CHECKING:
-    from app.config import LockTicket
-    from app.models.config import ScriptEntry, UserEntry
+    from app.config import ConfigEntry, LockTicket
+    from app.models.config import GlobalConfig, ScriptEntry, UserEntry
     from app.models.task import TaskScriptItem
+
+
+def sanitize_proxy_address(raw: str | None) -> str | None:
+    """仅放行不含凭据的规范代理地址，带 userinfo 或非法格式一律剥离为 None。"""
+    from app.core.config.manager import normalize_proxy_address
+
+    normalized = normalize_proxy_address(raw)
+    if not normalized:
+        return None
+    try:
+        parsed = urlsplit(normalized)
+    except ValueError:
+        return None
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return None
+    return normalized
+
+
+def _is_secret_type(annotation: object) -> bool:
+    if isinstance(annotation, type) and issubclass(
+        annotation, (SecretStr, SecretBytes)
+    ):
+        return True
+    return any(_is_secret_type(arg) for arg in get_args(annotation))
+
+
+def _is_secret_field(field_info: object) -> bool:
+    from app.config.fields import (
+        UiHintMarker,
+        UiVisibility,
+        is_encrypted_model_field,
+    )
+
+    if is_encrypted_model_field(field_info):
+        return True
+    if _is_secret_type(getattr(field_info, "annotation", None)):
+        return True
+    return any(
+        isinstance(meta, UiHintMarker)
+        and (meta.secret or meta.visibility == UiVisibility.MASKED)
+        for meta in getattr(field_info, "metadata", ())
+    )
+
+
+def sanitize_config_entry(entry: "ConfigEntry") -> Frame:
+    """导出只读配置快照并剥离所有加密、密钥、掩码及通知凭据字段。"""
+    payload = entry.model_dump(mode="json", context={"audience": "persist"})
+    for group in ("notify", "Notify", "custom_webhooks", "Notify_CustomWebhooks"):
+        payload.pop(group, None)
+    for field_name, field_info in type(entry).model_fields.items():
+        if _is_secret_field(field_info):
+            payload.pop(field_name, None)
+    for group_name in getattr(entry, "_cfg_group_fields", ()):
+        group_payload = payload.get(group_name)
+        if not isinstance(group_payload, dict):
+            continue
+        group_model = type(getattr(entry, group_name))
+        for field_name, field_info in group_model.model_fields.items():
+            if _is_secret_field(field_info):
+                group_payload.pop(field_name, None)
+    return payload
+
+
+def sanitize_global_setting(setting: "GlobalConfig") -> Frame:
+    """构建子执行器可用的只读全局设置快照，严格剥离全部凭据与通道密钥。"""
+    payload = sanitize_config_entry(setting)
+    payload.pop("Notify_CustomWebhooks", None)
+    payload["Notify"] = {
+        "IfSendStatistic": bool(setting.Notify.IfSendStatistic),
+        "IfSendSixStar": bool(setting.Notify.IfSendSixStar),
+        "IfPushPlyer": bool(setting.Notify.IfPushPlyer),
+        "SendTaskResultTime": setting.Notify.SendTaskResultTime,
+    }
+    update = payload.get("Update")
+    if isinstance(update, dict):
+        update.pop("MirrorChyanCDK", None)
+        update.pop("LastUpdateHistory", None)
+        update["ProxyAddress"] = (
+            sanitize_proxy_address(setting.Update.ProxyAddress) or ""
+        )
+    replay = payload.get("Replay")
+    if isinstance(replay, dict):
+        replay.pop("Password", None)
+    data = payload.get("Data")
+    if isinstance(data, dict):
+        data.pop("ShareAppearanceUploads", None)
+    return payload
+
+
+def collect_service_plugins(entry: "ScriptEntry") -> tuple[str | None, list[Frame]]:
+    """收集当前托管适配器在子执行器内所需的已启用依赖服务/引擎插件（含脱敏只读配置）。"""
+    from app.core import Plugin
+    from app.plugin.base.extension import ExtensionPlugin
+    from app.plugin.base.game import GameAdapterPlugin
+    from app.plugin.base.script import ScriptAdapterPlugin
+    from app.plugin.types import PluginState
+
+    enabled = [
+        record
+        for record in Plugin.list_plugins()
+        if record.info.state == PluginState.ENABLED
+        and record._plugin_cls is not None
+        and not record.info.is_core
+    ]
+    root_record = None
+    for record in enabled:
+        registration = Plugin.registered_script(record)
+        if registration is not None and registration[1].script_type is type(entry):
+            root_record = record
+            break
+    if root_record is None:
+        return None, []
+
+    provider_by_service: dict[str, object] = {}
+    for record in enabled:
+        provides = getattr(record._plugin_cls, "provides_services", None) or {}
+        for service_name in provides:
+            provider_by_service[service_name] = record
+
+    ordered: list[tuple[object, str]] = []
+    visited: set[UUID] = {root_record.uid}
+    visiting: set[UUID] = set()
+
+    def visit_upstream(record: object, phase: str) -> None:
+        uid = record.uid
+        if uid in visited or uid in visiting:
+            return
+        cls = record._plugin_cls
+        if cls is None or issubclass(cls, GameAdapterPlugin):
+            return
+        visiting.add(uid)
+        for service_name in (*record.info.requires, *record.info.wants):
+            provider = provider_by_service.get(service_name)
+            if provider is not None:
+                visit_upstream(provider, phase)
+        visiting.remove(uid)
+        visited.add(uid)
+        ordered.append((record, phase))
+
+    for service_name in (*root_record.info.requires, *root_record.info.wants):
+        provider = provider_by_service.get(service_name)
+        if provider is not None:
+            visit_upstream(provider, "before")
+
+    # 下游纯服务扩展插件（如 HSR 的 hsr_m7a / hsr_sra 依赖 hsr.adapter.v1.contract）在脚本插件后装配。
+    provided_services = set(
+        (getattr(root_record._plugin_cls, "provides_services", None) or {}).keys()
+    )
+    grown = bool(provided_services)
+    while grown:
+        grown = False
+        for record in enabled:
+            if record.uid in visited:
+                continue
+            cls = record._plugin_cls
+            if (
+                cls is None
+                or not issubclass(cls, ExtensionPlugin)
+                or issubclass(cls, (ScriptAdapterPlugin, GameAdapterPlugin))
+            ):
+                continue
+            provides = getattr(cls, "provides_services", None) or {}
+            if not provides:
+                continue
+            deps = (*record.info.requires, *record.info.wants)
+            if not any(svc in provided_services for svc in deps):
+                continue
+            for service_name in deps:
+                provider = provider_by_service.get(service_name)
+                if provider is not None and provider.uid not in visited:
+                    visit_upstream(provider, "after")
+            if record.uid not in visited:
+                visited.add(record.uid)
+                ordered.append((record, "after"))
+                provided_services.update(provides.keys())
+                grown = True
+
+    serialized: list[Frame] = []
+    for record, phase in ordered:
+        cls = record._plugin_cls
+        assert cls is not None
+        serialized.append(
+            {
+                "name": record.info.plugin_name,
+                "module": f"{cls.__module__}:{cls.__name__}",
+                "phase": phase,
+                "config": sanitize_config_entry(record._config)
+                if record._config is not None
+                else None,
+            }
+        )
+    return root_record.info.plugin_name, serialized
 
 
 def _strip_notification_settings(payload: Frame) -> None:
@@ -326,11 +524,14 @@ class RemoteL3Runner:
             hello = await receive(reader)
         # Windows venv 启动器会派生实际解释器，核对直接父子关系。
         pid = hello.pop("pid")
-        if hello != {"type": "ready", "version": VERSION, "token": token} or (
-            pid != process.pid
-            and (os.name != "nt" or psutil.Process(pid).ppid() != process.pid)
-        ):
-            raise SessionUnavailable("子进程身份或协议版本不符")
+        try:
+            if hello != {"type": "ready", "version": VERSION, "token": token} or (
+                pid != process.pid
+                and (os.name != "nt" or psutil.Process(pid).ppid() != process.pid)
+            ):
+                raise SessionUnavailable("子进程身份或协议版本不符")
+        except psutil.Error as exc:
+            raise SessionUnavailable("子进程身份或协议版本不符") from exc
         await send(request)
         control = asyncio.create_task(controls())
         try:
@@ -415,18 +616,42 @@ class RemoteL3Runner:
     ) -> None:
         from app.core import Config
 
+        plugin_name, service_plugins = collect_service_plugins(self.entry)
+        setting_snapshot = (
+            sanitize_global_setting(Config.setting)
+            if hasattr(Config, "setting")
+            else {}
+        )
+        proxy = (
+            sanitize_proxy_address(Config.setting.Update.ProxyAddress)
+            if hasattr(Config, "setting")
+            else None
+        )
         request: Frame = {
             "game": game,
             "global_statistics": Config.setting.Notify.IfSendStatistic,
             "type": "run",
             "plans": await self._referenced_plans(self.entry),
             "module": module,
+            "plugin_name": plugin_name,
+            "service_plugins": service_plugins,
+            "version": getattr(Config, "VERSION", ""),
+            "proxy": proxy,
+            "setting": setting_snapshot,
             # 任务计划程序启动的解释器不会继承宿主挂载的 SDK 与插件库。
             "import_roots": [os.path.abspath(path) for path in sys.path if path],
             "tree": mirror.snapshot(self.script),
             "paths": {
-                name: str(getattr(spec, name))
-                for name in ("source_root", "work_path", "data_path", "cwd")
+                **{
+                    name: str(getattr(spec, name))
+                    for name in ("source_root", "work_path", "data_path", "cwd")
+                },
+                "config_path": str(
+                    getattr(Config, "config_path", spec.work_path / "config")
+                ),
+                "resource_path": str(
+                    getattr(Config, "resource_path", spec.source_root / "res")
+                ),
             },
             "config": self.entry.model_dump(
                 mode="json", context={"audience": "export"}

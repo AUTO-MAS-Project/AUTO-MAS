@@ -19,7 +19,7 @@ export type ScriptIndexItem = {
      * 所属插件当前是否可用；插件托管的插件不在已启用状态时为 false
      */
     pluginAvailable?: boolean;
-    desktopSessionReason?: ('admin_required' | 'unsupported_config' | 'plugin_unavailable' | null);
+    desktopSessionReason?: ('unsupported_config' | 'plugin_unavailable' | null);
     /**
      * 查询单个托管时返回当前配置是否支持桌面分身
      */
@@ -36,13 +36,13 @@ export namespace ScriptIndexItem {
         MAA_END_CONFIG = 'MaaEndConfig',
         HSRCONFIG = 'HSRConfig',
         BAAHCONFIG = 'BAAHConfig',
-        MAA_CONFIG = 'MaaConfig',
-        ZZZ_OD_CONFIG = 'ZzzOdConfig',
-        WHIMBOX_CONFIG = 'WhimboxConfig',
-        SRC_CONFIG = 'SrcConfig',
         BETTER_GICONFIG = 'BetterGIConfig',
-        MAA_FWCONFIG = 'MaaFWConfig',
         M9ACONFIG = 'M9AConfig',
+        MAA_CONFIG = 'MaaConfig',
+        MAA_FWCONFIG = 'MaaFWConfig',
         MSSCONFIG = 'MSSConfig',
+        SRC_CONFIG = 'SrcConfig',
+        WHIMBOX_CONFIG = 'WhimboxConfig',
+        ZZZ_OD_CONFIG = 'ZzzOdConfig',
     }
 }

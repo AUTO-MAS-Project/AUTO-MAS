@@ -227,7 +227,6 @@
     "exportLogsFailed": "无法导出分身日志。",
     "authenticationDetail": "Windows 安全事件 4625 · {time} · 状态 {status} / {substatus}",
     "reasons": {
-      "admin_required": "以管理员身份启动 AUTO-MAS 即可使用桌面分身。",
       "unsupported_config": "当前托管配置不支持桌面分身。",
       "plugin_unavailable": "托管插件当前不可用。"
     },
@@ -463,7 +462,6 @@
     "exportLogsFailed": "Could not export desktop session logs.",
     "authenticationDetail": "Windows Security event 4625 · {time} · Status {status} / {substatus}",
     "reasons": {
-      "admin_required": "Run AUTO-MAS as administrator to use Desktop Session.",
       "unsupported_config": "This script configuration does not support Desktop Session.",
       "plugin_unavailable": "The script adapter is currently unavailable."
     },
@@ -699,7 +697,6 @@
     "exportLogsFailed": "ログをエクスポートできませんでした。",
     "authenticationDetail": "Windows セキュリティイベント 4625 · {time} · 状態 {status} / {substatus}",
     "reasons": {
-      "admin_required": "デスクトップ分身を使用するには AUTO-MAS を管理者として起動してください。",
       "unsupported_config": "現在のスクリプト設定ではデスクトップ分身を使用できません。",
       "plugin_unavailable": "現在、スクリプトプラグインを利用できません。"
     },

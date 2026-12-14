@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -121,9 +122,13 @@ class ScriptExpander(TaskBase):
         if info.mode == TaskMode.AUTO_PROXY:
             from app.core.desktop_guard import ensure_desktop_available
 
-            if any(
-                script.info.execution_session.kind == "main"
-                for script in info.script_list
+            if (
+                info.execution.script_before
+                or info.execution.script_after
+                or any(
+                    script.info.execution_session.kind == "main"
+                    for script in info.script_list
+                )
             ):
                 await ensure_desktop_available()
             if (info.execution.script_before or info.execution.script_after) and any(
@@ -239,9 +244,11 @@ class ScriptExpander(TaskBase):
         if path is None:
             return
         scope_token = custom_script_scope.set("queue")
+        self.task_info._extra_script_running = True
         try:
             await execute_script_task(path, label)
         finally:
+            self.task_info._extra_script_running = False
             custom_script_scope.reset(scope_token)
 
     async def _run_script(self, script: TaskScriptItem) -> None:
@@ -276,7 +283,6 @@ class ScriptExpander(TaskBase):
                 target = script.info.execution_session
                 if target.kind != "main":
                     from app.core import Plugin
-                    from app.utils import IS_ELEVATED
 
                     pre_dispatch_failed = True
                     if (
@@ -284,7 +290,7 @@ class ScriptExpander(TaskBase):
                         or self.dispatcher.plugin_expander is None
                     ):
                         raise ValueError("该托管仅支持主桌面")
-                    check = ExecutionSessionCheckContext(target, IS_ELEVATED)
+                    check = ExecutionSessionCheckContext(target)
                     with Plugin.execution_adapter(entry) as (decl, _):
                         if reason := await decl.execution_session_reason(entry, check):
                             raise ValueError(f"当前配置不支持目标执行会话（{reason}）")
@@ -344,7 +350,17 @@ class ScriptExpander(TaskBase):
                                 cwd=Config.work_path,
                                 downloads=tuple(Path(p) for p in paths.values()),
                             )
-                            await run_remote_script(lease, script, entry, module, spec)
+                            async with self._plugin_scope() as scope:
+                                if self.cancelled or scope.requested:
+                                    raise asyncio.CancelledError
+                                if decl.execution_session_prepare is not None:
+                                    await decl.execution_session_prepare(script, entry)
+                                # 停止检查可能先于任务取消结束；此时不能再派发子执行器。
+                                if self.cancelled or scope.requested:
+                                    raise asyncio.CancelledError
+                                await run_remote_script(
+                                    lease, script, entry, module, spec
+                                )
                         return
                     declaration = Plugin.script_decl(entry)
                     if declaration is not None:
@@ -496,6 +512,12 @@ class ScriptExpander(TaskBase):
 
     async def _run_plugin(self, plugin: UserExpander) -> None:
         """为插件运行登记独立进程归属与停止确认，沿当前持锁协程执行完整 L3 生命周期。"""
+        async with self._plugin_scope():
+            await self.spawn(plugin)
+
+    @asynccontextmanager
+    async def _plugin_scope(self):
+        """主进程准备与插件执行共用进程监管、停止检查及确认收尾。"""
         from app.utils.common.process.scope import (
             TaskProcessScope,
             current_process_scope,
@@ -507,7 +529,7 @@ class ScriptExpander(TaskBase):
         self._plugin_stop_checks = None
         token = current_process_scope.set(scope)
         try:
-            await self.spawn(plugin)
+            yield scope
         finally:
             try:
                 try:

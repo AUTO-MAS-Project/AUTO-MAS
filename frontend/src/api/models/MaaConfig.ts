@@ -3,6 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { MaaConfig_action } from './MaaConfig_action';
+import type { MaaConfig_execution_session } from './MaaConfig_execution_session';
 import type { MaaConfig_game } from './MaaConfig_game';
 import type { MaaConfig_Info } from './MaaConfig_Info';
 import type { MaaConfig_plugin_info } from './MaaConfig_plugin_info';
@@ -11,6 +12,10 @@ import type { MaaConfig_ui } from './MaaConfig_ui';
 import type { MaaConfig_Update } from './MaaConfig_Update';
 export type MaaConfig = {
     ui?: (MaaConfig_ui | null);
+    /**
+     * 执行会话
+     */
+    execution_session?: (MaaConfig_execution_session | null);
     /**
      * 游戏与设备
      */

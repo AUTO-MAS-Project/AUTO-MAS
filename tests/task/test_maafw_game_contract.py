@@ -17,6 +17,7 @@ from app.models.emulator import DeviceInfo, DeviceRef, DeviceStatus
 from app.models.task import TaskExecuteBase, TaskItem, TaskScriptItem
 from app.plugin.base.emulator import EmulatorControl
 from app.plugin.base.game import GameControl
+from app.task.history_core import TaskHistorySession
 
 
 class DeviceBoundary(GameControl):
@@ -173,7 +174,7 @@ async def test_manager_account_loop_preserves_explicit_device_ownership(
     manager.script_config = config
     manager.user_config = config.users
     manager.runnable_user_uids = list(config.users.keys())
-    manager.history = SimpleNamespace()
+    manager.history = TaskHistorySession(task)
     manager.check = AsyncMock(return_value="Pass")
     manager._resolve_auto_update_mode = AsyncMock(return_value="Off")
     manager._record_project_run = AsyncMock()
@@ -242,6 +243,9 @@ async def test_manager_account_loop_preserves_explicit_device_ownership(
             assert observed[2] is None
             assert history.await_count == 1
             assert "同一订阅者" in history.call_args.args[0].message
+            assert history.call_args.args[0].username == "2"
+            assert history.call_args.args[0].status == "error"
+            assert history.call_args.args[0].attachments == []
         assert finished == observed
         assert not any(account.is_locked for account in config.users.values())
         assert own_game._control.device_usage(own_uid) is None
@@ -250,3 +254,4 @@ async def test_manager_account_loop_preserves_explicit_device_ownership(
         await config.unlock(script_ticket)
         await game_manager.unsubscribe(ticket)
         await manager.callbacks.close()
+        await manager.history.close()

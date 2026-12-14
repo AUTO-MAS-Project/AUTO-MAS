@@ -28,5 +28,5 @@ export type UserUpdateIn = {
     /**
      * 账号更新数据
      */
-    data: (GeneralUserConfigInput | OkNteUserConfigInput | MaaEndUserConfigInput | BAAHUserConfigInput | MaaUserConfigInput | OkwwUserConfigInput | ZzzOdUserConfigInput | WhimboxUserConfigInput | SrcUserConfigInput | BetterGIUserConfigInput | HSRUserConfigInput | MaaFWUserConfigInput | M9AUserConfigInput | MSSUserConfigInput);
+    data: (GeneralUserConfigInput | OkNteUserConfigInput | MaaEndUserConfigInput | BAAHUserConfigInput | BetterGIUserConfigInput | HSRUserConfigInput | M9AUserConfigInput | MaaUserConfigInput | MaaFWUserConfigInput | MSSUserConfigInput | OkwwUserConfigInput | SrcUserConfigInput | WhimboxUserConfigInput | ZzzOdUserConfigInput);
 };

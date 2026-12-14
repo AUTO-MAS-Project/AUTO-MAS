@@ -16,4 +16,3 @@ export namespace PromptReply {
         TAKEOVER = 'takeover',
     }
 }
-

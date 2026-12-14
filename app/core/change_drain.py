@@ -88,18 +88,22 @@ class _ChangeGate:
         return self._manual_community_sign_count + int(MainTimer.community_sign_active)
 
     @property
-    def is_drained(self) -> bool:
+    def _work_drained(self) -> bool:
         from app.core import TaskManager
-        from app.execution_session import sessions
 
-        idle = (
+        return (
             TaskManager.idle
             and not self._session_operations
             and not TaskManager.finishing_count
             and not config_manager.active_trigger_count
             and not self.active_community_sign_count
         )
-        if not idle or self._draining_sessions:
+
+    @property
+    def is_drained(self) -> bool:
+        from app.execution_session import sessions
+
+        if not self._work_drained or self._draining_sessions:
             return False
         if not sessions.active:
             return True
@@ -206,20 +210,22 @@ class _ChangeGate:
         current = self._owned(owner_id, source)
         if self.backup_in_progress:
             raise ChangeConflict("backup_in_progress", "正在备份操作数据")
+        # 重试先清除上次失败并取消登录等待，空闲或已在停止时也必须执行。
+        self._stop_error = None
+        config_manager.cancel_active_triggers()
+        from app.execution_session import child_provider
+
+        child_provider.cancel_prompt()
         if current.policy == "stop":
-            if TaskManager.stopping_all or self.is_drained:
+            # 此处只检查业务任务，执行会话收尾统一由排空查询发起。
+            if TaskManager.stopping_all or self._work_drained:
                 return current
         else:
             current = replace(current, policy="stop")
         task = TaskManager.begin_stop_all()
         self._active = current
         self._stop_task = task
-        self._stop_error = None
         task.add_done_callback(self._stop_finished)
-        config_manager.cancel_active_triggers()
-        from app.execution_session import child_provider
-
-        child_provider.cancel_prompt()
         return current
 
     def _stop_finished(self, task: asyncio.Task[None]) -> None:

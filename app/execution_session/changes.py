@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from pydantic import ValidationError
+
 from app.config import config_manager
 from app.config.signals import FieldChangeEvent
 from app.models.config import ScriptEntry, UserEntry
@@ -15,6 +17,7 @@ def writable(entry: ScriptEntry | UserEntry, group: str, field: str) -> bool:
         return True
     return isinstance(entry, UserEntry) and (group, field) in {
         ("Info", "RemainedDay"),
+        ("Info", "SlotIdx"),
         ("info", "proxy_status"),
     }
 
@@ -76,16 +79,29 @@ class RuntimeChanges:
 
 
 async def apply_patch[T: (ScriptEntry, UserEntry)](entry: T, patch: dict) -> None:
-    if not patch or any(
-        group not in entry._cfg_group_fields
-        or not fields
+    if (
+        not isinstance(patch, dict)
+        or not patch
         or any(
-            not writable(entry, group, field)
-            or field not in type(getattr(entry, group)).model_fields
-            for field in fields
+            group not in entry._cfg_group_fields
+            or not isinstance(fields, dict)
+            or not fields
+            or any(
+                not writable(entry, group, field)
+                or field not in type(getattr(entry, group)).model_fields
+                for field in fields
+            )
+            for group, fields in patch.items()
         )
-        for group, fields in patch.items()
     ):
         raise SessionUnavailable("运行状态写回超出授权范围")
+    if isinstance(entry, UserEntry) and "Info" in patch and "SlotIdx" in patch["Info"]:
+        slot_idx = patch["Info"]["SlotIdx"]
+        if isinstance(slot_idx, bool) or not isinstance(slot_idx, int) or slot_idx < 0:
+            raise SessionUnavailable("运行状态写回字段值非法")
+    try:
+        validated = type(entry).model_validate(patch)
+    except ValidationError as exc:
+        raise SessionUnavailable("运行状态写回字段值非法") from exc
     async with config_manager.transaction():
-        await entry.update(type(entry).model_validate(patch), check_visibility=False)
+        await entry.update(validated, check_visibility=False)

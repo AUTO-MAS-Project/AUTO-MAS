@@ -10,7 +10,7 @@ from app.execution_session import ExecutionSessionSpec
 from app.models.config.plan import PlanEntry
 from app.models.config.plugin_script import ScriptEntry, UserEntry
 from app.models.schema import DownloadRequest
-from app.models.task import TaskMode
+from app.models.task import TaskMode, TaskScriptItem
 from app.task.user_expander import UserExpander
 
 from .extension import _AdapterPlugin
@@ -19,14 +19,13 @@ if TYPE_CHECKING:
     from app.utils.common.config.restore import ConfigRestorePool
 
 
-ExecutionSessionCheckReason = Literal["admin_required", "unsupported_config"]
+ExecutionSessionCheckReason = Literal["unsupported_config"]
 type ExecutionSessionProbe = Callable[[], ExecutionSessionCheckReason | None]
 
 
 @dataclass(frozen=True)
 class ExecutionSessionCheckContext:
     session: ExecutionSessionSpec
-    elevated: bool
 
 
 ExecutionSessionReason = Literal[ExecutionSessionCheckReason, "plugin_unavailable"]
@@ -74,6 +73,11 @@ class ScriptTypeDecl:
     # 共享安装目录的槽号由掌握完整配置的主进程计算，只下发占用编号。
     execution_session_used_slots: (
         Callable[[ScriptEntry, frozenset[str]], set[int]] | None
+    ) = None
+
+    # 非主会话启动前，由持托管锁的主进程完成安装等本机准备；不跨进程传递回调。
+    execution_session_prepare: (
+        Callable[[TaskScriptItem, ScriptEntry], Awaitable[None]] | None
     ) = None
 
     async def execution_session_reason(

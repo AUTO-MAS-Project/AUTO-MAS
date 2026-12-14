@@ -57,15 +57,17 @@ AUTO-MAS/
 
 宿主在单独运行托管时读取 `execution_session.target`。队列项的 `Info.ExecutionSession` 默认为 `inherit`，也可指定 `main` 或 `child_session`。手动使用「打开分身并启动任务」时，宿主逐项检查能力，在本次调度中优先使用分身。用户可以跳过不支持的托管，或明确同意在主桌面执行它们。这个选择不写回配置。
 
-专项通过 `ScriptTypeDecl.execution_session_check` 声明能力。宿主在等待登录之前检查一次，在取得托管锁后复查。检查只读配置，涉及磁盘访问时返回一个无参数探测函数，由宿主移到工作线程执行。未声明能力时只在主桌面运行。
+专项通过 `ScriptTypeDecl.execution_session_check` 声明能力。`context` 仅包含目标执行会话 `session`；检查通过返回 `None`，不支持时仅返回 `unsupported_config`。宿主在等待登录之前检查一次，在取得托管锁后复查。检查只读配置，涉及磁盘访问时返回一个无参数探测函数，由宿主移到工作线程执行。未声明能力时只在主桌面运行。
 
 ```python
 def execution_session_check(script, context):
-    if script.Run.UseAdmin and not context.elevated:
-        return "admin_required"
+    if script.game.game_id != "-" and not _is_client_game(script):
+        return "unsupported_config"
     return None
 ```
 
 依赖当前配置但不适合在目标会话运行时，返回 `"unsupported_config"`。脚本和账号执行器已经在选定会话内运行，直接调用本地进程、窗口与设备接口。升级插件时删除旧的分身动作转发、进程目标判断和托管运行组中的会话字段。保持模块导入无副作用，执行器导入插件时不会启动主程序的定时器或读取整个宿主配置。
+
+需要在主桌面完成安装等准备时，声明可选的异步 `execution_session_prepare(script: TaskScriptItem, config: ScriptEntry) -> None`。宿主仅在非主会话路径、取得托管 X 锁并复核能力后调用，准备成功才启动子执行器；主会话沿用插件原准备流程。钩子与子执行器调用共用进程监管及停止确认，失败或取消不会启动子执行器。预下载仍只负责下载。插件须在钩子内持有原安装目录占用并在完成后释放，子执行器重新取得占用并核对当前安装；未确认停写时仍使用原延迟释放机制。回调只在主进程运行，不序列化或下发凭据。
 
 本机预览工具从 `auto_mas_core.execution_session` 导入 `connected_session_id`、`desktop_frames` 和 `SessionUnavailable`。先读取当前连接，按需拉取帧，面板关闭时关闭异步生成器。预览不会主动发起登录。远程 Web 的交互留待后续设计。

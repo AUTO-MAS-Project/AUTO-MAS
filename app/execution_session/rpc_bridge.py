@@ -11,7 +11,7 @@ from itertools import count
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from app.models.config import UserEntry
+    from app.models.config import ScriptEntry, UserEntry
     from app.models.game_maintenance import MaintenanceWindow
     from app.models.notification import LocalNotice, NotificationImage, NotifyPayload
     from app.models.notification.channel import DispatchResult
@@ -257,11 +257,16 @@ class Accounts:
     """账号按需热读。子进程只持有当前账号快照，不接收主进程锁票据。"""
 
     def __init__(
-        self, bridge: Bridge, user_type: type[UserEntry], plan_type: type | None = None
+        self,
+        bridge: Bridge,
+        user_type: type[UserEntry],
+        plan_type: type | None = None,
+        script_entry: ScriptEntry | None = None,
     ):
         self.plan_type = plan_type
         self.bridge = bridge
         self.user_type = user_type
+        self.script_entry = script_entry
 
     @asynccontextmanager
     async def open(self, user: TaskUserItem) -> AsyncIterator[UserEntry | None]:
@@ -318,7 +323,12 @@ class Accounts:
             return
         if "unsupported" in result:
             raise SessionUnsupported(result["unsupported"])
+        users = self.script_entry.users if self.script_entry is not None else None
+        entry: UserEntry | None = None
+        mounted = False
         try:
+            from app.config.core.collection import CollectionOrderItem
+
             from .games import mount_client
 
             await mount_plans(result["plans"], self.plan_type)
@@ -326,9 +336,18 @@ class Accounts:
             if result["statistics"]:
                 self.bridge.statistics.add(user.info.user_id)
             entry = self.user_type.build(
-                uid=user.info.user_id, payload=result["snapshot"]
+                uid=user.info.user_id,
+                payload=result["snapshot"],
+                parent=users,
             )
             await entry.activate()
+            if users is not None:
+                # 仅在子执行器内存挂载到 script_entry.users，不触发集合增删信号或宿主落盘。
+                users.data[entry.uid] = entry
+                users.order.append(
+                    CollectionOrderItem(uid=entry.uid, type=type(entry).__name__)
+                )
+                mounted = True
             from .changes import RuntimeChanges
 
             changes = RuntimeChanges(entry, uid, self.bridge)
@@ -336,6 +355,13 @@ class Accounts:
             if changes.failure:
                 raise changes.failure
         finally:
+            if users is not None and entry is not None:
+                if mounted and users.data.get(entry.uid) is entry:
+                    users.data.pop(entry.uid, None)
+                    users.order[:] = [
+                        item for item in users.order if item.uid != entry.uid
+                    ]
+                entry._parent_ref = None
             self.bridge.statistics.discard(user.info.user_id)
             await self.bridge.call("release_user", uid=uid)
 
@@ -396,7 +422,9 @@ class HistorySession:
         script: TaskScriptItem,
         user: TaskUserItem,
         log_warning: object = None,
+        collect_attachments: bool = True,
     ) -> None:
+        _ = (script, log_warning, collect_attachments)
         await self.bridge.call(
             "user_history",
             uid=str(user.uid),

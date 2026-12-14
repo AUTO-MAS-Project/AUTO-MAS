@@ -17,7 +17,7 @@ _CANDIDATE_SOURCES = {
     ),
     "auto-mas-bettergi-adapter": (
         "AUTO-MAS-BetterGI-Adapter",
-        "e6675c7ae553ec47b8e65476990073dff749ddf5",
+        "8722cfae002b2eebae94520c698f3caf51930dce",
         ".",
     ),
     "auto-mas-general-emulator-adapter": (
@@ -27,17 +27,17 @@ _CANDIDATE_SOURCES = {
     ),
     "auto-mas-hsr-adapter": (
         "AUTO-MAS-HSR-Adapter",
-        "e0af56f2aedf244d318c2c5b467b0ed7079bd1a9",
+        "fdf6a00752c83d2be0ca834673aa54e1a84af7b7",
         "packages/hsr_adapter",
     ),
     "auto-mas-hsr-m7a": (
         "AUTO-MAS-HSR-Adapter",
-        "e0af56f2aedf244d318c2c5b467b0ed7079bd1a9",
+        "fdf6a00752c83d2be0ca834673aa54e1a84af7b7",
         "packages/hsr_m7a",
     ),
     "auto-mas-hsr-sra": (
         "AUTO-MAS-HSR-Adapter",
-        "e0af56f2aedf244d318c2c5b467b0ed7079bd1a9",
+        "fdf6a00752c83d2be0ca834673aa54e1a84af7b7",
         "packages/hsr_sra",
     ),
     "auto-mas-ldplayer-adapter": (
@@ -47,7 +47,7 @@ _CANDIDATE_SOURCES = {
     ),
     "auto-mas-m9a-adapter": (
         "AUTO-MAS-M9A-Adapter",
-        "53a7689f649a5eacb34f2940a8b2f9269fa0db52",
+        "187e1fd505cd2d3fc84455981bda001c778194d5",
         ".",
     ),
     "auto-mas-maa-adapter": (
@@ -57,42 +57,42 @@ _CANDIDATE_SOURCES = {
     ),
     "auto-mas-maaend-adapter": (
         "AUTO-MAS-MaaEnd-Adapter",
-        "ad3062917b6b75f4dbb0657d778ccaac3961ee85",
+        "540408cb9bd908b1b66c9edd3999a21b874a31c4",
         ".",
     ),
     "auto-mas-maafw-adapter-kit": (
         "AUTO-MAS-MaaFW",
-        "0a3ce836a7c2191c083986e1399dca42b19064ad",
+        "80e5aa048b9c2d1717c581b4a358e88115c0e629",
         "packages/auto-mas-maafw-adapter-kit",
     ),
     "auto-mas-maafw-agent-env": (
         "AUTO-MAS-MaaFW",
-        "0a3ce836a7c2191c083986e1399dca42b19064ad",
+        "80e5aa048b9c2d1717c581b4a358e88115c0e629",
         "packages/auto-mas-maafw-agent-env",
     ),
     "auto-mas-maafw-interface": (
         "AUTO-MAS-MaaFW",
-        "0a3ce836a7c2191c083986e1399dca42b19064ad",
+        "80e5aa048b9c2d1717c581b4a358e88115c0e629",
         "packages/auto-mas-maafw-interface",
     ),
     "auto-mas-maafw-native": (
         "AUTO-MAS-MaaFW",
-        "0a3ce836a7c2191c083986e1399dca42b19064ad",
+        "80e5aa048b9c2d1717c581b4a358e88115c0e629",
         "packages/auto-mas-maafw-native",
     ),
     "auto-mas-maafw-project-update": (
         "AUTO-MAS-MaaFW",
-        "0a3ce836a7c2191c083986e1399dca42b19064ad",
+        "80e5aa048b9c2d1717c581b4a358e88115c0e629",
         "packages/auto-mas-maafw-project-update",
     ),
     "auto-mas-maafw-runner": (
         "AUTO-MAS-MaaFW",
-        "0a3ce836a7c2191c083986e1399dca42b19064ad",
+        "80e5aa048b9c2d1717c581b4a358e88115c0e629",
         "packages/auto-mas-maafw-runner",
     ),
     "auto-mas-maafw-adapter": (
         "AUTO-MAS-MaaFW-Adapter",
-        "def5011261f01ead13125fffcd31f17e86b06a9c",
+        "bede0cfd505ad78076ce3c68c3b4896346648309",
         ".",
     ),
     "auto-mas-mod-avd-adapter": (
@@ -102,7 +102,7 @@ _CANDIDATE_SOURCES = {
     ),
     "auto-mas-mss-adapter": (
         "AUTO-MAS-MSS-Adapter",
-        "0df17c9cae254f55bfc2c88be00614d6b97a08c9",
+        "a83b60d1b7768fe13a2585408b5682c3653fa9f9",
         ".",
     ),
     "auto-mas-mumu-adapter": (
@@ -112,12 +112,12 @@ _CANDIDATE_SOURCES = {
     ),
     "auto-mas-oknte-adapter": (
         "AUTO-MAS-OkNte-Adapter",
-        "f9aac2be769de9596a4b29dabe543dffa74cdbda",
+        "ea286a2b362f9645fec430df9f3d55f29139a7d7",
         ".",
     ),
     "auto-mas-okww-adapter": (
         "AUTO-MAS-Okww-Adapter",
-        "aca339327f9ad90e4545c24e90b65fbb362ef2ab",
+        "70e964a997b9a11990b58f827106efcdb1caf60c",
         ".",
     ),
     "auto-mas-src-adapter": (
@@ -127,7 +127,7 @@ _CANDIDATE_SOURCES = {
     ),
     "auto-mas-whimbox-adapter": (
         "AUTO-MAS-Whimbox-Adapter",
-        "e924b7c3b3100695dccab3b39d05bc98937cfe02",
+        "59eccb529324701d4a967191db0085d1bb19dbbc",
         ".",
     ),
     "auto-mas-win-process-adapter": (
@@ -137,7 +137,7 @@ _CANDIDATE_SOURCES = {
     ),
     "auto-mas-zzzod-adapter": (
         "AUTO-MAS-ZzzOd-Adapter",
-        "3fcec2425808e2a30618e222ac3fd8274b84cec3",
+        "014cc34b5772e7a92cd4d57eac87853fa60db178",
         ".",
     ),
 }

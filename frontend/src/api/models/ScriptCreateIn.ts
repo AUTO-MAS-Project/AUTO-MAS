@@ -24,12 +24,12 @@ export namespace ScriptCreateIn {
         HSR = 'HSR',
         ZZZ_OD = 'ZzzOd',
         BAAH = 'BAAH',
-        MAA = 'MAA',
-        WHIMBOX = 'Whimbox',
-        SRC = 'SRC',
         BETTER_GI = 'BetterGI',
-        MAA_FW = 'MaaFW',
         M9A = 'M9A',
+        MAA = 'MAA',
+        MAA_FW = 'MaaFW',
         MSS = 'MSS',
+        SRC = 'SRC',
+        WHIMBOX = 'Whimbox',
     }
 }

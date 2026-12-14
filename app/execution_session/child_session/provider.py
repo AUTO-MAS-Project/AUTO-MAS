@@ -472,8 +472,35 @@ class ChildSessionProvider:
                                 False, event.get("code", "logoff_failed")
                             )
                 except (TimeoutError, SessionUnavailable, OSError) as error:
+                    from app.utils import get_logger
+
+                    logger = get_logger("桌面分身")
+                    logger.warning(
+                        "关闭分身命令未完成，终止宿主后确认会话回收：{}",
+                        type(error).__name__,
+                    )
+                    await self._shutdown()
                     if mode == "logoff":
-                        return CloseResult(False, str(error) or "logoff_failed")
+                        from .native import child_session, logoff_child
+
+                        def logoff_remaining() -> bool:
+                            if child_session() == session_id:
+                                logoff_child(session_id)
+                            return child_session() != session_id
+
+                        try:
+                            closed = await asyncio.to_thread(logoff_remaining)
+                        except (OSError, RuntimeError) as failure:
+                            logger.warning(
+                                "分身兜底注销未能确认：{}", type(failure).__name__
+                            )
+                            closed = False
+                        return (
+                            CloseResult(True)
+                            if closed
+                            else CloseResult(False, "logoff_failed")
+                        )
+                    return CloseResult(True)
             await self._shutdown()
             self.baseline = {}
             return CloseResult(True)

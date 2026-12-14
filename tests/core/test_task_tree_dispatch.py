@@ -884,8 +884,7 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
             return ProbeWorker(self, user, config, device=device)
 
     def check_desktop_session(config, context):
-        if not context.elevated:
-            return "admin_required"
+        assert context.session.kind == "child_session"
         return None if config.Run.AllowDesktop else "unsupported_config"
 
     manager, scripts, queues, _ = scheduler
@@ -940,11 +939,12 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
 
     record._plugin_cls = Adapter
     base_record._plugin_cls = Adapter
-    monkeypatch.setattr("app.utils.IS_ELEVATED", True)
     assert (await preview(qid))[0].reason is None
-    monkeypatch.setattr("app.utils.IS_ELEVATED", False)
-    assert (await preview(sid))[0].reason == "admin_required"
-    monkeypatch.setattr("app.utils.IS_ELEVATED", True)
+    scripts[sid].Run.AllowDesktop = False
+    await scripts[sid].commit()
+    assert (await preview(sid))[0].reason == "unsupported_config"
+    scripts[sid].Run.AllowDesktop = True
+    await scripts[sid].commit()
     monkeypatch.setitem(
         Plugin.script_types, record.uid, replace(decl, execution_session_check=None)
     )

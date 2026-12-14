@@ -31,6 +31,14 @@ AUTO-MAS 插件基类、配置骨架与开发 SDK。运行时由宿主提供真�
 - **宿主兼容性**：插件在 `pyproject.toml` 中声明实际支持的 `auto-mas-core` 依赖。快速迭代期的配套发包规则见[插件环境变更](../../docs/plugin/environment-changes.md)。
 - **本地加载与打包**：本地宿主直接加载 `src/` 并在插件共享环境登记元数据；打包发行使用 `uv build plugins/auto_mas_core`（含 `py.typed`）。
 
+## 执行会话迁移（5.10.0b2.dev3）
+
+从 `auto_mas_core.execution_session` 导入 `is_worker()` 可判断是否正在子执行器内运行；复用宿主统一判断，不依赖私有模块或环境变量自行推断。
+
+`ScriptTypeDecl`（由 `auto_mas_core` 和 `auto_mas_core.adapters.script` 导出）支持可选异步 `execution_session_prepare(TaskScriptItem, ScriptEntry) -> None`：非主会话启动前，在主进程托管锁及进程作用域内完成安装准备；失败或取消阻止子执行器启动。主会话沿用原准备流程。安装占用须在准备完成后释放，由子执行器重新取得并复核；预下载不承担安装。
+
+`auto_mas_core.desktop_session`、旧声明 `desktop_session` / `desktop_session_check`、`DesktopSessionRunFields`、`DesktopSessionCheckReason` 与跨会话 `desktop_actions` 透传模块已移除。插件统一使用 `auto_mas_core.execution_session`，通过 `ScriptTypeDecl.execution_session_check(script, context)` 声明执行会话检查，需要报告占用槽位时可选用 `execution_session_used_slots`。L3/L4 在目标会话内调用本地进程接口。
+
 ## 最小插件入口
 
 插件使用普通 Python 包 + `src/` 布局，在 `pyproject.toml` 中声明元数据、SDK 依赖与插件 keywords，并在包入口导出 `PLUGIN`：
@@ -84,7 +92,7 @@ point(self, "special", state="matched", key="daily")  # 在现有检测命中处
 
 - **游戏绑定与期望**：由托管和账号配置的 `GameBinding`、`AccountGameBinding` 字段定义、校验器及 UI 显隐表达。游戏相关 decl 仅保留 `supports_mod_avd`。托管可选游戏 UUID 或 `"-"`，账号另可选 `"@parent"`。未选择不隐式继承，设备选择不完整传 `None`；`game.expect` 是各级配置的只读虚拟字段。
 - **显式设备传参**：L2 构造 L3 时传 `device=`，L3 通过 `build_worker(user, config, *, device=None)` 构造 L4。任务直接使用 `self.device.open()` 等薄转发；借用者不释放父句柄。独立订阅沿用 `self.task_info.uid`，在哪层取得就在哪层必要收尾中释放，不使用全局当前游戏或票据。
-- **执行会话** 使用 `execution_session_check(script, context)` 判断当前托管是否允许在目标会话运行。通过时返回 `None`，否则返回 `unsupported_config` 或 `admin_required`。需要读取资源时可返回只读探测函数。未声明检查的插件仅在主桌面运行。L3 和 L4 在目标会话内使用本地进程接口。
+- **执行会话** 使用 `execution_session_check(script, context)` 判断当前托管是否允许在目标会话运行。通过时返回 `None`，否则返回 `unsupported_config`。需要读取资源时可返回只读探测函数。未声明检查的插件仅在主桌面运行。L3 和 L4 在目标会话内使用本地进程接口。
 - **托管级检查与良性跳过**：`UserExpander.check()` 返回字符串时整个托管记「异常」；返回 `ScriptSkip(reason)`（从 `auto_mas_core` 或 `auto_mas_core.adapters.script` 导入）表示这次不是故障、只是暂时不能跑（例如项目正在更新或被占用）：托管和尚未开始的账号记「跳过」，任务收到一条 warning 提示，不派发任何账号。返回 `None` 照常运行。
 - **手动游戏更新**：使用普通 `SCRIPT_CONFIG`，由专项参数选择其自身执行器。框架不保留维护专用声明、隐藏 Update 派发或维护路由；配置和查看模式始终传入 `None`。
 - **控制器归属**：`EmulatorControl` 仅提供普通模拟器操作，`ManagedEmulatorControl` 承担设置与基准；品牌查询、预览和 ADB 扩展归品牌插件。资源通过 `game_control_created`、配置删除信号与插件生命周期配对释放，运行通知用 `config_manager.runtime_committed()`。

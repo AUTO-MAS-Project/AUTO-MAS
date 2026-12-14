@@ -503,6 +503,8 @@ class TaskItem(RuntimeEntry):
     _custom_script_log: str | None = PrivateAttr(default=None)
     _custom_script_log_id: UUID | None = PrivateAttr(default=None)
     _custom_script_log_active: bool = PrivateAttr(default=False)
+    # 前后脚本固定在主桌面运行，实屏恢复时仍需确认后再移除虚拟屏。
+    _extra_script_running: bool = PrivateAttr(default=False)
 
     _native_config_action: NativeConfigStopAction | None = PrivateAttr(default=None)
     _background_task_id: UUID | None = PrivateAttr(default=None)

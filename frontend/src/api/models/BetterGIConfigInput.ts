@@ -3,12 +3,17 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { BetterGIConfig_actionInput } from './BetterGIConfig_actionInput';
+import type { BetterGIConfig_execution_sessionInput } from './BetterGIConfig_execution_sessionInput';
 import type { BetterGIConfig_GameInput } from './BetterGIConfig_GameInput';
 import type { BetterGIConfig_InfoInput } from './BetterGIConfig_InfoInput';
 import type { BetterGIConfig_plugin_gameInput } from './BetterGIConfig_plugin_gameInput';
 import type { BetterGIConfig_RunInput } from './BetterGIConfig_RunInput';
 import type { BetterGIConfig_UpdateInput } from './BetterGIConfig_UpdateInput';
 export type BetterGIConfigInput = {
+    /**
+     * 执行会话
+     */
+    execution_session?: (BetterGIConfig_execution_sessionInput | null);
     /**
      * 游戏与设备
      */

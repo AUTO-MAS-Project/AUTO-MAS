@@ -5,6 +5,7 @@
 import type { M9AConfig_actionInput } from './M9AConfig_actionInput';
 import type { M9AConfig_DeviceInput } from './M9AConfig_DeviceInput';
 import type { M9AConfig_EmbeddedInput } from './M9AConfig_EmbeddedInput';
+import type { M9AConfig_execution_sessionInput } from './M9AConfig_execution_sessionInput';
 import type { M9AConfig_GameInput } from './M9AConfig_GameInput';
 import type { M9AConfig_InfoInput } from './M9AConfig_InfoInput';
 import type { M9AConfig_plugin_gameInput } from './M9AConfig_plugin_gameInput';
@@ -13,6 +14,10 @@ import type { M9AConfig_SelectionInput } from './M9AConfig_SelectionInput';
 import type { M9AConfig_TaskInput } from './M9AConfig_TaskInput';
 import type { M9AConfig_UpdateInput } from './M9AConfig_UpdateInput';
 export type M9AConfigInput = {
+    /**
+     * 执行会话
+     */
+    execution_session?: (M9AConfig_execution_sessionInput | null);
     /**
      * 游戏与设备
      */

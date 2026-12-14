@@ -4,7 +4,7 @@
 /* eslint-disable */
 export type OkNteUserConfig_gameInput = {
     /**
-     * 游戏目标；@parent 继承托管，- 不订阅
+     * 游戏客户端；@parent 继承托管，- 不订阅
      */
     game_id?: (string | '-' | '@parent' | null);
     /**

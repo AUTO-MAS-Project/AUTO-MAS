@@ -5,6 +5,7 @@
 import type { MaaFWConfig_actionInput } from './MaaFWConfig_actionInput';
 import type { MaaFWConfig_DeviceInput } from './MaaFWConfig_DeviceInput';
 import type { MaaFWConfig_EmbeddedInput } from './MaaFWConfig_EmbeddedInput';
+import type { MaaFWConfig_execution_sessionInput } from './MaaFWConfig_execution_sessionInput';
 import type { MaaFWConfig_GameInput } from './MaaFWConfig_GameInput';
 import type { MaaFWConfig_InfoInput } from './MaaFWConfig_InfoInput';
 import type { MaaFWConfig_plugin_gameInput } from './MaaFWConfig_plugin_gameInput';
@@ -13,6 +14,10 @@ import type { MaaFWConfig_SelectionInput } from './MaaFWConfig_SelectionInput';
 import type { MaaFWConfig_TaskInput } from './MaaFWConfig_TaskInput';
 import type { MaaFWConfig_UpdateInput } from './MaaFWConfig_UpdateInput';
 export type MaaFWConfigInput = {
+    /**
+     * 执行会话
+     */
+    execution_session?: (MaaFWConfig_execution_sessionInput | null);
     /**
      * 游戏与设备
      */
