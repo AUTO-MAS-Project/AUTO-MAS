@@ -32,6 +32,14 @@ io.write_file(Config.config_path / "games.yaml", {
 names = ("scripts.yaml", "games.yaml")
 """
 
+# 通用模拟器游戏配置：games.yaml 引用 general_emulator_adapter，各平台都能启用。
+_GENERAL_GAME = _MUMU_GAME.replace("MuMuGame", "GeneralGame").replace(
+    "MuMu 模拟器", "通用模拟器"
+)
+
+# 预置适配器里只能在 Windows 上启用的几项（插件自己的 pre_enable 拒绝其他平台）。
+_WINDOWS_ONLY_PRESETS = {"mumu_adapter", "ldplayer_adapter", "win_process_adapter"}
+
 
 @MODES
 def test_t05_legacy_without_maaend_fails_as_plugin_load(tmp_path, managed):
@@ -225,26 +233,37 @@ asyncio.run(main(run))
 
 
 def test_managed_first_start_enables_preset_adapters(tmp_path):
-    """受管首次启动：Runtime 换入的预置游戏适配器由 Python 加载并启用，不在进程内装包。"""
-    body = r"""
+    """受管首次启动：Runtime 换入的预置游戏适配器由 Python 加载并启用，不在进程内装包。
+
+    非 Windows 上仅限 Windows 的预置适配器启用失败只记警告，首次启动照常完成，
+    与普通启动的首次安装一致。
+    """
+    body = (
+        f"WINDOWS_ONLY = {sorted(_WINDOWS_ONLY_PRESETS)!r}\n"
+        + r"""
 from app.core.config.upgrade import default_game_plugins
 
 async def run():
     with no_install():
         await Config.init_config(prepare_plugins=Plugin.initialize)
     presets = [name for name, _ in default_game_plugins()]
-    assert presets
-    states = {}
+    assert "general_emulator_adapter" in presets
+    states, expected = {}, {}
     for name in presets:
         record = Config.plugin_registry.by_name(name)
         states[name] = record and (record.info.enabled, record.info.state)
-    assert all(state == (True, PluginState.ENABLED) for state in states.values()), states
+        usable = sys.platform == "win32" or name not in WINDOWS_ONLY
+        expected[name] = (
+            (True, PluginState.ENABLED) if usable else (False, PluginState.DISABLED)
+        )
+    assert states == expected, states
     # 预置清单以外的已装插件维持默认停用。
     other = Config.plugin_registry.by_name("maa_adapter")
     assert other is not None and not other.info.enabled
 
 asyncio.run(main(run))
 """
+    )
     run_startup(tmp_path, body, managed=True, managed_site=require_test_plugins())
 
 
@@ -252,7 +271,7 @@ def test_user_disabled_game_adapter_is_reported_disabled(tmp_path):
     """用户自己停用了配置仍在引用的适配器：不替用户启用，按 disabled 报告，配置不变。"""
     site = require_test_plugins()
     setup = (
-        _MUMU_GAME
+        _GENERAL_GAME
         + r"""
 data_version("v2.3")
 
@@ -269,7 +288,7 @@ asyncio.run(main(run))
 registry = Config.config_path / "plugin_registry.yaml"
 document = io.read_dict_file(registry)
 for entry in document["data"].values():
-    if entry["info"]["plugin_name"] == "mumu_adapter":
+    if entry["info"]["plugin_name"] == "general_emulator_adapter":
         entry["info"].update(enabled=False, state="disabled")
 io.write_file(registry, document)
 names = ("scripts.yaml", "games.yaml")
@@ -282,7 +301,7 @@ async def run():
         raise AssertionError("用户停用的必需插件未中止启动")
     except BusinessStartupError as error:
         assert missing_of(error) == [
-            ("mumu_adapter", "auto-mas-mumu-adapter", "disabled")
+            ("general_emulator_adapter", "auto-mas-general-emulator-adapter", "disabled")
         ], error.missing
         for name in names:
             assert (Config.config_path / name).read_bytes() == originals[name], name
