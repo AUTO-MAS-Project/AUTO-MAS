@@ -232,6 +232,7 @@ from uuid import uuid4
 from unittest.mock import patch
 
 from app.core import Config
+from app.core.business_readiness import BusinessStartupError
 from app.models.config import GeneralConfig
 from app.plugin.errors import PluginPrecheckError
 from app.task.general.registration import build_config_handler
@@ -276,8 +277,13 @@ with sqlite3.connect(Config.database_path) as db:
 with patch("app.core.config.upgrade.install_adapter_plugin", side_effect=PluginPrecheckError("包源不可用")):
     try:
         asyncio.run(Config.check_data())
-    except PluginPrecheckError as error:
-        assert str(error) == "包源不可用"
+    except BusinessStartupError as error:
+        # 补装失败并入缺包清单，原异常留在原因链里。
+        assert isinstance(error.__cause__, PluginPrecheckError), repr(error.__cause__)
+        assert str(error.__cause__) == "包源不可用"
+        assert [(item.plugin_name, item.reason) for item in error.missing] == [
+            ("okww_adapter", "not_installed")
+        ], error.missing
     else:
         raise AssertionError("插件安装失败未中止启动")
 assert not Config.managed_configs_loaded()
@@ -360,6 +366,7 @@ import sys
 from unittest.mock import AsyncMock, patch
 
 from app.core import Config, Plugin
+from app.core.business_readiness import BusinessStartupError
 from app.plugin import uv
 from app.plugin.runtime import discover
 from app.utils import io
@@ -405,9 +412,10 @@ async def run():
     ):
         try:
             await Config.check_data(prepare_plugins=prepare)
-        except OSError as error:
+        except BusinessStartupError as error:
+            # 补装失败并入缺包清单，原异常留在原因链里。
             assert kind == "game_plugin", error
-            assert str(error) == "installation unavailable"
+            assert str(error.__cause__) == "installation unavailable"
         except Exception as error:
             assert kind == "unknown_type", error
             assert __EXPECTED__ in str(error), str(error)
@@ -451,6 +459,7 @@ from unittest.mock import AsyncMock, patch
 from app.config import config_manager
 from app.config.errors import ConfigAggregateError
 from app.core import Config, Plugin
+from app.core.business_readiness import BusinessStartupError
 from app.plugin import uv
 from app.plugin.runtime import discover
 from app.models.config import GeneralConfig
@@ -519,8 +528,10 @@ async def run():
         ):
             try:
                 await Config.check_data(prepare_plugins=Plugin.initialize)
-            except OSError as error:
-                assert version != "v2.3" and str(error) == "installation unavailable"
+            except BusinessStartupError as error:
+                # 补装失败并入缺包清单，原异常留在原因链里。
+                assert version != "v2.3", error
+                assert str(error.__cause__) == "installation unavailable"
             except ConfigAggregateError:
                 assert version == "v2.3"
             else:
