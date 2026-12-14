@@ -11,7 +11,18 @@ from app.models.config import PluginMeta, PluginRecord, PluginRegistryCollection
 
 
 @pytest.mark.asyncio
-async def test_traditional_chinese_plugin_catalog_and_registry(monkeypatch):
+@pytest.mark.parametrize(
+    ("locale", "alias", "language"),
+    [
+        ("zh-TW", "zh_TW", "繁體"),
+        ("ja-JP", "ja", "日本語"),
+        ("de-DE", "de_DE", "Deutsch"),
+        ("sv-SE", "sv", "Svenska"),
+    ],
+)
+async def test_localized_plugin_catalog_and_registry(
+    monkeypatch, locale, alias, language
+):
     catalog = ConfigCollection[PluginMeta].build([PluginMeta])
     registry = PluginRegistryCollection.build()
     await catalog.activate()
@@ -20,9 +31,9 @@ async def test_traditional_chinese_plugin_catalog_and_registry(monkeypatch):
         "plugin_name": "locale_example",
         "package_name": "locale-example",
         "source": "installed",
-        "display_name_i18n": {"zh-CN": "简体名称", "zh-TW": "繁體名稱"},
-        "description_i18n": {"zh_CN": "简体说明", "zh_TW": "繁體說明"},
-        "tags_i18n": {"zh-CN": ["工具"], "zh-TW": ["實用"]},
+        "display_name_i18n": {"zh-CN": "简体名称", locale: language},
+        "description_i18n": {"zh_CN": "简体说明", alias: language},
+        "tags_i18n": {"zh-CN": ["工具"], locale: [language]},
     }
     fallback = {
         "plugin_name": "locale_fallback",
@@ -48,7 +59,7 @@ async def test_traditional_chinese_plugin_catalog_and_registry(monkeypatch):
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
         for path in ("/api/plugin_catalog/get", "/api/plugin_registry/get"):
-            response = await client.post(path, params={"locale": "zh-TW"}, json={})
+            response = await client.post(path, params={"locale": locale}, json={})
             response.raise_for_status()
             body = response.json()
             assert body["code"] == 200, body
@@ -58,22 +69,12 @@ async def test_traditional_chinese_plugin_catalog_and_registry(monkeypatch):
             }
             assert set(entries) == {"locale_example", "locale_fallback"}
             explicit = entries["locale_example"]
-            assert explicit["display_name"] == "繁體名稱"
-            assert explicit["description"] == "繁體說明"
-            assert explicit["tags"] == ["實用"]
+            assert explicit["display_name"] == language
+            assert explicit["description"] == language
+            assert explicit["tags"] == [language]
             simplified = entries["locale_fallback"]
-            assert simplified["display_name"] == "简体名称"
-            assert simplified["description"] == "English description"
-            assert simplified["tags"] == ["工具"]
-            response = await client.post(path, params={"locale": "ja-JP"}, json={})
-            response.raise_for_status()
-            japanese = response.json()
-            assert japanese["code"] == 200, japanese
-            info = next(
-                row["info"]
-                for row in japanese["data"].values()
-                if row["info"]["plugin_name"] == "locale_fallback"
+            assert simplified["display_name"] == (
+                "简体名称" if locale == "zh-TW" else "English name"
             )
-            assert info["display_name"] == "English name"
-            assert info["description"] == "English description"
-            assert info["tags"] == ["Tools"]
+            assert simplified["description"] == "English description"
+            assert simplified["tags"] == (["工具"] if locale == "zh-TW" else ["Tools"])

@@ -7,6 +7,10 @@ import 'dayjs/locale/zh-cn'
 import 'dayjs/locale/zh-tw'
 import 'dayjs/locale/en'
 import 'dayjs/locale/ja'
+import 'dayjs/locale/de'
+import 'dayjs/locale/sv'
+import antdDeDE from 'ant-design-vue/es/locale/de_DE'
+import antdSvSE from 'ant-design-vue/es/locale/sv_SE'
 import antdEnUS from 'ant-design-vue/es/locale/en_US'
 import antdJaJP from 'ant-design-vue/es/locale/ja_JP'
 import antdZhCN from 'ant-design-vue/es/locale/zh_CN'
@@ -25,6 +29,8 @@ const DAYJS_LOCALE: Record<AppLocale, string> = {
   'zh-TW': 'zh-tw',
   'en-US': 'en',
   'ja-JP': 'ja',
+  'de-DE': 'de',
+  'sv-SE': 'sv',
 }
 
 const ANTD_LOCALE = {
@@ -32,6 +38,8 @@ const ANTD_LOCALE = {
   'zh-TW': antdZhTW,
   'en-US': antdEnUS,
   'ja-JP': antdJaJP,
+  'de-DE': antdDeDE,
+  'sv-SE': antdSvSE,
 }
 
 // 模块级单例，与 useTheme 保持同一模式

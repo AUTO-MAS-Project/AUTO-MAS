@@ -1,4 +1,4 @@
-export const SUPPORTED_LOCALES = ['zh-CN', 'zh-TW', 'en-US', 'ja-JP'] as const
+export const SUPPORTED_LOCALES = ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'de-DE', 'sv-SE'] as const
 export type AppLocale = (typeof SUPPORTED_LOCALES)[number]
 // 无法识别的语言优先给英文，相比简中更可能被用户读懂。
 export const UNRECOGNIZED_LOCALE: AppLocale = 'en-US'
@@ -13,5 +13,7 @@ export function normalizeLocale(raw: string | null | undefined): AppLocale {
     return ['tw', 'hk', 'mo'].includes(subtags[0]) ? 'zh-TW' : 'zh-CN'
   }
   if (language === 'ja') return 'ja-JP'
+  if (language === 'de') return 'de-DE'
+  if (language === 'sv') return 'sv-SE'
   return UNRECOGNIZED_LOCALE
 }

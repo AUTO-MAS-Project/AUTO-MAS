@@ -45,7 +45,7 @@ export class UpdateService {
      */
     public static updatePluginCatalogApiPluginCatalogUpdatePost(
         requestBody: PluginCatalogUpdateIn,
-        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -70,7 +70,7 @@ export class UpdateService {
      */
     public static updatePluginConfigApiPluginConfigUpdatePost(
         requestBody: PluginConfigUpdateIn,
-        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<PluginConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',

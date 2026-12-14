@@ -268,6 +268,8 @@ export const featureAnalyticsSchemas = {
       'zh-TW',
       'en-US',
       'ja-JP',
+      'de-DE',
+      'sv-SE',
       'low',
       'normal',
       'custom',

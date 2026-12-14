@@ -7,4 +7,6 @@ export enum AppLocale {
     ZH_TW = 'zh-TW',
     EN_US = 'en-US',
     JA_JP = 'ja-JP',
+    DE_DE = 'de-DE',
+    SV_SE = 'sv-SE',
 }

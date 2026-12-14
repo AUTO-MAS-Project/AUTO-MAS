@@ -4,6 +4,8 @@
 import { ref, watch } from 'vue'
 import { createI18n } from 'vue-i18n'
 
+import deDE from './bootstrap/de-DE.json'
+import svSE from './bootstrap/sv-SE.json'
 import enUS from './bootstrap/en-US.json'
 import jaJP from './bootstrap/ja-JP.json'
 import zhCN from './bootstrap/zh-CN.json'
@@ -32,6 +34,8 @@ export const bootstrapMessages: Record<AppLocale, LocaleMessages> = {
   'zh-CN': { ...zhCN, desktopSession: desktopSessionMessages['zh-CN'] },
   'en-US': { ...enUS, desktopSession: desktopSessionMessages['en-US'] },
   'ja-JP': { ...jaJP, desktopSession: desktopSessionMessages['ja-JP'] },
+  'de-DE': { ...deDE, desktopSession: desktopSessionMessages['de-DE'] },
+  'sv-SE': { ...svSE, desktopSession: desktopSessionMessages['sv-SE'] },
 }
 
 // 同一张直接回退表用于 Vue 和资源加载。繁中先查简中，其他语言使用英文。
@@ -40,6 +44,8 @@ const LOCALE_FALLBACKS: Record<AppLocale, AppLocale[]> = {
   'zh-CN': [UNRECOGNIZED_LOCALE],
   'en-US': [],
   'ja-JP': [UNRECOGNIZED_LOCALE],
+  'de-DE': [UNRECOGNIZED_LOCALE],
+  'sv-SE': [UNRECOGNIZED_LOCALE],
 }
 
 export function fallbackLocales(locale: AppLocale): AppLocale[] {
@@ -72,6 +78,8 @@ export const i18n = createI18n({
     'zh-CN': { bootstrap: bootstrapMessages['zh-CN'] },
     'en-US': { bootstrap: bootstrapMessages['en-US'] },
     'ja-JP': { bootstrap: bootstrapMessages['ja-JP'] },
+    'de-DE': { bootstrap: bootstrapMessages['de-DE'] },
+    'sv-SE': { bootstrap: bootstrapMessages['sv-SE'] },
   },
 })
 

@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vite-plus/test'
+import deDE from './bootstrap/de-DE.json'
+import svSE from './bootstrap/sv-SE.json'
 import enUS from './bootstrap/en-US.json'
 import jaJP from './bootstrap/ja-JP.json'
 import zhCN from './bootstrap/zh-CN.json'
@@ -40,6 +42,8 @@ const TRANSLATIONS = [
   ['zh-TW', zhTwEntries],
   ['en-US', catalogEntries('en-US', enUS, coreEntries('en'))],
   ['ja-JP', catalogEntries('ja-JP', jaJP, coreEntries('ja'))],
+  ['de-DE', catalogEntries('de-DE', deDE, coreEntries('de_DE'))],
+  ['sv-SE', catalogEntries('sv-SE', svSE, coreEntries('sv_SE'))],
 ] as const
 
 describe('繁体中文', () => {
@@ -54,6 +58,10 @@ describe('繁体中文', () => {
     ['zh-CN', 'zh-CN'],
     ['zh-SG', 'zh-CN'],
     ['ja', 'ja-JP'],
+    ['de_AT', 'de-DE'],
+    ['de', 'de-DE'],
+    ['sv-FI', 'sv-SE'],
+    ['sv', 'sv-SE'],
     ['fr-FR', 'en-US'],
   ])('将 %s 归一为 %s', (input, expected) => {
     expect(normalizeLocale(input)).toBe(expected)
@@ -92,6 +100,31 @@ describe('繁体中文', () => {
     } finally {
       i18n.global.setLocaleMessage('zh-CN', original)
       i18n.global.setLocaleMessage('en-US', originalEnglish)
+    }
+  })
+})
+
+describe('德语与瑞典语', () => {
+  it.each(['de-DE', 'sv-SE'] as const)('%s 缺少词条时只回退英文', locale => {
+    expect(fallbackLocales(locale)).toEqual([locale, 'en-US'])
+    const english = i18n.global.getLocaleMessage('en-US')
+    const chinese = i18n.global.getLocaleMessage('zh-CN')
+    try {
+      i18n.global.setLocaleMessage<LocaleMessages>('en-US', {
+        ...english,
+        plugins: { fixture: { label: 'English' } },
+      })
+      i18n.global.setLocaleMessage<LocaleMessages>('zh-CN', {
+        ...chinese,
+        plugins: { fixture: { label: '简中', chineseOnly: '未翻译' } },
+      })
+      expect(i18n.global.t('plugins.fixture.label', {}, { locale })).toBe('English')
+      expect(i18n.global.t('plugins.fixture.chineseOnly', {}, { locale })).toBe(
+        'plugins.fixture.chineseOnly'
+      )
+    } finally {
+      i18n.global.setLocaleMessage('en-US', english)
+      i18n.global.setLocaleMessage('zh-CN', chinese)
     }
   })
 })

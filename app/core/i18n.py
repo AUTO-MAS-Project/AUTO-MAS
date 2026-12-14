@@ -23,14 +23,17 @@ if TYPE_CHECKING:
 
 logger = get_logger("国际化资源")
 
-type AppLocale = Literal["zh-CN", "zh-TW", "en-US", "ja-JP"]
+type AppLocale = Literal["zh-CN", "zh-TW", "en-US", "ja-JP", "de-DE", "sv-SE"]
 
 LOCALE_FILES: dict[AppLocale, str] = {
     "zh-CN": "zh_CN.json",
     "zh-TW": "zh_TW.json",
     "en-US": "en.json",
     "ja-JP": "ja.json",
+    "de-DE": "de_DE.json",
+    "sv-SE": "sv_SE.json",
 }
+_OPTIONAL_LOCALES = frozenset({"zh-TW", "de-DE", "sv-SE"})
 _RESERVED_KEYS = frozenset({"__proto__", "prototype", "constructor"})
 
 
@@ -154,11 +157,11 @@ class PluginResourceManager:
     def _resource_files(
         self, sources: dict[str, Path]
     ) -> list[tuple[AppLocale, str, Path]]:
-        """列出实际参与快照的资源；旧目录允许没有繁中宿主词表。"""
+        """列出实际参与快照的资源；旧目录允许没有新加入的宿主词表。"""
         files: list[tuple[AppLocale, str, Path]] = []
         for locale, filename in LOCALE_FILES.items():
             path = self._directory / filename
-            if locale == "zh-TW" and not path.exists():
+            if locale in _OPTIONAL_LOCALES and not path.exists():
                 continue
             files.append((locale, "core", path))
         aliases = {
@@ -166,6 +169,8 @@ class PluginResourceManager:
             "zh-TW": ("zh-TW.json", "zh_TW.json"),
             "en-US": ("en-US.json", "en.json"),
             "ja-JP": ("ja-JP.json", "ja.json"),
+            "de-DE": ("de-DE.json", "de_DE.json", "de.json"),
+            "sv-SE": ("sv-SE.json", "sv_SE.json", "sv.json"),
         }
         for name, directory in sorted(sources.items()):
             for locale, names in aliases.items():
@@ -202,8 +207,8 @@ class PluginResourceManager:
         if previous is not None and previous.signatures == signatures:
             return previous
 
-        # 即使没有繁中宿主词表，也保留该语言的空目录；插件繁中可正常合并，
-        # 其余缺失的键由前端从简中回退，不在后端拷贝源词表。
+        # 即使没有可选宿主词表，也保留该语言的空目录；插件词表可正常合并，
+        # 其余缺失的键由前端按语言回退，不在后端拷贝源词表。
         catalogs: dict[AppLocale, dict[str, JsonValue]] = {
             locale: {} for locale in LOCALE_FILES
         }

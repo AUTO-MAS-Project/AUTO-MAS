@@ -11,13 +11,19 @@ from app.core.i18n import LOCALE_FILES, PluginResourceManager
 
 
 @pytest.mark.asyncio
-async def test_optional_traditional_chinese_catalog(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("target", "plugin_filename"),
+    [("zh-TW", "zh-TW.json"), ("de-DE", "de_DE.json"), ("sv-SE", "sv.json")],
+)
+async def test_optional_localized_catalog(
+    monkeypatch, tmp_path, target, plugin_filename
+):
     core = tmp_path / "core"
     plugin = tmp_path / "plugin"
     core.mkdir()
     plugin.mkdir()
     for locale, name in LOCALE_FILES.items():
-        if locale != "zh-TW":
+        if locale != target:
             (core / name).write_text(
                 json.dumps({"core.label": locale}), encoding="utf-8"
             )
@@ -37,37 +43,37 @@ async def test_optional_traditional_chinese_catalog(monkeypatch, tmp_path):
             return body["data"]
 
         initial = await get("locales")
-        assert "zh-TW" in initial["available"]
+        assert target in initial["available"]
         assert (await get("messages", locale="en-US"))["messages"]["core"][
             "label"
         ] == "en-US"
         assert (await get("messages", locale="zh-CN"))["messages"]["core"][
             "label"
         ] == "zh-CN"
-        missing = await get("messages", locale="zh-TW")
+        missing = await get("messages", locale=target)
         assert missing["messages"] == {}
         assert missing["revision"] == initial["revision"]
 
-        (plugin / "zh-TW.json").write_text(
-            json.dumps({"plugins.example.label": "插件繁中"}), encoding="utf-8"
+        (plugin / plugin_filename).write_text(
+            json.dumps({"plugins.example.label": "插件译文"}), encoding="utf-8"
         )
         manager.set_plugin_sources({"example": plugin})
-        plugin_only = await get("messages", locale="zh-TW")
+        plugin_only = await get("messages", locale=target)
         assert plugin_only["messages"] == {
-            "plugins": {"example": {"label": "插件繁中"}}
+            "plugins": {"example": {"label": "插件译文"}}
         }
 
-        tw = core / LOCALE_FILES["zh-TW"]
-        tw.write_text(json.dumps({"core.label": "宿主繁中"}), encoding="utf-8")
-        restored = await get("messages", locale="zh-TW")
+        catalog = core / LOCALE_FILES[target]
+        catalog.write_text(json.dumps({"core.label": "宿主译文"}), encoding="utf-8")
+        restored = await get("messages", locale=target)
         assert restored["messages"] == {
-            "core": {"label": "宿主繁中"},
-            "plugins": {"example": {"label": "插件繁中"}},
+            "core": {"label": "宿主译文"},
+            "plugins": {"example": {"label": "插件译文"}},
         }
         assert restored["revision"] != plugin_only["revision"]
 
-        tw.unlink()
-        assert await get("messages", locale="zh-TW") == plugin_only
+        catalog.unlink()
+        assert await get("messages", locale=target) == plugin_only
 
         # 简中是必要的源词表，遗失它不能被当成正常回退。
         (core / LOCALE_FILES["zh-CN"]).unlink()

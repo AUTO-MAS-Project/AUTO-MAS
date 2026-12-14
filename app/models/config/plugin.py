@@ -370,6 +370,8 @@ class PluginMeta(ConfigEntry):
             "zh-TW": ("zh-TW", "zh_TW", "zh-CN", "zh_CN", "en-US", "en"),
             "en-US": ("en-US", "en"),
             "ja-JP": ("ja-JP", "ja", "en-US", "en"),
+            "de-DE": ("de-DE", "de_DE", "de", "en-US", "en"),
+            "sv-SE": ("sv-SE", "sv_SE", "sv", "en-US", "en"),
         }
         return fallbacks.get(plugin_locale.get(), fallbacks["en-US"])
 

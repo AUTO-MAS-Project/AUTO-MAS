@@ -5,6 +5,14 @@ const MIN_PAGE_ZOOM = 0.75
 const DEFAULT_PAGE_ZOOM = 1
 
 const messages = {
+  'de-DE': {
+    message: 'Die Ansicht ist auf weniger als 75 % verkleinert. Auf 100 % zurücksetzen?',
+    buttons: ['Auf 100 % zurücksetzen', 'Aktuelle Größe beibehalten'],
+  },
+  'sv-SE': {
+    message: 'Zoomnivån är lägre än 75 %. Vill du återställa den till 100 %?',
+    buttons: ['Återställ till 100 %', 'Behåll aktuell zoomnivå'],
+  },
   'zh-CN': {
     message: '当前界面缩放低于 75%，要恢复到 100% 吗？',
     buttons: ['恢复到 100%', '保持当前缩放'],
