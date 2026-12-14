@@ -7,14 +7,20 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
+from packaging.utils import canonicalize_name, parse_wheel_filename
+from packaging.version import Version
 
 
 def read_wheel_manifest(
-    sources: dict[str, Path], *, required_packages: Path | None = None
+    sources: dict[str, Path],
+    *,
+    required_packages: Path | None = None,
+    sdk_version: str | None = None,
 ) -> list[dict[str, str | None]]:
     """完整批次拒绝缺包；插件按声明 ID 验收，普通依赖库仅参与安装。"""
     if required_packages is not None:
+        if not sdk_version:
+            raise ValueError("完整批次必须指定宿主 SDK 版本")
         required = {
             canonicalize_name(Requirement(line).name)
             for raw in required_packages.read_text(encoding="utf-8").splitlines()
@@ -34,8 +40,11 @@ def read_wheel_manifest(
             if len(paths) != 1:
                 raise ValueError(f"wheel 必须包含唯一 METADATA：{wheel.name}")
             metadata = Parser().parsestr(archive.read(paths[0]).decode("utf-8"))
-        if canonicalize_name(metadata["Name"]) != package:
+        wheel_name, wheel_version, _, _ = parse_wheel_filename(wheel.name)
+        if wheel_name != package or canonicalize_name(metadata["Name"]) != package:
             raise ValueError(f"wheel 发行名与文件名不一致：{wheel.name}")
+        if Version(metadata["Version"]) != wheel_version:
+            raise ValueError(f"wheel 版本与文件名不一致：{wheel.name}")
         keywords = re.split(r"[,\s]+", metadata.get("Keywords", ""))
         ids = [
             key.removeprefix("auto-mas-id:")
@@ -48,6 +57,28 @@ def read_wheel_manifest(
                 raise ValueError(f"插件 ID 缺失或重复：{wheel.name}")
             plugin_id = ids[0]
             plugin_ids.add(plugin_id)
+        elif ids:
+            raise ValueError(f"声明了插件 ID 但缺少 auto-mas-plugin 标识：{wheel.name}")
+        if sdk_version is not None:
+            requirements = [
+                req
+                for value in metadata.get_all("Requires-Dist", [])
+                if canonicalize_name((req := Requirement(value)).name)
+                == "auto-mas-core"
+            ]
+            if plugin_id and (
+                len(requirements) != 1
+                or requirements[0].marker is not None
+                or str(requirements[0].specifier) != f"=={sdk_version}"
+            ):
+                raise ValueError(
+                    f"{wheel.name} 必须精确依赖 auto-mas-core=={sdk_version}"
+                )
+            if not plugin_id and any(
+                not req.specifier.contains(sdk_version, prereleases=True)
+                for req in requirements
+            ):
+                raise ValueError(f"{wheel.name} 不兼容 auto-mas-core=={sdk_version}")
         manifest.append(
             {
                 "package": package,

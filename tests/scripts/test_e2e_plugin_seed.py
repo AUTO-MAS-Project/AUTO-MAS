@@ -48,9 +48,25 @@ def test_extra_wheel_enables_declared_plugin_and_checks_batch(tmp_path):
     ]
     sources = {"e2e-probe-adapter": wheel}
     required = tmp_path / "required.txt"
-    required.write_text("e2e-probe-adapter==1.0.0\nmissing-library==1.0.0\n")
+    required.write_text("e2e-probe-adapter\nmissing-library\n")
     with pytest.raises(ValueError, match="missing-library"):
-        manifest_reader(sources, required_packages=required)
+        manifest_reader(sources, required_packages=required, sdk_version=sdk)
+
+    required.write_text("e2e-probe-adapter\n")
+    with pytest.raises(ValueError, match="auto-mas-core==0.0.1"):
+        manifest_reader(sources, required_packages=required, sdk_version="0.0.1")
+
+    prepare = runpy.run_path(str(ROOT / "scripts/prepare_test_plugins.py"))["prepare"]
+    target = tmp_path / "installed"
+    prepare(tmp_path, required, target)
+    assert (target / "e2e_probe_adapter/__init__.py").is_file()
+    assert json.loads((target / ".acceptance.json").read_text())["sdk"] == str(sdk)
+
+    duplicate = tmp_path / "another-artifact" / wheel.name
+    duplicate.parent.mkdir()
+    duplicate.write_bytes(wheel.read_bytes())
+    with pytest.raises(ValueError, match="重复提供"):
+        prepare(tmp_path, required, target)
 
     data = tmp_path / "data"
     data.mkdir()

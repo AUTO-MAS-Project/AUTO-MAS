@@ -1,4 +1,4 @@
-"""MaaFW 0.3.5 自行派发时的宿主队列电源结算回归。"""
+"""MaaFW 自行派发时的宿主队列电源结算回归。"""
 
 import asyncio
 from datetime import datetime

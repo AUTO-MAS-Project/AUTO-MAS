@@ -13,10 +13,12 @@ from packaging.utils import parse_wheel_filename
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from app.config import config_manager  # noqa: E402
-from app.core import Config, Plugin  # noqa: E402
 from history_seed import seed_history  # noqa: E402
 from wheel_manifest import read_wheel_manifest  # noqa: E402
+
+from app.config import config_manager  # noqa: E402
+from app.core import Config, Plugin  # noqa: E402
+from app.plugin.runtime.core_version import current_core_version  # noqa: E402
 
 # 真实 E2E 的插件准备不改变宿主版本；普通隔离档案使用与测试后端相同的 b2。
 if "--plugins-only" not in sys.argv:
@@ -166,13 +168,15 @@ async def main() -> None:
         if package in wheel_sources:
             raise ValueError(f"重复提供插件 wheel：{package}")
         wheel_sources[package] = path
+    full_batch = os.environ.get("AUTO_MAS_E2E_REQUIRE_ALL_PLUGINS") == "1"
     manifest = read_wheel_manifest(
         wheel_sources,
         required_packages=(
             Path(__file__).resolve().parents[3] / "tests/requirements-plugins.txt"
-            if os.environ.get("AUTO_MAS_E2E_REQUIRE_ALL_PLUGINS") == "1"
+            if full_batch
             else None
         ),
+        sdk_version=current_core_version() if full_batch else None,
     )
     for item in manifest:
         if name := item["plugin_id"]:
@@ -197,7 +201,7 @@ async def main() -> None:
         if name not in local and not plugins_only:
             if not (test_plugins / name).is_dir():
                 raise RuntimeError(
-                    "请先运行 uv run --no-sync python scripts/prepare_test_plugins.py"
+                    "请先运行 uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir <配套包目录>"
                 )
             for source in test_plugins.glob(f"*{name}*"):
                 if source.is_dir():

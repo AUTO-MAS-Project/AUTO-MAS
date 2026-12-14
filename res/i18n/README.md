@@ -32,4 +32,4 @@
 
 ## 词表审计输入
 
-`yarn audit:i18n` 按宿主与主仓源码、`tests/requirements-plugins.txt` 锁定 wheel、`tests/plugin-i18n/` 增量叠加层三层输入审计；`plugins.*` 键不得加回本目录。叠加层规则见 [本地联调、验证与发布 2.1](../../docs/plugin/testing-and-release.md) 与[架构文第 6 节](../../docs/plugin/frontend-architecture.md)。
+`yarn audit:i18n --check` 检查宿主词表。合并后由 `yarn audit:i18n:plugins --check` 加入本批 wheel 的词表。`plugins.*` 键不得加回本目录。详见[配套验收](../../docs/plugin/testing-and-release.md)。
