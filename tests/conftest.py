@@ -70,10 +70,22 @@ def isolated_config_roots():
 
 
 @pytest.fixture
+def release_plugin_env():
+    """子进程验证发行包时只从仓库加载核心 SDK，避免本机开发插件覆盖待测 wheel。"""
+    return {
+        **{k: v for k, v in os.environ.items() if not k.startswith("AUTO_MAS_E2E_")},
+        "PYTHONPATH": str(root),
+        "PYTHONIOENCODING": "utf-8",
+        "AUTO_MAS_ENV": "development",
+        "AUTO_MAS_DEV_PLUGINS": "auto_mas_core",
+    }
+
+
+@pytest.fixture
 def isolated_app_paths(tmp_path, monkeypatch):
     """为需要真实 Config 路径的测试隔离用户目录，保留源码及内置资源位置。"""
     from app.core import Config
-    from app.plugin.runtime import discover
+    from app.plugin.runtime import dev_selection
 
     monkeypatch.setattr(Config, "work_path", tmp_path)
     monkeypatch.setattr(Config, "install_path", tmp_path)
@@ -89,18 +101,19 @@ def isolated_app_paths(tmp_path, monkeypatch):
         monkeypatch.setattr(Config, attribute, tmp_path / directory)
     monkeypatch.setattr(Config, "log_path", Config.debug_path / "app.log")
     monkeypatch.setattr(Config, "database_path", Config.data_path / "data.db")
-    source_projects = discover._source_projects
-    checkout_plugins = (root / "plugins").resolve()
+    project_dirs = dev_selection.iter_local_project_dirs
+    checkout_plugins = root / "plugins"
 
-    def isolated_projects():
-        return {
+    def isolated_projects(scan_dirs):
+        # 在发现逻辑 resolve() 前按入口过滤，否则仓库里的目录联接会把外部开发插件带进测试。
+        return [
             project
-            for project in source_projects()
+            for project in project_dirs(scan_dirs)
             if not project.is_relative_to(checkout_plugins)
-            or project.name == "auto_mas_core"
-        }
+            or project == checkout_plugins / "auto_mas_core"
+        ]
 
-    monkeypatch.setattr(discover, "_source_projects", isolated_projects)
+    monkeypatch.setattr(dev_selection, "iter_local_project_dirs", isolated_projects)
     for directory in (Config.config_path, Config.data_path, Config.debug_path):
         directory.mkdir(parents=True, exist_ok=True)
     return Config

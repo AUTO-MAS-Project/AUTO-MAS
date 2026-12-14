@@ -306,7 +306,7 @@ def test_plugin_upgrade_preserves_documents_and_backup(tmp_path, legacy):
     ids=["commit-fails", "bundled-source-removed"],
 )
 def test_startup_installs_before_loading_and_commits_upgrade(
-    tmp_path, failure, current
+    tmp_path, failure, current, release_plugin_env
 ):
     """真实启动链在安装成功后迁移；失败保留旧版本，重启保留用户后续选择。"""
     source_root = Path(__file__).resolve().parents[2]
@@ -330,17 +330,9 @@ sys.path.insert(0, str(source / "plugins/auto_mas_core/src"))
 from app.config import NodeState, config_manager
 from app.core import Config, Plugin
 from app.plugin import uv
-from app.plugin.runtime import discover
 from app.plugin.types import PluginState
 from app.utils import io
 
-# 发行包安装测试不应命中开发者源码目录中的同名插件。
-source_projects = discover._source_projects
-checkout_plugins = (source / "plugins").resolve()
-discover._source_projects = lambda: {
-    project for project in source_projects()
-    if project.parent != checkout_plugins or project.name == "auto_mas_core"
-}
 
 sid = "e1821d2b-bbb8-4ac5-ad7c-e445c8324aa0"
 uid = "0896c0be-e2a8-4c38-bb3b-10eca7768405"
@@ -481,12 +473,7 @@ asyncio.run(run())
             capture_output=True,
             text=True,
             encoding="utf-8",
-            env={
-                **os.environ,
-                "PYTHONPATH": str(source_root),
-                "PYTHONIOENCODING": "utf-8",
-                "AUTO_MAS_ENV": "development",
-            },
+            env=release_plugin_env,
             timeout=45,
         )
         assert result.returncode == 0, result.stdout + result.stderr
@@ -500,10 +487,9 @@ asyncio.run(run())
     ],
 )
 def test_cold_start_rejects_unavailable_plugins_and_unknown_types(
-    tmp_path, kind, expected, quiet
+    tmp_path, kind, expected, quiet, release_plugin_env
 ):
     """未知配置类型或其他必需插件不可用时中止启动。"""
-    source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
 import sqlite3
@@ -512,20 +498,12 @@ from unittest.mock import AsyncMock, patch
 
 from app.core import Config, Plugin
 from app.plugin import uv
-from app.plugin.runtime import discover
 from app.utils import io
 
 kind = sys.argv[1]
 ghost = "0b7d1b71-6f2f-4c22-9c1e-5f43f4b7a101"
 game = "0b7d1b71-6f2f-4c22-9c1e-5f43f4b7a103"
 
-# 发行包安装测试不应命中开发者源码目录中的同名插件。
-source_projects = discover._source_projects
-checkout_plugins = (Config.source_path / "plugins").resolve()
-discover._source_projects = lambda: {
-    project for project in source_projects()
-    if project.parent != checkout_plugins or project.name == "auto_mas_core"
-}
 scripts = {"order": [], "data": {}}
 if kind == "unknown_type":
     scripts["order"].append({"uid": ghost, "type": "GhostConfig"})
@@ -580,12 +558,7 @@ asyncio.run(run())
         capture_output=True,
         text=True,
         encoding="utf-8",
-        env={
-            **os.environ,
-            "PYTHONPATH": str(source_root),
-            "PYTHONIOENCODING": "utf-8",
-            "AUTO_MAS_ENV": "development",
-        },
+        env=release_plugin_env,
         timeout=45,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -632,9 +605,8 @@ async def test_explicit_channel_does_not_trigger_migration(tmp_path):
     assert config.Update.Channel == "beta"
 
 
-def test_cold_start_rejects_legacy_maaend_without_plugin(tmp_path):
+def test_cold_start_rejects_legacy_maaend_without_plugin(tmp_path, release_plugin_env):
     """缺插件只隔离 MaaEnd，原账号、计划、队列引用及其他托管均保留。"""
-    source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
 import sqlite3
@@ -644,7 +616,6 @@ from app.config import config_manager
 from app.config.errors import ConfigAggregateError
 from app.core import Config, Plugin
 from app.plugin import uv
-from app.plugin.runtime import discover
 from app.models.config import GeneralConfig
 from app.task.general.registration import build_config_handler
 from app.utils import io
@@ -660,12 +631,6 @@ first = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a106"
 second = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a107"
 
 # 只隔离装包传输，实际使用宿主启动、迁移、激活和落盘入口。
-source_projects = discover._source_projects
-checkout_plugins = (Config.source_path / "plugins").resolve()
-discover._source_projects = lambda: {
-    project for project in source_projects()
-    if project.parent != checkout_plugins or project.name == "auto_mas_core"
-}
 
 def indexed(*entries):
     index = [{"uid": uid, "type": kind} for uid, kind, _ in entries]
@@ -732,12 +697,7 @@ asyncio.run(run())
     result = subprocess.run(
         [sys.executable, "-c", code],
         cwd=tmp_path,
-        env={
-            **os.environ,
-            "PYTHONPATH": str(source_root),
-            "PYTHONIOENCODING": "utf-8",
-            "AUTO_MAS_ENV": "development",
-        },
+        env=release_plugin_env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -746,7 +706,7 @@ asyncio.run(run())
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_cold_start_rejects_legacy_oknte_without_plugin(tmp_path):
+def test_cold_start_rejects_legacy_oknte_without_plugin(tmp_path, release_plugin_env):
     """插件安装失败时中止启动并保留旧档，重试后由公开 wheel 接手。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
@@ -760,7 +720,6 @@ from unittest.mock import AsyncMock, patch
 from app.config import config_manager
 from app.core import Config, Plugin
 from app.plugin import uv
-from app.plugin.runtime import discover
 from app.models.config import GeneralConfig
 from app.task.general.registration import build_config_handler
 from app.utils import io
@@ -821,12 +780,6 @@ async def recover():
             await Plugin.shutdown()
 
 
-source_projects = discover._source_projects
-checkout_plugins = (Config.source_path / "plugins").resolve()
-discover._source_projects = lambda: {
-    project for project in source_projects()
-    if project.parent != checkout_plugins or project.name == "auto_mas_core"
-}
 
 if sys.argv[2] == "recover":
     asyncio.run(recover())
@@ -907,12 +860,7 @@ asyncio.run(run())
                 phase,
             ],
             cwd=tmp_path,
-            env={
-                **os.environ,
-                "PYTHONPATH": str(source_root),
-                "PYTHONIOENCODING": "utf-8",
-                "AUTO_MAS_ENV": "development",
-            },
+            env=release_plugin_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
