@@ -72,17 +72,26 @@ describe('繁体中文', () => {
 
   it('显示繁中文案，缺词时回退到简中', () => {
     expect(zhTW.locale['zh-TW']).toBe('繁體中文')
-    expect(fallbackLocales('zh-TW')).toEqual(['zh-TW', 'zh-CN'])
+    expect(fallbackLocales('zh-TW')).toEqual(['zh-TW', 'zh-CN', 'en-US'])
+    expect(fallbackLocales('ja-JP')).toEqual(['ja-JP', 'en-US'])
+    expect(fallbackLocales('en-US')).toEqual(['en-US'])
     expect(i18n.global.t('bootstrap.locale.zh-TW', {}, { locale: 'zh-TW' })).toBe('繁體中文')
     const original = i18n.global.getLocaleMessage('zh-CN')
+    const originalEnglish = i18n.global.getLocaleMessage('en-US')
     try {
       i18n.global.setLocaleMessage<LocaleMessages>('zh-CN', {
         ...original,
         plugins: { fixture: { label: '简中插件' } },
       })
+      i18n.global.setLocaleMessage<LocaleMessages>('en-US', {
+        ...originalEnglish,
+        plugins: { fixture: { label: 'English plugin' } },
+      })
       expect(i18n.global.t('plugins.fixture.label', {}, { locale: 'zh-TW' })).toBe('简中插件')
+      expect(i18n.global.t('plugins.fixture.label', {}, { locale: 'ja-JP' })).toBe('English plugin')
     } finally {
       i18n.global.setLocaleMessage('zh-CN', original)
+      i18n.global.setLocaleMessage('en-US', originalEnglish)
     }
   })
 })

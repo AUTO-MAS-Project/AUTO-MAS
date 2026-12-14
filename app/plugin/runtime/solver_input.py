@@ -138,8 +138,8 @@ _PLATFORM_ALIASES: dict[str, str] = {
 _LOCALE_FALLBACKS: dict[str, tuple[str, ...]] = {
     "zh-CN": ("zh-CN", "zh_CN", "en-US", "en"),
     "zh-TW": ("zh-TW", "zh_TW", "zh-CN", "zh_CN", "en-US", "en"),
-    "en-US": ("en-US", "en", "zh-CN", "zh_CN"),
-    "ja-JP": ("ja-JP", "ja", "en-US", "en", "zh-CN", "zh_CN"),
+    "en-US": ("en-US", "en"),
+    "ja-JP": ("ja-JP", "ja", "en-US", "en"),
 }
 
 
@@ -1099,12 +1099,9 @@ def resolve_host_dependencies_and_constraints(
 
 
 def _pick_i18n_text(mapping: Mapping[str, str], locale: str, fallback: str) -> str:
-    order = _LOCALE_FALLBACKS.get(locale, ("zh-CN", "zh_CN", "en-US", "en"))
+    order = _LOCALE_FALLBACKS.get(locale, _LOCALE_FALLBACKS["en-US"])
     for key in order:
         value = mapping.get(key)
-        if isinstance(value, str) and value:
-            return value
-    for value in mapping.values():
         if isinstance(value, str) and value:
             return value
     return fallback

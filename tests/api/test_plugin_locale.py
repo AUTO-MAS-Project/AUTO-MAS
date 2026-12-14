@@ -65,3 +65,15 @@ async def test_traditional_chinese_plugin_catalog_and_registry(monkeypatch):
             assert simplified["display_name"] == "简体名称"
             assert simplified["description"] == "English description"
             assert simplified["tags"] == ["工具"]
+            response = await client.post(path, params={"locale": "ja-JP"}, json={})
+            response.raise_for_status()
+            japanese = response.json()
+            assert japanese["code"] == 200, japanese
+            info = next(
+                row["info"]
+                for row in japanese["data"].values()
+                if row["info"]["plugin_name"] == "locale_fallback"
+            )
+            assert info["display_name"] == "English name"
+            assert info["description"] == "English description"
+            assert info["tags"] == ["Tools"]

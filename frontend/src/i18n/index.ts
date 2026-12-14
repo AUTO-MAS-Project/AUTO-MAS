@@ -34,10 +34,22 @@ export const bootstrapMessages: Record<AppLocale, LocaleMessages> = {
   'ja-JP': { ...jaJP, desktopSession: desktopSessionMessages['ja-JP'] },
 }
 
+// 同一张直接回退表用于 Vue 和资源加载。繁中先查简中，其他语言使用英文。
+const LOCALE_FALLBACKS: Record<AppLocale, AppLocale[]> = {
+  'zh-TW': [SOURCE_LOCALE],
+  'zh-CN': [UNRECOGNIZED_LOCALE],
+  'en-US': [],
+  'ja-JP': [UNRECOGNIZED_LOCALE],
+}
+
 export function fallbackLocales(locale: AppLocale): AppLocale[] {
-  // 繁中缺词时优先用仍可读的简中；日文缺词时先用英文。
-  if (locale === 'ja-JP') return [locale, 'en-US', SOURCE_LOCALE]
-  return locale === SOURCE_LOCALE ? [locale] : [locale, SOURCE_LOCALE]
+  const chain = [locale]
+  for (const current of chain) {
+    for (const item of LOCALE_FALLBACKS[current]) {
+      if (!chain.includes(item)) chain.push(item)
+    }
+  }
+  return chain
 }
 
 /** te only checks one locale; use the same fallback chain as t. */
@@ -52,15 +64,7 @@ export function hasTranslationInFallbackChain(
 export const i18n = createI18n({
   legacy: false,
   locale: SOURCE_LOCALE,
-  // 日本語は部分的に欠ける可能性があるため、まず英語へ、次に中国語へ落とす。
-  // 中国語しか無いキーを日本語話者に見せるより、英語の方が読める。
-  fallbackLocale: {
-    'ja-JP': ['en-US', SOURCE_LOCALE],
-    // 繁中（包括未翻译的插件）直接回退简中，不先切到英文。
-    'zh-TW': [SOURCE_LOCALE],
-    default: [SOURCE_LOCALE],
-  },
-  // 英文词表是部分覆盖的，缺失 key 回退中文属预期行为，不必告警。
+  fallbackLocale: LOCALE_FALLBACKS,
   missingWarn: false,
   fallbackWarn: false,
   messages: {

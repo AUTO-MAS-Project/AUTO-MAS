@@ -368,19 +368,16 @@ class PluginMeta(ConfigEntry):
         fallbacks = {
             "zh-CN": ("zh-CN", "zh_CN", "en-US", "en"),
             "zh-TW": ("zh-TW", "zh_TW", "zh-CN", "zh_CN", "en-US", "en"),
-            "en-US": ("en-US", "en", "zh-CN", "zh_CN"),
-            "ja-JP": ("ja-JP", "ja", "en-US", "en", "zh-CN", "zh_CN"),
+            "en-US": ("en-US", "en"),
+            "ja-JP": ("ja-JP", "ja", "en-US", "en"),
         }
         return fallbacks.get(plugin_locale.get(), fallbacks["en-US"])
 
     @staticmethod
     def _pick_str(mapping: dict[str, str]) -> str:
-        """按当前语言和固定回退顺序选择非空文本，均缺失时选择任一非空文本或返回空串。"""
+        """按当前语言和固定回退顺序选择非空文本，均缺失时返回空串。"""
         for key in PluginMeta._locale_fallbacks():
             value = mapping.get(key)
-            if isinstance(value, str) and value:
-                return value
-        for value in mapping.values():
             if isinstance(value, str) and value:
                 return value
         return ""
@@ -390,9 +387,6 @@ class PluginMeta(ConfigEntry):
         """按当前语言和固定回退顺序选择非空标签列表，返回独立副本，无可用标签时返回空列表。"""
         for key in PluginMeta._locale_fallbacks():
             value = mapping.get(key)
-            if isinstance(value, list) and value:
-                return list(value)
-        for value in mapping.values():
             if isinstance(value, list) and value:
                 return list(value)
         return []

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { buildConfigMaskView, maaEndConfigNotice } from './configMaskView'
 
 describe('buildConfigMaskView', () => {
-  it('preserves the plugin title and tip from fallback locales independently of the description', () => {
+  it('uses the English plugin title without falling back to a Chinese-only tip', () => {
     const phrases = new Map([
       [
         'plugins.okww_adapter.scripts.mask.okwwTitle',
@@ -18,7 +18,7 @@ describe('buildConfigMaskView', () => {
     expect(buildConfigMaskView('Okww', t, te, 'ja-JP')).toMatchObject({
       title: 'Configuring Okww',
       description: '',
-      tip: 'Plugin tip',
+      tip: 'Unlock tip',
       button: 'Save and close',
     })
     expect(buildConfigMaskView('Whimbox', t, te, 'ja-JP')).toMatchObject({
