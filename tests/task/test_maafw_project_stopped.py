@@ -387,16 +387,22 @@ async def test_project_stopped_tasks_not_skipped_on_retry_or_marked_period(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """回归 #2564：被项目 StopTask 拦停的任务不写入周期完成，重试计划保留补跑；
-    同一轮真正完成的任务照旧跳过。"""
+    """回归 #2564：走宿主真实 main_task 消费 worker 结果，经真实账号配置落盘重载验证：
+    被项目 StopTask 拦停的任务不写入周期完成、重试计划保留补跑；同一轮真正完成的任务持久化并照旧跳过。"""
 
+    import json
     from unittest.mock import AsyncMock
+    from uuid import uuid4
 
+    from app.config import ConfigCollection, config_manager
+    from app.models.config import MaaFWConfig, MaaFWUserConfig
     from app.task.MaaFW.tools.embedded import runner_task as runner_task_mod
     from app.task.MaaFW.tools.embedded.runner_task import (
         MaaFWPluginAutoProxyTask,
         _confirmed_completed_tasks,
     )
+    from tests.config_support import activate_config
+    from tests.support.scheduler import create_runtime_tree
 
     monkeypatch.setattr(
         runner_task_mod,
@@ -404,6 +410,23 @@ async def test_project_stopped_tasks_not_skipped_on_retry_or_marked_period(
         lambda _flavor: frozenset({"Wilderness", "Psychube", "Combat", "Awards"}),
     )
 
+    persist_path = tmp_path / "m9a_users.yaml"
+    users = ConfigCollection.build([MaaFWUserConfig])
+    await activate_config(users, persist_path)
+    uid = users.add(MaaFWUserConfig, payload={"Info": {"Name": "测试账号"}})
+    await users.commit()
+    await config_manager.flush()
+
+    script_cfg = MaaFWConfig()
+    script_cfg.Run.RunTimesLimit = 2
+    script_cfg.Run.RunTimeLimit = 30
+    script_cfg.Run.DailyOnceTasks = '["收取荒原", "每日心相", "常规作战", "领取奖励"]'
+    script_cfg.Run.WeeklyOnceTasks = "[]"
+    script_cfg.Run.MonthlyOnceTasks = "[]"
+
+    _, script_item, _ = await create_runtime_tree(
+        script_id=str(uuid4()), user_id=str(uid)
+    )
     plan = MaaFWRunPlan(
         path=str(tmp_path),
         projectName="M9A",
@@ -421,52 +444,113 @@ async def test_project_stopped_tasks_not_skipped_on_retry_or_marked_period(
         ],
     )
 
-    task = object.__new__(MaaFWPluginAutoProxyTask)
+    task = MaaFWPluginAutoProxyTask(script_item, script_cfg, {uid: users[uid]}, None)
     task.base_run_plan = plan
     task.run_plan = plan
-    task._completed_this_run = []
-    task._retry_rerun_duplicates = []
-    task.flavor = SimpleNamespace(
-        retry_skip_entries=frozenset({"Wilderness", "Psychube", "Combat", "Awards"})
-    )
-    task.script_config = SimpleNamespace(
-        Run=SimpleNamespace(
-            RunTimeLimit=30,
-            DailyOnceTasks='["每日心相", "常规作战", "领取奖励"]',
-            WeeklyOnceTasks="[]",
-            MonthlyOnceTasks="[]",
-            TaskRunDays="{}",
-        ),
-    )
-    user_data = SimpleNamespace(PeriodTaskRecords="")
-    task.cur_user_config = SimpleNamespace(Data=user_data, commit=AsyncMock())
+    task.interface_model = SimpleNamespace()  # type: ignore[assignment]
+    task.check = AsyncMock(return_value="Pass")  # type: ignore[method-assign]
+    task._mark_run_started = AsyncMock()  # type: ignore[method-assign]
+    task._start_attempt_log = AsyncMock()  # type: ignore[method-assign]
+    task._ensure_display_hold = lambda: None  # type: ignore[method-assign]
+    task._ensure_workstation_unlocked = AsyncMock()  # type: ignore[method-assign]
+    task._pretasks_need_rerun = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    task._run_pretasks = AsyncMock()  # type: ignore[method-assign]
+    task._ensure_desktop_game_started = AsyncMock()  # type: ignore[method-assign]
+    task._build_device_config = AsyncMock(return_value=SimpleNamespace())  # type: ignore[method-assign]
+    task._reset_client_for_retry = AsyncMock(return_value=(False, False))  # type: ignore[method-assign]
+    task._log_retry_skipped_tasks = lambda: None  # type: ignore[method-assign]
 
-    first_result = _result(
-        success=False,
-        completedTasks=["收取荒原", "每日心相", "常规作战", "领取奖励", "关闭游戏"],
-        projectStoppedIndexes=[1, 2, 3],
-        failedTask="启动游戏",
-    )
-    confirmed = _confirmed_completed_tasks(first_result)
-    await task._mark_period_tasks_completed(confirmed)
-    await task._refresh_run_plan_after_period_update(confirmed)
+    appended_logs: list[str] = []
+    task._append_log = lambda msg, **_kw: appended_logs.append(msg)  # type: ignore[method-assign]
 
-    assert user_data.PeriodTaskRecords == ""
-    task.cur_user_config.commit.assert_not_awaited()
-    next_names = [t.name for t in task.run_plan.tasks]
-    assert "收取荒原" not in next_names
-    assert "每日心相" in next_names
-    assert "常规作战" in next_names
-    assert "领取奖励" in next_names
-    assert [t.name for t in task.run_plan.skippedTasks] == ["收取荒原"]
+    attempt_plans: list[list[str]] = []
+    attempt_skipped: list[list[str]] = []
+    reloaded_daily_after_attempt_1: dict[str, str] = {}
 
-    timeout_msg = task._timed_out_user_summary(
-        _result(
-            success=False,
-            timedOut=True,
-            completedTasks=["收取荒原", "每日心相", "常规作战", "领取奖励"],
-            projectStoppedIndexes=[1, 2, 3],
-            failedTask="关闭游戏",
+    async def fake_run_maafw(_device_config: Any) -> MaaFWRunResult:
+        assert task.run_plan is not None
+        attempt_plans.append([t.name for t in task.run_plan.tasks])
+        attempt_skipped.append([t.name for t in task.run_plan.skippedTasks])
+        if len(attempt_plans) == 1:
+            return _result(
+                success=False,
+                completedTasks=[
+                    "收取荒原",
+                    "每日心相",
+                    "常规作战",
+                    "领取奖励",
+                    "关闭游戏",
+                ],
+                projectStoppedIndexes=[1, 2, 3],
+                failedTask="启动游戏",
+                errorMessage="启动游戏失败",
+            )
+        # 进入第 2 次尝试前：刷盘并直接从磁盘读取持久化文件，核实落盘结果（不替换活跃 root）
+        await config_manager.flush()
+        import yaml
+
+        disk_payload = yaml.safe_load(persist_path.read_text(encoding="utf-8"))
+        raw = disk_payload["data"][str(uid)]["Data"]["PeriodTaskRecords"]
+        reloaded_daily_after_attempt_1.update(json.loads(raw).get("daily", {}))
+        return _result(
+            success=True,
+            completedTasks=["启动游戏", "每日心相", "常规作战", "领取奖励", "关闭游戏"],
+            projectStoppedIndexes=[],
         )
-    )
-    assert "已完成 1/5" in timeout_msg
+
+    task._run_maafw = fake_run_maafw  # type: ignore[method-assign]
+
+    try:
+        await task.main_task()
+        await config_manager.flush()
+
+        assert task.run_complete is True
+        assert len(attempt_plans) == 2
+
+        # 第 1 次尝试后落盘探针：真正完成的「收取荒原」已持久化，被拦停三项未落盘
+        assert "收取荒原" in reloaded_daily_after_attempt_1
+        assert "每日心相" not in reloaded_daily_after_attempt_1
+        assert "常规作战" not in reloaded_daily_after_attempt_1
+        assert "领取奖励" not in reloaded_daily_after_attempt_1
+
+        # 第 2 次尝试的计划：「收取荒原」因真完成被跳过，被拦停三项仍在重试计划里
+        assert "收取荒原" not in attempt_plans[1]
+        assert "每日心相" in attempt_plans[1]
+        assert "常规作战" in attempt_plans[1]
+        assert "领取奖励" in attempt_plans[1]
+        assert "收取荒原" in attempt_skipped[1]
+
+        # 第 1 次尝试的失败摘要只计确认完成数，并单列被项目停止数
+        assert any(
+            "共 6 个任务，完成 2 个，3 个被项目停止" in line for line in appended_logs
+        )
+
+        # 第 2 次尝试真正跑完后，三项任务才持久化落盘
+        reloaded_final = ConfigCollection.build([MaaFWUserConfig])
+        await activate_config(reloaded_final, persist_path)
+        final_daily = json.loads(reloaded_final[uid].Data.PeriodTaskRecords).get(
+            "daily", {}
+        )
+        assert {"收取荒原", "每日心相", "常规作战", "领取奖励"} <= set(final_daily)
+
+        timeout_msg = task._timed_out_user_summary(
+            _result(
+                success=False,
+                timedOut=True,
+                completedTasks=["收取荒原", "每日心相", "常规作战", "领取奖励"],
+                projectStoppedIndexes=[1, 2, 3],
+                failedTask="关闭游戏",
+            )
+        )
+        assert "已完成 1/5" in timeout_msg
+        assert _confirmed_completed_tasks(
+            _result(
+                completedTasks=["收取荒原", "每日心相"],
+                projectStoppedIndexes=[1],
+            )
+        ) == ["收取荒原"]
+    finally:
+        await config_manager.flush()
+        for root in list(config_manager.iter_persist_roots()):
+            if root.persist_path == persist_path:
+                config_manager.unregister_root(root)
