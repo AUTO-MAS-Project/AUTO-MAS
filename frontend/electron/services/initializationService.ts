@@ -454,9 +454,10 @@ export class InitializationService {
       signal.addEventListener('abort', stop, { once: true })
       try {
         const backend = this.backendService
-        const runInstalledCheck = async (
-          checkpoint?: { operationId: string; revision: string }
-        ): Promise<PluginConflictReport | 'reuse' | undefined> => {
+        const runInstalledCheck = async (checkpoint?: {
+          operationId: string
+          revision: string
+        }): Promise<PluginConflictReport | 'reuse' | undefined> => {
           const targetSdk =
             sdk ??
             (initializedVersion && compareVersions(initializedVersion, version) === 0

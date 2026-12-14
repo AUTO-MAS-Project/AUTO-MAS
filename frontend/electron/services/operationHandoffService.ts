@@ -90,21 +90,11 @@ export function isSkippedHotUpdate(appRoot: string, commit: string): boolean {
   return readSkippedCommits(file).includes(commit.toLowerCase())
 }
 
-export function recordSkippedCommit(manifest: string, operationId: string, commit: unknown) {
-  const active = object(JSON.parse(fs.readFileSync(manifest, 'utf8')))
-  if (
-    typeof commit !== 'string' ||
-    !COMMIT.test(commit) ||
-    active.schemaVersion !== 1 ||
-    active.handoffProtocol !== 1 ||
-    active.operationId !== operationId ||
-    active.kind !== 'same_sdk_hot_update' ||
-    active.stage !== 'rolling_back' ||
-    object(active.target).targetSourceCommit !== commit
-  )
+export function recordSkippedCommit(appRoot: string, expectedCommit: unknown, commit: unknown) {
+  if (typeof commit !== 'string' || !COMMIT.test(commit) || expectedCommit !== commit)
     throw new Error('Runtime 返回的失败提交与热更记录不一致')
 
-  const file = path.join(path.dirname(manifest), 'skipped-commits.json')
+  const file = path.join(path.dirname(activeManifest(appRoot)), 'skipped-commits.json')
   const commits = readSkippedCommits(file)
   if (commits.includes(commit)) return
 

@@ -16,7 +16,12 @@ import {
   type RuntimeLaunchConfig,
   type RuntimeSolverSource,
 } from './runtime'
-import { confirmStartupRepair, readStartupRepair, restoredRepairTarget } from './startupCheckpoint'
+import {
+  confirmStartupRepair,
+  isRestoredFullUpgrade,
+  readStartupRepair,
+  restoredRepairTarget,
+} from './startupCheckpoint'
 import {
   type ConflictPlugin,
   type OnlinePluginPreview,
@@ -152,10 +157,11 @@ export class StartupPluginPreview {
       throw new Error('请为当前修复记录选择卸载项')
 
     const restored = restoredRepairTarget(manifest)
+    const restoredUpgrade = isRestoredFullUpgrade(manifest)
     const kind = restored ? 'existing_install_repair' : manifest.kind
     const target = (restored ?? manifest.target) as Record<string, unknown> | null
     const baseline = manifest.baseline as RuntimeSolverInput['baseline'] | null
-    if (!restored && manifest.stage !== 'preparing') return
+    if (!restored && !restoredUpgrade && manifest.stage !== 'preparing') return
     if (
       (kind !== 'existing_install_repair' &&
         kind !== 'first_run' &&
@@ -268,7 +274,10 @@ export class StartupPluginPreview {
               : target.appVersion,
             target.appVersion
               .replace(/^v/, '')
-              .replace(/-(alpha|beta)\.(\d+)$/, (_, tag, num) => (tag === 'alpha' ? 'a' : 'b') + num),
+              .replace(
+                /-(alpha|beta)\.(\d+)$/,
+                (_, tag, num) => (tag === 'alpha' ? 'a' : 'b') + num
+              ),
             settings?.Update ?? {},
             current
           )

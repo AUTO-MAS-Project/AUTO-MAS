@@ -1,5 +1,5 @@
 import { lstat } from 'node:fs/promises'
-import { linkSync, lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import {
@@ -27,17 +27,11 @@ export function writeInstalledPreset(
   names: Iterable<string> = preset.files.keys()
 ) {
   for (const name of names) {
-    const bytes = preset.files.get(name)!
     const dest = join(directory, name)
     const temporary = dest + '.' + randomUUID() + '.tmp'
     try {
-      writeFileSync(temporary, bytes, { flag: 'wx', flush: true })
-      linkSync(temporary, dest)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      const info = lstatSync(dest)
-      if (!info.isFile() || info.size !== bytes.length || !readFileSync(dest).equals(bytes))
-        throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '预置文件与之前保存的证据不一致。')
+      writeFileSync(temporary, preset.files.get(name)!, { flag: 'wx', flush: true })
+      renameSync(temporary, dest)
     } finally {
       rmSync(temporary, { force: true })
     }

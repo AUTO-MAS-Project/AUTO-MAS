@@ -4,6 +4,7 @@ import type { RuntimeRunResult } from '../electron/services/runtime/client'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import AdmZip from 'adm-zip'
 
 /** 每次从 T01 共享样例读取独立副本，避免不同测试修改同一份交接记录。 */
 export function handoffFixture(
@@ -132,6 +133,25 @@ export function startupFixture() {
       stopBackend: vi.fn(async () => ({ success: true })),
       activateAfterHandoff: vi.fn(async () => {}),
     },
+  }
+}
+
+export function writeBackupArchive(
+  root: string,
+  operationId: string,
+  registryYaml = 'order: []\ndata: {}\n'
+) {
+  const archivePath = `backup/AUTO-MAS-op-${operationId}.zip`
+  const fullPath = path.join(root, archivePath)
+  fs.mkdirSync(path.dirname(fullPath), { recursive: true })
+  const zip = new AdmZip()
+  zip.addFile('config/plugin_registry.yaml', Buffer.from(registryYaml, 'utf8'))
+  const bytes = zip.toBuffer()
+  fs.writeFileSync(fullPath, bytes)
+  return {
+    backupId: operationId,
+    archivePath,
+    archiveSha256: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
   }
 }
 

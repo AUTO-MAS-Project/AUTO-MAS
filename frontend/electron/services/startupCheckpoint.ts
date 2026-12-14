@@ -239,29 +239,55 @@ export function canResumeSwap(manifest: Record<string, unknown>) {
   )
 }
 
-// 独立安装的新版本只能取代同一起点、尚未开始换入的旧等待记录。
+// 独立安装的新版本只能取代尚未落位源码的失败首装，或同一起点、尚未开始换入的旧等待记录。
 export function supersedesPendingUpgrade(
   manifest: Record<string, unknown>,
   version: string,
   initializedVersion?: string
 ) {
   const target = manifest.target as { appVersion?: string; originAppVersion?: string }
+  if (
+    manifest.backup ||
+    manifest.preservedPrevious ||
+    !target?.appVersion ||
+    compareVersions(version, target.appVersion) <= 0
+  )
+    return false
+  if (!initializedVersion)
+    return (
+      manifest.kind === 'first_run' &&
+      manifest.stage === 'preparing' &&
+      manifest.status === 'needs_repair'
+    )
   const baseline = manifest.baseline as { appVersion?: string } | undefined
   return (
     manifest.kind === 'full_upgrade' &&
     manifest.stage === 'handoff_pending' &&
     manifest.status === 'waiting_handoff' &&
-    !manifest.backup &&
-    !manifest.preservedPrevious &&
-    !!initializedVersion &&
-    !!target?.appVersion &&
     !!target.originAppVersion &&
     !!baseline?.appVersion &&
     compareVersions(baseline.appVersion, initializedVersion) === 0 &&
     compareVersions(target.originAppVersion, initializedVersion) === 0 &&
-    compareVersions(target.appVersion, initializedVersion) > 0 &&
-    compareVersions(version, target.appVersion) > 0
+    compareVersions(target.appVersion, initializedVersion) > 0
   )
+}
+
+export async function isUnseededFirstRunDirectory(appRoot: string, dataRoot = appRoot) {
+  for (const target of [
+    join(appRoot, 'repo'),
+    join(appRoot, 'runtime', 'environment', 'venv'),
+    join(dataRoot, 'config', 'plugin_registry.yaml'),
+  ]) {
+    const exists = await lstat(target).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return false
+        throw error
+      }
+    )
+    if (exists) return false
+  }
+  return true
 }
 
 /** 单点状态路由表：按 (kind, stage, status, retry) 决定唯一启动交接出口。 */
@@ -274,8 +300,7 @@ function resolveStartupRoute(
 ) {
   const target = manifest.target as Record<string, unknown>
   const { kind, stage, status } = manifest
-  const sameInitialized =
-    !!initializedVersion && compareVersions(version, initializedVersion) === 0
+  const sameInitialized = !!initializedVersion && compareVersions(version, initializedVersion) === 0
   const fromInstalled =
     !!initializedVersion &&
     typeof target.originAppVersion === 'string' &&
@@ -297,7 +322,9 @@ function resolveStartupRoute(
       return { ...to('settleReceipt'), receiptSha256: manifest.installationReceiptSha256 }
   }
   if (sameInitialized && isPluginChange(manifest) && stage !== 'completed') {
-    const confirmed = Boolean((manifest.userDecisions as { confirmedAt?: string } | undefined)?.confirmedAt)
+    const confirmed = Boolean(
+      (manifest.userDecisions as { confirmedAt?: string } | undefined)?.confirmedAt
+    )
     if (kind === 'existing_install_repair' && stage === 'preparing' && retry && !confirmed)
       return to('checkInstalled')
     if (
@@ -377,7 +404,10 @@ export async function checkStartupHandoff(
   )
     throw startupHandoffFailure('STARTUP_HANDOFF_RECORD_INVALID', '启动交接记录或目标版本无效。')
   const checkpoint = { operationId: manifest.operationId, revision }
-  if (supersedesPendingUpgrade(manifest, version, initializedVersion))
+  if (
+    supersedesPendingUpgrade(manifest, version, initializedVersion) &&
+    (initializedVersion || (await isUnseededFirstRunDirectory(appRoot)))
+  )
     return { action: 'install', checkpoint } as const
   if (compareVersions(target.appVersion, version) !== 0)
     throw startupHandoffFailure(
@@ -485,6 +515,16 @@ export function restoredRepairTarget(manifest: Record<string, unknown>) {
   }
 }
 
+export function isRestoredFullUpgrade(manifest: Record<string, unknown>) {
+  const evidence = manifest.failureEvidence as Record<string, unknown> | undefined
+  return (
+    manifest.kind === 'full_upgrade' &&
+    manifest.stage === 'rolling_back' &&
+    manifest.status === 'needs_repair' &&
+    evidence?.recoveryResult === 'retained_new_sdk_restored_data'
+  )
+}
+
 export async function confirmStartupRepair(
   runtime: StartupHandoffRuntime,
   config: RuntimeLaunchConfig,
@@ -523,6 +563,11 @@ export async function confirmStartupRepair(
             revokedPackages: evidence.revokedPackages,
           },
         }
+      }
+      const restoredUpgrade = isRestoredFullUpgrade(manifest)
+      if (restoredUpgrade) {
+        // 整包升级数据已还原且保留新版 SDK：保留原操作与已还原证据，退回 preparing 为新 SDK 重算。
+        manifest = { ...manifest, stage: 'preparing', candidate: null, lock: null }
       }
       if (
         manifest.status !== 'needs_repair' ||
@@ -618,14 +663,9 @@ export function replaceCheckpoint(
 }
 
 export function ownedOperationDirectory(appRoot: string, operationId: string) {
-  let path = realpathSync(appRoot)
-  for (const part of ['runtime-state', 'operations', operationId]) {
-    path = join(path, part)
-    mkdirSync(path, { recursive: true })
-    if (!lstatSync(path).isDirectory() || relative(path, realpathSync(path)))
-      throw startupHandoffFailure('STARTUP_HANDOFF_RECORD_INVALID', '操作目录指向其他位置。')
-  }
-  return path
+  const dir = join(dirname(activeManifest(appRoot)), operationId)
+  mkdirSync(dir, { recursive: true })
+  return dir
 }
 
 export function isPluginChange(manifest: Record<string, unknown>) {

@@ -7,6 +7,7 @@ import {
   handoffFixture,
   startupFixture,
   withOperationLease,
+  writeBackupArchive,
   success,
   id,
 } from '../../tests/startupHandoff'
@@ -97,9 +98,12 @@ describe('热更与中断恢复', () => {
         if (scenario === 'revoked') metadata.excludedVersions['old-plugin'] = ['2']
       })
     }
+    const backupZip = writeBackupArchive(root, op, 'old-hot-registry')
     if (scenario === 'boot-failed')
       revocation.read.mockImplementationOnce(async (_, metadata, options) => {
-        expect(options).toEqual({ checkYanks: true })
+        expect(options.checkYanks).toBe(true)
+        expect(typeof options.registryPath).toBe('string')
+        expect(fs.readFileSync(options.registryPath!, 'utf8')).toBe('old-hot-registry')
         metadata.yanksStatus = 'ok'
       })
     const operation = vi.fn(async (command: string) => {
@@ -117,8 +121,7 @@ describe('热更与中断恢复', () => {
             oldBackendExited: true,
             backup: {
               ...fixture.backup,
-              backupId: op,
-              archivePath: `backup/AUTO-MAS-op-${op}.zip`,
+              ...backupZip,
               verifiedAtStop: 'reused',
               restoreRequiredBeforeConfigLoad: true,
             },
@@ -274,8 +277,13 @@ describe('热更与中断恢复', () => {
     const archived = path.join(path.dirname(active), 'history', id + '.json')
     const originalCommits = ['b'.repeat(40)]
     const target = { ...fixture.target, targetSourceCommit: 'a'.repeat(40) }
+    const backup = {
+      ...fixture.backup,
+      ...writeBackupArchive(root, id, 'old-hot-rollback-registry'),
+    }
     const manifest = {
       ...fixture,
+      backup,
       kind: 'same_sdk_hot_update',
       status: 'in_progress',
       stage: 'verifying_boot',
@@ -303,7 +311,12 @@ describe('热更与中断恢复', () => {
     revocation.read.mockImplementationOnce(async (source, state, options) => {
       expect(operation.mock.calls.map(call => call[0])).toEqual(['verify-takeover', 'recover'])
       expect(source.repoRoot).toBe(path.join(root, 'repo'))
-      expect(options).toEqual({ checkYanks: true })
+      expect(options.checkYanks).toBe(true)
+      if (status === 'runtime-restored') expect(options.registryPath).toBeUndefined()
+      else {
+        expect(typeof options.registryPath).toBe('string')
+        expect(fs.readFileSync(options.registryPath!, 'utf8')).toBe('old-hot-rollback-registry')
+      }
       expect(state.excludedVersions).toEqual({ 'known-old': ['1'] })
       state.excludedVersions['ineligible'] = ['2']
       if (status === 'cancelled') controller.abort()

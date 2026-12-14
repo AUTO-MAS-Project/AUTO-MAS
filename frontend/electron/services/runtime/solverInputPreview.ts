@@ -292,6 +292,7 @@ export async function readReleaseMetadata(
     catalogTarget?: { appVersion: string; originAppVersion?: string; manifest?: string }
     requestedInstalls?: readonly PluginPreviewTarget[]
     candidateOnly?: boolean
+    registryPath?: string
     checkYanks: boolean
   },
   signal: AbortSignal
@@ -320,7 +321,10 @@ export async function readReleaseMetadata(
   if (options.checkYanks && !state.yanksChecked) {
     const args = ['yanks']
     if (!options.candidateOnly)
-      args.push('--registry', join(source.dataRoot, 'config', 'plugin_registry.yaml'))
+      args.push(
+        '--registry',
+        options.registryPath ?? join(source.dataRoot, 'config', 'plugin_registry.yaml')
+      )
     else if (!options.requestedInstalls?.length) {
       state.yanksStatus = 'ok'
       state.yanksChecked = true

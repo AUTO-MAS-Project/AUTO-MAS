@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import AdmZip from 'adm-zip'
 import {
   activeManifest,
   isSkippedHotUpdate,
@@ -231,6 +236,35 @@ function checkRollbackTarget(manifest: RecordData) {
     )
 }
 
+/** 校验同批备份归档并提取换入前的 plugin_registry.yaml 到临时目录，避免读取失败新后端写脏的现盘注册表。 */
+async function extractBackupRegistry(
+  dataRoot: string,
+  operationId: string,
+  backup: { backupId?: string; archivePath?: string; archiveSha256?: string } | undefined
+): Promise<{ dir: string; registryPath: string }> {
+  const expectedPath = `backup/AUTO-MAS-op-${operationId}.zip`
+  if (
+    backup?.backupId !== operationId ||
+    backup.archivePath !== expectedPath ||
+    typeof backup.archiveSha256 !== 'string'
+  )
+    throw startupHandoffFailure('STARTUP_ROLLBACK_BACKUP_INVALID', '无法核验同批回退备份记录。')
+  const raw = await readFile(join(dataRoot, expectedPath)).catch(() => {
+    throw startupHandoffFailure('STARTUP_ROLLBACK_BACKUP_INVALID', '缺少同批回退备份归档。')
+  })
+  const digest = 'sha256:' + createHash('sha256').update(raw).digest('hex')
+  if (digest !== backup.archiveSha256)
+    throw startupHandoffFailure('STARTUP_ROLLBACK_BACKUP_INVALID', '同批回退备份摘要不一致。')
+  const zip = new AdmZip(raw)
+  const entry = zip
+    .getEntries()
+    .find(item => item.entryName.replace(/\\/g, '/') === 'config/plugin_registry.yaml')
+  const dir = await mkdtemp(join(tmpdir(), 'mas-rollback-reg-'))
+  const registryPath = join(dir, 'plugin_registry.yaml')
+  if (entry && !entry.isDirectory) await writeFile(registryPath, entry.getData())
+  return { dir, registryPath }
+}
+
 /** 在同一租约下换回旧环境并还原数据。只允许复核后的注册表进入业务启动。 */
 async function rollback(ctx: Transition) {
   const { config, session, handoff, signal } = ctx
@@ -247,17 +281,37 @@ async function rollback(ctx: Transition) {
     if (result.recoveryResult !== 'restored_previous')
       throw startupHandoffFailure('STARTUP_HANDOFF_RECOVERY_UNCONFIRMED', '未确认恢复原环境。')
     await guard(ctx)
-    if (hot) recordSkippedCommit(activeManifest(config.appRoot), operationId, result.skippedCommit)
+    if (hot)
+      recordSkippedCommit(
+        config.appRoot,
+        (manifest.target as { targetSourceCommit?: string } | undefined)?.targetSourceCommit,
+        result.skippedCommit
+      )
 
-    // 回退后先复核撤包，再由旧后端在读配置前按 AUTO_MAS_RESTORE_MANIFEST 还原同批数据。
+    // 回退后先复核同批备份中的旧注册表撤包状态，再由旧后端在读配置前按 AUTO_MAS_RESTORE_MANIFEST 还原同批数据。
     const source = resolveSolverPython(config)
     const metadata = releaseMetadata(manifest)
-    const failure = await readReleaseMetadata(
-      source,
-      metadata,
-      { checkYanks: true },
-      AbortSignal.any([signal, AbortSignal.timeout(80_000)])
-    )
+    let failure: Awaited<ReturnType<typeof readReleaseMetadata>>
+    let extracted: { dir: string; registryPath: string } | undefined
+    try {
+      if (result.dataRestored !== true) {
+        extracted = await extractBackupRegistry(
+          config.dataRoot,
+          operationId,
+          manifest.backup as
+            | { backupId?: string; archivePath?: string; archiveSha256?: string }
+            | undefined
+        )
+      }
+      failure = await readReleaseMetadata(
+        source,
+        metadata,
+        { checkYanks: true, registryPath: extracted?.registryPath },
+        AbortSignal.any([signal, AbortSignal.timeout(80_000)])
+      )
+    } finally {
+      if (extracted) await rm(extracted.dir, { recursive: true, force: true })
+    }
     await guard(ctx)
     // 回退查询与候选查询分开，重试不能把旧注册表的查询结果当作换入凭据。
     const evidence = {

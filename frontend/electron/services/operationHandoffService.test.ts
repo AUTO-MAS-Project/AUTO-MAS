@@ -6,6 +6,7 @@ import {
   startupFixture,
   withOperationLease,
   success,
+  writeBackupArchive,
   writeReleasePreset,
   nativeLock,
   pendingEarlierUpgrade,
@@ -22,6 +23,7 @@ import {
   applyInstalledStartup,
   checkInstalledEnvironment,
   checkStartupHandoff,
+  confirmStartupRepair,
   resumePluginChange,
   readStartupConflictReport,
   resumeInterruptedCandidateSwap,
@@ -81,8 +83,13 @@ describe('安装与换入', () => {
     const retrySwap = scenario === 'occupied' || scenario === 'rename-failed'
     const candidateDigest = 'sha256:' + sha256('interrupted swap')
     const lockSha256 = sha256('lock')
+    const backup =
+      scenario === 'unverified'
+        ? { ...fixture.backup, ...writeBackupArchive(root, id, 'old-registry-unverified') }
+        : fixture.backup
     const manifest = {
       ...fixture,
+      backup,
       kind,
       stage: 'swapping',
       status: 'in_progress',
@@ -114,7 +121,9 @@ describe('安装与换入', () => {
     expect(routed?.checkpoint).toBeDefined()
     revocation.read.mockImplementationOnce(async (source, metadata, options) => {
       if (scenario === 'unverified') {
-        expect(options).toEqual({ checkYanks: true })
+        expect(options.checkYanks).toBe(true)
+        expect(typeof options.registryPath).toBe('string')
+        expect(fs.readFileSync(options.registryPath!, 'utf8')).toBe('old-registry-unverified')
         expect(source.repoRoot).toBe(path.join(root, 'repo'))
         metadata.yanksStatus = 'ok'
         return
@@ -997,8 +1006,12 @@ describe('故障报告与插件恢复', () => {
     const revert = stage === 'verifying_boot' || stage === 'rolling_back'
     const { target, baseline, lock } = fixture
     const candidate = { ...fixture.candidate, pluginPackages: ['old-plugin'] }
+    const backup = revert
+      ? { ...fixture.backup, ...writeBackupArchive(root, id, 'old-plugin-registry') }
+      : fixture.backup
     const manifest = {
       ...fixture,
+      backup,
       stage,
       status: 'in_progress',
       kind: repair ? 'existing_install_repair' : 'online_plugin_batch',
@@ -1020,8 +1033,13 @@ describe('故障报告与插件恢复', () => {
       plugins: [{ pluginName: 'old', packageName: 'old-plugin', installedVersion: '1' }],
     })
     revocation.read.mockImplementation(async (_, state, options) => {
-      if (!revert)
-        expect(options.requestedInstalls).toMatchObject([{ packageName: 'old-plugin', version: '2' }])
+      if (revert) {
+        expect(typeof options.registryPath).toBe('string')
+        expect(fs.readFileSync(options.registryPath!, 'utf8')).toBe('old-plugin-registry')
+      } else
+        expect(options.requestedInstalls).toMatchObject([
+          { packageName: 'old-plugin', version: '2' },
+        ])
       state.yanksStatus = 'ok'
     })
     const wheels = [
@@ -1109,5 +1127,75 @@ describe('故障报告与插件恢复', () => {
         true,
         expect.anything()
       )
+  })
+
+  it('整包升级还原同批数据后允许确认卸载并回到新 SDK 准备阶段重算', async () => {
+    const { root, active, config, read } = startupFixture()
+    const manifest = {
+      ...fixture,
+      kind: 'full_upgrade',
+      stage: 'rolling_back',
+      status: 'needs_repair',
+      target: {
+        ...fixture.target,
+        appVersion: installedVersion,
+        originAppVersion: originVersion,
+        sdkVersion: installedSdk,
+        targetSourceCommit: installedCommit,
+      },
+      failureEvidence: {
+        outcome: 'startup_failed',
+        code: 'STARTUP_UPGRADE_INTERRUPTED',
+        failedStage: 'verifying_boot',
+        retryable: false,
+        recoveryResult: 'retained_new_sdk_restored_data',
+        excludedVersions: {},
+      },
+    }
+    const revision = JSON.stringify(manifest)
+    fs.writeFileSync(active, revision)
+    const runtime = { withOperationLease, operation: vi.fn(async () => success()) }
+    await confirmStartupRepair(runtime, config, { operationId: id, revision }, ['bad-plugin'], {
+      'bad-plugin': ['1.0.0'],
+    })
+    expect(read()).toMatchObject({
+      kind: 'full_upgrade',
+      stage: 'preparing',
+      status: 'needs_repair',
+      candidate: null,
+      lock: null,
+      userDecisions: { confirmedUninstalls: ['bad-plugin'] },
+      failureEvidence: {
+        retryable: true,
+        recoveryResult: 'retained_new_sdk_restored_data',
+      },
+    })
+    await expect(
+      checkStartupHandoff(root, installedVersion, originVersion, true)
+    ).resolves.toMatchObject({ action: 'install', checkpoint: { operationId: id } })
+  })
+
+  it('未落位 repo 的失败首装允许更高版本接管，已落位 repo 时拒绝覆盖', async () => {
+    const { root, active } = startupFixture()
+    const pending = pendingEarlierUpgrade()
+    Object.assign(pending, {
+      kind: 'first_run',
+      stage: 'preparing',
+      status: 'needs_repair',
+      backup: null,
+      preservedPrevious: null,
+    })
+    fs.writeFileSync(active, JSON.stringify(pending))
+    await expect(
+      checkStartupHandoff(root, installedVersion, undefined, true)
+    ).resolves.toMatchObject({
+      action: 'install',
+    })
+    fs.mkdirSync(path.join(root, 'repo'))
+    await expect(
+      checkStartupHandoff(root, installedVersion, undefined, true)
+    ).rejects.toMatchObject({
+      code: 'STARTUP_HANDOFF_TARGET_MISMATCH',
+    })
   })
 })

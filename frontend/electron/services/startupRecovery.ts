@@ -38,6 +38,7 @@ import {
 
 import {
   archiveCompletedHandoff,
+  isUnseededFirstRunDirectory,
   preserveCheckpoint,
   supersedesPendingUpgrade,
   startupHandoffFailure,
@@ -712,14 +713,6 @@ async function prepareUpgrade(
         signal
       )
     await ensureInstallerIdle(appRoot)
-    await assertBaselineUnchanged(
-      source,
-      baseline,
-      'STARTUP_UPGRADE_BASELINE_CHANGED',
-      '候选准备期间插件基线已变化。',
-      signal,
-      stagedSourceRoot
-    )
     session.update({
       stage: 'backing_up',
       userDecisions: reuse ? previous?.userDecisions : confirmedPlan(confirmedUninstalls),
@@ -773,6 +766,11 @@ export async function applyInstalledStartup(
     ) {
       if (checkpoint.operationId === preset.operationId)
         throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '新旧交接的操作编号相同。')
+      if (!originAppVersion && !(await isUnseededFirstRunDirectory(appRoot, dataRoot)))
+        throw startupHandoffFailure(
+          'STARTUP_FIRST_RUN_BASELINE_PRESENT',
+          '首装已落位源码或环境，不能直接覆写原首装记录。'
+        )
       await pending.verifyTakeover()
       await ensureInstallerIdle(appRoot)
       signal.throwIfAborted()
@@ -1006,7 +1004,12 @@ export async function resumePluginChange(
         return session.repair(
           error instanceof OperationFailure
             ? error
-            : new OperationFailure('STARTUP_PLUGIN_PREPARE_FAILED', 'candidate.prepare', true, '插件准备失败。'),
+            : new OperationFailure(
+                'STARTUP_PLUGIN_PREPARE_FAILED',
+                'candidate.prepare',
+                true,
+                '插件准备失败。'
+              ),
           'prepare_failed'
         )
       }
@@ -1112,7 +1115,10 @@ export async function applyPreparedHotUpdate(
           stage: 'backing_up',
           status: 'in_progress',
           failureEvidence: { ...session.evidence, ...releaseEvidence(metadata) },
-          candidate: { ...candidate, pluginPackages: requestedInstalls.map(item => item.packageName) },
+          candidate: {
+            ...candidate,
+            pluginPackages: requestedInstalls.map(item => item.packageName),
+          },
         })
       } catch (error) {
         signal.throwIfAborted()
@@ -1120,7 +1126,12 @@ export async function applyPreparedHotUpdate(
         const failure =
           error instanceof OperationFailure
             ? error
-            : new OperationFailure('STARTUP_HOTUPDATE_FAILED', 'candidate.verify', true, '热更预检失败，请重试。')
+            : new OperationFailure(
+                'STARTUP_HOTUPDATE_FAILED',
+                'candidate.verify',
+                true,
+                '热更预检失败，请重试。'
+              )
         return session.repair(
           failure,
           failure.code === 'YANK_QUERY_INCOMPLETE' ? 'query_incomplete' : 'prepare_failed',
