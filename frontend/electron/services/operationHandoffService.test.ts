@@ -565,11 +565,23 @@ describe('安装与换入', () => {
     ]
     const replan = scenario === 'replan' || scenario === 'still-revoked'
     let revoked = false
+    let activeOpId = id
+    const forOp = (opId: string, details: Record<string, unknown> = {}) => {
+      const response = success(details)
+      response.hello.operationId = response.result.operationId = opId
+      return response
+    }
+    const candidateFor = (opId: string) => ({
+      operationId: opId,
+      stagedSourceDir: `runtime/candidates/${opId}/repo`,
+      venvDir: `runtime/candidates/${opId}/venv`,
+      candidateDigest: 'sha256:' + sha256('new candidate'),
+    })
     const runtime = {
-      solveCandidate: vi.fn(async () =>
+      solveCandidate: vi.fn(async (input: { operationId: string }) =>
         scenario === 'unsolvable'
           ? {
-              ...success(),
+              ...forOp(input.operationId),
               success: false,
               conflictReport: {
                 code: 'DEPENDENCY_UNSOLVABLE',
@@ -580,23 +592,33 @@ describe('安装与换入', () => {
                 retryable: false,
               },
             }
-          : success({ lockSha256 })
+          : forOp(input.operationId, { lockSha256 })
       ),
       withOperationLease,
       run: vi.fn(async (argv: string[]) => {
         if (argv[1] === 'check')
           return success({ healthy: true, version: originVersion, commit: '2'.repeat(40) })
-        if (argv[1] === 'stage')
-          return success({ stagedSourceDir, commit: installedCommit, version: installedVersion })
+        if (argv[1] === 'stage') {
+          const opIndex = argv.indexOf('--operation-id')
+          const opId = opIndex >= 0 ? argv[opIndex + 1] : id
+          activeOpId = opId
+          return forOp(opId, {
+            stagedSourceDir: `runtime/candidates/${opId}/repo`,
+            commit: installedCommit,
+            version: installedVersion,
+          })
+        }
         return success()
       }),
       baselineDigest: vi.fn(async () =>
         success({ environmentDigest: 'sha256:' + sha256('active') })
       ),
-      prepareCandidate: vi.fn(async () => success(candidate)),
-      verifyCandidate: vi.fn(async () =>
-        success({
-          ...candidate,
+      prepareCandidate: vi.fn(async (input: { operationId: string }) =>
+        forOp(input.operationId, candidateFor(input.operationId))
+      ),
+      verifyCandidate: vi.fn(async (input: { operationId: string }) =>
+        forOp(input.operationId, {
+          ...candidateFor(input.operationId),
           verified: true,
           lockSha256,
           platform,
@@ -612,17 +634,17 @@ describe('安装与换入', () => {
         })
       ),
       operation: vi.fn(async (command: string, operationId: string) => {
-        if (operationId !== id) {
-          const response = success({ oldBackendExited: true })
-          response.hello.operationId = response.result.operationId = operationId
-          return response
+        if (operationId !== activeOpId) {
+          return forOp(operationId, { oldBackendExited: true })
         }
         if (command === 'backup-quiescent') {
           expect(read().stage).toBe('backing_up')
-          return success({
+          return forOp(operationId, {
             oldBackendExited: true,
             backup: {
               ...fixture.backup,
+              backupId: operationId,
+              archivePath: `backup/AUTO-MAS-op-${operationId}.zip`,
               executor: 'runtime_startup',
               verifiedAtStop: 'created_quiescent',
               restoreRequiredBeforeConfigLoad: true,
@@ -631,24 +653,24 @@ describe('安装与换入', () => {
         }
         if (command === 'swap') {
           expect(read().stage).toBe('swapping')
-          return success({
+          return forOp(operationId, {
             oldBackendExited: true,
             nextStage: 'verifying_boot',
             preservedPrevious: {
-              venvDir: `runtime/previous/${id}/venv`,
-              sourceDir: `runtime/previous/${id}/repo`,
+              venvDir: `runtime/previous/${operationId}/venv`,
+              sourceDir: `runtime/previous/${operationId}/repo`,
             },
           })
         }
         if (command === 'recover') {
           expect(read().stage).toBe('rolling_back')
-          return success({
+          return forOp(operationId, {
             oldBackendExited: true,
             recoveryResult: 'retained_new_sdk_restored_data',
           })
         }
-        if (command === 'settle') return success({ cleanupPending: false })
-        return success({ oldBackendExited: true })
+        if (command === 'settle') return forOp(operationId, { cleanupPending: false })
+        return forOp(operationId, { oldBackendExited: true })
       }),
     }
     revocation.baseline.mockResolvedValue({
@@ -741,7 +763,7 @@ describe('安装与换入', () => {
         catalog: { originVersion, targetVersion: installedVersion },
       }),
       expect.anything(),
-      path.join(root, stagedSourceDir)
+      path.join(root, `runtime/candidates/${activeOpId}/repo`)
     )
     if (replan) {
       expect(revocation.read.mock.calls.filter(([, , opts]) => !opts.candidateOnly)).toHaveLength(1)
@@ -777,9 +799,10 @@ describe('安装与换入', () => {
         root
       )
       expect(revocation.input.mock.calls[0][1]).toMatchObject({
-        operationId: id,
+        operationId: activeOpId,
         confirmedUninstalls: [],
       })
+      expect(activeOpId).not.toBe(id)
       expect(runtime.solveCandidate).toHaveBeenCalledOnce()
       expect(confirm).toHaveBeenCalledOnce()
       expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
@@ -816,6 +839,7 @@ describe('安装与换入', () => {
       expect(runtime.operation.mock.calls.flat()).not.toContain('backup-quiescent')
       return
     }
+    expect(activeOpId).not.toBe(id)
     expect(runtime.run).toHaveBeenCalledWith([
       'workspace',
       'stage',
@@ -824,13 +848,13 @@ describe('安装与换入', () => {
       '--release-commit',
       installedCommit,
       '--operation-id',
-      id,
+      activeOpId,
     ])
     if (scenario === 'ready') {
       expect(report).toBeUndefined()
       expect(backend.startForHandoff).toHaveBeenCalledWith(
         {
-          AUTO_MAS_OPERATION_ID: id,
+          AUTO_MAS_OPERATION_ID: activeOpId,
           AUTO_MAS_START_REASON: 'update_restart',
         },
         true,
@@ -1175,7 +1199,7 @@ describe('故障报告与插件恢复', () => {
     ).resolves.toMatchObject({ action: 'install', checkpoint: { operationId: id } })
   })
 
-  it('未落位 repo 的失败首装允许更高版本接管，已落位 repo 时拒绝覆盖', async () => {
+  it('未落位 venv 的失败首装允许更高版本接管（即使 repo 已落位），已落位 venv 时拒绝覆盖', async () => {
     const { root, active } = startupFixture()
     const pending = pendingEarlierUpgrade()
     Object.assign(pending, {
@@ -1194,8 +1218,41 @@ describe('故障报告与插件恢复', () => {
     fs.mkdirSync(path.join(root, 'repo'))
     await expect(
       checkStartupHandoff(root, installedVersion, undefined, true)
+    ).resolves.toMatchObject({
+      action: 'install',
+    })
+    fs.mkdirSync(path.join(root, 'runtime', 'environment', 'venv'), { recursive: true })
+    await expect(
+      checkStartupHandoff(root, installedVersion, undefined, true)
     ).rejects.toMatchObject({
       code: 'STARTUP_HANDOFF_TARGET_MISMATCH',
+    })
+  })
+
+  it('未落盘的整包升级被用户取消后，重启旧版本自动路由至取消而不是永久锁死', async () => {
+    const { root, active } = startupFixture()
+    const pending = {
+      ...fixture,
+      kind: 'full_upgrade',
+      stage: 'handoff_pending',
+      status: 'waiting_handoff',
+      target: {
+        appVersion: installedVersion,
+        originAppVersion: originVersion,
+        targetSourceCommit: installedCommit,
+        sdkVersion: installedSdk,
+      },
+      baseline: {
+        ...fixture.baseline,
+        appVersion: originVersion,
+      },
+      backup: null,
+      preservedPrevious: null,
+    }
+    fs.writeFileSync(active, JSON.stringify(pending))
+    await expect(checkStartupHandoff(root, originVersion, originVersion)).resolves.toMatchObject({
+      action: 'cancelUpgrade',
+      checkpoint: { operationId: pending.operationId },
     })
   })
 })

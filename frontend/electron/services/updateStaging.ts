@@ -117,13 +117,13 @@ export async function isPreviousHandoffOwnerAlive(
   }
   const found = (await listProcesses(pid)).find(item => item.pid === pid)
   if (!found) return false
-  // 已记录可执行路径时，时间偏差本身不足以证明旧进程退出。
+  // 可执行路径不匹配直接判定 PID 已被复用；路径相同仍须核对启动时间，防止 Electron 同名子进程复用了旧 PID。
   if (
     executable &&
-    (!found.executable ||
-      path.normalize(found.executable).toLowerCase() === path.normalize(executable).toLowerCase())
+    found.executable &&
+    path.normalize(found.executable).toLowerCase() !== path.normalize(executable).toLowerCase()
   )
-    return true
+    return false
   const actualStart = Date.parse(found.started ?? '')
   const recordedStart = Date.parse(startedAt)
   return (

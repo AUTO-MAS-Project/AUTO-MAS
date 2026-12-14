@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import AdmZip from 'adm-zip'
+import { pipeline } from 'node:stream/promises'
+import yauzl from 'yauzl'
 import {
   activeManifest,
   isSkippedHotUpdate,
@@ -236,7 +238,64 @@ function checkRollbackTarget(manifest: RecordData) {
     )
 }
 
-/** 校验同批备份归档并提取换入前的 plugin_registry.yaml 到临时目录，避免读取失败新后端写脏的现盘注册表。 */
+async function hashFileSha256(filePath: string): Promise<string> {
+  const hash = createHash('sha256')
+  await new Promise<void>((resolve, reject) => {
+    const stream = createReadStream(filePath)
+    stream.on('data', chunk => hash.update(chunk))
+    stream.on('error', reject)
+    stream.on('end', () => resolve())
+  })
+  return 'sha256:' + hash.digest('hex')
+}
+
+async function extractZipEntryToFile(
+  archiveFile: string,
+  targetEntry: string,
+  outputPath: string
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    yauzl.open(archiveFile, { lazyEntries: true }, (openErr, zipfile) => {
+      if (openErr || !zipfile) {
+        reject(openErr ?? new Error('无法打开回退备份归档'))
+        return
+      }
+      let settled = false
+      const finish = (err?: unknown, found = false) => {
+        if (settled) return
+        settled = true
+        try {
+          zipfile.close()
+        } catch {
+          // 忽略关闭异常
+        }
+        if (err) reject(err)
+        else resolve(found)
+      }
+      zipfile.on('error', err => finish(err))
+      zipfile.on('end', () => finish(undefined, false))
+      zipfile.on('entry', entry => {
+        const normalized = entry.fileName.replace(/\\/g, '/')
+        if (normalized !== targetEntry || normalized.endsWith('/')) {
+          zipfile.readEntry()
+          return
+        }
+        zipfile.openReadStream(entry, (streamErr, readStream) => {
+          if (streamErr || !readStream) {
+            finish(streamErr ?? new Error('无法读取备份归档条目'))
+            return
+          }
+          pipeline(readStream, createWriteStream(outputPath))
+            .then(() => finish(undefined, true))
+            .catch(err => finish(err))
+        })
+      })
+      zipfile.readEntry()
+    })
+  })
+}
+
+/** 校验同批备份归档并流式提取换入前的 plugin_registry.yaml 到临时目录，避免读取大归档爆内存或读取失败新后端写脏的现盘注册表。 */
 async function extractBackupRegistry(
   dataRoot: string,
   operationId: string,
@@ -249,19 +308,20 @@ async function extractBackupRegistry(
     typeof backup.archiveSha256 !== 'string'
   )
     throw startupHandoffFailure('STARTUP_ROLLBACK_BACKUP_INVALID', '无法核验同批回退备份记录。')
-  const raw = await readFile(join(dataRoot, expectedPath)).catch(() => {
+  const archiveFile = join(dataRoot, expectedPath)
+  const digest = await hashFileSha256(archiveFile).catch(() => {
     throw startupHandoffFailure('STARTUP_ROLLBACK_BACKUP_INVALID', '缺少同批回退备份归档。')
   })
-  const digest = 'sha256:' + createHash('sha256').update(raw).digest('hex')
   if (digest !== backup.archiveSha256)
     throw startupHandoffFailure('STARTUP_ROLLBACK_BACKUP_INVALID', '同批回退备份摘要不一致。')
-  const zip = new AdmZip(raw)
-  const entry = zip
-    .getEntries()
-    .find(item => item.entryName.replace(/\\/g, '/') === 'config/plugin_registry.yaml')
   const dir = await mkdtemp(join(tmpdir(), 'mas-rollback-reg-'))
   const registryPath = join(dir, 'plugin_registry.yaml')
-  if (entry && !entry.isDirectory) await writeFile(registryPath, entry.getData())
+  try {
+    await extractZipEntryToFile(archiveFile, 'config/plugin_registry.yaml', registryPath)
+  } catch {
+    await rm(dir, { recursive: true, force: true })
+    throw startupHandoffFailure('STARTUP_ROLLBACK_BACKUP_INVALID', '无法解析同批回退备份归档。')
+  }
   return { dir, registryPath }
 }
 
@@ -272,8 +332,16 @@ async function rollback(ctx: Transition) {
   const hot = manifest.kind === 'same_sdk_hot_update'
   checkRollbackTarget(manifest)
   await guard(ctx)
-  if (manifest.stage !== 'rolling_back' || manifest.status !== 'in_progress')
-    session.update({ stage: 'rolling_back', status: 'in_progress' })
+  if (
+    manifest.stage !== 'rolling_back' ||
+    manifest.status !== 'in_progress' ||
+    session.evidence.rollbackYanksStatus !== 'pending'
+  )
+    session.update({
+      stage: 'rolling_back',
+      status: 'in_progress',
+      failureEvidence: { ...session.evidence, rollbackYanksStatus: 'pending' },
+    })
   try {
     await handoff.verifyTakeover()
     await guard(ctx)
@@ -341,6 +409,8 @@ async function rollback(ctx: Transition) {
     session.update({
       failureEvidence: {
         ...evidence,
+        t02YanksStatus: 'ok',
+        rollbackYanksStatus: 'ok',
         outcome: 'startup_failed',
         code: hot ? 'STARTUP_HOTUPDATE_INTERRUPTED' : 'STARTUP_PLUGIN_INTERRUPTED',
         failedStage: 'verifying_boot',
@@ -349,6 +419,11 @@ async function rollback(ctx: Transition) {
         recoveryResult: 'restored_previous',
       },
     })
+    // 撤包复核通过后，再调用 Runtime recover 复核排除集并发布可启动状态，避免离线还原绕过启动门禁。
+    const published = await handoff.recover()
+    if (published.recoveryResult !== 'restored_previous')
+      throw startupHandoffFailure('STARTUP_HANDOFF_RECOVERY_UNCONFIRMED', '未确认恢复原环境。')
+    await guard(ctx)
     const restoreManifest =
       result.dataRestored === true ? undefined : (result.restoreManifest as string | undefined)
     const failureToRestart = await boot(ctx, restoreManifest)
@@ -447,7 +522,9 @@ async function verifyInterruptedSwap(ctx: Transition) {
           '中断换入的候选包含已撤回的版本。'
         ),
         'unsolvable',
-        evidence
+        evidence,
+        'repair_required',
+        verified.swapUnstarted === true && !verified.nextStage ? { stage: 'preparing' } : undefined
       ),
     }
   }

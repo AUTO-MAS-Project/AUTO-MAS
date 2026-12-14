@@ -210,7 +210,7 @@ describe('热更与中断恢复', () => {
         'verify-takeover',
         'backup-quiescent',
         'swap',
-        ...(scenario === 'boot-failed' ? ['verify-takeover', 'recover'] : []),
+        ...(scenario === 'boot-failed' ? ['verify-takeover', 'recover', 'recover'] : []),
         'settle',
       ])
       const history = path.join(path.dirname(active), 'history', op + '.json')
@@ -384,6 +384,7 @@ describe('热更与中断恢复', () => {
       expect(operation.mock.calls.map(call => call[0])).toEqual([
         'verify-takeover',
         'recover',
+        'recover',
         'settle',
       ])
       expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
@@ -403,7 +404,11 @@ describe('热更与中断恢复', () => {
         code: 'STARTUP_HOTUPDATE_RESTART_FAILED',
         recovery: 'restored_previous',
       })
-      expect(operation.mock.calls.map(call => call[0])).toEqual(['verify-takeover', 'recover'])
+      expect(operation.mock.calls.map(call => call[0])).toEqual([
+        'verify-takeover',
+        'recover',
+        'recover',
+      ])
       expect(read().status).toBe('needs_repair')
       expect(backend.startForHandoff).toHaveBeenCalledOnce()
       expect(backend.stopBackend).toHaveBeenCalledOnce()
@@ -416,7 +421,7 @@ describe('热更与中断恢复', () => {
       expect(read()).toMatchObject({
         stage: 'rolling_back',
         status: 'in_progress',
-        failureEvidence: manifest.failureEvidence,
+        failureEvidence: { ...manifest.failureEvidence, rollbackYanksStatus: 'pending' },
       })
       expect(operation.mock.calls.map(call => call[0])).toEqual(['verify-takeover', 'recover'])
     } else {

@@ -274,7 +274,6 @@ export function supersedesPendingUpgrade(
 
 export async function isUnseededFirstRunDirectory(appRoot: string, dataRoot = appRoot) {
   for (const target of [
-    join(appRoot, 'repo'),
     join(appRoot, 'runtime', 'environment', 'venv'),
     join(dataRoot, 'config', 'plugin_registry.yaml'),
   ]) {
@@ -358,6 +357,65 @@ function resolveStartupRoute(
   return repair ? ({ action: 'report', report: repair.report, checkpoint } as const) : undefined
 }
 
+function isUnappliedFullUpgradeForBaseline(
+  manifest: Record<string, unknown>,
+  version: string,
+  initializedVersion?: string
+) {
+  if (manifest.kind !== 'full_upgrade') return false
+  if (!['preparing', 'draining_and_preparing', 'handoff_pending'].includes(String(manifest.stage)))
+    return false
+  if (manifest.backup || manifest.preservedPrevious) return false
+  const baseline = manifest.baseline as { appVersion?: string } | undefined
+  const target = manifest.target as { originAppVersion?: string } | undefined
+  const origin =
+    typeof baseline?.appVersion === 'string'
+      ? baseline.appVersion
+      : typeof target?.originAppVersion === 'string'
+        ? target.originAppVersion
+        : undefined
+  if (!origin || compareVersions(origin, version) !== 0) return false
+  return !initializedVersion || compareVersions(initializedVersion, version) === 0
+}
+
+export async function cancelUnappliedFullUpgrade(
+  runtime: StartupHandoffRuntime,
+  appRoot: string,
+  dataRoot: string,
+  checkpoint: StartupCheckpoint,
+  version: string,
+  initializedVersion?: string
+) {
+  await withStartupCheckpoint(
+    runtime,
+    appRoot,
+    dataRoot,
+    checkpoint,
+    async (manifest, handoff, assertHeld) => {
+      if (!isUnappliedFullUpgradeForBaseline(manifest, version, initializedVersion))
+        throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '当前交接记录已离开可取消阶段。')
+      await handoff.verifyTakeover()
+      const revision = replaceCheckpoint(
+        activeManifest(appRoot),
+        checkpoint.revision,
+        {
+          ...manifest,
+          stage: 'completed',
+          status: 'cancelled',
+        },
+        assertHeld
+      )
+      await archiveCompletedHandoff(
+        appRoot,
+        { operationId: checkpoint.operationId, revision },
+        handoff,
+        assertHeld,
+        true
+      )
+    }
+  )
+}
+
 export async function checkStartupHandoff(
   appRoot: string,
   version: string,
@@ -409,6 +467,8 @@ export async function checkStartupHandoff(
     (initializedVersion || (await isUnseededFirstRunDirectory(appRoot)))
   )
     return { action: 'install', checkpoint } as const
+  if (isUnappliedFullUpgradeForBaseline(manifest, version, initializedVersion))
+    return { action: 'cancelUpgrade', checkpoint } as const
   if (compareVersions(target.appVersion, version) !== 0)
     throw startupHandoffFailure(
       'STARTUP_HANDOFF_TARGET_MISMATCH',
@@ -502,7 +562,6 @@ export function restoredRepairTarget(manifest: Record<string, unknown>) {
     evidence.rollbackYanksStatus !== 'yanked' ||
     backup?.backupId !== manifest.operationId ||
     !backup?.archiveSha256 ||
-    evidence.restoredArchiveSha256 !== backup.archiveSha256 ||
     !baseline?.appVersion ||
     !baseline.sdkVersion ||
     !baseline.sourceCommit
@@ -572,7 +631,9 @@ export async function confirmStartupRepair(
       if (
         manifest.status !== 'needs_repair' ||
         manifest.stage !== 'preparing' ||
-        !['existing_install_repair', 'full_upgrade'].includes(String(manifest.kind))
+        !['existing_install_repair', 'full_upgrade', 'first_run', 'online_plugin_batch'].includes(
+          String(manifest.kind)
+        )
       )
         throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '当前阶段不允许重新应用插件方案。')
       const evidence = manifest.failureEvidence as Record<string, unknown>

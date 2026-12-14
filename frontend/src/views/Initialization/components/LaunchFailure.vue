@@ -291,7 +291,11 @@ onMounted(async () => {
   const report = props.conflictReport
   if (!report?.startupOutcome) return
   storedReport.value = report
-  if (report.outcome === 'unsolvable' || report.outcome === 'query_incomplete')
+  if (
+    report.outcome === 'unsolvable' ||
+    report.outcome === 'query_incomplete' ||
+    report.recovery === 'retained_new_sdk_restored_data'
+  )
     await previewRepair()
 })
 

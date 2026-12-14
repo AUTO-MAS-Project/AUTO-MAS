@@ -68,6 +68,7 @@ import {
   confirmStartupChanges,
 } from './startupCandidate'
 export {
+  cancelUnappliedFullUpgrade,
   checkStartupHandoff,
   confirmStartupRepair,
   discardStartupRepairCandidate,
@@ -445,7 +446,7 @@ async function prepareFirstRun({
       '检测到已有环境或插件注册表，请先预检已有安装。'
     )
   const { operationId } = session
-  await prepareInstalledCandidate(runtime, config, preset, handoff, signal, assertHeld)
+  await prepareInstalledCandidate(runtime, config, preset, handoff, session, signal, assertHeld)
   // 同批重算会替换原生锁和证据，重启时不能再用随包锁覆盖它们。
   let replan = Object.keys(metadata.excludedVersions).length > 0
   writeInstalledPreset(directory, preset, replan ? ['version-plugins.json'] : undefined)
@@ -569,9 +570,12 @@ async function prepareUpgrade(
   ) => session.repair(error, outcome, releaseEvidence(metadata))
   writeInstalledPreset(directory, preset, ['version-plugins.json'])
   const confirmedUninstalls = selectedUninstalls(previous)
+  const retainedNewSdk =
+    (previous?.failureEvidence as { recoveryResult?: string } | undefined)?.recoveryResult ===
+    'retained_new_sdk_restored_data'
   const { commit, environmentDigest } = await workspaceBaseline(
     runtime,
-    originAppVersion,
+    retainedNewSdk ? preset.appVersion : originAppVersion,
     'STARTUP_DIRECT_INSTALL_BASELINE_UNCONFIRMED'
   )
   const source = resolveSolverPython(config)
@@ -779,7 +783,12 @@ export async function applyInstalledStartup(
       previous = undefined
       pending = undefined
     }
-    const operationId = pending && checkpoint ? checkpoint.operationId : preset.operationId
+    const operationId =
+      pending && checkpoint
+        ? checkpoint.operationId
+        : originAppVersion
+          ? createCommandId()
+          : preset.operationId
     const handoff = pending ?? new OperationHandoff(runtime, appRoot, dataRoot, operationId)
     if (
       !originAppVersion &&
@@ -1095,7 +1104,7 @@ export async function applyPreparedHotUpdate(
         signal.throwIfAborted()
         const exclusions = Object.keys(metadata.excludedVersions)
           .sort()
-          .map(name => [name, [...metadata.excludedVersions[name]].sort()])
+          .map(name => [name, metadata.excludedVersions[name]])
         const revokedDigest =
           'sha256:' + createHash('sha256').update(JSON.stringify(exclusions), 'utf8').digest('hex')
         if (

@@ -33,6 +33,7 @@ import { OperationFailure, samePath } from './operationHandoffService'
 import {
   applyInstalledStartup,
   applyPreparedHotUpdate,
+  cancelUnappliedFullUpgrade,
   canRetryStartup,
   checkInstalledEnvironment,
   checkStartupHandoff,
@@ -215,8 +216,15 @@ export class InitializationService {
             false,
             '无法读取上次成功初始化版本。'
           )
+        if (initializedVersion && compareVersions(version, initializedVersion) < 0)
+          throw new OperationFailure(
+            'STARTUP_DOWNGRADE_BLOCKED',
+            'startup.handoff',
+            false,
+            `当前版本 ${version} 低于上次成功启动的版本 ${initializedVersion}。请安装该版本或更高版本后重试。`
+          )
         if (runtimeMode === 'managed') {
-          // 这里先检查安装互斥。待接管候选交给下面的启动流程核验，旧 bootstrap 单独拦截。
+          // 降级阻断先于安装互斥。待接管候选交给下面的启动流程核验，旧 bootstrap 单独拦截。
           this.startupInstallBlock = await installBlockMessage()
           if (this.closing) return this.cancelledStartup()
           if (this.startupInstallBlock)
@@ -520,6 +528,20 @@ export class InitializationService {
               receipt ? () => state!.save(version) : undefined
             )
           switch (handoff?.action) {
+            case 'cancelUpgrade': {
+              await cancelUnappliedFullUpgrade(
+                client,
+                appRoot,
+                dataRoot,
+                handoff.checkpoint,
+                version,
+                initializedVersion
+              )
+              const next = await runInstalledCheck()
+              if (next === 'reuse') return
+              report = next
+              break
+            }
             case 'firstRunFailed':
             case 'restoreUpgrade':
               report = await recoverInterruptedInstallation(

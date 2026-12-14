@@ -126,7 +126,8 @@ export class StartupPluginPreview {
     const repair = await readStartupRepair(config.appRoot)
     if (!repair) return
     const { manifest, report, revision, operationId } = repair
-    if (!['unsolvable', 'query_incomplete'].includes(report.outcome)) return
+    const restoredUpgrade = isRestoredFullUpgrade(manifest)
+    if (!['unsolvable', 'query_incomplete'].includes(report.outcome) && !restoredUpgrade) return
     if (requestedId !== undefined && requestedId !== operationId)
       throw new Error('启动修复记录已变化，请重新打开应用')
     const rerun = uninstalls !== undefined
@@ -151,19 +152,19 @@ export class StartupPluginPreview {
       rerun &&
       (requestedId !== operationId ||
         !Array.isArray(uninstalls) ||
-        (!chosen.length && session.report.outcome !== 'query_incomplete') ||
+        (!chosen.length && session.report.outcome !== 'query_incomplete' && !restoredUpgrade) ||
         chosen.some(name => !session.choices.some(choice => name === choice.pluginName)))
     )
       throw new Error('请为当前修复记录选择卸载项')
 
     const restored = restoredRepairTarget(manifest)
-    const restoredUpgrade = isRestoredFullUpgrade(manifest)
     const kind = restored ? 'existing_install_repair' : manifest.kind
     const target = (restored ?? manifest.target) as Record<string, unknown> | null
     const baseline = manifest.baseline as RuntimeSolverInput['baseline'] | null
     if (!restored && !restoredUpgrade && manifest.stage !== 'preparing') return
     if (
       (kind !== 'existing_install_repair' &&
+        kind !== 'online_plugin_batch' &&
         kind !== 'first_run' &&
         kind !== 'full_upgrade' &&
         kind !== 'same_sdk_hot_update') ||

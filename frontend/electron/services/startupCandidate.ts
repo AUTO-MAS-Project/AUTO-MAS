@@ -93,26 +93,51 @@ export async function prepareInstalledCandidate(
   config: RuntimeLaunchConfig,
   preset: StartupInstalledPreset,
   handoff: OperationHandoff,
+  session: CheckpointSession,
   signal: AbortSignal,
   assertHeld: () => void
 ) {
   const { operationId } = preset
   const source = resolveSolverPython(config)
-  if (!(await pathExists(source.repoRoot))) {
+  const checkWorkspace = () => runtime.run(['workspace', 'check'])
+  const matchesTarget = (workspace: RuntimeRunResult) =>
+    workspace.success &&
+    !workspace.protocolErrors.length &&
+    workspace.result.details.healthy === true &&
+    workspace.result.details.version === preset.appVersion &&
+    workspace.result.details.commit === preset.sourceCommit
+
+  let workspace: RuntimeRunResult | undefined
+  if (await pathExists(source.repoRoot)) {
+    workspace = await checkWorkspace()
+    if (!matchesTarget(workspace)) {
+      const previousCommit =
+        typeof workspace.result.details.commit === 'string' &&
+        /^[a-f0-9]{40}$/i.test(workspace.result.details.commit)
+          ? workspace.result.details.commit
+          : undefined
+      if (!previousCommit)
+        throw startupHandoffFailure(
+          'STARTUP_PRESET_SOURCE_MISMATCH',
+          '无法确认已存在源码目录的提交，请重新安装后重试。'
+        )
+      session.update({ baseline: { sourceCommit: previousCommit } })
+      await stageInstalledSource(runtime, preset, operationId)
+      signal.throwIfAborted()
+      await ensureInstallerIdle(config.appRoot)
+      assertHeld()
+      await handoff.seedFirstRunSource(preset.sourceCommit)
+      workspace = undefined
+    }
+  } else {
     await stageInstalledSource(runtime, preset, operationId)
     signal.throwIfAborted()
     await ensureInstallerIdle(config.appRoot)
     assertHeld()
     await handoff.seedFirstRunSource(preset.sourceCommit)
   }
-  const workspace = await runtime.run(['workspace', 'check'])
-  if (
-    !workspace.success ||
-    workspace.protocolErrors.length ||
-    workspace.result.details.healthy !== true ||
-    workspace.result.details.version !== preset.appVersion ||
-    workspace.result.details.commit !== preset.sourceCommit
-  )
+  workspace ??= await checkWorkspace()
+  if (!matchesTarget(workspace))
     throw startupHandoffFailure(
       'STARTUP_PRESET_SOURCE_MISMATCH',
       '实际源码与预置发行清单指定的版本或提交不一致。'
