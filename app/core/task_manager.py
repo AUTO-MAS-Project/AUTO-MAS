@@ -129,6 +129,7 @@ class _TaskManager:
         self._creation_idle = asyncio.Event()
         self._creation_idle.set()
         self._stop_task: asyncio.Task[None] | None = None
+        self._all_stopped_tasks: set[asyncio.Task[None]] = set()
         ScriptExpander.ended.connect(self.drop)
 
     def bind_manager_factories(
@@ -510,14 +511,28 @@ class _TaskManager:
                 raise failures[0][1]
         finally:
             self._stopping_all = False
-        # 屏障解除后补一次空闲通知：停止过程里发出的 task_ended 都会被订阅者当成
-        # 「还有停止流程在跑」跳过，这里才是真正全部结束的时点。订阅者失败不能反过
-        # 来把「停止全部」判成失败，任务本身已经停完了。
-        if self.idle:
-            try:
-                await self.all_stopped.send_async(self)
-            except Exception:
-                logger.opt(exception=True).warning("停止全部后的空闲通知处理失败")
+            # 屏障解除后补一次空闲通知：停止过程里发出的 task_ended 都会被订阅者当成
+            # 「还有停止流程在跑」跳过，这里才是真正全部结束的时点。订阅者失败不能反过
+            # 来把「停止全部」判成失败，任务本身已经停完了。
+            if self.idle:
+                self._notify_all_stopped()
+
+    def _notify_all_stopped(self) -> None:
+        """另起任务派发空闲通知，不等订阅者做完耗时的收尾。
+
+        订阅者里有系统音频恢复这类慢调用；留在停止任务里会拖出一个「受理屏障已撤、
+        旧停止任务还没结束」的窗口，此时再点「停止全部」会复用这个旧任务，期间新受理
+        的任务就漏掉了。
+        """
+        task = asyncio.create_task(self._send_all_stopped())
+        self._all_stopped_tasks.add(task)
+        task.add_done_callback(self._all_stopped_tasks.discard)
+
+    async def _send_all_stopped(self) -> None:
+        try:
+            await self.all_stopped.send_async(self)
+        except Exception:
+            logger.opt(exception=True).warning("停止全部后的空闲通知处理失败")
 
     @property
     def creating_count(self) -> int:
