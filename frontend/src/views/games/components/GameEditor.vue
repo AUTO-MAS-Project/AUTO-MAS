@@ -76,8 +76,8 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { DownOutlined, RightOutlined } from '@ant-design/icons-vue'
 import { AppModal, StatusChip } from '@/components/ui'
-import { GameCreateIn, type GameTypeItem, type GameUpdateIn } from '@/api'
-import { gameActionHint, type GameRow } from '@/types/games'
+import type { GameTypeItem, GameUpdateIn } from '@/api'
+import { gameActionHint, gameArguments, gameInfoText, type GameRow } from '@/types/games'
 import { useGamesApi } from '@/composables/useGamesApi'
 import { formatTargetConfigSummary, supportsConfigGuard } from '../gamePresentation'
 import GameConfigFormFields, { type GameConfigDraft } from './GameConfigFormFields.vue'
@@ -129,43 +129,27 @@ function toggleExpanded() {
 
 function resetDraft() {
   const info = props.row?.document.info
+  const fields: Record<string, unknown> = info ?? {}
   selectedType.value = props.row?.type.type ?? props.types[0]?.type ?? ''
+  const client = 'wait_time' in fields
+  const wait = client ? fields.wait_time : fields.max_wait_time
   Object.assign(draft, {
     name: info?.name ?? '',
-    path: info?.path ?? '',
-    launcher: '',
-    cwd: '',
-    adb: '',
-    arguments: '',
-    waitTime: 300,
-    concurrent: info && 'concurrent_execution' in info ? !!info.concurrent_execution : false,
-    stable: false,
-    guard: false,
-    forceBefore: false,
-    forceClose: false,
-    launchWithLauncher: true,
+    path: gameInfoText(info, 'path'),
+    launcher: gameInfoText(info, 'launch_path'),
+    cwd: gameInfoText(info, 'working_directory'),
+    adb: gameInfoText(info, 'adb_path'),
+    arguments: gameArguments(info),
+    waitTime: typeof wait === 'number' ? wait : client ? 60 : 300,
+    concurrent: !!info?.concurrent_execution,
+    stable: fields.stable_mode === true,
+    guard: fields.config_guard === true,
+    forceBefore: fields.force_kill_before_launch === true,
+    forceClose: (client ? fields.force_kill : fields.force_kill_on_close) === true,
+    launchWithLauncher: fields.launch_with_launcher !== false,
   })
   if (selectedType.value === 'avd')
     draft.path = draft.path.replace(/[\\/]sdk[\\/]emulator[\\/]emulator\.exe$/i, '')
-  if (info && 'wait_time' in info)
-    Object.assign(draft, {
-      waitTime: info.wait_time ?? 60,
-      launcher: info.launch_path ?? '',
-      cwd: info.working_directory ?? '',
-      arguments: (info.arguments ?? []).join('\n'),
-      forceClose: !!info.force_kill,
-      launchWithLauncher: info.launch_with_launcher !== false,
-    })
-  if (info && 'max_wait_time' in info) draft.waitTime = info.max_wait_time ?? 300
-  if (info && 'stable_mode' in info)
-    Object.assign(draft, {
-      waitTime: info.max_wait_time ?? 300,
-      stable: !!info.stable_mode,
-      guard: !!info.config_guard,
-      forceBefore: !!info.force_kill_before_launch,
-      forceClose: !!info.force_kill_on_close,
-    })
-  if (info && 'adb_path' in info) draft.adb = info.adb_path ?? ''
   initial.value = snapshot()
 }
 
@@ -266,7 +250,7 @@ async function save() {
       resetDraft()
     } else {
       const result = await api.create({
-        type: selectedType.value as GameCreateIn.type,
+        type: selectedType.value,
         data: payload(),
       })
       const uid = result.order?.[0]?.uid

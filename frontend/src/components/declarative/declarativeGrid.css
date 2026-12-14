@@ -1,0 +1,28 @@
+.config-field-grid {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  align-items: start;
+  row-gap: 24px;
+  margin-inline: -16px;
+}
+
+.config-field-grid > .config-field-grid-item {
+  grid-column: span var(--config-field-span, 12);
+  min-width: 0;
+  padding-inline: 16px;
+}
+
+.config-field-grid-item .declarative-control,
+.config-field-grid-item .declarative-control > :is(.ant-btn, .ant-dropdown-trigger),
+.config-field-grid-item .number-stepper {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+}
+
+/* 保持声明顺序，不回填前行空位；仅窄竖屏改为每项一行。 */
+@media (max-width: 768px) and (max-aspect-ratio: 1/1) {
+  .config-field-grid > .config-field-grid-item {
+    grid-column: span 24;
+  }
+}

@@ -24,8 +24,48 @@ from app.models.config import (
     UserEntry,
 )
 from app.models.config import script as script_models
+from app.utils import io as config_io
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize(
+    "script_type,user_type",
+    [(ScriptEntry, UserEntry), (GeneralConfig, GeneralUserConfig)],
+)
+async def test_account_webhooks_roundtrip_current_and_legacy_collections(
+    monkeypatch, tmp_path, script_type, user_type
+):
+    from app.models.script_access import script_users
+
+    path = tmp_path / "scripts.yaml"
+    scripts = ConfigCollection.build([script_type], file=path)
+    await scripts.activate()
+    script_uid = scripts.add(script_type)
+    await scripts.commit()
+    users = script_users(scripts[script_uid])
+    user_uid = users.add(user_type)
+    await users.commit()
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    ids = (str(script_uid), str(user_uid))
+    hook_uid, _ = await Config.add_webhook(*ids)
+    await Config.update_webhook(*ids, str(hook_uid), {"Info": {"Name": "账号通知"}})
+    index, values = await Config.get_webhook(*ids, str(hook_uid))
+    assert index[0]["uid"] == str(hook_uid)
+    assert values[str(hook_uid)]["Info"]["Name"] == "账号通知"
+    await config_manager.flush()
+    saved = config_io.read_dict_file(path)["data"][str(script_uid)]
+    user_data = saved["users" if script_type is ScriptEntry else "UserData"]["data"][
+        str(user_uid)
+    ]
+    collection_name = (
+        "custom_webhooks" if user_type is UserEntry else "Notify_CustomWebhooks"
+    )
+    assert (
+        user_data[collection_name]["data"][str(hook_uid)]["Info"]["Name"] == "账号通知"
+    )
+    await Config.del_webhook(*ids, str(hook_uid))
+    assert await Config.get_webhook(*ids, None) == ([], {})
 
 
 async def test_account_mode_roundtrips_existing_values():
@@ -33,6 +73,17 @@ async def test_account_mode_roundtrips_existing_values():
         info = UserEntry.Info.model_validate({"mode": mode.value})
         assert info.mode is mode
         assert info.model_dump(mode="json")["mode"] == mode.value
+    for legacy_value, mode in (
+        ("脚本", "shared"),
+        ("用户", "independent"),
+        ("直控", "native"),
+    ):
+        assert (
+            UserEntry.Info.model_validate({"mode": legacy_value}).model_dump(
+                mode="json"
+            )["mode"]
+            == mode
+        )
 
 
 async def test_user_update_rollback_is_owned_by_the_editing_entry_point():

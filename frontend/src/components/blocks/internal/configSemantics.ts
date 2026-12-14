@@ -83,8 +83,8 @@ export type ConfigSemantics = {
 }
 
 /**
- * @param modelValue 当前 base 取值（Info.Base 的 wire 值或默认两态的布尔）
- * @param quickConfig Info.IfQuickConfig；undefined 表示该专项未接入 overlay，没有 3×2 子态，不渲染语义
+ * @param modelValue 当前 base 取值（info.mode 的 wire 值或默认两态的布尔）
+ * @param quickConfig info.if_quick_config；undefined 表示该专项未接入 overlay，没有 3×2 子态，不渲染语义
  */
 export const composeConfigSemantics = (
   modelValue: boolean | string,

@@ -41,6 +41,7 @@ sys.path.insert(0, str(source / "plugins/auto_mas_core/src"))
 
 from app.config import NodeState, config_manager
 from app.core import Config, Plugin
+from app.core.business_readiness import BusinessStartupError
 from app.plugin import uv
 from app.plugin.runtime import discover
 from app.plugin.types import PluginState
@@ -98,7 +99,7 @@ original = script_file.read_bytes()
 installed_marker = Path.cwd() / "adapter-installed"
 installed_before = installed_marker.exists()
 with sqlite3.connect(Config.database_path) as db:
-    pending = db.execute("SELECT v FROM version").fetchone()[0] not in {"v2.2", "v2.3"}
+    pending = db.execute("SELECT v FROM version").fetchone()[0] not in {"v2.2", "v2.3", "v2.4"}
 installs = []
 fixtures = source / ".test-plugins"
 distribution = next(
@@ -137,10 +138,11 @@ async def run():
         try:
             try:
                 await Config.check_data(prepare_plugins=prepare)
-            except OSError as exc:
+            except (OSError, BusinessStartupError) as exc:
                 if failure == "install":
-                    # 首次从旧随附源码换到发行包失败时保持原配置。
-                    assert str(exc) == "installation unavailable"
+                    # 首次从旧随附源码换到发行包失败时保持原配置；补装失败并入缺包清单。
+                    assert isinstance(exc, BusinessStartupError), repr(exc)
+                    assert str(exc.__cause__) == "installation unavailable"
                     assert Config.ScriptConfig.activation_state == NodeState.INACTIVE
                     assert script_file.read_bytes() == original
                 else:
@@ -158,21 +160,21 @@ async def run():
                     assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.1"
             assert installs == ([] if installed_before else ["auto-mas-maa-adapter>=0.1.10"])
             script = Config.ScriptConfig[sid]
-            assert script.Info.Name == "原托管"
+            assert script.info.name == "原托管"
             assert list(map(str, script.users.keys())) == [uid]
-            assert str(script.users[uid].Stage.StageMode) == pid
+            assert str(script.users[uid].stage.stage_mode) == pid
             assert list(map(str, Config.PlanConfig.keys())) == [pid]
-            assert script.Update.TakeoverMigrationVersion == 1
-            assert script.Update.ChannelMigrationVersion == 1
-            assert script.Update.TakeoverEnabled == pending
-            assert script.Update.Channel == ("beta" if pending or current and not installed_before else "stable")
+            assert script.updates.takeover_migration_version == 1
+            assert script.updates.channel_migration_version == 1
+            assert script.updates.takeover_enabled == pending
+            assert script.updates.channel == ("beta" if pending or current and not installed_before else "stable")
             info = Config.plugin_registry.by_name("maa_adapter").info
             assert info.state == PluginState.ENABLED
             assert info.source == "installed"
             assert info.version == distribution.version
             with sqlite3.connect(Config.database_path) as db:
-                assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.3"
-            await script.update(type(script).model_validate({"Update": {"TakeoverEnabled": False, "Channel": "stable"}}))
+                assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.4"
+            await script.update(type(script).model_validate({"updates": {"takeover_enabled": False, "channel": "stable"}}))
             await config_manager.flush()
         finally:
             await Plugin.shutdown()
@@ -224,14 +226,14 @@ async def test_existing_channel_is_migrated_once(tmp_path):
         }
     )
     await activate_config(config)
-    assert config.Update.ChannelMigrationVersion == 0
+    assert config.updates.channel_migration_version == 0
     await migrate_maa_update_channel(config, data_path=tmp_path / "data")
-    assert config.Update.Channel == "beta"
-    assert config.Update.ChannelMigrationVersion == 1
+    assert config.updates.channel == "beta"
+    assert config.updates.channel_migration_version == 1
     # A later user choice is authoritative even if the native GUI still says Beta.
-    await config.update(type(config).model_validate({"Update": {"Channel": "stable"}}))
+    await config.update(type(config).model_validate({"updates": {"channel": "stable"}}))
     await migrate_maa_update_channel(config, data_path=tmp_path / "data")
-    assert config.Update.Channel == "stable"
+    assert config.updates.channel == "stable"
 
 
 @pytest.mark.asyncio
@@ -240,9 +242,9 @@ async def test_explicit_channel_does_not_trigger_migration(tmp_path):
 
     config = MaaConfig.build(payload={"Update": {"Channel": "beta"}})
     await activate_config(config)
-    assert config.Update.ChannelMigrationVersion == 1
+    assert config.updates.channel_migration_version == 1
     await migrate_maa_update_channel(config, data_path=tmp_path / "data")
-    assert config.Update.Channel == "beta"
+    assert config.updates.channel == "beta"
 
 
 def test_cold_start_rejects_legacy_oknte_without_plugin(tmp_path):
@@ -259,6 +261,7 @@ from unittest.mock import AsyncMock, patch
 
 from app.config import config_manager
 from app.core import Config, Plugin
+from app.core.business_readiness import BusinessStartupError
 from app.plugin import uv
 from app.plugin.runtime import discover
 from app.models.config import GeneralConfig
@@ -390,8 +393,9 @@ async def run():
         ):
             await Config.check_data(prepare_plugins=Plugin.initialize)
         raise AssertionError("插件安装失败未中止启动")
-    except OSError as error:
-        assert "installation unavailable" in str(error), error
+    except BusinessStartupError as error:
+        # 补装失败并入缺包清单，原异常留在原因链里。
+        assert "installation unavailable" in str(error.__cause__), repr(error.__cause__)
         assert attempted == ["auto-mas-oknte-adapter>=0.1.1"]
         assert {name: (Config.config_path / name).read_bytes() for name in originals} == originals
         with sqlite3.connect(Config.database_path) as db:

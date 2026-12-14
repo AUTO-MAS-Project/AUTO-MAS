@@ -323,8 +323,6 @@ def test_direct_notify_supports_user_channels_and_subscription_policy(kind):
             user = UserEntry.build(
                 notify={
                     "enabled": True,
-                    "if_send_statistic": True,
-                    "if_send_six_star": True,
                     "if_send_mail": True,
                     "to_address": "account@example.test",
                     "if_server_chan": True,
@@ -361,8 +359,12 @@ def test_direct_notify_supports_user_channels_and_subscription_policy(kind):
             }
             assert transport.kwargs[0]["to_address"] == "account@example.test"
             statistics = await notify.send_statistics(PAYLOAD, user)
-            assert statistics.succeeded == result.succeeded
-            assert len(notify.recruitment_targets(user)) == 1
+            assert statistics.succeeded == (
+                result.succeeded if kind == "legacy" else ()
+            )
+            assert len(notify.recruitment_targets(user)) == (
+                1 if kind == "legacy" else 0
+            )
             if kind == "plugin":
                 user.notify.enabled = False
                 await user.commit()

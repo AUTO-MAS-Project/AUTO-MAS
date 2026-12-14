@@ -52,6 +52,7 @@ from app.config import (
     ConfigEntry,
     config_manager,
 )
+from app.core.business_readiness import business_stage
 from app.core.config.upgrade import (
     adapter_package,
     install_adapter_plugin,
@@ -390,12 +391,19 @@ class AppConfig:
         """初始化配置管理"""
 
         # check_data 创建数据版本库，后续启动沿用该库，不再尝试安装默认插件。
+        # 受管环境的预置插件由 Runtime 批次换入：这里只加载并启用已装好的预置插件，
+        # 缺的不在进程内下载（install_adapter_plugin 的受管分支），按警告跳过。
         first_start = (
             prepare_plugins is not None
             and not self.database_path.exists()
             and not any(self.config_path.iterdir())
         )
-        with startup_stage("后端/配置/数据检查与加载"):
+        # 插件准备在 check_data 内层记为 plugin_load；数据版本、迁移、激活与落盘归
+        # config_migration。之后的自启、防休眠等系统设置失败归 business_start。
+        with (
+            startup_stage("后端/配置/数据检查与加载"),
+            business_stage("config_migration"),
+        ):
             await self.check_data(prepare_plugins=prepare_plugins)
         if first_start:
             from app.core.config.upgrade import default_game_plugins
@@ -1799,6 +1807,18 @@ class AppConfig:
 
         logger.success("全局设置更新成功")
 
+    def _webhook_collection(
+        self, script_id: str | None, user_id: str | None
+    ) -> ConfigCollection[Webhook]:
+        """定位全局或账号的 Webhook 集合，不依赖专项字段大小写。"""
+        if script_id is None and user_id is None:
+            return self.setting.Notify_CustomWebhooks
+        user = script_users(self.ScriptConfig[uuid.UUID(script_id)])[uuid.UUID(user_id)]
+        # 即将移除：尚未迁移的存量专项仍以旧集合名保存通知配置。
+        if "Notify_CustomWebhooks" in type(user).model_fields:
+            return user.Notify_CustomWebhooks
+        return user.custom_webhooks
+
     async def get_webhook(
         self,
         script_id: Optional[str],
@@ -1807,38 +1827,16 @@ class AppConfig:
     ) -> tuple[list, dict]:
         """获取webhook配置"""
 
-        if script_id is None and user_id is None:
-            logger.info(f"获取全局webhook设置: {webhook_id}")
-
-            if webhook_id is None:
-                data = self.setting.Notify_CustomWebhooks.model_dump(
-                    context={"audience": "api"}
-                )
-            else:
-                entry = self.setting.Notify_CustomWebhooks[uuid.UUID(webhook_id)]
-                return (
-                    [{"uid": str(entry.uid), "type": type(entry).__name__}],
-                    {str(entry.uid): entry.model_dump(context={"audience": "api"})},
-                )
-
+        logger.info(f"获取 webhook 设置: {script_id} - {user_id} - {webhook_id}")
+        collection = self._webhook_collection(script_id, user_id)
+        if webhook_id is None:
+            data = collection.model_dump(context={"audience": "api"})
         else:
-            logger.info(f"获取webhook设置: {script_id} - {user_id} - {webhook_id}")
-
-            script_uid = uuid.UUID(script_id)
-            user_uid = uuid.UUID(user_id)
-
-            if webhook_id is None:
-                data = script_users(self.ScriptConfig[script_uid])[
-                    user_uid
-                ].Notify_CustomWebhooks.model_dump(context={"audience": "api"})
-            else:
-                entry = script_users(self.ScriptConfig[script_uid])[
-                    user_uid
-                ].Notify_CustomWebhooks[uuid.UUID(webhook_id)]
-                return (
-                    [{"uid": str(entry.uid), "type": type(entry).__name__}],
-                    {str(entry.uid): entry.model_dump(context={"audience": "api"})},
-                )
+            entry = collection[uuid.UUID(webhook_id)]
+            return (
+                [{"uid": str(entry.uid), "type": type(entry).__name__}],
+                {str(entry.uid): entry.model_dump(context={"audience": "api"})},
+            )
 
         index = data["order"]
         return list(index), data["data"]
@@ -1848,30 +1846,11 @@ class AppConfig:
     ) -> tuple[uuid.UUID, Webhook]:
         """添加webhook配置"""
 
-        if script_id is None and user_id is None:
-            logger.info("添加全局webhook配置")
-
-            uid = self.setting.Notify_CustomWebhooks.add(Webhook)
-            await self.setting.Notify_CustomWebhooks.commit()
-            config = self.setting.Notify_CustomWebhooks[uid]
-            return uid, config
-
-        else:
-            logger.info(f"添加webhook配置: {script_id} - {user_id}")
-
-            script_uid = uuid.UUID(script_id)
-            user_uid = uuid.UUID(user_id)
-
-            uid = script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks.add(Webhook)
-            await script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks.commit()
-            config = script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks[uid]
-            return uid, config
+        logger.info(f"添加 webhook 配置: {script_id} - {user_id}")
+        collection = self._webhook_collection(script_id, user_id)
+        uid = collection.add(Webhook)
+        await collection.commit()
+        return uid, collection[uid]
 
     async def update_webhook(
         self,
@@ -1889,38 +1868,14 @@ class AppConfig:
 
         webhook_uid = uuid.UUID(webhook_id)
 
-        if script_id is None and user_id is None:
-            logger.info(f"更新 webhook 全局配置: {webhook_id}")
-
-            for group, items in data.items():
-                for name, value in items.items():
-                    await self.setting.Notify_CustomWebhooks[webhook_uid].update(
-                        type(
-                            self.setting.Notify_CustomWebhooks[webhook_uid]
-                        ).model_validate({group: {name: value}}),
-                        check_visibility=False,
-                    )
-
-        else:
-            logger.info(f"更新 webhook 配置: {script_id} - {user_id} - {webhook_id}")
-
-            script_uid = uuid.UUID(script_id)
-            user_uid = uuid.UUID(user_id)
-
-            for group, items in data.items():
-                for name, value in items.items():
-                    await (
-                        script_users(self.ScriptConfig[script_uid])[user_uid]
-                        .Notify_CustomWebhooks[webhook_uid]
-                        .update(
-                            type(
-                                script_users(self.ScriptConfig[script_uid])[
-                                    user_uid
-                                ].Notify_CustomWebhooks[webhook_uid]
-                            ).model_validate({group: {name: value}}),
-                            check_visibility=False,
-                        )
-                    )
+        logger.info(f"更新 webhook 配置: {script_id} - {user_id} - {webhook_id}")
+        entry = self._webhook_collection(script_id, user_id)[webhook_uid]
+        for group, items in data.items():
+            for name, value in items.items():
+                await entry.update(
+                    type(entry).model_validate({group: {name: value}}),
+                    check_visibility=False,
+                )
 
     async def del_webhook(
         self, script_id: Optional[str], user_id: Optional[str], webhook_id: str
@@ -1929,24 +1884,10 @@ class AppConfig:
 
         webhook_uid = uuid.UUID(webhook_id)
 
-        if script_id is None and user_id is None:
-            logger.info(f"删除全局 webhook 配置: {webhook_id}")
-
-            self.setting.Notify_CustomWebhooks.remove(webhook_uid)
-            await self.setting.Notify_CustomWebhooks.commit()
-
-        else:
-            logger.info(f"删除 webhook 配置: {script_id} - {user_id} - {webhook_id}")
-
-            script_uid = uuid.UUID(script_id)
-            user_uid = uuid.UUID(user_id)
-
-            script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks.remove(webhook_uid)
-            await script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks.commit()
+        logger.info(f"删除 webhook 配置: {script_id} - {user_id} - {webhook_id}")
+        collection = self._webhook_collection(script_id, user_id)
+        collection.remove(webhook_uid)
+        await collection.commit()
 
     @property
     def proxy(self) -> Optional[httpx.Proxy]:

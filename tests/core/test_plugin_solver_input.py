@@ -687,6 +687,18 @@ def test_sdk_pep440_matching_and_dev_vs_release_distinction(tmp_path: Path):
         )["matchesTarget"]
         is False
     )
+    # 精确核验名单内的包必须声明 ==5.10.0，范围声明不算配套。
+    assert (
+        match_sdk_requirement(["auto-mas-core==5.10.0"], final_sdk, marker_env=env)[
+            "exactMatch"
+        ]
+        is True
+    )
+    range_match = match_sdk_requirement(
+        ["auto-mas-core>=5.10.0,<6.0"], final_sdk, marker_env=env
+    )
+    assert range_match["matchesTarget"] is True
+    assert range_match["exactMatch"] is False
 
 
 def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):

@@ -9,8 +9,6 @@ import {
   type ScriptGetOut,
   type ScriptCreateIn,
   type ScriptReorderIn,
-  type ScriptMirrorCdkData,
-  GetService,
   Service,
 } from '@/api'
 import type { ScriptDetail, ScriptType } from '@/types/script'
@@ -77,7 +75,7 @@ async function projectScriptDetails(response: ScriptGetOut): Promise<ScriptDetai
       type,
       scriptConfigType: item.type,
       activityGame: item.activityGame,
-      name: config?.Info?.Name || declaredName || `${item.type}脚本`,
+      name: declaredName || `${item.type}脚本`,
       config,
     }
   })
@@ -87,19 +85,6 @@ export function useScriptApi() {
   const loading = ref(false)
   const error = ref<string | null>(null)
 
-  const queryMirrorCdk = async (cdk: string): Promise<ScriptMirrorCdkData> => {
-    try {
-      const response = await GetService.queryScriptMirrorCdkApiScriptsMirrorCdkPost({
-        type: 'MAA',
-        cdk,
-      })
-      if (response.code === 200) return response.data
-    } catch {
-      // 查询失败只显示状态，不把可能携带凭据的异常写入日志。
-    }
-    return { status: 'error', expiredTime: null, usingGlobalCdk: !cdk.trim() }
-  }
-
   // 添加脚本（支持从已有脚本复制创建）
   const addScript = async (type: ScriptType, scriptId?: string) => {
     loading.value = true
@@ -107,7 +92,7 @@ export function useScriptApi() {
 
     try {
       const requestData: ScriptCreateIn = {
-        type: type as ScriptCreateIn['type'],
+        type,
         scriptId: scriptId || null,
       }
 
@@ -349,6 +334,5 @@ export function useScriptApi() {
     deleteScript,
     updateScript,
     reorderScript,
-    queryMirrorCdk,
   }
 }
