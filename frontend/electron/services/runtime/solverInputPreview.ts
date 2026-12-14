@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { readBackendDocument } from '../backendConfig'
@@ -193,56 +192,59 @@ export async function readHotUpdateBaseline(
   signal: AbortSignal,
   moduleRoot = source.repoRoot
 ) {
-  const script = `
-import json, site, sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[2])
-from app.plugin.runtime.solver_input import read_registry_records_from_file, resolve_target_sdk
-
-sdk = resolve_target_sdk(repo_root=Path.cwd(), host_site_dirs=tuple(map(Path, site.getsitepackages())))
-records = read_registry_records_from_file(Path(sys.argv[1]))
-plugins = sorted([
-    (item.plugin_name, item.package_name, item.version, item.source, item.enabled,
-     item.import_name, item.code_drift, sorted(item.requires_dist), sorted(item.requires), item.config_types)
-    for item in records if item.source in ("installed", "local") and item.code_drift != "package_removed"
-])
-print(json.dumps({"sdkVersion": str(sdk.version), "plugins": plugins}))
-`
-  const result = await new Promise<{ sdkVersion?: unknown; plugins?: unknown }>(
-    (resolve, reject) => {
-      execFile(
-        source.python,
-        ['-B', '-c', script, join(source.dataRoot, 'config', 'plugin_registry.yaml'), moduleRoot],
-        {
-          cwd: source.repoRoot,
-          windowsHide: true,
-          encoding: 'utf8',
-          timeout: INPUT_TIMEOUT,
-          maxBuffer: 4 * 1024 * 1024,
-          signal,
-        },
-        (error, output) => {
-          if (error) return reject(error)
-          try {
-            resolve(JSON.parse(output))
-          } catch (error) {
-            reject(error)
-          }
+  const result = await new Promise<{
+    sdkVersion?: unknown
+    packages?: unknown
+    installedPluginsDigest?: unknown
+  }>((resolve, reject) => {
+    execFile(
+      source.python,
+      [
+        '-B',
+        '-m',
+        'app.plugin.solver_input',
+        '--baseline',
+        '--repo-root',
+        source.repoRoot,
+        '--data-root',
+        source.dataRoot,
+      ],
+      {
+        cwd: moduleRoot,
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: INPUT_TIMEOUT,
+        maxBuffer: 4 * 1024 * 1024,
+        signal,
+      },
+      (error, output) => {
+        if (error) return reject(error)
+        try {
+          resolve(JSON.parse(output))
+        } catch (error) {
+          reject(error)
         }
-      )
-    }
+      }
+    )
+  })
+  if (
+    typeof result?.sdkVersion !== 'string' ||
+    !Array.isArray(result.packages) ||
+    typeof result.installedPluginsDigest !== 'string' ||
+    !/^sha256:[a-f0-9]{64}$/.test(result.installedPluginsDigest)
   )
-  if (typeof result?.sdkVersion !== 'string' || !Array.isArray(result.plugins))
     throw new Error('无法核验当前 SDK 和插件基线')
   const packages = new Map<string, string>()
-  for (const row of result.plugins) {
-    if (!Array.isArray(row) || typeof row[0] !== 'string' || typeof row[1] !== 'string')
+  for (const row of result.packages) {
+    if (typeof row?.pluginName !== 'string' || typeof row.packageName !== 'string')
       throw new Error('当前插件基线格式无效')
-    if (row[3] === 'installed') packages.set(canonicalPackage(row[1]), row[0])
+    packages.set(canonicalPackage(row.packageName), row.pluginName)
   }
-  const installedPluginsDigest =
-    'sha256:' + createHash('sha256').update(JSON.stringify(result.plugins), 'utf8').digest('hex')
-  return { sdkVersion: result.sdkVersion, installedPluginsDigest, packages }
+  return {
+    sdkVersion: result.sdkVersion,
+    installedPluginsDigest: result.installedPluginsDigest,
+    packages,
+  }
 }
 
 function releaseQuery(
@@ -287,7 +289,6 @@ export async function readReleaseMetadata(
   options: {
     catalogTarget?: { appVersion: string; originAppVersion?: string; manifest?: string }
     requestedInstalls?: readonly PluginPreviewTarget[]
-    rollback?: { appRoot: string; operationId: string }
     candidateOnly?: boolean
     checkYanks: boolean
   },
@@ -315,18 +316,8 @@ export async function readReleaseMetadata(
     state.catalog = catalog
   }
   if (options.checkYanks && !state.yanksChecked) {
-    const rollback = options.rollback
     const args = ['yanks']
-    if (rollback)
-      args.push(
-        '--rollback-app-root',
-        rollback.appRoot,
-        '--rollback-data-root',
-        source.dataRoot,
-        '--rollback-operation-id',
-        rollback.operationId
-      )
-    else if (!options.candidateOnly)
+    if (!options.candidateOnly)
       args.push('--registry', join(source.dataRoot, 'config', 'plugin_registry.yaml'))
     else if (!options.requestedInstalls?.length) {
       state.yanksStatus = 'ok'

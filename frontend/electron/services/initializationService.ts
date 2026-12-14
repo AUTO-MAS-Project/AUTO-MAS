@@ -3,7 +3,8 @@
  * 协调 Runtime 准备与后端启动
  */
 
-import { join, relative } from 'node:path'
+import { join } from 'node:path'
+import { realpath } from 'node:fs/promises'
 import { BackendService, BackendStartResult } from './backendService'
 import { getBackendOwnership } from './instanceConfig'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
@@ -28,6 +29,7 @@ import {
 
 // 导入日志服务
 import { getLogger } from './logger'
+import type { PluginConflictReport } from './runtime/pluginConflictReport'
 import { OperationFailure } from './operationHandoffService'
 import {
   applyInstalledFirstRun,
@@ -36,7 +38,8 @@ import {
   canRetryStartup,
   checkInstalledEnvironment,
   checkStartupHandoff,
-  inspectInterruptedSwap,
+  resumePluginChange,
+  readStartupRepair,
   recordInterruptedFirstRun,
   recoverInterruptedFullUpgrade,
   recoverInterruptedHotUpdate,
@@ -47,6 +50,16 @@ import { readInstalledStartupSdk, readStartupInstalledPreset } from './startupIn
 import { compareVersions } from './updateVersion'
 import { localStartupAttempt, inStartupOperation } from './startupHardware/monitor'
 const logger = getLogger('初始化服务')
+
+async function isBundledRuntime(runtimePath: string, appRoot: string) {
+  const [actual, expected] = await Promise.all([
+    realpath(runtimePath),
+    realpath(join(appRoot, 'resources', 'auto-mas-runtime.exe')),
+  ])
+  return process.platform === 'win32'
+    ? actual.toLowerCase() === expected.toLowerCase()
+    : actual === expected
+}
 
 // ==================== 类型定义 ====================
 
@@ -211,19 +224,34 @@ export class InitializationService {
             false,
             '无法读取上次成功初始化版本。'
           )
-        const guardFailure = await this.checkManagedDesktopStartup(
+        const startedAt = performance.now()
+        let reuseInstalled = false
+        const handoffResult = await this.checkManagedDesktopStartup(
           { version, initializedVersion },
-          publish
+          () => {
+            reuseInstalled = true
+          }
         )
-        if (guardFailure) return guardFailure
-        if (this.closing) return this.cancelledStartup()
-        if (versionCheckpoint) {
-          await versionCheckpoint.recoverMaterials?.()
-          versionCheckpoint.recoverMaterials = undefined
-        } else {
-          await preferences.recoverMaterials?.()
+        if (handoffResult) {
+          state.attempts.push({
+            attempt: 1,
+            durationMs: performance.now() - startedAt,
+            result: handoffResult,
+          })
+          if (!handoffResult.success) return handoffResult
         }
-        let prepareEnvironment = fullInitialization
+        if (this.closing) return this.cancelledStartup()
+        try {
+          await (
+            versionCheckpoint ? versionCheckpoint.recoverMaterials : preferences.recoverMaterials
+          )?.()
+          if (versionCheckpoint) versionCheckpoint.recoverMaterials = undefined
+        } catch (error) {
+          if (!handoffResult) throw error
+          logger.warn('业务已就绪，更新材料留待下次清理', error)
+        }
+        if (handoffResult) return handoffResult
+        let prepareEnvironment = fullInitialization && !reuseInstalled
         for (let attempt = 1; attempt <= 2; attempt += 1) {
           if (this.closing) return this.cancelledStartup()
           if (attempt > 1) localStartupAttempt()?.retry()
@@ -309,7 +337,7 @@ export class InitializationService {
   /** 同一前端进程内的手动重试也以已装前端及落盘版本为准。 */
   async checkManagedDesktopStartup(
     startupVersions?: Pick<DesktopStartupPreferences, 'version' | 'initializedVersion'>,
-    onProgress: InitializationProgressCallback = () => {}
+    reuseInstalled?: () => void
   ): Promise<InitializationResult | undefined> {
     if (!this.ownsBackend) return
     // 定位 Runtime 会尝试恢复 .old，降级与交接检查之前只解析模式。
@@ -331,217 +359,193 @@ export class InitializationService {
           '无法读取上次成功初始化版本。'
         )
       }
-      const handoff = await checkStartupHandoff(
-        this.appRoot,
-        version,
-        initializedVersion,
-        Boolean(startupVersions)
-      )
-      const needsPreset =
-        !handoff ||
-        handoff.firstRun ||
-        handoff.preparedFullUpgrade ||
-        (handoff.pendingSwap && !handoff.hotSwap)
-      const preset = needsPreset
-        ? await readStartupInstalledPreset(this.appRoot, version, initializedVersion)
-        : undefined
-      const installedSdk =
-        startupVersions &&
-        (handoff?.completedReceiptSha256 ||
-          ((!handoff || handoff.completed || handoff.installedRepair) &&
-            initializedVersion &&
-            compareVersions(initializedVersion, version) === 0))
-          ? await readInstalledStartupSdk(this.appRoot, version, handoff?.completedReceiptSha256)
+      const handoff = await checkStartupHandoff(this.appRoot, version, initializedVersion, true)
+      const failure = (report: PluginConflictReport): InitializationResult => ({
+        success: false,
+        completedStages: [],
+        failedStage: 'backend',
+        code: report.code,
+        retryable: report.retryable,
+        runtimeFailure: { conflictReport: report },
+      })
+      if (handoff?.action === 'report') return failure(handoff.report)
+      const installing = handoff?.action === 'install' || handoff?.action === 'resumeInstall'
+      const preset =
+        !handoff || installing
+          ? await readStartupInstalledPreset(this.appRoot, version, initializedVersion, false)
           : undefined
-      if ((handoff?.installedRepair || handoff?.completedReceiptSha256) && !installedSdk)
+      const receipt = handoff?.action === 'settleReceipt' ? handoff.receiptSha256 : undefined
+      const checkInstalled =
+        handoff?.action === 'checkInstalled' ||
+        handoff?.action === 'settleReceipt' ||
+        ((!handoff || handoff.action === 'settle') &&
+          initializedVersion &&
+          compareVersions(initializedVersion, version) === 0)
+      const sdk = checkInstalled
+        ? await readInstalledStartupSdk(this.appRoot, version, receipt)
+        : undefined
+      if ((installing && !preset) || ((handoff?.action === 'checkInstalled' || receipt) && !sdk))
         throw new OperationFailure(
           'STARTUP_INSTALLER_PRESET_INVALID',
           'startup.handoff',
           false,
-          '无法核对现役安装的发行身份。'
+          '无法核对安装收据和启动交接记录。'
         )
-      if ((handoff?.firstRun || handoff?.preparedFullUpgrade) && !preset)
+      // 分段修复与手动重启只做拦截检查，不能在一次 IPC 内另起换入流程。
+      if (!startupVersions) {
+        if (!handoff && !preset) return
         throw new OperationFailure(
-          'STARTUP_INSTALLER_PRESET_INVALID',
+          'STARTUP_HANDOFF_PENDING',
+          'startup.handoff',
+          true,
+          '请重试桌面启动以完成待处理的更新交接。'
+        )
+      }
+      if (!handoff && !sdk && !preset) return
+      if (this.closing) return this.cancelledStartup()
+      const config = resolveRuntimeLaunchConfig(this.appRoot)
+      if (!config.runtimePath)
+        throw new OperationFailure(
+          'STARTUP_HANDOFF_CLEANUP_PENDING',
+          'startup.handoff',
+          true,
+          '请用支持更新交接的 Runtime 重新启动，以处理上一次操作。'
+        )
+      if (preset && !(await isBundledRuntime(config.runtimePath, config.appRoot)))
+        throw new OperationFailure(
+          'STARTUP_INSTALLER_RUNTIME_MISMATCH',
           'startup.handoff',
           false,
-          '找不到本次启动交接对应的安装包发行清单。'
+          '首次启动或覆盖安装预检需要使用发行清单中登记的随包 Runtime。'
         )
-      let report = handoff?.report
-      if (
-        preset ||
-        installedSdk ||
-        handoff?.completed ||
-        handoff?.interruptedUpgrade ||
-        handoff?.interruptedFirstRun ||
-        handoff?.interruptedHotUpdate ||
-        handoff?.preparedHotUpdate ||
-        handoff?.pendingSwap
-      ) {
-        const config =
-          startupVersions && !this.closing ? resolveRuntimeLaunchConfig(this.appRoot) : undefined
-        if (!config?.runtimePath)
-          throw new OperationFailure(
-            'STARTUP_HANDOFF_CLEANUP_PENDING',
-            'startup.handoff',
-            true,
-            '请用支持更新交接的 Runtime 重新启动，以处理上一次操作。'
-          )
-        if (
-          preset &&
-          relative(config.runtimePath, join(config.appRoot, 'resources', 'auto-mas-runtime.exe'))
+      const { appRoot, dataRoot, runtimePath } = config
+      const client = createRuntimeClient({ runtimePath, appRoot, dataRoot })
+      const state = this.desktopVersion?.state
+      if ((preset || receipt) && !state)
+        throw new OperationFailure(
+          'STARTUP_VERSION_READ_FAILED',
+          'startup.handoff',
+          false,
+          '无法保存成功初始化版本，启动交接已暂停。'
         )
-          throw new OperationFailure(
-            'STARTUP_INSTALLER_RUNTIME_MISMATCH',
-            'startup.handoff',
-            false,
-            '首次启动或覆盖安装预检需要使用发行清单中登记的随包 Runtime。'
-          )
-        const client = createRuntimeClient({
-          runtimePath: config.runtimePath,
-          appRoot: config.appRoot,
-          dataRoot: config.dataRoot,
-        })
-        if (preset || installedSdk) {
-          const controller = new AbortController()
-          this.handoffQuery = controller
-          const stop = () =>
-            void client.stop().catch(error => logger.warn('停止首装预检失败', error))
-          controller.signal.addEventListener('abort', stop, { once: true })
-          try {
-            if (!preset && installedSdk) {
-              if (handoff?.completed) {
-                const state = this.desktopVersion?.state
-                if (handoff.completedReceiptSha256 && !state)
-                  throw new OperationFailure(
-                    'STARTUP_VERSION_READ_FAILED',
-                    'startup.handoff',
-                    false,
-                    '无法保存成功初始化版本。'
-                  )
-                await settleStartupHandoff(
-                  client,
-                  config.appRoot,
-                  config.dataRoot,
-                  handoff.completed,
-                  handoff.completedReceiptSha256 && state ? () => state.save(version) : undefined
-                )
-              }
-              const checked = await checkInstalledEnvironment(
-                client,
-                config,
-                version,
-                installedSdk,
-                controller.signal,
-                () => this.startBackendStage(onProgress, 7, [], true),
-                handoff?.installedRepair
-              )
-              if ('success' in checked) return checked
-              return {
-                success: false,
-                completedStages: [],
-                failedStage: 'backend',
-                code: checked.code,
-                runtimeFailure: { conflictReport: checked },
-              }
-            }
-            if (!preset) throw new Error('启动安装状态已变化')
-            const state = this.desktopVersion?.state
-            if (!state)
-              throw new OperationFailure(
-                'STARTUP_VERSION_READ_FAILED',
-                'startup.handoff',
-                false,
-                '无法保存成功初始化版本，启动交接已暂停。'
-              )
-            const apply = preset.originAppVersion
-              ? applyInstalledFullUpgrade
-              : applyInstalledFirstRun
-            report = handoff?.pendingSwap
+      const controller = new AbortController()
+      const { signal } = controller
+      this.handoffQuery = controller
+      const stop = () => void client.stop().catch(error => logger.warn('停止交接检查失败', error))
+      signal.addEventListener('abort', stop, { once: true })
+      try {
+        const backend = this.backendService
+        let report: PluginConflictReport | undefined
+        if (preset) {
+          const save = () => state!.save(version)
+          const apply = preset.originAppVersion ? applyInstalledFullUpgrade : applyInstalledFirstRun
+          report =
+            handoff?.action === 'resumeInstall'
               ? await resumeInterruptedCandidateSwap(
                   client,
                   config,
                   preset,
-                  handoff.pendingSwap,
-                  controller.signal,
-                  this.backendService,
-                  () => state.save(version)
+                  handoff.checkpoint,
+                  signal,
+                  backend,
+                  save
                 )
-              : await apply(
-                  client,
-                  config,
-                  preset,
-                  handoff?.firstRun ?? handoff?.preparedFullUpgrade,
-                  controller.signal,
-                  this.backendService,
-                  () => state.save(version)
+              : await apply(client, config, preset, handoff?.checkpoint, signal, backend, save)
+        } else {
+          if (handoff?.action === 'settle' || handoff?.action === 'settleReceipt')
+            await settleStartupHandoff(
+              client,
+              appRoot,
+              dataRoot,
+              handoff.checkpoint,
+              receipt ? () => state!.save(version) : undefined
+            )
+          switch (handoff?.action) {
+            case 'firstRunFailed':
+              return failure(await recordInterruptedFirstRun(client, config, handoff.checkpoint))
+            case 'restoreUpgrade':
+              return failure(
+                await recoverInterruptedFullUpgrade(client, appRoot, dataRoot, handoff.checkpoint)
+              )
+            case 'resumeHot':
+              report = await resumeInterruptedCandidateSwap(
+                client,
+                config,
+                undefined,
+                handoff.checkpoint,
+                signal,
+                backend
+              )
+              break
+            case 'hot':
+              report = await applyPreparedHotUpdate(
+                client,
+                config,
+                handoff.checkpoint,
+                signal,
+                backend
+              )
+              break
+            case 'restoreHot':
+              report = await recoverInterruptedHotUpdate(
+                client,
+                config,
+                handoff.checkpoint,
+                signal,
+                backend
+              )
+              break
+            case 'plugins': {
+              const applied = await resumePluginChange(
+                client,
+                config,
+                handoff.checkpoint,
+                signal,
+                backend
+              )
+              if (applied === 'cancelled')
+                return await this.checkManagedDesktopStartup(
+                  { version, initializedVersion },
+                  reuseInstalled
                 )
-            if (!report) return { success: true, completedStages: ['backend'] }
-          } finally {
-            controller.signal.removeEventListener('abort', stop)
-            this.handoffQuery = undefined
+              report = applied
+              break
+            }
+            default: {
+              if (!sdk) return
+              const checked = await checkInstalledEnvironment(
+                client,
+                config,
+                version,
+                sdk,
+                signal,
+                handoff?.action === 'checkInstalled' ? handoff.checkpoint : undefined
+              )
+              if (!checked) {
+                reuseInstalled?.()
+                return
+              }
+              if (checked.code !== 'STARTUP_INSTALLED_YANKED') return failure(checked)
+              const repair = await readStartupRepair(appRoot)
+              if (
+                !repair ||
+                repair.operationId !== checked.operationId ||
+                repair.report.code !== checked.code
+              )
+                return failure(checked)
+              const applied = await resumePluginChange(client, config, repair, signal, backend)
+              if (applied === 'cancelled') return failure(checked)
+              report = applied
+            }
           }
-        } else if (handoff?.pendingSwap && !handoff.hotSwap)
-          await inspectInterruptedSwap(client, config.appRoot, config.dataRoot, handoff.pendingSwap)
-        else if (handoff?.interruptedFirstRun)
-          report = await recordInterruptedFirstRun(client, config, handoff.interruptedFirstRun)
-        else if (handoff?.interruptedUpgrade)
-          report = await recoverInterruptedFullUpgrade(
-            client,
-            config.appRoot,
-            config.dataRoot,
-            handoff.interruptedUpgrade
-          )
-        else if (handoff?.interruptedHotUpdate || handoff?.preparedHotUpdate || handoff?.hotSwap) {
-          const controller = new AbortController()
-          this.handoffQuery = controller
-          const stop = () =>
-            void client.stop().catch(error => logger.warn('停止热更接管失败', error))
-          controller.signal.addEventListener('abort', stop, { once: true })
-          try {
-            report =
-              handoff.hotSwap && handoff.pendingSwap
-                ? await resumeInterruptedCandidateSwap(
-                    client,
-                    config,
-                    undefined,
-                    handoff.pendingSwap,
-                    controller.signal,
-                    this.backendService
-                  )
-                : handoff.preparedHotUpdate
-                  ? await applyPreparedHotUpdate(
-                      client,
-                      config,
-                      handoff.preparedHotUpdate,
-                      controller.signal,
-                      this.backendService
-                    )
-                  : await recoverInterruptedHotUpdate(
-                      client,
-                      config,
-                      handoff.interruptedHotUpdate!,
-                      controller.signal,
-                      this.backendService
-                    )
-            if (!report) return { success: true, completedStages: ['backend'] }
-          } finally {
-            controller.signal.removeEventListener('abort', stop)
-            this.handoffQuery = undefined
-          }
-        } else if (handoff?.completed)
-          await settleStartupHandoff(client, config.appRoot, config.dataRoot, handoff.completed)
-      }
-      if (report)
-        return {
-          success: false,
-          completedStages: [],
-          failedStage: 'backend',
-          code: report.code,
-          runtimeFailure: { conflictReport: report },
         }
+        return report ? failure(report) : { success: true, completedStages: ['backend'] }
+      } finally {
+        signal.removeEventListener('abort', stop)
+        this.handoffQuery = undefined
+      }
     } catch (error) {
-      if (startupVersions && this.closing) return this.cancelledStartup()
+      if (this.closing) return this.cancelledStartup()
       if (!(error instanceof OperationFailure)) logger.error('启动交接检查失败', error)
       return {
         success: false,

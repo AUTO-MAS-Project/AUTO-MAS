@@ -167,3 +167,60 @@ describe('managed recovery routing', () => {
     })
   })
 })
+
+it('降级阻断不提供跳过或普通重试，跳过事件也不能推进流程', async () => {
+  const api = window.electronAPI
+  api.desktopStartupStatus = async () => ({
+    runtimeMode: 'managed',
+    flowKind: 'update',
+    fullInitialization: true,
+    state: 'failed',
+    progress: [],
+  })
+  api.waitDesktopStartup = async () => ({
+    success: false,
+    failedStage: 'backend',
+    code: 'STARTUP_DOWNGRADE_BLOCKED',
+    retryable: false,
+    error: '禁止降级',
+  })
+  await initialize()
+  expect(flow.failureProps.value.showSkipButton).toBe(false)
+  expect(flow.failureProps.value.failureActions.some(item => item.kind === 'retry')).toBe(false)
+  await flow.handleSkip()
+  expect(flow.hasFailed.value).toBe(true)
+})
+
+it('启动修复的手动重试要求后端面板重跑主进程启动任务', async () => {
+  const api = window.electronAPI
+  api.desktopStartupStatus = async () => ({
+    runtimeMode: 'managed',
+    flowKind: 'update',
+    fullInitialization: true,
+    state: 'failed',
+    progress: [],
+  })
+  api.waitDesktopStartup = async () => ({
+    success: false,
+    failedStage: 'backend',
+    code: 'DIRECTORY_OCCUPIED',
+    retryable: true,
+    runtimeFailure: {
+      conflictReport: {
+        operationId: 'test',
+        stage: 'swap',
+        retryable: true,
+        startupOutcome: 'swap_failed',
+        outcome: 'failed',
+        conflicts: [],
+        message: '',
+      },
+    },
+  })
+  await initialize()
+  expect(flow.failureProps.value.showSkipButton).toBe(false)
+  expect(flow.failureProps.value.failureActions.some(item => item.kind === 'retry')).toBe(true)
+  await flow.handleFailureAction('retry')
+  expect(flow.retryStartup.value).toBe(true)
+  expect(flow.hasFailed.value).toBe(false)
+})

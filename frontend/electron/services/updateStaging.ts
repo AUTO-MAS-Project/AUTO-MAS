@@ -24,12 +24,13 @@ interface MaterialState {
   installer?: ProcessIdentity
 }
 
-async function listProcesses(): Promise<UpdateProcess[]> {
+async function listProcesses(pid?: number): Promise<UpdateProcess[]> {
   // 一次读取 Windows 进程身份和命令行，供持有者校验及安装器交接窗口恢复使用。
+  const filter = pid === undefined ? '' : `-Filter "ProcessId = ${pid}"`
   const script = `
     $ErrorActionPreference = 'Stop'
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    @(Get-CimInstance Win32_Process | ForEach-Object {
+    ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process ${filter} | ForEach-Object {
       [PSCustomObject]@{
         pid = [int]$_.ProcessId
         name = $_.Name
@@ -37,7 +38,7 @@ async function listProcesses(): Promise<UpdateProcess[]> {
         executable = $_.ExecutablePath
         command = $_.CommandLine
       }
-    }) | ConvertTo-Json -Compress
+    })
   `
   const stdout = await new Promise<string>((resolve, reject) => {
     execFile(
@@ -106,14 +107,21 @@ export async function isPreviousHandoffOwnerAlive(
   startedAt: string
 ): Promise<boolean> {
   if (pid === process.pid) return false
-  const found = (await listProcesses()).find(item => item.pid === pid)
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('交接进程编号无效')
+  try {
+    process.kill(pid, 0)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    // 权限不足时仍按单个 PID 核验，不把查询失败当作进程退出。
+  }
+  const found = (await listProcesses(pid)).find(item => item.pid === pid)
   if (!found) return false
   const actualStart = Date.parse(found.started ?? '')
   const recordedStart = Date.parse(startedAt)
   return (
     !Number.isFinite(actualStart) ||
     !Number.isFinite(recordedStart) ||
-    actualStart <= recordedStart + 1_000
+    Math.abs(actualStart - recordedStart) <= 1_000
   )
 }
 

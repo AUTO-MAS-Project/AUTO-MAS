@@ -31,6 +31,7 @@
     "previewAgain": "重新预检",
     "retryOriginalPreview": "按原选择重新预检",
     "retryInstall": "重试安装",
+    "confirmRepair": "确认卸载选择并重新检查",
     "retryQuery": "重试预检",
     "retryFailed": "未能完成启动修复预检，请重试。",
     "previewReady": "预检通过，尚未变更插件环境",

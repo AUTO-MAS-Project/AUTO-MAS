@@ -3,11 +3,11 @@
     v-if="status === 'failed'"
     :title="t('bootstrap.init.steps.backend')"
     :message="errorMessage"
-    :failure-actions="BACKEND_FAILURE_ACTIONS"
+    :failure-actions="failureActions"
     :failure-logs="backendLogs"
     :conflict-report="conflictReport"
     :runtime-mode="runtimeMode"
-    :show-skip-button="showSkipButton"
+    :show-skip-button="showSkipButton && !blocked"
     :docs-url="BACKEND_START_FAILURE_DOC_URL"
     @action="handleFailureAction"
     @open-docs="handleOpenDocumentation"
@@ -38,6 +38,7 @@ import type { FailureAction, FailureActionKind } from '@/utils/initializationDec
 defineOptions({ name: 'RuntimeBackendStartPanel' })
 
 interface Props {
+  retryStartup?: boolean
   showSkipButton?: boolean
   /** 静默启动失败后回落到本页时为真，文案要说明是在重试而不是首次启动。 */
   retrying?: boolean
@@ -74,6 +75,11 @@ const BACKEND_FAILURE_ACTIONS: FailureAction[] = [
 const BACKEND_START_FAILURE_DOC_URL =
   'https://doc.auto-mas.top/docs/FAQ.html#%E5%90%8E%E7%AB%AF%E5%90%AF%E5%8A%A8%E5%A4%B1%E8%B4%A5-%E8%B7%B3%E8%BF%87%E5%90%8E%E5%BA%94%E7%94%A8%E5%86%85%E4%B8%8D%E5%81%9C%E6%8A%A5%E9%94%99-network-error'
 
+const blocked = ref(false)
+const canRetry = ref(true)
+const failureActions = computed(() =>
+  BACKEND_FAILURE_ACTIONS.filter(action => action.kind !== 'retry' || canRetry.value)
+)
 const status = ref<'waiting' | 'starting' | 'running' | 'success' | 'failed'>('waiting')
 const errorMessage = ref('')
 const backendLogs = ref('')
@@ -168,6 +174,10 @@ async function startBackend(retry = false) {
     emit('update:status', 'failed')
     errorMessage.value = message
     conflictReport.value = failure.runtimeFailure?.conflictReport
+    blocked.value =
+      !!conflictReport.value?.startupOutcome || failure.code?.startsWith('STARTUP_') === true
+    canRetry.value =
+      !blocked.value || failure.retryable === true || conflictReport.value?.retryable === true
     emit('error', message, failure)
   }
 }
@@ -188,7 +198,7 @@ onMounted(() => {
     logger.debug(`收到后端状态: ${JSON.stringify(backendStatus)}`)
   })
 
-  void startBackend()
+  void startBackend(props.retryStartup)
 })
 
 onUnmounted(() => {

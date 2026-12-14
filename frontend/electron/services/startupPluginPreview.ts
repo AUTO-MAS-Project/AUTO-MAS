@@ -16,7 +16,7 @@ import {
   type RuntimeLaunchConfig,
   type RuntimeSolverSource,
 } from './runtime'
-import { readStartupRepair } from './startupRecovery'
+import { confirmStartupRepair, readStartupRepair } from './startupRecovery'
 import {
   type ConflictPlugin,
   type OnlinePluginPreview,
@@ -64,11 +64,41 @@ export class StartupPluginPreview {
     release: ReleaseMetadata
     choices: readonly ConflictPlugin[]
     report: PluginConflictReport
+    approvedPreview?: { attemptId: string; operationId: string; uninstalls: readonly string[] }
     supportsSolve?: boolean
     host?: Awaited<ReturnType<typeof readUpdateTargetDependencies>>
   }
 
   constructor(private readonly launchConfig: () => RuntimeLaunchConfig) {}
+
+  async confirm(operationId: string, attemptId: string) {
+    const session = this.session
+    const preview = session?.approvedPreview
+    const config = this.launchConfig()
+    if (
+      this.current ||
+      !session ||
+      !preview ||
+      preview.operationId !== operationId ||
+      preview.attemptId !== attemptId ||
+      config.mode !== 'managed' ||
+      !config.runtimePath
+    )
+      throw new Error('修复预览已失效，请重新预检')
+    session.approvedPreview = undefined
+    const client = createRuntimeClient({
+      runtimePath: config.runtimePath,
+      appRoot: config.appRoot,
+      dataRoot: config.dataRoot,
+    })
+    await confirmStartupRepair(
+      client,
+      config,
+      { operationId, revision: session.revision },
+      preview.uninstalls,
+      session.release.excludedVersions
+    )
+  }
 
   async cancel() {
     const current = this.current
@@ -112,6 +142,7 @@ export class StartupPluginPreview {
             choices: [],
           }
     this.session = session
+    session.approvedPreview = undefined
     const chosen = [...new Set(uninstalls)]
     if (
       rerun &&
@@ -125,6 +156,7 @@ export class StartupPluginPreview {
     const kind = manifest.kind
     const target = manifest.target as Record<string, unknown> | null
     const baseline = manifest.baseline as RuntimeSolverInput['baseline'] | null
+    if (manifest.stage !== 'preparing') return
     if (
       (kind !== 'existing_install_repair' &&
         kind !== 'first_run' &&
@@ -199,7 +231,7 @@ export class StartupPluginPreview {
 
       if (rerun) session.release.yanksChecked = false
       const metadataError = await readReleaseMetadata(
-        source,
+        stagedSourceRoot ? { ...source, repoRoot: stagedSourceRoot } : source,
         session.release,
         {
           catalogTarget: catalogNeeded
@@ -267,7 +299,8 @@ export class StartupPluginPreview {
           uvLock: session.host?.lockfile,
           confirmedUninstalls: chosen,
         },
-        current
+        current,
+        stagedSourceRoot
       )
       if (!(await check()))
         return inputError('REPAIR_CHANGED', '启动修复记录已变化，请重新打开应用', false)
@@ -293,6 +326,10 @@ export class StartupPluginPreview {
         return inputError('REPAIR_CHANGED', '启动修复记录已变化，请重新打开应用', false)
       if ('report' in result) return respond(result.report)
       session.report = { ...report, outcome: 'failed', retryable: false }
+      if (kind === 'existing_install_repair' || kind === 'full_upgrade') {
+        session.approvedPreview = { attemptId, operationId, uninstalls: chosen }
+        return { ...result, attemptId, choices: session.choices }
+      }
       return { ...result, choices: session.choices }
     } finally {
       current.removeEventListener('abort', stop)

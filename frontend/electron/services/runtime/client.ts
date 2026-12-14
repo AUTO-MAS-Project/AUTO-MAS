@@ -70,7 +70,6 @@ const DIAGNOSTIC_COMMANDS = new Set([
   'operation backup-quiescent',
   'operation swap',
   'operation recover',
-  'operation recover-startup',
   'operation settle',
   'operation discard-candidate',
   'operation seed-source',

@@ -34,7 +34,17 @@ const frontend = {
   command: 'frontend',
 }
 const roots: string[] = []
+it('已退出的持有者无需启动 PowerShell', async () => {
+  vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('gone'), { code: 'ESRCH' })
+  })
+  await expect(
+    isPreviousHandoffOwnerAlive(process.pid + 1, new Date().toISOString())
+  ).resolves.toBe(false)
+  expect(native.processes).not.toHaveBeenCalled()
+})
 it('用进程启动时间区分旧 Electron 和复用的 PID', async () => {
+  vi.spyOn(process, 'kill').mockReturnValue(true)
   const pid = process.pid + 1
   const started = '2026-12-12T10:00:00.000Z'
   native.processes.mockReturnValue([
@@ -47,6 +57,8 @@ it('用进程启动时间区分旧 Electron 和复用的 PID', async () => {
   await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(false)
   native.processes.mockReturnValue([{ ...frontend, pid, started: '2026-12-12T09:59:59.999Z' }])
   await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(true)
+  native.processes.mockReturnValue([{ ...frontend, pid, started: '2026-12-12T09:59:57.999Z' }])
+  await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(false)
   native.processes.mockReturnValue([{ ...frontend, pid, started: null }])
   await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(true)
   native.processes.mockReturnValue([])
@@ -55,6 +67,7 @@ it('用进程启动时间区分旧 Electron 和复用的 PID', async () => {
 afterEach(async () => {
   // 删除本用例的隔离根，不接触用户暂存目录。
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
+  vi.restoreAllMocks()
   vi.clearAllMocks()
 })
 

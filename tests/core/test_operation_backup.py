@@ -13,7 +13,7 @@ import pytest
 
 from app.core.operation_backup import publish_backup
 from app.core.operation_restore import ROOTS, managed_startup, restore_before_config
-from app.plugin.runtime.yank_query import query_rollback_yanks
+from app.plugin.runtime.yank_query import query_yanks
 
 ID = "01K9T1B000A1B2C3D4E5F6G7H8"
 
@@ -80,10 +80,23 @@ async def test_rollback_revocation_checks_verified_archive_instead_of_live_regis
     registry.write_text("the failed new backend changed the live registry")
     record = json.loads(manifest.read_text())
     record.update(
-        kind="same_sdk_hot_update", status="in_progress", stage="verifying_boot"
+        kind="same_sdk_hot_update", status="in_progress", stage="rolling_back"
     )
     manifest.write_text(json.dumps(record))
-    app_root = manifest.parents[2]
+    restored = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-B",
+            str(Path(__file__).resolve().parents[2] / "app/core/operation_restore.py"),
+            str(root),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert restored.stdout.strip() == "restored"
     queried = []
 
     def serve(request):
@@ -93,21 +106,15 @@ async def test_rollback_revocation_checks_verified_archive_instead_of_live_regis
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
-        result = await query_rollback_yanks(
-            client, app_root, root, ID, {"prior": ["2"]}
-        )
+        result = await query_yanks(client, registry, {"prior": ["2"]})
         assert result["status"] == "yanked"
         assert result["excludedVersions"] == {"old-plugin": ["1.1"], "prior": ["2"]}
         assert queried == ["/simple/old-plugin/"]
 
         record["backup"]["archiveSha256"] = "sha256:" + "0" * 64
         manifest.write_text(json.dumps(record))
-        result = await query_rollback_yanks(
-            client, app_root, root, ID, result["excludedVersions"]
-        )
-        assert result["status"] == "incomplete"
-        assert result["reason"] == "invalid_rollback_registry"
-        assert result["excludedVersions"] == {"old-plugin": ["1.1"], "prior": ["2"]}
+        with pytest.raises(ValueError, match="SHA-256 mismatch"):
+            restore_before_config(root)
         assert queried == ["/simple/old-plugin/"]
 
 

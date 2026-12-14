@@ -1,23 +1,12 @@
-import { lstat, readFile } from 'node:fs/promises'
-import {
-  linkSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { createHash, randomUUID } from 'node:crypto'
-import { dirname, join, relative } from 'node:path'
+import { createHash } from 'node:crypto'
+import { join } from 'node:path'
 import {
   activeManifest,
   isSkippedHotUpdate,
   OperationFailure,
   OperationHandoff,
   recordSkippedCommit,
+  restoreStartupData,
 } from './operationHandoffService'
 import {
   createCommandId,
@@ -25,13 +14,7 @@ import {
   type RuntimeRunResult,
   type RuntimeSolverInput,
 } from './runtime/client'
-import {
-  resolveRuntimeLaunchConfig,
-  resolveRuntimeLaunchMode,
-  type RuntimeLaunchConfig,
-} from './runtime/launchConfig'
-import { createRuntimeClient } from './runtime/runtimeClientFactory'
-import type { BackendService } from './backendService'
+import { type RuntimeLaunchConfig } from './runtime/launchConfig'
 import { readStartupInstalledPreset, type StartupInstalledPreset } from './startupInstalledPreset'
 import {
   readReleaseMetadata,
@@ -41,7 +24,6 @@ import {
   type ReleaseMetadata,
 } from './runtime/solverInputPreview'
 import { compareVersions } from './updateVersion'
-import { isPreviousHandoffOwnerAlive } from './updateStaging'
 import type { RuntimeRemediation } from './runtime/protocol'
 import {
   canonicalPackage,
@@ -49,25 +31,50 @@ import {
   uninstallConflictReport,
   type PluginConflictReport,
   type PluginConflictRow,
-  type ConflictPlugin,
 } from './runtime/pluginConflictReport'
 
-const OPERATION_ID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/
-
-async function readStartupManifest(appRoot: string) {
-  const file = activeManifest(appRoot)
-  const stats = await lstat(file).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error
-  })
-  if (!stats) return
-  if (!stats.isFile() || stats.size > 4 * 1024 * 1024) throw new Error('启动交接记录文件无效')
-  const revision = await readFile(file, 'utf8')
-  const manifest: unknown = JSON.parse(revision)
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest))
-    throw new Error('启动交接记录格式无效')
-  return { manifest: manifest as Record<string, unknown>, revision }
-}
-
+import {
+  archiveCompletedHandoff,
+  startupHandoffFailure,
+  assertCheckpoint,
+  CheckpointSession,
+  readStartupManifest,
+  withStartupCheckpoint,
+  describeStartupRepair,
+  type StartupCheckpoint,
+  type StartupHandoffRuntime,
+  type HandoffBackend,
+  saveRepair,
+  isPluginChange,
+  canResumeSwap,
+  replaceCheckpoint,
+  ownedOperationDirectory,
+  ensureInstallerIdle,
+} from './startupCheckpoint'
+import {
+  writeInstalledPreset,
+  pathExists,
+  type InstalledStartupRuntime,
+  runtimeStartupFailure,
+  stageInstalledSource,
+  prepareInstalledCandidate,
+  verifyStartupCandidate,
+  selectedPluginWheels,
+  selectedUninstalls,
+  reviewPluginChanges,
+  confirmStartupChanges,
+  handoffQuerySource,
+  boundPluginReleases,
+} from './startupCandidate'
+export {
+  checkStartupHandoff,
+  confirmStartupRepair,
+  discardStartupRepairCandidate,
+  ensureInstallerIdle,
+  readStartupRepair,
+  readStartupConflictReport,
+  settleStartupHandoff,
+} from './startupCheckpoint'
 /** 有发行身份的已有安装只有通过基线和撤包检查才允许复用。 */
 export async function checkInstalledEnvironment(
   runtime: StartupHandoffRuntime & Pick<RuntimeClient, 'run' | 'baselineDigest'>,
@@ -75,7 +82,6 @@ export async function checkInstalledEnvironment(
   version: string,
   sdkVersion: string,
   signal: AbortSignal,
-  start: () => Promise<import('./initializationService').InitializationResult>,
   checkpoint?: StartupCheckpoint
 ) {
   const { appRoot } = config
@@ -95,19 +101,18 @@ export async function checkInstalledEnvironment(
     let targetCommit: string | undefined
     try {
       const checked = await runtime.run(['workspace', 'check'])
+      if (!checked.success || checked.protocolErrors.length) throw runtimeStartupFailure(checked)
       const environment = await runtime.baselineDigest()
+      if (!environment.success || environment.protocolErrors.length)
+        throw runtimeStartupFailure(environment)
       const source = resolveSolverPython(config)
       const { healthy, version: sourceVersion, commit } = checked.result.details
       if (
-        !checked.success ||
-        checked.protocolErrors.length ||
         healthy !== true ||
         typeof commit !== 'string' ||
         !/^[0-9a-f]{40}$/.test(commit) ||
         typeof sourceVersion !== 'string' ||
         compareVersions(sourceVersion, version) !== 0 ||
-        !environment.success ||
-        environment.protocolErrors.length ||
         typeof environment.result.details.environmentDigest !== 'string'
       )
         throw startupHandoffFailure(
@@ -128,12 +133,17 @@ export async function checkInstalledEnvironment(
         environmentDigest: environment.result.details.environmentDigest,
       }
       failure = await readReleaseMetadata(source, metadata, { checkYanks: true }, signal)
-      if (!failure && metadata.yanksStatus !== 'ok') failure = { code: 'STARTUP_INSTALLED_YANKED' }
+      if (!failure && metadata.yanksStatus !== 'ok')
+        failure =
+          metadata.yanksStatus === 'yanked'
+            ? { code: 'STARTUP_INSTALLED_YANKED', retryable: true }
+            : { code: 'YANK_QUERY_INCOMPLETE', retryable: true, queryIncomplete: true }
     } catch (error) {
       signal.throwIfAborted()
       failure = {
         code:
           error instanceof OperationFailure ? error.code : 'STARTUP_INSTALLED_BASELINE_UNCONFIRMED',
+        retryable: error instanceof OperationFailure ? error.retryable : true,
       }
     }
     signal.throwIfAborted()
@@ -155,7 +165,7 @@ export async function checkInstalledEnvironment(
           assertHeld
         )
       }
-      return start()
+      return
     }
     const operationId = checkpoint?.operationId ?? createCommandId()
     ownedOperationDirectory(appRoot, operationId)
@@ -169,6 +179,7 @@ export async function checkInstalledEnvironment(
       status: 'needs_repair',
       target: { appVersion: version, sdkVersion, targetSourceCommit: targetCommit },
       baseline,
+      userDecisions: pending?.manifest.userDecisions,
       processHandoff: {
         owner: {
           pid: process.pid,
@@ -200,655 +211,6 @@ export async function checkInstalledEnvironment(
       assertHeld
     )
     return describeStartupRepair(manifest, revision)!.report
-  })
-}
-
-/** 修复记录的原文也用于检查预检期间记录是否被其他进程替换。 */
-export async function readStartupRepair(appRoot: string) {
-  try {
-    const record = await readStartupManifest(appRoot)
-    if (record) return describeStartupRepair(record.manifest, record.revision)
-  } catch {
-    // 旧版或首次启动可以没有操作记录，继续显示启动流程原有的失败原因。
-  }
-}
-
-function describeStartupRepair(manifest: Record<string, unknown>, revision: string) {
-  if (
-    manifest?.schemaVersion !== 1 ||
-    manifest.handoffProtocol !== 1 ||
-    manifest.status !== 'needs_repair' ||
-    typeof manifest.operationId !== 'string' ||
-    !OPERATION_ID.test(manifest.operationId)
-  )
-    return
-
-  const evidence = manifest.failureEvidence as Record<string, unknown> | null
-  if (!evidence || typeof evidence.failedStage !== 'string' || typeof evidence.code !== 'string')
-    return
-  const { outcome } = evidence
-  if (
-    outcome !== 'unsolvable' &&
-    outcome !== 'query_incomplete' &&
-    outcome !== 'prepare_failed' &&
-    outcome !== 'swap_failed' &&
-    outcome !== 'startup_failed'
-  )
-    return
-
-  const rows = new Map<string, PluginConflictRow>()
-  if (outcome === 'unsolvable' || outcome === 'startup_failed') {
-    if (Array.isArray(evidence.missingPackages)) {
-      for (const item of evidence.missingPackages) {
-        if (typeof item?.packageName !== 'string') continue
-        rows.set(canonicalPackage(item.packageName), {
-          packageName: item.packageName,
-          pluginName: typeof item.pluginId === 'string' ? item.pluginId : undefined,
-          installedVersion:
-            typeof item.installedVersion === 'string' ? item.installedVersion : undefined,
-          requirements: typeof item.requiredSdk === 'string' ? [item.requiredSdk] : [],
-          dependents: [],
-          reason: 'missing_version',
-        })
-      }
-    }
-    if (Array.isArray(evidence.conflicts)) {
-      for (const item of evidence.conflicts) {
-        if (typeof item?.packageName !== 'string') continue
-        const row: PluginConflictRow = rows.get(canonicalPackage(item.packageName)) ?? {
-          packageName: item.packageName,
-          requirements: [],
-          dependents: [],
-        }
-        // 老记录只有包名和原因，新记录还保留该轮求解时的依赖与数据用量。
-        if (typeof item.pluginName === 'string') row.pluginName = item.pluginName
-        if (typeof item.displayName === 'string') row.displayName = item.displayName
-        if (typeof item.installedVersion === 'string') row.installedVersion = item.installedVersion
-        if (typeof item.proposedVersion === 'string') row.proposedVersion = item.proposedVersion
-        if (
-          Array.isArray(item.requirements) &&
-          item.requirements.every((v: unknown) => typeof v === 'string')
-        ) {
-          row.requirements = [...new Set<string>([...row.requirements, ...item.requirements])]
-        }
-        if (
-          Array.isArray(item.dependents) &&
-          item.dependents.every((v: unknown) => typeof v === 'string')
-        ) {
-          row.dependents = item.dependents
-        }
-        if (
-          Array.isArray(item.dependencyPaths) &&
-          item.dependencyPaths.every(
-            (parts: unknown) =>
-              Array.isArray(parts) && parts.every(part => typeof part === 'string')
-          )
-        ) {
-          row.dependencyPaths = item.dependencyPaths
-        }
-        const data = item.affectedData
-        if (
-          data &&
-          [data.scripts, data.plans, data.games].every(n => Number.isSafeInteger(n) && n >= 0)
-        ) {
-          row.affectedData = { scripts: data.scripts, plans: data.plans, games: data.games }
-        }
-        if (item.reason === 'missing_version') row.reason = 'missing_version'
-        else if (typeof item.reason === 'string') row.message = item.reason
-        if (typeof item.message === 'string') row.message = item.message
-        rows.set(canonicalPackage(item.packageName), row)
-      }
-    }
-  }
-
-  if (Array.isArray(evidence.revokedPackages)) {
-    for (const item of evidence.revokedPackages) {
-      if (typeof item?.packageName !== 'string' || typeof item.version !== 'string') continue
-      const name = canonicalPackage(item.packageName)
-      const row = rows.get(name) ?? { packageName: name, requirements: [], dependents: [] }
-      row.revokedVersions = [...new Set([...(row.revokedVersions ?? []), item.version])]
-      rows.set(name, row)
-    }
-  }
-  const recovery = evidence.recoveryResult
-  const report: PluginConflictReport = {
-    operationId: manifest.operationId,
-    stage: evidence.failedStage,
-    code: evidence.code,
-    startupOutcome: outcome,
-    recovery:
-      recovery === 'not_needed' ||
-      recovery === 'restored_previous' ||
-      recovery === 'retained_new_sdk_restored_data' ||
-      recovery === 'repair_required'
-        ? recovery
-        : undefined,
-    outcome: outcome === 'unsolvable' || outcome === 'query_incomplete' ? outcome : 'failed',
-    retryable: evidence.retryable === true,
-    message: '',
-    conflicts: [...rows.values()],
-  }
-  return { operationId: manifest.operationId, report, manifest, revision }
-}
-
-/** 证据路径和原始日志留在主进程。 */
-export async function readStartupConflictReport(appRoot: string) {
-  return (await readStartupRepair(appRoot))?.report
-}
-
-function startupHandoffFailure(code: string, message: string) {
-  return new OperationFailure(code, 'startup.handoff', false, message)
-}
-
-export async function ensureInstallerIdle(appRoot: string) {
-  const marker = await lstat(join(appRoot, '.auto-mas-installing')).catch(error => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-    throw startupHandoffFailure('STARTUP_INSTALLATION_UNCONFIRMED', '无法确认覆盖安装是否已完成。')
-  })
-  if (marker)
-    throw startupHandoffFailure(
-      'STARTUP_INSTALLATION_UNFINISHED',
-      '覆盖安装尚未完成，请先完成安装。'
-    )
-}
-
-const HANDOFF_KINDS = [
-  'first_run',
-  'existing_install_repair',
-  'full_upgrade',
-  'same_sdk_hot_update',
-  'online_plugin_batch',
-]
-const HANDOFF_STAGES = [
-  'preparing',
-  'draining_and_preparing',
-  'backing_up',
-  'handoff_pending',
-  'swapping',
-  'verifying_boot',
-  'rolling_back',
-  'completed',
-]
-const HANDOFF_STATUSES = [
-  'in_progress',
-  'waiting_handoff',
-  'ready',
-  'needs_repair',
-  'rolled_back',
-  'cancelled',
-]
-const RELEASE_VERSION = /^v?\d+\.\d+\.\d+(?:-beta\.\d+)?$/
-type StartupCheckpoint = { operationId: string; revision: string }
-type StartupHandoffRuntime = Pick<RuntimeClient, 'withOperationLease' | 'operation'>
-type HandoffBackend = Pick<
-  BackendService,
-  'startForHandoff' | 'activateAfterHandoff' | 'stopBackend'
->
-
-export async function checkStartupHandoff(
-  appRoot: string,
-  version: string,
-  initializedVersion?: string,
-  resumePreflight = false
-) {
-  if (initializedVersion && compareVersions(version, initializedVersion) < 0)
-    throw startupHandoffFailure(
-      'STARTUP_DOWNGRADE_BLOCKED',
-      `当前版本 ${version} 低于上次成功启动的版本 ${initializedVersion}。请安装该版本或更高版本后重试。`
-    )
-
-  await ensureInstallerIdle(appRoot)
-  const record = await readStartupManifest(appRoot).catch(() => {
-    throw startupHandoffFailure(
-      'STARTUP_HANDOFF_RECORD_INVALID',
-      '无法读取启动交接记录，请检查安装。'
-    )
-  })
-  if (!record) return
-  const { manifest, revision } = record
-  if (manifest.schemaVersion !== 1 || manifest.handoffProtocol !== 1)
-    throw startupHandoffFailure(
-      'STARTUP_HANDOFF_PROTOCOL_UNSUPPORTED',
-      '当前程序无法识别启动交接记录的版本，请使用支持该记录的版本。'
-    )
-  const target = manifest.target as Record<string, unknown> | null | undefined
-  if (
-    manifest.writer !== 'electron' ||
-    typeof manifest.operationId !== 'string' ||
-    !OPERATION_ID.test(manifest.operationId) ||
-    !HANDOFF_KINDS.includes(manifest.kind as string) ||
-    !HANDOFF_STAGES.includes(manifest.stage as string) ||
-    !HANDOFF_STATUSES.includes(manifest.status as string) ||
-    typeof target?.appVersion !== 'string' ||
-    !RELEASE_VERSION.test(target.appVersion) ||
-    (manifest.kind === 'same_sdk_hot_update' &&
-      (typeof target.targetSourceCommit !== 'string' ||
-        !/^[a-f0-9]{40}$/i.test(target.targetSourceCommit))) ||
-    (manifest.kind === 'full_upgrade' &&
-      (typeof target.originAppVersion !== 'string' ||
-        !RELEASE_VERSION.test(target.originAppVersion) ||
-        compareVersions(target.originAppVersion, target.appVersion) >= 0))
-  )
-    throw startupHandoffFailure('STARTUP_HANDOFF_RECORD_INVALID', '启动交接记录或目标版本无效。')
-  if (compareVersions(target.appVersion, version) !== 0)
-    throw startupHandoffFailure(
-      'STARTUP_HANDOFF_TARGET_MISMATCH',
-      `启动交接的目标版本为 ${target.appVersion}，当前安装版本为 ${version}。`
-    )
-
-  const checkpoint = { operationId: manifest.operationId, revision }
-  const comesFromInstalledVersion =
-    initializedVersion &&
-    typeof target.originAppVersion === 'string' &&
-    compareVersions(initializedVersion, target.originAppVersion) === 0
-  const sameInitializedVersion =
-    initializedVersion && compareVersions(version, initializedVersion) === 0
-  if (
-    manifest.kind === 'first_run' &&
-    !initializedVersion &&
-    (manifest.stage === 'preparing' || manifest.stage === 'backing_up') &&
-    (manifest.status === 'in_progress' ||
-      (resumePreflight &&
-        manifest.status === 'needs_repair' &&
-        (manifest.failureEvidence as { retryable?: boolean } | undefined)?.retryable === true))
-  )
-    return { firstRun: checkpoint } as const
-  if (
-    manifest.kind === 'full_upgrade' &&
-    comesFromInstalledVersion &&
-    ((manifest.stage === 'handoff_pending' && manifest.status === 'waiting_handoff') ||
-      ((manifest.stage === 'preparing' || manifest.stage === 'backing_up') &&
-        (manifest.status === 'in_progress' ||
-          (resumePreflight &&
-            manifest.status === 'needs_repair' &&
-            (manifest.failureEvidence as { retryable?: boolean } | undefined)?.retryable ===
-              true))))
-  )
-    return { preparedFullUpgrade: checkpoint } as const
-  if (
-    resumePreflight &&
-    sameInitializedVersion &&
-    manifest.kind === 'existing_install_repair' &&
-    manifest.stage === 'preparing' &&
-    manifest.status === 'needs_repair' &&
-    (manifest.failureEvidence as { retryable?: boolean } | undefined)?.retryable === true
-  )
-    return { installedRepair: checkpoint } as const
-  const repair = describeStartupRepair(manifest, revision)
-  if (
-    repair &&
-    !(
-      resumePreflight &&
-      manifest.stage === 'swapping' &&
-      repair.report.outcome === 'query_incomplete' &&
-      repair.report.retryable
-    )
-  )
-    return { report: repair.report } as const
-  if (
-    manifest.kind === 'same_sdk_hot_update' &&
-    sameInitializedVersion &&
-    ((manifest.stage === 'handoff_pending' && manifest.status === 'waiting_handoff') ||
-      (manifest.stage === 'backing_up' && manifest.status === 'in_progress'))
-  )
-    return { preparedHotUpdate: checkpoint } as const
-  if (
-    manifest.stage === 'swapping' &&
-    (manifest.status === 'in_progress' || repair) &&
-    ((manifest.kind === 'first_run' && !initializedVersion) ||
-      (manifest.kind === 'full_upgrade' && comesFromInstalledVersion) ||
-      (manifest.kind === 'same_sdk_hot_update' && sameInitializedVersion))
-  )
-    return { pendingSwap: checkpoint, hotSwap: manifest.kind === 'same_sdk_hot_update' } as const
-  if (
-    manifest.kind === 'first_run' &&
-    manifest.stage === 'verifying_boot' &&
-    manifest.status === 'in_progress' &&
-    !initializedVersion
-  )
-    return { interruptedFirstRun: checkpoint } as const
-  if (
-    manifest.kind === 'full_upgrade' &&
-    manifest.status === 'in_progress' &&
-    (manifest.stage === 'verifying_boot' || manifest.stage === 'rolling_back') &&
-    comesFromInstalledVersion
-  )
-    return { interruptedUpgrade: checkpoint } as const
-  if (
-    manifest.kind === 'same_sdk_hot_update' &&
-    manifest.status === 'in_progress' &&
-    (manifest.stage === 'verifying_boot' || manifest.stage === 'rolling_back') &&
-    sameInitializedVersion
-  )
-    return { interruptedHotUpdate: checkpoint } as const
-  if (
-    manifest.stage === 'completed' &&
-    (manifest.status === 'ready' ||
-      manifest.status === 'rolled_back' ||
-      manifest.status === 'cancelled') &&
-    sameInitializedVersion
-  )
-    return { completed: checkpoint } as const
-  if (
-    manifest.stage === 'completed' &&
-    manifest.status === 'ready' &&
-    typeof manifest.installationReceiptSha256 === 'string' &&
-    ((manifest.kind === 'first_run' && !initializedVersion) ||
-      (manifest.kind === 'full_upgrade' && comesFromInstalledVersion))
-  )
-    return {
-      completed: checkpoint,
-      completedReceiptSha256: manifest.installationReceiptSha256,
-    } as const
-
-  throw startupHandoffFailure(
-    'STARTUP_HANDOFF_UNSETTLED',
-    '检测到尚未完成的更新交接，请保留操作记录与候选环境。'
-  )
-}
-
-async function withStartupCheckpoint<T>(
-  runtime: StartupHandoffRuntime,
-  appRoot: string,
-  dataRoot: string,
-  checkpoint: StartupCheckpoint,
-  action: (
-    manifest: Record<string, unknown>,
-    handoff: OperationHandoff,
-    assertHeld: () => void
-  ) => Promise<T>
-) {
-  return runtime.withOperationLease(async assertHeld => {
-    await ensureInstallerIdle(appRoot)
-    const current = await readStartupManifest(appRoot)
-    if (
-      !current ||
-      current.revision !== checkpoint.revision ||
-      current.manifest.operationId !== checkpoint.operationId ||
-      !OPERATION_ID.test(checkpoint.operationId)
-    )
-      throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '启动交接记录已变化，请重试。')
-    const processHandoff = current.manifest.processHandoff as { owner?: unknown } | undefined
-    const owner = processHandoff?.owner as { pid?: number; startedAt?: string } | undefined
-    if (
-      typeof owner?.pid !== 'number' ||
-      !Number.isSafeInteger(owner.pid) ||
-      owner.pid <= 0 ||
-      typeof owner.startedAt !== 'string' ||
-      !Number.isFinite(Date.parse(owner.startedAt))
-    )
-      throw startupHandoffFailure(
-        'STARTUP_HANDOFF_OWNER_INVALID',
-        '无法识别上一轮更新交接的主进程。'
-      )
-    if (await isPreviousHandoffOwnerAlive(owner.pid, owner.startedAt))
-      throw new OperationFailure(
-        'STARTUP_HANDOFF_OWNER_RUNNING',
-        'startup.handoff',
-        true,
-        '上一轮更新交接的主进程仍在运行，请先关闭该进程。'
-      )
-    await ensureInstallerIdle(appRoot)
-    assertHeld()
-    assertCheckpoint(activeManifest(appRoot), checkpoint.revision)
-    return action(
-      current.manifest,
-      new OperationHandoff(runtime, appRoot, dataRoot, checkpoint.operationId),
-      assertHeld
-    )
-  })
-}
-
-function assertCheckpoint(file: string, revision: string) {
-  if (!lstatSync(file).isFile() || readFileSync(file, 'utf8') !== revision)
-    throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '启动交接记录已变化，请重试。')
-}
-
-export async function discardStartupRepairCandidate(
-  appRoot: string,
-  version: string,
-  operationId: string
-) {
-  if (resolveRuntimeLaunchMode() !== 'managed' || !OPERATION_ID.test(operationId)) return
-  await ensureInstallerIdle(appRoot)
-  const record = await readStartupRepair(appRoot)
-  if (!record || record.operationId !== operationId) return
-  const { manifest } = record
-  if (
-    manifest.kind === 'online_plugin_batch' ||
-    (manifest.stage !== 'preparing' && manifest.stage !== 'backing_up')
-  )
-    return
-  const handoff = await checkStartupHandoff(appRoot, version)
-  if (handoff?.report?.operationId !== operationId) return
-  const config = resolveRuntimeLaunchConfig(appRoot)
-  if (!config.runtimePath) return
-  const runtime = createRuntimeClient({
-    runtimePath: config.runtimePath,
-    appRoot: config.appRoot,
-    dataRoot: config.dataRoot,
-  })
-  await withStartupCheckpoint(
-    runtime,
-    config.appRoot,
-    config.dataRoot,
-    record,
-    (_manifest, operation) => operation.discardCandidate()
-  )
-}
-
-function replaceCheckpoint(
-  file: string,
-  previous: string | undefined,
-  manifest: Record<string, unknown>,
-  assertHeld: () => void
-) {
-  const next = JSON.stringify({ ...manifest, updatedAt: new Date().toISOString() }, null, 2)
-  const temporary = file + '.' + randomUUID() + '.tmp'
-  assertHeld()
-  try {
-    writeFileSync(temporary, next, { encoding: 'utf8', flag: 'wx', flush: true })
-    assertHeld()
-    if (previous === undefined) linkSync(temporary, file)
-    else {
-      assertCheckpoint(file, previous)
-      renameSync(temporary, file)
-    }
-  } finally {
-    rmSync(temporary, { force: true })
-  }
-  return next
-}
-
-function ownedOperationDirectory(appRoot: string, operationId: string) {
-  let path = realpathSync(appRoot)
-  for (const part of ['runtime-state', 'operations', operationId]) {
-    path = join(path, part)
-    mkdirSync(path, { recursive: true })
-    if (!lstatSync(path).isDirectory() || relative(path, realpathSync(path)))
-      throw startupHandoffFailure('STARTUP_HANDOFF_RECORD_INVALID', '操作目录指向其他位置。')
-  }
-  return path
-}
-
-function writeInstalledPreset(
-  directory: string,
-  preset: StartupInstalledPreset,
-  names: Iterable<string> = preset.files.keys()
-) {
-  for (const name of names) {
-    const bytes = preset.files.get(name)!
-    const dest = join(directory, name)
-    const temporary = dest + '.' + randomUUID() + '.tmp'
-    try {
-      writeFileSync(temporary, bytes, { flag: 'wx', flush: true })
-      linkSync(temporary, dest)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      const info = lstatSync(dest)
-      if (!info.isFile() || info.size !== bytes.length || !readFileSync(dest).equals(bytes))
-        throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '预置文件与之前保存的证据不一致。')
-    } finally {
-      rmSync(temporary, { force: true })
-    }
-  }
-}
-
-async function pathExists(path: string) {
-  try {
-    await lstat(path)
-    return true
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
-    throw error
-  }
-}
-
-type InstalledStartupRuntime = StartupHandoffRuntime &
-  Pick<RuntimeClient, 'run' | 'prepareCandidate' | 'verifyCandidate'>
-
-function runtimeStartupFailure(result: RuntimeRunResult) {
-  return new OperationFailure(
-    result.code,
-    result.result.stage,
-    result.result.retryable,
-    result.result.message
-  )
-}
-
-async function stageInstalledSource(
-  runtime: Pick<RuntimeClient, 'run'>,
-  preset: StartupInstalledPreset,
-  operationId: string
-) {
-  const stagedSourceDir = `runtime/candidates/${operationId}/repo`
-  const staged = await runtime.run([
-    'workspace',
-    'stage',
-    '--version',
-    preset.appVersion,
-    '--release-commit',
-    preset.sourceCommit,
-    '--operation-id',
-    operationId,
-  ])
-  if (!staged.success || staged.protocolErrors.length) throw runtimeStartupFailure(staged)
-  if (
-    staged.hello.operationId !== operationId ||
-    staged.result.operationId !== operationId ||
-    staged.result.details.stagedSourceDir !== stagedSourceDir ||
-    staged.result.details.commit !== preset.sourceCommit ||
-    staged.result.details.version !== preset.appVersion
-  )
-    throw startupHandoffFailure('STARTUP_PRESET_SOURCE_MISMATCH', '暂存源码与安装收据不一致。')
-  return stagedSourceDir
-}
-
-async function prepareInstalledCandidate(
-  runtime: InstalledStartupRuntime,
-  config: RuntimeLaunchConfig,
-  preset: StartupInstalledPreset,
-  directory: string,
-  handoff: OperationHandoff,
-  signal: AbortSignal,
-  assertHeld: () => void
-) {
-  const { operationId } = preset
-  const source = resolveSolverPython(config)
-  if (!(await pathExists(source.repoRoot))) {
-    await stageInstalledSource(runtime, preset, operationId)
-    signal.throwIfAborted()
-    await ensureInstallerIdle(config.appRoot)
-    assertHeld()
-    await handoff.seedFirstRunSource(preset.sourceCommit)
-  }
-  const workspace = await runtime.run(['workspace', 'check'])
-  if (
-    !workspace.success ||
-    workspace.protocolErrors.length ||
-    workspace.result.details.healthy !== true ||
-    workspace.result.details.version !== preset.appVersion ||
-    workspace.result.details.commit !== preset.sourceCommit
-  )
-    throw startupHandoffFailure(
-      'STARTUP_PRESET_SOURCE_MISMATCH',
-      '实际源码与预置发行清单指定的版本或提交不一致。'
-    )
-  signal.throwIfAborted()
-  const environment = await runtime.run(['environment', 'ensure'])
-  if (!environment.success || environment.protocolErrors.length)
-    throw runtimeStartupFailure(environment)
-  signal.throwIfAborted()
-  assertHeld()
-  writeInstalledPreset(directory, preset)
-  return verifyStartupCandidate(runtime, preset, operationId, preset.lockSha256, signal)
-}
-
-async function verifyStartupCandidate(
-  runtime: InstalledStartupRuntime,
-  preset: StartupInstalledPreset,
-  operationId: string,
-  lockSha256: string,
-  signal: AbortSignal,
-  stagedSourceDir = ''
-) {
-  const prepared = await runtime.prepareCandidate({ operationId })
-  if (!prepared.success || prepared.protocolErrors.length) throw runtimeStartupFailure(prepared)
-  const { candidateDigest, venvDir } = prepared.result.details
-  if (
-    prepared.result.operationId !== operationId ||
-    prepared.hello.operationId !== operationId ||
-    prepared.result.details.operationId !== operationId ||
-    venvDir !== `runtime/candidates/${operationId}/venv` ||
-    typeof candidateDigest !== 'string' ||
-    !/^sha256:[a-f0-9]{64}$/.test(candidateDigest)
-  )
-    throw startupHandoffFailure(
-      'STARTUP_PRESET_CANDIDATE_INVALID',
-      'Runtime 返回的候选环境身份不匹配。'
-    )
-  signal.throwIfAborted()
-  const verified = await runtime.verifyCandidate({ operationId, expectedDigest: candidateDigest })
-  if (!verified.success || verified.protocolErrors.length) throw runtimeStartupFailure(verified)
-  const receipt = verified.result.details
-  if (
-    verified.hello.operationId !== operationId ||
-    verified.result.operationId !== operationId ||
-    receipt.operationId !== operationId ||
-    receipt.verified !== true ||
-    receipt.candidateDigest !== candidateDigest ||
-    receipt.lockSha256 !== lockSha256 ||
-    receipt.targetSourceCommit !== preset.sourceCommit ||
-    receipt.stagedSourceDir !== stagedSourceDir ||
-    receipt.platform !== preset.platform ||
-    receipt.pythonVersion !== preset.pythonVersion ||
-    receipt.sdkVersion !== preset.sdkVersion ||
-    !Array.isArray(receipt.wheels)
-  )
-    throw startupHandoffFailure(
-      'STARTUP_PRESET_CANDIDATE_INVALID',
-      '候选环境与安装包的锁或目标版本不一致。'
-    )
-  return { venvDir, candidateDigest, wheels: receipt.wheels as unknown[] }
-}
-
-function selectedPluginWheels(
-  wheels: readonly unknown[],
-  plugins: readonly ConflictPlugin[],
-  preset: StartupInstalledPreset
-) {
-  const names = new Map(preset.requestedInstalls.map(item => [item.packageName, item.pluginName]))
-  for (const plugin of plugins) names.set(canonicalPackage(plugin.packageName), plugin.pluginName)
-  return wheels.flatMap(wheel => {
-    const row = wheel as { package?: string; version?: string } | null
-    if (typeof row?.package !== 'string' || typeof row.version !== 'string')
-      throw startupHandoffFailure(
-        'STARTUP_PRESET_CANDIDATE_INVALID',
-        '候选环境的包版本信息不完整。'
-      )
-    const packageName = canonicalPackage(row.package)
-    const pluginName = names.get(packageName)
-    return pluginName ? [{ packageName, pluginName, version: row.version }] : []
   })
 }
 
@@ -890,7 +252,7 @@ export async function applyInstalledFirstRun(
       excludedVersions: metadata.excludedVersions,
       t02YanksStatus: metadata.yanksStatus ?? 'incomplete',
     })
-    let manifest: Record<string, unknown> = {
+    const manifest: Record<string, unknown> = {
       ...previous,
       schemaVersion: 1,
       handoffProtocol: 1,
@@ -916,14 +278,14 @@ export async function applyInstalledFirstRun(
       },
       failureEvidence: evidence(),
     }
-    let revision = replaceCheckpoint(file, checkpoint?.revision, manifest, assertHeld)
-    const update = (patch: Record<string, unknown>) => {
-      const next = { ...manifest, ...patch }
-      revision = replaceCheckpoint(file, revision, next, assertHeld)
-      manifest = next
-    }
+    const session = new CheckpointSession(
+      file,
+      manifest,
+      replaceCheckpoint(file, checkpoint?.revision, manifest, assertHeld),
+      assertHeld
+    )
     let started = false
-    let failurePhase = 'prepare_failed'
+    let failurePhase: NonNullable<PluginConflictReport['startupOutcome']> = 'prepare_failed'
     try {
       await handoff.verifyTakeover()
       if (
@@ -943,7 +305,11 @@ export async function applyInstalledFirstRun(
         signal,
         assertHeld
       )
-      const candidate = { venvDir, candidateDigest }
+      const candidate = {
+        venvDir,
+        candidateDigest,
+        pluginPackages: preset.requestedInstalls.map(item => item.packageName),
+      }
       const failure = await readReleaseMetadata(
         {
           ...resolveSolverPython(config),
@@ -975,7 +341,7 @@ export async function applyInstalledFirstRun(
         )
       }
       await ensureInstallerIdle(appRoot)
-      update({
+      session.update({
         stage: 'backing_up',
         failureEvidence: evidence(),
         lock: {
@@ -989,10 +355,10 @@ export async function applyInstalledFirstRun(
       await ensureInstallerIdle(appRoot)
       signal.throwIfAborted()
       failurePhase = 'swap_failed'
-      update({ stage: 'swapping', backup })
+      session.update({ stage: 'swapping', backup })
       await handoff.swap()
       failurePhase = 'startup_failed'
-      update({ stage: 'verifying_boot' })
+      session.update({ stage: 'verifying_boot' })
       signal.throwIfAborted()
       started = true
       const result = await backend.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, true, {
@@ -1004,11 +370,7 @@ export async function applyInstalledFirstRun(
           result.code ?? 'STARTUP_PRESET_BACKEND_FAILED',
           result.error ?? '首次启动的后端未就绪。'
         )
-      update({ stage: 'completed', status: 'ready' })
-      saveVersion()
-      await archiveCompletedHandoff(appRoot, { operationId, revision }, handoff, assertHeld)
-      signal.throwIfAborted()
-      await backend.activateAfterHandoff()
+      await session.settleAndActivate(appRoot, handoff, backend, signal, saveVersion)
     } catch (error) {
       if (started) {
         const stopped = await backend.stopBackend()
@@ -1018,28 +380,12 @@ export async function applyInstalledFirstRun(
             stopped.error ?? '无法确认首装后端已退出。'
           )
       }
-      if (manifest.stage === 'completed' || signal.aborted) throw error
+      if (session.manifest.stage === 'completed' || signal.aborted) throw error
       const failure =
         error instanceof OperationFailure
           ? error
           : startupHandoffFailure('STARTUP_PRESET_FAILED', '首次启动预检或接管未完成。')
-      update({
-        status: 'needs_repair',
-        failureEvidence: {
-          ...evidence(),
-          code: failure.code,
-          outcome: failurePhase,
-          failedStage: failure.failedStage,
-          retryable: failure.retryable,
-          recoveryResult: 'repair_required',
-          revokedPackages: Object.entries(metadata.excludedVersions).flatMap(
-            ([packageName, versions]) => versions.map(version => ({ packageName, version }))
-          ),
-        },
-      })
-      const repair = describeStartupRepair(manifest, revision)
-      if (!repair) throw failure
-      return repair.report
+      return session.repair(failure, failurePhase, evidence())
     }
   }
   if (checkpoint)
@@ -1066,7 +412,8 @@ export async function applyInstalledFullUpgrade(
   checkpoint: StartupCheckpoint | undefined,
   signal: AbortSignal,
   backend: HandoffBackend,
-  saveVersion: () => void
+  saveVersion: () => void,
+  confirm = confirmStartupChanges
 ) {
   const { appRoot, dataRoot } = config
   const { originAppVersion } = preset
@@ -1113,15 +460,19 @@ export async function applyInstalledFullUpgrade(
       excludedVersions: metadata.excludedVersions,
       t02YanksStatus: metadata.yanksStatus ?? 'incomplete',
     })
+    let reuse =
+      previous?.stage === 'handoff_pending' ||
+      (previous?.stage === 'backing_up' && previous.status === 'in_progress')
+    const confirmedUninstalls = selectedUninstalls(previous)
     const processHandoff = previous?.processHandoff as { oldBackend?: unknown } | undefined
-    let manifest: Record<string, unknown> = {
+    const manifest: Record<string, unknown> = {
       ...previous,
       schemaVersion: 1,
       handoffProtocol: 1,
       writer: 'electron',
       operationId,
       kind: 'full_upgrade',
-      stage: 'preparing',
+      stage: reuse ? 'backing_up' : 'preparing',
       status: 'in_progress',
       installationReceiptSha256: preset.receiptSha256,
       processHandoff: {
@@ -1143,35 +494,18 @@ export async function applyInstalledFullUpgrade(
       baseline: previous?.baseline ?? { appVersion: originAppVersion },
       failureEvidence: evidence(),
     }
-    let revision = replaceCheckpoint(file, checkpoint?.revision, manifest, assertHeld)
-    const update = (patch: Record<string, unknown>) => {
-      const next = { ...manifest, ...patch }
-      revision = replaceCheckpoint(file, revision, next, assertHeld)
-      manifest = next
-    }
+    const session = new CheckpointSession(
+      file,
+      manifest,
+      replaceCheckpoint(file, checkpoint?.revision, manifest, assertHeld),
+      assertHeld
+    )
     const repair = (
       error: OperationFailure,
       outcome: NonNullable<PluginConflictReport['startupOutcome']>,
       conflicts: PluginConflictRow[] = [],
       recoveryResult: PluginConflictReport['recovery'] = 'repair_required'
-    ) => {
-      update({
-        status: 'needs_repair',
-        failureEvidence: {
-          ...evidence(),
-          code: error.code,
-          outcome,
-          failedStage: error.failedStage,
-          retryable: error.retryable,
-          recoveryResult,
-          conflicts,
-          revokedPackages: Object.entries(metadata.excludedVersions).flatMap(
-            ([packageName, versions]) => versions.map(version => ({ packageName, version }))
-          ),
-        },
-      })
-      return describeStartupRepair(manifest, revision)!.report
-    }
+    ) => session.repair(error, outcome, { ...evidence(), conflicts }, recoveryResult)
     let attemptedStart = false
     let phase: NonNullable<PluginConflictReport['startupOutcome']> = 'prepare_failed'
     try {
@@ -1198,7 +532,50 @@ export async function applyInstalledFullUpgrade(
           'STARTUP_DIRECT_INSTALL_BASELINE_UNCONFIRMED',
           '无法确认升级前的现役源码和环境。'
         )
-      const stagedSourceDir = await stageInstalledSource(runtime, preset, operationId)
+      let reused: Awaited<ReturnType<typeof verifyStartupCandidate>> | undefined
+      let lockSha256: string
+      let stagedSourceDir: string
+      if (reuse) {
+        const saved = previous?.candidate as
+          | { stagedSourceDir?: string; venvDir?: string; candidateDigest?: string }
+          | undefined
+        const lock = previous?.lock as
+          | { path?: string; sha256?: string; preservedVerbatim?: boolean }
+          | undefined
+        const decisions = previous?.userDecisions as { confirmedAt?: string } | undefined
+        const baseline = previous?.baseline as RuntimeSolverInput['baseline'] | undefined
+        if (
+          !saved?.candidateDigest ||
+          saved.stagedSourceDir !== `runtime/candidates/${operationId}/repo` ||
+          saved.venvDir !== `runtime/candidates/${operationId}/venv` ||
+          !lock?.sha256 ||
+          !/^[a-f0-9]{64}$/.test(lock.sha256) ||
+          lock.path !== `runtime-state/operations/${operationId}/native.uv.lock` ||
+          lock.preservedVerbatim !== true ||
+          !baseline?.sourceCommit ||
+          !baseline.environmentDigest ||
+          !baseline.installedPluginsDigest ||
+          !baseline.sdkVersion ||
+          !Number.isFinite(Date.parse(decisions?.confirmedAt ?? ''))
+        )
+          throw startupHandoffFailure(
+            'STARTUP_PRESET_CANDIDATE_INVALID',
+            '升级确认、候选或原生锁不完整。'
+          )
+        stagedSourceDir = saved.stagedSourceDir
+        lockSha256 = lock.sha256
+        reused = await verifyStartupCandidate(
+          runtime,
+          preset,
+          operationId,
+          lockSha256,
+          signal,
+          stagedSourceDir,
+          saved.candidateDigest
+        )
+      } else {
+        stagedSourceDir = await stageInstalledSource(runtime, preset, operationId)
+      }
       signal.throwIfAborted()
       const stagedSourceRoot = join(appRoot, stagedSourceDir)
       // 覆盖安装可能来自没有 T02/T06 命令的旧版，使用已核验的新版只读代码读取旧基线。
@@ -1219,12 +596,13 @@ export async function applyInstalledFullUpgrade(
           confirmed.environmentDigest !== baseline.environmentDigest) ||
         (confirmed?.installedPluginsDigest &&
           confirmed.installedPluginsDigest !== baseline.installedPluginsDigest)
-      )
-        throw startupHandoffFailure(
-          'STARTUP_UPGRADE_BASELINE_CHANGED',
-          '现役源码、环境或插件基线已发生变化。'
-        )
-      update({ baseline, candidate: { stagedSourceDir } })
+      ) {
+        // 已确认的锁仅适用于原基线。保留选择，按当前基线重新求解，要求再次确认。
+        reuse = false
+        reused = undefined
+      }
+      if (!reuse)
+        session.update({ stage: 'preparing', baseline, candidate: { stagedSourceDir }, lock: null })
       const catalogTarget = {
         appVersion: preset.appVersion,
         originAppVersion,
@@ -1236,7 +614,6 @@ export async function applyInstalledFullUpgrade(
         {
           catalogTarget,
           checkYanks: true,
-          requestedInstalls: preset.requestedInstalls,
         },
         signal
       )
@@ -1251,13 +628,11 @@ export async function applyInstalledFullUpgrade(
           ),
           'query_incomplete'
         )
-      const { hostDependencies, hostConstraints, sources } = JSON.parse(
-        preset.files.get('solver-input.json')!.toString('utf8')
-      )
       const preview = await readSolverInputPreview(
         { ...queries, repoRoot: source.repoRoot, stagedSourceRoot },
         {
           operationKind: 'full_upgrade',
+          confirmedUninstalls,
           operationId,
           target: {
             appVersion: preset.appVersion,
@@ -1268,9 +643,7 @@ export async function applyInstalledFullUpgrade(
             platform: preset.platform,
           },
           catalog: metadata.catalog,
-          hostDependencies,
-          hostConstraints,
-          sources,
+          ...preset.solverHost,
           excludedVersions: metadata.excludedVersions,
         },
         signal,
@@ -1304,59 +677,65 @@ export async function applyInstalledFullUpgrade(
           report.conflicts
         )
       }
-      const ensured = await runtime.run(['environment', 'ensure'])
-      if (!ensured.success || ensured.protocolErrors.length) throw runtimeStartupFailure(ensured)
-      const solved = await runtime.solveCandidate({
-        operationId,
-        solverInput: { ...preview.solverInput, baseline, stagedSourceDir },
-        plugins: preview.plugins,
-      })
-      signal.throwIfAborted()
-      if (!solved.success || solved.protocolErrors.length) {
-        const report = solved.conflictReport
-        if (report)
-          return repair(
-            new OperationFailure(
-              report.code ?? solved.code,
-              report.stage,
-              report.retryable,
-              report.message
-            ),
-            report.outcome === 'unsolvable'
-              ? 'unsolvable'
-              : report.outcome === 'query_incomplete'
-                ? 'query_incomplete'
-                : 'prepare_failed',
-            report.conflicts
-          )
-        throw runtimeStartupFailure(solved)
-      }
-      const lockSha256 = solved.result.details.lockSha256
-      if (
-        solved.hello.operationId !== operationId ||
-        solved.result.operationId !== operationId ||
-        typeof lockSha256 !== 'string' ||
-        !/^[0-9a-f]{64}$/.test(lockSha256)
-      )
-        throw startupHandoffFailure(
-          'STARTUP_PRESET_CANDIDATE_INVALID',
-          '求解结果缺少对应操作的原生锁。'
+      let candidate = reused
+      if (!candidate) {
+        const ensured = await runtime.run(['environment', 'ensure'])
+        if (!ensured.success || ensured.protocolErrors.length) throw runtimeStartupFailure(ensured)
+        const solved = await runtime.solveCandidate({
+          operationId,
+          solverInput: { ...preview.solverInput, baseline, stagedSourceDir },
+          plugins: preview.plugins,
+        })
+        signal.throwIfAborted()
+        if (!solved.success || solved.protocolErrors.length) {
+          const report = solved.conflictReport
+          if (report)
+            return repair(
+              new OperationFailure(
+                report.code ?? solved.code,
+                report.stage,
+                report.retryable,
+                report.message
+              ),
+              report.outcome === 'unsolvable'
+                ? 'unsolvable'
+                : report.outcome === 'query_incomplete'
+                  ? 'query_incomplete'
+                  : 'prepare_failed',
+              report.conflicts
+            )
+          throw runtimeStartupFailure(solved)
+        }
+        const solvedLock = solved.result.details.lockSha256
+        if (
+          solved.hello.operationId !== operationId ||
+          solved.result.operationId !== operationId ||
+          typeof solvedLock !== 'string' ||
+          !/^[0-9a-f]{64}$/.test(solvedLock)
         )
-      const candidate = await verifyStartupCandidate(
-        runtime,
-        preset,
-        operationId,
-        lockSha256,
-        signal,
-        stagedSourceDir
-      )
-      const requestedInstalls = selectedPluginWheels(candidate.wheels, preview.plugins, preset)
+          throw startupHandoffFailure(
+            'STARTUP_PRESET_CANDIDATE_INVALID',
+            '求解结果缺少对应操作的原生锁。'
+          )
+        lockSha256 = solvedLock
+        candidate = await verifyStartupCandidate(
+          runtime,
+          preset,
+          operationId,
+          lockSha256,
+          signal,
+          stagedSourceDir
+        )
+      }
+      const requestedInstalls = selectedPluginWheels(candidate.wheels, preview.plugins)
+      const changes = reviewPluginChanges(preview.plugins, requestedInstalls, confirmedUninstalls)
       metadata.yanksChecked = false
       const fresh = await readReleaseMetadata(
         queries,
         metadata,
         {
           checkYanks: true,
+          candidateOnly: true,
           requestedInstalls,
         },
         signal
@@ -1388,6 +767,18 @@ export async function applyInstalledFullUpgrade(
           'unsolvable'
         )
       await ensureInstallerIdle(appRoot)
+      if (!reuse && !(await confirm(preset.appVersion, changes)))
+        return repair(
+          new OperationFailure(
+            'STARTUP_UPGRADE_CONFIRMATION_REQUIRED',
+            'candidate.verify',
+            true,
+            '升级尚未确认。'
+          ),
+          'prepare_failed'
+        )
+      signal.throwIfAborted()
+      await ensureInstallerIdle(appRoot)
       const rechecked = await readHotUpdateBaseline(source, signal, stagedSourceRoot)
       if (
         rechecked.sdkVersion !== baseline.sdkVersion ||
@@ -1397,17 +788,27 @@ export async function applyInstalledFullUpgrade(
           'STARTUP_UPGRADE_BASELINE_CHANGED',
           '候选准备期间插件基线已变化。'
         )
-      update({
+      session.update({
         stage: 'backing_up',
+        userDecisions: reuse
+          ? previous?.userDecisions
+          : {
+              confirmedAt: new Date().toISOString(),
+              confirmedUninstalls,
+              inFlightTaskPolicy: null,
+            },
         failureEvidence: evidence(),
         lock: {
+          ...(reuse ? (previous?.lock as object) : {}),
           path: `runtime-state/operations/${operationId}/native.uv.lock`,
-          sha256: lockSha256,
+          sha256: lockSha256!,
           preservedVerbatim: true,
         },
         candidate: {
+          ...(reuse ? (previous?.candidate as object) : {}),
           venvDir: candidate.venvDir,
           candidateDigest: candidate.candidateDigest,
+          pluginPackages: requestedInstalls.map(item => item.packageName),
           stagedSourceDir,
         },
       })
@@ -1420,7 +821,7 @@ export async function applyInstalledFullUpgrade(
       await ensureInstallerIdle(appRoot)
       signal.throwIfAborted()
       phase = 'swap_failed'
-      update({ stage: 'swapping', backup })
+      session.update({ stage: 'swapping', backup })
       const swapped = await handoff.swap()
       const retained = swapped.preservedPrevious as
         | { venvDir?: string; sourceDir?: string }
@@ -1434,21 +835,17 @@ export async function applyInstalledFullUpgrade(
           'Runtime 未确认保留升级前的环境和源码。'
         )
       phase = 'startup_failed'
-      update({ stage: 'verifying_boot', preservedPrevious: retained })
+      session.update({ stage: 'verifying_boot', preservedPrevious: retained })
       signal.throwIfAborted()
       attemptedStart = true
-      const started = await startHandoffBackend(backend, operationId, manifest)
+      const started = await startHandoffBackend(backend, operationId, session.manifest)
       signal.throwIfAborted()
       if (!started.success)
         throw startupHandoffFailure(
           started.code ?? 'STARTUP_UPGRADE_BACKEND_FAILED',
           started.error ?? '升级后的后端未就绪。'
         )
-      update({ stage: 'completed', status: 'ready' })
-      saveVersion()
-      await archiveCompletedHandoff(appRoot, { operationId, revision }, handoff, assertHeld)
-      signal.throwIfAborted()
-      await backend.activateAfterHandoff()
+      await session.settleAndActivate(appRoot, handoff, backend, signal, saveVersion)
     } catch (error) {
       if (attemptedStart) {
         const stopped = await backend.stopBackend()
@@ -1458,13 +855,13 @@ export async function applyInstalledFullUpgrade(
             stopped.error ?? '无法确认新后端已退出。'
           )
       }
-      if (manifest.stage === 'completed' || signal.aborted) throw error
+      if (session.manifest.stage === 'completed' || signal.aborted) throw error
       const failure =
         error instanceof OperationFailure
           ? error
           : startupHandoffFailure('STARTUP_UPGRADE_FAILED', '整包升级接管失败。')
-      if (attemptedStart && manifest.stage === 'verifying_boot') {
-        update({ stage: 'rolling_back' })
+      if (attemptedStart && session.manifest.stage === 'verifying_boot') {
+        session.update({ stage: 'rolling_back' })
         const recovered = await handoff.recover()
         if (recovered.recoveryResult !== 'retained_new_sdk_restored_data')
           throw startupHandoffFailure(
@@ -1492,60 +889,352 @@ export async function applyInstalledFullUpgrade(
   })
 }
 
-/** 只核对丢失回执的换入。正常接管仍需复核发行、基线与撤包状态。 */
-export async function inspectInterruptedSwap(
+async function recoverPluginChange(
   runtime: StartupHandoffRuntime,
-  appRoot: string,
-  dataRoot: string,
-  checkpoint: StartupCheckpoint
-): Promise<never> {
+  config: RuntimeLaunchConfig,
+  checkpoint: StartupCheckpoint,
+  signal: AbortSignal,
+  backend: HandoffBackend
+) {
+  const { appRoot, dataRoot } = config
+  const { operationId } = checkpoint
+  const file = activeManifest(appRoot)
   return withStartupCheckpoint(
     runtime,
     appRoot,
     dataRoot,
     checkpoint,
-    async (_, handoff, assertHeld) => {
-      const result = await handoff.verifyTakeover()
-      assertHeld()
-      assertCheckpoint(activeManifest(appRoot), checkpoint.revision)
-      if (result.nextStage === 'verifying_boot')
-        throw startupHandoffFailure(
-          'STARTUP_HANDOFF_SWAP_AWAITING_BOOT',
-          '已确认候选环境换入。完成启动复核前，请保留原环境和备份。'
+    async (manifest, handoff, assertHeld) => {
+      await handoff.verifyTakeover()
+      const rolling = { ...manifest, stage: 'rolling_back', status: 'in_progress' }
+      let revision = replaceCheckpoint(file, checkpoint.revision, rolling, assertHeld)
+      let started = false
+      try {
+        signal.throwIfAborted()
+        const recovered = await handoff.recover()
+        if (
+          recovered.recoveryResult !== 'restored_previous' ||
+          typeof recovered.restoreManifest !== 'string'
         )
-      throw startupHandoffFailure(
-        'STARTUP_HANDOFF_SWAP_UNCONFIRMED',
-        '未确认候选环境已完整换入，请保留交接记录和备份。'
-      )
+          throw startupHandoffFailure(
+            'STARTUP_HANDOFF_RECOVERY_UNCONFIRMED',
+            '未确认插件环境回退。'
+          )
+        const source = resolveSolverPython(config)
+        await ensureInstallerIdle(appRoot)
+        assertHeld()
+        assertCheckpoint(file, revision)
+        await restoreStartupData(source, appRoot, operationId)
+        const prior = manifest.failureEvidence as { excludedVersions?: Record<string, string[]> }
+        const metadata: ReleaseMetadata = {
+          excludedVersions: Object.assign(Object.create(null), prior?.excludedVersions),
+        }
+        const failure = await readReleaseMetadata(source, metadata, { checkYanks: true }, signal)
+        signal.throwIfAborted()
+        if (failure || metadata.yanksStatus !== 'ok') {
+          return saveRepair(
+            file,
+            revision,
+            {
+              ...rolling,
+              failureEvidence: { ...prior, excludedVersions: metadata.excludedVersions },
+            },
+            assertHeld,
+            new OperationFailure(
+              failure?.code ?? 'STARTUP_ROLLBACK_YANKED',
+              'rolling_back',
+              true,
+              '回退版本未通过撤包检查。'
+            ),
+            failure ? 'query_incomplete' : 'unsolvable'
+          )
+        }
+        await ensureInstallerIdle(appRoot)
+        started = true
+        const result = await startHandoffBackend(
+          backend,
+          operationId,
+          rolling,
+          recovered.restoreManifest
+        )
+        signal.throwIfAborted()
+        if (!result.success)
+          throw new OperationFailure(
+            result.code ?? 'STARTUP_PLUGIN_RESTART_FAILED',
+            'rolling_back',
+            true,
+            result.error ?? '原环境启动失败。'
+          )
+        revision = replaceCheckpoint(
+          file,
+          revision,
+          { ...rolling, stage: 'completed', status: 'rolled_back' },
+          assertHeld
+        )
+        await archiveCompletedHandoff(appRoot, { operationId, revision }, handoff, assertHeld)
+        await backend.activateAfterHandoff()
+      } catch (error) {
+        if (started && !(await backend.stopBackend()).success) throw error
+        if (signal.aborted) throw error
+        if (started && (await readStartupManifest(appRoot))?.manifest.stage !== 'rolling_back')
+          throw error
+        return saveRepair(
+          file,
+          revision,
+          rolling,
+          assertHeld,
+          error instanceof OperationFailure
+            ? error
+            : new OperationFailure(
+                'STARTUP_PLUGIN_RECOVERY_FAILED',
+                'rolling_back',
+                true,
+                '无法恢复原环境。'
+              ),
+          'startup_failed'
+        )
+      }
     }
   )
 }
 
-function handoffQuerySource(
+type ChangeRuntime = InstalledStartupRuntime &
+  Pick<RuntimeClient, 'baselineDigest' | 'solveCandidate'>
+
+/** 复用在线批次与已有安装修复的环境换入、验证和回退。 */
+export async function resumePluginChange(
+  runtime: ChangeRuntime,
   config: RuntimeLaunchConfig,
-  operationId: string,
-  receipt: { venvDir?: unknown; sourceDir?: unknown },
-  area: 'candidates' | 'previous'
+  checkpoint: StartupCheckpoint,
+  signal: AbortSignal,
+  backend: HandoffBackend,
+  confirm = confirmStartupChanges
 ) {
-  const { venvDir, sourceDir } = receipt
-  const operation = `runtime/${area}/${operationId}`
-  if (
-    (venvDir !== 'runtime/environment/venv' && venvDir !== operation + '/venv') ||
-    (sourceDir !== 'repo' && sourceDir !== operation + '/repo')
+  const { appRoot, dataRoot } = config
+  const { operationId } = checkpoint
+  const file = activeManifest(appRoot)
+  const record = JSON.parse(checkpoint.revision)
+  if (record.stage === 'swapping')
+    return resumeInterruptedCandidateSwap(runtime, config, undefined, checkpoint, signal, backend)
+  if (record.stage === 'verifying_boot' || record.stage === 'rolling_back')
+    return recoverPluginChange(runtime, config, checkpoint, signal, backend)
+  const next = await withStartupCheckpoint(
+    runtime,
+    appRoot,
+    dataRoot,
+    checkpoint,
+    async (manifest, handoff, assertHeld) => {
+      const session = new CheckpointSession(file, manifest, checkpoint.revision, assertHeld)
+      const baseline = session.manifest.baseline as RuntimeSolverInput['baseline']
+      const target = session.manifest.target as RuntimeSolverInput['target']
+      const prior = session.manifest.failureEvidence as {
+        excludedVersions?: Record<string, string[]>
+      }
+      const source = resolveSolverPython(config)
+      await handoff.verifyTakeover()
+      signal.throwIfAborted()
+      if (
+        session.manifest.kind === 'online_plugin_batch' &&
+        !session.manifest.candidate &&
+        (session.manifest.stage === 'preparing' ||
+          session.manifest.stage === 'draining_and_preparing')
+      ) {
+        // 未生成候选的在线计划不能替用户再次确认，保持原环境，重新走启动检查。
+        session.update({ stage: 'completed', status: 'cancelled' })
+        await archiveCompletedHandoff(
+          appRoot,
+          { operationId, revision: session.revision },
+          handoff,
+          assertHeld,
+          true
+        )
+        return { cancelled: true } as const
+      }
+      try {
+        const checkBaseline = async () => {
+          const workspace = await runtime.run(['workspace', 'check'])
+          const digest = await runtime.baselineDigest()
+          const plugins = await readHotUpdateBaseline(source, signal)
+          if (
+            !workspace.success ||
+            workspace.protocolErrors.length ||
+            !digest.success ||
+            digest.protocolErrors.length ||
+            workspace.result.details.healthy !== true ||
+            !baseline?.sourceCommit ||
+            workspace.result.details.commit !== baseline.sourceCommit ||
+            baseline.sourceCommit !== target.targetSourceCommit ||
+            baseline.appVersion !== target.appVersion ||
+            !baseline.environmentDigest ||
+            digest.result.details.environmentDigest !== baseline.environmentDigest ||
+            plugins.installedPluginsDigest !== baseline.installedPluginsDigest ||
+            plugins.sdkVersion !== baseline.sdkVersion ||
+            target.sdkVersion !== baseline.sdkVersion
+          )
+            throw startupHandoffFailure(
+              'STARTUP_PLUGIN_BASELINE_CHANGED',
+              '现役环境与已确认的插件基线不一致。'
+            )
+        }
+        await checkBaseline()
+        if (
+          session.manifest.kind === 'existing_install_repair' &&
+          session.manifest.stage === 'preparing'
+        ) {
+          const confirmedUninstalls = selectedUninstalls(session.manifest)
+          const preview = await readSolverInputPreview(
+            source,
+            {
+              operationKind: session.manifest.kind,
+              operationId,
+              target,
+              confirmedUninstalls,
+              excludedVersions: prior.excludedVersions,
+            },
+            signal
+          )
+          if (preview.status === 'error')
+            return {
+              report: saveRepair(
+                file,
+                session.revision,
+                session.manifest,
+                assertHeld,
+                new OperationFailure(
+                  preview.code,
+                  'candidate.input',
+                  !!preview.retryable,
+                  preview.message
+                ),
+                preview.queryIncomplete ? 'query_incomplete' : 'prepare_failed'
+              ),
+            }
+          const solved =
+            preview.readyToSolve && !preview.uninstallConflicts.length
+              ? await runtime.solveCandidate({
+                  operationId,
+                  solverInput: { ...preview.solverInput, baseline },
+                  plugins: preview.plugins,
+                })
+              : undefined
+          if (!solved?.success || solved.protocolErrors.length) {
+            const report = solved
+              ? solved.conflictReport
+              : uninstallConflictReport(operationId, preview.uninstallConflicts, preview.plugins)
+            if (!report && solved) throw runtimeStartupFailure(solved)
+            return {
+              report: saveRepair(
+                file,
+                session.revision,
+                { ...manifest, failureEvidence: { ...prior, conflicts: report?.conflicts } },
+                assertHeld,
+                new OperationFailure(
+                  report?.code ?? 'STARTUP_NO_REPLACEMENT',
+                  'candidate.solve',
+                  !!report?.retryable,
+                  report?.message ?? '找不到可用的替代版本。'
+                ),
+                report?.outcome === 'query_incomplete' ? 'query_incomplete' : 'unsolvable'
+              ),
+            }
+          }
+          const { lockSha256 } = solved.result.details
+          if (
+            typeof lockSha256 !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(lockSha256) ||
+            solved.result.operationId !== operationId ||
+            solved.hello.operationId !== operationId
+          )
+            throw startupHandoffFailure('STARTUP_PRESET_CANDIDATE_INVALID', '无法核对插件候选锁。')
+          const actual = preview.solverInput.target
+          const candidate = await verifyStartupCandidate(
+            runtime,
+            { ...actual, sourceCommit: baseline.sourceCommit! },
+            operationId,
+            lockSha256,
+            signal
+          )
+          const selected = selectedPluginWheels(candidate.wheels, preview.plugins)
+          const changes = reviewPluginChanges(preview.plugins, selected, confirmedUninstalls)
+          if (!(await confirm(target.appVersion, changes)))
+            throw new OperationFailure(
+              'STARTUP_REPAIR_CONFIRMATION_REQUIRED',
+              'candidate.verify',
+              true,
+              '修复尚未确认。'
+            )
+          signal.throwIfAborted()
+          session.update({
+            target: actual,
+            userDecisions: {
+              confirmedUninstalls,
+              confirmedAt: new Date().toISOString(),
+              inFlightTaskPolicy: null,
+            },
+            candidate: {
+              candidateDigest: candidate.candidateDigest,
+              venvDir: candidate.venvDir,
+              pluginPackages: selected.map(item => item.packageName),
+            },
+            lock: {
+              path: `runtime-state/operations/${operationId}/native.uv.lock`,
+              sha256: lockSha256,
+              preservedVerbatim: true,
+            },
+          })
+        }
+        const decisions = session.manifest.userDecisions as { confirmedAt?: string }
+        if (
+          !Number.isFinite(Date.parse(decisions?.confirmedAt ?? '')) ||
+          !session.manifest.candidate ||
+          !session.manifest.lock
+        )
+          throw startupHandoffFailure('STARTUP_HANDOFF_RECORD_INVALID', '缺少已确认的插件方案。')
+        await ensureInstallerIdle(appRoot)
+        signal.throwIfAborted()
+        session.update({ stage: 'backing_up', status: 'in_progress' })
+        const backup = await handoff.quiescentBackup(String(session.manifest.kind))
+        if (backup.restoreRequiredBeforeConfigLoad !== true)
+          throw startupHandoffFailure('STARTUP_PLUGIN_BACKUP_INVALID', '缺少可恢复的同批备份。')
+        await checkBaseline()
+        await ensureInstallerIdle(appRoot)
+        signal.throwIfAborted()
+        session.update({ stage: 'swapping', backup })
+        return { checkpoint: { operationId, revision: session.revision } }
+      } catch (error) {
+        signal.throwIfAborted()
+        const failure =
+          error instanceof OperationFailure
+            ? error
+            : new OperationFailure(
+                'STARTUP_PLUGIN_PREPARE_FAILED',
+                'candidate.prepare',
+                true,
+                '插件准备失败。'
+              )
+        return {
+          report: saveRepair(
+            file,
+            session.revision,
+            session.manifest,
+            assertHeld,
+            failure,
+            'prepare_failed'
+          ),
+        }
+      }
+    }
   )
-    throw startupHandoffFailure(
-      'STARTUP_HANDOFF_QUERY_SOURCE_INVALID',
-      'Runtime 未确认撤包查询所用的源码和环境。'
-    )
-  const venv = join(config.appRoot, venvDir)
-  return {
-    ...resolveSolverPython(config),
-    repoRoot: join(config.appRoot, sourceDir),
-    python:
-      process.platform === 'win32'
-        ? join(venv, 'Scripts', 'python.exe')
-        : join(venv, 'bin', 'python'),
-  }
+  if ('cancelled' in next) return 'cancelled' as const
+  if (next.report) return next.report
+  return resumeInterruptedCandidateSwap(
+    runtime,
+    config,
+    undefined,
+    next.checkpoint!,
+    signal,
+    backend
+  )
 }
 
 /** 核对实际候选与现时撤包状态，再继续换入或验证已换入的环境。 */
@@ -1571,42 +1260,45 @@ export async function resumeInterruptedCandidateSwap(
       const baseline = manifest.baseline as Record<string, unknown> | undefined
       const first = manifest.kind === 'first_run'
       const hot = manifest.kind === 'same_sdk_hot_update'
+      const pluginChange = isPluginChange(manifest)
+      if (preset) {
+        const installed = await readStartupInstalledPreset(
+          appRoot,
+          preset.appVersion,
+          preset.originAppVersion
+        )
+        if (installed?.receiptSha256 !== preset.receiptSha256)
+          throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '安装收据已变化。')
+      }
       const previous = manifest.failureEvidence as {
         excludedVersions?: Record<string, string[]>
-        retryable?: boolean
-        outcome?: string
       }
       if (
         manifest.stage !== 'swapping' ||
-        (manifest.status !== 'in_progress' &&
-          !(
-            manifest.status === 'needs_repair' &&
-            previous?.outcome === 'query_incomplete' &&
-            previous.retryable
-          )) ||
-        (hot
+        (manifest.status !== 'in_progress' && !canResumeSwap(manifest)) ||
+        (pluginChange
           ? target.appVersion !== baseline?.appVersion ||
             target.sdkVersion !== baseline?.sdkVersion ||
-            typeof target.targetSourceCommit !== 'string' ||
-            target.targetSourceCommit === baseline?.sourceCommit
-          : (!first && manifest.kind !== 'full_upgrade') ||
-            !preset ||
-            manifest.installationReceiptSha256 !== preset.receiptSha256 ||
-            target.appVersion !== preset.appVersion ||
-            target.targetSourceCommit !== preset.sourceCommit ||
-            (!first && target.originAppVersion !== preset.originAppVersion))
+            !baseline?.sourceCommit ||
+            target.targetSourceCommit !== baseline.sourceCommit
+          : hot
+            ? target.appVersion !== baseline?.appVersion ||
+              target.sdkVersion !== baseline?.sdkVersion ||
+              typeof target.targetSourceCommit !== 'string' ||
+              target.targetSourceCommit === baseline?.sourceCommit
+            : (!first && manifest.kind !== 'full_upgrade') ||
+              !preset ||
+              manifest.installationReceiptSha256 !== preset.receiptSha256 ||
+              target.appVersion !== preset.appVersion ||
+              target.targetSourceCommit !== preset.sourceCommit ||
+              (!first && target.originAppVersion !== preset.originAppVersion))
       )
         throw startupHandoffFailure(
           'STARTUP_HANDOFF_TARGET_MISMATCH',
           '无法确认中断换入的目标与启动记录。'
         )
 
-      let revision = checkpoint.revision
-      const update = (patch: Record<string, unknown>) => {
-        const next = { ...manifest, ...patch }
-        revision = replaceCheckpoint(file, revision, next, assertHeld)
-        manifest = next
-      }
+      const session = new CheckpointSession(file, manifest, checkpoint.revision, assertHeld)
       const metadata: ReleaseMetadata = {
         excludedVersions: Object.assign(Object.create(null), previous?.excludedVersions),
       }
@@ -1617,28 +1309,16 @@ export async function resumeInterruptedCandidateSwap(
       })
       const repair = (
         error: OperationFailure,
-        outcome: 'query_incomplete' | 'unsolvable' | 'swap_failed' | 'startup_failed',
-        recoveryResult = 'repair_required'
-      ) => {
-        update({
-          status: 'needs_repair',
-          failureEvidence: {
-            ...evidence(),
-            outcome,
-            failedStage: error.failedStage,
-            code: error.code,
-            retryable: error.retryable,
-            recoveryResult,
-            revokedPackages: Object.entries(metadata.excludedVersions).flatMap(
-              ([packageName, versions]) => versions.map(version => ({ packageName, version }))
-            ),
-          },
-        })
-        return { report: describeStartupRepair(manifest, revision)!.report }
-      }
+        outcome: NonNullable<PluginConflictReport['startupOutcome']>,
+        recoveryResult: PluginConflictReport['recovery'] = 'repair_required'
+      ) => ({ report: session.repair(error, outcome, evidence(), recoveryResult) })
       const rollBack = () => {
-        update({ stage: 'rolling_back', status: 'in_progress', failureEvidence: evidence() })
-        return { rollback: { operationId, revision } }
+        session.update({
+          stage: 'rolling_back',
+          status: 'in_progress',
+          failureEvidence: evidence(),
+        })
+        return { rollback: { operationId, revision: session.revision }, pluginChange }
       }
 
       try {
@@ -1655,8 +1335,8 @@ export async function resumeInterruptedCandidateSwap(
               releases?: unknown
             }
           | undefined
-        const candidate = manifest.candidate as { candidateDigest?: string } | undefined
-        const lock = manifest.lock as { sha256?: string } | undefined
+        const candidate = session.manifest.candidate as { candidateDigest?: string } | undefined
+        const lock = session.manifest.lock as { sha256?: string } | undefined
         if (
           !receipt ||
           !candidate?.candidateDigest ||
@@ -1669,21 +1349,12 @@ export async function resumeInterruptedCandidateSwap(
             'STARTUP_HANDOFF_CANDIDATE_UNCONFIRMED',
             'Runtime 未确认实际候选及其锁定发行包。'
           )
-        const requestedInstalls = receipt.releases.map(
-          (item: { package?: string; version?: string } | null) => {
-            if (
-              typeof item?.package !== 'string' ||
-              typeof item.version !== 'string' ||
-              !item.package ||
-              !item.version
-            )
-              throw startupHandoffFailure(
-                'STARTUP_HANDOFF_CANDIDATE_UNCONFIRMED',
-                '候选中的发行包清单无法核对。'
-              )
-            const packageName = canonicalPackage(item.package)
-            return { packageName, pluginName: packageName, version: item.version }
-          }
+        // 来源是换入前绑定的插件集。部分换入时活动注册表可能已不对应候选。
+        const requestedInstalls = boundPluginReleases(
+          appRoot,
+          session.manifest,
+          receipt.releases,
+          preset
         )
         const failure = await readReleaseMetadata(
           handoffQuerySource(config, operationId, receipt, 'candidates'),
@@ -1703,7 +1374,12 @@ export async function resumeInterruptedCandidateSwap(
             ),
             'query_incomplete'
           )
-        if (metadata.yanksStatus === 'yanked') {
+        if (
+          metadata.yanksStatus === 'yanked' ||
+          requestedInstalls.some(item =>
+            metadata.excludedVersions[item.packageName]?.includes(item.version)
+          )
+        ) {
           if (hot) return rollBack()
           return repair(
             new OperationFailure(
@@ -1715,7 +1391,7 @@ export async function resumeInterruptedCandidateSwap(
             'unsolvable'
           )
         }
-        update({ status: 'in_progress', failureEvidence: evidence() })
+        session.update({ status: 'in_progress', failureEvidence: evidence() })
         const activated = verified.nextStage === 'verifying_boot' ? verified : await handoff.swap()
         const retained = activated.preservedPrevious as
           | { venvDir?: string; sourceDir?: string }
@@ -1723,17 +1399,25 @@ export async function resumeInterruptedCandidateSwap(
         if (
           !first &&
           (retained?.venvDir !== `runtime/previous/${operationId}/venv` ||
-            retained.sourceDir !== `runtime/previous/${operationId}/repo`)
+            (!pluginChange && retained.sourceDir !== `runtime/previous/${operationId}/repo`))
         )
           throw startupHandoffFailure(
             'STARTUP_HANDOFF_SWAP_UNCONFIRMED',
             'Runtime 未确认保留本次换入前的环境和源码。'
           )
-        update({ stage: 'verifying_boot', preservedPrevious: activated.preservedPrevious })
+        session.update({ stage: 'verifying_boot', preservedPrevious: activated.preservedPrevious })
       } catch (error) {
         signal.throwIfAborted()
         await ensureInstallerIdle(appRoot)
-        if (hot) return rollBack()
+        if (
+          hot &&
+          !(
+            error instanceof OperationFailure &&
+            error.retryable &&
+            error.code === 'DIRECTORY_OCCUPIED'
+          )
+        )
+          return rollBack()
         const failure =
           error instanceof OperationFailure
             ? error
@@ -1747,7 +1431,7 @@ export async function resumeInterruptedCandidateSwap(
           ? await backend.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, true, {
               requireBusinessReady: true,
             })
-          : await startHandoffBackend(backend, operationId, manifest)
+          : await startHandoffBackend(backend, operationId, session.manifest)
         signal.throwIfAborted()
         if (!started.success)
           throw startupHandoffFailure(
@@ -1757,8 +1441,8 @@ export async function resumeInterruptedCandidateSwap(
       } catch (error) {
         const stopped = await backend.stopBackend()
         if (!stopped.success || signal.aborted) throw error
-        if (hot) return rollBack()
-        let recoveryResult = 'repair_required'
+        if (hot || pluginChange) return rollBack()
+        let recoveryResult: PluginConflictReport['recovery'] = 'repair_required'
         if (!first) {
           rollBack()
           const recovered = await handoff.recover()
@@ -1775,11 +1459,7 @@ export async function resumeInterruptedCandidateSwap(
         return repair(failure, 'startup_failed', recoveryResult)
       }
       try {
-        update({ stage: 'completed', status: 'ready' })
-        saveVersion?.()
-        await archiveCompletedHandoff(appRoot, { operationId, revision }, handoff, assertHeld)
-        signal.throwIfAborted()
-        await backend.activateAfterHandoff()
+        await session.settleAndActivate(appRoot, handoff, backend, signal, saveVersion)
       } catch (error) {
         const stopped = await backend.stopBackend()
         if (!stopped.success)
@@ -1792,7 +1472,9 @@ export async function resumeInterruptedCandidateSwap(
     }
   )
   if (result && 'rollback' in result)
-    return recoverInterruptedHotUpdate(runtime, config, result.rollback, signal, backend)
+    return result.pluginChange
+      ? recoverPluginChange(runtime, config, result.rollback, signal, backend)
+      : recoverInterruptedHotUpdate(runtime, config, result.rollback, signal, backend)
   return result?.report
 }
 
@@ -1897,7 +1579,8 @@ export async function recoverInterruptedFullUpgrade(
 function startHandoffBackend(
   backend: HandoffBackend,
   operationId: string,
-  manifest: Record<string, unknown>
+  manifest: Record<string, unknown>,
+  restoreManifest?: string
 ) {
   const process = manifest.processHandoff as
     | { oldBackend?: { timedResumeFrom?: string } }
@@ -1906,6 +1589,7 @@ function startHandoffBackend(
   return backend.startForHandoff(
     {
       AUTO_MAS_OPERATION_ID: operationId,
+      ...(restoreManifest ? { AUTO_MAS_RESTORE_MANIFEST: restoreManifest } : {}),
       AUTO_MAS_START_REASON: 'update_restart',
       AUTO_MAS_TIMED_RESUME_FROM: Number.isFinite(timedResumeFrom)
         ? new Date(timedResumeFrom).toISOString()
@@ -1940,211 +1624,252 @@ export async function applyPreparedHotUpdate(
         const baseline = manifest.baseline as Record<string, unknown> | undefined
         const lock = manifest.lock as Record<string, unknown> | undefined
         const candidate = manifest.candidate as Record<string, unknown> | undefined
-        const decisions = manifest.userDecisions as { confirmedAt?: string } | undefined
-        if (
-          manifest.kind !== 'same_sdk_hot_update' ||
-          !(
-            (manifest.stage === 'handoff_pending' && manifest.status === 'waiting_handoff') ||
-            (manifest.stage === 'backing_up' && manifest.status === 'in_progress')
-          ) ||
-          typeof target?.sdkVersion !== 'string' ||
-          typeof target.targetSourceCommit !== 'string' ||
-          typeof target.platform !== 'string' ||
-          typeof target.pythonVersion !== 'string' ||
-          baseline?.appVersion !== target.appVersion ||
-          baseline?.sdkVersion !== target.sdkVersion ||
-          typeof baseline?.sourceCommit !== 'string' ||
-          baseline.sourceCommit === target.targetSourceCommit ||
-          lock?.path !== `runtime-state/operations/${operationId}/native.uv.lock` ||
-          typeof lock.sha256 !== 'string' ||
-          !/^[0-9a-f]{64}$/.test(lock.sha256) ||
-          lock.preservedVerbatim !== true ||
-          candidate?.venvDir !== `runtime/candidates/${operationId}/venv` ||
-          candidate.stagedSourceDir !== `runtime/candidates/${operationId}/repo` ||
-          typeof candidate.candidateDigest !== 'string' ||
-          !/^sha256:[0-9a-f]{64}$/.test(candidate.candidateDigest) ||
-          !Number.isFinite(Date.parse(decisions?.confirmedAt ?? ''))
-        )
-          throw startupHandoffFailure(
-            'STARTUP_HOTUPDATE_CANDIDATE_INVALID',
-            '热更候选或确认记录不完整，请重新预检。'
+        let revision = checkpoint.revision
+        let pending = manifest
+        try {
+          const decisions = manifest.userDecisions as { confirmedAt?: string } | undefined
+          if (
+            manifest.kind !== 'same_sdk_hot_update' ||
+            !(
+              (manifest.stage === 'handoff_pending' && manifest.status === 'waiting_handoff') ||
+              (manifest.stage === 'backing_up' &&
+                (manifest.status === 'in_progress' || manifest.status === 'needs_repair'))
+            ) ||
+            typeof target?.sdkVersion !== 'string' ||
+            typeof target.targetSourceCommit !== 'string' ||
+            typeof target.platform !== 'string' ||
+            typeof target.pythonVersion !== 'string' ||
+            baseline?.appVersion !== target.appVersion ||
+            baseline?.sdkVersion !== target.sdkVersion ||
+            typeof baseline?.sourceCommit !== 'string' ||
+            baseline.sourceCommit === target.targetSourceCommit ||
+            lock?.path !== `runtime-state/operations/${operationId}/native.uv.lock` ||
+            typeof lock.sha256 !== 'string' ||
+            !/^[0-9a-f]{64}$/.test(lock.sha256) ||
+            lock.preservedVerbatim !== true ||
+            candidate?.venvDir !== `runtime/candidates/${operationId}/venv` ||
+            candidate.stagedSourceDir !== `runtime/candidates/${operationId}/repo` ||
+            typeof candidate.candidateDigest !== 'string' ||
+            !/^sha256:[0-9a-f]{64}$/.test(candidate.candidateDigest) ||
+            !Number.isFinite(Date.parse(decisions?.confirmedAt ?? ''))
           )
-        if (isSkippedHotUpdate(appRoot, target.targetSourceCommit))
-          throw startupHandoffFailure('STARTUP_HOTUPDATE_SKIPPED', '本提交已回退，请重新检查更新。')
-
-        await handoff.verifyTakeover()
-        signal.throwIfAborted()
-        const workspace = await runtime.run(['workspace', 'check'])
-        const environment = await runtime.baselineDigest()
-        const source = resolveSolverPython(config)
-        const current = await readHotUpdateBaseline(source, signal)
-        if (
-          !workspace.success ||
-          workspace.protocolErrors.length ||
-          workspace.result.details.healthy !== true ||
-          workspace.result.details.version !== baseline.appVersion ||
-          workspace.result.details.commit !== baseline.sourceCommit ||
-          !environment.success ||
-          environment.protocolErrors.length ||
-          environment.result.details.environmentDigest !== baseline.environmentDigest ||
-          current.sdkVersion !== baseline.sdkVersion ||
-          current.installedPluginsDigest !== baseline.installedPluginsDigest
-        )
-          throw startupHandoffFailure(
-            'STARTUP_HOTUPDATE_BASELINE_CHANGED',
-            '现役源码或插件基线已变化，请重新预检并确认。'
-          )
-
-        const verified = await runtime.verifyCandidate({
-          operationId,
-          expectedDigest: candidate.candidateDigest,
-        })
-        const receipt = verified.result.details
-        if (
-          !verified.success ||
-          verified.exitCode !== 0 ||
-          verified.protocolErrors.length ||
-          verified.hello.operationId !== operationId ||
-          verified.result.operationId !== operationId ||
-          receipt.operationId !== operationId ||
-          receipt.verified !== true ||
-          receipt.candidateDigest !== candidate.candidateDigest ||
-          receipt.lockSha256 !== lock.sha256 ||
-          receipt.targetSourceCommit !== target.targetSourceCommit ||
-          receipt.stagedSourceDir !== candidate.stagedSourceDir ||
-          receipt.sdkVersion !== target.sdkVersion ||
-          receipt.platform !== target.platform ||
-          receipt.pythonVersion !== target.pythonVersion ||
-          !Array.isArray(receipt.wheels)
-        )
-          throw startupHandoffFailure(
-            'STARTUP_HOTUPDATE_CANDIDATE_INVALID',
-            'Runtime 核验的候选与已确认方案不一致。'
-          )
-
-        const requestedInstalls = []
-        for (const wheel of receipt.wheels) {
-          if (typeof wheel?.package !== 'string' || typeof wheel.version !== 'string')
             throw startupHandoffFailure(
               'STARTUP_HOTUPDATE_CANDIDATE_INVALID',
-              '候选锁缺少有效的包版本。'
+              '热更候选或确认记录不完整，请重新预检。'
             )
-          const pluginName = current.packages.get(canonicalPackage(wheel.package))
-          if (pluginName)
-            requestedInstalls.push({
-              pluginName,
-              packageName: wheel.package,
-              version: wheel.version,
-            })
-        }
-        const previous = manifest.failureEvidence as
-          | { excludedVersions?: Record<string, string[]> }
-          | undefined
-        const metadata: ReleaseMetadata = {
-          excludedVersions: Object.assign(Object.create(null), previous?.excludedVersions),
-        }
-        const failure = await readReleaseMetadata(
-          source,
-          metadata,
-          { checkYanks: true, requestedInstalls },
-          signal
-        )
-        signal.throwIfAborted()
-        const evidence = {
-          ...previous,
-          excludedVersions: metadata.excludedVersions,
-          t02YanksStatus: metadata.yanksStatus ?? 'incomplete',
-        }
-        const exclusions = Object.keys(metadata.excludedVersions)
-          .sort()
-          .map(name => [name, metadata.excludedVersions[name]])
-        const revokedDigest =
-          'sha256:' + createHash('sha256').update(JSON.stringify(exclusions), 'utf8').digest('hex')
-        if (
-          failure ||
-          metadata.yanksStatus !== 'ok' ||
-          revokedDigest !== baseline.revocationSnapshotDigest
-        ) {
-          replaceCheckpoint(
-            file,
-            checkpoint.revision,
-            { ...manifest, failureEvidence: evidence },
-            assertHeld
-          )
-          throw new OperationFailure(
-            failure?.code ?? 'STARTUP_HOTUPDATE_YANKS_CHANGED',
-            'startup.handoff',
-            failure?.retryable ?? false,
-            failure?.message ?? '撤包状态已变化，请重新预检并确认。'
-          )
-        }
-        await ensureInstallerIdle(appRoot)
-        signal.throwIfAborted()
-        const backingUp = {
-          ...manifest,
-          status: 'in_progress',
-          stage: 'backing_up',
-          failureEvidence: evidence,
-        }
-        let revision = replaceCheckpoint(file, checkpoint.revision, backingUp, assertHeld)
-        const backup = await handoff.quiescentBackup('same_sdk_hot_update')
-        await ensureInstallerIdle(appRoot)
-        signal.throwIfAborted()
-        const rechecked = await readHotUpdateBaseline(source, signal)
-        if (
-          backup.restoreRequiredBeforeConfigLoad !== true ||
-          rechecked.sdkVersion !== current.sdkVersion ||
-          rechecked.installedPluginsDigest !== current.installedPluginsDigest
-        )
-          throw startupHandoffFailure(
-            'STARTUP_HOTUPDATE_BASELINE_CHANGED',
-            '无法确认备份后的插件基线仍可回退。'
-          )
-        await ensureInstallerIdle(appRoot)
-        signal.throwIfAborted()
-        const swapping = { ...backingUp, stage: 'swapping', backup }
-        revision = replaceCheckpoint(file, revision, swapping, assertHeld)
-        const swapped = await handoff.swap()
-        const preserved = swapped.preservedPrevious as
-          | { venvDir?: string; sourceDir?: string }
-          | undefined
-        if (
-          preserved?.venvDir !== `runtime/previous/${operationId}/venv` ||
-          preserved.sourceDir !== `runtime/previous/${operationId}/repo`
-        )
-          throw startupHandoffFailure(
-            'STARTUP_HOTUPDATE_SWAP_UNCONFIRMED',
-            'Runtime 未确认保留本次热更的旧环境和源码。'
-          )
-        const verifying = {
-          ...swapping,
-          stage: 'verifying_boot',
-          preservedPrevious: swapped.preservedPrevious,
-        }
-        revision = replaceCheckpoint(file, revision, verifying, assertHeld)
-        signal.throwIfAborted()
-        backendStartAttempted = true
-        const started = await startHandoffBackend(backend, operationId, manifest)
-        signal.throwIfAborted()
-        if (!started.success) {
-          const stopped = await backend.stopBackend()
-          if (!stopped.success)
+          if (isSkippedHotUpdate(appRoot, target.targetSourceCommit))
             throw startupHandoffFailure(
-              'STARTUP_HOTUPDATE_BACKEND_UNSETTLED',
-              stopped.error ?? '无法确认新后端已退出。'
+              'STARTUP_HOTUPDATE_SKIPPED',
+              '本提交已回退，请重新检查更新。'
             )
-          backendStartAttempted = false
-          return { operationId, revision }
+
+          await handoff.verifyTakeover()
+          signal.throwIfAborted()
+          const workspace = await runtime.run(['workspace', 'check'])
+          const environment = await runtime.baselineDigest()
+          const source = resolveSolverPython(config)
+          const current = await readHotUpdateBaseline(source, signal)
+          if (
+            !workspace.success ||
+            workspace.protocolErrors.length ||
+            workspace.result.details.healthy !== true ||
+            workspace.result.details.version !== baseline.appVersion ||
+            workspace.result.details.commit !== baseline.sourceCommit ||
+            !environment.success ||
+            environment.protocolErrors.length ||
+            environment.result.details.environmentDigest !== baseline.environmentDigest ||
+            current.sdkVersion !== baseline.sdkVersion ||
+            current.installedPluginsDigest !== baseline.installedPluginsDigest
+          )
+            throw startupHandoffFailure(
+              'STARTUP_HOTUPDATE_BASELINE_CHANGED',
+              '现役源码或插件基线已变化，请重新预检并确认。'
+            )
+
+          const verified = await runtime.verifyCandidate({
+            operationId,
+            expectedDigest: candidate.candidateDigest,
+          })
+          const receipt = verified.result.details
+          if (
+            !verified.success ||
+            verified.exitCode !== 0 ||
+            verified.protocolErrors.length ||
+            verified.hello.operationId !== operationId ||
+            verified.result.operationId !== operationId ||
+            receipt.operationId !== operationId ||
+            receipt.verified !== true ||
+            receipt.candidateDigest !== candidate.candidateDigest ||
+            receipt.lockSha256 !== lock.sha256 ||
+            receipt.targetSourceCommit !== target.targetSourceCommit ||
+            receipt.stagedSourceDir !== candidate.stagedSourceDir ||
+            receipt.sdkVersion !== target.sdkVersion ||
+            receipt.platform !== target.platform ||
+            receipt.pythonVersion !== target.pythonVersion ||
+            !Array.isArray(receipt.wheels)
+          )
+            throw startupHandoffFailure(
+              'STARTUP_HOTUPDATE_CANDIDATE_INVALID',
+              'Runtime 核验的候选与已确认方案不一致。'
+            )
+
+          const requestedInstalls = []
+          for (const wheel of receipt.wheels) {
+            if (typeof wheel?.package !== 'string' || typeof wheel.version !== 'string')
+              throw startupHandoffFailure(
+                'STARTUP_HOTUPDATE_CANDIDATE_INVALID',
+                '候选锁缺少有效的包版本。'
+              )
+            const pluginName = current.packages.get(canonicalPackage(wheel.package))
+            if (pluginName)
+              requestedInstalls.push({
+                pluginName,
+                packageName: wheel.package,
+                version: wheel.version,
+              })
+          }
+          const previous = manifest.failureEvidence as
+            | { excludedVersions?: Record<string, string[]> }
+            | undefined
+          const metadata: ReleaseMetadata = {
+            excludedVersions: Object.assign(Object.create(null), previous?.excludedVersions),
+          }
+          const failure = await readReleaseMetadata(
+            source,
+            metadata,
+            { checkYanks: true, requestedInstalls },
+            signal
+          )
+          signal.throwIfAborted()
+          const evidence = {
+            ...previous,
+            excludedVersions: metadata.excludedVersions,
+            t02YanksStatus: metadata.yanksStatus ?? 'incomplete',
+          }
+          const exclusions = Object.keys(metadata.excludedVersions)
+            .sort()
+            .map(name => [name, metadata.excludedVersions[name]])
+          const revokedDigest =
+            'sha256:' +
+            createHash('sha256').update(JSON.stringify(exclusions), 'utf8').digest('hex')
+          if (
+            failure ||
+            metadata.yanksStatus !== 'ok' ||
+            revokedDigest !== baseline.revocationSnapshotDigest
+          ) {
+            pending = { ...manifest, failureEvidence: evidence }
+            throw new OperationFailure(
+              failure?.code ?? 'STARTUP_HOTUPDATE_YANKS_CHANGED',
+              'startup.handoff',
+              failure?.retryable ?? false,
+              failure?.message ?? '撤包状态已变化，请重新预检并确认。'
+            )
+          }
+          await ensureInstallerIdle(appRoot)
+          signal.throwIfAborted()
+          const backingUp = {
+            ...manifest,
+            status: 'in_progress',
+            stage: 'backing_up',
+            failureEvidence: evidence,
+          }
+          revision = replaceCheckpoint(file, checkpoint.revision, backingUp, assertHeld)
+          pending = backingUp
+          const backup = await handoff.quiescentBackup('same_sdk_hot_update')
+          await ensureInstallerIdle(appRoot)
+          signal.throwIfAborted()
+          const rechecked = await readHotUpdateBaseline(source, signal)
+          if (
+            backup.restoreRequiredBeforeConfigLoad !== true ||
+            rechecked.sdkVersion !== current.sdkVersion ||
+            rechecked.installedPluginsDigest !== current.installedPluginsDigest
+          )
+            throw startupHandoffFailure(
+              'STARTUP_HOTUPDATE_BASELINE_CHANGED',
+              '无法确认备份后的插件基线仍可回退。'
+            )
+          await ensureInstallerIdle(appRoot)
+          signal.throwIfAborted()
+          const swapping = {
+            ...backingUp,
+            stage: 'swapping',
+            backup,
+            candidate: {
+              ...candidate,
+              pluginPackages: requestedInstalls.map(item => item.packageName),
+            },
+          }
+          revision = replaceCheckpoint(file, revision, swapping, assertHeld)
+          pending = swapping
+          const swapped = await handoff.swap()
+          const preserved = swapped.preservedPrevious as
+            | { venvDir?: string; sourceDir?: string }
+            | undefined
+          if (
+            preserved?.venvDir !== `runtime/previous/${operationId}/venv` ||
+            preserved.sourceDir !== `runtime/previous/${operationId}/repo`
+          )
+            throw startupHandoffFailure(
+              'STARTUP_HOTUPDATE_SWAP_UNCONFIRMED',
+              'Runtime 未确认保留本次热更的旧环境和源码。'
+            )
+          const verifying = {
+            ...swapping,
+            stage: 'verifying_boot',
+            preservedPrevious: swapped.preservedPrevious,
+          }
+          revision = replaceCheckpoint(file, revision, verifying, assertHeld)
+          pending = verifying
+          signal.throwIfAborted()
+          backendStartAttempted = true
+          const started = await startHandoffBackend(backend, operationId, manifest)
+          signal.throwIfAborted()
+          if (!started.success) {
+            const stopped = await backend.stopBackend()
+            if (!stopped.success)
+              throw startupHandoffFailure(
+                'STARTUP_HOTUPDATE_BACKEND_UNSETTLED',
+                stopped.error ?? '无法确认新后端已退出。'
+              )
+            backendStartAttempted = false
+            return { rollback: { operationId, revision } }
+          }
+          const completed = { ...verifying, stage: 'completed', status: 'ready' }
+          revision = replaceCheckpoint(file, revision, completed, assertHeld)
+          await archiveCompletedHandoff(appRoot, { operationId, revision }, handoff, assertHeld)
+          signal.throwIfAborted()
+          await backend.activateAfterHandoff()
+        } catch (error) {
+          if (signal.aborted || pending.stage === 'swapping' || pending.stage === 'verifying_boot')
+            throw error
+          await ensureInstallerIdle(appRoot)
+          const failure =
+            error instanceof OperationFailure
+              ? error
+              : new OperationFailure(
+                  'STARTUP_HOTUPDATE_FAILED',
+                  'candidate.verify',
+                  true,
+                  '热更预检失败，请重试。'
+                )
+          const outcome =
+            failure.code === 'YANK_QUERY_INCOMPLETE' ? 'query_incomplete' : 'prepare_failed'
+          return {
+            report: saveRepair(
+              file,
+              revision,
+              { ...pending, stage: 'backing_up' },
+              assertHeld,
+              failure,
+              outcome
+            ),
+          }
         }
-        const completed = { ...verifying, stage: 'completed', status: 'ready' }
-        revision = replaceCheckpoint(file, revision, completed, assertHeld)
-        await archiveCompletedHandoff(appRoot, { operationId, revision }, handoff, assertHeld)
-        signal.throwIfAborted()
-        await backend.activateAfterHandoff()
       }
     )
-    if (rollback)
-      return await recoverInterruptedHotUpdate(runtime, config, rollback, signal, backend)
+    if (rollback?.rollback)
+      return await recoverInterruptedHotUpdate(runtime, config, rollback.rollback, signal, backend)
+    return rollback?.report
   } catch (error) {
     if (backendStartAttempted) {
       const stopped = await backend.stopBackend()
@@ -2162,7 +1887,7 @@ export async function applyPreparedHotUpdate(
   }
 }
 
-/** 先核对旧注册表的发行版本，复核通过才允许 Runtime 换回原环境并还原数据。 */
+/** 先还原同批数据，只有恢复后的注册表通过撤包复核才允许启动旧环境。 */
 export async function recoverInterruptedHotUpdate(
   runtime: StartupHandoffRuntime,
   config: RuntimeLaunchConfig,
@@ -2181,7 +1906,7 @@ export async function recoverInterruptedHotUpdate(
       async (manifest, handoff, assertHeld) => {
         if (
           manifest.kind !== 'same_sdk_hot_update' ||
-          manifest.status !== 'in_progress' ||
+          (manifest.status !== 'in_progress' && manifest.status !== 'needs_repair') ||
           (manifest.stage !== 'verifying_boot' && manifest.stage !== 'rolling_back')
         )
           throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '热更交接已离开可恢复阶段。')
@@ -2207,9 +1932,9 @@ export async function recoverInterruptedHotUpdate(
 
         signal.throwIfAborted()
         const file = activeManifest(appRoot)
-        const rollingBack = { ...manifest, stage: 'rolling_back' }
+        const rollingBack = { ...manifest, stage: 'rolling_back', status: 'in_progress' }
         const rollbackStart =
-          manifest.stage === 'rolling_back'
+          manifest.stage === 'rolling_back' && manifest.status === 'in_progress'
             ? checkpoint.revision
             : replaceCheckpoint(file, checkpoint.revision, rollingBack, assertHeld)
         const verified = await handoff.verifyTakeover()
@@ -2218,10 +1943,32 @@ export async function recoverInterruptedHotUpdate(
         const metadata: ReleaseMetadata = {
           excludedVersions: Object.assign(Object.create(null), previous?.excludedVersions),
         }
+        const source = handoffQuerySource(config, checkpoint.operationId, verified, 'previous')
+        await ensureInstallerIdle(appRoot)
+        assertHeld()
+        assertCheckpoint(file, rollbackStart)
+        try {
+          await restoreStartupData(source, appRoot, checkpoint.operationId)
+        } catch {
+          return saveRepair(
+            file,
+            rollbackStart,
+            rollingBack,
+            assertHeld,
+            new OperationFailure(
+              'STARTUP_RESTORE_FAILED',
+              'rolling_back',
+              true,
+              '还原同批数据失败，请重试。'
+            ),
+            'startup_failed'
+          )
+        }
+        signal.throwIfAborted()
         const failure = await readReleaseMetadata(
-          handoffQuerySource(config, checkpoint.operationId, verified, 'previous'),
+          source,
           metadata,
-          { checkYanks: true, rollback: { appRoot, operationId: checkpoint.operationId } },
+          { checkYanks: true },
           AbortSignal.any([signal, AbortSignal.timeout(80_000)])
         )
         signal.throwIfAborted()
@@ -2231,32 +1978,42 @@ export async function recoverInterruptedHotUpdate(
           ...previous,
           excludedVersions: metadata.excludedVersions,
           t02YanksStatus: metadata.yanksStatus ?? 'incomplete',
-          rollbackYanksStatus: metadata.yanksStatus ?? 'incomplete',
         }
         if (failure || metadata.yanksStatus !== 'ok') {
-          replaceCheckpoint(
+          return saveRepair(
             file,
             rollbackStart,
             { ...rollingBack, failureEvidence: evidence },
-            assertHeld
-          )
-          throw new OperationFailure(
-            failure?.code ?? 'STARTUP_HOTUPDATE_ROLLBACK_REVOKED',
-            'startup.handoff',
-            failure?.retryable ?? false,
-            failure?.message ?? '回退环境包含已撤回的插件版本，已保留原操作和备份。'
+            assertHeld,
+            new OperationFailure(
+              failure?.code ?? 'STARTUP_HOTUPDATE_ROLLBACK_REVOKED',
+              'rolling_back',
+              failure?.retryable ?? true,
+              failure?.message ?? '回退环境包含已撤回的插件版本，已保留原操作和备份。'
+            ),
+            failure ? 'query_incomplete' : 'unsolvable'
           )
         }
         const rollback = { ...rollingBack, failureEvidence: evidence }
         const revision = replaceCheckpoint(file, rollbackStart, rollback, assertHeld)
-        const result = await handoff.recoverStartup()
+        const result = await handoff.recover()
+        if (
+          result.recoveryResult !== 'restored_previous' ||
+          typeof result.restoreManifest !== 'string'
+        )
+          throw startupHandoffFailure('STARTUP_HANDOFF_RECOVERY_UNCONFIRMED', '未确认恢复原环境。')
         assertHeld()
         assertCheckpoint(file, revision)
         recordSkippedCommit(file, checkpoint.operationId, result.skippedCommit)
         await ensureInstallerIdle(appRoot)
         signal.throwIfAborted()
         backendStartAttempted = true
-        const started = await startHandoffBackend(backend, checkpoint.operationId, manifest)
+        const started = await startHandoffBackend(
+          backend,
+          checkpoint.operationId,
+          manifest,
+          result.restoreManifest
+        )
         signal.throwIfAborted()
         if (started.success) {
           const completed = {
@@ -2323,66 +2080,6 @@ export async function recoverInterruptedHotUpdate(
       `暂时无法恢复中断的热更：${error instanceof Error ? error.message : String(error)}`
     )
   }
-}
-
-/** 恢复已完成但未归档的检查点。在本轮业务启动前核对旧记录并完成结算。 */
-export async function settleStartupHandoff(
-  runtime: StartupHandoffRuntime,
-  appRoot: string,
-  dataRoot: string,
-  completed: StartupCheckpoint,
-  saveVersion?: () => void
-) {
-  try {
-    await withStartupCheckpoint(
-      runtime,
-      appRoot,
-      dataRoot,
-      completed,
-      (_manifest, handoff, assertHeld) => {
-        saveVersion?.()
-        return archiveCompletedHandoff(appRoot, completed, handoff, assertHeld)
-      }
-    )
-  } catch (error) {
-    if (error instanceof OperationFailure) throw error
-    throw startupHandoffFailure(
-      'STARTUP_HANDOFF_SETTLEMENT_FAILED',
-      `暂时无法完成更新交接结算：${error instanceof Error ? error.message : String(error)}`
-    )
-  }
-}
-
-async function archiveCompletedHandoff(
-  appRoot: string,
-  completed: StartupCheckpoint,
-  handoff: OperationHandoff,
-  assertHeld: () => void
-) {
-  if (await handoff.settle())
-    throw startupHandoffFailure(
-      'STARTUP_HANDOFF_CLEANUP_PENDING',
-      '更新交接仍有资料等待清理，请重试。'
-    )
-  assertHeld()
-  const file = activeManifest(appRoot)
-  const history = join(dirname(file), 'history')
-  mkdirSync(history, { recursive: true })
-  if (
-    !lstatSync(history).isDirectory() ||
-    relative(join(realpathSync(dirname(file)), 'history'), realpathSync(history))
-  )
-    throw new Error('交接历史目录身份无效')
-  const archive = join(history, completed.operationId + '.json')
-  assertCheckpoint(file, completed.revision)
-  try {
-    linkSync(file, archive)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    if (!lstatSync(archive).isFile() || readFileSync(archive, 'utf8') !== completed.revision)
-      throw new Error('交接历史记录与当前记录不同')
-  }
-  unlinkSync(file)
 }
 
 /** 保留失败边界的事实；进程退出只能由本机 RuntimeClient 确认。 */

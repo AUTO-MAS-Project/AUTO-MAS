@@ -1702,3 +1702,33 @@ def test_equivalent_target_release_label_can_use_current_host_lock(tmp_path):
         requirement.startswith("fastapi==")
         for requirement in result["solverInput"]["hostConstraints"]
     )
+
+
+def test_baseline_cli_returns_bound_digest_and_plugin_packages(tmp_path):
+    host = tmp_path / "host"
+    _write_dist(host, package_name="auto-mas-core", version="5.5.0")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "app.plugin.solver_input",
+            "--baseline",
+            "--repo-root",
+            str(tmp_path),
+            "--data-root",
+            str(tmp_path),
+            "--host-site",
+            str(host),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(result.stdout) == {
+        "status": "ok",
+        "sdkVersion": "5.5.0",
+        "packages": [],
+        "installedPluginsDigest": "sha256:" + hashlib.sha256(b"[]").hexdigest(),
+    }

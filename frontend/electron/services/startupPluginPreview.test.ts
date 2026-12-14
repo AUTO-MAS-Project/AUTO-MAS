@@ -14,6 +14,7 @@ const boundary = vi.hoisted(() => ({
   stop: vi.fn(),
 }))
 
+vi.mock('./updateStaging', () => ({ isPreviousHandoffOwnerAlive: async () => false }))
 vi.mock('./runtime', () => ({
   createCommandId: () => '01K9T1S000B2C3D4E5F6G7H8J9',
   readSolverInputPreview: boundary.read,
@@ -25,6 +26,7 @@ vi.mock('./runtime', () => ({
   }),
   solvePluginPreview: boundary.solve,
   createRuntimeClient: () => ({
+    withOperationLease: <T>(action: (held: () => void) => Promise<T>) => action(vi.fn()),
     run: boundary.run,
     stop: boundary.stop,
   }),
@@ -101,7 +103,8 @@ it('退出修复清理暂存源码后，重开仍按原目标提交预检', asyn
     expect.objectContaining({
       target: expect.objectContaining({ targetSourceCommit: record.target.targetSourceCommit }),
     }),
-    expect.any(AbortSignal)
+    expect.any(AbortSignal),
+    undefined
   )
 })
 
@@ -143,9 +146,18 @@ it('reads the startup report and previews an explicit selection through the loca
       confirmedUninstalls: ['mumu'],
       excludedVersions: record.failureEvidence.excludedVersions,
     }),
-    expect.any(AbortSignal)
+    expect.any(AbortSignal),
+    undefined
   )
   expect(await readFile(manifest)).toEqual(original)
+  await expect(service.confirm(id, 'stale')).rejects.toThrow('修复预览已失效')
+  await service.confirm(id, '01K9T1S000B2C3D4E5F6G7H8J9')
+  expect(JSON.parse(await readFile(manifest, 'utf8'))).toMatchObject({
+    operationId: id,
+    userDecisions: { confirmedUninstalls: ['mumu'] },
+    failureEvidence: { retryable: true },
+  })
+  await expect(service.confirm(id, '01K9T1S000B2C3D4E5F6G7H8J9')).rejects.toThrow('修复预览已失效')
 })
 
 it('retries without uninstalls only while the latest outcome is query incomplete', async () => {
@@ -195,7 +207,8 @@ it('retries without uninstalls only while the latest outcome is query incomplete
       hostConstraints: ['httpx==0.28.1'],
       confirmedUninstalls: [],
     }),
-    expect.any(AbortSignal)
+    expect.any(AbortSignal),
+    undefined
   )
 })
 

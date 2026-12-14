@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import site
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,8 @@ from .runtime.solver_input import (
     SolverInputError,
     SolverInputRequest,
     build_offline_solver_input,
+    read_registry_records_from_file,
+    resolve_target_sdk,
 )
 
 
@@ -32,6 +36,9 @@ def _load_json_arg(raw: str) -> Any:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--baseline", action="store_true", help="只读取当前 SDK、插件基线和发行包名单"
+    )
     parser.add_argument(
         "--data-root",
         type=Path,
@@ -111,10 +118,58 @@ def _overrides(**options: Any) -> dict[str, Any]:
     return {key: value for key, value in options.items() if value is not None}
 
 
+def _baseline(
+    data_root: Path, repo_root: Path, host_sites: list[Path] | None
+) -> dict[str, Any]:
+    sdk = resolve_target_sdk(
+        repo_root=repo_root,
+        host_site_dirs=tuple(host_sites or map(Path, site.getsitepackages())),
+    )
+    records = read_registry_records_from_file(data_root / "config/plugin_registry.yaml")
+    # 保持已有交接记录中已确认的插件摘要编码，包含本地插件与停用项。
+    rows = sorted(
+        (
+            item.plugin_name,
+            item.package_name,
+            item.version,
+            item.source,
+            item.enabled,
+            item.import_name,
+            item.code_drift,
+            sorted(item.requires_dist),
+            sorted(item.requires),
+            item.config_types,
+        )
+        for item in records
+        if item.source in ("installed", "local")
+        and item.code_drift != "package_removed"
+    )
+    encoded = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()
+    return {
+        "status": "ok",
+        "sdkVersion": str(sdk.version),
+        "installedPluginsDigest": "sha256:" + hashlib.sha256(encoded).hexdigest(),
+        "packages": [
+            {"packageName": row[1], "pluginName": row[0]}
+            for row in rows
+            if row[3] == "installed"
+        ],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.baseline:
+            print(
+                json.dumps(
+                    _baseline(
+                        args.data_root, args.repo_root or Path.cwd(), args.host_site
+                    )
+                )
+            )
+            return 0
         payload: dict[str, Any] = {}
         if args.request is not None:
             loaded = _load_json_arg(args.request)

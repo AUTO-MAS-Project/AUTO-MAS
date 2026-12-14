@@ -170,7 +170,6 @@ export type OperationCommand =
   | 'backup-quiescent'
   | 'swap'
   | 'recover'
-  | 'recover-startup'
   | 'settle'
   | 'discard-candidate'
 

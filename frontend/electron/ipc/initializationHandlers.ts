@@ -148,7 +148,7 @@ async function runStageViaRuntime(
 ): Promise<RuntimeStageOutcome> {
   const initService = getInitService()
   const guarded = await initService.checkManagedDesktopStartup()
-  if (guarded) throw new Error(guarded.error ?? '未完成的更新交接需要先处理。')
+  if (guarded) return { ...guarded, failedStage: guarded.success ? undefined : stage }
   return initService.runEnvironmentOperation(() =>
     initService.retryStageViaRuntime(
       stage,

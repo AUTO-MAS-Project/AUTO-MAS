@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs'
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { OperationFailure } from './operationHandoffService'
+import type { RuntimeSolverSource } from './runtime/client'
 import { compareVersions } from './updateVersion'
 import { canonicalPackage, type PluginPreviewTarget } from './runtime/pluginConflictReport'
 
@@ -89,7 +90,8 @@ export async function readInstalledStartupSdk(
 export async function readStartupInstalledPreset(
   appRoot: string,
   version: string,
-  initializedVersion?: string
+  initializedVersion?: string,
+  verifyBinaries = true
 ) {
   if (initializedVersion && compareVersions(initializedVersion, version) === 0) return
   try {
@@ -139,9 +141,10 @@ export async function readStartupInstalledPreset(
     )
       throw invalidPreset()
 
-    for (const file of ['AUTO-MAS.exe', 'resources/auto-mas-runtime.exe']) {
-      if ((await hashInstalledFile(root, file)) !== hashes[file]) throw invalidPreset()
-    }
+    if (verifyBinaries)
+      for (const file of ['AUTO-MAS.exe', 'resources/auto-mas-runtime.exe']) {
+        if ((await hashInstalledFile(root, file)) !== hashes[file]) throw invalidPreset()
+      }
     const files = new Map<string, Buffer>()
     for (const name of [CATALOG, ...INPUT_FILES]) {
       const bytes = await optionalFile(
@@ -173,6 +176,22 @@ export async function readStartupInstalledPreset(
       evidence.lockSha256 !== lockSha256 ||
       typeof evidence.solverInputDigest !== 'string' ||
       !/^sha256:[a-f0-9]{64}$/.test(evidence.solverInputDigest)
+    )
+      throw invalidPreset()
+    const strings = (values: unknown): values is string[] =>
+      Array.isArray(values) && values.every(value => typeof value === 'string')
+    const { hostDependencies, hostConstraints, sources } = solver
+    if (
+      solver.schemaVersion !== 1 ||
+      !strings(solver.sdkPinnedPackages) ||
+      !strings(hostDependencies) ||
+      (hostConstraints !== undefined && !strings(hostConstraints)) ||
+      (sources !== undefined &&
+        (!Array.isArray(sources) ||
+          !sources.every(
+            (source: RuntimeSolverSource) =>
+              typeof source?.key === 'string' && typeof source.simpleUrl === 'string'
+          )))
     )
       throw invalidPreset()
     const pins = new Set(solver.sdkPinnedPackages)
@@ -215,6 +234,11 @@ export async function readStartupInstalledPreset(
       receiptSha256: expected,
       lockSha256,
       files,
+      solverHost: {
+        hostDependencies,
+        hostConstraints: hostConstraints as string[] | undefined,
+        sources: sources as RuntimeSolverSource[] | undefined,
+      },
       requestedInstalls,
       originAppVersion: initializedVersion && releaseTag(initializedVersion),
     }

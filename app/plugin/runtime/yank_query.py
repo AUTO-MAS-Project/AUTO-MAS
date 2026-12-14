@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from zipfile import BadZipFile
 
 import httpx
 import yaml
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from app.core.operation_restore import read_hot_update_rollback_registry
-
 from .market_index import release_yanked
-from .registry_read import installed_release, registry_document_infos, registry_infos
+from .registry_read import installed_release, registry_infos
 
 _PYPI_INDEX = "https://pypi.org/simple/"
 
@@ -87,36 +84,6 @@ async def query_yanks(
         result = await query_package_yanks(client, set(), excluded_versions)
         return dict(result, status="incomplete", reason="invalid_registry")
     return await query_package_yanks(client, packages, excluded_versions)
-
-
-async def query_rollback_yanks(
-    client: httpx.AsyncClient,
-    app_root: Path,
-    data_root: Path,
-    operation_id: str,
-    excluded_versions: dict[str, list[str]],
-) -> dict:
-    try:
-        registry = read_hot_update_rollback_registry(app_root, data_root, operation_id)
-        entries = () if registry is None else registry_document_infos(registry)
-        releases = {
-            release
-            for info in entries
-            if (release := installed_release(info)) is not None
-        }
-    except (
-        OSError,
-        BadZipFile,
-        UnicodeError,
-        yaml.YAMLError,
-        KeyError,
-        TypeError,
-        ValueError,
-        RuntimeError,
-    ):
-        result = await query_package_yanks(client, set(), excluded_versions)
-        return dict(result, status="incomplete", reason="invalid_rollback_registry")
-    return await query_package_yanks(client, releases, excluded_versions)
 
 
 async def query_package_yanks(

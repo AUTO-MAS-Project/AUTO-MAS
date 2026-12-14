@@ -13,6 +13,7 @@
         :request-preview="repairPreview && !repairUnsupported ? previewRepair : undefined"
         :busy="previewing || updating"
         :allow-empty-retry="canRetryQuery"
+        @selection-changed="confirmationId = undefined"
         :changes="repairPreview && 'changes' in repairPreview ? repairPreview.changes : undefined"
       />
       <p v-else-if="message" class="failure-message">{{ message }}</p>
@@ -21,12 +22,16 @@
       <p v-if="updateHint" class="failure-message">{{ updateHint }}</p>
 
       <div class="failure-actions">
-        <a-button v-if="storedReport" @click="exitRepair">
+        <a-button v-if="storedReport || startupBlocked" @click="exitRepair">
           {{ t('bootstrap.pluginConflict.exitRepair') }}
         </a-button>
         <a-button
           v-if="
-            storedReport && canRetryQuery && !repairUnsupported && !repairPreview?.choices.length
+            storedReport &&
+            canRetryQuery &&
+            !repairUnsupported &&
+            repairPreview &&
+            !repairPreview.choices.length
           "
           :loading="previewing"
           :disabled="updating"
@@ -39,8 +44,8 @@
           :key="action.kind"
           :type="index === 0 ? 'primary' : 'text'"
           :loading="action.kind === 'run-doctor' && doctorRunning"
-          :disabled="updating && action.kind !== 'open-log'"
-          @click="emit('action', action.kind)"
+          :disabled="(updating || previewing) && action.kind !== 'open-log'"
+          @click="runAction(action.kind)"
         >
           {{ t(action.labelKey) }}
         </a-button>
@@ -142,6 +147,7 @@ interface Props {
   doctorChecks?: RuntimeDoctorCheck[] | null
   doctorRunning?: boolean
   runtimeMode?: RuntimeInitMode
+  startupBlocked?: boolean
   showSkipButton?: boolean
   /** 有排障文档可看时给出链接，目前只有后端启动段有。 */
   docsUrl?: string
@@ -185,11 +191,34 @@ const canRetryQuery = computed(() => {
   if (!result) return storedReport.value?.outcome === 'query_incomplete'
   return 'report' in result && result.report?.outcome === 'query_incomplete'
 })
-const availableActions = computed(() =>
-  storedReport.value
-    ? props.failureActions.filter(action => action.kind === 'open-log')
-    : props.failureActions
-)
+const confirmationId = ref<string>()
+const availableActions = computed(() => {
+  const report = storedReport.value
+  if (!report) return props.failureActions
+  const actions = props.failureActions.filter(action => action.kind === 'open-log')
+  if (confirmationId.value)
+    actions.unshift({ kind: 'retry', labelKey: 'bootstrap.pluginConflict.confirmRepair' })
+  else if (report.retryable)
+    actions.unshift({ kind: 'retry', labelKey: 'bootstrap.init.step.retry' })
+  return actions
+})
+async function runAction(kind: FailureActionKind) {
+  const id = storedReport.value?.operationId
+  if (kind === 'retry' && id && confirmationId.value) {
+    previewing.value = true
+    try {
+      await window.electronAPI.pluginStartupConfirm(id, confirmationId.value)
+      if (disposed) return
+    } catch {
+      previewMessage.value = t('bootstrap.pluginConflict.retryFailed')
+      return
+    } finally {
+      previewing.value = false
+      confirmationId.value = undefined
+    }
+  }
+  emit('action', kind)
+}
 const exitRepair = () => {
   const operationId = storedReport.value?.operationId
   if (operationId) return window.electronAPI.quitStartupRepair(operationId)
@@ -229,12 +258,14 @@ async function previewRepair(uninstalls?: string[]) {
   if (previewing.value || updating.value) return
   previewing.value = true
   previewMessage.value = ''
+  confirmationId.value = undefined
   try {
     const api = window.electronAPI
     const operationId = storedReport.value?.operationId
     const result = await api.pluginStartupPreview?.(operationId, uninstalls)
     if (disposed || !result) return
     repairPreview.value = result
+    if ('changes' in result) confirmationId.value = result.attemptId
     if ('availability' in result) {
       previewMessage.value = t('bootstrap.pluginConflict.runtimeUnsupported')
     } else if ('report' in result && result.report) {

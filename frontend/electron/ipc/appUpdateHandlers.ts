@@ -149,6 +149,10 @@ export function registerAppUpdateHandlers(options: {
       return repair.preview(operationId, uninstalls)
     }
   )
+  register('plugin-preview:startup-confirm', async (operationId: string, attemptId: string) => {
+    if (!options.ownsBackend() || startupDiscard) throw new Error('启动修复已退出')
+    await repair.confirm(operationId, attemptId)
+  })
   register('plugin-preview:startup-cancel', () => repair.cancel())
   register('plugin-preview:startup-quit', async (operationId: string) => {
     if (options.ownsBackend())

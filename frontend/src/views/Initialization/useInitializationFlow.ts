@@ -56,6 +56,7 @@ export function useInitializationFlow() {
     failureActions: FailureAction[]
     failureNotice: FailureNoticeKind | null
     failureLogs: string
+    startupBlocked?: boolean
     conflictReport?: NonNullable<RuntimeFailureFields['runtimeFailure']>['conflictReport']
     failureLogPath: string
     doctorChecks: RuntimeDoctorCheck[] | null
@@ -232,7 +233,8 @@ export function useInitializationFlow() {
       doctorChecks: state.doctorChecks,
       doctorRunning: state.doctorRunning,
       runtimeMode: runtimeMode.value,
-      showSkipButton: step.canSkip,
+      startupBlocked: state.startupBlocked,
+      showSkipButton: step.canSkip && !state.startupBlocked,
     }
   })
 
@@ -321,6 +323,13 @@ export function useInitializationFlow() {
     state.failureNotice = plan.notice
     state.failureLogs = failure.logs ?? ''
     state.conflictReport = failure.runtimeFailure?.conflictReport
+    state.startupBlocked =
+      !!state.conflictReport?.startupOutcome || failure.code?.startsWith('STARTUP_') === true
+    if (state.startupBlocked) {
+      state.failureActions = plan.actions.filter(action => action.kind === 'open-log')
+      if (failure.retryable || state.conflictReport?.retryable)
+        state.failureActions.unshift({ kind: 'retry', labelKey: 'bootstrap.init.step.retry' })
+    }
     state.failureLogPath = failure.logPath ?? ''
     state.doctorChecks = null
     state.doctorRunning = false
@@ -512,6 +521,7 @@ export function useInitializationFlow() {
   }
 
   function resetFailureState(state: StepState) {
+    state.startupBlocked = false
     state.conflictReport = undefined
     state.messageKey = undefined
     state.runtimeProgress = undefined
@@ -530,6 +540,7 @@ export function useInitializationFlow() {
   }
 
   async function handleSkip() {
+    if (currentState.value.startupBlocked) return
     recordRecoveryAction('skip')
     ensureAnalyticsAttempt()
     skippedStage = true
@@ -553,10 +564,12 @@ export function useInitializationFlow() {
     if (await continueAfterCurrentStep()) logger.info('跳过当前阶段后，初始化流程继续完成')
   }
 
+  const retryStartup = ref(false)
   async function handleRetry(rebuild = false) {
     ensureAnalyticsAttempt()
     const step = currentStep.value
     const state = stepStates.value[step.key]
+    retryStartup.value = step.key === 'backend' && !!state.startupBlocked
     resetFailureState(state)
 
     logger.info(`重试 ${step.key}${rebuild ? '（重建环境）' : ''}`)
@@ -614,11 +627,13 @@ export function useInitializationFlow() {
     state.status = 'failed'
     state.messageKey = undefined
     state.message = errorMessage
+    applyFailure(state, 'backend', failure)
 
     if (
-      failure.code === 'DEPENDENCY_SYNC_FAILED' ||
-      failure.code === 'ENVIRONMENT_BROKEN' ||
-      (runtimeMode.value === 'managed' && canRestoreWorkspace(failure.code))
+      !state.startupBlocked &&
+      (failure.code === 'DEPENDENCY_SYNC_FAILED' ||
+        failure.code === 'ENVIRONMENT_BROKEN' ||
+        (runtimeMode.value === 'managed' && canRestoreWorkspace(failure.code)))
     ) {
       // 启动时应用后台更新也可能需要修复依赖，复用安装阶段的失败处置。
       state.status = 'waiting'
@@ -828,6 +843,7 @@ export function useInitializationFlow() {
   })
 
   return {
+    retryStartup,
     currentStep,
     failureProps,
     flowKind,

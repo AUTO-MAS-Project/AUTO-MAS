@@ -165,37 +165,6 @@ def _verified_archive(data_root: Path, backup: dict):
             yield archive
 
 
-def read_hot_update_rollback_registry(
-    app_root: Path, data_root: Path, operation_id: str
-) -> str | None:
-    """读取回退快照中的注册表，避开新环境改写后的实时配置。"""
-    archive_name(operation_id)
-    record = _record(app_root / "runtime-state/operations/active.json")
-    if (
-        record.get("kind") != "same_sdk_hot_update"
-        or record.get("status") != "in_progress"
-        or record.get("stage") not in ("verifying_boot", "rolling_back")
-    ):
-        raise ValueError("Operation is not eligible for hot update rollback")
-    backup = _verified_backup(record, operation_id)
-    with _verified_archive(data_root, backup) as archive:
-        entries = validate_entries(archive)
-        registry = next(
-            (
-                name
-                for name in entries
-                if name.casefold() == "config/plugin_registry.yaml"
-            ),
-            None,
-        )
-        if registry is None:
-            return None
-        info = archive.getinfo(registry)
-        if info.is_dir() or info.file_size > 32 * 1024 * 1024:
-            raise ValueError("Invalid archived plugin registry")
-        return archive.read(info).decode("utf-8-sig")
-
-
 def restore_before_config(data_root: Path) -> None:
     manifest = os.getenv("AUTO_MAS_RESTORE_MANIFEST")
     if not manifest:
@@ -273,3 +242,13 @@ def restore_before_config(data_root: Path) -> None:
             shutil.rmtree(displaced, ignore_errors=True)
             raise
         shutil.rmtree(displaced, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    # 仅在 Runtime 已核验旧环境和停机状态后由 Electron 独立调用。
+    import sys
+
+    if not os.environ.get("AUTO_MAS_RESTORE_MANIFEST"):
+        raise ValueError("Missing operation restore manifest")
+    restore_before_config(Path(sys.argv[1]))
+    print("restored")

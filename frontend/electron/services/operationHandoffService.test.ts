@@ -11,7 +11,7 @@ import {
   applyPreparedHotUpdate,
   checkInstalledEnvironment,
   checkStartupHandoff,
-  inspectInterruptedSwap,
+  resumePluginChange,
   readStartupConflictReport,
   recoverInterruptedFullUpgrade,
   recoverInterruptedHotUpdate,
@@ -22,9 +22,14 @@ import { readInstalledStartupSdk, readStartupInstalledPreset } from './startupIn
 
 const previousOwner = vi.hoisted(() => ({ alive: vi.fn(async () => false) }))
 const revocation = vi.hoisted(() => ({
+  restore: vi.fn(),
   read: vi.fn(),
   baseline: vi.fn(),
   input: vi.fn(),
+}))
+vi.mock('./operationHandoffService', async original => ({
+  ...(await original<typeof import('./operationHandoffService')>()),
+  restoreStartupData: revocation.restore,
 }))
 vi.mock('./updateStaging', () => ({ isPreviousHandoffOwnerAlive: previousOwner.alive }))
 vi.mock('./runtime/solverInputPreview', async original => ({
@@ -35,6 +40,7 @@ vi.mock('./runtime/solverInputPreview', async original => ({
 }))
 
 beforeEach(() => {
+  revocation.restore.mockReset()
   revocation.read.mockReset()
   revocation.baseline.mockReset()
   revocation.input.mockReset()
@@ -98,6 +104,8 @@ const installedPython = '3.12.12'
 const sha256 = (bytes: string) => createHash('sha256').update(bytes).digest('hex')
 
 it.each([
+  ['first_run', 'occupied'],
+  ['full_upgrade', 'occupied'],
   ['first_run', 'moved'],
   ['first_run', 'unknown'],
   ['full_upgrade', 'partially-moved'],
@@ -134,17 +142,30 @@ it.each([
         targetSourceCommit: installedCommit,
       },
       baseline: { appVersion: initialized, sdkVersion: installedSdk, sourceCommit: '2'.repeat(40) },
-      candidate: { candidateDigest },
+      candidate: { candidateDigest, pluginPackages: ['example_plugin'] },
       lock: { sha256: lockSha256 },
-      failureEvidence: { excludedVersions: { 'old-package': ['1'] } },
+      failureEvidence: {
+        excludedVersions: { 'old-package': ['1'] },
+        ...(scenario === 'occupied'
+          ? {
+              outcome: 'swap_failed',
+              code: 'DIRECTORY_OCCUPIED',
+              failedStage: 'swap',
+              retryable: true,
+            }
+          : {}),
+      },
+      ...(scenario === 'occupied' ? { status: 'needs_repair' } : {}),
     }
     fs.mkdirSync(path.dirname(activeManifest(root)), { recursive: true })
     fs.writeFileSync(activeManifest(root), JSON.stringify(manifest))
-    const routed = await checkStartupHandoff(root, installedVersion, initialized)
+    const routed = await checkStartupHandoff(root, installedVersion, initialized, true)
+    expect(routed?.checkpoint).toBeDefined()
     const read = () => JSON.parse(fs.readFileSync(activeManifest(root), 'utf8'))
     revocation.read.mockImplementationOnce(async (source, metadata, options) => {
       if (scenario === 'unverified') {
-        expect(options.rollback).toEqual({ appRoot: root, operationId: id })
+        expect(options).toEqual({ checkYanks: true })
+        expect(revocation.restore).toHaveBeenCalledWith(expect.anything(), root, id)
         expect(source.repoRoot).toBe(path.join(root, 'runtime', 'previous', id, 'repo'))
         metadata.yanksStatus = 'ok'
         return
@@ -163,7 +184,7 @@ it.each([
         callback(() => {}),
       operation: vi.fn(async (command: string) => {
         if (command === 'settle') return success({ cleanupPending: false })
-        if (command === 'recover-startup')
+        if (command === 'recover')
           return success({
             recoveryResult: 'restored_previous',
             dataRestored: true,
@@ -194,7 +215,10 @@ it.each([
                       : `runtime/candidates/${id}/venv`,
                   candidateDigest,
                   lockSha256,
-                  releases: [{ package: 'example-plugin', version: '1' }],
+                  releases: [
+                    { package: 'example-plugin', version: '1' },
+                    { package: 'requests', version: '2' },
+                  ],
                 },
         })
       }),
@@ -213,7 +237,7 @@ it.each([
       runtime,
       { mode: 'managed', appRoot: root, dataRoot: root, runtimePath: null },
       preset,
-      routed!.pendingSwap!,
+      routed!.checkpoint!,
       new AbortController().signal,
       backend,
       kind === 'same_sdk_hot_update' ? undefined : save
@@ -229,17 +253,16 @@ it.each([
       if (scenario === 'unknown')
         await expect(
           checkStartupHandoff(root, installedVersion, initialized, true)
-        ).resolves.toMatchObject({ pendingSwap: { operationId: id } })
+        ).resolves.toMatchObject({ action: 'resumeInstall', checkpoint: { operationId: id } })
       return
     }
     expect(result).toBeUndefined()
     expect(save).toHaveBeenCalledTimes(kind === 'same_sdk_hot_update' ? 0 : 1)
     expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
     expect(runtime.operation.mock.calls.flat().includes('swap')).toBe(
-      scenario === 'partially-moved'
+      scenario === 'partially-moved' || scenario === 'occupied'
     )
-    if (scenario === 'unverified')
-      expect(runtime.operation.mock.calls.flat()).toContain('recover-startup')
+    if (scenario === 'unverified') expect(runtime.operation.mock.calls.flat()).toContain('recover')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -277,21 +300,17 @@ it.each(['ready', 'yanked', 'unknown'] as const)(
         metadata.yanksStatus = scenario === 'yanked' ? 'yanked' : 'ok'
         if (scenario === 'yanked') metadata.excludedVersions['auto-mas-example'] = ['1.0.0']
       })
-      const start = vi.fn(async () => ({ success: true, completedStages: ['backend'] }))
       const result = await checkInstalledEnvironment(
         runtime,
         config,
         installedVersion,
         sdk!,
-        new AbortController().signal,
-        start
+        new AbortController().signal
       )
       if (scenario === 'ready') {
-        expect(result).toMatchObject({ success: true })
-        expect(start).toHaveBeenCalledOnce()
+        expect(result).toBeUndefined()
         expect(fs.existsSync(activeManifest(root))).toBe(false)
       } else {
-        expect(start).not.toHaveBeenCalled()
         expect(result).toMatchObject({
           outcome: scenario === 'unknown' ? 'query_incomplete' : 'unsolvable',
         })
@@ -299,6 +318,12 @@ it.each(['ready', 'yanked', 'unknown'] as const)(
           kind: 'existing_install_repair',
           status: 'needs_repair',
           baseline: { sdkVersion: installedSdk },
+        })
+        // 若在预检落盘后、求解前退出，显式重试要重新检查现役环境。
+        expect(
+          await checkStartupHandoff(root, installedVersion, installedVersion, true)
+        ).toMatchObject({
+          action: 'checkInstalled',
         })
       }
     } finally {
@@ -326,6 +351,7 @@ function writeReleasePreset(root: string) {
       schemaVersion: 1,
       operationId: id,
       sdkPinnedPackages: [packageName],
+      hostDependencies: ['httpx>=0.28'],
       target: {
         appVersion: installedVersion,
         targetSourceCommit: installedCommit,
@@ -532,7 +558,7 @@ it.each(['ready', 'query-incomplete', 'wrong-source', 'boot-failed'] as const)(
             })
             await expect(
               checkStartupHandoff(root, installedVersion, undefined, true)
-            ).resolves.toMatchObject({ firstRun: { operationId: id } })
+            ).resolves.toMatchObject({ action: 'install', checkpoint: { operationId: id } })
           }
         }
       }
@@ -542,205 +568,260 @@ it.each(['ready', 'query-incomplete', 'wrong-source', 'boot-failed'] as const)(
   }
 )
 
-it.each(['ready', 'unsolvable', 'boot-failed', 'boot-threw'] as const)(
-  '直接覆盖安装以原升级区间准备并接管新版（%s）',
-  async scenario => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'direct-install-handoff-'))
-    try {
-      const { lockSha256, platform } = writeReleasePreset(root)
-      const preset = (await readStartupInstalledPreset(root, installedVersion, originVersion))!
-      const stagedSourceDir = `runtime/candidates/${id}/repo`
-      const candidate = {
-        operationId: id,
-        stagedSourceDir,
-        venvDir: `runtime/candidates/${id}/venv`,
-        candidateDigest: 'sha256:' + sha256('new candidate'),
-      }
-      const read = () => JSON.parse(fs.readFileSync(activeManifest(root), 'utf8'))
-      const conflicts = [
-        { packageName: 'auto-mas-example', requirements: ['host-sdk==5.5.0b99'], dependents: [] },
-      ]
-      const runtime = {
-        solveCandidate: vi.fn(async () =>
-          scenario === 'unsolvable'
-            ? {
-                ...success(),
-                success: false,
-                conflictReport: {
-                  code: 'DEPENDENCY_UNSOLVABLE',
-                  outcome: 'unsolvable' as const,
-                  message: '',
-                  stage: 'candidate.solve',
-                  conflicts,
-                  retryable: false,
-                },
-              }
-            : success({ lockSha256 })
-        ),
-        withOperationLease: async <T>(action: (assertHeld: () => void) => Promise<T>) =>
-          action(() => {}),
-        run: vi.fn(async (argv: string[]) => {
-          if (argv[1] === 'check')
-            return success({ healthy: true, version: originVersion, commit: '2'.repeat(40) })
-          if (argv[1] === 'stage')
-            return success({ stagedSourceDir, commit: installedCommit, version: installedVersion })
-          return success()
-        }),
-        baselineDigest: vi.fn(async () =>
-          success({ environmentDigest: 'sha256:' + sha256('active') })
-        ),
-        prepareCandidate: vi.fn(async () => success(candidate)),
-        verifyCandidate: vi.fn(async () =>
-          success({
-            ...candidate,
-            verified: true,
-            lockSha256,
-            platform,
-            targetSourceCommit: installedCommit,
-            sdkVersion: installedSdk,
-            pythonVersion: installedPython,
-            wheels: [{ package: 'auto-mas-example', version: '1.0.0' }],
+it.each([
+  'ready',
+  'drift',
+  'prepared',
+  'cancel',
+  'unsolvable',
+  'boot-failed',
+  'boot-threw',
+] as const)('直接覆盖安装以原升级区间准备并接管新版（%s）', async scenario => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'direct-install-handoff-'))
+  try {
+    const { lockSha256, platform } = writeReleasePreset(root)
+    const preset = (await readStartupInstalledPreset(root, installedVersion, originVersion))!
+    const stagedSourceDir = `runtime/candidates/${id}/repo`
+    const candidate = {
+      operationId: id,
+      stagedSourceDir,
+      venvDir: `runtime/candidates/${id}/venv`,
+      candidateDigest: 'sha256:' + sha256('new candidate'),
+    }
+    const read = () => JSON.parse(fs.readFileSync(activeManifest(root), 'utf8'))
+    const conflicts = [
+      { packageName: 'auto-mas-example', requirements: ['host-sdk==5.5.0b99'], dependents: [] },
+    ]
+    const runtime = {
+      solveCandidate: vi.fn(async () =>
+        scenario === 'unsolvable'
+          ? {
+              ...success(),
+              success: false,
+              conflictReport: {
+                code: 'DEPENDENCY_UNSOLVABLE',
+                outcome: 'unsolvable' as const,
+                message: '',
+                stage: 'candidate.solve',
+                conflicts,
+                retryable: false,
+              },
+            }
+          : success({ lockSha256 })
+      ),
+      withOperationLease: async <T>(action: (assertHeld: () => void) => Promise<T>) =>
+        action(() => {}),
+      run: vi.fn(async (argv: string[]) => {
+        if (argv[1] === 'check')
+          return success({ healthy: true, version: originVersion, commit: '2'.repeat(40) })
+        if (argv[1] === 'stage')
+          return success({ stagedSourceDir, commit: installedCommit, version: installedVersion })
+        return success()
+      }),
+      baselineDigest: vi.fn(async () =>
+        success({ environmentDigest: 'sha256:' + sha256('active') })
+      ),
+      prepareCandidate: vi.fn(async () => success(candidate)),
+      verifyCandidate: vi.fn(async () =>
+        success({
+          ...candidate,
+          verified: true,
+          lockSha256,
+          platform,
+          targetSourceCommit: installedCommit,
+          sdkVersion: installedSdk,
+          pythonVersion: installedPython,
+          wheels: [{ package: 'auto-mas-example', version: '1.0.0' }],
+        })
+      ),
+      operation: vi.fn(async (command: string) => {
+        if (command === 'backup-quiescent') {
+          expect(read().stage).toBe('backing_up')
+          return success({
+            oldBackendExited: true,
+            backup: {
+              ...fixture.backup,
+              executor: 'runtime_startup',
+              verifiedAtStop: 'created_quiescent',
+              restoreRequiredBeforeConfigLoad: true,
+            },
           })
-        ),
-        operation: vi.fn(async (command: string) => {
-          if (command === 'backup-quiescent') {
-            expect(read().stage).toBe('backing_up')
-            return success({
-              oldBackendExited: true,
-              backup: {
-                ...fixture.backup,
-                executor: 'runtime_startup',
-                verifiedAtStop: 'created_quiescent',
-                restoreRequiredBeforeConfigLoad: true,
-              },
-            })
-          }
-          if (command === 'swap') {
-            expect(read().stage).toBe('swapping')
-            return success({
-              oldBackendExited: true,
-              nextStage: 'verifying_boot',
-              preservedPrevious: {
-                venvDir: `runtime/previous/${id}/venv`,
-                sourceDir: `runtime/previous/${id}/repo`,
-              },
-            })
-          }
-          if (command === 'recover') {
-            expect(read().stage).toBe('rolling_back')
-            return success({
-              oldBackendExited: true,
-              recoveryResult: 'retained_new_sdk_restored_data',
-            })
-          }
-          if (command === 'settle') return success({ cleanupPending: false })
-          return success({ oldBackendExited: true })
-        }),
-      }
-      revocation.baseline.mockResolvedValue({
-        sdkVersion: '5.5.0b99',
-        installedPluginsDigest: 'plugins',
-      })
-      revocation.read.mockReset()
-      revocation.read.mockImplementation(async (_source, metadata) => {
-        metadata.yanksStatus = 'ok'
-        metadata.catalog = { originVersion, targetVersion: installedVersion }
-      })
-      revocation.input.mockResolvedValue({
-        status: 'ok',
-        readyToSolve: true,
-        solverInput: { operationId: id },
-        uninstallConflicts: [],
-        plugins: [{ packageName: 'auto-mas-example', pluginName: 'example' }],
-      })
-      const saveVersion = vi.fn()
-      const backend = {
-        startForHandoff: vi.fn(async () => {
-          expect(read().stage).toBe('verifying_boot')
-          expect(saveVersion).not.toHaveBeenCalled()
-          if (scenario === 'boot-threw') throw new Error('supervisor connection dropped')
-          return { success: scenario !== 'boot-failed' }
-        }),
-        stopBackend: vi.fn(async () => ({ success: true })),
-        activateAfterHandoff: vi.fn(async () => {
-          expect(saveVersion).toHaveBeenCalledOnce()
-          expect(fs.existsSync(activeManifest(root))).toBe(false)
-        }),
-      }
-      const config = { mode: 'managed' as const, runtimePath: null, appRoot: root, dataRoot: root }
-      const report = await applyInstalledFullUpgrade(
-        runtime,
-        config,
-        preset,
-        undefined,
-        new AbortController().signal,
-        backend,
-        saveVersion
-      )
-      expect(revocation.read).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.anything(),
-        expect.objectContaining({
-          catalogTarget: expect.objectContaining({
-            appVersion: installedVersion,
-            originAppVersion: originVersion,
-          }),
-        }),
-        expect.anything()
-      )
-      expect(revocation.input).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          operationKind: 'full_upgrade',
-          catalog: { originVersion, targetVersion: installedVersion },
-        }),
-        expect.anything(),
-        path.join(root, stagedSourceDir)
-      )
-      expect(runtime.run).toHaveBeenCalledWith([
-        'workspace',
-        'stage',
-        '--version',
-        installedVersion,
-        '--release-commit',
-        installedCommit,
-        '--operation-id',
-        id,
-      ])
-      if (scenario === 'ready') {
-        expect(report).toBeUndefined()
-        expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
-        return
-      }
-      expect(saveVersion).not.toHaveBeenCalled()
-      expect(backend.activateAfterHandoff).not.toHaveBeenCalled()
-      expect(read()).toMatchObject({
+        }
+        if (command === 'swap') {
+          expect(read().stage).toBe('swapping')
+          return success({
+            oldBackendExited: true,
+            nextStage: 'verifying_boot',
+            preservedPrevious: {
+              venvDir: `runtime/previous/${id}/venv`,
+              sourceDir: `runtime/previous/${id}/repo`,
+            },
+          })
+        }
+        if (command === 'recover') {
+          expect(read().stage).toBe('rolling_back')
+          return success({
+            oldBackendExited: true,
+            recoveryResult: 'retained_new_sdk_restored_data',
+          })
+        }
+        if (command === 'settle') return success({ cleanupPending: false })
+        return success({ oldBackendExited: true })
+      }),
+    }
+    revocation.baseline.mockResolvedValue({
+      sdkVersion: '5.5.0b99',
+      installedPluginsDigest: 'plugins',
+    })
+    revocation.read.mockReset()
+    revocation.read.mockImplementation(async (_source, metadata) => {
+      metadata.yanksStatus = 'ok'
+      metadata.catalog = { originVersion, targetVersion: installedVersion }
+    })
+    revocation.input.mockResolvedValue({
+      status: 'ok',
+      readyToSolve: true,
+      solverInput: { operationId: id },
+      uninstallConflicts: [],
+      plugins: [{ packageName: 'auto-mas-example', pluginName: 'example' }],
+    })
+    const saveVersion = vi.fn()
+    const backend = {
+      startForHandoff: vi.fn(async () => {
+        expect(read().stage).toBe('verifying_boot')
+        expect(saveVersion).not.toHaveBeenCalled()
+        if (scenario === 'boot-threw') throw new Error('supervisor connection dropped')
+        return { success: scenario !== 'boot-failed' }
+      }),
+      stopBackend: vi.fn(async () => ({ success: true })),
+      activateAfterHandoff: vi.fn(async () => {
+        expect(saveVersion).toHaveBeenCalledOnce()
+        expect(fs.existsSync(activeManifest(root))).toBe(false)
+      }),
+    }
+    const config = { mode: 'managed' as const, runtimePath: null, appRoot: root, dataRoot: root }
+    const confirm = vi.fn(async () => scenario !== 'cancel')
+    if (scenario === 'prepared' || scenario === 'drift') {
+      const previous = {
+        ...fixture,
         kind: 'full_upgrade',
-        status: 'needs_repair',
+        stage: 'handoff_pending',
+        status: 'waiting_handoff',
         target: {
           appVersion: installedVersion,
           originAppVersion: originVersion,
           targetSourceCommit: installedCommit,
+          sdkVersion: installedSdk,
         },
         baseline: {
-          appVersion: originVersion,
-          sdkVersion: '5.5.0b99',
           sourceCommit: '2'.repeat(40),
+          sdkVersion: '5.5.0b99',
+          environmentDigest: 'sha256:' + sha256('active'),
+          installedPluginsDigest: scenario === 'drift' ? 'old' : 'plugins',
         },
-      })
-      if (scenario === 'unsolvable') {
-        expect(report?.conflicts).toEqual(conflicts)
-        expect(backend.startForHandoff).not.toHaveBeenCalled()
-        expect(runtime.operation).not.toHaveBeenCalledWith('swap', id, root)
-      } else {
-        expect(report?.recovery).toBe('retained_new_sdk_restored_data')
-        expect(backend.stopBackend).toHaveBeenCalledOnce()
+        userDecisions: { confirmedAt: new Date().toISOString(), confirmedUninstalls: ['old'] },
+        candidate,
+        lock: { ...fixture.lock, sha256: lockSha256 },
       }
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true })
+      fs.mkdirSync(path.dirname(activeManifest(root)), { recursive: true })
+      fs.writeFileSync(activeManifest(root), JSON.stringify(previous))
     }
+    const route = await checkStartupHandoff(root, installedVersion, originVersion)
+    const report = await applyInstalledFullUpgrade(
+      runtime,
+      config,
+      preset,
+      route?.checkpoint,
+      new AbortController().signal,
+      backend,
+      saveVersion,
+      confirm
+    )
+    expect(revocation.read).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        catalogTarget: expect.objectContaining({
+          appVersion: installedVersion,
+          originAppVersion: originVersion,
+        }),
+      }),
+      expect.anything()
+    )
+    expect(revocation.input).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        operationKind: 'full_upgrade',
+        catalog: { originVersion, targetVersion: installedVersion },
+      }),
+      expect.anything(),
+      path.join(root, stagedSourceDir)
+    )
+    if (scenario === 'drift') {
+      expect(report).toBeUndefined()
+      expect(revocation.input.mock.calls[0][1].confirmedUninstalls).toEqual(['old'])
+      expect(runtime.solveCandidate).toHaveBeenCalledOnce()
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
+      return
+    }
+    if (scenario === 'prepared') {
+      expect(report).toBeUndefined()
+      expect(revocation.input.mock.calls[0][1].confirmedUninstalls).toEqual(['old'])
+      expect(runtime.solveCandidate).not.toHaveBeenCalled()
+      expect(runtime.prepareCandidate).not.toHaveBeenCalled()
+      expect(confirm).not.toHaveBeenCalled()
+      expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
+      return
+    }
+    if (scenario === 'cancel') {
+      expect(report?.retryable).toBe(true)
+      expect(runtime.operation.mock.calls.flat()).not.toContain('backup-quiescent')
+      return
+    }
+    expect(runtime.run).toHaveBeenCalledWith([
+      'workspace',
+      'stage',
+      '--version',
+      installedVersion,
+      '--release-commit',
+      installedCommit,
+      '--operation-id',
+      id,
+    ])
+    if (scenario === 'ready') {
+      expect(report).toBeUndefined()
+      expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
+      return
+    }
+    expect(saveVersion).not.toHaveBeenCalled()
+    expect(backend.activateAfterHandoff).not.toHaveBeenCalled()
+    expect(read()).toMatchObject({
+      kind: 'full_upgrade',
+      status: 'needs_repair',
+      target: {
+        appVersion: installedVersion,
+        originAppVersion: originVersion,
+        targetSourceCommit: installedCommit,
+      },
+      baseline: {
+        appVersion: originVersion,
+        sdkVersion: '5.5.0b99',
+        sourceCommit: '2'.repeat(40),
+      },
+    })
+    if (scenario === 'unsolvable') {
+      expect(report?.conflicts).toEqual(conflicts)
+      expect(backend.startForHandoff).not.toHaveBeenCalled()
+      expect(runtime.operation).not.toHaveBeenCalledWith('swap', id, root)
+    } else {
+      expect(report?.recovery).toBe('retained_new_sdk_restored_data')
+      expect(backend.stopBackend).toHaveBeenCalledOnce()
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
   }
-)
+})
 
 it.each([
   'ready',
@@ -778,7 +859,7 @@ it.each([
     fs.mkdirSync(path.dirname(active), { recursive: true })
     fs.writeFileSync(active, revision)
     const selected = await checkStartupHandoff(root, appVersion, appVersion)
-    expect(selected?.preparedHotUpdate).toEqual({ operationId: op, revision })
+    expect(selected?.checkpoint).toEqual({ operationId: op, revision })
     const current = {
       sdkVersion: record.baseline.sdkVersion,
       installedPluginsDigest:
@@ -802,7 +883,8 @@ it.each([
     }
     if (scenario === 'boot-failed')
       revocation.read.mockImplementationOnce(async (_, metadata, options) => {
-        expect(options.rollback).toEqual({ appRoot: root, operationId: op })
+        expect(options).toEqual({ checkYanks: true })
+        expect(revocation.restore).toHaveBeenCalledWith(expect.anything(), root, op)
         metadata.yanksStatus = 'ok'
       })
     const operation = vi.fn(async (command: string) => {
@@ -842,7 +924,7 @@ it.each([
         case 'settle':
           expect(stage).toBe('completed')
           return receipt({ cleanupPending: false })
-        case 'recover-startup':
+        case 'recover':
           expect(stage).toBe('rolling_back')
           return receipt({
             restoreManifest: active,
@@ -898,7 +980,7 @@ it.each([
     const result = applyPreparedHotUpdate(
       runtime,
       config,
-      selected!.preparedHotUpdate!,
+      selected!.checkpoint!,
       new AbortController().signal,
       backend
     )
@@ -908,7 +990,7 @@ it.each([
         'verify-takeover',
         'backup-quiescent',
         'swap',
-        ...(scenario === 'boot-failed' ? ['verify-takeover', 'recover-startup'] : []),
+        ...(scenario === 'boot-failed' ? ['verify-takeover', 'recover'] : []),
         'settle',
       ])
       const history = path.join(path.dirname(active), 'history', op + '.json')
@@ -918,22 +1000,24 @@ it.each([
       })
       expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
     } else {
-      await expect(result).rejects.toMatchObject({
+      if (scenario === 'swap-unconfirmed') {
+        await expect(result).rejects.toMatchObject({ code: 'STARTUP_HOTUPDATE_SWAP_UNCONFIRMED' })
+        expect(JSON.parse(fs.readFileSync(active, 'utf8')).stage).toBe('swapping')
+        expect(backend.startForHandoff).not.toHaveBeenCalled()
+        return
+      }
+      await expect(result).resolves.toMatchObject({
         code: {
           'baseline-drift': 'STARTUP_HOTUPDATE_BASELINE_CHANGED',
           revoked: 'STARTUP_HOTUPDATE_YANKS_CHANGED',
           'bad-lock': 'STARTUP_HOTUPDATE_CANDIDATE_INVALID',
           'backup-race': 'STARTUP_HOTUPDATE_BASELINE_CHANGED',
-          'swap-unconfirmed': 'STARTUP_HOTUPDATE_SWAP_UNCONFIRMED',
         }[scenario],
       })
-      const expectedStage =
-        scenario === 'backup-race'
-          ? 'backing_up'
-          : scenario === 'swap-unconfirmed'
-            ? 'swapping'
-            : 'handoff_pending'
-      expect(JSON.parse(fs.readFileSync(active, 'utf8')).stage).toBe(expectedStage)
+      expect(JSON.parse(fs.readFileSync(active, 'utf8'))).toMatchObject({
+        stage: 'backing_up',
+        status: 'needs_repair',
+      })
       expect(backend.startForHandoff).not.toHaveBeenCalled()
       expect(backend.activateAfterHandoff).not.toHaveBeenCalled()
     }
@@ -986,9 +1070,10 @@ it.each([
     fs.writeFileSync(active, revision)
     fs.writeFileSync(ledger, JSON.stringify({ schemaVersion: 1, commits: originalCommits }))
     const route = await checkStartupHandoff(root, target.appVersion, target.appVersion)
-    expect(route?.interruptedHotUpdate).toEqual({ operationId: id, revision })
+    expect(route?.checkpoint).toEqual({ operationId: id, revision })
     revocation.read.mockImplementationOnce(async (_, state, options) => {
-      expect(options.rollback).toEqual({ appRoot: root, operationId: id })
+      expect(options).toEqual({ checkYanks: true })
+      expect(revocation.restore).toHaveBeenCalledWith(expect.anything(), root, id)
       expect(state.excludedVersions).toEqual({ 'known-old': ['1'] })
       state.excludedVersions['ineligible'] = ['2']
       if (status === 'cancelled') controller.abort()
@@ -1035,6 +1120,10 @@ it.each([
       }),
       stopBackend: vi.fn(async () => ({ success: true })),
       activateAfterHandoff: vi.fn(async () => {
+        if (status === 'cleanup-pending') {
+          expect(fs.existsSync(active)).toBe(true)
+          return
+        }
         expect(fs.existsSync(active)).toBe(false)
         expect(JSON.parse(fs.readFileSync(archived, 'utf8'))).toMatchObject({
           operationId: id,
@@ -1047,15 +1136,15 @@ it.each([
     const result = recoverInterruptedHotUpdate(
       runtime,
       config,
-      route!.interruptedHotUpdate!,
+      route!.checkpoint!,
       controller.signal,
       backend
     )
-    if (status === 'ok') {
+    if (status === 'ok' || status === 'cleanup-pending') {
       await expect(result).resolves.toBeUndefined()
       expect(operation.mock.calls.map(call => call[0])).toEqual([
         'verify-takeover',
-        'recover-startup',
+        'recover',
         'settle',
       ])
       expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
@@ -1063,6 +1152,7 @@ it.each([
         {
           AUTO_MAS_OPERATION_ID: id,
           AUTO_MAS_START_REASON: 'update_restart',
+          AUTO_MAS_RESTORE_MANIFEST: active,
           AUTO_MAS_TIMED_RESUME_FROM: '2026-12-07T02:08:30.000Z',
         },
         true,
@@ -1074,23 +1164,14 @@ it.each([
         code: 'STARTUP_HOTUPDATE_RESTART_FAILED',
         recovery: 'restored_previous',
       })
-      expect(operation.mock.calls.map(call => call[0])).toEqual([
-        'verify-takeover',
-        'recover-startup',
-      ])
+      expect(operation.mock.calls.map(call => call[0])).toEqual(['verify-takeover', 'recover'])
       expect(JSON.parse(fs.readFileSync(active, 'utf8')).status).toBe('needs_repair')
       expect(backend.startForHandoff).toHaveBeenCalledOnce()
       expect(backend.stopBackend).toHaveBeenCalledOnce()
-    } else if (status === 'cleanup-pending' || status === 'activation-failed') {
-      await expect(result).rejects.toMatchObject({
-        code:
-          status === 'cleanup-pending'
-            ? 'STARTUP_HANDOFF_CLEANUP_PENDING'
-            : 'STARTUP_HANDOFF_RECOVERY_FAILED',
-      })
+    } else if (status === 'activation-failed') {
+      await expect(result).rejects.toMatchObject({ code: 'STARTUP_HANDOFF_RECOVERY_FAILED' })
       expect(backend.stopBackend).toHaveBeenCalledOnce()
-      expect(fs.existsSync(active)).toBe(status === 'cleanup-pending')
-      expect(fs.existsSync(archived)).toBe(status === 'activation-failed')
+      expect(fs.existsSync(archived)).toBe(true)
     } else if (status === 'cancelled') {
       await expect(result).rejects.toMatchObject({ name: 'AbortError' })
       expect(JSON.parse(fs.readFileSync(active, 'utf8'))).toMatchObject({
@@ -1100,12 +1181,14 @@ it.each([
       })
       expect(operation).toHaveBeenCalledExactlyOnceWith('verify-takeover', id, root)
     } else {
-      await expect(result).rejects.toMatchObject({
+      await expect(result).resolves.toMatchObject({
+        retryable: true,
         code:
           status === 'incomplete' ? 'YANK_QUERY_INCOMPLETE' : 'STARTUP_HOTUPDATE_ROLLBACK_REVOKED',
       })
       expect(JSON.parse(fs.readFileSync(active, 'utf8'))).toMatchObject({
         stage: 'rolling_back',
+        status: 'needs_repair',
         failureEvidence: {
           t02YanksStatus: status,
           excludedVersions: { 'known-old': ['1'], ineligible: ['2'] },
@@ -1113,7 +1196,7 @@ it.each([
       })
       expect(operation).toHaveBeenCalledExactlyOnceWith('verify-takeover', id, root)
     }
-    if (status !== 'ok' && status !== 'activation-failed')
+    if (status !== 'ok' && status !== 'activation-failed' && status !== 'cleanup-pending')
       expect(backend.activateAfterHandoff).not.toHaveBeenCalled()
     if (!canRestore) expect(backend.startForHandoff).not.toHaveBeenCalled()
     expect(JSON.parse(fs.readFileSync(ledger, 'utf8')).commits).toEqual(
@@ -1149,18 +1232,23 @@ it.each([
       fs.mkdirSync(path.dirname(active), { recursive: true })
       fs.writeFileSync(active, revision)
       const route = await checkStartupHandoff(root, target.appVersion, initialized)
-      expect(route?.pendingSwap).toEqual({ operationId: id, revision })
+      expect(route?.checkpoint).toEqual({ operationId: id, revision })
       const operation = vi.fn(async () => success({ oldBackendExited: true, nextStage }))
       const runtime = {
         operation,
         withOperationLease: <T>(action: (assertHeld: () => void) => Promise<T>) => action(vi.fn()),
       }
       await expect(
-        inspectInterruptedSwap(runtime, root, root, route!.pendingSwap!)
-      ).rejects.toMatchObject({
-        code: nextStage ? 'STARTUP_HANDOFF_SWAP_AWAITING_BOOT' : 'STARTUP_HANDOFF_SWAP_UNCONFIRMED',
-      })
-      expect(operation).toHaveBeenCalledExactlyOnceWith('verify-takeover', id, root)
+        resumeInterruptedCandidateSwap(
+          runtime,
+          { appRoot: root, dataRoot: root, mode: 'managed', runtimePath: null },
+          undefined,
+          route!.checkpoint!,
+          new AbortController().signal,
+          { startForHandoff: vi.fn(), stopBackend: vi.fn(), activateAfterHandoff: vi.fn() }
+        )
+      ).rejects.toMatchObject({ code: 'STARTUP_HANDOFF_TARGET_MISMATCH' })
+      expect(operation).not.toHaveBeenCalled()
       expect(fs.readFileSync(active, 'utf8')).toBe(revision)
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
@@ -1193,7 +1281,7 @@ it.each(['verifying_boot', 'rolling_back', 'restore fails', 'exit unconfirmed'] 
         manifest.target.appVersion,
         manifest.target.originAppVersion
       )
-      expect(route?.interruptedUpgrade).toEqual({ operationId: manifest.operationId, revision })
+      expect(route?.checkpoint).toEqual({ operationId: manifest.operationId, revision })
       const operation = vi.fn(async command => {
         const response = success(
           command === 'verify-takeover'
@@ -1223,7 +1311,7 @@ it.each(['verifying_boot', 'rolling_back', 'restore fails', 'exit unconfirmed'] 
         operation,
         withOperationLease: <T>(action: (assertHeld: () => void) => Promise<T>) => action(vi.fn()),
       }
-      const result = recoverInterruptedFullUpgrade(runtime, root, root, route!.interruptedUpgrade!)
+      const result = recoverInterruptedFullUpgrade(runtime, root, root, route!.checkpoint!)
       if (scenario === 'restore fails' || scenario === 'exit unconfirmed') {
         await expect(result).rejects.toMatchObject({ code: 'HANDOFF_FAILED' })
         const persisted = JSON.parse(fs.readFileSync(active, 'utf8'))
@@ -1273,7 +1361,7 @@ it.each([
       fs.mkdirSync(path.dirname(active), { recursive: true })
       fs.writeFileSync(active, revision)
       const startup = await checkStartupHandoff(root, previousVersion, previousVersion)
-      expect(startup?.completed).toEqual({ operationId: id, revision })
+      expect(startup?.checkpoint).toEqual({ operationId: id, revision })
       const operation = vi.fn(async () => {
         if (scenario === 'record replaced') fs.writeFileSync(active, '{}')
         return success({ cleanupPending: scenario === 'cleanup pending' })
@@ -1290,7 +1378,7 @@ it.each([
           fs.writeFileSync(active, '{}')
           return false
         })
-      const settle = settleStartupHandoff(runtime, root, root, startup!.completed!)
+      const settle = settleStartupHandoff(runtime, root, root, startup!.checkpoint!)
       if (scenario === 'ready') {
         await settle
         expect(operation).toHaveBeenCalledExactlyOnceWith('settle', id, root)
@@ -1461,6 +1549,137 @@ it('checks the recovery manifest and leaves cleanup decisions to the caller', as
     await expect(handoff.recover()).resolves.toMatchObject({ restoreManifest: manifest })
     await expect(handoff.settle()).resolves.toBe(true)
     expect(fs.readFileSync(manifest, 'utf8')).toBe('{}')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it.each([
+  'preparing',
+  'draining_and_preparing',
+  'backing_up',
+  'swapping',
+  'verifying_boot',
+  'rolling_back',
+] as const)('插件环境交接中断后按检查点续接或回退（%s）', async stage => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-plugins-'))
+  try {
+    const active = activeManifest(root)
+    fs.mkdirSync(path.dirname(active), { recursive: true })
+    const repair = stage === 'preparing'
+    const revert = stage === 'verifying_boot' || stage === 'rolling_back'
+    const { target, baseline, lock } = fixture
+    const candidate = { ...fixture.candidate, pluginPackages: ['old-plugin'] }
+    const manifest = {
+      ...fixture,
+      stage,
+      status: 'in_progress',
+      kind: repair ? 'existing_install_repair' : 'online_plugin_batch',
+      candidate: repair ? null : candidate,
+      failureEvidence: { excludedVersions: { 'old-plugin': ['1'] } },
+    }
+    fs.writeFileSync(active, JSON.stringify(manifest))
+    const route = await checkStartupHandoff(root, target.appVersion, target.appVersion, true)
+    expect(route?.action).toBe('plugins')
+    revocation.baseline.mockResolvedValue(baseline)
+    revocation.input.mockResolvedValue({
+      status: 'ok',
+      readyToSolve: true,
+      solverInput: { operationId: id, target },
+      uninstallConflicts: [],
+      plugins: [{ pluginName: 'old', packageName: 'old-plugin', installedVersion: '1' }],
+    })
+    revocation.read.mockImplementation(async (_, state, options) => {
+      if (revert) expect(revocation.restore).toHaveBeenCalledOnce()
+      else
+        expect(options.requestedInstalls).toMatchObject([
+          { packageName: 'old-plugin', version: '2' },
+        ])
+      state.yanksStatus = 'ok'
+    })
+    const wheels = [
+      { package: 'old-plugin', version: '2' },
+      { package: 'requests', version: '1' },
+    ]
+    const runtime = {
+      withOperationLease: <T>(action: (held: () => void) => Promise<T>) => action(vi.fn()),
+      run: vi.fn(async () =>
+        success({ healthy: true, version: target.appVersion, commit: baseline.sourceCommit })
+      ),
+      baselineDigest: vi.fn(async () => success(baseline)),
+      solveCandidate: vi.fn(async () => success({ lockSha256: lock.sha256 })),
+      prepareCandidate: vi.fn(async () => success({ ...candidate, operationId: id })),
+      verifyCandidate: vi.fn(async () =>
+        success({
+          ...target,
+          ...candidate,
+          stagedSourceDir: '',
+          operationId: id,
+          verified: true,
+          lockSha256: lock.sha256,
+          wheels,
+        })
+      ),
+      operation: vi.fn(async (command: string) => {
+        switch (command) {
+          case 'verify-takeover':
+            return success({
+              oldBackendExited: true,
+              candidateVerification: {
+                ...candidate,
+                sourceDir: 'repo',
+                lockSha256: lock.sha256,
+                releases: wheels,
+              },
+            })
+          case 'backup-quiescent':
+            return success({
+              oldBackendExited: true,
+              backup: { ...fixture.backup, restoreRequiredBeforeConfigLoad: true },
+            })
+          case 'swap':
+            return success({
+              oldBackendExited: true,
+              nextStage: 'verifying_boot',
+              preservedPrevious: fixture.preservedPrevious,
+            })
+          case 'recover':
+            return success({ recoveryResult: 'restored_previous', restoreManifest: active })
+          case 'settle':
+            return success({ cleanupPending: false })
+          default:
+            throw new Error(command)
+        }
+      }),
+    }
+    const backend = {
+      startForHandoff: vi.fn(async () => ({ success: true })),
+      stopBackend: vi.fn(async () => ({ success: true })),
+      activateAfterHandoff: vi.fn(async () => {}),
+    }
+    const confirm = vi.fn(async () => true)
+    const result = await resumePluginChange(
+      runtime,
+      { mode: 'managed', appRoot: root, dataRoot: root, runtimePath: null },
+      route!.checkpoint,
+      new AbortController().signal,
+      backend,
+      confirm
+    )
+    expect(result).toBeUndefined()
+    expect(confirm).toHaveBeenCalledTimes(repair ? 1 : 0)
+    expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
+    expect(backend.startForHandoff).toHaveBeenCalledWith(
+      expect.objectContaining(
+        revert ? { AUTO_MAS_RESTORE_MANIFEST: active } : { AUTO_MAS_OPERATION_ID: id }
+      ),
+      true,
+      { requireBusinessReady: true }
+    )
+    const archived = JSON.parse(
+      fs.readFileSync(path.join(path.dirname(active), 'history', id + '.json'), 'utf8')
+    )
+    expect(archived.status).toBe(revert ? 'rolled_back' : 'ready')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

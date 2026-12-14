@@ -1,7 +1,7 @@
 import { spawn } from 'child_process'
 import { BrowserWindow } from 'electron'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -936,7 +936,7 @@ describe('桌面启动交接守卫', () => {
         expect.any(AbortSignal),
         expect.anything()
       )
-      expect(recoverMaterials).not.toHaveBeenCalled()
+      expect(recoverMaterials).toHaveBeenCalledOnce()
       expect(save).not.toHaveBeenCalled()
       expect(spawnMock).not.toHaveBeenCalled()
     } finally {

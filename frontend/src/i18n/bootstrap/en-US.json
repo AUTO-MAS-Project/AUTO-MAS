@@ -14,6 +14,7 @@
       "repair_required": "Automatic recovery did not finish. The environment still needs repair."
     },
     "uninstallPreview": "To be uninstalled",
+    "confirmRepair": "Confirm removals and recheck",
     "retryQuery": "Retry precheck",
     "retryFailed": "The startup repair precheck could not finish. Try again.",
     "unsolvable": "Plugin dependency conflict",

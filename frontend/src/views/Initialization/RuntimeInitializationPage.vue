@@ -11,7 +11,8 @@
       @recover="recoverInitialization"
     />
     <RuntimeBackendStartPanel
-      v-else-if="isBackendStep && !(hasFailed && failureProps.conflictReport)"
+      v-else-if="isBackendStep && !(hasFailed && failureProps.startupBlocked)"
+      :retry-startup="retryStartup"
       :retrying="flowKind === 'startup'"
       :runtime-mode="runtimeMode"
       :show-skip-button="currentStep.canSkip"
@@ -65,6 +66,7 @@ const recoverInitialization = async () => {
   if (!managesBackendProcess()) await handleLocalEnterApp(true)
 }
 const {
+  retryStartup,
   currentStep,
   failureProps,
   flowKind,

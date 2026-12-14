@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -147,6 +149,34 @@ export async function onlineBackup(
   return checkedBackup(payload.backup, request.operationId, 'online_plugin_batch', true)
 }
 
+// 从 Runtime 核验过的旧源码与解释器执行纯标准库还原，业务插件和 Config 尚未加载。
+export async function restoreStartupData(
+  source: { python: string; repoRoot: string; dataRoot: string },
+  appRoot: string,
+  operationId: string
+) {
+  const { stdout } = await promisify(execFile)(
+    source.python,
+    [
+      '-I',
+      '-S',
+      '-B',
+      path.join(source.repoRoot, 'app/core/operation_restore.py'),
+      source.dataRoot,
+    ],
+    {
+      windowsHide: true,
+      env: {
+        ...process.env,
+        AUTO_MAS_OPERATION_ID: operationId,
+        AUTO_MAS_APP_ROOT: appRoot,
+        AUTO_MAS_RESTORE_MANIFEST: activeManifest(appRoot),
+      },
+    }
+  )
+  if (stdout.trim() !== 'restored') throw new Error('未确认同批业务数据已还原')
+}
+
 /** The caller persists checkpoints between these primitives and owns the operation lock. */
 export class OperationHandoff {
   constructor(
@@ -221,18 +251,6 @@ export class OperationHandoff {
     const result = await this.run('settle')
     if (typeof result.cleanupPending !== 'boolean') throw new Error('Runtime 未确认结案清理')
     return result.cleanupPending
-  }
-
-  async recoverStartup() {
-    const result = await this.run('recover-startup')
-    if (
-      result.recoveryResult !== 'restored_previous' ||
-      result.dataRestored !== true ||
-      typeof result.restoreManifest !== 'string' ||
-      !samePath(result.restoreManifest, activeManifest(this.appRoot))
-    )
-      throw new Error('Runtime 未确认已还原同批源码、环境和数据')
-    return result
   }
 
   async discardCandidate() {

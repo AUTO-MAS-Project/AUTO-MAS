@@ -147,7 +147,9 @@ const pendingUninstalls = computed(() =>
     currentChanges.value?.uninstalls.includes(choice.pluginName)
   )
 )
+const emit = defineEmits<{ selectionChanged: [] }>()
 function selectUninstall(pluginName: string, checked: boolean) {
+  emit('selectionChanged')
   selectionEdited.value = true
   selected.value = checked
     ? [...selected.value, pluginName]

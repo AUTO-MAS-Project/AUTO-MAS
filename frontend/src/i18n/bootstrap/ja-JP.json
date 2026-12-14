@@ -14,6 +14,7 @@
       "repair_required": "自動復元が完了しませんでした。環境の修復が必要です。"
     },
     "uninstallPreview": "アンインストール予定",
+    "confirmRepair": "削除する項目を確定して再確認",
     "retryQuery": "事前確認を再試行",
     "retryFailed": "起動修復の事前確認が完了しませんでした。再試行してください。",
     "unsolvable": "プラグインの依存関係が競合しています",

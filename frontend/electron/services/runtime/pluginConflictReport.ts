@@ -59,6 +59,7 @@ export type OnlinePluginPreview =
   | {
       operationId: string
       choices: readonly ConflictPlugin[]
+      attemptId?: string
       changes: {
         uninstalls: readonly string[]
         resolved: { packageName: string; version: string }[]

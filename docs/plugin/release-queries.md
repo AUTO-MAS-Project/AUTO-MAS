@@ -20,7 +20,6 @@ python -m app.plugin.release_query catalog --target $target --origin $installed
 python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml
 python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml --excluded $excludedJson
 python -m app.plugin.release_query yanks --package $lockedPackage --excluded $excludedJson
-python -m app.plugin.release_query yanks --rollback-app-root $appRoot --rollback-data-root $dataRoot --rollback-operation-id $operationId --excluded $excludedJson
 ```
 
 首次安装或旧版升级时，尚未创建注册表表示没有登记的已装插件；已有文件损坏返回 `invalid_registry`。已从磁盘删除的记录跳过，已停用的现装插件仍检查。候选锁或回退环境可重复传入 `--package 包名==版本`。插件中心可同时传入 `--registry` 和 `--package`，一次检查已经安装和本次请求安装的版本。用 `--excluded` 传入操作记录内的排除字典。Python 调用方也可向 `query_package_yanks` 传入包名和版本集合。撤包状态以 PyPI 官方 Simple 索引为准，每个包最多等待 10 秒，整批网络查询最多 60 秒。瞬时断连、读取失败、超时及 502/503/504 在单包预算内短暂退避后重试一次；可在子命令前传入 `--proxy URL`，或配置 HTTPS_PROXY。官方索引不可达、响应不完整或缺少对应版本时返回 `incomplete`，保留本次操作已确认的排除项供重试使用。HTTP 异常响应的 `attempts` 条目附带整数 `httpStatus`，404 的原因为 `not_found`，其他异常响应为 `http_error`。
@@ -32,8 +31,6 @@ python -m app.plugin.release_query yanks --rollback-app-root $appRoot --rollback
 | `incomplete` | 注册表无效、发行源未查明或整批超时。保留已取得的排除项，阻止依赖本次查询的启动或恢复，可重试。 |
 
 在同一索引中，目标版本的 wheel 和源码分发文件全部带有 `data-yanked` 才确认撤回。`packages` 保存本次逐包查询结果。`excludedVersions` 合并同一操作历次确认撤回的包和版本，重新求解和恢复都须使用。新操作重新查询发行源。
-
-同 SDK 热更中断时，`yanks --rollback-operation-id` 先核对活跃记录和同批备份摘要，再从备份中的注册表读取发行插件版本，包括停用项。原环境只有在查询完整、回退组合未撤回时才允许恢复。
 
 当 CLI 返回 `reason=invalid_input` 时，调用方应提示核对目标版本、升级起点和本次操作记录，修正后再查询。
 
