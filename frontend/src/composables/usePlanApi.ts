@@ -65,8 +65,7 @@ export function usePlanApi() {
     }
     loading.value = true
     try {
-      // 插件使用注册表给出的配置类名；生成枚举只包含构建时的类型。
-      const params: PlanCreateIn = { type: plan.createType as PlanCreateIn['type'], ...owner }
+      const params: PlanCreateIn = { type: plan.createType, ...owner }
       const response = await requestApi(
         () => Service.addPlanApiPlanAddPost(params),
         t('core.misc.couldNotCreatePlan')
@@ -99,8 +98,10 @@ export function usePlanApi() {
   ) => {
     const editOperation =
       !analyticsBatch &&
-      (Object.keys(data).some(key => key !== 'Info') ||
-        Object.keys(data.Info ?? {}).some(key => key !== 'Name'))
+      (Object.keys(data).some(key => key !== 'info' && key !== 'Info') ||
+        Object.keys(
+          'Info' in data ? (data.Info ?? {}) : 'info' in data ? (data.info ?? {}) : {}
+        ).some(key => key !== 'name' && key !== 'Name'))
         ? beginAnalyticsOperation('plan_edit_finished')
         : null
     const editProps = {
@@ -109,7 +110,10 @@ export function usePlanApi() {
       operation_kind: 'save' as const,
     }
     const operation =
-      data.Info?.Name !== undefined ? beginAnalyticsOperation('plan_manage_finished') : null
+      ('Info' in data ? data.Info?.Name : 'info' in data ? data.info?.name : undefined) !==
+      undefined
+        ? beginAnalyticsOperation('plan_manage_finished')
+        : null
     const dimensions = {
       action: 'rename' as const,
       plan_type: planTypes.get(planId) ?? 'unknown',

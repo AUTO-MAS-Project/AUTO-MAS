@@ -25,6 +25,8 @@ export async function editorView(path: string, client: QueryClient) {
     ABreadcrumb: 'nav',
     ABreadcrumbItem: 'span',
     AButton: 'button',
+    AMenu: 'menu',
+    AMenuItem: 'button',
     ASteps: 'steps',
     AInput: 'input',
     AInputNumber: 'input',
@@ -34,6 +36,15 @@ export async function editorView(path: string, client: QueryClient) {
     ASpin: 'div',
     AAlert: 'aside',
   })
+  view.app.component(
+    'ADropdownButton',
+    defineComponent({
+      inheritAttrs: false,
+      setup(_, { attrs, slots }) {
+        return () => h('split-button', [h('button', attrs, slots.default?.()), slots.overlay?.()])
+      },
+    })
+  )
   view.app.component(
     'AModal',
     defineComponent({

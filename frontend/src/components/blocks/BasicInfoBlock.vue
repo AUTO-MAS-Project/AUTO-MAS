@@ -3,8 +3,11 @@ import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { computed, onScopeDispose, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FieldLabelWithHint, SectionCard } from '@/components/ui'
+import DocLink from '@/components/DocLink.vue'
 import UserAccountHeading from '@/components/blocks/internal/UserAccountHeading.vue'
-import UserBasicInfoFields from '@/components/blocks/internal/UserBasicInfoFields.vue'
+import DeclarativeField from '@/components/declarative/DeclarativeField.vue'
+import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
+import { useDeclarativeOptions, type DeclarativeHint } from '@/composables/useDeclarativeOptions'
 import { parseStatusTagList } from '@/composables/useStatusTag'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 import type { UserAccountHeadingOptions } from '@/types/userEditor'
@@ -36,28 +39,66 @@ const props = withDefaults(
   { extraFields: () => [] }
 )
 
-const { t } = useI18n()
+const { t, te, locale } = useI18n()
 let active = true
 onScopeDispose(() => {
   active = false
 })
 const disabled = computed(() => props.panel.locked.value || props.panel.busy.value)
-const info = computed(() => props.panel.values.value.Info ?? {})
+const info = computed(() => props.panel.values.value.info ?? {})
+const docUrl = computed(() => {
+  const url = props.panel.t('info.doc')
+  return url === 'info.doc' ? undefined : url
+})
 const infoHints = computed(
-  () => props.panel.groups.value.find(group => group.name === 'Info')?.hints ?? []
+  () => props.panel.groups.value.find(group => group.name === 'info')?.hints ?? []
 )
+const namespace = computed(() => `plugins.${props.panel.mount.pluginName}.config`)
+const i18n = computed(() => createDeclarativeI18n(t, te, locale.value, namespace.value, 'user'))
+const primaryHints = computed(() =>
+  ['name', 'remained_day'].flatMap(field => infoHints.value.filter(hint => hint.field === field))
+)
+const enabledHint = computed(() => infoHints.value.find(hint => hint.field === 'enabled'))
+const notesHint = computed(() => infoHints.value.find(hint => hint.field === 'notes'))
+const basicValues = reactive<Record<string, unknown>>({})
+watch(info, value => Object.assign(basicValues, value), { immediate: true, deep: true })
+const options = useDeclarativeOptions(
+  computed(() => ({
+    uid: props.panel.target.configUid,
+    pluginName: props.panel.mount.pluginName,
+    info: basicValues,
+    ui: { hints: { info: infoHints.value } },
+  }))
+)
+function basicBindings(hint: DeclarativeHint) {
+  const field = hint.field ?? ''
+  const state = options.stateFor('info', hint)
+  return {
+    hint,
+    group: 'info',
+    namespace: namespace.value,
+    scope: 'user' as const,
+    value: basicValues[field],
+    options: options.optionsFor('info', hint).map(option => ({
+      ...option,
+      label: i18n.value.config(`info.${field}.options.${option.value}`) ?? option.label,
+    })),
+    error: props.panel.fieldErrors.value[`info.${field}`],
+    disabled: disabled.value,
+    loading: state?.loading.value,
+    onBlur: () => saveField(field, basicValues[field]),
+    onCommit: () => saveField(field, basicValues[field]),
+    'onUpdate:value': (value: unknown) => {
+      basicValues[field] = value
+    },
+  }
+}
 
 const local = reactive<{
-  Name: string
-  Status: boolean
-  RemainedDay: number
-  Notes: string
+  name: string
   extras: Record<string, string>
 }>({
-  Name: '',
-  Status: true,
-  RemainedDay: -1,
-  Notes: '',
+  name: '',
   extras: {},
 })
 
@@ -68,10 +109,7 @@ const normalizedExtras = computed<BasicInfoExtraField[]>(() =>
 watch(
   [info, normalizedExtras],
   ([src, extras]) => {
-    local.Name = String(src.Name ?? '')
-    local.Status = src.Status !== false
-    local.RemainedDay = typeof src.RemainedDay === 'number' ? src.RemainedDay : -1
-    local.Notes = String(src.Notes ?? '')
+    local.name = String(src.name ?? '')
     for (const extra of extras) {
       if (extra.type === 'tag') continue
       const val = src[extra.field]
@@ -83,7 +121,7 @@ watch(
 
 async function saveField(field: string, value: unknown) {
   const panel = props.panel
-  const result = await panel.saveConfig([{ group: 'Info', field, value }], 'commit')
+  const result = await panel.saveConfig([{ group: 'info', field, value }], 'commit')
   if (active && panel === props.panel && !result.ok) {
     panel.notify('error', result.message || t('core.plugins.saveFailed'))
   }
@@ -92,7 +130,7 @@ async function saveField(field: string, value: unknown) {
 function resolveExtraMeta(extra: BasicInfoExtraField) {
   const hint = infoHints.value.find(h => h.field === extra.field)
   const translateOption = (value: string, fallback?: string) => {
-    const key = `Info.${extra.field}.options.${value}`
+    const key = `info.${extra.field}.options.${value}`
     const translated = props.panel.t(key)
     return translated !== key ? translated : (fallback ?? value)
   }
@@ -103,36 +141,26 @@ function resolveExtraMeta(extra: BasicInfoExtraField) {
       label: translateOption(String(opt.value), opt.label),
     }))
 
-  const labelKey = `Info.${extra.field}.label`
-  const descKey = `Info.${extra.field}.description`
-  const translatedLabel = props.panel.t(labelKey)
-  const translatedDesc = props.panel.t(descKey)
-  const fallbackLabel =
-    extra.field === 'Id'
-      ? t('core.edit.accountId')
-      : extra.field === 'Password'
-        ? t('core.edit.password')
-        : extra.field === 'Server'
-          ? t('core.edit.server')
-          : extra.field
   const rawValue = info.value[extra.field]
   return {
     ...extra,
+    readonly: hint?.editable === false,
     type:
       extra.type ??
-      (extra.field === 'Password' || (extra.field !== 'Id' && hint?.secret)
+      (hint?.secret || hint?.masked || hint?.component === 'password'
         ? 'password'
-        : extra.field === 'Server' || derivedOptions?.length
+        : hint?.component === 'select' || hint?.component === 'ref-select' || derivedOptions?.length
           ? 'select'
           : 'text'),
-    label: extra.label ?? (translatedLabel !== labelKey ? translatedLabel : fallbackLabel),
+    label: extra.label ?? i18n.value.config(`info.${extra.field}.label`) ?? extra.field,
     hint:
-      extra.hint ?? (translatedDesc !== descKey ? translatedDesc : hint?.description || undefined),
+      extra.hint ??
+      i18n.value.config(`info.${extra.field}.tip`) ??
+      i18n.value.config(`info.${extra.field}.description`) ??
+      hint?.description ??
+      undefined,
     options: derivedOptions,
-    tags:
-      extra.type === 'tag'
-        ? parseStatusTagList(typeof rawValue === 'string' ? rawValue : undefined)
-        : [],
+    tags: extra.type === 'tag' ? parseStatusTagList(rawValue) : [],
   }
 }
 
@@ -154,20 +182,28 @@ const extraRows = computed(() => {
 
 <template>
   <SectionCard variant="plain" :title="t('core.edit.basicInfo')">
+    <template v-if="docUrl || enabledHint" #actions>
+      <DocLink v-if="docUrl" :url="docUrl!" icon-only entry-source="script" />
+      <DeclarativeField v-if="enabledHint" hide-label v-bind="basicBindings(enabledHint)" />
+    </template>
     <template v-if="heading" #leading>
-      <UserAccountHeading :user-name="local.Name" :options="heading" />
+      <UserAccountHeading :user-name="local.name" :options="heading" />
     </template>
     <a-form layout="vertical" class="basic-info-block-form">
-      <UserBasicInfoFields
-        v-model:user-name="local.Name"
-        v-model:status="local.Status"
-        v-model:remained-day="local.RemainedDay"
-        v-model:notes="local.Notes"
-        :disabled="disabled"
-        @save-name="saveField('Name', local.Name)"
-        @save-status="saveField('Status', local.Status)"
-        @save-days="saveField('RemainedDay', local.RemainedDay)"
-        @save-notes="saveField('Notes', local.Notes)"
+      <a-row v-if="primaryHints.length" :gutter="24" class="basic-info-primary-row">
+        <a-col
+          v-for="hint in primaryHints"
+          :key="hint.field"
+          :xs="24"
+          :md="24 / primaryHints.length"
+        >
+          <DeclarativeField v-bind="basicBindings(hint)" />
+        </a-col>
+      </a-row>
+      <DeclarativeField
+        v-if="notesHint"
+        class="basic-info-notes"
+        v-bind="basicBindings(notesHint)"
       />
       <a-row
         v-for="row in extraRows"
@@ -214,7 +250,7 @@ const extraRows = computed(() => {
               v-model:value="local.extras[extra.field]"
               :options="extra.options"
               :placeholder="extra.placeholder"
-              :disabled="disabled"
+              :disabled="disabled || extra.readonly"
               size="large"
               @change="saveField(extra.field, local.extras[extra.field])"
             />
@@ -222,7 +258,7 @@ const extraRows = computed(() => {
               v-else-if="extra.type === 'password'"
               v-model:value="local.extras[extra.field]"
               :placeholder="extra.placeholder"
-              :disabled="disabled"
+              :disabled="disabled || extra.readonly"
               size="large"
               autocomplete="off"
               @blur="saveField(extra.field, local.extras[extra.field])"
@@ -231,7 +267,7 @@ const extraRows = computed(() => {
               v-else
               v-model:value="local.extras[extra.field]"
               :placeholder="extra.placeholder"
-              :disabled="disabled"
+              :disabled="disabled || extra.readonly"
               size="large"
               autocomplete="off"
               @blur="saveField(extra.field, local.extras[extra.field])"

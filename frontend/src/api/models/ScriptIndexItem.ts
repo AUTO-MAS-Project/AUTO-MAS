@@ -10,7 +10,7 @@ export type ScriptIndexItem = {
     /**
      * 配置类型
      */
-    type: ScriptIndexItem.type;
+    type: string;
     /**
      * 对应的游戏活动标识，无游戏归属时为空
      */
@@ -25,24 +25,3 @@ export type ScriptIndexItem = {
      */
     desktopSessionSupported?: (boolean | null);
 };
-export namespace ScriptIndexItem {
-    /**
-     * 配置类型
-     */
-    export enum type {
-        GENERAL_CONFIG = 'GeneralConfig',
-        OKWW_CONFIG = 'OkwwConfig',
-        OK_NTE_CONFIG = 'OkNteConfig',
-        MAA_END_CONFIG = 'MaaEndConfig',
-        HSRCONFIG = 'HSRConfig',
-        BAAHCONFIG = 'BAAHConfig',
-        MAA_CONFIG = 'MaaConfig',
-        ZZZ_OD_CONFIG = 'ZzzOdConfig',
-        WHIMBOX_CONFIG = 'WhimboxConfig',
-        SRC_CONFIG = 'SrcConfig',
-        BETTER_GICONFIG = 'BetterGIConfig',
-        MAA_FWCONFIG = 'MaaFWConfig',
-        M9ACONFIG = 'M9AConfig',
-        MSSCONFIG = 'MSSConfig',
-    }
-}

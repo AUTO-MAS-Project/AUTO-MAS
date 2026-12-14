@@ -134,7 +134,7 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0 12px;
-  margin-bottom: 0;
+  margin-bottom: var(--config-section-header-gap, 0);
   min-height: 60px;
   padding: 16px 0 10px;
   border-bottom: 0;
@@ -157,11 +157,11 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0 12px;
-  margin-bottom: 16px;
+  margin-bottom: var(--config-section-header-gap, 16px);
 }
 
 .ui-section-card--plain.ui-section-card--compact .section-header {
-  margin-bottom: 12px;
+  margin-bottom: var(--config-section-header-gap, 12px);
   border-bottom-width: 1px;
 }
 
@@ -215,6 +215,9 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
   align-items: center;
   gap: inherit;
   min-width: 0;
+  font-size: var(--config-section-title-size, inherit);
+  font-weight: var(--config-section-title-weight, inherit);
+  line-height: var(--config-section-title-line-height, inherit);
 }
 
 .ui-section-card-toggle {

@@ -93,27 +93,6 @@
   white-space: normal;
 }
 
-.user-config-summary__label {
-  overflow-wrap: anywhere;
-  color: var(--ant-color-text-tertiary);
-}
-
-.user-config-summary__sep {
-  color: var(--ant-color-text-quaternary);
-}
-
-.user-config-summary__dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--ant-color-text-quaternary);
-}
-
-.user-config-summary.is-overlay-on .user-config-summary__dot {
-  background: var(--ant-color-success);
-}
-
 .info-tag {
   display: inline-block;
   max-width: 120px;
@@ -127,13 +106,14 @@
   white-space: nowrap;
 }
 
-.server-tag,
 .clickable-tag {
   margin: 0;
   font-size: 11px;
   font-weight: 500;
   border-radius: 4px;
-  border: 1px solid rgba(0, 0, 0, 0.15);
+  color: var(--ant-color-primary);
+  background: var(--ant-color-primary-bg);
+  border: 1px solid var(--ant-color-primary-border);
 }
 
 .clickable-tag {
@@ -141,7 +121,7 @@
   user-select: none;
 }
 
-/* 停用的账号整行压暗，开关保持原样 */
+/* 仅压暗已禁用账号的信息，保留操作按钮的可读性 */
 .user-item.is-disabled .user-info {
   opacity: 0.5;
 }
@@ -153,7 +133,8 @@
   flex-shrink: 0;
 }
 
-.status-switch {
+.status-button {
+  --config-control-font-weight: 400;
   margin-right: 8px;
 }
 
