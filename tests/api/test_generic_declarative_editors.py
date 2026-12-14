@@ -6,8 +6,6 @@ from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, cast
-from unittest.mock import AsyncMock
-from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -21,13 +19,13 @@ from app.config import (
     ConfigCollection,
     ConfigGroup,
     ConfigManager,
-    UiVisibility,
+    Trigger,
     config_manager,
     select,
+    trigger,
     trigger_field,
-    ui_visibility,
 )
-from app.core import Config, Plugin, TaskManager
+from app.core import Config, Plugin
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.models.config import (
     GeneralConfig,
@@ -276,17 +274,19 @@ async def test_config_import_trigger_finishes_in_the_selected_account(
             default_factory=Demo15UserConfig.Credentials
         )
 
-        @ui_visibility("action.import_native")
-        def _import_native_visibility(self) -> UiVisibility:
-            return UiVisibility.SHOW
+        class Action(ConfigGroup):
+            import_native: Trigger = trigger(timeout=120)
+
+        action: Action = Field(default_factory=Action)
 
         @trigger_field("action.import_native")
         async def import_profile(self) -> None:
-            async with self.lock_native_import():
-                target_directory = self.native_import_directory(shared=False)
-                contents = await asyncio.to_thread(source.read_bytes)
-                target_directory.mkdir(parents=True, exist_ok=True)
-                (target_directory / source.name).write_bytes(contents)
+            target_directory = (
+                Config.data_path / str(script.uid) / str(self.uid) / "ConfigFile"
+            )
+            contents = await asyncio.to_thread(source.read_bytes)
+            target_directory.mkdir(parents=True, exist_ok=True)
+            (target_directory / source.name).write_bytes(contents)
 
     script.users.add_type(ImportUser)
     await script.users.commit()
@@ -324,6 +324,9 @@ async def test_editor_capabilities_follow_scope_and_supported_modes(
     post, targets = editors
     _, script = targets["scripts"]
     user_ids, user = targets["scripts/user"]
+    # 已弃用的开关不再影响动态编辑器；同时保留旧消费者所需的 true。
+    monkeypatch.setattr(type(user), "ui_auto_save", False)
+    monkeypatch.setattr(type(script), "ui_auto_save", False)
     owner = Plugin.trigger_owner(script)
     assert owner is not None
     decl = Plugin.script_types[owner]
@@ -347,7 +350,6 @@ async def test_editor_capabilities_follow_scope_and_supported_modes(
             ),
         ),
     )
-    monkeypatch.setattr(type(user), "ui_auto_save", True)
     detail = (await post("scripts/user/get", **user_ids))["editor"]
     assert detail["autoSave"] is True
     assert detail["backupTargets"] == [
@@ -356,12 +358,13 @@ async def test_editor_capabilities_follow_scope_and_supported_modes(
     ]
     script_ids, _ = targets["scripts"]
     script_detail = await post("scripts/get", **script_ids)
-    assert [
-        (item["field"], item["editable"])
-        for item in script_detail["data"][str(script.uid)]["ui"]["hints"]["action"]
-    ] == [("view_native", True)]
+    assert script_detail["editor"]["autoSave"] is True
     user_detail = await post("scripts/user/get", **user_ids)
-    assert not user_detail["data"][str(user.uid)]["ui"]["hints"].get("action")
+    for response, entry in ((script_detail, script), (user_detail, user)):
+        document = response["data"][str(entry.uid)]
+        assert document["info"]["supported_modes"] == [TaskMode.SCRIPT_VIEW.value]
+        assert "action" not in document["ui"]["hints"]
+        assert "supported_modes" not in (await entry.to_dict())["info"]
     assert (await post("plan/get", **targets["plan"][0]))["editor"][
         "backupTargets"
     ] == []
@@ -415,36 +418,6 @@ async def test_discover_path_uses_the_lock_and_only_updates_path(
     assert demo15.__file__ is not None
     before["Info"]["Path"] = str(Path(demo15.__file__).resolve().parent)
     assert await entry.to_dict() == before
-
-
-async def test_native_trigger_delegates_task_origin_to_the_business_layer(
-    editors, editor_triggers, monkeypatch
-):
-    post, targets = editors
-    ids, entry = targets["scripts"]
-    start = AsyncMock(return_value=uuid4())
-    monkeypatch.setattr(TaskManager, "start", start)
-    accepted = await post(
-        "config/triggers/write",
-        configUid=ids["scriptId"],
-        group="action",
-        field="view_native",
-        value=True,
-    )
-    assert accepted["code"] == 200 and accepted["data"]
-    assert await editor_triggers.drain(2)
-    outcome = await post("config/triggers/result", taskId=accepted["data"])
-    assert outcome["data"] == {
-        "state": "succeeded",
-        "errorCode": None,
-        "message": None,
-        "detail": None,
-    }
-    start.assert_awaited_once_with(
-        TaskMode.SCRIPT_VIEW,
-        {0: {"uid": ids["scriptId"], "children": {0: {"uid": "default"}}}},
-        background_task_id=UUID(accepted["data"]),
-    )
 
 
 async def test_first_account_concurrent_and_ordered(editors):

@@ -288,6 +288,7 @@
   },
   "apiErrors": {
     "settingsLoadFailed": "設定の取得に失敗しました",
-    "pluginPanelFallback": "プラグインのパネルを開けないため、標準エディターを表示しています。"
+    "pluginPanelUnavailable": "プラグインの画面を表示できません。",
+    "pluginPanelFallback": "プラグインの画面を表示できないため、標準画面に切り替えました。"
   }
 }

@@ -51,7 +51,13 @@ from app.api._config_editors import (
     require_frontend_activation,
 )
 from app.api._local_change import require_local_change_client
-from app.config import CollectionOrderItem, ConfigEntry, config_manager
+from app.config import (
+    CollectionOrderItem,
+    ConfigEntry,
+    UiHintsMap,
+    UiVisibility,
+    config_manager,
+)
 from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload, config_group_contract
@@ -135,11 +141,18 @@ class PluginProvidedScriptType(BaseModel):
     scriptConfigType: str
     userConfigType: str
     planConfigType: str | None = None
+    activityGame: str | None = Field(
+        default=None, description="专项声明的游戏标识，供首页活动与卫星展示使用"
+    )
     supportsDesktopSession: bool = Field(
         description="是否支持自动代理桌面分身，单个托管的可用性由运行时检查决定"
     )
-    hasAccountField: bool = Field(description="用户配置是否声明 Info.Id")
-    hasPasswordField: bool = Field(description="用户配置是否声明 Info.Password")
+    hasAccountField: bool = Field(description="用户配置是否声明 info.id")
+    hasPasswordField: bool = Field(description="用户配置是否声明 info.password")
+    userConfigHints: UiHintsMap = Field(
+        default_factory=dict,
+        description="账号配置的字段定义底板；空账号列表也可查询可选来源",
+    )
     firstAccountMode: FirstAccountMode = "direct"
     blockSurfaces: list[Literal["script", "setup", "user", "plan"]] = Field(
         default_factory=list
@@ -283,7 +296,7 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
     if registration is None:
         return None
     script_key, decl = registration
-    info = decl.user_type.model_fields.get("Info")
+    info = decl.user_type.model_fields.get("info")
     info_fields = getattr(info.annotation, "model_fields", {}) if info else {}
     block_surfaces: list[Literal["script", "setup", "user", "plan"]] = []
     if decl.script_type.ui_blocks:
@@ -294,6 +307,7 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         block_surfaces.append("plan")
     return PluginProvidedScriptType(
         scriptKey=script_key,
+        activityGame=decl.activity_game,
         firstAccountMode=decl.first_account_mode,
         scriptConfigType=decl.script_type.__name__,
         userConfigType=decl.user_type.__name__,
@@ -302,8 +316,18 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         and (
             decl.desktop_session_check is not None or decl.desktop_session is not None
         ),
-        hasAccountField="Id" in info_fields,
-        hasPasswordField="Password" in info_fields,
+        hasAccountField="id" in info_fields,
+        hasPasswordField="password" in info_fields,
+        userConfigHints={
+            group: [
+                hint
+                for hint in hints
+                if decl.user_type._cfg_ui_visibility.get((group, hint.get("field")))
+                != UiVisibility.HIDE
+            ]
+            for group, hints in decl.user_type._cfg_ui_hints.items()
+            if decl.user_type._cfg_ui_visibility.get((group, None)) != UiVisibility.HIDE
+        },
         blockSurfaces=block_surfaces,
     )
 

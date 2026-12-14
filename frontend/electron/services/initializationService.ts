@@ -43,7 +43,7 @@ import {
   resumeInterruptedCandidateSwap,
   settleStartupHandoff,
 } from './startupRecovery'
-import { readStartupManifest } from './startupCheckpoint'
+import { readStartupManifest, startupCheckpointStage } from './startupCheckpoint'
 import { readInstalledStartupSdk, readStartupInstallReceipt } from './startupInstalledPreset'
 import { compareVersions } from './updateVersion'
 import { installBlockMessage } from './installGuard'
@@ -499,7 +499,7 @@ export class InitializationService {
           const save = () => state!.save(version)
           const swappingInstall =
             handoff?.action === 'install' &&
-            JSON.parse(handoff.checkpoint.revision).stage === 'swapping'
+            startupCheckpointStage(handoff.checkpoint) === 'swapping'
           report = swappingInstall
             ? await resumeInterruptedCandidateSwap(
                 client,

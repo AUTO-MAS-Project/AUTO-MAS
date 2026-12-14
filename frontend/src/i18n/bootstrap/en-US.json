@@ -288,6 +288,7 @@
   },
   "apiErrors": {
     "settingsLoadFailed": "Failed to load settings",
-    "pluginPanelFallback": "The plugin panel is unavailable. Using the built-in editor."
+    "pluginPanelUnavailable": "The plugin interface is unavailable.",
+    "pluginPanelFallback": "The plugin interface is unavailable. Switched to the default interface."
   }
 }

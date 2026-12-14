@@ -210,6 +210,20 @@ const HANDOFF_STATUSES = [
   'cancelled',
 ]
 export type StartupCheckpoint = { operationId: string; revision: string }
+
+export function startupCheckpointStage({ revision }: StartupCheckpoint): string {
+  const invalid = () =>
+    startupHandoffFailure('STARTUP_HANDOFF_RECORD_INVALID', '启动交接记录或阶段无效。')
+  let record: { stage?: unknown } | null
+  try {
+    record = JSON.parse(revision)
+  } catch {
+    throw invalid()
+  }
+  const stage = record?.stage
+  if (typeof stage !== 'string' || !HANDOFF_STAGES.includes(stage)) throw invalid()
+  return stage
+}
 export type StartupHandoffRuntime = Pick<RuntimeClient, 'withOperationLease' | 'operation'>
 export type HandoffBackend = Pick<
   BackendService,
@@ -303,7 +317,7 @@ function resolveStartupRoute(
 
   if (stage === 'completed') {
     if (sameInitialized && ['ready', 'rolled_back', 'cancelled'].includes(String(status)))
-      return { ...to('settle'), receiptSha256: undefined as string | undefined }
+      return { ...to('settle'), receiptSha256: undefined }
     if (status === 'ready' && install && typeof manifest.installationReceiptSha256 === 'string')
       return { ...to('settle'), receiptSha256: manifest.installationReceiptSha256 }
   }

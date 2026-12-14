@@ -108,7 +108,7 @@ const move = (index: number, offset: number) => {
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 36px;
+  height: var(--declarative-control-height, 40px);
   min-width: 0;
   padding: 0 6px;
   border: 1px solid var(--ant-color-border-secondary);

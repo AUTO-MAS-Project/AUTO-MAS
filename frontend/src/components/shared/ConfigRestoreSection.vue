@@ -1,14 +1,7 @@
 <template>
-  <!-- ══ 配置恢复（历史备份浏览 / 预览 / 查看详细 / 一键恢复；MAS 在前脚本在后）══ -->
-  <AppModal
-    :open="open"
-    :title="t('core.edit.configRestoreTitle')"
-    footer="none"
-    width="520px"
-    @update:open="emit('update:open', $event)"
-  >
+  <DefineContents>
     <a-alert
-      v-if="disabled"
+      v-if="disabled && !embedded"
       class="restore-lock-alert"
       type="warning"
       show-icon
@@ -59,6 +52,24 @@
         </template>
       </a-list>
     </a-spin>
+  </DefineContents>
+  <SectionCard
+    v-if="embedded"
+    variant="plain"
+    class="config-restore-group"
+    :title="t('core.edit.configRestoreTitle')"
+  >
+    <RestoreContents />
+  </SectionCard>
+  <AppModal
+    v-else
+    :open="open"
+    :title="t('core.edit.configRestoreTitle')"
+    footer="none"
+    width="520px"
+    @update:open="emit('update:open', $event)"
+  >
+    <RestoreContents />
   </AppModal>
 
   <ConfigRestorePreview
@@ -85,10 +96,11 @@
 </template>
 <script setup lang="ts">
 import { computed, h, inject, onScopeDispose, ref, watch } from 'vue'
+import { createReusableTemplate } from '@vueuse/core'
 import { routeLocationKey } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import { AppModal } from '@/components/ui'
+import { AppModal, SectionCard } from '@/components/ui'
 import { useConfirm } from '@/composables/useConfirm'
 import {
   buildCorruptedForceConfirm,
@@ -101,6 +113,7 @@ import ConfigRestorePreview from './ConfigRestorePreview.vue'
 import { formatBackupTime, type BackupItem, type ConfigRestoreProps } from './configRestore'
 
 const props = defineProps<ConfigRestoreProps>()
+const [DefineContents, RestoreContents] = createReusableTemplate()
 const emit = defineEmits<{ 'update:open': [open: boolean] }>()
 const { t } = useI18n()
 const { confirm } = useConfirm()
@@ -166,7 +179,7 @@ async function loadBackups(version: number) {
 
 watch(
   [
-    () => props.open,
+    () => props.embedded || props.open,
     restoreTarget,
     () => props.scriptId ?? route?.params.scriptId,
     () => (props.userId === undefined ? route?.params.userId : props.userId),
@@ -177,7 +190,7 @@ watch(
     backups.value = []
     currentSource.value = null
     restoring.value = false
-    if (props.open && restoreTarget.value) void loadBackups(generation)
+    if ((props.embedded || props.open) && restoreTarget.value) void loadBackups(generation)
   },
   { immediate: true, flush: 'sync' }
 )

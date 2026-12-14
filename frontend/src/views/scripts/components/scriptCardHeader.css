@@ -6,9 +6,12 @@
   cursor: grabbing !important;
 }
 .script-header {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
   padding: var(--app-page-content-padding);
   border-bottom: 1px solid var(--app-page-divider-color);
 }
@@ -22,7 +25,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  flex: 1;
+  flex: 1 1 210px;
+  min-width: 0;
 }
 
 .script-drag-handle {
@@ -96,17 +100,41 @@
   color: var(--ant-color-text-secondary);
 }
 
-/* 卡片头的操作统一用淡底按钮，「更多」和收起只留图标 */
+/* 操作区整体换行，避免将下拉按钮与右侧操作拆开。 */
 .header-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex: none;
+  white-space: nowrap;
+  max-width: 100%;
 }
 
 .action-button {
   border-radius: 8px;
 }
+@container (max-width: 700px) {
+  .header-actions {
+    gap: 6px;
+  }
+
+  .header-actions :deep(.ant-btn:not(.ant-btn-icon-only)) {
+    padding-inline: 8px;
+  }
+}
+
+@container (max-width: 410px) {
+  .header-actions {
+    gap: 4px;
+    overflow-x: auto;
+  }
+
+  .header-actions :deep(.ant-btn:not(.ant-btn-icon-only)) {
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+}
+
 @media (max-width: 768px) {
   .script-header {
     padding: var(--app-page-content-padding) var(--app-page-content-padding) 12px;
@@ -115,18 +143,12 @@
     gap: 12px;
   }
 
+  .script-info {
+    flex: none;
+  }
+
   .script-name {
     font-size: 16px;
-  }
-
-  .header-actions {
-    gap: 8px;
-  }
-
-  .action-button {
-    font-size: 12px;
-    height: 28px;
-    padding: 0 8px;
   }
 }
 
@@ -147,15 +169,5 @@
 
   .script-name {
     font-size: 15px;
-  }
-
-  .header-actions {
-    gap: 6px;
-  }
-
-  .action-button {
-    font-size: 11px;
-    height: 26px;
-    padding: 0 6px;
   }
 }

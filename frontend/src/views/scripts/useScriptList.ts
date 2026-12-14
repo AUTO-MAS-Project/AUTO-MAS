@@ -73,7 +73,12 @@ export function useScriptList({ rememberScroll = false } = {}) {
         scripts.map(async script => {
           const result = await getScriptUsers(script.uid, plugins)
           return {
-            ...toScriptListItem(script, result.users, result.error),
+            ...toScriptListItem(
+              script,
+              result.users,
+              result.error,
+              plugins.byScriptKey.get(script.type)
+            ),
             iconSrc: plugins.byScriptKey.get(script.type)?.iconSrc,
           }
         })

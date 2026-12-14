@@ -2,6 +2,7 @@ import type { ActiveTriggerField, DeviceStatus } from '@/api'
 import {
   gameActionHint,
   gameDevices,
+  gameInfoText,
   type GameDevice,
   type GameDeviceRow,
   type GameRow,
@@ -166,7 +167,7 @@ export function filterGameTargetRows(
   if (!query) return rows
   return rows.filter(row => {
     const name = (row.document.info?.name ?? '').toLowerCase()
-    const path = (row.document.info?.path ?? '').toLowerCase()
+    const path = gameInfoText(row.document.info, 'path').toLowerCase()
     const adapter = row.type.name.toLowerCase()
     return name.includes(query) || path.includes(query) || adapter.includes(query)
   })

@@ -17,7 +17,9 @@ yarn e2e:plugins:check
 
 该命令沿用普通浏览器隔离档案的真实插件准备、求解和启用入口，验证历史种子及 MAA、SRC、BetterGI、奇想盒等插件的注册，也验证显式提供 wheel 或源码的来源。失败仍返回非零；它不属于框架 PR 的必需项。它不会运行真实账号或游戏，也不代替完整插件发行验收。
 
-合并后的自动化入口是 `.github/workflows/plugin-acceptance.yml`。输入已合入且完成 SDK 分号的 `host_sha`、整组配套 wheel 的 `wheel_artifact_name` 和来源 `wheel_run_id`；工作流在 Windows 上记录实际 SDK 与各 wheel 的 SHA-256，并执行同一条验收命令。工作流按 `tests/requirements-plugins.txt` 中的维护发行名检查完整批次是否缺包；每个提供的插件 wheel 都按自身元数据的 ID 启用，并核对实际包名、版本及 installed 来源。普通依赖库只参与安装。不能用旧包元数据伪装成新包。
+合并后的自动化入口是 `.github/workflows/plugin-acceptance.yml`。输入已合入且完成 SDK 分号的 `host_sha`、整组配套 wheel 的 `wheel_artifact_name` 和来源 `wheel_run_id`；工作流在 Linux 和 Windows 上记录实际 SDK 与各 wheel 的 SHA-256，核对插件的精确 SDK 依赖并执行专项集成测试。Windows 还会审计该批词表并执行上述插件 E2E。
+
+[配套验收清单](../../tests/plugin_acceptance/packages.toml) 在 `plugins` 中登记发行名与预期插件 ID，在 `libraries` 中列出共享库。整批验收时，缺包、插件标记缺失、ID 不符或共享库被声明为插件都会在安装前报错。E2E 逐个核对插件已启用、发行名与版本一致、来源为 `installed`。共享库只参与安装。
 
 配套包构建流程可通过 `workflow_call` 调用，留空 `wheel_run_id` 即读取调用方本次运行的 artifact。手动 `workflow_dispatch` 在默认分支已包含该入口后可用，运行时选择承载入口的分支，并填写固定宿主提交及本仓 artifact 来源。框架合入前不要求这套尚未交付的配套包通过；后续插件批次与应用发行阶段继续负责对应组合验收。
 
@@ -27,7 +29,8 @@ yarn e2e:plugins:check
 
 ```powershell
 uv sync --locked --group dev
-uv run --no-sync python scripts/prepare_test_plugins.py
+# 需要真实插件的场景才准备配套包，单独运行 yarn e2e:check 可跳过
+uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir acceptance-wheels
 Set-Location frontend
 yarn install --immutable
 yarn playwright install chromium

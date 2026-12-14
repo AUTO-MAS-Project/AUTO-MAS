@@ -3,6 +3,8 @@ export interface ConfigRestoreProps {
   onNativeView?: (owner: 'script' | 'user') => Promise<boolean>
   /** 弹窗开关（v-model） */
   open: boolean
+  /** 配置页末尾直接显示恢复管理分组；旧入口默认仍为弹窗。 */
+  embedded?: boolean
   /** 配置写入锁定（任务运行中禁用恢复与查看详细） */
   disabled?: boolean
   scriptId?: string

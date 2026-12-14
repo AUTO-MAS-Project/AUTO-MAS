@@ -45,6 +45,7 @@ import {
   CheckpointSession,
   readStartupManifest,
   withStartupCheckpoint,
+  startupCheckpointStage,
   saveRepair,
   type StartupCheckpoint,
   type StartupHandoffRuntime,
@@ -594,8 +595,8 @@ async function prepareUpgrade(
   const confirmedUninstalls = selectedUninstalls(previous)
   const confirmed = previous?.baseline as Partial<RuntimeSolverInput['baseline']> | undefined
   const retainedNewSdk =
-    typeof previous?.restoredFromOperationId === 'string' ||
-    (previous?.failureEvidence as { recoveryResult?: string } | undefined)?.recoveryResult ===
+    previous?.kind === 'full_upgrade' &&
+    (previous.failureEvidence as { recoveryResult?: string } | undefined)?.recoveryResult ===
       'retained_new_sdk_restored_data'
   const { commit, environmentDigest } = await workspaceBaseline(
     runtime,
@@ -951,10 +952,10 @@ export async function resumePluginChange(
   const { appRoot, dataRoot } = config
   const { operationId } = checkpoint
   const file = activeManifest(appRoot)
-  const record = JSON.parse(checkpoint.revision)
-  if (record.stage === 'swapping')
+  const stage = startupCheckpointStage(checkpoint)
+  if (stage === 'swapping')
     return resumeInterruptedCandidateSwap(runtime, config, undefined, checkpoint, signal, backend)
-  if (record.stage === 'verifying_boot' || record.stage === 'rolling_back')
+  if (stage === 'verifying_boot' || stage === 'rolling_back')
     return recoverInterruptedChange(runtime, config, checkpoint, signal, backend)
   return withStartupCheckpoint(
     runtime,
@@ -1066,10 +1067,10 @@ export async function applyPreparedHotUpdate(
   signal: AbortSignal,
   backend: HandoffBackend
 ) {
-  const record = JSON.parse(checkpoint.revision)
-  if (record.stage === 'swapping')
+  const stage = startupCheckpointStage(checkpoint)
+  if (stage === 'swapping')
     return resumeInterruptedCandidateSwap(runtime, config, undefined, checkpoint, signal, backend)
-  if (record.stage === 'verifying_boot' || record.stage === 'rolling_back')
+  if (stage === 'verifying_boot' || stage === 'rolling_back')
     return recoverInterruptedChange(runtime, config, checkpoint, signal, backend)
   const { appRoot, dataRoot } = config
   const file = activeManifest(appRoot)
@@ -1139,7 +1140,7 @@ export async function applyPreparedHotUpdate(
         signal.throwIfAborted()
         const exclusions = Object.keys(metadata.excludedVersions)
           .sort()
-          .map(name => [name, metadata.excludedVersions[name]])
+          .map(name => [name, [...metadata.excludedVersions[name]].sort()])
         const revokedDigest =
           'sha256:' + createHash('sha256').update(JSON.stringify(exclusions), 'utf8').digest('hex')
         if (
