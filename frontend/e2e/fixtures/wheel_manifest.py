@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+import tomllib
 from email.parser import Parser
 from pathlib import Path
 from zipfile import ZipFile
@@ -10,6 +11,10 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
+REQUIRED_PACKAGES = (
+    Path(__file__).resolve().parents[3] / "tests/plugin_acceptance/packages.toml"
+)
+
 
 def read_wheel_manifest(
     sources: dict[str, Path],
@@ -17,16 +22,20 @@ def read_wheel_manifest(
     required_packages: Path | None = None,
     sdk_version: str | None = None,
 ) -> list[dict[str, str | None]]:
-    """完整批次拒绝缺包；插件按声明 ID 验收，普通依赖库仅参与安装。"""
+    """完整批次按清单核对包的身份，普通依赖库仅参与安装。"""
+    plugins: dict[str, str] = {}
+    libraries: set[str] = set()
     if required_packages is not None:
         if not sdk_version:
             raise ValueError("完整批次必须指定宿主 SDK 版本")
-        required = {
-            canonicalize_name(Requirement(line).name)
-            for raw in required_packages.read_text(encoding="utf-8").splitlines()
-            if (line := raw.split("#", 1)[0].strip())
+        with required_packages.open("rb") as file:
+            inventory = tomllib.load(file)
+        plugins = {
+            canonicalize_name(name): expected_id
+            for name, expected_id in inventory["plugins"].items()
         }
-        if missing := required - sources.keys():
+        libraries = {canonicalize_name(name) for name in inventory["libraries"]}
+        if missing := (plugins.keys() | libraries) - sources.keys():
             raise ValueError(f"配套 wheel 缺少维护包：{', '.join(sorted(missing))}")
     manifest = []
     plugin_ids = set()
@@ -59,6 +68,12 @@ def read_wheel_manifest(
             plugin_ids.add(plugin_id)
         elif ids:
             raise ValueError(f"声明了插件 ID 但缺少 auto-mas-plugin 标识：{wheel.name}")
+        if package in plugins and plugin_id != plugins[package]:
+            raise ValueError(
+                f"{wheel.name} 应声明插件 ID {plugins[package]}，实际为 {plugin_id or '未声明插件'}"
+            )
+        if package in libraries and plugin_id is not None:
+            raise ValueError(f"{wheel.name} 应为共享库，却声明了插件 ID {plugin_id}")
         if sdk_version is not None:
             requirements = [
                 req

@@ -14,7 +14,7 @@ from packaging.utils import parse_wheel_filename
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from history_seed import seed_history  # noqa: E402
-from wheel_manifest import read_wheel_manifest  # noqa: E402
+from wheel_manifest import REQUIRED_PACKAGES, read_wheel_manifest  # noqa: E402
 
 from app.config import config_manager  # noqa: E402
 from app.core import Config, Plugin  # noqa: E402
@@ -171,11 +171,7 @@ async def main() -> None:
     full_batch = os.environ.get("AUTO_MAS_E2E_REQUIRE_ALL_PLUGINS") == "1"
     manifest = read_wheel_manifest(
         wheel_sources,
-        required_packages=(
-            Path(__file__).resolve().parents[3] / "tests/requirements-plugins.txt"
-            if full_batch
-            else None
-        ),
+        required_packages=REQUIRED_PACKAGES if full_batch else None,
         sdk_version=current_core_version() if full_batch else None,
     )
     for item in manifest:

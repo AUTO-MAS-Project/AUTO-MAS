@@ -13,7 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app.plugin.runtime.core_version import current_core_version  # noqa: E402
-from frontend.e2e.fixtures.wheel_manifest import read_wheel_manifest  # noqa: E402
+from frontend.e2e.fixtures.wheel_manifest import (  # noqa: E402
+    REQUIRED_PACKAGES,
+    read_wheel_manifest,
+)
 
 
 def prepare(wheel_dir: Path, required_packages: Path, target: Path) -> None:
@@ -76,9 +79,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel-dir", type=Path, required=True)
     args = parser.parse_args()
-    prepare(
-        args.wheel_dir, ROOT / "tests/requirements-plugins.txt", ROOT / ".test-plugins"
-    )
+    prepare(args.wheel_dir, REQUIRED_PACKAGES, ROOT / ".test-plugins")
 
 
 if __name__ == "__main__":
