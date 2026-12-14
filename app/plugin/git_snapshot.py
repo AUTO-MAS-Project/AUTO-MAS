@@ -70,9 +70,9 @@ def verify_checkout_head(root: Path, commit: str) -> None:
                 raise ValueError("暂存源码的 HEAD 引用不存在") from exc
             head = next(
                 (
-                    line.split(" ", 1)[0]
+                    line[:40]
                     for line in packed_refs.splitlines()
-                    if line.endswith(" " + ref)
+                    if re.fullmatch(r"[0-9a-f]{40} " + re.escape(ref), line)
                 ),
                 "",
             )

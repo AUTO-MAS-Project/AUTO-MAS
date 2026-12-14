@@ -370,12 +370,17 @@ export async function prepareSameSdkHotUpdate(
     signal.throwIfAborted()
     const stage = await client.run(['workspace', 'stage', '--candidate', '--version', appVersion])
     const operationId = stage.result.operationId
-    if (!OPERATION_ID.test(operationId)) throw new Error('Runtime 热更操作编号无效')
-    const staged = checkedRuntimeResult(stage)
+    if (
+      !OPERATION_ID.test(operationId) ||
+      operationId !== stage.hello.operationId ||
+      stage.protocolErrors.length
+    )
+      throw new Error('Runtime 热更操作编号无效')
     if (!stage.hello.capabilities.includes('workspace.stage.candidate.v1'))
       throw new Error('Runtime 未确认独立热更暂存能力')
     const stagedSourceDir = `runtime/candidates/${operationId}/repo`
-    if (staged.staged === true && staged.stagedSourceDir === stagedSourceDir) attempt = operationId
+    attempt = operationId
+    const staged = checkedRuntimeResult(stage)
     if (
       typeof staged.commit !== 'string' ||
       !GIT_COMMIT.test(staged.commit) ||
@@ -385,10 +390,15 @@ export async function prepareSameSdkHotUpdate(
     )
       throw new Error('Runtime 暂存目标与当前热更基线不一致')
     const commit = staged.commit
-    if (staged.needsFullUpgrade === true) return { status: 'requires_full_upgrade', commit }
-    if (staged.skipped === true) return { status: 'skipped', commit }
-    if (staged.staged === false && commit === current.commit) return { status: 'unchanged', commit }
-    if (!attempt) throw new Error('Runtime 未生成本次独立热更源码')
+    if (staged.staged === false) {
+      // Runtime 会清理明确拒绝或无需暂存的操作目录。
+      attempt = undefined
+      if (staged.needsFullUpgrade === true) return { status: 'requires_full_upgrade', commit }
+      if (staged.skipped === true) return { status: 'skipped', commit }
+      if (commit === current.commit) return { status: 'unchanged', commit }
+    }
+    if (staged.staged !== true || staged.stagedSourceDir !== stagedSourceDir)
+      throw new Error('Runtime 未生成本次独立热更源码')
     const stagedRoot = path.join(config.appRoot, stagedSourceDir)
     const start = checkedRuntimeResult(await client.baselineDigest())
     if (
@@ -416,13 +426,22 @@ export async function prepareSameSdkHotUpdate(
       (yanks.status !== 'ok' && yanks.status !== 'yanked') ||
       !exclusions ||
       typeof exclusions !== 'object' ||
-      Array.isArray(exclusions)
+      Array.isArray(exclusions) ||
+      !Object.values(exclusions).every(
+        versions =>
+          Array.isArray(versions) && versions.every(version => typeof version === 'string')
+      )
     )
-      throw new Error('未完成插件撤回状态查询，当前后端可以继续使用')
-    const byPackage = exclusions as Record<string, unknown>
+      throw new OperationFailure(
+        'YANK_QUERY_INCOMPLETE',
+        'candidate.input',
+        true,
+        '未完成插件撤回状态查询，当前后端可以继续使用'
+      )
+    const byPackage = exclusions as Record<string, string[]>
     const revocations = Object.keys(byPackage)
       .sort()
-      .map(name => [name, byPackage[name]])
+      .map(name => [name, [...byPackage[name]].sort()])
     const capturedAt = new Date().toISOString()
 
     const preview = await readCurrentHostJson(

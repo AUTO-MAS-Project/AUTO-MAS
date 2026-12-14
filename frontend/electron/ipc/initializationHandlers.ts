@@ -257,15 +257,18 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
   // ==================== 仅更新模式 ====================
 
   ipcMain.handle('check-runtime-binary-update', async () => {
-    if (!getInitService().ownsBackend) return { status: 'skipped' }
-    const runtime = getInitService().getRuntimeService()
-    return runtime.checkRuntimeBinaryUpdate()
+    const init = getInitService()
+    if (!init.ownsBackend || (await init.runtimeUpdateBlockMessage()) || init.isClosing)
+      return { status: 'skipped' }
+    return init.getRuntimeService().checkRuntimeBinaryUpdate()
   })
 
   ipcMain.handle('update-runtime-binary', async (event): Promise<RuntimeBinaryAlignResult> => {
     // Runtime 自身更新沿用独立检查、下载和摘要校验，故障恢复不依赖后端接口。
     const init = getInitService()
     if (!init.ownsBackend) return { status: 'failed', error: '当前仅连接外部后端。' }
+    const blocked = await init.runtimeUpdateBlockMessage()
+    if (blocked || init.isClosing) return { status: 'failed', error: blocked || '应用正在关闭' }
     const runtime = init.getRuntimeService()
     if (runtime.launchConfig.mode !== 'managed') {
       return { status: 'failed', error: '当前运行模式不支持更新 Runtime。' }

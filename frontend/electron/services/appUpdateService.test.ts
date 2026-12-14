@@ -804,7 +804,7 @@ describe('同 SDK 热更候选准备', () => {
     hello: { operationId: op, capabilities: caps },
     result: { operationId: op, stage, details },
   })
-  function stage(details: Record<string, unknown> = {}) {
+  function stage(details: Record<string, unknown> = {}, failure?: string) {
     native.runtimeRun
       .mockResolvedValueOnce(reply('runtime.handshake'))
       .mockResolvedValueOnce(
@@ -814,8 +814,8 @@ describe('同 SDK 热更候选准备', () => {
           commit: oldCommit,
         })
       )
-      .mockResolvedValueOnce(
-        reply(
+      .mockResolvedValueOnce({
+        ...reply(
           'workspace.clone',
           {
             version: target.appVersion,
@@ -826,8 +826,15 @@ describe('同 SDK 热更候选准备', () => {
             ...details,
           },
           id
-        )
-      )
+        ),
+        ...(failure
+          ? {
+              success: false,
+              exitCode: 1,
+              result: { ...reply('workspace.clone', {}, id).result, message: failure },
+            }
+          : {}),
+      })
   }
 
   it.each(['skipped', 'requires_full_upgrade'] as const)(
@@ -1005,6 +1012,22 @@ describe('同 SDK 热更候选准备', () => {
       await expect(
         access(join(root, 'runtime-state', 'operations', 'active.json'))
       ).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('暂存失败并确认 Runtime 已退出后清理本次候选', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'same-sdk-stage-failure-'))
+    try {
+      const candidateDir = join(root, pathPrefix)
+      await mkdir(candidateDir, { recursive: true })
+      stage({}, '暂存失败')
+      await expect(
+        prepareSameSdkHotUpdate(config(root), target.appVersion, AbortSignal.timeout(5000))
+      ).rejects.toThrow('暂存失败')
+      await expect(access(candidateDir)).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(native.solveCandidate).not.toHaveBeenCalled()
     } finally {
       await rm(root, { recursive: true, force: true })
     }

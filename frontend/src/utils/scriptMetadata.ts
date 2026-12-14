@@ -1,18 +1,9 @@
 import type { BuiltinScriptType, PluginEditorScriptType } from '@/types/script'
 import generalIcon from '@/assets/AUTO-MAS.ico'
-import baahIcon from '@/assets/baah.png'
-import bettergiIcon from '@/assets/bettergi.ico'
 import hsrIcon from '@/assets/hsr.png'
 import m9aIcon from '@/assets/M9A.png'
 import maafwIcon from '@/assets/maafw.png'
 import mssIcon from '@/assets/mss.png'
-import maaIcon from '@/assets/MAA.png'
-import maaEndIcon from '@/assets/MaaEnd.png'
-import okNteIcon from '@/assets/ok-nte.ico'
-import okwwIcon from '@/assets/ok-ww.ico'
-import srcIcon from '@/assets/SRC.png'
-import whimboxIcon from '@/assets/whimbox.png'
-import zzzOdIcon from '@/assets/zzz-od.ico'
 
 export interface ScriptMetadata {
   logo: string
@@ -21,8 +12,8 @@ export interface ScriptMetadata {
   typeTagColor: string
   routeSuffix: string
   routeTitles: Record<'script' | 'userAdd' | 'userEdit', string>
-  createOrder: number
-  create: {
+  createOrder?: number
+  create?: {
     titleKey: string
     descriptionKey: string
     /** 保留中文搜索别名，不能随界面语言翻译。 */
@@ -32,34 +23,8 @@ export interface ScriptMetadata {
 }
 
 // 这里只放静态资料，不引入页面，供页面与列表共同读取而不形成依赖环。
-// 枚举顺序沿用原图标表；新建卡片（含 MaaFW 家族）一律按 createOrder 排列。
+// 已插件化专项不在这里登记新建卡片资料；剩余 create 仅用于宿主和待迁移类型。
 export const SCRIPT_METADATA = {
-  BAAH: {
-    logo: baahIcon,
-    label: 'BAAH',
-    typeTagColor: 'magenta',
-    routeSuffix: 'baah',
-    createOrder: 11,
-    create: {
-      titleKey: 'plugins.baah_adapter.scripts.type.BAAH',
-      descriptionKey: 'plugins.baah_adapter.scripts.create.typeDesc.BAAH',
-      keywords: ['baah', '碧蓝档案', '蔚蓝档案', 'bluearchive', '爱丽丝助手'],
-      group: 'specialized',
-    },
-  },
-  BetterGI: {
-    logo: bettergiIcon,
-    label: 'BetterGI',
-    typeTagColor: 'gold',
-    routeSuffix: 'bettergi',
-    createOrder: 9,
-    create: {
-      titleKey: 'plugins.bettergi_adapter.scripts.type.BetterGI',
-      descriptionKey: 'plugins.bettergi_adapter.scripts.create.typeDesc.BetterGI',
-      keywords: ['bettergi', 'better-gi', '原神', 'genshin'],
-      group: 'specialized',
-    },
-  },
   General: {
     logo: generalIcon,
     label: 'AUTO-MAS',
@@ -104,58 +69,6 @@ export const SCRIPT_METADATA = {
       group: 'specialized',
     },
   },
-  MAA: {
-    logo: maaIcon,
-    label: 'MAA',
-    typeTagColor: 'blue',
-    routeSuffix: 'maa',
-    createOrder: 2,
-    create: {
-      titleKey: 'plugins.maa_adapter.scripts.type.MAA',
-      descriptionKey: 'plugins.maa_adapter.scripts.create.typeDesc.MAA',
-      keywords: ['maa', '明日方舟'],
-      group: 'specialized',
-    },
-  },
-  SRC: {
-    logo: srcIcon,
-    label: 'SRC',
-    typeTagColor: 'purple',
-    routeSuffix: 'src',
-    createOrder: 3,
-    create: {
-      titleKey: 'plugins.src_adapter.scripts.type.SRC',
-      descriptionKey: 'plugins.src_adapter.scripts.create.typeDesc.SRC',
-      keywords: ['src', '星穹铁道'],
-      group: 'specialized',
-    },
-  },
-  Whimbox: {
-    logo: whimboxIcon,
-    label: 'Whimbox',
-    typeTagColor: 'pink',
-    routeSuffix: 'whimbox',
-    createOrder: 12,
-    create: {
-      titleKey: 'plugins.whimbox_adapter.scripts.type.Whimbox',
-      descriptionKey: 'plugins.whimbox_adapter.scripts.create.typeDesc.Whimbox',
-      keywords: ['whimbox', '奇想盒', '无限暖暖', 'nikki'],
-      group: 'specialized',
-    },
-  },
-  MaaEnd: {
-    logo: maaEndIcon,
-    label: 'MaaEnd',
-    typeTagColor: 'blue',
-    routeSuffix: 'maaend',
-    createOrder: 4,
-    create: {
-      titleKey: 'plugins.maaend_adapter.scripts.type.MaaEnd',
-      descriptionKey: 'plugins.maaend_adapter.scripts.create.typeDesc.MaaEnd',
-      keywords: ['maaend', 'maaframework', '终末地', 'endfield'],
-      group: 'specialized',
-    },
-  },
   MaaFW: {
     logo: maafwIcon,
     label: 'MFW',
@@ -183,47 +96,8 @@ export const SCRIPT_METADATA = {
       group: 'specialized',
     },
   },
-  OkNte: {
-    logo: okNteIcon,
-    label: 'OK-NTE',
-    typeTagColor: 'blue',
-    routeSuffix: 'oknte',
-    createOrder: 7,
-    create: {
-      titleKey: 'plugins.oknte_adapter.scripts.type.OkNte',
-      descriptionKey: 'plugins.oknte_adapter.scripts.create.typeDesc.OkNte',
-      keywords: ['oknte', 'ok-nte', '异环', 'ok-script'],
-      group: 'specialized',
-    },
-  },
-  Okww: {
-    logo: okwwIcon,
-    label: 'ok-ww',
-    typeTagColor: 'blue',
-    routeSuffix: 'okww',
-    createOrder: 6,
-    create: {
-      titleKey: 'plugins.okww_adapter.scripts.type.Okww',
-      descriptionKey: 'plugins.okww_adapter.scripts.create.typeDesc.Okww',
-      keywords: ['okww', 'ok-ww', 'ok-script'],
-      group: 'specialized',
-    },
-  },
-  ZzzOd: {
-    logo: zzzOdIcon,
-    label: 'ZZZ-OD',
-    typeTagColor: 'volcano',
-    routeSuffix: 'zzzod',
-    createOrder: 10,
-    create: {
-      titleKey: 'plugins.zzzod_adapter.scripts.type.ZzzOd',
-      descriptionKey: 'plugins.zzzod_adapter.scripts.create.typeDesc.ZzzOd',
-      keywords: ['zzz-od', 'zzz', '绝区零', 'zenless', '一条龙'],
-      group: 'specialized',
-    },
-  },
 } satisfies Record<Exclude<BuiltinScriptType, PluginEditorScriptType>, ScriptMetadata> &
-  Record<PluginEditorScriptType, Omit<ScriptMetadata, 'routeTitles'>>
+  Partial<Record<PluginEditorScriptType, Omit<ScriptMetadata, 'routeTitles'>>>
 
-export const isBuiltinScriptType = (type: string): type is BuiltinScriptType =>
+export const isBuiltinScriptType = (type: string): type is keyof typeof SCRIPT_METADATA =>
   Object.prototype.hasOwnProperty.call(SCRIPT_METADATA, type)

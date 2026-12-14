@@ -33,6 +33,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useTheme } from '@/composables/useTheme'
 import { useScriptApi } from '@/composables/useScriptApi'
+import { fetchPluginScriptTypes } from '@/composables/usePluginScriptTypes'
+import { translate as t } from '@/i18n'
 import {
   buildOrbitModules,
   centerIconUrl,
@@ -85,7 +87,7 @@ const hoveredModule = shallowRef<OrbitModule | null>(null)
 /** 实时场景；低性能模式下为 null，所有动画、交互、彩蛋都跟着它一起没有 */
 let scene: SatelliteScene | null = null
 let liveLoading = false
-/** 上轨道的卫星：挂载时按用户建过的脚本算一次 */
+/** 上轨道的卫星：挂载时按插件声明的游戏构建。 */
 let visibleModules: OrbitModule[] | null = null
 let centerGlowMode: CenterGlowMode = 'green'
 let isUnmounted = false
@@ -270,16 +272,17 @@ function waitBackendReady(): Promise<void> {
   })
 }
 
-/** 只有用户建过的脚本才上轨道：每种脚本类型一颗，通用 MFW 每个项目一颗 */
+/** 插件声明决定显示哪些游戏，托管实例用于汇总游戏运行状态。 */
 async function loadVisibleModules(): Promise<OrbitModule[]> {
   let userScripts: Awaited<ReturnType<typeof getScripts>> = []
+  let declarations: Awaited<ReturnType<typeof fetchPluginScriptTypes>> | undefined
   try {
-    userScripts = await getScripts()
+    ;[userScripts, declarations] = await Promise.all([getScripts(), fetchPluginScriptTypes()])
   } catch (err) {
     logger.warn(`获取脚本列表失败，按空集合处理: ${String(err)}`)
   }
 
-  const modules = buildOrbitModules(userScripts)
+  const modules = buildOrbitModules(userScripts, declarations?.byScriptKey.values() ?? [], t)
   setSatelliteScriptKeys(orbitKeysByScriptId(modules))
   if (modules.length === 0) {
     logger.info('没有可显示的卫星模块，仅渲染中心图标和轨道')

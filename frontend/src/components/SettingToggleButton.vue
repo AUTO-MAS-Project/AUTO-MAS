@@ -43,8 +43,8 @@ const toggle = () => {
   border-radius: 6px;
   border-color: var(--ant-color-border);
   color: var(--ant-color-text-secondary);
-  background: var(--ant-color-bg-container);
-  font-weight: 600;
+  background: var(--ant-color-fill-secondary);
+  font-weight: var(--config-control-font-weight, 600);
 }
 
 .setting-toggle-button.ant-btn-lg {
@@ -57,6 +57,7 @@ const toggle = () => {
   ) {
   border-color: var(--ant-color-border);
   color: var(--ant-color-text-secondary);
+  background: var(--ant-color-fill-secondary);
 }
 
 .setting-toggle-button--on {
@@ -65,19 +66,16 @@ const toggle = () => {
   background: var(--ant-color-primary-bg);
 }
 
-.setting-toggle-button.ant-btn:not(.setting-toggle-button--on):disabled {
-  border-color: var(--ant-color-border);
-  color: var(--ant-color-text-secondary);
-  background: var(--ant-color-bg-container);
-}
-
-.setting-toggle-button.ant-btn.setting-toggle-button--on:is(:hover, :focus-visible, :disabled) {
+.setting-toggle-button.ant-btn.setting-toggle-button--on:not(:disabled):is(:hover, :focus-visible) {
   border-color: var(--ant-color-primary);
   color: var(--ant-color-primary);
   background: var(--ant-color-primary-bg);
 }
 
-.setting-toggle-button:disabled {
-  opacity: 0.6;
+.setting-toggle-button.ant-btn:disabled {
+  border-color: var(--ant-color-border);
+  color: var(--ant-color-text-secondary);
+  background: var(--ant-color-bg-container-disabled);
+  opacity: 1;
 }
 </style>

@@ -37,8 +37,12 @@ permissions:
 
 jobs:
   accept:
-    name: 真实配套插件初始化
-    runs-on: windows-latest
+    name: 配套插件验收 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     env:
       AUTO_MAS_E2E_REQUIRE_ALL_PLUGINS: '1'
     timeout-minutes: 30
@@ -72,12 +76,12 @@ jobs:
       - name: 设置 uv
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
-          version: '0.12.3'
+          version: '0.13.13'
           python-version: '3.12'
 
       - name: 准备宿主环境并记录实际 SDK
         run: |
-          uv sync --locked
+          uv sync --locked --group dev
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sdk = uv run --no-sync python -c "from app.plugin.runtime.core_version import current_core_version; print(current_core_version())"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -102,12 +106,23 @@ jobs:
             "$($wheel.Name)  $($hash.Hash)" >> $env:GITHUB_STEP_SUMMARY
           }
 
+      - name: 校验完整批次和 SDK 依赖并离线安装
+        id: prepare
+        run: uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir acceptance-wheels
+
+      - name: 运行配套插件集成测试
+        run: uv run --no-sync python -m pytest tests/plugin_acceptance -q
+
       - name: 设置 Node.js
+        id: node
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.prepare.outcome == 'success' }}
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24'
 
       - name: 安装前端依赖
+        id: frontend
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         working-directory: frontend
         run: |
           corepack enable
@@ -116,6 +131,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           yarn install --immutable --mode=skip-build
 
+      - name: 审计宿主和实际配套插件词表
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
+        working-directory: frontend
+        run: yarn audit:i18n:plugins --check
+
       - name: 验收实际配套插件与历史种子
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         working-directory: frontend
         run: yarn e2e:plugins:check

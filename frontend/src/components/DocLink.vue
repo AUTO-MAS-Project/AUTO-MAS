@@ -5,11 +5,14 @@
     target="_blank"
     rel="noreferrer"
     :aria-label="t('core.common.viewPageDocs')"
+    :title="iconOnly ? t('core.common.viewPageDocs') : undefined"
     @click.prevent="openHelpLink(localizedUrl, 'docs', entrySource)"
   >
     <BookOutlined />
-    {{ t('core.common.viewPageDocs') }}
-    <ExportOutlined />
+    <template v-if="!iconOnly">
+      {{ t('core.common.viewPageDocs') }}
+      <ExportOutlined />
+    </template>
   </a>
 </template>
 
@@ -24,6 +27,7 @@ import { useRoute } from 'vue-router'
 
 const props = defineProps<{
   url: string
+  iconOnly?: boolean
   entrySource?: AnalyticsEventProps['help_link_requested']['entry_source']
 }>()
 const route = useRoute()

@@ -1,9 +1,9 @@
-import { GetService, TaskStatusOut, type TaskCreateOut, type TaskParams } from '@/api'
+import type { ConfigOperation } from './scriptConfig'
+import { GetService, TaskMode, TaskStatusOut, type TaskCreateOut } from '@/api'
 import {
-  requestScriptConfigStart,
+  requestTaskStart,
   stopNativeConfig,
   type NativeConfigStopAction,
-  type TaskTargetKind,
 } from '@/composables/useTaskApi'
 // 原生设置会话通用实现（原生 GUI 配置 / 只读查看）
 import { ref } from 'vue'
@@ -71,9 +71,9 @@ export function useNativeGuiSession(options: {
   // 原生设置会话超时自动保存的时长与提前提醒的提前量（避免无预告直接中断会话）
   const SESSION_TIMEOUT_MS = 30 * 60 * 1000
   const SESSION_WARNING_ADVANCE_MS = 30 * 1000
-  // 后端触发器可执行 60 秒；离页时只等待短暂的连接恢复。
-  const TRIGGER_SESSION_WAIT_MS = 65 * 1000
-  const TRIGGER_SESSION_LEAVE_WAIT_MS = 8000
+  // 启动请求未返回时，离页只短暂等待，迟到的任务按实际 UUID 收尾。
+  const SESSION_WAIT_MS = 65 * 1000
+  const SESSION_LEAVE_WAIT_MS = 8000
   // 停止响应返回后，再给后端已写出的 WebSocket 帧留一个回合，避免「已保存」
   // 提示抢先于「改动被丢弃」弹窗（后端在停止响应前就发出了丢弃帧）
   const DISCARD_FRAME_GRACE_MS = 300
@@ -106,7 +106,7 @@ export function useNativeGuiSession(options: {
     keepSubscriptions = false,
     action: NativeConfigStopAction = 'close'
   ): Promise<boolean> => {
-    // 先等前台启动。触发器仍未返回时，启动流程会把迟到的会话交给后台收尾。
+    // 先等前台启动。创建请求仍未返回时，启动流程会把迟到的会话交给后台收尾。
     if (startingPromise) {
       const pending = startingPromise
       return Promise.resolve()
@@ -151,7 +151,7 @@ export function useNativeGuiSession(options: {
     return stoppingPromise
   }
 
-  async function claimTriggeredSession(pending: Promise<TaskCreateOut>) {
+  async function claimSession(pending: Promise<TaskCreateOut>) {
     let startTimeout: number | undefined
     let leaveTimeout: number | undefined
     try {
@@ -159,9 +159,9 @@ export function useNativeGuiSession(options: {
         pending,
         new Promise<null>(resolve => {
           const detach = () => resolve(null)
-          startTimeout = window.setTimeout(detach, TRIGGER_SESSION_WAIT_MS)
+          startTimeout = window.setTimeout(detach, SESSION_WAIT_MS)
           shortenStartWait = () => {
-            leaveTimeout ??= window.setTimeout(detach, TRIGGER_SESSION_LEAVE_WAIT_MS)
+            leaveTimeout ??= window.setTimeout(detach, SESSION_LEAVE_WAIT_MS)
           }
         }),
       ])
@@ -190,14 +190,12 @@ export function useNativeGuiSession(options: {
     }
   }
 
-  // TODO(插件迁移，#1845)：通用计划日期编辑暂不接入；dev 的 planId/planDay 不能原样传入此入口。
-  // 后续统一讨论要求节点 params、专项消费及真实保存结果查询，停止成功不能证明模板已保存。
-  const startSession = (
-    startTaskId: string,
-    viewOnly = false,
-    targetKind: TaskTargetKind = 'unknown',
-    startOptions: { params?: TaskParams; request?: () => Promise<TaskCreateOut> } = {}
-  ): Promise<boolean> => {
+  function startConfig(
+    scriptId: string,
+    userId: string,
+    operation: ConfigOperation
+  ): Promise<boolean> {
+    const viewOnly = operation === 'view'
     // 同一页面只持有一条会话；收尾帧窗口结束前也不覆盖旧订阅。
     if (startingPromise || unclaimedCleanup || taskId.value || stoppingPromise || savingPromise) {
       return Promise.resolve(false)
@@ -210,9 +208,15 @@ export function useNativeGuiSession(options: {
         discardedReason = null
         sessionFailed = false
         keepDiscardFrames = false
-        const response = startOptions.request
-          ? await claimTriggeredSession(startOptions.request())
-          : await requestScriptConfigStart(startTaskId, viewOnly, targetKind, startOptions.params)
+        const response = await claimSession(
+          requestTaskStart(
+            {
+              mode: viewOnly ? TaskMode.SCRIPT_VIEW : TaskMode.SCRIPT_CONFIG,
+              tasks: { 0: { uid: scriptId, children: { 0: { uid: userId } } } },
+            },
+            { source: 'script_config', target_kind: userId === 'default' ? 'script' : 'user' }
+          )
+        )
         if (response.code !== 200 || !response.taskId) {
           throw new Error(response.message || t(keys.startFailed))
         }
@@ -238,20 +242,18 @@ export function useNativeGuiSession(options: {
             clearSession(keepDiscardFrames)
           }),
         ]
-        if (startOptions.request) {
-          // 触发器结果轮询期间会话可能已经结束，此时不会重发先前的 WS 帧。
-          void GetService.getTaskStatusApiDispatchTaskTaskIdGet(response.taskId)
-            .then(status => {
-              if (taskId.value !== response.taskId || status.code !== 200) return
-              if (status.status === TaskStatusOut.status.RUNNING) return
-              if (status.status === TaskStatusOut.status.ERROR) {
-                sessionFailed = true
-                message.error(t(keys.setupFailed, { p0: status.error || status.message }))
-              }
-              clearSession(keepDiscardFrames)
-            })
-            .catch(error => logger.warn(`读取原生配置会话状态失败: ${String(error)}`))
-        }
+        // 任务创建响应到达之前会话可能已经结束，此时不会重发先前的 WS 帧。
+        void GetService.getTaskStatusApiDispatchTaskTaskIdGet(response.taskId)
+          .then(status => {
+            if (taskId.value !== response.taskId || status.code !== 200) return
+            if (status.status === TaskStatusOut.status.RUNNING) return
+            if (status.status === TaskStatusOut.status.ERROR) {
+              sessionFailed = true
+              message.error(t(keys.setupFailed, { p0: status.error || status.message }))
+            }
+            clearSession(keepDiscardFrames)
+          })
+          .catch(error => logger.warn(`读取原生配置会话状态失败: ${String(error)}`))
         message.success(viewOnly ? t(keys.viewOpened) : t(keys.opened))
         const remaining = Math.max(0, SESSION_TIMEOUT_MS - (Date.now() - requestedAt))
         if (viewOnly) {
@@ -316,13 +318,13 @@ export function useNativeGuiSession(options: {
   }
 
   return {
+    startConfig,
     configLoading,
     taskId,
     showConfigMask,
     showViewMask,
     currentSessionViewOnly,
     stopping,
-    startSession,
     saveSession,
     stopSession,
     dispose,
