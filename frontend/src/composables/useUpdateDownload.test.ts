@@ -321,6 +321,21 @@ it('预检只回传本轮标识和任务策略，确认期间拒绝二次点击�
   expect(boundary.finishDownload).not.toHaveBeenCalled()
 })
 
+it('暂停接单期间显示等待回执，刷新界面也不能再次确认', async () => {
+  await flow.start('v5.9.0', {})
+  receive({
+    type: 'preview',
+    snapshot: {
+      ...preparing,
+      status: 'awaiting_confirmation',
+      preparation: { ...preparing.preparation, phase: 'sealing', download: 'pending' },
+    },
+  })
+  expect(flow.downloadHint.value).toBe('bootstrap.upgrade.pending')
+  await flow.confirmUpgrade('stop')
+  expect(boundary.confirm).not.toHaveBeenCalled()
+})
+
 it('并行准备期间隐藏弹窗不会被下载进度打断，可改为停止并取消整个升级', async () => {
   await flow.start('v5.9.0', {})
   sendPreparation({})

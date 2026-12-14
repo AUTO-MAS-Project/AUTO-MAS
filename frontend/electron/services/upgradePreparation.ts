@@ -18,11 +18,10 @@ import { currentUpdateOwner, ensureInstallerIdle } from './updateStaging'
 import { inspectInstalledRelease } from './installedRelease'
 import { waitForSettle } from './runtime/shutdown'
 import { createRuntimeClient } from './runtime'
-import { hasOperationLease } from './pluginPreviewService'
+import { hasOperationLease } from './upgradePreview'
 import {
   prepareInstaller,
   prepareEnvironment,
-  verifySelection,
   verifyHandoffFiles,
   startInstaller,
   type UpgradeCandidate,
@@ -43,20 +42,13 @@ export async function readDrain(base: string, signal?: AbortSignal) {
 }
 
 export function taskCounts(data: UpgradeTasks): UpgradeTasks {
-  const {
-    instanceId,
-    creatingCount,
-    runningCount,
-    finishingCount,
-    activeTriggerCount,
-    activeCommunitySignCount,
-  } = data
+  const { instanceId } = data
   const counts = {
-    creatingCount,
-    runningCount,
-    finishingCount,
-    activeTriggerCount,
-    activeCommunitySignCount,
+    creatingCount: data.creatingCount,
+    runningCount: data.runningCount,
+    finishingCount: data.finishingCount,
+    activeTriggerCount: data.activeTriggerCount,
+    activeCommunitySignCount: data.activeCommunitySignCount,
   }
   if (!Object.values(counts).every(n => Number.isSafeInteger(n) && n >= 0))
     throw new Error('在途任务状态不完整')
@@ -126,12 +118,11 @@ function checkInstallMarker(root: string) {
     throw new Error('检测到覆盖安装，请先完成安装或修复')
 }
 
-type Publish = (patch: Partial<UpgradePreparationState>, tasks?: UpgradeTasks) => void
+type Publish = (state: UpgradePreparationState, tasks?: UpgradeTasks) => void
 
 export class UpgradePreparation {
-  launching = false
   launched = false
-  private wantStop = false
+  private state: UpgradePreparationState
   private readonly ownerId: string
   private readonly instanceId: string
 
@@ -141,34 +132,61 @@ export class UpgradePreparation {
   ) {
     this.ownerId = 'operation:' + plan.review.operationId
     this.instanceId = plan.review.tasks.instanceId
+    this.state = {
+      phase: 'sealing',
+      download: 'pending',
+      environmentReady: false,
+      drained: false,
+      stopping: plan.decision.inFlightTaskPolicy === 'stop',
+    }
   }
 
-  stopTasks() {
-    this.wantStop = true
-    this.publish({ stopping: true })
+  progress(patch: Partial<UpgradePreparationState>, tasks?: UpgradeTasks) {
+    this.state = { ...this.state, ...patch }
+    this.publish(this.state, tasks)
+  }
+
+  stopTasks(operationId: string) {
+    const { phase, drained, stopping } = this.state
+    if (
+      operationId !== this.plan.review.operationId ||
+      phase !== 'preparing' ||
+      drained ||
+      stopping
+    )
+      throw new Error('本次升级已不在等待任务')
+    this.progress({ stopping: true })
   }
 
   private async control(action: 'begin' | 'stop' | 'abort') {
     // 变更请求发出后先等回执或超时，再回读处理丢失响应，避免取消抢在 begin 前面。
     const body = {
       ownerId: this.ownerId,
-      ...(action === 'begin' && { policy: this.plan.decision.inFlightTaskPolicy }),
+      ...(action === 'begin' && { policy: 'wait' }),
     }
     const res = await this.plan.backend.requestHandoffControl(`change-drain/${action}`, body)
     if (!res.ok) throw new Error(`后端未接受任务变更请求 (${res.status})`)
     return res.json()
   }
 
-  private inspect(data: Awaited<ReturnType<typeof readDrain>>) {
+  private inspect(data: Awaited<ReturnType<typeof readDrain>>, opening = false) {
     const counts = taskCounts(data)
+    const policy = this.plan.decision.inFlightTaskPolicy
     if (
       data.instanceId !== this.instanceId ||
       data.ownerId !== this.ownerId ||
       data.active !== true ||
       data.exitReason ||
-      data.policy !== this.plan.decision.inFlightTaskPolicy
+      data.policy !== (opening ? 'wait' : policy)
     )
       throw new Error('后端实例或任务接管状态已变化')
+    // begin(stop) 会立即停止任务。先暂停接单，以封口回执核对用户看到的任务数。
+    if (
+      opening &&
+      (data.stoppingAll ||
+        (policy === 'stop' && !isDeepStrictEqual(counts, this.plan.review.tasks)))
+    )
+      throw new Error('后端或任务状态已变化，请重新预检')
     if (data.stopError) throw new Error('在途任务停止失败，请检查任务状态')
     const drained =
       data.isDrained === true &&
@@ -178,8 +196,7 @@ export class UpgradePreparation {
       !counts.finishingCount &&
       !counts.activeTriggerCount &&
       !counts.activeCommunitySignCount
-    this.publish({ drained, stopping: data.policy === 'stop' || this.wantStop }, counts)
-    return drained
+    this.progress({ drained }, counts)
   }
 
   private async restore() {
@@ -255,6 +272,7 @@ export class UpgradePreparation {
 
   async run(download: (signal: AbortSignal) => Promise<string>, signal: AbortSignal) {
     const { review, proof, decision, target, base } = this.plan
+    this.publish(this.state)
     const { appRoot, dataRoot, runtimePath } = proof.config
     const { operationId } = review
     const runtime = { appRoot, dataRoot, runtimePath: runtimePath! }
@@ -265,17 +283,8 @@ export class UpgradePreparation {
       await coordinator.withOperationLease(async assertHeld => {
         ensureIdle(appRoot)
         const owner = await currentUpdateOwner()
-        const current = await readDrain(base, signal)
+        await this.plan.checkBackend(signal)
         signal.throwIfAborted()
-        if (
-          current.active !== false ||
-          current.exitReason ||
-          current.stoppingAll ||
-          current.instanceId !== this.instanceId ||
-          (decision.inFlightTaskPolicy === 'stop' &&
-            !isDeepStrictEqual(taskCounts(current), review.tasks))
-        )
-          throw new Error('后端或任务状态已变化，请重新预检')
         const journal = checkpoint(appRoot, assertHeld)
         const now = new Date().toISOString()
         const { archiveSha256, ...identity } = target
@@ -334,23 +343,35 @@ export class UpgradePreparation {
         let shutdown: Shutdown | undefined
         let stopped = false
         try {
+          const stopTasks = async () => {
+            control.throwIfAborted()
+            assertHeld()
+            const state = await this.control('stop')
+            control.throwIfAborted()
+            decision.inFlightTaskPolicy = 'stop'
+            this.inspect(state)
+          }
           const gate = await this.control('begin')
           control.throwIfAborted()
-          this.inspect(gate)
+          this.inspect(gate, true)
+          // 在暂停接单后复核预检材料，失败时仍可恢复接单，不提前停止任务。
+          await proof.verify(client, control)
+          control.throwIfAborted()
+          if (decision.inFlightTaskPolicy === 'stop') await stopTasks()
           record.stage = 'draining_and_preparing'
           record.timedResumeFrom = gate.timedResumeFrom ?? null
           journal.save(record)
-          this.publish({ phase: 'preparing' })
+          this.progress({ phase: 'preparing' })
           const installer = download(control)
             .then(file => prepareInstaller(this.plan, file, control))
             .then(result => {
               control.throwIfAborted()
-              this.publish({ download: 'verified' })
+              this.progress({ download: 'verified' })
               return result
             })
           const environment = prepareEnvironment(this.plan, client, control).then(result => {
             control.throwIfAborted()
-            this.publish({ environmentReady: true })
+            this.progress({ environmentReady: true })
             return result
           })
           const artifacts = Promise.all([installer, environment]).then(([exe, env]) => {
@@ -360,35 +381,35 @@ export class UpgradePreparation {
             return { selected: env.selected, candidate: record.candidate }
           })
           const drain = async () => {
-            let state = gate
-            while (!this.inspect(state) || !record.candidate) {
+            while (!this.state.drained || !record.candidate) {
               control.throwIfAborted()
               assertHeld()
-              if (this.wantStop && decision.inFlightTaskPolicy === 'wait' && !state.isDrained) {
-                const stopped = await this.control('stop')
-                decision.inFlightTaskPolicy = 'stop'
-                this.inspect(stopped)
+              const { stopping, drained } = this.state
+              if (stopping && !drained && decision.inFlightTaskPolicy === 'wait') {
+                await stopTasks()
                 journal.save(record)
+                continue
               }
               await delay(700, undefined, { signal: control })
-              state = await readDrain(base, control)
+              this.inspect(await readDrain(base, control))
             }
           }
           const tasks = drain()
           workers = [installer, environment, artifacts, tasks]
           const [{ selected, candidate }] = await Promise.all([artifacts, tasks])
-          await verifySelection(this.plan, selected, control)
+          await proof.verify(client, control, selected)
           await inspectInstalledRelease(appRoot, target.originAppVersion)
           control.throwIfAborted()
           shutdown = this.plan.backend.reserveUpgradeShutdown()
           const { pid, startedAt } = await currentUpdateOwner(shutdown.pid)
           const latest = await readDrain(base, control)
           control.throwIfAborted()
-          if (!this.inspect(latest)) throw new Error('任务尚未完成收尾')
+          this.inspect(latest)
+          if (!this.state.drained) throw new Error('任务尚未完成收尾')
           record.timedResumeFrom = latest.timedResumeFrom ?? null
           checkInstallMarker(appRoot)
           journal.save(record)
-          this.publish({ phase: 'closing' })
+          this.progress({ phase: 'closing' })
           control.throwIfAborted()
           const accepted = await this.requestClose(shutdown)
           // 已请求关闭后，即使收到取消也必须等到原监督进程的终态。
@@ -419,15 +440,14 @@ export class UpgradePreparation {
           checkInstallMarker(appRoot)
           control.throwIfAborted()
           // 最后一次取消检查到 spawn 之间不让出事件循环。只等进程创建，安装器会反过来等本进程退出。
-          this.launching = true
-          this.publish({ phase: 'launching' })
+          this.progress({ phase: 'launching' })
           const { child, started } = startInstaller(executable, appRoot, operationId)
           await started
           this.launched = true
           child.unref()
         } catch (failure) {
           if (this.launched || failure instanceof RecoveryUnconfirmed) throw failure
-          this.publish({ phase: 'resuming' })
+          this.progress({ phase: 'resuming' })
           group.abort()
           const results = await Promise.allSettled([...workers, client.stop()])
           try {

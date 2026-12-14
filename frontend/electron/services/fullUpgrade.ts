@@ -8,6 +8,7 @@ import { normalizeAppVersion, readUpgradeRelease } from './appUpdateService'
 import { readDrain, taskCounts } from './upgradePreparation'
 import type { AppUpdateSettings, UpgradeConfirmation, UpgradeReview } from './appUpdateTypes'
 import type { PluginPreviewService } from './pluginPreviewService'
+import { UpgradePreview } from './upgradePreview'
 import type { BackendService } from './backendService'
 import {
   canonicalPackage,
@@ -18,13 +19,6 @@ import {
 import { compareVersions } from './updateVersion'
 
 type Versions = { version: string; initializedVersion?: string }
-type Release = Pick<
-  UpgradeReview,
-  'appVersion' | 'originAppVersion' | 'sdkVersion' | 'pythonVersion'
-> & {
-  targetSourceCommit: string
-  archiveSha256: string
-}
 
 function blocked(message: string) {
   return new PluginConflictError({
@@ -45,16 +39,12 @@ async function readTasks(base: string, signal: AbortSignal) {
 
 /** 只有主进程持有发行身份、求解材料和用户决定。窗口只回传本轮预览标识与任务策略。 */
 export class FullUpgrade {
-  private target?: Release
-  private directory?: string
-  private review?: UpgradeReview
-  private confirming = false
-  private decision?: {
-    confirmedAt: string
-    confirmedUninstalls: readonly string[]
-    inFlightTaskPolicy: UpgradeConfirmation['policy']
+  private session?: {
+    materials: UpgradePreview
+    settings: AppUpdateSettings['settings']
+    directory: string
+    review?: UpgradeReview
   }
-  private uninstalls: readonly string[] = []
 
   constructor(
     private preview: PluginPreviewService,
@@ -95,14 +85,15 @@ export class FullUpgrade {
       sdkVersion: core.version,
       pythonVersion: host.python_version,
     }
-    this.target = target
     signal.throwIfAborted()
-    this.directory = await mkdtemp(join(tmpdir(), 'auto-mas-catalog-'))
-    const manifest = join(this.directory, 'version-plugins.json')
+    const directory = await mkdtemp(join(tmpdir(), 'auto-mas-catalog-'))
+    const manifest = join(directory, 'version-plugins.json')
+    const materials = new UpgradePreview(target, manifest)
+    this.session = { materials, settings, directory }
     await writeFile(manifest, host.catalog)
     signal.throwIfAborted()
-    const preview = await this.preview.openFullUpgrade(
-      { ...target, manifest, pyprojectToml: host.project, uvLock: host.lockfile },
+    const preview = await this.preview.openUpgrade(
+      { ...target, materials, pyprojectToml: host.project, uvLock: host.lockfile },
       signal
     )
     return this.present(preview, signal)
@@ -113,8 +104,10 @@ export class FullUpgrade {
     uninstalls: readonly string[] | undefined,
     signal: AbortSignal
   ) {
-    if (this.decision || this.confirming) throw new Error('升级方案已经确认')
-    this.review = undefined
+    if (!this.session) throw new Error('升级预检已失效，请重新检查')
+    this.session.review = undefined
+    await this.session.materials.reset()
+    signal.throwIfAborted()
     const preview = await this.preview.solve(operationId, uninstalls, signal)
     return this.present(preview, signal)
   }
@@ -129,7 +122,9 @@ export class FullUpgrade {
       operationId,
       changes: { resolved, uninstalls },
     } = preview
-    const { plugins } = this.preview.retainedUpgrade(operationId)
+    const session = this.session
+    if (!session?.materials.proof) throw new Error('升级预检已失效，请重新检查')
+    const { plugins } = session.materials.proof
     const changes: UpgradeReview['changes'] = []
     const packages = new Map(resolved.map(w => [canonicalPackage(w.packageName), w.version]))
     for (const item of plugins) {
@@ -141,9 +136,8 @@ export class FullUpgrade {
     }
     const tasks = await readTasks(this.backendUrl(), signal)
     signal.throwIfAborted()
-    const { appVersion, originAppVersion, sdkVersion, pythonVersion } = this.target!
-    this.uninstalls = uninstalls
-    this.review = {
+    const { appVersion, originAppVersion, sdkVersion, pythonVersion } = session.materials.target
+    const review = {
       operationId,
       revision: randomUUID(),
       appVersion,
@@ -153,69 +147,61 @@ export class FullUpgrade {
       tasks,
       changes,
     }
-    return { review: this.review, conflictPreview: preview }
+    session.review = review
+    return { review, conflictPreview: preview }
   }
 
-  checkConfirmation(input: UpgradeConfirmation) {
-    const review = this.review
+  // 同步消费本轮确认。迟到的确认不会清空新预检，也没有第二次取计划的窗口。
+  confirm(input: UpgradeConfirmation) {
+    const session = this.session
+    const review = session?.review
+    const proof = session?.materials.proof
     if (
       !review ||
-      this.confirming ||
-      this.decision ||
+      !proof ||
       input?.operationId !== review.operationId ||
       input.revision !== review.revision ||
       !['wait', 'stop'].includes(input.policy)
     )
       throw new Error('升级确认已失效，请重新预检')
-    return review
-  }
-
-  async confirm(input: UpgradeConfirmation, signal: AbortSignal = new AbortController().signal) {
-    const review = this.checkConfirmation(input)
-    this.confirming = true
-    try {
-      const proof = this.preview.retainedUpgrade(review.operationId)
-      await proof.verify(signal)
-      const tasks = await readTasks(this.backendUrl(), signal)
-      signal.throwIfAborted()
-      if (
-        this.review !== review ||
-        this.origin(review.appVersion) !== review.originAppVersion ||
-        tasks.instanceId !== review.tasks.instanceId ||
-        (input.policy === 'stop' && !isDeepStrictEqual(tasks, review.tasks))
-      )
-        throw new Error('当前应用、后端或在途任务已变化，请重新预检')
-      this.decision = {
-        confirmedAt: new Date().toISOString(),
-        confirmedUninstalls: this.uninstalls,
-        inFlightTaskPolicy: input.policy,
-      }
-      this.review = { ...review, tasks, policy: input.policy }
-      return this.review
-    } finally {
-      this.confirming = false
-    }
-  }
-
-  confirmed() {
-    if (!this.target || !this.review || !this.decision) throw new Error('没有可执行的升级确认')
+    const {
+      materials: { target },
+      settings,
+    } = session
+    const base = this.backendUrl()
+    session.review = undefined
     return {
-      target: this.target,
-      review: this.review,
-      decision: this.decision,
-      proof: this.preview.retainedUpgrade(this.review.operationId),
+      target,
+      settings,
+      base,
+      proof,
       backend: this.backend(),
-      base: this.backendUrl(),
+      review,
+      decision: {
+        confirmedAt: new Date().toISOString(),
+        confirmedUninstalls: proof.uninstalls,
+        inFlightTaskPolicy: input.policy,
+      },
+      checkBackend: async (signal: AbortSignal) => {
+        const tasks = await readTasks(base, signal)
+        if (
+          this.origin(target.appVersion) !== target.originAppVersion ||
+          tasks.instanceId !== review.tasks.instanceId ||
+          (input.policy === 'stop' && !isDeepStrictEqual(tasks, review.tasks))
+        )
+          throw new Error('当前应用、后端或在途任务已变化，请重新预检')
+      },
     }
   }
 
   async cancel() {
-    this.review = undefined
-    this.decision = undefined
-    this.target = undefined
-    const directory = this.directory
-    this.directory = undefined
+    const session = this.session
+    this.session = undefined
     await this.preview.cancel()
-    if (directory) await rm(directory, { recursive: true, force: true })
+    if (session)
+      await Promise.all([
+        session.materials.cancel(),
+        rm(session.directory, { recursive: true, force: true }),
+      ])
   }
 }

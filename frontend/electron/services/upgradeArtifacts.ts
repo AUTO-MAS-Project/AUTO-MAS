@@ -5,11 +5,10 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import type { FullUpgrade } from './fullUpgrade'
-import { checkSelectedVersions } from './pluginPreviewService'
 import { type RuntimeClient, type RuntimeRunResult } from './runtime'
 import { canonicalPackage } from './runtime/pluginConflictReport'
 
-export type ConfirmedUpgrade = ReturnType<FullUpgrade['confirmed']>
+export type ConfirmedUpgrade = ReturnType<FullUpgrade['confirm']>
 
 const digest = (bytes: Buffer) => 'sha256:' + createHash('sha256').update(bytes).digest('hex')
 
@@ -197,16 +196,4 @@ export async function prepareEnvironment(
     },
     selected,
   }
-}
-
-export async function verifySelection(
-  plan: ConfirmedUpgrade,
-  selected: Awaited<ReturnType<typeof prepareEnvironment>>['selected'],
-  signal: AbortSignal
-) {
-  const { proof } = plan
-  const metadata = { excludedVersions: structuredClone(proof.excludedVersions) }
-  const failure = await checkSelectedVersions(proof.config, metadata, selected, signal)
-  if (failure) throw new Error(failure.message)
-  await proof.verify(signal)
 }

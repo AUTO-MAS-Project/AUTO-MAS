@@ -2,7 +2,7 @@
   <AppModal
     v-model:open="modalVisible"
     :title="
-      status === 'confirmed'
+      preparation || status === 'confirmed'
         ? downloadHint
         : review || status === 'prechecking' || conflictReport
           ? t('bootstrap.upgrade.title')

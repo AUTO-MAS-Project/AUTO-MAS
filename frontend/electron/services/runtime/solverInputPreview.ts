@@ -3,7 +3,7 @@ import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { readBackendDocument } from '../backendConfig'
 import { getLogger } from '../logger'
-import type { RuntimeClient, RuntimeSolverInput } from './client'
+import type { RuntimeClient, RuntimeRunResult, RuntimeSolverInput } from './client'
 import type { RuntimeLaunchConfig } from './launchConfig'
 import {
   canonicalPackage,
@@ -313,9 +313,9 @@ export async function solvePluginPreview(
     operationId: string
     attemptId: string
     retain?: (
-      lock: { sha256: string; sizeBytes: number; uvVersion: string },
-      dispose: () => Promise<void>,
-      solverInput: RuntimeSolverInput
+      run: RuntimeRunResult,
+      solverInput: RuntimeSolverInput,
+      dispose: () => Promise<void>
     ) => void
     stagedSourceDir?: string
     baseline: RuntimeSolverInput['baseline']
@@ -375,36 +375,15 @@ export async function solvePluginPreview(
     })
     signal.throwIfAborted()
     if (run.conflictReport) return { operationId, report: { ...run.conflictReport, operationId } }
-    if (!run.success || (options.retain && run.protocolErrors.length))
-      throw new Error(run.result.message)
-    const lockHash = run.result.details.lockSha256
-    if (
-      options.retain &&
-      (operationId !== attemptId ||
-        // candidate solve 的帧编号仅标识本次进程会话，details 才是求解目录的操作号。
-        run.hello.operationId !== run.result.operationId ||
-        run.result.details.operationId !== operationId ||
-        typeof lockHash !== 'string' ||
-        !/^[0-9a-f]{64}$/.test(lockHash) ||
-        !Array.isArray(run.result.details.wheels))
-    ) {
-      throw new Error('求解结果与整包升级记录不匹配')
-    }
+    if (!run.success) throw new Error(run.result.message)
     const installed = new Map(
       preview.plugins.map(item => [canonicalPackage(item.packageName), item.installedVersion])
     )
     const wheels: unknown = run.result.details.wheels
-    const selected = options.retain ? new Set<string>() : undefined
     const resolved = Array.isArray(wheels)
       ? wheels.flatMap(wheel => {
-          if (
-            typeof wheel?.package !== 'string' ||
-            typeof wheel.version !== 'string' ||
-            (options.retain && !wheel.version)
-          )
-            return []
+          if (typeof wheel?.package !== 'string' || typeof wheel.version !== 'string') return []
           const name = canonicalPackage(wheel.package)
-          selected?.add(name)
           if (
             name !== targetPackage &&
             (!installed.has(name) || installed.get(name) === wheel.version)
@@ -413,28 +392,8 @@ export async function solvePluginPreview(
           return [{ packageName: name, version: wheel.version }]
         })
       : []
-    if (options.retain && selected && typeof lockHash === 'string') {
-      if (
-        preview.plugins.some(item => {
-          const retained = !uninstalls.includes(item.pluginName)
-          return selected.has(canonicalPackage(item.packageName)) !== retained
-        })
-      )
-        throw new Error('求解结果与保留、卸载的插件不一致，请重新预检')
-      const { lockSizeBytes, uvVersion } = run.result.details
-      if (
-        typeof lockSizeBytes !== 'number' ||
-        !Number.isSafeInteger(lockSizeBytes) ||
-        lockSizeBytes <= 0 ||
-        typeof uvVersion !== 'string' ||
-        !uvVersion
-      )
-        throw new Error('缺少原生锁大小或 uv 版本')
-      options.retain(
-        { sha256: lockHash, sizeBytes: lockSizeBytes, uvVersion },
-        dispose,
-        solverInput
-      )
+    if (options.retain) {
+      options.retain(run, solverInput, dispose)
       retained = true
     }
     return { operationId, changes: { uninstalls, resolved } }

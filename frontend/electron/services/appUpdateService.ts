@@ -10,8 +10,6 @@ import type {
   AppUpdateSnapshot,
   AppUpdateEvent,
   UpgradeConfirmation,
-  UpgradePreparationState,
-  UpgradeTasks,
 } from './appUpdateTypes'
 import type { CoreUpgradePrecheckOut } from './backendDownloadService'
 import { compareVersions } from './updateVersion'
@@ -341,7 +339,6 @@ export class AppUpdateService {
   private installation: Promise<void> | null = null
   private closing = false
   private originVersion?: string
-  private request?: AppUpdateSettings
   private preparation?: UpgradePreparation
   constructor(
     private root: string,
@@ -371,8 +368,7 @@ export class AppUpdateService {
   }
 
   private async runPreview(
-    work: (signal: AbortSignal) => Promise<Pick<AppUpdateSnapshot, 'review' | 'conflictPreview'>>,
-    confirmed = false
+    work: (signal: AbortSignal) => Promise<Pick<AppUpdateSnapshot, 'review' | 'conflictPreview'>>
   ) {
     if (this.closing || this.running || this.installing) throw new Error('已有更新操作正在执行')
     this.abort = new AbortController()
@@ -384,7 +380,7 @@ export class AppUpdateService {
         this.snapshot = {
           ...this.snapshot,
           ...result,
-          status: confirmed ? 'confirmed' : 'awaiting_confirmation',
+          status: 'awaiting_confirmation',
           conflictReport: undefined,
           message: null,
         }
@@ -416,69 +412,44 @@ export class AppUpdateService {
     return this.snapshot
   }
 
+  stopTasks(operationId: string) {
+    if (!this.preparation) throw new Error('本次升级已不在等待任务')
+    this.preparation.stopTasks(operationId)
+  }
+
   async confirm(input: UpgradeConfirmation) {
-    // 在进入预检错误处理前拒绝迟到的确认，保留当前可用的方案。
     const upgrade = this.fullUpgrade
     if (!upgrade) throw new Error('未启用整包升级交接')
-    upgrade.checkConfirmation(input)
-    const snapshot = await this.runPreview(
-      async signal => ({ review: await upgrade.confirm(input, signal) }),
-      true
-    )
-    if (snapshot.status === 'confirmed' && snapshot === this.snapshot && !this.closing)
-      this.prepare(upgrade)
-    return this.snapshot
-  }
-
-  private progress(patch: Partial<UpgradePreparationState>, tasks?: UpgradeTasks) {
-    const { preparation, review } = this.snapshot
-    if (!preparation || !review) return
-    this.snapshot = {
-      ...this.snapshot,
-      preparation: { ...preparation, ...patch },
-      review: { ...review, tasks: tasks ?? review.tasks },
-    }
-    this.emit('preview')
-  }
-
-  stopTasks(operationId: string) {
-    const { review, preparation } = this.snapshot
-    if (
-      !this.preparation ||
-      !review ||
-      operationId !== review.operationId ||
-      review.policy !== 'wait' ||
-      preparation?.phase !== 'preparing' ||
-      preparation.drained ||
-      preparation.stopping
-    )
-      throw new Error('本次升级已不在等待任务')
-    this.preparation.stopTasks()
-  }
-
-  private prepare(upgrade: FullUpgrade) {
-    const plan = upgrade.confirmed()
-    const input = { ...this.request!, currentVersion: plan.target.originAppVersion }
-    this.request = undefined
-    const job = (this.preparation = new UpgradePreparation(plan, (patch, tasks) =>
-      this.progress(patch, tasks)
-    ))
+    if (this.closing || this.running || this.installing)
+      throw new Error('升级确认已失效，请重新预检')
+    const plan = upgrade.confirm(input)
+    const { appVersion, originAppVersion } = plan.target
+    const request = { settings: plan.settings, currentVersion: originAppVersion }
+    let accept!: (snapshot: AppUpdateSnapshot) => void
+    const confirmed = new Promise<AppUpdateSnapshot>(resolve => {
+      accept = resolve
+    })
+    const job = new UpgradePreparation(plan, (preparation, tasks) => {
+      const review = this.snapshot.review ?? plan.review
+      this.snapshot = {
+        ...this.snapshot,
+        status: preparation.phase === 'preparing' ? 'confirmed' : this.snapshot.status,
+        preparation,
+        review: {
+          ...review,
+          tasks: tasks ?? review.tasks,
+          policy: plan.decision.inFlightTaskPolicy,
+        },
+      }
+      this.emit('preview')
+      if (preparation.phase === 'preparing') accept(this.snapshot)
+    })
+    this.preparation = job
     this.abort = new AbortController()
     const { signal } = this.abort
-    this.snapshot = {
-      ...this.snapshot,
-      preparation: {
-        phase: 'sealing',
-        download: 'pending',
-        environmentReady: false,
-        drained: false,
-        stopping: plan.review.policy === 'stop',
-      },
-    }
-    this.emit('preview')
     this.running = (async () => {
       try {
-        await job.run(control => this.download(plan.target.appVersion, input, control), signal)
+        await job.run(control => this.download(appVersion, request, control), signal)
       } catch (error) {
         if (job.launched) {
           getLogger('AppUpdate').warn('安装器已启动，交接收尾异常', error)
@@ -491,7 +462,7 @@ export class AppUpdateService {
           this.emit('cancelled')
         } else {
           this.upgradeFailed(
-            plan.target.appVersion,
+            appVersion,
             error instanceof Error ? error.message : '升级准备失败',
             !unconfirmed
           )
@@ -514,9 +485,11 @@ export class AppUpdateService {
         await upgrade.quitAfterHandoff()
       } catch (error) {
         getLogger('AppUpdate').warn('安装器已启动，应用未能自动退出', error)
-        this.upgradeFailed(plan.target.appVersion, '安装器已启动，请手动退出应用以继续安装', false)
+        this.upgradeFailed(appVersion, '安装器已启动，请手动退出应用以继续安装', false)
       }
     })
+    // 封口成功即回复。封口前失败或取消则等恢复和清理结束再回复。
+    return Promise.race([confirmed, this.running.then(() => this.snapshot)])
   }
 
   private upgradeFailed(version: string, message: string, retryable: boolean) {
@@ -606,7 +579,6 @@ export class AppUpdateService {
       source: input.settings.Source ?? 'CNB',
     }
     if (upgrade) {
-      this.request = input
       this.emit('preview')
       await this.runPreview(async signal => {
         await upgrade.cancel()
@@ -672,7 +644,7 @@ export class AppUpdateService {
           if (!this.fullUpgrade) await this.precheck(version, currentSignal)
           currentSignal.throwIfAborted()
           const source = current.settings.Source ?? 'CNB'
-          if (this.fullUpgrade) this.progress({ download: 'downloading' })
+          if (this.preparation) this.preparation.progress({ download: 'downloading' })
           else {
             this.snapshot.status = 'downloading'
             this.emit('progress')
@@ -762,16 +734,8 @@ export class AppUpdateService {
   }
   private async cancelUpgrade(upgrade: FullUpgrade) {
     // 安装器开始创建后只等待结果，取消和关窗都不能再撤销交接。
-    if (this.preparation?.launching || this.installing) {
-      await this.running
-      return
-    }
-    this.abort?.abort()
-    if (this.preparation) {
-      await this.running
-      return
-    }
-    this.request = undefined
+    if (!this.installing && this.snapshot.preparation?.phase !== 'launching') this.abort?.abort()
+    if (this.preparation || this.installing) return this.running ?? undefined
     const snapshot = this.snapshot
     await this.running
     if (this.snapshot !== snapshot) return
@@ -788,7 +752,7 @@ export class AppUpdateService {
       : status === 'downloading'
     if (!this.downloadAbort || !downloading || source !== 'GitHub')
       throw new Error('没有可切换的更新下载')
-    if (preparation) this.progress({ download: 'switchingSource' })
+    if (this.preparation) this.preparation.progress({ download: 'switchingSource' })
     else {
       this.snapshot = { ...this.snapshot, status: 'switchingSource', speed: 0 }
       this.emit('progress')

@@ -279,9 +279,10 @@ it('升级预检固定真实 Core、补装项、任务和原生锁，确认只�
   const { operationId, revision } = review!
   const path = ops(operationId, 'native.uv.lock')
   expect(await readFile(path, 'utf8')).toBe(lock)
-  await flow.confirm({ operationId, revision, policy: 'wait' })
+  const plan = flow.confirm({ operationId, revision, policy: 'wait' })
+  expect(plan.decision.inFlightTaskPolicy).toBe('wait')
   expect(mocks.solve).toHaveBeenCalledOnce()
-  await expect(flow.confirm({ operationId, revision, policy: 'stop' })).rejects.toThrow()
+  expect(() => flow.confirm({ operationId, revision, policy: 'stop' })).toThrow('失效')
   await flow.cancel()
   await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
 })
@@ -354,6 +355,7 @@ it('重算复用操作号，旧确认和重复确认失效，取消不留可安�
 it.each(['锁文件', '已装插件', '环境摘要', '后端实例', '在途任务'] as const)(
   '%s 发生变化后禁止沿用旧确认',
   async kind => {
+    const gate = setupPreparation(false)
     await app.start(version, settings)
     const { operationId, revision } = app.snapshot.review!
     const path = ops(operationId, 'native.uv.lock')
@@ -371,6 +373,10 @@ it.each(['锁文件', '已装插件', '环境摘要', '后端实例', '在途任
     const result = await app.confirm({ operationId, revision, policy: 'stop' })
     expect(result.status).toBe('failed')
     expect(result.review).toBeUndefined()
+    expect(gate.active).toBe(false)
+    expect(mocks.download).not.toHaveBeenCalled()
+    expect(mocks.prepare).not.toHaveBeenCalled()
+    expect(gate.policy).toBe('wait')
     await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
   }
 )
@@ -572,9 +578,67 @@ function waitForFailure() {
 async function beginDraining(policy: 'wait' | 'stop' = 'wait') {
   const gate = setupPreparation(false)
   const operationId = await begin(policy)
-  await vi.waitFor(() => expect(gate.active).toBe(true))
+  expect(gate.active).toBe(true)
   return { gate, operationId }
 }
+
+it.each(['wait', 'stop'] as const)('确认到暂停接单之间新增任务，按 %s 处理', async policy => {
+  const gate = setupPreparation(false)
+  const control = mocks.control.getMockImplementation()!
+  mocks.control.mockImplementationOnce((action, body) => {
+    gate.runningCount++
+    return control(action, body)
+  })
+  await app.start(version, settings)
+  const { operationId, revision } = app.snapshot.review!
+  const result = await app.confirm({ operationId, revision, policy })
+  expect(mocks.control).toHaveBeenCalledWith('change-drain/begin', {
+    ownerId: 'operation:' + operationId,
+    policy: 'wait',
+  })
+  if (policy === 'wait') {
+    expect(result).toMatchObject({ status: 'confirmed', review: { tasks: { runningCount: 3 } } })
+    expect(gate.active).toBe(true)
+  } else {
+    expect(result.status).toBe('failed')
+    expect(gate.active).toBe(false)
+    expect(mocks.control.mock.calls.map(([action]) => action)).toEqual([
+      'change-drain/begin',
+      'change-drain/abort',
+    ])
+    expect(mocks.download).not.toHaveBeenCalled()
+    expect(mocks.prepare).not.toHaveBeenCalled()
+  }
+})
+
+it('封口回执到达前取消会等到恢复接单，不执行停止或下载', async () => {
+  const gate = setupPreparation(false)
+  const release = Promise.withResolvers<void>()
+  const control = mocks.control.getMockImplementation()!
+  mocks.control.mockImplementationOnce(async (...args) => {
+    const response = await control(...args)
+    await release.promise
+    return response
+  })
+  const pending = begin('stop')
+  try {
+    await vi.waitFor(() => expect(gate.active).toBe(true))
+    expect(app.snapshot).toMatchObject({
+      status: 'awaiting_confirmation',
+      preparation: { phase: 'sealing' },
+    })
+    expect(mocks.download).not.toHaveBeenCalled()
+    const cancelled = app.cancel()
+    release.resolve()
+    await Promise.all([pending, cancelled])
+  } finally {
+    release.resolve()
+  }
+  expect(gate.active).toBe(false)
+  expect(gate.policy).toBe('wait')
+  expect(app.snapshot.status).toBe('cancelled')
+  expect(mocks.download).not.toHaveBeenCalled()
+})
 
 it.each(['已恢复接单', '未确认接单'])(
   '并行准备后由等待改为停止，关停中取消并恢复旧版（%s）',
@@ -819,6 +883,11 @@ it('任务收尾后再次检查撤包，拒绝已撤回的候选版本', async (
 
 it('取消已开始的停止操作时，解除变更封口后仍需等 stop_all 收尾', async () => {
   const { gate } = await beginDraining('stop')
+  expect(mocks.control.mock.calls.map(([action]) => action)).toEqual([
+    'change-drain/begin',
+    'change-drain/stop',
+  ])
+  expect(gate.policy).toBe('stop')
   gate.stoppingAll = true
   const cancelled = app.cancel()
   await vi.waitFor(() => expect(gate.active).toBe(false))

@@ -79,8 +79,9 @@ const sourceLabel = computed(() => {
 
 const downloadHint = computed(() => {
   if (status.value === 'prechecking') return t('bootstrap.upgrade.checking')
-  if (status.value === 'awaiting_confirmation') return t('bootstrap.upgrade.title')
-  if (status.value === 'confirmed') {
+  if (status.value === 'awaiting_confirmation' && !preparation.value)
+    return t('bootstrap.upgrade.title')
+  if (preparation.value || status.value === 'confirmed') {
     switch (preparation.value?.phase) {
       case 'sealing':
         return t('bootstrap.upgrade.pending')
@@ -549,7 +550,7 @@ const runPreview = async (request: () => Promise<UpdateDownloadSnapshot>) => {
 
 const confirmUpgrade = (policy: 'wait' | 'stop') => {
   const current = review.value
-  if (!current || status.value !== 'awaiting_confirmation') return
+  if (!current || preparation.value || status.value !== 'awaiting_confirmation') return
   return runPreview(async () => {
     const operation = beginAnalyticsOperation('update_install_requested')
     try {
