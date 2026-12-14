@@ -72,8 +72,8 @@ async def test_maa_public_crud_projects_plan_and_schema(maa_host):
     sid = created["scriptId"]
     user = (await client.post("/api/scripts/user/add", json={"scriptId": sid})).json()
     assert user["code"] == 200, user
-    assert user["data"]["Info"]["Base"] == "native"
-    assert user["data"]["Info"]["IfQuickConfig"] is False
+    assert user["data"]["info"]["mode"] == "native"
+    assert user["data"]["info"]["if_quick_config"] is False
     uid = user["userId"]
     plan = (await client.post("/api/plan/add", json={"type": "MaaPlanConfig"})).json()
     assert plan["code"] == 200, plan
@@ -84,7 +84,7 @@ async def test_maa_public_crud_projects_plan_and_schema(maa_host):
             json={
                 "scriptId": sid,
                 "userId": uid,
-                "data": {"Info": {"Name": "插件账号"}, "Stage": {"StageMode": pid}},
+                "data": {"info": {"name": "插件账号"}, "stage": {"stage_mode": pid}},
             },
         )
     ).json()
@@ -95,11 +95,10 @@ async def test_maa_public_crud_projects_plan_and_schema(maa_host):
         )
     ).json()
     assert document["code"] == 200, document
-    assert document["data"][uid]["Info"]["Name"] == "插件账号"
-    assert document["data"][uid]["Stage"]["StageMode"] == pid
-    assert any(
-        hint["field"] == "edit_native" and hint["editable"]
-        for hint in document["data"][uid]["ui"]["hints"]["action"]
+    assert document["data"][uid]["info"]["name"] == "插件账号"
+    assert document["data"][uid]["stage"]["stage_mode"] == pid
+    assert {"ScriptConfig", "ScriptView"} <= set(
+        document["data"][uid]["info"]["supported_modes"]
     )
     copied = (
         await client.post("/api/scripts/add", json={"type": "MAA", "scriptId": sid})
@@ -146,7 +145,7 @@ async def test_plugin_plan_type_filter_and_locked_reference_rollback(maa_host):
     assert [item["value"] for item in options["data"]] == [plan]
     assert other != plan
     account = Config.ScriptConfig[script].users[user]
-    account.Stage.StageMode = plan
+    account.stage.stage_mode = plan
     account.info.plan_id = plan
     await account.commit()
     ticket = await account.lock_s()
@@ -154,14 +153,14 @@ async def test_plugin_plan_type_filter_and_locked_reference_rollback(maa_host):
         deleted = (await client.post("/api/plan/delete", json={"planId": plan})).json()
         assert deleted["code"] != 200
         assert plan in Config.PlanConfig
-        assert str(account.Stage.StageMode) == plan
+        assert str(account.stage.stage_mode) == plan
         assert str(account.info.plan_id) == plan
     finally:
         await account.unlock(ticket)
     assert (await client.post("/api/plan/delete", json={"planId": plan})).json()[
         "code"
     ] == 200
-    assert account.Stage.StageMode == "Fixed"
+    assert account.stage.stage_mode == "Fixed"
     assert account.info.plan_id == "-"
 
 
@@ -183,7 +182,7 @@ async def test_config_directory_uses_plugin_path_and_creates_it(
     assert absent["code"] == 500 and absent["path"] == ""
 
     script = Config.ScriptConfig[sid]
-    script.Info.Path = tmp_path_factory.mktemp("maa-native-config")
+    script.info.path = tmp_path_factory.mktemp("maa-native-config")
     await script.commit()
     declared_path = script.users[uid].info.config_path
     assert declared_path
@@ -207,7 +206,7 @@ async def test_maa_legacy_plan_preserves_weekdays_and_extra_day():
         plans,
     )
     plan = converted["data"][pid]
-    assert plan["Monday"]["Stage"] == "1-7" and plan["Day8"]["Stage"] == "CE-6"
+    assert plan["monday"]["stage"] == "1-7" and plan["day8"]["stage"] == "CE-6"
 
 
 @pytest.mark.asyncio

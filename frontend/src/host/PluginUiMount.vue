@@ -25,7 +25,7 @@ let cleanup: (() => void) | undefined
 
 onErrorCaptured(err => {
   console.error(
-    '[PluginUiMount] 插件面板渲染异常，已回退内置编辑器:',
+    '[PluginUiMount] 插件界面渲染异常，已切换到预设界面:',
     props.mount.pluginName,
     props.mount.pageId,
     err

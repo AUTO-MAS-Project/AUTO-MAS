@@ -1,7 +1,6 @@
 import { h, watch } from 'vue'
 import { message, Modal, notification } from 'ant-design-vue'
 import { hasTranslationInFallbackChain, i18n, te, translate as t } from '@/i18n'
-import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
 import { useAudioPlayer } from './useAudioPlayer'
 import { useMaaEndIssueReport } from './useMaaEndIssueReport'
 import { useBackendI18nStore } from '@/stores/backendI18n'
@@ -102,7 +101,7 @@ async function handleNotice(data: WSTaskNoticeData) {
             okText: modalLabel(
               'plugins.maaend_adapter.scheduler.modal.maaEndExport',
               'core.comp.exportSpecialtyIssueReport',
-              { label: SCRIPT_METADATA.MaaEnd.label }
+              { label: data.sourceScriptType }
             ),
             cancelText: modalLabel(
               'plugins.maaend_adapter.scheduler.modal.maaEndSkip',

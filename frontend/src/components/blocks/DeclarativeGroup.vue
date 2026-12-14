@@ -38,7 +38,7 @@ const scope = computed(() =>
         ? 'settings'
         : props.panel.surface
 )
-
+const userInfoPreset = computed(() => scope.value === 'user' && props.groups.includes('info'))
 function onUpdate(group: string, field: string, value: unknown) {
   if (!pending[group]) pending[group] = {}
   pending[group][field] = value
@@ -64,6 +64,7 @@ function onAction(group: string, hint: DeclarativeHint, value: unknown) {
   <DeclarativeForm
     v-if="selectedGroups.length"
     block-mode
+    :user-info-preset="userInfoPreset"
     :groups="selectedGroups"
     :values="mergedValues"
     :errors="panel.fieldErrors.value"

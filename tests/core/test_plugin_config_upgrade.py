@@ -16,12 +16,54 @@ from app.core.config.upgrade import (
     backup_legacy_baah,
     backup_legacy_maafw_documents,
     backup_legacy_zzzod_users,
+    migrate_account_webhooks,
     migrate_maa_update_channel,
     prepare_plugin_documents,
     required_adapter_plugins,
     required_host_libraries,
 )
 from app.utils import io as config_io
+
+
+@pytest.mark.parametrize("kind", ["Maa", "Src"])
+def test_account_webhook_upgrade_only_removes_empty_shadow(tmp_path, kind):
+    """旧账号有重复集合时保留实际数据，重试不覆盖备份或用户的新选择。"""
+    sid, first, second, hook = (str(uuid4()) for _ in range(4))
+    old = {
+        "order": [{"uid": hook, "type": "Webhook"}],
+        "data": {hook: {"Info": {"Name": "旧通知"}}},
+    }
+    current = {
+        "order": old["order"],
+        "data": {hook: {"Info": {"Name": "已编辑的通知"}}},
+    }
+    users = {
+        "order": [{"uid": uid, "type": f"{kind}UserConfig"} for uid in (first, second)],
+        "data": {
+            first: {
+                "Notify_CustomWebhooks": old,
+                "custom_webhooks": {"order": [], "data": {}},
+            },
+            second: {"Notify_CustomWebhooks": old, "custom_webhooks": current},
+        },
+    }
+    path = tmp_path / "scripts.yaml"
+    config_io.write_file(
+        path,
+        {
+            "order": [{"uid": sid, "type": f"{kind}Config"}],
+            "data": {sid: {"users": users}},
+        },
+    )
+    original = path.read_bytes()
+    migrate_account_webhooks(tmp_path)
+    migrated = config_io.read_dict_file(path)["data"][sid]["users"]["data"]
+    assert migrated[first] == {"Notify_CustomWebhooks": old}
+    assert migrated[second] == users["data"][second]
+    once = path.read_bytes()
+    migrate_account_webhooks(tmp_path)
+    assert path.read_bytes() == once
+    assert (tmp_path / "legacy-json/v2.3-webhooks/scripts.yaml").read_bytes() == original
 
 
 @pytest.mark.parametrize(
@@ -386,7 +428,7 @@ original = script_file.read_bytes()
 installed_marker = Path.cwd() / "adapter-installed"
 installed_before = installed_marker.exists()
 with sqlite3.connect(Config.database_path) as db:
-    pending = db.execute("SELECT v FROM version").fetchone()[0] not in {"v2.2", "v2.3"}
+    pending = db.execute("SELECT v FROM version").fetchone()[0] not in {"v2.2", "v2.3", "v2.4"}
 installs = []
 
 async def install(spec, *, plugin_name, meta_id, dry_run=False, minimum=None, has_shared_environment_readers=None):
@@ -459,7 +501,7 @@ async def run():
             assert info.source == "installed"
             assert info.version == "0.1.10"
             with sqlite3.connect(Config.database_path) as db:
-                assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.3"
+                assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.4"
             await script.update(type(script).model_validate({"Update": {"TakeoverEnabled": False, "Channel": "stable"}}))
             await config_manager.flush()
         finally:

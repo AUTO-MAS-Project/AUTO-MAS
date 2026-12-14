@@ -83,6 +83,7 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
   - 宿主 `AppConfig.add_plan` 从 `Config.PlanConfig.entry_types` 按**插件计划类名**解析类型（因此配置类名属于持久化契约，不可随意改名）。
   - 账号侧通过 `ref(...)` 关联计划；`del_plan` 的插件分支由 `ref` 信号自动处理引用重校验与锁，`/api/plugin/options/plans` 按已登记的 `PlanEntry` 类型过滤下拉选项。
 - **配置恢复**：将恢复池声明在 `ScriptTypeDecl.restore_pools`，由宿主 `Plugin.use_script_restore_pools` → `AppConfig._using_restore_service` 接管，通用端点固定为 `/api/scripts/backup/{list,ensure,restore,preview,file}`。
+  - `editor_scope` 决定恢复管理分组所在页面：`user` 位于账号配置页末尾，`script` 位于托管配置页末尾；没有对应恢复池时不显示。池的 `kind` 表示恢复内容类别，不决定页面层级。三态账号池可以恢复共享来源的备份，不等于声明了独立的托管级池。
 
 ## 5. 任务执行（`UserExpander`）
 
@@ -94,7 +95,7 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 
 L2 锁住托管并为 L3 准备 `DeviceHandle | None`，L3 通过 `build_worker(user, config, *, device=None)` 交给 L4。句柄只转发设备操作并补入凭据，不管理配置或订阅生命周期。
 
-原生配置处理器直接读取自身触发器字段记录的后台任务 UUID（`self.action.edit_native` 或 `self.action.view_native`），显式交给业务任务创建接口。复用字段既有的读取契约，不新增当前触发器查询或处理器参数注入机制。
+脚本配置与只读查看按专项声明的模式直接调度。共享目标传托管 UUID 和 default，独立与原生目标均传实际账号 UUID。查看与编辑使用同一目标选择规则。
 
 L2 持有托管资源至 L3 完整结束，L3 持有独立账号资源至 L4 必要收尾完成；继承传同一个句柄，不重新订阅、不增加引用计数。未选择或设备信息不齐传 `None`，接收层按业务在 `prepare()` 中处理。配置编辑和查看始终传 `None`。
 
@@ -156,11 +157,13 @@ HSR 的 M7A 和 SRA 分别在 `engineSources` 内声明目录、日期文件名�
 
 大型数据升级统一维护在 `app/core/config/upgrade.py`，`AppConfig.check_data()` 只调用 `upgrade_data()`。该文件集中历史版本段、JSON→YAML 转换、专项和游戏插件接手、旧 M9A 修复及迁移通知；按版本标明准备和提交边界，v2 文档在当前配置激活、保存成功后才推进检查点。游戏绑定改用 `@parent` 的转换沿用独立的一次性迁移记录。
 
+数据版本 `v2.3 → v2.4` 在托管激活前处理 MAA 和 SRC 的旧账号。如果 `Notify_CustomWebhooks` 有成员且 `custom_webhooks` 为空，宿主先备份原文件，再移除空集合，由 `legacy` 读取旧成员。新集合已有成员时沿用新集合。配置激活和保存都成功后才推进版本号。
+
 ### 原生配置导入
 
-托管和账号配置可声明显示 `action.import_native`，通过 `@trigger_field("action.import_native")` 绑定处理器。内置表单和插件面板走同一个配置动作入口，宿主负责确认覆盖、展示结果和刷新配置。
+专项按需在配置模型中声明导入触发器，并绑定处理器。可见性、按钮位置与文案沿用通用 UI 声明和专项 i18n。
 
-处理器用 `lock_native_import()` 锁定所属托管，按触发动作的配置对象选择共享或独立目标，用 `native_import_directory(shared=...)` 校验目标范围。MaaEnd 和 OKWW 在执行时检查来源和目录边界，覆盖前归档现有配置。可报告失败用 `ReportableError` 反馈给发起人。
+专项自行确认导入目标、锁定资源、校验目录边界并在覆盖前归档。可报告失败用 ReportableError 反馈给发起人。
 
 ### 删除专项资源
 

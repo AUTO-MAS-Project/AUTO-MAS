@@ -3,8 +3,10 @@
 /* tslint:disable */
 /* eslint-disable */
 /**
- * 原生配置的来源；枚举值沿用已持久化的配置格式。
+ * 原生配置来源，旧中文取值在读入时转换。
  */
 export enum UserConfigMode {
-    _ = '脚本',
+    SHARED = 'shared',
+    INDEPENDENT = 'independent',
+    NATIVE = 'native',
 }

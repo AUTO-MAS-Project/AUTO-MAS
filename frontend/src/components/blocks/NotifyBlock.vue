@@ -6,5 +6,5 @@ defineProps<{ panel: PluginPanelContext }>()
 </script>
 
 <template>
-  <DeclarativeGroup :panel="panel" :groups="['Notify']" />
+  <DeclarativeGroup :panel="panel" :groups="['notify']" />
 </template>

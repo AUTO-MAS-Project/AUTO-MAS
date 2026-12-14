@@ -497,7 +497,11 @@ ConfigBlockOut = Annotated[
 class ConfigEditorContext(BaseModel):
     """单项编辑的身份及宿主能力；字段提示由配置节点的 ui 提供。"""
 
-    autoSave: bool = False
+    autoSave: bool = Field(
+        default=True,
+        deprecated=True,
+        description="[已弃用，待移除] 兼容旧前端，固定为 true；动态 UI 统一自动保存，自定义页面自行提交。",
+    )
 
     configUid: str
     locked: bool = False

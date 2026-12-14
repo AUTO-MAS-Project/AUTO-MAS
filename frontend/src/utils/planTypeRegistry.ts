@@ -1,17 +1,14 @@
 import { defineAsyncComponent, type Component } from 'vue'
-import { PlanCreateIn } from '@/api/models/PlanCreateIn'
-import { PlanIndexItem } from '@/api/models/PlanIndexItem'
-import type { PlanGetOut } from '@/api'
+import type { PlanCreateIn, PlanGetOut } from '@/api'
 import { translate as t } from '@/i18n'
 import type { PluginScriptTypes } from './pluginScriptTypes'
 
 // ==================== 类型定义 ====================
 
-type PlanCreateType = PlanCreateIn.type
 export type PlanConfigData = PlanGetOut['data'][string]
 
 export const PLAN_CONFIG_TYPES = {
-  UNIVERSAL: PlanIndexItem.type.UNIVERSAL_PLAN_CONFIG,
+  UNIVERSAL: 'UniversalPlanConfig',
 } as const
 
 type BuiltinPlanConfigType = typeof PLAN_CONFIG_TYPES.UNIVERSAL
@@ -33,7 +30,7 @@ export type PlanChangeHandler = (
 
 interface PlanTypeDescriptor {
   configType: BuiltinPlanConfigType
-  createType: PlanCreateType
+  createType: PlanCreateIn['type']
   /** 词表 key；defaultName 刻意不走词表，见下方注释 */
   displayNameKey: string
   defaultName: string
@@ -49,7 +46,7 @@ interface PlanTypeDescriptor {
 const PLAN_TYPE_REGISTRY: Record<BuiltinPlanConfigType, PlanTypeDescriptor> = {
   [PLAN_CONFIG_TYPES.UNIVERSAL]: {
     configType: PLAN_CONFIG_TYPES.UNIVERSAL,
-    createType: PlanCreateIn.type.UNIVERSAL_PLAN,
+    createType: 'UniversalPlan',
     displayNameKey: 'core.plan.type.universal',
     defaultName: '新通用脚本计划表',
     selectorTag: '通用',

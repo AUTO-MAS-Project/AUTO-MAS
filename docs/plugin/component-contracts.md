@@ -36,7 +36,7 @@
 | **`SwitchTile`** | `v-model:checked`（`defineModel<boolean>('checked', {required:true})`） | `title`(必) `description` `icon` `variant`(tile/card) `disabled` `loading` | `update:checked` · **`change: [checked: boolean]`** | `v-model:checked` 对应 `update:checked`，`@change` 是显式声明的额外事件 |
 | **`ScriptRunLimitField`** | `v-model`（默认 `modelValue`，`defineModel<T>({required:true})`） | `kind`(daily/…) `label` `hint` `enhanced` | `save: [value: T]` · `change: [value: number \| string \| null]` | 落盘用 `@save` |
 | **`ScriptHardTimeoutField`** | `v-model:value`（`defineModel<number>('value', {required:true})`） | `fullWidth` | `save: []`（**无参**） | 落盘用 `@save`，读值走 `v-model:value` |
-| **`NumberStepper`** | `v-model` | `min/max/step/precision/unit/zeroLabel` `disabled` `ariaLabel` | `change: [number \| null]` `blur` `step` | — |
+| **`NumberStepper`** | `v-model` | `min/max/step/precision/unit/valueLabel` `zeroLabel`（兼容，即将移除） `disabled` `ariaLabel` | `change: [number \| null]` `blur` `step` | — |
 | **`PathPickerField`** | `v-model` | `mode`(file/folder) `placeholder` `pickLabel`（以上必填）`size` `disabled` `pickDisabled` | `pick` | 选路径由宿主弹窗 |
 | **`FieldLabelWithHint`** | — | `text` `hint` `variant`(secondary/form) | — | 纯展示 |
 | `ConfirmActionButton` | — | `title`、`confirm` 回调必填，可传 `description`、`okText`、`cancelText` 等 | — | 二次确认 |
