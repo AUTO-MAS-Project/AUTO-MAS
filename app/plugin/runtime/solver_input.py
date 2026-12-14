@@ -33,7 +33,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.plugin.compliance.service_declarations import scan_static_plugin_services
+from .service_declarations import scan_static_plugin_services
 from app.plugin.requirements import without_yanked_pin_exemption
 from app.plugin.runtime.core_version import (
     CoreMetadataError,

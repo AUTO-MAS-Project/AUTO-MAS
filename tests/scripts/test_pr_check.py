@@ -15,7 +15,7 @@ SPEC.loader.exec_module(pr_check)
 
 
 def test_host_checks_do_not_require_adapter_packages(tmp_path: Path) -> None:
-    """框架和词表检查默认不准备或收集配套包，保留插件合规检查。"""
+    """框架和词表检查默认不准备或收集配套包，且不再挂载已移除的插件合规门禁。"""
     gates = {
         gate.id: gate.command
         for gate in pr_check.plan_gates(
@@ -24,4 +24,4 @@ def test_host_checks_do_not_require_adapter_packages(tmp_path: Path) -> None:
     }
     assert "--ignore=tests/plugin_acceptance" in gates["BACKEND-TEST"]
     assert gates["I18N-AUDIT"] == ("yarn", "audit:i18n", "--check")
-    assert "PLUGIN-COMPLIANCE" in gates
+    assert "PLUGIN-COMPLIANCE" not in gates
