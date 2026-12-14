@@ -11,6 +11,7 @@ defineProps<{ panel: PluginPanelContext }>()
     v-if="panel.target.scriptId"
     variant="section"
     :script-id="panel.target.scriptId"
+    :namespace="`plugins.${panel.mount.pluginName}.config`"
   />
   <ExecutionSessionBlock :panel="panel" />
 </template>

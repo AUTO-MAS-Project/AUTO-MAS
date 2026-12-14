@@ -100,9 +100,7 @@ export async function stopNativeConfig(
 /** 保留原始接口返回语义，供配置会话和更新入口复用同一个请求计数边界。 */
 export async function requestTaskStart(
   request: TaskCreateIn,
-  metadata: TaskStartMetadata = {},
-  send: (request: TaskCreateIn) => Promise<TaskCreateOut> = payload =>
-    Service.addTaskApiDispatchStartPost(payload)
+  metadata: TaskStartMetadata = {}
 ): Promise<TaskCreateOut> {
   const root = Object.values(request.tasks)[0]
   const children = Object.values(root?.children ?? {})
@@ -141,7 +139,7 @@ export async function requestTaskStart(
   }
   let response: TaskCreateOut
   try {
-    response = await send(request)
+    response = await Service.addTaskApiDispatchStartPost(request)
   } catch (error) {
     if (error instanceof TaskStartCancelled) throw error
     resumeOperation?.finish({ ...resumeDimensions, request_outcome: 'failure' })

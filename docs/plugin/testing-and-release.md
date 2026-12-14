@@ -12,30 +12,30 @@
 
 ## 2. 按契约分层验证
 
-### 2.1 主仓锁定 wheel 与宿主核心回归
+### 2.1 宿主检查与合并后配套验收
 
-主仓 CI 使用 `tests/requirements-plugins.txt` 锁定的已发布插件 wheel，确保主仓改动不破坏现有生态：
+PR 和合并队列只使用本次宿主源码及测试自建的插件，保留配置、依赖求解、加载、合规与 E2E 基础设施检查。默认 pytest 不收集 `tests/plugin_acceptance/`，宿主词表审计不读取本地插件源码或 `.test-plugins`。普通 PR 和修改 SDK 的 PR 使用相同的检查。
 
 ```powershell
-uv sync --locked --group dev
-uv run --no-sync python scripts/prepare_test_plugins.py
-
-# 按契约跑宿主后端插件测试
-uv run --no-sync python -m pytest `
-  tests/api/test_generic_declarative_editors.py `
-  tests/api/test_plugin_gateway.py `
-  tests/api/test_plugin_frontend_mount.py -q
-
-# 宿主前端单测、词表审计与隔离 E2E
+uv run --no-sync python -m pytest tests -q
 Set-Location frontend
-yarn test src/components/declarative/ src/host/PluginUiMount.test.ts src/views/configEditor/ConfigEditor.test.ts src/views/pluginCenter/PluginSettingsPage.test.ts src/router/index.test.ts
 yarn audit:i18n --check
-yarn e2e --grep '@plugins'
+yarn e2e:check
 ```
 
-`yarn audit:i18n` 的输入分三层，后一层覆盖前一层同键：宿主 `res/i18n`（core）和主仓已有 `plugins/*/src/*/i18n`；`scripts/prepare_test_plugins.py` 按 `tests/requirements-plugins.txt` 装进 `.test-plugins` 的已发布锁定 wheel（锁表只在正式发版后更新）；`tests/plugin-i18n/` 审计叠加层只进审计、不进运行时，`I18nManager` 不得读取。叠加层是增量：只放锁定 wheel 尚未提供且当前宿主检出仍在引用的 `plugins.*` 键，禁止整包拷贝插件词表。锁表里没有的插件也只通过叠加层补宿主仍在用的键，不要把它们写进 `requirements-plugins.txt`。`manifest.json` 是来源锚定（`id`/`repository`/`commit`/`source`），不是锁表替代；CI 不拉取插件仓，真正生效的是提交进主仓的 JSON。跑词表门禁前仍须先执行 `prepare_test_plugins.py`，叠加层不能替代锁定 wheel。
+宿主合并并完成 SDK 分号后，使用[配套验收工作流](../testing/e2e.md)固定宿主提交和同一批 wheel。[验收清单](../../tests/plugin_acceptance/packages.toml) 将插件发行名映射到预期插件 ID，另列只需安装的共享库。实际版本和摘要从本批文件读取。插件须声明与清单一致的 ID，并精确依赖宿主 SDK。准备脚本离线安装，不会拉取历史源码、改写依赖或从索引补包。若工作树有旧版脚本留下的 `.test-plugins`，先移走旧目录。
 
-「仍在引用」包括 `scriptMetadata` 等非 `t()` 字面量，不能只看审计是否报「源码缺 key」。某插件正式发版并更新锁表后，必须删掉叠加层里已被新 wheel 覆盖的键；若已无剩余增量，则删除其目录和 manifest 条目。
+从仓库根目录执行以下命令可复核配套验收。Linux 和 Windows 均运行 pytest，Windows 还检查真实词表和插件初始化。
+
+```powershell
+uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir acceptance-wheels
+uv run --no-sync python -m pytest tests/plugin_acceptance -q
+$env:AUTO_MAS_E2E_REQUIRE_ALL_PLUGINS = '1'
+$env:AUTO_MAS_E2E_EXTRA_WHEELS = (Get-ChildItem acceptance-wheels -Recurse -File -Filter '*.whl').FullName -join [IO.Path]::PathSeparator
+Set-Location frontend
+yarn audit:i18n:plugins --check
+yarn e2e:plugins:check
+```
 
 ### 2.2 双下游真实联调（防漂移门禁）
 
@@ -64,7 +64,7 @@ uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
 
 - **界面三零实测门禁**：启动开发端并用 Playwright 或 Electron 打开插件各页面（托管 / 账号 / 独立子页 / 计划表），确认 **0 控制台报错、0 兜底回退横幅（`插件界面不可用`）、0 裸 i18n key**。
 
-提交验证记录时，需同时注明：宿主 commit SHA、下游插件 commit SHA，以及本次测试跑的是本地源码还是锁定 wheel。
+提交验证记录时，需同时注明：宿主 commit SHA、下游插件 commit SHA，以及本次测试跑的是本地源码还是本批 wheel。
 
 ### 2.3 宿主面板与保存队列回归
 
@@ -96,7 +96,9 @@ uv run --no-sync python scripts/pr_check.py --skip-changelog
 
 社区候选的原生工具、编译扩展、仅有字节码的模块和可明确识别的加壳入口会触发 BASE-S14。常规压缩后的 JavaScript 可以提交。市场维护方核实来源后使用 `--candidate-origin official` 标记官方制品，或使用 `--allow-artifact <SHA256> "<豁免原因>"` 批准特定 wheel。报告保留命中的制品路径、豁免原因和其他规则的检查结果。
 
-SDK 契约变化合入前，核验可下载、可从已装版本升级的配套预发布包。旧 SDK 仍受支持时，新目标的插件主版本须提升，旧线继续维护；撤回旧包前核实每条受支持 SDK 线都有替代包。正式配套覆盖预置和迁移插件及旧档，在实际宿主检查面板保存回读、配置升级、任务和排序、账号引用与宿主消息。
+SDK 契约变更合入 `dev` 并完成分号后，按宿主实际 SDK 版本验证并发布配套预发布包，再从发行源确认可下载、可从已装版本升级。旧 SDK 仍受支持时，新目标的插件主版本须提升，旧线继续维护。撤回旧包前核实每条受支持 SDK 线都有替代包。
+
+准备发版时，按与主程序版本对应的发行 SDK 重新验证配套包。覆盖预置和迁移插件及旧档，在实际宿主检查面板保存回读、配置升级、任务和排序、账号引用与宿主消息。
 
 将通过验收的宿主、Runtime、安装程序和 wheel 列入支持表，附平台、版本、提交及各阶段制品摘要。用这组发行件执行[四条路径和故障恢复验收](environment-changes.md#发行验收)后再启用新入口。
 

@@ -1,6 +1,6 @@
 <template>
   <a-form-item class="config-mode-form-item">
-    <template #label>
+    <template v-if="sourceOptions.length" #label>
       <span class="config-mode-label">
         {{ t('core.edit.configurationManagement') }}
         <span v-if="saving" class="config-mode-saving">
@@ -11,6 +11,7 @@
     </template>
 
     <ConfigModeOptions
+      v-if="sourceOptions.length"
       :model-value="modelValue"
       :disabled="disabled || saving"
       :options="sourceOptions"
@@ -20,7 +21,7 @@
 
     <!-- 调用方显式传空串表示卡片描述已够用、不挂来源提示（HSR）；不传仍用默认文案 -->
     <a-alert
-      v-if="alertMessage && !compact"
+      v-if="sourceOptions.length && alertMessage && !compact"
       class="config-mode-alert"
       type="info"
       show-icon
@@ -33,7 +34,10 @@
       形态与上面的 base 三态卡片同构；BetterGI 的 overlay 由配置来源派生（原生来源 = 关、
       共享 / 独立 = 开），传 quickConfigReadonly 只读展示派生结果，避免出现可点却无效的卡片。
     -->
-    <a-form-item v-if="quickConfig !== undefined && !compact" class="overlay-config-form-item">
+    <a-form-item
+      v-if="quickConfig !== undefined && overlayOptions.length && !compact"
+      class="overlay-config-form-item"
+    >
       <template #label>
         <span class="config-mode-label">
           {{ t('core.edit.enableQuickConfiguration') }}
@@ -58,7 +62,16 @@
       生效语义：跟着 base × overlay 子态动态变化（3×2 六种组合，文案对齐开发者文档
       developer/config-semantics.html）。未接入 overlay 的专项没有子态可讲，整块不渲染。
     -->
-    <div v-if="semantics.formula" class="config-effective" role="status" aria-live="polite">
+    <div
+      v-if="
+        sourceOptions.some(option => option.value === modelValue) &&
+        overlayOptions.some(option => option.value === quickConfig) &&
+        semantics.formula
+      "
+      class="config-effective"
+      role="status"
+      aria-live="polite"
+    >
       <span class="config-effective-title">{{ t('core.edit.configSemanticsTitle') }}</span>
       <p class="config-effective-formula">{{ semantics.formula }}</p>
       <p v-if="semantics.effect" class="config-effective-effect">{{ semantics.effect }}</p>
@@ -94,7 +107,7 @@ const props = withDefaults(
     options?: ConfigModeOption[]
     alertMessage?: string
     /**
-     * 快速配置开关（用户级，独立于 Info.Base）。
+     * 快速配置开关（用户级，独立于 info.mode）。
      * 未传入表示调用方未接入该字段，此时不渲染，避免做出无运行时的死开关。
      * 必须显式 default: undefined：Boolean prop 未声明 default 时 Vue 会
      * casting 成 false，「不传」与「显式传 false」无法区分，守卫
@@ -102,6 +115,7 @@ const props = withDefaults(
      */
     quickConfig?: boolean | undefined
     quickConfigDisabled?: boolean
+    quickConfigOptions?: boolean[]
     /** overlay 值由配置来源派生（BetterGI）：只读展示，卡片置灰且接不到变更 */
     quickConfigReadonly?: boolean | undefined
     /**
@@ -118,6 +132,7 @@ const props = withDefaults(
     alertMessage: undefined,
     quickConfig: undefined,
     quickConfigDisabled: undefined,
+    quickConfigOptions: undefined,
     quickConfigReadonly: undefined,
     compact: false,
     showGuiHint: true,
@@ -162,22 +177,24 @@ const sourceOptions = computed(() => {
 })
 
 /** overlay 的两态卡片，与 base 的三态卡片同构（同一套样式类） */
-const overlayOptions = computed(() => [
-  {
-    value: true,
-    title: t('core.edit.overlayConfigEnabled'),
-    summary: t('core.edit.configModeSummaryOverlayEnabled'),
-    description: t('core.edit.overlayConfigEnabledDesc'),
-    icon: 'setting' as const,
-  },
-  {
-    value: false,
-    title: t('core.edit.overlayConfigDisabled'),
-    summary: t('core.edit.configModeSummaryOverlayDisabled'),
-    description: t('core.edit.overlayConfigDisabledDesc'),
-    icon: 'file' as const,
-  },
-])
+const overlayOptions = computed(() =>
+  [
+    {
+      value: true,
+      title: t('core.edit.overlayConfigEnabled'),
+      summary: t('core.edit.configModeSummaryOverlayEnabled'),
+      description: t('core.edit.overlayConfigEnabledDesc'),
+      icon: 'setting' as const,
+    },
+    {
+      value: false,
+      title: t('core.edit.overlayConfigDisabled'),
+      summary: t('core.edit.configModeSummaryOverlayDisabled'),
+      description: t('core.edit.overlayConfigDisabledDesc'),
+      icon: 'file' as const,
+    },
+  ].filter(option => !props.quickConfigOptions || props.quickConfigOptions.includes(option.value))
+)
 
 const overlayDisabled = computed(
   () =>
@@ -215,6 +232,8 @@ const handleOverlayChange = (event: RadioChangeEvent) => {
   align-items: center;
   gap: 12px;
   font-weight: 600;
+  font-size: var(--config-field-label-size, inherit);
+  line-height: var(--config-field-label-line-height, inherit);
 }
 
 .config-mode-saving {

@@ -401,16 +401,35 @@ def test_worker_services_before_real_adapter_import(tmp_path):
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
-    paths = [root, root / "plugins/auto_mas_core/src", root / ".test-plugins"]
+    paths = [root, root / "plugins/auto_mas_core/src"]
     code = """
 from app.execution_session.services import WorkerServices, install_worker_services
 services = WorkerServices(*(object() for _ in range(7)))
 install_worker_services(services)
-import whimbox_adapter
 import auto_mas_core
 import app.core
-from app.models.config import ScriptEntry
-assert issubclass(whimbox_adapter.PLUGIN.decl.script_type, ScriptEntry)
+from app.models.config import ScriptEntry, UserEntry
+from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
+from app.task.user_expander import UserExpander
+
+class SampleUser(UserEntry):
+    pass
+
+class SampleScript(ScriptEntry):
+    pass
+
+class SampleExpander(UserExpander):
+    pass
+
+class SamplePlugin(ScriptAdapterPlugin):
+    script_type_key = "Sample"
+    decl = ScriptTypeDecl(
+        script_type=SampleScript,
+        user_type=SampleUser,
+        expander_class=SampleExpander,
+    )
+
+assert issubclass(SamplePlugin.decl.script_type, ScriptEntry)
 assert auto_mas_core.Config is services.config is app.core.Config
 assert auto_mas_core.Publisher is services.publisher is app.core.Publisher
 assert auto_mas_core.History is services.history is app.core.History
@@ -441,18 +460,93 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "MCP", "Power"):
 async def test_real_l3_replays_validation_failure(
     scheduler, tmp_path, monkeypatch, stage
 ):
+    import importlib
     import os
+    import sys
     from contextlib import nullcontext
     from dataclasses import replace
     from unittest.mock import AsyncMock, Mock
     from uuid import uuid4
 
-    from whimbox_adapter import PLUGIN
-
     from app.core import Config, Notify, Plugin
     from app.core.task_manager import _TaskManager
     from app.models.task import TaskItem, TaskUserItem
     from app.task import script_expander
+
+    module_name = f"synthetic_l3_adapter_{uuid4().hex}"
+    (tmp_path / f"{module_name}.py").write_text(
+        """from pathlib import Path
+from pydantic import Field
+from app.config import ConfigCollection, ConfigGroup, collection
+from app.models.config import ScriptEntry, UserEntry
+from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
+from app.task.mode_worker import AutoProxyWorker
+from app.task.user_expander import UserExpander
+
+
+class SyntheticUserConfig(UserEntry):
+    pass
+
+
+class SyntheticScriptConfig(ScriptEntry):
+    class ExtraInfo(ConfigGroup):
+        RootPath: str = ""
+
+    Info: ExtraInfo = Field(default_factory=ExtraInfo)
+    users: ConfigCollection[SyntheticUserConfig] = collection(SyntheticUserConfig)
+
+
+class SyntheticWorker(AutoProxyWorker):
+    async def check(self) -> str | None:
+        exe = Path(self.expander.script_config.Info.RootPath) / "synthetic_app.exe"
+        if not exe.exists():
+            return f"缺少可执行文件：{exe.name}"
+        return None
+
+    async def main_logic(self) -> None:
+        await self.user_info.set_state(status="完成")
+
+
+class SyntheticExpander(UserExpander):
+    async def check(self) -> str | None:
+        if not self.script_config.Info.RootPath:
+            return "未配置安装目录"
+        return None
+
+    def build_worker(self, user, config, *, device):
+        return SyntheticWorker(self, user, config, device=device)
+
+    async def finish(self) -> None:
+        from app.core import Notify
+        from app.models.notification.report import TaskResultReport
+
+        await Notify.push_proxy_result(
+            title="SyntheticL3",
+            report=TaskResultReport(
+                start_time="2026-01-01 00:00:00",
+                end_time="2026-01-01 00:00:01",
+                completed_count=0,
+                uncompleted_count=1,
+                result="异常",
+            ),
+            task_info=self.task_info,
+        )
+
+
+class PLUGIN(ScriptAdapterPlugin):
+    script_type_key = "SyntheticL3"
+    decl = ScriptTypeDecl(
+        script_type=SyntheticScriptConfig,
+        user_type=SyntheticUserConfig,
+        expander_class=SyntheticExpander,
+        execution_session_check=lambda config, ctx: None,
+    )
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    adapter_module = importlib.import_module(module_name)
+    PLUGIN = adapter_module.PLUGIN
 
     class LocalWorker(Child):
         async def spawn_worker(self, session, *, worker_spec):
@@ -460,9 +554,9 @@ async def test_real_l3_replays_validation_failure(
             root = worker_spec.source_root
             env["PYTHONPATH"] = os.pathsep.join(
                 [
+                    str(tmp_path),
                     str(root),
                     str(root / "plugins/auto_mas_core/src"),
-                    str(root / ".test-plugins"),
                     env.get("PYTHONPATH", ""),
                 ]
             )
@@ -486,90 +580,112 @@ async def test_real_l3_replays_validation_failure(
             process.session = session
             return process
 
-    manager = ExecutionSessionManager()
-    provider = LocalWorker()
-    provider.ready.set()
-    manager.register(provider)
-    monkeypatch.setattr(script_expander, "sessions", manager)
-    monkeypatch.setattr(Config, "work_path", tmp_path / "work")
-    decl = replace(PLUGIN.decl, execution_session_check=lambda config, ctx: None)
-    monkeypatch.setattr(
-        Plugin,
-        "execution_adapter",
-        lambda entry: nullcontext((decl, "whimbox_adapter")),
-    )
-    monkeypatch.setattr(Plugin, "check_prefetch", decl.prefetch_check)
-    (tmp_path / "work").mkdir()
-    (tmp_path / "game").mkdir()
-    payload = {"Info": {"RootPath": str(tmp_path / "game")}} if stage == "user" else {}
-    entry = PLUGIN.decl.script_type.build(uid=uuid4(), payload=payload)
-    await entry.activate()
-    monkeypatch.setattr(Config, "ScriptConfig", {str(entry.uid): entry})
-    task = TaskItem.build()
-    await task.activate()
-    sid = task.scripts.add(
-        TaskScriptItem,
-        payload={
-            "info": {
-                "script_id": str(entry.uid),
-                "script_type": PLUGIN.script_type_key,
-                "execution_session": child,
-            }
-        },
-    )
-    await task.scripts.commit()
-    script = task.scripts[sid]
-    account = entry.users.add(PLUGIN.decl.user_type)
-    disabled = entry.users.add(
-        PLUGIN.decl.user_type, payload={"Info": {"Status": False}}
-    )
-    await entry.users.commit()
-    uid = script.users.add(TaskUserItem, payload={"info": {"user_id": str(account)}})
-    skip = script.users.add(TaskUserItem, payload={"info": {"user_id": str(disabled)}})
-    await script.users.commit()
-    from app.models.notification.channel import DispatchResult
-
-    report = AsyncMock(return_value=DispatchResult(queued=True))
-    monkeypatch.setattr(Notify, "push_proxy_result", report)
-    expander = script_expander.ScriptExpander(
-        task, _TaskManager(plugin_expander=Mock(side_effect=AssertionError))
-    )
-    await asyncio.wait_for(expander._run_script(script), 30)
-    assert not entry.is_locked
-    assert (await manager.request_close(child)).closed
-    if stage == "user":
-        assert script.users[skip].status == "跳过", (
-            script.status,
-            script.current.log,
-            script.users[uid].status,
-            report.await_count,
-            provider.calls,
+    try:
+        manager = ExecutionSessionManager()
+        provider = LocalWorker()
+        provider.ready.set()
+        manager.register(provider)
+        monkeypatch.setattr(script_expander, "sessions", manager)
+        monkeypatch.setattr(Config, "work_path", tmp_path / "work")
+        decl = replace(PLUGIN.decl, execution_session_check=lambda config, ctx: None)
+        monkeypatch.setattr(
+            Plugin,
+            "execution_adapter",
+            lambda entry: nullcontext((decl, module_name)),
         )
-        assert not entry.users[account].is_locked
-        assert not entry.users[disabled].is_locked
-    assert script.status == "异常"
-    assert script.users[uid].status == "异常"
-    reason = script.users[uid].iter_history_logs()[0][1].status
-    assert ("安装目录" if stage == "script" else "whimbox_app.exe") in reason
-    assert report.await_args.kwargs["task_info"] is task
+        monkeypatch.setattr(Plugin, "check_prefetch", decl.prefetch_check)
+        (tmp_path / "work").mkdir()
+        (tmp_path / "game").mkdir()
+        payload = (
+            {"Info": {"RootPath": str(tmp_path / "game")}} if stage == "user" else {}
+        )
+        entry = PLUGIN.decl.script_type.build(uid=uuid4(), payload=payload)
+        await entry.activate()
+        monkeypatch.setattr(Config, "ScriptConfig", {str(entry.uid): entry})
+        task = TaskItem.build()
+        await task.activate()
+        sid = task.scripts.add(
+            TaskScriptItem,
+            payload={
+                "info": {
+                    "script_id": str(entry.uid),
+                    "script_type": PLUGIN.script_type_key,
+                    "execution_session": child,
+                }
+            },
+        )
+        await task.scripts.commit()
+        script = task.scripts[sid]
+        account = entry.users.add(PLUGIN.decl.user_type)
+        disabled = entry.users.add(
+            PLUGIN.decl.user_type, payload={"info": {"enabled": False}}
+        )
+        await entry.users.commit()
+        uid = script.users.add(
+            TaskUserItem, payload={"info": {"user_id": str(account)}}
+        )
+        skip = script.users.add(
+            TaskUserItem, payload={"info": {"user_id": str(disabled)}}
+        )
+        await script.users.commit()
+        from app.models.notification.channel import DispatchResult
+
+        report = AsyncMock(return_value=DispatchResult(queued=True))
+        monkeypatch.setattr(Notify, "push_proxy_result", report)
+        expander = script_expander.ScriptExpander(
+            task, _TaskManager(plugin_expander=Mock(side_effect=AssertionError))
+        )
+        await asyncio.wait_for(expander._run_script(script), 30)
+        assert not entry.is_locked
+        assert (await manager.request_close(child)).closed
+        if stage == "user":
+            assert script.users[skip].status == "跳过", (
+                script.status,
+                script.current.log,
+                script.users[uid].status,
+                report.await_count,
+                provider.calls,
+            )
+            assert not entry.users[account].is_locked
+            assert not entry.users[disabled].is_locked
+        assert script.status == "异常"
+        assert script.users[uid].status == "异常"
+        reason = script.users[uid].iter_history_logs()[0][1].status
+        assert ("安装目录" if stage == "script" else "synthetic_app.exe") in reason
+        assert report.await_args.kwargs["task_info"] is task
+    finally:
+        sys.modules.pop(module_name, None)
 
 
 @pytest.mark.asyncio
 async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write():
     from uuid import uuid4
 
-    from whimbox_adapter import PLUGIN
+    from pydantic import Field
 
-    from app.config import config_manager
+    from app.config import ConfigCollection, ConfigGroup, collection, config_manager
     from app.execution_session.remote_runner import RemoteL3Runner
     from app.execution_session.rpc_bridge import Accounts
+    from app.models.config import UserEntry
     from app.models.task import TaskUserItem
 
-    entry = PLUGIN.decl.script_type.build(uid=uuid4())
+    class PatchUserConfig(UserEntry):
+        class ExtraInfo(ConfigGroup):
+            Name: str = ""
+            RemainedDay: int = 1
+
+        class ExtraData(ConfigGroup):
+            ProxyTimes: int = 0
+
+        Info: ExtraInfo = Field(default_factory=ExtraInfo)
+        Data: ExtraData = Field(default_factory=ExtraData)
+
+    class PatchScriptConfig(ScriptEntry):
+        users: ConfigCollection[PatchUserConfig] = collection(PatchUserConfig)
+
+    entry = PatchScriptConfig.build(uid=uuid4())
     await entry.activate()
-    account = entry.users.add(
-        PLUGIN.decl.user_type, payload={"Info": {"RemainedDay": 1}}
-    )
+    account = entry.users.add(PatchUserConfig, payload={"Info": {"RemainedDay": 1}})
     await entry.users.commit()
     script = TaskScriptItem.build()
     await script.activate()
@@ -591,7 +707,7 @@ async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write()
             )
 
     async with asyncio.timeout(5):
-        async with Accounts(Loopback(), PLUGIN.decl.user_type).open(
+        async with Accounts(Loopback(), PatchUserConfig).open(
             script.users[uid]
         ) as user:
             assert entry.users[account].is_locked
@@ -618,15 +734,21 @@ async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write()
 async def test_group_lock_rolls_back_busy_prefix_and_releases_after_failure():
     from uuid import uuid4
 
-    from whimbox_adapter import PLUGIN
-
+    from app.config import ConfigCollection, collection
     from app.execution_session.remote_runner import RemoteL3Runner
     from app.execution_session.rpc_bridge import Accounts
+    from app.models.config import UserEntry
     from app.models.task import TaskUserItem
 
-    entry = PLUGIN.decl.script_type.build(uid=uuid4())
+    class GroupUserConfig(UserEntry):
+        pass
+
+    class GroupScriptConfig(ScriptEntry):
+        users: ConfigCollection[GroupUserConfig] = collection(GroupUserConfig)
+
+    entry = GroupScriptConfig.build(uid=uuid4())
     await entry.activate()
-    accounts = [entry.users.add(PLUGIN.decl.user_type) for _ in range(2)]
+    accounts = [entry.users.add(GroupUserConfig) for _ in range(2)]
     await entry.users.commit()
     script = TaskScriptItem.build()
     await script.activate()
@@ -654,7 +776,7 @@ async def test_group_lock_rolls_back_busy_prefix_and_releases_after_failure():
             return await runner.dispatch(method, data)
 
     with pytest.raises(RuntimeError, match="stop"):
-        async with Accounts(Local(), PLUGIN.decl.user_type).group(
+        async with Accounts(Local(), GroupUserConfig).group(
             tuple(script.users.values())
         ) as group:
             assert set(group) == set(map(str, accounts))

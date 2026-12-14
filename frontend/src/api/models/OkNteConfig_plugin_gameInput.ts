@@ -4,7 +4,7 @@
 /* eslint-disable */
 export type OkNteConfig_plugin_gameInput = {
     /**
-     * 游戏客户端
+     * 游戏目标；- 表示未选择
      */
     game_id?: (string | null);
     /**

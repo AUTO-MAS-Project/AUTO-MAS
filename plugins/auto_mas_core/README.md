@@ -98,8 +98,8 @@ point(self, "special", state="matched", key="daily")  # 在现有检测命中处
 - **控制器归属**：`EmulatorControl` 仅提供普通模拟器操作，`ManagedEmulatorControl` 承担设置与基准；品牌查询、预览和 ADB 扩展归品牌插件。资源通过 `game_control_created`、配置删除信号与插件生命周期配对释放，运行通知用 `config_manager.runtime_committed()`。
 - **任务停止**：运行后更新和环境确认等可选操作放在可取消的主流程。操作自行发送外部停止、等待结束并关闭句柄。`finish()` 负责必须完成的保存、恢复和释放资源。宿主保证收尾只执行一次，重复停止等待同一次收尾。
 
-- **托管与账号配置**：`UserEntry.Info.mode` 使用 `UserConfigMode`。`SCRIPT`、`USER`、`DIRECT` 分别序列化为 `脚本`、`用户`、`直控`，已有配置继续读取。
-- **配置动作**：托管和账号可开放 `action.edit_native`、`action.view_native` 和 `action.import_native`。按配置 UI 提示显示动作，使用 `DeclarativeBlock` 或面板 `runAction` 触发，宿主统一确认和展示导入结果。导入用 `@trigger_field("action.import_native")` 绑定，处理器持有 `lock_native_import()`，通过 `native_import_directory(shared=...)` 取得并验证目标目录。覆盖前归档现有内容。
+- **账号配置来源**由 `info.mode` 指定，类型为 `UserConfigMode`。`SCRIPT`、`USER`、`DIRECT` 分别序列化为 `shared`、`independent`、`native`。读取旧配置时，基类将 `脚本`、`用户`、`直控` 转换为对应的新值。
+- **配置动作** 由专项声明支持的任务模式，托管与账号通过只读虚拟字段 info.supported_modes 提供给前端。脚本编辑和查看直接调度，导入或打开文件夹由专项自行声明触发器。
 - **集合与提交**：初始化与运行时新增都要处理时，订阅 `kind="add", phase="both"`。运行时复制的 `event.add_arguments` 提供 `source_uid`、原始 `payload` 和 `regenerate_uuids`。用所属集合的 `register_remove_guard()` 拒绝不安全的删除、捕获后续所需资源，用 `remove` 信号登记 `on_commit()`。整托管删除由托管集合捕获其全部账号资源。提交前改动的文件应登记 `on_rollback()`。成功回调失败时配置已经生效。
 - **账号更新**：单字段规则放在配置校验或字段信号中。需要多个字段联动或异步准备时覆写配置类的 `update()`，在短事务里复核准备所依据的状态并调用基类提交。任务快照在账号新增、项目导入和相关设置变化后补齐，读取账号没有写入副作用。
 - **局部更新**：复用 `model_validate()` 与 `update()`，按 `model_fields_set` 处理明确提交的字段。专项准备业务字段后写回传入对象，再调用基类提交。

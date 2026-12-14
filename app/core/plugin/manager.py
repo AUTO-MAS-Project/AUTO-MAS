@@ -216,6 +216,8 @@ class _PluginManager:
         self._entries_sealed = False
         # 本次启动因版本低于存量配置要求而不启用的插件（插件 ID）。
         self._held_back: frozenset[str] = frozenset()
+        # 启动时单个插件加载或启用失败的摘要（插件 ID → 异常），供业务就绪核对必需插件。
+        self.startup_errors: dict[str, str] = {}
 
     def trigger_owner(self, entry: ConfigEntry) -> UUID | None:
         """从插件记录、专属配置及游戏或脚本声明中确定配置节点所属插件，未归属插件时返回 None。"""
@@ -417,6 +419,8 @@ class _PluginManager:
                 else None
             )
             # 现有配置仍依赖旧声明时，须在导入前确认升级就绪；否则中止并保留原配置。
+            # 低于下限的专项连同其他缺包一并列进缺包清单，修复页一次拿到全部插件。
+            below: list[tuple[PluginRecord, PluginPrecheckError]] = []
             for name in minimums:
                 record = self._record_by_plugin_id(name)
                 if (
@@ -424,7 +428,33 @@ class _PluginManager:
                     and record.info.source == "installed"
                     and record._project_dir is not None
                 ):
-                    self._check_config_signal_adapter_version(name, record.info.version)
+                    try:
+                        self._check_config_signal_adapter_version(
+                            name, record.info.version
+                        )
+                    except PluginPrecheckError as error:
+                        below.append((record, error))
+            if below:
+                from app.core.plugin.required import (
+                    build_missing_plugin,
+                    missing_plugins_error,
+                    preload_missing_plugins,
+                )
+
+                missing = preload_missing_plugins(
+                    Config.config_path, Config.plugin_registry.values()
+                )
+                seen = {item.plugin_name for item in missing}
+                for record, _ in below:
+                    name = record.info.plugin_name
+                    if name and name not in seen:
+                        seen.add(name)
+                        missing.append(
+                            build_missing_plugin(
+                                name, None, "version_mismatch", record=record
+                            )
+                        )
+                raise missing_plugins_error(missing) from below[0][1]
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
@@ -443,8 +473,9 @@ class _PluginManager:
                     await self.load(
                         record, held=True, _installed_context=installed_context
                     )
-                except Exception:
+                except Exception as error:
                     logger.exception(f"启动时加载插件失败: {record.info.plugin_name}")
+                    self._remember_startup_error(record, error)
                     continue
 
             await self.enable(core_record, held=True)
@@ -467,8 +498,9 @@ class _PluginManager:
                     continue
                 try:
                     await self.enable(record, held=True)
-                except Exception:
+                except Exception as error:
                     logger.exception(f"启动时启用插件失败: {name}")
+                    self._remember_startup_error(record, error)
                     continue
 
             from app.plugin.uv.environment import finish_installation
@@ -482,6 +514,12 @@ class _PluginManager:
             self._source_worker_task = asyncio.create_task(self._source_worker())
             self._watcher = SourceWatcher(plugins_dir=Config.plugins_path)
             self._watcher.start()
+
+    def _remember_startup_error(self, record: PluginRecord, error: Exception) -> None:
+        """只留异常类型名：初始化失败时健康接口仍开放，异常正文可能含本地路径或配置值，
+        只进日志。"""
+        if name := record.info.plugin_name:
+            self.startup_errors[name] = type(error).__name__
 
     def seal_entries(self) -> None:
         """退出开始只封外部入口：插件 HTTP 网关和新的生命周期操作。
@@ -975,6 +1013,7 @@ class _PluginManager:
                     **({"plan": plugin.plan_type.__name__} if plugin.plan_type else {}),
                 }
             record.info.enabled = True
+            record.info.auto_registered = False
             record.info.last_error = ""
             if ctx in {LifecycleContext.NORMAL, LifecycleContext.RELOAD_CASCADE}:
                 record.info.state = PluginState.ENABLED
@@ -1075,13 +1114,17 @@ class _PluginManager:
             PluginState.FAULT_RUNTIME,
             PluginState.UNLOADED,
         }:
-            if record.info.enabled:
+            # 自动登记、还没接手成功的记录被用户点了停用，也要记下这份明确的停用意图。
+            if record.info.auto_registered or record.info.enabled:
+                was_enabled = record.info.enabled
+                record.info.auto_registered = False
                 record.info.enabled = False
                 await record.commit()
-                capabilities_changed.send(self, name=name, enabled=False)
-                await Publisher.send(
-                    id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
-                )
+                if was_enabled:
+                    capabilities_changed.send(self, name=name, enabled=False)
+                    await Publisher.send(
+                        id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
+                    )
             return {}
         if record._plugin_cls is None:
             raise PluginNotFoundError(f"插件不在列表中: {name}", payload={"name": name})
@@ -1147,6 +1190,7 @@ class _PluginManager:
             # 已经停稳的下层不在父层那份名单里，事后没处补，写掉就再也起不来。
             if ctx == LifecycleContext.NORMAL:
                 record.info.enabled = False
+                record.info.auto_registered = False
             await record.commit()
             capabilities_changed.send(self, name=name, enabled=False)
             await Publisher.send(
@@ -1253,6 +1297,7 @@ class _PluginManager:
             record.info.state = PluginState.UNLOADED
             record.info.lifecycle_context = LifecycleContext.IDLE
             record.info.enabled = False
+            record.info.auto_registered = False
             record.info.last_error = ""
             await record.commit()
             from app.core.config import Config
@@ -2104,7 +2149,7 @@ class _PluginManager:
 
     @staticmethod
     def _startup_minimums() -> dict[str, Version]:
-        """存量配置要的专项插件里带版本下限的那些；读不了配置时按没有处理。"""
+        """存量配置要的专项与游戏适配插件里带版本下限的那些；读不了配置时按没有处理。"""
         from app.core.config import Config
         from app.core.config.upgrade import required_minimum_versions
 
@@ -2476,3 +2521,8 @@ class _PluginManager:
     def initialized(self) -> bool:
         """返回插件管理器是否已经完成宿主初始化。"""
         return self._initialized
+
+    @property
+    def held_back(self) -> frozenset[str]:
+        """本次启动因版本低于存量配置要求而不启用的插件（插件 ID）。"""
+        return self._held_back

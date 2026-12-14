@@ -76,9 +76,14 @@
             <template v-if="homeSatelliteStore.initialized">
               <SatelliteClassic
                 v-if="homeSatelliteStore.style === 'classic'"
+                :key="satelliteDeclarationsKey"
                 v-show="!performanceStore.isBackgrounded"
               />
-              <SatelliteAnimation v-else v-show="!performanceStore.isBackgrounded" />
+              <SatelliteAnimation
+                v-else
+                :key="satelliteDeclarationsKey"
+                v-show="!performanceStore.isBackgrounded"
+              />
             </template>
           </section>
 
@@ -123,6 +128,7 @@ import NoticeModal from '@/components/NoticeModal.vue'
 import SatelliteAnimation from '@/components/SatelliteAnimation.vue'
 import SatelliteClassic from '@/components/SatelliteClassic.vue'
 import { useAppInitialization } from '@/composables/useAppInitialization'
+import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import HomeActivityCarousel from '@/views/home/components/HomeActivityCarousel.vue'
 import HomeBackToTop from '@/views/home/components/HomeBackToTop.vue'
 import HomeActivityNotes from '@/views/home/components/HomeActivityNotes.vue'
@@ -145,6 +151,18 @@ defineOptions({
 })
 
 const { isBootstrapping } = useAppInitialization()
+const pluginRegistry = usePluginRegistry(computed(() => !isBootstrapping.value))
+// 复用注册表的配置更新通知；启停改变游戏声明时重建现有卫星组件。
+const satelliteDeclarationsKey = computed(() =>
+  Object.values(pluginRegistry.data.value?.data ?? {})
+    .flatMap(({ providedScript }) =>
+      providedScript?.activityGame
+        ? [`${providedScript.scriptKey}:${providedScript.activityGame}`]
+        : []
+    )
+    .sort()
+    .join('|')
+)
 const performanceStore = usePerformanceStore()
 // 卫星样式读到之前先不出卫星，免得先按默认建一遍再换成用户选的那种
 const homeSatelliteStore = useHomeSatelliteStore()

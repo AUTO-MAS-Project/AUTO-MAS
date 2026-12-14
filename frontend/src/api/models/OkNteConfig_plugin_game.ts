@@ -8,7 +8,7 @@ export type OkNteConfig_plugin_game = {
      */
     readonly unavailable_reason?: (string | null);
     /**
-     * 游戏客户端
+     * 游戏目标；- 表示未选择
      */
     game_id?: (string | null);
     /**

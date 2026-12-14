@@ -1,3 +1,4 @@
+import type { ConfigOperation } from '@/composables/scriptConfig'
 import {
   computed,
   getCurrentScope,
@@ -85,7 +86,7 @@ export interface PluginUiEditor {
   openPage?: (pageId: string, query?: Record<string, string>) => void
   back?: () => void
   openScriptSettings?: () => void
-  startNativeSession?: () => Promise<void> | void
+  startNativeSession?: (operation?: ConfigOperation) => Promise<void> | void
   openRestoreModal?: () => void
 }
 
@@ -146,7 +147,7 @@ export interface PluginPanelContext {
   back: () => void
   openExternal: (url: string) => void
   openScriptSettings: () => void
-  startNativeSession: () => Promise<void>
+  startNativeSession: (operation?: ConfigOperation) => Promise<void>
   openRestoreModal: () => void
   onConfigReloaded: (listener: (revision: number) => void) => () => void
   showDesktopSession?: () => boolean
@@ -690,8 +691,8 @@ export function usePluginUiRuntime(
       openScriptSettings() {
         editor().openScriptSettings?.()
       },
-      async startNativeSession() {
-        await editor().startNativeSession?.()
+      async startNativeSession(operation: ConfigOperation = 'config') {
+        await editor().startNativeSession?.(operation)
       },
       openRestoreModal() {
         editor().openRestoreModal?.()

@@ -55,3 +55,19 @@ def test_unknown_show_when_path_is_rejected():
             Server: Annotated[
                 ServerFields, ui(show_when={"Instance.Missing": ["server"]})
             ] = Field(default_factory=ServerFields)
+
+
+@pytest.mark.parametrize("span", [0, 25, True, 1.5])
+def test_invalid_field_span_is_rejected(span):
+    with pytest.raises(ValueError, match="1 到 24"):
+        ui(span=span)
+
+
+def test_field_span_is_preserved_in_hint():
+    class Fields(ConfigGroup):
+        path: Annotated[str, ui(span=18)] = Field(default="")
+
+    class Entry(ConfigEntry):
+        info: Fields = Field(default_factory=Fields)
+
+    assert Entry()._get_ui_hints()["info"][0]["span"] == 18
