@@ -21,7 +21,7 @@ import {
 } from './runtime/launchConfig'
 import { createRuntimeClient } from './runtime/runtimeClientFactory'
 import type { BackendService } from './backendService'
-import { compareVersions } from './updateVersion'
+import { compareVersions, RELEASE_VERSION } from './updateVersion'
 import { isPreviousHandoffOwnerAlive } from './updateStaging'
 import {
   canonicalPackage,
@@ -219,7 +219,6 @@ const HANDOFF_STATUSES = [
   'rolled_back',
   'cancelled',
 ]
-const RELEASE_VERSION = /^v?\d+\.\d+\.\d+(?:-beta\.\d+)?$/
 export type StartupCheckpoint = { operationId: string; revision: string }
 export type StartupHandoffRuntime = Pick<RuntimeClient, 'withOperationLease' | 'operation'>
 export type HandoffBackend = Pick<
@@ -237,28 +236,43 @@ export function canResumeSwap(manifest: Record<string, unknown>) {
   )
 }
 
-// 独立安装的新版本只能取代同一起点、尚未开始换入的旧等待记录。
-export function supersedesPendingUpgrade(
+// 新安装只能取代未换入的失败首装，或同一起点且尚未备份的整包升级。
+export function supersedesPendingInstall(
   manifest: Record<string, unknown>,
   version: string,
   initializedVersion?: string
 ) {
-  const target = manifest.target as { appVersion?: string; originAppVersion?: string }
+  const target = manifest.target as {
+    appVersion?: string
+    originAppVersion?: string
+    targetSourceCommit?: string
+  }
+  if (
+    manifest.backup ||
+    manifest.preservedPrevious ||
+    !target?.appVersion ||
+    compareVersions(version, target.appVersion) <= 0
+  )
+    return false
+  if (!initializedVersion)
+    return (
+      manifest.kind === 'first_run' &&
+      manifest.stage === 'preparing' &&
+      manifest.status === 'needs_repair' &&
+      /^[a-f0-9]{40}$/.test(target.targetSourceCommit ?? '') &&
+      typeof manifest.installationReceiptSha256 === 'string' &&
+      /^[a-f0-9]{64}$/.test(manifest.installationReceiptSha256)
+    )
   const baseline = manifest.baseline as { appVersion?: string } | undefined
   return (
     manifest.kind === 'full_upgrade' &&
     manifest.stage === 'handoff_pending' &&
     manifest.status === 'waiting_handoff' &&
-    !manifest.backup &&
-    !manifest.preservedPrevious &&
-    !!initializedVersion &&
-    !!target?.appVersion &&
     !!target.originAppVersion &&
     !!baseline?.appVersion &&
     compareVersions(baseline.appVersion, initializedVersion) === 0 &&
     compareVersions(target.originAppVersion, initializedVersion) === 0 &&
-    compareVersions(target.appVersion, initializedVersion) > 0 &&
-    compareVersions(version, target.appVersion) > 0
+    compareVersions(target.appVersion, initializedVersion) > 0
   )
 }
 
@@ -307,16 +321,15 @@ export async function checkStartupHandoff(
         compareVersions(target.originAppVersion, target.appVersion) >= 0))
   )
     throw startupHandoffFailure('STARTUP_HANDOFF_RECORD_INVALID', '启动交接记录或目标版本无效。')
-  if (
-    compareVersions(target.appVersion, version) !== 0 &&
-    !supersedesPendingUpgrade(manifest, version, initializedVersion)
-  )
+  const checkpoint = { operationId: manifest.operationId, revision }
+  if (supersedesPendingInstall(manifest, version, initializedVersion))
+    return { action: 'install', checkpoint } as const
+  if (compareVersions(target.appVersion, version) !== 0)
     throw startupHandoffFailure(
       'STARTUP_HANDOFF_TARGET_MISMATCH',
       `启动交接的目标版本为 ${target.appVersion}，当前安装版本为 ${version}。`
     )
 
-  const checkpoint = { operationId: manifest.operationId, revision }
   const comesFromInstalledVersion =
     initializedVersion &&
     typeof target.originAppVersion === 'string' &&
@@ -347,6 +360,7 @@ export async function checkStartupHandoff(
     kind === 'existing_install_repair' &&
     sameInitializedVersion &&
     stage === 'preparing' &&
+    !manifest.replanPackages &&
     retry
   )
     return route('checkInstalled')
@@ -356,7 +370,11 @@ export async function checkStartupHandoff(
     stage !== 'completed' &&
     (running ||
       waiting ||
-      (retry && (canResumeSwap(manifest) || stage === 'rolling_back' || stage === 'backing_up')))
+      (retry &&
+        (canResumeSwap(manifest) ||
+          stage === 'rolling_back' ||
+          stage === 'backing_up' ||
+          (stage === 'preparing' && Array.isArray(manifest.replanPackages)))))
   )
     return route('plugins')
   if (stage === 'swapping' && (running || (retry && canResumeSwap(manifest)))) {
@@ -509,7 +527,8 @@ export async function confirmStartupRepair(
       if (
         manifest.status !== 'needs_repair' ||
         manifest.stage !== 'preparing' ||
-        !['existing_install_repair', 'full_upgrade'].includes(String(manifest.kind))
+        (!['existing_install_repair', 'full_upgrade'].includes(String(manifest.kind)) &&
+          !(manifest.kind === 'online_plugin_batch' && Array.isArray(manifest.replanPackages)))
       )
         throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '当前阶段不允许重新应用插件方案。')
       const evidence = manifest.failureEvidence as Record<string, unknown>

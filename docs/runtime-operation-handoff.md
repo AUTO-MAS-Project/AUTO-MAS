@@ -184,8 +184,8 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
 - **关键双时点**：**`backup.completedAt` (`2026-12-07T02:01:10Z`) `<` `oldBackend.exitedAt` (`2026-12-07T02:01:14Z`)**；停稳后 Runtime 核对确认备份有效（`verifiedAtStop = "reused"`，失效时才在停稳态重备为 `"rebacked_up"`）。
 - **普通插件批次 / 同 SDK 热更失败恢复与数据读取顺序（严格对齐 `#2435` 流程图 2）**：
   1. Runtime 停止启动失败的新后端实例并确认进程退出；
-  2. Runtime 换回 `preservedPrevious` 保留的旧环境（同 SDK 热更同时换回旧源码，并由 Electron 将失败提交追加至 `skipped-commits.json`）；
-  3. 核验 `recover` 回执与同批还原清单。若 Runtime 已确认 `dataRestored: true`，跳过解压。否则通过 `AUTO_MAS_RESTORE_MANIFEST` 让独立的旧环境 Python 进程在停稳状态下还原 `config/`、`data/`、`history/`。
+  2. Electron 先写入 `rolling_back / in_progress` 和 `failureEvidence.rollbackYanksStatus: "pending"`。仅此离线阶段允许恢复含撤包的旧环境，仍须核验进程、目录身份与同批备份。Runtime 换回 `preservedPrevious` 保留的旧环境（同 SDK 热更同时换回旧源码，并由 Electron 将失败提交追加至 `skipped-commits.json`）；
+  3. 核验 `recover` 回执与同批还原清单。若 Runtime 已确认 `dataRestored: true`，跳过解压。否则用旧环境 Python 隔离执行随桌面端发布的 `operation_restore.py`，通过 `AUTO_MAS_RESTORE_MANIFEST` 在停稳状态下还原 `config/`、`data/`、`history/`。
   4. 用 `yanks --registry` 复核还原后的注册表。查询不完整或仍含撤包时保留操作与备份，进入无后端修复。查询期间在 `failureEvidence.restoredArchiveSha256` 记录已还原的归档摘要，重试时复核同一操作与归档，避免重复解压。业务启动前清除此记录。
   5. 撤包阻断时，允许按已还原的注册表和旧源码预览卸载。用户确认后保留回退记录，另建现役环境修复操作，重新核验基线和备份。
   6. 复核通过后携带 `AUTO_MAS_OPERATION_ID` 启动旧后端，不再下发还原指令。等待业务就绪后结算。
@@ -216,8 +216,10 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
    - **整包已覆盖、未换入**：若 `kind == "full_upgrade"` 且 `currentAppVersion == target.appVersion`，**必须先确认安装已完成（与覆盖期互斥已释放）且目标安装文件完整齐全**，再核对换入前 5 项旧环境基线匹配 `baseline`，全部通过才推进至 `backing_up`（对照 `cases.fullUpgradeInstalledTakeover`）；若安装仍在进行或目标安装不完整，只能等待或进入修复页，**严禁备份、换入或启动后端**（对照 `cases.installerIncompleteBlocksTakeover`）。
    - **换入中/换入后**：以磁盘真实环境与源码摘要对比 `candidate` / `preservedPrevious` 裁决已切入或未切入，避免误判为基线漂移。
 5. **无活跃记录且版本升高（直接运行安装器路径）**：若无 `active.json` 且 `currentAppVersion > initializedVersion`，按 `initializedVersion → currentAppVersion` 区间发起补装与求解。
-   - 更高版本的独立安装只能取代同一起点、尚未备份或换入的 `handoff_pending / waiting_handoff` 整包记录。持锁核对完整安装收据并确认原进程退出后，保留原始记录，按新安装操作号重算。旧锁、候选和卸载决定均不继承。
-   - 首装或整包交接未结束时暂停独立 Runtime 更新，以免改变安装收据绑定的二进制。换入前发现候选撤包时保留已确认卸载项与排除集，回到准备阶段重算，方案变化后重新确认。换入后只能核验实际磁盘状态并续接或回退。
+   - 基线读取使用前端随包的 `solver_input.py --baseline` 入口，解释器和求解模块仍来自已核验的环境与源码，旧版本无需支持新 CLI 参数。
+   - 首装预置被撤回时，使用已核验的预置求解输入加上排除项重算，复核实际版本并再次确认。首装在准备阶段失败且未产生现役环境、注册表或备份时，允许更高版本安装保留原记录并接管；旧源码按原提交核验后保存在 previous 目录。
+   - 已有安装的更高版本只能取代同一起点、尚未备份或换入的 `handoff_pending / waiting_handoff` 整包记录。持锁核对完整安装收据并确认原进程退出后，保留原始记录，按新安装操作号重算。旧锁、候选和卸载决定均不继承。
+   - 首装或整包交接未结束时暂停独立 Runtime 更新，以免改变安装收据绑定的二进制。换入前发现候选撤包时保留已确认卸载项与排除集，回到准备阶段重算，方案变化后重新确认。阶段为 `swapping` 时，只有 Runtime 明确返回 `swapUnstarted: true` 才能重算。插件批次将排除现役包后的新增请求保存在 `replanPackages`。换入后只能核验实际磁盘状态并续接或回退。
 
 ### 5.2 8 阶段确定性重试路由表
 

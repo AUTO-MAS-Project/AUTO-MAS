@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .runtime.solver_input import (
+from app.plugin.runtime.solver_input import (
     SolverInputError,
     SolverInputRequest,
     build_offline_solver_input,

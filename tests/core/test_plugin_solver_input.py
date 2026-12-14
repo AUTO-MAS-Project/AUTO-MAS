@@ -1704,15 +1704,19 @@ def test_equivalent_target_release_label_can_use_current_host_lock(tmp_path):
     )
 
 
-def test_baseline_cli_returns_bound_digest_and_plugin_packages(tmp_path):
+@pytest.mark.parametrize(
+    "entry",
+    [("-m", "app.plugin.solver_input"), (str(ROOT / "app/plugin/solver_input.py"),)],
+)
+def test_baseline_cli_returns_bound_digest_and_plugin_packages(tmp_path, entry):
     host = tmp_path / "host"
     _write_dist(host, package_name="auto-mas-core", version="5.5.0")
     result = subprocess.run(
         [
             sys.executable,
             "-B",
-            "-m",
-            "app.plugin.solver_input",
+            "-P",
+            *entry,
             "--baseline",
             "--repo-root",
             str(tmp_path),
@@ -1721,7 +1725,8 @@ def test_baseline_cli_returns_bound_digest_and_plugin_packages(tmp_path):
             "--host-site",
             str(host),
         ],
-        cwd=ROOT,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
         capture_output=True,
         text=True,
         check=True,

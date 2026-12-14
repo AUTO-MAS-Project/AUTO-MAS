@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vite-plus/test'
 import { installBlockMessage } from './installGuard'
+import { readInstalledStartupSdk } from './startupInstalledPreset'
+import { readInitializedVersion } from './updateVersion'
 import { inspectInstalledRelease } from './installedRelease'
 import { activeManifest } from './operationHandoffService'
 
@@ -62,6 +64,27 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 const upgrade = { version: target, initializedVersion: origin }
+
+it('预置清单仍在而安装标记丢失，暖启动与旧入口都不能按旧安装放行', async () => {
+  rmSync(join(root, '.auto-mas-version'))
+  await expect(readInstalledStartupSdk(root, target)).rejects.toMatchObject({
+    code: 'STARTUP_INSTALLER_PRESET_INVALID',
+  })
+  await expect(inspectInstalledRelease(root, target)).rejects.toMatchObject({
+    code: 'STARTUP_INSTALLER_PRESET_INVALID',
+  })
+  rmSync(join(root, 'resources/preset/release.json'))
+  await expect(readInstalledStartupSdk(root, target)).resolves.toBeUndefined()
+  await expect(inspectInstalledRelease(root, target)).resolves.toBe('legacy')
+})
+
+it('受管启动可以读回已保存的 alpha、beta 和正式版本，损坏的记录仍阻断', () => {
+  for (const version of ['5.10.0-alpha.13', 'v5.10.0-alpha.13', target, origin])
+    expect(readInitializedVersion(version)).toBe(version)
+  expect(readInitializedVersion(null)).toBeUndefined()
+  for (const version of [123, '5.10.0-alpha.x', '5.10.0.0'])
+    expect(() => readInitializedVersion(version)).toThrow()
+})
 
 function pending() {
   put(lock, 'user')

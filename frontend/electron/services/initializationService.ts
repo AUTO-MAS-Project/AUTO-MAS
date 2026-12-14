@@ -89,6 +89,7 @@ export interface InitializationProgress {
 export type InitializationProgressCallback = (progress: InitializationProgress) => void
 
 export interface InitializationResult {
+  startupBlocked?: boolean
   success: boolean
   error?: string
   completedStages: string[]
@@ -333,6 +334,7 @@ export class InitializationService {
         completedStages: [],
         failedStage:
           error instanceof OperationFailure || !fullInitialization ? 'backend' : 'python',
+        startupBlocked: error instanceof OperationFailure,
         code: error instanceof OperationFailure ? error.code : undefined,
         retryable: error instanceof OperationFailure ? error.retryable : undefined,
         error: error instanceof Error ? error.message : String(error),
@@ -374,6 +376,7 @@ export class InitializationService {
         success: false,
         completedStages: [],
         failedStage: 'backend',
+        startupBlocked: true,
         code: report.code,
         retryable: report.retryable,
         runtimeFailure: { conflictReport: report },
@@ -573,6 +576,7 @@ export class InitializationService {
         success: false,
         completedStages: [],
         failedStage: 'backend',
+        startupBlocked: true,
         code: error instanceof OperationFailure ? error.code : 'STARTUP_HANDOFF_FAILED',
         retryable: error instanceof OperationFailure ? error.retryable : false,
         error:
@@ -638,7 +642,13 @@ export class InitializationService {
   }
 
   private cancelledStartup(): InitializationResult {
-    return { success: false, completedStages: [], code: 'OPERATION_CANCELLED', error: '启动已取消' }
+    return {
+      success: false,
+      completedStages: [],
+      startupBlocked: true,
+      code: 'OPERATION_CANCELLED',
+      error: '启动已取消',
+    }
   }
 
   /** 取消覆盖 Runtime 对齐、bootstrap 和尚未就绪的 supervise。 */
@@ -779,6 +789,7 @@ export class InitializationService {
         success: false,
         completedStages: [],
         failedStage: 'backend',
+        startupBlocked: true,
         code: 'STARTUP_INSTALLATION_UNFINISHED',
         error: blocked,
         retryable: false,
@@ -852,6 +863,7 @@ export class InitializationService {
         error: backendResult.error,
         completedStages,
         failedStage: 'backend',
+        startupBlocked: backendResult.startupBlocked,
         code: backendResult.code,
         retryable: backendResult.retryable,
         remediation: backendResult.remediation,

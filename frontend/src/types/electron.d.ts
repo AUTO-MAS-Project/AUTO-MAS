@@ -168,6 +168,8 @@ export interface RuntimeDoctorCheck {
  * 绝不解析 `error` 里的中文文案。
  */
 export interface RuntimeFailureFields {
+  /** 由主进程决定是否阻断启动，交接失败不能跳过或改走普通后端重启。 */
+  startupBlocked?: boolean
   runtimeFailure?: {
     conflictReport?: import('../../electron/services/runtime/pluginConflictReport').PluginConflictReport
   }

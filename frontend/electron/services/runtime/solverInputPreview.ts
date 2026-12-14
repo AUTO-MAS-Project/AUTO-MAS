@@ -3,6 +3,7 @@ import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { readBackendDocument } from '../backendConfig'
 import { getLogger } from '../logger'
+import { startupScript } from '../operationHandoffService'
 import type { RuntimeClient, RuntimeSolverInput } from './client'
 import type { RuntimeLaunchConfig } from './launchConfig'
 import {
@@ -201,8 +202,8 @@ export async function readHotUpdateBaseline(
       source.python,
       [
         '-B',
-        '-m',
-        'app.plugin.solver_input',
+        '-P', // 源码模式下入口同目录有 types.py，不能覆盖 Python 标准库。
+        startupScript('plugin/solver_input.py'),
         '--baseline',
         '--repo-root',
         source.repoRoot,
@@ -211,6 +212,7 @@ export async function readHotUpdateBaseline(
       ],
       {
         cwd: moduleRoot,
+        env: { ...process.env, PYTHONPATH: moduleRoot },
         windowsHide: true,
         encoding: 'utf8',
         timeout: INPUT_TIMEOUT,

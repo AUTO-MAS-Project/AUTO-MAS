@@ -24,7 +24,7 @@ import {
   type StartupInstallReceipt,
 } from './startupInstalledPreset'
 import type { RuntimeLaunchConfig } from './runtime/launchConfig'
-import type { PluginConflictReport } from './runtime/pluginConflictReport'
+import type { PluginConflictReport, PluginPreviewTarget } from './runtime/pluginConflictReport'
 import {
   readReleaseMetadata,
   resolveSolverPython,
@@ -55,6 +55,37 @@ export function releaseEvidence(metadata: ReleaseMetadata) {
     excludedVersions: metadata.excludedVersions,
     t02YanksStatus: metadata.yanksStatus ?? 'incomplete',
   }
+}
+
+// 复核只查实际绑定的候选版本，历史排除项仍然有效。
+export async function checkCandidateYanks(
+  source: ReturnType<typeof resolveSolverPython>,
+  metadata: ReleaseMetadata,
+  requestedInstalls: readonly PluginPreviewTarget[],
+  signal: AbortSignal,
+  catalogTarget?: Parameters<typeof readReleaseMetadata>[2]['catalogTarget']
+) {
+  metadata.yanksChecked = false
+  const failure = await readReleaseMetadata(
+    source,
+    metadata,
+    { checkYanks: true, candidateOnly: true, requestedInstalls, catalogTarget },
+    signal
+  )
+  signal.throwIfAborted()
+  if (failure || !metadata.yanksStatus)
+    return new OperationFailure(
+      failure?.code ?? 'YANK_QUERY_INCOMPLETE',
+      'candidate.verify',
+      failure?.retryable ?? true,
+      failure?.message ?? '未能查清候选撤包状态。'
+    )
+  return metadata.yanksStatus === 'yanked' ||
+    requestedInstalls.some(item =>
+      metadata.excludedVersions[item.packageName]?.includes(item.version)
+    )
+    ? 'yanked'
+    : 'ok'
 }
 
 async function guard(ctx: Transition) {
@@ -204,8 +235,12 @@ async function rollback(ctx: Transition) {
   const hot = manifest.kind === 'same_sdk_hot_update'
   checkRollbackTarget(manifest)
   await guard(ctx)
-  if (manifest.stage !== 'rolling_back' || manifest.status !== 'in_progress')
-    session.update({ stage: 'rolling_back', status: 'in_progress' })
+  // pending 仅允许在停机时恢复旧环境。还原注册表并核验撤包之后才能启动。
+  session.update({
+    stage: 'rolling_back',
+    status: 'in_progress',
+    failureEvidence: { ...session.evidence, rollbackYanksStatus: 'pending' },
+  })
   try {
     await handoff.verifyTakeover()
     await guard(ctx)
@@ -359,46 +394,44 @@ async function verifyInterruptedSwap(ctx: Transition) {
     )
   const requestedInstalls = boundPluginReleases(config.appRoot, manifest, receipt.releases, preset)
   const metadata = releaseMetadata(manifest)
-  const failure = await readReleaseMetadata(
+  const check = await checkCandidateYanks(
     handoffQuerySource(config, operationId, receipt),
     metadata,
-    { candidateOnly: true, checkYanks: true, requestedInstalls },
+    requestedInstalls,
     signal
   )
   await guard(ctx)
   const evidence = { ...session.evidence, ...releaseEvidence(metadata) }
-  if (failure || !metadata.yanksStatus)
-    return {
-      report: session.repair(
-        new OperationFailure(
-          failure?.code ?? 'YANK_QUERY_INCOMPLETE',
-          'candidate.verify',
-          true,
-          failure?.message ?? '未能查清候选撤包状态。'
-        ),
-        'query_incomplete',
-        evidence
-      ),
-    }
-  if (
-    metadata.yanksStatus === 'yanked' ||
-    requestedInstalls.some(item =>
-      metadata.excludedVersions[item.packageName]?.includes(item.version)
-    )
-  ) {
-    if (hot) {
+  if (check instanceof OperationFailure)
+    return { report: session.repair(check, 'query_incomplete', evidence) }
+  if (check === 'yanked') {
+    const untouched = verified.swapUnstarted === true && !verified.nextStage
+    if (hot || (isPluginChange(manifest) && !untouched)) {
       session.update({ failureEvidence: evidence })
       return { rollback: true } as const
+    }
+    if (untouched) {
+      // 只有 Runtime 核实没有移动任何组件，才允许废弃原锁并在原环境重算。
+      session.update({
+        stage: 'preparing',
+        candidate: null,
+        lock: null,
+        backup: null,
+        ...(isPluginChange(manifest) && {
+          replanPackages: requestedInstalls.map(({ packageName }) => ({ packageName })),
+        }),
+        failureEvidence: evidence,
+      })
     }
     return {
       report: session.repair(
         new OperationFailure(
           'STARTUP_HANDOFF_CANDIDATE_YANKED',
           'candidate.verify',
-          false,
-          '中断换入的候选包含已撤回的版本。'
+          untouched,
+          '候选包含已撤回的版本。'
         ),
-        'unsolvable',
+        untouched ? 'prepare_failed' : 'unsolvable',
         evidence
       ),
     }

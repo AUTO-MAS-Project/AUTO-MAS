@@ -174,8 +174,7 @@ async function startBackend(retry = false) {
     emit('update:status', 'failed')
     errorMessage.value = message
     conflictReport.value = failure.runtimeFailure?.conflictReport
-    blocked.value =
-      !!conflictReport.value?.startupOutcome || failure.code?.startsWith('STARTUP_') === true
+    blocked.value = failure.startupBlocked === true
     canRetry.value =
       !blocked.value || failure.retryable === true || conflictReport.value?.retryable === true
     emit('error', message, failure)

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { activeManifest } from './operationHandoffService'
-import { handoffFixture } from '../../tests/startupHandoff'
+import { handoffFixture, withOperationLease } from '../../tests/startupHandoff'
 import { StartupPluginPreview } from './startupPluginPreview'
 import { readStartupConflictReport } from './startupRecovery'
 
@@ -27,7 +27,7 @@ vi.mock('./runtime', () => ({
   }),
   solvePluginPreview: boundary.solve,
   createRuntimeClient: () => ({
-    withOperationLease: <T>(action: (held: () => void) => Promise<T>) => action(vi.fn()),
+    withOperationLease,
     run: boundary.run,
     stop: boundary.stop,
   }),

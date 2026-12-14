@@ -1,3 +1,12 @@
+export const RELEASE_VERSION = /^v?\d+\.\d+\.\d+(?:-(?:alpha|beta)\.\d+)?$/
+export const releaseTag = (version: string) => 'v' + version.replace(/^v/i, '')
+
+export function readInitializedVersion(value: unknown) {
+  if (value === undefined || value === null || value === '') return
+  if (typeof value === 'string' && RELEASE_VERSION.test(value)) return value
+  throw new Error('初始化版本格式无效')
+}
+
 interface ParsedVersion {
   release: number[]
   /** 无预发布段时为 null；正式版排在同号预发布版之前 */

@@ -110,6 +110,7 @@ export interface BackendStartOptions {
 }
 
 export interface BackendStartResult {
+  startupBlocked?: boolean
   success: boolean
   error?: string
   logs?: string
@@ -401,7 +402,7 @@ export class BackendService {
       }
       if (blocked) {
         logger.warn(`覆盖安装未确认结束，取消启动后端：${blocked}`)
-        return { success: false, error: blocked, retryable: false }
+        return { success: false, error: blocked, startupBlocked: true, retryable: false }
       }
     }
 

@@ -93,21 +93,30 @@ export async function prepareInstalledCandidate(
   runtime: InstalledStartupRuntime,
   config: RuntimeLaunchConfig,
   preset: StartupInstalledPreset,
-  directory: string,
+  previousCommit: string | undefined,
   handoff: OperationHandoff,
   signal: AbortSignal,
   assertHeld: () => void
 ) {
   const { operationId } = preset
   const source = resolveSolverPython(config)
-  if (!(await pathExists(source.repoRoot))) {
+  let workspace = (await pathExists(source.repoRoot))
+    ? await runtime.run(['workspace', 'check'])
+    : undefined
+  if (
+    !workspace ||
+    (previousCommit &&
+      previousCommit !== preset.sourceCommit &&
+      workspace.success &&
+      workspace.result.details.commit === previousCommit)
+  ) {
     await stageInstalledSource(runtime, preset, operationId)
     signal.throwIfAborted()
     await ensureInstallerIdle(config.appRoot)
     assertHeld()
     await handoff.seedFirstRunSource(preset.sourceCommit)
+    workspace = await runtime.run(['workspace', 'check'])
   }
-  const workspace = await runtime.run(['workspace', 'check'])
   if (
     !workspace.success ||
     workspace.protocolErrors.length ||
@@ -125,8 +134,6 @@ export async function prepareInstalledCandidate(
     throw runtimeStartupFailure(environment)
   signal.throwIfAborted()
   assertHeld()
-  writeInstalledPreset(directory, preset)
-  return verifyStartupCandidate(runtime, preset, operationId, preset.lockSha256, signal)
 }
 
 type CandidateTarget = Pick<

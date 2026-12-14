@@ -168,7 +168,9 @@ describe('managed recovery routing', () => {
   })
 })
 
-it('降级阻断不提供跳过或普通重试，跳过事件也不能推进流程', async () => {
+function startupFailure(
+  failure: Awaited<ReturnType<typeof window.electronAPI.waitDesktopStartup>>
+) {
   const api = window.electronAPI
   api.desktopStartupStatus = async () => ({
     runtimeMode: 'managed',
@@ -177,33 +179,38 @@ it('降级阻断不提供跳过或普通重试，跳过事件也不能推进流�
     state: 'failed',
     progress: [],
   })
-  api.waitDesktopStartup = async () => ({
-    success: false,
-    failedStage: 'backend',
-    code: 'STARTUP_DOWNGRADE_BLOCKED',
-    retryable: false,
-    error: '禁止降级',
-  })
-  await initialize()
-  expect(flow.failureProps.value.showSkipButton).toBe(false)
-  expect(flow.failureProps.value.failureActions.some(item => item.kind === 'retry')).toBe(false)
-  await flow.handleSkip()
-  expect(flow.hasFailed.value).toBe(true)
+  api.waitDesktopStartup = async () => failure
+  return initialize()
+}
+
+it.each(['STARTUP_DOWNGRADE_BLOCKED', 'HANDOFF_INVALID_RESULT', 'VERSION_REVOKED'])(
+  '%s 阻断时不能跳过或普通重试',
+  async code => {
+    await startupFailure({
+      success: false,
+      failedStage: 'backend',
+      code,
+      startupBlocked: true,
+      retryable: false,
+    })
+    expect(flow.failureProps.value.showSkipButton).toBe(false)
+    expect(flow.failureProps.value.failureActions.some(item => item.kind === 'retry')).toBe(false)
+    await flow.handleSkip()
+    expect(flow.hasFailed.value).toBe(true)
+  }
+)
+
+it('普通后端错误不因错误码前缀被阻断', async () => {
+  await startupFailure({ success: false, failedStage: 'backend', code: 'STARTUP_TIMEOUT' })
+  expect(flow.failureProps.value.showSkipButton).toBe(true)
 })
 
 it('启动修复的手动重试要求后端面板重跑主进程启动任务', async () => {
-  const api = window.electronAPI
-  api.desktopStartupStatus = async () => ({
-    runtimeMode: 'managed',
-    flowKind: 'update',
-    fullInitialization: true,
-    state: 'failed',
-    progress: [],
-  })
-  api.waitDesktopStartup = async () => ({
+  await startupFailure({
     success: false,
     failedStage: 'backend',
     code: 'DIRECTORY_OCCUPIED',
+    startupBlocked: true,
     retryable: true,
     runtimeFailure: {
       conflictReport: {
@@ -217,7 +224,6 @@ it('启动修复的手动重试要求后端面板重跑主进程启动任务', a
       },
     },
   })
-  await initialize()
   expect(flow.failureProps.value.showSkipButton).toBe(false)
   expect(flow.failureProps.value.failureActions.some(item => item.kind === 'retry')).toBe(true)
   await flow.handleFailureAction('retry')

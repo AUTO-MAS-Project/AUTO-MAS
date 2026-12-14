@@ -3,6 +3,7 @@ import { promisify } from 'node:util'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { isPackagedApplication } from './instanceConfig'
 import type { RuntimeClient } from './runtime/client'
 import type { OperationCommand } from './runtime/protocol'
 
@@ -148,7 +149,13 @@ export async function onlineBackup(
   return checkedBackup(payload.backup, request.operationId, 'online_plugin_batch', true)
 }
 
-// 从 Runtime 核验过的旧源码与解释器执行纯标准库还原，业务插件和 Config 尚未加载。
+// 旧源码的能力标记不区分 CLI 版本。入口随桌面端发布，解释器仍取自受管环境。
+export function startupScript(file: 'core/operation_restore.py' | 'plugin/solver_input.py') {
+  return isPackagedApplication()
+    ? path.join(process.resourcesPath, 'startup', file)
+    : path.resolve(__dirname, '../../../app', file)
+}
+
 export async function restoreStartupData(
   source: { python: string; repoRoot: string; dataRoot: string },
   appRoot: string,
@@ -163,13 +170,7 @@ export async function restoreStartupData(
   if (caps?.operationPreConfigRestore !== 1) throw new Error('旧后端缺少配置前归档还原能力')
   const { stdout } = await promisify(execFile)(
     source.python,
-    [
-      '-I',
-      '-S',
-      '-B',
-      path.join(source.repoRoot, 'app/core/operation_restore.py'),
-      source.dataRoot,
-    ],
+    ['-I', '-S', '-B', startupScript('core/operation_restore.py'), source.dataRoot],
     {
       windowsHide: true,
       env: {

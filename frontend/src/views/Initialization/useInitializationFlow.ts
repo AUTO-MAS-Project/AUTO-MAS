@@ -323,8 +323,7 @@ export function useInitializationFlow() {
     state.failureNotice = plan.notice
     state.failureLogs = failure.logs ?? ''
     state.conflictReport = failure.runtimeFailure?.conflictReport
-    state.startupBlocked =
-      !!state.conflictReport?.startupOutcome || failure.code?.startsWith('STARTUP_') === true
+    state.startupBlocked = failure.startupBlocked
     if (state.startupBlocked) {
       state.failureActions = plan.actions.filter(action => action.kind === 'open-log')
       if (failure.retryable || state.conflictReport?.retryable)
@@ -588,7 +587,12 @@ export function useInitializationFlow() {
     errorMessage: string,
     failure: RuntimeFailureFields
   ): boolean {
-    if (runtimeMode.value !== 'managed' || failure.code !== 'RUNTIME_NOT_FOUND') return false
+    if (
+      failure.startupBlocked ||
+      runtimeMode.value !== 'managed' ||
+      failure.code !== 'RUNTIME_NOT_FOUND'
+    )
+      return false
     resetRuntimeInitializationState()
     markStepFailed('python', errorMessage, { ...failure, failureOrigin: 'runtime_binary' })
     return true

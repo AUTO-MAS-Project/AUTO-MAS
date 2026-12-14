@@ -36,7 +36,7 @@ import {
 import {
   archiveCompletedHandoff,
   preserveCheckpoint,
-  supersedesPendingUpgrade,
+  supersedesPendingInstall,
   startupHandoffFailure,
   CheckpointSession,
   readStartupManifest,
@@ -75,6 +75,7 @@ export {
 
 import {
   runStartupStages,
+  checkCandidateYanks,
   releaseMetadata,
   releaseEvidence,
   recoverInterruptedChange,
@@ -382,6 +383,7 @@ async function prepareFirstRun({
   metadata,
   directory,
   assertHeld,
+  confirm,
 }: Installation) {
   const { appRoot, dataRoot } = config
   if (
@@ -392,59 +394,119 @@ async function prepareFirstRun({
       'STARTUP_FIRST_RUN_BASELINE_PRESENT',
       '检测到已有环境或插件注册表，请先预检已有安装。'
     )
-  const { venvDir, candidateDigest } = await prepareInstalledCandidate(
+  const { operationId } = session
+  const previous = session.manifest.baseline as { sourceCommit?: string } | undefined
+  await prepareInstalledCandidate(
     runtime,
     config,
     preset,
-    directory,
+    previous?.sourceCommit,
     handoff,
     signal,
     assertHeld
   )
-  const candidate = {
-    venvDir,
-    candidateDigest,
-    pluginPackages: preset.requestedInstalls.map(item => item.packageName),
+  // 同批重算会替换原生锁和证据，重启时不能再用随包锁覆盖它们。
+  let replan = Object.keys(metadata.excludedVersions).length > 0
+  writeInstalledPreset(directory, preset, replan ? ['version-plugins.json'] : undefined)
+  const baseline = {
+    appVersion: preset.appVersion,
+    sdkVersion: preset.sdkVersion,
+    sourceCommit: preset.sourceCommit,
   }
-  const failure = await readReleaseMetadata(
-    {
-      ...resolveSolverPython(config),
-      python: join(
-        appRoot,
-        candidate.venvDir,
-        process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'
-      ),
-    },
-    metadata,
-    {
-      checkYanks: true,
-      requestedInstalls: preset.requestedInstalls,
-      catalogTarget: {
-        appVersion: preset.appVersion,
-        manifest: join(directory, 'version-plugins.json'),
+  for (;;) {
+    let lockSha256 = preset.lockSha256
+    let candidate: Candidate
+    if (replan) {
+      session.update({ failureEvidence: releaseEvidence(metadata), candidate: null, lock: null })
+      const plan = await solvePlan(
+        runtime,
+        session,
+        {
+          status: 'ok',
+          readyToSolve: true,
+          plugins: [],
+          uninstallConflicts: [],
+          solverInput: { ...preset.solverInput, excludedVersions: metadata.excludedVersions },
+        },
+        baseline,
+        metadata,
+        signal
+      )
+      if (plan.report) return plan.report
+      candidate = plan.candidate
+      lockSha256 = plan.lockSha256
+    } else {
+      candidate = await verifyStartupCandidate(runtime, preset, operationId, lockSha256, signal)
+    }
+    const requestedInstalls = selectedPluginWheels(candidate.wheels, preset.requestedInstalls)
+    const versions = new Map(requestedInstalls.map(item => [item.packageName, item.version]))
+    if (versions.size !== requestedInstalls.length)
+      throw startupHandoffFailure('STARTUP_PRESET_CANDIDATE_INVALID', '预置插件候选包含重复版本。')
+    const changes: string[] = []
+    for (const item of preset.requestedInstalls) {
+      const version = versions.get(item.packageName)
+      if (!version || (!replan && version !== item.version))
+        throw startupHandoffFailure('STARTUP_PRESET_CANDIDATE_INVALID', '预置插件与候选不一致。')
+      if (version !== item.version) changes.push(`${item.pluginName}  ${item.version} → ${version}`)
+    }
+    const check = await checkCandidateYanks(
+      {
+        ...resolveSolverPython(config),
+        python: join(
+          appRoot,
+          candidate.venvDir,
+          process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'
+        ),
       },
-    },
-    signal
-  )
-  signal.throwIfAborted()
-  if (failure || metadata.yanksStatus !== 'ok') {
-    return session.repair(
-      new OperationFailure(
-        failure?.code ?? 'STARTUP_PRESET_YANKED',
-        'startup.handoff',
-        failure?.retryable ?? false,
-        failure?.message ?? '安装包锁定的预置插件已撤包。'
-      ),
-      failure?.queryIncomplete ? 'query_incomplete' : 'unsolvable',
-      releaseEvidence(metadata)
+      metadata,
+      requestedInstalls,
+      signal,
+      { appVersion: preset.appVersion, manifest: join(directory, 'version-plugins.json') }
     )
+    if (check instanceof OperationFailure)
+      return session.repair(check, 'query_incomplete', releaseEvidence(metadata))
+    if (check === 'yanked') {
+      if (!replan) {
+        replan = true
+        continue
+      }
+      return session.repair(
+        new OperationFailure(
+          'STARTUP_PRESET_YANKED',
+          'candidate.verify',
+          true,
+          '替代版本已撤包，请重新求解。'
+        ),
+        'prepare_failed',
+        releaseEvidence(metadata)
+      )
+    }
+    await ensureInstallerIdle(appRoot)
+    session.assertCurrent()
+    if (changes.length && !(await confirm(preset.appVersion, changes)))
+      return session.repair(
+        new OperationFailure(
+          'STARTUP_PRESET_CONFIRMATION_REQUIRED',
+          'candidate.verify',
+          true,
+          '预置插件替代方案尚未确认。'
+        ),
+        'prepare_failed',
+        releaseEvidence(metadata)
+      )
+    signal.throwIfAborted()
+    session.update({
+      stage: 'backing_up',
+      failureEvidence: releaseEvidence(metadata),
+      lock: candidateLock(operationId, lockSha256),
+      candidate: {
+        venvDir: candidate.venvDir,
+        candidateDigest: candidate.candidateDigest,
+        pluginPackages: requestedInstalls.map(item => item.packageName),
+      },
+    })
+    return
   }
-  session.update({
-    stage: 'backing_up',
-    failureEvidence: releaseEvidence(metadata),
-    lock: candidateLock(session.operationId, preset.lockSha256),
-    candidate,
-  })
 }
 
 async function prepareUpgrade(
@@ -576,35 +638,9 @@ async function prepareUpgrade(
     const { candidate, plugins } = plan
     const requestedInstalls = selectedPluginWheels(candidate.wheels, plugins)
     const changes = reviewPluginChanges(plugins, requestedInstalls, confirmedUninstalls)
-    metadata.yanksChecked = false
-    const fresh = await readReleaseMetadata(
-      queries,
-      metadata,
-      {
-        checkYanks: true,
-        candidateOnly: true,
-        requestedInstalls,
-      },
-      signal
-    )
-    // 两次查询共享排除集。允许替换已撤回的旧版本，但新锁不能选中任何排除版本。
-    signal.throwIfAborted()
-    if (fresh || !metadata.yanksStatus)
-      return repair(
-        new OperationFailure(
-          fresh?.code ?? 'YANK_QUERY_INCOMPLETE',
-          'candidate.verify',
-          fresh?.retryable ?? true,
-          fresh?.message ?? '未能查清候选撤包状态。'
-        ),
-        'query_incomplete'
-      )
-    if (
-      metadata.yanksStatus === 'yanked' ||
-      requestedInstalls.some(({ packageName, version }) =>
-        metadata.excludedVersions[packageName]?.includes(version)
-      )
-    ) {
+    const check = await checkCandidateYanks(queries, metadata, requestedInstalls, signal)
+    if (check instanceof OperationFailure) return repair(check, 'query_incomplete')
+    if (check === 'yanked') {
       // 只在换入前重算。先撤销旧锁的效力，保留原升级区间、用户选择与撤包证据。
       session.update({
         stage: 'preparing',
@@ -697,15 +733,27 @@ export async function applyInstalledStartup(
     const preset = await readStartupInstalledPreset(appRoot, receipt.appVersion, originAppVersion)
     if (preset?.receiptSha256 !== receipt.receiptSha256)
       throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '安装收据已变化。')
+    let previousSeed: string | undefined
     if (
       previous &&
       pending &&
       checkpoint &&
-      supersedesPendingUpgrade(previous, preset.appVersion, originAppVersion)
+      supersedesPendingInstall(previous, preset.appVersion, originAppVersion)
     ) {
       if (checkpoint.operationId === preset.operationId)
         throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '新旧交接的操作编号相同。')
       await pending.verifyTakeover()
+      if (!originAppVersion) {
+        if (
+          (await pathExists(join(appRoot, 'runtime/environment/venv'))) ||
+          (await pathExists(join(dataRoot, 'config/plugin_registry.yaml')))
+        )
+          throw startupHandoffFailure(
+            'STARTUP_FIRST_RUN_BASELINE_PRESENT',
+            '已有运行环境，不能覆盖首装记录。'
+          )
+        previousSeed = (previous.target as { targetSourceCommit: string }).targetSourceCommit
+      }
       await ensureInstallerIdle(appRoot)
       signal.throwIfAborted()
       preserveCheckpoint(appRoot, checkpoint, assertHeld)
@@ -717,7 +765,7 @@ export async function applyInstalledStartup(
     const handoff = pending ?? new OperationHandoff(runtime, appRoot, dataRoot, operationId)
     if (
       !originAppVersion &&
-      checkpoint &&
+      pending &&
       (operationId !== preset.operationId ||
         previous?.installationReceiptSha256 !== preset.receiptSha256)
     )
@@ -776,6 +824,7 @@ export async function applyInstalledStartup(
         platform: preset.platform,
       },
 
+      ...(previousSeed && { baseline: { sourceCommit: previousSeed } }),
       ...(originAppVersion && { baseline: previous?.baseline ?? { appVersion: originAppVersion } }),
       failureEvidence: releaseEvidence(metadata),
     }
@@ -867,6 +916,7 @@ export async function resumePluginChange(
       if (
         session.manifest.kind === 'online_plugin_batch' &&
         !session.manifest.candidate &&
+        !manifest.replanPackages &&
         (session.manifest.stage === 'preparing' ||
           session.manifest.stage === 'draining_and_preparing')
       ) {
@@ -882,13 +932,20 @@ export async function resumePluginChange(
 
         return 'cancelled' as const
       }
-      const checkBaseline = async () => {
-        await checkConfirmedBaseline(runtime, source, manifest, signal)
-      }
+      const checkBaseline = () => checkConfirmedBaseline(runtime, source, manifest, signal)
       try {
-        await checkBaseline()
+        const installed = await checkBaseline()
+        if (manifest.kind === 'online_plugin_batch' && Array.isArray(manifest.replanPackages)) {
+          // 已装项由注册表提供，不能同时作为新增请求阻止用户选择卸载。
+          session.update({
+            replanPackages: manifest.replanPackages.filter(
+              item => !installed.packages.has(item.packageName)
+            ),
+          })
+        }
         if (
-          session.manifest.kind === 'existing_install_repair' &&
+          (session.manifest.kind === 'existing_install_repair' ||
+            Array.isArray(manifest.replanPackages)) &&
           session.manifest.stage === 'preparing'
         ) {
           const confirmedUninstalls = selectedUninstalls(session.manifest)
@@ -897,6 +954,10 @@ export async function resumePluginChange(
             {
               operationKind: session.manifest.kind,
               operationId,
+              requestedInstalls:
+                manifest.kind === 'online_plugin_batch'
+                  ? session.manifest.replanPackages
+                  : undefined,
               target,
               confirmedUninstalls,
               excludedVersions: metadata.excludedVersions,
@@ -952,7 +1013,9 @@ export async function resumePluginChange(
 
         return session.repair(failure, 'prepare_failed')
       }
-      return runStartupStages({ session, handoff, config, signal, backend }, checkBaseline)
+      return runStartupStages({ session, handoff, config, signal, backend }, async () => {
+        await checkBaseline()
+      })
     }
   )
 }

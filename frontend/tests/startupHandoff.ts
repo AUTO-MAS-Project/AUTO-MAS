@@ -1,3 +1,6 @@
+import { tmpdir } from 'node:os'
+import { onTestFinished, vi } from 'vite-plus/test'
+import type { RuntimeRunResult } from '../electron/services/runtime/client'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
@@ -66,6 +69,7 @@ export function writeReleasePreset(root: string) {
       schemaVersion: 1,
       operationId: id,
       sdkPinnedPackages: [packageName],
+      requirements: [packageName],
       hostDependencies: [`auto-mas-core==${installedSdk}`],
       target: {
         appVersion: installedVersion,
@@ -107,4 +111,69 @@ export function writeReleasePreset(root: string) {
     installedVersion.slice(1) + '\r\n' + sha256(receipt)
   )
   return { lockSha256: sha256(lock), platform }
+}
+
+export function withOperationLease<T>(run: (assertHeld: () => void) => Promise<T>) {
+  return run(vi.fn())
+}
+
+export function startupFixture() {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'mas-handoff-'))
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }))
+  const active = path.join(root, 'runtime-state/operations/active.json')
+  fs.mkdirSync(path.dirname(active), { recursive: true })
+  return {
+    root,
+    active,
+    config: { mode: 'managed' as const, runtimePath: null, appRoot: root, dataRoot: root },
+    read: () => JSON.parse(fs.readFileSync(active, 'utf8')),
+    backend: {
+      startForHandoff: vi.fn(async () => ({ success: true })),
+      stopBackend: vi.fn(async () => ({ success: true })),
+      activateAfterHandoff: vi.fn(async () => {}),
+    },
+  }
+}
+
+export function success(details: Record<string, unknown> = {}): RuntimeRunResult {
+  const common = {
+    operationId: id,
+    sequence: 1,
+    timestamp: new Date().toISOString(),
+    protocol: 1,
+  }
+  return {
+    success: true,
+    exitCode: 0,
+    code: 'OK',
+    protocolErrors: [],
+    signal: null,
+    argv: [],
+    durationMs: 1,
+    stderr: '',
+    events: [],
+    warnings: [],
+    errors: [],
+    recentLogs: [],
+    logs: {},
+    hello: {
+      ...common,
+      type: 'hello',
+      command: 'operation',
+      runtimeVersion: 'test',
+      capabilities: ['operation.handoff.v1'],
+    },
+    result: {
+      ...common,
+      type: 'result',
+      success: true,
+      code: 'OK',
+      stage: 'operation',
+      status: 'succeeded',
+      message: '',
+      retryable: false,
+      remediation: [],
+      details,
+    },
+  }
 }

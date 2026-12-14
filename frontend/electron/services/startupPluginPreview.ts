@@ -160,6 +160,7 @@ export class StartupPluginPreview {
     if (!restored && manifest.stage !== 'preparing') return
     if (
       (kind !== 'existing_install_repair' &&
+        !(kind === 'online_plugin_batch' && Array.isArray(manifest.replanPackages)) &&
         kind !== 'first_run' &&
         kind !== 'full_upgrade' &&
         kind !== 'same_sdk_hot_update') ||
@@ -285,6 +286,7 @@ export class StartupPluginPreview {
         source,
         {
           operationKind: kind,
+          requestedInstalls: kind === 'online_plugin_batch' ? manifest.replanPackages : undefined,
           operationId: attemptId,
           target: {
             appVersion: target.appVersion,
@@ -329,7 +331,11 @@ export class StartupPluginPreview {
         return inputError('REPAIR_CHANGED', '启动修复记录已变化，请重新打开应用', false)
       if ('report' in result) return respond(result.report)
       session.report = { ...report, outcome: 'failed', retryable: false }
-      if (kind === 'existing_install_repair' || kind === 'full_upgrade') {
+      if (
+        kind === 'existing_install_repair' ||
+        kind === 'full_upgrade' ||
+        kind === 'online_plugin_batch'
+      ) {
         session.approvedPreview = { attemptId, operationId, uninstalls: chosen }
         return { ...result, attemptId, choices: session.choices }
       }

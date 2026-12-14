@@ -3,8 +3,8 @@ import { createReadStream } from 'node:fs'
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { OperationFailure } from './operationHandoffService'
-import type { RuntimeSolverSource } from './runtime/client'
-import { compareVersions } from './updateVersion'
+import type { RuntimeSolverInput, RuntimeSolverSource } from './runtime/client'
+import { compareVersions, RELEASE_VERSION, releaseTag } from './updateVersion'
 import { canonicalPackage, type PluginPreviewTarget } from './runtime/pluginConflictReport'
 
 const PRESET = 'resources/preset'
@@ -13,17 +13,12 @@ const CATALOG = 'version-plugins.json'
 const DIGEST = /^[a-f0-9]{64}$/
 const COMMIT = /^[a-f0-9]{40}$/
 const ULID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/
-const VERSION = /^v?\d+\.\d+\.\d+(?:-beta\.\d+)?$/
-const releaseTag = (version: string) => 'v' + version.replace(/^v/i, '')
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 
-function invalidPreset() {
-  return new OperationFailure(
-    'STARTUP_INSTALLER_PRESET_INVALID',
-    'startup.handoff',
-    false,
-    '安装包的预置发行清单缺失、损坏或与当前版本不一致，请重新运行完整安装程序。'
-  )
+function invalidPreset(
+  message = '安装包的预置发行清单缺失、损坏或与当前版本不一致，请重新运行完整安装程序。'
+) {
+  return new OperationFailure('STARTUP_INSTALLER_PRESET_INVALID', 'startup.handoff', false, message)
 }
 
 async function optionalFile(path: string, maxBytes: number) {
@@ -48,42 +43,37 @@ async function hashInstalledFile(root: string, name: string) {
   return hash.digest('hex')
 }
 
-/** 同版启动只核对持久发行身份，允许 Runtime 和同 SDK 源码独立升级。 */
-export async function readInstalledStartupSdk(
-  appRoot: string,
-  version: string,
-  receiptSha256?: string
-) {
+async function readRelease(root: string, receipt: StartupInstallReceipt) {
+  const bytes = await optionalFile(join(root, PRESET, 'release.json'), 4 * 1024 * 1024)
+  if (!bytes) throw invalidPreset('缺少目标版本预置清单，请重新运行完整安装程序')
+  if (sha256(bytes) !== receipt.receiptSha256)
+    throw invalidPreset('发行清单摘要不一致，请重新运行完整安装程序')
+  const release = JSON.parse(bytes.toString('utf8'))
+  if (
+    release?.schemaVersion !== 1 ||
+    release.appVersion !== receipt.appVersion ||
+    typeof release.sdkVersion !== 'string' ||
+    !release.sdkVersion
+  )
+    throw invalidPreset()
+  return release
+}
+
+/** 同版启动与旧启动入口共用发行身份校验，不重算可能已独立更新的 Runtime。 */
+export async function readInstalledIdentity(appRoot: string, version: string, expected?: string) {
+  const receipt = await readStartupInstallReceipt(appRoot, version)
+  if (expected && receipt?.receiptSha256 !== expected) throw invalidPreset()
+  if (!receipt) return
   try {
-    const root = await realpath(appRoot)
-    const marker = await optionalFile(join(root, '.auto-mas-version'), 1024)
-    if (!marker) return
-    const [installed, expected, ...rest] = marker.toString('utf8').trim().split(/\r?\n/)
-    if (expected === 'legacy' && !receiptSha256) return
-    if (
-      !VERSION.test(installed) ||
-      releaseTag(installed) !== releaseTag(version) ||
-      !expected ||
-      !DIGEST.test(expected) ||
-      rest.length ||
-      (receiptSha256 && receiptSha256 !== expected)
-    )
-      throw invalidPreset()
-    const receipt = await optionalFile(join(root, PRESET, 'release.json'), 4 * 1024 * 1024)
-    if (!receipt || sha256(receipt) !== expected) throw invalidPreset()
-    const release = JSON.parse(receipt.toString('utf8'))
-    if (
-      release.schemaVersion !== 1 ||
-      release.appVersion !== releaseTag(version) ||
-      typeof release.sdkVersion !== 'string' ||
-      !release.sdkVersion
-    )
-      throw invalidPreset()
-    return release.sdkVersion as string
+    return await readRelease(await realpath(appRoot), receipt)
   } catch (error) {
     if (error instanceof OperationFailure) throw error
     throw invalidPreset()
   }
+}
+
+export async function readInstalledStartupSdk(appRoot: string, version: string, expected?: string) {
+  return (await readInstalledIdentity(appRoot, version, expected))?.sdkVersion as string | undefined
 }
 
 /** 锁外仅识别安装收据，完整预置及二进制在拿到操作租约后读取一次。 */
@@ -104,7 +94,7 @@ export async function readStartupInstallReceipt(
     const [installed, expected, ...rest] = marker.toString('utf8').trim().split(/\r?\n/)
     const appVersion = releaseTag(version)
     if (
-      !VERSION.test(installed) ||
+      !RELEASE_VERSION.test(installed) ||
       releaseTag(installed) !== appVersion ||
       !expected ||
       rest.length
@@ -137,9 +127,7 @@ export async function readStartupInstalledPreset(
   const { appVersion, receiptSha256: expected } = receipt
   try {
     const root = await realpath(appRoot)
-    const manifest = await optionalFile(join(root, PRESET, 'release.json'), 4 * 1024 * 1024)
-    if (!manifest || sha256(manifest) !== expected) throw invalidPreset()
-    const release = JSON.parse(manifest.toString('utf8'))
+    const release = await readRelease(root, receipt)
     const {
       sourceCommit,
       sdkVersion,
@@ -149,12 +137,8 @@ export async function readStartupInstalledPreset(
       sha256: hashes,
     } = release
     if (
-      release.schemaVersion !== 1 ||
-      release.appVersion !== appVersion ||
       typeof sourceCommit !== 'string' ||
       !COMMIT.test(sourceCommit) ||
-      typeof sdkVersion !== 'string' ||
-      !sdkVersion ||
       typeof pythonVersion !== 'string' ||
       !/^\d+\.\d+\.\d+$/.test(pythonVersion) ||
       typeof runtimeVersion !== 'string' ||
@@ -207,6 +191,7 @@ export async function readStartupInstalledPreset(
     if (
       solver.schemaVersion !== 1 ||
       !strings(solver.sdkPinnedPackages) ||
+      !strings(solver.requirements) ||
       !strings(hostDependencies) ||
       (hostConstraints !== undefined && !strings(hostConstraints)) ||
       (sources !== undefined &&
@@ -257,6 +242,7 @@ export async function readStartupInstalledPreset(
       receiptSha256: expected,
       lockSha256,
       files,
+      solverInput: solver as RuntimeSolverInput,
       solverHost: {
         hostDependencies,
         hostConstraints: hostConstraints as string[] | undefined,

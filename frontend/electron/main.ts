@@ -83,6 +83,7 @@ import {
 } from './quitCoordinationState'
 import { attachRendererRecovery } from './services/rendererRecoveryService'
 import { promptLowPageZoom } from './services/pageZoomPrompt'
+import { readInitializedVersion } from './services/updateVersion'
 import { patchConfigFile, readConfigFile } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
@@ -2464,13 +2465,7 @@ app.whenReady().then(async () => {
     autoUpdate: startupConfig.Update.IfAutoUpdate,
     recoverMaterials: desktopUpdatesEnabled ? () => recoverUpdateMaterials(updateRoot) : undefined,
     versionState: {
-      read: () => {
-        const value = readConfigFile(configPath).initializedVersion
-        if (value === undefined || value === null || value === '') return
-        if (typeof value === 'string' && /^v?\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(value))
-          return value
-        throw new Error('初始化版本格式无效')
-      },
+      read: () => readInitializedVersion(readConfigFile(configPath).initializedVersion),
       save: version => {
         patchConfigFile(configPath, { initializedVersion: version })
       },

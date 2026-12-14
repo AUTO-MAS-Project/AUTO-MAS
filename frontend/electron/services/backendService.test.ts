@@ -605,7 +605,11 @@ describe('Runtime 启动与退出', () => {
       checked.resolve(message)
 
       await stop
-      expect(await startup).toMatchObject({ success: false, code: 'OPERATION_CANCELLED' })
+      expect(await startup).toMatchObject({
+        success: false,
+        startupBlocked: true,
+        code: 'OPERATION_CANCELLED',
+      })
       expect(spawnMock.mock.calls.length).toBe(0)
     }
   )
@@ -638,7 +642,7 @@ describe('Runtime 启动与退出', () => {
     try {
       const result = await service.startBackend()
 
-      expect(result).toMatchObject({ success: false, retryable: false })
+      expect(result).toMatchObject({ success: false, startupBlocked: true, retryable: false })
       expect(result.error).toContain('安装程序正在更新')
       expect(capture).not.toHaveBeenCalled()
       expect(spawnMock).not.toHaveBeenCalled()
@@ -1016,7 +1020,11 @@ describe('桌面启动交接守卫', () => {
       autoUpdate: true,
       recoverMaterials,
     })
-    expect(result).toMatchObject({ success: false, code: 'STARTUP_DOWNGRADE_BLOCKED' })
+    expect(result).toMatchObject({
+      success: false,
+      startupBlocked: true,
+      code: 'STARTUP_DOWNGRADE_BLOCKED',
+    })
     expect(result.error).toContain('5.5.0-beta.3')
     expect(result.error).toContain('v5.5.0')
     expect(readFileSync(file, 'utf8')).toBe('{"schemaVersion":99}')
@@ -1060,7 +1068,7 @@ describe('桌面启动交接守卫', () => {
     expect(spawnMock).not.toHaveBeenCalled()
   })
 
-  it('中断热更回退已恢复业务时，桌面启动不再执行一次初始化', async () => {
+  it.each(['ready', 'invalid'])('中断热更回退（%s）', async scenario => {
     process.env[RUNTIME_MODE_ENV] = 'managed'
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
     const fixture = handoffFixture('interrupted-handoff')
@@ -1071,18 +1079,28 @@ describe('桌面启动交接守卫', () => {
     vi.resetModules()
     const recovery = await import('./startupRecovery')
     const resume = vi.spyOn(recovery, 'recoverInterruptedChange').mockResolvedValue(undefined)
+    if (scenario === 'invalid') {
+      const { OperationFailure } = await import('./operationHandoffService')
+      resume.mockRejectedValueOnce(
+        new OperationFailure('HANDOFF_INVALID_RESULT', 'recover', false, 'invalid')
+      )
+    }
     const handlers = await import('../ipc/initializationHandlers')
     const save = vi.fn()
     const recoverMaterials = vi.fn(async () => {})
     try {
-      await expect(
-        handlers.startDesktopStartup({
-          version: record.target.appVersion,
-          autoUpdate: true,
-          versionState: { read: () => record.target.appVersion, save },
-          recoverMaterials,
-        })
-      ).resolves.toEqual({ success: true, completedStages: ['backend'] })
+      const result = await handlers.startDesktopStartup({
+        version: record.target.appVersion,
+        autoUpdate: true,
+        versionState: { read: () => record.target.appVersion, save },
+        recoverMaterials,
+      })
+      if (scenario === 'invalid') {
+        expect(result).toMatchObject({ startupBlocked: true, code: 'HANDOFF_INVALID_RESULT' })
+        expect(recoverMaterials).not.toHaveBeenCalled()
+        return
+      }
+      expect(result).toEqual({ success: true, completedStages: ['backend'] })
       expect(resume).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ appRoot }),

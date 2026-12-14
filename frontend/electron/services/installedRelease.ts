@@ -3,7 +3,8 @@ import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { activeManifest } from './operationHandoffService'
-import { compareVersions } from './updateVersion'
+import { compareVersions, releaseTag } from './updateVersion'
+import { readInstalledIdentity } from './startupInstalledPreset'
 
 function missingFile(error: unknown): undefined {
   if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
@@ -20,15 +21,13 @@ async function sha256(path: string) {
   }
 }
 
-const tag = (s: string) => 'v' + s.replace(/^v/i, '')
-
 /** 只读检查安装完整性和交接归属。候选重验、换入及成功版本写入由启动接管流程负责。 */
 export async function inspectInstalledRelease(
   root: string,
   version: string,
   initializedVersion?: string
 ): Promise<'legacy' | 'prepare' | 'handoff'> {
-  const target = tag(version)
+  const target = releaseTag(version)
   if (initializedVersion && compareVersions(target, initializedVersion) < 0)
     throw new Error('当前主程序低于上次成功初始化版本，请安装新版')
   const raw = await readFile(activeManifest(root), 'utf8').catch(missingFile)
@@ -36,26 +35,10 @@ export async function inspectInstalledRelease(
   if (raw !== undefined && (record?.schemaVersion !== 1 || record?.handoffProtocol !== 1))
     throw new Error('无法识别操作记录，已保留原操作和候选')
 
-  const versionInfo = await readFile(join(root, '.auto-mas-version'), 'utf8').catch(missingFile)
-  const [installed, expected] = versionInfo?.trim().split(/\r?\n/) ?? []
-  if (versionInfo !== undefined && (!installed || tag(installed) !== target || !expected))
-    throw new Error('主程序与安装版本记录不一致，请重新运行完整安装程序')
-  if (expected === 'legacy') return 'legacy'
-  const manifest = await readFile(join(root, 'resources/preset/release.json'), 'utf8').catch(
-    missingFile
-  )
-  if (manifest === undefined) {
-    if (expected) throw new Error('缺少目标版本预置清单，请重新运行完整安装程序')
-    return 'legacy'
-  }
-  if (expected && createHash('sha256').update(manifest).digest('hex') !== expected)
-    throw new Error('发行清单摘要不一致，请重新运行完整安装程序')
-  const release = JSON.parse(manifest)
+  const release = await readInstalledIdentity(root, target)
+  if (!release) return 'legacy'
   if (
-    release?.schemaVersion !== 1 ||
-    release.appVersion !== target ||
     release.platform !== 'win32-x64' ||
-    !release.sdkVersion ||
     !release.pythonVersion ||
     !/^[0-9a-f]{40}$/.test(release.sourceCommit)
   )
@@ -75,7 +58,7 @@ export async function inspectInstalledRelease(
 
   // 直接安装可能留下其他版本的交接记录。只阻止旧 bootstrap 越过与本次安装匹配的候选。
   if (record?.kind !== 'full_upgrade' || record.stage !== 'handoff_pending') return 'prepare'
-  const origin = initializedVersion && tag(initializedVersion)
+  const origin = initializedVersion && releaseTag(initializedVersion)
   const id = record.operationId
   if (
     !origin ||
