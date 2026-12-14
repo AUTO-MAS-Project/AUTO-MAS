@@ -1059,6 +1059,11 @@ export async function applyPreparedHotUpdate(
   signal: AbortSignal,
   backend: HandoffBackend
 ) {
+  const record = JSON.parse(checkpoint.revision)
+  if (record.stage === 'swapping')
+    return resumeInterruptedCandidateSwap(runtime, config, undefined, checkpoint, signal, backend)
+  if (record.stage === 'verifying_boot' || record.stage === 'rolling_back')
+    return recoverInterruptedChange(runtime, config, checkpoint, signal, backend)
   const { appRoot, dataRoot } = config
   const file = activeManifest(appRoot)
 

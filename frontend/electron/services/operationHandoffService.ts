@@ -64,6 +64,89 @@ export function activeManifest(appRoot: string) {
   return path.resolve(appRoot, 'runtime-state', 'operations', 'active.json')
 }
 
+export async function readActiveManifest(appRoot: string) {
+  const file = activeManifest(appRoot)
+  const stats = await fs.promises.lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (!stats) return
+  if (!stats.isFile() || stats.size > 4 * 1024 * 1024) throw new Error('启动交接记录文件无效')
+  const revision = await fs.promises.readFile(file, 'utf8')
+  const manifest: unknown = JSON.parse(revision)
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest))
+    throw new Error('启动交接记录格式无效')
+  return { manifest: manifest as Record<string, unknown>, revision }
+}
+
+export function assertCheckpoint(file: string, revision: string) {
+  if (!fs.lstatSync(file).isFile() || fs.readFileSync(file, 'utf8') !== revision)
+    throw new OperationFailure(
+      'STARTUP_HANDOFF_CHANGED',
+      'startup.handoff',
+      false,
+      '启动交接记录已变化，请重试。'
+    )
+}
+
+export function replaceCheckpoint(
+  file: string,
+  previous: string | undefined,
+  manifest: Record<string, unknown>,
+  assertHeld: () => void
+) {
+  const next = JSON.stringify({ ...manifest, updatedAt: new Date().toISOString() }, null, 2)
+  const temporary = file + '.' + randomUUID() + '.tmp'
+  assertHeld()
+  try {
+    fs.writeFileSync(temporary, next, { encoding: 'utf8', flag: 'wx', flush: true })
+    assertHeld()
+    if (previous === undefined) fs.linkSync(temporary, file)
+    else {
+      assertCheckpoint(file, previous)
+      fs.renameSync(temporary, file)
+    }
+  } finally {
+    fs.rmSync(temporary, { force: true })
+  }
+  return next
+}
+
+export function ownedOperationDirectory(appRoot: string, operationId: string) {
+  const dir = path.join(path.dirname(activeManifest(appRoot)), operationId)
+  fs.mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+/** 先保留原始证据，调用方再按同一 revision 完成替换或归档。 */
+export function preserveCheckpoint(
+  appRoot: string,
+  completed: { operationId: string; revision: string },
+  assertHeld: () => void
+) {
+  assertHeld()
+  const file = activeManifest(appRoot)
+  const history = path.join(path.dirname(file), 'history')
+  fs.mkdirSync(history, { recursive: true })
+  if (
+    !fs.lstatSync(history).isDirectory() ||
+    path.relative(
+      path.join(fs.realpathSync(path.dirname(file)), 'history'),
+      fs.realpathSync(history)
+    )
+  )
+    throw new Error('交接历史目录身份无效')
+  const archive = path.join(history, completed.operationId + '.json')
+  assertCheckpoint(file, completed.revision)
+  try {
+    fs.linkSync(file, archive)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    if (!fs.lstatSync(archive).isFile() || fs.readFileSync(archive, 'utf8') !== completed.revision)
+      throw new Error('交接历史记录与当前记录不同')
+  }
+  return file
+}
+
 const COMMIT = COMMIT_PATTERN
 const MAX_SKIP_LIST_BYTES = 256 * 1024
 

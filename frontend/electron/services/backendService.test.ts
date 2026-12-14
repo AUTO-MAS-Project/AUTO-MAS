@@ -1075,7 +1075,7 @@ describe('桌面启动交接守卫', () => {
     writeActiveRecord(revision)
     vi.resetModules()
     const recovery = await import('./startupRecovery')
-    const resume = vi.spyOn(recovery, 'recoverInterruptedChange').mockResolvedValue(undefined)
+    const resume = vi.spyOn(recovery, 'applyPreparedHotUpdate').mockResolvedValue(undefined)
     if (scenario === 'invalid') {
       const { OperationFailure } = await import('./operationHandoffService')
       resume.mockRejectedValueOnce(

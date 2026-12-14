@@ -213,9 +213,7 @@ describe('热更与中断恢复', () => {
           retryable: true,
           startupOutcome: 'swap_failed',
         })
-        expect((await checkStartupHandoff(root, appVersion, appVersion, true))?.action).toBe(
-          'resumeHot'
-        )
+        expect((await checkStartupHandoff(root, appVersion, appVersion, true))?.action).toBe('hot')
         expect(backend.startForHandoff).not.toHaveBeenCalled()
         return
       }
@@ -433,7 +431,7 @@ describe('热更与中断恢复', () => {
 
     if (status === 'incomplete' || status === 'cancelled') {
       const retry = await checkStartupHandoff(root, target.appVersion, target.appVersion, true)
-      expect(retry?.action).toBe('restoreHot')
+      expect(retry?.action).toBe('hot')
       revocation.read.mockReset().mockImplementationOnce(async (_, state) => {
         state.yanksStatus = 'ok'
       })

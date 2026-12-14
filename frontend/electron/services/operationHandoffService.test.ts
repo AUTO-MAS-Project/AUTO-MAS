@@ -201,7 +201,7 @@ describe('安装与换入', () => {
       if (scenario === 'unknown')
         await expect(
           checkStartupHandoff(root, installedVersion, initialized, true)
-        ).resolves.toMatchObject({ action: 'resumeInstall', checkpoint: { operationId: id } })
+        ).resolves.toMatchObject({ action: 'install', checkpoint: { operationId: id } })
       return
     }
     expect(result).toBeUndefined()

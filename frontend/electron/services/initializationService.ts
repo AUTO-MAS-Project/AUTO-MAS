@@ -40,7 +40,6 @@ import {
   resumePluginChange,
   readStartupRepair,
   recoverInterruptedInstallation,
-  recoverInterruptedChange,
   resumeInterruptedCandidateSwap,
   settleStartupHandoff,
 } from './startupRecovery'
@@ -390,15 +389,15 @@ export class InitializationService {
         runtimeFailure: { conflictReport: report },
       })
       if (handoff?.action === 'report') return failure(handoff.report)
-      const installing = handoff?.action === 'install' || handoff?.action === 'resumeInstall'
+      const installing = handoff?.action === 'install'
       const preset =
         !handoff || installing
           ? await readStartupInstallReceipt(this.appRoot, version, initializedVersion)
           : undefined
-      const receipt = handoff?.action === 'settleReceipt' ? handoff.receiptSha256 : undefined
+      const receipt = handoff?.action === 'settle' ? handoff.receiptSha256 : undefined
       const checkInstalled =
         handoff?.action === 'checkInstalled' ||
-        handoff?.action === 'settleReceipt' ||
+        Boolean(receipt) ||
         ((!handoff || handoff.action === 'settle') &&
           initializedVersion &&
           compareVersions(initializedVersion, version) === 0)
@@ -498,28 +497,30 @@ export class InitializationService {
         let report: PluginConflictReport | undefined
         if (preset) {
           const save = () => state!.save(version)
-          report =
-            handoff?.action === 'resumeInstall'
-              ? await resumeInterruptedCandidateSwap(
-                  client,
-                  config,
-                  preset,
-                  handoff.checkpoint,
-                  signal,
-                  backend,
-                  save
-                )
-              : await applyInstalledStartup(
-                  client,
-                  config,
-                  preset,
-                  handoff?.checkpoint,
-                  signal,
-                  backend,
-                  save
-                )
+          const swappingInstall =
+            handoff?.action === 'install' &&
+            JSON.parse(handoff.checkpoint.revision).stage === 'swapping'
+          report = swappingInstall
+            ? await resumeInterruptedCandidateSwap(
+                client,
+                config,
+                preset,
+                handoff.checkpoint,
+                signal,
+                backend,
+                save
+              )
+            : await applyInstalledStartup(
+                client,
+                config,
+                preset,
+                handoff?.checkpoint,
+                signal,
+                backend,
+                save
+              )
         } else {
-          if (handoff?.action === 'settle' || handoff?.action === 'settleReceipt')
+          if (handoff?.action === 'settle')
             await settleStartupHandoff(
               client,
               appRoot,
@@ -550,27 +551,8 @@ export class InitializationService {
                 handoff.checkpoint
               )
               break
-            case 'resumeHot':
-              report = await resumeInterruptedCandidateSwap(
-                client,
-                config,
-                undefined,
-                handoff.checkpoint,
-                signal,
-                backend
-              )
-              break
             case 'hot':
               report = await applyPreparedHotUpdate(
-                client,
-                config,
-                handoff.checkpoint,
-                signal,
-                backend
-              )
-              break
-            case 'restoreHot':
-              report = await recoverInterruptedChange(
                 client,
                 config,
                 handoff.checkpoint,

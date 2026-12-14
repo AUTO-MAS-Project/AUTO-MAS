@@ -1,23 +1,24 @@
-import { lstat, readFile } from 'node:fs/promises'
-import {
-  linkSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { randomUUID } from 'node:crypto'
-import { dirname, join, relative } from 'node:path'
+import { lstat } from 'node:fs/promises'
+import { unlinkSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   activeManifest,
+  assertCheckpoint,
   OperationFailure,
   OperationHandoff,
+  ownedOperationDirectory,
+  preserveCheckpoint,
+  readActiveManifest,
+  replaceCheckpoint,
   ULID_PATTERN as OPERATION_ID,
 } from './operationHandoffService'
+export {
+  assertCheckpoint,
+  ownedOperationDirectory,
+  preserveCheckpoint,
+  readActiveManifest as readStartupManifest,
+  replaceCheckpoint,
+}
 import { createCommandId, type RuntimeClient } from './runtime/client'
 import {
   resolveRuntimeLaunchConfig,
@@ -34,24 +35,10 @@ import {
   type PluginConflictRow,
 } from './runtime/pluginConflictReport'
 
-export async function readStartupManifest(appRoot: string) {
-  const file = activeManifest(appRoot)
-  const stats = await lstat(file).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error
-  })
-  if (!stats) return
-  if (!stats.isFile() || stats.size > 4 * 1024 * 1024) throw new Error('启动交接记录文件无效')
-  const revision = await readFile(file, 'utf8')
-  const manifest: unknown = JSON.parse(revision)
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest))
-    throw new Error('启动交接记录格式无效')
-  return { manifest: manifest as Record<string, unknown>, revision }
-}
-
 /** 修复记录的原文也用于检查预检期间记录是否被其他进程替换。 */
 export async function readStartupRepair(appRoot: string) {
   try {
-    const record = await readStartupManifest(appRoot)
+    const record = await readActiveManifest(appRoot)
     if (record) return describeStartupRepair(record.manifest, record.revision)
   } catch {
     // 旧版或首次启动可以没有操作记录，继续显示启动流程原有的失败原因。
@@ -316,9 +303,9 @@ function resolveStartupRoute(
 
   if (stage === 'completed') {
     if (sameInitialized && ['ready', 'rolled_back', 'cancelled'].includes(String(status)))
-      return to('settle')
+      return { ...to('settle'), receiptSha256: undefined as string | undefined }
     if (status === 'ready' && install && typeof manifest.installationReceiptSha256 === 'string')
-      return { ...to('settleReceipt'), receiptSha256: manifest.installationReceiptSha256 }
+      return { ...to('settle'), receiptSha256: manifest.installationReceiptSha256 }
   }
   if (sameInitialized && isPluginChange(manifest) && stage !== 'completed') {
     const confirmed = Boolean(
@@ -338,8 +325,8 @@ function resolveStartupRoute(
       return to('plugins')
   }
   if (stage === 'swapping' && (running || (retry && canResumeSwap(manifest)))) {
-    if (install) return to('resumeInstall')
-    if (hot) return to('resumeHot')
+    if (install) return to('install')
+    if (hot) return to('hot')
   }
   if ((stage === 'preparing' || stage === 'backing_up') && (running || retry)) {
     if (install) return to('install')
@@ -356,7 +343,7 @@ function resolveStartupRoute(
   )
     return to('recoverInstall')
   if (stage === 'rolling_back' || stage === 'verifying_boot') {
-    if (hot && (running || (retry && stage === 'rolling_back'))) return to('restoreHot')
+    if (hot && (running || (retry && stage === 'rolling_back'))) return to('hot')
   }
   return repair ? ({ action: 'report', report: repair.report, checkpoint } as const) : undefined
 }
@@ -440,7 +427,7 @@ export async function checkStartupHandoff(
     )
 
   await ensureInstallerIdle(appRoot)
-  const record = await readStartupManifest(appRoot).catch(() => {
+  const record = await readActiveManifest(appRoot).catch(() => {
     throw startupHandoffFailure(
       'STARTUP_HANDOFF_RECORD_INVALID',
       '无法读取启动交接记录，请检查安装。'
@@ -514,7 +501,7 @@ export async function withStartupCheckpoint<T>(
 ) {
   return runtime.withOperationLease(async assertHeld => {
     await ensureInstallerIdle(appRoot)
-    const current = await readStartupManifest(appRoot)
+    const current = await readActiveManifest(appRoot)
     if (
       !current ||
       current.revision !== checkpoint.revision ||
@@ -553,11 +540,6 @@ export async function withStartupCheckpoint<T>(
       assertHeld
     )
   })
-}
-
-export function assertCheckpoint(file: string, revision: string) {
-  if (!lstatSync(file).isFile() || readFileSync(file, 'utf8') !== revision)
-    throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '启动交接记录已变化，请重试。')
 }
 
 // 只允许在同批数据已还原、业务尚未重启时对旧环境重算。旧候选及锁属于失败的操作。
@@ -705,35 +687,6 @@ export async function discardStartupRepairCandidate(
   )
 }
 
-export function replaceCheckpoint(
-  file: string,
-  previous: string | undefined,
-  manifest: Record<string, unknown>,
-  assertHeld: () => void
-) {
-  const next = JSON.stringify({ ...manifest, updatedAt: new Date().toISOString() }, null, 2)
-  const temporary = file + '.' + randomUUID() + '.tmp'
-  assertHeld()
-  try {
-    writeFileSync(temporary, next, { encoding: 'utf8', flag: 'wx', flush: true })
-    assertHeld()
-    if (previous === undefined) linkSync(temporary, file)
-    else {
-      assertCheckpoint(file, previous)
-      renameSync(temporary, file)
-    }
-  } finally {
-    rmSync(temporary, { force: true })
-  }
-  return next
-}
-
-export function ownedOperationDirectory(appRoot: string, operationId: string) {
-  const dir = join(dirname(activeManifest(appRoot)), operationId)
-  mkdirSync(dir, { recursive: true })
-  return dir
-}
-
 export function isPluginChange(manifest: Record<string, unknown>) {
   return manifest.kind === 'online_plugin_batch' || manifest.kind === 'existing_install_repair'
 }
@@ -876,31 +829,4 @@ export async function archiveCompletedHandoff(
   }
   const file = preserveCheckpoint(appRoot, completed, assertHeld)
   unlinkSync(file)
-}
-
-/** 先保留原始证据，调用方再按同一 revision 完成替换或归档。 */
-export function preserveCheckpoint(
-  appRoot: string,
-  completed: StartupCheckpoint,
-  assertHeld: () => void
-) {
-  assertHeld()
-  const file = activeManifest(appRoot)
-  const history = join(dirname(file), 'history')
-  mkdirSync(history, { recursive: true })
-  if (
-    !lstatSync(history).isDirectory() ||
-    relative(join(realpathSync(dirname(file)), 'history'), realpathSync(history))
-  )
-    throw new Error('交接历史目录身份无效')
-  const archive = join(history, completed.operationId + '.json')
-  assertCheckpoint(file, completed.revision)
-  try {
-    linkSync(file, archive)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    if (!lstatSync(archive).isFile() || readFileSync(archive, 'utf8') !== completed.revision)
-      throw new Error('交接历史记录与当前记录不同')
-  }
-  return file
 }
