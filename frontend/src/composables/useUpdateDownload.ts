@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { openConfirm } from '@/composables/useConfirm'
 import { connectionState, onConnected } from '@/services/websocket/connection'
+import type { WSUpdateProgressData } from '@/services/websocket/types'
 import { createLowSpeedDetector } from '@/composables/updateDownloadSpeed'
 import { formatBytes, formatSpeed } from '@/utils/byteFormat'
 import { updateDownloadApi, type UpdateDownloadSnapshot } from '@/services/updateDownloadApi'
@@ -14,7 +15,19 @@ import type { AnalyticsEventProps } from '@/types/analytics'
 const logger = window.electronAPI.getLogger('更新下载状态')
 
 const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 60 * 1000
-type UpdateDownloadStatus = Exclude<UpdateDownloadSnapshot['status'], 'cancelled'> | 'cancelling'
+
+export type UpdateDownloadStatus =
+  | 'idle'
+  | 'prechecking'
+  | 'awaiting_confirmation'
+  | 'confirmed'
+  | 'downloading'
+  | 'cancelling'
+  | 'switchingSource'
+  | 'completed'
+  | 'failed'
+
+type UpdateDownloadProgress = WSUpdateProgressData
 
 const status = ref<UpdateDownloadStatus>('idle')
 const modalVisible = ref(false)
@@ -122,6 +135,44 @@ const stopRuntimeMonitoring = () => {
   }
 }
 
+const ensureSubscription = () => {
+  // 按需建立唯一的桌面更新事件订阅，避免多个调用者重复监听同一下载。
+  if (disposeUpdateEvents) return
+  disposeUpdateEvents = window.electronAPI.onAppUpdate(event => {
+    // 把主进程更新快照分派到完成、取消、失败或进度处理，并同步实际下载来源。
+    const snapshot = event.snapshot
+    if (event.type === 'preview') {
+      invalidateSnapshot()
+      previewBusy.value = false
+      applyDownloadSnapshot(snapshot, true)
+      return
+    }
+    source.value = snapshot.source ?? ''
+    if (event.type === 'completed') receiveCompleted()
+    else if (event.type === 'cancelled') receiveCancelled()
+    else if (event.type === 'failed')
+      receiveFailed(
+        snapshot.message || '下载失败',
+        'failed',
+        snapshot.conflictReport,
+        snapshot.conflictPreview
+      )
+    else if (snapshot.status === 'switchingSource') {
+      invalidateSnapshot()
+      status.value = 'switchingSource'
+      speed.value = 0
+    } else {
+      observeDownload()
+      receiveProgress({
+        downloaded_size: snapshot.downloaded_size,
+        file_size: snapshot.file_size,
+        speed: snapshot.speed,
+        source: snapshot.source ?? '',
+      })
+    }
+  })
+}
+
 const startRuntimeMonitoring = () => {
   stopRuntimeMonitoring()
 
@@ -141,16 +192,6 @@ const startRuntimeMonitoring = () => {
   }, DOWNLOAD_TIMEOUT_MS)
 }
 
-const ensureSubscription = () => {
-  // 按需建立唯一的桌面更新事件订阅，避免多个调用者重复监听同一下载。
-  if (disposeUpdateEvents) return
-  disposeUpdateEvents = window.electronAPI.onAppUpdate(({ snapshot }) => {
-    invalidateSnapshot()
-    previewBusy.value = false
-    applyDownloadSnapshot(snapshot, true)
-  })
-}
-
 const clearSubscription = () => {
   // 解除桌面更新事件订阅并清空释放函数，允许后续重新订阅。
   disposeUpdateEvents?.()
@@ -158,8 +199,8 @@ const clearSubscription = () => {
 }
 
 const resetState = () => {
-  stopRuntimeMonitoring()
   downloadAnalytics = null
+  stopRuntimeMonitoring()
   status.value = 'idle'
   source.value = ''
   downloadedSize.value = 0
@@ -174,13 +215,14 @@ const resetState = () => {
   lowSpeedDetector.reset()
 }
 
-// 主进程事件和本地操作使先前发出的快照请求失效。
+// 任何 WS 状态变更都比已发出的 HTTP 快照更新，使旧响应在返回时失效。
 const invalidateSnapshot = (): number => {
   snapshotGeneration++
   mutationGeneration++
   return mutationGeneration
 }
 
+// 每个操作捕获自己的代次；较新的 WS/本地状态变更发生后，迟到的 HTTP 结果不得回滚它。
 const isCurrentOperation = (generation: number): boolean => generation === mutationGeneration
 
 const getActionErrorMessage = (error: unknown, fallback: string): string => {
@@ -195,9 +237,27 @@ const getActionErrorMessage = (error: unknown, fallback: string): string => {
   return fallback
 }
 
+function observeDownload() {
+  if (!downloadAnalytics) {
+    downloadAnalytics = beginDownloadAnalytics(latestVersion.value)
+    downloadAnalytics.started(source.value)
+  }
+}
+
+const receiveProgress = (data: UpdateDownloadProgress) => {
+  invalidateSnapshot()
+  // WS progress 是较 HTTP action response 更新的权威状态；它也会令在途 action token 失效。
+  status.value = 'downloading'
+  downloadedSize.value = data.downloaded_size || 0
+  fileSize.value = data.file_size || 0
+  speed.value = data.speed || 0
+  source.value = data.source || ''
+  checkLowSpeed()
+}
+
 const checkLowSpeed = () => {
+  const id = review.value?.operationId
   if (lowSpeedDetector.update(source.value, speed.value)) {
-    const id = review.value?.operationId
     void openConfirm({
       title: t('bootstrap.comp.downloadSlow', {
         source: sourceLabel.value || t('bootstrap.comp.currentSource'),
@@ -209,60 +269,87 @@ const checkLowSpeed = () => {
       onOk: () => {
         if (id === review.value?.operationId) return switchDownloadSource('low_speed')
       },
+    }).then(confirmed => {
+      if (!confirmed && id === review.value?.operationId) lowSpeedDetector.suppress()
     })
   }
 }
 
+const receiveCancelled = () => {
+  finishDownloadAnalytics('cancelled')
+  invalidateSnapshot()
+  logger.info('下载已取消')
+  resetState()
+  modalVisible.value = false
+}
+
+const receiveCompleted = () => {
+  finishDownloadAnalytics('completed')
+  invalidateSnapshot()
+  logger.info('下载完成')
+  stopRuntimeMonitoring()
+  status.value = 'completed'
+  speed.value = 0
+}
+
+const receiveFailed = (
+  reason: string,
+  outcome: 'failed' | 'observation_unknown' = 'failed',
+  report?: UpdateDownloadSnapshot['conflictReport'],
+  preview?: UpdateDownloadSnapshot['conflictPreview']
+) => {
+  finishDownloadAnalytics(outcome)
+  invalidateSnapshot()
+  logger.error(`下载失败: ${reason}`)
+  stopRuntimeMonitoring()
+  // 后台下载（窗口已收起）中断时没有入口展示原因，立即重新打开下载窗口
+  const reopenModal =
+    !modalVisible.value &&
+    (status.value === 'downloading' ||
+      status.value === 'cancelling' ||
+      status.value === 'switchingSource')
+  status.value = 'failed'
+  failureReason.value = reason
+  conflictReport.value = report
+  conflictPreview.value = preview
+  speed.value = 0
+  if (reopenModal) modalVisible.value = true
+}
+
 const applyDownloadSnapshot = (snapshot: UpdateDownloadSnapshot, live = false): void => {
+  // 重连快照只对账。准备进度不打断用户收起窗口后的操作。
   if (snapshot.status === 'idle' || snapshot.status === 'cancelled') {
-    if (live && snapshot.status === 'cancelled') finishDownloadAnalytics('cancelled')
     resetState()
     modalVisible.value = false
     return
   }
-  const legacyDownload = snapshot.status === 'downloading' || snapshot.status === 'switchingSource'
-  if (legacyDownload) {
-    if (!downloadTimeout) startRuntimeMonitoring()
-  } else stopRuntimeMonitoring()
-  if (!snapshot.preparation && !legacyDownload) lowSpeedDetector.reset()
-  const stayHidden =
-    !modalVisible.value &&
-    ((preparation.value && snapshot.preparation?.phase === 'preparing') ||
-      (live && (legacyDownload || snapshot.status === 'completed') && status.value !== 'idle'))
+  const downloading = snapshot.status === 'downloading' || snapshot.status === 'switchingSource'
+  if (downloading) startRuntimeMonitoring()
+  else stopRuntimeMonitoring()
+  if (!live && !downloading && !snapshot.preparation) downloadAnalytics = null
+  if (!preparation.value || snapshot.preparation?.phase !== 'preparing') modalVisible.value = true
+  status.value = snapshot.status
   preparation.value = snapshot.preparation
+  review.value = snapshot.review
   source.value = snapshot.source ?? ''
   downloadedSize.value = snapshot.downloaded_size ?? 0
   fileSize.value = snapshot.file_size ?? 0
   speed.value = snapshot.speed ?? 0
   if (snapshot.version) latestVersion.value = snapshot.version
   failureReason.value = snapshot.message ?? ''
-  review.value = snapshot.review
   conflictReport.value = snapshot.status === 'failed' ? snapshot.conflictReport : undefined
   conflictPreview.value = snapshot.conflictPreview
+  if (snapshot.status === 'failed') failureReason.value ||= '下载失败'
+  if (snapshot.status === 'failed' || snapshot.status === 'completed') speed.value = 0
 
-  status.value = snapshot.status
-  modalVisible.value = !stayHidden
-  if (snapshot.status === 'failed') {
-    speed.value = 0
-    failureReason.value ||= '下载失败'
-  }
-
-  // 重连快照只恢复界面，下载统计和低速提醒仅跟踪实时事件。
-  if (!live) {
-    if (!legacyDownload && !snapshot.preparation) downloadAnalytics = null
-    return
-  }
+  if (!live) return
   if (snapshot.status === 'failed') finishDownloadAnalytics('failed')
-  else if (snapshot.status === 'completed' || snapshot.preparation?.download === 'verified')
-    finishDownloadAnalytics('completed')
+  else if (snapshot.preparation?.download === 'verified') finishDownloadAnalytics('completed')
   else if (
-    snapshot.status === 'downloading' ||
-    (snapshot.preparation?.phase === 'preparing' && snapshot.preparation.download === 'downloading')
+    snapshot.preparation?.phase === 'preparing' &&
+    snapshot.preparation.download === 'downloading'
   ) {
-    if (!downloadAnalytics) {
-      downloadAnalytics = beginDownloadAnalytics(latestVersion.value)
-      downloadAnalytics.started(source.value)
-    }
+    observeDownload()
     checkLowSpeed()
   }
 }
@@ -275,7 +362,7 @@ async function refreshUpdateDownloadSnapshot(): Promise<void> {
     applyDownloadSnapshot(snapshot)
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)
-    logger.warn(`读取更新下载快照失败: ${errorMessage}`)
+    logger.warn(`读取更新下载 HTTP 快照失败: ${errorMessage}`)
   }
 }
 
@@ -299,6 +386,7 @@ export function disposeUpdateDownloadSubscriptions(): void {
 }
 
 const start = async (version: string, data: ChangelogData, downloader?: 'builtin' | 'fluxdown') => {
+  // 初始化本次版本下载的界面和观测状态，订阅主进程事件后提交下载，并隔离过期响应。
   logger.info(`检查升级影响: ${version}`)
   const operationGeneration = invalidateSnapshot()
   resetState()
@@ -306,25 +394,26 @@ const start = async (version: string, data: ChangelogData, downloader?: 'builtin
   updateData.value = data
 
   ensureSubscription()
-  status.value = 'prechecking'
+  status.value = 'downloading'
   modalVisible.value = true
+  startRuntimeMonitoring()
+
   try {
     const response = await updateDownloadApi.start(version, downloader, () =>
       isCurrentOperation(operationGeneration)
     )
     if (!isCurrentOperation(operationGeneration)) return
-    if (response.code !== 200) throw new Error(response.message || '预检请求失败')
-    if (response.snapshot) applyDownloadSnapshot(response.snapshot)
-    else {
-      status.value = 'downloading'
-      startRuntimeMonitoring()
+    if (response.code !== 200) {
+      receiveFailed(response.message || '下载请求失败')
+      return
     }
+    invalidateSnapshot()
+    if (response.snapshot) applyDownloadSnapshot(response.snapshot)
   } catch (error) {
     if (!isCurrentOperation(operationGeneration)) return
     const errorMessage = getActionErrorMessage(error, '网络请求失败，请检查网络连接')
-    logger.error(`发起升级预检失败: ${errorMessage}`)
-    status.value = 'failed'
-    failureReason.value = errorMessage
+    logger.error(`启动下载失败: ${errorMessage}`)
+    receiveFailed(errorMessage, 'observation_unknown')
   }
 }
 
@@ -344,34 +433,47 @@ const stopTasks = async () => {
   }
 }
 
+// 取消失败时后端不一定还在下载（可能已广播失败/完成，或压根没有活动任务），
+// 不再臆测回「下载中」，而是以 HTTP 快照为准；快照也读不到时才退回下载中。
+const settleCancelFailure = async (): Promise<void> => {
+  previewBusy.value = false
+  invalidateSnapshot()
+  await refreshUpdateDownloadSnapshot()
+  if (status.value === 'cancelling') status.value = 'downloading'
+}
+
 const cancel = async () => {
+  const preparing = preparation.value
   const checking = status.value === 'prechecking'
-  const downloading = status.value === 'downloading' || status.value === 'switchingSource'
+  if (preparing?.phase === 'resuming' || preparing?.phase === 'launching') return
   if (
+    !preparing &&
     !checking &&
-    !downloading &&
-    (!preparation.value ||
-      preparation.value.phase === 'resuming' ||
-      preparation.value.phase === 'launching')
+    status.value !== 'downloading' &&
+    status.value !== 'switchingSource'
   )
     return
-  if (preparation.value && !review.value?.operationId) return reset()
-  const generation = invalidateSnapshot()
+
+  const operationGeneration = invalidateSnapshot()
   if (checking) previewBusy.value = true
-  if (downloading) status.value = 'cancelling'
+  else if (!preparing) status.value = 'cancelling'
   try {
     const response = await updateDownloadApi.cancel()
-    if (!isCurrentOperation(generation)) return
-    if (response.code !== 200) throw new Error(response.message || '取消下载失败')
-    if (downloading) finishDownloadAnalytics('cancelled')
-    if (checking || downloading) reset()
-    else await refreshUpdateDownloadSnapshot()
+    if (!isCurrentOperation(operationGeneration)) return
+    if (response.code === 200) {
+      if (preparing) return refreshUpdateDownloadSnapshot()
+      message.success(t('bootstrap.misc.downloadCancelled'))
+      receiveCancelled()
+    } else {
+      message.error(response.message || '取消下载失败')
+      await settleCancelFailure()
+    }
   } catch (error) {
-    if (!isCurrentOperation(generation)) return
-    previewBusy.value = false
-    message.error(getActionErrorMessage(error, '取消下载失败'))
-    await refreshUpdateDownloadSnapshot()
-    if (status.value === 'cancelling') status.value = 'downloading'
+    if (!isCurrentOperation(operationGeneration)) return
+    const errorMessage = getActionErrorMessage(error, '取消下载失败')
+    logger.error(`取消下载失败: ${errorMessage}`)
+    message.error(errorMessage)
+    await settleCancelFailure()
   }
 }
 
@@ -388,15 +490,9 @@ const open = () => {
 const switchToCnb = () => switchDownloadSource('manual')
 
 const switchDownloadSource = async (trigger_kind: 'manual' | 'low_speed') => {
-  const legacy = status.value === 'downloading'
-  if (
-    source.value !== 'GitHub' ||
-    (!legacy &&
-      (!review.value?.operationId ||
-        preparation.value?.phase !== 'preparing' ||
-        preparation.value.download !== 'downloading'))
-  )
-    return
+  const full =
+    preparation.value?.phase === 'preparing' && preparation.value.download === 'downloading'
+  if (source.value !== 'GitHub' || (!full && status.value !== 'downloading')) return
   const operation = beginAnalyticsOperation('update_source_changed')
   const dimensions = {
     from_kind: analyticsUpdateSource(source.value),
@@ -405,18 +501,30 @@ const switchDownloadSource = async (trigger_kind: 'manual' | 'low_speed') => {
   }
 
   const operationGeneration = invalidateSnapshot()
-  if (legacy) status.value = 'switchingSource'
+  if (!full) status.value = 'switchingSource'
   try {
     const response = await updateDownloadApi.switchToCnb()
     operation.finish({ ...dimensions, outcome: response.code === 200 ? 'success' : 'failure' })
     if (!isCurrentOperation(operationGeneration)) return
-    if (response.code !== 200) message.error(response.message || '切换下载源失败')
-    if (legacy) await refreshUpdateDownloadSnapshot()
+    if (response.code === 200) {
+      if (full) return
+      invalidateSnapshot()
+      source.value = 'CNB'
+      status.value = 'downloading'
+      lowSpeedDetector.reset()
+      startRuntimeMonitoring()
+    } else {
+      const failureMessage = response.message || '切换下载源失败'
+      message.error(failureMessage)
+      if (!full) receiveFailed(failureMessage, 'observation_unknown')
+    }
   } catch (error) {
     operation.finish({ ...dimensions, outcome: 'unknown' })
     if (!isCurrentOperation(operationGeneration)) return
-    message.error(getActionErrorMessage(error, '切换下载源失败'))
-    if (legacy) await refreshUpdateDownloadSnapshot()
+    const errorMessage = getActionErrorMessage(error, '切换下载源失败')
+    logger.error(`切换下载源失败: ${errorMessage}`)
+    message.error(errorMessage)
+    if (!full) receiveFailed(errorMessage, 'observation_unknown')
   }
 }
 
@@ -531,9 +639,6 @@ export function useUpdateDownload() {
     status,
     modalVisible,
     installing,
-    estimatedTimeRemaining,
-    install,
-    installLater,
     source,
     sourceLabel,
     downloadHint,
@@ -541,6 +646,7 @@ export function useUpdateDownload() {
     fileSize,
     speed,
     progressPercent,
+    estimatedTimeRemaining,
     failureReason,
     conflictReport,
     conflictPreview,
@@ -561,11 +667,16 @@ export function useUpdateDownload() {
     switchToCnb,
     retry,
     retryWithBuiltin,
+    install,
+    installLater,
     declineUpgrade,
     reset,
     bootstrapUpdateDownloadSubscriptions,
     refreshUpdateDownloadSnapshot,
     disposeUpdateDownloadSubscriptions,
-    checkLowSpeed,
+    receiveProgress,
+    receiveCancelled,
+    receiveCompleted,
+    receiveFailed,
   }
 }

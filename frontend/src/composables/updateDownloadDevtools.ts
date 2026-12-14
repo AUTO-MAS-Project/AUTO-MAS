@@ -1,5 +1,5 @@
 import { isDevelopmentEnvironment as isDev } from '@/utils/environment'
-import { useUpdateDownload } from './useUpdateDownload'
+import { useUpdateDownload, type UpdateDownloadStatus } from './useUpdateDownload'
 import { useUpdateModal } from './useUpdateChecker'
 
 const assertDevelopment = () => {
@@ -29,58 +29,38 @@ export function useUpdateDownloadDevtools() {
     )
   }
 
-  const simulatePreparation = (phase: 'preparing' | 'resuming', verified = false) => {
-    assertDevelopment()
-    download.status.value = 'confirmed'
-    download.modalVisible.value = true
-    download.review.value = {
-      operationId: '',
-      revision: 'demo',
-      policy: 'wait',
-      appVersion: 'v9.9.9',
-      originAppVersion: import.meta.env.VITE_APP_VERSION,
-      pythonVersion: '3.12',
-      sdkVersion: '9.9.9',
-      changes: [],
-      tasks: {
-        instanceId: '',
-        creatingCount: 0,
-        runningCount: 1,
-        finishingCount: 0,
-        activeTriggerCount: 0,
-        activeCommunitySignCount: 0,
-      },
-    }
-    download.preparation.value = {
-      phase,
-      download: verified ? 'verified' : 'downloading',
-      environmentReady: verified,
-      drained: false,
-      stopping: false,
-    }
-  }
-
   const simulateProgress = (
     source: 'GitHub' | 'CNB' | 'MirrorChyan' | 'AutoSite',
     percent: number,
     speedBytesPerSecond: number
   ) => {
-    simulatePreparation('preparing')
+    assertDevelopment()
     const fileSize = 100 * 1024 * 1024
-    download.downloadedSize.value = Math.round((fileSize * percent) / 100)
-    download.fileSize.value = fileSize
-    download.speed.value = speedBytesPerSecond
-    download.source.value = source
-    download.checkLowSpeed()
+    download.status.value = 'downloading'
+    download.modalVisible.value = true
+    download.receiveProgress({
+      downloaded_size: Math.round((fileSize * percent) / 100),
+      file_size: fileSize,
+      speed: speedBytesPerSecond,
+      source,
+    })
+  }
+
+  const simulateStatus = (nextStatus: UpdateDownloadStatus, reason = '') => {
+    assertDevelopment()
+    download.status.value = nextStatus
+    download.failureReason.value = reason
+    download.modalVisible.value = nextStatus !== 'idle'
   }
 
   const simulateFailure = (reason: string) => {
     assertDevelopment()
-    download.preparation.value = undefined
-    download.review.value = undefined
-    download.failureReason.value = reason
-    download.status.value = 'failed'
-    download.modalVisible.value = true
+    download.receiveFailed(reason)
+  }
+
+  const simulateCompletion = () => {
+    assertDevelopment()
+    download.receiveCompleted()
   }
 
   const resetSimulation = () => {
@@ -91,9 +71,9 @@ export function useUpdateDownloadDevtools() {
   return {
     simulateUpdateAvailable,
     simulateProgress,
-    simulateCancellation: () => simulatePreparation('resuming'),
+    simulateStatus,
     simulateFailure,
-    simulateCompletion: () => simulatePreparation('preparing', true),
+    simulateCompletion,
     resetSimulation,
   }
 }

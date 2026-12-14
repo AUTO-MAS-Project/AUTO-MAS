@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { AppUpdateService } from './appUpdateService'
 import { FullUpgrade } from './fullUpgrade'
+import type { UpgradePreparationState } from './appUpdateTypes'
 import { PluginPreviewService } from './pluginPreviewService'
 
 const mocks = vi.hoisted(() => ({
@@ -79,38 +80,54 @@ vi.mock('./runtime', async original => ({
     prepareCandidate: mocks.prepare,
     verifyCandidate: mocks.verify,
     stop: async () => {},
-    run: async (args: string[]) =>
-      args[1] === 'stage'
-        ? stage(args)
-        : {
-            success: true,
-            hello: { capabilities: ['candidate.solve.v1', 'operation.coordinator.v1'] },
-            result: { details: { commit: '1'.repeat(40), healthy: true, version: 'v5.9.0' } },
-          },
+    run: async (args: string[]) => {
+      if (args[1] === 'stage') {
+        const id = args.at(-1)!
+        return receipt(id, {
+          stagedSourceDir: `runtime/candidates/${id}/repo`,
+          version: args[3],
+          commit: args[5],
+        })
+      }
+      return {
+        success: true,
+        hello: { capabilities: ['candidate.solve.v1', 'operation.coordinator.v1'] },
+        result: { details: { commit: '1'.repeat(40), healthy: true, version: 'v5.9.0' } },
+      }
+    },
     baselineDigest: mocks.digest,
   }),
 }))
 
-function stage(args: string[]) {
-  const id = args.at(-1)
+function receipt(operationId: string, details: object) {
   return {
     success: true,
     protocolErrors: [],
-    hello: { operationId: id },
-    result: {
-      operationId: id,
-      details: {
-        stagedSourceDir: `runtime/candidates/${id}/repo`,
-        version: args[3],
-        commit: args[5],
-      },
-    },
+    hello: { operationId },
+    result: { operationId, details },
   }
 }
+
+function untilAbort(signal: AbortSignal) {
+  return new Promise<never>((_, reject) => {
+    signal.throwIfAborted()
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  })
+}
+
 const commit = 'a'.repeat(40)
 const version = 'v5.10.0-beta.2'
 const lock = 'version = 1\r\n'
 const hash = createHash('sha256').update(lock).digest('hex')
+const nativeLock = { lockSha256: hash, lockSizeBytes: Buffer.byteLength(lock) }
+const target = { platform: 'win32-x64', sdkVersion: '5.10.0b2.dev3', pythonVersion: '3.12.13' }
+const oldWheel = { package: 'old-adapter', version: '1.0' }
+const newWheel = { package: 'new-adapter', version: '2.0' }
+const ops = (...parts: string[]) => join(root, 'runtime-state', 'operations', ...parts)
+const activePath = () => ops('active.json')
+const historyPath = (id: string) => ops('history', id + '.json')
+const activeRecord = async () => JSON.parse(await readFile(activePath(), 'utf8'))
+const historyRecord = async (id: string) => JSON.parse(await readFile(historyPath(id), 'utf8'))
 let root: string
 let app: AppUpdateService
 let flow: FullUpgrade
@@ -188,29 +205,19 @@ beforeEach(async () => {
     },
   }))
   mocks.solve.mockImplementation(async ({ operationId, solverInput }) => {
-    const dir = join(root, 'runtime-state', 'operations', operationId)
+    const dir = ops(operationId)
     await writeFile(join(dir, 'native.uv.lock'), lock)
     await writeFile(join(dir, 'solver-input.json'), JSON.stringify(solverInput))
-    return {
-      success: true,
-      protocolErrors: [],
-      hello: { operationId: '01M1F936H536YEB3RQ199EYK09' },
-      result: {
-        operationId: '01M1F936H536YEB3RQ199EYK09',
-        details: {
-          operationId,
-          lockSha256: hash,
-          lockSizeBytes: Buffer.byteLength(lock),
-          uvVersion: '0.12.3',
-          wheels: [
-            { package: 'New_Adapter', version: '2.0' },
-            ...(solverInput.requirements.includes('old-adapter')
-              ? [{ package: 'old-adapter', version: '1.0' }]
-              : []),
-          ],
-        },
-      },
-    }
+    // 会话号与落盘目录的操作号不同。
+    return receipt('01M1F936H536YEB3RQ199EYK09', {
+      operationId,
+      ...nativeLock,
+      uvVersion: '0.12.3',
+      wheels: [
+        { ...newWheel, package: 'New_Adapter' },
+        ...(solverInput.requirements.includes('old-adapter') ? [oldWheel] : []),
+      ],
+    })
   })
   const url = () => 'http://127.0.0.1:1'
   previewService = new PluginPreviewService(
@@ -243,9 +250,15 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+const settings = { currentVersion: 'v1.0.0', settings: {} }
 const start = (v = version) => flow.open(v, {}, new AbortController().signal)
 it.each(['v5.9.0', 'v5.9.0-beta.10'])('主进程拒绝同版或降级 %s', async v => {
   await expect(start(v)).rejects.toThrow('高于')
+  await app.start(v, settings)
+  expect(app.snapshot).toMatchObject({
+    status: 'failed',
+    conflictReport: { outcome: 'failed', retryable: false },
+  })
   expect(mocks.fetch).not.toHaveBeenCalled()
 })
 
@@ -264,7 +277,7 @@ it('升级预检固定真实 Core、补装项、任务和原生锁，确认只�
     changes: [{ packageName: 'new-adapter', version: '2.0', installedVersion: null }],
   })
   const { operationId, revision } = review!
-  const path = join(root, 'runtime-state', 'operations', operationId, 'native.uv.lock')
+  const path = ops(operationId, 'native.uv.lock')
   expect(await readFile(path, 'utf8')).toBe(lock)
   await flow.confirm({ operationId, revision, policy: 'wait' })
   expect(mocks.solve).toHaveBeenCalledOnce()
@@ -273,18 +286,10 @@ it('升级预检固定真实 Core、补装项、任务和原生锁，确认只�
   await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-const settings = { currentVersion: 'v1.0.0', settings: {} }
-
 it('拒绝其他升级操作的求解结果', async () => {
-  mocks.solve.mockResolvedValueOnce({
-    success: true,
-    protocolErrors: [],
-    hello: { operationId: 'session' },
-    result: {
-      operationId: 'session',
-      details: { operationId: 'another', lockSha256: hash, wheels: [] },
-    },
-  })
+  mocks.solve.mockResolvedValueOnce(
+    receipt('session', { operationId: 'another', lockSha256: hash, wheels: [] })
+  )
   await expect(start()).rejects.toThrow('不匹配')
 })
 
@@ -310,15 +315,6 @@ it('同一份带协议错误的成功回执仅阻断整包交接，原只读预�
   expect(app.snapshot).toMatchObject({ status: 'failed', message: '协议错误' })
   expect(mocks.solve).toHaveBeenCalledTimes(2)
   expect(mocks.download).not.toHaveBeenCalled()
-})
-
-it('同版不会给出无效的重试入口', async () => {
-  await app.start('v5.9.0', settings)
-  expect(app.snapshot).toMatchObject({
-    status: 'failed',
-    conflictReport: { outcome: 'failed', retryable: false },
-  })
-  expect(mocks.fetch).not.toHaveBeenCalled()
 })
 
 it('宿主缺少交接能力时，预检拒绝继续，不求解、不下载、不关停', async () => {
@@ -360,7 +356,7 @@ it.each(['锁文件', '已装插件', '环境摘要', '后端实例', '在途任
   async kind => {
     await app.start(version, settings)
     const { operationId, revision } = app.snapshot.review!
-    const path = join(root, 'runtime-state', 'operations', operationId, 'native.uv.lock')
+    const path = ops(operationId, 'native.uv.lock')
     if (kind === '锁文件') await writeFile(path, 'changed')
     if (kind === '已装插件') mocks.input.mockResolvedValueOnce({ status: 'ok', plugins: [] })
     if (kind === '环境摘要')
@@ -429,14 +425,12 @@ it('无解后只允许选择已装插件，调整后回到待确认', async () =
 
 it('候选版本被撤回时保留排除项，要求重算', async () => {
   mocks.metadata
-    .mockImplementationOnce(async (_source, state) => {
-      state.catalog = { status: 'ok' }
-    })
-    .mockImplementationOnce(async (_source, state, options) => {
-      expect(options.requestedInstalls).toEqual([{ packageName: 'new-adapter', version: '2.0' }])
-      state.excludedVersions['new-adapter'] = ['2.0']
-    })
+    .mockImplementationOnce(mocks.metadata.getMockImplementation()!)
+    .mockImplementationOnce(yankNewWheel)
   await app.start(version, settings)
+  expect(mocks.metadata.mock.lastCall?.[2].requestedInstalls).toEqual([
+    { packageName: newWheel.package, version: newWheel.version },
+  ])
   expect(app.snapshot).toMatchObject({
     status: 'failed',
     conflictReport: { code: 'CANDIDATE_YANKED', retryable: true },
@@ -449,13 +443,10 @@ it('候选版本被撤回时保留排除项，要求重算', async () => {
 it.each(['首次预检', '重算'])('取消%s会中断求解输入读取，迟到结果不再打开确认', async stage => {
   if (stage === '重算') await app.start(version, settings)
   const { promise: ready, resolve: entered } = Promise.withResolvers<void>()
-  mocks.input.mockImplementationOnce(
-    (_source, _input, signal: AbortSignal) =>
-      new Promise((_resolve, reject) => {
-        entered()
-        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-      })
-  )
+  mocks.input.mockImplementationOnce((_source, _input, signal) => {
+    entered()
+    return untilAbort(signal)
+  })
   const pending =
     stage === '重算'
       ? app.recalculate(app.snapshot.review!.operationId, [])
@@ -471,26 +462,45 @@ it.each(['首次预检', '重算'])('取消%s会中断求解输入读取，迟�
 
 function fixture() {
   const zip = new AdmZip()
-  zip.addFile(
-    'release.json',
-    Buffer.from(
-      JSON.stringify({
-        schemaVersion: 1,
-        appVersion: version,
-        platform: 'win32-x64',
-        sdkVersion: '5.10.0b2.dev3',
-        sourceCommit: commit,
-        pythonVersion: '3.12.13',
-      })
-    )
-  )
+  const release = { schemaVersion: 1, appVersion: version, sourceCommit: commit, ...target }
+  zip.addFile('release.json', Buffer.from(JSON.stringify(release)))
   zip.addFile('AUTO-MAS-Setup.exe', Buffer.from('installer fixture'))
   return zip.toBuffer()
 }
 const archive = fixture()
 const archiveHash = 'sha256:' + createHash('sha256').update(archive).digest('hex')
 const candidateDigest = 'sha256:' + '1'.repeat(64)
-const ops = () => join(root, 'runtime-state', 'operations')
+function candidate({ operationId }: { operationId: string }) {
+  const dir = `runtime/candidates/${operationId}`
+  return receipt(operationId, {
+    operationId,
+    candidateDigest,
+    ...nativeLock,
+    venvDir: dir + '/venv',
+    stagedSourceDir: dir + '/repo',
+    verified: true,
+    ...target,
+    targetSourceCommit: commit,
+    wheels: [newWheel, oldWheel],
+  })
+}
+
+function childProcess(event?: 'spawn' | 'error') {
+  const child = Object.assign(new EventEmitter(), { unref: vi.fn() })
+  if (event)
+    queueMicrotask(() =>
+      child.emit(event, event === 'error' ? new Error('spawn failed') : undefined)
+    )
+  return child
+}
+
+async function yankNewWheel(
+  _source: unknown,
+  state: { excludedVersions: Record<string, string[]> }
+) {
+  state.excludedVersions[newWheel.package] = [newWheel.version]
+}
+
 function setupPreparation(drained = true) {
   const gate = {
     ...drain,
@@ -507,11 +517,7 @@ function setupPreparation(drained = true) {
     Object.assign(gate, { instanceId: 'backend-2', active: false, ownerId: null })
     return { success: true }
   })
-  mocks.spawn.mockImplementation(() => {
-    const child = Object.assign(new EventEmitter(), { unref: vi.fn() })
-    queueMicrotask(() => child.emit('spawn'))
-    return child
-  })
+  mocks.spawn.mockImplementation(() => childProcess('spawn'))
   mocks.control.mockImplementation(async (endpoint, body) => {
     if (endpoint === 'change-drain/begin')
       Object.assign(gate, { active: true, ownerId: body.ownerId, policy: body.policy })
@@ -529,39 +535,14 @@ function setupPreparation(drained = true) {
     expect(gate.active).toBe(true)
     await writeFile(path, archive)
   })
-  const receipt = ({ operationId }: { operationId: string }) => ({
-    success: true,
-    protocolErrors: [],
-    hello: { operationId },
-    result: {
-      operationId,
-      details: {
-        operationId,
-        candidateDigest,
-        lockSha256: hash,
-        lockSizeBytes: Buffer.byteLength(lock),
-        venvDir: `runtime/candidates/${operationId}/venv`,
-        stagedSourceDir: `runtime/candidates/${operationId}/repo`,
-        verified: true,
-        platform: 'win32-x64',
-        pythonVersion: '3.12.13',
-        sdkVersion: '5.10.0b2.dev3',
-        targetSourceCommit: commit,
-        wheels: [
-          { package: 'new-adapter', version: '2.0' },
-          { package: 'old-adapter', version: '1.0' },
-        ],
-      },
-    },
-  })
   mocks.prepare.mockImplementation(async input => {
     expect(gate.active).toBe(true)
     const dir = join(root, 'runtime', 'candidates', input.operationId)
     await mkdir(join(dir, 'venv'), { recursive: true })
     await mkdir(join(dir, 'repo'), { recursive: true })
-    return receipt(input)
+    return candidate(input)
   })
-  mocks.verify.mockImplementation(async input => receipt(input))
+  mocks.verify.mockImplementation(async input => candidate(input))
   mocks.settle.mockImplementation(async (_cmd, operationId) => ({
     success: true,
     protocolErrors: [],
@@ -578,68 +559,88 @@ async function begin(policy: 'stop' | 'wait' = 'wait') {
   return operationId
 }
 
-it('三项并行，封口后才下载，收尾前保存同号候选；从等待改为停止后仍可取消', async () => {
+function waitForPreparation(expected: Partial<UpgradePreparationState>) {
+  return vi.waitFor(() => expect(app.snapshot.preparation).toMatchObject(expected), {
+    timeout: 3000,
+  })
+}
+
+function waitForFailure() {
+  return vi.waitFor(() => expect(app.snapshot.status).toBe('failed'), { timeout: 3500 })
+}
+
+async function beginDraining(policy: 'wait' | 'stop' = 'wait') {
   const gate = setupPreparation(false)
-  const { promise, resolve } = Promise.withResolvers<void>()
-  mocks.stop.mockReturnValueOnce(promise)
-  const operationId = await begin()
-  try {
-    await vi.waitFor(
-      () =>
-        expect(app.snapshot.preparation).toMatchObject({
-          download: 'verified',
-          environmentReady: true,
-          drained: false,
-        }),
-      { timeout: 3000 }
-    )
-    expect(mocks.control).toHaveBeenCalledWith('change-drain/begin', {
-      ownerId: 'operation:' + operationId,
-      policy: 'wait',
-    })
-    expect(mocks.download.mock.calls[0][1].downloader).toBe('fluxdown')
-    expect(mocks.verify).toHaveBeenCalledWith({ operationId, expectedDigest: candidateDigest })
-    expect(mocks.solve).toHaveBeenCalledOnce()
-    app.stopTasks(operationId)
-    await vi.waitFor(() => expect(mocks.stop).toHaveBeenCalledOnce(), { timeout: 3800 })
-    expect(app.snapshot.preparation?.phase).toBe('closing')
+  const operationId = await begin(policy)
+  await vi.waitFor(() => expect(gate.active).toBe(true))
+  return { gate, operationId }
+}
+
+it.each(['已恢复接单', '未确认接单'])(
+  '并行准备后由等待改为停止，关停中取消并恢复旧版（%s）',
+  async resume => {
+    const gate = setupPreparation(false)
+    if (resume === '未确认接单') mocks.restart.mockResolvedValueOnce({ success: true })
+    const { promise, resolve } = Promise.withResolvers<void>()
+    mocks.stop.mockReturnValueOnce(promise)
+    const operationId = await begin()
+    try {
+      await waitForPreparation({ download: 'verified', environmentReady: true, drained: false })
+      expect(mocks.control).toHaveBeenCalledWith('change-drain/begin', {
+        ownerId: 'operation:' + operationId,
+        policy: 'wait',
+      })
+      expect(mocks.download.mock.calls[0][1].downloader).toBe('fluxdown')
+      expect(mocks.verify).toHaveBeenCalledWith({ operationId, expectedDigest: candidateDigest })
+      expect(mocks.solve).toHaveBeenCalledOnce()
+      app.stopTasks(operationId)
+      await vi.waitFor(() => expect(mocks.stop).toHaveBeenCalledOnce(), { timeout: 3800 })
+      expect(app.snapshot.preparation?.phase).toBe('closing')
+      expect(mocks.spawn).not.toHaveBeenCalled()
+      const record = await activeRecord()
+      expect(record).toMatchObject({
+        operationId,
+        stage: 'draining_and_preparing',
+        status: 'in_progress',
+        target: { originAppVersion: 'v5.9.0', targetSourceCommit: commit },
+        lock: { sha256: hash },
+        userDecisions: { inFlightTaskPolicy: 'stop' },
+        candidate: {
+          candidateDigest,
+          installerSha256:
+            'sha256:' + createHash('sha256').update('installer fixture').digest('hex'),
+        },
+        processHandoff: { oldBackend: null },
+        timedResumeFrom: gate.timedResumeFrom,
+      })
+      expect(await readFile(join(root, record.candidate.installerPath), 'utf8')).toBe(
+        'installer fixture'
+      )
+      expect(gate.active).toBe(true)
+    } finally {
+      const cancelled = app.cancel()
+      resolve()
+      await cancelled
+    }
     expect(mocks.spawn).not.toHaveBeenCalled()
-    const record = JSON.parse(await readFile(join(ops(), 'active.json'), 'utf8'))
-    expect(record).toMatchObject({
-      operationId,
-      stage: 'draining_and_preparing',
-      status: 'in_progress',
-      target: { originAppVersion: 'v5.9.0', targetSourceCommit: commit },
-      lock: { sha256: hash },
-      userDecisions: { inFlightTaskPolicy: 'stop' },
-      candidate: {
-        candidateDigest,
-        installerSha256: 'sha256:' + createHash('sha256').update('installer fixture').digest('hex'),
-      },
-      processHandoff: { oldBackend: null },
+    expect(mocks.restart).toHaveBeenCalledWith({
+      startReason: 'update_restart',
       timedResumeFrom: gate.timedResumeFrom,
     })
-    expect(await readFile(join(root, record.candidate.installerPath), 'utf8')).toBe(
-      'installer fixture'
-    )
-    expect(gate.active).toBe(true)
-  } finally {
-    const cancelled = app.cancel()
-    resolve()
-    await cancelled
+    await expect(readFile(activePath())).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await historyRecord(operationId)).toMatchObject({ operationId, status: 'cancelled' })
+    if (resume === '已恢复接单') {
+      expect(gate.active).toBe(false)
+      expect(app.snapshot.status).toBe('cancelled')
+    } else {
+      expect(app.snapshot.status).toBe('failed')
+      expect(app.snapshot.conflictReport).toMatchObject({
+        retryable: false,
+        message: expect.stringContaining('接单'),
+      })
+    }
   }
-  expect(mocks.spawn).not.toHaveBeenCalled()
-  expect(mocks.restart).toHaveBeenCalledWith({
-    startReason: 'update_restart',
-    timedResumeFrom: gate.timedResumeFrom,
-  })
-  expect(gate.active).toBe(false)
-  expect(app.snapshot.status).toBe('cancelled')
-  await expect(readFile(join(ops(), 'active.json'))).rejects.toMatchObject({ code: 'ENOENT' })
-  expect(
-    JSON.parse(await readFile(join(ops(), 'history', operationId + '.json'), 'utf8')).status
-  ).toBe('cancelled')
-})
+)
 
 it.each(['下载', '包丢失', '摘要', '候选', '验证', '停止', '封口响应丢失'] as const)(
   '%s 失败只解除本轮封口',
@@ -650,13 +651,7 @@ it.each(['下载', '包丢失', '摘要', '候选', '验证', '停止', '封口�
     if (kind === '摘要')
       mocks.download.mockImplementationOnce(async (_url, _req, path) => writeFile(path, 'broken'))
     if (kind === '候选') mocks.prepare.mockRejectedValueOnce(new Error('failed'))
-    if (kind === '验证')
-      mocks.verify.mockResolvedValueOnce({
-        success: true,
-        protocolErrors: [],
-        hello: {},
-        result: { details: {} },
-      })
+    if (kind === '验证') mocks.verify.mockResolvedValueOnce(receipt('other', {}))
     if (kind === '停止') Object.assign(gate, { stopError: 'failed' })
     if (kind === '封口响应丢失')
       mocks.control.mockImplementationOnce(async (_endpoint, body) => {
@@ -664,7 +659,7 @@ it.each(['下载', '包丢失', '摘要', '候选', '验证', '停止', '封口�
         throw new Error('timeout')
       })
     const operationId = await begin('stop')
-    await vi.waitFor(() => expect(app.snapshot.status).toBe('failed'), { timeout: 3000 })
+    await waitForFailure()
     expect(mocks.control).toHaveBeenLastCalledWith('change-drain/abort', {
       ownerId: 'operation:' + operationId,
     })
@@ -681,10 +676,10 @@ it('已有操作时不覆盖记录或停止接单', async () => {
 
   await app.start(version, settings)
   const { operationId, revision } = app.snapshot.review!
-  const path = join(ops(), 'active.json')
+  const path = activePath()
   await writeFile(path, 'another')
   await app.confirm({ operationId, revision, policy: 'wait' })
-  await vi.waitFor(() => expect(app.snapshot.status).toBe('failed'))
+  await waitForFailure()
   expect(await readFile(path, 'utf8')).toBe('another')
   expect(mocks.control).not.toHaveBeenCalled()
   expect(gate.active).toBe(false)
@@ -699,25 +694,21 @@ it('取消遇到后端实例变化时保留现场，不解封其他实例', asyn
   expect(mocks.control).toHaveBeenCalledTimes(1)
   expect(app.snapshot.status).toBe('failed')
   expect(app.snapshot.message).toContain('恢复未完成')
-  expect(JSON.parse(await readFile(join(ops(), 'active.json'), 'utf8')).stage).toBe(
-    'draining_and_preparing'
-  )
+  expect((await activeRecord()).stage).toBe('draining_and_preparing')
 })
 
 it.each(['success', 'settings', 'unconfirmed', 'release-offline', 'cancel'] as const)(
   '换源等待原下载释放，保留本次求解和封口（%s）',
   async outcome => {
     const gate = setupPreparation(false)
+    // 首次下载走真实的引用释放流程。切至 CNB 后复用正常的安装包夹具。
     const { downloadAndCopy } = await vi.importActual<typeof import('./backendDownloadService')>(
       './backendDownloadService'
     )
-    mocks.download.mockImplementation(downloadAndCopy)
-    const shared = join(root, 'shared.zip')
-    await writeFile(shared, archive)
+    mocks.download.mockImplementationOnce(downloadAndCopy)
     const entered = Promise.withResolvers<void>()
     const releasing = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    const requests: string[] = []
     let saves = 0
     mocks.tasks.mockImplementation(async (url: URL, options: RequestInit) => {
       if (url.pathname === '/api/core/change-drain') return Response.json(gate)
@@ -728,28 +719,18 @@ it.each(['success', 'settings', 'unconfirmed', 'release-offline', 'cancel'] as c
         expect(body.data.Update.Source).toBe('CNB')
         return Response.json({ code: 200 })
       }
-      if (url.pathname === '/api/download/request') {
-        requests.push(body.request.url)
+      if (url.pathname === '/api/download/request')
         return Response.json({ code: 200, accepted: true })
-      }
       if (url.pathname === '/api/download/query') {
-        if (body.url.includes('github.com'))
-          return new Promise<Response>((_resolve, reject) => {
-            options.signal?.addEventListener('abort', () => reject(options.signal?.reason), {
-              once: true,
-            })
-            entered.resolve()
-          })
-        return Response.json({ code: 200, data: { state: 'succeeded', path: shared } })
+        entered.resolve()
+        return untilAbort(options.signal!)
       }
       if (url.pathname === '/api/download/release') {
-        if (body.url.includes('github.com')) {
-          releasing.resolve()
-          await release.promise
-          if (outcome === 'unconfirmed')
-            return Response.json({ code: 409, message: 'download_writer_unconfirmed' })
-          if (outcome === 'release-offline') throw new TypeError('release disconnected')
-        }
+        releasing.resolve()
+        await release.promise
+        if (outcome === 'unconfirmed')
+          return Response.json({ code: 409, message: 'download_writer_unconfirmed' })
+        if (outcome === 'release-offline') throw new TypeError('release disconnected')
         return Response.json({ code: 200 })
       }
       throw new Error(`Unexpected endpoint: ${url.pathname}`)
@@ -759,16 +740,14 @@ it.each(['success', 'settings', 'unconfirmed', 'release-offline', 'cancel'] as c
       await entered.promise
       await app.switchToCnb()
       await releasing.promise
-      expect(requests).toHaveLength(1)
+      expect(mocks.download).toHaveBeenCalledOnce()
       expect(saves).toBe(0)
       const cancel = outcome === 'cancel' ? app.cancel() : undefined
       release.resolve()
       await cancel
       if (outcome === 'success') {
-        await vi.waitFor(() => expect(app.snapshot.preparation?.download).toBe('verified'), {
-          timeout: 3000,
-        })
-        expect(requests[1]).toContain('cnb.cool')
+        await waitForPreparation({ download: 'verified' })
+        expect(mocks.download.mock.calls[1][1].url).toContain('cnb.cool')
         expect(app.snapshot.source).toBe('CNB')
         expect(mocks.prepare).toHaveBeenCalledOnce()
         expect(mocks.control).toHaveBeenCalledOnce()
@@ -776,7 +755,7 @@ it.each(['success', 'settings', 'unconfirmed', 'release-offline', 'cancel'] as c
         await vi.waitFor(() =>
           expect(app.snapshot.status).toBe(outcome === 'cancel' ? 'cancelled' : 'failed')
         )
-        expect(requests).toHaveLength(1)
+        expect(mocks.download).toHaveBeenCalledOnce()
         expect(saves).toBe(outcome === 'settings' ? 1 : 0)
         if (outcome === 'unconfirmed' || outcome === 'release-offline')
           expect(app.snapshot.conflictReport?.retryable).toBe(false)
@@ -800,14 +779,12 @@ it('候选较慢时先显示已验包，任务收尾与验包不能替代候选�
   })
   await begin()
   try {
-    await vi.waitFor(() =>
-      expect(app.snapshot.preparation).toMatchObject({
-        download: 'verified',
-        drained: true,
-        phase: 'preparing',
-        environmentReady: false,
-      })
-    )
+    await waitForPreparation({
+      download: 'verified',
+      drained: true,
+      phase: 'preparing',
+      environmentReady: false,
+    })
     expect(mocks.close).not.toHaveBeenCalled()
     release()
     await vi.waitFor(() => expect(mocks.quit).toHaveBeenCalledOnce(), { timeout: 3000 })
@@ -820,14 +797,9 @@ it('候选较慢时先显示已验包，任务收尾与验包不能替代候选�
 
 it('下载过程中退出会中断本次写入并等待恢复接单，无迟到的完成事件', async () => {
   const gate = setupPreparation()
-  mocks.download.mockImplementationOnce(
-    (_url, _req, _path, { signal }) =>
-      new Promise((_res, reject) => {
-        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-      })
-  )
+  mocks.download.mockImplementationOnce((_url, _req, _path, { signal }) => untilAbort(signal))
   await begin()
-  await vi.waitFor(() => expect(app.snapshot.preparation?.environmentReady).toBe(true))
+  await waitForPreparation({ environmentReady: true })
   expect(app.snapshot.preparation?.download).toBe('downloading')
   await app.shutdown(true)
   expect(app.snapshot.status).toBe('cancelled')
@@ -838,19 +810,15 @@ it('下载过程中退出会中断本次写入并等待恢复接单，无迟到�
 it('任务收尾后再次检查撤包，拒绝已撤回的候选版本', async () => {
   const gate = setupPreparation(false)
   await begin()
-  await vi.waitFor(() => expect(app.snapshot.preparation?.environmentReady).toBe(true))
-  mocks.metadata.mockImplementationOnce(async (_source, state) => {
-    state.excludedVersions['new-adapter'] = ['2.0']
-  })
+  await waitForPreparation({ environmentReady: true })
+  mocks.metadata.mockImplementationOnce(yankNewWheel)
   Object.assign(gate, { isDrained: true, runningCount: 0 })
   await vi.waitFor(() => expect(app.snapshot.message).toContain('已撤包'), { timeout: 3000 })
   expect(gate.active).toBe(false)
 })
 
 it('取消已开始的停止操作时，解除变更封口后仍需等 stop_all 收尾', async () => {
-  const gate = setupPreparation(false)
-  await begin('stop')
-  await vi.waitFor(() => expect(gate.active).toBe(true))
+  const { gate } = await beginDraining('stop')
   gate.stoppingAll = true
   const cancelled = app.cancel()
   await vi.waitFor(() => expect(gate.active).toBe(false))
@@ -863,9 +831,7 @@ it('取消已开始的停止操作时，解除变更封口后仍需等 stop_all 
 })
 
 it('abort 已执行但回执丢失时回读成功即可归档，不重复停止任务', async () => {
-  const gate = setupPreparation(false)
-  await begin('wait')
-  await vi.waitFor(() => expect(gate.active).toBe(true))
+  const { gate } = await beginDraining()
   mocks.control.mockImplementationOnce(async () => {
     Object.assign(gate, { active: false, ownerId: null })
     throw new Error('missing response')
@@ -878,7 +844,6 @@ it('abort 已执行但回执丢失时回读成功即可归档，不重复停止�
 it.each(['清理未完成', '进程异常退出', '能力不匹配'])(
   '结案回执%s时保留操作记录，不提前归档',
   async reason => {
-    const gate = setupPreparation(false)
     const settle = mocks.settle.getMockImplementation()!
     mocks.settle.mockImplementationOnce(async (...args) => {
       const response = await settle(...args)
@@ -887,22 +852,19 @@ it.each(['清理未完成', '进程异常退出', '能力不匹配'])(
       if (reason === '能力不匹配') response.hello.capabilities = []
       return response
     })
-    const operationId = await begin()
-    await vi.waitFor(() => expect(gate.active).toBe(true))
+    const { operationId } = await beginDraining()
     await app.cancel()
     expect(mocks.settle).toHaveBeenCalledExactlyOnceWith('settle', operationId, root)
     expect(app.snapshot).toMatchObject({ status: 'failed', conflictReport: { retryable: false } })
     expect((await activeRecord()).operationId).toBe(operationId)
-    await expect(readFile(join(ops(), 'history', operationId + '.json'))).rejects.toMatchObject({
+    await expect(readFile(historyPath(operationId))).rejects.toMatchObject({
       code: 'ENOENT',
     })
   }
 )
 
 it('撤销过程中后端仍未恢复时保留操作现场，不报告取消成功', async () => {
-  const gate = setupPreparation(false)
-  await begin()
-  await vi.waitFor(() => expect(gate.active).toBe(true))
+  const { gate } = await beginDraining()
   mocks.control.mockRejectedValue(new Error('unavailable'))
   await app.cancel()
   expect(gate.active).toBe(true)
@@ -911,70 +873,82 @@ it('撤销过程中后端仍未恢复时保留操作现场，不报告取消成�
   expect(mocks.settle).not.toHaveBeenCalled()
 })
 
-async function activeRecord() {
-  return JSON.parse(await readFile(join(ops(), 'active.json'), 'utf8'))
-}
-
-it('关停后一次写齐交接记录，只等待安装器创建，释放租约后退出', async () => {
-  const gate = setupPreparation()
-  const operationId = await begin()
-  mocks.quit.mockImplementationOnce(async () => app.shutdown(true))
-  await vi.waitFor(() => expect(mocks.quit).toHaveBeenCalledOnce(), { timeout: 3500 })
-  const record = await activeRecord()
-  expect(record).toMatchObject({
-    operationId,
-    stage: 'handoff_pending',
-    status: 'waiting_handoff',
-    kind: 'full_upgrade',
-    writer: 'electron',
-    schemaVersion: 1,
-    handoffProtocol: 1,
-    target: { originAppVersion: 'v5.9.0', appVersion: version, targetSourceCommit: commit },
-    baseline: { appVersion: 'v5.9.0' },
-    candidate: {
-      candidateDigest,
-      venvDir: 'runtime/candidates/' + operationId + '/venv',
-      installerPath: 'runtime/candidates/' + operationId + '/installer/AUTO-MAS-Setup.exe',
-    },
-    lock: { sha256: hash, sizeBytes: Buffer.byteLength(lock), preservedVerbatim: true },
-    processHandoff: {
-      changeGateOwnerId: 'operation:' + operationId,
-      owner: { pid: process.pid },
-      oldBackend: {
-        pid: 9001,
-        startedAt: '2026-12-12T00:00:00Z',
-        exitReason: 'update_restart',
-        timedResumeFrom: gate.timedResumeFrom,
-        exitedAt: expect.any(String),
+it.each(['正常退出', '租约收尾失败', '自动退出失败'])(
+  '安装器只接收一次已关停的交接记录（%s）',
+  async outcome => {
+    const gate = setupPreparation()
+    if (outcome === '租约收尾失败')
+      mocks.leaseEnd.mockImplementationOnce(() => {
+        throw new Error('lease lost')
+      })
+    if (outcome === '自动退出失败') mocks.quit.mockRejectedValueOnce(new Error('quit failed'))
+    else mocks.quit.mockImplementationOnce(async () => app.shutdown(true))
+    const operationId = await begin()
+    await vi.waitFor(() => expect(mocks.quit).toHaveBeenCalledOnce(), { timeout: 3500 })
+    const record = await activeRecord()
+    expect(record).toMatchObject({
+      operationId,
+      stage: 'handoff_pending',
+      status: 'waiting_handoff',
+      kind: 'full_upgrade',
+      writer: 'electron',
+      schemaVersion: 1,
+      handoffProtocol: 1,
+      target: { originAppVersion: 'v5.9.0', appVersion: version, targetSourceCommit: commit },
+      baseline: { appVersion: 'v5.9.0' },
+      candidate: {
+        candidateDigest,
+        venvDir: 'runtime/candidates/' + operationId + '/venv',
+        installerPath: 'runtime/candidates/' + operationId + '/installer/AUTO-MAS-Setup.exe',
       },
-    },
-  })
-  expect(await readFile(join(root, record.lock.path), 'utf8')).toBe(lock)
-  expect(mocks.spawn).toHaveBeenCalledExactlyOnceWith(
-    join(root, record.candidate.installerPath),
-    [
-      '/SP-',
-      '/SILENT',
-      '/NOCANCEL',
-      '/WAITFOREXIT',
-      '/OPERATION_ID=' + operationId,
-      '/LANG=Chinese',
-      '/DIR=' + root,
-    ],
-    { detached: true, windowsHide: true, stdio: 'ignore' }
-  )
-  expect(mocks.close).toHaveBeenCalledBefore(mocks.stop)
-  expect(mocks.stop).toHaveBeenCalledBefore(mocks.spawn)
-  expect(mocks.spawn).toHaveBeenCalledBefore(mocks.leaseEnd)
-  expect(mocks.leaseEnd).toHaveBeenCalledBefore(mocks.quit)
-  expect(mocks.settle).not.toHaveBeenCalled()
-  expect(mocks.restart).not.toHaveBeenCalled()
-  expect(mocks.control).toHaveBeenCalledOnce()
-})
+      lock: { sha256: hash, sizeBytes: Buffer.byteLength(lock), preservedVerbatim: true },
+      processHandoff: {
+        changeGateOwnerId: 'operation:' + operationId,
+        owner: { pid: process.pid },
+        oldBackend: {
+          pid: 9001,
+          startedAt: '2026-12-12T00:00:00Z',
+          exitReason: 'update_restart',
+          timedResumeFrom: gate.timedResumeFrom,
+          exitedAt: expect.any(String),
+        },
+      },
+    })
+    expect(await readFile(join(root, record.lock.path), 'utf8')).toBe(lock)
+    expect(mocks.spawn).toHaveBeenCalledExactlyOnceWith(
+      join(root, record.candidate.installerPath),
+      [
+        '/SP-',
+        '/SILENT',
+        '/NOCANCEL',
+        '/WAITFOREXIT',
+        '/OPERATION_ID=' + operationId,
+        '/LANG=Chinese',
+        '/DIR=' + root,
+      ],
+      { detached: true, windowsHide: true, stdio: 'ignore' }
+    )
+    expect(mocks.close).toHaveBeenCalledBefore(mocks.stop)
+    expect(mocks.stop).toHaveBeenCalledBefore(mocks.spawn)
+    expect(mocks.spawn).toHaveBeenCalledBefore(mocks.leaseEnd)
+    expect(mocks.leaseEnd).toHaveBeenCalledBefore(mocks.quit)
+    expect(mocks.settle).not.toHaveBeenCalled()
+    expect(mocks.restart).not.toHaveBeenCalled()
+    expect(mocks.control).toHaveBeenCalledOnce()
+    if (outcome === '自动退出失败') {
+      await waitForFailure()
+      expect(app.snapshot.conflictReport).toMatchObject({
+        retryable: false,
+        message: expect.stringContaining('手动退出'),
+      })
+      await expect(app.start(version, settings)).rejects.toThrow()
+    }
+  }
+)
 
 it('创建请求发出后，取消、关窗和重复确认不会撤销安装或启动第二次', async () => {
   setupPreparation()
-  const child = Object.assign(new EventEmitter(), { unref: vi.fn() })
+  const child = childProcess()
   mocks.spawn.mockReturnValueOnce(child)
   const operationId = await begin()
   await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce(), { timeout: 3000 })
@@ -1009,59 +983,18 @@ it.each([true, false])(
       expect(mocks.spawn).toHaveBeenCalledOnce()
       expect(mocks.restart).not.toHaveBeenCalled()
     } else {
-      await vi.waitFor(() => expect(app.snapshot.status).toBe('failed'))
+      await waitForFailure()
       expect(mocks.spawn).not.toHaveBeenCalled()
       expect(mocks.restart).toHaveBeenCalledOnce()
     }
   }
 )
 
-it('恢复旧版后未确认接单，保留归档且不报告取消成功', async () => {
-  setupPreparation()
-  mocks.restart.mockResolvedValueOnce({ success: true })
-  const { promise, resolve: release } = Promise.withResolvers<void>()
-  mocks.stop.mockReturnValueOnce(promise)
-  const operationId = await begin()
-  await vi.waitFor(() => expect(mocks.stop).toHaveBeenCalledOnce(), { timeout: 3000 })
-  const cancelled = app.cancel()
-  release()
-  await cancelled
-  expect(mocks.spawn).not.toHaveBeenCalled()
-  expect(app.snapshot.status).toBe('failed')
-  expect(app.snapshot.conflictReport).toMatchObject({
-    retryable: false,
-    message: expect.stringContaining('接单'),
-  })
-  expect(await readFile(join(ops(), 'history', operationId + '.json'), 'utf8')).toContain(
-    operationId
-  )
-})
-
-it('创建成功后无法自动退出只提示手动退出，不再开放重试', async () => {
-  setupPreparation()
-  mocks.quit.mockRejectedValueOnce(new Error('quit failed'))
-  await begin()
-  await vi.waitFor(() => expect(app.snapshot.status).toBe('failed'), { timeout: 3000 })
-  expect(app.snapshot.conflictReport).toMatchObject({
-    retryable: false,
-    message: expect.stringContaining('手动退出'),
-  })
-  await expect(app.start(version, settings)).rejects.toThrow()
-  expect(mocks.spawn).toHaveBeenCalledOnce()
-  expect(mocks.restart).not.toHaveBeenCalled()
-  expect((await activeRecord()).status).toBe('waiting_handoff')
-})
-
 it.each(['创建失败', '启动文件被替换', '锁被改写', '关闭请求丢失'] as const)(
   '%s 时确认未交付再恢复旧版',
   async kind => {
     setupPreparation()
-    if (kind === '创建失败')
-      mocks.spawn.mockImplementationOnce(() => {
-        const child = new EventEmitter()
-        queueMicrotask(() => child.emit('error', new Error('spawn failed')))
-        return child
-      })
+    if (kind === '创建失败') mocks.spawn.mockImplementationOnce(() => childProcess('error'))
     else if (kind === '关闭请求丢失') mocks.close.mockRejectedValueOnce(new Error('timeout'))
     else
       mocks.stop.mockImplementationOnce(async () => {
@@ -1072,7 +1005,7 @@ it.each(['创建失败', '启动文件被替换', '锁被改写', '关闭请求�
         )
       })
     const operationId = await begin()
-    await vi.waitFor(() => expect(app.snapshot.status).toBe('failed'), { timeout: 3500 })
+    await waitForFailure()
     expect(mocks.spawn).toHaveBeenCalledTimes(kind === '创建失败' ? 1 : 0)
     expect(mocks.quit).not.toHaveBeenCalled()
     const stopped = kind !== '关闭请求丢失'
@@ -1086,9 +1019,7 @@ it.each(['创建失败', '启动文件被替换', '锁被改写', '关闭请求�
         ownerId: 'operation:' + operationId,
       })
     expect(app.snapshot.conflictReport?.retryable).toBe(true)
-    expect(
-      JSON.parse(await readFile(join(ops(), 'history', operationId + '.json'), 'utf8')).status
-    ).toBe('cancelled')
+    expect((await historyRecord(operationId)).status).toBe('cancelled')
   }
 )
 
@@ -1099,7 +1030,7 @@ it.each(['强停', '退出结果未知', '覆盖标记', '安装器仍运行', '
     mocks.stop.mockImplementationOnce(async () => {
       if (kind === '强停' || kind === '退出结果未知') throw new Error(kind)
       if (kind === '覆盖标记') await writeFile(join(root, '.auto-mas-installing'), 'busy')
-      if (kind === '操作已替换') await writeFile(join(ops(), 'active.json'), 'other')
+      if (kind === '操作已替换') await writeFile(activePath(), 'other')
       if (kind === '原版已变化') await writeFile(join(root, '.auto-mas-version'), 'v6.0.0\\nlegacy')
     })
     if (kind === '安装器仍运行') {
@@ -1109,7 +1040,7 @@ it.each(['强停', '退出结果未知', '覆盖标记', '安装器仍运行', '
       mocks.idle.mockRejectedValueOnce(new Error('busy'))
     }
     await begin()
-    await vi.waitFor(() => expect(app.snapshot.status).toBe('failed'), { timeout: 3500 })
+    await waitForFailure()
     expect(app.snapshot.conflictReport?.retryable).toBe(false)
     expect(mocks.quit).not.toHaveBeenCalled()
     expect(mocks.restart).not.toHaveBeenCalled()
@@ -1122,24 +1053,11 @@ it.each(['强停', '退出结果未知', '覆盖标记', '安装器仍运行', '
   }
 )
 
-it('安装器已创建，即使租约收尾出错也只继续退出', async () => {
-  setupPreparation()
-  mocks.leaseEnd.mockImplementationOnce(() => {
-    throw new Error('lease lost')
-  })
-  await begin()
-  await vi.waitFor(() => expect(mocks.quit).toHaveBeenCalledOnce(), { timeout: 3000 })
-  expect((await activeRecord()).stage).toBe('handoff_pending')
-  expect(mocks.spawn).toHaveBeenCalledOnce()
-  expect(mocks.restart).not.toHaveBeenCalled()
-  expect(mocks.settle).not.toHaveBeenCalled()
-})
-
 it('后端仍有同号封口但操作记录已被替换时不覆盖新记录', async () => {
   const gate = setupPreparation(false)
   await begin()
-  await vi.waitFor(() => expect(app.snapshot.preparation?.environmentReady).toBe(true))
-  const path = join(ops(), 'active.json')
+  await waitForPreparation({ environmentReady: true })
+  const path = activePath()
   await writeFile(path, 'new owner')
   await app.cancel()
   expect(gate.active).toBe(false)

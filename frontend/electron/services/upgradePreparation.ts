@@ -13,7 +13,6 @@ import {
 } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { readDrain, taskCounts } from './fullUpgrade'
 import { activeManifest, OperationHandoff } from './operationHandoffService'
 import { currentUpdateOwner, ensureInstallerIdle } from './updateStaging'
 import { inspectInstalledRelease } from './installedRelease'
@@ -31,6 +30,39 @@ import {
 } from './upgradeArtifacts'
 import type { UpgradePreparationState, UpgradeTasks } from './appUpdateTypes'
 import { DownloadWriterUnconfirmed } from './backendDownloadService'
+
+export async function readDrain(base: string, signal?: AbortSignal) {
+  const res = await fetch(new URL('/api/core/change-drain', base), {
+    redirect: 'error',
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
+      : AbortSignal.timeout(10000),
+  })
+  if (!res.ok) throw new Error('无法读取在途任务，请重试')
+  return res.json()
+}
+
+export function taskCounts(data: UpgradeTasks): UpgradeTasks {
+  const {
+    instanceId,
+    creatingCount,
+    runningCount,
+    finishingCount,
+    activeTriggerCount,
+    activeCommunitySignCount,
+  } = data
+  const counts = {
+    creatingCount,
+    runningCount,
+    finishingCount,
+    activeTriggerCount,
+    activeCommunitySignCount,
+  }
+  if (!Object.values(counts).every(n => Number.isSafeInteger(n) && n >= 0))
+    throw new Error('在途任务状态不完整')
+  if (typeof instanceId !== 'string' || !instanceId) throw new Error('后端没有返回实例标识')
+  return { instanceId, ...counts }
+}
 
 export class RecoveryUnconfirmed extends Error {}
 

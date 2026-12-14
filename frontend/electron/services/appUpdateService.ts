@@ -1,21 +1,9 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { createHash } from 'node:crypto'
-import { getLogger } from './logger'
+import { createHash, randomUUID } from 'node:crypto'
+import { session } from 'electron'
 import AdmZip from 'adm-zip'
-import { startInstaller } from './upgradeArtifacts'
-import type { BackendService } from './backendService'
-import type { OnlinePluginPreview } from './runtime/pluginConflictReport'
-import type { PluginPreviewService, UpgradePreviewTarget } from './pluginPreviewService'
-import {
-  VERSION,
-  archiveName,
-  normalizeAppVersion,
-  projectVersion,
-  queryRelease,
-  readUpdateTargetDependencies,
-} from './appUpdateRelease'
-export { normalizeAppVersion, readUpdateTargetDependencies } from './appUpdateRelease'
+import { parse } from 'smol-toml'
 import type {
   AppUpdateCheck,
   AppUpdateSettings,
@@ -26,21 +14,32 @@ import type {
   UpgradeTasks,
 } from './appUpdateTypes'
 import type { CoreUpgradePrecheckOut } from './backendDownloadService'
-import type { FullUpgrade } from './fullUpgrade'
-import { UpgradePreparation, RecoveryUnconfirmed } from './upgradePreparation'
 import { compareVersions } from './updateVersion'
 import {
   backendRequest,
   downloadAndCopy,
   DownloadWriterUnconfirmed,
 } from './backendDownloadService'
+import type { BackendService } from './backendService'
 import { UpdateMaterial } from './updateStaging'
 import { PluginConflictError, upgradeConflictReport } from './runtime/pluginConflictReport'
+import type { OnlinePluginPreview } from './runtime/pluginConflictReport'
+import type { PluginPreviewService, UpgradePreviewTarget } from './pluginPreviewService'
+import { getLogger } from './logger'
+import { startInstaller } from './upgradeArtifacts'
+import type { FullUpgrade } from './fullUpgrade'
+import { UpgradePreparation, RecoveryUnconfirmed } from './upgradePreparation'
 
 type ChangelogData = Record<string, Record<string, string[]>>
 
 const SWITCH_SOURCE = Symbol('switch-source')
 
+const VERSION = /^v?\d+\.\d+\.\d+(?:-beta\.\d+)?$/
+export function normalizeAppVersion(value: string): string {
+  // 校验正式或 beta 应用版本号，并统一补齐 v 前缀用于发行资源定位。
+  if (!VERSION.test(value)) throw new Error('无效的应用版本号')
+  return value.startsWith('v') ? value : `v${value}`
+}
 export function parseUpdateNotes(value: unknown, current: string): ChangelogData {
   // 读取公告首行的结构化更新日志，只保留高于当前版本且内容有效的条目，并按版本倒序返回。
   if (typeof value !== 'string') return {}
@@ -76,6 +75,48 @@ export function parseUpdateNotes(value: unknown, current: string): ChangelogData
   } catch {
     return {}
   }
+}
+
+const projectVersion = (version: string) =>
+  normalizeAppVersion(version)
+    .slice(1)
+    .replace(/-beta\.(\d+)$/, 'b$1')
+const archiveName = (version: string) => `AUTO-MAS-Setup-${version}-x64.zip`
+
+async function releaseSession(settings: Pick<AppUpdateSettings['settings'], 'ProxyAddress'>) {
+  const network = session.fromPartition(`app-update:${randomUUID()}`)
+  if (settings.ProxyAddress) await network.setProxy({ proxyRules: settings.ProxyAddress })
+  return network
+}
+
+async function queryRelease(
+  input: AppUpdateSettings,
+  purpose: 'check' | 'download'
+): Promise<Record<string, unknown>> {
+  // 按当前更新来源、渠道和凭据查询发行服务，校验响应并返回发行数据。
+  const url = new URL('https://mirrorchyan.com/api/resources/AUTO_MAS/latest')
+  const settings = input.settings
+  for (const [key, value] of Object.entries({
+    user_agent: 'AutoMasGui',
+    os: 'win',
+    arch: 'x64',
+    current_version: input.currentVersion,
+    channel: settings.Channel ?? 'stable',
+  }))
+    url.searchParams.set(key, value)
+  if (purpose === 'download' && settings.Source === 'MirrorChyan' && settings.MirrorChyanCDK) {
+    url.searchParams.set('cdk', settings.MirrorChyanCDK)
+  }
+  const network = await releaseSession(settings)
+  const response = await network.fetch(url.toString(), { signal: AbortSignal.timeout(15_000) })
+  const payload = (await response.json()) as {
+    code?: unknown
+    data?: Record<string, unknown>
+    msg?: unknown
+  }
+  if (!response.ok || payload.code !== 0 || !payload.data)
+    throw new Error(`查询应用发行版本失败 (${response.status}, ${String(payload.code)})`)
+  return payload.data
 }
 
 let checkCache: { key: string; response: AppUpdateCheck; checkedAt: number } | null = null
@@ -115,46 +156,9 @@ export async function precheckAppVersion(
   // 读取目标版本依赖并执行兼容性预检；取消信号贯通网络请求和后端解析进程。
   signal?.throwIfAborted()
   const revision = commit && /^[a-f0-9]{40}$/i.test(commit) ? commit : normalizeAppVersion(version)
-  const expected = projectVersion(version)
+  const expectedCoreVersion = projectVersion(version)
   try {
-    const settings = await backendRequest<{
-      data: { Update: { ProxyAddress?: string | null; Source?: string | null } }
-    }>(baseUrl, '/api/setting/get', {}, signal)
-    const target = await readUpdateTargetDependencies(
-      revision,
-      expected,
-      settings.data.Update,
-      signal
-    )
-    if (preview) {
-      const originAppVersion = normalizeAppVersion(preview.originVersion)
-      const result = await preview.solve(
-        {
-          appVersion: normalizeAppVersion(version),
-          originAppVersion,
-          sdkVersion: expected,
-          pythonVersion: target.python_version,
-          pyprojectToml: target.project,
-          uvLock: target.lockfile,
-        },
-        signal
-      )
-      if (!('availability' in result)) {
-        if ('report' in result && result.report)
-          throw new PluginConflictError(result.report, result)
-        return
-      }
-    }
-    const result = await backendRequest<CoreUpgradePrecheckOut>(
-      baseUrl,
-      '/api/update/precheck',
-      { version, ...target },
-      signal
-    )
-    if (result.compatible !== true)
-      throw new PluginConflictError(
-        upgradeConflictReport(result.compatible, result.message, result.conflicts)
-      )
+    await checkTargetDependencies(baseUrl, version, revision, expectedCoreVersion, signal, preview)
   } catch (error) {
     signal?.throwIfAborted()
     if (error instanceof PluginConflictError) throw error
@@ -162,6 +166,158 @@ export async function precheckAppVersion(
       upgradeConflictReport(null, error instanceof Error ? error.message : undefined)
     )
   }
+}
+
+async function checkTargetDependencies(
+  baseUrl: string,
+  version: string,
+  revision: string,
+  expectedCoreVersion: string,
+  signal?: AbortSignal,
+  preview?: Parameters<typeof precheckAppVersion>[4]
+): Promise<void> {
+  const settings = await backendRequest<{
+    data: { Update: { ProxyAddress?: string | null; Source?: string | null } }
+  }>(baseUrl, '/api/setting/get', {}, signal)
+  const target = await readUpdateTargetDependencies(
+    revision,
+    expectedCoreVersion,
+    settings.data.Update,
+    signal
+  )
+  if (preview) {
+    const originAppVersion = normalizeAppVersion(preview.originVersion)
+    const result = await preview.solve(
+      {
+        appVersion: normalizeAppVersion(version),
+        originAppVersion,
+        sdkVersion: expectedCoreVersion,
+        pythonVersion: target.python_version,
+        pyprojectToml: target.project,
+        uvLock: target.lockfile,
+      },
+      signal
+    )
+    if (!('availability' in result)) {
+      if ('report' in result && result.report) throw new PluginConflictError(result.report, result)
+      return
+    }
+  }
+  const result = await backendRequest<CoreUpgradePrecheckOut>(
+    baseUrl,
+    '/api/update/precheck',
+    { version, ...target },
+    signal
+  )
+  if (result.compatible !== true)
+    throw new PluginConflictError(
+      upgradeConflictReport(result.compatible, result.message, result.conflicts)
+    )
+}
+
+export async function readUpdateTargetDependencies(
+  revision: string,
+  expectedAppVersion: string,
+  settings: { ProxyAddress?: string | null; Source?: string | null },
+  signal?: AbortSignal,
+  includeRelease = false
+) {
+  if (!/^[a-f0-9]{40}$/i.test(revision)) revision = normalizeAppVersion(revision)
+  const network = session.fromPartition(`app-update-precheck:${randomUUID()}`)
+  if (settings.ProxyAddress) await network.setProxy({ proxyRules: settings.ProxyAddress })
+  const sources = [
+    `https://cnb.cool/AUTO-MAS-Project/AUTO-MAS/-/git/raw/${revision}/`,
+    `https://raw.githubusercontent.com/AUTO-MAS-Project/AUTO-MAS/${revision}/`,
+  ]
+  if (settings.Source === 'GitHub') sources.reverse()
+  let lastError: unknown
+  for (const url of sources) {
+    try {
+      signal?.throwIfAborted()
+      const timeout = AbortSignal.timeout(20_000)
+      const files = ['pyproject.toml', 'uv.lock', '.python-version']
+      if (includeRelease)
+        files.push('plugins/auto_mas_core/pyproject.toml', 'res/version-plugins.json')
+      const responses = await Promise.all(
+        files.map(file =>
+          network.fetch(`${url}${file}`, {
+            signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+          })
+        )
+      )
+      for (const response of responses)
+        if (!response.ok) throw new Error(`读取目标版本依赖失败 (${response.status})`)
+      const [projectText, lockfile, pythonText, core, catalog] = await Promise.all(
+        responses.map(response => response.text())
+      )
+      const document = parse(projectText)
+      const project = document.project as { dependencies?: unknown; version?: unknown } | undefined
+      if (
+        !project ||
+        project.version !== expectedAppVersion ||
+        !Array.isArray(project.dependencies) ||
+        !project.dependencies.length ||
+        !project.dependencies.every(
+          item =>
+            /* 校验目标项目依赖列表的每个条目都是可交给后端解析的字符串。 */ typeof item ===
+            'string'
+        )
+      )
+        throw new Error('目标版本依赖声明无效')
+      const python_version = pythonText.trim()
+      if (!/^\d+\.\d+\.\d+$/.test(python_version)) throw new Error('目标 Python 版本声明无效')
+      parse(lockfile)
+      signal?.throwIfAborted()
+      return {
+        project: projectText,
+        lockfile,
+        python_version,
+        ...(includeRelease ? { core, catalog } : {}),
+      }
+    } catch (error) {
+      signal?.throwIfAborted()
+      lastError = error
+    }
+  }
+  signal?.throwIfAborted()
+  throw lastError ?? new Error('无法读取目标版本依赖')
+}
+
+export async function readUpgradeRelease(
+  version: string,
+  settings: AppUpdateSettings['settings'],
+  signal: AbortSignal
+) {
+  const net = await releaseSession(settings)
+  const get = async (path: string) => {
+    const res = await net.fetch('https://api.github.com/repos/AUTO-MAS-Project/AUTO-MAS/' + path, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+    })
+    if (!res.ok) throw new Error(`未取得目标发行信息 (${res.status})`)
+    return res.json()
+  }
+  const [commit, release] = await Promise.all([
+    get('commits/' + version),
+    get('releases/tags/' + version),
+  ])
+  const name = archiveName(version)
+  const asset = release.assets?.find((item: { name: string }) => item.name === name)
+  if (
+    release.tag_name !== version ||
+    !/^[a-f0-9]{40}$/.test(commit.sha) ||
+    !/^sha256:[a-f0-9]{64}$/.test(asset?.digest)
+  )
+    throw new Error('发行提交或安装包摘要不完整，请重新检查更新')
+  const targetSourceCommit: string = commit.sha
+  const archiveSha256: string = asset.digest
+  const host = await readUpdateTargetDependencies(
+    targetSourceCommit,
+    projectVersion(version),
+    settings,
+    signal,
+    true
+  )
+  return { identity: { targetSourceCommit, archiveSha256 }, host }
 }
 
 const initial = (): AppUpdateSnapshot => /* 创建独立的空更新快照，作为更新服务初始状态。 */ ({
@@ -183,8 +339,8 @@ export class AppUpdateService {
   private material: UpdateMaterial | null = null
   private installing = false
   private installation: Promise<void> | null = null
-  private originVersion?: string
   private closing = false
+  private originVersion?: string
   private request?: AppUpdateSettings
   private preparation?: UpgradePreparation
   constructor(
@@ -437,8 +593,10 @@ export class AppUpdateService {
     input: AppUpdateSettings,
     downloader?: 'builtin' | 'fluxdown'
   ): Promise<void> {
+    // 拒绝并行更新，冻结本次版本与设置，建立取消信号并等待下载流程结束。
     if (this.closing || this.running || this.installing) throw new Error('已有更新操作正在执行')
     const target = normalizeAppVersion(version)
+    this.originVersion = input.currentVersion
     this.downloader = downloader
     const upgrade = this.fullUpgrade
     this.snapshot = {
@@ -458,33 +616,14 @@ export class AppUpdateService {
       return
     }
 
-    this.originVersion = input.currentVersion
     this.abort = new AbortController()
     const signal = this.abort.signal
     this.running = (async () => {
-      try {
-        await this.upgradePreview?.cancel()
-        // 旧会话的完整材料不再复用时先释放，再进入本次下载。
-        await this.material?.dispose()
-        this.material = null
-        const file = await this.download(target, input, signal)
-        this.snapshot = { ...this.snapshot, status: 'completed', file, speed: 0 }
-        this.emit('completed')
-      } catch (error) {
-        const cancelled = signal.aborted && !(error instanceof DownloadWriterUnconfirmed)
-        this.snapshot = {
-          ...this.snapshot,
-          status: cancelled ? 'cancelled' : 'failed',
-          speed: 0,
-          message: error instanceof Error ? error.message : String(error),
-          conflictReport:
-            !cancelled && error instanceof PluginConflictError ? error.report : undefined,
-          conflictPreview:
-            !cancelled && error instanceof PluginConflictError ? error.preview : undefined,
-        }
-        this.emit(cancelled ? 'cancelled' : 'failed')
-        throw error
-      }
+      await this.upgradePreview?.cancel()
+      // 旧会话的完整材料不再复用时先释放，再进入本次下载。
+      await this.material?.dispose()
+      this.material = null
+      await this.download(target, input, signal)
     })().finally(() => {
       // 下载流程结束后释放在途任务和取消控制器，允许下一次更新操作。
       this.running = null
@@ -500,108 +639,128 @@ export class AppUpdateService {
   ): Promise<string> {
     // 同一次更新持有整体取消信号；换源只中断当前下载，收尾后在原流程内继续。
     let current = input
-    while (true) {
-      signal.throwIfAborted()
-      const download = new AbortController()
-      this.downloadAbort = download
-      const currentSignal = AbortSignal.any([signal, download.signal])
-      let material: UpdateMaterial | null = null
-      try {
-        if (
-          this.snapshot.status === 'switchingSource' ||
-          this.snapshot.preparation?.download === 'switchingSource'
-        ) {
-          await backendRequest(
-            this.backendUrl(),
-            '/api/setting/update',
-            {
-              data: { Update: { Source: 'CNB' } },
-            },
-            currentSignal
-          )
-          current = { ...current, settings: { ...current.settings, Source: 'CNB' } }
-          Object.assign(this.snapshot, {
-            downloaded_size: 0,
-            file_size: 0,
-            speed: 0,
-            source: 'CNB',
-          })
-          if (!this.fullUpgrade) this.emit('progress')
-        }
-        // 整包已经按原生锁完成联合求解，换源只替换下载地址。
-        if (!this.fullUpgrade) await this.precheck(version, currentSignal)
-        currentSignal.throwIfAborted()
-        const source = current.settings.Source ?? 'CNB'
-        if (this.fullUpgrade) this.progress({ download: 'downloading' })
-        else {
-          this.snapshot.status = 'downloading'
-          this.emit('progress')
-        }
-        const asset = archiveName(version)
-        let url =
-          source === 'GitHub'
-            ? `https://github.com/AUTO-MAS-Project/AUTO-MAS/releases/download/${version}/${asset}`
-            : source === 'CNB'
-              ? `https://cnb.cool/AUTO-MAS-Project/AUTO-MAS/-/releases/download/${version}/${asset}`
-              : `https://data.auto-mas.top/api/v1/files/auto-mas/Release/${version.includes('beta') ? 'beta' : 'stable'}/download`
-        if (source === 'MirrorChyan') {
-          const release = await queryRelease(current, 'download')
-          if (
-            typeof release.version_name !== 'string' ||
-            normalizeAppVersion(release.version_name) !== version
-          )
-            throw new Error('所选更新版本已变化，请重新检查更新')
-          if (typeof release.url === 'string' && release.url) url = release.url
-        }
-        material = await UpdateMaterial.create(this.root, 'package', version)
-        const file = path.join(material.directory, asset)
-        await downloadAndCopy(
-          this.backendUrl(),
-          { url, rid: version, downloader: this.downloader },
-          `${file}.part`,
-          {
-            signal: currentSignal,
-            progress: value => {
-              // 将后端下载字节、总量和速度写入前端更新快照并发布进度事件。
-              Object.assign(this.snapshot, {
-                downloaded_size: value.downloaded ?? 0,
-                file_size: value.total ?? 0,
-                speed: value.speed ?? 0,
-              })
-              this.emit(this.fullUpgrade ? 'preview' : 'progress')
-            },
-          }
-        )
-        currentSignal.throwIfAborted()
-        await fs.rename(`${file}.part`, file)
-        await material.setPhase('ready')
-        currentSignal.throwIfAborted()
-        this.material = material
-        this.downloadAbort = null
-        return file
-      } catch (error) {
-        // 未确认停写时保持失败；用户取消优先，不能在旧源收尾后重新启动下载。
-        if (error instanceof DownloadWriterUnconfirmed) {
-          if (!this.fullUpgrade) await material?.dispose()
-          throw error
-        }
-        await material?.dispose()
+    try {
+      while (true) {
         signal.throwIfAborted()
-        if (download.signal.reason !== SWITCH_SOURCE) throw error
+        const download = new AbortController()
+        this.downloadAbort = download
+        const currentSignal = AbortSignal.any([signal, download.signal])
+        let material: UpdateMaterial | null = null
+        try {
+          if (
+            this.snapshot.status === 'switchingSource' ||
+            this.snapshot.preparation?.download === 'switchingSource'
+          ) {
+            await backendRequest(
+              this.backendUrl(),
+              '/api/setting/update',
+              {
+                data: { Update: { Source: 'CNB' } },
+              },
+              currentSignal
+            )
+            current = { ...current, settings: { ...current.settings, Source: 'CNB' } }
+            Object.assign(this.snapshot, {
+              source: 'CNB',
+              downloaded_size: 0,
+              file_size: 0,
+              speed: 0,
+            })
+            if (!this.fullUpgrade) this.emit('progress')
+          }
+          // 整包已按锁求解，换源只更换下载地址。
+          if (!this.fullUpgrade) await this.precheck(version, currentSignal)
+          currentSignal.throwIfAborted()
+          const source = current.settings.Source ?? 'CNB'
+          if (this.fullUpgrade) this.progress({ download: 'downloading' })
+          else {
+            this.snapshot.status = 'downloading'
+            this.emit('progress')
+          }
+          const asset = archiveName(version)
+          let url =
+            source === 'GitHub'
+              ? `https://github.com/AUTO-MAS-Project/AUTO-MAS/releases/download/${version}/${asset}`
+              : source === 'CNB'
+                ? `https://cnb.cool/AUTO-MAS-Project/AUTO-MAS/-/releases/download/${version}/${asset}`
+                : `https://data.auto-mas.top/api/v1/files/auto-mas/Release/${version.includes('beta') ? 'beta' : 'stable'}/download`
+          if (source === 'MirrorChyan') {
+            const release = await queryRelease(current, 'download')
+            if (
+              typeof release.version_name !== 'string' ||
+              normalizeAppVersion(release.version_name) !== version
+            )
+              throw new Error('所选更新版本已变化，请重新检查更新')
+            if (typeof release.url === 'string' && release.url) url = release.url
+          }
+          material = await UpdateMaterial.create(this.root, 'package', version)
+          const file = path.join(material.directory, asset)
+          await downloadAndCopy(
+            this.backendUrl(),
+            { url, rid: version, downloader: this.downloader },
+            `${file}.part`,
+            {
+              signal: currentSignal,
+              progress: value => {
+                // 将后端下载字节、总量和速度写入前端更新快照并发布进度事件。
+                Object.assign(this.snapshot, {
+                  downloaded_size: value.downloaded ?? 0,
+                  file_size: value.total ?? 0,
+                  speed: value.speed ?? 0,
+                })
+                this.emit(this.fullUpgrade ? 'preview' : 'progress')
+              },
+            }
+          )
+          currentSignal.throwIfAborted()
+          await fs.rename(`${file}.part`, file)
+          await material.setPhase('ready')
+          currentSignal.throwIfAborted()
+          this.material = material
+          this.downloadAbort = null
+          if (this.fullUpgrade) return file
+          this.snapshot = { ...this.snapshot, status: 'completed', file, speed: 0 }
+          this.emit('completed')
+          return file
+        } catch (error) {
+          // 未确认停写时保持失败；用户取消优先，不能在旧源收尾后重新启动下载。
+          if (error instanceof DownloadWriterUnconfirmed) {
+            if (!this.fullUpgrade) await material?.dispose()
+            throw error
+          }
+          await material?.dispose()
+          signal.throwIfAborted()
+          if (download.signal.reason !== SWITCH_SOURCE) throw error
+        }
       }
+    } catch (error) {
+      if (this.fullUpgrade) throw error
+      const cancelled = signal.aborted && !(error instanceof DownloadWriterUnconfirmed)
+      this.snapshot = {
+        ...this.snapshot,
+        status: cancelled ? 'cancelled' : 'failed',
+        speed: 0,
+        message: error instanceof Error ? error.message : String(error),
+        conflictReport:
+          !cancelled && error instanceof PluginConflictError ? error.report : undefined,
+        conflictPreview:
+          !cancelled && error instanceof PluginConflictError ? error.preview : undefined,
+      }
+      this.emit(cancelled ? 'cancelled' : 'failed')
+      throw error
     }
   }
   async cancel(): Promise<void> {
-    if (!this.fullUpgrade) {
-      // 发出下载取消信号并等待收尾，下载器停写未确认时保留错误给调用方。
-      this.abort?.abort()
-      await this.upgradePreview?.cancel()
-      await this.running?.catch(error => {
-        // 取消流程忽略普通下载失败，但继续传播无法确认停写的错误。
-        if (error instanceof DownloadWriterUnconfirmed) throw error
-      })
-      return
-    }
+    if (this.fullUpgrade) return this.cancelUpgrade(this.fullUpgrade)
+    // 发出下载取消信号并等待收尾，下载器停写未确认时保留错误给调用方。
+    this.abort?.abort()
+    await this.upgradePreview?.cancel()
+    await this.running?.catch(error => {
+      // 取消流程忽略普通下载失败，但继续传播无法确认停写的错误。
+      if (error instanceof DownloadWriterUnconfirmed) throw error
+    })
+  }
+  private async cancelUpgrade(upgrade: FullUpgrade) {
     // 安装器开始创建后只等待结果，取消和关窗都不能再撤销交接。
     if (this.preparation?.launching || this.installing) {
       await this.running
@@ -616,35 +775,26 @@ export class AppUpdateService {
     const snapshot = this.snapshot
     await this.running
     if (this.snapshot !== snapshot) return
-    await this.fullUpgrade.cancel()
+    await upgrade.cancel()
     if (this.snapshot !== snapshot) return
     this.snapshot = { ...initial(), status: 'cancelled' }
     this.emit('cancelled')
   }
-  async switchToCnb() {
-    if (!this.fullUpgrade) {
-      // 换源仅停止当前下载阶段；同一在途流程负责保存来源、重新预检及最终结果。
-      if (
-        !this.downloadAbort ||
-        this.snapshot.status !== 'downloading' ||
-        this.snapshot.source !== 'GitHub'
-      )
-        throw new Error('没有可切换的更新下载')
+  async switchToCnb(): Promise<void> {
+    // 换源仅停止当前下载阶段；同一在途流程负责保存来源、重新预检及最终结果。
+    const { source, status, preparation } = this.snapshot
+    const downloading = preparation
+      ? preparation.phase === 'preparing' && preparation.download === 'downloading'
+      : status === 'downloading'
+    if (!this.downloadAbort || !downloading || source !== 'GitHub')
+      throw new Error('没有可切换的更新下载')
+    if (preparation) this.progress({ download: 'switchingSource' })
+    else {
       this.snapshot = { ...this.snapshot, status: 'switchingSource', speed: 0 }
       this.emit('progress')
-      this.downloadAbort.abort(SWITCH_SOURCE)
-      await this.running
-      return
     }
-    if (
-      this.snapshot.preparation?.phase !== 'preparing' ||
-      this.snapshot.source !== 'GitHub' ||
-      this.snapshot.preparation.download !== 'downloading' ||
-      !this.downloadAbort
-    )
-      throw new Error('没有可切换的更新下载')
-    this.progress({ download: 'switchingSource' })
     this.downloadAbort.abort(SWITCH_SOURCE)
+    if (!preparation) await this.running
   }
   async install(backend: BackendService): Promise<void> {
     // 在第一次等待前取得安装资格，并跟踪整段安装准备供退出流程等待。

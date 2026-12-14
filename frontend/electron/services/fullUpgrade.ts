@@ -4,18 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { parse } from 'smol-toml'
-import {
-  normalizeAppVersion,
-  projectVersion,
-  readUpdateTargetDependencies,
-  releaseIdentity,
-} from './appUpdateRelease'
-import type {
-  AppUpdateSettings,
-  UpgradeConfirmation,
-  UpgradeReview,
-  UpgradeTasks,
-} from './appUpdateTypes'
+import { normalizeAppVersion, readUpgradeRelease } from './appUpdateService'
+import { readDrain, taskCounts } from './upgradePreparation'
+import type { AppUpdateSettings, UpgradeConfirmation, UpgradeReview } from './appUpdateTypes'
 import type { PluginPreviewService } from './pluginPreviewService'
 import type { BackendService } from './backendService'
 import {
@@ -43,39 +34,6 @@ function blocked(message: string) {
     retryable: false,
     conflicts: [],
   })
-}
-
-export async function readDrain(base: string, signal?: AbortSignal) {
-  const res = await fetch(new URL('/api/core/change-drain', base), {
-    redirect: 'error',
-    signal: signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
-      : AbortSignal.timeout(10000),
-  })
-  if (!res.ok) throw new Error('无法读取在途任务，请重试')
-  return res.json()
-}
-
-export function taskCounts(data: UpgradeTasks): UpgradeTasks {
-  const {
-    instanceId,
-    creatingCount,
-    runningCount,
-    finishingCount,
-    activeTriggerCount,
-    activeCommunitySignCount,
-  } = data
-  const counts = {
-    creatingCount,
-    runningCount,
-    finishingCount,
-    activeTriggerCount,
-    activeCommunitySignCount,
-  }
-  if (!Object.values(counts).every(n => Number.isSafeInteger(n) && n >= 0))
-    throw new Error('在途任务状态不完整')
-  if (typeof instanceId !== 'string' || !instanceId) throw new Error('后端没有返回实例标识')
-  return { instanceId, ...counts }
 }
 
 async function readTasks(base: string, signal: AbortSignal) {
@@ -121,14 +79,7 @@ export class FullUpgrade {
   async open(version: string, settings: AppUpdateSettings['settings'], signal: AbortSignal) {
     const appVersion = normalizeAppVersion(version)
     const originAppVersion = this.origin(appVersion)
-    const identity = await releaseIdentity(appVersion, settings, signal)
-    const host = await readUpdateTargetDependencies(
-      identity.targetSourceCommit,
-      projectVersion(appVersion),
-      settings,
-      signal,
-      true
-    )
+    const { identity, host } = await readUpgradeRelease(appVersion, settings, signal)
     const core = parse(host.core ?? '').project as { name?: string; version?: string } | undefined
     if (
       !core?.name ||
