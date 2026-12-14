@@ -330,7 +330,14 @@ async function solvePlan(
       uninstallConflictReport(operationId, preview.uninstallConflicts, preview.plugins)
     )
   const { plugins, solverInput } = preview
-  if (reuse) return { ...reuse, plugins, target: solverInput.target }
+  if (reuse)
+    return {
+      prepare: async () => reuse.candidate,
+      wheels: reuse.candidate.wheels,
+      lockSha256: reuse.lockSha256,
+      plugins,
+      target: solverInput.target,
+    }
   if (stagedSourceDir) {
     const ensured = await runtime.run(['environment', 'ensure'])
     if (!ensured.success || ensured.protocolErrors.length) throw runtimeStartupFailure(ensured)
@@ -345,30 +352,37 @@ async function solvePlan(
     if (solved.conflictReport) return conflict(solved.conflictReport)
     throw runtimeStartupFailure(solved)
   }
-  const { lockSha256 } = solved.result.details
+  const { lockSha256, wheels } = solved.result.details
   if (
     solved.hello.operationId !== operationId ||
     solved.result.operationId !== operationId ||
     typeof lockSha256 !== 'string' ||
-    !HEX64_PATTERN.test(lockSha256)
+    !HEX64_PATTERN.test(lockSha256) ||
+    !Array.isArray(wheels)
   )
     throw startupHandoffFailure(
       'STARTUP_PRESET_CANDIDATE_INVALID',
-      '求解结果缺少对应操作的原生锁。'
+      '求解结果缺少对应操作的原生锁或发行包清单。'
     )
   const target = solverInput.target
   const expected = stagedSourceDir
     ? (session.manifest.target as RuntimeSolverInput['target'])
     : target
-  const candidate = await verifyStartupCandidate(
-    runtime,
-    { ...expected, sourceCommit: expected.targetSourceCommit ?? baseline.sourceCommit! },
-    operationId,
+  return {
+    prepare: () =>
+      verifyStartupCandidate(
+        runtime,
+        { ...expected, sourceCommit: expected.targetSourceCommit ?? baseline.sourceCommit! },
+        operationId,
+        lockSha256,
+        signal,
+        stagedSourceDir
+      ),
+    wheels: wheels as unknown[],
     lockSha256,
-    signal,
-    stagedSourceDir
-  )
-  return { candidate, lockSha256, plugins, target }
+    plugins,
+    target,
+  }
 }
 
 type Installation = {
@@ -462,6 +476,20 @@ async function prepareFirstRun({
     sdkVersion: preset.sdkVersion,
     sourceCommit: preset.sourceCommit,
   }
+  const collectPresetChanges = (wheels: readonly unknown[], allowReplacement: boolean) => {
+    const selected = selectedPluginWheels(wheels, preset.requestedInstalls)
+    const versions = new Map(selected.map(item => [item.packageName, item.version]))
+    if (versions.size !== selected.length)
+      throw startupHandoffFailure('STARTUP_PRESET_CANDIDATE_INVALID', '预置插件候选包含重复版本。')
+    const changes: string[] = []
+    for (const item of preset.requestedInstalls) {
+      const version = versions.get(item.packageName)
+      if (!version || (!allowReplacement && version !== item.version))
+        throw startupHandoffFailure('STARTUP_PRESET_CANDIDATE_INVALID', '预置插件与候选不一致。')
+      if (version !== item.version) changes.push(`${item.pluginName}  ${item.version} → ${version}`)
+    }
+    return { selected, changes }
+  }
   for (;;) {
     let lockSha256 = preset.lockSha256
     let candidate: Candidate
@@ -482,22 +510,24 @@ async function prepareFirstRun({
         signal
       )
       if (plan.report) return plan.report
-      candidate = plan.candidate
       lockSha256 = plan.lockSha256
+      const { changes } = collectPresetChanges(plan.wheels, true)
+      if (changes.length)
+        await requireConfirmation(
+          appRoot,
+          session,
+          confirm,
+          preset.appVersion,
+          changes,
+          'STARTUP_PRESET_CONFIRMATION_REQUIRED',
+          '预置插件替代方案尚未确认。',
+          signal
+        )
+      candidate = await plan.prepare()
     } else {
       candidate = await verifyStartupCandidate(runtime, preset, operationId, lockSha256, signal)
     }
-    const requestedInstalls = selectedPluginWheels(candidate.wheels, preset.requestedInstalls)
-    const versions = new Map(requestedInstalls.map(item => [item.packageName, item.version]))
-    if (versions.size !== requestedInstalls.length)
-      throw startupHandoffFailure('STARTUP_PRESET_CANDIDATE_INVALID', '预置插件候选包含重复版本。')
-    const changes: string[] = []
-    for (const item of preset.requestedInstalls) {
-      const version = versions.get(item.packageName)
-      if (!version || (!replan && version !== item.version))
-        throw startupHandoffFailure('STARTUP_PRESET_CANDIDATE_INVALID', '预置插件与候选不一致。')
-      if (version !== item.version) changes.push(`${item.pluginName}  ${item.version} → ${version}`)
-    }
+    const { selected: requestedInstalls } = collectPresetChanges(candidate.wheels, replan)
     const check = await checkCandidateYanks(
       {
         ...resolveSolverPython(config),
@@ -530,21 +560,8 @@ async function prepareFirstRun({
         releaseEvidence(metadata)
       )
     }
-    if (changes.length)
-      await requireConfirmation(
-        appRoot,
-        session,
-        confirm,
-        preset.appVersion,
-        changes,
-        'STARTUP_PRESET_CONFIRMATION_REQUIRED',
-        '预置插件替代方案尚未确认。',
-        signal
-      )
-    else {
-      await ensureInstallerIdle(appRoot)
-      session.assertCurrent()
-    }
+    await ensureInstallerIdle(appRoot)
+    session.assertCurrent()
     session.update({
       stage: 'backing_up',
       failureEvidence: releaseEvidence(metadata),
@@ -684,10 +701,10 @@ async function prepareUpgrade(
       reuse
     )
     if (plan.report) return plan.report
-    const { candidate, plugins } = plan
-    const requestedInstalls = selectedPluginWheels(candidate.wheels, plugins)
-    const changes = reviewPluginChanges(plugins, requestedInstalls, confirmedUninstalls)
-    const check = await checkCandidateYanks(queries, metadata, requestedInstalls, signal)
+    const { plugins } = plan
+    const plannedInstalls = selectedPluginWheels(plan.wheels, plugins)
+    const changes = reviewPluginChanges(plugins, plannedInstalls, confirmedUninstalls)
+    const check = await checkCandidateYanks(queries, metadata, plannedInstalls, signal)
     if (check instanceof OperationFailure) return repair(check, 'query_incomplete')
     if (check === 'yanked') {
       // 只在换入前重算。先撤销旧锁的效力，保留原升级区间、用户选择与撤包证据。
@@ -723,6 +740,8 @@ async function prepareUpgrade(
         '升级尚未确认。',
         signal
       )
+    const candidate = await plan.prepare()
+    const requestedInstalls = selectedPluginWheels(candidate.wheels, plugins)
     await ensureInstallerIdle(appRoot)
     session.update({
       stage: 'backing_up',
@@ -985,22 +1004,24 @@ export async function resumePluginChange(
           )
           const plan = await solvePlan(runtime, session, preview, baseline, metadata, signal)
           if (plan.report) return plan.report
-          const selected = selectedPluginWheels(plan.candidate.wheels, plan.plugins)
+          const planned = selectedPluginWheels(plan.wheels, plan.plugins)
           await requireConfirmation(
             appRoot,
             session,
             confirm,
             target.appVersion,
-            reviewPluginChanges(plan.plugins, selected, confirmedUninstalls),
+            reviewPluginChanges(plan.plugins, planned, confirmedUninstalls),
             'STARTUP_REPAIR_CONFIRMATION_REQUIRED',
             '修复尚未确认。',
             signal
           )
+          const candidate = await plan.prepare()
+          const selected = selectedPluginWheels(candidate.wheels, plan.plugins)
           session.update({
             target: plan.target,
             userDecisions: confirmedPlan(confirmedUninstalls),
             lock: candidateLock(operationId, plan.lockSha256),
-            candidate: candidateRecord(plan.candidate, selected),
+            candidate: candidateRecord(candidate, selected),
           })
         }
         const decisions = session.manifest.userDecisions as { confirmedAt?: string }

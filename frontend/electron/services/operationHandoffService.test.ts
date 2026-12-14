@@ -333,7 +333,7 @@ describe('安装与换入', () => {
         })
         version = '0.1.5'
         fs.writeFileSync(lock, version)
-        return success({ lockSha256: sha256(version) })
+        return success({ lockSha256: sha256(version), wheels: [{ package: name, version }] })
       }),
       withOperationLease,
       run: vi.fn(async (argv: string[]) =>
@@ -571,7 +571,15 @@ describe('安装与换入', () => {
                 retryable: false,
               },
             }
-          : successFor(input.operationId, { lockSha256 })
+          : successFor(input.operationId, {
+              lockSha256,
+              wheels: [
+                {
+                  package: 'auto-mas-example',
+                  version: revoked && scenario === 'replan' ? '1.1.0' : '1.0.0',
+                },
+              ],
+            })
       ),
       withOperationLease,
       run: vi.fn(async (argv: string[]) => {
@@ -810,6 +818,8 @@ describe('安装与换入', () => {
     }
     if (scenario === 'cancel') {
       expect(report?.retryable).toBe(true)
+      expect(runtime.prepareCandidate).not.toHaveBeenCalled()
+      expect(runtime.verifyCandidate).not.toHaveBeenCalled()
       expect(runtime.operation.mock.calls.flat()).not.toContain('backup-quiescent')
       return
     }
@@ -1050,7 +1060,7 @@ describe('故障报告与插件恢复', () => {
         success({ healthy: true, version: target.appVersion, commit: baseline.sourceCommit })
       ),
       baselineDigest: vi.fn(async () => success(baseline)),
-      solveCandidate: vi.fn(async () => success({ lockSha256: lock.sha256 })),
+      solveCandidate: vi.fn(async () => success({ lockSha256: lock.sha256, wheels })),
       prepareCandidate: vi.fn(async () => success({ ...candidate, operationId: id })),
       verifyCandidate: vi.fn(async () =>
         success({
