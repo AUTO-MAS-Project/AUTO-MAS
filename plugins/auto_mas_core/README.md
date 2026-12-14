@@ -1,16 +1,22 @@
 <!-- auto-mas:i18n
 {
   "display_name_i18n": {
+    "de_DE": "AUTO-MAS-Kern",
+    "sv_SE": "AUTO-MAS-kärna",
     "zh_TW": "AUTO-MAS 核心",
     "zh_CN": "AUTO-MAS 核心",
     "en": "AUTO-MAS Core"
   },
   "description_i18n": {
+    "de_DE": "Kern-Plugin von AUTO-MAS und SDK für die Plugin-Entwicklung.",
+    "sv_SE": "AUTO-MAS kärnplugin och SDK för pluginutveckling.",
     "zh_TW": "AUTO-MAS 核心系統外掛與開發者 SDK",
     "zh_CN": "AUTO-MAS 核心系统插件与开发者 SDK",
     "en": "AUTO-MAS core system plugin and developer SDK"
   },
   "tags_i18n": {
+    "de_DE": ["Kern","SDK"],
+    "sv_SE": ["Kärna","SDK"],
     "zh_TW": ["核心","SDK"],
     "zh_CN": [
       "核心",
