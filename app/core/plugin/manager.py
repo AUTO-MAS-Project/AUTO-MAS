@@ -220,6 +220,9 @@ class _PluginManager:
         self._held_back: frozenset[str] = frozenset()
         # 启动时单个插件加载或启用失败的摘要（插件 ID → 异常），供业务就绪核对必需插件。
         self.startup_errors: dict[str, str] = {}
+        # 本次启动才登记进注册表的插件（插件 ID）：原注册表里没有记录，也就没有用户的
+        # 停用意图，存量配置要求它时由业务就绪核对前按接手方式启用。
+        self.discovered_plugins: frozenset[str] = frozenset()
 
     def trigger_owner(self, entry: ConfigEntry) -> UUID | None:
         """从插件记录、专属配置及游戏或脚本声明中确定配置节点所属插件，未归属插件时返回 None。"""
@@ -330,6 +333,7 @@ class _PluginManager:
         """登记 core → discover.refresh → load → 按 ``enabled`` DFS 启用。"""
         async with self._hold():
             site = uv_tool.site_dir(activate=False)
+            from app.core.config import Config
             from app.plugin.uv.environment import (
                 active_plugin_discovery_mode,
                 apply_pending,
@@ -339,6 +343,9 @@ class _PluginManager:
 
             managed = active_plugin_discovery_mode() == "managed_venv"
             minimums = self._startup_minimums()
+            known = {
+                record.info.plugin_name for record in Config.plugin_registry.values()
+            }
             if not managed:
                 uv_tool.ensure()
                 installation = read_installation()
@@ -360,7 +367,6 @@ class _PluginManager:
                     requirements["libraries"] = libraries
                 await uv_tool.prepare_environment(**requirements)
                 uv_tool.site_dir()
-            from app.core.config import Config
 
             src = Config.source_path / "plugins" / "auto_mas_core" / "src"
             # SDK 源码属于进程初始化环境，供本地与已安装插件共享同一类型协议。
@@ -420,7 +426,14 @@ class _PluginManager:
                 if not managed and not is_development_environment()
                 else None
             )
+            self.discovered_plugins = frozenset(
+                name
+                for record in Config.plugin_registry.values()
+                if (name := record.info.plugin_name) and name not in known
+            )
             # 现有配置仍依赖旧声明时，须在导入前确认升级就绪；否则中止并保留原配置。
+            # 低于下限的专项一并列进缺包清单（version_mismatch），修复页能拿到具体插件。
+            below: list[tuple[PluginRecord, PluginPrecheckError]] = []
             for name in minimums:
                 record = self._record_by_plugin_id(name)
                 if (
@@ -428,7 +441,16 @@ class _PluginManager:
                     and record.info.source == "installed"
                     and record._project_dir is not None
                 ):
-                    self._check_config_signal_adapter_version(name, record.info.version)
+                    try:
+                        self._check_config_signal_adapter_version(
+                            name, record.info.version
+                        )
+                    except PluginPrecheckError as error:
+                        below.append((record, error))
+            if below:
+                raise self._below_minimum_error([record for record, _ in below]) from (
+                    below[0][1]
+                )
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
@@ -2135,6 +2157,29 @@ class _PluginManager:
             )
 
     @staticmethod
+    def _below_minimum_error(records: list[PluginRecord]) -> Exception:
+        """存量配置要的专项启动时仍低于迁移期下限：按 version_mismatch 汇总成缺包清单。"""
+        from app.core.business_readiness import MissingPlugin
+        from app.core.config.upgrade import _minimum_version
+        from app.core.plugin.required import missing_plugins_error
+
+        missing = []
+        for record in records:
+            name = record.info.plugin_name
+            minimum = _minimum_version(name)
+            missing.append(
+                MissingPlugin(
+                    plugin_name=name,
+                    package_name=record.info.package_name or None,
+                    required_version=f">={minimum}" if minimum else None,
+                    installed_version=record.info.version or None,
+                    reason="version_mismatch",
+                    source="config",
+                )
+            )
+        return missing_plugins_error(missing)
+
+    @staticmethod
     def _startup_minimums() -> dict[str, Version]:
         """存量配置要的专项插件里带版本下限的那些；读不了配置时按没有处理。"""
         from app.core.config import Config
@@ -2508,3 +2553,8 @@ class _PluginManager:
     def initialized(self) -> bool:
         """返回插件管理器是否已经完成宿主初始化。"""
         return self._initialized
+
+    @property
+    def held_back(self) -> frozenset[str]:
+        """本次启动因版本低于存量配置要求而不启用的插件（插件 ID）。"""
+        return self._held_back

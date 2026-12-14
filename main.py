@@ -402,22 +402,24 @@ def main():
             """初始化插件操作与统一下载中心，加载插件并接入专项任务展开器。"""
             from app.core import Downloads, Plugin
 
-            config_manager.initialize_triggers(
-                BackgroundTaskManager,
-                max_running=Config.setting.plugin.max_operations,
-                resolve_owner=Plugin.trigger_owner,
-            )
-            options = Config.setting.download
-            Downloads.initialize(
-                directory=Config.data_path / "downloads",
-                max_running=options.max_running,
-                attempts=options.attempts,
-                retry_delay=options.retry_delay,
-                background=BackgroundTaskManager,
-            )
+            # 调用方已把整个插件准备记为 plugin_load；触发器与下载中心不是插件，失败归
+            # business_start（最内层阶段优先）。
+            with business_stage("business_start"):
+                config_manager.initialize_triggers(
+                    BackgroundTaskManager,
+                    max_running=Config.setting.plugin.max_operations,
+                    resolve_owner=Plugin.trigger_owner,
+                )
+                options = Config.setting.download
+                Downloads.initialize(
+                    directory=Config.data_path / "downloads",
+                    max_running=options.max_running,
+                    attempts=options.attempts,
+                    retry_delay=options.retry_delay,
+                    background=BackgroundTaskManager,
+                )
             app.state.business_message = "正在检查并升级插件，完成后加载配置"
-            with business_stage("plugin_load"):
-                await Plugin.initialize()
+            await Plugin.initialize()
             app.state.business_message = "正在加载业务配置"
             TaskManager.plugin_expander = Plugin.resolve_script_expander
 
@@ -519,9 +521,11 @@ def main():
                             logger.opt(exception=True).debug("准备升级前备份失败")
                             backup_warning = "backup_failed"
                     if upgrade_backup is not None:
-                        guarded = await asyncio.to_thread(
-                            upgrade_backup.begin_migration
-                        )
+                        # 记下迁移边界失败时迁移无法开始，按配置迁移阶段结算。
+                        with business_stage("config_migration"):
+                            guarded = await asyncio.to_thread(
+                                upgrade_backup.begin_migration
+                            )
                         if not guarded:
                             logger.info("升级备份状态暂不可写，已使用独立迁移标记")
                             backup_warning = "backup_failed"
@@ -634,11 +638,8 @@ def main():
                 failure = settle_business_failure(error, operation_id=operation_id)
                 app.state.business_failure = failure
                 app.state.background_status = "failed"
-                app.state.background_error = (
-                    failure.message
-                    if isinstance(error, BusinessStartupError)
-                    else f"{type(error).__name__}: {error}"
-                )
+                # 与结算摘要同一上限：异常正文可能很长，健康响应整体不能超过 64 KiB。
+                app.state.background_error = failure.message
                 logger.exception(
                     f"后台初始化失败（{failure.stage}/{failure.code}）: "
                     f"{app.state.background_error}"

@@ -390,15 +390,13 @@ class AppConfig:
     async def init_config(self, *, prepare_plugins=None) -> None:
         """初始化配置管理"""
 
-        from app.core.plugin.required import managed_plugin_environment
-
         # check_data 创建数据版本库，后续启动沿用该库，不再尝试安装默认插件。
-        # 受管环境的预置插件由 Runtime 批次换入，业务进程不自行下载。
+        # 受管环境的预置插件由 Runtime 批次换入：这里只加载并启用已装好的预置插件，
+        # 缺的不在进程内下载（install_adapter_plugin 的受管分支），按警告跳过。
         first_start = (
             prepare_plugins is not None
             and not self.database_path.exists()
             and not any(self.config_path.iterdir())
-            and not managed_plugin_environment()
         )
         # 插件准备在 check_data 内层记为 plugin_load；数据版本、迁移、激活与落盘归
         # config_migration。之后的自启、防休眠等系统设置失败归 business_start。

@@ -308,6 +308,44 @@ async def test_managed_startup_never_installs_in_process(monkeypatch):
     assert error.missing[0].required_version == f">={MAA_MINIMUM}"
 
 
+@pytest.mark.asyncio
+async def test_managed_startup_does_not_require_inferred_hsr_engines(
+    tmp_path, monkeypatch
+):
+    """受管 v2.2 接手 HSR：按托管路径推断的引擎缺失只记警告，托管插件仍按必需核对。"""
+    from app.core import Config, Plugin
+    from app.core.config import upgrade
+
+    async def forbidden_install(*args, **kwargs):
+        raise AssertionError("受管启动不得在进程内装包")
+
+    uid = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a401"
+    io.write_file(
+        tmp_path / "scripts.yaml",
+        {
+            "order": [{"uid": uid, "type": "HSRConfig"}],
+            "data": {uid: {"Info": {"M7APath": "D:/M7A", "SRAPath": "D:/SRA"}}},
+        },
+    )
+    required = upgrade.required_adapter_plugins(tmp_path)
+    assert upgrade.HSR_ENGINE_PLUGINS <= required.keys(), required
+
+    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OPERATION_ID)
+    monkeypatch.setattr(Plugin, "install", forbidden_install)
+    monkeypatch.setattr(
+        type(Config.plugin_registry), "by_name", lambda self, name: None
+    )
+    with pytest.raises(BusinessStartupError) as raised:
+        await upgrade.install_adapter_plugins(required)
+    assert [(item.plugin_name, item.reason) for item in raised.value.missing] == [
+        ("hsr_adapter", "not_installed")
+    ]
+    # 只缺引擎时不拦启动。
+    await upgrade.install_adapter_plugins(
+        {name: required[name] for name in upgrade.HSR_ENGINE_PLUGINS}
+    )
+
+
 def _write_solver_input(app_root: Path, requirements: list[str]) -> None:
     operation = app_root / "runtime-state" / "operations" / OPERATION_ID
     operation.mkdir(parents=True)

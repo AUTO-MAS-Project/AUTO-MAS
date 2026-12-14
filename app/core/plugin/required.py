@@ -285,6 +285,45 @@ def missing_plugins_error(missing: list[MissingPlugin]) -> BusinessStartupError:
     )
 
 
+async def enable_discovered_required_plugins(config_path: Path) -> None:
+    """存量配置要求、本次启动才登记进注册表的插件，按旧档接手的方式加载并启用。
+
+    原注册表里没有记录就没有用户的停用意图（例如注册表缺了这一条的 v2.3 旧档，补包后
+    重启）；用户停用过的插件不在此列，照常按 disabled 报告。版本不满足或因低于下限
+    本轮不启用的插件留给核对报告。加载或启用失败按插件汇总进缺包清单。
+    """
+    from app.core import Config, Plugin
+    from app.core.config.upgrade import install_adapter_plugins
+
+    if not Plugin.initialized or not Plugin.discovered_plugins:
+        return
+    records = list(Config.plugin_registry.values())
+    targets: dict[str, str] = {}
+    for item in collect_required_plugins(config_path, operation_requirements=()):
+        name = item.plugin_name
+        if (
+            item.source != "config"
+            or name not in Plugin.discovered_plugins
+            or name in Plugin.held_back
+            or name in targets
+        ):
+            continue
+        record = _find(records, item)
+        if (
+            record is None
+            or record.info.state == PluginState.ENABLED
+            or record._project_dir is None
+            or (
+                record.info.source == "installed"
+                and not _satisfies(item.specifier, record.info.version)
+            )
+        ):
+            continue
+        targets[name] = item.package_name or record.info.package_name
+    if targets:
+        await install_adapter_plugins(targets)
+
+
 def ensure_required_plugins(config_path: Path, data_root: Path) -> None:
     """配置激活前确认必需插件均已加载并启用，否则按插件加载阶段失败。"""
     from app.core import Config, Plugin

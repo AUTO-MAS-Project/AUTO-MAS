@@ -185,8 +185,13 @@ async def upgrade_data(
                 await prepare_runtime()
             await install_adapter_plugins(required)
             if prepare_runtime is not None:
-                from app.core.plugin.required import ensure_required_plugins
+                from app.core.plugin.required import (
+                    enable_discovered_required_plugins,
+                    ensure_required_plugins,
+                )
 
+                # 本次才登记的必需插件没有用户停用意图，先按接手方式启用。
+                await enable_discovered_required_plugins(config.config_path)
                 # 激活前确认必需插件都已就绪，缺包按插件加载失败，不当作配置损坏。
                 ensure_required_plugins(config.config_path, config.work_path)
         if version != "v2.3":
@@ -1297,6 +1302,9 @@ MAAFW_FAMILY_PLUGINS = frozenset({"maafw_adapter", "m9a_adapter", "mss_adapter"}
 # 宿主内置托管要的库：托管类型 → 需求。它们不是插件，不进注册表，只随启动前的共享环境
 # 准备装进插件环境；只写下限，和依赖同一个库的插件按各自范围共存。
 _HOST_LIBRARIES: dict[str, str] = {}
+
+# 按 HSR 托管里填的路径推断的引擎插件：不接手托管类型，缺了不妨碍配置激活。
+HSR_ENGINE_PLUGINS = frozenset({"hsr_m7a", "hsr_sra"})
 # [迁移期，后续移除] 旧配置钩子切换为模型信号期间的额外版本下限。
 # 配套插件迁移及支持基线切换完成后，与专用查询、检查及下限合并逻辑一起移除。
 _CONFIG_SIGNAL_ADAPTER_VERSIONS = {
@@ -1444,7 +1452,8 @@ BELOW_MINIMUM_FAILED = "插件版本过低，升级没有完成"
 async def install_adapter_plugins(required: dict[str, str]) -> None:
     """在领域集合激活前复用插件安装及启用入口，失败时中止配置升级。
 
-    受管启动不在进程内装包：缺的插件全部列出后按插件加载阶段一次失败。
+    受管启动不在进程内装包：缺的插件全部列出后按插件加载阶段一次失败；按托管路径推断
+    的 HSR 引擎不算必需插件，缺了只记警告。
     已装好的插件加载或启用失败时，按插件 ID 记为 load_failed / not_enabled（errorType
     只带异常类型名），汇总后一次失败，修复页能拿到具体插件。
     普通启动仍在进程内补装，装包本身失败的异常不并入缺包清单，按插件加载阶段失败且没有
@@ -1453,7 +1462,10 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
     装后仍未登记也抛 RuntimeError。
     """
     from app.core.business_readiness import BusinessStartupError
-    from app.core.plugin.required import missing_plugins_error
+    from app.core.plugin.required import (
+        managed_plugin_environment,
+        missing_plugins_error,
+    )
 
     missing = []
     cause: BaseException | None = None
@@ -1463,6 +1475,10 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
         except BusinessStartupError as error:
             if not error.missing:
                 raise
+            if name in HSR_ENGINE_PLUGINS and managed_plugin_environment():
+                # 受管启动不补装引擎；它不接手托管类型，与必需插件核对一致，不拦启动。
+                logger.warning(f"HSR 引擎插件 {package} 未就绪，可在插件中心补装")
+                continue
             missing.extend(error.missing)
             # 汇总后保留首个插件的原异常作原因，日志仍能看到正文。
             cause = cause or error.__cause__
