@@ -458,9 +458,9 @@ export class BackendService {
         AUTO_MAS_START_REASON: options?.startReason,
         // 补跑基准只来自更新前封口记下的游标；系统休眠恢复时刻另走 AUTO_MAS_SYSTEM_RESUME。
         AUTO_MAS_TIMED_RESUME_FROM: options?.timedResumeFrom,
-        ...operationEnv,
-        // 还原只由停稳阶段执行，业务后端不能继承还原指令。
+        // 仅允许本次交接显式传入还原清单，避免继承宿主进程残留环境。
         AUTO_MAS_RESTORE_MANIFEST: undefined,
+        ...operationEnv,
         AUTO_MAS_RUNTIME_DEFER_BUSINESS_START: '1',
         AUTO_MAS_UPGRADE_BACKUP_TOKEN: upgradeBackupToken,
         AUTO_MAS_DESKTOP_VERSION: resolveUpgradeBackupVersion(config.mode),
@@ -486,6 +486,7 @@ export class BackendService {
         return {
           success: false,
           error: '当前 Runtime 无法安全接管更新，请安装与此版本配套的完整安装包后重试',
+          startupBlocked: true,
           retryable: false,
         }
       }

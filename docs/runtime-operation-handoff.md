@@ -48,8 +48,6 @@
 
 ## 2. 统一操作编号、精简目录布局与 `active.json` 契约（C24）
 
-覆盖安装后的启动接管可以用 Runtime 的 `workspace stage --version <版本> --release-commit <安装收据提交> --operation-id <ULID>` 暂存固定源码。候选目录仍按同一操作编号分配，停稳备份完成后才换入现役源码和环境。
-
 ### 2.1 操作编号（`operationId`）
 
 - 统一使用 **26 位大写 Crockford Base32 ULID**（字符集 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`，排除 `I/L/O/U`，首字符 `<= '7'`）。
@@ -147,7 +145,7 @@
   - `AUTO_MAS_OPERATION_ID`：当前 26 位 ULID；
   - `AUTO_MAS_START_REASON`：严格限定为 T03 `app/core/lifecycle.py` 已冻结的 3 项枚举 **`"normal" | "restart" | "update_restart"`**（严禁注入未定义字面量导致启动校验失败）；
   - `AUTO_MAS_TIMED_RESUME_FROM`：带时区的 UTC RFC 3339 基准时间（供 T03 补算停接单窗口）；
-  - `AUTO_MAS_RESTORE_MANIFEST`：普通插件批次或同 SDK 热更回退时直接指向 `<app-root>/runtime-state/operations/active.json`（Python 仅只读其中的 `backup` 归档路径与 SHA-256），仅传给负责还原的进程。已还原的数据不得在启动业务后端时再次覆盖。
+  - `AUTO_MAS_RESTORE_MANIFEST`：普通插件批次或同 SDK 热更回退时直接指向 `<app-root>/runtime-state/operations/active.json`（Python 仅只读其中的 `backup` 归档路径与 SHA-256），指示旧后端在导入 `Config` 与预读 `setting.yaml` 之前执行还原。
 - **业务就绪结算红线**：仅在 Python 业务启动、必需插件加载与配置迁移全部完成后上报业务就绪，Electron 才允许推进 `initializedVersion`、`lastSuccessfulAppVersion` 并清理 `preservedPrevious`。
 
 ### 3.4 对接已合入 T02（`#2437` / PR `#2428`）与退出码分离
@@ -184,11 +182,10 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
 - **关键双时点**：**`backup.completedAt` (`2026-12-07T02:01:10Z`) `<` `oldBackend.exitedAt` (`2026-12-07T02:01:14Z`)**；停稳后 Runtime 核对确认备份有效（`verifiedAtStop = "reused"`，失效时才在停稳态重备为 `"rebacked_up"`）。
 - **普通插件批次 / 同 SDK 热更失败恢复与数据读取顺序（严格对齐 `#2435` 流程图 2）**：
   1. Runtime 停止启动失败的新后端实例并确认进程退出；
-  2. Electron 先写入 `rolling_back / in_progress` 和 `failureEvidence.rollbackYanksStatus: "pending"`。仅此离线阶段允许恢复含撤包的旧环境，仍须核验进程、目录身份与同批备份。Runtime 换回 `preservedPrevious` 保留的旧环境（同 SDK 热更同时换回旧源码，并由 Electron 将失败提交追加至 `skipped-commits.json`）；
-  3. 核验 `recover` 回执与同批还原清单。若 Runtime 已确认 `dataRestored: true`，跳过解压。否则用旧环境 Python 隔离执行随桌面端发布的 `operation_restore.py`，通过 `AUTO_MAS_RESTORE_MANIFEST` 在停稳状态下还原 `config/`、`data/`、`history/`。
-  4. 用 `yanks --registry` 复核还原后的注册表。查询不完整或仍含撤包时保留操作与备份，进入无后端修复。查询期间在 `failureEvidence.restoredArchiveSha256` 记录已还原的归档摘要，重试时复核同一操作与归档，避免重复解压。业务启动前清除此记录。
-  5. 撤包阻断时，允许按已还原的注册表和旧源码预览卸载。用户确认后保留回退记录，另建现役环境修复操作，重新核验基线和备份。
-  6. 复核通过后携带 `AUTO_MAS_OPERATION_ID` 启动旧后端，不再下发还原指令。等待业务就绪后结算。
+  2. Runtime 换回 `preservedPrevious` 保留的旧环境（同 SDK 热更同时换回旧源码，并由 Electron 将失败提交追加至 `skipped-commits.json`）；
+  3. Runtime 拉起旧环境 Python 进程，经 `AUTO_MAS_RESTORE_MANIFEST` 指向 `<app-root>/runtime-state/operations/active.json` 传入同批备份归档摘要；
+  4. **旧后端 Python 在导入 `Config` 与预读 `setting.yaml` 之前**，按 `active.json.backup` 核验并还原同批 `config/`、`data/`、`history/` 三个数据目录；
+  5. 还原完成后旧后端正常加载配置、初始化插件并重新验证业务就绪（若恢复仍失败则进入无后端修复页）。
 
 ### 4.3 路径 B：启动接管 / 整包升级（`startup-handoff-success.json`）
 
@@ -210,16 +207,12 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
 
 1. **最前置降级阻断（独立于 `active.json` 解析）**：读取 `<data-root>/config/frontend_config.json` 的权威 `initializedVersion`；只要 `currentAppVersion < initializedVersion`，**无论磁盘是否存在 `active.json` 或其 `schemaVersion` 是否未知**，立即阻断启动、展示版本与修复入口、零删改现网环境（对照 `cases.downgradeBlocked`）。
 2. **协议版本与记录完整性核验**：若 `<app-root>/runtime-state/operations/active.json` 存在，先检查 `schemaVersion == 1` 且 `handoffProtocol == 1`；若未知或损坏则失败关闭，绝不删除或覆写 `active.json` 及 `runtime/candidates/`（对照 `cases.unknownProtocol`）。
-3. **旧操作与主进程身份辨认**：获取 `operation.lock` 后，若 `active.json` 记录的 `owner` PID 不存在，或启动时间不匹配且已记录的可执行路径也未命中（PID 复用），辨认为上次中断遗留操作并接管（对照 `cases.interruptedHandoffResume`）。
+3. **旧操作与主进程身份辨认**：获取 `operation.lock` 后，若 `active.json` 记录的 `owner` PID 不存在或进程启动时间不匹配（PID 复用），辨认为上次中断遗留操作并接管（对照 `cases.interruptedHandoffResume`）。
 4. **分阶段核对基线与磁盘真实身份**：
    - **换入前同主程序版本**：核对 6 项 `baseline` 指纹；若已装插件/环境/撤包基线漂移，废止旧候选并退回 `preparing` 重算与重新确认（对照 `cases.baselineDrifted`）。
    - **整包已覆盖、未换入**：若 `kind == "full_upgrade"` 且 `currentAppVersion == target.appVersion`，**必须先确认安装已完成（与覆盖期互斥已释放）且目标安装文件完整齐全**，再核对换入前 5 项旧环境基线匹配 `baseline`，全部通过才推进至 `backing_up`（对照 `cases.fullUpgradeInstalledTakeover`）；若安装仍在进行或目标安装不完整，只能等待或进入修复页，**严禁备份、换入或启动后端**（对照 `cases.installerIncompleteBlocksTakeover`）。
    - **换入中/换入后**：以磁盘真实环境与源码摘要对比 `candidate` / `preservedPrevious` 裁决已切入或未切入，避免误判为基线漂移。
 5. **无活跃记录且版本升高（直接运行安装器路径）**：若无 `active.json` 且 `currentAppVersion > initializedVersion`，按 `initializedVersion → currentAppVersion` 区间发起补装与求解。
-   - 基线读取使用前端随包的 `solver_input.py --baseline` 入口，解释器和求解模块仍来自已核验的环境与源码，旧版本无需支持新 CLI 参数。
-   - 首装预置被撤回时，使用已核验的预置求解输入加上排除项重算，复核实际版本并再次确认。首装在准备阶段失败且未产生现役环境、注册表或备份时，允许更高版本安装保留原记录并接管；旧源码按原提交核验后保存在 previous 目录。
-   - 已有安装的更高版本只能取代同一起点、尚未备份或换入的 `handoff_pending / waiting_handoff` 整包记录。持锁核对完整安装收据并确认原进程退出后，保留原始记录，按新安装操作号重算。旧锁、候选和卸载决定均不继承。
-   - 首装或整包交接未结束时暂停独立 Runtime 更新，以免改变安装收据绑定的二进制。换入前发现候选撤包时保留已确认卸载项与排除集，回到准备阶段重算，方案变化后重新确认。阶段为 `swapping` 时，只有 Runtime 明确返回 `swapUnstarted: true` 才能重算。插件批次将排除现役包后的新增请求保存在 `replanPackages`。换入后只能核验实际磁盘状态并续接或回退。
 
 ### 5.2 8 阶段确定性重试路由表
 

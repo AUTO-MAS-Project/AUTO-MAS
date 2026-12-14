@@ -84,14 +84,6 @@
     ],
     "extraResources": [
       {
-        "from": "../app",
-        "to": "startup",
-        "filter": [
-          "core/operation_restore.py",
-          "plugin/solver_input.py"
-        ]
-      },
-      {
         "from": "src/assets",
         "to": "assets",
         "filter": [

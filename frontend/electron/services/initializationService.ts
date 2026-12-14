@@ -454,6 +454,38 @@ export class InitializationService {
       signal.addEventListener('abort', stop, { once: true })
       try {
         const backend = this.backendService
+        const runInstalledCheck = async (
+          checkpoint?: { operationId: string; revision: string }
+        ): Promise<PluginConflictReport | 'reuse' | undefined> => {
+          const targetSdk =
+            sdk ??
+            (initializedVersion && compareVersions(initializedVersion, version) === 0
+              ? await readInstalledStartupSdk(this.appRoot, version)
+              : undefined)
+          if (!targetSdk) return 'reuse'
+          const checked = await checkInstalledEnvironment(
+            client,
+            config,
+            version,
+            targetSdk,
+            signal,
+            checkpoint
+          )
+          if (!checked) {
+            reuseInstalled?.()
+            return 'reuse'
+          }
+          if (checked.code !== 'STARTUP_INSTALLED_YANKED') return checked
+          const repair = await readStartupRepair(appRoot)
+          if (
+            !repair ||
+            repair.operationId !== checked.operationId ||
+            repair.report.code !== checked.code
+          )
+            return checked
+          const applied = await resumePluginChange(client, config, repair, signal, backend)
+          return applied === 'cancelled' ? checked : applied
+        }
         let report: PluginConflictReport | undefined
         if (preset) {
           const save = () => state!.save(version)
@@ -489,9 +521,13 @@ export class InitializationService {
           switch (handoff?.action) {
             case 'firstRunFailed':
             case 'restoreUpgrade':
-              return failure(
-                await recoverInterruptedInstallation(client, appRoot, dataRoot, handoff.checkpoint)
+              report = await recoverInterruptedInstallation(
+                client,
+                appRoot,
+                dataRoot,
+                handoff.checkpoint
               )
+              break
             case 'resumeHot':
               report = await resumeInterruptedCandidateSwap(
                 client,
@@ -528,39 +564,19 @@ export class InitializationService {
                 signal,
                 backend
               )
-              if (applied === 'cancelled')
-                return await this.checkManagedDesktopStartup(
-                  { version, initializedVersion },
-                  reuseInstalled
-                )
-              report = applied
+              if (applied === 'cancelled') {
+                const next = await runInstalledCheck()
+                if (next === 'reuse') return
+                report = next
+              } else report = applied
               break
             }
             default: {
-              if (!sdk) return
-              const checked = await checkInstalledEnvironment(
-                client,
-                config,
-                version,
-                sdk,
-                signal,
+              const next = await runInstalledCheck(
                 handoff?.action === 'checkInstalled' ? handoff.checkpoint : undefined
               )
-              if (!checked) {
-                reuseInstalled?.()
-                return
-              }
-              if (checked.code !== 'STARTUP_INSTALLED_YANKED') return failure(checked)
-              const repair = await readStartupRepair(appRoot)
-              if (
-                !repair ||
-                repair.operationId !== checked.operationId ||
-                repair.report.code !== checked.code
-              )
-                return failure(checked)
-              const applied = await resumePluginChange(client, config, repair, signal, backend)
-              if (applied === 'cancelled') return failure(checked)
-              report = applied
+              if (next === 'reuse') return
+              report = next
             }
           }
         }

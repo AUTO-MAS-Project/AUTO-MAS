@@ -196,9 +196,10 @@ const availableActions = computed(() => {
   const report = storedReport.value
   if (!report) return props.failureActions
   const actions = props.failureActions.filter(action => action.kind === 'open-log')
+  const latest = lastSolveReport.value ?? report
   if (confirmationId.value)
     actions.unshift({ kind: 'retry', labelKey: 'bootstrap.pluginConflict.confirmRepair' })
-  else if (report.retryable)
+  else if (latest.retryable)
     actions.unshift({ kind: 'retry', labelKey: 'bootstrap.init.step.retry' })
   return actions
 })

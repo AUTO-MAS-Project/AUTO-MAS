@@ -379,10 +379,7 @@ describe('Runtime 启动与退出', () => {
     const service = createService()
     mockSpawn()
     vi.stubEnv('AUTO_MAS_RESTORE_MANIFEST', 'inherited.json')
-    const startup = service.startForHandoff(
-      { AUTO_MAS_OPERATION_ID: operationId, AUTO_MAS_RESTORE_MANIFEST: 'stale.json' },
-      false
-    )
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
     const candidate = await waitForSpawn()
     expect(spawnedEnv()).not.toHaveProperty('AUTO_MAS_RESTORE_MANIFEST')
     expect(spawnedEnv()).not.toHaveProperty('AUTO_MAS_TIMED_RESUME_FROM')

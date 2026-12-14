@@ -2,7 +2,12 @@ import { lstat } from 'node:fs/promises'
 import { linkSync, lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { OperationFailure, OperationHandoff } from './operationHandoffService'
+import {
+  HEX64_PATTERN,
+  OperationFailure,
+  OperationHandoff,
+  SHA256_DIGEST_PATTERN,
+} from './operationHandoffService'
 import { type RuntimeClient, type RuntimeRunResult } from './runtime/client'
 import { type RuntimeLaunchConfig } from './runtime/launchConfig'
 import { type StartupInstalledPreset } from './startupInstalledPreset'
@@ -93,30 +98,20 @@ export async function prepareInstalledCandidate(
   runtime: InstalledStartupRuntime,
   config: RuntimeLaunchConfig,
   preset: StartupInstalledPreset,
-  previousCommit: string | undefined,
   handoff: OperationHandoff,
   signal: AbortSignal,
   assertHeld: () => void
 ) {
   const { operationId } = preset
   const source = resolveSolverPython(config)
-  let workspace = (await pathExists(source.repoRoot))
-    ? await runtime.run(['workspace', 'check'])
-    : undefined
-  if (
-    !workspace ||
-    (previousCommit &&
-      previousCommit !== preset.sourceCommit &&
-      workspace.success &&
-      workspace.result.details.commit === previousCommit)
-  ) {
+  if (!(await pathExists(source.repoRoot))) {
     await stageInstalledSource(runtime, preset, operationId)
     signal.throwIfAborted()
     await ensureInstallerIdle(config.appRoot)
     assertHeld()
     await handoff.seedFirstRunSource(preset.sourceCommit)
-    workspace = await runtime.run(['workspace', 'check'])
   }
+  const workspace = await runtime.run(['workspace', 'check'])
   if (
     !workspace.success ||
     workspace.protocolErrors.length ||
@@ -197,7 +192,7 @@ export async function verifyConfirmedCandidate(
     lock?.path !== `runtime-state/operations/${operationId}/native.uv.lock` ||
     lock.preservedVerbatim !== true ||
     typeof lock.sha256 !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(lock.sha256) ||
+    !HEX64_PATTERN.test(lock.sha256) ||
     candidate?.venvDir !== `runtime/candidates/${operationId}/venv` ||
     candidate.stagedSourceDir !== `runtime/candidates/${operationId}/repo` ||
     typeof candidate.candidateDigest !== 'string'
@@ -228,7 +223,7 @@ async function verifyCandidateReceipt(
   invalidCode: string
 ) {
   const venvDir = `runtime/candidates/${operationId}/venv`
-  if (!/^sha256:[a-f0-9]{64}$/.test(candidateDigest))
+  if (!SHA256_DIGEST_PATTERN.test(candidateDigest))
     throw startupHandoffFailure(invalidCode, '候选环境摘要无效。')
   signal.throwIfAborted()
   const verified = await runtime.verifyCandidate({ operationId, expectedDigest: candidateDigest })

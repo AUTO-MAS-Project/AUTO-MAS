@@ -135,6 +135,13 @@ export function startupFixture() {
   }
 }
 
+export function createHandoffRuntime<T extends Record<string, unknown>>(overrides: T) {
+  return {
+    withOperationLease,
+    ...overrides,
+  }
+}
+
 export function success(details: Record<string, unknown> = {}): RuntimeRunResult {
   const common = {
     operationId: id,

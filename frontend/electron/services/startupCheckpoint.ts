@@ -12,7 +12,12 @@ import {
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join, relative } from 'node:path'
-import { activeManifest, OperationFailure, OperationHandoff } from './operationHandoffService'
+import {
+  activeManifest,
+  OperationFailure,
+  OperationHandoff,
+  ULID_PATTERN as OPERATION_ID,
+} from './operationHandoffService'
 import { createCommandId, type RuntimeClient } from './runtime/client'
 import {
   resolveRuntimeLaunchConfig,
@@ -28,8 +33,6 @@ import {
   type PluginConflictReport,
   type PluginConflictRow,
 } from './runtime/pluginConflictReport'
-
-const OPERATION_ID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/
 
 export async function readStartupManifest(appRoot: string) {
   const file = activeManifest(appRoot)
@@ -236,44 +239,96 @@ export function canResumeSwap(manifest: Record<string, unknown>) {
   )
 }
 
-// 新安装只能取代未换入的失败首装，或同一起点且尚未备份的整包升级。
-export function supersedesPendingInstall(
+// 独立安装的新版本只能取代同一起点、尚未开始换入的旧等待记录。
+export function supersedesPendingUpgrade(
   manifest: Record<string, unknown>,
   version: string,
   initializedVersion?: string
 ) {
-  const target = manifest.target as {
-    appVersion?: string
-    originAppVersion?: string
-    targetSourceCommit?: string
-  }
-  if (
-    manifest.backup ||
-    manifest.preservedPrevious ||
-    !target?.appVersion ||
-    compareVersions(version, target.appVersion) <= 0
-  )
-    return false
-  if (!initializedVersion)
-    return (
-      manifest.kind === 'first_run' &&
-      manifest.stage === 'preparing' &&
-      manifest.status === 'needs_repair' &&
-      /^[a-f0-9]{40}$/.test(target.targetSourceCommit ?? '') &&
-      typeof manifest.installationReceiptSha256 === 'string' &&
-      /^[a-f0-9]{64}$/.test(manifest.installationReceiptSha256)
-    )
+  const target = manifest.target as { appVersion?: string; originAppVersion?: string }
   const baseline = manifest.baseline as { appVersion?: string } | undefined
   return (
     manifest.kind === 'full_upgrade' &&
     manifest.stage === 'handoff_pending' &&
     manifest.status === 'waiting_handoff' &&
+    !manifest.backup &&
+    !manifest.preservedPrevious &&
+    !!initializedVersion &&
+    !!target?.appVersion &&
     !!target.originAppVersion &&
     !!baseline?.appVersion &&
     compareVersions(baseline.appVersion, initializedVersion) === 0 &&
     compareVersions(target.originAppVersion, initializedVersion) === 0 &&
-    compareVersions(target.appVersion, initializedVersion) > 0
+    compareVersions(target.appVersion, initializedVersion) > 0 &&
+    compareVersions(version, target.appVersion) > 0
   )
+}
+
+/** 单点状态路由表：按 (kind, stage, status, retry) 决定唯一启动交接出口。 */
+function resolveStartupRoute(
+  manifest: Record<string, unknown>,
+  checkpoint: StartupCheckpoint,
+  version: string,
+  initializedVersion: string | undefined,
+  resumePreflight: boolean
+) {
+  const target = manifest.target as Record<string, unknown>
+  const { kind, stage, status } = manifest
+  const sameInitialized =
+    !!initializedVersion && compareVersions(version, initializedVersion) === 0
+  const fromInstalled =
+    !!initializedVersion &&
+    typeof target.originAppVersion === 'string' &&
+    compareVersions(initializedVersion, target.originAppVersion) === 0
+  const first = kind === 'first_run' && !initializedVersion
+  const upgrade = kind === 'full_upgrade' && fromInstalled
+  const hot = kind === 'same_sdk_hot_update' && sameInitialized
+  const install = first || upgrade
+  const repair = describeStartupRepair(manifest, checkpoint.revision)
+  const retry = Boolean(resumePreflight && repair?.report.retryable)
+  const running = status === 'in_progress'
+  const waiting = stage === 'handoff_pending' && status === 'waiting_handoff'
+  const to = <T extends string>(action: T) => ({ action, checkpoint })
+
+  if (stage === 'completed') {
+    if (sameInitialized && ['ready', 'rolled_back', 'cancelled'].includes(String(status)))
+      return to('settle')
+    if (status === 'ready' && install && typeof manifest.installationReceiptSha256 === 'string')
+      return { ...to('settleReceipt'), receiptSha256: manifest.installationReceiptSha256 }
+  }
+  if (sameInitialized && isPluginChange(manifest) && stage !== 'completed') {
+    const confirmed = Boolean((manifest.userDecisions as { confirmedAt?: string } | undefined)?.confirmedAt)
+    if (kind === 'existing_install_repair' && stage === 'preparing' && retry && !confirmed)
+      return to('checkInstalled')
+    if (
+      running ||
+      waiting ||
+      (retry &&
+        (canResumeSwap(manifest) ||
+          stage === 'rolling_back' ||
+          stage === 'backing_up' ||
+          (kind === 'existing_install_repair' && stage === 'preparing' && confirmed)))
+    )
+      return to('plugins')
+  }
+  if (stage === 'swapping' && (running || (retry && canResumeSwap(manifest)))) {
+    if (install) return to('resumeInstall')
+    if (hot) return to('resumeHot')
+  }
+  if ((stage === 'preparing' || stage === 'backing_up') && (running || retry)) {
+    if (install) return to('install')
+    if (hot && stage === 'backing_up') return to('hot')
+  }
+  if (waiting) {
+    if (upgrade) return to('install')
+    if (hot) return to('hot')
+  }
+  if (stage === 'verifying_boot' && running && first) return to('firstRunFailed')
+  if (stage === 'rolling_back' || stage === 'verifying_boot') {
+    if (upgrade && running) return to('restoreUpgrade')
+    if (hot && (running || (retry && stage === 'rolling_back'))) return to('restoreHot')
+  }
+  return repair ? ({ action: 'report', report: repair.report, checkpoint } as const) : undefined
 }
 
 export async function checkStartupHandoff(
@@ -322,7 +377,7 @@ export async function checkStartupHandoff(
   )
     throw startupHandoffFailure('STARTUP_HANDOFF_RECORD_INVALID', '启动交接记录或目标版本无效。')
   const checkpoint = { operationId: manifest.operationId, revision }
-  if (supersedesPendingInstall(manifest, version, initializedVersion))
+  if (supersedesPendingUpgrade(manifest, version, initializedVersion))
     return { action: 'install', checkpoint } as const
   if (compareVersions(target.appVersion, version) !== 0)
     throw startupHandoffFailure(
@@ -330,69 +385,14 @@ export async function checkStartupHandoff(
       `启动交接的目标版本为 ${target.appVersion}，当前安装版本为 ${version}。`
     )
 
-  const comesFromInstalledVersion =
-    initializedVersion &&
-    typeof target.originAppVersion === 'string' &&
-    compareVersions(initializedVersion, target.originAppVersion) === 0
-  const sameInitializedVersion =
-    initializedVersion && compareVersions(version, initializedVersion) === 0
-  const { kind, stage, status } = manifest
-  const first = kind === 'first_run' && !initializedVersion
-  const upgrade = kind === 'full_upgrade' && comesFromInstalledVersion
-  const hot = kind === 'same_sdk_hot_update' && sameInitializedVersion
-  const repair = describeStartupRepair(manifest, revision)
-  const retry = resumePreflight && repair?.report.retryable
-  const running = status === 'in_progress'
-  const waiting = stage === 'handoff_pending' && status === 'waiting_handoff'
-  const route = <T extends string>(action: T) => ({ action, checkpoint })
-
-  if (stage === 'completed') {
-    if (sameInitializedVersion && ['ready', 'rolled_back', 'cancelled'].includes(String(status)))
-      return route('settle')
-    if (
-      status === 'ready' &&
-      typeof manifest.installationReceiptSha256 === 'string' &&
-      (first || upgrade)
-    )
-      return { ...route('settleReceipt'), receiptSha256: manifest.installationReceiptSha256 }
-  }
-  if (
-    kind === 'existing_install_repair' &&
-    sameInitializedVersion &&
-    stage === 'preparing' &&
-    !manifest.replanPackages &&
-    retry
+  const resolved = resolveStartupRoute(
+    manifest,
+    checkpoint,
+    version,
+    initializedVersion,
+    resumePreflight
   )
-    return route('checkInstalled')
-  if (
-    sameInitializedVersion &&
-    isPluginChange(manifest) &&
-    stage !== 'completed' &&
-    (running ||
-      waiting ||
-      (retry &&
-        (canResumeSwap(manifest) ||
-          stage === 'rolling_back' ||
-          stage === 'backing_up' ||
-          (stage === 'preparing' && Array.isArray(manifest.replanPackages)))))
-  )
-    return route('plugins')
-  if (stage === 'swapping' && (running || (retry && canResumeSwap(manifest)))) {
-    if (first || upgrade) return route('resumeInstall')
-    if (hot) return route('resumeHot')
-  }
-  if ((stage === 'preparing' || stage === 'backing_up') && (running || retry)) {
-    if (first || upgrade) return route('install')
-    if (hot && stage === 'backing_up') return route('hot')
-  }
-  if (waiting && upgrade) return route('install')
-  if (waiting && hot) return route('hot')
-  if (stage === 'verifying_boot' && running && first) return route('firstRunFailed')
-  if (stage === 'rolling_back' || stage === 'verifying_boot') {
-    if (upgrade && running) return route('restoreUpgrade')
-    if (hot && (running || (retry && stage === 'rolling_back'))) return route('restoreHot')
-  }
-  if (repair) return { action: 'report', report: repair.report, checkpoint } as const
+  if (resolved) return resolved
 
   throw startupHandoffFailure(
     'STARTUP_HANDOFF_UNSETTLED',
@@ -527,8 +527,7 @@ export async function confirmStartupRepair(
       if (
         manifest.status !== 'needs_repair' ||
         manifest.stage !== 'preparing' ||
-        (!['existing_install_repair', 'full_upgrade'].includes(String(manifest.kind)) &&
-          !(manifest.kind === 'online_plugin_batch' && Array.isArray(manifest.replanPackages)))
+        !['existing_install_repair', 'full_upgrade'].includes(String(manifest.kind))
       )
         throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '当前阶段不允许重新应用插件方案。')
       const evidence = manifest.failureEvidence as Record<string, unknown>
@@ -678,12 +677,13 @@ export class CheckpointSession {
     error: OperationFailure,
     outcome: NonNullable<PluginConflictReport['startupOutcome']>,
     failureEvidence: Record<string, unknown> = this.evidence,
-    recoveryResult: PluginConflictReport['recovery'] = 'repair_required'
+    recoveryResult: PluginConflictReport['recovery'] = 'repair_required',
+    patch?: Record<string, unknown>
   ) {
     return saveRepair(
       this.file,
       this.revision,
-      { ...this.manifest, failureEvidence },
+      { ...this.manifest, ...patch, failureEvidence },
       this.assertHeld,
       error,
       outcome,

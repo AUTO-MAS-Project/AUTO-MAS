@@ -1,24 +1,22 @@
-import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { activeManifest } from './operationHandoffService'
+import {
+  activeManifest,
+  COMMIT_PATTERN,
+  HEX64_PATTERN,
+  SHA256_DIGEST_PATTERN,
+  ULID_PATTERN,
+} from './operationHandoffService'
 import { compareVersions, releaseTag } from './updateVersion'
-import { readInstalledIdentity } from './startupInstalledPreset'
+import {
+  hashInstalledFile,
+  readInstalledIdentity,
+  verifyPresetFiles,
+} from './startupInstalledPreset'
 
 function missingFile(error: unknown): undefined {
   if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   return undefined
-}
-
-async function sha256(path: string) {
-  const hash = createHash('sha256')
-  try {
-    for await (const bytes of createReadStream(path)) hash.update(bytes)
-    return hash.digest('hex')
-  } catch (error) {
-    return missingFile(error)
-  }
 }
 
 /** 只读检查安装完整性和交接归属。候选重验、换入及成功版本写入由启动接管流程负责。 */
@@ -40,21 +38,13 @@ export async function inspectInstalledRelease(
   if (
     release.platform !== 'win32-x64' ||
     !release.pythonVersion ||
-    !/^[0-9a-f]{40}$/.test(release.sourceCommit)
+    !COMMIT_PATTERN.test(release.sourceCommit) ||
+    !release.sha256
   )
     throw new Error('发行清单与当前安装版本不一致')
 
-  // 两个可执行文件已由安装器校验。初始化完成前 Runtime 就可能原地更新，重试时只复核发行预置。
-  for (const name of [
-    'resources/preset/version-plugins.json',
-    'resources/preset/native.uv.lock',
-    'resources/preset/solver-input.json',
-    'resources/preset/evidence.json',
-  ]) {
-    const digest = release.sha256?.[name]
-    if (!digest || digest !== (await sha256(join(root, name))))
-      throw new Error('安装文件缺失或损坏，请重新运行完整安装程序')
-  }
+  const realRoot = await realpath(root)
+  await verifyPresetFiles(realRoot, release.sha256)
 
   // 直接安装可能留下其他版本的交接记录。只阻止旧 bootstrap 越过与本次安装匹配的候选。
   if (record?.kind !== 'full_upgrade' || record.stage !== 'handoff_pending') return 'prepare'
@@ -72,7 +62,7 @@ export async function inspectInstalledRelease(
     (record.target.targetSourceCommit != null &&
       record.target.targetSourceCommit !== release.sourceCommit) ||
     typeof id !== 'string' ||
-    !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)
+    !ULID_PATTERN.test(id)
   )
     return 'prepare'
 
@@ -81,11 +71,11 @@ export async function inspectInstalledRelease(
   if (
     record.lock?.path !== lock ||
     record.lock.preservedVerbatim !== true ||
-    !/^[0-9a-f]{64}$/.test(record.lock.sha256) ||
+    !HEX64_PATTERN.test(record.lock.sha256) ||
     record.candidate?.venvDir !== venv ||
-    !/^sha256:[0-9a-f]{64}$/.test(record.candidate.candidateDigest) ||
-    record.lock.sha256 !== (await sha256(join(root, lock))) ||
-    !(await stat(join(root, venv)).catch(missingFile))?.isDirectory()
+    !SHA256_DIGEST_PATTERN.test(record.candidate.candidateDigest) ||
+    record.lock.sha256 !== (await hashInstalledFile(realRoot, lock).catch(() => undefined)) ||
+    !(await stat(join(realRoot, venv)).catch(missingFile))?.isDirectory()
   )
     return 'prepare'
   return 'handoff'

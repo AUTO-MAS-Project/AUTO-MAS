@@ -2,9 +2,12 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import {
   activeManifest,
+  COMMIT_PATTERN,
+  HEX64_PATTERN,
   isSkippedHotUpdate,
   OperationFailure,
   OperationHandoff,
+  SHA256_DIGEST_PATTERN,
 } from './operationHandoffService'
 import {
   createCommandId,
@@ -36,7 +39,7 @@ import {
 import {
   archiveCompletedHandoff,
   preserveCheckpoint,
-  supersedesPendingInstall,
+  supersedesPendingUpgrade,
   startupHandoffFailure,
   CheckpointSession,
   readStartupManifest,
@@ -108,11 +111,11 @@ async function workspaceBaseline(runtime: BaselineRuntime, version: string, code
   if (
     healthy !== true ||
     typeof commit !== 'string' ||
-    !/^[a-f0-9]{40}$/.test(commit) ||
+    !COMMIT_PATTERN.test(commit) ||
     typeof actual !== 'string' ||
     compareVersions(actual, version) !== 0 ||
     typeof environmentDigest !== 'string' ||
-    !/^sha256:[a-f0-9]{64}$/.test(environmentDigest)
+    !SHA256_DIGEST_PATTERN.test(environmentDigest)
   )
     throw startupHandoffFailure(code, '无法确认现役源码与环境基线。')
   return { commit, environmentDigest }
@@ -338,7 +341,7 @@ async function solvePlan(
     solved.hello.operationId !== operationId ||
     solved.result.operationId !== operationId ||
     typeof lockSha256 !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(lockSha256)
+    !HEX64_PATTERN.test(lockSha256)
   )
     throw startupHandoffFailure(
       'STARTUP_PRESET_CANDIDATE_INVALID',
@@ -373,6 +376,52 @@ type Installation = {
   confirm: typeof confirmStartupChanges
 }
 
+async function assertBaselineUnchanged(
+  source: ReturnType<typeof resolveSolverPython>,
+  baseline: { sdkVersion: string; installedPluginsDigest: string },
+  code: string,
+  message: string,
+  signal: AbortSignal,
+  moduleRoot?: string
+) {
+  const rechecked = await readHotUpdateBaseline(source, signal, moduleRoot)
+  if (
+    rechecked.sdkVersion !== baseline.sdkVersion ||
+    rechecked.installedPluginsDigest !== baseline.installedPluginsDigest
+  )
+    throw startupHandoffFailure(code, message)
+}
+
+async function requireConfirmation(
+  appRoot: string,
+  session: CheckpointSession,
+  confirm: typeof confirmStartupChanges,
+  version: string,
+  changes: string[],
+  code: string,
+  message: string,
+  signal: AbortSignal
+) {
+  await ensureInstallerIdle(appRoot)
+  session.assertCurrent()
+  if (!(await confirm(version, changes)))
+    throw new OperationFailure(code, 'candidate.verify', true, message)
+  signal.throwIfAborted()
+}
+
+function candidateRecord(
+  candidate: { venvDir: string; candidateDigest: string },
+  selected: readonly { packageName: string }[],
+  extra?: Record<string, unknown>
+) {
+  return {
+    ...extra,
+    venvDir: candidate.venvDir,
+    candidateDigest: candidate.candidateDigest,
+    pluginPackages: selected.map(item => item.packageName),
+  }
+}
+
 async function prepareFirstRun({
   runtime,
   config,
@@ -395,16 +444,7 @@ async function prepareFirstRun({
       '检测到已有环境或插件注册表，请先预检已有安装。'
     )
   const { operationId } = session
-  const previous = session.manifest.baseline as { sourceCommit?: string } | undefined
-  await prepareInstalledCandidate(
-    runtime,
-    config,
-    preset,
-    previous?.sourceCommit,
-    handoff,
-    signal,
-    assertHeld
-  )
+  await prepareInstalledCandidate(runtime, config, preset, handoff, signal, assertHeld)
   // 同批重算会替换原生锁和证据，重启时不能再用随包锁覆盖它们。
   let replan = Object.keys(metadata.excludedVersions).length > 0
   writeInstalledPreset(directory, preset, replan ? ['version-plugins.json'] : undefined)
@@ -481,29 +521,26 @@ async function prepareFirstRun({
         releaseEvidence(metadata)
       )
     }
-    await ensureInstallerIdle(appRoot)
-    session.assertCurrent()
-    if (changes.length && !(await confirm(preset.appVersion, changes)))
-      return session.repair(
-        new OperationFailure(
-          'STARTUP_PRESET_CONFIRMATION_REQUIRED',
-          'candidate.verify',
-          true,
-          '预置插件替代方案尚未确认。'
-        ),
-        'prepare_failed',
-        releaseEvidence(metadata)
+    if (changes.length)
+      await requireConfirmation(
+        appRoot,
+        session,
+        confirm,
+        preset.appVersion,
+        changes,
+        'STARTUP_PRESET_CONFIRMATION_REQUIRED',
+        '预置插件替代方案尚未确认。',
+        signal
       )
-    signal.throwIfAborted()
+    else {
+      await ensureInstallerIdle(appRoot)
+      session.assertCurrent()
+    }
     session.update({
       stage: 'backing_up',
       failureEvidence: releaseEvidence(metadata),
       lock: candidateLock(operationId, lockSha256),
-      candidate: {
-        venvDir: candidate.venvDir,
-        candidateDigest: candidate.candidateDigest,
-        pluginPackages: requestedInstalls.map(item => item.packageName),
-      },
+      candidate: candidateRecord(candidate, requestedInstalls),
     })
     return
   }
@@ -663,28 +700,26 @@ async function prepareUpgrade(
         'prepare_failed'
       )
     }
-    await ensureInstallerIdle(appRoot)
-    if (!reuse && !(await confirm(preset.appVersion, changes)))
-      return repair(
-        new OperationFailure(
-          'STARTUP_UPGRADE_CONFIRMATION_REQUIRED',
-          'candidate.verify',
-          true,
-          '升级尚未确认。'
-        ),
-        'prepare_failed'
+    if (!reuse)
+      await requireConfirmation(
+        appRoot,
+        session,
+        confirm,
+        preset.appVersion,
+        changes,
+        'STARTUP_UPGRADE_CONFIRMATION_REQUIRED',
+        '升级尚未确认。',
+        signal
       )
-    signal.throwIfAborted()
     await ensureInstallerIdle(appRoot)
-    const rechecked = await readHotUpdateBaseline(source, signal, stagedSourceRoot)
-    if (
-      rechecked.sdkVersion !== baseline.sdkVersion ||
-      rechecked.installedPluginsDigest !== baseline.installedPluginsDigest
+    await assertBaselineUnchanged(
+      source,
+      baseline,
+      'STARTUP_UPGRADE_BASELINE_CHANGED',
+      '候选准备期间插件基线已变化。',
+      signal,
+      stagedSourceRoot
     )
-      throw startupHandoffFailure(
-        'STARTUP_UPGRADE_BASELINE_CHANGED',
-        '候选准备期间插件基线已变化。'
-      )
     session.update({
       stage: 'backing_up',
       userDecisions: reuse ? previous?.userDecisions : confirmedPlan(confirmedUninstalls),
@@ -693,13 +728,10 @@ async function prepareUpgrade(
         ...(reuse ? (previous?.lock as object) : {}),
         ...candidateLock(operationId, plan.lockSha256),
       },
-      candidate: {
+      candidate: candidateRecord(candidate, requestedInstalls, {
         ...(reuse ? (previous?.candidate as object) : {}),
-        venvDir: candidate.venvDir,
-        candidateDigest: candidate.candidateDigest,
-        pluginPackages: requestedInstalls.map(item => item.packageName),
         stagedSourceDir,
-      },
+      }),
     })
     return
   }
@@ -733,27 +765,15 @@ export async function applyInstalledStartup(
     const preset = await readStartupInstalledPreset(appRoot, receipt.appVersion, originAppVersion)
     if (preset?.receiptSha256 !== receipt.receiptSha256)
       throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '安装收据已变化。')
-    let previousSeed: string | undefined
     if (
       previous &&
       pending &&
       checkpoint &&
-      supersedesPendingInstall(previous, preset.appVersion, originAppVersion)
+      supersedesPendingUpgrade(previous, preset.appVersion, originAppVersion)
     ) {
       if (checkpoint.operationId === preset.operationId)
         throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '新旧交接的操作编号相同。')
       await pending.verifyTakeover()
-      if (!originAppVersion) {
-        if (
-          (await pathExists(join(appRoot, 'runtime/environment/venv'))) ||
-          (await pathExists(join(dataRoot, 'config/plugin_registry.yaml')))
-        )
-          throw startupHandoffFailure(
-            'STARTUP_FIRST_RUN_BASELINE_PRESENT',
-            '已有运行环境，不能覆盖首装记录。'
-          )
-        previousSeed = (previous.target as { targetSourceCommit: string }).targetSourceCommit
-      }
       await ensureInstallerIdle(appRoot)
       signal.throwIfAborted()
       preserveCheckpoint(appRoot, checkpoint, assertHeld)
@@ -824,7 +844,6 @@ export async function applyInstalledStartup(
         platform: preset.platform,
       },
 
-      ...(previousSeed && { baseline: { sourceCommit: previousSeed } }),
       ...(originAppVersion && { baseline: previous?.baseline ?? { appVersion: originAppVersion } }),
       failureEvidence: releaseEvidence(metadata),
     }
@@ -916,7 +935,6 @@ export async function resumePluginChange(
       if (
         session.manifest.kind === 'online_plugin_batch' &&
         !session.manifest.candidate &&
-        !manifest.replanPackages &&
         (session.manifest.stage === 'preparing' ||
           session.manifest.stage === 'draining_and_preparing')
       ) {
@@ -932,20 +950,13 @@ export async function resumePluginChange(
 
         return 'cancelled' as const
       }
-      const checkBaseline = () => checkConfirmedBaseline(runtime, source, manifest, signal)
+      const checkBaseline = async () => {
+        await checkConfirmedBaseline(runtime, source, manifest, signal)
+      }
       try {
-        const installed = await checkBaseline()
-        if (manifest.kind === 'online_plugin_batch' && Array.isArray(manifest.replanPackages)) {
-          // 已装项由注册表提供，不能同时作为新增请求阻止用户选择卸载。
-          session.update({
-            replanPackages: manifest.replanPackages.filter(
-              item => !installed.packages.has(item.packageName)
-            ),
-          })
-        }
+        await checkBaseline()
         if (
-          (session.manifest.kind === 'existing_install_repair' ||
-            Array.isArray(manifest.replanPackages)) &&
+          session.manifest.kind === 'existing_install_repair' &&
           session.manifest.stage === 'preparing'
         ) {
           const confirmedUninstalls = selectedUninstalls(session.manifest)
@@ -954,39 +965,30 @@ export async function resumePluginChange(
             {
               operationKind: session.manifest.kind,
               operationId,
-              requestedInstalls:
-                manifest.kind === 'online_plugin_batch'
-                  ? session.manifest.replanPackages
-                  : undefined,
               target,
               confirmedUninstalls,
               excludedVersions: metadata.excludedVersions,
             },
             signal
           )
-
           const plan = await solvePlan(runtime, session, preview, baseline, metadata, signal)
           if (plan.report) return plan.report
-          const { candidate, plugins } = plan
-          const selected = selectedPluginWheels(candidate.wheels, plugins)
-          const changes = reviewPluginChanges(plugins, selected, confirmedUninstalls)
-          if (!(await confirm(target.appVersion, changes)))
-            throw new OperationFailure(
-              'STARTUP_REPAIR_CONFIRMATION_REQUIRED',
-              'candidate.verify',
-              true,
-              '修复尚未确认。'
-            )
-          signal.throwIfAborted()
+          const selected = selectedPluginWheels(plan.candidate.wheels, plan.plugins)
+          await requireConfirmation(
+            appRoot,
+            session,
+            confirm,
+            target.appVersion,
+            reviewPluginChanges(plan.plugins, selected, confirmedUninstalls),
+            'STARTUP_REPAIR_CONFIRMATION_REQUIRED',
+            '修复尚未确认。',
+            signal
+          )
           session.update({
             target: plan.target,
             userDecisions: confirmedPlan(confirmedUninstalls),
             lock: candidateLock(operationId, plan.lockSha256),
-            candidate: {
-              candidateDigest: candidate.candidateDigest,
-              venvDir: candidate.venvDir,
-              pluginPackages: selected.map(item => item.packageName),
-            },
+            candidate: candidateRecord(plan.candidate, selected),
           })
         }
         const decisions = session.manifest.userDecisions as { confirmedAt?: string }
@@ -1001,21 +1003,14 @@ export async function resumePluginChange(
         session.update({ stage: 'backing_up', status: 'in_progress' })
       } catch (error) {
         signal.throwIfAborted()
-        const failure =
+        return session.repair(
           error instanceof OperationFailure
             ? error
-            : new OperationFailure(
-                'STARTUP_PLUGIN_PREPARE_FAILED',
-                'candidate.prepare',
-                true,
-                '插件准备失败。'
-              )
-
-        return session.repair(failure, 'prepare_failed')
+            : new OperationFailure('STARTUP_PLUGIN_PREPARE_FAILED', 'candidate.prepare', true, '插件准备失败。'),
+          'prepare_failed'
+        )
       }
-      return runStartupStages({ session, handoff, config, signal, backend }, async () => {
-        await checkBaseline()
-      })
+      return runStartupStages({ session, handoff, config, signal, backend }, checkBaseline)
     }
   )
 }
@@ -1097,32 +1092,27 @@ export async function applyPreparedHotUpdate(
         signal.throwIfAborted()
         const exclusions = Object.keys(metadata.excludedVersions)
           .sort()
-          .map(name => [name, metadata.excludedVersions[name]])
+          .map(name => [name, [...metadata.excludedVersions[name]].sort()])
         const revokedDigest =
           'sha256:' + createHash('sha256').update(JSON.stringify(exclusions), 'utf8').digest('hex')
         if (
           failure ||
           metadata.yanksStatus !== 'ok' ||
           revokedDigest !== baseline.revocationSnapshotDigest
-        ) {
+        )
           throw new OperationFailure(
             failure?.code ?? 'STARTUP_HOTUPDATE_YANKS_CHANGED',
             'startup.handoff',
             failure?.retryable ?? false,
             failure?.message ?? '撤包状态已变化，请重新预检并确认。'
           )
-        }
         await ensureInstallerIdle(appRoot)
         signal.throwIfAborted()
-
         session.update({
           stage: 'backing_up',
           status: 'in_progress',
           failureEvidence: { ...session.evidence, ...releaseEvidence(metadata) },
-          candidate: {
-            ...candidate,
-            pluginPackages: requestedInstalls.map(item => item.packageName),
-          },
+          candidate: { ...candidate, pluginPackages: requestedInstalls.map(item => item.packageName) },
         })
       } catch (error) {
         signal.throwIfAborted()
@@ -1130,31 +1120,24 @@ export async function applyPreparedHotUpdate(
         const failure =
           error instanceof OperationFailure
             ? error
-            : new OperationFailure(
-                'STARTUP_HOTUPDATE_FAILED',
-                'candidate.verify',
-                true,
-                '热更预检失败，请重试。'
-              )
-        if (session.manifest.stage === 'handoff_pending')
-          session.update({ stage: 'backing_up', status: 'in_progress' })
+            : new OperationFailure('STARTUP_HOTUPDATE_FAILED', 'candidate.verify', true, '热更预检失败，请重试。')
         return session.repair(
           failure,
           failure.code === 'YANK_QUERY_INCOMPLETE' ? 'query_incomplete' : 'prepare_failed',
-          { ...session.evidence, ...releaseEvidence(metadata) }
+          { ...session.evidence, ...releaseEvidence(metadata) },
+          'repair_required',
+          session.manifest.stage === 'handoff_pending' ? { stage: 'backing_up' } : undefined
         )
       }
-      return runStartupStages({ session, handoff, config, signal, backend }, async () => {
-        const rechecked = await readHotUpdateBaseline(resolveSolverPython(config), signal)
-        if (
-          rechecked.sdkVersion !== current.sdkVersion ||
-          rechecked.installedPluginsDigest !== current.installedPluginsDigest
+      return runStartupStages({ session, handoff, config, signal, backend }, () =>
+        assertBaselineUnchanged(
+          resolveSolverPython(config),
+          current,
+          'STARTUP_HOTUPDATE_BASELINE_CHANGED',
+          '无法确认备份后的插件基线仍可回退。',
+          signal
         )
-          throw startupHandoffFailure(
-            'STARTUP_HOTUPDATE_BASELINE_CHANGED',
-            '无法确认备份后的插件基线仍可回退。'
-          )
-      })
+      )
     }
   )
 }

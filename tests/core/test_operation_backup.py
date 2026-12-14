@@ -8,12 +8,10 @@ import zipfile
 from contextlib import closing
 from pathlib import Path
 
-import httpx
 import pytest
 
 from app.core.operation_backup import publish_backup
 from app.core.operation_restore import ROOTS, managed_startup, restore_before_config
-from app.plugin.runtime.yank_query import query_yanks
 
 ID = "01K9T1B000A1B2C3D4E5F6G7H8"
 
@@ -49,73 +47,6 @@ def publish(root, manifest):
         )
     )
     return result
-
-
-@pytest.mark.asyncio
-async def test_rollback_revocation_checks_verified_archive_instead_of_live_registry(
-    operation,
-):
-    root, manifest = operation
-    registry = root / "config/plugin_registry.yaml"
-    registry.write_text(
-        json.dumps(
-            {
-                "order": [{"uid": "archive", "type": "PluginRecord"}],
-                "data": {
-                    "archive": {
-                        "info": {
-                            "plugin_name": "old_plugin",
-                            "package_name": "old-plugin",
-                            "source": "installed",
-                            "version": "1.1",
-                            "enabled": False,
-                        }
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    publish(root, manifest)
-    registry.write_text("the failed new backend changed the live registry")
-    record = json.loads(manifest.read_text())
-    record.update(
-        kind="same_sdk_hot_update", status="in_progress", stage="rolling_back"
-    )
-    manifest.write_text(json.dumps(record))
-    restored = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-S",
-            "-B",
-            str(Path(__file__).resolve().parents[2] / "app/core/operation_restore.py"),
-            str(root),
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert restored.stdout.strip() == "restored"
-    queried = []
-
-    def serve(request):
-        queried.append(request.url.path)
-        return httpx.Response(
-            200, text='<a data-yanked href="old_plugin-1.1-py3-none-any.whl">wheel</a>'
-        )
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
-        result = await query_yanks(client, registry, {"prior": ["2"]})
-        assert result["status"] == "yanked"
-        assert result["excludedVersions"] == {"old-plugin": ["1.1"], "prior": ["2"]}
-        assert queried == ["/simple/old-plugin/"]
-
-        record["backup"]["archiveSha256"] = "sha256:" + "0" * 64
-        manifest.write_text(json.dumps(record))
-        with pytest.raises(ValueError, match="SHA-256 mismatch"):
-            restore_before_config(root)
-        assert queried == ["/simple/old-plugin/"]
 
 
 def test_managed_start_skips_legacy_upgrade_backup(operation, monkeypatch):
@@ -378,9 +309,8 @@ async def test_managed_venv_discovery_ignores_legacy_site_after_archive(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("already_restored", [False, True])
 async def test_first_migration_rollback_keeps_legacy_site_discovery(
-    tmp_path, monkeypatch, already_restored
+    tmp_path, monkeypatch
 ):
     import site as site_mod
 
@@ -401,28 +331,13 @@ async def test_first_migration_rollback_keeps_legacy_site_discovery(
     env_state.parent.mkdir(parents=True, exist_ok=True)
     env_state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
 
-    # 预先还原完成时后端只收到操作编号，仍须使用原环境的插件发现方式。
-    operation_id = "01K9T1B000A1B2C3D4E5F6G7H8"
-    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", operation_id)
+    # 首次迁移失败回退：恢复启动仍带 AUTO_MAS_OPERATION_ID 与 AUTO_MAS_RESTORE_MANIFEST
+    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", "01K9T1B000A1B2C3D4E5F6G7H8")
     monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
-    manifest = app_root / "runtime-state" / "operations" / "active.json"
-    if already_restored:
-        monkeypatch.delenv("AUTO_MAS_RESTORE_MANIFEST", raising=False)
-        manifest.parent.mkdir()
-        manifest.write_text(
-            json.dumps(
-                {
-                    "schemaVersion": 1,
-                    "handoffProtocol": 1,
-                    "writer": "electron",
-                    "operationId": operation_id,
-                    "stage": "rolling_back",
-                    "status": "in_progress",
-                }
-            )
-        )
-    else:
-        monkeypatch.setenv("AUTO_MAS_RESTORE_MANIFEST", str(manifest))
+    monkeypatch.setenv(
+        "AUTO_MAS_RESTORE_MANIFEST",
+        str(app_root / "runtime-state" / "operations" / "active.json"),
+    )
     monkeypatch.setattr(sys, "prefix", str(venv_dir))
     monkeypatch.setattr(site_mod, "getsitepackages", lambda: [str(managed_site)])
     monkeypatch.setattr(discover, "_source_projects", lambda: [])

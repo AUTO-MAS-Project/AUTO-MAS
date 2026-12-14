@@ -99,8 +99,6 @@ sequenceDiagram
 
 首次启动按目标版本取完整预置清单。已有安装先比较当前版本和上次成功初始化版本，低于后者时显示两者并阻断启动。整包交接须匹配实际安装的目标版本，热更交接须匹配宿主版本和实际暂存提交。直接运行安装程序且无有效记录时，下次 Electron 从上次成功版本到当前安装版本补齐各版本节点。每次启动预检都检查撤包状态。所需元数据缺失或撤包查询未完成时，进入无后端修复页。
 
-随包发行清单由安装收据绑定。首次启动核对清单、源码提交和原生锁，在独立候选环境完成校验与撤包查询，再由 Runtime 换入。覆盖安装缺交接记录时，预检同时使用实际已安装环境和目标发行的宿主依赖，联合求解按原升级区间执行。预检结果和撤包排除项保存在操作记录中。
-
 ```mermaid
 sequenceDiagram
     actor U as 用户
@@ -240,7 +238,7 @@ sequenceDiagram
 | --- | --- |
 | 退出、备份或目录换入中断 | 核对操作阶段、目录实际归属和同批备份。停住业务，从可确认的步骤重试或按下列策略恢复。 |
 | 普通插件批次 | 停止失败实例，成套换回原插件环境。恢复进程在读取业务配置前还原换入前同一批次的三个目录，重新等待业务就绪。 |
-| 热更 | 停止失败实例，恢复旧源码、匹配的插件环境及同批数据。记录失败提交，后续检查、暂存与启用都跳过该提交。停稳后执行 `operation recover`，确认还原同批数据，再用 `yanks --registry` 检查恢复后的注册表。仅查询完整且未撤包时重启旧后端。旧后端重新报告业务就绪后完成结算，再放行自动业务。 |
+| 热更 | 停止失败实例，恢复旧源码、匹配的插件环境及同批数据。记下失败提交，下次启动跳过该提交。 |
 | 整包升级 | 停止失败实例，保留新版主程序和 SDK。迁移已经写入数据时还原换入前备份，在无后端修复页为新版 SDK 重解或由用户选择卸载。 |
 | 涉及已撤回插件 | 撤包排除同样约束回退。仅恢复仍可用的组合，必要时先恢复数据。没有替代包时阻断启动，允许明确卸载或等待新版本。 |
 | 全新安装、未变更包的常规启动，或恢复后仍失败 | 保留失败阶段与诊断，进入无后端修复页，按实际情况提供重试、从有效备份恢复或导出日志。放弃准备或退出修复流程时清理未应用的候选并保留修复记录。 |
@@ -249,7 +247,7 @@ sequenceDiagram
 
 Python 在静态能力清单与健康响应的 `capabilities` 中声明 `operationOnlineBackup: 1` 和 `operationPreConfigRestore: 1`。Electron 使用桌面控制令牌调用 `POST /api/core/change-drain/backup`，传入同一实例的 `instanceId`、`operationId` 和 `ownerId = operation:<operationId>`。成功响应包含 `backup` 与 `sourceDigest`。仅在失败响应明确给出 `detail.canSafelyResume = true` 且后端确认解除封口后，Electron 才恢复当前环境。
 
-Runtime 通过 `operation.handoff.v1` 声明交接能力，并通过协议 v1 的单个 `result.details` 返回结果。`baseline-digest` 只读输出当前受管环境摘要，其余子命令共享 `--app-root`、`--data-root` 和 `--operation-id`，读取 Electron 保存的检查点。
+Runtime 通过 `operation.handoff.v1` 声明六个子命令。`baseline-digest` 只读输出当前受管环境摘要；其余五个子命令共享 `--app-root`、`--data-root` 和 `--operation-id`，读取 Electron 保存的检查点，通过协议 v1 的单个 `result.details` 返回本次结果。
 
 | `operation` 子命令 | 编排消费的结果 |
 | --- | --- |
@@ -257,13 +255,12 @@ Runtime 通过 `operation.handoff.v1` 声明交接能力，并通过协议 v1 �
 | `verify-takeover` | 确认旧进程退出。处于 `swapping` 时根据磁盘目录判定候选是否已经生效 |
 | `backup-quiescent` | 返回复用、停稳重备、新建或首次安装豁免后的同批 `backup` |
 | `swap` | 返回 `nextStage = verifying_boot` 与保留目录。结果丢失时使用同一操作号重入 |
-| `recover` | 返回 `recoveryResult`。仅由停稳态还原进程消费 `restoreManifest`，热更同时返回 `skippedCommit` |
-| `discard-candidate` | 用户选择退出无后端修复后，只清理换入前的候选目录。保留操作、备份、证据和旧环境 |
+| `recover` | 返回 `recoveryResult`。旧环境启动消费 `restoreManifest`，热更同时返回 `skippedCommit` |
 | `settle` | 返回 `cleanupPending`。占用解除后重新执行即可完成清理 |
 
 Python 在线使用 SQLite Backup API 将数据库快照写入 ZIP。为与停稳态逐字节比对，分别在快照前后遍历三目录并读取物理文件（包括 SQLite 侧文件）。两次清单相同时，按 UTF-8 相对路径升序拼接目录行 `path/\n` 和文件行 `path\0hex\n`，其中 `hex` 为文件内容 SHA-256 的小写十六进制。三根和空目录均有目录行。整个清单的 `sha256:<hex>` 写入 ZIP 注释，由归档摘要一并保护。清单发生变化时注释为空，强制停稳重备。停稳重备保留原在线批次的 `completedAt`，并用 `verifiedAtStop = rebacked_up` 标明结果。
 
-`candidate.candidateDigest` 沿用 T07 候选准备和验证计算的摘要。Runtime 换入与接管时复用同一套验证，旧环境身份用 `operation baseline-digest` 只读取得 `baseline.environmentDigest`。它核对受管解释器与已安装发行版的 METADATA 和 RECORD，生成的 Python 字节码不影响摘要。热更还需匹配源码提交与受跟踪文件。候选 venv 根中的 `auto-mas-managed-plugins.marker` 随环境原子换入或回退，Python 以此区分 T07 插件环境与旧 M5 venv。插件批次与热更共用回退流程。若 `recover` 已确认 `dataRestored: true`，直接检查撤包。若仅返回还原清单，Electron 用旧环境的独立 Python 进程执行一次还原，`AUTO_MAS_RESTORE_MANIFEST` 只传给这个进程。业务后端通过操作编号和 `rolling_back` 阶段识别回退，按原环境标记发现插件。
+`candidate.candidateDigest` 沿用 T07 候选准备和验证计算的摘要。Runtime 换入与接管时复用同一套验证，旧环境身份用 `operation baseline-digest` 只读取得 `baseline.environmentDigest`。它核对受管解释器与已安装发行版的 METADATA 和 RECORD，生成的 Python 字节码不影响摘要。热更还需匹配源码提交与受跟踪文件。候选 venv 根中的 `auto-mas-managed-plugins.marker` 随环境原子换入或回退，Python 以此区分 T07 插件环境与旧 M5 venv。普通或热更回退时，Electron 传入的 `AUTO_MAS_RESTORE_MANIFEST` 为 Runtime 根下的 `runtime-state/operations/active.json` 绝对路径；受管启动用 `AUTO_MAS_DATA_ROOT` 将 Python 的工作目录设置为用户数据根。
 
 ## 发行验收
 

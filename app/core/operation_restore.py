@@ -10,7 +10,6 @@ import struct
 import tempfile
 import unicodedata
 import zipfile
-from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 
 ROOTS = ("config", "data", "history")
@@ -116,7 +115,7 @@ def _record(path: Path) -> dict:
     return record
 
 
-def managed_startup(data_root: Path, *, stage: str | None = None) -> bool:
+def managed_startup(data_root: Path) -> bool:
     path = _active_path(data_root)
     try:
         record = _record(path)
@@ -127,42 +126,7 @@ def managed_startup(data_root: Path, *, stage: str | None = None) -> bool:
     operation_id = os.getenv("AUTO_MAS_OPERATION_ID")
     if operation_id and operation_id != record["operationId"]:
         raise ValueError("Managed operation does not match active record")
-    return stage is None or record.get("stage") == stage
-
-
-def _verified_backup(record: dict, operation_id: str) -> dict:
-    backup = record.get("backup")
-    if not (
-        record["operationId"] == operation_id
-        and isinstance(backup, dict)
-        and backup.get("backupId") == operation_id
-        and backup.get("restoreRequiredBeforeConfigLoad") is True
-        and backup.get("directories") == list(ROOTS)
-        and (backup.get("executor"), backup.get("verifiedAtStop"))
-        in (
-            ("python_online", "reused"),
-            ("python_online", "rebacked_up"),
-            ("runtime_startup", "created_quiescent"),
-        )
-        and backup.get("archivePath") == archive_name(operation_id)
-    ):
-        raise ValueError("Invalid operation restore manifest")
-    return backup
-
-
-@contextmanager
-def _verified_archive(data_root: Path, backup: dict):
-    archive_path = data_root / backup["archivePath"]
-    check_location(archive_path)
-    with archive_path.open("rb") as stream:
-        if (
-            backup.get("archiveSha256")
-            != "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
-        ):
-            raise ValueError("Operation archive SHA-256 mismatch")
-        stream.seek(0)
-        with zipfile.ZipFile(stream) as archive:
-            yield archive
+    return True
 
 
 def restore_before_config(data_root: Path) -> None:
@@ -170,7 +134,7 @@ def restore_before_config(data_root: Path) -> None:
     if not manifest:
         return
     operation_id = os.environ["AUTO_MAS_OPERATION_ID"]
-    archive_name(operation_id)
+    relative = archive_name(operation_id)
     path = Path(os.path.normpath(manifest))
     expected_active = Path(os.path.normpath(str(_active_path(data_root))))
     if not path.is_absolute():
@@ -182,73 +146,84 @@ def restore_before_config(data_root: Path) -> None:
     if not same_manifest:
         raise ValueError("Unexpected operation restore manifest path")
     record = _record(path)
+    backup = record.get("backup")
     if not (
-        record.get("stage") == "rolling_back"
+        record["operationId"] == operation_id
+        and record.get("stage") == "rolling_back"
         and record.get("kind")
         in ("online_plugin_batch", "same_sdk_hot_update", "existing_install_repair")
+        and isinstance(backup, dict)
+        and backup.get("backupId") == operation_id
+        and backup.get("restoreRequiredBeforeConfigLoad") is True
+        and backup.get("directories") == list(ROOTS)
+        and (backup.get("executor"), backup.get("verifiedAtStop"))
+        in (
+            ("python_online", "reused"),
+            ("python_online", "rebacked_up"),
+            ("runtime_startup", "created_quiescent"),
+        )
+        and backup.get("archivePath") == relative
     ):
         raise ValueError("Invalid operation restore manifest")
-    backup = _verified_backup(record, operation_id)
-    with (
-        _verified_archive(data_root, backup) as archive,
-        tempfile.TemporaryDirectory(dir=data_root) as tmp,
-    ):
-        entries = validate_entries(archive)
-        staging = Path(tmp)
-        for name, is_dir in entries.items():
-            target = staging / name
-            if is_dir:
-                with archive.open(name + "/") as source:
-                    if source.read(1):
-                        raise ValueError(f"Nonempty directory entry: {name}")
-                target.mkdir(parents=True, exist_ok=True)
-            else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(name) as source, target.open("xb") as output:
-                    shutil.copyfileobj(source, output)
-                mode = archive.getinfo(name).external_attr >> 16
-                target.chmod(0o600 | (mode & 0o111))
-        # A hard stop between renames is retried from the same immutable ZIP.
-        # Live roots are touched only after every file has passed ZIP CRC.
-        for name in ROOTS:
-            check_location(data_root / name)
-        displaced = Path(
-            tempfile.mkdtemp(prefix=".operation-displaced-", dir=data_root)
-        )
-        switched = []
-        try:
+    archive_path = data_root / relative
+    check_location(archive_path)
+    with archive_path.open("rb") as stream:
+        if (
+            backup.get("archiveSha256")
+            != "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        ):
+            raise ValueError("Operation archive SHA-256 mismatch")
+        stream.seek(0)
+        with (
+            zipfile.ZipFile(stream) as archive,
+            tempfile.TemporaryDirectory(dir=data_root) as tmp,
+        ):
+            entries = validate_entries(archive)
+            staging = Path(tmp)
+            for name, is_dir in entries.items():
+                target = staging / name
+                if is_dir:
+                    with archive.open(name + "/") as source:
+                        if source.read(1):
+                            raise ValueError(f"Nonempty directory entry: {name}")
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(name) as source, target.open("xb") as output:
+                        shutil.copyfileobj(source, output)
+                    mode = archive.getinfo(name).external_attr >> 16
+                    target.chmod(0o600 | (mode & 0o111))
+            # A hard stop between renames is retried from the same immutable ZIP.
+            # Live roots are touched only after every file has passed ZIP CRC.
             for name in ROOTS:
-                live = data_root / name
-                if live.exists():
-                    live.rename(displaced / name)
-                switched.append(name)
-                (staging / name).rename(live)
-        except OSError as error:
-            rollback_failed = False
-            for name in reversed(switched):
-                live = data_root / name
-                try:
+                check_location(data_root / name)
+            displaced = Path(
+                tempfile.mkdtemp(prefix=".operation-displaced-", dir=data_root)
+            )
+            switched = []
+            try:
+                for name in ROOTS:
+                    live = data_root / name
                     if live.exists():
-                        live.rename(staging / name)
-                    retired = displaced / name
-                    if retired.exists():
-                        os.replace(retired, live)
-                except OSError:
-                    rollback_failed = True
-            if rollback_failed:
-                raise OSError(
-                    f"Restore rollback incomplete; displaced roots retained at {displaced}"
-                ) from error
+                        live.rename(displaced / name)
+                    switched.append(name)
+                    (staging / name).rename(live)
+            except OSError as error:
+                rollback_failed = False
+                for name in reversed(switched):
+                    live = data_root / name
+                    try:
+                        if live.exists():
+                            live.rename(staging / name)
+                        retired = displaced / name
+                        if retired.exists():
+                            os.replace(retired, live)
+                    except OSError:
+                        rollback_failed = True
+                if rollback_failed:
+                    raise OSError(
+                        f"Restore rollback incomplete; displaced roots retained at {displaced}"
+                    ) from error
+                shutil.rmtree(displaced, ignore_errors=True)
+                raise
             shutil.rmtree(displaced, ignore_errors=True)
-            raise
-        shutil.rmtree(displaced, ignore_errors=True)
-
-
-if __name__ == "__main__":
-    # 仅在 Runtime 已核验旧环境和停机状态后由 Electron 独立调用。
-    import sys
-
-    if not os.environ.get("AUTO_MAS_RESTORE_MANIFEST"):
-        raise ValueError("Missing operation restore manifest")
-    restore_before_config(Path(sys.argv[1]))
-    print("restored")

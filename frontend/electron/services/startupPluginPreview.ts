@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { readUpdateTargetDependencies } from './appUpdateService'
 import { readBackendDocument } from './backendConfig'
 import { getLogger } from './logger'
-import { activeManifest } from './operationHandoffService'
+import { activeManifest, isStringArray } from './operationHandoffService'
 import {
   createCommandId,
   createRuntimeClient,
@@ -32,8 +32,6 @@ async function readPreviousSolverInput(appRoot: string, operationId: string) {
     if (!info.isFile() || info.size > 4 * 1024 * 1024) return
     const input = JSON.parse(await readFile(path, 'utf8'))
     if (input?.schemaVersion !== 1 || input.operationId !== operationId) return
-    const strings = (value: unknown): value is string[] =>
-      Array.isArray(value) && value.every(item => typeof item === 'string')
     return {
       sources:
         Array.isArray(input.sources) &&
@@ -43,8 +41,8 @@ async function readPreviousSolverInput(appRoot: string, operationId: string) {
         )
           ? (input.sources as RuntimeSolverSource[])
           : undefined,
-      hostDependencies: strings(input.hostDependencies) ? input.hostDependencies : undefined,
-      hostConstraints: strings(input.hostConstraints) ? input.hostConstraints : undefined,
+      hostDependencies: isStringArray(input.hostDependencies) ? input.hostDependencies : undefined,
+      hostConstraints: isStringArray(input.hostConstraints) ? input.hostConstraints : undefined,
     }
   } catch (error) {
     // 元数据查询未完成时，Runtime 可能还没收到任何求解输入。
@@ -160,7 +158,6 @@ export class StartupPluginPreview {
     if (!restored && manifest.stage !== 'preparing') return
     if (
       (kind !== 'existing_install_repair' &&
-        !(kind === 'online_plugin_batch' && Array.isArray(manifest.replanPackages)) &&
         kind !== 'first_run' &&
         kind !== 'full_upgrade' &&
         kind !== 'same_sdk_hot_update') ||
@@ -269,7 +266,9 @@ export class StartupPluginPreview {
             typeof target.targetSourceCommit === 'string'
               ? target.targetSourceCommit
               : target.appVersion,
-            target.appVersion.slice(1).replace(/-beta\.(\d+)$/, 'b$1'),
+            target.appVersion
+              .replace(/^v/, '')
+              .replace(/-(alpha|beta)\.(\d+)$/, (_, tag, num) => (tag === 'alpha' ? 'a' : 'b') + num),
             settings?.Update ?? {},
             current
           )
@@ -286,7 +285,6 @@ export class StartupPluginPreview {
         source,
         {
           operationKind: kind,
-          requestedInstalls: kind === 'online_plugin_batch' ? manifest.replanPackages : undefined,
           operationId: attemptId,
           target: {
             appVersion: target.appVersion,
@@ -331,11 +329,7 @@ export class StartupPluginPreview {
         return inputError('REPAIR_CHANGED', '启动修复记录已变化，请重新打开应用', false)
       if ('report' in result) return respond(result.report)
       session.report = { ...report, outcome: 'failed', retryable: false }
-      if (
-        kind === 'existing_install_repair' ||
-        kind === 'full_upgrade' ||
-        kind === 'online_plugin_batch'
-      ) {
+      if (kind === 'existing_install_repair' || kind === 'full_upgrade') {
         session.approvedPreview = { attemptId, operationId, uninstalls: chosen }
         return { ...result, attemptId, choices: session.choices }
       }

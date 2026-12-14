@@ -176,7 +176,8 @@ async function startBackend(retry = false) {
     conflictReport.value = failure.runtimeFailure?.conflictReport
     blocked.value = failure.startupBlocked === true
     canRetry.value =
-      !blocked.value || failure.retryable === true || conflictReport.value?.retryable === true
+      failure.retryable !== false &&
+      (!blocked.value || failure.retryable === true || conflictReport.value?.retryable === true)
     emit('error', message, failure)
   }
 }

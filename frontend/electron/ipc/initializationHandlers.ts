@@ -345,7 +345,19 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     })
 
     const init = getInitService()
-    if (retry) init.resetDesktopStartup()
+    if (retry) {
+      try {
+        init.resetDesktopStartup()
+      } catch (error) {
+        return {
+          success: false,
+          failedStage: 'backend',
+          startupBlocked: true,
+          retryable: false,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+    }
     const startup = await init.waitForDesktopStartup()
     if (startup && !startup.success) return startup
     if (runtimeBinaryUpdating || init.isEnvironmentBusy) {

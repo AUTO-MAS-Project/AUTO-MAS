@@ -1,6 +1,7 @@
 """配套 wheel 清单须实际启用所有声明的插件，不能只安装文件。"""
 
 import json
+import os
 import runpy
 import subprocess
 import sys
@@ -17,9 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "frontend/e2e/fixtures"
 
 
-def test_extra_wheel_enables_declared_plugin_and_checks_batch(
-    tmp_path, release_plugin_env
-):
+def test_extra_wheel_enables_declared_plugin_and_checks_batch(tmp_path):
     wheel = tmp_path / "e2e_probe_adapter-1.0.0-py3-none-any.whl"
     info = "e2e_probe_adapter-1.0.0.dist-info"
     sdk = source_core_version(ROOT)
@@ -55,7 +54,12 @@ def test_extra_wheel_enables_declared_plugin_and_checks_batch(
 
     data = tmp_path / "data"
     data.mkdir()
-    env = release_plugin_env
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("AUTO_MAS_E2E_")
+    }
+    env["AUTO_MAS_ENV"] = "development"
     env["AUTO_MAS_E2E_EXTRA_WHEELS"] = str(wheel)
     env["UV_OVERRIDE"] = (data / "plugins/pypi/e2e-wheel-requirements.txt").as_uri()
     result = subprocess.run(

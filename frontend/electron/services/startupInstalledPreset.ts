@@ -2,7 +2,14 @@ import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import { join, relative } from 'node:path'
-import { OperationFailure } from './operationHandoffService'
+import {
+  COMMIT_PATTERN,
+  HEX64_PATTERN,
+  isStringArray,
+  OperationFailure,
+  SHA256_DIGEST_PATTERN,
+  ULID_PATTERN,
+} from './operationHandoffService'
 import type { RuntimeSolverInput, RuntimeSolverSource } from './runtime/client'
 import { compareVersions, RELEASE_VERSION, releaseTag } from './updateVersion'
 import { canonicalPackage, type PluginPreviewTarget } from './runtime/pluginConflictReport'
@@ -10,9 +17,6 @@ import { canonicalPackage, type PluginPreviewTarget } from './runtime/pluginConf
 const PRESET = 'resources/preset'
 const INPUT_FILES = ['solver-input.json', 'native.uv.lock', 'evidence.json'] as const
 const CATALOG = 'version-plugins.json'
-const DIGEST = /^[a-f0-9]{64}$/
-const COMMIT = /^[a-f0-9]{40}$/
-const ULID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 
 function invalidPreset(
@@ -35,12 +39,26 @@ async function optionalFile(path: string, maxBytes: number) {
   }
 }
 
-async function hashInstalledFile(root: string, name: string) {
+export async function hashInstalledFile(root: string, name: string) {
   const path = join(root, name)
   if (!(await lstat(path)).isFile() || relative(path, await realpath(path))) throw invalidPreset()
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(path)) hash.update(chunk)
   return hash.digest('hex')
+}
+
+export async function verifyPresetFiles(root: string, hashes: Record<string, unknown>) {
+  const files = new Map<string, Buffer>()
+  for (const name of [CATALOG, ...INPUT_FILES]) {
+    const bytes = await optionalFile(
+      join(root, PRESET, name),
+      (name === 'native.uv.lock' ? 16 : 4) * 1024 * 1024
+    )
+    if (!bytes || sha256(bytes) !== hashes[`${PRESET}/${name}`])
+      throw invalidPreset('安装文件缺失或损坏，请重新运行完整安装程序')
+    files.set(name, bytes)
+  }
+  return files
 }
 
 async function readRelease(root: string, receipt: StartupInstallReceipt) {
@@ -101,7 +119,7 @@ export async function readStartupInstallReceipt(
     )
       throw invalidPreset()
     if (expected === 'legacy') return
-    if (!DIGEST.test(expected)) throw invalidPreset()
+    if (!HEX64_PATTERN.test(expected)) throw invalidPreset()
     return {
       appVersion,
       originAppVersion: initializedVersion && releaseTag(initializedVersion),
@@ -138,7 +156,7 @@ export async function readStartupInstalledPreset(
     } = release
     if (
       typeof sourceCommit !== 'string' ||
-      !COMMIT.test(sourceCommit) ||
+      !COMMIT_PATTERN.test(sourceCommit) ||
       typeof pythonVersion !== 'string' ||
       !/^\d+\.\d+\.\d+$/.test(pythonVersion) ||
       typeof runtimeVersion !== 'string' ||
@@ -149,18 +167,10 @@ export async function readStartupInstalledPreset(
     )
       throw invalidPreset()
 
-    for (const file of ['AUTO-MAS.exe', 'resources/auto-mas-runtime.exe']) {
-      if ((await hashInstalledFile(root, file)) !== hashes[file]) throw invalidPreset()
-    }
-    const files = new Map<string, Buffer>()
-    for (const name of [CATALOG, ...INPUT_FILES]) {
-      const bytes = await optionalFile(
-        join(root, PRESET, name),
-        (name === 'native.uv.lock' ? 16 : 4) * 1024 * 1024
-      )
-      if (!bytes || sha256(bytes) !== hashes[`${PRESET}/${name}`]) throw invalidPreset()
-      files.set(name, bytes)
-    }
+    // Runtime 允许在初始化完成前原地更新，这里只复核当前主程序与 4 份发行预置文件。
+    if ((await hashInstalledFile(root, 'AUTO-MAS.exe')) !== hashes['AUTO-MAS.exe'])
+      throw invalidPreset()
+    const files = await verifyPresetFiles(root, hashes)
     const catalog = JSON.parse(files.get(CATALOG)!.toString('utf8'))
     const solver = JSON.parse(files.get('solver-input.json')!.toString('utf8'))
     const evidence = JSON.parse(files.get('evidence.json')!.toString('utf8'))
@@ -170,7 +180,7 @@ export async function readStartupInstalledPreset(
       catalog.targetVersion !== appVersion ||
       !Array.isArray(catalog.presets) ||
       !catalog.presets.length ||
-      !ULID.test(solver.operationId ?? '') ||
+      !ULID_PATTERN.test(solver.operationId ?? '') ||
       solver.target?.appVersion !== appVersion ||
       solver.target.sdkVersion !== sdkVersion ||
       solver.target.pythonVersion !== pythonVersion ||
@@ -182,18 +192,16 @@ export async function readStartupInstalledPreset(
       evidence.outcome !== 'solved' ||
       evidence.lockSha256 !== lockSha256 ||
       typeof evidence.solverInputDigest !== 'string' ||
-      !/^sha256:[a-f0-9]{64}$/.test(evidence.solverInputDigest)
+      !SHA256_DIGEST_PATTERN.test(evidence.solverInputDigest)
     )
       throw invalidPreset()
-    const strings = (values: unknown): values is string[] =>
-      Array.isArray(values) && values.every(value => typeof value === 'string')
     const { hostDependencies, hostConstraints, sources } = solver
     if (
       solver.schemaVersion !== 1 ||
-      !strings(solver.sdkPinnedPackages) ||
-      !strings(solver.requirements) ||
-      !strings(hostDependencies) ||
-      (hostConstraints !== undefined && !strings(hostConstraints)) ||
+      !isStringArray(solver.sdkPinnedPackages) ||
+      !isStringArray(solver.requirements) ||
+      !isStringArray(hostDependencies) ||
+      (hostConstraints !== undefined && !isStringArray(hostConstraints)) ||
       (sources !== undefined &&
         (!Array.isArray(sources) ||
           !sources.every(
@@ -220,7 +228,7 @@ export async function readStartupInstalledPreset(
           typeof wheels[0].version !== 'string' ||
           typeof wheels[0].filename !== 'string' ||
           !wheels[0].filename.endsWith('.whl') ||
-          !DIGEST.test(wheels[0].sha256?.replace(/^sha256:/, '') ?? '')
+          !HEX64_PATTERN.test(wheels[0].sha256?.replace(/^sha256:/, '') ?? '')
         )
           throw invalidPreset()
         presetNames.add(name)

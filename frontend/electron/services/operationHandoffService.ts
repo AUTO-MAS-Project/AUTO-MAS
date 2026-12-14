@@ -1,11 +1,15 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { isPackagedApplication } from './instanceConfig'
 import type { RuntimeClient } from './runtime/client'
 import type { OperationCommand } from './runtime/protocol'
+
+export const ULID_PATTERN = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/
+export const COMMIT_PATTERN = /^[0-9a-f]{40}$/
+export const HEX64_PATTERN = /^[0-9a-f]{64}$/
+export const SHA256_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/
+export const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(item => typeof item === 'string')
 
 type Obj = Record<string, unknown>
 function object(value: unknown): Obj {
@@ -41,7 +45,7 @@ function checkedBackup(value: unknown, id: string, kind: string, online: boolean
     b.backupId !== id ||
     b.archivePath !== 'backup/AUTO-MAS-op-' + id + '.zip' ||
     typeof b.archiveSha256 !== 'string' ||
-    !/^sha256:[0-9a-f]{64}$/.test(b.archiveSha256) ||
+    !SHA256_DIGEST_PATTERN.test(b.archiveSha256) ||
     typeof b.completedAt !== 'string' ||
     !Number.isFinite(Date.parse(b.completedAt)) ||
     typeof b.restoreRequiredBeforeConfigLoad !== 'boolean'
@@ -60,7 +64,7 @@ export function activeManifest(appRoot: string) {
   return path.resolve(appRoot, 'runtime-state', 'operations', 'active.json')
 }
 
-const COMMIT = /^[0-9a-f]{40}$/
+const COMMIT = COMMIT_PATTERN
 const MAX_SKIP_LIST_BYTES = 256 * 1024
 
 function readSkippedCommits(file: string): string[] {
@@ -147,41 +151,6 @@ export async function onlineBackup(
     )
   }
   return checkedBackup(payload.backup, request.operationId, 'online_plugin_batch', true)
-}
-
-// 旧源码的能力标记不区分 CLI 版本。入口随桌面端发布，解释器仍取自受管环境。
-export function startupScript(file: 'core/operation_restore.py' | 'plugin/solver_input.py') {
-  return isPackagedApplication()
-    ? path.join(process.resourcesPath, 'startup', file)
-    : path.resolve(__dirname, '../../../app', file)
-}
-
-export async function restoreStartupData(
-  source: { python: string; repoRoot: string; dataRoot: string },
-  appRoot: string,
-  operationId: string
-) {
-  const caps = JSON.parse(
-    await fs.promises.readFile(
-      path.join(source.repoRoot, 'res', 'runtime-capabilities.json'),
-      'utf8'
-    )
-  )
-  if (caps?.operationPreConfigRestore !== 1) throw new Error('旧后端缺少配置前归档还原能力')
-  const { stdout } = await promisify(execFile)(
-    source.python,
-    ['-I', '-S', '-B', startupScript('core/operation_restore.py'), source.dataRoot],
-    {
-      windowsHide: true,
-      env: {
-        ...process.env,
-        AUTO_MAS_OPERATION_ID: operationId,
-        AUTO_MAS_APP_ROOT: appRoot,
-        AUTO_MAS_RESTORE_MANIFEST: activeManifest(appRoot),
-      },
-    }
-  )
-  if (stdout.trim() !== 'restored') throw new Error('未确认同批业务数据已还原')
 }
 
 /** The caller persists checkpoints between these primitives and owns the operation lock. */

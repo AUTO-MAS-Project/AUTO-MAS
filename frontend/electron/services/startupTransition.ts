@@ -4,7 +4,6 @@ import {
   OperationFailure,
   OperationHandoff,
   recordSkippedCommit,
-  restoreStartupData,
 } from './operationHandoffService'
 import { boundPluginReleases, handoffQuerySource } from './startupCandidate'
 import {
@@ -95,7 +94,10 @@ async function guard(ctx: Transition) {
 }
 
 /** 只有本次启动确认就绪才归档。启动或结算失败都先停稳，不能在后端仍运行时回退。 */
-async function boot(ctx: Transition): Promise<OperationFailure | undefined> {
+async function boot(
+  ctx: Transition,
+  restoreManifest?: string
+): Promise<OperationFailure | undefined> {
   const { session, config, signal, backend, handoff, saveVersion } = ctx
   const { operationId, manifest } = session
   const first = manifest.kind === 'first_run'
@@ -109,6 +111,7 @@ async function boot(ctx: Transition): Promise<OperationFailure | undefined> {
     env.AUTO_MAS_START_REASON = 'update_restart'
     if (Number.isFinite(cursor)) env.AUTO_MAS_TIMED_RESUME_FROM = new Date(cursor).toISOString()
   }
+  if (restoreManifest) env.AUTO_MAS_RESTORE_MANIFEST = restoreManifest
   await guard(ctx)
   try {
     const started = await backend.startForHandoff(env, true, { requireBusinessReady: true })
@@ -235,12 +238,8 @@ async function rollback(ctx: Transition) {
   const hot = manifest.kind === 'same_sdk_hot_update'
   checkRollbackTarget(manifest)
   await guard(ctx)
-  // pending 仅允许在停机时恢复旧环境。还原注册表并核验撤包之后才能启动。
-  session.update({
-    stage: 'rolling_back',
-    status: 'in_progress',
-    failureEvidence: { ...session.evidence, rollbackYanksStatus: 'pending' },
-  })
+  if (manifest.stage !== 'rolling_back' || manifest.status !== 'in_progress')
+    session.update({ stage: 'rolling_back', status: 'in_progress' })
   try {
     await handoff.verifyTakeover()
     await guard(ctx)
@@ -250,33 +249,8 @@ async function rollback(ctx: Transition) {
     await guard(ctx)
     if (hot) recordSkippedCommit(activeManifest(config.appRoot), operationId, result.skippedCommit)
 
-    // recover 仅返回还原清单时，由停稳的旧环境执行一次。后端不再接收还原指令。
+    // 回退后先复核撤包，再由旧后端在读配置前按 AUTO_MAS_RESTORE_MANIFEST 还原同批数据。
     const source = resolveSolverPython(config)
-    const backup = manifest.backup as { backupId?: string; archiveSha256?: string } | undefined
-    const digest = backup?.backupId === operationId ? backup.archiveSha256 : undefined
-    const restored =
-      manifest.stage === 'rolling_back' &&
-      digest &&
-      session.evidence.restoredArchiveSha256 === digest
-    if (!restored && result.dataRestored !== true) {
-      try {
-        await restoreStartupData(source, config.appRoot, operationId)
-      } catch {
-        return session.repair(
-          new OperationFailure(
-            'STARTUP_RESTORE_FAILED',
-            'rolling_back',
-            true,
-            '还原同批数据失败，请重试。'
-          ),
-          'startup_failed'
-        )
-      }
-    }
-    // 只在查询期间复用同批还原结果。启动前清除，以免下次跳过被失败后端写过的数据。
-    if (!restored && digest)
-      session.update({ failureEvidence: { ...session.evidence, restoredArchiveSha256: digest } })
-    await guard(ctx)
     const metadata = releaseMetadata(manifest)
     const failure = await readReleaseMetadata(
       source,
@@ -310,10 +284,9 @@ async function rollback(ctx: Transition) {
         'restored_previous'
       )
     }
-    const cleared = { ...evidence, restoredArchiveSha256: undefined }
     session.update({
       failureEvidence: {
-        ...cleared,
+        ...evidence,
         outcome: 'startup_failed',
         code: hot ? 'STARTUP_HOTUPDATE_INTERRUPTED' : 'STARTUP_PLUGIN_INTERRUPTED',
         failedStage: 'verifying_boot',
@@ -322,12 +295,14 @@ async function rollback(ctx: Transition) {
         recoveryResult: 'restored_previous',
       },
     })
-    const failureToRestart = await boot(ctx)
+    const restoreManifest =
+      result.dataRestored === true ? undefined : (result.restoreManifest as string | undefined)
+    const failureToRestart = await boot(ctx, restoreManifest)
     if (failureToRestart)
       return session.repair(
         failureToRestart,
         'startup_failed',
-        { ...cleared, persistAsActiveNeedsRepair: true },
+        { ...evidence, persistAsActiveNeedsRepair: true },
         'restored_previous'
       )
   } catch (error) {
@@ -405,33 +380,19 @@ async function verifyInterruptedSwap(ctx: Transition) {
   if (check instanceof OperationFailure)
     return { report: session.repair(check, 'query_incomplete', evidence) }
   if (check === 'yanked') {
-    const untouched = verified.swapUnstarted === true && !verified.nextStage
-    if (hot || (isPluginChange(manifest) && !untouched)) {
+    if (hot) {
       session.update({ failureEvidence: evidence })
       return { rollback: true } as const
-    }
-    if (untouched) {
-      // 只有 Runtime 核实没有移动任何组件，才允许废弃原锁并在原环境重算。
-      session.update({
-        stage: 'preparing',
-        candidate: null,
-        lock: null,
-        backup: null,
-        ...(isPluginChange(manifest) && {
-          replanPackages: requestedInstalls.map(({ packageName }) => ({ packageName })),
-        }),
-        failureEvidence: evidence,
-      })
     }
     return {
       report: session.repair(
         new OperationFailure(
           'STARTUP_HANDOFF_CANDIDATE_YANKED',
           'candidate.verify',
-          untouched,
-          '候选包含已撤回的版本。'
+          false,
+          '中断换入的候选包含已撤回的版本。'
         ),
-        untouched ? 'prepare_failed' : 'unsolvable',
+        'unsolvable',
         evidence
       ),
     }

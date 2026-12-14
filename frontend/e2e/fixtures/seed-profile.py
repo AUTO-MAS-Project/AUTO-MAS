@@ -13,16 +13,10 @@ from packaging.utils import parse_wheel_filename
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from history_seed import seed_history  # noqa: E402
-from wheel_manifest import read_wheel_manifest  # noqa: E402
-
 from app.config import config_manager  # noqa: E402
 from app.core import Config, Plugin  # noqa: E402
-from app.plugin.runtime.dev_selection import (  # noqa: E402
-    is_local_source_selected,
-    iter_local_project_dirs,
-    selected_dev_plugins,
-)
+from history_seed import seed_history  # noqa: E402
+from wheel_manifest import read_wheel_manifest  # noqa: E402
 
 # 真实 E2E 的插件准备不改变宿主版本；普通隔离档案使用与测试后端相同的 b2。
 if "--plugins-only" not in sys.argv:
@@ -83,19 +77,16 @@ def copy_source_projects(projects_root: Path, repo_plugins: Path) -> None:
 def source_adapter_names(*roots: Path) -> set[str]:
     """按项目声明识别插件，允许使用普通 Git 检出目录名。"""
     names = set()
-    selected = selected_dev_plugins(Config.source_path)
-    for project in iter_local_project_dirs(roots):
-        if not is_local_source_selected(project, selected):
-            continue
-        pyproject = project / "pyproject.toml"
-        with pyproject.open("rb") as file:
-            keywords = tomllib.load(file).get("project", {}).get("keywords", [])
-        if "auto-mas-plugin" in keywords:
-            names.update(
-                keyword.removeprefix("auto-mas-id:")
-                for keyword in keywords
-                if keyword.startswith("auto-mas-id:")
-            )
+    for root in roots:
+        for pyproject in root.glob("*/pyproject.toml"):
+            with pyproject.open("rb") as file:
+                keywords = tomllib.load(file).get("project", {}).get("keywords", [])
+            if "auto-mas-plugin" in keywords:
+                names.update(
+                    keyword.removeprefix("auto-mas-id:")
+                    for keyword in keywords
+                    if keyword.startswith("auto-mas-id:")
+                )
     return names
 
 
