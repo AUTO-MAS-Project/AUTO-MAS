@@ -13,6 +13,7 @@ vi.mock('@/views/pluginCenter/usePluginCenterData', () => ({
     value: { texts: { text: () => undefined, tags: () => undefined }, appIcon: '' },
   }),
 }))
+vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/utils/analytics', () => ({ beginAnalyticsOperation: () => ({ finish: vi.fn() }) }))
 vi.mock('@/i18n', () => ({
   translate: (key: string) => key,

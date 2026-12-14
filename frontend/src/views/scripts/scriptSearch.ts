@@ -10,9 +10,9 @@ const includesKeyword = (values: unknown[], keyword: string) =>
   values.some(value => normalizeSearchValue(value).includes(keyword))
 
 const matchesUser = (user: ScriptListUser, keyword: string) =>
-  includesKeyword([user.name, user.id, user.Info.Name, user.Info.Id], keyword)
+  includesKeyword([user.name, user.id, user.info.name, user.info.id], keyword)
 
-// MFW 家族卡片上的类型标签显示的是项目名（Info.ProjectLabel），没有时是类型标签（MFW / M9A …）：
+// MFW 家族卡片上的类型标签显示的是项目名（info.ProjectLabel），没有时是类型标签（MFW / M9A …）：
 // 看得见的名字都要能搜到
 const scriptDisplayValues = (script: ScriptListItem): unknown[] =>
   isMaaFWFamily(script.type) ? [script.projectLabel, maafwLabel(script.type)] : []

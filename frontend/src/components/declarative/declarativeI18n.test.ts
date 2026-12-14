@@ -22,31 +22,45 @@ function resolver(
 }
 
 describe('declarative i18n', () => {
+  it('数字单位和零值说明可由插件词表提供，不受固定字段名限制', () => {
+    const i = resolver('user', 'zh-CN', {
+      'zh-CN': {
+        'plugins.demo.user.config.info.Limit.unit': '轮',
+        'plugins.demo.user.config.info.Limit.zeroLabel': '不限',
+      },
+    })
+    expect(i.config('info.Limit.unit')).toBe('轮')
+    expect(i.config('info.Limit.zeroLabel')).toBe('不限')
+    expect(i.config('info.Other.unit')).toBeUndefined()
+  })
   it('prefers the current locale to a plugin override in a fallback locale', () => {
-    const messages = { 'plugins.demo.config.Info.Name.label': '插件名称' }
-    expect(resolver('script', 'ja-JP', { 'zh-CN': messages }).config('Info.Name.label')).toBe(
+    const messages = { 'plugins.demo.config.info.name.label': '插件名称' }
+    expect(resolver('script', 'ja-JP', { 'zh-CN': messages }).config('info.name.label')).toBe(
       'マネージドスクリプト名'
     )
   })
 
   it('prefers the scope override to the shared plugin label in the same locale', () => {
     const messages = {
-      'plugins.demo.config.Info.Name.label': '共享插件名称',
-      'plugins.demo.script.config.Info.Name.label': '脚本插件名称',
+      'plugins.demo.config.info.name.label': '共享插件名称',
+      'plugins.demo.script.config.info.name.label': '脚本插件名称',
     }
-    expect(resolver('script', 'zh-CN', { 'zh-CN': messages }).config('Info.Name.label')).toBe(
+    expect(resolver('script', 'zh-CN', { 'zh-CN': messages }).config('info.name.label')).toBe(
       '脚本插件名称'
     )
-    expect(resolver('user', 'zh-CN', { 'zh-CN': messages }).config('Info.Name.label')).toBe(
+    expect(resolver('user', 'zh-CN', { 'zh-CN': messages }).config('info.name.label')).toBe(
       '共享插件名称'
     )
   })
 
-  it('honors an empty plugin tip even with a common tip and field description', () => {
-    const hint = { field: 'HardTimeLimit', description: '字段说明' }
-    expect(resolver('script').tip('Run', hint)).toContain('全部重试')
-    const messages = { 'plugins.demo.script.config.Run.HardTimeLimit.tip': '' }
-    expect(resolver('script', 'zh-CN', { 'zh-CN': messages }).tip('Run', hint)).toBe('')
+  it('非基类字段没有宿主语义兜底，空插件提示仍覆盖字段说明', () => {
+    const hint = { field: 'hard_time_limit', description: '字段说明' }
+    expect(resolver('script').tip('run', hint)).toBe('字段说明')
+    expect(resolver('script').config('run.hard_time_limit.label')).toBeUndefined()
+    expect(resolver('script').config('run.proxy_times_limit.zeroLabel')).toBeUndefined()
+    expect(resolver('user').config('info.server.label')).toBeUndefined()
+    expect(resolver('user').config('info.notes.label')).toBeUndefined()
+    const messages = { 'plugins.demo.script.config.run.hard_time_limit.tip': '' }
+    expect(resolver('script', 'zh-CN', { 'zh-CN': messages }).tip('run', hint)).toBe('')
   })
-
 })

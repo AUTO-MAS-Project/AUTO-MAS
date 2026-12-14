@@ -16,7 +16,7 @@ python docs/testing/t11/check_legacy_restore.py $dir/auto_mas_maaend_adapter-0.1
 | 步骤 | 普通启动 | 受管启动 |
 | --- | --- | --- |
 | v2.2 旧档、MaaEnd 不在环境 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`not_installed`）：仍尝试进程内补装，装不上时列出缺的专项 | 同左，不在进程内装包 |
-| 补包后从同一旧档启动 | 就绪，迁至 `v2.3` | 同左 |
+| 补包后从同一旧档启动 | 就绪，迁至 `v2.4` | 同左 |
 | 迁移后撤掉适配包 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`（`not_installed`） | 同左 |
 | 包在但导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`（`load_failed`） | 同左 |
 | 撤包重装 | 就绪 | 同左 |

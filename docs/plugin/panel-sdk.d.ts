@@ -104,6 +104,8 @@ declare module '@auto-mas/host' {
     min?: number | null
     max?: number | null
     precision?: number
+    /** 字段在 24 格动态布局中的列宽（1—24）；省略时使用控件默认宽度。 */
+    span?: number
     step?: number
     options?: Array<{ value: string | number | boolean; label?: string }> | null
     multiple?: boolean
@@ -199,7 +201,8 @@ declare module '@auto-mas/host' {
     /** 使用系统默认应用打开 HTTP(S) 或邮件链接。 */
     openExternal: (url: string) => void
     openScriptSettings?: () => void
-    startNativeSession?: () => Promise<void>
+    startNativeSession?: (operation?: 'config' | 'view') => Promise<void>
+    /** 定位配置页末尾的恢复分组；插件子页沿用恢复弹窗。 */
     openRestoreModal?: () => void
     onConfigReloaded: (listener: (revision: number) => void) => () => void
     showDesktopSession?: () => boolean
@@ -393,6 +396,9 @@ declare module '@auto-mas/ui' {
       step?: number
       precision?: number
       unit?: string
+      /** 当前数值的替代文案，聚焦编辑时恢复数字。 */
+      valueLabel?: string
+      /** @deprecated 即将移除，改用 valueLabel。 */
       zeroLabel?: string
       disabled?: boolean
       ariaLabel?: string
@@ -582,7 +588,6 @@ declare module '@auto-mas/blocks' {
       quickConfigBinding?: ConfigFieldBinding
       options?: ConfigModeOption[]
       alertMessage?: string
-      showImport?: boolean
       showActions?: boolean
       showQuickConfig?: boolean
       quickConfigReadonly?: boolean
@@ -590,6 +595,7 @@ declare module '@auto-mas/blocks' {
       embedded?: boolean
     }
   >
+  /** 账号面的 info 分组使用宿主默认账号布局；其他分组保留声明式布局。 */
   export const DeclarativeGroup: DefineSetupFnComponent<PanelProps & { groups: string[] }>
   export const GameBindingBlock: DefineSetupFnComponent<PanelProps>
   export const NotifyBlock: DefineSetupFnComponent<PanelProps>

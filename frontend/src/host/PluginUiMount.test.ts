@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick, shallowRef, type Component, type PropType } from 'vue'
 import { createI18n } from 'vue-i18n'
+import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { OpenAPI, TriggerUiState } from '@/api'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import BasicInfoBlock from '@/components/blocks/BasicInfoBlock.vue'
@@ -15,6 +16,8 @@ import { deferred, fire, testView } from '../../tests/vueRenderer'
 import { installPluginHostRuntime } from './installHostRuntime'
 import { createCustomControl } from './pluginControls'
 import PluginUiMount from './PluginUiMount.vue'
+
+vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))
 
 const socket = vi.hoisted(() => ({
   disconnected: vi.fn(),
@@ -148,6 +151,9 @@ function mountWheel(options?: {
     )
   )
   view.stub({ ASpin: 'div', AAlert: 'aside' })
+  view.app.use(VueQueryPlugin, {
+    queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  })
   view.app.use(
     createI18n({
       legacy: false,
@@ -428,9 +434,9 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
           panel: props.panel,
           heading: { isEdit: true, logoSrc: '/icon.png', saveStatus: 'saved' },
           extraFields: [
-            'Id',
+            'id',
             {
-              field: 'Tag',
+              field: 'status_badges',
               type: 'tag',
               tooltip: ['Current status', 'Updated automatically'],
               grid: { startRow: true, md: 8 },
@@ -477,9 +483,21 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     const save = vi.fn<PluginUiEditor['save']>().mockResolvedValue({ ok: true })
     editor.value = {
       ...editor.value,
-      groups: [{ name: 'Info', hints: [{ field: 'Id', editable: true }] }],
+      groups: [
+        {
+          name: 'info',
+          hints: [
+            { field: 'name', editable: true },
+            { field: 'id', editable: true },
+          ],
+        },
+      ],
       values: {
-        Info: { Name: 'Test Account', Id: 'old-id', Tag: '[{"text":"Ready","color":"green"}]' },
+        info: {
+          name: 'Test Account',
+          id: 'old-id',
+          status_badges: [{ text: 'Ready', color: 'green' }],
+        },
       },
       save,
     }
@@ -505,11 +523,11 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       await fire(input, 'onUpdate:value', 'new-id')
       await fire(input, 'onBlur')
       await vi.waitFor(() =>
-        expect(save).toHaveBeenCalledWith([{ group: 'Info', field: 'Id', value: 'new-id' }], true)
+        expect(save).toHaveBeenCalledWith([{ group: 'info', field: 'id', value: 'new-id' }], true)
       )
       editor.value = {
         ...editor.value,
-        values: { Info: { ...editor.value.values.Info, Tag: '[]' } },
+        values: { info: { ...editor.value.values.info, status_badges: [] } },
       }
       await nextTick()
       expect(view.find('tag', '-')?.props.color).toBe('default')

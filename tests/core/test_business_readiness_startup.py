@@ -303,7 +303,7 @@ asyncio.run(main(run))
 """
     kwargs = {"managed": managed, "managed_site": site if managed else None}
     run_startup(root, ready, **kwargs)
-    assert data_version(root) == "v2.3"
+    assert data_version(root) == "v2.4"
     baseline = game_snapshot(root)
 
     remove_plugin(site, MUMU_PACKAGE)
@@ -319,7 +319,7 @@ asyncio.run(main(run))
         game_plugin_code("MuMuGame", "mumu"),
     )
     run_startup(root, ready, **kwargs)
-    assert data_version(root) == "v2.3"
+    assert data_version(root) == "v2.4"
 
 
 @MODES
@@ -543,7 +543,7 @@ async def run():
 asyncio.run(main(run))
 """
     run_startup(root, ready, **kwargs)
-    assert data_version(root) == "v2.3"
+    assert data_version(root) == "v2.4"
 
 
 def test_user_disabled_discovered_adapter_stays_disabled(tmp_path):

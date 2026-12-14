@@ -28,7 +28,7 @@
     "format": "vp fmt . --write",
     "format:check": "vp fmt . --check",
     "typecheck": "vue-tsc -p tsconfig.app.json --noEmit",
-    "openapi": "openapi --input http://127.0.0.1:36164/openapi.json --output ./src/api --client axios && node scripts/postprocess-openapi.mjs",
+    "openapi": "node scripts/generate-openapi.mjs && node scripts/postprocess-openapi.mjs",
     "test": "vp test run",
     "e2e": "node e2e/run.mjs",
     "e2e:init": "node e2e/run.mjs --grep @init",

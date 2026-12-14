@@ -37,7 +37,7 @@ from app.config import (
 )
 from app.config.fields import is_encrypted_model_field, is_reactive_model_field
 from app.config.fields.encrypted import EncryptedValue
-from app.config.fields.hints import migrate_legacy_fields
+from app.config.fields.hints import migrate_legacy_collections, migrate_legacy_fields
 from app.config.types import TzMarker, normalize_path_input
 from app.core.business_readiness import business_stage
 from app.models.config import BAAHConfig, GlobalConfig, ScriptEntry
@@ -118,16 +118,20 @@ async def upgrade_data(
         "v2.1",
         "v2.2",
         "v2.3",
+        "v2.4",
     }:
         raise ValueError(f"不支持的数据版本：{version}，配置文件未迁移")
+    needs_plugin_upgrade = version not in {"v2.3", "v2.4"}
     # 升级前置：先保留原始数据，再准备各版本转换所需的插件类型。
-    if version != "v2.3":
+    if needs_plugin_upgrade:
         # 在任何配置框架或插件化转换前保留完整旧数据，重试沿用首次备份。
         await asyncio.to_thread(
             preserve_pre_upgrade, config.config_path, database_path=config.database_path
         )
     # 插件化升级一次性补齐存量配置所需实现，正常启动不自动补装。
-    required = required_adapter_plugins(config.config_path) if version != "v2.3" else {}
+    required = (
+        required_adapter_plugins(config.config_path) if needs_plugin_upgrade else {}
+    )
     if "hsr_adapter" in required and version == "v2.2":
         await asyncio.to_thread(
             backup_legacy_hsr, config.config_path, config.database_path
@@ -141,7 +145,7 @@ async def upgrade_data(
         await asyncio.to_thread(
             backup_legacy_okww, config.config_path, config.database_path
         )
-    if version != "v2.3" and _utils_environment.install_zzzod_for_development():
+    if needs_plugin_upgrade and _utils_environment.install_zzzod_for_development():
         required.setdefault("zzzod_adapter", "auto-mas-zzzod-adapter")
     for adapter, config_type in (
         ("src", "SrcConfig"),
@@ -160,7 +164,7 @@ async def upgrade_data(
         await asyncio.to_thread(backup_legacy_oknte_documents, config.config_path)
 
     required_games = (
-        required_game_plugins(config.config_path) if version != "v2.3" else {}
+        required_game_plugins(config.config_path) if needs_plugin_upgrade else {}
     )
     required.update(required_games)
     prepare_runtime = prepare_plugins
@@ -195,7 +199,7 @@ async def upgrade_data(
                 await enable_discovered_required_plugins(config.config_path)
                 # 激活前确认必需插件都已就绪，缺包按插件加载失败，不当作配置损坏。
                 ensure_required_plugins(config.config_path)
-        if version != "v2.3":
+        if needs_plugin_upgrade:
             prepare_plugin_documents(config.config_path)
 
     async def activate_root(node: ConfigEntry | ConfigCollection) -> None:
@@ -206,7 +210,7 @@ async def upgrade_data(
     prepare_plugins = prepare_plugin_upgrade
 
     # v1.7 → v1.11：历史分目录格式，每个版本段在成功后独立提交。
-    if version not in {"v2.0", "v2.1", "v2.2", "v2.3"}:
+    if version not in {"v2.0", "v2.1", "v2.2", "v2.3", "v2.4"}:
         prepared_early = version != "v1.11"
         if prepared_early:
             # 最老的分目录配置升级也会创建专项成员，须先登记插件的冷类型。
@@ -332,11 +336,14 @@ async def upgrade_data(
             config.config_path / "scripts.yaml",
             registered_types=config.ScriptConfig.entry_types,
         )
-    if version != "v2.3":
+    if needs_plugin_upgrade:
         await migrate_games()
 
     # v2.3 游戏继承语义升级：独立迁移记录只转换一次，不改变已有数据版本号。
     await asyncio.to_thread(migrate_game_parent_bindings, config.config_path)
+    # v2.3 → v2.4：旧专项与基类同时持久化的 Webhook 必须在账号激活前处理。
+    if version != "v2.4":
+        await asyncio.to_thread(migrate_account_webhooks, config.config_path)
     from app.core.game_manager import GameManager
 
     # 当前配置统一激活与保存；该阶段失败不得提前推进 v2 的任何检查点。
@@ -353,7 +360,7 @@ async def upgrade_data(
             if key == "ScriptConfig":
                 config._script_configs_loaded = True
     with startup_stage("后端/配置/专项初始化与保存"):
-        if version != "v2.3":
+        if needs_plugin_upgrade:
             await migrate_adapter_configs(config)
         await _absorb_legacy_execution_session(config)
         await config_manager.flush()
@@ -380,6 +387,12 @@ async def upgrade_data(
     if version == "v2.2":
         with closing(sqlite3.connect(config.database_path)) as database:
             database.execute("UPDATE version SET v = ?", ("v2.3",))
+            database.commit()
+        version = "v2.3"
+    # v2.3 → v2.4：新集合已通过激活和保存，才提交检查点。
+    if version == "v2.3":
+        with closing(sqlite3.connect(config.database_path)) as database:
+            database.execute("UPDATE version SET v = ?", ("v2.4",))
             database.commit()
 
     if m9a_migration is not None and (m9a_migration.changed or m9a_migration.failure):
@@ -890,6 +903,30 @@ def migrate_game_parent_bindings(config_path: Path) -> None:
     _utils_io.write_file(record_path, record)
 
 
+def migrate_account_webhooks(config_path: Path) -> None:
+    """仅移除旧 MAA、SRC 账号上遮蔽专项 Webhook 的空基类集合。"""
+    path = config_path / "scripts.yaml"
+    if not path.is_file() or is_blank_file(path):
+        return
+    document = _utils_io.read_dict_file(path)
+    changed = False
+    for _, kind, script in _entries(document):
+        if kind not in {"MaaConfig", "SrcConfig"}:
+            continue
+        for _, _, account in _entries(_users(script)):
+            old = account.get("Notify_CustomWebhooks")
+            if not old or old == {"order": [], "data": {}}:
+                continue
+            if account.get("custom_webhooks") in ({}, {"order": [], "data": {}}):
+                del account["custom_webhooks"]
+                changed = True
+    if changed:
+        backup = config_path / "legacy-json" / "v2.3-webhooks" / path.name
+        if not backup.exists():
+            _utils_io.atomic_write(backup, path.read_bytes())
+        _utils_io.write_file(path, document)
+
+
 def retire_baah_plans(config_path: Path) -> None:
     """归档并移除已停用的 MAS 计划，不接触 BAAH 原生配置。"""
     path = config_path / "plans.yaml"
@@ -1085,6 +1122,7 @@ def convert_legacy(
     subconfigs = source.get("SubConfigsInfo", {})
     if not isinstance(subconfigs, dict):
         raise ValueError("嵌套配置无效")
+    subconfigs = migrate_legacy_collections(type(node), subconfigs)
     for name in node._cfg_collection_fields:
         result[name] = convert_legacy(
             subconfigs.get(name, {}),
@@ -1805,12 +1843,25 @@ def prepare_plugin_documents(config_path: Path) -> None:
         for item in index:
             if item["type"] != "MaaConfig":
                 continue
-            update = entries[item["uid"]].setdefault("Update", {})
-            if "TakeoverMigrationVersion" not in update:
-                update["TakeoverMigrationVersion"] = 0
+            entry = entries[item["uid"]]
+            current_names = "updates" in entry
+            update = entry.setdefault("updates" if current_names else "Update", {})
+            takeover_marker = (
+                "takeover_migration_version"
+                if current_names
+                else "TakeoverMigrationVersion"
+            )
+            channel_marker = (
+                "channel_migration_version"
+                if current_names
+                else "ChannelMigrationVersion"
+            )
+            channel = "channel" if current_names else "Channel"
+            if takeover_marker not in update:
+                update[takeover_marker] = 0
                 changed = True
-            if "ChannelMigrationVersion" not in update and "Channel" not in update:
-                update["ChannelMigrationVersion"] = 0
+            if channel_marker not in update and channel not in update:
+                update[channel_marker] = 0
                 changed = True
         if changed:
             backup = config_path / "legacy-plugin" / name
@@ -1821,7 +1872,11 @@ def prepare_plugin_documents(config_path: Path) -> None:
 
 async def migrate_maa_update_channel(config: Any, *, data_path: Path) -> None:
     """旧脚本首次升级沿用原配置通道；持久化后只服从用户的新选择。"""
-    if config.Update.ChannelMigrationVersion:
+    # 即将移除：旧版 MAA 插件仍使用 Update/Info；配套包迁完后删除旧字段入口。
+    current_names = "updates" in type(config).model_fields
+    updates = config.updates if current_names else config.Update
+    marker = "channel_migration_version" if current_names else "ChannelMigrationVersion"
+    if getattr(updates, marker):
         return
     from app.task.proxy_helpers import (
         CONFIG_BASE_NATIVE,
@@ -1832,11 +1887,15 @@ async def migrate_maa_update_channel(config: Any, *, data_path: Path) -> None:
     # 此时所需插件已经安装并加载；仅复用正常更新业务的只读识别能力，
     # 不再由插件声明迁移钩子或负责迁移写入。
     software = import_module("maa_adapter.updates.software.service")
-    install = config.Info.Path
+    install = config.info.path if current_names else config.Info.Path
     root = data_path / str(config.uid)
     directories = []
-    for user_id, user in config.UserData.items():
-        if not user.Info.Status or user.Info.RemainedDay == 0:
+    for user_id, user in config.users.items():
+        enabled = user.info.enabled if current_names else user.Info.Status
+        remained_day = (
+            user.info.remained_day if current_names else user.Info.RemainedDay
+        )
+        if not enabled or remained_day == 0:
             continue
         base = read_config_base(user, CONFIG_BASE_SHARED)
         if base == CONFIG_BASE_NATIVE:
@@ -1864,7 +1923,12 @@ async def migrate_maa_update_channel(config: Any, *, data_path: Path) -> None:
     channel = "beta" if channel in ("beta", "alpha") else "stable"
     await config.update(
         type(config).model_validate(
-            {"Update": {"Channel": channel, "ChannelMigrationVersion": 1}}
+            {
+                "updates" if current_names else "Update": {
+                    "channel" if current_names else "Channel": channel,
+                    marker: 1,
+                }
+            }
         ),
         check_visibility=False,
     )
@@ -1878,16 +1942,31 @@ async def migrate_adapter_configs(config: Any) -> None:
         decl = Plugin.script_decl(script)
         if decl is None or decl.script_type.__name__ != "MaaConfig":
             continue
-        if not script.Update.TakeoverMigrationVersion:
+        # 即将移除：仅支持更新期间尚未切换小写字段的旧配套包。
+        current_names = "updates" in type(script).model_fields
+        updates = script.updates if current_names else script.Update
+        marker = (
+            "takeover_migration_version"
+            if current_names
+            else "TakeoverMigrationVersion"
+        )
+        if not getattr(updates, marker):
             enabled = bool(
-                script.Update.MirrorChyanCDK.strip()
+                getattr(
+                    updates, "mirror_chyan_cdk" if current_names else "MirrorChyanCDK"
+                ).strip()
                 or config.setting.Update.MirrorChyanCDK.strip()
             )
-            values = {"TakeoverMigrationVersion": 1}
+            values = {marker: 1}
             if enabled:
-                values["TakeoverEnabled"] = True
+                values["takeover_enabled" if current_names else "TakeoverEnabled"] = (
+                    True
+                )
             await script.update(
-                type(script).model_validate({"Update": values}), check_visibility=False
+                type(script).model_validate(
+                    {"updates" if current_names else "Update": values}
+                ),
+                check_visibility=False,
             )
         await migrate_maa_update_channel(script, data_path=config.data_path)
 

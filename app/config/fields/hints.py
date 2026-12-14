@@ -101,6 +101,7 @@ class ComponentHint(TypedDict, total=False):
     min: float | None
     max: float | None
     precision: int
+    span: int
     step: float
     options: list[OptionHint] | None
     multiple: bool
@@ -148,6 +149,7 @@ class UiHintMarker:
     """覆盖 UI 推导的注解标记。"""
 
     widget: str | None = None
+    span: int | None = None
     format: str | None = None
     deps: tuple[str, ...] = ()
     secret: bool = False
@@ -155,6 +157,12 @@ class UiHintMarker:
     options: tuple[OptionValue, ...] | None = None
     action_ref: str | None = None
     show_when: tuple[tuple[str, tuple[OptionValue, ...]], ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.span is not None and (
+            type(self.span) is not int or not 1 <= self.span <= 24
+        ):
+            raise ValueError("ui(span=) 必须是 1 到 24 的整数")
 
 
 @dataclass(frozen=True)
@@ -187,6 +195,7 @@ class LegacyMarker:
 def ui(
     *,
     widget: str | None = None,
+    span: int | None = None,
     format: str | None = None,
     deps: list[str] | None = None,
     secret: bool = False,
@@ -197,12 +206,17 @@ def ui(
 ) -> UiHintMarker:
     """生成 UI 覆盖标记，置于 ``Annotated`` 内。
 
+    ``span`` 指定字段在 24 格布局中占用的列数；省略时沿用前端控件宽度预设。
     ``visibility`` 可为 ``UiVisibility`` 常量，或返回该枚举的**同步**方法引用。
     ``show_when`` 声明 ``{字段路径: 允许值}``，由前端按编辑中的草稿值实时显隐，
     不需要保存后回读；标在分组字段上时作用于该组全部字段。
+    ``action_ref="@header"`` 将触发器放到所属配置页的页头操作区；
+    ``action_ref="@config_source"`` 将触发器放到账号配置文件来源分组标题右侧。
+    其他取值仍表示配置项关联的触发器字段路径。
     """
     return UiHintMarker(
         widget=widget,
+        span=span,
         format=format,
         deps=tuple(deps or ()),
         secret=secret,
@@ -238,15 +252,36 @@ def select(
 def legacy(
     *, group: str, name: str, convert: Callable[[Any], Any] | None = None
 ) -> LegacyMarker:
-    """标记字段的旧文档位置，激活时旧值回退写入新位置。"""
+    """标记旧文档位置。直属集合用 group="" 指定旧集合名，普通字段指定旧分组。"""
     return LegacyMarker(group=group, name=name, convert=convert)
 
 
+def migrate_legacy_collections(
+    entry_type: type, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """集合整体改名，已提供的新集合优先，保留成员身份与顺序。"""
+    result = dict(payload)
+    for name in entry_type._cfg_collection_fields:
+        for marker in entry_type.model_fields[name].metadata:
+            if (
+                not isinstance(marker, LegacyMarker)
+                or marker.group
+                or marker.name not in payload
+            ):
+                continue
+            if name not in result:
+                value = payload[marker.name]
+                result[name] = marker.convert(value) if marker.convert else value
+            if marker.name not in entry_type.model_fields:
+                result.pop(marker.name, None)
+    return result
+
+
 def migrate_legacy_fields(entry_type: type, payload: Any) -> Any:
-    """按唯一的 legacy 声明搬移旧字段；显式提供的新字段始终优先。"""
+    """按 legacy 声明搬移旧字段和集合，显式提供的新值优先。"""
     if not isinstance(payload, dict):
         return payload
-    result = dict(payload)
+    result = migrate_legacy_collections(entry_type, payload)
     for group_name in entry_type._cfg_group_fields:
         group_type = entry_type.model_fields[group_name].annotation
         values = result.get(group_name, {})
@@ -392,6 +427,8 @@ def hint_for_field(
             if m.widget:
                 hint["widget"] = m.widget
                 hint["component"] = m.widget
+            if m.span is not None:
+                hint["span"] = m.span
             if m.options is not None:
                 hint["options"] = [{"value": value} for value in m.options]
             if m.format:

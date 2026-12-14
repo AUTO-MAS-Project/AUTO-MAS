@@ -55,7 +55,8 @@ defineProps<{
   /* 6px：4px 会让可聚焦的 ⓘ 黏在字尾，8px 又偏松，6px 既紧凑又留出命中间隙。 */
   gap: 6px;
   color: var(--ant-color-text);
-  font-size: 14px;
+  font-size: var(--config-field-label-size, 14px);
+  line-height: var(--config-field-label-line-height, inherit);
   font-weight: 600;
 }
 

@@ -12,6 +12,7 @@ description: "Use when changing host Vue or Electron UI, routing, API composable
 - 依赖方向保持单向：`views/` → `components/blocks/` → `components/ui/`；禁止在 `components/`、`host/` 中新增反向导入 `views/` 的代码，禁止在主仓库前端写入专项插件静态页面或专项特判。
 - 给 `@auto-mas/ui`、`@auto-mas/blocks` 或 `PluginPanelContext` 新增导出/能力时，必须同步更新 `frontend/src/host/installHostRuntime.ts` 与标准类型真源 `docs/plugin/panel-sdk.d.ts`。不要借机改 `saveConfig` 签名。宿主已注入 `host` 键，供 `@auto-mas/host` 导出 `usePanel`。不要把 `@auto-mas/host` 仅仅理解成 ui+blocks 的总称。
 - `createCustomControl` 是可选接口，不与 ui/blocks 并列成第三层，不是地基。
+- 动态配置仅为宿主配置基类已声明的字段提供语义兜底。专项扩展字段的控件、约束、显隐与可编辑性读取后端 UI 声明，文案、选项译文、单位和零值说明读取插件 i18n；不要按字段名补业务语义。既定账号布局槽位和前后置脚本分组只负责位置，不补造控件类型或禁用规则。
 
 ## 视觉改动
 

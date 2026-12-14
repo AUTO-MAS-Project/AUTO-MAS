@@ -160,21 +160,21 @@ def scenario(managed: bool, wheels: list[Path]) -> None:
         first = f"{MISSING} [('maaend_adapter', 'not_installed')]"
         steps = [
             ("v2.2 旧档、MaaEnd 不在环境", lambda: None, first, "v2.2"),
-            ("补包后启动", lambda: install(site, wheels), READY, "v2.3"),
+            ("补包后启动", lambda: install(site, wheels), READY, "v2.4"),
             (
                 "迁移后撤掉适配包",
                 lambda: remove_adapter(site),
                 f"{MISSING} [('maaend_adapter', 'not_installed')]",
-                "v2.3",
+                "v2.4",
             ),
             (
                 "包在但导入失败",
                 lambda: break_adapter(site, wheels),
                 f"{MISSING} [('maaend_adapter', 'load_failed')]",
-                "v2.3",
+                "v2.4",
             ),
-            ("撤包重装", reinstall, READY, "v2.3"),
-            ("注册表无记录时补包", forget_and_reinstall, READY, "v2.3"),
+            ("撤包重装", reinstall, READY, "v2.4"),
+            ("注册表无记录时补包", forget_and_reinstall, READY, "v2.4"),
         ]
         for name, prepare, expected, version in steps:
             prepare()

@@ -19,8 +19,8 @@ const props = withDefaults(
     loading?: boolean
     disabled?: boolean
     error?: string
-    disabledReason?: string
     tableCell?: boolean
+    hideLabel?: boolean
     retry?: () => void
     inlineAction?: {
       group: string
@@ -30,7 +30,7 @@ const props = withDefaults(
       run: (value: unknown) => void
     }
   }>(),
-  { error: undefined, disabledReason: undefined, retry: undefined, inlineAction: undefined }
+  { error: undefined, retry: undefined, inlineAction: undefined }
 )
 const emit = defineEmits<{
   'update:value': [value: unknown]
@@ -49,29 +49,18 @@ function fieldLabel(group: string, hint: DeclarativeHint) {
 const label = computed(() => fieldLabel(props.group, props.hint))
 const tip = computed(() => i18n.value.tip(props.group, props.hint))
 const stepper = computed(() => {
-  if (props.tableCell || props.scope !== 'script' || props.group !== 'Run') return undefined
-  switch (props.hint.field) {
-    case 'GameUpdateTimeLimit':
-    case 'HardTimeLimit':
-    case 'RunTimeLimit':
-      return { unit: t('core.edit.stepperUnitTimeout'), step: 5 }
-    case 'ProxyTimesLimit':
-      return {
-        unit: t('core.edit.stepperUnitDaily'),
-        zeroLabel: t('core.edit.stepperUnlimited'),
-        step: 1,
-      }
-    case 'RunTimesLimit':
-      return { unit: t('core.edit.stepperUnitRetry'), step: 1 }
-    default:
-      return undefined
+  if (props.tableCell || props.hint.component !== 'number') return undefined
+  const path = `${props.group}.${props.hint.field}`
+  const unit = i18n.value.config(`${path}.unit`)
+  const value = props.value
+  if (typeof value !== 'number') return { unit }
+  const labelPath = `${path}.valueLabels.${value}`
+  return {
+    unit,
+    // 旧版 zeroLabel 即将移除，仅在零值没有新词条时兼容读取。
+    valueLabel: i18n.value.config(value === 0 ? [labelPath, `${path}.zeroLabel`] : labelPath),
   }
 })
-const pathHint = computed(() =>
-  props.hint.component === 'path' && props.hint.path_must_exist
-    ? t('core.plugins.pathMustExistHint')
-    : ''
-)
 const isAction = computed(() =>
   /* 判断当前控件是否为按钮类动作，以区分触发操作和普通编辑。 */ [
     'button',
@@ -107,7 +96,7 @@ const pick = async () => {
     :aria-label="label"
     :title="tableCell ? tip || undefined : undefined"
   >
-    <FieldLabelWithHint v-if="!tableCell" :text="label" :hint="tip" variant="form" />
+    <FieldLabelWithHint v-if="!tableCell && !hideLabel" :text="label" :hint="tip" variant="form" />
     <div class="declarative-field-body" :class="{ 'with-action': inlineAction }">
       <DeclarativeControl
         :compact="tableCell"
@@ -125,9 +114,9 @@ const pick = async () => {
         :min="hint.min"
         :max="hint.max"
         :precision="hint.precision"
-        :step="stepper?.step ?? hint.step"
+        :step="hint.step"
         :unit="stepper?.unit"
-        :zero-label="stepper?.zeroLabel"
+        :value-label="stepper?.valueLabel"
         :multiple="hint.multiple"
         :options="options"
         @update:model-value="update"
@@ -147,8 +136,6 @@ const pick = async () => {
       />
     </div>
     <p v-if="error" class="field-error" role="alert">{{ error }}</p>
-    <p v-else-if="disabledReason" class="field-reason">{{ disabledReason }}</p>
-    <p v-else-if="pathHint" class="field-reason">{{ pathHint }}</p>
     <a-button v-if="retry" size="small" type="link" :loading="loading" @click="retry">
       {{ t('core.common.retry') }}
     </a-button>
@@ -164,14 +151,7 @@ const pick = async () => {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.declarative-field:has(> .field-label + .declarative-field-body > .declarative-control--switch) {
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 12px;
-  min-height: 36px;
-  padding-block: 4px;
-}
-.declarative-field > :is(.field-error, .field-reason, .ant-btn) {
+.declarative-field > :is(.field-error, .ant-btn) {
   grid-column: 1 / -1;
 }
 .declarative-field > .ant-btn {
@@ -181,14 +161,10 @@ const pick = async () => {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
 }
-.field-error,
-.field-reason {
+.field-error {
   margin: 0;
-  color: var(--ant-color-text-secondary);
+  color: var(--ant-color-error);
   font-size: 12px;
   line-height: 20px;
-}
-.field-error {
-  color: var(--ant-color-error);
 }
 </style>
