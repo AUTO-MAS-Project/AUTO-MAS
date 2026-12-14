@@ -1469,6 +1469,7 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
 
     missing = []
     cause: BaseException | None = None
+    note: str | None = None
     for name, package in required.items():
         try:
             await install_adapter_plugin(name, package)
@@ -1486,8 +1487,11 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
             logger.opt(exception=True).warning(f"补装必需插件 {package} 失败：{error}")
             missing.append(_install_failure(name, package, error))
             cause = cause or error
+            if str(error) == BELOW_MINIMUM_RESTART:
+                # 新版本已装进候选目录：提示保留在摘要里，用户知道重启即可。
+                note = BELOW_MINIMUM_RESTART
     if missing:
-        error = missing_plugins_error(missing)
+        error = missing_plugins_error(missing, note=note)
         if cause is None:
             raise error
         raise error from cause

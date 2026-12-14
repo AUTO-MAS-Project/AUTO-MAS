@@ -424,3 +424,36 @@ async def test_install_failure_is_aggregated_with_confirmed_missing_plugins(
     )
     # 首个插件的原异常留在原因链里供日志排查。
     assert type(error.__cause__).__name__ == "PluginPrecheckError"
+
+
+@pytest.mark.asyncio
+async def test_restart_hint_survives_aggregation(monkeypatch):
+    """专项新版本已装进候选目录、要重启才生效：汇总后的摘要仍带这句提示。"""
+    from app.core.config import upgrade
+
+    async def staged(name, package):
+        raise RuntimeError(upgrade.BELOW_MINIMUM_RESTART)
+
+    monkeypatch.setattr(upgrade, "install_adapter_plugin", staged)
+    monkeypatch.setattr(upgrade, "_install_failure", _staged_failure)
+    with pytest.raises(BusinessStartupError) as raised:
+        await upgrade.install_adapter_plugins({"maa_adapter": "auto-mas-maa-adapter"})
+    error = raised.value
+    assert upgrade.BELOW_MINIMUM_RESTART in str(error)
+    assert [(item.plugin_name, item.reason) for item in error.missing] == [
+        ("maa_adapter", "version_mismatch")
+    ]
+
+
+def _staged_failure(name, package, error):
+    from app.core.business_readiness import MissingPlugin
+
+    return MissingPlugin(
+        plugin_name=name,
+        package_name=package,
+        required_version=None,
+        installed_version="0.1.0",
+        reason="version_mismatch",
+        source="config",
+        error_type=type(error).__name__,
+    )

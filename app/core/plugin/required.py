@@ -213,14 +213,17 @@ def evaluate_required_plugins(
     return failures
 
 
-def missing_plugins_error(missing: list[MissingPlugin]) -> BusinessStartupError:
+def missing_plugins_error(
+    missing: list[MissingPlugin], *, note: str | None = None
+) -> BusinessStartupError:
+    """``note`` 是宿主自己写的提示（如「重启后生效」），附在摘要后，不放异常正文。"""
     names = "、".join(
         item.plugin_name or item.package_name or "?" for item in missing[:5]
     )
     more = f" 等 {len(missing)} 个" if len(missing) > 5 else ""
     return BusinessStartupError(
         "plugin_load",
-        f"缺少必需插件：{names}{more}",
+        f"缺少必需插件：{names}{more}" + (f"；{note}" if note else ""),
         missing=missing,
         code=REQUIRED_PLUGIN_MISSING,
     )
