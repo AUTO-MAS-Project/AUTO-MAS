@@ -283,6 +283,11 @@ def main():
             "受监督模式下不自行提权，当前非管理员，依赖模拟器/窗口操作的功能可能受限"
         )
 
+    if sys.platform == "win32":
+        from app.utils.windows.desktop_session.startup_guard import recover_startup
+
+        recover_startup(logger)
+
     # 先完成提权判断，避免创建临时目录的权限错误阻断重启。
     startup_mark("后端/环境与权限检查完成")
     with startup_stage("后端/临时目录"):
@@ -647,6 +652,16 @@ def main():
         app.state.background_error = None
         app.state.background_warnings = []
         background_task = asyncio.create_task(initialize_background_services())
+        startup_recovery_task = None
+        if sys.platform == "win32":
+            from app.utils.windows.desktop_session.startup_guard import (
+                run_startup_recovery_monitor,
+            )
+
+            startup_recovery_task = asyncio.create_task(
+                run_startup_recovery_monitor(logger),
+                name="desktop-startup-recovery",
+            )
 
         async def shutdown_services() -> None:
             """完整的非 WS teardown，供 /close 与 lifespan 收尾共用（幂等）。"""
@@ -673,6 +688,16 @@ def main():
                 background_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await background_task
+            if startup_recovery_task is not None and not startup_recovery_task.done():
+                startup_recovery_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await startup_recovery_task
+            if sys.platform == "win32":
+                from app.utils.windows.desktop_session.startup_guard import (
+                    recover_startup,
+                )
+
+                await asyncio.to_thread(recover_startup, logger)
             # MFW 启动期维护（迁移 + 回收）也是后台跑的：同样先停下。迁移逐副本持视图预约、
             # 被打断的切换有 journal，下次启动收尾。
             maintenance = getattr(app.state, "maafw_startup_maintenance", None)

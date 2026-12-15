@@ -13,6 +13,27 @@ import pytest
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 事件")
 
 
+@pytest.fixture(autouse=True)
+def _isolate_startup_guard(monkeypatch):
+    """隔离真实 HKCU 自启守卫，避免连接单测改写开发机注册表。"""
+    from app.core.desktop_session import host
+
+    class _NoopStartupGuard:
+        def __init__(self, _log):
+            pass
+
+        def begin_if_fresh(self, *_args, **_kwargs):
+            pass
+
+        def viewer_event(self, *_args, **_kwargs):
+            pass
+
+        def restore(self, *_args, **_kwargs):
+            pass
+
+    monkeypatch.setattr(host, "StartupGuardWatchdog", _NoopStartupGuard)
+
+
 @pytest.mark.parametrize("commit", [True, False])
 def test_repair_reads_exit_status_from_finished_windows_process(commit):
     import win32con
