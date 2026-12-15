@@ -32,7 +32,7 @@ const { t } = useI18n()
 const {
   activeFields,
   blockOptions,
-  busy,
+  formBusy,
   canSubmit,
   commitField,
   configUid,
@@ -166,7 +166,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
       :uid="configUid"
       :namespace="context?.i18nNamespace ?? ''"
       :scope="mode"
-      :disabled="locked || busy || loading"
+      :disabled="locked || formBusy || loading"
       :active-fields="activeFields"
       :running-key="runningKey"
       @update:value="draft.update"
@@ -208,7 +208,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
         :namespace="context?.i18nNamespace ?? undefined"
         :hints="groups.find(group => group.name === 'info')?.hints"
         :errors="draft.errors.value"
-        :disabled="locked || busy || loading"
+        :disabled="locked || formBusy || loading"
         @update:value="draft.update"
         @commit="commitField"
       />

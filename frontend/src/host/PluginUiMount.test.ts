@@ -521,6 +521,12 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       const input = view.all(rows[1]).find(el => el.tag === 'input')
       if (!input) throw new Error('Expected an editable account ID')
       await fire(input, 'onUpdate:value', 'new-id')
+      editor.value = {
+        ...editor.value,
+        values: { info: { ...editor.value.values.info, name: 'Updated elsewhere' } },
+      }
+      await nextTick()
+      expect(input.props.value).toBe('new-id')
       await fire(input, 'onBlur')
       await vi.waitFor(() =>
         expect(save).toHaveBeenCalledWith([{ group: 'info', field: 'id', value: 'new-id' }], true)
@@ -558,7 +564,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     const save = vi.fn<PluginUiEditor['save']>(async ([change], commit) => {
       order.push(`${change!.value}:${commit}`)
       if (!commit) {
-        editor.value = { ...editor.value, busy: true }
+        editor.value = { ...editor.value, busy: true, formBusy: false }
         await firstWrite.promise
         editor.value = { ...editor.value, busy: false, configRevision: 1 }
       }
@@ -578,7 +584,8 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       expect(save).not.toHaveBeenCalled()
 
       gate.resolve()
-      await vi.waitFor(() => expect(panel.busy.value).toBe(true))
+      await vi.waitFor(() => expect(save).toHaveBeenCalledOnce())
+      expect(panel.busy.value).toBe(false)
       void queue.enqueue(async () => {
         order.push('host')
         await hostWrite.promise

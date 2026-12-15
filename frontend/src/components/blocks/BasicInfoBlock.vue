@@ -61,13 +61,26 @@ const primaryHints = computed(() =>
 )
 const enabledHint = computed(() => infoHints.value.find(hint => hint.field === 'enabled'))
 const notesHint = computed(() => infoHints.value.find(hint => hint.field === 'notes'))
-const basicValues = reactive<Record<string, unknown>>({})
-watch(info, value => Object.assign(basicValues, value), { immediate: true, deep: true })
+// 回读可以更新其他字段，尚未提交或正在排队的输入保留到该字段保存成功。
+const edits = reactive(new Map<string, { value: unknown }>())
+const basicValues = computed(() => {
+  const values = { ...info.value }
+  for (const [field, edit] of edits) values[field] = edit.value
+  return values
+})
+watch(
+  () => props.panel,
+  () => edits.clear()
+)
+
+function editField(field: string, value: unknown) {
+  edits.set(field, { value })
+}
 const options = useDeclarativeOptions(
   computed(() => ({
     uid: props.panel.target.configUid,
     pluginName: props.panel.mount.pluginName,
-    info: basicValues,
+    info: basicValues.value,
     ui: { hints: { info: infoHints.value } },
   }))
 )
@@ -79,7 +92,7 @@ function basicBindings(hint: DeclarativeHint) {
     group: 'info',
     namespace: namespace.value,
     scope: 'user' as const,
-    value: basicValues[field],
+    value: basicValues.value[field],
     options: options.optionsFor('info', hint).map(option => ({
       ...option,
       label: i18n.value.config(`info.${field}.options.${option.value}`) ?? option.label,
@@ -87,43 +100,25 @@ function basicBindings(hint: DeclarativeHint) {
     error: props.panel.fieldErrors.value[`info.${field}`],
     disabled: disabled.value,
     loading: state?.loading.value,
-    onBlur: () => saveField(field, basicValues[field]),
-    onCommit: () => saveField(field, basicValues[field]),
-    'onUpdate:value': (value: unknown) => {
-      basicValues[field] = value
-    },
+    onBlur: () => saveField(field),
+    onCommit: () => saveField(field),
+    'onUpdate:value': (value: unknown) => editField(field, value),
   }
 }
-
-const local = reactive<{
-  name: string
-  extras: Record<string, string>
-}>({
-  name: '',
-  extras: {},
-})
 
 const normalizedExtras = computed<BasicInfoExtraField[]>(() =>
   props.extraFields.map(item => (typeof item === 'string' ? { field: item } : item))
 )
 
-watch(
-  [info, normalizedExtras],
-  ([src, extras]) => {
-    local.name = String(src.name ?? '')
-    for (const extra of extras) {
-      if (extra.type === 'tag') continue
-      const val = src[extra.field]
-      local.extras[extra.field] = val == null ? '' : String(val)
-    }
-  },
-  { immediate: true, deep: true }
-)
-
-async function saveField(field: string, value: unknown) {
+async function saveField(field: string) {
+  const edit = edits.get(field)
+  if (!edit) return
   const panel = props.panel
-  const result = await panel.saveConfig([{ group: 'info', field, value }], 'commit')
-  if (active && panel === props.panel && !result.ok) {
+  const result = await panel.saveConfig([{ group: 'info', field, value: edit.value }], 'commit')
+  if (!active || panel !== props.panel) return
+  if (result.ok) {
+    if (edits.get(field) === edit) edits.delete(field)
+  } else {
     panel.notify('error', result.message || t('core.plugins.saveFailed'))
   }
 }
@@ -188,7 +183,7 @@ const extraRows = computed(() => {
       <DeclarativeField v-if="enabledHint" hide-label v-bind="basicBindings(enabledHint)" />
     </template>
     <template v-if="heading" #leading>
-      <UserAccountHeading :user-name="local.name" :options="heading" />
+      <UserAccountHeading :user-name="String(info.name ?? '')" :options="heading" />
     </template>
     <a-form layout="vertical" class="basic-info-block-form">
       <a-row v-if="primaryHints.length" :gutter="[24, 24]" class="basic-info-primary-row">
@@ -251,30 +246,33 @@ const extraRows = computed(() => {
             </a-space>
             <a-select
               v-else-if="extra.type === 'select'"
-              v-model:value="local.extras[extra.field]"
+              :value="String(basicValues[extra.field] ?? '')"
+              @update:value="editField(extra.field, $event)"
               :options="extra.options"
               :placeholder="extra.placeholder"
               :disabled="disabled || extra.readonly"
               size="large"
-              @change="saveField(extra.field, local.extras[extra.field])"
+              @change="saveField(extra.field)"
             />
             <a-input-password
               v-else-if="extra.type === 'password'"
-              v-model:value="local.extras[extra.field]"
+              :value="String(basicValues[extra.field] ?? '')"
+              @update:value="editField(extra.field, $event)"
               :placeholder="extra.placeholder"
               :disabled="disabled || extra.readonly"
               size="large"
               autocomplete="off"
-              @blur="saveField(extra.field, local.extras[extra.field])"
+              @blur="saveField(extra.field)"
             />
             <a-input
               v-else
-              v-model:value="local.extras[extra.field]"
+              :value="String(basicValues[extra.field] ?? '')"
+              @update:value="editField(extra.field, $event)"
               :placeholder="extra.placeholder"
               :disabled="disabled || extra.readonly"
               size="large"
               autocomplete="off"
-              @blur="saveField(extra.field, local.extras[extra.field])"
+              @blur="saveField(extra.field)"
             />
           </a-form-item>
         </a-col>

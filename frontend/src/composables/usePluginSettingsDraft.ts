@@ -47,11 +47,15 @@ export function usePluginSettingsDraft() {
   }
 
   /** 用读取结果替换编辑稿；keepDraft 时把仍存在的分组里的改动放回去。 */
-  const reset = (next: SettingsValues, options: { keepDraft: boolean }) => {
+  const reset = (
+    next: SettingsValues,
+    options: { keepDraft: boolean; pendingFields?: SettingsChange[] }
+  ) => {
     const previousErrors = errors.value
     errors.value = {}
+    // 写入尚未确认时，用户可能已把同一字段改回旧基线，仍要保留这次输入。
     const kept = options.keepDraft
-      ? changes.value.map(change => ({
+      ? [...changes.value, ...(options.pendingFields ?? [])].map(change => ({
           ...change,
           value: clone(values[change.group]?.[change.field]),
         }))

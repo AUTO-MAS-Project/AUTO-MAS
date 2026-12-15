@@ -107,7 +107,13 @@ export function useDeclarativeConfigEditor(
   const { t, locale } = useI18n()
   const { confirm } = useConfirm()
   const draft = usePluginSettingsDraft()
-  const saving = ref(false)
+  const pendingSave = ref<{
+    target: ConfigEditorTarget
+    fields?: SettingsChange[]
+    acknowledged: boolean
+  }>()
+  const replacingDraft = ref(0)
+  const saving = computed(() => !!pendingSave.value)
   const autoSaveQueue = useSaveQueue()
   const creatingUser = ref(false)
   const optionsInvalid = ref(false)
@@ -280,15 +286,26 @@ export function useDeclarativeConfigEditor(
     () => detail.refetch(),
     draft
   )
-  const busy = computed(
+  const operationBusy = computed(
     () =>
-      saving.value ||
       creatingUser.value ||
+      replacingDraft.value > 0 ||
       runningKey.value !== null ||
       native.configLoading.value ||
       !!native.taskId.value ||
       native.stopping.value
   )
+  const busy = computed(() => saving.value || operationBusy.value)
+  // 已有当前配置时，字段写入和后台回读保持表单可编辑；主动恢复仍独占草稿。
+  const formBusy = computed(() => {
+    if (!currentDetail.value) return true
+    const pending = pendingSave.value
+    return (
+      operationBusy.value ||
+      detail.isError.value ||
+      !!(pending && (!pending.fields || !isCurrent(pending.target)))
+    )
+  })
   const canWrite = computed(
     () =>
       !!configUid.value &&
@@ -316,6 +333,7 @@ export function useDeclarativeConfigEditor(
       const last = previous?.[0]
       if (next !== last) {
         draft.reset(next?.values ?? {}, {
+          pendingFields: pendingSave.value?.acknowledged ? undefined : pendingSave.value?.fields,
           keepDraft:
             !!next?.editor &&
             next.editor.configUid === last?.editor?.configUid &&
@@ -451,14 +469,19 @@ export function useDeclarativeConfigEditor(
 
   async function readBack(selected: ConfigEditorTarget, uid?: string) {
     if (!isCurrent(selected) || (uid && configUid.value !== uid)) return
-    const result = await detail.refetch()
-    if (
-      result.isSuccess &&
-      isCurrent(selected) &&
-      (!uid || uid === result.data.editor?.configUid)
-    ) {
-      draft.reset(result.data.values, { keepDraft: false })
-      configRevision.value++
+    replacingDraft.value++
+    try {
+      const result = await detail.refetch()
+      if (
+        result.isSuccess &&
+        isCurrent(selected) &&
+        (!uid || uid === result.data.editor?.configUid)
+      ) {
+        draft.reset(result.data.values, { keepDraft: false })
+        configRevision.value++
+      }
+    } finally {
+      replacingDraft.value--
     }
   }
 
@@ -483,7 +506,7 @@ export function useDeclarativeConfigEditor(
     const revision = configRevision.value
     const submitted = draft.snapshot()
     const data = draft.patch(submitted, fields)
-    saving.value = true
+    pendingSave.value = { target: selected, fields, acknowledged: false }
     const plan = selected.mode === 'plan' ? beginAnalyticsOperation('plan_edit_finished') : null
     const config =
       selected.mode !== 'plan' ? beginAnalyticsOperation('config_write_finished') : null
@@ -495,6 +518,7 @@ export function useDeclarativeConfigEditor(
         queryKey: selected.mode === 'plan' ? ['config', 'plans'] : ['config', 'script-list'],
       })
       if (isCurrent(selected)) {
+        pendingSave.value.acknowledged = true
         draft.commit(submitted, fields)
         // 逐步编辑时每个字段都弹一次成功提示会很吵，自动保存保持静默，只在失败时提示
         if (!options?.silent) message.success(t('core.plugins.saved'))
@@ -548,7 +572,7 @@ export function useDeclarativeConfigEditor(
           ),
           outcome,
         })
-      saving.value = false
+      pendingSave.value = undefined
     }
   }
 
@@ -562,22 +586,27 @@ export function useDeclarativeConfigEditor(
   }
 
   function commitField(group: string, field: string) {
-    if (!draft.changes.value.some(c => c.group === group && c.field === field)) return
     const selected = target.value
-    committedFields.add(`${group}.${field}`)
+    const key = `${group}.${field}`
+    const fieldChanged = () => draft.changes.value.some(c => c.group === group && c.field === field)
+    if (!saving.value && !fieldChanged()) return
     void autoSaveQueue.enqueue(async () => {
       // 先让联动选项和校验状态同步，修正失效选择后再一并提交此前已结束编辑的字段。
       await nextTick()
       const read = pendingRead()
       if (read) await read()
-      if (!isCurrent(selected) || !canSubmit.value) return
+      if (!isCurrent(selected)) return
+      // 队列前一项回读后才有新的比较基线，改回旧值也可能需要再次写入。
+      if (fieldChanged()) committedFields.add(key)
+      else committedFields.delete(key)
+      if (!canSubmit.value) return
       const fields = draft.changes.value.filter(c => committedFields.has(`${c.group}.${c.field}`))
       if (!fields.length) return
       fields.forEach(c => committedFields.delete(`${c.group}.${c.field}`))
       const result = await persist(undefined, fields, { silent: true })
       if (!result.ok && isCurrent(selected))
         fields.forEach(c => committedFields.add(`${c.group}.${c.field}`))
-    }, `${configUid.value}.${group}.${field}`)
+    }, `${configUid.value}.${key}`)
   }
 
   const readOnly = (): PluginUiSaveResult => ({
@@ -645,6 +674,7 @@ export function useDeclarativeConfigEditor(
       locale: locale.value,
       locked: locked || !!context.value?.locked,
       busy: busy.value || detail.isFetching.value || detail.isError.value,
+      formBusy: formBusy.value,
       waitForRead: pendingRead(),
       groups: visiblePanelGroups,
       values: draft.values,
@@ -723,7 +753,7 @@ export function useDeclarativeConfigEditor(
     nativeActions,
     startNative,
     stopNative,
-    // 回读保留已加载的表单，只禁用控件；首次读取才显示整页加载态。
+    formBusy,
     busy: computed(() => busy.value || detail.isFetching.value),
     loading: computed(() => !currentDetail.value && detail.isFetching.value),
     error: computed(

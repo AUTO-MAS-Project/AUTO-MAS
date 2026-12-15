@@ -18,6 +18,7 @@ import {
   TaskStatusOut,
   TriggerUiState,
   type ConfigEntry_ui,
+  type ConfigUpdateOut,
   type FrontendSurfaceMount,
   type OutBase,
   type TaskCreateOut,
@@ -792,6 +793,48 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
+  it('账号字段在保存返回前改回原值，第二次修改仍会落盘', async () => {
+    const state = (name: string) =>
+      detail(
+        'u',
+        { info: { name } },
+        { info: [{ field: 'name', component: 'input', editable: true }] }
+      )
+    const get = vi
+      .spyOn(Service, 'getUserApiScriptsUserGetPost')
+      .mockResolvedValueOnce(state('old'))
+      .mockResolvedValueOnce(state('new'))
+      .mockResolvedValueOnce(state('new'))
+      .mockResolvedValue(state('old'))
+    const first = deferred<ConfigUpdateOut>()
+    const write = vi
+      .spyOn(Service, 'updateUserApiScriptsUserUpdatePost')
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValue({ code: 200 })
+    const view = await editorView(userPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+      const input = view.find('input')!
+      await fire(input, 'onUpdate:value', 'new')
+      await fire(input, 'onBlur')
+      await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
+      expect(input.props.disabled).toBe(false)
+      await fire(input, 'onUpdate:value', 'old')
+      await fire(input, 'onBlur')
+      await client.invalidateQueries({ queryKey: ['declarative-config'] })
+      expect(input.props.value).toBe('old')
+      first.resolve({ code: 200 })
+      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2))
+      expect(write.mock.lastCall![0].data).toEqual({ info: { name: 'old' } })
+      await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(4))
+      expect(input.props.value).toBe('old')
+    } finally {
+      first.resolve({ code: 200 })
+      view.app.unmount()
+    }
+  })
+
   it.each([
     ['user', true, true],
     ['user', false, false],
@@ -865,14 +908,24 @@ describe('Demo15 配置编辑器', () => {
         await vi.waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(1))
         expect(view.find('h1')).toBe(heading)
         expect(view.find('input')).toBe(input)
-        expect(input.props.disabled).toBe(true)
+        expect(input.props.disabled).toBe(false)
         expect(view.all().some(node => node.props.spinning === true)).toBe(false)
         expect(view.text()).not.toContain('core.plugins.save')
         expect(view.text()).not.toContain('core.plugins.reload')
         state.data[id]!.info = { name: 'server-normalized' }
         readback.resolve(response)
-        await vi.waitFor(() => expect(input.props.disabled).toBe(false))
-        expect(input.props.value).toBe('server-normalized')
+        await vi.waitFor(() => expect(input.props.value).toBe('server-normalized'))
+        expect(input.props.disabled).toBe(false)
+
+        // 配置变更通知可以晚于保存回读，触发独立的后台刷新。
+        const background = deferred<typeof response>()
+        get.mockImplementationOnce(() => background.promise)
+        const refreshing = client.invalidateQueries({ queryKey: ['declarative-config'] })
+        await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3))
+        await nextTick()
+        expect(input.props.disabled).toBe(false)
+        background.resolve(response)
+        await refreshing
         expect(message.success).not.toHaveBeenCalled()
         await view.router.push('/scripts')
         expect(archive.mock.calls.map(([req]) => [req.userId, req.target])).toEqual([
