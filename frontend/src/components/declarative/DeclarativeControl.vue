@@ -350,6 +350,17 @@ const updateTime = (value: string | null) => {
   height: calc(var(--declarative-control-height) - 2px);
 }
 
+.declarative-control :deep(.ant-segmented-group),
+.declarative-control :deep(.ant-segmented-item-label) {
+  height: 100%;
+}
+
+.declarative-control :deep(.ant-segmented .ant-segmented-item-label) {
+  min-height: 0;
+  line-height: normal;
+  align-content: center;
+}
+
 .declarative-control :deep(.ant-select-selector) {
   min-height: var(--declarative-control-height);
 }
@@ -357,6 +368,14 @@ const updateTime = (value: string | null) => {
 .declarative-control :deep(.ant-select-single),
 .declarative-control :deep(.ant-select-single .ant-select-selector) {
   height: var(--declarative-control-height);
+}
+
+.declarative-control :deep(.ant-select-single .ant-select-selector) {
+  align-items: center;
+}
+
+.declarative-control :deep(.ant-select-single .ant-select-selection-search-input) {
+  height: 100%;
 }
 
 .declarative-control:not(

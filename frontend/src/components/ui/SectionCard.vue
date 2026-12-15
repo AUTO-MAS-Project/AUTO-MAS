@@ -335,7 +335,7 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
 
 .ui-section-card--card
   :deep(:is(.ant-select, .ant-input, .ant-input-number, .ant-btn, .ant-segmented)) {
-  font-size: 12px;
+  font-size: var(--config-control-font-size, 12px);
 }
 
 /* 只统一默认浅色外观的静止控件边框，保留交互态。 */

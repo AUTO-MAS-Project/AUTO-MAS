@@ -6,6 +6,7 @@ import { FieldLabelWithHint, SectionCard } from '@/components/ui'
 import DocLink from '@/components/DocLink.vue'
 import UserAccountHeading from '@/components/blocks/internal/UserAccountHeading.vue'
 import DeclarativeField from '@/components/declarative/DeclarativeField.vue'
+import '@/components/declarative/declarativeTypography.css'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { useDeclarativeOptions, type DeclarativeHint } from '@/composables/useDeclarativeOptions'
 import { parseStatusTagList } from '@/composables/useStatusTag'
@@ -181,7 +182,7 @@ const extraRows = computed(() => {
 </script>
 
 <template>
-  <SectionCard variant="plain" :title="t('core.edit.basicInfo')">
+  <SectionCard variant="plain" class="config-info-section" :title="t('core.edit.basicInfo')">
     <template v-if="docUrl || enabledHint" #actions>
       <DocLink v-if="docUrl" :url="docUrl!" icon-only entry-source="script" />
       <DeclarativeField v-if="enabledHint" hide-label v-bind="basicBindings(enabledHint)" />
@@ -190,7 +191,7 @@ const extraRows = computed(() => {
       <UserAccountHeading :user-name="local.name" :options="heading" />
     </template>
     <a-form layout="vertical" class="basic-info-block-form">
-      <a-row v-if="primaryHints.length" :gutter="24" class="basic-info-primary-row">
+      <a-row v-if="primaryHints.length" :gutter="[24, 24]" class="basic-info-primary-row">
         <a-col
           v-for="hint in primaryHints"
           :key="hint.field"
@@ -208,7 +209,7 @@ const extraRows = computed(() => {
       <a-row
         v-for="row in extraRows"
         :key="row[0]?.field"
-        :gutter="24"
+        :gutter="[24, 24]"
         class="basic-info-extra-row"
       >
         <a-col
@@ -217,7 +218,10 @@ const extraRows = computed(() => {
           :xs="extra.grid?.xs ?? 24"
           :md="extra.grid?.md ?? (normalizedExtras.length <= 2 ? 12 : 8)"
         >
-          <a-form-item>
+          <a-form-item
+            :help="panel.fieldErrors.value[`info.${extra.field}`]"
+            :validate-status="panel.fieldErrors.value[`info.${extra.field}`] ? 'error' : undefined"
+          >
             <template #label>
               <span v-if="extra.tooltip?.length" class="basic-info-rich-label">
                 {{ extra.label }}
@@ -281,17 +285,26 @@ const extraRows = computed(() => {
 </template>
 
 <style scoped>
-.basic-info-extra-row :deep(.ant-form-item) {
-  margin-bottom: 16px;
+.basic-info-block-form {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
 }
 
-.basic-info-extra-row :deep(.ant-form-item-label > label),
-.basic-info-extra-row :deep(.field-label-form) {
-  font-size: 14px;
-  font-weight: 600;
+.basic-info-extra-row :deep(.ant-form-item) {
+  margin-bottom: 0;
+}
+
+.basic-info-extra-row :deep(.ant-form-item-explain-error) {
+  padding-top: 8px;
+  font-size: 12px;
+  line-height: 20px;
 }
 
 .basic-info-rich-label {
+  font-size: var(--config-field-label-size);
+  line-height: var(--config-field-label-line-height);
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   gap: 6px;
