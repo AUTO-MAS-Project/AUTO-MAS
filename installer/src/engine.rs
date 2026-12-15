@@ -16,6 +16,7 @@ use crate::windows_ops;
 const CHUNK_SIZE: usize = 256 * 1024;
 const LEGACY_INNO_ARTIFACTS: &[&str] = &["unins000.exe", "unins000.dat", "uninstall-mas.cmd"];
 pub const INSTALLING_MARKER: &str = ".auto-mas-installing";
+const INSTALL_DIR_LOCK: &str = ".auto-mas-install.lock";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -211,17 +212,7 @@ where
     fs::create_dir_all(&install_dir)
         .map_err(|e| format!("无法创建安装目录 {}: {e}", install_dir.display()))?;
 
-    // 同一目录跨会话互斥。锁随句柄释放，崩溃后无需删除锁文件。
-    let install_lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(install_dir.join(".auto-mas-install.lock"))
-        .map_err(|e| format!("无法打开安装锁: {e}"))?;
-    install_lock
-        .try_lock()
-        .map_err(|e| format!("安装目录正在使用中: {e}"))?;
+    let _install_lock = lock_install_directory(&install_dir)?;
 
     // The marker is written after staging and before replacing any target file. A
     // process termination leaves it behind, while a complete commit removes it and
@@ -590,6 +581,20 @@ where
     Ok(result)
 }
 
+fn lock_install_directory(dir: &Path) -> Result<File, String> {
+    // 同一目录跨会话互斥。锁随句柄释放，崩溃后无需删除锁文件。
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(INSTALL_DIR_LOCK))
+        .map_err(|err| format!("无法打开安装锁: {err}"))?;
+    lock.try_lock()
+        .map_err(|err| format!("安装目录正在使用中: {err}"))?;
+    Ok(lock)
+}
+
 fn remove_install_marker(install_dir: &Path) -> Result<(), String> {
     let marker = install_dir.join(INSTALLING_MARKER);
     for attempt in 0..10 {
@@ -648,21 +653,6 @@ fn replace_file_atomically(temporary: &Path, marker: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn replace_file_atomically(temporary: &Path, marker: &Path) -> io::Result<()> {
-    move_file_atomically(temporary, marker, true)
-}
-
-#[cfg(not(windows))]
-fn create_file_atomically(temporary: &Path, marker: &Path) -> io::Result<()> {
-    fs::hard_link(temporary, marker)
-}
-
-#[cfg(windows)]
-fn create_file_atomically(temporary: &Path, marker: &Path) -> io::Result<()> {
-    move_file_atomically(temporary, marker, false)
-}
-
-#[cfg(windows)]
-fn move_file_atomically(temporary: &Path, marker: &Path, replace: bool) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::{
@@ -679,16 +669,11 @@ fn move_file_atomically(temporary: &Path, marker: &Path, replace: bool) -> io::R
         .encode_wide()
         .chain(std::iter::once(0))
         .collect::<Vec<_>>();
-    let flags = if replace {
-        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
-    } else {
-        MOVEFILE_WRITE_THROUGH
-    };
     unsafe {
         MoveFileExW(
             PCWSTR(source.as_ptr()),
             PCWSTR(destination.as_ptr()),
-            flags,
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
         )
         .map_err(|err| io::Error::other(err.to_string()))
     }
@@ -899,118 +884,117 @@ fn run_uninstall_with_preflight(
     let dir = validate_safe_install_dir(install_dir)?;
     // First screen out a busy app without touching any installation files.
     preflight(&dir)?;
-    if dir.try_exists().map_err(|err| err.to_string())? {
-        withdraw_uninstall_launcher(&dir, &mut preflight)?;
+    let created_for_lock = match fs::create_dir(&dir) {
+        Ok(()) => true,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => false,
+        Err(err) => return Err(format!("无法保护卸载目录 {}: {err}", dir.display())),
+    };
+    let lock = lock_install_directory(&dir)?;
+    let marker = dir.join(INSTALLING_MARKER);
+    require_no_install_marker(&marker).map_err(|err| format!("尚未卸载：{err}"))?;
+    let launcher = dir.join("AUTO-MAS.exe");
+    if launcher.try_exists().map_err(|err| err.to_string())? {
+        withdraw_uninstall_launcher(&dir, &launcher, &marker, &mut preflight)?;
+    } else {
+        // The previous attempt may already have removed the launcher. Recheck
+        // once holding the directory lock, but there is no launcher to guard.
+        preflight(&dir)?;
     }
-    if remove_user_data && dir.exists() {
-        fs::remove_dir_all(&dir)
-            .map_err(|e| format!("清理安装目录 {} 失败: {e}", dir.display()))?;
-    } else if dir.exists() {
-        for entry_res in fs::read_dir(&dir).map_err(|e| e.to_string())? {
-            let entry = entry_res.map_err(|e| e.to_string())?;
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            if PRESERVED_USER_DIRS
+
+    let mut kept_data = false;
+    for entry in fs::read_dir(&dir).map_err(|err| err.to_string())? {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.eq_ignore_ascii_case(INSTALL_DIR_LOCK) {
+            continue;
+        }
+        if name.eq_ignore_ascii_case(INSTALLING_MARKER) {
+            return Err("检测到新的安装保护标记，保留标记并停止清理".into());
+        }
+        if !remove_user_data
+            && PRESERVED_USER_DIRS
                 .iter()
-                .any(|keep| keep.eq_ignore_ascii_case(&name_str))
-            {
-                continue;
-            }
-            let path = entry.path();
-            if path.is_dir() {
-                fs::remove_dir_all(&path)
-                    .map_err(|e| format!("删除目录 {} 失败: {e}", path.display()))?;
-            } else {
-                fs::remove_file(&path)
-                    .map_err(|e| format!("删除文件 {} 失败: {e}", path.display()))?;
-            }
+                .any(|keep| keep.eq_ignore_ascii_case(&name))
+        {
+            kept_data = true;
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            fs::remove_dir_all(&path)
+                .map_err(|err| format!("删除目录 {} 失败: {err}", path.display()))?;
+        } else {
+            fs::remove_file(&path)
+                .map_err(|err| format!("删除文件 {} 失败: {err}", path.display()))?;
         }
     }
     windows_ops::remove_shortcuts(&dir)?;
+    let remove_directory = remove_user_data || (created_for_lock && !kept_data);
+    // Keep the lock held through registry cleanup. Classic Windows deletion
+    // leaves the name pending until our locked handle is closed.
+    #[cfg(windows)]
+    if remove_directory {
+        windows_ops::delete_file_on_last_close(&dir.join(INSTALL_DIR_LOCK))
+            .map_err(|err| format!("无法清理安装目录锁：{err}"))?;
+    }
     windows_ops::unregister_uninstall(&dir)?;
+    if remove_directory {
+        remove_uninstalled_directory(&dir, lock)?;
+    }
     Ok(())
+}
+
+fn require_no_install_marker(marker: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(marker) {
+        Ok(_) => Err(io::Error::other("已有安装保护标记，请先结束或恢复安装")),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 fn withdraw_uninstall_launcher(
     dir: &Path,
+    launcher: &Path,
+    marker: &Path,
     preflight: &mut impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    // The existing installer mutex is held by the caller. Publish the same
-    // start barrier read by Electron, without replacing any prior marker.
-    let marker = dir.join(INSTALLING_MARKER);
-    let owner = claim_uninstall_marker(&marker)
+    // This transient guard belongs to its open Windows handle, not the path
+    // or a journal token. Windows removes it even if this process crashes.
+    let guard = windows_ops::open_uninstall_start_marker(marker)
         .map_err(|err| format!("无法建立卸载启动保护，尚未卸载：{err}"))?;
-    let result = (|| {
-        // Catch instances started between the first scan and marker publication.
-        preflight(dir)?;
-        confirm_uninstall_marker(&marker, &owner).map_err(|err| err.to_string())?;
-        // Keep the startup barrier in place until the exact packaged launcher
-        // is gone; recursive deletion cannot remove the barrier too early.
-        match fs::remove_file(dir.join("AUTO-MAS.exe")) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(format!(
-                "无法移除启动程序。请先正常退出 AUTO-MAS 再重试，尚未卸载：{err}"
-            )),
-        }
-    })();
-    let cleanup = confirm_uninstall_marker(&marker, &owner)
-        .and_then(|()| fs::remove_file(&marker))
-        .map_err(|err| format!("卸载启动保护清理失败：{err}"));
-    match (result, cleanup) {
-        (result, Ok(())) => result,
-        (Ok(()), Err(err)) => Err(err),
-        (Err(err), Err(cleanup_err)) => Err(format!("{err}；{cleanup_err}")),
-    }
-}
-
-fn claim_uninstall_marker(marker: &Path) -> io::Result<String> {
-    match fs::symlink_metadata(marker) {
-        Ok(_) => return Err(io::Error::other("已有安装保护标记，请先结束或恢复安装")),
+    preflight(dir)?;
+    // Hold the barrier until the exact packaged launcher is gone.
+    match windows_ops::delete_file_on_last_close(launcher) {
+        Ok(()) => (),
         Err(err) if err.kind() == io::ErrorKind::NotFound => (),
-        Err(err) => return Err(err),
+        Err(err) => return Err(format!(
+            "无法移除启动程序。请先正常退出 AUTO-MAS 再重试，尚未卸载：{err}"
+        )),
     }
-    let owner = format!(
-        "uninstall-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    );
-    let temporary = marker.with_file_name(format!("{INSTALLING_MARKER}.{owner}.tmp"));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temporary)?;
-    let written = file
-        .write_all(owner.as_bytes())
-        .and_then(|()| file.sync_all());
-    drop(file);
-    let published = written.and_then(|()| create_file_atomically(&temporary, marker));
-    if cfg!(windows) && published.is_ok() {
-        // The no-replace move has already consumed the temporary file.
-        return Ok(owner);
-    }
-    // On failure (or after the Unix hard-link publication), the temporary
-    // name still belongs to this attempt and must be cleared.
-    if let Err(err) = fs::remove_file(&temporary) {
-        if err.kind() != io::ErrorKind::NotFound {
-            if published.is_ok() && confirm_uninstall_marker(marker, &owner).is_ok() {
-                let _ = fs::remove_file(marker);
-            }
-            return Err(err);
-        }
-    }
-    published?;
-    Ok(owner)
+    drop(guard);
+    require_no_install_marker(marker).map_err(|err| format!("卸载启动保护清理失败：{err}"))
 }
 
-fn confirm_uninstall_marker(marker: &Path, owner: &str) -> io::Result<()> {
-    if fs::read(marker)?.as_slice() != owner.as_bytes() {
-        return Err(io::Error::other("安装保护标记已变更，保留现状"));
+fn remove_uninstalled_directory(dir: &Path, lock: File) -> Result<(), String> {
+    drop(lock);
+    #[cfg(not(windows))]
+    fs::remove_file(dir.join(INSTALL_DIR_LOCK))
+        .map_err(|err| format!("无法清理安装目录锁：{err}"))?;
+    // A new setup could have started after release. Only remove an empty
+    // directory here; never recursively delete another setup's work.
+    match fs::remove_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(format!("无法移除卸载目录 {}: {err}", dir.display())),
     }
-    Ok(())
 }
 
 pub(crate) fn protected_path(rel: &Path) -> bool {
@@ -1121,7 +1105,7 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_rechecks_under_owned_marker_and_preserves_existing_marker() {
+    fn uninstall_rechecks_under_temporary_marker_and_preserves_existing_marker() {
         let root = make_temp_dir("uninstall-recheck");
         let launcher = root.join("AUTO-MAS.exe");
         let marker = root.join(INSTALLING_MARKER);
@@ -1131,7 +1115,7 @@ mod tests {
         let err = run_uninstall_with_preflight(&root, true, |_| {
             scans += 1;
             assert!(launcher.is_file());
-            assert_eq!(marker.exists(), scans == 2);
+            assert_eq!(marker.exists(), cfg!(windows) && scans == 2);
             if scans == 2 {
                 Err("launched during preflight".into())
             } else {
@@ -1143,7 +1127,8 @@ mod tests {
         assert_eq!(err, "launched during preflight");
         assert!(launcher.is_file());
         assert!(!marker.exists());
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        assert!(root.join(INSTALL_DIR_LOCK).is_file());
 
         fs::write(&marker, b"previous install").unwrap();
         let err = run_uninstall_with_preflight(&root, false, |_| Ok(())).unwrap_err();
@@ -1154,22 +1139,58 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_never_removes_a_replaced_start_marker() {
-        let root = make_temp_dir("uninstall-marker-ownership");
+    fn uninstall_refuses_while_another_setup_owns_the_directory_lock() {
+        let root = make_temp_dir("uninstall-install-lock");
         let launcher = root.join("AUTO-MAS.exe");
         let marker = root.join(INSTALLING_MARKER);
         fs::write(&launcher, b"program").unwrap();
+        let lock = lock_install_directory(&root).unwrap();
+
+        let mut scans = 0;
         let err = run_uninstall_with_preflight(&root, true, |_| {
-            if marker.exists() {
-                fs::write(&marker, b"different owner").unwrap();
-            }
+            scans += 1;
             Ok(())
         })
         .unwrap_err();
-        assert!(err.contains("清理失败"));
-        assert_eq!(fs::read(&marker).unwrap(), b"different owner");
+        assert!(err.contains("安装目录正在使用中"));
+        assert_eq!(scans, 1);
         assert!(launcher.is_file());
+        assert!(!marker.exists());
+
+        drop(lock);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_does_not_release_the_lock_name_until_the_handle_closes() {
+        let root = make_temp_dir("uninstall-retire-lock");
+        let lock_path = root.join(INSTALL_DIR_LOCK);
+        let lock = lock_install_directory(&root).unwrap();
+        windows_ops::delete_file_on_last_close(&lock_path).unwrap();
+        assert!(lock_install_directory(&root).is_err());
+        drop(lock);
+        assert!(!lock_path.exists());
+        drop(lock_install_directory(&root).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_retry_without_launcher_still_checks_real_install_marker() {
+        let root = make_temp_dir("uninstall-missing-launcher");
+        let marker = root.join(INSTALLING_MARKER);
+        fs::write(&marker, b"v5.10.0").unwrap();
+        let err = run_uninstall_with_preflight(&root, true, |_| Ok(())).unwrap_err();
+        assert!(err.contains("已有安装保护标记"));
+        assert_eq!(fs::read(&marker).unwrap(), b"v5.10.0");
+
+        fs::remove_file(&marker).unwrap();
+        run_uninstall_with_preflight(&root, true, |_| {
+            assert!(!marker.exists());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!root.exists());
     }
 
     #[test]

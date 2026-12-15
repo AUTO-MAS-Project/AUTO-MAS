@@ -473,6 +473,35 @@ mod imp {
         }
     }
 
+    pub fn open_uninstall_start_marker(marker: &Path) -> std::io::Result<Option<fs::File>> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        };
+        // Electron only stats this path; share attribute reads and require other
+        // handles to share deletion so the OS can remove this temporary marker.
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+            .open(marker)
+            .map(Some)
+    }
+
+    pub fn delete_file_on_last_close(path: &Path) -> std::io::Result<()> {
+        use windows::Win32::Storage::FileSystem::DeleteFileW;
+        // DeleteFileW marks deletion pending on Windows. In particular, an
+        // open, byte-locked installation lock cannot be replaced early.
+        unsafe { DeleteFileW(&HSTRING::from(path.as_os_str())) }.map_err(|err| {
+            if err.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
+                std::io::Error::from(std::io::ErrorKind::NotFound)
+            } else {
+                std::io::Error::other(err.to_string())
+            }
+        })
+    }
+
     pub fn read_existing_install_location() -> Option<PathBuf> {
         let candidates = [
             (HKEY_LOCAL_MACHINE, UNINSTALL_REG_SUBKEY),
@@ -689,9 +718,31 @@ mod imp {
 
     #[test]
     fn powershell_uninstall_preflight_checks_only_the_target() {
+        let fixture_root = std::env::temp_dir().join(format!(
+            "mas-install-lock-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&fixture_root).unwrap();
+        let rust_lock_path = fixture_root.join(".auto-mas-install.lock");
+        let rust_lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&rust_lock_path)
+            .unwrap();
+        rust_lock.try_lock().unwrap();
+        let use_fixture = format!(
+            "$rustLockPath = '{}'",
+            rust_lock_path.to_string_lossy().replace('\'', "''")
+        );
         let script = [
             "$ErrorActionPreference = 'Stop'",
             include_str!("uninstall_preflight.ps1"),
+            &use_fixture,
             r#"
 $prefix = 'C:\Fixture\MAS\'
 $foreign = [pscustomobject]@{ Name = 'AUTO-MAS.exe'; ExecutablePath = 'C:\Fixture\MAS-other\AUTO-MAS.exe' }
@@ -713,33 +764,57 @@ foreach ($process in $blocked) {
     }
     if (-not $refused) { throw "Uninstall should have refused $($process.Name)" }
 }
-$tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('mas-guard-fixture-' + [Guid]::NewGuid().ToString('N'))
-[void][IO.Directory]::CreateDirectory($tempRoot)
+$refused = $false
 try {
-    $marker = Join-Path $tempRoot '.auto-mas-installing'
-    $owner = New-AutoMasUninstallMarker $marker
-    Assert-AutoMasUninstallMarkerOwned $marker $owner
+    $unexpected = Open-AutoMasDirectoryLock $rustLockPath
+    $unexpected.Dispose()
+} catch { $refused = $true }
+if (-not $refused) { throw 'PowerShell must respect the Rust installer lock' }
+$tempRoot = Split-Path -Parent $rustLockPath
+$freeLockPath = Join-Path $tempRoot 'fixture-unused.lock'
+$freeLock = Open-AutoMasDirectoryLock $freeLockPath
+try {
+    [IO.File]::Delete($freeLockPath)
     $refused = $false
-    try { [void](New-AutoMasUninstallMarker $marker) }
-    catch { $refused = $true }
-    if (-not $refused) { throw 'Must refuse an existing installation marker' }
-    Assert-AutoMasUninstallMarkerOwned $marker $owner
+    try {
+        $unexpected = Open-AutoMasDirectoryLock $freeLockPath
+        $unexpected.Dispose()
+    } catch { $refused = $true }
+    if (-not $refused) { throw 'Must not replace the pending directory lock' }
+} finally { $freeLock.Dispose() }
+if (Test-Path -LiteralPath $freeLockPath) { throw 'Retired directory lock must vanish on release' }
+$marker = Join-Path $tempRoot '.auto-mas-installing'
+$handle = Open-AutoMasUninstallMarker $marker
+try {
+    if (-not (Test-Path -LiteralPath $marker)) { throw 'Startup must observe the open marker' }
     $refused = $false
-    try { Remove-AutoMasUninstallMarker $marker 'different-owner' }
-    catch { $refused = $true }
-    if (-not $refused) { throw 'Must refuse to remove a foreign marker' }
-    Assert-AutoMasUninstallMarkerOwned $marker $owner
-    Remove-AutoMasUninstallMarker $marker $owner
-    if (Test-Path -LiteralPath $marker) { throw 'Owned marker should have been removed' }
-} finally { [IO.Directory]::Delete($tempRoot, $true) }
+    try {
+        $unexpected = Open-AutoMasUninstallMarker $marker
+        $unexpected.Dispose()
+    } catch { $refused = $true }
+    if (-not $refused) { throw 'Must refuse to replace an open marker' }
+} finally { $handle.Dispose() }
+if (Test-Path -LiteralPath $marker) { throw 'Marker must vanish when its handle closes' }
+[IO.File]::WriteAllText($marker, 'v5.10.0')
+$refused = $false
+try {
+    $unexpected = Open-AutoMasUninstallMarker $marker
+    $unexpected.Dispose()
+} catch { $refused = $true }
+if (-not $refused -or [IO.File]::ReadAllText($marker) -ne 'v5.10.0') {
+    throw 'Must preserve the installation recovery journal'
+}
+[IO.File]::Delete($marker)
 "#,
         ]
         .join("\n");
         let output = std::process::Command::new(windows_powershell().unwrap())
             .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
             .arg(encode_command(&script))
-            .output()
-            .unwrap();
+            .output();
+        drop(rust_lock);
+        fs::remove_dir_all(fixture_root).unwrap();
+        let output = output.unwrap();
         assert!(
             output.status.success(),
             "PowerShell preflight failed: {}",
@@ -1043,6 +1118,15 @@ mod imp {
 
     pub fn ensure_uninstall_idle(_install_dir: &Path) -> Result<(), String> {
         Ok(())
+    }
+
+    pub fn open_uninstall_start_marker(_marker: &Path) -> std::io::Result<Option<fs::File>> {
+        // The packaged launcher/installGuard is Windows-only.
+        Ok(None)
+    }
+
+    pub fn delete_file_on_last_close(path: &Path) -> std::io::Result<()> {
+        fs::remove_file(path)
     }
 
     impl ShortcutChanges {

@@ -35,36 +35,36 @@ function Assert-AutoMasInstallationIdle([string]$prefix) {
     Assert-AutoMasProcessesStopped $prefix $processes
 }
 
-function New-AutoMasUninstallMarker([string]$marker) {
+function Assert-AutoMasRegisteredTarget([string]$entry, [string]$target) {
+    $registered = Get-ItemPropertyValue -LiteralPath $entry -Name 'InstallLocation'
+    if (-not [string]::Equals((Get-AutoMasFullPath $registered).TrimEnd('\'), $target, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The uninstall registration no longer points to this installation.'
+    }
+}
+
+function Open-AutoMasDirectoryLock([string]$path) {
+    $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    $handle = [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, $share)
+    try {
+        # Overlaps the whole-file exclusive LockFileEx used by the Rust setup.
+        $handle.Lock(0, 1)
+        return $handle
+    } catch {
+        $handle.Dispose()
+        throw 'Another setup is using this installation directory.'
+    }
+}
+
+function Assert-AutoMasNoInstallMarker([string]$marker) {
     if (Test-Path -LiteralPath $marker) {
         throw 'An installation marker already exists. Finish or repair the previous installation before uninstalling.'
     }
-    $owner = [Guid]::NewGuid().ToString('N')
-    $temporary = "$marker.$owner.tmp"
-    $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-    $published = $false
-    try {
-        try {
-            $bytes = [Text.Encoding]::UTF8.GetBytes($owner)
-            $stream.Write($bytes, 0, $bytes.Length)
-            $stream.Flush($true)
-        } finally { $stream.Dispose() }
-        # File.Move does not replace a pre-existing marker on Windows PowerShell.
-        [IO.File]::Move($temporary, $marker)
-        $published = $true
-    } finally {
-        if (-not $published) { [IO.File]::Delete($temporary) }
-    }
-    return $owner
 }
 
-function Assert-AutoMasUninstallMarkerOwned([string]$marker, [string]$owner) {
-    if ([IO.File]::ReadAllText($marker) -cne $owner) {
-        throw 'The uninstall start marker changed and was left in place.'
-    }
-}
-
-function Remove-AutoMasUninstallMarker([string]$marker, [string]$owner) {
-    Assert-AutoMasUninstallMarkerOwned $marker $owner
-    [IO.File]::Delete($marker)
+function Open-AutoMasUninstallMarker([string]$marker) {
+    $share = [IO.FileShare]::Read -bor [IO.FileShare]::Delete
+    # CreateNew leaves any existing installer journal intact. Windows removes
+    # this temporary marker when the handle closes, even if PowerShell crashes.
+    return [IO.FileStream]::new($marker, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write,
+        $share, 4096, [IO.FileOptions]::DeleteOnClose)
 }
