@@ -684,5 +684,48 @@ def test_link_swap_reclaims_empty_transaction_dir_but_rejects_nonempty_unmarked(
     assert stray.read_text(encoding="utf-8") == "keep"
 
 
+def test_link_swap_prep_interruption_leaves_fixed_entry_clean_for_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """准备阶段在发布固定事务入口前中断，原配置完好且下轮恢复与换入可正常重试。"""
+
+    target, link = tmp_path / "config", tmp_path / "link"
+    snapshot, source = tmp_path / "Temp", tmp_path / "candidate"
+    _write_config(target, "original")
+    _write_config(snapshot, "original")
+    _write_config(source, "candidate")
+    _create_dir_link(link, target, readonly=True)
+    _commit_snapshot(snapshot, injected=None)
+
+    work = tmp_path / "config.automas-swap"
+    seen_staging: list[Path] = []
+    real_copy_tree = _utils_io.copy_tree
+
+    def abort_during_copy(src: Path, dst: Path, **kwargs: object) -> None:
+        real_copy_tree(src, dst, **kwargs)
+        seen_staging.append(Path(dst).parent)
+        raise RuntimeError("hard crash during staging copy")
+
+    # 同时屏蔽异常路径里的清理，模拟进程硬退出后 staging 残留磁盘的场景。
+    with monkeypatch.context() as filesystem:
+        filesystem.setattr("app.utils.common.io.copy_tree", abort_during_copy)
+        filesystem.setattr("app.utils.common.io.force_rmtree", lambda _p: None)
+        with pytest.raises(RuntimeError, match="hard crash during staging copy"):
+            _utils_io.swap_in_dir(source, link)
+
+    assert len(seen_staging) == 1
+    assert seen_staging[0] != work
+    assert seen_staging[0].is_dir()
+    assert not work.exists()
+    assert (link / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "original"
+
+    # 下轮恢复与换入不受未发布的 staging 残留阻塞，且仍以原配置正常执行。
+    assert _utils_io.recover_native_config(snapshot, link) == "intact"
+    _utils_io.swap_in_dir(source, link)
+    assert link.is_symlink() or link.is_junction()
+    assert (link / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "candidate"
+    assert not work.exists()
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

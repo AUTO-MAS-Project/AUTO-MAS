@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import stat
+import tempfile
 import threading
 import tomllib
 from contextlib import suppress
@@ -481,27 +482,33 @@ def _swap_link(src: Path, link: Path) -> None:
     target = link.resolve(strict=True)
     original = _dir_identity(target)
     work = _link_transaction(target)
-    work.mkdir()
-    new = work / "new"
+    staging = Path(
+        tempfile.mkdtemp(
+            prefix=f".{target.name}.automas-staging-",
+            dir=native_path(target.parent, force=True),
+        )
+    )
+    new = staging / "new"
     try:
         copy_tree(src, new, links="follow")
         record = {
-            "work": _dir_identity(work),
+            "work": _dir_identity(staging),
             "link": str(link.absolute()),
             "target": str(target),
             "old": original,
             "new": _dir_identity(new),
             "fingerprint": dir_fingerprint(new),
         }
-        atomic_write(work / "owner.json", json.dumps(record).encode())
+        atomic_write(staging / "owner.json", json.dumps(record).encode())
+        replace_path(staging, work)
     except BaseException:
-        force_rmtree(work)
+        force_rmtree(staging)
         raise
     try:
         if link.resolve(strict=True) != target or _dir_identity(target) != original:
             raise OSError(f"配置链接目标已改变: {link}")
         replace_path(target, work / "old")
-        replace_path(new, target)
+        replace_path(work / "new", target)
     finally:
         _finish_link_swap(link, target)
 
