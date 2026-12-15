@@ -3,10 +3,11 @@ import { computed, nextTick, onMounted, onScopeDispose, shallowRef, watch } from
 import { useI18n } from 'vue-i18n'
 import { ExclamationCircleOutlined, WarningOutlined } from '@ant-design/icons-vue'
 import AppModal, { type AppModalSize } from '@/components/ui/AppModal.vue'
-import type {
-  DesktopSessionPrompt,
-  DesktopSessionPromptAction,
-  DesktopSessionPromptTarget,
+import {
+  desktopSessionDetachLabel,
+  type DesktopSessionPrompt,
+  type DesktopSessionPromptAction,
+  type DesktopSessionPromptTarget,
 } from '../../../electron/services/desktopSessionProtocol'
 
 const { t } = useI18n()
@@ -48,7 +49,7 @@ const title = computed(() => (prompt.value ? text(copy[prompt.value.kind][0]) : 
 const description = computed(() =>
   prompt.value
     ? text(
-        prompt.value.kind === 'quit' && prompt.value.risk.adopted
+        prompt.value.kind === 'quit' && prompt.value.risk.controlMode !== 'mas'
           ? 'quitAdoptedQuestion'
           : copy[prompt.value.kind][1]
       )
@@ -177,7 +178,7 @@ onScopeDispose(() => {
           {{ text('disconnectOnly') }}
         </a-button>
         <a-button v-if="prompt.kind === 'close-idle'" @click="respond('detach')">
-          {{ text('closePreviewKeep') }}
+          {{ text(desktopSessionDetachLabel(prompt.risk)) }}
         </a-button>
         <a-button
           v-if="closePrompt"
@@ -188,7 +189,7 @@ onScopeDispose(() => {
           {{
             text(
               closePrompt.kind === 'quit'
-                ? closePrompt.risk.adopted
+                ? closePrompt.risk.controlMode !== 'mas'
                   ? 'quitAdoptedContinue'
                   : 'quitWithDesktopContinue'
                 : closePrompt.kind === 'close-running'

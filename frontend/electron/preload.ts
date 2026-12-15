@@ -416,6 +416,9 @@ const electronAPI = {
   desktopSessionStart: (
     input: import('./services/desktopSessionProtocol').DesktopSessionStartRequest
   ) => ipcRenderer.invoke('desktop-session:start', input),
+  desktopSessionSetControlMode: (
+    mode: import('./services/desktopSessionProtocol').DesktopSessionControlMode
+  ) => ipcRenderer.invoke('desktop-session:control-mode', mode),
   desktopSessionBounds: (bounds: Electron.Rectangle) =>
     ipcRenderer.send('desktop-session:bounds', bounds),
   desktopSessionShowPreview: () => ipcRenderer.send('desktop-session:show-preview'),

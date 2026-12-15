@@ -210,7 +210,7 @@ def registered(policy="logoff", adopted=False):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("policy", ["logoff", "disconnect", "keep"])
-async def test_idle_close_after_queue_reuse_and_preview_detach(policy):
+async def test_idle_close_after_queue_reuse_with_readonly_preview(policy):
     manager, provider = registered(policy)
     first = await manager.acquire_session_lease(child)
     first.release()
@@ -221,11 +221,8 @@ async def test_idle_close_after_queue_reuse_and_preview_detach(policy):
     async with await manager.acquire_session_lease(child, preview=True):
         manager.preview(child, True)
     second.release()
-    await asyncio.sleep(0.03)
-    provider.request_close.assert_not_awaited()
     assert not manager.in_use(child)
-    manager.preview(child, False)
-    await asyncio.sleep(0.04)
+    await manager.settle_idle()
     if policy == "keep":
         provider.request_close.assert_not_awaited()
         await manager.shutdown()
@@ -256,7 +253,7 @@ async def test_shutdown_waits_for_ready_and_preserves_session_origin(manual, ado
     manager, provider = registered(policy="keep")
     started, stopping, complete = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-    async def connect(target, *, cancel_event):
+    async def connect(target, *, cancel_event, control_mode):
         started.set()
         await cancel_event.wait()
         stopping.set()

@@ -47,12 +47,24 @@ export type DesktopSessionPendingRequest = DesktopSessionRequest & {
 
 export type DesktopSessionStartRequest = DesktopSessionRequest & { taskConnectId?: number }
 
+export type DesktopSessionControlMode = 'mas' | 'manual'
+export type DesktopSessionIdlePolicy = 'logoff' | 'disconnect' | 'keep'
+
+export interface DesktopSessionStatus {
+  sessionId: number | null
+  controlMode: DesktopSessionControlMode | null
+  idleClosePolicy: DesktopSessionIdlePolicy
+  activeTasks: boolean
+}
+
 export interface DesktopSessionSnapshot {
   state: 'idle' | 'checking' | 'blocked' | 'connecting' | 'connected' | 'disconnected'
   windowState: 'visible' | 'hidden' | 'minimized'
   checks: DesktopSessionCheck[]
   repairPlan?: DesktopSessionRepair[]
   sessionId?: number
+  controlMode?: DesktopSessionControlMode
+  idleClosePolicy?: DesktopSessionIdlePolicy
   size?: [number, number]
   code?: string
   credentialWarning?: 'credential_save_failed'
@@ -69,11 +81,7 @@ export interface DesktopQueueResult {
   targetKind: 'queue' | 'script' | 'unknown'
   code: string
   label: string
-  reason?:
-    | 'unsupported_config'
-    | 'plugin_unavailable'
-    | 'environment_change_pending'
-    | null
+  reason?: 'unsupported_config' | 'plugin_unavailable' | 'environment_change_pending' | null
   executionSession?: 'main'
 }
 
@@ -84,6 +92,16 @@ export interface DesktopSessionCloseRisk {
   unmanagedPrograms: boolean | null
   unmanagedProcesses?: string[]
   adopted?: boolean
+  controlMode: DesktopSessionControlMode | null
+  idleClosePolicy: DesktopSessionIdlePolicy
+}
+
+export function desktopSessionDetachLabel(risk: DesktopSessionCloseRisk) {
+  if (risk.activeTasks) return 'closePreviewRunning'
+  if (risk.controlMode !== 'mas') return 'closePreviewKeep'
+  if (risk.idleClosePolicy === 'logoff') return 'closePreviewAutoLogoff'
+  if (risk.idleClosePolicy === 'disconnect') return 'closePreviewAutoDisconnect'
+  return 'closePreviewKeep'
 }
 
 export type DesktopSessionPromptContent =

@@ -19,6 +19,7 @@ import {
 import { beginMainFeature } from '../services/featureAnalytics'
 import {
   MAX_DESKTOP_SESSION_TARGETS,
+  desktopSessionDetachLabel,
   type DesktopSessionCloseRisk,
   type DesktopSessionConnectResult,
   type DesktopQueueResult,
@@ -317,10 +318,10 @@ export function registerDesktopSession(
         ? 'quit'
         : source === 'window' && risk.activeTasks
           ? 'close-running'
-          : risk.adopted
-            ? 'close-adopted'
-            : source === 'window'
-              ? 'close-idle'
+          : source === 'window'
+            ? 'close-idle'
+            : risk.controlMode === 'manual'
+              ? 'close-adopted'
               : 'close'
     const action = await showPrompt(owner, { kind, risk })
     if (action !== null) return action
@@ -341,9 +342,9 @@ export function registerDesktopSession(
     const actions = promptActions[kind]
     const actionLabels = {
       disconnect: text.disconnectOnly,
-      detach: kind === 'close-running' ? text.closePreviewRunning : text.closePreviewKeep,
+      detach: text[desktopSessionDetachLabel(risk)],
       logoff: quitting
-        ? risk.adopted
+        ? risk.controlMode !== 'mas'
           ? text.quitAdoptedContinue
           : text.quitWithDesktopContinue
         : kind === 'close-running'
@@ -356,7 +357,7 @@ export function registerDesktopSession(
       type: 'warning',
       title: quitting ? text.quitWithDesktopTitle : text.closeTitle,
       message: quitting
-        ? risk.adopted
+        ? risk.controlMode !== 'mas'
           ? text.quitAdoptedQuestion
           : text.quitWithDesktopQuestion
         : adopted
@@ -417,10 +418,10 @@ export function registerDesktopSession(
             }
             const action = await askToClose(owner, source, risk)
             if (action === 'detach') {
-              await service.detach(!risk.activeTasks)
+              await service.detach()
             } else if (action === 'disconnect' || action === 'logoff') {
               await service.close({
-                logoff: action === 'logoff' && !(source === 'app' && risk.adopted),
+                logoff: action === 'logoff' && (source !== 'app' || risk.controlMode === 'mas'),
                 onlyIfIdle: false,
               })
             } else {
@@ -690,7 +691,8 @@ export function registerDesktopSession(
           if (action === null) return null
           return action === 'split' || action === 'desktop' ? action : 'cancel'
         },
-      }
+      },
+      Boolean(taskConnect) || request.queueIds.length > 0
     )
     if (taskConnect) {
       clearTimeout(taskConnect.acceptTimer)
@@ -709,6 +711,13 @@ export function registerDesktopSession(
       finishAutoConnect('failed')
     }
     return result
+  })
+  ipcMain.handle('desktop-session:control-mode', (event, mode: unknown) => {
+    if (!fromPreview(event) || (mode !== 'mas' && mode !== 'manual')) {
+      return { code: 'invalid_request' }
+    }
+    if (closeFlight) return { code: 'busy' }
+    return service.setControlMode(mode)
   })
   ipcMain.on('desktop-session:bounds', (event, bounds: Rectangle) => {
     if (!fromPreview(event) || !bounds || !preview) return

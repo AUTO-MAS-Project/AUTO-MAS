@@ -7,6 +7,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, Field, TypeAdapter
 
 SessionOrigin = Literal["task_created", "manual_opened", "adopted"]
+SessionControlMode = Literal["mas", "manual"]
 CloseMode = Literal["disconnect", "logoff"]
 AuthMode = Literal["password", "credssp", "passwordless"]
 IdleClosePolicy = Literal["logoff", "disconnect", "keep"]

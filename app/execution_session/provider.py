@@ -9,6 +9,7 @@ from .types import (
     ExecutionSessionOption,
     ExecutionSessionTarget,
     ReadySession,
+    SessionControlMode,
     WorkerLaunchSpec,
 )
 
@@ -39,8 +40,11 @@ class ExecutionSessionProvider(Protocol):
         target: ExecutionSessionTarget,
         *,
         timeout: float | None = None,
+        control_mode: SessionControlMode = "mas",
         cancel_event: asyncio.Event | None = None,
     ) -> ReadySession: ...
+
+    async def set_control_mode(self, mode: SessionControlMode) -> None: ...
 
     async def spawn_worker(
         self, session: ReadySession, *, worker_spec: WorkerLaunchSpec

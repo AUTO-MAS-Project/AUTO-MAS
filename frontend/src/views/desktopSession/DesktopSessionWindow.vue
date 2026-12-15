@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import {
   DESKTOP_SESSION_CREDENTIAL_ERRORS,
+  type DesktopSessionControlMode,
   type DesktopSessionPendingRequest,
   type DesktopSessionRequest,
   type DesktopSessionSnapshot,
@@ -24,6 +25,7 @@ const repairing = ref(false)
 const starting = ref(false)
 const checking = ref(true)
 const volume = ref(0)
+const changingControl = ref(false)
 const disposers: (() => void)[] = []
 const api = window.electronAPI
 
@@ -40,6 +42,13 @@ const statusText = computed(() => {
       : t('bootstrap.desktopSession.idle')
 })
 const running = computed(() => snapshot.value?.state === 'connected')
+const masHint = computed(() =>
+  t(
+    snapshot.value?.idleClosePolicy === 'logoff'
+      ? 'bootstrap.desktopSession.controlMasHintLogoff'
+      : 'bootstrap.desktopSession.controlMasHint'
+  )
+)
 const blocked = computed(
   () =>
     snapshot.value?.state === 'blocked' ||
@@ -158,6 +167,23 @@ async function start() {
   }
 }
 
+async function changeControlMode(mode: DesktopSessionControlMode) {
+  if (changingControl.value || snapshot.value?.controlMode === mode) return
+  changingControl.value = true
+  try {
+    const result = await api?.desktopSessionSetControlMode?.(mode)
+    if (!result || result.code || result.controlMode !== mode) {
+      message.error(t('bootstrap.desktopSession.controlFailed'))
+    } else if (mode === 'mas') {
+      message.info(t('bootstrap.desktopSession.controlMasIdle'))
+    }
+  } catch {
+    message.error(t('bootstrap.desktopSession.controlFailed'))
+  } finally {
+    changingControl.value = false
+  }
+}
+
 async function cancelTaskConnect() {
   const request = pending.value
   if (request?.taskConnectId === undefined) return
@@ -227,6 +253,26 @@ onBeforeUnmount(() => {
         >
       </a-flex>
       <a-space wrap>
+        <a-space-compact v-if="running && snapshot?.controlMode">
+          <a-button
+            size="small"
+            :type="snapshot.controlMode === 'mas' ? 'primary' : 'default'"
+            :aria-pressed="snapshot.controlMode === 'mas'"
+            :disabled="changingControl || snapshot.closing"
+            :title="masHint"
+            @click="changeControlMode('mas')"
+            >{{ t('bootstrap.desktopSession.controlMas') }}</a-button
+          >
+          <a-button
+            size="small"
+            :type="snapshot.controlMode === 'manual' ? 'primary' : 'default'"
+            :aria-pressed="snapshot.controlMode === 'manual'"
+            :disabled="changingControl || snapshot.closing"
+            :title="t('bootstrap.desktopSession.controlManualHint')"
+            @click="changeControlMode('manual')"
+            >{{ t('bootstrap.desktopSession.controlManual') }}</a-button
+          >
+        </a-space-compact>
         <a-space v-if="running">
           <label for="desktop-volume">{{ t('bootstrap.desktopSession.volume') }}</label>
           <a-slider

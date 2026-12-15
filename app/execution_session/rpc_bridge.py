@@ -14,7 +14,12 @@ if TYPE_CHECKING:
     from app.models.config import ScriptEntry, UserEntry
     from app.models.game_maintenance import MaintenanceWindow
     from app.models.notification import LocalNotice, NotificationImage, NotifyPayload
-    from app.models.notification.channel import DispatchResult
+    from app.models.notification.channel import (
+        DispatchResult,
+        EmptyPolicy,
+        NotificationSourceConfig,
+        UserNotificationConfig,
+    )
     from app.models.notification.report import TaskResultReport
     from app.models.schema import DownloadRequest, DownloadSnapshot, HistoryWrite
     from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
@@ -184,6 +189,75 @@ class Notifications:
             ),
         )
 
+    async def send_global(
+        self,
+        payload: NotifyPayload,
+        *,
+        include_system: bool = False,
+        empty_policy: EmptyPolicy = "send",
+        system_timeout_seconds: int | None = None,
+        attempts: int = 1,
+        retry_delay: float = 0,
+    ) -> DispatchResult:
+        return await self._deliver(
+            "notify",
+            operation="global",
+            payload=pack_payload(payload),
+            include_system=include_system,
+            empty_policy=empty_policy,
+            system_timeout_seconds=system_timeout_seconds,
+            attempts=attempts,
+            retry_delay=retry_delay,
+        )
+
+    @staticmethod
+    def _account_uid(
+        user_config: NotificationSourceConfig | UserNotificationConfig | UserEntry,
+    ) -> str:
+        from app.models.config import UserEntry
+
+        if not isinstance(user_config, UserEntry):
+            raise SessionUnavailable("分身通知只接受执行租约中的账号配置")
+        return str(user_config.uid)
+
+    async def send_user(
+        self,
+        payload: NotifyPayload,
+        user_config: NotificationSourceConfig | UserEntry,
+        *,
+        attempts: int = 1,
+        retry_delay: float = 0,
+    ) -> DispatchResult:
+        return await self._deliver(
+            "notify",
+            operation="user",
+            payload=pack_payload(payload),
+            uid=self._account_uid(user_config),
+            attempts=attempts,
+            retry_delay=retry_delay,
+        )
+
+    async def send_statistics(
+        self,
+        payload: NotifyPayload,
+        user_config: UserNotificationConfig | UserEntry | None,
+        *,
+        global_empty_policy: EmptyPolicy = "send",
+        compact_summary: bool = False,
+        attempts: int = 1,
+        retry_delay: float = 0,
+    ) -> DispatchResult:
+        return await self._deliver(
+            "notify",
+            operation="statistics",
+            payload=pack_payload(payload),
+            uid=self._account_uid(user_config) if user_config is not None else None,
+            global_empty_policy=global_empty_policy,
+            compact_summary=compact_summary,
+            attempts=attempts,
+            retry_delay=retry_delay,
+        )
+
     async def dispatch_task_notification(
         self,
         payload: NotifyPayload,
@@ -314,6 +388,20 @@ class Accounts:
         return set(await self.bridge.call("used_slots", users=users))
 
     @asynccontextmanager
+    async def game(self, user: TaskUserItem) -> AsyncIterator[None]:
+        from .games import mount_client
+
+        uid = str(user.uid)
+        result = await self.bridge.call("acquire_user_game", uid=uid)
+        if "unsupported" in result:
+            raise SessionUnsupported(result["unsupported"])
+        try:
+            await mount_client(result["game"])
+            yield
+        finally:
+            await self.bridge.call("release_user_game", uid=uid)
+
+    @asynccontextmanager
     async def _mount(
         self, user: TaskUserItem, result: Frame | None
     ) -> AsyncIterator[UserEntry | None]:
@@ -329,10 +417,7 @@ class Accounts:
         try:
             from app.config.core.collection import CollectionOrderItem
 
-            from .games import mount_client
-
             await mount_plans(result["plans"], self.plan_type)
-            await mount_client(result["game"])
             if result["statistics"]:
                 self.bridge.statistics.add(user.info.user_id)
             entry = self.user_type.build(

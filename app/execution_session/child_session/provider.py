@@ -21,6 +21,7 @@ from ..types import (
     ExecutionSessionOption,
     ExecutionSessionTarget,
     ReadySession,
+    SessionControlMode,
     WorkerLaunchSpec,
 )
 
@@ -62,6 +63,7 @@ class ChildSessionProvider:
         self._dismiss_task: asyncio.Task[None] | None = None
         self.session: ReadySession | None = None
         self.adopted = False
+        self.control_mode: SessionControlMode | None = None
         self.prompt: dict[str, Any] | None = None
         self._answer: asyncio.Future[LoginReply | str | None] | None = None
         self._auth_details: dict[str, str | bool] = {}
@@ -96,6 +98,10 @@ class ChildSessionProvider:
                 if self.session is None:
                     raise SessionUnavailable("session_closed")
                 await self._command(action, "view_ok", **options)
+
+    async def set_control_mode(self, mode: SessionControlMode) -> None:
+        await self.preview_command("control_mode", controlMode=mode)
+        self.control_mode = mode
 
     async def _command(self, action: str, event: str, **options: Any) -> dict[str, Any]:
         request_id = uuid4().hex
@@ -254,6 +260,7 @@ class ChildSessionProvider:
         if host is None:
             self.session = None
             self.adopted = False
+            self.control_mode = None
             self.baseline = {}
             self.size = None
             return
@@ -271,6 +278,7 @@ class ChildSessionProvider:
         self.host = None
         self.session = None
         self.adopted = False
+        self.control_mode = None
         self.baseline = {}
         self.size = None
 
@@ -336,7 +344,7 @@ class ChildSessionProvider:
             )
 
     async def _connect(
-        self, target: ExecutionSessionTarget, deadline: float
+        self, target: ExecutionSessionTarget, deadline: float, mode: SessionControlMode
     ) -> ReadySession:
         from .inventory import login_baseline
         from .worker import identity
@@ -348,6 +356,7 @@ class ChildSessionProvider:
             "bounds": [0, 0, 960, 540],
             "resolution": "1080p",
             "interactive": True,
+            "controlMode": mode,
             **preview,
         }
         while True:
@@ -357,6 +366,7 @@ class ChildSessionProvider:
             if event["state"] == "connected":
                 self.size = tuple(event["size"])
                 self.adopted = bool(event.get("adopted"))
+                self.control_mode = "manual" if self.adopted else mode
                 ready = identity(target, event["sessionId"])
                 self.baseline = (
                     {}
@@ -387,10 +397,13 @@ class ChildSessionProvider:
         target: ExecutionSessionTarget,
         *,
         timeout: float | None = None,
+        control_mode: SessionControlMode = "mas",
         cancel_event: asyncio.Event | None = None,
     ) -> ReadySession:
         seconds = 120 if timeout is None else timeout
-        opening = asyncio.create_task(self._connect(target, time.time() + seconds))
+        opening = asyncio.create_task(
+            self._connect(target, time.time() + seconds, control_mode)
+        )
         stop = asyncio.create_task(cancel_event.wait()) if cancel_event else None
         try:
             async with asyncio.timeout(seconds):

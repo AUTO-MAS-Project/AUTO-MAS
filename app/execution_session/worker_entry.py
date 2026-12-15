@@ -246,6 +246,7 @@ async def execute(request: Frame, bridge: Bridge) -> None:
         accounts = Accounts(bridge, decl.user_type, decl.plan_type, script_entry=entry)
         expander.account_scope = accounts.open
         expander.account_group_scope = accounts.group
+        expander.account_game_scope = accounts.game
         expander.used_slots = accounts.used_slots
         run = asyncio.create_task(expander.run())
         stop = asyncio.create_task(bridge.stop.wait())

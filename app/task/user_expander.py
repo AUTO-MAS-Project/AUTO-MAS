@@ -97,6 +97,9 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
             ]
             | None
         ) = None
+        self.account_game_scope: (
+            Callable[[TaskUserItem], AbstractAsyncContextManager[None]] | None
+        ) = None
         self.group_entries: dict[str, UserEntry] = {}
         self.used_slots: Callable[[list[str]], Awaitable[set[int]]] | None = None
         self._user_ticket: LockTicket | None = None
@@ -186,6 +189,8 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                 await self.record_user_state(user, status="异常", reason=str(error))
 
     async def _dispatch_locked_users(self, users: tuple[TaskUserItem, ...]) -> None:
+        from app.execution_session.errors import SessionUnsupported
+
         for user in users:
             if self.task_info.info.status == "cancelled":
                 raise asyncio.CancelledError
@@ -230,6 +235,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                     await asyncio.sleep(1)
                 if self._user_ticket is None:
                     continue
+            remote_game = AsyncExitStack()
             try:
                 if self._user_config is not None:
                     if self.resolve_user(user) is not self._user_config:
@@ -254,6 +260,17 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                         self._user_device = self.device
                     else:
                         try:
+                            if self.account_game_scope is not None:
+                                try:
+                                    await remote_game.enter_async_context(
+                                        self.account_game_scope(user)
+                                    )
+                                except SessionUnsupported as error:
+                                    # 宿主已结算失败历史并撤销账号租约。
+                                    await self.record_user_state(
+                                        user, status="异常", reason=str(error)
+                                    )
+                                    continue
                             (
                                 self._user_game_ticket,
                                 self._user_device,
@@ -286,8 +303,14 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                 await self.spawn(worker)
             finally:
                 await wait_until_settled(
-                    asyncio.create_task(self._release_user_resources())
+                    asyncio.create_task(self._release_dispatched_user(remote_game))
                 )
+
+    async def _release_dispatched_user(self, remote_game: AsyncExitStack) -> None:
+        try:
+            await self._release_user_resources()
+        finally:
+            await remote_game.aclose()
 
     @asynccontextmanager
     async def lock_user_group(

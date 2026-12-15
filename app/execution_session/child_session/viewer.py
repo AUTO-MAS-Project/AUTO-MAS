@@ -109,6 +109,7 @@ class RdpViewer:
         tick: Callable[[], None],
         on_connected: Callable[[], None],
         adopt_session_id: int | None = None,
+        input_enabled: bool = True,
     ) -> None:
         self.auth_mode = auth_mode
         self.port = port
@@ -119,6 +120,7 @@ class RdpViewer:
         self.tick = tick
         self.on_connected = on_connected
         self.adopt_session_id = adopt_session_id
+        self.input_enabled = input_enabled
         self.parent_session = process_session(os.getpid())
         self.preview = self.host = None
         self.rdp = self.events = self.active_object = None
@@ -263,11 +265,24 @@ class RdpViewer:
             # 在第一次显示前移出所有显示器，不短暂覆盖主桌面。
             self._park()
         self.report("viewer_step", step="window_ready", size=self.size)
+        self.set_input_enabled(self.input_enabled)
         self.connect(credential)
         timer = bind(
             user32, "SetTimer", C.c_size_t, W.HWND, C.c_size_t, W.UINT, C.c_void_p
         )
         checked(timer(self.preview, 1, 100, None), "SetTimer")
+
+    def set_input_enabled(self, enabled: bool) -> None:
+        previous = self.input_enabled
+        self.input_enabled = enabled
+        if self.host:
+            # 禁用 ActiveX 的承载窗口及子窗口，不隐藏画面或中断渲染。
+            enable = bind(user32, "EnableWindow", W.BOOL, W.HWND, W.BOOL)
+            is_enabled = bind(user32, "IsWindowEnabled", W.BOOL, W.HWND)
+            enable(self.host, enabled)
+            if bool(is_enabled(self.host)) != enabled:
+                self.input_enabled = previous
+                raise RuntimeError("无法切换 ActiveX 输入状态")
 
     def attach(self, owner: int, bounds: tuple[int, int, int, int]) -> None:
         previous = self.owner, self.bounds, self.window_state
@@ -604,7 +619,10 @@ class RdpViewer:
                     "Resize ATL host",
                 )
             elif (
-                message == WM_SETFOCUS and self.host and self.window_state == "visible"
+                message == WM_SETFOCUS
+                and self.input_enabled
+                and self.host
+                and self.window_state == "visible"
             ):
                 set_focus = bind(user32, "SetFocus", W.HWND, W.HWND)
                 C.set_last_error(0)
@@ -748,11 +766,17 @@ class RdpViewer:
         while not finished() and (result := get(C.byref(message), None, 0, 0)) != 0:
             if result == -1:
                 checked(False, "GetMessageW")
-            if (
-                self.active_object
-                and 0x100 <= message.message <= 0x109
+            keyboard = 0x100 <= message.message <= 0x109
+            mouse = 0x200 <= message.message <= 0x20E
+            rdp_input = (
+                (keyboard or mouse)
+                and self.host
                 and (message.hWnd == self.host or is_child(self.host, message.hWnd))
-            ):
+            )
+            if rdp_input and not self.input_enabled:
+                # 切换时消息队列可能仍有旧的输入，不转交给 ActiveX。
+                continue
+            if keyboard and rdp_input and self.active_object:
                 try:
                     if self.active_object.TranslateAccelerator(C.byref(message)) == 0:
                         continue

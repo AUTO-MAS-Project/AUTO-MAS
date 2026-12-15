@@ -24,6 +24,7 @@ from .types import WorkerLaunchSpec
 if TYPE_CHECKING:
     from app.config import ConfigEntry, LockTicket
     from app.models.config import GlobalConfig, ScriptEntry, UserEntry
+    from app.models.schema import DownloadRequest
     from app.models.task import TaskScriptItem
 
 
@@ -250,8 +251,11 @@ class RemoteL3Runner:
         self.games = GameReservations()
         self._cleanup = AsyncExitStack()
         self._plans: dict[UUID, Frame] = {}
-        self._downloads: set[str] = set()
+        self._download_owner = f"worker:{script.uid}:{secrets.token_hex(16)}"
+        self._downloads: dict[str, DownloadRequest] = {}
         self._held: dict[str, tuple[UserEntry, LockTicket]] = {}
+        self._game_leases: set[str] = set()
+        self._failed_game_leases: set[str] = set()
 
     async def _referenced_plans(self, entry: "ScriptEntry | UserEntry") -> Frame:
         from app.core import Config
@@ -279,50 +283,94 @@ class RemoteL3Runner:
     async def _release(self, uid: str) -> None:
         entry, ticket = self._held[uid]
         try:
-            await self.games.release(uid)
+            await self._release_user_game(uid)
         finally:
             await entry.unlock(ticket)
             del self._held[uid]
 
-    async def _try_user(self, uid: str) -> Frame | str | None:
-        if uid in self._held:
+    async def _lock_user(self, uid: str) -> bool | str:
+        if uid in self._held or uid in self._failed_game_leases:
             raise SessionUnavailable("账号已持锁")
         user = self.script.users[uid]
         entry = self.entry.users.get(user.info.user_id)
         if entry is None or (user._config_ref and user._config_ref() is not entry):
-            return None
+            return False
         ticket = await entry.try_lock_x(cascade=True)
         if ticket is None:
             return "busy"
         self._held[uid] = entry, ticket
         if self.entry.users.get(user.info.user_id) is not entry:
             await self._release(uid)
-            return None
-        payload = entry.model_dump(mode="json", context={"audience": "export"})
-        _strip_notification_settings(payload)
-        from app.core import Notify
-        from app.plugin.base.game import DeviceSubscribeError
+            return False
+        return True
+
+    async def _failed_user_resource(self, uid: str, error: Exception) -> Frame:
+        from app.task.history_core import record_resource_failure
 
         try:
-            plans = await self._referenced_plans(entry)
-            game = await self.games.reserve(
-                uid, entry, subscriber=self.script.root.uid, usage=user.info.name
+            await record_resource_failure(
+                self.script, self.script.users[uid], stage="账号", error=error
             )
-        except (SessionUnsupported, DeviceSubscribeError) as error:
+        finally:
             await self._release(uid)
-            return {"unsupported": str(error)}
+        return {"unsupported": str(error)}
+
+    async def _snapshot_user(self, uid: str) -> Frame:
+        from app.core import Notify
+
+        entry, _ = self._held[uid]
+        try:
+            plans = await self._referenced_plans(entry)
+        except SessionUnsupported as error:
+            return await self._failed_user_resource(uid, error)
+        payload = entry.model_dump(mode="json", context={"audience": "export"})
+        _strip_notification_settings(payload)
         return {
-            "game": game,
             "plans": plans,
             "snapshot": payload,
             "statistics": bool(Notify.user_statistic_targets(entry)),
         }
 
+    async def _acquire_user_game(self, uid: str) -> Frame:
+        from app.plugin.base.game import DeviceSubscribeError
+
+        held = self._held.get(uid)
+        if held is None or uid in self._game_leases:
+            raise SessionUnavailable("账号租约无效或已申请设备")
+        entry, ticket = held
+        user = self.script.users[uid]
+        if (
+            self.entry.users.get(user.info.user_id) is not entry
+            or entry._lock_x != ticket.token
+        ):
+            raise SessionUnavailable("账号租约已失效")
+        try:
+            game = await self.games.reserve(
+                uid, entry, subscriber=self.script.root.uid, usage=user.info.name
+            )
+        except (SessionUnsupported, DeviceSubscribeError) as error:
+            failure = await self._failed_user_resource(uid, error)
+            # 快照可能仍挂在分身；只允许它收尾，不再授权历史、通知或设备。
+            self._failed_game_leases.add(uid)
+            return failure
+        self._game_leases.add(uid)
+        return {"game": game}
+
+    async def _release_user_game(self, uid: str) -> None:
+        await self.games.release(uid)
+        self._game_leases.discard(uid)
+
+    async def _release_held_user(self, uid: str) -> None:
+        if uid in self._held:
+            await self._release(uid)
+
     async def _release_download(self, key: str) -> None:
         from app.core import Downloads
         from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
 
-        if not await Downloads.release(key, owner=f"worker:{self.script.uid}"):
+        if self._downloads.pop(key, None) is None:
+            return
+        if not await Downloads.release(key, owner=self._download_owner, scoped=True):
             raise FluxdownCancelUnconfirmed("执行器下载未确认停写")
 
     async def dispatch(self, method: str, data: Frame) -> object:
@@ -333,15 +381,17 @@ class RemoteL3Runner:
 
             request = DownloadRequest.model_validate(data["request"])
             key = request.cache_key
-            if data["start"]:
-                if not Downloads.request(request, owner=f"worker:{self.script.uid}"):
+            registered = self._downloads.get(key)
+            if registered is None and data["start"] is True:
+                if not Downloads.request(
+                    request, owner=self._download_owner, scoped=True
+                ):
                     raise SessionUnavailable("下载资源忙")
-                if key not in self._downloads:
-                    self._downloads.add(key)
-                    self._cleanup.push_async_callback(self._release_download, key)
-            if key not in self._downloads:
-                raise SessionUnavailable("执行器未登记该下载")
-            snapshot = Downloads.query(request)
+                self._downloads[key] = registered = request
+                self._cleanup.push_async_callback(self._release_download, key)
+            if registered is None or registered != request:
+                raise SessionUnavailable("执行器未登记该下载请求")
+            snapshot = Downloads.query(registered, owner=self._download_owner)
             if snapshot.writer_unconfirmed:
                 raise FluxdownCancelUnconfirmed("执行器下载未确认停写")
             return snapshot.model_dump(mode="json")
@@ -366,12 +416,16 @@ class RemoteL3Runner:
             rows = {}
             async with AsyncExitStack() as partial:
                 for key in keys:
-                    row = await self._try_user(key)
-                    if row == "busy":
+                    locked = await self._lock_user(key)
+                    if locked == "busy":
                         return "busy"
+                    if locked:
+                        partial.push_async_callback(self._release_held_user, key)
+                    rows[key] = None
+                # 全组锁成功后再生成快照；避免后续账号忙时重复结算前缀失败。
+                for key in keys:
                     if key in self._held:
-                        partial.push_async_callback(self._release, key)
-                    rows[key] = row
+                        rows[key] = await self._snapshot_user(key)
                 partial.pop_all()
             return rows
         if method == "used_slots":
@@ -387,7 +441,23 @@ class RemoteL3Runner:
                     raise SessionUnsupported("专项未声明共享槽查询")
                 return sorted(decl.execution_session_used_slots(self.entry, selected))
         if method == "try_user":
-            return await self._try_user(data["uid"])
+            uid = data["uid"]
+            locked = await self._lock_user(uid)
+            if locked is not True:
+                return "busy" if locked == "busy" else None
+            try:
+                return await self._snapshot_user(uid)
+            except BaseException:
+                await self._release_held_user(uid)
+                raise
+        if method == "acquire_user_game":
+            return await self._acquire_user_game(data["uid"])
+        if method == "release_user_game":
+            uid = data["uid"]
+            if uid not in self._held or uid not in self._game_leases:
+                raise SessionUnavailable("设备租约已失效")
+            await self._release_user_game(uid)
+            return None
         if method == "patch_script":
             from app.core import Config
 
@@ -417,7 +487,13 @@ class RemoteL3Runner:
             await apply_patch(entry, data["patch"])
             return None
         if method == "release_user":
-            await self._release(data["uid"])
+            uid = data["uid"]
+            if uid in self._failed_game_leases:
+                self._failed_game_leases.remove(uid)
+            elif uid not in self._held:
+                raise SessionUnavailable("账号租约已失效")
+            else:
+                await self._release(uid)
             return None
         if method == "maintenance":
             from app.core import Config, GameMaintenance
@@ -479,6 +555,41 @@ class RemoteL3Runner:
                     compact_summary=data["compact_summary"],
                 )
             elif method == "notify":
+                operation = data.get("operation")
+                if operation is not None:
+                    payload = unpack_payload(data["payload"])
+                    attempts = data["attempts"]
+                    retry_delay = data["retry_delay"]
+                    if operation == "global":
+                        result = await Notify.send_global(
+                            payload,
+                            include_system=data["include_system"],
+                            empty_policy=data["empty_policy"],
+                            system_timeout_seconds=data["system_timeout_seconds"],
+                            attempts=attempts,
+                            retry_delay=retry_delay,
+                        )
+                    elif operation == "user":
+                        result = await Notify.send_user(
+                            payload,
+                            held_account(data["uid"]),
+                            attempts=attempts,
+                            retry_delay=retry_delay,
+                        )
+                    elif operation == "statistics":
+                        result = await Notify.send_statistics(
+                            payload,
+                            held_account(data["uid"])
+                            if data["uid"] is not None
+                            else None,
+                            global_empty_policy=data["global_empty_policy"],
+                            compact_summary=data["compact_summary"],
+                            attempts=attempts,
+                            retry_delay=retry_delay,
+                        )
+                    else:
+                        raise SessionUnavailable("未授权的通知操作")
+                    return asdict(result)
                 targets = []
                 for target in data["targets"]:
                     if target["scope"] == "global":
@@ -486,6 +597,9 @@ class RemoteL3Runner:
                             Notify.global_target(
                                 empty_policy=target.get("empty_policy", "send"),
                                 include_system=target.get("include_system", False),
+                                system_timeout_seconds=target.get(
+                                    "system_timeout_seconds"
+                                ),
                             )
                         )
                     elif target["scope"] == "user":

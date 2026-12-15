@@ -16,7 +16,7 @@ from app.execution_session import sessions
 from app.execution_session.child_session.provider import ChildSessionProvider
 from app.execution_session.errors import SessionUnavailable
 from app.execution_session.temporary import CHILD, launch, preview
-from app.execution_session.types import CloseResult
+from app.execution_session.types import CloseResult, SessionControlMode
 
 
 def authorize(request: Request) -> None:
@@ -104,6 +104,7 @@ class View(BaseModel):
     owner: int = Field(gt=0)
     bounds: tuple[int, int, int, int]
     resolution: Literal["primary", "1080p", "1440p"]
+    forTask: bool = False
 
 
 async def _watch_preview_disconnect(request: Request, stop: asyncio.Event) -> None:
@@ -121,7 +122,7 @@ async def attach(view: View, request: Request) -> dict[str, Any]:
             created = not sessions.active
             with provider.prepare_preview(view.resolution):
                 lease = await sessions.acquire_session_lease(
-                    CHILD, preview=True, cancel_event=stop
+                    CHILD, preview=True, for_task=view.forTask, cancel_event=stop
                 )
             attached = False
             try:
@@ -139,6 +140,8 @@ async def attach(view: View, request: Request) -> dict[str, Any]:
                     "sessionId": lease.session.session_id,
                     "size": provider.size,
                     "adopted": provider.adopted,
+                    "controlMode": sessions.control_mode(CHILD),
+                    "idleClosePolicy": sessions.idle_close_policy(CHILD),
                 }
             finally:
                 lease.release(abandoned=created and not attached)
@@ -175,20 +178,47 @@ class ViewUpdate(BaseModel):
     bounds: tuple[int, int, int, int] | None = None
     state: Literal["hidden", "visible", "minimized"] | None = None
     volume: int | None = Field(default=None, ge=0, le=100)
-    keep: bool | None = None
 
 
 @router.post("/view")
 async def update_view(view: ViewUpdate) -> dict[str, Any]:
     try:
         if provider.session:
-            await provider.preview_command(
-                **view.model_dump(exclude={"keep"}, exclude_none=True)
-            )
+            await provider.preview_command(**view.model_dump(exclude_none=True))
     finally:
         if view.action == "detach":
-            sessions.preview(CHILD, False, keep=view.keep)
+            sessions.preview(CHILD, False)
     return {}
+
+
+class ControlModeUpdate(BaseModel):
+    sessionId: int = Field(gt=0)
+    mode: SessionControlMode
+
+
+@router.post("/status")
+async def status() -> dict[str, Any]:
+    session = provider.session
+    return {
+        "sessionId": session.session_id if session else None,
+        "controlMode": sessions.control_mode(CHILD),
+        "idleClosePolicy": sessions.idle_close_policy(CHILD),
+        "activeTasks": sessions.in_use(CHILD),
+    }
+
+
+@router.post("/control-mode")
+async def set_control_mode(update: ControlModeUpdate) -> dict[str, Any]:
+    try:
+        async with ChangeGate.session_operation():
+            if not provider.session or provider.session.session_id != update.sessionId:
+                return {"code": "session_changed"}
+            await sessions.set_control_mode(CHILD, update.mode)
+    except TaskAdmissionClosed:
+        return {"code": "busy"}
+    except (SessionUnavailable, OSError, TimeoutError):
+        return {"code": "host_unavailable"}
+    return await status()
 
 
 @router.post("/credentials/clear")
@@ -268,6 +298,8 @@ async def risk() -> dict[str, Any]:
         "active": provider.is_active() or affected,
         "activeTasks": affected,
         "adopted": provider.adopted,
+        "controlMode": sessions.control_mode(CHILD),
+        "idleClosePolicy": sessions.idle_close_policy(CHILD),
         "unmanagedPrograms": None if names is None else bool(names),
         "unmanagedProcesses": names or (),
     }

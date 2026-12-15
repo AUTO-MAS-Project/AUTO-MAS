@@ -71,3 +71,12 @@ def execution_session_check(script, context):
 需要在主桌面完成安装等准备时，声明可选的异步 `execution_session_prepare(script: TaskScriptItem, config: ScriptEntry) -> None`。宿主仅在非主会话路径、取得托管 X 锁并复核能力后调用，准备成功才启动子执行器；主会话沿用插件原准备流程。钩子与子执行器调用共用进程监管及停止确认，失败或取消不会启动子执行器。预下载仍只负责下载。插件须在钩子内持有原安装目录占用并在完成后释放，子执行器重新取得占用并核对当前安装；未确认停写时仍使用原延迟释放机制。回调只在主进程运行，不序列化或下发凭据。
 
 本机预览工具从 `auto_mas_core.execution_session` 导入 `connected_session_id`、`desktop_frames` 和 `SessionUnavailable`。先读取当前连接，按需拉取帧，面板关闭时关闭异步生成器。预览不会主动发起登录。远程 Web 的交互留待后续设计。
+
+### 主桌面与桌面分身的通知契约
+
+两端均可通过 `auto_mas_core.notify.Notify` 调用 `send_global`、
+`send_user`、`send_statistics`、`push_proxy_result` 与 `send_notice`。
+用户通知与统计通知在分身只能传入当前执行租约内的账号；全局通知和统计策略由宿主解析。
+`system_timeout_seconds`、`attempts`、`retry_delay` 和 `compact_summary`
+按各方法的签名透传。分身的代理结果报告使用宿主任务与默认模板；自定义结果模板、
+自定义签名分隔和 `send_test_notification`、`test_webhook` 仅主桌面支持。

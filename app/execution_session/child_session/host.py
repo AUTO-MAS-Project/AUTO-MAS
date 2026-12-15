@@ -436,6 +436,8 @@ class Host:
             tick=self.tick,
             on_connected=connected,
             adopt_session_id=approved,
+            input_enabled=approved is not None
+            or command.get("controlMode") == "manual",
         )
         self.report(
             "state",
@@ -571,11 +573,24 @@ class Host:
                 self.viewer.position(tuple(command["bounds"]))
             elif action == "window":
                 self.viewer.set_window_state(command["state"])
+            elif action == "control_mode":
+                mode = command.get("controlMode")
+                if mode not in {"mas", "manual"}:
+                    self.report("command_error", action=action, code="invalid_request")
+                    return
+                self.viewer.set_input_enabled(mode == "manual")
             elif action == "volume":
                 self.volume = command["volume"]
                 self.next_audio = 0
             self.report("view_ok")
-        elif action in {"attach", "detach", "bounds", "window", "volume"}:
+        elif action in {
+            "attach",
+            "detach",
+            "bounds",
+            "window",
+            "volume",
+            "control_mode",
+        }:
             self.report("command_error", action=action, code="session_closed")
 
     def tick(self) -> None:

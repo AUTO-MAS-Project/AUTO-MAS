@@ -48,7 +48,9 @@ class Child:
     def probe_environment(self):
         return EnvironmentProbeResult(True)
 
-    async def ensure_ready(self, target, *, timeout=None, cancel_event=None):
+    async def ensure_ready(
+        self, target, *, timeout=None, control_mode="mas", cancel_event=None
+    ):
         self.calls += 1
         self.started.set()
         if not self.ready.is_set():
@@ -103,8 +105,7 @@ async def test_preview_preferences_preserve_shutdown_ownership(origin):
     else:
         lease = await acquiring
         manager.preview(child, True)
-        manager.preview(child, False, keep=True)
-        manager.preview(child, False, keep=False)
+        manager.preview(child, False)
         closing = asyncio.create_task(manager.shutdown())
         await asyncio.sleep(0)
     assert not provider.request_close.called  # still waits for the live holder
@@ -214,15 +215,14 @@ async def test_singleflight_timeout_cancel_and_reservation():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("keep", [False, True])
-async def test_detach_never_changes_task_created_session_ownership(keep):
+async def test_detach_never_changes_task_created_session_ownership():
     manager = ExecutionSessionManager(grace=0)
     provider = Child()
     provider.ready.set()
     manager.register(provider)
     lease = await manager.acquire_session_lease(child)
     manager.preview(child, True)
-    manager.preview(child, False, keep=keep)
+    manager.preview(child, False)
     await manager.settle_idle()
     assert not provider.stopped.is_set()
     lease.release()
@@ -243,7 +243,7 @@ async def test_task_in_manually_opened_session_keeps_real_origin():
     preview_lease.release()
     task = await manager.acquire_session_lease(child)
 
-    manager.preview(child, False, keep=False)
+    manager.preview(child, False)
     await manager.settle_idle()
     assert manager.active
     assert not provider.stopped.is_set()
@@ -266,7 +266,7 @@ async def test_adopted_session_survives_preview_detach_without_keep():
     preview_lease.release()
     task = await manager.acquire_session_lease(child)
 
-    manager.preview(child, False, keep=False)
+    manager.preview(child, False)
     assert manager._slots[child].origin == "adopted"
     task.release()
     await manager.settle_idle()
@@ -294,9 +294,7 @@ async def test_detach_view_clears_preview_attached_when_provider_fails(monkeypat
     monkeypatch.setattr(desktop_session, "provider", provider)
     monkeypatch.setattr(desktop_session, "sessions", manager)
     with pytest.raises(SessionUnavailable):
-        await desktop_session.update_view(
-            desktop_session.ViewUpdate(action="detach", keep=False)
-        )
+        await desktop_session.update_view(desktop_session.ViewUpdate(action="detach"))
 
     assert manager._slots[child].preview_attached is False
     lease.release()
@@ -826,7 +824,9 @@ async def test_worker_download_keeps_one_reference_until_l3_exit(monkeypatch):
     async with runner._cleanup:
         assert (await WorkerDownloads(Local()).wait(request)).path == "ready"
         Downloads.release.assert_not_awaited()
-    Downloads.release.assert_awaited_once_with("file", owner=f"worker:{script.uid}")
+    Downloads.release.assert_awaited_once_with(
+        "file", owner=runner._download_owner, scoped=True
+    )
 
 
 def test_fatal_download_cancellation_keeps_its_type():
@@ -957,7 +957,7 @@ async def test_child_prompt_has_one_owner_and_rejects_late_answers(monkeypatch, 
     monkeypatch.setattr(Publisher, "send", report)
     monkeypatch.setattr(provider, "_shutdown", AsyncMock())
 
-    async def connect(target, deadline):
+    async def connect(target, deadline, mode):
         await provider._ask("waiting_takeover", deadline, "existing_child_session")
         return ReadySession(target, 2, "test", 1)
 
@@ -1017,7 +1017,7 @@ async def test_pending_connection_times_out_and_dismisses_prompt(monkeypatch):
     monkeypatch.setattr(Publisher, "send", send)
     monkeypatch.setattr(asyncio, "timeout", lambda seconds: deadline)
 
-    async def connect(target, deadline):
+    async def connect(target, deadline, mode):
         await provider._ask("waiting_auth", deadline, "password_required")
 
     monkeypatch.setattr(provider, "_connect", connect)
@@ -1193,8 +1193,21 @@ async def test_worker_accounts_mount_and_unmount_on_script_users(monkeypatch):
     assert collection_events == []
 
 
+@pytest.fixture
+def worker_test_secret_provider(monkeypatch):
+    """只替换系统加解密；仍执行加密字段、序列化及脱敏逻辑。"""
+    from app.utils.common import security
+
+    monkeypatch.setattr(security, "dpapi_encrypt", lambda value: value.encode().hex())
+    monkeypatch.setattr(
+        security, "dpapi_decrypt", lambda value: bytes.fromhex(value).decode()
+    )
+
+
 @pytest.mark.asyncio
-async def test_worker_config_exposes_readonly_globals_and_strips_secrets(tmp_path):
+async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
+    tmp_path, worker_test_secret_provider
+):
     import json
     import os
     import subprocess
@@ -1245,6 +1258,8 @@ async def test_worker_config_exposes_readonly_globals_and_strips_secrets(tmp_pat
     await setting.Notify_CustomWebhooks.commit()
 
     sanitized = sanitize_global_setting(setting)
+    assert "MirrorChyanCDK" not in sanitized["Update"]
+    assert "Password" not in sanitized["Replay"]
     serialized = json.dumps(sanitized, ensure_ascii=False)
     for secret in (
         "cdk-top-secret-value",
@@ -1342,7 +1357,9 @@ asyncio.run(check())
 
 
 @pytest.mark.asyncio
-async def test_worker_plugin_services_assembly_and_host_guard(tmp_path, monkeypatch):
+async def test_worker_plugin_services_assembly_and_host_guard(
+    tmp_path, monkeypatch, worker_test_secret_provider
+):
     import importlib
     import os
     import subprocess

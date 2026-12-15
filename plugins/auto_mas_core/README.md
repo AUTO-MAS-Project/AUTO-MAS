@@ -152,7 +152,7 @@ result = await Notify.send_global(
 )
 ```
 
-`send_user()`、`send_statistics()`、`push_proxy_result()` 分别复用账号通知、统计策略与代理结果流程；`attempted == 0` 不代表已投递。
+主桌面和桌面分身均支持 `send_global()`、`send_user()`、`send_statistics()`、`push_proxy_result()` 和 `send_notice()`。前四项返回 `DispatchResult`，`attempted == 0` 不代表已投递；`send_notice()` 无返回值。分身通知只能引用本轮持有租约的账号，不能传入自定义通知配置；代理结果使用宿主任务与默认模板，`on_accepted` 在 RPC 返回后通知调用方。测试通知、测试 Webhook、自定义结果模板和签名分隔符仅主桌面支持。
 
 ## LogFlow 日志节点
 

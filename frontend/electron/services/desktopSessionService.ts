@@ -4,6 +4,8 @@ import { desktopSessionControlToken } from './desktopSessionControl'
 import type {
   DesktopQueueResult,
   DesktopSessionCloseRisk,
+  DesktopSessionControlMode,
+  DesktopSessionStatus,
   DesktopSessionRequest,
   DesktopSessionSnapshot,
   DesktopSessionStartResult,
@@ -47,11 +49,12 @@ export class DesktopSessionService {
     busy: false,
     executing: false,
   }
-  adopted = false
   logFolder?: string
   private starting?: Promise<DesktopSessionStartResult>
   private views = Promise.resolve()
   private startAbort?: AbortController
+  private statusTimer?: NodeJS.Timeout
+  private statusRevision = 0
   constructor(
     private readonly changed: (snapshot: DesktopSessionSnapshot) => void,
     private readonly tasksStarted: (tasks: DesktopQueueResult[]) => void
@@ -61,8 +64,73 @@ export class DesktopSessionService {
     return this.snapshot.busy || this.snapshot.state === 'connected'
   }
   private patch(patch: Partial<DesktopSessionSnapshot>) {
+    const sessionId = this.snapshot.sessionId
     this.snapshot = { ...this.snapshot, ...patch }
+    if (this.snapshot.sessionId !== sessionId) this.statusRevision++
     this.changed(this.snapshot)
+    if (this.snapshot.sessionId) this.watchStatus(this.snapshot.sessionId)
+    else if (this.statusTimer) {
+      clearTimeout(this.statusTimer)
+      this.statusTimer = undefined
+    }
+  }
+
+  private watchStatus(sessionId: number) {
+    if (this.statusTimer) return
+    this.statusTimer = setTimeout(async () => {
+      const revision = this.statusRevision
+      try {
+        const state = await command<DesktopSessionStatus>('status', {}, AbortSignal.timeout(5000))
+        if (this.snapshot.sessionId === sessionId && revision === this.statusRevision) {
+          this.acceptStatus(sessionId, state)
+        }
+      } catch {
+        // 暂时不可达不能当作分身已注销。
+      } finally {
+        this.statusTimer = undefined
+        if (this.snapshot.sessionId) this.watchStatus(this.snapshot.sessionId)
+      }
+    }, 1500)
+    this.statusTimer.unref()
+  }
+
+  private acceptStatus(sessionId: number, state: DesktopSessionStatus) {
+    if (state.sessionId !== sessionId) {
+      this.patch({
+        state: 'idle',
+        sessionId: undefined,
+        controlMode: undefined,
+        idleClosePolicy: undefined,
+        executing: false,
+      })
+    } else if (
+      this.snapshot.controlMode !== state.controlMode ||
+      this.snapshot.idleClosePolicy !== state.idleClosePolicy ||
+      this.snapshot.executing !== state.activeTasks
+    ) {
+      this.patch({
+        controlMode: state.controlMode ?? undefined,
+        idleClosePolicy: state.idleClosePolicy,
+        executing: state.activeTasks,
+      })
+    }
+  }
+
+  async setControlMode(mode: DesktopSessionControlMode) {
+    const { sessionId } = this.snapshot
+    if (!sessionId || this.snapshot.state !== 'connected') return { code: 'session_closed' }
+    try {
+      const result = await command<DesktopSessionStatus & { code?: string }>('control-mode', {
+        mode,
+        sessionId,
+      })
+      if (!result.code && this.snapshot.sessionId === sessionId) {
+        this.acceptStatus(sessionId, result)
+      }
+      return { code: result.code, controlMode: result.controlMode }
+    } finally {
+      this.statusRevision++
+    }
   }
 
   async check() {
@@ -113,17 +181,20 @@ export class DesktopSessionService {
     input: DesktopSessionRequest,
     owner: bigint,
     bounds: [number, number, number, number],
-    prompts?: StartPrompts
+    prompts?: StartPrompts,
+    forTask = false
   ): Promise<DesktopSessionStartResult> {
     if (this.starting) return Promise.resolve({ code: 'busy', queues: [] })
     this.patch({ busy: true, code: undefined })
     const controller = new AbortController()
     this.startAbort = controller
-    this.starting = this.open(input, owner, bounds, controller.signal, prompts).finally(() => {
-      this.startAbort = undefined
-      this.starting = undefined
-      this.patch({ busy: false })
-    })
+    this.starting = this.open(input, owner, bounds, controller.signal, forTask, prompts).finally(
+      () => {
+        this.startAbort = undefined
+        this.starting = undefined
+        this.patch({ busy: false })
+      }
+    )
     return this.starting
   }
 
@@ -132,6 +203,7 @@ export class DesktopSessionService {
     owner: bigint,
     bounds: [number, number, number, number],
     signal: AbortSignal,
+    forTask: boolean,
     prompts?: StartPrompts
   ): Promise<DesktopSessionStartResult> {
     const operation =
@@ -144,20 +216,22 @@ export class DesktopSessionService {
       const view = await command<{
         sessionId: number
         size: [number, number]
-        adopted: boolean
+        controlMode: DesktopSessionControlMode
+        idleClosePolicy: DesktopSessionStatus['idleClosePolicy']
         code?: string
-      }>('attach', { ...options, owner: owner.toString(), bounds }, signal)
+      }>('attach', { ...options, owner: owner.toString(), bounds, forTask }, signal)
       if (signal.aborted) {
         if (!view.code) await this.view({ action: 'detach' })
         throw signal.reason
       }
       if (view.code) throw new Error(view.code)
       attached = true
-      this.adopted = view.adopted
       this.patch({
         state: 'connected',
         sessionId: view.sessionId,
         size: view.size,
+        controlMode: view.controlMode,
+        idleClosePolicy: view.idleClosePolicy,
         windowState: 'visible',
       })
       operation?.finish({ outcome: 'success', reason_kind: 'none' })
@@ -236,21 +310,24 @@ export class DesktopSessionService {
     await this.starting
   }
   async closeRisk(): Promise<DesktopSessionCloseRisk & { active: boolean }> {
-    const risk = await command<DesktopSessionCloseRisk & { active: boolean; adopted: boolean }>(
-      'risk'
-    )
-    this.adopted = risk.adopted
-    return risk
+    return command<DesktopSessionCloseRisk & { active: boolean }>('risk')
   }
   private view(body: object) {
     const result = this.views.then(() => command<void>('view', body))
     this.views = result.catch(() => this.patch({ code: 'host_unavailable' }))
     return result
   }
-  async detach(keep?: boolean) {
+  async detach() {
     await this.waitForStart()
-    await this.view({ action: 'detach', keep })
-    this.patch({ state: 'idle', sessionId: undefined, windowState: 'hidden' })
+    await this.view({ action: 'detach' })
+    this.patch({
+      state: 'idle',
+      sessionId: undefined,
+      controlMode: undefined,
+      idleClosePolicy: undefined,
+      executing: false,
+      windowState: 'hidden',
+    })
   }
   clearCredentials() {
     return command<{ cleared?: boolean; code?: string }>('credentials/clear')
@@ -265,7 +342,13 @@ export class DesktopSessionService {
     }
     const result = await command<{ closed: boolean }>('shutdown?logoff=' + Boolean(options?.logoff))
     if (!result.closed) throw new Error('close_failed')
-    this.patch({ state: 'idle', sessionId: undefined })
+    this.patch({
+      state: 'idle',
+      sessionId: undefined,
+      controlMode: undefined,
+      idleClosePolicy: undefined,
+      executing: false,
+    })
     return 'closed'
   }
   position(bounds: [number, number, number, number]) {
