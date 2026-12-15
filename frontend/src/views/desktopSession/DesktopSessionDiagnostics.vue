@@ -5,6 +5,7 @@ import { message } from 'ant-design-vue'
 import { WarningOutlined } from '@ant-design/icons-vue'
 import { AppModal } from '@/components/ui'
 import type {
+  DesktopSessionPendingReboot,
   DesktopSessionRepair,
   DesktopSessionSnapshot,
 } from '../../../electron/services/desktopSessionProtocol'
@@ -19,15 +20,34 @@ const emit = defineEmits<{
   check: []
   'repair-finished': [code: string | undefined]
   'repair-cancelled': []
+  'undo-finished': [code: string | undefined]
 }>()
 const repairing = defineModel<boolean>('repairing', { required: true })
 const confirming = defineModel<boolean>('confirming', { required: true })
 const { t, te } = useI18n()
 const api = window.electronAPI
 const repairConfirmation = shallowRef<DesktopSessionRepair[]>([])
+const undoConfirmation = shallowRef<DesktopSessionPendingReboot | null>(null)
+const allowPreservePendingReboot = shallowRef(false)
+const pendingReboot = computed(() => snapshot?.pendingReboot)
+const waitingForReboot = computed(() => pendingReboot.value?.status === 'pending_reboot')
+const confirmationChanges = computed(
+  () => undoConfirmation.value?.changes ?? repairConfirmation.value
+)
 
 function requestRepair() {
-  repairConfirmation.value = [...(snapshot?.repairPlan ?? [])]
+  if (pendingReboot.value || !snapshot?.repairPlan?.length) return
+  undoConfirmation.value = null
+  repairConfirmation.value = [...snapshot.repairPlan]
+  allowPreservePendingReboot.value = false
+  confirming.value = true
+}
+
+function requestUndo() {
+  const pending = pendingReboot.value
+  if (!pending?.canUndo) return
+  repairConfirmation.value = []
+  undoConfirmation.value = pending
   confirming.value = true
 }
 
@@ -54,26 +74,45 @@ const diagnosticGroups = computed(() => {
   ].filter(group => group.items.length)
 })
 
-function cancelRepair() {
+function closeConfirmation() {
   confirming.value = false
-  emit('repair-cancelled')
+  undoConfirmation.value = null
+  repairConfirmation.value = []
+  allowPreservePendingReboot.value = false
 }
 
-async function repairEnvironment() {
+function cancelRepair() {
+  const undoing = !!undoConfirmation.value
+  closeConfirmation()
+  if (!undoing) emit('repair-cancelled')
+}
+
+async function changeEnvironment() {
   const plan = repairConfirmation.value
-  if (!plan.length || repairing.value) return
+  const undo = undoConfirmation.value
+  const allowPreserve = allowPreservePendingReboot.value
+  if (repairing.value || (!undo && !plan.length)) return
   let code: string | undefined
   repairing.value = true
-  confirming.value = false
+  closeConfirmation()
   try {
-    code = await api?.desktopSessionRepair?.(plan)
+    if (undo) {
+      code = api?.desktopSessionUndoRepair
+        ? await api.desktopSessionUndoRepair(undo.recordId)
+        : 'host_unavailable'
+    } else {
+      code = api?.desktopSessionRepair
+        ? await api.desktopSessionRepair(plan, allowPreserve)
+        : 'host_unavailable'
+    }
   } catch {
-    code = 'environment_repair_failed'
-    message.error(t('bootstrap.desktopSession.errors.environment_repair_failed'))
+    code = undo ? 'environment_undo_failed' : 'environment_repair_failed'
+    message.error(t(`bootstrap.desktopSession.errors.${code}`))
   } finally {
     repairing.value = false
   }
-  emit('repair-finished', code)
+  if (undo) emit('undo-finished', code)
+  else emit('repair-finished', code)
 }
 
 async function exportLogs() {
@@ -87,30 +126,64 @@ async function exportLogs() {
 
 <template>
   <template v-if="!snapshot?.closing">
-    <a-button :loading="checking" :disabled="starting || repairing" @click="emit('check')">
+    <a-alert
+      v-if="pendingReboot"
+      :type="waitingForReboot ? 'warning' : 'error'"
+      show-icon
+      :message="
+        t(
+          waitingForReboot
+            ? 'bootstrap.desktopSession.pendingReboot.waitingTitle'
+            : 'bootstrap.desktopSession.pendingReboot.failedTitle'
+        )
+      "
+      :description="
+        t(
+          waitingForReboot
+            ? 'bootstrap.desktopSession.pendingReboot.waitingHelp'
+            : 'bootstrap.desktopSession.pendingReboot.failedHelp'
+        )
+      "
+    />
+    <a-button
+      :loading="checking"
+      :disabled="starting || repairing || confirming"
+      @click="emit('check')"
+    >
       {{ t('bootstrap.desktopSession.recheck') }}</a-button
     >
     <a-button
-      v-if="snapshot?.repairPlan?.length"
+      v-if="!pendingReboot && snapshot?.repairPlan?.length"
       type="primary"
       :loading="repairing"
-      :disabled="checking || starting"
+      :disabled="checking || starting || confirming || snapshot?.busy"
       @click="requestRepair"
     >
       {{ t('bootstrap.desktopSession.tryRepair') }}
     </a-button>
+    <a-button
+      v-if="pendingReboot?.canUndo"
+      danger
+      :loading="repairing"
+      :disabled="checking || starting || confirming || snapshot?.busy"
+      @click="requestUndo"
+    >
+      {{ t('bootstrap.desktopSession.pendingReboot.undo') }}
+    </a-button>
     <!-- TODO: 文档站发布环境修复指南后，在此提供链接。 -->
     <a-alert
-      v-if="!checking && blocked && !snapshot?.repairPlan?.length"
+      v-if="!pendingReboot && !checking && blocked && !snapshot?.repairPlan?.length"
       type="warning"
       show-icon
       :message="t('bootstrap.desktopSession.recheckHint')"
     />
     <a-button
       v-if="
+        pendingReboot ||
         snapshot?.code === 'environment_recheck_failed' ||
         snapshot?.code === 'environment_restore_failed' ||
-        snapshot?.code === 'environment_repair_failed'
+        snapshot?.code === 'environment_repair_failed' ||
+        snapshot?.code === 'environment_undo_failed'
       "
       @click="exportLogs"
     >
@@ -139,18 +212,43 @@ async function exportLogs() {
     :open="confirming"
     size="sm"
     :icon="WarningOutlined"
-    :title="t('bootstrap.desktopSession.repairTitle')"
-    :ok-text="t('bootstrap.desktopSession.repairContinue')"
+    :title="
+      t(
+        undoConfirmation
+          ? 'bootstrap.desktopSession.pendingReboot.undoTitle'
+          : 'bootstrap.desktopSession.repairTitle'
+      )
+    "
+    :ok-text="
+      t(
+        undoConfirmation
+          ? 'bootstrap.desktopSession.pendingReboot.undo'
+          : 'bootstrap.desktopSession.repairContinue'
+      )
+    "
     :cancel-text="t('bootstrap.desktopSession.cancel')"
     ok-danger
-    @ok="repairEnvironment"
+    @ok="changeEnvironment"
     @cancel="cancelRepair"
   >
-    <a-alert type="warning" show-icon :message="t('bootstrap.desktopSession.repairConfirm')" />
+    <a-alert
+      type="warning"
+      show-icon
+      :message="
+        t(
+          undoConfirmation
+            ? 'bootstrap.desktopSession.pendingReboot.undoConfirm'
+            : 'bootstrap.desktopSession.repairConfirm'
+        )
+      "
+    />
     <ul>
-      <li v-for="item in repairConfirmation" :key="item">
+      <li v-for="item in confirmationChanges" :key="item">
         {{ t(`bootstrap.desktopSession.repairs.${item}`) }}
       </li>
     </ul>
+    <a-checkbox v-if="repairConfirmation.length" v-model:checked="allowPreservePendingReboot">
+      {{ t('bootstrap.desktopSession.pendingReboot.allowPreserve') }}
+    </a-checkbox>
   </AppModal>
 </template>

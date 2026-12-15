@@ -84,7 +84,7 @@
 
 ## 扩展场景（T084 之外）
 
-- **桌面分身**：`DesktopSessionService` 记录 `desktop_session_connection_finished` 与 `desktop_session_environment_repair_finished`；实际派发沿用 `task_start_result`（`source=desktop_session`）。
+- **桌面分身**：`DesktopSessionService` 记录 `desktop_session_connection_finished` 与 `desktop_session_environment_repair_finished`；保留设置等待重启仅记一次 `partial`，检查、重启后复查和撤销不重复记录修复完成，不上报记录编号或重启证据。实际派发沿用 `task_start_result`（`source=desktop_session`）。
 - **游戏管理**：`useGamesApi` 记录 `game_target_changed`；`useGameOperations` 分开记录 `game_operation_result` 与 `game_operation_observed_finished`；页面访问归入 `screen_view/games`。
 - **工具页插件**：工具面板挂载时记录 `tool_panel_opened`。
 - **插件管理**：`usePluginApi` 唯一记录 `plugin_action_finished`（覆盖安装、启停、配置保存与市场手动刷新）；需重启换版依赖时复用 `backend_restart_finished`。

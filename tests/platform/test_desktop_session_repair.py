@@ -88,7 +88,22 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
         {"code": "rdp_listener", "ok": False, "required": not home}
     ]
     monkeypatch.setattr(repair, "IS_ELEVATED", True)
-    monkeypatch.setattr(repair, "probe", lambda **_: (checks, 3389))
+    monkeypatch.setattr(
+        repair,
+        "probe",
+        lambda **_: (
+            [
+                {**row, "ok": True}
+                if service_state == service.SERVICE_RUNNING
+                and child_enabled
+                and listener_ready
+                else row
+                for row in checks
+            ],
+            3389,
+        ),
+    )
+    monkeypatch.setattr(repair.pending_reboot, "load_record", lambda: None)
     monkeypatch.setattr(service, "OpenSCManager", lambda *_: 1)
     monkeypatch.setattr(service, "OpenService", lambda *_: 2)
     monkeypatch.setattr(service, "CloseServiceHandle", lambda *_: None)
@@ -248,6 +263,7 @@ def test_environment_repair_finishes_before_connection(
         return SimpleNamespace(parent_session=1, open=open_viewer, close=lambda: None)
 
     monkeypatch.setattr(host, "probe", probe)
+    monkeypatch.setattr(host, "pending_status", lambda *_: None)
     monkeypatch.setattr(host, "child_session", lambda: None)
     monkeypatch.setattr(
         host, "EnvironmentRepair", lambda: SimpleNamespace(start=apply, finish=finish)
@@ -294,6 +310,37 @@ def test_environment_repair_finishes_before_connection(
             instance.command({"action": "repair", "approvedRepairs": ["child_enabled"]})
     instance.command({"action": "close"})
     assert applied is passes_recheck
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        ("pending_reboot", "environment_reboot_required"),
+        ("reboot_recheck_failed", "environment_reboot_recheck_failed"),
+    ],
+)
+def test_waiting_windows_reboot_blocks_retry_and_connect(
+    tmp_path, monkeypatch, status, code
+):
+    from app.execution_session.child_session import host
+
+    reports = []
+    checks = [{"code": "rdp_listener", "required": True, "ok": False}]
+    pending = {"status": status, "recordId": "sample"}
+    instance = host.Host(tmp_path)
+    instance.report_environment = lambda _: None
+    instance.report = lambda event, **fields: reports.append((event, fields))
+    monkeypatch.setattr(host, "probe", lambda **_: (checks, 3389))
+    monkeypatch.setattr(host, "pending_status", lambda *_: pending)
+    instance.command({"action": "check"})
+    assert reports[-1] == (
+        "diagnostics",
+        {"checks": checks, "repairs": [], "pendingReboot": pending},
+    )
+    instance.command({"action": "repair", "approvedRepairs": ["rdp_local_disabled"]})
+    assert reports[-1] == ("repair_finished", {"code": code, "pendingReboot": pending})
+    instance.command({"action": "connect"})
+    assert reports[-1] == ("state", {"state": "idle", "code": code})
 
 
 @pytest.mark.parametrize("password_valid", [True, False])

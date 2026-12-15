@@ -6,7 +6,11 @@ import subprocess
 import sys
 import time
 import winreg
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 import pywintypes
@@ -21,7 +25,7 @@ from win32com.shell import shell, shellcon
 
 from app.utils.windows.host import IS_ELEVATED
 
-from . import credssp
+from . import credssp, pending_reboot
 from .credentials import current_identity
 from .environment import RDP_DENY, TERM_SERVER, probe, repair_plan
 from .native import child_sessions_enabled, handle_scope, set_child_sessions_enabled
@@ -32,7 +36,10 @@ DECISION_TIMEOUT_MS = 45_000
 ROLLBACK_FAILED = 2
 ROLLED_BACK = 3
 NO_CHANGES = 4
+PRESERVED_PENDING_REBOOT = 5
+UNDO_FAILED = 6
 CREDSSP_CHANGES = frozenset({"credssp_loopback"})
+RepairOutcome = Literal["committed", "rolled_back", "preserved"]
 
 
 class RepairError(RuntimeError):
@@ -40,14 +47,29 @@ class RepairError(RuntimeError):
 
 
 class EnvironmentRepair:
-    """让提权进程持有原设置，连接成功后才确认更改。"""
+    """让提权进程持有原设置，复查或安全保留确认后才提交更改。"""
 
     def __init__(self) -> None:
         self._handles = ExitStack()
 
-    def start(self, changes: frozenset[str]) -> None:
+    def start(self, changes: frozenset[str], *, allow_preserve: bool = False) -> None:
+        prefix = ["--allow-preserve"] if allow_preserve else []
+        self._launch([*prefix, *sorted(changes)], allow_preserve=allow_preserve)
+
+    def undo(self, record_id: str) -> None:
         try:
-            self._start(changes)
+            self._launch(["--undo", record_id])
+            self._finish(commit=True, undo=True)
+        except RepairError as exc:
+            if str(exc) == "environment_repair_cancelled":
+                raise
+            raise RepairError("environment_undo_failed") from exc
+        except pywintypes.error as exc:
+            raise RepairError("environment_undo_failed") from exc
+
+    def _launch(self, arguments: list[str], *, allow_preserve: bool = False) -> None:
+        try:
+            self._start(arguments, allow_preserve=allow_preserve)
         except pywintypes.error as exc:
             self._handles.close()
             code = (
@@ -60,7 +82,7 @@ class EnvironmentRepair:
             self._handles.close()
             raise
 
-    def _start(self, changes: frozenset[str]) -> None:
+    def _start(self, arguments: list[str], *, allow_preserve: bool) -> None:
         _, sid = current_identity()
         security = pywintypes.SECURITY_ATTRIBUTES()
         security.SECURITY_DESCRIPTOR = (
@@ -77,6 +99,15 @@ class EnvironmentRepair:
             )
             for suffix in ("-ready", "-commit", "-cancel")
         )
+        self._preserve = (
+            self._handles.enter_context(
+                handle_scope(
+                    win32event.CreateEvent(security, True, False, name + "-preserve")
+                )
+            )
+            if allow_preserve
+            else None
+        )
         args = [
             "-E",
             "-s",
@@ -84,7 +115,7 @@ class EnvironmentRepair:
             "app.execution_session.child_session.repair",
             str(os.getpid()),
             name,
-            *sorted(changes),
+            *arguments,
         ]
         launched = shell.ShellExecuteEx(
             fMask=shellcon.SEE_MASK_NOCLOSEPROCESS | shellcon.SEE_MASK_FLAG_DDEWAIT,
@@ -106,31 +137,48 @@ class EnvironmentRepair:
             self.finish(commit=False)
             raise RepairError("environment_repair_failed")
 
-    def finish(self, *, commit: bool) -> None:
+    def finish(self, *, commit: bool, preserve: bool = False) -> RepairOutcome:
         try:
-            self._finish(commit=commit)
+            return self._finish(commit=commit, preserve=preserve)
         except pywintypes.error as exc:
             raise RepairError("environment_restore_failed") from exc
 
-    def _finish(self, *, commit: bool) -> None:
+    def _finish(
+        self, *, commit: bool, preserve: bool = False, undo: bool = False
+    ) -> RepairOutcome:
         with self._handles:
+            if preserve and (commit or self._preserve is None):
+                raise RepairError("environment_repair_failed")
             if (
                 win32event.WaitForSingleObject(self._process, 0)
                 == win32event.WAIT_TIMEOUT
             ):
-                win32event.SetEvent(self._commit if commit else self._cancel)
+                win32event.SetEvent(
+                    self._commit
+                    if commit
+                    else self._preserve
+                    if preserve
+                    else self._cancel
+                )
             if (
-                win32event.WaitForSingleObject(self._process, 15_000)
+                win32event.WaitForSingleObject(self._process, 25_000)
                 == win32event.WAIT_TIMEOUT
             ):
-                raise RepairError("environment_restore_failed")
+                raise RepairError(
+                    "environment_undo_failed" if undo else "environment_restore_failed"
+                )
             status = win32process.GetExitCodeProcess(self._process)
-            if commit and status == 0:
-                return
+            if (commit or preserve) and status == 0:
+                return "committed"
+            if preserve and status == PRESERVED_PENDING_REBOOT:
+                return "preserved"
+            if undo:
+                raise RepairError("environment_undo_failed")
             if status not in {ROLLED_BACK, NO_CHANGES}:
                 raise RepairError("environment_restore_failed")
             if commit:
                 raise RepairError("environment_repair_failed")
+            return "rolled_back"
 
 
 def _set_start_type(service, start_type: int) -> None:
@@ -172,7 +220,10 @@ def _restore_stopped_service(service) -> None:
     raise RepairError("environment_restore_failed")
 
 
-def _apply(changes: frozenset[str], handles: ExitStack, rollback: ExitStack) -> None:
+def _apply(
+    changes: frozenset[str], handles: ExitStack, rollback: ExitStack
+) -> list[pending_reboot.Change]:
+    writes = []
     rdp = None
     service = None
     if "rdp_local_disabled" in changes:
@@ -216,10 +267,18 @@ def _apply(changes: frozenset[str], handles: ExitStack, rollback: ExitStack) -> 
     if rdp is not None:
         rollback.callback(winreg.SetValueEx, rdp, RDP_DENY, 0, original[1], original[0])
         winreg.SetValueEx(rdp, RDP_DENY, 0, winreg.REG_DWORD, 0)
+        writes.append(pending_reboot.Change("rdp_local_disabled", 1, 0))
     if service is not None:
         if service_disabled:
             rollback.callback(_set_start_type, service, start_type)
             _set_start_type(service, win32service.SERVICE_DEMAND_START)
+            writes.append(
+                pending_reboot.Change(
+                    "term_service_disabled",
+                    start_type,
+                    win32service.SERVICE_DEMAND_START,
+                )
+            )
         if win32service.QueryServiceStatus(service)[1] == win32service.SERVICE_STOPPED:
             try:
                 win32service.StartService(service, None)
@@ -228,24 +287,252 @@ def _apply(changes: frozenset[str], handles: ExitStack, rollback: ExitStack) -> 
                     raise
             else:
                 rollback.callback(_restore_stopped_service, service)
+                writes.append(
+                    pending_reboot.Change(
+                        "term_service_started",
+                        win32service.SERVICE_STOPPED,
+                        win32service.SERVICE_RUNNING,
+                        win32service.SERVICE_DEMAND_START
+                        if service_disabled
+                        else start_type,
+                    )
+                )
     if child_off:
         rollback.callback(set_child_sessions_enabled, enabled=False)
         set_child_sessions_enabled(enabled=True)
+        writes.append(pending_reboot.Change("child_enabled", False, True))
+    return writes
 
 
-def _run(parent_pid: int, name: str, changes: frozenset[str]) -> int:
+@contextmanager
+def _machine_lock():
+    with handle_scope(
+        win32event.CreateMutex(None, False, r"Global\AUTO-MAS-desktop-repair")
+    ) as mutex:
+        acquired = win32event.WaitForSingleObject(mutex, 0) in (
+            win32event.WAIT_OBJECT_0,
+            win32event.WAIT_ABANDONED_0,
+        )
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                win32event.ReleaseMutex(mutex)
+
+
+def pending_status(root: Path, checks: list[dict[str, object]]) -> dict | None:
+    """只有真实跨开机和本机实时复查才允许结束待重启状态。"""
+    try:
+        record = pending_reboot.load_record()
+        if record is None:
+            return None
+        same = pending_reboot.same_boot(record)
+        if same or pending_reboot.failed_required(checks):
+            return record.public(same_boot=same)
+        if IS_ELEVATED:
+            with _machine_lock() as acquired:
+                if not acquired:
+                    raise RepairError("environment_changed")
+                current = pending_reboot.load_record()
+                if current is not None:
+                    if current != record or pending_reboot.same_boot(current):
+                        raise RepairError("environment_changed")
+                    pending_reboot.clear()
+        else:
+            pending_reboot.remember_resolved(root, record)
+        return None
+    except (OSError, pywintypes.error, pending_reboot.PendingStateError) as exc:
+        raise RepairError("environment_restore_failed") from exc
+
+
+def _service_config_state(service) -> tuple[int, int]:
+    return win32service.QueryServiceConfig(service)[1], win32service.QueryServiceStatus(
+        service
+    )[1]
+
+
+def _open_term_service(handles: ExitStack, access: int):
+    scm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
+    handles.callback(win32service.CloseServiceHandle, scm)
+    service = win32service.OpenService(
+        scm,
+        "TermService",
+        access | win32service.SERVICE_QUERY_CONFIG | win32service.SERVICE_QUERY_STATUS,
+    )
+    handles.callback(win32service.CloseServiceHandle, service)
+    return service
+
+
+def _try_preserve(
+    changes: frozenset[str],
+    writes: list[pending_reboot.Change],
+    checks: list[dict[str, object]],
+    baseline: int | None,
+    started: datetime,
+) -> bool:
+    """必须由持锁且提权的进程独立回读；ready 不是修复成功。"""
+    if not writes:
+        return False
+    with ExitStack() as handles:
+        start_type, state = _service_config_state(_open_term_service(handles, 0))
+        rdp = None
+        if "rdp_local_disabled" in changes:
+            rdp = handles.enter_context(
+                winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    TERM_SERVER,
+                    0,
+                    winreg.KEY_QUERY_VALUE | winreg.KEY_WOW64_64KEY,
+                )
+            )
+            if winreg.QueryValueEx(rdp, RDP_DENY) != (0, winreg.REG_DWORD):
+                return False
+        if (
+            "child_enabled" in changes
+            and child_sessions_enabled() is not True
+            or "term_service_disabled" in changes
+            and start_type != win32service.SERVICE_DEMAND_START
+        ):
+            return False
+        for row in writes:
+            if row.kind == "term_service_started" and (
+                row.start_type != start_type
+                or state
+                not in {
+                    win32service.SERVICE_RUNNING,
+                    win32service.SERVICE_START_PENDING,
+                    win32service.SERVICE_STOP_PENDING,
+                }
+            ):
+                return False
+        failed = pending_reboot.failed_required(checks)
+        lsm = update = None
+        if state == win32service.SERVICE_RUNNING and failed == {"rdp_listener"}:
+            if "rdp_local_disabled" in changes:
+                lsm = pending_reboot.recent_lsm_access_denied(baseline, started)
+            if lsm is None:
+                update = pending_reboot.windows_update_pending()
+        reason = pending_reboot.classify(
+            approved=True,
+            changes=changes,
+            readback_ok=True,
+            checks=checks,
+            service_state=state,
+            lsm_record=lsm,
+            update_marker=update,
+        )
+        if reason is None:
+            return False
+        evidence: dict[str, str | int] = {"serviceState": state}
+        if lsm is not None:
+            evidence["eventRecordId"] = lsm
+        if update is not None:
+            evidence["updateMarker"] = update
+        if rdp is not None:
+            winreg.FlushKey(rdp)
+        pending_reboot.save(
+            reason,
+            changes,
+            tuple(
+                replace(row, applied=state)
+                if row.kind == "term_service_started"
+                else row
+                for row in writes
+            ),
+            evidence,
+        )
+        return True
+
+
+def _undo_record(record: pending_reboot.Record) -> bool:
+    """只比较注册表中固定白名单的设置；不采信调用方传入的恢复值。"""
+    same = pending_reboot.same_boot(record)
+    start_type_restored = None
+    safe_to_stop = True
+
+    def restore(row: pending_reboot.Change) -> pending_reboot.Change | None:
+        nonlocal start_type_restored, safe_to_stop
+        try:
+            if row.kind == "child_enabled":
+                if child_sessions_enabled() is row.applied:
+                    set_child_sessions_enabled(enabled=bool(row.previous))
+                    if child_sessions_enabled() is not row.previous:
+                        raise OSError("child setting was not restored")
+            elif row.kind == "rdp_local_disabled":
+                with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    TERM_SERVER,
+                    0,
+                    winreg.KEY_QUERY_VALUE
+                    | winreg.KEY_SET_VALUE
+                    | winreg.KEY_WOW64_64KEY,
+                ) as key:
+                    if winreg.QueryValueEx(key, RDP_DENY) == (
+                        row.applied,
+                        winreg.REG_DWORD,
+                    ):
+                        winreg.SetValueEx(
+                            key, RDP_DENY, 0, winreg.REG_DWORD, row.previous
+                        )
+                        winreg.FlushKey(key)
+            elif row.kind == "term_service_disabled":
+                with ExitStack() as handles:
+                    service = _open_term_service(
+                        handles, win32service.SERVICE_CHANGE_CONFIG
+                    )
+                    current, _ = _service_config_state(service)
+                    if current == row.applied:
+                        _set_start_type(service, int(row.previous))
+                        start_type_restored = int(row.previous)
+                        if win32service.QueryServiceConfig(service)[1] != row.previous:
+                            raise OSError("service configuration was not restored")
+                    else:
+                        safe_to_stop = False
+            elif row.kind == "term_service_started" and same and safe_to_stop:
+                with ExitStack() as handles:
+                    service = _open_term_service(handles, win32service.SERVICE_STOP)
+                    current, state = _service_config_state(service)
+                    expected_type = (
+                        row.start_type
+                        if start_type_restored is None
+                        else start_type_restored
+                    )
+                    if current == expected_type and state == row.applied:
+                        try:
+                            _restore_stopped_service(service)
+                        except (OSError, pywintypes.error, RepairError):
+                            current, state = _service_config_state(service)
+                            if state != win32service.SERVICE_STOPPED:
+                                # 供重试使用本轮撤销实际留下的启动类型和状态。
+                                if current == expected_type and state in {
+                                    win32service.SERVICE_START_PENDING,
+                                    win32service.SERVICE_STOP_PENDING,
+                                    win32service.SERVICE_RUNNING,
+                                }:
+                                    return replace(
+                                        row, applied=state, start_type=current
+                                    )
+                                raise
+        except (pywintypes.error, RepairError) as exc:
+            raise OSError("setting was not restored") from exc
+        return None
+
+    return pending_reboot.undo(record, restore)
+
+
+def _run(
+    parent_pid: int,
+    name: str,
+    changes: frozenset[str],
+    *,
+    allow_preserve: bool = False,
+    undo_id: str | None = None,
+) -> int:
     if not IS_ELEVATED:
         return NO_CHANGES
-    with ExitStack() as handles:
-        mutex = handles.enter_context(
-            handle_scope(
-                win32event.CreateMutex(None, False, r"Global\AUTO-MAS-desktop-repair")
-            )
-        )
-        acquired = win32event.WaitForSingleObject(mutex, 0)
-        if acquired not in (win32event.WAIT_OBJECT_0, win32event.WAIT_ABANDONED_0):
+    with _machine_lock() as acquired, ExitStack() as handles:
+        if not acquired:
             return NO_CHANGES
-        handles.callback(win32event.ReleaseMutex, mutex)
         parent = handles.enter_context(
             handle_scope(win32api.OpenProcess(win32con.SYNCHRONIZE, False, parent_pid))
         )
@@ -261,7 +548,39 @@ def _run(parent_pid: int, name: str, changes: frozenset[str]) -> int:
             )
             for suffix in ("-ready", "-commit", "-cancel")
         )
+        preserve = (
+            handles.enter_context(
+                handle_scope(
+                    win32event.OpenEvent(
+                        win32con.SYNCHRONIZE, False, name + "-preserve"
+                    )
+                )
+            )
+            if allow_preserve
+            else None
+        )
+        if undo_id is not None:
+            record = pending_reboot.load_record()
+            if (
+                record is None
+                or record.recordId != undo_id
+                or changes
+                or allow_preserve
+            ):
+                return UNDO_FAILED
+            win32event.SetEvent(ready)
+            action = win32event.WaitForMultipleObjects(
+                (cancel, parent, commit), False, DECISION_TIMEOUT_MS
+            )
+            if action != win32event.WAIT_OBJECT_0 + 2:
+                return ROLLED_BACK
+            try:
+                return 0 if _undo_record(record) else UNDO_FAILED
+            except (OSError, pywintypes.error, pending_reboot.PendingStateError):
+                return UNDO_FAILED
         if changes == CREDSSP_CHANGES:
+            if allow_preserve:
+                return NO_CHANGES
             if (
                 win32event.WaitForMultipleObjects((parent, cancel), False, 0)
                 != win32event.WAIT_TIMEOUT
@@ -279,6 +598,14 @@ def _run(parent_pid: int, name: str, changes: frozenset[str]) -> int:
             except RepairError:
                 return ROLLED_BACK
         checks, port = probe(include_account=False)
+        if record := pending_reboot.load_record():
+            if pending_reboot.same_boot(record) or pending_reboot.failed_required(
+                checks
+            ):
+                return NO_CHANGES
+            pending_reboot.clear()
+        elif allow_preserve:
+            pending_reboot.clear_orphan_boot_token()
         if not changes or repair_plan(checks) != changes:
             return NO_CHANGES
         if (
@@ -288,7 +615,9 @@ def _run(parent_pid: int, name: str, changes: frozenset[str]) -> int:
             return NO_CHANGES
         rollback = ExitStack()
         try:
-            _apply(changes, handles, rollback)
+            baseline = pending_reboot.lsm_baseline() if allow_preserve else None
+            started = datetime.now(UTC)
+            writes = _apply(changes, handles, rollback)
             # 服务进入 RUNNING 后端口还要一会儿才监听，等到了再让主进程复检。
             # 家庭版也等：部分家庭版其实有监听，没有的最多等到超时。
             deadline = time.monotonic() + READY_WAIT_SECONDS
@@ -301,14 +630,38 @@ def _run(parent_pid: int, name: str, changes: frozenset[str]) -> int:
                 ):
                     return ROLLED_BACK
             win32event.SetEvent(ready)
+            decisions = (cancel, parent, commit)
+            if preserve is not None:
+                decisions += (preserve,)
             action = win32event.WaitForMultipleObjects(
-                (cancel, commit, parent), False, DECISION_TIMEOUT_MS
+                decisions, False, DECISION_TIMEOUT_MS
             )
-            if action == win32event.WAIT_OBJECT_0 + 1:
+            if action not in (
+                win32event.WAIT_OBJECT_0 + 2,
+                win32event.WAIT_OBJECT_0 + 3,
+            ):
+                return ROLLED_BACK
+            refreshed, verified_port = probe(include_account=False)
+            if not pending_reboot.failed_required(refreshed):
                 rollback.pop_all()
                 return 0
+            if (
+                preserve is not None
+                and action == win32event.WAIT_OBJECT_0 + 3
+                and port == verified_port
+                and _try_preserve(changes, writes, refreshed, baseline, started)
+            ):
+                rollback.pop_all()
+                return PRESERVED_PENDING_REBOOT
             return ROLLED_BACK
-        except (OSError, pywintypes.error, RepairError):
+        except pending_reboot.PendingCleanupError:
+            return ROLLBACK_FAILED
+        except (
+            OSError,
+            pywintypes.error,
+            RepairError,
+            pending_reboot.PendingStateError,
+        ):
             return ROLLED_BACK
         finally:
             try:
@@ -340,8 +693,29 @@ def _remote_desktop_service_running() -> bool:
 
 if __name__ == "__main__":
     try:
-        sys.exit(_run(int(sys.argv[1]), sys.argv[2], frozenset(sys.argv[3:])))
+        options = sys.argv[3:]
+        undo_id = options[1] if len(options) == 2 and options[0] == "--undo" else None
+        allow_preserve = bool(options and options[0] == "--allow-preserve")
+        changes = (
+            frozenset()
+            if undo_id is not None
+            else frozenset(options[int(allow_preserve) :])
+        )
+        sys.exit(
+            _run(
+                int(sys.argv[1]),
+                sys.argv[2],
+                changes,
+                allow_preserve=allow_preserve,
+                undo_id=undo_id,
+            )
+        )
     except RepairError as exc:
         sys.exit(ROLLBACK_FAILED if str(exc) == "environment_restore_failed" else 1)
-    except (OSError, pywintypes.error, credssp.PolicyError):
+    except (
+        OSError,
+        pywintypes.error,
+        credssp.PolicyError,
+        pending_reboot.PendingStateError,
+    ):
         sys.exit(1)

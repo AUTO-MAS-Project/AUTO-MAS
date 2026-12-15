@@ -1,0 +1,565 @@
+"""只保留本轮已验证的分身修复，并在下一次 Windows 启动后验收。"""
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+from xml.etree import ElementTree
+
+Reason = Literal["lsm_access_denied", "windows_pending_reboot", "term_service_pending"]
+REASONS = frozenset(
+    {"lsm_access_denied", "windows_pending_reboot", "term_service_pending"}
+)
+_ACTIONS = frozenset(
+    {
+        "child_enabled",
+        "rdp_local_disabled",
+        "term_service_disabled",
+        "term_service_stopped",
+    }
+)
+_ORDER = (
+    "child_enabled",
+    "rdp_local_disabled",
+    "term_service_disabled",
+    "term_service_started",
+)
+_ROOT = r"Software\AUTO-MAS\DesktopSession"
+_BOOT = _ROOT + r"\PendingRebootBoot"
+_RECORD = _ROOT + r"\PendingRebootRepair"
+_LSM = "Microsoft-Windows-TerminalServices-LocalSessionManager"
+_NS = {"e": "http://schemas.microsoft.com/win/2004/08/events/event"}
+_WINDOWS_UPDATE_KEYS = {
+    "cbs": r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
+    "windows_update": r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
+}
+_IDENTIFIER = re.compile(r"[0-9a-f]{32}")
+_STATUS = re.compile(r"-?(?:0[xX][0-9a-fA-F]{1,8}|[0-9]{1,10})")
+_STATUS_FIELDS = {
+    "status",
+    "errorcode",
+    "error",
+    "hresult",
+    "result",
+    "code",
+    "failurecode",
+    "returncode",
+}
+_ADMINS = "S-1-5-32-544"
+_SYSTEM = "S-1-5-18"
+_AUTHENTICATED = "S-1-5-11"
+_RUNNING, _START_PENDING, _STOP_PENDING = 4, 2, 3
+
+
+class PendingStateError(RuntimeError):
+    """不能安全信任或保存待重启信息。"""
+
+
+class PendingCleanupError(PendingStateError):
+    """无法确认部分写入的待重启记录已经清除。"""
+
+
+@dataclass(frozen=True, slots=True)
+class Change:
+    kind: str
+    previous: int | bool
+    applied: int | bool
+    # 仅记录本轮实际启动的服务和当时的配置，不能停止被其他人接管的服务。
+    start_type: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Record:
+    version: int
+    recordId: str
+    bootToken: str
+    reason: Reason
+    createdAt: str
+    changes: tuple[str, ...]
+    items: tuple[Change, ...]
+    evidence: dict[str, str | int]
+
+    def public(self, *, same_boot: bool) -> dict:
+        return {
+            "status": "pending_reboot" if same_boot else "reboot_recheck_failed",
+            "recordId": self.recordId,
+            "reason": self.reason,
+            "changes": list(self.changes),
+            "createdAt": self.createdAt,
+            "canUndo": True,
+        }
+
+
+def failed_required(checks: list[dict[str, object]]) -> set[object]:
+    return {row["code"] for row in checks if row["required"] and not row["ok"]}
+
+
+def classify(
+    *,
+    approved: bool,
+    changes: frozenset[str],
+    readback_ok: bool,
+    checks: list[dict[str, object]],
+    service_state: int,
+    lsm_record: int | None,
+    update_marker: str | None,
+) -> Reason | None:
+    if not (
+        approved
+        and changes
+        and changes <= _ACTIONS
+        and readback_ok
+        and any(
+            row["code"] == "rdp_policy"
+            and row["ok"]
+            and ("rdp_local_disabled" not in changes or row.get("value") == "local")
+            for row in checks
+        )
+    ):
+        return None
+    failed = failed_required(checks)
+    if "rdp_policy_disabled" in failed:
+        return None
+    if service_state == _RUNNING and failed == {"rdp_listener"}:
+        if "rdp_local_disabled" in changes and lsm_record is not None:
+            return "lsm_access_denied"
+        if update_marker in _WINDOWS_UPDATE_KEYS:
+            return "windows_pending_reboot"
+    if (
+        changes & {"term_service_disabled", "term_service_stopped"}
+        and "term_service_not_running" in failed
+        and failed <= {"term_service_not_running", "rdp_listener"}
+        and service_state in {_START_PENDING, _STOP_PENDING}
+    ):
+        return "term_service_pending"
+    return None
+
+
+def _lsm_query(query: str, count: int) -> list[str]:
+    import win32evtlog
+    from pywintypes import error
+
+    from .native import handle_scope
+
+    rows = []
+    try:
+        with handle_scope(
+            win32evtlog.EvtQuery(
+                _LSM + "/Operational",
+                win32evtlog.EvtQueryChannelPath | win32evtlog.EvtQueryReverseDirection,
+                query,
+            )
+        ) as result:
+            for event in win32evtlog.EvtNext(result, count, 0, 0):
+                with handle_scope(event):
+                    rows.append(
+                        win32evtlog.EvtRender(event, win32evtlog.EvtRenderEventXml)
+                    )
+    except error as exc:
+        raise OSError("LSM event channel unavailable") from exc
+    return rows
+
+
+def lsm_baseline() -> int | None:
+    try:
+        rows = _lsm_query("*", 1)
+        if not rows:
+            return 0
+        number = int(
+            ElementTree.fromstring(rows[0]).findtext(
+                "e:System/e:EventRecordID", "", _NS
+            )
+        )
+        return number if number > 0 else None
+    except (OSError, ValueError, ElementTree.ParseError):
+        return None
+
+
+def _status_code(node: ElementTree.Element) -> int | None:
+    value = (node.text or "").strip()
+    if _STATUS.fullmatch(value) is None:
+        return None
+    raw = int(value, 16 if "x" in value.lower() else 10)
+    return raw & 0xFFFFFFFF if -(1 << 31) <= raw < (1 << 32) else None
+
+
+def matching_lsm_event(xml: str, baseline: int, started: datetime) -> int | None:
+    root = ElementTree.fromstring(xml)
+    system = root.find("e:System", _NS)
+    if system is None or system.findtext("e:EventID", "", _NS) != "17":
+        return None
+    provider, stamp = system.find("e:Provider", _NS), system.find("e:TimeCreated", _NS)
+    if provider is None or provider.get("Name") != _LSM or stamp is None:
+        return None
+    number = int(system.findtext("e:EventRecordID", "", _NS))
+    occurred = datetime.fromisoformat(stamp.get("SystemTime", ""))
+    if (
+        number <= baseline
+        or occurred.tzinfo is None
+        or occurred < started - timedelta(seconds=2)
+    ):
+        return None
+    payload = root.findall("e:EventData/e:Data", _NS)
+    fields = [
+        node for node in payload if node.get("Name", "").casefold() in _STATUS_FIELDS
+    ]
+    # Unnamed EventData is accepted only when there is one unambiguous parameter.
+    if len(payload) == 1 and not payload[0].get("Name"):
+        fields.extend(payload)
+    for entry in root.findall("e:UserData/*", _NS):
+        if entry.tag.rsplit("}", 1)[-1] == "EventXML":
+            fields.extend(
+                node
+                for node in entry
+                if node.tag.rsplit("}", 1)[-1].casefold() in _STATUS_FIELDS
+            )
+    codes = [_status_code(node) for node in fields]
+    return number if codes and all(code == 0x80070005 for code in codes) else None
+
+
+def recent_lsm_access_denied(baseline: int | None, started: datetime) -> int | None:
+    if baseline is None:
+        return None
+    query = f"*[System[Provider[@Name='{_LSM}'] and EventID=17 and EventRecordID > {baseline}]]"
+    try:
+        rows = _lsm_query(query, 32)
+    except OSError:
+        return None
+    for xml in rows:
+        try:
+            if (number := matching_lsm_event(xml, baseline, started)) is not None:
+                return number
+        except (ValueError, ElementTree.ParseError):
+            continue
+    return None
+
+
+def windows_update_pending() -> str | None:
+    import winreg
+
+    for name, path in _WINDOWS_UPDATE_KEYS.items():
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                path,
+                0,
+                winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+            ):
+                return name
+        except OSError:
+            continue
+    return None
+
+
+def _assert_admin_key(key) -> None:
+    import winreg
+
+    import win32api
+    import win32security
+    from pywintypes import error
+
+    try:
+        descriptor = win32api.RegGetKeySecurity(
+            int(key),
+            win32security.OWNER_SECURITY_INFORMATION
+            | win32security.DACL_SECURITY_INFORMATION,
+        )
+        acl = descriptor.GetSecurityDescriptorDacl()
+        owner = win32security.ConvertSidToStringSid(
+            descriptor.GetSecurityDescriptorOwner()
+        )
+        control, _revision = descriptor.GetSecurityDescriptorControl()
+        if (
+            owner not in {_ADMINS, _SYSTEM}
+            or not control & 0x1000  # SE_DACL_PROTECTED
+            or acl is None
+            or acl.GetAceCount() != 3
+        ):
+            raise PendingStateError("invalid repair registry permissions")
+        permissions = {}
+        for index in range(acl.GetAceCount()):
+            (kind, flags), mask, sid = acl.GetAce(index)
+            if kind != win32security.ACCESS_ALLOWED_ACE_TYPE or flags != 0:
+                raise PendingStateError("invalid repair registry permissions")
+            permissions[win32security.ConvertSidToStringSid(sid)] = mask
+        if permissions != {
+            _ADMINS: winreg.KEY_ALL_ACCESS,
+            _SYSTEM: winreg.KEY_ALL_ACCESS,
+            _AUTHENTICATED: winreg.KEY_READ,
+        }:
+            raise PendingStateError("invalid repair registry permissions")
+    except (error, ValueError, TypeError) as exc:
+        raise PendingStateError("invalid repair registry permissions") from exc
+
+
+def _read(path: str, name: str) -> str | None:
+    import winreg
+
+    try:
+        key = winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+        )
+    except FileNotFoundError:
+        return None
+    with key:
+        _assert_admin_key(key)
+        # A key that exists without its value is not evidence of a reboot.
+        value, kind = winreg.QueryValueEx(key, name)
+        if kind != winreg.REG_SZ or not isinstance(value, str) or len(value) > 8192:
+            raise PendingStateError("invalid repair registry value")
+        return value
+
+
+def _create(path: str, *, volatile: bool):
+    import winreg
+
+    import win32api
+    import win32security
+    from pywintypes import SECURITY_ATTRIBUTES, error
+
+    security = SECURITY_ATTRIBUTES()
+    # An elevated caller's ordinary account must not own the journal or change its DACL.
+    security.SECURITY_DESCRIPTOR = (
+        win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+            "O:BAD:P(A;;KA;;;SY)(A;;KA;;;BA)(A;;KR;;;AU)", 1
+        )
+    )
+    try:
+        key, disposition = win32api.RegCreateKeyEx(
+            winreg.HKEY_LOCAL_MACHINE,
+            path,
+            winreg.KEY_READ | winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY,
+            None,
+            winreg.REG_OPTION_VOLATILE if volatile else winreg.REG_OPTION_NON_VOLATILE,
+            security,
+        )
+    except error as exc:
+        raise OSError("cannot create repair registry key") from exc
+    if disposition != winreg.REG_CREATED_NEW_KEY:
+        # Creating an existing key ignores the requested ACL and volatility.
+        key.Close()
+        raise PendingStateError("repair registry key already exists")
+    return key
+
+
+def _set(key, name: str, value: str, *, durable: bool = True) -> None:
+    import winreg
+
+    winreg.SetValueEx(int(key), name, 0, winreg.REG_SZ, value)
+    if durable:
+        winreg.FlushKey(int(key))
+
+
+def _delete(path: str, *, durable: bool) -> None:
+    import winreg
+
+    try:
+        winreg.DeleteKeyEx(winreg.HKEY_LOCAL_MACHINE, path, winreg.KEY_WOW64_64KEY)
+    except FileNotFoundError:
+        return
+    if durable:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            _ROOT,
+            0,
+            winreg.KEY_QUERY_VALUE | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            winreg.FlushKey(key)
+
+
+def _valid_item(item: Change, actions: set[str]) -> bool:
+    previous, applied, start_type = item.previous, item.applied, item.start_type
+    if item.kind == "child_enabled":
+        return (
+            item.kind in actions
+            and previous is False
+            and applied is True
+            and start_type is None
+        )
+    if type(previous) is not int or type(applied) is not int:
+        return False
+    if item.kind == "rdp_local_disabled":
+        return item.kind in actions and (previous, applied, start_type) == (1, 0, None)
+    if item.kind == "term_service_disabled":
+        return item.kind in actions and (previous, applied, start_type) == (4, 3, None)
+    return (
+        item.kind == "term_service_started"
+        and bool(actions & {"term_service_disabled", "term_service_stopped"})
+        and previous == 1
+        and applied in {_START_PENDING, _STOP_PENDING, _RUNNING}
+        and type(start_type) is int
+        and start_type in {2, 3, 4}
+    )
+
+
+def load_record() -> Record | None:
+    raw = _read(_RECORD, "Record")
+    if raw is None:
+        return None
+    try:
+        obj = json.loads(raw)
+        if (
+            not isinstance(obj, dict)
+            or type(obj.get("version")) is not int
+            or obj["version"] != 1
+        ):
+            raise ValueError
+        for field in ("recordId", "bootToken"):
+            if _IDENTIFIER.fullmatch(obj[field]) is None:
+                raise ValueError
+        if (
+            obj["reason"] not in REASONS
+            or datetime.fromisoformat(obj["createdAt"]).tzinfo is None
+        ):
+            raise ValueError
+        changes = obj["changes"]
+        items = obj["items"]
+        evidence = obj["evidence"]
+        if (
+            not isinstance(changes, list)
+            or not changes
+            or len(set(changes)) != len(changes)
+            or not set(changes) <= _ACTIONS
+            or not isinstance(items, list)
+            or not items
+            or not isinstance(evidence, dict)
+        ):
+            raise ValueError
+        rows = tuple(Change(**item) for item in items)
+        if len({row.kind for row in rows}) != len(rows) or not all(
+            _valid_item(row, set(changes)) for row in rows
+        ):
+            raise ValueError
+        return Record(**{**obj, "changes": tuple(changes), "items": rows})
+    except (ValueError, TypeError, KeyError) as exc:
+        raise PendingStateError("invalid pending Windows repair record") from exc
+
+
+def same_boot(record: Record) -> bool:
+    token = _read(_BOOT, "BootToken")
+    if token is not None and _IDENTIFIER.fullmatch(token) is None:
+        raise PendingStateError("invalid Windows boot token")
+    return token == record.bootToken
+
+
+def save(
+    reason: Reason,
+    changes: frozenset[str],
+    items: tuple[Change, ...],
+    evidence: dict[str, str | int],
+) -> Record:
+    record = Record(
+        1,
+        uuid4().hex,
+        uuid4().hex,
+        reason,
+        datetime.now(UTC).isoformat(),
+        tuple(sorted(changes)),
+        items,
+        evidence,
+    )
+    created = []
+    try:
+        boot = _create(_BOOT, volatile=True)
+        created.append((_BOOT, False))
+        try:
+            _assert_admin_key(boot)
+            _set(boot, "BootToken", record.bootToken, durable=False)
+        finally:
+            boot.Close()
+        key = _create(_RECORD, volatile=False)
+        created.append((_RECORD, True))
+        try:
+            _assert_admin_key(key)
+            _set(key, "Record", json.dumps(asdict(record), separators=(",", ":")))
+        finally:
+            key.Close()
+    except (OSError, PendingStateError):
+        cleanup_error = None
+        for path, durable in reversed(created):
+            try:
+                _delete(path, durable=durable)
+            except OSError as exc:
+                cleanup_error = exc
+        if cleanup_error is not None:
+            raise PendingCleanupError(
+                "cannot clear partial Windows repair record"
+            ) from cleanup_error
+        raise
+    return record
+
+
+def clear() -> None:
+    _delete(_RECORD, durable=True)
+    _delete(_BOOT, durable=False)
+
+
+def clear_orphan_boot_token() -> None:
+    """修复进程中断后，清理由本功能创建且没有正式记录的易失键。"""
+    import winreg
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            _BOOT,
+            0,
+            winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            _assert_admin_key(key)
+    except FileNotFoundError:
+        return
+    _delete(_BOOT, durable=False)
+
+
+def remember_resolved(root: Path, record: Record) -> None:
+    """仅是本地记账，任何允许连接的判断都不能信任这个文件。"""
+    from app.utils.common.io import atomic_write
+
+    path = root / "config" / "desktop-session" / "pending_reboot_resolved.json"
+    resolved = json.dumps({"recordId": record.recordId})
+    try:
+        if (
+            path.is_file()
+            and path.stat().st_size <= 128
+            and path.read_text() == resolved
+        ):
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, resolved.encode())
+    except OSError:
+        pass
+
+
+def undo(
+    record: Record,
+    restore: Callable[[Change], Change | None],
+) -> bool:
+    """持有环境修复锁时调用；失败项继续保留供用户重试。"""
+    remaining = []
+    items = {item.kind: item for item in record.items}
+    for kind in _ORDER:
+        if (item := items.get(kind)) is not None:
+            try:
+                if (unrestored := restore(item)) is not None:
+                    remaining.append(unrestored)
+            except (OSError, PendingStateError):
+                remaining.append(item)
+    if not remaining:
+        clear()
+        return True
+
+    import winreg
+
+    with winreg.OpenKey(
+        winreg.HKEY_LOCAL_MACHINE,
+        _RECORD,
+        0,
+        winreg.KEY_READ | winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY,
+    ) as key:
+        _assert_admin_key(key)
+        _set(key, "Record", json.dumps(asdict(replace(record, items=tuple(remaining)))))
+    return False

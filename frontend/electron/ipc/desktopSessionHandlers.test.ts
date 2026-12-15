@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   handle: vi.fn(),
   on: vi.fn(),
   start: vi.fn(),
+  repair: vi.fn(),
+  undoRepair: vi.fn(),
   close: vi.fn(async () => {}),
   closeRisk: vi.fn(async () => ({
     adopted: false,
@@ -105,6 +107,8 @@ vi.mock('../services/desktopSessionService', () => ({
     closeRisk = mocks.closeRisk
     position = vi.fn()
     start = mocks.start
+    repair = mocks.repair
+    undoRepair = mocks.undoRepair
     waitForStart = async () => {}
     cancelPreviewStart = vi.fn()
     close = mocks.close
@@ -535,5 +539,29 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     await expect(invoke(main, 'logout')).resolves.toBe('idle')
     expect(invoke(main, 'prompt:get')).toBeNull()
     expect(mocks.close).not.toHaveBeenCalled()
+  }
+)
+
+it('拒绝非预览窗口调用环境修复和撤销', () => {
+  const main = new TestWindow()
+  registerDesktopSession(
+    () => main as unknown as BrowserWindow,
+    '',
+    () => 'en-US'
+  )
+  expect(invoke(main, 'repair', ['rdp_local_disabled'], true)).toBe('invalid_request')
+  expect(invoke(main, 'undo-repair', 'repair-record')).toBe('invalid_request')
+  expect(mocks.repair).not.toHaveBeenCalled()
+  expect(mocks.undoRepair).not.toHaveBeenCalled()
+})
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  '只在验证后的预览窗口内透传本次同意和当前撤销编号',
+  () => {
+    const { window } = openPreview()
+    invoke(window, 'repair', ['rdp_local_disabled'], true)
+    invoke(window, 'undo-repair', 'repair-record')
+    expect(mocks.repair).toHaveBeenCalledExactlyOnceWith(['rdp_local_disabled'], true)
+    expect(mocks.undoRepair).toHaveBeenCalledExactlyOnceWith('repair-record')
   }
 )
