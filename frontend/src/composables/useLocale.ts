@@ -4,11 +4,17 @@ import { observePreference } from '@/utils/preferenceAnalytics'
 
 import dayjs from 'dayjs'
 import 'dayjs/locale/zh-cn'
+import 'dayjs/locale/zh-tw'
 import 'dayjs/locale/en'
 import 'dayjs/locale/ja'
+import 'dayjs/locale/de'
+import 'dayjs/locale/sv'
+import antdDeDE from 'ant-design-vue/es/locale/de_DE'
+import antdSvSE from 'ant-design-vue/es/locale/sv_SE'
 import antdEnUS from 'ant-design-vue/es/locale/en_US'
 import antdJaJP from 'ant-design-vue/es/locale/ja_JP'
 import antdZhCN from 'ant-design-vue/es/locale/zh_CN'
+import antdZhTW from 'ant-design-vue/es/locale/zh_TW'
 import { message } from 'ant-design-vue'
 import { computed, ref, watch } from 'vue'
 
@@ -20,14 +26,20 @@ const logger = window.electronAPI.getLogger('语言设置')
 
 const DAYJS_LOCALE: Record<AppLocale, string> = {
   'zh-CN': 'zh-cn',
+  'zh-TW': 'zh-tw',
   'en-US': 'en',
   'ja-JP': 'ja',
+  'de-DE': 'de',
+  'sv-SE': 'sv',
 }
 
 const ANTD_LOCALE = {
   'zh-CN': antdZhCN,
+  'zh-TW': antdZhTW,
   'en-US': antdEnUS,
   'ja-JP': antdJaJP,
+  'de-DE': antdDeDE,
+  'sv-SE': antdSvSE,
 }
 
 // 模块级单例，与 useTheme 保持同一模式
@@ -39,6 +51,8 @@ let savedLocale: AppLocale = locale.value
 function applyLocale(next: AppLocale): void {
   i18n.global.locale.value = next
   dayjs.locale(DAYJS_LOCALE[next])
+  // 这里同步网页语义与辅助技术；主进程原生弹窗则独立读取已保存的语言，未设置时跟随系统。
+  if (typeof document !== 'undefined') document.documentElement.lang = next
 }
 
 watch(locale, applyLocale, { immediate: true })
