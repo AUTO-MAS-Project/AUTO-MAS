@@ -313,7 +313,7 @@ const restoreFailedClose = async (sequence: number, error?: unknown): Promise<vo
   if (sequence !== closeSequence) return
   if (error !== undefined) {
     logger.error(`关闭流程未完成: ${error instanceof Error ? error.message : String(error)}`)
-    notification.warning({ message: t('desktopSession.closeFailed') })
+    notification.warning({ message: t('bootstrap.desktopSession.closeFailed') })
   }
   const wasClosing = backendClosing
   try {
@@ -451,9 +451,7 @@ const showRestartFailureModal = (): void => {
     content: t('bootstrap.misc.backendStillCannotConnect'),
     okText: t('bootstrap.misc.restartApp'),
     onOk: () => {
-      const { showClosingOverlay } = useAppClosing()
-      showClosingOverlay()
-
+      // 主进程还可能需要用户确认；只有退出已开始才显示遮罩。
       if (window.electronAPI?.appRestart) {
         window.electronAPI.appRestart()
       } else if (window.electronAPI?.windowClose) {

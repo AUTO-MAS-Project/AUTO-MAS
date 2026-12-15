@@ -253,6 +253,7 @@ describe('前端应用升级编排', () => {
       await rm(shared)
       return { success: true }
     })
+    const resumeAfterApplicationExit = vi.fn()
     const startBackend = vi.fn()
     native.spawn.mockImplementation((installer: string) => {
       // 检查安装器从前端副本目录启动，并返回可确认启动的受控子进程。
@@ -268,7 +269,11 @@ describe('前端应用升级编排', () => {
       expect(service.snapshot.status).toBe('completed')
       expect(copied).not.toBe(shared)
       expect(await readFile(copied!)).toEqual(archive.toBuffer())
-      const backend = { stopBackendForApplicationExit, startBackend } as unknown as BackendService
+      const backend = {
+        stopBackendForApplicationExit,
+        resumeAfterApplicationExit,
+        startBackend,
+      } as unknown as BackendService
       compatible = false
       await expect(service.install(backend)).rejects.toThrow('plugin version conflict')
       expect(stopBackendForApplicationExit).not.toHaveBeenCalled()
@@ -284,6 +289,7 @@ describe('前端应用升级编排', () => {
         return child
       })
       await expect(service.install(backend)).rejects.toThrow('installer denied')
+      expect(resumeAfterApplicationExit).toHaveBeenCalledOnce()
       expect(startBackend).toHaveBeenCalledTimes(1)
       expect(await readFile(copied!)).toEqual(archive.toBuffer())
       await writeFile(shared, archive.toBuffer())

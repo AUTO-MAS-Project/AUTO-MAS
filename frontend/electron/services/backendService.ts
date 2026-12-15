@@ -173,6 +173,7 @@ export class BackendService {
     reason: ApplicationExitReason
     operation: Promise<BackendStopResult>
   } | null = null
+  private applicationExitStopped = false
   private backendWasReady = false
   private preparedBackendStopped = false
   // 本次监督进程的句柄与就绪地址。
@@ -181,14 +182,27 @@ export class BackendService {
   private runtimeBaseUrl: string | null = null
   private startingRuntimeHandle: RuntimeSuperviseHandle | null = null
   private startingRuntimeStop: Promise<BackendStopResult> | null = null
+  private startupReadinessAbort: AbortController | null = null
   private startupHealthAbort: AbortController | null = null
   private runtimeStopping = false
+  private runtimeUpdateAbort: AbortController | null = null
   private runtimeUpdateFlight: Promise<RuntimeBackendUpdateCheck> | null = null
   private runtimeUpdateReady: RuntimeBackendUpdateCheck | null = null
   private readonly runtimeClients = new Set<RuntimeClient>()
 
   private analyticsRuntimeMode: AnalyticsRuntimeMode = 'unknown'
   constructor(private readonly appRoot: string) {}
+
+  private get applicationClosing(): boolean {
+    return this.applicationExitStopped || this.applicationExitFlight !== null
+  }
+
+  /** 安装器尚未交接就失败，才允许本应用重新拉起旧后端。 */
+  resumeAfterApplicationExit(): void {
+    if (this.applicationExitFlight || !this.applicationExitStopped) return
+    this.applicationExitStopped = false
+    this.runtimeStopping = false
+  }
 
   private enqueueOperation<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.operationTail.then(operation, operation)
@@ -305,6 +319,7 @@ export class BackendService {
   }
 
   private async startBackendInternal(options?: BackendStartOptions): Promise<BackendStartResult> {
+    if (this.applicationExitFlight) return { success: false, error: '正在关闭后端，取消启动' }
     if (this.runtimeHandle) {
       if (this.activationPending === 'handoff') {
         return this.activationUnconfirmed('受管操作等待结算确认，暂不可放行自动业务')
@@ -409,7 +424,7 @@ export class BackendService {
     options?: BackendStartOptions,
     operationEnv?: NodeJS.ProcessEnv
   ): Promise<BackendStartResult> {
-    if (this.stopFlight || this.stopRequested) {
+    if (this.stopFlight || this.stopRequested || this.applicationClosing) {
       return { success: false, error: '正在关闭后端，取消启动' }
     }
     if (config.mode !== 'development') {
@@ -417,7 +432,7 @@ export class BackendService {
       // 不起 Runtime。完整初始化入口另有同一检查。
       const blocked = await installBlockMessage()
       // 检查期间尚无 Runtime 客户端可取消。退出请求优先于晚到的检查结果。
-      if (this.stopFlight || this.stopRequested) {
+      if (this.stopFlight || this.stopRequested || this.applicationClosing) {
         return { success: false, error: '正在关闭后端，取消启动' }
       }
       if (blocked) {
@@ -642,15 +657,26 @@ export class BackendService {
       (error: unknown) => ({ error })
     )
 
+    const readiness = new AbortController()
+    this.startupReadinessAbort = readiness
+    const cancelled = new Promise<'cancelled'>(resolve => {
+      readiness.signal.addEventListener('abort', () => resolve('cancelled'), { once: true })
+    })
     let outcome:
       | 'timeout'
+      | 'cancelled'
       | { baseUrl: string; deferred: boolean }
       | { result: RuntimeRunResult }
       | { error: unknown }
     try {
-      outcome = await Promise.race([ready, ended, timedOut])
+      outcome = await Promise.race([ready, ended, timedOut, cancelled])
     } finally {
       if (timer) clearTimeout(timer)
+      if (this.startupReadinessAbort === readiness) this.startupReadinessAbort = null
+    }
+    if (outcome === 'cancelled') {
+      this.startingRuntimeStop ??= this.stopBackendViaRuntime(handle)
+      return cancelledStartup(await this.startingRuntimeStop)
     }
 
     if (outcome !== 'timeout' && 'baseUrl' in outcome) {
@@ -1105,30 +1131,52 @@ export class BackendService {
   stopBackendForApplicationExit(reason: ApplicationExitReason): Promise<BackendStopResult> {
     if (getBackendOwnership() !== 'owned')
       return Promise.resolve({ success: false, error: '当前仅连接外部后端。' })
-    // 初始化未完成时还不能受理桌面分身；保留立即取消启动的既有路径。
-    if (!this.backendWasReady && !this.runtimeHandle) return this.stopBackend()
     const pending = this.applicationExitFlight
     if (pending)
       return pending.reason === reason
         ? pending.operation
         : Promise.resolve({ success: false, error: '正在处理另一项退出请求' })
+    if (this.stopFlight)
+      return Promise.resolve({ success: false, error: '后端正在执行另一项关闭，请重试' })
 
-    // 与启动/重启共用队列，不让已有后端的预检凭证被新代际继承。
+    // 在排队前封住后台检查/暂存与未就绪 Runtime；它们不能用旧代际凭证通过退出。
+    const previousStopping = this.runtimeStopping
+    if (this.startingRuntimeHandle)
+      this.startingRuntimeStop ??= this.stopBackendViaRuntime(this.startingRuntimeHandle)
+    const cancelled = this.cancelRuntimePreparations().then(
+      () => null,
+      error => new Error(`无法确认 Runtime 准备命令已结束: ${String(error)}`)
+    )
     const operation = this.enqueueOperation(async () => {
+      const preparationError = await cancelled
+      if (preparationError) return { success: false, error: preparationError.message }
+      const startupStop = await this.startingRuntimeStop
+      if (startupStop && !startupStop.success) return startupStop
+      if (this.startingRuntimeHandle)
+        return { success: false, error: '无法确认新启动的 Runtime 已退出，请重试' }
+
       const handle = this.runtimeHandle
       const endpoint = this.runtimeBaseUrl
-      if (!handle || !endpoint) {
-        return this.preparedBackendStopped
+      if (!handle) {
+        return !this.backendWasReady || this.preparedBackendStopped
           ? { success: true }
           : { success: false, error: '无法核验此前后端的桌面分身已安全收尾' }
       }
+      if (!endpoint) return { success: false, error: '无法核验当前后端地址，请重试' }
       return this.stopPreparedRuntime(handle, endpoint, reason)
     })
     this.applicationExitFlight = { reason, operation }
-    const finish = () => {
-      if (this.applicationExitFlight?.operation === operation) this.applicationExitFlight = null
+    const finish = (success: boolean) => {
+      if (this.applicationExitFlight?.operation !== operation) return
+      this.applicationExitFlight = null
+      this.startingRuntimeStop = null
+      if (success) this.applicationExitStopped = true
+      else this.runtimeStopping = previousStopping
     }
-    void operation.then(finish, finish)
+    void operation.then(
+      result => finish(result.success),
+      () => finish(false)
+    )
     return operation
   }
 
@@ -1166,6 +1214,8 @@ export class BackendService {
   stopBackend(): Promise<BackendStopResult> {
     if (getBackendOwnership() !== 'owned')
       return Promise.resolve({ success: false, error: '当前仅连接外部后端。' })
+    if (this.applicationClosing)
+      return Promise.resolve({ success: false, error: '正在处理应用退出' })
     this.stopRequested = true
     if (this.stopFlight) return this.stopFlight
     // 先登记有时限的 shutdown，再打断启动等待。启动取消和队列收尾共享同一个结果。
@@ -1211,13 +1261,13 @@ export class BackendService {
     if (this.restartFlight) return this.restartFlight
     const telemetry = beginMainFeature('backend_restart_finished')
     const operation = this.enqueueOperation(async () => {
-      if (this.stopRequested) {
+      if (this.stopRequested || this.applicationClosing) {
         return { success: false, error: '强制停止已请求，取消后端重启' }
       }
       logger.info('重启后端服务')
       const stopResult = await this.stopBackendInternal()
       if (!stopResult.success) return stopResult
-      if (this.stopRequested) {
+      if (this.stopRequested || this.applicationClosing) {
         return { success: false, error: '强制停止已请求，取消后端重启' }
       }
       return this.startBackendInternal(options)
@@ -1281,20 +1331,30 @@ export class BackendService {
     if (this.runtimeStopping || this.startFlight) return Promise.resolve({ updateAvailable: false })
     if (this.runtimeUpdateReady) return Promise.resolve(this.runtimeUpdateReady)
     if (this.runtimeUpdateFlight) return this.runtimeUpdateFlight
-    const operation = this.prepareRuntimeBackendUpdate()
+    if ([...this.runtimeClients].some(client => client.hasActiveSessions))
+      return Promise.resolve({ updateAvailable: false })
+    const cancellation = new AbortController()
+    this.runtimeUpdateAbort = cancellation
+    const operation = this.prepareRuntimeBackendUpdate(cancellation.signal)
       .then(result => {
+        if (cancellation.signal.aborted) return { updateAvailable: false }
         if (result.staged) this.runtimeUpdateReady = result
         if (result.error) logger.debug(`后台后端更新未完成: ${result.error}`)
         return result
       })
       .finally(() => {
-        this.runtimeUpdateFlight = null
+        if (this.runtimeUpdateAbort === cancellation) {
+          this.runtimeUpdateAbort = null
+          this.runtimeUpdateFlight = null
+        }
       })
     this.runtimeUpdateFlight = operation
     return operation
   }
 
-  private async prepareRuntimeBackendUpdate(): Promise<RuntimeBackendUpdateCheck> {
+  private async prepareRuntimeBackendUpdate(
+    signal: AbortSignal
+  ): Promise<RuntimeBackendUpdateCheck> {
     const config = resolveRuntimeLaunchConfig(this.appRoot)
     const baseUrl = this.runtimeBaseUrl
     if (config.mode !== 'managed' || !config.runtimePath || !baseUrl)
@@ -1306,6 +1366,7 @@ export class BackendService {
         dataRoot: config.dataRoot,
       })
       const outcome = await this.runRuntimePreparation(client, ['workspace', 'check', '--remote'])
+      signal.throwIfAborted()
       if (!outcome.success) {
         return { updateAvailable: false, error: `${outcome.code}: ${outcome.result.message}` }
       }
@@ -1328,7 +1389,7 @@ export class BackendService {
           // 按候选提交读取真实依赖；不兼容或无法完成预检时，保留当前后端且不发起暂存。
           if (!/^[a-f0-9]{40}$/i.test(remoteCommit))
             throw new Error('Runtime 未返回有效的更新提交，无法检查插件兼容性')
-          await precheckAppVersion(baseUrl, version, remoteCommit)
+          await precheckAppVersion(baseUrl, version, remoteCommit, signal)
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error)
           return {
@@ -1341,6 +1402,7 @@ export class BackendService {
           }
         }
         // TODO(plugin-migration): Runtime 支持指定期望提交后，将暂存绑定到预检提交；本轮不修改 Runtime。
+        signal.throwIfAborted()
         const stageOutcome = await this.runRuntimePreparation(client, [
           'workspace',
           'stage',
@@ -1405,9 +1467,20 @@ export class BackendService {
 
   private async cancelRuntimePreparations(): Promise<void> {
     this.runtimeStopping = true
+    this.startupReadinessAbort?.abort()
     this.startupHealthAbort?.abort()
-    await Promise.all([...this.runtimeClients].map(client => client.stop()))
-    this.runtimeClients.clear()
+    this.runtimeUpdateAbort?.abort()
+    this.runtimeUpdateAbort = null
+    this.runtimeUpdateFlight = null
+    const stopped = await Promise.allSettled(
+      [...this.runtimeClients].map(async client => {
+        await client.stop()
+        if (client.hasActiveSessions) throw new Error('Runtime 命令仍在运行')
+        this.runtimeClients.delete(client)
+      })
+    )
+    const failure = stopped.find(result => result.status === 'rejected')
+    if (failure) throw failure.reason
   }
 
   /**

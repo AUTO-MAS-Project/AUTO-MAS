@@ -213,12 +213,45 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
       expect(mocks.close).not.toHaveBeenCalled()
     } else {
       expect(mocks.detach).not.toHaveBeenCalled()
-      expect(mocks.close).toHaveBeenCalledWith(
-        controlMode === 'manual'
-          ? { logoff: true, source: 'window', sessionToken: 'original-slot' }
-          : { logoff: true }
-      )
+      expect(mocks.close).toHaveBeenCalledWith({
+        logoff: true,
+        source: 'window',
+        sessionToken: 'original-slot',
+      })
     }
+  }
+)
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  'MAS 管理的分身在确认期间被替换，旧窗口决定不能注销新分身',
+  async () => {
+    const { window } = openPreview()
+    snapshot.state = 'connected'
+    mocks.closeRisk.mockResolvedValueOnce({
+      adopted: false,
+      active: true,
+      activeTasks: true,
+      controlMode: 'mas',
+      unmanagedPrograms: false,
+      unmanagedProcesses: [],
+      sessionToken: 'old-slot',
+    })
+    mocks.close.mockRejectedValueOnce(new Error('session_changed'))
+    window.emit('close', { preventDefault() {} })
+    await vi.waitFor(() =>
+      expect(invoke(window, 'prompt:get')).toMatchObject({ kind: 'close-running' })
+    )
+    invoke(window, 'prompt:respond', invoke(window, 'prompt:get').id, 'logoff')
+    await vi.waitFor(() =>
+      expect(invoke(window, 'prompt:get')).toMatchObject({ kind: 'close-failed' })
+    )
+    expect(mocks.close).toHaveBeenCalledExactlyOnceWith({
+      logoff: true,
+      source: 'window',
+      sessionToken: 'old-slot',
+    })
+    expect(window.destroyed).toBe(false)
+    invoke(window, 'prompt:respond', invoke(window, 'prompt:get').id, 'acknowledge')
   }
 )
 

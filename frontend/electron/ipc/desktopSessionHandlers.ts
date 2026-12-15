@@ -456,7 +456,7 @@ export function registerDesktopSession(
           if (quitConsent || (window && preview !== window)) return 'cancelled'
           if (action === 'detach') {
             await service.detach()
-          } else if (source === 'window' && risk.controlMode !== 'mas' && action === 'logoff') {
+          } else if (source === 'window' && action === 'logoff') {
             const { sessionToken } = risk
             if (typeof sessionToken !== 'string' || !sessionToken)
               throw new Error('session_changed')

@@ -13,6 +13,9 @@ const prepareAndStop = vi.fn()
 const appRestartOnQuit = vi.fn()
 const appCancelQuit = vi.fn()
 const hideClosingOverlay = vi.fn()
+const showClosingOverlay = vi.fn()
+const appRestart = vi.fn()
+const restartFailureDialog = vi.hoisted(() => vi.fn<(options: { onOk: () => void }) => void>())
 const killAllProcesses = vi.fn()
 const appQuit = vi.fn()
 const observeBackendClose = vi.fn()
@@ -41,7 +44,7 @@ const subscriptionMocks = vi.hoisted(() => ({
 
 vi.mock('@/i18n', () => ({ translate: (key: string) => key }))
 vi.mock('ant-design-vue', () => ({
-  Modal: { error: vi.fn(), warning: vi.fn(() => ({ destroy: vi.fn() })) },
+  Modal: { error: restartFailureDialog, warning: vi.fn(() => ({ destroy: vi.fn() })) },
   // 断开提示走非阻塞 notification，关闭流程用例本身不断言它，但协调器会调用
   notification: { warning: vi.fn(), info: vi.fn(), close: vi.fn() },
 }))
@@ -52,7 +55,7 @@ vi.mock('@/api', () => ({
   },
 }))
 vi.mock('@/composables/useAppClosing', () => ({
-  useAppClosing: () => ({ showClosingOverlay: vi.fn(), hideClosingOverlay }),
+  useAppClosing: () => ({ showClosingOverlay, hideClosingOverlay }),
 }))
 vi.mock('@/services/realtimeSnapshotApi', () => ({
   realtimeSnapshotApi: { getPowerCountdown: vi.fn(async () => ({ active: false })) },
@@ -103,6 +106,7 @@ describe('useAppLifecycle 关闭流程', () => {
         backendStatus,
         stopBackend,
         appStopBackendForQuit: prepareAndStop,
+        appRestart,
         appRestartOnQuit,
         appCancelQuit,
         killAllProcesses,
@@ -167,6 +171,22 @@ describe('useAppLifecycle 关闭流程', () => {
       stop.resolve({ success: true })
       await vi.waitFor(() => expect(appQuit).toHaveBeenCalledOnce())
       expect(connectionMocks.shutdown).toHaveBeenCalledExactlyOnceWith('后端请求重启')
+    })
+
+    it('恢复失败点重启不会在主进程确认退出前盖住弹窗', async () => {
+      backendStatus.mockResolvedValue({ isRunning: false })
+      backendRestart.mockResolvedValue({ success: false })
+      await loadLifecycle()
+      const onCycleFailed = connectionMocks.onReconnectCycleFailed.mock.lastCall![0]
+      for (const attempt of [1, 2, 3]) {
+        onCycleFailed()
+        await vi.waitFor(() => expect(backendRestart).toHaveBeenCalledTimes(attempt))
+      }
+      await vi.waitFor(() => expect(restartFailureDialog).toHaveBeenCalledOnce())
+      restartFailureDialog.mock.lastCall![0].onOk()
+      expect(appRestart).toHaveBeenCalledOnce()
+      expect(showClosingOverlay).not.toHaveBeenCalled()
+      expect(prepareAndStop).not.toHaveBeenCalled()
     })
 
     it('预检失败保留主连接和订阅，恢复界面并可重试', async () => {

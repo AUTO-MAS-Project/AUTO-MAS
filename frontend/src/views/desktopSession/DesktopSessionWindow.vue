@@ -168,7 +168,7 @@ async function changeControlMode(mode: DesktopSessionControlMode) {
     if (!result || result.code || result.controlMode !== mode) {
       message.error(t('bootstrap.desktopSession.controlFailed'))
     } else if (mode === 'mas') {
-      message.info(t('bootstrap.desktopSession.controlMasIdle'))
+      message.info(t('bootstrap.desktopSession.controlMasHintLogoff'))
     }
   } catch {
     message.error(t('bootstrap.desktopSession.controlFailed'))

@@ -371,8 +371,56 @@ describe('Runtime 启动与退出', () => {
     child.stdout.feed(stoppedResultLine)
     child.close(0)
     await expect(closing).resolves.toEqual({ success: true })
+    // 安装器交接一次仍在进行时，不允许迟到的 WebSocket 恢复重新拉起后端。
+    await expect(service.restartBackend()).resolves.toMatchObject({ success: false })
+    await expect(service.startBackend()).resolves.toMatchObject({ success: false })
+    expect(spawnMock).toHaveBeenCalledTimes(2)
     expect(killAllMock).not.toHaveBeenCalled()
   })
+
+  it.each([true, false])(
+    '上一代已预检停止不能掩盖新 Runtime 未结束（可验证=%s）',
+    async newerStops => {
+      const service = createService()
+      mockSpawn()
+      const initial = service.startBackend()
+      const old = await passEnvironmentEnsure()
+      old.stdout.feed(helloLine + runningStateLine)
+      expect(await initial).toEqual({ success: true })
+      const first = service.stopBackend()
+      await vi.waitFor(() => expect(old.stdin.chunks).toHaveLength(1))
+      old.stdout.feed(stoppedResultLine)
+      old.close(0)
+      expect(await first).toEqual({ success: true })
+
+      const starting = service.startBackend()
+      const newer = await passEnvironmentEnsure(2)
+      newer.stdout.feed(helloLine)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      vi.useFakeTimers()
+      try {
+        if (!newerStops) vi.spyOn(newer, 'kill').mockReturnValue(false)
+        const second = service.stopBackendForApplicationExit('normal')
+        let finished = false
+        void second.then(() => {
+          finished = true
+        })
+        await vi.waitFor(() => expect(newer.stdin.chunks).toHaveLength(1))
+        expect(finished).toBe(false)
+        if (newerStops) {
+          newer.stdout.feed(stoppedResultLine)
+          newer.close(0)
+        } else {
+          await vi.advanceTimersByTimeAsync(60000)
+        }
+        await expect(second).resolves.toMatchObject({ success: newerStops })
+      } finally {
+        if (newer.exitCode === null) newer.close(0)
+        vi.useRealTimers()
+        await starting
+      }
+    }
+  )
 
   it('leaves active operation records for the caller that owns startup handoff', async () => {
     const active = join(runtimeRoot, 'runtime-state', 'operations', 'active.json')
@@ -1485,7 +1533,7 @@ it.each(['ready', 'failed'] as const)('插件与业务初始化 %s 后才决定�
   backend.close(0)
 })
 
-it.each(['compatible', 'conflict', 'network'] as const)(
+it.each(['compatible', 'conflict', 'network', 'quit-stage', 'quit-precheck'] as const)(
   '%s：只有依赖预检通过才暂存，失败保留正在运行的后端',
   async outcome => {
     process.env[RUNTIME_MODE_ENV] = 'managed'
@@ -1498,6 +1546,8 @@ it.each(['compatible', 'conflict', 'network'] as const)(
     expect(await startup).toEqual({ success: true })
     const commit = 'b'.repeat(40)
     let checked = false
+    let preparations = 0
+    const latePrecheck = Promise.withResolvers<Response>()
     metadataNetwork.fetch.mockImplementation(async (url: string) => {
       // 使用候选提交的真实依赖输入，执行实际前端解析与后端预检请求。
       expect(url).toContain(`/${commit}/`)
@@ -1506,14 +1556,19 @@ it.each(['compatible', 'conflict', 'network'] as const)(
       return new Response('[project]\nversion="5.5.0b3"\ndependencies=["pydantic>=2"]\n')
     })
     fetchMock.mockImplementation(async (url: URL) => {
+      if (url.pathname.endsWith('/quit/prepare')) {
+        preparations += 1
+        return Response.json({ prepared: false, code: 'session_close_unverified' })
+      }
       if (url.pathname === '/api/setting/get')
         return Response.json({ code: 200, data: { Update: {} } })
       if (url.pathname === '/api/update/precheck') {
         checked = true
         if (outcome === 'network') throw new Error('precheck connection failed')
+        if (outcome === 'quit-precheck') return latePrecheck.promise
         return Response.json({
           code: 200,
-          compatible: outcome === 'compatible',
+          compatible: outcome === 'compatible' || outcome === 'quit-stage',
           conflicts: outcome === 'conflict' ? [{ message: 'adapter requires dependency<2' }] : [],
         })
       }
@@ -1557,7 +1612,61 @@ it.each(['compatible', 'conflict', 'network'] as const)(
       )
     )
     check.close(0)
-    if (outcome === 'compatible') {
+    if (outcome === 'quit-stage' || outcome === 'quit-precheck') {
+      await vi.waitFor(() => expect(checked).toBe(true))
+      const stage = outcome === 'quit-stage' ? await waitForSpawn(4) : null
+      if (stage) {
+        stage.stdout.feed(
+          line({
+            ...base,
+            type: 'hello',
+            sequence: 1,
+            runtimeVersion: 'dev',
+            command: 'workspace stage',
+            capabilities: ['stdin.cancel'],
+          })
+        )
+      }
+      const exiting = service.stopBackendForApplicationExit('normal')
+      if (stage) {
+        await vi.waitFor(() => expect(stage.stdin.chunks).toHaveLength(1))
+        expect(JSON.parse(stage.stdin.chunks[0])).toMatchObject({ command: 'cancel' })
+        expect(preparations).toBe(0)
+        expect(backend.stdin.chunks).toHaveLength(0)
+        stage.stdout.feed(
+          line({
+            ...base,
+            type: 'result',
+            sequence: 2,
+            success: false,
+            code: 'OPERATION_CANCELLED',
+            stage: 'workspace.verify',
+            status: 'cancelled',
+            message: '已取消',
+            retryable: true,
+            remediation: ['retry'],
+            details: {},
+          })
+        )
+        stage.close(10)
+      }
+      try {
+        await expect(exiting).resolves.toMatchObject({ success: false })
+        expect(preparations).toBe(1)
+        expect(backend.stdin.chunks).toHaveLength(0)
+      } finally {
+        latePrecheck.resolve(Response.json({ code: 200, compatible: true }))
+      }
+      expect(await pending).toEqual({ updateAvailable: false })
+      const next = stage ? 5 : 4
+      expect(spawnMock).toHaveBeenCalledTimes(next)
+      // 预检失败后可重新检查，但旧网络结果不得再开启 workspace stage。
+      const retry = service.checkRuntimeBackendUpdate()
+      const fresh = await waitForSpawn(next)
+      fresh.stdout.feed(reply('workspace check', { updateAvailable: false }, 'workspace.check'))
+      fresh.close(0)
+      expect(await retry).toMatchObject({ updateAvailable: false })
+    } else if (outcome === 'compatible') {
       const stage = await waitForSpawn(4)
       expect(checked).toBe(true)
       stage.stdout.feed(reply('workspace stage', { staged: true, commit }, 'workspace.verify'))

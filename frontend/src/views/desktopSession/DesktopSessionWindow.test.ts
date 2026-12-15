@@ -86,7 +86,7 @@ it('分身连接后可在工具栏切换控制方式，保留音量与注销按�
     await vi.waitFor(() => expect(mas.props['aria-pressed']).toBe(true))
     expect(mas.props.title).toBe('bootstrap.desktopSession.controlMasHintLogoff')
     expect(manual.props['aria-pressed']).toBe(false)
-    expect(messageInfo).toHaveBeenCalledWith('bootstrap.desktopSession.controlMasIdle')
+    expect(messageInfo).toHaveBeenCalledWith('bootstrap.desktopSession.controlMasHintLogoff')
   } finally {
     view.app.unmount()
     vi.unstubAllGlobals()

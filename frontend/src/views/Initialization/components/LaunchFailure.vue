@@ -194,7 +194,7 @@ const exitRepair = async () => {
   // 初始化失败页面也走主进程预检，不能直接绕过持有的后端。
   const result = await window.electronAPI.appStopBackendForQuit?.()
   if (result?.success) await window.electronAPI.appQuit()
-  else feedback.warning(t('desktopSession.closeFailed'))
+  else feedback.warning(t('bootstrap.desktopSession.closeFailed'))
 }
 const { exportingLogs, packageLogs } = useLogExport()
 const {
