@@ -33,6 +33,7 @@ from app.config import (
     virtual_field,
 )
 from app.config.signals import ConfigEvent, FieldChangeEvent
+from app.execution_session import ExecutionSessionSpec
 from app.models.notification.report import TaskNotificationState
 from app.utils.common.log_flow.observation import (
     CloseReason,
@@ -307,6 +308,9 @@ class TaskUserItem(RuntimeEntry):
 
 class TaskScriptItem(RuntimeEntry):
     class Info(ConfigGroup):
+        execution_session: ExecutionSessionSpec = Field(
+            default_factory=ExecutionSessionSpec
+        )
         script_id: str = ""
         script_type: str = ""
         name: str = ""
@@ -499,6 +503,8 @@ class TaskItem(RuntimeEntry):
     _custom_script_log: str | None = PrivateAttr(default=None)
     _custom_script_log_id: UUID | None = PrivateAttr(default=None)
     _custom_script_log_active: bool = PrivateAttr(default=False)
+    # 前后脚本固定在主桌面运行，实屏恢复时仍需确认后再移除虚拟屏。
+    _extra_script_running: bool = PrivateAttr(default=False)
 
     _native_config_action: NativeConfigStopAction | None = PrivateAttr(default=None)
     _background_task_id: UUID | None = PrivateAttr(default=None)
@@ -789,6 +795,10 @@ async def _info_changed(sender: object, event: ConfigEvent) -> None:
         return
     # 绑定随模型导入完成；仅执行回调时访问宿主，避免 WS 契约反向导入模型形成循环。
     from app.core import Publisher
+    from app.execution_session.services import is_worker
+
+    if is_worker():
+        return
     from app.core.task_manager import TaskManager
     from app.core.ws import protocol
     from app.models.schema import TaskTreeData
@@ -827,6 +837,10 @@ async def _log_changed(sender: object, event: ConfigEvent) -> None:
     node = event.node if isinstance(event, FieldChangeEvent) else event.collection
     root = node.root
     if not isinstance(root, TaskItem):
+        return
+    from app.execution_session.services import is_worker
+
+    if is_worker():
         return
     from app.core.task_manager import TaskManager
 
@@ -879,6 +893,10 @@ async def _log_changed(sender: object, event: ConfigEvent) -> None:
 
 async def _emit_task_log_locked(root: TaskItem, *, force_replace: bool = False) -> None:
     """在持有 ``root._log_emit_lock`` 时按当前日志源发布增量或替换帧。"""
+    from app.execution_session.services import is_worker
+
+    if is_worker():
+        return
     from app.core.task_manager import TaskManager
 
     if root.uid not in TaskManager._running:

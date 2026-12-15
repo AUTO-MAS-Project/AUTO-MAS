@@ -363,6 +363,7 @@ async def upgrade_data(
         if needs_plugin_upgrade:
             await migrate_adapter_configs(config)
         await _absorb_legacy_execution_session(config)
+        await migrate_execution_sessions(config)
         await config_manager.flush()
     # v1.11 → v2.0：文档转换、当前类型激活及最终保存全部成功。
     if version == "v1.11":
@@ -755,6 +756,71 @@ async def upgrade_legacy_data(config: AppConfig) -> None:
 
     cur.close()
     db.close()
+
+
+async def migrate_execution_sessions(config: AppConfig) -> None:
+    """切换到逐项派发时调用。旧调度仍读取队列设置期间不能提前消费迁移。"""
+    from app.models.config import GeneralConfig, QueueItem
+
+    group = config.setting.DesktopSession
+    if group.QueueSessionsMigrated and not group.Targets:
+        return
+    changed: set[str] = set()
+    pending: list[str] = []
+    async with config_manager.transaction():
+        if not group.QueueSessionsMigrated:
+            for queue in config.QueueConfig.values():
+                desktop = queue.Info.ExecutionSession == "desktop"
+                for item in queue.QueueItem.values():
+                    script = config.ScriptConfig.get(item.Info.ScriptId)
+                    target = "child_session" if desktop else "main"
+                    if desktop and isinstance(script, GeneralConfig):
+                        changed.add(script.Info.Name)
+                        target = "main"
+                    await item.update(
+                        QueueItem.model_validate(
+                            {"Info": {"ExecutionSession": target}}
+                        ),
+                        check_visibility=False,
+                    )
+        for uid in group.Targets:
+            entry = config.ScriptConfig.get(uid)
+            if isinstance(entry, GeneralConfig):
+                changed.add(entry.Info.Name)
+            elif isinstance(entry, ScriptEntry):
+                await entry.update(
+                    type(entry).model_validate(
+                        {"execution_session": {"target": "child_session"}}
+                    ),
+                    check_visibility=False,
+                )
+            else:
+                # 缺包档案保留原始 UID，重试时不再覆盖用户后来新增的队列项。
+                pending.append(uid)
+    # 先落盘新位置，再消耗旧清单，异常中断时可安全重试。
+    await config_manager.flush()
+    await config.setting.update(
+        GlobalConfig.model_validate(
+            {
+                "DesktopSession": {
+                    "Targets": pending,
+                    "QueueSessionsMigrated": True,
+                }
+            }
+        ),
+        check_visibility=False,
+    )
+    if changed:
+        config.startup_notices.append(
+            {
+                "level": "warning",
+                "title": "通用托管已改为在主桌面运行",
+                "lines": [
+                    "通用托管暂不支持桌面分身，单独启动和队列执行都将使用主桌面。",
+                    *sorted(changed),
+                ],
+            }
+        )
 
 
 async def _absorb_legacy_execution_session(config: AppConfig) -> None:

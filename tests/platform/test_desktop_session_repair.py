@@ -23,7 +23,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 
 def test_repair_restores_configuration_when_connection_is_not_confirmed(
     monkeypatch, result, disabled, home
 ):
-    from app.utils.windows.desktop_session import repair
+    from app.execution_session.child_session import repair
 
     events = repair.win32event
     name = rf"Local\AUTO-MAS-repair-test-{uuid4().hex}"
@@ -171,7 +171,7 @@ def test_close_after_disconnect_logs_off_only_registered_session(
     logoff_requested,
     remaining_child,
 ):
-    from app.core.desktop_session import host
+    from app.execution_session.child_session import host
 
     session = current_child
     reports = []
@@ -205,20 +205,28 @@ def test_close_after_disconnect_logs_off_only_registered_session(
 def test_environment_repair_finishes_before_connection(
     tmp_path, monkeypatch, passes_recheck
 ):
-    from app.core.desktop_session import host
+    from app.execution_session.child_session import host
 
     reports = []
     applied = False
     committed = False
 
-    def probe(**_):
-        return [
+    def probe(*, include_account=True):
+        rows = [
             {
                 "code": "child_enabled",
                 "required": True,
                 "ok": applied and passes_recheck,
             }
-        ], 3389
+        ]
+        if include_account:
+            rows.extend(
+                [
+                    {"code": "credssp_ready", "required": False, "ok": False},
+                    {"code": "account_source_local", "required": False, "ok": True},
+                ]
+            )
+        return rows, 3389
 
     def apply(changes):
         nonlocal applied
@@ -258,6 +266,16 @@ def test_environment_repair_finishes_before_connection(
     if passes_recheck:
         instance.command({"action": "repair", "approvedRepairs": ["child_enabled"]})
         assert reports[-1] == ("repair_finished", {})
+        diagnostics_checks = next(
+            fields["checks"]
+            for event, fields in reversed(reports)
+            if event == "diagnostics"
+        )
+        assert {row["code"] for row in diagnostics_checks} >= {
+            "child_enabled",
+            "credssp_ready",
+            "account_source_local",
+        }
         instance.command(
             {
                 "action": "connect",
@@ -282,7 +300,7 @@ def test_environment_repair_finishes_before_connection(
 def test_home_connection_failure_keeps_only_verified_credentials(
     tmp_path, monkeypatch, password_valid
 ):
-    from app.core.desktop_session import host
+    from app.execution_session.child_session import host
 
     reports = []
     saved = []
@@ -316,11 +334,10 @@ def test_home_connection_failure_keeps_only_verified_credentials(
         host.credentials, "current_identity", lambda: ("account", "sid")
     )
     monkeypatch.setattr(host.credentials, "validate", validate)
-    monkeypatch.setattr(host.credentials, "encode", lambda _: "encrypted")
     monkeypatch.setattr(
         host.credentials,
         "save",
-        lambda _, account, encoded: saved.append((account, encoded)),
+        lambda _, account, choice: saved.append((account, choice)),
     )
     instance = host.Host(tmp_path)
     instance.report_environment = lambda _: None
@@ -336,7 +353,9 @@ def test_home_connection_failure_keeps_only_verified_credentials(
 
     if password_valid:
         instance.command(command)
-        assert saved == [("account", "encrypted")]
+        assert saved == [
+            ("account", host.credentials.LoginChoice("password", "test-password"))
+        ]
         assert reports[-1][1]["code"] == "rdp_home_compatibility"
     else:
         with pytest.raises(host.credentials.CredentialError, match="password_invalid"):
@@ -353,11 +372,12 @@ def test_automatic_connection_keeps_password_prompt_available(
     from pywintypes import error
     from winerror import ERROR_LOGON_FAILURE
 
-    from app.core.desktop_session import host
+    from app.execution_session.child_session import host
 
     credential_path = tmp_path / "config" / "desktop-session" / "credentials.json"
     if saved_password:
-        host.credentials.save(credential_path, "account", "AA==")
+        credential_path.parent.mkdir(parents=True)
+        credential_path.write_text('{"account": "AA=="}', encoding="utf-8")
 
     def reject_outdated_password(*_):
         assert saved_password
@@ -411,7 +431,7 @@ def test_automatic_connection_keeps_password_prompt_available(
 def test_security_event_matches_current_local_rdp_attempt():
     from datetime import UTC, datetime
 
-    from app.utils.windows.desktop_session.logon_events import matching_failure
+    from app.execution_session.child_session.logon_events import matching_failure
 
     xml = """<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
       <System><TimeCreated SystemTime="2026-11-16T16:20:04.1234567Z"/></System>
@@ -447,3 +467,74 @@ def test_security_event_matches_current_local_rdp_attempt():
         )
         is None
     )
+
+
+def test_parked_preview_can_change_windows_without_reconnecting(monkeypatch):
+    from app.execution_session.child_session.viewer import RdpViewer
+
+    viewer = RdpViewer(
+        port=0,
+        size=(1920, 1080),
+        owner=None,
+        bounds=(0, 0, 800, 450),
+        report=lambda *args, **kwargs: None,
+        tick=lambda: None,
+        on_connected=lambda: None,
+    )
+    changes = []
+    monkeypatch.setattr(viewer, "iconic", lambda hwnd: False)
+    monkeypatch.setattr(viewer, "show", lambda *args: None)
+    monkeypatch.setattr(viewer, "_embed", lambda value: changes.append(viewer.owner))
+    monkeypatch.setattr(viewer, "position", lambda bounds: changes.append(bounds))
+    monkeypatch.setattr(viewer, "_park", lambda: changes.append("park"))
+    assert viewer.window_state == "hidden" and not viewer.embedded
+    viewer.attach(10, (1, 2, 640, 360))
+    viewer.attach(20, (2, 3, 800, 450))
+    viewer.set_window_state("minimized")
+    assert changes[-1] == "park"
+    viewer.detach()
+    viewer.set_window_state("visible")
+    assert viewer.owner is None and viewer.window_state == "hidden"
+    assert changes == [
+        10,
+        (1, 2, 640, 360),
+        "park",
+        20,
+        (2, 3, 800, 450),
+        "park",
+        "park",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_duplex_worker_pipe_handles_large_frames_in_both_directions():
+    import asyncio
+
+    from app.execution_session.child_session.launcher import (
+        connect_executor_pipe,
+        create_executor_pipe,
+    )
+    from app.execution_session.child_session.stream import PipeStream
+    from app.execution_session.protocol import encode, receive
+
+    name, server = create_executor_pipe()
+    with ExitStack() as stack:
+        stack.callback(server.Close)
+        client = connect_executor_pipe(name, os.getpid())
+        stack.callback(client.Close)
+        left, right = PipeStream(server), PipeStream(client)
+
+        async def exchange(stream, tag):
+            stream.write(encode({"type": tag, "data": tag * 180000}))
+            stream.write(encode({"type": "done"}))
+            await stream.drain()
+
+        async with asyncio.timeout(5):
+            one, two, *_ = await asyncio.gather(
+                receive(left),
+                receive(right),
+                exchange(left, "甲"),
+                exchange(right, "乙"),
+            )
+            assert one["data"] == "乙" * 180000 and two["data"] == "甲" * 180000
+            assert await receive(left) == await receive(right) == {"type": "done"}

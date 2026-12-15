@@ -85,6 +85,9 @@ _LAZY_EXPORTS = {
 def __getattr__(name: str):
     if name not in _LAZY_EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from app.execution_session.services import require_service
+
+    require_service(name)
     module_name, attribute_name = _LAZY_EXPORTS[name]
     value = getattr(import_module(module_name, __name__), attribute_name)
     globals()[name] = value

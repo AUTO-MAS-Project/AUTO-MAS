@@ -22,6 +22,7 @@ from app.config import ConfigEntry, ConfigNode, config_manager
 from app.core import Config, Publisher
 from app.core.change_drain import ChangeGate
 from app.core.ws import protocol
+from app.execution_session import ExecutionSessionSpec, sessions
 from app.models.config import ScriptEntry, UserEntry
 from app.models.schema import (
     TaskFinishedSnapshot,
@@ -47,7 +48,6 @@ from app.models.task import (
 from app.task.registration import ManagerFactory
 from app.task.script_expander import ScriptExpander
 from app.utils import get_logger
-from app.utils.common.process.session import desktop_process_target
 from app.utils.contracts.power import PowerSignal
 from app.utils.remote_origin import (
     REMOTE_RESTART_QUEUE_UNAVAILABLE,
@@ -58,6 +58,9 @@ logger = get_logger("任务调度")
 _selection = TypeAdapter(dict[int, TaskSelectionNode])
 _RECENT_ANALYSIS_BYTES = 16 * 1024 * 1024
 FINISHED_LOG_MAX_CHARS = 200_000
+
+
+type TemporarySessions = Mapping[UUID, tuple[UUID, ExecutionSessionSpec]]
 
 
 @dataclass
@@ -83,14 +86,6 @@ class PluginExpander(Protocol):
         *,
         device: DeviceHandle | None,
     ) -> UserExpander | None: ...
-
-
-class UnsupportedDesktopTask(ValueError):
-    """所选任务包含尚不能在桌面分身执行的操作。"""
-
-    def __init__(self, message, reason="unsupported_config"):
-        super().__init__(message)
-        self.reason = reason
 
 
 def script_config_name(entry: ScriptConfigType) -> str:
@@ -177,6 +172,7 @@ class _TaskManager:
         *,
         trigger: TaskTriggerReason = TaskTriggerReason.MANUAL,
         background_task_id: UUID | None = None,
+        temporary_sessions: TemporarySessions | None = None,
     ) -> UUID:
         """按模式、单入口要求树和触发原因创建普通任务，返回运行 UUID。
 
@@ -189,9 +185,14 @@ class _TaskManager:
             }
         )
         info._background_task_id = background_task_id
-        return await self._launch(ScriptExpander(info, self), tasks)
+        return await self._launch(ScriptExpander(info, self), tasks, temporary_sessions)
 
-    async def _launch(self, run: ScriptExpander, tasks: TaskRequirements) -> UUID:
+    async def _launch(
+        self,
+        run: ScriptExpander,
+        tasks: TaskRequirements,
+        temporary_sessions: TemporarySessions | None = None,
+    ) -> UUID:
         """L1：完整校验单入口要求树、建树和记时，随后登记、通知并启动 L2。
 
         短配置事务内解析队列项到托管、按序展开用户、提交唯一队列的触发时间。
@@ -204,7 +205,6 @@ class _TaskManager:
             raise ValueError("一次任务必须且只能指定一个顶层入口")
         node = _selection.validate_python(raw)[0]
         info = run.task_info
-        desktop = desktop_process_target.get() is not None
         queue: QueueConfig | None = None
 
         def select(
@@ -227,6 +227,7 @@ class _TaskManager:
 
         # 最终准入与计数之间不能让出事件循环，否则封口可能漏掉本次创建。
         self._check_accepting()
+        sealed_at_start = sessions.sealed
         self._creating += 1
         self._creation_idle.clear()
         try:
@@ -254,12 +255,6 @@ class _TaskManager:
                         and next_cycle > datetime.now().astimezone()
                     ):
                         raise CycleScheduleChanged()
-                if (
-                    desktop
-                    and queue is not None
-                    and queue.Info.AfterAccomplish != PowerSignal.NO_ACTION
-                ):
-                    raise UnsupportedDesktopTask("桌面分身不支持队列的电源操作")
                 if (
                     queue is not None
                     and queue.Info.AfterAccomplish == PowerSignal.RESTART_SELF
@@ -290,16 +285,31 @@ class _TaskManager:
                     entry = Config.ScriptConfig.get(script_id)
                     if entry is None:
                         raise ValueError(f"托管不存在：{script_id}")
-                    if desktop:
-                        from app.core.desktop_session.lifecycle import (
-                            require_task_support,
+                    target = ExecutionSessionSpec()
+                    if temporary_sessions is not None:
+                        override = temporary_sessions.get(UUID(selected.uid))
+                        if (
+                            info.info.mode != TaskMode.AUTO_PROXY
+                            or not override
+                            or override[0] != entry.uid
+                        ):
+                            raise ValueError("临时分身启动项已变化，请重新确认")
+                        target = override[1]
+                    elif (
+                        isinstance(entry, ScriptEntry)
+                        and info.info.mode == TaskMode.AUTO_PROXY
+                    ):
+                        target = ExecutionSessionSpec.resolve(
+                            entry.execution_session.target,
+                            item.Info.ExecutionSession if item else "inherit",
                         )
-
-                        require_task_support(entry)
+                    if target in sealed_at_start or target in sessions.sealed:
+                        raise ValueError("执行会话正在关闭")
                     sid = info.scripts.add(
                         TaskScriptItem,
                         payload={
                             "info": {
+                                "execution_session": target,
                                 "script_id": str(entry.uid),
                                 "script_type": next(
                                     (
@@ -443,6 +453,18 @@ class _TaskManager:
             if not self._creating:
                 self._creation_idle.set()
         return info.uid
+
+    async def stop_session(self, target: ExecutionSessionSpec) -> None:
+        # 关停方已封住目标。等待越过配置事务的在途任务完成登记，再按整棵树停止。
+        await self._creation_idle.wait()
+        affected = [
+            uid
+            for uid, info in self.task_info.items()
+            if any(
+                script.info.execution_session == target for script in info.script_list
+            )
+        ]
+        await asyncio.gather(*(self.stop(uid) for uid in affected))
 
     async def stop_task(self, task_id: str | UUID) -> None:
         """[兼容旧调用方] 停止方法旧名；新代码直接调用 stop()。"""

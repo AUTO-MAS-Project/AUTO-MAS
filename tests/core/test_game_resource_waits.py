@@ -237,3 +237,32 @@ async def test_device_removed_during_wait_returns_failure_and_releases_occupancy
     assert removed.value.reason == "device_missing"
     _, other_device = await asyncio.wait_for(world.acquire(uuid4()), timeout=1)
     await other_device.open()
+
+
+@pytest.mark.asyncio
+async def test_remote_client_reserves_without_local_device_hooks(world, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    game = next(iter(world.games.values()))
+    game.info.type = "client"
+    await game.commit()
+    device = next(iter(game.devices.values()))
+    prepare, restore = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(game._control, "_on_device_subscribed", prepare)
+    monkeypatch.setattr(game._control, "_on_device_unsubscribed", restore)
+    _, ticket = await world.manager.reserve_remote_client(
+        game.uid, device.uid, subscriber_id=uuid4(), usage="远程托管"
+    )
+    waiting = await world.enqueue(uuid4())
+    assert not waiting.done()
+    await world.manager.unsubscribe(ticket)
+    prepare.assert_not_awaited()
+    restore.assert_not_awaited()
+    _, handle = await asyncio.wait_for(waiting, 1)
+    await handle.open()
+    prepare.assert_awaited_once()
+    emulator = tuple(world.games.values())[1]
+    with pytest.raises(TypeError):
+        await world.manager.reserve_remote_client(
+            emulator.uid, device.uid, subscriber_id=uuid4(), usage="账号覆写"
+        )

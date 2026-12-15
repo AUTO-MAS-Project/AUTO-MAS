@@ -1,0 +1,1829 @@
+"""执行会话公共契约，不依赖 Windows 登录环境。"""
+
+import asyncio
+from typing import ClassVar
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from app.api.execution_session import router
+from app.execution_session import ExecutionSessionManager, ExecutionSessionSpec
+from app.execution_session.errors import (
+    SessionConflict,
+    SessionReadyTimeout,
+    SessionUnavailable,
+)
+from app.execution_session.types import (
+    CloseResult,
+    EnvironmentProbeResult,
+    ReadySession,
+)
+from app.models.config import ScriptEntry
+from app.models.config.queue import QueueItem
+from app.models.task import TaskScriptItem
+from tests.support.scheduler import scheduler as scheduler
+
+
+class Child:
+    kind: ClassVar[str] = "child_session"
+
+    def __init__(self, *, adopted: bool = False):
+        self.started = asyncio.Event()
+        self.ready = asyncio.Event()
+        self.stopped = asyncio.Event()
+        self.calls = 0
+        self.adopted = adopted
+
+    def conflicts_with(self):
+        return ("local_user",)
+
+    def is_active(self):
+        return False
+
+    def list_targets(self):
+        return []
+
+    def probe_environment(self):
+        return EnvironmentProbeResult(True)
+
+    async def ensure_ready(
+        self, target, *, timeout=None, control_mode="mas", cancel_event=None
+    ):
+        self.calls += 1
+        self.started.set()
+        if not self.ready.is_set():
+            await cancel_event.wait()
+            self.stopped.set()
+            raise asyncio.CancelledError
+        return ReadySession(target, 2, "test", self.calls, adopted=self.adopted)
+
+    async def request_close(self, session_id, *, mode="logoff", force=False):
+        self.stopped.set()
+        return CloseResult(True)
+
+    async def spawn_worker(self, session, *, worker_spec):
+        raise AssertionError("失效租约不可启动进程")
+
+
+class Local(Child):
+    kind = "local_user"
+
+    def conflicts_with(self):
+        return ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["task", "manual", "adopted", "connecting_adopted"])
+async def test_preview_preferences_preserve_shutdown_ownership(origin):
+    from unittest.mock import AsyncMock
+
+    manager = ExecutionSessionManager(grace=0)
+    provider = Child(adopted="adopted" in origin)
+    provider.request_close = AsyncMock(return_value=CloseResult(True))
+    if origin == "connecting_adopted":
+
+        async def connect(target, **kwargs):
+            provider.started.set()
+            await provider.ready.wait()
+            return ReadySession(target, 2, "test", 1, adopted=True)
+
+        provider.ensure_ready = connect
+    else:
+        provider.ready.set()
+    manager.register(provider)
+    acquiring = asyncio.create_task(
+        manager.acquire_session_lease(child, preview=origin == "manual")
+    )
+    await asyncio.wait_for(provider.started.wait(), 3)
+    if origin == "connecting_adopted":
+        closing = asyncio.create_task(manager.shutdown())
+        await asyncio.sleep(0)
+        provider.ready.set()
+        lease = await acquiring
+    else:
+        lease = await acquiring
+        manager.preview(child, True)
+        manager.preview(child, False)
+        closing = asyncio.create_task(manager.shutdown())
+        await asyncio.sleep(0)
+    assert not provider.request_close.called  # still waits for the live holder
+    lease.release()
+    await asyncio.wait_for(closing, 3)
+    provider.request_close.assert_awaited_once_with(
+        2, mode="logoff" if origin == "task" else "disconnect", force=True
+    )
+    assert not manager.active
+
+
+child = ExecutionSessionSpec.resolve("child_session")
+
+
+def test_inheritance_and_explicit_main():
+    script = ScriptEntry.model_validate(
+        {"execution_session": {"target": "child_session"}}
+    )
+    item = QueueItem.build()
+    assert (
+        ExecutionSessionSpec.resolve(
+            script.execution_session.target, item.Info.ExecutionSession
+        )
+        == child
+    )
+    assert (
+        ExecutionSessionSpec.resolve("child_session", "main") == ExecutionSessionSpec()
+    )
+    spec = ExecutionSessionSpec.resolve("main", "local_user:one")
+    assert (
+        TaskScriptItem(info={"execution_session": spec}).info.execution_session.ref
+        == "local_user:one"
+    )
+    for value in ("inherit", "desktop", "local_user:", "local_user:one:two"):
+        with pytest.raises(ValidationError):
+            ScriptEntry.model_validate({"execution_session": {"target": value}})
+
+
+@pytest.mark.asyncio
+async def test_options_scope(scheduler, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.config import ConfigCollection, config_manager
+    from app.core import Config
+    from app.models.task import TaskMode
+    from app.task.script_expander import ScriptExpander
+
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    import sys
+
+    options = ["main", "child_session"] if sys.platform == "win32" else ["main"]
+    for scope, expected in (("script", options), ("queue_item", ["inherit", *options])):
+        result = client.get("/api/execution-session/options", params={"scope": scope})
+        assert [option["value"] for option in result.json()["data"]] == expected
+    assert client.get("/api/execution-session/options?scope=x").status_code == 422
+
+    manager = scheduler[0]
+    scripts = ConfigCollection.build([ScriptEntry])
+    monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    await scripts.activate()
+    monkeypatch.setattr(ScriptExpander, "_run_script", AsyncMock())
+    for target in ("main", "child_session"):
+        sid = scripts.add(
+            ScriptEntry, payload={"execution_session": {"target": target}}
+        )
+        await scripts.commit()
+        uid = await manager.start(
+            TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+        )
+        run = manager.task_handler[uid]
+        await asyncio.wait_for(run.accomplish.wait(), 3)
+        (script,) = run.task_info.script_list
+        assert script.info.execution_session == ExecutionSessionSpec.resolve(target)
+
+
+@pytest.mark.asyncio
+async def test_singleflight_timeout_cancel_and_reservation():
+    manager = ExecutionSessionManager()
+    provider = Child()
+    manager.register(provider)
+    manager.register(Local())
+    cancel = asyncio.Event()
+    first = asyncio.create_task(
+        manager.acquire_session_lease(child, cancel_event=cancel)
+    )
+    await asyncio.wait_for(provider.started.wait(), 3)
+    second = asyncio.create_task(manager.acquire_session_lease(child))
+    with pytest.raises(SessionReadyTimeout):
+        await manager.acquire_session_lease(child, timeout=0)
+    cancel.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert not provider.stopped.is_set()
+    with pytest.raises(SessionConflict):
+        await manager.acquire_session_lease(
+            ExecutionSessionSpec.resolve("local_user:one")
+        )
+    second.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await second
+    await asyncio.wait_for(provider.stopped.wait(), 3)
+    assert provider.calls == 1
+    assert (await manager.request_close(child)).closed
+
+
+@pytest.mark.asyncio
+async def test_detach_never_changes_task_created_session_ownership():
+    manager = ExecutionSessionManager(grace=0)
+    provider = Child()
+    provider.ready.set()
+    manager.register(provider)
+    lease = await manager.acquire_session_lease(child)
+    manager.preview(child, True)
+    manager.preview(child, False)
+    await manager.settle_idle()
+    assert not provider.stopped.is_set()
+    lease.release()
+    await manager.settle_idle()
+    assert provider.stopped.is_set()
+    assert not manager.active
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_task_in_manually_opened_session_keeps_real_origin():
+    manager = ExecutionSessionManager(grace=0)
+    provider = Child()
+    provider.ready.set()
+    manager.register(provider)
+    preview_lease = await manager.acquire_session_lease(child, preview=True)
+    manager.preview(child, True)
+    preview_lease.release()
+    task = await manager.acquire_session_lease(child)
+
+    manager.preview(child, False)
+    await manager.settle_idle()
+    assert manager.active
+    assert not provider.stopped.is_set()
+
+    task.release()
+    await manager.settle_idle()
+    assert not provider.stopped.is_set()
+    assert manager.active
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_adopted_session_survives_preview_detach_without_keep():
+    manager = ExecutionSessionManager(grace=0)
+    provider = Child(adopted=True)
+    provider.ready.set()
+    manager.register(provider)
+    preview_lease = await manager.acquire_session_lease(child, preview=True)
+    manager.preview(child, True)
+    preview_lease.release()
+    task = await manager.acquire_session_lease(child)
+
+    manager.preview(child, False)
+    assert manager._slots[child].origin == "adopted"
+    task.release()
+    await manager.settle_idle()
+    assert manager.active
+    assert not provider.stopped.is_set()
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_detach_view_clears_preview_attached_when_provider_fails(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.api import desktop_session
+
+    manager = ExecutionSessionManager(grace=0)
+    provider = Child()
+    provider.ready.set()
+    provider.session = ReadySession(child, 2, "test", 1)
+    provider.preview_command = AsyncMock(side_effect=SessionUnavailable("host_exited"))
+    manager.register(provider)
+    lease = await manager.acquire_session_lease(child)
+    manager.preview(child, True)
+    assert manager._slots[child].preview_attached is True
+
+    monkeypatch.setattr(desktop_session, "provider", provider)
+    monkeypatch.setattr(desktop_session, "sessions", manager)
+    with pytest.raises(SessionUnavailable):
+        await desktop_session.update_view(desktop_session.ViewUpdate(action="detach"))
+
+    assert manager._slots[child].preview_attached is False
+    lease.release()
+    await manager.settle_idle()
+    assert provider.stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_close_drains_before_reopening():
+    manager = ExecutionSessionManager()
+    provider = Child()
+    provider.ready.set()
+    manager.register(provider)
+    lease = await manager.acquire_session_lease(child)
+    other = await manager.acquire_session_lease(child)
+    assert lease.session == other.session
+    closing = asyncio.create_task(manager.request_close(child))
+    await asyncio.sleep(0)
+    with pytest.raises(SessionConflict):
+        await manager.acquire_session_lease(child)
+    other.release()
+    assert not provider.stopped.is_set()
+    lease.release()
+    assert (await closing).closed
+    assert provider.stopped.is_set()
+    async with await manager.acquire_session_lease(child) as renewed:
+        assert renewed.generation > lease.generation
+        with pytest.raises(SessionUnavailable):
+            await lease.spawn_worker(None)
+    await manager.request_close(child)
+
+
+@pytest.mark.asyncio
+async def test_general_migration_moves_to_main_once(scheduler, monkeypatch):
+    from uuid import uuid4
+
+    from app.core import Config
+    from app.core.config.upgrade import migrate_execution_sessions
+    from app.models.config import GlobalConfig, QueueConfig
+
+    _, _, queues, sid = scheduler
+    missing = str(uuid4())
+    setting = GlobalConfig.build(
+        payload={"DesktopSession": {"Targets": [str(sid), missing]}}
+    )
+    await setting.activate()
+    monkeypatch.setattr(Config, "setting", setting)
+    monkeypatch.setattr(Config, "startup_notices", [])
+    qid = queues.add(QueueConfig, payload={"Info": {"ExecutionSession": "desktop"}})
+    await queues.commit()
+    items = queues[qid].QueueItem
+    old = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    await items.commit()
+    await migrate_execution_sessions(Config)
+    assert items[old].Info.ExecutionSession == "main"
+    assert setting.DesktopSession.Targets == [missing]
+    assert "script" in Config.startup_notices[0]["lines"]
+    new = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    await items.commit()
+    await migrate_execution_sessions(Config)
+    assert items[new].Info.ExecutionSession == "inherit"
+    assert len(Config.startup_notices) == 1
+
+
+@pytest.mark.asyncio
+async def test_migration_materializes_both_queue_defaults(monkeypatch):
+    from app.config import ConfigCollection, config_manager
+    from app.core import Config
+    from app.core.config.upgrade import migrate_execution_sessions
+    from app.models.config import GlobalConfig, QueueConfig
+
+    scripts = ConfigCollection.build([ScriptEntry])
+    queues = ConfigCollection.build([QueueConfig])
+    monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "QueueConfig", queues)
+    await scripts.activate()
+    await queues.activate()
+    sid = scripts.add(ScriptEntry)
+    await scripts.commit()
+    setting = GlobalConfig.build(payload={"DesktopSession": {"Targets": [str(sid)]}})
+    await setting.activate()
+    monkeypatch.setattr(Config, "setting", setting)
+    items = []
+    for old in ("main", "desktop"):
+        qid = queues.add(QueueConfig, payload={"Info": {"ExecutionSession": old}})
+        await queues.commit()
+        children = queues[qid].QueueItem
+        uid = children.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+        await children.commit()
+        items.append(children[uid])
+    await migrate_execution_sessions(Config)
+    assert [item.Info.ExecutionSession for item in items] == ["main", "child_session"]
+    assert scripts[sid].execution_session.target == "child_session"
+    assert setting.DesktopSession.Targets == []
+
+
+def test_worker_services_before_real_adapter_import(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    paths = [root, root / "plugins/auto_mas_core/src"]
+    code = """
+from app.execution_session.services import WorkerServices, install_worker_services
+services = WorkerServices(*(object() for _ in range(7)))
+install_worker_services(services)
+import auto_mas_core
+import app.core
+from app.models.config import ScriptEntry, UserEntry
+from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
+from app.task.user_expander import UserExpander
+
+class SampleUser(UserEntry):
+    pass
+
+class SampleScript(ScriptEntry):
+    pass
+
+class SampleExpander(UserExpander):
+    pass
+
+class SamplePlugin(ScriptAdapterPlugin):
+    script_type_key = "Sample"
+    decl = ScriptTypeDecl(
+        script_type=SampleScript,
+        user_type=SampleUser,
+        expander_class=SampleExpander,
+    )
+
+assert issubclass(SamplePlugin.decl.script_type, ScriptEntry)
+assert auto_mas_core.Config is services.config is app.core.Config
+assert auto_mas_core.Publisher is services.publisher is app.core.Publisher
+assert auto_mas_core.History is services.history is app.core.History
+assert app.core.Notify is services.notify
+assert app.core.GameManager is services.game_manager
+assert app.core.Downloads is services.downloads
+assert app.core.GameMaintenance is services.game_maintenance
+from app.execution_session.errors import SessionUnsupported
+for name in ("MainTimer", "TaskManager", "ChangeGate", "MCP", "Power"):
+    try:
+        getattr(app.core, name)
+    except SessionUnsupported:
+        pass
+    else:
+        raise AssertionError(name)
+"""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join([*map(str, paths), env.get("PYTHONPATH", "")])
+    subprocess.run(
+        [sys.executable, "-c", code], cwd=tmp_path, env=env, check=True, timeout=30
+    )
+    assert not (tmp_path / "config").exists()
+    assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["script", "user"])
+async def test_real_l3_replays_validation_failure(
+    scheduler, tmp_path, monkeypatch, stage
+):
+    import importlib
+    import os
+    import sys
+    from contextlib import nullcontext
+    from dataclasses import replace
+    from unittest.mock import AsyncMock, Mock
+    from uuid import uuid4
+
+    from app.core import Config, Notify, Plugin
+    from app.core.task_manager import _TaskManager
+    from app.models.task import TaskItem, TaskUserItem
+    from app.task import script_expander
+
+    module_name = f"synthetic_l3_adapter_{uuid4().hex}"
+    (tmp_path / f"{module_name}.py").write_text(
+        """from pathlib import Path
+from pydantic import Field
+from app.config import ConfigCollection, ConfigGroup, collection
+from app.models.config import ScriptEntry, UserEntry
+from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
+from app.task.mode_worker import AutoProxyWorker
+from app.task.user_expander import UserExpander
+
+
+class SyntheticUserConfig(UserEntry):
+    pass
+
+
+class SyntheticScriptConfig(ScriptEntry):
+    class ExtraInfo(ConfigGroup):
+        RootPath: str = ""
+
+    Info: ExtraInfo = Field(default_factory=ExtraInfo)
+    users: ConfigCollection[SyntheticUserConfig] = collection(SyntheticUserConfig)
+
+
+class SyntheticWorker(AutoProxyWorker):
+    async def check(self) -> str | None:
+        exe = Path(self.expander.script_config.Info.RootPath) / "synthetic_app.exe"
+        if not exe.exists():
+            return f"缺少可执行文件：{exe.name}"
+        return None
+
+    async def main_logic(self) -> None:
+        await self.user_info.set_state(status="完成")
+
+
+class SyntheticExpander(UserExpander):
+    async def check(self) -> str | None:
+        if not self.script_config.Info.RootPath:
+            return "未配置安装目录"
+        return None
+
+    def build_worker(self, user, config, *, device):
+        return SyntheticWorker(self, user, config, device=device)
+
+    async def finish(self) -> None:
+        from app.core import Notify
+        from app.models.notification.report import TaskResultReport
+
+        await Notify.push_proxy_result(
+            title="SyntheticL3",
+            report=TaskResultReport(
+                start_time="2026-01-01 00:00:00",
+                end_time="2026-01-01 00:00:01",
+                completed_count=0,
+                uncompleted_count=1,
+                result="异常",
+            ),
+            task_info=self.task_info,
+        )
+
+
+class PLUGIN(ScriptAdapterPlugin):
+    script_type_key = "SyntheticL3"
+    decl = ScriptTypeDecl(
+        script_type=SyntheticScriptConfig,
+        user_type=SyntheticUserConfig,
+        expander_class=SyntheticExpander,
+        execution_session_check=lambda config, ctx: None,
+    )
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    adapter_module = importlib.import_module(module_name)
+    PLUGIN = adapter_module.PLUGIN
+
+    class LocalWorker(Child):
+        async def spawn_worker(self, session, *, worker_spec):
+            env = os.environ.copy()
+            root = worker_spec.source_root
+            env["PYTHONPATH"] = os.pathsep.join(
+                [
+                    str(tmp_path),
+                    str(root),
+                    str(root / "plugins/auto_mas_core/src"),
+                    env.get("PYTHONPATH", ""),
+                ]
+            )
+            # 保留本地测试的协议管道，模拟 pythonw 下插件没有控制台日志流。
+            command = ["-m", "app.execution_session.worker_entry"]
+            if stage == "user":
+                command = [
+                    "-c",
+                    "import sys; sys.stderr = None; "
+                    "from app.execution_session.worker_entry import main; main()",
+                ]
+            process = await asyncio.create_subprocess_exec(
+                worker_spec.python,
+                *command,
+                "--execution-worker",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                cwd=worker_spec.cwd,
+                env=env,
+            )
+            process.session = session
+            return process
+
+    try:
+        manager = ExecutionSessionManager()
+        provider = LocalWorker()
+        provider.ready.set()
+        manager.register(provider)
+        monkeypatch.setattr(script_expander, "sessions", manager)
+        monkeypatch.setattr(Config, "work_path", tmp_path / "work")
+        decl = replace(PLUGIN.decl, execution_session_check=lambda config, ctx: None)
+        monkeypatch.setattr(
+            Plugin,
+            "execution_adapter",
+            lambda entry: nullcontext((decl, module_name)),
+        )
+        monkeypatch.setattr(Plugin, "check_prefetch", decl.prefetch_check)
+        (tmp_path / "work").mkdir()
+        (tmp_path / "game").mkdir()
+        payload = (
+            {"Info": {"RootPath": str(tmp_path / "game")}} if stage == "user" else {}
+        )
+        entry = PLUGIN.decl.script_type.build(uid=uuid4(), payload=payload)
+        await entry.activate()
+        monkeypatch.setattr(Config, "ScriptConfig", {str(entry.uid): entry})
+        task = TaskItem.build()
+        await task.activate()
+        sid = task.scripts.add(
+            TaskScriptItem,
+            payload={
+                "info": {
+                    "script_id": str(entry.uid),
+                    "script_type": PLUGIN.script_type_key,
+                    "execution_session": child,
+                }
+            },
+        )
+        await task.scripts.commit()
+        script = task.scripts[sid]
+        account = entry.users.add(PLUGIN.decl.user_type)
+        disabled = entry.users.add(
+            PLUGIN.decl.user_type, payload={"info": {"enabled": False}}
+        )
+        await entry.users.commit()
+        uid = script.users.add(
+            TaskUserItem, payload={"info": {"user_id": str(account)}}
+        )
+        skip = script.users.add(
+            TaskUserItem, payload={"info": {"user_id": str(disabled)}}
+        )
+        await script.users.commit()
+        from app.models.notification.channel import DispatchResult
+
+        report = AsyncMock(return_value=DispatchResult(queued=True))
+        monkeypatch.setattr(Notify, "push_proxy_result", report)
+        expander = script_expander.ScriptExpander(
+            task, _TaskManager(plugin_expander=Mock(side_effect=AssertionError))
+        )
+        await asyncio.wait_for(expander._run_script(script), 30)
+        assert not entry.is_locked
+        assert (await manager.request_close(child)).closed
+        if stage == "user":
+            assert script.users[skip].status == "跳过", (
+                script.status,
+                script.current.log,
+                script.users[uid].status,
+                report.await_count,
+                provider.calls,
+            )
+            assert not entry.users[account].is_locked
+            assert not entry.users[disabled].is_locked
+        assert script.status == "异常"
+        assert script.users[uid].status == "异常"
+        reason = script.users[uid].iter_history_logs()[0][1].status
+        assert ("安装目录" if stage == "script" else "synthetic_app.exe") in reason
+        assert report.await_args.kwargs["task_info"] is task
+    finally:
+        sys.modules.pop(module_name, None)
+
+
+@pytest.mark.asyncio
+async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write():
+    from uuid import uuid4
+
+    from pydantic import Field
+
+    from app.config import ConfigCollection, ConfigGroup, collection, config_manager
+    from app.execution_session.remote_runner import RemoteL3Runner
+    from app.execution_session.rpc_bridge import Accounts
+    from app.models.config import UserEntry
+    from app.models.task import TaskUserItem
+
+    class PatchUserConfig(UserEntry):
+        class ExtraInfo(ConfigGroup):
+            Name: str = ""
+            RemainedDay: int = 1
+
+        class ExtraData(ConfigGroup):
+            ProxyTimes: int = 0
+
+        Info: ExtraInfo = Field(default_factory=ExtraInfo)
+        Data: ExtraData = Field(default_factory=ExtraData)
+
+    class PatchScriptConfig(ScriptEntry):
+        users: ConfigCollection[PatchUserConfig] = collection(PatchUserConfig)
+
+    entry = PatchScriptConfig.build(uid=uuid4())
+    await entry.activate()
+    account = entry.users.add(PatchUserConfig, payload={"Info": {"RemainedDay": 1}})
+    await entry.users.commit()
+    script = TaskScriptItem.build()
+    await script.activate()
+    uid = script.users.add(TaskUserItem, payload={"info": {"user_id": str(account)}})
+    await script.users.commit()
+    runner = RemoteL3Runner(script, entry)
+
+    from contextvars import copy_context
+
+    host_context = copy_context()
+
+    class Loopback:
+        statistics = set()
+
+        async def call(self, method, **data):
+            assert not config_manager.in_transaction
+            return await asyncio.create_task(
+                runner.dispatch(method, data), context=host_context
+            )
+
+    async with asyncio.timeout(5):
+        async with Accounts(Loopback(), PatchUserConfig).open(
+            script.users[uid]
+        ) as user:
+            assert entry.users[account].is_locked
+            async with config_manager.transaction():
+                user.Info.RemainedDay = 0
+                user.Data.ProxyTimes = 2
+                await user.commit()
+                assert entry.users[account].Info.RemainedDay == 1
+            assert entry.users[account].Info.RemainedDay == 0
+            assert entry.users[account].Data.ProxyTimes == 2
+            with pytest.raises(SessionUnavailable):
+                await runner.dispatch(
+                    "patch_user",
+                    {"uid": str(uid), "patch": {"Info": {"Name": "other"}}},
+                )
+    assert not entry.users[account].is_locked
+    with pytest.raises(SessionUnavailable):
+        await runner.dispatch(
+            "patch_user", {"uid": str(uid), "patch": {"Data": {"ProxyTimes": 0}}}
+        )
+
+
+@pytest.mark.asyncio
+async def test_group_lock_rolls_back_busy_prefix_and_releases_after_failure():
+    from uuid import uuid4
+
+    from app.config import ConfigCollection, collection
+    from app.execution_session.remote_runner import RemoteL3Runner
+    from app.execution_session.rpc_bridge import Accounts
+    from app.models.config import UserEntry
+    from app.models.task import TaskUserItem
+
+    class GroupUserConfig(UserEntry):
+        pass
+
+    class GroupScriptConfig(ScriptEntry):
+        users: ConfigCollection[GroupUserConfig] = collection(GroupUserConfig)
+
+    entry = GroupScriptConfig.build(uid=uuid4())
+    await entry.activate()
+    accounts = [entry.users.add(GroupUserConfig) for _ in range(2)]
+    await entry.users.commit()
+    script = TaskScriptItem.build()
+    await script.activate()
+    users = [
+        script.users.add(TaskUserItem, payload={"info": {"user_id": str(key)}})
+        for key in accounts
+    ]
+    await script.users.commit()
+    runner = RemoteL3Runner(script, entry)
+    held = entry.users[accounts[1]]
+    ticket = await held.lock_x()
+    try:
+        assert (
+            await runner.dispatch("try_group", {"uids": list(map(str, users))})
+            == "busy"
+        )
+        assert not entry.users[accounts[0]].is_locked
+    finally:
+        await held.unlock(ticket)
+
+    class Local:
+        statistics = set()
+
+        async def call(self, method, **data):
+            return await runner.dispatch(method, data)
+
+    with pytest.raises(RuntimeError, match="stop"):
+        async with Accounts(Local(), GroupUserConfig).group(
+            tuple(script.users.values())
+        ) as group:
+            assert set(group) == set(map(str, accounts))
+            assert all(item.is_locked for item in entry.users.values())
+            with pytest.raises(SessionUnavailable):
+                await runner.dispatch("used_slots", {"users": [str(uuid4())]})
+            raise RuntimeError("stop")
+    assert all(not item.is_locked for item in entry.users.values())
+
+
+@pytest.mark.asyncio
+async def test_worker_download_keeps_one_reference_until_l3_exit(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from app.core import Downloads
+    from app.execution_session.remote_runner import RemoteL3Runner
+    from app.execution_session.rpc_bridge import WorkerDownloads
+    from app.models.schema import DownloadRequest, DownloadSnapshot
+
+    script = TaskScriptItem.build()
+    await script.activate()
+    entry = ScriptEntry.build()
+    await entry.activate()
+    runner = RemoteL3Runner(script, entry)
+    request = DownloadRequest(url="https://example.invalid/test", key="file")
+    monkeypatch.setattr(Downloads, "request", Mock(return_value=True))
+    monkeypatch.setattr(Downloads, "release", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        Downloads,
+        "query",
+        Mock(
+            return_value=DownloadSnapshot(
+                url=request.url,
+                key=request.key,
+                identity_type="null",
+                identity=None,
+                state="succeeded",
+                path="ready",
+            )
+        ),
+    )
+
+    class Local:
+        async def call(self, method, **data):
+            return await runner.dispatch(method, data)
+
+    async with runner._cleanup:
+        assert (await WorkerDownloads(Local()).wait(request)).path == "ready"
+        Downloads.release.assert_not_awaited()
+    Downloads.release.assert_awaited_once_with(
+        "file", owner=runner._download_owner, scoped=True
+    )
+
+
+def test_fatal_download_cancellation_keeps_its_type():
+    from io import BytesIO
+
+    from app.execution_session.protocol import (
+        check_terminal,
+        encode,
+        read_frame,
+        terminal,
+    )
+    from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+
+    stream = BytesIO(encode(terminal(FluxdownCancelUnconfirmed("未停写"), True)))
+    with pytest.raises(FluxdownCancelUnconfirmed, match="未停写"):
+        check_terminal(read_frame(stream))
+
+
+@pytest.mark.asyncio
+async def test_disconnect_during_account_cleanup_does_not_wait_for_reply(monkeypatch):
+    from io import BytesIO
+
+    from app.execution_session import worker_entry
+    from app.execution_session.rpc_bridge import Bridge
+
+    bridge = Bridge(BytesIO(), BytesIO())
+    running = asyncio.Event()
+    cleaned = asyncio.Event()
+
+    async def eof():
+        await running.wait()
+        raise EOFError
+
+    async def execute(request, connection):
+        running.set()
+        try:
+            await connection.call("acquire")
+        finally:
+            with pytest.raises(SessionUnavailable):
+                await connection.call("release")
+            cleaned.set()
+
+    monkeypatch.setattr(worker_entry, "execute", execute)
+    monkeypatch.setattr(bridge, "read", eof)
+    await asyncio.wait_for(worker_entry.serve({}, bridge), 3)
+    assert cleaned.is_set()
+
+
+@pytest.mark.asyncio
+async def test_temporary_child_is_per_item_and_never_changes_defaults(
+    scheduler, monkeypatch
+):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from uuid import UUID
+
+    from app.api.desktop_session import TemporaryStart, temporary_start
+    from app.config import ConfigCollection, config_manager
+    from app.core import Config, Plugin
+    from app.execution_session import temporary
+    from app.execution_session.temporary import launch, preview
+    from app.models.config import GeneralConfig, QueueConfig
+    from app.models.task import TaskMode
+    from app.task.script_expander import ScriptExpander
+
+    manager, _, queues, _ = scheduler
+    monkeypatch.setattr("app.core.TaskManager", manager)
+    scripts = ConfigCollection.build([ScriptEntry, GeneralConfig])
+    monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    await scripts.activate()
+    supported = scripts.add(ScriptEntry)
+    general = scripts.add(GeneralConfig)
+    await scripts.commit()
+    qid = queues.add(QueueConfig)
+    await queues.commit()
+    items = queues[qid].QueueItem
+    for sid in [supported, general, supported]:
+        items.add(
+            QueueItem,
+            payload={"Info": {"ScriptId": str(sid), "ExecutionSession": "main"}},
+        )
+    await items.commit()
+    decl = SimpleNamespace(execution_session_reason=AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        Plugin, "execution_adapter", lambda entry: nullcontext((decl, "test"))
+    )
+    monkeypatch.setattr(ScriptExpander, "_run_script", AsyncMock())
+    rows = await preview(qid)
+    assert [row.reason for row in rows] == [None, "unsupported_config", None]
+
+    async def sessions_for(uid):
+        run = manager.task_handler[uid]
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+        return [s.info.execution_session.kind for s in run.task_info.script_list]
+
+    assert await launch(general, set()) is None
+    assert await sessions_for(await launch(qid, set())) == [
+        "child_session",
+        "child_session",
+    ]
+    allowed = {(rows[1].item_id, general)}
+    assert await sessions_for(await launch(qid, allowed)) == [
+        "child_session",
+        "main",
+        "child_session",
+    ]
+    assert await sessions_for(await launch(supported, set())) == ["child_session"]
+
+    # 主桌面专用派发只运行确认过的项目，不会附带当前可在分身执行的项目。
+    batch = await temporary_start(
+        TemporaryStart(targets=[qid], confirmedMain=allowed, mainOnly=True)
+    )
+    result = batch["results"][0]
+    assert result["executionSession"] == "main"
+    assert await sessions_for(UUID(result["taskId"])) == ["main"]
+    with monkeypatch.context() as changed:
+        changed.setattr(temporary, "query_task_reason", AsyncMock(return_value=None))
+        assert await launch(qid, allowed, main_only=True) is None
+    normal = await manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}})
+    assert await sessions_for(normal) == ["main"] * 3
+    assert scripts[supported].execution_session.target == "main"
+    assert all(item.Info.ExecutionSession == "main" for item in items.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_child_prompt_has_one_owner_and_rejects_late_answers(monkeypatch, cancel):
+    from unittest.mock import AsyncMock
+
+    from app.core import Publisher
+    from app.execution_session.child_session.provider import ChildSessionProvider
+
+    provider = ChildSessionProvider()
+    prompt = asyncio.Event()
+
+    async def report(**message):
+        if message["data"]["state"] == "waiting_takeover":
+            prompt.set()
+
+    monkeypatch.setattr(Publisher, "send", report)
+    monkeypatch.setattr(provider, "_shutdown", AsyncMock())
+
+    async def connect(target, deadline, mode):
+        await provider._ask("waiting_takeover", deadline, "existing_child_session")
+        return ReadySession(target, 2, "test", 1)
+
+    monkeypatch.setattr(provider, "_connect", connect)
+    stop = asyncio.Event()
+    task = asyncio.create_task(provider.ensure_ready(child, cancel_event=stop))
+    await asyncio.wait_for(prompt.wait(), 2)
+    uid = provider.prompt["id"]
+    if cancel:
+        stop.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        provider._shutdown.assert_awaited_once()
+    else:
+        provider.respond(uid, "")
+        assert (await task).session_id == 2
+    assert provider.prompt is None
+    with pytest.raises(SessionUnavailable):
+        provider.respond(uid, "")
+
+
+def test_notification_content_roundtrip_without_channel_configuration():
+    import json
+
+    from app.execution_session.rpc_bridge import pack_payload, unpack_payload
+    from app.models.notification import (
+        NotificationImage,
+        NotificationSummary,
+        NotifyPayload,
+    )
+
+    payload = NotifyPayload(
+        title="任务",
+        text="统计",
+        summary=NotificationSummary("摘要"),
+        images=(NotificationImage("test", data=b"test"),),
+    )
+    assert unpack_payload(json.loads(json.dumps(pack_payload(payload)))) == payload
+
+
+@pytest.mark.asyncio
+async def test_pending_connection_times_out_and_dismisses_prompt(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.core import Publisher
+    from app.execution_session.child_session.provider import ChildSessionProvider
+
+    provider = ChildSessionProvider()
+    # 发布登录请求后显式推进超时，确保慢机器上也能先进入弹窗等待。
+    deadline = asyncio.timeout(None)
+
+    async def expire_when_prompted(**kwargs):
+        if kwargs["data"]["state"] == "waiting_auth":
+            deadline.reschedule(asyncio.get_running_loop().time())
+
+    send = AsyncMock(side_effect=expire_when_prompted)
+    monkeypatch.setattr(Publisher, "send", send)
+    monkeypatch.setattr(asyncio, "timeout", lambda seconds: deadline)
+
+    async def connect(target, deadline, mode):
+        await provider._ask("waiting_auth", deadline, "password_required")
+
+    monkeypatch.setattr(provider, "_connect", connect)
+    with pytest.raises(TimeoutError):
+        await provider.ensure_ready(child)
+    assert provider.prompt is None
+    assert [c.kwargs["data"]["state"] for c in send.await_args_list] == [
+        "waiting_auth",
+        "idle",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_ppid", [False, True])
+@pytest.mark.parametrize("denied", [False, True])
+async def test_worker_identity_psutil_error_cleans_up(
+    monkeypatch, tmp_path, at_ppid, denied
+):
+    import os
+    from io import BytesIO
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    import psutil
+
+    from app.execution_session import WorkerLaunchSpec, remote_runner
+    from app.execution_session.protocol import encode, read_frame
+    from app.models.task import TaskItem
+
+    root = TaskItem.build()
+    await root.activate()
+    sid = root.scripts.add(
+        TaskScriptItem, payload={"info": {"execution_session": child}}
+    )
+    await root.scripts.commit()
+    script = root.scripts[sid]
+    entry = ScriptEntry.build()
+    await entry.activate()
+    runner = remote_runner.RemoteL3Runner(script, entry)
+    reader = asyncio.StreamReader()
+
+    def reply(data):
+        hello = read_frame(BytesIO(data))
+        assert hello["type"] == "hello"
+        reader.feed_data(encode({**hello, "type": "ready", "pid": 42}))
+
+    writer = SimpleNamespace(write=reply, drain=AsyncMock(), close=Mock())
+    session = ReadySession(child, 7, "test", 1)
+    process = SimpleNamespace(
+        pid=41,
+        session=session,
+        stdout=reader,
+        stdin=writer,
+        wait=AsyncMock(return_value=0),
+        terminate=AsyncMock(),
+    )
+    lease = SimpleNamespace(
+        session=session, spawn_worker=AsyncMock(return_value=process)
+    )
+    monkeypatch.setattr(runner.games, "reserve", AsyncMock(return_value=None))
+    release = AsyncMock()
+    monkeypatch.setattr(runner.games, "release", release)
+    monkeypatch.setattr(remote_runner, "os", SimpleNamespace(name="nt", path=os.path))
+    error = psutil.AccessDenied(42) if denied else psutil.NoSuchProcess(42)
+    probe = (
+        Mock(side_effect=error)
+        if not at_ppid
+        else Mock(return_value=SimpleNamespace(ppid=Mock(side_effect=error)))
+    )
+    monkeypatch.setattr(remote_runner.psutil, "Process", probe)
+    spec = WorkerLaunchSpec(tmp_path / "python", tmp_path, tmp_path, tmp_path, tmp_path)
+
+    with pytest.raises(SessionUnavailable, match="子进程身份或协议版本不符"):
+        await runner.run(lease, "test_worker", spec)
+    writer.close.assert_called_once()
+    process.wait.assert_awaited_once()
+    release.assert_awaited_once_with("script")
+
+
+@pytest.mark.asyncio
+async def test_worker_accounts_mount_and_unmount_on_script_users(monkeypatch):
+    from uuid import uuid4
+
+    from pydantic import Field
+
+    from app.config import ConfigCollection, ConfigGroup, collection, config_manager
+    from app.core import Config
+    from app.execution_session.remote_runner import RemoteL3Runner
+    from app.execution_session.rpc_bridge import Accounts
+    from app.models.config import UserEntry
+    from app.models.config.game import GameDeviceEntry, GameEntry
+    from app.models.task import TaskUserItem
+    from app.task.game import game_device_id, game_target_id
+
+    games = ConfigCollection.build([GameEntry])
+    await games.activate()
+    game_uid = games.add(GameEntry)
+    await games.commit()
+    device_uid = games[game_uid].devices.add(GameDeviceEntry)
+    await games[game_uid].devices.commit()
+    monkeypatch.setitem(config_manager._collections, "games", games)
+    monkeypatch.setattr(Config, "GameConfig", games)
+
+    class MountedUser(UserEntry):
+        pass
+
+    class MountedScript(ScriptEntry):
+        class GameFields(ConfigGroup):
+            Enabled: bool = Field(default=True)
+
+        Game: GameFields = Field(default_factory=GameFields)
+        users: ConfigCollection[MountedUser] = collection(MountedUser)
+
+    host_script = MountedScript.build(uid=uuid4())
+    await host_script.activate()
+    first = host_script.users.add(MountedUser)
+    second = host_script.users.add(MountedUser)
+    await host_script.users.commit()
+
+    worker_script = MountedScript.build(
+        uid=host_script.uid,
+        payload={
+            "game": {"game_id": str(game_uid), "device_id": str(device_uid)},
+            "Game": {"Enabled": True},
+        },
+    )
+    await worker_script.activate()
+
+    collection_events = []
+
+    @worker_script.users.connect(phase="runtime")
+    def record_event(sender, event):
+        collection_events.append(event.kind)
+
+    script = TaskScriptItem.build()
+    await script.activate()
+    u1 = script.users.add(TaskUserItem, payload={"info": {"user_id": str(first)}})
+    script.users.add(TaskUserItem, payload={"info": {"user_id": str(second)}})
+    await script.users.commit()
+    runner = RemoteL3Runner(script, host_script)
+
+    class Loopback:
+        statistics = set()
+
+        async def call(self, method, **data):
+            return await runner.dispatch(method, data)
+
+    accounts = Accounts(Loopback(), MountedUser, script_entry=worker_script)
+    async with accounts.open(script.users[u1]) as mounted:
+        assert mounted is not None
+        assert mounted.parent is worker_script.users
+        assert mounted.parent.parent is worker_script
+        assert worker_script.users[first] is mounted
+        assert mounted.parent.parent.Game.Enabled is True
+        mounted.game.game_id = "@parent"
+        await mounted.commit()
+        assert game_target_id(mounted) == str(game_uid)
+        assert game_device_id(mounted) == str(device_uid)
+    assert first not in worker_script.users
+    assert mounted.parent is None
+
+    with pytest.raises(RuntimeError, match="batch-fail"):
+        async with accounts.group(tuple(script.users.values())) as group:
+            assert set(group) == {str(first), str(second)}
+            for uid_key, entry in group.items():
+                assert entry.parent is worker_script.users
+                assert entry.parent.parent is worker_script
+                assert worker_script.users[uid_key] is entry
+            raise RuntimeError("batch-fail")
+
+    assert len(worker_script.users) == 0
+    assert all(not item.is_locked for item in host_script.users.values())
+    assert collection_events == []
+
+
+@pytest.fixture
+def worker_test_secret_provider(monkeypatch):
+    """只替换系统加解密；仍执行加密字段、序列化及脱敏逻辑。"""
+    from app.utils.common import security
+
+    monkeypatch.setattr(security, "dpapi_encrypt", lambda value: value.encode().hex())
+    monkeypatch.setattr(
+        security, "dpapi_decrypt", lambda value: bytes.fromhex(value).decode()
+    )
+
+
+@pytest.mark.asyncio
+async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
+    tmp_path, worker_test_secret_provider
+):
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from app.execution_session.remote_runner import (
+        sanitize_global_setting,
+        sanitize_proxy_address,
+    )
+    from app.models.config import GlobalConfig
+    from app.models.config.queue import Webhook
+
+    setting = GlobalConfig.build(
+        payload={
+            "Function": {"IfSilence": True},
+            "Update": {
+                "GitHubMirror": "Off",
+                "MirrorChyanCDK": "cdk-top-secret-value",
+                "ProxyAddress": "http://alice:hunter2@127.0.0.1:7890",
+            },
+            "Notify": {
+                "IfSendStatistic": True,
+                "AuthorizationCode": "mail-auth-secret",
+                "CMCCNewMsgApiKey": "cmcc-api-secret",
+                "KoishiToken": "koishi-token-secret",
+                "ServerChanKey": "serverchan-secret-key",
+                "OpenClawQQClientSecret": "qq-client-secret",
+                "FromAddress": "from-secret@example.invalid",
+                "ToAddress": "to-secret@example.invalid",
+            },
+            "Replay": {"Password": "obs-password-secret"},
+            "Data": {
+                "ShareAppearanceUploads": '{"u": {"a": {"fileKey": "share-secret"}}}'
+            },
+        }
+    )
+    await setting.activate()
+    setting.Notify_CustomWebhooks.add(
+        Webhook,
+        payload={
+            "Data": {
+                "Url": "https://hooks.example.invalid/webhook-secret-token",
+                "Headers": '{"Authorization": "Bearer webhook-secret"}',
+            }
+        },
+    )
+    await setting.Notify_CustomWebhooks.commit()
+
+    sanitized = sanitize_global_setting(setting)
+    assert "MirrorChyanCDK" not in sanitized["Update"]
+    assert "Password" not in sanitized["Replay"]
+    serialized = json.dumps(sanitized, ensure_ascii=False)
+    for secret in (
+        "cdk-top-secret-value",
+        "alice",
+        "hunter2",
+        "mail-auth-secret",
+        "cmcc-api-secret",
+        "koishi-token-secret",
+        "serverchan-secret-key",
+        "qq-client-secret",
+        "from-secret@example.invalid",
+        "to-secret@example.invalid",
+        "obs-password-secret",
+        "share-secret",
+        "webhook-secret-token",
+        "webhook-secret",
+    ):
+        assert secret not in serialized
+
+    assert sanitized["Function"]["IfSilence"] is True
+    assert sanitized["Update"]["GitHubMirror"] == "Off"
+    assert sanitized["Update"]["ProxyAddress"] == ""
+    assert sanitized["Notify"]["IfSendStatistic"] is True
+    assert sanitize_proxy_address("http://alice:hunter2@127.0.0.1:7890") is None
+    assert sanitize_proxy_address("127.0.0.1:7890") == "http://127.0.0.1:7890"
+    assert (
+        sanitize_proxy_address("socks5://127.0.0.1:1080") == "socks5://127.0.0.1:1080"
+    )
+
+    root = Path(__file__).resolve().parents[2]
+    paths = [root, root / "plugins/auto_mas_core/src"]
+    code = f"""
+import asyncio
+from pathlib import Path
+from app.execution_session.worker_entry import _build_worker_config
+from app.execution_session.services import WorkerServices, install_worker_services
+from app.models.config import GlobalConfig
+
+request = {{
+    "paths": {{
+        "source_root": {str(tmp_path / "src")!r},
+        "work_path": {str(tmp_path / "work")!r},
+        "data_path": {str(tmp_path / "data")!r},
+        "cwd": {str(tmp_path)!r},
+        "config_path": {str(tmp_path / "work" / "config")!r},
+        "resource_path": {str(tmp_path / "src" / "res")!r},
+    }},
+    "version": "v5.10.0-test",
+    "proxy": "http://127.0.0.1:7890",
+    "setting": {sanitized!r},
+}}
+config = _build_worker_config(request)
+install_worker_services(
+    WorkerServices(
+        config=config,
+        publisher=object(),
+        history=object(),
+        notify=object(),
+        game_manager=None,
+        game_maintenance=object(),
+        downloads=object(),
+    )
+)
+from auto_mas_core import Config
+
+async def check():
+    config.setting = GlobalConfig.build(payload=request["setting"])
+    await config.setting.activate()
+    await config.setting.lock_s()
+    assert Config.source_path == Path(request["paths"]["source_root"])
+    assert Config.config_path == Path(request["paths"]["config_path"])
+    assert Config.resource_path == Path(request["paths"]["resource_path"])
+    assert Config.VERSION == "v5.10.0-test"
+    assert Config.proxy == "http://127.0.0.1:7890"
+    assert Config.proxy_url == "http://127.0.0.1:7890"
+    assert Config.setting.Function.IfSilence is True
+    assert Config.setting.Update.MirrorChyanCDK == ""
+    assert Config.setting.Notify.ServerChanKey == ""
+    assert Config.setting.Replay.Password == ""
+    assert len(Config.setting.Notify_CustomWebhooks) == 0
+    try:
+        Config.setting.Function.IfSilence = False
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Config.setting should be read-only")
+
+asyncio.run(check())
+"""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join([*map(str, paths), env.get("PYTHONPATH", "")])
+    subprocess.run(
+        [sys.executable, "-c", code], cwd=tmp_path, env=env, check=True, timeout=30
+    )
+
+
+@pytest.mark.asyncio
+async def test_worker_plugin_services_assembly_and_host_guard(
+    tmp_path, monkeypatch, worker_test_secret_provider
+):
+    import importlib
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    from uuid import uuid4
+
+    from app.core import Plugin
+    from app.execution_session import mirror
+    from app.execution_session.remote_runner import collect_service_plugins
+    from app.models.config import PluginRecord
+    from app.models.task import TaskItem
+    from app.plugin.types import PluginState
+
+    plugin_mod = tmp_path / "demo_service_plugins.py"
+    plugin_mod.write_text(
+        """
+from typing import Annotated
+from pydantic import Field
+from auto_mas_core import (
+    ConfigCollection,
+    ConfigGroup,
+    ExtensionPlugin,
+    Plugin,
+    PluginConfig,
+    ScriptAdapterPlugin,
+    ScriptEntry,
+    ScriptTypeDecl,
+    TaskMode,
+    UserEntry,
+    UserExpander,
+    collection,
+    encrypted,
+)
+from auto_mas_core.plugin import services as plugin_services
+from app.execution_session.errors import SessionUnsupported
+
+SLOT = {"resolver": None}
+TEARDOWN_LOG = []
+
+
+class UpstreamCfg(PluginConfig):
+    class InfoFields(ConfigGroup):
+        endpoint: str = Field(default="https://example.invalid")
+        api_token: Annotated[str, encrypted()] = Field(default="")
+
+    info: InfoFields = Field(default_factory=InfoFields)
+
+
+class UpstreamPlugin(ExtensionPlugin):
+    config_class = UpstreamCfg
+    provides_services = {"demo.upstream.v1.ping": "ping"}
+
+    def ping(self):
+        return (self.config.info.endpoint, self.config.info.api_token)
+
+    async def on_teardown(self):
+        TEARDOWN_LOG.append("upstream")
+
+
+class DownstreamEnginePlugin(ExtensionPlugin):
+    requires = ("demo.script.v1.contract",)
+    provides_services = {"demo.engine.v1.run": "run_engine"}
+
+    async def on_enable(self):
+        self.run_engine = lambda value: f"engine:{value}"
+
+    async def on_teardown(self):
+        TEARDOWN_LOG.append("engine")
+
+
+class DemoUser(UserEntry):
+    pass
+
+
+class DemoScript(ScriptEntry):
+    users: ConfigCollection[DemoUser] = collection(DemoUser)
+
+
+class DemoExpander(UserExpander):
+    async def main_task(self):
+        assert SLOT["resolver"] is not None
+        assert SLOT["resolver"].require("demo.upstream.v1.ping")() == (
+            "https://service.example",
+            "",
+        )
+        assert Plugin.services.get("demo.engine.v1.run")("ok") == "engine:ok"
+        assert "demo.script.v1.contract" in plugin_services.list_services()
+        assert Plugin.script_decl(self.script_config) is DemoScriptPlugin.decl
+        for forbidden in (
+            "install",
+            "enable",
+            "disable",
+            "uninstall",
+            "reload",
+            "load",
+            "unload",
+            "http",
+        ):
+            try:
+                getattr(Plugin, forbidden)
+            except SessionUnsupported:
+                pass
+            else:
+                raise AssertionError(f"Plugin.{forbidden} should be blocked")
+        for forbidden in ("register", "unregister", "unregister_owner", "seal"):
+            try:
+                getattr(Plugin.services, forbidden)
+            except SessionUnsupported:
+                pass
+            else:
+                raise AssertionError(f"Plugin.services.{forbidden} should be blocked")
+
+    def build_worker(self, user, config, *, device):
+        raise NotImplementedError
+
+
+class DemoScriptPlugin(ScriptAdapterPlugin):
+    script_type_key = "DemoServiceScript"
+    requires = ("demo.upstream.v1.ping",)
+    provides_services = {"demo.script.v1.contract": "contract"}
+    decl = ScriptTypeDecl(
+        script_type=DemoScript,
+        user_type=DemoUser,
+        expander_class=DemoExpander,
+        supported_modes=(TaskMode.AUTO_PROXY,),
+    )
+
+    @staticmethod
+    def contract():
+        return 1
+
+    async def on_enable(self):
+        SLOT["resolver"] = self.services
+
+    async def on_teardown(self):
+        SLOT["resolver"] = None
+        TEARDOWN_LOG.append("script")
+""",
+        encoding="utf-8",
+    )
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    demo = importlib.import_module("demo_service_plugins")
+    try:
+        upstream_cfg = demo.UpstreamCfg.build(
+            payload={
+                "info": {
+                    "endpoint": "https://service.example",
+                    "api_token": "plugin-secret-token",
+                }
+            }
+        )
+        await upstream_cfg.activate()
+
+        upstream_rec = PluginRecord.build(
+            uid=uuid4(),
+            payload={
+                "info": {
+                    "plugin_name": "demo_upstream",
+                    "state": PluginState.ENABLED,
+                }
+            },
+        )
+        await upstream_rec.activate()
+        upstream_rec._plugin_cls = demo.UpstreamPlugin
+        upstream_rec._config = upstream_cfg
+
+        script_rec = PluginRecord.build(
+            uid=uuid4(),
+            payload={
+                "info": {
+                    "plugin_name": "demo_script",
+                    "state": PluginState.ENABLED,
+                    "requires": ["demo.upstream.v1.ping"],
+                }
+            },
+        )
+        await script_rec.activate()
+        script_rec._plugin_cls = demo.DemoScriptPlugin
+
+        engine_rec = PluginRecord.build(
+            uid=uuid4(),
+            payload={
+                "info": {
+                    "plugin_name": "demo_engine",
+                    "state": PluginState.ENABLED,
+                    "requires": ["demo.script.v1.contract"],
+                }
+            },
+        )
+        await engine_rec.activate()
+        engine_rec._plugin_cls = demo.DownstreamEnginePlugin
+
+        monkeypatch.setattr(
+            Plugin,
+            "list_plugins",
+            lambda: [upstream_rec, script_rec, engine_rec],
+        )
+        monkeypatch.setattr(
+            Plugin,
+            "registered_script",
+            lambda rec: (
+                (demo.DemoScriptPlugin.script_type_key, demo.DemoScriptPlugin.decl)
+                if rec is script_rec
+                else None
+            ),
+        )
+
+        entry = demo.DemoScript.build(uid=uuid4())
+        await entry.activate()
+        plugin_name, specs = collect_service_plugins(entry)
+        assert plugin_name == "demo_script"
+        assert [(item["name"], item["phase"]) for item in specs] == [
+            ("demo_upstream", "before"),
+            ("demo_engine", "after"),
+        ]
+        assert specs[0]["config"]["info"]["endpoint"] == "https://service.example"
+        assert "api_token" not in specs[0]["config"]["info"]
+
+        task = TaskItem.build()
+        await task.activate()
+        sid = task.scripts.add(
+            TaskScriptItem,
+            payload={
+                "info": {
+                    "script_id": str(entry.uid),
+                    "script_type": demo.DemoScriptPlugin.script_type_key,
+                    "name": "Demo",
+                    "execution_session": child,
+                }
+            },
+        )
+        await task.scripts.commit()
+        tree_snapshot = mirror.snapshot(task.scripts[sid])
+    finally:
+        sys.modules.pop("demo_service_plugins", None)
+
+    root = Path(__file__).resolve().parents[2]
+    import_roots = [
+        str(tmp_path),
+        str(root),
+        str(root / "plugins/auto_mas_core/src"),
+        *[os.path.abspath(p) for p in sys.path if p],
+    ]
+    code = f"""
+import asyncio
+from io import BytesIO
+from app.execution_session import worker_entry
+from app.execution_session.rpc_bridge import Bridge
+
+request = {{
+    "type": "run",
+    "game": None,
+    "global_statistics": False,
+    "plans": {{}},
+    "module": "demo_service_plugins:DemoScriptPlugin",
+    "plugin_name": "demo_script",
+    "service_plugins": {specs!r},
+    "version": "v5.10.0-test",
+    "proxy": None,
+    "setting": {{}},
+    "import_roots": {import_roots!r},
+    "paths": {{
+        "source_root": {str(root)!r},
+        "work_path": {str(tmp_path)!r},
+        "data_path": {str(tmp_path / "data")!r},
+        "cwd": {str(tmp_path)!r},
+    }},
+    "tree": {tree_snapshot!r},
+    "config": {{}},
+}}
+
+async def run():
+    bridge = Bridge(BytesIO(), BytesIO())
+    await worker_entry.execute(request, bridge)
+    import demo_service_plugins
+    assert demo_service_plugins.TEARDOWN_LOG == ["engine", "script", "upstream"]
+
+asyncio.run(run())
+"""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join([*import_roots, env.get("PYTHONPATH", "")])
+    subprocess.run(
+        [sys.executable, "-c", code], cwd=tmp_path, env=env, check=True, timeout=30
+    )
+
+
+@pytest.mark.asyncio
+async def test_slot_idx_patch_allows_non_negative_int_and_rejects_invalid():
+    from typing import Annotated
+    from uuid import uuid4
+
+    from pydantic import Field
+
+    from app.config import ConfigCollection, ConfigGroup, collection, config_manager
+    from app.execution_session.changes import apply_patch
+    from app.execution_session.remote_runner import RemoteL3Runner
+    from app.execution_session.rpc_bridge import Accounts
+    from app.models.config import UserEntry
+    from app.models.task import TaskUserItem
+
+    class SlotUser(UserEntry):
+        class InfoFields(ConfigGroup):
+            Name: str = Field(default="原名")
+            SlotIdx: Annotated[int, Field(ge=-1, le=9999)] = Field(default=-1)
+
+        Info: InfoFields = Field(default_factory=InfoFields)
+
+    class SlotScript(ScriptEntry):
+        users: ConfigCollection[SlotUser] = collection(SlotUser)
+
+    host_script = SlotScript.build(uid=uuid4())
+    await host_script.activate()
+    account = host_script.users.add(SlotUser)
+    await host_script.users.commit()
+
+    worker_script = SlotScript.build(uid=host_script.uid)
+    await worker_script.activate()
+
+    script = TaskScriptItem.build()
+    await script.activate()
+    uid = script.users.add(TaskUserItem, payload={"info": {"user_id": str(account)}})
+    await script.users.commit()
+    runner = RemoteL3Runner(script, host_script)
+
+    from contextvars import copy_context
+
+    host_context = copy_context()
+
+    class Loopback:
+        statistics = set()
+
+        async def call(self, method, **data):
+            assert not config_manager.in_transaction
+            return await asyncio.create_task(
+                runner.dispatch(method, data), context=host_context
+            )
+
+    loopback = Loopback()
+    async with Accounts(loopback, SlotUser, script_entry=worker_script).open(
+        script.users[uid]
+    ) as user:
+        assert user is not None
+        async with config_manager.transaction():
+            user.Info.SlotIdx = 1001
+            await user.commit()
+        assert host_script.users[account].Info.SlotIdx == 1001
+
+        await loopback.call("patch_user", uid=str(uid), patch={"Info": {"SlotIdx": 0}})
+        assert host_script.users[account].Info.SlotIdx == 0
+
+        for bad_value in (True, False, -1, -5, "1001", 1.5, None, 10000):
+            with pytest.raises(SessionUnavailable):
+                await loopback.call(
+                    "patch_user",
+                    uid=str(uid),
+                    patch={"Info": {"SlotIdx": bad_value}},
+                )
+        with pytest.raises(SessionUnavailable):
+            await loopback.call(
+                "patch_user",
+                uid=str(uid),
+                patch={"Info": {"Name": "越权修改"}},
+            )
+        assert host_script.users[account].Info.Name == "原名"
+
+    plain_user = UserEntry.build(uid=uuid4())
+    await plain_user.activate()
+    with pytest.raises(SessionUnavailable):
+        await apply_patch(plain_user, {"Info": {"SlotIdx": 1001}})
+
+
+@pytest.mark.asyncio
+async def test_record_resource_failure_uses_user_history_rpc_in_worker(monkeypatch):
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from app.core import History
+    from app.execution_session.remote_runner import RemoteL3Runner
+    from app.execution_session.rpc_bridge import Accounts, HistorySession
+    from app.models.config import UserEntry
+    from app.models.task import TaskUserItem
+    from app.task import history_core
+
+    host_script = ScriptEntry.build(uid=uuid4())
+    await host_script.activate()
+    account = host_script.users.add(UserEntry)
+    await host_script.users.commit()
+
+    script = TaskScriptItem.build(payload={"info": {"name": "测试托管"}})
+    await script.activate()
+    uid = script.users.add(
+        TaskUserItem,
+        payload={"info": {"user_id": str(account), "name": "测试账号"}},
+    )
+    await script.users.commit()
+    user = script.users[uid]
+    runner = RemoteL3Runner(script, host_script)
+
+    recorded = []
+
+    async def fake_record(item):
+        recorded.append(item)
+
+    monkeypatch.setattr(History, "record", AsyncMock(side_effect=fake_record))
+
+    class Loopback:
+        statistics = set()
+
+        async def call(self, method, **data):
+            return await runner.dispatch(method, data)
+
+    loopback = Loopback()
+    session = HistorySession(loopback)
+
+    async with Accounts(loopback, UserEntry).open(user):
+        await history_core.record_resource_failure(
+            script,
+            user,
+            stage="账号",
+            error=RuntimeError("设备启动失败"),
+            history=session,
+        )
+        assert len(recorded) == 1
+        assert recorded[0].status == "error"
+        assert recorded[0].username == "测试账号"
+        assert recorded[0].script_name == "测试托管"
+        assert "账号游戏资源准备失败" in recorded[0].message
+        assert "设备启动失败" in recorded[0].message
+        assert recorded[0].attachments == []
+
+        # 子执行器内即使未显式传 history 参数，也走子执行器 HistorySession RPC。
+        monkeypatch.setattr("app.execution_session.services.is_worker", lambda: True)
+        monkeypatch.setattr(history_core, "History", session)
+        await history_core.record_resource_failure(
+            script,
+            user,
+            stage="账号",
+            error=RuntimeError("隐式会话失败"),
+        )
+        assert len(recorded) == 2
+        assert "隐式会话失败" in recorded[1].message
+
+    # 账号租约释放后，历史写入会被宿主拒绝且 record_resource_failure 不抛未捕获异常。
+    await history_core.record_resource_failure(
+        script,
+        user,
+        stage="账号",
+        error=RuntimeError("租约外失败"),
+        history=session,
+    )
+    assert len(recorded) == 2

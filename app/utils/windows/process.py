@@ -9,7 +9,6 @@ from ctypes import wintypes
 from pathlib import Path
 from threading import Lock
 from typing import Any
-from weakref import WeakKeyDictionary
 
 import psutil
 import pywintypes
@@ -22,24 +21,11 @@ import winerror
 
 from app.utils.common.process.runner import ProcessRunner
 from app.utils.common.process.session import (
-    desktop_process_target,
     process_in_scope,
     restricted_session,
 )
 
 from ..contracts.process import ElevatedProcess
-
-_desktop_jobs: WeakKeyDictionary["WindowsTaskProcessJob", int] = WeakKeyDictionary()
-
-
-def desktop_task_processes(session_id: int) -> set[int]:
-    return {
-        pid
-        for job, session in tuple(_desktop_jobs.items())
-        if session == session_id
-        for pid in job.process_ids()
-    }
-
 
 _query_job = ctypes.WinDLL("kernel32", use_last_error=True).QueryInformationJobObject
 _query_job.argtypes = [
@@ -107,8 +93,6 @@ class WindowsTaskProcessJob:
             except BaseException:
                 self.close()
                 raise
-        if (desktop := desktop_process_target.get()) is not None:
-            _desktop_jobs[self] = desktop.session_id
 
     @staticmethod
     def _create_job() -> Any:
@@ -387,16 +371,7 @@ class WindowsProcessPlatform:
     breakaway_flags = subprocess.CREATE_BREAKAWAY_FROM_JOB
 
     async def open_protocol(self, protocol_url: str) -> None:
-        desktop = desktop_process_target.get()
-        if desktop is None:
-            os.startfile(protocol_url)
-            return
-        from app.utils.common.process.scope import current_process_scope
-        from app.utils.windows.desktop_session.process_runner import open_in_desktop
-
-        if (scope := current_process_scope.get()) is not None:
-            scope.ensure_can_start()
-        await open_in_desktop(desktop, protocol_url)
+        os.startfile(protocol_url)
 
     async def kill_process(self, pid: int, kill_tree: bool = False) -> tuple[bool, str]:
         """用 taskkill 终止进程，返回 (是否成功, 失败原因)。"""

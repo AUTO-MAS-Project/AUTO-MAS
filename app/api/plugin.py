@@ -62,8 +62,12 @@ from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload, config_group_contract
 from app.core import Config
-from app.core.desktop_session.lifecycle import CONTROL_HEADER, authenticated
 from app.core.i18n import AppLocale, PluginResources
+from app.core.local_control_auth import (
+    CONTROL_HEADER,
+    authenticated,
+    authenticated_local_tool,
+)
 from app.core.plugin import Plugin
 from app.models.config import PluginMeta, PluginRecord
 from app.models.schema import (
@@ -313,9 +317,7 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         userConfigType=decl.user_type.__name__,
         planConfigType=decl.plan_type.__name__ if decl.plan_type else None,
         supportsDesktopSession=TaskMode.AUTO_PROXY in decl.supported_modes
-        and (
-            decl.desktop_session_check is not None or decl.desktop_session is not None
-        ),
+        and decl.execution_session_check is not None,
         hasAccountField="id" in info_fields,
         hasPasswordField="password" in info_fields,
         userConfigHints={
@@ -908,10 +910,6 @@ async def dispatch_plugin_http(
             decl_path = decl_path.rstrip("/") or "/"
             if decl_path == rel and method in decl.methods:
                 if decl.local_tool:
-                    from app.core.desktop_session.lifecycle import (
-                        authenticated_local_tool,
-                    )
-
                     frontend = mount.frontend
                     page = request.headers.get("x-plugin-ui-page", "")
                     if (
