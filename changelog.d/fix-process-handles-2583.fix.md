@@ -1,3 +1,3 @@
 project: scheduler
 
-修复 Windows 长时间切换账号时已退出进程的句柄持续累积的问题。
+修复 Windows 下切换账号或使用 FluxDown 下载时进程句柄持续累积的问题。
