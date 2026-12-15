@@ -40,6 +40,8 @@ import { getAppRoot } from './services/environmentService'
 import {
   registerInitializationHandlers,
   getBackendService,
+  localWindowExitProof,
+  reserveLocalWindowExit,
   startDesktopStartup,
   stopDesktopStartup,
   checkCriticalFilesViaRuntime,
@@ -47,7 +49,12 @@ import {
   resolveRuntimeInitContext,
 } from './ipc/initializationHandlers'
 import { registerFileHandlers } from './ipc/fileHandlers'
-import { registerAppUpdateHandlers, stopAppUpdateForShutdown } from './ipc/appUpdateHandlers'
+import {
+  canReserveLocalWindowExit,
+  registerAppUpdateHandlers,
+  reserveLocalWindowUpdateAdmission,
+  stopAppUpdateForShutdown,
+} from './ipc/appUpdateHandlers'
 import { registerUpgradeBackupHandlers } from './ipc/upgradeBackupHandlers'
 import { recoverUpdateMaterials } from './services/updateStaging'
 import { registerFluxdownInstallHandlers } from './ipc/fluxdownInstallHandlers'
@@ -307,6 +314,8 @@ let quitBackendFlight: Promise<void> | null = null
 let quitBackendStopped = false
 let relaunchAfterQuit = false
 let quitFallbackTimer: NodeJS.Timeout | null = null
+let localWindowExitConfirmation: Promise<void> | null = null
+let localWindowExitAccepted = false
 let quitPreparationSequence = 0
 let activeQuitPreparation: number | null = null
 let quitPreparationExpired = false
@@ -622,7 +631,14 @@ function clearQuitFallback(): void {
 }
 
 function cancelQuitRequest(token?: number): void {
-  if (coordinatedQuit || forceQuitInProgress || quitBackendFlight || quitBackendStopped) return
+  if (
+    coordinatedQuit ||
+    forceQuitInProgress ||
+    quitBackendFlight ||
+    quitBackendStopped ||
+    localWindowExitAccepted
+  )
+    return
   if (token !== undefined && token !== activeQuitPreparation) return
   clearQuitFallback()
   closeTelemetry?.finish({ close_kind: closeTelemetryKind, outcome: 'cancelled' })
@@ -648,6 +664,11 @@ async function finishCoordinatedQuit(): Promise<void> {
     outcome: 'accepted',
   })
   closeTelemetry = null
+  finalizeElectronWindows()
+}
+
+function finalizeElectronWindows(): void {
+  if (coordinatedQuit) return
   coordinatedQuit = true
   quitRequestInFlight = false
   clearQuitFallback()
@@ -756,6 +777,47 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
   }
 }
 
+// 非正常停机只可确认关闭本地 UI；绝不冒用正常退出的分身凭证。
+function offerProvenLocalWindowExit(): Promise<void> | null {
+  if (localWindowExitConfirmation) return localWindowExitConfirmation
+  if (
+    !desktopSession ||
+    getBackendOwnership() !== 'owned' ||
+    relaunchAfterQuit ||
+    quitBackendFlight
+  )
+    return null
+  const proof = localWindowExitProof()
+  if (!proof || !canReserveLocalWindowExit()) return null
+  const windows = desktopSession
+  clearQuitFallback()
+  quitRequestInFlight = true
+  localWindowExitConfirmation = (async () => {
+    const confirmed = await windows.confirmLocalWindowExit()
+    if (!confirmed || !canReserveLocalWindowExit() || !reserveLocalWindowExit(proof)) {
+      cancelQuitRequest()
+      return
+    }
+    localWindowExitAccepted = true
+    reserveLocalWindowUpdateAdmission()
+    cancelScheduledWakeupQuit()
+    closeTelemetry?.finish({ close_kind: closeTelemetryKind, outcome: 'failure' })
+    closeTelemetry = null
+    logger.warn('后端进程已停止，仅关闭本地窗口；未核实分身状态')
+    // 本地资源写入可以收束；不再尝试下载释放、后端停止或分身风险查询。
+    await finishAssetPackageJobs()
+    finalizeElectronWindows()
+  })()
+    .catch(error => {
+      logger.warn('仅关闭本地窗口未完成', error)
+      cancelQuitRequest()
+    })
+    .finally(() => {
+      localWindowExitConfirmation = null
+    })
+  return localWindowExitConfirmation
+}
+
 function requestRendererClose(
   reason: string,
   confirmRunningTasks = false,
@@ -763,6 +825,7 @@ function requestRendererClose(
 ): void {
   if (!canRequestRendererClose({ coordinatedQuit, forceQuitInProgress, quitRequestInFlight }))
     return
+  if (!checkedSession && offerProvenLocalWindowExit()) return
   if (desktopSession && !checkedSession) {
     quitRequestInFlight = true
     void desktopSession.confirmAppQuit().then(confirmed => {
@@ -2029,6 +2092,8 @@ ipcMain.on('app-backend-close-observed', (event, request: unknown) => {
 ipcMain.handle('app-stop-backend-for-quit', async event => {
   if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true }))
     return { success: false, error: '无效的应用退出请求' }
+  if (localWindowExitConfirmation || localWindowExitAccepted)
+    return { success: false, error: '正在确认仅关闭本地窗口' }
   if (getBackendOwnership() !== 'owned') return { success: true }
   quitRequestInFlight = true
   clearQuitFallback()
@@ -2074,6 +2139,11 @@ ipcMain.handle('app-prepare-quit', async event => {
   if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return null
   if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
   if (activeQuitPreparation !== null) return activeQuitPreparation
+  const localOnly = offerProvenLocalWindowExit()
+  if (localOnly) {
+    await localOnly
+    return null
+  }
   clearQuitFallback()
   if (!quitPreviewConsent && desktopSession && !(await desktopSession.confirmAppQuit())) return null
   if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null

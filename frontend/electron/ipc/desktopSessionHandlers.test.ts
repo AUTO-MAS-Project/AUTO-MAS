@@ -600,3 +600,27 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     expect(preview).toBe(window)
   }
 )
+
+it('只关本地窗口的原生确认默认取消，不查询预览或结束远端会话', async () => {
+  const main = new TestWindow()
+  const bridge = registerDesktopSession(
+    () => main as unknown as BrowserWindow,
+    '',
+    () => 'en-US'
+  )
+  mocks.messageBox.mockResolvedValueOnce({ response: 0 }).mockResolvedValueOnce({ response: 1 })
+  await expect(bridge.confirmLocalWindowExit()).resolves.toBe(false)
+  expect(mocks.messageBox).toHaveBeenCalledWith(
+    main,
+    expect.objectContaining({
+      defaultId: 0,
+      cancelId: 0,
+      buttons: ['Cancel', 'Close local windows only'],
+      message: expect.stringContaining('cleanup could not be confirmed'),
+    })
+  )
+  await expect(bridge.confirmLocalWindowExit()).resolves.toBe(true)
+  expect(mocks.closeRisk).not.toHaveBeenCalled()
+  expect(mocks.close).not.toHaveBeenCalled()
+  expect(mocks.detach).not.toHaveBeenCalled()
+})

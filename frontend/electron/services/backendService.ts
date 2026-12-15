@@ -184,6 +184,9 @@ export class BackendService {
   // 本次监督进程的句柄与就绪地址。
   private runtimeHandle: RuntimeSuperviseHandle | null = null
   private runtimeGeneration: symbol | null = null
+  private latestSuperviseAttempt?: symbol
+  private reapedBackendAttempt?: symbol
+  private localWindowExit = false
   private automaticExitCancellation?: AbortController
   private automaticExitObserver?: (request: OwnedAutomaticApplicationExit) => Promise<boolean>
   private activationPending: false | 'normal' | 'handoff' = false
@@ -202,7 +205,35 @@ export class BackendService {
   constructor(private readonly appRoot: string) {}
 
   private get applicationClosing(): boolean {
-    return this.applicationExitStopped || this.applicationExitFlight !== null
+    return (
+      this.localWindowExit || this.applicationExitStopped || this.applicationExitFlight !== null
+    )
+  }
+
+  /** 仅是本代进程的退出证明，不代表分身已完成收尾。 */
+  localWindowExitProof(): symbol | undefined {
+    if (
+      getBackendOwnership() !== 'owned' ||
+      this.applicationClosing ||
+      this.preparedBackendStopped ||
+      this.runtimeHandle ||
+      this.startingRuntimeHandle ||
+      this.startFlight ||
+      this.restartFlight ||
+      this.stopFlight ||
+      this.runtimeUpdateFlight ||
+      [...this.runtimeClients].some(client => client.hasActiveSessions) ||
+      this.reapedBackendAttempt !== this.latestSuperviseAttempt
+    )
+      return undefined
+    return this.reapedBackendAttempt
+  }
+
+  reserveLocalWindowExit(proof: symbol): boolean {
+    if (this.localWindowExitProof() !== proof) return false
+    this.localWindowExit = true
+    this.runtimeStopping = true
+    return true
   }
 
   /** 安装器尚未交接就失败，才允许本应用重新拉起旧后端。 */
@@ -587,14 +618,17 @@ export class BackendService {
     // 失败时组装成现有失败界面直接展示的整块文本。
     const stdoutLines: string[] = []
     const stderrLines: string[] = []
-    let resolveReady: (baseUrl: string, deferred: boolean) => void = () => undefined
+    let resolveReady: (baseUrl: string, deferred: boolean, pid?: number) => void = () => undefined
     let readyReported = false
-    const ready = new Promise<{ baseUrl: string; deferred: boolean }>(resolve => {
-      resolveReady = (baseUrl, deferred) => resolve({ baseUrl, deferred })
+    const ready = new Promise<{ baseUrl: string; deferred: boolean; pid?: number }>(resolve => {
+      resolveReady = (baseUrl, deferred, pid) => resolve({ baseUrl, deferred, pid })
     })
 
     let handle: RuntimeSuperviseHandle
     const superviseStartedAt = performance.now()
+    const generation = Symbol()
+    this.latestSuperviseAttempt = generation
+    this.reapedBackendAttempt = undefined
     try {
       // 握手前尚无 supervise 句柄，退出仍须回收到这个客户端持有的进程。
       this.runtimeClients.add(client)
@@ -624,7 +658,12 @@ export class BackendService {
           logger.info(
             `[启动计时] 桌面/Runtime 报告后端就绪，阶段 ${(performance.now() - superviseStartedAt).toFixed(1)} ms`
           )
-          resolveReady(baseUrl, event.details.startupActivation === 'pending')
+          const { pid } = event.details
+          resolveReady(
+            baseUrl,
+            event.details.startupActivation === 'pending',
+            typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
+          )
         },
       })
       logger.info(
@@ -673,7 +712,7 @@ export class BackendService {
     let outcome:
       | 'timeout'
       | 'cancelled'
-      | { baseUrl: string; deferred: boolean }
+      | { baseUrl: string; deferred: boolean; pid?: number }
       | { result: RuntimeRunResult }
       | { error: unknown }
     try {
@@ -758,7 +797,9 @@ export class BackendService {
           stderrLines
         )
       }
-      this.adoptRuntimeHandle(handle, outcome.baseUrl)
+      this.adoptRuntimeHandle(handle, generation, outcome.baseUrl)
+      if (config.mode === 'managed' && outcome.pid !== undefined)
+        this.recordReapedBackend(handle, generation, outcome.pid)
       if (outcome.deferred) {
         this.activationPending = operationEnv ? 'handoff' : 'normal'
         if (operationEnv) {
@@ -1001,9 +1042,12 @@ export class BackendService {
   }
 
   /** 记下监督句柄与后端地址，并在 Runtime 结束时清理状态。 */
-  private adoptRuntimeHandle(handle: RuntimeSuperviseHandle, baseUrl: string): void {
+  private adoptRuntimeHandle(
+    handle: RuntimeSuperviseHandle,
+    generation: symbol,
+    baseUrl: string
+  ): void {
     this.runtimeHandle = handle
-    const generation = Symbol()
     this.runtimeGeneration = generation
     this.runtimeBaseUrl = baseUrl
     this.backendWasReady = true
@@ -1018,6 +1062,34 @@ export class BackendService {
     }
     void handle.closed.then(onFinished)
     this.watchAutomaticExit(handle, generation, baseUrl)
+  }
+
+  private recordReapedBackend(
+    handle: RuntimeSuperviseHandle,
+    generation: symbol,
+    backendPid: number
+  ): void {
+    // 已核对的 Runtime v0.1.31 managed 结果来自其子进程 Exited 分支，
+    // 不是 Electron 在监督器突然消失时生成的 RUNTIME_EXITED_UNEXPECTEDLY。
+    void handle.completion
+      .then(async outcome => {
+        const { exitCode, pid } = outcome.result.details
+        if (
+          !/^v?0\.1\.31$/.test(outcome.hello.runtimeVersion) ||
+          outcome.success ||
+          outcome.protocolErrors.length ||
+          typeof outcome.exitCode !== 'number' ||
+          outcome.code !== 'BACKEND_EXITED_UNEXPECTEDLY' ||
+          outcome.result.stage !== 'backend.run' ||
+          pid !== backendPid ||
+          typeof exitCode !== 'number' ||
+          !Number.isSafeInteger(exitCode)
+        )
+          return
+        await handle.closed
+        if (this.latestSuperviseAttempt === generation) this.reapedBackendAttempt = generation
+      })
+      .catch(() => {})
   }
 
   private clearRuntimeState(handle: RuntimeSuperviseHandle): void {

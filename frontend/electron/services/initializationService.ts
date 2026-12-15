@@ -265,6 +265,25 @@ export class InitializationService {
     return this.environmentOperation !== null || this.runtimeService?.isBusy === true
   }
 
+  localWindowExitProof(): symbol | undefined {
+    if (
+      !this.ownsBackend ||
+      this.closing ||
+      this.isEnvironmentBusy ||
+      this.desktopState?.state === 'running'
+    )
+      return undefined
+    return this.backendService.localWindowExitProof()
+  }
+
+  reserveLocalWindowExit(proof: symbol): boolean {
+    if (this.localWindowExitProof() !== proof || !this.backendService.reserveLocalWindowExit(proof))
+      return false
+    this.closing = true
+    this.shutdownRequested = true
+    return true
+  }
+
   /** 手动准备、修复和更新共用占用边界，内部仍复用各服务的启停队列。 */
   async runEnvironmentOperation<T>(operation: () => Promise<T>): Promise<T> {
     this.assertBackendOwnership()

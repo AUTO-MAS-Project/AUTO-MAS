@@ -113,6 +113,14 @@ export function startDesktopStartup(preferences: {
   })
 }
 
+export function localWindowExitProof(): symbol | undefined {
+  return runtimeBinaryUpdating ? undefined : getInitService().localWindowExitProof()
+}
+
+export function reserveLocalWindowExit(proof: symbol): boolean {
+  return !runtimeBinaryUpdating && getInitService().reserveLocalWindowExit(proof)
+}
+
 export async function stopDesktopStartup(
   shutdown = false,
   reason?: ApplicationExitReason,

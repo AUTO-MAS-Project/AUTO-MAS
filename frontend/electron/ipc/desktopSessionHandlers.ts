@@ -433,6 +433,24 @@ export function registerDesktopSession(
     return quitConsent
   }
 
+  async function confirmLocalWindowExit(): Promise<boolean> {
+    const main = getMainWindow()
+    const text = labels()
+    const { response } = await showNativePrompt(
+      main && !main.isDestroyed() && main.isVisible() ? main : null,
+      {
+        type: 'warning',
+        title: 'AUTO-MAS',
+        message: text.localQuitQuestion,
+        buttons: [text.cancel, text.localQuitButton],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      }
+    )
+    return response === 1
+  }
+
   function confirmClose(source: 'window' | 'manual' = 'window'): Promise<CloseOutcome> {
     if (previewFinalized) return Promise.resolve('closed')
     if (quitConsent) return Promise.resolve('cancelled')
@@ -859,6 +877,7 @@ export function registerDesktopSession(
       }
     },
     confirmAppQuit,
+    confirmLocalWindowExit,
     finalizePreviewForQuit,
     setRendererResponsive,
   }
