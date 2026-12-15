@@ -41,6 +41,9 @@ def helper(monkeypatch):
         pid=123,
         created=1000.25,
         process_type=16,
+        checkpoint=0,
+        clock=1000.0,
+        wall_offset=0,
     )
     store = {}
     prefix = str(pending.__package__)
@@ -94,11 +97,15 @@ def helper(monkeypatch):
             "ServiceType": state.process_type,
             "CurrentState": state.service_state,
             "ProcessId": state.pid,
+            "CheckPoint": state.checkpoint,
         },
         ChangeServiceConfig=lambda _, _unused, value, *rest: setattr(
             state, "start_type", value
         ),
-        StartService=lambda *_: setattr(state, "service_state", state.start_result),
+        StartService=lambda *_: (
+            setattr(state, "service_state", state.start_result),
+            setattr(state, "clock", state.clock + 0.5),
+        ),
         ControlService=lambda *_: (
             setattr(state, "service_state", 1),
             setattr(state, "stops", state.stops + 1),
@@ -133,6 +140,7 @@ def helper(monkeypatch):
         child_sessions_enabled=lambda: state.child,
         set_child_sessions_enabled=lambda *, enabled: setattr(state, "child", enabled),
         handle_scope=nullcontext,
+        precise_utc_us=lambda: int(state.clock * 1_000_000) + state.wall_offset,
     )
     module("app.utils.windows.host", IS_ELEVATED=True)
     name = prefix + "._repair_test"
@@ -147,7 +155,11 @@ def helper(monkeypatch):
     )
     repair._machine_lock = lambda: nullcontext(True)
     repair.READY_WAIT_SECONDS = 0
-    repair.time = SimpleNamespace(monotonic=time.monotonic, sleep=lambda _: None)
+    repair.time = SimpleNamespace(
+        monotonic=time.monotonic,
+        monotonic_ns=lambda: int(state.clock * 1_000_000_000),
+        sleep=lambda _: None,
+    )
 
     def delete(path, *, durable):
         for key in list(store):
@@ -524,6 +536,94 @@ def test_service_undo_requires_positive_instance_proof(
     assert not repair._undo_record(remaining) and state.stops == 0
     state.service_state = 1
     assert repair._undo_record(remaining) and pending.load_record() is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "same",
+        "same_when_ready",
+        "replacement",
+        "pid_reused",
+        "stop_restart",
+        "replacement_after_ready",
+        "checkpoint_reset",
+        "clock_changed",
+        "no_hint",
+        "timeout",
+    ],
+)
+def test_slower_service_start_only_records_continuously_observed_identity(
+    helper, monkeypatch, case
+):
+    repair, state, _ = helper
+    state.start_result = 2
+    state.checkpoint = 1
+    state.decision = "-preserve"
+    if case == "no_hint":
+        state.pid = 0
+    repair.READY_WAIT_SECONDS = 1
+    repair.time.monotonic = lambda: state.clock
+    repair.time.sleep = lambda duration: setattr(state, "clock", state.clock + duration)
+    repair._rdp_listening = lambda _: False
+    if case == "same_when_ready":
+
+        def becomes_ready():
+            state.service_state = 4
+            return True
+
+        repair._remote_desktop_service_running = becomes_ready
+        repair._rdp_listening = lambda _: True
+    checks = iter([failed(*_PLAN), [_POLICY, *failed("rdp_listener")]])
+    repair.probe = lambda **_: (next(checks), 3389)
+    monkeypatch.setattr(pending, "recent_lsm_access_denied", lambda *_: 101)
+    respond = repair.win32event.WaitForMultipleObjects
+    waits = 0
+
+    def progress(handles, all_events, timeout):
+        nonlocal waits
+        if timeout == 250:
+            waits += 1
+            state.clock += 0.25
+            if case == "checkpoint_reset" and waits == 1:
+                state.checkpoint = 0
+            if case == "clock_changed" and waits == 1:
+                state.wall_offset = 100_000
+            if case == "stop_restart" and waits == 1:
+                state.service_state = 1
+            if case != "timeout" and waits == 2:
+                state.service_state = 4
+                if case in {"replacement", "no_hint"}:
+                    state.pid = 321
+                if case == "pid_reused":
+                    state.created = 1000.30
+            return repair.win32event.WAIT_TIMEOUT
+        if handles[-1].endswith("-preserve"):
+            if case == "timeout":
+                # Running only after this helper's observation window closed.
+                state.service_state = 4
+            if case == "replacement_after_ready":
+                state.pid = 321
+        return respond(handles, all_events, timeout)
+
+    repair.win32event.WaitForMultipleObjects = progress
+    assert (
+        repair._run(1, "test", _PLAN, allow_preserve=True)
+        == repair.PRESERVED_PENDING_REBOOT
+    )
+    record = pending.load_record()
+    assert record is not None
+    state.decision = "-commit"
+    result = repair._run(1, "test", frozenset(), undo_id=record.recordId)
+    if case in {"same", "same_when_ready"}:
+        assert record.evidence["servicePid"] == 123
+        assert result == 0 and state.stops == 1 and pending.load_record() is None
+        if case == "same_when_ready":
+            assert not waits  # No further polling once the listener is ready.
+    else:
+        assert "servicePid" not in record.evidence
+        assert result == repair.UNDO_FAILED and state.stops == 0
+        assert pending.load_record().interrupted
 
 
 def test_failed_non_elevated_receipt_is_reported_and_retried(helper, tmp_path):
