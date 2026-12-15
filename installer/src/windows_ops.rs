@@ -144,9 +144,8 @@ mod imp {
     };
     use windows::Win32::System::Threading::{
         CreateMutexW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
-        QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject, INFINITE,
-        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        PROCESS_TERMINATE,
+        QueryFullProcessImageNameW, WaitForSingleObject, INFINITE, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::Shell::{
         FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop,
@@ -344,7 +343,7 @@ mod imp {
                 PWSTR(buf.as_mut_ptr()),
                 &mut len,
             )?;
-            Ok(String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
+            Ok(String::from_utf16_lossy(&buf[..len as usize]))
         }
     }
 
@@ -355,7 +354,7 @@ mod imp {
     ) -> Result<bool, String> {
         use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER};
         match image {
-            Ok(path) => Ok(path.starts_with(prefix)),
+            Ok(path) => Ok(normalize_win_path(Path::new(path)).starts_with(prefix)),
             // 进程可能在快照和查询之间退出。其他账户的通用解释器不能仅凭文件名归属本次安装。
             Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => Ok(false),
             Err(e)
@@ -364,7 +363,7 @@ mod imp {
             {
                 Ok(false)
             }
-            // 主程序和 Runtime 可能来自目标目录，无法确认归属时保守阻止覆盖。
+            // 主程序和 Runtime 可能来自目标目录，无法确认归属时保守阻止文件操作。
             Err(e) => Err(format!("无法确认 {name} 是否退出: {e}")),
         }
     }
@@ -386,13 +385,64 @@ mod imp {
             )
             .unwrap());
         }
-        assert!(belongs_to_installation(prefix, "auto-mas-runtime.exe", Err(&denied)).is_err());
+        for name in ["auto-mas.exe", "auto-mas-runtime.exe"] {
+            assert!(belongs_to_installation(prefix, name, Err(&denied)).is_err());
+            assert!(!belongs_to_installation(
+                prefix,
+                name,
+                Ok(&format!(r"C:\mas-other\{name}"))
+            )
+            .unwrap());
+            assert!(belongs_to_installation(
+                prefix,
+                name,
+                Ok(&format!(r"\\?\C:\MAS\{name}"))
+            )
+            .unwrap());
+        }
+    }
+
+    fn installation_is_running(prefix: &str) -> Result<bool, String> {
+        use windows::Win32::Foundation::ERROR_NO_MORE_FILES;
+        unsafe {
+            let snapshot = SingleInstanceGuard {
+                handle: CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+                    .map_err(|e| e.to_string())?,
+            };
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            Process32FirstW(snapshot.handle, &mut entry).map_err(|e| e.to_string())?;
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|b| *b == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
+                if matches!(
+                    name.as_str(),
+                    "auto-mas.exe" | "auto-mas-runtime.exe" | "python.exe" | "pythonw.exe" | "uv.exe"
+                ) {
+                    let image = process_image(entry.th32ProcessID);
+                    if belongs_to_installation(prefix, &name, image.as_deref())? {
+                        return Ok(true);
+                    }
+                }
+                if let Err(e) = Process32NextW(snapshot.handle, &mut entry) {
+                    if e.code() != ERROR_NO_MORE_FILES.to_hresult() {
+                        return Err(format!("无法完成进程检查: {e}"));
+                    }
+                    return Ok(false);
+                }
+            }
+        }
     }
 
     // 覆盖安装不能把“已发出结束请求”当成“旧进程已退出”。
     // 只查询和等待，避免误杀同目录中的安装器、提权父进程及用户任务。
     pub fn wait_for_exit(dir: &Path, wait: bool) -> Result<(), String> {
-        use windows::Win32::Foundation::ERROR_NO_MORE_FILES;
         let prefix = format!("{}\\", normalize_win_path(dir));
         let deadline = Instant::now()
             + if wait {
@@ -401,54 +451,25 @@ mod imp {
                 Duration::ZERO
             };
         loop {
-            let mut running = false;
-            unsafe {
-                let snapshot = SingleInstanceGuard {
-                    handle: CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-                        .map_err(|e| e.to_string())?,
-                };
-                let mut entry = PROCESSENTRY32W {
-                    dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-                    ..Default::default()
-                };
-                Process32FirstW(snapshot.handle, &mut entry).map_err(|e| e.to_string())?;
-                loop {
-                    let end = entry
-                        .szExeFile
-                        .iter()
-                        .position(|b| *b == 0)
-                        .unwrap_or(entry.szExeFile.len());
-                    let name =
-                        String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
-                    if matches!(
-                        name.as_str(),
-                        "auto-mas.exe"
-                            | "auto-mas-runtime.exe"
-                            | "python.exe"
-                            | "pythonw.exe"
-                            | "uv.exe"
-                    ) {
-                        let image = process_image(entry.th32ProcessID);
-                        if belongs_to_installation(&prefix, &name, image.as_deref())? {
-                            running = true;
-                            break;
-                        }
-                    }
-                    if let Err(e) = Process32NextW(snapshot.handle, &mut entry) {
-                        if e.code() != ERROR_NO_MORE_FILES.to_hresult() {
-                            return Err(format!("无法完成进程检查: {e}"));
-                        }
-                        break;
-                    }
-                }
-            }
-            if !running {
+            if !installation_is_running(&prefix)? {
                 return Ok(());
             }
             if Instant::now() >= deadline {
                 return Err("旧版仍在运行。请先正常退出 AUTO-MAS 再重试，尚未覆盖文件".into());
             }
             std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    pub fn ensure_uninstall_idle(dir: &Path) -> Result<(), String> {
+        let dir = std::path::absolute(dir).map_err(|err| format!("无法确认安装目录：{err}"))?;
+        let prefix = format!("{}\\", normalize_win_path(&dir));
+        match installation_is_running(&prefix) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err("此安装仍在运行。请先正常退出 AUTO-MAS 再重试，尚未卸载。".into()),
+            Err(err) => Err(format!(
+                "无法确认此安装已退出。请先正常退出 AUTO-MAS 再重试，尚未卸载：{err}"
+            )),
         }
     }
 
@@ -508,91 +529,13 @@ mod imp {
         }
     }
 
-    pub fn terminate_processes_under(install_dir: &Path) -> Result<usize, String> {
-        let norm_dir = normalize_win_path(install_dir);
-        let dir_prefix = format!("{norm_dir}\\");
-        let self_pid = std::process::id();
-        // App updates stage the installer inside the target directory. Its
-        // unelevated waiter uses the same image and must survive the tree stop.
-        let installer_image = std::env::current_exe().ok().map(|p| normalize_win_path(&p));
-        let mut terminated = 0usize;
-
-        unsafe {
-            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-                .map_err(|e| format!("CreateToolhelp32Snapshot failed: {e}"))?;
-            let mut entry = PROCESSENTRY32W {
-                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-                ..Default::default()
-            };
-
-            let mut matched_handles = Vec::<HANDLE>::new();
-            if Process32FirstW(snap, &mut entry).is_ok() {
-                loop {
-                    let pid = entry.th32ProcessID;
-                    if pid != 0 && pid != self_pid {
-                        if let Ok(proc_handle) = OpenProcess(
-                            PROCESS_QUERY_LIMITED_INFORMATION
-                                | PROCESS_TERMINATE
-                                | PROCESS_SYNCHRONIZE,
-                            false,
-                            pid,
-                        ) {
-                            let mut buf = vec![0u16; 1024];
-                            let mut len = buf.len() as u32;
-                            if QueryFullProcessImageNameW(
-                                proc_handle,
-                                PROCESS_NAME_WIN32,
-                                PWSTR(buf.as_mut_ptr()),
-                                &mut len,
-                            )
-                            .is_ok()
-                            {
-                                let image_path =
-                                    String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
-                                if image_path.starts_with(&dir_prefix)
-                                    && installer_image.as_deref() != Some(image_path.as_str())
-                                {
-                                    let _ = TerminateProcess(proc_handle, 1);
-                                    matched_handles.push(proc_handle);
-                                    terminated += 1;
-                                    // Keep handle open to wait for exit below
-                                    if Process32NextW(snap, &mut entry).is_err() {
-                                        break;
-                                    }
-                                    continue;
-                                }
-                            }
-                            let _ = CloseHandle(proc_handle);
-                        }
-                    }
-                    if Process32NextW(snap, &mut entry).is_err() {
-                        break;
-                    }
-                }
-            }
-            let _ = CloseHandle(snap);
-
-            let deadline = Instant::now() + Duration::from_secs(5);
-            for h in matched_handles {
-                let remaining_ms = deadline
-                    .saturating_duration_since(Instant::now())
-                    .as_millis()
-                    .min(5000) as u32;
-                let _ = WaitForSingleObject(h, remaining_ms.max(50));
-                let _ = CloseHandle(h);
-            }
-        }
-
-        if terminated > 0 {
-            // Brief settle for Windows to release file locks after process termination
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        Ok(terminated)
-    }
-
     fn normalize_win_path(p: &Path) -> String {
-        let s = p.to_string_lossy().replace('/', "\\");
-        s.trim_end_matches('\\').to_lowercase()
+        let path = p.to_string_lossy().replace('/', "\\").to_lowercase();
+        let path = path.trim_end_matches('\\');
+        if let Some(unc) = path.strip_prefix(r"\\?\unc\") {
+            return format!(r"\\{unc}");
+        }
+        path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
     }
 
     fn create_shortcut(
@@ -719,14 +662,15 @@ mod imp {
         let quoted_dir = install_dir.to_string_lossy().replace('\'', "''");
         let ps_bool = |b| if b { "$true" } else { "$false" };
         encode_command(&format!(
-            "$target = '{quoted_dir}'; $machine = {}; $quiet = {};\n{}",
+            "$target = '{quoted_dir}'; $machine = {}; $quiet = {};\n{}\n{}",
             ps_bool(all_users),
             ps_bool(quiet),
+            include_str!("uninstall_preflight.ps1"),
             include_str!("uninstall.ps1")
         ))
     }
 
-    fn uninstall_command(all_users: bool, quiet: bool) -> Result<String, String> {
+    fn windows_powershell() -> Result<PathBuf, String> {
         let system_root =
             std::env::var("SystemRoot").map_err(|e| format!("无法定位 Windows PowerShell：{e}"))?;
         let powershell = Path::new(&system_root)
@@ -740,6 +684,71 @@ mod imp {
                 powershell.display()
             ));
         }
+        Ok(powershell)
+    }
+
+    #[test]
+    fn powershell_uninstall_preflight_checks_only_the_target() {
+        let script = [
+            "$ErrorActionPreference = 'Stop'",
+            include_str!("uninstall_preflight.ps1"),
+            r#"
+$prefix = 'C:\Fixture\MAS\'
+$foreign = [pscustomobject]@{ Name = 'AUTO-MAS.exe'; ExecutablePath = 'C:\Fixture\MAS-other\AUTO-MAS.exe' }
+$unknownInterpreter = [pscustomobject]@{ Name = 'python.exe'; ExecutablePath = $null }
+Assert-AutoMasProcessesStopped $prefix @()
+Assert-AutoMasProcessesStopped $prefix @($foreign, $unknownInterpreter)
+$blocked = @(
+    [pscustomobject]@{ Name = 'AUTO-MAS.exe'; ExecutablePath = 'c:\fixture\mas\AUTO-MAS.exe' }
+    [pscustomobject]@{ Name = 'python.exe'; ExecutablePath = 'C:\Fixture\MAS\runtime\python.exe' }
+    [pscustomobject]@{ Name = 'uv.exe'; ExecutablePath = '\\?\C:\Fixture\MAS\runtime\uv.exe' }
+    [pscustomobject]@{ Name = 'auto-mas-runtime.exe'; ExecutablePath = $null }
+)
+foreach ($process in $blocked) {
+    $refused = $false
+    try { Assert-AutoMasProcessesStopped $prefix @($process) }
+    catch {
+        if ($_.Exception.Message -notlike '*Uninstall was not started*') { throw }
+        $refused = $true
+    }
+    if (-not $refused) { throw "Uninstall should have refused $($process.Name)" }
+}
+$tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('mas-guard-fixture-' + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($tempRoot)
+try {
+    $marker = Join-Path $tempRoot '.auto-mas-installing'
+    $owner = New-AutoMasUninstallMarker $marker
+    Assert-AutoMasUninstallMarkerOwned $marker $owner
+    $refused = $false
+    try { [void](New-AutoMasUninstallMarker $marker) }
+    catch { $refused = $true }
+    if (-not $refused) { throw 'Must refuse an existing installation marker' }
+    Assert-AutoMasUninstallMarkerOwned $marker $owner
+    $refused = $false
+    try { Remove-AutoMasUninstallMarker $marker 'different-owner' }
+    catch { $refused = $true }
+    if (-not $refused) { throw 'Must refuse to remove a foreign marker' }
+    Assert-AutoMasUninstallMarkerOwned $marker $owner
+    Remove-AutoMasUninstallMarker $marker $owner
+    if (Test-Path -LiteralPath $marker) { throw 'Owned marker should have been removed' }
+} finally { [IO.Directory]::Delete($tempRoot, $true) }
+"#,
+        ]
+        .join("\n");
+        let output = std::process::Command::new(windows_powershell().unwrap())
+            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
+            .arg(encode_command(&script))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "PowerShell preflight failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn uninstall_command(all_users: bool, quiet: bool) -> Result<String, String> {
+        let powershell = windows_powershell()?;
         let hive = if all_users { "HKLM:" } else { "HKCU:" };
         let value = if quiet {
             "QuietUninstallPayload"
@@ -1032,8 +1041,8 @@ mod imp {
         None
     }
 
-    pub fn terminate_processes_under(_install_dir: &Path) -> Result<usize, String> {
-        Ok(0)
+    pub fn ensure_uninstall_idle(_install_dir: &Path) -> Result<(), String> {
+        Ok(())
     }
 
     impl ShortcutChanges {
