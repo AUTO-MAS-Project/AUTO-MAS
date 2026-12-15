@@ -38,6 +38,7 @@ async def test_diagnostics_routes_each_operation_and_preserves_pending_state(
         "changes": ["rdp_local_disabled"],
         "createdAt": "2026-12-09T12:00:00+00:00",
         "canUndo": True,
+        "undoNeedsServiceStop": True,
     }
     checks = [{"code": "rdp_listener", "ok": False, "required": True}]
 

@@ -130,6 +130,38 @@ it('中断的修复不显示等待重启，明确列出尚未还原的服务并�
   }
 })
 
+it('无法确认服务归属时，在待重启页面和确认框提前提示撤销限制，但不隐藏撤销入口', async () => {
+  const pending = {
+    status: 'pending_reboot' as const,
+    recordId: 'partial-undo',
+    reason: 'term_service_pending' as const,
+    changes: snapshot.repairPlan!,
+    createdAt: '2026-12-15T07:30:00Z',
+    canUndo: true,
+    undoNeedsServiceStop: true as const,
+  }
+  const guidance = label('pendingReboot.undoServiceLimited')
+  const view = mountDiagnostics({ ...snapshot, pendingReboot: pending })
+  try {
+    const alerts = () => view.all().filter(node => node.tag === 'alert')
+    expect(alerts().some(node => node.props.message === guidance)).toBe(true)
+    await fire(view.find('button', label('pendingReboot.undo'))!, 'onClick')
+    expect(alerts().some(node => node.props.description === guidance)).toBe(true)
+    await fire(view.find('modal')!, 'onOk')
+    expect(undo).toHaveBeenCalledExactlyOnceWith(pending.recordId)
+
+    view.data.value = {
+      ...snapshot,
+      pendingReboot: { ...pending, undoNeedsServiceStop: undefined },
+    }
+    await nextTick()
+    expect(alerts().some(node => node.props.message === guidance)).toBe(false)
+    expect(view.find('button', label('pendingReboot.undo'))).toBeDefined()
+  } finally {
+    view.app.unmount()
+  }
+})
+
 it('等待重启时不显示再次修复，重启复查失败显示具体项与导出，可确认撤销当前记录', async () => {
   const pending = {
     status: 'pending_reboot' as const,

@@ -521,6 +521,9 @@ def test_service_undo_requires_positive_instance_proof(
         state.pid += 1
     if case == "reused_pid":
         state.created += 10
+    status = repair.pending_status(tmp_path, [_POLICY])
+    assert status["canUndo"]
+    assert status.get("undoNeedsServiceStop", False) == (case != "same")
     state.decision = "-commit"
     outcome = repair._run(1, "test", frozenset(), undo_id=record.recordId)
     if case == "same":
@@ -531,10 +534,13 @@ def test_service_undo_requires_positive_instance_proof(
     assert [item.kind for item in remaining.items] == ["term_service_started"]
     assert remaining.items[0].start_type == state.start_type == 4
     checks = [_POLICY]
-    assert repair.pending_status(tmp_path, checks)["status"] == "repair_interrupted"
+    status = repair.pending_status(tmp_path, checks)
+    assert status["status"] == "repair_interrupted" and status["undoNeedsServiceStop"]
     assert "term_service_not_restored" in {row["code"] for row in checks}
     assert not repair._undo_record(remaining) and state.stops == 0
     state.service_state = 1
+    status = repair.pending_status(tmp_path, [_POLICY])
+    assert status["canUndo"] and not status.get("undoNeedsServiceStop")
     assert repair._undo_record(remaining) and pending.load_record() is None
 
 
@@ -554,9 +560,9 @@ def test_service_undo_requires_positive_instance_proof(
     ],
 )
 def test_slower_service_start_only_records_continuously_observed_identity(
-    helper, monkeypatch, case
+    helper, monkeypatch, tmp_path, case
 ):
-    repair, state, _ = helper
+    repair, state, store = helper
     state.start_result = 2
     state.checkpoint = 1
     state.decision = "-preserve"
@@ -613,9 +619,13 @@ def test_slower_service_start_only_records_continuously_observed_identity(
     )
     record = pending.load_record()
     assert record is not None
+    owned = case in {"same", "same_when_ready"}
+    status = repair.pending_status(tmp_path, [_POLICY])
+    assert status["status"] == "pending_reboot" and status["canUndo"]
+    assert status.get("undoNeedsServiceStop", False) is not owned
     state.decision = "-commit"
     result = repair._run(1, "test", frozenset(), undo_id=record.recordId)
-    if case in {"same", "same_when_ready"}:
+    if owned:
         assert record.evidence["servicePid"] == 123
         assert result == 0 and state.stops == 1 and pending.load_record() is None
         if case == "same_when_ready":
@@ -623,7 +633,40 @@ def test_slower_service_start_only_records_continuously_observed_identity(
     else:
         assert "servicePid" not in record.evidence
         assert result == repair.UNDO_FAILED and state.stops == 0
-        assert pending.load_record().interrupted
+        remaining = pending.load_record()
+        assert remaining.interrupted
+        assert [row.kind for row in remaining.items] == ["term_service_started"]
+        assert not state.child and state.rdp == (1, 4) and state.start_type == 4
+        if case == "no_hint":
+            # The initial undo left a retryable record. Reboot won't accept it
+            # as a completed repair or authorize stopping the new instance.
+            del store[pending._BOOT, "BootToken"]
+            status = repair.pending_status(tmp_path, [_POLICY])
+            assert status["status"] == "repair_interrupted" and status["canUndo"]
+            assert not status.get("undoNeedsServiceStop")
+            assert repair._run(1, "test", frozenset(), undo_id=record.recordId) == 0
+            assert pending.load_record() is None and state.stops == 0
+
+
+def test_unknown_service_status_keeps_undo_available_with_warning(
+    helper, tmp_path, monkeypatch
+):
+    repair, state, _ = helper
+    repair.IS_ELEVATED = False
+    record = pending.save(
+        "term_service_pending",
+        _PLAN,
+        (pending.Change("term_service_started", 1, 2, 3),),
+        {},
+    )
+
+    def denied(*_):
+        raise PermissionError("not allowed to read service status")
+
+    monkeypatch.setattr(repair.win32service, "QueryServiceStatus", denied)
+    status = repair.pending_status(tmp_path, [_POLICY])
+    assert status["undoNeedsServiceStop"] and status["canUndo"]
+    assert pending.load_record() == record and state.stops == 0
 
 
 def test_failed_non_elevated_receipt_is_reported_and_retried(helper, tmp_path):

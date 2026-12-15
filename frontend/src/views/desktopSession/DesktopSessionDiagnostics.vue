@@ -150,6 +150,12 @@ async function exportLogs() {
         )
       "
     />
+    <a-alert
+      v-if="waitingForReboot && pendingReboot?.undoNeedsServiceStop"
+      type="warning"
+      show-icon
+      :message="t('bootstrap.desktopSession.pendingReboot.undoServiceLimited')"
+    />
     <a-button
       :loading="checking"
       :disabled="starting || repairing || confirming"
@@ -245,6 +251,15 @@ async function exportLogs() {
             ? 'bootstrap.desktopSession.pendingReboot.undoConfirm'
             : 'bootstrap.desktopSession.repairConfirm'
         )
+      "
+      :description="
+        undoConfirmation?.undoNeedsServiceStop
+          ? t(
+              undoConfirmation.status === 'pending_reboot'
+                ? 'bootstrap.desktopSession.pendingReboot.undoServiceLimited'
+                : 'bootstrap.desktopSession.diagnostics.term_service_not_restored'
+            )
+          : undefined
       "
     />
     <ul>

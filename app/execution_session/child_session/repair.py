@@ -466,19 +466,20 @@ def pending_status(root: Path, checks: list[dict[str, object]]) -> dict | None:
         if record is None:
             return None
         same = pending_reboot.same_boot(record)
-        if record.interrupted:
-            if same and any(row.kind == "term_service_started" for row in record.items):
-                checks.append(
-                    {
-                        "code": "term_service_not_restored",
-                        "ok": False,
-                        "required": False,
-                        "value": None,
-                    }
-                )
-            return record.public(same_boot=same)
-        if same:
-            return record.public(same_boot=True)
+        if same or record.interrupted:
+            status = record.public(same_boot=same)
+            if same and _undo_may_leave_service_running(record):
+                status["undoNeedsServiceStop"] = True
+                if record.interrupted:
+                    checks.append(
+                        {
+                            "code": "term_service_not_restored",
+                            "ok": False,
+                            "required": False,
+                            "value": None,
+                        }
+                    )
+            return status
         if pending_reboot.failed_required(checks):
             return (
                 None
@@ -540,6 +541,27 @@ def _open_term_service(handles: ExitStack, access: int):
     )
     handles.callback(win32service.CloseServiceHandle, service)
     return service
+
+
+def _undo_may_leave_service_running(record: pending_reboot.Record) -> bool:
+    """同次开机的只读提示；真正撤销时仍须重新验证。"""
+    started = next(
+        (row for row in record.items if row.kind == "term_service_started"), None
+    )
+    if started is None:
+        return False
+    try:
+        with ExitStack() as handles:
+            service = _open_term_service(handles, 0)
+            start_type, state = _service_config_state(service)
+            if state == win32service.SERVICE_STOPPED:
+                return False
+            if start_type != started.start_type or "servicePid" not in record.evidence:
+                return True
+            instance = _service_instance(service)
+            return instance is None or not instance.items() <= record.evidence.items()
+    except (OSError, pywintypes.error):
+        return True
 
 
 def _try_preserve(

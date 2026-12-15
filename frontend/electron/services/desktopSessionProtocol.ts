@@ -45,7 +45,9 @@ export interface DesktopSessionPendingReboot {
     | 'repair_interrupted'
   changes: DesktopSessionRepair[]
   createdAt: string
+  // Undo is offered even if finishing it may require the service to stop.
   canUndo: boolean
+  undoNeedsServiceStop?: true
 }
 
 export function desktopSessionRebootCode(status: DesktopSessionPendingReboot['status']) {

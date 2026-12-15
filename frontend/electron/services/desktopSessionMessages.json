@@ -257,6 +257,7 @@
       "undo": "撤销本轮修复",
       "undoTitle": "撤销桌面分身环境修复",
       "interruptedTitle": "上次修复或撤销未完成",
+      "undoServiceLimited": "如果想撤销，请在重启前先点「撤销本轮修复」。本轮修改且之后未改动的远程桌面、分身设置和服务启动类型可先还原；无法确认归属的远程桌面服务 (TermService) 不会自动停止。若仍有未还原项，请在服务停止或 Windows 重启后重试撤销。",
       "undoConfirm": "需要管理员权限。只还原本轮修复后未被改动的设置，不覆盖你之后的修改。"
     }
   },
@@ -518,6 +519,7 @@
       "undo": "Undo this repair",
       "undoTitle": "Undo the desktop session repair",
       "interruptedTitle": "Repair or undo incomplete",
+      "undoServiceLimited": "If you want to undo, select Undo this repair before restarting. This can restore unchanged Remote Desktop settings, desktop session settings, and the service startup type. MAS will not stop Remote Desktop Services (TermService) unless it can identify the instance. If any changes remain, retry the undo after the service stops or Windows restarts.",
       "undoConfirm": "Administrator permission is required. Only settings that still match this repair will be restored. Later changes are kept."
     }
   },
@@ -779,6 +781,7 @@
       "undo": "今回の修復を元に戻す",
       "undoTitle": "デスクトップ分身の環境修復を元に戻す",
       "interruptedTitle": "前回の修復または取り消しが未完了です",
+      "undoServiceLimited": "取り消す場合は、再起動の前に「今回の修復を元に戻す」を選んでください。修復後に変更していないリモート デスクトップと分身の設定やサービスのスタートアップの種類は元に戻せますが、実行中のリモート デスクトップ サービス (TermService) を特定できない場合は停止しません。残った項目は、サービスの停止後または Windows の再起動後にもう一度取り消してください。",
       "undoConfirm": "管理者権限が必要です。今回の修復後に変更されていない設定だけを元に戻します。"
     }
   },
@@ -1040,6 +1043,7 @@
       "undo": "復原本次修復",
       "undoTitle": "復原桌面分身環境修復",
       "interruptedTitle": "上次修復或復原尚未完成",
+      "undoServiceLimited": "若要復原，請在重新啟動前先點「復原本次修復」。本次修復修改且之後未變更的遠端桌面、分身設定和服務啟動類型可以先還原；無法確認歸屬的遠端桌面服務 (TermService) 不會自動停止。若仍有項目未還原，請在服務停止或 Windows 重新啟動後重試復原。",
       "undoConfirm": "需要系統管理員權限。只會還原本次修復後未變更的設定，不會覆蓋你後來的變更。"
     }
   },
@@ -1301,6 +1305,7 @@
       "undo": "Diese Reparatur rückgängig machen",
       "undoTitle": "Reparatur der Desktop-Sitzung rückgängig machen",
       "interruptedTitle": "Reparatur oder Wiederherstellung nicht abgeschlossen",
+      "undoServiceLimited": "Wenn Sie die Reparatur rückgängig machen möchten, wählen Sie vor dem Neustart „Diese Reparatur rückgängig machen“. Unveränderte Einstellungen für Remotedesktop und die Desktop-Sitzung sowie der Dienststarttyp lassen sich wiederherstellen. Die Remotedesktopdienste (TermService) werden nur gestoppt, wenn ihre laufende Instanz eindeutig erkannt wird. Sind noch Änderungen offen, versuchen Sie es erneut, sobald der Dienst beendet oder Windows neu gestartet wurde.",
       "undoConfirm": "Administratorrechte sind erforderlich. Nur Einstellungen, die noch dieser Reparatur entsprechen, werden zurückgesetzt. Spätere Änderungen bleiben erhalten."
     }
   },
@@ -1562,6 +1567,7 @@
       "undo": "Ångra den här reparationen",
       "undoTitle": "Ångra reparationen av skrivbordssessionen",
       "interruptedTitle": "Reparationen eller återställningen slutfördes inte",
+      "undoServiceLimited": "Om du vill ångra reparationen, välj Ångra den här reparationen före omstarten. Inställningar för fjärrskrivbord, skrivbordssessionen och tjänstens starttyp kan återställas om de inte har ändrats sedan reparationen. Fjärrskrivbordstjänsten (TermService) stoppas inte om instansen inte kan identifieras. Om något återstår, försök ångra igen när tjänsten har stoppats eller Windows har startats om.",
       "undoConfirm": "Administratörsbehörighet krävs. Bara inställningar som fortfarande motsvarar reparationen återställs. Senare ändringar behålls."
     }
   }
