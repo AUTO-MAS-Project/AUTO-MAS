@@ -445,6 +445,11 @@ def _finish_link_swap(link: Path, target: Path) -> str | None:
         return None
     work_id = _dir_identity(work)
     marker = work / "owner.json"
+    if not _entry_exists(marker):
+        if not any(work.iterdir()):
+            work.rmdir()
+            return None
+        raise OSError(f"换入事务目录缺少归属记录: {work}")
     old, new = work / "old", work / "new"
     record = json.loads(marker.read_text(encoding="utf-8"))
     if (
@@ -463,6 +468,8 @@ def _finish_link_swap(link: Path, target: Path) -> str | None:
         raise OSError(f"配置目录已被替换: {target}")
     for path in (old, new):
         force_rmtree(path)
+        if _entry_exists(path):
+            raise OSError(f"换入临时目录未能清空，仍有文件被占用: {path}")
     marker.unlink()
     work.rmdir()
     return record["fingerprint"] if current == record["new"] else None

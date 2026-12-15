@@ -619,5 +619,70 @@ def test_link_swap_retries_cleanly_after_interrupted_swap(tmp_path: Path) -> Non
     assert not (tmp_path / "config.automas-swap").exists()
 
 
+def test_link_swap_keeps_owner_marker_when_cleanup_is_locked_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """清理事务目录遇到文件占用时应保留 owner.json 并抛错，占用解除后可正常重试回收。"""
+
+    target, link = tmp_path / "config", tmp_path / "link"
+    first_source = tmp_path / "first"
+    second_source = tmp_path / "second"
+    _write_config(target, "original")
+    _write_config(first_source, "first")
+    _write_config(second_source, "second")
+    _create_dir_link(link, target, readonly=True)
+
+    work = tmp_path / "config.automas-swap"
+    marker = work / "owner.json"
+
+    real_force_rmtree = _utils_io.force_rmtree
+
+    def simulate_locked_cleanup(path: Path) -> None:
+        if Path(path).name == "old":
+            return  # 模拟 force_rmtree 重试耗尽只记警告、目录仍残留
+        real_force_rmtree(path)
+
+    with monkeypatch.context() as filesystem:
+        filesystem.setattr("app.utils.common.io.force_rmtree", simulate_locked_cleanup)
+        with pytest.raises(OSError, match="未能清空"):
+            _utils_io.swap_in_dir(first_source, link)
+
+    assert marker.is_file()
+    assert (work / "old").is_dir()
+    assert (link / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "first"
+
+    # 占用解除后再次换入，应凭完好的 owner.json 回收旧事务并完成新换入。
+    _utils_io.swap_in_dir(second_source, link)
+    assert link.is_symlink() or link.is_junction()
+    assert (link / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "second"
+    assert not work.exists()
+
+
+def test_link_swap_reclaims_empty_transaction_dir_but_rejects_nonempty_unmarked(
+    tmp_path: Path,
+) -> None:
+    """marker 删除后 rmdir 失败留下的空事务目录可安全回收；非空缺 marker 则拒绝清理。"""
+
+    target, link = tmp_path / "config", tmp_path / "link"
+    source = tmp_path / "candidate"
+    _write_config(target, "original")
+    _write_config(source, "candidate")
+    _create_dir_link(link, target, readonly=True)
+
+    work = tmp_path / "config.automas-swap"
+    work.mkdir()
+    _utils_io.swap_in_dir(source, link)
+    assert (link / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "candidate"
+    assert not work.exists()
+
+    # 非空但缺少 owner.json 的目录必须拒绝清理并保留内容。
+    stray = work / "stray.txt"
+    work.mkdir()
+    stray.write_text("keep", encoding="utf-8")
+    with pytest.raises(OSError, match="缺少归属记录"):
+        _utils_io.swap_in_dir(source, link)
+    assert stray.read_text(encoding="utf-8") == "keep"
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
