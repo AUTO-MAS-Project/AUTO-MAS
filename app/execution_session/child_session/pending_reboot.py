@@ -2,6 +2,7 @@
 
 import json
 import re
+import stat
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -48,6 +49,7 @@ _STATUS_FIELDS = {
     "code",
     "failurecode",
     "returncode",
+    "param1",
 }
 _ADMINS = "S-1-5-32-544"
 _SYSTEM = "S-1-5-18"
@@ -314,7 +316,7 @@ def _read(path: str, name: str) -> str | None:
         return value
 
 
-def _create(path: str, *, volatile: bool):
+def _create(path: str, *, volatile: bool, allow_existing: bool = False):
     import winreg
 
     import win32api
@@ -339,11 +341,19 @@ def _create(path: str, *, volatile: bool):
         )
     except error as exc:
         raise OSError("cannot create repair registry key") from exc
-    if disposition != winreg.REG_CREATED_NEW_KEY:
+    if disposition != winreg.REG_CREATED_NEW_KEY and not (
+        path == _ROOT and not volatile and allow_existing
+    ):
         # Creating an existing key ignores the requested ACL and volatility.
         key.Close()
         raise PendingStateError("repair registry key already exists")
     return key
+
+
+def _ensure_root() -> None:
+    # RegCreateKeyEx creates missing intermediate keys with the same options.
+    # Establish a non-volatile parent before requesting the volatile child.
+    _create(_ROOT, volatile=False, allow_existing=True).Close()
 
 
 def _set(key, name: str, value: str, *, durable: bool = True) -> None:
@@ -464,6 +474,7 @@ def save(
     )
     created = []
     try:
+        _ensure_root()
         boot = _create(_BOOT, volatile=True)
         created.append((_BOOT, False))
         try:
@@ -515,18 +526,43 @@ def clear_orphan_boot_token() -> None:
     _delete(_BOOT, durable=False)
 
 
+def _resolved_path(root: Path) -> Path:
+    return root / "config" / "desktop-session" / "pending_reboot_resolved.json"
+
+
+def is_resolved(root: Path, record: Record) -> bool:
+    """跨开机后清理旧记录的提示，不是连接、提权或配置回读的依据。"""
+    path = _resolved_path(root)
+    try:
+        info = path.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or getattr(info, "st_file_attributes", 0)
+            & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or info.st_size > 128
+        ):
+            return False
+        with path.open("rb") as stream:
+            raw = stream.read(129)
+        return len(raw) <= 128 and json.loads(raw.decode("utf-8")) == {
+            "recordId": record.recordId
+        }
+    except (OSError, ValueError):
+        return False
+
+
+def valid_record_id(value: str) -> bool:
+    return _IDENTIFIER.fullmatch(value) is not None
+
+
 def remember_resolved(root: Path, record: Record) -> None:
-    """仅是本地记账，任何允许连接的判断都不能信任这个文件。"""
+    """记录已通过的重启后复查；之后仍由实时环境检测决定能否连接。"""
     from app.utils.common.io import atomic_write
 
-    path = root / "config" / "desktop-session" / "pending_reboot_resolved.json"
+    path = _resolved_path(root)
     resolved = json.dumps({"recordId": record.recordId})
     try:
-        if (
-            path.is_file()
-            and path.stat().st_size <= 128
-            and path.read_text() == resolved
-        ):
+        if is_resolved(root, record):
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(path, resolved.encode())

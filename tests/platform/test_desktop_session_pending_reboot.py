@@ -112,6 +112,19 @@ def test_lsm_requires_a_new_structured_access_denied_event(code, user_data):
     assert pending.matching_lsm_event(xml, 100, _NOW) == 101
 
 
+def test_lsm_event_17_native_userdata_param1():
+    xml = lsm_xml(user_data=True).replace(
+        '<EventXML xmlns="test"><ErrorCode>0x80070005</ErrorCode>',
+        '<EventXML xmlns="Event_NS"><Param1>0x80070005</Param1>',
+    )
+    assert pending.matching_lsm_event(xml, 100, _NOW) == 101
+    assert pending.matching_lsm_event(xml, 101, _NOW) is None
+    assert (
+        pending.matching_lsm_event(xml.replace("0x80070005", "0x80070006"), 100, _NOW)
+        is None
+    )
+
+
 @pytest.mark.parametrize(
     "xml",
     [
@@ -170,8 +183,8 @@ def journal(monkeypatch):
     rows = {}
     operations = []
 
-    def create(path, *, volatile):
-        operations.append(("create", path, volatile))
+    def create(path, *, volatile, allow_existing=False):
+        operations.append(("create", path, volatile, allow_existing))
         return SimpleNamespace(path=path, Close=lambda: None)
 
     def write(key, name, value, *, durable=True):
@@ -198,9 +211,10 @@ def test_preserved_record_is_durable_but_boot_identity_is_not(journal):
         "lsm_access_denied", _CHANGES, _WRITES, {"eventRecordId": 101}
     )
     assert operations == [
-        ("create", pending._BOOT, True),
+        ("create", pending._ROOT, False, True),
+        ("create", pending._BOOT, True, False),
         ("write", pending._BOOT, False),
-        ("create", pending._RECORD, False),
+        ("create", pending._RECORD, False, False),
         ("write", pending._RECORD, True),
     ]
     assert pending.load_record() == record
@@ -222,7 +236,29 @@ def test_pending_write_failure_removes_both_partial_records(journal, monkeypatch
     with pytest.raises(PermissionError):
         pending.save("lsm_access_denied", _CHANGES, _WRITES, {})
     assert not rows
+    assert all(step[0] != "delete" or step[1] != pending._ROOT for step in operations)
     assert operations[-2:] == [
         ("delete", pending._RECORD, True),
         ("delete", pending._BOOT, False),
     ]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"",
+        b'{"recordId":',
+        b'\xff{"recordId":"none"}',
+        b'{"recordId":null}',
+        b'{"recordId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}',
+        b"x" * 129,
+    ],
+)
+def test_invalid_or_different_resolution_sidecar_is_not_accepted(
+    journal, tmp_path, raw
+):
+    record = pending.save("lsm_access_denied", _CHANGES, _WRITES, {})
+    path = pending._resolved_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+    assert not pending.is_resolved(tmp_path, record)

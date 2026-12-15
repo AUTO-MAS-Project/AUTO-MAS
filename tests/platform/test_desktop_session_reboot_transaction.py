@@ -116,7 +116,7 @@ def helper(monkeypatch):
         RDP_DENY="fDenyTSConnections",
         TERM_SERVER="term-server",
         probe=lambda **_: ([], 3389),
-        repair_plan=lambda checks: _PLAN,
+        repair_plan=lambda checks: _PLAN & pending.failed_required(checks),
     )
     module(
         prefix + ".native",
@@ -243,13 +243,22 @@ def test_boot_state_ignores_local_file_and_requires_fresh_checks_after_reboot(
     monkeypatch.setattr(
         pending, "remember_resolved", lambda _, item: recorded.append(item.recordId)
     )
-    local = tmp_path / "config/desktop-session/pending_reboot_resolved.json"
+    local = pending._resolved_path(tmp_path)
     local.parent.mkdir(parents=True)
     local.write_text('{"recordId":"' + record.recordId + '"}')
+    is_resolved = pending.is_resolved
+
+    def never_read_on_same_boot(*args):
+        assert not pending.same_boot(record)
+        return is_resolved(*args)
+
+    monkeypatch.setattr(pending, "is_resolved", never_read_on_same_boot)
     for _ in range(2):
         result = repair.pending_status(tmp_path, [_POLICY])
         assert result is not None and result["status"] == "pending_reboot"
+        assert repair.accepted_reboot_record(tmp_path) is None
     del store[pending._BOOT, "BootToken"]
+    local.unlink()  # No acceptance receipt exists for this failed post-reboot check.
     result = repair.pending_status(tmp_path, [_POLICY, *failed("rdp_listener")])
     assert result is not None and result["status"] == "reboot_recheck_failed"
     assert not recorded and repair.pending_status(tmp_path, [_POLICY]) is None
@@ -257,6 +266,62 @@ def test_boot_state_ignores_local_file_and_requires_fresh_checks_after_reboot(
     # A later elevated check clears only after independently passing the fresh probe.
     repair.IS_ELEVATED = True
     assert repair.pending_status(tmp_path, [_POLICY]) is None and not store
+
+
+def test_non_elevated_acceptance_allows_new_repair_after_later_failure(
+    helper, tmp_path, monkeypatch
+):
+    repair, state, store = helper
+    repair.IS_ELEVATED = False
+    record = pending.save("lsm_access_denied", _PLAN, (_LOCAL_RDP,), {})
+    del store[pending._BOOT, "BootToken"]
+    assert repair.pending_status(tmp_path, [_POLICY]) is None
+    assert pending.is_resolved(tmp_path, record)
+
+    current = [_POLICY, *failed(*_PLAN)]
+    assert repair.pending_status(tmp_path, current) is None
+    assert pending.failed_required(current) == _PLAN  # The connection gate still fails.
+    accepted = repair.accepted_reboot_record(tmp_path)
+    assert accepted == record.recordId
+    assert pending.load_record() == record  # The non-elevated host didn't touch HKLM.
+
+    def never_read_receipt(*_):
+        raise AssertionError("the elevated helper must not read a user-writable path")
+
+    repair.IS_ELEVATED = True
+    monkeypatch.setattr(pending, "is_resolved", never_read_receipt)
+    probes = iter([current, [_POLICY]])
+    repair.probe = lambda **_: (next(probes), 3389)
+    assert repair._run(1, "test", _PLAN, resolved_id=accepted) == 0
+    assert not store and state.rdp == (0, 4) and state.child and state.ready
+
+
+@pytest.mark.parametrize(
+    "case", ["new_record", "same_boot", "no_acceptance", "plan_changed", "cancelled"]
+)
+def test_elevated_cleanup_requires_fresh_exact_record_and_plan(helper, case):
+    repair, state, store = helper
+    first = pending.save("lsm_access_denied", _PLAN, (_LOCAL_RDP,), {})
+    if case == "new_record":
+        pending.clear()
+        current = pending.save("windows_pending_reboot", _PLAN, (_LOCAL_RDP,), {})
+    else:
+        current = first
+    if case != "same_boot":
+        del store[pending._BOOT, "BootToken"]
+    if case == "cancelled":
+        repair.win32event.WaitForMultipleObjects = lambda *_: (
+            repair.win32event.WAIT_OBJECT_0
+        )
+    repair.probe = lambda **_: ([_POLICY, *failed(*_PLAN)], 3389)
+    approved = frozenset({"rdp_local_disabled"}) if case == "plan_changed" else _PLAN
+    accepted_id = None if case == "no_acceptance" else first.recordId
+
+    assert (
+        repair._run(1, "test", approved, resolved_id=accepted_id) == repair.NO_CHANGES
+    )
+    assert pending.load_record() == current
+    assert state.rdp == (1, 4) and not state.ready
 
 
 @pytest.mark.parametrize("manual", [False, True])

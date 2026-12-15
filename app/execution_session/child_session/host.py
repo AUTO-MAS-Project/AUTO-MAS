@@ -41,6 +41,7 @@ from app.execution_session.child_session.repair import (
     CREDSSP_CHANGES,
     EnvironmentRepair,
     RepairError,
+    accepted_reboot_record,
     pending_status,
 )
 from app.execution_session.child_session.system_diagnostics import SystemDiagnostics
@@ -315,7 +316,12 @@ class Host:
     ) -> dict | None:
         repair = EnvironmentRepair()
         self.log("repair_start", changes=sorted(changes))
-        if allow_preserve:
+        resolved_id = accepted_reboot_record(self.root)
+        if resolved_id is not None:
+            repair.start(
+                changes, allow_preserve=allow_preserve, resolved_id=resolved_id
+            )
+        elif allow_preserve:
             repair.start(changes, allow_preserve=True)
         else:
             repair.start(changes)

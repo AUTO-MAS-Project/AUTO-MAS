@@ -52,8 +52,18 @@ class EnvironmentRepair:
     def __init__(self) -> None:
         self._handles = ExitStack()
 
-    def start(self, changes: frozenset[str], *, allow_preserve: bool = False) -> None:
+    def start(
+        self,
+        changes: frozenset[str],
+        *,
+        allow_preserve: bool = False,
+        resolved_id: str | None = None,
+    ) -> None:
         prefix = ["--allow-preserve"] if allow_preserve else []
+        if resolved_id is not None:
+            if not pending_reboot.valid_record_id(resolved_id):
+                raise RepairError("environment_changed")
+            prefix.append(f"--resolved-record={resolved_id}")
         self._launch([*prefix, *sorted(changes)], allow_preserve=allow_preserve)
 
     def undo(self, record_id: str) -> None:
@@ -321,14 +331,20 @@ def _machine_lock():
 
 
 def pending_status(root: Path, checks: list[dict[str, object]]) -> dict | None:
-    """只有真实跨开机和本机实时复查才允许结束待重启状态。"""
+    """本次开机必须等待重启，历史验收记录不阻塞后续环境修复。"""
     try:
         record = pending_reboot.load_record()
         if record is None:
             return None
         same = pending_reboot.same_boot(record)
-        if same or pending_reboot.failed_required(checks):
-            return record.public(same_boot=same)
+        if same:
+            return record.public(same_boot=True)
+        if pending_reboot.failed_required(checks):
+            return (
+                None
+                if pending_reboot.is_resolved(root, record)
+                else record.public(same_boot=False)
+            )
         if IS_ELEVATED:
             with _machine_lock() as acquired:
                 if not acquired:
@@ -340,6 +356,21 @@ def pending_status(root: Path, checks: list[dict[str, object]]) -> dict | None:
                     pending_reboot.clear()
         else:
             pending_reboot.remember_resolved(root, record)
+        return None
+    except (OSError, pywintypes.error, pending_reboot.PendingStateError) as exc:
+        raise RepairError("environment_restore_failed") from exc
+
+
+def accepted_reboot_record(root: Path) -> str | None:
+    """只把已跨开机并验收的记录 ID 传给提权进程，不传用户目录。"""
+    try:
+        record = pending_reboot.load_record()
+        if (
+            record is not None
+            and not pending_reboot.same_boot(record)
+            and pending_reboot.is_resolved(root, record)
+        ):
+            return record.recordId
         return None
     except (OSError, pywintypes.error, pending_reboot.PendingStateError) as exc:
         raise RepairError("environment_restore_failed") from exc
@@ -527,6 +558,7 @@ def _run(
     *,
     allow_preserve: bool = False,
     undo_id: str | None = None,
+    resolved_id: str | None = None,
 ) -> int:
     if not IS_ELEVATED:
         return NO_CHANGES
@@ -566,6 +598,7 @@ def _run(
                 or record.recordId != undo_id
                 or changes
                 or allow_preserve
+                or resolved_id is not None
             ):
                 return UNDO_FAILED
             win32event.SetEvent(ready)
@@ -579,7 +612,7 @@ def _run(
             except (OSError, pywintypes.error, pending_reboot.PendingStateError):
                 return UNDO_FAILED
         if changes == CREDSSP_CHANGES:
-            if allow_preserve:
+            if allow_preserve or resolved_id is not None:
                 return NO_CHANGES
             if (
                 win32event.WaitForMultipleObjects((parent, cancel), False, 0)
@@ -598,14 +631,6 @@ def _run(
             except RepairError:
                 return ROLLED_BACK
         checks, port = probe(include_account=False)
-        if record := pending_reboot.load_record():
-            if pending_reboot.same_boot(record) or pending_reboot.failed_required(
-                checks
-            ):
-                return NO_CHANGES
-            pending_reboot.clear()
-        elif allow_preserve:
-            pending_reboot.clear_orphan_boot_token()
         if not changes or repair_plan(checks) != changes:
             return NO_CHANGES
         if (
@@ -613,6 +638,14 @@ def _run(
             != win32event.WAIT_TIMEOUT
         ):
             return NO_CHANGES
+        if record := pending_reboot.load_record():
+            # A user-supplied ID can only select a retired HKLM record. It
+            # cannot confirm a reboot or replace the live repair plan above.
+            if pending_reboot.same_boot(record) or record.recordId != resolved_id:
+                return NO_CHANGES
+            pending_reboot.clear()
+        elif allow_preserve:
+            pending_reboot.clear_orphan_boot_token()
         rollback = ExitStack()
         try:
             baseline = pending_reboot.lsm_baseline() if allow_preserve else None
@@ -696,11 +729,13 @@ if __name__ == "__main__":
         options = sys.argv[3:]
         undo_id = options[1] if len(options) == 2 and options[0] == "--undo" else None
         allow_preserve = bool(options and options[0] == "--allow-preserve")
-        changes = (
-            frozenset()
-            if undo_id is not None
-            else frozenset(options[int(allow_preserve) :])
-        )
+        options = options[int(allow_preserve) :]
+        resolved_id = None
+        if options and options[0].startswith("--resolved-record="):
+            resolved_id = options.pop(0).split("=", 1)[1]
+            if not pending_reboot.valid_record_id(resolved_id):
+                raise RepairError("environment_changed")
+        changes = frozenset() if undo_id is not None else frozenset(options)
         sys.exit(
             _run(
                 int(sys.argv[1]),
@@ -708,6 +743,7 @@ if __name__ == "__main__":
                 changes,
                 allow_preserve=allow_preserve,
                 undo_id=undo_id,
+                resolved_id=resolved_id,
             )
         )
     except RepairError as exc:

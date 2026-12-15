@@ -264,6 +264,7 @@ def test_environment_repair_finishes_before_connection(
 
     monkeypatch.setattr(host, "probe", probe)
     monkeypatch.setattr(host, "pending_status", lambda *_: None)
+    monkeypatch.setattr(host, "accepted_reboot_record", lambda _: None)
     monkeypatch.setattr(host, "child_session", lambda: None)
     monkeypatch.setattr(
         host, "EnvironmentRepair", lambda: SimpleNamespace(start=apply, finish=finish)
@@ -341,6 +342,41 @@ def test_waiting_windows_reboot_blocks_retry_and_connect(
     assert reports[-1] == ("repair_finished", {"code": code, "pendingReboot": pending})
     instance.command({"action": "connect"})
     assert reports[-1] == ("state", {"state": "idle", "code": code})
+
+
+def test_retired_record_does_not_allow_connection_but_can_start_a_new_repair(
+    tmp_path, monkeypatch
+):
+    from app.execution_session.child_session import host
+
+    reports = []
+    repair_calls = []
+    initial = [{"code": "rdp_local_disabled", "required": True, "ok": False}]
+    refreshed = [{"code": "rdp_policy", "required": True, "ok": True}]
+    record_id = "b" * 32
+    instance = host.Host(tmp_path)
+    instance.report_environment = lambda _: None
+    instance.report = lambda event, **fields: reports.append((event, fields))
+    monkeypatch.setattr(host, "pending_status", lambda *_: None)
+    monkeypatch.setattr(host, "accepted_reboot_record", lambda _: record_id)
+    monkeypatch.setattr(
+        host, "probe", lambda **_: (refreshed if repair_calls else initial, 3389)
+    )
+    monkeypatch.setattr(
+        host,
+        "EnvironmentRepair",
+        lambda: SimpleNamespace(
+            start=lambda changes, **options: repair_calls.append((changes, options)),
+            finish=lambda **_: "committed",
+        ),
+    )
+    instance.command({"action": "connect"})
+    assert reports[-1] == ("state", {"state": "idle", "code": "environment_blocked"})
+    instance.command({"action": "repair", "approvedRepairs": ["rdp_local_disabled"]})
+    assert reports[-1] == ("repair_finished", {})
+    assert repair_calls == [
+        ({"rdp_local_disabled"}, {"allow_preserve": False, "resolved_id": record_id})
+    ]
 
 
 @pytest.mark.parametrize("password_valid", [True, False])
