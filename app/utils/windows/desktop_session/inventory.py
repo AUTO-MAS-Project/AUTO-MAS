@@ -12,6 +12,7 @@ from app.utils.windows.process import desktop_task_processes
 
 from .native import process_session
 from .process_runner import supervised_processes
+from .windows_inbox import VERIFIED_INBOX_NAMES, verified_inbox_path
 
 _WINDOWS_SESSION_PROCESSES = frozenset(
     {
@@ -49,6 +50,19 @@ _SYSTEM_IDENTITIES = frozenset({"S-1-5-18", "S-1-5-19", "S-1-5-20"})
 
 
 def _windows_shell(pid: int, name: str, token) -> bool:
+    if name in VERIFIED_INBOX_NAMES:
+        # 新增的系统候选同时核对名称、真实路径和进程的存活状态。
+        process = psutil.Process(pid)
+        executable = process.exe()
+        if not process.is_running():
+            raise psutil.NoSuchProcess(pid)
+        return verified_inbox_path(
+            name,
+            executable,
+            system_root=os.environ["SystemRoot"],
+            program_files=os.environ.get("ProgramFiles"),
+            program_data=os.environ.get("ProgramData"),
+        )
     if name not in _WINDOWS_SESSION_PROCESSES and name not in _WINDOWS_SHELL_APPS:
         return False
     if token is not None:
