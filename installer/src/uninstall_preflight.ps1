@@ -7,6 +7,31 @@ function Get-AutoMasFullPath([string]$path) {
     return [IO.Path]::GetFullPath($path)
 }
 
+function Assert-AutoMasPlainRootAttributes([IO.FileAttributes]$attributes) {
+    if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Refusing to uninstall through a link or reparse-point directory.'
+    }
+    if (-not ($attributes -band [IO.FileAttributes]::Directory)) {
+        throw 'The uninstall path is not a directory.'
+    }
+}
+
+function Assert-AutoMasPlainInstallRoot([string]$target, [switch]$AllowMissing) {
+    try {
+        # Read attributes of the leaf itself. Directory.Exists only says that
+        # the path resolves to a directory and does not expose junctions.
+        $attributes = [IO.File]::GetAttributes($target)
+    } catch {
+        $cause = $_.Exception
+        while ($cause.InnerException) { $cause = $cause.InnerException }
+        if ($AllowMissing -and ($cause -is [IO.FileNotFoundException] -or $cause -is [IO.DirectoryNotFoundException])) {
+            return
+        }
+        throw
+    }
+    Assert-AutoMasPlainRootAttributes $attributes
+}
+
 # Only the exact installation is relevant. An unreadable generic interpreter
 # cannot be attributed to it; an unreadable MAS executable must block cleanup.
 function Assert-AutoMasProcessesStopped([string]$prefix, [object[]]$processes) {

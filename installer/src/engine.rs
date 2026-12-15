@@ -867,6 +867,54 @@ fn compare_release_versions(a: &ReleaseVersion, b: &ReleaseVersion) -> CompareOr
     }
 }
 
+/// Verify the uninstall root before any writable path or elevation probe.
+pub fn validate_safe_uninstall_dir(dir: &Path) -> Result<PathBuf, String> {
+    let dir = validate_safe_install_dir(dir)?;
+    // Normalize ordinary dot components without resolving any links.
+    let dir = std::path::absolute(&dir)
+        .map_err(|err| format!("无法确认卸载目录 {}: {err}", dir.display()))?;
+    let dir = validate_safe_install_dir(&dir)?;
+    #[cfg(windows)]
+    if dir
+        .to_string_lossy()
+        .split(['\\', '/'])
+        .any(|segment| matches!(segment, "." | ".."))
+    {
+        return Err("无法确认卸载目录，请使用不含相对分段的路径".into());
+    }
+    require_plain_uninstall_root(&dir, true)?;
+    Ok(dir)
+}
+
+#[cfg(windows)]
+fn has_reparse_attribute(attributes: u32) -> bool {
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+}
+
+fn require_plain_uninstall_root(dir: &Path, allow_missing: bool) -> Result<(), String> {
+    // Do not follow the leaf: a Windows junction still reports directory
+    // attributes, so is_symlink or is_dir alone would not be enough.
+    let metadata = match fs::symlink_metadata(dir) {
+        Ok(metadata) => metadata,
+        Err(err) if allow_missing && err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("无法确认卸载目录 {}: {err}", dir.display())),
+    };
+    let is_reparse = metadata.file_type().is_symlink();
+    #[cfg(windows)]
+    let is_reparse = {
+        use std::os::windows::fs::MetadataExt;
+        is_reparse || has_reparse_attribute(metadata.file_attributes())
+    };
+    if is_reparse {
+        return Err(format!("拒绝卸载链接或重解析点目录：{}", dir.display()));
+    }
+    if !metadata.is_dir() {
+        return Err(format!("卸载路径不是目录：{}", dir.display()));
+    }
+    Ok(())
+}
+
 /// Uninstall AUTO-MAS from `install_dir`, cleaning up shortcuts and registry entries.
 pub fn run_uninstall(install_dir: &Path, remove_user_data: bool) -> Result<(), String> {
     run_uninstall_with_preflight(
@@ -881,7 +929,7 @@ fn run_uninstall_with_preflight(
     remove_user_data: bool,
     mut preflight: impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    let dir = validate_safe_install_dir(install_dir)?;
+    let dir = validate_safe_uninstall_dir(install_dir)?;
     // First screen out a busy app without touching any installation files.
     preflight(&dir)?;
     let created_for_lock = match fs::create_dir(&dir) {
@@ -889,7 +937,9 @@ fn run_uninstall_with_preflight(
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => false,
         Err(err) => return Err(format!("无法保护卸载目录 {}: {err}", dir.display())),
     };
+    require_plain_uninstall_root(&dir, false)?;
     let lock = lock_install_directory(&dir)?;
+    require_plain_uninstall_root(&dir, false)?;
     let marker = dir.join(INSTALLING_MARKER);
     require_no_install_marker(&marker).map_err(|err| format!("尚未卸载：{err}"))?;
     let launcher = dir.join("AUTO-MAS.exe");
@@ -901,6 +951,7 @@ fn run_uninstall_with_preflight(
         preflight(&dir)?;
     }
 
+    require_plain_uninstall_root(&dir, false)?;
     let mut kept_data = false;
     for entry in fs::read_dir(&dir).map_err(|err| err.to_string())? {
         let entry = entry.map_err(|err| err.to_string())?;
@@ -964,6 +1015,7 @@ fn withdraw_uninstall_launcher(
     let guard = windows_ops::open_uninstall_start_marker(marker)
         .map_err(|err| format!("无法建立卸载启动保护，尚未卸载：{err}"))?;
     preflight(dir)?;
+    require_plain_uninstall_root(dir, false)?;
     // Hold the barrier until the exact packaged launcher is gone.
     match windows_ops::delete_file_on_last_close(launcher) {
         Ok(()) => (),
@@ -1075,6 +1127,36 @@ mod tests {
         assert!(validate_relative_entry_path(Path::new("../escape.exe")).is_err());
         assert!(validate_relative_entry_path(Path::new("a/../../b")).is_err());
         assert!(validate_relative_entry_path(Path::new("resources/app.asar")).is_ok());
+    }
+
+    #[test]
+    fn uninstall_root_validation_allows_only_directories_or_explicitly_stale_paths() {
+        let root = make_temp_dir("uninstall-root-check");
+        let file = root.join("ordinary-file");
+        fs::write(&file, b"fixture").unwrap();
+        let stale = root.join("stale");
+
+        assert!(validate_safe_uninstall_dir(&root).is_ok());
+        assert!(validate_safe_uninstall_dir(&stale).is_ok());
+        assert!(require_plain_uninstall_root(&stale, false).is_err());
+        assert!(validate_safe_uninstall_dir(&file).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"fixture");
+        assert!(!stale.exists());
+        assert!(!root.join(INSTALL_DIR_LOCK).exists());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_root_rejects_reparse_points_even_with_directory_attributes() {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+        assert!(!has_reparse_attribute(FILE_ATTRIBUTE_DIRECTORY.0));
+        assert!(has_reparse_attribute(
+            (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT).0
+        ));
     }
 
     #[test]

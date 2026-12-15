@@ -3,6 +3,7 @@ try {
     $target = (Get-AutoMasFullPath $target).TrimEnd('\')
     $prefix = $target + '\'
     if ($target -eq [IO.Path]::GetPathRoot($prefix).TrimEnd('\')) { throw 'Refusing to uninstall a volume root.' }
+    Assert-AutoMasPlainInstallRoot $target -AllowMissing
     $created = $false
     $lock = [Threading.Mutex]::new($false, 'AUTO_MAS_Installer_Mutex', [ref]$created)
     try {
@@ -15,10 +16,12 @@ try {
             throw 'Cannot protect uninstallation because the parent directory is missing or inaccessible.'
         }
         [void][IO.Directory]::CreateDirectory($target)
+        Assert-AutoMasPlainInstallRoot $target
         $lockName = '.auto-mas-install.lock'
         $lockPath = Join-Path $target $lockName
         $directoryLock = Open-AutoMasDirectoryLock $lockPath
         try {
+            Assert-AutoMasPlainInstallRoot $target
             Assert-AutoMasRegisteredTarget $entry $target
             $markerName = '.auto-mas-installing'
             $marker = Join-Path $target $markerName
@@ -28,6 +31,7 @@ try {
                 $markerHandle = Open-AutoMasUninstallMarker $marker
                 try {
                     Assert-AutoMasInstallationIdle $prefix
+                    Assert-AutoMasPlainInstallRoot $target
                     [IO.File]::Delete($launcher)
                 } finally { $markerHandle.Dispose() }
                 Assert-AutoMasNoInstallMarker $marker
@@ -48,6 +52,7 @@ try {
                     }
                 }
             }
+            Assert-AutoMasPlainInstallRoot $target
             foreach ($item in (Get-ChildItem -LiteralPath $target -Force)) {
                 if ($item.Name -eq $lockName) { continue }
                 if ($item.Name -eq $markerName) { throw 'Installation marker changed; stopping cleanup.' }

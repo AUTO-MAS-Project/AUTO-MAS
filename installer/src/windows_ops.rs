@@ -771,6 +771,18 @@ try {
 } catch { $refused = $true }
 if (-not $refused) { throw 'PowerShell must respect the Rust installer lock' }
 $tempRoot = Split-Path -Parent $rustLockPath
+Assert-AutoMasPlainInstallRoot $tempRoot
+$missing = Join-Path $tempRoot 'missing'
+Assert-AutoMasPlainInstallRoot $missing -AllowMissing
+$refused = $false
+try { Assert-AutoMasPlainInstallRoot $missing }
+catch { $refused = $true }
+if (-not $refused) { throw 'Must not continue if the locked directory is missing' }
+$refused = $false
+try {
+    Assert-AutoMasPlainRootAttributes ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)
+} catch { $refused = $true }
+if (-not $refused) { throw 'Must refuse a reparse directory before any cleanup' }
 $freeLockPath = Join-Path $tempRoot 'fixture-unused.lock'
 $freeLock = Open-AutoMasDirectoryLock $freeLockPath
 try {
