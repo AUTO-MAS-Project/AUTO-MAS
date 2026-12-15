@@ -243,3 +243,36 @@ it('取消预览请求时，不弹出迟到的确认框', async () => {
   expect(confirmTaskDispatch).not.toHaveBeenCalled()
   expect(begin).not.toHaveBeenCalled()
 })
+
+it('预览窗手动注销只提交展示的会话令牌，目标变更时保留本地状态', async () => {
+  const fetch = vi.fn(async (url: string) => {
+    const target = new URL(url)
+    expect(target.pathname).toBe('/internal/execution-session/shutdown')
+    expect(Object.fromEntries(target.searchParams)).toEqual({
+      logoff: 'true',
+      source: 'window',
+      sessionToken: 'original/opaque+token',
+    })
+    return Response.json({ closed: false, reason: 'session_changed' })
+  })
+  vi.stubGlobal('fetch', fetch)
+  const changed = vi.fn()
+  const service = new DesktopSessionService(changed, vi.fn())
+  service.snapshot = {
+    ...service.snapshot,
+    state: 'connected',
+    sessionId: 7,
+    controlMode: 'manual',
+  }
+
+  await expect(
+    service.close({ logoff: true, source: 'window', sessionToken: 'original/opaque+token' })
+  ).rejects.toThrow('close_failed')
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(changed).not.toHaveBeenCalled()
+  expect(service.snapshot).toMatchObject({
+    state: 'connected',
+    sessionId: 7,
+    controlMode: 'manual',
+  })
+})

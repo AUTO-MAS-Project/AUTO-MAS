@@ -348,8 +348,10 @@ export class DesktopSessionService {
   async waitForStart() {
     await this.starting
   }
-  async closeRisk(): Promise<DesktopSessionCloseRisk & { active: boolean }> {
-    return command<DesktopSessionCloseRisk & { active: boolean }>('risk')
+  async closeRisk() {
+    return command<DesktopSessionCloseRisk & { active: boolean; sessionToken?: string | null }>(
+      'risk'
+    )
   }
   private view(body: object) {
     const result = this.views.then(() => {
@@ -372,8 +374,17 @@ export class DesktopSessionService {
   clearCredentials() {
     return command<{ cleared?: boolean; code?: string }>('credentials/clear')
   }
-  async close(options?: { logoff?: boolean }): Promise<DesktopSessionCloseOutcome> {
-    const result = await command<{ closed: boolean }>('shutdown?logoff=' + Boolean(options?.logoff))
+  async close(
+    options?:
+      | { logoff?: boolean; source?: never; sessionToken?: never }
+      | { logoff: true; source: 'window'; sessionToken: string }
+  ): Promise<DesktopSessionCloseOutcome> {
+    const query = new URLSearchParams({ logoff: String(Boolean(options?.logoff)) })
+    if (options?.source === 'window') {
+      query.set('source', 'window')
+      query.set('sessionToken', options.sessionToken)
+    }
+    const result = await command<{ closed: boolean }>(`shutdown?${query}`)
     if (!result.closed) throw new Error('close_failed')
     this.patch({
       state: 'idle',

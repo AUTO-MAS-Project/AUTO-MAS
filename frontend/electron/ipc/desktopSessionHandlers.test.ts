@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   closeRisk: vi.fn(async () => ({
     adopted: false,
     controlMode: 'mas' as DesktopSessionControlMode,
+    sessionToken: null as string | null,
     unmanagedProcesses: [] as string[],
     active: false,
     activeTasks: false,
@@ -125,6 +126,7 @@ beforeEach(() => {
   mocks.closeRisk.mockResolvedValue({
     adopted: false,
     controlMode: 'mas',
+    sessionToken: null,
     unmanagedProcesses: [],
     active: false,
     activeTasks: false,
@@ -181,6 +183,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
       activeTasks,
       adopted: false,
       controlMode,
+      sessionToken: 'original-slot',
       unmanagedPrograms: true,
       unmanagedProcesses: ['app.exe'],
     })
@@ -192,6 +195,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
           risk: { unmanagedProcesses: ['app.exe'] },
         })
       )
+      expect(invoke(window, 'prompt:get').risk).not.toHaveProperty('sessionToken')
       invoke(window, 'prompt:respond', invoke(window, 'prompt:get').id, choice)
     }
     close()
@@ -209,7 +213,11 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
       expect(mocks.close).not.toHaveBeenCalled()
     } else {
       expect(mocks.detach).not.toHaveBeenCalled()
-      expect(mocks.close).toHaveBeenCalledWith({ logoff: true })
+      expect(mocks.close).toHaveBeenCalledWith(
+        controlMode === 'manual'
+          ? { logoff: true, source: 'window', sessionToken: 'original-slot' }
+          : { logoff: true }
+      )
     }
   }
 )
@@ -505,6 +513,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
     mocks.closeRisk.mockResolvedValueOnce({
       adopted: false,
       controlMode,
+      sessionToken: 'existing-slot',
       active: true,
       activeTasks: false,
       unmanagedPrograms: true,

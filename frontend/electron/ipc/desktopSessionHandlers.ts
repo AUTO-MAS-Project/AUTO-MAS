@@ -328,11 +328,16 @@ export function registerDesktopSession(
             : risk.controlMode === 'manual'
               ? 'close-adopted'
               : 'close'
-    const action = await showPrompt(owner, { kind, risk })
+    // 会话令牌只留在主进程，不让渲染窗口替换已展示的注销目标。
+    const { activeTasks, adopted, controlMode, unmanagedPrograms, unmanagedProcesses } = risk
+    const action = await showPrompt(owner, {
+      kind,
+      risk: { activeTasks, adopted, controlMode, unmanagedPrograms, unmanagedProcesses },
+    })
     if (previewFinalized) return 'cancel'
     if (action !== null) return action
     const text = labels()
-    const adopted = kind === 'close-adopted'
+    const adoptedPrompt = kind === 'close-adopted'
     const quitting = kind === 'quit'
     const detail = [
       risk.unmanagedProcesses?.join(', '),
@@ -366,14 +371,14 @@ export function registerDesktopSession(
         ? risk.controlMode !== 'mas'
           ? text.quitAdoptedQuestion
           : text.quitWithDesktopQuestion
-        : adopted
+        : adoptedPrompt
           ? text.closeAdoptedQuestion
           : kind === 'close-running'
             ? text.closeRunningQuestion
             : text.closeQuestion,
       detail,
       buttons: actions.map(action => actionLabels[action as keyof typeof actionLabels]),
-      defaultId: adopted || kind === 'close-running' ? 0 : cancelId,
+      defaultId: adoptedPrompt || kind === 'close-running' ? 0 : cancelId,
       cancelId,
       noLink: true,
     })
@@ -451,6 +456,11 @@ export function registerDesktopSession(
           if (quitConsent || (window && preview !== window)) return 'cancelled'
           if (action === 'detach') {
             await service.detach()
+          } else if (source === 'window' && risk.controlMode !== 'mas' && action === 'logoff') {
+            const { sessionToken } = risk
+            if (typeof sessionToken !== 'string' || !sessionToken)
+              throw new Error('session_changed')
+            await service.close({ logoff: true, source: 'window', sessionToken })
           } else if (action === 'disconnect' || action === 'logoff') {
             await service.close({ logoff: action === 'logoff' })
           } else {
