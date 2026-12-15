@@ -354,7 +354,18 @@ class ScriptExpander(TaskBase):
                                 if self.cancelled or scope.requested:
                                     raise asyncio.CancelledError
                                 if decl.execution_session_prepare is not None:
-                                    await decl.execution_session_prepare(script, entry)
+                                    from app.services.common.update.prefetch import (
+                                        prefetch_paths,
+                                    )
+
+                                    # 预下载引用仍由本 L2 持有；主端准备阶段只用本轮副本。
+                                    token = prefetch_paths.set(dict(paths))
+                                    try:
+                                        await decl.execution_session_prepare(
+                                            script, entry
+                                        )
+                                    finally:
+                                        prefetch_paths.reset(token)
                                 # 停止检查可能先于任务取消结束；此时不能再派发子执行器。
                                 if self.cancelled or scope.requested:
                                     raise asyncio.CancelledError
