@@ -393,6 +393,51 @@ describe('Runtime 启动与退出', () => {
     }
   })
 
+  it('认领响应一时丢失时重试同一凭证，只提交一次 Runtime 退出', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    const receipt = { reason: 'restart', instanceId: 'current', preparationId: 'same' }
+    let claims = 0
+    fetchMock.mockImplementation(async (url: URL, options: RequestInit) => {
+      if (url.pathname.endsWith('/pending')) return Response.json({ pending: true, ...receipt })
+      expect(url.pathname.endsWith('/claim')).toBe(true)
+      expect(JSON.parse(String(options.body))).toEqual(receipt)
+      claims++
+      if (claims === 1) throw new Error('claim reply lost')
+      return Response.json({ claimed: true })
+    })
+    vi.useFakeTimers()
+    try {
+      const results: boolean[] = []
+      const observed = vi.fn(async (request: OwnedAutomaticApplicationExit) => {
+        const result = await service.stopBackendForApplicationExit(request.receipt.reason, request)
+        results.push(result.success)
+        return result.success
+      })
+      service.setAutomaticExitObserver(observed)
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(results).toEqual([false])
+      expect(child.stdin.chunks).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(claims).toBe(2)
+      expect(child.stdin.chunks).toHaveLength(1)
+      expect(JSON.parse(child.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+      child.stdout.feed(stoppedResultLine)
+      child.close(0)
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(results).toEqual([false, true])
+      expect(observed).toHaveBeenCalledTimes(2)
+      expect(child.stdin.chunks).toHaveLength(1)
+    } finally {
+      if (child.exitCode === null) child.close(0)
+      vi.useRealTimers()
+    }
+  })
+
   it('旧前端轮询凭证不能关掉替换后的 Runtime', async () => {
     const service = createService()
     mockSpawn()

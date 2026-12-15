@@ -699,12 +699,13 @@ async function finishAutomaticApplicationExit(
     logger.warn('自动退出交接未完成', error)
     if (!quitBackendStopped) {
       cancelQuitRequest()
-    } else {
-      // 后端已确认退出；这里重试的是本地收尾，不再执行后端操作。
-      quitFallbackTimer = setTimeout(() => {
-        void forceQuitAfterRendererTimeout('自动退出的本地收尾重试')
-      }, RENDERER_QUIT_FALLBACK_MS)
+      // 认领的回复可能暂时丢失；仍有效的同一轮交接允许下次轮询重试。
+      return false
     }
+    // 后端已确认退出；这里重试的是本地收尾，不再执行后端操作。
+    quitFallbackTimer = setTimeout(() => {
+      void forceQuitAfterRendererTimeout('自动退出的本地收尾重试')
+    }, RENDERER_QUIT_FALLBACK_MS)
   }
   return true
 }
