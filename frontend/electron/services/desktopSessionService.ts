@@ -206,70 +206,95 @@ export class DesktopSessionService {
     forTask: boolean,
     prompts?: StartPrompts
   ): Promise<DesktopSessionStartResult> {
-    const operation =
-      this.active && this.snapshot.sessionId
-        ? null
-        : beginMainFeature('desktop_session_connection_finished')
+    let operation: ReturnType<
+      typeof beginMainFeature<'desktop_session_connection_finished'>
+    > | null = null
+    let connecting = false
     let attached = false
     try {
       const { queueIds, ...options } = input
-      const view = await command<{
-        sessionId: number
-        size: [number, number]
-        controlMode: DesktopSessionControlMode
-        idleClosePolicy: DesktopSessionStatus['idleClosePolicy']
-        code?: string
-      }>('attach', { ...options, owner: owner.toString(), bounds, forTask }, signal)
-      if (signal.aborted) {
-        if (!view.code) await this.view({ action: 'detach' })
-        throw signal.reason
-      }
-      if (view.code) throw new Error(view.code)
-      attached = true
-      this.patch({
-        state: 'connected',
-        sessionId: view.sessionId,
-        size: view.size,
-        controlMode: view.controlMode,
-        idleClosePolicy: view.idleClosePolicy,
-        windowState: 'visible',
-      })
-      operation?.finish({ outcome: 'success', reason_kind: 'none' })
-      if (!queueIds.length) return { queues: [] }
-      const { results } = await command<{ results: Plan[] }>('temporary', {
-        targets: queueIds,
-        preview: true,
-      })
-      const desktop: DesktopQueueResult[] = []
-      const main: DesktopQueueResult[] = []
-      const approvals: [string, string][] = []
-      for (const row of results) {
-        for (const item of row.items ?? []) {
-          const list = item.reason ? main : desktop
-          list.push({
-            queueId: row.queueId,
-            targetKind: 'script',
-            label: item.label,
-            reason: item.reason,
-            code: item.reason ? 'unsupported_target' : '',
-            taskId: '',
-          })
-          if (item.reason) approvals.push([item.itemId, item.scriptId])
+      let results: Plan[] = []
+      let targets: Plan[] = []
+      let confirmedMain: [string, string][] = []
+      if (signal.aborted) return { queues: [] }
+      if (queueIds.length) {
+        // 预览派发只读取配置。确认后才连接，避免闲置计时器在用户选择时开始。
+        const plan = await command<{ results: Plan[] }>(
+          'temporary',
+          {
+            targets: queueIds,
+            preview: true,
+          },
+          signal
+        )
+        results = plan.results
+        if (signal.aborted) return { queues: [] }
+        const desktop: DesktopQueueResult[] = []
+        const main: DesktopQueueResult[] = []
+        const approvals: [string, string][] = []
+        for (const row of results) {
+          for (const item of row.items ?? []) {
+            const list = item.reason ? main : desktop
+            list.push({
+              queueId: row.queueId,
+              targetKind: 'script',
+              label: item.label,
+              reason: item.reason,
+              code: item.reason ? 'unsupported_target' : '',
+              taskId: '',
+            })
+            if (item.reason) approvals.push([item.itemId, item.scriptId])
+          }
         }
+        const choice = main.length
+          ? await prompts?.confirmTaskDispatch({ desktop, main })
+          : 'desktop'
+        if (!choice || choice === 'cancel' || signal.aborted) return { queues: [] }
+        targets = results.filter(row => row.items?.some(item => !item.reason || choice === 'split'))
+        if (!targets.length) return { queues: results.filter(row => row.code) }
+        if (choice === 'split') confirmedMain = approvals
       }
-      const choice = main.length ? await prompts?.confirmTaskDispatch({ desktop, main }) : 'desktop'
-      if (!choice || choice === 'cancel' || signal.aborted) return { queues: [] }
-      const targets = results.filter(row =>
-        row.items?.some(item => !item.reason || choice === 'split')
-      )
-      if (!targets.length) return { queues: results.filter(row => row.code) }
+
+      const mainOnly =
+        queueIds.length > 0 && !targets.some(row => row.items?.some(item => !item.reason))
+      if (!mainOnly) {
+        const previousSession = this.snapshot.sessionId
+        connecting = true
+        if (!previousSession) operation = beginMainFeature('desktop_session_connection_finished')
+        const view = await command<{
+          sessionId: number
+          size: [number, number]
+          controlMode: DesktopSessionControlMode
+          idleClosePolicy: DesktopSessionStatus['idleClosePolicy']
+          code?: string
+        }>('attach', { ...options, owner: owner.toString(), bounds, forTask }, signal)
+        if (signal.aborted) {
+          if (!view.code && view.sessionId !== previousSession)
+            await this.view({ action: 'detach' })
+          throw signal.reason
+        }
+        if (view.code) throw new Error(view.code)
+        attached = true
+        this.patch({
+          state: 'connected',
+          sessionId: view.sessionId,
+          size: view.size,
+          controlMode: view.controlMode,
+          idleClosePolicy: view.idleClosePolicy,
+          windowState: 'visible',
+        })
+        operation?.finish({ outcome: 'success', reason_kind: 'none' })
+      }
+      if (!queueIds.length) return { queues: [] }
+      if (signal.aborted) return { queues: [] }
       const operations = targets.map(() => beginMainFeature('task_start_result'))
       let queues: DesktopQueueResult[] = []
       try {
         queues = (
           await command<{ results: DesktopQueueResult[] }>('temporary', {
             targets: targets.map(row => row.queueId),
-            confirmedMain: choice === 'split' ? approvals : [],
+            confirmedMain,
+            ...(mainOnly ? { mainOnly } : {}),
           })
         ).results
       } finally {
@@ -286,17 +311,18 @@ export class DesktopSessionService {
       if (accepted.length) this.tasksStarted(accepted)
       return { queues: [...queues, ...results.filter(row => row.code)] }
     } catch (error) {
+      if (signal.aborted && !connecting) return { queues: [] }
       const code = signal.aborted
         ? 'login_cancelled'
         : error instanceof Error
           ? error.message
           : 'desktop_session_failed'
-      if (!attached) {
+      if (connecting && !attached) {
         operation?.finish({
           outcome: signal.aborted ? 'cancelled' : 'failure',
           reason_kind: signal.aborted ? 'none' : 'connection',
         })
-        this.patch({ state: 'disconnected', code })
+        if (!this.snapshot.sessionId) this.patch({ state: 'disconnected', code })
       }
       return { code, queues: [] }
     }

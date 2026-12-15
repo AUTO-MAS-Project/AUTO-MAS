@@ -43,6 +43,7 @@ class TemporaryStart(BaseModel):
     targets: list[UUID] = Field(min_length=1, max_length=100)
     preview: bool = False
     confirmedMain: set[tuple[UUID, UUID]] = Field(default_factory=set)
+    mainOnly: bool = False
 
 
 @router.post("/temporary")
@@ -88,11 +89,15 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
                 ]
             else:
                 ChangeGate.check_accepting()
-                task = await launch(uid, selection.confirmedMain)
+                task = await launch(
+                    uid, selection.confirmedMain, main_only=selection.mainOnly
+                )
                 if task is None:
                     row["code"] = "unsupported_target"
                 else:
                     row["taskId"] = str(task)
+                    if selection.mainOnly:
+                        row["executionSession"] = "main"
         except TaskAdmissionClosed as e:
             row.update(code="dispatch_failed", reason=e.reason)
         except (ValueError, RuntimeError):

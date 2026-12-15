@@ -131,8 +131,8 @@ async function check() {
   } finally {
     checking.value = false
   }
-  await readPending()
-  if (!pending.value && !running.value) void start()
+  const handledPending = await readPending()
+  if (!handledPending && !pending.value && !running.value) void start()
 }
 
 function onRepairFinished(code: string | undefined) {
@@ -193,11 +193,11 @@ async function cancelTaskConnect() {
 }
 
 async function readPending() {
-  if (readingPending.value || checking.value || starting.value || pending.value) return
+  if (readingPending.value || checking.value || starting.value || pending.value) return true
   readingPending.value = true
   try {
     const request = await api?.desktopSessionPending?.()
-    if (!request) return
+    if (!request) return false
     pending.value = request
     if (!running.value) {
       resolution.value = request.resolution
@@ -206,6 +206,7 @@ async function readPending() {
     readingPending.value = false
   }
   if (canStart.value) void start()
+  return true
 }
 
 let observer: ResizeObserver | undefined

@@ -45,7 +45,9 @@ async def preview(target: UUID) -> list[Candidate]:
     return result
 
 
-async def launch(target: UUID, confirmed_main: set[tuple[UUID, UUID]]) -> UUID | None:
+async def launch(
+    target: UUID, confirmed_main: set[tuple[UUID, UUID]], *, main_only: bool = False
+) -> UUID | None:
     from app.core import Config, TaskManager
 
     is_queue = Config.QueueConfig.get(target) is not None
@@ -53,6 +55,9 @@ async def launch(target: UUID, confirmed_main: set[tuple[UUID, UUID]]) -> UUID |
     overrides: dict[UUID, tuple[UUID, ExecutionSessionSpec]] = {}
     # 重新检查，避免在弹窗等待期间更换的托管沿用旧的主桌面授权。
     for row in await preview(target):
+        # 仅主桌面派发没有连接分身：配置在确认后发生变化时，也不能启动分身任务。
+        if main_only and not row.reason:
+            continue
         if row.reason and (row.item_id, row.script_id) not in confirmed_main:
             continue
         overrides[row.item_id] = (

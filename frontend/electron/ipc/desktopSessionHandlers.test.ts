@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { BrowserWindow } from 'electron'
 import { beforeEach, expect, it, vi } from 'vite-plus/test'
+import type { DesktopSessionControlMode } from '../services/desktopSessionProtocol'
 import { registerDesktopSession } from './desktopSessionHandlers'
 
 vi.mock('./initializationHandlers', () => ({ getLocalApiEndpoint: () => 'http://127.0.0.1:1' }))
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(async () => {}),
   closeRisk: vi.fn(async () => ({
     adopted: false,
+    controlMode: 'mas' as DesktopSessionControlMode,
     unmanagedProcesses: [] as string[],
     active: false,
     activeTasks: false,
@@ -120,6 +122,7 @@ beforeEach(() => {
   serviceState.adopted = true
   mocks.closeRisk.mockResolvedValue({
     adopted: false,
+    controlMode: 'mas',
     unmanagedProcesses: [],
     active: false,
     activeTasks: false,
@@ -162,20 +165,20 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([false, tr
 )
 
 it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
-  { activeTasks: true, adopted: false, kind: 'close-running', action: 'detach', keep: false },
-  { activeTasks: true, adopted: true, kind: 'close-running', action: 'logoff', keep: null },
-  { activeTasks: false, adopted: false, kind: 'close-idle', action: 'detach', keep: true },
-  { activeTasks: false, adopted: false, kind: 'close-idle', action: 'logoff', keep: null },
-  { activeTasks: false, adopted: true, kind: 'close-adopted', action: 'disconnect', keep: null },
-])(
-  '关闭窗口时按分身状态确认 $kind / $action',
-  async ({ activeTasks, adopted, kind, action, keep }) => {
+  { activeTasks: true, controlMode: 'mas', kind: 'close-running', action: 'detach' },
+  { activeTasks: true, controlMode: 'manual', kind: 'close-running', action: 'logoff' },
+  { activeTasks: false, controlMode: 'mas', kind: 'close-idle', action: 'logoff' },
+  { activeTasks: false, controlMode: 'manual', kind: 'close-idle', action: 'detach' },
+] as const)(
+  '点击预览窗 × 时按任务运行状态确认 $kind / $controlMode / $action',
+  async ({ activeTasks, controlMode, kind, action }) => {
     const { window } = openPreview()
     snapshot.state = 'connected'
     mocks.closeRisk.mockResolvedValue({
       active: true,
       activeTasks,
-      adopted,
+      adopted: false,
+      controlMode,
       unmanagedPrograms: true,
       unmanagedProcesses: ['app.exe'],
     })
@@ -199,11 +202,12 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
     await respond(action)
     await vi.waitFor(() => expect(window.destroyed).toBe(true))
     expect(mocks.park).toHaveBeenCalled()
-    if (keep !== null) {
-      expect(mocks.detach).toHaveBeenCalledWith(keep)
+    if (action === 'detach') {
+      expect(mocks.detach).toHaveBeenCalledWith()
       expect(mocks.close).not.toHaveBeenCalled()
     } else {
-      expect(mocks.close).toHaveBeenCalledWith({ logoff: action === 'logoff', onlyIfIdle: false })
+      expect(mocks.detach).not.toHaveBeenCalled()
+      expect(mocks.close).toHaveBeenCalledWith({ logoff: true, onlyIfIdle: false })
     }
   }
 )
@@ -483,11 +487,13 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
   }
 )
 
-it.runIf(process.platform === 'win32' && process.arch === 'x64')(
-  '手动注销接管会话时允许用户明确确认注销，空闲时返回 idle',
-  async () => {
-    serviceState.active = false
-    serviceState.adopted = true
+it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
+  { controlMode: 'manual', kind: 'close-adopted', action: 'disconnect', logoff: false },
+  { controlMode: 'manual', kind: 'close-adopted', action: 'logoff', logoff: true },
+  { controlMode: 'mas', kind: 'close', action: 'logoff', logoff: true },
+] as const)(
+  '手动关闭分身时按控制模式确认 $kind / $action',
+  async ({ controlMode, kind, action, logoff }) => {
     const main = new TestWindow()
     registerDesktopSession(
       () => main as unknown as BrowserWindow,
@@ -496,29 +502,38 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     )
     mocks.closeRisk.mockResolvedValueOnce({
       adopted: false,
-      unmanagedProcesses: [],
-      active: false,
-      activeTasks: false,
-      unmanagedPrograms: false,
-    })
-    await expect(invoke(main, 'logout')).resolves.toBe('idle')
-
-    mocks.closeRisk.mockResolvedValueOnce({
-      adopted: true,
+      controlMode,
       active: true,
       activeTasks: false,
       unmanagedPrograms: true,
       unmanagedProcesses: ['notepad.exe'],
     })
-    const loggingOut = invoke(main, 'logout')
+    const closing = invoke(main, 'logout')
     await vi.waitFor(() =>
       expect(invoke(main, 'prompt:get')).toMatchObject({
-        kind: 'close-adopted',
-        risk: { unmanagedProcesses: ['notepad.exe'] },
+        kind,
+        risk: { controlMode, unmanagedProcesses: ['notepad.exe'] },
       })
     )
-    invoke(main, 'prompt:respond', invoke(main, 'prompt:get').id, 'logoff')
-    await expect(loggingOut).resolves.toBe('closed')
-    expect(mocks.close).toHaveBeenCalledWith({ logoff: true, onlyIfIdle: false })
+    invoke(main, 'prompt:respond', invoke(main, 'prompt:get').id, action)
+    await expect(closing).resolves.toBe('closed')
+    expect(mocks.close).toHaveBeenCalledWith({ logoff, onlyIfIdle: false })
+    expect(mocks.detach).not.toHaveBeenCalled()
+  }
+)
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  '手动注销无活跃分身时返回 idle，不弹确认',
+  async () => {
+    serviceState.active = false
+    const main = new TestWindow()
+    registerDesktopSession(
+      () => main as unknown as BrowserWindow,
+      '',
+      () => 'en-US'
+    )
+    await expect(invoke(main, 'logout')).resolves.toBe('idle')
+    expect(invoke(main, 'prompt:get')).toBeNull()
+    expect(mocks.close).not.toHaveBeenCalled()
   }
 )

@@ -9,6 +9,36 @@ vi.mock('./DesktopSessionDiagnostics.vue', () => ({ default: { render: () => nul
 const { messageInfo } = vi.hoisted(() => ({ messageInfo: vi.fn() }))
 vi.mock('ant-design-vue', () => ({ message: { info: messageInfo, error: vi.fn() } }))
 
+function mountWindow() {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe(node: TestNode) {
+        Object.assign(node, {
+          getBoundingClientRect: () => ({ x: 0, y: 0, width: 700, height: 480 }),
+        })
+      }
+      disconnect() {}
+    }
+  )
+  const view = testView(DesktopSessionWindow)
+  view.stub({
+    'a-flex': 'flex',
+    'a-badge': 'badge',
+    'a-typography-text': 'text',
+    'a-typography-paragraph': 'paragraph',
+    'a-tag': 'tag',
+    'a-alert': 'alert',
+    'a-spin': 'spin',
+    'a-space': 'space',
+    'a-space-compact': 'compact',
+    'a-button': 'button',
+    'a-slider': 'slider',
+  })
+  view.mount()
+  return view
+}
+
 it('分身连接后可在工具栏切换控制方式，保留音量与注销按钮', async () => {
   const changeVolume = vi.fn()
   let listener: ((value: DesktopSessionSnapshot) => void) | undefined
@@ -36,32 +66,7 @@ it('分身连接后可在工具栏切换控制方式，保留音量与注销按�
       desktopSessionVolume: changeVolume,
     },
   })
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe(node: TestNode) {
-        Object.assign(node, {
-          getBoundingClientRect: () => ({ x: 0, y: 0, width: 700, height: 480 }),
-        })
-      }
-      disconnect() {}
-    }
-  )
-  const view = testView(DesktopSessionWindow)
-  view.stub({
-    'a-flex': 'flex',
-    'a-badge': 'badge',
-    'a-typography-text': 'text',
-    'a-typography-paragraph': 'paragraph',
-    'a-tag': 'tag',
-    'a-alert': 'alert',
-    'a-spin': 'spin',
-    'a-space': 'space',
-    'a-space-compact': 'compact',
-    'a-button': 'button',
-    'a-slider': 'slider',
-  })
-  view.mount()
+  const view = mountWindow()
   try {
     await vi.waitFor(() => expect(view.find('slider')).toBeDefined())
     const header = view.find('header')!
@@ -88,3 +93,72 @@ it('分身连接后可在工具栏切换控制方式，保留音量与注销按�
     vi.unstubAllGlobals()
   }
 })
+
+it.each(['cancel', 'main-only', 'split'] as const)(
+  '收到队列请求并完成 %s 后结束加载，不额外连接分身',
+  async variant => {
+    const idle: DesktopSessionSnapshot = {
+      state: 'idle',
+      windowState: 'visible',
+      checks: [{ code: 'ready', required: true, ok: true, value: null }],
+      busy: false,
+      executing: false,
+    }
+    const request = { queueIds: ['queue'], resolution: '1080p', forTask: false }
+    const pending = vi.fn().mockResolvedValueOnce(request).mockResolvedValue(null)
+    const result = {
+      queueId: 'queue',
+      taskId: 'task',
+      targetKind: 'queue',
+      code: '',
+      label: 'selected queue',
+      ...(variant === 'main-only' ? { executionSession: 'main' } : {}),
+    }
+    let listener: ((value: DesktopSessionSnapshot) => void) | undefined
+    const start = vi.fn(async () => {
+      if (variant === 'split') {
+        listener?.({ ...idle, state: 'connected', sessionId: 3, controlMode: 'mas' })
+      }
+      return { queues: variant === 'cancel' ? [] : [result] }
+    })
+    vi.stubGlobal('window', {
+      electronAPI: {
+        desktopSessionCheck: async () => idle,
+        desktopSessionPending: pending,
+        desktopSessionStart: start,
+        onDesktopSessionState: (cb: typeof listener) => {
+          listener = cb
+          return () => {}
+        },
+      },
+    })
+    const view = mountWindow()
+    try {
+      // 快速取消或仅派发主桌面也允许在 check() 恢复前消费 pending。
+      await vi.waitFor(() => {
+        expect(pending).toHaveBeenCalledTimes(2)
+        expect(view.find('badge')?.props.text).toBe(
+          variant === 'split'
+            ? 'bootstrap.desktopSession.connected'
+            : 'bootstrap.desktopSession.idle'
+        )
+      })
+      expect(start).toHaveBeenCalledExactlyOnceWith({
+        queueIds: ['queue'],
+        resolution: '1080p',
+        taskConnectId: undefined,
+      })
+      if (variant !== 'split') {
+        const connect = view.find('button', 'bootstrap.desktopSession.start')!
+        expect(connect.props.loading).toBe(false)
+        expect(connect.props.disabled).toBe(false)
+      } else {
+        expect(view.find('button', 'bootstrap.desktopSession.closeLogoff')).toBeDefined()
+      }
+      if (variant !== 'cancel') expect(view.text(view.find('main')!)).toContain('selected queue')
+    } finally {
+      view.app.unmount()
+      vi.unstubAllGlobals()
+    }
+  }
+)

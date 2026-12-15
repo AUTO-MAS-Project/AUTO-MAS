@@ -882,9 +882,12 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
     from contextlib import nullcontext
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
+    from uuid import UUID
 
+    from app.api.desktop_session import TemporaryStart, temporary_start
     from app.config import ConfigCollection, config_manager
     from app.core import Config, Plugin
+    from app.execution_session import temporary
     from app.execution_session.temporary import launch, preview
     from app.models.config import GeneralConfig, QueueConfig
     from app.models.task import TaskMode
@@ -933,6 +936,17 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
         "child_session",
     ]
     assert await sessions_for(await launch(supported, set())) == ["child_session"]
+
+    # 主桌面专用派发只运行确认过的项目，不会附带当前可在分身执行的项目。
+    batch = await temporary_start(
+        TemporaryStart(targets=[qid], confirmedMain=allowed, mainOnly=True)
+    )
+    result = batch["results"][0]
+    assert result["executionSession"] == "main"
+    assert await sessions_for(UUID(result["taskId"])) == ["main"]
+    with monkeypatch.context() as changed:
+        changed.setattr(temporary, "query_task_reason", AsyncMock(return_value=None))
+        assert await launch(qid, allowed, main_only=True) is None
     normal = await manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}})
     assert await sessions_for(normal) == ["main"] * 3
     assert scripts[supported].execution_session.target == "main"

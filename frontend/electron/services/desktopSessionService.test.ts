@@ -5,10 +5,14 @@ vi.mock('../ipc/initializationHandlers', () => ({
   getLocalApiEndpoint: () => 'http://127.0.0.1:36164',
 }))
 vi.mock('./desktopSessionControl', () => ({ desktopSessionControlToken: 'test' }))
-vi.mock('./featureAnalytics', () => ({ beginMainFeature: () => ({ finish: vi.fn() }) }))
-afterEach(() => vi.unstubAllGlobals())
+const { begin } = vi.hoisted(() => ({ begin: vi.fn(() => ({ finish: vi.fn() })) }))
+vi.mock('./featureAnalytics', () => ({ beginMainFeature: begin }))
+afterEach(() => {
+  begin.mockClear()
+  vi.unstubAllGlobals()
+})
 
-it.each(['split', 'desktop', 'cancel'] as const)(
+it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
   '按托管确认混合队列，预览关闭只分离 %s',
   async choice => {
     const calls: { path: string; body: Record<string, unknown> }[] = []
@@ -42,13 +46,34 @@ it.each(['split', 'desktop', 'cancel'] as const)(
     })
     const accepted = vi.fn()
     const service = new DesktopSessionService(vi.fn(), accepted)
-    const confirmTaskDispatch = vi.fn(async () => choice)
-    const result = await service.start(
-      { queueIds: ['q'], resolution: '1080p' },
-      42n,
-      [0, 0, 960, 540],
-      { confirmTaskDispatch }
+    const keepConnected = choice === 'cancel' || choice === 'abort'
+    if (keepConnected) {
+      service.snapshot = {
+        ...service.snapshot,
+        state: 'connected',
+        sessionId: 7,
+        controlMode: 'manual',
+      }
+    }
+    let confirm!: (value: 'split' | 'desktop' | 'cancel' | null) => void
+    const confirmTaskDispatch = vi.fn(
+      () =>
+        new Promise<'split' | 'desktop' | 'cancel' | null>(resolve => {
+          confirm = resolve
+        })
     )
+    const started = service.start({ queueIds: ['q'], resolution: '1080p' }, 42n, [0, 0, 960, 540], {
+      confirmTaskDispatch,
+    })
+    await vi.waitFor(() => expect(confirmTaskDispatch).toHaveBeenCalledOnce())
+    expect(calls).toEqual([
+      {
+        path: '/internal/execution-session/temporary',
+        body: { targets: ['q'], preview: true },
+      },
+    ])
+    expect(begin).not.toHaveBeenCalled()
+    expect(accepted).not.toHaveBeenCalled()
     expect(confirmTaskDispatch).toHaveBeenCalledWith({
       desktop: [
         expect.objectContaining({ label: 'supported' }),
@@ -56,11 +81,24 @@ it.each(['split', 'desktop', 'cancel'] as const)(
       ],
       main: [expect.objectContaining({ label: 'general' })],
     })
-    expect(calls[0].body.owner).toBe('42')
-    if (choice === 'cancel') {
-      expect(calls).toHaveLength(2)
+    if (choice === 'abort') service.cancelPreviewStart()
+    confirm(choice === 'abort' ? 'split' : choice)
+    const result = await started
+    expect(service.snapshot.busy).toBe(false)
+    if (!choice || choice === 'cancel' || choice === 'abort') {
+      expect(result).toEqual({ queues: [] })
+      expect(service.snapshot.sessionId).toBe(keepConnected ? 7 : undefined)
+      expect(service.snapshot.controlMode).toBe(keepConnected ? 'manual' : undefined)
+      expect(calls).toHaveLength(1)
+      expect(begin).not.toHaveBeenCalled()
       expect(accepted).not.toHaveBeenCalled()
     } else {
+      expect(calls.map(call => call.path.split('/').at(-1))).toEqual([
+        'temporary',
+        'attach',
+        'temporary',
+      ])
+      expect(calls[1].body.owner).toBe('42')
       expect(calls[2].body).toEqual({
         targets: ['q'],
         confirmedMain: choice === 'split' ? [['two', 'g']] : [],
@@ -108,4 +146,101 @@ it('同步宿主控制方式，并在宿主自动注销后清除预览状态', a
   } finally {
     vi.useRealTimers()
   }
+})
+
+it.each(['split', 'desktop'] as const)(
+  '没有适合分身的项目时 %s 不连接，也不记录连接结果',
+  async choice => {
+    const calls: Record<string, unknown>[] = []
+    const accepted = {
+      queueId: 'main',
+      targetKind: 'script',
+      taskId: 'accepted',
+      executionSession: 'main',
+      label: 'Main',
+      code: '',
+    }
+    const missing = {
+      queueId: 'removed',
+      code: 'target_missing',
+      taskId: '',
+      targetKind: 'unknown',
+    }
+    vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+      expect(new URL(url).pathname).toMatch(/\/temporary$/)
+      const body = JSON.parse(String(options.body))
+      calls.push(body)
+      return Response.json({
+        results: body.preview
+          ? [
+              {
+                ...accepted,
+                taskId: '',
+                items: [
+                  {
+                    itemId: 'item',
+                    scriptId: 'script',
+                    label: 'Unsupported',
+                    reason: 'unsupported_config',
+                  },
+                ],
+              },
+              missing,
+            ]
+          : [accepted],
+      })
+    })
+    const tasksStarted = vi.fn()
+    const service = new DesktopSessionService(vi.fn(), tasksStarted)
+    const result = await service.start(
+      { queueIds: ['main', 'removed'], resolution: '1080p' },
+      42n,
+      [0, 0, 960, 540],
+      { confirmTaskDispatch: async () => choice }
+    )
+    expect(service.snapshot).toMatchObject({ state: 'idle', busy: false })
+    expect(calls[0]).toEqual({ targets: ['main', 'removed'], preview: true })
+    if (choice === 'split') {
+      expect(calls[1]).toEqual({
+        targets: ['main'],
+        confirmedMain: [['item', 'script']],
+        mainOnly: true,
+      })
+      expect(result.queues).toEqual([accepted, missing])
+      expect(tasksStarted).toHaveBeenCalledWith([accepted])
+    } else {
+      expect(calls).toHaveLength(1)
+      expect(result.queues).toEqual([missing])
+      expect(tasksStarted).not.toHaveBeenCalled()
+    }
+    expect(begin).not.toHaveBeenCalledWith('desktop_session_connection_finished')
+  }
+)
+
+it('取消预览请求时，不弹出迟到的确认框', async () => {
+  let complete!: (value: Response) => void
+  const fetch = vi.fn(
+    () =>
+      new Promise<Response>(resolve => {
+        complete = resolve
+      })
+  )
+  vi.stubGlobal('fetch', fetch)
+  const confirmTaskDispatch = vi.fn()
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const started = service.start({ queueIds: ['q'], resolution: '1080p' }, 42n, [0, 0, 960, 540], {
+    confirmTaskDispatch,
+  })
+  service.cancelPreviewStart()
+  complete(
+    Response.json({
+      results: [
+        { queueId: 'q', items: [{ itemId: 'one', scriptId: 's', reason: 'unsupported_config' }] },
+      ],
+    })
+  )
+  await expect(started).resolves.toEqual({ queues: [] })
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(confirmTaskDispatch).not.toHaveBeenCalled()
+  expect(begin).not.toHaveBeenCalled()
 })
