@@ -58,6 +58,10 @@
     variant="plain"
     class="config-restore-group"
     :title="t('core.edit.configRestoreTitle')"
+    :class="{ 'account-restore-section': userId != null }"
+    :collapsible="userId != null ? 'header' : false"
+    :collapsed="!open"
+    @update:collapsed="emit('update:open', !$event)"
   >
     <RestoreContents />
   </SectionCard>
@@ -266,6 +270,10 @@ function confirmRestore(item: BackupItem, view?: 'script' | 'user') {
 </script>
 
 <style scoped>
+.account-restore-section {
+  margin-block-start: 32px;
+}
+
 .restore-lock-alert {
   margin-bottom: 12px;
 }

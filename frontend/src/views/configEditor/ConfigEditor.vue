@@ -95,6 +95,7 @@ const {
   startNative,
   stopNative,
   busy,
+  formBusy,
   loading,
   error,
   activeFields,
@@ -168,7 +169,7 @@ const [DefineRestore, RestoreModal] = createReusableTemplate<{
 }>()
 const restoreGroup = ref<HTMLElement | null>(null)
 const restoreOpen = ref(false)
-watch(configUid, () => {
+watch([configUid, userId, scriptId, () => props.subPage], () => {
   restoreOpen.value = false
 })
 function finish(activation?: PluginUiActivation) {
@@ -246,8 +247,9 @@ function makePanelEditor(locked: boolean, resolveMount = () => wheel.value) {
       if (!locked) await startNative(operation)
     },
     openRestoreModal: () => {
-      if (subPageId.value) restoreOpen.value = true
-      else restoreGroup.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      restoreOpen.value = true
+      if (!subPageId.value)
+        restoreGroup.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     },
   })
 }
@@ -291,7 +293,7 @@ defineExpose({ beforeLeave })
         :uid="configUid"
         :namespace="context?.i18nNamespace ?? ''"
         :scope="mode"
-        :disabled="locked || busy || loading"
+        :disabled="locked || formBusy || loading"
         :active-fields="activeFields"
         :running-key="runningKey"
         @update:value="draft.update"
@@ -383,7 +385,7 @@ defineExpose({ beforeLeave })
       :script-id="scriptId"
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-subpage"
-      :disabled="busy"
+      :disabled="formBusy"
     >
       <RestoreModal :locked="locked || !!context?.locked" />
       <StateView
@@ -453,7 +455,7 @@ defineExpose({ beforeLeave })
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-content"
       game-binding="none"
-      :disabled="busy"
+      :disabled="formBusy"
     >
       <EditorForm :locked="locked || !!context?.locked" />
       <WebhookManager
