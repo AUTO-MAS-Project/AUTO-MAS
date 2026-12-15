@@ -141,6 +141,20 @@ def no_child_session() -> bool:
         return False
 
 
+def _same_login(current: _Login | None, expected: ReadySession) -> bool:
+    if current is None:
+        return False
+    if current.session != expected.session_id or current.logon <= 0 or not current.sid:
+        raise SessionUnavailable("close_unverified")
+    if current.logon != expected.logon_id:
+        # 对同一个会话号读到了另一登录代次，原登录已结束，不能再向此编号发注销。
+        return False
+    if current.sid != expected.user_sid:
+        # 单独的名字→SID 查询不一致，不能替代 Windows 登录时间的代次证据。
+        raise SessionUnavailable("close_unverified")
+    return True
+
+
 def logoff_ready_session(session: ReadySession) -> CloseResult:
     """只注销已持有的同用户登录，并核实原登录已经结束。"""
     try:
@@ -148,32 +162,20 @@ def logoff_ready_session(session: ReadySession) -> CloseResult:
         number = session.session_id
         if (
             session.target.kind != "child_session"
-            or number in (0, parent)
+            or number <= 0
+            or number == parent
+            or not session.user_sid
             or owner != session.user_sid
             or session.logon_id <= 0
         ):
             return CloseResult(False, "close_unverified")
-        current = _read_login(number)
-        if current is None:
+        if not _same_login(_read_login(number), session):
             return CloseResult(True)
         # 预览进程消失后，WTS 子会话关系可能已解除；仍必须确认原登录身份。
-        if child not in (None, number) or (
-            current.session,
-            current.sid,
-            current.logon,
-        ) != (
-            number,
-            session.user_sid,
-            session.logon_id,
-        ):
+        if child not in (None, number):
             return CloseResult(False, "session_changed")
         _logoff(number)
-        current = _read_login(number)
-        if current is None or (current.session, current.sid, current.logon) != (
-            number,
-            session.user_sid,
-            session.logon_id,
-        ):
+        if not _same_login(_read_login(number), session):
             return CloseResult(True)
     except SessionUnavailable as error:
         return CloseResult(False, str(error) or "close_unverified")
