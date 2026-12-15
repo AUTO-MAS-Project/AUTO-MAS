@@ -29,7 +29,12 @@ from app.utils.windows.host import IS_ELEVATED
 from . import credssp, pending_reboot
 from .credentials import current_identity
 from .environment import RDP_DENY, TERM_SERVER, probe, repair_plan
-from .native import child_sessions_enabled, handle_scope, set_child_sessions_enabled
+from .native import (
+    child_sessions_enabled,
+    handle_scope,
+    precise_utc_us,
+    set_child_sessions_enabled,
+)
 
 READY_TIMEOUT_MS = 45_000
 READY_WAIT_SECONDS = 15
@@ -209,6 +214,16 @@ def _set_start_type(service, start_type: int) -> None:
     )
 
 
+def _process_identity(pid: int) -> dict[str, int] | None:
+    try:
+        if pid > 0:
+            created = psutil.Process(pid).create_time()
+            return {"servicePid": pid, "serviceCreatedUs": int(created * 1_000_000)}
+    except (psutil.Error, OSError):
+        pass
+    return None
+
+
 def _service_instance(service) -> dict[str, int] | None:
     # SCM does not guarantee a valid PID in *_PENDING. A shared svchost can
     # outlive a service restart, and a PID alone can be reused.
@@ -221,10 +236,74 @@ def _service_instance(service) -> dict[str, int] | None:
             or pid <= 0
         ):
             return None
-        created = psutil.Process(pid).create_time()
-        return {"servicePid": pid, "serviceCreatedUs": int(created * 1_000_000)}
-    except (pywintypes.error, psutil.Error, OSError):
+        return _process_identity(pid)
+    except (pywintypes.error, OSError):
         return None
+
+
+def _clock_sample() -> tuple[int, int]:
+    return precise_utc_us(), time.monotonic_ns() // 1000
+
+
+def _same_clock(before: tuple[int, int], after: tuple[int, int]) -> bool:
+    wall, elapsed = after[0] - before[0], after[1] - before[1]
+    # Wall time is only a supporting check; abandon it if the clocks diverge.
+    return wall >= 0 and elapsed >= 0 and abs(wall - elapsed) <= 5000
+
+
+@dataclass(slots=True)
+class _ServiceStart:
+    service: object
+    before: tuple[int, int]
+    returned: tuple[int, int]
+    checkpoint: int | None = None
+    candidate: dict[str, int] | None = None
+    instance: dict[str, int] | None = None
+    finished: bool = False
+
+    def _created_during_call(self, identity: dict[str, int]) -> bool:
+        # Exclude both boundaries; psutil exposes FILETIME as floating point.
+        return self.before[0] + 1 < identity["serviceCreatedUs"] < self.returned[0] - 1
+
+    def observe(self) -> None:
+        """Only the existing readiness wait may corroborate this successful start."""
+        if self.finished:
+            return
+        self.finished = True
+        try:
+            if not _same_clock(self.before, self.returned) or not _same_clock(
+                self.returned, _clock_sample()
+            ):
+                return
+            status = win32service.QueryServiceStatusEx(self.service)
+            if status["ServiceType"] != win32service.SERVICE_WIN32_OWN_PROCESS:
+                return
+            state, pid = status["CurrentState"], status["ProcessId"]
+            if state == win32service.SERVICE_START_PENDING:
+                checkpoint = status["CheckPoint"]
+                if self.checkpoint is not None and checkpoint < self.checkpoint:
+                    return
+                identity = _process_identity(pid)
+                if self.candidate is not None and identity != self.candidate:
+                    return
+                # SCM does not guarantee a valid pending PID. This is only a
+                # hint; it cannot authorize any service action or journal entry.
+                if identity is not None and self._created_during_call(identity):
+                    self.candidate = identity
+                self.checkpoint = checkpoint
+                self.finished = False
+            elif state == win32service.SERVICE_RUNNING:
+                identity = _service_instance(self.service)
+                if (
+                    identity is not None
+                    and self._created_during_call(identity)
+                    and identity["servicePid"] == pid
+                    and (self.checkpoint is None or identity == self.candidate)
+                ):
+                    # Require the same live PID even across the identity query.
+                    self.instance = identity
+        except (pywintypes.error, OSError):
+            return
 
 
 def _restore_stopped_service(
@@ -261,7 +340,7 @@ class _RepairJournal:
     persistent: bool
     writes: list[pending_reboot.Change] = field(default_factory=list)
     prepared: pending_reboot.Record | None = None
-    instance: dict[str, int] | None = None
+    start: _ServiceStart | None = None
 
     def before(self, row: pending_reboot.Change) -> None:
         """只预记即将执行的那一步。落盘失败时绝不执行对应的修改。"""
@@ -346,6 +425,7 @@ def _apply(journal: _RepairJournal, handles: ExitStack, rollback: ExitStack) -> 
                     else start_type,
                 )
             )
+            launch = _clock_sample() if journal.persistent else None
             try:
                 win32service.StartService(service, None)
             except pywintypes.error as exc:
@@ -354,8 +434,9 @@ def _apply(journal: _RepairJournal, handles: ExitStack, rollback: ExitStack) -> 
                 journal.writes.pop()  # Another caller started it; we do not own it.
             else:
                 rollback.callback(_restore_stopped_service, service)
-                if journal.persistent:
-                    journal.instance = _service_instance(service)
+                if launch is not None:
+                    journal.start = _ServiceStart(service, launch, _clock_sample())
+                    journal.start.observe()
     if child_off:
         journal.before(pending_reboot.Change("child_enabled", False, True))
         rollback.callback(set_child_sessions_enabled, enabled=False)
@@ -472,7 +553,8 @@ def _try_preserve(
     if not writes or journal.prepared is None:
         return False
     with ExitStack() as handles:
-        start_type, state = _service_config_state(_open_term_service(handles, 0))
+        service = _open_term_service(handles, 0)
+        start_type, state = _service_config_state(service)
         rdp = None
         if "rdp_local_disabled" in changes:
             rdp = handles.enter_context(
@@ -522,8 +604,12 @@ def _try_preserve(
         if reason is None:
             return False
         evidence: dict[str, str | int] = {"serviceState": state}
-        if journal.instance:
-            evidence.update(journal.instance)
+        if (
+            journal.start is not None
+            and journal.start.instance is not None
+            and journal.start.instance == _service_instance(service)
+        ):
+            evidence.update(journal.start.instance)
         if lsm is not None:
             evidence["eventRecordId"] = lsm
         if update is not None:
@@ -734,7 +820,12 @@ def _run(
             # 家庭版也等：部分家庭版其实有监听，没有的最多等到超时。
             deadline = time.monotonic() + READY_WAIT_SECONDS
             while time.monotonic() < deadline:
-                if _remote_desktop_service_running() and _rdp_listening(port):
+                environment_ready = (
+                    _remote_desktop_service_running() and _rdp_listening(port)
+                )
+                if journal.start is not None and time.monotonic() < deadline:
+                    journal.start.observe()
+                if environment_ready:
                     break
                 if (
                     win32event.WaitForMultipleObjects((parent, cancel), False, 250)
