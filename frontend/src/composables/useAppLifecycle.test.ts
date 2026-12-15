@@ -9,6 +9,10 @@ const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 const closePost = vi.fn()
 const backendStatus = vi.fn()
 const stopBackend = vi.fn()
+const prepareAndStop = vi.fn()
+const appRestartOnQuit = vi.fn()
+const appCancelQuit = vi.fn()
+const hideClosingOverlay = vi.fn()
 const killAllProcesses = vi.fn()
 const appQuit = vi.fn()
 const observeBackendClose = vi.fn()
@@ -48,7 +52,7 @@ vi.mock('@/api', () => ({
   },
 }))
 vi.mock('@/composables/useAppClosing', () => ({
-  useAppClosing: () => ({ showClosingOverlay: vi.fn(), hideClosingOverlay: vi.fn() }),
+  useAppClosing: () => ({ showClosingOverlay: vi.fn(), hideClosingOverlay }),
 }))
 vi.mock('@/services/realtimeSnapshotApi', () => ({
   realtimeSnapshotApi: { getPowerCountdown: vi.fn(async () => ({ active: false })) },
@@ -70,6 +74,14 @@ const loadLifecycle = async () => {
 const callOrder = (fn: { mock: { invocationCallOrder: number[] } }): number =>
   fn.mock.invocationCallOrder[0]
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(finish => {
+    resolve = finish
+  })
+  return { promise, resolve }
+}
+
 describe('useAppLifecycle 关闭流程', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -82,7 +94,7 @@ describe('useAppLifecycle 关闭流程', () => {
     )
     connectionMocks.connectionState.mockReturnValue({ value: 'open' })
     closePost.mockResolvedValue(undefined)
-    stopBackend.mockResolvedValue({ success: true })
+    prepareAndStop.mockResolvedValue({ success: true })
     killAllProcesses.mockResolvedValue({ success: true })
     appQuit.mockResolvedValue(undefined)
     vi.stubGlobal('window', {
@@ -90,6 +102,9 @@ describe('useAppLifecycle 关闭流程', () => {
         getLogger: () => logger,
         backendStatus,
         stopBackend,
+        appStopBackendForQuit: prepareAndStop,
+        appRestartOnQuit,
+        appCancelQuit,
         killAllProcesses,
         appQuit,
         appObserveBackendClose: observeBackendClose,
@@ -107,74 +122,82 @@ describe('useAppLifecycle 关闭流程', () => {
   })
 
   describe('Runtime 监督链路', () => {
-    it('不发 POST /close、不等后端进程消失，只请求 Electron 经 Runtime 关闭后再退出', async () => {
-      // 页面先于后端起来时 ws_meta 可能回退成 devMode=true；Runtime 链路下它不能左右关闭方式。
-      const { closeApp } = await loadLifecycle()
+    const publish = (type: string, data: WSJsonObject = {}) =>
+      subscriptionHandlers.get(type)?.({ id: 'Main', type, data })
 
-      await closeApp()
+    it('先由 Electron 预检和停止 Runtime，再关主连接和前端', async () => {
+      const { closeApp } = await loadLifecycle()
+      const stop = deferred<{ success: boolean }>()
+      prepareAndStop.mockReturnValueOnce(stop.promise)
+
+      const closing = closeApp()
+      await vi.waitFor(() => expect(prepareAndStop).toHaveBeenCalledOnce())
+      expect(connectionMocks.shutdown).not.toHaveBeenCalled()
+      expect(appQuit).not.toHaveBeenCalled()
+
+      stop.resolve({ success: true })
+      await closing
 
       expect(closePost).not.toHaveBeenCalled()
+      expect(stopBackend).not.toHaveBeenCalled()
       expect(killAllProcesses).not.toHaveBeenCalled()
-      expect(stopBackend).toHaveBeenCalledTimes(1)
-      expect(appQuit).toHaveBeenCalledTimes(1)
-      // Electron 始终由 Runtime 关闭，不依赖状态 IPC 成功或 ws_meta 的开发标记。
       expect(backendStatus).not.toHaveBeenCalled()
       expect(connectionMocks.stopReconnect).toHaveBeenCalled()
       expect(connectionMocks.shutdown).toHaveBeenCalledWith('应用关闭')
-      // 先收连接，再让 Runtime 关后端，最后退前端。
-      expect(callOrder(connectionMocks.shutdown)).toBeLessThan(callOrder(stopBackend))
-      expect(callOrder(stopBackend)).toBeLessThan(callOrder(appQuit))
+      expect(appQuit).toHaveBeenCalledOnce()
+      expect(callOrder(prepareAndStop)).toBeLessThan(callOrder(connectionMocks.shutdown))
+      expect(callOrder(connectionMocks.shutdown)).toBeLessThan(callOrder(appQuit))
+    })
 
-      vi.resetModules()
-      subscriptionHandlers.clear()
-      appQuit.mockClear()
-      stopBackend.mockClear()
-      let finishStop: (result: { success: boolean }) => void = () => undefined
-      stopBackend.mockImplementation(
-        () =>
-          new Promise(resolve => {
-            finishStop = resolve
-          })
-      )
+    it('后台重启通知只发起一次预检并只请求重启一次', async () => {
       await loadLifecycle()
-      const closeRequest = { automatic: true, nextWakeAt: '2026-11-02T08:01:00+08:00' }
-      subscriptionHandlers.get('frontend.close.requested')?.({
-        id: 'Main',
-        type: 'frontend.close.requested',
-        data: closeRequest,
-      })
-      expect(observeBackendClose).toHaveBeenCalledWith(closeRequest)
-      expect(stopBackend).toHaveBeenCalledOnce()
-      expect(callOrder(observeBackendClose)).toBeLessThan(callOrder(stopBackend))
-      expect(appQuit).not.toHaveBeenCalled()
-      finishStop({ success: true })
-      await vi.waitFor(() => expect(appQuit).toHaveBeenCalledOnce())
+      const stop = deferred<{ success: boolean }>()
+      prepareAndStop.mockReturnValueOnce(stop.promise)
+      const request = { automatic: true, nextWakeAt: '2026-11-02T08:01:00+08:00' }
 
-      vi.resetModules()
-      subscriptionHandlers.clear()
-      appQuit.mockClear()
-      stopBackend.mockClear()
-      stopBackend.mockResolvedValue({ success: false, error: 'Runtime 关闭后端失败' })
-      const failedLifecycle = await loadLifecycle()
-      await failedLifecycle.closeApp()
-      expect(stopBackend).toHaveBeenCalled()
+      publish('frontend.restart.requested', request)
+      publish('frontend.restart.requested', request)
+      await vi.waitFor(() => expect(prepareAndStop).toHaveBeenCalledOnce())
+      expect(observeBackendClose).toHaveBeenCalledExactlyOnceWith(request)
+      expect(appRestartOnQuit).toHaveBeenCalledOnce()
+      expect(callOrder(appRestartOnQuit)).toBeLessThan(callOrder(prepareAndStop))
+      expect(connectionMocks.shutdown).not.toHaveBeenCalled()
       expect(appQuit).not.toHaveBeenCalled()
-      for (const ownership of [
-        { __AUTO_MAS_BROWSER_DEV_MODE__: true },
-        { __AUTO_MAS_BROWSER_DEV_MODE__: false, backendOwnership: 'external' },
-      ]) {
-        Object.assign(window, ownership)
-        stopBackend.mockClear()
-        appQuit.mockClear()
-        const externalLifecycle = await loadLifecycle()
-        await externalLifecycle.closeApp()
-        expect(stopBackend).not.toHaveBeenCalled()
-        expect(appQuit).toHaveBeenCalledOnce()
-        expect(connectionMocks.shutdown).toHaveBeenLastCalledWith('前端退出，保留外部后端')
-      }
+
+      stop.resolve({ success: true })
+      await vi.waitFor(() => expect(appQuit).toHaveBeenCalledOnce())
+      expect(connectionMocks.shutdown).toHaveBeenCalledExactlyOnceWith('后端请求重启')
+    })
+
+    it('预检失败保留主连接和订阅，恢复界面并可重试', async () => {
+      const { closeApp } = await loadLifecycle()
+      prepareAndStop.mockResolvedValueOnce({ success: false, error: '无法核验分身' })
+
+      await closeApp()
+
+      expect(connectionMocks.shutdown).not.toHaveBeenCalled()
+      expect(subscriptionMocks.unsubscribe).not.toHaveBeenCalled()
+      expect(appQuit).not.toHaveBeenCalled()
+      expect(hideClosingOverlay).toHaveBeenCalled()
+      expect(appCancelQuit).toHaveBeenCalledOnce()
+
+      await closeApp()
+      expect(prepareAndStop).toHaveBeenCalledTimes(2)
+      expect(appQuit).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+      { __AUTO_MAS_BROWSER_DEV_MODE__: true },
+      { __AUTO_MAS_BROWSER_DEV_MODE__: false, backendOwnership: 'external' },
+    ])('外部后端从不接受退出预检或停止请求（%o）', async ownership => {
+      Object.assign(window, ownership)
+      const { closeApp } = await loadLifecycle()
+      await closeApp()
+      expect(prepareAndStop).not.toHaveBeenCalled()
+      expect(stopBackend).not.toHaveBeenCalled()
       expect(closePost).not.toHaveBeenCalled()
-      expect(killAllProcesses).not.toHaveBeenCalled()
-      expect(backendStatus).not.toHaveBeenCalled()
+      expect(appQuit).toHaveBeenCalledOnce()
+      expect(connectionMocks.shutdown).toHaveBeenCalledWith('前端退出，保留外部后端')
     })
   })
 })

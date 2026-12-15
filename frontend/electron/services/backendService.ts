@@ -18,6 +18,12 @@ import { app } from 'electron'
 import { upgradeBackupToken } from '../ipc/upgradeBackupHandlers'
 import { getBackendOwnership, isDevelopmentEnvironment, resolveHttpPort } from './instanceConfig'
 import { desktopSessionControlToken, getDesktopSessionChildId } from './desktopSessionControl'
+import {
+  abortApplicationExit,
+  prepareApplicationExit,
+  type ApplicationExitReceipt,
+  type ApplicationExitReason,
+} from './applicationExit'
 
 import {
   RUNTIME_CLIENT_ERROR_DEFINITIONS,
@@ -163,6 +169,12 @@ export class BackendService {
   private stopFlight: Promise<BackendStopResult> | null = null
   private restartFlight: Promise<BackendStartResult> | null = null
   private stopRequested = false
+  private applicationExitFlight: {
+    reason: ApplicationExitReason
+    operation: Promise<BackendStopResult>
+  } | null = null
+  private backendWasReady = false
+  private preparedBackendStopped = false
   // 本次监督进程的句柄与就绪地址。
   private runtimeHandle: RuntimeSuperviseHandle | null = null
   private activationPending: false | 'normal' | 'handoff' = false
@@ -894,6 +906,8 @@ export class BackendService {
   private adoptRuntimeHandle(handle: RuntimeSuperviseHandle, baseUrl: string): void {
     this.runtimeHandle = handle
     this.runtimeBaseUrl = baseUrl
+    this.backendWasReady = true
+    this.preparedBackendStopped = false
     this.startTime = new Date()
     this.notifyStatusChange()
 
@@ -1087,11 +1101,71 @@ export class BackendService {
     }
   }
 
+  /** 应用退出需要当前后端的预检凭证，不以进程死亡冒充已完成的退出。 */
+  stopBackendForApplicationExit(reason: ApplicationExitReason): Promise<BackendStopResult> {
+    if (getBackendOwnership() !== 'owned')
+      return Promise.resolve({ success: false, error: '当前仅连接外部后端。' })
+    // 初始化未完成时还不能受理桌面分身；保留立即取消启动的既有路径。
+    if (!this.backendWasReady && !this.runtimeHandle) return this.stopBackend()
+    const pending = this.applicationExitFlight
+    if (pending)
+      return pending.reason === reason
+        ? pending.operation
+        : Promise.resolve({ success: false, error: '正在处理另一项退出请求' })
+
+    // 与启动/重启共用队列，不让已有后端的预检凭证被新代际继承。
+    const operation = this.enqueueOperation(async () => {
+      const handle = this.runtimeHandle
+      const endpoint = this.runtimeBaseUrl
+      if (!handle || !endpoint) {
+        return this.preparedBackendStopped
+          ? { success: true }
+          : { success: false, error: '无法核验此前后端的桌面分身已安全收尾' }
+      }
+      return this.stopPreparedRuntime(handle, endpoint, reason)
+    })
+    this.applicationExitFlight = { reason, operation }
+    const finish = () => {
+      if (this.applicationExitFlight?.operation === operation) this.applicationExitFlight = null
+    }
+    void operation.then(finish, finish)
+    return operation
+  }
+
+  /** 普通重启/更新同样会退出这个活跃后端，不得跳过分身预检。 */
+  private async stopPreparedRuntime(
+    handle: RuntimeSuperviseHandle,
+    endpoint: string,
+    reason: ApplicationExitReason
+  ): Promise<BackendStopResult> {
+    if (!handle.capabilities.includes('stdin.shutdown'))
+      return { success: false, error: 'Runtime 不支持受控关闭' }
+    let receipt: ApplicationExitReceipt | undefined
+    try {
+      receipt = await prepareApplicationExit(endpoint, reason)
+      if (this.runtimeHandle !== handle) throw new Error('退出预检期间后端已变化')
+      const stopped = await this.shutdownForHandoff(handle)
+      this.preparedBackendStopped = true
+      return stopped
+    } catch (error) {
+      if (receipt && this.runtimeHandle === handle) {
+        try {
+          await abortApplicationExit(endpoint, reason, receipt)
+        } catch {
+          logger.warn('未确认撤销本次后端退出预检')
+        }
+      }
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
   /**
    * 停止后端服务
    * 通过 Runtime shutdown 关闭后端
    */
   stopBackend(): Promise<BackendStopResult> {
+    if (getBackendOwnership() !== 'owned')
+      return Promise.resolve({ success: false, error: '当前仅连接外部后端。' })
     this.stopRequested = true
     if (this.stopFlight) return this.stopFlight
     // 先登记有时限的 shutdown，再打断启动等待。启动取消和队列收尾共享同一个结果。
@@ -1119,6 +1193,9 @@ export class BackendService {
       const result = await this.stopBackendViaRuntime(this.startingRuntimeHandle)
       if (!result.success) return result
     }
+    const handle = this.runtimeHandle
+    const endpoint = this.runtimeBaseUrl
+    if (handle && endpoint) return this.stopPreparedRuntime(handle, endpoint, 'normal')
     return this.stopBackendViaRuntime()
   }
 
@@ -1129,6 +1206,8 @@ export class BackendService {
     options?: BackendStartOptions,
     reason: 'manual' | 'recovery' | 'update' = 'manual'
   ): Promise<BackendStartResult> {
+    if (getBackendOwnership() !== 'owned')
+      return Promise.resolve({ success: false, error: '当前仅连接外部后端。' })
     if (this.restartFlight) return this.restartFlight
     const telemetry = beginMainFeature('backend_restart_finished')
     const operation = this.enqueueOperation(async () => {

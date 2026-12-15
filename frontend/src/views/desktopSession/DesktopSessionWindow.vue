@@ -42,13 +42,6 @@ const statusText = computed(() => {
       : t('bootstrap.desktopSession.idle')
 })
 const running = computed(() => snapshot.value?.state === 'connected')
-const masHint = computed(() =>
-  t(
-    snapshot.value?.idleClosePolicy === 'logoff'
-      ? 'bootstrap.desktopSession.controlMasHintLogoff'
-      : 'bootstrap.desktopSession.controlMasHint'
-  )
-)
 const blocked = computed(
   () =>
     snapshot.value?.state === 'blocked' ||
@@ -260,7 +253,7 @@ onBeforeUnmount(() => {
             :type="snapshot.controlMode === 'mas' ? 'primary' : 'default'"
             :aria-pressed="snapshot.controlMode === 'mas'"
             :disabled="changingControl || snapshot.closing"
-            :title="masHint"
+            :title="t('bootstrap.desktopSession.controlMasHintLogoff')"
             @click="changeControlMode('mas')"
             >{{ t('bootstrap.desktopSession.controlMas') }}</a-button
           >

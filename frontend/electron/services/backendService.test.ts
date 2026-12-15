@@ -296,6 +296,9 @@ beforeEach(() => {
   // 就绪时的后端版本由健康接口给出。
   // health 默认带 version 且与前端 mock 版本（5.5.0-beta.3 归一化后）一致。
   fetchMock.mockImplementation(async (url: unknown) => {
+    if (String(url).endsWith('/quit/prepare')) {
+      return Response.json({ prepared: true, instanceId: 'instance', preparationId: 'prepare' })
+    }
     if (String(url).includes('/api/core/health')) {
       return {
         ok: true,
@@ -323,6 +326,52 @@ describe('Runtime 启动与退出', () => {
   beforeEach(() => {
     process.env[RUNTIME_MODE_ENV] = 'development'
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  })
+
+  it('验证退出凭证后才发 Runtime shutdown；预检失败可重试，同原因只预检一次', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine + runningStateLine.replace(':36163', ':49821'))
+    expect(await startup).toEqual({ success: true })
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ prepared: false, code: 'session_close_unverified' })
+    )
+
+    await expect(service.stopBackendForApplicationExit('normal')).resolves.toMatchObject({
+      success: false,
+    })
+    expect(child.stdin.chunks).toHaveLength(0)
+    expect(child.killed).toBe(false)
+    expect(service.getRuntimeApiEndpoints()?.local).toBe('http://127.0.0.1:49821')
+
+    const prepared = Promise.withResolvers<Response>()
+    fetchMock.mockReturnValueOnce(prepared.promise)
+    const closing = service.stopBackendForApplicationExit('restart')
+    expect(service.stopBackendForApplicationExit('restart')).toBe(closing)
+    await expect(service.stopBackendForApplicationExit('normal')).resolves.toMatchObject({
+      success: false,
+    })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(String(fetchMock.mock.calls[1][0])).toBe(
+      'http://127.0.0.1:49821/internal/execution-session/quit/prepare'
+    )
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'x-mas-desktop-session': expect.any(String) },
+      body: JSON.stringify({ reason: 'restart' }),
+    })
+    expect(child.stdin.chunks).toHaveLength(0)
+    prepared.resolve(Response.json({ prepared: true, instanceId: 'i', preparationId: 'p' }))
+    await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(child.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    child.stdout.feed(stoppedResultLine)
+    child.close(0)
+    await expect(closing).resolves.toEqual({ success: true })
+    expect(killAllMock).not.toHaveBeenCalled()
   })
 
   it('leaves active operation records for the caller that owns startup handoff', async () => {
@@ -826,9 +875,11 @@ describe('Runtime 启动与退出', () => {
           expect(stopped).toBe(false)
           child.close(0)
         }
-        expect(await Promise.all([pendingStop, repeatedStop])).toEqual([
-          { success: true },
-          { success: true },
+        const results = await Promise.all([pendingStop, repeatedStop])
+        // 已就绪的后端不能把 Runtime 的超时强杀当作受控停止成功。
+        expect(results.map(item => item.success)).toEqual([
+          phase !== 'shutdown-timeout',
+          phase !== 'shutdown-timeout',
         ])
         expect((await pendingStart).success).toBe(phase === 'shutdown-timeout')
       } finally {
@@ -843,6 +894,9 @@ describe('Runtime 启动与退出', () => {
       expect(killAllMock).not.toHaveBeenCalled()
       const fetchedUrls = fetchMock.mock.calls.map(([url]) => String(url))
       expect(fetchedUrls.some(url => url.includes('/api/core/close'))).toBe(false)
+      expect(fetchedUrls.some(url => url.endsWith('/quit/prepare'))).toBe(
+        phase === 'shutdown-timeout'
+      )
       expect(child.killed).toBe(phase === 'shutdown-timeout')
       expect(service.getRuntimeApiEndpoints()).toBeNull()
       expect(service.getStatus().isRunning).toBe(false)

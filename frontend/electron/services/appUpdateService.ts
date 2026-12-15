@@ -564,7 +564,8 @@ export class AppUpdateService {
       await fs.rename(`${installer}.part`, installer)
       if (this.closing) throw new Error('应用正在退出，已停止安装准备')
       await material.setPhase('handoff')
-      const stopped = await backend.stopBackend()
+      // 安装程序负责重启应用；这里不是仍持有环境变更租约的后端更新。
+      const stopped = await backend.stopBackendForApplicationExit('normal')
       if (!stopped.success) throw new Error(stopped.error || '后端未能停止')
       try {
         if (this.closing) throw new Error('应用正在退出，已停止安装准备')

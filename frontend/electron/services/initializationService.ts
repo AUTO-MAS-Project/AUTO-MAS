@@ -5,6 +5,7 @@
 
 import { BackendService, BackendStartResult } from './backendService'
 import { getBackendOwnership } from './instanceConfig'
+import type { ApplicationExitReason } from './applicationExit'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
 import { RuntimeLaunchMode, RuntimeRemediation, resolveRuntimeLaunchConfig } from './runtime'
 import {
@@ -282,30 +283,46 @@ export class InitializationService {
   }
 
   /** 取消覆盖 Runtime 对齐、bootstrap 和尚未就绪的 supervise。 */
-  stopDesktopStartup(shutdown = false): Promise<void> {
+  stopDesktopStartup(shutdown = false, reason?: ApplicationExitReason): Promise<void> {
     if (!this.ownsBackend) return Promise.resolve()
+    if (this.stopFlight) {
+      // 日常停止不能给应用退出提供成功凭证；等它完成后重新核验本次退出。
+      if (reason) return this.stopFlight.then(() => this.stopDesktopStartup(shutdown, reason))
+      this.shutdownRequested ||= shutdown
+      return this.stopFlight
+    }
+    const previouslyShuttingDown = this.shutdownRequested
     this.shutdownRequested ||= shutdown
-    if (this.stopFlight) return this.stopFlight
     this.closing = true
-    const deadline = Date.now() + RUNTIME_STOP_TIMEOUT_MS + RUNTIME_KILL_WAIT_MS
     this.stopFlight = (async () => {
-      const [result] = await Promise.all([
-        this.backendService.stopBackend(),
-        this.runtimeService?.shutdown(),
-      ])
-      if (!result.success) throw new Error(result.error || '无法停止后端')
+      if (reason) {
+        const result = await this.backendService.stopBackendForApplicationExit(reason)
+        if (!result.success) throw new Error(result.error || '无法停止后端')
+        await this.runtimeService?.shutdown()
+      } else {
+        const [result] = await Promise.all([
+          this.backendService.stopBackend(),
+          this.runtimeService?.shutdown(),
+        ])
+        if (!result.success) throw new Error(result.error || '无法停止后端')
+      }
       const settled = await waitForSettle(
         Promise.allSettled([this.desktopStartup, this.environmentOperation]),
-        Math.max(0, deadline - Date.now())
+        RUNTIME_STOP_TIMEOUT_MS + RUNTIME_KILL_WAIT_MS
       )
       if (!settled) throw new Error('无法确认运行环境操作已结束，请重试退出。')
       this.desktopStartup = null
       this.desktopState = null
       this.runtimeService = null
-      this.closing = this.shutdownRequested
-    })().finally(() => {
-      this.stopFlight = null
-    })
+    })()
+      .catch(error => {
+        if (reason) this.shutdownRequested = previouslyShuttingDown
+        throw error
+      })
+      .finally(() => {
+        this.closing = this.shutdownRequested
+        this.stopFlight = null
+      })
     return this.stopFlight
   }
 

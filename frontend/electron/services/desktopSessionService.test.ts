@@ -24,7 +24,6 @@ it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
         return Response.json({
           sessionId: 7,
           controlMode: 'manual',
-          idleClosePolicy: 'keep',
           size: [1920, 1080],
         })
       if (path.endsWith('/view')) return Response.json({})
@@ -121,13 +120,13 @@ it('同步宿主控制方式，并在宿主自动注销后清除预览状态', a
     const route = new URL(url).pathname.split('/').at(-1)!
     calls.push({ route, body: JSON.parse(String(options.body)) })
     if (route === 'attach') {
-      return Response.json({ ...connected, controlMode: 'manual', idleClosePolicy: 'keep' })
+      return Response.json({ ...connected, controlMode: 'manual' })
     }
     if (route === 'control-mode') {
-      return Response.json({ ...connected, controlMode: 'mas', idleClosePolicy: 'logoff' })
+      return Response.json({ ...connected, controlMode: 'mas' })
     }
     if (route === 'status') {
-      return Response.json({ sessionId: null, controlMode: null, idleClosePolicy: 'keep' })
+      return Response.json({ sessionId: null, controlMode: null })
     }
     throw new Error(route)
   })

@@ -114,6 +114,7 @@ const electronAPI = {
   powerWarningStart: () => ipcRenderer.invoke('power-warning:start'),
   powerWarningEnd: () => ipcRenderer.invoke('power-warning:end'),
   appQuit: () => ipcRenderer.invoke('app-quit'),
+  appStopBackendForQuit: () => ipcRenderer.invoke('app-stop-backend-for-quit'),
   appObserveBackendClose: (request?: FrontendCloseRequest) =>
     ipcRenderer.send('app-backend-close-observed', request),
   appWaitForQuitConfirmation: () => ipcRenderer.invoke('app-wait-for-quit-confirmation'),

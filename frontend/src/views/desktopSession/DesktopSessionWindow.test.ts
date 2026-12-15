@@ -49,10 +49,9 @@ it('分身连接后可在工具栏切换控制方式，保留音量与注销按�
     busy: false,
     executing: false,
     controlMode: 'manual',
-    idleClosePolicy: 'keep',
   }
   const changeControl = vi.fn(async () => {
-    listener?.({ ...snapshot, controlMode: 'mas', idleClosePolicy: 'logoff' })
+    listener?.({ ...snapshot, controlMode: 'mas' })
     return { controlMode: 'mas' }
   })
   vi.stubGlobal('window', {

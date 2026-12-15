@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     unmanagedPrograms: false,
   })),
   detach: vi.fn(async () => {}),
+  finalize: vi.fn(),
   changeWindow: vi.fn(),
   park: vi.fn(async () => true),
   messageBox: vi.fn(),
@@ -109,6 +110,7 @@ vi.mock('../services/desktopSessionService', () => ({
     cancelPreviewStart = vi.fn()
     close = mocks.close
     detach = mocks.detach
+    finalizeForApplicationExit = mocks.finalize
     changeWindow = mocks.changeWindow
     parkForPrompt = mocks.park
   },
@@ -207,7 +209,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
       expect(mocks.close).not.toHaveBeenCalled()
     } else {
       expect(mocks.detach).not.toHaveBeenCalled()
-      expect(mocks.close).toHaveBeenCalledWith({ logoff: true, onlyIfIdle: false })
+      expect(mocks.close).toHaveBeenCalledWith({ logoff: true })
     }
   }
 )
@@ -262,7 +264,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
   const start = Promise.withResolvers<{ queues: [] }>()
   mocks.start.mockReturnValue(start.promise)
   const connecting = invoke(window, 'start', invoke(window, 'pending'))
-  const quitting = bridge.closeForAppQuit()
+  const quitting = bridge.confirmAppQuit()
   await vi.waitFor(() => expect(invoke(main, 'prompt:get')).toMatchObject({ kind: 'quit' }))
   snapshot.state = 'connected'
   start.resolve({ queues: [] })
@@ -286,7 +288,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     bridge.setRendererResponsive(main, false)
     mocks.messageBox.mockResolvedValueOnce({ response: 1 })
 
-    await expect(bridge.closeForAppQuit()).resolves.toBe(false)
+    await expect(bridge.confirmAppQuit()).resolves.toBe(false)
     expect(mocks.messageBox).toHaveBeenCalledWith(
       main,
       expect.objectContaining({ defaultId: 1, cancelId: 1 })
@@ -307,7 +309,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     const first = invoke(main, 'connect-for-task')
     const window = preview!
     const request = invoke(window, 'pending')
-    const quitting = bridge.closeForAppQuit()
+    const quitting = bridge.confirmAppQuit()
     await vi.waitFor(() => expect(invoke(main, 'prompt:get')).toMatchObject({ kind: 'quit' }))
 
     await invoke(window, 'start', request)
@@ -481,7 +483,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
       '',
       () => 'en-US'
     )
-    await expect(bridge.closeForAppQuit()).resolves.toBe(true)
+    await expect(bridge.confirmAppQuit()).resolves.toBe(true)
     expect(mocks.close).not.toHaveBeenCalled()
     expect(mocks.messageBox).not.toHaveBeenCalled()
   }
@@ -517,7 +519,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
     )
     invoke(main, 'prompt:respond', invoke(main, 'prompt:get').id, action)
     await expect(closing).resolves.toBe('closed')
-    expect(mocks.close).toHaveBeenCalledWith({ logoff, onlyIfIdle: false })
+    expect(mocks.close).toHaveBeenCalledWith({ logoff })
     expect(mocks.detach).not.toHaveBeenCalled()
   }
 )
@@ -535,5 +537,24 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     await expect(invoke(main, 'logout')).resolves.toBe('idle')
     expect(invoke(main, 'prompt:get')).toBeNull()
     expect(mocks.close).not.toHaveBeenCalled()
+  }
+)
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  '后端确认退出后，只清理本地预览，不查询风险、不重复关闭会话',
+  async () => {
+    snapshot.state = 'connected'
+    const { bridge, main, window } = openPreview()
+    const destroy = vi.spyOn(window, 'destroy')
+    bridge.finalizePreviewForQuit()
+    bridge.finalizePreviewForQuit()
+
+    expect(mocks.finalize).toHaveBeenCalledOnce()
+    expect(destroy).toHaveBeenCalledOnce()
+    expect(mocks.closeRisk).not.toHaveBeenCalled()
+    expect(mocks.close).not.toHaveBeenCalled()
+    expect(mocks.detach).not.toHaveBeenCalled()
+    await expect(invoke(main, 'connect-for-task')).resolves.toBe('cancelled')
+    expect(preview).toBe(window)
   }
 )

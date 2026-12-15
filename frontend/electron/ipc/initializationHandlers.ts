@@ -9,6 +9,7 @@ import { getAppRoot } from '../services/environmentService'
 import { InitializationService } from '../services'
 import { getDefaultApiEndpoints } from '../services/instanceConfig'
 import type { BackendService } from '../services/backendService'
+import type { ApplicationExitReason } from '../services/applicationExit'
 import { getLogger } from '../services/logger'
 import { prepareCoreUpgrade } from '../services/runtimeUpgradePreparation'
 import { stopAppUpdateForShutdown } from './appUpdateHandlers'
@@ -109,13 +110,20 @@ export function startDesktopStartup(preferences: {
   })
 }
 
-export async function stopDesktopStartup(shutdown = false) {
+export async function stopDesktopStartup(shutdown = false, reason?: ApplicationExitReason) {
   // 下载释放依赖仍存活的后端，必须在启动和后端清场之前完成。
-  await stopAppUpdateForShutdown(shutdown)
-  await Promise.all([
-    abortRuntimeUpdateForShutdown(),
-    getInitService().stopDesktopStartup(shutdown),
-  ])
+  // 退出未获确认时不能把更新服务永久停在 exiting；最后退出再关闭它。
+  await stopAppUpdateForShutdown(reason ? false : shutdown)
+  if (reason) {
+    // 先阻止进行中的后端更新在退出收尾期间再拉起一个新监督进程。
+    await abortRuntimeUpdateForShutdown()
+    await getInitService().stopDesktopStartup(shutdown, reason)
+  } else {
+    await Promise.all([
+      abortRuntimeUpdateForShutdown(),
+      getInitService().stopDesktopStartup(shutdown),
+    ])
+  }
 }
 
 /**

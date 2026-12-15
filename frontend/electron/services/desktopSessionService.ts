@@ -54,6 +54,7 @@ export class DesktopSessionService {
   private views = Promise.resolve()
   private startAbort?: AbortController
   private statusTimer?: NodeJS.Timeout
+  private applicationExiting = false
   private statusRevision = 0
   constructor(
     private readonly changed: (snapshot: DesktopSessionSnapshot) => void,
@@ -64,6 +65,7 @@ export class DesktopSessionService {
     return this.snapshot.busy || this.snapshot.state === 'connected'
   }
   private patch(patch: Partial<DesktopSessionSnapshot>) {
+    if (this.applicationExiting) return
     const sessionId = this.snapshot.sessionId
     this.snapshot = { ...this.snapshot, ...patch }
     if (this.snapshot.sessionId !== sessionId) this.statusRevision++
@@ -76,8 +78,9 @@ export class DesktopSessionService {
   }
 
   private watchStatus(sessionId: number) {
-    if (this.statusTimer) return
+    if (this.applicationExiting || this.statusTimer) return
     this.statusTimer = setTimeout(async () => {
+      if (this.applicationExiting) return
       const revision = this.statusRevision
       try {
         const state = await command<DesktopSessionStatus>('status', {}, AbortSignal.timeout(5000))
@@ -100,17 +103,14 @@ export class DesktopSessionService {
         state: 'idle',
         sessionId: undefined,
         controlMode: undefined,
-        idleClosePolicy: undefined,
         executing: false,
       })
     } else if (
       this.snapshot.controlMode !== state.controlMode ||
-      this.snapshot.idleClosePolicy !== state.idleClosePolicy ||
       this.snapshot.executing !== state.activeTasks
     ) {
       this.patch({
         controlMode: state.controlMode ?? undefined,
-        idleClosePolicy: state.idleClosePolicy,
         executing: state.activeTasks,
       })
     }
@@ -184,7 +184,8 @@ export class DesktopSessionService {
     prompts?: StartPrompts,
     forTask = false
   ): Promise<DesktopSessionStartResult> {
-    if (this.starting) return Promise.resolve({ code: 'busy', queues: [] })
+    if (this.applicationExiting || this.starting)
+      return Promise.resolve({ code: 'busy', queues: [] })
     this.patch({ busy: true, code: undefined })
     const controller = new AbortController()
     this.startAbort = controller
@@ -265,11 +266,10 @@ export class DesktopSessionService {
           sessionId: number
           size: [number, number]
           controlMode: DesktopSessionControlMode
-          idleClosePolicy: DesktopSessionStatus['idleClosePolicy']
           code?: string
         }>('attach', { ...options, owner: owner.toString(), bounds, forTask }, signal)
         if (signal.aborted) {
-          if (!view.code && view.sessionId !== previousSession)
+          if (!this.applicationExiting && !view.code && view.sessionId !== previousSession)
             await this.view({ action: 'detach' })
           throw signal.reason
         }
@@ -280,7 +280,6 @@ export class DesktopSessionService {
           sessionId: view.sessionId,
           size: view.size,
           controlMode: view.controlMode,
-          idleClosePolicy: view.idleClosePolicy,
           windowState: 'visible',
         })
         operation?.finish({ outcome: 'success', reason_kind: 'none' })
@@ -291,11 +290,15 @@ export class DesktopSessionService {
       let queues: DesktopQueueResult[] = []
       try {
         queues = (
-          await command<{ results: DesktopQueueResult[] }>('temporary', {
-            targets: targets.map(row => row.queueId),
-            confirmedMain,
-            ...(mainOnly ? { mainOnly } : {}),
-          })
+          await command<{ results: DesktopQueueResult[] }>(
+            'temporary',
+            {
+              targets: targets.map(row => row.queueId),
+              confirmedMain,
+              ...(mainOnly ? { mainOnly } : {}),
+            },
+            signal
+          )
         ).results
       } finally {
         targets.forEach((row, i) =>
@@ -308,7 +311,7 @@ export class DesktopSessionService {
         )
       }
       const accepted = queues.filter(row => row.taskId)
-      if (accepted.length) this.tasksStarted(accepted)
+      if (accepted.length && !this.applicationExiting) this.tasksStarted(accepted)
       return { queues: [...queues, ...results.filter(row => row.code)] }
     } catch (error) {
       if (signal.aborted && !connecting) return { queues: [] }
@@ -328,6 +331,16 @@ export class DesktopSessionService {
     }
   }
 
+  // 只收本地等待；Windows 会话已由后端按控制权处理。
+  finalizeForApplicationExit() {
+    if (this.applicationExiting) return
+    this.applicationExiting = true
+    this.cancelPreviewStart()
+    if (this.statusTimer) clearTimeout(this.statusTimer)
+    this.statusTimer = undefined
+    this.statusRevision++
+  }
+
   cancelPreviewStart() {
     this.startAbort?.abort()
   }
@@ -339,7 +352,9 @@ export class DesktopSessionService {
     return command<DesktopSessionCloseRisk & { active: boolean }>('risk')
   }
   private view(body: object) {
-    const result = this.views.then(() => command<void>('view', body))
+    const result = this.views.then(() => {
+      if (!this.applicationExiting) return command<void>('view', body)
+    })
     this.views = result.catch(() => this.patch({ code: 'host_unavailable' }))
     return result
   }
@@ -350,7 +365,6 @@ export class DesktopSessionService {
       state: 'idle',
       sessionId: undefined,
       controlMode: undefined,
-      idleClosePolicy: undefined,
       executing: false,
       windowState: 'hidden',
     })
@@ -358,21 +372,13 @@ export class DesktopSessionService {
   clearCredentials() {
     return command<{ cleared?: boolean; code?: string }>('credentials/clear')
   }
-  async close(options?: {
-    logoff?: boolean
-    onlyIfIdle?: boolean
-  }): Promise<DesktopSessionCloseOutcome> {
-    if (options?.onlyIfIdle) {
-      await this.detach()
-      return 'closed'
-    }
+  async close(options?: { logoff?: boolean }): Promise<DesktopSessionCloseOutcome> {
     const result = await command<{ closed: boolean }>('shutdown?logoff=' + Boolean(options?.logoff))
     if (!result.closed) throw new Error('close_failed')
     this.patch({
       state: 'idle',
       sessionId: undefined,
       controlMode: undefined,
-      idleClosePolicy: undefined,
       executing: false,
     })
     return 'closed'

@@ -97,7 +97,7 @@ let residentSubscriptionIds: string[] = []
 let closePromise: Promise<void> | null = null
 // 保存准备可以撤销；只有真正开始关闭后端后，断线才进入禁止重连的终态。
 let backendClosing = false
-let closeRequestedByBackend = false
+let closeSequence = 0
 
 // 后端自动重启状态
 let restartPromise: Promise<void> | null = null
@@ -153,27 +153,18 @@ const handleShutdownReady = (): void => {
 }
 
 const handleCloseRequested = (restart = false, request: FrontendCloseRequest = {}): void => {
+  // 已经开始预检的退出保留原原因；重复通知不会再设置一次重启或发起停止。
+  if (isClosing()) return
   logger.info(
     restart
       ? '收到后端重启请求 frontend.restart.requested，收尾后重启应用'
       : '收到后端关闭请求 frontend.close.requested，前端开始退出'
   )
-  closeRequestedByBackend = true
-  if (isClosing()) {
-    // 已经在收尾了：重不重启只差主进程那个标记，补上即可，不必再跑一遍关闭流程
-    if (restart) void window.electronAPI?.appRestartOnQuit?.()
-    return
-  }
-  closePromise = runBackendRequestedClose(restart, request).catch(error => {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`后端请求关闭流程异常: ${errorMsg}`)
-    stopReconnect()
-    shutdownConnection('后端请求关闭异常')
-    disposeAppLifecycle()
-    // 仍走退出：标记是在收尾最开始就交给主进程的，设上了就一定会被重新拉起；
-    // 若是连那一步都没送到，这里也没什么可补的
-    return window.electronAPI?.appQuit?.()
-  })
+  // 后端可接管仍在保存的 renderer 退出；迟到的旧准备结果不得干扰新流程。
+  const sequence = ++closeSequence
+  closePromise = runBackendRequestedClose(restart, request).catch(error =>
+    restoreFailedClose(sequence, error)
+  )
 }
 
 const armPowerCountdownStaleTimer = (): void => {
@@ -309,25 +300,35 @@ const queryBackendRunning = async (): Promise<boolean | null> => {
 }
 
 /**
- * Runtime 链路的停止：只请求 Electron 经 Runtime stdin 发 shutdown。
- * 渲染进程自己 POST /close 会让后端被 Runtime 当作异常退出并自动重启，绝不能走那条路。
- *
- * @returns Electron 是否确认后端已关闭
+ * 只请求 Electron 核验本次退出再经 Runtime 停止。renderer 不直接请求 /close，
+ * 也不用连接断开作为成功信号。
  */
-const stopBackendViaRuntime = async (): Promise<boolean> => {
-  logger.info('Runtime 链路：请求 Electron 经 Runtime 关闭后端')
-  try {
-    const result = await window.electronAPI?.stopBackend?.()
-    if (result?.success) {
-      logger.info('Runtime 已确认后端关闭')
-      return true
-    }
-    logger.error(`Runtime 关闭后端失败: ${result?.error ?? '后端服务 IPC 不可用'}`)
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`Runtime 关闭后端失败: ${errorMsg}`)
+const stopBackendViaRuntime = async (): Promise<void> => {
+  const result = await window.electronAPI?.appStopBackendForQuit?.()
+  if (!result?.success) throw new Error(result?.error ?? '受控退出 IPC 不可用')
+  logger.info('Runtime 已确认后端关闭')
+}
+
+const restoreFailedClose = async (sequence: number, error?: unknown): Promise<void> => {
+  if (sequence !== closeSequence) return
+  if (error !== undefined) {
+    logger.error(`关闭流程未完成: ${error instanceof Error ? error.message : String(error)}`)
+    notification.warning({ message: t('desktopSession.closeFailed') })
   }
-  return false
+  const wasClosing = backendClosing
+  try {
+    cancelAppClose()
+    await window.electronAPI?.appCancelQuit?.()
+  } catch (cancelError) {
+    logger.warn(`撤销退出失败: ${String(cancelError)}`)
+  } finally {
+    if (sequence === closeSequence) {
+      backendClosing = false
+      closePromise = null
+      useAppClosing().hideClosingOverlay()
+      if (wasClosing) scheduleReconnect(RESTART_DELAY)
+    }
+  }
 }
 
 /** 释放所有常驻订阅、连接事件和 Electron 生命周期监听器（幂等）。 */
@@ -364,47 +365,33 @@ export function disposeAppLifecycle(): void {
   logger.info('应用生命周期协调器已释放')
 }
 
-/**
- * Runtime 监督链路的关闭：既不发 POST /close，也不等后端进程消失。
- *
- * 后端由 Runtime 监督，渲染进程请求 /close 只会让它被当作异常退出并自动重启；
- * 主进程的 backendStatus 在 Runtime 存活期间恒为运行中，等它消失只会白等超时。
- * 停止只经 Electron → Runtime stdin shutdown 完成，Runtime 给出终态后再关闭前端。
- */
-const runRuntimeSupervisedClose = async (): Promise<void> => {
-  logger.info('Runtime 链路：后端由 Electron 经 Runtime 关闭，前端不再请求 /close')
-  // 先收掉主连接：后端关闭期间的断开不再触发任何重连或恢复判断
-  shutdownConnection('应用关闭')
-  const stopped = await stopBackendViaRuntime()
+const finishRendererExit = async (reason: string): Promise<void> => {
+  shutdownConnection(reason)
   disposeAppLifecycle()
-  if (!stopped) {
-    logger.error('Runtime 未能确认后端关闭，等待 Electron 主进程最终兜底')
-    return
+  try {
+    await window.electronAPI?.appQuit?.()
+  } catch (error) {
+    // 后端已确认退出；丢失 renderer 的最终信号由主进程本地收尾。
+    logger.warn(`通知主进程结束退出失败: ${String(error)}`)
   }
-  logger.info('后端已退出，关闭前端')
-  await window.electronAPI?.appQuit?.()
+}
+
+const beginCloseFlow = (): void => {
+  backendClosing = true
+  useAppClosing().showClosingOverlay()
+  stopReconnect()
+  endIntentionalBackendRestart('进入关闭流程')
+  dismissDisconnectIncident()
 }
 
 const runCloseFlow = async (): Promise<void> => {
-  backendClosing = true
-  logger.info('开始执行退出流程')
-  const { showClosingOverlay } = useAppClosing()
-  showClosingOverlay()
-
-  // 关闭流程期间停止普通自动重连；关闭与自动重启互斥由 isClosing() 保证
-  stopReconnect()
-  // 关闭流程开始即收起断开提示，不让它叠在关闭遮罩上；
-  // 关闭优先级最高，未走完的有意重启窗口一并作废
-  endIntentionalBackendRestart('进入关闭流程')
-  dismissDisconnectIncident()
-
+  beginCloseFlow()
   if (!managesBackendProcess()) {
-    shutdownConnection('前端退出，保留外部后端')
-    disposeAppLifecycle()
-    await window.electronAPI?.appQuit?.()
+    await finishRendererExit('前端退出，保留外部后端')
     return
   }
-  await runRuntimeSupervisedClose()
+  await stopBackendViaRuntime()
+  await finishRendererExit('应用关闭')
 }
 
 const runBackendRequestedClose = async (
@@ -412,43 +399,24 @@ const runBackendRequestedClose = async (
   request: FrontendCloseRequest
 ): Promise<void> => {
   window.electronAPI?.appObserveBackendClose?.(request)
-  backendClosing = true
-  // 后端主动要求前端关闭：后端自行退出中，前端不再发 /close、不重启、不 taskkill
-  const { showClosingOverlay } = useAppClosing()
-  showClosingOverlay()
-  stopReconnect()
-  shutdownConnection(restart ? '后端请求重启' : '后端请求关闭')
-  if (restart) {
-    // 先把「退出后重新拉起」交给主进程，之后无论走哪条退出路径都会被重新拉起；
-    // 退出本身不作特殊处理，与「退出软件」共用同一条已协调好的流程
-    await window.electronAPI?.appRestartOnQuit?.()
-  }
-  if (managesBackendProcess()) {
-    // Runtime 链路：后端自行退出会被 Runtime 当作异常并重启，必须让 Electron 经 Runtime 收口
-    const stopped = await stopBackendViaRuntime()
-    if (!stopped) {
-      disposeAppLifecycle()
-      logger.error('Runtime 未能确认后端关闭，等待 Electron 主进程最终兜底')
-      return
-    }
-  }
-  disposeAppLifecycle()
-  await window.electronAPI?.appQuit?.()
+  beginCloseFlow()
+  if (restart) await window.electronAPI?.appRestartOnQuit?.()
+  if (managesBackendProcess()) await stopBackendViaRuntime()
+  await finishRendererExit(restart ? '后端请求重启' : '后端请求关闭')
 }
 
-/**
- * 退出并关闭后端（幂等）。
- * 状态优先级：关闭流程最高，期间不允许自动重启；重复调用返回同一流程。
- */
+/** 退出并关闭后端；重复请求共享同一流程。 */
 export function closeApp(): Promise<void> {
   if (closePromise) return closePromise
+  const sequence = ++closeSequence
   closePromise = (async () => {
     let prepared = false
     let preparationToken: number | null | undefined
     try {
-      // 保存期间的超时只能撤销退出，保存完成后再启动后端关闭的强制清理兜底。
+      // 主进程只允许在页面保存并获得明确同意后启动退出预检。
       preparationToken = await window.electronAPI?.appPrepareQuit?.()
       if (preparationToken !== null) prepared = await prepareAppClose()
+      if (sequence !== closeSequence) return
       if (prepared && preparationToken !== undefined && preparationToken !== null) {
         prepared = (await window.electronAPI?.appConfirmQuit?.(preparationToken)) === true
         if (!prepared)
@@ -458,34 +426,13 @@ export function closeApp(): Promise<void> {
       prepared = false
       logger.error(`退出前保存失败: ${error instanceof Error ? error.message : String(error)}`)
     }
-    // 后端主动关闭已接管退出，准备阶段的迟到结果不能撤销它或再请求一次关闭。
-    if (closeRequestedByBackend) return
+    if (sequence !== closeSequence) return
     if (!prepared) {
-      // 主进程可能已隐藏窗口并启动兜底计时；取消退出必须同时撤销它们。
-      try {
-        cancelAppClose()
-        await window.electronAPI?.appCancelQuit?.(preparationToken ?? undefined)
-      } catch (error) {
-        logger.error(`取消退出失败: ${error instanceof Error ? error.message : String(error)}`)
-      } finally {
-        closePromise = null
-      }
+      await restoreFailedClose(sequence)
       return
     }
     await runCloseFlow()
-  })().catch(async error => {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`关闭流程异常: ${errorMsg}`)
-    stopReconnect()
-    const stopped = !managesBackendProcess() || (await stopBackendViaRuntime())
-    shutdownConnection('关闭流程异常')
-    disposeAppLifecycle()
-    if (!stopped) {
-      logger.error('异常关闭兜底仍无法确认后端退出，等待 Electron 主进程最终兜底')
-      return
-    }
-    await window.electronAPI?.appQuit?.()
-  })
+  })().catch(error => restoreFailedClose(sequence, error))
   return closePromise
 }
 
@@ -742,8 +689,8 @@ const recoverAfterDisconnect = (): Promise<void> => {
 }
 
 const handleDisconnected = (event: WSDisconnectEvent): void => {
-  if (isClosing() || closeRequestedByBackend) {
-    shutdownConnection('关闭流程中断开')
+  if (isClosing()) {
+    // 预检失败后仍能重连；此时不能提前把 WebSocket 标为永久关闭。
     return
   }
   if (event.code === WS_CLOSE_CODE_REPLACED) {

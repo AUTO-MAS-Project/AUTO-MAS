@@ -190,7 +190,12 @@ const availableActions = computed(() =>
     ? props.failureActions.filter(action => action.kind === 'open-log')
     : props.failureActions
 )
-const exitRepair = () => window.electronAPI.appQuit()
+const exitRepair = async () => {
+  // 初始化失败页面也走主进程预检，不能直接绕过持有的后端。
+  const result = await window.electronAPI.appStopBackendForQuit?.()
+  if (result?.success) await window.electronAPI.appQuit()
+  else feedback.warning(t('desktopSession.closeFailed'))
+}
 const { exportingLogs, packageLogs } = useLogExport()
 const {
   updating,
