@@ -62,7 +62,6 @@ export interface PluginUiEditor {
   locale: string
   locked: boolean
   busy: boolean
-  formBusy?: boolean
   groups: { name: string; hints: ComponentHint[] }[]
   values: SettingsValues
   fieldErrors?: Record<string, string>
@@ -594,7 +593,7 @@ export function usePluginUiRuntime(
       surface: target.kind,
       locale: computed(() => editor().locale),
       locked: computed(() => editor().locked),
-      busy: computed(() => editor().formBusy ?? editor().busy),
+      busy: computed(() => editor().busy),
       values: computed(() => editor().values),
       fieldErrors: computed(() => editor().fieldErrors ?? {}),
       groups: computed(() => editor().groups),

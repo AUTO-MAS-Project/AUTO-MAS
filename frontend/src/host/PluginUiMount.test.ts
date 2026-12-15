@@ -521,12 +521,6 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       const input = view.all(rows[1]).find(el => el.tag === 'input')
       if (!input) throw new Error('Expected an editable account ID')
       await fire(input, 'onUpdate:value', 'new-id')
-      editor.value = {
-        ...editor.value,
-        values: { info: { ...editor.value.values.info, name: 'Updated elsewhere' } },
-      }
-      await nextTick()
-      expect(input.props.value).toBe('new-id')
       await fire(input, 'onBlur')
       await vi.waitFor(() =>
         expect(save).toHaveBeenCalledWith([{ group: 'info', field: 'id', value: 'new-id' }], true)

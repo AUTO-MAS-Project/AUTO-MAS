@@ -95,7 +95,6 @@ const {
   startNative,
   stopNative,
   busy,
-  formBusy,
   loading,
   error,
   activeFields,
@@ -293,7 +292,7 @@ defineExpose({ beforeLeave })
         :uid="configUid"
         :namespace="context?.i18nNamespace ?? ''"
         :scope="mode"
-        :disabled="locked || formBusy || loading"
+        :disabled="locked || busy || loading"
         :active-fields="activeFields"
         :running-key="runningKey"
         @update:value="draft.update"
@@ -385,7 +384,7 @@ defineExpose({ beforeLeave })
       :script-id="scriptId"
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-subpage"
-      :disabled="formBusy"
+      :disabled="busy"
     >
       <RestoreModal :locked="locked || !!context?.locked" />
       <StateView
@@ -455,7 +454,7 @@ defineExpose({ beforeLeave })
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-content"
       game-binding="none"
-      :disabled="formBusy"
+      :disabled="busy"
     >
       <EditorForm :locked="locked || !!context?.locked" />
       <WebhookManager
