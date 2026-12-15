@@ -40,7 +40,6 @@ async function render(
             ...zhCN,
             'plugins.demo.config.info.if_script_before_task.label': '前置脚本',
             'plugins.demo.config.info.if_script_after_task.label': '后置脚本',
-            'plugins.demo.config.info.script_hooks.label': '前后置脚本',
             ...Object.fromEntries(
               ['name', 'id', 'notes'].map(field => [
                 `plugins.demo.config.info.${field}.label`,
@@ -98,6 +97,7 @@ describe('默认账号表单预设', () => {
       { if_script_before_task: true, script_before_task: 'before.cmd' }
     )
     expect(html).toContain('user-script-hooks')
+    expect(html).toContain('额外脚本')
     expect(html).toContain('before.cmd')
     expect(html).toContain('前置脚本')
     expect(html).not.toContain('aria-label="后置脚本"')

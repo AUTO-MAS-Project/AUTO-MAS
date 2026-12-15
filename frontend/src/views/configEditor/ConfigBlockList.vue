@@ -242,7 +242,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
 </template>
 
 <style scoped>
-.config-block-list > :deep(:is(.game-binding-card, .webhook-manager)) {
+.config-block-list > :deep(:is(.game-binding-card, .webhook-manager, .config-script-hooks)) {
   margin-block: 0;
 }
 </style>
