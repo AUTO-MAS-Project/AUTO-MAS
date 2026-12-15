@@ -270,7 +270,7 @@ class TaskProcessScope:
             known is not None
             and known.pid == pid
             and known.create_time() == process.create_time()
-            for _, known in self._processes.values()
+            for _, known in tuple(self._processes.values())
         )
         self._processes[id(handle)] = (handle, process)
         if writer:
@@ -296,6 +296,21 @@ class TaskProcessScope:
                 f"任务进程归属登记失败（pid {pid}），保留资源占用: {error}"
             )
             raise
+
+    def release_exited(
+        self, handle: subprocess.Popen | asyncio.subprocess.Process
+    ) -> None:
+        """仅在 Job 已接管后代且根进程确认退出后释放句柄。"""
+        if handle.returncode is None or id(handle) in self._external_processes:
+            return
+        # 包装进程退出后，后代仍可能占用管道，保留到任务收尾才能强制关闭。
+        if isinstance(handle, asyncio.subprocess.Process) and any(
+            (pipe := handle._transport.get_pipe_transport(fd)) is not None
+            and not pipe.is_closing()
+            for fd in (0, 1, 2)
+        ):
+            return
+        self.forget(handle)
 
     def forget(self, handle: Any) -> None:
         self._processes.pop(id(handle), None)

@@ -78,7 +78,9 @@ def run_process_sync(
             scope.cleanup_failed = True
             logger.error(f"同步命令清理未确认（pid {process.pid}），保留资源占用")
             raise ProcessCleanupUnconfirmed("同步命令进程未确认停止") from error
+        scope.release_exited(process)
         raise
+    scope.release_exited(process)
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
@@ -213,6 +215,8 @@ async def stop_process(
         # 确认之后统一强制清理；后续新增的例外判断放在此边界之后。
         # 项目固定 Python 3.12，不排空输出、不等待 EOF，直接关闭本命令全部管道。
         close_process_pipes(process)
+        if scope is not None:
+            scope.release_exited(process)
 
     # 停进程树在线程里执行；重复停止不能只取消等待，让 pip 等写入者继续运行。
     cleanup = asyncio.create_task(stop_and_wait(), context=detached_process_context())
