@@ -35,8 +35,6 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    SerializerFunctionWrapHandler,
-    model_serializer,
 )
 
 from app.plugin.compliance.service_declarations import scan_static_plugin_services
@@ -266,158 +264,6 @@ class SolverInputRequest(BaseModel):
     pyprojectToml: str | None = None
     uvLock: str | None = None
     locale: str = "zh-CN"
-
-
-class SolverTargetOut(BaseModel):
-    """T07 Runtime 可直接消费的目标运行环境与 SDK 信息。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    appVersion: str
-    sdkVersion: str
-    pythonVersion: str
-    platform: str
-    targetSourceCommit: str | None = None
-    sourceChannel: str | None = None
-
-    @model_serializer(mode="wrap")
-    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        data = handler(self)
-        if data.get("targetSourceCommit") is None:
-            data.pop("targetSourceCommit", None)
-        if data.get("sourceChannel") is None:
-            data.pop("sourceChannel", None)
-        return data
-
-
-class RuntimeSolverInputOut(BaseModel):
-    """在线与离线构造产出的 T07 联合求解输入结构。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    schemaVersion: Literal[1]
-    operationId: str
-    target: SolverTargetOut
-    sources: list[SolverSource]
-    hostDependencies: list[str]
-    hostConstraints: list[str]
-    requirements: list[str]
-    sdkPinnedPackages: list[str]
-    excludedVersions: dict[str, list[str]]
-
-
-class SdkIdentityOut(BaseModel):
-    """外层展示与诊断用的目标 SDK 身份详情。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    packageName: str
-    version: str
-    kind: SdkKind
-    isDevRevision: bool
-    isPrerelease: bool
-    devNumber: int | None
-    baseRelease: str
-    releaseTarget: str
-    exactSpecifier: str
-    source: SdkSource
-
-
-class AffectedDataOut(BaseModel):
-    """只读配置扫描统计的受影响托管、计划与游戏数量。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    scripts: int
-    plans: int
-    games: int
-    configTypes: list[str]
-
-
-class SdkRequirementMatchOut(BaseModel):
-    """插件对目标 SDK 的 PEP 440 匹配诊断结果。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    declared: bool
-    raw: list[str]
-    specifier: str
-    matchesTarget: bool
-    exactMatch: bool
-    declaredSdkKind: Literal["dev_revision", "release", "mixed", "unspecified"]
-    targetSdkVersion: str
-    targetSdkKind: SdkKind
-
-
-class SolverPluginItemOut(BaseModel):
-    """供预览与修复页展示的单个插件条目。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    pluginName: str
-    packageName: str
-    displayName: str
-    displayNameI18n: dict[str, str]
-    descriptionI18n: dict[str, str]
-    tagsI18n: dict[str, list[str]]
-    installed: bool
-    enabled: bool
-    installedVersion: str | None
-    minVersion: str | None
-    requestedVersion: str | None
-    effectiveSpecifier: str | None
-    action: PluginAction
-    origins: list[str]
-    configTypes: list[str]
-    affectedData: AffectedDataOut
-    requiresDist: list[str]
-    sdkRequirement: SdkRequirementMatchOut
-    dependsOn: list[str]
-    dependents: list[str]
-    excludedVersions: list[str]
-
-
-class UninstallDependentOut(BaseModel):
-    """阻止卸载的单个保留插件依赖者及关系路径。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    pluginName: str
-    packageName: str
-    enabled: bool
-    relation: Literal["package_dependency", "service_dependency"]
-    requirement: str
-    direct: bool
-    path: list[str]
-
-
-class UninstallConflictOut(BaseModel):
-    """单个被保留插件引用的卸载冲突项。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    pluginName: str
-    packageName: str
-    reason: Literal["uninstall_still_referenced"]
-    dependents: list[UninstallDependentOut]
-
-
-class SolverInputOut(BaseModel):
-    """在线 HTTP 与离线 CLI 共用的求解输入响应契约。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    status: Literal["ok"]
-    readyToSolve: bool
-    solverInput: RuntimeSolverInputOut
-    inputDigest: str
-    sdk: SdkIdentityOut
-    operationKind: OperationKind
-    originAppVersion: str | None
-    confirmedUninstalls: list[str]
-    plugins: list[SolverPluginItemOut]
-    uninstallConflicts: list[UninstallConflictOut]
-    baselineSdkVersion: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1257,45 +1103,47 @@ def resolve_host_dependencies_and_constraints(
         if source_root is not None
         else None
     )
-    if bound_target:
-        if pyproject_toml is not None and uv_lock is not None:
-            # 先核对请求自带的宿主文件本身是否可解析，再比对是否与目标载体一致。
-            try:
-                _extract_host_deps_from_lock(
-                    pyproject_text=pyproject_toml,
-                    lock_text=uv_lock,
-                    python_version=python_version,
-                    marker_env=marker_env,
-                )
-            except SolverInputError as exc:
-                if exc.code != "INVALID_VERSION":
-                    raise
-                raise SolverInputError("INVALID_HOST_LOCK", exc.message) from exc
-            except (
-                InvalidSpecifier,
-                InvalidRequirement,
-                InvalidMarker,
-                InvalidVersion,
-                KeyError,
-                TypeError,
-                AttributeError,
-            ) as exc:
-                raise SolverInputError(
-                    "INVALID_HOST_LOCK", f"目标宿主锁文件含无效依赖或版本：{exc}"
-                ) from exc
-        if (
-            pyproject_toml is not None
-            and target_project is not None
-            and pyproject_toml != target_project
-        ):
-            raise SolverInputError(
-                "TARGET_HOST_METADATA_MISMATCH",
-                "请求中的 pyproject.toml 与已验证的目标源码不一致",
+
+    def parse_host_lock(project: str, lock: str) -> tuple[list[str], list[str]]:
+        try:
+            return _extract_host_deps_from_lock(
+                pyproject_text=project,
+                lock_text=lock,
+                python_version=python_version,
+                marker_env=marker_env,
             )
-        if uv_lock is not None and target_lock is not None and uv_lock != target_lock:
+        except SolverInputError as exc:
+            if exc.code != "INVALID_VERSION":
+                raise
+            raise SolverInputError("INVALID_HOST_LOCK", exc.message) from exc
+        except (
+            InvalidSpecifier,
+            InvalidRequirement,
+            InvalidMarker,
+            InvalidVersion,
+            KeyError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            raise SolverInputError(
+                "INVALID_HOST_LOCK", f"目标宿主锁文件含无效依赖或版本：{exc}"
+            ) from exc
+
+    if bound_target:
+        for filename, supplied, target in (
+            ("pyproject.toml", pyproject_toml, target_project),
+            ("uv.lock", uv_lock, target_lock),
+        ):
+            if supplied is None or target is None:
+                continue
+            if supplied.replace("\r\n", "\n") == target.replace("\r\n", "\n"):
+                continue
+            # 文件不一致时优先报告请求中的格式错误，一致时只解析目标文件。
+            if pyproject_toml is not None and uv_lock is not None:
+                parse_host_lock(pyproject_toml, uv_lock)
             raise SolverInputError(
                 "TARGET_HOST_METADATA_MISMATCH",
-                "请求中的 uv.lock 与已验证的目标源码不一致",
+                f"请求中的 {filename} 与已验证的目标源码不一致",
             )
         proj_text = target_project
         lock_text = target_lock
@@ -1330,29 +1178,7 @@ def resolve_host_dependencies_and_constraints(
         )
 
     if proj_text is not None and lock_text is not None:
-        try:
-            deps, pins = _extract_host_deps_from_lock(
-                pyproject_text=proj_text,
-                lock_text=lock_text,
-                python_version=python_version,
-                marker_env=marker_env,
-            )
-        except SolverInputError as exc:
-            if exc.code != "INVALID_VERSION":
-                raise
-            raise SolverInputError("INVALID_HOST_LOCK", exc.message) from exc
-        except (
-            InvalidSpecifier,
-            InvalidRequirement,
-            InvalidMarker,
-            InvalidVersion,
-            KeyError,
-            TypeError,
-            AttributeError,
-        ) as exc:
-            raise SolverInputError(
-                "INVALID_HOST_LOCK", f"目标宿主锁文件含无效依赖或版本：{exc}"
-            ) from exc
+        deps, pins = parse_host_lock(proj_text, lock_text)
     else:
         raw_deps: list[str] = []
         if explicit_dependencies is not None:
@@ -2820,7 +2646,6 @@ def build_offline_solver_input(
 
 
 __all__ = [
-    "AffectedDataOut",
     "CatalogDisplayRecord",
     "CatalogInput",
     "CatalogPluginInput",
@@ -2829,21 +2654,13 @@ __all__ = [
     "OperationKind",
     "PluginAction",
     "RequestedPluginChange",
-    "RuntimeSolverInputOut",
     "SdkIdentity",
-    "SdkIdentityOut",
     "SdkKind",
-    "SdkRequirementMatchOut",
     "SdkSource",
     "SolverInputError",
-    "SolverInputOut",
     "SolverInputRequest",
-    "SolverPluginItemOut",
     "SolverSource",
     "SolverTargetInput",
-    "SolverTargetOut",
-    "UninstallConflictOut",
-    "UninstallDependentOut",
     "build_marker_environment",
     "build_offline_solver_input",
     "build_solver_input",

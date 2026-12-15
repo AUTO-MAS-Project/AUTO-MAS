@@ -87,7 +87,6 @@ from app.plugin.http import PLUGIN_GATEWAY_PATH, PLUGIN_UI_PATH
 from app.plugin.runtime.issue_report import installed_issue_report_rules
 from app.plugin.runtime.solver_input import (
     SolverInputError,
-    SolverInputOut,
     SolverInputRequest,
 )
 from app.plugin.types import (
@@ -684,21 +683,30 @@ async def export_segmented_issue_report(
 
 @_runtime.post(
     "/solver-input",
-    response_model=SolverInputOut,
     dependencies=[Depends(require_local_change_client)],
     include_in_schema=False,
 )
 async def build_online_solver_input(
-    body: SolverInputRequest = Body(default_factory=SolverInputRequest),
-) -> dict[str, Any]:
+    body: dict[str, Any] = Body(default_factory=dict),
+) -> JSONResponse:
     """在线构造与启动修复等价的联合求解输入及可展示插件条目（只读、仅本机客户端）。"""
     try:
-        return await build_online_solver_input_snapshot(body)
+        solver_req = SolverInputRequest.model_validate(body)
+    except ValidationError as exc:
+        logger.warning(f"求解输入请求参数无效，校验错误数：{exc.error_count()}")
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_INPUT", "message": "求解输入请求参数无效"},
+        ) from exc
+
+    try:
+        result = await build_online_solver_input_snapshot(solver_req)
     except SolverInputError as exc:
         raise HTTPException(
             status_code=422,
             detail=exc.detail(),
         ) from exc
+    return JSONResponse(content=result)
 
 
 @_runtime.post(

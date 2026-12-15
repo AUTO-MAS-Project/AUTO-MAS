@@ -1185,6 +1185,15 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
         )
         assert cross_origin.status_code == 403
 
+        invalid = await client.post(
+            "/api/plugin/solver-input", json={"unknownField": 1}
+        )
+        assert invalid.status_code == 422
+        assert invalid.json()["detail"] == {
+            "code": "INVALID_INPUT",
+            "message": "求解输入请求参数无效",
+        }
+
         uninstall_core = await client.post(
             "/api/plugin/solver-input",
             json={"confirmedUninstalls": ["auto_mas_core"]},
@@ -1862,7 +1871,10 @@ def test_not_downloaded_target_rejects_other_release_host_lock(tmp_path: Path):
         assert error.value.code == "TARGET_HOST_METADATA_MISMATCH"
 
 
-def test_bound_target_rejects_mismatched_request_host_metadata(tmp_path: Path):
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_bound_target_rejects_mismatched_request_host_metadata(
+    tmp_path: Path, newline: str
+):
     """存在本地已验证目标载体时，请求中不一致的宿主文件与依赖必须拒绝。"""
     data_root = tmp_path / "data"
     (data_root / "config").mkdir(parents=True)
@@ -1888,8 +1900,8 @@ def test_bound_target_rejects_mismatched_request_host_metadata(tmp_path: Path):
     matches = build_offline_solver_input(
         base.model_copy(
             update={
-                "pyprojectToml": target_pyproject,
-                "uvLock": target_lock,
+                "pyprojectToml": target_pyproject.replace("\n", newline),
+                "uvLock": target_lock.replace("\n", newline),
                 "hostDependencies": ["example>=1"],
                 "hostConstraints": ["example==1.0.0"],
             }
