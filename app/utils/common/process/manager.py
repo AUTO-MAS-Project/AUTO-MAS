@@ -479,6 +479,9 @@ class ProcessManager:
                 await asyncio.gather(*self._drain_tasks, return_exceptions=True)
             self._drain_tasks = []
 
+        scope = current_process_scope.get()
+        if scope is not None and self.process is not None:
+            scope.release_exited(self.process)
         self.process = None
         self.target_process = None
         self._target_info = None
