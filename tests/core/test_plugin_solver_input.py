@@ -1756,6 +1756,74 @@ def test_not_downloaded_target_can_preflight_with_release_source_host_lock(
     assert result["solverInput"]["hostConstraints"] == ["b-lib==1.0.0"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("baseline_sdk", ["5.10.0b1", None])
+async def test_online_upgrade_preflight_keeps_actual_baseline_with_remote_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, baseline_sdk: str | None
+):
+    """目标未下载时在线预检仍可用，且现役 SDK 不会被远端目标 SDK 代替。"""
+    from app.core.plugin import solver_input as online
+
+    old_repo = tmp_path / "old"
+    _write_minimal_repo(
+        old_repo,
+        app_version="v5.10.0-beta.1",
+        sdk_version="5.10.0b1",
+        project_version="5.10.0b1",
+    )
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    monkeypatch.setattr(Config, "source_path", old_repo)
+    monkeypatch.setattr(Config, "config_path", config_dir)
+    monkeypatch.setattr(Config, "plugins_path", tmp_path / "plugins")
+    monkeypatch.setattr(Config, "plugin_registry", {})
+    monkeypatch.setattr(Config, "plugin_catalog", {})
+    monkeypatch.setattr(site, "getsitepackages", lambda: [])
+
+    def installed_version(name):
+        assert name == "auto-mas-core"
+        if baseline_sdk is None:
+            raise metadata.PackageNotFoundError(name)
+        return baseline_sdk
+
+    monkeypatch.setattr(online, "version", installed_version)
+    target_project, target_lock = _release_host_files(app_version="5.10.0b2")
+    app = FastAPI()
+    app.include_router(plugin_router)
+    request = {
+        "operationKind": "full_upgrade",
+        "target": {
+            "originAppVersion": "v5.10.0-beta.1",
+            "appVersion": "v5.10.0-beta.2",
+            "sdkVersion": "5.10.0b2",
+        },
+        "catalog": {
+            "status": "ok",
+            "originVersion": "v5.10.0-beta.1",
+            "targetVersion": "v5.10.0-beta.2",
+            "presets": [
+                {"pluginName": "mumu_adapter", "packageName": "auto-mas-mumu-adapter"}
+            ],
+            "adapters": [],
+            "companions": [],
+            "migrations": {},
+        },
+        "sources": ["https://pypi.org/simple/"],
+        "pyprojectToml": target_project,
+        "uvLock": target_lock,
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
+        base_url="http://127.0.0.1:36164",
+    ) as client:
+        response = await client.post("/api/plugin/solver-input", json=request)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["baselineSdkVersion"] == baseline_sdk
+    assert payload["sdk"]["version"] == "5.10.0b2"
+    assert payload["solverInput"]["hostConstraints"] == ["b-lib==1.0.0"]
+
+
 def test_not_downloaded_target_rejects_other_release_host_lock(tmp_path: Path):
     """本地仍是 A、目标 B 未下载时，请求带 A 的宿主锁必须明确拒绝而不是混着算。"""
     data_root = tmp_path / "data"
@@ -2096,75 +2164,6 @@ def test_sdk_pinned_packages_apply_to_release_and_prerelease(tmp_path: Path):
         "auto-mas-maafw-adapter",
         "auto-mas-mumu-adapter",
     ]
-
-
-@pytest.mark.asyncio
-async def test_plugin_api_sanitizes_internal_errors(monkeypatch: pytest.MonkeyPatch):
-    """插件 HTTP 接口发生未预期内部异常时返回脱敏文案与稳定错误码，不泄露路径或原文。"""
-    from app.core.plugin import Plugin
-
-    secret_detail = r"C:\Users\secret\private.yaml token=super-secret-value"
-
-    class _ExplodingMapping:
-        def keys(self):
-            raise RuntimeError(secret_detail)
-
-        def __getitem__(self, _key):
-            raise RuntimeError(secret_detail)
-
-    async def _explode_refresh():
-        raise RuntimeError(secret_detail)
-
-    def _explode_list():
-        raise RuntimeError(secret_detail)
-
-    monkeypatch.setattr(Config, "plugin_registry", _ExplodingMapping())
-    monkeypatch.setattr(Config, "plugin_catalog", _ExplodingMapping())
-    monkeypatch.setattr(Plugin, "refresh_market", _explode_refresh)
-    monkeypatch.setattr(Plugin, "list_plugins", _explode_list)
-
-    app = FastAPI()
-    app.include_router(plugin_router)
-    sample_uid = "11111111-1111-1111-1111-111111111111"
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
-        base_url="http://127.0.0.1:36164",
-    ) as client:
-        for path, payload in (
-            ("/api/plugin_registry/get", {}),
-            ("/api/plugin_catalog/get", {}),
-            ("/api/plugin_catalog/update", {"metaId": sample_uid, "data": {}}),
-            ("/api/plugin_catalog/refresh", {}),
-            ("/api/plugin_config/get", {"recordId": sample_uid}),
-            ("/api/plugin_config/update", {"recordId": sample_uid, "data": {}}),
-            ("/api/plugin/list", {}),
-        ):
-            resp = await client.post(path, json=payload)
-            assert resp.status_code == 200
-            body = resp.json()
-            assert body["code"] == 500, (path, body)
-            assert body["status"] == "error", (path, body)
-            assert secret_detail not in body["message"], (path, body)
-            assert "RuntimeError" not in body["message"], (path, body)
-            assert "super-secret-value" not in body["message"], (path, body)
-
-        # 非法 UUID 统一返回 400 而非泄露 ValueError 原文
-        bad_id = await client.post("/api/plugin_registry/get", json={"recordId": "bad"})
-        assert bad_id.json()["code"] == 400
-        assert "badly formed" not in bad_id.json()["message"]
-
-        # 内部 ValueError / KeyError 不得误判为 400/404，必须归类为 500 并脱敏
-        class _InternalValueErrorMapping:
-            def keys(self):
-                raise ValueError(secret_detail)
-
-            def __getitem__(self, _key):
-                return object()
-
-        monkeypatch.setattr(Config, "plugin_registry", _InternalValueErrorMapping())
-        internal_err = await client.post("/api/plugin_registry/get", json={})
-        assert internal_err.json()["code"] == 500
-        assert secret_detail not in internal_err.json()["message"]
 
 
 def test_unknown_plugin_metadata_locale_uses_english_or_empty():

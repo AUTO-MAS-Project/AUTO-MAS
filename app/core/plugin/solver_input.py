@@ -11,6 +11,7 @@ import asyncio
 import site as std_site
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 
 from packaging.utils import canonicalize_name
 
@@ -18,13 +19,12 @@ from app.core import Config
 from app.plugin.runtime.solver_input import (
     CatalogDisplayRecord,
     InstalledPluginRecord,
-    SolverInputOut,
     SolverInputRequest,
     build_solver_input,
 )
 
 
-async def build_online_solver_input(request: SolverInputRequest) -> SolverInputOut:
+async def build_online_solver_input(request: SolverInputRequest) -> dict[str, Any]:
     """在事件循环内原子快照内存状态，并调用共用只读构造内核生成求解输入。"""
     installed_records = [
         InstalledPluginRecord(
@@ -83,4 +83,4 @@ async def build_online_solver_input(request: SolverInputRequest) -> SolverInputO
         result["baselineSdkVersion"] = version("auto-mas-core")
     except PackageNotFoundError:
         result["baselineSdkVersion"] = None
-    return SolverInputOut.model_validate(result)
+    return result

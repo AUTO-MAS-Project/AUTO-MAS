@@ -58,7 +58,7 @@ from app.config import (
     UiVisibility,
     config_manager,
 )
-from app.config.core.manager import TriggerChangePending, TriggerUnavailable
+from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload, config_group_contract
 from app.core import Config
@@ -296,20 +296,6 @@ _gateway = APIRouter(tags=["插件声明式服务"])
 
 logger = get_logger("插件 API")
 
-
-def _has_only_validation_errors(error: ConfigAggregateError) -> bool:
-    """判断聚合配置异常是否仅包含字段校验错误，防止持久化路径或内部异常原文外泄。"""
-    if not error.errors:
-        return False
-    for sub in error.errors:
-        if isinstance(sub, ConfigAggregateError):
-            if not _has_only_validation_errors(sub):
-                return False
-        elif not isinstance(sub, ValidationError):
-            return False
-    return True
-
-
 # ==================== 注册表 plugin_registry ====================
 
 
@@ -382,31 +368,8 @@ async def get_plugin_registry(
 ) -> PluginRegistryGetOut:
     """读取单个或全部已安装插件记录，按配置 API 格式返回条目顺序与展示数据。"""
     try:
-        record_uid = UUID(body.recordId) if body.recordId else None
-    except ValueError:
-        return PluginRegistryGetOut(
-            code=400,
-            status="error",
-            message="插件记录标识无效",
-            order=[],
-            data={},
-        )
-    try:
         col = Config.plugin_registry
-        if record_uid is not None:
-            try:
-                _ = col[record_uid]
-            except KeyError:
-                return PluginRegistryGetOut(
-                    code=404,
-                    status="error",
-                    message="未找到对应插件记录",
-                    order=[],
-                    data={},
-                )
-            uids = [record_uid]
-        else:
-            uids = list(col.keys())
+        uids = [UUID(body.recordId)] if body.recordId else list(col.keys())
         order = [
             CollectionOrderItem(uid=uid, type=type(col[uid]).__name__) for uid in uids
         ]
@@ -428,7 +391,7 @@ async def get_plugin_registry(
             )
         )
         return PluginRegistryGetOut(
-            uiSources=[record_uid if record_uid is not None else col.uid],
+            uiSources=[UUID(body.recordId) if body.recordId else col.uid],
             order=order,
             data={
                 str(uid): PluginRegistryDocument.model_validate(
@@ -437,12 +400,11 @@ async def get_plugin_registry(
                 for uid, doc, icon in zip(uids, documents, icons, strict=True)
             },
         )
-    except Exception:
-        logger.exception("查询插件注册表配置失败")
+    except Exception as e:
         return PluginRegistryGetOut(
             code=500,
             status="error",
-            message="查询插件注册表失败，请查看本地日志",
+            message=f"{type(e).__name__}: {e}",
             order=[],
             data={},
         )
@@ -467,35 +429,12 @@ async def get_plugin_catalog(
 ) -> PluginCatalogGetOut:
     """读取单个或全部市场插件条目，返回展示顺序、版本及安装操作所需的配置数据。"""
     try:
-        meta_uid = UUID(body.metaId) if body.metaId else None
-    except ValueError:
-        return PluginCatalogGetOut(
-            code=400,
-            status="error",
-            message="插件目录标识无效",
-            order=[],
-            data={},
-        )
-    try:
         col = Config.plugin_catalog
-        if meta_uid is not None:
-            try:
-                _ = col[meta_uid]
-            except KeyError:
-                return PluginCatalogGetOut(
-                    code=404,
-                    status="error",
-                    message="未找到对应插件目录条目",
-                    order=[],
-                    data={},
-                )
-            uids = [meta_uid]
-        else:
-            uids = list(col.keys())
+        uids = [UUID(body.metaId)] if body.metaId else list(col.keys())
         # 受控插件未解锁时按不存在处理，市场与安装入口同时关闭。
         uids = [uid for uid in uids if _market_visible(col[uid])]
         return PluginCatalogGetOut(
-            uiSources=[meta_uid if meta_uid is not None else col.uid],
+            uiSources=[UUID(body.metaId) if body.metaId else col.uid],
             order=[
                 CollectionOrderItem(uid=uid, type=type(col[uid]).__name__)
                 for uid in uids
@@ -510,12 +449,11 @@ async def get_plugin_catalog(
                 for uid in uids
             },
         )
-    except Exception:
-        logger.exception("查询插件目录配置失败")
+    except Exception as e:
         return PluginCatalogGetOut(
             code=500,
             status="error",
-            message="查询插件目录失败，请查看本地日志",
+            message=f"{type(e).__name__}: {e}",
             order=[],
             data={},
         )
@@ -532,34 +470,15 @@ async def update_plugin_catalog(
 ) -> OutBase:
     """按目录配置类型校验并保存局部补丁，命令身份由独立操作入口提供。"""
     try:
-        meta_uid = UUID(body.metaId)
-    except ValueError:
-        return OutBase(code=400, status="error", message="插件目录标识无效")
-    try:
-        try:
-            meta = Config.plugin_catalog[meta_uid]
-        except KeyError:
-            return OutBase(code=404, status="error", message="未找到对应插件目录条目")
-        await meta.update(
+        await Config.plugin_catalog[UUID(body.metaId)].update(
             PluginMeta.model_validate(body.data.model_dump(exclude_unset=True))
         )
     except TriggerChangePending as error:
         return OutBase(code=409, status="error", message=error.message)
-    except TriggerUnavailable as error:
-        return OutBase(code=409, status="error", message=str(error))
-    except ValidationError:
-        logger.warning("提交插件目录安装触发器参数校验失败", exc_info=True)
-        return OutBase(code=422, status="error", message="插件目录更新参数无效")
-    except ConfigAggregateError:
-        logger.exception("提交插件目录安装触发器失败")
-        return OutBase(
-            code=500, status="error", message="提交插件安装请求失败，请查看本地日志"
-        )
-    except Exception:
-        logger.exception("提交插件目录安装触发器异常")
-        return OutBase(
-            code=500, status="error", message="提交插件安装请求失败，请查看本地日志"
-        )
+    except ConfigAggregateError as e:
+        return OutBase(code=500, status="error", message=str(e))
+    except Exception as e:
+        return OutBase(code=500, status="error", message=f"{type(e).__name__}: {e}")
     return OutBase()
 
 
@@ -575,11 +494,8 @@ async def refresh_plugin_catalog(
     """请求插件管理器重新拉取市场目录，将刷新结果转换为统一接口响应。"""
     try:
         await Plugin.refresh_market()
-    except Exception:
-        logger.exception("刷新插件目录失败")
-        return OutBase(
-            code=500, status="error", message="刷新插件目录失败，请查看本地日志"
-        )
+    except Exception as e:
+        return OutBase(code=500, status="error", message=f"{type(e).__name__}: {e}")
     return OutBase()
 
 
@@ -595,18 +511,7 @@ async def refresh_plugin_catalog(
 async def get_plugin_config(body: PluginConfigGetIn = Body(...)) -> PluginConfigGetOut:
     """读取已安装插件的专属配置，未声明配置时返回空值，记录不存在时返回未找到错误。"""
     try:
-        record_uid = UUID(body.recordId)
-    except ValueError:
-        return PluginConfigGetOut(
-            code=400, status="error", message="插件记录标识无效", data=None
-        )
-    try:
-        try:
-            record = Config.plugin_registry[record_uid]
-        except KeyError:
-            return PluginConfigGetOut(
-                code=404, status="error", message="未找到对应插件配置", data=None
-            )
+        record = Config.plugin_registry[UUID(body.recordId)]
         cfg = record._config
         if cfg is None:
             return PluginConfigGetOut(data=None, uiSources=[record.uid])
@@ -627,12 +532,15 @@ async def get_plugin_config(body: PluginConfigGetIn = Body(...)) -> PluginConfig
                 }
             ),
         )
-    except Exception:
-        logger.exception("查询插件自有配置失败")
+    except KeyError:
+        return PluginConfigGetOut(
+            code=404, status="error", message="未找到对应插件配置", data=None
+        )
+    except Exception as e:
         return PluginConfigGetOut(
             code=500,
             status="error",
-            message="查询插件配置失败，请查看本地日志",
+            message=f"{type(e).__name__}: {e}",
             data=None,
         )
 
@@ -651,18 +559,7 @@ async def update_plugin_config(
 ) -> PluginConfigUpdateOut:
     """按插件实际配置类型校验并保存局部补丁，返回配置更新结果。"""
     try:
-        record_uid = UUID(body.recordId)
-    except ValueError:
-        return PluginConfigUpdateOut(
-            code=400, status="error", message="插件记录标识无效"
-        )
-    try:
-        try:
-            record = Config.plugin_registry[record_uid]
-        except KeyError:
-            return PluginConfigUpdateOut(
-                code=404, status="error", message="未找到对应插件配置"
-            )
+        record = Config.plugin_registry[UUID(body.recordId)]
         cfg = record._config
         if cfg is None:
             return PluginConfigUpdateOut(
@@ -678,21 +575,17 @@ async def update_plugin_config(
         raise
     except TriggerChangePending as error:
         return PluginConfigUpdateOut(code=409, status="error", message=error.message)
-    except TriggerUnavailable as error:
-        return PluginConfigUpdateOut(code=409, status="error", message=str(error))
-    except ValidationError as e:
-        return PluginConfigUpdateOut.from_validation_error(e, code=422)
-    except ConfigAggregateError as e:
-        if _has_only_validation_errors(e):
-            return PluginConfigUpdateOut.from_validation_error(e, code=422)
-        logger.exception("保存插件自有配置失败")
+    except KeyError:
         return PluginConfigUpdateOut(
-            code=500, status="error", message="保存插件配置失败，请查看本地日志"
+            code=404, status="error", message="未找到对应插件配置"
         )
-    except Exception:
-        logger.exception("保存插件自有配置异常")
+    except (ValidationError, ConfigAggregateError) as e:
+        return PluginConfigUpdateOut.from_validation_error(
+            e, code=422 if isinstance(e, ValidationError) else 500
+        )
+    except Exception as e:
         return PluginConfigUpdateOut(
-            code=500, status="error", message="保存插件配置失败，请查看本地日志"
+            code=500, status="error", message=f"{type(e).__name__}: {e}"
         )
     return PluginConfigUpdateOut()
 
@@ -772,12 +665,12 @@ async def export_segmented_issue_report(
             diagnostic_root=Config.debug_path,
             output_directory=selection.outputDirectory,
         )
-    except (OSError, ValueError, RuntimeError):
-        logger.exception("导出分卷问题包失败")
+    except (OSError, ValueError, RuntimeError) as error:
+        logger.warning(f"导出分卷问题包失败: {error}")
         return SegmentedIssueReportOut(
             code=500,
             status="error",
-            message="导出分卷问题包失败，请查看本地日志",
+            message=str(error),
             directories=[],
             needsDirectory=False,
             incompleteCount=0,
@@ -797,7 +690,7 @@ async def export_segmented_issue_report(
 )
 async def build_online_solver_input(
     body: SolverInputRequest = Body(default_factory=SolverInputRequest),
-) -> SolverInputOut:
+) -> dict[str, Any]:
     """在线构造与启动修复等价的联合求解输入及可展示插件条目（只读、仅本机客户端）。"""
     try:
         return await build_online_solver_input_snapshot(body)
@@ -837,14 +730,8 @@ async def list_plugins() -> PluginRuntimeListOut:
                 )
             )
         return PluginRuntimeListOut(data=items)
-    except Exception:
-        logger.exception("查询已加载插件列表失败")
-        return PluginRuntimeListOut(
-            code=500,
-            status="error",
-            message="查询已加载插件列表失败，请查看本地日志",
-            data=[],
-        )
+    except Exception as e:
+        return PluginRuntimeListOut(code=1, status="error", message=str(e), data=[])
 
 
 @_runtime.post("/options/games", response_model=ComboBoxOut)

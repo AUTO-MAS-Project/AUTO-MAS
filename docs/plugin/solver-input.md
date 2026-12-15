@@ -29,7 +29,7 @@
 
 ## 预检失败与依赖检查
 
-- **目标源码与宿主约束**：存在已验证的本地目标载体（Runtime 暂存源码或当前仓库中可读的目标提交）时，以该目标的 `res/version.json`、`pyproject.toml` 与 `uv.lock` 为准；请求附带不一致的 `pyprojectToml`、`uvLock` 或 `hostDependencies`/`hostConstraints` 时拒绝求解（`TARGET_HOST_METADATA_MISMATCH`）。尚不存在本地目标源码时（如检查更新、尚未下载目标版本），继续接受发行源提供的 `pyprojectToml`、`uvLock`、`target.sdkVersion` 以及旧入口的 `hostDependencies`/`hostConstraints`，但宿主文件必须与目标 `appVersion` 对应。指定提交时，暂存目录的实际 Git HEAD 必须匹配；省略发行版本时先从目标源码推断，再校验清单和降级。目标源码载体缺少 `res/version.json` 或锁定约束，或目标提交不可读时，分别返回 `TARGET_HOST_METADATA_MISSING`、`TARGET_APP_VERSION_MISSING`（统一附带 `queryIncomplete: true` 与 `retryable: true`）。
+- **目标源码与宿主约束**：存在已验证的本地目标载体（Runtime 暂存源码或当前仓库中可读的目标提交）时，以该目标的 `res/version.json`、`pyproject.toml` 与 `uv.lock` 为准；请求附带不一致的 `pyprojectToml`、`uvLock` 或 `hostDependencies`/`hostConstraints` 时拒绝求解（`TARGET_HOST_METADATA_MISMATCH`）。尚不存在本地目标源码时（如检查更新、尚未下载目标版本），继续接受发行源提供的 `pyprojectToml`、`uvLock`、`target.sdkVersion` 以及旧入口的 `hostDependencies`/`hostConstraints`，但宿主文件必须与目标 `appVersion` 对应。指定提交时，暂存目录的实际 Git HEAD 必须匹配；省略发行版本时先从目标源码推断，再校验清单和降级。已验证的目标源码缺少 `res/version.json` 时返回 `TARGET_APP_VERSION_MISSING`；缺少宿主锁定约束（包括无法读取源码且没有足够的远端元数据）时返回 `TARGET_HOST_METADATA_MISSING`。两者均附带 `queryIncomplete: true` 与 `retryable: true`。
 - **清单和配置读取**：发行清单须匹配本次操作的目标和原始升级起点。T02 返回 `missing` / `incomplete`、或随附 `res/version-plugins.json` 损坏/与目标不匹配时均停止构造并返回 `queryIncomplete: true` 与 `retryable: true`，可在查询或修复后重试。已有托管、计划或游戏配置损坏时返回 `CORRUPT_CONFIG`，保留原文件以便修复后重算。
 - **停机后的依赖检查**：两条入口共用磁盘发行元数据与静态服务声明，并沿用依赖声明选中的 extras。卸载前无法静态确认相关服务时返回 `SERVICE_METADATA_INCOMPLETE`。已装包的本地构建号保留在展示和精确撤包排除中，范围约束采用对应的 PEP 440 公开版本。
 
