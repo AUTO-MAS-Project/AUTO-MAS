@@ -123,6 +123,7 @@ class _PowerManager:
         prepared = await ShutdownCoordinator.prepare_quit(
             "restart" if mode == PowerSignal.RESTART_SELF else "normal",
             keep_power=asyncio.current_task() is self.power_task,
+            backend_initiated=True,
         )
         try:
             if not app_only:

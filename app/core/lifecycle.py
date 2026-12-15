@@ -38,6 +38,7 @@ ExitReason = Literal["normal", "restart", "update_restart"]
 Teardown = Callable[[], Awaitable[None]]
 _PREPARE_TIMEOUT = 90
 _HANDOFF_TIMEOUT = 120
+_CLAIM_TIMEOUT = 60
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,16 @@ class PreparedQuit:
     reason: ExitReason
     instance_id: str
     preparation_id: str
+    backend_initiated: bool = False
+
+    def matches(
+        self, reason: ExitReason, instance_id: str, preparation_id: str
+    ) -> bool:
+        return (self.reason, self.instance_id, self.preparation_id) == (
+            reason,
+            instance_id,
+            preparation_id,
+        )
 
 
 class _ShutdownCoordinator:
@@ -64,9 +75,12 @@ class _ShutdownCoordinator:
         self._exit_task: asyncio.Task[None] | None = None
         self._exit_reason: ExitReason | None = None
         self._prepare_task: asyncio.Task[PreparedQuit] | None = None
-        self._preparing: ExitReason | None = None
+        self._preparing: tuple[ExitReason, bool] | None = None
         self._prepared: PreparedQuit | None = None
         self._handoff_deadline: asyncio.TimerHandle | None = None
+        self._owner_intent: PreparedQuit | None = None
+        self._owner_claimed = False
+        self._owner_notice: asyncio.Task[None] | None = None
 
     @property
     def exit_reason(self) -> ExitReason | None:
@@ -77,19 +91,27 @@ class _ShutdownCoordinator:
         return is_supervised() and control_enabled()
 
     async def prepare_quit(
-        self, reason: ExitReason, *, keep_power: bool = False
+        self,
+        reason: ExitReason,
+        *,
+        keep_power: bool = False,
+        backend_initiated: bool = False,
     ) -> PreparedQuit:
         """HTTP/WS 仍可用时先封口、排空，验证分身收尾，再交还监督器。"""
+        self._expire_prepared()
         if self._exit_reason is not None:
             raise ChangeConflict("exit_pending", "后端已开始退出")
         if self._exit_task is not None and not self._exit_task.done():
             raise ChangeConflict("close_in_progress", "后端正在清理")
         if self._prepared is not None:
-            if reason != self._prepared.reason:
+            if (reason, backend_initiated) != (
+                self._prepared.reason,
+                self._prepared.backend_initiated,
+            ):
                 raise ChangeConflict("quit_conflict", "正在准备另一种退出操作")
             return self._prepared
         if self._prepare_task is not None:
-            if reason != self._preparing:
+            if (reason, backend_initiated) != self._preparing:
                 raise ChangeConflict("quit_conflict", "正在准备另一种退出操作")
             return await asyncio.shield(self._prepare_task)
         if reason == "update_restart":
@@ -99,9 +121,11 @@ class _ShutdownCoordinator:
                 raise ChangeConflict("change_not_drained", "环境变更尚未排空")
 
         ChangeGate.begin_quit()
-        self._preparing = reason
+        self._preparing = (reason, backend_initiated)
         self._prepare_task = asyncio.create_task(
-            self._prepare(reason, keep_power=keep_power),
+            self._prepare(
+                reason, keep_power=keep_power, backend_initiated=backend_initiated
+            ),
             name="application-prepare-quit",
         )
         task = self._prepare_task
@@ -119,7 +143,9 @@ class _ShutdownCoordinator:
                     ChangeGate.abort_quit()
             raise
 
-    async def _prepare(self, reason: ExitReason, *, keep_power: bool) -> PreparedQuit:
+    async def _prepare(
+        self, reason: ExitReason, *, keep_power: bool, backend_initiated: bool
+    ) -> PreparedQuit:
         from app.config import config_manager
         from app.core import Power, TaskManager
         from app.execution_session import child_provider, sessions
@@ -151,22 +177,43 @@ class _ShutdownCoordinator:
             self._prepare_task = None
             self._preparing = None
 
-        prepared = PreparedQuit(reason, ChangeGate.instance_id, uuid4().hex)
+        prepared = PreparedQuit(
+            reason, ChangeGate.instance_id, uuid4().hex, backend_initiated
+        )
         self._prepared = prepared
+        self._arm_deadline(prepared, _HANDOFF_TIMEOUT)
+        return prepared
+
+    def _arm_deadline(self, prepared: PreparedQuit, seconds: float) -> None:
+        if self._handoff_deadline is not None:
+            self._handoff_deadline.cancel()
         self._handoff_deadline = asyncio.get_running_loop().call_later(
-            _HANDOFF_TIMEOUT,
+            seconds,
             self.abort_quit,
-            reason,
+            prepared.reason,
             prepared.instance_id,
             prepared.preparation_id,
         )
-        return prepared
+
+    def _expire_prepared(self) -> None:
+        prepared, deadline = self._prepared, self._handoff_deadline
+        if (
+            prepared is not None
+            and deadline is not None
+            and deadline.when() <= asyncio.get_running_loop().time()
+        ):
+            self.abort_quit(
+                prepared.reason, prepared.instance_id, prepared.preparation_id
+            )
 
     def abort_quit(
         self, reason: ExitReason, instance_id: str, preparation_id: str
     ) -> bool:
-        if self._exit_reason is not None or self._prepared != PreparedQuit(
-            reason, instance_id, preparation_id
+        prepared = self._prepared
+        if (
+            self._exit_reason is not None
+            or prepared is None
+            or not prepared.matches(reason, instance_id, preparation_id)
         ):
             return False
         self._clear_prepared()
@@ -178,25 +225,56 @@ class _ShutdownCoordinator:
             self._handoff_deadline.cancel()
             self._handoff_deadline = None
         self._prepared = None
+        self._owner_intent = None
+        self._owner_claimed = False
+        if self._owner_notice is not None:
+            self._owner_notice.cancel()
+            self._owner_notice = None
 
     def check_prepared(self, prepared: PreparedQuit) -> None:
+        self._expire_prepared()
         if prepared != self._prepared:
             raise ChangeConflict("quit_not_prepared", "退出准备已经失效")
+
+    def pending_owner_quit(self) -> PreparedQuit | None:
+        self._expire_prepared()
+        return self._owner_intent if self.owner_handoff else None
+
+    def claim_owner_quit(
+        self, reason: ExitReason, instance_id: str, preparation_id: str
+    ) -> bool:
+        prepared = self.pending_owner_quit()
+        if prepared is None or not prepared.matches(
+            reason, instance_id, preparation_id
+        ):
+            return False
+        if not self._owner_claimed:
+            self._owner_claimed = True
+            # 确认一次，允许监督器完成原有停止协议；同一回执重试不延长等待。
+            self._arm_deadline(prepared, _CLAIM_TIMEOUT)
+        return True
 
     async def finish_prepared_exit(self, prepared: PreparedQuit) -> None:
         self.check_prepared(prepared)
         if self.owner_handoff:
-            # 通知不等于退出成功。保持服务监听，直到 Runtime 按既有协议回调 /close。
-            try:
-                if not await self._notify_frontend(prepared.reason):
-                    raise ChangeConflict("owner_unavailable", "未能通知桌面程序退出")
-            except BaseException:
-                self.abort_quit(
-                    prepared.reason, prepared.instance_id, prepared.preparation_id
-                )
-                raise
+            if not prepared.backend_initiated or prepared.reason == "update_restart":
+                raise ChangeConflict("quit_not_prepared", "未确认后端发起的退出意图")
+            # 主进程独立领取已核对的退出；渲染端通知仅作展示，不承担交接。
+            if self._owner_intent is not None:
+                return
+            self._owner_intent = prepared
+            # 展示连接不能让原倒计时占用继续存在，也不能撤回已交给主进程的意图。
+            self._owner_notice = asyncio.create_task(
+                self._send_owner_notice(prepared.reason), name="application-quit-notice"
+            )
         else:
             self._commit_prepared(prepared, notify_frontend=True)
+
+    async def _send_owner_notice(self, reason: ExitReason) -> None:
+        try:
+            await self._notify_frontend(reason)
+        except Exception:
+            logger.warning("退出展示通知未送达，等待主进程领取退出意图")
 
     def _commit_prepared(
         self, prepared: PreparedQuit, *, notify_frontend: bool
@@ -241,6 +319,7 @@ class _ShutdownCoordinator:
         if self.owner_handoff:
             if not runtime_loopback:
                 raise ChangeConflict("quit_owner_required", "退出由桌面监督器完成")
+            self._expire_prepared()
             if self._exit_reason is not None:
                 if reason not in ("normal", self._exit_reason):
                     raise ChangeConflict("exit_pending", "后端已开始另一种退出操作")
@@ -248,6 +327,8 @@ class _ShutdownCoordinator:
             prepared = self._prepared
             if prepared is None or reason not in ("normal", prepared.reason):
                 raise ChangeConflict("quit_not_prepared", "尚未确认退出前收尾")
+            if prepared.backend_initiated and not self._owner_claimed:
+                raise ChangeConflict("quit_not_claimed", "桌面监督器尚未领取退出意图")
             # 旧版 Runtime 的正常关闭没有请求体，使用已核验的退出原因。
             return self._commit_prepared(prepared, notify_frontend=False)
         if preserve_backend and reason != "update_restart":

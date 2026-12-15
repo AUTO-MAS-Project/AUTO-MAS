@@ -22,6 +22,8 @@ from app.utils.contracts.power import PowerSignal
 
 _PREPARE = "/internal/execution-session/quit/prepare"
 _ABORT = "/internal/execution-session/quit/abort"
+_PENDING = "/internal/execution-session/quit/pending"
+_CLAIM = "/internal/execution-session/quit/claim"
 _COMMIT = "/api/core/close"
 _AUTH = {local_control_auth.CONTROL_HEADER: "quit-test"}
 
@@ -77,7 +79,7 @@ async def test_runtime_commit_requires_local_verified_prepare_and_keeps_original
     quit_system,
 ):
     s = quit_system
-    assert _PREPARE not in s.app.openapi()["paths"]
+    assert not {_PREPARE, _PENDING, _CLAIM}.intersection(s.app.openapi()["paths"])
     async with _client(s.app) as client, _client(s.app, host="192.0.2.1") as remote:
         assert (
             await client.post(_PREPARE, json={"reason": "restart"})
@@ -105,6 +107,12 @@ async def test_runtime_commit_requires_local_verified_prepare_and_keeps_original
             "reason": "restart",
             "instanceId": first["instanceId"],
             "preparationId": first["preparationId"],
+        }
+        assert (await client.post(_PENDING, json={}, headers=_AUTH)).json() == {
+            "pending": False
+        }
+        assert (await client.post(_CLAIM, json=first_key, headers=_AUTH)).json() == {
+            "claimed": False
         }
         assert (await client.post(_ABORT, json=first_key, headers=_AUTH)).json() == {
             "aborted": True
@@ -257,6 +265,7 @@ async def test_system_power_is_not_sent_if_session_cleanup_cannot_be_verified(
     s.sessions.shutdown.side_effect = cleaned
     execute.side_effect = issue
     await core.Power.set_power(PowerSignal.SHUTDOWN)
+    await asyncio.sleep(0)  # 展示通知独立于主进程交接。
     assert order == ["verified sessions", PowerSignal.SHUTDOWN]
     s.send.assert_awaited_once_with(
         id=protocol.ID_MAIN,
@@ -267,6 +276,7 @@ async def test_system_power_is_not_sent_if_session_cleanup_cannot_be_verified(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("renderer_connected", [False, True])
 @pytest.mark.parametrize(
     "signal,reason,notification",
     [
@@ -275,9 +285,10 @@ async def test_system_power_is_not_sent_if_session_cleanup_cannot_be_verified(
     ],
 )
 async def test_countdown_initiated_quit_does_not_cancel_itself_or_stop_http(
-    quit_system, signal, reason, notification
+    quit_system, signal, reason, notification, renderer_connected
 ):
     s = quit_system
+    s.send.return_value = renderer_connected
     core.Power.signal, core.Power.delay = signal, 0
     assert await core.Power.start_power_task()
     task = core.Power.power_task
@@ -286,10 +297,110 @@ async def test_countdown_initiated_quit_does_not_cancel_itself_or_stop_http(
     assert [row.kwargs["type"] for row in s.send.await_args_list][-1] == notification
     assert not s.server.should_exit and s.shutdown.exit_reason is None
     s.teardown.assert_not_awaited()
-    async with _client(s.app) as client:
+    async with _client(s.app) as client, _client(s.app, host="192.0.2.1") as remote:
+        assert (await client.post(_PENDING, json={})).status_code == 403
+        assert (await remote.post(_PENDING, json={}, headers=_AUTH)).status_code == 403
+        intent = (await client.post(_PENDING, json={}, headers=_AUTH)).json()
+        assert intent.pop("pending") and intent["reason"] == reason
+        assert intent["instanceId"] == s.gate.instance_id
         assert (
             await client.post(_PREPARE, json={"reason": reason}, headers=_AUTH)
-        ).json()["prepared"]
+        ).json() == {
+            "prepared": False,
+            "code": "quit_conflict",
+        }
+        unclaimed = await client.post(_COMMIT)
+        assert unclaimed.status_code == 409
+        assert unclaimed.json()["detail"]["reason"] == "quit_not_claimed"
+        assert (await client.post(_CLAIM, json=intent)).status_code == 403
+        for key in ("instanceId", "preparationId"):
+            assert (
+                await client.post(_CLAIM, json=intent | {key: "stale"}, headers=_AUTH)
+            ).json() == {"claimed": False}
+        before = s.shutdown._handoff_deadline
+        assert (await client.post(_CLAIM, json=intent, headers=_AUTH)).json() == {
+            "claimed": True
+        }
+        claimed = s.shutdown._handoff_deadline
+        assert before is not claimed and before.cancelled()
+        assert (await client.post(_CLAIM, json=intent, headers=_AUTH)).json() == {
+            "claimed": True
+        }
+        assert s.shutdown._handoff_deadline is claimed
         assert (await client.post(_COMMIT)).status_code == 200
         await s.shutdown._exit_task
+        assert (await client.post(_CLAIM, json=intent, headers=_AUTH)).json() == {
+            "claimed": False
+        }
     assert s.shutdown.exit_reason == reason and s.server.should_exit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire", [False, True])
+async def test_aborted_or_expired_owner_claim_cannot_be_replayed(quit_system, expire):
+    s = quit_system
+    s.send.return_value = False  # 无渲染端，主进程仍能独立领取。
+    await core.Power.set_power(PowerSignal.KILL_SELF)
+    async with _client(s.app) as client:
+        intent = (await client.post(_PENDING, json={}, headers=_AUTH)).json()
+        assert intent.pop("pending")
+        assert (await client.post(_CLAIM, json=intent, headers=_AUTH)).json() == {
+            "claimed": True
+        }
+        if expire:
+            prepared = s.shutdown.pending_owner_quit()
+            assert prepared is not None
+            # 跨过截止时间，不依赖 CI 墙钟的调度精度。
+            s.shutdown._arm_deadline(prepared, -1)
+        else:
+            assert (await client.post(_ABORT, json=intent, headers=_AUTH)).json() == {
+                "aborted": True
+            }
+        assert (await client.post(_PENDING, json={}, headers=_AUTH)).json() == {
+            "pending": False
+        }
+        assert (await client.post(_CLAIM, json=intent, headers=_AUTH)).json() == {
+            "claimed": False
+        }
+        stale = await client.post(_COMMIT)
+        assert stale.status_code == 409
+        assert not s.server.should_exit and s.shutdown.exit_reason is None
+        s.gate.check_accepting()
+
+        # 同一后端随后开启的新一轮，旧 id 无法领取或撤销。
+        await core.Power.set_power(PowerSignal.KILL_SELF)
+        fresh = (await client.post(_PENDING, json={}, headers=_AUTH)).json()
+        assert fresh["pending"] and fresh["preparationId"] != intent["preparationId"]
+        assert (await client.post(_CLAIM, json=intent, headers=_AUTH)).json() == {
+            "claimed": False
+        }
+        assert (await client.post(_ABORT, json=intent, headers=_AUTH)).json() == {
+            "aborted": False
+        }
+        assert (await client.post(_PENDING, json={}, headers=_AUTH)).json() == fresh
+    s.teardown.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_owner_can_commit_while_renderer_notification_is_stalled(quit_system):
+    s = quit_system
+    notifying, blocked = asyncio.Event(), asyncio.Event()
+
+    async def publisher(*, type, **kwargs):
+        if type == protocol.FRONTEND_CLOSE_REQUESTED:
+            notifying.set()
+            await blocked.wait()
+        return True
+
+    s.send.side_effect = publisher
+    async with asyncio.timeout(3), _client(s.app) as client:
+        await core.Power.set_power(PowerSignal.KILL_SELF)
+        await notifying.wait()
+        intent = (await client.post(_PENDING, json={}, headers=_AUTH)).json()
+        assert intent.pop("pending")
+        assert (await client.post(_CLAIM, json=intent, headers=_AUTH)).json() == {
+            "claimed": True
+        }
+        assert (await client.post(_COMMIT)).status_code == 200
+        await s.shutdown._exit_task
+    assert not blocked.is_set() and s.server.should_exit

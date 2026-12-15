@@ -823,6 +823,8 @@ def main():
                 "/api/core/close",
                 "/internal/execution-session/quit/prepare",
                 "/internal/execution-session/quit/abort",
+                "/internal/execution-session/quit/pending",
+                "/internal/execution-session/quit/claim",
                 "/api/core/startup/activate",
                 "/api/plugin/installation/get",
                 "/openapi.json",

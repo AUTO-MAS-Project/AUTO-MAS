@@ -51,7 +51,7 @@ class PrepareQuit(BaseModel):
     reason: ExitReason
 
 
-class AbortQuit(PrepareQuit):
+class QuitReceiptIn(PrepareQuit):
     instanceId: str
     preparationId: str
 
@@ -74,12 +74,38 @@ async def prepare_quit(request: PrepareQuit) -> dict[str, str | bool]:
 
 
 @quit_router.post("/abort")
-async def abort_quit(request: AbortQuit) -> dict[str, bool]:
+async def abort_quit(request: QuitReceiptIn) -> dict[str, bool]:
     from app.core import ShutdownCoordinator
 
     return {
         "aborted": ShutdownCoordinator.owner_handoff
         and ShutdownCoordinator.abort_quit(
+            request.reason, request.instanceId, request.preparationId
+        )
+    }
+
+
+@quit_router.post("/pending")
+async def pending_quit() -> dict[str, str | bool]:
+    from app.core import ShutdownCoordinator
+
+    receipt = ShutdownCoordinator.pending_owner_quit()
+    if receipt is None:
+        return {"pending": False}
+    return {
+        "pending": True,
+        "reason": receipt.reason,
+        "instanceId": receipt.instance_id,
+        "preparationId": receipt.preparation_id,
+    }
+
+
+@quit_router.post("/claim")
+async def claim_quit(request: QuitReceiptIn) -> dict[str, bool]:
+    from app.core import ShutdownCoordinator
+
+    return {
+        "claimed": ShutdownCoordinator.claim_owner_quit(
             request.reason, request.instanceId, request.preparationId
         )
     }
