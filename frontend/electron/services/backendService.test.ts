@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { BackendService } from './backendService'
+import type { OwnedAutomaticApplicationExit } from './applicationExit'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { InitializationService } from './initializationService'
 import { activeManifest } from './operationHandoffService'
@@ -326,6 +327,115 @@ describe('Runtime 启动与退出', () => {
   beforeEach(() => {
     process.env[RUNTIME_MODE_ENV] = 'development'
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  })
+
+  it.each([
+    ['normal', true],
+    ['restart', true],
+    ['normal', false],
+  ] as const)('没有 renderer 时主进程接手本代自动退出 %s（认领=%s）', async (reason, claimed) => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine + runningStateLine.replace(':36163', ':49821'))
+    expect(await startup).toEqual({ success: true })
+    const receipt = { reason, instanceId: 'current', preparationId: 'automatic' }
+    const done = Promise.withResolvers<{ success: boolean }>()
+    const requestClaim = Promise.withResolvers<Response>()
+    fetchMock.mockClear()
+    fetchMock.mockImplementation(async (url: URL, options: RequestInit) => {
+      expect(url.port).toBe('49821')
+      const route = url.pathname.split('/').at(-1)
+      expect(options.method).toBe('POST')
+      expect(options.redirect).toBe('error')
+      expect(options.headers).toMatchObject({ 'x-mas-desktop-session': expect.any(String) })
+      if (route === 'pending') {
+        expect(JSON.parse(String(options.body))).toEqual({})
+        return Response.json({ pending: true, ...receipt })
+      }
+      if (route === 'claim') {
+        expect(JSON.parse(String(options.body))).toEqual(receipt)
+        return requestClaim.promise
+      }
+      throw new Error(`Unexpected route ${route}`)
+    })
+    vi.useFakeTimers()
+    try {
+      const observed = vi.fn(async (request: OwnedAutomaticApplicationExit) => {
+        expect(request.receipt).toEqual(receipt)
+        done.resolve(await service.stopBackendForApplicationExit(request.receipt.reason, request))
+        return true
+      })
+      service.setAutomaticExitObserver(observed)
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(observed).toHaveBeenCalledOnce()
+      expect(child.stdin.chunks).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(7000)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      requestClaim.resolve(Response.json({ claimed }))
+      if (claimed) {
+        await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+        expect(JSON.parse(child.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+        child.stdout.feed(stoppedResultLine)
+        child.close(0)
+      }
+      await expect(done.promise).resolves.toMatchObject({ success: claimed })
+      expect(child.stdin.chunks).toHaveLength(claimed ? 1 : 0)
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(observed).toHaveBeenCalledOnce()
+      expect(fetchMock).toHaveBeenCalledTimes(claimed ? 2 : 3)
+    } finally {
+      requestClaim.resolve(Response.json({ claimed: false }))
+      if (child.exitCode === null) child.close(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it('旧前端轮询凭证不能关掉替换后的 Runtime', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const old = await passEnvironmentEnsure()
+    old.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    const first = Promise.withResolvers<OwnedAutomaticApplicationExit>()
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ pending: true, reason: 'restart', instanceId: 'old', preparationId: 'stale' })
+    )
+    vi.useFakeTimers()
+    try {
+      service.setAutomaticExitObserver(async request => {
+        first.resolve(request)
+        return true
+      })
+      await vi.advanceTimersByTimeAsync(3500)
+      const oldRequest = await first.promise
+      old.stdout.feed(stoppedResultLine)
+      old.close(0)
+      await vi.advanceTimersByTimeAsync(0)
+      const next = service.startBackend()
+      const current = await passEnvironmentEnsure(2)
+      try {
+        current.stdout.feed(helloLine + runningStateLine.replace(':36163', ':49821'))
+        expect(await next).toEqual({ success: true })
+        fetchMock.mockClear()
+        await expect(
+          service.stopBackendForApplicationExit('restart', oldRequest)
+        ).resolves.toMatchObject({
+          success: false,
+        })
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(current.stdin.chunks).toHaveLength(0)
+        expect(service.getRuntimeApiEndpoints()?.local).toBe('http://127.0.0.1:49821')
+      } finally {
+        current.close(0)
+      }
+    } finally {
+      if (old.exitCode === null) old.close(0)
+      vi.useRealTimers()
+    }
   })
 
   it('验证退出凭证后才发 Runtime shutdown；预检失败可重试，同原因只预检一次', async () => {

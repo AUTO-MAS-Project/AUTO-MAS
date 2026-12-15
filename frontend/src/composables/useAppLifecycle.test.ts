@@ -153,23 +153,28 @@ describe('useAppLifecycle 关闭流程', () => {
       expect(callOrder(connectionMocks.shutdown)).toBeLessThan(callOrder(appQuit))
     })
 
-    it('后台重启通知只发起一次预检并只请求重启一次', async () => {
+    it('自有后端的退出或重启 WS 通知不能让渲染进程发起关闭', async () => {
       await loadLifecycle()
-      const stop = deferred<{ success: boolean }>()
-      prepareAndStop.mockReturnValueOnce(stop.promise)
-      const request = { automatic: true, nextWakeAt: '2026-11-02T08:01:00+08:00' }
-
-      publish('frontend.restart.requested', request)
-      publish('frontend.restart.requested', request)
-      await vi.waitFor(() => expect(prepareAndStop).toHaveBeenCalledOnce())
-      expect(observeBackendClose).toHaveBeenCalledExactlyOnceWith(request)
-      expect(appRestartOnQuit).toHaveBeenCalledOnce()
-      expect(callOrder(appRestartOnQuit)).toBeLessThan(callOrder(prepareAndStop))
+      publish('frontend.close.requested', { automatic: true })
+      publish('frontend.restart.requested', { automatic: true })
+      publish('frontend.restart.requested', { automatic: true })
+      expect(observeBackendClose).not.toHaveBeenCalled()
+      expect(appRestartOnQuit).not.toHaveBeenCalled()
+      expect(prepareAndStop).not.toHaveBeenCalled()
       expect(connectionMocks.shutdown).not.toHaveBeenCalled()
       expect(appQuit).not.toHaveBeenCalled()
+    })
 
-      stop.resolve({ success: true })
+    it('独立后端的重启通知仍可关闭当前界面，但不停止外部进程', async () => {
+      Object.assign(window, { backendOwnership: 'external' })
+      await loadLifecycle()
+      const request = { automatic: true, nextWakeAt: '2026-11-02T08:01:00+08:00' }
+      publish('frontend.restart.requested', request)
+      publish('frontend.restart.requested', request)
       await vi.waitFor(() => expect(appQuit).toHaveBeenCalledOnce())
+      expect(observeBackendClose).toHaveBeenCalledExactlyOnceWith(request)
+      expect(appRestartOnQuit).toHaveBeenCalledOnce()
+      expect(prepareAndStop).not.toHaveBeenCalled()
       expect(connectionMocks.shutdown).toHaveBeenCalledExactlyOnceWith('后端请求重启')
     })
 

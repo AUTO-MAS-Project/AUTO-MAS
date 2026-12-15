@@ -153,8 +153,8 @@ const handleShutdownReady = (): void => {
 }
 
 const handleCloseRequested = (restart = false, request: FrontendCloseRequest = {}): void => {
-  // 已经开始预检的退出保留原原因；重复通知不会再设置一次重启或发起停止。
-  if (isClosing()) return
+  // 自有后端的 WS 消息不是退出授权；只有主进程能接手已核验的退出凭证。
+  if (managesBackendProcess() || isClosing()) return
   logger.info(
     restart
       ? '收到后端重启请求 frontend.restart.requested，收尾后重启应用'
@@ -401,7 +401,6 @@ const runBackendRequestedClose = async (
   window.electronAPI?.appObserveBackendClose?.(request)
   beginCloseFlow()
   if (restart) await window.electronAPI?.appRestartOnQuit?.()
-  if (managesBackendProcess()) await stopBackendViaRuntime()
   await finishRendererExit(restart ? '后端请求重启' : '后端请求关闭')
 }
 

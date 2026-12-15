@@ -1,5 +1,9 @@
 import { afterEach, expect, it, vi } from 'vite-plus/test'
-import { abortApplicationExit, prepareApplicationExit } from './applicationExit'
+import {
+  abortApplicationExit,
+  prepareApplicationExit,
+  readPendingApplicationExit,
+} from './applicationExit'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -27,4 +31,17 @@ it('撤销必须绑定本次预检的后端、请求与原因，并验证明确�
       body: '{"reason":"restart","instanceId":"instance-a","preparationId":"preparation-b"}',
     })
   )
+})
+
+it('拒绝非本机端点和无效的自动退出交接，不发布部分凭证', async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValue(
+      Response.json({ pending: true, reason: 'update_restart', instanceId: 'current' })
+    )
+  vi.stubGlobal('fetch', fetch)
+  const { signal } = new AbortController()
+  await expect(readPendingApplicationExit('http://example.com', signal)).rejects.toThrow()
+  expect(fetch).not.toHaveBeenCalled()
+  await expect(readPendingApplicationExit('http://127.0.0.1:49821', signal)).rejects.toThrow()
 })

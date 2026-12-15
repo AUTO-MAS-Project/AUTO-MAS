@@ -20,9 +20,13 @@ import { getBackendOwnership, isDevelopmentEnvironment, resolveHttpPort } from '
 import { desktopSessionControlToken, getDesktopSessionChildId } from './desktopSessionControl'
 import {
   abortApplicationExit,
+  claimApplicationExit,
   prepareApplicationExit,
+  readPendingApplicationExit,
   type ApplicationExitReceipt,
   type ApplicationExitReason,
+  type AutomaticApplicationExit,
+  type OwnedAutomaticApplicationExit,
 } from './applicationExit'
 
 import {
@@ -171,6 +175,7 @@ export class BackendService {
   private stopRequested = false
   private applicationExitFlight: {
     reason: ApplicationExitReason
+    automatic?: OwnedAutomaticApplicationExit
     operation: Promise<BackendStopResult>
   } | null = null
   private applicationExitStopped = false
@@ -178,6 +183,9 @@ export class BackendService {
   private preparedBackendStopped = false
   // 本次监督进程的句柄与就绪地址。
   private runtimeHandle: RuntimeSuperviseHandle | null = null
+  private runtimeGeneration: symbol | null = null
+  private automaticExitCancellation?: AbortController
+  private automaticExitObserver?: (request: OwnedAutomaticApplicationExit) => Promise<boolean>
   private activationPending: false | 'normal' | 'handoff' = false
   private runtimeBaseUrl: string | null = null
   private startingRuntimeHandle: RuntimeSuperviseHandle | null = null
@@ -928,9 +936,75 @@ export class BackendService {
     return null
   }
 
+  setAutomaticExitObserver(
+    observer: (request: OwnedAutomaticApplicationExit) => Promise<boolean>
+  ): void {
+    this.automaticExitObserver = observer
+    if (this.runtimeHandle && this.runtimeGeneration && this.runtimeBaseUrl) {
+      this.watchAutomaticExit(this.runtimeHandle, this.runtimeGeneration, this.runtimeBaseUrl)
+    }
+  }
+
+  /** 只查询当前托管后端，每个代际只有一条主进程轮询，不依赖渲染页面。 */
+  private watchAutomaticExit(
+    handle: RuntimeSuperviseHandle,
+    generation: symbol,
+    endpoint: string
+  ): void {
+    this.automaticExitCancellation?.abort()
+    if (!this.automaticExitObserver || getBackendOwnership() !== 'owned') return
+    const cancellation = new AbortController()
+    this.automaticExitCancellation = cancellation
+    let timer: NodeJS.Timeout | undefined
+    let handled: AutomaticApplicationExit | null = null
+    const current = () =>
+      !cancellation.signal.aborted &&
+      getBackendOwnership() === 'owned' &&
+      this.runtimeHandle === handle &&
+      this.runtimeGeneration === generation &&
+      !this.applicationExitStopped
+    const schedule = (): void => {
+      if (!current()) return
+      timer = setTimeout(() => {
+        void poll()
+      }, 3500)
+      timer.unref?.()
+    }
+    const poll = async (): Promise<void> => {
+      if (!current()) return
+      try {
+        const receipt = await readPendingApplicationExit(endpoint, cancellation.signal)
+        if (
+          current() &&
+          receipt &&
+          (!handled ||
+            receipt.instanceId !== handled.instanceId ||
+            receipt.preparationId !== handled.preparationId ||
+            receipt.reason !== handled.reason)
+        ) {
+          if (await this.automaticExitObserver?.({ receipt, generation })) handled = receipt
+        }
+      } catch {
+        // 临时不可达、旧协议或响应不完整都不是退出信号。
+      } finally {
+        schedule()
+      }
+    }
+    cancellation.signal.addEventListener(
+      'abort',
+      () => {
+        if (timer) clearTimeout(timer)
+      },
+      { once: true }
+    )
+    schedule()
+  }
+
   /** 记下监督句柄与后端地址，并在 Runtime 结束时清理状态。 */
   private adoptRuntimeHandle(handle: RuntimeSuperviseHandle, baseUrl: string): void {
     this.runtimeHandle = handle
+    const generation = Symbol()
+    this.runtimeGeneration = generation
     this.runtimeBaseUrl = baseUrl
     this.backendWasReady = true
     this.preparedBackendStopped = false
@@ -943,11 +1017,15 @@ export class BackendService {
       this.clearRuntimeState(handle)
     }
     void handle.closed.then(onFinished)
+    this.watchAutomaticExit(handle, generation, baseUrl)
   }
 
   private clearRuntimeState(handle: RuntimeSuperviseHandle): void {
     if (this.runtimeHandle !== handle) return
+    this.automaticExitCancellation?.abort()
+    this.automaticExitCancellation = undefined
     this.runtimeHandle = null
+    this.runtimeGeneration = null
     this.activationPending = false
     this.runtimeBaseUrl = null
     this.startTime = null
@@ -1128,12 +1206,20 @@ export class BackendService {
   }
 
   /** 应用退出需要当前后端的预检凭证，不以进程死亡冒充已完成的退出。 */
-  stopBackendForApplicationExit(reason: ApplicationExitReason): Promise<BackendStopResult> {
+  stopBackendForApplicationExit(
+    reason: ApplicationExitReason,
+    automatic?: OwnedAutomaticApplicationExit
+  ): Promise<BackendStopResult> {
     if (getBackendOwnership() !== 'owned')
       return Promise.resolve({ success: false, error: '当前仅连接外部后端。' })
+    if (
+      automatic &&
+      (automatic.generation !== this.runtimeGeneration || automatic.receipt.reason !== reason)
+    )
+      return Promise.resolve({ success: false, error: '自动退出的后端已经变化' })
     const pending = this.applicationExitFlight
     if (pending)
-      return pending.reason === reason
+      return pending.reason === reason && pending.automatic === automatic
         ? pending.operation
         : Promise.resolve({ success: false, error: '正在处理另一项退出请求' })
     if (this.stopFlight)
@@ -1157,15 +1243,17 @@ export class BackendService {
 
       const handle = this.runtimeHandle
       const endpoint = this.runtimeBaseUrl
+      if (automatic && (!handle || automatic.generation !== this.runtimeGeneration))
+        return { success: false, error: '自动退出的后端已经变化' }
       if (!handle) {
         return !this.backendWasReady || this.preparedBackendStopped
           ? { success: true }
           : { success: false, error: '无法核验此前后端的桌面分身已安全收尾' }
       }
       if (!endpoint) return { success: false, error: '无法核验当前后端地址，请重试' }
-      return this.stopPreparedRuntime(handle, endpoint, reason)
+      return this.stopPreparedRuntime(handle, endpoint, reason, automatic?.receipt)
     })
-    this.applicationExitFlight = { reason, operation }
+    this.applicationExitFlight = { reason, automatic, operation }
     const finish = (success: boolean) => {
       if (this.applicationExitFlight?.operation !== operation) return
       this.applicationExitFlight = null
@@ -1184,13 +1272,20 @@ export class BackendService {
   private async stopPreparedRuntime(
     handle: RuntimeSuperviseHandle,
     endpoint: string,
-    reason: ApplicationExitReason
+    reason: ApplicationExitReason,
+    automatic?: AutomaticApplicationExit
   ): Promise<BackendStopResult> {
     if (!handle.capabilities.includes('stdin.shutdown'))
       return { success: false, error: 'Runtime 不支持受控关闭' }
     let receipt: ApplicationExitReceipt | undefined
     try {
-      receipt = await prepareApplicationExit(endpoint, reason)
+      if (automatic) {
+        if (!(await claimApplicationExit(endpoint, automatic)))
+          throw new Error('自动退出交接已经失效')
+        receipt = { instanceId: automatic.instanceId, preparationId: automatic.preparationId }
+      } else {
+        receipt = await prepareApplicationExit(endpoint, reason)
+      }
       if (this.runtimeHandle !== handle) throw new Error('退出预检期间后端已变化')
       const stopped = await this.shutdownForHandoff(handle)
       this.preparedBackendStopped = true

@@ -115,6 +115,7 @@ import {
 } from './services/instanceConfig'
 import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
+import type { OwnedAutomaticApplicationExit } from './services/applicationExit'
 import { setupStartupHardware, localStartupAttempt } from './services/startupHardware/monitor'
 import { startupProbeConfig, flushStartupHardwareLog } from './services/startupHardware/config'
 import AdmZip = require('adm-zip')
@@ -659,17 +660,53 @@ async function finishCoordinatedQuit(): Promise<void> {
 }
 
 // 主进程的所有退出兜底共享同一次受控停止，不以强杀代替分身预检。
-function stopOwnedBackendForQuit(): Promise<void> {
+function stopOwnedBackendForQuit(automatic?: OwnedAutomaticApplicationExit): Promise<void> {
   if (getBackendOwnership() !== 'owned' || quitBackendStopped) return Promise.resolve()
   if (quitBackendFlight) return quitBackendFlight
-  quitBackendFlight = stopDesktopStartup(true, relaunchAfterQuit ? 'restart' : 'normal')
+  const reason = automatic?.receipt.reason ?? (relaunchAfterQuit ? 'restart' : 'normal')
+  quitBackendFlight = stopDesktopStartup(true, reason, automatic)
     .then(() => {
+      if (automatic) {
+        relaunchAfterQuit = reason === 'restart'
+        observeScheduledWakeupQuit({ automatic: true })
+      }
       quitBackendStopped = true
     })
     .finally(() => {
       quitBackendFlight = null
     })
   return quitBackendFlight
+}
+
+/** 后端主动退出由当前监督器的真实交接触发，不等 renderer 发送关闭请求。 */
+async function finishAutomaticApplicationExit(
+  request: OwnedAutomaticApplicationExit
+): Promise<boolean> {
+  if (getBackendOwnership() !== 'owned') return false
+  if (coordinatedQuit || quitBackendStopped) return true
+  if (quitBackendFlight || forceQuitInProgress) return false
+  clearQuitFallback()
+  activeQuitPreparation = null
+  quitConfirmationPending = false
+  quitRequestInFlight = true
+  closeTelemetry ??= beginMainFeature('app_close_finished')
+  closeTelemetryKind = 'backend'
+
+  try {
+    await stopOwnedBackendForQuit(request)
+    await finishCoordinatedQuit()
+  } catch (error) {
+    logger.warn('自动退出交接未完成', error)
+    if (!quitBackendStopped) {
+      cancelQuitRequest()
+    } else {
+      // 后端已确认退出；这里重试的是本地收尾，不再执行后端操作。
+      quitFallbackTimer = setTimeout(() => {
+        void forceQuitAfterRendererTimeout('自动退出的本地收尾重试')
+      }, RENDERER_QUIT_FALLBACK_MS)
+    }
+  }
+  return true
 }
 
 async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
@@ -1959,7 +1996,11 @@ ipcMain.handle('app-restart', () => {
 // 这里不调 requestRendererClose：调用它的收尾流程已经把连接关了，再发一次窗口关闭请求
 // 只会等渲染进程确认，等不到就落进强制退出兜底，反而把重启变成超时。
 ipcMain.handle('app-restart-on-quit', event => {
-  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return
+  if (
+    getBackendOwnership() === 'owned' ||
+    !isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })
+  )
+    return
   logger.info('已标记退出后重新启动应用')
   relaunchAfterQuit = true
 })
@@ -2541,6 +2582,9 @@ app.whenReady().then(async () => {
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
   if (desktopUpdatesEnabled) await recoverUpdateMaterials(updateRoot)
+  if (getBackendOwnership() === 'owned') {
+    getBackendService().setAutomaticExitObserver(finishAutomaticApplicationExit)
+  }
   void startDesktopStartup({
     version: app.getVersion(),
     initializedVersion:
