@@ -275,7 +275,7 @@ async def _scan_processes_by_path(
         except (psutil.AccessDenied, OSError) as e:
             logger.warning(f"扫描进程路径失败: {e}")
             return False
-        return True
+        return not target_resolve_failed
 
     complete = await asyncio.to_thread(_scan)
 

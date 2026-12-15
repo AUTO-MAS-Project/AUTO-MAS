@@ -173,6 +173,15 @@ async def test_is_process_stopped_treats_unresolvable_target_with_readable_candi
     assert await operations.is_process_stopped(link_exe, all_sessions=True) is False
     assert await operations.is_process_stopped(link_exe, all_sessions=False) is False
 
+    # 即使系统中没有与原路径同名的进程（例如目标本身是改名链接），也不能误判已退出。
+    monkeypatch.setattr(
+        operations,
+        "iter_process_info",
+        lambda _attrs: iter([(proc, {"name": "renamed.exe", "exe": str(tmp_path / "renamed.exe")})]),
+    )
+    assert await operations.is_process_stopped(link_exe, all_sessions=True) is False
+    assert await operations.is_process_stopped(link_exe, all_sessions=False) is False
+
     # 若进程报告的路径与目标精确一致，仍应正常识别为运行中。
     monkeypatch.setattr(
         operations,
