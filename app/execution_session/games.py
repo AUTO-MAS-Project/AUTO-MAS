@@ -21,8 +21,11 @@ class GameReservations:
     async def reserve(
         self, key: str, owner: GameBindingOwner, *, subscriber: UUID, usage: str
     ) -> Frame | None:
+        from app.config import UiVisibility
         from app.core import Config, GameManager
 
+        if owner._ui_visibility("game", "game_id") == UiVisibility.HIDE:
+            return None
         binding = owner.game
         if binding.game_id in ("-", "@parent"):
             return None
@@ -31,9 +34,10 @@ class GameReservations:
             raise SessionUnsupported("该执行会话仅支持客户端游戏")
         if binding.device_id == "-":
             raise SessionUnsupported("未选择客户端设备")
+        device_id = UUID(str(binding.device_id))
         entry, ticket = await GameManager.reserve_remote_client(
             game.uid,
-            UUID(str(binding.device_id)),
+            device_id,
             subscriber_id=subscriber,
             usage=usage,
         )
@@ -41,6 +45,7 @@ class GameReservations:
         control = type(entry._control)
         return {
             "uid": str(entry.uid),
+            "device_id": str(device_id),
             "config": [type(entry).__module__, type(entry).__name__],
             "control": [control.__module__, control.__name__],
             "snapshot": entry.model_dump(mode="json", context={"audience": "export"}),
