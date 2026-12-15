@@ -60,8 +60,8 @@ async def test_fluxdown_releases_cli_processes_before_task_ends(tmp_path, monkey
     started = []
 
     class ObservedScope(TaskProcessScope):
-        def track_started(self, process, **kwargs):
-            super().track_started(process, **kwargs)
+        def track(self, process, **kwargs):
+            super().track(process, **kwargs)
             started.append(weakref.ref(process))
 
     # 用真实 Python 子进程代替外部 CLI，add 脚本按下载命令写出目标文件。
