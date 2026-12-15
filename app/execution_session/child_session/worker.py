@@ -1,9 +1,7 @@
 """复用 Windows 同账户分身启动器，派发前后核对登录代次。"""
 
 import asyncio
-import ctypes as C
 import threading
-from ctypes import wintypes as W
 from dataclasses import replace
 from typing import Any
 
@@ -24,62 +22,12 @@ from app.execution_session.child_session.launcher import (
     create_executor_pipe,
     run_executor,
 )
-from app.execution_session.child_session.native import (
-    bind,
-    checked,
-    child_session,
-    process_session,
-    wtsapi32,
-)
+from app.execution_session.child_session.native import process_session
 
 from ..errors import SessionUnavailable
-from ..types import ExecutionSessionTarget, ReadySession, WorkerLaunchSpec
+from ..types import ReadySession, WorkerLaunchSpec
+from .session_identity import identity
 from .stream import PipeStream
-
-
-class _WTSInfo(C.Structure):
-    # WTSINFOW，WTSQuerySessionInformation 的 WTSSessionInfo 信息类。
-    _fields_ = [
-        ("state", W.DWORD),
-        ("session", W.DWORD),
-        ("counters", W.DWORD * 6),
-        ("station", W.WCHAR * 32),
-        ("domain", W.WCHAR * 17),
-        ("user", W.WCHAR * 21),
-        ("connect", C.c_int64),
-        ("disconnect", C.c_int64),
-        ("last_input", C.c_int64),
-        ("logon", C.c_int64),
-        ("now", C.c_int64),
-    ]
-
-
-def identity(target: ExecutionSessionTarget, session_id: int) -> ReadySession:
-    query = bind(
-        wtsapi32,
-        "WTSQuerySessionInformationW",
-        W.BOOL,
-        W.HANDLE,
-        W.DWORD,
-        C.c_int,
-        C.POINTER(C.c_void_p),
-        C.POINTER(W.DWORD),
-    )
-    ptr = C.c_void_p()
-    size = W.DWORD()
-    if child_session() != session_id:
-        raise SessionUnavailable("桌面分身已变化")
-    checked(query(None, session_id, 24, C.byref(ptr), C.byref(size)), "WTSSessionInfo")
-    try:
-        if not ptr or size.value < C.sizeof(_WTSInfo):
-            raise SessionUnavailable("无法读取桌面分身登录时间")
-        info = C.cast(ptr, C.POINTER(_WTSInfo)).contents
-        if info.state != 0 or info.session != session_id or not info.logon:
-            raise SessionUnavailable("桌面分身未就绪")
-        return ReadySession(target, session_id, current_identity()[1], info.logon)
-    finally:
-        bind(wtsapi32, "WTSFreeMemory", None, C.c_void_p)(ptr)
-
 
 _workers_lock = threading.Lock()
 _workers: set["Worker"] = set()

@@ -154,50 +154,29 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
     )
 
 
-@pytest.mark.parametrize(
-    "registered_session,current_child,logoff_requested,remaining_child",
-    [
-        (None, 42, True, 42),
-        (42, 42, False, 42),
-        (42, 42, True, None),
-        (42, 43, True, 43),
-    ],
-)
-def test_close_after_disconnect_logs_off_only_registered_session(
-    tmp_path,
-    monkeypatch,
-    registered_session,
-    current_child,
-    logoff_requested,
-    remaining_child,
+def test_view_host_close_after_disconnect_has_no_numeric_logoff_authority(
+    tmp_path, monkeypatch
 ):
+    from unittest.mock import Mock
+
     from app.execution_session.child_session import host
 
-    session = current_child
     reports = []
-
-    def current_session():
-        return session
-
-    def logoff(expected):
-        nonlocal session
-        assert expected == session == registered_session
-        session = None
+    logoff = Mock()
 
     def close_viewer():
         raise host.comtypes.COMError(-1, "ActiveX is already disconnected", None)
 
     instance = host.Host(tmp_path)
     instance.report = lambda event, **fields: reports.append((event, fields))
-    instance.session_id = registered_session
+    instance.session_id = 42
     instance.viewer = SimpleNamespace(close=close_viewer)
-    monkeypatch.setattr(host, "child_session", current_session)
-    monkeypatch.setattr(host, "logoff_child", logoff)
+    monkeypatch.setattr(host, "logoff_ready_session", logoff)
 
     instance.report_viewer("state", state="disconnected", code="connect_timeout")
-    instance.command({"action": "close", "logoff": logoff_requested})
+    instance.command({"action": "close", "logoff": True, "orphanedSessionId": 43})
 
-    assert session == remaining_child
+    logoff.assert_not_called()
     assert reports[-1] == ("state", {"state": "idle"})
 
 

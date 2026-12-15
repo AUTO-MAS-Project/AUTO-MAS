@@ -199,10 +199,6 @@ class GlobalConfig(DomainEntry):
     Display: DisplayFields = Field(default_factory=DisplayFields)
 
     class DesktopSessionFields(ConfigGroup):
-        IdleClosePolicy: Literal["logoff", "disconnect", "keep"] = Field(
-            default="logoff", description="任务创建的分身空闲后的收尾方式"
-        )
-
         Targets: Annotated[
             list[DesktopSessionTargetId], ui(visibility=UiVisibility.HIDE)
         ] = Field(

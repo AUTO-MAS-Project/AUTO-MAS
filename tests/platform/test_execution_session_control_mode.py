@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -16,6 +17,7 @@ from app.execution_session.types import (
 )
 
 CHILD = ExecutionSessionSpec(kind="child_session")
+READY = ReadySession(CHILD, 7, "sid", 9)
 
 
 @asynccontextmanager
@@ -26,12 +28,10 @@ async def _operation():
 def session_manager(*, adopted=False):
     provider = ChildSessionProvider()
     provider.probe_environment = lambda: EnvironmentProbeResult(True)
-    provider.ensure_ready = AsyncMock(
-        return_value=ReadySession(CHILD, 7, "sid", 9, adopted)
-    )
+    provider.ensure_ready = AsyncMock(return_value=replace(READY, adopted=adopted))
     provider.preview_command = AsyncMock()
     provider.request_close = AsyncMock(return_value=CloseResult(True))
-    manager = ExecutionSessionManager(policy=lambda: "keep")
+    manager = ExecutionSessionManager()
     manager.register(provider)
     return manager, provider
 
@@ -58,7 +58,9 @@ async def test_task_session_switched_manual_remains_manual_after_detach(ack_lost
     await manager.settle_idle()
     provider.request_close.assert_not_awaited()
     await manager.shutdown()
-    provider.request_close.assert_awaited_once_with(7, mode="disconnect", force=True)
+    provider.request_close.assert_awaited_once_with(
+        READY, mode="disconnect", force=True
+    )
 
 
 @pytest.mark.asyncio
@@ -77,7 +79,6 @@ async def test_explicit_mas_schedules_checked_logoff_even_with_preview(adopted):
     after = loop.time()
     provider.preview_command.assert_awaited_once_with("control_mode", controlMode="mas")
     assert manager._slots[CHILD].origin == ("adopted" if adopted else "manual_opened")
-    assert manager.idle_close_policy(CHILD) == "logoff"
     timer = manager._slots[CHILD].idle
     assert timer is not None and before + 20 <= timer.when() <= after + 20
     provider.request_close.assert_not_awaited()
@@ -85,14 +86,17 @@ async def test_explicit_mas_schedules_checked_logoff_even_with_preview(adopted):
         False, "close_blocked", ("editor.exe",)
     )
     await manager.settle_idle()
-    provider.request_close.assert_awaited_once_with(7, mode="logoff", force=False)
+    expected = replace(READY, adopted=adopted)
+    provider.request_close.assert_awaited_once_with(
+        expected, mode="logoff", force=False
+    )
     assert manager.active
 
     # A blocked checked idle close does not override the subsequent manual switch.
     await manager.set_control_mode(CHILD, "manual")
     provider.request_close.return_value = CloseResult(True)
     await manager.shutdown()
-    provider.request_close.assert_awaited_with(7, mode="disconnect", force=True)
+    provider.request_close.assert_awaited_with(expected, mode="disconnect", force=True)
 
 
 @pytest.mark.asyncio
@@ -102,7 +106,9 @@ async def test_mas_shutdown_uses_current_mode_not_original_adoption():
         pass
     await manager.set_control_mode(CHILD, "mas")
     await manager.shutdown()
-    provider.request_close.assert_awaited_once_with(7, mode="logoff", force=True)
+    provider.request_close.assert_awaited_once_with(
+        replace(READY, adopted=True), mode="logoff", force=True
+    )
 
 
 @pytest.mark.asyncio
@@ -141,8 +147,68 @@ async def test_control_route_requires_local_auth_and_current_session(monkeypatch
         assert accepted.json() == {
             "sessionId": 7,
             "controlMode": "mas",
-            "idleClosePolicy": "logoff",
             "activeTasks": False,
         }
         assert "/internal/execution-session/control-mode" not in app.openapi()["paths"]
     await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_window_logoff_confirmation_cannot_target_replacement_session(
+    monkeypatch,
+):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.api import desktop_session
+    from app.core import TaskManager
+
+    manager, provider = session_manager()
+    successor = replace(READY, logon_id=READY.logon_id + 1)
+    provider.ensure_ready.side_effect = [READY, successor]
+    monkeypatch.setattr(provider, "unmanaged", AsyncMock(return_value=()))
+    monkeypatch.setattr(desktop_session, "sessions", manager)
+    monkeypatch.setattr(desktop_session, "provider", provider)
+    monkeypatch.setattr(desktop_session, "authenticated", lambda token: token == "test")
+    monkeypatch.setattr(desktop_session.ChangeGate, "session_operation", _operation)
+    stop = AsyncMock()
+    monkeypatch.setattr(TaskManager, "stop_session", stop)
+    app = FastAPI()
+    desktop_session.install_control(app)
+    headers = {desktop_session.CONTROL_HEADER: "test"}
+    async with AsyncClient(
+        transport=ASGITransport(app, client=("127.0.0.1", 0)),
+        base_url="http://test",
+        headers=headers,
+    ) as client:
+        async with await manager.acquire_session_lease(CHILD, preview=True):
+            pass
+        risk = "/internal/execution-session/risk"
+        close = "/internal/execution-session/shutdown"
+        original = (await client.post(risk)).json()["sessionToken"]
+        assert original
+        assert (await manager.request_close(CHILD, mode="disconnect")).closed
+        provider.request_close.reset_mock()
+        async with await manager.acquire_session_lease(CHILD, preview=True):
+            pass
+        current = (await client.post(risk)).json()["sessionToken"]
+        assert current and current != original
+        for stale in ({}, {"sessionToken": original}):
+            response = (
+                await client.post(
+                    close,
+                    params={"logoff": "true", "source": "window", **stale},
+                )
+            ).json()
+            assert not response["closed"] and response["reason"] == "session_changed"
+        provider.request_close.assert_not_awaited()
+        stop.assert_not_awaited()
+        accepted = await client.post(
+            close,
+            params={"logoff": "true", "source": "window", "sessionToken": current},
+        )
+        assert accepted.json()["closed"]
+    stop.assert_awaited_once_with(CHILD)
+    provider.request_close.assert_awaited_once_with(
+        successor, mode="logoff", force=True
+    )

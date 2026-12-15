@@ -48,6 +48,7 @@ class _ChangeGate:
         self._manual_community_sign_count = 0
         self._session_operations = 0
         self._draining_sessions: asyncio.Task[None] | None = None
+        self._quitting = False
         self.backup_in_progress = False
 
     @property
@@ -58,9 +59,33 @@ class _ChangeGate:
     def active(self) -> ActiveChange | None:
         return self._active
 
+    @property
+    def accepting(self) -> bool:
+        return self.active is None and not self._quitting
+
     def check_accepting(self) -> None:
-        if self.active is not None:
+        if not self.accepting:
             raise TaskAdmissionClosed()
+
+    def begin_quit(self) -> None:
+        from app.execution_session import sessions
+
+        if self.backup_in_progress:
+            raise ChangeConflict("backup_in_progress", "正在备份操作数据")
+        self._quitting = True
+        sessions.prepare_quit()
+        config_manager.set_change_pending(True)
+
+    def abort_quit(self) -> None:
+        from app.execution_session import sessions
+
+        self._quitting = False
+        sessions.abort_quit()
+        config_manager.set_change_pending(self.active is not None)
+
+    @property
+    def quit_work_drained(self) -> bool:
+        return self._work_drained and self._draining_sessions is None
 
     @asynccontextmanager
     async def session_operation(self) -> AsyncIterator[None]:
@@ -107,7 +132,7 @@ class _ChangeGate:
             return False
         if not sessions.active:
             return True
-        if self.active and not self._stop_error:
+        if self.active and not self._stop_error and not self._quitting:
             self._draining_sessions = asyncio.create_task(
                 self._close_sessions(self.active)
             )
@@ -150,11 +175,10 @@ class _ChangeGate:
             else None,
         }
 
-    @staticmethod
-    def _check_exit() -> None:
+    def _check_exit(self) -> None:
         from app.core import ShutdownCoordinator
 
-        if ShutdownCoordinator.exit_reason is not None:
+        if self._quitting or ShutdownCoordinator.exit_reason is not None:
             raise ChangeConflict("exit_pending", "后端已开始退出")
 
     def _owned(self, owner_id: str, source: ChangeSource) -> ActiveChange:

@@ -9,7 +9,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.core.change_drain import ChangeGate, TaskAdmissionClosed
+from app.core.change_drain import ChangeConflict, ChangeGate, TaskAdmissionClosed
+from app.core.lifecycle import ExitReason
 from app.core.local_control_auth import CONTROL_HEADER, authenticated
 from app.execution_session import child_provider as provider
 from app.execution_session import sessions
@@ -33,10 +34,55 @@ router = APIRouter(
     include_in_schema=False,
     dependencies=[Depends(authorize)],
 )
+quit_router = APIRouter(
+    prefix="/internal/execution-session/quit",
+    include_in_schema=False,
+    dependencies=[Depends(authorize)],
+)
 
 
-def install_control(app: FastAPI) -> None:
-    app.include_router(router)
+def install_control(app: FastAPI, *, include_preview: bool = True) -> None:
+    app.include_router(quit_router)
+    if include_preview:
+        app.include_router(router)
+
+
+class PrepareQuit(BaseModel):
+    reason: ExitReason
+
+
+class AbortQuit(PrepareQuit):
+    instanceId: str
+    preparationId: str
+
+
+@quit_router.post("/prepare")
+async def prepare_quit(request: PrepareQuit) -> dict[str, str | bool]:
+    from app.core import ShutdownCoordinator
+
+    if not ShutdownCoordinator.owner_handoff:
+        return {"prepared": False, "code": "owner_unavailable"}
+    try:
+        receipt = await ShutdownCoordinator.prepare_quit(request.reason)
+    except ChangeConflict as error:
+        return {"prepared": False, "code": error.reason}
+    return {
+        "prepared": True,
+        "instanceId": receipt.instance_id,
+        "preparationId": receipt.preparation_id,
+    }
+
+
+@quit_router.post("/abort")
+async def abort_quit(request: AbortQuit) -> dict[str, bool]:
+    from app.core import ShutdownCoordinator
+
+    return {
+        "aborted": ShutdownCoordinator.owner_handoff
+        and ShutdownCoordinator.abort_quit(
+            request.reason, request.instanceId, request.preparationId
+        )
+    }
 
 
 class TemporaryStart(BaseModel):
@@ -146,7 +192,6 @@ async def attach(view: View, request: Request) -> dict[str, Any]:
                     "size": provider.size,
                     "adopted": provider.adopted,
                     "controlMode": sessions.control_mode(CHILD),
-                    "idleClosePolicy": sessions.idle_close_policy(CHILD),
                 }
             finally:
                 lease.release(abandoned=created and not attached)
@@ -207,7 +252,6 @@ async def status() -> dict[str, Any]:
     return {
         "sessionId": session.session_id if session else None,
         "controlMode": sessions.control_mode(CHILD),
-        "idleClosePolicy": sessions.idle_close_policy(CHILD),
         "activeTasks": sessions.in_use(CHILD),
     }
 
@@ -293,7 +337,10 @@ async def _inspect(
 async def risk() -> dict[str, Any]:
     from app.core import TaskManager
 
+    token = sessions.close_token(CHILD)
     names = await provider.unmanaged()
+    if token != sessions.close_token(CHILD):
+        token, names = None, None
     affected = sessions.in_use(CHILD) or any(
         script.info.execution_session == CHILD
         for task in TaskManager.task_info.values()
@@ -304,23 +351,36 @@ async def risk() -> dict[str, Any]:
         "activeTasks": affected,
         "adopted": provider.adopted,
         "controlMode": sessions.control_mode(CHILD),
-        "idleClosePolicy": sessions.idle_close_policy(CHILD),
+        "sessionToken": token,
         "unmanagedPrograms": None if names is None else bool(names),
         "unmanagedProcesses": names or (),
     }
 
 
 @router.post("/shutdown")
-async def shutdown(logoff: bool = False) -> CloseResult:
+async def shutdown(
+    logoff: bool = False,
+    source: Literal["manual", "window"] = "manual",
+    sessionToken: str | None = None,
+) -> CloseResult:
     from app.core import TaskManager
     from app.execution_session.errors import SessionConflict
 
     try:
-        with sessions.seal(CHILD):
-            provider.cancel_prompt()
-            await TaskManager.stop_session(CHILD)
-            return await sessions.request_close(
-                CHILD, mode="logoff" if logoff else "disconnect", force=True
-            )
+        async with ChangeGate.session_operation():
+            if (
+                logoff
+                and source == "window"
+                and (not sessionToken or sessionToken != sessions.close_token(CHILD))
+            ):
+                return CloseResult(False, "session_changed")
+            with sessions.seal(CHILD):
+                provider.cancel_prompt()
+                await TaskManager.stop_session(CHILD)
+                return await sessions.request_close(
+                    CHILD, mode="logoff" if logoff else "disconnect", force=True
+                )
+    except TaskAdmissionClosed as error:
+        return CloseResult(False, error.reason)
     except SessionConflict as error:
         return CloseResult(False, str(error) or "session_closing")

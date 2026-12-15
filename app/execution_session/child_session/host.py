@@ -31,7 +31,6 @@ from app.execution_session.child_session.native import (
     SYSTEM32,
     bind,
     child_session,
-    logoff_child,
     primary_size,
     process_session,
     set_dpi_awareness,
@@ -42,10 +41,15 @@ from app.execution_session.child_session.repair import (
     EnvironmentRepair,
     RepairError,
 )
+from app.execution_session.child_session.session_identity import (
+    identity,
+    logoff_ready_session,
+)
 from app.execution_session.child_session.system_diagnostics import SystemDiagnostics
 from app.execution_session.child_session.target import DesktopProcessTarget
 from app.execution_session.child_session.viewer import RdpViewer
-from app.execution_session.types import AuthMode
+from app.execution_session.errors import SessionUnavailable
+from app.execution_session.types import AuthMode, ExecutionSessionSpec, ReadySession
 from app.utils.windows.host import IS_ELEVATED
 
 
@@ -136,6 +140,8 @@ class Host:
         self.commands: queue.SimpleQueue[dict] = queue.SimpleQueue()
         self.viewer: RdpViewer | None = None
         self.session_id: int | None = None
+        self._owned_login: ReadySession | None = None
+        self._unverified_login = False
         self.next_sample = 0.0
         self.next_audio = 0.0
         self.volume = 0
@@ -226,7 +232,7 @@ class Host:
             self.connect(command, password, port, auth_mode=auth_mode)
         except BaseException:
             if self.viewer is not None:
-                self.close_session(None)
+                self.close_session()
             raise
 
     @staticmethod
@@ -423,6 +429,14 @@ class Host:
                 save_choice()
             assert self.viewer is not None
             self.session_id = self.viewer.session_id
+            if approved is None and self.session_id is not None:
+                try:
+                    self._owned_login = identity(
+                        ExecutionSessionSpec(kind="child_session"), self.session_id
+                    )
+                except (OSError, SessionUnavailable):
+                    # 父端仍独立核对此次登录；取消时不能仅凭会话号注销。
+                    self.log("logon_identity_unverified")
 
         self.log("viewer_create", useCredential=credential is not None, port=port)
         sizes = {"1080p": (1920, 1080), "1440p": (2560, 1440)}
@@ -475,49 +489,43 @@ class Host:
         except Exception as exc:
             self.log("cross_device_logon_dialog_failed", **error_fields(exc))
 
-    def close(
-        self, orphaned_session: int | None = None, *, logoff: bool = False
-    ) -> None:
-        self.close_session(orphaned_session, logoff=logoff)
+    def close(self) -> None:
+        self.close_session()
+        self._owned_login = None
+        self._unverified_login = False
         self.report("state", state="idle")
 
-    def close_session(
-        self,
-        orphaned_session: int | None,
-        *,
-        logoff: bool = False,
-        recover_owned: bool = False,
-    ) -> None:
+    def close_session(self) -> None:
         if self.startup_guard:
             self.startup_guard.restore_pending()
             self.startup_guard = None
-        session = self.session_id if orphaned_session is None else orphaned_session
-        self.log("session_close", sessionId=session, logoff=logoff)
+        self.log("session_close", sessionId=self.session_id)
         viewer = self.viewer
         if viewer is not None:
-            # 先断开 ActiveX，避免正在登录的连接在注销检查后又创建分身。
             try:
                 viewer.close()
             except comtypes.COMError as exc:
                 self.report("viewer_close_error", nativeCode=exc.hresult)
-        # 只注销本次登录成功后登记的会话，或取消时已开始新建的本次分身会话。
         self.viewer = None
         self.rdp_logon = None
-        if session is None and recover_owned and logoff:
-            session = child_session()
-        if session is not None and logoff and child_session() == session:
-            self.session_id = session
-            start = time.monotonic()
-            self.log("logoff_start", sessionId=session)
-            logoff_child(session)
-            if child_session() == session:
-                raise RuntimeError("logoff_unconfirmed")
-            self.report(
-                "logoff",
-                sessionId=session,
-                durationMs=round((time.monotonic() - start) * 1000),
-            )
         self.session_id = None
+
+    def abort(self, *, logoff: bool) -> None:
+        viewer = self.viewer
+        if viewer is not None and viewer.adopt_session_id is None:
+            self._unverified_login |= bool(viewer.connect_started)
+        self.close_session()
+        if logoff:
+            if self._owned_login is not None:
+                result = logoff_ready_session(self._owned_login)
+                if not result.closed:
+                    raise SessionUnavailable(result.reason)
+            elif self._unverified_login and child_session() is not None:
+                # 登录尚未核对便中止，不能把随后看到的另一会话认作本次创建。
+                raise SessionUnavailable("close_unverified")
+        self._owned_login = None
+        self._unverified_login = False
+        self.report("state", state="idle")
 
     def command(self, command: dict) -> None:
         action = command["action"]
@@ -530,32 +538,9 @@ class Host:
         elif action == "repair":
             self.repair(frozenset(command["approvedRepairs"]))
         elif action == "abort":
-            # 取消可能与登录回调同帧到达，只收回这次新建的会话。
-            viewer = self.viewer
-            owned = viewer is not None and viewer.adopt_session_id is None
-            recover_owned = owned and (viewer.login_complete or viewer.connect_started)
-            self.close_session(
-                self.session_id, logoff=owned, recover_owned=recover_owned
-            )
-            self.report("state", state="idle")
+            self.abort(logoff=command.get("logoff") is True)
         elif action == "close":
-            orphaned = command.get("orphanedSessionId")
-            only_if_idle = command.get("onlyIfIdle") is True
-            if only_if_idle:
-                from app.execution_session.child_session.inventory import (
-                    has_unmanaged_processes,
-                )
-
-                session = self.session_id if orphaned is None else orphaned
-                if session is not None:
-                    unmanaged = has_unmanaged_processes(session)
-                    if unmanaged is not False:
-                        code = "close_blocked" if unmanaged else "close_unverified"
-                        self.report("command_error", action="close", code=code)
-                        return
-            self.close(
-                orphaned, logoff=command.get("logoff") is True and not only_if_idle
-            )
+            self.close()
         elif action == "park_for_prompt":
             if self.viewer is not None:
                 self.viewer.set_window_state("hidden")

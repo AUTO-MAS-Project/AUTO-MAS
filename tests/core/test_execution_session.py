@@ -59,7 +59,7 @@ class Child:
             raise asyncio.CancelledError
         return ReadySession(target, 2, "test", self.calls, adopted=self.adopted)
 
-    async def request_close(self, session_id, *, mode="logoff", force=False):
+    async def request_close(self, session, *, mode="logoff", force=False):
         self.stopped.set()
         return CloseResult(True)
 
@@ -112,7 +112,7 @@ async def test_preview_preferences_preserve_shutdown_ownership(origin):
     lease.release()
     await asyncio.wait_for(closing, 3)
     provider.request_close.assert_awaited_once_with(
-        2, mode="logoff" if origin == "task" else "disconnect", force=True
+        lease.session, mode="logoff" if origin == "task" else "disconnect", force=True
     )
     assert not manager.active
 
