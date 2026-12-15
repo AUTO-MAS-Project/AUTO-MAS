@@ -45,7 +45,7 @@ export class ActionService {
      * @throws ApiError
      */
     public static refreshPluginCatalogApiPluginCatalogRefreshPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
         requestBody?: PluginCatalogRefreshIn,
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
@@ -71,7 +71,7 @@ export class ActionService {
      */
     public static preparePluginInstallationRestartApiPluginInstallationRestartPost(
         requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<PluginInstallationOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -96,7 +96,7 @@ export class ActionService {
      */
     public static resumeAfterPluginInstallationRestartApiPluginInstallationResumePost(
         requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
             method: 'POST',
