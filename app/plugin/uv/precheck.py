@@ -28,6 +28,7 @@ from app.utils.common.environment import is_development_environment
 from app.utils.common.tools import to_pep440
 
 from ..errors import PluginError, PluginPrecheckError, VersionConflict
+from ..runtime.metadata import local_plugin_sdk_mismatch
 from ..types import (
     CORE_DISTRIBUTION_NAME,
     CORE_PLUGIN_NAME,
@@ -312,6 +313,15 @@ def plugin_targets(
                     "本地开发插件 {} 无法参与依赖求解，已隔离本候选：{}",
                     record.info.plugin_name,
                     exc,
+                )
+                continue
+            mismatch = local_plugin_sdk_mismatch(record)
+            if mismatch is not None and is_development_environment():
+                # 版本不匹配是跨版本联调的常态，只影响本轮依赖求解，不阻断加载与启动。
+                logger.warning(
+                    "本地开发插件 {} 声明的 {} 仍会尝试加载，但不纳入本轮依赖求解",
+                    record.info.plugin_name,
+                    mismatch,
                 )
                 continue
             targets.append(str(path.resolve()))

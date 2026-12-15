@@ -9,6 +9,8 @@ import pytest
 from packaging.requirements import Requirement
 
 from app.plugin.errors import PluginError
+from app.plugin.runtime import loader
+from app.plugin.runtime.metadata import local_plugin_sdk_mismatch
 from app.plugin.types import PluginCodeDrift
 from app.plugin.uv import precheck
 
@@ -191,7 +193,12 @@ def _write_local_project(path: Path) -> None:
 
 
 def _local_plugin_record(
-    name: str, project_dir: Path | None, *, enabled: bool = False
+    name: str,
+    project_dir: Path | None,
+    *,
+    enabled: bool = False,
+    import_name: str = "",
+    requires_dist: tuple[str, ...] = (),
 ) -> SimpleNamespace:
     return SimpleNamespace(
         info=SimpleNamespace(
@@ -200,8 +207,11 @@ def _local_plugin_record(
             source="local",
             enabled=enabled,
             code_drift=PluginCodeDrift.NORMAL,
+            import_name=import_name,
+            requires_dist=requires_dist,
         ),
         _project_dir=project_dir,
+        _plugin_cls=None,
     )
 
 
@@ -248,3 +258,122 @@ def test_production_local_plugin_targets_reject_invalid_metadata(monkeypatch, tm
     monkeypatch.setenv("AUTO_MAS_ENV", "production")
     with pytest.raises(PluginError, match="本地插件 bad-metadata 无法参与依赖求解"):
         precheck.plugin_targets([_local_plugin_record("bad-metadata", bad / "src")])
+
+
+def test_local_plugin_sdk_mismatch_uses_current_sdk_and_active_platform(monkeypatch):
+    """有效声明按当前 SDK 匹配，只在当前平台生效的依赖才参与判断。"""
+    monkeypatch.setattr(
+        "app.plugin.runtime.core_version.current_core_version",
+        lambda: "5.10.0b2.dev3",
+    )
+    monkeypatch.setattr(
+        "app.plugin.runtime.solver_input.default_platform_id", lambda: "win32-x64"
+    )
+    assert local_plugin_sdk_mismatch(_local_plugin_record("no-sdk", None)) is None
+    linux_only = _local_plugin_record(
+        "linux-only",
+        None,
+        requires_dist=("auto-mas-core>=9999; sys_platform == 'linux'",),
+    )
+    assert local_plugin_sdk_mismatch(linux_only) is None
+    windows_only = _local_plugin_record(
+        "windows-only",
+        None,
+        requires_dist=("auto-mas-core>=5.10.0b2; sys_platform == 'win32'",),
+    )
+    mismatch = local_plugin_sdk_mismatch(windows_only)
+    assert mismatch is not None
+    assert "auto-mas-core>=5.10.0b2" in mismatch and "5.10.0b2.dev3" in mismatch
+
+
+def test_dev_local_plugin_targets_isolate_incompatible_sdk(monkeypatch, tmp_path):
+    """声明与当前 SDK 不匹配的本地候选只退出联合求解，仍保留加载机会。"""
+    monkeypatch.setenv("AUTO_MAS_ENV", "development")
+    monkeypatch.setattr(
+        "app.plugin.runtime.core_version.current_core_version",
+        lambda: "5.10.0b2.dev3",
+    )
+    healthy = tmp_path / "healthy"
+    bad = tmp_path / "bad-sdk"
+    _write_local_project(healthy)
+    _write_local_project(bad)
+    records = [
+        _local_plugin_record(
+            "healthy-local",
+            healthy / "src",
+            enabled=True,
+            requires_dist=("auto-mas-core>=5.10.0b2.dev3",),
+        ),
+        _local_plugin_record(
+            "bad-sdk",
+            bad / "src",
+            requires_dist=("auto-mas-core>=5.10.0b2",),
+        ),
+    ]
+    messages = []
+    sink = precheck.logger.add(messages.append, level="WARNING")
+    try:
+        targets = precheck.plugin_targets(records)
+    finally:
+        precheck.logger.remove(sink)
+    assert targets == [str(healthy.resolve())]
+    warnings = [str(message.record["message"]) for message in messages]
+    assert len(warnings) == 1
+    assert "bad-sdk" in warnings[0]
+    assert "auto-mas-core>=5.10.0b2" in warnings[0]
+    assert "5.10.0b2.dev3" in warnings[0]
+    assert "仍会尝试加载" in warnings[0]
+
+
+def test_loader_still_loads_incompatible_local_plugin_for_joint_debugging(monkeypatch, tmp_path):
+    """版本不匹配不阻断加载：联调时可同时加载宿主侧与跨版本插件侧代码。"""
+    monkeypatch.setattr(
+        "app.plugin.runtime.core_version.current_core_version",
+        lambda: "5.10.0b2.dev3",
+    )
+    good_project = tmp_path / "good"
+    bad_project = tmp_path / "bad"
+    _write_local_project(good_project)
+    _write_local_project(bad_project)
+    good_package = good_project / "src" / "good_local"
+    good_package.mkdir(parents=True)
+    (good_package / "__init__.py").write_text(
+        "from auto_mas_core import BasePlugin\n"
+        "class Plugin(BasePlugin):\n"
+        "    pass\n"
+        "PLUGIN = Plugin\n",
+        encoding="utf-8",
+    )
+    bad_package = bad_project / "src" / "bad_local"
+    bad_package.mkdir(parents=True)
+    (bad_package / "__init__.py").write_text(
+        "from auto_mas_core import BasePlugin\n"
+        "class Plugin(BasePlugin):\n"
+        "    def value(self):\n"
+        "        return 7\n"
+        "PLUGIN = Plugin\n",
+        encoding="utf-8",
+    )
+    good = _local_plugin_record(
+        "good-local",
+        good_project / "src",
+        import_name="good_local",
+        requires_dist=("auto-mas-core>=5.10.0b2.dev3",),
+    )
+    bad = _local_plugin_record(
+        "bad-local",
+        bad_project / "src",
+        import_name="bad_local",
+        requires_dist=("auto-mas-core>=5.10.0b2",),
+    )
+    plugin_cls = loader.load(good)
+    try:
+        assert plugin_cls.__module__ == "good_local"
+    finally:
+        loader.clear(good)
+    bad_cls = loader.load(bad)
+    try:
+        assert bad_cls.__module__ == "bad_local"
+        assert bad_cls().value() == 7
+    finally:
+        loader.clear(bad)
