@@ -167,7 +167,12 @@ class Host:
         self.report("diagnostics", checks=checks, repairs=sorted(repair_plan(checks)))
 
     def report_viewer(self, event: str, **fields) -> None:
-        self.startup_guard.viewer_event(event, fields.get("state"), fields.get("name"))
+        self.startup_guard.viewer_event(
+            event,
+            fields.get("state"),
+            fields.get("name"),
+            native_codes=fields.get("nativeCodes"),
+        )
         if event in {
             "viewer_step",
             "viewer_input",

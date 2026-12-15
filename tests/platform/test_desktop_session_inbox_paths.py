@@ -13,6 +13,7 @@ _ROOTS = {
     "program_data": r"C:\ProgramData",
 }
 _WIDGET_PACKAGE = r"C:\Program Files\WindowsApps\MicrosoftWindows.Client.WebExperience_524.1.3.0_x64__cw5n1h2txyewy"
+_WIDGET_RUNTIME = r"C:\Program Files\WindowsApps\Microsoft.WidgetsPlatformRuntime_1.6.1.0_x64__8wekyb3d8bbwe"
 
 
 @pytest.mark.parametrize(
@@ -24,8 +25,11 @@ _WIDGET_PACKAGE = r"C:\Program Files\WindowsApps\MicrosoftWindows.Client.WebExpe
             r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.25090.3007-0\DefenderSessionHelper.exe",
         ),
         ("widgets.exe", _WIDGET_PACKAGE + r"\Widgets.exe"),
+        ("widgets.exe", _WIDGET_PACKAGE + r"\Dashboard\Widgets.exe"),
         ("widgetservice.exe", _WIDGET_PACKAGE + r"\WidgetService.exe"),
+        ("widgetservice.exe", _WIDGET_RUNTIME + r"\WidgetService\WidgetService.exe"),
         ("widgetboard.exe", _WIDGET_PACKAGE + r"\WidgetBoard.exe"),
+        ("widgetboard.exe", _WIDGET_PACKAGE + r"\Dashboard\WidgetBoard.exe"),
         (
             "crossdeviceresume.exe",
             r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\CrossDeviceResume.exe",
@@ -33,6 +37,7 @@ _WIDGET_PACKAGE = r"C:\Program Files\WindowsApps\MicrosoftWindows.Client.WebExpe
         ("shellhost.exe", r"c:\WINDOWS\system32\ShellHost.exe"),
         ("systemsettingsbroker.exe", r"C:\Windows\System32\SystemSettingsBroker.exe"),
         ("useroobebroker.exe", r"C:\Windows\System32\UserOOBEBroker.exe"),
+        ("useroobebroker.exe", r"C:\Windows\System32\oobe\UserOOBEBroker.exe"),
         (
             "searchapp.exe",
             r"C:\Windows\SystemApps\Microsoft.Windows.Search_cw5n1h2txyewy\SearchApp.exe",
@@ -55,12 +60,20 @@ def test_installed_windows_baseline_processes_use_verified_paths(name, path):
         ),
         ("widgets.exe", r"C:\Users\Alice\Downloads\Widgets.exe"),
         ("widgets.exe", _WIDGET_PACKAGE.rsplit("__", 1)[0] + r"__other\Widgets.exe"),
+        ("widgets.exe", _WIDGET_PACKAGE + r"\Temp\Widgets.exe"),
         ("widgets.exe", _WIDGET_PACKAGE + r"\not-widgets.exe"),
+        (
+            "widgetservice.exe",
+            _WIDGET_RUNTIME.rsplit("__", 1)[0]
+            + r"__other\WidgetService\WidgetService.exe",
+        ),
+        ("widgetservice.exe", _WIDGET_RUNTIME + r"\Temp\WidgetService.exe"),
         ("crossdeviceresume.exe", r"C:\Windows\SystemApps\other\CrossDeviceResume.exe"),
         ("searchapp.exe", r"C:\Windows\SystemApps\..\Temp\SearchApp.exe"),
         ("shellhost.exe", r"Windows\System32\ShellHost.exe"),
         ("systemsettingsbroker.exe", r"C:\Users\Alice\SystemSettingsBroker.exe"),
         ("useroobebroker.exe", r"C:\Windows\System32-temp\UserOOBEBroker.exe"),
+        ("useroobebroker.exe", r"C:\Windows\System32\oobe-other\UserOOBEBroker.exe"),
         ("mobsync.exe", r"C:\Users\Alice\MobSync.exe"),
     ],
 )

@@ -18,6 +18,17 @@ _FOLDER = (
 )
 _JOURNAL = r"Software\AUTO-MAS\DesktopSession\StartupGuardBeta1"
 _SWITCHES = {(_POLICY, "DisableCurrentUserRun"), (_CLICK, "DisableClickToDo")}
+_FATAL_LOGON_ERRORS = frozenset(
+    {
+        0,
+        1,
+        -1,
+        -1073741715,
+        -1073741714,
+        -1073741276,
+        -1073741260,
+    }
+)
 _DWORD = 4
 _BINARY = 3
 _SZ = 1
@@ -57,11 +68,15 @@ def _read(path, name):
 def _write(path, name, data):
     import winreg
 
+    # RegFlushKey 契约要求句柄具备 KEY_QUERY_VALUE 权限。
+    access = (
+        winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE
+        if path == _JOURNAL
+        else winreg.KEY_SET_VALUE
+    )
     if data is None:
         try:
-            with winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE
-            ) as key:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, access) as key:
                 winreg.DeleteValue(key, name)
                 if path == _JOURNAL:
                     winreg.FlushKey(key)
@@ -71,9 +86,7 @@ def _write(path, name, data):
     kind, value = data
     if kind == _BINARY:
         value = bytes.fromhex(value)
-    with winreg.CreateKeyEx(
-        winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE
-    ) as key:
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, access) as key:
         winreg.SetValueEx(key, name, 0, kind, value)
         if path == _JOURNAL:
             winreg.FlushKey(key)
@@ -144,12 +157,16 @@ def _valid_row(row):
     )
 
 
-def _terminal_viewer_event(event, state, name):
-    return (
-        event == "fatal_error"
-        or (event == "state" and state == "disconnected")
-        or (event == "rdp_event" and name in {"logon_error", "fatal_error"})
-    )
+def _terminal_viewer_event(event, state, name, native_codes=None):
+    if event == "fatal_error" or (event == "state" and state == "disconnected"):
+        return True
+    if event != "rdp_event":
+        return False
+    if name == "fatal_error":
+        return True
+    if name == "logon_error":
+        return bool(native_codes) and native_codes[0] in _FATAL_LOGON_ERRORS
+    return False
 
 
 class StartupGuard:
@@ -203,9 +220,14 @@ class StartupGuard:
             self.begin()
 
     def viewer_event(
-        self, event: str, state: str | None = None, name: str | None = None
+        self,
+        event: str,
+        state: str | None = None,
+        name: str | None = None,
+        *,
+        native_codes=None,
     ):
-        if _terminal_viewer_event(event, state, name):
+        if _terminal_viewer_event(event, state, name, native_codes):
             self.restore()
 
     def begin(self, cancelled: Event | None = None, *, budget=None):
@@ -276,6 +298,8 @@ class StartupGuard:
 
     def recover_after_crash(self):
         try:
+            if _read(_JOURNAL, "Recovery") is None:
+                return
             with _user_lock() as acquired:
                 if acquired:
                     self._restore_locked()
@@ -343,9 +367,14 @@ class StartupGuardWatchdog:
                 self.done.set()
 
     def viewer_event(
-        self, event: str, state: str | None = None, name: str | None = None
+        self,
+        event: str,
+        state: str | None = None,
+        name: str | None = None,
+        *,
+        native_codes=None,
     ):
-        if _terminal_viewer_event(event, state, name):
+        if _terminal_viewer_event(event, state, name, native_codes):
             self.restore()
 
     def restore(self, *, timeout: float = 0.25):
@@ -362,3 +391,12 @@ def recover_startup(log):
     StartupGuard(
         lambda _event, **fields: log.warning("自启恢复：{}", fields["reason"])
     ).recover_after_crash()
+
+
+async def run_startup_recovery_monitor(log, *, interval: float = 15.0) -> None:
+    """在主后端生命周期内周期巡检，确保 Host 异常退出后及时恢复自启设置。"""
+    import asyncio
+
+    while True:
+        await asyncio.sleep(interval)
+        await asyncio.to_thread(recover_startup, log)

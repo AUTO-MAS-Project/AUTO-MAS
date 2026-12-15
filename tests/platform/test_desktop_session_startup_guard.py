@@ -88,7 +88,7 @@ def test_exit_restores_immediately_and_retry_does_not_extend_window(sandbox, sto
     if stop == "cancel":
         host.restore()
     elif stop == "logon_error":
-        host.viewer_event("rdp_event", name="logon_error")
+        host.viewer_event("rdp_event", name="logon_error", native_codes=(0,))
     elif stop == "timeout":
         clock[0] = initial_deadline
         host.tick()
@@ -156,8 +156,8 @@ def test_actual_fatal_event_and_retry_budget(sandbox):
     host.begin_if_fresh(None, lambda: None)
     original_deadline = host.deadline
     assert switch in store
-    for event in ("fatal_error", "logon_error"):
-        host.viewer_event("rdp_event", name=event)
+    for event, codes in (("fatal_error", None), ("logon_error", (-1073741715,))):
+        host.viewer_event("rdp_event", name=event, native_codes=codes)
         assert host.done.wait(1) and switch not in store
         assert (guard._JOURNAL, "Recovery") not in store
         clock[0] += 45 * 10**9
@@ -260,19 +260,92 @@ def test_journal_delete_is_flushed(monkeypatch):
 
     handle = object()
     calls = []
+    opened_access = []
     monkeypatch.setitem(
         sys.modules,
         "winreg",
         SimpleNamespace(
             HKEY_CURRENT_USER=object(),
             KEY_SET_VALUE=2,
-            OpenKey=lambda *_: nullcontext(handle),
+            KEY_QUERY_VALUE=1,
+            OpenKey=lambda _root, _path, _res, access: (
+                opened_access.append(access) or nullcontext(handle)
+            ),
             DeleteValue=lambda key, name: calls.append(("delete", key, name)),
             FlushKey=lambda key: calls.append(("flush", key)),
         ),
     )
     guard._write(guard._JOURNAL, "Recovery", None)
+    assert opened_access == [3]
     assert calls == [("delete", handle, "Recovery"), ("flush", handle)]
+
+
+@pytest.mark.parametrize("code", [-2, 2, 3])
+def test_non_fatal_logon_error_codes_keep_suppression_active(sandbox, code):
+    store, _, _, acquired = sandbox
+    switch = guard._POLICY, "DisableCurrentUserRun"
+    host = guard.StartupGuardWatchdog(Mock())
+    host.begin_if_fresh(None, lambda: None)
+    assert store[switch] == [guard._DWORD, 1] and acquired[0]
+    host.viewer_event("rdp_event", name="logon_error", native_codes=(code,))
+    assert not host.done.is_set()
+    assert store[switch] == [guard._DWORD, 1]
+    host.restore()
+    assert host.done.wait(1) and switch not in store
+
+
+@pytest.mark.asyncio
+async def test_recovery_monitor_restores_after_host_crash_without_backend_restart(
+    sandbox,
+):
+    import asyncio
+
+    store, _, _, acquired = sandbox
+    switch = guard._POLICY, "DisableCurrentUserRun"
+    host = guard.StartupGuard(Mock())
+    host.begin_if_fresh(None, None)
+    assert store[switch] == [guard._DWORD, 1] and acquired[0]
+
+    monitor = asyncio.create_task(
+        guard.run_startup_recovery_monitor(Mock(), interval=0.02)
+    )
+    try:
+        # Host 仍持锁时，后台巡检不得提前还原。
+        await asyncio.sleep(0.06)
+        assert store[switch] == [guard._DWORD, 1]
+        # 模拟 Host 崩溃、OS 释放互斥体但注册表残留。
+        acquired[0] = False
+        for _ in range(25):
+            if switch not in store and (guard._JOURNAL, "Recovery") not in store:
+                break
+            await asyncio.sleep(0.02)
+        assert switch not in store
+        assert (guard._JOURNAL, "Recovery") not in store
+    finally:
+        monitor.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await monitor
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要真实 Windows HKCU 注册表")
+def test_journal_write_flush_and_delete_on_temporary_hkcu_key(monkeypatch):
+    import uuid
+    import winreg
+
+    temp_journal = (
+        rf"Software\AUTO-MAS\DesktopSession\StartupGuardTest-{uuid.uuid4().hex}"
+    )
+    monkeypatch.setattr(guard, "_JOURNAL", temp_journal)
+    try:
+        guard._write(temp_journal, "Recovery", [guard._SZ, '{"rows": []}'])
+        assert guard._read(temp_journal, "Recovery") == [guard._SZ, '{"rows": []}']
+        guard._write(temp_journal, "Recovery", None)
+        assert guard._read(temp_journal, "Recovery") is None
+    finally:
+        try:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, temp_journal)
+        except FileNotFoundError:
+            pass
 
 
 def test_grace_skip_does_not_start_retry_budget(sandbox, monkeypatch):
