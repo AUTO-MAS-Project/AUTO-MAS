@@ -166,18 +166,18 @@ async def test_schedule_moved_to_future_between_scan_and_admission_is_not_dispat
     await queue.commit()
     baseline = queue.Cycle.LastRunAt
     deferred = datetime.now().astimezone() + timedelta(hours=3)
-    real = timer.DesktopSessionLifecycle
+    real = manager.start
     dispatched: list[bool] = []
 
     class DeferDuringDispatch:
-        async def start_configured_task(self, node, **kwargs):
+        async def start(self, mode, tasks, **kwargs):
             # 扫描已判到期；受理前用户把这次运行改到未来。
             dispatched.append(True)
             queue.Cycle.NextRunAtOverride = deferred
             await queue.commit()
-            return await real.start_configured_task(node, **kwargs)
+            return await real(mode, tasks, **kwargs)
 
-    monkeypatch.setattr(timer, "DesktopSessionLifecycle", DeferDuringDispatch())
+    monkeypatch.setattr(manager, "start", DeferDuringDispatch().start)
 
     await timer._MainTimer().timed_start()
 

@@ -4,7 +4,11 @@ import { useConfigLoader } from '@/services/configUiSync'
 import { useQueueScopedList } from './useQueueScopedList'
 
 export type QueueItemScope = { script: string; userIds: string[] | null }
-export type QueueItemRow = QueueItemScope & { id: string; schedule: Record<string, any> }
+export type QueueItemRow = QueueItemScope & {
+  id: string
+  session: string
+  schedule: Record<string, any>
+}
 export type QueueItemChange = { schedule: QueueItemRow['schedule'] } | { scope: QueueItemScope }
 
 export function useQueueItems(activeQueueId: Ref<string>, pageInstance: number) {
@@ -52,6 +56,7 @@ export function useQueueItems(activeQueueId: Ref<string>, pageInstance: number) 
               if (queueItemData?.Info) {
                 queueItems.push({
                   id: queueItemId,
+                  session: queueItemData.Info.ExecutionSession ?? 'inherit',
                   script: queueItemData.Info.ScriptId || '-',
                   userIds: queueItemData.Info.UserIds ?? null,
                   schedule: { ...(queueItemData.Schedule || {}) },

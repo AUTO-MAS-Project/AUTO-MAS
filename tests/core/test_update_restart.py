@@ -15,14 +15,11 @@ from fastapi import FastAPI
 from app import core
 from app.api import core as core_api
 from app.config import config_manager
-from app.core import ChangeGate, timer
+from app.core import ChangeGate, local_control_auth, timer
 from app.core.change_drain import ChangeConflict, TaskAdmissionClosed
-from app.core.desktop_session import lifecycle as desktop_lifecycle
 from app.core.lifecycle import _ShutdownCoordinator
 from app.core.startup import StartupActivation
 from app.core.ws import protocol
-from app.models.config import QueueConfig
-from app.models.schema import WSEnvelope
 from app.models.task import TaskMode, TaskTriggerReason
 from tests.support.queue import make_queue
 from tests.support.scheduler import Builtin
@@ -47,8 +44,8 @@ def environment(monkeypatch):
 @pytest.fixture
 def desktop_control_headers(monkeypatch):
     token = "test-desktop-control-token"
-    monkeypatch.setattr(desktop_lifecycle, "_control_token", token)
-    return {desktop_lifecycle.CONTROL_HEADER: token}
+    monkeypatch.setattr(local_control_auth, "_control_token", token)
+    return {local_control_auth.CONTROL_HEADER: token}
 
 
 def _setup_coordinator(
@@ -334,13 +331,14 @@ async def test_update_restart_skips_startup_and_dedups_due_slots(
 
     seen = []
 
-    async def record(node, *, trigger, require_desktop):
+    async def record(mode, tasks, *, trigger):
+        node = tasks[0]
         seen.append((node.uid, trigger))
         if trigger == TaskTriggerReason.CYCLE:
             queues[node.uid].Cycle.LastRunAt = now
             await queues[node.uid].commit()
 
-    monkeypatch.setattr(timer.DesktopSessionLifecycle, "start_configured_task", record)
+    monkeypatch.setattr(core.TaskManager, "start", record)
     clock = timer._MainTimer()
     sign = Mock()
     monkeypatch.setattr(clock, "schedule_community_for_startup", sign)
@@ -379,13 +377,13 @@ async def test_update_restart_keeps_exact_cursor_unless_explicit_wakeup(
         monkeypatch.setenv("AUTO_MAS_SCHEDULED_WAKEUP", "1")
     uid, _ = await make_queue(queues, sid, now=now, timed=True, cycle=False)
     accept = AsyncMock()
-    monkeypatch.setattr(timer.DesktopSessionLifecycle, "start_configured_task", accept)
+    monkeypatch.setattr(core.TaskManager, "start", accept)
     clock = timer._MainTimer()
     if not wakeup:
         assert clock.timed_resume_from == cursor
     await clock.timed_start()
     await clock.timed_start()
-    assert [call.args[0].uid for call in accept.await_args_list] == (
+    assert [call.args[1][0].uid for call in accept.await_args_list] == (
         [str(uid)] if wakeup else []
     )
 
@@ -415,14 +413,15 @@ async def test_seal_during_first_and_partial_timer_scan(scheduler, monkeypatch):
     # 2. 半轮扫描时被封口：只保留未受理队列重试，不重复触发已受理队列
     seen = []
 
-    async def accept(node, *, trigger, require_desktop):
+    async def accept(mode, tasks, *, trigger):
+        node = tasks[0]
         if node.uid == str(second) and (node.uid, "blocked") not in seen:
             ChangeGate.begin("update", "wait")
             seen.append((node.uid, "blocked"))
             raise TaskAdmissionClosed()
         seen.append((node.uid, trigger.value))
 
-    monkeypatch.setattr(timer.DesktopSessionLifecycle, "start_configured_task", accept)
+    monkeypatch.setattr(core.TaskManager, "start", accept)
     await clock.timed_start(startup=True)
     assert ChangeGate.snapshot()["timedResumeFrom"] == expected_cursor
     ChangeGate.abort("update")
@@ -439,7 +438,7 @@ async def test_seal_during_first_and_partial_timer_scan(scheduler, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_snapshot_handoff_and_desktop_login_recovery(
+async def test_snapshot_handoff_keeps_timed_admission(
     scheduler, monkeypatch, desktop_control_headers
 ):
     _, _, queues, sid = scheduler
@@ -455,9 +454,7 @@ async def test_snapshot_handoff_and_desktop_login_recovery(
     old_timer = timer._MainTimer()
     monkeypatch.setattr(core, "MainTimer", old_timer)
     old_accept = AsyncMock()
-    monkeypatch.setattr(
-        timer.DesktopSessionLifecycle, "start_configured_task", old_accept
-    )
+    monkeypatch.setattr(core.TaskManager, "start", old_accept)
     await old_timer.timed_start()
 
     app = FastAPI()
@@ -490,12 +487,11 @@ async def test_snapshot_handoff_and_desktop_login_recovery(
     main_module.prepare_startup_activation()
     new_seen = []
 
-    async def new_accept(node, *, trigger, require_desktop):
+    async def new_accept(mode, tasks, *, trigger):
+        node = tasks[0]
         new_seen.append((node.uid, trigger))
 
-    monkeypatch.setattr(
-        timer.DesktopSessionLifecycle, "start_configured_task", new_accept
-    )
+    monkeypatch.setattr(core.TaskManager, "start", new_accept)
     new_timer = timer._MainTimer()
     monkeypatch.setattr(core, "MainTimer", new_timer)
     for name in ("second_task", "wakeup_task", "hour_task", "calendar_task"):
@@ -509,74 +505,3 @@ async def test_snapshot_handoff_and_desktop_login_recovery(
     )
     await new_timer.timed_start()
     assert new_seen == [(str(uid), TaskTriggerReason.TIMED)]
-
-
-@pytest.mark.asyncio
-async def test_undelivered_timed_login_survives_next_minute(scheduler, monkeypatch):
-    _, _, queues, sid = scheduler
-    now = datetime(2026, 12, 6, 12, 5, 30).astimezone()
-    monkeypatch.setattr(timer, "_local_now", lambda: now)
-    _, queue = await make_queue(queues, sid, now=now, timed=True, cycle=False)
-    queue.Info.ExecutionSession = "desktop"
-    await queue.commit()
-    clock = timer._MainTimer()
-    clock.ensure_timed_cursor(now - timedelta(minutes=1))
-    monkeypatch.setattr(
-        timer.DesktopSessionLifecycle,
-        "start_configured_task",
-        AsyncMock(side_effect=desktop_lifecycle.DesktopSessionDisconnected("未连接")),
-    )
-    send = core.Publisher.send
-    send.return_value = False
-    await clock.timed_start()
-    notice = send.await_args
-    assert notice.kwargs["type"] == protocol.DESKTOP_SESSION_LOGIN_NEEDED
-    now += timedelta(minutes=1)
-    await clock.timed_start()
-    send.reset_mock()
-    send.return_value = True
-    await clock.send_pending_desktop_login()
-    await clock.timed_start()
-    await clock.send_pending_desktop_login()
-    assert send.await_args_list == [notice]
-
-
-@pytest.mark.asyncio
-async def test_desktop_reconnect_during_change_resumes_after_abort(
-    scheduler, monkeypatch
-):
-    _, _, queues, _ = scheduler
-    desktop_qid = queues.add(
-        QueueConfig,
-        payload={"Info": {"StartUpMode": "Always", "ExecutionSession": "desktop"}},
-    )
-    await queues.commit()
-    clock = timer._MainTimer()
-    start = AsyncMock(
-        side_effect=desktop_lifecycle.DesktopSessionDisconnected("未连接")
-    )
-    monkeypatch.setattr(timer.DesktopSessionLifecycle, "start_configured_task", start)
-    await clock.timed_start(startup=True)
-    notices = [
-        c
-        for c in core.Publisher.send.await_args_list
-        if c.kwargs["type"] == protocol.DESKTOP_SESSION_LOGIN_NEEDED
-    ]
-    assert len(notices) == 1
-    reply = WSEnvelope(
-        id=protocol.ID_MAIN,
-        type=protocol.DESKTOP_SESSION_LOGIN_FINISHED,
-        data={**notices[0].kwargs["data"], "retryStartup": True},
-    )
-    ChangeGate.begin("update", "wait")
-    core.Publisher.send.reset_mock()
-    await clock.send_pending_desktop_login()
-    core.Publisher.send.assert_not_awaited()
-    clock.finish_desktop_login(reply)
-    start.reset_mock()
-    start.side_effect = None
-    await clock.timed_start()
-    start.assert_not_awaited()
-    ChangeGate.abort("update")
-    await clock.timed_start()
-    assert [c.args[0].uid for c in start.await_args_list] == [str(desktop_qid)]
