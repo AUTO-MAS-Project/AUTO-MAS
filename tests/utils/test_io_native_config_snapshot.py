@@ -299,6 +299,40 @@ def test_recover_native_config_dangling_link_without_snapshot_ignores_unrelated_
     assert (unrelated_backup / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "unrelated"
 
 
+def test_recover_native_config_uninjected_snapshot_ignores_unrelated_backup(
+    tmp_path: Path,
+) -> None:
+    """快照存在但尚未记录注入指纹时，悬空链接旁的 .automas-old 也不应被误删。"""
+
+    persist_dir = tmp_path / "persist" / "config"
+    unrelated_backup = tmp_path / "persist" / "config.automas-old"
+    app_dir = tmp_path / "app"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    live_link = app_dir / "config"
+    snapshot = tmp_path / "Temp"
+
+    _write_config(snapshot, "original")
+    _write_config(persist_dir, "unrelated")
+    _create_dir_link(live_link, persist_dir, readonly=True)
+    _commit_snapshot(snapshot, injected=None)
+    os.replace(persist_dir, unrelated_backup)
+
+    assert (
+        _utils_io.recover_native_config(
+            snapshot,
+            live_link,
+            expected_script_id="script-1",
+            preserve_on_mismatch=True,
+        )
+        == "skipped"
+    )
+    assert unrelated_backup.is_dir()
+    assert (unrelated_backup / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "unrelated"
+    assert (tmp_path / "Temp.unresolved" / "mxu-MaaEnd.json").read_text(
+        encoding="utf-8"
+    ) == "original"
+
+
 def test_dangling_link_without_backup_keeps_existing_behavior(tmp_path: Path) -> None:
     """普通悬空链接且真实目录旁无换入备份时，应保持原有行为并保留链接入口。"""
 

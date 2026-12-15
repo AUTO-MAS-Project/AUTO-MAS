@@ -557,12 +557,16 @@ def recover_native_config(
     state = read_native_config_snapshot(
         snapshot_path, expected_script_id=expected_script_id
     )
-    live_path = _resolve_dir_link(live_path, allow_swap_backup=state is not None)
+    can_recover_swap_backup = state is not None and (
+        state.pending_injected is not None or state.injected is not None
+    )
+    live_path = _resolve_dir_link(
+        live_path, allow_swap_backup=can_recover_swap_backup
+    )
     staging_path, backup_path = _snapshot_swap_paths(live_path)
     # 若中断发生在两次改名之间，先取回现场，再判断它是否属于 MAS。
     if (
-        state is not None
-        and (state.pending_injected is not None or state.injected is not None)
+        can_recover_swap_backup
         and not _entry_exists(live_path)
         and os.path.isdir(native_path(backup_path, force=True))
     ):
