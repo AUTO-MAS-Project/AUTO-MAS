@@ -250,7 +250,7 @@ def verify_staged_integrity(
     expected_versions: Mapping[str, str] | None = None,
     required_packages: Collection[str] = (),
 ) -> dict[str, metadata.Distribution]:
-    """核验即将发布或切换的候选目录完整性（与合规档位无关）。
+    """核验即将发布或切换的候选目录完整性。
 
     逐项确认：
     1. 候选目录不存在元数据损坏、缺失或 PEP 440 版本非法的发行包；
@@ -810,7 +810,7 @@ async def apply_pending() -> bool:
         record.progress.message = "插件环境已变化，候选安装已停止，请重新安装"
         write_installation(record)
         return False
-    # 重启接管换目录前必须复核 .pending 自身完整性（与合规档位无关），
+    # 重启接管换目录前必须复核 .pending 自身完整性，
     # 防止进入等待重启后候选目录损坏仍被换入在线目录导致启动中断。
     expected_pending: dict[str, str] = (
         dict(record.staged_packages)

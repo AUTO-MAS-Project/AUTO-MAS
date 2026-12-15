@@ -1,4 +1,4 @@
-"""开发态本地插件白名单：供宿主 discover/求解/热重载 与开发预检脚本共用同一候选集。"""
+"""开发态本地插件白名单：供宿主 discover/求解/热重载共用同一候选集。"""
 
 from __future__ import annotations
 
@@ -12,18 +12,6 @@ from app.plugin.types import CORE_PLUGIN_NAME, PLUGIN_ID_TAG_PREFIX
 from app.utils import get_logger
 
 logger = get_logger("开发插件选择")
-
-
-def local_source_project_root(project_dir: Path | None) -> Path | None:
-    """从插件 _project_dir（通常为 src/）解析包含 pyproject.toml 的工程根目录。"""
-    if project_dir is None:
-        return None
-    resolved = project_dir.resolve()
-    if (resolved / "pyproject.toml").is_file():
-        return resolved
-    if resolved.name == "src" and (resolved.parent / "pyproject.toml").is_file():
-        return resolved.parent
-    return None
 
 
 def check_local_source_syntax(project_dir: Path, import_name: str) -> str | None:

@@ -1,5 +1,6 @@
 """联合解析保留禁用插件，并将目标宿主真实依赖写入 SDK 发行元数据。"""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zipfile import ZipFile
@@ -7,6 +8,8 @@ from zipfile import ZipFile
 import pytest
 from packaging.requirements import Requirement
 
+from app.plugin.errors import PluginError
+from app.plugin.types import PluginCodeDrift
 from app.plugin.uv import precheck
 
 
@@ -177,3 +180,70 @@ async def test_removed_local_plugin_stays_visible_without_becoming_remote_depend
     assert record._project_dir is None
     assert precheck.plugin_targets(registry.values()) == []
     assert registry.by_name("unpublished-local") is record
+
+
+def _write_local_project(path: Path, dependencies: list[str]) -> None:
+    path.mkdir(parents=True)
+    deps = ", ".join(f'"{dep}"' for dep in dependencies)
+    (path / "pyproject.toml").write_text(
+        f'[project]\nname = "{path.name}"\nversion = "1.0.0"\ndependencies = [{deps}]\n',
+        encoding="utf-8",
+    )
+
+
+def _local_plugin_record(
+    name: str, project_dir: Path | None, *, enabled: bool = False
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        info=SimpleNamespace(
+            plugin_name=name,
+            package_name="",
+            source="local",
+            enabled=enabled,
+            code_drift=PluginCodeDrift.NORMAL,
+        ),
+        _project_dir=project_dir,
+    )
+
+
+def test_dev_local_plugin_targets_isolate_invalid_candidates(monkeypatch, tmp_path):
+    """开发态坏本地候选只隔离自身，健康插件继续参与共享依赖求解。"""
+    healthy = tmp_path / "healthy"
+    no_sdk = tmp_path / "no-sdk"
+    bad_metadata = tmp_path / "bad-metadata"
+    no_pyproject = tmp_path / "no-pyproject"
+    _write_local_project(healthy, ["auto-mas-core>=5.0"])
+    _write_local_project(no_sdk, ["requests>=2"])
+    bad_metadata.mkdir()
+    (bad_metadata / "pyproject.toml").write_text(
+        '[project]\ndependencies = "not-a-list"\n', encoding="utf-8"
+    )
+    no_pyproject.mkdir()
+    monkeypatch.setenv("AUTO_MAS_ENV", "development")
+    records = [
+        _local_plugin_record("healthy-local", healthy / "src", enabled=True),
+        _local_plugin_record("bad-no-sdk", no_sdk / "src"),
+        _local_plugin_record("bad-metadata", bad_metadata / "src"),
+        _local_plugin_record("bad-no-pyproject", no_pyproject / "src"),
+        _local_plugin_record("bad-no-source", None),
+    ]
+    messages = []
+    sink = precheck.logger.add(messages.append, level="WARNING")
+    try:
+        targets = precheck.plugin_targets(records)
+    finally:
+        precheck.logger.remove(sink)
+    assert targets == [str(healthy.resolve())]
+    warnings = [str(message.record["message"]) for message in messages]
+    assert len(warnings) == 4
+    for name in ("bad-no-sdk", "bad-metadata", "bad-no-pyproject", "bad-no-source"):
+        assert any(name in warning for warning in warnings)
+
+
+def test_production_local_plugin_targets_reject_invalid_metadata(monkeypatch, tmp_path):
+    """生产环境不隔离坏本地候选，仍按原契约拒绝并报告原因。"""
+    no_sdk = tmp_path / "no-sdk"
+    _write_local_project(no_sdk, ["requests>=2"])
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    with pytest.raises(PluginError, match="插件未声明 SDK 依赖：bad-no-sdk"):
+        precheck.plugin_targets([_local_plugin_record("bad-no-sdk", no_sdk / "src")])
