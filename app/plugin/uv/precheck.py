@@ -260,40 +260,6 @@ async def locked_dependencies(
         return dependencies
 
 
-def _local_plugin_target(record) -> tuple[str | None, str | None]:
-    """返回本地源码插件的求解目标；无法求解时返回原因，已移除记录两者皆空。"""
-    plugin_name = record.info.plugin_name
-    if record._project_dir is None:
-        if record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED:
-            return None, None
-        return None, f"插件缺少本地源码：{plugin_name}"
-    path = record._project_dir
-    if not (path / "pyproject.toml").is_file():
-        path = path.parent
-    if not (path / "pyproject.toml").is_file():
-        return None, f"插件缺少发行元数据：{plugin_name}"
-    try:
-        project = tomllib.loads((path / "pyproject.toml").read_text(encoding="utf-8"))[
-            "project"
-        ]
-        if not isinstance(project, dict):
-            raise ValueError("project 必须是表")
-        requirements = project.get("dependencies", [])
-        if not isinstance(requirements, list) or not all(
-            isinstance(dep, str) for dep in requirements
-        ):
-            raise ValueError("project.dependencies 必须是字符串列表")
-        if any(
-            canonicalize_name(Requirement(dep).name)
-            == canonicalize_name(CORE_DISTRIBUTION_NAME)
-            for dep in requirements
-        ):
-            return str(path.resolve()), None
-        return None, f"插件未声明 SDK 依赖：{plugin_name}"
-    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
-        return None, f"插件发行元数据无效：{plugin_name}：{exc}"
-
-
 def plugin_targets(
     plugins: Iterable,
     *,
@@ -322,18 +288,33 @@ def plugin_targets(
         ):
             continue
         if record.info.source == "local":
-            target, invalid_reason = _local_plugin_target(record)
-            if invalid_reason is not None:
-                if is_development_environment():
-                    logger.warning(
-                        "本地开发插件 {} 未通过求解前元数据校验，已隔离本候选（不影响其他插件）：{}",
-                        record.info.plugin_name,
-                        invalid_reason,
-                    )
-                    continue
-                raise PluginError(invalid_reason)
-            if target is not None:
-                targets.append(target)
+            path = record._project_dir
+            if path is not None and not (path / "pyproject.toml").is_file():
+                path = path.parent
+            try:
+                if path is None:
+                    if record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED:
+                        continue
+                    raise ValueError("缺少本地源码")
+                project = tomllib.loads(
+                    (path / "pyproject.toml").read_text(encoding="utf-8")
+                )["project"]
+                if not isinstance(project, dict) or not isinstance(
+                    project.get("name"), str
+                ):
+                    raise ValueError("project.name 缺失或不是字符串")
+            except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+                if not is_development_environment():
+                    raise PluginError(
+                        f"本地插件 {record.info.plugin_name} 无法参与依赖求解：{exc}"
+                    ) from exc
+                logger.warning(
+                    "本地开发插件 {} 无法参与依赖求解，已隔离本候选：{}",
+                    record.info.plugin_name,
+                    exc,
+                )
+                continue
+            targets.append(str(path.resolve()))
         elif package:
             canon_pkg = canonicalize_name(package)
             if retry_specs and (spec := retry_specs.get(canon_pkg)):

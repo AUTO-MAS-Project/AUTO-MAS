@@ -182,11 +182,10 @@ async def test_removed_local_plugin_stays_visible_without_becoming_remote_depend
     assert registry.by_name("unpublished-local") is record
 
 
-def _write_local_project(path: Path, dependencies: list[str]) -> None:
+def _write_local_project(path: Path) -> None:
     path.mkdir(parents=True)
-    deps = ", ".join(f'"{dep}"' for dep in dependencies)
     (path / "pyproject.toml").write_text(
-        f'[project]\nname = "{path.name}"\nversion = "1.0.0"\ndependencies = [{deps}]\n',
+        f'[project]\nname = "{path.name}"\nversion = "1.0.0"\n',
         encoding="utf-8",
     )
 
@@ -207,23 +206,24 @@ def _local_plugin_record(
 
 
 def test_dev_local_plugin_targets_isolate_invalid_candidates(monkeypatch, tmp_path):
-    """开发态坏本地候选只隔离自身，健康插件继续参与共享依赖求解。"""
+    """开发态无法参与求解的本地候选只隔离自身，健康插件照常求解。"""
     healthy = tmp_path / "healthy"
-    no_sdk = tmp_path / "no-sdk"
-    bad_metadata = tmp_path / "bad-metadata"
+    bad_toml = tmp_path / "bad-toml"
+    missing_name = tmp_path / "missing-name"
     no_pyproject = tmp_path / "no-pyproject"
-    _write_local_project(healthy, ["auto-mas-core>=5.0"])
-    _write_local_project(no_sdk, ["requests>=2"])
-    bad_metadata.mkdir()
-    (bad_metadata / "pyproject.toml").write_text(
-        '[project]\ndependencies = "not-a-list"\n', encoding="utf-8"
+    _write_local_project(healthy)
+    bad_toml.mkdir()
+    (bad_toml / "pyproject.toml").write_text("[project\n", encoding="utf-8")
+    missing_name.mkdir()
+    (missing_name / "pyproject.toml").write_text(
+        '[project]\nversion = "1.0.0"\n', encoding="utf-8"
     )
     no_pyproject.mkdir()
     monkeypatch.setenv("AUTO_MAS_ENV", "development")
     records = [
         _local_plugin_record("healthy-local", healthy / "src", enabled=True),
-        _local_plugin_record("bad-no-sdk", no_sdk / "src"),
-        _local_plugin_record("bad-metadata", bad_metadata / "src"),
+        _local_plugin_record("bad-toml", bad_toml / "src"),
+        _local_plugin_record("bad-missing-name", missing_name / "src"),
         _local_plugin_record("bad-no-pyproject", no_pyproject / "src"),
         _local_plugin_record("bad-no-source", None),
     ]
@@ -236,14 +236,15 @@ def test_dev_local_plugin_targets_isolate_invalid_candidates(monkeypatch, tmp_pa
     assert targets == [str(healthy.resolve())]
     warnings = [str(message.record["message"]) for message in messages]
     assert len(warnings) == 4
-    for name in ("bad-no-sdk", "bad-metadata", "bad-no-pyproject", "bad-no-source"):
+    for name in ("bad-toml", "bad-missing-name", "bad-no-pyproject", "bad-no-source"):
         assert any(name in warning for warning in warnings)
 
 
 def test_production_local_plugin_targets_reject_invalid_metadata(monkeypatch, tmp_path):
-    """生产环境不隔离坏本地候选，仍按原契约拒绝并报告原因。"""
-    no_sdk = tmp_path / "no-sdk"
-    _write_local_project(no_sdk, ["requests>=2"])
+    """生产环境遇到无法参与求解的本地候选仍拒绝并报告原因。"""
+    bad = tmp_path / "bad-metadata"
+    bad.mkdir()
+    (bad / "pyproject.toml").write_text("[project\n", encoding="utf-8")
     monkeypatch.setenv("AUTO_MAS_ENV", "production")
-    with pytest.raises(PluginError, match="插件未声明 SDK 依赖：bad-no-sdk"):
-        precheck.plugin_targets([_local_plugin_record("bad-no-sdk", no_sdk / "src")])
+    with pytest.raises(PluginError, match="本地插件 bad-metadata 无法参与依赖求解"):
+        precheck.plugin_targets([_local_plugin_record("bad-metadata", bad / "src")])
