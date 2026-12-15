@@ -69,6 +69,9 @@ from app.core.local_control_auth import (
     authenticated_local_tool,
 )
 from app.core.plugin import Plugin
+from app.core.plugin.solver_input import (
+    build_online_solver_input as build_online_solver_input_snapshot,
+)
 from app.models.config import PluginMeta, PluginRecord
 from app.models.schema import (
     ComboBoxItem,
@@ -86,6 +89,10 @@ from app.plugin.base.script import FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginPrecheckError
 from app.plugin.http import PLUGIN_GATEWAY_PATH, PLUGIN_UI_PATH
 from app.plugin.runtime.issue_report import installed_issue_report_rules
+from app.plugin.runtime.solver_input import (
+    SolverInputError,
+    SolverInputRequest,
+)
 from app.plugin.types import (
     RESTRICTED_PLUGIN_NAMES,
     PluginState,
@@ -676,96 +683,31 @@ async def export_segmented_issue_report(
     )
 
 
-@_runtime.post("/solver-input", include_in_schema=False)
+@_runtime.post(
+    "/solver-input",
+    dependencies=[Depends(require_local_change_client)],
+    include_in_schema=False,
+)
 async def build_online_solver_input(
-    request: Request,
     body: dict[str, Any] = Body(default_factory=dict),
 ) -> JSONResponse:
     """在线构造与启动修复等价的联合求解输入及可展示插件条目（只读、仅本机客户端）。"""
-    import site as std_site
-    from importlib.metadata import PackageNotFoundError, version
-
-    from app.plugin.runtime.solver_input import (
-        CatalogDisplayRecord,
-        InstalledPluginRecord,
-        SolverInputError,
-        SolverInputRequest,
-        build_solver_input,
-    )
-
-    await require_local_change_client(request)
     try:
         solver_req = SolverInputRequest.model_validate(body)
     except ValidationError as exc:
+        logger.warning(f"求解输入请求参数无效，校验错误数：{exc.error_count()}")
         raise HTTPException(
             status_code=422,
-            detail={"code": "INVALID_INPUT", "message": str(exc)},
+            detail={"code": "INVALID_INPUT", "message": "求解输入请求参数无效"},
         ) from exc
 
-    # 在事件循环内原子快照内存状态，避免读取期间写锁阻塞或并发修改。
-    installed_records = [
-        InstalledPluginRecord(
-            plugin_name=rec.info.plugin_name,
-            package_name=canonicalize_name(rec.info.package_name)
-            if rec.info.package_name
-            else "",
-            version=rec.info.version,
-            source=rec.info.source,
-            enabled=rec.info.enabled,
-            code_drift=rec.info.code_drift.value,
-            import_name=rec.info.import_name,
-            requires_dist=tuple(rec.info.requires_dist),
-            requires=tuple(rec.info.requires),
-            display_name_i18n=dict(rec.info.display_name_i18n),
-            description_i18n=dict(rec.info.description_i18n),
-            tags_i18n={k: tuple(v) for k, v in rec.info.tags_i18n.items()},
-            config_types=tuple(sorted(v for v in rec.info.config_types.values() if v)),
-        )
-        for rec in Config.plugin_registry.values()
-    ]
-    catalog_display = [
-        CatalogDisplayRecord(
-            plugin_name=meta.info.plugin_name,
-            package_name=canonicalize_name(meta.info.package_name)
-            if meta.info.package_name
-            else "",
-            version=meta.info.version,
-            requires_dist=tuple(meta.info.requires_dist),
-            display_name_i18n=dict(meta.info.display_name_i18n),
-            description_i18n=dict(meta.info.description_i18n),
-            tags_i18n={k: tuple(v) for k, v in meta.info.tags_i18n.items()},
-        )
-        for meta in Config.plugin_catalog.values()
-    ]
-    preferred_mirror = (
-        None
-        if solver_req.sources is not None
-        else (Config.setting.uv.preferred_mirror or "")
-    )
-    legacy_plugins_site = Config.plugins_path / "pypi" / "site-packages"
-    host_sites = tuple(Path(p) for p in std_site.getsitepackages())
-
     try:
-        result = await asyncio.to_thread(
-            build_solver_input,
-            solver_req,
-            installed_records=installed_records,
-            catalog_display=catalog_display,
-            config_dir=Config.config_path,
-            legacy_plugins_site_dir=legacy_plugins_site,
-            repo_root=Config.source_path,
-            host_site_dirs=host_sites,
-            preferred_mirror=preferred_mirror,
-        )
+        result = await build_online_solver_input_snapshot(solver_req)
     except SolverInputError as exc:
         raise HTTPException(
             status_code=422,
             detail=exc.detail(),
         ) from exc
-    try:
-        result["baselineSdkVersion"] = version("auto-mas-core")
-    except PackageNotFoundError:
-        result["baselineSdkVersion"] = None
     return JSONResponse(content=result)
 
 

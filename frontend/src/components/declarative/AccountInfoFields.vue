@@ -64,6 +64,7 @@ const isDynamicRow = (row: DeclarativeHint[]) =>
 
 <style scoped>
 .account-info-preset {
+  container-type: inline-size;
   display: grid;
   gap: 24px;
 }

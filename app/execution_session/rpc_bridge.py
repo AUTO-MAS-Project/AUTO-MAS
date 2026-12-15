@@ -341,6 +341,7 @@ class Accounts:
         self.bridge = bridge
         self.user_type = user_type
         self.script_entry = script_entry
+        self._mounted_users: dict[str, UserEntry] = {}
 
     @asynccontextmanager
     async def open(self, user: TaskUserItem) -> AsyncIterator[UserEntry | None]:
@@ -389,14 +390,30 @@ class Accounts:
 
     @asynccontextmanager
     async def game(self, user: TaskUserItem) -> AsyncIterator[None]:
+        from app.config import config_manager
+
         from .games import mount_client
 
         uid = str(user.uid)
+        entry = self._mounted_users.get(uid)
+        if entry is None:
+            raise SessionUnavailable("账号快照尚未挂载")
         result = await self.bridge.call("acquire_user_game", uid=uid)
         if "unsupported" in result:
             raise SessionUnsupported(result["unsupported"])
         try:
-            await mount_client(result["game"])
+            game = result["game"]
+            await mount_client(game)
+            if game is not None and (
+                str(entry.game.game_id) != game["uid"]
+                or str(entry.game.device_id) != game["device_id"]
+            ):
+                # 逐号拿票前设备不一定已挂载，快照激活时引用可能回落为未绑定。
+                # 只用本次已授权的目标补齐分身内存配置，不回写宿主或提前占用设备。
+                async with config_manager.transaction():
+                    entry.game.game_id = game["uid"]
+                    entry.game.device_id = game["device_id"]
+                    await entry.commit()
             yield
         finally:
             await self.bridge.call("release_user_game", uid=uid)
@@ -436,10 +453,12 @@ class Accounts:
             from .changes import RuntimeChanges
 
             changes = RuntimeChanges(entry, uid, self.bridge)
+            self._mounted_users[uid] = entry
             yield entry
             if changes.failure:
                 raise changes.failure
         finally:
+            self._mounted_users.pop(uid, None)
             if users is not None and entry is not None:
                 if mounted and users.data.get(entry.uid) is entry:
                     users.data.pop(entry.uid, None)

@@ -66,7 +66,7 @@ async function pickPath(hint: DeclarativeHint) {
   <SectionCard
     v-if="pairs.length"
     variant="plain"
-    :title="i18n.config('info.script_hooks.label') ?? 'script_hooks'"
+    :title="i18n.config('info.script_hooks.label')"
     class="config-script-hooks"
   >
     <a-form layout="vertical" class="user-script-hooks">

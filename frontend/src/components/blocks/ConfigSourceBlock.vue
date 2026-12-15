@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { SectionCard } from '@/components/ui'
 import GeneralConfigModeSelector from '@/components/blocks/internal/GeneralConfigModeSelector.vue'
 import ConfigPageActions from '@/components/declarative/ConfigPageActions.vue'
+import '@/components/declarative/declarativeTypography.css'
 import type { ConfigModeOption } from '@/components/blocks/internal/configModeOptions'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
@@ -167,6 +168,7 @@ async function handleQuickConfigChange(value: boolean) {
   </template>
   <SectionCard
     v-else-if="!embedded && (modeOptions.length || quickOptions.length)"
+    class="config-info-section"
     variant="plain"
     :title="t('core.edit.configurationSource')"
   >

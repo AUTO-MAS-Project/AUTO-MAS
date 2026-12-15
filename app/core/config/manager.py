@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 from app.config import (
     ConfigCollection,
     ConfigEntry,
+    UiVisibility,
     config_manager,
 )
 from app.core.business_readiness import business_stage
@@ -79,6 +80,7 @@ from app.models.config import (
     UserEntry,
     Webhook,
 )
+from app.models.config.game_binding import AccountGameBinding, GameBindingOwner
 from app.models.schema import PlanComboxConsumer, ScriptStatusOverviewItem
 from app.models.script_access import entry_name, script_users
 from app.models.script_contracts import ScriptConfigHandler
@@ -178,6 +180,23 @@ def _script_config_access(entry_type: type):
                 return gate.active_call()
             break
     return nullcontext()
+
+
+def _should_inherit_parent_game(
+    script_config: ConfigEntry, user_config: ConfigEntry
+) -> bool:
+    if not (
+        isinstance(script_config, GameBindingOwner)
+        and isinstance(user_config, GameBindingOwner)
+        and isinstance(user_config.game, AccountGameBinding)
+        and script_config.game.game_id != "-"
+        and user_config.game.game_id == "-"
+        and script_config._ui_visibility("game", "game_id") != UiVisibility.HIDE
+        and user_config._ui_visibility("game", "game_id") != UiVisibility.HIDE
+    ):
+        return False
+    ref_spec = type(user_config)._cfg_ref_specs.get(("game", "game_id"))
+    return ref_spec is not None and "@parent" in ref_spec.allow_values
 
 
 async def _update_config_entry(entry: ConfigEntry, data: dict[str, Any]) -> None:
@@ -793,9 +812,15 @@ class AppConfig:
 
                 if native_defaults and payload is None:
                     payload = self._native_user_defaults(script_config)
+                explicit_game = isinstance(payload, dict) and "game" in payload
                 uid = users.add(user_class, payload=payload)
                 await users.commit()
                 config = users[uid]
+                if not explicit_game and _should_inherit_parent_game(
+                    script_config, config
+                ):
+                    config.game.game_id = "@parent"
+                    await config.commit()
         return uid, config
 
     async def flush(self) -> None:
