@@ -158,8 +158,11 @@ async def test_is_process_stopped_treats_unresolvable_target_with_readable_candi
     real_resolve = Path.resolve
 
     def fail_on_target(self: Path, strict: bool = False) -> Path:
+        # 模拟 Windows ntpath.realpath：strict=True 抛出 PermissionError，strict=False 返回未解析路径。
         if self == link_exe:
-            raise OSError("target path unavailable")
+            if strict:
+                raise PermissionError("access denied")
+            return self
         return real_resolve(self, strict=strict)
 
     monkeypatch.setattr(Path, "resolve", fail_on_target)
@@ -189,6 +192,12 @@ async def test_is_process_stopped_treats_unresolvable_target_with_readable_candi
         lambda _attrs: iter([(proc, {"name": "demo.exe", "exe": str(link_exe)})]),
     )
     assert await operations.is_process_running(link_exe) is True
+
+    # 正常不存在的可选文件（FileNotFoundError）仍可正常判停，不被拦截。
+    missing_exe = current / "missing.exe"
+    monkeypatch.setattr(operations, "iter_process_info", lambda _attrs: iter([]))
+    assert await operations.is_process_stopped(missing_exe, all_sessions=True) is True
+    assert await operations.is_process_stopped(missing_exe, all_sessions=False) is True
 
 
 def test_same_executable_path_preserves_platform_path_semantics(

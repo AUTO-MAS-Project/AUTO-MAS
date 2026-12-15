@@ -207,6 +207,14 @@ async def kill_process_by_pid(pid: int, *, kill_tree: bool = True) -> bool:
     return True
 
 
+def _resolve_path_for_scan(path: Path) -> Path:
+    """优先严格解析路径以暴露权限等错误；仅对不存在的可选路径降级非严格解析。"""
+    try:
+        return path.resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        return path.resolve(strict=False)
+
+
 def _path_variants(path: Path) -> tuple[Path, ...]:
     """同时保留原始路径与解析符号链接/Junction 后的路径。"""
     try:
@@ -237,7 +245,7 @@ async def _scan_processes_by_path(
             target_paths: set[Path] = {path}
             target_resolve_failed = False
             try:
-                target_paths.add(path.resolve(strict=False))
+                target_paths.add(_resolve_path_for_scan(path))
             except OSError:
                 target_resolve_failed = True
             target_names = {p.name.casefold() for p in target_paths}
@@ -257,7 +265,7 @@ async def _scan_processes_by_path(
                         uncertain_pids.append(proc.pid)
                         continue
                     try:
-                        resolved_candidate = candidate.resolve(strict=False)
+                        resolved_candidate = _resolve_path_for_scan(candidate)
                     except OSError:
                         uncertain_pids.append(proc.pid)
                         continue
