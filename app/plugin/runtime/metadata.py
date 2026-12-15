@@ -13,7 +13,7 @@ from email.message import Message
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
-from packaging.requirements import InvalidRequirement, Requirement
+from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
@@ -343,44 +343,7 @@ def validate_install_metadata(
     return str(actual)
 
 
-def local_plugin_sdk_mismatch(record: PluginRecord) -> str | None:
-    """本地插件生效的 SDK 依赖不兼容当前宿主时返回原因；未声明时放行。"""
-    import platform as std_platform
-
-    from app.plugin.runtime.core_version import current_core_version
-    from app.plugin.runtime.solver_input import (
-        build_marker_environment,
-        normalize_platform,
-        normalize_python_version,
-    )
-
-    host_version = Version(current_core_version())
-    marker_env = build_marker_environment(
-        normalize_python_version(std_platform.python_version()),
-        normalize_platform(None),
-    )
-    for raw in record.info.requires_dist:
-        try:
-            requirement = Requirement(raw)
-        except InvalidRequirement:
-            continue
-        if canonicalize_name(requirement.name) != canonicalize_name(
-            CORE_DISTRIBUTION_NAME
-        ):
-            continue
-        if requirement.marker is not None and not requirement.marker.evaluate(
-            marker_env
-        ):
-            continue
-        if requirement.specifier and not requirement.specifier.contains(
-            host_version, prereleases=True
-        ):
-            return f"SDK 依赖 {requirement} 与当前 SDK {host_version} 不兼容"
-    return None
-
-
 __all__ = [
-    "local_plugin_sdk_mismatch",
     "parse_to_plugin_meta",
     "parse_to_plugin_record",
     "validate_install_metadata",
