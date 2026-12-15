@@ -16,6 +16,82 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows 任务 
 
 
 @pytest.mark.asyncio
+async def test_script_restart_releases_exited_process_before_scope_closes():
+    """同一托管任务切换账号时释放旧实例，仍在运行的实例继续由任务回收。"""
+    import gc
+    import weakref
+
+    from app.utils.common.process.manager import ProcessManager
+    from app.utils.common.process.scope import TaskProcessScope, current_process_scope
+
+    scope = TaskProcessScope()
+    token = current_process_scope.set(scope)
+    manager = ProcessManager()
+    try:
+        await manager.open_process(sys._base_executable, "-I", "-c", "pass")
+        previous = weakref.ref(manager.process)
+        await asyncio.wait_for(manager.process.wait(), timeout=10)
+        await manager.open_process(
+            sys._base_executable, "-I", "-c", "import time; time.sleep(60)"
+        )
+        gc.collect()
+        assert previous() is None
+
+        running = manager.process
+        await manager.clear()
+        await scope.force_close()
+        await asyncio.wait_for(running.wait(), timeout=10)
+    finally:
+        current_process_scope.reset(token)
+        if not scope.closed:
+            await scope.force_close()
+
+
+@pytest.mark.asyncio
+async def test_fluxdown_releases_cli_processes_before_task_ends(tmp_path, monkeypatch):
+    """同一任务的状态查询与本地下载结束后，都不应继续持有 CLI 进程。"""
+    import gc
+    import weakref
+    from pathlib import Path
+
+    from app.utils.common import fluxdown_cli
+    from app.utils.common.process.scope import TaskProcessScope, current_process_scope
+
+    started = []
+
+    class ObservedScope(TaskProcessScope):
+        def track_started(self, process, **kwargs):
+            super().track_started(process, **kwargs)
+            started.append(weakref.ref(process))
+
+    # 用真实 Python 子进程代替外部 CLI，add 脚本按下载命令写出目标文件。
+    cli = Path(sys._base_executable)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(fluxdown_cli, "_local_cli_exe", lambda path: path)
+    (tmp_path / "add").write_text(
+        "from pathlib import Path\nPath('output').write_bytes(b'ok')\n",
+        encoding="utf-8",
+    )
+    scope = ObservedScope()
+    token = current_process_scope.set(scope)
+    try:
+        code, _ = await asyncio.to_thread(
+            fluxdown_cli._run_cli, cli, dict(os.environ), ["-I", "-c", "pass"]
+        )
+        assert code == 0
+        size, _ = await fluxdown_cli.fluxdown_download(
+            "https://example.test/file", tmp_path / "output", cli_exe=cli
+        )
+        assert size == 2
+        gc.collect()
+        assert len(started) == 2
+        assert all(ref() is None for ref in started)
+    finally:
+        current_process_scope.reset(token)
+        await scope.force_close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("launch_mode", "cleanup"),
     [
