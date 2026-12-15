@@ -445,6 +445,9 @@ describe('Runtime 启动与退出', () => {
     'wrong-version',
     'replacement',
     'developer-managed',
+    'same-handle-B',
+    'stale-A-terminal',
+    'replacement-PID-missing',
   ] as const)('仅安装版且有本代后端退出凭证才允许只关本地窗口（%s）', async scenario => {
     vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
     appState.isPackaged = scenario !== 'developer-managed'
@@ -457,6 +460,45 @@ describe('Runtime 启动与退出', () => {
     child.stdout.feed(helloLine.replace('"dev"', JSON.stringify(version)) + runningStateLine)
     expect(await startup).toEqual({ success: true })
     expect(spawnedArgs(2)).toEqual(expect.arrayContaining(['--mode', 'managed']))
+
+    if (
+      scenario === 'same-handle-B' ||
+      scenario === 'stale-A-terminal' ||
+      scenario === 'replacement-PID-missing'
+    ) {
+      child.stdout.feed(
+        line({
+          ...base,
+          type: 'state',
+          sequence: 6,
+          stage: 'backend.restart',
+          status: 'restarting',
+          message: 'Fixture: relaunch inside this Runtime',
+          details: {},
+        }) +
+          line({
+            ...base,
+            type: 'state',
+            sequence: 7,
+            stage: 'backend.run',
+            status: 'running',
+            message: 'Fixture: replacement ready',
+            details: {
+              baseUrl: 'http://127.0.0.1:36163',
+              ...(scenario === 'replacement-PID-missing' ? {} : { pid: 9002 }),
+            },
+          }) +
+          line({
+            ...base,
+            type: 'state',
+            sequence: 8,
+            stage: 'backend.run',
+            status: 'running',
+            message: 'Fixture: old status snapshot',
+            details: { baseUrl: 'http://127.0.0.1:36163', pid: 9001, commandId: operationId },
+          })
+      )
+    }
 
     if (scenario !== 'unknown') {
       child.stdout.feed(
@@ -471,13 +513,16 @@ describe('Runtime 启动与退出', () => {
           message: 'Fixture: exact backend exited',
           retryable: false,
           remediation: [],
-          details: { pid: scenario === 'wrong-pid' ? 7777 : 9001, exitCode: 1 },
+          details: {
+            pid: scenario === 'wrong-pid' ? 7777 : scenario === 'same-handle-B' ? 9002 : 9001,
+            exitCode: 1,
+          },
         })
       )
       expect(service.localWindowExitProof()).toBeUndefined()
     }
     child.close(50)
-    if (scenario === 'proof' || scenario === 'replacement') {
+    if (scenario === 'proof' || scenario === 'replacement' || scenario === 'same-handle-B') {
       await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
     } else {
       await new Promise<void>(resolve => setImmediate(resolve))
@@ -503,6 +548,98 @@ describe('Runtime 启动与退出', () => {
       expect(child.stdin.chunks).toHaveLength(0)
       expect(spawnMock).toHaveBeenCalledTimes(3)
     }
+  })
+
+  it.each([
+    'before-spawn',
+    'runtime-not-found',
+    'ambiguous-spawn',
+    'contradictory-preflight',
+    'unknown-supervisor',
+  ] as const)('仅有可核实的未启动事实才保留前次退出凭证（%s）', async scenario => {
+    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
+    appState.isPackaged = true
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    const pinnedHello = helloLine.replace('"dev"', '"v0.1.31"')
+    mockSpawn()
+    const service = createService()
+    const startup = service.startBackend()
+    const old = await passManagedPreparation()
+    old.stdout.feed(pinnedHello + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    old.stdout.feed(
+      line({
+        ...base,
+        type: 'result',
+        sequence: 9,
+        success: false,
+        code: 'BACKEND_EXITED_UNEXPECTEDLY',
+        stage: 'backend.run',
+        status: 'failed',
+        message: 'Fixture: original backend exited',
+        retryable: false,
+        remediation: [],
+        details: { pid: 9001, exitCode: 1 },
+      })
+    )
+    old.close(50)
+    await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
+    const previous = service.localWindowExitProof()!
+
+    const recovery = service.startBackend()
+    expect(service.reserveLocalWindowExit(previous)).toBe(false)
+    const newer = await passManagedPreparation(3)
+    expect(service.localWindowExitProof()).toBeUndefined()
+    if (scenario === 'runtime-not-found') {
+      newer.emit(
+        'error',
+        Object.assign(new Error('fixture: supervisor executable missing'), { code: 'ENOENT' })
+      )
+    } else {
+      newer.stdout.feed(pinnedHello)
+    }
+    if (scenario === 'contradictory-preflight') {
+      newer.stdout.feed(
+        line({
+          ...base,
+          type: 'state',
+          sequence: 3,
+          stage: 'backend.spawn',
+          status: 'starting_backend',
+          message: 'Fixture: a child has already been started',
+          details: {},
+        })
+      )
+    }
+    if (scenario !== 'unknown-supervisor' && scenario !== 'runtime-not-found') {
+      const ambiguous = scenario === 'ambiguous-spawn'
+      newer.stdout.feed(
+        line({
+          ...base,
+          type: 'result',
+          sequence: 9,
+          success: false,
+          code: ambiguous ? 'BACKEND_SPAWN_FAILED' : 'UNSUPPORTED_MODE',
+          stage: 'backend.spawn',
+          status: 'failed',
+          message: 'Fixture: failed Runtime launch',
+          retryable: false,
+          remediation: [],
+          details: ambiguous ? {} : { reason: 'deferred_start_unsupported' },
+        })
+      )
+    }
+    newer.close(50)
+    await expect(recovery).resolves.toMatchObject({ success: false })
+
+    if (scenario === 'before-spawn' || scenario === 'runtime-not-found') {
+      expect(service.localWindowExitProof()).toBe(previous)
+      expect(service.reserveLocalWindowExit(previous)).toBe(true)
+    } else {
+      expect(service.localWindowExitProof()).toBeUndefined()
+      expect(service.reserveLocalWindowExit(previous)).toBe(false)
+    }
+    expect(newer.stdin.chunks).toHaveLength(0)
   })
 
   it('旧前端轮询凭证不能关掉替换后的 Runtime', async () => {

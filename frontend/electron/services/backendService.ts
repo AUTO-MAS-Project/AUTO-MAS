@@ -619,15 +619,20 @@ export class BackendService {
     // 失败时组装成现有失败界面直接展示的整块文本。
     const stdoutLines: string[] = []
     const stderrLines: string[] = []
-    let resolveReady: (baseUrl: string, deferred: boolean, pid?: number) => void = () => undefined
+    let resolveReady: (baseUrl: string, deferred: boolean) => void = () => undefined
     let readyReported = false
-    const ready = new Promise<{ baseUrl: string; deferred: boolean; pid?: number }>(resolve => {
-      resolveReady = (baseUrl, deferred, pid) => resolve({ baseUrl, deferred, pid })
+    const ready = new Promise<{ baseUrl: string; deferred: boolean }>(resolve => {
+      resolveReady = (baseUrl, deferred) => resolve({ baseUrl, deferred })
     })
+    const child: { pid?: number; observedLaunch: boolean } = { observedLaunch: false }
 
     let handle: RuntimeSuperviseHandle
     const superviseStartedAt = performance.now()
     const generation = Symbol()
+    const previousProof =
+      this.latestSuperviseAttempt === this.reapedBackendAttempt
+        ? this.reapedBackendAttempt
+        : undefined
     this.latestSuperviseAttempt = generation
     this.reapedBackendAttempt = undefined
     try {
@@ -646,10 +651,24 @@ export class BackendService {
           pushBoundedLine(lines, event.message, RUNTIME_STARTUP_LOG_LINE_LIMIT)
         },
         onState: event => {
-          // 就绪的唯一判据是 backend.run 阶段进入 running 且带 baseUrl；其他阶段即便
-          // status 同名也不算，baseUrl 必须取自事件本身而不是自行假定端口。
-          if (event.stage !== 'backend.run' || event.status !== 'running') return
-          if (readyReported) return
+          const running = event.stage === 'backend.run' && event.status === 'running'
+          // 状态命令的回复是快照，不能把已退场的旧 PID 写回正在重拉的子进程。
+          if (event.details.commandId === undefined) {
+            if (
+              (event.stage === 'backend.restart' && event.status === 'restarting') ||
+              (event.stage === 'backend.spawn' && event.status === 'starting_backend')
+            ) {
+              child.observedLaunch = true
+              child.pid = undefined
+            } else if (running) {
+              const { pid } = event.details
+              child.observedLaunch = true
+              child.pid =
+                typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
+            }
+          }
+          // 就绪地址只采纳第一次合法 running；同一监督器后续报告的 PID 仍用于退出核验。
+          if (!running || readyReported) return
           const baseUrl = readRuntimeBaseUrl(event.details)
           if (!baseUrl) {
             logger.warn('Runtime 报告 backend.run running 但未携带 baseUrl，忽略该事件')
@@ -659,23 +678,28 @@ export class BackendService {
           logger.info(
             `[启动计时] 桌面/Runtime 报告后端就绪，阶段 ${(performance.now() - superviseStartedAt).toFixed(1)} ms`
           )
-          const { pid } = event.details
-          resolveReady(
-            baseUrl,
-            event.details.startupActivation === 'pending',
-            typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
-          )
+          resolveReady(baseUrl, event.details.startupActivation === 'pending')
         },
       })
       logger.info(
         `[启动计时] 桌面/Runtime 监督握手，阶段 ${(performance.now() - superviseStartedAt).toFixed(1)} ms`
       )
     } catch (error) {
-      // 握手阶段的失败（可执行文件缺失、spawn 被拒、协议不匹配、参数错误）都在这里收敛。
+      // RUNTIME_NOT_FOUND 来自本地可执行文件不存在或 spawn 的 ENOENT；
+      // 其他握手错误不证明没有启动后端。
+      if (
+        !child.observedLaunch &&
+        !client.hasActiveSessions &&
+        isRuntimeClientError(error) &&
+        error.code === 'RUNTIME_NOT_FOUND'
+      )
+        this.restoreEarlierLocalExitProof(generation, previousProof)
       return this.buildRuntimeStartFailure(error, stdoutLines, stderrLines)
     } finally {
       if (!client.hasActiveSessions) this.runtimeClients.delete(client)
     }
+    if (config.mode === 'managed')
+      this.observeManagedBackendExit(handle, generation, child, previousProof)
 
     // supervise 独立于一次性准备命令：即使仍在等待就绪，也只能通过 shutdown 请求收尾。
     const releaseStartup = () => {
@@ -713,7 +737,7 @@ export class BackendService {
     let outcome:
       | 'timeout'
       | 'cancelled'
-      | { baseUrl: string; deferred: boolean; pid?: number }
+      | { baseUrl: string; deferred: boolean }
       | { result: RuntimeRunResult }
       | { error: unknown }
     try {
@@ -799,8 +823,6 @@ export class BackendService {
         )
       }
       this.adoptRuntimeHandle(handle, generation, outcome.baseUrl)
-      if (config.mode === 'managed' && outcome.pid !== undefined)
-        this.recordReapedBackend(handle, generation, outcome.pid)
       if (outcome.deferred) {
         this.activationPending = operationEnv ? 'handoff' : 'normal'
         if (operationEnv) {
@@ -1065,30 +1087,54 @@ export class BackendService {
     this.watchAutomaticExit(handle, generation, baseUrl)
   }
 
-  private recordReapedBackend(
+  private restoreEarlierLocalExitProof(generation: symbol, previous?: symbol): void {
+    if (!previous || this.latestSuperviseAttempt !== generation) return
+    this.latestSuperviseAttempt = previous
+    this.reapedBackendAttempt = previous
+  }
+
+  private observeManagedBackendExit(
     handle: RuntimeSuperviseHandle,
     generation: symbol,
-    backendPid: number
+    child: Readonly<{ pid?: number; observedLaunch: boolean }>,
+    previous?: symbol
   ): void {
-    // 已核对的 Runtime v0.1.31 managed 结果来自其子进程 Exited 分支，
-    // 不是 Electron 在监督器突然消失时生成的 RUNTIME_EXITED_UNEXPECTEDLY。
     void handle.completion
       .then(async outcome => {
-        const { exitCode, pid } = outcome.result.details
+        // 只读固定版本的结构化结果；监督器意外消失或无法解析时不提供退出凭证。
         if (
           !/^v?0\.1\.31$/.test(outcome.hello.runtimeVersion) ||
           outcome.success ||
           outcome.protocolErrors.length ||
-          typeof outcome.exitCode !== 'number' ||
-          outcome.code !== 'BACKEND_EXITED_UNEXPECTEDLY' ||
-          outcome.result.stage !== 'backend.run' ||
-          pid !== backendPid ||
-          typeof exitCode !== 'number' ||
-          !Number.isSafeInteger(exitCode)
+          typeof outcome.exitCode !== 'number'
         )
           return
         await handle.closed
-        if (this.latestSuperviseAttempt === generation) this.reapedBackendAttempt = generation
+        if (this.latestSuperviseAttempt !== generation) return
+        const { exitCode, pid, field, reason } = outcome.result.details
+        if (
+          outcome.code === 'BACKEND_EXITED_UNEXPECTEDLY' &&
+          outcome.result.stage === 'backend.run' &&
+          child.pid !== undefined &&
+          pid === child.pid &&
+          typeof exitCode === 'number' &&
+          Number.isSafeInteger(exitCode)
+        ) {
+          // Runtime 已等待本次最新子进程退出；新代次必须重新询问用户。
+          this.reapedBackendAttempt = generation
+        } else if (
+          !child.observedLaunch &&
+          pid === undefined &&
+          outcome.result.stage === 'backend.spawn' &&
+          ((outcome.code === 'UNSUPPORTED_MODE' && reason === 'deferred_start_unsupported') ||
+            (outcome.code === 'ENVIRONMENT_BROKEN' &&
+              field === 'environment' &&
+              reason === 'read_failed'))
+        ) {
+          // v0.1.31 的能力检查和受管环境状态读取发生在 StartManaged 之前。
+          // 通用 BACKEND_SPAWN_FAILED 也可能在进程已创建后出现，不能用它恢复旧凭证。
+          this.restoreEarlierLocalExitProof(generation, previous)
+        }
       })
       .catch(() => {})
   }
