@@ -37,6 +37,8 @@ const statusText = computed(() => {
     return t('bootstrap.desktopSession.pendingReboot.waitingTitle')
   if (snapshot.value?.pendingReboot?.status === 'reboot_recheck_failed')
     return t('bootstrap.desktopSession.pendingReboot.failedTitle')
+  if (snapshot.value?.pendingReboot?.status === 'repair_interrupted')
+    return t('bootstrap.desktopSession.pendingReboot.interruptedTitle')
   if (blocked.value) return t('bootstrap.desktopSession.blocked')
   if (starting.value || snapshot.value?.state === 'connecting')
     return t('bootstrap.desktopSession.starting')

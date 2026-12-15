@@ -1,5 +1,6 @@
 """实际提权修复代码使用内存 Win32 替身，不访问主机服务或端口。"""
 
+import json
 import sys
 import time
 from contextlib import nullcontext
@@ -37,6 +38,9 @@ def helper(monkeypatch):
         decision="-commit",
         stops=0,
         ready=False,
+        pid=123,
+        created=1000.25,
+        process_type=16,
     )
     store = {}
     prefix = str(pending.__package__)
@@ -77,6 +81,7 @@ def helper(monkeypatch):
         SERVICE_START_PENDING=2,
         SERVICE_STOP_PENDING=3,
         SERVICE_RUNNING=4,
+        SERVICE_WIN32_OWN_PROCESS=16,
         SERVICE_DEMAND_START=3,
         SERVICE_DISABLED=4,
         SERVICE_NO_CHANGE=0xFFFFFFFF,
@@ -85,6 +90,11 @@ def helper(monkeypatch):
         CloseServiceHandle=lambda *_: None,
         QueryServiceConfig=lambda _: (0, state.start_type),
         QueryServiceStatus=lambda _: (0, state.service_state),
+        QueryServiceStatusEx=lambda _: {
+            "ServiceType": state.process_type,
+            "CurrentState": state.service_state,
+            "ProcessId": state.pid,
+        },
         ChangeServiceConfig=lambda _, _unused, value, *rest: setattr(
             state, "start_type", value
         ),
@@ -131,6 +141,10 @@ def helper(monkeypatch):
     repair = module_from_spec(spec)
     monkeypatch.setitem(sys.modules, name, repair)
     spec.loader.exec_module(repair)
+    repair.psutil = SimpleNamespace(
+        Process=lambda pid: SimpleNamespace(create_time=lambda: state.created),
+        Error=OSError,
+    )
     repair._machine_lock = lambda: nullcontext(True)
     repair.READY_WAIT_SECONDS = 0
     repair.time = SimpleNamespace(monotonic=time.monotonic, sleep=lambda _: None)
@@ -153,7 +167,7 @@ def helper(monkeypatch):
         lambda key, name, value, **_: store.__setitem__((key.path, name), value),
     )
     monkeypatch.setattr(pending, "_delete", delete)
-    monkeypatch.setattr(pending, "clear_orphan_boot_token", lambda: None)
+    monkeypatch.setattr(pending, "clear_unwritten_keys", lambda: None)
     monkeypatch.setattr(pending, "lsm_baseline", lambda: 100)
     return repair, state, store
 
@@ -240,9 +254,12 @@ def test_boot_state_ignores_local_file_and_requires_fresh_checks_after_reboot(
     repair.IS_ELEVATED = False
     record = pending.save("lsm_access_denied", _PLAN, (_LOCAL_RDP,), {})
     recorded = []
-    monkeypatch.setattr(
-        pending, "remember_resolved", lambda _, item: recorded.append(item.recordId)
-    )
+
+    def remember(_, item):
+        recorded.append(item.recordId)
+        return True
+
+    monkeypatch.setattr(pending, "remember_resolved", remember)
     local = pending._resolved_path(tmp_path)
     local.parent.mkdir(parents=True)
     local.write_text('{"recordId":"' + record.recordId + '"}')
@@ -303,7 +320,7 @@ def test_elevated_cleanup_requires_fresh_exact_record_and_plan(helper, case):
     repair, state, store = helper
     first = pending.save("lsm_access_denied", _PLAN, (_LOCAL_RDP,), {})
     if case == "new_record":
-        pending.clear()
+        pending.clear(first)
         current = pending.save("windows_pending_reboot", _PLAN, (_LOCAL_RDP,), {})
     else:
         current = first
@@ -336,16 +353,20 @@ def test_undo_only_reverts_values_still_owned_by_the_repair(helper, manual):
             pending.Change("term_service_disabled", 4, 3),
             pending.Change("term_service_started", 1, 4, 3),
         ),
-        {},
+        {"servicePid": state.pid, "serviceCreatedUs": 1000250000},
     )
     state.child, state.rdp, state.start_type, state.service_state = True, (0, 4), 3, 4
     if manual:
         state.rdp, state.start_type = (2, 4), 2
-    assert (
-        repair._undo_record(record)
-        and not state.child
-        and pending.load_record() is None
-    )
+    assert repair._undo_record(record) is not manual
+    assert not state.child
+    if manual:
+        # A changed start type is not permission to stop the service, nor proof it stopped.
+        assert [row.kind for row in pending.load_record().items] == [
+            "term_service_started"
+        ]
+    else:
+        assert pending.load_record() is None
     assert (state.rdp, state.start_type, state.service_state, state.stops) == (
         ((2, 4), 2, 4, 0) if manual else ((1, 4), 4, 1, 1)
     )
@@ -354,10 +375,15 @@ def test_undo_only_reverts_values_still_owned_by_the_repair(helper, manual):
 def test_undo_failure_preserves_remaining_items(helper):
     repair, state, _ = helper
     started = pending.Change("term_service_started", 1, 2, 3)
-    record = pending.save("term_service_pending", _PLAN, (_LOCAL_RDP, started), {})
+    record = pending.save(
+        "term_service_pending",
+        _PLAN,
+        (_LOCAL_RDP, started),
+        {"servicePid": state.pid, "serviceCreatedUs": 1000250000},
+    )
     state.rdp, state.start_type, state.service_state = (0, 4), 3, 2
 
-    def cannot_stop(_):
+    def cannot_stop(_, **kwargs):
         raise repair.RepairError("environment_restore_failed")
 
     repair._restore_stopped_service = cannot_stop
@@ -379,3 +405,143 @@ def test_after_reboot_undo_does_not_stop_a_service_owned_by_the_new_boot(helper)
     del store[pending._BOOT, "BootToken"]
     state.start_type, state.service_state = 3, 4
     assert repair._undo_record(record) and state.service_state == 4 and state.stops == 0
+
+
+@pytest.mark.parametrize("reboot", [False, True])
+def test_interrupted_repair_is_recoverable_and_never_accepted(
+    helper, monkeypatch, tmp_path, reboot
+):
+    repair, state, store = helper
+    # Snapshot persistent state between writes. A dead helper cannot run finally.
+    snapshots = []
+    original = repair._set_start_type
+
+    def snapshot(service, value):
+        if value == 3:
+            snapshots.append((store.copy(), vars(state).copy()))
+        original(service, value)
+
+    monkeypatch.setattr(repair, "_set_start_type", snapshot)
+    state.decision = "-cancel"
+    repair.probe = lambda **_: (failed(*_PLAN), 3389)
+    assert repair._run(1, "test", _PLAN, allow_preserve=True) == repair.ROLLED_BACK
+    assert not store
+    disk, machine = snapshots.pop()
+    store.update(disk)
+    vars(state).update(machine)
+    assert state.rdp == (0, 4) and not state.child
+    if reboot:
+        del store[pending._BOOT, "BootToken"]
+    record = pending.load_record()
+    assert record is not None
+    assert [item.kind for item in record.items] == [
+        "rdp_local_disabled",
+        "term_service_disabled",
+    ]
+    monkeypatch.setattr(
+        pending, "is_resolved", lambda *_: pytest.fail("not a committed repair")
+    )
+    for checks in ([_POLICY], failed(*_PLAN)):
+        assert repair.pending_status(tmp_path, checks)["status"] == "repair_interrupted"
+    assert repair.accepted_reboot_record(tmp_path) is None
+    assert (
+        repair._run(1, "test", _PLAN, resolved_id=record.recordId) == repair.NO_CHANGES
+    )
+    # Later edits to an untouched setting are outside the journal.
+    state.child = True
+    state.decision = "-commit"
+    assert repair._run(1, "test", frozenset(), undo_id=record.recordId) == 0
+    assert state.rdp == (1, 4) and state.child and not store
+
+
+@pytest.mark.parametrize("failure_at", [1, 2, 5])
+def test_write_ahead_or_commit_failure_rolls_back(helper, monkeypatch, failure_at):
+    repair, state, store = helper
+    state.decision = "-preserve"
+    checks = iter([failed(*_PLAN), [_POLICY, *failed("rdp_listener")]])
+    repair.probe = lambda **_: (next(checks), 3389)
+    monkeypatch.setattr(pending, "recent_lsm_access_denied", lambda *_: 101)
+    write = pending._set
+    attempts = []
+
+    def flush_failure(key, name, value, **kwargs):
+        if name == "Record":
+            attempts.append(json.loads(value))
+            if len(attempts) == failure_at:
+                if failure_at == 1:
+                    assert state.rdp == (1, 4)
+                if failure_at == 2:
+                    assert state.start_type == 4
+                raise OSError("cannot flush journal")
+        write(key, name, value, **kwargs)
+
+    monkeypatch.setattr(pending, "_set", flush_failure)
+    assert repair._run(1, "test", _PLAN, allow_preserve=True) == repair.ROLLED_BACK
+    assert len(attempts) == failure_at
+    assert not store and state.rdp == (1, 4) and not state.child
+    assert state.start_type == 4 and state.service_state == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["pending", "different_pid", "reused_pid", "shared", "same"]
+)
+def test_service_undo_requires_positive_instance_proof(
+    helper, tmp_path, monkeypatch, case
+):
+    repair, state, _ = helper
+    state.decision = "-preserve"
+    failures = failed("rdp_listener")
+    if case == "pending":
+        state.start_result = 2
+        failures += failed("term_service_not_running")
+    if case == "shared":
+        state.process_type = 32
+    checks = iter([failed(*_PLAN), [_POLICY, *failures]])
+    repair.probe = lambda **_: (next(checks), 3389)
+    monkeypatch.setattr(pending, "recent_lsm_access_denied", lambda *_: 101)
+    assert (
+        repair._run(1, "test", _PLAN, allow_preserve=True)
+        == repair.PRESERVED_PENDING_REBOOT
+    )
+    record = pending.load_record()
+    state.service_state = 4
+    if case == "different_pid":
+        state.pid += 1
+    if case == "reused_pid":
+        state.created += 10
+    state.decision = "-commit"
+    outcome = repair._run(1, "test", frozenset(), undo_id=record.recordId)
+    if case == "same":
+        assert outcome == 0 and state.stops == 1 and pending.load_record() is None
+        return
+    assert outcome == repair.UNDO_FAILED and state.stops == 0
+    remaining = pending.load_record()
+    assert [item.kind for item in remaining.items] == ["term_service_started"]
+    assert remaining.items[0].start_type == state.start_type == 4
+    checks = [_POLICY]
+    assert repair.pending_status(tmp_path, checks)["status"] == "repair_interrupted"
+    assert "term_service_not_restored" in {row["code"] for row in checks}
+    assert not repair._undo_record(remaining) and state.stops == 0
+    state.service_state = 1
+    assert repair._undo_record(remaining) and pending.load_record() is None
+
+
+def test_failed_non_elevated_receipt_is_reported_and_retried(helper, tmp_path):
+    repair, _, store = helper
+    repair.IS_ELEVATED = False
+    record = pending.save("lsm_access_denied", _PLAN, (_LOCAL_RDP,), {})
+    del store[pending._BOOT, "BootToken"]
+    blocked = tmp_path / "config"
+    blocked.write_bytes(b"not a directory")
+    checks = [_POLICY]
+    assert repair.pending_status(tmp_path, checks) is None
+    assert checks[-1][
+        "code"
+    ] == "reboot_receipt_failed" and not pending.failed_required(checks)
+    assert (
+        repair.accepted_reboot_record(tmp_path) is None
+        and pending.load_record() == record
+    )
+    blocked.unlink()
+    assert repair.pending_status(tmp_path, [_POLICY]) is None
+    assert repair.accepted_reboot_record(tmp_path) == record.recordId

@@ -1,5 +1,7 @@
 """保留设置前须核实本轮证据，Windows 重启后仍以实际复查为准。"""
 
+import json
+import sys
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -154,8 +156,6 @@ def test_unavailable_event_channel_does_not_look_like_empty_history(monkeypatch)
 
 @pytest.mark.parametrize("index", [0, 1, None])
 def test_only_cbs_or_windows_update_pending_keys_count(monkeypatch, index):
-    import sys
-
     opened = []
 
     def open_key(_, path, *rest):
@@ -241,6 +241,81 @@ def test_pending_write_failure_removes_both_partial_records(journal, monkeypatch
         ("delete", pending._RECORD, True),
         ("delete", pending._BOOT, False),
     ]
+
+
+@pytest.mark.parametrize("reboot", [False, True])
+def test_reopen_after_key_creation_without_any_value(monkeypatch, reboot):
+    # Simulate a new helper loading the hive, not an exception in save().
+    disk = {pending._RECORD: {}}
+    if not reboot:
+        disk[pending._BOOT] = {"BootToken": "a" * 32}
+
+    def open_key(_, path, *args):
+        if path not in disk:
+            raise FileNotFoundError
+        return nullcontext(disk[path])
+
+    def read(key, name):
+        if name not in key:
+            raise FileNotFoundError
+        return key[name], 1
+
+    monkeypatch.setitem(
+        sys.modules,
+        "winreg",
+        SimpleNamespace(
+            HKEY_LOCAL_MACHINE=object(),
+            REG_SZ=1,
+            KEY_READ=1,
+            KEY_WOW64_64KEY=256,
+            OpenKey=open_key,
+            QueryInfoKey=lambda key: (0, len(key), 0),
+            QueryValueEx=read,
+        ),
+    )
+    monkeypatch.setattr(pending, "_assert_admin_key", lambda _: None)
+    monkeypatch.setattr(pending, "_delete", lambda path, **_: disk.pop(path))
+    assert pending.load_record() is None
+    pending.clear_unwritten_keys()
+    assert not disk
+
+    # Legacy empty keys, malformed records and bad ACLs must fail closed.
+    disk[pending._LEGACY] = {}
+    with pytest.raises(FileNotFoundError):
+        pending.load_record()
+    disk.clear()
+    disk[pending._RECORD] = {"Record": "{"}
+    with pytest.raises(pending.PendingStateError):
+        pending.load_record()
+    with pytest.raises(pending.PendingStateError):
+        pending.clear_unwritten_keys()
+    disk[pending._RECORD] = {}
+
+    def bad_acl(key):
+        raise pending.PendingStateError("invalid ACL")
+
+    monkeypatch.setattr(pending, "_assert_admin_key", bad_acl)
+    with pytest.raises(pending.PendingStateError):
+        pending.load_record()
+    with pytest.raises(pending.PendingStateError):
+        pending.clear_unwritten_keys()
+    assert pending._RECORD in disk
+
+
+def test_legacy_record_remains_readable_and_can_be_retired(journal):
+    disk, _ = journal
+    current = pending.save("lsm_access_denied", _CHANGES, _WRITES, {})
+    obj = json.loads(disk[pending._RECORD, "Record"])
+    obj["version"] = 1
+    disk[pending._LEGACY, "Record"] = json.dumps(obj)
+    with pytest.raises(pending.PendingStateError):
+        pending.load_record()
+    del disk[pending._RECORD, "Record"]
+    record = pending.load_record()
+    assert record.version == 1 and record.recordId == current.recordId
+    assert pending.same_boot(record) and not record.interrupted
+    pending.clear(record)
+    assert not disk
 
 
 @pytest.mark.parametrize(

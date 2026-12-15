@@ -318,6 +318,7 @@ def test_environment_repair_finishes_before_connection(
     [
         ("pending_reboot", "environment_reboot_required"),
         ("reboot_recheck_failed", "environment_reboot_recheck_failed"),
+        ("repair_interrupted", "environment_repair_interrupted"),
     ],
 )
 def test_waiting_windows_reboot_blocks_retry_and_connect(

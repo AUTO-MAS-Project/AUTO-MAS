@@ -290,6 +290,28 @@ it.each([
   expect(finish).toHaveBeenCalledExactlyOnceWith({ outcome })
 })
 
+it('中断的修复即使实时检测正常也只能撤销，撤销失败后可重试', async () => {
+  const record = { ...rebootRecord, status: 'repair_interrupted', reason: 'repair_interrupted' }
+  const requests = diagnosticsFetch(body =>
+    body.undoRepair
+      ? { code: 'environment_undo_failed' }
+      : { checks: [ready], repairPlan, logFolder, pendingReboot: record }
+  )
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  await service.check()
+  await expect(service.repair([...repairPlan], true)).resolves.toBe('environment_changed')
+  await expect(
+    service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
+  ).resolves.toEqual({ code: 'environment_repair_interrupted', queues: [] })
+  await expect(service.undoRepair(record.recordId)).resolves.toBe('environment_undo_failed')
+  expect(requests).toEqual([{}, { undoRepair: record.recordId }, {}])
+  expect(service.snapshot).toMatchObject({
+    pendingReboot: record,
+    state: 'blocked',
+    repairPlan: [],
+  })
+})
+
 it('保留后重开与重检不重修，重启复查失败与通过按宿主结果更新', async () => {
   let status: 'pending_reboot' | 'reboot_recheck_failed' | undefined
   let rebooted = false

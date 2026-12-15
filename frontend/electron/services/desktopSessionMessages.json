@@ -175,6 +175,7 @@
       "environment_recheck_failed": "修复后仍有检测项未通过。已尝试恢复原设置，请导出分身日志并联系开发者。",
       "environment_reboot_required": "请先手动重启 Windows，再检测桌面分身环境。",
       "environment_reboot_recheck_failed": "重启后仍有检测项未通过，请查看具体结果或导出分身日志。",
+      "environment_repair_interrupted": "请先点「撤销本轮修复」恢复原设置，再重新检测。重启本身不会完成撤销。",
       "environment_undo_failed": "未能完整撤销本轮修复。未还原的项目仍可重试，请导出日志查看详情。"
     },
     "diagnostics": {
@@ -220,6 +221,8 @@
       "microsoft_internet_unknown": "Windows 无法确定联网状态，微软账户的密码验证可能受影响。",
       "account_source_active_directory": "Windows 账户：Active Directory",
       "account_source_entra": "Windows 账户：Microsoft Entra ID",
+      "term_service_not_restored": "无法确认远程桌面服务 (TermService) 已恢复为停止状态。为避免误停其他实例，请在服务停止或 Windows 重启后重试撤销。",
+      "reboot_receipt_failed": "重启后复查已通过，但无法保存验收记录。请检查配置目录的写入权限后重新检测，或以管理员身份重新检测。",
       "rdp_home_listener": "未检测到普通 RDP 监听。Windows 家庭版仍可尝试原生子会话连接。"
     },
     "repairTitle": "修复桌面分身环境",
@@ -253,6 +256,7 @@
       "allowPreserve": "符合条件时保留设置，等我手动重启",
       "undo": "撤销本轮修复",
       "undoTitle": "撤销桌面分身环境修复",
+      "interruptedTitle": "上次修复或撤销未完成",
       "undoConfirm": "需要管理员权限。只还原本轮修复后未被改动的设置，不覆盖你之后的修改。"
     }
   },
@@ -432,6 +436,7 @@
       "environment_recheck_failed": "Some checks still failed after repair. Restoration was attempted. Export the desktop session logs and contact the developers.",
       "environment_reboot_required": "Restart Windows manually before checking the desktop session environment again.",
       "environment_reboot_recheck_failed": "Some checks still failed after the restart. Review the results or export the desktop session logs.",
+      "environment_repair_interrupted": "Select Undo this repair to restore the original settings, then run the checks again. Restarting alone will not finish the undo.",
       "environment_undo_failed": "The repair could not be fully undone. You can retry the remaining changes. Export the logs for details."
     },
     "diagnostics": {
@@ -477,6 +482,8 @@
       "microsoft_internet_unknown": "Windows could not determine internet connectivity. This may affect Microsoft account password verification.",
       "account_source_active_directory": "Windows account: Active Directory",
       "account_source_entra": "Windows account: Microsoft Entra ID",
+      "term_service_not_restored": "Could not confirm that Remote Desktop Services (TermService) stopped. To avoid stopping another instance, retry the undo after the service stops or Windows restarts.",
+      "reboot_receipt_failed": "The checks passed after the restart, but the result could not be saved. Check write access to the configuration folder and run the checks again, or run them as an administrator.",
       "rdp_home_listener": "No standard RDP listener was detected. Windows Home can still attempt a native child session connection."
     },
     "repairTitle": "Repair desktop session environment",
@@ -510,6 +517,7 @@
       "allowPreserve": "If eligible, keep the settings until I restart Windows",
       "undo": "Undo this repair",
       "undoTitle": "Undo the desktop session repair",
+      "interruptedTitle": "Repair or undo incomplete",
       "undoConfirm": "Administrator permission is required. Only settings that still match this repair will be restored. Later changes are kept."
     }
   },
@@ -689,6 +697,7 @@
       "environment_recheck_failed": "修復後もチェックに失敗しました。元の設定への復元を試みました。ログをエクスポートして開発者に連絡してください。",
       "environment_reboot_required": "Windows を手動で再起動してから、デスクトップ分身の環境を再チェックしてください。",
       "environment_reboot_recheck_failed": "再起動後も一部のチェックに失敗しました。結果を確認するか、分身のログをエクスポートしてください。",
+      "environment_repair_interrupted": "まず今回の修復を取り消して元の設定に戻し、再チェックしてください。再起動だけでは取り消しは完了しません。",
       "environment_undo_failed": "修復を完全には元に戻せませんでした。残った項目は再試行できます。詳細はログを確認してください。"
     },
     "diagnostics": {
@@ -734,6 +743,8 @@
       "microsoft_internet_unknown": "Windows はインターネット接続を確認できませんでした。Microsoft アカウントのパスワード認証に影響することがあります。",
       "account_source_active_directory": "Windows アカウント：Active Directory",
       "account_source_entra": "Windows アカウント：Microsoft Entra ID",
+      "term_service_not_restored": "リモート デスクトップ サービス (TermService) が停止したことを確認できません。別のインスタンスを停止しないよう、サービスの停止後または Windows の再起動後に取り消しを再試行してください。",
+      "reboot_receipt_failed": "再起動後のチェックには合格しましたが、結果を保存できませんでした。設定フォルダーの書き込み権限を確認して再チェックするか、管理者として再チェックしてください。",
       "rdp_home_listener": "通常の RDP リスナーが見つかりません。Windows Home でもネイティブの子セッション接続を試行できます。"
     },
     "repairTitle": "デスクトップセッション環境の修復",
@@ -767,6 +778,7 @@
       "allowPreserve": "条件を満たす場合は設定を保持し、手動で Windows を再起動する",
       "undo": "今回の修復を元に戻す",
       "undoTitle": "デスクトップ分身の環境修復を元に戻す",
+      "interruptedTitle": "前回の修復または取り消しが未完了です",
       "undoConfirm": "管理者権限が必要です。今回の修復後に変更されていない設定だけを元に戻します。"
     }
   },
@@ -946,6 +958,7 @@
       "environment_recheck_failed": "修復後仍有檢測項未透過。已嘗試恢復原設定，請匯出分身日誌並聯系開發者。",
       "environment_reboot_required": "請先手動重新啟動 Windows，再檢查桌面分身環境。",
       "environment_reboot_recheck_failed": "重新啟動後仍有項目未通過檢查，請查看結果或匯出分身記錄。",
+      "environment_repair_interrupted": "請先復原本次修復以還原原始設定，再重新檢查。只重新啟動並不會完成復原。",
       "environment_undo_failed": "無法完整復原本次修復。尚未還原的項目可以重試，詳細資料請匯出記錄。"
     },
     "diagnostics": {
@@ -991,6 +1004,8 @@
       "microsoft_internet_unknown": "Windows 無法確定聯網狀態，微軟賬戶的密碼驗證可能受影響。",
       "account_source_active_directory": "Windows 賬戶：Active Directory",
       "account_source_entra": "Windows 賬戶：Microsoft Entra ID",
+      "term_service_not_restored": "無法確認遠端桌面服務 (TermService) 已恢復為停止狀態。為避免誤停其他執行個體，請在服務停止或 Windows 重新啟動後重試復原。",
+      "reboot_receipt_failed": "重新啟動後已通過檢查，但無法儲存驗收記錄。請確認設定資料夾的寫入權限後重新檢查，或以系統管理員身分重新檢查。",
       "rdp_home_listener": "未檢測到普通 RDP 監聽。Windows 家庭版仍可嘗試原生子會話連線。"
     },
     "repairTitle": "修復桌面分身環境",
@@ -1024,6 +1039,7 @@
       "allowPreserve": "符合條件時保留設定，等我手動重新啟動 Windows",
       "undo": "復原本次修復",
       "undoTitle": "復原桌面分身環境修復",
+      "interruptedTitle": "上次修復或復原尚未完成",
       "undoConfirm": "需要系統管理員權限。只會還原本次修復後未變更的設定，不會覆蓋你後來的變更。"
     }
   },
@@ -1203,6 +1219,7 @@
       "environment_recheck_failed": "Einige Kontrollen nach der Reparatur noch fehlgeschlagen. Wiederherstellung wurde versucht. Exportieren Sie die Desktop-Sitzungsprotokolle und kontaktieren Sie die Entwickler.",
       "environment_reboot_required": "Starten Sie zuerst Windows manuell neu und prüfen Sie danach die Umgebung erneut.",
       "environment_reboot_recheck_failed": "Einige Prüfungen schlugen auch nach dem Neustart fehl. Prüfen Sie die Ergebnisse oder exportieren Sie die Protokolle der Desktop-Sitzung.",
+      "environment_repair_interrupted": "Machen Sie zuerst die Reparatur rückgängig und prüfen Sie die Umgebung erneut. Ein Neustart allein stellt die Einstellungen nicht wieder her.",
       "environment_undo_failed": "Die Reparatur konnte nicht vollständig rückgängig gemacht werden. Sie können es für die verbleibenden Einstellungen erneut versuchen. Details stehen in den Protokollen."
     },
     "diagnostics": {
@@ -1248,6 +1265,8 @@
       "microsoft_internet_unknown": "Windows konnte keine Internet-Konnektivität feststellen. Dies kann Microsoft Account Password Verifikation beeinflussen.",
       "account_source_active_directory": "Windows-Konto: Active Directory",
       "account_source_entra": "Windows-Konto: Microsoft Entra ID",
+      "term_service_not_restored": "Es ist unklar, ob die Remotedesktopdienste (TermService) beendet wurden. Um keine andere Instanz zu beenden, versuchen Sie die Wiederherstellung erst nach dem Beenden des Dienstes oder einem Windows-Neustart erneut.",
+      "reboot_receipt_failed": "Die Prüfung nach dem Neustart war erfolgreich, das Ergebnis konnte aber nicht gespeichert werden. Prüfen Sie den Schreibzugriff auf den Konfigurationsordner und wiederholen Sie die Prüfung oder führen Sie sie als Administrator aus.",
       "rdp_home_listener": "Es wurde kein Standard-RDP-Hörer erkannt. Windows Home kann immer noch eine native Kind-Sitzungsverbindung versuchen."
     },
     "repairTitle": "Desktop-Sitzungsumgebung reparieren",
@@ -1281,6 +1300,7 @@
       "allowPreserve": "Wenn möglich, Einstellungen bis zu meinem manuellen Windows-Neustart beibehalten",
       "undo": "Diese Reparatur rückgängig machen",
       "undoTitle": "Reparatur der Desktop-Sitzung rückgängig machen",
+      "interruptedTitle": "Reparatur oder Wiederherstellung nicht abgeschlossen",
       "undoConfirm": "Administratorrechte sind erforderlich. Nur Einstellungen, die noch dieser Reparatur entsprechen, werden zurückgesetzt. Spätere Änderungen bleiben erhalten."
     }
   },
@@ -1460,6 +1480,7 @@
       "environment_recheck_failed": "Vissa kontroller misslyckades fortfarande efter reparation. Återställning försökte. Exportera skrivbordssessionens loggar och kontakta utvecklarna.",
       "environment_reboot_required": "Starta om Windows manuellt innan du kontrollerar skrivbordssessionens miljö igen.",
       "environment_reboot_recheck_failed": "Några kontroller misslyckades även efter omstarten. Granska resultaten eller exportera skrivbordssessionens loggar.",
+      "environment_repair_interrupted": "Ångra först reparationen för att återställa inställningarna och kör sedan kontrollen igen. Det räcker inte att starta om.",
       "environment_undo_failed": "Det gick inte att ångra hela reparationen. Du kan försöka igen för de återstående inställningarna. Mer information finns i loggarna."
     },
     "diagnostics": {
@@ -1505,6 +1526,8 @@
       "microsoft_internet_unknown": "Windows kan inte bestämma internetanslutning. Detta kan påverka Microsoft-konto lösenordsverifiering.",
       "account_source_active_directory": "Windows-konto: Aktiv katalog",
       "account_source_entra": "Windows-konto: Microsoft Entra ID",
+      "term_service_not_restored": "Det gick inte att bekräfta att fjärrskrivbordstjänsten (TermService) har stoppats. Försök ångra igen när tjänsten har stoppats eller Windows har startats om, så att ingen annan instans stoppas.",
+      "reboot_receipt_failed": "Kontrollen efter omstarten godkändes, men resultatet kunde inte sparas. Kontrollera skrivbehörigheten till konfigurationsmappen och kör kontrollen igen, eller kör den som administratör.",
       "rdp_home_listener": "Ingen vanlig RDP-lyssnare upptäcktes. Windows Home kan fortfarande försöka en infödd barnsessionsanslutning."
     },
     "repairTitle": "Reparera skrivbordssessionens miljö",
@@ -1538,6 +1561,7 @@
       "allowPreserve": "Behåll inställningarna om villkoren är uppfyllda tills jag startar om Windows manuellt",
       "undo": "Ångra den här reparationen",
       "undoTitle": "Ångra reparationen av skrivbordssessionen",
+      "interruptedTitle": "Reparationen eller återställningen slutfördes inte",
       "undoConfirm": "Administratörsbehörighet krävs. Bara inställningar som fortfarande motsvarar reparationen återställs. Senare ändringar behålls."
     }
   }

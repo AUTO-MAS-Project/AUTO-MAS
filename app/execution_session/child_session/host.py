@@ -241,6 +241,8 @@ class Host:
 
     @staticmethod
     def pending_code(pending: dict) -> str:
+        if pending["status"] == "repair_interrupted":
+            return "environment_repair_interrupted"
         return (
             "environment_reboot_required"
             if pending["status"] == "pending_reboot"

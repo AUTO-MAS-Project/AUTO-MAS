@@ -390,7 +390,9 @@ export class DesktopSessionService {
           : 'desktop_session_failed'
       if (connecting && !attached) {
         const needsRecheck =
-          code === 'environment_reboot_required' || code === 'environment_reboot_recheck_failed'
+          code === 'environment_reboot_required' ||
+          code === 'environment_reboot_recheck_failed' ||
+          code === 'environment_repair_interrupted'
         operation?.finish({
           outcome: signal.aborted ? 'cancelled' : 'failure',
           reason_kind: signal.aborted ? 'none' : needsRecheck ? 'environment' : 'connection',
