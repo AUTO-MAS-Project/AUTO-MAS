@@ -409,8 +409,11 @@ const electronAPI = {
     return () => ipcRenderer.removeListener('desktop-session:prompt', listener)
   },
   desktopSessionRepair: (
-    plan: import('./services/desktopSessionProtocol').DesktopSessionRepair[]
-  ) => ipcRenderer.invoke('desktop-session:repair', plan),
+    plan: import('./services/desktopSessionProtocol').DesktopSessionRepair[],
+    allowPreservePendingReboot = false
+  ) => ipcRenderer.invoke('desktop-session:repair', plan, allowPreservePendingReboot),
+  desktopSessionUndoRepair: (recordId: string) =>
+    ipcRenderer.invoke('desktop-session:undo-repair', recordId),
   desktopSessionExportLogs: () => ipcRenderer.invoke('desktop-session:export-logs'),
   desktopSessionPending: () => ipcRenderer.invoke('desktop-session:pending'),
   desktopSessionStart: (

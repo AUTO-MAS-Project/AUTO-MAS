@@ -40,7 +40,7 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `virtual_display_action_finished` | 虚拟显示器检查、拆除与用户选择 | `action` |
 | `virtual_display_prompt_answered` | 显示器恢复提示的用户选择 | `choice` |
 | `desktop_session_connection_finished` | 桌面分身连接结果 | `reason_kind` |
-| `desktop_session_environment_repair_finished` | 桌面分身环境修复与复查结果 | `outcome` / 耗时桶 |
+| `desktop_session_environment_repair_finished` | 桌面分身环境修复与复查结果：当场通过为 `success`，保留设置等待系统重启为 `partial`，取消提权为 `cancelled`，回滚或失败为 `failure` | `outcome` / 耗时桶 |
 
 ### 2. 脚本、任务、队列、计划与插件
 

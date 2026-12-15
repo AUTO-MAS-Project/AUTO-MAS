@@ -529,7 +529,11 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   desktopSessionGetPrompt?: () => Promise<DesktopSessionPrompt | null>
   desktopSessionRespondToPrompt?: (id: number, action: DesktopSessionPromptAction) => Promise<void>
   onDesktopSessionPrompt?: (callback: () => void) => () => void
-  desktopSessionRepair?: (plan: DesktopSessionRepair[]) => Promise<string | undefined>
+  desktopSessionRepair?: (
+    plan: DesktopSessionRepair[],
+    allowPreservePendingReboot?: boolean
+  ) => Promise<string | undefined>
+  desktopSessionUndoRepair?: (recordId: string) => Promise<string | undefined>
   desktopSessionExportLogs?: () => Promise<boolean>
   desktopSessionPending?: () => Promise<DesktopSessionPendingRequest | null>
   desktopSessionStart?: (request: DesktopSessionStartRequest) => Promise<DesktopSessionStartResult>

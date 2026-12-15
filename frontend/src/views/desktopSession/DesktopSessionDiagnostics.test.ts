@@ -1,0 +1,144 @@
+// @vitest-environment vue-client
+import { afterEach, expect, it, vi } from 'vite-plus/test'
+import { defineComponent, h, nextTick, shallowRef } from 'vue'
+import { fire, testView } from '../../../tests/vueRenderer'
+import type { DesktopSessionSnapshot } from '../../../electron/services/desktopSessionProtocol'
+import DesktopSessionDiagnostics from './DesktopSessionDiagnostics.vue'
+
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
+vi.mock('ant-design-vue', () => ({ message: { error: vi.fn() } }))
+vi.mock('@/components/ui', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    AppModal: defineComponent({
+      props: { open: Boolean },
+      setup:
+        (props, { slots }) =>
+        () =>
+          props.open ? h('modal', slots.default?.()) : null,
+    }),
+  }
+})
+
+const snapshot: DesktopSessionSnapshot = {
+  state: 'blocked',
+  windowState: 'visible',
+  checks: [{ code: 'rdp_listener', value: null, ok: false, required: true }],
+  repairPlan: ['rdp_local_disabled'],
+  busy: false,
+  executing: false,
+}
+const prefix = 'bootstrap.desktopSession.'
+const label = (key: string) => prefix + key
+const repair = vi.fn(async () => undefined)
+const undo = vi.fn(async () => undefined)
+const exportLogs = vi.fn(async () => true)
+
+function mountDiagnostics(current = snapshot) {
+  vi.stubGlobal('window', {
+    electronAPI: {
+      desktopSessionRepair: repair,
+      desktopSessionUndoRepair: undo,
+      desktopSessionExportLogs: exportLogs,
+    },
+  })
+  const data = shallowRef(current)
+  const confirming = shallowRef(false)
+  const repairing = shallowRef(false)
+  const view = testView(
+    defineComponent({
+      setup: () => () =>
+        h(DesktopSessionDiagnostics, {
+          snapshot: data.value,
+          blocked: true,
+          checking: false,
+          starting: false,
+          confirming: confirming.value,
+          repairing: repairing.value,
+          'onUpdate:confirming': value => (confirming.value = value),
+          'onUpdate:repairing': value => (repairing.value = value),
+        }),
+    })
+  )
+  view.stub({
+    'a-alert': 'alert',
+    'a-button': 'button',
+    'a-checkbox': 'checkbox',
+    'a-flex': 'flex',
+    'a-typography-text': 'text',
+  })
+  view.mount()
+  return { ...view, data }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+
+it('每次打开修复确认框都默认不保留，只有本次勾选才发送 true', async () => {
+  const view = mountDiagnostics()
+  const tryRepair = () => fire(view.find('button', label('tryRepair'))!, 'onClick')
+  const checkbox = () => view.find('checkbox', label('pendingReboot.allowPreserve'))!
+  try {
+    await tryRepair()
+    expect(checkbox().props.checked).toBe(false)
+    await fire(checkbox(), 'onUpdate:checked', true)
+    expect(checkbox().props.checked).toBe(true)
+    await fire(view.find('modal')!, 'onCancel')
+    expect(repair).not.toHaveBeenCalled()
+
+    await tryRepair()
+    expect(checkbox().props.checked).toBe(false)
+    await fire(view.find('modal')!, 'onOk')
+    expect(repair).toHaveBeenCalledExactlyOnceWith(snapshot.repairPlan, false)
+
+    await tryRepair()
+    await fire(checkbox(), 'onUpdate:checked', true)
+    await fire(view.find('modal')!, 'onOk')
+    expect(repair).toHaveBeenLastCalledWith(snapshot.repairPlan, true)
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('等待重启时不显示再次修复，重启复查失败显示具体项与导出，可确认撤销当前记录', async () => {
+  const pending = {
+    status: 'pending_reboot' as const,
+    recordId: 'current-repair',
+    reason: 'windows_pending_reboot' as const,
+    changes: snapshot.repairPlan!,
+    createdAt: '2026-12-15T07:30:00Z',
+    canUndo: true,
+  }
+  const view = mountDiagnostics({ ...snapshot, pendingReboot: pending })
+  try {
+    expect(view.find('alert')?.props.message).toBe(label('pendingReboot.waitingTitle'))
+    expect(view.find('button', label('tryRepair'))).toBeUndefined()
+
+    view.data.value = {
+      ...snapshot,
+      pendingReboot: { ...pending, status: 'reboot_recheck_failed' },
+    }
+    await nextTick()
+    expect(view.find('alert')?.props.message).toBe(label('pendingReboot.failedTitle'))
+    expect(view.find('alert')?.props.description).toBe(label('pendingReboot.failedHelp'))
+    expect(view.find('text', label('diagnostics.rdp_listener'))).toBeDefined()
+    await fire(view.find('button', label('exportLogs'))!, 'onClick')
+    expect(exportLogs).toHaveBeenCalledOnce()
+
+    await fire(view.find('button', label('pendingReboot.undo'))!, 'onClick')
+    expect(undo).not.toHaveBeenCalled()
+    expect(view.find('checkbox')).toBeUndefined()
+    await fire(view.find('modal')!, 'onOk')
+    expect(undo).toHaveBeenCalledExactlyOnceWith(pending.recordId)
+    expect(repair).not.toHaveBeenCalled()
+
+    view.data.value = { ...snapshot, checks: [], repairPlan: [] }
+    await nextTick()
+    expect(view.find('button', label('pendingReboot.undo'))).toBeUndefined()
+    expect(view.find('alert')?.props.message).not.toBe(label('pendingReboot.failedTitle'))
+  } finally {
+    view.app.unmount()
+  }
+})

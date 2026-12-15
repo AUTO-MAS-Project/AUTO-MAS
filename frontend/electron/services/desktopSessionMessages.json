@@ -172,7 +172,10 @@
       "rdp_authentication_failed": "远程桌面认证失败，请检查凭据窗口和 Windows 安全日志中的事件 4625。",
       "rdp_connection_failed": "远程桌面连接失败，请检查凭据窗口和 Windows 安全日志中的事件 4625。",
       "rdp_home_compatibility": "当前 Windows 家庭版可能存在子会话兼容性限制。请先检查凭据窗口和 Windows 安全日志中的事件 4625。如果没有认证失败，可考虑手动升级到专业版。",
-      "environment_recheck_failed": "修复后仍有检测项未通过。已尝试恢复原设置，请导出分身日志并联系开发者。"
+      "environment_recheck_failed": "修复后仍有检测项未通过。已尝试恢复原设置，请导出分身日志并联系开发者。",
+      "environment_reboot_required": "请先手动重启 Windows，再检测桌面分身环境。",
+      "environment_reboot_recheck_failed": "重启后仍有检测项未通过，请查看具体结果或导出分身日志。",
+      "environment_undo_failed": "未能完整撤销本轮修复。未还原的项目仍可重试，请导出日志查看详情。"
     },
     "diagnostics": {
       "windows": "仅支持 Windows 10 1809 及以上或 Windows 11 客户端。",
@@ -241,6 +244,16 @@
     },
     "dispatchReasons": {
       "environment_change_pending": "后端正在准备重启或变更环境，请稍后再派发任务。"
+    },
+    "pendingReboot": {
+      "waitingTitle": "已保留设置，等待 Windows 重启",
+      "waitingHelp": "请在方便时从 Windows 选择「重启」，然后重新检测环境。仅重开 MAS 不算重启。",
+      "failedTitle": "Windows 重启后复查未通过",
+      "failedHelp": "请查看下方未通过的检测项。你可以导出日志或撤销本轮修复。",
+      "allowPreserve": "符合条件时保留设置，等我手动重启",
+      "undo": "撤销本轮修复",
+      "undoTitle": "撤销桌面分身环境修复",
+      "undoConfirm": "需要管理员权限。只还原本轮修复后未被改动的设置，不覆盖你之后的修改。"
     }
   },
   "en-US": {
@@ -416,7 +429,10 @@
       "rdp_authentication_failed": "Remote Desktop authentication failed. Check the credentials window and event 4625 in the Windows Security log.",
       "rdp_connection_failed": "The Remote Desktop connection failed. Check the credentials window and event 4625 in the Windows Security log.",
       "rdp_home_compatibility": "This Windows Home edition may have child session compatibility limitations. Check the credentials window and event 4625 in the Windows Security log first. If authentication was successful, consider manually upgrading to Pro.",
-      "environment_recheck_failed": "Some checks still failed after repair. Restoration was attempted. Export the desktop session logs and contact the developers."
+      "environment_recheck_failed": "Some checks still failed after repair. Restoration was attempted. Export the desktop session logs and contact the developers.",
+      "environment_reboot_required": "Restart Windows manually before checking the desktop session environment again.",
+      "environment_reboot_recheck_failed": "Some checks still failed after the restart. Review the results or export the desktop session logs.",
+      "environment_undo_failed": "The repair could not be fully undone. You can retry the remaining changes. Export the logs for details."
     },
     "diagnostics": {
       "windows": "Requires Windows 10 version 1809 or later, or Windows 11.",
@@ -485,6 +501,16 @@
     },
     "dispatchReasons": {
       "environment_change_pending": "The backend is preparing to restart or change its environment. Try starting the task again later."
+    },
+    "pendingReboot": {
+      "waitingTitle": "Settings kept, awaiting a Windows restart",
+      "waitingHelp": "When convenient, choose Restart in Windows, then check the environment again. Reopening MAS does not restart Windows.",
+      "failedTitle": "Checks still failed after restarting Windows",
+      "failedHelp": "Review the failed checks below. You can export the logs or undo the repair.",
+      "allowPreserve": "If eligible, keep the settings until I restart Windows",
+      "undo": "Undo this repair",
+      "undoTitle": "Undo the desktop session repair",
+      "undoConfirm": "Administrator permission is required. Only settings that still match this repair will be restored. Later changes are kept."
     }
   },
   "ja-JP": {
@@ -660,7 +686,10 @@
       "rdp_authentication_failed": "リモートデスクトップ認証に失敗しました。資格情報のウィンドウと Windows セキュリティログのイベント 4625 を確認してください。",
       "rdp_connection_failed": "リモートデスクトップ接続に失敗しました。資格情報のウィンドウと Windows セキュリティログのイベント 4625 を確認してください。",
       "rdp_home_compatibility": "Windows Home では子セッションの互換性に制限がある場合があります。先に資格情報のウィンドウと Windows セキュリティログのイベント 4625 を確認してください。認証の問題がなければ、Pro への手動アップグレードを検討してください。",
-      "environment_recheck_failed": "修復後もチェックに失敗しました。元の設定への復元を試みました。ログをエクスポートして開発者に連絡してください。"
+      "environment_recheck_failed": "修復後もチェックに失敗しました。元の設定への復元を試みました。ログをエクスポートして開発者に連絡してください。",
+      "environment_reboot_required": "Windows を手動で再起動してから、デスクトップ分身の環境を再チェックしてください。",
+      "environment_reboot_recheck_failed": "再起動後も一部のチェックに失敗しました。結果を確認するか、分身のログをエクスポートしてください。",
+      "environment_undo_failed": "修復を完全には元に戻せませんでした。残った項目は再試行できます。詳細はログを確認してください。"
     },
     "diagnostics": {
       "windows": "Windows 10 バージョン 1809 以降または Windows 11 が必要です。",
@@ -729,6 +758,16 @@
     },
     "dispatchReasons": {
       "environment_change_pending": "バックエンドの再起動または環境変更を準備しています。しばらくしてからタスクを開始してください。"
+    },
+    "pendingReboot": {
+      "waitingTitle": "設定を保持しました。Windows の再起動待ち",
+      "waitingHelp": "都合のよいときに Windows の「再起動」を選び、その後に環境を再チェックしてください。MAS を開き直すだけでは再起動になりません。",
+      "failedTitle": "Windows の再起動後もチェックに失敗しました",
+      "failedHelp": "下に表示された失敗項目を確認してください。ログをエクスポートするか、今回の修復を元に戻せます。",
+      "allowPreserve": "条件を満たす場合は設定を保持し、手動で Windows を再起動する",
+      "undo": "今回の修復を元に戻す",
+      "undoTitle": "デスクトップ分身の環境修復を元に戻す",
+      "undoConfirm": "管理者権限が必要です。今回の修復後に変更されていない設定だけを元に戻します。"
     }
   },
   "zh-TW": {
@@ -904,7 +943,10 @@
       "rdp_authentication_failed": "遠端桌面認證失敗，請檢查憑據視窗和 Windows 安全日誌中的事件 4625。",
       "rdp_connection_failed": "遠端桌面連線失敗，請檢查憑據視窗和 Windows 安全日誌中的事件 4625。",
       "rdp_home_compatibility": "當前 Windows 家庭版可能存在子會話相容性限制。請先檢查憑據視窗和 Windows 安全日誌中的事件 4625。如果沒有認證失敗，可考慮手動升級到專業版。",
-      "environment_recheck_failed": "修復後仍有檢測項未透過。已嘗試恢復原設定，請匯出分身日誌並聯系開發者。"
+      "environment_recheck_failed": "修復後仍有檢測項未透過。已嘗試恢復原設定，請匯出分身日誌並聯系開發者。",
+      "environment_reboot_required": "請先手動重新啟動 Windows，再檢查桌面分身環境。",
+      "environment_reboot_recheck_failed": "重新啟動後仍有項目未通過檢查，請查看結果或匯出分身記錄。",
+      "environment_undo_failed": "無法完整復原本次修復。尚未還原的項目可以重試，詳細資料請匯出記錄。"
     },
     "diagnostics": {
       "windows": "僅支援 Windows 10 1809 及以上或 Windows 11 客戶端。",
@@ -973,6 +1015,16 @@
     },
     "dispatchReasons": {
       "environment_change_pending": "後端正在準備重啟或變更環境，請稍後再派發任務。"
+    },
+    "pendingReboot": {
+      "waitingTitle": "已保留設定，等待 Windows 重新啟動",
+      "waitingHelp": "請在方便時從 Windows 選擇「重新啟動」，再檢查環境。只重新開啟 MAS 不算重新啟動。",
+      "failedTitle": "Windows 重新啟動後仍未通過檢查",
+      "failedHelp": "請查看下方未通過的檢查項目。你可以匯出記錄或復原本次修復。",
+      "allowPreserve": "符合條件時保留設定，等我手動重新啟動 Windows",
+      "undo": "復原本次修復",
+      "undoTitle": "復原桌面分身環境修復",
+      "undoConfirm": "需要系統管理員權限。只會還原本次修復後未變更的設定，不會覆蓋你後來的變更。"
     }
   },
   "de-DE": {
@@ -1148,7 +1200,10 @@
       "rdp_authentication_failed": "Die Remote-Desktop-Authentifizierung ist fehlgeschlagen. Überprüfen Sie das Anmeldedatenfenster und Ereignis 4625 im Windows-Sicherheitsprotokoll.",
       "rdp_connection_failed": "Die Remote-Desktop-Verbindung ist fehlgeschlagen. Überprüfen Sie das Anmeldeinformationenfenster und Ereignis 4625 im Windows-Sicherheitsprotokoll.",
       "rdp_home_compatibility": "Diese Windows Home Edition kann Einschränkungen für die Kompatibilität von Kindersitzungen haben. Überprüfen Sie zuerst das Anmeldeinformationen-Fenster und Ereignis 4625 im Windows Security Protokoll. Wenn die Authentifizierung erfolgreich war, sollten Sie ein manuelles Upgrade auf Pro erwägen.",
-      "environment_recheck_failed": "Einige Kontrollen nach der Reparatur noch fehlgeschlagen. Wiederherstellung wurde versucht. Exportieren Sie die Desktop-Sitzungsprotokolle und kontaktieren Sie die Entwickler."
+      "environment_recheck_failed": "Einige Kontrollen nach der Reparatur noch fehlgeschlagen. Wiederherstellung wurde versucht. Exportieren Sie die Desktop-Sitzungsprotokolle und kontaktieren Sie die Entwickler.",
+      "environment_reboot_required": "Starten Sie zuerst Windows manuell neu und prüfen Sie danach die Umgebung erneut.",
+      "environment_reboot_recheck_failed": "Einige Prüfungen schlugen auch nach dem Neustart fehl. Prüfen Sie die Ergebnisse oder exportieren Sie die Protokolle der Desktop-Sitzung.",
+      "environment_undo_failed": "Die Reparatur konnte nicht vollständig rückgängig gemacht werden. Sie können es für die verbleibenden Einstellungen erneut versuchen. Details stehen in den Protokollen."
     },
     "diagnostics": {
       "windows": "Benötigt Windows 10 Version 1809 oder höher, oder Windows 11.",
@@ -1217,6 +1272,16 @@
     },
     "dispatchReasons": {
       "environment_change_pending": "Das Backend bereitet sich darauf vor, seine Umgebung neu zu starten oder zu ändern. Versuchen Sie die Aufgabe später erneut zu starten."
+    },
+    "pendingReboot": {
+      "waitingTitle": "Einstellungen beibehalten. Windows-Neustart ausstehend",
+      "waitingHelp": "Wählen Sie bei Gelegenheit in Windows „Neu starten“ und prüfen Sie danach die Umgebung erneut. MAS erneut zu öffnen reicht nicht.",
+      "failedTitle": "Prüfungen auch nach dem Windows-Neustart fehlgeschlagen",
+      "failedHelp": "Sehen Sie sich unten die fehlgeschlagenen Prüfungen an. Sie können die Protokolle exportieren oder die Reparatur rückgängig machen.",
+      "allowPreserve": "Wenn möglich, Einstellungen bis zu meinem manuellen Windows-Neustart beibehalten",
+      "undo": "Diese Reparatur rückgängig machen",
+      "undoTitle": "Reparatur der Desktop-Sitzung rückgängig machen",
+      "undoConfirm": "Administratorrechte sind erforderlich. Nur Einstellungen, die noch dieser Reparatur entsprechen, werden zurückgesetzt. Spätere Änderungen bleiben erhalten."
     }
   },
   "sv-SE": {
@@ -1392,7 +1457,10 @@
       "rdp_authentication_failed": "Fjärrskrivbordsautentisering misslyckades. Kontrollera referensfönstret och händelse 4625 i Windows Security-loggen.",
       "rdp_connection_failed": "Fjärrskrivbordsanslutningen misslyckades. Kontrollera referensfönstret och händelse 4625 i Windows Security-loggen.",
       "rdp_home_compatibility": "Den här Windows Home-utgåvan kan ha begränsningar för kompatibilitet med barnsessioner. Kontrollera referensfönstret och händelse 4625 i Windows Security-loggen först. Om autentiseringen var framgångsrik, överväga manuellt uppgradering till Pro.",
-      "environment_recheck_failed": "Vissa kontroller misslyckades fortfarande efter reparation. Återställning försökte. Exportera skrivbordssessionens loggar och kontakta utvecklarna."
+      "environment_recheck_failed": "Vissa kontroller misslyckades fortfarande efter reparation. Återställning försökte. Exportera skrivbordssessionens loggar och kontakta utvecklarna.",
+      "environment_reboot_required": "Starta om Windows manuellt innan du kontrollerar skrivbordssessionens miljö igen.",
+      "environment_reboot_recheck_failed": "Några kontroller misslyckades även efter omstarten. Granska resultaten eller exportera skrivbordssessionens loggar.",
+      "environment_undo_failed": "Det gick inte att ångra hela reparationen. Du kan försöka igen för de återstående inställningarna. Mer information finns i loggarna."
     },
     "diagnostics": {
       "windows": "Kräver Windows 10 version 1809 eller senare, eller Windows 11.",
@@ -1461,6 +1529,16 @@
     },
     "dispatchReasons": {
       "environment_change_pending": "Backend förbereder sig för att starta om eller ändra sin miljö. Försök att starta uppgiften igen senare."
+    },
+    "pendingReboot": {
+      "waitingTitle": "Inställningarna har sparats. Väntar på omstart av Windows",
+      "waitingHelp": "Välj Starta om i Windows när det passar och kontrollera sedan miljön igen. Det räcker inte att öppna MAS på nytt.",
+      "failedTitle": "Kontroller misslyckades även efter omstart av Windows",
+      "failedHelp": "Granska de misslyckade kontrollerna nedan. Du kan exportera loggarna eller ångra reparationen.",
+      "allowPreserve": "Behåll inställningarna om villkoren är uppfyllda tills jag startar om Windows manuellt",
+      "undo": "Ångra den här reparationen",
+      "undoTitle": "Ångra reparationen av skrivbordssessionen",
+      "undoConfirm": "Administratörsbehörighet krävs. Bara inställningar som fortfarande motsvarar reparationen återställs. Senare ändringar behålls."
     }
   }
 }

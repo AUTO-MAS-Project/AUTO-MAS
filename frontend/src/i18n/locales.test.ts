@@ -90,6 +90,22 @@ describe('界面语言', () => {
     )
   })
 
+  it.each(['en-US', 'ja-JP', 'zh-TW', 'de-DE', 'sv-SE'] as const)(
+    '%s 包含完整的分身重启与撤销文案',
+    locale => {
+      expect(Object.keys(desktopSession[locale].pendingReboot)).toEqual(
+        Object.keys(desktopSession['zh-CN'].pendingReboot)
+      )
+      for (const key of [
+        'environment_reboot_required',
+        'environment_reboot_recheck_failed',
+        'environment_undo_failed',
+      ] as const) {
+        expect(desktopSession[locale].errors[key]).toBeTruthy()
+      }
+    }
+  )
+
   it('显示繁中文案，缺词时回退到简中', () => {
     expect(zhTW.locale['zh-TW']).toBe('繁體中文')
     expect(fallbackLocales('zh-TW')).toEqual(['zh-TW', 'zh-CN', 'en-US'])

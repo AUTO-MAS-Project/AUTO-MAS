@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import {
   DESKTOP_SESSION_CREDENTIAL_ERRORS,
+  desktopSessionRebootCode,
   type DesktopSessionControlMode,
   type DesktopSessionPendingRequest,
   type DesktopSessionRequest,
@@ -32,6 +33,10 @@ const api = window.electronAPI
 const statusText = computed(() => {
   if (snapshot.value?.closing) return t('bootstrap.desktopSession.closing')
   if (checking.value) return t('bootstrap.desktopSession.checking')
+  if (snapshot.value?.pendingReboot?.status === 'pending_reboot')
+    return t('bootstrap.desktopSession.pendingReboot.waitingTitle')
+  if (snapshot.value?.pendingReboot?.status === 'reboot_recheck_failed')
+    return t('bootstrap.desktopSession.pendingReboot.failedTitle')
   if (blocked.value) return t('bootstrap.desktopSession.blocked')
   if (starting.value || snapshot.value?.state === 'connecting')
     return t('bootstrap.desktopSession.starting')
@@ -51,6 +56,7 @@ const masHint = computed(() =>
 )
 const blocked = computed(
   () =>
+    !!snapshot.value?.pendingReboot ||
     snapshot.value?.state === 'blocked' ||
     !snapshot.value?.checks.length ||
     snapshot.value.checks.some(item => item.required && !item.ok)
@@ -68,6 +74,8 @@ const canStart = computed(
 )
 const errorText = computed(() => {
   const code = snapshot.value?.code
+  const pending = snapshot.value?.pendingReboot
+  if (pending && code === desktopSessionRebootCode(pending.status)) return ''
   return code
     ? te(`bootstrap.desktopSession.errors.${code}`)
       ? t(`bootstrap.desktopSession.errors.${code}`)
@@ -135,8 +143,12 @@ async function check() {
   if (!handledPending && !pending.value && !running.value) void start()
 }
 
-function onRepairFinished(code: string | undefined) {
+function showEnvironmentResult(code: string | undefined) {
   if (code && snapshot.value) snapshot.value = { ...snapshot.value, code }
+}
+
+function onRepairFinished(code: string | undefined) {
+  showEnvironmentResult(code)
   if (!blocked.value && !snapshot.value?.code && !running.value) void start()
 }
 
@@ -197,7 +209,7 @@ async function readPending() {
   readingPending.value = true
   try {
     const request = await api?.desktopSessionPending?.()
-    if (!request) return false
+    if (!request || (request.forTask && snapshot.value?.pendingReboot)) return false
     pending.value = request
     if (!running.value) {
       resolution.value = request.resolution
@@ -213,6 +225,8 @@ let observer: ResizeObserver | undefined
 onMounted(async () => {
   const state = api?.onDesktopSessionState?.(value => {
     snapshot.value = value
+    // The main process has already failed the automatic task connection.
+    if (value.pendingReboot && pending.value?.forTask) pending.value = null
   })
   const incoming = api?.onDesktopSessionPending?.(() => void readPending())
   if (state) disposers.push(state)
@@ -238,11 +252,13 @@ onBeforeUnmount(() => {
           :status="
             snapshot?.closing || checking || starting
               ? 'processing'
-              : blocked
-                ? 'error'
-                : running
-                  ? 'success'
-                  : 'default'
+              : snapshot?.pendingReboot?.status === 'pending_reboot'
+                ? 'warning'
+                : blocked
+                  ? 'error'
+                  : running
+                    ? 'success'
+                    : 'default'
           "
           :text="statusText"
         />
@@ -339,6 +355,7 @@ onBeforeUnmount(() => {
           @check="check"
           @repair-finished="onRepairFinished"
           @repair-cancelled="cancelTaskConnect"
+          @undo-finished="showEnvironmentResult"
         />
       </a-flex>
     </div>
