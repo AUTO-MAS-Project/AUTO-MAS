@@ -551,6 +551,131 @@ describe('Runtime 启动与退出', () => {
   })
 
   it.each([
+    'verified-preflight',
+    'generic-failure',
+    'other-pid',
+    'missing-exit-code',
+    'status-snapshot',
+    'unexpected-restart-pid',
+    'replacement-running',
+    'replacement-spawn-status',
+    'mixed-child-diagnostics',
+    'wrong-supervisor-exit-code',
+    'interrupted-supervisor',
+    'wrong-running-operation',
+    'wrong-restart-operation',
+    'wrong-result-operation',
+    'missing-result-operation',
+    'correlated-result',
+    'wrong-terminal-status',
+  ] as const)('同一 Runtime 重启前检失败只接受可验证的旧进程退出事实（%s）', async scenario => {
+    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
+    appState.isPackaged = true
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    mockSpawn()
+    const service = createService()
+    const startup = service.startBackend()
+    const runtime = await passManagedPreparation()
+    const foreignOperation = operationId.replace(/N$/, 'P')
+    const firstRunning =
+      scenario === 'wrong-running-operation'
+        ? runningStateLine.replace(operationId, foreignOperation)
+        : runningStateLine
+    runtime.stdout.feed(helloLine.replace('"dev"', '"v0.1.31"') + firstRunning)
+    expect(await startup).toEqual({ success: true })
+
+    runtime.stdout.feed(
+      line({
+        ...base,
+        type: 'state',
+        sequence: 5,
+        operationId: scenario === 'wrong-restart-operation' ? foreignOperation : operationId,
+        stage: 'backend.restart',
+        status: 'restarting',
+        message: 'Fixture: backing process reaped before restart',
+        details:
+          scenario === 'status-snapshot'
+            ? { controlCommandId: operationId, pid: 9001 }
+            : scenario === 'unexpected-restart-pid'
+              ? { pid: 9001 }
+              : {},
+      })
+    )
+    if (scenario === 'replacement-running') {
+      runtime.stdout.feed(
+        line({
+          ...base,
+          type: 'state',
+          sequence: 6,
+          stage: 'backend.run',
+          status: 'running',
+          message: 'Fixture: replacement already running',
+          details: { pid: 9002, baseUrl: 'http://127.0.0.1:36163' },
+        })
+      )
+    }
+    if (scenario === 'verified-preflight' || scenario === 'replacement-spawn-status') {
+      runtime.stdout.feed(
+        line({
+          ...base,
+          type: 'state',
+          sequence: 7,
+          stage: 'backend.restart',
+          status: 'restarting',
+          message: 'Fixture: correlated status while restarting',
+          details: {
+            controlCommandId: operationId,
+            ...(scenario === 'replacement-spawn-status' ? { pid: 9002 } : {}),
+          },
+        })
+      )
+    }
+    runtime.stdout.feed(
+      line({
+        ...base,
+        type: 'result',
+        sequence: 9,
+        operationId:
+          scenario === 'missing-result-operation'
+            ? undefined
+            : scenario === 'wrong-result-operation'
+              ? foreignOperation
+              : operationId,
+        success: false,
+        code: 'BACKEND_RESTART_FAILED',
+        stage: 'backend.restart',
+        status: scenario === 'wrong-terminal-status' ? 'failed' : 'backend_failed',
+        message: 'Fixture: restart aborted',
+        retryable: true,
+        remediation: [],
+        details: {
+          pid: scenario === 'other-pid' ? 7777 : 9001,
+          ...(scenario === 'missing-exit-code' ? {} : { exitCode: 1 }),
+          ...(scenario === 'generic-failure'
+            ? {}
+            : { field: 'environment', reason: 'read_failed' }),
+          ...(scenario === 'mixed-child-diagnostics' ? { previousPid: 9001 } : {}),
+          ...(scenario === 'correlated-result' ? { controlCommandId: '' } : {}),
+        },
+      })
+    )
+    expect(service.localWindowExitProof()).toBeUndefined()
+    if (scenario === 'interrupted-supervisor') runtime.close(null, 'SIGTERM')
+    else runtime.close(scenario === 'wrong-supervisor-exit-code' ? 50 : 60)
+    if (scenario === 'verified-preflight') {
+      await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
+      fetchMock.mockClear()
+      expect(service.reserveLocalWindowExit(service.localWindowExitProof()!)).toBe(true)
+      expect(fetchMock).not.toHaveBeenCalled()
+    } else {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(service.localWindowExitProof()).toBeUndefined()
+    }
+    expect(runtime.stdin.chunks).toHaveLength(0)
+    expect(spawnMock).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([
     'before-spawn',
     'runtime-not-found',
     'ambiguous-spawn',

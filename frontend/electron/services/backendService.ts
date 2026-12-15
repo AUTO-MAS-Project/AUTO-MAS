@@ -31,6 +31,7 @@ import {
 
 import {
   RUNTIME_CLIENT_ERROR_DEFINITIONS,
+  RUNTIME_EXIT_CODES,
   RuntimeClient,
   RuntimeRemediation,
   RuntimeRunResult,
@@ -157,6 +158,17 @@ interface RuntimeBackendUpdateCheck {
   remoteCommit?: string
   commitMessage?: string
   error?: string
+}
+
+function hasRuntimeControlId(details: Record<string, unknown>): boolean {
+  return 'controlCommandId' in details || 'commandId' in details
+}
+
+interface ManagedBackendObservation {
+  operationId?: string
+  pid?: number
+  restartingFromPid?: number
+  observedLaunch: boolean
 }
 
 export type BackendStatusCallback = (status: BackendStatus) => void
@@ -624,7 +636,7 @@ export class BackendService {
     const ready = new Promise<{ baseUrl: string; deferred: boolean }>(resolve => {
       resolveReady = (baseUrl, deferred) => resolve({ baseUrl, deferred })
     })
-    const child: { pid?: number; observedLaunch: boolean } = { observedLaunch: false }
+    const child: ManagedBackendObservation = { observedLaunch: false }
 
     let handle: RuntimeSuperviseHandle
     const superviseStartedAt = performance.now()
@@ -652,20 +664,31 @@ export class BackendService {
         },
         onState: event => {
           const running = event.stage === 'backend.run' && event.status === 'running'
+          const restarting = event.stage === 'backend.restart' && event.status === 'restarting'
+          const starting = event.stage === 'backend.spawn' && event.status === 'starting_backend'
           // 状态命令的回复是快照，不能把已退场的旧 PID 写回正在重拉的子进程。
-          if (event.details.commandId === undefined) {
-            if (
-              (event.stage === 'backend.restart' && event.status === 'restarting') ||
-              (event.stage === 'backend.spawn' && event.status === 'starting_backend')
-            ) {
-              child.observedLaunch = true
-              child.pid = undefined
-            } else if (running) {
+          if (!hasRuntimeControlId(event.details)) {
+            if (restarting || starting || running) {
               const { pid } = event.details
+              // 首帧可能在 supervise 握手返回前到达；收口时再与该句柄的 hello 核对。
+              if (!child.observedLaunch) child.operationId = event.operationId
+              else if (child.operationId !== event.operationId) child.operationId = undefined
               child.observedLaunch = true
+              child.restartingFromPid =
+                restarting && Object.keys(event.details).length === 0 ? child.pid : undefined
               child.pid =
-                typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
+                running && typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0
+                  ? pid
+                  : undefined
             }
+          } else if (
+            child.restartingFromPid !== undefined &&
+            event.operationId === child.operationId &&
+            (restarting || running) &&
+            'pid' in event.details
+          ) {
+            // 重启中的快照只在新进程已创建后才带 PID；它不能证明旧进程之外无新进程。
+            child.restartingFromPid = undefined
           }
           // 就绪地址只采纳第一次合法 running；同一监督器后续报告的 PID 仍用于退出核验。
           if (!running || readyReported) return
@@ -1096,7 +1119,7 @@ export class BackendService {
   private observeManagedBackendExit(
     handle: RuntimeSuperviseHandle,
     generation: symbol,
-    child: Readonly<{ pid?: number; observedLaunch: boolean }>,
+    child: Readonly<ManagedBackendObservation>,
     previous?: symbol
   ): void {
     void handle.completion
@@ -1110,13 +1133,39 @@ export class BackendService {
         )
           return
         await handle.closed
-        if (this.latestSuperviseAttempt !== generation) return
-        const { exitCode, pid, field, reason } = outcome.result.details
+        const { operationId } = handle.hello
         if (
+          this.latestSuperviseAttempt !== generation ||
+          !operationId ||
+          outcome.result.operationId !== operationId ||
+          (child.observedLaunch && child.operationId !== operationId)
+        )
+          return
+        const details = outcome.result.details
+        const { exitCode, pid, field, reason } = details
+        const runningChildExited =
           outcome.code === 'BACKEND_EXITED_UNEXPECTEDLY' &&
           outcome.result.stage === 'backend.run' &&
           child.pid !== undefined &&
-          pid === child.pid &&
+          pid === child.pid
+        // v0.1.31 在回收旧进程之后才报告 restarting。读取受管环境失败发生在
+        // StartManaged 前，此时结果的 pid/exitCode 仍来自旧进程，而非新尝试。
+        const restartAbortedBeforeSpawn =
+          outcome.code === 'BACKEND_RESTART_FAILED' &&
+          outcome.exitCode === RUNTIME_EXIT_CODES.backendFailure &&
+          outcome.signal === null &&
+          outcome.result.stage === 'backend.restart' &&
+          outcome.result.status === 'backend_failed' &&
+          !hasRuntimeControlId(details) &&
+          field === 'environment' &&
+          reason === 'read_failed' &&
+          child.restartingFromPid !== undefined &&
+          pid === child.restartingFromPid &&
+          details.previousPid === undefined &&
+          details.previousExitCode === undefined &&
+          details.previousLogPath === undefined
+        if (
+          (runningChildExited || restartAbortedBeforeSpawn) &&
           typeof exitCode === 'number' &&
           Number.isSafeInteger(exitCode)
         ) {
