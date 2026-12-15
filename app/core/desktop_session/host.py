@@ -38,6 +38,7 @@ from app.utils.windows.desktop_session.native import (
     user32,
 )
 from app.utils.windows.desktop_session.repair import EnvironmentRepair, RepairError
+from app.utils.windows.desktop_session.startup_guard import StartupGuardWatchdog
 from app.utils.windows.desktop_session.system_diagnostics import SystemDiagnostics
 from app.utils.windows.desktop_session.viewer import RdpViewer
 from app.utils.windows.host import IS_ELEVATED
@@ -92,6 +93,7 @@ class Host:
         path = root / "debug" / "desktop-session" / "host.log"
         path.parent.mkdir(parents=True, exist_ok=True)
         self.log = DesktopLog(path, correlation=self.correlation, role="host")
+        self.startup_guard = StartupGuardWatchdog(self.log)
         self.system = SystemDiagnostics(self.log)
         self.next_diagnostics = 0.0
 
@@ -152,6 +154,7 @@ class Host:
         try:
             self.connect(command, password, port)
         except BaseException:
+            self.startup_guard.restore()
             if self.viewer is not None:
                 self.close_session(None)
             raise
@@ -164,6 +167,7 @@ class Host:
         self.report("diagnostics", checks=checks, repairs=sorted(repair_plan(checks)))
 
     def report_viewer(self, event: str, **fields) -> None:
+        self.startup_guard.viewer_event(event, fields.get("state"), fields.get("name"))
         if event in {
             "viewer_step",
             "viewer_input",
@@ -334,6 +338,7 @@ class Host:
         )
         self.rdp_logon = (datetime.now(UTC), account, sid)
         self.log("viewer_open")
+        self.startup_guard.begin_if_fresh(approved, child_session)
         self.viewer.open(credential)
         self.log("viewer_opened")
 
@@ -357,6 +362,7 @@ class Host:
     def close_session(
         self, orphaned_session: int | None, *, logoff: bool = False
     ) -> None:
+        self.startup_guard.restore()
         session = self.session_id if orphaned_session is None else orphaned_session
         self.log("session_close", sessionId=session, logoff=logoff)
         viewer = self.viewer
@@ -520,7 +526,11 @@ def main() -> None:
     ole = C.WinDLL("ole32", winmode=SYSTEM32)
     bind(ole, "OleInitialize", C.HRESULT, W.LPVOID)(None)
     try:
-        Host(root).run()
+        host = Host(root)
+        try:
+            host.run()
+        finally:
+            host.startup_guard.restore()
     finally:
         bind(ole, "OleUninitialize", None)()
 

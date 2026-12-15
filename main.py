@@ -283,6 +283,11 @@ def main():
             "受监督模式下不自行提权，当前非管理员，依赖模拟器/窗口操作的功能可能受限"
         )
 
+    if sys.platform == "win32":
+        from app.utils.windows.desktop_session.startup_guard import recover_startup
+
+        recover_startup(logger)
+
     # 先完成提权判断，避免创建临时目录的权限错误阻断重启。
     startup_mark("后端/环境与权限检查完成")
     with startup_stage("后端/临时目录"):
