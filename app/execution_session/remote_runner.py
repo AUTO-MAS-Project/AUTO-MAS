@@ -6,12 +6,17 @@ import secrets
 import sys
 from contextlib import AsyncExitStack
 from dataclasses import asdict
-from typing import TYPE_CHECKING, get_args
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from enum import Enum
+from pathlib import PurePath
+from typing import TYPE_CHECKING, Any, get_args, get_origin
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import psutil
-from pydantic import SecretBytes, SecretStr
+from pydantic import BaseModel, SecretBytes, SecretStr
+from pydantic_core import to_jsonable_python
 
 from . import mirror
 from .errors import SessionUnavailable, SessionUnsupported
@@ -240,6 +245,95 @@ def _strip_notification_settings(payload: Frame) -> None:
                 )
                 if key in settings
             }
+
+
+_UNPROJECTABLE = object()
+_NOTIFICATION_FLAGS = frozenset(
+    {
+        "Enabled",
+        "IfSendStatistic",
+        "IfSendDropStatistics",
+        "IfSendInventory",
+        "PushLogMode",
+    }
+)
+
+
+def _worker_value(value):
+    """Wire values without invoking plugin-owned Pydantic serialization hooks."""
+    from app.config import ConfigCollection, ConfigEntry
+
+    if value is None or type(value) in (bool, int, float, str):
+        return value
+    if isinstance(value, (UUID, PurePath, date, datetime, time, timedelta, Decimal)):
+        return to_jsonable_python(value)
+    if isinstance(value, Enum):
+        return _worker_value(value.value)
+    if isinstance(value, (ConfigEntry, ConfigCollection, SecretStr, SecretBytes)):
+        return _UNPROJECTABLE
+    if type(value) in (list, tuple, set, frozenset):
+        values = [_worker_value(item) for item in value]
+        return _UNPROJECTABLE if any(x is _UNPROJECTABLE for x in values) else values
+    if type(value) is dict:
+        out = {}
+        for key, item in value.items():
+            k, v = _worker_value(key), _worker_value(item)
+            if type(k) not in (str, int) or v is _UNPROJECTABLE:
+                return _UNPROJECTABLE
+            out[str(k)] = v
+        return out
+    if isinstance(value, BaseModel):
+        return _worker_fields(value)
+    return _UNPROJECTABLE
+
+
+def _has_opaque_type(annotation) -> bool:
+    return (
+        annotation is Any
+        or annotation is object
+        or (annotation in (dict, list, tuple, set, frozenset))
+        or (
+            get_origin(annotation) is not None
+            and any(_has_opaque_type(arg) for arg in get_args(annotation))
+        )
+    )
+
+
+def _worker_fields(model: BaseModel, *, only: frozenset[str] | None = None) -> Frame:
+    from app.config.fields import is_trigger_model_field, is_virtual_model_field
+
+    payload = {}
+    values = object.__getattribute__(model, "__dict__")
+    for name, field in type(model).model_fields.items():
+        if (
+            name not in values
+            or (only is not None and name not in only)
+            or field.exclude
+            or _has_opaque_type(field.annotation)
+            or _is_secret_field(field)
+            or is_virtual_model_field(field)
+            or is_trigger_model_field(field)
+        ):
+            continue
+        value = _worker_value(values[name])
+        if value is not _UNPROJECTABLE:
+            payload[name] = value
+    return payload
+
+
+def project_worker_script(entry: "ScriptEntry") -> Frame:
+    """Only declared typed script groups cross bootstrap; accounts require a lease."""
+    from app.config import ConfigGroup
+
+    values = object.__getattribute__(entry, "__dict__")
+    return {
+        name: _worker_fields(
+            values[name], only=_NOTIFICATION_FLAGS if name == "Notify" else None
+        )
+        for name in type(entry)._cfg_group_fields
+        if name not in {"ui", "notify", "custom_webhooks", "Notify_CustomWebhooks"}
+        and isinstance(values.get(name), ConfigGroup)
+    }
 
 
 class RemoteL3Runner:
@@ -767,12 +861,8 @@ class RemoteL3Runner:
                     getattr(Config, "resource_path", spec.source_root / "res")
                 ),
             },
-            "config": self.entry.model_dump(
-                mode="json", context={"audience": "export"}
-            ),
+            "config": project_worker_script(self.entry),
         }
-        request["config"].pop("users", None)
-        _strip_notification_settings(request["config"])
         process = await lease.spawn_worker(spec)
         if process.session != lease.session:
             process.stdin.close()

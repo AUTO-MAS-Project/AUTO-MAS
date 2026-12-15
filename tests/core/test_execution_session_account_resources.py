@@ -2,12 +2,14 @@
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from typing import Any
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from pydantic import Field, SecretStr, model_serializer
 
-from app.config import ConfigCollection, collection
+from app.config import ConfigCollection, ConfigGroup, collection
 from app.execution_session.errors import SessionUnavailable, SessionUnsupported
 from app.execution_session.remote_runner import RemoteL3Runner
 from app.execution_session.rpc_bridge import Accounts
@@ -26,8 +28,8 @@ class LeaseScript(ScriptEntry):
     users: ConfigCollection[LeaseUser] = collection(LeaseUser)
 
 
-async def make_runner():
-    entry = LeaseScript.build(uid=uuid4())
+async def make_runner(script_type=LeaseScript):
+    entry = script_type.build(uid=uuid4())
     await entry.activate()
     ids = [
         entry.users.add(LeaseUser, payload={"info": {"name": name}})
@@ -178,3 +180,88 @@ async def test_first_resource_failure_persists_once_before_release(
     assert result.script_name == script.info.name
     assert result.attachments == []
     assert not any(account.is_locked for account in entry.users.values())
+
+
+class ProjectionScript(LeaseScript):
+    class Options(ConfigGroup):
+        path: str = "local-settings.json"
+        retries: list[int] = Field(default_factory=lambda: [1, 2])
+        secret: SecretStr = SecretStr("script-secret")
+        raw: Any = Field(default_factory=lambda: {"AccountShadow": "account-B-only"})
+
+        @model_serializer(mode="wrap")
+        def _dump(self, handler):
+            return {**handler(self), "foreign": "account-B-only"}
+
+    options: Options = Field(default_factory=Options)
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler, info):
+        # MaaEnd-compatible persist/export shape: never trust its renamed collection.
+        raw = super()._serialize(handler, info)
+        raw["UserData"] = raw.pop("users")
+        return raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("as_group", [False, True])
+async def test_startup_projection_only_exposes_account_after_lease(
+    monkeypatch, tmp_path, as_group
+):
+    import json
+
+    from app.core import Config
+    from app.execution_session import remote_runner as host
+    from app.execution_session.types import WorkerLaunchSpec
+
+    _, entry, script, runner = await make_runner(ProjectionScript)
+    first, second = tuple(script.users.values())
+    account_a = entry.users[first.info.user_id]
+    account_b = entry.users[second.info.user_id]
+    account_a.info.config_path = "account-A-only"
+    account_b.info.config_path = "account-B-only"
+    await account_a.commit()
+    await account_b.commit()
+
+    setting = SimpleNamespace(
+        Notify=SimpleNamespace(IfSendStatistic=False),
+        Update=SimpleNamespace(ProxyAddress=""),
+    )
+    monkeypatch.setattr(Config, "setting", setting)
+    monkeypatch.setattr(host, "sanitize_global_setting", lambda _: {})
+    monkeypatch.setattr(host, "collect_service_plugins", lambda _: ("projection", []))
+    child = SimpleNamespace(session=object(), stdin=Mock(), wait=AsyncMock())
+    lease = SimpleNamespace(
+        session=child.session, spawn_worker=AsyncMock(return_value=child)
+    )
+    drive = AsyncMock()
+    monkeypatch.setattr(runner, "drive", drive)
+    launch = WorkerLaunchSpec(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path)
+    await runner._run_worker(lease, "projection", launch, None)
+    request = drive.await_args.args[1]
+    startup = request["config"]
+    assert {"UserData", "users"}.isdisjoint(startup)
+    assert startup["options"] == {"path": "local-settings.json", "retries": [1, 2]}
+    serialized = json.dumps(request)
+    assert "script-secret" not in serialized
+    assert "account-A-only" not in serialized and "account-B-only" not in serialized
+    mounted = ProjectionScript.build(uid=entry.uid, payload=startup)
+    await mounted.activate()
+    assert mounted.options.path == entry.options.path and not mounted.users
+
+    account_id, other_id = str(first.uid), str(second.uid)
+    if as_group:
+        response = await runner.dispatch("try_group", {"uids": [account_id]})
+        assert set(response) == {account_id}
+        snapshot = response[account_id]
+    else:
+        snapshot = await runner.dispatch("try_user", {"uid": account_id})
+    assert snapshot["snapshot"]["info"]["config_path"] == "account-A-only"
+    assert "account-B-only" not in json.dumps(snapshot)
+    assert account_a.is_locked and not account_b.is_locked
+    with pytest.raises(SessionUnavailable):
+        await runner.dispatch("patch_user", {"uid": other_id, "patch": {}})
+    await runner.dispatch("release_user", {"uid": account_id})
+    assert not account_a.is_locked
+    with pytest.raises(SessionUnavailable):
+        await runner.dispatch("patch_user", {"uid": account_id, "patch": {}})
