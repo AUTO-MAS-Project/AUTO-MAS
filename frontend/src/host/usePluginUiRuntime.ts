@@ -69,6 +69,7 @@ export interface PluginUiEditor {
   formBusy?: boolean
   draftReset?: number
   savedValues?: SettingsValues
+  discardField?: (group: string, field: string) => void
   groups: { name: string; hints: ComponentHint[] }[]
   values: SettingsValues
   fieldErrors?: Record<string, string>
@@ -207,7 +208,7 @@ export function usePluginUiRuntime(
   loader: (scriptUrl: string) => Promise<Component> = loadPluginPanelComponent
 ) {
   const { confirm } = useConfirm()
-  const { enqueue } = useSaveQueue()
+  const { enqueue, waitForIdle } = useSaveQueue()
   const { getLocaleMessage, t, te } = useI18n()
   const status = ref<'loading' | 'ready' | 'error'>('loading')
   const loadedComponent = shallowRef<Component | null>(null)
@@ -574,15 +575,27 @@ export function usePluginUiRuntime(
     })
 
     // 对照服务器快照，避免本地草稿把真正的字段冲突遮住。
-    function conflicts(before: PluginUiEditor, after: PluginUiEditor, changes: PluginUiChange[]) {
+    function rejectConflictingChanges(
+      before: PluginUiEditor,
+      after: PluginUiEditor,
+      changes: PluginUiChange[],
+      phase: 'draft' | 'commit'
+    ) {
       if (before.draftReset !== after.draftReset) return true
       if (before.configRevision === after.configRevision) return false
       const previous = before.savedValues
       const latest = after.savedValues
       if (!previous || !latest) return true
-      return changes.some(
+      const changed = changes.filter(
         ({ group, field }) => !sameValue(previous[group]?.[field], latest[group]?.[field])
       )
+      // 只撤回与本次被拒提交相同的草稿。之后的输入以及同批未冲突的字段仍可编辑。
+      if (phase === 'commit') {
+        for (const { group, field, value } of changed) {
+          if (sameValue(after.values[group]?.[field], value)) after.discardField?.(group, field)
+        }
+      }
+      return changed.length > 0
     }
 
     const writeConfig: PluginPanelContext['saveConfig'] = async (changes, phase = 'commit') => {
@@ -594,7 +607,7 @@ export function usePluginUiRuntime(
       }
       const writer = editor()
       if (!writable()) return readOnly()
-      if (conflicts(current, writer, changes)) return staleConfig()
+      if (rejectConflictingChanges(current, writer, changes, phase)) return staleConfig()
       for (const change of changes) {
         const hint = hintFor(change.group, change.field, true)
         if (!hint?.editable || (hint.secret && typeof change.value !== 'string')) {
@@ -672,13 +685,23 @@ export function usePluginUiRuntime(
           const current = editor()
           if (
             initial.draftReset !== current.draftReset ||
-            (initial.waitForRead && conflicts(initial, current, submitted))
+            (initial.waitForRead &&
+              writable() &&
+              rejectConflictingChanges(initial, current, submitted, phase))
           )
             return staleConfig()
           return write(submitted, phase)
         })
       },
       async runAction(group, field, value = true) {
+        // 私有按钮只看得到表单状态；等待正在进行的字段保存或后台回读，再重新检查动作。
+        const initial = editor()
+        if (writable() && initial.busy && initial.formBusy === false) {
+          if (initial.waitForRead) await initial.waitForRead()
+          else await waitForIdle()
+          await nextTick()
+          if (initial.draftReset !== editor().draftReset) return 'cancelled'
+        }
         const current = editor()
         if (!writable() || current.busy) throw new Error(current.busy ? 'busy' : 'read_only')
         const hint = hintFor(group, field)
@@ -693,7 +716,8 @@ export function usePluginUiRuntime(
       },
       async pickPath(options) {
         const current = editor()
-        if (!writable() || current.busy) throw new Error(current.busy ? 'busy' : 'read_only')
+        const busy = current.formBusy ?? current.busy
+        if (!writable() || busy) throw new Error(busy ? 'busy' : 'read_only')
         const api = window.electronAPI
         if (
           isBrowserDevelopment() ||

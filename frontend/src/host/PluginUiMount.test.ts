@@ -695,6 +695,34 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     }
   })
 
+  it.each(['read', 'save'])('普通 %s 期间插件可选路径，动作在完成后执行一次', async mode => {
+    const { view, editor, getPanel } = mountWheel()
+    const gate = deferred<void>()
+    try {
+      await vi.waitFor(() => expect(getPanel()).not.toBeNull())
+      editor.value = {
+        ...editor.value,
+        busy: true,
+        formBusy: false,
+        waitForRead: mode === 'read' ? () => gate.promise : undefined,
+      }
+      if (mode === 'save') void useSaveQueue().enqueue(() => gate.promise)
+      await nextTick()
+      const panel = getPanel()!
+      await expect(panel.pickPath({ mode: 'file' })).resolves.toMatchObject({ code: 'unavailable' })
+      const action = panel.runAction('Second', 'Run')
+      await nextTick()
+      expect(editor.value.runAction).not.toHaveBeenCalled()
+      editor.value = { ...editor.value, busy: false, waitForRead: undefined }
+      gate.resolve()
+      await expect(action).resolves.toBe('success')
+      expect(editor.value.runAction).toHaveBeenCalledOnce()
+    } finally {
+      gate.resolve()
+      view.app.unmount()
+    }
+  })
+
   it.each([false, true])('回读期间接收保存，按回读后的锁状态 %s 处理', async locked => {
     const { view, editor, getPanel } = mountWheel()
     try {

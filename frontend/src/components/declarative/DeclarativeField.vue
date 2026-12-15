@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
+import { actionsDisabledKey } from './declarativeLayout'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import type { DeclarativeHint, DeclarativeOption } from '@/composables/useDeclarativeOptions'
@@ -61,6 +62,7 @@ const stepper = computed(() => {
     valueLabel: i18n.value.config(value === 0 ? [labelPath, `${path}.zeroLabel`] : labelPath),
   }
 })
+const actionsDisabled = inject(actionsDisabledKey, null)
 const isAction = computed(() =>
   /* 判断当前控件是否为按钮类动作，以区分触发操作和普通编辑。 */ [
     'button',
@@ -103,7 +105,9 @@ const pick = async () => {
         :component="hint.component"
         :label="label"
         :model-value="value"
-        :disabled="disabled || hint.editable === false || loading"
+        :disabled="
+          disabled || hint.editable === false || loading || (isAction && !!actionsDisabled)
+        "
         :loading="loading"
         :secret="hint.secret"
         :masked="hint.masked"
@@ -131,7 +135,12 @@ const pick = async () => {
         :label="fieldLabel(inlineAction.group, inlineAction.hint)"
         :options="inlineAction.options"
         :loading="inlineAction.loading"
-        :disabled="disabled || inlineAction.loading || inlineAction.hint.editable !== true"
+        :disabled="
+          disabled ||
+          !!actionsDisabled ||
+          inlineAction.loading ||
+          inlineAction.hint.editable !== true
+        "
         @update:model-value="inlineAction.run"
       />
     </div>

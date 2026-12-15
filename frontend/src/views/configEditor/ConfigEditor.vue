@@ -21,7 +21,11 @@ import {
 } from '@/router/scriptEditorRoutes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import ConfigBlockList from './ConfigBlockList.vue'
-import { isPageAction, pageActionsKey } from '@/components/declarative/declarativeLayout'
+import {
+  actionsDisabledKey,
+  isPageAction,
+  pageActionsKey,
+} from '@/components/declarative/declarativeLayout'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
 import ConfigEditorHeader from './ConfigEditorHeader.vue'
@@ -118,6 +122,8 @@ const { optionsFor } = useDeclarativeOptions(
     ui: { hints: Object.fromEntries(pageGroups.value) },
   }))
 )
+// 原生表单和插件内的声明式分组共用动作状态，保存时仍可编辑普通字段。
+provide(actionsDisabledKey, busy)
 provide(
   pageActionsKey,
   computed(() => {
@@ -141,7 +147,7 @@ provide(
               ...option,
               label: i18n.config(key + '.options.' + option.value) ?? option.label,
             })),
-            disabled: hint.editable !== true,
+            disabled: busy.value || hint.editable !== true,
             loading: activeFields.value.includes(key) || runningKey.value === key,
           },
           run: (value: unknown) => runAction(group, hint, value),

@@ -283,7 +283,7 @@ export function useDeclarativeConfigEditor(
   )
   const { activeFields, runningKey, runAction } = useDeclarativeActions(
     configUid,
-    saving,
+    computed(() => saving.value || detail.isFetching.value),
     () => detail.refetch(),
     draft
   )
@@ -699,6 +699,7 @@ export function useDeclarativeConfigEditor(
       formBusy: formBusy.value,
       draftReset: draftReset.value,
       savedValues: currentDetail.value?.values,
+      discardField: draft.discardField,
       waitForRead: pendingRead(),
       groups: visiblePanelGroups,
       values: draft.values,

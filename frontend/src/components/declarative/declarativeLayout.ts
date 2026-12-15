@@ -124,6 +124,8 @@ type PageAction = {
   run: (value: unknown) => void
 }
 
+export const actionsDisabledKey: InjectionKey<ComputedRef<boolean>> =
+  Symbol('configActionsDisabled')
 export const pageActionsKey: InjectionKey<ComputedRef<PageAction[]>> = Symbol('configPageActions')
 
 export const isPageAction = (

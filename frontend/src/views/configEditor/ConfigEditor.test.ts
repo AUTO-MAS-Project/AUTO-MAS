@@ -793,7 +793,7 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it.each(['same', 'unrelated', 'conflict'])(
+  it.each(['same', 'unrelated', 'conflict', 'newer'])(
     '插件后台回读期间允许确认，仅拦截目标字段冲突：%s',
     async mode => {
       const panelMock = mockPanelComponent()
@@ -824,6 +824,10 @@ describe('Demo15 配置编辑器', () => {
       try {
         await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
         const panel = panelMock.getPanel()!
+        const change = { group: 'info', field: 'name', value: 'new' }
+        const draftName = mode === 'newer' ? 'still editing' : change.value
+        await panel.saveConfig([{ ...change, value: draftName }], 'draft')
+        expect(panel.values.value.info!.name).toBe(draftName)
         const refreshing = client.invalidateQueries({ queryKey: ['declarative-config'] })
         await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2))
         await nextTick()
@@ -831,15 +835,19 @@ describe('Demo15 配置编辑器', () => {
         await expect(panel.confirm({ message: 'switch server' })).resolves.toEqual({
           confirmed: true,
         })
-        const saving = panel.saveConfig([{ group: 'info', field: 'name', value: 'new' }])
+        const saving = panel.saveConfig([change])
         await nextTick()
         const updated = structuredClone(response)
         if (mode === 'unrelated') updated.data.u!.info!.notes = 'changed elsewhere'
-        if (mode === 'conflict') updated.data.u!.info!.name = 'changed elsewhere'
+        const conflict = mode === 'conflict' || mode === 'newer'
+        if (conflict) updated.data.u!.info!.name = 'changed elsewhere'
         read.resolve(updated)
         await refreshing
-        if (mode === 'conflict') {
+        if (conflict) {
           expect(await saving).toMatchObject({ ok: false, code: 'stale_config' })
+          expect(panel.values.value.info!.name).toBe(
+            mode === 'newer' ? draftName : 'changed elsewhere'
+          )
           expect(write).not.toHaveBeenCalled()
         } else {
           expect(await saving).toMatchObject({ ok: true })
@@ -1524,6 +1532,55 @@ describe('Demo15 配置编辑器', () => {
       view.app.unmount()
     }
   })
+  it('字段保存和回读期间仅禁用动作，回读后点击只执行一次', async () => {
+    const state = (name: string) =>
+      detail(
+        's',
+        { info: { path: 'old', name } },
+        {
+          info: [
+            { field: 'path', component: 'path', action_ref: 'info.Discover' },
+            { field: 'name', component: 'input', editable: true },
+            { field: 'Discover', component: 'button', editable: true },
+            { field: 'Check', component: 'button', editable: true },
+          ],
+        }
+      )
+    const read = deferred<Awaited<ReturnType<typeof Service.getScriptApiScriptsGetPost>>>()
+    const get = vi
+      .spyOn(Service, 'getScriptApiScriptsGetPost')
+      .mockResolvedValueOnce(state('one'))
+      .mockImplementationOnce(() => read.promise)
+      .mockResolvedValue(state('two'))
+    vi.spyOn(Service, 'updateScriptApiScriptsUpdatePost').mockResolvedValue({ code: 200 })
+    const command = vi
+      .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
+      .mockResolvedValue({ code: 200, data: 'job' })
+    vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost').mockResolvedValue({
+      code: 200,
+      data: { state: BackgroundTaskState.SUCCEEDED },
+    })
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(view.find('button', 'Discover')).toBeDefined())
+      const name = view.all().find(node => node.tag === 'input' && node.props.value === 'one')!
+      await fire(name, 'onUpdate:value', 'two')
+      await fire(name, 'onBlur')
+      await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+      expect(name.props.disabled).toBeFalsy()
+      for (const label of ['Discover', 'Check'])
+        expect(view.find('button', label)!.props.disabled).toBe(true)
+      read.resolve(state('two'))
+      await vi.waitFor(() => expect(view.find('button', 'Discover')!.props.disabled).toBeFalsy())
+      await view.click('Discover')
+      await vi.waitFor(() => expect(command).toHaveBeenCalledOnce())
+    } finally {
+      read.resolve(state('two'))
+      view.app.unmount()
+    }
+  })
+
   it('行内动作使用本配置的可见触发器，放弃路径草稿后回读并保留其他修改', async () => {
     const hints = {
       info: [
