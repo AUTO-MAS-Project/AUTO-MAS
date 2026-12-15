@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onErrorCaptured, onMounted, onScopeDispose, watch } from 'vue'
+import { computed, onErrorCaptured, onMounted, onScopeDispose, provide, watch } from 'vue'
+import { panelDraftResetKey } from './panelRuntime'
 import { StateView } from '@/components/ui'
 import {
   usePluginUiRuntime,
@@ -20,6 +21,10 @@ const props = defineProps<{
 
 const { status, loadedComponent, panelContext, start, stop, fail } = usePluginUiRuntime(
   () => props.editor
+)
+provide(
+  panelDraftResetKey,
+  computed(() => props.editor.draftReset ?? 0)
 )
 let cleanup: (() => void) | undefined
 

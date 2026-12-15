@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
-import { computed, onScopeDispose, reactive, watch } from 'vue'
+import { computed } from 'vue'
+import { usePanelFieldEdits } from './internal/usePanelFieldEdits'
 import { useI18n } from 'vue-i18n'
 import { FieldLabelWithHint, SectionCard } from '@/components/ui'
 import DocLink from '@/components/DocLink.vue'
@@ -41,10 +42,6 @@ const props = withDefaults(
 )
 
 const { t, te, locale } = useI18n()
-let active = true
-onScopeDispose(() => {
-  active = false
-})
 const disabled = computed(() => props.panel.locked.value || props.panel.busy.value)
 const info = computed(() => props.panel.values.value.info ?? {})
 const docUrl = computed(() => {
@@ -61,20 +58,13 @@ const primaryHints = computed(() =>
 )
 const enabledHint = computed(() => infoHints.value.find(hint => hint.field === 'enabled'))
 const notesHint = computed(() => infoHints.value.find(hint => hint.field === 'notes'))
-// 回读可以更新其他字段，尚未提交或正在排队的输入保留到该字段保存成功。
-const edits = reactive(new Map<string, { value: unknown }>())
-const basicValues = computed(() => {
-  const values = { ...info.value }
-  for (const [field, edit] of edits) values[field] = edit.value
-  return values
-})
-watch(
-  () => props.panel,
-  () => edits.clear()
-)
-
+const edits = usePanelFieldEdits(() => props.panel)
+const basicValues = computed(() => edits.valuesFor('info'))
 function editField(field: string, value: unknown) {
-  edits.set(field, { value })
+  edits.update('info', field, value, false)
+}
+function saveField(field: string) {
+  return edits.commit('info', field)
 }
 const options = useDeclarativeOptions(
   computed(() => ({
@@ -109,19 +99,6 @@ function basicBindings(hint: DeclarativeHint) {
 const normalizedExtras = computed<BasicInfoExtraField[]>(() =>
   props.extraFields.map(item => (typeof item === 'string' ? { field: item } : item))
 )
-
-async function saveField(field: string) {
-  const edit = edits.get(field)
-  if (!edit) return
-  const panel = props.panel
-  const result = await panel.saveConfig([{ group: 'info', field, value: edit.value }], 'commit')
-  if (!active || panel !== props.panel) return
-  if (result.ok) {
-    if (edits.get(field) === edit) edits.delete(field)
-  } else {
-    panel.notify('error', result.message || t('core.plugins.saveFailed'))
-  }
-}
 
 function resolveExtraMeta(extra: BasicInfoExtraField) {
   const hint = infoHints.value.find(h => h.field === extra.field)

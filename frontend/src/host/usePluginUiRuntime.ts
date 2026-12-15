@@ -25,7 +25,11 @@ import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { i18nRevision } from '@/i18n'
 import { isBrowserDevelopment } from '@/utils/environment'
 import { OpenAPI, TriggerUiState, type ComponentHint, type FrontendSurfaceMount } from '@/api'
-import type { SettingsValues } from '@/composables/usePluginSettingsDraft'
+import {
+  cloneSettingValue,
+  sameValue,
+  type SettingsValues,
+} from '@/composables/usePluginSettingsDraft'
 import { openExternalUrl } from '@/utils/openExternal'
 import { acquirePluginStyles, loadPluginPanelComponent } from '@/host/hostRuntime'
 
@@ -63,6 +67,8 @@ export interface PluginUiEditor {
   locked: boolean
   busy: boolean
   formBusy?: boolean
+  draftReset?: number
+  savedValues?: SettingsValues
   groups: { name: string; hints: ComponentHint[] }[]
   values: SettingsValues
   fieldErrors?: Record<string, string>
@@ -246,7 +252,8 @@ export function usePluginUiRuntime(
     ) {
       if (guardScoped && signal.aborted) return { confirmed: false }
       const current = editor()
-      if (!writable() || current.busy) throw new Error(current.busy ? 'busy' : 'read_only')
+      const busy = current.formBusy ?? current.busy
+      if (!writable() || busy) throw new Error(busy ? 'busy' : 'read_only')
       if (guardScoped) {
         await window.electronAPI?.windowFocus?.()
         if (!writable() || signal.aborted) return { confirmed: false }
@@ -560,16 +567,34 @@ export function usePluginUiRuntime(
       }
     }
 
+    const staleConfig = (): PluginUiSaveResult => ({
+      ok: false,
+      code: 'stale_config',
+      message: '配置已刷新，已放弃过期保存',
+    })
+
+    // 对照服务器快照，避免本地草稿把真正的字段冲突遮住。
+    function conflicts(before: PluginUiEditor, after: PluginUiEditor, changes: PluginUiChange[]) {
+      if (before.draftReset !== after.draftReset) return true
+      if (before.configRevision === after.configRevision) return false
+      const previous = before.savedValues
+      const latest = after.savedValues
+      if (!previous || !latest) return true
+      return changes.some(
+        ({ group, field }) => !sameValue(previous[group]?.[field], latest[group]?.[field])
+      )
+    }
+
     const writeConfig: PluginPanelContext['saveConfig'] = async (changes, phase = 'commit') => {
       if (!writable()) return readOnly()
       const current = editor()
-      const initialRevision = current.configRevision
-      if (current.waitForRead) await current.waitForRead()
+      if (current.waitForRead) {
+        await current.waitForRead()
+        await nextTick()
+      }
       const writer = editor()
       if (!writable()) return readOnly()
-      if (writer.configRevision !== initialRevision) {
-        return { ok: false, code: 'stale_config', message: '配置已刷新，已放弃过期保存' }
-      }
+      if (conflicts(current, writer, changes)) return staleConfig()
       for (const change of changes) {
         const hint = hintFor(change.group, change.field, true)
         if (!hint?.editable || (hint.secret && typeof change.value !== 'string')) {
@@ -636,9 +661,22 @@ export function usePluginUiRuntime(
       }),
       async saveConfig(changes, phase = 'commit') {
         if (!writable()) return readOnly()
-        const submitted = changes.map(({ group, field, value }) => ({ group, field, value }))
+        const initial = editor()
+        const submitted = changes.map(({ group, field, value }) => ({
+          group,
+          field,
+          value: cloneSettingValue(value),
+        }))
         // 不传 key，保留每次草稿和提交的先后顺序。
-        return enqueue(() => write(submitted, phase))
+        return enqueue(async () => {
+          const current = editor()
+          if (
+            initial.draftReset !== current.draftReset ||
+            (initial.waitForRead && conflicts(initial, current, submitted))
+          )
+            return staleConfig()
+          return write(submitted, phase)
+        })
       },
       async runAction(group, field, value = true) {
         const current = editor()

@@ -5,6 +5,7 @@ import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { OpenAPI, TriggerUiState } from '@/api'
 import { useSaveQueue } from '@/composables/useSaveQueue'
+import DeclarativeGroup from '@/components/blocks/DeclarativeGroup.vue'
 import BasicInfoBlock from '@/components/blocks/BasicInfoBlock.vue'
 import type {
   PluginPanelContext,
@@ -545,7 +546,90 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
         expect(editor.value.notify).toHaveBeenCalledWith('error', '账号 ID 无效')
       )
       expect(input.props.value).toBe('invalid-id')
+      editor.value = {
+        ...editor.value,
+        draftReset: 1,
+        configRevision: 2,
+        values: { info: { id: 'restored', name: 'Restored' } },
+      }
+      await nextTick()
+      expect(input.props.value).toBe('restored')
+      save.mockClear()
+      await fire(input, 'onBlur')
+      expect(save).not.toHaveBeenCalled()
     } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('排队时固定嵌套字段值，后续编辑不改变已提交内容', async () => {
+    const { view, editor, getPanel } = mountWheel()
+    const gate = deferred<void>()
+    try {
+      await vi.waitFor(() => expect(getPanel()).not.toBeNull())
+      void useSaveQueue().enqueue(() => gate.promise)
+      const value = { rows: [1] }
+      const saved = getPanel()!.saveConfig([{ group: 'Second', field: 'Count', value }])
+      value.rows.push(2)
+      gate.resolve()
+      await saved
+      expect(editor.value.save).toHaveBeenCalledWith(
+        [{ group: 'Second', field: 'Count', value: { rows: [1] } }],
+        true
+      )
+    } finally {
+      gate.resolve()
+      view.app.unmount()
+    }
+  })
+
+  it('插件分组提交后保留输入，重复失焦和旧回执不会覆盖新编辑', async () => {
+    const page = defineComponent({
+      props: { panel: { type: Object as PropType<PluginPanelContext>, required: true } },
+      setup: props => () => h(DeclarativeGroup, { panel: props.panel, groups: ['info'] }),
+    })
+    const { view, editor } = mountWheel({ onLoad: async () => page })
+    view.stub({
+      AInput: 'input',
+      AFlex: 'div',
+      ASpace: 'div',
+      AFormItem: 'label',
+      ATooltip: 'span',
+    })
+    const first = deferred<void>()
+    const writes: unknown[] = []
+    const save = vi.fn<PluginUiEditor['save']>(async ([change], commit) => {
+      if (commit) {
+        writes.push(change!.value)
+        await first.promise
+      }
+      return { ok: true }
+    })
+    editor.value = {
+      ...editor.value,
+      groups: [{ name: 'info', hints: [{ field: 'name', component: 'input', editable: true }] }],
+      values: { info: { name: 'before' } },
+      save,
+    }
+    const queue = useSaveQueue()
+    try {
+      await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+      const input = view.find('input')!
+      await fire(input, 'onUpdate:value', 'first')
+      await fire(input, 'onBlur')
+      await vi.waitFor(() => expect(writes).toEqual(['first']))
+      expect(input.props.value).toBe('first')
+      await fire(input, 'onBlur')
+      await fire(input, 'onUpdate:value', 'second')
+      first.resolve()
+      await queue.waitForIdle()
+      await nextTick()
+      expect(input.props.value).toBe('second')
+      await fire(input, 'onBlur')
+      await queue.waitForIdle()
+      expect(writes).toEqual(['first', 'second'])
+    } finally {
+      first.resolve()
       view.app.unmount()
     }
   })

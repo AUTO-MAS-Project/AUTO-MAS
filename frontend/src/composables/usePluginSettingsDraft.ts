@@ -11,7 +11,9 @@ export interface SettingsChange {
 /** 配置值来自 JSON 接口，按 JSON 深拷贝与比较即可。 */
 const clone = <T>(value: T): T =>
   value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T)
-const sameValue = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
+export { clone as cloneSettingValue }
+export const sameValue = (left: unknown, right: unknown) =>
+  JSON.stringify(left) === JSON.stringify(right)
 
 /** 与上次读取的值相比有改动的字段，按分组与字段顺序。 */
 export function settingsChanges(
@@ -127,6 +129,9 @@ export function usePluginSettingsDraft() {
     discard,
     discardField,
     snapshot,
+    snapshotField: (group: string, field: string) => clone(values[group]?.[field]),
+    differsFromBaseline: (group: string, field: string, value: unknown) =>
+      !sameValue(baseline.value[group]?.[field], value),
     patch,
     commit,
   }

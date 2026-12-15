@@ -793,6 +793,106 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
+  it.each(['same', 'unrelated', 'conflict'])(
+    '插件后台回读期间允许确认，仅拦截目标字段冲突：%s',
+    async mode => {
+      const panelMock = mockPanelComponent()
+      const state = detail(
+        'u',
+        { info: { name: 'abc', notes: 'first' } },
+        {
+          info: [
+            { field: 'name', editable: true },
+            { field: 'notes', editable: true },
+          ],
+        }
+      )
+      const response = { ...state, editor: { ...state.editor, frontendSurfaces: { user: wheel } } }
+      const read = deferred<Awaited<ReturnType<typeof Service.getUserApiScriptsUserGetPost>>>()
+      const get = vi
+        .spyOn(Service, 'getUserApiScriptsUserGetPost')
+        .mockResolvedValueOnce(response)
+        .mockImplementationOnce(() => read.promise)
+        .mockResolvedValue(response)
+      const confirm = vi.fn().mockResolvedValue(true)
+      vi.spyOn(confirmation, 'useConfirm').mockReturnValue({ confirm, alert: vi.fn() })
+      const write = vi
+        .spyOn(axios, 'request')
+        .mockResolvedValue({ status: 200, data: { code: 200 } })
+      const view = await editorView(userPath, client)
+      view.mount()
+      try {
+        await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+        const panel = panelMock.getPanel()!
+        const refreshing = client.invalidateQueries({ queryKey: ['declarative-config'] })
+        await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+        await nextTick()
+        expect(panel.busy.value).toBe(false)
+        await expect(panel.confirm({ message: 'switch server' })).resolves.toEqual({
+          confirmed: true,
+        })
+        const saving = panel.saveConfig([{ group: 'info', field: 'name', value: 'new' }])
+        await nextTick()
+        const updated = structuredClone(response)
+        if (mode === 'unrelated') updated.data.u!.info!.notes = 'changed elsewhere'
+        if (mode === 'conflict') updated.data.u!.info!.name = 'changed elsewhere'
+        read.resolve(updated)
+        await refreshing
+        if (mode === 'conflict') {
+          expect(await saving).toMatchObject({ ok: false, code: 'stale_config' })
+          expect(write).not.toHaveBeenCalled()
+        } else {
+          expect(await saving).toMatchObject({ ok: true })
+          expect(write).toHaveBeenCalledWith(
+            expect.objectContaining({
+              data: { scriptId: 's', userId: 'u', data: { info: { name: 'new' } } },
+            })
+          )
+        }
+      } finally {
+        read.resolve(response)
+        view.app.unmount()
+      }
+    }
+  )
+
+  it('失焦入队后继续键入，仅提交已结束编辑的值', async () => {
+    const state = (name: string) =>
+      detail(
+        'u',
+        { info: { name } },
+        { info: [{ field: 'name', component: 'input', editable: true }] }
+      )
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost')
+      .mockResolvedValueOnce(state('initial'))
+      .mockResolvedValueOnce(state('first'))
+      .mockResolvedValue(state('second'))
+    const first = deferred<ConfigUpdateOut>()
+    const write = vi
+      .spyOn(Service, 'updateUserApiScriptsUserUpdatePost')
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValue({ code: 200 })
+    const view = await editorView(userPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+      const input = view.find('input')!
+      await fire(input, 'onUpdate:value', 'first')
+      await fire(input, 'onBlur')
+      await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
+      await fire(input, 'onUpdate:value', 'second')
+      await fire(input, 'onBlur')
+      await fire(input, 'onUpdate:value', 'still typing')
+      first.resolve({ code: 200 })
+      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2))
+      expect(write.mock.lastCall![0].data).toEqual({ info: { name: 'second' } })
+      expect(input.props.value).toBe('still typing')
+    } finally {
+      first.resolve({ code: 200 })
+      view.app.unmount()
+    }
+  })
+
   it('账号字段在保存返回前改回原值，第二次修改仍会落盘', async () => {
     const state = (name: string) =>
       detail(

@@ -185,8 +185,9 @@ export function useDeclarativeConfigEditor(
   })
   const context = computed(() => currentDetail.value?.editor)
   const configUid = computed(() => context.value?.configUid ?? '')
-  const committedFields = new Set<string>()
-  watch(configUid, () => committedFields.clear())
+  const draftReset = ref(0)
+  const committedFields = new Map<string, PluginUiChange>()
+  watch([configUid, draftReset], () => committedFields.clear(), { flush: 'sync' })
   const surface = computed(() => context.value?.frontendSurfaces?.[target.value.mode])
   const wheel = computed(() => compatibleWheel(surface.value))
   const extraPages = computed(() => context.value?.extraPages ?? {})
@@ -315,13 +316,14 @@ export function useDeclarativeConfigEditor(
       !detail.isError.value &&
       !activeFields.value.length
   )
+  function isEditable({ group, field }: SettingsChange) {
+    return ui.value?.hints?.[group]?.some(hint => hint.field === field && hint.editable !== false)
+  }
   const canSubmit = computed(
     () =>
       canWrite.value &&
       !(context.value?.blocks != null ? blockOptions.optionsInvalid.value : optionsInvalid.value) &&
-      draft.changes.value.every(({ group, field }) =>
-        ui.value?.hints?.[group]?.some(hint => hint.field === field && hint.editable !== false)
-      )
+      draft.changes.value.every(isEditable)
   )
   const canSave = computed(() => canSubmit.value && draft.dirtyCount.value > 0)
 
@@ -478,6 +480,7 @@ export function useDeclarativeConfigEditor(
         (!uid || uid === result.data.editor?.configUid)
       ) {
         draft.reset(result.data.values, { keepDraft: false })
+        draftReset.value++
         configRevision.value++
       }
     } finally {
@@ -500,11 +503,11 @@ export function useDeclarativeConfigEditor(
   async function persist(
     activation?: PluginUiActivation,
     fields?: SettingsChange[],
-    options?: { silent?: boolean }
+    options?: { silent?: boolean; submitted?: SettingsValues }
   ): Promise<PluginUiSaveResult> {
     const selected = target.value
     const revision = configRevision.value
-    const submitted = draft.snapshot()
+    const submitted = options?.submitted ?? draft.snapshot()
     const data = draft.patch(submitted, fields)
     pendingSave.value = { target: selected, fields, acknowledged: false }
     const plan = selected.mode === 'plan' ? beginAnalyticsOperation('plan_edit_finished') : null
@@ -588,24 +591,43 @@ export function useDeclarativeConfigEditor(
   function commitField(group: string, field: string) {
     const selected = target.value
     const key = `${group}.${field}`
-    const fieldChanged = () => draft.changes.value.some(c => c.group === group && c.field === field)
-    if (!saving.value && !fieldChanged()) return
+    const value = draft.snapshotField(group, field)
+    const reset = draftReset.value
+    const uid = configUid.value
+    if (
+      !saving.value &&
+      !autoSaveQueue.isSaving.value &&
+      !draft.differsFromBaseline(group, field, value)
+    ) {
+      committedFields.delete(key)
+      return
+    }
     void autoSaveQueue.enqueue(async () => {
-      // 先让联动选项和校验状态同步，修正失效选择后再一并提交此前已结束编辑的字段。
       await nextTick()
       const read = pendingRead()
       if (read) await read()
-      if (!isCurrent(selected)) return
-      // 队列前一项回读后才有新的比较基线，改回旧值也可能需要再次写入。
-      if (fieldChanged()) committedFields.add(key)
-      else committedFields.delete(key)
+      if (!isCurrent(selected) || configUid.value !== uid || draftReset.value !== reset) return
+      // 前一次保存可能改变基线。只提交失焦时确认的值，后续键入保留为草稿。
+      committedFields.set(key, { group, field, value })
       if (!canSubmit.value) return
-      const fields = draft.changes.value.filter(c => committedFields.has(`${c.group}.${c.field}`))
+      const submitted: SettingsValues = {}
+      const fields: SettingsChange[] = []
+      // 联动选项修正后，连同此前等待校验通过的字段一起提交。
+      for (const [fieldKey, entry] of committedFields) {
+        if (
+          !isEditable(entry) ||
+          !draft.differsFromBaseline(entry.group, entry.field, entry.value)
+        ) {
+          committedFields.delete(fieldKey)
+          continue
+        }
+        fields.push({ group: entry.group, field: entry.field })
+        const groupValues = (submitted[entry.group] ??= {})
+        groupValues[entry.field] = entry.value
+      }
       if (!fields.length) return
-      fields.forEach(c => committedFields.delete(`${c.group}.${c.field}`))
-      const result = await persist(undefined, fields, { silent: true })
-      if (!result.ok && isCurrent(selected))
-        fields.forEach(c => committedFields.add(`${c.group}.${c.field}`))
+      const result = await persist(undefined, fields, { silent: true, submitted })
+      if (result.ok && isCurrent(selected)) committedFields.clear()
     }, `${configUid.value}.${key}`)
   }
 
@@ -675,6 +697,8 @@ export function useDeclarativeConfigEditor(
       locked: locked || !!context.value?.locked,
       busy: busy.value || detail.isFetching.value || detail.isError.value,
       formBusy: formBusy.value,
+      draftReset: draftReset.value,
+      savedValues: currentDetail.value?.values,
       waitForRead: pendingRead(),
       groups: visiblePanelGroups,
       values: draft.values,
