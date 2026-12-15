@@ -513,6 +513,33 @@ async def test_seal_stops_whole_mixed_queue_before_first_script(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_mas_logs_off_after_last_task_even_with_unmanaged_apps(monkeypatch):
+    provider = ChildSessionProvider()
+    provider.session = ready
+    monkeypatch.setattr(
+        provider, "probe_environment", lambda: EnvironmentProbeResult(True)
+    )
+    monkeypatch.setattr(provider, "ensure_ready", AsyncMock(return_value=ready))
+    monkeypatch.setattr(provider, "unmanaged", AsyncMock(return_value=("editor.exe",)))
+    monkeypatch.setattr(provider, "is_active", lambda: True)
+    close = AsyncMock(return_value={"state": "idle"})
+    monkeypatch.setattr(provider, "_command", close)
+    monkeypatch.setattr(provider, "_shutdown", AsyncMock())
+    manager = ExecutionSessionManager()
+    manager.register(provider)
+
+    async with await manager.acquire_session_lease(child):
+        async with await manager.acquire_session_lease(child):
+            assert manager.control_mode(child) == "mas"
+        await manager.settle_idle()
+        close.assert_not_awaited()
+
+    await manager.settle_idle()
+    close.assert_awaited_once_with("close", "state", logoff=True)
+    assert not manager.active
+
+
+@pytest.mark.asyncio
 async def test_unmanaged_apps_prevent_automatic_logoff(monkeypatch):
     provider = ChildSessionProvider()
     provider.session = ready
