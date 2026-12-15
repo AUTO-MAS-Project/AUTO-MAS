@@ -16,6 +16,38 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows 任务 
 
 
 @pytest.mark.asyncio
+async def test_script_restart_releases_exited_process_before_scope_closes():
+    """同一托管任务切换账号时释放旧实例，仍在运行的实例继续由任务回收。"""
+    import gc
+    import weakref
+
+    from app.utils.common.process.manager import ProcessManager
+    from app.utils.common.process.scope import TaskProcessScope, current_process_scope
+
+    scope = TaskProcessScope()
+    token = current_process_scope.set(scope)
+    manager = ProcessManager()
+    try:
+        await manager.open_process(sys._base_executable, "-I", "-c", "pass")
+        previous = weakref.ref(manager.process)
+        await asyncio.wait_for(manager.process.wait(), timeout=10)
+        await manager.open_process(
+            sys._base_executable, "-I", "-c", "import time; time.sleep(60)"
+        )
+        gc.collect()
+        assert previous() is None
+
+        running = manager.process
+        await manager.clear()
+        await scope.force_close()
+        await asyncio.wait_for(running.wait(), timeout=10)
+    finally:
+        current_process_scope.reset(token)
+        if not scope.closed:
+            await scope.force_close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("launch_mode", "cleanup"),
     [
