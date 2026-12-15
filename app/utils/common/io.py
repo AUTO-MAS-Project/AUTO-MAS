@@ -427,27 +427,76 @@ def commit_native_config_snapshot(
     return True
 
 
-def _resolve_dir_link(path: Path, *, allow_swap_backup: bool = True) -> Path:
-    """若 path 为指向真实目录的符号链接或 NTFS Junction，返回其目标目录以保留链接本身。
+def _dir_identity(path: Path) -> list[int]:
+    info = lstat_path(path)
+    if not stat.S_ISDIR(info.st_mode) or path.is_junction() or not info.st_ino:
+        raise OSError(f"无法确认换入目录身份: {path}")
+    return [info.st_dev, info.st_ino]
 
-    当 ``swap_in_dir`` 在两次改名之间中断时，链接目标目录会暂时不存在而留底在
-    ``<resolved>.automas-old``；在允许检查换入留底时同样返回解析后的目标路径，
-    以便后续流程取回备份而不破坏链接。
-    """
 
-    if not (path.is_symlink() or path.is_junction()):
-        return path
+def _link_transaction(target: Path) -> Path:
+    return target.with_name(target.name + ".automas-swap")
+
+
+def _finish_link_swap(link: Path, target: Path) -> str | None:
+    """只回收本次链接换入创建的目录，返回已换入内容的指纹。"""
+    work = _link_transaction(target)
+    if not _entry_exists(work):
+        return None
+    work_id = _dir_identity(work)
+    marker = work / "owner.json"
+    old, new = work / "old", work / "new"
+    record = json.loads(marker.read_text(encoding="utf-8"))
+    if (
+        record["work"] != work_id
+        or record["link"] != str(link.absolute())
+        or record["target"] != str(target)
+    ):
+        raise OSError(f"换入目标已改变: {work}")
+    for path in (old, new):
+        if _entry_exists(path) and _dir_identity(path) != record[path.name]:
+            raise OSError(f"换入目录归属不明: {path}")
+    if not _entry_exists(target):
+        replace_path(old, target)
+    current = _dir_identity(target)
+    if current not in (record["old"], record["new"]):
+        raise OSError(f"配置目录已被替换: {target}")
+    for path in (old, new):
+        force_rmtree(path)
+    marker.unlink()
+    work.rmdir()
+    return record["fingerprint"] if current == record["new"] else None
+
+
+def _swap_link(src: Path, link: Path) -> None:
+    """独占事务目录，避免占用真实目标旁已有的同名暂存或留底。"""
+    _finish_link_swap(link, link.resolve(strict=False))
+    target = link.resolve(strict=True)
+    original = _dir_identity(target)
+    work = _link_transaction(target)
+    work.mkdir()
+    new = work / "new"
     try:
-        resolved = path.resolve(strict=False)
-    except (OSError, RuntimeError):
-        return path
-    if os.path.isdir(native_path(resolved, force=True)):
-        return resolved
-    if allow_swap_backup:
-        _, backup_path = _snapshot_swap_paths(resolved)
-        if os.path.isdir(native_path(backup_path, force=True)):
-            return resolved
-    return path
+        copy_tree(src, new, links="follow")
+        record = {
+            "work": _dir_identity(work),
+            "link": str(link.absolute()),
+            "target": str(target),
+            "old": original,
+            "new": _dir_identity(new),
+            "fingerprint": dir_fingerprint(new),
+        }
+        atomic_write(work / "owner.json", json.dumps(record).encode())
+    except BaseException:
+        force_rmtree(work)
+        raise
+    try:
+        if link.resolve(strict=True) != target or _dir_identity(target) != original:
+            raise OSError(f"配置链接目标已改变: {link}")
+        replace_path(target, work / "old")
+        replace_path(new, target)
+    finally:
+        _finish_link_swap(link, target)
 
 
 def swap_in_dir(src: Path, dst: Path) -> None:
@@ -468,7 +517,8 @@ def swap_in_dir(src: Path, dst: Path) -> None:
     if not os.path.isdir(native_path(src, force=True)):
         raise RuntimeError(f"配置换入的源目录不存在: {src}")
 
-    dst = _resolve_dir_link(dst)
+    if dst.is_symlink() or dst.is_junction():
+        return _swap_link(src, dst)
     staging_path, backup_path = _snapshot_swap_paths(dst)
     if _entry_exists(backup_path) and not _entry_exists(dst):
         replace_path(backup_path, dst)
@@ -557,22 +607,31 @@ def recover_native_config(
     state = read_native_config_snapshot(
         snapshot_path, expected_script_id=expected_script_id
     )
-    can_recover_swap_backup = state is not None and (
-        state.pending_injected is not None or state.injected is not None
-    )
-    live_path = _resolve_dir_link(
-        live_path, allow_swap_backup=can_recover_swap_backup
-    )
-    staging_path, backup_path = _snapshot_swap_paths(live_path)
-    # 若中断发生在两次改名之间，先取回现场，再判断它是否属于 MAS。
-    if (
-        can_recover_swap_backup
-        and not _entry_exists(live_path)
-        and os.path.isdir(native_path(backup_path, force=True))
-    ):
-        replace_path(backup_path, live_path)
-    force_rmtree(staging_path)
-    force_rmtree(backup_path)
+    linked = live_path.is_symlink() or live_path.is_junction()
+    swapped = None
+    if linked:
+        if state is None:
+            clear_native_config_snapshot(snapshot_path)
+            return "cleared"
+        if state.fingerprint_version != NATIVE_CONFIG_FINGERPRINT_VERSION:
+            _preserve_native_snapshot(snapshot_path)
+            return "legacy"
+        target = live_path.resolve(strict=False)
+        swapped = _finish_link_swap(live_path, target)
+        if not target.is_dir() or not state.original_exists:
+            _preserve_native_snapshot(snapshot_path, kind="unresolved")
+            return "skipped"
+    else:
+        staging_path, backup_path = _snapshot_swap_paths(live_path)
+        if (
+            state is not None
+            and state.pending_injected is not None
+            and not _entry_exists(live_path)
+            and os.path.isdir(native_path(backup_path, force=True))
+        ):
+            replace_path(backup_path, live_path)
+        force_rmtree(staging_path)
+        force_rmtree(backup_path)
 
     if state is None:
         result = "cleared"
@@ -587,7 +646,17 @@ def recover_native_config(
             result = "cleared"
     else:
         live = dir_fingerprint(live_path)
-        if state.matches_injected(live):
+        installed = live == swapped and live != state.baseline
+        if installed and not state.matches_injected(live):
+            # 恢复换入也可能失败，重试时仍须识别此前已安装的内容。
+            write_native_config_snapshot(
+                snapshot_path,
+                script_id=state.script_id,
+                original_exists=state.original_exists,
+                baseline=state.baseline,
+                injected=live,
+            )
+        if state.matches_injected(live) or installed:
             if state.original_exists:
                 swap_in_dir(snapshot_path, live_path)
             else:

@@ -224,6 +224,30 @@ def test_recover_native_config_preserves_directory_link(tmp_path: Path) -> None:
     assert not snapshot.exists()
 
 
+def _interrupt_link_swap(link: Path, source: Path, after: str = "old") -> None:
+    """在子进程中真正完成指定改名后退出，跳过 Python 的回滚与清理。"""
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import os, sys
+from pathlib import Path
+from app.utils.common import io
+
+replace = io.replace_path
+def interrupt(src, dst):
+    replace(src, dst)
+    if (sys.argv[3] == "old" and dst.name == "old") or (
+        sys.argv[3] == "new" and src.name == "new"
+    ):
+        os._exit(73)
+
+io.replace_path = interrupt
+io.swap_in_dir(Path(sys.argv[1]), Path(sys.argv[2]))
+""", str(source), str(link), after],
+        check=False,
+    )
+    assert result.returncode == 73
+
+
 @pytest.mark.parametrize("use_pending_injected", [False, True])
 def test_recover_native_config_after_interrupted_swap_restores_and_keeps_link(
     tmp_path: Path, use_pending_injected: bool
@@ -231,8 +255,7 @@ def test_recover_native_config_after_interrupted_swap_restores_and_keeps_link(
     """两次改名之间中断导致链接暂时悬空时，应取回真实备份、恢复原始配置并保持链接可访问。"""
 
     persist_dir = tmp_path / "persist" / "config"
-    backup_dir = tmp_path / "persist" / "config.automas-old"
-    staging_dir = tmp_path / "persist" / "config.automas-new"
+    staging_dir = tmp_path / "candidate"
     app_dir = tmp_path / "app"
     app_dir.mkdir(parents=True, exist_ok=True)
     live_link = app_dir / "config"
@@ -253,8 +276,8 @@ def test_recover_native_config_after_interrupted_swap_restores_and_keeps_link(
         pending_injected=injected_fp if use_pending_injected else None,
     )
 
-    # 模拟 swap_in_dir 第一次改名后中断：真实目录已移至 .automas-old，链接暂时悬空。
-    os.replace(persist_dir, backup_dir)
+    # 模拟 swap_in_dir 第一次改名后中断：真实目录已移至事务留底，链接暂时悬空。
+    _interrupt_link_swap(live_link, staging_dir)
     assert not persist_dir.exists()
     assert live_link.is_symlink() or live_link.is_junction()
 
@@ -268,8 +291,7 @@ def test_recover_native_config_after_interrupted_swap_restores_and_keeps_link(
     assert persist_dir.is_dir()
     assert live_link.resolve() == persist_dir.resolve()
     assert (live_link / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "original"
-    assert not backup_dir.exists()
-    assert not staging_dir.exists()
+    assert not (persist_dir.parent / "config.automas-swap").exists()
     assert not snapshot.exists()
 
 
@@ -333,6 +355,68 @@ def test_recover_native_config_uninjected_snapshot_ignores_unrelated_backup(
     ) == "original"
 
 
+def test_recover_native_config_first_swap_interrupted_without_injected_fingerprint(
+    tmp_path: Path,
+) -> None:
+    """尚未记录注入指纹时的首次换入中断，应凭基线指纹取回原配置并保持链接可访问。"""
+
+    persist_dir = tmp_path / "persist" / "config"
+    staging_dir = tmp_path / "candidate"
+    app_dir = tmp_path / "app"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    live_link = app_dir / "config"
+    snapshot = tmp_path / "Temp"
+
+    _write_config(snapshot, "original")
+    _write_config(persist_dir, "original")
+    _write_config(staging_dir, "injected")
+    _create_dir_link(live_link, persist_dir, readonly=True)
+    _commit_snapshot(snapshot, injected=None)
+
+    # 模拟 MaaEnd 首次换入（尚未调用 mark_native_config_injected）在两次改名间中断。
+    _interrupt_link_swap(live_link, staging_dir)
+    assert not persist_dir.exists()
+
+    assert (
+        _utils_io.recover_native_config(
+            snapshot, live_link, expected_script_id="script-1"
+        )
+        == "intact"
+    )
+    assert live_link.is_symlink() or live_link.is_junction()
+    assert persist_dir.is_dir()
+    assert live_link.resolve() == persist_dir.resolve()
+    assert (live_link / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "original"
+    assert not (persist_dir.parent / "config.automas-swap").exists()
+    assert not snapshot.exists()
+
+
+def test_recover_native_config_live_link_without_snapshot_keeps_unrelated_backup(
+    tmp_path: Path,
+) -> None:
+    """正常链接且无有效快照时，不应清理目标目录旁的无关 .automas-old 留底。"""
+
+    persist_dir = tmp_path / "persist" / "config"
+    unrelated_backup = tmp_path / "persist" / "config.automas-old"
+    app_dir = tmp_path / "app"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    live_link = app_dir / "config"
+    snapshot = tmp_path / "Temp"
+
+    _write_config(persist_dir, "current")
+    _write_config(unrelated_backup, "unrelated")
+    _create_dir_link(live_link, persist_dir, readonly=True)
+
+    assert (
+        _utils_io.recover_native_config(
+            snapshot, live_link, expected_script_id="script-1"
+        )
+        == "cleared"
+    )
+    assert unrelated_backup.is_dir()
+    assert (unrelated_backup / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "unrelated"
+
+
 def test_dangling_link_without_backup_keeps_existing_behavior(tmp_path: Path) -> None:
     """普通悬空链接且真实目录旁无换入备份时，应保持原有行为并保留链接入口。"""
 
@@ -380,7 +464,7 @@ def test_swap_in_dir_second_rename_failure_rolls_back_and_preserves_link(
     real_replace, real_rename = os.replace, os.rename
 
     def fail_second_rename(operation, src, dst):
-        if Path(src).name == "config.automas-new" and Path(dst).name == "config":
+        if Path(src).name == "new" and Path(dst).name == "config":
             raise PermissionError("second rename failed")
         return operation(src, dst)
 
@@ -405,7 +489,6 @@ def test_recover_native_config_failure_preserves_snapshot_and_link(
     """链接场景下恢复换入失败时，必须保留原始配置快照与链接以便后续重试。"""
 
     persist_dir = tmp_path / "persist" / "config"
-    backup_dir = tmp_path / "persist" / "config.automas-old"
     app_dir = tmp_path / "app"
     app_dir.mkdir(parents=True, exist_ok=True)
     live_link = app_dir / "config"
@@ -415,7 +498,7 @@ def test_recover_native_config_failure_preserves_snapshot_and_link(
     _write_config(persist_dir, "injected")
     _create_dir_link(live_link, persist_dir, readonly=True)
     _commit_snapshot(snapshot, injected=_utils_io.dir_fingerprint(live_link))
-    os.replace(persist_dir, backup_dir)
+    _interrupt_link_swap(live_link, snapshot)
 
     def fail_swap(*_args: Path, **_kwargs: object) -> None:
         raise PermissionError("目标目录被占用")
@@ -441,6 +524,99 @@ def test_recover_native_config_failure_preserves_snapshot_and_link(
     )
     assert (live_link / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "original"
     assert not snapshot.exists()
+
+
+def test_link_swap_interrupted_after_install_before_mark(tmp_path: Path) -> None:
+    target, link = tmp_path / "config", tmp_path / "link"
+    snapshot, source = tmp_path / "Temp", tmp_path / "candidate"
+    _write_config(target, "original")
+    _write_config(snapshot, "original")
+    _write_config(source, "injected")
+    _create_dir_link(link, target, readonly=True)
+    _commit_snapshot(snapshot, injected=None)
+    _interrupt_link_swap(link, source, "new")
+    assert _utils_io.recover_native_config(snapshot, link) == "restored"
+    assert (link / "mxu-MaaEnd.json").read_text() == "original"
+
+
+def test_link_swap_and_recovery_leave_unowned_neighbors(tmp_path: Path) -> None:
+    target, link = tmp_path / "config", tmp_path / "link"
+    snapshot, source = tmp_path / "Temp", tmp_path / "candidate"
+    _write_config(target, "original")
+    _write_config(snapshot, "original")
+    _write_config(source, "injected")
+    _create_dir_link(link, target, readonly=True)
+    neighbors = [tmp_path / f"config.automas-{suffix}" for suffix in ("old", "new")]
+    for path in neighbors:
+        _write_config(path, "unrelated")
+    _commit_snapshot(snapshot, injected=_utils_io.dir_fingerprint(source))
+    _utils_io.swap_in_dir(source, link)
+    assert _utils_io.recover_native_config(snapshot, link) == "restored"
+    target.rename(tmp_path / "missing")
+    with pytest.raises(OSError):
+        _utils_io.swap_in_dir(source, link)
+    for path in neighbors:
+        assert (path / "mxu-MaaEnd.json").read_text() == "unrelated"
+
+
+def test_link_swap_refuses_replaced_backup(tmp_path: Path) -> None:
+    target, link = tmp_path / "config", tmp_path / "link"
+    snapshot, source = tmp_path / "Temp", tmp_path / "candidate"
+    _write_config(target, "original")
+    _write_config(snapshot, "original")
+    _write_config(source, "injected")
+    _create_dir_link(link, target, readonly=True)
+    _commit_snapshot(snapshot, injected=None)
+    _interrupt_link_swap(link, source)
+    old = tmp_path / "config.automas-swap" / "old"
+    old.rename(tmp_path / "saved")
+    _write_config(old, "original")  # 内容相同，目录身份不同。
+    with pytest.raises(OSError, match="归属不明"):
+        _utils_io.recover_native_config(snapshot, link)
+    assert (old / "mxu-MaaEnd.json").read_text() == "original"
+    assert snapshot.is_dir()
+    assert not target.exists()
+
+
+def test_link_swap_removes_readonly_files_in_replaced_target(tmp_path: Path) -> None:
+    """目标目录含只读文件时，链接换入应能彻底清理事务目录而不遗留残留。"""
+
+    target, link = tmp_path / "config", tmp_path / "link"
+    source = tmp_path / "candidate"
+    _write_config(target, "original")
+    ro_file = target / "readonly.txt"
+    ro_file.write_text("locked", encoding="utf-8")
+    os.chmod(ro_file, 0o444)
+    _write_config(source, "candidate")
+    _create_dir_link(link, target, readonly=True)
+
+    _utils_io.swap_in_dir(source, link)
+
+    assert link.is_symlink() or link.is_junction()
+    assert (link / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "candidate"
+    assert not (tmp_path / "config.automas-swap").exists()
+
+
+def test_link_swap_retries_cleanly_after_interrupted_swap(tmp_path: Path) -> None:
+    """链接换入在两次改名间中断后，直接重试 swap_in_dir 应能回收事务并完成换入。"""
+
+    target, link = tmp_path / "config", tmp_path / "link"
+    first_source = tmp_path / "first"
+    second_source = tmp_path / "second"
+    _write_config(target, "original")
+    _write_config(first_source, "first")
+    _write_config(second_source, "second")
+    _create_dir_link(link, target, readonly=True)
+
+    _interrupt_link_swap(link, first_source)
+    assert not target.exists()
+
+    _utils_io.swap_in_dir(second_source, link)
+
+    assert link.is_symlink() or link.is_junction()
+    assert target.is_dir()
+    assert (link / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "second"
+    assert not (tmp_path / "config.automas-swap").exists()
 
 
 if __name__ == "__main__":
