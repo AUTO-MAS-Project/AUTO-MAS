@@ -427,6 +427,29 @@ def commit_native_config_snapshot(
     return True
 
 
+def _resolve_dir_link(path: Path, *, allow_swap_backup: bool = True) -> Path:
+    """若 path 为指向真实目录的符号链接或 NTFS Junction，返回其目标目录以保留链接本身。
+
+    当 ``swap_in_dir`` 在两次改名之间中断时，链接目标目录会暂时不存在而留底在
+    ``<resolved>.automas-old``；在允许检查换入留底时同样返回解析后的目标路径，
+    以便后续流程取回备份而不破坏链接。
+    """
+
+    if not (path.is_symlink() or path.is_junction()):
+        return path
+    try:
+        resolved = path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return path
+    if os.path.isdir(native_path(resolved, force=True)):
+        return resolved
+    if allow_swap_backup:
+        _, backup_path = _snapshot_swap_paths(resolved)
+        if os.path.isdir(native_path(backup_path, force=True)):
+            return resolved
+    return path
+
+
 def swap_in_dir(src: Path, dst: Path) -> None:
     """
     用 src 整目录原子换入 dst: dst 要么保持原样, 要么完整变成 src
@@ -445,6 +468,7 @@ def swap_in_dir(src: Path, dst: Path) -> None:
     if not os.path.isdir(native_path(src, force=True)):
         raise RuntimeError(f"配置换入的源目录不存在: {src}")
 
+    dst = _resolve_dir_link(dst)
     staging_path, backup_path = _snapshot_swap_paths(dst)
     if _entry_exists(backup_path) and not _entry_exists(dst):
         replace_path(backup_path, dst)
@@ -533,11 +557,12 @@ def recover_native_config(
     state = read_native_config_snapshot(
         snapshot_path, expected_script_id=expected_script_id
     )
+    live_path = _resolve_dir_link(live_path, allow_swap_backup=state is not None)
     staging_path, backup_path = _snapshot_swap_paths(live_path)
     # 若中断发生在两次改名之间，先取回现场，再判断它是否属于 MAS。
     if (
         state is not None
-        and state.pending_injected is not None
+        and (state.pending_injected is not None or state.injected is not None)
         and not _entry_exists(live_path)
         and os.path.isdir(native_path(backup_path, force=True))
     ):
