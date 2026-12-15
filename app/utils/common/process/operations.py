@@ -217,12 +217,10 @@ def _path_variants(path: Path) -> tuple[Path, ...]:
 
 
 def same_executable_path(left: Path, right: Path) -> bool:
-    """按原始路径与解析符号链接/Junction 后的真实路径判断是否指向同一可执行文件。"""
+    """按平台原生 Path 语义判断原始或解析后路径是否指向同一可执行文件。"""
     if left == right:
         return True
-    left_variants = {str(p).casefold() for p in _path_variants(left)}
-    right_variants = {str(p).casefold() for p in _path_variants(right)}
-    return bool(left_variants & right_variants)
+    return bool(set(_path_variants(left)) & set(_path_variants(right)))
 
 
 async def _scan_processes_by_path(
@@ -236,9 +234,13 @@ async def _scan_processes_by_path(
 
     def _scan() -> bool:
         try:
-            target_variants = _path_variants(path)
-            target_paths = {str(p).casefold() for p in target_variants}
-            target_names = {p.name.casefold() for p in target_variants}
+            target_paths: set[Path] = {path}
+            target_resolve_failed = False
+            try:
+                target_paths.add(path.resolve(strict=False))
+            except OSError:
+                target_resolve_failed = True
+            target_names = {p.name.casefold() for p in target_paths}
             session_id = None if all_sessions else restricted_session()
             for proc, info in iter_process_info(["name", "exe"]):
                 process_path = info.get("exe")
@@ -248,15 +250,18 @@ async def _scan_processes_by_path(
                         continue
                     if not matches_session(proc.pid, session_id):
                         continue
-                    if str(candidate).casefold() in target_paths:
+                    if candidate in target_paths:
                         pids.append(proc.pid)
+                        continue
+                    if target_resolve_failed:
+                        uncertain_pids.append(proc.pid)
                         continue
                     try:
                         resolved_candidate = candidate.resolve(strict=False)
                     except OSError:
                         uncertain_pids.append(proc.pid)
                         continue
-                    if str(resolved_candidate).casefold() in target_paths:
+                    if resolved_candidate in target_paths:
                         pids.append(proc.pid)
                     continue
 

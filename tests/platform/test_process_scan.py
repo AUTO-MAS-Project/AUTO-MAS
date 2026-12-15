@@ -136,3 +136,62 @@ async def test_is_process_stopped_treats_unresolvable_same_name_candidate_as_unc
 
     monkeypatch.setattr(Path, "resolve", fail_on_other)
     assert await operations.is_process_stopped(target_exe, all_sessions=False) is False
+
+
+@pytest.mark.asyncio
+async def test_is_process_stopped_treats_unresolvable_target_with_readable_candidate_as_uncertain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """目标路径解析抛 OSError 且进程路径可读时，未精确命中的同名候选不得判为已退出；精确命中仍可识别。"""
+
+    v1 = tmp_path / "apps" / "demo" / "1.0.0"
+    v1.mkdir(parents=True)
+    real_exe = v1 / "demo.exe"
+    real_exe.touch()
+    current = tmp_path / "apps" / "demo" / "current"
+    _create_dir_link(current, v1)
+    link_exe = current / "demo.exe"
+
+    proc = SimpleNamespace(pid=os.getpid())
+    monkeypatch.setattr(operations, "matches_session", lambda _pid, _sid: True)
+
+    real_resolve = Path.resolve
+
+    def fail_on_target(self: Path, strict: bool = False) -> Path:
+        if self == link_exe:
+            raise OSError("target path unavailable")
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", fail_on_target)
+
+    # 进程报告可读真实路径：目标解析失败时不能误判已退出。
+    monkeypatch.setattr(
+        operations,
+        "iter_process_info",
+        lambda _attrs: iter([(proc, {"name": "demo.exe", "exe": str(real_exe)})]),
+    )
+    assert await operations.is_process_stopped(link_exe, all_sessions=True) is False
+    assert await operations.is_process_stopped(link_exe, all_sessions=False) is False
+
+    # 若进程报告的路径与目标精确一致，仍应正常识别为运行中。
+    monkeypatch.setattr(
+        operations,
+        "iter_process_info",
+        lambda _attrs: iter([(proc, {"name": "demo.exe", "exe": str(link_exe)})]),
+    )
+    assert await operations.is_process_running(link_exe) is True
+
+
+def test_same_executable_path_preserves_platform_path_semantics(
+    tmp_path: Path,
+) -> None:
+    """same_executable_path 应遵循 Path 平台原生比较语义，不因 casefold 混淆不同目录。"""
+
+    sharp_s = tmp_path / "straße" / "demo.exe"
+    double_s = tmp_path / "strasse" / "demo.exe"
+    assert not operations.same_executable_path(sharp_s, double_s)
+    if os.name != "nt":
+        assert not operations.same_executable_path(
+            tmp_path / "Demo" / "app.exe",
+            tmp_path / "demo" / "app.exe",
+        )
