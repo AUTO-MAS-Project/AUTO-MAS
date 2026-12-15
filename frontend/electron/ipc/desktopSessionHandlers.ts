@@ -36,6 +36,7 @@ import { isApplicationWindowSender } from './analyticsHandlers'
 import { createHmac } from 'node:crypto'
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
 import { getLocalApiEndpoint } from './initializationHandlers'
+import { normalizeLocale } from '../utils/appLocale'
 import desktopSessionMessages from '../services/desktopSessionMessages.json'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -132,10 +133,9 @@ export function registerDesktopSession(
   }
   function labels() {
     const configured = getLanguage()
-    const locale = (typeof configured === 'string' ? configured : app.getLocale()).toLowerCase()
-    if (locale.startsWith('zh')) return desktopSessionMessages['zh-CN']
-    if (locale.startsWith('ja')) return desktopSessionMessages['ja-JP']
-    return desktopSessionMessages['en-US']
+    return desktopSessionMessages[
+      normalizeLocale(typeof configured === 'string' ? configured : app.getLocale())
+    ]
   }
   let preview: BrowserWindow | null = null
   let previewLoadFailed = false
