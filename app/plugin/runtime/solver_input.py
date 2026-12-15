@@ -1386,6 +1386,7 @@ def resolve_host_dependencies_and_constraints(
 
     if bound_target:
         # 本地目标载体为准；请求里额外给出的依赖或约束必须与之相符，不能混算。
+        # 空列表沿用旧客户端的「未提供」语义，不参与比对，也不覆盖目标解析结果。
         if explicit_dependencies:
             explicit_deps = normalized(explicit_dependencies)
             if explicit_deps != deps:
