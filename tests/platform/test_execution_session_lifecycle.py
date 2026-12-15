@@ -250,6 +250,41 @@ async def test_admitted_successor_can_claim_session_before_idle_close_starts():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [False, True])
+async def test_cancelled_reuse_does_not_close_existing_session_or_queued_work(manual):
+    manager, provider = registered()
+    view = await manager.acquire_session_lease(child, preview=True, for_task=not manual)
+    manager.preview(child, True)
+    view.release()
+    manager.preview(child, False)
+    release_queued_work = manager.reserve_work([child])
+
+    waiting = asyncio.create_task(manager.acquire_session_lease(child))
+    await asyncio.sleep(0)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    await manager.settle_idle()
+    provider.request_close.assert_not_awaited()
+
+    task = await manager.acquire_session_lease(child)
+    assert task.generation == view.generation
+    task.release()
+    release_queued_work()
+    await manager.settle_idle()
+    if manual:
+        provider.request_close.assert_not_awaited()
+        await manager.shutdown()
+        provider.request_close.assert_awaited_once_with(
+            ready, mode="disconnect", force=True
+        )
+    else:
+        provider.request_close.assert_awaited_once_with(
+            ready, mode="logoff", force=True
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("manual", "adopted", "mode"),
     [(True, False, "disconnect"), (False, True, "disconnect")],
@@ -690,6 +725,33 @@ def test_host_abort_requires_a_verified_owned_login(monkeypatch):
     logoff.assert_not_called()
     run_abort(None, ready)
     logoff.assert_called_once_with(ready)
+
+
+@windows
+def test_host_eof_releases_viewer_without_logging_off(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.execution_session.child_session import host as host_mod
+
+    instance = host_mod.Host.__new__(host_mod.Host)
+    viewer = SimpleNamespace(close=Mock(), pump_until=Mock())
+    instance.viewer = viewer
+    instance.session_id = ready.session_id
+    instance._owned_login = ready
+    instance.dead = False
+    instance.log = Mock()
+    instance.report = Mock()
+    instance.tick = lambda: instance.command({"action": "eof"})
+    logoff = Mock()
+    monkeypatch.setattr(host_mod, "logoff_ready_session", logoff)
+    monkeypatch.setattr(host_mod, "threading", SimpleNamespace(Thread=Mock()))
+
+    instance.run()
+
+    viewer.close.assert_called_once()
+    logoff.assert_not_called()
+    assert instance.viewer is None and instance.session_id is None
+    instance.report.assert_called_with("state", state="idle")
 
 
 @windows

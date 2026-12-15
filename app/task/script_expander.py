@@ -14,6 +14,7 @@ from app.core import ChangeGate, Config, Notify, Publisher
 from app.core.background_tasks import wait_until_settled
 from app.core.ws import protocol
 from app.execution_session import WorkerLaunchSpec, run_remote_script, sessions
+from app.execution_session.errors import SessionCleanupUnconfirmed
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
 from app.models.script_access import script_users
@@ -656,12 +657,26 @@ class ScriptExpander(TaskBase):
                 from app.core import Power
 
                 # 封口时丢弃本轮电源意图，撤销变更后也不应补发。
-                await sessions.settle_idle()
-                await Power.set_signal(
-                    info.execution.after_accomplish,
-                    overwrite=False,
-                    delay=info.execution.after_accomplish_delay * 60,
-                )
+                try:
+                    await sessions.settle_idle()
+                except SessionCleanupUnconfirmed as error:
+                    # 不能跳过 TASK_COMPLETED 和运行耗时登记；仅阻止电源动作。
+                    self.error = error
+                    await info.set_state(status="error")
+                    await Publisher.send(
+                        id=info.task_id,
+                        type=protocol.TASK_NOTICE,
+                        data=WSTaskNoticeData(
+                            level="error",
+                            message="未能确认桌面分身已注销，已跳过任务完成后的电源操作。",
+                        ),
+                    )
+                else:
+                    await Power.set_signal(
+                        info.execution.after_accomplish,
+                        overwrite=False,
+                        delay=info.execution.after_accomplish_delay * 60,
+                    )
 
         await Publisher.send(
             id=info.task_id,

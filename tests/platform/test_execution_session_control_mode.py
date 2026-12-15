@@ -9,7 +9,7 @@ import pytest
 
 from app.execution_session import ExecutionSessionManager, ExecutionSessionSpec
 from app.execution_session.child_session.provider import ChildSessionProvider
-from app.execution_session.errors import SessionUnavailable
+from app.execution_session.errors import SessionCleanupUnconfirmed, SessionUnavailable
 from app.execution_session.types import (
     CloseResult,
     EnvironmentProbeResult,
@@ -65,7 +65,7 @@ async def test_task_session_switched_manual_remains_manual_after_detach(ack_lost
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("adopted", [False, True])
-async def test_explicit_mas_schedules_checked_logoff_even_with_preview(adopted):
+async def test_explicit_mas_schedules_forced_logoff_even_with_preview(adopted):
     manager, provider = session_manager(adopted=adopted)
     async with await manager.acquire_session_lease(CHILD, preview=not adopted):
         manager.preview(CHILD, True)
@@ -82,21 +82,18 @@ async def test_explicit_mas_schedules_checked_logoff_even_with_preview(adopted):
     timer = manager._slots[CHILD].idle
     assert timer is not None and before + 20 <= timer.when() <= after + 20
     provider.request_close.assert_not_awaited()
-    provider.request_close.return_value = CloseResult(
-        False, "close_blocked", ("editor.exe",)
-    )
-    await manager.settle_idle()
+    provider.request_close.return_value = CloseResult(False, "logoff_unconfirmed")
+    with pytest.raises(SessionCleanupUnconfirmed, match="logoff_unconfirmed"):
+        await manager.settle_idle()
     expected = replace(READY, adopted=adopted)
-    provider.request_close.assert_awaited_once_with(
-        expected, mode="logoff", force=False
-    )
+    provider.request_close.assert_awaited_once_with(expected, mode="logoff", force=True)
     assert manager.active
 
-    # A blocked checked idle close does not override the subsequent manual switch.
-    await manager.set_control_mode(CHILD, "manual")
+    # 未确认的原登录未被移除，退出必须重试核对，不能假装成功。
     provider.request_close.return_value = CloseResult(True)
     await manager.shutdown()
-    provider.request_close.assert_awaited_with(expected, mode="disconnect", force=True)
+    provider.request_close.assert_awaited_with(expected, mode="logoff", force=True)
+    assert not manager.active
 
 
 @pytest.mark.asyncio

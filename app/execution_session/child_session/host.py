@@ -671,7 +671,7 @@ class Host:
                 continue
             viewer.pump_until(lambda: self.viewer is not viewer)
         if self.viewer is not None or self.session_id is not None:
-            self.close(logoff=False)
+            self.close()
 
 
 def main() -> None:

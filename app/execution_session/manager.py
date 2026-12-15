@@ -40,6 +40,7 @@ class _Slot:
     task_holders: int = 0
     manual_pins: int = 0
     preview_attached: bool = False
+    lease_issued: bool = False
     origin: SessionOrigin = "task_created"
     control_mode: SessionControlMode = "mas"
     task_finished: bool = False
@@ -332,10 +333,15 @@ class ExecutionSessionManager:
             slot.drained.clear()
             # wait 不会把调用方的取消传播给共享拉起或自动收尾。
             await wait_for(slot.ready)
-            return SessionLease(self, slot, slot.ready.result(), preview)
+            session = slot.ready.result()
+            slot.lease_issued = True
+            return SessionLease(self, slot, session, preview)
         except BaseException:
             if slot is not None:
-                self._release(target, slot, abandoned=True, preview=preview)
+                # 等待者取消不撤销已交付过的会话；只收回没有交付成功的拉起。
+                self._release(
+                    target, slot, abandoned=not slot.lease_issued, preview=preview
+                )
             raise
         finally:
             if stop:
@@ -360,7 +366,17 @@ class ExecutionSessionManager:
         slot.drained.set()
         if not slot.ready.done():
             slot.cancel.set()
-        if abandoned and not slot.closing and not slot.preview_attached:
+        if (
+            abandoned
+            and not slot.closing
+            and not slot.preview_attached
+            and not (
+                self._planned[target]
+                and slot.ready.done()
+                and not slot.ready.cancelled()
+                and slot.ready.exception() is None
+            )
+        ):
             self._begin_close(target, slot, True, None)
         else:
             self._reschedule(target, slot)
@@ -403,7 +419,7 @@ class ExecutionSessionManager:
             or self._planned[target]
         ):
             return
-        self._begin_close(target, slot, slot.task_finished, "logoff", for_idle=True)
+        self._begin_close(target, slot, True, "logoff", for_idle=True)
 
     def _begin_close(
         self,
@@ -427,7 +443,6 @@ class ExecutionSessionManager:
                     not result.closed
                     and result.reason != "work_pending"
                     and slot.control_mode == "mas"
-                    and slot.task_finished
                 ):
                     raise SessionCleanupUnconfirmed(result.reason)
 
