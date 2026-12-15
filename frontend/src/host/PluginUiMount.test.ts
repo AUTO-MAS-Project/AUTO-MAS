@@ -1095,6 +1095,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     const recorded: Array<{ changes: unknown[]; immediate: boolean }> = []
     editor.value = {
       ...editor.value,
+      fieldRevision: () => 0,
       save: vi.fn((changes, immediate) => {
         recorded.push({ changes, immediate })
         if (immediate) {
@@ -1132,6 +1133,16 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       ).toBe(true)
       expect(view.text(view.find('output'))).toBe('3')
 
+      // 其他区块先保存，回读没有改变当前字段。
+      const sibling = useSaveQueue().enqueue(async () => {
+        await nextTick()
+        editor.value = {
+          ...editor.value,
+          configRevision: 1,
+          values: { Second: { ...editor.value.values.Second, Hidden: 'other' } },
+        }
+        await nextTick()
+      })
       // 2. 自定义控件的草稿和提交按调用顺序与编辑器保存共用同一队列。
       bridge.emitUpdate?.(9)
       const editorSave = useSaveQueue().enqueue(() =>
@@ -1139,6 +1150,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       )
       bridge.emitCommit?.()
       bridge.emitCommit?.(10)
+      await sibling
       await editorSave
       await vi.waitFor(() => expect(recorded).toHaveLength(4))
       expect(recorded).toEqual([
@@ -1152,6 +1164,25 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       await nextTick()
       expect(editor.value.values.Second.Count).toBe(10)
       expect(view.text(view.find('output'))).toBe('10')
+
+      // 外部改动了本字段时，仍需丢弃等待中的输入。
+      const queue = useSaveQueue()
+      void queue.enqueue(async () => {
+        await nextTick()
+        const revision = editor.value.configRevision + 1
+        editor.value = {
+          ...editor.value,
+          configRevision: revision,
+          fieldRevision: () => revision,
+          values: { Second: { ...editor.value.values.Second, Count: 99 } },
+        }
+        await nextTick()
+      })
+      bridge.emitUpdate?.(11)
+      bridge.emitCommit?.()
+      await queue.waitForIdle()
+      expect(recorded).toHaveLength(4)
+      expect(view.text(view.find('output'))).toBe('99')
 
       // 4. 插件停用后能力刷新返回 false，面板立即失效并回退到内置表单
       refresh.mockResolvedValueOnce(false)

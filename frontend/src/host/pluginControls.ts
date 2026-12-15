@@ -143,7 +143,10 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         latestDraftValue.value = undefined
       }
 
-      // 上下文切换或暂缓的回读被判定为外部刷新时，立即作废尚未执行的写入。
+      // 区块编辑器按字段记录外部变化，其他区块保存时保留本控件的待提交输入。
+      const fieldRevision = () =>
+        props.panel && getPanelWriter(props.panel)?.fieldRevision?.(props.group, props.field)
+      // 未提供字段版本的面板沿用整份配置的回读判断。
       watch(
         [
           () => props.panel,
@@ -151,7 +154,11 @@ export function createCustomControl(spec: CustomControlSpec): Component {
           () => props.panel?.target?.configUid,
           () => props.group,
           () => props.field,
-          () => props.panel && getPanelWriter(props.panel)?.unconfirmedReadbacks.value,
+          fieldRevision,
+          () =>
+            fieldRevision() === undefined &&
+            props.panel &&
+            getPanelWriter(props.panel)?.unconfirmedReadbacks.value,
         ],
         invalidateQueue,
         { flush: 'sync' }
@@ -162,7 +169,8 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         () => props.panel?.configRevision?.value,
         revision => {
           const writer = props.panel && getPanelWriter(props.panel)
-          if (revision !== writer?.expectedReadbackRevision) invalidateQueue()
+          if (fieldRevision() === undefined && revision !== writer?.expectedReadbackRevision)
+            invalidateQueue()
         },
         { flush: 'sync' }
       )

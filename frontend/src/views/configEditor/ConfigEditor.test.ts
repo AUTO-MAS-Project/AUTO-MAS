@@ -864,6 +864,42 @@ describe('Demo15 配置编辑器', () => {
     }
   )
 
+  it('后台回读时连续提交同一字段，前一笔的回读不会拒绝后一笔', async () => {
+    const panelMock = mockPanelComponent()
+    const state = (name: string) => {
+      const data = detail('u', { info: { name } }, { info: [{ field: 'name', editable: true }] })
+      return { ...data, editor: { ...data.editor, frontendSurfaces: { user: wheel } } }
+    }
+    const read = deferred<Awaited<ReturnType<typeof Service.getUserApiScriptsUserGetPost>>>()
+    const get = vi
+      .spyOn(Service, 'getUserApiScriptsUserGetPost')
+      .mockResolvedValueOnce(state('old'))
+      .mockImplementationOnce(() => read.promise)
+      .mockResolvedValueOnce(state('first'))
+      .mockResolvedValue(state('second'))
+    const write = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { code: 200 } })
+    const view = await editorView(userPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+      const panel = panelMock.getPanel()!
+      const refreshing = client.invalidateQueries({ queryKey: ['declarative-config'] })
+      await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+      await nextTick()
+      const saves = ['first', 'second'].map(value =>
+        panel.saveConfig([{ group: 'info', field: 'name', value }])
+      )
+      read.resolve(state('old'))
+      await refreshing
+      expect(await Promise.all(saves)).toMatchObject([{ ok: true }, { ok: true }])
+      expect(write).toHaveBeenCalledTimes(2)
+      expect(panel.values.value.info!.name).toBe('second')
+    } finally {
+      read.resolve(state('old'))
+      view.app.unmount()
+    }
+  })
+
   it('失焦入队后继续键入，仅提交已结束编辑的值', async () => {
     const state = (name: string) =>
       detail(
@@ -1584,14 +1620,18 @@ describe('Demo15 配置编辑器', () => {
   it('行内动作使用本配置的可见触发器，放弃路径草稿后回读并保留其他修改', async () => {
     const hints = {
       info: [
-        { field: 'path', component: 'path', action_ref: 'info.Discover' },
-        { field: 'name' },
+        { field: 'path', component: 'path', editable: true, action_ref: 'info.Discover' },
+        { field: 'name', editable: true },
         { field: 'Discover', component: 'button', editable: true },
       ],
     }
     const read = vi
       .spyOn(Service, 'getScriptApiScriptsGetPost')
       .mockResolvedValue(detail('s', { info: { path: 'old', name: 'one' } }, hints))
+    const write = vi
+      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ code: 200 })
     const command = vi
       .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
       .mockResolvedValue({ code: 200, data: 'job' })
@@ -1616,6 +1656,9 @@ describe('Demo15 配置编辑器', () => {
       const input = (value: string) =>
         view.all().find(node => node.tag === 'input' && node.props.value === value)!
       await fire(input('old'), 'onUpdate:value', 'draft')
+      await fire(input('draft'), 'onBlur')
+      await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
+      await vi.waitFor(() => expect(view.find('button', 'Discover')!.props.disabled).toBeFalsy())
       await fire(input('one'), 'onUpdate:value', 'unsaved')
       await view.click('Discover')
       await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce())
@@ -1631,6 +1674,9 @@ describe('Demo15 配置编辑器', () => {
         value: true,
       })
       expect(input('unsaved')).toBeDefined()
+      await fire(input('unsaved'), 'onBlur')
+      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2))
+      expect(write.mock.lastCall![0].data).toEqual({ info: { name: 'unsaved' } })
       client.setQueryData(['config-triggers', 'active'], {
         code: 200,
         data: [{ configUid: 's', group: 'info', field: 'Discover' }],

@@ -5,6 +5,7 @@ type SaveConfig = PluginPanelContext['saveConfig']
 
 interface PanelWriter {
   write: SaveConfig
+  fieldRevision?: (group: string, field: string) => number | undefined
   expectedReadbackRevision?: number
   unconfirmedReadbacks: Ref<number>
 }
@@ -13,9 +14,11 @@ const panelWriters = new WeakMap<SaveConfig, PanelWriter>()
 
 export function registerPanelWriter(
   panel: PluginPanelContext,
-  writeConfig: SaveConfig
+  writeConfig: SaveConfig,
+  fieldRevision?: PanelWriter['fieldRevision']
 ): PanelWriter {
   const writer: PanelWriter = {
+    fieldRevision,
     unconfirmedReadbacks: ref(0),
     async write(changes, phase = 'commit') {
       // 先让同一面板的同步监听暂缓作废，等当前队列项确认回读归属。

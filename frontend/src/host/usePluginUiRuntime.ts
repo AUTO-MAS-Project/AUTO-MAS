@@ -68,7 +68,7 @@ export interface PluginUiEditor {
   busy: boolean
   formBusy?: boolean
   draftReset?: number
-  savedValues?: SettingsValues
+  fieldRevision?: (group: string, field: string) => number
   discardField?: (group: string, field: string) => void
   groups: { name: string; hints: ComponentHint[] }[]
   values: SettingsValues
@@ -574,7 +574,7 @@ export function usePluginUiRuntime(
       message: '配置已刷新，已放弃过期保存',
     })
 
-    // 对照服务器快照，避免本地草稿把真正的字段冲突遮住。
+    // 按字段核对外部变更，避免本地草稿遮住真实冲突。
     function rejectConflictingChanges(
       before: PluginUiEditor,
       after: PluginUiEditor,
@@ -583,11 +583,10 @@ export function usePluginUiRuntime(
     ) {
       if (before.draftReset !== after.draftReset) return true
       if (before.configRevision === after.configRevision) return false
-      const previous = before.savedValues
-      const latest = after.savedValues
-      if (!previous || !latest) return true
+      const revision = after.fieldRevision
+      if (!revision) return true
       const changed = changes.filter(
-        ({ group, field }) => !sameValue(previous[group]?.[field], latest[group]?.[field])
+        ({ group, field }) => revision(group, field) > before.configRevision
       )
       // 只撤回与本次被拒提交相同的草稿。之后的输入以及同批未冲突的字段仍可编辑。
       if (phase === 'commit') {
@@ -766,7 +765,9 @@ export function usePluginUiRuntime(
       },
     }
 
-    const { write } = registerPanelWriter(context, writeConfig)
+    const { write } = registerPanelWriter(context, writeConfig, (group, field) =>
+      editor().fieldRevision?.(group, field)
+    )
     const scriptUrl = buildAssetUrl(mount, entry)
     void loader(scriptUrl).then(
       component => {

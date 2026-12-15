@@ -47,6 +47,7 @@ import {
   type WheelMount,
 } from '@/host/usePluginUiRuntime'
 import {
+  settingsChanges,
   usePluginSettingsDraft,
   type SettingsChange,
   type SettingsValues,
@@ -106,11 +107,20 @@ export function useDeclarativeConfigEditor(
   const client = useQueryClient()
   const { t, locale } = useI18n()
   const { confirm } = useConfirm()
-  const draft = usePluginSettingsDraft()
+  const committedFields = new Map<string, PluginUiChange>()
+  const settings = usePluginSettingsDraft()
+  const draft = {
+    ...settings,
+    discardField(group: string, field: string) {
+      committedFields.delete(`${group}.${field}`)
+      settings.discardField(group, field)
+    },
+  }
   const pendingSave = ref<{
     target: ConfigEditorTarget
     fields?: SettingsChange[]
     acknowledged: boolean
+    readback?: symbol
   }>()
   const replacingDraft = ref(0)
   const saving = computed(() => !!pendingSave.value)
@@ -186,7 +196,6 @@ export function useDeclarativeConfigEditor(
   const context = computed(() => currentDetail.value?.editor)
   const configUid = computed(() => context.value?.configUid ?? '')
   const draftReset = ref(0)
-  const committedFields = new Map<string, PluginUiChange>()
   watch([configUid, draftReset], () => committedFields.clear(), { flush: 'sync' })
   const surface = computed(() => context.value?.frontendSurfaces?.[target.value.mode])
   const wheel = computed(() => compatibleWheel(surface.value))
@@ -328,18 +337,36 @@ export function useDeclarativeConfigEditor(
   const canSave = computed(() => canSubmit.value && draft.dirtyCount.value > 0)
 
   const configRevision = ref(0)
+  // 每个区块共用这份记录。只让外部改动过的字段作废，前一笔保存的回读不拦截后一笔。
+  const externalRevisions = new Map<string, number>()
+  let resetRevision = 0
+  const fieldRevision = (group: string, field: string) =>
+    externalRevisions.get(`${group}.${field}`) ?? resetRevision
   // 锁、触发器和其它窗口都可能引起回读。仅在同一条目内保留未提交的字段。
   watch(
     [detail.data, detail.dataUpdatedAt],
     ([next], previous) => {
       const last = previous?.[0]
       if (next !== last) {
+        const keepDraft =
+          !!next?.editor &&
+          next.editor.configUid === last?.editor?.configUid &&
+          isCurrent(last.selected)
+        const pending = pendingSave.value
+        if (!keepDraft) {
+          externalRevisions.clear()
+          resetRevision = configRevision.value + 1
+        } else {
+          const own =
+            next.readback && next.readback === pending?.readback ? pending.fields : undefined
+          for (const { group, field } of settingsChanges(next.values, last.values)) {
+            if (own?.some(item => item.group === group && item.field === field)) continue
+            externalRevisions.set(`${group}.${field}`, configRevision.value + 1)
+          }
+        }
         draft.reset(next?.values ?? {}, {
-          pendingFields: pendingSave.value?.acknowledged ? undefined : pendingSave.value?.fields,
-          keepDraft:
-            !!next?.editor &&
-            next.editor.configUid === last?.editor?.configUid &&
-            isCurrent(last.selected),
+          pendingFields: pending?.acknowledged ? undefined : pending?.fields,
+          keepDraft,
         })
       }
       configRevision.value++
@@ -481,7 +508,8 @@ export function useDeclarativeConfigEditor(
       ) {
         draft.reset(result.data.values, { keepDraft: false })
         draftReset.value++
-        configRevision.value++
+        externalRevisions.clear()
+        resetRevision = ++configRevision.value
       }
     } finally {
       replacingDraft.value--
@@ -527,9 +555,10 @@ export function useDeclarativeConfigEditor(
         if (!options?.silent) message.success(t('core.plugins.saved'))
         // 只标记本次主动发起的回读，已有请求或被替换的请求不归这次保存。
         const readback =
-          activation && configRevision.value === revision && !detail.isFetching.value
+          fields && configRevision.value === revision && !detail.isFetching.value
             ? Symbol()
             : undefined
+        pendingSave.value.readback = readback
         nextReadback = readback
         const reading = detail.refetch()
         nextReadback = undefined
@@ -698,7 +727,7 @@ export function useDeclarativeConfigEditor(
       busy: busy.value || detail.isFetching.value || detail.isError.value,
       formBusy: formBusy.value,
       draftReset: draftReset.value,
-      savedValues: currentDetail.value?.values,
+      fieldRevision,
       discardField: draft.discardField,
       waitForRead: pendingRead(),
       groups: visiblePanelGroups,
