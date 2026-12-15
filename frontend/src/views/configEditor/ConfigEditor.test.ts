@@ -484,7 +484,7 @@ describe('Demo15 配置编辑器', () => {
         .find(node => String(node.props.class).includes('config-restore-group'))!
       const toggle = view.all(section).find(node => node.tag === 'button')!
       const body = view.all(section).find(node => node.props.class === 'ui-section-card-body')!
-      const scrollIntoView = vi.fn()
+      const scrollIntoView = vi.fn(() => expect(body.style.display).not.toBe('none'))
       Object.assign(section.parent!, { scrollIntoView })
       expect(toggle.props['aria-expanded']).toBe(false)
       expect(body.style.display).toBe('none')
