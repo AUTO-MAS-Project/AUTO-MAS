@@ -78,6 +78,7 @@ import { registerMysteryHandlers } from './ipc/mysteryHandlers'
 import { registerDesktopSession } from './ipc/desktopSessionHandlers'
 import {
   canElectronExitImmediately,
+  canRequestApplicationRestart,
   canRequestRendererClose,
   markForceQuitFailed,
 } from './quitCoordinationState'
@@ -1987,7 +1988,18 @@ ipcMain.handle('power-warning:end', () => {
 })
 
 // 添加应用重启处理器
-ipcMain.handle('app-restart', () => {
+ipcMain.handle('app-restart', event => {
+  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return
+  if (
+    !canRequestApplicationRestart({
+      coordinatedQuit,
+      forceQuitInProgress,
+      quitRequestInFlight,
+      backendStopInFlight: quitBackendFlight !== null,
+      backendStopped: quitBackendStopped,
+    })
+  )
+    return
   logger.info('重启应用程序...')
   relaunchAfterQuit = true
   requestRendererClose('应用重启')
