@@ -11,6 +11,8 @@ const props = withDefaults(
     step?: number
     precision?: number
     unit?: string
+    valueLabel?: string
+    /** @deprecated 即将移除。旧面板传入的零值文案仍仅在数值为 0 时生效。 */
     zeroLabel?: string
     disabled?: boolean
     ariaLabel?: string
@@ -21,6 +23,7 @@ const props = withDefaults(
     step: 1,
     precision: undefined,
     unit: undefined,
+    valueLabel: undefined,
     zeroLabel: undefined,
     ariaLabel: undefined,
   }
@@ -34,9 +37,10 @@ const emit = defineEmits<{
 }>()
 const { t } = useI18n()
 const focused = ref(false)
-const showZeroLabel = computed(
-  () => Boolean(props.zeroLabel) && props.modelValue === 0 && !focused.value
-)
+const displayLabel = computed(() => {
+  if (focused.value || props.modelValue == null) return undefined
+  return props.valueLabel ?? (props.modelValue === 0 ? props.zeroLabel : undefined)
+})
 
 function update(value: number | null) {
   emit('update:modelValue', value)
@@ -80,7 +84,7 @@ function blur() {
     </button>
     <div
       class="stepper-center"
-      :class="{ 'with-unit': unit && !showZeroLabel, 'with-zero-label': showZeroLabel }"
+      :class="{ 'with-unit': unit && !displayLabel, 'with-value-label': displayLabel }"
     >
       <a-input-number
         class="stepper-input"
@@ -95,19 +99,15 @@ function blur() {
         :precision="precision"
         :aria-label="ariaLabel"
         :aria-valuetext="
-          showZeroLabel
-            ? zeroLabel
-            : unit && modelValue != null
-              ? `${modelValue} ${unit}`
-              : undefined
+          displayLabel || (unit && modelValue != null ? `${modelValue} ${unit}` : undefined)
         "
         @update:value="update"
         @step="emit('step')"
         @focus="focused = true"
         @blur="blur"
       />
-      <span v-if="showZeroLabel" class="stepper-zero-label" aria-hidden="true">{{
-        zeroLabel
+      <span v-if="displayLabel" class="stepper-value-label" aria-hidden="true">{{
+        displayLabel
       }}</span>
       <span v-else-if="unit" class="stepper-unit" aria-hidden="true">{{ unit }}</span>
     </div>
@@ -204,8 +204,8 @@ function blur() {
   height: 34px;
   padding-inline: 4px;
   text-align: center;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: var(--config-control-font-size, 14px);
+  font-weight: var(--config-control-font-weight, 600);
   font-variant-numeric: tabular-nums;
 }
 
@@ -214,23 +214,23 @@ function blur() {
   text-align: end;
 }
 
-.with-zero-label .stepper-input :deep(.ant-input-number-input) {
+.with-value-label .stepper-input :deep(.ant-input-number-input) {
   color: transparent;
 }
 
-.stepper-zero-label {
+.stepper-value-label {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
   pointer-events: none;
-  font-weight: 500;
+  font-weight: var(--config-control-font-weight, 500);
 }
 
-.stepper-zero-label,
+.stepper-value-label,
 .stepper-unit {
   color: var(--ant-color-text-secondary);
-  font-size: 12px;
+  font-size: var(--config-control-font-size, 12px);
   white-space: nowrap;
 }
 

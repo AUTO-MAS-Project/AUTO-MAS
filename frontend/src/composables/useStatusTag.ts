@@ -106,7 +106,7 @@ export function parseStatusTag(
  * @returns StatusTag对象数组
  */
 export function parseStatusTagList(
-  statusList: string | string[] | null | undefined,
+  statusList: unknown,
   defaultTags: StatusTag[] = []
 ): StatusTag[] {
   if (!statusList) {
@@ -140,7 +140,13 @@ export function parseStatusTagList(
     // 如果已经是数组，处理每个元素
     if (Array.isArray(statusList)) {
       return statusList
-        .map(item => parseStatusTag(item, null))
+        .map(item =>
+          typeof item === 'string'
+            ? parseStatusTag(item, null)
+            : item && typeof item.text === 'string'
+              ? (item as StatusTag)
+              : null
+        )
         .filter((tag): tag is StatusTag => tag !== null)
     }
 

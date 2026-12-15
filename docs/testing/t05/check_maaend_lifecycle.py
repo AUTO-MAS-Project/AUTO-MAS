@@ -86,7 +86,7 @@ async def verify(version: str | None) -> None:
             else:
                 await check_installed(version)
         with closing(sqlite3.connect("data/data.db")) as db:
-            expected = "v2.3" if version else "v2.2"
+            expected = "v2.4" if version else "v2.2"
             assert db.execute("SELECT v FROM version").fetchone() == (expected,)
     finally:
         await Plugin.shutdown()

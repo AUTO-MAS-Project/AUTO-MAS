@@ -93,7 +93,7 @@ export function useUserApi() {
       scriptId,
       userId,
       getAnalyticsScriptType(scriptId),
-      userData.Info
+      'info' in userData ? userData.info : undefined
     )
     const operation = beginAnalyticsOperation('config_write_finished')
     const dimensions = {
@@ -156,7 +156,7 @@ export function useUserApi() {
       }
 
       for (const [id, user] of Object.entries(response.data))
-        rememberUserAnalytics(scriptId, id, user.Info)
+        rememberUserAnalytics(scriptId, id, 'info' in user ? user.info : undefined)
       return response
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, t('core.apiErrors.userListFailed'))

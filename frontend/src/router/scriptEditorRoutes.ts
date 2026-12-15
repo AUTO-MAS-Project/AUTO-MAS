@@ -136,25 +136,41 @@ declare module 'vue-router' {
 }
 
 const genericEditor = () => import('@/views/configEditor/ConfigEditor.vue')
+// 仅保留已发布旧地址的兼容跳转，不承载专项显示资料。
+const pluginRouteSuffixes: Record<PluginEditorScriptType, string> = {
+  MAA: 'maa',
+  SRC: 'src',
+  Whimbox: 'whimbox',
+  BetterGI: 'bettergi',
+  MaaFW: 'maafw',
+  M9A: 'm9a',
+  MSS: 'mss',
+  OkNte: 'oknte',
+  MaaEnd: 'maaend',
+  ZzzOd: 'zzzod',
+  BAAH: 'baah',
+  Okww: 'okww',
+  HSR: 'hsr',
+}
 
 export const pluginEditorRedirects: RouteRecordRaw[] = [
   ...PLUGIN_EDITOR_SCRIPT_TYPES.flatMap<RouteRecordRaw>(scriptType => [
     {
-      path: PAGE_ROUTES.script.path(SCRIPT_METADATA[scriptType].routeSuffix),
+      path: PAGE_ROUTES.script.path(pluginRouteSuffixes[scriptType]),
       redirect: to => ({
         name: genericPanelRoute.script,
         params: { scriptId: to.params.id, scriptType },
       }),
     },
     {
-      path: PAGE_ROUTES.userAdd.path(SCRIPT_METADATA[scriptType].routeSuffix),
+      path: PAGE_ROUTES.userAdd.path(pluginRouteSuffixes[scriptType]),
       redirect: to => ({
         name: 'GenericUserAdd',
         params: { scriptId: to.params.scriptId, scriptType },
       }),
     },
     {
-      path: PAGE_ROUTES.userEdit.path(SCRIPT_METADATA[scriptType].routeSuffix),
+      path: PAGE_ROUTES.userEdit.path(pluginRouteSuffixes[scriptType]),
       redirect: to => ({
         name: genericPanelRoute.user,
         params: { scriptId: to.params.scriptId, userId: to.params.userId, scriptType },
@@ -162,7 +178,7 @@ export const pluginEditorRedirects: RouteRecordRaw[] = [
     },
   ]),
   ...PLUGIN_EDITOR_SCRIPT_TYPES.filter(isMaaFWFamily).map<RouteRecordRaw>(scriptType => ({
-    path: '/scripts/:id/setup/' + SCRIPT_METADATA[scriptType].routeSuffix,
+    path: '/scripts/:id/setup/' + pluginRouteSuffixes[scriptType],
     redirect: to => ({
       name: genericPanelRoute.setup,
       params: { scriptId: to.params.id, scriptType },

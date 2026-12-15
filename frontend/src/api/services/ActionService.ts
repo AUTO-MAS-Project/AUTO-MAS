@@ -12,8 +12,6 @@ import type { GameGetOut } from '../models/GameGetOut';
 import type { GameIdIn } from '../models/GameIdIn';
 import type { GameSearchOut } from '../models/GameSearchOut';
 import type { GameSettingsOut } from '../models/GameSettingsOut';
-import type { MaaEndLogBundleIn } from '../models/MaaEndLogBundleIn';
-import type { MaaEndLogBundleOut } from '../models/MaaEndLogBundleOut';
 import type { ObsReplaySaveOut } from '../models/ObsReplaySaveOut';
 import type { OutBase } from '../models/OutBase';
 import type { PatternDebugIn } from '../models/PatternDebugIn';
@@ -525,25 +523,6 @@ export class ActionService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/ocr/click/text',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 打开已有 MaaEnd 日志包或保存当前日志
-     * @param requestBody
-     * @returns MaaEndLogBundleOut Successful Response
-     * @throws ApiError
-     */
-    public static resolveMaaendLogBundleApiScriptsMaaendLogBundlePost(
-        requestBody: MaaEndLogBundleIn,
-    ): CancelablePromise<MaaEndLogBundleOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/maaend/log-bundle',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

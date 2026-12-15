@@ -17,6 +17,17 @@ export type GameBindingValue = {
   unavailable_reason?: string | null
 }
 
+/** 游戏及设备的扩展字段由运行时插件提供，只读取编辑器能处理的值。 */
+export function gameInfoText(info: Record<string, unknown> | null | undefined, key: string) {
+  const value = info?.[key]
+  return typeof value === 'string' ? value : ''
+}
+
+export function gameArguments(info: Record<string, unknown> | null | undefined) {
+  const args = info?.arguments
+  return Array.isArray(args) && args.every(arg => typeof arg === 'string') ? args.join('\n') : ''
+}
+
 /** 按宿主快照中的顺序读取可用设备。 */
 export function gameDevices(game: GameRow): GameDeviceRow[] {
   const devices = game.document.devices

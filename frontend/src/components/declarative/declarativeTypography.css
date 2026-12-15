@@ -1,0 +1,37 @@
+.plugin-form,
+.game-binding-card,
+.config-script-hooks,
+.config-restore-group {
+  --config-section-title-size: 20px;
+  --config-section-title-weight: 700;
+  --config-section-title-line-height: 28px;
+  --config-section-header-gap: 24px;
+  --config-field-label-size: 16px;
+  --config-field-label-line-height: 24px;
+  --config-control-font-weight: 400;
+}
+
+.game-binding-card.ui-section-card,
+.config-script-hooks.ui-section-card,
+.config-restore-group.ui-section-card {
+  margin-bottom: 32px;
+}
+
+:is(
+    .plugin-form .ui-section-card,
+    .game-binding-card.ui-section-card,
+    .config-script-hooks.ui-section-card,
+    .config-restore-group.ui-section-card
+  ):not(.ui-section-card--collapsed)
+  > .section-header {
+  padding-bottom: 12px;
+}
+
+/* 动态配置的文档与总开关始终留在标题行右侧。 */
+.plugin-form .ui-section-card > .section-header > .ui-section-card-actions {
+  grid-column: 2;
+  grid-row: 1;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  margin-top: 0;
+}

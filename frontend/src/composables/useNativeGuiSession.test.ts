@@ -1,3 +1,4 @@
+import { GetService, TaskStatusOut } from '@/api'
 import { WS_TASK_NOTICE } from '@/services/websocket/types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { useNativeGuiSession } from './useNativeGuiSession'
@@ -13,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('ant-design-vue', () => ({ message: mocks }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/composables/useTaskApi', () => ({
-  requestScriptConfigStart: mocks.start,
+  requestTaskStart: mocks.start,
   stopNativeConfig: mocks.stop,
 }))
 vi.mock('@/composables/useWebSocket', () => ({
@@ -46,19 +47,25 @@ describe('native configuration session during scheduler migration', () => {
       clearTimeout,
       electronAPI: { getLogger: () => ({ error: vi.fn() }) },
     })
+    vi.spyOn(GetService, 'getTaskStatusApiDispatchTaskTaskIdGet').mockResolvedValue({
+      code: 200,
+      taskId: 'task',
+      status: TaskStatusOut.status.RUNNING,
+    })
     mocks.start.mockResolvedValue({ code: 200, taskId: 'task' })
     mocks.stop.mockResolvedValue({ code: 200 })
   })
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
     vi.clearAllMocks()
     mocks.listeners.clear()
   })
 
   it('keeps a failed save from reporting success and resets for the next session', async () => {
     const session = useNativeGuiSession({ loggerName: 'test', keys })
-    await session.startSession('script')
+    await session.startConfig('script', 'default', 'config')
     mocks.success.mockClear()
     mocks.stop.mockImplementationOnce(async () => {
       mocks.listeners.get(WS_TASK_NOTICE)?.({
@@ -72,7 +79,7 @@ describe('native configuration session during scheduler migration', () => {
     expect(mocks.error).toHaveBeenCalledWith('setupFailed')
     expect(mocks.success).not.toHaveBeenCalledWith('saved')
 
-    await session.startSession('script')
+    await session.startConfig('script', 'default', 'config')
     const successfulSave = session.saveSession()
     await vi.advanceTimersByTimeAsync(300)
     await successfulSave

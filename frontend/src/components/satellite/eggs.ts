@@ -1,5 +1,3 @@
-import type { ScriptType } from '@/types/script'
-
 // ==================== 按键 ====================
 
 /**
@@ -74,21 +72,20 @@ export interface PityEggConfig {
  * 鸣潮 80 抽，70 抽起猛涨；终末地 80 抽，65 抽起每抽 +5%；重返未来 1999 角色池 70 抽；
  * 蔚蓝档案 200 抽天井。MAA 点满 325 下是周哥。
  */
-export const PITY_EGGS: Readonly<Partial<Record<ScriptType, PityEggConfig>>> = {
-  MAA: {
+export const PITY_EGGS: Readonly<Partial<Record<string, PityEggConfig>>> = {
+  arknights: {
     target: 325,
     hints: { 100: 'maaHint1', 200: 'maaHint2', 300: 'maaHint3' },
     countdown: 5,
     reward: 'zhouge',
   },
-  BetterGI: { target: 90, hints: { 74: 'softPity' }, countdown: 0, reward: 'gold' },
-  SRC: { target: 90, hints: { 74: 'softPity' }, countdown: 0, reward: 'gold' },
-  HSR: { target: 90, hints: { 74: 'softPity' }, countdown: 0, reward: 'gold' },
-  ZzzOd: { target: 90, hints: { 74: 'softPity' }, countdown: 0, reward: 'sRank' },
-  Okww: { target: 80, hints: { 70: 'softPity' }, countdown: 0, reward: 'gold' },
-  MaaEnd: { target: 80, hints: { 65: 'softPity' }, countdown: 0, reward: 'sixStar' },
-  M9A: { target: 70, hints: {}, countdown: 0, reward: 'sixStar' },
-  BAAH: { target: 200, hints: { 100: 'halfway' }, countdown: 0, reward: 'spark' },
+  genshin: { target: 90, hints: { 74: 'softPity' }, countdown: 0, reward: 'gold' },
+  starrail: { target: 90, hints: { 74: 'softPity' }, countdown: 0, reward: 'gold' },
+  zenless: { target: 90, hints: { 74: 'softPity' }, countdown: 0, reward: 'sRank' },
+  wutheringwaves: { target: 80, hints: { 70: 'softPity' }, countdown: 0, reward: 'gold' },
+  endfield: { target: 80, hints: { 65: 'softPity' }, countdown: 0, reward: 'sixStar' },
+  reverse1999: { target: 70, hints: {}, countdown: 0, reward: 'sixStar' },
+  bluearchive: { target: 200, hints: { 100: 'halfway' }, countdown: 0, reward: 'spark' },
 }
 
 export type PityEvent =
@@ -125,10 +122,10 @@ export function createPityTally(config: PityEggConfig) {
 }
 
 /** 计数存在模块里，切页面回来接着数，重启应用清零；不落盘 */
-const pityTallies = new Map<ScriptType, ReturnType<typeof createPityTally>>()
+const pityTallies = new Map<string, ReturnType<typeof createPityTally>>()
 
 /** 点了一下 type 的卫星；这个游戏没有保底彩蛋时返回 null */
-export function pokePity(type: ScriptType): PityEvent | null {
+export function pokePity(type: string): PityEvent | null {
   const config = PITY_EGGS[type]
   if (!config) return null
   let tally = pityTallies.get(type)

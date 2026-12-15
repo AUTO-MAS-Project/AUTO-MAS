@@ -118,9 +118,11 @@ class TargetConfigView:
         if group != "Notify":
             raise ValueError("通知渠道只能读取 Notify 配置")
         if self.__lowercase:
-            return getattr(
-                cast(UserEntry, self.__config).notify, _USER_NOTIFY_FIELDS[name]
-            )
+            policy = cast(UserEntry, self.__config).notify
+            field = _USER_NOTIFY_FIELDS[name]
+            if name in ("IfSendStatistic", "IfSendSixStar"):
+                return getattr(policy, field, False)
+            return getattr(policy, field)
         return getattr(cast(NotificationSourceConfig, self.__config).Notify, name)
 
     @property

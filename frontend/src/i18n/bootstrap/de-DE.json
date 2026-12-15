@@ -289,6 +289,7 @@
     "recover": "Zurück zur Initialisierung"
   },
   "apiErrors": {
+    "pluginPanelUnavailable": "Die Plugin-Oberfläche ist nicht verfügbar.",
     "settingsLoadFailed": "Einstellungen können nicht geladen werden",
     "pluginPanelFallback": "Das Plugin-Panel ist nicht verfügbar. Verwendung des integrierten Editors."
   }

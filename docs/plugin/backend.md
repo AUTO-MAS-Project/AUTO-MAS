@@ -83,6 +83,7 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
   - 宿主 `AppConfig.add_plan` 从 `Config.PlanConfig.entry_types` 按**插件计划类名**解析类型（因此配置类名属于持久化契约，不可随意改名）。
   - 账号侧通过 `ref(...)` 关联计划；`del_plan` 的插件分支由 `ref` 信号自动处理引用重校验与锁，`/api/plugin/options/plans` 按已登记的 `PlanEntry` 类型过滤下拉选项。
 - **配置恢复**：将恢复池声明在 `ScriptTypeDecl.restore_pools`，由宿主 `Plugin.use_script_restore_pools` → `AppConfig._using_restore_service` 接管，通用端点固定为 `/api/scripts/backup/{list,ensure,restore,preview,file}`。
+  - `editor_scope` 决定恢复管理分组所在页面：`user` 位于账号配置页末尾，`script` 位于托管配置页末尾；没有对应恢复池时不显示。池的 `kind` 表示恢复内容类别，不决定页面层级。三态账号池可以恢复共享来源的备份，不等于声明了独立的托管级池。
 
 ## 5. 任务执行（`UserExpander`）
 
@@ -94,7 +95,7 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 
 L2 锁住托管并为 L3 准备 `DeviceHandle | None`，L3 通过 `build_worker(user, config, *, device=None)` 交给 L4。句柄只转发设备操作并补入凭据，不管理配置或订阅生命周期。
 
-原生配置处理器直接读取自身触发器字段记录的后台任务 UUID（`self.action.edit_native` 或 `self.action.view_native`），显式交给业务任务创建接口。复用字段既有的读取契约，不新增当前触发器查询或处理器参数注入机制。
+脚本配置与只读查看按专项声明的模式直接调度。共享目标传托管 UUID 和 default，独立与原生目标均传实际账号 UUID。查看与编辑使用同一目标选择规则。
 
 L2 持有托管资源至 L3 完整结束，L3 持有独立账号资源至 L4 必要收尾完成；继承传同一个句柄，不重新订阅、不增加引用计数。未选择或设备信息不齐传 `None`，接收层按业务在 `prepare()` 中处理。配置编辑和查看始终传 `None`。
 
@@ -137,7 +138,13 @@ HSR 的 M7A 和 SRA 分别在 `engineSources` 内声明目录、日期文件名�
 
 ## 托管与账号配置变更
 
-`UserConfigMode` 的成员 `SCRIPT`、`USER` 与 `DIRECT` 沿用已持久化的值 `脚本`、`用户` 与 `直控`。新专项按实际来源配置声明字段。
+账号基类用 `info.mode` 表示脚本配置来源。专项只声明实际支持的选项。读取旧配置时，基类会将旧值转换为当前值，保存时写入当前值。
+
+| 配置来源 | `UserConfigMode` 成员 | 当前值 | 兼容读取的旧值 |
+| --- | --- | --- | --- |
+| 托管共享配置 | `SCRIPT` | `shared` | `脚本`、`简洁` |
+| 账号独立配置 | `USER` | `independent` | `用户`、`详细`、`自定义` |
+| 脚本原生配置 | `DIRECT` | `native` | `直控` |
 
 订阅托管集合的运行时 `add` 和 `remove` 处理外部资源。`CollectionChangeEvent.add_arguments` 保留暂存时的输入快照和 `regenerate_uuids`。`source_uid` 有值时表示整套托管复制，嵌套账号用新 UID。宿主会在同一配置事务中复制通用数据并改名账号目录。只复用 MaaFW 项目的入口只复制项目，不触发整套托管复制。
 
@@ -157,11 +164,15 @@ HSR 的 M7A 和 SRA 分别在 `engineSources` 内声明目录、日期文件名�
 
 大型数据升级统一维护在 `app/core/config/upgrade.py`，`AppConfig.check_data()` 只调用 `upgrade_data()`。该文件集中历史版本段、JSON→YAML 转换、专项和游戏插件接手、旧 M9A 修复及迁移通知；按版本标明准备和提交边界，v2 文档在当前配置激活、保存成功后才推进检查点。游戏绑定改用 `@parent` 的转换沿用独立的一次性迁移记录。
 
+从 `v2.3` 升级到 `v2.4` 时，宿主在托管激活前检查 MAA 和 SRC 的旧账号。如果 `Notify_CustomWebhooks` 有成员，而同一账号的 `custom_webhooks` 为空，宿主先备份 `scripts.yaml`，再移除遮蔽旧数据的空集合。新集合已有成员时保留新集合。
+
+MAA 和 SRC 专项在各自的账号模型中为 `custom_webhooks` 声明 `legacy(group="", name="Notify_CustomWebhooks")`。配置框架在新集合缺失时按该声明迁移旧集合，保留成员标识和顺序。配置激活并保存成功后，宿主才将数据版本更新到 `v2.4`。
+
 ### 原生配置导入
 
-托管和账号配置可声明显示 `action.import_native`，通过 `@trigger_field("action.import_native")` 绑定处理器。内置表单和插件面板走同一个配置动作入口，宿主负责确认覆盖、展示结果和刷新配置。
+专项按需在配置模型中声明导入触发器，并绑定处理器。可见性、按钮位置与文案沿用通用 UI 声明和专项 i18n。
 
-处理器用 `lock_native_import()` 锁定所属托管，按触发动作的配置对象选择共享或独立目标，用 `native_import_directory(shared=...)` 校验目标范围。MaaEnd 和 OKWW 在执行时检查来源和目录边界，覆盖前归档现有配置。可报告失败用 `ReportableError` 反馈给发起人。
+专项自行确认导入目标、锁定资源、校验目录边界并在覆盖前归档。可报告失败用 ReportableError 反馈给发起人。
 
 ### 删除专项资源
 

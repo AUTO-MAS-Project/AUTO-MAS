@@ -1,5 +1,4 @@
 import { useI18n } from 'vue-i18n'
-import type { ScriptType } from '@/types/script'
 import { createCenterPokeCounter } from './centerPoke'
 import {
   createCodeMatcher,
@@ -114,11 +113,11 @@ export function useSatelliteEggs(options: SatelliteEggsOptions) {
   /** 点了一下第 index 颗卫星 */
   function pokeSatellite(index: number): void {
     const scene = getScene()
-    const type = scene?.satelliteType(index)
+    const type = scene?.satelliteGame(index)
     if (!scene || !type) return
     const now = performance.now()
 
-    if (type === 'ZzzOd') {
+    if (type === 'zenless') {
       // 邦布只会说「嗯呢」
       spawnNearSatellite(
         index,
@@ -126,11 +125,11 @@ export function useSatelliteEggs(options: SatelliteEggsOptions) {
         'hint'
       )
     }
-    if (type === 'BetterGI' && genshinRapid.click(now)) {
+    if (type === 'genshin' && genshinRapid.click(now)) {
       getStage()?.launchGenshin()
       logger.info('卫星彩蛋触发：BGI 连点 5 下，原神启动')
     }
-    if ((type === 'SRC' || type === 'HSR') && photoRapid.click(now)) {
+    if (type === 'starrail' && photoRapid.click(now)) {
       takePhoto(index)
     }
 
@@ -146,7 +145,7 @@ export function useSatelliteEggs(options: SatelliteEggsOptions) {
     logger.info('卫星彩蛋触发：星铁连点 7 下，三月七拍照')
   }
 
-  function handlePity(index: number, type: ScriptType): void {
+  function handlePity(index: number, type: string): void {
     const scene = getScene()
     const event = pokePity(type)
     if (!scene || !event) return
@@ -199,7 +198,7 @@ export function useSatelliteEggs(options: SatelliteEggsOptions) {
       timers.delete(amiyaTimer)
       amiyaTimer = null
     }
-    if (index === null || getScene()?.satelliteType(index) !== 'MAA') return
+    if (index === null || getScene()?.satelliteGame(index) !== 'arknights') return
 
     amiyaTimer = later(() => {
       amiyaTimer = null

@@ -289,6 +289,7 @@
     "recover": "返回初始化"
   },
   "apiErrors": {
+    "pluginPanelUnavailable": "外掛介面無法使用。",
     "settingsLoadFailed": "獲取設定失敗",
     "pluginPanelFallback": "外掛介面不可用，已切換到內建編輯器。"
   }

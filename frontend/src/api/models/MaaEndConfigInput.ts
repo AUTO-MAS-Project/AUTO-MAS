@@ -2,18 +2,16 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { MaaEndConfig_actionInput } from './MaaEndConfig_actionInput';
 import type { MaaEndConfig_GameInput } from './MaaEndConfig_GameInput';
 import type { MaaEndConfig_InfoInput } from './MaaEndConfig_InfoInput';
 import type { MaaEndConfig_plugin_gameInput } from './MaaEndConfig_plugin_gameInput';
 import type { MaaEndConfig_RunInput } from './MaaEndConfig_RunInput';
 import type { MaaEndConfig_UpdateInput } from './MaaEndConfig_UpdateInput';
 export type MaaEndConfigInput = {
-    game?: (MaaEndConfig_plugin_gameInput | null);
     /**
-     * 原生配置操作
+     * 游戏与设备
      */
-    action?: (MaaEndConfig_actionInput | null);
+    game?: (MaaEndConfig_plugin_gameInput | null);
     Game?: (MaaEndConfig_GameInput | null);
     Info?: (MaaEndConfig_InfoInput | null);
     Run?: (MaaEndConfig_RunInput | null);
