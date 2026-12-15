@@ -207,6 +207,24 @@ async def kill_process_by_pid(pid: int, *, kill_tree: bool = True) -> bool:
     return True
 
 
+def _path_variants(path: Path) -> tuple[Path, ...]:
+    """同时保留原始路径与解析符号链接/Junction 后的路径。"""
+    try:
+        resolved = path.resolve(strict=False)
+    except OSError:
+        return (path,)
+    return (path,) if resolved == path else (path, resolved)
+
+
+def same_executable_path(left: Path, right: Path) -> bool:
+    """按原始路径与解析符号链接/Junction 后的真实路径判断是否指向同一可执行文件。"""
+    if left == right:
+        return True
+    left_variants = {str(p).casefold() for p in _path_variants(left)}
+    right_variants = {str(p).casefold() for p in _path_variants(right)}
+    return bool(left_variants & right_variants)
+
+
 async def _scan_processes_by_path(
     path: Path | str, *, all_sessions: bool = False
 ) -> _ProcessPathScan:
@@ -215,32 +233,37 @@ async def _scan_processes_by_path(
     path = Path(path)
     pids: list[int] = []
     uncertain_pids: list[int] = []
-    target_name = path.name.casefold()
 
     def _scan() -> bool:
         try:
-            target_path = str(path.resolve() if all_sessions else path).casefold()
+            target_variants = _path_variants(path)
+            target_paths = {str(p).casefold() for p in target_variants}
+            target_names = {p.name.casefold() for p in target_variants}
             session_id = None if all_sessions else restricted_session()
             for proc, info in iter_process_info(["name", "exe"]):
                 process_path = info.get("exe")
                 if process_path:
                     candidate = Path(process_path)
-                    if all_sessions and candidate.name.casefold() == target_name:
-                        try:
-                            candidate = candidate.resolve()
-                        except OSError:
-                            uncertain_pids.append(proc.pid)
-                            continue
-                    if str(candidate).casefold() == target_path and matches_session(
-                        proc.pid, session_id
-                    ):
+                    if candidate.name.casefold() not in target_names:
+                        continue
+                    if not matches_session(proc.pid, session_id):
+                        continue
+                    if str(candidate).casefold() in target_paths:
+                        pids.append(proc.pid)
+                        continue
+                    try:
+                        resolved_candidate = candidate.resolve(strict=False)
+                    except OSError:
+                        uncertain_pids.append(proc.pid)
+                        continue
+                    if str(resolved_candidate).casefold() in target_paths:
                         pids.append(proc.pid)
                     continue
 
                 process_name = info.get("name")
                 if (
                     process_name
-                    and str(process_name).casefold() == target_name
+                    and str(process_name).casefold() in target_names
                     and matches_session(proc.pid, session_id)
                 ):
                     uncertain_pids.append(proc.pid)

@@ -1,7 +1,15 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import psutil
 import pytest
 
-from app.utils.common.process.manager import ProcessInfo, ProcessManager
+from app.utils.common.process import operations
+from app.utils.common.process.manager import ProcessInfo, ProcessManager, match_process
 
 
 @pytest.mark.asyncio
@@ -33,3 +41,98 @@ async def test_search_process_survives_an_overlapping_scan(
     )
 
     assert manager.main_pid == process.pid
+
+
+def _create_dir_link(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+@pytest.mark.asyncio
+async def test_process_path_operations_and_match_resolve_dir_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """目录为符号链接/NTFS Junction 时，进程运行判定、退出检查、终止与追踪均应命中真实进程。"""
+
+    v1 = tmp_path / "apps" / "demo" / "1.0.0"
+    v1.mkdir(parents=True)
+    real_exe = v1 / "demo.exe"
+    real_exe.touch()
+
+    current = tmp_path / "apps" / "demo" / "current"
+    _create_dir_link(current, v1)
+    link_exe = current / "demo.exe"
+
+    # 独立安装目录的同名进程，不得被误匹配或误杀。
+    other_exe = tmp_path / "other" / "demo.exe"
+    other_exe.parent.mkdir(parents=True)
+    other_exe.touch()
+
+    target_proc = SimpleNamespace(pid=os.getpid())
+    other_proc = SimpleNamespace(pid=999999)
+
+    def fake_iter_process_info(_attrs):
+        yield other_proc, {"name": "demo.exe", "exe": str(other_exe)}
+        yield target_proc, {"name": "demo.exe", "exe": str(real_exe.resolve())}
+
+    monkeypatch.setattr(operations, "iter_process_info", fake_iter_process_info)
+    monkeypatch.setattr(operations, "matches_session", lambda _pid, _sid: True)
+
+    assert await operations.is_process_running(link_exe) is True
+    assert await operations.is_process_stopped(link_exe, all_sessions=False) is False
+    assert await operations.is_process_stopped(link_exe, all_sessions=True) is False
+
+    kill_pid = AsyncMock(return_value=True)
+    monkeypatch.setattr(operations, "kill_process_by_pid", kill_pid)
+    assert await operations.kill_process(link_exe) is True
+    kill_pid.assert_awaited_once_with(target_proc.pid, kill_tree=True)
+
+    # ProcessManager.match_process 也应兼容 Junction 路径与解析后物理路径，且不误匹配其他目录。
+    assert match_process(
+        target_proc,
+        ProcessInfo(exe=str(link_exe)),
+        info={"name": "demo.exe", "exe": str(real_exe.resolve())},
+    )
+    assert not match_process(
+        other_proc,
+        ProcessInfo(exe=str(link_exe)),
+        info={"name": "demo.exe", "exe": str(other_exe)},
+    )
+
+
+@pytest.mark.asyncio
+async def test_is_process_stopped_treats_unresolvable_same_name_candidate_as_uncertain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同名进程路径解析抛 OSError 时，is_process_stopped 必须保守返回 False。"""
+
+    target_exe = tmp_path / "demo.exe"
+    target_exe.touch()
+    other_exe = tmp_path / "other" / "demo.exe"
+    other_exe.parent.mkdir()
+    other_exe.touch()
+
+    proc = SimpleNamespace(pid=os.getpid())
+    monkeypatch.setattr(
+        operations,
+        "iter_process_info",
+        lambda _attrs: iter([(proc, {"name": "demo.exe", "exe": str(other_exe)})]),
+    )
+    monkeypatch.setattr(operations, "matches_session", lambda _pid, _sid: True)
+
+    real_resolve = Path.resolve
+
+    def fail_on_other(self: Path, strict: bool = False) -> Path:
+        if self == other_exe:
+            raise OSError("access denied")
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", fail_on_other)
+    assert await operations.is_process_stopped(target_exe, all_sessions=False) is False
