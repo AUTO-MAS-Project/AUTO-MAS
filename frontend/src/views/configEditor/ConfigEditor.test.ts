@@ -912,6 +912,16 @@ describe('Demo15 配置编辑器', () => {
         readback.resolve(response)
         await vi.waitFor(() => expect(input.props.value).toBe('server-normalized'))
         expect(input.props.disabled).toBe(false)
+
+        // 配置变更通知可以晚于保存回读，触发独立的后台刷新。
+        const background = deferred<typeof response>()
+        get.mockImplementationOnce(() => background.promise)
+        const refreshing = client.invalidateQueries({ queryKey: ['declarative-config'] })
+        await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3))
+        await nextTick()
+        expect(input.props.disabled).toBe(mode !== 'user')
+        background.resolve(response)
+        await refreshing
         expect(message.success).not.toHaveBeenCalled()
         await view.router.push('/scripts')
         expect(archive.mock.calls.map(([req]) => [req.userId, req.target])).toEqual([

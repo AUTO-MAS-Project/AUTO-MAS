@@ -108,6 +108,7 @@ export function useDeclarativeConfigEditor(
   const { confirm } = useConfirm()
   const draft = usePluginSettingsDraft()
   const savingTarget = ref<ConfigEditorTarget>()
+  const replacingDraft = ref(0)
   const saving = computed(() => !!savingTarget.value)
   const autoSaveQueue = useSaveQueue()
   const creatingUser = ref(false)
@@ -284,16 +285,18 @@ export function useDeclarativeConfigEditor(
   const operationBusy = computed(
     () =>
       creatingUser.value ||
+      replacingDraft.value > 0 ||
       runningKey.value !== null ||
       native.configLoading.value ||
       !!native.taskId.value ||
       native.stopping.value
   )
   const busy = computed(() => saving.value || operationBusy.value)
-  // 账号字段共用串行保存队列，写入及其回读期间仍可编辑下一项。
+  // 保存和配置同步通知都可能回读同一账号。已有快照时，后台回读保留编辑中的表单。
   const formBusy = computed(() => {
     const selected = savingTarget.value
-    if (selected?.mode === 'user' && isCurrent(selected)) return operationBusy.value
+    if (target.value.mode === 'user' && currentDetail.value && (!selected || isCurrent(selected)))
+      return operationBusy.value
     return busy.value || detail.isFetching.value
   })
   const canWrite = computed(
@@ -458,14 +461,19 @@ export function useDeclarativeConfigEditor(
 
   async function readBack(selected: ConfigEditorTarget, uid?: string) {
     if (!isCurrent(selected) || (uid && configUid.value !== uid)) return
-    const result = await detail.refetch()
-    if (
-      result.isSuccess &&
-      isCurrent(selected) &&
-      (!uid || uid === result.data.editor?.configUid)
-    ) {
-      draft.reset(result.data.values, { keepDraft: false })
-      configRevision.value++
+    replacingDraft.value++
+    try {
+      const result = await detail.refetch()
+      if (
+        result.isSuccess &&
+        isCurrent(selected) &&
+        (!uid || uid === result.data.editor?.configUid)
+      ) {
+        draft.reset(result.data.values, { keepDraft: false })
+        configRevision.value++
+      }
+    } finally {
+      replacingDraft.value--
     }
   }
 
