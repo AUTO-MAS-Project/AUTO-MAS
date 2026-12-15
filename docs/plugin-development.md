@@ -38,15 +38,14 @@ AUTO-MAS/
 
 原则：
 - 新增或外迁专项**不再**往主仓添加静态 `entry.ts` 或手写整页 Vue（SRC / MAA / 奇想盒 / BetterGI / MaaFW 系列 / MaaEnd / 绝区零一条龙 / BAAH 已移出）。
-- 插件文案统一放在包内 `i18n/{zh-CN,en-US,ja-JP}.json`（命名空间 `plugins.<id>`），由宿主 `I18nManager` 解析。
+- 插件文案统一放在包内 `i18n/{zh-CN,en-US,ja-JP}.json`（命名空间 `plugins.<id>`），由宿主 `I18nManager` 解析。可另提供 `zh-TW.json`、`de-DE.json`、`sv-SE.json`。
 - 插件私有 HTTP（`@plugin_route` / 动态 `api_router`）不运行主仓 `yarn openapi`；面板通过 `panel.request(method, path, body?)` 调用。
 
 ## 专题文档导航
 
 - **[插件环境变更、启动与恢复](plugin/environment-changes.md)**：环境变更方案、SDK 配套版本、发行 wheel 与旧档验收，以及分阶段启用边界。
 - **[后端与 SDK 契约](plugin/backend.md)**：`pyproject.toml` 元数据、`PLUGIN` 入口、`ScriptAdapterPlugin` / `ScriptTypeDecl`、`ScriptEntry`/`UserEntry`/`PlanEntry`、`UserExpander`、`@plugin_route` 与 `api_router`、包内 i18n。
-- **[插件前端架构](plugin/frontend-architecture.md)**（**唯一规范**；与 `ui.md` 冲突时以本文为准）：核心原则「宿主产生页面，专项写出页面」、两层零件、`usePanel` / `useSaveQueue` 纪律、命名与目录、词表与工程红线。
-- **[界面与前端面板契约](plugin/ui.md)**：`panelApi: 2` 原生 Vue 整页挂载、`ui/manifest.json`、`extraPages` 独立子页路由、`PluginPanelContext`、`@auto-mas/host` 的 `usePanel`、标准 `build.mjs` 与工程红线。
+- **[插件前端架构](plugin/frontend-architecture.md)**（唯一规范）：核心原则「宿主产生页面，专项写出页面」、两层零件、`usePanel` / `useSaveQueue` 纪律、命名与目录、词表与工程红线。
 - **[宿主组件契约](plugin/component-contracts.md)**：`@auto-mas/ui` / `@auto-mas/blocks` 每个公开导出的 props、事件与双向绑定签名；`createCustomControl` 作为可选接口的接管边界与错误码。
 - **[宿主维护指南](plugin/host-maintenance.md)**：宿主插件生命周期、动态 CRUD 与实时 OpenAPI、宿主前端路由与注册表中的 manifest 入口和插件图标、通用编辑器与存量内置兼容。
 - **[本地联调、验证与发布](plugin/testing-and-release.md)**：本地源码覆盖、宿主回归与合并后配套 wheel 验收、`maa_adapter`（Vite+Vue 黄金样板）与 `src_adapter`（零构建）双下游基线联调、隔离 E2E 与 PyPI 发布。

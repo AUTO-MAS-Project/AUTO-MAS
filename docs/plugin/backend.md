@@ -116,8 +116,9 @@ L2 持有托管资源至 L3 完整结束，L3 持有独立账号资源至 L4 必
 
 ## 7. 包内国际化（i18n）
 
-插件文案统一放在包内 `i18n/{zh-CN,en-US,ja-JP}.json`（宿主 `I18nManager` 即 `app/core/i18n.py::PluginResourceManager` 在发现阶段自动登记包根，并暴露 `/api/i18n/{locales,messages}`）：
+插件文案统一放在包内 `i18n/{zh-CN,en-US,ja-JP}.json`；有译文时同目录可加 `zh-TW.json`、`de-DE.json`、`sv-SE.json`（宿主 `I18nManager` 即 `app/core/i18n.py::PluginResourceManager` 在发现阶段自动登记包根，并暴露 `/api/i18n/{locales,messages}`）：
 
+- `available` 代表该语言可请求，不保证宿主或插件拥有对应译文。繁中未译词条先回退简中；德语、瑞典语未译词条回退英文。
 - 声明式配置与块标题读取 `plugins.<plugin_id>.config.*` 命名空间。
 - `panelApi: 2` 原生页面通过宿主 `vue-i18n`（`useI18n()` / `panel.t()` / `panel.translate(keys)`）按同一命名空间拉取翻译，避免把插件词条塞进宿主 `res/i18n/`。
 

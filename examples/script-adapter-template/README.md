@@ -13,4 +13,4 @@
 | 计划表格 | 同一个 `ConfigTableColumn` 用于两个分组，`_table_key` 将它们归入同一张表，`_table_transpose` 切换表格行列。 |
 | 插件路由 | `@plugin_route("/options/presets")` 为声明式下拉框提供选项。 |
 
-本模板默认走零前端代码的纯声明式渲染。需要自定义页面时，按[界面与前端面板契约](../../docs/plugin/ui.md)添加 `ui/manifest.json`（`panelApi: 2` 原生 Vue 模块）并在 `pyproject.toml` 的 `package-data` 补充 `"ui/*"`, `"ui/**/*"`；宿主协议与联调方式见[插件开发文档](../../docs/plugin-development.md)。
+本模板默认走零前端代码的纯声明式渲染。需要自定义页面时，按[插件前端架构](../../docs/plugin/frontend-architecture.md)添加 `ui/manifest.json`（`panelApi: 2` 原生 Vue 模块）并在 `pyproject.toml` 的 `package-data` 补充 `"ui/*"`, `"ui/**/*"`；宿主协议与联调方式见[插件开发文档](../../docs/plugin-development.md)。
