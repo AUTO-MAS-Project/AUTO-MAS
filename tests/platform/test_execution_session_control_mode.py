@@ -81,8 +81,12 @@ async def test_explicit_mas_schedules_forced_logoff_even_with_preview(adopted):
     assert manager._slots[CHILD].origin == ("adopted" if adopted else "manual_opened")
     timer = manager._slots[CHILD].idle
     assert timer is not None and before + 20 <= timer.when() <= after + 20
+    await manager.settle_idle()
+    assert manager._slots[CHILD].idle is timer
     provider.request_close.assert_not_awaited()
     provider.request_close.return_value = CloseResult(False, "logoff_unconfirmed")
+    # 不等待墙钟，直接推进已核对到期时间的计时器回调。
+    manager._expire(CHILD, manager._slots[CHILD])
     with pytest.raises(SessionCleanupUnconfirmed, match="logoff_unconfirmed"):
         await manager.settle_idle()
     expected = replace(READY, adopted=adopted)

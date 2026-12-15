@@ -435,7 +435,8 @@ class ExecutionSessionManager:
 
     async def settle_idle(self) -> None:
         for target, slot in list(self._slots.items()):
-            if slot.control_mode == "mas" and self._idle(slot):
+            # 其他任务的完成动作不能提前结束只读预览的交接缓冲期。
+            if slot.control_mode == "mas" and slot.task_finished and self._idle(slot):
                 self._expire(target, slot)
             if slot.closing:
                 result = await asyncio.shield(slot.closing)
