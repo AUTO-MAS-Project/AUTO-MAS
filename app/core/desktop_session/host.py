@@ -530,7 +530,7 @@ def main() -> None:
         try:
             host.run()
         finally:
-            host.startup_guard.restore()
+            host.startup_guard.restore(timeout=2.5)
     finally:
         bind(ole, "OleUninitialize", None)()
 

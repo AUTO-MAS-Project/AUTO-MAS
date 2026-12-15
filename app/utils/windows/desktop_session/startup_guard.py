@@ -30,7 +30,7 @@ def _user_lock():
     from .credentials import current_identity
 
     _, sid = current_identity()
-    handle = win32event.CreateMutex(None, False, f"Global\\AUTO-MAS.StartupGuard.{sid}")
+    handle = win32event.CreateMutex(None, False, f"Local\\AUTO-MAS.StartupGuard.{sid}")
     acquired = False
     try:
         acquired = win32event.WaitForSingleObject(handle, 0) in (0, 0x80)
@@ -63,6 +63,8 @@ def _write(path, name, data):
                 winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE
             ) as key:
                 winreg.DeleteValue(key, name)
+                if path == _JOURNAL:
+                    winreg.FlushKey(key)
         except FileNotFoundError:
             pass
         return
@@ -164,32 +166,24 @@ class StartupGuard:
     def _load(self):
         raw = _read(_JOURNAL, "Recovery")
         if raw is None:
-            return [], 0
+            return None
         if raw[0] != _SZ:
             raise ValueError("invalid journal")
-        data = json.loads(raw[1])
-        rows, deadline = data["rows"], data["deadline"]
-        if (
-            not isinstance(rows, list)
-            or not all(_valid_row(row) for row in rows)
-            or type(deadline) is not int
-            or deadline < 0
-        ):
+        rows = json.loads(raw[1])["rows"]
+        if not isinstance(rows, list) or not all(_valid_row(row) for row in rows):
             raise ValueError("invalid journal")
-        return rows, deadline
+        return rows
 
     @staticmethod
-    def _save(rows, deadline):
-        value = [_SZ, json.dumps({"rows": rows, "deadline": deadline})]
-        _write(
-            _JOURNAL,
-            "Recovery",
-            value if rows or deadline > time.monotonic_ns() else None,
-        )
+    def _save(rows):
+        value = [_SZ, json.dumps({"rows": rows})] if rows else None
+        _write(_JOURNAL, "Recovery", value)
 
     def _restore_locked(self):
         try:
-            rows, deadline = self._load()
+            rows = self._load()
+            if rows is None:
+                return True
             remaining = []
             for path, name, previous, applied in rows:
                 try:
@@ -198,12 +192,11 @@ class StartupGuard:
                 except Exception:
                     remaining.append([path, name, previous, applied])
                     self._warn("restore_incomplete")
-            if rows or (deadline and deadline <= time.monotonic_ns()):
-                self._save(remaining, deadline)
-            return not remaining, deadline
+            self._save(remaining)
+            return not remaining
         except Exception:
             self._warn("journal_recovery_failed")
-            return False, 0
+            return False
 
     def begin_if_fresh(self, approved: int | None, existing: int | None):
         if approved is None and existing is None:
@@ -215,7 +208,7 @@ class StartupGuard:
         if _terminal_viewer_event(event, state, name):
             self.restore()
 
-    def begin(self, cancelled: Event | None = None):
+    def begin(self, cancelled: Event | None = None, *, budget=None):
         if self.lock is not None:
             return
         manager = _user_lock()
@@ -224,18 +217,10 @@ class StartupGuard:
                 manager.__exit__(None, None, None)
                 return
             self.lock = manager
-            ok, previous_deadline = self._restore_locked()
-            now = time.monotonic_ns()
-            age = _primary_logon_age() if ok else None
-            if (
-                not ok
-                or age is None
-                or age < _GRACE
-                or 0 < previous_deadline - now <= _GRACE * 10**9
-            ):
+            age = _primary_logon_age() if self._restore_locked() else None
+            if age is None or age < _GRACE:
                 self.restore()
                 return
-            self.deadline = now + _GRACE * 10**9
             disabled = [
                 _BINARY,
                 struct.pack("<IQ", 3, int((time.time() + 11644473600) * 10**7)).hex(),
@@ -251,7 +236,15 @@ class StartupGuard:
             if cancelled is not None and cancelled.is_set():
                 self.restore()
                 return
-            self._save(rows, self.deadline)
+            if not rows:
+                self.restore()
+                return
+            now = time.monotonic_ns()
+            self.deadline = budget(now) if budget else now + _GRACE * 10**9
+            if self.deadline <= now:
+                self.restore()
+                return
+            self._save(rows)
             for path, name, previous, applied in rows:
                 if time.monotonic_ns() >= self.deadline or (
                     cancelled is not None and cancelled.is_set()
@@ -298,10 +291,15 @@ class StartupGuardWatchdog:
         self.stop = Event()
         self.ready = Event()
         self.done = Event()
-        self.attempted = False
+        self.done.set()
+        self.deadline: int | None = None
 
     def begin_if_fresh(self, approved: int | None, existing):
-        if approved is not None or self.attempted:
+        if (
+            approved is not None
+            or not self.done.is_set()
+            or (self.deadline is not None and self.deadline <= time.monotonic_ns())
+        ):
             return
         try:
             if existing() is not None:
@@ -309,11 +307,14 @@ class StartupGuardWatchdog:
         except Exception:
             self.log("startup_guard", level="warning", reason="session_probe_failed")
             return
-        self.attempted = True
+        self.stop = Event()
+        self.ready = Event()
+        self.done = Event()
         thread = Thread(target=self._run, name="desktop-startup-rollback", daemon=True)
         try:
             thread.start()
         except Exception:
+            self.done.set()
             self.log("startup_guard", level="warning", reason="watchdog_start_failed")
             return
         # Absence of the optional guard must not hold the RDP login indefinitely.
@@ -321,10 +322,15 @@ class StartupGuardWatchdog:
             self.stop.set()
             self.log("startup_guard", level="warning", reason="suppression_unavailable")
 
+    def _budget(self, now: int) -> int:
+        if self.deadline is None:
+            self.deadline = now + _GRACE * 10**9
+        return self.deadline
+
     def _run(self):
         guard = StartupGuard(self.log)
         try:
-            guard.begin(self.stop)
+            guard.begin(self.stop, budget=self._budget)
             self.ready.set()
             if guard.deadline is not None:
                 seconds = (guard.deadline - time.monotonic_ns()) / 10**9
@@ -342,11 +348,14 @@ class StartupGuardWatchdog:
         if _terminal_viewer_event(event, state, name):
             self.restore()
 
-    def restore(self):
-        if self.attempted:
+    def restore(self, *, timeout: float = 0.25):
+        if not self.done.is_set():
             self.stop.set()
-            # Start recovery immediately, but never stall Host teardown on registry I/O.
-            self.done.wait(0.25)
+            # Bound the wait; a stalled registry keeps its recovery record.
+            if not self.done.wait(timeout) and timeout >= 2:
+                self.log(
+                    "startup_guard", level="warning", reason="restore_pending_at_exit"
+                )
 
 
 def recover_startup(log):

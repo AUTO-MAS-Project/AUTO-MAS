@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -98,10 +99,7 @@ def test_exit_restores_immediately_and_retry_does_not_extend_window(sandbox, sto
     assert not acquired[0] and host.deadline is None
     assert store[switch] == [guard._DWORD, 0]
     assert store[enabled] == user_change
-    if stop != "timeout":
-        host.begin_if_fresh(None, None)
-        assert host.deadline is None
-        assert store[switch] == [guard._DWORD, 0]
+    assert (guard._JOURNAL, "Recovery") not in store
 
 
 def test_crash_recovery_does_not_race_active_host_and_is_idempotent(sandbox):
@@ -118,7 +116,7 @@ def test_crash_recovery_does_not_race_active_host_and_is_idempotent(sandbox):
     assert switch not in store
     writes.clear()
     recovery.recover_after_crash()
-    assert all(write[:2] == (guard._JOURNAL, "Recovery") for write in writes)
+    assert not writes
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows SID 命名互斥体")
@@ -152,32 +150,38 @@ def test_watchdog_restores_while_host_does_not_tick(sandbox, monkeypatch):
 
 
 def test_actual_fatal_event_and_retry_budget(sandbox):
-    store, _, _, _ = sandbox
+    store, _, clock, _ = sandbox
     host = guard.StartupGuardWatchdog(Mock())
     switch = guard._POLICY, "DisableCurrentUserRun"
     host.begin_if_fresh(None, lambda: None)
+    original_deadline = host.deadline
     assert switch in store
-    host.viewer_event("rdp_event", name="fatal_error")
-    assert host.done.wait(1) and switch not in store
-    for _ in range(4):
+    for event in ("fatal_error", "logon_error"):
+        host.viewer_event("rdp_event", name=event)
+        assert host.done.wait(1) and switch not in store
+        assert (guard._JOURNAL, "Recovery") not in store
+        clock[0] += 45 * 10**9
         host.begin_if_fresh(None, lambda: None)
-    new_host = guard.StartupGuardWatchdog(Mock())
-    new_host.begin_if_fresh(None, lambda: None)
-    assert new_host.done.wait(1) and switch not in store
+        assert switch in store and host.deadline == original_deadline
+    host.restore()
+    clock[0] = original_deadline
+    host.begin_if_fresh(None, lambda: None)
+    assert host.done.wait(1) and switch not in store
+    assert (guard._JOURNAL, "Recovery") not in store
 
 
 def test_optional_probe_failure_does_not_start_watchdog(sandbox):
     _, writes, _, _ = sandbox
     host = guard.StartupGuardWatchdog(Mock())
     host.begin_if_fresh(None, Mock(side_effect=OSError))
-    assert not writes and not host.attempted
+    assert not writes and host.deadline is None and host.done.is_set()
 
 
 def test_unrecognized_recovery_path_is_never_replayed(sandbox):
-    store, writes, clock, _ = sandbox
+    store, writes, _, _ = sandbox
     path = r"Software\Other"
     store[path, "Unrelated"] = [guard._DWORD, 1]
-    guard.StartupGuard._save([[path, "Unrelated", None, [guard._DWORD, 1]]], clock[0])
+    guard.StartupGuard._save([[path, "Unrelated", None, [guard._DWORD, 1]]])
     writes.clear()
     host = guard.StartupGuardWatchdog(Mock())
     host.begin_if_fresh(None, lambda: None)
@@ -207,3 +211,80 @@ def test_restore_failure_preserves_record_for_later_recovery(sandbox, monkeypatc
     monkeypatch.setattr(guard, "_write", previous)
     guard.StartupGuard(Mock()).recover_after_crash()
     assert switch not in store
+
+
+def test_mutex_native_calls_use_parent_session_namespace(monkeypatch):
+    handle = Mock()
+    create = Mock(return_value=handle)
+    wait = Mock(side_effect=[0, 258])
+    release = Mock()
+    monkeypatch.setitem(
+        sys.modules,
+        "win32event",
+        SimpleNamespace(
+            CreateMutex=create, WaitForSingleObject=wait, ReleaseMutex=release
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "app.utils.windows.desktop_session.credentials",
+        SimpleNamespace(current_identity=lambda: ("user", "S-1-test")),
+    )
+    with guard._user_lock() as acquired:
+        assert acquired
+    with guard._user_lock() as acquired:
+        assert not acquired
+    assert all(
+        call.args == (None, False, r"Local\AUTO-MAS.StartupGuard.S-1-test")
+        for call in create.call_args_list
+    )
+    release.assert_called_once_with(handle)
+    assert handle.Close.call_count == 2
+
+
+def test_exit_wait_for_replay_is_bounded(monkeypatch):
+    host = guard.StartupGuardWatchdog(Mock())
+    host.done = Mock()
+    host.done.is_set.return_value = False
+    host.done.wait.return_value = False
+    host.restore(timeout=2.5)
+    assert host.stop.is_set()
+    host.done.wait.assert_called_once_with(2.5)
+    host.log.assert_called_once_with(
+        "startup_guard", level="warning", reason="restore_pending_at_exit"
+    )
+
+
+def test_journal_delete_is_flushed(monkeypatch):
+    from contextlib import nullcontext
+
+    handle = object()
+    calls = []
+    monkeypatch.setitem(
+        sys.modules,
+        "winreg",
+        SimpleNamespace(
+            HKEY_CURRENT_USER=object(),
+            KEY_SET_VALUE=2,
+            OpenKey=lambda *_: nullcontext(handle),
+            DeleteValue=lambda key, name: calls.append(("delete", key, name)),
+            FlushKey=lambda key: calls.append(("flush", key)),
+        ),
+    )
+    guard._write(guard._JOURNAL, "Recovery", None)
+    assert calls == [("delete", handle, "Recovery"), ("flush", handle)]
+
+
+def test_grace_skip_does_not_start_retry_budget(sandbox, monkeypatch):
+    store, _, clock, _ = sandbox
+    age = [179]
+    monkeypatch.setattr(guard, "_primary_logon_age", lambda: age[0])
+    host = guard.StartupGuardWatchdog(Mock())
+    host.begin_if_fresh(None, lambda: None)
+    assert host.done.wait(1) and host.deadline is None and not store
+    clock[0] += 10**9
+    age[0] = 180
+    host.begin_if_fresh(None, lambda: None)
+    assert host.deadline == clock[0] + 180 * 10**9
+    host.restore()
+    assert host.done.wait(1) and not store
