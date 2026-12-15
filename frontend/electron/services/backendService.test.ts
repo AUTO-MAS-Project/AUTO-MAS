@@ -438,65 +438,72 @@ describe('Runtime 启动与退出', () => {
     }
   })
 
-  it.each(['proof', 'unknown', 'wrong-pid', 'wrong-version', 'replacement'] as const)(
-    '只有本代真实的后端退出结果才允许确认仅关本地窗口（%s）',
-    async scenario => {
-      process.env[RUNTIME_MODE_ENV] = 'managed'
-      mockSpawn()
-      const service = createService()
-      const startup = service.startBackend()
-      const child = await passManagedPreparation()
-      const version = scenario === 'wrong-version' ? 'v0.1.30' : 'v0.1.31'
-      child.stdout.feed(helloLine.replace('"dev"', JSON.stringify(version)) + runningStateLine)
-      expect(await startup).toEqual({ success: true })
+  it.each([
+    'proof',
+    'unknown',
+    'wrong-pid',
+    'wrong-version',
+    'replacement',
+    'developer-managed',
+  ] as const)('仅安装版且有本代后端退出凭证才允许只关本地窗口（%s）', async scenario => {
+    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
+    appState.isPackaged = scenario !== 'developer-managed'
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    mockSpawn()
+    const service = createService()
+    const startup = service.startBackend()
+    const child = await passManagedPreparation()
+    const version = scenario === 'wrong-version' ? 'v0.1.30' : 'v0.1.31'
+    child.stdout.feed(helloLine.replace('"dev"', JSON.stringify(version)) + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    expect(spawnedArgs(2)).toEqual(expect.arrayContaining(['--mode', 'managed']))
 
-      if (scenario !== 'unknown') {
-        child.stdout.feed(
-          line({
-            ...base,
-            type: 'result',
-            sequence: 9,
-            success: false,
-            code: 'BACKEND_EXITED_UNEXPECTEDLY',
-            stage: 'backend.run',
-            status: 'failed',
-            message: 'Fixture: exact backend exited',
-            retryable: false,
-            remediation: [],
-            details: { pid: scenario === 'wrong-pid' ? 7777 : 9001, exitCode: 1 },
-          })
-        )
-        expect(service.localWindowExitProof()).toBeUndefined()
-      }
-      child.close(50)
-      if (scenario === 'proof' || scenario === 'replacement') {
-        await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
-      } else {
-        await new Promise<void>(resolve => setImmediate(resolve))
-        expect(service.localWindowExitProof()).toBeUndefined()
-        return
-      }
-      const proof = service.localWindowExitProof()!
-      if (scenario === 'replacement') {
-        const next = service.startBackend()
-        expect(service.reserveLocalWindowExit(proof)).toBe(false)
-        const newer = await passManagedPreparation(3)
-        newer.stdout.feed(helloLine + runningStateLine.replace(':36163', ':49821'))
-        expect(await next).toEqual({ success: true })
-        expect(service.reserveLocalWindowExit(proof)).toBe(false)
-        expect(newer.stdin.chunks).toHaveLength(0)
-        newer.close(0)
-      } else {
-        fetchMock.mockClear()
-        expect(service.reserveLocalWindowExit(proof)).toBe(true)
-        expect(service.reserveLocalWindowExit(proof)).toBe(false)
-        await expect(service.startBackend()).resolves.toMatchObject({ success: false })
-        expect(fetchMock).not.toHaveBeenCalled()
-        expect(child.stdin.chunks).toHaveLength(0)
-        expect(spawnMock).toHaveBeenCalledTimes(3)
-      }
+    if (scenario !== 'unknown') {
+      child.stdout.feed(
+        line({
+          ...base,
+          type: 'result',
+          sequence: 9,
+          success: false,
+          code: 'BACKEND_EXITED_UNEXPECTEDLY',
+          stage: 'backend.run',
+          status: 'failed',
+          message: 'Fixture: exact backend exited',
+          retryable: false,
+          remediation: [],
+          details: { pid: scenario === 'wrong-pid' ? 7777 : 9001, exitCode: 1 },
+        })
+      )
+      expect(service.localWindowExitProof()).toBeUndefined()
     }
-  )
+    child.close(50)
+    if (scenario === 'proof' || scenario === 'replacement') {
+      await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
+    } else {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(service.localWindowExitProof()).toBeUndefined()
+      return
+    }
+    const proof = service.localWindowExitProof()!
+    if (scenario === 'replacement') {
+      const next = service.startBackend()
+      expect(service.reserveLocalWindowExit(proof)).toBe(false)
+      const newer = await passManagedPreparation(3)
+      newer.stdout.feed(helloLine + runningStateLine.replace(':36163', ':49821'))
+      expect(await next).toEqual({ success: true })
+      expect(service.reserveLocalWindowExit(proof)).toBe(false)
+      expect(newer.stdin.chunks).toHaveLength(0)
+      newer.close(0)
+    } else {
+      fetchMock.mockClear()
+      expect(service.reserveLocalWindowExit(proof)).toBe(true)
+      expect(service.reserveLocalWindowExit(proof)).toBe(false)
+      await expect(service.startBackend()).resolves.toMatchObject({ success: false })
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(child.stdin.chunks).toHaveLength(0)
+      expect(spawnMock).toHaveBeenCalledTimes(3)
+    }
+  })
 
   it('旧前端轮询凭证不能关掉替换后的 Runtime', async () => {
     const service = createService()

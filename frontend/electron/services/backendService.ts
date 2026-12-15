@@ -213,6 +213,7 @@ export class BackendService {
   /** 仅是本代进程的退出证明，不代表分身已完成收尾。 */
   localWindowExitProof(): symbol | undefined {
     if (
+      isDevelopmentEnvironment() ||
       getBackendOwnership() !== 'owned' ||
       this.applicationClosing ||
       this.preparedBackendStopped ||
