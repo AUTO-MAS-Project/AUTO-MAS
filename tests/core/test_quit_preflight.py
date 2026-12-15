@@ -158,6 +158,63 @@ async def test_quit_waits_for_existing_desktop_operation_and_blocks_new_mutation
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["http", "ws"])
+async def test_standalone_real_close_only_commits_verified_sessions(
+    quit_system,
+    monkeypatch,
+    transport,
+):
+    s = quit_system
+    monkeypatch.setattr(lifecycle, "is_supervised", lambda: False)
+    monkeypatch.setattr(core_api, "should_preserve_backend", lambda: False)
+    cleanup = AsyncMock(side_effect=SessionCleanupUnconfirmed("logoff_unconfirmed"))
+    monkeypatch.setattr(s.sessions, "shutdown", cleanup)
+
+    async with _client(s.app) as client:
+        if transport == "http":
+            reply = await client.post(_COMMIT)
+            assert reply.status_code == 409
+            assert reply.json()["detail"]["reason"] == "session_close_unverified"
+        else:
+            reply = await core.Commands.execute("core.close")
+            assert not reply["success"] and reply["code"] == 409
+            assert "未能确认桌面分身完成收尾" in reply["message"]
+        cleanup.assert_awaited_once()
+        s.teardown.assert_not_awaited()
+        assert s.shutdown.exit_reason is None and not s.server.should_exit
+        s.gate.check_accepting()
+
+        cleanup.side_effect = None
+        response = await client.post(_COMMIT) if transport == "http" else None
+        if response is not None:
+            assert response.status_code == 200
+        else:
+            assert (await core.Commands.execute("core.close"))["success"]
+        await s.shutdown._exit_task
+    s.teardown.assert_awaited_once()
+    assert s.shutdown.exit_reason == "normal" and s.server.should_exit
+
+
+@pytest.mark.asyncio
+async def test_unsupervised_development_close_keeps_backend_and_skips_preflight(
+    quit_system,
+    monkeypatch,
+):
+    s = quit_system
+    monkeypatch.setattr(lifecycle, "is_supervised", lambda: False)
+    monkeypatch.setattr(core_api, "should_preserve_backend", lambda: True)
+    cleanup = AsyncMock()
+    monkeypatch.setattr(s.sessions, "shutdown", cleanup)
+    result = await core.Commands.execute("core.close")
+    assert result["success"]
+    await s.shutdown._exit_task
+    cleanup.assert_not_awaited()
+    s.teardown.assert_not_awaited()
+    assert s.shutdown.exit_reason is None and not s.server.should_exit
+    s.gate.check_accepting()
+
+
+@pytest.mark.asyncio
 async def test_system_power_is_not_sent_if_session_cleanup_cannot_be_verified(
     quit_system, monkeypatch
 ):

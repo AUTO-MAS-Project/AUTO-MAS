@@ -396,16 +396,20 @@ class CloseIn(BaseModel):
 
 @Commands.register("core.close")
 async def _request_close(reason: ExitReason = "normal") -> OutBase:
-    return _close_response(reason)
+    try:
+        return await _close_response(reason)
+    except ChangeConflict as error:
+        return OutBase(code=409, status="error", message=str(error))
 
 
-def _close_response(reason: ExitReason, *, runtime_loopback: bool = False) -> OutBase:
-    with _change_conflicts():
-        accepted = ShutdownCoordinator.request_close(
-            reason,
-            preserve_backend=should_preserve_backend(),
-            runtime_loopback=runtime_loopback,
-        )
+async def _close_response(
+    reason: ExitReason, *, runtime_loopback: bool = False
+) -> OutBase:
+    accepted = await ShutdownCoordinator.request_close(
+        reason,
+        preserve_backend=should_preserve_backend(),
+        runtime_loopback=runtime_loopback,
+    )
     return OutBase() if accepted else OutBase(message="关闭流程已在进行中")
 
 
@@ -443,6 +447,7 @@ async def close(request: Request, body: CloseIn | None = None) -> OutBase:
                     "message": "仍有任务正在执行或收尾，请等待排空后再更新重启。",
                 },
             )
-    return _close_response(
-        body.reason if body else "normal", runtime_loopback=runtime_loopback
-    )
+    with _change_conflicts():
+        return await _close_response(
+            body.reason if body else "normal", runtime_loopback=runtime_loopback
+        )

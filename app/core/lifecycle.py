@@ -195,20 +195,42 @@ class _ShutdownCoordinator:
                     prepared.reason, prepared.instance_id, prepared.preparation_id
                 )
                 raise
-        elif self._schedule_exit(prepared.reason, notify_frontend=True):
-            self._clear_prepared()
+        else:
+            self._commit_prepared(prepared, notify_frontend=True)
 
-    def request_exit(
+    def _commit_prepared(
+        self, prepared: PreparedQuit, *, notify_frontend: bool
+    ) -> bool:
+        if self._exit_reason is None:
+            self.check_prepared(prepared)
+        accepted = self._schedule_exit(prepared.reason, notify_frontend=notify_frontend)
+        if accepted:
+            self._clear_prepared()
+        return accepted
+
+    async def _standalone_exit(
+        self, reason: ExitReason, *, notify_frontend: bool
+    ) -> bool:
+        from app.core import Power
+
+        if self._exit_reason is not None:
+            return self._schedule_exit(reason, notify_frontend=notify_frontend)
+        prepared = await self.prepare_quit(
+            reason, keep_power=asyncio.current_task() is Power.power_task
+        )
+        return self._commit_prepared(prepared, notify_frontend=notify_frontend)
+
+    async def request_exit(
         self, *, restart: bool = False, reason: ExitReason | None = None
     ) -> bool:
-        """内部退出先通知前端；停止业务时不会反向等待发起者。"""
+        """独立后端先验证分身收尾，再通知前端并退出。"""
         if self.owner_handoff:
             raise ChangeConflict("quit_not_prepared", "退出需要先交还桌面监督器")
-        return self._schedule_exit(
+        return await self._standalone_exit(
             reason or ("restart" if restart else "normal"), notify_frontend=True
         )
 
-    def request_close(
+    async def request_close(
         self,
         reason: ExitReason,
         *,
@@ -227,14 +249,12 @@ class _ShutdownCoordinator:
             if prepared is None or reason not in ("normal", prepared.reason):
                 raise ChangeConflict("quit_not_prepared", "尚未确认退出前收尾")
             # 旧版 Runtime 的正常关闭没有请求体，使用已核验的退出原因。
-            accepted = self._schedule_exit(prepared.reason, notify_frontend=False)
-            if accepted:
-                self._clear_prepared()
-            return accepted
-        return self._schedule_exit(
-            None if preserve_backend and reason != "update_restart" else reason,
-            notify_frontend=False,
-        )
+            return self._commit_prepared(prepared, notify_frontend=False)
+        if preserve_backend and reason != "update_restart":
+            if self._prepare_task is not None or self._prepared is not None:
+                raise ChangeConflict("quit_conflict", "后端正在准备退出")
+            return self._schedule_exit(None, notify_frontend=False)
+        return await self._standalone_exit(reason, notify_frontend=False)
 
     def _schedule_exit(
         self, reason: ExitReason | None, *, notify_frontend: bool
