@@ -31,6 +31,7 @@ const undoConfirmation = shallowRef<DesktopSessionPendingReboot | null>(null)
 const allowPreservePendingReboot = shallowRef(false)
 const pendingReboot = computed(() => snapshot?.pendingReboot)
 const waitingForReboot = computed(() => pendingReboot.value?.status === 'pending_reboot')
+const interrupted = computed(() => pendingReboot.value?.status === 'repair_interrupted')
 const confirmationChanges = computed(
   () => undoConfirmation.value?.changes ?? repairConfirmation.value
 )
@@ -132,16 +133,20 @@ async function exportLogs() {
       show-icon
       :message="
         t(
-          waitingForReboot
-            ? 'bootstrap.desktopSession.pendingReboot.waitingTitle'
-            : 'bootstrap.desktopSession.pendingReboot.failedTitle'
+          interrupted
+            ? 'bootstrap.desktopSession.pendingReboot.interruptedTitle'
+            : waitingForReboot
+              ? 'bootstrap.desktopSession.pendingReboot.waitingTitle'
+              : 'bootstrap.desktopSession.pendingReboot.failedTitle'
         )
       "
       :description="
         t(
-          waitingForReboot
-            ? 'bootstrap.desktopSession.pendingReboot.waitingHelp'
-            : 'bootstrap.desktopSession.pendingReboot.failedHelp'
+          interrupted
+            ? 'bootstrap.desktopSession.errors.environment_repair_interrupted'
+            : waitingForReboot
+              ? 'bootstrap.desktopSession.pendingReboot.waitingHelp'
+              : 'bootstrap.desktopSession.pendingReboot.failedHelp'
         )
       "
     />

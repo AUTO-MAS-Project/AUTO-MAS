@@ -7,12 +7,13 @@ import sys
 import time
 import winreg
 from contextlib import ExitStack, contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+import psutil
 import pywintypes
 import win32api
 import win32con
@@ -208,7 +209,27 @@ def _set_start_type(service, start_type: int) -> None:
     )
 
 
-def _restore_stopped_service(service) -> None:
+def _service_instance(service) -> dict[str, int] | None:
+    # SCM does not guarantee a valid PID in *_PENDING. A shared svchost can
+    # outlive a service restart, and a PID alone can be reused.
+    try:
+        status = win32service.QueryServiceStatusEx(service)
+        pid = status["ProcessId"]
+        if (
+            status["ServiceType"] != win32service.SERVICE_WIN32_OWN_PROCESS
+            or status["CurrentState"] != win32service.SERVICE_RUNNING
+            or pid <= 0
+        ):
+            return None
+        created = psutil.Process(pid).create_time()
+        return {"servicePid": pid, "serviceCreatedUs": int(created * 1_000_000)}
+    except (pywintypes.error, psutil.Error, OSError):
+        return None
+
+
+def _restore_stopped_service(
+    service, *, evidence: dict[str, str | int] | None = None
+) -> None:
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         state = win32service.QueryServiceStatus(service)[1]
@@ -218,6 +239,10 @@ def _restore_stopped_service(service) -> None:
             win32service.SERVICE_START_PENDING,
             win32service.SERVICE_STOP_PENDING,
         ):
+            if evidence is not None:
+                instance = _service_instance(service)
+                if not instance or not instance.items() <= evidence.items():
+                    raise RepairError("environment_restore_failed")
             try:
                 win32service.ControlService(service, win32service.SERVICE_CONTROL_STOP)
             except pywintypes.error as exc:
@@ -230,10 +255,31 @@ def _restore_stopped_service(service) -> None:
     raise RepairError("environment_restore_failed")
 
 
-def _apply(
-    changes: frozenset[str], handles: ExitStack, rollback: ExitStack
-) -> list[pending_reboot.Change]:
-    writes = []
+@dataclass
+class _RepairJournal:
+    changes: frozenset[str]
+    persistent: bool
+    writes: list[pending_reboot.Change] = field(default_factory=list)
+    prepared: pending_reboot.Record | None = None
+    instance: dict[str, int] | None = None
+
+    def before(self, row: pending_reboot.Change) -> None:
+        """只预记即将执行的那一步。落盘失败时绝不执行对应的修改。"""
+        self.writes.append(row)
+        if not self.persistent:
+            return
+        rows = tuple(self.writes)
+        if self.prepared is None:
+            self.prepared = pending_reboot.save(
+                "repair_interrupted", self.changes, rows, {}
+            )
+        else:
+            self.prepared = replace(self.prepared, items=rows)
+            pending_reboot.update(self.prepared)
+
+
+def _apply(journal: _RepairJournal, handles: ExitStack, rollback: ExitStack) -> None:
+    changes = journal.changes
     rdp = None
     service = None
     if "rdp_local_disabled" in changes:
@@ -275,43 +321,45 @@ def _apply(
 
     # 先允许连接再启动服务，服务一起来就建监听，不用等它再发现设置变化。
     if rdp is not None:
+        journal.before(pending_reboot.Change("rdp_local_disabled", 1, 0))
         rollback.callback(winreg.SetValueEx, rdp, RDP_DENY, 0, original[1], original[0])
         winreg.SetValueEx(rdp, RDP_DENY, 0, winreg.REG_DWORD, 0)
-        writes.append(pending_reboot.Change("rdp_local_disabled", 1, 0))
     if service is not None:
         if service_disabled:
-            rollback.callback(_set_start_type, service, start_type)
-            _set_start_type(service, win32service.SERVICE_DEMAND_START)
-            writes.append(
+            journal.before(
                 pending_reboot.Change(
                     "term_service_disabled",
                     start_type,
                     win32service.SERVICE_DEMAND_START,
                 )
             )
+            rollback.callback(_set_start_type, service, start_type)
+            _set_start_type(service, win32service.SERVICE_DEMAND_START)
         if win32service.QueryServiceStatus(service)[1] == win32service.SERVICE_STOPPED:
+            journal.before(
+                pending_reboot.Change(
+                    "term_service_started",
+                    win32service.SERVICE_STOPPED,
+                    win32service.SERVICE_RUNNING,
+                    win32service.SERVICE_DEMAND_START
+                    if service_disabled
+                    else start_type,
+                )
+            )
             try:
                 win32service.StartService(service, None)
             except pywintypes.error as exc:
                 if exc.winerror != winerror.ERROR_SERVICE_ALREADY_RUNNING:
                     raise
+                journal.writes.pop()  # Another caller started it; we do not own it.
             else:
                 rollback.callback(_restore_stopped_service, service)
-                writes.append(
-                    pending_reboot.Change(
-                        "term_service_started",
-                        win32service.SERVICE_STOPPED,
-                        win32service.SERVICE_RUNNING,
-                        win32service.SERVICE_DEMAND_START
-                        if service_disabled
-                        else start_type,
-                    )
-                )
+                if journal.persistent:
+                    journal.instance = _service_instance(service)
     if child_off:
+        journal.before(pending_reboot.Change("child_enabled", False, True))
         rollback.callback(set_child_sessions_enabled, enabled=False)
         set_child_sessions_enabled(enabled=True)
-        writes.append(pending_reboot.Change("child_enabled", False, True))
-    return writes
 
 
 @contextmanager
@@ -337,6 +385,17 @@ def pending_status(root: Path, checks: list[dict[str, object]]) -> dict | None:
         if record is None:
             return None
         same = pending_reboot.same_boot(record)
+        if record.interrupted:
+            if same and any(row.kind == "term_service_started" for row in record.items):
+                checks.append(
+                    {
+                        "code": "term_service_not_restored",
+                        "ok": False,
+                        "required": False,
+                        "value": None,
+                    }
+                )
+            return record.public(same_boot=same)
         if same:
             return record.public(same_boot=True)
         if pending_reboot.failed_required(checks):
@@ -353,9 +412,16 @@ def pending_status(root: Path, checks: list[dict[str, object]]) -> dict | None:
                 if current is not None:
                     if current != record or pending_reboot.same_boot(current):
                         raise RepairError("environment_changed")
-                    pending_reboot.clear()
-        else:
-            pending_reboot.remember_resolved(root, record)
+                    pending_reboot.clear(record)
+        elif not pending_reboot.remember_resolved(root, record):
+            checks.append(
+                {
+                    "code": "reboot_receipt_failed",
+                    "ok": False,
+                    "required": False,
+                    "value": None,
+                }
+            )
         return None
     except (OSError, pywintypes.error, pending_reboot.PendingStateError) as exc:
         raise RepairError("environment_restore_failed") from exc
@@ -367,6 +433,7 @@ def accepted_reboot_record(root: Path) -> str | None:
         record = pending_reboot.load_record()
         if (
             record is not None
+            and not record.interrupted
             and not pending_reboot.same_boot(record)
             and pending_reboot.is_resolved(root, record)
         ):
@@ -395,14 +462,14 @@ def _open_term_service(handles: ExitStack, access: int):
 
 
 def _try_preserve(
-    changes: frozenset[str],
-    writes: list[pending_reboot.Change],
+    journal: _RepairJournal,
     checks: list[dict[str, object]],
     baseline: int | None,
     started: datetime,
 ) -> bool:
     """必须由持锁且提权的进程独立回读；ready 不是修复成功。"""
-    if not writes:
+    changes, writes = journal.changes, journal.writes
+    if not writes or journal.prepared is None:
         return False
     with ExitStack() as handles:
         start_type, state = _service_config_state(_open_term_service(handles, 0))
@@ -455,23 +522,28 @@ def _try_preserve(
         if reason is None:
             return False
         evidence: dict[str, str | int] = {"serviceState": state}
+        if journal.instance:
+            evidence.update(journal.instance)
         if lsm is not None:
             evidence["eventRecordId"] = lsm
         if update is not None:
             evidence["updateMarker"] = update
         if rdp is not None:
             winreg.FlushKey(rdp)
-        pending_reboot.save(
-            reason,
-            changes,
-            tuple(
-                replace(row, applied=state)
-                if row.kind == "term_service_started"
-                else row
-                for row in writes
-            ),
-            evidence,
+        pending_reboot.update(
+            replace(
+                journal.prepared,
+                reason=reason,
+                items=tuple(
+                    replace(row, applied=state)
+                    if row.kind == "term_service_started"
+                    else row
+                    for row in writes
+                ),
+                evidence=evidence,
+            )
         )
+        journal.prepared = None  # The same durable value is now committed.
         return True
 
 
@@ -519,7 +591,7 @@ def _undo_record(record: pending_reboot.Record) -> bool:
                             raise OSError("service configuration was not restored")
                     else:
                         safe_to_stop = False
-            elif row.kind == "term_service_started" and same and safe_to_stop:
+            elif row.kind == "term_service_started" and same:
                 with ExitStack() as handles:
                     service = _open_term_service(handles, win32service.SERVICE_STOP)
                     current, state = _service_config_state(service)
@@ -528,22 +600,24 @@ def _undo_record(record: pending_reboot.Record) -> bool:
                         if start_type_restored is None
                         else start_type_restored
                     )
-                    if current == expected_type and state == row.applied:
-                        try:
-                            _restore_stopped_service(service)
-                        except (OSError, pywintypes.error, RepairError):
-                            current, state = _service_config_state(service)
-                            if state != win32service.SERVICE_STOPPED:
-                                # 供重试使用本轮撤销实际留下的启动类型和状态。
-                                if current == expected_type and state in {
-                                    win32service.SERVICE_START_PENDING,
-                                    win32service.SERVICE_STOP_PENDING,
-                                    win32service.SERVICE_RUNNING,
-                                }:
-                                    return replace(
-                                        row, applied=state, start_type=current
-                                    )
-                                raise
+                    if state == win32service.SERVICE_STOPPED:
+                        return None
+                    retry = replace(row, start_type=expected_type)
+                    if (
+                        not safe_to_stop
+                        or current != expected_type
+                        or not record.evidence.get("servicePid")
+                    ):
+                        return retry
+                    try:
+                        _restore_stopped_service(service, evidence=record.evidence)
+                    except (OSError, pywintypes.error, RepairError):
+                        if (
+                            win32service.QueryServiceStatus(service)[1]
+                            != win32service.SERVICE_STOPPED
+                        ):
+                            # 只更新本轮已恢复的启动类型，不把新的实例认作自己的。
+                            return retry
         except (pywintypes.error, RepairError) as exc:
             raise OSError("setting was not restored") from exc
         return None
@@ -641,16 +715,21 @@ def _run(
         if record := pending_reboot.load_record():
             # A user-supplied ID can only select a retired HKLM record. It
             # cannot confirm a reboot or replace the live repair plan above.
-            if pending_reboot.same_boot(record) or record.recordId != resolved_id:
+            if (
+                record.interrupted
+                or pending_reboot.same_boot(record)
+                or record.recordId != resolved_id
+            ):
                 return NO_CHANGES
-            pending_reboot.clear()
+            pending_reboot.clear(record)
         elif allow_preserve:
-            pending_reboot.clear_orphan_boot_token()
+            pending_reboot.clear_unwritten_keys()
         rollback = ExitStack()
+        journal = _RepairJournal(changes, persistent=allow_preserve)
         try:
             baseline = pending_reboot.lsm_baseline() if allow_preserve else None
             started = datetime.now(UTC)
-            writes = _apply(changes, handles, rollback)
+            _apply(journal, handles, rollback)
             # 服务进入 RUNNING 后端口还要一会儿才监听，等到了再让主进程复检。
             # 家庭版也等：部分家庭版其实有监听，没有的最多等到超时。
             deadline = time.monotonic() + READY_WAIT_SECONDS
@@ -682,7 +761,7 @@ def _run(
                 preserve is not None
                 and action == win32event.WAIT_OBJECT_0 + 3
                 and port == verified_port
-                and _try_preserve(changes, writes, refreshed, baseline, started)
+                and _try_preserve(journal, refreshed, baseline, started)
             ):
                 rollback.pop_all()
                 return PRESERVED_PENDING_REBOOT
@@ -699,6 +778,8 @@ def _run(
         finally:
             try:
                 rollback.close()
+                if journal.prepared is not None:
+                    pending_reboot.clear(journal.prepared)
             except (OSError, pywintypes.error) as exc:
                 raise RepairError("environment_restore_failed") from exc
 

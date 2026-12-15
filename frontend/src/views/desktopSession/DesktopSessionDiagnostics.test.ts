@@ -102,6 +102,34 @@ it('每次打开修复确认框都默认不保留，只有本次勾选才发送 
   }
 })
 
+it('中断的修复不显示等待重启，明确列出尚未还原的服务并允许重新撤销', async () => {
+  const view = mountDiagnostics({
+    ...snapshot,
+    checks: [{ code: 'term_service_not_restored', ok: false, value: null, required: false }],
+    pendingReboot: {
+      status: 'repair_interrupted',
+      recordId: 'incomplete',
+      reason: 'repair_interrupted',
+      changes: ['term_service_stopped'],
+      createdAt: '2026-12-15T07:30:00Z',
+      canUndo: true,
+    },
+  })
+  try {
+    expect(view.find('alert')?.props.message).toBe(label('pendingReboot.interruptedTitle'))
+    expect(view.find('alert')?.props.description).toBe(
+      label('errors.environment_repair_interrupted')
+    )
+    expect(view.find('text', label('diagnostics.term_service_not_restored'))).toBeDefined()
+    expect(view.find('button', label('tryRepair'))).toBeUndefined()
+    await fire(view.find('button', label('pendingReboot.undo'))!, 'onClick')
+    await fire(view.find('modal')!, 'onOk')
+    expect(undo).toHaveBeenCalledExactlyOnceWith('incomplete')
+  } finally {
+    view.app.unmount()
+  }
+})
+
 it('等待重启时不显示再次修复，重启复查失败显示具体项与导出，可确认撤销当前记录', async () => {
   const pending = {
     status: 'pending_reboot' as const,

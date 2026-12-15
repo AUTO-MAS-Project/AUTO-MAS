@@ -31,7 +31,9 @@ _ORDER = (
 )
 _ROOT = r"Software\AUTO-MAS\DesktopSession"
 _BOOT = _ROOT + r"\PendingRebootBoot"
-_RECORD = _ROOT + r"\PendingRebootRepair"
+_LEGACY = _ROOT + r"\PendingRebootRepair"
+# Only this format guarantees an empty key precedes every system change.
+_RECORD = _ROOT + r"\PendingRebootTransaction"
 _LSM = "Microsoft-Windows-TerminalServices-LocalSessionManager"
 _NS = {"e": "http://schemas.microsoft.com/win/2004/08/events/event"}
 _WINDOWS_UPDATE_KEYS = {
@@ -79,18 +81,32 @@ class Record:
     version: int
     recordId: str
     bootToken: str
-    reason: Reason
+    reason: Reason | Literal["repair_interrupted"]
     createdAt: str
     changes: tuple[str, ...]
     items: tuple[Change, ...]
     evidence: dict[str, str | int]
 
+    @property
+    def interrupted(self) -> bool:
+        return self.reason == "repair_interrupted"
+
     def public(self, *, same_boot: bool) -> dict:
+        status = "pending_reboot" if same_boot else "reboot_recheck_failed"
+        changes = list(self.changes)
+        if self.interrupted:
+            status = "repair_interrupted"
+            changes = [
+                "term_service_stopped"
+                if item.kind == "term_service_started"
+                else item.kind
+                for item in self.items
+            ]
         return {
-            "status": "pending_reboot" if same_boot else "reboot_recheck_failed",
+            "status": status,
             "recordId": self.recordId,
             "reason": self.reason,
-            "changes": list(self.changes),
+            "changes": changes,
             "createdAt": self.createdAt,
             "canUndo": True,
         }
@@ -307,10 +323,13 @@ def _read(path: str, name: str) -> str | None:
         )
     except FileNotFoundError:
         return None
-    with key:
-        _assert_admin_key(key)
+    with key as opened:
+        _assert_admin_key(opened)
+        if path == _RECORD and winreg.QueryInfoKey(opened)[:2] == (0, 0):
+            # This is the pre-write gap, not a completed or accepted repair.
+            return None
         # A key that exists without its value is not evidence of a reboot.
-        value, kind = winreg.QueryValueEx(key, name)
+        value, kind = winreg.QueryValueEx(opened, name)
         if kind != winreg.REG_SZ or not isinstance(value, str) or len(value) > 8192:
             raise PendingStateError("invalid repair registry value")
         return value
@@ -408,21 +427,28 @@ def _valid_item(item: Change, actions: set[str]) -> bool:
 
 def load_record() -> Record | None:
     raw = _read(_RECORD, "Record")
+    legacy = _read(_LEGACY, "Record")
+    if raw is not None and legacy is not None:
+        raise PendingStateError("conflicting Windows repair records")
+    version = 2
     if raw is None:
-        return None
+        if legacy is None:
+            return None
+        raw = legacy
+        version = 1
     try:
         obj = json.loads(raw)
         if (
             not isinstance(obj, dict)
             or type(obj.get("version")) is not int
-            or obj["version"] != 1
+            or obj["version"] != version
         ):
             raise ValueError
         for field in ("recordId", "bootToken"):
             if _IDENTIFIER.fullmatch(obj[field]) is None:
                 raise ValueError
         if (
-            obj["reason"] not in REASONS
+            obj["reason"] not in REASONS | {"repair_interrupted"}
             or datetime.fromisoformat(obj["createdAt"]).tzinfo is None
         ):
             raise ValueError
@@ -437,6 +463,16 @@ def load_record() -> Record | None:
             or not isinstance(items, list)
             or not items
             or not isinstance(evidence, dict)
+            or any(type(value) not in (int, str) for value in evidence.values())
+        ):
+            raise ValueError
+        identity = {"servicePid", "serviceCreatedUs"}
+        if evidence.keys() & identity and (
+            version != 2
+            or not all(
+                type(evidence.get(field)) is int and evidence[field] > 0
+                for field in identity
+            )
         ):
             raise ValueError
         rows = tuple(Change(**item) for item in items)
@@ -457,13 +493,13 @@ def same_boot(record: Record) -> bool:
 
 
 def save(
-    reason: Reason,
+    reason: Reason | Literal["repair_interrupted"],
     changes: frozenset[str],
     items: tuple[Change, ...],
     evidence: dict[str, str | int],
 ) -> Record:
     record = Record(
-        1,
+        2,
         uuid4().hex,
         uuid4().hex,
         reason,
@@ -504,26 +540,43 @@ def save(
     return record
 
 
-def clear() -> None:
-    _delete(_RECORD, durable=True)
-    _delete(_BOOT, durable=False)
-
-
-def clear_orphan_boot_token() -> None:
-    """修复进程中断后，清理由本功能创建且没有正式记录的易失键。"""
+def update(record: Record) -> None:
+    """持有机器锁时原位更新单个值；提交不另建键，也不先删除可恢复的旧值。"""
     import winreg
 
-    try:
-        with winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE,
-            _BOOT,
-            0,
-            winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
-        ) as key:
-            _assert_admin_key(key)
-    except FileNotFoundError:
-        return
+    with winreg.OpenKey(
+        winreg.HKEY_LOCAL_MACHINE,
+        _RECORD if record.version == 2 else _LEGACY,
+        0,
+        winreg.KEY_READ | winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY,
+    ) as key:
+        _assert_admin_key(key)
+        _set(key, "Record", json.dumps(asdict(record), separators=(",", ":")))
+
+
+def clear(record: Record) -> None:
+    _delete(_RECORD if record.version == 2 else _LEGACY, durable=True)
     _delete(_BOOT, durable=False)
+
+
+def clear_unwritten_keys() -> None:
+    """仅持锁、确认没有修复记录时调用。旧版空键、内容损坏或 ACL 不符不能略过。"""
+    import winreg
+
+    for path in (_RECORD, _BOOT):
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                path,
+                0,
+                winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+            ) as key:
+                _assert_admin_key(key)
+                if path == _RECORD and winreg.QueryInfoKey(key)[:2] != (0, 0):
+                    raise PendingStateError("repair record already exists")
+        except FileNotFoundError:
+            continue
+        _delete(path, durable=path == _RECORD)
 
 
 def _resolved_path(root: Path) -> Path:
@@ -555,7 +608,7 @@ def valid_record_id(value: str) -> bool:
     return _IDENTIFIER.fullmatch(value) is not None
 
 
-def remember_resolved(root: Path, record: Record) -> None:
+def remember_resolved(root: Path, record: Record) -> bool:
     """记录已通过的重启后复查；之后仍由实时环境检测决定能否连接。"""
     from app.utils.common.io import atomic_write
 
@@ -563,11 +616,12 @@ def remember_resolved(root: Path, record: Record) -> None:
     resolved = json.dumps({"recordId": record.recordId})
     try:
         if is_resolved(root, record):
-            return
+            return True
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(path, resolved.encode())
+        return is_resolved(root, record)
     except OSError:
-        pass
+        return False
 
 
 def undo(
@@ -575,6 +629,10 @@ def undo(
     restore: Callable[[Change], Change | None],
 ) -> bool:
     """持有环境修复锁时调用；失败项继续保留供用户重试。"""
+    # If the undo itself is interrupted, a healthy probe must not accept it.
+    if not record.interrupted:
+        record = replace(record, reason="repair_interrupted")
+        update(record)
     remaining = []
     items = {item.kind: item for item in record.items}
     for kind in _ORDER:
@@ -585,17 +643,8 @@ def undo(
             except (OSError, PendingStateError):
                 remaining.append(item)
     if not remaining:
-        clear()
+        clear(record)
         return True
 
-    import winreg
-
-    with winreg.OpenKey(
-        winreg.HKEY_LOCAL_MACHINE,
-        _RECORD,
-        0,
-        winreg.KEY_READ | winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY,
-    ) as key:
-        _assert_admin_key(key)
-        _set(key, "Record", json.dumps(asdict(replace(record, items=tuple(remaining)))))
+    update(replace(record, items=tuple(remaining)))
     return False
