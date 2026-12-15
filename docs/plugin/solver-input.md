@@ -29,7 +29,7 @@
 
 ## 预检失败与依赖检查
 
-- **目标源码与宿主约束**：从匹配目标发行版本或提交的源码读取项目与锁文件，也可使用 Runtime 暂存源码。指定提交时，暂存目录的实际 Git HEAD 必须匹配；省略发行版本时先从目标源码推断，再校验清单和降级。目标文件无法读取时，可传入目标的 `pyprojectToml` 和 `uvLock`，或同时提供 `hostDependencies` 与 `hostConstraints`。缺少约束时返回 `TARGET_HOST_METADATA_MISSING`，同时给出 `queryIncomplete: true` 和 `retryable: true`。
+- **目标源码与宿主约束**：从匹配目标发行版本或提交的源码读取项目与锁文件，也可使用 Runtime 暂存源码。指定提交时，暂存目录的实际 Git HEAD 必须匹配。安装包的独立暂存直接读取 Git 对象，无须安装系统 Git。热更还会从同一提交读取 Python 版本。省略发行版本时先从目标源码推断，再校验清单和降级。目标文件无法读取时，可传入目标的 `pyprojectToml` 和 `uvLock`，或同时提供 `hostDependencies` 与 `hostConstraints`。缺少约束时返回 `TARGET_HOST_METADATA_MISSING`，同时给出 `queryIncomplete: true` 和 `retryable: true`。
 - **清单和配置读取**：发行清单须匹配本次操作的目标和原始升级起点。T02 返回 `missing` 或 `incomplete` 时停止构造，可在查询成功后重试。已有托管、计划或游戏配置损坏时返回 `CORRUPT_CONFIG`，保留原文件以便修复后重算。
 - **停机后的依赖检查**：两条入口共用磁盘发行元数据与静态服务声明，并沿用依赖声明选中的 extras。卸载前无法静态确认相关服务时返回 `SERVICE_METADATA_INCOMPLETE`。已装包的本地构建号保留在展示和精确撤包排除中，范围约束采用对应的 PEP 440 公开版本。
 

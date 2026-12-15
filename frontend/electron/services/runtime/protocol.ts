@@ -181,6 +181,7 @@ export type RuntimeKnownCapability =
   | 'stdin.activate'
   | 'startup.resources.v1'
   | 'candidate.solve.v1'
+  | 'workspace.stage.candidate.v1'
 
 export type RuntimeCapability = OpenUnion<RuntimeKnownCapability>
 
@@ -194,6 +195,7 @@ export const RUNTIME_CAPABILITIES: readonly RuntimeKnownCapability[] = [
   'stdin.activate',
   'startup.resources.v1',
   'candidate.solve.v1',
+  'workspace.stage.candidate.v1',
 ]
 
 /** 稳定的处置动作标识（errors.go: Remediation）。 */

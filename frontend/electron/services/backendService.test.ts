@@ -1431,7 +1431,7 @@ it.each(['ready', 'failed'] as const)('插件与业务初始化 %s 后才决定�
   backend.close(0)
 })
 
-it.each(['compatible', 'conflict', 'network'] as const)(
+it.each(['compatible', 'conflict', 'network', 'skipped'] as const)(
   '%s：只有依赖预检通过才暂存，失败保留正在运行的后端',
   async outcome => {
     process.env[RUNTIME_MODE_ENV] = 'managed'
@@ -1443,6 +1443,17 @@ it.each(['compatible', 'conflict', 'network'] as const)(
     backend.stdout.feed(helloLine + runningStateLine)
     expect(await startup).toEqual({ success: true })
     const commit = 'b'.repeat(40)
+    if (outcome === 'skipped') {
+      const operations = join(appRoot, 'runtime-state', 'operations')
+      mkdirSync(operations, { recursive: true })
+      writeFileSync(
+        join(operations, 'skipped-commits.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          commits: [commit],
+        })
+      )
+    }
     let checked = false
     metadataNetwork.fetch.mockImplementation(async (url: string) => {
       // 使用候选提交的真实依赖输入，执行实际前端解析与后端预检请求。
@@ -1509,6 +1520,14 @@ it.each(['compatible', 'conflict', 'network'] as const)(
       stage.stdout.feed(reply('workspace stage', { staged: true, commit }, 'workspace.verify'))
       stage.close(0)
       expect(await pending).toMatchObject({ staged: true, remoteCommit: commit })
+    } else if (outcome === 'skipped') {
+      expect(await pending).toMatchObject({
+        updateAvailable: false,
+        staged: false,
+        remoteCommit: commit,
+      })
+      expect(checked).toBe(false)
+      expect(spawnMock).toHaveBeenCalledTimes(4)
     } else {
       expect(await pending).toMatchObject({
         updateAvailable: true,
