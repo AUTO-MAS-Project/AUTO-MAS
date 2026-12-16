@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
+import { computed, inject, reactive } from 'vue'
 import { DeclarativeForm } from '@/components/declarative'
 import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
-import { saveBlockField } from './internal/saveBlockField'
+import { commitAccountFieldKey, saveBlockField } from './internal/saveBlockField'
 
 const props = defineProps<{
   panel: PluginPanelContext
@@ -11,6 +11,7 @@ const props = defineProps<{
 }>()
 
 const pending = reactive<Record<string, Record<string, unknown>>>({})
+const commitAccountField = inject(commitAccountFieldKey, null)
 
 const selectedGroups = computed(() =>
   props.groups
@@ -49,7 +50,7 @@ function onUpdate(group: string, field: string, value: unknown) {
 }
 
 async function onCommit(group: string, field: string) {
-  if (props.panel.editPhase) return
+  if (props.panel.editPhase) return commitAccountField?.(group, field, props.panel)
   const value =
     pending[group] && field in pending[group]
       ? pending[group][field]

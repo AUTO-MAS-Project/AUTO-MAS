@@ -1,4 +1,9 @@
+import type { InjectionKey } from 'vue'
 import type { PluginPanelContext, PluginUiChange } from '@/host/usePluginUiRuntime'
+
+export const commitAccountFieldKey: InjectionKey<
+  (group: string, field: string, panel: PluginPanelContext) => Promise<void>
+> = Symbol('commitAccountField')
 
 export async function saveBlockField(panel: PluginPanelContext, change: PluginUiChange) {
   const result = await panel.saveConfig([change], panel.editPhase ?? 'commit')

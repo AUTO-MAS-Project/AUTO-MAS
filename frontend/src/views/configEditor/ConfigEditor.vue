@@ -11,6 +11,7 @@ import PluginUiMount from '@/host/PluginUiMount.vue'
 import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import ConfigRestoreSection from '@/components/shared/ConfigRestoreSection.vue'
 import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
+import { commitAccountFieldKey } from '@/components/blocks/internal/saveBlockField'
 import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
@@ -85,7 +86,7 @@ const {
   tables,
   saving,
   saveError,
-  configLocked,
+  saveControlsDisabled: disabled,
   exclusive,
   canSave,
   canSubmit,
@@ -110,6 +111,7 @@ const {
   reload,
   save,
 } = editor
+if (props.mode === 'user') provide(commitAccountFieldKey, editor.commitAccountField)
 // 自定义页面可能只渲染 info，触发器仍按整个编辑器的可见字段解析。
 const pageGroups = computed(() =>
   groups.value.map(({ name, hints }) => [name, hints.filter(isPageAction)] as const)
@@ -276,9 +278,6 @@ function makePanelEditor(locked: boolean, resolveMount = () => wheel.value) {
 
 // 立即拦截交互，超过 200 ms 才改变外观。inert 会移走焦点，解除后回到原控件。
 const showSaving = ref(false)
-const disabled = computed(
-  () => exclusive.value || busy.value || configLocked.value || !!context.value?.locked
-)
 const failed = computed(
   () => !!draft.dirtyCount.value && (!!saveError.value || !!panelErrors.value.length)
 )
@@ -411,6 +410,7 @@ defineExpose({
         :active-fields="activeFields"
         :running-key="runningKey"
         @update:value="draft.update"
+        @commit="editor.commitAccountField"
         @update:options-invalid="optionsInvalid = $event"
         @action="runAction"
         @finish="finish()"

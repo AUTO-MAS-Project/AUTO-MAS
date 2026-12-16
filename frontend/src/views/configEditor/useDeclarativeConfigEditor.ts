@@ -42,6 +42,7 @@ import {
 import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
 import {
   PLUGIN_BEFORE_LEAVE_TIMEOUT_MS,
+  type PluginPanelContext,
   type PluginUiChange,
   type PluginEditorGuard,
   type PluginUiEditor,
@@ -121,7 +122,7 @@ export function useDeclarativeConfigEditor(
   })
   const exclusive = computed(() => phase.value !== 'idle')
   const draft = usePluginSettingsDraft(() => saving.value)
-  const saveError = ref('')
+  const saveError = shallowRef<{ message: string; fields?: Set<string> }>()
   const creatingUser = ref(false)
   const optionsInvalid = ref(false)
   const { addUser } = useUserApi()
@@ -197,8 +198,17 @@ export function useDeclarativeConfigEditor(
   })
   const context = computed(() => currentDetail.value?.editor)
   const configUid = computed(() => context.value?.configUid ?? '')
-  watch([configUid, draft.dirtyCount], ([uid, count], [previous]) => {
-    if (!count || uid !== previous) saveError.value = ''
+  watch([configUid, draft.changes], ([uid, changes], [previous]) => {
+    if (!saveError.value) return
+    // 局部提交被撤销或已重试成功时，不能把失败状态留给无关草稿。
+    const { fields } = saveError.value
+    if (
+      uid !== previous ||
+      !changes.length ||
+      (fields && !changes.some(({ group, field }) => fields.has(group + '.' + field)))
+    ) {
+      saveError.value = undefined
+    }
   })
   const surface = computed(() => context.value?.frontendSurfaces?.[target.value.mode])
   const wheel = computed(() => compatibleWheel(surface.value))
@@ -331,17 +341,15 @@ export function useDeclarativeConfigEditor(
   const invalidOptions = computed(() =>
     context.value?.blocks != null ? blockOptions.optionsInvalid.value : optionsInvalid.value
   )
-  const fieldsEditable = computed(() =>
-    draft.changes.value.every(({ group, field }) =>
-      ui.value?.hints?.[group]?.some(hint => hint.field === field && hint.editable !== false)
-    )
-  )
+  const fieldEditable = ({ group, field }: SettingsChange) =>
+    ui.value?.hints?.[group]?.some(hint => hint.field === field && hint.editable !== false)
+  const fieldsEditable = computed(() => draft.changes.value.every(fieldEditable))
   const canSubmit = computed(
     () => canRequestSave.value && !invalidOptions.value && fieldsEditable.value
   )
   const canSave = computed(() => canSubmit.value && draft.dirtyCount.value > 0)
   const saveIssue = computed(() => {
-    if (saveError.value) return saveError.value
+    if (saveError.value) return saveError.value.message
     if (invalidOptions.value) return t('core.plugins.optionUnavailable')
     if (context.value?.locked || !fieldsEditable.value) return t('core.plugins.readOnly')
     return ''
@@ -544,7 +552,7 @@ export function useDeclarativeConfigEditor(
   }
 
   type Submission =
-    | { kind: 'commit'; activation: PluginUiActivation; changes: PluginUiChange[] }
+    | { kind: 'commit'; activation?: PluginUiActivation; changes: PluginUiChange[] }
     | { kind: 'checkpoint'; activation?: PluginUiActivation; valid: () => boolean }
 
   // 校验、等待回读、实际写入都在同一队列项内。先记录失败，再放行等待队列的保存或离页。
@@ -620,7 +628,7 @@ export function useDeclarativeConfigEditor(
         queryKey: selected.mode === 'plan' ? ['config', 'plans'] : ['config', 'script-list'],
       })
       if (isCurrent(selected)) {
-        if (request.kind === 'checkpoint') saveError.value = ''
+        if (request.kind === 'checkpoint') saveError.value = undefined
         draft.commit(data, fields)
         // 只标记本次主动发起的回读，已有请求或被替换的请求不归这次保存。
         const readback =
@@ -648,8 +656,15 @@ export function useDeclarativeConfigEditor(
       if (isCurrent(selected)) {
         draft.saveFailed(error, request.kind === 'commit' ? fields : undefined)
         // 字段错误随用户修正逐项清除。无字段信息的失败保留原因，直至重试或放弃。
-        if (!fieldErrors || !Object.keys(fieldErrors).length) saveError.value = text
-        else if (request.kind === 'checkpoint') saveError.value = ''
+        if (!fieldErrors || !Object.keys(fieldErrors).length) {
+          saveError.value = {
+            message: text,
+            fields:
+              request.kind === 'commit'
+                ? new Set(fields.map(({ group, field }) => group + '.' + field))
+                : undefined,
+          }
+        } else if (request.kind === 'checkpoint') saveError.value = undefined
       }
       const code = error instanceof ApiResponseError ? error.code : undefined
       return {
@@ -780,6 +795,39 @@ export function useDeclarativeConfigEditor(
     message: t('core.plugins.readOnly'),
   })
 
+  // 账号通知渠道的可编辑性由后端决定。开启只交开关，关闭前一并保存
+  // 即将被禁用的通知草稿，不影响账号名、任务等其他分组。
+  async function commitAccountField(group: string, field: string, panel?: PluginPanelContext) {
+    if (target.value.mode !== 'user' || group !== 'notify' || field !== 'enabled') return
+    const enabled = draft.values.notify?.enabled
+    const changes = draft.changes.value
+      .filter(item => item.group === group && (item.field === field || enabled === false))
+      .map(item => ({ ...item, value: draft.values[group]![item.field] }))
+    if (!changes.some(item => item.field === field)) return
+    if (panel) {
+      // 插件复用宿主区块时仍通过面板提交，保留挂载校验。
+      const result = await panel.saveConfig(changes, 'commit')
+      if (!result.ok && !result.fieldErrors) panel.notify('error', result.message)
+      return
+    }
+    const selected = target.value
+    const revision = configRevision.value
+    const result = await enqueueCommit(async () => {
+      if (detail.isFetching.value) await detail.refetch({ cancelRefetch: false })
+      if (
+        disposed ||
+        !isCurrent(selected) ||
+        revision !== configRevision.value ||
+        !canWrite.value ||
+        !changes.every(fieldEditable)
+      )
+        return readOnly()
+      return (await submitFields({ kind: 'commit', changes })) ?? readOnly()
+    })
+    if (!result.ok && isCurrent(selected) && !saveIssue.value && !result.fieldErrors)
+      message.error(result.message)
+  }
+
   async function saveWheel(
     changes: PluginUiChange[],
     commit: boolean,
@@ -907,7 +955,9 @@ export function useDeclarativeConfigEditor(
     tables,
     saving,
     saveError: saveIssue,
-    configLocked,
+    saveControlsDisabled: computed(
+      () => exclusive.value || busy.value || configLocked.value || !!context.value?.locked
+    ),
     exclusive,
     canSave,
     canSubmit,
@@ -933,6 +983,7 @@ export function useDeclarativeConfigEditor(
     runningKey,
     runAction,
     beforeLeave,
+    commitAccountField,
     get invalidations() {
       return invalidations
     },

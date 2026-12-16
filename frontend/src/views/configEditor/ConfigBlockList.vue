@@ -169,6 +169,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
       :active-fields="activeFields"
       :running-key="runningKey"
       @update:value="draft.update"
+      @commit="editor.commitAccountField"
       @action="runAction"
     >
       <template v-if="mode !== 'plan'" #group-game>

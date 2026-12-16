@@ -35,6 +35,7 @@ import * as taskApi from '@/composables/useTaskApi'
 import { disposeTaskRuntimeState } from '@/composables/useTaskRuntimeState'
 import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
 import ConfigEditor from './ConfigEditor.vue'
+import NotifyBlock from '@/components/blocks/NotifyBlock.vue'
 import * as editorModule from './useDeclarativeConfigEditor'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import type { SettingsValues } from '@/composables/usePluginSettingsDraft'
@@ -451,6 +452,128 @@ describe('Demo15 配置编辑器', () => {
       web: { entry: 'plan.js', panelApi: 2, styles: ['plan.css'] },
     },
   }
+
+  it.each(['form', 'blocks', 'panel'])(
+    '账号通知开关立即保存，关闭时只带上通知草稿（%s）',
+    async mode => {
+      const state = detail(
+        'u',
+        {
+          info: { name: 'Account' },
+          notify: { enabled: false, to_address: '', if_send_mail: false },
+        },
+        {
+          info: [{ field: 'name', component: 'input', editable: true }],
+          notify: [
+            { field: 'enabled', component: 'switch', editable: true },
+            { field: 'to_address', component: 'input', editable: false },
+            { field: 'if_send_mail', component: 'switch', editable: false },
+          ],
+        }
+      )
+      if (mode === 'panel') {
+        hostRuntimeMock.load.mockResolvedValue(
+          defineComponent({
+            props: { panel: { type: Object, required: true } },
+            setup(props) {
+              const panel = usePanel(props.panel as PluginPanelContext, { checkpoint: true })
+              return () => h(NotifyBlock, { panel })
+            },
+          })
+        )
+      }
+      const read = vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockImplementation(
+        () =>
+          new CancelablePromise(resolve => {
+            const doc = structuredClone(state)
+            for (const hint of doc.data.u!.ui.hints!.notify!) {
+              if (hint.field !== 'enabled') hint.editable = Boolean(doc.data.u!.notify!.enabled)
+            }
+            resolve({
+              ...doc,
+              editor: {
+                ...doc.editor,
+                ...(mode === 'panel' && { frontendSurfaces: { user: wheel } }),
+                ...(mode === 'blocks' && {
+                  blocks: [{ kind: 'declarative' as const, groups: ['info', 'notify'] }],
+                }),
+              },
+            })
+          })
+      )
+      const writes: SettingsValues[] = []
+      function update(data: SettingsValues) {
+        writes.push(data)
+        Object.assign(state.data.u!.notify!, data.notify)
+        return { code: 200 }
+      }
+      vi.spyOn(Service, 'updateUserApiScriptsUserUpdatePost').mockImplementation(
+        ({ data }) => new CancelablePromise(resolve => resolve(update(data as SettingsValues)))
+      )
+      vi.spyOn(axios, 'request').mockImplementation(async config => ({
+        status: 200,
+        data: update((config.data as { data: SettingsValues }).data),
+      }))
+      const view = await editorView(userPath, client)
+      view.mount()
+      const address = () =>
+        view
+          .all()
+          .filter(n => n.tag === 'input')
+          .at(-1)!
+      try {
+        await vi.waitFor(() => expect(view.find('button', 'core.comp.disabled')).toBeDefined())
+        expect(address().props.disabled).toBe(true)
+        if (mode !== 'panel') await fire(view.find('input')!, 'onUpdate:value', 'Unsaved')
+        await view.click('core.comp.disabled')
+        await vi.waitFor(() => expect(address().props.disabled).toBe(false))
+        expect(writes).toEqual([{ notify: { enabled: true } }])
+        await fire(address(), 'onUpdate:value', 'demo@example.invalid')
+        await fire(address(), 'onBlur')
+        expect(writes).toHaveLength(1)
+        await view.click('core.comp.enabled')
+        await vi.waitFor(() => expect(address().props.disabled).toBe(true))
+        expect(writes).toEqual([
+          { notify: { enabled: true } },
+          { notify: { enabled: false, to_address: 'demo@example.invalid' } },
+        ])
+        expect(read).toHaveBeenCalledTimes(3)
+        if (mode !== 'panel') expect(view.find('input')!.props.value).toBe('Unsaved')
+      } finally {
+        view.app.unmount()
+      }
+    }
+  )
+
+  it('通知提交失败后撤销开关，其他草稿仍可编辑且不继承失败状态', async () => {
+    const state = detail(
+      'u',
+      { info: { name: 'Account' }, notify: { enabled: false } },
+      {
+        info: [{ field: 'name', component: 'input', editable: true }],
+        notify: [{ field: 'enabled', component: 'switch', editable: true }],
+      }
+    )
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue(state)
+    const write = vi
+      .spyOn(Service, 'updateUserApiScriptsUserUpdatePost')
+      .mockResolvedValue({ code: 500, message: 'Network unavailable' })
+    const view = await editorView(userPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+      await fire(view.find('input')!, 'onUpdate:value', 'Unsaved')
+      await view.click('core.comp.disabled')
+      await vi.waitFor(() => expect(view.text()).toContain('Network unavailable'))
+      await view.click('core.comp.enabled')
+      expect(view.text()).not.toContain('Network unavailable')
+      expect(view.text()).toContain('core.edit.saveStateDirty')
+      expect(view.find('input')!.props.value).toBe('Unsaved')
+      expect(write).toHaveBeenCalledOnce()
+    } finally {
+      view.app.unmount()
+    }
+  })
 
   it('插件账号页保留宿主操作入口，按需展开配置恢复', async () => {
     const panelMock = mockPanelComponent()
