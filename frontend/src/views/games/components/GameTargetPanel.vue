@@ -2,27 +2,13 @@
   <div class="target-workspace" :class="{ 'target-workspace--narrow': narrow }">
     <GameTargetHeader :game="game" @create-instance="creating = true" />
 
-    <div v-if="activeOperations.length || hasRecoveryPending" class="detail-banners">
-      <a-alert
-        v-for="item in activeOperations"
-        :key="item.taskId"
-        type="info"
-        show-icon
-        :message="t('core.games.operationRunning')"
-      >
-        <template #action>
-          <a-button :loading="item.cancelling" @click="emit('cancel', item)">
-            {{ t('core.games.cancel') }}
-          </a-button>
-        </template>
-      </a-alert>
-      <a-alert
-        v-if="hasRecoveryPending"
-        type="warning"
-        show-icon
-        :message="t('core.games.recoveryHint')"
-      />
-    </div>
+    <!-- 恢复失败是跨会话的持久状态，保留整行提示；操作进行中的瞬时状态放进列表标题行，避免表格上下跳动。 -->
+    <a-alert
+      v-if="hasRecoveryPending"
+      type="warning"
+      show-icon
+      :message="t('core.games.recoveryHint')"
+    />
 
     <section class="devices-panel app-page-section">
       <header class="section-head">
@@ -35,11 +21,30 @@
             )
           }}
         </h3>
-        <a-segmented
-          v-if="hasMaintenance"
-          v-model:value="activeSubTab"
-          :options="maintenanceSubTabs"
-        />
+        <div class="section-tools">
+          <div
+            v-for="item in activeOperations"
+            :key="item.taskId"
+            class="operation-status"
+            role="status"
+          >
+            <LoadingOutlined class="operation-spinner" />
+            <span class="operation-text">{{ t('core.games.operationRunning') }}</span>
+            <a-button
+              size="small"
+              :loading="item.cancelling"
+              class="operation-cancel"
+              @click="emit('cancel', item)"
+            >
+              {{ t('core.games.cancel') }}
+            </a-button>
+          </div>
+          <a-segmented
+            v-if="hasMaintenance"
+            v-model:value="activeSubTab"
+            :options="maintenanceSubTabs"
+          />
+        </div>
       </header>
 
       <ModAvdMaintenance v-if="hasMaintenance && activeSubTab === 'maintenance'" :game="game" />
@@ -133,6 +138,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { LoadingOutlined } from '@ant-design/icons-vue'
 import { NoData, StatusChip } from '@/components/ui'
 import type { ActiveTriggerField, DeviceStatus } from '@/api'
 import type { GameDevice, GameDeviceRow, GameRow } from '@/types/games'
@@ -193,11 +199,14 @@ const statusLabels = computed<Record<DeviceStatus, string>>(() => ({
   10: t('core.games.states.10'),
 }))
 
+/** 操作列宽度 = DeviceActions 的两个按钮位 + 更多按钮 + 间距 + 单元格左右内边距。 */
+const ACTIONS_COLUMN_WIDTH = { wide: 76 * 2 + 88 + 6 * 2 + 32, narrow: 72 * 2 + 32 + 6 * 2 + 16 }
+
 const deviceColumns = computed(() => [
   { title: t('core.games.device'), key: 'name', width: props.narrow ? 128 : undefined },
-  { title: t('core.games.status'), key: 'status', width: props.narrow ? 88 : 136 },
+  { title: t('core.games.status'), key: 'status', width: props.narrow ? 96 : 136 },
   ...(props.game.type.kind === 'emulator'
-    ? [{ title: t('core.emulator.colAdb'), key: 'adb', width: props.narrow ? 116 : 148 }]
+    ? [{ title: t('core.emulator.colAdb'), key: 'adb', width: props.narrow ? 124 : 148 }]
     : []),
   {
     title: t('core.games.usage'),
@@ -208,12 +217,12 @@ const deviceColumns = computed(() => [
   {
     title: t('core.games.actions'),
     key: 'actions',
-    width: props.game.type.kind === 'client' ? 190 : props.narrow ? 212 : 256,
+    width: props.narrow ? ACTIONS_COLUMN_WIDTH.narrow : ACTIONS_COLUMN_WIDTH.wide,
   },
 ])
 
 const tableScroll = computed(() =>
-  props.narrow ? { x: props.game.type.kind === 'emulator' ? 676 : 560 } : undefined
+  props.narrow ? { x: props.game.type.kind === 'emulator' ? 700 : 660 } : undefined
 )
 
 function statusLabel(device: GameDevice) {
@@ -240,12 +249,6 @@ function isRecoveryPending(uid: string): boolean {
   padding: 14px;
 }
 
-.detail-banners {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .devices-panel {
   min-width: 0;
   padding: 14px 16px;
@@ -261,7 +264,41 @@ function isRecoveryPending(uid: string): boolean {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
+  /* 与分段控件同高，进行中状态出现或消失时标题行高度不变。 */
+  min-height: 32px;
   margin-bottom: 12px;
+}
+
+.section-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.operation-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 4px 0 10px;
+  height: 28px;
+  border-radius: 14px;
+  background: var(--ant-color-primary-bg);
+  color: var(--ant-color-primary);
+  font-size: 12px;
+}
+
+.operation-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.operation-cancel {
+  border-radius: 12px;
 }
 
 .section-head h3 {

@@ -202,6 +202,8 @@ function headerMenuAction({ key }: { key: string | number }) {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  /* 按“使用中”状态标签的高度预留，标签出现时不把下方内容往下推。 */
+  min-height: 24px;
 }
 
 .detail-title {
