@@ -65,14 +65,16 @@ async def rolled_back():
 
 @pytest_asyncio.fixture
 async def game_resources(package, monkeypatch):
-    """只替换设备 I/O，按控制器记录每次接管资源时的锁状态。"""
-    active = {}
+    """只替换设备 I/O，释放资源时保留接管记录，以便检查重复接管。"""
+    active = set()
+    restores = []
 
     async def restore(control):
-        active.setdefault(control, []).append(control.config.is_locked)
+        active.add(control)
+        restores.append((control, control.config.is_locked))
 
     async def close(control):
-        active.pop(control, None)
+        active.discard(control)
 
     async with enabled_adapter(package, monkeypatch) as plugin:
         hook = (
@@ -83,7 +85,7 @@ async def game_resources(package, monkeypatch):
         monkeypatch.setattr(plugin.control_class, "refresh", AsyncMock())
         monkeypatch.setattr(plugin.control_class, hook, restore)
         monkeypatch.setattr(plugin.control_class, "close_resources", close)
-        yield plugin, active
+        yield plugin, active, restores
     assert not active
 
 
@@ -100,60 +102,62 @@ async def game_resources(package, monkeypatch):
 async def test_signal_owned_resources_follow_commits_and_plugin_cleanup(
     game_resources, tmp_path
 ):
-    plugin, active = game_resources
+    plugin, active, restores = game_resources
     games = Config.GameConfig
     executable = tmp_path / "manager.exe"
     executable.touch()
     game = await add_game(plugin, executable)
     previous = game._control
-    assert active.keys() == {previous}
+    assert active == {previous}
 
     async with rolled_back():
         await add_game(plugin, executable)
     assert len(games) == 1
-    assert active.keys() == {previous}
+    assert active == {previous}
 
     async with rolled_back():
         await GameManager.rebuild_control(game)
     assert game._control is previous
-    assert active.keys() == {previous}
+    assert active == {previous}
     assert not game.is_locked
 
+    restores.clear()
     replacement = await GameManager.rebuild_control(game)
     assert game._control is replacement
-    assert active == {replacement: [True]}
+    assert active == {replacement}
+    assert restores == [(replacement, True)]
     assert not game.is_locked
 
     async with rolled_back():
         games.remove(game.uid)
         await games.commit()
     assert games[game.uid] is game
-    assert active.keys() == {replacement}
+    assert active == {replacement}
 
     games.remove(game.uid)
     await games.commit()
     assert not active
 
     remaining = await add_game(plugin, executable)
-    assert active.keys() == {remaining._control}
+    assert active == {remaining._control}
     await plugin.on_disable()
     assert not active
 
     await plugin.on_enable()
-    assert active.keys() == {remaining._control}
+    assert active == {remaining._control}
     await plugin.on_fail_cleanup(
         PluginState.ENABLING, LifecycleContext.NORMAL, RuntimeError("enable failed")
     )
     assert not active
     await plugin.on_enable()
-    assert active.keys() == {remaining._control}
+    assert active == {remaining._control}
     await plugin.on_teardown()
     assert not active
 
 
 @pytest.mark.parametrize("package", ["general_emulator_adapter", "mod_avd_adapter"])
 async def test_plugin_config_keeps_unsupported_actions_hidden(game_resources, package):
-    plugin, _ = game_resources
+    plugin, *_ = game_resources
     game = await add_game(plugin)
     uid = game.devices.add(plugin.device_class)
     await game.devices.commit()
