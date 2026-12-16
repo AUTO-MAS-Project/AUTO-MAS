@@ -87,7 +87,10 @@ def render_pyi(provider: ProviderContract) -> str:
             )
         lines.append("")
     lines.append(f"class {provider.aggregate_protocol}(Protocol):")
-    if len(provider.services) == 1:
+    if not provider.services:
+        # 服务删空后仍可能保留旧生成物；空协议也必须是合法 Python 类体。
+        lines.append("    ...")
+    elif len(provider.services) == 1:
         service = provider.services[0]
         lines.append(
             f"    def require(self, name: Literal[{service.service!r}], /) "

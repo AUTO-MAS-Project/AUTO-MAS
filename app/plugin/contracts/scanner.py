@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ast
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,21 +33,90 @@ class _PackageSource:
 
 
 def iter_packages(root: Path) -> list[Path]:
-    """返回 root 下所有可能提供服务的包目录（含 ``__init__.py``）。"""
+    """返回 root 下所有可能提供服务的包目录（含 ``__init__.py``）。
+
+    先按 ``pyproject.toml`` 确定实际发行包根，避免把同一插件内部的普通子包
+    也当成第二个 provider；没有工程文件的测试夹具才退回目录扫描。
+    """
     if root.is_file():
         return []
     if (root / "__init__.py").is_file():
         return [root]
+
+    project_packages = _project_package_dirs(root)
+    if project_packages:
+        return project_packages
+
     found: list[Path] = []
+    seen: list[Path] = []
     for child in sorted(root.rglob("__init__.py")):
         if any(part in _SKIP_DIRS for part in child.parts):
             continue
         package_dir = child.parent
-        if _has_service_declaration(package_dir) or _has_generated_contract(
-            package_dir
+        if not (
+            _has_service_declaration(package_dir)
+            or _has_generated_contract(package_dir)
         ):
-            found.append(package_dir)
+            continue
+        # 同一棵包树里只保留最外层候选：子包应通过父包的一次扫描覆盖。
+        if any(parent in package_dir.parents for parent in seen):
+            continue
+        found.append(package_dir)
+        seen.append(package_dir)
     return found
+
+
+def _project_package_dirs(root: Path) -> list[Path]:
+    found: list[Path] = []
+    for pyproject in sorted(root.rglob("pyproject.toml")):
+        if any(part in _SKIP_DIRS for part in pyproject.parts):
+            continue
+        project = pyproject.parent
+        package = _project_package(project)
+        if package is not None and package not in found:
+            found.append(package)
+    return found
+
+
+def _project_package(project: Path) -> Path | None:
+    """从插件工程的 pyproject 解析唯一包根；没有插件标记时返回 None。"""
+    try:
+        data = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    metadata = data.get("tool", {}).get("auto-mas", {}).get("plugin", {})
+    keywords = data.get("project", {}).get("keywords", [])
+    markers = {str(item) for item in keywords} if isinstance(keywords, list) else set()
+    if not (
+        "auto-mas-plugin" in markers
+        or any(item.startswith("auto-mas-id:") for item in markers)
+        or (isinstance(metadata, dict) and metadata.get("id"))
+    ):
+        return None
+    name = str(data.get("project", {}).get("name", project.name))
+    normalized = name.replace("-", "_")
+    candidates = [project / "src" / normalized, project / normalized]
+    for candidate in candidates:
+        if (candidate / "__init__.py").is_file():
+            return candidate
+    where = (
+        data.get("tool", {})
+        .get("setuptools", {})
+        .get("packages", {})
+        .get("find", {})
+        .get("where", [])
+    )
+    for directory in where if isinstance(where, list) else []:
+        base = project / str(directory)
+        for child in sorted(base.iterdir()) if base.is_dir() else []:
+            if child.is_dir() and (child / "__init__.py").is_file():
+                return child
+    for fallback in (project / "src", project):
+        children = sorted(fallback.iterdir()) if fallback.is_dir() else []
+        for child in children:
+            if child.is_dir() and (child / "__init__.py").is_file():
+                return child
+    return None
 
 
 def _has_generated_contract(package_dir: Path) -> bool:
@@ -250,13 +320,18 @@ def _select_plugin_class(
         for info in classes.values():
             if info.name == exported:
                 return info
+    # 未导出 PLUGIN 时只认包根（或约定 plugin 模块）里的声明，不能在任意
+    # 子包里捡一个带 provides_services 的类当成插件。
+    allowed_modules = {source.import_name, f"{source.import_name}.plugin"}
     candidates = [
-        info for info in classes.values() if _declared_provides(info.node) is not None
+        info
+        for info in classes.values()
+        if _declared_provides(info.node) is not None and info.module in allowed_modules
     ]
     if candidates:
         return sorted(candidates, key=lambda info: info.node.lineno)[0]
     for info in classes.values():
-        if info.bases:
+        if info.bases and info.module in allowed_modules:
             return info
     return None
 
@@ -302,6 +377,9 @@ def _literal_mapping(node: ast.expr | None) -> dict[str, str] | None:
             node = node.args[0]
     if not isinstance(node, ast.Dict):
         return None
+    if not node.keys:
+        # 显式空映射不是“未声明”：子类清空服务时不能再继承父类。
+        return {}
     result: dict[str, str] = {}
     for key, value in zip(node.keys, node.values):
         if isinstance(key, ast.Constant) and isinstance(key.value, str):
@@ -317,7 +395,8 @@ def _effective_provides(
         return {}
     seen.add(info.name)
     declared = _declared_provides(info.node)
-    if declared:
+    # declared == {} 是“明确不提供”，必须阻断继承；None 才是未声明。
+    if declared is not None:
         return declared
     for base in info.bases:
         for candidate in classes.values():
@@ -467,6 +546,7 @@ def _collect_imports(source: _PackageSource, used: set[str]) -> tuple[str, ...]:
             else:
                 for alias in node.names:
                     bound.add(alias.asname or alias.name)
+                text = _render_import_from(node, module, source.import_name) or text
             bound_all |= bound
             if bound & used and text not in lines:
                 lines.append(text)
@@ -479,6 +559,36 @@ def _collect_imports(source: _PackageSource, used: set[str]) -> tuple[str, ...]:
         if text not in lines:
             lines.append(text)
     return tuple(sorted(lines))
+
+
+def _render_import_from(
+    node: ast.ImportFrom, module: str, import_name: str
+) -> str | None:
+    """把子包里的相对导入换算成 ``api.pyi``（位于包根）可用的路径。"""
+    if node.level == 0:
+        target = node.module or ""
+    else:
+        if module == import_name:
+            base = import_name
+        else:
+            base = module.rsplit(".", 1)[0]
+        parts = base.split(".")
+        keep = len(parts) - (node.level - 1)
+        if keep < 1:
+            return None
+        base = ".".join(parts[:keep])
+        target = f"{base}.{node.module}" if node.module else base
+
+    names = ", ".join(
+        f"{alias.name} as {alias.asname}" if alias.asname else alias.name
+        for alias in node.names
+    )
+    if target == import_name:
+        return f"from . import {names}"
+    if target.startswith(f"{import_name}."):
+        relative = target.removeprefix(f"{import_name}.")
+        return f"from .{relative} import {names}"
+    return None
 
 
 def _service_protocol(service: str) -> str:

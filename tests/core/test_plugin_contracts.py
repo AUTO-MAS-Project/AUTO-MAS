@@ -450,3 +450,146 @@ class DemoPlugin:
     )
     assert checked.returncode == 1, checked.stdout + checked.stderr
     assert "stale" in checked.stdout
+
+
+def test_explicit_empty_services_does_not_inherit_parent(tmp_path: Path) -> None:
+    package_dir = _write_package(
+        tmp_path,
+        "explicit_empty_pkg",
+        """
+class ParentPlugin:
+    provides_services = {"parent.v1.get": "get"}
+
+    def get(self) -> str:
+        return "parent"
+
+
+class ChildPlugin(ParentPlugin):
+    # 明确清空：运行时不会注册父类服务，契约也不能把它写回来。
+    provides_services = {}
+
+PLUGIN = ChildPlugin
+""",
+    )
+    assert scan_package(package_dir) is None
+
+
+def test_inherited_services_remain_when_class_does_not_redeclare(
+    tmp_path: Path,
+) -> None:
+    package_dir = _write_package(
+        tmp_path,
+        "inherited_pkg",
+        """
+class ParentPlugin:
+    provides_services = {"parent.v1.get": "get"}
+
+    def get(self) -> str:
+        return "parent"
+
+
+class ChildPlugin(ParentPlugin):
+    pass
+
+PLUGIN = ChildPlugin
+""",
+    )
+    provider = scan_package(package_dir)
+    assert provider is not None
+    assert [item.service for item in provider.services] == ["parent.v1.get"]
+
+
+def test_project_root_scan_ignores_nested_subpackage_and_rewrites_relative_import(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "demo-provider"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:demo_provider"]
+""",
+        encoding="utf-8",
+    )
+    package = project / "src" / "demo_provider"
+    (package / "services").mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        """
+from .services.plugin import DemoPlugin
+
+PLUGIN = DemoPlugin
+""",
+        encoding="utf-8",
+    )
+    (package / "services" / "__init__.py").write_text("", encoding="utf-8")
+    (package / "services" / "models.py").write_text(
+        """
+class Reply:
+    pass
+""",
+        encoding="utf-8",
+    )
+    (package / "services" / "plugin.py").write_text(
+        """
+from .models import Reply
+
+
+class DemoPlugin:
+    provides_services = {"demo.provider.v1.reply": "reply"}
+
+    def reply(self, name: str) -> Reply:
+        return Reply()
+""",
+        encoding="utf-8",
+    )
+
+    packages = iter_packages(tmp_path)
+    assert packages == [package]
+    result = generate_contracts(tmp_path)
+    write(result)
+    assert len(result.contracts) == 1
+    assert (package / "api.pyi").is_file()
+    assert not (package / "services" / "api.pyi").exists()
+
+    pyi = result.contracts[0].pyi_text
+    assert "from .services.models import Reply" in pyi
+    compile(pyi, "api.pyi", "exec")
+
+    assert len(lookup_service(tmp_path, "demo.provider.v1.reply")) == 1
+
+
+def test_empty_contract_renders_valid_protocol(tmp_path: Path) -> None:
+    package_dir = _write_package(
+        tmp_path,
+        "empty_render_pkg",
+        '''
+class DemoPlugin:
+    provides_services = {"empty.render.v1.greet": "greet"}
+
+    def greet(self, name: str) -> str:
+        """Say hello."""
+        return name
+''',
+    )
+    result = generate_contracts(tmp_path)
+    write(result)
+    assert check(result) == []
+
+    (package_dir / "__init__.py").write_text(
+        """
+class DemoPlugin:
+    provides_services = {}
+""",
+        encoding="utf-8",
+    )
+    provider = scan_package(package_dir)
+    assert provider is not None
+    empty = generate_many([provider])
+    compile(empty.contracts[0].pyi_text, "api.pyi", "exec")
+    assert "class EmptyRenderPkgServices(Protocol):" in empty.contracts[0].pyi_text
+    assert (
+        "class EmptyRenderPkgServices(Protocol):\n    ..."
+        in empty.contracts[0].pyi_text
+    )

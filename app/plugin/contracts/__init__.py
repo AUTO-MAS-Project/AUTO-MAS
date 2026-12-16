@@ -47,7 +47,8 @@ def discover_providers(root: Path) -> list[ProviderContract]:
     providers: list[ProviderContract] = []
     for package_dir in iter_packages(root):
         provider = scan_package(package_dir)
-        if provider is not None and provider.services:
+        # 空契约也保留：服务被删空时要能和 CLI 一样检查旧生成物。
+        if provider is not None:
             providers.append(provider)
     return providers
 
