@@ -120,6 +120,10 @@ class GlobalConfig(DomainEntry):
         preferred_mirror: Annotated[str, ui(visibility=UiVisibility.HIDE)] = Field(
             default="", description="插件安装最近成功的 PyPI 镜像"
         )
+        resolution_cache: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
+            default=True,
+            description="缓存插件依赖解析结果，关闭后每次安装都会重新解析",
+        )
 
     plugin: PluginHostFields = Field(
         default_factory=PluginHostFields, description="插件宿主"
