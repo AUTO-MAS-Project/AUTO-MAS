@@ -280,20 +280,16 @@ async function verify(client: RuntimeClient, op: StartupOperation, staged?: stri
   return data.wheels
 }
 
-export async function prepareStartupCandidate(
+async function inspectStartupSource(
   config: RuntimeLaunchConfig,
   client: RuntimeClient,
   op: StartupOperation,
   release: InstalledRelease | undefined,
-  saved: StartupConfig['initializedEnvironment'],
   signal: AbortSignal,
-  progress: (message: string) => void,
-  confirm: ConfirmPlan,
-  retry?: StartupRetry
+  progress: (message: string) => void
 ) {
   const { appRoot } = config
-  const { target, kind, userDecisions, failureEvidence } = op
-  let { operationId } = op
+  const { target, kind, operationId } = op
   const first = kind === 'first_run'
   const hot = kind === 'same_sdk_hot_update'
   const upgrade =
@@ -361,21 +357,44 @@ export async function prepareStartupCandidate(
     )
   progress('正在核对发行清单和插件撤包状态')
   const needPresets = first || (!target.lastSuccessfulAppVersion && !target.originAppVersion)
-  const [metadata, currentDigest] = await Promise.all([
-    queryStartupRelease(
-      source,
-      op,
-      signal,
-      needPresets || upgrade
-        ? {
-            appVersion: target.appVersion,
-            originAppVersion: target.originAppVersion ?? undefined,
-            manifest: release ? join(appRoot, 'resources/preset/version-plugins.json') : undefined,
-          }
-        : undefined
-    ),
-    first ? undefined : environmentDigest(client),
+  const metadata = await queryStartupRelease(
+    source,
+    op,
+    signal,
+    needPresets || upgrade
+      ? {
+          appVersion: target.appVersion,
+          originAppVersion: target.originAppVersion ?? undefined,
+          manifest: release ? join(appRoot, 'resources/preset/version-plugins.json') : undefined,
+        }
+      : undefined
+  )
+  return { source, current, staged, metadata, needPresets, first, upgrade, hot }
+}
+
+export async function prepareStartupCandidate(
+  config: RuntimeLaunchConfig,
+  client: RuntimeClient,
+  op: StartupOperation,
+  release: InstalledRelease | undefined,
+  saved: StartupConfig['initializedEnvironment'],
+  signal: AbortSignal,
+  progress: (message: string) => void,
+  confirm: ConfirmPlan,
+  retry?: StartupRetry
+) {
+  const { appRoot } = config
+  const { target, kind, userDecisions, failureEvidence } = op
+  let { operationId } = op
+  // 基线摘要只读取现役环境。先核验仓库再运行 Python，失败时也要等另一项读操作结束。
+  const [inspection, environment] = await Promise.allSettled([
+    inspectStartupSource(config, client, op, release, signal, progress),
+    kind === 'first_run' ? undefined : environmentDigest(client),
   ])
+  if (inspection.status === 'rejected') throw inspection.reason
+  if (environment.status === 'rejected') throw environment.reason
+  const { source, current, staged, metadata, needPresets, first, upgrade, hot } = inspection.value
+  const currentDigest = environment.value
   // T02 已读取全部现装发行插件。健康复用不需要构造 T06 输入或分配操作号。
   const matchesBaseline =
     !first &&
@@ -394,32 +413,65 @@ export async function prepareStartupCandidate(
       metadata.excludedVersions[canonicalPackage(p.packageName)]?.includes(p.version)
     ) &&
     existsSync(join(appRoot, 'runtime/environment/venv/auto-mas-managed-plugins.marker'))
-  if (!hot && !op.candidate && matchesBaseline) return false
+  if (!hot && !op.candidate && matchesBaseline && saved) {
+    // 回退或失败重试可能已有操作号，结案时仍要写入本次核验过的完整基线。
+    op.target.sdkVersion = saved.sdkVersion
+    Object.assign(op.baseline, {
+      sdkVersion: saved.sdkVersion,
+      sourceCommit: saved.sourceCommit,
+      installedPluginsDigest: saved.installedPluginsDigest,
+      environmentDigest: currentDigest,
+    })
+    return false
+  }
   if (!operationId) {
     checkpoint(appRoot, op)
     operationId = op.operationId
   }
-  const preview = await readSolverInputPreview(
-    source,
-    {
-      operationId,
-      operationKind: kind,
-      includePresets: needPresets,
-      target: {
-        appVersion: target.appVersion,
-        originAppVersion: target.originAppVersion,
-        sdkVersion: target.sdkVersion || undefined,
-        platform: target.platform,
-        pythonVersion: target.pythonVersion || undefined,
-        targetSourceCommit: target.targetSourceCommit,
-        sourceChannel: target.sourceChannel,
+  const compareActive = hot && staged && matchesBaseline && !op.lock
+  const [preview, active] = await Promise.all([
+    readSolverInputPreview(
+      source,
+      {
+        operationId,
+        operationKind: kind,
+        includePresets: needPresets,
+        target: {
+          appVersion: target.appVersion,
+          originAppVersion: target.originAppVersion,
+          sdkVersion: target.sdkVersion || undefined,
+          platform: target.platform,
+          pythonVersion: target.pythonVersion || undefined,
+          targetSourceCommit: target.targetSourceCommit,
+          sourceChannel: target.sourceChannel,
+        },
+        catalog: metadata.catalog,
+        excludedVersions: metadata.excludedVersions,
+        confirmedUninstalls: userDecisions.confirmedUninstalls,
       },
-      catalog: metadata.catalog,
-      excludedVersions: metadata.excludedVersions,
-      confirmedUninstalls: userDecisions.confirmedUninstalls,
-    },
-    signal
-  )
+      signal
+    ),
+    compareActive
+      ? readSolverInputPreview(
+          resolveSolverPython(config),
+          {
+            operationId,
+            operationKind: 'existing_install_repair',
+            includePresets: false,
+            target: {
+              appVersion: target.appVersion,
+              sdkVersion: target.sdkVersion,
+              platform: target.platform,
+              pythonVersion: target.pythonVersion,
+              targetSourceCommit: current?.commit as string,
+            },
+            excludedVersions: metadata.excludedVersions,
+            confirmedUninstalls: [],
+          },
+          signal
+        )
+      : undefined,
+  ])
   if (preview.status === 'error') {
     if (preview.queryIncomplete) failureEvidence.outcome = 'query_incomplete'
     throw new OperationFailure(preview.code, 'candidate.input', true, preview.message)
@@ -467,60 +519,36 @@ export async function prepareStartupCandidate(
   op.baseline = { ...baseline, capturedAt: new Date().toISOString() }
   // 同 SDK 不代表依赖不变。让现役源码和目标源码分别生成 T06 输入，只有两边一致才只换源码。
   if (
-    hot &&
+    active?.status === 'ok' &&
     staged &&
-    matchesBaseline &&
-    !op.lock &&
     currentDigest &&
     metadata.packages &&
     saved?.sdkVersion === target.sdkVersion &&
     saved.installedPluginsDigest === baseline.installedPluginsDigest &&
-    plugins.every(p => p.action === 'keep' && p.installedVersion)
-  ) {
-    const active = await readSolverInputPreview(
-      resolveSolverPython(config),
-      {
-        operationId,
-        operationKind: 'existing_install_repair',
-        includePresets: false,
-        target: {
-          appVersion: target.appVersion,
-          sdkVersion: target.sdkVersion,
-          platform: target.platform,
-          pythonVersion: target.pythonVersion,
-          targetSourceCommit: baseline.sourceCommit,
-        },
-        excludedVersions: metadata.excludedVersions,
-        confirmedUninstalls: [],
-      },
-      signal
+    plugins.every(p => p.action === 'keep' && p.installedVersion) &&
+    active.readyToSolve &&
+    !active.uninstallConflicts.length &&
+    active.solverInput.operationId === operationId &&
+    active.solverInput.target.targetSourceCommit === baseline.sourceCommit &&
+    active.solverInput.target.appVersion === target.appVersion &&
+    active.solverInput.target.sdkVersion === target.sdkVersion &&
+    active.solverInput.target.pythonVersion === target.pythonVersion &&
+    active.solverInput.target.platform === target.platform &&
+    Array.isArray(input.hostDependencies) &&
+    Array.isArray(input.requirements) &&
+    (['hostDependencies', 'hostConstraints', 'requirements', 'sdkPinnedPackages'] as const).every(
+      key => isDeepStrictEqual(active.solverInput[key], input[key])
     )
-    if (
-      active.status === 'ok' &&
-      active.readyToSolve &&
-      !active.uninstallConflicts.length &&
-      active.solverInput.operationId === operationId &&
-      active.solverInput.target.targetSourceCommit === baseline.sourceCommit &&
-      active.solverInput.target.appVersion === target.appVersion &&
-      active.solverInput.target.sdkVersion === target.sdkVersion &&
-      active.solverInput.target.pythonVersion === target.pythonVersion &&
-      active.solverInput.target.platform === target.platform &&
-      Array.isArray(input.hostDependencies) &&
-      Array.isArray(input.requirements) &&
-      (['hostDependencies', 'hostConstraints', 'requirements', 'sdkPinnedPackages'] as const).every(
-        key => isDeepStrictEqual(active.solverInput[key], input[key])
-      )
-    ) {
-      op.candidate = {
-        reuseActiveVenv: true,
-        venvDir: null,
-        stagedSourceDir: staged,
-        candidateDigest: currentDigest,
-        verifiedAt: new Date().toISOString(),
-        pluginPins: metadata.packages,
-      }
-      return true
+  ) {
+    op.candidate = {
+      reuseActiveVenv: true,
+      venvDir: null,
+      stagedSourceDir: staged,
+      candidateDigest: currentDigest,
+      verifiedAt: new Date().toISOString(),
+      pluginPins: metadata.packages,
     }
+    return true
   }
   const previous =
     op.candidate &&

@@ -19,6 +19,13 @@ const boundary = vi.hoisted(() => ({
   input: vi.fn(),
   confirm: vi.fn(),
 }))
+vi.mock('./backendService', () => ({
+  BackendService: class {
+    getStatus = backend.getStatus
+    startForHandoff = backend.startForHandoff
+    activateAfterHandoff = backend.activateAfterHandoff
+  },
+}))
 vi.mock('electron', () => ({ app: undefined, dialog: {} }))
 vi.mock('./runtime', async importOriginal => ({
   ...(await importOriginal<typeof import('./runtime')>()),
@@ -816,3 +823,92 @@ it.each([false, true])(
     }
   }
 )
+
+it.each(['rolled_back', 'needs_repair'] as const)(
+  '复用环境后保留暖启动所需的 SDK 和插件摘要（%s）',
+  async status => {
+    current = { version, commit }
+    const op = newOperation(version, version, undefined, false, {})
+    op.status = status
+    if (status === 'rolled_back') op.stage = 'completed'
+    writeJson(file, op)
+    writeFileSync(path('.auto-mas-version'), version + '\nlegacy')
+    writeFileSync(path('runtime/environment/venv/auto-mas-managed-plugins.marker'), '')
+    const saved = {
+      appVersion: version,
+      sourceCommit: commit,
+      sdkVersion: sdk,
+      environmentDigest,
+      installedPluginsDigest: digest([]),
+      excludedVersions: {},
+    }
+    writeJson(config, { initializedVersion: version, initializedEnvironment: saved })
+    boundary.query.mockImplementation(async (_, state) => {
+      Object.assign(state, { yanksChecked: true, yanksStatus: 'ok', packages: [] })
+    })
+    expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+    expect(readJson(config)).toMatchObject({ initializedEnvironment: saved })
+    expect(actions.filter(a => a === 'baseline-digest')).toHaveLength(1)
+    expect(existsSync(file)).toBe(false)
+    actions = []
+    expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+    expect(actions).toEqual(['workspace check', 'baseline-digest', 'boot', 'activate'])
+  }
+)
+
+it('激活后立即重试时等上一轮释放交接锁', async () => {
+  vi.stubEnv('AUTO_MAS_RUNTIME_MODE', 'managed')
+  vi.stubEnv('AUTO_MAS_RUNTIME_EXE', process.execPath)
+  const { InitializationService } = await import('./initializationService')
+  const guard = vi
+    .spyOn(await import('./installGuard'), 'installBlockMessage')
+    .mockResolvedValue(null)
+  const init = new InitializationService(root)
+  writeFileSync(path('runtime/environment/venv/auto-mas-managed-plugins.marker'), '')
+  boundary.query.mockImplementation(async (_, state) => {
+    Object.assign(state, {
+      yanksChecked: true,
+      yanksStatus: 'ok',
+      packages: [{ packageName: 'auto-mas-test', version: '2.0' }],
+    })
+  })
+  const cleanup = Promise.withResolvers<void>()
+  const first = boundary.create.getMockImplementation()!
+  let held = false
+  boundary.create.mockImplementation(options => ({
+    ...first(options),
+    acquireOperationLock: async () => {
+      if (held) throw new Error('上轮交接锁仍未释放')
+      held = true
+      return async () => {
+        held = false
+      }
+    },
+    operation: async (action: string, id: string) => {
+      if (action === 'settle') await cleanup.promise
+      return operation(action, id)
+    },
+  }))
+  current = { version, commit }
+  writeJson(config, { initializedVersion: version })
+  try {
+    const result = await init.startDesktopStartup(
+      { version, initializedVersion: version, autoUpdate: false },
+      p => {
+        if (p.startupPlan) init.respondStartupPlan(p.startupPlan.operationId, true)
+      }
+    )
+    expect(result, result.error).toMatchObject({ success: true })
+    expect(held).toBe(true)
+    const retry = init.retryDesktopStartup()
+    await new Promise(resolve => setImmediate(resolve))
+    cleanup.resolve()
+    expect(await retry).toMatchObject({ success: true })
+    await init.runtimeUpdateBlockMessage()
+    expect(held).toBe(false)
+  } finally {
+    cleanup.resolve()
+    guard.mockRestore()
+    vi.unstubAllEnvs()
+  }
+})

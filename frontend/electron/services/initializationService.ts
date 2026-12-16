@@ -165,7 +165,8 @@ export class InitializationService {
       onProgress?.(progress)
     }
     // 先登记 Promise，再执行，窗口创建无需等待这条链。
-    this.desktopStartup = Promise.resolve()
+    // 激活已放行窗口时，上一次交接可能仍持锁清理。等待后再检查退出状态。
+    this.desktopStartup = Promise.resolve(this.handoffCompletion)
       .then(async () => {
         if (this.closing) return this.cancelledStartup()
         if (runtimeMode === 'managed') {

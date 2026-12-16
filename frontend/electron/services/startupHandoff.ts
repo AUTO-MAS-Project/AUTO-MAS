@@ -35,6 +35,7 @@ import {
   type StartupOperation,
 } from './startupOperation'
 import { readStartupConflictReport } from './startupRecovery'
+import { outsideStartupOperation } from './startupHardware/monitor'
 import { isOperationOwnerAlive } from './updateStaging'
 
 function isFresh(config: RuntimeLaunchConfig) {
@@ -240,7 +241,7 @@ export class StartupHandoff {
     await this.backend.activateAfterHandoff()
     this.onActivated?.()
     try {
-      if (!(await handoff.settle())) archive(appRoot, op)
+      if (!(await outsideStartupOperation(() => handoff.settle()))) archive(appRoot, op)
     } catch (error) {
       getLogger('启动接管').warn('业务已就绪，下次启动重试清理已完成的操作', error)
     }
@@ -431,6 +432,7 @@ export class StartupHandoff {
               await this.backend.activateAfterHandoff()
               return { success: true, completedStages: ['backend'] }
             }
+            if (!swap) verifiedDigest = op.baseline.environmentDigest
             if (swap) {
               checkpoint(appRoot, op, 'backing_up')
               progress('正在确认旧后端已退出并备份数据')
@@ -514,7 +516,7 @@ export class StartupHandoff {
           ) {
             try {
               if (
-                op.candidate ||
+                op.candidate?.venvDir ||
                 existsSync(join(appRoot, 'runtime/candidates', op.operationId, 'venv'))
               )
                 await handoff().discardCandidate()

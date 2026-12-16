@@ -29,7 +29,9 @@ from .runtime.solver_input import (
 
 def _baseline_sdk_version(sites: list[Path] | None, repo: Path | None) -> str | None:
     # 覆盖安装的查询解释器属于目标版本，不能替代显式传入的现役基线。
-    versions = {v for site in sites or () if (v := actual_core_version(site)) is not None}
+    versions = {
+        v for site in sites or () if (v := actual_core_version(site)) is not None
+    }
     if len(versions) > 1:
         raise CoreVersionConflict("宿主目录中的 Core 版本不一致")
     if versions:
@@ -187,7 +189,9 @@ def main(argv: list[str] | None = None) -> int:
             plugins_site_dir=args.plugins_site,
             host_site_dirs=args.host_site,
         )
-        result["baselineSdkVersion"] = _baseline_sdk_version(args.host_site, args.repo_root)
+        result["baselineSdkVersion"] = _baseline_sdk_version(
+            args.host_site, args.repo_root
+        )
     except SolverInputError as exc:
         result = {"status": "error", **exc.detail()}
     except (OSError, ValueError, TypeError) as exc:
