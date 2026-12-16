@@ -749,13 +749,19 @@ class ConfigEntry(ConfigNode):
         updated.model_fields_set.intersection_update(data)
         return updated
 
+    def _ui_writable(self, group: str, field: str) -> bool:
+        visibility = self._ui_visibility(group, field)
+        if visibility in (UiVisibility.HIDE, UiVisibility.DISABLE):
+            return False
+        return self._ui_visibility(group) != UiVisibility.DISABLE
+
     async def update(self, other: Self, *, check_visibility: bool = True) -> None:
         """用同类冷态 Entry 的 Group 字段更新本实例，自动 ``commit``。
 
         - 仅同步 ``_cfg_group_fields``（含触发器；跳过虚拟字段与 **未赋值** 字段），**不**改嵌套 Collection / 子 Node。
         - 未赋值判定：``other`` / 各 Group 的 ``model_fields_set``（FastAPI Body 部分字段可直接 ``await cfg.update(body)``）。
-        - ``check_visibility``：默认 ``True``，按 UI 显隐跳过 ``HIDE`` / ``DISABLE``
-          字段 —— 前端传参必须走这条，否则用户能改到界面上不给改的项。
+        - ``check_visibility``：默认 ``True``，允许同批开启开关并修改依赖项。
+          仍隐藏或禁用的字段若有实际变更，拒绝整笔更新。前端传参必须走这条。
           程序内部调用传 ``False`` 可全量写入传入字段（如订阅期回写、迁移、
           插件自身的批量落配置）；此时**仅**跳过虚拟字段与未赋值字段，
           这两类与显隐无关：前者无存储、后者调用方压根没打算改。
@@ -771,6 +777,7 @@ class ConfigEntry(ConfigNode):
         errors: list[Exception] = []
         triggers: list[tuple[str, str, bool | None]] = []
         patch: dict[str, dict[str, Any]] = {}
+        deferred: list[tuple[str, str, Any]] = []
         starts_trigger = False
         other_set = other.model_fields_set
         for gname in self._cfg_group_fields:
@@ -792,14 +799,31 @@ class ConfigEntry(ConfigNode):
                         starts_trigger = True
                     triggers.append((gname, fname, command))
                     continue
-                # hide / disable：跳过（与前端不可改契约对齐；求值用热态 self）
-                if check_visibility:
-                    vis = self._ui_visibility(gname, fname)
-                    if vis in (UiVisibility.HIDE, UiVisibility.DISABLE) or (
-                        self._ui_visibility(gname) == UiVisibility.DISABLE
-                    ):
-                        continue
+                if check_visibility and not self._ui_writable(gname, fname):
+                    if value != self.effective.__dict__[gname].__dict__.get(fname):
+                        deferred.append((gname, fname, value))
+                    continue
                 patch.setdefault(gname, {})[fname] = value
+        if deferred:
+            # 只叠加已获准的修改。分组读取绑定到此副本，不污染事务，也不允许
+            # 待复核字段用自己或彼此的未授权值解除限制。
+            preview = self._make_workspace_shell(self.effective)
+            for name in self._cfg_group_fields:
+                group = preview.__dict__[name]
+                object.__setattr__(group, "_entry", preview)
+                group.__dict__.update(patch.get(name, {}))
+            for gname, fname, value in deferred:
+                if preview._ui_writable(gname, fname):
+                    patch.setdefault(gname, {})[fname] = value
+                else:
+                    errors.append(
+                        ConfigAggregateError(
+                            [ValueError("当前配置下此项不可修改")],
+                            field_path=(gname, fname),
+                        )
+                    )
+            if errors:
+                raise ConfigAggregateError(errors)
         # 字段与启动命令共用提交边界，发布前可因封口一起回退。
         async with config_manager.transaction() if starts_trigger else nullcontext():
             try:

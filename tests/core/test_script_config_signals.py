@@ -27,6 +27,7 @@ from app.models.config import (
     UserEntry,
 )
 from app.models.config import script as script_models
+from app.models.schema import ConfigUpdateOut
 from app.utils import io as config_io
 
 pytestmark = pytest.mark.asyncio
@@ -144,6 +145,47 @@ class LimitedAccount(UserEntry):
             return value
 
     limits: Limits = Field(default_factory=Limits)
+
+
+@pytest.mark.parametrize("blocked", [UiVisibility.DISABLE, UiVisibility.HIDE])
+async def test_batch_visibility_uses_only_permitted_changes(tmp_path, blocked):
+    class Account(UserEntry):
+        class Options(ConfigGroup):
+            path: str = "old"
+            enabled: bool = False
+            restricted: bool = False
+
+        options: Options = Field(default_factory=Options)
+
+        @ui_visibility("options.path")
+        def path_visibility(self):
+            return UiVisibility.SHOW if self.options.enabled else blocked
+
+        @ui_visibility("options.restricted")
+        def restricted_visibility(self):
+            return UiVisibility.SHOW if self.options.restricted else blocked
+
+    account = Account.build(file=tmp_path / "account.yaml")
+    await account.activate()
+    # 声明顺序和补丁顺序中，依赖项都排在开关前面。
+    await _update_config_entry(account, {"options": {"path": "new", "enabled": True}})
+    assert account.options.path == "new"
+    assert account.options.enabled
+
+    with pytest.raises(ConfigAggregateError) as caught:
+        await _update_config_entry(
+            account, {"options": {"path": "lost", "restricted": True}}
+        )
+    result = ConfigUpdateOut.from_validation_error(caught.value, code=422)
+    assert set(result.fieldErrors) == {"options.restricted"}
+    assert not account.options.restricted
+    assert account.options.path == "new"
+
+    # 回传未变化的只读字段不应阻塞其它编辑。
+    await _update_config_entry(
+        account, {"options": {"path": "updated", "restricted": False}}
+    )
+    assert account.options.path == "updated"
 
 
 async def test_disabled_bound_cannot_validate_a_different_patch(tmp_path):
