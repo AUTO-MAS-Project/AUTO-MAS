@@ -432,6 +432,47 @@ it('整包启动失败只还原数据，保留失败阶段和成功版本，修�
   expect(actions.filter(action => action === 'settle')).toHaveLength(2)
 })
 
+it.each(['workspace stage', 'environment ensure', 'yanks'])(
+  '现役环境校验失败会中止 %s，保留原始错误并等到操作结束',
+  async pending => {
+    const started = Promise.withResolvers<void>()
+    const cancelled = Promise.withResolvers<void>()
+    const create = boundary.create.getMockImplementation()!
+    boundary.create.mockImplementationOnce(options => {
+      const client = create(options)
+      const run = client.run
+      client.baselineDigest = async () => {
+        await started.promise
+        return { ...result('', {}), success: false, code: 'ENVIRONMENT_MISMATCH' }
+      }
+      client.run = async (args: string[], options?: { onStarted?: (c: unknown) => void }) => {
+        if (args.slice(0, 2).join(' ') !== pending) return run(args)
+        options?.onStarted?.({ cancel: cancelled.resolve })
+        started.resolve()
+        await cancelled.promise
+        actions.push('stopped')
+        return { ...result('', {}), success: false, code: 'OPERATION_CANCELLED' }
+      }
+      return client
+    })
+    if (pending === 'yanks') {
+      boundary.query.mockImplementationOnce(async (_, __, ___, signal: AbortSignal) => {
+        signal.addEventListener('abort', () => cancelled.resolve(), { once: true })
+        started.resolve()
+        await cancelled.promise
+        actions.push('stopped')
+        signal.throwIfAborted()
+      })
+    }
+    const outcome = await service.run(version, origin, vi.fn())
+    expect(outcome).toMatchObject({ success: false, code: 'ENVIRONMENT_MISMATCH' })
+    expect(active().failureEvidence.failedStage).toBe('baseline-digest')
+    expect(actions.at(-1)).toBe('stopped')
+    expect(actions).not.toContain('solve')
+    if (pending !== 'yanks') expect(boundary.query).not.toHaveBeenCalled()
+  }
+)
+
 it('直接覆盖在监督握手前失败仍使用真升级身份还原数据', async () => {
   backend.startForHandoff.mockResolvedValueOnce({ success: false, error: '未能握手' })
   const res = await service.run(version, origin, vi.fn())
@@ -772,14 +813,22 @@ it.each(['first_run', 'full_upgrade'] as const)('成功版本写入后断电可�
   })
 })
 
-it.each([false, true])(
-  '同 SDK 热更仅在两份源码的依赖一致时复用现役环境（约束改变 %s）',
-  async changed => {
+it.each([
+  { changed: false, emptyVersions: false },
+  { changed: true, emptyVersions: false },
+  { changed: false, emptyVersions: true },
+])(
+  '同 SDK 热更仅在两份源码的依赖一致时复用现役环境（约束改变 $changed，版本留空 $emptyVersions）',
+  async ({ changed, emptyVersions }) => {
     current = { version, commit: oldCommit }
     const op = newOperation(version, version, release, false, {})
     op.kind = 'same_sdk_hot_update'
     op.target.originAppVersion = version
     op.baseline.sdkVersion = sdk
+    if (emptyVersions) {
+      op.baseline.sdkVersion = op.target.sdkVersion = ''
+      op.target.pythonVersion = ''
+    }
     writeJson(file, op)
     writeJson(
       path('runtime/candidates/' + op.operationId + '/repo/res/runtime-capabilities.json'),
@@ -804,6 +853,8 @@ it.each([false, true])(
     })
     const original = boundary.input.getMockImplementation()!
     boundary.input.mockImplementation(async (source, request) => {
+      if (request.target.sdkVersion === '' || request.target.pythonVersion === '')
+        return { status: 'error', code: 'INVALID_VERSION' }
       const value = await original(source, request)
       value.solverInput.target.targetSourceCommit = request.target.targetSourceCommit
       value.solverInput.hostDependencies = ['dep']

@@ -82,11 +82,32 @@ export function startupSource(
     source.python = join(previous, 'venv', python)
   return source
 }
+
+// 只取消正在执行的源码命令，交接锁和后续修复仍由启动流程持有。
+async function runSourceCommand(client: RuntimeClient, args: string[], signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  let cancel: (() => void) | undefined
+  try {
+    const result = await client.run(args, {
+      onStarted(control) {
+        cancel = () => control.cancel()
+        if (signal?.aborted) cancel()
+        else signal?.addEventListener('abort', cancel, { once: true })
+      },
+    })
+    signal?.throwIfAborted()
+    return result
+  } finally {
+    if (cancel) signal?.removeEventListener('abort', cancel)
+  }
+}
+
 // 直接覆盖、外部交接及换入续做使用同一份目标工具。已经换入源码时不再访问候选仓库。
 export async function prepareSource(
   config: RuntimeLaunchConfig,
   client: RuntimeClient,
-  op: StartupOperation
+  op: StartupOperation,
+  signal?: AbortSignal
 ) {
   const source = startupSource(config, op.operationId, op.kind)
   if (
@@ -97,14 +118,11 @@ export async function prepareSource(
     const commit = op.target.targetSourceCommit
     if (!commit || !commitPattern.test(commit)) throw new Error('无法确认目标源码提交')
     checked(
-      await client.run([
-        'environment',
-        'ensure',
-        '--tools-for',
-        op.operationId,
-        '--release-commit',
-        commit,
-      ]),
+      await runSourceCommand(
+        client,
+        ['environment', 'ensure', '--tools-for', op.operationId, '--release-commit', commit],
+        signal
+      ),
       'environment.ensure'
     )
   }
@@ -300,6 +318,7 @@ async function inspectStartupSource(
   const current = first
     ? undefined
     : checked(await client.run(['workspace', 'check']), 'workspace.check')
+  signal.throwIfAborted()
   if (
     current &&
     (!current.healthy ||
@@ -325,22 +344,27 @@ async function inspectStartupSource(
     signal.throwIfAborted()
     progress('正在准备目标版本源码')
     const actual = checked(
-      await client.run([
-        'workspace',
-        'stage',
-        '--operation-id',
-        operationId,
-        '--version',
-        target.appVersion,
-        '--release-commit',
-        target.targetSourceCommit,
-      ]),
+      await runSourceCommand(
+        client,
+        [
+          'workspace',
+          'stage',
+          '--operation-id',
+          operationId,
+          '--version',
+          target.appVersion,
+          '--release-commit',
+          target.targetSourceCommit,
+        ],
+        signal
+      ),
       'workspace.stage'
     )
     if (actual.commit !== target.targetSourceCommit || actual.staged !== true)
       throw new Error('下载的源码提交与发行清单不一致')
   }
-  const source = await prepareSource(config, client, op)
+  const source = await prepareSource(config, client, op, signal)
+  signal.throwIfAborted()
   const caps = readJson<Record<string, number>>(
     join(source.stagedSourceRoot ?? source.repoRoot, 'res/runtime-capabilities.json')
   )
@@ -386,13 +410,20 @@ export async function prepareStartupCandidate(
   const { appRoot } = config
   const { target, kind, userDecisions, failureEvidence } = op
   let { operationId } = op
-  // 基线摘要只读取现役环境。先核验仓库再运行 Python，失败时也要等另一项读操作结束。
+  // 摘要失败时中止并行的源码准备和撤包查询，等它们退出后再向上报告原始故障。
+  const abortSource = new AbortController()
+  const sourceSignal = AbortSignal.any([signal, abortSource.signal])
   const [inspection, environment] = await Promise.allSettled([
-    inspectStartupSource(config, client, op, release, signal, progress),
-    kind === 'first_run' ? undefined : environmentDigest(client),
+    inspectStartupSource(config, client, op, release, sourceSignal, progress),
+    kind === 'first_run'
+      ? undefined
+      : environmentDigest(client).catch(error => {
+          abortSource.abort(error)
+          throw error
+        }),
   ])
-  if (inspection.status === 'rejected') throw inspection.reason
   if (environment.status === 'rejected') throw environment.reason
+  if (inspection.status === 'rejected') throw inspection.reason
   const { source, current, staged, metadata, needPresets, first, upgrade, hot } = inspection.value
   const currentDigest = environment.value
   // T02 已读取全部现装发行插件。健康复用不需要构造 T06 输入或分配操作号。
@@ -460,9 +491,9 @@ export async function prepareStartupCandidate(
             includePresets: false,
             target: {
               appVersion: target.appVersion,
-              sdkVersion: target.sdkVersion,
+              sdkVersion: target.sdkVersion || undefined,
               platform: target.platform,
-              pythonVersion: target.pythonVersion,
+              pythonVersion: target.pythonVersion || undefined,
               targetSourceCommit: current?.commit as string,
             },
             excludedVersions: metadata.excludedVersions,
