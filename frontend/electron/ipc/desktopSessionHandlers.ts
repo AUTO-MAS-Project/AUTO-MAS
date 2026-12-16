@@ -10,13 +10,14 @@ import {
   type Rectangle,
 } from 'electron'
 import { join } from 'node:path'
-import { readdir, readFile } from 'node:fs/promises'
-import AdmZip = require('adm-zip')
 import {
   DesktopSessionService,
   type DesktopSessionCloseOutcome,
 } from '../services/desktopSessionService'
 import { beginMainFeature } from '../services/featureAnalytics'
+import { writeDesktopSessionLogBundle } from '../services/desktopSessionLogBundle'
+import { getAppRoot } from '../services/environmentService'
+import { resolveRuntimeDirectories } from '../services/runtime/launchConfig'
 import {
   MAX_DESKTOP_SESSION_TARGETS,
   desktopSessionDetachLabel,
@@ -759,13 +760,26 @@ export function registerDesktopSession(
   )
   ipcMain.handle('desktop-session:export-logs', async event => {
     const window = preview
-    const folder = service.logFolder
-    if (!fromPreview(event) || !window || !folder) return false
+    if (!fromPreview(event) || !window) return false
     const operation = beginMainFeature('diagnostic_export_finished')
     let outcome: 'success' | 'failure' | 'cancelled' = 'failure'
     try {
+      const text = labels()
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'warning',
+        title: text.exportLogs,
+        message: text.exportRawLogsWarning,
+        buttons: [text.confirmContinue, text.cancel],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      })
+      if (response !== 0) {
+        outcome = 'cancelled'
+        return false
+      }
       const { canceled, filePath } = await dialog.showSaveDialog(window, {
-        title: labels().exportLogs,
+        title: text.exportLogs,
         defaultPath: 'auto-mas-desktop-session-logs.zip',
         filters: [{ name: 'ZIP', extensions: ['zip'] }],
       })
@@ -773,14 +787,14 @@ export function registerDesktopSession(
         outcome = 'cancelled'
         return false
       }
-      const zip = new AdmZip()
-      const files = (await readdir(folder, { withFileTypes: true })).filter(
-        file => file.isFile() && /^(host|control)\.log(\.[1-4])?$/.test(file.name)
-      )
-      for (const file of files) zip.addFile(file.name, await readFile(join(folder, file.name)))
-      await zip.writeZipPromise(filePath)
+      const application = getAppRoot()
+      const { appRoot: runtime } = resolveRuntimeDirectories(application)
+      await writeDesktopSessionLogBundle({ application, runtime }, filePath)
       outcome = 'success'
       return true
+    } catch {
+      // 原始文件名、路径和系统 I/O 错误留在导出进程，不随 IPC 错误传播。
+      throw new Error('desktop_session_log_export_failed')
     } finally {
       operation.finish({ outcome, bundle_kind: 'logs', script_type: 'none', incomplete: 'unknown' })
     }

@@ -233,6 +233,7 @@
     "compatibilitySection": "Windows 家庭版兼容性",
     "tryRepair": "尝试修复环境",
     "exportLogs": "导出分身日志",
+    "exportRawLogsWarning": "将原样打包 AUTO-MAS 的日志到本地，不会上传。日志可能包含个人信息，请在分享前检查。",
     "exportLogsFailed": "无法导出分身日志。",
     "authenticationDetail": "Windows 安全事件 4625 · {time} · 状态 {status} / {substatus}",
     "reasons": {
@@ -477,6 +478,7 @@
     "compatibilitySection": "Windows Home compatibility",
     "tryRepair": "Try to repair environment",
     "exportLogs": "Export desktop session logs",
+    "exportRawLogsWarning": "This saves the original AUTO-MAS logs locally without uploading them. Logs may contain personal information. Review them before sharing.",
     "exportLogsFailed": "Could not export desktop session logs.",
     "authenticationDetail": "Windows Security event 4625 · {time} · Status {status} / {substatus}",
     "reasons": {
@@ -721,6 +723,7 @@
     "compatibilitySection": "Windows Home の互換性",
     "tryRepair": "環境の修復を試みる",
     "exportLogs": "デスクトップ分身ログをエクスポート",
+    "exportRawLogsWarning": "AUTO-MAS の元のログをローカルに保存します。アップロードは行いません。個人情報が含まれることがあるため、共有前にご確認ください。",
     "exportLogsFailed": "ログをエクスポートできませんでした。",
     "authenticationDetail": "Windows セキュリティイベント 4625 · {time} · 状態 {status} / {substatus}",
     "reasons": {
@@ -965,6 +968,7 @@
     "compatibilitySection": "Windows 家庭版相容性",
     "tryRepair": "嘗試修復環境",
     "exportLogs": "匯出分身日誌",
+    "exportRawLogsWarning": "將原樣打包 AUTO-MAS 的日誌到本機，不會上傳。日誌可能包含個人資料，請在分享前檢查。",
     "exportLogsFailed": "無法匯出分身日誌。",
     "authenticationDetail": "Windows 安全事件 4625 · {time} · 狀態 {status} / {substatus}",
     "reasons": {
@@ -1209,6 +1213,7 @@
     "compatibilitySection": "Windows Home Kompatibilität",
     "tryRepair": "Versuchen Sie, Umgebung zu reparieren",
     "exportLogs": "Desktop-Sitzungsprotokolle exportieren",
+    "exportRawLogsWarning": "Die Originalprotokolle von AUTO-MAS werden lokal gespeichert und nicht hochgeladen. Sie können personenbezogene Daten enthalten. Prüfe sie vor dem Teilen.",
     "exportLogsFailed": "Desktop-Sitzungsprotokolle können nicht exportiert werden.",
     "authenticationDetail": "Windows-Sicherheitsereignis 4625 · {time} · Status {status} / {substatus}",
     "reasons": {
@@ -1453,6 +1458,7 @@
     "compatibilitySection": "Windows Home Kompatibilitet",
     "tryRepair": "Försök att reparera miljön",
     "exportLogs": "Exportera skrivbordssessionens loggar",
+    "exportRawLogsWarning": "AUTO-MAS ursprungliga loggar sparas lokalt och laddas inte upp. De kan innehålla personuppgifter. Granska dem innan du delar dem.",
     "exportLogsFailed": "Det gick inte att exportera skrivbordssessionens loggar.",
     "authenticationDetail": "Windows Security händelse 4625 · {time} · Status {status} / {substatus}",
     "reasons": {

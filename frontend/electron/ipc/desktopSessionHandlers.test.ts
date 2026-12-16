@@ -1,5 +1,8 @@
 import { EventEmitter } from 'node:events'
-import { resolve } from 'node:path'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import AdmZip = require('adm-zip')
 import { pathToFileURL } from 'node:url'
 import type { BrowserWindow } from 'electron'
 import { beforeEach, expect, it, vi } from 'vite-plus/test'
@@ -25,6 +28,10 @@ const mocks = vi.hoisted(() => ({
   changeWindow: vi.fn(),
   park: vi.fn(async () => true),
   messageBox: vi.fn(),
+  saveDialog: vi.fn(),
+  finishExport: vi.fn(),
+  applicationRoot: '',
+  runtimeRoot: '',
 }))
 
 class TestWindow extends EventEmitter {
@@ -86,13 +93,19 @@ vi.mock('electron', () => ({
     preview = window
     return window
   },
-  dialog: { showMessageBox: mocks.messageBox },
+  dialog: { showMessageBox: mocks.messageBox, showSaveDialog: mocks.saveDialog },
   screen: { getDisplayMatching: () => ({ scaleFactor: 1 }) },
   ipcMain: { handle: mocks.handle, on: mocks.on },
 }))
 vi.mock('../services/analyticsService', () => ({ analyticsService: {} }))
 vi.mock('../services/startupHardware/monitor', () => ({}))
-vi.mock('../services/featureAnalytics', () => ({}))
+vi.mock('../services/featureAnalytics', () => ({
+  beginMainFeature: () => ({ finish: mocks.finishExport }),
+}))
+vi.mock('../services/environmentService', () => ({ getAppRoot: () => mocks.applicationRoot }))
+vi.mock('../services/runtime/launchConfig', () => ({
+  resolveRuntimeDirectories: () => ({ appRoot: mocks.runtimeRoot }),
+}))
 vi.mock('../services/desktopSessionService', () => ({
   DesktopSessionService: class {
     get active() {
@@ -149,6 +162,53 @@ function openPreview(preferences = { minimizeToTray: false }, refresh = vi.fn(()
   invoke(main, 'open', { queueIds: [], resolution: 'primary' })
   return { bridge, main, window: preview! }
 }
+
+it('只有预览窗确认保存后，即使后端未返回日志路径也可导出原始分身日志', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mas-raw-log-ipc-'))
+  const runtimeRoot = join(root, 'runtime')
+  const archive = join(root, 'logs.zip')
+  mocks.applicationRoot = root
+  mocks.runtimeRoot = runtimeRoot
+  // 此测试只模拟原生窗口；真实分身入口仍受 Windows x64 门控。
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
+  const opened = (() => {
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      Object.defineProperty(process, 'arch', { ...arch, value: 'x64' })
+      return openPreview()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      Object.defineProperty(process, 'arch', arch)
+    }
+  })()
+  try {
+    const { main, window } = opened
+    const logs = join(root, 'debug', 'desktop-session')
+    await mkdir(logs, { recursive: true })
+    const bytes = Buffer.from([0x81, 0x00, 0x0d, 0x0a, 0xff])
+    await writeFile(join(logs, 'executor-start.log'), bytes)
+
+    await expect(invoke(main, 'export-logs')).resolves.toBe(false)
+    expect(mocks.messageBox).not.toHaveBeenCalled()
+    mocks.messageBox.mockResolvedValueOnce({ response: 1 })
+    await expect(invoke(window, 'export-logs')).resolves.toBe(false)
+    expect(mocks.saveDialog).not.toHaveBeenCalled()
+
+    mocks.messageBox.mockResolvedValueOnce({ response: 0 })
+    mocks.saveDialog.mockResolvedValueOnce({ canceled: false, filePath: archive })
+    await expect(invoke(window, 'export-logs')).resolves.toBe(true)
+    expect(mocks.messageBox).toHaveBeenLastCalledWith(
+      window,
+      expect.objectContaining({ message: expect.stringContaining('before sharing') })
+    )
+    expect(
+      new AdmZip(await readFile(archive)).getEntry('desktop-session/executor-start.log')?.getData()
+    ).toEqual(bytes)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 it.runIf(process.platform === 'win32' && process.arch === 'x64').each([false, true])(
   '未连接的预览直接关闭 (crashed=%s)',

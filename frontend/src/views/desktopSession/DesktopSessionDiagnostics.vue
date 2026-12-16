@@ -106,14 +106,7 @@ async function exportLogs() {
       show-icon
       :message="t('bootstrap.desktopSession.recheckHint')"
     />
-    <a-button
-      v-if="
-        snapshot?.code === 'environment_recheck_failed' ||
-        snapshot?.code === 'environment_restore_failed' ||
-        snapshot?.code === 'environment_repair_failed'
-      "
-      @click="exportLogs"
-    >
+    <a-button @click="exportLogs">
       {{ t('bootstrap.desktopSession.exportLogs') }}
     </a-button>
     <template v-if="!checking">

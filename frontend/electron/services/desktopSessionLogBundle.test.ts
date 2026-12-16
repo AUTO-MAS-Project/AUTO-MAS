@@ -1,0 +1,130 @@
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { afterEach, beforeEach, expect, it } from 'vite-plus/test'
+import AdmZip = require('adm-zip')
+import { writeDesktopSessionLogBundle } from './desktopSessionLogBundle'
+
+let root: string
+let application: string
+let runtime: string
+let destination: string
+
+async function put(base: string, name: string, data: Buffer | string): Promise<void> {
+  const file = join(base, name)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, data)
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'mas-desktop-logs-'))
+  application = join(root, 'app')
+  runtime = join(root, 'runtime-owner')
+  destination = join(root, 'support.zip')
+})
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true })
+})
+
+it('保留两处根目录中当前日志与轮转的原始字节，不添加配置、转储或其他文件', async () => {
+  const compressed = new AdmZip()
+  compressed.addFile('app.2026-12-16_10-20-30_000001.log', Buffer.from('older app log\n'))
+  const raw = Buffer.from([0xff, 0x00, 0x0d, 0x0a, 0x81])
+  const expected = new Map<string, Buffer>([
+    ['application/app.log', raw],
+    ['application/app.2026-12-16_10-20-30_000001.log.zip', compressed.toBuffer()],
+    ['application/frontend.log', Buffer.from('Electron\r\n')],
+    ['application/frontend.old.log', raw],
+    ['application/frontend-lifecycle.log', raw],
+    ['application/frontend-lifecycle.log.1', raw],
+    ['application/startup-hardware.log.1', raw],
+    ['desktop-session/host.log', raw],
+    ['desktop-session/control.log.2', raw],
+    ['desktop-session/lifecycle.log', raw],
+    ['desktop-session/host-lifecycle.log.1', raw],
+    ['desktop-session/executor-start.log.4', Buffer.concat([Buffer.alloc(600_000, 0x81), raw])],
+    ['runtime/backend-supervise-20261216.log', raw],
+    ['runtime/backend-supervise-20261216.003.log', raw],
+    ['runtime/backend-supervise-attempt-20261216.001.log', raw],
+    ['runtime/m5.log', Buffer.alloc(0)],
+  ])
+  for (const [entry, bytes] of expected) {
+    const [section, name] = entry.split('/')
+    const sourceRoot = section === 'runtime' ? runtime : application
+    await put(sourceRoot, section === 'application' ? 'debug/' + name : 'debug/' + entry, bytes)
+  }
+  await put(application, 'config/Config.json', '{}')
+  await put(application, 'debug/login.env', 'not a log')
+  await put(application, 'debug/desktop-session/host.lock', 'not a log')
+  await put(application, 'debug/desktop-session/pending_reboot_resolved.json', '{}')
+  await put(application, 'debug/desktop-session/crash.dmp', raw)
+  await put(runtime, 'debug/runtime/auth.json', '{}')
+  await put(runtime, 'debug/runtime/other-app.log', 'not a Runtime log')
+  await put(application, 'debug/task/app.log', 'not a direct source')
+  await put(application, 'debug/runtime/backend-supervise-20261216.004.log', 'wrong Runtime root')
+
+  await writeDesktopSessionLogBundle({ application, runtime }, destination)
+
+  const entries = new AdmZip(await readFile(destination)).getEntries()
+  expect(entries.map(entry => entry.entryName).sort()).toEqual([...expected.keys()].sort())
+  for (const entry of entries) {
+    expect(entry.getData().equals(expected.get(entry.entryName)!), entry.entryName).toBe(true)
+  }
+})
+
+it('同一安装根的三个来源各收一次，并记录确实缺失的目录', async () => {
+  runtime = application
+  await put(application, 'debug/app.log', 'app')
+  await put(application, 'debug/runtime/backend-supervise-20261216.log', 'runtime')
+  await writeDesktopSessionLogBundle({ application, runtime }, destination)
+  const zip = new AdmZip(await readFile(destination))
+  expect(
+    zip
+      .getEntries()
+      .map(entry => entry.entryName)
+      .sort()
+  ).toEqual([
+    'application/app.log',
+    'log-export-omissions.json',
+    'runtime/backend-supervise-20261216.log',
+  ])
+  expect(JSON.parse(zip.readAsText('log-export-omissions.json'))).toEqual([
+    { path: 'desktop-session/', reason: 'missing' },
+  ])
+})
+
+it('不跟随跳出数据根的日志目录联接或日志链接', async () => {
+  await put(application, 'debug/app.log', 'allowed')
+  await put(runtime, 'debug/runtime/m5.log', 'also allowed')
+  const outside = join(root, 'unrelated')
+  await put(outside, 'host.log', 'not allowed')
+  await symlink(outside, join(application, 'debug', 'desktop-session'), 'junction')
+  if (process.platform !== 'win32') {
+    await symlink(join(outside, 'host.log'), join(application, 'debug', 'frontend.log'))
+  }
+
+  await writeDesktopSessionLogBundle({ application, runtime }, destination)
+
+  const zip = new AdmZip(await readFile(destination))
+  expect(zip.getEntry('desktop-session/host.log')).toBeNull()
+  expect(zip.getEntry('application/frontend.log')).toBeNull()
+  expect(JSON.parse(zip.readAsText('log-export-omissions.json'))).toContainEqual({
+    path: 'desktop-session/',
+    reason: 'unsafe-path',
+  })
+})
+
+it('没有日志时不产生空包；误把已有轮转选为输出位置不覆盖日志', async () => {
+  await expect(writeDesktopSessionLogBundle({ application, runtime }, destination)).rejects.toThrow(
+    'desktop_session_logs_unavailable'
+  )
+  await expect(access(destination)).rejects.toMatchObject({ code: 'ENOENT' })
+  const archivedName = 'debug/app.2026-12-16_10-20-30_000001.log.zip'
+  await put(application, archivedName, 'keep original')
+  const archived = join(application, archivedName)
+  await expect(writeDesktopSessionLogBundle({ application, runtime }, archived)).rejects.toThrow(
+    'desktop_session_log_destination_is_source'
+  )
+  expect(await readFile(archived, 'utf8')).toBe('keep original')
+})
