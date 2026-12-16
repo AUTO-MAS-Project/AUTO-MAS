@@ -1,6 +1,8 @@
 """退出先经宿主收尾，再由原先的 Runtime 关闭协议提交。"""
 
 import asyncio
+import json
+from queue import SimpleQueue
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -15,7 +17,7 @@ from app.config import config_manager
 from app.core import lifecycle, local_control_auth
 from app.core.change_drain import ChangeConflict, TaskAdmissionClosed, _ChangeGate
 from app.core.ws import protocol
-from app.execution_session import ExecutionSessionManager
+from app.execution_session import ExecutionSessionManager, lifecycle_log
 from app.execution_session.errors import SessionCleanupUnconfirmed
 from app.models.schema import WSFrontendCloseRequestedData
 from app.utils.contracts.power import PowerSignal
@@ -77,8 +79,15 @@ def _client(app, *, host="127.0.0.1"):
 @pytest.mark.asyncio
 async def test_runtime_commit_requires_local_verified_prepare_and_keeps_original_reason(
     quit_system,
+    monkeypatch,
 ):
     s = quit_system
+    queue: SimpleQueue[dict] = SimpleQueue()
+    monkeypatch.setattr(
+        lifecycle_log,
+        "_backend_log",
+        lambda event, **fields: queue.put(dict(event=event, **fields)),
+    )
     assert not {_PREPARE, _PENDING, _CLAIM}.intersection(s.app.openapi()["paths"])
     async with _client(s.app) as client, _client(s.app, host="192.0.2.1") as remote:
         assert (
@@ -131,6 +140,29 @@ async def test_runtime_commit_requires_local_verified_prepare_and_keeps_original
 
     s.teardown.assert_awaited_once()
     assert s.shutdown.exit_reason == "restart" and s.server.should_exit
+    rows = [await asyncio.to_thread(queue.get, True, 2) for _ in range(9)]
+    assert [row["event"] for row in rows] == [
+        "quit_prepare_start",
+        "quit_work_drained",
+        "quit_prepared",
+        "quit_preparation_aborted",
+        "quit_prepare_start",
+        "quit_work_drained",
+        "quit_prepared",
+        "quit_commit",
+        "quit_teardown_ready",
+    ]
+    assert len({row["trace"] for row in rows[:4]}) == 1
+    assert len({row["trace"] for row in rows[4:]}) == 1
+    assert rows[0]["trace"] != rows[4]["trace"]
+    log = json.dumps(rows)
+    for secret in (
+        first["instanceId"],
+        first["preparationId"],
+        second["preparationId"],
+        "quit-test",
+    ):
+        assert secret not in log
 
 
 @pytest.mark.asyncio

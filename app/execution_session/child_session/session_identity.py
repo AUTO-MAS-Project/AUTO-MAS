@@ -8,6 +8,7 @@ from ctypes import wintypes as W
 from dataclasses import dataclass
 
 from ..errors import SessionUnavailable
+from ..lifecycle_log import lifecycle_event
 from ..types import CloseResult, ExecutionSessionTarget, ReadySession
 
 _NOT_FOUND = frozenset({2, 1168, 7022})
@@ -182,20 +183,40 @@ def _wait_for_logoff(
 ) -> CloseResult:
     """只复查原登录，不重新发注销，也不依赖注销中的用户名、域或 SID。"""
     deadline = time.monotonic() + _LOGOFF_CONFIRM_SECONDS
+    lifecycle_event(
+        "wts_logoff_reply",
+        sessionId=session.session_id,
+        acknowledged=logoff_error is None,
+        win32=_winerror(logoff_error),
+    )
     attempts = 0
     query_code = None
     while True:
         attempts += 1
         reason = "close_unverified"
         observation = "query_error"
+        state = None
         try:
             info = _read_session_info(session.session_id)
             if info is None:
+                lifecycle_event(
+                    "wts_logoff_verified",
+                    sessionId=session.session_id,
+                    outcome="session_absent",
+                    attempts=attempts,
+                )
                 return CloseResult(True)
-            number, logon, _ = info
+            number, logon, state = info
             if number == session.session_id and logon > 0:
                 if logon != session.logon_id:
                     # 会话号可能已复用，但新登录不属于本次注销。
+                    lifecycle_event(
+                        "wts_logoff_verified",
+                        sessionId=session.session_id,
+                        outcome="login_replaced",
+                        wtsState=state,
+                        attempts=attempts,
+                    )
                     return CloseResult(True)
                 observation = "same_login"
                 if logoff_error is None:
@@ -209,6 +230,15 @@ def _wait_for_logoff(
         if remaining <= 0:
             from app.utils import get_logger
 
+            lifecycle_event(
+                "wts_logoff_verification_timeout",
+                sessionId=session.session_id,
+                attempts=attempts,
+                observation=observation,
+                wtsState=state,
+                lastQueryWin32=query_code,
+                reason=reason,
+            )
             get_logger("桌面分身").warning(
                 "注销确认超时：检查次数={}，状态={}，注销回执={}，注销 Win32={}，查询 Win32={}",
                 attempts,
@@ -223,9 +253,10 @@ def _wait_for_logoff(
 
 def logoff_ready_session(session: ReadySession) -> CloseResult:
     """只注销已持有的同用户登录，并核实原登录已经结束。"""
+    number = session.session_id
+    lifecycle_event("wts_logoff_check", sessionId=number)
     try:
         parent, child, owner = _context()
-        number = session.session_id
         if (
             session.target.kind != "child_session"
             or number <= 0
@@ -234,15 +265,33 @@ def logoff_ready_session(session: ReadySession) -> CloseResult:
             or owner != session.user_sid
             or session.logon_id <= 0
         ):
+            lifecycle_event(
+                "wts_logoff_skipped", sessionId=number, outcome="identity_rejected"
+            )
             return CloseResult(False, "close_unverified")
-        if not _same_login(_read_login(number), session):
+        current = _read_login(number)
+        if not _same_login(current, session):
+            lifecycle_event(
+                "wts_logoff_skipped",
+                sessionId=number,
+                outcome="session_absent" if current is None else "login_replaced",
+            )
             return CloseResult(True)
         # 预览进程消失后，WTS 子会话关系可能已解除；仍必须确认原登录身份。
         if child not in (None, number):
+            lifecycle_event(
+                "wts_logoff_skipped", sessionId=number, outcome="child_changed"
+            )
             return CloseResult(False, "session_changed")
     except (OSError, RuntimeError) as error:
         from app.utils import get_logger
 
+        lifecycle_event(
+            "wts_logoff_skipped",
+            sessionId=number,
+            outcome="identity_query_failed",
+            win32=_winerror(error),
+        )
         get_logger("桌面分身").warning(
             "注销前无法核对会话身份：Win32={}", _winerror(error)
         )

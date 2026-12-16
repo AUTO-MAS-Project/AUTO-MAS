@@ -16,6 +16,7 @@ from app.execution_session import child_provider as provider
 from app.execution_session import sessions
 from app.execution_session.child_session.provider import ChildSessionProvider
 from app.execution_session.errors import SessionUnavailable
+from app.execution_session.lifecycle_log import lifecycle_scope
 from app.execution_session.temporary import CHILD, launch, preview
 from app.execution_session.types import CloseResult, SessionControlMode
 
@@ -392,21 +393,30 @@ async def shutdown(
     from app.core import TaskManager
     from app.execution_session.errors import SessionConflict
 
-    try:
-        async with ChangeGate.session_operation():
-            if (
-                logoff
-                and source == "window"
-                and (not sessionToken or sessionToken != sessions.close_token(CHILD))
-            ):
-                return CloseResult(False, "session_changed")
-            with sessions.seal(CHILD):
-                provider.cancel_prompt()
-                await TaskManager.stop_session(CHILD)
-                return await sessions.request_close(
-                    CHILD, mode="logoff" if logoff else "disconnect", force=True
-                )
-    except TaskAdmissionClosed as error:
-        return CloseResult(False, error.reason)
-    except SessionConflict as error:
-        return CloseResult(False, str(error) or "session_closing")
+    with lifecycle_scope(
+        "preview_close" if source == "window" else "manual_close"
+    ) as trace:
+        trace.emit("session_close_requested", logoff=logoff)
+        try:
+            async with ChangeGate.session_operation():
+                if (
+                    logoff
+                    and source == "window"
+                    and (
+                        not sessionToken or sessionToken != sessions.close_token(CHILD)
+                    )
+                ):
+                    trace.emit("session_close_rejected", reason="session_changed")
+                    return CloseResult(False, "session_changed")
+                with sessions.seal(CHILD):
+                    provider.cancel_prompt()
+                    await TaskManager.stop_session(CHILD)
+                    return await sessions.request_close(
+                        CHILD, mode="logoff" if logoff else "disconnect", force=True
+                    )
+        except TaskAdmissionClosed as error:
+            trace.emit("session_close_rejected", reason="task_admission_closed")
+            return CloseResult(False, error.reason)
+        except SessionConflict as error:
+            trace.emit("session_close_rejected", reason="session_conflict")
+            return CloseResult(False, str(error) or "session_closing")

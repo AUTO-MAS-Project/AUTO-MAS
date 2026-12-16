@@ -49,6 +49,11 @@ from app.execution_session.child_session.system_diagnostics import SystemDiagnos
 from app.execution_session.child_session.target import DesktopProcessTarget
 from app.execution_session.child_session.viewer import RdpViewer
 from app.execution_session.errors import SessionUnavailable
+from app.execution_session.lifecycle_log import (
+    LifecycleFile,
+    post_lifecycle_log,
+    start_lifecycle_logging,
+)
 from app.execution_session.types import AuthMode, ExecutionSessionSpec, ReadySession
 from app.utils.windows.host import IS_ELEVATED
 
@@ -156,6 +161,13 @@ class Host:
         path = root / "debug" / "desktop-session" / "host.log"
         path.parent.mkdir(parents=True, exist_ok=True)
         self.log = DesktopLog(path, correlation=self.correlation, role="host")
+        self.lifecycle_log = LifecycleFile(
+            path.with_name("host-lifecycle.log"),
+            correlation=self.correlation,
+            role="host",
+            hostPid=os.getpid(),
+        )
+        start_lifecycle_logging()
         self.system = SystemDiagnostics(self.log)
         self.next_diagnostics = 0.0
 
@@ -583,9 +595,23 @@ class Host:
             command = self.commands.get_nowait()
             self._request_id = command.get("requestId")
             action = command.get("action")
-            trace = action in ("check", "connect", "repair", "close")
-            if trace:
-                self.log("command_start", action=action)
+            snapshot = action in ("check", "connect", "repair", "close")
+            supplemental_trace = action in ("abort", "detach")
+            fields = {}
+            request_id = self._request_id
+            if (
+                action in ("abort", "close", "detach")
+                and isinstance(request_id, str)
+                and len(request_id) == 32
+                and all(c in "0123456789abcdef" for c in request_id)
+            ):
+                fields["requestId"] = request_id
+            if snapshot:
+                self.log("command_start", action=action, **fields)
+            elif supplemental_trace:
+                post_lifecycle_log(
+                    self.lifecycle_log, "command_start", action=action, **fields
+                )
             try:
                 self.command(command)
             except credentials.CredentialError as exc:
@@ -630,9 +656,13 @@ class Host:
                     self.report("state", state="disconnected", code="logoff_failed")
             finally:
                 self._request_id = None
-                if trace:
-                    self.log("command_end", action=action)
+                if snapshot:
+                    self.log("command_end", action=action, **fields)
                     self.system.request(action, self.session_id)
+                elif supplemental_trace:
+                    post_lifecycle_log(
+                        self.lifecycle_log, "command_end", action=action, **fields
+                    )
         if self.startup_guard:
             self.startup_guard.tick()
         if self.dead:

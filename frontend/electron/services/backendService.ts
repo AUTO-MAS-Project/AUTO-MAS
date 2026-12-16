@@ -45,6 +45,7 @@ import {
   resolveRuntimeLaunchConfig,
 } from './runtime'
 import { resolveRuntimeTargetVersion, toRuntimeVersion } from './runtimeInitializationService'
+import { RuntimeLifecycleLog } from './runtimeLifecycleLog'
 
 import { getLogger } from './logger'
 import { observeMainOperation, recordMainCount, recordMainDuration } from './sentry'
@@ -199,6 +200,7 @@ export class BackendService {
   private runtimeHandle: RuntimeSuperviseHandle | null = null
   private runtimeGeneration: symbol | null = null
   private latestSuperviseAttempt?: symbol
+  private superviseLogSequence = 0
   private reapedBackendAttempt?: symbol
   private localWindowExit = false
   private automaticExitCancellation?: AbortController
@@ -214,9 +216,12 @@ export class BackendService {
   private runtimeUpdateFlight: Promise<RuntimeBackendUpdateCheck> | null = null
   private runtimeUpdateReady: RuntimeBackendUpdateCheck | null = null
   private readonly runtimeClients = new Set<RuntimeClient>()
+  private readonly runtimeLifecycle: RuntimeLifecycleLog
 
   private analyticsRuntimeMode: AnalyticsRuntimeMode = 'unknown'
-  constructor(private readonly appRoot: string) {}
+  constructor(private readonly appRoot: string) {
+    this.runtimeLifecycle = new RuntimeLifecycleLog(appRoot)
+  }
 
   private get applicationClosing(): boolean {
     return (
@@ -292,8 +297,20 @@ export class BackendService {
     { rejectForced = true }: { rejectForced?: boolean } = {}
   ) {
     if (!handle.capabilities.includes('stdin.shutdown')) throw new Error('Runtime 不支持受控关闭')
+    const started = performance.now()
+    this.runtimeLifecycle.record('shutdown_requested', { runtimePid: handle.pid, rejectForced })
     const stopped = await handle.shutdown({ timeoutMs: RUNTIME_SHUTDOWN_TIMEOUT_MS })
-    if (!stopped.success || stopped.exitCode !== 0 || stopped.protocolErrors.length)
+    const confirmedResult =
+      stopped.success && stopped.exitCode === 0 && !stopped.protocolErrors.length
+    this.runtimeLifecycle.record('shutdown_result', {
+      runtimePid: handle.pid,
+      confirmedResult,
+      exitCode: stopped.exitCode,
+      protocolErrors: stopped.protocolErrors.length,
+      forced: stopped.warnings.some(warning => warning.code === 'BACKEND_FORCE_TERMINATED'),
+      elapsedMs: Math.round(performance.now() - started),
+    })
+    if (!confirmedResult)
       throw new OperationFailure(
         stopped.code,
         'backend.shutdown',
@@ -646,6 +663,7 @@ export class BackendService {
       resolveReady = (baseUrl, deferred) => resolve({ baseUrl, deferred })
     })
     const child: ManagedBackendObservation = { observedLaunch: false }
+    const diagnosticAttempt = ++this.superviseLogSequence
 
     let handle: RuntimeSuperviseHandle
     const superviseStartedAt = performance.now()
@@ -689,6 +707,13 @@ export class BackendService {
                 running && typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0
                   ? pid
                   : undefined
+              this.runtimeLifecycle.record('backend_state', {
+                attempt: diagnosticAttempt,
+                state: restarting ? 'restarting' : starting ? 'starting' : 'running',
+                managedRootPid: child.pid,
+                previousManagedRootPid: child.restartingFromPid,
+                activationPending: running && event.details.startupActivation === 'pending',
+              })
             }
           } else if (
             child.restartingFromPid !== undefined &&
@@ -713,10 +738,20 @@ export class BackendService {
           resolveReady(baseUrl, event.details.startupActivation === 'pending')
         },
       })
+      this.runtimeLifecycle.record('supervise_connected', {
+        attempt: diagnosticAttempt,
+        runtimePid: handle.pid,
+        elapsedMs: Math.round(performance.now() - superviseStartedAt),
+      })
       logger.info(
         `[启动计时] 桌面/Runtime 监督握手，阶段 ${(performance.now() - superviseStartedAt).toFixed(1)} ms`
       )
     } catch (error) {
+      this.runtimeLifecycle.record('supervise_failed', {
+        attempt: diagnosticAttempt,
+        sawBackendLaunch: child.observedLaunch,
+        elapsedMs: Math.round(performance.now() - superviseStartedAt),
+      })
       // RUNTIME_NOT_FOUND 来自本地可执行文件不存在或 spawn 的 ENOENT；
       // 其他握手错误不证明没有启动后端。
       if (
@@ -955,8 +990,12 @@ export class BackendService {
     let timer: NodeJS.Timeout | undefined
     let queryTimer: NodeJS.Timeout | undefined
     let activation: 'pending' | 'active'
+    let outcome = 'send_failed'
+    const started = performance.now()
+    this.runtimeLifecycle.record('activation_requested', { runtimePid: handle.pid, command })
     try {
       handle.sendControl(command)
+      outcome = 'unconfirmed'
       if (command === 'activate')
         queryTimer = setTimeout(() => {
           if (!this.runtimeStopping) handle.status()
@@ -964,20 +1003,34 @@ export class BackendService {
       activation = await Promise.race([
         activated,
         handle.closed.then(() => {
+          outcome = 'runtime_closed'
           throw new Error('Runtime 在业务放行确认前结束')
         }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
-            () => reject(new Error('自动业务放行确认超时')),
+            () => {
+              outcome = 'timeout'
+              reject(new Error('自动业务放行确认超时'))
+            },
             command === 'activate' ? 10_000 : 5_000
           )
         }),
       ])
-      if (this.runtimeStopping || this.runtimeHandle !== handle) throw new Error('后端正在关闭')
+      if (this.runtimeStopping || this.runtimeHandle !== handle) {
+        outcome = 'owner_changed_or_stopping'
+        throw new Error('后端正在关闭')
+      }
+      outcome = activation
     } finally {
       unsubscribe()
       if (timer) clearTimeout(timer)
       if (queryTimer) clearTimeout(queryTimer)
+      this.runtimeLifecycle.record('activation_result', {
+        runtimePid: handle.pid,
+        command,
+        outcome,
+        elapsedMs: Math.round(performance.now() - started),
+      })
     }
     if (activation === 'pending') await this.confirmAutomaticWork(handle, 'activate')
   }
@@ -1119,6 +1172,7 @@ export class BackendService {
 
     const onFinished = (): void => {
       if (this.runtimeHandle !== handle) return
+      this.runtimeLifecycle.record('supervisor_closed', { runtimePid: handle.pid })
       logger.info('Runtime 监督进程已结束，清理后端运行状态')
       this.clearRuntimeState(handle)
     }
@@ -1187,6 +1241,13 @@ export class BackendService {
         ) {
           // Runtime 已等待本次最新子进程退出；新代次必须重新询问用户。
           this.reapedBackendAttempt = generation
+          this.runtimeLifecycle.record('backend_exit_verified', {
+            runtimePid: handle.pid,
+            managedRootPid: runningChildExited ? child.pid : child.restartingFromPid,
+            outcome: runningChildExited ? 'child_exited' : 'restart_failed_before_spawn',
+            managedRootExitCode: exitCode,
+            runtimeExitCode: outcome.exitCode,
+          })
         } else if (
           !child.observedLaunch &&
           pid === undefined &&
@@ -1474,6 +1535,13 @@ export class BackendService {
   ) {
     if (!handle.capabilities.includes('stdin.shutdown')) throw new Error('Runtime 不支持受控关闭')
     let receipt: ApplicationExitReceipt | undefined
+    const started = performance.now()
+    let phase = automatic ? 'claim' : 'prepare'
+    this.runtimeLifecycle.record('exit_preflight_requested', {
+      runtimePid: handle.pid,
+      reason,
+      phase,
+    })
     try {
       if (automatic) {
         if (!(await claimApplicationExit(endpoint, automatic)))
@@ -1482,14 +1550,33 @@ export class BackendService {
       } else {
         receipt = await prepareApplicationExit(endpoint, reason)
       }
+      this.runtimeLifecycle.record('exit_preflight_confirmed', {
+        runtimePid: handle.pid,
+        reason,
+        phase,
+      })
+      phase = 'verify_owner'
       if (this.runtimeHandle !== handle) throw new Error('退出预检期间后端已变化')
+      phase = 'shutdown'
       const stopped = await this.shutdownForHandoff(handle)
       this.preparedBackendStopped = true
+      this.runtimeLifecycle.record('prepared_exit_stopped', {
+        runtimePid: handle.pid,
+        reason,
+        elapsedMs: Math.round(performance.now() - started),
+      })
       return stopped
     } catch (error) {
+      this.runtimeLifecycle.record('prepared_exit_failed', {
+        runtimePid: handle.pid,
+        reason,
+        phase,
+        elapsedMs: Math.round(performance.now() - started),
+      })
       if (receipt && this.runtimeHandle === handle) {
         try {
           await abortApplicationExit(endpoint, reason, receipt)
+          this.runtimeLifecycle.record('exit_preflight_aborted', { runtimePid: handle.pid, reason })
         } catch {
           logger.warn('未确认撤销本次后端退出预检')
         }

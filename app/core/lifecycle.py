@@ -30,6 +30,12 @@ from uuid import uuid4
 from app.core.change_drain import ActiveChange, ChangeConflict, ChangeGate
 from app.core.local_control_auth import control_enabled
 from app.execution_session.errors import SessionUnavailable
+from app.execution_session.lifecycle_log import (
+    LifecycleTrace,
+    lifecycle_event,
+    start_lifecycle_logging,
+    use_lifecycle_trace,
+)
 from app.utils import get_logger, is_supervised
 
 logger = get_logger("生命周期")
@@ -69,6 +75,7 @@ class _ShutdownCoordinator:
     """
 
     def __init__(self) -> None:
+        start_lifecycle_logging()
         self._teardown: Optional[Teardown] = None
         self._lock = asyncio.Lock()
         self._done = False
@@ -77,6 +84,7 @@ class _ShutdownCoordinator:
         self._prepare_task: asyncio.Task[PreparedQuit] | None = None
         self._preparing: tuple[ExitReason, bool] | None = None
         self._prepared: PreparedQuit | None = None
+        self._quit_trace: LifecycleTrace | None = None
         self._handoff_deadline: asyncio.TimerHandle | None = None
         self._owner_intent: PreparedQuit | None = None
         self._owner_claimed = False
@@ -150,18 +158,42 @@ class _ShutdownCoordinator:
         from app.core import Power, TaskManager
         from app.execution_session import child_provider, sessions
 
+        trace = LifecycleTrace("application_exit")
+        trace.emit(
+            "quit_prepare_start",
+            reason=reason,
+            backendInitiated=backend_initiated,
+            keepPower=keep_power,
+        )
+        phase = "cancel_triggers"
         try:
             async with asyncio.timeout(_PREPARE_TIMEOUT):
                 Power.clear_pending_signal()
                 config_manager.cancel_active_triggers()
                 child_provider.cancel_prompt()
                 # 发出关机/退出意图的倒计时本身不能被这一轮停止流程回等。
+                phase = "stop_tasks"
                 await asyncio.shield(TaskManager.begin_stop_all(keep_power=keep_power))
+                phase = "drain_changes"
                 while not ChangeGate.quit_work_drained:
                     await asyncio.sleep(0.05)
-                await sessions.shutdown()
+                phase = "close_sessions"
+                trace.emit("quit_work_drained")
+                with use_lifecycle_trace(trace):
+                    await sessions.shutdown()
         except BaseException as error:
             ChangeGate.abort_quit()
+            trace.emit(
+                "quit_prepare_failed",
+                phase=phase,
+                outcome="timeout"
+                if isinstance(error, TimeoutError)
+                else "session_close_unverified"
+                if isinstance(error, SessionUnavailable)
+                else "cancelled"
+                if isinstance(error, asyncio.CancelledError)
+                else "error",
+            )
             if isinstance(error, TimeoutError):
                 raise ChangeConflict("quit_timeout", "等待退出前收尾超时") from error
             if isinstance(error, SessionUnavailable):
@@ -181,7 +213,9 @@ class _ShutdownCoordinator:
             reason, ChangeGate.instance_id, uuid4().hex, backend_initiated
         )
         self._prepared = prepared
+        self._quit_trace = trace
         self._arm_deadline(prepared, _HANDOFF_TIMEOUT)
+        trace.emit("quit_prepared")
         return prepared
 
     def _arm_deadline(self, prepared: PreparedQuit, seconds: float) -> None:
@@ -216,6 +250,8 @@ class _ShutdownCoordinator:
             or not prepared.matches(reason, instance_id, preparation_id)
         ):
             return False
+        if self._quit_trace:
+            self._quit_trace.emit("quit_preparation_aborted")
         self._clear_prepared()
         ChangeGate.abort_quit()
         return True
@@ -225,6 +261,7 @@ class _ShutdownCoordinator:
             self._handoff_deadline.cancel()
             self._handoff_deadline = None
         self._prepared = None
+        self._quit_trace = None
         self._owner_intent = None
         self._owner_claimed = False
         if self._owner_notice is not None:
@@ -250,6 +287,8 @@ class _ShutdownCoordinator:
             return False
         if not self._owner_claimed:
             self._owner_claimed = True
+            if self._quit_trace:
+                self._quit_trace.emit("quit_claimed")
             # 确认一次，允许监督器完成原有停止协议；同一回执重试不延长等待。
             self._arm_deadline(prepared, _CLAIM_TIMEOUT)
         return True
@@ -263,6 +302,8 @@ class _ShutdownCoordinator:
             if self._owner_intent is not None:
                 return
             self._owner_intent = prepared
+            if self._quit_trace:
+                self._quit_trace.emit("quit_handoff_available")
             # 展示连接不能让原倒计时占用继续存在，也不能撤回已交给主进程的意图。
             self._owner_notice = asyncio.create_task(
                 self._send_owner_notice(prepared.reason), name="application-quit-notice"
@@ -281,7 +322,17 @@ class _ShutdownCoordinator:
     ) -> bool:
         if self._exit_reason is None:
             self.check_prepared(prepared)
-        accepted = self._schedule_exit(prepared.reason, notify_frontend=notify_frontend)
+        trace = self._quit_trace
+        if trace is not None:
+            with use_lifecycle_trace(trace):
+                accepted = self._schedule_exit(
+                    prepared.reason, notify_frontend=notify_frontend
+                )
+            trace.emit("quit_commit", accepted=accepted)
+        else:
+            accepted = self._schedule_exit(
+                prepared.reason, notify_frontend=notify_frontend
+            )
         if accepted:
             self._clear_prepared()
         return accepted
@@ -400,6 +451,7 @@ class _ShutdownCoordinator:
                 await self._notify_frontend(reason)
             await self.run_teardown()
         await Publisher.send(id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY)
+        lifecycle_event("quit_teardown_ready")
         if reason is not None and Config.server is not None:
             Config.server.should_exit = True
 

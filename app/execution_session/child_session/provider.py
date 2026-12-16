@@ -5,13 +5,14 @@ import json
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any, ClassVar, Literal, TypedDict
 from uuid import uuid4
 
 from ..errors import SessionCleanupUnconfirmed, SessionUnavailable
+from ..lifecycle_log import lifecycle_event, lifecycle_scope
 from ..provider import WorkerHandle
 from ..types import (
     AuthMode,
@@ -47,6 +48,7 @@ _AUTH_RETRY_CODES = frozenset(
         "credssp_login_failed",
     }
 )
+_CLOSE_COMMANDS = frozenset({"abort", "close", "detach"})
 
 
 class ChildSessionProvider:
@@ -111,11 +113,33 @@ class ChildSessionProvider:
             asyncio.get_running_loop().create_future()
         )
         self._pending[request_id] = (event, future)
-        try:
-            await self.send(action, requestId=request_id, **options)
-            return await future
-        finally:
-            self._pending.pop(request_id, None)
+        with (
+            lifecycle_scope("preview_host")
+            if action in _CLOSE_COMMANDS
+            else nullcontext()
+        ) as trace:
+            if trace:
+                trace.emit(
+                    "host_close_command_begin",
+                    action=action,
+                    requestId=request_id,
+                    hostPid=getattr(self.host, "pid", None),
+                )
+            replied = False
+            try:
+                await self.send(action, requestId=request_id, **options)
+                response = await future
+                replied = True
+                return response
+            finally:
+                self._pending.pop(request_id, None)
+                if trace:
+                    trace.emit(
+                        "host_close_command_end",
+                        action=action,
+                        requestId=request_id,
+                        outcome="reply_received" if replied else "no_expected_reply",
+                    )
 
     def _fail_pending(self, code: str = "host_unavailable") -> None:
         pending = list(self._pending.values())
@@ -272,8 +296,16 @@ class ChildSessionProvider:
             async with asyncio.timeout(8):
                 await host.wait()
         except TimeoutError:
+            lifecycle_event(
+                "preview_host_wait_timeout", hostPid=getattr(host, "pid", None)
+            )
             host.kill()
             await host.wait()
+        lifecycle_event(
+            "preview_host_ended",
+            hostPid=getattr(host, "pid", None),
+            exitCode=getattr(host, "returncode", None),
+        )
         if self.reader:
             await asyncio.gather(self.reader, return_exceptions=True)
         self.reader = None
@@ -514,17 +546,20 @@ class ChildSessionProvider:
                             raise SessionUnavailable(
                                 event.get("code", "host_unavailable")
                             )
+                        lifecycle_event("host_preview_release", confirmed=True)
                 except (TimeoutError, SessionUnavailable, OSError) as error:
                     from app.utils import get_logger
 
+                    lifecycle_event("host_preview_release", confirmed=False)
                     get_logger("桌面分身").warning(
                         "分身宿主未确认断开，释放受本进程托管的预览：{}",
                         type(error).__name__,
                     )
             await self._shutdown()
             # 仅释放预览不等于注销，包括宿主已死、客户端断开、没有窗口等路径。
-            return (
-                await asyncio.to_thread(logoff_ready_session, session)
-                if mode == "logoff"
-                else CloseResult(True)
+            if mode == "logoff":
+                return await asyncio.to_thread(logoff_ready_session, session)
+            lifecycle_event(
+                "session_logoff_not_requested", sessionId=session.session_id
             )
+            return CloseResult(True)

@@ -47,6 +47,32 @@ const appState = vi.hoisted(() => ({ isPackaged: false, appPath: '', userData: '
 const metadataNetwork = vi.hoisted(() => ({ fetch: vi.fn(), setProxy: vi.fn() }))
 const ipcHandlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>())
 const logWarning = vi.hoisted(() => vi.fn())
+const lifecycleAppend = vi.hoisted(() => vi.fn<(path: string, rows: string) => Promise<void>>())
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    mkdir: (...args: Parameters<typeof fs.mkdir>) => {
+      const [path] = args
+      // Keep the diagnostic-only fixture virtual: a queued mkdir must not race rmSync below.
+      return typeof path === 'string' && /[/\\]auto-mas-backend-[^/\\]+[/\\]debug$/.test(path)
+        ? Promise.resolve(undefined)
+        : fs.mkdir(...args)
+    },
+    lstat: (...args: Parameters<typeof fs.lstat>) => {
+      const [path] = args
+      return typeof path === 'string' && path.endsWith('frontend-lifecycle.log')
+        ? Promise.reject(Object.assign(new Error('virtual lifecycle log'), { code: 'ENOENT' }))
+        : fs.lstat(...args)
+    },
+    appendFile: (...args: Parameters<typeof fs.appendFile>) => {
+      const [path, rows] = args
+      return typeof path === 'string' && path.endsWith('frontend-lifecycle.log')
+        ? lifecycleAppend(path, String(rows))
+        : fs.appendFile(...args)
+    },
+  }
+})
 vi.mock('electron', () => ({
   session: { fromPartition: () => metadataNetwork },
   ipcMain: {
@@ -279,6 +305,13 @@ async function passManagedPreparation(offset = 0, installedVersion?: string): Pr
 
 const fetchMock = vi.fn()
 
+function lifecycleRows() {
+  const filename = join(appRoot, 'debug', 'frontend-lifecycle.log')
+  return lifecycleAppend.mock.calls
+    .filter(([path]) => path === filename)
+    .flatMap(([, rows]) => rows.trimEnd().split('\n'))
+}
+
 beforeEach(() => {
   appState.isPackaged = false
   appRoot = mkdtempSync(join(tmpdir(), 'auto-mas-backend-'))
@@ -292,6 +325,7 @@ beforeEach(() => {
   vi.stubEnv('AUTO_MAS_HTTP_PORT', undefined)
   fetchMock.mockReset()
   logWarning.mockClear()
+  lifecycleAppend.mockReset().mockResolvedValue(undefined)
   // 各用例显式构造宿主环境，验证应用环境不会被继承值覆盖。
   delete process.env.AUTO_MAS_ENV
   // 就绪时的后端版本由健康接口给出。
@@ -664,12 +698,19 @@ describe('Runtime 启动与退出', () => {
     else runtime.close(scenario === 'wrong-supervisor-exit-code' ? 50 : 60)
     if (scenario === 'verified-preflight') {
       await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
+      await vi.waitFor(() => expect(lifecycleRows().join('\n')).toContain('backend_exit_verified'))
+      const line = lifecycleRows().find(message => message.includes('backend_exit_verified'))
+      expect(line).toContain('"outcome":"restart_failed_before_spawn"')
+      expect(line).toContain('"managedRootPid":9001')
+      expect(line).toContain('"managedRootExitCode":1')
+      expect(line).not.toContain(operationId)
       fetchMock.mockClear()
       expect(service.reserveLocalWindowExit(service.localWindowExitProof()!)).toBe(true)
       expect(fetchMock).not.toHaveBeenCalled()
     } else {
       await new Promise<void>(resolve => setImmediate(resolve))
       expect(service.localWindowExitProof()).toBeUndefined()
+      expect(lifecycleRows().join('\n')).not.toContain('backend_exit_verified')
     }
     expect(runtime.stdin.chunks).toHaveLength(0)
     expect(spawnMock).toHaveBeenCalledTimes(3)
@@ -860,6 +901,47 @@ describe('Runtime 启动与退出', () => {
     await expect(service.startBackend()).resolves.toMatchObject({ success: false })
     expect(spawnMock).toHaveBeenCalledTimes(2)
     expect(killAllMock).not.toHaveBeenCalled()
+  })
+
+  it('退出预检已确认时日志写入挂起也不耽误 Runtime shutdown', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    const file = Promise.withResolvers<void>()
+    lifecycleAppend.mockImplementation(async (_, rows) => {
+      if (rows.includes('"event":"exit_preflight_requested"')) await file.promise
+    })
+    const receipt = Promise.withResolvers<Response>()
+    fetchMock.mockReturnValueOnce(receipt.promise)
+    try {
+      const quitting = service.stopBackendForApplicationExit('normal')
+      await vi.waitFor(() =>
+        expect(lifecycleRows().join('\n')).toContain('exit_preflight_requested')
+      )
+      expect(child.stdin.chunks).toHaveLength(0)
+      receipt.resolve(
+        Response.json({
+          prepared: true,
+          instanceId: 'private-instance',
+          preparationId: 'private-receipt',
+        })
+      )
+      await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+      expect(JSON.parse(child.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+      child.stdout.feed(stoppedResultLine)
+      child.close(0)
+      await expect(quitting).resolves.toEqual({ success: true })
+      expect(lifecycleRows().join('\n')).not.toContain('prepared_exit_stopped')
+    } finally {
+      file.resolve()
+      receipt.resolve(Response.json({ prepared: false }))
+      if (child.exitCode === null) child.close(0)
+    }
+    await vi.waitFor(() => expect(lifecycleRows().join('\n')).toContain('prepared_exit_stopped'))
+    expect(lifecycleRows().join('\n')).not.toMatch(/private-(instance|receipt)/)
   })
 
   it.each([true, false])(
@@ -1813,6 +1895,11 @@ describe('关闭时收口仍在运行的 Runtime 命令', () => {
           )
           await vi.advanceTimersByTimeAsync(10_000)
           expect(await work).toMatchObject({ success: false, code: 'BACKEND_ACTIVATION_UNKNOWN' })
+          await vi.waitFor(() => expect(lifecycleRows().join('\n')).toContain('activation_result'))
+          const entry = lifecycleRows().find(message => message.includes('activation_result'))
+          expect(entry).toContain('"command":"activate","outcome":"timeout"')
+          expect(entry).not.toContain('127.0.0.1')
+          expect(entry).not.toContain(operationId)
           const retry = service.getBackendService().startBackend()
           await vi.advanceTimersByTimeAsync(5_000)
           expect(await retry).toMatchObject({ success: false, code: 'BACKEND_ACTIVATION_UNKNOWN' })

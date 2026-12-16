@@ -16,6 +16,7 @@ from .errors import (
     SessionUnavailable,
     SessionUnsupported,
 )
+from .lifecycle_log import close_reason, lifecycle_event, lifecycle_scope
 from .provider import ExecutionSessionProvider, WorkerHandle
 from .types import (
     CloseMode,
@@ -431,7 +432,8 @@ class ExecutionSessionManager:
         for_idle: bool = False,
     ) -> None:
         slot.closing_for_idle = for_idle
-        slot.closing = asyncio.create_task(self._close(target, slot, force, mode))
+        with lifecycle_scope("idle_reclaim" if for_idle else "session_close"):
+            slot.closing = asyncio.create_task(self._close(target, slot, force, mode))
 
     async def settle_idle(self) -> None:
         for target, slot in list(self._slots.items()):
@@ -502,26 +504,49 @@ class ExecutionSessionManager:
         # 此包也由 pythonw 执行器导入；日志只能在宿主实际收尾时初始化。
         from app.utils import get_logger
 
+        phase = "wait_for_idle"
         try:
+            lifecycle_event(
+                "session_close_begin",
+                target=target.kind,
+                generation=slot.generation,
+                taskHolders=slot.task_holders,
+            )
             if slot.idle:
                 slot.idle.cancel()
                 slot.idle = None
             await slot.drained.wait()
+            phase = "resolve_session"
             try:
                 session = await slot.ready
             except SessionCleanupUnconfirmed as error:
                 slot.unavailable = True
                 if error.is_gone and await asyncio.to_thread(error.is_gone):
                     del self._slots[target]
+                    lifecycle_event("session_close_result", outcome="opening_gone")
                     return CloseResult(True)
+                lifecycle_event("session_close_result", outcome="opening_unverified")
                 return CloseResult(False, str(error) or "close_unverified")
             except (Exception, asyncio.CancelledError):
                 del self._slots[target]
+                lifecycle_event("session_close_result", outcome="opening_ended")
                 return CloseResult(True)
             if slot.closing_for_idle and self._planned[target]:
+                lifecycle_event("session_close_result", outcome="work_pending")
                 return CloseResult(False, "work_pending")
             if mode is None:
                 mode = "logoff" if slot.control_mode == "mas" else "disconnect"
+            phase = "close_provider"
+            lifecycle_event(
+                "session_close_plan",
+                target=target.kind,
+                generation=slot.generation,
+                sessionId=session.session_id,
+                controlMode=slot.control_mode,
+                mode=mode,
+                force=force,
+                adopted=session.adopted,
+            )
             result = await slot.provider.request_close(session, mode=mode, force=force)
             if result.closed:
                 del self._slots[target]
@@ -529,9 +554,18 @@ class ExecutionSessionManager:
                 # 保留此登录以便退出时重新核对；不把新任务派回收尾失败的会话。
                 slot.unavailable = True
                 get_logger("执行会话").warning("执行会话注销未确认：{}", result.reason)
+            lifecycle_event(
+                "session_close_result",
+                generation=slot.generation,
+                sessionId=session.session_id,
+                mode=mode,
+                outcome="closed" if result.closed else "unconfirmed",
+                reason=close_reason(result.reason),
+            )
             return result
         except Exception:
             slot.unavailable = True
+            lifecycle_event("session_close_result", outcome="error", phase=phase)
             get_logger("执行会话").exception("关闭执行会话失败")
             return CloseResult(False, "close_unverified")
         finally:
