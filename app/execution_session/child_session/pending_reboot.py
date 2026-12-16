@@ -608,7 +608,9 @@ def valid_record_id(value: str) -> bool:
     return _IDENTIFIER.fullmatch(value) is not None
 
 
-def remember_resolved(root: Path, record: Record) -> bool:
+def remember_resolved(
+    root: Path, record: Record, *, on_recorded: Callable[[], None] | None = None
+) -> bool:
     """记录已通过的重启后复查；之后仍由实时环境检测决定能否连接。"""
     from app.utils.common.io import atomic_write
 
@@ -619,9 +621,12 @@ def remember_resolved(root: Path, record: Record) -> bool:
             return True
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(path, resolved.encode())
-        return is_resolved(root, record)
+        observed = is_resolved(root, record)
     except OSError:
         return False
+    if observed and on_recorded is not None:
+        on_recorded()
+    return observed
 
 
 def undo(

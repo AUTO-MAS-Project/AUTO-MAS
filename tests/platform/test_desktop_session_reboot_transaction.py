@@ -267,8 +267,9 @@ def test_boot_state_ignores_local_file_and_requires_fresh_checks_after_reboot(
     record = pending.save("lsm_access_denied", _PLAN, (_LOCAL_RDP,), {})
     recorded = []
 
-    def remember(_, item):
+    def remember(_, item, *, on_recorded):
         recorded.append(item.recordId)
+        on_recorded()
         return True
 
     monkeypatch.setattr(pending, "remember_resolved", remember)
@@ -676,8 +677,14 @@ def test_failed_non_elevated_receipt_is_reported_and_retried(helper, tmp_path):
     del store[pending._BOOT, "BootToken"]
     blocked = tmp_path / "config"
     blocked.write_bytes(b"not a directory")
+    events = []
+
+    def log(event, **fields):
+        events.append((event, fields))
+
     checks = [_POLICY]
-    assert repair.pending_status(tmp_path, checks) is None
+    assert repair.pending_status(tmp_path, checks, log) is None
+    assert not events
     assert checks[-1][
         "code"
     ] == "reboot_receipt_failed" and not pending.failed_required(checks)
@@ -686,5 +693,90 @@ def test_failed_non_elevated_receipt_is_reported_and_retried(helper, tmp_path):
         and pending.load_record() == record
     )
     blocked.unlink()
-    assert repair.pending_status(tmp_path, [_POLICY]) is None
+    assert repair.pending_status(tmp_path, [_POLICY], log) is None
+    assert repair.pending_status(tmp_path, [_POLICY], log) is None
+    assert events == [("repair_reboot_verified", {"acceptance": "receipt_written"})]
     assert repair.accepted_reboot_record(tmp_path) == record.recordId
+
+
+@pytest.mark.parametrize(
+    ("mode", "ready", "status", "ready_outcome", "outcome", "error"),
+    [
+        ("preserve", 1, 5, "ready", "preserved", None),
+        (
+            "preserve",
+            0,
+            4,
+            "exited_before_ready",
+            "no_changes",
+            "environment_repair_failed",
+        ),
+        ("preserve", 258, 3, "timeout", "rolled_back", "environment_repair_failed"),
+        ("preserve", 1, None, "ready", "timeout", "environment_restore_failed"),
+        ("undo", 1, 0, "ready", "succeeded", None),
+        ("undo", 1, 6, "ready", "undo_failed", "environment_undo_failed"),
+    ],
+)
+def test_repair_host_distinguishes_helper_outcomes(
+    helper, monkeypatch, mode, ready, status, ready_outcome, outcome, error
+):
+    repair, _, _ = helper
+    events = repair.win32event
+    monkeypatch.setattr(
+        repair.pywintypes, "SECURITY_ATTRIBUTES", SimpleNamespace, raising=False
+    )
+    monkeypatch.setattr(
+        repair.win32security,
+        "ConvertStringSecurityDescriptorToSecurityDescriptor",
+        lambda *_: object(),
+        raising=False,
+    )
+    monkeypatch.setattr(events, "CreateEvent", lambda *args: args[-1], raising=False)
+    monkeypatch.setattr(events, "WaitForMultipleObjects", lambda *_: ready)
+    monkeypatch.setattr(
+        events,
+        "WaitForSingleObject",
+        lambda _, timeout: 258 if not timeout or status is None else 0,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        repair.win32process, "GetExitCodeProcess", lambda _: status, raising=False
+    )
+    monkeypatch.setattr(repair.win32con, "SW_HIDE", 0, raising=False)
+    monkeypatch.setattr(
+        repair,
+        "shellcon",
+        SimpleNamespace(SEE_MASK_NOCLOSEPROCESS=1, SEE_MASK_FLAG_DDEWAIT=2),
+    )
+    monkeypatch.setattr(
+        repair,
+        "shell",
+        SimpleNamespace(ShellExecuteEx=lambda **_: {"hProcess": "child"}),
+    )
+    output = []
+    record_id = "a" * 32
+
+    def log(event, **fields):
+        output.append((event, fields))
+        raise OSError("log sink unavailable")
+
+    controller = repair.EnvironmentRepair(log)
+
+    def run():
+        if mode == "undo":
+            return controller.undo(record_id)
+        controller.start(_PLAN, allow_preserve=True, resolved_id=record_id)
+        return controller.finish(commit=False, preserve=True)
+
+    if error:
+        with pytest.raises(repair.RepairError, match=error):
+            run()
+    else:
+        assert run() == (None if mode == "undo" else "preserved")
+    assert [(event, fields["outcome"]) for event, fields in output] == [
+        ("repair_helper_ready", ready_outcome),
+        ("repair_helper_finished", outcome),
+    ]
+    assert output[-1][1]["decision"] == (mode if ready == 1 else "rollback")
+    assert output[-1][1].get("exitCode") == status
+    assert record_id not in json.dumps(output)

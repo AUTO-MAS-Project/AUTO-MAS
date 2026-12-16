@@ -37,6 +37,7 @@ from app.execution_session.child_session.native import (
     set_dpi_awareness,
     user32,
 )
+from app.execution_session.child_session.pending_reboot import failed_required
 from app.execution_session.child_session.repair import (
     CREDSSP_CHANGES,
     EnvironmentRepair,
@@ -164,7 +165,18 @@ class Host:
             "correlation": self.correlation,
             **fields,
         }
-        self.log(event, **fields)
+        logged = fields
+        if isinstance(pending := fields.get("pendingReboot"), dict):
+            # The undo record ID is needed over IPC, not in the exportable log.
+            logged = {
+                **fields,
+                "pendingReboot": {
+                    key: pending[key]
+                    for key in ("status", "reason", "changes", "undoNeedsServiceStop")
+                    if key in pending
+                },
+            }
+        self.log(event, **logged)
         try:
             print(json.dumps(row), flush=True)
         except OSError:
@@ -208,7 +220,7 @@ class Host:
         if self.viewer is not None:
             raise RuntimeError("already_started")
         checks, port = probe()
-        pending = pending_status(self.root, checks)
+        pending = pending_status(self.root, checks, self.log)
         self.report_diagnostics(checks, pending)
         if pending is not None:
             self.report("state", state="idle", code=self.pending_code(pending))
@@ -316,8 +328,13 @@ class Host:
         *,
         allow_preserve: bool = False,
     ) -> dict | None:
-        repair = EnvironmentRepair()
-        self.log("repair_start", changes=sorted(changes))
+        repair = EnvironmentRepair(self.log)
+        self.log(
+            "repair_start",
+            changes=sorted(changes),
+            failedRequired=sorted(str(code) for code in failed_required(checks)),
+            allowPreserve=allow_preserve,
+        )
         resolved_id = accepted_reboot_record(self.root)
         if resolved_id is not None:
             repair.start(
@@ -329,9 +346,9 @@ class Host:
             repair.start(changes)
         self.log("repair_recheck")
         try:
-            refreshed, _ = probe(include_account=False)
+            refreshed = self._repair_probe("after_apply")
         except BaseException:
-            self.log("repair_rollback", reason="probe_error")
+            self.log("repair_rollback_requested", reason="probe_error")
             repair.finish(commit=False)
             raise
         if self.environment_blocked(refreshed):
@@ -341,10 +358,10 @@ class Host:
                 if allow_preserve:
                     outcome = repair.finish(commit=False, preserve=True)
                 else:
+                    self.log("repair_rollback_requested", reason="blocked")
                     repair.finish(commit=False)
             finally:
                 if outcome not in {"preserved", "committed"}:
-                    self.log("repair_rollback", reason="blocked")
                     failures = [row for row in refreshed if not row["ok"]]
                     failed_codes = {row["code"] for row in failures}
                     visible_checks = failures + [
@@ -352,7 +369,7 @@ class Host:
                     ]
                     self.report("diagnostics", checks=visible_checks, repairs=[])
             if outcome == "preserved":
-                pending = pending_status(self.root, refreshed)
+                pending = pending_status(self.root, refreshed, self.log)
                 if pending is None:
                     raise RepairError("environment_restore_failed")
                 self.log("repair_preserved", reason=pending["reason"])
@@ -361,7 +378,7 @@ class Host:
             if outcome != "committed":
                 raise RepairError("environment_recheck_failed")
             # The elevated helper's second probe can finish after the listener comes up.
-            refreshed, _ = probe(include_account=False)
+            refreshed = self._repair_probe("after_late_commit")
             if self.environment_blocked(refreshed):
                 raise RepairError("environment_changed")
         else:
@@ -380,9 +397,32 @@ class Host:
         )
         return None
 
+    def _repair_probe(self, stage: str) -> list[dict[str, object]]:
+        started = time.monotonic()
+        try:
+            checks, _ = probe(include_account=False)
+        except Exception as exc:
+            self.log(
+                "repair_probe_finished",
+                stage=stage,
+                outcome="error",
+                durationMs=round((time.monotonic() - started) * 1000),
+                **error_fields(exc),
+            )
+            raise
+        failures = sorted(str(code) for code in failed_required(checks))
+        self.log(
+            "repair_probe_finished",
+            stage=stage,
+            outcome="blocked" if failures else "passed",
+            failedRequired=failures,
+            durationMs=round((time.monotonic() - started) * 1000),
+        )
+        return checks
+
     def repair(self, approved: frozenset[str], *, allow_preserve: bool = False) -> None:
         checks, _ = probe()
-        if (pending := pending_status(self.root, checks)) is not None:
+        if (pending := pending_status(self.root, checks, self.log)) is not None:
             self.report_diagnostics(checks, pending)
             self.report(
                 "repair_finished",
@@ -404,11 +444,11 @@ class Host:
         )
 
     def undo_repair(self, record_id: str) -> None:
-        checks, _ = probe(include_account=False)
-        pending = pending_status(self.root, checks)
+        checks = self._repair_probe("before_undo")
+        pending = pending_status(self.root, checks, self.log)
         if pending is None or pending["recordId"] != record_id:
             raise RepairError("environment_changed")
-        EnvironmentRepair().undo(record_id)
+        EnvironmentRepair(self.log).undo(record_id)
         self.report("undo_repair_finished")
 
     def connect(
@@ -599,7 +639,7 @@ class Host:
             self.report_environment("check")
             checks, _ = probe()
             try:
-                pending = pending_status(self.root, checks)
+                pending = pending_status(self.root, checks, self.log)
             except RepairError as exc:
                 self.report("diagnostics", checks=checks, repairs=[], code=str(exc))
             else:

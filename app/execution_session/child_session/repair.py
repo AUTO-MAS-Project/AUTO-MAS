@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import winreg
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -48,6 +49,24 @@ CREDSSP_CHANGES = frozenset({"credssp_loopback"})
 RepairOutcome = Literal["committed", "rolled_back", "preserved"]
 
 
+_LOG_EXIT_OUTCOMES = {
+    0: "succeeded",
+    ROLLBACK_FAILED: "rollback_failed",
+    ROLLED_BACK: "rolled_back",
+    NO_CHANGES: "no_changes",
+    PRESERVED_PENDING_REBOOT: "preserved",
+    UNDO_FAILED: "undo_failed",
+}
+
+
+def _trace(log: Callable[..., None] | None, event: str, **fields) -> None:
+    if log is not None:
+        try:
+            log(event, **fields)
+        except Exception:
+            pass
+
+
 class RepairError(RuntimeError):
     pass
 
@@ -55,8 +74,18 @@ class RepairError(RuntimeError):
 class EnvironmentRepair:
     """让提权进程持有原设置，复查或安全保留确认后才提交更改。"""
 
-    def __init__(self) -> None:
+    def __init__(self, log: Callable[..., None] | None = None) -> None:
         self._handles = ExitStack()
+        self._log = log
+
+    def _trace_error(self, phase: str, exc: Exception) -> None:
+        code = getattr(exc, "winerror", None)
+        _trace(
+            self._log,
+            "repair_helper_error",
+            phase=phase,
+            nativeCode=code if type(code) is int else None,
+        )
 
     def start(
         self,
@@ -81,12 +110,14 @@ class EnvironmentRepair:
                 raise
             raise RepairError("environment_undo_failed") from exc
         except pywintypes.error as exc:
+            self._trace_error("undo", exc)
             raise RepairError("environment_undo_failed") from exc
 
     def _launch(self, arguments: list[str], *, allow_preserve: bool = False) -> None:
         try:
             self._start(arguments, allow_preserve=allow_preserve)
         except pywintypes.error as exc:
+            self._trace_error("launch", exc)
             self._handles.close()
             code = (
                 "environment_repair_cancelled"
@@ -142,6 +173,7 @@ class EnvironmentRepair:
             nShow=win32con.SW_HIDE,
         )
         self._process = self._handles.enter_context(handle_scope(launched["hProcess"]))
+        started = time.monotonic()
         try:
             wait = win32event.WaitForMultipleObjects(
                 (self._process, ready), False, READY_TIMEOUT_MS
@@ -149,6 +181,20 @@ class EnvironmentRepair:
         except BaseException:
             self.finish(commit=False)
             raise
+        _trace(
+            self._log,
+            "repair_helper_ready",
+            outcome=(
+                "ready"
+                if wait == win32event.WAIT_OBJECT_0 + 1
+                else "exited_before_ready"
+                if wait == win32event.WAIT_OBJECT_0
+                else "timeout"
+                if wait == win32event.WAIT_TIMEOUT
+                else "unexpected_wait"
+            ),
+            durationMs=round((time.monotonic() - started) * 1000),
+        )
         if wait != win32event.WAIT_OBJECT_0 + 1:
             self.finish(commit=False)
             raise RepairError("environment_repair_failed")
@@ -157,6 +203,7 @@ class EnvironmentRepair:
         try:
             return self._finish(commit=commit, preserve=preserve)
         except pywintypes.error as exc:
+            self._trace_error("finish", exc)
             raise RepairError("environment_restore_failed") from exc
 
     def _finish(
@@ -165,6 +212,16 @@ class EnvironmentRepair:
         with self._handles:
             if preserve and (commit or self._preserve is None):
                 raise RepairError("environment_repair_failed")
+            decision = (
+                "undo"
+                if undo
+                else "commit"
+                if commit
+                else "preserve"
+                if preserve
+                else "rollback"
+            )
+            started = time.monotonic()
             if (
                 win32event.WaitForSingleObject(self._process, 0)
                 == win32event.WAIT_TIMEOUT
@@ -180,10 +237,25 @@ class EnvironmentRepair:
                 win32event.WaitForSingleObject(self._process, 25_000)
                 == win32event.WAIT_TIMEOUT
             ):
+                _trace(
+                    self._log,
+                    "repair_helper_finished",
+                    decision=decision,
+                    outcome="timeout",
+                    durationMs=round((time.monotonic() - started) * 1000),
+                )
                 raise RepairError(
                     "environment_undo_failed" if undo else "environment_restore_failed"
                 )
             status = win32process.GetExitCodeProcess(self._process)
+            _trace(
+                self._log,
+                "repair_helper_finished",
+                decision=decision,
+                outcome=_LOG_EXIT_OUTCOMES.get(status, "unexpected_exit"),
+                exitCode=status,
+                durationMs=round((time.monotonic() - started) * 1000),
+            )
             if (commit or preserve) and status == 0:
                 return "committed"
             if preserve and status == PRESERVED_PENDING_REBOOT:
@@ -459,7 +531,9 @@ def _machine_lock():
                 win32event.ReleaseMutex(mutex)
 
 
-def pending_status(root: Path, checks: list[dict[str, object]]) -> dict | None:
+def pending_status(
+    root: Path, checks: list[dict[str, object]], log: Callable[..., None] | None = None
+) -> dict | None:
     """本次开机必须等待重启，历史验收记录不阻塞后续环境修复。"""
     try:
         record = pending_reboot.load_record()
@@ -495,7 +569,14 @@ def pending_status(root: Path, checks: list[dict[str, object]]) -> dict | None:
                     if current != record or pending_reboot.same_boot(current):
                         raise RepairError("environment_changed")
                     pending_reboot.clear(record)
-        elif not pending_reboot.remember_resolved(root, record):
+                    _trace(log, "repair_reboot_verified", acceptance="registry_cleared")
+        elif not pending_reboot.remember_resolved(
+            root,
+            record,
+            on_recorded=lambda: _trace(
+                log, "repair_reboot_verified", acceptance="receipt_written"
+            ),
+        ):
             checks.append(
                 {
                     "code": "reboot_receipt_failed",

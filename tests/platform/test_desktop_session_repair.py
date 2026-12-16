@@ -1,5 +1,6 @@
 """分身连接取消或写入失败时恢复已更改的 Windows 设置。"""
 
+import json
 import os
 import sys
 from contextlib import ExitStack, nullcontext
@@ -267,7 +268,9 @@ def test_environment_repair_finishes_before_connection(
     monkeypatch.setattr(host, "accepted_reboot_record", lambda _: None)
     monkeypatch.setattr(host, "child_session", lambda: None)
     monkeypatch.setattr(
-        host, "EnvironmentRepair", lambda: SimpleNamespace(start=apply, finish=finish)
+        host,
+        "EnvironmentRepair",
+        lambda *_: SimpleNamespace(start=apply, finish=finish),
     )
     monkeypatch.setattr(
         host.credentials, "current_identity", lambda: ("account", "sid")
@@ -366,7 +369,7 @@ def test_retired_record_does_not_allow_connection_but_can_start_a_new_repair(
     monkeypatch.setattr(
         host,
         "EnvironmentRepair",
-        lambda: SimpleNamespace(
+        lambda *_: SimpleNamespace(
             start=lambda changes, **options: repair_calls.append((changes, options)),
             finish=lambda **_: "committed",
         ),
@@ -622,3 +625,26 @@ async def test_duplex_worker_pipe_handles_large_frames_in_both_directions():
             )
             assert one["data"] == "乙" * 180000 and two["data"] == "甲" * 180000
             assert await receive(left) == await receive(right) == {"type": "done"}
+
+
+def test_repair_result_logs_information_without_undo_record_id(tmp_path, capsys):
+    from app.execution_session.child_session import host
+
+    instance = host.Host(tmp_path)
+    pending = {
+        "recordId": uuid4().hex,
+        "status": "pending_reboot",
+        "reason": "lsm_access_denied",
+        "changes": ["rdp_local_disabled"],
+    }
+    instance.report("repair_finished", pendingReboot=pending)
+    assert json.loads(capsys.readouterr().out)["pendingReboot"] == pending
+    line = (
+        (tmp_path / "debug" / "desktop-session" / "host.log")
+        .read_text()
+        .splitlines()[-1]
+    )
+    assert pending["recordId"] not in line
+    assert json.loads(line.split(" ", 2)[-1])["pendingReboot"] == {
+        key: pending[key] for key in ("status", "reason", "changes")
+    }
