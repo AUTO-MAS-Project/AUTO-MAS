@@ -54,7 +54,8 @@ class _WTSInfo(C.Structure):
     ]
 
 
-def session_logon_time(session_id: int) -> int:
+def session_times(session_id: int) -> tuple[int, int, int]:
+    """同一次 WTS 查询返回会话状态、连接时间及登录时间。"""
     query = bind(
         wtsapi32,
         "WTSQuerySessionInformationW",
@@ -72,11 +73,18 @@ def session_logon_time(session_id: int) -> int:
         if not ptr or size.value < C.sizeof(_WTSInfo):
             raise SessionUnavailable("无法读取 Windows 会话登录时间")
         info = C.cast(ptr, C.POINTER(_WTSInfo)).contents
-        if info.state != 0 or info.session != session_id or not info.logon:
+        if info.session != session_id:
             raise SessionUnavailable("Windows 会话未就绪")
-        return info.logon
+        return info.state, info.connect, info.logon
     finally:
         bind(wtsapi32, "WTSFreeMemory", None, C.c_void_p)(ptr)
+
+
+def session_logon_time(session_id: int) -> int:
+    state, _, logon = session_times(session_id)
+    if state != 0 or not logon:
+        raise SessionUnavailable("Windows 会话未就绪")
+    return logon
 
 
 def identity(target: ExecutionSessionTarget, session_id: int) -> ReadySession:

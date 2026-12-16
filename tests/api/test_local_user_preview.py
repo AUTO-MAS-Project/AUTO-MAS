@@ -14,7 +14,6 @@ from app.execution_session import ExecutionSessionManager, ExecutionSessionSpec
 from app.execution_session.errors import SessionConflict
 from app.execution_session.local_user_session import preview
 from app.execution_session.local_user_session.settings import LocalSessionConfig
-from app.execution_session.types import ReadySession
 
 
 class PreviewProcess:
@@ -80,12 +79,24 @@ def local_api(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("finish", ["detach", "cancel", "disconnect"])
+@pytest.mark.parametrize(
+    "finish",
+    [
+        "detach",
+        "cancel",
+        "cancel_confirmation",
+        "disconnect",
+        "stale_session",
+        "ambiguous_session",
+    ],
+)
 async def test_local_attach_controls_input_and_releases_only_the_current_preview(
     local_api, monkeypatch, finish
 ):
     app, manager, service = local_api
     launched = asyncio.Event()
+    queried = asyncio.Event()
+    loop = asyncio.get_running_loop()
     process = PreviewProcess()
 
     async def launch(*args, **kwargs):
@@ -93,10 +104,25 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
         return process
 
     monkeypatch.setattr(preview.asyncio, "create_subprocess_exec", launch)
-    monkeypatch.setattr(preview, "_parameters", lambda *args: (b"test\n", []))
-    monkeypatch.setattr(
-        preview, "_identify", lambda target, *_: ReadySession(target, 4, "S-1-5-21", 17)
-    )
+    previous = {4: preview.AccountSession(False, True, 17, 17)}
+    reconnected = {4: preview.AccountSession(True, True, 19, 17)}
+    if finish == "stale_session":
+        previous = reconnected
+    snapshots = iter([previous, reconnected])
+
+    def query(username):
+        if finish == "cancel_confirmation":
+            loop.call_soon_threadsafe(queried.set)
+            return previous
+        if finish == "ambiguous_session":
+            return {**reconnected, 5: preview.AccountSession(True, True, 20, 20)}
+        return next(snapshots, reconnected)
+
+    monkeypatch.setattr(preview, "_parameters", lambda *args: (b"test\n", previous))
+    monkeypatch.setattr(preview, "_account_sessions", query)
+    monkeypatch.setattr(preview, "SESSION_POLL_INTERVAL", 0.01)
+    if finish in {"stale_session", "ambiguous_session"}:
+        monkeypatch.setattr(preview, "SESSION_CONFIRM_TIMEOUT", 0.3)
     base = "/internal/execution-session"
     url = base + "/local-preview"
     current = {"id": "one", "requestId": str(uuid4())}
@@ -130,7 +156,11 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
                 base + "/local-mode", json={"mode": "desktop-session"}
             )
             assert denied.json() == {"code": "local_session_mode_busy"}
-            if finish == "cancel":
+            if finish != "cancel":
+                process.stdout.feed_data(b'{"state":"connected"}\n')
+            if finish == "cancel_confirmation":
+                await asyncio.wait_for(queried.wait(), 3)
+            if finish in {"cancel", "cancel_confirmation"}:
                 detached = await client.post(url + "/detach", json=current)
                 assert detached.json()["channels"][0]["phase"] == "idle"
                 assert (await asyncio.wait_for(attaching, 3)).json() == {
@@ -138,8 +168,11 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
                 }
                 assert process.exited.is_set() and not manager.active
                 return
-            process.stdout.feed_data(b'{"state":"connected"}\n')
             attached = (await asyncio.wait_for(attaching, 3)).json()
+            if finish in {"stale_session", "ambiguous_session"}:
+                assert attached == {"code": "local_preview_session_unverified"}
+                assert process.exited.is_set() and not manager.active
+                return
             assert attached["channels"][0]["controlMode"] == "manual"
             changed = await client.post(
                 url + "/control-mode", json={**current, "mode": "mas"}

@@ -22,6 +22,9 @@ from ..types import (
 )
 from .settings import LocalChannel
 
+SESSION_CONFIRM_TIMEOUT = 6.0
+SESSION_POLL_INTERVAL = 0.2
+
 
 @dataclass(frozen=True)
 class PreviewWindow:
@@ -31,44 +34,56 @@ class PreviewWindow:
     height: int
 
 
-def _account_sessions(username: str, *, active_only: bool) -> list[int]:
+@dataclass(frozen=True)
+class AccountSession:
+    active: bool
+    rdp: bool
+    connected_at: int
+    logged_on_at: int
+
+
+def _account_sessions(username: str) -> dict[int, AccountSession]:
+    import pywintypes
     import win32api
     import win32ts
 
+    from ..child_session.worker import session_times
+
     server = win32ts.WTS_CURRENT_SERVER_HANDLE
     machine = win32api.GetComputerName().casefold()
-    found = []
-    for row in win32ts.WTSEnumerateSessions(server, 1, 0):
-        valid_states = (
-            (win32ts.WTSActive,)
-            if active_only
-            else (
-                win32ts.WTSActive,
-                win32ts.WTSDisconnected,
+    found: dict[int, AccountSession] = {}
+    states = (win32ts.WTSActive, win32ts.WTSDisconnected)
+    try:
+        for row in win32ts.WTSEnumerateSessions(server, 1, 0):
+            session_id = row["SessionId"]
+            if not session_id or row["State"] not in states:
+                continue
+            name = win32ts.WTSQuerySessionInformation(
+                server, session_id, win32ts.WTSUserName
             )
-        )
-        if row["State"] not in valid_states or not row["SessionId"]:
-            continue
-        session_id = row["SessionId"]
-        name = win32ts.WTSQuerySessionInformation(
-            server, session_id, win32ts.WTSUserName
-        )
-        if name.casefold() != username.casefold():
-            continue
-        domain = win32ts.WTSQuerySessionInformation(
-            server, session_id, win32ts.WTSDomainName
-        )
-        protocol = win32ts.WTSQuerySessionInformation(
-            server, session_id, win32ts.WTSClientProtocolType
-        )
-        if domain.casefold() == machine and protocol == 2:
-            found.append(session_id)
+            if name.casefold() != username.casefold():
+                continue
+            domain = win32ts.WTSQuerySessionInformation(
+                server, session_id, win32ts.WTSDomainName
+            )
+            if domain.casefold() != machine:
+                continue
+            protocol = win32ts.WTSQuerySessionInformation(
+                server, session_id, win32ts.WTSClientProtocolType
+            )
+            state, connected, logged_on = session_times(session_id)
+            if logged_on and state in states:
+                found[session_id] = AccountSession(
+                    state == win32ts.WTSActive, protocol == 2, connected, logged_on
+                )
+    except pywintypes.error as error:
+        raise OSError(None, "Windows 会话查询失败", None, error.winerror) from error
     return found
 
 
 def _parameters(
     channel: LocalChannel, window: PreviewWindow
-) -> tuple[bytes, list[int]]:
+) -> tuple[bytes, dict[int, AccountSession]]:
     from app.utils.windows.local_rdp.accounts import credential
 
     from ..child_session.native import process_session
@@ -87,24 +102,31 @@ def _parameters(
         },
         ensure_ascii=False,
     ).encode("utf-8")
-    return payload + b"\n", _account_sessions(channel.username, active_only=False)
+    return payload + b"\n", _account_sessions(channel.username)
 
 
 def _identify(
-    target: ExecutionSessionTarget, channel: LocalChannel, previous: list[int]
-) -> ReadySession:
-    from ..child_session.worker import session_logon_time
-
-    matches = _account_sessions(channel.username, active_only=True)
+    target: ExecutionSessionTarget,
+    sid: str,
+    previous: dict[int, AccountSession],
+    current: dict[int, AccountSession],
+) -> ReadySession | None:
+    # 同名账户已处于活跃状态时，要求 Windows 提供本次新连接的证据。
+    matches = [
+        (session_id, session)
+        for session_id, session in current.items()
+        if session.active and session.rdp and previous.get(session_id) != session
+    ]
     if len(matches) != 1:
-        raise SessionUnavailable("local_preview_session_unverified")
-    session_id = matches[0]
+        return None
+    session_id, session = matches[0]
+    before = previous.get(session_id)
     return ReadySession(
         target,
         session_id,
-        channel.sid,
-        session_logon_time(session_id),
-        session_id in previous,
+        sid,
+        session.logged_on_at,
+        before is not None and before.logged_on_at == session.logged_on_at,
     )
 
 
@@ -180,12 +202,7 @@ class LocalPreview:
                 raise SessionUnavailable("local_preview_connect_timeout")
             if error := self._ready.result():
                 raise SessionUnavailable(error)
-            session = await asyncio.to_thread(_identify, target, self.channel, previous)
-            if stop.done() or self.stop.is_set():
-                raise asyncio.CancelledError
-            if self._process.returncode is not None:
-                raise SessionUnavailable(self.error or "local_preview_disconnected")
-            return session
+            return await self._confirm_session(target, previous, stop, self._reader)
         except BaseException:
             if not await self._disconnect() and self._reader is not None:
                 # 进程仍未确认退出，由宿主持有占用直到管道和进程收尾。
@@ -193,6 +210,55 @@ class LocalPreview:
             raise
         finally:
             stop.cancel()
+
+    async def _confirm_session(
+        self,
+        target: ExecutionSessionTarget,
+        previous: dict[int, AccountSession],
+        stop: asyncio.Task[bool],
+        reader: asyncio.Task[None],
+    ) -> ReadySession:
+        from app.utils import get_logger
+
+        # FreeRDP PostConnect 早于 Windows 发布登录或重连状态。
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + SESSION_CONFIRM_TIMEOUT
+        query_error = None
+        current = {}
+        while True:
+            session = None
+            try:
+                current = await asyncio.to_thread(
+                    _account_sessions, self.channel.username
+                )
+                query_error = None
+                session = _identify(target, self.channel.sid, previous, current)
+            except (OSError, SessionUnavailable) as error:
+                query_error = getattr(error, "winerror", None) or type(error).__name__
+            if stop.done() or self.stop.is_set():
+                raise asyncio.CancelledError
+            if reader.done() or (
+                self._process and self._process.returncode is not None
+            ):
+                raise SessionUnavailable(self.error or "local_preview_disconnected")
+            if session is not None:
+                return session
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            await asyncio.wait(
+                [stop, reader],
+                timeout=min(SESSION_POLL_INTERVAL, remaining),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        get_logger("本地多用户").warning(
+            "FreeRDP 握手后未确认 Windows 会话，申请={}，连接前={}，最后查询={}，查询错误={}",
+            self.request_id,
+            previous,
+            current,
+            query_error,
+        )
+        raise SessionUnavailable("local_preview_session_unverified")
 
     async def _read(self, process: asyncio.subprocess.Process) -> None:
         assert process.stdout is not None
