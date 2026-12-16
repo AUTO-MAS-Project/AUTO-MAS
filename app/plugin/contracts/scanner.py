@@ -162,7 +162,8 @@ def scan_package(
             if _has_generated_contract(package_dir)
             else None
         )
-    provides = _effective_provides(class_info, classes)
+    bindings = _module_bindings(source)
+    provides = _effective_provides(class_info, classes, bindings)
     if not provides:
         # 最后一个服务被删掉时也要返回空契约，让 check 能发现旧 api.pyi 残留。
         return (
@@ -171,7 +172,6 @@ def scan_package(
             else None
         )
     warnings: list[str] = []
-    bindings = _module_bindings(source)
     literal_names, typing_modules = _literal_imports(bindings)
     used_by_module: dict[str, set[str]] = {}
     drafts: list[
@@ -185,7 +185,7 @@ def scan_package(
         ]
     ] = []
     for service_name, method_name in sorted(provides.items()):
-        definitions = _find_methods(class_info, method_name, classes)
+        definitions = _find_methods(class_info, method_name, classes, bindings)
         if not definitions:
             warnings.append(f"{service_name}: 找不到方法 {method_name}，回退为 Any")
             drafts.append((service_name, method_name, [], [], False, ""))
@@ -416,8 +416,11 @@ def _literal_mapping(node: ast.expr | None) -> dict[str, str] | None:
     if node is None:
         return None
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-        if node.func.id in {"dict", "MappingProxyType"} and len(node.args) == 1:
-            node = node.args[0]
+        if node.func.id in {"dict", "MappingProxyType"}:
+            if not node.args and not node.keywords:
+                return {}
+            if len(node.args) == 1 and not node.keywords:
+                node = node.args[0]
     if not isinstance(node, ast.Dict):
         return None
     if not node.keys:
@@ -454,24 +457,56 @@ def _merge_sequences(
     return result
 
 
+def _class_by_name(name: str, classes: dict[str, _ClassInfo]) -> _ClassInfo | None:
+    return next((item for item in classes.values() if item.name == name), None)
+
+
+def _resolve_base(
+    node: ast.expr,
+    module: str,
+    classes: dict[str, _ClassInfo],
+    bindings: dict[str, dict[str, _Binding]],
+) -> _ClassInfo | None:
+    """把基类表达式解析到本包内的类；支持 import 别名与模块限定名。"""
+    table = bindings.get(module, {})
+    if isinstance(node, ast.Name):
+        bound = table.get(node.id)
+        if bound is not None and bound.kind == "from" and bound.attr is not None:
+            candidate = classes.get(f"{bound.module}.{bound.attr}")
+            if candidate is not None:
+                return candidate
+        candidate = classes.get(f"{module}.{node.id}")
+        return candidate if candidate is not None else _class_by_name(node.id, classes)
+    if isinstance(node, ast.Attribute):
+        full = ast.unparse(node)
+        candidate = classes.get(full)
+        if candidate is not None:
+            return candidate
+        if isinstance(node.value, ast.Name):
+            bound = table.get(node.value.id)
+            if bound is not None and bound.kind == "module":
+                candidate = classes.get(f"{bound.module}.{node.attr}")
+                if candidate is not None:
+                    return candidate
+        return _class_by_name(node.attr, classes)
+    return _class_by_name(_base_name(node), classes)
+
+
 def _linearize(
     info: _ClassInfo,
     classes: dict[str, _ClassInfo],
+    bindings: dict[str, dict[str, _Binding]],
     stack: tuple[str, ...] = (),
 ) -> list[_ClassInfo | str]:
     """按 Python C3 MRO 展开本包内的继承链；外部基类保留为终结点。"""
     if info.name in stack:
         return [info.name]
     direct: list[_ClassInfo | str] = []
-    for base in info.bases:
-        candidate = classes.get(f"{info.module}.{base}")
-        if candidate is None:
-            candidate = next(
-                (item for item in classes.values() if item.name == base), None
-            )
-        direct.append(candidate if candidate is not None else base)
+    for base in info.node.bases:
+        candidate = _resolve_base(base, info.module, classes, bindings)
+        direct.append(candidate if candidate is not None else _base_name(base))
     sequences = [
-        _linearize(item, classes, (*stack, info.name))
+        _linearize(item, classes, bindings, (*stack, info.name))
         if isinstance(item, _ClassInfo)
         else [item]
         for item in direct
@@ -481,11 +516,13 @@ def _linearize(
 
 
 def _effective_provides(
-    info: _ClassInfo, classes: dict[str, _ClassInfo]
+    info: _ClassInfo,
+    classes: dict[str, _ClassInfo],
+    bindings: dict[str, dict[str, _Binding]],
 ) -> dict[str, str] | None:
     # 服务表与方法签名共用同一继承顺序：沿 MRO 找到第一处显式声明；
     # 空表也是声明，不能被右侧基类的非空表越过。
-    for candidate in _linearize(info, classes):
+    for candidate in _linearize(info, classes, bindings):
         if isinstance(candidate, _ClassInfo):
             declared = _declared_provides(candidate.node)
             if declared is not None:
@@ -494,10 +531,13 @@ def _effective_provides(
 
 
 def _find_methods(
-    info: _ClassInfo, name: str, classes: dict[str, _ClassInfo]
+    info: _ClassInfo,
+    name: str,
+    classes: dict[str, _ClassInfo],
+    bindings: dict[str, dict[str, _Binding]],
 ) -> list[_MethodInfo]:
     # MRO 上第一个定义该方法的类就是 Python getattr 实际绑定的实现。
-    for candidate in _linearize(info, classes):
+    for candidate in _linearize(info, classes, bindings):
         if not isinstance(candidate, _ClassInfo):
             continue
         matches = [

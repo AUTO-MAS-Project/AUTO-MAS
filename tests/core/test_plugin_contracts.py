@@ -1512,3 +1512,61 @@ PLUGIN = Child
     # Python 的 MRO 是 Child -> Left -> Right -> Base；Left 未覆写，
     # 实际 getattr 绑定的是 Right.read，因此签名必须是 str 而不是 object。
     assert provider.services[0].callables[0] == "def __call__(self) -> str: ..."
+
+
+def test_zero_arg_dict_is_explicit_empty_services(tmp_path: Path) -> None:
+    package = _write_package(
+        tmp_path,
+        "dict_empty",
+        """
+class Parent:
+    provides_services = {"dict.v1.run": "run"}
+
+    def run(self, value: str) -> str:
+        return value
+
+
+class Child(Parent):
+    provides_services = dict()
+
+
+PLUGIN = Child
+""",
+    )
+
+    assert scan_package(package) is None
+
+
+def test_aliased_empty_base_blocks_later_services(tmp_path: Path) -> None:
+    package = _write_package(
+        tmp_path,
+        "aliased_base",
+        """
+from .base import EmptyBase as ImportedEmpty
+
+
+class ServiceBase:
+    provides_services = {"alias.v1.run": "run"}
+
+    def run(self, value: str) -> str:
+        return value
+
+
+class Child(ImportedEmpty, ServiceBase):
+    pass
+
+
+PLUGIN = Child
+""",
+    )
+    (package / "base.py").write_text(
+        """
+class EmptyBase:
+    provides_services = {}
+""",
+        encoding="utf-8",
+    )
+
+    # 左基类经 import 别名引入，MRO 上仍先于 ServiceBase 命中显式空表；
+    # 不能因为别名解析不到就跳过它，去继承右侧基类的服务。
+    assert scan_package(package) is None
