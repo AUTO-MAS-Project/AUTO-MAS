@@ -39,6 +39,7 @@ from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
     config_update_data,
+    config_update_result,
     require_frontend_activation,
 )
 from app.api._error_codes import config_error_code
@@ -280,7 +281,11 @@ async def update_user(
         if guard is not None:
             guard(entry)
         data = config_update_data(entry, user.data)
-        await Config.update_user(user.scriptId, user.userId, data=data)
+        return await config_update_result(
+            entry,
+            Config.update_user(user.scriptId, user.userId, data=data),
+            ConfigUpdateOut(),
+        )
     except HTTPException:
         raise
     except (ValidationError, ConfigAggregateError) as e:
@@ -292,7 +297,6 @@ async def update_user(
             status="error",
             message=f"{type(e).__name__}: {str(e)}",
         )
-    return ConfigUpdateOut()
 
 
 @router.post(

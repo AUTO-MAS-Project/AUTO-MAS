@@ -2,8 +2,8 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { ActiveTriggerField } from './ActiveTriggerField';
-export type ActiveTriggersOut = {
+import type { BackgroundTaskResult } from './BackgroundTaskResult';
+export type BackgroundTaskOut = {
     /**
      * 状态码
      */
@@ -16,6 +16,5 @@ export type ActiveTriggersOut = {
      * 操作消息
      */
     message?: string;
-    uiSources?: Array<string>;
-    data?: Array<ActiveTriggerField>;
+    data?: (BackgroundTaskResult | null);
 };

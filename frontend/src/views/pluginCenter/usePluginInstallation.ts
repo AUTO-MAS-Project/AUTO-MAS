@@ -138,11 +138,7 @@ export function usePluginInstallation(
         await desktop.pluginPreviewCancel?.()
         if (disposed) return false
       }
-      await api.runCommand(
-        'install',
-        { configUid: row.uid, group: 'info', field: 'install', value: true },
-        stage => update({ ...task, phase: stage })
-      )
+      await api.runCommand('install', row.uid, stage => update({ ...task, phase: stage }))
       update({ ...task, phase: 'succeeded' })
       message.success(t(task.upgrade ? 'core.plugins.upgraded' : 'core.plugins.installed'))
       return true

@@ -48,6 +48,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api._config_editors import (
     FrontendWriteGuard,
     config_update_data,
+    config_update_result,
     require_frontend_activation,
 )
 from app.api._local_change import require_local_change_client
@@ -60,7 +61,12 @@ from app.config import (
 )
 from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
-from app.config.wire import ConfigInput, ConfigPayload, config_group_contract
+from app.config.wire import (
+    ConfigInput,
+    ConfigPayload,
+    StrictConfigInput,
+    config_group_contract,
+)
 from app.core import Config
 from app.core.i18n import AppLocale, PluginResources
 from app.core.local_control_auth import (
@@ -143,6 +149,11 @@ class PluginRegistryGetIn(BaseModel):
     recordId: Optional[str] = Field(
         default=None, description="PluginRecord.uid；缺省全部"
     )
+
+
+class PluginRegistryUpdateIn(BaseModel):
+    recordId: UUID
+    data: StrictConfigInput[PluginRecord]
 
 
 class PluginProvidedScriptType(BaseModel):
@@ -411,6 +422,24 @@ async def get_plugin_registry(
         )
 
 
+@_registry.post("/update", tags=["Update"], response_model=ConfigUpdateOut)
+async def update_plugin_registry(
+    body: PluginRegistryUpdateIn,
+    guard: FrontendWriteGuard | None = Depends(
+        require_frontend_activation, scope="function"
+    ),
+) -> ConfigUpdateOut:
+    """仅允许通过注册表配置的触发器操作插件生命周期。"""
+    try:
+        entry = Config.plugin_registry[body.recordId]
+    except KeyError:
+        return ConfigUpdateOut(code=404, status="error", message="未找到插件记录")
+    if guard is not None:
+        guard(entry)
+    patch = PluginRecord.model_validate(body.data.model_dump(exclude_unset=True))
+    return await config_update_result(entry, entry.update(patch), ConfigUpdateOut())
+
+
 # ==================== 目录 plugin_catalog ====================
 
 
@@ -464,23 +493,25 @@ async def get_plugin_catalog(
     "/update",
     tags=["Update"],
     summary="提交目录项的安装触发器",
-    response_model=OutBase,
+    response_model=ConfigUpdateOut,
 )
 async def update_plugin_catalog(
     body: PluginCatalogUpdateIn = Body(...),
-) -> OutBase:
-    """按目录配置类型校验并保存局部补丁，命令身份由独立操作入口提供。"""
+    guard: FrontendWriteGuard | None = Depends(
+        require_frontend_activation, scope="function"
+    ),
+) -> ConfigUpdateOut:
+    """只接受可见目录项的安装命令。"""
     try:
-        await Config.plugin_catalog[UUID(body.metaId)].update(
-            PluginMeta.model_validate(body.data.model_dump(exclude_unset=True))
-        )
-    except TriggerChangePending as error:
-        return OutBase(code=409, status="error", message=error.message)
-    except ConfigAggregateError as e:
-        return OutBase(code=500, status="error", message=str(e))
-    except Exception as e:
-        return OutBase(code=500, status="error", message=f"{type(e).__name__}: {e}")
-    return OutBase()
+        entry = Config.plugin_catalog[UUID(body.metaId)]
+    except (KeyError, ValueError):
+        return ConfigUpdateOut(code=404, status="error", message="未找到插件目录项")
+    if not _market_visible(entry):
+        return ConfigUpdateOut(code=404, status="error", message="未找到插件目录项")
+    if guard is not None:
+        guard(entry)
+    patch = PluginMeta.model_validate(body.data.model_dump(exclude_unset=True))
+    return await config_update_result(entry, entry.update(patch), ConfigUpdateOut())
 
 
 @_catalog.post(
@@ -570,8 +601,12 @@ async def update_plugin_config(
             guard(cfg)
         data = config_update_data(cfg, body.data, extra="forbid")
         patch = type(cfg).model_validate(data)
-        async with config_manager.transaction():
-            await cfg.update(patch)
+
+        async def update() -> None:
+            async with config_manager.transaction():
+                await cfg.update(patch)
+
+        return await config_update_result(cfg, update(), PluginConfigUpdateOut())
     except HTTPException:
         raise
     except TriggerChangePending as error:
@@ -588,7 +623,6 @@ async def update_plugin_config(
         return PluginConfigUpdateOut(
             code=500, status="error", message=f"{type(e).__name__}: {e}"
         )
-    return PluginConfigUpdateOut()
 
 
 # ==================== 运行时列表 /api/plugin/list ====================

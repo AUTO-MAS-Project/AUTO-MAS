@@ -1,5 +1,5 @@
 <template>
-  <a-space v-if="visiblePrimaryActions.length || moreActions.length" :size="6" wrap>
+  <a-space v-if="visiblePrimaryActions.length || moreActions.length" :size="8">
     <a-button
       v-for="action in visiblePrimaryActions"
       :key="action"
@@ -8,7 +8,8 @@
       :danger="action === 'close'"
       size="middle"
       class="row-action-btn"
-      :class="{ 'row-action-btn--narrow': narrow }"
+      :class="{ 'row-action-btn--compact': compact }"
+      :title="compact ? label(action) : undefined"
       :aria-label="label(action)"
       :loading="running(action)"
       :disabled="!canRun(action)"
@@ -16,26 +17,21 @@
     >
       <template #icon>
         <PlayCircleOutlined v-if="action === 'open'" />
-        <PoweroffOutlined v-else-if="action === 'close'" />
-        <EyeOutlined v-else />
+        <PoweroffOutlined v-else />
       </template>
-      {{ label(action) }}
+      <template v-if="!compact">{{ label(action) }}</template>
     </a-button>
 
-    <a-dropdown v-if="moreActions.length">
+    <a-dropdown v-if="moreActions.length" :trigger="['click']" placement="bottomRight">
       <a-button
-        size="middle"
-        class="row-action-btn"
-        :class="{ 'row-action-btn--narrow': narrow }"
-        :aria-label="narrow ? t('core.games.more') : undefined"
-        :loading="!!runningMenuAction"
+        type="text"
+        :aria-label="t('core.games.more')"
+        :aria-busy="!!runningMenuAction"
+        :title="runningMenuAction ? label(runningMenuAction) : t('core.games.more')"
       >
-        <template v-if="narrow && !runningMenuAction">
-          <DownOutlined />
-        </template>
-        <template v-else>
-          {{ runningMenuAction ? label(runningMenuAction) : t('core.games.more') }}
-          <DownOutlined />
+        <template #icon>
+          <LoadingOutlined v-if="runningMenuAction" />
+          <EllipsisOutlined v-else />
         </template>
       </a-button>
       <template #overlay>
@@ -46,7 +42,7 @@
             :danger="action === 'delete_instance'"
             :disabled="!canRun(action)"
           >
-            <LoadingOutlined v-if="running(action)" />
+            <LoadingOutlined v-if="running(action)" aria-hidden="true" />
             {{ label(action) }}
           </a-menu-item>
         </a-menu>
@@ -57,13 +53,13 @@
 </template>
 
 <script setup lang="ts">
+import { triggerBusy } from '@/services/backgroundTasks'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { useConfirm } from '@/composables/useConfirm'
 import {
-  DownOutlined,
-  EyeOutlined,
+  EllipsisOutlined,
   LoadingOutlined,
   PlayCircleOutlined,
   PoweroffOutlined,
@@ -72,19 +68,19 @@ import type { GameRow, GameDeviceRow } from '@/types/games'
 import { gameActionHint } from '@/types/games'
 import { useGameTriggers } from '@/composables/useGameTriggers'
 import { useGamesApi } from '@/composables/useGamesApi'
+import { useGameActionText } from '../useGameActionText'
 import { resolveEditableDeviceTarget } from '../gamePresentation'
 
-const props = withDefaults(
-  defineProps<{ game: GameRow; device: GameDeviceRow; narrow?: boolean }>(),
-  { narrow: false }
-)
+const props = defineProps<{ game: GameRow; device: GameDeviceRow }>()
 const emit = defineEmits<{ edit: [kind: 'settings' | 'connection'] }>()
 const { t } = useI18n()
+const actionText = useGameActionText('device', () => props.game)
 const { confirm } = useConfirm()
 const operations = useGameTriggers()
 const api = useGamesApi()
-const primaryActions = ['open', 'close', 'show'] as const
+const primaryActions = ['open', 'close'] as const
 const instanceActions = [
+  'show',
   'hide',
   'minimize',
   'maximize',
@@ -98,6 +94,7 @@ type EditAction = (typeof editActions)[number]
 type Action = InstanceAction | EditAction
 
 const visiblePrimaryActions = computed(() => primaryActions.filter(shown))
+const compact = computed(() => visiblePrimaryActions.value.length > 1)
 const moreActions = computed(() => [...instanceActions, ...editActions].filter(shown))
 const runningMenuAction = computed(() => instanceActions.find(running))
 
@@ -105,16 +102,24 @@ function hint(action: Action) {
   return gameActionHint(props.game, props.device.uid, action)
 }
 function running(action: Action) {
-  return hint(action)?.state === 'busy'
+  return triggerBusy(hint(action))
 }
 function label(action: Action) {
   const key = {
     install_app: 'installApp',
     delete_instance: 'deleteInstance',
   }
-  return t(`core.games.${action in key ? key[action as keyof typeof key] : action}`)
+  return actionText(
+    action,
+    `core.games.${action in key ? key[action as keyof typeof key] : action}`
+  )
 }
 function shown(action: Action) {
+  if (
+    action === 'connection' &&
+    !props.device.document.ui?.hints?.info?.some(hint => hint.editable)
+  )
+    return false
   return hint(action) !== undefined
 }
 function canRun(action: Action) {
@@ -130,12 +135,18 @@ async function operate(action: InstanceAction) {
   }
 }
 async function install() {
-  if (!canRun('install_app')) return
+  const gameUid = props.game.uid
+  const deviceUid = props.device.uid
+  const target = () =>
+    resolveEditableDeviceTarget(api.rows.value, gameUid, deviceUid, 'install_app')
   try {
-    const paths = await window.electronAPI.selectFile([{ name: 'APK', extensions: ['apk'] }])
-    if (!paths?.[0] || !canRun('install_app')) return
-    await api.updateDevice(props.game, props.device.uid, { installation: { path: paths[0] } })
-    await operate('install_app')
+    const [path] = await window.electronAPI.selectFile([{ name: 'APK', extensions: ['apk'] }])
+    if (!path) return
+    const row = target()
+    if (!row) return
+    await api.updateDevice(row, deviceUid, { installation: { path } })
+    const updated = target()
+    if (updated) await operations.run(updated, deviceUid, 'install_app')
   } catch (error) {
     message.error(String(error))
   }
@@ -157,7 +168,7 @@ function menuAction({ key }: { key: string | number }) {
     const description = props.device.document.info?.name ?? undefined
     void confirm({
       tone: 'danger',
-      title: t('core.games.deleteInstanceConfirm'),
+      title: actionText('delete_instance', 'core.games.deleteInstanceConfirm', 'confirm'),
       description,
       onOk: async () => {
         const target = resolveEditableDeviceTarget(
@@ -182,11 +193,12 @@ function menuAction({ key }: { key: string | number }) {
 
 <style scoped>
 .row-action-btn {
-  padding-inline: 10px;
+  width: 88px;
+  padding-inline: 0;
 }
 
-.row-action-btn--narrow {
-  padding-inline: 7px;
+.row-action-btn--compact {
+  width: 40px;
 }
 
 .no-action-placeholder {

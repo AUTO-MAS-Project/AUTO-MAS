@@ -22,6 +22,7 @@ vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))
 const socket = vi.hoisted(() => ({
   disconnected: vi.fn(),
   capabilities: vi.fn(),
+  unsubscribe: vi.fn(),
 }))
 const runtimeLoader = vi.hoisted(() => ({
   load: vi.fn<(scriptUrl: string) => Promise<Component>>(),
@@ -42,7 +43,7 @@ vi.mock('@/services/websocket/connection', () => ({
 }))
 vi.mock('@/services/websocket/subscriptions', () => ({
   subscribe: socket.capabilities,
-  unsubscribe: vi.fn(),
+  unsubscribe: socket.unsubscribe,
 }))
 vi.mock('@/host/hostRuntime', () => ({
   loadPluginPanelComponent: runtimeLoader.load,
@@ -180,6 +181,51 @@ function mountWheel(options?: {
 }
 
 describe('PluginUiMount 原生 Vue 挂载', () => {
+  it('面板事件只来自本次启用的所属插件和当前目标，切换与卸载均释放监听', async () => {
+    const { view, target, getPanel } = mountWheel()
+    try {
+      await vi.waitFor(() => expect(getPanel()).not.toBeNull())
+      const panel = getPanel()!
+      const listen = vi.fn()
+      socket.capabilities.mockReturnValueOnce('event-1')
+      const off = panel.onEvent('progress', listen)
+      const [key, deliver] = socket.capabilities.mock.calls.at(-1)!
+      expect(key).toEqual({ id: 'Plugin', type: 'plugin.event' })
+      const data = {
+        pluginName: 'demo15',
+        activationId: 'active',
+        configUid: 'uid',
+        event: 'progress',
+        payload: { percent: 42 },
+      }
+      for (const change of [
+        { pluginName: 'foreign' },
+        { activationId: 'old' },
+        { configUid: 'another' },
+        { event: 'other' },
+      ]) {
+        deliver({ data: { ...data, ...change } })
+      }
+      expect(listen).not.toHaveBeenCalled()
+      deliver({ data })
+      deliver({ data: { ...data, configUid: null } })
+      expect(listen).toHaveBeenCalledTimes(2)
+      expect(listen).toHaveBeenCalledWith(data.payload)
+      target.value = { ...target.value, configUid: 'next' }
+      await vi.waitFor(() => expect(getPanel()).not.toBe(panel))
+      expect(socket.unsubscribe).toHaveBeenCalledWith('event-1')
+      deliver({ data })
+      expect(listen).toHaveBeenCalledTimes(2)
+      off()
+      off()
+      socket.capabilities.mockReturnValueOnce('event-2')
+      getPanel()!.onEvent('other', listen)
+    } finally {
+      view.app.unmount()
+    }
+    expect(socket.unsubscribe).toHaveBeenCalledWith('event-2')
+  })
+
   it('旧编辑器不提供离页守卫能力', async () => {
     const { view, getPanel } = mountWheel()
     try {

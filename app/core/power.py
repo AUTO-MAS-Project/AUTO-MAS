@@ -113,15 +113,12 @@ class _PowerManager:
         if mode == PowerSignal.NO_ACTION:
             return
         if mode not in {PowerSignal.KILL_SELF, PowerSignal.RESTART_SELF}:
-            from app.core import GameManager
-
             if mode not in power.supported_actions:
                 raise RuntimeError(f"当前平台不支持电源操作: {mode}")
             if mode in {PowerSignal.SHUTDOWN, PowerSignal.REBOOT, PowerSignal.LOGOFF}:
+                from app.core import GameManager
+
                 await GameManager.close_devices()
-            elif mode == PowerSignal.SHUTDOWN_FORCE:
-                await GameManager.close_devices(game_type_key="avd")
-        if mode not in {PowerSignal.KILL_SELF, PowerSignal.RESTART_SELF}:
             # TODO(退出时序优化)：本轮保留先发系统动作再请求应用退出的顺序。
             # /t 0、/f 可能先终止本进程，不能保证后台收尾及时完成。
             await power.execute(mode)

@@ -2,7 +2,7 @@
 import { isRemoteWeb } from '@/utils/environment'
 import { useI18n } from 'vue-i18n'
 import { computed } from 'vue'
-import { ControlOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
+import { ControlOutlined } from '@ant-design/icons-vue'
 import type { GlobalConfig } from '@/api'
 import type { SettingChangeHandler, SettingGroupChangeHandler } from './settingTypes'
 import { navigateTo } from '@/router'
@@ -119,35 +119,10 @@ const handleHistoryOrderChange = (value: unknown) => {
         />
       </SettingRow>
 
-      <!-- 拦广告的支持范围带列表，ⓘ 里放富文本，其余说明仍走 SettingRow 的 hint -->
-      <SettingRow>
-        <template #label>
-          <span class="row-label">
-            {{ t('core.setting.func.blockAds') }}
-            <a-tooltip :trigger="['hover', 'focus']">
-              <template #title>
-                <div style="max-width: 300px">
-                  <p>{{ t('core.setting.func.blockAdsIntro') }}</p>
-                  <ul style="margin: 8px 0; padding-left: 16px">
-                    <li>
-                      <strong>{{ t('core.emulator.type.mumu') }}</strong
-                      >: {{ t('core.setting.func.blockAdsMumu') }}
-                    </li>
-                    <li>
-                      <strong>{{ t('core.emulator.type.ldplayer') }}</strong
-                      >: {{ t('core.setting.func.blockAdsLd') }}
-                    </li>
-                  </ul>
-                </div>
-              </template>
-              <QuestionCircleOutlined
-                class="help-icon"
-                tabindex="0"
-                :aria-label="t('core.setting.func.blockAds')"
-              />
-            </a-tooltip>
-          </span>
-        </template>
+      <SettingRow
+        :label="t('core.setting.func.blockAds')"
+        :hint="t('core.setting.func.blockAdsIntro')"
+      >
         <a-switch
           :checked="settings.Function?.IfBlockAd === true"
           :aria-label="t('core.setting.func.blockAds')"
@@ -186,29 +161,6 @@ const handleHistoryOrderChange = (value: unknown) => {
 <style scoped>
 .retention-select {
   width: 220px;
-}
-
-/* 行标签沿用 SettingRow 的 form 级排版，供富文本 ⓘ 的行使用 */
-.row-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ant-color-text);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.help-icon:focus-visible {
-  border-radius: 3px;
-  outline: 2px solid var(--ant-color-primary);
-  outline-offset: 2px;
-}
-
-.help-icon {
-  flex: 0 0 auto;
-  color: var(--ant-color-text-tertiary);
-  font-size: 14px;
-  cursor: help;
 }
 
 .flavor-entries {

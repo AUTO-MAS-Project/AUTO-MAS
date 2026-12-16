@@ -3,7 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { BackgroundTaskState } from './BackgroundTaskState';
-export type TriggerTaskResult = {
+export type BackgroundTaskResult = {
     state: BackgroundTaskState;
     errorCode?: (string | null);
     /**

@@ -184,7 +184,7 @@ const extraRows = computed(() => {
 <template>
   <SectionCard variant="plain" class="config-info-section" :title="t('core.edit.basicInfo')">
     <template v-if="docUrl || enabledHint" #actions>
-      <DocLink v-if="docUrl" :url="docUrl!" icon-only entry-source="script" />
+      <DocLink v-if="docUrl" :url="docUrl!" entry-source="script" />
       <DeclarativeField v-if="enabledHint" hide-label v-bind="basicBindings(enabledHint)" />
     </template>
     <template v-if="heading" #leading>

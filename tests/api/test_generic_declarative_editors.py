@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import Field
 
-from app.api import config_triggers, plan_router, plugin_router, scripts_router
+from app.api import background_tasks, plan_router, plugin_router, scripts_router
 from app.config import (
     UI_MASKED_VALUE,
     ConfigCollection,
@@ -47,7 +47,7 @@ pytestmark = pytest.mark.asyncio
 @pytest_asyncio.fixture
 async def editor_client():
     app = FastAPI()
-    for router in (scripts_router, plan_router, plugin_router, config_triggers.router):
+    for router in (scripts_router, plan_router, plugin_router, background_tasks.router):
         app.include_router(router)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test/api/"
@@ -302,16 +302,17 @@ async def test_config_import_trigger_finishes_in_the_selected_account(
         file.write_bytes(contents)
 
     result = await post(
-        "config/triggers/write",
-        configUid=str(user_uid),
-        group="action",
-        field="import_native",
-        value=True,
+        "scripts/user/update",
+        scriptId=str(script.uid),
+        userId=str(user_uid),
+        data={"action": {"import_native": True}},
     )
 
     assert result["code"] == 200, result
     assert await editor_triggers.drain(2)
-    outcome = await post("config/triggers/result", taskId=result["data"])
+    outcome = await post(
+        "background_tasks/get", taskId=result["triggerTasks"]["action.import_native"]
+    )
     assert outcome["data"]["state"] == "succeeded", outcome
     imported = root / str(user_uid) / "ConfigFile" / source.name
     assert imported.read_bytes() == source.read_bytes()
@@ -373,14 +374,13 @@ async def test_editor_capabilities_follow_scope_and_supported_modes(
 @pytest_asyncio.fixture
 async def editor_triggers(editors, monkeypatch):
     manager = ConfigManager()
-    monkeypatch.setattr(
-        manager, "iter_persist_roots", config_manager.iter_persist_roots
-    )
     background = BackgroundTaskRegistry()
     manager.initialize_triggers(
         background, max_running=1, resolve_owner=Plugin.trigger_owner
     )
-    monkeypatch.setattr(config_triggers, "config_manager", manager)
+    monkeypatch.setattr(background_tasks, "BackgroundTaskManager", background)
+    monkeypatch.setattr(config_manager, "_trigger_group", manager._trigger_group)
+    monkeypatch.setattr(config_manager, "_trigger_owner", Plugin.trigger_owner)
     group = background.get_group("config-triggers")
     assert group is not None
     try:
@@ -396,24 +396,21 @@ async def test_discover_path_uses_the_lock_and_only_updates_path(
 
     post, targets = editors
     ids, entry = targets["scripts"]
-    command = {
-        "configUid": ids["scriptId"],
-        "group": "Info",
-        "field": "DiscoverPath",
-        "value": True,
-    }
+    command = {**ids, "data": {"Info": {"DiscoverPath": True}}}
     before = await entry.to_dict()
     ticket = await entry.lock_s()
     try:
-        rejected = await post("config/triggers/write", **command)
-        assert (rejected["code"], rejected["message"]) == (409, "trigger_target_locked")
+        rejected = await post("scripts/update", **command)
+        assert rejected["code"] == 409 and not rejected["triggerTasks"]
         assert await entry.to_dict() == before
     finally:
         await entry.unlock(ticket)
-    accepted = await post("config/triggers/write", **command)
-    assert accepted["code"] == 200 and accepted["data"]
+    accepted = await post("scripts/update", **command)
+    assert accepted["code"] == 200 and accepted["triggerTasks"]
     assert await editor_triggers.drain(2)
-    outcome = await post("config/triggers/result", taskId=accepted["data"])
+    outcome = await post(
+        "background_tasks/get", taskId=accepted["triggerTasks"]["Info.DiscoverPath"]
+    )
     assert outcome["data"]["state"] == "succeeded", outcome
     assert demo15.__file__ is not None
     before["Info"]["Path"] = str(Path(demo15.__file__).resolve().parent)

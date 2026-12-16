@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from loguru import logger
 
 from app import core
-from app.api import config_triggers, desktop_session, dispatch, games, plugin
+from app.api import _config_editors, desktop_session, dispatch, games, plugin
 from app.api import core as core_api
 from app.api.community import accounts as community_accounts
 from app.config import ConfigCollection, config_manager
@@ -468,7 +468,7 @@ async def test_admitted_trigger_can_finish_plugin_operation(
         assert await background.get_group("config-triggers").drain(2)
         if policy == "stop":
             await core.TaskManager.stop("ALL")
-        assert dispatcher.trigger_result(uid).state == "succeeded"
+        assert background.public_result(uid).state == "succeeded"
         assert entry._calls == 1 and ChangeGate.is_drained
     finally:
         entry._release.set()
@@ -517,6 +517,9 @@ async def test_game_update_with_trigger_rejects_before_saving(
         "code": 409,
         "status": "error",
         "message": "正在准备环境变更，暂不接受新的配置操作。",
+        "triggerTasks": {},
+        "fieldErrors": {},
+        "reason": "environment_change_pending",
     }
 
 
@@ -526,28 +529,26 @@ async def test_trigger_admission_and_stop_cancellation(monkeypatch):
     background = BackgroundTaskRegistry()
     dispatcher.initialize_triggers(background, max_running=3)
     monkeypatch.setattr(change_drain, "config_manager", dispatcher)
-    monkeypatch.setattr(config_triggers, "config_manager", dispatcher)
+    monkeypatch.setattr(_config_editors, "config_manager", dispatcher)
+    monkeypatch.setattr("app.config.core.entry.config_manager", dispatcher)
     entry = CommandConfig.build()
     await entry.activate()
-    monkeypatch.setattr(dispatcher, "trigger_target", lambda uid: entry)
 
     async def write(field, value):
-        return await config_triggers.write_config_trigger(
-            config_triggers.TriggerWriteIn(
-                configUid=entry.uid, group="action", field=field, value=value
-            ),
-            guard=None,
+        patch = CommandConfig.model_validate({"action": {field: value}})
+        return await _config_editors.config_update_result(
+            entry, entry.update(patch), _config_editors.ConfigUpdateOut()
         )
 
     try:
-        fixed = (await write("fixed", True)).data
+        fixed = (await write("fixed", True)).triggerTasks["action.fixed"]
         await entry._started.wait()
         ChangeGate.begin("update", "wait")
         assert (
             ChangeGate.snapshot()["activeTriggerCount"] == 1
             and not ChangeGate.is_drained
         )
-        assert (await write("fixed", True)).data == fixed
+        assert (await write("fixed", True)).triggerTasks["action.fixed"] == fixed
         assert (await write("run", None)).code == 200
         refused = await write("run", True)
         assert (refused.code, refused.reason) == (409, "environment_change_pending")
@@ -555,16 +556,16 @@ async def test_trigger_admission_and_stop_cancellation(monkeypatch):
         entry._release.set()
         assert await background.get_group("config-triggers").drain(2)
         assert (
-            dispatcher.trigger_result(fixed).state == "succeeded"
+            background.public_result(fixed).state == "succeeded"
             and ChangeGate.is_drained
         )
 
         ChangeGate.abort("update")
-        running = (await write("run", True)).data
+        running = (await write("run", True)).triggerTasks["action.run"]
         ChangeGate.begin("update", "stop")
         assert await background.get_group("config-triggers").drain(2)
         await core.TaskManager.stop("ALL")
-        assert dispatcher.trigger_result(running).state == "cancelled"
+        assert background.public_result(running).state == "cancelled"
     finally:
         entry._release.set()
         await dispatcher.shutdown_triggers()

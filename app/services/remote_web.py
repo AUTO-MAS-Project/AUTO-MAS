@@ -78,7 +78,7 @@ REMOTE_API_GROUPS = {
     "i18n",
     "setting",
     "share",
-    "config",
+    "background_tasks",
     "plugin",
     "plugin_registry",
     "plugin_catalog",

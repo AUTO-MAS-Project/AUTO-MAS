@@ -29,19 +29,13 @@ vi.mock('@/composables/useAppLifecycle', () => ({
 vi.mock('@/services/websocket/subscriptions', () => ({ subscribe: vi.fn(), unsubscribe: vi.fn() }))
 vi.mock('@/services/websocket/connection', () => ({ reconnectNow: vi.fn() }))
 
-it('插件设置页把所选动作交给后台执行，保留普通按钮的启动命令', async () => {
-  const menu = {
-    field: 'run',
-    editable: true,
-    component: 'dropdown-button',
-    options: [{ value: 'refresh' }],
-  }
+it('插件设置页通过注册记录提交配置按钮并确认后台结果', async () => {
   const button = { field: 'check', editable: true, component: 'button' }
   const config = {
     uid: 'config',
     advanced: { name: 'later-step-value' },
     ui: {
-      hints: { actions: [menu, button], advanced: [{ field: 'name' }] },
+      hints: { actions: [button], advanced: [{ field: 'name' }] },
       steps: [{ key: 'actions', title: 'Actions' }, { key: 'advanced' }],
       sections: { 'group:advanced': { step: 'advanced' } },
     },
@@ -56,14 +50,10 @@ it('插件设置页把所选动作交给后台执行，保留普通按钮的启�
     code: 200,
     data: config,
   })
-  vi.spyOn(Service, 'getActiveConfigTriggersApiConfigTriggersActiveGet').mockResolvedValue({
-    code: 200,
-    data: [],
-  })
   const start = vi
-    .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
-    .mockResolvedValue({ code: 200, data: 'task' })
-  vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost').mockResolvedValue({
+    .spyOn(Service, 'updatePluginConfigApiPluginConfigUpdatePost')
+    .mockResolvedValue({ code: 200, triggerTasks: { 'actions.check': 'task' } })
+  vi.spyOn(Service, 'getBackgroundTaskApiBackgroundTasksGetPost').mockResolvedValue({
     code: 200,
     data: { state: BackgroundTaskState.SUCCEEDED },
   })
@@ -86,14 +76,10 @@ it('插件设置页把所选动作交给后台执行，保留普通按钮的启�
       },
     })
     await renderToString(app)
-    action(menu, 'refresh')
-    await vi.waitFor(() => expect(success).toHaveBeenCalledTimes(1))
-    await vi.waitFor(() => expect(client.isFetching()).toBe(0))
     action(button, true)
-    await vi.waitFor(() => expect(success).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(success).toHaveBeenCalledTimes(1))
     expect(start.mock.calls.map(([body]) => body)).toEqual([
-      { configUid: 'config', group: 'actions', field: 'run', value: true, option: 'refresh' },
-      { configUid: 'config', group: 'actions', field: 'check', value: true },
+      { recordId: 'record', data: { actions: { check: true } } },
     ])
   } finally {
     client.clear()

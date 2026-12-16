@@ -2,8 +2,9 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { ActiveTriggersOut } from '../models/ActiveTriggersOut';
 import type { BackendHealthOut } from '../models/BackendHealthOut';
+import type { BackgroundTaskIn } from '../models/BackgroundTaskIn';
+import type { BackgroundTaskOut } from '../models/BackgroundTaskOut';
 import type { BlueArchiveActivityIn } from '../models/BlueArchiveActivityIn';
 import type { CloseIn } from '../models/CloseIn';
 import type { ComboBoxOut } from '../models/ComboBoxOut';
@@ -96,6 +97,7 @@ import type { PluginInstallationRestartIn } from '../models/PluginInstallationRe
 import type { PluginPlanOptionsIn } from '../models/PluginPlanOptionsIn';
 import type { PluginRegistryGetIn } from '../models/PluginRegistryGetIn';
 import type { PluginRegistryGetOut } from '../models/PluginRegistryGetOut';
+import type { PluginRegistryUpdateIn } from '../models/PluginRegistryUpdateIn';
 import type { PluginRuntimeListOut } from '../models/PluginRuntimeListOut';
 import type { PowerCountdownSnapshot } from '../models/PowerCountdownSnapshot';
 import type { PowerIn } from '../models/PowerIn';
@@ -177,10 +179,6 @@ import type { TimeSetReorderIn } from '../models/TimeSetReorderIn';
 import type { TimeSetUpdateIn } from '../models/TimeSetUpdateIn';
 import type { ToolsGetOut } from '../models/ToolsGetOut';
 import type { ToolsUpdateIn } from '../models/ToolsUpdateIn';
-import type { TriggerResultIn } from '../models/TriggerResultIn';
-import type { TriggerResultOut } from '../models/TriggerResultOut';
-import type { TriggerWriteIn } from '../models/TriggerWriteIn';
-import type { TriggerWriteOut } from '../models/TriggerWriteOut';
 import type { UniversalPlanStateIn } from '../models/UniversalPlanStateIn';
 import type { UniversalPlanStateOut } from '../models/UniversalPlanStateOut';
 import type { UserConfigDirIn } from '../models/UserConfigDirIn';
@@ -233,6 +231,31 @@ export class Service {
         });
     }
     /**
+     * Update Plugin Registry
+     * 仅允许通过注册表配置的触发器操作插件生命周期。
+     * @param requestBody
+     * @param locale
+     * @returns ConfigUpdateOut Successful Response
+     * @throws ApiError
+     */
+    public static updatePluginRegistryApiPluginRegistryUpdatePost(
+        requestBody: PluginRegistryUpdateIn,
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ConfigUpdateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_registry/update',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
      * 查询插件目录配置
      * 读取单个或全部市场插件条目，返回展示顺序、版本及安装操作所需的配置数据。
      * @param requestBody
@@ -259,16 +282,16 @@ export class Service {
     }
     /**
      * 提交目录项的安装触发器
-     * 按目录配置类型校验并保存局部补丁，命令身份由独立操作入口提供。
+     * 只接受可见目录项的安装命令。
      * @param requestBody
      * @param locale
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updatePluginCatalogApiPluginCatalogUpdatePost(
         requestBody: PluginCatalogUpdateIn,
         locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_catalog/update',
@@ -525,50 +548,18 @@ export class Service {
         });
     }
     /**
-     * Write Config Trigger
-     * 写入三态命令并立即返回受影响的任务 UUID。
-     * @param requestBody
-     * @returns TriggerWriteOut Successful Response
-     * @throws ApiError
-     */
-    public static writeConfigTriggerApiConfigTriggersWritePost(
-        requestBody: TriggerWriteIn,
-    ): CancelablePromise<TriggerWriteOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/config/triggers/write',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Active Config Triggers
-     * 读取当前占用的配置触发器字段。
-     * @returns ActiveTriggersOut Successful Response
-     * @throws ApiError
-     */
-    public static getActiveConfigTriggersApiConfigTriggersActiveGet(): CancelablePromise<ActiveTriggersOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/config/triggers/active',
-        });
-    }
-    /**
-     * Get Config Trigger Result
+     * Get Background Task
      * 读取任务执行状态和近期终态。
      * @param requestBody
-     * @returns TriggerResultOut Successful Response
+     * @returns BackgroundTaskOut Successful Response
      * @throws ApiError
      */
-    public static getConfigTriggerResultApiConfigTriggersResultPost(
-        requestBody: TriggerResultIn,
-    ): CancelablePromise<TriggerResultOut> {
+    public static getBackgroundTaskApiBackgroundTasksGetPost(
+        requestBody: BackgroundTaskIn,
+    ): CancelablePromise<BackgroundTaskOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/config/triggers/result',
+            url: '/api/background_tasks/get',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -2247,12 +2238,12 @@ export class Service {
     /**
      * Update Game
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateGameApiGamesUpdatePost(
         requestBody: GameUpdateIn,
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/games/update',
@@ -2266,12 +2257,12 @@ export class Service {
     /**
      * Update Game Device
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateGameDeviceApiGamesDeviceUpdatePost(
         requestBody: GameDeviceUpdateIn,
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/games/device/update',
@@ -2459,12 +2450,12 @@ export class Service {
     /**
      * 更新调度队列配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateQueueApiQueueUpdatePost(
         requestBody: QueueUpdateIn,
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/queue/update',
