@@ -82,7 +82,7 @@ if (($Mode -ne 'Check' -and $Target -ne 'Runtime') -or ($AppRoot -and ($Mode -eq
 }
 if ($PythonPathOnly) {
     if ($Mode -ne 'Check') { throw '仅 Check 支持 -PythonPathOnly。' }
-    # stdout 是供 dev_doctor 读取的路径，不能随 Windows 控制台代码页变化。
+    # stdout 是供调用方读取的路径，不能随 Windows 控制台代码页变化。
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 }
 $test = ($Mode -eq 'Test' -or $Target -eq 'Test')

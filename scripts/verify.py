@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""AUTO-MAS 本地 PR 一键预检脚本。
+"""AUTO-MAS 本地验证脚本。
 
-按当前分支相对目标分支（默认 origin/dev）及工作区的改动路径，自动串联对应 CI 门禁，
-并在失败时输出统一的「违反规则 / 禁止绕过 / 精确修复命令」三段式指引。
+按当前分支相对目标分支（默认 origin/dev）及工作区的改动路径，自动运行对应 CI 门禁，
+失败时输出统一的「违反规则 / 禁止绕过 / 精确修复命令」三段式指引。
 """
 
 from __future__ import annotations
@@ -401,7 +401,7 @@ def run_gates(gates: list[Gate], *, dry_run: bool = False) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="AUTO-MAS 本地 PR 一键预检：按改动路径自动运行对应 CI 门禁。"
+        description="AUTO-MAS 本地验证：按改动路径自动运行对应 CI 门禁。"
     )
     parser.add_argument(
         "--base",

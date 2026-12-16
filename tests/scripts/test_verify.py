@@ -1,4 +1,4 @@
-"""scripts/pr_check.py 门禁路由与失败指引契约测试。"""
+"""scripts/verify.py 门禁路由与失败指引契约测试。"""
 
 from __future__ import annotations
 
@@ -6,19 +6,19 @@ import importlib.util
 import sys
 from pathlib import Path
 
-MODULE_PATH = Path(__file__).resolve().parents[2] / "scripts" / "pr_check.py"
-SPEC = importlib.util.spec_from_file_location("pr_check", MODULE_PATH)
+MODULE_PATH = Path(__file__).resolve().parents[2] / "scripts" / "verify.py"
+SPEC = importlib.util.spec_from_file_location("verify", MODULE_PATH)
 assert SPEC and SPEC.loader
-pr_check = importlib.util.module_from_spec(SPEC)
-sys.modules["pr_check"] = pr_check
-SPEC.loader.exec_module(pr_check)
+verify = importlib.util.module_from_spec(SPEC)
+sys.modules["verify"] = verify
+SPEC.loader.exec_module(verify)
 
 
 def test_host_checks_do_not_require_adapter_packages(tmp_path: Path) -> None:
     """框架和词表检查默认不准备或收集配套包，保留插件合规检查。"""
     gates = {
         gate.id: gate.command
-        for gate in pr_check.plan_gates(
+        for gate in verify.plan_gates(
             ["app/plugin/openapi.py", "frontend/src/App.vue"], repo_root=tmp_path
         )
     }
