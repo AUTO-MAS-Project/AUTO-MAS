@@ -758,19 +758,75 @@ describe('Demo15 配置编辑器', () => {
     const edit = (value: string) =>
       panelMock.getPanel()!.saveConfig([{ group: 'info', field: 'name', value }], 'draft')
     async function startNavigation(destination: string) {
-      const gate = deferred<boolean>()
+      const gate = deferred<boolean | string>()
       const check = vi.fn(() => gate.promise)
       const remove = view.router.beforeEach(check)
       const navigation = view.router.push(destination)
       await vi.waitFor(() => expect(check).toHaveBeenCalledOnce())
       remove()
-      return (allow: boolean) => {
+      return (allow: boolean | string) => {
         gate.resolve(allow)
         return navigation
       }
     }
     return { view, write, edit, startNavigation, getPanel: panelMock.getPanel }
   }
+
+  it('页头保存失败保留原因，重试成功和放弃后都回到已保存状态', async () => {
+    const { view, write, edit, getPanel } = await mountSubPageEditor()
+    const indicator = () => view.all().find(node => node.props['aria-keyshortcuts'])
+    try {
+      expect(indicator()).toBeUndefined()
+      expect(view.text()).toContain('core.edit.saveStateClean')
+      await edit('First')
+      expect(view.text()).toContain('core.edit.saveStateDirty')
+      expect(indicator()?.props['aria-label']).toContain('core.plugins.unsavedCount')
+      write.mockResolvedValueOnce({ code: 500, message: 'Network unavailable' })
+      await fire(indicator()!, 'onClick')
+      await vi.waitFor(() => expect(view.text()).toContain('Network unavailable'))
+      expect(view.text()).toContain('core.edit.failed')
+      expect(getPanel()!.values.value.info.name).toBe('First')
+      expect(view.text()).not.toContain('core.plugins.unsavedOnLeave')
+      await view.click('core.common.retry')
+      await vi.waitFor(() => expect(view.text()).toContain('core.edit.saveStateClean'))
+      expect(view.text()).not.toContain('Network unavailable')
+      expect(indicator()).toBeUndefined()
+      await edit('Second')
+      expect(view.text()).toContain('core.edit.saveStateDirty')
+      await view.click('core.edit.discardChanges')
+      expect(getPanel()!.values.value.info.name).toBe('First')
+      expect(view.text()).toContain('core.edit.saveStateClean')
+      expect(write).toHaveBeenCalledTimes(2)
+      expect(indicator()).toBeUndefined()
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('慢保存 200 毫秒后才显示进度，成功后持续显示已保存', async () => {
+    const { view, write, edit } = await mountSubPageEditor()
+    const pending = deferred<ConfigUpdateOut>()
+    write.mockReturnValueOnce(pending.promise)
+    try {
+      await edit('Slow')
+      vi.useFakeTimers()
+      await view.click('core.plugins.save')
+      await vi.advanceTimersByTimeAsync(199)
+      expect(view.text()).not.toContain('core.edit.savingNow')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(view.text()).toContain('core.edit.savingNow')
+      pending.resolve({ code: 200 })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(view.text()).toContain('core.edit.saveStateClean')
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(view.text()).toContain('core.edit.saveStateClean')
+      expect(write).toHaveBeenCalledOnce()
+    } finally {
+      pending.resolve({ code: 200 })
+      view.app.unmount()
+      vi.useRealTimers()
+    }
+  })
 
   it.each(['/scripts', `${scriptPath}/page/extra`])(
     '导航到 %s 前等待目标页检查完成，只保存最后一次输入',
@@ -839,6 +895,57 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
+  it.each([
+    ['检查后重定向', `${scriptPath}/page/extra`, '/scripts'],
+    ['同一路由切换配置', '/scripts/other/edit/plugin/Demo15', true],
+  ] as const)('%s 遇到手动保存失败不重发，用户可重新离开', async (_, destination, result) => {
+    const { view, write, edit, getPanel, startNavigation } = await mountSubPageEditor()
+    try {
+      const finish = await startNavigation(destination)
+      await edit('Bad')
+      write.mockResolvedValueOnce({ code: 422, message: 'Invalid' })
+      await view.click('core.plugins.save')
+      await vi.waitFor(() => expect(view.text()).toContain('Invalid'))
+      await finish(result)
+      expect(write).toHaveBeenCalledOnce()
+      expect(view.router.currentRoute.value.path).toBe(scriptPath)
+      expect(getPanel()!.values.value.info.name).toBe('Bad')
+      await edit('Fixed')
+      await view.router.push('/scripts')
+      expect(view.router.currentRoute.value.path).toBe('/scripts')
+      expect(write).toHaveBeenCalledTimes(2)
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('复用手动保存后只提交离页守卫新增的修改', async () => {
+    const { view, write, edit, getPanel } = await mountSubPageEditor()
+    const saving = deferred<ConfigUpdateOut>()
+    const guard = vi.fn(async () => (await edit('After guard')).ok)
+    try {
+      write.mockReturnValueOnce(saving.promise)
+      await edit('First')
+      getPanel()!.registerBeforeLeave!(guard)
+      await view.click('core.plugins.save')
+      await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
+      const changing = view.router.push(`${scriptPath}/page/extra`)
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+      saving.resolve({ code: 200 })
+      await changing
+      expect(guard).toHaveBeenCalledOnce()
+      expect(write).toHaveBeenCalledTimes(2)
+      expect(write).toHaveBeenLastCalledWith({
+        scriptId: 's',
+        data: { info: { name: 'After guard' } },
+      })
+      expect(view.router.currentRoute.value.path).toBe(`${scriptPath}/page/extra`)
+    } finally {
+      saving.resolve({ code: 200 })
+      view.app.unmount()
+    }
+  })
+
   it('主编辑页与子页双向切换先保存，守卫拦截时不写入，无修改时不重提', async () => {
     const { view, write, edit, getPanel } = await mountSubPageEditor()
     try {
@@ -865,6 +972,25 @@ describe('Demo15 配置编辑器', () => {
       await view.router.push(`${scriptPath}/page/extra`)
       await view.router.push('/scripts')
       expect(write).toHaveBeenCalledTimes(2)
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('离开时在放弃确认中显示失败原因，选择继续编辑保留草稿', async () => {
+    const confirm = vi.fn().mockResolvedValue(false)
+    vi.spyOn(confirmation, 'useConfirm').mockReturnValue({ confirm, alert: vi.fn() })
+    const { view, write, edit, getPanel } = await mountSubPageEditor()
+    try {
+      write.mockResolvedValueOnce({ code: 500, message: 'Network unavailable' })
+      await edit('Draft')
+      await view.router.push('/scripts')
+      expect(confirm).toHaveBeenCalledWith(
+        expect.objectContaining({ description: 'Network unavailable' })
+      )
+      expect(message.error).not.toHaveBeenCalled()
+      expect(view.router.currentRoute.value.path).toBe(scriptPath)
+      expect(getPanel()!.values.value.info.name).toBe('Draft')
     } finally {
       view.app.unmount()
     }
@@ -980,6 +1106,7 @@ describe('Demo15 配置编辑器', () => {
         if (locked) {
           expect(write).not.toHaveBeenCalled()
           expect(view.find('input')!.props.value).toBe('new')
+          expect(view.text()).toContain('core.plugins.readOnly')
         } else {
           expect(write).toHaveBeenCalledExactlyOnceWith({
             scriptId: 's',
@@ -1038,7 +1165,7 @@ describe('Demo15 配置编辑器', () => {
       await vi.waitFor(() => expect(name.props.disabled).toBe(false))
       expect(view.router.currentRoute.value.path).toBe(scriptPath)
       await fire(name, 'onUpdate:value', 'cancel')
-      await view.click('core.plugins.discardChanges')
+      await view.click('core.edit.discardChanges')
       expect(name.props.value).toBe('99')
       const notes = view.all().find(node => node.props.value === 'before')!
       await fire(notes, 'onUpdate:value', 'after')
@@ -1930,6 +2057,7 @@ describe('Demo15 配置编辑器', () => {
 
       await vi.advanceTimersByTimeAsync(1)
       await expect(closing).resolves.toBe(false)
+      expect(message.error).toHaveBeenCalledExactlyOnceWith('core.plugins.editorGuardTimeout')
       expect(hanging2).not.toHaveBeenCalled()
       expect(hanging3).not.toHaveBeenCalled()
       expect(secondBlockGuard).not.toHaveBeenCalled()

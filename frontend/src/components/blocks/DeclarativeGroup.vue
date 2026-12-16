@@ -3,6 +3,7 @@ import { computed, reactive } from 'vue'
 import { DeclarativeForm } from '@/components/declarative'
 import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
+import { saveBlockField } from './internal/saveBlockField'
 
 const props = defineProps<{
   panel: PluginPanelContext
@@ -54,7 +55,7 @@ async function onCommit(group: string, field: string) {
       ? pending[group][field]
       : mergedValues.value[group]?.[field]
   if (pending[group]) delete pending[group][field]
-  await props.panel.saveConfig([{ group, field, value }], 'commit')
+  await saveBlockField(props.panel, { group, field, value })
 }
 
 function onAction(group: string, hint: DeclarativeHint, value: unknown) {

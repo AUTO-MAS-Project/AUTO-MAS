@@ -263,16 +263,21 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
 
   it('单个守卫抛错、拒绝或超时均阻止离开，并清除定时器', async () => {
     const { hooks, registerBeforeLeave } = leaveHooks()
-    const { view, getPanel } = mountWheel({ registerBeforeLeave })
+    const { view, getPanel, editor } = mountWheel({ registerBeforeLeave })
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       await vi.waitFor(() => expect(getPanel()).not.toBeNull())
       vi.useFakeTimers()
       const register = getPanel()!.registerBeforeLeave!
+      const cancel = register(() => false)
+      await expect([...hooks][0]!()).resolves.toBe(false)
+      expect(editor.value.notify).not.toHaveBeenCalled()
+      cancel()
       const offSync = register(() => {
         throw new Error('sync')
       })
       await expect([...hooks][0]!()).resolves.toBe(false)
+      expect(editor.value.notify).toHaveBeenCalledWith('error', 'core.plugins.editorGuardFailed')
       offSync()
       const offAsync = register(() => Promise.reject(new Error('async')))
       await expect([...hooks][0]!()).resolves.toBe(false)
@@ -288,6 +293,11 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       await vi.advanceTimersByTimeAsync(1)
       await expect(run).resolves.toBe(false)
       expect(error).toHaveBeenCalledTimes(3)
+      expect(editor.value.notify).toHaveBeenCalledTimes(3)
+      expect(editor.value.notify).toHaveBeenLastCalledWith(
+        'error',
+        'core.plugins.editorGuardTimeout'
+      )
       expect(error).toHaveBeenLastCalledWith(
         expect.any(String),
         'demo15',

@@ -95,14 +95,14 @@ const planOperationPending = ref(false)
 const canLeaveTable = (to?: RouteLocationNormalized) => editorBody.value?.beforeLeave(to) ?? true
 
 // 离开确认可能挂起，放行前再检查是否已有计划操作开始。
-const canChangePlan = async () =>
-  !planOperationPending.value && (await canLeaveTable()) && !planOperationPending.value
+const canChangePlan = async (to?: RouteLocationNormalized) =>
+  !planOperationPending.value && (await canLeaveTable(to)) && !planOperationPending.value
 
 // 计划编辑器由外层统一守卫，和专项账号页一样在目标页就绪后提交。
 const removeGuard = useRouter().beforeResolve((to, from) => {
   if (to.path !== from.path) return canLeaveTable(to)
   return (
-    (to.query.planId === from.query.planId && to.query.day === from.query.day) || canChangePlan()
+    (to.query.planId === from.query.planId && to.query.day === from.query.day) || canChangePlan(to)
   )
 })
 onUnmounted(removeGuard)

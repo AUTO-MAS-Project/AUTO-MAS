@@ -283,6 +283,7 @@ export function usePluginUiRuntime(
         const remainingMs = deadline - Date.now()
         if (remainingMs <= 0) {
           console.error('[usePluginUiRuntime] 插件离页守卫总耗时超时:', pluginName, pageId)
+          editor().notify('error', t('core.plugins.editorGuardTimeout'))
           return false
         }
         const guardAbort = new AbortController()
@@ -303,13 +304,17 @@ export function usePluginUiRuntime(
           }
           const onTeardown = () => finish(false)
           const onCancel = () => finish(false)
-          const fallback = (error: unknown) => {
+          const fallback = (error: unknown, timeout = false) => {
             if (settled) return
             console.error('[usePluginUiRuntime] 插件离页守卫失败:', pluginName, pageId, error)
+            editor().notify(
+              'error',
+              t(timeout ? 'core.plugins.editorGuardTimeout' : 'core.plugins.editorGuardFailed')
+            )
             finish(false)
           }
           const timer = setTimeout(() => {
-            fallback(new Error('插件离页守卫超时'))
+            fallback(new Error('插件离页守卫超时'), true)
           }, remainingMs)
           requests.signal.addEventListener('abort', onTeardown, { once: true })
           signal?.addEventListener('abort', onCancel, { once: true })

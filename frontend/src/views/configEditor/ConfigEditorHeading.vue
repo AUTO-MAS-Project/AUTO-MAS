@@ -36,6 +36,7 @@ const docUrl = computed(() =>
       <a-tag color="blue" class="editor-hero-tag">{{ scriptType }}</a-tag>
     </div>
     <DocLink v-if="docUrl" class="editor-hero-doc" :url="docUrl" icon-only entry-source="script" />
+    <slot />
   </div>
 </template>
 

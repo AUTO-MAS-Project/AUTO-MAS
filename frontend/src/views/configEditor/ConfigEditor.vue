@@ -2,7 +2,8 @@
 import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { type RouteLocationNormalized, onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { type RouteLocationNormalized, useRoute, useRouter } from 'vue-router'
+import { useEditorNavigation } from '@/router/editorNavigation'
 import { ConfigEditShell, StateView } from '@/components/ui'
 import { DeclarativeForm } from '@/components/declarative'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
@@ -25,7 +26,7 @@ import { isPageAction, pageActionsKey } from '@/components/declarative/declarati
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
 import ConfigEditorHeader from './ConfigEditorHeader.vue'
-import SettingsDirtyBar from '@/views/pluginCenter/settings/SettingsDirtyBar.vue'
+import ConfigSaveStatus from './ConfigSaveStatus.vue'
 import NativeGuiSessionModal from './NativeGuiSessionModal.vue'
 import { supportsSharedConfig } from '@/composables/scriptConfig'
 import { useDeclarativeConfigEditor, type ConfigEditorTarget } from './useDeclarativeConfigEditor'
@@ -34,6 +35,7 @@ const props = defineProps<
   ({ mode: 'script' | 'user'; planId?: never } | { mode: 'plan'; planId: string }) & {
     setup?: boolean
     subPage?: string
+    saveTarget?: HTMLElement | null
   }
 >()
 const { t, te, locale } = useI18n()
@@ -82,6 +84,8 @@ const {
   wheelEditor,
   tables,
   saving,
+  saveError,
+  configLocked,
   exclusive,
   canSave,
   canSubmit,
@@ -123,8 +127,7 @@ const configI18n = computed(() =>
 )
 // 自定义面板可能没有渲染出错的分区，保存栏也需要展示字段说明和错误。
 const panelErrors = computed(() => {
-  const errors =
-    wheel.value || subPageWheel.value || context.value?.blocks ? draft.errors.value : {}
+  const errors = draft.errors.value
   const keys = new Set([...draft.review, ...Object.keys(errors)])
   return [...keys].map(key => {
     const [group = '', field = ''] = key.split('.')
@@ -174,7 +177,8 @@ const nativeSessionSubtitle = computed(() => {
   if (!title || title === type) return type || undefined
   return type ? `${type} · ${title}` : title
 })
-const [DefineSave, SaveBar] = createReusableTemplate<{ locked: boolean }>()
+const [DefineSave, SaveStatus] = createReusableTemplate()
+const [DefineErrors, SaveErrors] = createReusableTemplate()
 const [DefineForm, EditorForm] = createReusableTemplate<{ locked: boolean }>()
 const [DefineFallback, EditorFallback] = createReusableTemplate<{ locked: boolean }>()
 const [DefineRestore, RestoreModal] = createReusableTemplate<{
@@ -272,6 +276,12 @@ function makePanelEditor(locked: boolean, resolveMount = () => wheel.value) {
 
 // 立即拦截交互，超过 200 ms 才改变外观。inert 会移走焦点，解除后回到原控件。
 const showSaving = ref(false)
+const disabled = computed(
+  () => exclusive.value || busy.value || configLocked.value || !!context.value?.locked
+)
+const failed = computed(
+  () => !!draft.dirtyCount.value && (!!saveError.value || !!panelErrors.value.length)
+)
 // 显式提交不闪出未保存提示，已确认写入的字段则立即从计数中移除。
 const displayedDirtyCount = computed<number>(previous => {
   const count = draft.dirtyCount.value
@@ -309,14 +319,7 @@ function onSaveShortcut(event: KeyboardEvent) {
 onMounted(() => window.addEventListener('keydown', onSaveShortcut))
 onUnmounted(() => window.removeEventListener('keydown', onSaveShortcut))
 
-// 每次导航独立记录，取消或被新导航替代后不影响下一次尝试。
-const departures = new WeakMap<RouteLocationNormalized, number>()
-onBeforeRouteLeave(to => {
-  departures.set(to, editor.invalidations)
-})
-function canNavigate(to: RouteLocationNormalized) {
-  return !departures.has(to) || departures.get(to) === editor.invalidations
-}
+const canNavigate = useEditorNavigation(router, () => editor.invalidations)
 if (props.mode !== 'plan') {
   // 等目标页的插件能力检查完成再保存，避免漏掉等待期间的输入。
   const removeGuard = router.beforeResolve((to, from) => {
@@ -339,40 +342,46 @@ defineExpose({
 </script>
 
 <template>
-  <DefineSave v-slot="{ locked }">
-    <SettingsDirtyBar
-      v-if="displayedDirtyCount"
+  <DefineSave>
+    <ConfigSaveStatus
+      v-if="configUid || displayedDirtyCount || showSaving"
       :count="displayedDirtyCount"
       :saving="showSaving"
-      :disabled="locked || busy"
-      :save-disabled="!canSave"
-      :save-on-leave="
-        (canSave || saving) && !locked && !busy && !Object.keys(draft.errors.value).length
-      "
+      :failed="failed"
+      :disabled="disabled"
+      :can-save="canSave"
       @discard="draft.discard"
       @save="save()"
-    >
-      <ul v-if="panelErrors.length" class="panel-errors" role="alert">
-        <li v-for="{ key, label, group, field, error } in panelErrors" :key="key">
-          <strong v-if="label">{{ label }}</strong>
-          <template v-if="draft.review.has(key)">
-            {{ t('core.plugins.reviewSavedField') }}
-            <a-button
-              size="small"
-              :disabled="saving || busy"
-              @click="draft.discardField(group, field)"
-            >
-              {{ t('core.plugins.useSavedValue') }}
-            </a-button>
-            <a-button size="small" :disabled="saving || busy" @click="draft.review.delete(key)">
-              {{ t('core.plugins.keepDraftValue') }}
-            </a-button>
-          </template>
-          <template v-else>{{ error }}</template>
-        </li>
-      </ul>
-    </SettingsDirtyBar>
+    />
   </DefineSave>
+  <DefineErrors>
+    <div v-if="failed" class="save-errors" role="alert">
+      <div class="save-reason">
+        <strong>{{ saveError || t('core.plugins.saveFailed') }}</strong>
+        <ul v-if="panelErrors.length" class="panel-errors">
+          <li v-for="{ key, label, group, field, error } in panelErrors" :key="key">
+            <strong v-if="label">{{ label }}</strong>
+            <template v-if="draft.review.has(key)">
+              {{ t('core.plugins.reviewSavedField') }}
+              <a-button size="small" :disabled="disabled" @click="draft.discardField(group, field)">
+                {{ t('core.plugins.useSavedValue') }}
+              </a-button>
+              <a-button size="small" :disabled="disabled" @click="draft.review.delete(key)">
+                {{ t('core.plugins.keepDraftValue') }}
+              </a-button>
+            </template>
+            <template v-else>{{ error }}</template>
+          </li>
+        </ul>
+      </div>
+      <a-button danger :disabled="disabled" @click="draft.discard">{{
+        t('core.edit.discardChanges')
+      }}</a-button>
+      <a-button type="primary" :disabled="disabled || !canSave" @click="save()">{{
+        t('core.common.retry')
+      }}</a-button>
+    </div>
+  </DefineErrors>
   <DefineFallback v-slot="{ locked }">
     <a-alert
       v-if="surface"
@@ -465,7 +474,6 @@ defineExpose({
       </PluginUiMount>
       <EditorFallback v-else :locked="locked" />
     </StateView>
-    <SaveBar :locked="locked" />
   </DefineForm>
   <DefineRestore v-slot="{ locked, embedded }">
     <ConfigRestoreSection
@@ -482,18 +490,19 @@ defineExpose({
       :user-id="mode === 'user' ? userId : null"
     />
   </DefineRestore>
-  <div v-if="showSaving" class="checkpoint-progress" role="status">
-    <a-spin size="small" /> {{ t('core.edit.savingNow') }}
-  </div>
-  <div
-    v-if="mode === 'plan'"
-    :inert="exclusive"
-    :aria-busy="exclusive"
-    :class="{ 'checkpoint-dim': showSaving }"
-  >
-    <EditorForm :locked="context?.locked ?? false" />
-  </div>
-  <ConfigEditShell v-else-if="subPageId" :surface="false">
+  <template v-if="mode === 'plan'">
+    <Teleport v-if="saveTarget" :to="saveTarget"><SaveStatus /></Teleport>
+    <SaveStatus v-else />
+    <SaveErrors />
+    <div :inert="exclusive" :aria-busy="exclusive">
+      <EditorForm :locked="context?.locked ?? false" />
+    </div>
+  </template>
+  <ConfigEditShell v-else-if="subPageId" class="editor-with-header" :surface="false">
+    <template #header>
+      <div class="subpage-status"><SaveStatus /></div>
+      <SaveErrors />
+    </template>
     <ConfigLockPanel
       v-slot="{ locked }"
       :script-id="scriptId"
@@ -501,7 +510,6 @@ defineExpose({
       content-class="config-editor-subpage"
       :disabled="busy"
       :saving="exclusive"
-      :class="{ 'checkpoint-dim': showSaving }"
     >
       <RestoreModal :locked="locked || !!context?.locked" />
       <StateView
@@ -541,7 +549,6 @@ defineExpose({
           </template>
         </a-result>
       </StateView>
-      <SaveBar :locked="locked" />
     </ConfigLockPanel>
     <template #overlay>
       <NativeGuiSessionModal
@@ -553,7 +560,7 @@ defineExpose({
       />
     </template>
   </ConfigEditShell>
-  <ConfigEditShell v-else :surface="true">
+  <ConfigEditShell v-else class="editor-with-header">
     <template #header>
       <ConfigEditorHeader
         :editor="editor"
@@ -564,7 +571,10 @@ defineExpose({
         :script-type="scriptPlugin?.displayName ?? scriptType"
         :logo-src="scriptLogo"
         @back="handleCancel"
-      />
+      >
+        <SaveStatus />
+      </ConfigEditorHeader>
+      <SaveErrors />
     </template>
     <ConfigLockPanel
       v-slot="{ locked }"
@@ -574,7 +584,6 @@ defineExpose({
       game-binding="none"
       :disabled="busy"
       :saving="exclusive"
-      :class="{ 'checkpoint-dim': showSaving }"
     >
       <EditorForm :locked="locked || !!context?.locked" />
       <WebhookManager
@@ -601,24 +610,42 @@ defineExpose({
 </template>
 
 <style scoped>
-.checkpoint-dim {
-  opacity: 0.6;
+/* 页头和错误提示按实际高度排布，只有表单滚动。 */
+.editor-with-header {
+  height: 100%;
 }
-
-.checkpoint-progress {
-  position: fixed;
-  z-index: 1000;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
+.editor-with-header :deep(.config-edit-shell__surface),
+.editor-with-header :deep(.config-edit-shell__body) {
+  overflow: auto;
+}
+/* 子页标题由插件绘制，保存入口放在宿主页头，避免遮挡插件工具栏。 */
+.subpage-status {
+  margin-block: -12px 12px;
+}
+.save-errors {
+  position: sticky;
+  top: var(--plan-editor-header-height, 0px);
+  z-index: 2;
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 10px;
   align-items: center;
-  padding: 8px 16px;
-  border-radius: 8px;
-  background: var(--ant-color-bg-elevated);
-  box-shadow: var(--ant-box-shadow-secondary);
-  pointer-events: none;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--ant-color-error-border);
+  border-radius: var(--ant-border-radius-lg);
+  background: var(--ant-color-error-bg);
+  color: color-mix(in srgb, var(--ant-color-error) 65%, var(--ant-color-text));
+  font-size: 14px;
+  line-height: 1.55;
+}
+.save-reason {
+  flex: 1 1 220px;
+  overflow-wrap: anywhere;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .config-editor-content {
@@ -626,14 +653,13 @@ defineExpose({
 }
 
 .panel-errors {
-  flex-basis: 100%;
   max-height: 25vh;
   overflow: auto;
   margin: 0;
   padding: 0;
   list-style: none;
   overflow-wrap: anywhere;
-  color: var(--ant-color-error);
+  color: inherit;
 }
 
 .panel-errors li {

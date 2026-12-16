@@ -17,6 +17,7 @@ import {
   resolveScriptPanelRoute,
 } from './scriptEditorRoutes'
 import { registerRouterAnalytics } from './analytics'
+import { registerEditorNavigation } from './editorNavigation'
 import { measureStartup } from '@/utils/startupTiming'
 import { translate as t } from '@/i18n'
 import { fetchScriptCapabilities } from '@/composables/useScriptCapabilities'
@@ -257,6 +258,7 @@ const router = createRouter({
   routes,
 })
 
+registerEditorNavigation(router)
 router.beforeEach(async (to, from, next) => {
   logger.info(`路由守卫：${JSON.stringify({ to: to.path, from: from.path })}`)
 

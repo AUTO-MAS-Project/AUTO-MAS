@@ -121,6 +121,7 @@ export function useDeclarativeConfigEditor(
   })
   const exclusive = computed(() => phase.value !== 'idle')
   const draft = usePluginSettingsDraft(() => saving.value)
+  const saveError = ref('')
   const creatingUser = ref(false)
   const optionsInvalid = ref(false)
   const { addUser } = useUserApi()
@@ -196,6 +197,9 @@ export function useDeclarativeConfigEditor(
   })
   const context = computed(() => currentDetail.value?.editor)
   const configUid = computed(() => context.value?.configUid ?? '')
+  watch([configUid, draft.dirtyCount], ([uid, count], [previous]) => {
+    if (!count || uid !== previous) saveError.value = ''
+  })
   const surface = computed(() => context.value?.frontendSurfaces?.[target.value.mode])
   const wheel = computed(() => compatibleWheel(surface.value))
   const extraPages = computed(() => context.value?.extraPages ?? {})
@@ -324,15 +328,24 @@ export function useDeclarativeConfigEditor(
   // 回读期间可发起保存。Checkpoint 等回读完成后再检查权限和差量。
   const canRequestSave = computed(() => canEdit.value && !draft.review.size)
   const canWrite = computed(() => canRequestSave.value && !detail.isFetching.value)
+  const invalidOptions = computed(() =>
+    context.value?.blocks != null ? blockOptions.optionsInvalid.value : optionsInvalid.value
+  )
+  const fieldsEditable = computed(() =>
+    draft.changes.value.every(({ group, field }) =>
+      ui.value?.hints?.[group]?.some(hint => hint.field === field && hint.editable !== false)
+    )
+  )
   const canSubmit = computed(
-    () =>
-      canRequestSave.value &&
-      !(context.value?.blocks != null ? blockOptions.optionsInvalid.value : optionsInvalid.value) &&
-      draft.changes.value.every(({ group, field }) =>
-        ui.value?.hints?.[group]?.some(hint => hint.field === field && hint.editable !== false)
-      )
+    () => canRequestSave.value && !invalidOptions.value && fieldsEditable.value
   )
   const canSave = computed(() => canSubmit.value && draft.dirtyCount.value > 0)
+  const saveIssue = computed(() => {
+    if (saveError.value) return saveError.value
+    if (invalidOptions.value) return t('core.plugins.optionUnavailable')
+    if (context.value?.locked || !fieldsEditable.value) return t('core.plugins.readOnly')
+    return ''
+  })
 
   const configRevision = ref(0)
   // 回读冲突或保存失败时，中止正在等待的导航，避免离页时自动重试。
@@ -374,12 +387,14 @@ export function useDeclarativeConfigEditor(
       if (!pluginLeaveGuards.has(guard)) continue
       if (Date.now() >= deadline) {
         console.error('[useDeclarativeConfigEditor] 插件编辑守卫总耗时超时')
+        message.error(t('core.plugins.editorGuardTimeout'))
         return false
       }
       try {
         if (!(await guard(deadline, signal, scope))) return false
       } catch (error) {
         console.error('[useDeclarativeConfigEditor] 插件编辑守卫失败:', error)
+        if (!signal?.aborted) message.error(t('core.plugins.editorGuardFailed'))
         return false
       }
     }
@@ -397,6 +412,10 @@ export function useDeclarativeConfigEditor(
       const discard = await confirm({
         ...(signal && { signal }),
         title: t('core.edit.youHaveUnsavedChanges'),
+        description:
+          saveIssue.value ||
+          Object.values(draft.errors.value).join('\n') ||
+          (draft.review.size ? t('core.plugins.reviewSavedField') : t('core.plugins.readOnly')),
         okText: t('core.edit.discardChanges'),
         cancelText: t('core.edit.keepEditing'),
         tone: 'danger',
@@ -601,6 +620,7 @@ export function useDeclarativeConfigEditor(
         queryKey: selected.mode === 'plan' ? ['config', 'plans'] : ['config', 'script-list'],
       })
       if (isCurrent(selected)) {
+        if (request.kind === 'checkpoint') saveError.value = ''
         draft.commit(data, fields)
         // 只标记本次主动发起的回读，已有请求或被替换的请求不归这次保存。
         const readback =
@@ -627,7 +647,9 @@ export function useDeclarativeConfigEditor(
       const fieldErrors = error instanceof ApiResponseError ? error.fieldErrors : undefined
       if (isCurrent(selected)) {
         draft.saveFailed(error, request.kind === 'commit' ? fields : undefined)
-        if (request.kind === 'checkpoint') message.error(text)
+        // 字段错误随用户修正逐项清除。无字段信息的失败保留原因，直至重试或放弃。
+        if (!fieldErrors || !Object.keys(fieldErrors).length) saveError.value = text
+        else if (request.kind === 'checkpoint') saveError.value = ''
       }
       const code = error instanceof ApiResponseError ? error.code : undefined
       return {
@@ -703,15 +725,14 @@ export function useDeclarativeConfigEditor(
       await saveQueue.waitForIdle()
       if (!valid() || creatingUser.value || runningKey.value) return 'cancelled'
       const scope = submitted ? 'leave' : reason === 'save' ? 'checkpoint' : 'all'
-      if (!(await runPanelGuards(scope, signal))) {
-        if (reason === 'save' && valid()) message.error(t('core.plugins.saveFailed'))
-        return 'cancelled'
-      }
+      // 主动取消保持静默。守卫超时或异常由捕获它的一层提示。
+      if (!(await runPanelGuards(scope, signal))) return 'cancelled'
       await nextTick()
       // 异步守卫执行期间，面板先前发起的显式提交可能刚进入写入阶段。
       if (saveQueue.isSaving.value) await saveQueue.waitForIdle()
       if (!valid()) return 'cancelled'
-      if (submitted) return submitted
+      // 手动保存失败不可自动重试。成功后离页守卫写入的新草稿仍需单独提交。
+      if (submitted && submitted !== 'ok') return submitted
       if (!draft.dirtyCount.value) return 'ok'
       const result = await submitFields({ kind: 'checkpoint', activation, valid })
       if (!result || !valid()) return 'cancelled'
@@ -756,7 +777,7 @@ export function useDeclarativeConfigEditor(
   const readOnly = (): PluginUiSaveResult => ({
     ok: false,
     code: 'read_only',
-    message: t('core.plugins.saveFailed'),
+    message: t('core.plugins.readOnly'),
   })
 
   async function saveWheel(
@@ -846,7 +867,11 @@ export function useDeclarativeConfigEditor(
           canRun: () => isActive() && canRun(),
         })
       },
-      notify: (severity, text) => void message[severity](text),
+      notify: (severity, text) => {
+        // 面板也会报告提交失败；保存栏已展示的原因不再重复弹出。
+        if (severity === 'error' && draft.dirtyCount.value && text === saveIssue.value) return
+        void message[severity](text)
+      },
       ...shell,
     }
   }
@@ -881,6 +906,8 @@ export function useDeclarativeConfigEditor(
     wheelEditor,
     tables,
     saving,
+    saveError: saveIssue,
+    configLocked,
     exclusive,
     canSave,
     canSubmit,

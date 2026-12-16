@@ -3,6 +3,7 @@ import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { VueQueryPlugin, type QueryClient } from '@tanstack/vue-query'
 import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
+import { registerEditorNavigation } from '@/router/editorNavigation'
 import { fire, testView } from './vueRenderer'
 
 /** 走真实路由、表单和锁，AntD 控件在 Node 渲染器中保留插槽和事件。 */
@@ -19,6 +20,7 @@ export async function editorView(path: string, client: QueryClient) {
       { path: '/scripts', name: 'Scripts', component: { render: () => null } },
     ],
   })
+  registerEditorNavigation(router)
   await router.push(path)
   const view = testView(defineComponent(() => () => h(RouterView)))
   view.stub({
@@ -35,6 +37,14 @@ export async function editorView(path: string, client: QueryClient) {
     ASpace: 'div',
     ASpin: 'div',
   })
+  view.app.component(
+    'APopover',
+    defineComponent(
+      (_, { slots }) =>
+        () =>
+          h('div', [slots.default?.(), slots.content?.()])
+    )
+  )
   view.app.component(
     'AAlert',
     defineComponent(

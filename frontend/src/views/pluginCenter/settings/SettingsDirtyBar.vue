@@ -7,7 +7,6 @@ defineProps<{
   saving: boolean
   disabled: boolean
   saveDisabled?: boolean
-  saveOnLeave?: boolean
   wizard?: boolean
 }>()
 const emit = defineEmits<{ discard: []; save: [] }>()
@@ -16,12 +15,7 @@ const { t } = useI18n()
 
 <template>
   <div class="settings-dirty-bar" role="status">
-    <slot />
-    <span class="settings-dirty-text">{{
-      saveOnLeave
-        ? t('core.plugins.unsavedOnLeave', { count })
-        : t('core.plugins.unsavedCount', { count })
-    }}</span>
+    <span class="settings-dirty-text">{{ t('core.plugins.unsavedCount', { count }) }}</span>
     <a-button :disabled="saving || disabled" @click="emit('discard')">{{
       t('core.plugins.discardChanges')
     }}</a-button>

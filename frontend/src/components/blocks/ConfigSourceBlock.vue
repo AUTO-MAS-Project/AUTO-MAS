@@ -9,6 +9,7 @@ import type { ConfigModeOption } from '@/components/blocks/internal/configModeOp
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
 import { overlayValues, sourceCards } from './internal/configSourceFields'
+import { saveBlockField } from './internal/saveBlockField'
 
 export type ConfigFieldBinding = { group: string; field: string }
 
@@ -128,10 +129,7 @@ async function handleBaseChange(value: boolean | string) {
   if (savingMode.value || disabled.value) return
   savingMode.value = true
   try {
-    await props.panel.saveConfig(
-      [{ group: binding.group, field: binding.field, value }],
-      props.panel.editPhase ?? 'commit'
-    )
+    await saveBlockField(props.panel, { ...binding, value })
   } finally {
     savingMode.value = false
   }
@@ -144,10 +142,7 @@ async function handleQuickConfigChange(value: boolean) {
   if (savingMode.value || disabled.value) return
   savingMode.value = true
   try {
-    await props.panel.saveConfig(
-      [{ group: binding.group, field: binding.field, value }],
-      props.panel.editPhase ?? 'commit'
-    )
+    await saveBlockField(props.panel, { ...binding, value })
   } finally {
     savingMode.value = false
   }
