@@ -20,13 +20,17 @@ from app.models.config import PluginRecord
 from app.utils import get_logger
 from app.utils.common.io import read_file
 
-from ..errors import PluginPrecheckError
 from ..types import (
     CORE_DISTRIBUTION_NAME,
     LOCAL_LIBRARY_TAG,
     MARKET_GATE_TAG,
     PluginCodeDrift,
     SourceChange,
+)
+from .markers import (
+    PluginMarker,
+    detect_plugin_marker,
+    scan_plugin_markers,
 )
 from .metadata import distribution_import_name, parse_to_plugin_record
 
@@ -61,25 +65,24 @@ class RefreshScope:
     changes: tuple[SourceChange, ...] | None = None
 
 
+def _build_record(
+    marker: PluginMarker,
+    meta: object,
+    *,
+    import_name: str,
+    project_dir: Path,
+) -> PluginRecord | None:
+    record = parse_to_plugin_record(meta, import_name=import_name, marker=marker)
+    if record is not None:
+        record._project_dir = project_dir
+    return record
+
+
 async def _parse_installed_package(
     dist: importlib_metadata.Distribution,
+    marker: PluginMarker,
 ) -> PluginRecord | None:
-    # 先检查发行包门禁，避免遍历所有普通依赖的文件列表。
-    """筛选带插件标记的已安装发行包，解析元数据并定位导入根目录，生成待加载注册记录。"""
-    metadata = dist.metadata
-    if hasattr(metadata, "get"):
-        keywords = metadata.get("Keywords")
-        if MARKET_GATE_TAG not in str(keywords or ""):
-            return None
-    elif hasattr(metadata, "Keywords"):
-        keywords = getattr(metadata, "Keywords")
-        if MARKET_GATE_TAG not in str(keywords or ""):
-            return None
-    else:
-        # 非标准 Distribution 测试替身可能没有 metadata 映射；继续按文件结构解析。
-        keywords = ""
-    if keywords is None:
-        return None
+    """按已安装发行包定位导入根目录，生成待加载注册记录。"""
     import_name = distribution_import_name(dist)
     if not import_name:
         raise ValueError("发行版缺少 top-level 导入名")
@@ -87,15 +90,14 @@ async def _parse_installed_package(
     package_dir = load_search_root / import_name
     if not load_search_root.is_dir() or not (package_dir / "__init__.py").is_file():
         raise ValueError(f"无法定位普通插件包: {package_dir}")
-    draft_record = parse_to_plugin_record(
-        dist.metadata, import_name=import_name, source="installed"
+    return _build_record(
+        marker, dist.metadata, import_name=import_name, project_dir=load_search_root
     )
-    if draft_record is not None:
-        draft_record._project_dir = load_search_root
-    return draft_record
 
 
-async def _parse_source_package(path: Path) -> PluginRecord | None:
+async def _parse_source_package(
+    path: Path, marker: PluginMarker
+) -> PluginRecord | None:
     """检查本地插件目录结构，按项目声明的实际版本生成待加载记录。"""
     if not path.is_dir() or path.name.startswith(".") or path.name == "pypi":
         return None
@@ -119,28 +121,35 @@ async def _parse_source_package(path: Path) -> PluginRecord | None:
     metadata = StandardMetadata.from_pyproject(data, project_dir=path)
     if metadata.version is None:
         raise ValueError("pyproject 缺少 version")
-    record = parse_to_plugin_record(
-        metadata.as_rfc822(), import_name=tops[0], source="local"
+    return _build_record(
+        marker,
+        metadata.as_rfc822(),
+        import_name=tops[0],
+        project_dir=src.resolve(),
     )
-    if record is not None:
-        record._project_dir = src.resolve()
-    return record
+
+
+def _local_plugin_markers() -> list[PluginMarker]:
+    allowed = {project.resolve() for project in _source_projects()}
+    markers: dict[Path, PluginMarker] = {}
+    for root in (Config.plugins_path, Config.source_path / "plugins"):
+        for marker in scan_plugin_markers(root):
+            if marker.source != "local":
+                continue
+            path = marker.path.resolve()
+            if path in allowed:
+                markers[path] = marker
+    return sorted(markers.values(), key=lambda item: str(item.path.resolve()))
 
 
 def _source_projects() -> set[Path]:
-    from .dev_selection import (
-        is_local_source_selected,
-        iter_local_project_dirs,
-        selected_dev_plugins,
-    )
+    from .dev_selection import iter_local_project_dirs
 
-    selected = selected_dev_plugins(Config.source_path)
     return {
         project.resolve()
         for project in iter_local_project_dirs(
             (Config.plugins_path, Config.source_path / "plugins")
         )
-        if is_local_source_selected(project, selected)
     }
 
 
@@ -182,7 +191,7 @@ async def refresh(
     async with refresh_lock:
         registry = Config.plugin_registry
         candidates: list[PluginRecord] = []
-        seen: set[tuple[Path | None, str, str, str | None]] = set()
+        seen_paths: set[Path] = set()
         from ..uv.environment import active_plugin_discovery_mode
 
         managed = active_plugin_discovery_mode() == "managed_venv"
@@ -202,66 +211,56 @@ async def refresh(
                     and canonicalize_name(dist.name or "") == CORE_DISTRIBUTION_NAME
                 ):
                     continue  # Load the host SDK plugin from the source project.
-                draft = await _parse_installed_package(dist)
+                dist_path = getattr(dist, "_path", None)
+                marker = (
+                    detect_plugin_marker(Path(dist_path))
+                    if dist_path is not None
+                    else None
+                )
+                if marker is None or marker.source != "installed":
+                    continue
+                resolved = marker.path.resolve()
+                if resolved in seen_paths:
+                    continue
+                seen_paths.add(resolved)
+                draft = await _parse_installed_package(dist, marker)
             except Exception as exc:
                 logger.debug(f"扫描已安装发行版失败: {exc}")
-                continue
-            if draft is None:
-                continue
-            # 使用原始声明区分候选。已解析的邮件头可能含多行许可证，不能重新序列化。
-            origin = (
-                draft._project_dir,
-                canonicalize_name(draft.info.package_name),
-                draft.info.version,
-                dist.read_text("METADATA")
-                or dist.read_text("PKG-INFO")
-                or dist.read_text(""),
-            )
-            if origin not in seen:
-                seen.add(origin)
-                candidates.append(draft)
-
-        for child in sorted(_source_projects()):
-            try:
-                draft = await _parse_source_package(child)
-            except OSError as exc:
-                if isinstance(exc, FileNotFoundError) and not child.is_dir():
-                    continue
-                # 无法读取的工程身份未知，不能用不完整的发现结果更新注册表。
-                raise PluginPrecheckError(
-                    f"无法读取本地插件工程 {child}: {exc}"
-                ) from exc
-            except Exception as exc:
-                logger.debug(f"解析本地插件失败: {child}: {exc}")
                 continue
             if draft is not None:
                 candidates.append(draft)
 
-        # 先检查整次发现结果，不让后扫描来源覆盖先扫描来源。
+        for marker in _local_plugin_markers():
+            resolved = marker.path.resolve()
+            if resolved in seen_paths:
+                continue
+            seen_paths.add(resolved)
+            try:
+                draft = await _parse_source_package(marker.path, marker)
+            except OSError as exc:
+                if isinstance(exc, FileNotFoundError) and not marker.path.is_dir():
+                    continue
+                logger.warning(f"读取本地插件工程失败，已跳过 {marker.path}: {exc}")
+                continue
+            except Exception as exc:
+                logger.debug(f"解析本地插件失败: {marker.path}: {exc}")
+                continue
+            if draft is not None:
+                candidates.append(draft)
+
+        # 先按身份归组并检查冲突，不让后扫描来源覆盖先扫描来源；冲突只隔离受影响候选。
         grouped: dict[str, list[PluginRecord]] = {}
-        imports: dict[str, str] = {}
-        packages: dict[str, str] = {}
         for draft in candidates:
-            name = draft.info.plugin_name
-            package = canonicalize_name(draft.info.package_name)
-            for key, owners, label in (
-                (draft.info.import_name, imports, "导入名"),
-                (package, packages, "发行包"),
-            ):
-                owner = owners.get(key)
-                if owner is not None and owner != name:
-                    raise PluginPrecheckError(
-                        f"插件 `{owner}` 与 `{name}` 使用了相同的{label} `{key}`"
-                    )
-                owners[key] = name
-            grouped.setdefault(name, []).append(draft)
+            if draft.info.plugin_name:
+                grouped.setdefault(draft.info.plugin_name, []).append(draft)
 
         touched = {
             Path(change.local_dir).resolve()
             for change in scope.changes or ()
             if change.code_touched
         }
-        drafts: dict[str, tuple[PluginRecord, Path | None, bool]] = {}
+        resolved: dict[str, PluginRecord] = {}
+        rejected: dict[str, str] = {}
         for name, group in grouped.items():
             local = [item for item in group if item.info.source == "local"]
             installed = [item for item in group if item.info.source == "installed"]
@@ -277,10 +276,62 @@ async def refresh(
                     f"{item.info.package_name} {item.info.version}: {item._project_dir}"
                     for item in group
                 )
-                raise PluginPrecheckError(
-                    f"插件 `{name}` 发现冲突：{reason}（{origins}）"
-                )
-            draft = local[0] if local else installed[0]
+                rejected[name] = f"插件 `{name}` 发现冲突：{reason}（{origins}）"
+                continue
+            resolved[name] = local[0] if local else installed[0]
+
+        # 已加载实现即使来源已移除，也在显式卸载/重载前占用原导入名。
+        loaded_namespaces: dict[str, str] = {}
+        for record in registry.values():
+            if record._plugin_cls is None:
+                continue
+            for namespace in {
+                record.info.import_name,
+                record._plugin_cls.__module__.split(".", 1)[0],
+            }:
+                if namespace:
+                    loaded_namespaces.setdefault(
+                        namespace, record.info.plugin_name or ""
+                    )
+
+        registered_names = {
+            record.info.plugin_name
+            for record in registry.values()
+            if record.info.plugin_name
+        }
+        owners: dict[tuple[str, str], str] = {}
+        drafts: dict[str, tuple[PluginRecord, Path | None, bool]] = {}
+        # 已登记插件优先占用命名空间，避免新增重复候选挤掉运行中的插件。
+        ordered = sorted(
+            resolved.items(), key=lambda item: item[0] not in registered_names
+        )
+        for name, draft in ordered:
+            package = canonicalize_name(draft.info.package_name)
+            reason = ""
+            for kind, key, label in (
+                ("import", draft.info.import_name, "导入名"),
+                ("package", package, "发行包"),
+            ):
+                if not key:
+                    continue
+                owner = owners.get((kind, key))
+                if owner is not None and owner != name:
+                    reason = f"插件 `{owner}` 与 `{name}` 使用了相同的{label} `{key}`"
+                    break
+            if not reason and draft.info.import_name:
+                loaded_owner = loaded_namespaces.get(draft.info.import_name)
+                if loaded_owner is not None and loaded_owner != name:
+                    reason = (
+                        f"导入名 `{draft.info.import_name}` 仍被已加载插件 "
+                        f"`{loaded_owner}` 使用，不能分配给 `{name}`"
+                    )
+            if reason:
+                rejected[name] = reason
+                continue
+            if draft.info.import_name:
+                owners[("import", draft.info.import_name)] = name
+            if package:
+                owners[("package", package)] = name
             project_dir = draft._project_dir
             drafts[name] = (
                 draft,
@@ -290,26 +341,16 @@ async def refresh(
                 and project_dir.parent in touched,
             )
 
+        for name, reason in rejected.items():
+            logger.warning(f"已隔离插件候选 `{name}`：{reason}")
+        preserved = {name for name in rejected if registry.by_name(name) is not None}
+
         for record in registry.values():
-            if record.info.plugin_name and record.info.plugin_name not in drafts:
+            name = record.info.plugin_name
+            if name and name not in drafts and name not in preserved:
                 draft = PluginRecord.build(info=record.info.model_dump(mode="python"))
                 draft.info.code_drift = PluginCodeDrift.PACKAGE_REMOVED
-                drafts[record.info.plugin_name] = (draft, None, False)
-
-        # 已加载实现即使来源已移除，也在显式卸载/重载前占用原导入名。
-        for record in registry.values():
-            if record._plugin_cls is None:
-                continue
-            namespaces = {
-                record.info.import_name,
-                record._plugin_cls.__module__.split(".", 1)[0],
-            }
-            for namespace in namespaces:
-                owner = imports.get(namespace)
-                if owner is not None and owner != record.info.plugin_name:
-                    raise PluginPrecheckError(
-                        f"导入名 `{namespace}` 仍被已加载插件 `{record.info.plugin_name}` 使用，不能分配给 `{owner}`"
-                    )
+                drafts[name] = (draft, None, False)
 
         paths: dict[str, Path | None] = {}
         async with config_manager.transaction():

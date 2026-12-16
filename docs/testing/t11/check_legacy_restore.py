@@ -67,7 +67,7 @@ def child(root: Path, managed: bool, out: Path) -> None:
     for key in list(os.environ):
         if key.startswith("AUTO_MAS_") and key != "AUTO_MAS_UV_EXE":
             del os.environ[key]
-    os.environ.update(AUTO_MAS_ENV="development", AUTO_MAS_DEV_PLUGINS="auto_mas_core")
+    os.environ.update(AUTO_MAS_ENV="development")
     if managed:
         # Runtime 批次把插件装进受管 venv；受管启动只发现这个目录。
         import site
