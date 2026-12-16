@@ -722,6 +722,7 @@ def use(services: SameTypesServices, left: LeftReply, right: RightReply) -> None
             "mypy",
             "--strict",
             "--ignore-missing-imports",
+            "--no-incremental",
             str(consumer),
         ],
         cwd=tmp_path,
@@ -749,6 +750,7 @@ def _run_mypy_consumer(
             "mypy",
             "--strict",
             "--ignore-missing-imports",
+            "--no-incremental",
             str(consumer),
         ],
         cwd=tmp_path,
@@ -1372,3 +1374,141 @@ def use(services: LiteralContractServices) -> None:
     )
     assert bad.returncode != 0, bad.stdout + bad.stderr
     assert "Literal" in bad.stdout
+
+
+def test_typing_extensions_literal_preserves_quoted_values(tmp_path: Path) -> None:
+    project = tmp_path / "ext_literal"
+    package = project / "src" / "ext_literal"
+    package.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "ext-literal"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:ext_literal"]
+""",
+        encoding="utf-8",
+    )
+    (package / "__init__.py").write_text(
+        """
+from typing_extensions import Literal
+import typing_extensions as te
+
+
+class ExtLiteralPlugin:
+    provides_services = {
+        "ext.v1.mode": "set_mode",
+        "ext.v1.alias": "set_alias",
+    }
+
+    def set_mode(self, mode: Literal["fast"]) -> str:
+        return mode
+
+    def set_alias(self, mode: te.Literal["slow"]) -> str:
+        return mode
+
+
+PLUGIN = ExtLiteralPlugin
+""",
+        encoding="utf-8",
+    )
+
+    result = generate_contracts(project)
+    pyi = result.contracts[0].pyi_text
+    assert "Literal['fast']" in pyi
+    assert "te.Literal['slow']" in pyi
+    # typing_extensions 的 Literal 也是 Literal；生成物可复用 typing 的预导入。
+    assert "import typing_extensions as te" in pyi
+    compile(pyi, str(result.contracts[0].pyi_path), "exec")
+    write(result)
+
+    good = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from ext_literal.api import ExtLiteralServices
+
+
+def use(services: ExtLiteralServices) -> None:
+    services.require("ext.v1.mode")("fast")
+    services.require("ext.v1.alias")("slow")
+""",
+    )
+    assert good.returncode == 0, good.stdout + good.stderr
+
+    bad = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from ext_literal.api import ExtLiteralServices
+
+
+def use(services: ExtLiteralServices) -> None:
+    services.require("ext.v1.mode")("nope")
+    services.require("ext.v1.alias")("nope")
+""",
+    )
+    assert bad.returncode != 0, bad.stdout + bad.stderr
+
+
+def test_first_explicit_empty_base_blocks_later_services(tmp_path: Path) -> None:
+    package = _write_package(
+        tmp_path,
+        "multi_empty",
+        """
+class EmptyBase:
+    provides_services = {}
+
+
+class ServiceBase:
+    provides_services = {"multi.v1.run": "run"}
+
+    def run(self, value: str) -> str:
+        return value
+
+
+class ChildPlugin(EmptyBase, ServiceBase):
+    pass
+
+
+PLUGIN = ChildPlugin
+""",
+    )
+
+    # Python 的属性查找先命中 EmptyBase 的显式空表；生成器也必须停在这里，
+    # 不能跳过它去继承右侧基类的服务。
+    assert scan_package(package) is None
+
+
+def test_multiple_inheritance_uses_python_mro_for_methods(tmp_path: Path) -> None:
+    package = _write_package(
+        tmp_path,
+        "mro_pkg",
+        """
+class Base:
+    def read(self) -> object:
+        return object()
+
+
+class Left(Base):
+    pass
+
+
+class Right(Base):
+    def read(self) -> str:
+        return "right"
+
+
+class Child(Left, Right):
+    provides_services = {"mro.v1.read": "read"}
+
+
+PLUGIN = Child
+""",
+    )
+
+    provider = scan_package(package)
+    assert provider is not None
+    # Python 的 MRO 是 Child -> Left -> Right -> Base；Left 未覆写，
+    # 实际 getattr 绑定的是 Right.read，因此签名必须是 str 而不是 object。
+    assert provider.services[0].callables[0] == "def __call__(self) -> str: ..."

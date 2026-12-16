@@ -162,7 +162,7 @@ def scan_package(
             if _has_generated_contract(package_dir)
             else None
         )
-    provides = _effective_provides(class_info, classes, set())
+    provides = _effective_provides(class_info, classes)
     if not provides:
         # 最后一个服务被删掉时也要返回空契约，让 check 能发现旧 api.pyi 残留。
         return (
@@ -185,7 +185,7 @@ def scan_package(
         ]
     ] = []
     for service_name, method_name in sorted(provides.items()):
-        definitions = _find_methods(class_info, method_name, classes, set())
+        definitions = _find_methods(class_info, method_name, classes)
         if not definitions:
             warnings.append(f"{service_name}: 找不到方法 {method_name}，回退为 Any")
             drafts.append((service_name, method_name, [], [], False, ""))
@@ -431,47 +431,85 @@ def _literal_mapping(node: ast.expr | None) -> dict[str, str] | None:
     return result or None
 
 
-def _effective_provides(
-    info: _ClassInfo, classes: dict[str, _ClassInfo], seen: set[str]
-) -> dict[str, str]:
-    if info.name in seen:
-        return {}
-    seen.add(info.name)
-    declared = _declared_provides(info.node)
-    # declared == {} 是“明确不提供”，必须阻断继承；None 才是未声明。
-    if declared is not None:
-        return declared
+def _merge_sequences(
+    sequences: list[list[_ClassInfo | str]],
+) -> list[_ClassInfo | str]:
+    """C3 线性化合并；同名基类冲突时退回稳定顺序。"""
+    result: list[_ClassInfo | str] = []
+    while any(sequences):
+        candidate: _ClassInfo | str | None = None
+        for sequence in sequences:
+            if not sequence:
+                continue
+            head = sequence[0]
+            if all(head not in other[1:] for other in sequences if other):
+                candidate = head
+                break
+        if candidate is None:
+            candidate = next(sequence[0] for sequence in sequences if sequence)
+        result.append(candidate)
+        for sequence in sequences:
+            if sequence and sequence[0] == candidate:
+                sequence.pop(0)
+    return result
+
+
+def _linearize(
+    info: _ClassInfo,
+    classes: dict[str, _ClassInfo],
+    stack: tuple[str, ...] = (),
+) -> list[_ClassInfo | str]:
+    """按 Python C3 MRO 展开本包内的继承链；外部基类保留为终结点。"""
+    if info.name in stack:
+        return [info.name]
+    direct: list[_ClassInfo | str] = []
     for base in info.bases:
-        for candidate in classes.values():
-            if candidate.name == base:
-                inherited = _effective_provides(candidate, classes, seen)
-                if inherited:
-                    return inherited
-    return {}
+        candidate = classes.get(f"{info.module}.{base}")
+        if candidate is None:
+            candidate = next(
+                (item for item in classes.values() if item.name == base), None
+            )
+        direct.append(candidate if candidate is not None else base)
+    sequences = [
+        _linearize(item, classes, (*stack, info.name))
+        if isinstance(item, _ClassInfo)
+        else [item]
+        for item in direct
+    ]
+    sequences.append(list(direct))
+    return [info, *_merge_sequences(sequences)]
+
+
+def _effective_provides(
+    info: _ClassInfo, classes: dict[str, _ClassInfo]
+) -> dict[str, str] | None:
+    # 服务表与方法签名共用同一继承顺序：沿 MRO 找到第一处显式声明；
+    # 空表也是声明，不能被右侧基类的非空表越过。
+    for candidate in _linearize(info, classes):
+        if isinstance(candidate, _ClassInfo):
+            declared = _declared_provides(candidate.node)
+            if declared is not None:
+                return declared
+    return None
 
 
 def _find_methods(
-    info: _ClassInfo, name: str, classes: dict[str, _ClassInfo], seen: set[str]
+    info: _ClassInfo, name: str, classes: dict[str, _ClassInfo]
 ) -> list[_MethodInfo]:
-    if info.name in seen:
-        return []
-    seen.add(info.name)
-    matches = [
-        _MethodInfo(stmt, info.module)
-        for stmt in info.node.body
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and stmt.name == name
-    ]
-    if matches:
-        # 返回全部定义：重载签名与实现分开交给 scan_package 选择；
-        # 实现上的 docstring 不能因只取 overload 而丢失。
-        return matches
-    for base in info.bases:
-        for candidate in classes.values():
-            if candidate.name == base:
-                found = _find_methods(candidate, name, classes, seen)
-                if found:
-                    return found
+    # MRO 上第一个定义该方法的类就是 Python getattr 实际绑定的实现。
+    for candidate in _linearize(info, classes):
+        if not isinstance(candidate, _ClassInfo):
+            continue
+        matches = [
+            _MethodInfo(stmt, candidate.module)
+            for stmt in candidate.node.body
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and stmt.name == name
+        ]
+        if matches:
+            # 返回全部定义：重载签名与实现分开交给 scan_package 选择；
+            # 实现上的 docstring 不能因只取 overload 而丢失。
+            return matches
     return []
 
 
@@ -637,6 +675,9 @@ def _type_names(
     return names
 
 
+_LITERAL_MODULES = {"typing", "typing_extensions"}
+
+
 def _literal_imports(
     bindings: dict[str, dict[str, _Binding]],
 ) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
@@ -649,11 +690,11 @@ def _literal_imports(
         for name, binding in table.items():
             if (
                 binding.kind == "from"
-                and binding.module == "typing"
+                and binding.module in _LITERAL_MODULES
                 and binding.attr == "Literal"
             ):
                 literals.add(name)
-            elif binding.kind == "module" and binding.module == "typing":
+            elif binding.kind == "module" and binding.module in _LITERAL_MODULES:
                 typing_aliases.add(name)
         literal_names[module] = literals
         typing_modules[module] = typing_aliases
