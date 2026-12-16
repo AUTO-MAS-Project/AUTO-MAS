@@ -70,6 +70,7 @@ async def test_spans_follow_script_and_user_status_until_task_ends(tmp_path):
     )
     run, script, (first, second) = _run(queue_id)
     task_id = uuid4()
+    recorder.note_planned(task_id, datetime(2026, 12, 7, 8, 0))
 
     await recorder.sample({task_id: run})
     clock.tick(1)
@@ -118,6 +119,57 @@ async def test_spans_follow_script_and_user_status_until_task_ends(tmp_path):
     )
     assert await recorder.prune(today=date(2026, 12, 20), retention_days=7) == 4
     assert await recorder.query(clock() - timedelta(hours=2), clock()) == []
+
+
+@pytest.mark.asyncio
+async def test_planned_time_comes_from_the_dispatch_not_the_first_sample(tmp_path):
+    # 08:00:59 受理 08:00，08:01:00 才第一次采样；同队列紧接着还有 08:01 的定时
+    clock = _Clock(datetime(2026, 12, 7, 8, 1, 0).astimezone())
+    queue_id = str(uuid4())
+    recorder = RunSpanRecorder(
+        tmp_path / "run_spans.db",
+        queues=lambda: {queue_id: _timed_queue(8, 1)},
+        now=clock,
+    )
+    run, _, _ = _run(queue_id)
+    task_id = uuid4()
+    recorder.note_planned(task_id, datetime(2026, 12, 7, 8, 0))
+    # 派发后还没采样就结束的任务：计划时刻随下一轮采样丢掉，不留给别的任务
+    recorder.note_planned(uuid4(), datetime(2026, 12, 7, 8, 0))
+
+    await recorder.sample({task_id: run})
+
+    spans = await recorder.query(clock() - timedelta(hours=1), clock())
+    task = next(s for s in spans if s.level == "task")
+    assert task.planned_at == datetime(2026, 12, 7, 8, 0).astimezone()
+    assert list(recorder._planned) == []
+
+    # 没有交来计划时刻的定时任务不再按开始时间倒推
+    other, _, _ = _run(queue_id)
+    other_id = uuid4()
+    await recorder.sample({task_id: run, other_id: other})
+    spans = await recorder.query(clock() - timedelta(hours=1), clock())
+    assert next(s for s in spans if s.span_id == str(other_id)).planned_at is None
+
+
+@pytest.mark.asyncio
+async def test_catch_up_across_spring_forward_keeps_its_planned_time(tmp_path):
+    # 01:59 那班在 02:00 跳到 03:00 之后补跑：墙钟差一个多小时，实际只过了一分半
+    before = timezone(timedelta(hours=-5))
+    after = timezone(timedelta(hours=-4))
+    clock = _Clock(datetime(2027, 3, 14, 3, 0, 30, tzinfo=after))
+    recorder = RunSpanRecorder(tmp_path / "run_spans.db", now=clock)
+    run, _, _ = _run("q")
+    task_id = uuid4()
+    planned = datetime(2027, 3, 14, 1, 59, tzinfo=before)
+    recorder.note_planned(task_id, planned)
+
+    await recorder.sample({task_id: run})
+
+    spans = await recorder.query(planned - timedelta(hours=1), clock())
+    task = next(s for s in spans if s.level == "task")
+    assert task.planned_at == planned
+    assert task.started_at - task.planned_at == timedelta(seconds=90)
 
 
 @pytest.mark.asyncio

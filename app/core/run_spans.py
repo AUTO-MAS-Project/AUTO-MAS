@@ -188,20 +188,6 @@ def _values(collection: Any) -> Iterable[Any]:
     return list(collection.values()) if collection is not None else []
 
 
-def _timed_planned_at(queue: Any, started: datetime) -> datetime | None:
-    """受理时刻对应的定时槽：宽限窗口内最晚的一个。"""
-    from app.core.schedule_plan import iter_timed_slots
-
-    wall = started.astimezone().replace(tzinfo=None)
-    window = timedelta(minutes=11)
-    slots = [
-        planned
-        for _, planned in iter_timed_slots(queue, wall - window, wall)
-        if planned <= wall
-    ]
-    return max(slots).astimezone() if slots else None
-
-
 class RunSpanRecorder:
     """采样运行树并把区间写进独立数据库；所有数据库操作在线程中进行。"""
 
@@ -216,6 +202,8 @@ class RunSpanRecorder:
         self._queues = queues
         self._now = now or (lambda: datetime.now().astimezone())
         self._tracks: dict[str, _TaskTrack] = {}
+        # 定时器派发时选中的计划时刻（任务 ID → 时刻），开始记录该任务时取用
+        self._planned: dict[str, datetime] = {}
         # 写库失败后留待下一轮重写的区间（区间 ID → 最新状态）
         self._unwritten: dict[str, RunSpan] = {}
         self._initialized = False
@@ -277,6 +265,15 @@ class RunSpanRecorder:
         if spans:
             await asyncio.to_thread(self._write_sync, spans)
 
+    def note_planned(self, task_id: Any, planned: datetime) -> None:
+        """定时器受理一次定时派发后调用，告诉记录器这个任务对应哪一班计划。
+
+        一次派发收下几班时传最晚的那班；其余由定时器记为并入。
+        """
+        self._planned[str(task_id)] = (
+            planned if planned.tzinfo else planned.astimezone()
+        )
+
     # ---- 采样 ----
 
     def _queue_for(self, target_id: str | None) -> tuple[str | None, Any]:
@@ -291,12 +288,8 @@ class RunSpanRecorder:
         task = run.task_info
         trigger = getattr(task.info.trigger, "value", str(task.info.trigger))
         queue_id, queue = self._queue_for(getattr(run, "target_id", None))
-        planned = None
-        if trigger == "timed" and queue is not None:
-            try:
-                planned = _timed_planned_at(queue, now)
-            except Exception:
-                planned = None
+        # 只认定时器交来的计划时刻，不按开始时间倒推，免得配错相邻的计划
+        planned = self._planned.pop(task_id, None) if trigger == "timed" else None
         span = RunSpan(
             span_id=task_id,
             task_id=task_id,
@@ -450,6 +443,9 @@ class RunSpanRecorder:
                     changed.extend(self._observe(track, now))
                 except Exception as error:
                     failure = failure or error
+            # 派发后还没被采样就已结束的任务不会再出现，丢掉它的计划时刻
+            for task_id in [key for key in self._planned if key not in current]:
+                del self._planned[task_id]
             for task_id in [key for key in self._tracks if key not in current]:
                 track = self._tracks.pop(task_id)
                 try:

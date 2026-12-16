@@ -1,6 +1,7 @@
 """调度时间轴的计划展开与定时器到点判定共用同一口径。"""
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -286,6 +287,54 @@ async def test_timer_notes_slots_merged_into_a_later_dispatch_only(
             await fresh.timed_start()
     assert len(manager.task_info) == 2
     assert fresh._missed == []
+
+
+@pytest.mark.asyncio
+async def test_timer_hands_the_dispatched_slot_to_the_recorder(
+    scheduler, monkeypatch, tmp_path
+):
+    from app.core import run_spans, timer
+
+    manager, _, queues, sid = scheduler
+    qid, queue = await _timed_queue(
+        queues,
+        [(8, 0, ["Monday"], True), (8, 1, ["Monday"], True)],
+        script_id=sid,
+    )
+    recorder = run_spans.RunSpanRecorder(
+        tmp_path / "run_spans.db",
+        queues=lambda: {qid: queue},
+        now=lambda: _local(2026, 12, 7, 8, 1, 0),
+    )
+    monkeypatch.setattr(run_spans, "_recorder", recorder)
+    monkeypatch.setattr("app.core.TaskManager", manager)
+    monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
+    clock = timer._MainTimer()
+
+    # 08:00:59 受理 08:00，08:01:00 第一次采样：记成 08:00，不是紧接着的 08:01
+    with patch.object(timer, "_local_now", return_value=_local(2026, 12, 7, 7, 59)):
+        await clock.timed_start()
+    with patch.object(timer, "_local_now", return_value=_local(2026, 12, 7, 8, 0, 59)):
+        await clock.timed_start()
+    [task_id] = manager.task_info
+    assert recorder._planned == {str(task_id): _local(2026, 12, 7, 8, 0)}
+
+    # 用例里的任务很快就跑完了，这里用一份同 ID 的运行中定时任务来采样
+    running = SimpleNamespace(
+        task_info=SimpleNamespace(
+            info=SimpleNamespace(
+                status="running", trigger=SimpleNamespace(value="timed")
+            ),
+            scripts=None,
+        ),
+        target_id=str(qid),
+        maintenance=False,
+    )
+    await recorder.sample({task_id: running})
+
+    spans = await recorder.query(_local(2026, 12, 7, 7, 0), _local(2026, 12, 7, 9, 0))
+    task = next(s for s in spans if s.level == "task")
+    assert task.planned_at == _local(2026, 12, 7, 8, 0)
 
 
 @pytest.mark.asyncio
