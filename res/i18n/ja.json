@@ -2322,6 +2322,8 @@
   "core.setting.func.silent": "サイレントモード",
   "core.setting.func.silentStart": "サイレント起動",
   "core.setting.func.silentStartTip": "サインイン時の自動起動や定時スリープ解除からの起動では、直接トレイに格納します。手動起動時はメインウィンドウを表示します。",
+  "core.setting.func.muteOnStart": "起動時にミュート",
+  "core.setting.func.muteOnStartTip": "アプリ起動時にシステムの既定出力をミュートし、すべてのタスク終了後に元の状態へ戻します。既にミュートの場合はそのまま維持します。",
   "core.setting.func.silentTip": "代行ウィンドウをバックグラウンドで動かし、作業の妨げを減らします。不具合の報告や原因調査の際は、ウィンドウの状態を確認できるようオフにしてください。",
   "core.setting.func.startupGroup": "起動",
   "core.setting.func.telemetry": "匿名テレメトリ",

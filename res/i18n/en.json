@@ -2322,6 +2322,8 @@
   "core.setting.func.silent": "Silent mode",
   "core.setting.func.silentStart": "Silent startup",
   "core.setting.func.silentStartTip": "Start directly in the tray when launched at sign-in or by scheduled wake-up. Manual launches still show the main window.",
+  "core.setting.func.muteOnStart": "Mute on startup",
+  "core.setting.func.muteOnStartTip": "Mute the default system output when the app starts and restore the previous state after all tasks finish. If the system was already muted, it stays muted.",
   "core.setting.func.silentTip": "Keeps script windows in the background to reduce interruptions. Turn this off when reporting a problem or troubleshooting so the windows can be inspected.",
   "core.setting.func.startupGroup": "Startup",
   "core.setting.func.telemetry": "Anonymous telemetry",

@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from .plugin import Plugin as Plugin
     from .power import Power as Power
     from .startup import Startup as Startup
+    from .startup_mute import StartupMute as StartupMute
     from .task_manager import TaskManager as TaskManager
     from .taskboard import Taskboard as Taskboard
     from .timer import MainTimer as MainTimer
@@ -66,6 +67,7 @@ _LAZY_EXPORTS = {
     "TaskManager": (".task_manager", "TaskManager"),
     "MainTimer": (".timer", "MainTimer"),
     "Startup": (".startup", "Startup"),
+    "StartupMute": (".startup_mute", "StartupMute"),
     "MaaFWManager": (".maa_manager", "MaaFWManager"),
     "DesktopGuard": (".desktop_guard", "DesktopGuard"),
     "GameCalendar": (".game_calendar", "GameCalendar"),
@@ -108,6 +110,7 @@ __all__ = [
     "TaskManager",
     "MainTimer",
     "Startup",
+    "StartupMute",
     "MaaFWManager",
     "DesktopGuard",
     "GameCalendar",
