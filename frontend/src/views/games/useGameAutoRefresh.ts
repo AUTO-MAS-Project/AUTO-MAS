@@ -12,13 +12,6 @@ export function useGameAutoRefresh(rows: Ref<GameRow[]>, activeKey: Ref<string |
   const active = ref(true)
   const failed = new Set<string>()
   const operations = computed(() => buildTargetOperationsMap(rows.value))
-  const busy = computed(
-    () =>
-      operations.value.size > 0 ||
-      rows.value.some(
-        row => isTargetInUse(row) || gameDevices(row).some(device => device.document.ui?.usage)
-      )
-  )
 
   // 每秒检查一次。侧栏目标从上次实际发起探测起等 10 秒，选中后直接恢复每秒刷新。
   let tick = 0
@@ -43,9 +36,11 @@ export function useGameAutoRefresh(rows: Ref<GameRow[]>, activeKey: Ref<string |
   const { pause, resume } = useIntervalFn(
     () => {
       tick++
-      if (busy.value) return
       for (const row of rows.value) {
         if (row.uid !== activeKey.value && tick < (nextBackgroundTick.get(row.uid) ?? 0)) continue
+        // 一次探测会更新同一游戏下的所有设备，任一设备被占用时只跳过所属游戏。
+        if (operations.value.has(row.uid) || isTargetInUse(row)) continue
+        if (gameDevices(row).some(device => device.document.ui?.usage)) continue
         const hint = gameActionHint(row, row.uid, 'refresh')
         if (hint?.editable && hint.state !== 'busy') void refreshIdleGame(row, () => refresh(row))
       }

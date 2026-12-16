@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vite-plus/test'
 import { defineComponent, ref, shallowRef } from 'vue'
 import { testView } from '../../../tests/vueRenderer'
 import { TriggerUiState } from '@/api'
+import { runGameOperation } from '@/services/gameOperations'
 import type { GameRow } from '@/types/games'
 import { useGameAutoRefresh } from './useGameAutoRefresh'
 
@@ -11,7 +12,7 @@ vi.mock('@/composables/useGameTriggers', () => ({
   useGameTriggers: () => ({ refreshAutomatically }),
 }))
 
-it('当前游戏每秒刷新，其他游戏每十秒刷新，切换后按新选择执行且忙时暂停', async () => {
+it('当前游戏每秒刷新，其他游戏每十秒刷新，操作和托管只暂停所属游戏', async () => {
   vi.useFakeTimers()
   const activeKey = ref('a')
   const rows = shallowRef<GameRow[]>(
@@ -46,31 +47,44 @@ it('当前游戏每秒刷新，其他游戏每十秒刷新，切换后按新选�
     activeKey.value = 'b'
     await vi.advanceTimersByTimeAsync(9000)
     expect(requests()).toEqual(Array(9).fill('b'))
+
+    // 当前游戏 B 启动设备时，后台游戏 A 仍按期刷新。
     const idleRows = rows.value
     rows.value = [
       idleRows[0],
       {
         ...idleRows[1],
         document: {
-          ui: {
-            hints: {
-              action: [
-                {
-                  field: 'open',
-                  state: TriggerUiState.BUSY,
-                  cancellable: false,
-                },
-              ],
+          ...idleRows[1].document,
+          devices: {
+            order: [{ uid: 'b1', type: 'device' }],
+            data: {
+              b1: { ui: { hints: { action: [{ field: 'open', state: TriggerUiState.BUSY }] } } },
             },
           },
         },
       },
     ]
     await vi.advanceTimersByTimeAsync(2000)
-    expect(requests()).toEqual([])
+    expect.soft(requests()).toEqual(['a'])
+
+    // 后台游戏 A 被托管占用时，当前游戏 B 恢复每秒刷新。
+    rows.value = [
+      {
+        ...idleRows[0],
+        document: { ui: { ...idleRows[0].document.ui, in_use: true } },
+      },
+      idleRows[1],
+    ]
+    await vi.advanceTimersByTimeAsync(10000)
+    expect.soft(requests()).toEqual(Array(10).fill('b'))
+
+    // B 的手动操作还未回写快照，已释放的 A 仍可恢复刷新。
     rows.value = idleRows
+    await runGameOperation('b', () => vi.advanceTimersByTimeAsync(1000))
+    expect.soft(requests()).toEqual(['a'])
     await vi.advanceTimersByTimeAsync(1000)
-    expect(requests()).toEqual(['a', 'b'])
+    expect(requests()).toEqual(['b'])
   } finally {
     view.app.unmount()
     vi.useRealTimers()
