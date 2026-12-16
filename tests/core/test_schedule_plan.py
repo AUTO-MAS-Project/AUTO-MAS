@@ -317,7 +317,9 @@ async def test_timer_hands_the_dispatched_slot_to_the_recorder(
     with patch.object(timer, "_local_now", return_value=_local(2026, 12, 7, 8, 0, 59)):
         await clock.timed_start()
     [task_id] = manager.task_info
-    assert recorder._planned == {str(task_id): _local(2026, 12, 7, 8, 0)}
+    assert recorder._planned == {
+        str(task_id): (_local(2026, 12, 7, 8, 0), "2026-12-07T08:00:00")
+    }
 
     # 用例里的任务很快就跑完了，这里用一份同 ID 的运行中定时任务来采样
     running = SimpleNamespace(
@@ -493,11 +495,15 @@ async def test_past_evidence_restores_only_what_the_current_config_dropped(
         ),
     ]
     evidence = [
-        (q, "timed", _local(2026, 11, 30, 8, 0)),  # 与快照补回的同一时刻：不重复
-        (q, "timed", _local(2026, 11, 30, 7, 0)),  # 快照之外的记录也补回
-        (q, "cycle", _local(2026, 11, 30, 10, 0)),  # 循环只是推迟，不补
-        ("deleted-queue", "timed", _local(2026, 11, 30, 6, 0)),  # 已删除的队列不补
-        (q, "timed", _local(2026, 11, 30, 18, 0)),  # 还没到的不补
+        # 与快照补回的同一班：不重复
+        (q, "timed", _local(2026, 11, 30, 8, 0), "2026-11-30T08:00:00"),
+        # 快照之外的记录也补回；旧记录没有墙钟标识时按计划时刻的本地墙钟算
+        (q, "timed", _local(2026, 11, 30, 7, 0), None),
+        (q, "cycle", _local(2026, 11, 30, 10, 0), None),  # 循环只是推迟，不补
+        # 已删除的队列不补
+        ("deleted-queue", "timed", _local(2026, 11, 30, 6, 0), "2026-11-30T06:00:00"),
+        # 还没到的不补
+        (q, "timed", _local(2026, 11, 30, 18, 0), "2026-11-30T18:00:00"),
     ]
 
     restored = past_evidence_occurrences(

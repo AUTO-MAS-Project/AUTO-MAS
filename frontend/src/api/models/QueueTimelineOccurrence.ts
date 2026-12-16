@@ -12,9 +12,13 @@ export type QueueTimelineOccurrence = {
      */
     reason: QueueTimelineOccurrence.reason;
     /**
-     * 计划时刻, 带主机时区偏移
+     * 计划时刻, 带主机时区偏移; 只用来排位置: 春季跳钟时不存在的定时班次 取跳钟那一刻, 秋季回拨重复的时刻取第一次
      */
     plannedAt: string;
+    /**
+     * 定时班次的主机本地墙钟日期与时刻 (YYYY-MM-DDTHH:MM:SS, 不带偏移), 与运行、没触发记录对账时用它; 循环为空
+     */
+    plannedWall?: (string | null);
     /**
      * 定时触发对应的时间设置ID
      */

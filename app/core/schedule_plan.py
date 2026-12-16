@@ -47,6 +47,64 @@ def _slot_time(value: str | time | datetime) -> time | None:
         return None
 
 
+def wall_key(wall: datetime) -> str:
+    """定时班次的标识：本地墙钟的日期与时刻，如 ``2027-03-14T02:30:00``。
+
+    夏令时跳钟时不存在的墙钟（如 02:30）换成真实时刻会和后面的真实班次（03:30）重合，
+    所以对账、去重都按这个标识，换出来的时刻只用来排位置。
+    """
+    return wall.replace(tzinfo=None, fold=0).isoformat(timespec="seconds")
+
+
+def wall_from_key(key: str) -> datetime:
+    return datetime.fromisoformat(key)
+
+
+def _offset_at(moment: datetime) -> timedelta | None:
+    return moment.astimezone().utcoffset()
+
+
+def wall_instant(wall: datetime) -> datetime:
+    """墙钟班次在时间轴上的位置（带本地偏移）。
+
+    - 正常时刻：就是这个墙钟时刻；
+    - 秋季回拨重复的一小时：取第一次出现的时刻，与定时器只派发一次的口径一致；
+    - 春季跳钟不存在的时刻：取跳钟的那一刻，定时器正是在那时补跑这些班次。
+    """
+    wall = wall.replace(tzinfo=None, fold=0)
+    first = wall.astimezone()
+    if first.replace(tzinfo=None) == wall:
+        return first
+    # 跳钟区间：fold=0 按跳钟前的偏移换算（偏晚），fold=1 按跳钟后的偏移换算（偏早），
+    # 跳钟时刻夹在两者之间，按偏移变化二分到秒。
+    low = wall.replace(fold=1).astimezone().astimezone(timezone.utc)
+    high = first.astimezone(timezone.utc)
+    before = _offset_at(low)
+    while high - low > timedelta(seconds=1):
+        middle = low + (high - low) / 2
+        if _offset_at(middle) == before:
+            low = middle
+        else:
+            high = middle
+    return high.replace(microsecond=0).astimezone()
+
+
+def dispatched_instant(wall: datetime, now: datetime) -> datetime:
+    """定时器在 ``now`` 派发墙钟班次 ``wall`` 时，它对应的真实计划时刻。
+
+    秋季回拨时同一墙钟出现两次：第一次没赶上（如主机关着）、第二次才派发时取第二次，
+    晚开始的分钟数才不会多算一小时。
+    """
+    instant = wall_instant(wall)
+    later = wall.replace(tzinfo=None, fold=1).astimezone()
+    if later != instant and later.replace(tzinfo=None) == wall.replace(
+        tzinfo=None, fold=0
+    ):
+        if later <= now:
+            return later
+    return instant
+
+
 def timed_slots_in_window(
     prev_wall: datetime, now_wall: datetime, time_str: str | time | datetime
 ) -> list[datetime]:
@@ -110,11 +168,11 @@ def timed_config(queues: Mapping[object, "QueueConfig"]) -> dict[str, list[list]
 
 
 def timed_config_has(
-    config: Mapping[str, list[list]], queue_id: str, planned: datetime
+    config: Mapping[str, list[list]], queue_id: str, planned_wall: str
 ) -> bool:
-    """按当时存下的定时配置，这个队列在墙钟 ``planned`` 是否排了一班。"""
+    """按当时存下的定时配置，这个队列在墙钟班次 ``planned_wall`` 是否排了一班。"""
 
-    wall = planned.replace(tzinfo=None)
+    wall = wall_from_key(planned_wall)
     weekday = wall.strftime("%A")
     return any(
         _slot_time(slot) == wall.time() and weekday in days
@@ -129,6 +187,8 @@ class PlannedOccurrence:
     queue_id: str
     reason: Literal["timed", "cycle"]
     planned_at: datetime
+    # 定时班次的墙钟标识（见 wall_key）；循环没有，为 None。
+    planned_wall: str | None
     time_set_id: str | None
     # 循环第二次起按间隔外推，实际以每次受理时刻为基准，只是估计值。
     estimated: bool
@@ -137,6 +197,7 @@ class PlannedOccurrence:
 
 
 def _skipped_items(queue: "QueueConfig", planned: datetime) -> tuple[str, ...]:
+    """``planned`` 为墙钟或带偏移的时刻，星期按它的本地日期算。"""
     weekday = planned.strftime("%A")
     return tuple(
         str(item_id)
@@ -202,15 +263,15 @@ def plan_occurrences(
         for time_set_id, planned in iter_timed_slots(
             queue, start_wall - timedelta(microseconds=1), end_wall
         ):
-            planned_at = planned.astimezone()
             occurrences.append(
                 PlannedOccurrence(
                     queue_id=queue_id,
                     reason="timed",
-                    planned_at=planned_at,
+                    planned_at=wall_instant(planned),
+                    planned_wall=wall_key(planned),
                     time_set_id=time_set_id,
                     estimated=False,
-                    skipped_item_ids=_skipped_items(queue, planned_at),
+                    skipped_item_ids=_skipped_items(queue, planned),
                 )
             )
         cycle_times, cut = _cycle_times(queue, start, end, now)
@@ -221,12 +282,15 @@ def plan_occurrences(
                     queue_id=queue_id,
                     reason="cycle",
                     planned_at=planned_at,
+                    planned_wall=None,
                     time_set_id=None,
                     estimated=estimated,
                     skipped_item_ids=_skipped_items(queue, planned_at),
                 )
             )
-    occurrences.sort(key=lambda item: (item.planned_at, item.queue_id))
+    occurrences.sort(
+        key=lambda item: (item.planned_at, item.planned_wall or "", item.queue_id)
+    )
     return occurrences, truncated
 
 
@@ -235,7 +299,7 @@ def past_evidence_occurrences(
     known: Iterable[PlannedOccurrence],
     *,
     plans: Sequence[tuple[datetime, Mapping[str, list[list]]]],
-    evidence: Iterable[tuple[str, str, datetime]],
+    evidence: Iterable[tuple[str, str, datetime, str | None]],
     start: datetime,
     end: datetime,
     now: datetime,
@@ -247,35 +311,40 @@ def past_evidence_occurrences(
     有证据的定时时刻，只补到 now 为止，未来仍只按现在的配置：
 
     - ``plans``：记录器存下的定时配置（按时间排序），在各自生效期间展开的定时；
-    - ``evidence``：(队列, 原因, 计划时刻)，来自没触发记录和实际运行带着的计划时刻。
+    - ``evidence``：(队列, 原因, 计划时刻, 墙钟标识)，来自没触发记录和实际运行带着的计划时刻；
+      旧记录没有墙钟标识时按计划时刻的本地墙钟算。
 
     只补定时：循环被挡住或派发出错后计划时刻不变、恢复后照样跑，那条记录只说明
     推迟了，补成计划会被误算成没运行；过去的循环本来也不按配置展开，改配置不会让
     它消失。与 ``known`` 及彼此之间按同一队列、同一时刻去重；已删除的队列不补。
 
     补回的只有计划时刻：当时各队列项的星期设置没有记录，跳过名单留空，不拿现在的
-    设置去套过去的班次（对上的实际运行以运行记录为准）。
+    设置去套过去的班次（对上的实际运行以运行记录为准）。按墙钟标识去重，跳钟时不存在的
+    班次不会和后面换算到同一时刻的真实班次合成一条。
     """
 
     by_id = {str(uid): queue for uid, queue in queues.items()}
     stop = min(end, now)
     seen = {
-        (item.queue_id, item.planned_at) for item in known if item.reason == "timed"
+        (item.queue_id, item.planned_wall)
+        for item in known
+        if item.reason == "timed" and item.planned_wall
     }
     added: list[PlannedOccurrence] = []
 
-    def add(queue_id: str, reason: str, planned_at: datetime) -> None:
+    def add(queue_id: str, reason: str, planned_at: datetime, wall: str) -> None:
         queue = by_id.get(queue_id)
         if reason != "timed" or queue is None or not start <= planned_at <= stop:
             return
-        if (queue_id, planned_at) in seen:
+        if (queue_id, wall) in seen:
             return
-        seen.add((queue_id, planned_at))
+        seen.add((queue_id, wall))
         added.append(
             PlannedOccurrence(
                 queue_id=queue_id,
                 reason="timed",
                 planned_at=planned_at.astimezone(),
+                planned_wall=wall,
                 time_set_id=None,
                 estimated=False,
                 skipped_item_ids=(),
@@ -298,12 +367,24 @@ def past_evidence_occurrences(
             for slot, days in slots:
                 for planned in timed_slots_in_window(low_wall, high_wall, slot):
                     if planned.strftime("%A") in days:
-                        add(str(queue_id), "timed", planned.astimezone())
+                        add(
+                            str(queue_id),
+                            "timed",
+                            wall_instant(planned),
+                            wall_key(planned),
+                        )
 
-    for queue_id, reason, planned_at in evidence:
-        add(str(queue_id), reason, planned_at)
+    for queue_id, reason, planned_at, wall in evidence:
+        add(
+            str(queue_id),
+            reason,
+            planned_at,
+            wall or wall_key(planned_at.astimezone()),
+        )
 
-    added.sort(key=lambda item: (item.planned_at, item.queue_id))
+    added.sort(
+        key=lambda item: (item.planned_at, item.planned_wall or "", item.queue_id)
+    )
     return added
 
 
@@ -346,8 +427,11 @@ def host_offsets(
 __all__ = [
     "CYCLE_OCCURRENCE_LIMIT",
     "PlannedOccurrence",
+    "dispatched_instant",
     "host_offsets",
     "iter_timed_slots",
     "plan_occurrences",
     "timed_slots_in_window",
+    "wall_instant",
+    "wall_key",
 ]

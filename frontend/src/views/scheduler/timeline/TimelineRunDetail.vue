@@ -12,7 +12,9 @@
         <b v-else class="panel-title">{{ block.queueName }}</b>
         <a-tag
           >{{ text.reason(block)
-          }}{{ block.plannedMs ? ` ${text.time(block.plannedMs)}` : '' }}</a-tag
+          }}{{
+            block.plannedMs ? ` ${text.planned(block.plannedMs, block.plannedWall)}` : ''
+          }}</a-tag
         >
         <a-tag :color="STATUS_TAG[block.status ?? 'other']">{{ text.status(block.status) }}</a-tag>
         <a class="panel-link" :href="historyLink(block.startMs)">{{ t(`${K}viewHistory`) }} →</a>
@@ -20,7 +22,7 @@
       <div class="detail-facts">
         <div class="fact">
           <span>{{ t(`${K}detailPlanned`) }}</span>
-          <b>{{ block.plannedMs ? text.time(block.plannedMs) : '—' }}</b>
+          <b>{{ block.plannedMs ? text.planned(block.plannedMs, block.plannedWall) : '—' }}</b>
         </div>
         <div class="fact">
           <span>{{ t(`${K}detailStarted`) }}</span>

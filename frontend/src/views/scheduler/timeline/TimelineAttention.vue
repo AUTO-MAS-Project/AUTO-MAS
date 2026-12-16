@@ -115,7 +115,9 @@ const items = computed<AttentionItem[]>(() => {
     // 跨了几天就带上日期，只有一天时写时刻即可。
     const manyDays = new Set(blocks.map(block => block.dayIndex)).size > 1
     const when = (block: TimelineBlock) =>
-      manyDays ? text.dateTime(block.startMs) : text.time(block.startMs)
+      manyDays
+        ? text.plannedDateTime(block.startMs, block.plannedWall)
+        : text.planned(block.startMs, block.plannedWall)
     list.push({
       key: `miss-${key}`,
       level: 'error',
@@ -180,7 +182,7 @@ const items = computed<AttentionItem[]>(() => {
       level: 'info',
       title: t(`${K}attLate`, {
         queue: block.queueName,
-        time: text.time(block.plannedMs!),
+        time: text.planned(block.plannedMs!, block.plannedWall),
         minutes: block.lateMinutes,
       }),
       block,

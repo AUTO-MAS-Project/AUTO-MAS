@@ -21,6 +21,10 @@ export type QueueTimelineRun = {
      */
     plannedAt?: (string | null);
     /**
+     * 定时触发对应班次的主机本地墙钟, 同计划的 plannedWall
+     */
+    plannedWall?: (string | null);
+    /**
      * 受理时刻
      */
     startedAt: string;

@@ -166,8 +166,34 @@ export const dayWall = (dayIndex: number) => hostWall(dayIndex * DAY, 0)
 
 /**
  * 查询区间：今天 1 天；未来 7 天从今天起；过去 7 天到今天为止。
- * ``shiftDays`` 按视图跨度翻页。用主机偏移拼出 ISO 时刻，后端按同一偏移展开计划。
+ * ``shiftDays`` 按视图跨度翻页。用主机现在的偏移拼出 ISO 时刻；区间跨过夏令时切换时，
+ * 两端那天的偏移可能不同，所以前后各多查 QUERY_PADDING_HOURS 小时，多出来的部分
+ * 由 buildTimeline 按主机日期筛掉。
  */
+/** 查询区间两端各多查的小时数，大于夏令时切换的偏移差。 */
+export const QUERY_PADDING_HOURS = 3
+
+/** 同一班定时：都有墙钟标识时按标识比，否则（旧记录）按计划时刻比。 */
+const sameSlot = (
+  a: { wall: string | null | undefined; ms: number | null },
+  b: { wall: string | null | undefined; ms: number | null }
+) => (a.wall && b.wall ? a.wall === b.wall : a.ms !== null && a.ms === b.ms)
+
+/** 记下运行顶替的最早一班；跳钟时换算到同一时刻的几班按墙钟取最早。 */
+function noteEarliest(block: TimelineBlock, ms: number, wall: string | null) {
+  const earliest = block.earliestPlannedMs
+  if (
+    earliest === null ||
+    ms < earliest ||
+    (ms === earliest &&
+      wall !== null &&
+      (!block.earliestPlannedWall || wall < block.earliestPlannedWall))
+  ) {
+    block.earliestPlannedMs = ms
+    block.earliestPlannedWall = wall
+  }
+}
+
 export function queryRange(
   mode: TimelineMode,
   shiftDays: number,
@@ -177,16 +203,18 @@ export function queryRange(
   const days = mode === 'today' ? 1 : 7
   const today = hostWall(nowMs, offsetMinutes).dayIndex
   const firstDayIndex = (mode === 'past7' ? today - 6 : today) + shiftDays
-  const iso = (dayIndex: number, endOfDay = false) => {
-    const date = new Date(dayIndex * DAY)
+  const iso = (wallMs: number) => {
+    const date = new Date(wallMs)
     return (
       `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}` +
-      `T${endOfDay ? '23:59:59' : '00:00:00'}${formatOffset(offsetMinutes)}`
+      `T${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}` +
+      formatOffset(offsetMinutes)
     )
   }
+  const padding = QUERY_PADDING_HOURS * 60 * MINUTE
   return {
-    start: iso(firstDayIndex),
-    end: iso(firstDayIndex + days - 1, true),
+    start: iso(firstDayIndex * DAY - padding),
+    end: iso((firstDayIndex + days) * DAY - 1000 + padding),
     firstDayIndex,
     days,
   }
@@ -206,6 +234,11 @@ export interface TimelineBlock {
   endMs: number | null
   /** 计划块：计划时刻；运行块：对应的计划时刻（有的话）。 */
   plannedMs: number | null
+  /**
+   * 定时班次的主机墙钟标识（YYYY-MM-DDTHH:MM:SS）。春季跳钟时不存在的班次（如 02:30）
+   * 换算出的时刻会落在跳钟那一刻，对账和显示都按它，plannedMs 只用来排位置。
+   */
+  plannedWall: string | null
   past: boolean
   /** 计划块：循环第二次起按间隔外推。 */
   estimated: boolean
@@ -231,6 +264,7 @@ export interface TimelineBlock {
   /** 运行块：顶替了几班计划，并成一次派发时大于 1；earliestPlannedMs 是其中最早的一班。 */
   planCount: number
   earliestPlannedMs: number | null
+  earliestPlannedWall: string | null
   runNames: string[]
   skippedNames: string[]
   run: QueueTimelineRun | null
@@ -395,6 +429,7 @@ export function buildTimeline(
       startMs,
       endMs,
       plannedMs,
+      plannedWall: run.plannedWall ?? null,
       past: true,
       estimated: false,
       estimatedSeconds: null,
@@ -405,6 +440,7 @@ export function buildTimeline(
       wait: null,
       planCount: 0,
       earliestPlannedMs: null,
+      earliestPlannedWall: null,
       continued: false,
       reason: run.trigger,
       status,
@@ -419,11 +455,13 @@ export function buildTimeline(
   const uptime = (data.uptime ?? []).map(span => [Date.parse(span.start), Date.parse(span.end)])
   const missed = (data.missed ?? []).map(item => ({ ...item, ms: Date.parse(item.plannedAt) }))
   /** 已过去、没对上运行的计划为什么没跑；还在排队或补跑窗口内的不判定。 */
-  // 定时的计划时刻是确定的整分钟，按同一时刻精确对上（相邻一分钟的两班不能串）；
+  // 定时按同一班精确对上（相邻一分钟的两班不能串；跳钟时换算到同一时刻的两班也不能串）；
   // 循环时刻是推算的，取 3 分钟内最近的一条。
-  const loggedMiss = (queueId: string, reason: string, ms: number) => {
+  const loggedMiss = (queueId: string, reason: string, ms: number, wall: string | null) => {
     const own = missed.filter(item => item.queueId === queueId && item.reason === reason)
-    if (reason === 'timed') return own.find(item => item.ms === ms)
+    if (reason === 'timed') {
+      return own.find(item => sameSlot({ wall: item.plannedWall, ms: item.ms }, { wall, ms }))
+    }
     let best: (typeof own)[number] | undefined
     for (const item of own) {
       const gap = Math.abs(item.ms - ms)
@@ -435,10 +473,11 @@ export function buildTimeline(
     queueId: string,
     reason: string,
     ms: number,
+    wall: string | null,
     scheduledThen: boolean | null | undefined
   ): MissCause | null => {
     if (nowMs - ms < MISS_AFTER_MINUTES * MINUTE) return null
-    const logged = loggedMiss(queueId, reason, ms)
+    const logged = loggedMiss(queueId, reason, ms, wall)
     // 记了「并入后一班」却找不到那次运行（如运行区间没写进库）：说不清，按 unknown 标出
     if (logged) return logged.cause === 'merged' ? 'unknown' : (logged.cause as MissCause)
     if (recordingSince === null || ms < recordingSince) return 'beforeRecording'
@@ -453,20 +492,28 @@ export function buildTimeline(
   // 睡眠醒来时定时器会把补跑宽限内到点的几个定时并成一次派发，运行只带最后一个计划时刻，
   // 前面几个由定时器记为 merged：只有这样记过的，才拿同队列宽限内稍后计划时刻的运行顶替。
   // 普通启动后只派发后一班时没有这条记录，前一班照常按在线时段等判定没跑的原因。
-  const matched = (queueId: string, reason: string, ms: number) => {
+  const matched = (queueId: string, reason: string, ms: number, wall: string | null) => {
     const own = runBlocks.filter(block => block.queueId === queueId && block.run)
     if (reason !== 'timed') {
       return own.find(
         block => block.reason === 'cycle' && Math.abs(block.startMs - ms) <= 3 * MINUTE
       )
     }
-    const exact = own.find(block => block.plannedMs === ms)
-    if (exact || loggedMiss(queueId, reason, ms)?.cause !== 'merged') return exact
+    const exact = own.find(
+      block =>
+        block.reason === 'timed' &&
+        sameSlot({ wall: block.plannedWall, ms: block.plannedMs }, { wall, ms })
+    )
+    if (exact || loggedMiss(queueId, reason, ms, wall)?.cause !== 'merged') return exact
+    // 与定时器同一口径：先后按墙钟比，间隔按真实时间算。跳钟时并成一次派发的几班
+    // 墙钟可以差得比宽限多，换算后却落在同一时刻。
+    const later = (block: TimelineBlock) =>
+      block.plannedWall && wall ? block.plannedWall > wall : (block.plannedMs ?? -Infinity) > ms
     return own.find(
       block =>
         block.reason === 'timed' &&
         block.plannedMs !== null &&
-        block.plannedMs > ms &&
+        later(block) &&
         block.plannedMs - ms <= TIMED_GRACE_MINUTES * MINUTE
     )
   }
@@ -477,13 +524,15 @@ export function buildTimeline(
     const entry = queues.get(occurrence.queueId)
     if (!entry) return []
     const ms = Date.parse(occurrence.plannedAt)
-    const run = matched(occurrence.queueId, occurrence.reason, ms)
+    const slotWall = occurrence.plannedWall ?? null
+    const run = matched(occurrence.queueId, occurrence.reason, ms, slotWall)
     const skipped = new Set(occurrence.skippedQueueItemIds)
     if (run) {
       matchedPlans.push({ queueId: occurrence.queueId, dayIndex: hostWall(ms, offset).dayIndex })
       run.plannedMs ??= ms
+      run.plannedWall ??= slotWall
       run.planCount += 1
-      run.earliestPlannedMs = Math.min(run.earliestPlannedMs ?? ms, ms)
+      noteEarliest(run, ms, slotWall)
       run.skippedNames = skippedNotRun(entry.queue, skipped, run.run!)
       return []
     }
@@ -493,7 +542,7 @@ export function buildTimeline(
     const past = ms <= nowMs
     return [
       {
-        key: `plan-${occurrence.queueId}-${occurrence.reason}-${occurrence.plannedAt}`,
+        key: `plan-${occurrence.queueId}-${occurrence.reason}-${slotWall ?? occurrence.plannedAt}-${occurrence.timeSetId ?? ''}`,
         kind: 'plan',
         queueId: occurrence.queueId,
         queueName: entry.queue.name,
@@ -504,18 +553,20 @@ export function buildTimeline(
         startMs: ms,
         endMs: estimate ? ms + estimate * 1000 : null,
         plannedMs: ms,
+        plannedWall: slotWall,
         past,
         estimated: occurrence.estimated,
         estimatedSeconds: estimate,
         cell: !estimate,
         tickLeft: null,
         miss: past
-          ? missCause(occurrence.queueId, occurrence.reason, ms, occurrence.scheduledThen)
+          ? missCause(occurrence.queueId, occurrence.reason, ms, slotWall, occurrence.scheduledThen)
           : null,
         resetTickLeft: null,
         wait: null,
         planCount: 0,
         earliestPlannedMs: null,
+        earliestPlannedWall: null,
         continued: false,
         reason: occurrence.reason,
         status: null,
@@ -549,9 +600,9 @@ export function buildTimeline(
 
   // 晚开始的运行画出从计划时刻到实际开始的等待段，截在开始那天的零点。
   for (const block of runBlocks) {
-    const from = Math.min(block.plannedMs ?? Infinity, block.earliestPlannedMs ?? Infinity)
-    block.earliestPlannedMs = Number.isFinite(from) ? from : null
-    if (!Number.isFinite(from) || block.startMs - from < LATE_MINUTES * MINUTE) continue
+    if (block.plannedMs !== null) noteEarliest(block, block.plannedMs, block.plannedWall)
+    const from = block.earliestPlannedMs
+    if (from === null || block.startMs - from < LATE_MINUTES * MINUTE) continue
     const waitStart = Math.max(from, wallToMs(block.dayIndex * DAY, offset))
     block.wait = {
       left: (hostWall(waitStart, offset).minuteOfDay / 1440) * 100,

@@ -70,7 +70,9 @@ async def test_spans_follow_script_and_user_status_until_task_ends(tmp_path):
     )
     run, script, (first, second) = _run(queue_id)
     task_id = uuid4()
-    recorder.note_planned(task_id, datetime(2026, 12, 7, 8, 0))
+    recorder.note_planned(
+        task_id, datetime(2026, 12, 7, 8, 0), datetime(2026, 12, 7, 8, 0).astimezone()
+    )
 
     await recorder.sample({task_id: run})
     clock.tick(1)
@@ -133,9 +135,10 @@ async def test_planned_time_comes_from_the_dispatch_not_the_first_sample(tmp_pat
     )
     run, _, _ = _run(queue_id)
     task_id = uuid4()
-    recorder.note_planned(task_id, datetime(2026, 12, 7, 8, 0))
+    eight = datetime(2026, 12, 7, 8, 0)
+    recorder.note_planned(task_id, eight, eight.astimezone())
     # 派发后还没采样就结束的任务：计划时刻随下一轮采样丢掉，不留给别的任务
-    recorder.note_planned(uuid4(), datetime(2026, 12, 7, 8, 0))
+    recorder.note_planned(uuid4(), eight, eight.astimezone())
 
     await recorder.sample({task_id: run})
 
@@ -162,7 +165,7 @@ async def test_catch_up_across_spring_forward_keeps_its_planned_time(tmp_path):
     run, _, _ = _run("q")
     task_id = uuid4()
     planned = datetime(2027, 3, 14, 1, 59, tzinfo=before)
-    recorder.note_planned(task_id, planned)
+    recorder.note_planned(task_id, datetime(2027, 3, 14, 1, 59), planned)
 
     await recorder.sample({task_id: run})
 

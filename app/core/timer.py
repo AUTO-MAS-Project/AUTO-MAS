@@ -575,7 +575,7 @@ class _MainTimer:
                             for time_set_id, planned in due:
                                 self._timed_fired.add((str(uid), time_set_id, planned))
                             self._note_merged(uid, due)
-                            self._note_planned(task_id, due)
+                            self._note_planned(task_id, due, now)
                     # 一般失败都已尝试启动；封口拒绝在上面返回，保留重试资格。
                     if reason == TaskTriggerReason.STARTUP:
                         self._startup_attempted.add(str(uid))
@@ -609,14 +609,18 @@ class _MainTimer:
             self._missed_seen.add(key)
             self._missed.append((str(uid), reason.value, planned, cause))
 
-    def _note_planned(self, task_id, due: list[tuple[str, datetime]]) -> None:
-        """把这次派发选中的计划时刻（最晚一班）交给时间轴记录器。"""
+    def _note_planned(
+        self, task_id, due: list[tuple[str, datetime]], now: datetime
+    ) -> None:
+        """把这次派发选中的班次（最晚一班）交给时间轴记录器。"""
         if not due:
             return
         from .run_spans import get_recorder
+        from .schedule_plan import dispatched_instant
 
+        wall = max(planned for _, planned in due)
         try:
-            get_recorder().note_planned(task_id, max(planned for _, planned in due))
+            get_recorder().note_planned(task_id, wall, dispatched_instant(wall, now))
         except Exception as error:
             # 只影响时间轴对账，不影响已受理的任务
             logger.opt(exception=error).warning(f"记录定时计划时刻失败：{task_id}")

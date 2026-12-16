@@ -20,6 +20,10 @@ export function createTimelineText(t: Translate, offset: () => HostOffset) {
     const wall = hostWall(ms, offset())
     return `${mmdd(wall)} ${hhmm(wall)}`
   }
+  /** 定时班次的时刻按墙钟标识写（春季跳钟时不存在的 02:30 仍写 02:30），没有时按时刻。 */
+  const planned = (ms: number, wall?: string | null) => (wall ? wall.slice(11, 16) : time(ms))
+  const plannedDateTime = (ms: number, wall?: string | null) =>
+    wall ? `${wall.slice(5, 10)} ${wall.slice(11, 16)}` : dateTime(ms)
   const duration = (ms: number) => {
     const { hours, minutes } = splitDuration(ms)
     return hours ? t(`${K}durationHm`, { hours, minutes }) : t(`${K}durationM`, { minutes })
@@ -47,15 +51,16 @@ export function createTimelineText(t: Translate, offset: () => HostOffset) {
   /** 块下方的说明：实际块写起止、结果与晚开始；计划块写时刻与估计耗时。 */
   function caption(block: TimelineBlock) {
     if (block.kind === 'plan') {
+      const at = planned(block.startMs, block.plannedWall)
       if (block.miss && block.miss !== 'beforeRecording') {
-        return `${time(block.startMs)} · ${miss(block.miss)}`
+        return `${at} · ${miss(block.miss)}`
       }
       return block.estimatedSeconds
         ? t(`${K}captionPlanEstimate`, {
-            time: time(block.startMs),
+            time: at,
             minutes: Math.round(block.estimatedSeconds / 60),
           })
-        : time(block.startMs)
+        : at
     }
     const parts = [
       block.status === 'running'
@@ -72,7 +77,18 @@ export function createTimelineText(t: Translate, offset: () => HostOffset) {
     return parts.join(' · ')
   }
 
-  return { time, dateTime, duration, status, miss, missTip, reason, caption }
+  return {
+    time,
+    planned,
+    plannedDateTime,
+    dateTime,
+    duration,
+    status,
+    miss,
+    missTip,
+    reason,
+    caption,
+  }
 }
 
 export type TimelineText = ReturnType<typeof createTimelineText>

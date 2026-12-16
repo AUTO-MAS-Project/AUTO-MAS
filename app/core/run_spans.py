@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS run_spans (
     queue_id TEXT,
     trigger TEXT NOT NULL,
     planned_at TEXT,
+    planned_wall TEXT,
     script_id TEXT,
     script_name TEXT,
     user_id TEXT,
@@ -83,10 +84,12 @@ CREATE TABLE IF NOT EXISTS missed_occurrences (
     queue_id TEXT NOT NULL,
     reason TEXT NOT NULL,
     planned_at TEXT NOT NULL,
+    planned_wall TEXT,
+    slot TEXT NOT NULL,
     cause TEXT NOT NULL,
     detail TEXT,
     logged_at TEXT NOT NULL,
-    PRIMARY KEY (queue_id, reason, planned_at)
+    PRIMARY KEY (queue_id, reason, slot)
 );
 CREATE TABLE IF NOT EXISTS uptime (
     started_at TEXT PRIMARY KEY,
@@ -97,6 +100,63 @@ CREATE TABLE IF NOT EXISTS plan_snapshots (
     timed TEXT NOT NULL
 );
 """
+
+
+def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+
+
+def _ensure_schema(connection: sqlite3.Connection) -> None:
+    """建表；旧库补上墙钟标识列。
+
+    定时班次按墙钟标识对账（见 schedule_plan.wall_key）。旧库的运行区间按计划时刻自带的
+    偏移还原墙钟；没触发记录的主键原来含计划时刻，跳钟时会把两班撞成一条，按 slot 重建。
+    """
+    connection.executescript(_SCHEMA)
+    if "planned_wall" not in _columns(connection, "run_spans"):
+        connection.execute("ALTER TABLE run_spans ADD COLUMN planned_wall TEXT")
+        rows = connection.execute(
+            "SELECT span_id, planned_at FROM run_spans"
+            " WHERE trigger='timed' AND planned_at IS NOT NULL"
+        ).fetchall()
+        connection.executemany(
+            "UPDATE run_spans SET planned_wall=? WHERE span_id=?",
+            [(_local_wall(datetime.fromisoformat(row[1])), row[0]) for row in rows],
+        )
+    if "slot" not in _columns(connection, "missed_occurrences"):
+        connection.execute(
+            "ALTER TABLE missed_occurrences RENAME TO missed_occurrences_old"
+        )
+        connection.executescript(_SCHEMA)
+        rows = connection.execute(
+            "SELECT queue_id, reason, planned_at, cause, detail, logged_at"
+            " FROM missed_occurrences_old"
+        ).fetchall()
+        migrated = []
+        for queue_id, reason, planned_at, cause, detail, logged_at in rows:
+            wall = (
+                _local_wall(datetime.fromisoformat(planned_at))
+                if reason == "timed"
+                else None
+            )
+            migrated.append(
+                (queue_id, reason, planned_at, wall, wall or planned_at)
+                + (cause, detail, logged_at)
+            )
+        connection.executemany(
+            "INSERT OR IGNORE INTO missed_occurrences"
+            " (queue_id, reason, planned_at, planned_wall, slot, cause, detail, logged_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            migrated,
+        )
+        connection.execute("DROP TABLE missed_occurrences_old")
+    connection.commit()
+
+
+def _local_wall(planned_at: datetime) -> str:
+    """带偏移的计划时刻按它自己的偏移还原成墙钟标识。"""
+    return planned_at.replace(tzinfo=None).isoformat(timespec="seconds")
+
 
 # blocked 由旧版定时器在桌面分身断联时写入；断联处理移出定时器后不再产生，保留以读旧记录。
 MissCause = Literal["late", "blocked", "error", "merged"]
@@ -112,6 +172,7 @@ _COLUMNS = (
     "queue_id",
     "trigger",
     "planned_at",
+    "planned_wall",
     "script_id",
     "script_name",
     "user_id",
@@ -134,6 +195,8 @@ class RunSpan:
     parent_id: str | None = None
     queue_id: str | None = None
     planned_at: datetime | None = None
+    # 定时班次的墙钟标识（schedule_plan.wall_key）；对账用它，planned_at 只排位置。
+    planned_wall: str | None = None
     script_id: str | None = None
     script_name: str | None = None
     user_id: str | None = None
@@ -169,6 +232,13 @@ class MissedOccurrence:
     cause: str
     logged_at: datetime
     detail: str | None = None
+    # 定时班次的墙钟标识；循环为 None。
+    planned_wall: str | None = None
+
+    @property
+    def slot(self) -> str:
+        """同一次触发的去重键：定时按墙钟标识，循环按计划时刻。"""
+        return self.planned_wall or self.planned_at.isoformat()
 
 
 @dataclass
@@ -202,8 +272,8 @@ class RunSpanRecorder:
         self._queues = queues
         self._now = now or (lambda: datetime.now().astimezone())
         self._tracks: dict[str, _TaskTrack] = {}
-        # 定时器派发时选中的计划时刻（任务 ID → 时刻），开始记录该任务时取用
-        self._planned: dict[str, datetime] = {}
+        # 定时器派发时选中的班次（任务 ID → (计划时刻, 墙钟标识)），开始记录该任务时取用
+        self._planned: dict[str, tuple[datetime, str]] = {}
         # 写库失败后留待下一轮重写的区间（区间 ID → 最新状态）
         self._unwritten: dict[str, RunSpan] = {}
         self._initialized = False
@@ -223,7 +293,7 @@ class RunSpanRecorder:
     def _initialize_sync(self, now: datetime) -> None:
         self.database.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection:
-            connection.executescript(_SCHEMA)
+            _ensure_schema(connection)
             # 上次进程没收尾的区间：标成中断，结束时间取那次进程最后一次心跳（没有就取开始时刻），
             # 不再显示为运行中，也不会因为没有结束时间而落进之后每一次查询。
             beats = [
@@ -265,13 +335,18 @@ class RunSpanRecorder:
         if spans:
             await asyncio.to_thread(self._write_sync, spans)
 
-    def note_planned(self, task_id: Any, planned: datetime) -> None:
+    def note_planned(self, task_id: Any, wall: datetime, planned_at: datetime) -> None:
         """定时器受理一次定时派发后调用，告诉记录器这个任务对应哪一班计划。
 
-        一次派发收下几班时传最晚的那班；其余由定时器记为并入。
+        ``wall`` 是班次的本地墙钟，``planned_at`` 是它对应的真实时刻
+        （schedule_plan.dispatched_instant）。一次派发收下几班时传最晚的那班；
+        其余由定时器记为并入。
         """
+        from .schedule_plan import wall_key
+
         self._planned[str(task_id)] = (
-            planned if planned.tzinfo else planned.astimezone()
+            planned_at if planned_at.tzinfo else planned_at.astimezone(),
+            wall_key(wall),
         )
 
     # ---- 采样 ----
@@ -289,14 +364,19 @@ class RunSpanRecorder:
         trigger = getattr(task.info.trigger, "value", str(task.info.trigger))
         queue_id, queue = self._queue_for(getattr(run, "target_id", None))
         # 只认定时器交来的计划时刻，不按开始时间倒推，免得配错相邻的计划
-        planned = self._planned.pop(task_id, None) if trigger == "timed" else None
+        planned_at, planned_wall = (
+            self._planned.pop(task_id, (None, None))
+            if trigger == "timed"
+            else (None, None)
+        )
         span = RunSpan(
             span_id=task_id,
             task_id=task_id,
             level="task",
             trigger=trigger,
             queue_id=queue_id,
-            planned_at=planned,
+            planned_at=planned_at,
+            planned_wall=planned_wall,
             started_at=now,
             status="running",
         )
@@ -526,9 +606,9 @@ class RunSpanRecorder:
         with closing(self._connect()) as connection:
             connection.executemany(
                 "INSERT INTO missed_occurrences"
-                " (queue_id, reason, planned_at, cause, detail, logged_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT (queue_id, reason, planned_at) DO UPDATE SET"
+                " (queue_id, reason, planned_at, planned_wall, slot, cause, detail,"
+                " logged_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT (queue_id, reason, slot) DO UPDATE SET"
                 " cause=excluded.cause, detail=excluded.detail, logged_at=excluded.logged_at"
                 " WHERE excluded.cause='merged'",
                 [
@@ -536,6 +616,8 @@ class RunSpanRecorder:
                         item.queue_id,
                         item.reason,
                         item.planned_at.isoformat(),
+                        item.planned_wall,
+                        item.slot,
                         item.cause,
                         item.detail,
                         item.logged_at.isoformat(),
@@ -548,18 +630,32 @@ class RunSpanRecorder:
     async def record_missed(
         self, items: Iterable[tuple[str, str, datetime, str]]
     ) -> None:
-        """记下没派发的触发：(队列, 原因, 计划时刻, 缘由)；同一次触发只记第一次，merged 除外。"""
+        """记下没派发的触发：(队列, 原因, 计划时刻, 缘由)；同一次触发只记第一次，merged 除外。
+
+        定时的计划时刻是定时器展开的本地墙钟（不带偏移），按墙钟标识去重、按
+        schedule_plan.wall_instant 排位置；循环的计划时刻带偏移，原样记下。
+        """
+        from .schedule_plan import wall_instant, wall_key
+
         now = self._now()
-        batch = [
-            MissedOccurrence(
-                queue_id=str(queue_id),
-                reason=reason,
-                planned_at=planned if planned.tzinfo else planned.astimezone(),
-                cause=cause,
-                logged_at=now,
+        batch = []
+        for queue_id, reason, planned, cause in items:
+            wall = None
+            if reason == "timed":
+                wall = wall_key(
+                    planned if planned.tzinfo is None else planned.astimezone()
+                )
+                planned = planned if planned.tzinfo else wall_instant(planned)
+            batch.append(
+                MissedOccurrence(
+                    queue_id=str(queue_id),
+                    reason=reason,
+                    planned_at=planned if planned.tzinfo else planned.astimezone(),
+                    planned_wall=wall,
+                    cause=cause,
+                    logged_at=now,
+                )
             )
-            for queue_id, reason, planned, cause in items
-        ]
         if not batch:
             return
         async with self._lock:
@@ -572,7 +668,7 @@ class RunSpanRecorder:
         if not self.database.exists():
             return []
         with closing(self._connect()) as connection:
-            connection.executescript(_SCHEMA)
+            _ensure_schema(connection)
             rows = connection.execute(
                 "SELECT taken_at, timed FROM plan_snapshots"
             ).fetchall()
@@ -593,7 +689,7 @@ class RunSpanRecorder:
         if not self.database.exists():
             return []
         with closing(self._connect()) as connection:
-            connection.executescript(_SCHEMA)
+            _ensure_schema(connection)
             # 库里是带偏移的本地 ISO 字符串，偏移不同（夏令时前后、换过时区）时字符串顺序
             # 不等于时间顺序：SQL 只按前后各放宽一天粗筛，真实时刻在下面逐条判断。
             rows = connection.execute(
@@ -640,7 +736,7 @@ class RunSpanRecorder:
         if not self.database.exists():
             return []
         with closing(self._connect()) as connection:
-            connection.executescript(_SCHEMA)
+            _ensure_schema(connection)
             rows = connection.execute(
                 "SELECT * FROM missed_occurrences ORDER BY planned_at"
             ).fetchall()
@@ -656,6 +752,7 @@ class RunSpanRecorder:
                         cause=row["cause"],
                         detail=row["detail"],
                         logged_at=datetime.fromisoformat(row["logged_at"]),
+                        planned_wall=row["planned_wall"],
                     )
                 )
         return result
@@ -668,7 +765,7 @@ class RunSpanRecorder:
         if not self.database.exists():
             return []
         with closing(self._connect()) as connection:
-            connection.executescript(_SCHEMA)
+            _ensure_schema(connection)
             rows = connection.execute(
                 "SELECT started_at, last_seen FROM uptime ORDER BY started_at"
             ).fetchall()
@@ -697,7 +794,7 @@ class RunSpanRecorder:
         if not self.database.exists():
             return {}
         with closing(self._connect()) as connection:
-            connection.executescript(_SCHEMA)
+            _ensure_schema(connection)
             rows = connection.execute(
                 "SELECT queue_id, started_at, ended_at FROM run_spans"
                 " WHERE level='task' AND queue_id IS NOT NULL AND ended_at IS NOT NULL"
@@ -731,7 +828,7 @@ class RunSpanRecorder:
         if not self.database.exists():
             return 0
         with closing(self._connect()) as connection:
-            connection.executescript(_SCHEMA)
+            _ensure_schema(connection)
             cursor = connection.execute(
                 "DELETE FROM run_spans WHERE task_id IN ("
                 " SELECT task_id FROM run_spans WHERE level='task' AND started_at < ?)",

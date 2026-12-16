@@ -73,13 +73,15 @@
                 <b>{{ block.queueName }}</b>
                 <div>{{ text.reason(block) }} · {{ text.caption(block) }}</div>
                 <div v-if="block.kind === 'run' && block.plannedMs">
-                  {{ t(`${K}plannedAt`, { time: text.time(block.plannedMs) }) }}
+                  {{
+                    t(`${K}plannedAt`, { time: text.planned(block.plannedMs, block.plannedWall) })
+                  }}
                 </div>
                 <div v-if="block.planCount > 1 && block.earliestPlannedMs">
                   {{
                     t(`${K}mergedPlans`, {
                       count: block.planCount,
-                      time: text.time(block.earliestPlannedMs),
+                      time: text.planned(block.earliestPlannedMs, block.earliestPlannedWall),
                     })
                   }}
                 </div>

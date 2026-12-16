@@ -109,20 +109,21 @@ describe('scheduleTimeline', () => {
   })
 
   it('builds today, next and past ranges in host time', () => {
+    // 两端各多查 3 小时：区间跨夏令时切换时那天的偏移和现在不同，多出的部分按主机日期筛掉
     expect(queryRange('today', 0, NOW, UTC8)).toMatchObject({
-      start: '2026-12-07T00:00:00+08:00',
-      end: '2026-12-07T23:59:59+08:00',
+      start: '2026-12-06T21:00:00+08:00',
+      end: '2026-12-08T02:59:59+08:00',
       days: 1,
     })
     const next = queryRange('next7', 7, NOW, UTC8)
     expect([next.start, next.end]).toEqual([
-      '2026-12-14T00:00:00+08:00',
-      '2026-12-20T23:59:59+08:00',
+      '2026-12-13T21:00:00+08:00',
+      '2026-12-21T02:59:59+08:00',
     ])
     const past = queryRange('past7', 0, NOW, UTC8)
     expect([past.start, past.end]).toEqual([
-      '2026-12-01T00:00:00+08:00',
-      '2026-12-07T23:59:59+08:00',
+      '2026-11-30T21:00:00+08:00',
+      '2026-12-08T02:59:59+08:00',
     ])
   })
 
@@ -341,6 +342,93 @@ describe('scheduleTimeline', () => {
     const blocks = view.rows.flatMap(row => row.blocks)
     // 两天都画在 08:00，而不是按现在的偏移把夏令时那天画到 07:00
     expect(blocks.map(b => Math.round((b.left / 100) * 1440))).toEqual([480, 480])
+  })
+
+  it('keeps a skipped spring-forward slot apart from the real slot after it', () => {
+    // 纽约：03-14 07:00Z 起从 UTC-5 换成 UTC-4，02:00–03:00 不存在。02:30 那班在跳钟时补跑，
+    // 位置排在 03:00；它和真实的 03:30 是两班，运行只顶替 02:30。
+    const data = sample()
+    data.now = '2027-03-14T03:10:00-04:00'
+    data.hostUtcOffsetMinutes = -240
+    data.hostOffsets = [
+      { since: '2027-03-13T00:00:00Z', minutes: -300 },
+      { since: '2027-03-14T07:00:00Z', minutes: -240 },
+    ]
+    data.occurrences = [
+      { ...plan('q1', '2027-03-14T03:00:00-04:00'), plannedWall: '2027-03-14T02:30:00' },
+      { ...plan('q1', '2027-03-14T03:30:00-04:00'), plannedWall: '2027-03-14T03:30:00' },
+    ] as never
+    data.runs = [
+      {
+        taskId: 'gap',
+        queueId: 'q1',
+        trigger: 'timed',
+        plannedAt: '2027-03-14T03:00:00-04:00',
+        plannedWall: '2027-03-14T02:30:00',
+        startedAt: '2027-03-14T03:00:30-04:00',
+        endedAt: '2027-03-14T03:05:00-04:00',
+        status: 'success',
+        scripts: [],
+      },
+    ] as never
+    const range = queryRange('today', 0, Date.parse(data.now), -240)
+    const view = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
+    const blocks = view.rows.flatMap(row => row.blocks)
+
+    const run = blocks.find(b => b.kind === 'run')!
+    expect([run.plannedWall, run.planCount, run.lateMinutes]).toEqual([
+      '2027-03-14T02:30:00',
+      1,
+      null,
+    ])
+    const plans = blocks.filter(b => b.kind === 'plan')
+    expect(plans.map(b => [b.plannedWall, b.past])).toEqual([['2027-03-14T03:30:00', false]])
+    expect(view.plannedCount).toBe(2)
+  })
+
+  it('lets a later slot stand in for merged slots that land on the same moment', () => {
+    // 02:15 和 02:30 都在跳钟区间里，换算后同为 03:00；定时器把两班并成一次派发
+    const data = sample()
+    data.now = '2027-03-14T04:00:00-04:00'
+    data.hostUtcOffsetMinutes = -240
+    data.hostOffsets = [
+      { since: '2027-03-13T00:00:00Z', minutes: -300 },
+      { since: '2027-03-14T07:00:00Z', minutes: -240 },
+    ]
+    data.occurrences = [
+      { ...plan('q1', '2027-03-14T03:00:00-04:00'), plannedWall: '2027-03-14T02:15:00' },
+      { ...plan('q1', '2027-03-14T03:00:00-04:00'), plannedWall: '2027-03-14T02:30:00' },
+    ] as never
+    data.missed = [
+      {
+        queueId: 'q1',
+        reason: 'timed',
+        plannedAt: '2027-03-14T03:00:00-04:00',
+        plannedWall: '2027-03-14T02:15:00',
+        cause: 'merged',
+      },
+    ]
+    data.runs = [
+      {
+        taskId: 'gap',
+        queueId: 'q1',
+        trigger: 'timed',
+        plannedAt: '2027-03-14T03:00:00-04:00',
+        plannedWall: '2027-03-14T02:30:00',
+        startedAt: '2027-03-14T03:00:30-04:00',
+        endedAt: '2027-03-14T03:05:00-04:00',
+        status: 'success',
+        scripts: [],
+      },
+    ] as never
+    const range = queryRange('today', 0, Date.parse(data.now), -240)
+    const view = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
+    const blocks = view.rows.flatMap(row => row.blocks)
+
+    expect(blocks.filter(b => b.kind === 'plan')).toEqual([])
+    const run = blocks.find(b => b.kind === 'run')!
+    expect([run.planCount, run.earliestPlannedWall]).toEqual([2, '2027-03-14T02:15:00'])
+    expect(view.missedPlans).toEqual([])
   })
 
   it('matches slots the timer dispatched together after waking up', () => {

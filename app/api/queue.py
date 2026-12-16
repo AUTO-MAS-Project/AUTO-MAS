@@ -243,7 +243,16 @@ class QueueTimelineQueue(BaseModel):
 class QueueTimelineOccurrence(BaseModel):
     queueId: str = Field(..., description="队列ID")
     reason: Literal["timed", "cycle"] = Field(..., description="触发原因")
-    plannedAt: datetime = Field(..., description="计划时刻, 带主机时区偏移")
+    plannedAt: datetime = Field(
+        ...,
+        description="计划时刻, 带主机时区偏移; 只用来排位置: 春季跳钟时不存在的定时班次"
+        " 取跳钟那一刻, 秋季回拨重复的时刻取第一次",
+    )
+    plannedWall: Optional[str] = Field(
+        default=None,
+        description="定时班次的主机本地墙钟日期与时刻 (YYYY-MM-DDTHH:MM:SS, 不带偏移),"
+        " 与运行、没触发记录对账时用它; 循环为空",
+    )
     timeSetId: Optional[str] = Field(
         default=None, description="定时触发对应的时间设置ID"
     )
@@ -298,6 +307,9 @@ class QueueTimelineRun(BaseModel):
     plannedAt: Optional[datetime] = Field(
         default=None, description="定时触发对应的计划时刻"
     )
+    plannedWall: Optional[str] = Field(
+        default=None, description="定时触发对应班次的主机本地墙钟, 同计划的 plannedWall"
+    )
     startedAt: datetime = Field(..., description="受理时刻")
     endedAt: Optional[datetime] = Field(
         default=None, description="结束时刻, 运行中为空"
@@ -314,6 +326,10 @@ class QueueTimelineMissed(BaseModel):
     queueId: str = Field(..., description="队列ID")
     reason: str = Field(..., description="timed / cycle")
     plannedAt: datetime = Field(..., description="计划时刻")
+    plannedWall: Optional[str] = Field(
+        default=None,
+        description="定时班次的主机本地墙钟, 同计划的 plannedWall; 循环为空",
+    )
     cause: str = Field(
         ...,
         description="late（错过补跑窗口）/ blocked（桌面分身未连接，只见于旧版本写下的记录）/ error（派发出错）/ merged（并入后一班一起派发）",
@@ -469,6 +485,7 @@ def _timeline_runs(spans: "list[RunSpan]") -> list[QueueTimelineRun]:
                 queueId=span.queue_id,
                 trigger=span.trigger,
                 plannedAt=span.planned_at,
+                plannedWall=span.planned_wall,
                 startedAt=span.started_at,
                 endedAt=span.ended_at,
                 status=span.status,
@@ -518,7 +535,7 @@ def _scheduled_then(
     now: datetime,
 ) -> Optional[bool]:
     """过去的定时当时是否排了这一班：按计划时刻之前最后存下的定时配置判断。"""
-    if item.reason != "timed" or item.planned_at > now:
+    if item.reason != "timed" or item.planned_wall is None or item.planned_at > now:
         return None
     config = None
     for taken_at, timed in plans:
@@ -527,7 +544,7 @@ def _scheduled_then(
         config = timed
     if config is None:
         return None
-    return timed_config_has(config, item.queue_id, item.planned_at)
+    return timed_config_has(config, item.queue_id, item.planned_wall)
 
 
 async def _timeline_actuals(start: datetime, end: datetime) -> _TimelineActuals:
@@ -552,6 +569,7 @@ async def _timeline_actuals(start: datetime, end: datetime) -> _TimelineActuals:
                 queueId=item.queue_id,
                 reason=item.reason,
                 plannedAt=item.planned_at,
+                plannedWall=item.planned_wall,
                 cause=item.cause,
             )
             for item in missed
@@ -585,9 +603,12 @@ async def get_timeline(query: QueueTimelineIn = Body(...)) -> QueueTimelineOut:
             queues,
             occurrences,
             plans=actuals.plans,
-            evidence=[(m.queueId, m.reason, m.plannedAt) for m in actuals.missed]
+            evidence=[
+                (m.queueId, m.reason, m.plannedAt, m.plannedWall)
+                for m in actuals.missed
+            ]
             + [
-                (run.queueId, run.trigger, run.plannedAt)
+                (run.queueId, run.trigger, run.plannedAt, run.plannedWall)
                 for run in actuals.runs
                 if run.queueId and run.plannedAt and run.trigger == "timed"
             ],
@@ -597,7 +618,8 @@ async def get_timeline(query: QueueTimelineIn = Body(...)) -> QueueTimelineOut:
         )
         restored_ids = {id(item) for item in restored}
         occurrences = sorted(
-            [*occurrences, *restored], key=lambda item: (item.planned_at, item.queue_id)
+            [*occurrences, *restored],
+            key=lambda item: (item.planned_at, item.planned_wall or "", item.queue_id),
         )
         for item in out_queues:
             if item.queueId in actuals.estimates:
@@ -638,6 +660,7 @@ async def get_timeline(query: QueueTimelineIn = Body(...)) -> QueueTimelineOut:
                 queueId=item.queue_id,
                 reason=item.reason,
                 plannedAt=item.planned_at,
+                plannedWall=item.planned_wall,
                 timeSetId=item.time_set_id,
                 estimated=item.estimated,
                 skippedQueueItemIds=list(item.skipped_item_ids),
