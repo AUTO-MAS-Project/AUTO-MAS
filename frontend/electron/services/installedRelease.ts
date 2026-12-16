@@ -88,21 +88,27 @@ export async function readInstalledRelease(
     throw new Error('发行清单与当前安装版本不一致')
 
   // 两个可执行文件已由安装器校验。初始化完成前 Runtime 就可能原地更新，重试时只复核发行预置。
-  for (const name of [
-    'resources/preset/version-plugins.json',
-    'resources/preset/native.uv.lock',
-    'resources/preset/solver-input.json',
-    'resources/preset/evidence.json',
-  ]) {
-    const digest = release.sha256?.[name]
-    if (!digest || digest !== (await sha256(join(root, name))))
-      throw new Error('安装文件缺失或损坏，请重新运行完整安装程序')
+  const origin = initializedVersion && tag(initializedVersion)
+  if (
+    origin !== target ||
+    record?.kind === 'first_run' ||
+    record?.kind === 'full_upgrade' ||
+    record?.stage === 'handoff_pending'
+  ) {
+    for (const name of [
+      'resources/preset/version-plugins.json',
+      'resources/preset/native.uv.lock',
+      'resources/preset/solver-input.json',
+      'resources/preset/evidence.json',
+    ]) {
+      const digest = release.sha256?.[name]
+      if (!digest || digest !== (await sha256(join(root, name))))
+        throw new Error('安装文件缺失或损坏，请重新运行完整安装程序')
+    }
   }
-
   // 直接安装可能留下其他版本的交接记录。只阻止旧 bootstrap 越过与本次安装匹配的候选。
   const prepare = { kind: 'prepare' as const, release, record }
   if (record?.kind !== 'full_upgrade' || record.stage !== 'handoff_pending') return prepare
-  const origin = initializedVersion && tag(initializedVersion)
   if (
     !origin ||
     record.status !== 'waiting_handoff' ||

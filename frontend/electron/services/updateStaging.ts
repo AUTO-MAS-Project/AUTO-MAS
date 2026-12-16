@@ -80,10 +80,10 @@ export async function isOperationOwnerAlive(owner: { pid: number; startedAt: str
     process.kill(owner.pid, 0)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
-    throw error
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error
   }
   // 仅在旧 PID 仍存在时核对创建时间，排除 PID 复用。
-  return new Promise<boolean>((resolve, reject) =>
+  return new Promise<boolean>(resolve =>
     execFile(
       'powershell.exe',
       [
@@ -94,7 +94,7 @@ export async function isOperationOwnerAlive(owner: { pid: number; startedAt: str
       ],
       { windowsHide: true, timeout: 5000, encoding: 'utf8' },
       (err, data) => {
-        if (err) return reject(err)
+        if (err) return resolve(true)
         const time = Date.parse(data.trim())
         resolve(!Number.isFinite(time) || time <= Date.parse(owner.startedAt))
       }

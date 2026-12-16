@@ -107,6 +107,7 @@ export class InitializationService {
 
   private desktopStartup: Promise<InitializationResult> | null = null
   private handoff?: StartupHandoff
+  private handoffCompletion?: Promise<void>
   private pendingPlan?: { id: string; finish: (accepted: boolean) => void }
 
   respondStartupPlan(id: string, accepted: boolean) {
@@ -182,6 +183,10 @@ export class InitializationService {
                   message,
                   startupPlan,
                 })
+              let onActivated!: () => void
+              const ready = new Promise<InitializationResult>(resolve => {
+                onActivated = () => resolve({ success: true, completedStages: ['backend'] })
+              })
               const handoff = new StartupHandoff(
                 config,
                 this.backendService,
@@ -199,13 +204,20 @@ export class InitializationService {
                     signal.addEventListener('abort', abort, { once: true })
                     progress('', plan)
                   })
-                }
+                },
+                onActivated
               )
               this.handoff = handoff
               const startedAt = performance.now()
-              const result = await inStartupOperation(() =>
+              // 业务放行后仍由原任务持锁做结案清理。更新和退出等待同一个任务。
+              const completion = inStartupOperation(() =>
                 handoff.run(preferences.version, preferences.initializedVersion, progress, retry)
               )
+              this.handoffCompletion = completion.then(
+                () => undefined,
+                () => undefined
+              )
+              const result = await Promise.race([completion, ready])
               state.attempts.push({ attempt: 1, durationMs: performance.now() - startedAt, result })
               return result
             }
@@ -330,7 +342,10 @@ export class InitializationService {
 
   /** 失败页沿用启动时的安装拒绝原因，放行前仍要检查当前安装标记。 */
   async runtimeUpdateBlockMessage(): Promise<string | null> {
-    if (this.handoff) return installBlockMessage()
+    if (this.handoff) {
+      await this.handoffCompletion
+      return installBlockMessage()
+    }
     return this.startupInstallBlock ?? installBlockMessage()
   }
 
@@ -355,7 +370,7 @@ export class InitializationService {
   async runEnvironmentOperation<T>(operation: () => Promise<T>): Promise<T> {
     this.assertBackendOwnership()
     this.resetDesktopStartup()
-    const running = Promise.resolve().then(operation)
+    const running = Promise.resolve(this.handoffCompletion).then(() => operation())
     this.environmentOperation = running
     try {
       return await running
@@ -383,7 +398,11 @@ export class InitializationService {
       ])
       if (!result.success) throw new Error(result.error || '无法停止后端')
       const settled = await waitForSettle(
-        Promise.allSettled([this.desktopStartup, this.environmentOperation]),
+        Promise.allSettled([
+          this.desktopStartup,
+          this.handoffCompletion,
+          this.environmentOperation,
+        ]),
         Math.max(0, deadline - Date.now())
       )
       if (!settled) throw new Error('无法确认运行环境操作已结束，请重试退出。')

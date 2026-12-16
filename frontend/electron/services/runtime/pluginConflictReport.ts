@@ -78,6 +78,7 @@ export function canPreviewStartup(report: PluginConflictReport) {
   return (
     report.outcome === 'unsolvable' ||
     report.outcome === 'query_incomplete' ||
+    (report.recovery === 'restored_previous' && report.code === 'VERSION_REVOKED') ||
     report.recovery === 'retained_new_sdk_restored_data'
   )
 }

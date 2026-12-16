@@ -211,3 +211,36 @@ it('rejects a stale repair record and a selection that was never offered', async
   await expect(service.preview(id, ['mumu'])).rejects.toThrow('修复记录已变化')
   expect(boundary.solve).not.toHaveBeenCalled()
 })
+
+it.each(['online_plugin_batch', 'same_sdk_hot_update'])(
+  '回退后发现撤包允许按现役环境预选卸载 %s',
+  async kind => {
+    await mkdir(join(root, 'runtime/candidates', id, 'repo'), { recursive: true })
+    await writeFile(
+      manifest,
+      JSON.stringify({
+        ...record,
+        kind,
+        stage: 'rolling_back',
+        failureEvidence: {
+          ...record.failureEvidence,
+          outcome: 'startup_failed',
+          recoveryResult: 'restored_previous',
+          code: 'VERSION_REVOKED',
+        },
+      })
+    )
+    await expect(service.preview(id)).resolves.toMatchObject({
+      choices: expect.arrayContaining([plugin]),
+    })
+    const [source, request] = boundary.read.mock.calls[0]
+    expect(source.stagedSourceRoot).toBeUndefined()
+    expect(request).toMatchObject({
+      operationKind: 'existing_install_repair',
+      target: {
+        appVersion: record.baseline.appVersion,
+        targetSourceCommit: record.baseline.sourceCommit,
+      },
+    })
+  }
+)

@@ -277,6 +277,7 @@ export interface RuntimeCandidateVerifyOptions extends RuntimeRunOptions {
   operationId: string
   /** 可选：期望的候选摘要（`sha256:...`），与磁盘重算摘要不一致时拒绝通过。 */
   expectedDigest?: string
+  lockOnly?: boolean
 }
 
 /** `backend supervise` 的长驻句柄。 */
@@ -1262,6 +1263,7 @@ export class RuntimeClient extends EventEmitter {
   /** 触发 Runtime 只读重验独立候选环境的锁哈希、wheel 完整性、源码提交、平台、SDK 与基线（T07 / `candidate verify`）。 */
   async verifyCandidate(options: RuntimeCandidateVerifyOptions): Promise<RuntimeRunResult> {
     const command = ['candidate', 'verify', '--operation-id', options.operationId]
+    if (options.lockOnly) command.push('--lock-only')
     if (options.expectedDigest) command.push('--expected-digest', options.expectedDigest)
     const run = await this.run(command, options)
     const conflictReport = candidateConflictReport(run.result, options.operationId)

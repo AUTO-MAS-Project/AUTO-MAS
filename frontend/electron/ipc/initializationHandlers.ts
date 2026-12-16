@@ -99,12 +99,16 @@ export function getBackendService(): BackendService {
 }
 
 /** Electron ready 时发起，窗口只接入结果。 */
-export function startDesktopStartup(preferences: {
-  version: string
-  initializedVersion?: string
-  autoUpdate: boolean
-}) {
+export function startDesktopStartup(
+  preferences: {
+    version: string
+    initializedVersion?: string
+    autoUpdate: boolean
+  },
+  onPlan?: () => void
+) {
   return getInitService().startDesktopStartup(preferences, progress => {
+    if (progress.startupPlan) onPlan?.()
     const sender = initializationWindow?.webContents
     if (sender && !sender.isDestroyed()) sender.send('initialization-progress', progress)
   })

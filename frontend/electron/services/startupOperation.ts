@@ -29,6 +29,7 @@ export function validCandidate(op: StartupOperation) {
     lock.preservedVerbatim === true &&
     /^[a-f0-9]{64}$/.test(lock.sha256) &&
     candidate?.venvDir === 'runtime/candidates/' + id + '/venv' &&
+    !candidate.reuseActiveVenv &&
     (!candidate.stagedSourceDir ||
       candidate.stagedSourceDir === 'runtime/candidates/' + id + '/repo') &&
     /^sha256:[a-f0-9]{64}$/.test(candidate.candidateDigest)
@@ -87,7 +88,8 @@ export interface StartupOperation {
     generatedAt: string
   } | null
   candidate: {
-    venvDir: string
+    venvDir: string | null
+    reuseActiveVenv?: true
     stagedSourceDir?: string | null
     candidateDigest: string
     verifiedAt: string
@@ -199,7 +201,10 @@ export function readJson<T>(file: string): T | undefined {
 
 export interface StartupConfig {
   initializedVersion?: string
-  initializedEnvironment?: Baseline & { excludedVersions: Record<string, string[]> }
+  initializedEnvironment?: Baseline & {
+    operationId?: string
+    excludedVersions: Record<string, string[]>
+  }
 }
 
 const owner = {

@@ -15,12 +15,33 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
-from .runtime.core_version import CoreMetadataError, source_core_version
+from .runtime.core_version import (
+    CoreVersionConflict,
+    actual_core_version,
+    source_core_version,
+)
 from .runtime.solver_input import (
     SolverInputError,
     SolverInputRequest,
     build_offline_solver_input,
 )
+
+
+def _baseline_sdk_version(sites: list[Path] | None, repo: Path | None) -> str | None:
+    # 覆盖安装的查询解释器属于目标版本，不能替代显式传入的现役基线。
+    versions = {v for site in sites or () if (v := actual_core_version(site)) is not None}
+    if len(versions) > 1:
+        raise CoreVersionConflict("宿主目录中的 Core 版本不一致")
+    if versions:
+        return str(versions.pop())
+    if repo is None and not sites:
+        try:
+            return version("auto-mas-core")
+        except PackageNotFoundError:
+            repo = Path(__file__).resolve().parents[2]
+    if repo is not None and (repo / "plugins/auto_mas_core/pyproject.toml").is_file():
+        return str(source_core_version(repo))
+    return None
 
 
 def _load_json_arg(raw: str) -> Any:
@@ -166,15 +187,7 @@ def main(argv: list[str] | None = None) -> int:
             plugins_site_dir=args.plugins_site,
             host_site_dirs=args.host_site,
         )
-        # 与在线入口一致。换入前的 SDK 取自实际运行只读查询的环境。
-        try:
-            result["baselineSdkVersion"] = version("auto-mas-core")
-        except PackageNotFoundError:
-            # Runtime 的虚拟 workspace 不一定安装 Core dist-info。基线只读现役源码。
-            try:
-                result["baselineSdkVersion"] = str(source_core_version(repo_root))
-            except CoreMetadataError:
-                result["baselineSdkVersion"] = None
+        result["baselineSdkVersion"] = _baseline_sdk_version(args.host_site, args.repo_root)
     except SolverInputError as exc:
         result = {"status": "error", **exc.detail()}
     except (OSError, ValueError, TypeError) as exc:

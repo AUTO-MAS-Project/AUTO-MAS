@@ -119,7 +119,8 @@ export class StartupHandoff {
   constructor(
     private readonly config: RuntimeLaunchConfig,
     private readonly backend: Backend,
-    private readonly confirm: ConfirmPlan
+    private readonly confirm: ConfirmPlan,
+    private readonly onActivated?: () => void
   ) {}
 
   cancel() {
@@ -132,11 +133,15 @@ export class StartupHandoff {
     return createRuntimeClient({ appRoot, dataRoot, runtimePath })
   }
 
-  private async boot(op: StartupOperation, progress: (message: string) => void, restore?: string) {
+  private async boot(op: StartupOperation, progress: (message: string) => void) {
     this.controller.signal.throwIfAborted()
     const { dataRoot } = this.config
     const old = op.processHandoff.oldBackend
-    progress(restore ? '正在恢复旧环境并验证业务' : '正在验证插件加载、配置迁移和业务启动')
+    progress(
+      op.stage === 'rolling_back'
+        ? '正在恢复旧环境并验证业务'
+        : '正在验证插件加载、配置迁移和业务启动'
+    )
     const result = await this.backend.startForHandoff(
       {
         AUTO_MAS_OPERATION_ID: op.operationId || undefined,
@@ -144,7 +149,6 @@ export class StartupHandoff {
         AUTO_MAS_START_REASON:
           old?.exitReason === 'update_restart' ? 'update_restart' : old ? 'restart' : 'normal',
         AUTO_MAS_TIMED_RESUME_FROM: old?.timedResumeFrom,
-        AUTO_MAS_RESTORE_MANIFEST: restore,
       },
       true,
       {
@@ -188,28 +192,18 @@ export class StartupHandoff {
       const skipped = readJson<string[]>(file) ?? []
       writeJson(file, [...new Set([...skipped, result.skippedCommit])])
     }
-    if (result.dataRestored === true) {
-      op.failureEvidence.recoveryResult = 'restored_previous'
-      checkpoint(appRoot, op)
-      // 还原后的注册表才代表旧环境。撤包或查询失败时禁止启动，转入新一轮离线求解。
-      const metadata = await queryStartupRelease(
-        resolveSolverPython(this.config),
-        op,
-        this.controller.signal
-      )
-      if (metadata.yanksStatus !== 'ok')
-        throw new OperationFailure(
-          'VERSION_REVOKED',
-          'yanks',
-          true,
-          '原环境包含撤回版本，请重新求解'
-        )
-      await this.boot(op, progress)
-    } else {
-      checkpoint(appRoot, op)
-      await this.boot(op, progress, result.restoreManifest)
-      op.failureEvidence.recoveryResult = 'restored_previous'
-    }
+    if (result.dataRestored !== true) throw new Error('Runtime 未确认同批数据已还原')
+    op.failureEvidence.recoveryResult = 'restored_previous'
+    checkpoint(appRoot, op)
+    // 只有还原后的注册表能代表旧环境。撤包或查询失败时转入离线修复。
+    const metadata = await queryStartupRelease(
+      resolveSolverPython(this.config),
+      op,
+      this.controller.signal
+    )
+    if (metadata.yanksStatus !== 'ok')
+      throw new OperationFailure('VERSION_REVOKED', 'yanks', true, '原环境包含撤回版本，请重新求解')
+    await this.boot(op, progress)
     return true
   }
 
@@ -218,16 +212,18 @@ export class StartupHandoff {
     handoff: OperationHandoff,
     client: RuntimeClient,
     version: string,
-    restored: boolean
+    restored: boolean,
+    verifiedDigest?: string
   ) {
     const { appRoot, dataRoot } = this.config
     const configFile = join(dataRoot, 'config/frontend_config.json')
     const current = tag(version)
     if (!restored) {
-      const digest = await environmentDigest(client)
+      const digest = verifiedDigest ?? (await environmentDigest(client))
       const latest = readJson<StartupConfig>(configFile) ?? {}
       latest.initializedVersion = version
       latest.initializedEnvironment = {
+        operationId: op.operationId,
         appVersion: current,
         sdkVersion: op.target.sdkVersion,
         sourceCommit: op.target.targetSourceCommit,
@@ -242,6 +238,7 @@ export class StartupHandoff {
     }
     checkpoint(appRoot, op, 'completed', restored ? 'rolled_back' : 'ready')
     await this.backend.activateAfterHandoff()
+    this.onActivated?.()
     try {
       if (!(await handoff.settle())) archive(appRoot, op)
     } catch (error) {
@@ -295,6 +292,25 @@ export class StartupHandoff {
       signal.addEventListener('abort', stop, { once: true })
       try {
         let op = active
+        // 配置和操作记录分两次原子写入。成功配置已发布时只补结案，不回滚已就绪的环境。
+        const ready = saved.initializedEnvironment
+        if (
+          op?.stage === 'verifying_boot' &&
+          origin === current &&
+          op.target.appVersion === current &&
+          ready?.appVersion === current &&
+          ready.sourceCommit === op.target.targetSourceCommit &&
+          ready.sdkVersion === op.target.sdkVersion &&
+          (ready.operationId === op.operationId ||
+            (!ready.operationId &&
+              (op.kind === 'first_run' || op.kind === 'full_upgrade') &&
+              op.target.originAppVersion !== current &&
+              installed.release &&
+              matchesRelease(op, installed.release)))
+        ) {
+          op.target.lastSuccessfulAppVersion = current
+          checkpoint(appRoot, op, 'completed', 'ready')
+        }
         if (
           op?.stage === 'rolling_back' &&
           op.status === 'needs_repair' &&
@@ -342,7 +358,10 @@ export class StartupHandoff {
           archive(appRoot, op)
           op = undefined
         }
-        const probe = !active && current === origin && !!saved.initializedEnvironment
+        const probe =
+          (!active || active.status === 'ready') &&
+          current === origin &&
+          !!saved.initializedEnvironment
         if (!op) {
           if (!installed.release && (!origin || origin !== current))
             throw new Error('缺少与实际安装版本匹配的发行清单，请重新运行完整安装程序')
@@ -368,6 +387,7 @@ export class StartupHandoff {
         }
         try {
           let restored = false
+          let verifiedDigest: string | undefined
           if (op.stage === 'verifying_boot' && !op.preservedPrevious) {
             // 首装或复用失败没有可回退副本。按已落盘的环境重新核对，不盲目启动。
             op.kind = 'existing_install_repair'
@@ -383,7 +403,10 @@ export class StartupHandoff {
             }
             const resume =
               op.kind === 'online_plugin_batch' ||
-              (op.stage === 'backing_up' && op.candidate && op.userDecisions.confirmedAt)
+              (op.stage === 'backing_up' &&
+                op.candidate &&
+                !op.candidate.reuseActiveVenv &&
+                op.userDecisions.confirmedAt)
             let swap = true
             if (resume) {
               await resumeCandidate(this.config, client, op, signal)
@@ -428,6 +451,11 @@ export class StartupHandoff {
           if (op.stage === 'swapping') {
             progress('正在换入已核验的环境与源码')
             const result = await handoff().swap()
+            if (
+              typeof result.environmentDigest === 'string' &&
+              /^sha256:[0-9a-f]{64}$/.test(result.environmentDigest)
+            )
+              verifiedDigest = result.environmentDigest
             op.preservedPrevious = result.preservedPrevious ?? null
             checkpoint(appRoot, op, 'verifying_boot')
           } else if (op.stage === 'verifying_boot' || op.stage === 'rolling_back') {
@@ -451,7 +479,7 @@ export class StartupHandoff {
             }
           }
           signal.throwIfAborted()
-          await this.settle(op, handoff(), client, version, restored)
+          await this.settle(op, handoff(), client, version, restored, verifiedDigest)
           return { success: true, completedStages: ['backend'] }
         } catch (error) {
           if (this.backend.getStatus().isRunning) await this.backend.stopForHandoff()
@@ -481,11 +509,15 @@ export class StartupHandoff {
           if (
             beforeSwap(op) &&
             error instanceof OperationFailure &&
-            ['OPERATION_CANCELLED', 'CANDIDATE_INVALID'].includes(error.code) &&
+            ['OPERATION_CANCELLED', 'CANDIDATE_INVALID', 'VERSION_REVOKED'].includes(error.code) &&
             !signal.aborted
           ) {
             try {
-              await handoff().discardCandidate()
+              if (
+                op.candidate ||
+                existsSync(join(appRoot, 'runtime/candidates', op.operationId, 'venv'))
+              )
+                await handoff().discardCandidate()
               op.candidate = null
               op.lock = null
               op.userDecisions.confirmedAt = null
