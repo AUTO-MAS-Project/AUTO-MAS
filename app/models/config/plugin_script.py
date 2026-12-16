@@ -22,29 +22,24 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from enum import StrEnum
-from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from app.config import (
     ConfigCollection,
     ConfigGroup,
-    Trigger,
     UiVisibility,
     Virtual,
-    trigger,
-    trigger_field,
     ui_visibility,
     virtual_field,
 )
-from app.config.errors import ReportableError
-from app.config.shortcuts import collection, ref, select, ui
+from app.config.shortcuts import collection, legacy, ref, select, ui
+from app.utils import normalize_base_source
 
+from .execution_session import ExecutionSessionOwner
 from .game_binding import AccountGameBinding, GameBinding, GameBindingOwner
 from .plan import PlanEntry
 from .queue import Webhook
@@ -52,135 +47,14 @@ from .tag import TagItem
 
 
 class UserConfigMode(StrEnum):
-    """原生配置的来源；枚举值沿用已持久化的配置格式。"""
+    """原生配置来源，旧中文取值在读入时转换。"""
 
-    SCRIPT = "脚本"
-    USER = "用户"
-    DIRECT = "直控"
-
-
-class _NativeConfigOwner(GameBindingOwner):
-    class Action(ConfigGroup):
-        edit_native: Annotated[Trigger, ui(format="native-config-edit")] = trigger(
-            timeout=60, description="编辑原生配置"
-        )
-        view_native: Annotated[Trigger, ui(format="native-config-view")] = trigger(
-            timeout=60, description="只读查看原生配置"
-        )
-        import_native: Trigger = trigger(timeout=120, description="导入原生配置")
-
-    action: Action = Field(default_factory=Action, description="原生配置操作")
-
-    @ui_visibility("action.edit_native")
-    def _edit_native_visibility(self) -> UiVisibility:
-        return UiVisibility.HIDE
-
-    @ui_visibility("action.view_native")
-    def _view_native_visibility(self) -> UiVisibility:
-        return UiVisibility.HIDE
-
-    @ui_visibility("action.import_native")
-    def _import_native_visibility(self) -> UiVisibility:
-        return UiVisibility.HIDE
-
-    def _native_script(self) -> ScriptEntry | None:
-        if isinstance(self, ScriptEntry):
-            return self
-        collection = self.parent
-        owner = collection.parent if collection is not None else None
-        return owner if isinstance(owner, ScriptEntry) else None
-
-    @asynccontextmanager
-    async def lock_native_import(self) -> AsyncIterator[ScriptEntry]:
-        """锁住托管及账号，避免和运行、修改来源、其他导入或删除并行。"""
-        from app.core import Config
-
-        script = self._native_script()
-        if (
-            script is None
-            or script.deleted
-            or Config.ScriptConfig.get(script.uid) is not script
-        ):
-            raise ReportableError("托管配置已不存在，请刷新后重试")
-        ticket = await script.try_lock_x(cascade=True)
-        if ticket is None:
-            raise ReportableError("托管或账号正在使用，无法导入配置")
-        try:
-            if self.deleted or (
-                self is not script and script.users.get(self.uid) is not self
-            ):
-                raise ReportableError("账号配置已不存在，请刷新后重试")
-            yield script
-        finally:
-            await script.unlock(ticket)
-
-    def native_import_directory(self, *, shared: bool) -> Path:
-        """从配置身份取得 MAS 导入目录，拒绝重定向到其他目录的路径。"""
-        from app.core import Config
-
-        script = self._native_script()
-        if script is None or (not shared and self is script):
-            raise ReportableError("导入目标无效")
-        owner = "Default" if shared else str(self.uid)
-        try:
-            data = Config.data_path.resolve()
-            target = data / str(script.uid) / owner / "ConfigFile"
-            resolved = target.resolve()
-        except (OSError, RuntimeError) as error:
-            raise ReportableError("无法确认配置导入目录，请检查目录权限") from error
-        if resolved != target:
-            raise ReportableError("配置导入目录不能指向其他位置")
-        return target
-
-    def native_config_visibility(self, *, view_only: bool = False) -> UiVisibility:
-        """专项启用原生操作时，同时校验当前适配器声明的执行模式。"""
-        from app.core import Plugin
-        from app.models.task import TaskMode
-
-        script = self._native_script()
-        decl = Plugin.script_decl(script) if script is not None else None
-        mode = TaskMode.SCRIPT_VIEW if view_only else TaskMode.SCRIPT_CONFIG
-        return (
-            UiVisibility.SHOW
-            if decl is not None and mode in decl.supported_modes
-            else UiVisibility.HIDE
-        )
-
-    @trigger_field("action.edit_native")
-    async def edit_native(self) -> None:
-        await self._start_native_session(view_only=False)
-
-    @trigger_field("action.view_native")
-    async def view_native(self) -> None:
-        await self._start_native_session(view_only=True)
-
-    async def _start_native_session(self, *, view_only: bool) -> None:
-        from app.config.errors import ReportableError
-        from app.core import Plugin, TaskManager
-        from app.models.task import TaskMode
-
-        script = self._native_script()
-        if script is None:
-            raise ReportableError("找不到账号所属托管")
-        mode = TaskMode.SCRIPT_VIEW if view_only else TaskMode.SCRIPT_CONFIG
-        decl = Plugin.script_decl(script)
-        if decl is None or mode not in decl.supported_modes:
-            raise ReportableError("该插件不支持此原生配置操作")
-        user = "default" if self is script else str(self.uid)
-        background_task_id = (
-            self.action.view_native if view_only else self.action.edit_native
-        )
-        try:
-            await TaskManager.start(
-                mode,
-                {0: {"uid": str(script.uid), "children": {0: {"uid": user}}}},
-                background_task_id=background_task_id,
-            )
-        except RuntimeError as exc:
-            raise ReportableError(str(exc)) from exc
+    SCRIPT = "shared"
+    USER = "independent"
+    DIRECT = "native"
 
 
-class UserEntry(_NativeConfigOwner):
+class UserEntry(GameBindingOwner):
     """用户配置上界：插件子类扩展；删用户时由宿主订阅清本地 data/。"""
 
     game: AccountGameBinding = Field(
@@ -194,12 +68,13 @@ class UserEntry(_NativeConfigOwner):
         )
 
     class Info(ConfigGroup):
+        supported_modes: Virtual[list[str]] = None
         name: str = Field(default="新用户", description="用户名")
         enabled: bool = Field(default=True, description="是否启用")
         config_path: str = Field(default="", description="配置文件来源路径")
-        mode: Annotated[UserConfigMode, select()] = Field(
-            default=UserConfigMode.SCRIPT, description="配置来源"
-        )
+        mode: Annotated[
+            UserConfigMode, BeforeValidator(normalize_base_source), select()
+        ] = Field(default=UserConfigMode.SCRIPT, description="配置来源")
         if_quick_config: bool = Field(default=True, description="覆写常规配置")
         # 代理情况（专项可扩展字段；基类仅保留日代理摘要）
         proxy_status: str = Field(default="", description="代理情况摘要")
@@ -213,21 +88,50 @@ class UserEntry(_NativeConfigOwner):
         tags: Virtual[list[TagItem]] = None
 
     class Notify(ConfigGroup):
-        """用户独立通知策略；专项继承后可补充自身报告选项。"""
+        """通用账号通知渠道；报告类别由专项自行声明。"""
 
-        enabled: bool = Field(default=False, description="是否启用用户通知")
-        if_send_statistic: bool = Field(default=False, description="是否发送统计信息")
-        if_send_six_star: bool = Field(default=False, description="是否发送六星通知")
-        if_send_mail: bool = Field(default=False, description="是否发送邮件通知")
-        to_address: str = Field(default="", description="邮件接收地址")
-        if_server_chan: bool = Field(default=False, description="是否启用 Server 酱")
-        server_chan_key: Annotated[str, ui(secret=True)] = Field(
-            default="", description="Server 酱推送密钥"
+        enabled: Annotated[bool, legacy(group="Notify", name="Enabled")] = Field(
+            default=False, description="是否启用用户通知"
         )
+        if_send_mail: Annotated[
+            bool,
+            legacy(group="Notify", name="IfSendMail"),
+            ui(span=6, visibility=lambda entry: entry._notify_visibility()),
+        ] = Field(default=False, description="是否发送邮件通知")
+        to_address: Annotated[
+            str,
+            legacy(group="Notify", name="ToAddress"),
+            ui(span=18, visibility=lambda entry: entry._notify_visibility()),
+        ] = Field(default="", description="邮件接收地址")
+        if_server_chan: Annotated[
+            bool,
+            legacy(group="Notify", name="IfServerChan"),
+            ui(span=6, visibility=lambda entry: entry._notify_visibility()),
+        ] = Field(default=False, description="是否启用 Server 酱")
+        server_chan_key: Annotated[
+            str,
+            legacy(group="Notify", name="ServerChanKey"),
+            ui(
+                span=18,
+                secret=True,
+                visibility=lambda entry: entry._notify_visibility(),
+            ),
+        ] = Field(default="", description="Server 酱推送密钥")
+
+    def _notify_visibility(self) -> UiVisibility:
+        """通过 UI 声明禁用渠道和专项报告选项，不隐式改动其配置值。"""
+        return UiVisibility.SHOW if self.notify.enabled else UiVisibility.DISABLE
 
     info: Info = Field(default_factory=Info, description="用户信息")
     notify: Notify = Field(default_factory=Notify, description="用户通知")
     custom_webhooks: ConfigCollection[Webhook] = collection(Webhook)
+
+    @virtual_field("info.supported_modes")
+    def _supported_modes(self) -> list[str]:
+        """账号沿用所属托管的专项能力。"""
+        collection = self.parent
+        script = collection.parent if collection is not None else None
+        return script.info.supported_modes if isinstance(script, ScriptEntry) else []
 
     @virtual_field("info.tags")
     def compute_tags(self) -> list[TagItem]:
@@ -241,16 +145,25 @@ class UserEntry(_NativeConfigOwner):
         return tags
 
 
-class ScriptEntry(_NativeConfigOwner):
+class ScriptEntry(GameBindingOwner, ExecutionSessionOwner):
     """脚本配置上界：至少脚本名 + 游戏选择；users 由适配器挂具体 user_type。"""
 
     game: GameBinding = Field(default_factory=GameBinding, description="游戏与设备")
 
     class Info(ConfigGroup):
+        supported_modes: Virtual[list[str]] = None
         name: str = Field(default="新脚本", description="脚本名称")
 
     info: Info = Field(default_factory=Info, description="脚本信息")
     users: ConfigCollection[UserEntry] = collection(UserEntry)
+
+    @virtual_field("info.supported_modes")
+    def _supported_modes(self) -> list[str]:
+        """只读投影当前专项声明，停用或未注册时没有可用操作。"""
+        from app.core import Plugin
+
+        decl = Plugin.script_decl(self)
+        return [mode.value for mode in decl.supported_modes] if decl else []
 
     @classmethod
     def bind_runtime_signals(cls) -> None:

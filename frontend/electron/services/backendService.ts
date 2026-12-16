@@ -11,6 +11,9 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
 import * as fs from 'fs'
 import { join } from 'node:path'
 import { OperationFailure } from './operationHandoffService'
+import { installBlockMessage } from './installGuard'
+import { readInstalledRuntimeVersion } from './runtimeBinaryService'
+import { compareVersions } from './updateVersion'
 import { app } from 'electron'
 import { upgradeBackupToken } from '../ipc/upgradeBackupHandlers'
 import { getBackendOwnership, isDevelopmentEnvironment, resolveHttpPort } from './instanceConfig'
@@ -98,12 +101,18 @@ export interface BackendStatus {
 }
 
 export interface BackendStartOptions {
+  expectedCommit?: string
   timeout?: number // 启动超时时间（毫秒）
   onProgress?: (message: string) => void
+  /** 启动交接使用的业务原因。 */
+  startReason?: 'normal' | 'restart' | 'update_restart'
+  /** 定时任务恢复基准时间。 */
+  timedResumeFrom?: string
 }
 
 export interface BackendStartResult {
   success: boolean
+  businessFailure?: StartupHealth['businessFailure']
   error?: string
   logs?: string
   /** Runtime 链路的结构化结果码，供界面决定重试或修复。 */
@@ -271,7 +280,7 @@ export class BackendService {
         )
         if (caps?.operationPreConfigRestore !== 1) throw new Error('旧后端缺少配置前归档还原能力')
       }
-      return this.startBackendViaRuntime(launch, options, env)
+      return this.observeBackendStart(() => this.startBackendViaRuntime(launch, options, env))
     })
   }
 
@@ -315,6 +324,10 @@ export class BackendService {
         error: '无法确认上一次 Runtime 进程已退出，请先停止后端后重试。',
       }
     }
+    return this.observeBackendStart(() => this.startBackendProcess(options))
+  }
+
+  private observeBackendStart(start: () => Promise<BackendStartResult>) {
     const startedAt = performance.now()
     refreshAnalyticsPreference()
     const context = analyticsService.getContext()
@@ -338,7 +351,7 @@ export class BackendService {
       async () => {
         let result: BackendStartResult
         try {
-          result = await this.startBackendProcess(options)
+          result = await start()
         } catch (error) {
           record(false)
           throw error
@@ -393,6 +406,20 @@ export class BackendService {
     if (this.stopFlight || this.stopRequested) {
       return { success: false, error: '正在关闭后端，取消启动' }
     }
+    if (config.mode !== 'development') {
+      // 覆盖安装没确认结束时，任何 managed 启动（含带 operationEnv 的交接启动）都不准备环境、
+      // 不起 Runtime。完整初始化入口另有同一检查。
+      const blocked = await installBlockMessage()
+      // 检查期间尚无 Runtime 客户端可取消。退出请求优先于晚到的检查结果。
+      if (this.stopFlight || this.stopRequested) {
+        return { success: false, error: '正在关闭后端，取消启动' }
+      }
+      if (blocked) {
+        logger.warn(`覆盖安装未确认结束，取消启动后端：${blocked}`)
+        return { success: false, error: blocked, retryable: false }
+      }
+    }
+
     this.runtimeStopping = false
 
     const runtimePath = config.runtimePath
@@ -440,6 +467,11 @@ export class BackendService {
       appRoot: config.appRoot,
       dataRoot: config.dataRoot,
       env: {
+        // 启动原因与补跑基准走环境变量而不是 supervise 参数：旧版 Runtime 不认新参数会直接
+        // 解析失败，环境变量则原样继承给后端；新版 Runtime 读取后只在首次启动注入。
+        AUTO_MAS_START_REASON: options?.startReason,
+        // 补跑基准只来自更新前封口记下的游标；系统休眠恢复时刻另走 AUTO_MAS_SYSTEM_RESUME。
+        AUTO_MAS_TIMED_RESUME_FROM: options?.timedResumeFrom,
         ...operationEnv,
         AUTO_MAS_RUNTIME_DEFER_BUSINESS_START: '1',
         AUTO_MAS_UPGRADE_BACKUP_TOKEN: upgradeBackupToken,
@@ -452,6 +484,25 @@ export class BackendService {
         AUTO_MAS_SYSTEM_RESUME: wakeup.resumedAt,
       },
     })
+
+    if (
+      config.mode !== 'development' &&
+      (operationEnv?.AUTO_MAS_START_REASON === 'update_restart' ||
+        options?.startReason === 'update_restart' ||
+        operationEnv?.AUTO_MAS_TIMED_RESUME_FROM ||
+        options?.timedResumeFrom ||
+        operationEnv?.AUTO_MAS_RESTORE_MANIFEST)
+    ) {
+      // 自更新、离线复用或路径覆盖时，只认实际执行的 Runtime。
+      const version = await readInstalledRuntimeVersion(runtimePath, config.appRoot)
+      if (!version || compareVersions(version, 'v0.1.32') < 0) {
+        return {
+          success: false,
+          error: '当前 Runtime 无法安全接管更新，请安装与此版本配套的完整安装包后重试',
+          retryable: false,
+        }
+      }
+    }
 
     if (config.mode === 'development') {
       if (!operationEnv && !config.reuseManagedEnvironment) {
@@ -602,7 +653,7 @@ export class BackendService {
       this.startupHealthAbort = healthCheck
       void handle.closed.then(() => healthCheck.abort())
       if (this.runtimeStopping) healthCheck.abort()
-      let businessFailure: string | undefined
+      let businessFailure: StartupHealth | undefined
       // 版本只提示不拦截：仅开发环境在业务就绪后核对，打包链路仍走下面的硬校验。
       const warnVersion = development
         ? (ready: StartupHealth) => this.warnDevelopmentBackendVersion(ready)
@@ -614,6 +665,8 @@ export class BackendService {
         if (!development && !config.reuseManagedEnvironment) {
           health = await readStartupHealth(outcome.baseUrl, healthCheck.signal)
           this.assertBackendVersionMatches(health.version)
+          if (options?.expectedCommit && health.commit !== options.expectedCommit)
+            throw new Error('实际启动的后端提交与本次接管目标不一致')
         }
         if (outcome.deferred) {
           businessFailure = await this.waitForStartupBusiness(
@@ -661,11 +714,16 @@ export class BackendService {
       releaseStartup()
       if (operationEnv && (!outcome.deferred || businessFailure)) {
         await this.shutdownForHandoff(handle, { rejectForced: false })
-        return this.buildRuntimeStartFailure(
-          businessFailure ?? '后端未确认自动业务延迟放行',
-          stdoutLines,
-          stderrLines
-        )
+        return {
+          ...this.buildRuntimeStartFailure(
+            businessFailure?.backgroundError ??
+              businessFailure?.businessFailure?.message ??
+              (businessFailure ? '插件或业务初始化失败' : '后端未确认自动业务延迟放行'),
+            stdoutLines,
+            stderrLines
+          ),
+          businessFailure: businessFailure?.businessFailure,
+        }
       }
       this.adoptRuntimeHandle(handle, outcome.baseUrl)
       if (outcome.deferred) {
@@ -677,7 +735,8 @@ export class BackendService {
         }
         try {
           // 后端明确报告业务初始化失败时保留监督句柄和原有诊断入口。
-          if (businessFailure) throw new Error(businessFailure)
+          if (businessFailure)
+            throw new Error(businessFailure.backgroundError || '插件或业务初始化失败')
           await this.confirmAutomaticWork(handle, 'activate')
           this.activationPending = false
         } catch (error) {
@@ -715,14 +774,13 @@ export class BackendService {
     signal: AbortSignal,
     options?: BackendStartOptions,
     onReady?: (health: StartupHealth) => void
-  ): Promise<string | undefined> {
+  ): Promise<StartupHealth | undefined> {
     const deadline = Date.now() + BUSINESS_READY_TIMEOUT_MS
     let previousMessage: string | null = null
     while (Date.now() < deadline) {
       health ??= await readStartupHealth(baseUrl, signal, deadline)
       const status = health.businessStatus ?? health.backgroundStatus
-      if (status === 'failed' || status === 'cancelled')
-        return health.backgroundError || '插件或业务初始化失败'
+      if (status === 'failed' || status === 'cancelled') return health
       if (status === 'ready') {
         onReady?.(health)
         return

@@ -36,6 +36,7 @@ class TagItem(BaseModel):
 
     text: str = Field(..., description="标签文本")
     color: Literal[
+        "default",
         "red",
         "blue",
         "green",
@@ -49,4 +50,4 @@ class TagItem(BaseModel):
         "gray",
         "silver",
         "gold",
-    ] = Field(..., description="标签颜色")
+    ] = Field(..., description="标签颜色；default 跟随当前主题底色")

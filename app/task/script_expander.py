@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.config import LockTicket
 from app.core import ChangeGate, Config, Notify, Publisher
 from app.core.background_tasks import wait_until_settled
-from app.core.desktop_session.lifecycle import require_task_support
 from app.core.ws import protocol
+from app.execution_session import WorkerLaunchSpec, run_remote_script, sessions
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
 from app.models.script_access import script_users
@@ -23,6 +25,7 @@ from app.models.task import (
     current_task_info,
 )
 from app.plugin.base.game import DeviceHandle
+from app.plugin.base.script import ExecutionSessionCheckContext
 from app.services import execute_script_task
 from app.services.common.custom_script import custom_script_scope
 from app.task.context import TaskContext
@@ -32,7 +35,6 @@ from app.task.lifecycle import TaskBase
 from app.task.script_update import ScriptRecoverySession
 from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
-from app.utils.common.process.session import desktop_process_target
 from app.utils.contracts.power import PowerSignal
 
 if TYPE_CHECKING:
@@ -120,7 +122,27 @@ class ScriptExpander(TaskBase):
         if info.mode == TaskMode.AUTO_PROXY:
             from app.core.desktop_guard import ensure_desktop_available
 
-            await ensure_desktop_available()
+            if (
+                info.execution.script_before
+                or info.execution.script_after
+                or any(
+                    script.info.execution_session.kind == "main"
+                    for script in info.script_list
+                )
+            ):
+                await ensure_desktop_available()
+            if (info.execution.script_before or info.execution.script_after) and any(
+                script.info.execution_session.kind != "main"
+                for script in info.script_list
+            ):
+                await Publisher.send(
+                    id=info.task_id,
+                    type=protocol.TASK_NOTICE,
+                    data=WSTaskNoticeData(
+                        level="warning",
+                        message="队列前后脚本仍在主桌面运行，请确认设置。",
+                    ),
+                )
             from app.core.notify.task_report import receive_task_community_results
             from app.core.timer import MainTimer
 
@@ -222,9 +244,11 @@ class ScriptExpander(TaskBase):
         if path is None:
             return
         scope_token = custom_script_scope.set("queue")
+        self.task_info._extra_script_running = True
         try:
             await execute_script_task(path, label)
         finally:
+            self.task_info._extra_script_running = False
             custom_script_scope.reset(scope_token)
 
     async def _run_script(self, script: TaskScriptItem) -> None:
@@ -235,6 +259,7 @@ class ScriptExpander(TaskBase):
         # 插件路径从解析执行对象起、到进入 L3 为止都还没有账号开始；这段失败按托管级检查失败处理。
         pre_dispatch_failed = False
         resource_preparation_failed = False
+        lease = None
         try:
             candidate: ScriptConfigType | None = Config.ScriptConfig.get(
                 script.script_id
@@ -255,6 +280,22 @@ class ScriptExpander(TaskBase):
             ):
                 # 插件接入位置：真实解析器在托管锁内接收当前配置，提供 L3 与模式能力。
                 plugin = None
+                target = script.info.execution_session
+                if target.kind != "main":
+                    from app.core import Plugin
+
+                    pre_dispatch_failed = True
+                    if (
+                        not isinstance(entry, ScriptEntry)
+                        or self.dispatcher.plugin_expander is None
+                    ):
+                        raise ValueError("该托管仅支持主桌面")
+                    check = ExecutionSessionCheckContext(target)
+                    with Plugin.execution_adapter(entry) as (decl, _):
+                        if reason := await decl.execution_session_reason(entry, check):
+                            raise ValueError(f"当前配置不支持目标执行会话（{reason}）")
+                    # 会话登录可能需人工确认，等待期间不持托管 X 锁。
+                    lease = await sessions.acquire_session_lease(target)
                 if self.dispatcher.plugin_expander is not None:
                     last_wait_message = None
                     while True:
@@ -289,13 +330,49 @@ class ScriptExpander(TaskBase):
                     if Config.ScriptConfig.get(script.script_id) is not entry:
                         raise ValueError("托管配置已删除或替换")
                     pre_dispatch_failed = True
-                    if desktop_process_target.get() is not None and isinstance(
-                        entry, ScriptEntry
-                    ):
-                        require_task_support(entry)
                     from app.core import Plugin
                     from app.plugin.errors import PluginPrecheckError
 
+                    if lease is not None:
+                        with Plugin.execution_adapter(entry) as (decl, module):
+                            if reason := await decl.execution_session_reason(
+                                entry, check
+                            ):
+                                raise ValueError(
+                                    f"当前配置不支持目标执行会话（{reason}）"
+                                )
+                            paths = await self._prefetch.prepare(script, entry)
+                            spec = WorkerLaunchSpec(
+                                python=Path(sys.executable),
+                                source_root=Config.source_path,
+                                work_path=Config.work_path,
+                                data_path=Config.data_path / str(entry.uid),
+                                cwd=Config.work_path,
+                                downloads=tuple(Path(p) for p in paths.values()),
+                            )
+                            async with self._plugin_scope() as scope:
+                                if self.cancelled or scope.requested:
+                                    raise asyncio.CancelledError
+                                if decl.execution_session_prepare is not None:
+                                    from app.services.common.update.prefetch import (
+                                        prefetch_paths,
+                                    )
+
+                                    # 预下载引用仍由本 L2 持有；主端准备阶段只用本轮副本。
+                                    token = prefetch_paths.set(dict(paths))
+                                    try:
+                                        await decl.execution_session_prepare(
+                                            script, entry
+                                        )
+                                    finally:
+                                        prefetch_paths.reset(token)
+                                # 停止检查可能先于任务取消结束；此时不能再派发子执行器。
+                                if self.cancelled or scope.requested:
+                                    raise asyncio.CancelledError
+                                await run_remote_script(
+                                    lease, script, entry, module, spec
+                                )
+                        return
                     declaration = Plugin.script_decl(entry)
                     if declaration is not None:
                         if self.task_info.mode not in declaration.supported_modes:
@@ -347,8 +424,6 @@ class ScriptExpander(TaskBase):
 
                     async def after_lock(locked_config):
                         """在旧专项取得配置锁后复查并等待预下载，将任务参数和 URL 路径映射绑定到专项运行上下文。"""
-                        if desktop_process_target.get():
-                            require_task_support(locked_config)
                         paths = await self._prefetch.prepare(script, locked_config)
                         if self.task_info.mode == TaskMode.AUTO_PROXY:
                             await self._subscribe_device(script, locked_config)
@@ -413,7 +488,11 @@ class ScriptExpander(TaskBase):
                     asyncio.create_task(self._release_game_resource(script))
                 )
             finally:
-                await self._release_script_lock()
+                try:
+                    await self._release_script_lock()
+                finally:
+                    if lease is not None:
+                        lease.release()
             self._manager = None
             self._plugin = None
             self.history.observe(script)
@@ -444,6 +523,12 @@ class ScriptExpander(TaskBase):
 
     async def _run_plugin(self, plugin: UserExpander) -> None:
         """为插件运行登记独立进程归属与停止确认，沿当前持锁协程执行完整 L3 生命周期。"""
+        async with self._plugin_scope():
+            await self.spawn(plugin)
+
+    @asynccontextmanager
+    async def _plugin_scope(self):
+        """主进程准备与插件执行共用进程监管、停止检查及确认收尾。"""
         from app.utils.common.process.scope import (
             TaskProcessScope,
             current_process_scope,
@@ -455,7 +540,7 @@ class ScriptExpander(TaskBase):
         self._plugin_stop_checks = None
         token = current_process_scope.set(scope)
         try:
-            await self.spawn(plugin)
+            yield scope
         finally:
             try:
                 try:
@@ -465,9 +550,6 @@ class ScriptExpander(TaskBase):
                     # _stop_after_checks）：等它的预约释放、安装锁、进程退出
                     # 观察者都只认 finished，正常、停止、异常三条路都不能漏。
                     self._finish_plugin_scope(scope)
-                    await wait_until_settled(
-                        asyncio.create_task(scope.close_desktop_processes())
-                    )
             finally:
                 current_process_scope.reset(token)
                 self._plugin_process_scope = None
@@ -557,6 +639,7 @@ class ScriptExpander(TaskBase):
                 from app.core import Power
 
                 # 封口时丢弃本轮电源意图，撤销变更后也不应补发。
+                await sessions.settle_idle()
                 await Power.set_signal(
                     info.execution.after_accomplish,
                     overwrite=False,

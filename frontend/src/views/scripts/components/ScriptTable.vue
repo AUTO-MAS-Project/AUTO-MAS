@@ -133,15 +133,7 @@ interface Emits {
 
   (e: 'editUser', user: ScriptListUser): void
 
-  (e: 'startMaaConfig', script: ScriptListItem): void
-
-  (e: 'startSrcConfig', script: ScriptListItem): void
-
-  (e: 'startMaaEndConfig', script: ScriptListItem): void
-
-  (e: 'startOkwwConfig', script: ScriptListItem): void
-
-  (e: 'startWhimboxConfig', script: ScriptListItem): void
+  (e: 'startConfig', script: ScriptListItem, operation: 'config' | 'view'): void
 
   (e: 'toggleUserStatus', user: ScriptListUser): void
 
@@ -252,20 +244,9 @@ const toggleDisclosure = (userId: string, kind: 'account' | 'password') => {
 }
 const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
   switch (action) {
-    case 'startMaaConfig':
-      emit('startMaaConfig', script)
-      break
-    case 'startSrcConfig':
-      emit('startSrcConfig', script)
-      break
-    case 'startMaaEndConfig':
-      emit('startMaaEndConfig', script)
-      break
-    case 'startOkwwConfig':
-      emit('startOkwwConfig', script)
-      break
-    case 'startWhimboxConfig':
-      emit('startWhimboxConfig', script)
+    case 'startConfig':
+    case 'viewConfig':
+      emit('startConfig', script, action === 'viewConfig' ? 'view' : 'config')
       break
     case 'edit':
       emit('edit', script)

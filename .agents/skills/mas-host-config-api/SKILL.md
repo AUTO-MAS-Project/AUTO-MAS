@@ -8,7 +8,7 @@ description: "Use when changing host config fields, persistence, migrations, HTT
 ## 配置与兼容
 
 - 配置字段在 `ConfigEntry` / `ConfigGroup` 单点声明，集合使用 `collection(...)`，跨集合引用使用 `ref(...)`。校验器保持无外部副作用。
-- 托管、账号沿用采用 PascalCase 的既有字段族，如 `Info.Name`、`Info.Path`、`Data.LastProxyDate`。插件框架字段（如 `info`、`action`、`delete_instance`）、传输字段和外部契约沿用所属协议。
+- 托管、账号与计划配置的分组、字段统一使用小写 snake_case，如 `info.name`、`info.path`、`data.last_proxy_date`。同一含义复用基类字段，不再用虚拟字段转接大小写。当前迁移范围为宿主、MAA 与 SRC，其余专项另行推进；传输字段和上游私有格式仍沿用所属协议。
 - 同一 PR 迁完私有调用点。通过字段 `legacy(...)` 或启动升级兼容已持久化旧输入，正常写入使用当前结构。已发布 API 和存量专项入口各自定义兼容窗口、消费者与退出条件。
 - 热写用整字段赋值或公开集合操作。关联修改在短事务内由同一 Task 暂存和提交，子 Task 不继承事务。持锁方在 finally 解锁。事务外 `flush()` 确认落盘，导出读取稳定内存值。详见 [配置框架](references/config-framework.md)。
 
@@ -23,7 +23,7 @@ description: "Use when changing host config fields, persistence, migrations, HTT
 - 通过 `app/config/wire.py` 的 `ConfigInput[T]`、`StrictConfigInput[T]`、`ConfigPayload[T]` 或 `config_contract()` 派生配置契约。局部更新用 `model_dump(exclude_unset=True)`，区分省略、显式 null 与脱敏占位，保留可见性和业务锁。
 - `app/core/mcp.py` 的 `included_operations()` 合并 `MCP_INCLUDED_OPERATIONS` 与已挂载、进入 schema 且标记 `x-auto-mas-mcp` 的插件路由。启动读取 `Config.setting.Function.IfEnableMCP`，`/mcp` 使用 Streamable HTTP。核对对外的 operation ID、参数与响应，破坏性路由保留 `Delete` 标签并排除出工具集。
 - `@plugin_route` 网关隐藏于 OpenAPI。已启用插件的 `BasePlugin.api_router` 动态挂到 FastAPI，允许进入 schema 的路由及已启用插件配置声明可出现在实时 OpenAPI。
-- 宿主契约变更时在 `frontend/` 执行 `yarn openapi`。生成器直接读取开发后端 `/openapi.json`，先确认实例只加载预期纳入宿主客户端的路由和声明，再核对生成 diff。插件私有 HTTP 契约随插件交付。
+- 宿主契约变更时在 `frontend/` 执行 `yarn openapi`。生成器从当前源码离线导出宿主路由和配置基类，使用现有后端开发环境，无需启动服务。实时 `/openapi.json` 包含已启用插件的契约，仅供运行时使用。插件私有 HTTP 契约随插件交付。
 
 ## 后端归属
 

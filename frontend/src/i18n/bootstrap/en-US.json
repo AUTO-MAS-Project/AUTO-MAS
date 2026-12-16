@@ -217,7 +217,10 @@
   "locale": {
     "en-US": "English",
     "ja-JP": "日本語",
-    "zh-CN": "简体中文"
+    "zh-CN": "简体中文",
+    "zh-TW": "繁體中文",
+    "de-DE": "Deutsch",
+    "sv-SE": "Svenska"
   },
   "logs": {
     "autoUpdate": "Auto update",
@@ -287,6 +290,7 @@
   },
   "apiErrors": {
     "settingsLoadFailed": "Failed to load settings",
-    "pluginPanelFallback": "The plugin panel is unavailable. Using the built-in editor."
+    "pluginPanelUnavailable": "The plugin interface is unavailable.",
+    "pluginPanelFallback": "The plugin interface is unavailable. Switched to the default interface."
   }
 }

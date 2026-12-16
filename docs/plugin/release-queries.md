@@ -14,6 +14,25 @@ python -m app.plugin.release_query catalog --target $target --origin $installed
 
 维护者将新迁移涉及的插件 ID 加入 `pending`。准备发版时，`scripts/changelog.py release` 将其归入实际发行标签，更新 `targetVersion`，保留全部历史节点。以后查询更新的版本仍能跨过这些节点。
 
+## Windows 发行预置锁（T12）
+
+在已完成发行版本同步的目标提交上，使用与发行工作流相同的已签名主程序和随包 Runtime 验证。先在隔离的打包目录下放好 `AUTO-MAS.exe` 和 `resources/auto-mas-runtime.exe`，再运行下列命令。命令不会发布制品。
+
+~~~powershell
+uv run --no-sync python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $versionTag
+~~~
+
+发行工作流的 `include_verified_preset` 默认关闭，待随包 Runtime 提供 T07 且配套 wheel 可取得后选用。开启时签名后、封包前依次执行本地发行表查询、空数据根求解输入构造、Runtime 求解、预置包撤包查询、候选准备与摘要重验。任何一步失败都停止打包。开发提交、未绑定目标的清单和不支持候选校验的 Runtime 不能出具该组合的验收证据。
+
+`resources/preset/` 中保留原样锁、发行表、求解输入、尝试证据与 `release.json`。发行锁仅描述全新安装的要求。用户已有插件、跨版本补装和撤包情况仍须单独复核。
+
+- T13 在排空、刷盘和确认退出后，以 `/OPERATION_ID=<ULID>` 交接。Rust 安装器复核同一目录的待接管记录、安装包和用户锁，保留操作记录及候选。直接运行不认领用户候选。
+- 安装器提交文件前核验主程序、Runtime 和预置文件的摘要。版本变化时，桌面端复核安装版本、发行清单和预置文件。Runtime 可能在首次初始化完成前自行更新，重试时不再拿随包摘要校验可执行文件。
+- 直接安装缺少有效交接记录，或用户候选、用户锁与实际目标不匹配时，保留原记录，按上次成功版本到实际版本的区间重新准备。首次启动省略起点。预置清单或随包文件损坏、版本降级、操作协议无法识别时仍阻止启动。
+- 带校验预置、已有受管插件环境或存在交接记录的受管安装走 T10。启动时先阻断版本回退，按实际安装版本与上次成功版本核对原升级区间，按实际源码提交核对热更。只有环境、插件和撤包检查通过才复用，用户候选还须经 `RuntimeClient.verifyCandidate` 重验。业务就绪后才记录成功版本。未启用预置且没有受管插件或交接记录的旧包沿用原路径。
+- 在 `frontend` 下运行 `yarn vp test run electron/services/startupHandoff.test.ts src/views/Initialization/`，用临时安装目录验证分流、重试、换入中断和业务失败恢复。测试替代了 Runtime、发行查询和后端进程，实包仍需单独验收。
+- `cargo test --manifest-path installer/Cargo.toml` 使用真实打包器和安装器入口文件，在临时目录验证样例载荷。正式验收还需记录实际目标提交、主程序与 Runtime 版本、平台、SDK、锁和 wheel 摘要，并验证签名安装包与实际接管。
+
 ## 撤包
 
 ```powershell

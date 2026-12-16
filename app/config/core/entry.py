@@ -144,6 +144,7 @@ class ConfigEntry(ConfigNode):
     """L2 配置条目；文档形状 = 各 Group 字段顶层嵌套。"""
 
     # 类级规格（每子类独立）
+    # [已弃用，待移除] 仅兼容旧专项声明；动态 UI 统一自动保存，不再读取此值。
     ui_auto_save: ClassVar[bool] = False
     ui_steps: ClassVar[tuple[UiStep, ...]] = ()
     ui_sections: ClassVar[dict[str, UiSection]] = {}
@@ -398,6 +399,14 @@ class ConfigEntry(ConfigNode):
                     declared_field(path)
                 action = hint.get("action_ref")
                 if action is None:
+                    continue
+                if action in ("@header", "@config_source"):
+                    if not is_trigger_model_field(
+                        declared_field(f"{group}.{hint['field']}")
+                    ):
+                        raise ValueError(
+                            f"{cls.__name__}: action_ref {action!r} 只能声明在 Trigger 字段上"
+                        )
                     continue
                 if not is_trigger_model_field(declared_field(action)):
                     raise ValueError(

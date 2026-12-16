@@ -54,7 +54,6 @@ def config_editor_context(entry: ConfigEntry) -> ConfigEditorContext:
     uid = str(entry.uid)
     editor = ConfigEditorContext(
         configUid=uid,
-        autoSave=entry.ui_auto_save,
         pluginName=record.info.plugin_name if record is not None else None,
         i18nNamespace=(
             f"plugins.{record.info.plugin_name}.config" if record is not None else None

@@ -53,7 +53,13 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { AppModal } from '@/components/ui'
 import { Service } from '@/api'
-import { gameActionHint, type GameRow, type GameDeviceRow } from '@/types/games'
+import {
+  gameActionHint,
+  gameInfoText,
+  gameArguments,
+  type GameRow,
+  type GameDeviceRow,
+} from '@/types/games'
 import { checkedGameResponse, useGamesApi } from '@/composables/useGamesApi'
 
 const props = defineProps<{
@@ -97,8 +103,8 @@ watch(
     try {
       if (props.kind === 'connection') {
         const info = props.device.document.info
-        connection.address = info && 'adb_address' in info ? (info.adb_address ?? '') : ''
-        connection.arguments = info && 'arguments' in info ? (info.arguments ?? []).join('\n') : ''
+        connection.address = gameInfoText(info, 'adb_address')
+        connection.arguments = gameArguments(info)
         initialConnection.value = JSON.stringify(connection)
       } else {
         const data =

@@ -51,14 +51,27 @@ from app.api._config_editors import (
     require_frontend_activation,
 )
 from app.api._local_change import require_local_change_client
-from app.config import CollectionOrderItem, ConfigEntry, config_manager
+from app.config import (
+    CollectionOrderItem,
+    ConfigEntry,
+    UiHintsMap,
+    UiVisibility,
+    config_manager,
+)
 from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload, config_group_contract
 from app.core import Config
-from app.core.desktop_session.lifecycle import CONTROL_HEADER, authenticated
 from app.core.i18n import AppLocale, PluginResources
+from app.core.local_control_auth import (
+    CONTROL_HEADER,
+    authenticated,
+    authenticated_local_tool,
+)
 from app.core.plugin import Plugin
+from app.core.plugin.solver_input import (
+    build_online_solver_input as build_online_solver_input_snapshot,
+)
 from app.models.config import PluginMeta, PluginRecord
 from app.models.schema import (
     ComboBoxItem,
@@ -76,6 +89,10 @@ from app.plugin.base.script import FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginPrecheckError
 from app.plugin.http import PLUGIN_GATEWAY_PATH, PLUGIN_UI_PATH
 from app.plugin.runtime.issue_report import installed_issue_report_rules
+from app.plugin.runtime.solver_input import (
+    SolverInputError,
+    SolverInputRequest,
+)
 from app.plugin.types import (
     RESTRICTED_PLUGIN_NAMES,
     PluginState,
@@ -135,11 +152,18 @@ class PluginProvidedScriptType(BaseModel):
     scriptConfigType: str
     userConfigType: str
     planConfigType: str | None = None
+    activityGame: str | None = Field(
+        default=None, description="专项声明的游戏标识，供首页活动与卫星展示使用"
+    )
     supportsDesktopSession: bool = Field(
         description="是否支持自动代理桌面分身，单个托管的可用性由运行时检查决定"
     )
-    hasAccountField: bool = Field(description="用户配置是否声明 Info.Id")
-    hasPasswordField: bool = Field(description="用户配置是否声明 Info.Password")
+    hasAccountField: bool = Field(description="用户配置是否声明 info.id")
+    hasPasswordField: bool = Field(description="用户配置是否声明 info.password")
+    userConfigHints: UiHintsMap = Field(
+        default_factory=dict,
+        description="账号配置的字段定义底板；空账号列表也可查询可选来源",
+    )
     firstAccountMode: FirstAccountMode = "direct"
     blockSurfaces: list[Literal["script", "setup", "user", "plan"]] = Field(
         default_factory=list
@@ -283,7 +307,7 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
     if registration is None:
         return None
     script_key, decl = registration
-    info = decl.user_type.model_fields.get("Info")
+    info = decl.user_type.model_fields.get("info")
     info_fields = getattr(info.annotation, "model_fields", {}) if info else {}
     block_surfaces: list[Literal["script", "setup", "user", "plan"]] = []
     if decl.script_type.ui_blocks:
@@ -294,16 +318,25 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         block_surfaces.append("plan")
     return PluginProvidedScriptType(
         scriptKey=script_key,
+        activityGame=decl.activity_game,
         firstAccountMode=decl.first_account_mode,
         scriptConfigType=decl.script_type.__name__,
         userConfigType=decl.user_type.__name__,
         planConfigType=decl.plan_type.__name__ if decl.plan_type else None,
         supportsDesktopSession=TaskMode.AUTO_PROXY in decl.supported_modes
-        and (
-            decl.desktop_session_check is not None or decl.desktop_session is not None
-        ),
-        hasAccountField="Id" in info_fields,
-        hasPasswordField="Password" in info_fields,
+        and decl.execution_session_check is not None,
+        hasAccountField="id" in info_fields,
+        hasPasswordField="password" in info_fields,
+        userConfigHints={
+            group: [
+                hint
+                for hint in hints
+                if decl.user_type._cfg_ui_visibility.get((group, hint.get("field")))
+                != UiVisibility.HIDE
+            ]
+            for group, hints in decl.user_type._cfg_ui_hints.items()
+            if decl.user_type._cfg_ui_visibility.get((group, None)) != UiVisibility.HIDE
+        },
         blockSurfaces=block_surfaces,
     )
 
@@ -650,96 +683,31 @@ async def export_segmented_issue_report(
     )
 
 
-@_runtime.post("/solver-input", include_in_schema=False)
+@_runtime.post(
+    "/solver-input",
+    dependencies=[Depends(require_local_change_client)],
+    include_in_schema=False,
+)
 async def build_online_solver_input(
-    request: Request,
     body: dict[str, Any] = Body(default_factory=dict),
 ) -> JSONResponse:
     """在线构造与启动修复等价的联合求解输入及可展示插件条目（只读、仅本机客户端）。"""
-    import site as std_site
-    from importlib.metadata import PackageNotFoundError, version
-
-    from app.plugin.runtime.solver_input import (
-        CatalogDisplayRecord,
-        InstalledPluginRecord,
-        SolverInputError,
-        SolverInputRequest,
-        build_solver_input,
-    )
-
-    await require_local_change_client(request)
     try:
         solver_req = SolverInputRequest.model_validate(body)
     except ValidationError as exc:
+        logger.warning(f"求解输入请求参数无效，校验错误数：{exc.error_count()}")
         raise HTTPException(
             status_code=422,
-            detail={"code": "INVALID_INPUT", "message": str(exc)},
+            detail={"code": "INVALID_INPUT", "message": "求解输入请求参数无效"},
         ) from exc
 
-    # 在事件循环内原子快照内存状态，避免读取期间写锁阻塞或并发修改。
-    installed_records = [
-        InstalledPluginRecord(
-            plugin_name=rec.info.plugin_name,
-            package_name=canonicalize_name(rec.info.package_name)
-            if rec.info.package_name
-            else "",
-            version=rec.info.version,
-            source=rec.info.source,
-            enabled=rec.info.enabled,
-            code_drift=rec.info.code_drift.value,
-            import_name=rec.info.import_name,
-            requires_dist=tuple(rec.info.requires_dist),
-            requires=tuple(rec.info.requires),
-            display_name_i18n=dict(rec.info.display_name_i18n),
-            description_i18n=dict(rec.info.description_i18n),
-            tags_i18n={k: tuple(v) for k, v in rec.info.tags_i18n.items()},
-            config_types=tuple(sorted(v for v in rec.info.config_types.values() if v)),
-        )
-        for rec in Config.plugin_registry.values()
-    ]
-    catalog_display = [
-        CatalogDisplayRecord(
-            plugin_name=meta.info.plugin_name,
-            package_name=canonicalize_name(meta.info.package_name)
-            if meta.info.package_name
-            else "",
-            version=meta.info.version,
-            requires_dist=tuple(meta.info.requires_dist),
-            display_name_i18n=dict(meta.info.display_name_i18n),
-            description_i18n=dict(meta.info.description_i18n),
-            tags_i18n={k: tuple(v) for k, v in meta.info.tags_i18n.items()},
-        )
-        for meta in Config.plugin_catalog.values()
-    ]
-    preferred_mirror = (
-        None
-        if solver_req.sources is not None
-        else (Config.setting.uv.preferred_mirror or "")
-    )
-    legacy_plugins_site = Config.plugins_path / "pypi" / "site-packages"
-    host_sites = tuple(Path(p) for p in std_site.getsitepackages())
-
     try:
-        result = await asyncio.to_thread(
-            build_solver_input,
-            solver_req,
-            installed_records=installed_records,
-            catalog_display=catalog_display,
-            config_dir=Config.config_path,
-            legacy_plugins_site_dir=legacy_plugins_site,
-            repo_root=Config.source_path,
-            host_site_dirs=host_sites,
-            preferred_mirror=preferred_mirror,
-        )
+        result = await build_online_solver_input_snapshot(solver_req)
     except SolverInputError as exc:
         raise HTTPException(
             status_code=422,
             detail=exc.detail(),
         ) from exc
-    try:
-        result["baselineSdkVersion"] = version("auto-mas-core")
-    except PackageNotFoundError:
-        result["baselineSdkVersion"] = None
     return JSONResponse(content=result)
 
 
@@ -884,10 +852,6 @@ async def dispatch_plugin_http(
             decl_path = decl_path.rstrip("/") or "/"
             if decl_path == rel and method in decl.methods:
                 if decl.local_tool:
-                    from app.core.desktop_session.lifecycle import (
-                        authenticated_local_tool,
-                    )
-
                     frontend = mount.frontend
                     page = request.headers.get("x-plugin-ui-page", "")
                     if (

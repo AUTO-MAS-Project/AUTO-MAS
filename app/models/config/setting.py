@@ -199,15 +199,24 @@ class GlobalConfig(DomainEntry):
     Display: DisplayFields = Field(default_factory=DisplayFields)
 
     class DesktopSessionFields(ConfigGroup):
-        Targets: list[DesktopSessionTargetId] = Field(
+        IdleClosePolicy: Literal["logoff", "disconnect", "keep"] = Field(
+            default="logoff", description="任务创建的分身空闲后的收尾方式"
+        )
+
+        Targets: Annotated[
+            list[DesktopSessionTargetId], ui(visibility=UiVisibility.HIDE)
+        ] = Field(
             default_factory=list,
             max_length=DESKTOP_SESSION_TARGET_LIMIT,
-            description="单独启动时在桌面分身运行的托管",
+            description="尚待迁移的旧版桌面分身托管",
         )
         StartOnOpen: list[DesktopSessionTargetId] = Field(
             default_factory=list,
             max_length=DESKTOP_SESSION_TARGET_LIMIT,
             description="打开桌面分身并启动任务时一并派发的队列和托管，按派发顺序排列",
+        )
+        QueueSessionsMigrated: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = (
+            Field(default=False, description="存量队列项已记录原执行位置")
         )
         LegacyMigrated: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
             default=False,

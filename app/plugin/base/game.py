@@ -57,6 +57,7 @@ class DeviceSubscription:
     subscriber_id: UUID
     resource: _ResourceRequest
     expect: object | None = None
+    remote: bool = False
     releasing: bool = False
     _release_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
@@ -263,6 +264,19 @@ class GameControl(ABC, Generic[TGame, TDevice]):
         取得设备后执行品牌准备并返回句柄，失败时尝试恢复并归还占用。
         继承直接传递已有 handle，不重新调用此入口。
         """
+        await self._reserve_device(ticket, device_uid, usage, expect, remote=False)
+        return DeviceHandle(control=self, ticket=ticket, device_uid=device_uid)
+
+    async def _reserve_device(
+        self,
+        ticket: LockTicket,
+        device_uid: UUID,
+        usage: str,
+        expect: object | None,
+        *,
+        remote: bool,
+    ) -> None:
+        """共享资源仲裁。远端仅登记占用，品牌准备和还原均由目标会话执行。"""
         if ticket is TRIGGER_TICKET:
             raise DeviceSubscribeError("触发器票不参与实例订阅")
 
@@ -298,18 +312,20 @@ class GameControl(ABC, Generic[TGame, TDevice]):
             expect=expect,
             subscriber_id=subscriber_id,
             resource=resource,
+            remote=remote,
         )
         with config_manager.runtime_transaction(
             *self._subscription_sources(device_uid)
         ):
             self._subs[device_uid] = sub
+        if remote:
+            return
         try:
             await self._on_device_subscribed(device_uid, expect)
         except BaseException:
             with suppress(Exception):
                 await self._release_subscription(device_uid, sub)
             raise
-        return DeviceHandle(control=self, ticket=ticket, device_uid=device_uid)
 
     async def unsubscribe_device(self, handle: DeviceHandle) -> None:
         """恢复并释放本次设备订阅，不连带归还游戏票据。"""
@@ -327,7 +343,8 @@ class GameControl(ABC, Generic[TGame, TDevice]):
                 return
             sub.releasing = True
             try:
-                await self._on_device_unsubscribed(device_uid)
+                if not sub.remote:
+                    await self._on_device_unsubscribed(device_uid)
             except Exception:
                 logger.exception(f"设备 {device_uid} 收尾失败，保留恢复材料供下次尝试")
                 raise

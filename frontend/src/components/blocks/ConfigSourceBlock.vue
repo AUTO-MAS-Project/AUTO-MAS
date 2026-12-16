@@ -3,9 +3,12 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SectionCard } from '@/components/ui'
 import GeneralConfigModeSelector from '@/components/blocks/internal/GeneralConfigModeSelector.vue'
-import ConfigSourceActions from './internal/ConfigSourceActions.vue'
+import ConfigPageActions from '@/components/declarative/ConfigPageActions.vue'
+import '@/components/declarative/declarativeTypography.css'
 import type { ConfigModeOption } from '@/components/blocks/internal/configModeOptions'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
+import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
+import { overlayValues, sourceCards } from './internal/configSourceFields'
 
 export type ConfigFieldBinding = { group: string; field: string }
 
@@ -16,7 +19,6 @@ const props = withDefaults(
     quickConfigBinding?: ConfigFieldBinding
     options?: ConfigModeOption[]
     alertMessage?: string
-    showImport?: boolean
     showActions?: boolean
     showQuickConfig?: boolean
     quickConfigReadonly?: boolean
@@ -28,7 +30,6 @@ const props = withDefaults(
     quickConfigBinding: undefined,
     options: undefined,
     alertMessage: undefined,
-    showImport: false,
     showActions: true,
     showQuickConfig: true,
     quickConfigReadonly: undefined,
@@ -51,53 +52,79 @@ const baseValue = computed(() => {
   if (!binding) return ''
   const groupValues = resolveGroupValues(binding.group)
   const raw = groupValues[binding.field]
-  return raw === undefined || raw === null || raw === '' ? 'shared' : String(raw)
+  return raw == null ? '' : String(raw)
 })
 
-const hasQuickConfig = computed(() => {
-  if (!props.showQuickConfig) return false
-  const binding = props.quickConfigBinding
-  if (!binding) return false
-  const groupValues = resolveGroupValues(binding.group)
-  if (binding.field in groupValues) return true
-  const group = props.panel.groups.value.find(item => item.name === binding.group)
-  return Boolean(group?.hints.some(hint => hint.field === binding.field))
-})
+const options = useDeclarativeOptions(
+  computed(() => ({
+    ...props.panel.values.value,
+    uid: props.panel.target.configUid,
+    pluginName: props.panel.mount.pluginName,
+    ui: {
+      hints: Object.fromEntries(
+        props.panel.groups.value.map(group => [
+          group.name,
+          group.hints.filter(hint =>
+            [props.baseBinding, props.showQuickConfig ? props.quickConfigBinding : undefined].some(
+              binding => binding?.group === group.name && binding.field === hint.field
+            )
+          ),
+        ])
+      ),
+    },
+  }))
+)
+function fieldHint(binding?: ConfigFieldBinding) {
+  return (
+    binding &&
+    props.panel.groups.value
+      .find(group => group.name === binding.group)
+      ?.hints.find(hint => hint.field === binding.field)
+  )
+}
+const baseHint = computed(() => fieldHint(props.baseBinding))
+const quickHint = computed(() =>
+  props.showQuickConfig ? fieldHint(props.quickConfigBinding) : undefined
+)
+const optionStates = computed(() =>
+  [props.baseBinding, props.showQuickConfig ? props.quickConfigBinding : undefined].flatMap(
+    binding => {
+      const hint = fieldHint(binding)
+      if (!binding || !hint) return []
+      const state = options.stateFor(binding.group, hint)
+      return state && (state.loading.value || state.error.value)
+        ? [{ key: `${binding.group}.${binding.field}`, ...state }]
+        : []
+    }
+  )
+)
+const quickOptions = computed(() =>
+  overlayValues(
+    quickHint.value,
+    quickHint.value ? options.optionsFor(props.quickConfigBinding!.group, quickHint.value) : []
+  )
+)
 
 const quickConfigValue = computed<boolean | undefined>(() => {
-  if (!hasQuickConfig.value) return undefined
+  if (!quickHint.value || !quickOptions.value.length) return undefined
   const binding = props.quickConfigBinding
   if (!binding) return undefined
-  return Boolean(resolveGroupValues(binding.group)[binding.field])
+  const value = resolveGroupValues(binding.group)[binding.field]
+  return typeof value === 'boolean' ? value : undefined
 })
 
-const defaultThreeStateOptions = computed<ConfigModeOption[]>(() => [
-  {
-    value: 'shared',
-    title: t('core.edit.script'),
-    description: t('core.edit.useScriptS'),
-    icon: 'database',
-  },
-  {
-    value: 'independent',
-    title: t('core.edit.user'),
-    description: t('core.edit.useThisUserS'),
-    icon: 'database',
-  },
-  {
-    value: 'native',
-    title: t('core.edit.directControl'),
-    description: t('core.edit.useScriptSCurrent'),
-    icon: 'setting',
-  },
-])
-
-const modeOptions = computed(() => props.options ?? defaultThreeStateOptions.value)
-const scriptLabel = computed(() => props.panel.scriptType.value || props.panel.mount.pluginName)
-
+const modeOptions = computed(() =>
+  sourceCards(
+    baseHint.value,
+    baseHint.value ? options.optionsFor(props.baseBinding!.group, baseHint.value) : [],
+    t,
+    props.options
+  )
+)
 async function handleBaseChange(value: boolean | string) {
   const binding = props.baseBinding
   if (!binding) return
+  if (!modeOptions.value.some(option => option.value === value && !option.disabled)) return
   if (savingMode.value || disabled.value) return
   savingMode.value = true
   try {
@@ -110,6 +137,7 @@ async function handleBaseChange(value: boolean | string) {
 async function handleQuickConfigChange(value: boolean) {
   const binding = props.quickConfigBinding
   if (!binding || !props.showQuickConfig) return
+  if (quickHint.value?.editable === false || !quickOptions.value.includes(value)) return
   if (savingMode.value || disabled.value) return
   savingMode.value = true
   try {
@@ -121,34 +149,32 @@ async function handleQuickConfigChange(value: boolean) {
 </script>
 
 <template>
-  <template v-if="embedded">
+  <template v-if="embedded && (modeOptions.length || quickOptions.length)">
     <GeneralConfigModeSelector
       :model-value="baseValue"
       :options="modeOptions"
       :disabled="disabled"
       :saving="savingMode"
       :quick-config="quickConfigValue"
+      :quick-config-options="quickOptions"
       :quick-config-disabled="disabled || savingMode"
-      :quick-config-readonly="quickConfigReadonly"
+      :quick-config-readonly="quickConfigReadonly || quickHint?.editable === false"
       :compact="compact"
       :alert-message="alertMessage ?? t('core.edit.configSourceHintBase')"
       :show-gui-hint="!showActions"
       @change="handleBaseChange"
       @quick-config-change="handleQuickConfigChange"
     />
-    <ConfigSourceActions
-      v-if="showActions"
-      :base="baseValue"
-      :script-label="scriptLabel"
-      :disabled="disabled || panel.nativeSessionActive.value"
-      :config-loading="panel.nativeSessionLoading.value"
-      :configuring="panel.nativeSessionActive.value"
-      :show-import="showImport"
-      @configure="panel.startNativeSession()"
-      @script-config="panel.openScriptSettings()"
-    />
   </template>
-  <SectionCard v-else variant="plain" :title="t('core.edit.configurationSource')">
+  <SectionCard
+    v-else-if="!embedded && (modeOptions.length || quickOptions.length)"
+    class="config-info-section"
+    variant="plain"
+    :title="t('core.edit.configurationSource')"
+  >
+    <template v-if="showActions" #actions>
+      <ConfigPageActions position="@config_source" :disabled="disabled || savingMode" />
+    </template>
     <a-form layout="vertical" class="config-source-block-form">
       <GeneralConfigModeSelector
         :model-value="baseValue"
@@ -156,25 +182,25 @@ async function handleQuickConfigChange(value: boolean) {
         :disabled="disabled"
         :saving="savingMode"
         :quick-config="quickConfigValue"
+        :quick-config-options="quickOptions"
         :quick-config-disabled="disabled || savingMode"
-        :quick-config-readonly="quickConfigReadonly"
+        :quick-config-readonly="quickConfigReadonly || quickHint?.editable === false"
         :compact="compact"
         :alert-message="alertMessage ?? t('core.edit.configSourceHintBase')"
         :show-gui-hint="!showActions"
         @change="handleBaseChange"
         @quick-config-change="handleQuickConfigChange"
       />
-      <ConfigSourceActions
-        v-if="showActions"
-        :base="baseValue"
-        :script-label="scriptLabel"
-        :disabled="disabled || panel.nativeSessionActive.value"
-        :config-loading="panel.nativeSessionLoading.value"
-        :configuring="panel.nativeSessionActive.value"
-        :show-import="showImport"
-        @configure="panel.startNativeSession()"
-        @script-config="panel.openScriptSettings()"
-      />
     </a-form>
   </SectionCard>
+  <div v-for="state in optionStates" :key="state.key" role="status">
+    <a-spin v-if="state.loading.value" size="small" />
+    <a-alert v-if="state.error.value" type="error" show-icon :message="state.error.value">
+      <template #action
+        ><a-button :loading="state.loading.value" @click="state.execute()">{{
+          t('core.common.retry')
+        }}</a-button></template
+      >
+    </a-alert>
+  </div>
 </template>

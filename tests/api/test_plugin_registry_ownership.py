@@ -1,12 +1,14 @@
 """通过插件注册表 HTTP 接口查询已启用专项的类型归属。"""
 
+from typing import Literal
+
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import Field
 
 from app.api.plugin import router
-from app.config import ConfigCollection, ConfigGroup, collection
+from app.config import ConfigCollection, collection
 from app.core import Config, Plugin
 from app.models.config import (
     PlanEntry,
@@ -24,11 +26,12 @@ class Demo15UserConfig(UserEntry):
 
 
 class Demo15LoginConfig(Demo15UserConfig):
-    class Credentials(ConfigGroup):
-        Id: str = ""
-        Password: str = ""
+    class Credentials(UserEntry.Info):
+        id: str = ""
+        password: str = ""
+        mode: Literal["shared", "native"] = "native"
 
-    Info: Credentials = Field(default_factory=Credentials)
+    info: Credentials = Field(default_factory=Credentials)
 
 
 class Demo15PlanConfig(PlanEntry):
@@ -54,9 +57,10 @@ async def test_registry_provided_script(monkeypatch, with_plan):
             user_type=user_type,
             expander_class=Demo15Expander,
             plan_type=Demo15PlanConfig if with_plan else None,
-            desktop_session_check=None
+            activity_game="arknights" if with_plan else None,
+            execution_session_check=None
             if with_plan
-            else lambda config, elevated: "admin_required",
+            else lambda config, context: "unsupported_config",
         )
 
     registry = PluginRegistryCollection.build()
@@ -88,8 +92,18 @@ async def test_registry_provided_script(monkeypatch, with_plan):
         await Plugin.enable(record)
         try:
             provided = await ownership("/api/plugin/registry/get")
+            # 注册表从账号类型提供来源定义，不要求先创建真实账号。
+            hints = provided.pop("userConfigHints")
+            if with_plan:
+                base = next(hint for hint in hints["info"] if hint["field"] == "mode")
+                assert base["options"] == [{"value": "shared"}, {"value": "native"}]
+            else:
+                assert not {"id", "password"} & {
+                    hint["field"] for hint in hints["info"]
+                }
             assert provided == {
                 "scriptKey": "Demo15",
+                "activityGame": "arknights" if with_plan else None,
                 "scriptConfigType": "DemoRunnerConfig",
                 "userConfigType": "Demo15LoginConfig"
                 if with_plan
@@ -101,7 +115,10 @@ async def test_registry_provided_script(monkeypatch, with_plan):
                 "firstAccountMode": "direct",
                 "blockSurfaces": [],
             }
-            assert await ownership("/api/plugin_registry/get") == provided
+            assert await ownership("/api/plugin_registry/get") == {
+                **provided,
+                "userConfigHints": hints,
+            }
         finally:
             await Plugin.disable(record)
         assert await ownership("/api/plugin/registry/get") is None

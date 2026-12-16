@@ -12,6 +12,7 @@ import {
 import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
 import { isBrowserDevelopment } from '@/utils/environment'
 import DeclarativeOrderedSelect from './DeclarativeOrderedSelect.vue'
+import SettingToggleButton from '@/components/SettingToggleButton.vue'
 
 type Option = { value?: string | number | boolean; label?: string }
 
@@ -27,7 +28,7 @@ const props = withDefaults(
     precision?: number
     step?: number
     unit?: string
-    zeroLabel?: string
+    valueLabel?: string
     options?: Option[]
     multiple?: boolean
     pathKind?: string | null
@@ -54,7 +55,7 @@ const props = withDefaults(
     precision: undefined,
     step: undefined,
     unit: undefined,
-    zeroLabel: undefined,
+    valueLabel: undefined,
     options: () => /* 为未声明选项的控件提供独立空列表，避免组件实例共享可变默认值。 */ [],
     multiple: false,
     pathKind: null,
@@ -79,6 +80,12 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const size = computed(() => (props.compact ? 'middle' : 'large'))
+// 虚拟字段可返回结构化只读值，保留 JSON 展示，避免显示为 [object Object]。
+const inputValue = computed(() =>
+  props.disabled && props.modelValue !== null && typeof props.modelValue === 'object'
+    ? JSON.stringify(props.modelValue)
+    : props.modelValue
+)
 const allowClear = computed(() => props.nullable && !props.required)
 const maskedValue = computed(
   () => (props.masked || props.secret) && props.modelValue === '__AUTO_MAS_CONFIG_MASKED__'
@@ -93,7 +100,6 @@ const kind = computed(() => {
   if ((component === 'segmented' || props.widget === 'segmented') && props.options.length)
     return 'segmented'
   if (component === 'ref-select') return 'select'
-  if (component === 'path' && isBrowserDevelopment()) return 'input'
   return ['switch', 'path', 'number', 'select', 'date', 'button', 'dropdown-button'].includes(
     component
   )
@@ -128,13 +134,14 @@ const updateTime = (value: string | null) => {
     class="declarative-control"
     :class="[`declarative-control--${kind}`, { 'declarative-control--compact': compact }]"
   >
-    <a-switch
+    <SettingToggleButton
       v-if="kind === 'switch'"
       :aria-label="label"
-      :checked="Boolean(modelValue)"
+      :model-value="Boolean(modelValue)"
+      :size="size"
       :disabled="disabled"
       :loading="loading"
-      @update:checked="update"
+      @update:model-value="update"
     />
     <a-button
       v-else-if="kind === 'button'"
@@ -184,7 +191,7 @@ const updateTime = (value: string | null) => {
       :is="kind === 'textarea' ? 'a-textarea' : 'a-input'"
       v-else-if="kind === 'input' || kind === 'textarea'"
       :size="size"
-      :value="modelValue"
+      :value="inputValue"
       :disabled="disabled"
       :bordered="bordered"
       @update:value="update"
@@ -197,12 +204,13 @@ const updateTime = (value: string | null) => {
         :value="modelValue"
         :disabled="disabled"
         :bordered="bordered"
-        readonly
+        :readonly="!isBrowserDevelopment()"
+        @update:value="update"
         @blur="emit('blur')"
       />
       <a-button
         :size="size"
-        :disabled="disabled"
+        :disabled="disabled || isBrowserDevelopment()"
         :aria-label="pathKind === 'folder' ? t('core.edit.pickDirectory') : t('core.comp.pickFile')"
         @click="emit('pick')"
       >
@@ -221,7 +229,7 @@ const updateTime = (value: string | null) => {
       :precision="precision"
       :step="step"
       :unit="unit"
-      :zero-label="zeroLabel"
+      :value-label="valueLabel"
       :aria-label="label"
       @update:model-value="update"
       @step="emit('commit')"
@@ -312,6 +320,64 @@ const updateTime = (value: string | null) => {
 </template>
 
 <style scoped>
+.declarative-control {
+  --declarative-control-height: 40px;
+  --config-control-font-size: 16px;
+  --config-control-font-weight: 400;
+  font-weight: 400;
+}
+
+.declarative-control
+  :deep(:is(input, textarea, .ant-btn, .ant-select-selection-item, .ant-segmented-item-label)) {
+  font-weight: 400;
+}
+
+.declarative-control
+  > :is(
+    input.ant-input,
+    .ant-input-affix-wrapper,
+    .ant-input-number,
+    .ant-picker,
+    .ant-btn,
+    .ant-segmented
+  ),
+.declarative-control > .ant-space-compact :deep(:is(.ant-input, .ant-btn)),
+.declarative-control :deep(.number-stepper) {
+  height: var(--declarative-control-height);
+}
+
+.declarative-control :deep(.ant-input-number .ant-input-number-input) {
+  height: calc(var(--declarative-control-height) - 2px);
+}
+
+.declarative-control :deep(.ant-segmented-group),
+.declarative-control :deep(.ant-segmented-item-label) {
+  height: 100%;
+}
+
+.declarative-control :deep(.ant-segmented .ant-segmented-item-label) {
+  min-height: 0;
+  line-height: normal;
+  align-content: center;
+}
+
+.declarative-control :deep(.ant-select-selector) {
+  min-height: var(--declarative-control-height);
+}
+
+.declarative-control :deep(.ant-select-single),
+.declarative-control :deep(.ant-select-single .ant-select-selector) {
+  height: var(--declarative-control-height);
+}
+
+.declarative-control :deep(.ant-select-single .ant-select-selector) {
+  align-items: center;
+}
+
+.declarative-control :deep(.ant-select-single .ant-select-selection-search-input) {
+  height: 100%;
+}
+
 .declarative-control:not(
   .declarative-control--switch,
   .declarative-control--button,

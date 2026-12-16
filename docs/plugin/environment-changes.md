@@ -234,6 +234,47 @@ sequenceDiagram
 
 缺包旧档须保留原 UID、账号、计划与队列引用，以便重新启用后恢复。
 
+### 业务就绪的失败阶段
+
+必需插件包括 `auto_mas_core`、存量托管与计划表引用类型对应的专项插件（按本版本发行清单的 `minVersion` 带版本下限）、以及 `games.yaml` 已配置游戏按官方游戏类型映射对应的游戏适配插件。按托管路径推断的 HSR 引擎不接手托管类型，不算必需插件，受管启动缺了只记警告。core 与配置引用的专项须已安装、版本满足、加载并启用；存量配置要的专项低于迁移期版本下限时同样列入缺包清单（`version_mismatch`），不在导入前笼统失败。配置要求的插件如果是发现时自动登记进注册表、还没接手成功的（注册表记录带 `auto_registered`，例如注册表缺了这一条的旧档补包后重启，或上次补到低于下限的旧包失败、换合规包后再启动），没有用户的停用意图，核对前按旧档接手的方式加载并启用；这个标记随注册表持久保存，启用成功或用户在插件中心停用后清除，用户停用过的仍报 `disabled`。旧版本读到这个键时按未知字段忽略。
+
+Python 启动期不读 `solver-input.json`，不按在线批次的求解输入判断业务能否就绪。本批新装、尚未写进配置的插件导入失败时不拦就绪，由插件中心显示 `fault_load`。换入后安装环境的启动端核验（是否需要、由谁核验、交接什么结果）作为后续问题交给 T15（#2450）评估，核验方和交接结果先定清楚再落代码。任一必需插件不满足时，缺包的旧档整体启动失败，不保留占位继续启动，交修复页处理。Python 在配置激活前中止启动：从 v2.2、v2.3、v2.4 启动时配置文件与数据版本保持不变；从 v1.x 启动时聚合 JSON 可能已改写，原件留在 `legacy-json` 备份，数据版本不推进，下次从检查点继续。存量配置读不了时跳过配置来源的核对，损坏在配置激活时按 `config_migration` 暴露。
+
+只有本版本发行清单登记了托管类型的专项和官方映射里的游戏类型会按缺插件报告。第三方插件提供的托管或游戏类型缺插件时，仍在配置激活处失败，归 `config_migration`，没有缺包清单。受管启动（`AUTO_MAS_OPERATION_ID` 或受管 venv）只核对，不在业务进程内安装或补装插件。首次启动的预置插件由 Runtime 批次装进受管 venv，Python 只负责加载并启用已装好的预置插件，缺的按警告跳过。旧档由插件接手时，已装好的必需专项在加载或启用这一步失败，同样按 `load_failed` / `not_enabled` 进缺包清单；普通启动在进程内补装失败（装包出错、装好后要重启才能生效或装后仍未登记）时按 `not_installed` / `version_mismatch` 并入同一份清单，`errorType` 为原异常类型名，不丢掉已核对出的其他插件；新版本已装好、要重启才生效时，摘要末尾保留「新版本已准备好，重启后生效」。
+
+后台初始化失败时，健康响应在 `businessStatus = failed` 和原有 `backgroundError` 之外给出 `businessFailure`，静态能力清单与健康响应的 `capabilities` 声明 `businessReadinessStages: 1`：
+
+| `stage` | 覆盖范围 | `code` |
+| --- | --- | --- |
+| `plugin_load` | 插件环境准备、发现、加载与启用，旧档升级补装，必需插件核对（插件准备里的触发器与下载中心初始化除外） | `BUSINESS_PLUGIN_LOAD_FAILED`；缺必需插件时为 `BUSINESS_REQUIRED_PLUGIN_MISSING` |
+| `config_migration` | 整包升级记下迁移边界、数据版本检查、配置迁移、激活与落盘，以及专项迁移结算 | `BUSINESS_MIGRATION_FAILED` |
+| `business_start` | 触发器与下载中心初始化，配置就绪后的系统设置（开机自启、防休眠等）、历史库、录像清理、主业务定时器等后续步骤 | `BUSINESS_START_FAILED` |
+
+`missingPackages` 的键与 T01 `failureEvidence.missingPackages[]` 对齐，每项含 `packageName`、`pluginId`、`installedVersion`、`reason`（`not_installed`、`version_mismatch`、`load_failed`、`not_enabled`、`disabled`）与 `errorType`（加载或启用失败时的异常类型名，如 `ImportError`；不含异常正文，原文只写入日志）。同一插件被多处要求时只列一项（保留先核对出的那项），最多 16 项。各字段均有长度上限，整个 `businessFailure` 不超过 16 KiB，`backgroundError` 与 `message` 同样截断到 300 字，健康响应整体低于 Runtime 的 64 KiB 上限。Electron 把 `businessFailure` 写入 `active.json` 的 `failureEvidence`（`failedStage = verifying_boot`）归 T15（#2450）。
+
+```json
+{
+  "businessStatus": "failed",
+  "backgroundError": "缺少必需插件：maa_adapter",
+  "businessFailure": {
+    "stage": "plugin_load",
+    "code": "BUSINESS_REQUIRED_PLUGIN_MISSING",
+    "message": "缺少必需插件：maa_adapter",
+    "missingPackages": [
+      {
+        "packageName": "auto-mas-maa-adapter",
+        "pluginId": "maa_adapter",
+        "installedVersion": null,
+        "reason": "not_installed",
+        "errorType": null
+      }
+    ]
+  }
+}
+```
+
+缺包旧档、迁移后撤包、加载失败的复现见 [T11](../testing/t11/README.md)。
+
 | 失败场景 | 恢复边界 |
 | --- | --- |
 | 退出、备份或目录换入中断 | 核对操作阶段、目录实际归属和同批备份。停住业务，从可确认的步骤重试或按下列策略恢复。 |
@@ -266,7 +307,7 @@ Python 在线使用 SQLite Backup API 将数据库快照写入 ZIP。为与停�
 
 - 主程序更新目标按 SemVer 比较。插件和 `auto-mas-core` 的版本排序及依赖匹配遵循 PEP 440。
 - 快速迭代期，为每个受支持的 SDK 开发修订或发行版本单独验证配套 wheel。`Requires-Dist` 精确锁定实际验证的 SDK。
-- 一般开发沿用当前 SDK。导出、宿主服务、生命周期、配置语义或专项归属变化时推进开发目标 SDK 的 `.devM`。合入前确认配套包可从发行源取得，且已经安装的用户可以升级。切换到发行 SDK 时复验预置、迁移所需插件和旧档。
+- 一般开发沿用当前 SDK。导出、宿主服务、生命周期、配置语义或专项归属变化时，合入 `dev` 前验证宿主行为。合入后由 [SDK 版本工作流](sdk-version-ci.md) 分配 `.devM`，插件维护者按实际 SDK 版本发布配套预发布包，再验证发行源可下载、已装版本可升级。切换到发行 SDK 时复验预置、迁移所需插件和旧档。
 - 旧 SDK 仍在维护时，为新锁定目标提升插件主版本，旧线在原主版本内修复。撤包前为受影响且仍受支持的每条版本线验证可升级的替代包。
 - 静态 SDK 版本声明、协议号退场和全市场准入各有独立的落地范围。
 

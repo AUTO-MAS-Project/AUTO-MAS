@@ -28,7 +28,7 @@
     "format": "vp fmt . --write",
     "format:check": "vp fmt . --check",
     "typecheck": "vue-tsc -p tsconfig.app.json --noEmit",
-    "openapi": "openapi --input http://127.0.0.1:36164/openapi.json --output ./src/api --client axios && node scripts/postprocess-openapi.mjs",
+    "openapi": "node scripts/generate-openapi.mjs && node scripts/postprocess-openapi.mjs",
     "test": "vp test run",
     "e2e": "node e2e/run.mjs",
     "e2e:init": "node e2e/run.mjs --grep @init",
@@ -47,6 +47,7 @@
     "e2e:plugins:check": "node --test e2e/plugin-acceptance.check.mjs",
     "e2e:check": "node --test e2e/harness.check.mjs && tsc -p tsconfig.e2e.json",
     "audit:baseline": "node scripts/audit-baseline.mjs",
+    "audit:i18n:plugins": "node scripts/i18n-audit.mjs --plugins",
     "audit:i18n": "node scripts/i18n-audit.mjs",
     "audit:unused": "knip --no-progress",
     "audit:duplicates": "jscpd src electron"

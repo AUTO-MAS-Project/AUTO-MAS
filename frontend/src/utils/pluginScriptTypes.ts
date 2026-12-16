@@ -37,7 +37,9 @@ type PluginScriptType = PluginProvidedScriptType & {
   firstAccountMode: PluginProvidedScriptType.firstAccountMode
   displayName: string
   description: string
+  keywords?: string[]
   iconSrc?: string
+  i18nNamespace?: string
 }
 
 export function compatibleWheel(mount?: FrontendSurfaceMount | null) {
@@ -103,7 +105,11 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
         providedScript.firstAccountMode ?? PluginProvidedScriptType.firstAccountMode.DIRECT,
       displayName: info?.display_name || info?.plugin_name || providedScript.scriptKey,
       description: info?.description ?? '',
+      keywords: [providedScript.scriptKey, info?.plugin_name ?? '', ...(info?.tags ?? [])].filter(
+        Boolean
+      ),
       iconSrc: adapter?.logo,
+      i18nNamespace: info?.plugin_name ? `plugins.${info.plugin_name}.config` : undefined,
     }
     byScriptKey.set(script.scriptKey, script)
     byScriptConfigType.set(script.scriptConfigType, script)

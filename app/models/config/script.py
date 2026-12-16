@@ -513,20 +513,6 @@ class MaaEndUserConfig(DomainEntry):
             return str(exc)
 
 
-class DesktopSessionRunFields(ConfigGroup):
-    """支持桌面分身的托管运行设置。
-
-    已弃用：宿主改读全局设置的桌面分身清单，字段只为降级和已发布插件保留。
-    """
-
-    ExecutionSession: Annotated[
-        Literal["main", "desktop"], ui(visibility=UiVisibility.HIDE)
-    ] = Field(
-        default="main",
-        description="已弃用：宿主不再读取，仅在升级时迁入桌面分身清单",
-    )
-
-
 class MaaEndConfig(DomainEntry):
     game: GameBinding = Field(default_factory=GameBinding, description="游戏与设备")
     "MaaEnd配置"
@@ -624,7 +610,7 @@ class MaaEndConfig(DomainEntry):
 
     Info: InfoFields = Field(default_factory=InfoFields)
 
-    class RunFields(DesktopSessionRunFields):
+    class RunFields(ConfigGroup):
         AccountSwitchMethod: Literal["MAS", "MAAEND"] = Field(
             default_factory=lambda: "MAAEND",
             description="账号切换方式（默认使用 MAAEND，MAS 为兼容入口）",
@@ -1030,7 +1016,12 @@ class GeneralConfig(DomainEntry):
 
     Info: InfoFields = Field(default_factory=InfoFields)
 
-    class RunFields(DesktopSessionRunFields):
+    class RunFields(ConfigGroup):
+        # 仅供升级旧版配置时识别需要提示的通用托管。
+        ExecutionSession: Annotated[
+            Literal["main", "desktop"], ui(visibility=UiVisibility.HIDE)
+        ] = "main"
+
         HardTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
             default_factory=lambda: 120,
             description="单账号运行总时限（分钟），包含等待和全部重试",
@@ -1233,7 +1224,7 @@ class OkNteConfig(DomainEntry):
 
     Info: InfoFields = Field(default_factory=InfoFields)
 
-    class RunFields(DesktopSessionRunFields):
+    class RunFields(ConfigGroup):
         HardTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
             default_factory=lambda: 120,
             description="单账号运行总时限（分钟），包含等待和全部重试",

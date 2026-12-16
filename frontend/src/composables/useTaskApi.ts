@@ -1,4 +1,3 @@
-import { connectDesktopForTask } from './useDesktopSessionLogin'
 import { te, translate as t } from '@/i18n'
 import { configSessionRequest } from './useTaskOptions'
 import { TaskMode } from '@/api'
@@ -101,9 +100,7 @@ export async function stopNativeConfig(
 /** 保留原始接口返回语义，供配置会话和更新入口复用同一个请求计数边界。 */
 export async function requestTaskStart(
   request: TaskCreateIn,
-  metadata: TaskStartMetadata = {},
-  send: (request: TaskCreateIn) => Promise<TaskCreateOut> = payload =>
-    Service.addTaskApiDispatchStartPost(payload)
+  metadata: TaskStartMetadata = {}
 ): Promise<TaskCreateOut> {
   const root = Object.values(request.tasks)[0]
   const children = Object.values(root?.children ?? {})
@@ -142,24 +139,7 @@ export async function requestTaskStart(
   }
   let response: TaskCreateOut
   try {
-    response = await send(request)
-    if (
-      executable &&
-      response.reason === 'desktop_session_disconnected' &&
-      window.electronAPI.desktopSessionConnectForTask
-    ) {
-      const connection = await connectDesktopForTask()
-      if (connection === 'preview_unavailable') {
-        throw new Error(t('bootstrap.desktopSession.errors.preview_unavailable'))
-      }
-      if (connection === 'cancelled') throw new TaskStartCancelled()
-      if (connection === 'connected') {
-        response = await Service.addTaskApiDispatchStartPost({
-          ...request,
-          requireDesktopSession: true,
-        })
-      }
-    }
+    response = await Service.addTaskApiDispatchStartPost(request)
   } catch (error) {
     if (error instanceof TaskStartCancelled) throw error
     resumeOperation?.finish({ ...resumeDimensions, request_outcome: 'failure' })
@@ -185,7 +165,7 @@ export async function requestTaskStart(
     outcome: response.code === 200 && response.taskId ? 'accepted' : 'failure',
   })
   if (response.code === 200 && response.taskId) registerAcceptedTask(response.taskId, request.mode)
-  if (response.reason && response.reason !== 'desktop_session_disconnected') {
+  if (response.reason) {
     const key = `bootstrap.desktopSession.reasons.${response.reason}`
     if (te(key)) return { ...response, message: t(key) }
   }
