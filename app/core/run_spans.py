@@ -642,9 +642,8 @@ class RunSpanRecorder:
         for queue_id, reason, planned, cause in items:
             wall = None
             if reason == "timed":
-                wall = wall_key(
-                    planned if planned.tzinfo is None else planned.astimezone()
-                )
+                # 带偏移时按它自带的偏移还原墙钟，与旧库迁移一致
+                wall = wall_key(planned)
                 planned = planned if planned.tzinfo else wall_instant(planned)
             batch.append(
                 MissedOccurrence(
