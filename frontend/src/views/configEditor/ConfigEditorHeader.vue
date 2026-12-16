@@ -37,7 +37,9 @@ const nativeDisabled = computed(() => locked.value || !!activeFields.value.lengt
       :logo-src="logoSrc"
       :namespace="context?.i18nNamespace ?? ''"
       :scope="mode"
-    />
+    >
+      <slot />
+    </ConfigEditorHeading>
     <div class="config-editor-header-actions">
       <ConfigPageActions position="@header" :disabled="locked" />
       <ConfigSourceActions

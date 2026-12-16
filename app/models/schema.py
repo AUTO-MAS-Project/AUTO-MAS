@@ -408,7 +408,7 @@ def _config_update_issues(
         ):
             yield field_path or issue["loc"], issue["msg"]
     else:
-        yield (), str(error)
+        yield field_path or (), str(error)
 
 
 class ConfigUpdateOut(OutBase):

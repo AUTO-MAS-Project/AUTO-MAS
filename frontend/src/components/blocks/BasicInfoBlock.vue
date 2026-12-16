@@ -87,10 +87,11 @@ function basicBindings(hint: DeclarativeHint) {
     error: props.panel.fieldErrors.value[`info.${field}`],
     disabled: disabled.value,
     loading: state?.loading.value,
-    onBlur: () => saveField(field, basicValues[field]),
-    onCommit: () => saveField(field, basicValues[field]),
+    onBlur: () => !props.panel.editPhase && saveField(field, basicValues[field]),
+    onCommit: () => !props.panel.editPhase && saveField(field, basicValues[field]),
     'onUpdate:value': (value: unknown) => {
       basicValues[field] = value
+      if (props.panel.editPhase) void saveField(field, value)
     },
   }
 }
@@ -120,9 +121,17 @@ watch(
   { immediate: true, deep: true }
 )
 
+function editExtra(field: string, value: string) {
+  local.extras[field] = value
+  if (props.panel.editPhase) void saveField(field, value)
+}
+
 async function saveField(field: string, value: unknown) {
   const panel = props.panel
-  const result = await panel.saveConfig([{ group: 'info', field, value }], 'commit')
+  const result = await panel.saveConfig(
+    [{ group: 'info', field, value }],
+    panel.editPhase ?? 'commit'
+  )
   if (active && panel === props.panel && !result.ok) {
     panel.notify('error', result.message || t('core.plugins.saveFailed'))
   }
@@ -260,21 +269,23 @@ const extraRows = computed(() => {
             />
             <a-input-password
               v-else-if="extra.type === 'password'"
-              v-model:value="local.extras[extra.field]"
+              :value="local.extras[extra.field]"
               :placeholder="extra.placeholder"
               :disabled="disabled || extra.readonly"
               size="large"
               autocomplete="off"
-              @blur="saveField(extra.field, local.extras[extra.field])"
+              @update:value="editExtra(extra.field, $event)"
+              @blur="!panel.editPhase && saveField(extra.field, local.extras[extra.field])"
             />
             <a-input
               v-else
-              v-model:value="local.extras[extra.field]"
+              :value="local.extras[extra.field]"
               :placeholder="extra.placeholder"
               :disabled="disabled || extra.readonly"
               size="large"
               autocomplete="off"
-              @blur="saveField(extra.field, local.extras[extra.field])"
+              @update:value="editExtra(extra.field, $event)"
+              @blur="!panel.editPhase && saveField(extra.field, local.extras[extra.field])"
             />
           </a-form-item>
         </a-col>

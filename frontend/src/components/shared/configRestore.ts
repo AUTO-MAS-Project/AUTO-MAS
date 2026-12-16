@@ -49,7 +49,7 @@ export interface ConfigRestoreProps {
     ) => Promise<{
       code?: number
       message?: string
-    }>
+    } | undefined>
     /** 只读读取备份内文本文件（预览「备份文件」点击查看；未提供时点击提示） */
     readFile?: (
       target: string,

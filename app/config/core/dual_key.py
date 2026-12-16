@@ -39,10 +39,17 @@ class DualKeyEntry(ConfigEntry):
 
     def _stage(self, op: StagedOp) -> None:
         if op.kind == StageKind.FIELD_SET and (op.group, op.field) == ("info", "index"):
-            if self.activation_state != NodeState.INITIALIZING:
-                raise AttributeError("info.index 仅允许在初始化时赋值")
-            _index_adapter.validate_python(op.value)
+            self._check_index(op.value)
+        elif op.kind == StageKind.FIELD_PATCH and op.payload:
+            info = op.payload.get("info", {})
+            if "index" in info:
+                self._check_index(info["index"])
         super()._stage(op)
+
+    def _check_index(self, value: object) -> None:
+        if self.activation_state != NodeState.INITIALIZING:
+            raise AttributeError("info.index 仅允许在初始化时赋值")
+        _index_adapter.validate_python(value)
 
     async def _activate_from_payload(
         self, payload: dict[str, Any], *, regenerate_uuids: bool = False

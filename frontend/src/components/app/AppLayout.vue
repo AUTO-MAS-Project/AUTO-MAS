@@ -78,7 +78,7 @@
             <keep-alive :include="['SchedulerPage']">
               <component
                 :is="Component"
-                :key="currentRoute.meta.viewKey ?? currentRoute.path"
+                :key="routeViewKey(currentRoute)"
                 @vue:mounted="onPageMounted"
               />
             </keep-alive>
@@ -120,6 +120,7 @@ import { createAppearanceMenuIcon } from './appearanceMenuIcon'
 import { useBackendI18nStore } from '@/stores/backendI18n'
 import { cancelMcpPaint, scheduleMcpAfterPaint } from '@/composables/useMcpApi'
 import { resetContentScroll } from '@/router/scriptListScroll'
+import { routeViewKey } from '@/router/editorNavigation'
 
 const emit = defineEmits<{ pageReady: [] }>()
 
