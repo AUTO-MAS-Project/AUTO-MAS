@@ -13,7 +13,7 @@ const infoValues = computed<Record<string, unknown>>(() => ({
 }))
 
 function onUpdate(_group: string, field: string, value: unknown) {
-  if (!props.panel.editPhase) pending[field] = value
+  if (!props.panel.checkpoint) pending[field] = value
   void props.panel.saveConfig([{ group: 'info', field, value }], 'draft')
 }
 

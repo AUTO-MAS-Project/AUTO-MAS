@@ -1,4 +1,4 @@
-import { computed, ref, toValue, watch, type MaybeRefOrGetter } from 'vue'
+import { computed, toValue, type InjectionKey, type MaybeRefOrGetter } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import { useConfigQuery } from '@/services/configUiSync'
@@ -10,15 +10,22 @@ import { useSaveQueue } from '@/composables/useSaveQueue'
 import { useScriptConfigLock } from '@/composables/useScriptConfigLock'
 import { gameDevices, visibleDevices, type GameBindingValue } from '@/types/games'
 
-/**
- * 托管 / 账号的游戏目标绑定：读绑定与可选目标，保存时与脚本草稿同一个保存 scope。
- * 托管、账号与控制配置里的绑定选择共用这一份。
- */
+export interface GameBindingDraft {
+  readonly value: GameBindingValue
+  readonly disabled: boolean
+  readonly deviceDisabled: boolean
+  update(value: GameBindingValue): void
+}
+
+export const gameBindingDraftKey: InjectionKey<GameBindingDraft> = Symbol('gameBindingDraft')
+
+/** 编辑页使用宿主草稿，控制页和未迁移的面板继续即时保存。 */
 export function useGameBinding(options: {
   scriptId: MaybeRefOrGetter<string>
   /** 账号页传账号 ID；托管本体不传 */
   userId?: MaybeRefOrGetter<string | undefined>
   enabled?: MaybeRefOrGetter<boolean>
+  draft?: GameBindingDraft
 }) {
   const { t } = useI18n()
   const client = useQueryClient()
@@ -31,9 +38,24 @@ export function useGameBinding(options: {
   const { configLocked } = useScriptConfigLock(() =>
     userId.value ? { scriptId: scriptId.value, userId: userId.value } : scriptId.value
   )
-  const binding = ref<GameBindingValue>({ game_id: '-', device_id: '-' })
+  const { draft } = options
   const queryKey = computed(() => ['game-binding', scriptId.value, userId.value])
-  const query = useGameBindingQuery(scriptId, userId, enabled)
+  // 编辑器已经读取本页配置，账号页只需补读托管的继承目标。
+  const query = useGameBindingQuery(
+    scriptId,
+    draft ? undefined : userId,
+    () => enabled.value && (!draft || !!userId.value)
+  )
+  const loading = computed(() => !draft && query.isPending.value)
+  const binding = computed<GameBindingValue>(() => {
+    if (draft) return draft.value
+    const value = save.isPending.value ? save.variables.value : query.data.value?.binding
+    return {
+      game_id: value?.game_id ?? '-',
+      device_id: value?.device_id ?? '-',
+      unavailable_reason: value?.unavailable_reason,
+    }
+  })
   const bindingOptions = useConfigQuery({
     queryKey: computed(() => ['game-binding-options', scriptId.value, userId.value]),
     enabled: computed(() => enabled.value && !!scriptId.value),
@@ -119,44 +141,30 @@ export function useGameBinding(options: {
   })
   const saving = save.isPending
   const controlsDisabled = computed(
-    () => configLocked.value || saving.value || query.isPending.value
+    () => configLocked.value || saving.value || loading.value || !!draft?.disabled
   )
   const error = computed(() => query.error.value ?? bindingOptions.error.value ?? save.error.value)
 
-  watch(
-    () => query.data.value,
-    data => {
-      binding.value = {
-        game_id: data?.binding?.game_id ?? '-',
-        device_id: data?.binding?.device_id ?? '-',
-        unavailable_reason: data?.binding?.unavailable_reason,
-      }
-    },
-    { immediate: true }
-  )
-
-  async function resetBinding() {
-    await save.mutateAsync({ game_id: '-', device_id: '-' }).catch(() => {})
+  async function change(value: GameBindingValue) {
+    if (draft) return draft.update(value)
+    await save.mutateAsync(value).catch(() => {})
   }
 
-  async function selectTarget(value: unknown) {
-    if (typeof value !== 'string') return
-    if (value === '-') {
-      await resetBinding()
-      return
-    }
-    binding.value = { game_id: value, device_id: '-' }
-    await save.mutateAsync({ ...binding.value }).catch(() => {})
+  function resetBinding() {
+    return change({ game_id: '-', device_id: '-' })
   }
 
-  async function selectDevice(value: unknown) {
-    if (typeof value !== 'string') return
-    binding.value = { ...binding.value, device_id: value }
-    await save.mutateAsync({ ...binding.value }).catch(() => {})
+  function selectTarget(value: unknown) {
+    if (typeof value === 'string') return change({ game_id: value, device_id: '-' })
+  }
+
+  function selectDevice(value: unknown) {
+    if (typeof value === 'string')
+      return change({ game_id: binding.value.game_id, device_id: value })
   }
 
   function reload() {
-    void query.refetch()
+    if (!draft || userId.value) void query.refetch()
     void bindingOptions.refetch()
     void games.refresh()
   }
@@ -164,7 +172,7 @@ export function useGameBinding(options: {
   return {
     games,
     binding,
-    query,
+    loading,
     options: bindingOptions,
     targetOptions,
     bindingSupported,

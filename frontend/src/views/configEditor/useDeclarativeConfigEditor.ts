@@ -27,6 +27,7 @@ import { useConfigBackupApi } from '@/composables/useConfigBackupApi'
 import { useUserApi } from '@/composables/useUserApi'
 import { analyticsPlanType } from '@/composables/usePlanApi'
 import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
+import type { GameBindingDraft } from '@/composables/useGameBinding'
 import { useScriptConfigLock } from '@/composables/useScriptConfigLock'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import { useDeclarativeActions } from '@/composables/useDeclarativeActions'
@@ -51,6 +52,7 @@ import {
   type WheelMount,
 } from '@/host/usePluginUiRuntime'
 import {
+  sameValue,
   usePluginSettingsDraft,
   type SettingsChange,
   type SettingsValues,
@@ -111,7 +113,7 @@ export function useDeclarativeConfigEditor(
   const { t, locale } = useI18n()
   const { confirm } = useConfirm()
   type CheckpointResult = 'ok' | 'cancelled' | 'failed'
-  type CheckpointReason = 'save' | 'leave'
+  type CheckpointReason = 'save' | 'leave' | 'restore'
   const checkpoint = shallowRef<{ reason: CheckpointReason; result: Promise<CheckpointResult> }>()
   const saveQueue = useSaveQueue()
   const saving = ref(false)
@@ -121,7 +123,15 @@ export function useDeclarativeConfigEditor(
     return checkpoint.value || saveQueue.isSaving.value ? 'preparing' : 'idle'
   })
   const exclusive = computed(() => phase.value !== 'idle')
-  const draft = usePluginSettingsDraft(() => saving.value)
+  const draft = usePluginSettingsDraft(
+    () => saving.value,
+    target.value.mode === 'plan'
+      ? undefined
+      : {
+          group: 'game',
+          fields: ['game_id', 'device_id', 'unavailable_reason'],
+        }
+  )
   const saveError = shallowRef<{ message: string; fields?: Set<string> }>()
   const creatingUser = ref(false)
   const optionsInvalid = ref(false)
@@ -157,6 +167,11 @@ export function useDeclarativeConfigEditor(
       )
       const document = data[selected.id]
       if (!document) throw new Error(t('core.apiErrors.invalidResponse'))
+      const values = declarativeValues(declarativeGroups(document.ui), document)
+      // 继承托管时接口省略设备，切回继承不能凭空多出一项待保存修改。
+      if (selected.mode === 'user' && values.game?.game_id === '@parent') {
+        values.game.device_id ??= '-'
+      }
       const info =
         'info' in document ? (document.info as Record<string, unknown> | undefined) : undefined
       return {
@@ -182,7 +197,7 @@ export function useDeclarativeConfigEditor(
         editor,
         uiSources,
         hasWebhooks: selected.mode === 'user' && 'custom_webhooks' in document,
-        values: declarativeValues(declarativeGroups(document.ui), document),
+        values,
       }
     },
   })
@@ -303,7 +318,11 @@ export function useDeclarativeConfigEditor(
     },
     { immediate: true, flush: 'sync' }
   )
-  const { activeFields, runningKey, runAction: executeAction } = useDeclarativeActions(
+  const {
+    activeFields,
+    runningKey,
+    runAction: executeAction,
+  } = useDeclarativeActions(
     configUid,
     saving,
     () => detail.refetch(),
@@ -344,8 +363,51 @@ export function useDeclarativeConfigEditor(
   const invalidOptions = computed(() =>
     context.value?.blocks != null ? blockOptions.optionsInvalid.value : optionsInvalid.value
   )
-  const fieldEditable = ({ group, field }: SettingsChange) =>
-    ui.value?.hints?.[group]?.some(hint => hint.field === field && hint.editable !== false)
+  const gameHint = (field: string) => ui.value?.hints?.game?.find(hint => hint.field === field)
+  function canSelectDevice(targetId: string) {
+    if (targetId === '@parent' || targetId === '-') return false
+    const device = gameHint('device_id')
+    // 继承时后端不下发设备控件。改选独立目标后可在同一笔中选设备。
+    return device
+      ? device.editable !== false
+      : currentDetail.value?.values.game?.game_id === '@parent'
+  }
+  const gameBinding: GameBindingDraft = {
+    get value() {
+      const game = draft.values.game
+      return {
+        game_id: String(game?.game_id ?? '-'),
+        device_id: String(game?.device_id ?? '-'),
+        unavailable_reason: String(game?.unavailable_reason ?? ''),
+      }
+    },
+    get disabled() {
+      return !canEdit.value || exclusive.value || gameHint('game_id')?.editable !== true
+    },
+    get deviceDisabled() {
+      return !canSelectDevice(this.value.game_id)
+    },
+    update({ game_id, device_id }) {
+      if (this.disabled || (device_id !== '-' && !canSelectDevice(game_id))) return
+      draft.update('game', 'game_id', game_id)
+      draft.update('game', 'device_id', device_id)
+      // 旧目标丢失时两个 ID 可能本来就是 '-'，清除告警也要保留复位意图。
+      if (draft.values.game?.unavailable_reason) draft.update('game', 'unavailable_reason', '')
+    },
+  }
+  const fieldEditable = ({ group, field }: SettingsChange) => {
+    if (group === 'game' && target.value.mode !== 'plan') {
+      if (gameHint('game_id')?.editable !== true) return false
+      if (field === 'unavailable_reason') return true
+      if (field === 'device_id') {
+        return (
+          gameHint('device_id')?.editable !== false &&
+          (gameBinding.value.device_id === '-' || !gameBinding.deviceDisabled)
+        )
+      }
+    }
+    return ui.value?.hints?.[group]?.some(hint => hint.field === field && hint.editable !== false)
+  }
   const fieldsEditable = computed(() => draft.changes.value.every(fieldEditable))
   const canSubmit = computed(
     () => canRequestSave.value && !invalidOptions.value && fieldsEditable.value
@@ -361,12 +423,15 @@ export function useDeclarativeConfigEditor(
   const configRevision = ref(0)
   // 回读冲突或保存失败时，中止正在等待的导航，避免离页时自动重试。
   let invalidations = 0
+  // 写入已成功但回读失败时，下次成功读取仍须对账，即使查询复用了相同的对象。
+  let awaitingReadback = false
   // 主动回读和通知走同一入口。提交成功的字段已推进基线，只有未保存的字段需要保留。
   watch(
     [detail.data, detail.dataUpdatedAt],
     ([next], previous) => {
       const last = previous?.[0]
-      if (next !== last || saving.value) {
+      if (next !== last || awaitingReadback) {
+        awaitingReadback = false
         const changed: string[] = []
         draft.reset(next?.values ?? {}, {
           atRead,
@@ -418,7 +483,8 @@ export function useDeclarativeConfigEditor(
     if (result === 'cancelled') return false
     if (signal && (draft.dirtyCount.value > 0 || before !== invalidations))
       await window.electronAPI?.windowFocus?.()
-    if (before !== invalidations || signal?.aborted) return false
+    // 本次离页自己写失败时，仍允许用户确认放弃。此前已开始的保存失败则留页。
+    if ((before !== invalidations && result !== 'failed') || signal?.aborted) return false
     if (draft.dirtyCount.value) {
       const discard = await confirm({
         ...(signal && { signal }),
@@ -524,6 +590,8 @@ export function useDeclarativeConfigEditor(
         throw new Error(t('core.edit.configLocked'))
       const selected = target.value
       const uid = configUid.value
+      // 结算临时编辑，但不提交用户即将用备份替换的草稿。
+      if ((await startCheckpoint('restore')) !== 'ok') return
       // 从发送恢复请求到回读完成都不允许旧草稿提交。拒绝或要求二次确认时保留草稿。
       replacingDraft.value = true
       try {
@@ -614,6 +682,11 @@ export function useDeclarativeConfigEditor(
     const { activation } = request
     const data = draft.snapshot(fields)
     const selected = target.value
+    // 绑定始终成对提交。只读的不可用原因由后端根据 ID 处理。
+    const payload =
+      data.game && selected.mode !== 'plan'
+        ? { ...data, game: { game_id: data.game.game_id, device_id: data.game.device_id } }
+        : data
     const revision = configRevision.value
     const plan = selected.mode === 'plan' ? beginAnalyticsOperation('plan_edit_finished') : null
     const config =
@@ -621,7 +694,7 @@ export function useDeclarativeConfigEditor(
     let outcome: 'success' | 'failure' = 'failure'
     try {
       writing = requestApi(
-        () => writeConfig(selected, data, activation),
+        () => writeConfig(selected, payload, activation),
         t('core.plugins.saveFailed')
       )
       await writing
@@ -633,6 +706,7 @@ export function useDeclarativeConfigEditor(
       if (isCurrent(selected)) {
         if (request.kind === 'checkpoint') saveError.value = undefined
         draft.commit(data, fields)
+        awaitingReadback = true
         // 只标记本次主动发起的回读，已有请求或被替换的请求不归这次保存。
         const readback =
           activation && configRevision.value === revision && !detail.isFetching.value
@@ -710,6 +784,7 @@ export function useDeclarativeConfigEditor(
     if (replacingDraft.value) return Promise.resolve('cancelled')
     const current = checkpoint.value
     if (current) {
+      if (current.reason === 'restore' || reason === 'restore') return Promise.resolve('cancelled')
       if (reason === 'save' || current.reason === 'leave') return current.result
       // 手动保存没有执行离页专属守卫。补跑守卫并沿用原提交结果，失败不重发。
       return current.result.then(result =>
@@ -730,7 +805,9 @@ export function useDeclarativeConfigEditor(
 
     const result = submit()
       .then(outcome => {
-        if (reason === 'save' && outcome !== 'ok') invalidations++
+        // 失败只使此前发起的导航失效。复用手动保存的结果时不再重复计数。
+        if (!submitted && (outcome === 'failed' || (reason === 'save' && outcome === 'cancelled')))
+          invalidations++
         return outcome
       })
       .finally(() => {
@@ -750,8 +827,9 @@ export function useDeclarativeConfigEditor(
       if (saveQueue.isSaving.value) await saveQueue.waitForIdle()
       if (!valid()) return 'cancelled'
       // 手动保存失败不可自动重试。成功后离页守卫写入的新草稿仍需单独提交。
-      if (submitted && submitted !== 'ok') return submitted
-      if (!draft.dirtyCount.value) return 'ok'
+      if (submitted && submitted !== 'ok') return 'cancelled'
+      if (reason === 'restore') return 'ok'
+      if (!draft.dirtyCount.value && !detail.isFetching.value) return 'ok'
       const result = await submitFields({ kind: 'checkpoint', activation, valid })
       if (!result || !valid()) return 'cancelled'
       return result.ok ? 'ok' : 'failed'
@@ -814,13 +892,14 @@ export function useDeclarativeConfigEditor(
       return
     }
     const selected = target.value
-    const revision = configRevision.value
     const result = await enqueueCommit(async () => {
       if (detail.isFetching.value) await detail.refetch({ cancelRefetch: false })
       if (
         disposed ||
         !isCurrent(selected) ||
-        revision !== configRevision.value ||
+        changes.some(
+          ({ group, field, value }) => !sameValue(draft.values[group]?.[field], value)
+        ) ||
         !canWrite.value ||
         !changes.every(fieldEditable)
       )
@@ -943,6 +1022,7 @@ export function useDeclarativeConfigEditor(
   return {
     linkedPlanId: computed(() => currentDetail.value?.linkedPlanId),
     draft,
+    gameBinding,
     ui,
     context,
     hasWebhooks: computed(() => currentDetail.value?.hasWebhooks),

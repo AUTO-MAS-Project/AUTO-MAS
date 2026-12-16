@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+from typing import Annotated
 from uuid import uuid4
 
 import pytest
@@ -13,6 +14,7 @@ from app.config import (
     ConfigGroup,
     UiVisibility,
     config_manager,
+    ui,
     ui_visibility,
 )
 from app.config.errors import ConfigAggregateError
@@ -27,6 +29,7 @@ from app.models.config import (
     UserEntry,
 )
 from app.models.config import script as script_models
+from app.models.config.game_binding import AccountGameBinding
 from app.models.schema import ConfigUpdateOut
 from app.utils import io as config_io
 
@@ -188,6 +191,26 @@ async def test_batch_visibility_uses_only_permitted_changes(tmp_path, blocked):
     assert account.options.path == "updated"
 
 
+async def test_direct_update_rejects_changes_to_hidden_account_binding():
+    class Account(UserEntry):
+        game: Annotated[AccountGameBinding, ui(visibility=UiVisibility.HIDE)] = Field(
+            default_factory=AccountGameBinding
+        )
+
+    account = Account.build()
+    await account.activate()
+    original = account.info.name
+    patch = Account.model_validate(
+        {"info": {"name": "new"}, "game": {"game_id": str(uuid4())}}
+    )
+    with pytest.raises(ConfigAggregateError) as caught:
+        await account.update(patch)
+    result = ConfigUpdateOut.from_validation_error(caught.value, code=422)
+    assert set(result.fieldErrors) == {"game.game_id"}
+    assert account.info.name == original
+    assert account.game.game_id == "-"
+
+
 async def test_disabled_bound_cannot_validate_a_different_patch(tmp_path):
     class Account(LimitedAccount):
         @ui_visibility("limits.maximum")
@@ -225,6 +248,15 @@ async def test_recheck_dependent_fields_in_groups_touched_by_signal():
         await _update_config_entry(account, {"options": {"enabled": True}})
     assert not account.options.enabled
     assert (account.limits.minimum, account.limits.maximum) == (8, 12)
+
+
+async def test_omitted_group_keeps_current_bounds_without_submitting_them():
+    account = LimitedAccount.build(limits={"minimum": 7})
+    await account.activate()
+    patch = account.validate_update({"info": {"name": "new"}})
+    assert patch.limits.minimum == 7
+    assert not patch.limits.model_fields_set
+    assert account.limits.model_fields_set == {"minimum"}
 
 
 async def test_recheck_latest_bounds_after_async_preparation():

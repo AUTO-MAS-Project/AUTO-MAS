@@ -367,6 +367,117 @@ describe('Demo15 配置编辑器', () => {
   const scriptPath = '/scripts/s/edit/plugin/Demo15'
   const userPath = '/scripts/s/users/u/edit/plugin/Demo15'
 
+  it('继承改独立时名称和游戏设备一起保存，放弃不写，校验失败保留草稿', async () => {
+    const state = detail(
+      'u',
+      { info: { name: 'Account' }, game: { game_id: '@parent' } },
+      { info: [{ field: 'name', editable: true }], game: [{ field: 'game_id', editable: true }] }
+    )
+    const read = vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue(state)
+    const write = vi
+      .spyOn(Service, 'updateUserApiScriptsUserUpdatePost')
+      .mockResolvedValueOnce({ code: 422, fieldErrors: { 'game.device_id': 'wrong device' } })
+      .mockResolvedValue({ code: 200 })
+    const { editor } = await render(userPath)
+    const game = { game_id: 'new-game', device_id: 'new-device' }
+    editor.gameBinding.update(game)
+    editor.gameBinding.update({ game_id: '@parent', device_id: '-' })
+    expect(editor.draft.dirtyCount.value).toBe(0)
+    editor.gameBinding.update(game)
+    editor.draft.discard()
+    expect(editor.gameBinding.value).toMatchObject({ game_id: '@parent', device_id: '-' })
+    expect(write).not.toHaveBeenCalled()
+
+    editor.draft.update('info', 'name', 'Renamed')
+    editor.gameBinding.update(game)
+    expect(await editor.save()).toBe(false)
+    expect(write).toHaveBeenCalledExactlyOnceWith({
+      scriptId: 's',
+      userId: 'u',
+      data: { info: { name: 'Renamed' }, game },
+    })
+    expect(editor.draft.errors.value['game.device_id']).toBe('wrong device')
+    expect(editor.gameBinding.value).toMatchObject(game)
+    const saved = structuredClone(state)
+    saved.data.u.info.name = 'Renamed'
+    saved.data.u.game = game
+    read.mockResolvedValue(saved)
+    expect(await editor.save()).toBe(true)
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(editor.draft.dirtyCount.value).toBe(0)
+  })
+
+  it.each([false, true])(
+    '后台换绑不拼接旧设备，回读期间的新选择需要核对（%s）',
+    async duringRead => {
+      const state = detail(
+        's',
+        { game: { game_id: 'A', device_id: '-' } },
+        {
+          game: [
+            { field: 'game_id', editable: true },
+            { field: 'device_id', editable: true },
+          ],
+        }
+      )
+      const read = vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(state)
+      const write = vi.spyOn(Service, 'updateScriptApiScriptsUpdatePost')
+      const mount = vi.spyOn(editorModule, 'useDeclarativeConfigEditor')
+      const view = await editorView(scriptPath, client)
+      view.mount()
+      try {
+        const editor = mount.mock.results[0].value as ReturnType<typeof useEditor>
+        await vi.waitFor(() => expect(editor.gameBinding.value.game_id).toBe('A'))
+        const chosen = { game_id: 'A', device_id: 'device-of-A' }
+        if (!duringRead) editor.gameBinding.update(chosen)
+        const fresh = structuredClone(state)
+        fresh.data.s.game.game_id = 'B'
+        const pending = deferred<Awaited<ReturnType<typeof Service.getScriptApiScriptsGetPost>>>()
+        read.mockReturnValueOnce(pending.promise)
+        const reading = editor.reload()
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+        if (duringRead) editor.gameBinding.update(chosen)
+        expect(editor.draft.dirtyCount.value).toBe(1)
+        pending.resolve(fresh)
+        await reading
+        if (duringRead) {
+          expect(editor.gameBinding.value).toMatchObject(chosen)
+          expect(editor.canSave.value).toBe(false)
+          expect(editor.draft.review.has('game.game_id')).toBe(true)
+          editor.draft.discardField('game', 'game_id')
+        }
+        expect(editor.gameBinding.value).toMatchObject({ game_id: 'B', device_id: '-' })
+        expect(editor.draft.dirtyCount.value).toBe(0)
+        expect(write).not.toHaveBeenCalled()
+      } finally {
+        view.app.unmount()
+      }
+    }
+  )
+
+  it('复位旧的不可用目标时显式提交空绑定，不回传只读提示', async () => {
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(
+      detail(
+        's',
+        { game: { game_id: '-', device_id: '-', unavailable_reason: 'gone' } },
+        {
+          game: [
+            { field: 'game_id', editable: true },
+            { field: 'device_id', editable: true },
+          ],
+        }
+      )
+    )
+    const write = vi
+      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
+      .mockResolvedValue({ code: 200 })
+    const { editor } = await render(scriptPath)
+    const game = { game_id: '-', device_id: '-' }
+    editor.gameBinding.update(game)
+    expect(await editor.save()).toBe(true)
+    expect(write).toHaveBeenCalledExactlyOnceWith({ scriptId: 's', data: { game } })
+  })
+
   it('配置文件来源分组标题右侧的配置目录操作走触发器，不再查询路径或调用 Electron', async () => {
     vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue(
       detail(
@@ -982,6 +1093,29 @@ describe('Demo15 配置编辑器', () => {
         data: { info: { name: 'After cancel' } },
       })
     } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('切页写入失败后拦截已经发起的返回，新点击可以重试', async () => {
+    const { view, write, edit, startNavigation } = await mountSubPageEditor()
+    const pending = deferred<ConfigUpdateOut>()
+    try {
+      await edit('Pending')
+      write.mockReturnValueOnce(pending.promise)
+      const first = view.router.push(`${scriptPath}/page/extra`)
+      await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
+      const finish = await startNavigation('/scripts')
+      pending.resolve({ code: 500, message: 'Offline' })
+      await first
+      await finish(true)
+      expect(write).toHaveBeenCalledOnce()
+      expect(view.router.currentRoute.value.path).toBe(scriptPath)
+      await view.router.push('/scripts')
+      expect(write).toHaveBeenCalledTimes(2)
+      expect(view.router.currentRoute.value.path).toBe('/scripts')
+    } finally {
+      pending.resolve({ code: 500 })
       view.app.unmount()
     }
   })
@@ -1826,13 +1960,34 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it('显式提交等待回读时失效，关窗不得继续提交剩余草稿', async () => {
+  it('无草稿的动作也等待后台回读，内容未变时继续执行', async () => {
     const mock = mockPanelComponent()
     const read = mockBlockScript(stageMount)
     const refresh = deferred<Awaited<ReturnType<typeof Service.getScriptApiScriptsGetPost>>>()
-    const write = vi
-      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
-      .mockResolvedValue({ code: 200 })
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
+      const initial = await read.mock.results[0].value
+      read.mockReturnValueOnce(refresh.promise)
+      const reading = client.refetchQueries({ queryKey: ['declarative-config'] })
+      await nextTick()
+      const ready = mock.getPanel()!.checkpoint!()
+      // 让没有等待回读的实现先走完异步守卫。
+      await new Promise(resolve => setTimeout(resolve, 0))
+      refresh.resolve(initial)
+      await reading
+      expect(await ready).toBe(true)
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it.each([false, true])('提交等回读，冲突阻止关窗（%s）', async conflict => {
+    const mock = mockPanelComponent()
+    const read = mockBlockScript(stageMount)
+    const refresh = deferred<Awaited<ReturnType<typeof Service.getScriptApiScriptsGetPost>>>()
+    const write = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { code: 200 } })
     const view = await editorView(scriptPath, client)
     view.mount()
     try {
@@ -1846,12 +2001,14 @@ describe('Demo15 配置编辑器', () => {
       await nextTick()
       const saving = panel.saveConfig([change], 'commit')
       const closing = prepareAppClose()
-      refresh.resolve(initial)
+      const fresh = structuredClone(initial)
+      if (conflict) fresh.data.s.run.name = 'server'
+      refresh.resolve(fresh)
       await reading
-      await expect(saving).resolves.toMatchObject({ ok: false, code: 'stale_config' })
-      await expect(closing).resolves.toBe(false)
-      expect(write).not.toHaveBeenCalled()
-      expect(panel.values.value.run.name).toBe('pending')
+      expect((await saving).ok).toBe(!conflict)
+      await expect(closing).resolves.toBe(!conflict)
+      expect(write).toHaveBeenCalledTimes(conflict ? 0 : 1)
+      if (conflict) expect(panel.values.value.run.name).toBe('server')
     } finally {
       view.app.unmount()
     }
@@ -1929,7 +2086,7 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it('请求写入后合并通知回读，失败只重试读取并采用规范化结果', async () => {
+  it.each(['normalized', 'old'])('回读失败只重读，采用规范值 %s', async normalized => {
     const mock = mockPanelComponent()
     const config = detail(
       's',
@@ -1963,14 +2120,14 @@ describe('Demo15 配置编辑器', () => {
       await notification
       await vi.waitFor(() => expect(view.text()).toContain('core.common.retry'))
       const latest = structuredClone(response)
-      latest.data.s!.task!.items = 'normalized'
+      latest.data.s!.task!.items = normalized
       read.mockResolvedValueOnce(latest)
       await vi.waitFor(() =>
         expect(view.all().some(n => n.props['aria-busy'] === true)).toBe(false)
       )
       await view.click('core.common.retry')
       await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3))
-      await vi.waitFor(() => expect(panel.values.value.task?.items).toBe('normalized'))
+      await vi.waitFor(() => expect(panel.values.value.task?.items).toBe(normalized))
       expect(write).toHaveBeenCalledOnce()
       expect(read).toHaveBeenCalledTimes(3)
       expect(view.text()).not.toContain('core.plugins.save')
@@ -3024,6 +3181,29 @@ describe('Demo15 配置编辑器', () => {
     edit.get(5)!(7)
     await save()
     expect(update).toHaveBeenCalledWith({ planId: 'p', data: { Second: { Count: 7 } } })
+  })
+
+  it('恢复前守卫可以拒绝，放行时不提交即将被替换的草稿', async () => {
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(
+      detail('s', { info: { name: 'saved' } }, { info: [{ field: 'name', editable: true }] })
+    )
+    const restore = vi
+      .spyOn(Service, 'restoreConfigBackupApiApiScriptsBackupRestorePost')
+      .mockResolvedValue({ code: 200, target: 'run' })
+    const write = vi.spyOn(Service, 'updateScriptApiScriptsUpdatePost')
+    const { editor } = await render(scriptPath)
+    const panel = editor.wheelEditor(false)
+    const guard = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
+    panel.registerBeforeLeave!(guard)
+    editor.draft.update('info', 'name', 'pending')
+    await editor.restoreApi.restore('run', 't')
+    expect(restore).not.toHaveBeenCalled()
+    expect(editor.draft.values.info.name).toBe('pending')
+    await editor.restoreApi.restore('run', 't')
+    expect(guard).toHaveBeenCalledTimes(2)
+    expect(restore).toHaveBeenCalledOnce()
+    expect(write).not.toHaveBeenCalled()
+    expect(editor.draft.values.info.name).toBe('saved')
   })
 
   it('计划切换模式时确认放弃失败草稿，同一编辑器再次离页不重提', async () => {

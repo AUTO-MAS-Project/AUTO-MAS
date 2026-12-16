@@ -11,6 +11,7 @@ import PluginUiMount from '@/host/PluginUiMount.vue'
 import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import ConfigRestoreSection from '@/components/shared/ConfigRestoreSection.vue'
 import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
+import { gameBindingDraftKey } from '@/composables/useGameBinding'
 import { commitAccountFieldKey } from '@/components/blocks/internal/saveBlockField'
 import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
@@ -110,6 +111,7 @@ const {
   reload,
   save,
 } = editor
+if (props.mode !== 'plan') provide(gameBindingDraftKey, editor.gameBinding)
 if (props.mode === 'user') provide(commitAccountFieldKey, editor.commitAccountField)
 // 自定义页面可能只渲染 info，触发器仍按整个编辑器的可见字段解析。
 const pageGroups = computed(() =>

@@ -26,7 +26,7 @@ import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { i18nRevision } from '@/i18n'
 import { isBrowserDevelopment } from '@/utils/environment'
 import { OpenAPI, TriggerUiState, type ComponentHint, type FrontendSurfaceMount } from '@/api'
-import type { SettingsValues } from '@/composables/usePluginSettingsDraft'
+import { sameValue, type SettingsValues } from '@/composables/usePluginSettingsDraft'
 import { openExternalUrl } from '@/utils/openExternal'
 import { acquirePluginStyles, loadPluginPanelComponent } from '@/host/hostRuntime'
 
@@ -584,11 +584,19 @@ export function usePluginUiRuntime(
       if (!writable()) return readOnly()
       const current = editor()
       const initialRevision = current.configRevision
-      if (current.waitForRead && !(phase === 'draft' && current.checkpoint))
+      if (current.waitForRead && !(phase === 'draft' && current.checkpoint)) {
+        // values 是原地更新的草稿。回读只改变无关字段时，允许按最新权限继续提交。
+        const before = changes.map(({ group, field }) => current.values[group]?.[field])
         await current.waitForRead()
+        await nextTick()
+        const latest = editor()
+        if (!writable()) return readOnly()
+        if (latest.configRevision !== initialRevision &&
+            (!current.checkpoint || changes.some(({ group, field }, i) =>
+              !sameValue(before[i], latest.values[group]?.[field]))))
+          return staleConfig()
+      }
       const writer = editor()
-      if (!writable()) return readOnly()
-      if (writer.configRevision !== initialRevision) return staleConfig()
       for (const change of changes) {
         const hint = hintFor(change.group, change.field, true)
         if (!hint?.editable || (hint.secret && typeof change.value !== 'string')) {
@@ -669,13 +677,13 @@ export function usePluginUiRuntime(
         // 排队期间若回读替换了待提交的草稿，不能再用入队时的旧值覆盖它。
         const current = editor()
         const pending = current.checkpoint
-          ? submitted.filter(({ group, field, value }) => current.values[group]?.[field] === value)
+          ? submitted.filter(({ group, field, value }) => sameValue(current.values[group]?.[field], value))
           : []
         return enqueue(async () => {
           const latest = editor()
           if (
             latest.configRevision !== current.configRevision &&
-            pending.some(({ group, field, value }) => latest.values[group]?.[field] !== value)
+            pending.some(({ group, field, value }) => !sameValue(latest.values[group]?.[field], value))
           )
             return staleConfig()
           return write(submitted, phase)

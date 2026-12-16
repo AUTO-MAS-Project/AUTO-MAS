@@ -289,8 +289,10 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         // 同步记住最新有效草稿值，确保紧随其后的无参 commit 绝不会回发旧值；
         // 用单调递增的 draftSeq 标识本次写入，避免 Vue ref 对数组/对象做 Proxy 包装导致引用比较失效。
         const capturedDraftSeq = ++draftSeq
-        latestDraftValue.value = value
-        hasPendingDraft.value = true
+        if (!props.panel.checkpoint) {
+          latestDraftValue.value = value
+          hasPendingDraft.value = true
+        }
         const capturedEpoch = queueEpoch
         const capturedPanel = props.panel
         const capturedActivationId = props.panel.mount?.activationId

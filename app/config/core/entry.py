@@ -735,6 +735,7 @@ class ConfigEntry(ConfigNode):
                 # 未改的分组也参与跨组校验，但不把已加载的旧配置当成新输入再做字段校验。
                 # 冷态 Entry 会重新绑定分组，不能直接传入热态实例。
                 values[name] = group.model_copy()
+                values[name].model_fields_set.clear()
                 continue
             fields = data[name]
             if not isinstance(fields, dict):

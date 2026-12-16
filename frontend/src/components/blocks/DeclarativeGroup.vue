@@ -42,7 +42,7 @@ const scope = computed(() =>
 )
 const userInfoPreset = computed(() => scope.value === 'user' && props.groups.includes('info'))
 function onUpdate(group: string, field: string, value: unknown) {
-  if (!props.panel.editPhase) {
+  if (!props.panel.checkpoint) {
     if (!pending[group]) pending[group] = {}
     pending[group][field] = value
   }
