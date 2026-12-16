@@ -1179,3 +1179,196 @@ def use(services: AliasPkgServices) -> None:
 """,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_quoted_forward_refs_get_renamed_aliases(tmp_path: Path) -> None:
+    project = tmp_path / "quoted_alias"
+    package = project / "src" / "quoted_alias"
+    providers = package / "providers"
+    providers.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "quoted-alias"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:quoted_alias"]
+""",
+        encoding="utf-8",
+    )
+    (package / "__init__.py").write_text(
+        """
+from .providers.left import LeftBase
+from .providers.right import RightBase
+
+
+class CombinedPlugin(LeftBase, RightBase):
+    provides_services = {
+        "quoted.v1.left": "left",
+        "quoted.v1.right": "right",
+    }
+
+
+PLUGIN = CombinedPlugin
+""",
+        encoding="utf-8",
+    )
+    (providers / "__init__.py").write_text("", encoding="utf-8")
+    (providers / "left_models.py").write_text(
+        "class Reply:\n    pass\n", encoding="utf-8"
+    )
+    (providers / "right_models.py").write_text(
+        "class Reply:\n    pass\n", encoding="utf-8"
+    )
+    (providers / "left.py").write_text(
+        """
+from .left_models import Reply
+
+
+class LeftBase:
+    def left(self) -> "Reply":
+        return Reply()
+""",
+        encoding="utf-8",
+    )
+    (providers / "right.py").write_text(
+        """
+from .right_models import Reply
+
+
+class RightBase:
+    def right(self, value: "Reply") -> list["Reply"]:
+        return [value]
+""",
+        encoding="utf-8",
+    )
+
+    result = generate_contracts(project)
+    pyi = result.contracts[0].pyi_text
+    assert "from .providers.right_models import Reply as Reply_right_models" in pyi
+    assert "-> list[Reply_right_models]" in pyi
+    assert "value: Reply_right_models" in pyi
+    compile(pyi, str(result.contracts[0].pyi_path), "exec")
+    write(result)
+
+    good = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from quoted_alias.api import QuotedAliasServices
+from quoted_alias.providers.left_models import Reply as LeftReply
+from quoted_alias.providers.right_models import Reply as RightReply
+
+
+def use(services: QuotedAliasServices, left: LeftReply, right: RightReply) -> None:
+    left_value: LeftReply = services.require("quoted.v1.left")()
+    right_value: list[RightReply] = services.require("quoted.v1.right")(right)
+    assert left_value is left
+""",
+    )
+    assert good.returncode == 0, good.stdout + good.stderr
+
+    bad = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from quoted_alias.api import QuotedAliasServices
+from quoted_alias.providers.left_models import Reply as LeftReply
+
+
+def use(services: QuotedAliasServices, left: LeftReply) -> None:
+    services.require("quoted.v1.right")(left)
+""",
+    )
+    assert bad.returncode != 0, bad.stdout + bad.stderr
+    assert "right_models.Reply" in bad.stdout
+
+
+def test_literal_strings_and_enum_members_are_preserved(tmp_path: Path) -> None:
+    project = tmp_path / "literal_contract"
+    package = project / "src" / "literal_contract"
+    package.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "literal-contract"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:literal_contract"]
+""",
+        encoding="utf-8",
+    )
+    (package / "__init__.py").write_text(
+        """
+from enum import Enum
+from typing import Literal
+from typing import Literal as L
+
+
+class Mode(Enum):
+    FAST = "fast"
+    SLOW = "slow"
+
+
+class LiteralPlugin:
+    provides_services = {
+        "literal.v1.mode": "set_mode",
+        "literal.v1.enum": "set_enum",
+        "literal.v1.alias": "set_alias",
+    }
+
+    def set_mode(self, mode: Literal["fast", "slow"]) -> str:
+        return str(mode)
+
+    def set_enum(self, mode: Literal[Mode.FAST]) -> str:
+        return str(mode)
+
+    def set_alias(self, mode: L["fast"]) -> str:
+        return str(mode)
+
+
+PLUGIN = LiteralPlugin
+""",
+        encoding="utf-8",
+    )
+
+    result = generate_contracts(project)
+    pyi = result.contracts[0].pyi_text
+    assert "Literal['fast', 'slow']" in pyi
+    assert "Literal[Mode.FAST]" in pyi
+    assert "L['fast']" in pyi
+    assert "from . import Mode" in pyi
+    assert "from typing import Literal as L" in pyi
+    assert "'fast'" not in pyi.split("from typing import Literal as L", 1)[0]
+    compile(pyi, str(result.contracts[0].pyi_path), "exec")
+    write(result)
+
+    good = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from literal_contract import Mode
+from literal_contract.api import LiteralContractServices
+
+
+def use(services: LiteralContractServices) -> None:
+    services.require("literal.v1.mode")("fast")
+    services.require("literal.v1.enum")(Mode.FAST)
+    services.require("literal.v1.alias")("fast")
+""",
+    )
+    assert good.returncode == 0, good.stdout + good.stderr
+
+    bad = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from literal_contract.api import LiteralContractServices
+
+
+def use(services: LiteralContractServices) -> None:
+    services.require("literal.v1.mode")("nope")
+    services.require("literal.v1.enum")("fast")
+    services.require("literal.v1.alias")("nope")
+""",
+    )
+    assert bad.returncode != 0, bad.stdout + bad.stderr
+    assert "Literal" in bad.stdout

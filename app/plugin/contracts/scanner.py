@@ -171,6 +171,8 @@ def scan_package(
             else None
         )
     warnings: list[str] = []
+    bindings = _module_bindings(source)
+    literal_names, typing_modules = _literal_imports(bindings)
     used_by_module: dict[str, set[str]] = {}
     drafts: list[
         tuple[
@@ -195,13 +197,19 @@ def scan_package(
         doc = ast.get_docstring(definitions[-1].node, clean=True) or ""
         for item in selected:
             used_by_module.setdefault(item.module, set()).update(
-                _annotation_names(item.node)
+                _annotation_names(
+                    item.node,
+                    literal_names.get(item.module, set()),
+                    typing_modules.get(item.module, set()),
+                )
             )
         drafts.append(
             (service_name, method_name, definitions, selected, is_overload, doc)
         )
 
-    imports, renames, import_warnings = _plan_imports(source, used_by_module)
+    imports, renames, import_warnings = _plan_imports(
+        source, used_by_module, bindings=bindings
+    )
     warnings.extend(import_warnings)
 
     services: list[ServiceContract] = []
@@ -222,7 +230,13 @@ def scan_package(
             )
             continue
         callables = tuple(
-            _render_callable(item, renames.get(item.module, {})) for item in selected
+            _render_callable(
+                item,
+                renames.get(item.module, {}),
+                literal_names.get(item.module, set()),
+                typing_modules.get(item.module, set()),
+            )
+            for item in selected
         )
         services.append(
             ServiceContract(
@@ -471,13 +485,30 @@ def _decorator_name(node: ast.expr) -> str:
     )[-1]
 
 
-def _render_callable(info: _MethodInfo, renames: dict[str, str]) -> str:
+def _render_callable(
+    info: _MethodInfo,
+    renames: dict[str, str],
+    literal_names: set[str],
+    typing_modules: set[str],
+) -> str:
     node = info.node
     decorators = {_decorator_name(item) for item in node.decorator_list}
     drop_first = "staticmethod" not in decorators
-    args = _render_arguments(node.args, drop_first=drop_first, renames=renames)
+    args = _render_arguments(
+        node.args,
+        drop_first=drop_first,
+        renames=renames,
+        literal_names=literal_names,
+        typing_modules=typing_modules,
+    )
     returns = (
-        _unparse_annotation(node.returns, renames, type_position=True)
+        _unparse_annotation(
+            node.returns,
+            renames,
+            type_position=True,
+            literal_names=literal_names,
+            typing_modules=typing_modules,
+        )
         if node.returns is not None
         else "Any"
     )
@@ -489,7 +520,12 @@ def _render_callable(info: _MethodInfo, renames: dict[str, str]) -> str:
 
 
 def _render_arguments(
-    args: ast.arguments, *, drop_first: bool, renames: dict[str, str]
+    args: ast.arguments,
+    *,
+    drop_first: bool,
+    renames: dict[str, str],
+    literal_names: set[str],
+    typing_modules: set[str],
 ) -> str:
     pos = [*args.posonlyargs, *args.args]
     defaults = [None] * (len(pos) - len(args.defaults)) + list(args.defaults)
@@ -503,11 +539,9 @@ def _render_arguments(
     for index, (arg, default) in enumerate(entries):
         text = arg.arg
         if arg.annotation is not None:
-            text += (
-                f": {_unparse_annotation(arg.annotation, renames, type_position=True)}"
-            )
+            text += f": {_unparse_annotation(arg.annotation, renames, type_position=True, literal_names=literal_names, typing_modules=typing_modules)}"
         if default is not None:
-            text += f" = {_unparse_annotation(default, renames)}"
+            text += f" = {_unparse_annotation(default, renames, literal_names=literal_names, typing_modules=typing_modules)}"
         rendered.append(text)
         if posonly_count and index == posonly_count - 1:
             rendered.append("/")
@@ -515,7 +549,7 @@ def _render_arguments(
     if args.vararg is not None:
         text = f"*{args.vararg.arg}"
         if args.vararg.annotation is not None:
-            text += f": {_unparse_annotation(args.vararg.annotation, renames, type_position=True)}"
+            text += f": {_unparse_annotation(args.vararg.annotation, renames, type_position=True, literal_names=literal_names, typing_modules=typing_modules)}"
         rendered.append(text)
     elif args.kwonlyargs:
         rendered.append("*")
@@ -523,68 +557,116 @@ def _render_arguments(
     for arg, default in zip(args.kwonlyargs, args.kw_defaults):
         text = arg.arg
         if arg.annotation is not None:
-            text += (
-                f": {_unparse_annotation(arg.annotation, renames, type_position=True)}"
-            )
+            text += f": {_unparse_annotation(arg.annotation, renames, type_position=True, literal_names=literal_names, typing_modules=typing_modules)}"
         if default is not None:
-            text += f" = {_unparse_annotation(default, renames)}"
+            text += f" = {_unparse_annotation(default, renames, literal_names=literal_names, typing_modules=typing_modules)}"
         rendered.append(text)
 
     if args.kwarg is not None:
         text = f"**{args.kwarg.arg}"
         if args.kwarg.annotation is not None:
-            text += f": {_unparse_annotation(args.kwarg.annotation, renames, type_position=True)}"
+            text += f": {_unparse_annotation(args.kwarg.annotation, renames, type_position=True, literal_names=literal_names, typing_modules=typing_modules)}"
         rendered.append(text)
     return ", ".join(rendered)
 
 
-def _annotation_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+def _annotation_names(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    literal_names: set[str],
+    typing_modules: set[str],
+) -> set[str]:
     names: set[str] = set()
     for arg in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]:
         if arg.annotation is not None:
-            names.update(_type_names(arg.annotation))
+            names.update(_type_names(arg.annotation, literal_names, typing_modules))
     for arg in (node.args.vararg, node.args.kwarg):
         if arg is not None and arg.annotation is not None:
-            names.update(_type_names(arg.annotation))
+            names.update(_type_names(arg.annotation, literal_names, typing_modules))
     for default in [*node.args.defaults, *node.args.kw_defaults]:
         if default is not None:
             names.update(
                 item.id for item in ast.walk(default) if isinstance(item, ast.Name)
             )
     if node.returns is not None:
-        names.update(_type_names(node.returns))
+        names.update(_type_names(node.returns, literal_names, typing_modules))
     return names
 
 
-def _type_names(node: ast.expr) -> set[str]:
+def _type_names(
+    node: ast.expr,
+    literal_names: set[str],
+    typing_modules: set[str],
+    *,
+    in_literal: bool = False,
+) -> set[str]:
     """注解里的类型名；字符串前向引用按类型表达式解析。"""
     names: set[str] = set()
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        if in_literal:
+            # Literal 里的字符串是值，不是类型。
+            return names
         try:
             parsed = ast.parse(node.value, mode="eval").body
         except SyntaxError:
             return names
-        return _type_names(parsed)
+        return _type_names(parsed, literal_names, typing_modules)
     if isinstance(node, ast.Name):
         names.add(node.id)
     if isinstance(node, ast.Subscript):
-        names.update(_type_names(node.value))
-        if _is_literal(node.value):
-            # Literal 里的字符串是值，不是类型。
-            return names
-        names.update(_type_names(node.slice))
+        names.update(_type_names(node.value, literal_names, typing_modules))
+        names.update(
+            _type_names(
+                node.slice,
+                literal_names,
+                typing_modules,
+                in_literal=_is_literal(node.value, literal_names, typing_modules),
+            )
+        )
         return names
     if isinstance(node, ast.Tuple):
         for item in node.elts:
-            names.update(_type_names(item))
+            names.update(
+                _type_names(item, literal_names, typing_modules, in_literal=in_literal)
+            )
         return names
     for child in ast.iter_child_nodes(node):
         if isinstance(child, ast.expr):
-            names.update(_type_names(child))
+            names.update(
+                _type_names(child, literal_names, typing_modules, in_literal=in_literal)
+            )
     return names
 
 
-def _is_literal(node: ast.expr) -> bool:
+def _literal_imports(
+    bindings: dict[str, dict[str, _Binding]],
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """每个模块里可直接使用的 Literal 名与 typing 模块别名。"""
+    literal_names: dict[str, set[str]] = {}
+    typing_modules: dict[str, set[str]] = {}
+    for module, table in bindings.items():
+        literals: set[str] = set()
+        typing_aliases: set[str] = set()
+        for name, binding in table.items():
+            if (
+                binding.kind == "from"
+                and binding.module == "typing"
+                and binding.attr == "Literal"
+            ):
+                literals.add(name)
+            elif binding.kind == "module" and binding.module == "typing":
+                typing_aliases.add(name)
+        literal_names[module] = literals
+        typing_modules[module] = typing_aliases
+    return literal_names, typing_modules
+
+
+def _is_literal(
+    node: ast.expr, literal_names: set[str], typing_modules: set[str]
+) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in literal_names
+    if isinstance(node, ast.Attribute) and node.attr == "Literal":
+        return isinstance(node.value, ast.Name) and node.value.id in typing_modules
     return ast.unparse(node).rsplit(".", 1)[-1] == "Literal"
 
 
@@ -594,9 +676,18 @@ _TYPING_PREIMPORTED = {"Any", "Literal", "Protocol", "overload"}
 class _RenameNames(ast.NodeTransformer):
     """只改注解里引用的名字；保留其余 AST 结构供 ``ast.unparse``。"""
 
-    def __init__(self, renames: dict[str, str], *, expand_forward_refs: bool) -> None:
+    def __init__(
+        self,
+        renames: dict[str, str],
+        *,
+        expand_forward_refs: bool,
+        literal_names: set[str],
+        typing_modules: set[str],
+    ) -> None:
         self.renames = renames
         self.expand_forward_refs = expand_forward_refs
+        self.literal_names = literal_names
+        self.typing_modules = typing_modules
 
     def visit_Name(self, node: ast.Name) -> ast.expr:
         replacement = self.renames.get(node.id)
@@ -611,23 +702,40 @@ class _RenameNames(ast.NodeTransformer):
             parsed = ast.parse(node.value, mode="eval").body
         except SyntaxError:
             return node
-        return copy.deepcopy(parsed)
+        # 展开后的表达式仍要走改名，否则跨模块同名类型会退回第一个绑定。
+        return self.visit(copy.deepcopy(parsed))
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
-        if _is_literal(node.value):
-            # 保留 Literal 的字符串值，只处理下标外层的名字。
+        if _is_literal(node.value, self.literal_names, self.typing_modules):
+            # 保留 Literal 的字符串值；成员引用（如 Mode.Fast）仍要改名。
             node.value = self.visit(node.value)
+            node.slice = _RenameNames(
+                self.renames,
+                expand_forward_refs=False,
+                literal_names=self.literal_names,
+                typing_modules=self.typing_modules,
+            ).visit(copy.deepcopy(node.slice))
             return node
         return self.generic_visit(node)
 
 
 def _unparse_annotation(
-    node: ast.expr, renames: dict[str, str], *, type_position: bool = False
+    node: ast.expr,
+    renames: dict[str, str],
+    *,
+    type_position: bool = False,
+    literal_names: set[str] = frozenset(),
+    typing_modules: set[str] = frozenset(),
 ) -> str:
-    if not type_position and not renames:
+    if not type_position and not renames and not literal_names:
         return ast.unparse(node)
     clone = copy.deepcopy(node)
-    clone = _RenameNames(renames, expand_forward_refs=type_position).visit(clone)
+    clone = _RenameNames(
+        renames,
+        expand_forward_refs=type_position,
+        literal_names=literal_names,
+        typing_modules=typing_modules,
+    ).visit(clone)
     ast.fix_missing_locations(clone)
     return ast.unparse(clone)
 
@@ -724,10 +832,14 @@ def _module_bindings(source: _PackageSource) -> dict[str, dict[str, _Binding]]:
 
 
 def _plan_imports(
-    source: _PackageSource, used_by_module: dict[str, set[str]]
+    source: _PackageSource,
+    used_by_module: dict[str, set[str]],
+    *,
+    bindings: dict[str, dict[str, _Binding]] | None = None,
 ) -> tuple[tuple[str, ...], dict[str, dict[str, str]], list[str]]:
     """按方法所在模块解析注解类型，同名不同类型分配稳定别名。"""
-    bindings = _module_bindings(source)
+    if bindings is None:
+        bindings = _module_bindings(source)
     local_classes = {
         name: binding.module
         for table in bindings.values()
