@@ -7,7 +7,7 @@ from zipfile import ZipFile
 import pytest
 from packaging.requirements import Requirement
 
-from app.plugin.uv import precheck
+from app.plugin.uv import ops, precheck
 
 
 @pytest.mark.asyncio
@@ -133,6 +133,79 @@ async def test_solver_tries_next_source_when_release_is_not_mirrored(monkeypatch
     assert result.ok
     assert attempted == mirrors
     mark_ok.assert_awaited_once_with(mirrors[1])
+
+
+def test_official_pypi_is_always_last_candidate(monkeypatch):
+    """旧配置把官方源记为优先时也要跳过，避免回退到跨境慢源。"""
+    from app.core import Config
+
+    monkeypatch.setattr(Config.setting.uv, "preferred_mirror", ops._OFFICIAL_MIRROR)
+    candidates = ops.candidates()
+    assert candidates[0] == "https://mirrors.cloud.tencent.com/pypi/simple/"
+    assert candidates[-1] == ops._OFFICIAL_MIRROR
+    assert candidates.count(ops._OFFICIAL_MIRROR) == 1
+
+
+@pytest.mark.asyncio
+async def test_resolution_cache_reuses_result_and_skips_compile(tmp_path, monkeypatch):
+    """相同输入第二次直接复用缓存，不再启动 uv 编译。"""
+    cache_file = tmp_path / "cache.json"
+    calls = []
+
+    async def execute(*args, **kwargs):
+        calls.append(args)
+        output = precheck.Path(args[args.index("--output-file") + 1])
+        output.write_text("plugin-a==1.0\n", encoding="utf-8")
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr(precheck, "_resolution_cache_enabled", lambda: True)
+    monkeypatch.setattr(precheck, "_resolution_cache_path", lambda: cache_file)
+    monkeypatch.setattr(
+        precheck, "_install_resolved", AsyncMock(return_value=(True, []))
+    )
+    monkeypatch.setattr(precheck.ProcessRunner, "run_process", execute)
+    monkeypatch.setattr(precheck, "ensure", lambda: "uv")
+    monkeypatch.setattr(precheck, "candidates", lambda: ["https://mirror.test/simple"])
+    monkeypatch.setattr(precheck, "mark_ok", AsyncMock())
+
+    kwargs = {
+        "targets": ["plugin-a==1.0"],
+        "core_version": "v5.9.0-beta.1",
+        "dependencies": ["shared-lib==2"],
+    }
+    first = await precheck.resolve_environment(**kwargs)
+    second = await precheck.resolve_environment(**kwargs)
+
+    assert first.ok and first.resolved == ("plugin-a",)
+    assert second.ok and second.resolved == ("plugin-a",)
+    assert len(calls) == 1
+    assert cache_file.is_file()
+
+
+def test_resolution_cache_key_changes_with_local_manifest(tmp_path):
+    """本地插件 pyproject 内容变化时缓存键失效，不能沿用旧解析结果。"""
+    project = tmp_path / "plugin"
+    project.mkdir()
+    manifest = project / "pyproject.toml"
+    manifest.write_text(
+        '[project]\nname = "plugin-a"\nversion = "1.0"\n', encoding="utf-8"
+    )
+    kwargs = {
+        "version": "5.9.0b1",
+        "targets": [str(project)],
+        "dependencies": ["shared-lib==2"],
+        "constraints": [],
+        "python_version": "3.12.13",
+        "preserved_dists": None,
+        "host_metadata": None,
+        "only_binary": True,
+    }
+    first = precheck._resolution_cache_key(**kwargs)
+    manifest.write_text(
+        '[project]\nname = "plugin-a"\nversion = "1.1"\n', encoding="utf-8"
+    )
+    second = precheck._resolution_cache_key(**kwargs)
+    assert first != second
 
 
 @pytest.mark.asyncio
