@@ -16,9 +16,10 @@ type Preview = {
 async function host<T extends object>(
   path: string,
   body?: object,
-  cancel?: AbortSignal
+  cancel?: AbortSignal,
+  timeoutMs = body ? 65000 : 8000
 ): Promise<T> {
-  const timeout = AbortSignal.timeout(body ? 65000 : 8000)
+  const timeout = AbortSignal.timeout(timeoutMs)
   const response = await fetch(getLocalApiEndpoint() + '/internal/execution-session/' + path, {
     method: body ? 'POST' : 'GET',
     signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout,
@@ -151,6 +152,22 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
     if (!supported) throw new Error('local_preview_unavailable')
     const input = payload && typeof payload === 'object' ? payload : {}
     if (action === 'detect') return host('local-preview/detect')
+    if (action === 'unlock') return host('local-preview/unlock', {}, undefined, 600000)
+    if (
+      action === 'recover' &&
+      'transactionId' in input &&
+      typeof input.transactionId === 'string'
+    ) {
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.transactionId)) {
+        throw new Error('local_preview_input_invalid')
+      }
+      return host(
+        'local-preview/recover',
+        { transactionId: input.transactionId },
+        undefined,
+        600000
+      )
+    }
     if (action === 'scan') return host('local-preview/accounts')
     if (action === 'add') return host('local-preview/accounts', input)
     if (action === 'mode' && 'mode' in input) {

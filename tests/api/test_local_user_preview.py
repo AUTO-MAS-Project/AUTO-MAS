@@ -240,3 +240,63 @@ async def test_account_validation_and_binding_keep_secrets_out_of_state(
         ]
         assert calls == [payload]
         assert payload["password"] not in manager.local_settings().model_dump_json()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 恢复入口")
+@pytest.mark.asyncio
+async def test_rdp_recovery_keeps_host_exclusive_until_worker_exits(
+    local_api, monkeypatch
+):
+    from threading import Event
+
+    from app.utils.windows.local_rdp import restore, system
+
+    app, manager, _ = local_api
+    entered = asyncio.Event()
+    release = Event()
+    loop = asyncio.get_running_loop()
+    transaction = uuid4()
+
+    def recover(identifier):
+        assert identifier == transaction
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return {"state": "rolled_back"}
+
+    monkeypatch.setattr(restore, "recover", recover)
+    monkeypatch.setattr(
+        system, "detect", lambda: {"checks": [], "pendingRecovery": None}
+    )
+    base = "/internal/execution-session"
+    url = base + "/local-preview/recover"
+    async with AsyncClient(
+        transport=ASGITransport(app, client=("127.0.0.1", 0)), base_url="http://test"
+    ) as client:
+        body = {"transactionId": str(transaction)}
+        assert (await client.post(url, json=body)).status_code == 403
+        client.headers[desktop_session.CONTROL_HEADER] = "test"
+        assert (
+            await client.post(url, json={**body, "path": "arbitrary"})
+        ).status_code == 422
+        job = asyncio.create_task(client.post(url, json=body))
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            assert (await client.get(base + "/local-preview/state")).json()["busy"]
+            rejected = await client.post(
+                base + "/local-mode", json={"mode": "desktop-session"}
+            )
+            assert rejected.json() == {"code": "local_session_mode_busy"}
+            assert (await client.post(url, json=body)).json() == {
+                "code": "local_session_mode_busy"
+            }
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+            assert manager.local_mode_busy()
+        finally:
+            release.set()
+            await asyncio.gather(job, return_exceptions=True)
+            async with asyncio.timeout(3):
+                while manager.local_mode_busy():
+                    await asyncio.sleep(0.01)
+        assert not manager.local_mode_busy()

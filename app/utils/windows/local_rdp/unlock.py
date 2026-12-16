@@ -1,0 +1,147 @@
+"""使用随包 RDP Wrapper 直接解锁本机远程桌面。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pywintypes
+import win32file
+import win32security
+import win32service as scm
+from win32com.shell import shell
+
+from app.utils.common.io import atomic_write
+
+from . import bundled
+from . import snapshot as inventory
+from . import system
+from .recovery import DIRECTORY_PREFIX, StepBlocked, pending_recovery
+
+
+def _protected_directory(path: Path) -> None:
+    security = pywintypes.SECURITY_ATTRIBUTES()
+    security.SECURITY_DESCRIPTOR = (
+        win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+            "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;AU)", 1
+        )
+    )
+    win32file.CreateDirectory(str(path), security)
+
+
+def _save(work: Path, data: dict) -> None:
+    atomic_write(
+        work / "transaction.json",
+        json.dumps(data, ensure_ascii=False).encode("utf-8"),
+    )
+
+
+def _prepare() -> tuple[UUID, dict, Path]:
+    if not shell.IsUserAnAdmin():
+        raise StepBlocked("rdp_unlock_admin_required")
+    root = system.transaction_root()
+    with bundled.transaction_lock():
+        if pending_recovery(root):
+            raise StepBlocked("rdp_recovery_pending")
+        bundled._assert_idle()
+        package = bundled.read_package()
+        native = system._system_dll()
+        current = system._dll_path()
+        if current != native or not native.is_file():
+            raise StepBlocked("service_dll_not_native")
+        versions = system._versions()
+        if not system._ini_covers(package.ini_bytes, versions):
+            raise StepBlocked("rdp_wrapper_version_unsupported")
+        policy = system._registry(inventory.POLICY, "fDenyTSConnections")
+        if policy is not None and (
+            policy[1] != 0x00010001 or not isinstance(policy[0], int) or policy[0] != 0
+        ):
+            raise StepBlocked("rdp_policy_restricted")
+        transaction = uuid4()
+        with system._service(
+            scm.SERVICE_QUERY_CONFIG
+            | scm.SERVICE_QUERY_STATUS
+            | scm.SERVICE_ENUMERATE_DEPENDENTS
+        ) as service:
+            original = inventory.read_service(service)
+            dependents = bundled._running_dependents(service)
+        registry = [
+            [key, name, system._registry(key, name)]
+            for key, name in sorted(inventory.BASE_REGISTRY)
+        ]
+        raw = {
+            "schemaVersion": 4,
+            "kind": "bundled",
+            "transactionId": str(transaction),
+            "state": "prepared",
+            "registry": registry,
+            "version": versions,
+            "service_start_type": original.start,
+            "service_state": original.state,
+            "service_dependents": dependents,
+            "policySingleSessionPresent": (
+                system._registry(inventory.POLICY, "fSingleSessionPerUser") is not None
+            ),
+            "packageDllSha256": package.dll_sha256,
+            "packageIniSha256": package.ini_sha256,
+            "recovery": {},
+        }
+        stage = root / ("AUTO-MAS-Snapshot-" + str(transaction))
+        _protected_directory(stage)
+        _save(stage, raw)
+        work = root / (DIRECTORY_PREFIX + str(transaction))
+        stage.rename(work)
+        return transaction, raw, work
+
+
+def _verify_running(transaction: UUID) -> None:
+    deployed = bundled.deployed_dll(transaction)
+    if system._dll_path() != deployed:
+        raise StepBlocked("service_dll_readback_mismatch")
+    with system._service(scm.SERVICE_QUERY_STATUS) as service:
+        status = scm.QueryServiceStatusEx(service)
+        if status[1] != scm.SERVICE_RUNNING:
+            raise StepBlocked("term_service_not_running")
+        pid = status["ProcessId"]
+    bundled.verify_loaded(pid, deployed)
+    if not any(
+        entry["WinStationName"].casefold() == "rdp-tcp"
+        and entry["State"] == 1
+        for entry in system._sessions()
+    ):
+        raise StepBlocked("rdp_listener_missing")
+
+
+def unlock() -> dict:
+    transaction, raw, work = _prepare()
+    try:
+        raw["state"] = "applying"
+        _save(work, raw)
+        package = bundled.read_package()
+        bundled.stage(transaction, package)
+        bundled.restart_service(
+            lambda: bundled.apply_registry(transaction, raw), start_after=True
+        )
+        _verify_running(transaction)
+        raw["state"] = "completed"
+        _save(work, raw)
+        return {"state": "completed", "transactionId": str(transaction)}
+    except Exception as error:
+        from .restore import recover
+
+        try:
+            recovered = recover(transaction)
+        except Exception as recovery_error:
+            raw["state"] = "recovery_required"
+            raw["recoveryError"] = type(recovery_error).__name__
+            try:
+                _save(work, raw)
+            except Exception:
+                pass
+            recovered = {"state": "recovery_required", "transactionId": str(transaction)}
+        return {
+            "state": recovered.get("state", "recovery_required"),
+            "transactionId": str(transaction),
+            "error": getattr(error, "args", [type(error).__name__])[0],
+        }

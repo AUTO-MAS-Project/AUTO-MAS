@@ -114,6 +114,7 @@ class ExecutionSessionManager:
         self._slots: dict[ExecutionSessionTarget, _Slot] = {}
         self._generations = count(1)
         self._shutdown_lock = asyncio.Lock()
+        self._rdp_environment_busy = False
 
     def register(self, provider: ExecutionSessionProvider) -> None:
         if provider.kind in self._providers:
@@ -150,10 +151,21 @@ class ExecutionSessionManager:
 
     def local_mode_busy(self) -> bool:
         return (
-            self._shutdown_lock.locked()
+            self._rdp_environment_busy
+            or self._shutdown_lock.locked()
             or self._kind_occupied("child_session")
             or self._kind_occupied("local_user")
         )
+
+    @contextmanager
+    def rdp_environment_operation(self) -> Iterator[None]:
+        if self.local_mode_busy():
+            raise SessionConflict("local_session_mode_busy")
+        self._rdp_environment_busy = True
+        try:
+            yield
+        finally:
+            self._rdp_environment_busy = False
 
     def set_local_mode(self, mode: LocalSessionMode) -> None:
         if self._local_config is None:
@@ -191,6 +203,8 @@ class ExecutionSessionManager:
 
     @contextmanager
     def seal(self, target: ExecutionSessionTarget) -> Iterator[None]:
+        if self._rdp_environment_busy:
+            raise SessionConflict("local_session_mode_busy")
         if target in self._sealed:
             raise SessionConflict("session_closing")
         self._sealed.add(target)
@@ -263,6 +277,8 @@ class ExecutionSessionManager:
         origin: SessionOrigin,
         preview_provider: PreviewSessionProvider | None,
     ) -> _Slot:
+        if self._rdp_environment_busy:
+            raise SessionConflict("local_session_mode_busy")
         if self._shutdown_lock.locked():
             raise SessionConflict("session_closing")
         if target.kind == "child_session" and (

@@ -1,0 +1,358 @@
+"""第三批 RDP 事务的失败隔离及重启恢复。"""
+
+import json
+import sys
+from contextlib import contextmanager
+from uuid import uuid4
+
+import pytest
+
+from app.utils.common.io import atomic_write
+from app.utils.windows.local_rdp.recovery import (
+    DIRECTORY_PREFIX,
+    RecoveryStep,
+    load_record,
+    pending_recovery,
+    recover_steps,
+)
+
+
+def test_bundled_package_rejects_tampered_manifest(tmp_path):
+    from hashlib import sha256
+    import json
+
+    from app.utils.windows.local_rdp import bundled
+    from app.utils.windows.local_rdp.recovery import StepBlocked
+
+    package = tmp_path / "rdp-wrapper"
+    package.mkdir()
+    dll = package / "rdpwrap.dll"
+    ini = package / "rdpwrap.ini"
+    import struct
+
+    data = bytearray(256)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 0x3C, 0x80)
+    data[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<H", data, 0x84, 0x8664)
+    struct.pack_into("<H", data, 0x80 + 24, 0x20B)
+    dll.write_bytes(bytes(data))
+    ini.write_bytes(b"[10.0.0.0]\nTest.X64=1\n")
+    manifest = {
+        "architecture": "x64",
+        "upstream_sha": "a5c64a43319e4e375b391ad42c41504bcb349b4a",
+        "sha256": {
+            "rdpwrap.dll": sha256(dll.read_bytes()).hexdigest(),
+            "rdpwrap.ini": sha256(ini.read_bytes()).hexdigest(),
+        },
+    }
+    (package / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert bundled.read_package(package).dll == dll
+    dll.write_bytes(b"changed")
+    with pytest.raises(StepBlocked, match="rdp_wrapper_hash_mismatch"):
+        bundled.read_package(package)
+
+
+def write_record(root, data):
+    work = root / (DIRECTORY_PREFIX + str(uuid4()))
+    work.mkdir()
+    atomic_write(work / "transaction.json", json.dumps(data).encode())
+    return work
+
+
+def test_cleanup_error_preserves_independent_restoration_and_can_resume(tmp_path):
+    original = {
+        "state": "applying",
+        "installed_before": False,
+        "snapshot": {"service": 3},
+    }
+    work = write_record(tmp_path, original)
+    transaction, raw, _ = load_record(work)
+    actual = {"wrapper_cleanup": False, "registry": False, "state": False}
+    fail_cleanup = True
+
+    def step(name, requires=()):
+        def apply():
+            if name == "wrapper_cleanup" and fail_cleanup:
+                raise OSError("uninstaller returned a nonzero status")
+            actual[name] = True
+
+        return RecoveryStep(name, lambda: actual[name], apply, requires)
+
+    steps = [step("wrapper_cleanup"), step("registry"), step("state", ("registry",))]
+
+    def save(record):
+        atomic_write(work / "transaction.json", json.dumps(record).encode())
+
+    partial = recover_steps(raw, steps, save)
+    assert partial.state == "recovery_required"
+    assert pending_recovery(tmp_path)["transactionId"] == str(transaction)
+    assert partial.recovery["wrapper_cleanup"].status == "failed"
+    assert (
+        partial.recovery["registry"].status == partial.recovery["state"].status == "ok"
+    )
+    assert actual == {"wrapper_cleanup": False, "registry": True, "state": True}
+
+    fail_cleanup = False
+    _, persisted, _ = load_record(work)
+    completed = recover_steps(persisted, steps, save)
+    assert completed.state == "rolled_back"
+    assert completed.recovery["wrapper_cleanup"].attempts == 2
+    assert (
+        completed.recovery["registry"].attempts
+        == completed.recovery["state"].attempts
+        == 1
+    )
+    assert load_record(work)[1]["snapshot"] == original["snapshot"]
+    assert pending_recovery(tmp_path) is None
+
+
+def test_interruption_after_write_before_journal_save_is_rechecked(tmp_path):
+    work = write_record(tmp_path, {"state": "applying"})
+    _, raw, _ = load_record(work)
+    calls = []
+    step = RecoveryStep("registry", lambda: bool(calls), lambda: calls.append("write"))
+
+    def save(record, *, fail=False):
+        if fail and record["recovery"]:
+            raise OSError("journal interrupted")
+        atomic_write(work / "transaction.json", json.dumps(record).encode())
+
+    with pytest.raises(OSError, match="journal interrupted"):
+        recover_steps(raw, [step], lambda record: save(record, fail=True))
+    assert load_record(work)[2].state == "rolling_back"
+    assert pending_recovery(tmp_path)["state"] == "rolling_back"
+    assert recover_steps(load_record(work)[1], [step], save).state == "rolled_back"
+    assert calls == ["write"]
+
+
+def test_discovery_does_not_choose_between_unfinished_or_damaged_records(tmp_path):
+    write_record(tmp_path, {"state": "prepared"})
+    pending = write_record(tmp_path, {"state": "applying"})
+    assert pending_recovery(tmp_path)["state"] == "applying"
+    other = write_record(tmp_path, {"state": "rolling_back"})
+    assert pending_recovery(tmp_path) == {
+        "state": "manual_review",
+        "reason": "multiple_transactions",
+        "count": 2,
+    }
+    (other / "transaction.json").write_text("{", encoding="utf-8")
+    assert pending_recovery(tmp_path)["reason"] == "invalid_records"
+    assert load_record(pending)[2].state == "applying"
+
+
+def test_final_readback_catches_changes_after_initial_verification(tmp_path):
+    work = write_record(tmp_path, {"state": "applying"})
+    path = work / "transaction.json"
+    state = {"registry": True, "service": False}
+    plan = [
+        RecoveryStep(
+            "registry",
+            lambda: state["registry"],
+            lambda: None,
+            final_verify=lambda: state["registry"],
+        ),
+        RecoveryStep(
+            "service",
+            lambda: state["service"],
+            lambda: state.update(service=True, registry=False),
+            ("registry",),
+        ),
+    ]
+    result = recover_steps(
+        load_record(work)[1],
+        plan,
+        lambda record: atomic_write(path, json.dumps(record).encode()),
+    )
+    assert result.state == "recovery_required"
+    assert result.recovery["registry"].error == "final_readback"
+    assert load_record(work)[2].recovery["service"].status == "ok"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows SCM/注册表适配")
+@pytest.mark.parametrize("external_change", [False, True])
+def test_windows_restore_keeps_wrapper_cleanup_pending_and_restores_system(
+    tmp_path, monkeypatch, external_change
+):
+    from app.utils.windows.local_rdp import restore, snapshot
+
+    scm, winreg = restore.scm, restore.winreg
+    system_dll = tmp_path / "termsrv.dll"
+    system_dll.touch()
+    wrapper = tmp_path / "RDP Wrapper"
+    wrapper.mkdir()
+    original_dll = (str(system_dll), winreg.REG_EXPAND_SZ)
+    original = {restore.DLL: original_dll}
+    original.update(
+        {key: (1 - value, winreg.REG_DWORD) for key, value in restore.SETTINGS.items()}
+    )
+    original.update(dict.fromkeys(snapshot.POLICY_KEYS))
+    current = {**original, restore.DLL: (str(wrapper / "rdpwrap.dll"), winreg.REG_SZ)}
+    current.update(
+        {key: (value, winreg.REG_DWORD) for key, value in restore.SETTINGS.items()}
+    )
+    current.update({key: (1, winreg.REG_DWORD) for key in snapshot.POLICY_KEYS})
+    if external_change:
+        current[restore.system.TERM_SERVER, "fDenyTSConnections"] = (
+            2,
+            winreg.REG_DWORD,
+        )
+    service = {"state": scm.SERVICE_RUNNING, "start": scm.SERVICE_DEMAND_START}
+    finished = write_record(
+        tmp_path,
+        {
+            "state": "applying",
+            "version": ["10.0.0.0"],
+            "installed_before": False,
+            "registry": [[*key, value] for key, value in original.items()],
+            "service_start_type": scm.SERVICE_AUTO_START,
+            "service_state": scm.SERVICE_RUNNING,
+            "service_dependents": [],
+        },
+    )
+
+    @contextmanager
+    def opened_key(root, key, *args):
+        yield key
+
+    @contextmanager
+    def opened_service(*args):
+        yield service
+
+    monkeypatch.setattr(restore, "_wrapper_directory", lambda: wrapper)
+    monkeypatch.setattr(restore, "_assert_protected", lambda *a, **k: None)
+    monkeypatch.setattr(restore, "_require_idle", lambda: None)
+    monkeypatch.setattr(restore.system, "_system_dll", lambda: system_dll)
+    monkeypatch.setattr(restore.system, "_versions", lambda: ["10.0.0.0"])
+    monkeypatch.setattr(restore.system, "_service", opened_service)
+    monkeypatch.setattr(restore.system, "_registry", lambda *key: current.get(key))
+    monkeypatch.setattr(restore.system, "_dll_path", lambda: wrapper / "rdpwrap.dll")
+    monkeypatch.setattr(winreg, "OpenKey", opened_key)
+    monkeypatch.setattr(
+        winreg,
+        "SetValueEx",
+        lambda key, name, _, kind, val: current.__setitem__((key, name), (val, kind)),
+    )
+    monkeypatch.setattr(scm, "QueryServiceStatus", lambda svc: (0, svc["state"]))
+    monkeypatch.setattr(scm, "QueryServiceConfig", lambda svc: (0, svc["start"]))
+    monkeypatch.setattr(
+        scm, "ChangeServiceConfig", lambda svc, _, start, *args: svc.update(start=start)
+    )
+    monkeypatch.setattr(
+        scm, "ControlService", lambda svc, _: svc.update(state=scm.SERVICE_STOPPED)
+    )
+    monkeypatch.setattr(
+        scm, "StartService", lambda svc, _: svc.update(state=scm.SERVICE_RUNNING)
+    )
+    transaction = load_record(finished)[0]
+    partial = restore._restore(transaction, tmp_path)
+    assert partial["state"] == "recovery_required"
+    assert partial["recovery"]["wrapper_cleanup"]["status"] == "blocked"
+    if external_change:
+        assert (
+            partial["recovery"]["service_stopped"]["error"]
+            == "external_registry_change"
+        )
+        assert current[restore.system.TERM_SERVER, "fDenyTSConnections"] == (
+            2,
+            winreg.REG_DWORD,
+        )
+        assert current[restore.DLL][0] == str(wrapper / "rdpwrap.dll")
+        assert service == {
+            "state": scm.SERVICE_RUNNING,
+            "start": scm.SERVICE_AUTO_START,
+        }
+        return
+    assert current[restore.DLL] == original_dll
+    assert all(current[key] == original[key] for key in restore.SETTINGS)
+    assert all(current[key] == (1, winreg.REG_DWORD) for key in snapshot.POLICY_KEYS)
+    assert service == {"state": scm.SERVICE_RUNNING, "start": scm.SERVICE_AUTO_START}
+    wrapper.rmdir()
+    resumed = restore._restore(transaction, tmp_path)
+    assert resumed["state"] == "recovery_required"
+    assert resumed["recovery"]["wrapper_cleanup"]["status"] == "ok"
+    assert (
+        resumed["recovery"]["installer_side_effects"]["error"]
+        == "installer_side_effects_unrecorded"
+    )
+    assert resumed["recovery"]["ServiceDll"]["attempts"] == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows SCM/注册表适配")
+def test_snapshot_records_installer_scope_and_original_ini(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from pathlib import Path
+
+    from app.utils.windows.local_rdp import restore, snapshot
+
+    root = tmp_path / "ProgramData"
+    root.mkdir()
+    wrapper = tmp_path / "RDP Wrapper"
+    wrapper.mkdir()
+    dll = wrapper / "rdpwrap.dll"
+    dll.write_bytes(b"test dll")
+    ini = b"test original ini"
+    (wrapper / "rdpwrap.ini").write_bytes(ini)
+    scm = restore.scm
+    term = snapshot.ServiceSnapshot(
+        start=scm.SERVICE_AUTO_START, state=scm.SERVICE_RUNNING
+    )
+    disabled = snapshot.ServiceSnapshot(
+        start=scm.SERVICE_DISABLED, state=scm.SERVICE_STOPPED
+    )
+    fake_services = {
+        "TermService": term,
+        "SessionEnv": disabled,
+        "CertPropSvc": disabled,
+        "Cohost": term,
+    }
+    shared = {"existing-rule": "original firewall rule"}
+    policy_key = (snapshot.POLICY, "fDenyTSConnections")
+    expected_registry = {
+        snapshot.DLL: (str(dll), restore.winreg.REG_SZ),
+        policy_key: (0, restore.winreg.REG_DWORD),
+    }
+
+    @contextmanager
+    def service(access, name="TermService"):
+        yield fake_services[name]
+
+    monkeypatch.setattr(restore, "_require_idle", lambda: None)
+    monkeypatch.setattr(restore, "_dependents", lambda *_: {})
+    monkeypatch.setattr(restore, "_wrapper_directory", lambda: wrapper)
+    monkeypatch.setattr(restore.system, "_dll_path", lambda: dll)
+    monkeypatch.setattr(restore.system, "_versions", lambda: ["10.0.0.0"])
+    monkeypatch.setattr(restore.system, "_service", service)
+    monkeypatch.setattr(
+        restore.system, "_registry", lambda *key: expected_registry.get(key)
+    )
+    monkeypatch.setattr(snapshot, "cohosted_services", lambda _: ["Cohost"])
+    monkeypatch.setattr(snapshot, "read_service", lambda service: service)
+    monkeypatch.setattr(
+        snapshot, "registry_key_exists", lambda key: key == snapshot.LICENSING
+    )
+    monkeypatch.setattr(snapshot, "firewall_rules", lambda: shared)
+    monkeypatch.setattr(
+        restore.win32file, "CreateDirectory", lambda path, acl: Path(path).mkdir()
+    )
+
+    prepared = restore._capture(root)
+    work = root / (DIRECTORY_PREFIX + prepared["transactionId"])
+    _, raw, record = load_record(work)
+    before, registry = restore._read_snapshot(raw)
+    assert record.schemaVersion == 3 and prepared["state"] == "prepared"
+    assert set(registry) == snapshot.BASE_REGISTRY | set(snapshot.INSTALLER_SETTINGS)
+    assert registry[policy_key] == expected_registry[policy_key]
+    assert before.installer.services == {
+        name: fake_services[name] for name in ("SessionEnv", "CertPropSvc", "Cohost")
+    }
+    assert before.installer.cohosted_running == ["Cohost"]
+    assert before.installer.firewall_rules == shared
+    assert before.installer.registry_keys == {
+        name: name == snapshot.LICENSING for name in snapshot.INSTALLER_KEYS
+    }
+    assert before.iniSha256 == sha256(ini).hexdigest()
+    assert (work / "rdpwrap.ini.bak").read_bytes() == ini
+    assert pending_recovery(root) is None
+    with pytest.raises(restore.StepBlocked, match="installer_snapshot_incomplete"):
+        restore._read_snapshot({**raw, "installer": None})

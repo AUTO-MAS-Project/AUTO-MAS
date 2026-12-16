@@ -103,6 +103,77 @@ async def detect() -> dict[str, Any]:
         return _code(error)
 
 
+class RecoveryRequest(BaseModel, extra="forbid"):
+    transactionId: UUID
+
+
+@router.post("/recover")
+async def recover_windows(request: RecoveryRequest) -> dict[str, Any]:
+    if not SUPPORTED:
+        return {"code": "local_preview_unavailable"}
+    # 任务自己持有宿主门禁。HTTP 等待取消时，仍按实际 Windows 操作收尾。
+    return await asyncio.shield(_run_recovery(request.transactionId))
+
+
+@router.post("/unlock")
+async def unlock_windows() -> dict[str, Any]:
+    if not SUPPORTED:
+        return {"code": "local_preview_unavailable"}
+    return await asyncio.shield(_run_unlock())
+
+
+async def _run_unlock() -> dict[str, Any]:
+    from app.utils.windows.local_rdp.recovery import StepBlocked
+    from app.utils.windows.local_rdp.system import detect as detect_environment
+    from app.utils.windows.local_rdp.unlock import unlock
+
+    try:
+        async with ChangeGate.session_operation():
+            with sessions.rdp_environment_operation():
+                outcome = await asyncio.to_thread(unlock)
+        if outcome.get("error"):
+            return {
+                "state": outcome["state"],
+                "transactionId": outcome["transactionId"],
+                "error": outcome["error"],
+                "detection": await asyncio.to_thread(detect_environment),
+            }
+        return {
+            "state": outcome["state"],
+            "transactionId": outcome.get("transactionId"),
+            "detection": await asyncio.to_thread(detect_environment),
+        }
+    except (StepBlocked, SessionUnavailable, TaskAdmissionClosed) as error:
+        return _code(error)
+    except Exception:
+        from app.utils import get_logger
+
+        get_logger("本地多用户").exception("RDP 解锁失败")
+        return {"code": "rdp_unlock_failed"}
+
+
+async def _run_recovery(transaction: UUID) -> dict[str, Any]:
+    from app.utils.windows.local_rdp.recovery import StepBlocked
+    from app.utils.windows.local_rdp.restore import recover
+    from app.utils.windows.local_rdp.system import detect as detect_environment
+
+    try:
+        async with ChangeGate.session_operation():
+            with sessions.rdp_environment_operation():
+                outcome = await asyncio.to_thread(recover, transaction)
+        return {
+            "state": outcome["state"],
+            "detection": await asyncio.to_thread(detect_environment),
+        }
+    except (StepBlocked, SessionUnavailable, TaskAdmissionClosed) as error:
+        return _code(error)
+    except Exception:
+        from app.utils import get_logger
+
+        get_logger("本地多用户").exception("RDP 事务恢复失败，编号={}", transaction)
+        return {"code": "rdp_recovery_failed"}
+
+
 @router.get("/accounts")
 async def accounts() -> dict[str, Any]:
     if not SUPPORTED:

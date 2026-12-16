@@ -29,7 +29,19 @@ export interface LocalRdpState {
 
 export interface LocalRdpDetection {
   checks: { key: string; status: 'ok' | 'warning' | 'error'; detail: string }[]
+  pendingRecovery?: LocalRdpRecovery | null
 }
+
+export type LocalRdpRecovery =
+  | { state: 'manual_review'; reason: string; count?: number }
+  | {
+      state: 'applying' | 'rolling_back' | 'recovery_required'
+      transactionId: string
+      steps: Record<
+        string,
+        { status: 'ok' | 'failed' | 'blocked'; attempts: number; error?: string }
+      >
+    }
 
 export interface LocalRdpAccountInput {
   username: string
@@ -42,6 +54,19 @@ export interface LocalRdpRequest {
   state: [undefined, LocalRdpState]
   mode: [{ mode: LocalRdpMode }, LocalRdpState]
   detect: [undefined, LocalRdpDetection]
+  unlock: [
+    undefined,
+    {
+      state: 'completed' | 'rolled_back' | 'recovery_required'
+      transactionId?: string
+      error?: string
+      detection: LocalRdpDetection
+    },
+  ]
+  recover: [
+    { transactionId: string },
+    { state: 'rolled_back' | 'recovery_required'; detection: LocalRdpDetection },
+  ]
   scan: [undefined, { accounts: LocalRdpAccount[] }]
   add: [LocalRdpAccountInput, LocalRdpState]
   connect: [{ id: string }, LocalRdpState]

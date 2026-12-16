@@ -102,3 +102,10 @@ runs:
         if (-not (Test-Path -LiteralPath (Join-Path $nativeDestination 'auto-mas-local-rdp.exe') -PathType Leaf)) {
           throw 'Windows 验证包缺少本地多用户 RDP 预览宿主'
         }
+        $wrapperDestination = 'dist/win-unpacked/resources/rdp-wrapper'
+        Copy-Item -LiteralPath 'build-native/rdp-wrapper' -Destination $wrapperDestination -Recurse -ErrorAction Stop
+        foreach ($name in @('rdpwrap.dll', 'rdpwrap.ini', 'LICENSE.txt', 'manifest.json')) {
+          if (-not (Test-Path -LiteralPath (Join-Path $wrapperDestination $name) -PathType Leaf)) {
+            throw "Windows 验证包缺少随包 RDP Wrapper：$name"
+          }
+        }

@@ -10,6 +10,9 @@ import pywintypes
 import win32api
 import win32service
 import win32ts
+from win32com.shell import shell, shellcon
+
+from .recovery import pending_recovery
 
 TERM_SERVER = r"SYSTEM\CurrentControlSet\Control\Terminal Server"
 SERVICE_PARAMETERS = r"SYSTEM\CurrentControlSet\Services\TermService\Parameters"
@@ -22,7 +25,13 @@ def _system_dll() -> Path:
 
 
 def _install_directory() -> Path:
-    return Path(os.environ.get("ProgramW6432", r"C:\Program Files")) / "RDP Wrapper"
+    from .bundled import root_directory
+
+    return root_directory()
+
+
+def transaction_root() -> Path:
+    return Path(shell.SHGetFolderPath(0, shellcon.CSIDL_COMMON_APPDATA, None, 0))
 
 
 def _registry(key: str, name: str) -> tuple[str | int, int] | None:
@@ -120,11 +129,19 @@ def detect() -> dict:
     dll = None
     try:
         dll = _dll_path()
+        managed = bool(
+            dll
+            and dll.name.casefold() == "rdpwrap.dll"
+            and dll.is_file()
+            and dll.parent.parent == _install_directory()
+        )
         installed = bool(dll and dll.name.casefold() == "rdpwrap.dll" and dll.is_file())
         add(
             "wrapper",
             installed,
-            "RDP Wrapper 已安装" if installed else "未检测到可用的 RDP Wrapper",
+            "随包 RDP Wrapper 已部署" if managed
+            else "检测到其它 RDP Wrapper" if installed
+            else "未检测到可用的 RDP Wrapper",
         )
     except OSError:
         add("wrapper", False, "无法读取 RDP Wrapper 状态")
@@ -166,4 +183,8 @@ def detect() -> dict:
         add("version", covered, f"TermService {versions[0]} {suffix}")
     except (OSError, KeyError, pywintypes.error):
         add("version", False, "无法检测 TermService 版本或 INI 配置")
-    return {"checks": checks}
+    try:
+        recovery = pending_recovery(transaction_root())
+    except (OSError, pywintypes.error):
+        recovery = {"state": "manual_review", "reason": "transaction_root_unreadable"}
+    return {"checks": checks, "pendingRecovery": recovery}

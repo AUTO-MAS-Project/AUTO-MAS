@@ -48,6 +48,54 @@ afterEach(() => {
 })
 
 it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  '恢复只接受主窗口发送的事务编号',
+  async () => {
+    const transactionId = 'c54d39bf-2442-4679-a841-a914599dd3b1'
+    const fetch = vi.fn(async () => Response.json({ state: 'rolled_back' }))
+    vi.stubGlobal('fetch', fetch)
+    registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+    const invoke = handle.mock.calls[0][1]
+    authorize.mockReturnValue(false)
+    await expect(invoke({}, 'recover', { transactionId })).rejects.toThrow(
+      'local_preview_unavailable'
+    )
+    authorize.mockReturnValue(true)
+    await expect(invoke({}, 'recover', { transactionId: '../arbitrary' })).rejects.toThrow(
+      'local_preview_input_invalid'
+    )
+    expect(fetch).not.toHaveBeenCalled()
+    await expect(invoke({}, 'recover', { transactionId, directory: 'unused' })).resolves.toEqual({
+      state: 'rolled_back',
+    })
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:36164/internal/execution-session/local-preview/recover',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ transactionId }) })
+    )
+  }
+)
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  '解锁请求只允许主窗口发起',
+  async () => {
+    const fetch = vi.fn(async () => Response.json({ state: 'completed', detection: { checks: [] } }))
+    vi.stubGlobal('fetch', fetch)
+    registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+    const invoke = handle.mock.calls[0][1]
+    authorize.mockReturnValue(false)
+    await expect(invoke({}, 'unlock')).rejects.toThrow('local_preview_unavailable')
+    authorize.mockReturnValue(true)
+    await expect(invoke({}, 'unlock')).resolves.toEqual({
+      state: 'completed',
+      detection: { checks: [] },
+    })
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:36164/internal/execution-session/local-preview/unlock',
+      expect.objectContaining({ method: 'POST', body: '{}' })
+    )
+  }
+)
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
   '等待宿主许可再显示窗口，宿主确认断开后回收窗口',
   async () => {
     vi.useFakeTimers()

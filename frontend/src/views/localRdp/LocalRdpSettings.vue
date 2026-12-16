@@ -2,8 +2,15 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { AimOutlined, DesktopOutlined, ScanOutlined, UserAddOutlined } from '@ant-design/icons-vue'
+import {
+  AimOutlined,
+  DesktopOutlined,
+  ScanOutlined,
+  UnlockOutlined,
+  UserAddOutlined,
+} from '@ant-design/icons-vue'
 import { AppModal, SectionCard, SettingRow } from '@/components/ui'
+import LocalRdpRecovery from './LocalRdpRecovery.vue'
 import type {
   LocalRdpAccount,
   LocalRdpControlMode,
@@ -20,6 +27,8 @@ const mode = computed<LocalRdpMode>(() => state.value?.mode ?? 'desktop-session'
 const detection = ref<LocalRdpDetection>()
 const accounts = ref<LocalRdpAccount[] | null>(null)
 const detecting = ref(false)
+const unlocking = ref(false)
+const unlockOpen = ref(false)
 const scanning = ref(false)
 const switching = ref(false)
 const acting = ref(new Set<string>())
@@ -44,6 +53,15 @@ const channels = computed(() => state.value?.channels ?? [])
 // 通道已连接时 busy 仍为 true；只有空闲通道才表示 busy 来自系统操作或桌面分身。
 const systemBusy = computed(
   () => state.value?.busy === true && channels.value.every(channel => phaseIdle(channel))
+)
+const canUnlock = computed(
+  () =>
+    supported.value &&
+    localMode.value &&
+    !unlocking.value &&
+    !detection.value?.pendingRecovery &&
+    !systemBusy.value &&
+    detection.value?.checks.some(check => check.key === 'wrapper' && check.status === 'warning')
 )
 const phaseIdle = (channel: LocalRdpState['channels'][number]) =>
   channel.phase === 'idle' || channel.phase === 'error'
@@ -138,6 +156,24 @@ async function runAction(kind: 'detect' | 'scan') {
     message.error(errorText(error, text(`${kind}Failed`)))
   } finally {
     busy.value = false
+  }
+}
+async function unlock() {
+  const invoke = window.electronAPI?.localRdp
+  if (!invoke || !canUnlock.value || unlocking.value) return
+  unlocking.value = true
+  try {
+    const outcome = await invoke('unlock')
+    detection.value = outcome.detection
+    if (outcome.state === 'completed') message.success(text('unlockSucceeded'))
+    else if (outcome.state === 'rolled_back') message.warning(text('unlockRolledBack'))
+    else message.warning(text('unlockNeedsRecovery'))
+  } catch (error) {
+    message.error(errorText(error, text('unlockFailed')))
+    await runAction('detect')
+  } finally {
+    unlocking.value = false
+    unlockOpen.value = false
   }
 }
 function accountLabel(item: LocalRdpAccount) {
@@ -250,6 +286,7 @@ watch(
   (active, _, onCleanup) => {
     if (!active || !window.electronAPI?.localRdp) return
     void refreshState()
+    void runAction('detect')
     const timer = setInterval(() => {
       if (!switching.value && !adding.value) void refreshState(false)
     }, 1500)
@@ -300,6 +337,10 @@ watch(
           <template #icon><AimOutlined /></template>
           {{ detecting ? text('detecting') : text('detect') }}
         </a-button>
+        <a-button :disabled="!canUnlock" @click="unlockOpen = true">
+          <template #icon><UnlockOutlined /></template>
+          {{ text('unlock') }}
+        </a-button>
         <a-button :loading="scanning" :disabled="!supported || scanning" @click="runAction('scan')">
           <template #icon><ScanOutlined /></template>
           {{ scanning ? text('scanning') : text('scan') }}
@@ -322,7 +363,25 @@ watch(
           </a-list-item>
         </template>
       </a-list>
+      <LocalRdpRecovery
+        v-if="detection?.pendingRecovery"
+        :recovery="detection.pendingRecovery"
+        :disabled="!supported || !state || state.busy"
+        @updated="detection = $event"
+        @refresh="runAction('detect')"
+      />
     </SettingRow>
+
+    <AppModal
+      v-model:open="unlockOpen"
+      :title="text('unlockTitle')"
+      :ok-text="unlocking ? text('unlocking') : text('unlock')"
+      :submitting="unlocking"
+      :ok-disabled="!canUnlock"
+      @ok="unlock"
+    >
+      <p>{{ text('unlockConfirm') }}</p>
+    </AppModal>
 
     <SettingRow stacked :label="text('scanTitle')">
       <p v-if="accounts === null" class="tool-hint">{{ text('addHint') }}</p>
