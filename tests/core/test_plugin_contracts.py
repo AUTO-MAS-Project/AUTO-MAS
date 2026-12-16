@@ -988,3 +988,194 @@ def use(services: BranchTypeServices) -> None:
 """,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_each_local_module_imports_its_own_same_named_type(tmp_path: Path) -> None:
+    project = tmp_path / "local_dup"
+    package = project / "src" / "local_dup"
+    package.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "local-dup"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:local_dup"]
+""",
+        encoding="utf-8",
+    )
+    (package / "__init__.py").write_text(
+        """
+from .left import LeftPlugin
+from .right import RightPlugin
+
+
+class Combined(LeftPlugin, RightPlugin):
+    provides_services = {"dup.v1.left": "left", "dup.v1.right": "right"}
+
+
+PLUGIN = Combined
+""",
+        encoding="utf-8",
+    )
+    for side in ("left", "right"):
+        (package / f"{side}.py").write_text(
+            f"""
+from __future__ import annotations
+
+
+class Reply:
+    def {side}_only(self) -> str:
+        return "{side}"
+
+
+class {side.title()}Plugin:
+    def {side}(self) -> Reply:
+        return Reply()
+""",
+            encoding="utf-8",
+        )
+    result = generate_contracts(project)
+    pyi = result.contracts[0].pyi_text
+    assert "from .left import Reply" in pyi
+    assert "from .right import Reply as " in pyi
+    compile(pyi, str(result.contracts[0].pyi_path), "exec")
+    write(result)
+    completed = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from local_dup.api import LocalDupServices
+
+
+def use(services: LocalDupServices) -> None:
+    services.require("dup.v1.left")().left_only()
+    services.require("dup.v1.right")().right_only()
+""",
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_nested_forward_reference_is_imported(tmp_path: Path) -> None:
+    project = tmp_path / "nested_ref"
+    package = project / "src" / "nested_ref"
+    package.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "nested-ref"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:nested_ref"]
+""",
+        encoding="utf-8",
+    )
+    (package / "__init__.py").write_text(
+        """
+from .plugin import NestedPlugin
+
+PLUGIN = NestedPlugin
+""",
+        encoding="utf-8",
+    )
+    (package / "plugin.py").write_text(
+        """
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .models import Reply
+
+
+class NestedPlugin:
+    provides_services = {"nested.v1.all": "all"}
+
+    def all(self) -> list["Reply"]:
+        raise NotImplementedError
+""",
+        encoding="utf-8",
+    )
+    (package / "models.py").write_text(
+        """
+class Reply:
+    def kind(self) -> str:
+        return "nested"
+""",
+        encoding="utf-8",
+    )
+    result = generate_contracts(project)
+    pyi = result.contracts[0].pyi_text
+    assert "from .models import Reply" in pyi
+    assert "list[Reply]" in pyi
+    write(result)
+    completed = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from nested_ref.api import NestedRefServices
+
+
+def use(services: NestedRefServices) -> None:
+    [item.kind() for item in services.require("nested.v1.all")()]
+""",
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_package_import_alias_is_preserved(tmp_path: Path) -> None:
+    project = tmp_path / "alias_pkg"
+    package = project / "src" / "alias_pkg"
+    package.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "alias-pkg"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:alias_pkg"]
+""",
+        encoding="utf-8",
+    )
+    (package / "__init__.py").write_text(
+        """
+class Reply:
+    def kind(self) -> str:
+        return "alias"
+
+
+from .plugin import AliasPlugin
+
+PLUGIN = AliasPlugin
+""",
+        encoding="utf-8",
+    )
+    (package / "plugin.py").write_text(
+        """
+from __future__ import annotations
+
+import alias_pkg as types_
+
+
+class AliasPlugin:
+    provides_services = {"alias.v1.get": "get"}
+
+    def get(self) -> types_.Reply:
+        raise NotImplementedError
+""",
+        encoding="utf-8",
+    )
+    result = generate_contracts(project)
+    pyi = result.contracts[0].pyi_text
+    assert "import alias_pkg as types_" in pyi
+    assert "-> types_.Reply: ..." in pyi
+    write(result)
+    completed = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from alias_pkg.api import AliasPkgServices
+
+
+def use(services: AliasPkgServices) -> None:
+    services.require("alias.v1.get")().kind()
+""",
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr

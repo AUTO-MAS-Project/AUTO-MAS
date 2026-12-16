@@ -557,14 +557,35 @@ def _annotation_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
 
 
 def _type_names(node: ast.expr) -> set[str]:
-    """注解里的类型名；顶层字符串按类型表达式解析，兼容前向引用。"""
+    """注解里的类型名；字符串前向引用按类型表达式解析。"""
+    names: set[str] = set()
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         try:
             parsed = ast.parse(node.value, mode="eval").body
         except SyntaxError:
-            return set()
+            return names
         return _type_names(parsed)
-    return {item.id for item in ast.walk(node) if isinstance(item, ast.Name)}
+    if isinstance(node, ast.Name):
+        names.add(node.id)
+    if isinstance(node, ast.Subscript):
+        names.update(_type_names(node.value))
+        if _is_literal(node.value):
+            # Literal 里的字符串是值，不是类型。
+            return names
+        names.update(_type_names(node.slice))
+        return names
+    if isinstance(node, ast.Tuple):
+        for item in node.elts:
+            names.update(_type_names(item))
+        return names
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.expr):
+            names.update(_type_names(child))
+    return names
+
+
+def _is_literal(node: ast.expr) -> bool:
+    return ast.unparse(node).rsplit(".", 1)[-1] == "Literal"
 
 
 _TYPING_PREIMPORTED = {"Any", "Literal", "Protocol", "overload"}
@@ -573,8 +594,9 @@ _TYPING_PREIMPORTED = {"Any", "Literal", "Protocol", "overload"}
 class _RenameNames(ast.NodeTransformer):
     """只改注解里引用的名字；保留其余 AST 结构供 ``ast.unparse``。"""
 
-    def __init__(self, renames: dict[str, str]) -> None:
+    def __init__(self, renames: dict[str, str], *, expand_forward_refs: bool) -> None:
         self.renames = renames
+        self.expand_forward_refs = expand_forward_refs
 
     def visit_Name(self, node: ast.Name) -> ast.expr:
         replacement = self.renames.get(node.id)
@@ -582,24 +604,30 @@ class _RenameNames(ast.NodeTransformer):
             return node
         return ast.copy_location(ast.Name(id=replacement, ctx=node.ctx), node)
 
+    def visit_Constant(self, node: ast.Constant) -> ast.expr:
+        if not self.expand_forward_refs or not isinstance(node.value, str):
+            return node
+        try:
+            parsed = ast.parse(node.value, mode="eval").body
+        except SyntaxError:
+            return node
+        return copy.deepcopy(parsed)
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
+        if _is_literal(node.value):
+            # 保留 Literal 的字符串值，只处理下标外层的名字。
+            node.value = self.visit(node.value)
+            return node
+        return self.generic_visit(node)
+
 
 def _unparse_annotation(
     node: ast.expr, renames: dict[str, str], *, type_position: bool = False
 ) -> str:
-    if type_position and isinstance(node, ast.Constant) and isinstance(node.value, str):
-        # 顶层字符串前向引用：按类型表达式展开后再改名，别名才能落进注解。
-        try:
-            parsed = ast.parse(node.value, mode="eval").body
-        except SyntaxError:
-            return ast.unparse(node)
-        clone = copy.deepcopy(parsed)
-        clone = _RenameNames(renames).visit(clone)
-        ast.fix_missing_locations(clone)
-        return ast.unparse(clone)
-    if not renames:
+    if not type_position and not renames:
         return ast.unparse(node)
     clone = copy.deepcopy(node)
-    clone = _RenameNames(renames).visit(clone)
+    clone = _RenameNames(renames, expand_forward_refs=type_position).visit(clone)
     ast.fix_missing_locations(clone)
     return ast.unparse(clone)
 
@@ -657,7 +685,9 @@ def _module_bindings(source: _PackageSource) -> dict[str, dict[str, _Binding]]:
         for statement in _iter_module_scope(tree.body):
             if isinstance(statement, ast.ClassDef):
                 local_classes.setdefault(statement.name, module)
-                table.setdefault(statement.name, _Binding("local", module))
+                table.setdefault(
+                    statement.name, _Binding("local", module, statement.name)
+                )
             elif isinstance(statement, ast.ImportFrom):
                 if statement.module == "__future__":
                     continue
@@ -687,7 +717,9 @@ def _module_bindings(source: _PackageSource) -> dict[str, dict[str, _Binding]]:
         for statement in tree.body:
             if isinstance(statement, ast.ClassDef):
                 local_classes.setdefault(statement.name, module)
-                bindings[module].setdefault(statement.name, _Binding("local", module))
+                bindings[module].setdefault(
+                    statement.name, _Binding("local", module, statement.name)
+                )
     return bindings
 
 
@@ -715,11 +747,7 @@ def _plan_imports(
             if binding is None:
                 owner = local_classes.get(name)
                 if owner is not None:
-                    binding = (
-                        _Binding("local", module)
-                        if owner == module
-                        else _Binding("local", owner, name)
-                    )
+                    binding = _Binding("local", owner, name)
             if binding is None:
                 warnings.append(f"{module}: 无法解析注解类型 {name}")
                 continue
@@ -775,9 +803,7 @@ def _import_line(binding: _Binding, alias: str, import_name: str) -> str | None:
             )
         return f"from {binding.module} import {name}{' as ' + bound if bound != name else ''}"
     if binding.kind == "module":
-        if binding.module == import_name:
-            return f"import {binding.module}"
-        return f"import {binding.module}{suffix}"
+        return f"import {binding.module}{suffix if alias != binding.module else ''}"
     # local class 从声明模块导入：api.pyi 是另一个文件，不能靠原模块可见性。
     name = binding.attr or alias
     suffix = f" as {alias}" if alias != name else ""
