@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { activeManifest } from './operationHandoffService'
 import { StartupHandoff } from './startupHandoff'
+import { StartupPluginPreview } from './startupPluginPreview'
 import {
   digest,
   newOperation,
@@ -50,6 +51,7 @@ let root: string
 let config: string
 let file: string
 let service: StartupHandoff
+let preview: StartupPluginPreview
 let actions: string[]
 let current: { version: string; commit: string }
 let lastId: string
@@ -273,11 +275,14 @@ beforeEach(async () => {
     if (existsSync(file)) expect(active().stage).toBe('completed')
     actions.push('activate')
   })
-  service = new StartupHandoff(
-    { mode: 'managed', appRoot: root, dataRoot: root, runtimePath: 'runtime.exe' },
-    backend,
-    boundary.confirm
-  )
+  const launch = {
+    mode: 'managed',
+    appRoot: root,
+    dataRoot: root,
+    runtimePath: 'runtime.exe',
+  } as const
+  service = new StartupHandoff(launch, backend, boundary.confirm)
+  preview = new StartupPluginPreview(() => launch)
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
@@ -401,6 +406,35 @@ it('换入失败停在修复页，重启按磁盘结果续做，不重复换入�
   expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: true })
   expect(actions.filter(action => action === 'swap')).toHaveLength(2)
   expect(lastId).toBe(op.operationId)
+})
+
+it('换入中断后撤包查询失败，只能重试原方案', async () => {
+  const op = await pendingUpgrade()
+  swapFailed = true
+  expect((await service.run(version, origin, vi.fn())).success).toBe(false)
+  boundary.query.mockResolvedValueOnce({ code: 'YANK_QUERY_INCOMPLETE', message: '撤包未查清' })
+  expect(await service.run(version, origin, vi.fn())).toMatchObject({
+    runtimeFailure: { conflictReport: { outcome: 'query_incomplete', retryOnly: true } },
+  })
+  const snapshot = readFileSync(file)
+  await expect(preview.preview(op.operationId)).resolves.toBeUndefined()
+  await expect(
+    service.run(version, origin, vi.fn(), {
+      operationId: op.operationId,
+      uninstalls: ['test'],
+      resolved: [],
+    })
+  ).rejects.toThrow('修复记录已变化')
+  expect(readFileSync(file)).toEqual(snapshot)
+
+  swapFailed = false
+  expect((await service.run(version, origin, vi.fn())).success).toBe(true)
+  expect(lastId).toBe(op.operationId)
+  expect(actions).not.toContain('solve')
+  const archived = readJson<StartupOperation>(
+    join(dirname(file), 'history', op.operationId + '.json')
+  )
+  expect(archived?.userDecisions.confirmedUninstalls).toEqual(op.userDecisions.confirmedUninstalls)
 })
 
 it('整包启动失败只还原数据，保留失败阶段和成功版本，修复重试不重复还原', async () => {
@@ -578,6 +612,38 @@ it('首次安装先取得完整预置，业务就绪后才记录版本并放行�
   expect(actions.slice(-2)).toEqual(['activate', 'settle'])
   expect(actions).not.toContain('baseline-digest')
   expect(existsSync(file)).toBe(false)
+})
+
+it('首装业务失败转为修复后，预检和正式重试使用相同的预置插件', async () => {
+  backend.startForHandoff.mockResolvedValueOnce({
+    success: false,
+    businessFailure: {
+      stage: 'plugin_load',
+      code: 'BUSINESS_REQUIRED_PLUGIN_MISSING',
+      message: '缺包',
+    },
+  })
+  expect((await service.run(version, undefined, vi.fn())).success).toBe(false)
+  current = { version, commit }
+  boundary.query.mockResolvedValueOnce({ code: 'YANK_QUERY_INCOMPLETE', message: '撤包未查清' })
+  expect((await service.run(version, undefined, vi.fn())).success).toBe(false)
+  expect(active().kind).toBe('existing_install_repair')
+
+  boundary.query.mockClear()
+  boundary.input.mockClear()
+  await preview.preview(active().operationId)
+  expect((await service.run(version, undefined, vi.fn())).success).toBe(true)
+  expect(boundary.input).toHaveBeenCalledTimes(2)
+  for (const [, request] of boundary.input.mock.calls) {
+    expect(request).toMatchObject({
+      operationKind: 'existing_install_repair',
+      includePresets: true,
+      catalog: { presets: [{ packageName: 'auto-mas-test' }] },
+    })
+  }
+  expect(boundary.query.mock.calls[0][2].catalogTarget).toEqual(
+    boundary.query.mock.calls[1][2].catalogTarget
+  )
 })
 
 it('缺预置或撤包不明时停在离线修复，重试保留原区间与已经确认的排除项', async () => {

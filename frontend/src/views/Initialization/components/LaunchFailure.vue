@@ -13,7 +13,7 @@
         :request-preview="repairPreview && !repairUnsupported ? previewRepair : undefined"
         :busy="previewing || updating"
         :allow-empty-retry="canRetryQuery"
-        @selection-change="selectionChanged = true"
+        @selection-change="selection = $event"
         :changes="repairPreview && 'changes' in repairPreview ? repairPreview.changes : undefined"
       />
       <p v-else-if="message" class="failure-message">{{ message }}</p>
@@ -43,13 +43,7 @@
           :disabled="(updating || previewing) && action.kind !== 'open-log'"
           @click="runAction(action.kind)"
         >
-          {{
-            t(
-              action.kind === 'retry' && repairPreview && 'changes' in repairPreview
-                ? 'bootstrap.comp.confirm'
-                : action.labelKey
-            )
-          }}
+          {{ t(action.kind === 'retry' && retryPlan ? 'bootstrap.comp.confirm' : action.labelKey) }}
         </a-button>
         <a-button
           v-if="runtimeMode === 'managed' && canUpdateRuntime"
@@ -125,7 +119,9 @@ import { useI18n } from 'vue-i18n'
 import { message as feedback } from 'ant-design-vue'
 import { FileZipOutlined, TeamOutlined } from '@ant-design/icons-vue'
 import { useLogExport } from '@/composables/useLogExport'
-import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
+import PluginConflictPanel, {
+  type UninstallSelection,
+} from '@/components/app/PluginConflictPanel.vue'
 import { canPreviewStartup } from '../../../../electron/services/runtime/pluginConflictReport'
 import type {
   OnlinePluginPreview,
@@ -188,14 +184,21 @@ const repairUnsupported = computed(
 )
 const previewing = ref(false)
 const previewMessage = ref('')
-const selectionChanged = ref(false)
+const selection = ref<UninstallSelection>('empty')
+const retryPlan = computed(() => {
+  const preview = repairPreview.value
+  return selection.value === 'matched' && preview && 'changes' in preview ? preview : undefined
+})
 let disposed = false
 const visibleReport = computed(
   () => lastSolveReport.value ?? storedReport.value ?? props.conflictReport
 )
 const canRetryQuery = computed(() => {
   const result = repairPreview.value
-  if (!result) return storedReport.value?.outcome === 'query_incomplete'
+  if (!result)
+    return (
+      storedReport.value?.outcome === 'query_incomplete' && canPreviewStartup(storedReport.value)
+    )
   return 'report' in result && result.report?.outcome === 'query_incomplete'
 })
 const availableActions = computed(() =>
@@ -204,16 +207,15 @@ const availableActions = computed(() =>
         action =>
           action.kind === 'open-log' ||
           (action.kind === 'retry' &&
-            !selectionChanged.value &&
-            (storedReport.value?.outcome !== 'unsolvable' ||
-              (repairPreview.value && 'changes' in repairPreview.value)))
+            (retryPlan.value ||
+              (selection.value === 'empty' && storedReport.value?.outcome !== 'unsolvable')))
       )
     : props.failureActions
 )
 const exitRepair = () => window.electronAPI.appQuit()
 function runAction(kind: FailureActionKind) {
-  const preview = repairPreview.value
-  if (kind === 'retry' && preview && 'changes' in preview && !selectionChanged.value) {
+  const preview = retryPlan.value
+  if (kind === 'retry' && preview) {
     emit('action', kind, {
       operationId: preview.operationId,
       uninstalls: [...preview.changes.uninstalls],
@@ -261,10 +263,13 @@ async function previewRepair(uninstalls?: string[]) {
   try {
     const api = window.electronAPI
     const operationId = storedReport.value?.operationId
+    // 新预检即使中断，也不能继续确认上一轮的结果。
+    const previous = repairPreview.value
+    if (previous && 'changes' in previous)
+      repairPreview.value = { operationId: previous.operationId, choices: previous.choices }
     const result = await api.pluginStartupPreview?.(operationId, uninstalls)
     if (disposed || !result) return
     repairPreview.value = result
-    if ('changes' in result) selectionChanged.value = false
     if ('availability' in result) {
       previewMessage.value = t('bootstrap.pluginConflict.runtimeUnsupported')
     } else if ('report' in result && result.report) {

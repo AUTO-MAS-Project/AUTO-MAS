@@ -122,6 +122,7 @@ export async function readStartupRepair(appRoot: string) {
   const recovery = evidence.recoveryResult
   const report: PluginConflictReport = {
     operationId: manifest.operationId,
+    retryOnly: manifest.stage === 'swapping',
     stage: evidence.failedStage,
     code: evidence.code,
     startupOutcome: outcome,

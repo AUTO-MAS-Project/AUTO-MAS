@@ -298,6 +298,31 @@ async function verify(client: RuntimeClient, op: StartupOperation, staged?: stri
   return data.wheels
 }
 
+// 首装业务启动失败会转为修复，首次成功前仍要包含全部预置插件。
+export function startupReleasePlan(
+  kind: StartupOperation['kind'],
+  target: Pick<
+    StartupOperation['target'],
+    'appVersion' | 'originAppVersion' | 'lastSuccessfulAppVersion'
+  >,
+  appRoot?: string
+) {
+  const first = kind === 'first_run'
+  const originAppVersion = target.originAppVersion ?? undefined
+  const upgrade =
+    kind === 'full_upgrade' || (!!originAppVersion && originAppVersion !== target.appVersion)
+  const includePresets = first || (!target.lastSuccessfulAppVersion && !originAppVersion)
+  const catalogTarget =
+    includePresets || upgrade
+      ? {
+          appVersion: target.appVersion,
+          originAppVersion,
+          manifest: appRoot ? join(appRoot, 'resources/preset/version-plugins.json') : undefined,
+        }
+      : undefined
+  return { first, upgrade, includePresets, catalogTarget }
+}
+
 async function inspectStartupSource(
   config: RuntimeLaunchConfig,
   client: RuntimeClient,
@@ -308,11 +333,12 @@ async function inspectStartupSource(
 ) {
   const { appRoot } = config
   const { target, kind, operationId } = op
-  const first = kind === 'first_run'
+  const { first, upgrade, includePresets, catalogTarget } = startupReleasePlan(
+    kind,
+    target,
+    release ? appRoot : undefined
+  )
   const hot = kind === 'same_sdk_hot_update'
-  const upgrade =
-    kind === 'full_upgrade' ||
-    (!!target.originAppVersion && target.originAppVersion !== target.appVersion)
   const dir = 'runtime/candidates/' + operationId
   const staging = join(appRoot, dir)
   const current = first
@@ -380,20 +406,8 @@ async function inspectStartupSource(
       '目标后端缺少启动检查能力，请更新完整安装包'
     )
   progress('正在核对发行清单和插件撤包状态')
-  const needPresets = first || (!target.lastSuccessfulAppVersion && !target.originAppVersion)
-  const metadata = await queryStartupRelease(
-    source,
-    op,
-    signal,
-    needPresets || upgrade
-      ? {
-          appVersion: target.appVersion,
-          originAppVersion: target.originAppVersion ?? undefined,
-          manifest: release ? join(appRoot, 'resources/preset/version-plugins.json') : undefined,
-        }
-      : undefined
-  )
-  return { source, current, staged, metadata, needPresets, first, upgrade, hot }
+  const metadata = await queryStartupRelease(source, op, signal, catalogTarget)
+  return { source, current, staged, metadata, includePresets, first, upgrade, hot }
 }
 
 export async function prepareStartupCandidate(
@@ -424,7 +438,8 @@ export async function prepareStartupCandidate(
   ])
   if (environment.status === 'rejected') throw environment.reason
   if (inspection.status === 'rejected') throw inspection.reason
-  const { source, current, staged, metadata, needPresets, first, upgrade, hot } = inspection.value
+  const { source, current, staged, metadata, includePresets, first, upgrade, hot } =
+    inspection.value
   const currentDigest = environment.value
   // T02 已读取全部现装发行插件。健康复用不需要构造 T06 输入或分配操作号。
   const matchesBaseline =
@@ -466,7 +481,7 @@ export async function prepareStartupCandidate(
       {
         operationId,
         operationKind: kind,
-        includePresets: needPresets,
+        includePresets,
         target: {
           appVersion: target.appVersion,
           originAppVersion: target.originAppVersion,

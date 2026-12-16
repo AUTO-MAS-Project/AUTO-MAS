@@ -35,6 +35,8 @@ export interface PluginConflictRow {
 
 export interface PluginConflictReport {
   operationId?: string
+  /** 目录换入尚未确认，只允许续做原方案。 */
+  retryOnly?: boolean
   recovery?:
     | 'not_needed'
     | 'restored_previous'
@@ -75,6 +77,7 @@ export type OnlinePluginPreview =
 export type StartupPlan = Extract<OnlinePluginPreview, { changes: unknown }>
 
 export function canPreviewStartup(report: PluginConflictReport) {
+  if (report.retryOnly) return false
   return (
     report.outcome === 'unsolvable' ||
     report.outcome === 'query_incomplete' ||

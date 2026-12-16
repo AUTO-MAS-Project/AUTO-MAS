@@ -146,7 +146,8 @@ const props = withDefaults(
   }
 )
 
-const emit = defineEmits<{ 'selection-change': [] }>()
+export type UninstallSelection = 'empty' | 'pending' | 'matched'
+const emit = defineEmits<{ 'selection-change': [selection: UninstallSelection] }>()
 const { t, te } = useI18n()
 const selected = ref<string[]>([])
 const selectionEdited = ref(false)
@@ -157,13 +158,16 @@ const currentChanges = computed(() => {
     ? changes
     : undefined
 })
+watch(
+  () => (currentChanges.value ? 'matched' : selected.value.length ? 'pending' : 'empty'),
+  selection => emit('selection-change', selection)
+)
 const pendingUninstalls = computed(() =>
   props.uninstallChoices.filter(choice =>
     currentChanges.value?.uninstalls.includes(choice.pluginName)
   )
 )
 function selectUninstall(pluginName: string, checked: boolean) {
-  emit('selection-change')
   selectionEdited.value = true
   selected.value = checked
     ? [...selected.value, pluginName]

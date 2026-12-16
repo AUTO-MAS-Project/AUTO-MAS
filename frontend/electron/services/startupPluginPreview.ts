@@ -1,4 +1,4 @@
-import { startupSource } from './startupCandidate'
+import { startupReleasePlan, startupSource } from './startupCandidate'
 import { canPreviewStartup } from './runtime/pluginConflictReport'
 import { lstat, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -167,10 +167,20 @@ export class StartupPluginPreview {
       ? undefined
       : await readPreviousSolverInput(config.appRoot, operationId)
     const origin = typeof target.originAppVersion === 'string' ? target.originAppVersion : undefined
-    const catalogNeeded =
-      kind === 'first_run' ||
-      kind === 'full_upgrade' ||
-      (kind === 'existing_install_repair' && !!origin)
+    const { includePresets, catalogTarget } = restored
+      ? { includePresets: false, catalogTarget: undefined }
+      : startupReleasePlan(
+          kind,
+          {
+            appVersion: target.appVersion,
+            originAppVersion: origin,
+            lastSuccessfulAppVersion:
+              typeof target.lastSuccessfulAppVersion === 'string'
+                ? target.lastSuccessfulAppVersion
+                : undefined,
+          },
+          config.appRoot
+        )
     const current = AbortSignal.any([signal, AbortSignal.timeout(210_000)])
     const client =
       rerun && config.runtimePath
@@ -198,17 +208,7 @@ export class StartupPluginPreview {
         source,
         session.release,
         {
-          catalogTarget: catalogNeeded
-            ? {
-                appVersion: target.appVersion,
-                originAppVersion: origin,
-                manifest: join(
-                  source.stagedSourceRoot ?? source.repoRoot,
-                  'res',
-                  'version-plugins.json'
-                ),
-              }
-            : undefined,
+          catalogTarget,
           checkYanks: rerun,
         },
         current
@@ -247,6 +247,7 @@ export class StartupPluginPreview {
         source,
         {
           operationKind: kind,
+          includePresets,
           operationId: attemptId,
           target: {
             appVersion: target.appVersion,

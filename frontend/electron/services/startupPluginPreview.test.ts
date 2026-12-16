@@ -235,6 +235,8 @@ it.each(['online_plugin_batch', 'same_sdk_hot_update'])(
     })
     const [source, request] = boundary.read.mock.calls[0]
     expect(source.stagedSourceRoot).toBeUndefined()
+    expect(boundary.release.mock.calls[0][2].catalogTarget).toBeUndefined()
+    expect(request.includePresets).toBe(false)
     expect(request).toMatchObject({
       operationKind: 'existing_install_repair',
       target: {

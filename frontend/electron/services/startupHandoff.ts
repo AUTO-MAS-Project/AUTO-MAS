@@ -277,6 +277,7 @@ export class StartupHandoff {
       if (
         retry &&
         (!active ||
+          active.stage === 'swapping' ||
           retry.operationId !== active.operationId ||
           active.status !== 'needs_repair' ||
           !Array.isArray(retry.uninstalls) ||
