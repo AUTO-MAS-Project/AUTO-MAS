@@ -37,13 +37,19 @@ def source_core_version(repo_root: Path, *, commit: str | None = None) -> Versio
 
     try:
         document = tomllib.loads(read(CORE_PROJECT).decode("utf-8"))
-        version = document["project"].get("version")
-        if isinstance(version, str):
+        project = document["project"]
+        version = project.get("version")
+        fields = project.get("dynamic", [])
+        if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
+            raise ValueError("无效的 project.dynamic 声明")
+        if isinstance(version, str) and "version" not in fields:
             return Version(version)
         # 兼容即将移除：仅供仍受支持的旧发行源码核验身份，不从主程序版本补猜。
         dynamic = document.get("tool", {}).get("setuptools", {}).get("dynamic", {})
         if (
-            dynamic.get("version", {}).get("attr")
+            version is None
+            and "version" in fields
+            and dynamic.get("version", {}).get("attr")
             == "auto_mas_core._version.__version__"
         ):
             relative = CORE_PROJECT.parent / "src/auto_mas_core/_version.py"

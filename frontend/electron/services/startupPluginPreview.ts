@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { lstat, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { readUpdateTargetDependencies } from './appUpdateService'
@@ -152,13 +153,16 @@ export class StartupPluginPreview {
       ({ operationId, choices: [], availability: 'runtime_unsupported' }) as const
     if (rerun && !config.runtimePath) return unsupported()
 
-    const python = resolveSolverPython(config)
-    const candidate = manifest.candidate as Record<string, unknown> | null
     const staged = `runtime/candidates/${operationId}/repo`
+    const stagedSourceRoot = join(config.appRoot, staged)
+    const python = resolveSolverPython(
+      kind === 'first_run' && existsSync(stagedSourceRoot)
+        ? { ...config, appRoot: dirname(stagedSourceRoot) }
+        : config
+    )
     const source = {
       ...python,
-      stagedSourceRoot:
-        candidate?.stagedSourceDir === staged ? join(config.appRoot, staged) : undefined,
+      stagedSourceRoot: existsSync(stagedSourceRoot) ? stagedSourceRoot : undefined,
     }
     const attemptId = createCommandId()
     const previous = await readPreviousSolverInput(config.appRoot, operationId)

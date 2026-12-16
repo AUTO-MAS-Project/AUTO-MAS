@@ -74,6 +74,15 @@ async function listProcesses(): Promise<UpdateProcess[]> {
   return records
 }
 
+export async function isOperationOwnerAlive(owner: { pid: number; startedAt: string }) {
+  if (owner.pid === process.pid || process.platform !== 'win32') return false
+  const processInfo = (await listProcesses()).find(item => item.pid === owner.pid)
+  return (
+    !!processInfo &&
+    (!processInfo.started || Date.parse(processInfo.started) <= Date.parse(owner.startedAt))
+  )
+}
+
 function validIdentity(value: unknown): value is ProcessIdentity {
   // 校验落盘的进程身份；缺失启动时间意味着身份未确认，恢复时采取保留策略。
   if (!value || typeof value !== 'object') return false

@@ -11,9 +11,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
+from .runtime.core_version import CoreMetadataError, source_core_version
 from .runtime.solver_input import (
     SolverInputError,
     SolverInputRequest,
@@ -154,15 +156,25 @@ def main(argv: list[str] | None = None) -> int:
             payload["target"] = target
 
         request = SolverInputRequest.model_validate(payload)
+        repo_root = args.repo_root or Path(__file__).resolve().parents[2]
         result = build_offline_solver_input(
             request,
             data_root=args.data_root,
-            repo_root=args.repo_root or Path(__file__).resolve().parents[2],
+            repo_root=repo_root,
             staged_source_root=args.staged_source,
             target_core_site=args.target_core_site,
             plugins_site_dir=args.plugins_site,
             host_site_dirs=args.host_site,
         )
+        # 与在线入口一致。换入前的 SDK 取自实际运行只读查询的环境。
+        try:
+            result["baselineSdkVersion"] = version("auto-mas-core")
+        except PackageNotFoundError:
+            # Runtime 的虚拟 workspace 不一定安装 Core dist-info。基线只读现役源码。
+            try:
+                result["baselineSdkVersion"] = str(source_core_version(repo_root))
+            except CoreMetadataError:
+                result["baselineSdkVersion"] = None
     except SolverInputError as exc:
         result = {"status": "error", **exc.detail()}
     except (OSError, ValueError, TypeError) as exc:

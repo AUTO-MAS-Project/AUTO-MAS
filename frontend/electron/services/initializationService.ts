@@ -22,6 +22,10 @@ import {
 // 导入日志服务
 import { getLogger } from './logger'
 import { installBlockMessage } from './installGuard'
+import { checkStartupVersion } from './installedRelease'
+import { StartupHandoff } from './startupHandoff'
+import { hasStartupOperation } from './startupOperation'
+import type { StartupRetry } from './runtime/pluginConflictReport'
 import { canRetryStartup } from './startupRecovery'
 import { localStartupAttempt, inStartupOperation } from './startupHardware/monitor'
 const logger = getLogger('初始化服务')
@@ -101,6 +105,8 @@ export class InitializationService {
   }
 
   private desktopStartup: Promise<InitializationResult> | null = null
+  private handoff?: StartupHandoff
+  private startupPreferences?: { version: string; initializedVersion?: string; autoUpdate: boolean }
   private startupInstallBlock: string | null = null
   private desktopState: {
     runtimeMode: RuntimeLaunchMode
@@ -118,14 +124,18 @@ export class InitializationService {
   /** 进程拥有启动任务；晚到的窗口读取快照并接回同一结果，包括失败。 */
   startDesktopStartup(
     preferences: { version: string; initializedVersion?: string; autoUpdate: boolean },
-    onProgress?: InitializationProgressCallback
+    onProgress?: InitializationProgressCallback,
+    retry?: StartupRetry
   ): Promise<InitializationResult> {
     if (!this.ownsBackend) return Promise.resolve({ success: true, completedStages: [] })
     if (this.desktopStartup) return this.desktopStartup
-    const runtimeMode = resolveRuntimeLaunchConfig(this.appRoot).mode
+    this.startupPreferences = preferences
+    const config = resolveRuntimeLaunchConfig(this.appRoot)
+    const runtimeMode = config.mode
+    const takeover = runtimeMode === 'managed' && hasStartupOperation(config.appRoot)
     const fullInitialization =
       runtimeMode === 'managed' &&
-      (preferences.autoUpdate || preferences.initializedVersion !== preferences.version)
+      (takeover || preferences.autoUpdate || preferences.initializedVersion !== preferences.version)
     this.desktopState = {
       runtimeMode,
       flowKind: fullInitialization
@@ -149,6 +159,42 @@ export class InitializationService {
     this.desktopStartup = Promise.resolve()
       .then(async () => {
         if (this.closing) return this.cancelledStartup()
+        if (runtimeMode === 'managed') {
+          try {
+            checkStartupVersion(preferences.version, preferences.initializedVersion)
+            if (takeover) {
+              const handoff = new StartupHandoff(config, this.backendService)
+              this.handoff = handoff
+              const progress = (message: string) =>
+                publish({
+                  stage: 'dependency',
+                  stageIndex: INITIALIZATION_STAGE_INDEX.dependency,
+                  totalStages: 7,
+                  progress: 0,
+                  indeterminate: true,
+                  status: 'running',
+                  message,
+                })
+              const startedAt = performance.now()
+              const result = await inStartupOperation(() =>
+                handoff.run(preferences.version, preferences.initializedVersion, progress, retry)
+              )
+              state.attempts.push({ attempt: 1, durationMs: performance.now() - startedAt, result })
+              if (result.code === 'OPERATION_CANCELLED') await handoff.discardPending()
+              return result
+            }
+          } catch (error) {
+            this.startupInstallBlock = error instanceof Error ? error.message : String(error)
+            return {
+              success: false,
+              completedStages: [],
+              failedStage: 'python',
+              code: 'STARTUP_BLOCKED',
+              error: this.startupInstallBlock,
+              retryable: true,
+            }
+          }
+        }
         if (fullInitialization && preferences.version !== preferences.initializedVersion) {
           this.startupInstallBlock = await installBlockMessage(undefined, preferences)
           if (this.closing) return this.cancelledStartup()
@@ -242,8 +288,23 @@ export class InitializationService {
     return this.desktopStartup
   }
 
+  retryDesktopStartup(retry?: StartupRetry, onProgress?: InitializationProgressCallback) {
+    if (!this.startupPreferences || !this.managedHandoff)
+      throw new Error('当前没有可重试的启动操作')
+    if (this.desktopState?.state === 'running' || this.backendService.getStatus().isRunning)
+      return this.desktopStartup ?? Promise.resolve({ success: true, completedStages: ['backend'] })
+    this.resetDesktopStartup()
+    this.startupInstallBlock = null
+    return this.startDesktopStartup(this.startupPreferences, onProgress, retry)
+  }
+
+  get managedHandoff() {
+    return !!this.handoff || !!this.startupInstallBlock
+  }
+
   /** 失败页沿用启动时的安装拒绝原因，放行前仍要检查当前安装标记。 */
   async runtimeUpdateBlockMessage(): Promise<string | null> {
+    if (this.handoff) return installBlockMessage()
     return this.startupInstallBlock ?? installBlockMessage()
   }
 
@@ -287,6 +348,7 @@ export class InitializationService {
     this.shutdownRequested ||= shutdown
     if (this.stopFlight) return this.stopFlight
     this.closing = true
+    this.handoff?.cancel()
     const deadline = Date.now() + RUNTIME_STOP_TIMEOUT_MS + RUNTIME_KILL_WAIT_MS
     this.stopFlight = (async () => {
       const [result] = await Promise.all([
@@ -299,6 +361,7 @@ export class InitializationService {
         Math.max(0, deadline - Date.now())
       )
       if (!settled) throw new Error('无法确认运行环境操作已结束，请重试退出。')
+      await this.handoff?.discardPending()
       this.desktopStartup = null
       this.desktopState = null
       this.runtimeService = null
@@ -554,6 +617,13 @@ export class InitializationService {
     onProgress?: InitializationProgressCallback,
     mode: RuntimeRetryMode = 'auto'
   ): Promise<RuntimeStageOutcome> {
+    if (this.managedHandoff)
+      return {
+        success: false,
+        code: 'STARTUP_BLOCKED',
+        error: '请重试完整启动检查，不能单独修改受管环境。',
+        retryable: true,
+      }
     const runtimeService = this.getRuntimeService()
 
     return runtimeService.retryStage(stage, this.forwardRuntimeProgress(onProgress, 7), mode)

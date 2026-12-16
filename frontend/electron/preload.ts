@@ -459,7 +459,10 @@ const electronAPI = {
     ipcRenderer.invoke('initialize', targetBranch, startBackend),
 
   // 后端服务管理（startBackend/stopBackend 与 backendStart 两套命名都有渲染进程在用，先都保留）
-  backendStart: (retry?: boolean) => ipcRenderer.invoke('backend-start', retry),
+  backendStart: (
+    retry?: boolean,
+    repair?: import('./services/runtime/pluginConflictReport').StartupRetry
+  ) => ipcRenderer.invoke('backend-start', retry, repair),
   backendRestart: (reason?: 'manual' | 'recovery' | 'update') =>
     ipcRenderer.invoke('backend-restart', reason),
   backendStatus: () => ipcRenderer.invoke('backend-status'),

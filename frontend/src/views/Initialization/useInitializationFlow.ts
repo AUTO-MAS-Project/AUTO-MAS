@@ -25,6 +25,7 @@ import type {
   RuntimeInitMode,
 } from '@/types/electron'
 import type { LaunchStep } from '@/types/launch'
+import type { StartupRetry } from '../../../electron/services/runtime/pluginConflictReport'
 import type {
   FailureAction,
   FailureActionKind,
@@ -55,6 +56,7 @@ export function useInitializationFlow() {
     progressIndeterminate: boolean
     failureActions: FailureAction[]
     failureNotice: FailureNoticeKind | null
+    startupBlocked?: boolean
     failureLogs: string
     conflictReport?: NonNullable<RuntimeFailureFields['runtimeFailure']>['conflictReport']
     failureLogPath: string
@@ -232,7 +234,7 @@ export function useInitializationFlow() {
       doctorChecks: state.doctorChecks,
       doctorRunning: state.doctorRunning,
       runtimeMode: runtimeMode.value,
-      showSkipButton: step.canSkip,
+      showSkipButton: step.canSkip && !state.startupBlocked,
     }
   })
 
@@ -321,6 +323,8 @@ export function useInitializationFlow() {
     state.failureNotice = plan.notice
     state.failureLogs = failure.logs ?? ''
     state.conflictReport = failure.runtimeFailure?.conflictReport
+    state.startupBlocked =
+      failure.code === 'STARTUP_BLOCKED' || !!state.conflictReport?.startupOutcome
     state.failureLogPath = failure.logPath ?? ''
     state.doctorChecks = null
     state.doctorRunning = false
@@ -631,7 +635,7 @@ export function useInitializationFlow() {
     )
   }
 
-  async function handleFailureAction(kind: FailureActionKind) {
+  async function handleFailureAction(kind: FailureActionKind, repair?: StartupRetry) {
     recordRecoveryAction(kind)
     const state = currentState.value
 
@@ -651,6 +655,25 @@ export function useInitializationFlow() {
         await runRuntimeDoctor(state)
         return
       case 'retry':
+        if (state.startupBlocked) {
+          ensureAnalyticsAttempt()
+          resetRuntimeInitializationState()
+          stepStates.value.python.status = 'processing'
+          try {
+            const result = await window.electronAPI.backendStart(true, repair)
+            if (!result.success) {
+              const step = result.runtimeFailure?.conflictReport ? 'backend' : 'python'
+              currentStepIndex.value = steps.findIndex(item => item.key === step)
+              markStepFailed(step, result.error || t('bootstrap.init.msg.initFailed'), result)
+              return
+            }
+            markStepsBefore(steps.length - 1)
+            currentStepIndex.value = steps.length - 1
+          } catch (error) {
+            markStepFailed('python', String(error), { code: 'STARTUP_BLOCKED' })
+          }
+          return
+        }
         await handleRetry(false)
         return
       case 'rebuild-environment':

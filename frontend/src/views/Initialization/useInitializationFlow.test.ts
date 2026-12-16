@@ -67,6 +67,42 @@ afterEach(() => {
 })
 
 describe('managed recovery routing', () => {
+  it('离线修复重试把预览选择交还主进程，失败时仍停在修复页', async () => {
+    const api = window.electronAPI
+    const report = {
+      operationId: 'same-op',
+      startupOutcome: 'unsolvable',
+      outcome: 'unsolvable',
+      message: '无解',
+      retryable: false,
+      stage: 'candidate.solve',
+      conflicts: [],
+    } as const
+    api.desktopStartupStatus = vi.fn().mockResolvedValue({
+      runtimeMode: 'managed',
+      flowKind: 'update',
+      fullInitialization: true,
+      state: 'failed',
+      progress: [],
+    })
+    api.waitDesktopStartup = vi.fn().mockResolvedValue({
+      success: false,
+      failedStage: 'backend',
+      runtimeFailure: { conflictReport: report },
+    })
+    api.backendStart = vi.fn().mockResolvedValue({
+      success: false,
+      runtimeFailure: { conflictReport: { ...report, stage: 'candidate.verify' } },
+    })
+    await initialize()
+    const selection = { operationId: report.operationId, uninstalls: ['example'] }
+    await flow.handleFailureAction('retry', selection)
+    expect(api.backendStart).toHaveBeenCalledWith(true, selection)
+    expect(flow.hasFailed.value).toBe(true)
+    expect(flow.failureProps.value.conflictReport?.stage).toBe('candidate.verify')
+    expect(flow.failureProps.value.showSkipButton).toBe(false)
+  })
+
   describe.each(['dependency-restore', 'missing-runtime'] as const)('%s', scenario => {
     it('shows the actual failed stage when dependency recovery has to restore program files', async () => {
       const api = window.electronAPI

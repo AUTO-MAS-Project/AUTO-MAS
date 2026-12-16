@@ -1,6 +1,12 @@
 import type { RuntimeResultEvent } from './protocol'
 
+export interface StartupRetry {
+  operationId: string
+  uninstalls: string[]
+}
+
 export interface ConflictPlugin {
+  action?: string
   pluginName: string
   packageName: string
   displayName: string

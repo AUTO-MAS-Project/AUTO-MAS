@@ -183,6 +183,7 @@ export interface ReleaseMetadata {
   catalog?: Record<string, unknown>
   excludedVersions: Record<string, string[]>
   yanksChecked?: boolean
+  yanksStatus?: 'ok' | 'yanked' | 'incomplete'
 }
 
 function releaseQuery(
@@ -226,7 +227,7 @@ export async function readReleaseMetadata(
   state: ReleaseMetadata,
   options: {
     catalogTarget?: { appVersion: string; originAppVersion?: string; manifest?: string }
-    requestedInstalls?: readonly PluginPreviewTarget[]
+    requestedInstalls?: readonly Pick<PluginPreviewTarget, 'packageName' | 'version'>[]
     checkYanks: boolean
   },
   signal: AbortSignal
@@ -274,8 +275,20 @@ export async function readReleaseMetadata(
           ...new Set([...(state.excludedVersions[name] ?? []), ...versions]),
         ]
     }
-    if (yanks?.status !== 'ok' && yanks?.status !== 'yanked')
+    if (
+      (yanks?.status !== 'ok' && yanks?.status !== 'yanked') ||
+      !excluded ||
+      typeof excluded !== 'object' ||
+      Array.isArray(excluded) ||
+      !Object.values(excluded).every(
+        versions => Array.isArray(versions) && versions.every(v => typeof v === 'string')
+      ) ||
+      (yanks.status === 'yanked' && !Object.keys(excluded).length)
+    ) {
+      state.yanksStatus = 'incomplete'
       return previewError('YANK_QUERY_INCOMPLETE', '未能查清插件撤包状态，请重试', true)
+    }
+    state.yanksStatus = yanks.status
     state.yanksChecked = true
   }
 }

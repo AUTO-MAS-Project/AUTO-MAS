@@ -132,6 +132,7 @@ const props = withDefaults(
   { uninstallChoices: () => [], requestPreview: undefined, busy: false, changes: undefined }
 )
 
+const emit = defineEmits<{ 'selection-change': [] }>()
 const { t, te } = useI18n()
 const selected = ref<string[]>([])
 const selectionEdited = ref(false)
@@ -148,6 +149,7 @@ const pendingUninstalls = computed(() =>
   )
 )
 function selectUninstall(pluginName: string, checked: boolean) {
+  emit('selection-change')
   selectionEdited.value = true
   selected.value = checked
     ? [...selected.value, pluginName]
@@ -178,10 +180,12 @@ watch(
 )
 
 const title = computed(() => t(`bootstrap.pluginConflict.${props.report.outcome}`))
-const description = computed(() =>
-  props.report.startupOutcome
-    ? t(`bootstrap.pluginConflict.startup.${props.report.startupOutcome}`)
-    : props.report.message || props.report.code
+const description = computed(
+  () =>
+    props.report.message ||
+    (props.report.startupOutcome
+      ? t(`bootstrap.pluginConflict.startup.${props.report.startupOutcome}`)
+      : props.report.code)
 )
 const stage = computed(() => {
   const key = `bootstrap.pluginConflict.stages.${props.report.stage.replace(/[^a-z0-9_]/gi, '_')}`

@@ -583,7 +583,10 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   cancelDesktopStartup: () => Promise<void>
 
   // 后端服务管理
-  backendStart: (retry?: boolean) => Promise<InstallStageResult>
+  backendStart: (
+    retry?: boolean,
+    repair?: import('../../electron/services/runtime/pluginConflictReport').StartupRetry
+  ) => Promise<InstallStageResult>
   backendRestart: (reason?: 'manual' | 'recovery' | 'update') => Promise<InstallStageResult>
   backendStatus: () => Promise<BackendStatus>
   checkRuntimeBackendUpdate: () => Promise<{
