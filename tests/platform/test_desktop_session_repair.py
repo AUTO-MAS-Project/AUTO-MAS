@@ -3,7 +3,9 @@
 import json
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
+from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -314,6 +316,62 @@ def test_environment_repair_finishes_before_connection(
             instance.command({"action": "repair", "approvedRepairs": ["child_enabled"]})
     instance.command({"action": "close"})
     assert applied is passes_recheck
+
+
+@pytest.mark.parametrize("passes_recheck", [True, False])
+def test_repair_command_decides_while_probe_log_is_blocked(
+    tmp_path, monkeypatch, passes_recheck
+):
+    from app.execution_session.child_session import host
+
+    entered, release = Event(), Event()
+    decision = []
+
+    def sink(event, **_):
+        if event == "repair_probe_finished":
+            entered.set()
+            release.wait()
+
+    def probe(*, include_account=True):
+        return (
+            [
+                {
+                    "code": "child_enabled",
+                    "required": True,
+                    "ok": not include_account and passes_recheck,
+                }
+            ],
+            3389,
+        )
+
+    monkeypatch.setattr(host, "DesktopLog", lambda *_, **__: sink)
+    monkeypatch.setattr(host, "probe", probe)
+    monkeypatch.setattr(host, "pending_status", lambda *_: None)
+    monkeypatch.setattr(host, "accepted_reboot_record", lambda _: None)
+    monkeypatch.setattr(
+        host,
+        "EnvironmentRepair",
+        lambda _: SimpleNamespace(
+            start=lambda _: None, finish=lambda *, commit: decision.append(commit)
+        ),
+    )
+    instance = host.Host(tmp_path)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(
+            instance.command, {"action": "repair", "approvedRepairs": ["child_enabled"]}
+        )
+        try:
+            assert entered.wait(3)
+            if passes_recheck:
+                assert result.result(timeout=3) is None
+            else:
+                with pytest.raises(
+                    host.RepairError, match="environment_recheck_failed"
+                ):
+                    result.result(timeout=3)
+            assert decision == [passes_recheck]
+        finally:
+            release.set()
 
 
 @pytest.mark.parametrize(

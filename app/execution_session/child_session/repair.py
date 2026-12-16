@@ -11,6 +11,8 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from queue import Full, Queue
+from threading import Thread
 from typing import Literal
 from uuid import uuid4
 
@@ -65,6 +67,34 @@ def _trace(log: Callable[..., None] | None, event: str, **fields) -> None:
             log(event, **fields)
         except Exception:
             pass
+
+
+class RepairLog:
+    """提交和回滚只排队，不能为了写日志耽误提权进程的确认期限。"""
+
+    def __init__(self, sink: Callable[..., None]) -> None:
+        self._sink = sink
+        self._pending: Queue[tuple[str, dict[str, object]]] = Queue(maxsize=32)
+        self._enabled = False
+        try:
+            Thread(target=self._write, name="desktop-repair-log", daemon=True).start()
+        except RuntimeError:
+            # 无法启动诊断线程时不要回退到同步写入。
+            return
+        self._enabled = True
+
+    def __call__(self, event: str, **fields: object) -> None:
+        if self._enabled:
+            try:
+                self._pending.put_nowait((event, fields))
+            except Full:
+                pass
+
+    def _write(self) -> None:
+        while True:
+            event, fields = self._pending.get()
+            _trace(self._sink, event, **fields)
+            self._pending.task_done()
 
 
 class RepairError(RuntimeError):

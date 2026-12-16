@@ -3,9 +3,11 @@
 import json
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from threading import Event
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -699,27 +701,7 @@ def test_failed_non_elevated_receipt_is_reported_and_retried(helper, tmp_path):
     assert repair.accepted_reboot_record(tmp_path) == record.recordId
 
 
-@pytest.mark.parametrize(
-    ("mode", "ready", "status", "ready_outcome", "outcome", "error"),
-    [
-        ("preserve", 1, 5, "ready", "preserved", None),
-        (
-            "preserve",
-            0,
-            4,
-            "exited_before_ready",
-            "no_changes",
-            "environment_repair_failed",
-        ),
-        ("preserve", 258, 3, "timeout", "rolled_back", "environment_repair_failed"),
-        ("preserve", 1, None, "ready", "timeout", "environment_restore_failed"),
-        ("undo", 1, 0, "ready", "succeeded", None),
-        ("undo", 1, 6, "ready", "undo_failed", "environment_undo_failed"),
-    ],
-)
-def test_repair_host_distinguishes_helper_outcomes(
-    helper, monkeypatch, mode, ready, status, ready_outcome, outcome, error
-):
+def _mock_repair_controller(helper, monkeypatch, ready, status):
     repair, _, _ = helper
     events = repair.win32event
     monkeypatch.setattr(
@@ -753,6 +735,31 @@ def test_repair_host_distinguishes_helper_outcomes(
         "shell",
         SimpleNamespace(ShellExecuteEx=lambda **_: {"hProcess": "child"}),
     )
+    return repair
+
+
+@pytest.mark.parametrize(
+    ("mode", "ready", "status", "ready_outcome", "outcome", "error"),
+    [
+        ("preserve", 1, 5, "ready", "preserved", None),
+        (
+            "preserve",
+            0,
+            4,
+            "exited_before_ready",
+            "no_changes",
+            "environment_repair_failed",
+        ),
+        ("preserve", 258, 3, "timeout", "rolled_back", "environment_repair_failed"),
+        ("preserve", 1, None, "ready", "timeout", "environment_restore_failed"),
+        ("undo", 1, 0, "ready", "succeeded", None),
+        ("undo", 1, 6, "ready", "undo_failed", "environment_undo_failed"),
+    ],
+)
+def test_repair_host_distinguishes_helper_outcomes(
+    helper, monkeypatch, mode, ready, status, ready_outcome, outcome, error
+):
+    repair = _mock_repair_controller(helper, monkeypatch, ready, status)
     output = []
     record_id = "a" * 32
 
@@ -780,3 +787,64 @@ def test_repair_host_distinguishes_helper_outcomes(
     assert output[-1][1]["decision"] == (mode if ready == 1 else "rollback")
     assert output[-1][1].get("exitCode") == status
     assert record_id not in json.dumps(output)
+
+
+def test_undo_does_not_wait_for_blocked_diagnostic_file(helper, monkeypatch):
+    repair = _mock_repair_controller(helper, monkeypatch, ready=1, status=0)
+    entered, release, finished = Event(), Event(), Event()
+    decision = []
+    monkeypatch.setattr(
+        repair.win32event,
+        "SetEvent",
+        lambda name: decision.append(name.endswith("-commit")),
+    )
+
+    def sink(event, **_):
+        if event == "repair_helper_ready":
+            entered.set()
+            release.wait()
+        elif event == "repair_helper_finished":
+            finished.set()
+
+    controller = repair.EnvironmentRepair(repair.RepairLog(sink))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        undo = executor.submit(controller.undo, "a" * 32)
+        try:
+            assert entered.wait(3)
+            # 日志写入仍卡住时，已发送 commit 并拿到提权进程的结果。
+            assert undo.result(timeout=3) is None
+            assert decision == [True] and not finished.is_set()
+        finally:
+            release.set()
+    assert finished.wait(3)
+
+
+@pytest.mark.parametrize("elevated", [False, True])
+def test_reboot_verification_does_not_wait_for_diagnostic_file(
+    helper, tmp_path, elevated
+):
+    repair, _, store = helper
+    repair.IS_ELEVATED = elevated
+    record = pending.save("lsm_access_denied", _PLAN, (_LOCAL_RDP,), {})
+    del store[pending._BOOT, "BootToken"]
+    entered, release = Event(), Event()
+
+    def sink(event, **_):
+        if event == "repair_reboot_verified":
+            entered.set()
+            release.wait()
+
+    diagnostics = repair.RepairLog(sink)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(
+            repair.pending_status, tmp_path, [_POLICY], diagnostics
+        )
+        try:
+            assert entered.wait(3)
+            assert result.result(timeout=3) is None
+            if elevated:
+                assert pending.load_record() is None
+            else:
+                assert repair.accepted_reboot_record(tmp_path) == record.recordId
+        finally:
+            release.set()
