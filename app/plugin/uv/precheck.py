@@ -303,6 +303,13 @@ def plugin_targets(
                     project.get("name"), str
                 ):
                     raise ValueError("project.name 缺失或不是字符串")
+                requirements = project.get("dependencies", [])
+                if not any(
+                    canonicalize_name(Requirement(dep).name)
+                    == canonicalize_name(CORE_DISTRIBUTION_NAME)
+                    for dep in requirements
+                ):
+                    raise ValueError("插件未声明 SDK 依赖")
             except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
                 logger.warning(
                     "本地插件 {} 无法参与依赖求解，已隔离本候选：{}",

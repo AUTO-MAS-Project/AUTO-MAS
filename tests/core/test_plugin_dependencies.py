@@ -184,7 +184,8 @@ async def test_removed_local_plugin_stays_visible_without_becoming_remote_depend
 def _write_local_project(path: Path) -> None:
     path.mkdir(parents=True)
     (path / "pyproject.toml").write_text(
-        f'[project]\nname = "{path.name}"\nversion = "1.0.0"\n',
+        f'[project]\nname = "{path.name}"\nversion = "1.0.0"\n'
+        'dependencies = ["auto-mas-core>=0.1.0"]\n',
         encoding="utf-8",
     )
 

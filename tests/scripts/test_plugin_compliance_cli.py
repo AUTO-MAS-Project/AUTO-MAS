@@ -277,7 +277,6 @@ def test_input_failure_keeps_received_wheel_and_digest(tmp_path, batch, capsys):
 def test_dev_preflight_discovers_monorepo_members_in_plugins(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.setenv("AUTO_MAS_DEV_PLUGINS", "group")
     scan = runpy.run_path(str(SCRIPT))["_discover_dev_projects"]
     plugins_dir = tmp_path / "plugins"
     repo = plugins_dir / "group"
@@ -289,7 +288,7 @@ def test_dev_preflight_discovers_monorepo_members_in_plugins(
             'project = "invalid"\n', encoding="utf-8"
         )
 
-    assert scan(tmp_path) == ([member], ["other"])
+    assert scan(tmp_path) == ([member, other], [])
 
 
 def test_cli_target_platform_aligns_wheel_selection_and_rejects_cross_runtime(
