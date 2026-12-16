@@ -921,6 +921,80 @@ describe('Runtime 启动与退出', () => {
     backend.close(0)
   })
 
+  it('停下待结算的候选需先预检，预检失败不发送 shutdown，确认后仍可同一操作重启', async () => {
+    const service = createService()
+    mockSpawn()
+    fetchMock.mockImplementation(async () =>
+      Response.json({
+        version: 'v5.5.0-beta.3',
+        backgroundStatus: 'ready',
+        businessStatus: 'ready',
+      })
+    )
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, true)
+    const child = await waitForSpawn()
+    const deferredState =
+      helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+      line({
+        ...base,
+        type: 'state',
+        sequence: 3,
+        stage: 'backend.run',
+        status: 'running',
+        message: 'core ready',
+        details: { baseUrl: 'http://127.0.0.1:49821', startupActivation: 'pending' },
+      })
+    child.stdout.feed(deferredState)
+    expect(await startup).toEqual({ success: true })
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce(Response.json({ prepared: false }))
+    const blocked = service.stopForHandoff().catch((error: unknown) => error)
+    const confirmed = Promise.withResolvers<Response>()
+    const receipt = Response.json({
+      prepared: true,
+      instanceId: 'instance',
+      preparationId: 'prepare',
+    })
+    let stopped: Promise<unknown> | undefined
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          href: 'http://127.0.0.1:49821/internal/execution-session/quit/prepare',
+        }),
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'normal' }) })
+      )
+      await expect(blocked).resolves.toMatchObject({ message: '无法确认桌面分身已安全收尾' })
+      expect(child.stdin.chunks).toHaveLength(0)
+      expect(service.getStatus().isRunning).toBe(true)
+
+      fetchMock.mockReturnValueOnce(confirmed.promise)
+      const quit = service.stopForHandoff()
+      stopped = quit.catch((error: unknown) => error)
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+      expect(child.stdin.chunks).toHaveLength(0)
+      confirmed.resolve(receipt)
+      await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+      expect(JSON.parse(child.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+      child.stdout.feed(stoppedResultLine)
+      child.close(0)
+      await expect(quit).resolves.toEqual({ success: true })
+
+      const retry = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, true)
+      const next = await waitForSpawn(1)
+      next.stdout.feed(deferredState)
+      expect(await retry).toEqual({ success: true })
+      expect(next.stdin.chunks).toHaveLength(0)
+      next.stdout.feed(stoppedResultLine)
+      next.close(0)
+    } finally {
+      confirmed.resolve(receipt)
+      if (child.exitCode === null) child.close(0)
+      await blocked
+      await stopped
+    }
+  })
+
   it('rejects forced termination as a handoff shutdown even with a successful Runtime result', async () => {
     const service = createService()
     mockSpawn()

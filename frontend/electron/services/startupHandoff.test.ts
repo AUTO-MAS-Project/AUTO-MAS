@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { activeManifest } from './operationHandoffService'
 import { StartupHandoff } from './startupHandoff'
+import type { InitializationProgress } from './initializationService'
 import { StartupPluginPreview } from './startupPluginPreview'
 import {
   digest,
@@ -25,6 +26,7 @@ vi.mock('./backendService', () => ({
     getStatus = backend.getStatus
     startForHandoff = backend.startForHandoff
     activateAfterHandoff = backend.activateAfterHandoff
+    stopForHandoff = backend.stopForHandoff
     stopBackendForApplicationExit = backend.stopBackendForApplicationExit
     localWindowExitProof = backend.localWindowExitProof
     reserveLocalWindowExit = backend.reserveLocalWindowExit
@@ -619,6 +621,97 @@ it('首次安装先取得完整预置，业务就绪后才记录版本并放行�
   expect(actions).not.toContain('baseline-digest')
   expect(existsSync(file)).toBe(false)
 })
+
+it.each([false, true])(
+  '结算配置写入失败保留原错误与操作号（后端收尾失败=%s）',
+  async rejectStop => {
+    vi.stubEnv('AUTO_MAS_RUNTIME_MODE', 'managed')
+    vi.stubEnv('AUTO_MAS_RUNTIME_EXE', process.execPath)
+    const { InitializationService } = await import('./initializationService')
+    const guard = vi
+      .spyOn(await import('./installGuard'), 'installBlockMessage')
+      .mockResolvedValue(null)
+    const init = new InitializationService(root)
+    const progress = (update: InitializationProgress) => {
+      if (update.startupPlan) init.respondStartupPlan(update.startupPlan.operationId, true)
+    }
+    const storage = await import('./startupOperation')
+    const writeOriginal = storage.writeJson
+    const configError = Object.assign(new Error(`ENOSPC: 无法写入 ${config}`), { code: 'ENOSPC' })
+    const stopError = new Error('quit_not_prepared')
+    const { Logger } = await import('./logger')
+    const warning = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+    const write = vi.spyOn(storage, 'writeJson').mockImplementation((file, value) => {
+      if (file === config) throw configError
+      return writeOriginal(file, value)
+    })
+    const start = backend.startForHandoff.getMockImplementation()!
+    backend.startForHandoff.mockImplementationOnce(async (...args) => {
+      const result = await start(...args)
+      backend.getStatus.mockReturnValue({ isRunning: true })
+      return result
+    })
+    backend.stopForHandoff.mockImplementationOnce(async () => {
+      if (rejectStop) throw stopError
+      backend.getStatus.mockReturnValue({ isRunning: false })
+    })
+    try {
+      const failure = await init.startDesktopStartup({ version, autoUpdate: false }, progress)
+      expect(failure).toMatchObject({
+        success: false,
+        error: configError.message,
+        code: configError.code,
+        retryable: true,
+        runtimeFailure: {
+          conflictReport: {
+            operationId: lastId,
+            code: configError.code,
+            message: configError.message,
+          },
+        },
+      })
+      const op = active()
+      expect(op).toMatchObject({
+        operationId: lastId,
+        stage: 'verifying_boot',
+        status: 'needs_repair',
+        failureEvidence: { code: configError.code, failedStage: 'verifying_boot' },
+      })
+      expect(JSON.stringify(op.failureEvidence)).not.toContain('无法写入')
+      expect(backend.stopForHandoff).toHaveBeenCalledOnce()
+      expect(backend.activateAfterHandoff).not.toHaveBeenCalled()
+      expect(actions).not.toContain('settle')
+      expect(existsSync(config)).toBe(false)
+      if (rejectStop) {
+        expect(warning).toHaveBeenCalledWith(expect.stringContaining('后端'), stopError)
+        // 尚未确认后端已停：修复页不得再次换入或启动，也不改写原记录。
+        expect(backend.getStatus().isRunning).toBe(true)
+        const previousRecord = readFileSync(file, 'utf8')
+        const previousActions = [...actions]
+        expect(await init.retryDesktopStartup(undefined, progress)).toEqual(failure)
+        expect(actions).toEqual(previousActions)
+        expect(readFileSync(file, 'utf8')).toBe(previousRecord)
+        expect(backend.startForHandoff).toHaveBeenCalledOnce()
+        expect(backend.stopForHandoff).toHaveBeenCalledOnce()
+        backend.getStatus.mockReturnValue({ isRunning: false })
+      }
+      write.mockRestore()
+      current = { version, commit }
+      expect(await init.retryDesktopStartup(undefined, progress)).toMatchObject({ success: true })
+      await init.runtimeUpdateBlockMessage()
+      expect(lastId).toBe(op.operationId)
+      expect(readJson(config)).toMatchObject({
+        initializedVersion: version,
+        initializedEnvironment: { operationId: op.operationId },
+      })
+    } finally {
+      write.mockRestore()
+      warning.mockRestore()
+      guard.mockRestore()
+      vi.unstubAllEnvs()
+    }
+  }
+)
 
 it('首装业务失败转为修复后，预检和正式重试使用相同的预置插件', async () => {
   backend.startForHandoff.mockResolvedValueOnce({

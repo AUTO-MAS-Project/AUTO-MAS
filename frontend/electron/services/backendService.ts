@@ -333,9 +333,12 @@ export class BackendService {
 
   stopForHandoff() {
     return this.enqueueOperation(async () => {
-      const handle = this.runtimeHandle ?? this.startingRuntimeHandle
+      const handle = this.runtimeHandle
+      const endpoint = this.runtimeBaseUrl
       if (!handle) throw new Error('缺少后端监督句柄')
-      return this.shutdownForHandoff(handle)
+      if (!endpoint) throw new Error('无法核验当前后端地址，请重试')
+      // 交接失败只停止当前候选后端，预检成功不代表整台应用已经退出。
+      return this.shutdownPreparedRuntime(handle, endpoint, 'normal')
     })
   }
 
@@ -1456,8 +1459,20 @@ export class BackendService {
     reason: ApplicationExitReason,
     automatic?: AutomaticApplicationExit
   ): Promise<BackendStopResult> {
-    if (!handle.capabilities.includes('stdin.shutdown'))
-      return { success: false, error: 'Runtime 不支持受控关闭' }
+    try {
+      return await this.shutdownPreparedRuntime(handle, endpoint, reason, automatic)
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  private async shutdownPreparedRuntime(
+    handle: RuntimeSuperviseHandle,
+    endpoint: string,
+    reason: ApplicationExitReason,
+    automatic?: AutomaticApplicationExit
+  ) {
+    if (!handle.capabilities.includes('stdin.shutdown')) throw new Error('Runtime 不支持受控关闭')
     let receipt: ApplicationExitReceipt | undefined
     try {
       if (automatic) {
@@ -1479,7 +1494,7 @@ export class BackendService {
           logger.warn('未确认撤销本次后端退出预检')
         }
       }
-      return { success: false, error: error instanceof Error ? error.message : String(error) }
+      throw error
     }
   }
 
