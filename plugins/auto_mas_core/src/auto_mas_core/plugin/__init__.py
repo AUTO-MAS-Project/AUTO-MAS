@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from app.models.config.plugin import PluginMeta as PluginMeta
 
@@ -13,7 +13,16 @@ if TYPE_CHECKING:
     services: ServiceRegistry
     http: HttpRegistry
 
-__all__ = ["services", "http", "PluginMeta"]
+__all__ = ["services", "http", "PluginMeta", "typed_services"]
+
+T = TypeVar("T")
+
+
+def typed_services(protocol: type[T]) -> T:
+    """把宿主全局服务注册表断言为插件生成的契约 Protocol。"""
+    from auto_mas_core.plugin import services as registry
+
+    return cast(T, registry)
 
 
 if not TYPE_CHECKING:

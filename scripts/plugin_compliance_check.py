@@ -198,6 +198,16 @@ def main(argv: list[str] | None = None) -> int:
         "--input-error", action="append", default=[], help="记录候选准备失败"
     )
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON 报告")
+    parser.add_argument(
+        "--emit-types",
+        action="store_true",
+        help="为源码候选生成 api.pyi / services.json 后再检查（开发与构建期使用）",
+    )
+    parser.add_argument(
+        "--check-types",
+        action="store_true",
+        help="检查源码候选的 api.pyi / services.json 是否与实现同步（不同步给 WARN）",
+    )
     args = parser.parse_args(argv)
 
     mode = (
@@ -365,6 +375,37 @@ def main(argv: list[str] | None = None) -> int:
     if trust_level == "pr_ci_advisory" and report.host_commit == "unknown":
         input_errors.append("无法取得固定宿主的完整提交 SHA")
     report.skipped_wheels = skipped
+    if (args.emit_types or args.check_types) and not input_errors:
+        from app.plugin.contracts import check as check_contracts
+        from app.plugin.contracts import generate_contracts, write
+
+        stale_contracts: list[str] = []
+        for path in projects:
+            if not path.is_dir():
+                continue
+            try:
+                generated = generate_contracts(path)
+                if args.emit_types:
+                    write(generated)
+                if args.check_types:
+                    stale_contracts.extend(check_contracts(generated))
+            except (OSError, ValueError) as exc:
+                input_errors.append(f"契约生成失败 {path}：{exc}")
+        if args.check_types:
+            report.stage_status["contracts"] = "FAIL" if stale_contracts else "PASS"
+            for item in stale_contracts:
+                report.findings.append(
+                    Finding(
+                        "BASE-S15",
+                        "SERVICE_CONTRACTS",
+                        item,
+                        1,
+                        "服务契约未生成或与实现不同步",
+                        "运行 --emit-types 生成 api.pyi / services.json 后再提交",
+                        severity="WARN",
+                        owner="plugin",
+                    )
+                )
     for message in input_errors:
         report.findings.append(
             Finding(

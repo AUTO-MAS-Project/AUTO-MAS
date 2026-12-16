@@ -1,7 +1,7 @@
 """静态类型契约，不执行：SDK 导出的模型、泛型与宿主单例不能退化为 Any。"""
 
 from pathlib import Path
-from typing import assert_type
+from typing import Protocol, assert_type
 
 from auto_mas_core import Config, ScriptAdapterPlugin, ScriptTypeDecl
 from auto_mas_core.host.config import (
@@ -13,7 +13,12 @@ from auto_mas_core.host.config import (
     virtual_field,
 )
 from auto_mas_core.host.models_schema import OutBase
+from auto_mas_core.plugin import typed_services
 from pydantic import Field
+
+
+class _TypedServicesProbe(Protocol):
+    def require(self, name: str, /) -> object: ...
 
 
 class Options(ConfigGroup):
@@ -40,3 +45,4 @@ assert_type(config_manager.in_transaction, bool)
 assert_type(Config.source_path, Path)
 assert_type(OutBase().code, int)
 assert_type(ScriptAdapterPlugin.decl, ScriptTypeDecl | None)
+assert_type(typed_services(_TypedServicesProbe), _TypedServicesProbe)
