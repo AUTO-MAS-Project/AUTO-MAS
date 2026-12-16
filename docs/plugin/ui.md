@@ -241,7 +241,7 @@ globalThis.__AUTO_MAS_HOST__ = {
 | `t(key, params?)` / `translate(keys)` | 读取插件包内 `i18n/` 多语词条 |
 | `saveConfig(changes, phase = 'commit')` | 写入并保存指定字段补丁（`phase='draft'` 暂存草稿，`'commit'` 立即提交回读） |
 | `registerBeforeLeave?.(guard)` | 在切换账号、离开配置编辑页或正常关闭应用前执行，返回 `false` 拦截，返回 `true` 放行 |
-| `runAction(group, field, value?)` | 触发后端配置动作 |
+| `runAction(group, field)` | 触发后端配置动作 |
 | `request(method, path, body?)` | 调用当前插件 `/api/plugin/<id><path>` 私有接口 |
 | `pickPath(options)` / `confirm(options)` / `notify(severity, message)` | 调用宿主原生路径选择器、统一确认弹窗、全局提示消息 |
 | `openPage(pageId, query?)` / `back()` | 打开当前托管/账号的独立全屏子页或返回主编辑页 |

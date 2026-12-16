@@ -60,6 +60,7 @@ from app.plugin.runtime.legacy_game_config import (
 from app.plugin.runtime.legacy_game_config import (
     legacy_users as _users,
 )
+from app.plugin.runtime.registry_read import game_config_owners, registry_infos
 from app.plugin.runtime.version_plugins import bundled_plugins
 from app.plugin.types import PluginCodeDrift, PluginState
 from app.utils import UTC4, get_logger, io, looks_like_dpapi_blob
@@ -2074,7 +2075,11 @@ def required_game_plugins(root: Path) -> dict[str, str]:
     )
     for _, _, raw in _entries(legacy_devices):
         kinds.update(legacy_emulator_kinds(raw))
-    plugins = configured_game_plugins(root)
+    # 旧档升级只补装已知的官方包。注册表可用于报缺包，不直接作为安装来源。
+    configured = configured_game_plugins(root)
+    plugins = {
+        name: package for name, package, _, _ in PLUGINS.values() if name in configured
+    }
     # 客户端对象来自 MAS 自己保存的配置；不扫描系统进程或任意硬盘目录。
     for _, kind, script in _entries(
         {"order": [], "data": {}}
@@ -2089,17 +2094,22 @@ def required_game_plugins(root: Path) -> dict[str, str]:
     return {**plugins, **{PLUGINS[k][0]: PLUGINS[k][1] for k in kinds}}
 
 
-def configured_game_plugins(root: Path) -> dict[str, str]:
-    """游戏集合里已配置的游戏由哪些官方适配器提供：插件 ID → 发行包名。
-
-    只按游戏类型查官方映射；不认识的类型（第三方游戏插件）不在此列。
-    """
-    return {
-        values[0]: values[1]
-        for _, name, _ in _entries(_document(root, "games", "games"))
-        for values in PLUGINS.values()
-        if values[2] == name
-    }
+def configured_game_plugins(root: Path) -> dict[str, str | None]:
+    """按存量游戏的配置类名核对必需插件，停用或缺包时仍保留登记的归属。"""
+    kinds = [kind for _, kind, _ in _entries(_document(root, "games", "games"))]
+    if not kinds:
+        return {}
+    records = list(registry_infos(root / "plugin_registry.yaml"))
+    owners = game_config_owners(
+        (info["plugin_name"], info.get("config_types")) for info in records
+    )
+    packages = {name: package for name, package, _, _ in PLUGINS.values()}
+    packages.update(
+        (info["plugin_name"], info["package_name"])
+        for info in records
+        if info.get("package_name")
+    )
+    return {owner: packages.get(owner) for kind in kinds if (owner := owners.get(kind))}
 
 
 def _client_info(kind, script, path):

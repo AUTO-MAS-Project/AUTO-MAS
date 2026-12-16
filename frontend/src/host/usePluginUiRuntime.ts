@@ -1,3 +1,5 @@
+import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
+import { WS_ID_PLUGIN, WS_PLUGIN_EVENT } from '@/services/websocket/types'
 import type { ConfigOperation } from '@/composables/scriptConfig'
 import {
   computed,
@@ -30,7 +32,7 @@ import { openExternalUrl } from '@/utils/openExternal'
 import { acquirePluginStyles, loadPluginPanelComponent } from '@/host/hostRuntime'
 
 export interface PluginUiTarget {
-  kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools'
+  kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools' | 'game'
   pluginId?: string | null
   channelId?: string | null
   scriptId: string | null
@@ -79,7 +81,6 @@ export interface PluginUiEditor {
   runAction: (
     group: string,
     hint: ComponentHint,
-    value: unknown,
     canRun: () => boolean
   ) => Promise<'success' | 'cancelled' | 'error'>
   notify: (severity: PluginUiSeverity, message: string) => void
@@ -124,11 +125,7 @@ export interface PluginPanelContext {
   requestLocal?: (method: string, path: string, body?: unknown) => Promise<PluginPanelRequestResult>
   saveConfig: (changes: PluginUiChange[], phase?: 'draft' | 'commit') => Promise<PluginUiSaveResult>
   registerBeforeLeave?: (guard: PluginPanelLeaveGuard) => () => void
-  runAction: (
-    group: string,
-    field: string,
-    value?: unknown
-  ) => Promise<'success' | 'cancelled' | 'error'>
+  runAction: (group: string, field: string) => Promise<'success' | 'cancelled' | 'error'>
   pickPath: (options: {
     mode: 'file' | 'folder'
     title?: string
@@ -149,6 +146,8 @@ export interface PluginPanelContext {
   openScriptSettings: () => void
   startNativeSession: (operation?: ConfigOperation) => Promise<void>
   openRestoreModal: () => void
+  /** 仅订阅当前启用实例的同名事件。指定了目标的消息只投递给对应配置。 */
+  onEvent<T extends object>(event: string, listener: (payload: T) => void): () => void
   onConfigReloaded: (listener: (revision: number) => void) => () => void
   showDesktopSession?: () => boolean
   onDesktopSessionChange?: (listener: (id: unknown) => void) => () => void
@@ -232,6 +231,8 @@ export function usePluginUiRuntime(
     const tool = target.kind === 'tools'
     const opened = tool ? beginAnalyticsOperation('tool_panel_opened') : undefined
     const requests = new AbortController()
+    const eventSubscriptions = new Set<string>()
+    const { configUid } = target
     const configListeners = new Set<(rev: number) => void>()
     const desktopListeners = new Set<(id: unknown) => void>()
     const leaveGuards = new Set<PluginPanelLeaveGuard>()
@@ -350,6 +351,8 @@ export function usePluginUiRuntime(
       leaveGuards.clear()
       stopRevisionWatch()
       offDesktop?.()
+      for (const id of eventSubscriptions) unsubscribe(id)
+      eventSubscriptions.clear()
       configListeners.clear()
       desktopListeners.clear()
       releaseStyles()
@@ -639,7 +642,7 @@ export function usePluginUiRuntime(
         // 不传 key，保留每次草稿和提交的先后顺序。
         return enqueue(() => write(submitted, phase))
       },
-      async runAction(group, field, value = true) {
+      async runAction(group, field) {
         const current = editor()
         if (!writable() || current.busy) throw new Error(current.busy ? 'busy' : 'read_only')
         const hint = hintFor(group, field)
@@ -650,7 +653,7 @@ export function usePluginUiRuntime(
           const latest = hintFor(group, field)
           return writable() && latest?.editable === true && latest.state === TriggerUiState.IDLE
         }
-        return current.runAction(group, hint, value, canRun)
+        return current.runAction(group, hint, canRun)
       },
       async pickPath(options) {
         const current = editor()
@@ -696,6 +699,28 @@ export function usePluginUiRuntime(
       },
       openRestoreModal() {
         editor().openRestoreModal?.()
+      },
+      onEvent<T extends object>(event: string, listener: (payload: T) => void) {
+        if (!event.trim()) throw new Error('事件名不能为空')
+        if (!active) return () => {}
+        // 使用挂载时捕获的身份。切换配置或重载后，旧面板不能接收新实例的事件。
+        const id = subscribe({ id: WS_ID_PLUGIN, type: WS_PLUGIN_EVENT }, ({ data }) => {
+          if (
+            active &&
+            data.pluginName === pluginName &&
+            data.activationId === activationId &&
+            data.event === event &&
+            (data.configUid === null || data.configUid === configUid)
+          ) {
+            return listener(data.payload as T)
+          }
+        })
+        eventSubscriptions.add(id)
+        const off = () => {
+          if (eventSubscriptions.delete(id)) unsubscribe(id)
+        }
+        if (getCurrentScope()) onScopeDispose(off)
+        return off
       },
       onConfigReloaded(listener) {
         configListeners.add(listener)

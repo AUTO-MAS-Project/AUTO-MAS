@@ -1,3 +1,4 @@
+import { triggerBusy } from '@/services/backgroundTasks'
 import type { ConfigEntry_ui, UiSection, UiStep } from '@/api'
 import { computed, reactive, ref, watch, type ComputedRef, type InjectionKey } from 'vue'
 import type DeclarativeControl from './DeclarativeControl.vue'
@@ -16,7 +17,7 @@ export function visibleGroups(
 ) {
   return groups.flatMap(({ name, hints }) => {
     const visible = hints.filter(hint => {
-      if (hint.state === 'busy') return true
+      if (triggerBusy(hint)) return true
       const rule = hint.show_when
       if (!rule) return true
       return Object.entries(rule).every(([path, allowed]) => {
@@ -52,7 +53,6 @@ export function declarativeValues(
 
 const FIELD_SPANS: Record<string, number> = {
   button: 6,
-  'dropdown-button': 6,
   switch: 6,
   select: 8,
   'ref-select': 8,
@@ -113,15 +113,14 @@ type CardContent =
   | { table: DeclarativeTableHint; columnTypes: Record<string, string> }
   | { group: LayoutGroup }
 
-const isAction = (hint: DeclarativeHint | undefined) =>
-  hint?.component === 'button' || hint?.component === 'dropdown-button'
+const isAction = (hint: DeclarativeHint | undefined) => hint?.component === 'button'
 
 export type PageActionPosition = '@header' | '@config_source'
 type PageAction = {
   position: PageActionPosition
   key: string
   control: InstanceType<typeof DeclarativeControl>['$props']
-  run: (value: unknown) => void
+  run: () => void
 }
 
 export const pageActionsKey: InjectionKey<ComputedRef<PageAction[]>> = Symbol('configPageActions')

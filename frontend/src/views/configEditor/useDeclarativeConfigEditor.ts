@@ -278,6 +278,8 @@ export function useDeclarativeConfigEditor(
     configUid,
     saving,
     () => detail.refetch(),
+    () => ui.value?.hints,
+    (data, activation) => writeConfig(target.value, data, activation),
     draft
   )
   const busy = computed(
@@ -663,12 +665,12 @@ export function useDeclarativeConfigEditor(
           ? { ...result, fieldErrors: scopedErrors(result.fieldErrors) }
           : result
       },
-      runAction: async (group, hint, value, canRun) => {
+      runAction: async (group, hint, canRun) => {
         if (!activation || !isActive()) return 'cancelled'
         const owner = hint.field
           ? resolveActionOwner(visiblePanelGroups, group, hint.field)
           : undefined
-        return runAction(group, hint, value, owner, {
+        return runAction(group, hint, owner, {
           activation,
           canRun: () => isActive() && canRun(),
         })

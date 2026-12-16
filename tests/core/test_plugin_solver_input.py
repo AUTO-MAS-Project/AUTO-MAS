@@ -576,6 +576,8 @@ async def test_online_and_offline_produce_equivalent_solver_input(
     assert by_name["maafw_adapter"]["affectedData"]["scripts"] == 1
     assert by_name["maafw_adapter"]["action"] == "install"
     assert by_name["mumu_adapter"]["action"] == "upgrade"
+    # 旧注册表里还没有游戏类型归属，升级前仍能识别原有游戏。
+    assert by_name["mumu_adapter"]["affectedData"]["games"] == 1
     assert by_name["whimbox_adapter"]["displayName"] == "奇想盒"
     assert "dev_local_only" not in by_name
     assert "baah_adapter" not in by_name
@@ -1036,11 +1038,19 @@ def test_offline_readonly_zero_plugin_load_and_zero_disk_mutation(tmp_path: Path
             "source": "installed",
             "enabled": True,
             "import_name": "poison_plugin",
+            # 故意与托管配置重名，预检须按所属集合区分两个插件。
+            "config_types": {"game": "MaaConfig"},
             "requires_dist": ["auto-mas-core==5.10.0b1"],
             "code_drift": "normal",
         }
     }
     reg_path.write_text(json.dumps(reg), encoding="utf-8")
+
+    games_path = data_root / "config" / "games.yaml"
+    games = json.loads(games_path.read_text(encoding="utf-8"))
+    games["order"].append({"uid": "g-demo", "type": "MaaConfig"})
+    games["data"]["g-demo"] = {"info": {"name": "Demo"}}
+    games_path.write_text(json.dumps(games), encoding="utf-8")
 
     before_snapshot = _snapshot_tree(data_root)
     catalog_file = tmp_path / "catalog.json"
@@ -1096,6 +1106,11 @@ print(json.dumps({"precheck": out1, "recalc": out2}))
     )
     assert proc.returncode == 0, proc.stderr
     parsed = json.loads(proc.stdout)
+    for result in (parsed["precheck"], parsed["recalc"]):
+        plugins = {p["pluginName"]: p for p in result["plugins"]}
+        assert plugins["poison_plugin"]["affectedData"]["games"] == 1
+        assert plugins["maa_adapter"]["affectedData"]["games"] == 0
+        assert plugins["maa_adapter"]["affectedData"]["scripts"] == 1
     assert "auto-mas-poison>=1.0.0" in parsed["precheck"]["solverInput"]["requirements"]
     assert (
         "auto-mas-poison>=1.0.0" not in parsed["recalc"]["solverInput"]["requirements"]

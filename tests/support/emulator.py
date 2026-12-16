@@ -62,7 +62,7 @@ async def run_trigger(entry, field_name):
         group = background.get_group("config-triggers")
         assert group is not None
         assert await group.drain(2)
-        return dispatcher.trigger_result(task)
+        return background.public_result(task)
     finally:
         await dispatcher.shutdown_triggers()
         await background.shutdown(timeout=2)

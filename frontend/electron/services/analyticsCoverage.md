@@ -54,9 +54,9 @@
 | T044 | `emulator_discovery_finished`：模拟器搜索与导入 | 已接入 |
 | T045 | `emulator_operation_result`：模拟器启停/显示受理 | 已接入 |
 | T046 | `emulator_operation_observed_finished`：模拟器操作终态 | 已接入（单窗口归因，128 键预算） |
-| T047 | `emulator_instance_manage_finished`：实例增删与设置 | 已接入（含 AVD 分辨率档位） |
+| T047 | 模拟器实例增删与设置 | 增删复用 `game_operation_result` 和 `game_operation_observed_finished`，单台与批量设置复用 `game_target_changed`。不采集分辨率档位。 |
 | T048 | `emulator_guard_changed`：稳定模式与配置守卫 | 已接入 |
-| T049 | `avd_root_added`：自定义 AVD 根目录导入 | 已接入 |
+| T049 | 自定义模拟器安装目录导入 | 复用 `game_target_changed`。手动添加记为 `create`，导入搜索结果记为 `import`，后者不区分适配器。 |
 | T050 | `game_sign_requested`：手动签到与被占用拒绝 | 已接入 |
 | T051 | `community_account_manage_finished`：社区账号增删与启停 | 已接入 |
 | T052 | `community_login_finished`：社区扫码登录终态 | 已接入 |
@@ -85,7 +85,7 @@
 ## 扩展场景（T084 之外）
 
 - **桌面分身**：`DesktopSessionService` 记录 `desktop_session_connection_finished` 与 `desktop_session_environment_repair_finished`；实际派发沿用 `task_start_result`（`source=desktop_session`）。
-- **游戏管理**：`useGamesApi` 记录 `game_target_changed`；`useGameOperations` 分开记录 `game_operation_result` 与 `game_operation_observed_finished`；页面访问归入 `screen_view/games`。
+- **游戏管理**由 `useGamesApi` 记录 `game_target_changed`。`useGameTriggers` 分别用 `game_operation_result` 和 `game_operation_observed_finished` 记录手动操作的受理结果和终态。自动刷新和面板进度事件不采集，页面访问归入 `screen_view/games`。
 - **工具页插件**：工具面板挂载时记录 `tool_panel_opened`。
 - **插件管理**：`usePluginApi` 唯一记录 `plugin_action_finished`（覆盖安装、启停、配置保存与市场手动刷新）；需重启换版依赖时复用 `backend_restart_finished`。
 - **MCP 工具页**：页面访问归入 `screen_view/tools`；手动重新加载由 `useMcpApi` 记录 `mcp_retry_requested`。

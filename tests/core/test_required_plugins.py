@@ -85,7 +85,7 @@ def test_collects_core_and_config_requirements(tmp_path):
 
 
 def test_configured_game_adapters_are_required(tmp_path):
-    """v2.3 已配置的游戏按官方映射要求对应适配插件；不认识的游戏类型不要求。"""
+    """旧档无登记时保留官方回退，未知类型不凭空推断发行包。"""
     config_path = tmp_path / "config"
     config_path.mkdir()
     _write_scripts(config_path)
@@ -110,6 +110,53 @@ def test_configured_game_adapters_are_required(tmp_path):
     assert [(item.plugin_name, item.reason) for item in missing] == [
         ("mumu_adapter", "not_installed")
     ]
+
+
+def test_game_startup_uses_registered_owner_without_expanding_auto_install(tmp_path):
+    """停用和缺包不丢归属，游戏登记优先于旧映射，也不能被同名托管配置冒领。"""
+    from app.core.config.upgrade import required_game_plugins, required_minimum_versions
+
+    games = {"one": "ThirdPartyGame", "two": "MuMuGame", "three": "ThirdPartyGame"}
+    io.write_file(
+        tmp_path / "games.yaml",
+        {
+            "order": [{"uid": uid, "type": kind} for uid, kind in games.items()],
+            "data": {uid: {} for uid in games},
+        },
+    )
+    records = {
+        "script": {"script": "ThirdPartyGame"},
+        "custom": {"game": "ThirdPartyGame"},
+        "other": {"game": "MuMuGame"},
+    }
+    io.write_file(
+        tmp_path / "plugin_registry.yaml",
+        {
+            "order": [{"uid": uid, "type": "PluginRecord"} for uid in records],
+            "data": {
+                uid: {
+                    "info": {
+                        "plugin_name": uid,
+                        "package_name": f"dist-{uid}",
+                        "config_types": types,
+                        "enabled": False,
+                    }
+                }
+                for uid, types in records.items()
+            },
+        },
+    )
+    required = collect_required_plugins(tmp_path)
+    assert [
+        (r.plugin_name, r.package_name)
+        for r in required
+        if r.plugin_name != CORE_PLUGIN_NAME
+    ] == [
+        ("custom", "dist-custom"),
+        ("other", "dist-other"),
+    ]
+    assert "mumu_adapter" not in required_minimum_versions(tmp_path)
+    assert not required_game_plugins(tmp_path)
 
 
 def test_missing_plugin_listed_once_across_references():

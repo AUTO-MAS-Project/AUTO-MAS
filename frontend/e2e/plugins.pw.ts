@@ -136,13 +136,6 @@ test.describe('@plugins plugin foundation', () => {
     const recordId = '47b17e9c-e285-4ef7-9002-676643210820'
     const configUid = '47b17e9c-e285-4ef7-9002-676643210821'
     const taskId = '47b17e9c-e285-4ef7-9002-676643210822'
-    const activeField = {
-      taskId,
-      configUid,
-      group: 'options',
-      field: 'refresh_sources',
-      cancelling: false,
-    }
     let started = false
     let finished = false
     let submissions = 0
@@ -183,15 +176,18 @@ test.describe('@plugins plugin foundation', () => {
         },
       })
     })
-    await page.route('**/api/config/triggers/write', route => {
+    await page.route('**/api/plugin_config/update?*', route => {
+      expect(route.request().postDataJSON()).toEqual({
+        recordId,
+        data: { options: { refresh_sources: true } },
+      })
       submissions++
       started = true
-      return route.fulfill({ json: { code: 200, data: taskId } })
+      return route.fulfill({
+        json: { code: 200, triggerTasks: { 'options.refresh_sources': taskId } },
+      })
     })
-    await page.route('**/api/config/triggers/active', route =>
-      route.fulfill({ json: { code: 200, data: started && !finished ? [activeField] : [] } })
-    )
-    await page.route('**/api/config/triggers/result', route =>
+    await page.route('**/api/background_tasks/get', route =>
       route.fulfill({
         json: { code: 200, data: { state: finished ? 'succeeded' : 'running' } },
       })
@@ -206,6 +202,7 @@ test.describe('@plugins plugin foundation', () => {
     await app.goto(settings)
     await expect(trigger).toBeDisabled()
     finished = true
+    await page.reload()
     await expect(trigger).toBeEnabled()
     expect(submissions).toBe(1)
   })
@@ -279,18 +276,16 @@ test.describe('@plugins plugin foundation', () => {
         })
       })
     }
-    await page.route('**/api/config/triggers/write', route => {
+    await page.route('**/api/plugin_catalog/update?*', route => {
       expect(route.request().postDataJSON()).toEqual({
-        configUid: metaId,
-        group: 'info',
-        field: 'install',
-        value: true,
+        metaId,
+        data: { info: { install: true } },
       })
       return route.fulfill({
-        json: { code: 200, data: taskId },
+        json: { code: 200, triggerTasks: { 'info.install': taskId } },
       })
     })
-    await page.route('**/api/config/triggers/result', route => {
+    await page.route('**/api/background_tasks/get', route => {
       if (!reject) installed = '2.0'
       return route.fulfill({
         json: {
@@ -396,13 +391,13 @@ test.describe('@plugins plugin foundation', () => {
         },
       })
     )
-    await page.route('**/api/config/triggers/write', route => {
+    await page.route('**/api/plugin_registry/update?*', route => {
       submissions.push(route.request().postDataJSON())
       return route.fulfill({
-        json: { code: 200, data: taskId },
+        json: { code: 200, triggerTasks: { 'info.uninstall': taskId } },
       })
     })
-    await page.route('**/api/config/triggers/result', route => {
+    await page.route('**/api/background_tasks/get', route => {
       installed = false
       return route.fulfill({
         json: { code: 200, data: { state: 'succeeded' } },
@@ -430,7 +425,7 @@ test.describe('@plugins plugin foundation', () => {
     await uninstall()
     await confirm.getByRole('button', { name: 'Uninstall', exact: true }).click()
     await expect(row).toHaveCount(0)
-    expect(submissions).toEqual([{ configUid, group: 'info', field: 'uninstall', value: true }])
+    expect(submissions).toEqual([{ recordId: configUid, data: { info: { uninstall: true } } }])
   })
 
   test('confirms adapter data deletion and updates an open creation dialog after real toggles', async ({
@@ -448,8 +443,8 @@ test.describe('@plugins plugin foundation', () => {
     const command = async (field: 'enable' | 'disable') => {
       // 经公开命令接口模拟窗口打开期间的外部能力变化，等待真正完成。
       const accepted = await (
-        await page.request.post(`${backend}/api/config/triggers/write`, {
-          data: { configUid: record.uid, group: 'info', field, value: true },
+        await page.request.post(`${backend}/api/plugin_registry/update`, {
+          data: { recordId: record.uid, data: { info: { [field]: true } } },
         })
       ).json()
       expect(accepted.code).toBe(200)
@@ -458,8 +453,8 @@ test.describe('@plugins plugin foundation', () => {
           async () =>
             (
               await (
-                await page.request.post(`${backend}/api/config/triggers/result`, {
-                  data: { taskId: accepted.data },
+                await page.request.post(`${backend}/api/background_tasks/get`, {
+                  data: { taskId: accepted.triggerTasks[`info.${field}`] },
                 })
               ).json()
             ).data.state
@@ -475,7 +470,10 @@ test.describe('@plugins plugin foundation', () => {
     expect(stageOptions.status()).toBe(200)
     const submissions: unknown[] = []
     page.on('request', request => {
-      if (request.url().endsWith('/api/config/triggers/write'))
+      if (
+        new URL(request.url()).pathname === '/api/plugin_registry/update' &&
+        request.method() === 'POST'
+      )
         submissions.push(request.postDataJSON())
     })
     const reportMenu = page.locator('.ant-dropdown:visible .ant-dropdown-menu')
@@ -539,9 +537,7 @@ test.describe('@plugins plugin foundation', () => {
         .click()
       await expect(row.getByText('Disabled', { exact: true })).toBeVisible()
       await expect(toggle).not.toBeChecked()
-      expect(submissions).toEqual([
-        { configUid: record.uid, group: 'info', field: 'disable', value: true },
-      ])
+      expect(submissions).toEqual([{ recordId: record.uid, data: { info: { disable: true } } }])
       expect((await page.request.post(stageOptionsUrl, { data: { type: 'User' } })).status()).toBe(
         404
       )
@@ -598,7 +594,10 @@ test.describe('@plugins plugin foundation', () => {
     const backend = `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? 36174}`
     const submissions: unknown[] = []
     page.on('request', request => {
-      if (request.url().endsWith('/api/config/triggers/write'))
+      if (
+        new URL(request.url()).pathname === '/api/plugin_registry/update' &&
+        request.method() === 'POST'
+      )
         submissions.push(request.postDataJSON())
     })
     let created: { scriptId?: string } = {}
@@ -704,18 +703,16 @@ test.describe('@plugins plugin foundation', () => {
         },
       })
     )
-    await page.route('**/api/config/triggers/write', async route => {
+    await page.route('**/api/plugin_catalog/update?*', async route => {
       expect(route.request().postDataJSON()).toEqual({
-        configUid,
-        group: 'info',
-        field: 'install',
-        value: true,
+        metaId: configUid,
+        data: { info: { install: true } },
       })
       await route.fulfill({
-        json: { code: 200, data: taskId },
+        json: { code: 200, triggerTasks: { 'info.install': taskId } },
       })
     })
-    await page.route('**/api/config/triggers/result', async route => {
+    await page.route('**/api/background_tasks/get', async route => {
       expect(route.request().postDataJSON()).toEqual({ taskId })
       installed = true
       await route.fulfill({
@@ -730,11 +727,11 @@ test.describe('@plugins plugin foundation', () => {
     await app.evidence('plugins-install-field-disabled')
   })
 
-  test('uses the settings config identity for commands and rereads its field availability', async ({
+  test('submits settings commands through the plugin record and rereads field availability', async ({
     app,
     page,
   }) => {
-    // 注册项与自有配置使用不同 UID，按钮必须提交配置 UID，并遵循刷新后的 editable。
+    // 注册项与自有配置使用不同 UID，按钮必须通过注册项写入自有配置，并遵循刷新后的 editable。
     const recordId = '47b17e9c-e285-4ef7-9002-676643210333'
     const configUid = '47b17e9c-e285-4ef7-9002-676643210444'
     let completed = false
@@ -767,22 +764,20 @@ test.describe('@plugins plugin foundation', () => {
         },
       })
     )
-    await page.route('**/api/config/triggers/write', async route => {
+    await page.route('**/api/plugin_config/update?*', async route => {
       expect(route.request().postDataJSON()).toEqual({
-        configUid,
-        group: 'setup',
-        field: 'run',
-        value: true,
+        recordId,
+        data: { setup: { run: true } },
       })
       completed = true
       await route.fulfill({
         json: {
           code: 200,
-          data: '47b17e9c-e285-4ef7-9002-676643210555',
+          triggerTasks: { 'setup.run': '47b17e9c-e285-4ef7-9002-676643210555' },
         },
       })
     })
-    await page.route('**/api/config/triggers/result', route =>
+    await page.route('**/api/background_tasks/get', route =>
       route.fulfill({ json: { code: 200, data: { state: 'succeeded' } } })
     )
     await app.goto(`/plugins/${recordId}/settings`)

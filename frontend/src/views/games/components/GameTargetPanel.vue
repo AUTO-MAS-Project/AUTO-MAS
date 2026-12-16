@@ -1,59 +1,43 @@
 <template>
   <div class="target-workspace" :class="{ 'target-workspace--narrow': narrow }">
-    <GameTargetHeader :game="game" @create-instance="creating = true" />
+    <GameTargetHeader :game="game" @create-instance="creating = true">
+      <template #operations>
+        <a-button
+          v-for="item in activeOperations.filter(op => op.cancellable)"
+          :key="`${item.configUid}.${item.group}.${item.field}`"
+          danger
+          :aria-description="t('core.games.operationRunning')"
+          :loading="item.cancelling"
+          @click="emit('cancel', item)"
+        >
+          {{ t('core.games.cancel') }}
+        </a-button>
+      </template>
+    </GameTargetHeader>
 
-    <div v-if="activeOperations.length || hasRecoveryPending" class="detail-banners">
-      <a-alert
-        v-for="item in activeOperations"
-        :key="item.taskId"
-        type="info"
-        show-icon
-        :message="t('core.games.operationRunning')"
-      >
-        <template #action>
-          <a-button :loading="item.cancelling" @click="emit('cancel', item)">
-            {{ t('core.games.cancel') }}
-          </a-button>
-        </template>
-      </a-alert>
-      <a-alert
-        v-if="hasRecoveryPending"
-        type="warning"
-        show-icon
-        :message="t('core.games.recoveryHint')"
-      />
-    </div>
-
-    <section class="devices-panel app-page-section">
-      <header class="section-head">
-        <h3>
-          {{
-            t(
-              hasMaintenance && activeSubTab === 'maintenance'
-                ? 'core.games.maintenance'
-                : 'core.emulator.deviceList'
-            )
-          }}
-        </h3>
-        <a-segmented
-          v-if="hasMaintenance"
-          v-model:value="activeSubTab"
-          :options="maintenanceSubTabs"
-        />
-      </header>
-
-      <ModAvdMaintenance v-if="hasMaintenance && activeSubTab === 'maintenance'" :game="game" />
-
+    <section class="devices-panel app-page-section" :aria-label="t('core.emulator.deviceList')">
       <a-table
-        v-else
         :columns="deviceColumns"
         :data-source="devices"
         row-key="uid"
         :pagination="false"
-        :scroll="tableScroll"
+        :scroll="{ x: '100%' }"
         :size="narrow ? 'small' : 'middle'"
         :row-expandable="hasDeviceDetails"
       >
+        <template #expandIcon="{ expanded, expandable, record, onExpand }">
+          <button
+            v-if="expandable"
+            type="button"
+            class="device-chevron"
+            :aria-label="deviceName(record.document)"
+            :aria-expanded="expanded"
+            @click.stop="onExpand(record, $event)"
+          >
+            <DownOutlined v-if="expanded" />
+            <RightOutlined v-else />
+          </button>
+        </template>
         <template v-if="devices.some(hasDeviceDetails)" #expandedRowRender="{ record }">
           <DeviceConfigDetails :device="record" :narrow="narrow" />
         </template>
@@ -62,67 +46,103 @@
         </template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
-            <span class="device-name">
-              {{ record.document.info?.name || t('core.emulator.unnamed') }}
-            </span>
-            <span
-              v-if="
-                record.document.info &&
-                'index' in record.document.info &&
-                record.document.info.index !== null &&
-                record.document.info.index !== undefined
-              "
-              class="native-index"
-            >
-              #{{ record.document.info.index }}
-            </span>
+            <div class="cell-line">
+              <span class="cell-text device-name" :title="deviceName(record.document)">
+                {{ deviceName(record.document) }}
+              </span>
+              <span
+                v-if="
+                  record.document.info &&
+                  'index' in record.document.info &&
+                  record.document.info.index !== null &&
+                  record.document.info.index !== undefined
+                "
+                class="native-index"
+              >
+                #{{ record.document.info.index }}
+              </span>
+            </div>
           </template>
           <template v-else-if="column.key === 'status'">
-            <a-space :size="4" wrap>
-              <StatusChip :tone="deviceStatusTone(record.document)">
-                {{ statusLabel(record.document) }}
+            <div class="status-line">
+              <StatusChip
+                :tone="deviceStatusTone(record.document)"
+                :title="statusLabel(record.document)"
+              >
+                <span class="cell-text">{{ statusLabel(record.document) }}</span>
               </StatusChip>
-              <StatusChip v-if="isRecoveryPending(record.uid)" tone="warning" :dot="false">
-                {{ t('core.games.recoveryShort') }}
-              </StatusChip>
-            </a-space>
+              <a-tooltip
+                v-if="record.document.ui?.recovery_pending"
+                :title="`${t('core.games.recoveryShort')} · ${t('core.games.recoveryHint')}`"
+                :trigger="['hover', 'focus']"
+              >
+                <StatusChip tone="warning" :dot="false" tabindex="0">
+                  <span class="cell-text">{{ t('core.games.recoveryShort') }}</span>
+                </StatusChip>
+              </a-tooltip>
+            </div>
           </template>
           <template v-else-if="column.key === 'adb'">
-            <span class="adb-text">{{ record.document.info?.adb_address || '—' }}</span>
+            <div class="cell-line">
+              <span
+                class="cell-text adb-text"
+                :title="record.document.info?.adb_address || undefined"
+              >
+                {{ record.document.info?.adb_address || '—' }}
+              </span>
+            </div>
           </template>
           <template v-else-if="column.key === 'usage'">
-            <span v-if="record.document.ui?.usage" class="usage-text">
-              <span class="usage-dot" aria-hidden="true" />
-              <span class="usage-label" :title="record.document.ui?.usage">
-                {{ record.document.ui?.usage }}
+            <div class="cell-line" :class="{ 'usage-text': record.document.ui?.usage }">
+              <span v-if="record.document.ui?.usage" class="usage-dot" aria-hidden="true" />
+              <span
+                class="cell-text"
+                :class="{ 'muted-text': !record.document.ui?.usage }"
+                :title="usageLabel(record.document)"
+              >
+                {{ usageLabel(record.document) }}
               </span>
-            </span>
-            <span v-else class="muted-text">{{ t('core.games.available') }}</span>
+            </div>
           </template>
           <template v-else-if="column.key === 'actions'">
             <DeviceActions
               :game="game"
               :device="record"
-              :narrow="narrow"
-              @edit="kind => (deviceEditing = { device: record, kind })"
+              @edit="kind => (deviceEditing = { uid: record.uid, kind })"
             />
           </template>
         </template>
       </a-table>
     </section>
 
+    <GameActions
+      v-if="buttons.length || wheel"
+      :title="actionTitle"
+      :buttons="buttons"
+      :mount="wheel"
+      :game="game"
+      :editor="editor"
+      :refresh="refresh"
+      @run="run"
+    />
+
     <GameEditor
+      v-for="group in configGroups"
+      :key="group.name"
+      :group="group.name"
+      :actions="group.actions"
       :open="true"
       :row="game"
       :types="[]"
-      @dirty-change="(uid, dirty) => emit('dirtyChange', uid, dirty)"
+      @action="run"
+      @dirty-change="(uid, dirty) => markDirty(uid, group.name, dirty)"
     />
 
     <DeviceSettings
-      v-if="deviceEditing"
+      v-if="deviceEditing && editingDevice"
       :open="true"
       :game="game"
-      :device="deviceEditing.device"
+      :device="editingDevice"
       :kind="deviceEditing.kind"
       @close="deviceEditing = undefined"
     />
@@ -133,51 +153,55 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { DownOutlined, RightOutlined } from '@ant-design/icons-vue'
 import { NoData, StatusChip } from '@/components/ui'
-import type { ActiveTriggerField, DeviceStatus } from '@/api'
-import type { GameDevice, GameDeviceRow, GameRow } from '@/types/games'
+import type { DeviceStatus } from '@/api'
+import type { GameDevice, GameDeviceRow, GameOperation, GameRow } from '@/types/games'
 import { gameDevices } from '@/types/games'
-import { deviceReadOnlyFields, deviceStatusTone, hasModAvdMaintenance } from '../gamePresentation'
+import { deviceReadOnlyFields, deviceStatusTone } from '../gamePresentation'
 import CreateInstance from './CreateInstance.vue'
 import DeviceActions from './DeviceActions.vue'
 import DeviceConfigDetails from './DeviceConfigDetails.vue'
 import DeviceSettings from './DeviceSettings.vue'
 import GameEditor from './GameEditor.vue'
 import GameTargetHeader from './GameTargetHeader.vue'
-import ModAvdMaintenance from './ModAvdMaintenance.vue'
+import GameActions from './GameActions.vue'
+import { useGameActions } from '../useGameActions'
 
 const props = withDefaults(
   defineProps<{
     game: GameRow
-    activeOperations?: readonly ActiveTriggerField[]
+    activeOperations?: readonly GameOperation[]
     narrow?: boolean
   }>(),
   { activeOperations: () => [], narrow: false }
 )
 const emit = defineEmits<{
-  cancel: [field: ActiveTriggerField]
+  cancel: [field: GameOperation]
   dirtyChange: [uid: string, dirty: boolean]
 }>()
 const { t } = useI18n()
 const creating = ref(false)
-const activeSubTab = ref<'devices' | 'maintenance'>('devices')
-const deviceEditing = ref<{ device: GameDeviceRow; kind: 'settings' | 'connection' }>()
+const { configGroups, buttons, actionTitle, editor, wheel, run, refresh } = useGameActions(
+  () => props.game
+)
+const dirtyGroups = new Set<string>()
+function markDirty(uid: string, name: string, dirty: boolean) {
+  if (dirty) dirtyGroups.add(name)
+  else dirtyGroups.delete(name)
+  emit('dirtyChange', uid, dirtyGroups.size > 0)
+}
+const deviceEditing = ref<{ uid: string; kind: 'settings' | 'connection' }>()
 
 const devices = computed(() => gameDevices(props.game))
-const hasDeviceDetails = (device: GameDeviceRow) => deviceReadOnlyFields(device).length > 0
-const hasRecoveryPending = computed(() =>
-  devices.value.some(device => device.document.ui?.recovery_pending)
+const editingDevice = computed(() =>
+  devices.value.find(device => device.uid === deviceEditing.value?.uid)
 )
-const hasMaintenance = computed(() => hasModAvdMaintenance(props.game))
-const maintenanceSubTabs = computed(() => [
-  { label: t('core.emulator.deviceList'), value: 'devices' },
-  { label: t('core.games.maintenance'), value: 'maintenance' },
-])
-
+const hasDeviceDetails = (device: GameDeviceRow) => deviceReadOnlyFields(device).length > 0
 watch(
   () => props.game.uid,
   () => {
-    activeSubTab.value = 'devices'
+    deviceEditing.value = undefined
   }
 )
 
@@ -194,34 +218,25 @@ const statusLabels = computed<Record<DeviceStatus, string>>(() => ({
 }))
 
 const deviceColumns = computed(() => [
-  { title: t('core.games.device'), key: 'name', width: props.narrow ? 128 : undefined },
-  { title: t('core.games.status'), key: 'status', width: props.narrow ? 88 : 136 },
+  { title: t('core.games.device'), key: 'name', className: 'device-name-column' },
+  { title: t('core.games.status'), key: 'status', className: 'device-status-column' },
   ...(props.game.type.kind === 'emulator'
-    ? [{ title: t('core.emulator.colAdb'), key: 'adb', width: props.narrow ? 116 : 148 }]
+    ? [{ title: t('core.emulator.colAdb'), key: 'adb', className: 'device-adb-column' }]
     : []),
-  {
-    title: t('core.games.usage'),
-    key: 'usage',
-    width: props.game.type.kind === 'client' ? 240 : props.narrow ? 132 : 188,
-    ellipsis: true,
-  },
-  {
-    title: t('core.games.actions'),
-    key: 'actions',
-    width: props.game.type.kind === 'client' ? 190 : props.narrow ? 212 : 256,
-  },
+  { title: t('core.games.usage'), key: 'usage', className: 'device-usage-column' },
+  { title: t('core.games.actions'), key: 'actions', className: 'device-actions-column' },
 ])
 
-const tableScroll = computed(() =>
-  props.narrow ? { x: props.game.type.kind === 'emulator' ? 676 : 560 } : undefined
-)
+function deviceName(device: GameDevice) {
+  return device.info?.name || t('core.emulator.unnamed')
+}
+
+function usageLabel(device: GameDevice) {
+  return device.ui?.usage || t('core.games.available')
+}
 
 function statusLabel(device: GameDevice) {
   return statusLabels.value[device.info?.status ?? 10]
-}
-
-function isRecoveryPending(uid: string): boolean {
-  return Boolean(devices.value.find(device => device.uid === uid)?.document.ui?.recovery_pending)
 }
 </script>
 
@@ -240,35 +255,86 @@ function isRecoveryPending(uid: string): boolean {
   padding: 14px;
 }
 
-.detail-banners {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .devices-panel {
+  flex-shrink: 0;
   min-width: 0;
-  padding: 14px 16px;
+  overflow: clip;
 }
 
-.target-workspace--narrow .devices-panel {
-  padding: 12px;
+.devices-panel :deep(.ant-table .ant-table-tbody > tr:last-child > td.ant-table-cell) {
+  border-bottom: 0;
 }
 
-.section-head {
-  display: flex;
+.device-chevron {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 12px;
+  justify-content: center;
+  vertical-align: middle;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ant-color-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
 }
 
-.section-head h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ant-color-text);
+.device-chevron:hover {
+  color: var(--ant-color-primary);
+}
+
+.devices-panel :deep(.ant-table-thead > tr > th),
+.devices-panel :deep(.ant-table-row > td) {
+  text-align: center;
+}
+
+.devices-panel :deep(th.ant-table-cell) {
+  white-space: nowrap;
+}
+
+.devices-panel :deep(.device-name-column),
+.devices-panel :deep(.device-adb-column) {
+  min-width: 8em;
+}
+
+.devices-panel :deep(.device-status-column) {
+  min-width: 6em;
+}
+
+.devices-panel :deep(.device-usage-column) {
+  min-width: 7em;
+}
+
+.devices-panel :deep(.device-actions-column) {
+  width: 160px;
+  min-width: 160px;
+}
+
+/* 让文字参与表格自然列宽计算，空间不足时只收缩文字，保留实例编号和状态标记。 */
+.cell-line,
+.status-line {
+  display: grid;
+  grid-auto-flow: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.cell-line {
+  grid-template-columns: minmax(0, max-content);
+  grid-auto-columns: max-content;
+}
+
+.status-line {
+  grid-auto-columns: minmax(4em, max-content);
+  justify-items: center;
+  gap: 4px;
+}
+
+.cell-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .device-name {
@@ -290,10 +356,8 @@ function isRecoveryPending(uid: string): boolean {
 }
 
 .usage-text {
-  display: inline-flex;
-  align-items: center;
+  grid-template-columns: 6px minmax(0, max-content);
   gap: 6px;
-  max-width: 100%;
   color: var(--ant-color-text);
 }
 
@@ -302,13 +366,6 @@ function isRecoveryPending(uid: string): boolean {
   height: 6px;
   border-radius: 50%;
   background: var(--ant-color-primary);
-  flex-shrink: 0;
-}
-
-.usage-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .muted-text {

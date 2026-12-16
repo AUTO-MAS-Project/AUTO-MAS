@@ -153,7 +153,6 @@ class ConfigEntry(ConfigNode):
     _cfg_collection_fields: ClassVar[tuple[str, ...]] = ()
     _cfg_virtual_specs: ClassVar[dict[tuple[str, str], str]] = {}
     _cfg_trigger_specs: ClassVar[dict[tuple[str, str], str]] = {}
-    # (group, field) → ("bool"|"literal", 触发值元组, 闲置值)
     _cfg_ref_specs: ClassVar[dict[tuple[str, str], RefField]] = {}
     _cfg_ui_hints: ClassVar[UiHintsMap] = {}
     _cfg_ui_tables: ClassVar[UiTablesList] = []
@@ -516,8 +515,9 @@ class ConfigEntry(ConfigNode):
             for hint in hints:
                 fname = str(hint.get("field", ""))
                 vis = self._ui_visibility(gname, fname)
-                trigger = (gname, fname) in type(self)._cfg_trigger_specs
-                busy = trigger and isinstance(self._resolve_field(gname, fname), UUID)
+                handler = type(self)._cfg_trigger_specs.get((gname, fname))
+                uid = self._resolve_field(gname, fname) if handler else None
+                busy = isinstance(uid, UUID)
                 # 状态变化可能隐藏启动等入口，已受理的操作仍要展示到结束。
                 if vis == UiVisibility.HIDE and not busy:
                     continue
@@ -537,8 +537,13 @@ class ConfigEntry(ConfigNode):
                     or self._ui_visibility(gname) == UiVisibility.DISABLE
                     or (gname, fname) in virtuals
                 )
-                if trigger:
+                if handler:
+                    item["cancellable"] = not getattr(
+                        getattr(self, handler), "__trigger_finish_on_cancel__", False
+                    )
                     item["state"] = TriggerUiState.BUSY if busy else TriggerUiState.IDLE
+                    if isinstance(uid, UUID) and config_manager.trigger_cancelling(uid):
+                        item["state"] = TriggerUiState.CANCELLING
                 item["masked"] = vis == UiVisibility.MASKED
                 spec = type(self)._cfg_ref_specs.get((gname, fname))
                 if spec is not None:
@@ -681,12 +686,10 @@ class ConfigEntry(ConfigNode):
         group: str,
         field: str,
         value: bool | None,
-        *,
-        option: OptionValue | None = None,
     ) -> UUID | None:
         """写入配置触发器命令，返回受影响的任务 UUID。"""
         return config_manager.submit_trigger(
-            self, group=group, field=field, value=value, option=option
+            self, group=group, field=field, value=value
         )
 
     def _apply_trigger_field(self, group: str, field: str, value: bool | None) -> None:
