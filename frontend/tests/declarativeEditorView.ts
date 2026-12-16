@@ -34,8 +34,15 @@ export async function editorView(path: string, client: QueryClient) {
     AFlex: 'div',
     ASpace: 'div',
     ASpin: 'div',
-    AAlert: 'aside',
   })
+  view.app.component(
+    'AAlert',
+    defineComponent(
+      (_, { slots }) =>
+        () =>
+          h('aside', [slots.default?.(), slots.action?.()])
+    )
+  )
   view.app.component(
     'ADropdownButton',
     defineComponent({

@@ -34,7 +34,6 @@ const {
   blockOptions,
   busy,
   canSubmit,
-  commitField,
   configUid,
   creatingUser,
   draft,
@@ -170,7 +169,6 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
       :active-fields="activeFields"
       :running-key="runningKey"
       @update:value="draft.update"
-      @commit="commitField"
       @action="runAction"
     >
       <template v-if="mode !== 'plan'" #group-game>
@@ -210,7 +208,6 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
         :errors="draft.errors.value"
         :disabled="locked || busy || loading"
         @update:value="draft.update"
-        @commit="commitField"
       />
       <BlockForm v-else-if="block.kind === 'declarative'" :form-groups="block.visibleGroups" />
       <template v-else-if="block.kind === 'plugin'">

@@ -26,7 +26,7 @@
 | **两层零件** | 宿主只提供 `@auto-mas/ui`（小控件，不认 `panel`）和 `@auto-mas/blocks`（整块，认 `panel`） | 「三层」；把 `@auto-mas/controls` 与 ui/blocks 并列成第三层 |
 | **专项页面** | 允许的自由度，不是走后门 | 「逃生舱页面」；「走后门」 |
 | **`createCustomControl`** | 声明式表单要嵌专项控件时的**可选接口**，不是地基，也不是第三层 | 「逃生舱」；「`@auto-mas/controls` 层」 |
-| **`usePanel`** | 签名锁定为 `export function usePanel(panel: PluginPanelContext): PluginPanelContext`，详见 §3.3 | 把某仓 `bridge` 的 `update` / `commit` / `submitted` / `report` 做成官方 API；各仓自己实现一份 `usePanel`；再包一层 |
+| **`usePanel`** | 签名锁定为 `export function usePanel(panel: PluginPanelContext, options?: { checkpoint?: boolean }): PluginPanelContext`，详见 §3.3 | 把某仓 `bridge` 的 `update` / `commit` / `submitted` / `report` 做成官方 API；各仓自己实现一份 `usePanel`；再包一层 |
 | **`useSaveQueue`** | 全前端唯一写队列 | 「谁写谁负责串行」当作设计规则；`if (working) return` 布尔锁；插件自建 `submitted` 链 |
 | **配置只走 `panel`** | 配置只从宿主注入的 `props.panel` 读（`values` + `configRevision`），带构建链插件经 `usePanel(props.panel)` 取用，零构建插件可直连 `props.panel`。禁止自己 `fetch` 配置，禁止前端写死默认值兜底。私有业务接口走 `panel.request` | 前端另拉一条 HTTP 读配置；在页面里写死默认配置兜底 |
 | **`host` 键** | `globalThis.__AUTO_MAS_HOST__.host` 由宿主注入，供 `@auto-mas/host` 导出 `usePanel` | 把 `@auto-mas/host` 仅仅理解成 ui+blocks 的总称 |
@@ -55,7 +55,7 @@
 ### 3.1 宿主负责
 
 1. **解释指令**：读 `manifest.json` 的 `bindings` + `pages`，加载 `pages.<id>.web.entry`，挂载，注入 `panel`。
-2. **唯一的写队列**：`frontend/src/composables/useSaveQueue.ts` 是全前端共享的模块级 FIFO 单例。所有配置写操作都从它走。
+2. **唯一的写队列**：`frontend/src/composables/useSaveQueue.ts` 是全前端共享的模块级 FIFO 单例。所有正式提交都从它走。Checkpoint 编辑页的普通输入同步更新宿主内存草稿。
 3. **声明式渲染器**：`components/declarative/` 下的 `DeclarativeForm` / `DeclarativeField` / `DeclarativeControl` / `declarativeLayout.ts`。
 4. **两层零件的契约**：`@auto-mas/ui` 与 `@auto-mas/blocks` 导出的每一个名字，都必须有明确契约（见 [component-contracts.md](component-contracts.md)）。
 
@@ -81,14 +81,14 @@ const panel = usePanel(props.panel)
 签名锁定为：
 
 ```ts
-export function usePanel(panel: PluginPanelContext): PluginPanelContext
+export function usePanel(panel: PluginPanelContext, options?: { checkpoint?: boolean }): PluginPanelContext
 ```
 
 约束：
 
 1. 入参必须是宿主已经注入的 `PluginPanelContext`，禁止在 `usePanel` 内重新 `fetch` 配置。
 2. 返回值就是 `PluginPanelContext`，同一写入口仍是 `saveConfig`，不新增 `update` / `commit` / `submitted` 或其他配置 API。
-3. 写操作在内部进入 `useSaveQueue`；禁止内部再做 `submitted` / Promise 链。
+3. 正式提交在内部进入 `useSaveQueue`；禁止内部再做 `submitted` / Promise 链。
 4. 读路径不复制一份配置，仍用 `panel.values` + `panel.configRevision`（`values` 是原地变更，浅层 `watch` 不触发，必须兼听 `configRevision`）。
 5. **宿主注入的 `panel.saveConfig` 本身不能成为绕过队列的第二条路**；零构建插件可直接调用 `props.panel.saveConfig`。
 6. 带构建链插件必须从 `@auto-mas/host` 调用 `usePanel`，禁止再包一层或各仓自己实现；允许把 `docs/plugin/panel-sdk.d.ts` 整份复制到 `env.d.ts`。
@@ -112,9 +112,15 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 - `enqueue(run, key)`：同 owner 同 `key` 的未开始任务合并为最后一次；`key === undefined` 作为顺序屏障，阻断跨屏障合并；
 - `waitForIdle()` 等待队列空闲。
 
-宿主配置写入、`usePanel(panel).saveConfig`、`props.panel.saveConfig` 与自定义控件均复用同一条 `useSaveQueue`，每次保存只入队一次。
+宿主配置正式写入、`usePanel(panel).saveConfig`、`props.panel.saveConfig` 与自定义控件均复用同一条 `useSaveQueue`，每次保存只入队一次。
 
-接入离页守卫的配置编辑器通过可选的 `panel.registerBeforeLeave` 在切换账号、离开编辑页或正常关闭应用前顺序执行插件守卫。守卫属于当前面板挂载，卸载、重载或降级时自动清理；每次执行会注入当次独立的 `{ signal, confirm }`，守卫内如需确认应调用 `context.confirm`（避免迟到回调借用面板级 `panel.confirm`）。单次离页或关窗中所有插件守卫共用 10 秒总超时预算：单个守卫抛错时，宿主记录错误、关闭其守卫弹窗并继续执行后续守卫；总预算耗尽时，宿主记录错误、关闭本次插件守卫弹窗并跳过剩余插件守卫（宿主保存队列、未保存草稿确认与原生会话停止仍照常生效）。`saveConfig` 继续沿用原有契约。
+专项编辑页可用 `usePanel(props.panel, { checkpoint: true })` 启用宿主草稿。普通表单把 `panel.editPhase` 传给 `saveConfig`，依赖最新配置的自定义动作先等待 `panel.checkpoint()` 成功。具体行为与旧宿主回退见[动态 UI](ui.md)。插件设置页继续使用自己的保存入口。
+
+Checkpoint 开始时宿主立即暂停用户交互。注册了 `{ checkpoint: true }` 的守卫可完成已经开始的编辑，随后宿主冻结草稿并提交一次。超过 200 ms 才显示保存提示。重载或卸载使正在等待的守卫失效，宿主取消这次提交并保留草稿。保存期间收到的刷新请求等待写入结算，与保存后的回读合并。
+
+进入或离开子页、切换账号、离开编辑页或正常关闭应用前，宿主会顺序执行通过 `panel.registerBeforeLeave` 注册的插件守卫。同一配置内切页也要通过 Checkpoint。若手动保存已在进行，宿主复用提交结果，只补跑离页专属守卫。切页失败时保留原页和草稿。
+
+守卫属于当前面板挂载，卸载、重载或降级时自动清理。每次执行会注入当次独立的 `{ signal, confirm }`，守卫内如需确认应调用 `context.confirm`（避免迟到回调借用面板级 `panel.confirm`）。单次离页或关窗中所有插件守卫共用 10 秒。守卫抛错或超时时，宿主中止本次离开，关闭守卫弹窗并保留草稿。`saveConfig` 继续沿用原有契约。
 
 ### 4.2 串行化归属
 

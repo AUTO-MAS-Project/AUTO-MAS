@@ -9,7 +9,6 @@ import {
   type PropType,
 } from 'vue'
 import DeclarativeControl from '@/components/declarative/DeclarativeControl.vue'
-import { useSaveQueue } from '@/composables/useSaveQueue'
 import type { PluginPanelContext, PluginUiSaveResult } from './usePluginUiRuntime'
 import { getPanelWriter } from './panelWriter'
 import {
@@ -131,7 +130,6 @@ export function createCustomControl(spec: CustomControlSpec): Component {
     setup(props, { emit }) {
       const hasPendingDraft = ref(false)
       const latestDraftValue = ref<unknown>(undefined)
-      const { enqueue } = useSaveQueue()
       let queueEpoch = 0
       let draftSeq = 0
       let isMounted = true
@@ -173,8 +171,8 @@ export function createCustomControl(spec: CustomControlSpec): Component {
       })
 
       const resolvePanelWriter = () => {
-        const write = props.panel && getPanelWriter(props.panel)?.write
-        if (!write) {
+        const writer = props.panel && getPanelWriter(props.panel)
+        if (!writer) {
           throw new PluginControlContractError(
             'UI_CONTROL_MISSING_PANEL',
             spec.name,
@@ -182,7 +180,7 @@ export function createCustomControl(spec: CustomControlSpec): Component {
             '必须透传宿主注入的 :panel 上下文对象'
           )
         }
-        return write
+        return writer
       }
 
       const resolveDeclaredHint = () => {
@@ -274,10 +272,19 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         value: unknown,
         phase: 'draft' | 'commit'
       ): Promise<PluginUiSaveResult> => {
-        const write = resolvePanelWriter()
+        const { write, enqueue } = resolvePanelWriter()
         const violation = validateWrite(value)
         if (violation) {
           return Promise.resolve(rejectViolation(violation))
+        }
+        // 会话草稿同步更新 panel.values，无须另存控件副本或等待持久化队列。
+        if (phase === 'draft' && props.panel.checkpoint) {
+          return props.panel
+            .saveConfig([{ group: props.group, field: props.field, value }], phase)
+            .then(result => {
+              emit('saved', result)
+              return result
+            })
         }
         // 同步记住最新有效草稿值，确保紧随其后的无参 commit 绝不会回发旧值；
         // 用单调递增的 draftSeq 标识本次写入，避免 Vue ref 对数组/对象做 Proxy 包装导致引用比较失效。

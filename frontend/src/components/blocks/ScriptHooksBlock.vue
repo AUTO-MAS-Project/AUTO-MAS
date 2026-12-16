@@ -12,11 +12,12 @@ const infoValues = computed<Record<string, unknown>>(() => ({
 }))
 
 function onUpdate(_group: string, field: string, value: unknown) {
-  pending[field] = value
+  if (!props.panel.editPhase) pending[field] = value
   void props.panel.saveConfig([{ group: 'info', field, value }], 'draft')
 }
 
 async function onCommit(_group: string, field: string) {
+  if (props.panel.editPhase) return
   const value = field in pending ? pending[field] : infoValues.value[field]
   delete pending[field]
   await props.panel.saveConfig([{ group: 'info', field, value }], 'commit')

@@ -1,10 +1,15 @@
 import { ref, type Ref } from 'vue'
+import { useSaveQueue } from '@/composables/useSaveQueue'
 import type { PluginPanelContext, PluginUiSaveResult } from './usePluginUiRuntime'
 
 type SaveConfig = PluginPanelContext['saveConfig']
+export type EnqueuePanelWrite = (
+  run: () => Promise<PluginUiSaveResult>
+) => Promise<PluginUiSaveResult>
 
 interface PanelWriter {
   write: SaveConfig
+  enqueue: EnqueuePanelWrite
   expectedReadbackRevision?: number
   unconfirmedReadbacks: Ref<number>
 }
@@ -13,9 +18,11 @@ const panelWriters = new WeakMap<SaveConfig, PanelWriter>()
 
 export function registerPanelWriter(
   panel: PluginPanelContext,
-  writeConfig: SaveConfig
+  writeConfig: SaveConfig,
+  enqueue: EnqueuePanelWrite = useSaveQueue().enqueue
 ): PanelWriter {
   const writer: PanelWriter = {
+    enqueue,
     unconfirmedReadbacks: ref(0),
     async write(changes, phase = 'commit') {
       // 先让同一面板的同步监听暂缓作废，等当前队列项确认回读归属。

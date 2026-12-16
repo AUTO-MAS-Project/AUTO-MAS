@@ -1,8 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, provide, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
+import {
+  type RouteLocationNormalized,
+  onBeforeRouteLeave,
+  onBeforeRouteUpdate,
+  useRoute,
+  useRouter,
+} from 'vue-router'
 import { ConfigEditShell, StateView } from '@/components/ui'
 import { DeclarativeForm } from '@/components/declarative'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
@@ -25,6 +31,7 @@ import { isPageAction, pageActionsKey } from '@/components/declarative/declarati
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
 import ConfigEditorHeader from './ConfigEditorHeader.vue'
+import SettingsDirtyBar from '@/views/pluginCenter/settings/SettingsDirtyBar.vue'
 import NativeGuiSessionModal from './NativeGuiSessionModal.vue'
 import { supportsSharedConfig } from '@/composables/scriptConfig'
 import { useDeclarativeConfigEditor, type ConfigEditorTarget } from './useDeclarativeConfigEditor'
@@ -81,6 +88,7 @@ const {
   wheelEditor,
   tables,
   saving,
+  exclusive,
   canSave,
   canSubmit,
   optionsInvalid,
@@ -88,7 +96,6 @@ const {
   finishSetup,
   backupTargets,
   restoreApi,
-  onRestored,
   native,
   nativeStopError,
   nativeActions,
@@ -101,7 +108,7 @@ const {
   runningKey,
   runAction,
   beforeLeave,
-  commitField,
+  beforePageChange,
   reload,
   save,
 } = editor
@@ -117,16 +124,29 @@ const { optionsFor } = useDeclarativeOptions(
     ui: { hints: Object.fromEntries(pageGroups.value) },
   }))
 )
+const configI18n = computed(() =>
+  createDeclarativeI18n(t, te, locale.value, context.value?.i18nNamespace ?? '', props.mode)
+)
+// 自定义面板可能没有渲染出错的分区，保存栏也需要展示字段说明和错误。
+const panelErrors = computed(() => {
+  const errors =
+    wheel.value || subPageWheel.value || context.value?.blocks ? draft.errors.value : {}
+  const keys = new Set([...draft.review, ...Object.keys(errors)])
+  return [...keys].map(key => {
+    const [group = '', field = ''] = key.split('.')
+    const hint = ui.value?.hints?.[group]?.find(item => item.field === field)
+    const label =
+      configI18n.value.config(key + '.label') ||
+      hint?.description ||
+      configI18n.value.config(group + '.label') ||
+      field
+    return { key, label, group, field, error: errors[key] }
+  })
+})
 provide(
   pageActionsKey,
   computed(() => {
-    const i18n = createDeclarativeI18n(
-      t,
-      te,
-      locale.value,
-      context.value?.i18nNamespace ?? '',
-      props.mode
-    )
+    const i18n = configI18n.value
     return pageGroups.value.flatMap(([group, hints]) =>
       hints.map(hint => {
         const key = group + '.' + hint.field
@@ -160,6 +180,7 @@ const nativeSessionSubtitle = computed(() => {
   if (!title || title === type) return type || undefined
   return type ? `${type} · ${title}` : title
 })
+const [DefineSave, SaveBar] = createReusableTemplate<{ locked: boolean }>()
 const [DefineForm, EditorForm] = createReusableTemplate<{ locked: boolean }>()
 const [DefineFallback, EditorFallback] = createReusableTemplate<{ locked: boolean }>()
 const [DefineRestore, RestoreModal] = createReusableTemplate<{
@@ -255,20 +276,98 @@ function makePanelEditor(locked: boolean, resolveMount = () => wheel.value) {
   })
 }
 
-if (props.mode !== 'plan') {
-  onBeforeRouteLeave(beforeLeave)
-  onBeforeRouteUpdate(
-    (to, from) =>
-      (to.params.scriptId === from.params.scriptId &&
-        to.params.userId === from.params.userId &&
-        to.params.pageId === from.params.pageId) ||
-      beforeLeave()
+// 立即拦截交互，超过 200 ms 才改变外观。inert 会移走焦点，解除后回到原控件。
+const showSaving = ref(false)
+// 显式提交不闪出未保存提示，已确认写入的字段则立即从计数中移除。
+const displayedDirtyCount = computed<number>(previous => {
+  const count = draft.dirtyCount.value
+  return exclusive.value ? Math.min(previous ?? 0, count) : count
+})
+watch(exclusive, (locked, _, onCleanup) => {
+  if (!locked) return
+  const focus = typeof document !== 'undefined' ? document.activeElement : null
+  const timer = setTimeout(() => {
+    showSaving.value = true
+  }, 200)
+  onCleanup(() => {
+    clearTimeout(timer)
+    showSaving.value = false
+    if (focus && typeof HTMLElement !== 'undefined' && focus instanceof HTMLElement) {
+      void nextTick(() => {
+        if (focus.isConnected && document.activeElement === document.body)
+          focus.focus({ preventScroll: true })
+      })
+    }
+  })
+})
+
+function onSaveShortcut(event: KeyboardEvent) {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    !(event.ctrlKey || event.metaKey) ||
+    event.key.toLowerCase() !== 's'
   )
+    return
+  event.preventDefault()
+  if (!event.repeat) void save()
+}
+onMounted(() => window.addEventListener('keydown', onSaveShortcut))
+onUnmounted(() => window.removeEventListener('keydown', onSaveShortcut))
+
+if (props.mode !== 'plan') {
+  const guard = (to: RouteLocationNormalized, from: RouteLocationNormalized) => {
+    if (
+      !to.meta.viewKey ||
+      to.meta.viewKey !== from.meta.viewKey ||
+      to.params.scriptType !== from.params.scriptType ||
+      to.params.scriptId !== from.params.scriptId ||
+      to.params.userId !== from.params.userId
+    )
+      return beforeLeave()
+    return to.params.pageId === from.params.pageId || beforePageChange()
+  }
+  onBeforeRouteLeave(guard)
+  onBeforeRouteUpdate(guard)
 }
 defineExpose({ beforeLeave })
 </script>
 
 <template>
+  <DefineSave v-slot="{ locked }">
+    <SettingsDirtyBar
+      v-if="displayedDirtyCount"
+      :count="displayedDirtyCount"
+      :saving="showSaving"
+      :disabled="locked || busy"
+      :save-disabled="!canSave"
+      :save-on-leave="
+        (canSave || saving) && !locked && !busy && !Object.keys(draft.errors.value).length
+      "
+      @discard="draft.discard"
+      @save="save()"
+    >
+      <ul v-if="panelErrors.length" class="panel-errors" role="alert">
+        <li v-for="{ key, label, group, field, error } in panelErrors" :key="key">
+          <strong v-if="label">{{ label }}</strong>
+          <template v-if="draft.review.has(key)">
+            {{ t('core.plugins.reviewSavedField') }}
+            <a-button
+              size="small"
+              :disabled="saving || busy"
+              @click="draft.discardField(group, field)"
+            >
+              {{ t('core.plugins.useSavedValue') }}
+            </a-button>
+            <a-button size="small" :disabled="saving || busy" @click="draft.review.delete(key)">
+              {{ t('core.plugins.keepDraftValue') }}
+            </a-button>
+          </template>
+          <template v-else>{{ error }}</template>
+        </li>
+      </ul>
+    </SettingsDirtyBar>
+  </DefineSave>
   <DefineFallback v-slot="{ locked }">
     <a-alert
       v-if="surface"
@@ -298,7 +397,6 @@ defineExpose({ beforeLeave })
         :active-fields="activeFields"
         :running-key="runningKey"
         @update:value="draft.update"
-        @commit="commitField"
         @update:options-invalid="optionsInvalid = $event"
         @action="runAction"
         @finish="finish()"
@@ -362,6 +460,7 @@ defineExpose({ beforeLeave })
       </PluginUiMount>
       <EditorFallback v-else :locked="locked" />
     </StateView>
+    <SaveBar :locked="locked" />
   </DefineForm>
   <DefineRestore v-slot="{ locked, embedded }">
     <ConfigRestoreSection
@@ -370,16 +469,25 @@ defineExpose({ beforeLeave })
       :embedded="embedded"
       :targets="backupTargets"
       :api="restoreApi"
-      :on-restored="onRestored"
       :on-native-view="nativeActions.includes('view') ? () => startNative('view') : undefined"
       :dirty="draft.dirtyCount.value > 0"
-      :disabled="locked || busy || loading"
+      :disabled="locked || busy || loading || saving"
       :script-name="scriptType"
       :script-id="scriptId"
       :user-id="mode === 'user' ? userId : null"
     />
   </DefineRestore>
-  <EditorForm v-if="mode === 'plan'" :locked="context?.locked ?? false" />
+  <div v-if="showSaving" class="checkpoint-progress" role="status">
+    <a-spin size="small" /> {{ t('core.edit.savingNow') }}
+  </div>
+  <div
+    v-if="mode === 'plan'"
+    :inert="exclusive"
+    :aria-busy="exclusive"
+    :class="{ 'checkpoint-dim': showSaving }"
+  >
+    <EditorForm :locked="context?.locked ?? false" />
+  </div>
   <ConfigEditShell v-else-if="subPageId" :surface="false">
     <ConfigLockPanel
       v-slot="{ locked }"
@@ -387,6 +495,8 @@ defineExpose({ beforeLeave })
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-subpage"
       :disabled="busy"
+      :saving="exclusive"
+      :class="{ 'checkpoint-dim': showSaving }"
     >
       <RestoreModal :locked="locked || !!context?.locked" />
       <StateView
@@ -426,6 +536,7 @@ defineExpose({ beforeLeave })
           </template>
         </a-result>
       </StateView>
+      <SaveBar :locked="locked" />
     </ConfigLockPanel>
     <template #overlay>
       <NativeGuiSessionModal
@@ -457,6 +568,8 @@ defineExpose({ beforeLeave })
       content-class="config-editor-content"
       game-binding="none"
       :disabled="busy"
+      :saving="exclusive"
+      :class="{ 'checkpoint-dim': showSaving }"
     >
       <EditorForm :locked="locked || !!context?.locked" />
       <WebhookManager
@@ -483,8 +596,46 @@ defineExpose({ beforeLeave })
 </template>
 
 <style scoped>
+.checkpoint-dim {
+  opacity: 0.6;
+}
+
+.checkpoint-progress {
+  position: fixed;
+  z-index: 1000;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 16px;
+  border-radius: 8px;
+  background: var(--ant-color-bg-elevated);
+  box-shadow: var(--ant-box-shadow-secondary);
+  pointer-events: none;
+}
+
 .config-editor-content {
   padding-inline: 8px;
+}
+
+.panel-errors {
+  flex-basis: 100%;
+  max-height: 25vh;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+  color: var(--ant-color-error);
+}
+
+.panel-errors li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .panel-fallback-notice {

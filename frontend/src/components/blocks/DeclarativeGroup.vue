@@ -40,12 +40,15 @@ const scope = computed(() =>
 )
 const userInfoPreset = computed(() => scope.value === 'user' && props.groups.includes('info'))
 function onUpdate(group: string, field: string, value: unknown) {
-  if (!pending[group]) pending[group] = {}
-  pending[group][field] = value
+  if (!props.panel.editPhase) {
+    if (!pending[group]) pending[group] = {}
+    pending[group][field] = value
+  }
   void props.panel.saveConfig([{ group, field, value }], 'draft')
 }
 
 async function onCommit(group: string, field: string) {
+  if (props.panel.editPhase) return
   const value =
     pending[group] && field in pending[group]
       ? pending[group][field]

@@ -128,7 +128,10 @@ async function handleBaseChange(value: boolean | string) {
   if (savingMode.value || disabled.value) return
   savingMode.value = true
   try {
-    await props.panel.saveConfig([{ group: binding.group, field: binding.field, value }], 'commit')
+    await props.panel.saveConfig(
+      [{ group: binding.group, field: binding.field, value }],
+      props.panel.editPhase ?? 'commit'
+    )
   } finally {
     savingMode.value = false
   }
@@ -141,7 +144,10 @@ async function handleQuickConfigChange(value: boolean) {
   if (savingMode.value || disabled.value) return
   savingMode.value = true
   try {
-    await props.panel.saveConfig([{ group: binding.group, field: binding.field, value }], 'commit')
+    await props.panel.saveConfig(
+      [{ group: binding.group, field: binding.field, value }],
+      props.panel.editPhase ?? 'commit'
+    )
   } finally {
     savingMode.value = false
   }

@@ -5,6 +5,7 @@ import {
   onMounted,
   onScopeDispose,
   ref,
+  shallowRef,
   watch,
   type ComputedRef,
 } from 'vue'
@@ -26,6 +27,7 @@ import { useConfigBackupApi } from '@/composables/useConfigBackupApi'
 import { useUserApi } from '@/composables/useUserApi'
 import { analyticsPlanType } from '@/composables/usePlanApi'
 import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
+import { useScriptConfigLock } from '@/composables/useScriptConfigLock'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import { useDeclarativeActions } from '@/composables/useDeclarativeActions'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
@@ -41,6 +43,7 @@ import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
 import {
   PLUGIN_BEFORE_LEAVE_TIMEOUT_MS,
   type PluginUiChange,
+  type PluginEditorGuard,
   type PluginUiEditor,
   type PluginUiSaveResult,
   type PluginUiTarget,
@@ -106,9 +109,18 @@ export function useDeclarativeConfigEditor(
   const client = useQueryClient()
   const { t, locale } = useI18n()
   const { confirm } = useConfirm()
-  const draft = usePluginSettingsDraft()
+  type CheckpointResult = 'ok' | 'cancelled' | 'failed'
+  type CheckpointReason = 'save' | 'leave'
+  const checkpoint = shallowRef<{ reason: CheckpointReason; result: Promise<CheckpointResult> }>()
+  const saveQueue = useSaveQueue()
   const saving = ref(false)
-  const autoSaveQueue = useSaveQueue()
+  // 入队即拦截交互，只有本编辑器的排队请求参与判定。冻结前允许控件完成已开始的异步编辑。
+  const phase = computed(() => {
+    if (saving.value) return 'frozen'
+    return checkpoint.value || saveQueue.isSaving.value ? 'preparing' : 'idle'
+  })
+  const exclusive = computed(() => phase.value !== 'idle')
+  const draft = usePluginSettingsDraft(() => saving.value)
   const creatingUser = ref(false)
   const optionsInvalid = ref(false)
   const { addUser } = useUserApi()
@@ -120,16 +132,21 @@ export function useDeclarativeConfigEditor(
   onScopeDispose(() => {
     void native.dispose()
   })
-  const { restoreApi, ensureBackup } = useConfigBackupApi({
+  const { restoreApi: backupApi, ensureBackup } = useConfigBackupApi({
     scriptId: () => (target.value.mode === 'user' ? target.value.scriptId : target.value.id),
     userId: () => (target.value.mode === 'user' ? target.value.id : null),
     logger: window.electronAPI.getLogger('配置归档'),
   })
   let nextReadback: symbol | undefined
+  let writing: Promise<ConfigUpdateOut> | undefined
+  let atRead: SettingsValues = {}
   const detail = useConfigQuery({
     queryKey: computed(() => ['declarative-config', target.value]),
     queryFn: async ({ queryKey }) => {
       const selected = queryKey[1] as ConfigEditorTarget
+      // 通知先于写回执到达时，等写入结算再读。保存入口复用这次读取。
+      if (writing) await writing.catch(() => undefined)
+      atRead = draft.patch(draft.values)
       const readback = nextReadback
       nextReadback = undefined
       const { data, editor, uiSources, index } = await requestApi(
@@ -179,8 +196,6 @@ export function useDeclarativeConfigEditor(
   })
   const context = computed(() => currentDetail.value?.editor)
   const configUid = computed(() => context.value?.configUid ?? '')
-  const committedFields = new Set<string>()
-  watch(configUid, () => committedFields.clear())
   const surface = computed(() => context.value?.frontendSurfaces?.[target.value.mode])
   const wheel = computed(() => compatibleWheel(surface.value))
   const extraPages = computed(() => context.value?.extraPages ?? {})
@@ -274,33 +289,44 @@ export function useDeclarativeConfigEditor(
     },
     { immediate: true, flush: 'sync' }
   )
-  const { activeFields, runningKey, runAction } = useDeclarativeActions(
-    configUid,
-    saving,
-    () => detail.refetch(),
-    draft
-  )
+  const {
+    activeFields,
+    runningKey,
+    runAction: executeAction,
+  } = useDeclarativeActions(configUid, saving, () => detail.refetch(), draft)
+  const replacingDraft = ref(false)
+  // 普通后台回读期间允许继续编辑，只有明确替换草稿的回读需要锁住表单。
   const busy = computed(
     () =>
-      saving.value ||
+      replacingDraft.value ||
       creatingUser.value ||
       runningKey.value !== null ||
       native.configLoading.value ||
       !!native.taskId.value ||
       native.stopping.value
   )
-  const canWrite = computed(
+  const { configLocked } = useScriptConfigLock(() => {
+    const selected = target.value
+    if (selected.mode === 'plan') return ''
+    return selected.mode === 'user'
+      ? { scriptId: selected.scriptId, userId: selected.id }
+      : selected.id
+  })
+  const canEdit = computed(
     () =>
       !!configUid.value &&
+      !configLocked.value &&
       !context.value?.locked &&
       !busy.value &&
-      !detail.isFetching.value &&
       !detail.isError.value &&
       !activeFields.value.length
   )
+  // 回读期间可发起保存。Checkpoint 等回读完成后再检查权限和差量。
+  const canRequestSave = computed(() => canEdit.value && !draft.review.size)
+  const canWrite = computed(() => canRequestSave.value && !detail.isFetching.value)
   const canSubmit = computed(
     () =>
-      canWrite.value &&
+      canRequestSave.value &&
       !(context.value?.blocks != null ? blockOptions.optionsInvalid.value : optionsInvalid.value) &&
       draft.changes.value.every(({ group, field }) =>
         ui.value?.hints?.[group]?.some(hint => hint.field === field && hint.editable !== false)
@@ -309,65 +335,76 @@ export function useDeclarativeConfigEditor(
   const canSave = computed(() => canSubmit.value && draft.dirtyCount.value > 0)
 
   const configRevision = ref(0)
-  // 锁、触发器和其它窗口都可能引起回读。仅在同一条目内保留未提交的字段。
+  // 回读冲突或排队中的显式提交失败时，中止正在等待的保存和离页。
+  let invalidations = 0
+  // 主动回读和通知走同一入口。提交成功的字段已推进基线，只有未保存的字段需要保留。
   watch(
     [detail.data, detail.dataUpdatedAt],
     ([next], previous) => {
       const last = previous?.[0]
-      if (next !== last) {
+      if (next !== last || saving.value) {
+        const changed: string[] = []
         draft.reset(next?.values ?? {}, {
+          atRead,
+          onConflict: replacingDraft.value ? undefined : key => changed.push(key),
           keepDraft:
             !!next?.editor &&
             next.editor.configUid === last?.editor?.configUid &&
             isCurrent(last.selected),
         })
+        atRead = {}
+        if (changed.length) {
+          invalidations++
+          message.warning(t('core.plugins.draftConflict', { fields: changed.join(', ') }))
+        }
       }
       configRevision.value++
     },
     { immediate: true }
   )
 
-  function confirmDiscard(signal?: AbortSignal) {
-    return (
-      !draft.dirtyCount.value ||
-      confirm({
+  const pluginLeaveGuards = new Set<PluginEditorGuard>()
+  let pendingLeave: Promise<boolean> | undefined
+  let closing: AbortController | undefined
+
+  async function runPanelGuards(scope: 'checkpoint' | 'leave' | 'all', signal?: AbortSignal) {
+    const deadline = Date.now() + PLUGIN_BEFORE_LEAVE_TIMEOUT_MS
+    for (const guard of [...pluginLeaveGuards]) {
+      if (signal?.aborted) return false
+      if (!pluginLeaveGuards.has(guard)) continue
+      if (Date.now() >= deadline) {
+        console.error('[useDeclarativeConfigEditor] 插件编辑守卫总耗时超时')
+        return false
+      }
+      try {
+        if (!(await guard(deadline, signal, scope))) return false
+      } catch (error) {
+        console.error('[useDeclarativeConfigEditor] 插件编辑守卫失败:', error)
+        return false
+      }
+    }
+    return true
+  }
+
+  async function prepareLeave(signal?: AbortSignal) {
+    const before = invalidations
+    const result = await startCheckpoint('leave', undefined, signal)
+    if (result === 'cancelled') return false
+    if (signal && (draft.dirtyCount.value > 0 || before !== invalidations))
+      await window.electronAPI?.windowFocus?.()
+    if (before !== invalidations || signal?.aborted) return false
+    if (draft.dirtyCount.value) {
+      const discard = await confirm({
         ...(signal && { signal }),
         title: t('core.edit.youHaveUnsavedChanges'),
         okText: t('core.edit.discardChanges'),
         cancelText: t('core.edit.keepEditing'),
         tone: 'danger',
       })
-    )
-  }
-
-  const pluginLeaveGuards = new Set<(deadline?: number, signal?: AbortSignal) => Promise<boolean>>()
-  let pendingLeave: Promise<boolean> | undefined
-  let closing: AbortController | undefined
-
-  async function prepareLeave(signal?: AbortSignal) {
-    const blocked = () => signal?.aborted || saving.value || creatingUser.value || runningKey.value
-    await autoSaveQueue.waitForIdle()
-    if (blocked()) return false
-
-    const deadline = Date.now() + PLUGIN_BEFORE_LEAVE_TIMEOUT_MS
-    for (const guard of [...pluginLeaveGuards]) {
-      if (signal?.aborted) return false
-      if (!pluginLeaveGuards.has(guard)) continue
-      if (Date.now() >= deadline) {
-        console.error('[useDeclarativeConfigEditor] 插件离页守卫总耗时超时，已放行')
-        break
-      }
-      try {
-        if ((await guard(deadline, signal)) === false) return false
-      } catch (error) {
-        console.error('[useDeclarativeConfigEditor] 插件离页守卫失败:', error)
-      }
+      if (!discard || signal?.aborted) return false
+      // 切换计划模式会复用编辑器，不能依赖页面卸载丢弃草稿。
+      draft.discard()
     }
-
-    await autoSaveQueue.waitForIdle()
-    if (blocked()) return false
-    if (signal && draft.dirtyCount.value > 0) await window.electronAPI?.windowFocus?.()
-    if (signal?.aborted || !(await confirmDiscard(signal)) || signal?.aborted) return false
     const stopped = await native.stopSession(true)
     return stopped && !signal?.aborted
   }
@@ -377,6 +414,11 @@ export function useDeclarativeConfigEditor(
       pendingLeave = undefined
       closing = undefined
     }))
+  }
+
+  // 同一配置内切页也要保存，但不结束原生会话，不在失败时询问是否放弃。
+  async function beforePageChange() {
+    return !pendingLeave && (await startCheckpoint('leave')) === 'ok' && !draft.dirtyCount.value
   }
 
   function beforeLeave() {
@@ -397,22 +439,18 @@ export function useDeclarativeConfigEditor(
   }
   if (getCurrentInstance()) onMounted(registerClose)
   else registerClose()
+  let disposed = false
   onScopeDispose(() => {
+    disposed = true
     cancelClose()
     unregisterAppClose?.()
   })
 
   async function startNative(operation: ConfigOperation) {
     const selected = target.value
-    if (!canWrite.value || !nativeActions.value.includes(operation) || selected.mode === 'plan')
-      return false
-    // 按已回读的配置启动，来源保存失败或仍在草稿中时不能打开另一份配置。
+    if (selected.mode === 'plan' || !nativeActions.value.includes(operation)) return false
+    if (!(await readyForAction()) || !nativeActions.value.includes(operation)) return false
     const source = currentDetail.value?.source
-    if (
-      selected.mode === 'user' &&
-      draft.changes.value.some(c => c.group === 'info' && c.field === 'mode')
-    )
-      return false
     const scriptId = selected.mode === 'user' ? selected.scriptId : selected.id
     const userId = selected.mode === 'user' && source !== 'shared' ? selected.id : 'default'
     nativeStopError.value = null
@@ -449,62 +487,128 @@ export function useDeclarativeConfigEditor(
     )
   }
 
-  async function readBack(selected: ConfigEditorTarget, uid?: string) {
-    if (!isCurrent(selected) || (uid && configUid.value !== uid)) return
-    const result = await detail.refetch()
-    if (
-      result.isSuccess &&
-      isCurrent(selected) &&
-      (!uid || uid === result.data.editor?.configUid)
-    ) {
-      draft.reset(result.data.values, { keepDraft: false })
-      configRevision.value++
+  const restoreApi = {
+    ...backupApi,
+    async restore(...args: Parameters<typeof backupApi.restore>) {
+      if (exclusive.value || pendingLeave || busy.value)
+        throw new Error(t('core.edit.configLocked'))
+      const selected = target.value
+      const uid = configUid.value
+      // 从发送恢复请求到回读完成都不允许旧草稿提交。拒绝或要求二次确认时保留草稿。
+      replacingDraft.value = true
+      try {
+        const response = await backupApi.restore(...args)
+        if (response.code === 200 && isCurrent(selected) && configUid.value === uid) {
+          draft.discard()
+          await detail.refetch()
+        }
+        return response
+      } finally {
+        replacingDraft.value = false
+      }
+    },
+  }
+
+  async function reload() {
+    if (busy.value || exclusive.value) return
+    if (!currentDetail.value) {
+      const selected = target.value
+      const result = await detail.refetch()
+      if (result.isSuccess && isCurrent(selected)) {
+        draft.reset(result.data.values, { keepDraft: false })
+        configRevision.value++
+      }
+      return
+    }
+    // 已加载页面的重试只刷新基线，不能走恢复配置的草稿替换流程。
+    await detail.refetch({ cancelRefetch: false })
+  }
+
+  type Submission =
+    | { kind: 'commit'; activation: PluginUiActivation; changes: PluginUiChange[] }
+    | { kind: 'checkpoint'; activation?: PluginUiActivation; valid: () => boolean }
+
+  // 校验、等待回读、实际写入都在同一队列项内。先记录失败，再放行等待队列的保存或离页。
+  function enqueueCommit(run: () => Promise<PluginUiSaveResult>) {
+    return saveQueue.enqueue(async () => {
+      let result: PluginUiSaveResult | undefined
+      try {
+        result = await run()
+        return result
+      } finally {
+        if (!result?.ok) invalidations++
+      }
+    })
+  }
+
+  // 两种提交共用一次冻结、写入和回读。显式提交已在面板写队列中，不能再等待或进入同一队列。
+  async function submitFields(request: Submission): Promise<PluginUiSaveResult | undefined> {
+    try {
+      if (request.kind === 'commit') {
+        for (const { group, field, value } of request.changes) draft.update(group, field, value)
+      }
+      saving.value = true
+      if (request.kind === 'checkpoint') {
+        if (detail.isFetching.value) await detail.refetch({ cancelRefetch: false })
+        if (!request.valid()) return
+      }
+      const fields =
+        request.kind === 'checkpoint'
+          ? draft.changes.value
+          : draft.changes.value.filter(({ group, field }) =>
+              request.changes.some(change => change.group === group && change.field === field)
+            )
+      if (!fields.length) return { ok: true }
+      if (request.kind === 'commit') return await persist(request, fields)
+      if (!canWrite.value || !canSubmit.value) return readOnly()
+      const revision = configRevision.value
+      return await saveQueue.enqueue(async () => {
+        if (
+          !request.valid() ||
+          configRevision.value !== revision ||
+          !canWrite.value ||
+          !canSave.value
+        )
+          return
+        return persist(request, fields)
+      })
+    } finally {
+      saving.value = false
     }
   }
 
-  // 恢复确认打开时固定配置身份，旧弹窗不能回读新条目。
-  const onRestored = computed(() => {
-    const selected = target.value
-    const uid = configUid.value
-    return () => readBack(selected, uid)
-  })
-
-  async function reload() {
-    const selected = target.value
-    if (!busy.value && (await confirmDiscard()) && isCurrent(selected)) await readBack(selected)
-  }
-
   async function persist(
-    activation?: PluginUiActivation,
-    fields?: SettingsChange[],
-    options?: { silent?: boolean }
+    request: Submission,
+    fields: SettingsChange[]
   ): Promise<PluginUiSaveResult> {
+    const { activation } = request
+    const data = draft.snapshot(fields)
     const selected = target.value
     const revision = configRevision.value
-    const submitted = draft.snapshot()
-    const data = draft.patch(submitted, fields)
-    saving.value = true
     const plan = selected.mode === 'plan' ? beginAnalyticsOperation('plan_edit_finished') : null
     const config =
       selected.mode !== 'plan' ? beginAnalyticsOperation('config_write_finished') : null
     let outcome: 'success' | 'failure' = 'failure'
     try {
-      await requestApi(() => writeConfig(selected, data, activation), t('core.plugins.saveFailed'))
+      writing = requestApi(
+        () => writeConfig(selected, data, activation),
+        t('core.plugins.saveFailed')
+      )
+      await writing
+      writing = undefined
       outcome = 'success'
       void client.invalidateQueries({
         queryKey: selected.mode === 'plan' ? ['config', 'plans'] : ['config', 'script-list'],
       })
       if (isCurrent(selected)) {
-        draft.commit(submitted, fields)
-        // 逐步编辑时每个字段都弹一次成功提示会很吵，自动保存保持静默，只在失败时提示
-        if (!options?.silent) message.success(t('core.plugins.saved'))
+        draft.commit(data, fields)
         // 只标记本次主动发起的回读，已有请求或被替换的请求不归这次保存。
         const readback =
           activation && configRevision.value === revision && !detail.isFetching.value
             ? Symbol()
             : undefined
         nextReadback = readback
-        const reading = detail.refetch()
+        const reading = detail.refetch({ cancelRefetch: false })
         nextReadback = undefined
         const [result] = await Promise.all([reading, archiveFor('save', selected)])
         await nextTick()
@@ -520,12 +624,12 @@ export function useDeclarativeConfigEditor(
       return { ok: true }
     } catch (error) {
       const text = apiErrorMessage(error, t('core.plugins.saveFailed'))
+      const fieldErrors = error instanceof ApiResponseError ? error.fieldErrors : undefined
       if (isCurrent(selected)) {
-        draft.saveFailed(error)
-        if (!activation) message.error(text)
+        draft.saveFailed(error, request.kind === 'commit' ? fields : undefined)
+        if (request.kind === 'checkpoint') message.error(text)
       }
       const code = error instanceof ApiResponseError ? error.code : undefined
-      const fieldErrors = error instanceof ApiResponseError ? error.fieldErrors : undefined
       return {
         ok: false,
         code: code === undefined ? 'save_failed' : String(code),
@@ -548,36 +652,100 @@ export function useDeclarativeConfigEditor(
           ),
           outcome,
         })
-      saving.value = false
+      writing = undefined
     }
   }
 
-  async function save(activation?: PluginUiActivation) {
-    return canSave.value && (await persist(activation)).ok
+  async function save(activation?: PluginUiActivation, signal?: AbortSignal) {
+    if (pendingLeave) return false
+    return (await startCheckpoint('save', activation, signal)) === 'ok'
+  }
+
+  function startCheckpoint(
+    reason: CheckpointReason,
+    activation?: PluginUiActivation,
+    signal?: AbortSignal,
+    submitted?: CheckpointResult
+  ): Promise<CheckpointResult> {
+    if (replacingDraft.value) return Promise.resolve('cancelled')
+    const current = checkpoint.value
+    if (current) {
+      if (reason === 'save' || current.reason === 'leave') return current.result
+      // 手动保存没有执行离页专属守卫。补跑守卫并沿用原提交结果，失败不重发。
+      return current.result.then(result =>
+        result === 'cancelled' ? result : startCheckpoint('leave', undefined, signal, result)
+      )
+    }
+    const selected = target.value
+    const uid = configUid.value
+    const before = invalidations
+    const panels = [...pluginLeaveGuards]
+    const valid = () =>
+      !disposed &&
+      !signal?.aborted &&
+      isCurrent(selected) &&
+      uid === configUid.value &&
+      before === invalidations &&
+      panels.every(guard => pluginLeaveGuards.has(guard))
+
+    const result = submit().finally(() => {
+      checkpoint.value = undefined
+    })
+    checkpoint.value = { reason, result }
+    return result
+
+    async function submit(): Promise<CheckpointResult> {
+      await saveQueue.waitForIdle()
+      if (!valid() || creatingUser.value || runningKey.value) return 'cancelled'
+      const scope = submitted ? 'leave' : reason === 'save' ? 'checkpoint' : 'all'
+      if (!(await runPanelGuards(scope, signal))) {
+        if (reason === 'save' && valid()) message.error(t('core.plugins.saveFailed'))
+        return 'cancelled'
+      }
+      await nextTick()
+      // 异步守卫执行期间，面板先前发起的显式提交可能刚进入写入阶段。
+      if (saveQueue.isSaving.value) await saveQueue.waitForIdle()
+      if (!valid()) return 'cancelled'
+      if (submitted) return submitted
+      if (!draft.dirtyCount.value) return 'ok'
+      const result = await submitFields({ kind: 'checkpoint', activation, valid })
+      if (!result || !valid()) return 'cancelled'
+      return result.ok ? 'ok' : 'failed'
+    }
+  }
+
+  async function readyForAction(activation?: PluginUiActivation, signal?: AbortSignal) {
+    if (pendingLeave || disposed || signal?.aborted) return false
+    const selected = target.value
+    const uid = configUid.value
+    return (
+      (await save(activation, signal)) &&
+      !pendingLeave &&
+      !disposed &&
+      !signal?.aborted &&
+      isCurrent(selected) &&
+      uid === configUid.value &&
+      canWrite.value &&
+      !draft.dirtyCount.value
+    )
+  }
+
+  async function runAction(...args: Parameters<typeof executeAction>) {
+    const [group, hint, , owner] = args
+    // 路径探测等动作会替换所属输入，仍由原有确认框处理未确认的路径。
+    if (!owner) {
+      if (args[4] && !args[4].canRun()) return 'cancelled' as const
+      if (!(await readyForAction(args[4]?.activation))) return 'cancelled' as const
+      const current = ui.value?.hints?.[group]?.find(item => item.field === hint.field)
+      if (!current || current.editable !== true) return 'cancelled' as const
+      args[1] = current
+    }
+    return executeAction(...args)
   }
 
   function pendingRead() {
-    if (busy.value || !detail.isFetching.value) return undefined
+    if (saving.value || !detail.isFetching.value) return undefined
     return () => detail.refetch({ cancelRefetch: false })
-  }
-
-  function commitField(group: string, field: string) {
-    if (!draft.changes.value.some(c => c.group === group && c.field === field)) return
-    const selected = target.value
-    committedFields.add(`${group}.${field}`)
-    void autoSaveQueue.enqueue(async () => {
-      // 先让联动选项和校验状态同步，修正失效选择后再一并提交此前已结束编辑的字段。
-      await nextTick()
-      const read = pendingRead()
-      if (read) await read()
-      if (!isCurrent(selected) || !canSubmit.value) return
-      const fields = draft.changes.value.filter(c => committedFields.has(`${c.group}.${c.field}`))
-      if (!fields.length) return
-      fields.forEach(c => committedFields.delete(`${c.group}.${c.field}`))
-      const result = await persist(undefined, fields, { silent: true })
-      if (!result.ok && isCurrent(selected))
-        fields.forEach(c => committedFields.add(`${c.group}.${c.field}`))
-    }, `${configUid.value}.${group}.${field}`)
   }
 
   const readOnly = (): PluginUiSaveResult => ({
@@ -591,13 +759,10 @@ export function useDeclarativeConfigEditor(
     commit: boolean,
     activation: PluginUiActivation
   ): Promise<PluginUiSaveResult> {
-    if (!canWrite.value) return readOnly()
+    if (saving.value || (commit ? !canWrite.value : !canEdit.value)) return readOnly()
+    if (commit) return (await submitFields({ kind: 'commit', activation, changes })) ?? readOnly()
     for (const { group, field, value } of changes) draft.update(group, field, value)
-    if (!commit) return { ok: true }
-    const fields = draft.changes.value.filter(({ group, field }) =>
-      changes.some(change => change.group === group && change.field === field)
-    )
-    return fields.length ? persist(activation, fields, { silent: true }) : { ok: true }
+    return { ok: true }
   }
 
   function wheelEditor(
@@ -644,11 +809,14 @@ export function useDeclarativeConfigEditor(
     return {
       locale: locale.value,
       locked: locked || !!context.value?.locked,
-      busy: busy.value || detail.isFetching.value || detail.isError.value,
+      busy: busy.value || detail.isError.value,
       waitForRead: pendingRead(),
+      enqueueCommit,
       groups: visiblePanelGroups,
       values: draft.values,
-      ...(visibleGroups && { fieldErrors: scopedErrors(draft.errors.value) }),
+      fieldErrors: scopedErrors(draft.errors.value),
+      checkpoint: async signal =>
+        isActive() && (await readyForAction(activation, signal)) && isActive(),
       configRevision: configRevision.value,
       registerBeforeLeave: guard => {
         pluginLeaveGuards.add(guard)
@@ -681,8 +849,7 @@ export function useDeclarativeConfigEditor(
   async function finishSetup(openUser: (id: string) => void, activation?: PluginUiActivation) {
     const selected = target.value
     if (selected.mode !== 'setup' || !canSubmit.value) return
-    if (draft.dirtyCount.value && !(await save(activation))) return
-    if (!isCurrent(selected) || !canSubmit.value) return
+    if (!(await readyForAction(activation)) || !isCurrent(selected) || !canSubmit.value) return
     creatingUser.value = true
     try {
       const user = await addUser(selected.id, { firstOnly: true })
@@ -709,6 +876,7 @@ export function useDeclarativeConfigEditor(
     wheelEditor,
     tables,
     saving,
+    exclusive,
     canSave,
     canSubmit,
     creatingUser,
@@ -717,14 +885,12 @@ export function useDeclarativeConfigEditor(
     finishSetup,
     backupTargets,
     restoreApi,
-    onRestored,
     native,
     nativeStopError,
     nativeActions,
     startNative,
     stopNative,
-    // 回读保留已加载的表单，只禁用控件；首次读取才显示整页加载态。
-    busy: computed(() => busy.value || detail.isFetching.value),
+    busy,
     loading: computed(() => !currentDetail.value && detail.isFetching.value),
     error: computed(
       () =>
@@ -735,7 +901,7 @@ export function useDeclarativeConfigEditor(
     runningKey,
     runAction,
     beforeLeave,
-    commitField,
+    beforePageChange,
     reload,
     save,
   }
