@@ -7,6 +7,9 @@
 from __future__ import annotations
 
 import ast
+import builtins
+import copy
+import pkgutil
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +33,21 @@ class _PackageSource:
     package_dir: Path
     import_name: str
     modules: tuple[tuple[str, Path, ast.Module], ...]
+
+
+@dataclass(frozen=True)
+class _MethodInfo:
+    node: ast.FunctionDef | ast.AsyncFunctionDef
+    module: str
+
+
+@dataclass(frozen=True)
+class _Binding:
+    """模块里一个名字的来源；用于把签名里的类型名解析成导入。"""
+
+    kind: str  # "from"（from X import name）| "module"（import X）| "local"
+    module: str
+    attr: str | None = None
 
 
 def iter_packages(root: Path) -> list[Path]:
@@ -93,30 +111,16 @@ def _project_package(project: Path) -> Path | None:
         or (isinstance(metadata, dict) and metadata.get("id"))
     ):
         return None
-    name = str(data.get("project", {}).get("name", project.name))
-    normalized = name.replace("-", "_")
-    candidates = [project / "src" / normalized, project / normalized]
-    for candidate in candidates:
-        if (candidate / "__init__.py").is_file():
-            return candidate
-    where = (
-        data.get("tool", {})
-        .get("setuptools", {})
-        .get("packages", {})
-        .get("find", {})
-        .get("where", [])
-    )
-    for directory in where if isinstance(where, list) else []:
-        base = project / str(directory)
-        for child in sorted(base.iterdir()) if base.is_dir() else []:
-            if child.is_dir() and (child / "__init__.py").is_file():
-                return child
-    for fallback in (project / "src", project):
-        children = sorted(fallback.iterdir()) if fallback.is_dir() else []
-        for child in children:
-            if child.is_dir() and (child / "__init__.py").is_file():
-                return child
-    return None
+    # 与宿主本地插件发现保持一致：只认 src/ 下唯一的顶层导入包，不猜
+    # setuptools 的 packages 配置形状（发行名与导入名可以不同）。
+    src = project / "src"
+    if not src.is_dir():
+        return None
+    tops = [name for _, name, _ in pkgutil.iter_modules([str(src)])]
+    if len(tops) != 1:
+        return None
+    package = src / tops[0]
+    return package if (package / "__init__.py").is_file() else None
 
 
 def _has_generated_contract(package_dir: Path) -> bool:
@@ -167,12 +171,42 @@ def scan_package(
             else None
         )
     warnings: list[str] = []
-    used_names: set[str] = set()
-    services: list[ServiceContract] = []
+    used_by_module: dict[str, set[str]] = {}
+    drafts: list[
+        tuple[
+            str,
+            str,
+            list[_MethodInfo],
+            list[_MethodInfo],
+            bool,
+            str,
+        ]
+    ] = []
     for service_name, method_name in sorted(provides.items()):
         definitions = _find_methods(class_info, method_name, classes, set())
         if not definitions:
             warnings.append(f"{service_name}: 找不到方法 {method_name}，回退为 Any")
+            drafts.append((service_name, method_name, [], [], False, ""))
+            continue
+        overloads = [item for item in definitions if _is_overload(item.node)]
+        selected = overloads if len(overloads) >= 2 else [definitions[-1]]
+        is_overload = len(selected) >= 2
+        # 重载的说明通常写在实现上，签名渲染仍只用 overload 定义。
+        doc = ast.get_docstring(definitions[-1].node, clean=True) or ""
+        for item in selected:
+            used_by_module.setdefault(item.module, set()).update(
+                _annotation_names(item.node)
+            )
+        drafts.append(
+            (service_name, method_name, definitions, selected, is_overload, doc)
+        )
+
+    imports, renames, import_warnings = _plan_imports(source, used_by_module)
+    warnings.extend(import_warnings)
+
+    services: list[ServiceContract] = []
+    for service_name, method_name, _definitions, selected, is_overload, doc in drafts:
+        if not selected:
             services.append(
                 ServiceContract(
                     service=service_name,
@@ -187,14 +221,9 @@ def scan_package(
                 )
             )
             continue
-        overloads = [item for item in definitions if _is_overload(item)]
-        selected = overloads if len(overloads) >= 2 else [definitions[-1]]
-        is_overload = len(selected) >= 2
-        # 重载的说明通常写在实现上，签名渲染仍只用 overload 定义。
-        doc = ast.get_docstring(definitions[-1], clean=True) or ""
-        callables = tuple(_render_callable(item) for item in selected)
-        for item in selected:
-            used_names |= _annotation_names(item)
+        callables = tuple(
+            _render_callable(item, renames.get(item.module, {})) for item in selected
+        )
         services.append(
             ServiceContract(
                 service=service_name,
@@ -202,10 +231,10 @@ def scan_package(
                 protocol=_service_protocol(service_name),
                 callables=callables,
                 is_async=any(
-                    isinstance(item, ast.AsyncFunctionDef) for item in selected
+                    isinstance(item.node, ast.AsyncFunctionDef) for item in selected
                 ),
                 is_overload=is_overload,
-                source_line=selected[0].lineno,
+                source_line=selected[0].node.lineno,
                 doc=doc,
             )
         )
@@ -217,7 +246,7 @@ def scan_package(
         class_name=class_info.name,
         class_module=class_info.module,
         services=tuple(services),
-        imports=_collect_imports(source, used_names),
+        imports=imports,
         warnings=tuple(warnings),
     )
 
@@ -409,12 +438,12 @@ def _effective_provides(
 
 def _find_methods(
     info: _ClassInfo, name: str, classes: dict[str, _ClassInfo], seen: set[str]
-) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+) -> list[_MethodInfo]:
     if info.name in seen:
         return []
     seen.add(info.name)
     matches = [
-        stmt
+        _MethodInfo(stmt, info.module)
         for stmt in info.node.body
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
         and stmt.name == name
@@ -442,11 +471,16 @@ def _decorator_name(node: ast.expr) -> str:
     )[-1]
 
 
-def _render_callable(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+def _render_callable(info: _MethodInfo, renames: dict[str, str]) -> str:
+    node = info.node
     decorators = {_decorator_name(item) for item in node.decorator_list}
     drop_first = "staticmethod" not in decorators
-    args = _render_arguments(node.args, drop_first=drop_first)
-    returns = ast.unparse(node.returns) if node.returns is not None else "Any"
+    args = _render_arguments(node.args, drop_first=drop_first, renames=renames)
+    returns = (
+        _unparse_annotation(node.returns, renames)
+        if node.returns is not None
+        else "Any"
+    )
     head = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
     # Protocol 上的 __call__ 始终要有协议实例这个 self；provider 实例方法的
     # self 已被丢弃，staticmethod 本来就没有 self，只补协议这一层。
@@ -454,7 +488,9 @@ def _render_callable(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     return f"{head} __call__({params}) -> {returns}: ..."
 
 
-def _render_arguments(args: ast.arguments, *, drop_first: bool) -> str:
+def _render_arguments(
+    args: ast.arguments, *, drop_first: bool, renames: dict[str, str]
+) -> str:
     pos = [*args.posonlyargs, *args.args]
     defaults = [None] * (len(pos) - len(args.defaults)) + list(args.defaults)
     entries = list(zip(pos, defaults))
@@ -467,9 +503,9 @@ def _render_arguments(args: ast.arguments, *, drop_first: bool) -> str:
     for index, (arg, default) in enumerate(entries):
         text = arg.arg
         if arg.annotation is not None:
-            text += f": {ast.unparse(arg.annotation)}"
+            text += f": {_unparse_annotation(arg.annotation, renames)}"
         if default is not None:
-            text += f" = {ast.unparse(default)}"
+            text += f" = {_unparse_annotation(default, renames)}"
         rendered.append(text)
         if posonly_count and index == posonly_count - 1:
             rendered.append("/")
@@ -477,7 +513,7 @@ def _render_arguments(args: ast.arguments, *, drop_first: bool) -> str:
     if args.vararg is not None:
         text = f"*{args.vararg.arg}"
         if args.vararg.annotation is not None:
-            text += f": {ast.unparse(args.vararg.annotation)}"
+            text += f": {_unparse_annotation(args.vararg.annotation, renames)}"
         rendered.append(text)
     elif args.kwonlyargs:
         rendered.append("*")
@@ -485,15 +521,15 @@ def _render_arguments(args: ast.arguments, *, drop_first: bool) -> str:
     for arg, default in zip(args.kwonlyargs, args.kw_defaults):
         text = arg.arg
         if arg.annotation is not None:
-            text += f": {ast.unparse(arg.annotation)}"
+            text += f": {_unparse_annotation(arg.annotation, renames)}"
         if default is not None:
-            text += f" = {ast.unparse(default)}"
+            text += f" = {_unparse_annotation(default, renames)}"
         rendered.append(text)
 
     if args.kwarg is not None:
         text = f"**{args.kwarg.arg}"
         if args.kwarg.annotation is not None:
-            text += f": {ast.unparse(args.kwarg.annotation)}"
+            text += f": {_unparse_annotation(args.kwarg.annotation, renames)}"
         rendered.append(text)
     return ", ".join(rendered)
 
@@ -526,68 +562,194 @@ def _annotation_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     return names
 
 
-def _collect_imports(source: _PackageSource, used: set[str]) -> tuple[str, ...]:
-    lines: list[str] = []
-    bound_all: set[str] = set()
+_TYPING_PREIMPORTED = {"Any", "Literal", "Protocol", "overload"}
+
+
+class _RenameNames(ast.NodeTransformer):
+    """只改注解里引用的名字；保留其余 AST 结构供 ``ast.unparse``。"""
+
+    def __init__(self, renames: dict[str, str]) -> None:
+        self.renames = renames
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        replacement = self.renames.get(node.id)
+        if replacement is None:
+            return node
+        return ast.copy_location(ast.Name(id=replacement, ctx=node.ctx), node)
+
+
+def _unparse_annotation(node: ast.expr, renames: dict[str, str]) -> str:
+    if not renames:
+        return ast.unparse(node)
+    clone = copy.deepcopy(node)
+    clone = _RenameNames(renames).visit(clone)
+    ast.fix_missing_locations(clone)
+    return ast.unparse(clone)
+
+
+def _iter_module_scope(statements: list[ast.stmt]) -> list[ast.stmt]:
+    """收集模块层语句（含 TYPE_CHECKING/Try 分支里的导入），不进类/函数体。"""
+    result: list[ast.stmt] = []
+    for statement in statements:
+        result.append(statement)
+        if isinstance(statement, ast.If):
+            result.extend(_iter_module_scope(statement.body))
+            result.extend(_iter_module_scope(statement.orelse))
+        elif isinstance(statement, ast.Try):
+            result.extend(_iter_module_scope(statement.body))
+            result.extend(_iter_module_scope(statement.orelse))
+            result.extend(_iter_module_scope(statement.finalbody))
+            for handler in statement.handlers:
+                result.extend(_iter_module_scope(handler.body))
+    return result
+
+
+def _resolve_import_module(
+    module: str, level: int, target: str | None, import_name: str
+) -> str | None:
+    if level == 0:
+        return target
+    base = import_name if module == import_name else module.rsplit(".", 1)[0]
+    parts = base.split(".")
+    keep = len(parts) - (level - 1)
+    if keep < 1:
+        return None
+    base = ".".join(parts[:keep])
+    return f"{base}.{target}" if target else base
+
+
+def _module_bindings(source: _PackageSource) -> dict[str, dict[str, _Binding]]:
+    module_names = {module for module, _, _ in source.modules}
+    bindings: dict[str, dict[str, _Binding]] = {}
     local_classes: dict[str, str] = {}
     for module, _, tree in source.modules:
-        for node in tree.body:
-            if isinstance(node, ast.ClassDef):
-                local_classes.setdefault(node.name, module)
-            if isinstance(node, ast.ImportFrom) and node.module == "__future__":
-                continue
-            if not isinstance(node, (ast.Import, ast.ImportFrom)):
-                continue
-            bound: set[str] = set()
-            text = ast.unparse(node)
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    bound.add(alias.asname or alias.name.split(".")[0])
-            else:
-                for alias in node.names:
-                    bound.add(alias.asname or alias.name)
-                text = _render_import_from(node, module, source.import_name) or text
-            bound_all |= bound
-            if bound & used and text not in lines:
-                lines.append(text)
-    for name in sorted(used - bound_all):
-        module = local_classes.get(name)
-        if module is None or module == source.import_name:
-            continue
-        relative = module.removeprefix(f"{source.import_name}.")
-        text = f"from .{relative} import {name}"
-        if text not in lines:
-            lines.append(text)
-    return tuple(sorted(lines))
+        table: dict[str, _Binding] = {}
+        for statement in _iter_module_scope(tree.body):
+            if isinstance(statement, ast.ClassDef):
+                local_classes.setdefault(statement.name, module)
+                table.setdefault(statement.name, _Binding("local", module))
+            elif isinstance(statement, ast.ImportFrom):
+                if statement.module == "__future__":
+                    continue
+                resolved = _resolve_import_module(
+                    module, statement.level, statement.module, source.import_name
+                )
+                if resolved is None:
+                    continue
+                for alias in statement.names:
+                    if alias.name == "*":
+                        continue
+                    bound = alias.asname or alias.name
+                    full = f"{resolved}.{alias.name}"
+                    if full in module_names:
+                        table[bound] = _Binding("module", full)
+                    else:
+                        table[bound] = _Binding("from", resolved, alias.name)
+            elif isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    if alias.asname:
+                        table[alias.asname] = _Binding("module", alias.name)
+                    else:
+                        root = alias.name.split(".")[0]
+                        table[root] = _Binding("module", root)
+        bindings[module] = table
+    for module, _, tree in source.modules:
+        for statement in tree.body:
+            if isinstance(statement, ast.ClassDef):
+                local_classes.setdefault(statement.name, module)
+                bindings[module].setdefault(statement.name, _Binding("local", module))
+    return bindings
 
 
-def _render_import_from(
-    node: ast.ImportFrom, module: str, import_name: str
-) -> str | None:
-    """把子包里的相对导入换算成 ``api.pyi``（位于包根）可用的路径。"""
-    if node.level == 0:
-        target = node.module or ""
-    else:
-        if module == import_name:
-            base = import_name
-        else:
-            base = module.rsplit(".", 1)[0]
-        parts = base.split(".")
-        keep = len(parts) - (node.level - 1)
-        if keep < 1:
+def _plan_imports(
+    source: _PackageSource, used_by_module: dict[str, set[str]]
+) -> tuple[tuple[str, ...], dict[str, dict[str, str]], list[str]]:
+    """按方法所在模块解析注解类型，同名不同类型分配稳定别名。"""
+    bindings = _module_bindings(source)
+    local_classes = {
+        name: binding.module
+        for table in bindings.values()
+        for name, binding in table.items()
+        if binding.kind == "local"
+    }
+    aliases: dict[str, tuple[str, str, str | None]] = {}
+    lines: list[str] = []
+    renames: dict[str, dict[str, str]] = {}
+    warnings: list[str] = []
+    for module, names in sorted(used_by_module.items()):
+        table = bindings.get(module, {})
+        for name in sorted(names):
+            if name in _TYPING_PREIMPORTED or hasattr(builtins, name):
+                continue
+            binding = table.get(name)
+            if binding is None:
+                owner = local_classes.get(name)
+                if owner is not None:
+                    binding = (
+                        _Binding("local", module)
+                        if owner == module
+                        else _Binding("local", owner, name)
+                    )
+            if binding is None:
+                warnings.append(f"{module}: 无法解析注解类型 {name}")
+                continue
+            if binding.kind == "local" and binding.module == module:
+                continue
+            key = (binding.kind, binding.module, binding.attr)
+            alias = name
+            if alias in aliases and aliases[alias] != key:
+                alias = _unique_alias(name, binding, aliases)
+            if alias != name:
+                renames.setdefault(module, {})[name] = alias
+            aliases[alias] = key
+            line = _import_line(binding, alias, source.import_name)
+            if line is not None and line not in lines:
+                lines.append(line)
+    return tuple(sorted(lines)), renames, warnings
+
+
+def _unique_alias(
+    name: str,
+    binding: _Binding,
+    aliases: dict[str, tuple[str, str, str | None]],
+) -> str:
+    hint = binding.module.rsplit(".", 1)[-1] or binding.attr or "type"
+    hint = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in hint)
+    base = f"{name}_{hint}"
+    candidate = base
+    index = 2
+    while candidate in aliases:
+        candidate = f"{base}_{index}"
+        index += 1
+    return candidate
+
+
+def _import_line(binding: _Binding, alias: str, import_name: str) -> str | None:
+    suffix = f" as {alias}" if alias else ""
+    if binding.kind == "from":
+        name = binding.attr
+        if not name:
             return None
-        base = ".".join(parts[:keep])
-        target = f"{base}.{node.module}" if node.module else base
-
-    names = ", ".join(
-        f"{alias.name} as {alias.asname}" if alias.asname else alias.name
-        for alias in node.names
-    )
-    if target == import_name:
-        return f"from . import {names}"
-    if target.startswith(f"{import_name}."):
-        relative = target.removeprefix(f"{import_name}.")
-        return f"from .{relative} import {names}"
+        bound = alias
+        if binding.module == import_name:
+            return f"from . import {name}{' as ' + bound if bound != name else ''}"
+        if binding.module.startswith(f"{import_name}."):
+            relative = binding.module.removeprefix(f"{import_name}.")
+            return (
+                f"from .{relative} import {name}"
+                f"{' as ' + bound if bound != name else ''}"
+            )
+        return f"from {binding.module} import {name}{' as ' + bound if bound != name else ''}"
+    if binding.kind == "module":
+        if binding.module == import_name:
+            return f"import {binding.module}"
+        return f"import {binding.module}{suffix}"
+    # local class 从其它模块导入时按包根相对路径引用。
+    if binding.module.startswith(f"{import_name}."):
+        relative = binding.module.removeprefix(f"{import_name}.")
+        return f"from .{relative} import {binding.attr or alias}"
+    if binding.module == import_name:
+        return f"from . import {binding.attr or alias}"
     return None
 
 

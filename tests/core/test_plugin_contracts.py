@@ -593,3 +593,143 @@ class DemoPlugin:
         "class EmptyRenderPkgServices(Protocol):\n    ..."
         in empty.contracts[0].pyi_text
     )
+
+
+def test_project_package_accepts_distribution_name_different_from_import(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "mismatch"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "dist-name"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:mismatch"]
+
+[tool.setuptools]
+packages = ["actual_pkg"]
+""",
+        encoding="utf-8",
+    )
+    package = project / "src" / "actual_pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        """
+class DemoPlugin:
+    provides_services = {"mismatch.v1.run": "run"}
+
+    def run(self, value: str) -> str:
+        return value
+""",
+        encoding="utf-8",
+    )
+    assert iter_packages(project) == [package]
+    provider = scan_package(package)
+    assert provider is not None
+    assert provider.import_name == "actual_pkg"
+    assert provider.services[0].callables[0] == (
+        "def __call__(self, value: str) -> str: ..."
+    )
+
+
+def test_same_named_types_from_different_modules_get_aliases(tmp_path: Path) -> None:
+    project = tmp_path / "same_types"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "same-types"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:same_types"]
+""",
+        encoding="utf-8",
+    )
+    package = project / "src" / "same_types"
+    providers = package / "providers"
+    providers.mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        """
+from .providers.left import LeftBase
+from .providers.right import RightBase
+
+
+class CombinedPlugin(LeftBase, RightBase):
+    provides_services = {
+        "same.v1.left": "left",
+        "same.v1.right": "right",
+    }
+
+
+PLUGIN = CombinedPlugin
+""",
+        encoding="utf-8",
+    )
+    (providers / "__init__.py").write_text("", encoding="utf-8")
+    for side in ("left", "right"):
+        (providers / f"{side}.py").write_text(
+            f"""
+from .{side}_models import Reply
+
+
+class {side.title()}Base:
+    def {side}(self, value: Reply) -> Reply:
+        return value
+""",
+            encoding="utf-8",
+        )
+        answer = "left: int" if side == "left" else "right: str"
+        (providers / f"{side}_models.py").write_text(
+            f"""
+class Reply:
+    {answer}
+""",
+            encoding="utf-8",
+        )
+
+    result = generate_contracts(project)
+    assert len(result.contracts) == 1
+    pyi = result.contracts[0].pyi_text
+    assert "from .providers.left_models import Reply" in pyi
+    assert "from .providers.right_models import Reply as Reply_" in pyi
+    assert "value: Reply" in pyi
+    assert "value: Reply_" in pyi
+    compile(pyi, str(result.contracts[0].pyi_path), "exec")
+    write(result)
+
+    consumer = tmp_path / "consumer_alias.py"
+    consumer.write_text(
+        """
+from same_types.api import SameTypesServices
+from same_types.providers.left_models import Reply as LeftReply
+from same_types.providers.right_models import Reply as RightReply
+
+
+def use(services: SameTypesServices, left: LeftReply, right: RightReply) -> None:
+    services.require("same.v1.left")(left)
+    services.require("same.v1.right")(right)
+    services.require("same.v1.left")(right)
+    services.require("same.v1.right")(left)
+""",
+        encoding="utf-8",
+    )
+    env = dict(os.environ)
+    env["MYPYPATH"] = str(package.parent)
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "mypy",
+            "--strict",
+            "--ignore-missing-imports",
+            str(consumer),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert "left_models.Reply" in completed.stdout
+    assert "right_models.Reply" in completed.stdout
