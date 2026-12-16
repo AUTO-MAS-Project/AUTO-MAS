@@ -126,6 +126,36 @@ def plan_gates(
             )
         )
 
+    format_paths = (
+        ["."]
+        if run_all
+        else [
+            path
+            for path in changed_files
+            if path.endswith(".py") and (repo_root / path).is_file()
+        ]
+    )
+    if format_paths:
+        gates.append(
+            Gate(
+                id="RUFF-FORMAT",
+                title="Python 格式检查",
+                command=(
+                    "uv",
+                    "run",
+                    "--no-sync",
+                    "ruff",
+                    "format",
+                    "--check",
+                    "--",
+                    *format_paths,
+                ),
+                cwd=repo_root,
+                forbid="禁止通过跳过 Ruff 格式检查来通过预检。",
+                fix="对日志列出的 Python 文件运行 uv run --no-sync ruff format <文件> 后重跑。",
+            )
+        )
+
     need_uv_lock = run_all or _any_match(
         changed_files,
         lambda p: p in ("pyproject.toml", "uv.lock", "requirements.txt"),
