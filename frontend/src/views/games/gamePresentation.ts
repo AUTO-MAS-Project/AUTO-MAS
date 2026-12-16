@@ -1,4 +1,10 @@
-import type { ActiveTriggerField, DeviceStatus } from '@/api'
+import {
+  declarativeGroups,
+  declarativeValues,
+  resolveActionOwner,
+  visibleGroups,
+} from '@/components/declarative/declarativeLayout'
+import type { ComponentHint, DeviceStatus } from '@/api'
 import {
   gameActionHint,
   gameDevices,
@@ -6,12 +12,40 @@ import {
   type GameDevice,
   type GameDeviceRow,
   type GameRow,
+  type GameOperation,
 } from '@/types/games'
+
+import { activeActions } from '@/services/backgroundTasks'
+
+const reserved = new Set(['ui', 'action', 'creation', 'devices'])
+
+/** 已有入口和行内动作由各自控件承载，只把剩余触发器放到操作分组。 */
+export function gameGroups(game: GameRow) {
+  const all = declarativeGroups(game.document.ui)
+  const visible = visibleGroups(all, declarativeValues(all, game.document))
+  const fields = visible.filter(
+    ({ name, hints }) =>
+      !reserved.has(name) &&
+      hints.some(hint => hint.field && !hint.state && hint.component !== 'button')
+  )
+  const actions = (visible.find(group => group.name === 'action')?.hints ?? []).filter(
+    hint => hint.field && hint.state && !['refresh', 'create_instance'].includes(hint.field)
+  )
+  const configGroups = fields.map(({ name }) => ({ name, actions: [] as ComponentHint[] }))
+  configGroups.sort((a, b) => Number(b.name === 'info') - Number(a.name === 'info'))
+  const buttons = actions.filter(hint => {
+    const owner = resolveActionOwner(visible, 'action', hint.field!)
+    const group = configGroups.find(item => item.name === owner?.group)
+    if (group) group.actions.push(hint)
+    return !group
+  })
+  return { actions, buttons, configGroups }
+}
 
 export type StatusTone = 'success' | 'processing' | 'warning' | 'error' | 'neutral'
 
 export interface TargetPriorityBadge {
-  kind: 'operating' | 'error' | 'recovery' | 'inUse' | 'update'
+  kind: 'operating' | 'error' | 'recovery' | 'inUse'
   labelKey: string
   tone: StatusTone
   spinning?: boolean
@@ -58,46 +92,15 @@ export function countActiveDevices(row: GameRow): number {
 }
 
 /** 按游戏目标归属聚合正在执行的触发器操作（含目标本身与其下属设备）。 */
-export function buildTargetOperationsMap(
-  rows: readonly GameRow[],
-  activeTriggers: readonly ActiveTriggerField[] | undefined
-): Map<string, ActiveTriggerField[]> {
-  const result = new Map<string, ActiveTriggerField[]>()
-  if (!activeTriggers?.length) return result
-  const ownerByConfigUid = new Map<string, string>()
+export function buildTargetOperationsMap(rows: readonly GameRow[]) {
+  const result = new Map<string, GameOperation[]>()
   for (const row of rows) {
-    ownerByConfigUid.set(row.uid, row.uid)
-    for (const device of gameDevices(row)) {
-      ownerByConfigUid.set(device.uid, row.uid)
-    }
-  }
-  for (const trigger of activeTriggers) {
-    const ownerUid = ownerByConfigUid.get(trigger.configUid)
-    if (!ownerUid) continue
-    const list = result.get(ownerUid) ?? []
-    list.push(trigger)
-    result.set(ownerUid, list)
+    const operations = [row, ...gameDevices(row)].flatMap(({ uid, document }) =>
+      activeActions(document.ui?.hints).map(item => ({ ...item, configUid: uid, gameId: row.uid }))
+    )
+    if (operations.length) result.set(row.uid, operations)
   }
   return result
-}
-
-export function hasModAvdMaintenance(row: GameRow): boolean {
-  return Boolean(
-    gameActionHint(row, row.uid, 'check_components') ||
-    gameActionHint(row, row.uid, 'check_update') ||
-    gameActionHint(row, row.uid, 'update')
-  )
-}
-
-export function hasModAvdUpdate(row: GameRow): boolean {
-  const update = asRecord(row.document.ui?.maintenance?.update)
-  if (!update) return false
-  const current = typeof update.currentVersion === 'string' ? update.currentVersion : ''
-  const latest = typeof update.latestVersion === 'string' ? update.latestVersion : ''
-  const blocked =
-    (typeof update.checkError === 'string' && update.checkError.length > 0) ||
-    (typeof update.notUpdatableReason === 'string' && update.notUpdatableReason.length > 0)
-  return Boolean(current && latest && current !== latest && !blocked)
 }
 
 /** 插件提供配置守卫时后端才下发 capture 提示。 */
@@ -109,10 +112,10 @@ export function isTargetInUse(row: GameRow): boolean {
   return Boolean(row.document.ui?.in_use)
 }
 
-/** 左栏每项最多显示一个最高优先状态：操作中 > 异常 > 待恢复 > 使用中 > 可更新。 */
+/** 左栏每项最多显示一个最高优先状态：操作中 > 异常 > 待恢复 > 使用中，空闲时由插件标签补位。 */
 export function getTargetPriorityBadge(
   row: GameRow,
-  ops: readonly ActiveTriggerField[] | undefined
+  ops: readonly GameOperation[] | undefined
 ): TargetPriorityBadge | null {
   if (ops?.length) {
     return {
@@ -134,9 +137,6 @@ export function getTargetPriorityBadge(
   }
   if (isTargetInUse(row)) {
     return { kind: 'inUse', labelKey: 'core.games.inUse', tone: 'processing' }
-  }
-  if (hasModAvdUpdate(row)) {
-    return { kind: 'update', labelKey: 'core.games.updateAvailable', tone: 'success' }
   }
   return null
 }
@@ -198,56 +198,40 @@ export function resolveEditableDeviceTarget(
   return row
 }
 
-export function formatTargetConfigSummary(row: GameRow, t: (key: string) => string): string {
+export function formatTargetConfigSummary(
+  row: GameRow,
+  t: (key: string) => string,
+  configText: (key: string, params: Record<string, unknown>) => string | undefined
+): string {
   const info = row.document.info
   const parts: string[] = []
-  const waitTime =
-    info && 'wait_time' in info
-      ? info.wait_time
-      : info && 'max_wait_time' in info
-        ? info.max_wait_time
-        : undefined
-  if (typeof waitTime === 'number') parts.push(`${waitTime}s`)
+  if (info && 'max_wait_time' in info && typeof info.max_wait_time === 'number') {
+    parts.push(`${info.max_wait_time}s`)
+  }
   if (info && 'concurrent_execution' in info) {
     parts.push(
       t(info.concurrent_execution ? 'core.games.summary.parallel' : 'core.games.summary.serial')
     )
   }
-  if (row.type.kind === 'client') {
-    if (info && 'launch_with_launcher' in info) {
-      parts.push(
-        t(
-          info.launch_with_launcher !== false
-            ? 'core.games.summary.viaLauncher'
-            : 'core.games.summary.directLaunch'
-        )
-      )
-    }
-    if (info && 'force_kill' in info && info.force_kill) {
-      parts.push(t('core.games.summary.forceClose'))
-    }
-  } else if (row.type.type === 'general_emulator') {
-    if (info && 'adb_path' in info && info.adb_path) {
-      parts.push(t('core.games.summary.customAdb'))
-    }
-  } else {
-    if (row.type.type !== 'avd' && info && 'stable_mode' in info && info.stable_mode) {
+  if (row.type.kind === 'emulator') {
+    if (info && 'stable_mode' in info && info.stable_mode) {
       parts.push(t('core.games.summary.stableMode'))
     }
     if (supportsConfigGuard(row) && info && 'config_guard' in info && info.config_guard) {
       parts.push(t('core.games.summary.configGuard'))
     }
-    if (
-      row.type.type === 'mumu' &&
-      info &&
-      'force_kill_before_launch' in info &&
-      info.force_kill_before_launch
-    ) {
+    if (info && 'force_kill_before_launch' in info && info.force_kill_before_launch) {
       parts.push(t('core.games.summary.forceBefore'))
     }
     if (info && 'force_kill_on_close' in info && info.force_kill_on_close) {
       parts.push(t('core.games.summary.forceClose'))
     }
+  }
+  // 插件只提供摘要词条和插值，前端不推断插件私有配置的含义。
+  const summary = asRecord(asRecord(row.document.ui)?.summary)
+  for (const [key, params] of Object.entries(summary ?? {})) {
+    const text = configText(`summary.${key}`, asRecord(params) ?? {})
+    if (text) parts.push(text)
   }
   return parts.join(' · ')
 }

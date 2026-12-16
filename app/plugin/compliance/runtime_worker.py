@@ -573,6 +573,7 @@ async def _verify_plugin(
                     plan_type=plan_type,
                     gate=gate,
                     block_pages=block_pages,
+                    game=isinstance(instance, GameAdapterPlugin),
                 )
                 if mounted_frontend is not None and mounted_frontend.diagnostics:
                     ui_ok = False

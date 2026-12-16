@@ -127,16 +127,14 @@ class _PowerManager:
         )
         try:
             if not app_only:
-                from app.core import GameManager
-
                 if mode in {
                     PowerSignal.SHUTDOWN,
                     PowerSignal.REBOOT,
                     PowerSignal.LOGOFF,
                 }:
+                    from app.core import GameManager
+
                     await GameManager.close_devices()
-                elif mode == PowerSignal.SHUTDOWN_FORCE:
-                    await GameManager.close_devices(game_type_key="avd")
                 # /t 0、/f 可能立即终止本进程，先确认分身收尾再交给系统。
                 ShutdownCoordinator.check_prepared(prepared)
                 await power.execute(mode)

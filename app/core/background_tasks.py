@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -79,6 +80,19 @@ class BackgroundTaskInfo:
     retain_result: bool
 
 
+@dataclass(frozen=True)
+class PublicTaskResult:
+    """可重复读取的轻量摘要，不持有执行对象、返回值或原始异常。"""
+
+    state: BackgroundTaskState
+    error_code: str | None = None
+    message: str | None = None
+    detail: dict[str, Any] | None = None
+
+
+type ErrorSummary = Callable[[BaseException], tuple[str | None, dict[str, Any] | None]]
+
+
 class BackgroundTaskHandle[T]:
     """不暴露 asyncio.Task；等待方取消不会取消背景执行。"""
 
@@ -143,6 +157,8 @@ class BackgroundTaskGroup:
         max_retained: int,
         execution_timeout: float | None,
         result_ttl: float,
+        public_capacity: int = 0,
+        describe_error: ErrorSummary | None = None,
     ) -> None:
         if max_running < 1 or max_retained < max_running:
             raise ValueError("任务组容量必须为正数，记录容量不能小于并发容量")
@@ -150,6 +166,11 @@ class BackgroundTaskGroup:
             execution_timeout is not None and execution_timeout <= 0
         ):
             raise ValueError("任务执行期限与结果保留期限必须为正数")
+        if public_capacity < 0:
+            raise ValueError("公开摘要容量不能为负数")
+        self._public_capacity = public_capacity
+        self._describe_error = describe_error
+        self._results: OrderedDict[UUID, PublicTaskResult] = OrderedDict()
         self.name = name
         self.max_running = max_running
         self.max_retained = max_retained
@@ -283,6 +304,36 @@ class BackgroundTaskGroup:
             self._records[uid].timed_out = True
             self._cancel(uid)
 
+    def public_result(self, uid: UUID) -> PublicTaskResult | None:
+        """仅显式开放的组可查询，读取不消费结果，也不改变淘汰顺序。"""
+        if not self._public_capacity:
+            return None
+        if (task := self._running.get(uid)) is not None:
+            return PublicTaskResult(
+                BackgroundTaskState.CANCELLING
+                if task.cancelling()
+                else BackgroundTaskState.RUNNING
+            )
+        return self._results.get(uid)
+
+    def _publish_result(self, uid: UUID, outcome: TaskOutcome[Any]) -> None:
+        error = outcome.error
+        message = detail = None
+        if error is not None and self._describe_error is not None:
+            try:
+                message, detail = self._describe_error(error)
+            except Exception:
+                # 摘要失败不能阻断完成回调和执行席位的释放。
+                logger.warning(f"背景任务组 {self.name} 无法生成错误摘要")
+        self._results[uid] = PublicTaskResult(
+            outcome.state,
+            type(error).__name__ if error is not None else None,
+            message,
+            detail,
+        )
+        if len(self._results) > self._public_capacity:
+            self._results.popitem(last=False)
+
     def _finish(self, record: _TaskRecord, task: asyncio.Task[Any]) -> None:
         """收集任务终态并唤醒完成等待者，按保留策略保存结果、触发回调并处理关闭中的任务组。"""
         uid = record.handle.uid
@@ -302,6 +353,8 @@ class BackgroundTaskGroup:
             outcome = TaskOutcome(
                 BackgroundTaskState.TIMED_OUT, error=TimeoutError("背景任务执行超时")
             )
+        if self._public_capacity:
+            self._publish_result(uid, outcome)
         record.outcome = outcome
         record.handle._completed.set()
         callbacks, record.handle._callbacks = record.handle._callbacks, []
@@ -364,6 +417,8 @@ class BackgroundTaskRegistry:
         max_retained: int,
         execution_timeout: float | None = None,
         result_ttl: float = 300,
+        public_capacity: int = 0,
+        describe_error: ErrorSummary | None = None,
     ) -> BackgroundTaskGroup:
         """名称在当前管理器内唯一；关闭开始后拒绝申请。"""
         if self._closing:
@@ -377,9 +432,17 @@ class BackgroundTaskRegistry:
             max_retained=max_retained,
             execution_timeout=execution_timeout,
             result_ttl=result_ttl,
+            public_capacity=public_capacity,
+            describe_error=describe_error,
         )
         self._groups[name] = group
         return group
+
+    def public_result(self, uid: UUID) -> PublicTaskResult | None:
+        for group in self._groups.values():
+            if (result := group.public_result(uid)) is not None:
+                return result
+        return None
 
     def get_group(self, name: str) -> BackgroundTaskGroup | None:
         return self._groups.get(name)
@@ -410,6 +473,7 @@ class BackgroundTaskRegistry:
 
     def _remove(self, group: BackgroundTaskGroup) -> None:
         if self._groups.get(group.name) is group:
+            group._results.clear()
             del self._groups[group.name]
 
 

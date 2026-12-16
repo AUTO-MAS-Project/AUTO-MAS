@@ -154,18 +154,16 @@ describe('插件安装排队', () => {
     const onInstalled = vi.fn(async () => undefined)
     const installation = usePluginInstallation(lock, { onInstalled })
     const seen: Array<[string, Record<string, string>]> = []
-    boundary.runCommand.mockImplementation(
-      async (_kind: string, request: { configUid: string }) => {
-        seen.push([
-          request.configUid,
-          Object.fromEntries(
-            Object.values(installation.tasks.value).map(task => [task.uid, task.phase])
-          ),
-        ])
-        expect(lock.current.value).toEqual({ uid: request.configUid, action: 'install' })
-        return {}
-      }
-    )
+    boundary.runCommand.mockImplementation(async (_kind: string, uid: string) => {
+      seen.push([
+        uid,
+        Object.fromEntries(
+          Object.values(installation.tasks.value).map(task => [task.uid, task.phase])
+        ),
+      ])
+      expect(lock.current.value).toEqual({ uid: uid, action: 'install' })
+      return {}
+    })
 
     const result = await installation.installSequence([row('a'), row('locked', false), row('b')])
 
@@ -209,22 +207,20 @@ describe('插件安装排队', () => {
       e: row('e'),
     }
     const installation = usePluginInstallation(lock, { latest: uid => catalog[uid] })
-    boundary.runCommand.mockImplementation(
-      async (_kind: string, request: { configUid: string }) => {
-        if (request.configUid === 'a') {
-          catalog.b = { ...row('b'), info: { plugin_name: 'b', update_available: false } }
-          catalog.c = row('c', false)
-          catalog.d = undefined
-        }
-        return {}
+    boundary.runCommand.mockImplementation(async (_kind: string, uid: string) => {
+      if (uid === 'a') {
+        catalog.b = { ...row('b'), info: { plugin_name: 'b', update_available: false } }
+        catalog.c = row('c', false)
+        catalog.d = undefined
       }
-    )
+      return {}
+    })
 
     const stale = [row('a'), row('b'), row('c'), row('d'), row('e')]
     const result = await installation.installSequence(stale)
 
     expect(result).toEqual({ succeeded: ['a', 'e'], failed: [], skipped: ['b', 'c', 'd'] })
-    expect(boundary.runCommand.mock.calls.map(call => call[1].configUid)).toEqual(['a', 'e'])
+    expect(boundary.runCommand.mock.calls.map(call => call[1])).toEqual(['a', 'e'])
     expect(boundary.error).not.toHaveBeenCalled()
     expect(installation.taskOf('b')).toBeNull()
     expect(installation.taskOf('e')?.phase).toBe('succeeded')
@@ -247,7 +243,7 @@ describe('插件安装排队', () => {
     finishReload()
 
     expect(await pending).toEqual({ succeeded: ['a'], failed: [], skipped: ['b', 'c'] })
-    expect(boundary.runCommand.mock.calls.map(call => call[1].configUid)).toEqual(['a'])
+    expect(boundary.runCommand.mock.calls.map(call => call[1])).toEqual(['a'])
     expect(installation.taskOf('b')).toBeNull()
     expect(installation.taskOf('c')).toBeNull()
     expect(boundary.error).not.toHaveBeenCalled()

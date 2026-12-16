@@ -1,6 +1,6 @@
 """T02 与 T06 共用的插件注册表只读检查。"""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +8,20 @@ import yaml
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from app.plugin.runtime.legacy_game_config import PLUGINS
 from app.plugin.types import CORE_DISTRIBUTION_NAME, CORE_PLUGIN_NAME
+
+
+def game_config_owners(records: Iterable[tuple[str, object]]) -> dict[str, str]:
+    """启动核对与在线、离线求解共用游戏归属。旧档尚未登记的类型才查历史映射。"""
+    owners: dict[str, str] = {}
+    for name, types in records:
+        kind = types.get("game") if isinstance(types, Mapping) else None
+        if name and isinstance(kind, str) and kind:
+            owners.setdefault(kind, name)
+    for name, _, kind, _ in PLUGINS.values():
+        owners.setdefault(kind, name)
+    return owners
 
 
 def registry_infos(path: Path) -> Iterator[dict[str, Any]]:

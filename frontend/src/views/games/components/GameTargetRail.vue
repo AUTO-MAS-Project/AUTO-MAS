@@ -73,6 +73,14 @@
             <LoadingOutlined v-if="badgeFor(row)!.spinning" />
             {{ t(badgeFor(row)!.labelKey) }}
           </span>
+          <a-tag
+            v-else-if="row.document.ui?.tag?.text.trim()"
+            class="rail-plugin-tag"
+            :title="tagText(row)"
+            :color="row.document.ui.tag.color"
+          >
+            {{ tagText(row) }}
+          </a-tag>
         </div>
       </button>
     </div>
@@ -90,8 +98,7 @@ import {
   SwapOutlined,
 } from '@ant-design/icons-vue'
 import type { SelectValue } from 'ant-design-vue/es/select'
-import type { ActiveTriggerField } from '@/api'
-import type { GameRow } from '@/types/games'
+import type { GameOperation, GameRow } from '@/types/games'
 import {
   countActiveDevices,
   countOnlineDevices,
@@ -104,13 +111,18 @@ import {
 const props = defineProps<{
   rows: readonly GameRow[]
   activeKey?: string
-  operationsByTarget: ReadonlyMap<string, ActiveTriggerField[]>
+  operationsByTarget: ReadonlyMap<string, GameOperation[]>
   narrow: boolean
 }>()
 
 const emit = defineEmits<{ select: [uid: string] }>()
 
-const { t } = useI18n()
+const { t, te } = useI18n()
+function tagText(row: GameRow) {
+  const text = row.document.ui?.tag?.text.trim() ?? ''
+  const prefix = 'plugins.' + row.type.pluginName + '.'
+  return text.startsWith(prefix) && te(text) ? t(text) : text
+}
 const keyword = ref('')
 
 const showSearch = computed(() => shouldShowTargetSearch(props.rows.length))
@@ -330,5 +342,13 @@ html.appearance-background-custom .rail-item--active {
 .rail-single-badge--success {
   background: var(--ant-color-success-bg);
   color: var(--ant-color-success);
+}
+.rail-plugin-tag {
+  min-width: 0;
+  max-width: 55%;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 </style>

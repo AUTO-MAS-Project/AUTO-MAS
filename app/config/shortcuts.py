@@ -118,7 +118,7 @@ def trigger(*, timeout: float, description: str | None = None) -> UUID | None:
 
 
 def trigger_field(path: str, *, finish_on_cancel: bool = False) -> Callable[[_F], _F]:
-    """注册触发器处理器；下拉动作可接收所选值，finish_on_cancel 保证取消时完整收尾。"""
+    """注册触发器处理器；不传参，finish_on_cancel 保证取消时完整收尾。"""
     group, field_name = parse_field_path(path)
 
     def _decorator(func: _F) -> _F:

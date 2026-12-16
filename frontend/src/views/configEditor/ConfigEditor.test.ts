@@ -114,10 +114,6 @@ beforeEach(() => {
   })
   vi.spyOn(message, 'success').mockImplementation(vi.fn())
   vi.spyOn(message, 'error').mockImplementation(vi.fn())
-  vi.spyOn(Service, 'getActiveConfigTriggersApiConfigTriggersActiveGet').mockResolvedValue({
-    code: 200,
-    data: [],
-  })
   vi.spyOn(Service, 'getPluginRegistryApiPluginRegistryGetPost').mockResolvedValue({
     code: 200,
     order: [],
@@ -259,9 +255,9 @@ it('页头声明的触发器只显示一次，点击仍使用配置触发器接�
   )
   vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(state)
   const submit = vi
-    .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
-    .mockResolvedValue({ code: 200, data: 'header-task' })
-  vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost').mockResolvedValue({
+    .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
+    .mockResolvedValue({ code: 200, triggerTasks: { 'action.open_folder': 'header-task' } })
+  vi.spyOn(Service, 'getBackgroundTaskApiBackgroundTasksGetPost').mockResolvedValue({
     code: 200,
     data: { state: BackgroundTaskState.SUCCEEDED },
   })
@@ -276,10 +272,8 @@ it('页头声明的触发器只显示一次，点击仍使用配置触发器接�
     await view.click('Open folder')
     await vi.waitFor(() =>
       expect(submit).toHaveBeenCalledWith({
-        configUid: 's',
-        group: 'action',
-        field: 'open_folder',
-        value: true,
+        scriptId: 's',
+        data: { action: { open_folder: true } },
       })
     )
   } finally {
@@ -399,10 +393,11 @@ describe('Demo15 配置编辑器', () => {
       .spyOn(Service, 'getUserConfigDirApiScriptsUserConfigDirPost')
       .mockResolvedValue({ code: 200, path: folder })
     const openFile = vi.spyOn(window.electronAPI, 'openFile').mockResolvedValue({ success: true })
-    const submit = vi
-      .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
-      .mockResolvedValue({ code: 200, data: 'folder-task' })
-    vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost').mockResolvedValue({
+    const submit = vi.spyOn(Service, 'updateUserApiScriptsUserUpdatePost').mockResolvedValue({
+      code: 200,
+      triggerTasks: { 'action.open_config_folder': 'folder-task' },
+    })
+    vi.spyOn(Service, 'getBackgroundTaskApiBackgroundTasksGetPost').mockResolvedValue({
       code: 200,
       data: { state: BackgroundTaskState.SUCCEEDED },
     })
@@ -423,10 +418,9 @@ describe('Demo15 配置编辑器', () => {
       await view.click('Open config folder')
       await vi.waitFor(() =>
         expect(submit).toHaveBeenCalledWith({
-          configUid: 'u',
-          group: 'action',
-          field: 'open_config_folder',
-          value: true,
+          scriptId: 's',
+          userId: 'u',
+          data: { action: { open_config_folder: true } },
         })
       )
       expect(getFolder).not.toHaveBeenCalled()
@@ -1235,20 +1229,20 @@ describe('Demo15 配置编辑器', () => {
       expect(request.headers).toMatchObject(headers)
       const path = new URL(request.url!, 'http://mas.test').pathname
       writes.push({ path, body: request.data })
-      if (path === '/api/config/triggers/write')
-        return { status: 200, data: { code: 200, data: 'job' } }
+      const body = request.data as { data: SettingsValues }
+      if (body.data.Second?.run === true)
+        return { status: 200, data: { code: 200, triggerTasks: { 'Second.run': 'job' } } }
       if (fail)
         return {
           status: 200,
           data: { code: 422, message: 'Invalid count', fieldErrors: { 'Second.Count': 'invalid' } },
         }
-      const body = request.data as { data: SettingsValues }
       Object.assign(config.data.p.Second, body.data.Second)
       read.mockResolvedValue(structuredClone(config))
       return { status: 200, data: { code: 200 } }
     })
     const actionState = vi
-      .spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost')
+      .spyOn(Service, 'getBackgroundTaskApiBackgroundTasksGetPost')
       .mockResolvedValue({ code: 200, data: { state: BackgroundTaskState.SUCCEEDED } })
     const view = await editorView('/plan', client)
     view.mount()
@@ -1289,13 +1283,13 @@ describe('Demo15 配置编辑器', () => {
         fieldErrors: { 'Second.Count': 'invalid' },
       })
       expect(panel.values.value).toMatchObject({ First: { Count: 4 }, Second: { Count: 6 } })
-      expect(await panel.runAction('Second', 'run', true)).toBe('success')
+      expect(await panel.runAction('Second', 'run')).toBe('success')
       actionState.mockResolvedValue({ code: 200, data: { state: BackgroundTaskState.CANCELLED } })
-      expect(await panel.runAction('Second', 'run', true)).toBe('cancelled')
+      expect(await panel.runAction('Second', 'run')).toBe('cancelled')
       expect(writes.slice(2)).toEqual(
         Array.from({ length: 2 }, () => ({
-          path: '/api/config/triggers/write',
-          body: { configUid: 'p', group: 'Second', field: 'run', value: true },
+          path: '/api/plan/update',
+          body: { planId: 'p', data: { Second: { run: true } } },
         }))
       )
       config.editor.locked = true
@@ -1383,9 +1377,9 @@ describe('Demo15 配置编辑器', () => {
       .spyOn(Service, 'getScriptApiScriptsGetPost')
       .mockResolvedValue(detail('s', { info: { path: 'old', name: 'one' } }, hints))
     const command = vi
-      .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
-      .mockResolvedValue({ code: 200, data: 'job' })
-    vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost').mockResolvedValue({
+      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
+      .mockResolvedValue({ code: 200, triggerTasks: { 'info.Discover': 'job' } })
+    vi.spyOn(Service, 'getBackgroundTaskApiBackgroundTasksGetPost').mockResolvedValue({
       code: 200,
       data: { state: BackgroundTaskState.SUCCEEDED },
     })
@@ -1415,16 +1409,24 @@ describe('Demo15 配置编辑器', () => {
       await view.click('Discover')
       await vi.waitFor(() => expect(input('discovered')).toBeDefined())
       expect(command).toHaveBeenCalledWith({
-        configUid: 's',
-        group: 'info',
-        field: 'Discover',
-        value: true,
+        scriptId: 's',
+        data: { info: { Discover: true } },
       })
       expect(input('unsaved')).toBeDefined()
-      client.setQueryData(['config-triggers', 'active'], {
-        code: 200,
-        data: [{ configUid: 's', group: 'info', field: 'Discover' }],
-      })
+      read.mockResolvedValue(
+        detail(
+          's',
+          { info: { path: 'discovered', name: 'one' } },
+          {
+            info: hints.info.map(hint =>
+              hint.field === 'Discover'
+                ? { ...hint, state: TriggerUiState.BUSY, editable: false }
+                : hint
+            ),
+          }
+        )
+      )
+      await client.refetchQueries({ queryKey: ['declarative-config'] })
       await vi.waitFor(() => expect(view.find('button', 'Discover')!.props.disabled).toBe(true))
     } finally {
       view.app.unmount()
@@ -1435,9 +1437,9 @@ describe('Demo15 配置编辑器', () => {
       detail('s', {}, { action: [{ field: 'import_native', component: 'button', editable: true }] })
     )
     const command = vi
-      .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
-      .mockResolvedValue({ code: 200, data: 'job' })
-    vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost').mockResolvedValue({
+      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
+      .mockResolvedValue({ code: 200, triggerTasks: { 'action.import_native': 'job' } })
+    vi.spyOn(Service, 'getBackgroundTaskApiBackgroundTasksGetPost').mockResolvedValue({
       code: 200,
       data: { state: BackgroundTaskState.FAILED, message: '托管或账号正在使用' },
     })
@@ -1451,10 +1453,8 @@ describe('Demo15 配置编辑器', () => {
       expect(confirm).not.toHaveBeenCalled()
       await vi.waitFor(() => expect(message.error).toHaveBeenCalledWith('托管或账号正在使用'))
       expect(command).toHaveBeenCalledExactlyOnceWith({
-        configUid: 's',
-        group: 'action',
-        field: 'import_native',
-        value: true,
+        scriptId: 's',
+        data: { action: { import_native: true } },
       })
       expect(message.success).not.toHaveBeenCalled()
     } finally {

@@ -763,7 +763,7 @@ EMULATOR_SPLASH_ADS_PATH_BOOK = {
     ],
     "ldplayer": [APPDATA_PATH / "leidian9/cache"],
 }
-"""模拟器启动时广告路径"""
+"""[兼容，待移除] 仅保留旧 SDK 导出的路径表。广告处理由游戏插件实现，宿主不再读取。"""
 
 CYCLE_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 """循环队列时间字段的持久化格式"""

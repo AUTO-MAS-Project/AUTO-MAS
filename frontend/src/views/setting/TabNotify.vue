@@ -20,7 +20,8 @@ import {
 } from './notifyChannelView'
 import NotifyFieldRenderer from './components/NotifyFieldRenderer.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
-import { handleExternalLink } from '@/utils/openExternal'
+import DocLink from '@/components/DocLink.vue'
+import { MAS_DOC_URLS } from '@/utils/openExternal'
 
 const props = defineProps<{
   configUid: string
@@ -188,12 +189,11 @@ const modalPopupContainer = () =>
 
     <SectionCard :title="t('core.setting.notify.channelsTitle')" :icon="BellOutlined">
       <template #actions>
-        <a-button
-          href="https://doc.auto-mas.top/docs/advanced-features/notification.html"
-          @click="handleExternalLink"
-        >
-          {{ t('core.setting.notify.usageDoc') }}
-        </a-button>
+        <DocLink
+          :url="MAS_DOC_URLS.notification"
+          :label="t('core.setting.notify.usageDoc')"
+          direct
+        />
         <a-button type="primary" :loading="testingNotify" @click="testNotify">
           {{ t('core.setting.notify.sendTest') }}
         </a-button>

@@ -23,7 +23,6 @@ import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import ConfigBlockList from './ConfigBlockList.vue'
 import { isPageAction, pageActionsKey } from '@/components/declarative/declarativeLayout'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
-import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
 import ConfigEditorHeader from './ConfigEditorHeader.vue'
 import NativeGuiSessionModal from './NativeGuiSessionModal.vue'
 import { supportsSharedConfig } from '@/composables/scriptConfig'
@@ -109,14 +108,6 @@ const {
 const pageGroups = computed(() =>
   groups.value.map(({ name, hints }) => [name, hints.filter(isPageAction)] as const)
 )
-const { optionsFor } = useDeclarativeOptions(
-  computed(() => ({
-    ...draft.values,
-    uid: configUid.value,
-    pluginName: context.value?.pluginName,
-    ui: { hints: Object.fromEntries(pageGroups.value) },
-  }))
-)
 provide(
   pageActionsKey,
   computed(() => {
@@ -136,14 +127,10 @@ provide(
           control: {
             component: hint.component,
             label: i18n.config(key + '.label') ?? hint.description ?? hint.field,
-            options: optionsFor(group, hint).map(option => ({
-              ...option,
-              label: i18n.config(key + '.options.' + option.value) ?? option.label,
-            })),
             disabled: hint.editable !== true,
             loading: activeFields.value.includes(key) || runningKey.value === key,
           },
-          run: (value: unknown) => runAction(group, hint, value),
+          run: () => runAction(group, hint),
         }
       })
     )

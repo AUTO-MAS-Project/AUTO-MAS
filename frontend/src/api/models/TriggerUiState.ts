@@ -5,4 +5,5 @@
 export enum TriggerUiState {
     IDLE = 'idle',
     BUSY = 'busy',
+    CANCELLING = 'cancelling',
 }

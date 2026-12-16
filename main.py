@@ -472,11 +472,6 @@ def main():
 
                 await DesktopGuard.start()
 
-            async def init_avd_update() -> None:
-
-                # 每个纳管的根目录跑一次 modavd update status（不联网），上次换上被打断的再 recover
-                await GameManager.startup_maintenance()
-
             app.state.background_status = "running"
             try:
                 upgrade_backup = None
@@ -580,8 +575,8 @@ def main():
                 # 会要求守卫强制巡检一次，守卫没起来那次巡检就是空转。守卫失败不拦定时器：
                 # 空转一次巡检远比定时任务整夜不触发轻。
                 await run_optional_step("桌面显示输出守卫", start_desktop_guard)
-                # 要在主定时器之前：定时器可能马上拉起实例，而 sdk\emulator 可能正停在换到一半
-                await run_optional_step("ModAVD 更新恢复", init_avd_update)
+                # 调度可能立即启动任务，先清理已删除设备的残留绑定。
+                await run_optional_step("游戏绑定清理", GameManager.startup_maintenance)
 
                 async def start_main_timer() -> None:
                     await MainTimer.start()
@@ -763,8 +758,8 @@ def main():
         from fastapi.middleware.cors import CORSMiddleware
 
         from app.api import (
+            background_tasks_router,
             community_router,
-            config_triggers_router,
             core_router,
             dispatch_router,
             downloads_router,
@@ -876,7 +871,7 @@ def main():
         app.include_router(update_router)
         app.include_router(ocr_router)
         app.include_router(openclaw_qq_router)
-        app.include_router(config_triggers_router)
+        app.include_router(background_tasks_router)
         app.include_router(downloads_router)
         app.include_router(execution_session_router)
         app.include_router(plugin_router)

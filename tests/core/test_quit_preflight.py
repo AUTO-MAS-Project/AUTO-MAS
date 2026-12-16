@@ -223,8 +223,9 @@ async def test_unsupervised_development_close_keeps_backend_and_skips_preflight(
 
 
 @pytest.mark.asyncio
-async def test_system_power_is_not_sent_if_session_cleanup_cannot_be_verified(
-    quit_system, monkeypatch
+@pytest.mark.parametrize("signal", [PowerSignal.SHUTDOWN, PowerSignal.SHUTDOWN_FORCE])
+async def test_system_power_runs_only_after_verified_session_cleanup(
+    quit_system, monkeypatch, signal
 ):
     from app.core import power as power_module
 
@@ -235,7 +236,7 @@ async def test_system_power_is_not_sent_if_session_cleanup_cannot_be_verified(
         power_module,
         "power",
         SimpleNamespace(
-            supported_actions={PowerSignal.SHUTDOWN},
+            supported_actions={signal},
             execute=execute,
         ),
     )
@@ -247,7 +248,7 @@ async def test_system_power_is_not_sent_if_session_cleanup_cannot_be_verified(
     )
 
     with pytest.raises(ChangeConflict) as failed:
-        await core.Power.set_power(PowerSignal.SHUTDOWN)
+        await core.Power.set_power(signal)
     assert failed.value.reason == "session_close_unverified"
     execute.assert_not_awaited()
     close_devices.assert_not_awaited()
@@ -259,14 +260,23 @@ async def test_system_power_is_not_sent_if_session_cleanup_cannot_be_verified(
     async def cleaned():
         order.append("verified sessions")
 
+    async def close_emulators():
+        order.append("closed devices")
+
     async def issue(command):
         order.append(command)
 
     s.sessions.shutdown.side_effect = cleaned
+    close_devices.side_effect = close_emulators
     execute.side_effect = issue
-    await core.Power.set_power(PowerSignal.SHUTDOWN)
+    await core.Power.set_power(signal)
     await asyncio.sleep(0)  # 展示通知独立于主进程交接。
-    assert order == ["verified sessions", PowerSignal.SHUTDOWN]
+    if signal == PowerSignal.SHUTDOWN_FORCE:
+        assert order == ["verified sessions", signal]
+        close_devices.assert_not_awaited()
+    else:
+        assert order == ["verified sessions", "closed devices", signal]
+        close_devices.assert_awaited_once_with()
     s.send.assert_awaited_once_with(
         id=protocol.ID_MAIN,
         type=protocol.FRONTEND_CLOSE_REQUESTED,
