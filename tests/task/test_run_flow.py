@@ -73,8 +73,8 @@ async def test_plugin_without_a_result_reports_one_failure():
             pass
 
     class Plugin(UserExpander):
-        def build_worker(self, user, config):
-            return NoResult(self, user, config)
+        def build_worker(self, user, config, *, device=None):
+            return NoResult(self, user, config, device=device)
 
     plugin = Plugin(script, await activate_config(ScriptEntry()))
     events = []

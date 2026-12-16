@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS plan_snapshots (
 );
 """
 
+# blocked 由旧版定时器在桌面分身断联时写入；断联处理移出定时器后不再产生，保留以读旧记录。
 MissCause = Literal["late", "blocked", "error", "merged"]
 UPTIME_INTERVAL = timedelta(minutes=1)
 # SQL 粗筛的放宽量：大于任何两个 UTC 偏移之差。

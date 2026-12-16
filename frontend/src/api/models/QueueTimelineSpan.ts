@@ -12,4 +12,3 @@ export type QueueTimelineSpan = {
      */
     end: string;
 };
-

@@ -22,4 +22,3 @@ export namespace PluginInstallation {
         FAILED = 'failed',
     }
 }
-

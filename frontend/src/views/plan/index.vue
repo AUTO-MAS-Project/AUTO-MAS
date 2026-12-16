@@ -52,7 +52,7 @@ import { message } from 'ant-design-vue'
 import { fetchPluginScriptTypes, usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { usePlanApi } from '@/composables/usePlanApi'
-import { nameField, projectPlanList, type PlanListItem } from './planList'
+import { nameField, projectPlanList, scheduleFields, type PlanListItem } from './planList'
 import { generateUniquePlanName, validatePlanName } from '@/utils/planNameUtils'
 import {
   getPlanTypeDescriptor,
@@ -115,8 +115,9 @@ const currentPlanHasPanel = computed(() => {
   return index.blockPlanConfigTypes.has(type) || index.frontendByPlanConfigType.has(type)
 })
 const currentPlanDescriptor = computed(() => getPlanTypeDescriptor(currentPlan.value?.type))
+const schedule = computed(() => scheduleFields(currentPlanData.value))
 const currentPlanSupportsSchedule = computed(
-  () => !!currentPlanDescriptor.value || currentPlanData.value?.Info?.Mode != null
+  () => !!currentPlanDescriptor.value || schedule.value.mode != null
 )
 
 const isActivePlan = (planId: string) => activePlanId.value === planId
@@ -135,8 +136,8 @@ const syncCurrentPlan = (planId: string, forceCustomStages = false) => {
   if (currentPlanItem && !currentPlanItem.name) currentPlanItem.name = apiName
   currentPlanName.value = currentPlanItem?.name || apiName
 
-  currentMode.value = planData.Info?.Mode || 'ALL'
-  currentRotateDays.value = clampRotateDays(planData.Info?.RotateDays)
+  currentMode.value = schedule.value.mode || 'ALL'
+  currentRotateDays.value = clampRotateDays(schedule.value.rotate_days)
   tableData.value = { ...clonePlanData(planData), _isInitialLoad: forceCustomStages }
   return true
 }
@@ -362,7 +363,7 @@ const onModeChange = async (mode: PlanMode) => {
   planOperationPending.value = true
   currentMode.value = mode
   try {
-    const saved = await handlePlanChange('Info.Mode', mode)
+    const saved = await handlePlanChange(schedule.value.legacy ? 'Info.Mode' : 'info.mode', mode)
     if (!saved) currentMode.value = previous
   } finally {
     planOperationPending.value = false
@@ -377,7 +378,10 @@ const handleRotateDaysChange = async (days: number) => {
   currentRotateDays.value = days
 
   try {
-    const saved = await handlePlanChange('Info.RotateDays', days)
+    const saved = await handlePlanChange(
+      schedule.value.legacy ? 'Info.RotateDays' : 'info.rotate_days',
+      days
+    )
     if (!saved) currentRotateDays.value = previous
   } finally {
     planOperationPending.value = false

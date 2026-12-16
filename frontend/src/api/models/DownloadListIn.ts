@@ -5,4 +5,3 @@
 export type DownloadListIn = {
     owner?: (string | null);
 };
-

@@ -12,4 +12,3 @@ export type OkNteUserConfig_Task = {
      */
     TaskIndex?: (number | null);
 };
-

@@ -10,4 +10,3 @@ export type MaaEndPlanConfig_Day25 = {
      */
     Key?: (MaaEndProtocolSpacePlanKey | MaaEndAutoEssencePlanKey | null);
 };
-

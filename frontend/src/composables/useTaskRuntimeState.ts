@@ -39,6 +39,7 @@ const SNAPSHOT_FAILURE_RETRY_DELAY_MS = 3000
 
 export interface TaskRuntimeState {
   taskId: string
+  backgroundTaskId?: string | null
   targetId: string | null
   mode: WSTaskMode | null
   scriptId: string | null
@@ -193,6 +194,7 @@ const handleTaskCreated = (data: WSTaskCreatedData): void => {
   const state: TaskRuntimeState = {
     ...(current ?? createUnknownTaskState(data.taskId)),
     mode: data.mode,
+    backgroundTaskId: data.backgroundTaskId ?? current?.backgroundTaskId ?? null,
     targetId: data.targetId ?? current?.targetId ?? null,
     trigger: data.trigger ?? TaskTriggerReason.MANUAL,
     scriptId: data.scripts[0]?.scriptId ?? null,
@@ -237,6 +239,7 @@ const stateFromSnapshot = (
   const state: TaskRuntimeState = {
     ...(current ?? createUnknownTaskState(item.taskId)),
     taskId: item.taskId,
+    backgroundTaskId: item.backgroundTaskId ?? current?.backgroundTaskId ?? null,
     targetId: item.targetId ?? current?.targetId ?? null,
     mode: item.mode,
     scriptId: item.scriptId ?? null,

@@ -59,4 +59,3 @@ export namespace QueueTimelineQueue {
         DAILY_FIRST = 'DailyFirst',
     }
 }
-

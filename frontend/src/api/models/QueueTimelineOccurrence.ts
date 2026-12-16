@@ -41,4 +41,3 @@ export namespace QueueTimelineOccurrence {
         CYCLE = 'cycle',
     }
 }
-

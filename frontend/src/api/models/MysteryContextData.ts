@@ -12,4 +12,3 @@ export type MysteryContextData = {
      */
     backendHash: string;
 };
-

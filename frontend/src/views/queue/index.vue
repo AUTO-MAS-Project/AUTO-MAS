@@ -7,11 +7,8 @@
   <!-- 主要内容 -->
   <div v-else class="queue-main">
     <!-- 页面头部 -->
-    <div class="queue-header app-page-header">
-      <div class="header-left">
-        <h1 class="page-title app-page-title">{{ t('core.queue.title') }}</h1>
-      </div>
-      <div class="header-actions">
+    <PageHeader :title="t('core.queue.title')">
+      <template #actions>
         <a-space size="middle">
           <a-button v-if="queueList.length > 0" size="large" @click="openTimeline">
             <template #icon>
@@ -35,8 +32,8 @@
             :confirm="() => handleRemoveQueue(activeQueueId)"
           />
         </a-space>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- 空状态 -->
     <div v-if="!queueList.length || !currentQueueData" class="empty-state">
@@ -130,6 +127,7 @@
           :key="`cycle-${activeQueueId}`"
           :queue-id="activeQueueId"
           :cycle="currentQueueData?.[activeQueueId]?.Cycle"
+          :hints="currentQueueData?.[activeQueueId]?.ui?.hints?.Cycle"
           @refresh="refreshQueueConfig()"
         />
         <QueueItemManager
@@ -173,7 +171,7 @@ import QueueTriggerSettings from './components/QueueTriggerSettings.vue'
 import QueueCycleSettings from './components/QueueCycleSettings.vue'
 import TimeSetManager from '@/views/queue/components/TimeSetManager.vue'
 import ExtraScriptSection from '@/components/ExtraScriptSection.vue'
-import { SectionCard } from '@/components/ui'
+import { PageHeader, SectionCard } from '@/components/ui'
 import { EditOutlined, FieldTimeOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
@@ -269,7 +267,6 @@ const fetchQueues = useConfigLoader(['config', 'queues', pageInstance], async re
           name: response.data[item.uid]?.Info?.Name || t('core.queue.newQueueName'),
         }))
 
-        // 如果有队列且没有选中的队列，默认选中第一个
         if (!queueList.value.some(queue => queue.id === activeQueueId.value)) {
           // 从时间轴跳来时地址里带着队列，优先选中它
           selectQueue(preferredQueueId() ?? queueList.value[0].id)
@@ -283,6 +280,8 @@ const fetchQueues = useConfigLoader(['config', 'queues', pageInstance], async re
                 logger.error(`加载队列数据失败: ${errorMsg}`)
               })
           })
+        } else {
+          currentQueueData.value = response.data
         }
       } else {
         logger.debug('队列列表为空') // 调试日志

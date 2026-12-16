@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { BusinessFailureOut } from './BusinessFailureOut';
 /**
  * 后端核心服务与后台初始化状态。
  */
@@ -27,6 +28,10 @@ export type BackendHealthOut = {
      */
     backgroundError?: (string | null);
     /**
+     * 业务初始化失败时的结构化阶段与缺包清单
+     */
+    businessFailure?: (BusinessFailureOut | null);
+    /**
      * 后台初始化中失败但不影响就绪的可选步骤，每项为「步骤名（异常）」
      */
     backgroundWarnings?: Array<string>;
@@ -48,4 +53,3 @@ export type BackendHealthOut = {
      */
     startupActivation?: ('pending' | 'active' | 'closed' | null);
 };
-

@@ -17,4 +17,3 @@ export type BAAHConfigInput = {
     Run?: (BAAHConfig_RunInput | null);
     Script?: (BAAHConfig_ScriptInput | null);
 };
-

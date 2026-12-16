@@ -11,15 +11,19 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic import Field
 
-from app.api import config_triggers, plan_router, plugin_router, scripts_router
+from app.api import background_tasks, plan_router, plugin_router, scripts_router
 from app.config import (
     UI_MASKED_VALUE,
     ConfigCollection,
     ConfigGroup,
     ConfigManager,
+    Trigger,
     config_manager,
     select,
+    trigger,
+    trigger_field,
 )
 from app.core import Config, Plugin
 from app.core.background_tasks import BackgroundTaskRegistry
@@ -29,6 +33,7 @@ from app.models.config import (
     PluginRecord,
     PluginRegistryCollection,
 )
+from app.models.task import TaskMode
 from app.utils.common.config import archive
 from app.utils.common.config.restore import ConfigRestorePool
 
@@ -42,7 +47,7 @@ pytestmark = pytest.mark.asyncio
 @pytest_asyncio.fixture
 async def editor_client():
     app = FastAPI()
-    for router in (scripts_router, plan_router, plugin_router, config_triggers.router):
+    for router in (scripts_router, plan_router, plugin_router, background_tasks.router):
         app.include_router(router)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test/api/"
@@ -227,63 +232,89 @@ async def test_rejected_patch_is_atomic(editors, path, patch, invalid_fields):
     assert (await post(f"{path}/get", **ids))["data"] == before
 
 
-async def test_adapter_can_reject_save_without_changing_script(editors, monkeypatch):
-    from demo15 import Demo15Plugin
-
+async def test_adapter_can_reject_save_without_changing_script(editors):
     reason = "此专项只支持单次运行"
 
-    def validate_update(self, data):
-        if data.get("Run", {}).get("Mode") == "repeat":
+    def reject_mode(_sender, event):
+        if event.value == "repeat":
             raise ValueError(reason)
 
-    monkeypatch.setattr(Demo15Plugin, "validate_update", validate_update)
     post, targets = editors
-    ids, _ = targets["scripts"]
+    ids, script = targets["scripts"]
     saved = await post("scripts/update", **ids, data={"Run": {"Retries": 2}})
     assert saved["status"] == "success", saved
     before = (await post("scripts/get", **ids))["data"]
 
-    rejected = await post(
-        "scripts/update", **ids, data={"Run": {"Mode": "repeat", "Retries": 3}}
-    )
+    script.connect(reject_mode, phase="runtime", group="Run", field="Mode")
+    try:
+        rejected = await post(
+            "scripts/update", **ids, data={"Run": {"Mode": "repeat", "Retries": 3}}
+        )
+    finally:
+        script.disconnect(reject_mode, phase="runtime", group="Run", field="Mode")
 
     assert rejected["code"] == 422 and rejected["status"] == "error"
     assert reason in rejected["message"]
     assert (await post("scripts/get", **ids))["data"] == before
 
 
-async def test_config_import_finishes_in_the_selected_account(
-    editors, monkeypatch, tmp_path
+async def test_config_import_trigger_finishes_in_the_selected_account(
+    editors, editor_triggers, tmp_path
 ):
-    from demo15 import Demo15Plugin
+    from demo15 import Demo15UserConfig
 
     post, targets = editors
-    ids, _ = targets["scripts/user"]
-    other = (await post("scripts/user/add", scriptId=ids["scriptId"]))["userId"]
-    source = tmp_path / ids["userId"] / "profile.json"
-    source.parent.mkdir()
+    _, script = targets["scripts"]
+    previous_ids, _ = targets["scripts/user"]
+    source = tmp_path / "profile.json"
     source.write_text('{"profile": "imported"}', encoding="utf-8")
 
-    async def import_config(self, _script, target_directory, *, user_id=None):
-        profile = tmp_path / str(user_id) / source.name
-        contents = await asyncio.to_thread(profile.read_bytes)
-        target_directory.mkdir(parents=True, exist_ok=True)
-        (target_directory / profile.name).write_bytes(contents)
+    class ImportUser(Demo15UserConfig):
+        Info: Demo15UserConfig.Credentials = Field(
+            default_factory=Demo15UserConfig.Credentials
+        )
 
-    monkeypatch.setattr(Demo15Plugin, "import_config", import_config)
-    root = Config.data_path / ids["scriptId"]
+        class Action(ConfigGroup):
+            import_native: Trigger = trigger(timeout=120)
+
+        action: Action = Field(default_factory=Action)
+
+        @trigger_field("action.import_native")
+        async def import_profile(self) -> None:
+            target_directory = (
+                Config.data_path / str(script.uid) / str(self.uid) / "ConfigFile"
+            )
+            contents = await asyncio.to_thread(source.read_bytes)
+            target_directory.mkdir(parents=True, exist_ok=True)
+            (target_directory / source.name).write_bytes(contents)
+
+    script.users.add_type(ImportUser)
+    await script.users.commit()
+    user_uid = script.users.add(ImportUser)
+    await script.users.commit()
+    root = Config.data_path / str(script.uid)
     originals = {
         root / "Default" / "ConfigFile" / source.name: b"shared",
-        root / other / "ConfigFile" / source.name: b"other account",
+        root / previous_ids["userId"] / "ConfigFile" / source.name: b"other account",
     }
     for file, contents in originals.items():
         file.parent.mkdir(parents=True)
         file.write_bytes(contents)
 
-    result = await post("scripts/config/import", **ids)
+    result = await post(
+        "scripts/user/update",
+        scriptId=str(script.uid),
+        userId=str(user_uid),
+        data={"action": {"import_native": True}},
+    )
 
     assert result["code"] == 200, result
-    imported = root / ids["userId"] / "ConfigFile" / source.name
+    assert await editor_triggers.drain(2)
+    outcome = await post(
+        "background_tasks/get", taskId=result["triggerTasks"]["action.import_native"]
+    )
+    assert outcome["data"]["state"] == "succeeded", outcome
+    imported = root / str(user_uid) / "ConfigFile" / source.name
     assert imported.read_bytes() == source.read_bytes()
     assert {file: file.read_bytes() for file in originals} == originals
 
@@ -294,6 +325,9 @@ async def test_editor_capabilities_follow_scope_and_supported_modes(
     post, targets = editors
     _, script = targets["scripts"]
     user_ids, user = targets["scripts/user"]
+    # 已弃用的开关不再影响动态编辑器；同时保留旧消费者所需的 true。
+    monkeypatch.setattr(type(user), "ui_auto_save", False)
+    monkeypatch.setattr(type(script), "ui_auto_save", False)
     owner = Plugin.trigger_owner(script)
     assert owner is not None
     decl = Plugin.script_types[owner]
@@ -317,73 +351,73 @@ async def test_editor_capabilities_follow_scope_and_supported_modes(
             ),
         ),
     )
-    monkeypatch.setattr(type(user), "ui_native_session", "config")
-    monkeypatch.setattr(type(user), "ui_auto_save", True)
     detail = (await post("scripts/user/get", **user_ids))["editor"]
-    assert detail["nativeSession"] is None
     assert detail["autoSave"] is True
     assert detail["backupTargets"] == [
         {"key": "second", "kind": "script", "editorEvents": ["enter", "save"]},
         {"key": "first", "kind": "user", "editorEvents": ["leave"]},
     ]
-    monkeypatch.setattr(type(user), "ui_native_session", "view")
-    assert (await post("scripts/user/get", **user_ids))["editor"][
-        "nativeSession"
-    ] == "view"
+    script_ids, _ = targets["scripts"]
+    script_detail = await post("scripts/get", **script_ids)
+    assert script_detail["editor"]["autoSave"] is True
+    user_detail = await post("scripts/user/get", **user_ids)
+    for response, entry in ((script_detail, script), (user_detail, user)):
+        document = response["data"][str(entry.uid)]
+        assert document["info"]["supported_modes"] == [TaskMode.SCRIPT_VIEW.value]
+        assert "action" not in document["ui"]["hints"]
+        assert "supported_modes" not in (await entry.to_dict())["info"]
     assert (await post("plan/get", **targets["plan"][0]))["editor"][
         "backupTargets"
     ] == []
 
 
-async def test_discover_path_uses_the_lock_and_only_updates_path(editors, monkeypatch):
-    import demo15
-
-    post, targets = editors
-    ids, entry = targets["scripts"]
+@pytest_asyncio.fixture
+async def editor_triggers(editors, monkeypatch):
     manager = ConfigManager()
-    monkeypatch.setattr(
-        manager, "iter_persist_roots", config_manager.iter_persist_roots
-    )
     background = BackgroundTaskRegistry()
     manager.initialize_triggers(
         background, max_running=1, resolve_owner=Plugin.trigger_owner
     )
-    monkeypatch.setattr(config_triggers, "config_manager", manager)
-    command = {
-        "configUid": ids["scriptId"],
-        "group": "Info",
-        "field": "DiscoverPath",
-        "value": True,
-    }
-    before = await entry.to_dict()
+    monkeypatch.setattr(background_tasks, "BackgroundTaskManager", background)
+    monkeypatch.setattr(config_manager, "_trigger_group", manager._trigger_group)
+    monkeypatch.setattr(config_manager, "_trigger_owner", Plugin.trigger_owner)
+    group = background.get_group("config-triggers")
+    assert group is not None
     try:
-        ticket = await entry.lock_s()
-        try:
-            rejected = await post("config/triggers/write", **command)
-            assert (rejected["code"], rejected["message"]) == (
-                409,
-                "trigger_target_locked",
-            )
-            assert await entry.to_dict() == before
-        finally:
-            await entry.unlock(ticket)
-        accepted = await post("config/triggers/write", **command)
-        assert accepted["code"] == 200 and accepted["data"]
-        group = background.get_group("config-triggers")
-        assert group is not None
-        assert await group.drain(2)
-        outcome = await post("config/triggers/result", taskId=accepted["data"])
-        assert outcome["data"]["state"] == "succeeded", outcome
-        assert demo15.__file__ is not None
-        before["Info"]["Path"] = str(Path(demo15.__file__).resolve().parent)
-        assert await entry.to_dict() == before
+        yield group
     finally:
         await manager.shutdown_triggers()
 
 
-async def test_first_account_concurrent_and_ordered(editors, monkeypatch):
-    from demo15 import PLUGIN
+async def test_discover_path_uses_the_lock_and_only_updates_path(
+    editors, editor_triggers
+):
+    import demo15
 
+    post, targets = editors
+    ids, entry = targets["scripts"]
+    command = {**ids, "data": {"Info": {"DiscoverPath": True}}}
+    before = await entry.to_dict()
+    ticket = await entry.lock_s()
+    try:
+        rejected = await post("scripts/update", **command)
+        assert rejected["code"] == 409 and not rejected["triggerTasks"]
+        assert await entry.to_dict() == before
+    finally:
+        await entry.unlock(ticket)
+    accepted = await post("scripts/update", **command)
+    assert accepted["code"] == 200 and accepted["triggerTasks"]
+    assert await editor_triggers.drain(2)
+    outcome = await post(
+        "background_tasks/get", taskId=accepted["triggerTasks"]["Info.DiscoverPath"]
+    )
+    assert outcome["data"]["state"] == "succeeded", outcome
+    assert demo15.__file__ is not None
+    before["Info"]["Path"] = str(Path(demo15.__file__).resolve().parent)
+    assert await entry.to_dict() == before
+
+
+async def test_first_account_concurrent_and_ordered(editors):
     post, _ = editors
     script_id, script_entry = await Config.add_script("Demo15")
     script = cast("Demo15Config", script_entry)
@@ -391,11 +425,13 @@ async def test_first_account_concurrent_and_ordered(editors, monkeypatch):
     release_hook = asyncio.Event()
     initialized = []
 
-    async def on_user_added(_plugin, _script, user):
-        initialized.append(str(user.uid))
-        await release_hook.wait()
+    @script.users.connect(kind="add")
+    def prepare_account(_sender, event):
+        @config_manager.on_commit
+        async def initialize():
+            initialized.append(str(event.uid))
+            await release_hook.wait()
 
-    monkeypatch.setattr(PLUGIN, "on_user_added", on_user_added)
     async with config_manager.execution_gate():
         requests = [
             asyncio.create_task(post("scripts/user/add", **ids, firstOnly=True))
@@ -420,21 +456,21 @@ async def test_first_account_concurrent_and_ordered(editors, monkeypatch):
     assert (await post("scripts/user/add", **ids, firstOnly=True))["userId"] == second
 
 
-async def test_first_account_retry_after_post_commit_failure(editors, monkeypatch):
-    from demo15 import PLUGIN
-
+async def test_first_account_retry_after_post_commit_failure(editors):
     post, _ = editors
     script_id, script_entry = await Config.add_script("Demo15")
     script = cast("Demo15Config", script_entry)
     ids = {"scriptId": str(script_id), "firstOnly": True}
 
-    async def fail(_plugin, _script, _user):
-        raise RuntimeError("初始化账号失败")
+    @script.users.connect(kind="add")
+    def prepare_account(_sender, _event):
+        @config_manager.on_commit
+        async def fail():
+            raise RuntimeError("初始化账号失败")
 
-    monkeypatch.setattr(PLUGIN, "on_user_added", fail)
-    failed = await post("scripts/user/add", **ids)
-    assert failed["status"] == "error" and "初始化账号失败" in failed["message"]
+    created = await post("scripts/user/add", **ids)
     (uid,) = script.users.keys()
+    assert created["code"] == 200 and created["userId"] == str(uid)
     retry = await post("scripts/user/add", **ids)
     assert retry["code"] == 200 and retry["userId"] == str(uid)
     assert list(script.users.keys()) == [uid]

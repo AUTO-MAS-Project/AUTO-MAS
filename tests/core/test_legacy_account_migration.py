@@ -4,6 +4,8 @@ from contextlib import closing
 
 import pytest
 
+from app.core.config.upgrade import upgrade_legacy_data
+
 
 @pytest.mark.asyncio
 async def test_v18_upgrade_preserves_nested_account_on_disk_and_on_retry(
@@ -24,7 +26,7 @@ async def test_v18_upgrade_preserves_nested_account_on_disk_and_on_retry(
     payload = {"Info": {"Enabled": False, "Password": "opaque"}, "Empty": {}}
     (account / "config.json").write_text(json.dumps(payload), encoding="utf-8")
 
-    await config._upgrade_legacy_data()
+    await upgrade_legacy_data(config)
     target = config.config_path / "ScriptConfig.json"
     saved = target.read_bytes()
     scripts = json.loads(saved)
@@ -34,5 +36,5 @@ async def test_v18_upgrade_preserves_nested_account_on_disk_and_on_retry(
     assert user["type"] == "GeneralUserConfig"
     assert users[user["uid"]] == payload
 
-    await config._upgrade_legacy_data()
+    await upgrade_legacy_data(config)
     assert target.read_bytes() == saved

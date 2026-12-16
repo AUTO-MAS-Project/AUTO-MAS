@@ -14,17 +14,31 @@ sys.modules["pr_check"] = pr_check
 SPEC.loader.exec_module(pr_check)
 
 
-def test_backend_preflight_rejects_stale_version(tmp_path: Path) -> None:
-    """旧版本残留目录不算装好，否则同步 dev 后仍会在收集阶段炸。"""
-    requirements = tmp_path / "requirements-plugins.txt"
-    requirements.write_text(
-        "auto-mas-src-adapter==0.1.0 --hash=sha256:deadbeef\n", encoding="utf-8"
-    )
-    plugins_dir = tmp_path / ".test-plugins"
-    (plugins_dir / "auto_mas_src_adapter-0.0.9.dist-info").mkdir(parents=True)
+def test_host_checks_do_not_require_adapter_packages(tmp_path: Path) -> None:
+    """框架和词表检查默认不准备或收集配套包，保留插件合规检查。"""
+    gates = {
+        gate.id: gate.command
+        for gate in pr_check.plan_gates(
+            ["app/plugin/openapi.py", "frontend/src/App.vue"], repo_root=tmp_path
+        )
+    }
+    assert "--ignore=tests/plugin_acceptance" in gates["BACKEND-TEST"]
+    assert gates["I18N-AUDIT"] == ("yarn", "audit:i18n", "--check")
+    assert "PLUGIN-COMPLIANCE" in gates
 
-    hints = pr_check.backend_test_preflight(plugins_dir, requirements)
 
-    assert hints, "版本不符必须拦住"
-    assert "auto-mas-src-adapter==0.1.0" in hints[0]
-    assert any("prepare_test_plugins.py" in hint for hint in hints)
+def test_ruff_format_only_checks_existing_changed_python_paths(tmp_path: Path) -> None:
+    for name in ("changed file.py", "unchanged.py"):
+        (tmp_path / name).touch()
+
+    def format_commands(paths: list[str]) -> list[tuple[str, ...]]:
+        return [
+            gate.command
+            for gate in pr_check.plan_gates(paths, repo_root=tmp_path)
+            if gate.id == "RUFF-FORMAT"
+        ]
+
+    assert format_commands(["README.md", "deleted.py", "changed file.py"]) == [
+        ("uv", "run", "--no-sync", "ruff", "format", "--check", "--", "changed file.py")
+    ]
+    assert format_commands(["README.md", "deleted.py"]) == []

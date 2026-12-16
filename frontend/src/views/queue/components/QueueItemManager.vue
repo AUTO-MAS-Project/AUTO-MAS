@@ -27,6 +27,10 @@
         <div class="header-cell drag-cell"></div>
         <div class="header-cell index-cell">{{ t('core.queue.item.colIndex') }}</div>
         <div class="header-cell script-cell">{{ t('core.queue.item.colScript') }}</div>
+        <div class="header-cell session-cell">
+          {{ t('bootstrap.desktopSession.executionSession') }}
+        </div>
+        <div class="header-cell accounts-cell">{{ t('core.queue.accounts.column') }}</div>
         <div class="header-cell days-cell">
           {{ t('core.queue.item.colDays') }}
         </div>
@@ -40,16 +44,36 @@
         <div class="row-cell index-cell">{{ index + 1 }}</div>
         <div class="row-cell script-cell">
           <a-select
-            v-model:value="record.script"
+            :value="record.script === '-' ? undefined : record.script"
             size="small"
             style="width: 100%"
             class="script-select"
             :placeholder="t('core.queue.item.selectScript')"
             :options="scriptOptions"
-            :disabled="looksDisabled"
+            :disabled="looksDisabled || savingScope"
             allow-clear
-            @change="updateQueueItemScript(record)"
+            @change="(value: unknown) => updateQueueItemScript(record, value)"
           />
+        </div>
+        <div class="row-cell session-cell">
+          <ExecutionSessionSelect
+            scope="queue_item"
+            :value="record.session"
+            :disabled="looksDisabled || loading"
+            @change="value => updateSession(record, value)"
+          />
+        </div>
+        <div class="row-cell accounts-cell">
+          <a-button
+            v-if="record.script !== '-'"
+            size="small"
+            class="accounts-summary"
+            :disabled="looksDisabled || savingScope"
+            :title="accountSummary(record)"
+            @click="openAccountEditor(record)"
+            >{{ accountSummary(record) }}</a-button
+          >
+          <span v-else aria-hidden="true">—</span>
         </div>
         <div class="row-cell days-cell">
           <QueueWeekdaysSelect
@@ -69,12 +93,30 @@
         </div>
       </template>
     </DraggableTableShell>
+    <QueueAccountPicker
+      v-if="editor"
+      :key="`${editor.row.id}:${editor.script}`"
+      :script-name="scriptOptions.find(option => option.value === editor?.script)?.label"
+      :initial-user-ids="changingScript ? null : editor.row.userIds"
+      :changing-script="changingScript"
+      :users="accountOptions?.[editor.script]?.users ?? []"
+      :failed="accountOptions?.[editor.script]?.failed ?? false"
+      :loading="accountOptionsLoading"
+      :saving="savingScope"
+      :error="scopeError"
+      :disabled="readOnly"
+      @save="saveAccountScope"
+      @cancel="editor = undefined"
+      @retry="refreshAccountOptions()"
+    />
   </SectionCard>
 </template>
 
 <script setup lang="ts">
+import ExecutionSessionSelect from '@/components/ExecutionSessionSelect.vue'
 import DragHandle from '@/components/DragHandle.vue'
 import QueueDeleteButton from './QueueDeleteButton.vue'
+import QueueAccountPicker from './QueueAccountPicker.vue'
 import QueueWeekdaysSelect from './QueueWeekdaysSelect.vue'
 import DraggableTableShell from './DraggableTableShell.vue'
 import { SectionCard } from '@/components/ui'
@@ -86,6 +128,9 @@ import { Service } from '@/api'
 import { queueApi } from '@/composables/useQueueApi'
 import { sharedScriptOptions } from './queueScriptOptions'
 import { useInPlaceSaves } from '../useInPlaceSaves'
+import type { QueueItemChange, QueueItemRow } from '../useQueueItems'
+import { useQueueAccountEditor } from '../useQueueAccountEditor'
+import { summarizeQueueAccounts, useQueueAccountOptions } from '../useQueueAccountOptions'
 
 const { t } = useI18n()
 
@@ -94,14 +139,14 @@ const logger = window.electronAPI.getLogger('队列项管理')
 // Props
 interface Props {
   queueId: string
-  queueItems: any[]
+  queueItems: QueueItemRow[]
   locked?: boolean
   /** 本队列数据还没读回（显示的是占位内容）：立即只读，但不改样式 */
   pending?: boolean
   /** 只读已持续一段时间：显示禁用样式 */
   dimmed?: boolean
   /** 就地保存成功后回写。用 prop 不用事件：子表被卸载后，排着的保存仍要回写 */
-  onSaved?: (queueId: string, queueItemId: string, schedule: Record<string, any>) => void
+  onSaved?: (queueId: string, queueItemId: string, change: QueueItemChange) => void
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -125,7 +170,7 @@ const isDraggingQueueItem = ref(false)
 // 选项数据：切换队列会重挂载本组件，沿用上次读到的选项，避免下拉框先显示原始脚本 ID
 const scriptOptions = sharedScriptOptions
 
-const withSchedule = (items: any[]) =>
+const withSchedule = (items: QueueItemRow[]): QueueItemRow[] =>
   items.map(item => ({ ...item, schedule: { Days: [], ...(item.schedule || {}) } }))
 const queueItems = ref(withSchedule(props.queueItems))
 // 就地保存没结束时不整表替换（见 useInPlaceSaves）
@@ -135,6 +180,29 @@ const syncFromProps = () => {
 }
 const { saving, queued } = useInPlaceSaves(() => props.queueId, syncFromProps)
 watch(() => props.queueItems, syncFromProps, { deep: true })
+
+const { editor, scopeError, savingScope, openAccountEditor, changeScript, saveAccountScope } =
+  useQueueAccountEditor(
+    () => props.queueId,
+    () => readOnly.value,
+    queued,
+    (queueId, itemId, scope) => props.onSaved?.(queueId, itemId, { scope })
+  )
+const changingScript = computed(() => editor.value?.script !== editor.value?.originalScript)
+const scriptIds = computed(() => {
+  const ids = new Set(queueItems.value.map(row => row.script))
+  if (editor.value) ids.add(editor.value.script)
+  ids.delete('-')
+  return [...ids].sort()
+})
+const {
+  data: accountSnapshot,
+  isFetching: accountOptionsLoading,
+  refetch: refreshAccountOptions,
+} = useQueueAccountOptions(scriptIds)
+const accountOptions = computed(() => accountSnapshot.value?.options)
+const accountSummary = (row: QueueItemRow) =>
+  summarizeQueueAccounts(row.userIds, accountOptions.value?.[row.script])
 
 // 保存队列项的执行星期。这里不 emit refresh：本地 record 已是最新值，
 // 整表刷新反而会把用户正在编辑的输入顶掉。返回是否保存成功，供调用方
@@ -154,7 +222,7 @@ const saveSchedule = async (record: any, data: Record<string, any>): Promise<boo
       emit('refresh')
       return false
     }
-    props.onSaved?.(queueId, record.id, data)
+    props.onSaved?.(queueId, record.id, { schedule: data })
     return true
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
@@ -199,7 +267,7 @@ const loadOptions = async () => {
 }
 
 // 更新队列项脚本
-const updateQueueItemScript = async (record: any) => {
+const updateSession = async (record: QueueItemRow, session: string) => {
   if (readOnly.value) return
   try {
     loading.value = true
@@ -208,9 +276,7 @@ const updateQueueItemScript = async (record: any) => {
       queueId: props.queueId,
       queueItemId: record.id,
       data: {
-        Info: {
-          ScriptId: record.script,
-        },
+        Info: { ExecutionSession: session },
       },
     })
 
@@ -218,7 +284,7 @@ const updateQueueItemScript = async (record: any) => {
       emit('refresh')
     } else {
       message.error(
-        t('core.queue.toast.scriptUpdateFailed', {
+        t('core.queue.toast.updateScriptFailed', {
           error: response.message || t('core.queue.toast.unknownError'),
         })
       )
@@ -230,6 +296,12 @@ const updateQueueItemScript = async (record: any) => {
   } finally {
     loading.value = false
   }
+}
+
+const updateQueueItemScript = async (record: QueueItemRow, value: unknown) => {
+  const saved = await changeScript(record, typeof value === 'string' ? value : null)
+  if (saved === false)
+    message.error(t('core.queue.toast.updateScriptFailed', { error: scopeError.value }))
 }
 
 // 添加队列项
@@ -351,10 +423,15 @@ onMounted(() => {
   margin-right: 6px !important;
 }
 
+.session-cell {
+  flex: 1 1 154px;
+  min-width: 124px;
+}
+
 /* 拖拽表格业务列样式 */
 .script-cell {
   flex: 3 1 320px;
-  min-width: 240px;
+  min-width: 140px;
 }
 
 .header-cell.days-cell,
@@ -365,6 +442,7 @@ onMounted(() => {
 
 /* 响应式设计：窄屏行转为纵向排列，flex-basis 会变成高度基准，改为按内容撑开 */
 @media (max-width: 768px) {
+  .row-cell.session-cell,
   .row-cell.script-cell,
   .row-cell.days-cell {
     flex: 0 0 auto;

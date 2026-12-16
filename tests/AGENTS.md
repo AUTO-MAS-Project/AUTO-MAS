@@ -22,12 +22,13 @@
 # 安装开发依赖（首次或锁文件变更后）
 uv sync --locked --group dev
 
-# 首次运行专项集成测试前准备锁定插件 wheel
-uv run --no-sync python scripts/prepare_test_plugins.py
-
-# 运行单个测试文件或完整套件
+# 运行单个测试文件或完整宿主套件，不加载外部专项
 uv run --no-sync python -m pytest tests/models/test_queue_config.py -q
 uv run --no-sync python -m pytest tests -q
+
+# 合并完成 SDK 分号后，在同一宿主提交上用真实配套 wheel 显式验收
+uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir acceptance-wheels
+uv run --no-sync python -m pytest tests/plugin_acceptance -q
 ```
 
 ## 核心最小回归（MFW 族）

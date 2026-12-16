@@ -9,4 +9,3 @@ export type PluginMetaInput = {
      */
     info?: (PluginMeta_infoInput | null);
 };
-

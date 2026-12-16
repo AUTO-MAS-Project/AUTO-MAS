@@ -28,7 +28,6 @@ const providedScript = (scriptKey: string, planConfigType?: string) => ({
   scriptConfigType: `${scriptKey}Config`,
   userConfigType: `${scriptKey}UserConfig`,
   planConfigType,
-  supportsGameBinding: false,
   supportsDesktopSession: false,
   hasAccountField: false,
   hasPasswordField: false,

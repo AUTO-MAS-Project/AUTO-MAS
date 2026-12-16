@@ -24,4 +24,3 @@ export type GameSignAccountsListOut = {
      */
     data?: GameSignAccountCollectionOut;
 };
-

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 from app.config import (
@@ -193,6 +193,9 @@ class GameAdapterRuntime(_AdapterRuntime):
                 ctrl = GameManager.create_control(
                     config=entry, control_class=control_class
                 )
+                from app.models.config.game import game_control_created
+
+                await game_control_created.send_async(entry, control=ctrl)
                 await ctrl.refresh()
         else:
             # ── normal / unload：add_type 游戏类，给已有实例补设备类 ──
@@ -206,10 +209,15 @@ class GameAdapterRuntime(_AdapterRuntime):
                 if device_class.__name__ not in entry.devices.entry_types:
                     entry.devices.add_type(device_class)
                     await entry.devices.commit()
-                ctrl = entry._game_control
-                if ctrl is None:
-                    ctrl = GameManager.create_control(
+                existing_control = entry._game_control
+                if existing_control is None:
+                    existing_control = GameManager.create_control(
                         config=entry, control_class=control_class
+                    )
+                    from app.models.config.game import game_control_created
+
+                    await game_control_created.send_async(
+                        entry, control=existing_control
                     )
 
         assert self.decl is not None
@@ -396,11 +404,7 @@ class ScriptAdapterRuntime(_AdapterRuntime):
 
         # ── 2. 类型目录（仅本适配写入，也仅 disable / rollback 摘掉）──
         assert self.decl is not None
-        decl = self.decl
-        if self.plugin_name == "whimbox_adapter" and decl.supports_game_binding is None:
-            # 已发布的奇想盒自行管理游戏，旧声明没有显式能力标记。
-            decl = replace(decl, supports_game_binding=False)
-        Plugin.script_types[self.record.uid] = decl
+        Plugin.script_types[self.record.uid] = self.decl
 
     async def system_disable(self) -> None:
         """普通禁用：类型表 → 目录 → 清快照。重载语境三步都不做。"""

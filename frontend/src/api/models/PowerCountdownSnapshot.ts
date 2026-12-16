@@ -20,4 +20,3 @@ export type PowerCountdownSnapshot = {
      */
     remaining?: number;
 };
-

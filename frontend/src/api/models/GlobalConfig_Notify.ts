@@ -72,4 +72,3 @@ export type GlobalConfig_Notify = {
      */
     ToAddress?: (string | null);
 };
-

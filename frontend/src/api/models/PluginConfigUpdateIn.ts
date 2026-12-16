@@ -12,4 +12,3 @@ export type PluginConfigUpdateIn = {
      */
     data?: Record<string, any>;
 };
-

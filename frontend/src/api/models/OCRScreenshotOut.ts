@@ -32,4 +32,3 @@ export type OCRScreenshotOut = {
      */
     image_height: number;
 };
-

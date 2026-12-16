@@ -35,4 +35,3 @@ export type WSTaskPrefetchData = {
      */
     rate?: string;
 };
-

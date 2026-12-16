@@ -3,30 +3,26 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import type { Dayjs } from 'dayjs'
-import type { QueueConfig_Cycle, QueueUpdateIn } from '@/api'
+import type { ComponentHint, QueueConfig_Cycle, QueueUpdateIn } from '@/api'
 import { SectionCard } from '@/components/ui'
-import { useActiveTriggers } from '@/composables/useActiveTriggers'
+import { triggerBusy, waitForBackgroundTask } from '@/services/backgroundTasks'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import { queueApi } from '@/composables/useQueueApi'
 import { displayUtcOffset } from '@/utils/hostTime'
 import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
 
-const props = defineProps<{ queueId: string; cycle?: QueueConfig_Cycle | null }>()
+const props = defineProps<{
+  queueId: string
+  cycle?: QueueConfig_Cycle | null
+  hints?: ComponentHint[]
+}>()
 const emit = defineEmits<{ refresh: [] }>()
 const { t } = useI18n()
 const interval = ref<number | null>(480)
 const { isSaving: saving, enqueue: enqueueSave } = useSaveQueue()
-const { data: activeTriggers, refetch: refreshTriggers } = useActiveTriggers()
-const resetting = computed(
-  () =>
-    activeTriggers.value?.some(
-      item =>
-        item.configUid === props.queueId && item.group === 'Cycle' && item.field === 'ResetTimer'
-    ) ?? false
+const resetting = computed(() =>
+  triggerBusy(props.hints?.find(item => item.field === 'ResetTimer'))
 )
-watch(resetting, (busy, wasBusy) => {
-  if (!busy && wasBusy) emit('refresh')
-})
 
 watch(
   () => props.cycle,
@@ -62,7 +58,12 @@ function save(data: NonNullable<QueueUpdateIn['data']['Cycle']>) {
         data: { Cycle: data },
       })
       if (response.code !== 200) throw new Error(response.message)
-      if (data.ResetTimer) await refreshTriggers()
+      if (data.ResetTimer) {
+        const result = await waitForBackgroundTask(response.triggerTasks?.['Cycle.ResetTimer'])
+        if (!result) throw new Error(t('core.plugins.outcomeUnknown'))
+        if (result.state !== 'succeeded')
+          throw new Error(result.message || t('core.plugins.actionFailed'))
+      }
     } catch (error) {
       message.error(error instanceof Error ? error.message : String(error))
     } finally {

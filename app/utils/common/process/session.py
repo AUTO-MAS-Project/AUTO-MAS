@@ -1,35 +1,25 @@
 """Windows 进程会话的归属核验。"""
 
-from collections.abc import Callable
-from contextvars import ContextVar
-from dataclasses import dataclass
-from pathlib import Path
-
-_parent_scope: Callable[[], int | None] | None = None
+import os
+import sys
 
 
-@dataclass(frozen=True)
-class DesktopProcessTarget:
-    session_id: int
-    source: Path
-    root: Path
+def process_session(pid: int) -> int:
+    import ctypes
+    from ctypes import wintypes
 
-
-desktop_process_target: ContextVar[DesktopProcessTarget | None] = ContextVar(
-    "desktop_process_target", default=None
-)
-
-
-def configure_parent_scope(resolve: Callable[[], int | None]) -> None:
-    global _parent_scope
-    _parent_scope = resolve
+    session = wintypes.DWORD()
+    fn = ctypes.WinDLL("kernel32", use_last_error=True).ProcessIdToSessionId
+    if not fn(pid, ctypes.byref(session)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return session.value
 
 
 def restricted_session() -> int | None:
-    target = desktop_process_target.get()
-    if target is not None:
-        return target.session_id
-    return _parent_scope() if _parent_scope is not None else None
+    if sys.platform != "win32":
+        return None
+
+    return process_session(os.getpid())
 
 
 def process_in_scope(pid: int) -> bool:
@@ -39,7 +29,6 @@ def process_in_scope(pid: int) -> bool:
 def matches_session(pid: int, session_id: int | None) -> bool:
     if session_id is None:
         return True
-    from app.utils.windows.desktop_session.native import process_session
 
     try:
         return process_session(pid) == session_id

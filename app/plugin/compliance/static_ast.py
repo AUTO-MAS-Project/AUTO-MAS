@@ -61,7 +61,7 @@ SDK_SELF_MEMBERS = {
     "script_info",
     "user_info",
     "task_info",
-    "game_session",
+    "device",
     "emulator",
 }
 MANAGER_BYPASS_CALLS = {

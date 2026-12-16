@@ -434,6 +434,10 @@ export function inStartupOperation<T>(run: () => T) {
   const active = current
   return running.run(active ? new WeakRef(active) : undefined, run)
 }
+/** 激活后的后台清理不再向启动采样器报送 Runtime 事件。 */
+export function outsideStartupOperation<T>(run: () => T) {
+  return running.run(undefined, run)
+}
 export function operationAttempt() {
   const active = running.getStore()?.deref()
   return active === current ? active : undefined

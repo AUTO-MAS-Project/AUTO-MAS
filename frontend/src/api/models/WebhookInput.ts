@@ -8,4 +8,3 @@ export type WebhookInput = {
     Data?: (Webhook_DataInput | null);
     Info?: (Webhook_InfoInput | null);
 };
-

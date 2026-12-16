@@ -8,4 +8,3 @@ export type TimeSet = {
     ui?: (TimeSet_ui | null);
     Info?: (TimeSet_Info | null);
 };
-

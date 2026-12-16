@@ -145,6 +145,11 @@ export function analyticsConfigSection(
   const keys = Object.keys(data)
   if (keys.length > 1) return 'multiple'
   const sections: Record<string, AnalyticsEventProps['config_write_finished']['section_kind']> = {
+    info: 'info',
+    notify: 'notify',
+    action: 'function',
+    task: 'script',
+    users: 'user',
     Info: 'info',
     Function: 'function',
     Notify: 'notify',

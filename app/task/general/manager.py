@@ -234,14 +234,16 @@ class GeneralManager(ScriptManagerBase):
 
         if self.script_config.Game.Enabled:
             if self.script_config.Game.Type == "Emulator":
-                device_provider = (
-                    self._device_provider or GameManager.get_emulator_instance
-                )
-                self.emulator_manager = await device_provider(
-                    game_target_id(self.script_config)
-                )
+                if self._device_provider is not None:
+                    self.emulator_manager = await self._device_provider(
+                        game_target_id(self.script_config)
+                    )
+                else:
+                    self.emulator_manager = await GameManager.get_emulator_instance(
+                        game_target_id(self.script_config), device=self.device
+                    )
             elif self.script_config.Game.Type in ["Client", "URL"]:
-                self.game_process_manager = ClientProcess()
+                self.game_process_manager = ClientProcess(self.device)
 
         # 构建账号列表
         if self.execution_mode == "ScriptConfig":

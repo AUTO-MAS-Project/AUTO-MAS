@@ -9,14 +9,6 @@
   margin: 0 auto;
 }
 
-.header-left {
-  flex: 1;
-}
-
-.header-actions {
-  flex-shrink: 0;
-}
-
 /* 空状态 */
 .empty-state {
   display: flex;
@@ -92,12 +84,6 @@
 @media (max-width: 768px) {
   .queue-title-input {
     max-width: 100%;
-  }
-
-  .header-actions {
-    width: 100%;
-    display: flex;
-    justify-content: center;
   }
 }
 

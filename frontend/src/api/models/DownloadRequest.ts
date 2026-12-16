@@ -12,4 +12,3 @@ export type DownloadRequest = {
     content_hash?: (string | null);
     downloader?: ('builtin' | 'fluxdown' | null);
 };
-

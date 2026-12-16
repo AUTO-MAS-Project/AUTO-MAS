@@ -16,4 +16,3 @@ export type ShareTemplateListIn = {
      */
     keyword?: (string | null);
 };
-

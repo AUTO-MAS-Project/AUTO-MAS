@@ -20,4 +20,3 @@ export type QueueTimelineItem = {
      */
     days: Array<string>;
 };
-

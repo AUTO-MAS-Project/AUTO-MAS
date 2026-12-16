@@ -14,17 +14,14 @@ from fastapi import FastAPI
 from loguru import logger
 
 from app import core
-from app.api import config_triggers, desktop_session, dispatch, games, plugin
+from app.api import _config_editors, desktop_session, dispatch, games, plugin
 from app.api import core as core_api
 from app.api.community import accounts as community_accounts
-from app.api.scripts import operations
 from app.config import ConfigCollection, config_manager
 from app.config.core.manager import ConfigManager
-from app.core import ChangeGate, Publisher, change_drain, timer
+from app.core import ChangeGate, Publisher, change_drain, local_control_auth, timer
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.change_drain import ChangeConflict, TaskAdmissionClosed
-from app.core.desktop_session import lifecycle as desktop_lifecycle
-from app.core.desktop_session.lifecycle import DesktopSessionLifecycle
 from app.core.notify.commands import execute_notification_command
 from app.core.startup import StartupActivation
 from app.core.ws import protocol
@@ -54,16 +51,65 @@ def isolated_gate(monkeypatch):
 @pytest.fixture
 def change_client(monkeypatch):
     token = "test-desktop-control-token"
-    monkeypatch.setattr(desktop_lifecycle, "_control_token", token)
+    monkeypatch.setattr(local_control_auth, "_control_token", token)
 
     def connect(app, peer="127.0.0.1"):
         return httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=(peer, 41000)),
             base_url="http://127.0.0.1:36164",
-            headers={desktop_lifecycle.CONTROL_HEADER: token},
+            headers={local_control_auth.CONTROL_HEADER: token},
         )
 
     return connect
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopping", [False, True])
+async def test_stop_retry_clears_error_and_cancels_login_prompt(
+    scheduler, monkeypatch, stopping
+):
+    from app.execution_session import child_provider
+
+    manager = scheduler[0]
+    monkeypatch.setattr(core, "TaskManager", manager)
+    monkeypatch.setattr(type(manager), "stopping_all", property(lambda self: stopping))
+    gate = change_drain._ChangeGate()
+    gate.begin("update", "wait")
+    gate._active = change_drain.replace(gate.active, policy="stop")
+    gate._stop_error = "上次停止失败"
+    monkeypatch.setattr(child_provider, "prompt", {"id": "pending-login"})
+    answer = asyncio.get_running_loop().create_future()
+    monkeypatch.setattr(child_provider, "_answer", answer)
+
+    gate.upgrade_to_stop("update")
+    assert gate.snapshot()["stopError"] is None
+    assert answer.done() and answer.result() is None
+
+
+@pytest.mark.asyncio
+async def test_stop_retry_does_not_start_session_shutdown_during_state_check(
+    scheduler, monkeypatch
+):
+    from app import execution_session
+
+    monkeypatch.setattr(core, "TaskManager", scheduler[0])
+    gate = change_drain._ChangeGate()
+    gate.begin("update", "wait")
+    gate._active = change_drain.replace(gate.active, policy="stop")
+    closing = AsyncMock()
+    sessions = SimpleNamespace(active=True, shutdown=closing)
+    monkeypatch.setattr(execution_session, "sessions", sessions)
+    gate.upgrade_to_stop("update")
+    # 状态检查不启动异步收尾，轮询仍按既有契约发起且只发起一次。
+    assert gate._draining_sessions is None
+    assert gate.snapshot()["isDrained"] is False
+    pending = gate._draining_sessions
+    assert gate.snapshot()["isDrained"] is False
+    assert gate._draining_sessions is pending
+    await pending
+    closing.assert_awaited_once()
+    sessions.active = False
+    assert gate.is_drained
 
 
 @pytest.mark.asyncio
@@ -210,8 +256,8 @@ async def completed(manager, sid):
         ("localhost", {}, 403, 403),
         ("127.0.0.1", {"Origin": "https://evil.example"}, 403, 403),
         ("127.0.0.1", {"Host": "127.0.0.1.evil.example:36164"}, 403, 403),
-        ("127.0.0.1", {desktop_lifecycle.CONTROL_HEADER: None}, 200, 403),
-        ("127.0.0.1", {desktop_lifecycle.CONTROL_HEADER: "wrong-token"}, 200, 403),
+        ("127.0.0.1", {local_control_auth.CONTROL_HEADER: None}, 200, 403),
+        ("127.0.0.1", {local_control_auth.CONTROL_HEADER: "wrong-token"}, 200, 403),
     ],
 )
 async def test_change_control_auth(
@@ -250,7 +296,6 @@ async def test_atomic_admission_rejection_and_drain_lifecycle(
     manager, _, queues, sid = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
     monkeypatch.setattr(dispatch, "TaskManager", manager)
-    monkeypatch.setattr(operations, "TaskManager", manager)
     qid = queues.add(
         QueueConfig,
         payload={"Info": {"Name": "分身队列", "ExecutionSession": "desktop"}},
@@ -273,7 +318,7 @@ async def test_atomic_admission_rejection_and_drain_lifecycle(
 
     monkeypatch.setattr(TaskItem, "activate", slow_activate)
     app = FastAPI()
-    for router in (core_api.router, dispatch.router, operations.router):
+    for router in (core_api.router, dispatch.router):
         app.include_router(router)
     assert not any("change-drain" in path for path in app.openapi()["paths"])
 
@@ -301,18 +346,15 @@ async def test_atomic_admission_rejection_and_drain_lifecycle(
                 "environment_change_pending",
                 "",
             )
-            assert (
-                await client.post("/operations/start", json={"targetId": str(sid)})
-            ).json()["reason"] == "environment_change_pending"
             assert "环境变更" in await execute_notification_command(
                 "start_queue", "分身队列"
             )
-            batch = await DesktopSessionLifecycle.dispatch_queues(
-                [qid], preview_only=False, main_session_queue_ids=set()
-            )
-            assert batch[0]["reason"] == "environment_change_pending"
+            from app.api.desktop_session import TemporaryStart, temporary_start
+
+            batch = await temporary_start(TemporaryStart(targets=[qid]))
+            assert batch["results"][0]["reason"] == "environment_change_pending"
             assert all(
-                c.kwargs["type"] != protocol.DESKTOP_SESSION_LOGIN_NEEDED
+                c.kwargs["type"] != protocol.EXECUTION_SESSION_PROMPT
                 for c in send.await_args_list
             )
             assert (
@@ -426,7 +468,7 @@ async def test_admitted_trigger_can_finish_plugin_operation(
         assert await background.get_group("config-triggers").drain(2)
         if policy == "stop":
             await core.TaskManager.stop("ALL")
-        assert dispatcher.trigger_result(uid).state == "succeeded"
+        assert background.public_result(uid).state == "succeeded"
         assert entry._calls == 1 and ChangeGate.is_drained
     finally:
         entry._release.set()
@@ -475,6 +517,9 @@ async def test_game_update_with_trigger_rejects_before_saving(
         "code": 409,
         "status": "error",
         "message": "正在准备环境变更，暂不接受新的配置操作。",
+        "triggerTasks": {},
+        "fieldErrors": {},
+        "reason": "environment_change_pending",
     }
 
 
@@ -484,28 +529,26 @@ async def test_trigger_admission_and_stop_cancellation(monkeypatch):
     background = BackgroundTaskRegistry()
     dispatcher.initialize_triggers(background, max_running=3)
     monkeypatch.setattr(change_drain, "config_manager", dispatcher)
-    monkeypatch.setattr(config_triggers, "config_manager", dispatcher)
+    monkeypatch.setattr(_config_editors, "config_manager", dispatcher)
+    monkeypatch.setattr("app.config.core.entry.config_manager", dispatcher)
     entry = CommandConfig.build()
     await entry.activate()
-    monkeypatch.setattr(dispatcher, "trigger_target", lambda uid: entry)
 
     async def write(field, value):
-        return await config_triggers.write_config_trigger(
-            config_triggers.TriggerWriteIn(
-                configUid=entry.uid, group="action", field=field, value=value
-            ),
-            guard=None,
+        patch = CommandConfig.model_validate({"action": {field: value}})
+        return await _config_editors.config_update_result(
+            entry, entry.update(patch), _config_editors.ConfigUpdateOut()
         )
 
     try:
-        fixed = (await write("fixed", True)).data
+        fixed = (await write("fixed", True)).triggerTasks["action.fixed"]
         await entry._started.wait()
         ChangeGate.begin("update", "wait")
         assert (
             ChangeGate.snapshot()["activeTriggerCount"] == 1
             and not ChangeGate.is_drained
         )
-        assert (await write("fixed", True)).data == fixed
+        assert (await write("fixed", True)).triggerTasks["action.fixed"] == fixed
         assert (await write("run", None)).code == 200
         refused = await write("run", True)
         assert (refused.code, refused.reason) == (409, "environment_change_pending")
@@ -513,16 +556,16 @@ async def test_trigger_admission_and_stop_cancellation(monkeypatch):
         entry._release.set()
         assert await background.get_group("config-triggers").drain(2)
         assert (
-            dispatcher.trigger_result(fixed).state == "succeeded"
+            background.public_result(fixed).state == "succeeded"
             and ChangeGate.is_drained
         )
 
         ChangeGate.abort("update")
-        running = (await write("run", True)).data
+        running = (await write("run", True)).triggerTasks["action.run"]
         ChangeGate.begin("update", "stop")
         assert await background.get_group("config-triggers").drain(2)
         await core.TaskManager.stop("ALL")
-        assert dispatcher.trigger_result(running).state == "cancelled"
+        assert background.public_result(running).state == "cancelled"
     finally:
         entry._release.set()
         await dispatcher.shutdown_triggers()
@@ -636,11 +679,15 @@ async def test_stop_drains_cleanup_and_keeps_barrier_on_abort(scheduler, monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cleanup", ["game", "process"])
 async def test_stop_drains_in_progress_task_cleanup(scheduler, monkeypatch, cleanup):
-    from app.task.game import GameSession
+    from app.core.game_manager import _GameManager
+    from app.models.config import ScriptEntry, UserEntry
+    from app.models.config.game import GameDeviceEntry, GameEntry
+    from app.plugin.base.game import GameControl
+    from app.plugin.base.script import ScriptTypeDecl
     from app.task.user_expander import UserExpander
     from app.utils.common.process.scope import TaskProcessScope
 
-    manager, _, _, sid = scheduler
+    manager, scripts, _, _ = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
     started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
@@ -649,32 +696,50 @@ async def test_stop_drains_in_progress_task_cleanup(scheduler, monkeypatch, clea
         await release.wait()
         finished.set()
 
-    if cleanup == "game":
-        initialize = GameSession.__init__
+    class Script(ScriptEntry):
+        pass
 
-        def with_subscription(session, *args):
-            initialize(session, *args)
-            session.ticket = object()
+    class FinishedPlugin(UserExpander):
+        async def main_task(self):
+            pass
 
-        monkeypatch.setattr(GameSession, "__init__", with_subscription)
-        monkeypatch.setattr(core.GameManager, "unsubscribe", finish_cleanup)
-    else:
+        def build_worker(self, user, config, *, device=None):
+            pytest.fail("主流程已完成")
 
-        class FinishedPlugin(UserExpander):
-            defer_game_session = True
+    class Control(GameControl):
+        async def refresh(self):
+            pass
 
-            async def main_task(self):
-                pass
+        async def open(self, device_uid, *, ticket):
+            self.check_subscription(device_uid, ticket)
 
-            def build_worker(self, user, config):
-                pytest.fail("主流程已完成")
+        close = show = hide = minimize = maximize = open
 
-        monkeypatch.setattr(manager, "plugin_expander", FinishedPlugin)
-        monkeypatch.setattr(
-            core.Plugin,
-            "script_decl",
-            lambda entry: SimpleNamespace(expect_builder=None),
-        )
+        async def _on_device_unsubscribed(self, device_uid):
+            if cleanup == "game":
+                await finish_cleanup(device_uid)
+
+    game_configs = ConfigCollection.build(GameEntry)
+    await game_configs.activate()
+    gid = game_configs.add(GameEntry)
+    await game_configs.commit()
+    game = game_configs[gid]
+    did = game.devices.add(GameDeviceEntry)
+    await game.devices.commit()
+    _GameManager.create_control(config=game, control_class=Control)
+    monkeypatch.setattr(core.Config, "GameConfig", game_configs)
+    monkeypatch.setitem(config_manager._collections, "games", game_configs)
+    monkeypatch.setattr(core, "GameManager", _GameManager())
+    scripts.add_type(Script)
+    await scripts.commit()
+    sid = scripts.add(
+        Script, payload={"game": {"game_id": str(gid), "device_id": str(did)}}
+    )
+    await scripts.commit()
+    monkeypatch.setattr(manager, "plugin_expander", FinishedPlugin)
+    declaration = ScriptTypeDecl(Script, UserEntry, FinishedPlugin)
+    monkeypatch.setattr(core.Plugin, "script_decl", lambda entry: declaration)
+    if cleanup == "process":
         monkeypatch.setattr(TaskProcessScope, "force_close", finish_cleanup)
 
     uid = await manager.start(TaskMode.AUTO_PROXY, selection(sid))
@@ -746,14 +811,19 @@ async def test_power_countdown_and_signal_suppression(scheduler, monkeypatch):
 async def test_desktop_batch_keeps_first_admission_and_allows_preview(
     scheduler, monkeypatch
 ):
-    manager, _, queues, _ = scheduler
+    manager, _, queues, sid = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
     first, second = [queues.add(QueueConfig) for _ in range(2)]
     await queues.commit()
-    service = desktop_lifecycle._DesktopSessionLifecycle()
-    monkeypatch.setattr(desktop_session, "DesktopSessionLifecycle", service)
+    from app.models.config import QueueItem
+
+    approvals = []
+    for uid in (first, second):
+        items = queues[uid].QueueItem
+        row = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+        await items.commit()
+        approvals.append([str(row), str(sid)])
     monkeypatch.setattr(desktop_session, "authenticated", lambda token: token == "test")
-    monkeypatch.setattr(service, "_connected_target", lambda: object())
     start = manager.start
 
     async def start_and_seal(*args, **kwargs):
@@ -764,16 +834,16 @@ async def test_desktop_batch_keeps_first_admission_and_allows_preview(
     monkeypatch.setattr(manager, "start", start_and_seal)
     app = FastAPI()
     app.include_router(desktop_session.router)
-    body = {"queueIds": [str(first), str(second)], "mainSessionQueueIds": [str(first)]}
+    body = {"targets": [str(first), str(second)], "confirmedMain": approvals}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://localhost",
-        headers={desktop_lifecycle.CONTROL_HEADER: "test"},
+        headers={local_control_auth.CONTROL_HEADER: "test"},
     ) as client:
-        path = "/internal/desktop-session/queues"
+        path = "/internal/execution-session/temporary"
         accepted, rejected = (await client.post(path, json=body)).json()["results"]
         assert accepted["taskId"] and rejected["reason"] == "environment_change_pending"
-        preview = (await client.post(path, json={**body, "previewOnly": True})).json()[
+        preview = (await client.post(path, json={**body, "preview": True})).json()[
             "results"
         ]
         assert [item["code"] for item in preview] == ["", ""]

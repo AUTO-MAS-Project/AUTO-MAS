@@ -228,19 +228,11 @@ def test_timeline_rejects_reversed_or_overlong_ranges():
 
 
 @pytest.mark.asyncio
-async def test_timer_notes_slots_it_gives_up_or_cannot_dispatch(scheduler, monkeypatch):
+async def test_timer_notes_slots_it_gives_up(scheduler, monkeypatch):
     from app.core import timer
-    from app.core.desktop_session.lifecycle import _DesktopSessionLifecycle
 
     manager, _, queues, sid = scheduler
     qid, _ = await _timed_queue(queues, [(8, 0, ["Monday"], True)], script_id=sid)
-    desktop, _ = await _timed_queue(
-        queues,
-        [(9, 0, ["Monday"], True)],
-        script_id=sid,
-        info={"ExecutionSession": "desktop"},
-    )
-    monkeypatch.setattr(timer, "DesktopSessionLifecycle", _DesktopSessionLifecycle())
     monkeypatch.setattr("app.core.TaskManager", manager)
     monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
     clock = timer._MainTimer()
@@ -252,17 +244,6 @@ async def test_timer_notes_slots_it_gives_up_or_cannot_dispatch(scheduler, monke
         await clock.timed_start()
     assert clock._missed == [(str(qid), "timed", datetime(2026, 12, 7, 8, 0), "late")]
     assert not manager.task_info
-
-    # 09:00 到点但桌面分身未连接：记一次，下一秒不重复记
-    clock._missed.clear()
-    for second in (5, 6):
-        with patch.object(
-            timer, "_local_now", return_value=_local(2026, 12, 7, 9, 0, second)
-        ):
-            await clock.timed_start()
-    assert clock._missed == [
-        (str(desktop), "timed", datetime(2026, 12, 7, 9, 0), "blocked")
-    ]
 
 
 @pytest.mark.asyncio

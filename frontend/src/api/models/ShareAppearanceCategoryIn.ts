@@ -17,4 +17,3 @@ export namespace ShareAppearanceCategoryIn {
         MASCOT = 'mascot',
     }
 }
-

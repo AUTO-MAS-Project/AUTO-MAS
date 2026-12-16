@@ -10,4 +10,3 @@ export type MaaEndPlanConfig_ALL = {
      */
     Key?: (MaaEndProtocolSpacePlanKey | MaaEndAutoEssencePlanKey | null);
 };
-

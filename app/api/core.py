@@ -23,14 +23,11 @@
 
 import asyncio
 import os
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
-from ipaddress import IPv6Address, ip_address
 from typing import (
     Literal,
 )
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from pydantic import (
@@ -38,25 +35,23 @@ from pydantic import (
     Field,
 )
 
+from app.api._local_change import require_local_change_client
 from app.config import config_manager
 from app.core import (
     MCP,
     ChangeGate,
     Commands,
     Config,
-    Dispatcher,
     MainConnection,
-    MainTimer,
     Notify,
     ShutdownCoordinator,
     Startup,
 )
 from app.core.change_drain import ChangeConflict, ChangePolicy
-from app.core.desktop_session.lifecycle import CONTROL_HEADER, authenticated
 from app.core.lifecycle import ExitReason
+from app.core.local_control_auth import CONTROL_HEADER, authenticated
 from app.core.operation_backup import publish_backup
 from app.core.operation_restore import ULID
-from app.core.ws import protocol
 from app.models.schema import McpStatusData, OutBase
 from app.utils import get_logger, is_supervised, should_preserve_backend
 
@@ -84,6 +79,34 @@ class McpRetryOut(McpStatusOut):
 HEALTH_PROTOCOL_VERSION = 1
 
 
+class MissingPackageOut(BaseModel):
+    """没能就绪的必需插件，键与 T01 失败证据的 missingPackages 对齐。"""
+
+    packageName: str | None = Field(description="发行包名")
+    pluginId: str | None = Field(description="插件 ID")
+    installedVersion: str | None = Field(description="当前环境里的版本，未安装时为空")
+    reason: Literal[
+        "not_installed", "version_mismatch", "load_failed", "not_enabled", "disabled"
+    ] = Field(description="未就绪原因")
+    errorType: str | None = Field(
+        default=None,
+        description="加载或启用失败时的异常类型名，如 ImportError；不含异常正文，原文只进日志",
+    )
+
+
+class BusinessFailureOut(BaseModel):
+    """业务初始化失败的结算阶段；字段均有长度上限，整体远低于 64 KiB。"""
+
+    stage: Literal["plugin_load", "config_migration", "business_start"] = Field(
+        description="失败阶段：插件加载、配置迁移或业务启动"
+    )
+    code: str = Field(description="错误码，如 BUSINESS_REQUIRED_PLUGIN_MISSING")
+    message: str = Field(description="截断后的失败摘要")
+    missingPackages: list[MissingPackageOut] = Field(
+        default_factory=list, description="没能就绪的必需插件，最多 16 项"
+    )
+
+
 class BackendHealthOut(BaseModel):
     """后端核心服务与后台初始化状态。"""
 
@@ -96,6 +119,9 @@ class BackendHealthOut(BaseModel):
         default=None, description="当前插件或配置初始化步骤"
     )
     backgroundError: str | None = Field(default=None, description="后台初始化失败原因")
+    businessFailure: BusinessFailureOut | None = Field(
+        default=None, description="业务初始化失败时的结构化阶段与缺包清单"
+    )
     backgroundWarnings: list[str] = Field(
         default_factory=list,
         description="后台初始化中失败但不影响就绪的可选步骤，每项为「步骤名（异常）」",
@@ -105,6 +131,7 @@ class BackendHealthOut(BaseModel):
             "deferredBusinessStart": 1,
             "operationOnlineBackup": 1,
             "operationPreConfigRestore": 1,
+            "businessReadinessStages": 1,
         }
     )
     protocol: int = Field(description="后端自身支持的健康检查协议版本")
@@ -149,6 +176,12 @@ async def get_health(request: Request) -> BackendHealthOut:
         businessStatus=status,
         businessMessage=getattr(request.app.state, "business_message", None),
         backgroundError=getattr(request.app.state, "background_error", None),
+        businessFailure=(
+            BusinessFailureOut.model_validate(failure.to_health())
+            if (failure := getattr(request.app.state, "business_failure", None))
+            is not None
+            else None
+        ),
         backgroundWarnings=list(
             getattr(request.app.state, "background_warnings", None) or []
         ),
@@ -217,12 +250,23 @@ async def get_ws_meta() -> WebSocketMetaOut:
 
 # 启动期的系统通知（配置迁移结果之类）等主连接建立后再发，否则没人收。
 MainConnection.on_connect(Notify.flush_startup_notices)
-MainConnection.on_connect(MainTimer.send_pending_desktop_login)
-Dispatcher.register(
-    protocol.ID_MAIN,
-    protocol.DESKTOP_SESSION_LOGIN_FINISHED,
-    MainTimer.finish_desktop_login,
-)
+
+
+async def _resume_session_prompt() -> None:
+    from app.core import Publisher
+    from app.core.ws import protocol
+    from app.execution_session import child_provider
+
+    if child_provider.prompt is None:
+        return
+    await Publisher.send(
+        id=child_provider.kind,
+        type=protocol.EXECUTION_SESSION_PROMPT,
+        data=child_provider.prompt,
+    )
+
+
+MainConnection.on_connect(_resume_session_prompt)
 
 
 @router.websocket("/ws")
@@ -253,39 +297,6 @@ def _change_conflicts() -> Iterator[None]:
         ) from error
 
 
-def _is_loopback(host: str) -> bool:
-    try:
-        address = ip_address(host)
-    except ValueError:
-        return False
-    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
-        return address.ipv4_mapped.is_loopback
-    return address.is_loopback
-
-
-async def _require_local_change_client(request: Request) -> None:
-    if request.client is None or not _is_loopback(request.client.host):
-        raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
-
-    host = request.headers.get("Host", "").lower()
-    authority = re.fullmatch(r"(\[[\w.:%-]*:[\w.:%-]*\]|[\w.-]+)(?::[0-9]+)?", host)
-    if authority is not None:
-        host = authority[1].strip("[]")
-    if host != "localhost" and not _is_loopback(host):
-        raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
-
-    origin = request.headers.get("Origin")
-    if origin is not None:
-        try:
-            origin_host = urlsplit(origin).hostname
-        except ValueError:
-            origin_host = None
-        if origin_host is None or (
-            origin_host != "localhost" and not _is_loopback(origin_host)
-        ):
-            raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
-
-
 async def _require_change_control_token(request: Request) -> None:
     if not authenticated(request.headers.get(CONTROL_HEADER)):
         raise HTTPException(403, detail="仅允许已验证的桌面客户端控制环境变更")
@@ -294,7 +305,7 @@ async def _require_change_control_token(request: Request) -> None:
 change_router = APIRouter(
     prefix="/change-drain",
     include_in_schema=False,
-    dependencies=[Depends(_require_local_change_client)],
+    dependencies=[Depends(require_local_change_client)],
 )
 
 
@@ -400,7 +411,7 @@ async def _request_close(reason: ExitReason = "normal") -> OutBase:
 )
 async def close(request: Request, body: CloseIn | None = None) -> OutBase:
     if body is not None and body.reason in ("restart", "update_restart"):
-        await _require_local_change_client(request)
+        await require_local_change_client(request)
         await _require_change_control_token(request)
     if (
         body is not None

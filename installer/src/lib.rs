@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod engine;
+mod handoff;
 pub mod pe_payload;
 pub mod windows_ops;
 

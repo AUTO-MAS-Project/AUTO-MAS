@@ -28,4 +28,3 @@ export type QueueTimelineRunUser = {
      */
     status: string;
 };
-

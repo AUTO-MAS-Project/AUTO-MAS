@@ -15,4 +15,3 @@ export type GameSignAccountInstanceOut = {
      */
     type: string;
 };
-

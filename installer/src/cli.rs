@@ -35,9 +35,10 @@ pub struct CliOptions {
     pub silent: bool,
     pub very_silent: bool,
     pub no_cancel: bool,
-    pub force_close_applications: bool,
+    pub wait_for_exit: bool,
     pub language: Language,
     pub dir: Option<PathBuf>,
+    pub operation_id: Option<String>,
     pub uninstall: bool,
     pub keep_user_data: bool,
     pub no_launch: bool,
@@ -54,9 +55,10 @@ impl Default for CliOptions {
             silent: false,
             very_silent: false,
             no_cancel: false,
-            force_close_applications: false,
+            wait_for_exit: false,
             language: Language::Zh,
             dir: None,
+            operation_id: None,
             uninstall: false,
             keep_user_data: false,
             no_launch: false,
@@ -94,8 +96,9 @@ impl CliOptions {
                 opts.very_silent = true;
             } else if upper == "NOCANCEL" {
                 opts.no_cancel = true;
-            } else if upper == "FORCECLOSEAPPLICATIONS" {
-                opts.force_close_applications = true;
+            } else if upper == "WAITFOREXIT" || upper == "FORCECLOSEAPPLICATIONS" {
+                // 兼容旧客户端的 Inno 参数。只等待正常退出，不强制终止业务。
+                opts.wait_for_exit = true;
             } else if upper == "UNINSTALL" {
                 opts.uninstall = true;
             } else if upper == "KEEP_USERDATA" || upper == "KEEPUSERDATA" {
@@ -119,6 +122,8 @@ impl CliOptions {
                 } else {
                     opts.language = Language::Zh;
                 }
+            } else if let Some(val) = strip_prefix_ignore_ascii_case(normalized, "OPERATION_ID=") {
+                opts.operation_id = Some(val.to_string());
             } else if let Some(val) = strip_prefix_ignore_ascii_case(normalized, "DIR=") {
                 let cleaned = val.trim().trim_matches('"').trim();
                 if !cleaned.is_empty() {
@@ -133,6 +138,15 @@ impl CliOptions {
     pub fn to_windows_cmdline(&self, override_dir: Option<&PathBuf>) -> String {
         let mut parts = Vec::<String>::new();
         parts.push("/SP-".to_string());
+        if let Some(id) = &self.operation_id {
+            // 不把未校验的用户参数重新拼进提权命令行。
+            let safe = if crate::handoff::valid_id(id) {
+                id.as_str()
+            } else {
+                "invalid"
+            };
+            parts.push(format!("/OPERATION_ID={safe}"));
+        }
         if self.very_silent {
             parts.push("/VERYSILENT".to_string());
         } else if self.silent {
@@ -141,8 +155,8 @@ impl CliOptions {
         if self.no_cancel {
             parts.push("/NOCANCEL".to_string());
         }
-        if self.force_close_applications {
-            parts.push("/FORCECLOSEAPPLICATIONS".to_string());
+        if self.wait_for_exit {
+            parts.push("/WAITFOREXIT".to_string());
         }
         if self.uninstall {
             parts.push("/UNINSTALL".to_string());
@@ -197,6 +211,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn elevation_round_trips_only_canonical_operation_ids() {
+        let id = "01K9T1S000B2C3D4E5F6G7H8J9";
+        let options = CliOptions::parse([format!("/OPERATION_ID={id}")]);
+        let cmdline = options.to_windows_cmdline(None);
+        assert_eq!(
+            CliOptions::parse(cmdline.split_whitespace())
+                .operation_id
+                .as_deref(),
+            Some(id)
+        );
+        let invalid = CliOptions::parse(["/OPERATION_ID=x /UNINSTALL"]);
+        let args = invalid.to_windows_cmdline(None);
+        assert!(!args.contains("/UNINSTALL"));
+        assert!(args.contains("OPERATION_ID=invalid"));
+    }
+
+    #[test]
     fn parses_app_update_service_inno_arguments() {
         let opts = CliOptions::parse([
             "/SP-",
@@ -209,7 +240,7 @@ mod tests {
         assert!(opts.silent);
         assert!(!opts.very_silent);
         assert!(opts.no_cancel);
-        assert!(opts.force_close_applications);
+        assert!(opts.wait_for_exit);
         assert_eq!(opts.language, Language::Zh);
         assert_eq!(opts.dir, Some(PathBuf::from(r"C:\Program Files\AUTO-MAS")));
         assert!(!opts.uninstall);
@@ -221,6 +252,7 @@ mod tests {
         let options = CliOptions::parse([
             "/SILENT",
             "/NOCANCEL",
+            "/WAITFOREXIT",
             "/DESKTOP_ICON",
             "/NO_START_MENU",
             "/NO_LAUNCH",
