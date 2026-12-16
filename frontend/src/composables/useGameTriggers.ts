@@ -62,7 +62,7 @@ export function useGameTriggers() {
     field: string,
     manual: boolean,
     { panel }: TriggerOptions = {}
-  ): Promise<void> {
+  ): Promise<'success' | 'cancelled'> {
     const adapter = gameAdapter(row.type.type)
     const operation = (knownOperations.has(field) ? field : 'unknown') as Operation
     const accepted = manual ? beginAnalyticsOperation('game_operation_result') : null
@@ -79,19 +79,17 @@ export function useGameTriggers() {
       const result = await waitForBackgroundTask(response.triggerTasks?.[`action.${field}`])
       if (!result) throw new Error(t('core.plugins.outcomeUnknown'))
       const { state, errorCode, message } = result
-      observed?.finish({
-        adapter,
-        operation,
-        outcome:
-          state === 'succeeded' ? 'success' : state === 'cancelled' ? 'cancelled' : 'failure',
-      })
-      if (state === 'failed' || state === 'timed_out') {
+      const outcome =
+        state === 'succeeded' ? 'success' : state === 'cancelled' ? 'cancelled' : 'failure'
+      observed?.finish({ adapter, operation, outcome })
+      if (outcome === 'failure') {
         const fallback =
           field === 'close'
             ? t('core.games.closeUnconfirmed')
             : errorCode || t('core.plugins.actionFailed')
         throw new Error(message?.trim() || fallback)
       }
+      return outcome
     } catch (error) {
       accepted?.finish({ adapter, operation, outcome: 'unknown' })
       observed?.finish({ adapter, operation, outcome: 'unknown' })

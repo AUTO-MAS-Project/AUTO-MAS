@@ -72,10 +72,9 @@ export function useGameActions(game: () => GameRow) {
     )
       return 'cancelled'
     try {
-      await operations.run(game(), uid, field, {
+      return await operations.run(game(), uid, field, {
         panel: canRun ? mount : undefined,
       })
-      return 'success'
     } catch (error) {
       message.error(String(error))
       return 'error'
