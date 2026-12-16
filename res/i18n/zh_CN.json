@@ -2331,6 +2331,8 @@
   "core.setting.func.silent": "静默模式",
   "core.setting.func.silentStart": "静默启动",
   "core.setting.func.silentStartTip": "开机自启或定时唤醒启动时直接进入托盘；手动启动仍显示主窗口。",
+  "core.setting.func.muteOnStart": "启动时静音",
+  "core.setting.func.muteOnStartTip": "软件启动后自动静音系统默认输出，全部任务结束后恢复；若系统原本已静音则保持静音。",
   "core.setting.func.silentTip": "启用后将各代理窗口置于后台运行，减少对前台的干扰。反馈问题、故障排查时，请关闭此功能以便检查相关窗口情况。",
   "core.setting.func.startupGroup": "启动",
   "core.setting.func.telemetry": "匿名遥测",

@@ -2331,6 +2331,8 @@
   "core.setting.func.silent": "Silent Modus",
   "core.setting.func.silentStart": "Stilles Starten",
   "core.setting.func.silentStartTip": "Starten Sie direkt im Tray, wenn Sie bei der Anmeldung oder beim geplanten Weckvorgang gestartet werden. Manuelles Starten zeigt immer noch das Hauptfenster an.",
+  "core.setting.func.muteOnStart": "Beim Start stummschalten",
+  "core.setting.func.muteOnStartTip": "Schaltet beim Start der App die Standardausgabe des Systems stumm und stellt nach dem Ende aller Aufgaben den vorherigen Zustand wieder her. War das System bereits stummgeschaltet, bleibt es stummgeschaltet.",
   "core.setting.func.silentTip": "Hält Skriptfenster im Hintergrund, um Unterbrechungen zu reduzieren. Schalten Sie dies aus, wenn Sie ein Problem melden oder Fehlerbehebungen durchführen, damit die Fenster überprüft werden können.",
   "core.setting.func.startupGroup": "Programmstart",
   "core.setting.func.telemetry": "Anonyme Telemetrie",

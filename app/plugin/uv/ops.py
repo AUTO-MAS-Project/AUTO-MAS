@@ -48,12 +48,15 @@ logger = get_logger("插件 uv")
 # 只放错误类别和包名，不放路径、用户输入或原始报错。
 library_failure: tuple[str, str] | None = None
 
-# ── PyPI simple 镜像（顺序即优先级）──
+# ── PyPI simple 镜像（顺序即优先级；官方 PyPI 跨境解析很慢，强制放最后兜底）──
+_OFFICIAL_MIRROR = "https://pypi.org/simple/"
 _MIRRORS: list[str] = [
+    "https://mirrors.cloud.tencent.com/pypi/simple/",
+    "https://mirrors.huaweicloud.com/repository/pypi/simple/",
     "https://mirrors.aliyun.com/pypi/simple/",
     "https://pypi.tuna.tsinghua.edu.cn/simple/",
     "https://pypi.mirrors.ustc.edu.cn/simple/",
-    "https://pypi.org/simple/",
+    _OFFICIAL_MIRROR,
 ]
 
 
@@ -118,11 +121,20 @@ def site_dir(*, activate: bool = True) -> Path:
 
 
 def candidates() -> list[str]:
-    """当前候选 ``--index-url``；已验证成功的镜像置顶且无重复。"""
+    """当前候选 ``--index-url``；已验证成功的镜像置顶且无重复。
+
+    官方 PyPI 跨境解析可能耗时一分多钟，只作为所有镜像都失败后的最后兜底；
+    即使旧配置把它记为 preferred_mirror，也不会再被优先尝试。
+    """
     from app.core.config import Config
 
     preferred = Config.setting.uv.preferred_mirror or _MIRRORS[0]
-    return list(dict.fromkeys([preferred, *_MIRRORS]))
+    ordered = list(dict.fromkeys([preferred, *_MIRRORS]))
+    official = _OFFICIAL_MIRROR.rstrip("/")
+    ordered = [url for url in ordered if url.rstrip("/") != official]
+    if any(url.rstrip("/") == official for url in _MIRRORS):
+        ordered.append(_OFFICIAL_MIRROR)
+    return ordered
 
 
 async def mark_ok(mirror_url: str) -> None:
