@@ -239,7 +239,7 @@ function confirmRestore(item: BackupItem, view?: 'script' | 'user') {
     restoring.value = true
     try {
       const resp = await props.api.restore(target, item.time, force || undefined)
-      if (version !== generation) return
+      if (!resp || version !== generation) return
       if (resp.code === 409 && !force) {
         const copy = buildCorruptedForceConfirm(t, resp.message ?? '')
         void confirm({

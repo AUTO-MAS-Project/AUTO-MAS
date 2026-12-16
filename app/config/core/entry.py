@@ -623,49 +623,75 @@ class ConfigEntry(ConfigNode):
                 col._parent_ref = weakref.ref(self)
 
     async def _commit_op(self, op: StagedOp) -> None:
-        if op.kind != StageKind.FIELD_SET:
+        if op.kind == StageKind.FIELD_SET:
+            assert op.group is not None and op.field is not None
+            patch = {op.group: {op.field: op.value}}
+        elif op.kind == StageKind.FIELD_PATCH:
+            assert op.payload is not None
+            patch = op.payload
+        else:
             raise TypeError(f"Entry 不支持: {op.kind.value}")
-        assert op.group is not None and op.field is not None
         use_init = self.activation_state == NodeState.INITIALIZING
         async with config_manager.transaction():
             self._build_workspace()
-            group = getattr(self.effective, op.group)
-            old = group.__dict__.get(op.field)
-            try:
-                group.__pydantic_validator__.validate_assignment(
-                    group, op.field, op.value, context={"entry": self}
-                )
-            except ValidationError as exc:
-                raise ConfigAggregateError(
-                    [exc], field_path=(op.group, op.field)
-                ) from exc
-            new = group.__dict__.get(op.field)
-            changed = old != new
-            if changed:
-                config_manager.mark_ui_changed(self)
-            if use_init or changed:
-                await type(self).send(
-                    sender=self,
-                    event=FieldChangeEvent(
-                        kind="init_set" if use_init else "set",
-                        node=self,
-                        group=op.group,
-                        field=op.field,
-                        value=(
-                            new.plaintext() if isinstance(new, EncryptedValue) else new
+            changes = []
+            # 编辑器补丁已冷校验。先在私有工作区铺齐候选值，避免热校验和
+            # 信号读到新开始时间与旧结束时间的组合。普通单字段赋值仍直接校验。
+            for group_name, fields in patch.items():
+                group = self.effective.__dict__[group_name]
+                for field_name, value in fields.items():
+                    changes.append(
+                        (group_name, field_name, group.__dict__.get(field_name), value)
+                    )
+                    if op.kind == StageKind.FIELD_PATCH:
+                        object.__setattr__(group, field_name, value)
+            errors: list[Exception] = []
+            for group_name, field_name, _, value in changes:
+                group = self.effective.__dict__[group_name]
+                try:
+                    group.__pydantic_validator__.validate_assignment(
+                        group, field_name, value, context={"entry": self}
+                    )
+                except ValidationError as exc:
+                    errors.append(
+                        ConfigAggregateError([exc], field_path=(group_name, field_name))
+                    )
+            if errors:
+                raise ConfigAggregateError(errors)
+            if op.kind == StageKind.FIELD_PATCH and not use_init:
+                # 实际写入范围已按权限过滤，异步准备期间关联值也可能已变化。
+                # 在当前事务的工作副本上校验最终组合，校验失败不得发出联动信号。
+                self.validate_update({name: {} for name in patch})
+            for group_name, field_name, old, _ in changes:
+                new = self.effective.__dict__[group_name].__dict__.get(field_name)
+                changed = old != new
+                if changed:
+                    config_manager.mark_ui_changed(self)
+                if use_init or changed:
+                    await type(self).send(
+                        sender=self,
+                        event=FieldChangeEvent(
+                            kind="init_set" if use_init else "set",
+                            node=self,
+                            group=group_name,
+                            field=field_name,
+                            value=(
+                                new.plaintext()
+                                if isinstance(new, EncryptedValue)
+                                else new
+                            ),
+                            old_value=(
+                                old.plaintext(fallback="")
+                                if isinstance(old, EncryptedValue)
+                                else old
+                            ),
                         ),
-                        old_value=(
-                            old.plaintext(fallback="")
-                            if isinstance(old, EncryptedValue)
-                            else old
-                        ),
-                    ),
-                )
-            if self._current_staged():
-                raise RuntimeError(
-                    "信号回调须在返回前 commit 当次 stage，"
-                    f"残留 {len(self._current_staged())} 条"
-                )
+                    )
+                if self._current_staged():
+                    raise RuntimeError(
+                        "信号回调须在返回前 commit 当次 stage，"
+                        f"残留 {len(self._current_staged())} 条"
+                    )
 
     # ──────────────── 读路径 ────────────────
 
@@ -697,13 +723,49 @@ class ConfigEntry(ConfigNode):
 
     # ──────────────── 更新 ────────────────
 
+    def validate_update(self, data: dict[str, Any]) -> Self:
+        """按当前生效配置校验差量，补齐的值不计入专项收到的 fields_set。"""
+        # 必须先迁移旧键并剔除掩码，否则补齐的现值会遮住旧键，或把掩码计入修改。
+        data = type(self)._prepare_input(data)
+        values = dict(data)
+        supplied = {}
+        for name in self._cfg_group_fields:
+            group = self.effective.__dict__[name]
+            if name not in data:
+                # 未改的分组也参与跨组校验，但不把已加载的旧配置当成新输入再做字段校验。
+                # 冷态 Entry 会重新绑定分组，不能直接传入热态实例。
+                values[name] = group.model_copy()
+                values[name].model_fields_set.clear()
+                continue
+            fields = data[name]
+            if not isinstance(fields, dict):
+                continue
+            # 字段校验器也可能读取同组其它值（ValidationInfo.data）。
+            supplied[name] = fields
+            values[name] = {
+                key: group.__dict__[key]
+                for key, field in type(group).model_fields.items()
+                if not is_reactive_model_field(field)
+            } | fields
+        updated = type(self).model_validate(values)
+        for name, fields in supplied.items():
+            updated.__dict__[name].model_fields_set.intersection_update(fields)
+        updated.model_fields_set.intersection_update(data)
+        return updated
+
+    def _ui_writable(self, group: str, field: str) -> bool:
+        visibility = self._ui_visibility(group, field)
+        if visibility in (UiVisibility.HIDE, UiVisibility.DISABLE):
+            return False
+        return self._ui_visibility(group) != UiVisibility.DISABLE
+
     async def update(self, other: Self, *, check_visibility: bool = True) -> None:
         """用同类冷态 Entry 的 Group 字段更新本实例，自动 ``commit``。
 
         - 仅同步 ``_cfg_group_fields``（含触发器；跳过虚拟字段与 **未赋值** 字段），**不**改嵌套 Collection / 子 Node。
         - 未赋值判定：``other`` / 各 Group 的 ``model_fields_set``（FastAPI Body 部分字段可直接 ``await cfg.update(body)``）。
-        - ``check_visibility``：默认 ``True``，按 UI 显隐跳过 ``HIDE`` / ``DISABLE``
-          字段 —— 前端传参必须走这条，否则用户能改到界面上不给改的项。
+        - ``check_visibility``：默认 ``True``，允许同批开启开关并修改依赖项。
+          仍隐藏或禁用的字段若有实际变更，拒绝整笔更新。前端传参必须走这条。
           程序内部调用传 ``False`` 可全量写入传入字段（如订阅期回写、迁移、
           插件自身的批量落配置）；此时**仅**跳过虚拟字段与未赋值字段，
           这两类与显隐无关：前者无存储、后者调用方压根没打算改。
@@ -718,7 +780,8 @@ class ConfigEntry(ConfigNode):
 
         errors: list[Exception] = []
         triggers: list[tuple[str, str, bool | None]] = []
-        fields: list[tuple[ConfigGroup, str, object]] = []
+        patch: dict[str, dict[str, Any]] = {}
+        deferred: list[tuple[str, str, Any]] = []
         starts_trigger = False
         other_set = other.model_fields_set
         for gname in self._cfg_group_fields:
@@ -740,27 +803,56 @@ class ConfigEntry(ConfigNode):
                         starts_trigger = True
                     triggers.append((gname, fname, command))
                     continue
-                # hide / disable：跳过（与前端不可改契约对齐；求值用热态 self）
-                if check_visibility:
-                    vis = self._ui_visibility(gname, fname)
-                    if vis in (UiVisibility.HIDE, UiVisibility.DISABLE) or (
-                        self._ui_visibility(gname) == UiVisibility.DISABLE
-                    ):
-                        continue
-                fields.append((dst, fname, value))
+                if check_visibility and not self._ui_writable(gname, fname):
+                    if value != self.effective.__dict__[gname].__dict__.get(fname):
+                        deferred.append((gname, fname, value))
+                    continue
+                patch.setdefault(gname, {})[fname] = value
+        if deferred:
+            # 只叠加已获准的修改。分组读取绑定到此副本，不污染事务，也不允许
+            # 待复核字段用自己或彼此的未授权值解除限制。
+            preview = self._make_workspace_shell(self.effective)
+            for name in self._cfg_group_fields:
+                group = preview.__dict__[name]
+                object.__setattr__(group, "_entry", preview)
+                group.__dict__.update(patch.get(name, {}))
+            for gname, fname, value in deferred:
+                if preview._ui_writable(gname, fname):
+                    patch.setdefault(gname, {})[fname] = value
+                else:
+                    errors.append(
+                        ConfigAggregateError(
+                            [ValueError("当前配置下此项不可修改")],
+                            field_path=(gname, fname),
+                        )
+                    )
+            if errors:
+                raise ConfigAggregateError(errors)
         # 字段与启动命令共用提交边界，发布前可因封口一起回退。
         async with config_manager.transaction() if starts_trigger else nullcontext():
-            for dst, name, value in fields:
-                try:
-                    setattr(dst, name, value)
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(exc)
             try:
+                if config_manager.in_transaction and patch:
+                    self._stage(StagedOp(kind=StageKind.FIELD_PATCH, payload=patch))
+                else:
+                    for group, fields in patch.items():
+                        for name, value in fields.items():
+                            setattr(self.__dict__[group], name, value)
                 await self.commit()
             except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
             if errors:
                 raise ConfigAggregateError(errors)
+            # 信号可能改动补丁以外的组。发布前复核工作副本中实际变化的所有组，
+            # 包括自身未赋值、但校验依赖其它字段的项。
+            if patch and config_manager.in_transaction:
+                workspace = self.effective.__dict__
+                self.validate_update(
+                    {
+                        name: {}
+                        for name in self._cfg_group_fields
+                        if workspace[name].__dict__ != self.__dict__[name].__dict__
+                    }
+                )
             for group, name, command in triggers:
                 try:
                     self._apply_trigger_field(group, name, command)
@@ -783,6 +875,12 @@ class ConfigEntry(ConfigNode):
             if activation is not None and activation.fast_init
             else await self._activate_fields(payload)
         )
+
+        if not errors:
+            try:
+                self.validate_update({})
+            except ValidationError as exc:
+                errors.append(exc)
 
         # 嵌套 Collection：标准 activate（pending_payload）
         for cname in self._cfg_collection_fields:
@@ -869,6 +967,27 @@ class ConfigEntry(ConfigNode):
                 errors.append(error)
                 continue
             group_values = group_values or {}
+            # 有组级约束的配置必须按保存时的完整组合恢复，不能与默认值交叉校验。
+            if group_values and type(group).__pydantic_decorators__.model_validators:
+                try:
+                    async with config_manager.transaction(new_boundary=not fail_fast):
+                        candidate = type(group).model_validate(group_values)
+                        values = {
+                            name: candidate.__dict__[name]
+                            for name, field in type(group).model_fields.items()
+                            if not is_reactive_model_field(field)
+                        }
+                        self._stage(
+                            StagedOp(
+                                kind=StageKind.FIELD_PATCH, payload={gname: values}
+                            )
+                        )
+                        await self.commit()
+                except Exception as exc:  # noqa: BLE001
+                    if fail_fast:
+                        raise
+                    errors.append(exc)
+                continue
             for field_name, fld in type(group).model_fields.items():
                 if is_reactive_model_field(fld):
                     continue
