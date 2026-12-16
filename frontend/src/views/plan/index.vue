@@ -46,8 +46,8 @@
 import { useConfigLoader } from '@/services/configUiSync'
 import { buildNestedObject, usePlanFieldSave } from './usePlanFieldSave'
 import { useI18n } from 'vue-i18n'
-import { computed, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { type RouteLocationNormalized, useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { fetchPluginScriptTypes, usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
@@ -92,17 +92,20 @@ const tableData = ref<Record<string, any>>({})
 const editorBody = ref<InstanceType<typeof PlanEditorBody> | null>(null)
 const planOperationPending = ref(false)
 // 所属插件不可用的计划表：只读卡片，只能删除
-const canLeaveTable = () => editorBody.value?.beforeLeave() ?? true
+const canLeaveTable = (to?: RouteLocationNormalized) => editorBody.value?.beforeLeave(to) ?? true
 
 // 离开确认可能挂起，放行前再检查是否已有计划操作开始。
 const canChangePlan = async () =>
   !planOperationPending.value && (await canLeaveTable()) && !planOperationPending.value
 
-onBeforeRouteLeave(canLeaveTable)
-onBeforeRouteUpdate(
-  (to, from) =>
+// 计划编辑器由外层统一守卫，和专项账号页一样在目标页就绪后提交。
+const removeGuard = useRouter().beforeResolve((to, from) => {
+  if (to.path !== from.path) return canLeaveTable(to)
+  return (
     (to.query.planId === from.query.planId && to.query.day === from.query.day) || canChangePlan()
-)
+  )
+})
+onUnmounted(removeGuard)
 
 const currentPlan = computed(
   () => planList.value.find(plan => plan.id === activePlanId.value) || null

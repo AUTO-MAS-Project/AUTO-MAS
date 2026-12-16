@@ -335,7 +335,7 @@ export function useDeclarativeConfigEditor(
   const canSave = computed(() => canSubmit.value && draft.dirtyCount.value > 0)
 
   const configRevision = ref(0)
-  // 回读冲突或排队中的显式提交失败时，中止正在等待的保存和离页。
+  // 回读冲突或保存失败时，中止正在等待的导航，避免离页时自动重试。
   let invalidations = 0
   // 主动回读和通知走同一入口。提交成功的字段已推进基线，只有未保存的字段需要保留。
   watch(
@@ -688,9 +688,14 @@ export function useDeclarativeConfigEditor(
       before === invalidations &&
       panels.every(guard => pluginLeaveGuards.has(guard))
 
-    const result = submit().finally(() => {
-      checkpoint.value = undefined
-    })
+    const result = submit()
+      .then(outcome => {
+        if (reason === 'save' && outcome !== 'ok') invalidations++
+        return outcome
+      })
+      .finally(() => {
+        checkpoint.value = undefined
+      })
     checkpoint.value = { reason, result }
     return result
 
@@ -901,6 +906,9 @@ export function useDeclarativeConfigEditor(
     runningKey,
     runAction,
     beforeLeave,
+    get invalidations() {
+      return invalidations
+    },
     beforePageChange,
     reload,
     save,

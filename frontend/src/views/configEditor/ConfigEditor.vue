@@ -2,13 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import {
-  type RouteLocationNormalized,
-  onBeforeRouteLeave,
-  onBeforeRouteUpdate,
-  useRoute,
-  useRouter,
-} from 'vue-router'
+import { type RouteLocationNormalized, onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ConfigEditShell, StateView } from '@/components/ui'
 import { DeclarativeForm } from '@/components/declarative'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
@@ -315,8 +309,18 @@ function onSaveShortcut(event: KeyboardEvent) {
 onMounted(() => window.addEventListener('keydown', onSaveShortcut))
 onUnmounted(() => window.removeEventListener('keydown', onSaveShortcut))
 
+// 每次导航独立记录，取消或被新导航替代后不影响下一次尝试。
+const departures = new WeakMap<RouteLocationNormalized, number>()
+onBeforeRouteLeave(to => {
+  departures.set(to, editor.invalidations)
+})
+function canNavigate(to: RouteLocationNormalized) {
+  return !departures.has(to) || departures.get(to) === editor.invalidations
+}
 if (props.mode !== 'plan') {
-  const guard = (to: RouteLocationNormalized, from: RouteLocationNormalized) => {
+  // 等目标页的插件能力检查完成再保存，避免漏掉等待期间的输入。
+  const removeGuard = router.beforeResolve((to, from) => {
+    if (!canNavigate(to)) return false
     if (
       !to.meta.viewKey ||
       to.meta.viewKey !== from.meta.viewKey ||
@@ -326,11 +330,12 @@ if (props.mode !== 'plan') {
     )
       return beforeLeave()
     return to.params.pageId === from.params.pageId || beforePageChange()
-  }
-  onBeforeRouteLeave(guard)
-  onBeforeRouteUpdate(guard)
+  })
+  onUnmounted(removeGuard)
 }
-defineExpose({ beforeLeave })
+defineExpose({
+  beforeLeave: (to?: RouteLocationNormalized) => (!to || canNavigate(to)) && beforeLeave(),
+})
 </script>
 
 <template>

@@ -757,8 +757,87 @@ describe('Demo15 配置编辑器', () => {
     await vi.waitFor(() => expect(panelMock.getPanel()?.mount.pageId).toBe(wheel.pageId))
     const edit = (value: string) =>
       panelMock.getPanel()!.saveConfig([{ group: 'info', field: 'name', value }], 'draft')
-    return { view, write, edit, getPanel: panelMock.getPanel }
+    async function startNavigation(destination: string) {
+      const gate = deferred<boolean>()
+      const check = vi.fn(() => gate.promise)
+      const remove = view.router.beforeEach(check)
+      const navigation = view.router.push(destination)
+      await vi.waitFor(() => expect(check).toHaveBeenCalledOnce())
+      remove()
+      return (allow: boolean) => {
+        gate.resolve(allow)
+        return navigation
+      }
+    }
+    return { view, write, edit, startNavigation, getPanel: panelMock.getPanel }
   }
+
+  it.each(['/scripts', `${scriptPath}/page/extra`])(
+    '导航到 %s 前等待目标页检查完成，只保存最后一次输入',
+    async destination => {
+      const { view, write, edit, startNavigation } = await mountSubPageEditor()
+      try {
+        await edit('First')
+        const finish = await startNavigation(destination)
+        await edit('Last')
+        await finish(true)
+        expect(view.router.currentRoute.value.path).toBe(destination)
+        expect(write).toHaveBeenCalledExactlyOnceWith({
+          scriptId: 's',
+          data: { info: { name: 'Last' } },
+        })
+      } finally {
+        view.app.unmount()
+      }
+    }
+  )
+
+  it('目标页取消导航时保留最后一次输入，再次离页仍能保存', async () => {
+    const { view, write, edit, getPanel, startNavigation } = await mountSubPageEditor()
+    try {
+      await edit('First')
+      const finish = await startNavigation('/scripts')
+      await edit('Last')
+      await finish(false)
+      expect(view.router.currentRoute.value.path).toBe(scriptPath)
+      expect(write).not.toHaveBeenCalled()
+      expect(getPanel()!.values.value.info.name).toBe('Last')
+      await edit('After cancel')
+      await view.router.push('/scripts')
+      expect(write).toHaveBeenCalledExactlyOnceWith({
+        scriptId: 's',
+        data: { info: { name: 'After cancel' } },
+      })
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('检查目标页期间手动保存失败，停止切页且不重试', async () => {
+    const { view, write, edit, getPanel, startNavigation } = await mountSubPageEditor()
+    try {
+      const finish = await startNavigation(`${scriptPath}/page/extra`)
+      await edit('Bad')
+      write.mockResolvedValueOnce({
+        code: 422,
+        message: 'Invalid',
+        fieldErrors: { 'info.name': 'Invalid name' },
+      })
+      await view.click('core.plugins.save')
+      await vi.waitFor(() =>
+        expect(getPanel()!.fieldErrors.value['info.name']).toBe('Invalid name')
+      )
+      await finish(true)
+      expect(view.router.currentRoute.value.path).toBe(scriptPath)
+      expect(write).toHaveBeenCalledOnce()
+      await edit('Fixed')
+      await view.router.push(`${scriptPath}/page/extra`)
+      expect(view.router.currentRoute.value.path).toBe(`${scriptPath}/page/extra`)
+      expect(write).toHaveBeenCalledTimes(2)
+    } finally {
+      view.app.unmount()
+    }
+  })
 
   it('主编辑页与子页双向切换先保存，守卫拦截时不写入，无修改时不重提', async () => {
     const { view, write, edit, getPanel } = await mountSubPageEditor()

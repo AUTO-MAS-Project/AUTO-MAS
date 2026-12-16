@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue'
+import type { RouteLocationNormalized } from 'vue-router'
 import { createReusableTemplate } from '@vueuse/core'
 import ConfigEditor from '@/views/configEditor/ConfigEditor.vue'
 import { type getPlanTypeDescriptor, type PlanChangeHandler } from '@/utils/planTypeRegistry'
@@ -36,9 +37,9 @@ const [DefineTable, EditorTable] = createReusableTemplate()
 const planTable = ref<{ beforeLeave?: () => boolean | Promise<boolean> } | null>(null)
 const pluginEditor = ref<InstanceType<typeof ConfigEditor> | null>(null)
 defineExpose({
-  beforeLeave: async () =>
+  beforeLeave: async (to?: RouteLocationNormalized) =>
     (await (planTable.value?.beforeLeave?.() ?? true)) &&
-    (await (pluginEditor.value?.beforeLeave() ?? true)),
+    (await (pluginEditor.value?.beforeLeave(to) ?? true)),
 })
 
 async function selectViewMode(next: 'config' | 'simple') {
