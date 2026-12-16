@@ -493,3 +493,41 @@ async def test_watcher_maps_monorepo_member_under_plugins(tmp_path, monkeypatch)
     finally:
         watch.sources_changed.disconnect(collect, sender=watcher)
         await watcher.stop()
+
+
+def test_local_libraries_skips_malformed_metadata_and_ignored_dirs(discovery):
+    """坏元数据目录告警跳过，黑名单目录不扫，健康本地库照常返回。"""
+    plugins = discovery.config.plugins_path
+    bad_keywords = plugins / "bad_keywords"
+    (bad_keywords / "src" / "bad_keywords").mkdir(parents=True)
+    (bad_keywords / "src" / "bad_keywords" / "__init__.py").write_text(
+        "", encoding="utf-8"
+    )
+    (bad_keywords / "pyproject.toml").write_text(
+        tomli_w.dumps({"project": {"name": "bad-keywords", "keywords": 123}}),
+        encoding="utf-8",
+    )
+    bad_project = plugins / "bad_project"
+    (bad_project / "src").mkdir(parents=True)
+    (bad_project / "pyproject.toml").write_text(
+        '[project]\nname = "bad-project"\nproject = "oops"\n', encoding="utf-8"
+    )
+    ignored = plugins / "node_modules" / "fake_lib"
+    (ignored / "src" / "fake_lib").mkdir(parents=True)
+    (ignored / "src" / "fake_lib" / "__init__.py").write_text("", encoding="utf-8")
+    (ignored / "pyproject.toml").write_text(
+        tomli_w.dumps(
+            {"project": {"name": "fake-lib", "keywords": ["auto-mas-library"]}}
+        ),
+        encoding="utf-8",
+    )
+    good = plugins / "good_lib"
+    (good / "src" / "good_lib").mkdir(parents=True)
+    (good / "src" / "good_lib" / "__init__.py").write_text("", encoding="utf-8")
+    (good / "pyproject.toml").write_text(
+        tomli_w.dumps(
+            {"project": {"name": "good-lib", "keywords": ["auto-mas-library"]}}
+        ),
+        encoding="utf-8",
+    )
+    assert discover.local_libraries() == [good.resolve()]

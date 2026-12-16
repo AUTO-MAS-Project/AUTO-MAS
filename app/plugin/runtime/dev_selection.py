@@ -13,6 +13,23 @@ from app.utils.common.environment import is_development_environment
 if TYPE_CHECKING:
     from app.plugin.compliance.models import Finding
 
+_IGNORED_PLUGIN_DIRS = frozenset(
+    {
+        ".git",
+        "__pycache__",
+        "build",
+        "dist",
+        "node_modules",
+        "pypi",
+        "site-packages",
+    }
+)
+
+
+def is_ignored_plugin_dir(name: str) -> bool:
+    """插件扫描黑名单：隐藏目录与依赖/构建产物目录不参与发现和监视。"""
+    return name.startswith(".") or name.lower() in _IGNORED_PLUGIN_DIRS
+
 
 def dev_compliance_enabled() -> bool:
     """是否启用开发态本地插件单候选合规隔离门禁（开发态默认开启，可设 0/false/off/no 临时关闭）。"""
@@ -69,14 +86,12 @@ def iter_local_project_dirs(scan_dirs: Iterable[Path]) -> list[Path]:
         if not root.is_dir():
             continue
         for child in sorted(root.iterdir()):
-            if child.name.startswith(".") or child.name == "pypi" or not child.is_dir():
+            if not child.is_dir() or is_ignored_plugin_dir(child.name):
                 continue
             members = [
                 meta.parent
                 for meta in sorted((child / "packages").glob("*/pyproject.toml"))
-                if not meta.parent.name.startswith(".")
-                and meta.parent.name != "pypi"
-                and meta.is_file()
+                if not is_ignored_plugin_dir(meta.parent.name) and meta.is_file()
             ]
             # 有子包的仓库允许顶层 pyproject.toml 仅声明 workspace。
             if (child / "pyproject.toml").is_file() and (

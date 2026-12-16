@@ -27,6 +27,7 @@ from ..types import (
     PluginCodeDrift,
     SourceChange,
 )
+from .dev_selection import is_ignored_plugin_dir
 from .markers import (
     PluginMarker,
     detect_plugin_marker,
@@ -99,7 +100,7 @@ async def _parse_source_package(
     path: Path, marker: PluginMarker
 ) -> PluginRecord | None:
     """检查本地插件目录结构，按项目声明的实际版本生成待加载记录。"""
-    if not path.is_dir() or path.name.startswith(".") or path.name == "pypi":
+    if not path.is_dir() or is_ignored_plugin_dir(path.name):
         return None
     pyproject, src = path / "pyproject.toml", path / "src"
     if not pyproject.is_file() or not src.is_dir():
@@ -160,17 +161,26 @@ def local_libraries() -> list[Path]:
     """
     libraries: list[Path] = []
     for child in sorted(_source_projects()):
-        if not child.is_dir() or child.name.startswith(".") or child.name == "pypi":
+        if not child.is_dir() or is_ignored_plugin_dir(child.name):
             continue
         pyproject, src = child / "pyproject.toml", child / "src"
         if not pyproject.is_file() or not src.is_dir():
             continue
         try:
-            project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
-        except (OSError, ValueError, KeyError) as exc:
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
             logger.debug(f"解析本地库失败: {child}: {exc}")
             continue
+        project = data.get("project")
+        if not isinstance(project, dict):
+            logger.warning(f"本地库 project 不是表，已忽略: {child}")
+            continue
         keywords = project.get("keywords") or []
+        if not isinstance(keywords, list) or not all(
+            isinstance(item, str) for item in keywords
+        ):
+            logger.warning(f"本地库 keywords 必须是字符串列表，已忽略: {child}")
+            continue
         if LOCAL_LIBRARY_TAG not in keywords or MARKET_GATE_TAG in keywords:
             continue
         tops = [name for _, name, _ in pkgutil.iter_modules([str(src)])]
