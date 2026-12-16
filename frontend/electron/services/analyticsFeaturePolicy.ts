@@ -211,6 +211,7 @@ export const featureAnalyticsSchemas = {
       'scheduled_wakeup',
       'start_minimized',
       'silent_start',
+      'mute_on_start',
       'show_tray',
       'close_to_tray',
       'hide_close',

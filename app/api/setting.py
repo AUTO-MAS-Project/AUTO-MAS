@@ -47,7 +47,7 @@ import app.models.config as _config_models
 from app.api._config_editors import FrontendSession, frontend_session
 from app.api._error_codes import config_error_code
 from app.config.wire import ConfigInput, ConfigPayload
-from app.core import Config, Notify
+from app.core import Config, Notify, StartupMute
 from app.core.config.upgrade_backup import UpgradeBackup
 from app.models.config import Webhook as WebhookConfig
 from app.models.notification import NotifyPayload, WebhookTargetSnapshot
@@ -240,6 +240,15 @@ class PatternDebugOut(OutBase):
 router = APIRouter(prefix="/api/setting", tags=["全局设置"])
 logger = get_logger("全局设置")
 backup_lock = asyncio.Lock()
+# 设置保存后的音频副作用放到后台跑；保存请求不被 COM 调用拖住。
+_startup_mute_tasks: set[asyncio.Task[None]] = set()
+
+
+async def _refresh_startup_mute() -> None:
+    try:
+        await StartupMute.refresh()
+    except Exception:
+        logger.opt(exception=True).warning("应用启动静音设置失败")
 
 
 class UpgradeBackupDirectoryIn(BaseModel):
@@ -474,6 +483,12 @@ async def update_script(
             ):
                 raise HTTPException(status_code=403, detail="字段不属于此通知渠道")
         await Config.update_setting(data)
+        start_patch = data.get("Start")
+        if isinstance(start_patch, dict) and "IfMuteOnStart" in start_patch:
+            # 配置已经落盘；音频调用不必挡在保存响应里，失败只记日志。
+            task = asyncio.create_task(_refresh_startup_mute())
+            _startup_mute_tasks.add(task)
+            task.add_done_callback(_startup_mute_tasks.discard)
     except HTTPException:
         raise
     except Exception as e:

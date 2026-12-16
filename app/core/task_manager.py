@@ -98,6 +98,10 @@ class CycleScheduleChanged(RuntimeError):
 
 class _TaskManager:
     task_ended: Signal = Signal()
+    # 宿主确认完全空闲时补发的一次通知：一是「停止全部」屏障解除后，二是创建窗口
+    # 关闭后（唯一的任务在创建期间被单独停止）。两种情况下期间的 task_ended 都会被
+    # 订阅者判为不空闲，需要在这里补一次，而不是重发 task_ended。
+    all_stopped: Signal = Signal()
 
     @property
     def idle(self) -> bool:
@@ -118,9 +122,13 @@ class _TaskManager:
         self._finished: deque[TaskFinishedSnapshotItem] = deque(maxlen=10)
         self._stopping_all = False
         self._creating = 0
+        # 创建窗口内确实有任务结束过（结束通知会被订阅者判为不空闲而略过）。
+        # 只有它为真时才在计数归零后补空闲通知，单纯受理跳过不算任务结束。
+        self._ended_in_creation = False
         self._creation_idle = asyncio.Event()
         self._creation_idle.set()
         self._stop_task: asyncio.Task[None] | None = None
+        self._all_stopped_tasks: set[asyncio.Task[None]] = set()
         ScriptExpander.ended.connect(self.drop)
 
     def bind_manager_factories(
@@ -449,9 +457,7 @@ class _TaskManager:
                     info.clear_log_cursor()
             raise
         finally:
-            self._creating -= 1
-            if not self._creating:
-                self._creation_idle.set()
+            self._creation_settled()
         return info.uid
 
     async def stop_session(self, target: ExecutionSessionSpec) -> None:
@@ -529,6 +535,45 @@ class _TaskManager:
                 raise failures[0][1]
         finally:
             self._stopping_all = False
+            # 屏障解除后补一次空闲通知：停止过程里发出的 task_ended 都会被订阅者当成
+            # 「还有停止流程在跑」跳过，这里才是真正全部结束的时点。订阅者失败不能反过
+            # 来把「停止全部」判成失败，任务本身已经停完了。
+            if self.idle:
+                self._notify_all_stopped()
+
+    def _creation_settled(self) -> None:
+        """创建流程收尾：确实有任务在窗口内结束过，才在空闲时补一次通知。
+
+        唯一的任务在创建期间被单独停止时，它的结束信号会因「还在创建」被订阅者判为
+        不空闲而略过；这种停止也不走「停止全部」的补通知，所以要在计数归零后补上。
+        只是受理被跳过（例如循环排期被改到未来）时没有任务结束，不能补通知，否则会在
+        第一轮真正开始前就把静音解除掉。
+        """
+        self._creating -= 1
+        if self._creating:
+            return
+        self._creation_idle.set()
+        ended, self._ended_in_creation = self._ended_in_creation, False
+        if ended and self.idle:
+            self._notify_all_stopped()
+
+    def _notify_all_stopped(self) -> None:
+        """另起任务派发空闲通知，不等订阅者做完耗时的收尾。
+
+        订阅者里有系统音频恢复这类慢调用；留在停止任务里会拖出一个「受理屏障已撤、
+        旧停止任务还没结束」的窗口，此时再点「停止全部」会复用这个旧任务，期间新受理
+        的任务就漏掉了。进程退出时这些通知可能来不及跑完，由 main.py 的兜底
+        ``StartupMute.restore()`` 收尾。
+        """
+        task = asyncio.create_task(self._send_all_stopped())
+        self._all_stopped_tasks.add(task)
+        task.add_done_callback(self._all_stopped_tasks.discard)
+
+    async def _send_all_stopped(self) -> None:
+        try:
+            await self.all_stopped.send_async(self)
+        except Exception:
+            logger.opt(exception=True).warning("停止全部后的空闲通知处理失败")
 
     @property
     def creating_count(self) -> int:
@@ -798,6 +843,10 @@ class _TaskManager:
                 },
             )
             self._prune_recent()
+            if self._creating:
+                # 创建窗口还没关，订阅者会按「不空闲」跳过这次结束；记下来让
+                # _creation_settled() 在窗口关闭后补一次空闲通知。
+                self._ended_in_creation = True
             await self.task_ended.send_async(self, task=info)
         finally:
             self._finishing.remove(info.uid)

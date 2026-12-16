@@ -2322,6 +2322,8 @@
   "core.setting.func.silent": "Tyst läge",
   "core.setting.func.silentStart": "Tyst startup",
   "core.setting.func.silentStartTip": "Börja direkt i brickan när den lanseras vid inloggning eller genom schemalagd wake-up. Manuella lanseringar visar fortfarande huvudfönstret.",
+  "core.setting.func.muteOnStart": "Tysta vid start",
+  "core.setting.func.muteOnStartTip": "Tystar systemets standardutgång när appen startas och återställer föregående tillstånd när alla uppgifter har slutförts. Om systemet redan var tystat förblir det tystat.",
   "core.setting.func.silentTip": "Håller manusfönster i bakgrunden för att minska avbrott. Stäng av detta när du rapporterar ett problem eller felsökning så att fönstren kan inspekteras.",
   "core.setting.func.startupGroup": "Programstart",
   "core.setting.func.telemetry": "Anonym telemetri",
