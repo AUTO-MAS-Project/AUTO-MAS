@@ -181,11 +181,12 @@ async def test_removed_local_plugin_stays_visible_without_becoming_remote_depend
     assert registry.by_name("unpublished-local") is record
 
 
-def _write_local_project(path: Path) -> None:
+def _write_local_project(path: Path, *, dependencies: list[str] | None = None) -> None:
     path.mkdir(parents=True)
+    deps = dependencies if dependencies is not None else ["auto-mas-core>=0.1.0"]
     (path / "pyproject.toml").write_text(
         f'[project]\nname = "{path.name}"\nversion = "1.0.0"\n'
-        'dependencies = ["auto-mas-core>=0.1.0"]\n',
+        f"dependencies = {deps!r}\n".replace("'", '"'),
         encoding="utf-8",
     )
 
@@ -212,6 +213,8 @@ def test_local_plugin_targets_isolate_invalid_metadata(monkeypatch, tmp_path, en
     bad_toml = tmp_path / "bad-toml"
     missing_name = tmp_path / "missing-name"
     no_pyproject = tmp_path / "no-pyproject"
+    incompatible_sdk = tmp_path / "incompatible-sdk"
+    inactive_marker = tmp_path / "inactive-marker"
     _write_local_project(healthy)
     bad_toml.mkdir()
     (bad_toml / "pyproject.toml").write_text("[project\n", encoding="utf-8")
@@ -220,12 +223,18 @@ def test_local_plugin_targets_isolate_invalid_metadata(monkeypatch, tmp_path, en
         '[project]\nversion = "1.0.0"\n', encoding="utf-8"
     )
     no_pyproject.mkdir()
+    _write_local_project(incompatible_sdk, dependencies=["auto-mas-core>=99"])
+    _write_local_project(
+        inactive_marker, dependencies=["auto-mas-core>=0.1.0; python_version < '3'"]
+    )
     monkeypatch.setenv("AUTO_MAS_ENV", env)
     records = [
         _local_plugin_record("healthy-local", healthy / "src", enabled=True),
         _local_plugin_record("bad-toml", bad_toml / "src"),
         _local_plugin_record("bad-missing-name", missing_name / "src"),
         _local_plugin_record("bad-no-pyproject", no_pyproject / "src"),
+        _local_plugin_record("bad-incompatible-sdk", incompatible_sdk / "src"),
+        _local_plugin_record("bad-inactive-marker", inactive_marker / "src"),
         _local_plugin_record("bad-no-source", None),
     ]
     messages = []
@@ -236,6 +245,13 @@ def test_local_plugin_targets_isolate_invalid_metadata(monkeypatch, tmp_path, en
         precheck.logger.remove(sink)
     assert targets == [str(healthy.resolve())]
     warnings = [str(message.record["message"]) for message in messages]
-    assert len(warnings) == 4
-    for name in ("bad-toml", "bad-missing-name", "bad-no-pyproject", "bad-no-source"):
+    assert len(warnings) == 6
+    for name in (
+        "bad-toml",
+        "bad-missing-name",
+        "bad-no-pyproject",
+        "bad-incompatible-sdk",
+        "bad-inactive-marker",
+        "bad-no-source",
+    ):
         assert any(name in warning for warning in warnings)

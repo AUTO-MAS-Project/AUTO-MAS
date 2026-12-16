@@ -304,12 +304,37 @@ def plugin_targets(
                 ):
                     raise ValueError("project.name 缺失或不是字符串")
                 requirements = project.get("dependencies", [])
-                if not any(
-                    canonicalize_name(Requirement(dep).name)
-                    == canonicalize_name(CORE_DISTRIBUTION_NAME)
-                    for dep in requirements
+                if not isinstance(requirements, list) or not all(
+                    isinstance(dep, str) for dep in requirements
                 ):
-                    raise ValueError("插件未声明 SDK 依赖")
+                    raise ValueError("project.dependencies 必须是字符串列表")
+                from app.plugin.runtime.core_version import current_core_version
+
+                host_version = Version(to_pep440(current_core_version()))
+                active_sdk = None
+                for raw in requirements:
+                    try:
+                        requirement = Requirement(raw)
+                    except InvalidRequirement as exc:
+                        raise ValueError(f"依赖声明无效: {raw}") from exc
+                    if (
+                        requirement.marker is not None
+                        and not requirement.marker.evaluate()
+                    ):
+                        continue
+                    if canonicalize_name(requirement.name) == canonicalize_name(
+                        CORE_DISTRIBUTION_NAME
+                    ):
+                        active_sdk = requirement
+                        break
+                if active_sdk is None:
+                    raise ValueError("插件未在当前环境声明 SDK 依赖")
+                if active_sdk.specifier and not active_sdk.specifier.contains(
+                    host_version, prereleases=True
+                ):
+                    raise ValueError(
+                        f"插件要求 SDK {active_sdk.specifier}，当前宿主为 {host_version}"
+                    )
             except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
                 logger.warning(
                     "本地插件 {} 无法参与依赖求解，已隔离本候选：{}",
