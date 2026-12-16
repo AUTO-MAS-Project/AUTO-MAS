@@ -2201,3 +2201,19 @@ def test_unknown_solver_locale_uses_english_or_supplied_fallback():
         == "English"
     )
     assert _pick_i18n_text({"ko": "한국어"}, "fr-FR", "id") == "id"
+
+
+def test_baseline_sdk_uses_explicit_installation(tmp_path, monkeypatch):
+    from app.plugin import solver_input as cli
+
+    monkeypatch.setattr(cli, "version", lambda _: "5.10.0b3")
+    site = tmp_path / "site-packages"
+    meta = site / "auto_mas_core-5.10.0b1.dist-info/METADATA"
+    meta.parent.mkdir(parents=True)
+    meta.write_text("Name: auto-mas-core\nVersion: 5.10.0b1\n", encoding="utf-8")
+    project = tmp_path / "plugins/auto_mas_core/pyproject.toml"
+    project.parent.mkdir(parents=True)
+    project.write_text('[project]\nname = "auto-mas-core"\nversion = "5.10.0b2"\n')
+    assert cli._baseline_sdk_version([site], tmp_path) == "5.10.0b1"
+    assert cli._baseline_sdk_version([], tmp_path) == "5.10.0b2"
+    assert cli._baseline_sdk_version(None, None) == "5.10.0b3"

@@ -1,6 +1,13 @@
 import type { RuntimeResultEvent } from './protocol'
 
+export interface StartupRetry {
+  operationId: string
+  uninstalls: string[]
+  resolved?: { packageName: string; version: string }[]
+}
+
 export interface ConflictPlugin {
+  action?: string
   pluginName: string
   packageName: string
   displayName: string
@@ -28,6 +35,8 @@ export interface PluginConflictRow {
 
 export interface PluginConflictReport {
   operationId?: string
+  /** 目录换入尚未确认，只允许续做原方案。 */
+  retryOnly?: boolean
   recovery?:
     | 'not_needed'
     | 'restored_previous'
@@ -64,6 +73,18 @@ export type OnlinePluginPreview =
         resolved: { packageName: string; version: string }[]
       }
     }
+
+export type StartupPlan = Extract<OnlinePluginPreview, { changes: unknown }>
+
+export function canPreviewStartup(report: PluginConflictReport) {
+  if (report.retryOnly) return false
+  return (
+    report.outcome === 'unsolvable' ||
+    report.outcome === 'query_incomplete' ||
+    (report.recovery === 'restored_previous' && report.code === 'VERSION_REVOKED') ||
+    report.recovery === 'retained_new_sdk_restored_data'
+  )
+}
 
 export interface SolverInputUninstallConflict {
   pluginName: string

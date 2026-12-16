@@ -6,7 +6,7 @@
       show-icon
       :message="t('bootstrap.pluginConflict.previewReady')"
     />
-    <template v-else>
+    <template v-else-if="report">
       <a-alert type="warning" show-icon :message="title" :description="description" />
       <p class="failure-stage">{{ t('bootstrap.pluginConflict.stage', { stage }) }}</p>
       <p v-if="report.recovery && report.recovery !== 'not_needed'">
@@ -26,11 +26,18 @@
           {{ t('bootstrap.pluginConflict.affectedCounts', choice.affectedData) }}
         </span>
       </li>
-      <li v-for="item in currentChanges.resolved" :key="item.packageName">
-        <code>{{ item.packageName }}=={{ item.version }}</code>
+      <li v-for="item in resolvedChanges" :key="item.packageName">
+        <code
+          ><template v-if="item.choice?.installedVersion"
+            >{{ item.choice.installedVersion }} → </template
+          >{{ item.packageName }}=={{ item.version }}</code
+        >
+        <span v-if="item.choice">{{
+          t('bootstrap.pluginConflict.affectedCounts', item.choice.affectedData)
+        }}</span>
       </li>
     </ul>
-    <ul v-else-if="report.conflicts.length" class="conflict-list">
+    <ul v-else-if="report?.conflicts.length" class="conflict-list">
       <li v-for="(row, index) in report.conflicts" :key="index" class="conflict-row">
         <strong>{{ row.displayName || row.pluginName || row.packageName || row.message }}</strong>
         <code v-if="row.packageName && (row.displayName || row.pluginName)">{{
@@ -113,6 +120,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { canonicalPackage } from '../../../electron/services/runtime/pluginConflictReport'
 import type {
   ConflictPlugin,
   OnlinePluginPreview,
@@ -121,7 +129,7 @@ import type {
 
 const props = withDefaults(
   defineProps<{
-    report: PluginConflictReport
+    report?: PluginConflictReport
     uninstallChoices?: readonly ConflictPlugin[]
     requestPreview?: (uninstalls: string[]) => void
     busy?: boolean
@@ -129,9 +137,17 @@ const props = withDefaults(
     allowClearedSelection?: boolean
     changes?: Extract<OnlinePluginPreview, { changes: unknown }>['changes']
   }>(),
-  { uninstallChoices: () => [], requestPreview: undefined, busy: false, changes: undefined }
+  {
+    report: undefined,
+    uninstallChoices: () => [],
+    requestPreview: undefined,
+    busy: false,
+    changes: undefined,
+  }
 )
 
+export type UninstallSelection = 'empty' | 'pending' | 'matched'
+const emit = defineEmits<{ 'selection-change': [selection: UninstallSelection] }>()
 const { t, te } = useI18n()
 const selected = ref<string[]>([])
 const selectionEdited = ref(false)
@@ -142,6 +158,10 @@ const currentChanges = computed(() => {
     ? changes
     : undefined
 })
+watch(
+  () => (currentChanges.value ? 'matched' : selected.value.length ? 'pending' : 'empty'),
+  selection => emit('selection-change', selection)
+)
 const pendingUninstalls = computed(() =>
   props.uninstallChoices.filter(choice =>
     currentChanges.value?.uninstalls.includes(choice.pluginName)
@@ -154,7 +174,7 @@ function selectUninstall(pluginName: string, checked: boolean) {
     : selected.value.filter(name => name !== pluginName)
 }
 watch(
-  () => props.report.operationId,
+  () => props.report?.operationId,
   () => {
     selected.value = []
     selectionEdited.value = false
@@ -177,13 +197,26 @@ watch(
   { immediate: true }
 )
 
-const title = computed(() => t(`bootstrap.pluginConflict.${props.report.outcome}`))
-const description = computed(() =>
-  props.report.startupOutcome
-    ? t(`bootstrap.pluginConflict.startup.${props.report.startupOutcome}`)
-    : props.report.message || props.report.code
+const resolvedChanges = computed(() =>
+  currentChanges.value?.resolved.map(item => ({
+    ...item,
+    choice: props.uninstallChoices.find(
+      p => canonicalPackage(p.packageName) === canonicalPackage(item.packageName)
+    ),
+  }))
+)
+const title = computed(() =>
+  t(`bootstrap.pluginConflict.${props.report?.outcome ?? 'previewReady'}`)
+)
+const description = computed(
+  () =>
+    props.report?.message ||
+    (props.report?.startupOutcome
+      ? t(`bootstrap.pluginConflict.startup.${props.report.startupOutcome}`)
+      : props.report?.code)
 )
 const stage = computed(() => {
+  if (!props.report) return ''
   const key = `bootstrap.pluginConflict.stages.${props.report.stage.replace(/[^a-z0-9_]/gi, '_')}`
   return te(key) ? t(key) : props.report.stage
 })
