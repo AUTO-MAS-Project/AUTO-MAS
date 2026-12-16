@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
@@ -11,6 +11,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ save: []; discard: [] }>()
 const { t } = useI18n()
+const saveDisabled = computed(() => props.disabled || !props.canSave)
 const open = ref(false)
 watch(
   () => props.disabled,
@@ -37,12 +38,7 @@ watch(
           </div>
           <p v-if="!failed && canSave">{{ t('core.plugins.unsavedOnLeave') }}</p>
           <div class="save-row">
-            <a-button
-              type="link"
-              size="small"
-              :disabled="disabled || !canSave"
-              @click="emit('save')"
-            >
+            <a-button type="link" size="small" :disabled="saveDisabled" @click="emit('save')">
               {{ t('core.plugins.save') }}
             </a-button>
             <a-button type="text" size="small" :disabled="disabled" @click="emit('discard')">
@@ -56,9 +52,9 @@ watch(
         class="pill pending"
         :class="{ failed }"
         :aria-label="t('core.plugins.unsavedCount', { count }) + ' · ' + t('core.plugins.save')"
-        :aria-disabled="disabled || !canSave"
+        :aria-disabled="saveDisabled"
         aria-keyshortcuts="Control+s Meta+s"
-        @click="!disabled && canSave && emit('save')"
+        @click="!saveDisabled && emit('save')"
         @keydown.esc="open = false"
       >
         <i />

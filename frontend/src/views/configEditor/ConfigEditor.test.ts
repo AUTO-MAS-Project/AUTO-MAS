@@ -129,7 +129,17 @@ beforeEach(() => {
     () => new CancelablePromise(resolve => resolve({ code: 200, locked: false }))
   )
 })
+let mountedEditor: Awaited<ReturnType<typeof editorView>> | undefined
+
+async function mountEditor(path: string) {
+  mountedEditor = await editorView(path, client)
+  mountedEditor.mount()
+  return mountedEditor
+}
+
 afterEach(() => {
+  mountedEditor?.app.unmount()
+  mountedEditor = undefined
   disposeTaskRuntimeState()
   wsHandlers.clear()
   client.clear()
@@ -366,6 +376,13 @@ async function render(
 describe('Demo15 配置编辑器', () => {
   const scriptPath = '/scripts/s/edit/plugin/Demo15'
   const userPath = '/scripts/s/users/u/edit/plugin/Demo15'
+  const subPagePath = `${scriptPath}/page/extra`
+  type ScriptResponse = Awaited<ReturnType<typeof Service.getScriptApiScriptsGetPost>>
+  const refreshEditor = () => client.refetchQueries({ queryKey: ['declarative-config'] })
+  const mockScriptWrite = () =>
+    vi.spyOn(Service, 'updateScriptApiScriptsUpdatePost').mockResolvedValue({ code: 200 })
+  const pressSaveShortcut = () =>
+    window.dispatchEvent(Object.assign(new Event('keydown'), { key: 's', ctrlKey: true }))
 
   it('继承改独立时名称和游戏设备一起保存，放弃不写，校验失败保留草稿', async () => {
     const state = detail(
@@ -423,35 +440,30 @@ describe('Demo15 配置编辑器', () => {
       const read = vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(state)
       const write = vi.spyOn(Service, 'updateScriptApiScriptsUpdatePost')
       const mount = vi.spyOn(editorModule, 'useDeclarativeConfigEditor')
-      const view = await editorView(scriptPath, client)
-      view.mount()
-      try {
-        const editor = mount.mock.results[0].value as ReturnType<typeof useEditor>
-        await vi.waitFor(() => expect(editor.gameBinding.value.game_id).toBe('A'))
-        const chosen = { game_id: 'A', device_id: 'device-of-A' }
-        if (!duringRead) editor.gameBinding.update(chosen)
-        const fresh = structuredClone(state)
-        fresh.data.s.game.game_id = 'B'
-        const pending = deferred<Awaited<ReturnType<typeof Service.getScriptApiScriptsGetPost>>>()
-        read.mockReturnValueOnce(pending.promise)
-        const reading = editor.reload()
-        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
-        if (duringRead) editor.gameBinding.update(chosen)
-        expect(editor.draft.dirtyCount.value).toBe(1)
-        pending.resolve(fresh)
-        await reading
-        if (duringRead) {
-          expect(editor.gameBinding.value).toMatchObject(chosen)
-          expect(editor.canSave.value).toBe(false)
-          expect(editor.draft.review.has('game.game_id')).toBe(true)
-          editor.draft.discardField('game', 'game_id')
-        }
-        expect(editor.gameBinding.value).toMatchObject({ game_id: 'B', device_id: '-' })
-        expect(editor.draft.dirtyCount.value).toBe(0)
-        expect(write).not.toHaveBeenCalled()
-      } finally {
-        view.app.unmount()
+      await mountEditor(scriptPath)
+      const editor = mount.mock.results[0].value as ReturnType<typeof useEditor>
+      await vi.waitFor(() => expect(editor.gameBinding.value.game_id).toBe('A'))
+      const chosen = { game_id: 'A', device_id: 'device-of-A' }
+      if (!duringRead) editor.gameBinding.update(chosen)
+      const fresh = structuredClone(state)
+      fresh.data.s.game.game_id = 'B'
+      const pending = deferred<ScriptResponse>()
+      read.mockReturnValueOnce(pending.promise)
+      const reading = editor.reload()
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+      if (duringRead) editor.gameBinding.update(chosen)
+      expect(editor.draft.dirtyCount.value).toBe(1)
+      pending.resolve(fresh)
+      await reading
+      if (duringRead) {
+        expect(editor.gameBinding.value).toMatchObject(chosen)
+        expect(editor.canSave.value).toBe(false)
+        expect(editor.draft.review.has('game.game_id')).toBe(true)
+        editor.draft.discardField('game', 'game_id')
       }
+      expect(editor.gameBinding.value).toMatchObject({ game_id: 'B', device_id: '-' })
+      expect(editor.draft.dirtyCount.value).toBe(0)
+      expect(write).not.toHaveBeenCalled()
     }
   )
 
@@ -468,9 +480,7 @@ describe('Demo15 配置编辑器', () => {
         }
       )
     )
-    const write = vi
-      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
-      .mockResolvedValue({ code: 200 })
+    const write = mockScriptWrite()
     const { editor } = await render(scriptPath)
     const game = { game_id: '-', device_id: '-' }
     editor.gameBinding.update(game)
@@ -622,40 +632,32 @@ describe('Demo15 配置编辑器', () => {
         status: 200,
         data: update((config.data as { data: SettingsValues }).data),
       }))
-      const view = await editorView(userPath, client)
-      view.mount()
+      const view = await mountEditor(userPath)
       const address = () =>
         view
           .all()
           .filter(n => n.tag === 'input')
           .at(-1)!
-      try {
-        await vi.waitFor(() => expect(view.find('button', 'core.comp.disabled')).toBeDefined())
-        expect(address().props.disabled).toBe(true)
-        const info = { name: 'Edited' }
-        if (mountedPanel)
-          await mountedPanel.saveConfig(
-            [{ group: 'info', field: 'name', value: info.name }],
-            'draft'
-          )
-        else await fire(view.find('input')!, 'onUpdate:value', info.name)
-        await view.click('core.comp.disabled')
-        await vi.waitFor(() => expect(address().props.disabled).toBe(false))
-        expect(writes).toEqual([{ info, notify: { enabled: true } }])
-        await fire(address(), 'onUpdate:value', 'demo@example.invalid')
-        await fire(address(), 'onBlur')
-        expect(writes).toHaveLength(1)
-        await view.click('core.comp.enabled')
-        await vi.waitFor(() => expect(address().props.disabled).toBe(true))
-        expect(writes).toEqual([
-          { info, notify: { enabled: true } },
-          { notify: { enabled: false, to_address: 'demo@example.invalid' } },
-        ])
-        expect(read).toHaveBeenCalledTimes(3)
-        if (mode !== 'panel') expect(view.find('input')!.props.value).toBe(info.name)
-      } finally {
-        view.app.unmount()
-      }
+      await vi.waitFor(() => expect(view.find('button', 'core.comp.disabled')).toBeDefined())
+      expect(address().props.disabled).toBe(true)
+      const info = { name: 'Edited' }
+      if (mountedPanel)
+        await mountedPanel.saveConfig([{ group: 'info', field: 'name', value: info.name }], 'draft')
+      else await fire(view.find('input')!, 'onUpdate:value', info.name)
+      await view.click('core.comp.disabled')
+      await vi.waitFor(() => expect(address().props.disabled).toBe(false))
+      expect(writes).toEqual([{ info, notify: { enabled: true } }])
+      await fire(address(), 'onUpdate:value', 'demo@example.invalid')
+      await fire(address(), 'onBlur')
+      expect(writes).toHaveLength(1)
+      await view.click('core.comp.enabled')
+      await vi.waitFor(() => expect(address().props.disabled).toBe(true))
+      expect(writes).toEqual([
+        { info, notify: { enabled: true } },
+        { notify: { enabled: false, to_address: 'demo@example.invalid' } },
+      ])
+      expect(read).toHaveBeenCalledTimes(3)
+      if (mode !== 'panel') expect(view.find('input')!.props.value).toBe(info.name)
     }
   )
 
@@ -672,25 +674,20 @@ describe('Demo15 配置编辑器', () => {
     const write = vi
       .spyOn(Service, 'updateUserApiScriptsUserUpdatePost')
       .mockResolvedValue({ code: 500, message: 'Network unavailable' })
-    const view = await editorView(userPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(view.find('input')).toBeDefined())
-      await fire(view.find('input')!, 'onUpdate:value', 'Unsaved')
-      await view.click('core.comp.disabled')
-      await vi.waitFor(() => expect(view.text()).toContain('Network unavailable'))
-      await view.click('core.comp.enabled')
-      expect(view.text()).toContain('Network unavailable')
-      expect(write).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: { info: { name: 'Unsaved' }, notify: { enabled: true } },
-        })
-      )
-      expect(view.find('input')!.props.value).toBe('Unsaved')
-      expect(write).toHaveBeenCalledOnce()
-    } finally {
-      view.app.unmount()
-    }
+    const view = await mountEditor(userPath)
+    await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+    await fire(view.find('input')!, 'onUpdate:value', 'Unsaved')
+    await view.click('core.comp.disabled')
+    await vi.waitFor(() => expect(view.text()).toContain('Network unavailable'))
+    await view.click('core.comp.enabled')
+    expect(view.text()).toContain('Network unavailable')
+    expect(write).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { info: { name: 'Unsaved' }, notify: { enabled: true } },
+      })
+    )
+    expect(view.find('input')!.props.value).toBe('Unsaved')
+    expect(write).toHaveBeenCalledOnce()
   })
 
   it('插件账号页保留宿主操作入口，按需展开配置恢复', async () => {
@@ -789,7 +786,7 @@ describe('Demo15 配置编辑器', () => {
       await expectPath(scriptPath)
       const mainPanel = await panel('script')
       mainPanel.openPage('extra')
-      await expectPath(`${scriptPath}/page/extra`)
+      await expectPath(subPagePath)
       const extraPanel = await panel('script', 'extra')
       extraPanel.back()
       await expectPath(scriptPath)
@@ -993,8 +990,7 @@ describe('Demo15 配置编辑器', () => {
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockImplementation(
       () => new CancelablePromise(resolve => resolve(structuredClone(response)))
     )
-    const view = await editorView(scriptPath, client)
-    view.mount()
+    const view = await mountEditor(scriptPath)
     await vi.waitFor(() => expect(panelMock.getPanel()?.mount.pageId).toBe(wheel.pageId))
     const edit = (value: string) =>
       panelMock.getPanel()!.saveConfig([{ group: 'info', field: 'name', value }], 'draft')
@@ -1016,32 +1012,28 @@ describe('Demo15 配置编辑器', () => {
   it('页头保存失败保留原因，重试成功和放弃后都回到已保存状态', async () => {
     const { view, write, edit, getPanel } = await mountSubPageEditor()
     const indicator = () => view.all().find(node => node.props['aria-keyshortcuts'])
-    try {
-      expect(indicator()).toBeUndefined()
-      expect(view.text()).toContain('core.edit.saveStateClean')
-      await edit('First')
-      expect(view.text()).toContain('core.edit.saveStateDirty')
-      expect(indicator()?.props['aria-label']).toContain('core.plugins.unsavedCount')
-      write.mockResolvedValueOnce({ code: 500, message: 'Network unavailable' })
-      await fire(indicator()!, 'onClick')
-      await vi.waitFor(() => expect(view.text()).toContain('Network unavailable'))
-      expect(view.text()).toContain('core.edit.failed')
-      expect(getPanel()!.values.value.info.name).toBe('First')
-      expect(view.text()).not.toContain('core.plugins.unsavedOnLeave')
-      await view.click('core.common.retry')
-      await vi.waitFor(() => expect(view.text()).toContain('core.edit.saveStateClean'))
-      expect(view.text()).not.toContain('Network unavailable')
-      expect(indicator()).toBeUndefined()
-      await edit('Second')
-      expect(view.text()).toContain('core.edit.saveStateDirty')
-      await view.click('core.edit.discardChanges')
-      expect(getPanel()!.values.value.info.name).toBe('First')
-      expect(view.text()).toContain('core.edit.saveStateClean')
-      expect(write).toHaveBeenCalledTimes(2)
-      expect(indicator()).toBeUndefined()
-    } finally {
-      view.app.unmount()
-    }
+    expect(indicator()).toBeUndefined()
+    expect(view.text()).toContain('core.edit.saveStateClean')
+    await edit('First')
+    expect(view.text()).toContain('core.edit.saveStateDirty')
+    expect(indicator()?.props['aria-label']).toContain('core.plugins.unsavedCount')
+    write.mockResolvedValueOnce({ code: 500, message: 'Network unavailable' })
+    await fire(indicator()!, 'onClick')
+    await vi.waitFor(() => expect(view.text()).toContain('Network unavailable'))
+    expect(view.text()).toContain('core.edit.failed')
+    expect(getPanel()!.values.value.info.name).toBe('First')
+    expect(view.text()).not.toContain('core.plugins.unsavedOnLeave')
+    await view.click('core.common.retry')
+    await vi.waitFor(() => expect(view.text()).toContain('core.edit.saveStateClean'))
+    expect(view.text()).not.toContain('Network unavailable')
+    expect(indicator()).toBeUndefined()
+    await edit('Second')
+    expect(view.text()).toContain('core.edit.saveStateDirty')
+    await view.click('core.edit.discardChanges')
+    expect(getPanel()!.values.value.info.name).toBe('First')
+    expect(view.text()).toContain('core.edit.saveStateClean')
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(indicator()).toBeUndefined()
   })
 
   it('慢保存 200 毫秒后才显示进度，成功后持续显示已保存', async () => {
@@ -1064,50 +1056,41 @@ describe('Demo15 配置编辑器', () => {
       expect(write).toHaveBeenCalledOnce()
     } finally {
       pending.resolve({ code: 200 })
-      view.app.unmount()
       vi.useRealTimers()
     }
   })
 
-  it.each(['/scripts', `${scriptPath}/page/extra`])(
+  it.each(['/scripts', subPagePath])(
     '导航到 %s 前等待目标页检查完成，只保存最后一次输入',
     async destination => {
       const { view, write, edit, startNavigation } = await mountSubPageEditor()
-      try {
-        await edit('First')
-        const finish = await startNavigation(destination)
-        await edit('Last')
-        await finish(true)
-        expect(view.router.currentRoute.value.path).toBe(destination)
-        expect(write).toHaveBeenCalledExactlyOnceWith({
-          scriptId: 's',
-          data: { info: { name: 'Last' } },
-        })
-      } finally {
-        view.app.unmount()
-      }
+      await edit('First')
+      const finish = await startNavigation(destination)
+      await edit('Last')
+      await finish(true)
+      expect(view.router.currentRoute.value.path).toBe(destination)
+      expect(write).toHaveBeenCalledExactlyOnceWith({
+        scriptId: 's',
+        data: { info: { name: 'Last' } },
+      })
     }
   )
 
   it('目标页取消导航时保留最后一次输入，再次离页仍能保存', async () => {
     const { view, write, edit, getPanel, startNavigation } = await mountSubPageEditor()
-    try {
-      await edit('First')
-      const finish = await startNavigation('/scripts')
-      await edit('Last')
-      await finish(false)
-      expect(view.router.currentRoute.value.path).toBe(scriptPath)
-      expect(write).not.toHaveBeenCalled()
-      expect(getPanel()!.values.value.info.name).toBe('Last')
-      await edit('After cancel')
-      await view.router.push('/scripts')
-      expect(write).toHaveBeenCalledExactlyOnceWith({
-        scriptId: 's',
-        data: { info: { name: 'After cancel' } },
-      })
-    } finally {
-      view.app.unmount()
-    }
+    await edit('First')
+    const finish = await startNavigation('/scripts')
+    await edit('Last')
+    await finish(false)
+    expect(view.router.currentRoute.value.path).toBe(scriptPath)
+    expect(write).not.toHaveBeenCalled()
+    expect(getPanel()!.values.value.info.name).toBe('Last')
+    await edit('After cancel')
+    await view.router.push('/scripts')
+    expect(write).toHaveBeenCalledExactlyOnceWith({
+      scriptId: 's',
+      data: { info: { name: 'After cancel' } },
+    })
   })
 
   it('切页写入失败后拦截已经发起的返回，新点击可以重试', async () => {
@@ -1116,7 +1099,7 @@ describe('Demo15 配置编辑器', () => {
     try {
       await edit('Pending')
       write.mockReturnValueOnce(pending.promise)
-      const first = view.router.push(`${scriptPath}/page/extra`)
+      const first = view.router.push(subPagePath)
       await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
       const finish = await startNavigation('/scripts')
       pending.resolve({ code: 500, message: 'Offline' })
@@ -1129,58 +1112,44 @@ describe('Demo15 配置编辑器', () => {
       expect(view.router.currentRoute.value.path).toBe('/scripts')
     } finally {
       pending.resolve({ code: 500 })
-      view.app.unmount()
-    }
-  })
-
-  it('检查目标页期间手动保存失败，停止切页且不重试', async () => {
-    const { view, write, edit, getPanel, startNavigation } = await mountSubPageEditor()
-    try {
-      const finish = await startNavigation(`${scriptPath}/page/extra`)
-      await edit('Bad')
-      write.mockResolvedValueOnce({
-        code: 422,
-        message: 'Invalid',
-        fieldErrors: { 'info.name': 'Invalid name' },
-      })
-      await view.click('core.plugins.save')
-      await vi.waitFor(() =>
-        expect(getPanel()!.fieldErrors.value['info.name']).toBe('Invalid name')
-      )
-      await finish(true)
-      expect(view.router.currentRoute.value.path).toBe(scriptPath)
-      expect(write).toHaveBeenCalledOnce()
-      await edit('Fixed')
-      await view.router.push(`${scriptPath}/page/extra`)
-      expect(view.router.currentRoute.value.path).toBe(`${scriptPath}/page/extra`)
-      expect(write).toHaveBeenCalledTimes(2)
-    } finally {
-      view.app.unmount()
     }
   })
 
   it.each([
-    ['检查后重定向', `${scriptPath}/page/extra`, '/scripts'],
-    ['同一路由切换配置', '/scripts/other/edit/plugin/Demo15', true],
-  ] as const)('%s 遇到手动保存失败不重发，用户可重新离开', async (_, destination, result) => {
+    {
+      title: '检查目标页期间手动保存失败，停止切页且不重试',
+      destination: subPagePath,
+      retryPath: subPagePath,
+      fieldError: 'Invalid name',
+    },
+    {
+      title: '检查后重定向 遇到手动保存失败不重发，用户可重新离开',
+      destination: subPagePath,
+      redirect: '/scripts',
+    },
+    {
+      title: '同一路由切换配置 遇到手动保存失败不重发，用户可重新离开',
+      destination: '/scripts/other/edit/plugin/Demo15',
+    },
+  ])('$title', async ({ destination, redirect, retryPath = '/scripts', fieldError }) => {
     const { view, write, edit, getPanel, startNavigation } = await mountSubPageEditor()
-    try {
-      const finish = await startNavigation(destination)
-      await edit('Bad')
-      write.mockResolvedValueOnce({ code: 422, message: 'Invalid' })
-      await view.click('core.plugins.save')
-      await vi.waitFor(() => expect(view.text()).toContain('Invalid'))
-      await finish(result)
-      expect(write).toHaveBeenCalledOnce()
-      expect(view.router.currentRoute.value.path).toBe(scriptPath)
-      expect(getPanel()!.values.value.info.name).toBe('Bad')
-      await edit('Fixed')
-      await view.router.push('/scripts')
-      expect(view.router.currentRoute.value.path).toBe('/scripts')
-      expect(write).toHaveBeenCalledTimes(2)
-    } finally {
-      view.app.unmount()
-    }
+    const finish = await startNavigation(destination)
+    await edit('Bad')
+    const fieldErrors = fieldError ? { 'info.name': fieldError } : undefined
+    write.mockResolvedValueOnce({ code: 422, message: 'Invalid', fieldErrors })
+    await view.click('core.plugins.save')
+    await vi.waitFor(() => {
+      if (fieldError) expect(getPanel()!.fieldErrors.value['info.name']).toBe(fieldError)
+      else expect(view.text()).toContain('Invalid')
+    })
+    await finish(redirect ?? true)
+    expect(write).toHaveBeenCalledOnce()
+    expect(view.router.currentRoute.value.path).toBe(scriptPath)
+    expect(getPanel()!.values.value.info.name).toBe('Bad')
+    await edit('Fixed')
+    await view.router.push(retryPath)
+    expect(view.router.currentRoute.value.path).toBe(retryPath)
+    expect(write).toHaveBeenCalledTimes(2)
   })
 
   it('复用手动保存后只提交离页守卫新增的修改', async () => {
@@ -1193,7 +1162,7 @@ describe('Demo15 配置编辑器', () => {
       getPanel()!.registerBeforeLeave!(guard)
       await view.click('core.plugins.save')
       await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
-      const changing = view.router.push(`${scriptPath}/page/extra`)
+      const changing = view.router.push(subPagePath)
       await new Promise<void>(resolve => setTimeout(resolve, 0))
       saving.resolve({ code: 200 })
       await changing
@@ -1203,85 +1172,99 @@ describe('Demo15 配置编辑器', () => {
         scriptId: 's',
         data: { info: { name: 'After guard' } },
       })
-      expect(view.router.currentRoute.value.path).toBe(`${scriptPath}/page/extra`)
+      expect(view.router.currentRoute.value.path).toBe(subPagePath)
     } finally {
       saving.resolve({ code: 200 })
-      view.app.unmount()
     }
   })
 
   it('主编辑页与子页双向切换先保存，守卫拦截时不写入，无修改时不重提', async () => {
     const { view, write, edit, getPanel } = await mountSubPageEditor()
-    try {
-      await edit('Draft')
-      getPanel()!.openPage('extra')
-      await vi.waitFor(() => expect(getPanel()?.mount.pageId).toBe('extra'))
-      expect(write).toHaveBeenCalledExactlyOnceWith({
-        scriptId: 's',
-        data: { info: { name: 'Draft' } },
-      })
-      const extraPanel = getPanel()!
-      expect(extraPanel.values.value.info?.name).toBe('Draft')
-      await edit('Updated')
-      const allow = vi.fn().mockReturnValueOnce(false).mockReturnValue(true)
-      extraPanel.registerBeforeLeave!(allow)
-      await view.router.push(scriptPath)
-      expect(view.router.currentRoute.value.path).toBe(`${scriptPath}/page/extra`)
-      expect(getPanel()).toBe(extraPanel)
-      expect(write).toHaveBeenCalledOnce()
-      extraPanel.back()
-      await vi.waitFor(() => expect(getPanel()?.mount.pageId).toBe(wheel.pageId))
-      expect(getPanel()!.values.value.info?.name).toBe('Updated')
-      expect(write).toHaveBeenLastCalledWith({ scriptId: 's', data: { info: { name: 'Updated' } } })
-      await view.router.push(`${scriptPath}/page/extra`)
-      await view.router.push('/scripts')
-      expect(write).toHaveBeenCalledTimes(2)
-    } finally {
-      view.app.unmount()
-    }
+    await edit('Draft')
+    getPanel()!.openPage('extra')
+    await vi.waitFor(() => expect(getPanel()?.mount.pageId).toBe('extra'))
+    expect(write).toHaveBeenCalledExactlyOnceWith({
+      scriptId: 's',
+      data: { info: { name: 'Draft' } },
+    })
+    const extraPanel = getPanel()!
+    expect(extraPanel.values.value.info?.name).toBe('Draft')
+    await edit('Updated')
+    const allow = vi.fn().mockReturnValueOnce(false).mockReturnValue(true)
+    extraPanel.registerBeforeLeave!(allow)
+    await view.router.push(scriptPath)
+    expect(view.router.currentRoute.value.path).toBe(subPagePath)
+    expect(getPanel()).toBe(extraPanel)
+    expect(write).toHaveBeenCalledOnce()
+    extraPanel.back()
+    await vi.waitFor(() => expect(getPanel()?.mount.pageId).toBe(wheel.pageId))
+    expect(getPanel()!.values.value.info?.name).toBe('Updated')
+    expect(write).toHaveBeenLastCalledWith({ scriptId: 's', data: { info: { name: 'Updated' } } })
+    await view.router.push(subPagePath)
+    await view.router.push('/scripts')
+    expect(write).toHaveBeenCalledTimes(2)
   })
 
   it('离开时在放弃确认中显示失败原因，选择继续编辑保留草稿', async () => {
     const confirm = vi.fn().mockResolvedValue(false)
     vi.spyOn(confirmation, 'useConfirm').mockReturnValue({ confirm, alert: vi.fn() })
     const { view, write, edit, getPanel } = await mountSubPageEditor()
-    try {
-      write.mockResolvedValueOnce({ code: 500, message: 'Network unavailable' })
-      await edit('Draft')
-      await view.router.push('/scripts')
-      expect(confirm).toHaveBeenCalledWith(
-        expect.objectContaining({ description: 'Network unavailable' })
-      )
-      expect(message.error).not.toHaveBeenCalled()
-      expect(view.router.currentRoute.value.path).toBe(scriptPath)
-      expect(getPanel()!.values.value.info.name).toBe('Draft')
-    } finally {
-      view.app.unmount()
-    }
+    write.mockResolvedValueOnce({ code: 500, message: 'Network unavailable' })
+    await edit('Draft')
+    await view.router.push('/scripts')
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ description: 'Network unavailable' })
+    )
+    expect(message.error).not.toHaveBeenCalled()
+    expect(view.router.currentRoute.value.path).toBe(scriptPath)
+    expect(getPanel()!.values.value.info.name).toBe('Draft')
   })
 
   it('切换子页保存失败时留在原页，保留字段错误，不弹离页放弃确认', async () => {
     const confirm = vi.fn().mockResolvedValue(true)
     vi.spyOn(confirmation, 'useConfirm').mockReturnValue({ confirm, alert: vi.fn() })
     const { view, write, edit, getPanel } = await mountSubPageEditor()
+    write.mockResolvedValueOnce({
+      code: 422,
+      message: 'Invalid',
+      fieldErrors: { 'info.name': 'Invalid name' },
+    })
+    await edit('Bad')
+    await view.router.push(subPagePath)
+    expect(view.router.currentRoute.value.path).toBe(scriptPath)
+    expect(getPanel()!.values.value.info.name).toBe('Bad')
+    expect(getPanel()!.fieldErrors.value['info.name']).toBe('Invalid name')
+    expect(confirm).not.toHaveBeenCalled()
+    await edit('Fixed')
+    await view.router.push(subPagePath)
+    expect(view.router.currentRoute.value.path).toBe(subPagePath)
+    expect(write).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['关窗', '离页'])('%s等待旧面板子组件的独立队列写入', async action => {
+    const { view, getPanel, write } = await mountSubPageEditor()
+    const binding = useSaveQueue()
+    const gate = deferred<void>()
+    const saveBinding = () => binding.enqueue(() => gate.promise, 'game')
+    const finished = vi.fn()
     try {
-      write.mockResolvedValueOnce({
-        code: 422,
-        message: 'Invalid',
-        fieldErrors: { 'info.name': 'Invalid name' },
+      if (action === '关窗') void saveBinding()
+      const guard = vi.fn(() => {
+        if (action === '离页') void saveBinding()
+        return true
       })
-      await edit('Bad')
-      await view.router.push(`${scriptPath}/page/extra`)
-      expect(view.router.currentRoute.value.path).toBe(scriptPath)
-      expect(getPanel()!.values.value.info.name).toBe('Bad')
-      expect(getPanel()!.fieldErrors.value['info.name']).toBe('Invalid name')
-      expect(confirm).not.toHaveBeenCalled()
-      await edit('Fixed')
-      await view.router.push(`${scriptPath}/page/extra`)
-      expect(view.router.currentRoute.value.path).toBe(`${scriptPath}/page/extra`)
-      expect(write).toHaveBeenCalledTimes(2)
+      getPanel()!.registerBeforeLeave!(guard)
+      const leaving = action === '关窗' ? prepareAppClose() : view.router.push('/scripts')
+      void leaving.then(finished)
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+      expect(guard).toHaveBeenCalledTimes(action === '关窗' ? 0 : 1)
+      expect(finished).not.toHaveBeenCalled()
+      gate.resolve()
+      if (action === '关窗') await expect(leaving).resolves.toBe(true)
+      else await expect(leaving).resolves.toBeUndefined()
+      expect(write).not.toHaveBeenCalled()
     } finally {
-      view.app.unmount()
+      gate.resolve()
     }
   })
 
@@ -1292,9 +1275,9 @@ describe('Demo15 配置编辑器', () => {
     try {
       await edit('Pending')
       getPanel()!.registerBeforeLeave!(guard)
-      const changing = view.router.push(`${scriptPath}/page/extra`)
+      const changing = view.router.push(subPagePath)
       await vi.waitFor(() => expect(guard).toHaveBeenCalledOnce())
-      window.dispatchEvent(Object.assign(new Event('keydown'), { key: 's', ctrlKey: true }))
+      pressSaveShortcut()
       const closing = prepareAppClose()
       expect(write).not.toHaveBeenCalled()
       gate.resolve(true)
@@ -1307,7 +1290,6 @@ describe('Demo15 配置编辑器', () => {
     } finally {
       gate.resolve(false)
       cancelAppClose()
-      view.app.unmount()
     }
   })
 
@@ -1319,9 +1301,9 @@ describe('Demo15 配置编辑器', () => {
     write.mockReturnValueOnce(saving.promise)
     try {
       await edit('Bad')
-      window.dispatchEvent(Object.assign(new Event('keydown'), { key: 's', ctrlKey: true }))
+      pressSaveShortcut()
       await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
-      const changing = view.router.push(`${scriptPath}/page/extra`)
+      const changing = view.router.push(subPagePath)
       await new Promise<void>(resolve => setTimeout(resolve, 0))
       saving.resolve({ code: 422, message: 'Invalid' })
       await changing
@@ -1331,7 +1313,6 @@ describe('Demo15 配置编辑器', () => {
       expect(write).toHaveBeenCalledOnce()
     } finally {
       saving.resolve({ code: 422, message: 'Invalid' })
-      view.app.unmount()
     }
   })
 
@@ -1343,20 +1324,17 @@ describe('Demo15 配置编辑器', () => {
         { info: { name: 'old' } },
         { info: [{ field: 'name', component: 'input' }] }
       )
-      const refresh = deferred<Awaited<ReturnType<typeof Service.getScriptApiScriptsGetPost>>>()
+      const refresh = deferred<ScriptResponse>()
       const read = vi
         .spyOn(Service, 'getScriptApiScriptsGetPost')
         .mockResolvedValueOnce(state)
         .mockImplementationOnce(() => refresh.promise)
         .mockResolvedValue(state)
-      const write = vi
-        .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
-        .mockResolvedValue({ code: 200 })
-      const view = await editorView(scriptPath, client)
-      view.mount()
+      const write = mockScriptWrite()
+      const view = await mountEditor(scriptPath)
       try {
         await vi.waitFor(() => expect(view.find('input')).toBeDefined())
-        const reading = client.refetchQueries({ queryKey: ['declarative-config'] })
+        const reading = refreshEditor()
         await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
         await fire(view.find('input')!, 'onUpdate:value', 'new')
         expect(view.find('button', 'core.plugins.save')!.props.disabled).toBe(false)
@@ -1382,7 +1360,6 @@ describe('Demo15 配置编辑器', () => {
         }
       } finally {
         refresh.resolve(state)
-        view.app.unmount()
       }
     }
   )
@@ -1408,42 +1385,37 @@ describe('Demo15 配置编辑器', () => {
           resolve({ code: 200 })
         })
     )
-    const view = await editorView(scriptPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(view.find('input')).toBeDefined())
-      const name = view.find('input')!
-      for (let i = 0; i < 100; i++) {
-        await fire(name, 'onUpdate:value', String(i))
-        await fire(name, 'onBlur')
-      }
-      expect(write).not.toHaveBeenCalled()
-      expect(name.props.disabled).toBe(false)
-      expect(view.text()).toContain('core.plugins.unsavedOnLeave')
-      for (let i = 0; i < 2; i++) {
-        const event = Object.assign(new Event('keydown', { cancelable: true }), {
-          key: 's',
-          ctrlKey: true,
-        })
-        window.dispatchEvent(event)
-        expect(event.defaultPrevented).toBe(true)
-      }
-      await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
-      await vi.waitFor(() => expect(name.props.disabled).toBe(false))
-      expect(view.router.currentRoute.value.path).toBe(scriptPath)
-      await fire(name, 'onUpdate:value', 'cancel')
-      await view.click('core.edit.discardChanges')
-      expect(name.props.value).toBe('99')
-      const notes = view.all().find(node => node.props.value === 'before')!
-      await fire(notes, 'onUpdate:value', 'after')
-      await view.router.push('/scripts')
-      expect(write.mock.calls).toEqual([
-        [{ scriptId: 's', data: { info: { name: '99' } } }],
-        [{ scriptId: 's', data: { info: { notes: 'after' } } }],
-      ])
-    } finally {
-      view.app.unmount()
+    const view = await mountEditor(scriptPath)
+    await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+    const name = view.find('input')!
+    for (let i = 0; i < 100; i++) {
+      await fire(name, 'onUpdate:value', String(i))
+      await fire(name, 'onBlur')
     }
+    expect(write).not.toHaveBeenCalled()
+    expect(name.props.disabled).toBe(false)
+    expect(view.text()).toContain('core.plugins.unsavedOnLeave')
+    for (let i = 0; i < 2; i++) {
+      const event = Object.assign(new Event('keydown', { cancelable: true }), {
+        key: 's',
+        ctrlKey: true,
+      })
+      window.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(name.props.disabled).toBe(false))
+    expect(view.router.currentRoute.value.path).toBe(scriptPath)
+    await fire(name, 'onUpdate:value', 'cancel')
+    await view.click('core.edit.discardChanges')
+    expect(name.props.value).toBe('99')
+    const notes = view.all().find(node => node.props.value === 'before')!
+    await fire(notes, 'onUpdate:value', 'after')
+    await view.router.push('/scripts')
+    expect(write.mock.calls).toEqual([
+      [{ scriptId: 's', data: { info: { name: '99' } } }],
+      [{ scriptId: 's', data: { info: { notes: 'after' } } }],
+    ])
   })
 
   it('切换运行方式后实时显示服务端分组，手动保存才提交', async () => {
@@ -1456,27 +1428,20 @@ describe('Demo15 配置编辑器', () => {
       }
     )
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(state)
-    const write = vi
-      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
-      .mockResolvedValue({ code: 200 })
-    const view = await editorView(scriptPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(view.find('select')).toBeDefined())
-      expect(view.text()).not.toContain('Url')
-      await fire(view.find('select')!, 'onUpdate:value', 'server')
-      await vi.waitFor(() => expect(view.text()).toContain('Url'))
-      expect(write).not.toHaveBeenCalled()
-      await view.click('core.plugins.save')
-      await vi.waitFor(() =>
-        expect(write).toHaveBeenCalledWith({
-          scriptId: 's',
-          data: { Instance: { RunMode: 'server' } },
-        })
-      )
-    } finally {
-      view.app.unmount()
-    }
+    const write = mockScriptWrite()
+    const view = await mountEditor(scriptPath)
+    await vi.waitFor(() => expect(view.find('select')).toBeDefined())
+    expect(view.text()).not.toContain('Url')
+    await fire(view.find('select')!, 'onUpdate:value', 'server')
+    await vi.waitFor(() => expect(view.text()).toContain('Url'))
+    expect(write).not.toHaveBeenCalled()
+    await view.click('core.plugins.save')
+    await vi.waitFor(() =>
+      expect(write).toHaveBeenCalledWith({
+        scriptId: 's',
+        data: { Instance: { RunMode: 'server' } },
+      })
+    )
   })
 
   it.each([
@@ -1526,51 +1491,46 @@ describe('Demo15 配置编辑器', () => {
       const archive = vi
         .spyOn(Service, 'ensureConfigBackupApiApiScriptsBackupEnsurePost')
         .mockResolvedValue({ code: 200, created: true, time: 't' })
-      const view = await editorView(
+      const view = await mountEditor(
         mode === 'user'
           ? userPath
           : mode === 'setup'
             ? '/scripts/s/setup/plugin/Demo15'
-            : scriptPath,
-        client
+            : scriptPath
       )
-      view.mount()
-      try {
-        await vi.waitFor(() => expect(view.find('input')).toBeDefined())
-        const input = view.find('input')!
-        const heading = view.find('h1')!
-        await fire(input, 'onUpdate:value', 'new')
-        expect(write).not.toHaveBeenCalled()
-        await fire(input, 'onBlur')
-        expect(write).not.toHaveBeenCalled()
-        await view.click('core.plugins.save')
-        await vi.waitFor(() =>
-          expect(write).toHaveBeenCalledWith({
-            scriptId: 's',
-            ...(mode === 'user' && { userId: 'u' }),
-            data: { info: { name: 'new' } },
-          })
-        )
-        await vi.waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(1))
-        expect(view.find('h1')).toBe(heading)
-        expect(view.find('input')).toBe(input)
-        expect(input.props.disabled).toBe(false)
-        expect(view.all().some(node => node.props.spinning === true)).toBe(false)
-        expect(view.text()).not.toContain('core.plugins.save')
-        expect(view.text()).not.toContain('core.plugins.reload')
-        state.data[id]!.info = { name: 'server-normalized' }
-        readback.resolve(response)
-        await vi.waitFor(() => expect(input.props.value).toBe('server-normalized'))
-        expect(input.props.disabled).toBe(false)
-        expect(message.success).not.toHaveBeenCalled()
-        await view.router.push('/scripts')
-        expect(archive.mock.calls.map(([req]) => [req.userId, req.target])).toEqual([
-          [mode === 'user' ? 'u' : null, 'native'],
-          [mode === 'user' ? 'u' : null, 'mas'],
-        ])
-      } finally {
-        view.app.unmount()
-      }
+
+      await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+      const input = view.find('input')!
+      const heading = view.find('h1')!
+      await fire(input, 'onUpdate:value', 'new')
+      expect(write).not.toHaveBeenCalled()
+      await fire(input, 'onBlur')
+      expect(write).not.toHaveBeenCalled()
+      await view.click('core.plugins.save')
+      await vi.waitFor(() =>
+        expect(write).toHaveBeenCalledWith({
+          scriptId: 's',
+          ...(mode === 'user' && { userId: 'u' }),
+          data: { info: { name: 'new' } },
+        })
+      )
+      await vi.waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(1))
+      expect(view.find('h1')).toBe(heading)
+      expect(view.find('input')).toBe(input)
+      expect(input.props.disabled).toBe(false)
+      expect(view.all().some(node => node.props.spinning === true)).toBe(false)
+      expect(view.text()).not.toContain('core.plugins.save')
+      expect(view.text()).not.toContain('core.plugins.reload')
+      state.data[id]!.info = { name: 'server-normalized' }
+      readback.resolve(response)
+      await vi.waitFor(() => expect(input.props.value).toBe('server-normalized'))
+      expect(input.props.disabled).toBe(false)
+      expect(message.success).not.toHaveBeenCalled()
+      await view.router.push('/scripts')
+      expect(archive.mock.calls.map(([req]) => [req.userId, req.target])).toEqual([
+        [mode === 'user' ? 'u' : null, 'native'],
+        [mode === 'user' ? 'u' : null, 'mas'],
+      ])
     }
   )
 
@@ -1610,27 +1570,22 @@ describe('Demo15 配置编辑器', () => {
         : 'stable'
       return { status: 200, data: { code: 200, data: [{ value }] } }
     })
-    const view = await editorView(scriptPath, client)
-    view.mount()
+    const view = await mountEditor(scriptPath)
     const select = (value: string) =>
       view.all().find(node => node.tag === 'select' && node.props.value === value)!
-    try {
-      await vi.waitFor(() => {
-        expect(select('cn-profile')?.props.options).toMatchObject([{ value: 'cn-profile' }])
-        expect(select('stable')?.props.options).toMatchObject([{ value: 'stable' }])
-      })
-      await fire(view.find('input')!, 'onUpdate:value', 'jp')
-      await vi.waitFor(() =>
-        expect(select('cn-profile').props.options).toMatchObject([{ value: 'jp-profile' }])
-      )
-      expect(view.find('p', 'core.plugins.optionUnavailable')).toBeDefined()
-      await fire(view.find('input')!, 'onBlur')
-      expect(view.find('button', 'core.plugins.save')?.props.disabled).toBe(true)
-      await fire(select('cn-profile'), 'onUpdate:value', 'jp-profile')
-      expect(view.find('p', 'core.plugins.optionUnavailable')).toBeUndefined()
-    } finally {
-      view.app.unmount()
-    }
+    await vi.waitFor(() => {
+      expect(select('cn-profile')?.props.options).toMatchObject([{ value: 'cn-profile' }])
+      expect(select('stable')?.props.options).toMatchObject([{ value: 'stable' }])
+    })
+    await fire(view.find('input')!, 'onUpdate:value', 'jp')
+    await vi.waitFor(() =>
+      expect(select('cn-profile').props.options).toMatchObject([{ value: 'jp-profile' }])
+    )
+    expect(view.find('p', 'core.plugins.optionUnavailable')).toBeDefined()
+    await fire(view.find('input')!, 'onBlur')
+    expect(view.find('button', 'core.plugins.save')?.props.disabled).toBe(true)
+    await fire(select('cn-profile'), 'onUpdate:value', 'jp-profile')
+    expect(view.find('p', 'core.plugins.optionUnavailable')).toBeUndefined()
   })
 
   function mockBlockScript(mount: FrontendSurfaceMount | null) {
@@ -1663,33 +1618,47 @@ describe('Demo15 配置编辑器', () => {
     artifacts: { web: { entry: 'stage.js', panelApi: 2 } },
   }
 
-  it('Ctrl+S 和动作只等待参与提交的异步编辑，离页守卫仍只在离页时运行', async () => {
-    const mock = mockPanelComponent()
-    const config = detail(
+  async function mountPanel(path = scriptPath) {
+    const { getPanel } = mockPanelComponent()
+    const view = await mountEditor(path)
+    await vi.waitFor(() => expect(getPanel()).not.toBeNull())
+    return { view, panel: getPanel()!, getPanel }
+  }
+
+  async function mountStageBlock() {
+    const read = mockBlockScript(stageMount)
+    return { read, ...(await mountPanel()) }
+  }
+
+  // 每次读取都是独立快照，测试可以修改返回数据或切换面板激活标识。
+  function mockTaskScript(task: SettingsValues[string], activationId = wheel.activationId) {
+    const state = detail(
       's',
-      { task: { stage: 'old' } },
-      { task: [{ field: 'stage', editable: true }] }
+      { task },
+      {
+        task: Object.keys(task).map(field => ({ field, editable: true })),
+      }
     )
-    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockImplementation(
-      () =>
-        new CancelablePromise(resolve =>
-          resolve(
-            structuredClone({
-              ...config,
-              editor: { ...config.editor, frontendSurfaces: { script: wheel } },
-            })
-          )
-        )
-    )
-    const write = vi
-      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
-      .mockResolvedValue({ code: 200 })
-    const view = await editorView(scriptPath, client)
-    view.mount()
+    const mount = { ...wheel, activationId }
+    const response = {
+      ...state,
+      editor: { ...state.editor, frontendSurfaces: { script: mount } },
+    }
+    const read = vi
+      .spyOn(Service, 'getScriptApiScriptsGetPost')
+      .mockImplementation(
+        () => new CancelablePromise(resolve => resolve(structuredClone(response)))
+      )
+    return { state: response, mount, read }
+  }
+
+  it('Ctrl+S 和动作只等待参与提交的异步编辑，离页守卫仍只在离页时运行', async () => {
+    const { state: config } = mockTaskScript({ stage: 'old' })
+    const write = mockScriptWrite()
+    const { view, panel: raw } = await mountPanel()
     const candidates = deferred<string>()
     try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
-      const panel = usePanel(mock.getPanel()!, { checkpoint: true })
+      const panel = usePanel(raw, { checkpoint: true })
       const edit = (value: string) =>
         panel.saveConfig([{ group: 'task', field: 'stage', value }], panel.editPhase)
       const leave = vi.fn(() => true)
@@ -1700,7 +1669,7 @@ describe('Demo15 配置编辑器', () => {
       panel.registerBeforeLeave!(leave)
       const off = panel.registerBeforeLeave!(flush, { checkpoint: true })
       await edit('')
-      window.dispatchEvent(Object.assign(new Event('keydown'), { key: 's', ctrlKey: true }))
+      pressSaveShortcut()
       await vi.waitFor(() => expect(flush).toHaveBeenCalledOnce())
       expect(write).not.toHaveBeenCalled()
       expect(leave).not.toHaveBeenCalled()
@@ -1725,12 +1694,10 @@ describe('Demo15 配置编辑器', () => {
       expect(write).toHaveBeenCalledOnce()
     } finally {
       candidates.resolve('1-7')
-      view.app.unmount()
     }
   })
 
   it('面板动作前提交整组草稿，失败保留值并阻止动作，成功回读后才允许执行', async () => {
-    const mock = mockPanelComponent()
     const values = { task: { account: 'old', uid: '1', managed: false } }
     const config = detail('u', values, {
       task: ['account', 'uid', 'managed'].map(field => ({
@@ -1769,82 +1736,55 @@ describe('Demo15 配置编辑器', () => {
       Object.assign(values.task, data.task)
       return { status: 200, data: { code: 200 } }
     })
-    const view = await editorView(userPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
-      const panel = usePanel(mock.getPanel()!, { checkpoint: true })
-      const enable = async () => {
-        if (!(await panel.checkpoint!())) return false
-        return (
-          await panel.saveConfig([{ group: 'task', field: 'managed', value: true }], 'commit')
-        ).ok
-      }
-      await panel.saveConfig(
-        [
-          { group: 'task', field: 'account', value: 'new' },
-          { group: 'task', field: 'uid', value: '2' },
-        ],
-        panel.editPhase
-      )
-      expect(writes).toEqual([])
-      expect(await enable()).toBe(false)
-      expect(sync).not.toHaveBeenCalled()
-      expect(panel.fieldErrors.value['task.uid']).toBe('invalid uid')
-      expect(view.text()).toContain('Bound role')
-      expect(view.text()).toContain('invalid uid')
-      expect(view.text()).not.toContain('core.plugins.unsavedOnLeave')
-      expect(panel.values.value.task).toMatchObject({ account: 'new', uid: '2' })
-      reject = false
-      await panel.saveConfig([{ group: 'task', field: 'uid', value: '3' }], panel.editPhase)
-      expect(view.text()).not.toContain('invalid uid')
-      expect(await enable()).toBe(true)
-      expect(sync).toHaveBeenCalledExactlyOnceWith('new', '3')
-      expect(writes).toEqual([
-        { task: { account: 'new', uid: '2' } },
-        { task: { account: 'new', uid: '3' } },
-        { task: { managed: true } },
-      ])
-      await view.router.push('/scripts')
-      expect(writes).toHaveLength(3)
-      expect(await panel.checkpoint!()).toBe(false)
-    } finally {
-      view.app.unmount()
+    const { view, panel: raw } = await mountPanel(userPath)
+    const panel = usePanel(raw, { checkpoint: true })
+    const enable = async () => {
+      if (!(await panel.checkpoint!())) return false
+      return (await panel.saveConfig([{ group: 'task', field: 'managed', value: true }], 'commit'))
+        .ok
     }
+    await panel.saveConfig(
+      [
+        { group: 'task', field: 'account', value: 'new' },
+        { group: 'task', field: 'uid', value: '2' },
+      ],
+      panel.editPhase
+    )
+    expect(writes).toEqual([])
+    expect(await enable()).toBe(false)
+    expect(sync).not.toHaveBeenCalled()
+    expect(panel.fieldErrors.value['task.uid']).toBe('invalid uid')
+    expect(view.text()).toContain('Bound role')
+    expect(view.text()).toContain('invalid uid')
+    expect(view.text()).not.toContain('core.plugins.unsavedOnLeave')
+    expect(panel.values.value.task).toMatchObject({ account: 'new', uid: '2' })
+    reject = false
+    await panel.saveConfig([{ group: 'task', field: 'uid', value: '3' }], panel.editPhase)
+    expect(view.text()).not.toContain('invalid uid')
+    expect(await enable()).toBe(true)
+    expect(sync).toHaveBeenCalledExactlyOnceWith('new', '3')
+    expect(writes).toEqual([
+      { task: { account: 'new', uid: '2' } },
+      { task: { account: 'new', uid: '3' } },
+      { task: { managed: true } },
+    ])
+    await view.router.push('/scripts')
+    expect(writes).toHaveLength(3)
+    expect(await panel.checkpoint!()).toBe(false)
   })
 
   it('提交一百个开关时独占表单，离开复用同一次写入', async () => {
-    const mock = mockPanelComponent()
     const keys = Array.from({ length: 100 }, (_, n) => 'flag' + n)
     const initial = Object.fromEntries(keys.map(key => [key, false]))
-    const state = detail(
-      's',
-      { task: { ...initial, name: 'A' } },
-      {
-        task: [...keys, 'name'].map(field => ({ field, editable: true })),
-      }
-    )
-    const read = vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockImplementation(
-      () =>
-        new CancelablePromise(resolve =>
-          resolve(
-            structuredClone({
-              ...state,
-              editor: { ...state.editor, frontendSurfaces: { script: wheel } },
-            })
-          )
-        )
-    )
+    const { read, state } = mockTaskScript({ ...initial, name: 'A' })
     const release = deferred<ConfigUpdateOut>()
     const write = vi
       .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
       .mockImplementationOnce(() => release.promise)
       .mockResolvedValue({ code: 200 })
-    const view = await editorView(scriptPath, client)
-    view.mount()
+    const { view, panel: raw } = await mountPanel()
     try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
-      const panel = usePanel(mock.getPanel()!, { checkpoint: true })
+      const panel = usePanel(raw, { checkpoint: true })
       const edit = (field: string, value: string | boolean) =>
         panel.saveConfig([{ group: 'task', field, value }], panel.editPhase)
       for (const field of keys) await edit(field, true)
@@ -1865,98 +1805,63 @@ describe('Demo15 配置编辑器', () => {
       expect(view.router.currentRoute.value.path).toBe('/scripts')
     } finally {
       release.resolve({ code: 200 })
-      view.app.unmount()
     }
   })
 
   it.each(['手动保存', '离页'])('插件在%s等待异步编辑时重载，不放行中间值', async mode => {
-    const mock = mockPanelComponent()
-    const config = detail(
-      's',
-      { task: { stage: 'old' } },
-      { task: [{ field: 'stage', editable: true }] }
-    )
-    let activationId = 'first'
-    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockImplementation(
-      () =>
-        new CancelablePromise(resolve =>
-          resolve(
-            structuredClone({
-              ...config,
-              editor: {
-                ...config.editor,
-                frontendSurfaces: { script: { ...wheel, activationId } },
-              },
-            })
-          )
-        )
-    )
-    const write = vi
-      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
-      .mockResolvedValue({ code: 200 })
-    const view = await editorView(scriptPath, client)
-    view.mount()
+    const { mount } = mockTaskScript({ stage: 'old' }, 'first')
+    const write = mockScriptWrite()
+    const { view, panel, getPanel } = await mountPanel()
     const wait = deferred<boolean>()
     try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
-      const panel = mock.getPanel()!
       const guard = vi.fn(() => wait.promise)
       panel.registerBeforeLeave!(guard, { checkpoint: true })
       await panel.saveConfig([{ group: 'task', field: 'stage', value: 'pending' }], 'draft')
       const leaving =
         mode === '离页' ? view.router.push('/scripts') : view.click('core.plugins.save')
       await vi.waitFor(() => expect(guard).toHaveBeenCalledOnce())
-      activationId = 'next'
-      await client.refetchQueries({ queryKey: ['declarative-config'] })
+      mount.activationId = 'next'
+      await refreshEditor()
       await leaving
-      await vi.waitFor(() => expect(mock.getPanel()?.mount.activationId).toBe('next'))
+      await vi.waitFor(() => expect(getPanel()?.mount.activationId).toBe('next'))
       expect(view.router.currentRoute.value.path).toBe(scriptPath)
       expect(write).not.toHaveBeenCalled()
-      expect(mock.getPanel()?.values.value.task?.stage).toBe('pending')
+      expect(getPanel()?.values.value.task?.stage).toBe('pending')
     } finally {
       wait.resolve(false)
-      view.app.unmount()
     }
   })
 
   it('正式写入队列被占用时仍立即更新草稿，刷新无关字段不丢输入', async () => {
-    const mock = mockPanelComponent()
-    mockBlockScript(stageMount)
-    const view = await editorView(scriptPath, client)
+    const { panel } = await mountStageBlock()
     const gate = deferred<void>()
-    view.mount()
+
     try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
       void useSaveQueue().enqueue(() => gate.promise)
-      const panel = mock.getPanel()!
+
       // 没有本页待写项时，其他页面的队列不能阻塞空检查点。
       const ready = vi.fn()
       void panel.checkpoint!().then(ready)
       await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(true))
       const result = panel.saveConfig([{ group: 'run', field: 'name', value: 'late' }], 'draft')
       expect(panel.values.value.run?.name).toBe('late')
-      await client.refetchQueries({ queryKey: ['declarative-config'] })
+      await refreshEditor()
       gate.resolve()
       expect(await result).toEqual({ ok: true })
       expect(panel.values.value.run?.name).toBe('late')
     } finally {
       gate.resolve()
-      view.app.unmount()
     }
   })
 
   it.each(['unrelated', 'server', 'draft'])('显式提交排队时检查同字段变化（%s）', async source => {
-    const mock = mockPanelComponent()
-    const read = mockBlockScript(stageMount)
     const commit = vi
       .spyOn(axios, 'request')
       .mockResolvedValue({ status: 200, data: { code: 200 } })
     const gate = deferred<void>()
-    const view = await editorView(scriptPath, client)
-    view.mount()
+    const { view, panel, read } = await mountStageBlock()
+
     try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
-      const panel = mock.getPanel()!
       const change = { group: 'run', field: 'name', value: 'queued' }
       await panel.saveConfig([change], 'draft')
       void useSaveQueue().enqueue(() => gate.promise)
@@ -1971,7 +1876,7 @@ describe('Demo15 配置编辑器', () => {
         if (source === 'server') fresh.data.s.run.name = source
         else fresh.data.s.info.name = source
         read.mockResolvedValueOnce(fresh)
-        await client.refetchQueries({ queryKey: ['declarative-config'] })
+        await refreshEditor()
       }
       gate.resolve()
       const conflict = source !== 'unrelated'
@@ -1981,67 +1886,49 @@ describe('Demo15 配置编辑器', () => {
       await vi.waitFor(() => expect(view.all().some(node => node.props.inert === true)).toBe(false))
     } finally {
       gate.resolve()
-      view.app.unmount()
     }
   })
 
   it('无草稿的动作也等待后台回读，内容未变时继续执行', async () => {
-    const mock = mockPanelComponent()
-    const read = mockBlockScript(stageMount)
-    const refresh = deferred<Awaited<ReturnType<typeof Service.getScriptApiScriptsGetPost>>>()
-    const view = await editorView(scriptPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
-      const initial = await read.mock.results[0].value
-      read.mockReturnValueOnce(refresh.promise)
-      const reading = client.refetchQueries({ queryKey: ['declarative-config'] })
-      await nextTick()
-      const ready = mock.getPanel()!.checkpoint!()
-      // 让没有等待回读的实现先走完异步守卫。
-      await new Promise(resolve => setTimeout(resolve, 0))
-      refresh.resolve(initial)
-      await reading
-      expect(await ready).toBe(true)
-    } finally {
-      view.app.unmount()
-    }
+    const refresh = deferred<ScriptResponse>()
+    const { panel, read } = await mountStageBlock()
+
+    const initial = await read.mock.results[0].value
+    read.mockReturnValueOnce(refresh.promise)
+    const reading = refreshEditor()
+    await nextTick()
+    const ready = panel.checkpoint!()
+    // 让没有等待回读的实现先走完异步守卫。
+    await new Promise(resolve => setTimeout(resolve, 0))
+    refresh.resolve(initial)
+    await reading
+    expect(await ready).toBe(true)
   })
 
   it.each([false, true])('提交等回读，冲突阻止关窗（%s）', async conflict => {
-    const mock = mockPanelComponent()
-    const read = mockBlockScript(stageMount)
-    const refresh = deferred<Awaited<ReturnType<typeof Service.getScriptApiScriptsGetPost>>>()
+    const refresh = deferred<ScriptResponse>()
     const write = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { code: 200 } })
-    const view = await editorView(scriptPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
-      const panel = mock.getPanel()!
-      const change = { group: 'run', field: 'name', value: 'pending' }
-      await panel.saveConfig([change], 'draft')
-      const initial = await read.mock.results[0].value
-      read.mockReturnValueOnce(refresh.promise)
-      const reading = client.refetchQueries({ queryKey: ['declarative-config'] })
-      await nextTick()
-      const saving = panel.saveConfig([change], 'commit')
-      const closing = prepareAppClose()
-      const fresh = structuredClone(initial)
-      if (conflict) fresh.data.s.run.name = 'server'
-      refresh.resolve(fresh)
-      await reading
-      expect((await saving).ok).toBe(!conflict)
-      await expect(closing).resolves.toBe(!conflict)
-      expect(write).toHaveBeenCalledTimes(conflict ? 0 : 1)
-      if (conflict) expect(panel.values.value.run.name).toBe('server')
-    } finally {
-      view.app.unmount()
-    }
+    const { panel, read } = await mountStageBlock()
+
+    const change = { group: 'run', field: 'name', value: 'pending' }
+    await panel.saveConfig([change], 'draft')
+    const initial = await read.mock.results[0].value
+    read.mockReturnValueOnce(refresh.promise)
+    const reading = refreshEditor()
+    await nextTick()
+    const saving = panel.saveConfig([change], 'commit')
+    const closing = prepareAppClose()
+    const fresh = structuredClone(initial)
+    if (conflict) fresh.data.s.run.name = 'server'
+    refresh.resolve(fresh)
+    await reading
+    expect((await saving).ok).toBe(!conflict)
+    await expect(closing).resolves.toBe(!conflict)
+    expect(write).toHaveBeenCalledTimes(conflict ? 0 : 1)
+    if (conflict) expect(panel.values.value.run.name).toBe('server')
   })
 
   it('会话面板显式提交等待异步回填，整页失败保留草稿和错误，省略阶段时整笔重试', async () => {
-    const mock = mockPanelComponent()
-    const read = mockBlockScript(stageMount)
     const write = vi
       .spyOn(axios, 'request')
       .mockResolvedValueOnce({
@@ -2053,12 +1940,11 @@ describe('Demo15 配置编辑器', () => {
         },
       })
       .mockResolvedValue({ status: 200, data: { code: 200 } })
-    const view = await editorView(scriptPath, client)
-    view.mount()
+    const { view, panel: raw, read } = await mountStageBlock()
+
     const candidates = deferred<string>()
     try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
-      const panel = usePanel(mock.getPanel()!, { checkpoint: true })
+      const panel = usePanel(raw, { checkpoint: true })
       const change = { group: 'run', field: 'name', value: '' }
       await fire(view.find('input')!, 'onUpdate:value', 'draft')
       const flush = vi.fn(
@@ -2092,23 +1978,16 @@ describe('Demo15 配置编辑器', () => {
       expect(write).toHaveBeenCalledTimes(2)
     } finally {
       candidates.resolve('1-7')
-      view.app.unmount()
     }
   })
 
   it('旧面板显式提交与整页保存重叠，冻结期间拒绝编辑，回读后只提交剩余草稿', async () => {
-    const mock = mockPanelComponent()
-    mockBlockScript(stageMount)
     const request = deferred<{ status: number; data: { code: number } }>()
     const commit = vi.spyOn(axios, 'request').mockReturnValueOnce(request.promise)
-    const write = vi
-      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
-      .mockResolvedValue({ code: 200 })
-    const view = await editorView(scriptPath, client)
-    view.mount()
+    const write = mockScriptWrite()
+    const { view, panel } = await mountStageBlock()
+
     try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
-      const panel = mock.getPanel()!
       const guard = vi.fn(() => true)
       panel.registerBeforeLeave!(guard, { checkpoint: true })
       await fire(view.find('input')!, 'onUpdate:value', 'draft')
@@ -2116,7 +1995,7 @@ describe('Demo15 配置编辑器', () => {
       const saving = panel.saveConfig([change], 'commit')
       await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce())
       expect(commit.mock.calls[0][0].data).toMatchObject({ data: { run: { name: 'new' } } })
-      window.dispatchEvent(Object.assign(new Event('keydown'), { key: 's', ctrlKey: true }))
+      pressSaveShortcut()
       expect(await panel.saveConfig([{ ...change, value: 'late' }], 'draft')).toMatchObject({
         ok: false,
         code: 'read_only',
@@ -2134,68 +2013,42 @@ describe('Demo15 配置编辑器', () => {
       expect(guard).toHaveBeenCalledOnce()
     } finally {
       request.resolve({ status: 200, data: { code: 200 } })
-      view.app.unmount()
     }
   })
 
   it('离页等待期间显式提交失败，保留表单且不自动再写一次', async () => {
-    const mock = mockPanelComponent()
-    mockBlockScript(stageMount)
     const request = deferred<{ status: number; data: { code: number; message: string } }>()
     vi.spyOn(axios, 'request').mockReturnValueOnce(request.promise)
-    const write = vi
-      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
-      .mockResolvedValue({ code: 200 })
-    const view = await editorView(scriptPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
-      const panel = mock.getPanel()!
-      const saving = panel.saveConfig([{ group: 'run', field: 'name', value: 'new' }], 'commit')
-      await nextTick()
-      expect(view.all().some(node => node.props.inert === true)).toBe(true)
-      expect(panel.busy.value).toBe(false)
-      expect(view.find('button', 'core.plugins.save')).toBeUndefined()
-      const closing = prepareAppClose()
-      request.resolve({ status: 200, data: { code: 422, message: 'Invalid' } })
-      expect((await saving).ok).toBe(false)
-      await expect(closing).resolves.toBe(false)
-      expect(write).not.toHaveBeenCalled()
-      expect(message.error).not.toHaveBeenCalled()
-      expect(panel.values.value.run.name).toBe('new')
-    } finally {
-      view.app.unmount()
-    }
+    const write = mockScriptWrite()
+    const { view, panel } = await mountStageBlock()
+
+    const saving = panel.saveConfig([{ group: 'run', field: 'name', value: 'new' }], 'commit')
+    await nextTick()
+    expect(view.all().some(node => node.props.inert === true)).toBe(true)
+    expect(panel.busy.value).toBe(false)
+    expect(view.find('button', 'core.plugins.save')).toBeUndefined()
+    const closing = prepareAppClose()
+    request.resolve({ status: 200, data: { code: 422, message: 'Invalid' } })
+    expect((await saving).ok).toBe(false)
+    await expect(closing).resolves.toBe(false)
+    expect(write).not.toHaveBeenCalled()
+    expect(message.error).not.toHaveBeenCalled()
+    expect(panel.values.value.run.name).toBe('new')
   })
 
   it.each(['normalized', 'old'])('回读失败只重读，采用规范值 %s', async normalized => {
-    const mock = mockPanelComponent()
-    const config = detail(
-      's',
-      { task: { items: 'old' } },
-      { task: [{ field: 'items', editable: true }] }
-    )
-    const response = {
-      ...config,
-      editor: { ...config.editor, frontendSurfaces: { script: wheel } },
-    }
-    const read = vi
-      .spyOn(Service, 'getScriptApiScriptsGetPost')
-      .mockResolvedValueOnce(response)
-      .mockRejectedValueOnce(new Error('offline'))
+    const { read, state: response } = mockTaskScript({ items: 'old' })
+    read.mockResolvedValueOnce(response).mockRejectedValueOnce(new Error('offline'))
     const release = deferred<ConfigUpdateOut>()
     const write = vi
       .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
       .mockImplementationOnce(() => release.promise)
-    const view = await editorView(scriptPath, client)
-    view.mount()
+    const { view, panel } = await mountPanel()
     try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
-      const panel = mock.getPanel()!
       await panel.saveConfig([{ group: 'task', field: 'items', value: 'legacy' }], 'draft')
       await view.click('core.plugins.save')
       await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
-      const notification = client.refetchQueries({ queryKey: ['declarative-config'] })
+      const notification = refreshEditor()
       await nextTick()
       expect(read).toHaveBeenCalledOnce()
       release.resolve({ code: 200 })
@@ -2215,75 +2068,41 @@ describe('Demo15 配置编辑器', () => {
       expect(view.text()).not.toContain('core.plugins.save')
     } finally {
       release.resolve({ code: 200 })
-      view.app.unmount()
     }
   })
 
   it('库存整表发生冲突时采用后台列表，保留其它编辑，下一次只提交基于新表的修改', async () => {
-    const mock = mockPanelComponent()
-    const state = detail(
-      's',
-      { task: { items: '[1,2]', enabled: false } },
-      {
-        task: [
-          { field: 'items', editable: true },
-          { field: 'enabled', editable: true },
-        ],
-      }
+    const { read, state } = mockTaskScript({ items: '[1,2]', enabled: false })
+    const write = mockScriptWrite()
+    const { view, panel: raw } = await mountPanel()
+    const panel = usePanel(raw, { checkpoint: true })
+    await panel.saveConfig([{ group: 'task', field: 'items', value: '[1]' }], panel.editPhase)
+    expect(read).toHaveBeenCalledOnce()
+    const update = deferred<ScriptResponse>()
+    read.mockImplementationOnce(() => update.promise)
+    const refreshing = refreshEditor()
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    await nextTick()
+    expect(panel.busy.value).toBe(false)
+    await panel.saveConfig([{ group: 'task', field: 'enabled', value: true }], panel.editPhase)
+    expect(panel.values.value.task?.enabled).toBe(true)
+    expect(write).not.toHaveBeenCalled()
+    state.data.s!.task!.items = '[1,2,3]'
+    update.resolve(state)
+    await refreshing
+    await vi.waitFor(() =>
+      expect(panel.values.value.task).toEqual({ items: '[1,2,3]', enabled: true })
     )
-    const read = vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockImplementation(
-      () =>
-        new CancelablePromise(resolve =>
-          resolve(
-            structuredClone({
-              ...state,
-              editor: { ...state.editor, frontendSurfaces: { script: wheel } },
-            })
-          )
-        )
-    )
-    const warn = vi.mocked(message.warning)
-    const write = vi
-      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
-      .mockResolvedValue({ code: 200 })
-    const view = await editorView(scriptPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
-      const panel = usePanel(mock.getPanel()!, { checkpoint: true })
-      await panel.saveConfig([{ group: 'task', field: 'items', value: '[1]' }], panel.editPhase)
-      expect(read).toHaveBeenCalledOnce()
-      const update = deferred<Awaited<ReturnType<typeof Service.getScriptApiScriptsGetPost>>>()
-      read.mockImplementationOnce(() => update.promise)
-      const refreshing = client.refetchQueries({ queryKey: ['declarative-config'] })
-      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
-      await nextTick()
-      expect(panel.busy.value).toBe(false)
-      await panel.saveConfig([{ group: 'task', field: 'enabled', value: true }], panel.editPhase)
-      expect(panel.values.value.task?.enabled).toBe(true)
-      expect(write).not.toHaveBeenCalled()
-      state.data.s!.task!.items = '[1,2,3]'
-      update.resolve({
-        ...state,
-        editor: { ...state.editor, frontendSurfaces: { script: wheel } },
+    expect(message.warning).toHaveBeenCalledOnce()
+    await panel.saveConfig([{ group: 'task', field: 'items', value: '[1,3]' }], panel.editPhase)
+    state.data.s!.task = { items: '[1,3]', enabled: true }
+    await view.click('core.plugins.save')
+    await vi.waitFor(() =>
+      expect(write).toHaveBeenCalledExactlyOnceWith({
+        scriptId: 's',
+        data: { task: { items: '[1,3]', enabled: true } },
       })
-      await refreshing
-      await vi.waitFor(() =>
-        expect(panel.values.value.task).toEqual({ items: '[1,2,3]', enabled: true })
-      )
-      expect(warn).toHaveBeenCalledOnce()
-      await panel.saveConfig([{ group: 'task', field: 'items', value: '[1,3]' }], panel.editPhase)
-      state.data.s!.task = { items: '[1,3]', enabled: true }
-      await view.click('core.plugins.save')
-      await vi.waitFor(() =>
-        expect(write).toHaveBeenCalledExactlyOnceWith({
-          scriptId: 's',
-          data: { task: { items: '[1,3]', enabled: true } },
-        })
-      )
-    } finally {
-      view.app.unmount()
-    }
+    )
   })
 
   it('关窗等待插件保存并执行守卫，取消可销毁草稿确认，卸载后注销', async () => {

@@ -130,6 +130,7 @@ export function useDeclarativeConfigEditor(
         }
   )
   const saveError = shallowRef<{ message: string; fields?: Set<string> }>()
+  const fieldKey = ({ group, field }: SettingsChange) => `${group}.${field}`
   const creatingUser = ref(false)
   const optionsInvalid = ref(false)
   const { addUser } = useUserApi()
@@ -214,13 +215,10 @@ export function useDeclarativeConfigEditor(
     if (!saveError.value) return
     // 局部提交被撤销或已重试成功时，不能把失败状态留给无关草稿。
     const { fields } = saveError.value
-    if (
-      uid !== previous ||
-      !changes.length ||
-      (fields && !changes.some(({ group, field }) => fields.has(group + '.' + field)))
-    ) {
-      saveError.value = undefined
-    }
+    const stillDirty = fields
+      ? changes.some(item => fields.has(fieldKey(item)))
+      : changes.length > 0
+    if (uid !== previous || !stillDirty) saveError.value = undefined
   })
   const surface = computed(() => context.value?.frontendSurfaces?.[target.value.mode])
   const wheel = computed(() => compatibleWheel(surface.value))
@@ -356,7 +354,7 @@ export function useDeclarativeConfigEditor(
   )
   // 回读期间可发起保存。Checkpoint 等回读完成后再检查权限和差量。
   const canRequestSave = computed(() => canEdit.value && !draft.review.size)
-  const canWrite = computed(() => canRequestSave.value && !detail.isFetching.value)
+  const canWriteNow = () => canRequestSave.value && !detail.isFetching.value
   const invalidOptions = computed(() =>
     context.value?.blocks != null ? blockOptions.optionsInvalid.value : optionsInvalid.value
   )
@@ -580,20 +578,26 @@ export function useDeclarativeConfigEditor(
     )
   }
 
+  // 切换目标或替换配置后，不再沿用旧会话。
+  function captureSession() {
+    const selected = target.value
+    const uid = configUid.value
+    return () => isCurrent(selected) && configUid.value === uid
+  }
+
   const restoreApi = {
     ...backupApi,
     async restore(...args: Parameters<typeof backupApi.restore>) {
       if (exclusive.value || pendingLeave || busy.value)
         throw new Error(t('core.edit.configLocked'))
-      const selected = target.value
-      const uid = configUid.value
+      const sameSession = captureSession()
       // 结算临时编辑，但不提交用户即将用备份替换的草稿。
       if (!(await startCheckpoint('restore'))?.ok) return
       // 从发送恢复请求到回读完成都不允许旧草稿提交。拒绝或要求二次确认时保留草稿。
       replacingDraft.value = true
       try {
         const response = await backupApi.restore(...args)
-        if (response.code === 200 && isCurrent(selected) && configUid.value === uid) {
+        if (response.code === 200 && sameSession()) {
           draft.discard()
           await detail.refetch()
         }
@@ -619,10 +623,6 @@ export function useDeclarativeConfigEditor(
     await detail.refetch({ cancelRefetch: false })
   }
 
-  type Submission =
-    | { kind: 'commit'; activation?: PluginUiActivation; changes: PluginUiChange[] }
-    | { kind: 'checkpoint'; activation?: PluginUiActivation; valid: () => boolean }
-
   // 校验、等待回读、实际写入都在同一队列项内。先记录失败，再放行等待队列的保存或离页。
   function enqueueCommit(run: () => Promise<PluginUiSaveResult>) {
     return saveQueue.enqueue(async () => {
@@ -636,36 +636,23 @@ export function useDeclarativeConfigEditor(
     })
   }
 
-  // 旧面板的字段提交已在写队列中。整页提交只在收齐草稿后入队一次。
-  async function submitFields(request: Submission): Promise<PluginUiSaveResult | undefined> {
+  async function submitPage(
+    activation: PluginUiActivation | undefined,
+    valid: () => boolean
+  ): Promise<CheckpointResult> {
+    saving.value = true
     try {
-      if (request.kind === 'commit') {
-        for (const { group, field, value } of request.changes) draft.update(group, field, value)
-      }
-      saving.value = true
-      if (request.kind === 'checkpoint') {
-        if (detail.isFetching.value) await detail.refetch({ cancelRefetch: false })
-        if (!request.valid()) return
-      }
-      const fields =
-        request.kind === 'checkpoint'
-          ? draft.changes.value
-          : draft.changes.value.filter(({ group, field }) =>
-              request.changes.some(change => change.group === group && change.field === field)
-            )
+      if (detail.isFetching.value) await detail.refetch({ cancelRefetch: false })
+      if (!valid()) return
+      const fields = draft.changes.value
       if (!fields.length) return { ok: true }
-      if (request.kind === 'commit') return await persist(request, fields)
-      if (!canWrite.value || !canSubmit.value) return readOnly()
+      // 入队时给出不可写原因。排队期间权限或配置变化时，取消旧提交。
+      const writable = () => canSave.value && !detail.isFetching.value
+      if (!writable()) return readOnly()
       const revision = configRevision.value
       return await saveQueue.enqueue(async () => {
-        if (
-          !request.valid() ||
-          configRevision.value !== revision ||
-          !canWrite.value ||
-          !canSave.value
-        )
-          return
-        return persist(request, fields)
+        if (!valid() || configRevision.value !== revision || !writable()) return
+        return persist(activation, fields, 'page')
       })
     } finally {
       saving.value = false
@@ -673,10 +660,10 @@ export function useDeclarativeConfigEditor(
   }
 
   async function persist(
-    request: Submission,
-    fields: SettingsChange[]
+    activation: PluginUiActivation | undefined,
+    fields: SettingsChange[],
+    scope: 'page' | 'partial'
   ): Promise<PluginUiSaveResult> {
-    const { activation } = request
     const data = draft.snapshot(fields)
     const selected = target.value
     // 绑定始终成对提交。只读的不可用原因由后端根据 ID 处理。
@@ -701,7 +688,7 @@ export function useDeclarativeConfigEditor(
         queryKey: selected.mode === 'plan' ? ['config', 'plans'] : ['config', 'script-list'],
       })
       if (isCurrent(selected)) {
-        if (request.kind === 'checkpoint') saveError.value = undefined
+        if (scope === 'page') saveError.value = undefined
         draft.commit(data, fields)
         awaitingReadback = true
         // 只标记本次主动发起的回读，已有请求或被替换的请求不归这次保存。
@@ -726,21 +713,17 @@ export function useDeclarativeConfigEditor(
       return { ok: true }
     } catch (error) {
       const text = apiErrorMessage(error, t('core.plugins.saveFailed'))
-      const fieldErrors = error instanceof ApiResponseError ? error.fieldErrors : undefined
+      const { code, fieldErrors } = error instanceof ApiResponseError ? error : {}
       if (isCurrent(selected)) {
-        draft.saveFailed(error, request.kind === 'commit' ? fields : undefined)
+        draft.saveFailed(error, scope === 'partial' ? fields : undefined)
         // 字段错误随用户修正逐项清除。无字段信息的失败保留原因，直至重试或放弃。
         if (!fieldErrors || !Object.keys(fieldErrors).length) {
           saveError.value = {
             message: text,
-            fields:
-              request.kind === 'commit'
-                ? new Set(fields.map(({ group, field }) => group + '.' + field))
-                : undefined,
+            fields: scope === 'partial' ? new Set(fields.map(fieldKey)) : undefined,
           }
-        } else if (request.kind === 'checkpoint') saveError.value = undefined
+        } else if (scope === 'page') saveError.value = undefined
       }
-      const code = error instanceof ApiResponseError ? error.code : undefined
       return {
         ok: false,
         code: code === undefined ? 'save_failed' : String(code),
@@ -788,15 +771,13 @@ export function useDeclarativeConfigEditor(
         result?.ok ? startCheckpoint('leave', undefined, signal, 'leave') : undefined
       )
     }
-    const selected = target.value
-    const uid = configUid.value
+    const sameSession = captureSession()
     const before = invalidations
     const panels = [...pluginLeaveGuards]
     const valid = () =>
       !disposed &&
       !signal?.aborted &&
-      isCurrent(selected) &&
-      uid === configUid.value &&
+      sameSession() &&
       before === invalidations &&
       panels.every(guard => pluginLeaveGuards.has(guard))
 
@@ -813,34 +794,33 @@ export function useDeclarativeConfigEditor(
     return result
 
     async function submit(): Promise<CheckpointResult> {
-      // 仅等待本编辑器的提交。真正写入时仍由全局队列保证顺序。
-      await until(saveQueue.isSaving).toBe(false)
+      // 离页和关窗还要等旧面板独立入队的游戏绑定。普通保存只等本编辑器。
+      const waitForWrites =
+        reason === 'leave' ? saveQueue.waitForIdle : () => until(saveQueue.isSaving).toBe(false)
+      await waitForWrites()
       if (!valid() || creatingUser.value || runningKey.value) return
       // 主动取消保持静默。守卫超时或异常由捕获它的一层提示。
       if (!(await runPanelGuards(scope, signal))) return
       await nextTick()
-      // 异步守卫执行期间，面板先前发起的显式提交可能刚进入写入阶段。
-      if (saveQueue.isSaving.value) await until(saveQueue.isSaving).toBe(false)
+      // 守卫结算输入时可能有新的写入入队。
+      await waitForWrites()
       if (!valid()) return
       if (reason === 'restore' || (!draft.dirtyCount.value && !detail.isFetching.value))
         return { ok: true }
-      const result = await submitFields({ kind: 'checkpoint', activation, valid })
+      const result = await submitPage(activation, valid)
       return valid() ? result : undefined
     }
   }
 
   async function readyForAction(activation?: PluginUiActivation, signal?: AbortSignal) {
-    if (pendingLeave || disposed || signal?.aborted) return false
-    const selected = target.value
-    const uid = configUid.value
+    const cancelled = () => !!pendingLeave || disposed || signal?.aborted
+    if (cancelled()) return false
+    const sameSession = captureSession()
     return (
       (await save(activation, signal)) &&
-      !pendingLeave &&
-      !disposed &&
-      !signal?.aborted &&
-      isCurrent(selected) &&
-      uid === configUid.value &&
-      canWrite.value &&
+      !cancelled() &&
+      sameSession() &&
+      canWriteNow() &&
       !draft.dirtyCount.value
     )
   }
@@ -884,21 +864,31 @@ export function useDeclarativeConfigEditor(
     checkpointSignal?: AbortSignal
   ): Promise<PluginUiSaveResult> {
     if (saving.value || !canEdit.value) return readOnly()
-    if (commit && !checkpointSignal) {
-      if (!canWrite.value) return readOnly()
-      return (await submitFields({ kind: 'commit', activation, changes })) ?? readOnly()
-    }
+    if (commit && !checkpointSignal && !canWriteNow()) return readOnly()
     if (checkpointSignal && (pendingLeave || checkpoint.value || checkpointSignal.aborted))
       return readOnly()
     for (const { group, field, value } of changes) draft.update(group, field, value)
-    if (!checkpointSignal) return { ok: true }
-    return (
-      (await startCheckpoint('save', activation, checkpointSignal)) ?? {
-        ok: false,
-        code: 'cancelled',
-        message: t('core.plugins.saveFailed'),
-      }
-    )
+    if (checkpointSignal) {
+      return (
+        (await startCheckpoint('save', activation, checkpointSignal)) ?? {
+          ok: false,
+          code: 'cancelled',
+          message: t('core.plugins.saveFailed'),
+        }
+      )
+    }
+    if (!commit) return { ok: true }
+
+    // 旧面板的提交已经在队列里，只写本次指定且有改动的字段。
+    saving.value = true
+    try {
+      const fields = draft.changes.value.filter(({ group, field }) =>
+        changes.some(change => change.group === group && change.field === field)
+      )
+      return fields.length ? await persist(activation, fields, 'partial') : { ok: true }
+    } finally {
+      saving.value = false
+    }
   }
 
   function wheelEditor(
