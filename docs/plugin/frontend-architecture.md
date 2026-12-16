@@ -126,6 +126,31 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 2. 写操作走队列，**禁止** `if (working) return` 布尔锁（会吞并发保存与 `onConfigReloaded`）。重载独立于写锁并带版本号防乱序。
 3. 后端面板鉴权须校验请求的 `pageId` 已绑定到当前配置。编辑器内的面走 `Plugin.resolve_frontend_surfaces(entry)`（以 `binding.surface` 为键）；独立子页（`binding.surface == "extra"`）走 `Plugin.resolve_extra_frontend_pages(entry)`（以 `binding.page` 为键）；`frontend_block_pages()` 仅用于旧 `ui_blocks` 兼容路径。
 
+### 4.4 面板业务事件
+
+插件通过 `await self.ws_relay.emit("update.progress", payload, target=entry)` 向本次启用的面板发送展示数据。`payload` 是 JSON 对象，事件名由插件定义。绑定目标时，传入所属插件当前生效的配置对象，只有绑定同一配置 UID 的面板能收到。省略 `target` 时，订阅该事件的本插件面板都能收到。
+
+```ts
+const panel = usePanel(props.panel)
+const off = panel.onEvent<{ percent: number }>('update.progress', data => {
+  percent.value = data.percent
+})
+onUnmounted(off)
+```
+
+`onEvent` 精确匹配事件名，返回可重复执行的注销函数。宿主在目标切换、停用、重载和面板卸载时清理旧监听。面板不能指定其他插件。跨插件协作使用服务。
+
+`plugin.event` 通过现有 WS 和已授权的 Web 观察流分发。只传允许向界面公开的展示数据，不传凭据、原始日志或完整配置。返回值反映主连接发送结果。事件没有回执或重放，需要恢复的业务状态请保留快照。先订阅，再读取当前快照，重连后通过回读恢复。高频进度由插件合并发送，必要时用自己的序号处理乱序。需要全局通知时继续使用 `plugin.message`。
+
+### 4.5 游戏管理面板
+
+只有登记游戏类型的插件能声明 `game` 挂载位。在 `ui/manifest.json` 的 `bindings` 中添加 `{"surface":"game","page":"maintenance"}`，并在 `pages` 声明对应的 `panelApi: 2` 入口。页面 ID 由插件命名。
+
+- 游戏操作位于设备列表与游戏配置之间。按钮来自 `action` 中可见的触发器，已有固定位置或 `action_ref` 绑定的操作只展示一次。`game.config.action.label` 提供分组标题，`action.<字段>.confirm` 提供二次确认文案，`.tip` 提供补充说明。
+- 面板挂载在操作按钮下方。`panel.target.configUid` 指向当前游戏。使用 `GamePanelContext<T>` 读取 `panel.values.value.ui.maintenance` 的只读快照，`T` 由插件定义。快照变化时通过 `onConfigReloaded` 回读。操作使用 `panel.runAction('action', field)`，复用按钮确认及触发器权限校验。面板失败时通用按钮仍然可用。
+- `GameEntry.ui.tag` 是可选虚拟字段。覆写带 `@virtual_field("ui.tag")` 的 `compute_tag`，返回 `TagItem` 或 `None`。文本可直接显示，也可以填写插件自身的完整 i18n 词条键。操作中、异常、待恢复和使用中优先显示。
+- 额外配置分组接在 `info` 后面，按声明顺序独立保存和取消。新建游戏仍使用 `info` 模板，新建模拟器实例使用 `creation`。
+
 ---
 
 ## 5. 两层零件、准入、组件裁定、命名与目录

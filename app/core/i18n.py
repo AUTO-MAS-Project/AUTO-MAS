@@ -98,6 +98,7 @@ class PluginResourceManager:
         plan_type: str | None,
         gate: CallGate,
         block_pages: set[str],
+        game: bool = False,
     ) -> MountedFrontend | None:
         """从同一已登记包读取本次启用的 UI 快照，由 HTTP 挂载持有到停用。"""
         from app.plugin.frontend import MountedFrontend
@@ -112,6 +113,7 @@ class PluginResourceManager:
             plan_type=plan_type,
             gate=gate,
             block_pages=block_pages,
+            game=game,
         )
 
     def set_plugin_sources(self, sources: dict[str, Path]) -> None:

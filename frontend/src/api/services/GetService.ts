@@ -2,9 +2,10 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { ActiveTriggersOut } from '../models/ActiveTriggersOut';
 import type { ADBScreenshotIn } from '../models/ADBScreenshotIn';
 import type { ADBScreenshotOut } from '../models/ADBScreenshotOut';
+import type { BackgroundTaskIn } from '../models/BackgroundTaskIn';
+import type { BackgroundTaskOut } from '../models/BackgroundTaskOut';
 import type { BlueArchiveActivityIn } from '../models/BlueArchiveActivityIn';
 import type { CheckImageAllIn } from '../models/CheckImageAllIn';
 import type { CheckImageAnyIn } from '../models/CheckImageAnyIn';
@@ -82,8 +83,6 @@ import type { TaskStatusOut } from '../models/TaskStatusOut';
 import type { TimeSetGetIn } from '../models/TimeSetGetIn';
 import type { TimeSetGetOut } from '../models/TimeSetGetOut';
 import type { ToolsGetOut } from '../models/ToolsGetOut';
-import type { TriggerResultIn } from '../models/TriggerResultIn';
-import type { TriggerResultOut } from '../models/TriggerResultOut';
 import type { UniversalPlanStateIn } from '../models/UniversalPlanStateIn';
 import type { UniversalPlanStateOut } from '../models/UniversalPlanStateOut';
 import type { UserConfigDirIn } from '../models/UserConfigDirIn';
@@ -220,30 +219,18 @@ export class GetService {
         });
     }
     /**
-     * Get Active Config Triggers
-     * 读取当前占用的配置触发器字段。
-     * @returns ActiveTriggersOut Successful Response
-     * @throws ApiError
-     */
-    public static getActiveConfigTriggersApiConfigTriggersActiveGet(): CancelablePromise<ActiveTriggersOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/config/triggers/active',
-        });
-    }
-    /**
-     * Get Config Trigger Result
+     * Get Background Task
      * 读取任务执行状态和近期终态。
      * @param requestBody
-     * @returns TriggerResultOut Successful Response
+     * @returns BackgroundTaskOut Successful Response
      * @throws ApiError
      */
-    public static getConfigTriggerResultApiConfigTriggersResultPost(
-        requestBody: TriggerResultIn,
-    ): CancelablePromise<TriggerResultOut> {
+    public static getBackgroundTaskApiBackgroundTasksGetPost(
+        requestBody: BackgroundTaskIn,
+    ): CancelablePromise<BackgroundTaskOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/config/triggers/result',
+            url: '/api/background_tasks/get',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

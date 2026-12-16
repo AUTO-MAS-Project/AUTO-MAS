@@ -5,14 +5,18 @@ from typing import Annotated
 import pytest
 from pydantic import Field
 
-from app.api.games import GameGetIn, get_games
+from app.api.games import GameGetIn, game_types, get_games
 from app.config import ConfigCollection, UiVisibility, config_manager, ui
-from app.core import Config
+from app.core import Config, Plugin
 from app.core.game_manager import _GameManager
 from app.models.config.managed_emulator import (
     ManagedEmulatorDevice,
     ManagedEmulatorEntry,
 )
+from app.models.config.plugin import PluginRecord
+from app.plugin.base.game import GameAdapterPlugin, GameTypeDecl
+from app.plugin.calls import CallGate
+from app.plugin.frontend import MountedFrontend
 from tests.support.emulator import ProbeControl
 
 
@@ -27,6 +31,41 @@ class HiddenGuardGame(ManagedEmulatorEntry):
 
 def fields(hints):
     return {hint["field"] for hint in hints["action"]}
+
+
+@pytest.mark.asyncio
+async def test_game_type_exposes_only_new_target_info(isolated_app_paths, monkeypatch):
+    """新建模板取自插件冷态配置，使用与编辑相同的显隐、默认值和字段约束。"""
+
+    async def search():
+        raise AssertionError("查询模板不应发起设备发现")
+
+    class Adapter(GameAdapterPlugin):
+        game_type_key = "probe"
+        decl = GameTypeDecl(
+            HiddenGuardGame, ManagedEmulatorDevice, ProbeControl, search
+        )
+
+    record = PluginRecord.build(info={"plugin_name": "other_name"})
+    await record.activate()
+    record._plugin_cls = Adapter
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    monkeypatch.setattr(Plugin, "game_types", {record.uid: Adapter.decl})
+    monkeypatch.setattr(
+        Config, "plugin_registry", ConfigCollection.build([PluginRecord])
+    )
+
+    (item,) = (await game_types()).data
+    assert (item.type, item.pluginName) == ("probe", "other_name")
+    assert item.defaults["max_wait_time"] == 300
+    assert item.defaults["path"] is None
+    assert not {"config_guard", "baselines", "boss_key", "type"} & item.defaults.keys()
+    assert item.hints == HiddenGuardGame()._get_ui_hints()["info"]
+    hints = {hint["field"]: hint for hint in item.hints}
+    assert hints["path"]["path_kind"] == "file"
+    assert hints["path"]["span"] == 24
+    assert hints["max_wait_time"]["min"] == 1
+    assert not {"config_guard", "baselines", "boss_key", "type"} & hints.keys()
 
 
 @pytest.mark.asyncio
@@ -144,3 +183,57 @@ async def test_device_extension_uses_config_snapshot_and_readonly_hints(
             json={"gameId": str(uid), "data": {"ui": {"in_use": True}}},
         )
         assert rejected.json()["code"] == 409
+
+
+@pytest.mark.asyncio
+async def test_game_panel_binding_is_limited_to_live_game(
+    isolated_app_paths, tmp_path, monkeypatch
+):
+    import json
+
+    async def search():
+        return []
+
+    games = ConfigCollection.build([HiddenGuardGame])
+    monkeypatch.setattr(Config, "GameConfig", games)
+    await games.activate()
+    uid = games.add(HiddenGuardGame)
+    await games.commit()
+    game = games[uid]
+    record = PluginRecord.build(info={"plugin_name": "test_game"})
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    (ui / "panel.js").write_text("void 0")
+    (ui / "manifest.json").write_text(
+        json.dumps(
+            {
+                "manifestVersion": 1,
+                "pages": {"details": {"web": {"entry": "panel.js", "panelApi": 2}}},
+                "bindings": [{"surface": "game", "page": "details"}],
+            }
+        )
+    )
+    frontend = MountedFrontend.load(
+        tmp_path, "test_game", None, None, CallGate(), game=True
+    )
+    other = MountedFrontend.load(tmp_path, "test_game", None, None, CallGate())
+    assert frontend is not None and frontend.bindings[0].surface == "game"
+    assert other is not None and not other.bindings and other.diagnostics
+    monkeypatch.setattr(Config, "plugin_registry", {record.uid: record})
+    monkeypatch.setattr(
+        Plugin,
+        "game_types",
+        {
+            record.uid: GameTypeDecl(
+                HiddenGuardGame, ManagedEmulatorDevice, ProbeControl, search
+            )
+        },
+    )
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    monkeypatch.setattr(Plugin, "mounted_frontend", lambda _: frontend)
+    assert [
+        (name, binding.page) for name, _, binding in Plugin.frontend_bindings(game)
+    ] == [("test_game", "details")]
+    assert not list(Plugin.frontend_bindings(game.model_copy()))
+    assert not list(Plugin.frontend_bindings(ManagedEmulatorDevice()))
+    assert game.compute_tag() is None

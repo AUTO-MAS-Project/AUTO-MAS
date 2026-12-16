@@ -2,10 +2,6 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type ActiveTriggerField = {
-    configUid: string;
-    group: string;
-    field: string;
+export type BackgroundTaskIn = {
     taskId: string;
-    cancelling: boolean;
 };

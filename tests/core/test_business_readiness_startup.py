@@ -430,6 +430,13 @@ asyncio.run(main(run))
 """
     run_startup(tmp_path, body, managed=True, managed_site=site)
 
+    # 启动进程已退出，预检仍须能从注册表认出 games.yaml 用的配置类名。
+    from app.plugin.runtime.registry_read import registry_infos
+
+    records = registry_infos(tmp_path / "config/plugin_registry.yaml")
+    general = next(r for r in records if r["plugin_name"] == "general_emulator_adapter")
+    assert general["config_types"] == {"game": "GeneralEmulatorAdapterGame"}
+
 
 def test_user_disabled_game_adapter_is_reported_disabled(tmp_path):
     """用户自己停用了配置仍在引用的适配器：不替用户启用，按 disabled 报告，配置不变。"""

@@ -999,6 +999,7 @@ class _PluginManager:
                 plan_type=decl.plan_type.__name__ if decl and decl.plan_type else None,
                 gate=gate,
                 block_pages=block_pages,
+                game=record.uid in self.game_types,
             )
             if routes or plugin.api_router is not None or frontend is not None:
                 self.http.mount(
@@ -1012,6 +1013,8 @@ class _PluginManager:
                     "script": plugin.script_type.__name__,
                     **({"plan": plugin.plan_type.__name__} if plugin.plan_type else {}),
                 }
+            elif isinstance(plugin, GameAdapterPlugin):
+                record.info.config_types = {"game": plugin.game_class.__name__}
             record.info.enabled = True
             record.info.auto_registered = False
             record.info.last_error = ""
@@ -1803,6 +1806,29 @@ class _PluginManager:
             return mount.frontend
         return None
 
+    def panel_event_activation(
+        self, name: str, relay: PluginWsRelay, target: ConfigEntry | None
+    ) -> str | None:
+        """同名插件重载后，旧实例的中继不能借用新面板的启用标识。"""
+        from app.core.config import Config
+
+        record = Config.plugin_registry.by_name(name)
+        if (
+            record is None
+            or record._plugin is None
+            or record._plugin.ws_relay is not relay
+        ):
+            return None
+        frontend = self.mounted_frontend(record)
+        if frontend is None:
+            return None
+        if target is not None and (
+            self.trigger_owner(target) != record.uid
+            or config_manager.trigger_target(target.uid) is not target
+        ):
+            raise ValueError("事件目标不属于当前插件或配置已失效")
+        return frontend.activation_id
+
     def _frontend_target(
         self, entry: ConfigEntry
     ) -> tuple[str, MountedFrontend, tuple[str, ...]] | None:
@@ -1819,6 +1845,13 @@ class _PluginManager:
         parent = entry.parent
         if entry is record._config:
             surfaces = ("settings", "notification")
+        elif (
+            parent is Config.GameConfig
+            and (game := self.game_types.get(owner)) is not None
+            and type(entry) is game.game_class
+            and Config.GameConfig.get(entry.uid) is entry
+        ):
+            surfaces = ("game",)
         elif decl is None:
             return None
         elif parent is Config.PlanConfig and type(entry) is decl.plan_type:

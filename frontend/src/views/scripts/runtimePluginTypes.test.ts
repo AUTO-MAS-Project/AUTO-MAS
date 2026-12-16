@@ -246,10 +246,6 @@ describe('运行时专项', () => {
       index: [],
       data: { first: {} },
     })
-    vi.spyOn(Service, 'getActiveConfigTriggersApiConfigTriggersActiveGet').mockResolvedValue({
-      code: 200,
-      data: [],
-    })
     const write = vi
       .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
       .mockResolvedValueOnce({

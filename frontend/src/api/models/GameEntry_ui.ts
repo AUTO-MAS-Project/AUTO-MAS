@@ -3,6 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { JsonValue } from './JsonValue';
+import type { TagItem } from './TagItem';
 import type { UiHintsMap } from './UiHintsMap';
 import type { UiSection } from './UiSection';
 import type { UiStep } from './UiStep';
@@ -12,6 +13,7 @@ export type GameEntry_ui = {
     readonly tables?: (UiTablesList | null);
     readonly steps?: (Array<UiStep> | null);
     readonly sections?: (Record<string, UiSection> | null);
+    readonly tag?: (TagItem | null);
     /**
      * 游戏是否正在使用
      */

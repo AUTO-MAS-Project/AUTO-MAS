@@ -93,13 +93,13 @@ async def test_game_cancel_respects_operation_protection(field, interruptible):
         )
         if not interruptible:
             assert not await background.get_group("config-triggers").drain(0.1)
-            assert dispatcher.trigger_result(task).state == "cancelling"
+            assert background.public_result(task).state == "cancelling"
             assert game.actions_busy
             assert existing_process.poll() is None
             release.set()
         assert await background.get_group("config-triggers").drain(0.5)
-        assert dispatcher.trigger_result(task).state == "cancelled"
-        assert not dispatcher.active_triggers()
+        assert background.public_result(task).state == "cancelled"
+        assert not dispatcher.active_trigger_count
         assert not game.actions_busy
         assert getattr(target.action, field) is None
         assert existing_process.poll() is None

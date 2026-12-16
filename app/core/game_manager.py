@@ -258,6 +258,15 @@ class _GameManager:
             .model_dump(exclude_unset=True)
         )
         candidate = type(entry).model_validate(payload)
+        # 纯触发器命令须允许复用或取消正在执行的任务，普通配置仍走安装写锁。
+        if payload and all(
+            isinstance(values, dict)
+            and values
+            and all((group, field) in entry._cfg_trigger_specs for field in values)
+            for group, values in payload.items()
+        ):
+            await entry.update(candidate)
+            return
         if (
             data.get("info", {}).get("path")
             and getattr(candidate.info, "path", None) is None
@@ -342,7 +351,7 @@ class _GameManager:
                 await entry.unlock(ticket)
         return replacement
 
-    async def close_devices(self, *, game_type_key: str | None = None) -> None:
+    async def close_devices(self) -> None:
         from app.core import Config
 
         async def close_installation(control: EmulatorControl) -> None:
@@ -370,9 +379,6 @@ class _GameManager:
                 close_installation(entry._control)
                 for entry in Config.GameConfig.values()
                 if isinstance(entry._control, EmulatorControl)
-                and (
-                    game_type_key is None or self.game_type_key(entry) == game_type_key
-                )
             )
         )
 
