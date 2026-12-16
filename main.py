@@ -458,6 +458,11 @@ def main():
                 if failure is not None:
                     warnings.append(failure)
 
+            async def start_startup_mute() -> None:
+                from app.core import StartupMute
+
+                await StartupMute.apply()
+
             async def start_desktop_guard() -> None:
                 from app.core import DesktopGuard
 
@@ -467,11 +472,6 @@ def main():
 
                 # 每个纳管的根目录跑一次 modavd update status（不联网），上次换上被打断的再 recover
                 await GameManager.startup_maintenance()
-
-            async def start_startup_mute() -> None:
-                from app.core import StartupMute
-
-                await StartupMute.apply()
 
             app.state.background_status = "running"
             try:
@@ -568,12 +568,12 @@ def main():
                 await run_optional_step("桌面显示输出守卫", start_desktop_guard)
                 # 要在主定时器之前：定时器可能马上拉起实例，而 sdk\emulator 可能正停在换到一半
                 await run_optional_step("ModAVD 更新恢复", init_avd_update)
-                # 在主定时器之前：定时器可能立刻拉起实例，静音应覆盖首个任务。
-                await run_optional_step("启动静音", start_startup_mute)
 
                 async def start_main_timer() -> None:
                     await MainTimer.start()
 
+                # 仍在主定时器启动之前（上面只是定义）：定时器可能立刻拉起实例，静音应覆盖首个任务。
+                await run_optional_step("启动静音", start_startup_mute)
                 timer_error = await run_step("主业务定时器", start_main_timer)
                 startup_mark("后端/主定时器启动结束")
 
