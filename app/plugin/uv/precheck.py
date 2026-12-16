@@ -243,72 +243,90 @@ def _resolution_cache_key(
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _write_install_requirements(resolved: Path) -> Path:
+    """把锁定行改写为等值范围，避免 uv 把精确 pin 当作已撤回版本的豁免。
+
+    缓存命中会跳过 ``uv pip compile``；安装阶段仍需由 uv 按当前索引重新核对
+    版本可用性，因此统一把 ``==`` 改成等值的 ``>=,<=`` 再交给 ``pip install``。
+    """
+    lines: list[str] = []
+    for line in resolved.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "-")):
+            lines.append(line)
+            continue
+        try:
+            requirement = Requirement(stripped)
+        except InvalidRequirement:
+            lines.append(line)
+            continue
+        requirement.specifier = without_yanked_pin_exemption(requirement.specifier)
+        lines.append(str(requirement))
+    install_file = resolved.with_name(f"{resolved.stem}.install.txt")
+    install_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return install_file
+
+
 async def _install_resolved(
     resolved: Path,
     destination: Path,
     *,
-    first_mirror: str | None,
+    mirror: str,
     only_binary: bool,
-) -> tuple[bool, list[str]]:
-    """把已求出的锁定依赖安装到目标目录，按镜像顺序重试并记录成功镜像。"""
-    ordered = list(candidates())
-    if first_mirror is not None:
-        ordered = [first_mirror, *(m for m in ordered if m != first_mirror)]
-    timed_out: list[str] = []
-    for mirror in ordered:
+) -> tuple[bool, bool]:
+    """用指定镜像把已求出的锁定依赖安装到目标目录，返回 (成功, 是否超时)。"""
+    requirements = _write_install_requirements(resolved)
+    shutil.rmtree(destination, ignore_errors=True)
+    destination.mkdir(parents=True, exist_ok=True)
+    try:
+        result = await ProcessRunner.run_process(
+            ensure(),
+            "pip",
+            "install",
+            "--python",
+            sys.executable,
+            "--target",
+            str(destination),
+            "--no-deps",
+            *(("--only-binary", ":all:") if only_binary else ()),
+            "--requirements",
+            str(requirements),
+            "--index-url",
+            mirror,
+            "--prerelease",
+            "allow",
+            timeout=600,
+            kill_tree_on_cancel=True,
+        )
+    except TimeoutError:
+        logger.warning("插件依赖安装超时（{}），换下一个镜像", mirror)
         shutil.rmtree(destination, ignore_errors=True)
-        destination.mkdir(parents=True, exist_ok=True)
-        try:
-            result = await ProcessRunner.run_process(
-                ensure(),
-                "pip",
-                "install",
-                "--python",
-                sys.executable,
-                "--target",
-                str(destination),
-                "--no-deps",
-                *(("--only-binary", ":all:") if only_binary else ()),
-                "--requirements",
-                str(resolved),
-                "--index-url",
-                mirror,
-                "--prerelease",
-                "allow",
-                timeout=600,
-                kill_tree_on_cancel=True,
-            )
-        except TimeoutError:
-            logger.warning("插件依赖安装超时（{}），换下一个镜像", mirror)
-            shutil.rmtree(destination, ignore_errors=True)
-            timed_out.append(mirror)
+        return False, True
+    if result.returncode != 0:
+        logger.warning(
+            "插件依赖安装失败（{}）：{}",
+            mirror,
+            str(result.stderr or result.stdout or "")[-2000:],
+        )
+        return False, False
+    installed = {
+        name: dist.version
+        for dist in importlib_metadata.distributions(path=[str(destination)])
+        if (name := _distribution_name(dist)) is not None
+    }
+    for line in resolved.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
             continue
-        if result.returncode != 0:
-            logger.warning(
-                "插件依赖安装失败（{}）：{}",
-                mirror,
-                str(result.stderr or result.stdout or "")[-2000:],
-            )
+        requirement = Requirement(line)
+        if requirement.marker and not requirement.marker.evaluate():
             continue
-        installed = {
-            name: dist.version
-            for dist in importlib_metadata.distributions(path=[str(destination)])
-            if (name := _distribution_name(dist)) is not None
-        }
-        for line in resolved.read_text(encoding="utf-8").splitlines():
-            if not line.strip() or line.startswith("#"):
-                continue
-            requirement = Requirement(line)
-            if requirement.marker and not requirement.marker.evaluate():
-                continue
-            actual = installed.get(canonicalize_name(requirement.name))
-            if actual is None or not requirement.specifier.contains(
-                actual, prereleases=True
-            ):
-                raise PluginError(f"插件安装结果与求解版本不一致：{requirement}")
-        await mark_ok(mirror)
-        return True, timed_out
-    return False, timed_out
+        actual = installed.get(canonicalize_name(requirement.name))
+        if actual is None or not requirement.specifier.contains(
+            actual, prereleases=True
+        ):
+            raise PluginError(f"插件安装结果与求解版本不一致：{requirement}")
+    await mark_ok(mirror)
+    return True, False
 
 
 def _requirement_name(item: str) -> str | None:
@@ -828,7 +846,6 @@ async def resolve_environment(
             ),
             encoding="utf-8",
         )
-        resolved = root / "requirements.txt"
         cache_key = _resolution_cache_key(
             version=version,
             targets=checked_targets,
@@ -841,17 +858,25 @@ async def resolve_environment(
         )
         cached_requirements = _read_resolution_cache(cache_key)
         if cached_requirements is not None:
-            resolved.write_text(cached_requirements, encoding="utf-8")
-            cached_names = _resolved_names(resolved)
+            cached = root / "cached-requirements.txt"
+            cached.write_text(cached_requirements, encoding="utf-8")
+            cached_names = _resolved_names(cached)
             if destination is None:
                 logger.info("插件依赖解析命中缓存")
                 return CoreCompat(ok=True, resolved=cached_names)
+            destination.mkdir(parents=True, exist_ok=True)
             if not cached_names:
                 logger.info("插件依赖解析命中缓存")
                 return CoreCompat(ok=True, resolved=())
-            installed, _ = await _install_resolved(
-                resolved, destination, first_mirror=None, only_binary=only_binary
-            )
+            installed = False
+            # 同一锁定方案最多快速重试一次；缓存版本若已撤回或缺文件，
+            # 仍失败就删掉该条缓存，继续用原始输入重新解析。
+            for mirror in list(candidates())[:2]:
+                installed, _ = await _install_resolved(
+                    cached, destination, mirror=mirror, only_binary=only_binary
+                )
+                if installed:
+                    break
             if installed:
                 logger.info("插件依赖解析命中缓存")
                 return CoreCompat(ok=True, resolved=cached_names)
@@ -929,8 +954,16 @@ async def resolve_environment(
         unsolvable = ""
         # 超时没给出结论的镜像，全部镜像都没结论时写进提示。
         timed_out: list[str] = []
+        mirrors = list(candidates())
+
+        def record_timeout(mirror: str) -> None:
+            if mirror not in timed_out:
+                timed_out.append(mirror)
+
         # 插件安装在当前宿主，交给 uv 读取实际平台及系统版本。
-        for mirror in candidates():
+        for index, mirror in enumerate(mirrors):
+            # 每次求解都使用新的输出文件，避免 uv 把旧锁定结果当作版本偏好。
+            resolved = root / f"requirements-{index + 1}.txt"
             args = [
                 ensure(),
                 "pip",
@@ -965,7 +998,7 @@ async def resolve_environment(
                 # 单个镜像卡住只算它没给出结论，换下一个镜像。
                 logger.warning("插件依赖解析超时（{}），换下一个镜像", mirror)
                 incomplete = True
-                timed_out.append(mirror)
+                record_timeout(mirror)
                 continue
             if result.returncode != 0:
                 # 镜像未收录目标版本时继续尝试，不能提前判定永久冲突。
@@ -995,6 +1028,7 @@ async def resolve_environment(
                 _store_resolution_cache(cache_key, resolved_text)
                 return CoreCompat(ok=True, resolved=resolved_names)
 
+            destination.mkdir(parents=True, exist_ok=True)
             if not resolved_names:
                 await mark_ok(mirror)
                 _store_resolution_cache(cache_key, resolved_text)
@@ -1003,15 +1037,32 @@ async def resolve_environment(
             installed_ok, install_timed_out = await _install_resolved(
                 resolved,
                 destination,
-                first_mirror=mirror,
+                mirror=mirror,
                 only_binary=only_binary,
             )
+            if install_timed_out:
+                record_timeout(mirror)
             if installed_ok:
                 _store_resolution_cache(cache_key, resolved_text)
                 return CoreCompat(ok=True, resolved=resolved_names)
+            # 同一锁定方案可换下一个源快速重试一次下载；仍失败就继续用其余源重新求解。
+            if index + 1 < len(mirrors):
+                retry_mirror = mirrors[index + 1]
+                logger.info(
+                    "插件依赖安装失败，尝试用 {} 重试同一锁定方案", retry_mirror
+                )
+                retry_ok, retry_timed_out = await _install_resolved(
+                    resolved,
+                    destination,
+                    mirror=retry_mirror,
+                    only_binary=only_binary,
+                )
+                if retry_timed_out:
+                    record_timeout(retry_mirror)
+                if retry_ok:
+                    _store_resolution_cache(cache_key, resolved_text)
+                    return CoreCompat(ok=True, resolved=resolved_names)
             incomplete = True
-            timed_out.extend(install_timed_out)
-            break
         if incomplete and not unsolvable:
             if timed_out:
                 raise PluginPrecheckError(
