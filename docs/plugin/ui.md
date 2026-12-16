@@ -99,7 +99,9 @@ async function importFromGame() {
 }
 ```
 
-启用后，`panel.editPhase` 为 `'draft'`，传给宿主表单区块时也使用该阶段。旧宿主没有这个属性，沿用原来的即时提交。显式传入 `'commit'` 或省略阶段仍立即提交指定字段并等待回读，其他草稿保留。业务按钮调用 `panel.checkpoint()` 必须在写队列之外，等成功后再发起依赖新配置的请求。宿主提供的 `runAction` 和原生配置入口已包含该检查。
+启用后，`panel.editPhase` 为 `'draft'`，传给宿主表单区块时也使用该阶段。显式传入 `'commit'` 或省略阶段时，宿主先把本次变更写入草稿，再立即执行一次整页 Checkpoint。宿主等待已开始的异步编辑完成，将本页所有改动作为一笔提交并回读。任一字段校验失败，整笔不生效，页面保留草稿和错误。未启用 Checkpoint 的面板仍只提交指定字段。旧宿主没有 `editPhase`，沿用即时提交。
+
+业务按钮调用 `panel.checkpoint()` 必须在写队列之外，等成功后再发起依赖新配置的请求。宿主提供的 `runAction` 和原生配置入口已包含该检查。若后一步必须读取前一步已保存的结果，保留两次提交。例如 MAA 先确认角色换绑已保存，再用 `commit` 开启干员托管。守卫内只写草稿，避免等待自身。
 
 `ConfigEntry.ui_auto_save` 和编辑上下文 `autoSave` 已弃用、待移除，均不再控制保存行为。前者仅兼容旧专项声明；后者为旧前端固定返回 `true`。
 
@@ -261,7 +263,7 @@ globalThis.__AUTO_MAS_HOST__ = {
 | `locked` / `busy` / `locale` / `target` / `mount` | 锁定态、忙碌态、当前语言、目标 ID 与挂载元信息 |
 | `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading` | 宿主壳上下文与原生会话状态 |
 | `t(key, params?)` / `translate(keys)` | 读取插件包内 `i18n/` 多语词条 |
-| `saveConfig(changes, phase = 'commit')` | 写入并保存指定字段补丁（`phase='draft'` 暂存草稿，`'commit'` 立即提交回读） |
+| `saveConfig(changes, phase = 'commit')` | `draft` 暂存草稿。启用 Checkpoint 后，`commit` 立即保存整页差量，其他面板仍只提交指定字段 |
 | `registerBeforeLeave?.(guard, { checkpoint: true })` | 等待会影响草稿的异步编辑完成，例如自动选关。手动保存和业务动作前也会执行。回调只更新草稿，不能再次发起 Checkpoint |
 | `registerBeforeLeave?.(guard)` | 在切换账号、离开配置编辑页或正常关闭应用前执行，返回 `false` 拦截，返回 `true` 放行 |
 | `runAction(group, field)` | 触发后端配置动作 |
@@ -328,6 +330,6 @@ const globals = {
 
 动态分组将布尔字段 `enabled` 放在标题行最右侧，分组文档按钮紧邻其左侧，正文不重复显示。账号基本信息同样遵循此规则。其余字段是否可编辑仍由后端 `ui(visibility=...)` 声明，前端不根据总开关补造禁用逻辑。
 
-在启用 Checkpoint 的账号页，宿主声明式表单和 `NotifyBlock` 会立即提交 `notify.enabled`，回读后更新通知渠道的可编辑状态。开启时只提交开关，关闭时同时提交 `notify` 分组里已修改的字段。其他分组继续保留草稿。
+在宿主声明式账号页和启用 Checkpoint 的 `NotifyBlock` 中，切换 `notify.enabled` 立即保存整页，回读后更新通知渠道的可编辑状态。账号名和渠道地址等未保存的修改随开关一起提交。任一修改校验失败，开关也不会生效。
 
 `ui(span=1..24)` 可指定动态字段在 24 格布局中的列宽；未指定时沿用控件默认宽度。通知分组末尾固定排列通用渠道：`if_send_mail` 与 `to_address` 一行，`if_server_chan` 与 `server_chan_key` 一行；基类分别声明 6／18 列。专项扩展的报告选项排在这两行之前，统计与六星通知均不由账号基类提供，专项按自身能力声明字段、可编辑性与 i18n。

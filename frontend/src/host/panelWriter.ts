@@ -9,6 +9,7 @@ export type EnqueuePanelWrite = (
 
 interface PanelWriter {
   write: SaveConfig
+  savePage?: SaveConfig
   enqueue: EnqueuePanelWrite
   expectedReadbackRevision?: number
   unconfirmedReadbacks: Ref<number>
@@ -19,10 +20,12 @@ const panelWriters = new WeakMap<SaveConfig, PanelWriter>()
 export function registerPanelWriter(
   panel: PluginPanelContext,
   writeConfig: SaveConfig,
-  enqueue: EnqueuePanelWrite = useSaveQueue().enqueue
+  enqueue: EnqueuePanelWrite = useSaveQueue().enqueue,
+  savePage?: SaveConfig
 ): PanelWriter {
   const writer: PanelWriter = {
     enqueue,
+    savePage,
     unconfirmedReadbacks: ref(0),
     async write(changes, phase = 'commit') {
       // 先让同一面板的同步监听暂缓作废，等当前队列项确认回读归属。
@@ -46,6 +49,7 @@ export function registerPanelWriter(
     },
   }
   panelWriters.set(panel.saveConfig, writer)
+  if (savePage) panelWriters.set(savePage, writer)
   return writer
 }
 

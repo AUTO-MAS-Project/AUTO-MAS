@@ -10,6 +10,7 @@ import {
   type ComputedRef,
 } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
+import { until } from '@vueuse/core'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { Service, type ConfigUpdateOut } from '@/api'
@@ -52,7 +53,6 @@ import {
   type WheelMount,
 } from '@/host/usePluginUiRuntime'
 import {
-  sameValue,
   usePluginSettingsDraft,
   type SettingsChange,
   type SettingsValues,
@@ -112,17 +112,14 @@ export function useDeclarativeConfigEditor(
   const client = useQueryClient()
   const { t, locale } = useI18n()
   const { confirm } = useConfirm()
-  type CheckpointResult = 'ok' | 'cancelled' | 'failed'
+  // 取消时没有提交结果。校验失败则把具体字段错误原样交还给面板。
+  type CheckpointResult = PluginUiSaveResult | undefined
   type CheckpointReason = 'save' | 'leave' | 'restore'
   const checkpoint = shallowRef<{ reason: CheckpointReason; result: Promise<CheckpointResult> }>()
   const saveQueue = useSaveQueue()
   const saving = ref(false)
   // 入队即拦截交互，只有本编辑器的排队请求参与判定。冻结前允许控件完成已开始的异步编辑。
-  const phase = computed(() => {
-    if (saving.value) return 'frozen'
-    return checkpoint.value || saveQueue.isSaving.value ? 'preparing' : 'idle'
-  })
-  const exclusive = computed(() => phase.value !== 'idle')
+  const exclusive = computed(() => !!checkpoint.value || saveQueue.isSaving.value || saving.value)
   const draft = usePluginSettingsDraft(
     () => saving.value,
     target.value.mode === 'plan'
@@ -480,11 +477,11 @@ export function useDeclarativeConfigEditor(
   async function prepareLeave(signal?: AbortSignal) {
     const before = invalidations
     const result = await startCheckpoint('leave', undefined, signal)
-    if (result === 'cancelled') return false
+    if (!result) return false
     if (signal && (draft.dirtyCount.value > 0 || before !== invalidations))
       await window.electronAPI?.windowFocus?.()
     // 本次离页自己写失败时，仍允许用户确认放弃。此前已开始的保存失败则留页。
-    if ((before !== invalidations && result !== 'failed') || signal?.aborted) return false
+    if ((before !== invalidations && result.ok) || signal?.aborted) return false
     if (draft.dirtyCount.value) {
       const discard = await confirm({
         ...(signal && { signal }),
@@ -514,7 +511,7 @@ export function useDeclarativeConfigEditor(
 
   // 同一配置内切页也要保存，但不结束原生会话，不在失败时询问是否放弃。
   async function beforePageChange() {
-    return !pendingLeave && (await startCheckpoint('leave')) === 'ok' && !draft.dirtyCount.value
+    return !pendingLeave && !!(await startCheckpoint('leave'))?.ok && !draft.dirtyCount.value
   }
 
   function beforeLeave() {
@@ -591,7 +588,7 @@ export function useDeclarativeConfigEditor(
       const selected = target.value
       const uid = configUid.value
       // 结算临时编辑，但不提交用户即将用备份替换的草稿。
-      if ((await startCheckpoint('restore')) !== 'ok') return
+      if (!(await startCheckpoint('restore'))?.ok) return
       // 从发送恢复请求到回读完成都不允许旧草稿提交。拒绝或要求二次确认时保留草稿。
       replacingDraft.value = true
       try {
@@ -639,7 +636,7 @@ export function useDeclarativeConfigEditor(
     })
   }
 
-  // 两种提交共用一次冻结、写入和回读。显式提交已在面板写队列中，不能再等待或进入同一队列。
+  // 旧面板的字段提交已在写队列中。整页提交只在收齐草稿后入队一次。
   async function submitFields(request: Submission): Promise<PluginUiSaveResult | undefined> {
     try {
       if (request.kind === 'commit') {
@@ -772,23 +769,23 @@ export function useDeclarativeConfigEditor(
 
   async function save(activation?: PluginUiActivation, signal?: AbortSignal) {
     if (pendingLeave) return false
-    return (await startCheckpoint('save', activation, signal)) === 'ok'
+    return !!(await startCheckpoint('save', activation, signal))?.ok
   }
 
   function startCheckpoint(
     reason: CheckpointReason,
     activation?: PluginUiActivation,
     signal?: AbortSignal,
-    submitted?: CheckpointResult
+    scope: 'checkpoint' | 'leave' | 'all' = reason === 'save' ? 'checkpoint' : 'all'
   ): Promise<CheckpointResult> {
-    if (replacingDraft.value) return Promise.resolve('cancelled')
+    if (replacingDraft.value) return Promise.resolve(undefined)
     const current = checkpoint.value
     if (current) {
-      if (current.reason === 'restore' || reason === 'restore') return Promise.resolve('cancelled')
+      if (current.reason === 'restore' || reason === 'restore') return Promise.resolve(undefined)
       if (reason === 'save' || current.reason === 'leave') return current.result
-      // 手动保存没有执行离页专属守卫。补跑守卫并沿用原提交结果，失败不重发。
+      // 手动保存成功后只补跑离页守卫。失败直接留页，不触发守卫里的写入或确认。
       return current.result.then(result =>
-        result === 'cancelled' ? result : startCheckpoint('leave', undefined, signal, result)
+        result?.ok ? startCheckpoint('leave', undefined, signal, 'leave') : undefined
       )
     }
     const selected = target.value
@@ -805,9 +802,8 @@ export function useDeclarativeConfigEditor(
 
     const result = submit()
       .then(outcome => {
-        // 失败只使此前发起的导航失效。复用手动保存的结果时不再重复计数。
-        if (!submitted && (outcome === 'failed' || (reason === 'save' && outcome === 'cancelled')))
-          invalidations++
+        // 失败只使此前发起的导航失效。
+        if (outcome ? !outcome.ok : reason === 'save') invalidations++
         return outcome
       })
       .finally(() => {
@@ -817,22 +813,19 @@ export function useDeclarativeConfigEditor(
     return result
 
     async function submit(): Promise<CheckpointResult> {
-      await saveQueue.waitForIdle()
-      if (!valid() || creatingUser.value || runningKey.value) return 'cancelled'
-      const scope = submitted ? 'leave' : reason === 'save' ? 'checkpoint' : 'all'
+      // 仅等待本编辑器的提交。真正写入时仍由全局队列保证顺序。
+      await until(saveQueue.isSaving).toBe(false)
+      if (!valid() || creatingUser.value || runningKey.value) return
       // 主动取消保持静默。守卫超时或异常由捕获它的一层提示。
-      if (!(await runPanelGuards(scope, signal))) return 'cancelled'
+      if (!(await runPanelGuards(scope, signal))) return
       await nextTick()
       // 异步守卫执行期间，面板先前发起的显式提交可能刚进入写入阶段。
-      if (saveQueue.isSaving.value) await saveQueue.waitForIdle()
-      if (!valid()) return 'cancelled'
-      // 手动保存失败不可自动重试。成功后离页守卫写入的新草稿仍需单独提交。
-      if (submitted && submitted !== 'ok') return 'cancelled'
-      if (reason === 'restore') return 'ok'
-      if (!draft.dirtyCount.value && !detail.isFetching.value) return 'ok'
+      if (saveQueue.isSaving.value) await until(saveQueue.isSaving).toBe(false)
+      if (!valid()) return
+      if (reason === 'restore' || (!draft.dirtyCount.value && !detail.isFetching.value))
+        return { ok: true }
       const result = await submitFields({ kind: 'checkpoint', activation, valid })
-      if (!result || !valid()) return 'cancelled'
-      return result.ok ? 'ok' : 'failed'
+      return valid() ? result : undefined
     }
   }
 
@@ -876,49 +869,36 @@ export function useDeclarativeConfigEditor(
     message: t('core.plugins.readOnly'),
   })
 
-  // 账号通知渠道的可编辑性由后端决定。开启只交开关，关闭前一并保存
-  // 即将被禁用的通知草稿，不影响账号名、任务等其他分组。
+  // 切换通知后立即保存整页，回读渠道权限。撤销失败的开关不触发其他草稿重试。
   async function commitAccountField(group: string, field: string, panel?: PluginPanelContext) {
     if (target.value.mode !== 'user' || group !== 'notify' || field !== 'enabled') return
-    const enabled = draft.values.notify?.enabled
-    const changes = draft.changes.value
-      .filter(item => item.group === group && (item.field === field || enabled === false))
-      .map(item => ({ ...item, value: draft.values[group]![item.field] }))
-    if (!changes.some(item => item.field === field)) return
-    if (panel) {
-      // 插件复用宿主区块时仍通过面板提交，保留挂载校验。
-      const result = await panel.saveConfig(changes, 'commit')
-      if (!result.ok && !result.fieldErrors) panel.notify('error', result.message)
-      return
-    }
-    const selected = target.value
-    const result = await enqueueCommit(async () => {
-      if (detail.isFetching.value) await detail.refetch({ cancelRefetch: false })
-      if (
-        disposed ||
-        !isCurrent(selected) ||
-        changes.some(
-          ({ group, field, value }) => !sameValue(draft.values[group]?.[field], value)
-        ) ||
-        !canWrite.value ||
-        !changes.every(fieldEditable)
-      )
-        return readOnly()
-      return (await submitFields({ kind: 'commit', changes })) ?? readOnly()
-    })
-    if (!result.ok && isCurrent(selected) && !saveIssue.value && !result.fieldErrors)
-      message.error(result.message)
+    if (!draft.changes.value.some(item => item.group === group && item.field === field)) return
+    if (panel) await panel.checkpoint?.()
+    else await save()
   }
 
   async function saveWheel(
     changes: PluginUiChange[],
     commit: boolean,
-    activation: PluginUiActivation
+    activation: PluginUiActivation,
+    checkpointSignal?: AbortSignal
   ): Promise<PluginUiSaveResult> {
-    if (saving.value || (commit ? !canWrite.value : !canEdit.value)) return readOnly()
-    if (commit) return (await submitFields({ kind: 'commit', activation, changes })) ?? readOnly()
+    if (saving.value || !canEdit.value) return readOnly()
+    if (commit && !checkpointSignal) {
+      if (!canWrite.value) return readOnly()
+      return (await submitFields({ kind: 'commit', activation, changes })) ?? readOnly()
+    }
+    if (checkpointSignal && (pendingLeave || checkpoint.value || checkpointSignal.aborted))
+      return readOnly()
     for (const { group, field, value } of changes) draft.update(group, field, value)
-    return { ok: true }
+    if (!checkpointSignal) return { ok: true }
+    return (
+      (await startCheckpoint('save', activation, checkpointSignal)) ?? {
+        ok: false,
+        code: 'cancelled',
+        message: t('core.plugins.saveFailed'),
+      }
+    )
   }
 
   function wheelEditor(
@@ -980,9 +960,9 @@ export function useDeclarativeConfigEditor(
           pluginLeaveGuards.delete(guard)
         }
       },
-      save: async (changes, commit) => {
+      save: async (changes, commit, checkpointSignal) => {
         if (!activation || !isActive()) return readOnly()
-        const result = await saveWheel(changes, commit, activation)
+        const result = await saveWheel(changes, commit, activation, checkpointSignal)
         return visibleGroups && !result.ok && result.fieldErrors
           ? { ...result, fieldErrors: scopedErrors(result.fieldErrors) }
           : result

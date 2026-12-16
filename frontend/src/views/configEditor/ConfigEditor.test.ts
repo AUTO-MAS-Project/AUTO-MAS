@@ -559,7 +559,7 @@ describe('Demo15 配置编辑器', () => {
   }
 
   it.each(['form', 'blocks', 'panel'])(
-    '账号通知开关立即保存，关闭时只带上通知草稿（%s）',
+    '账号通知开关立即保存整页，回读后更新渠道权限（%s）',
     async mode => {
       const state = detail(
         'u',
@@ -576,12 +576,14 @@ describe('Demo15 配置编辑器', () => {
           ],
         }
       )
+      let mountedPanel: PluginPanelContext | undefined
       if (mode === 'panel') {
         hostRuntimeMock.load.mockResolvedValue(
           defineComponent({
             props: { panel: { type: Object, required: true } },
             setup(props) {
               const panel = usePanel(props.panel as PluginPanelContext, { checkpoint: true })
+              mountedPanel = panel
               return () => h(NotifyBlock, { panel })
             },
           })
@@ -609,6 +611,7 @@ describe('Demo15 配置编辑器', () => {
       const writes: SettingsValues[] = []
       function update(data: SettingsValues) {
         writes.push(data)
+        Object.assign(state.data.u!.info!, data.info)
         Object.assign(state.data.u!.notify!, data.notify)
         return { code: 200 }
       }
@@ -629,28 +632,34 @@ describe('Demo15 配置编辑器', () => {
       try {
         await vi.waitFor(() => expect(view.find('button', 'core.comp.disabled')).toBeDefined())
         expect(address().props.disabled).toBe(true)
-        if (mode !== 'panel') await fire(view.find('input')!, 'onUpdate:value', 'Unsaved')
+        const info = { name: 'Edited' }
+        if (mountedPanel)
+          await mountedPanel.saveConfig(
+            [{ group: 'info', field: 'name', value: info.name }],
+            'draft'
+          )
+        else await fire(view.find('input')!, 'onUpdate:value', info.name)
         await view.click('core.comp.disabled')
         await vi.waitFor(() => expect(address().props.disabled).toBe(false))
-        expect(writes).toEqual([{ notify: { enabled: true } }])
+        expect(writes).toEqual([{ info, notify: { enabled: true } }])
         await fire(address(), 'onUpdate:value', 'demo@example.invalid')
         await fire(address(), 'onBlur')
         expect(writes).toHaveLength(1)
         await view.click('core.comp.enabled')
         await vi.waitFor(() => expect(address().props.disabled).toBe(true))
         expect(writes).toEqual([
-          { notify: { enabled: true } },
+          { info, notify: { enabled: true } },
           { notify: { enabled: false, to_address: 'demo@example.invalid' } },
         ])
         expect(read).toHaveBeenCalledTimes(3)
-        if (mode !== 'panel') expect(view.find('input')!.props.value).toBe('Unsaved')
+        if (mode !== 'panel') expect(view.find('input')!.props.value).toBe(info.name)
       } finally {
         view.app.unmount()
       }
     }
   )
 
-  it('通知提交失败后撤销开关，其他草稿仍可编辑且不继承失败状态', async () => {
+  it('通知整页提交失败后撤销开关，保留未保存的账号名和失败原因，不自动重试', async () => {
     const state = detail(
       'u',
       { info: { name: 'Account' }, notify: { enabled: false } },
@@ -671,8 +680,12 @@ describe('Demo15 配置编辑器', () => {
       await view.click('core.comp.disabled')
       await vi.waitFor(() => expect(view.text()).toContain('Network unavailable'))
       await view.click('core.comp.enabled')
-      expect(view.text()).not.toContain('Network unavailable')
-      expect(view.text()).toContain('core.edit.saveStateDirty')
+      expect(view.text()).toContain('Network unavailable')
+      expect(write).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: { info: { name: 'Unsaved' }, notify: { enabled: true } },
+        })
+      )
       expect(view.find('input')!.props.value).toBe('Unsaved')
       expect(write).toHaveBeenCalledOnce()
     } finally {
@@ -1301,15 +1314,18 @@ describe('Demo15 配置编辑器', () => {
   it('切页等待中的手动保存失败，保留草稿且不重复写入', async () => {
     const { view, write, edit, getPanel } = await mountSubPageEditor()
     const saving = deferred<ConfigUpdateOut>()
+    const guard = vi.fn(() => true)
+    getPanel()!.registerBeforeLeave!(guard)
     write.mockReturnValueOnce(saving.promise)
     try {
       await edit('Bad')
       window.dispatchEvent(Object.assign(new Event('keydown'), { key: 's', ctrlKey: true }))
       await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
       const changing = view.router.push(`${scriptPath}/page/extra`)
-      await nextTick()
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
       saving.resolve({ code: 422, message: 'Invalid' })
       await changing
+      expect(guard).not.toHaveBeenCalled()
       expect(view.router.currentRoute.value.path).toBe(scriptPath)
       expect(getPanel()!.values.value.info.name).toBe('Bad')
       expect(write).toHaveBeenCalledOnce()
@@ -1913,6 +1929,10 @@ describe('Demo15 配置编辑器', () => {
       await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
       void useSaveQueue().enqueue(() => gate.promise)
       const panel = mock.getPanel()!
+      // 没有本页待写项时，其他页面的队列不能阻塞空检查点。
+      const ready = vi.fn()
+      void panel.checkpoint!().then(ready)
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(true))
       const result = panel.saveConfig([{ group: 'run', field: 'name', value: 'late' }], 'draft')
       expect(panel.values.value.run?.name).toBe('late')
       await client.refetchQueries({ queryKey: ['declarative-config'] })
@@ -1925,7 +1945,7 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it.each([false, true])('显式提交排队立即锁定，出队时检查草稿冲突（冲突 %s）', async conflict => {
+  it.each(['unrelated', 'server', 'draft'])('显式提交排队时检查同字段变化（%s）', async source => {
     const mock = mockPanelComponent()
     const read = mockBlockScript(stageMount)
     const commit = vi
@@ -1944,15 +1964,20 @@ describe('Demo15 配置编辑器', () => {
       await nextTick()
       expect(view.all().some(node => node.props.inert === true)).toBe(true)
       expect(commit).not.toHaveBeenCalled()
-      const fresh = structuredClone(await read.mock.results[0].value)
-      if (conflict) fresh.data.s.run.name = 'server'
-      else fresh.data.s.info.name = 'unrelated'
-      read.mockResolvedValueOnce(fresh)
-      await client.refetchQueries({ queryKey: ['declarative-config'] })
+      if (source === 'draft') {
+        expect((await panel.saveConfig([{ ...change, value: source }], 'draft')).ok).toBe(true)
+      } else {
+        const fresh = structuredClone(await read.mock.results[0].value)
+        if (source === 'server') fresh.data.s.run.name = source
+        else fresh.data.s.info.name = source
+        read.mockResolvedValueOnce(fresh)
+        await client.refetchQueries({ queryKey: ['declarative-config'] })
+      }
       gate.resolve()
+      const conflict = source !== 'unrelated'
       expect((await saving).ok).toBe(!conflict)
       expect(commit).toHaveBeenCalledTimes(conflict ? 0 : 1)
-      if (conflict) expect(panel.values.value.run.name).toBe('server')
+      if (conflict) expect(panel.values.value.run.name).toBe(source)
       await vi.waitFor(() => expect(view.all().some(node => node.props.inert === true)).toBe(false))
     } finally {
       gate.resolve()
@@ -2014,7 +2039,64 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it('显式提交与整页保存重叠，冻结期间拒绝编辑，回读后只提交剩余草稿', async () => {
+  it('会话面板显式提交等待异步回填，整页失败保留草稿和错误，省略阶段时整笔重试', async () => {
+    const mock = mockPanelComponent()
+    const read = mockBlockScript(stageMount)
+    const write = vi
+      .spyOn(axios, 'request')
+      .mockResolvedValueOnce({
+        status: 200,
+        data: {
+          code: 422,
+          message: 'Invalid',
+          fieldErrors: { 'run.name': 'Invalid stage' },
+        },
+      })
+      .mockResolvedValue({ status: 200, data: { code: 200 } })
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    const candidates = deferred<string>()
+    try {
+      await vi.waitFor(() => expect(mock.getPanel()).not.toBeNull())
+      const panel = usePanel(mock.getPanel()!, { checkpoint: true })
+      const change = { group: 'run', field: 'name', value: '' }
+      await fire(view.find('input')!, 'onUpdate:value', 'draft')
+      const flush = vi.fn(
+        async () =>
+          (await panel.saveConfig([{ ...change, value: await candidates.promise }], 'draft')).ok
+      )
+      const off = panel.registerBeforeLeave!(flush, { checkpoint: true })
+      const saving = panel.saveConfig([change], 'commit')
+      await vi.waitFor(() => expect(flush).toHaveBeenCalledOnce())
+      expect(write).not.toHaveBeenCalled()
+      candidates.resolve('1-7')
+      expect(await saving).toMatchObject({
+        ok: false,
+        fieldErrors: { 'run.name': 'Invalid stage' },
+      })
+      const data = { info: { name: 'draft' }, run: { name: '1-7' } }
+      expect(write.mock.calls[0][0].data).toMatchObject({ data })
+      expect(panel.values.value).toMatchObject(data)
+      expect(panel.fieldErrors.value['run.name']).toBe('Invalid stage')
+      off()
+      const next = structuredClone(await read.mock.results[0].value)
+      next.data.s.info.name = 'draft'
+      next.data.s.run.name = '2-1'
+      read.mockResolvedValueOnce(next)
+      expect(await panel.saveConfig([{ ...change, value: '2-1' }])).toEqual({ ok: true })
+      expect(write.mock.calls[1][0].data).toMatchObject({
+        data: { ...data, run: { name: '2-1' } },
+      })
+      expect(panel.fieldErrors.value).toEqual({})
+      expect(await panel.checkpoint!()).toBe(true)
+      expect(write).toHaveBeenCalledTimes(2)
+    } finally {
+      candidates.resolve('1-7')
+      view.app.unmount()
+    }
+  })
+
+  it('旧面板显式提交与整页保存重叠，冻结期间拒绝编辑，回读后只提交剩余草稿', async () => {
     const mock = mockPanelComponent()
     mockBlockScript(stageMount)
     const request = deferred<{ status: number; data: { code: number } }>()

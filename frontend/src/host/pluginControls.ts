@@ -277,8 +277,8 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         if (violation) {
           return Promise.resolve(rejectViolation(violation))
         }
-        // 会话草稿同步更新 panel.values，无须另存控件副本或等待持久化队列。
-        if (phase === 'draft' && props.panel.checkpoint) {
+        // 会话面板自行完成整页入队。旧面板只有草稿可以直接写入。
+        if (props.panel.editPhase || (phase === 'draft' && props.panel.checkpoint)) {
           return props.panel
             .saveConfig([{ group: props.group, field: props.field, value }], phase)
             .then(result => {

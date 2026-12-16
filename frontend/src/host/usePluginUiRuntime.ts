@@ -82,7 +82,11 @@ export interface PluginUiEditor {
   enqueueCommit?: EnqueuePanelWrite
   checkpoint?: (signal: AbortSignal) => Promise<boolean>
   registerBeforeLeave?: (guard: PluginEditorGuard) => () => void
-  save: (changes: PluginUiChange[], commit: boolean) => Promise<PluginUiSaveResult>
+  save: (
+    changes: PluginUiChange[],
+    commit: boolean,
+    checkpointSignal?: AbortSignal
+  ) => Promise<PluginUiSaveResult>
   runAction: (
     group: string,
     hint: ComponentHint,
@@ -580,21 +584,26 @@ export function usePluginUiRuntime(
       message: '配置已刷新，已放弃过期保存',
     })
 
-    const writeConfig: PluginPanelContext['saveConfig'] = async (changes, phase = 'commit') => {
+    const writeConfig = async (
+      changes: PluginUiChange[],
+      phase: 'draft' | 'commit' | 'checkpoint' = 'commit'
+    ): Promise<PluginUiSaveResult> => {
       if (!writable()) return readOnly()
       const current = editor()
       const initialRevision = current.configRevision
-      if (current.waitForRead && !(phase === 'draft' && current.checkpoint)) {
+      if (current.waitForRead && (!current.checkpoint || phase === 'commit')) {
         // values 是原地更新的草稿。回读只改变无关字段时，允许按最新权限继续提交。
         const before = changes.map(({ group, field }) => current.values[group]?.[field])
         await current.waitForRead()
         await nextTick()
         const latest = editor()
         if (!writable()) return readOnly()
-        if (latest.configRevision !== initialRevision &&
-            (!current.checkpoint || changes.some(({ group, field }, i) =>
-              !sameValue(before[i], latest.values[group]?.[field]))))
-          return staleConfig()
+        const changed = current.checkpoint
+          ? changes.some(
+              ({ group, field }, i) => !sameValue(before[i], latest.values[group]?.[field])
+            )
+          : latest.configRevision !== initialRevision
+        if (changed) return staleConfig()
       }
       const writer = editor()
       for (const change of changes) {
@@ -603,7 +612,10 @@ export function usePluginUiRuntime(
           return { ok: false, code: 'invalid_changes', message: '无效的配置变更' }
         }
       }
-      const result = await writer.save(changes, phase === 'commit')
+      const result =
+        phase === 'checkpoint'
+          ? await writer.save(changes, true, requests.signal)
+          : await writer.save(changes, phase === 'commit')
       // 编辑器由宿主组件通过 props 传入，等回读版本传到面板后再结算队列。
       await nextTick()
       if (result.ok && result.readbackRevision !== undefined) {
@@ -674,17 +686,16 @@ export function usePluginUiRuntime(
         const submitted = changes.map(({ group, field, value }) => ({ group, field, value }))
         // 会话草稿同步写入宿主内存。正式提交和旧容器保留原有的 FIFO 语义。
         if (phase === 'draft' && editor().checkpoint) return writeConfig(submitted, phase)
-        // 排队期间若回读替换了待提交的草稿，不能再用入队时的旧值覆盖它。
+        // 回读和异步编辑都可能替换待提交的草稿，后者不改变回读版本。
         const current = editor()
         const pending = current.checkpoint
-          ? submitted.filter(({ group, field, value }) => sameValue(current.values[group]?.[field], value))
+          ? submitted.filter(({ group, field, value }) =>
+              sameValue(current.values[group]?.[field], value)
+            )
           : []
         return enqueue(async () => {
-          const latest = editor()
-          if (
-            latest.configRevision !== current.configRevision &&
-            pending.some(({ group, field, value }) => !sameValue(latest.values[group]?.[field], value))
-          )
+          const latest = editor().values
+          if (pending.some(({ group, field, value }) => !sameValue(latest[group]?.[field], value)))
             return staleConfig()
           return write(submitted, phase)
         })
@@ -778,7 +789,11 @@ export function usePluginUiRuntime(
     const { write, enqueue } = registerPanelWriter(
       context,
       writeConfig,
-      currentEditor.enqueueCommit
+      currentEditor.enqueueCommit,
+      // 整页提交由编辑器收齐草稿后入队。这里提前入队会让检查点等待自身。
+      currentEditor.checkpoint
+        ? (changes, phase) => writeConfig(changes, phase === 'draft' ? 'draft' : 'checkpoint')
+        : undefined
     )
     const scriptUrl = buildAssetUrl(mount, entry)
     void loader(scriptUrl).then(
