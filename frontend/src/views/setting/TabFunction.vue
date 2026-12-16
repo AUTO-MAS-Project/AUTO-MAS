@@ -10,6 +10,7 @@ import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import VoiceSettings from './components/VoiceSettings.vue'
 import DesktopSessionSettings from '../desktopSession/DesktopSessionSettings.vue'
+import LocalRdpSettings from '../localRdp/LocalRdpSettings.vue'
 
 const { t } = useI18n()
 
@@ -142,6 +143,7 @@ const handleHistoryOrderChange = (value: unknown) => {
     />
 
     <VoiceSettings :settings="settings.Voice" :handle-setting-change="handleSettingChange" />
+    <LocalRdpSettings v-if="!isRemoteWeb" :active="active" />
 
     <!-- 个人版编排的「并非神秘入口」已移入神秘入口，这里只留群友的「神秘入口」一个入口 -->
     <!-- 神秘入口读取本机设备指纹，远程网关不转发 /api/mystery -->

@@ -15,8 +15,11 @@ from app.execution_session import child_provider as provider
 from app.execution_session import sessions
 from app.execution_session.child_session.provider import ChildSessionProvider
 from app.execution_session.errors import SessionUnavailable
+from app.execution_session.local_user_session.settings import LocalSessionMode
 from app.execution_session.temporary import CHILD, launch, preview
 from app.execution_session.types import CloseResult, SessionControlMode
+
+from .local_user_preview import router as local_preview_router
 
 
 def authorize(request: Request) -> None:
@@ -33,10 +36,35 @@ router = APIRouter(
     include_in_schema=False,
     dependencies=[Depends(authorize)],
 )
+router.include_router(local_preview_router)
 
 
 def install_control(app: FastAPI) -> None:
     app.include_router(router)
+
+
+class LocalModeUpdate(BaseModel):
+    mode: LocalSessionMode
+
+
+@router.get("/local-mode")
+async def local_mode() -> dict[str, Any]:
+    try:
+        return {"mode": sessions.local_mode(), "busy": sessions.local_mode_busy()}
+    except SessionUnavailable as error:
+        return {"code": str(error)}
+
+
+@router.post("/local-mode")
+async def set_local_mode(update: LocalModeUpdate) -> dict[str, Any]:
+    try:
+        async with ChangeGate.session_operation():
+            sessions.set_local_mode(update.mode)
+    except TaskAdmissionClosed:
+        return {"code": "busy"}
+    except SessionUnavailable as error:
+        return {"code": str(error)}
+    return await local_mode()
 
 
 class TemporaryStart(BaseModel):

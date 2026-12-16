@@ -54,7 +54,7 @@ class _WTSInfo(C.Structure):
     ]
 
 
-def identity(target: ExecutionSessionTarget, session_id: int) -> ReadySession:
+def session_logon_time(session_id: int) -> int:
     query = bind(
         wtsapi32,
         "WTSQuerySessionInformationW",
@@ -67,18 +67,24 @@ def identity(target: ExecutionSessionTarget, session_id: int) -> ReadySession:
     )
     ptr = C.c_void_p()
     size = W.DWORD()
-    if child_session() != session_id:
-        raise SessionUnavailable("桌面分身已变化")
     checked(query(None, session_id, 24, C.byref(ptr), C.byref(size)), "WTSSessionInfo")
     try:
         if not ptr or size.value < C.sizeof(_WTSInfo):
-            raise SessionUnavailable("无法读取桌面分身登录时间")
+            raise SessionUnavailable("无法读取 Windows 会话登录时间")
         info = C.cast(ptr, C.POINTER(_WTSInfo)).contents
         if info.state != 0 or info.session != session_id or not info.logon:
-            raise SessionUnavailable("桌面分身未就绪")
-        return ReadySession(target, session_id, current_identity()[1], info.logon)
+            raise SessionUnavailable("Windows 会话未就绪")
+        return info.logon
     finally:
         bind(wtsapi32, "WTSFreeMemory", None, C.c_void_p)(ptr)
+
+
+def identity(target: ExecutionSessionTarget, session_id: int) -> ReadySession:
+    if child_session() != session_id:
+        raise SessionUnavailable("桌面分身已变化")
+    return ReadySession(
+        target, session_id, current_identity()[1], session_logon_time(session_id)
+    )
 
 
 _workers_lock = threading.Lock()

@@ -1,0 +1,67 @@
+.card-alert {
+  margin-bottom: 8px;
+}
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+.tool-hint,
+.form-detail {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 18px;
+}
+.result-list {
+  width: 100%;
+  margin-top: 8px;
+}
+.result-list :deep(.ant-list-item) {
+  gap: 8px;
+}
+.result-list :deep(.ant-list-item-action) {
+  margin-inline-start: 0;
+}
+.list-text,
+.list-detail {
+  min-width: 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.item-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.item-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.item-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ant-color-text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.item-tag {
+  margin-inline-end: 0;
+}
+.empty-hint {
+  width: 100%;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 20px;
+}
+.account-form :deep(.ant-form-item) {
+  margin-bottom: 14px;
+}

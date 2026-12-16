@@ -1,6 +1,7 @@
 """执行会话公共契约，不依赖 Windows 登录环境。"""
 
 import asyncio
+import json
 from typing import ClassVar
 
 import pytest
@@ -14,11 +15,14 @@ from app.execution_session.errors import (
     SessionConflict,
     SessionReadyTimeout,
     SessionUnavailable,
+    SessionUnsupported,
 )
+from app.execution_session.local_user_session.settings import LocalSessionConfig
 from app.execution_session.types import (
     CloseResult,
     EnvironmentProbeResult,
     ReadySession,
+    WorkerLaunchSpec,
 )
 from app.models.config import ScriptEntry
 from app.models.config.queue import QueueItem
@@ -118,6 +122,199 @@ async def test_preview_preferences_preserve_shutdown_ownership(origin):
 
 
 child = ExecutionSessionSpec.resolve("child_session")
+
+
+@pytest.fixture
+def local_sessions(tmp_path):
+    path = tmp_path / "local-rdp.json"
+    config = LocalSessionConfig(lambda: path)
+    manager = ExecutionSessionManager(local_config=config)
+    assert manager.local_mode() == "desktop-session"
+    path.write_text(
+        json.dumps(
+            {
+                "mode": "desktop-session",
+                "channels": [{"id": "one", "username": "Test", "sid": "S-1-5-21"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return manager, path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["desktop", "local"])
+async def test_local_mode_changes_and_session_reservations_are_serialized(
+    local_sessions, first
+):
+    manager, _ = local_sessions
+    desktop, local = Child(), Local()
+    manager.register(desktop)
+    if first == "desktop":
+        provider = desktop
+        acquiring = asyncio.create_task(manager.acquire_session_lease(child))
+    else:
+        manager.set_local_mode("local-rdp")
+        provider = local
+        acquiring = asyncio.create_task(manager.acquire_local_preview("one", local))
+    try:
+        await asyncio.wait_for(provider.started.wait(), 3)
+        other_mode = "local-rdp" if first == "desktop" else "desktop-session"
+        with pytest.raises(SessionConflict, match="local_session_mode_busy"):
+            manager.set_local_mode(other_mode)
+        if first == "desktop":
+            with pytest.raises(SessionConflict, match="desktop_session_mode_active"):
+                await manager.acquire_local_preview("one", local)
+        else:
+            with pytest.raises(SessionConflict, match="无法启动桌面分身"):
+                await manager.acquire_session_lease(child)
+        assert (local if first == "desktop" else desktop).calls == 0
+    finally:
+        acquiring.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await acquiring
+        await asyncio.wait_for(manager.shutdown(), 3)
+    manager.set_local_mode(other_mode)
+    assert manager.local_mode() == other_mode
+    manager.set_local_mode("desktop-session" if first == "desktop" else "local-rdp")
+    provider.ready.set()
+    if first == "desktop":
+        lease = await manager.acquire_session_lease(child)
+    else:
+        lease = await manager.acquire_local_preview("one", local)
+    lease.release()
+    assert (await manager.request_close(lease.session.target)).closed
+
+
+@pytest.mark.asyncio
+async def test_detaching_desktop_preview_preserves_mode_lock_until_task_and_close_finish(
+    local_sessions,
+):
+    manager, _ = local_sessions
+    provider = Child()
+    provider.ready.set()
+    manager.register(provider)
+    async with await manager.acquire_session_lease(child):
+        manager.preview(child, True)
+        manager.preview(child, False)
+        assert manager.in_use(child)
+        with pytest.raises(SessionConflict, match="local_session_mode_busy"):
+            manager.set_local_mode("local-rdp")
+    assert not manager.in_use(child)
+    closing = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def disconnect(*args, **kwargs):
+        closing.set()
+        await closed.wait()
+        return CloseResult(True)
+
+    provider.request_close = disconnect
+    stopping = asyncio.create_task(manager.request_close(child))
+    try:
+        await asyncio.wait_for(closing.wait(), 3)
+        with pytest.raises(SessionConflict, match="local_session_mode_busy"):
+            manager.set_local_mode("local-rdp")
+    finally:
+        closed.set()
+        assert (await asyncio.wait_for(stopping, 3)).closed
+    manager.set_local_mode("local-rdp")
+
+
+@pytest.mark.asyncio
+async def test_local_preview_keeps_occupancy_until_disconnect_is_confirmed(
+    local_sessions,
+):
+    from unittest.mock import AsyncMock
+
+    manager, path = local_sessions
+    manager.set_local_mode("local-rdp")
+    local = Local(adopted=True)
+    local.ready.set()
+    local.set_control_mode = AsyncMock()
+    local.request_close = AsyncMock(
+        side_effect=[CloseResult(False, "close_unverified"), CloseResult(True)]
+    )
+    async with await manager.acquire_local_preview("one", local) as lease:
+        target = lease.session.target
+        assert manager.control_mode(target) == "manual"
+        assert not manager.in_use(target)
+        assert all(
+            "local_user:" not in row.value for row in manager.options(queue_item=True)
+        )
+        with pytest.raises(SessionUnsupported):
+            await manager.acquire_session_lease(target)
+        with pytest.raises(SessionUnavailable):
+            root = path.parent
+            await lease.spawn_worker(WorkerLaunchSpec(root, root, root, root, root))
+        await manager.set_control_mode(target, "mas")
+        local.set_control_mode.assert_awaited_once_with("mas")
+        assert manager.control_mode(target) == "mas"
+    with pytest.raises(SessionUnavailable, match="close_unverified"):
+        await manager.shutdown()
+    with pytest.raises(SessionConflict, match="local_session_mode_busy"):
+        manager.set_local_mode("desktop-session")
+    await manager.shutdown()
+    local.request_close.assert_awaited_with(2, mode="disconnect", force=True)
+    manager.set_local_mode("desktop-session")
+
+
+@pytest.mark.asyncio
+async def test_invalid_local_config_blocks_both_paths(local_sessions):
+    manager, path = local_sessions
+    manager.register(Child())
+    path.write_text('{"mode":"unknown","channels":[]}', encoding="utf-8")
+    with pytest.raises(SessionUnavailable, match="local_session_config_invalid"):
+        await manager.acquire_session_lease(child)
+    with pytest.raises(SessionUnavailable, match="local_session_config_invalid"):
+        await manager.acquire_local_preview("one", Local())
+    with pytest.raises(SessionUnavailable, match="local_session_config_invalid"):
+        manager.set_local_mode("local-rdp")
+    assert not manager.active
+    assert json.loads(path.read_text(encoding="utf-8"))["mode"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_local_mode_api_requires_local_token_and_preserves_config_on_write_failure(
+    local_sessions, monkeypatch
+):
+    from httpx import ASGITransport, AsyncClient
+
+    from app.api import desktop_session
+    from app.utils.common import io
+
+    manager, path = local_sessions
+    monkeypatch.setattr(desktop_session, "sessions", manager)
+    monkeypatch.setattr(desktop_session, "authenticated", lambda token: token == "test")
+    app = FastAPI()
+    desktop_session.install_control(app)
+    url = "/internal/execution-session/local-mode"
+    headers = {desktop_session.CONTROL_HEADER: "test"}
+
+    def cannot_save(*args):
+        raise OSError("disk failure")
+
+    async with AsyncClient(
+        transport=ASGITransport(app, client=("127.0.0.1", 0)), base_url="http://test"
+    ) as client:
+        payload = {"mode": "local-rdp"}
+        assert (await client.post(url, json=payload)).status_code == 403
+        before = path.read_bytes()
+        with monkeypatch.context() as patch:
+            patch.setattr(io, "atomic_write", cannot_save)
+            failure = await client.post(url, json=payload, headers=headers)
+        assert failure.json() == {"code": "local_session_config_write_failed"}
+        assert path.read_bytes() == before
+        assert (await client.get(url, headers=headers)).json() == {
+            "mode": "desktop-session",
+            "busy": False,
+        }
+        result = await client.post(url, json=payload, headers=headers)
+        assert result.json() == {"mode": "local-rdp", "busy": False}
+        assert (
+            json.loads(path.read_bytes())["channels"] == json.loads(before)["channels"]
+        )
+    assert url not in app.openapi()["paths"]
 
 
 def test_inheritance_and_explicit_main():
@@ -454,9 +651,9 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "MCP", "Power"):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["script", "user"])
+@pytest.mark.parametrize("stage", ["script", "user", "local_conflict"])
 async def test_real_l3_replays_validation_failure(
-    scheduler, tmp_path, monkeypatch, stage
+    scheduler, tmp_path, monkeypatch, local_sessions, stage
 ):
     import importlib
     import os
@@ -579,7 +776,7 @@ class PLUGIN(ScriptAdapterPlugin):
             return process
 
     try:
-        manager = ExecutionSessionManager()
+        manager, _ = local_sessions
         provider = LocalWorker()
         provider.ready.set()
         manager.register(provider)
@@ -633,6 +830,19 @@ class PLUGIN(ScriptAdapterPlugin):
         expander = script_expander.ScriptExpander(
             task, _TaskManager(plugin_expander=Mock(side_effect=AssertionError))
         )
+        if stage == "local_conflict":
+            manager.set_local_mode("local-rdp")
+            local = Local()
+            local.ready.set()
+            async with await manager.acquire_local_preview("one", local):
+                await asyncio.wait_for(expander._run_script(script), 30)
+                assert script.status == "异常"
+                assert script.users[uid].status == "异常"
+                assert "无法启动桌面分身" in script.current.log
+                assert provider.calls == 0
+                assert not entry.is_locked
+            await manager.shutdown()
+            return
         await asyncio.wait_for(expander._run_script(script), 30)
         assert not entry.is_locked
         assert (await manager.request_close(child)).closed

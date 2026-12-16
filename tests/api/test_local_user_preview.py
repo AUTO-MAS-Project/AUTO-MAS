@@ -1,0 +1,209 @@
+"""验证本机预览路由、宿主租约和原生进程协议的接合处。"""
+
+import asyncio
+import json
+import sys
+from uuid import uuid4
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+
+from app.api import desktop_session, local_user_preview
+from app.execution_session import ExecutionSessionManager, ExecutionSessionSpec
+from app.execution_session.errors import SessionConflict
+from app.execution_session.local_user_session import preview
+from app.execution_session.local_user_session.settings import LocalSessionConfig
+from app.execution_session.types import ReadySession
+
+
+class PreviewProcess:
+    def __init__(self) -> None:
+        self.stdout = asyncio.StreamReader()
+        self.stdin = self
+        self.returncode = None
+        self.input = []
+        self.exited = asyncio.Event()
+
+    def write(self, data: bytes) -> None:
+        self.input.append(data)
+        if data == b"R":
+            self.stdout.feed_data(b'{"state":"control","detail":"mas"}\n')
+        elif data == b"M":
+            self.stdout.feed_data(b'{"state":"control","detail":"manual"}\n')
+
+    async def drain(self) -> None:
+        pass
+
+    def close(self) -> None:
+        if not self.exited.is_set():
+            self.returncode = 0
+            self.stdout.feed_eof()
+            self.exited.set()
+
+    async def wait(self):
+        await self.exited.wait()
+        return self.returncode
+
+
+@pytest.fixture
+def local_api(tmp_path, monkeypatch):
+    path = tmp_path / "local-rdp.json"
+    path.write_text(
+        json.dumps(
+            {
+                "mode": "local-rdp",
+                "channels": [
+                    {
+                        "id": "one",
+                        "username": "Test",
+                        "sid": "S-1-5-21",
+                        "extra": "private",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    manager = ExecutionSessionManager(local_config=LocalSessionConfig(lambda: path))
+    executable = tmp_path / "preview.exe"
+    executable.touch()
+    service = preview.LocalPreviewService(manager, lambda: executable)
+    monkeypatch.setattr(local_user_preview, "SUPPORTED", True)
+    monkeypatch.setattr(local_user_preview, "sessions", manager)
+    monkeypatch.setattr(local_user_preview, "service", service)
+    monkeypatch.setattr(desktop_session, "sessions", manager)
+    monkeypatch.setattr(desktop_session, "authenticated", lambda token: token == "test")
+    app = FastAPI()
+    desktop_session.install_control(app)
+    return app, manager, service
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["detach", "cancel", "disconnect"])
+async def test_local_attach_controls_input_and_releases_only_the_current_preview(
+    local_api, monkeypatch, finish
+):
+    app, manager, service = local_api
+    launched = asyncio.Event()
+    process = PreviewProcess()
+
+    async def launch(*args, **kwargs):
+        launched.set()
+        return process
+
+    monkeypatch.setattr(preview.asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setattr(preview, "_parameters", lambda *args: (b"test\n", []))
+    monkeypatch.setattr(
+        preview, "_identify", lambda target, *_: ReadySession(target, 4, "S-1-5-21", 17)
+    )
+    base = "/internal/execution-session"
+    url = base + "/local-preview"
+    current = {"id": "one", "requestId": str(uuid4())}
+    async with AsyncClient(
+        transport=ASGITransport(app, client=("127.0.0.1", 0)), base_url="http://test"
+    ) as client:
+        assert (await client.get(url + "/state")).status_code == 403
+        client.headers[desktop_session.CONTROL_HEADER] = "test"
+        attaching = asyncio.create_task(
+            client.post(
+                url + "/attach",
+                json={
+                    **current,
+                    "hwnd": "42",
+                    "parentPid": 9,
+                    "width": 800,
+                    "height": 600,
+                },
+            )
+        )
+        await asyncio.wait_for(launched.wait(), 3)
+        try:
+            state = (await client.get(url + "/state")).json()
+            assert state["channels"][0]["phase"] == "connecting"
+            assert "extra" not in state["channels"][0]
+            with pytest.raises(SessionConflict):
+                await manager.acquire_session_lease(
+                    ExecutionSessionSpec.resolve("child_session")
+                )
+            denied = await client.post(
+                base + "/local-mode", json={"mode": "desktop-session"}
+            )
+            assert denied.json() == {"code": "local_session_mode_busy"}
+            if finish == "cancel":
+                detached = await client.post(url + "/detach", json=current)
+                assert detached.json()["channels"][0]["phase"] == "idle"
+                assert (await asyncio.wait_for(attaching, 3)).json() == {
+                    "code": "local_preview_cancelled"
+                }
+                assert process.exited.is_set() and not manager.active
+                return
+            process.stdout.feed_data(b'{"state":"connected"}\n')
+            attached = (await asyncio.wait_for(attaching, 3)).json()
+            assert attached["channels"][0]["controlMode"] == "manual"
+            changed = await client.post(
+                url + "/control-mode", json={**current, "mode": "mas"}
+            )
+            assert changed.json()["channels"][0]["controlMode"] == "mas"
+            assert process.input == [b"test\n", b"R"]
+            if finish == "disconnect":
+                process.close()
+                async with asyncio.timeout(3):
+                    while manager.active:
+                        await asyncio.sleep(0.01)
+                assert (await client.get(url + "/state")).json()["channels"][0][
+                    "phase"
+                ] == "idle"
+                return
+            await client.post(
+                url + "/detach", json={**current, "requestId": str(uuid4())}
+            )
+            assert not process.exited.is_set()
+            detached = await client.post(url + "/detach", json=current)
+            assert detached.json()["channels"][0]["phase"] == "idle"
+            assert process.exited.is_set()
+            assert not manager.active and not service.connections
+        finally:
+            process.close()
+            attaching.cancel()
+            await asyncio.gather(attaching, return_exceptions=True)
+            await asyncio.wait_for(manager.shutdown(), 3)
+
+
+@pytest.mark.asyncio
+async def test_account_validation_and_binding_keep_secrets_out_of_state(
+    local_api, monkeypatch
+):
+    from types import ModuleType
+
+    app, manager, _ = local_api
+    calls = []
+    accounts = ModuleType("app.utils.windows.local_rdp.accounts")
+
+    def add(input):
+        calls.append(input)
+        return {"username": input["username"], "sid": "S-1-5-21"}
+
+    monkeypatch.setattr(accounts, "add", add, raising=False)
+    monkeypatch.setitem(sys.modules, accounts.__name__, accounts)
+    async with AsyncClient(
+        transport=ASGITransport(app, client=("127.0.0.1", 0)),
+        base_url="http://test",
+        headers={desktop_session.CONTROL_HEADER: "test"},
+    ) as client:
+        url = "/internal/execution-session/local-preview/accounts"
+        payload = {
+            "username": "Updated",
+            "password": uuid4().hex,
+            "create": False,
+            "grantAccess": False,
+        }
+        failure = await client.post(url, json={**payload, "create": "false"})
+        assert failure.json() == {"code": "local_account_input_invalid"}
+        assert not calls
+        bound = await client.post(url, json=payload)
+        assert bound.json()["channels"] == [
+            {"id": "one", "username": "Updated", "sid": "S-1-5-21", "phase": "idle"}
+        ]
+        assert calls == [payload]
+        assert payload["password"] not in manager.local_settings().model_dump_json()

@@ -13,7 +13,13 @@ from .errors import (
     SessionUnavailable,
     SessionUnsupported,
 )
-from .provider import ExecutionSessionProvider, WorkerHandle
+from .local_user_session.settings import (
+    LocalChannel,
+    LocalSessionConfig,
+    LocalSessionMode,
+    LocalSessionSettings,
+)
+from .provider import ExecutionSessionProvider, PreviewSessionProvider, WorkerHandle
 from .types import (
     CloseMode,
     CloseResult,
@@ -30,9 +36,10 @@ from .types import (
 @dataclass
 class _Slot:
     generation: int
-    provider: ExecutionSessionProvider
+    provider: PreviewSessionProvider
     ready: asyncio.Task[ReadySession]
     cancel: asyncio.Event
+    preview_only: bool = False
     drained: asyncio.Event = field(default_factory=asyncio.Event)
     task_holders: int = 0
     manual_pins: int = 0
@@ -78,13 +85,17 @@ class SessionLease:
 
     async def spawn_worker(self, spec: WorkerLaunchSpec) -> WorkerHandle:
         slot = self._manager._slots.get(self.session.target)
+        provider = self._manager._providers.get(self.session.target.kind)
         if (
             self._released
             or slot is not self._slot
             or slot.generation != self.generation
+            or slot.preview_only
+            or provider is None
+            or provider is not slot.provider
         ):
             raise SessionUnavailable("执行会话租约已失效")
-        return await slot.provider.spawn_worker(self.session, worker_spec=spec)
+        return await provider.spawn_worker(self.session, worker_spec=spec)
 
 
 class ExecutionSessionManager:
@@ -93,13 +104,16 @@ class ExecutionSessionManager:
         *,
         grace: float = 20,
         policy: Callable[[], IdleClosePolicy] = lambda: "logoff",
+        local_config: LocalSessionConfig | None = None,
     ) -> None:
         self._grace = grace
         self._policy = policy
+        self._local_config = local_config
         self._sealed: set[ExecutionSessionTarget] = set()
         self._providers: dict[str, ExecutionSessionProvider] = {}
         self._slots: dict[ExecutionSessionTarget, _Slot] = {}
         self._generations = count(1)
+        self._shutdown_lock = asyncio.Lock()
 
     def register(self, provider: ExecutionSessionProvider) -> None:
         if provider.kind in self._providers:
@@ -117,6 +131,55 @@ class ExecutionSessionManager:
     def in_use(self, target: ExecutionSessionTarget) -> bool:
         slot = self._slots.get(target)
         return bool(slot and slot.task_holders)
+
+    def _kind_occupied(self, kind: str) -> bool:
+        provider = self._providers.get(kind)
+        return (
+            any(target.kind == kind for target in self._slots)
+            or any(target.kind == kind for target in self._sealed)
+            or (provider is not None and provider.is_active())
+        )
+
+    def local_mode(self) -> LocalSessionMode:
+        return self.local_settings().mode
+
+    def local_settings(self) -> LocalSessionSettings:
+        if self._local_config:
+            return self._local_config.read()
+        return LocalSessionSettings(mode="desktop-session", channels=[])
+
+    def local_mode_busy(self) -> bool:
+        return (
+            self._shutdown_lock.locked()
+            or self._kind_occupied("child_session")
+            or self._kind_occupied("local_user")
+        )
+
+    def set_local_mode(self, mode: LocalSessionMode) -> None:
+        if self._local_config is None:
+            raise SessionUnsupported("local_preview_unavailable")
+        settings = self._local_config.read()
+        if settings.mode == mode:
+            return
+        if self.local_mode_busy():
+            raise SessionConflict("local_session_mode_busy")
+        settings.mode = mode
+        self._local_config.write(settings)
+
+    def bind_local_channel(
+        self, bind: Callable[[list[LocalChannel]], LocalChannel]
+    ) -> None:
+        if self._local_config is None:
+            raise SessionUnsupported("local_preview_unavailable")
+        settings = self._local_config.read()
+        if settings.mode != "local-rdp" or self.local_mode_busy():
+            raise SessionConflict("local_session_mode_busy")
+        channel = bind(settings.channels)
+        settings.channels = [
+            item for item in settings.channels if item.id != channel.id
+        ]
+        settings.channels.append(channel)
+        self._local_config.write(settings)
 
     @property
     def active(self) -> bool:
@@ -148,13 +211,20 @@ class ExecutionSessionManager:
         slot = self._slots.get(target)
         if not slot or slot.control_mode == "manual":
             return "keep"
-        return "logoff" if slot.explicit_mas else self._policy()
+        policy = "logoff" if slot.explicit_mas else self._policy()
+        return "disconnect" if slot.preview_only and policy == "logoff" else policy
 
     async def set_control_mode(
-        self, target: ExecutionSessionTarget, mode: SessionControlMode
+        self,
+        target: ExecutionSessionTarget,
+        mode: SessionControlMode,
+        *,
+        expected_provider: PreviewSessionProvider | None = None,
     ) -> None:
         slot = self._slots.get(target)
-        if slot is None:
+        if slot is None or (
+            expected_provider is not None and slot.provider is not expected_provider
+        ):
             raise SessionUnavailable("session_closed")
         async with slot.control_lock:
             if self._slots.get(target) is not slot or not slot.ready.done():
@@ -187,25 +257,43 @@ class ExecutionSessionManager:
                 self._close(target, slot, False, "disconnect")
             )
 
-    def _reserve(self, target: ExecutionSessionTarget, origin: SessionOrigin) -> _Slot:
+    def _reserve(
+        self,
+        target: ExecutionSessionTarget,
+        origin: SessionOrigin,
+        preview_provider: PreviewSessionProvider | None,
+    ) -> _Slot:
+        if self._shutdown_lock.locked():
+            raise SessionConflict("session_closing")
+        if target.kind == "child_session" and (
+            self.local_mode() != "desktop-session" or self._kind_occupied("local_user")
+        ):
+            raise SessionConflict("当前为本地多用户模式，无法启动桌面分身")
         if target in self._sealed:
             raise SessionConflict("session_closing")
+        execution_provider = self._providers.get(target.kind)
+        provider = (
+            preview_provider if preview_provider is not None else execution_provider
+        )
+        if provider is None:
+            raise SessionUnsupported(f"未注册执行会话：{target.kind}")
         if slot := self._slots.get(target):
-            if slot.closing:
+            if slot.closing or slot.cancel.is_set():
                 raise SessionConflict("执行会话正在关闭")
+            if slot.provider is not provider or slot.preview_only != (
+                preview_provider is not None
+            ):
+                raise SessionConflict("session_in_use")
             if slot.idle:
                 slot.idle.cancel()
                 slot.idle = None
             return slot
-        provider = self._providers.get(target.kind)
-        if provider is None:
-            raise SessionUnsupported(f"未注册执行会话：{target.kind}")
-        for other in self._providers.values():
-            if (
-                other.kind in provider.conflicts_with()
-                or provider.kind in other.conflicts_with()
-            ):
-                if any(t.kind == other.kind for t in self._slots) or other.is_active():
+        if preview_provider is None and execution_provider is not None:
+            for other in self._providers.values():
+                if (
+                    other.kind in execution_provider.conflicts_with()
+                    or target.kind in other.conflicts_with()
+                ) and self._kind_occupied(other.kind):
                     raise SessionConflict(f"与 {other.kind} 会话冲突")
         cancel = asyncio.Event()
         mode: SessionControlMode = "mas" if origin == "task_created" else "manual"
@@ -214,6 +302,7 @@ class ExecutionSessionManager:
             provider,
             asyncio.create_task(self._start(provider, target, cancel, mode)),
             cancel,
+            preview_only=preview_provider is not None,
             origin=origin,
             control_mode=mode,
         )
@@ -222,7 +311,7 @@ class ExecutionSessionManager:
 
     async def _start(
         self,
-        provider: ExecutionSessionProvider,
+        provider: PreviewSessionProvider,
         target: ExecutionSessionTarget,
         cancel: asyncio.Event,
         mode: SessionControlMode,
@@ -255,11 +344,52 @@ class ExecutionSessionManager:
         for_task: bool = False,
         cancel_event: asyncio.Event | None = None,
     ) -> SessionLease:
+        return await self._acquire(
+            target,
+            "manual_opened" if preview and not for_task else "task_created",
+            timeout=timeout,
+            preview=preview,
+            cancel_event=cancel_event,
+        )
+
+    async def acquire_local_preview(
+        self,
+        channel_id: str,
+        provider: PreviewSessionProvider,
+        *,
+        timeout: float = 120,
+        cancel_event: asyncio.Event | None = None,
+    ) -> SessionLease:
+        """连接适配器负责在就绪失败前收尾，并在确认断开后才报告关闭成功。"""
+        if self._local_config is None:
+            raise SessionUnsupported("local_preview_unavailable")
+        settings = self._local_config.read()
+        if settings.mode != "local-rdp" or self._kind_occupied("child_session"):
+            raise SessionConflict("desktop_session_mode_active")
+        if not any(channel.id == channel_id for channel in settings.channels):
+            raise SessionUnavailable("local_channel_missing")
+        return await self._acquire(
+            ExecutionSessionTarget(kind="local_user", channel_id=channel_id),
+            "manual_opened",
+            timeout=timeout,
+            preview=True,
+            cancel_event=cancel_event,
+            preview_provider=provider,
+        )
+
+    async def _acquire(
+        self,
+        target: ExecutionSessionTarget,
+        origin: SessionOrigin,
+        *,
+        timeout: float,
+        preview: bool,
+        cancel_event: asyncio.Event | None,
+        preview_provider: PreviewSessionProvider | None = None,
+    ) -> SessionLease:
         if cancel_event and cancel_event.is_set():
             raise asyncio.CancelledError
-        slot = self._reserve(
-            target, "manual_opened" if preview and not for_task else "task_created"
-        )
+        slot = self._reserve(target, origin, preview_provider)
         if preview:
             slot.manual_pins += 1
         else:
@@ -350,14 +480,15 @@ class ExecutionSessionManager:
                 await asyncio.shield(slot.closing)
 
     async def shutdown(self) -> None:
-        for slot in self._slots.values():
-            if not slot.ready.done():
-                slot.cancel.set()
-        for target, slot in list(self._slots.items()):
-            # 在已有切换完成后（或连接确认是否接管后）再读取控制权。
-            result = await self.request_close(target, mode=None, force=True)
-            if not result.closed:
-                raise SessionUnavailable(result.reason)
+        async with self._shutdown_lock:
+            for slot in self._slots.values():
+                if not slot.ready.done():
+                    slot.cancel.set()
+            for target in list(self._slots):
+                # 在已有切换完成后（或连接确认是否接管后）再读取控制权。
+                result = await self.request_close(target, mode=None, force=True)
+                if not result.closed:
+                    raise SessionUnavailable(result.reason)
 
     async def request_close(
         self,
@@ -365,9 +496,12 @@ class ExecutionSessionManager:
         *,
         mode: CloseMode | None = "logoff",
         force: bool = False,
+        expected_provider: PreviewSessionProvider | None = None,
     ) -> CloseResult:
         slot = self._slots.get(target)
-        if not slot:
+        if not slot or (
+            expected_provider is not None and slot.provider is not expected_provider
+        ):
             return CloseResult(True)
         if not slot.ready.done():
             slot.cancel.set()
@@ -398,6 +532,8 @@ class ExecutionSessionManager:
         try:
             if mode is None:
                 mode = "logoff" if slot.control_mode == "mas" else "disconnect"
+            if slot.preview_only:
+                mode = "disconnect"
             result = await slot.provider.request_close(
                 session.session_id, mode=mode, force=force
             )

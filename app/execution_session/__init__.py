@@ -1,6 +1,7 @@
 """宿主执行会话公共入口。导入时不探测环境或启动会话。"""
 
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -8,6 +9,7 @@ if TYPE_CHECKING:
     from app.models.task import TaskScriptItem
 
 from .child_session.provider import ChildSessionProvider
+from .local_user_session.settings import LocalSessionConfig
 from .manager import ExecutionSessionManager, SessionLease
 from .provider import ExecutionSessionProvider, WorkerHandle
 from .types import (
@@ -25,7 +27,18 @@ def _idle_policy():
     return Config.setting.DesktopSession.IdleClosePolicy
 
 
-sessions = ExecutionSessionManager(policy=_idle_policy)
+def _local_session_config_path() -> Path:
+    from app.core import Config
+
+    return Config.config_path / "local-rdp.json"
+
+
+sessions = ExecutionSessionManager(
+    policy=_idle_policy,
+    local_config=LocalSessionConfig(_local_session_config_path)
+    if sys.platform == "win32"
+    else None,
+)
 
 child_provider = ChildSessionProvider()
 if sys.platform == "win32":
