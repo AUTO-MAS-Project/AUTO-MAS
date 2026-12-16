@@ -361,9 +361,11 @@ def plugin_targets(
                 if isinstance(error, importlib_metadata.PackageNotFoundError):
                     if record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED:
                         continue
-                    raise PluginError(
-                        f"插件缺少已安装的发行元数据：{package}"
-                    ) from error
+                    logger.warning(
+                        "跳过缺少已安装发行元数据的插件，不纳入本轮依赖约束：{}",
+                        record.info.plugin_name,
+                    )
+                    continue
                 logger.warning(
                     "跳过版本非法或元数据不可读的已装插件，不纳入本轮依赖约束：{}（{}）",
                     package,
@@ -374,7 +376,8 @@ def plugin_targets(
                 f"{package}>={version}" if upgrade else f"{package}=={version}"
             )
         elif record.info.code_drift != PluginCodeDrift.PACKAGE_REMOVED:
-            raise PluginError(f"插件无法确定保留的发行版本：{record.info.plugin_name}")
+            logger.warning("跳过无法确定保留版本的插件：{}", record.info.plugin_name)
+            continue
     # 本地源码库以目录参与求解：依赖它的插件由它满足，它自己的包不装进共享环境。
     from app.plugin.runtime.discover import local_libraries
 

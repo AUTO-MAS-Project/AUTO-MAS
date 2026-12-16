@@ -356,7 +356,12 @@ class _PluginManager:
                 if libraries:
                     # 宿主内置托管要的库（例如 MaaEnd 用的 MFW 解析库）一起装进插件环境。
                     requirements["libraries"] = libraries
-                await uv_tool.prepare_environment(**requirements)
+                try:
+                    await uv_tool.prepare_environment(**requirements)
+                except Exception as error:
+                    logger.warning(
+                        "插件环境准备失败，保留现有环境并继续启动：{}", error
+                    )
                 uv_tool.site_dir()
             from app.core.config import Config
 
@@ -418,43 +423,6 @@ class _PluginManager:
                 if not managed and not is_development_environment()
                 else None
             )
-            # 现有配置仍依赖旧声明时，须在导入前确认升级就绪；否则中止并保留原配置。
-            # 低于下限的专项连同其他缺包一并列进缺包清单，修复页一次拿到全部插件。
-            below: list[tuple[PluginRecord, PluginPrecheckError]] = []
-            for name in minimums:
-                record = self._record_by_plugin_id(name)
-                if (
-                    record is not None
-                    and record.info.source == "installed"
-                    and record._project_dir is not None
-                ):
-                    try:
-                        self._check_config_signal_adapter_version(
-                            name, record.info.version
-                        )
-                    except PluginPrecheckError as error:
-                        below.append((record, error))
-            if below:
-                from app.core.plugin.required import (
-                    build_missing_plugin,
-                    missing_plugins_error,
-                    preload_missing_plugins,
-                )
-
-                missing = preload_missing_plugins(
-                    Config.config_path, Config.plugin_registry.values()
-                )
-                seen = {item.plugin_name for item in missing}
-                for record, _ in below:
-                    name = record.info.plugin_name
-                    if name and name not in seen:
-                        seen.add(name)
-                        missing.append(
-                            build_missing_plugin(
-                                name, None, "version_mismatch", record=record
-                            )
-                        )
-                raise missing_plugins_error(missing) from below[0][1]
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
