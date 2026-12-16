@@ -173,6 +173,11 @@ async def test_failed_close_command_stops_host_and_confirms_logoff(
             None if current is None else session_identity._Login(session, "test", 42, 4)
         )
 
+    def read_session_info(session):
+        assert calls[-1] == "logoff"
+        calls.append("confirm")
+        return None if current is None else (session, 42, 4)
+
     def logoff(session_id):
         nonlocal current
         assert session_id == 7 and calls[0] == "shutdown"
@@ -184,6 +189,8 @@ async def test_failed_close_command_stops_host_and_confirms_logoff(
     monkeypatch.setattr(session_identity, "_context", lambda: (1, current, "test"))
     monkeypatch.setattr(session_identity, "_read_login", read_login)
     monkeypatch.setattr(session_identity, "_logoff", logoff)
+    monkeypatch.setattr(session_identity, "_read_session_info", read_session_info)
+    monkeypatch.setattr(session_identity, "_LOGOFF_CONFIRM_SECONDS", 0)
     result = await provider.request_close(
         ready, mode="disconnect" if outcome == "disconnect" else "logoff"
     )
@@ -193,11 +200,13 @@ async def test_failed_close_command_stops_host_and_confirms_logoff(
         if outcome == "remains"
         else CloseResult(True)
     )
-    assert ("logoff" in calls) is (outcome in ("logoff", "remains"))
     if outcome == "disconnect":
         assert calls == ["shutdown"]
     else:
         provider.unmanaged.assert_awaited_once()
+        assert calls == ["shutdown", "query"] + (
+            ["logoff", "confirm"] if outcome in ("logoff", "remains") else []
+        )
 
 
 def registered(adopted=False):

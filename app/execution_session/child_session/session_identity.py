@@ -2,6 +2,7 @@
 
 import ctypes as C
 import os
+import time
 from collections.abc import Callable
 from ctypes import wintypes as W
 from dataclasses import dataclass
@@ -10,6 +11,8 @@ from ..errors import SessionUnavailable
 from ..types import CloseResult, ExecutionSessionTarget, ReadySession
 
 _NOT_FOUND = frozenset({2, 1168, 7022})
+_LOGOFF_CONFIRM_SECONDS = 2.0
+_LOGOFF_POLL_SECONDS = 0.1
 
 
 class _WTSInfo(C.Structure):
@@ -77,12 +80,25 @@ def _text(ptr: C.c_void_p, size: int) -> str:
     return C.wstring_at(ptr, size // width).partition("\x00")[0]
 
 
+def _read_session_info(session: int) -> tuple[int, int, int] | None:
+    # 只有核对会话本身的查询能确认会话不存在。用户名、域、SID 等附属查询失败不能证明注销。
+    try:
+        return _query(session, 24, _info)
+    except OSError as error:
+        if getattr(error, "winerror", None) in _NOT_FOUND:
+            return None
+        raise
+
+
 def _read_login(session: int) -> _Login | None:
     import pywintypes
     import win32security
 
     try:
-        number, logon, state = _query(session, 24, _info)
+        info = _read_session_info(session)
+        if info is None:
+            return None
+        number, logon, state = info
         if number != session or logon <= 0:
             raise SessionUnavailable("close_unverified")
         user = _query(session, 5, _text)
@@ -92,15 +108,14 @@ def _read_login(session: int) -> _Login | None:
         account, _, _ = win32security.LookupAccountName(None, f"{domain}\\{user}")
         sid = win32security.ConvertSidToStringSid(account)
         # 用户名和会话信息是不同系统查询，确认期间仍是同一次登录。
-        if _query(session, 24, _info)[:2] != (number, logon):
+        current = _read_session_info(session)
+        if current is None:
+            return None
+        if current[:2] != (number, logon):
             raise SessionUnavailable("session_changed")
         return _Login(number, sid, logon, state)
     except pywintypes.error as error:
         raise SessionUnavailable("close_unverified") from error
-    except OSError as error:
-        if getattr(error, "winerror", None) in _NOT_FOUND:
-            return None
-        raise
 
 
 def _context() -> tuple[int, int | None, str]:
@@ -155,6 +170,57 @@ def _same_login(current: _Login | None, expected: ReadySession) -> bool:
     return True
 
 
+def _winerror(error: BaseException | None) -> int | None:
+    native = getattr(error, "winerror", None)
+    if native is None and error is not None:
+        native = getattr(error.__cause__, "winerror", None)
+    return native if isinstance(native, int) else None
+
+
+def _wait_for_logoff(
+    session: ReadySession, logoff_error: Exception | None
+) -> CloseResult:
+    """只复查原登录，不重新发注销，也不依赖注销中的用户名、域或 SID。"""
+    deadline = time.monotonic() + _LOGOFF_CONFIRM_SECONDS
+    attempts = 0
+    query_code = None
+    while True:
+        attempts += 1
+        reason = "close_unverified"
+        observation = "query_error"
+        try:
+            info = _read_session_info(session.session_id)
+            if info is None:
+                return CloseResult(True)
+            number, logon, _ = info
+            if number == session.session_id and logon > 0:
+                if logon != session.logon_id:
+                    # 会话号可能已复用，但新登录不属于本次注销。
+                    return CloseResult(True)
+                observation = "same_login"
+                if logoff_error is None:
+                    reason = "logoff_unconfirmed"
+            else:
+                observation = "identity_incomplete"
+        except (OSError, RuntimeError) as error:
+            if (native := _winerror(error)) is not None:
+                query_code = native
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            from app.utils import get_logger
+
+            get_logger("桌面分身").warning(
+                "注销确认超时：检查次数={}，状态={}，注销回执={}，注销 Win32={}，查询 Win32={}",
+                attempts,
+                observation,
+                logoff_error is None,
+                _winerror(logoff_error),
+                query_code,
+            )
+            return CloseResult(False, reason)
+        time.sleep(min(_LOGOFF_POLL_SECONDS, remaining))
+
+
 def logoff_ready_session(session: ReadySession) -> CloseResult:
     """只注销已持有的同用户登录，并核实原登录已经结束。"""
     try:
@@ -174,11 +240,19 @@ def logoff_ready_session(session: ReadySession) -> CloseResult:
         # 预览进程消失后，WTS 子会话关系可能已解除；仍必须确认原登录身份。
         if child not in (None, number):
             return CloseResult(False, "session_changed")
-        _logoff(number)
-        if not _same_login(_read_login(number), session):
-            return CloseResult(True)
-    except SessionUnavailable as error:
-        return CloseResult(False, str(error) or "close_unverified")
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError) as error:
+        from app.utils import get_logger
+
+        get_logger("桌面分身").warning(
+            "注销前无法核对会话身份：Win32={}", _winerror(error)
+        )
+        if isinstance(error, SessionUnavailable):
+            return CloseResult(False, str(error) or "close_unverified")
         return CloseResult(False, "close_unverified")
-    return CloseResult(False, "logoff_unconfirmed")
+
+    logoff_error = None
+    try:
+        _logoff(number)
+    except (OSError, RuntimeError) as error:
+        logoff_error = error
+    return _wait_for_logoff(session, logoff_error)

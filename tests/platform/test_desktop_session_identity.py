@@ -1,6 +1,8 @@
 """以合成的 Windows 登录记录验证收尾，不触及真实 Windows 会话。"""
 
+import sys
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -18,6 +20,59 @@ from app.execution_session.types import (
 _TARGET = ExecutionSessionSpec.resolve("child_session")
 _READY = ReadySession(_TARGET, 7, "test-owner", 42)
 _LOGIN = session_identity._Login(7, "test-owner", 42, 0)
+
+
+class _WinError(OSError):
+    def __init__(self, code: int) -> None:
+        super().__init__("mock Win32 error")
+        self.winerror = code
+
+
+@pytest.fixture
+def confirmation_clock(monkeypatch):
+    elapsed = 0.0
+
+    def advance(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+
+    monkeypatch.setattr(
+        session_identity,
+        "time",
+        SimpleNamespace(monotonic=lambda: elapsed, sleep=advance),
+    )
+    return lambda: elapsed
+
+
+@pytest.mark.asyncio
+async def test_explicit_logoff_retires_old_slot_after_transient_wts_state(
+    monkeypatch, confirmation_clock
+):
+    manager = ExecutionSessionManager()
+    provider = ChildSessionProvider()
+    monkeypatch.setattr(
+        provider, "probe_environment", lambda: EnvironmentProbeResult(True)
+    )
+    monkeypatch.setattr(
+        provider, "ensure_ready", AsyncMock(return_value=replace(_READY, adopted=True))
+    )
+    manager.register(provider)
+    async with await manager.acquire_session_lease(_TARGET, preview=True):
+        pass
+    assert manager.control_mode(_TARGET) == "manual"
+
+    logoff = Mock()
+    query = Mock(side_effect=[(7, 0, 7), _WinError(87), _WinError(7022)])
+    monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "test-owner"))
+    monkeypatch.setattr(session_identity, "_read_login", Mock(return_value=_LOGIN))
+    monkeypatch.setattr(session_identity, "_logoff", logoff)
+    monkeypatch.setattr(session_identity, "_query", query)
+
+    result = await manager.request_close(_TARGET, mode="logoff", force=True)
+    assert result == CloseResult(True)
+    assert not manager.active
+    logoff.assert_called_once_with(7)
+    assert [entry.args[:2] for entry in query.call_args_list] == [(7, 24)] * 3
 
 
 @pytest.mark.parametrize(
@@ -98,25 +153,107 @@ async def test_provider_bound_to_new_login_is_not_used_to_close_old_login(monkey
 @pytest.mark.parametrize("child", [7, None])
 def test_exact_login_is_verified_after_windows_logoff(monkeypatch, child):
     logoff = Mock()
-    observed = Mock(side_effect=[replace(_LOGIN, state=4), None])
+    observed = Mock(return_value=replace(_LOGIN, state=4))
+    query = Mock(side_effect=_WinError(7022))
     monkeypatch.setattr(session_identity, "_context", lambda: (1, child, "test-owner"))
     monkeypatch.setattr(session_identity, "_read_login", observed)
     monkeypatch.setattr(session_identity, "_logoff", logoff)
+    monkeypatch.setattr(session_identity, "_query", query)
     assert session_identity.logoff_ready_session(_READY).closed
     logoff.assert_called_once_with(_READY.session_id)
-    assert observed.call_count == 2
+    observed.assert_called_once_with(_READY.session_id)
+    assert query.call_count == 1
 
 
-def test_inconsistent_post_logoff_identity_is_not_proof_of_completion(monkeypatch):
+@pytest.mark.parametrize(
+    ("sample", "reason"),
+    [
+        ((7, 42, 4), "logoff_unconfirmed"),  # 原登录还在，只是已断开。
+        ((8, 42, 4), "close_unverified"),
+        ((7, 0, 7), "close_unverified"),
+        (_WinError(5), "close_unverified"),
+    ],
+)
+def test_unconfirmed_logoff_keeps_failing_after_deadline(
+    monkeypatch, confirmation_clock, sample, reason
+):
     logoff = Mock()
-    observed = Mock(side_effect=[_LOGIN, replace(_LOGIN, sid="other")])
+    query = Mock()
+    if isinstance(sample, OSError):
+        query.side_effect = sample
+    else:
+        query.return_value = sample
     monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "test-owner"))
-    monkeypatch.setattr(session_identity, "_read_login", observed)
+    monkeypatch.setattr(session_identity, "_read_login", Mock(return_value=_LOGIN))
     monkeypatch.setattr(session_identity, "_logoff", logoff)
+    monkeypatch.setattr(session_identity, "_query", query)
+    assert session_identity.logoff_ready_session(_READY) == CloseResult(False, reason)
+    logoff.assert_called_once_with(_READY.session_id)
+    assert 1 < query.call_count < 100
+    assert confirmation_clock() == pytest.approx(
+        session_identity._LOGOFF_CONFIRM_SECONDS
+    )
+
+
+def test_reused_session_number_is_not_logged_off_again(monkeypatch, confirmation_clock):
+    logoff = Mock(side_effect=_WinError(7022))
+    query = Mock(side_effect=[(7, 0, 7), (7, 43, 0)])
+    monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "test-owner"))
+    monkeypatch.setattr(session_identity, "_read_login", Mock(return_value=_LOGIN))
+    monkeypatch.setattr(session_identity, "_logoff", logoff)
+    monkeypatch.setattr(session_identity, "_query", query)
+
+    # 原生回执丢失也必须靠只读证据确认，不能对复用的会话号补发注销。
+    assert session_identity.logoff_ready_session(_READY) == CloseResult(True)
+    logoff.assert_called_once_with(7)
+    assert query.call_count == 2
+
+
+def test_user_query_not_found_is_not_a_missing_session(monkeypatch):
+    class _SecurityError(Exception):
+        pass
+
+    monkeypatch.setitem(
+        sys.modules, "pywintypes", SimpleNamespace(error=_SecurityError)
+    )
+    monkeypatch.setitem(sys.modules, "win32security", SimpleNamespace())
+    monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "test-owner"))
+    monkeypatch.setattr(
+        session_identity, "_query", Mock(side_effect=[(7, 42, 4), _WinError(7022)])
+    )
+    logoff = Mock()
+    monkeypatch.setattr(session_identity, "_logoff", logoff)
+
     assert session_identity.logoff_ready_session(_READY) == CloseResult(
         False, "close_unverified"
     )
-    logoff.assert_called_once_with(_READY.session_id)
+    logoff.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_passive_manual_shutdown_does_not_start_logoff_verification(monkeypatch):
+    manager = ExecutionSessionManager()
+    provider = ChildSessionProvider()
+    monkeypatch.setattr(
+        provider, "probe_environment", lambda: EnvironmentProbeResult(True)
+    )
+    monkeypatch.setattr(provider, "ensure_ready", AsyncMock(return_value=_READY))
+    manager.register(provider)
+    async with await manager.acquire_session_lease(_TARGET, preview=True):
+        pass
+    assert manager.control_mode(_TARGET) == "manual"
+
+    context = Mock()
+    logoff = Mock()
+    query = Mock()
+    monkeypatch.setattr(session_identity, "_context", context)
+    monkeypatch.setattr(session_identity, "_logoff", logoff)
+    monkeypatch.setattr(session_identity, "_query", query)
+    await manager.shutdown()
+    assert not manager.active
+    context.assert_not_called()
+    logoff.assert_not_called()
+    query.assert_not_called()
 
 
 def test_login_ready_cannot_inherit_the_hosts_sid_for_another_user(monkeypatch):
