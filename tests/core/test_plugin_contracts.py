@@ -12,6 +12,7 @@ from app.plugin.contracts import (
     check,
     discover_providers,
     generate_contracts,
+    generate_many,
     iter_packages,
     lookup_service,
     scan_package,
@@ -116,15 +117,15 @@ class DemoPlugin:
     provider = scan_package(package_dir)
     assert provider is not None
     callable_line = provider.services[0].callables[0]
-    assert callable_line.startswith("def __call__(name: str, /) -> str")
-    assert "self" not in callable_line
+    # staticmethod 没有 provider self，但 Protocol 的 __call__ 仍需要协议实例。
+    assert callable_line.startswith("def __call__(self, name: str, /) -> str")
 
 
 def test_overloads_are_rendered_as_overloads(tmp_path: Path) -> None:
     package_dir = _write_package(
         tmp_path,
         "overload_pkg",
-        """
+        '''
 from typing import overload
 
 
@@ -136,8 +137,9 @@ class DemoPlugin:
     @overload
     def lookup(self, key: int) -> int: ...
     def lookup(self, key: object) -> object:
+        """Lookup a value by key."""
         return key
-""",
+''',
     )
     provider = scan_package(package_dir)
     assert provider is not None
@@ -146,6 +148,13 @@ class DemoPlugin:
     assert service.is_async is False
     assert len(service.callables) == 2
     assert all("key: str" in item or "key: int" in item for item in service.callables)
+    assert service.doc == "Lookup a value by key."
+
+    result = generate_contracts(tmp_path)
+    write(result)
+    pyi = result.contracts[0].pyi_text
+    assert "Lookup a value by key." in pyi
+    compile(pyi, "api.pyi", "exec")
 
 
 def test_single_service_uses_direct_require(tmp_path: Path) -> None:
@@ -323,3 +332,121 @@ def use(services: DemoPkgServices) -> object:
     )
     assert failed.returncode != 0
     assert "overload variant" in failed.stdout
+
+
+def test_annotation_imports_and_docstrings_are_preserved(tmp_path: Path) -> None:
+    package_dir = _write_package(
+        tmp_path,
+        "doc_pkg",
+        '''
+from typing import Mapping
+
+
+class DemoPlugin:
+    """演示 docstring 进入生成物。"""
+
+    provides_services = {"doc.v1.get": "get"}
+
+    def get(self, values: Mapping[str, int]) -> str:
+        """Return the first key.
+
+        The docstring is part of the published contract, not just implementation
+        detail: IDEs and AI tooling need it while reading api.pyi.
+        """
+        return next(iter(values))
+''',
+    )
+    result = generate_contracts(tmp_path)
+    write(result)
+    contract = result.contracts[0]
+    pyi = contract.pyi_text
+    assert "from typing import Mapping" in pyi
+    assert "Mapping[str, int]" in pyi
+    assert "Return the first key." in pyi
+    # api.pyi 本身必须仍是合法 Python 语法。
+    compile(pyi, "api.pyi", "exec")
+    payload = json.loads(contract.services_path.read_text(encoding="utf-8"))
+    assert payload["services"][0]["doc"].startswith("Return the first key.")
+    assert package_dir.is_dir()
+
+
+def test_staticmethod_generated_pyi_compiles(tmp_path: Path) -> None:
+    package_dir = _write_package(
+        tmp_path,
+        "static_compile_pkg",
+        """
+class DemoPlugin:
+    provides_services = {"static.compile.v1.value": "get_value"}
+
+    @staticmethod
+    def get_value(name: str, /) -> str:
+        return name
+""",
+    )
+    result = generate_contracts(tmp_path)
+    contract = result.contracts[0]
+    assert "def __call__(self, name: str, /) -> str" in contract.pyi_text
+    compile(contract.pyi_text, "api.pyi", "exec")
+    assert package_dir.is_dir()
+
+
+def test_empty_provides_reports_stale_generated_contract(tmp_path: Path) -> None:
+    package_dir = _write_package(
+        tmp_path,
+        "empty_pkg",
+        """
+class DemoPlugin:
+    provides_services = {"empty.v1.greet": "greet"}
+
+    def greet(self, name: str) -> str:
+        return name
+""",
+    )
+    result = generate_contracts(tmp_path)
+    write(result)
+    assert check(result) == []
+
+    (package_dir / "__init__.py").write_text(
+        """
+class DemoPlugin:
+    provides_services = {}
+""",
+        encoding="utf-8",
+    )
+    # 旧 api.pyi 仍在，iter_packages 不能因为“没有服务”而漏掉这个包。
+    assert list(iter_packages(tmp_path)) == [package_dir]
+    provider = scan_package(package_dir)
+    assert provider is not None
+    assert provider.services == ()
+    stale = check(generate_many([provider]))
+    assert str(package_dir / "api.pyi") in stale
+
+
+def test_cli_check_fails_after_last_service_removed(tmp_path: Path) -> None:
+    package_dir = _write_package(tmp_path, "empty_cli_pkg", DEMO_PROVIDER)
+    script = Path(__file__).resolve().parents[2] / "scripts" / "plugin_contracts.py"
+    generated = subprocess.run(
+        [sys.executable, str(script), "generate", str(tmp_path)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert generated.returncode == 0, generated.stdout + generated.stderr
+
+    (package_dir / "__init__.py").write_text(
+        """
+class DemoPlugin:
+    provides_services = {}
+""",
+        encoding="utf-8",
+    )
+    checked = subprocess.run(
+        [sys.executable, str(script), "check", str(tmp_path)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert checked.returncode == 1, checked.stdout + checked.stderr
+    assert "stale" in checked.stdout

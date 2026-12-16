@@ -49,9 +49,7 @@ class GreeterPlugin(BasePlugin):
 ```python
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
-from auto_mas_core.plugin import typed_services
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from demo_greeter.api import DemoGreeterServices
@@ -61,11 +59,12 @@ class ClientPlugin(BasePlugin):
     requires = ("demo.greeter.v1.hello",)
 
     async def on_enable(self) -> None:
-        self.services: "DemoGreeterServices" = typed_services(DemoGreeterServices)
-        print(self.services.require("demo.greeter.v1.hello")("AUTO-MAS"))
+        services = cast("DemoGreeterServices", self.services)
+        print(services.require("demo.greeter.v1.hello")("AUTO-MAS"))
 ```
 
-- `typed_services(...)` 只做一次 `cast`，运行期返回同一个宿主注册表；
+- `cast("协议名", ...)` 的第一个参数是字符串，运行期不求值；协议只在 `TYPE_CHECKING` 下导入，因此 `on_enable` 执行时不会触发 `NameError`；
+- `cast` 只影响类型检查，运行期返回同一个宿主注册表；
 - 服务名拼写错误、参数类型错误、`async` 未 `await` 等由类型检查器报出；
 - Pyright 对只有 `api.pyi`、没有运行期 `api.py` 的模块会提示 `reportMissingModuleSource`（warning，不影响类型解析）；可将该插件的导入加入 pyright 的忽略项，或使用 mypy（没有这条提示）。
 - 多个 provider 各用各的聚合协议；服务名仍必须在 `requires`/`wants` 中声明；
@@ -74,6 +73,10 @@ class ClientPlugin(BasePlugin):
 ## 未类型 provider
 
 没有生成 `api.pyi` 的 provider 不阻塞运行。消费方仍写 `self.services.require("svc")`，得到 `Any`；`--check-types` 会提示缺失/漂移。等 provider 补上生成物后，消费方再加 `TYPE_CHECKING` 导入和注解即可。
+
+## docstring
+
+服务方法的 docstring 会保留进 `api.pyi` 的 `__call__` 和 `services.json` 的 `doc` 字段，IDE 悬浮与 AI 查询都能看到；重载服务取实现方法上的 docstring，而不是只取 `@overload` 签名。类与模块级 docstring 不进入契约，生成器只描述对外服务。
 
 ## 查询与 AI 使用
 

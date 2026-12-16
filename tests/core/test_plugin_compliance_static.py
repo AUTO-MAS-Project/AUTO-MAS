@@ -473,7 +473,9 @@ def test_dot_negative_case_core_version_mismatch_and_reserved_id(
 
 def test_type_only_imports_are_exempt_from_base_s05(tmp_path: Path) -> None:
     """TYPE_CHECKING 分支的导入不进入运行期，不触发 app.* / 跨插件导入拦截。"""
-    peer = _write_plugin(tmp_path, plugin_id="peer_type_only", pkg_name="peer_type_only")
+    peer = _write_plugin(
+        tmp_path, plugin_id="peer_type_only", pkg_name="peer_type_only"
+    )
     proj = _write_plugin(
         tmp_path,
         plugin_id="type_only_imports",

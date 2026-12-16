@@ -47,7 +47,8 @@ def _scan(paths: list[Path]) -> list[ProviderContract]:
         from app.plugin.contracts import scan_package
 
         provider = scan_package(package)
-        if provider is not None and provider.services:
+        # 空契约也要参与 check：最后一个服务被删掉时才能发现旧 api.pyi。
+        if provider is not None:
             providers.append(provider)
     return providers
 

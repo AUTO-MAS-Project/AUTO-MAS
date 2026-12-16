@@ -10,7 +10,7 @@ import ast
 from dataclasses import dataclass
 from pathlib import Path
 
-from .model import ProviderContract, ServiceContract, _camel
+from .model import CONTRACT_HEADER, ProviderContract, ServiceContract, _camel
 
 _SKIP_DIRS = {"__pycache__", ".venv", "venv", "build", "dist", ".git", "node_modules"}
 
@@ -42,9 +42,22 @@ def iter_packages(root: Path) -> list[Path]:
         if any(part in _SKIP_DIRS for part in child.parts):
             continue
         package_dir = child.parent
-        if _has_service_declaration(package_dir):
+        if _has_service_declaration(package_dir) or _has_generated_contract(
+            package_dir
+        ):
             found.append(package_dir)
     return found
+
+
+def _has_generated_contract(package_dir: Path) -> bool:
+    """包内是否已有本生成器写出的契约；用于发现“服务被删空”的旧产物。"""
+    pyi = package_dir / "api.pyi"
+    if not pyi.is_file():
+        return False
+    try:
+        return pyi.read_text(encoding="utf-8").startswith(CONTRACT_HEADER)
+    except OSError:
+        return False
 
 
 def _has_service_declaration(package_dir: Path) -> bool:
@@ -70,10 +83,19 @@ def scan_package(
     classes = _collect_classes(source)
     class_info = _select_plugin_class(source, classes)
     if class_info is None:
-        return None
+        return (
+            _empty_contract(source, package_dir)
+            if _has_generated_contract(package_dir)
+            else None
+        )
     provides = _effective_provides(class_info, classes, set())
     if not provides:
-        return None
+        # 最后一个服务被删掉时也要返回空契约，让 check 能发现旧 api.pyi 残留。
+        return (
+            _empty_contract(source, package_dir, class_info)
+            if _has_generated_contract(package_dir)
+            else None
+        )
     warnings: list[str] = []
     used_names: set[str] = set()
     services: list[ServiceContract] = []
@@ -98,6 +120,8 @@ def scan_package(
         overloads = [item for item in definitions if _is_overload(item)]
         selected = overloads if len(overloads) >= 2 else [definitions[-1]]
         is_overload = len(selected) >= 2
+        # 重载的说明通常写在实现上，签名渲染仍只用 overload 定义。
+        doc = ast.get_docstring(definitions[-1], clean=True) or ""
         callables = tuple(_render_callable(item) for item in selected)
         for item in selected:
             used_names |= _annotation_names(item)
@@ -112,6 +136,7 @@ def scan_package(
                 ),
                 is_overload=is_overload,
                 source_line=selected[0].lineno,
+                doc=doc,
             )
         )
     return ProviderContract(
@@ -124,6 +149,21 @@ def scan_package(
         services=tuple(services),
         imports=_collect_imports(source, used_names),
         warnings=tuple(warnings),
+    )
+
+
+def _empty_contract(
+    source: _PackageSource, package_dir: Path, class_info: _ClassInfo | None = None
+) -> ProviderContract:
+    """保留身份信息、服务为空；供检查旧契约残留。"""
+    return ProviderContract(
+        package_name=_distribution_name(package_dir),
+        import_name=source.import_name,
+        package_dir=package_dir,
+        plugin_id=_plugin_id(package_dir),
+        class_name=class_info.name if class_info is not None else "",
+        class_module=class_info.module if class_info is not None else "",
+        services=(),
     )
 
 
@@ -301,8 +341,9 @@ def _find_methods(
         and stmt.name == name
     ]
     if matches:
-        overloads = [stmt for stmt in matches if _is_overload(stmt)]
-        return overloads or matches
+        # 返回全部定义：重载签名与实现分开交给 scan_package 选择；
+        # 实现上的 docstring 不能因只取 overload 而丢失。
+        return matches
     for base in info.bases:
         for candidate in classes.values():
             if candidate.name == base:
@@ -328,10 +369,9 @@ def _render_callable(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     args = _render_arguments(node.args, drop_first=drop_first)
     returns = ast.unparse(node.returns) if node.returns is not None else "Any"
     head = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
-    if "staticmethod" in decorators:
-        params = args
-    else:
-        params = f"self, {args}" if args else "self"
+    # Protocol 上的 __call__ 始终要有协议实例这个 self；provider 实例方法的
+    # self 已被丢弃，staticmethod 本来就没有 self，只补协议这一层。
+    params = f"self, {args}" if args else "self"
     return f"{head} __call__({params}) -> {returns}: ..."
 
 
