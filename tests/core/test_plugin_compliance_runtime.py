@@ -2403,8 +2403,6 @@ async def test_corrupt_local_source_fallback_wheel_cancels_rebuild_and_enables_s
         pkg_name="fb_local_a",
         init_code=src_a_code,
     )
-    monkeypatch.setenv("AUTO_MAS_DEV_PLUGINS", "fb_local_a")
-
     reg = PluginRegistryCollection.build([PluginRecord])
     await reg.activate()
     monkeypatch.setattr(config, "plugin_registry", reg)
@@ -2517,7 +2515,6 @@ async def test_startup_respects_local_source_library_version_and_priority(
         monkeypatch.setattr(config, "config_path", run_root / "config")
         monkeypatch.setattr(config, "plugins_path", plugins_dir)
         monkeypatch.setattr(sys, "path", list(base_sys_path))
-        monkeypatch.delenv("AUTO_MAS_DEV_PLUGINS", raising=False)
 
         lib_dir = plugins_dir / "local_shared_iface"
         (lib_dir / "src" / "local_shared_iface").mkdir(parents=True)

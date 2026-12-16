@@ -835,53 +835,10 @@ def test_dev_and_release_checks_use_actual_sdk_without_environment_override(
     assert prod_report.host_core_version == actual
 
 
-def test_regression_4_and_5_shared_dev_allowlist_and_loader_quarantine(
+def test_loader_dev_quarantine_blocks_bad_candidate_without_executing(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """回归 #4 & #5：开发白名单供预检与宿主 discover 共用；单候选违约仅拦自己不拖死健康插件。"""
-    from app.plugin.runtime.dev_selection import (
-        is_local_source_selected,
-        selected_dev_plugins,
-    )
-
-    p1 = _write_plugin(tmp_path, plugin_id="plug_one", pkg_name="plug_one")
-    p2 = _write_plugin(tmp_path, plugin_id="plug_two", pkg_name="plug_two")
-    core_dir = tmp_path / "auto_mas_core"
-    core_dir.mkdir()
-
-    monkeypatch.setenv("AUTO_MAS_DEV_PLUGINS", "plug_one")
-    selected = selected_dev_plugins(tmp_path)
-    assert selected is not None
-    assert is_local_source_selected(p1, selected) is True
-    assert is_local_source_selected(core_dir, selected) is True
-    assert is_local_source_selected(p2, selected) is False
-
-    # 未配置时保持默认全量扫描（返回 None）；配置语法错或 plugins 类型错时只保留核心，绝不回退全量扫描
-    monkeypatch.delenv("AUTO_MAS_DEV_PLUGINS", raising=False)
-    assert selected_dev_plugins(tmp_path) is None
-
-    toml_file = tmp_path / ".automas-dev-plugins.toml"
-    toml_file.write_text("plugins = [\n", encoding="utf-8")
-    bad_syntax = selected_dev_plugins(tmp_path)
-    assert bad_syntax == {"auto_mas_core"}
-    assert is_local_source_selected(core_dir, bad_syntax) is True
-    assert is_local_source_selected(p1, bad_syntax) is False
-    assert is_local_source_selected(p2, bad_syntax) is False
-
-    for invalid_toml in ('plugins = "plug_one"\n', "plugins = [123]\n", "other = 1\n"):
-        toml_file.write_text(invalid_toml, encoding="utf-8")
-        bad_type = selected_dev_plugins(tmp_path)
-        assert bad_type == {"auto_mas_core"}
-        assert is_local_source_selected(p1, bad_type) is False
-        assert is_local_source_selected(p2, bad_type) is False
-
-    toml_file.write_text('plugins = ["plug_two"]\n', encoding="utf-8")
-    valid_toml = selected_dev_plugins(tmp_path)
-    assert valid_toml == {"auto_mas_core", "plug_two"}
-    assert is_local_source_selected(p1, valid_toml) is False
-    assert is_local_source_selected(p2, valid_toml) is True
-    toml_file.unlink()
-
+    """单候选违约仅拦自己不拖死健康插件，且不执行其顶层代码。"""
     # 验证 loader 开发期合规门禁仅拦截单个坏候选，不执行其顶层代码
     marker = tmp_path / "bad_executed.txt"
     bad = _write_plugin(

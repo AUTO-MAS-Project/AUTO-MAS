@@ -1264,11 +1264,12 @@ async def prepare_environment(
                         )
                         return
                     summary = conflict_summary(result)
-                    raise PluginError(
-                        f"插件自动升级失败：{result.detail}"
-                        + (f"（涉及 {summary}）" if summary else ""),
-                        payload={"conflicts": list(result.conflicts)},
+                    logger.warning(
+                        "插件依赖求解无解，保留现有插件环境并继续启动：{}{}",
+                        result.detail,
+                        f"（涉及 {summary}）" if summary else "",
                     )
+                    return
             excluded |= blocked
             if blocked and (result.ok or diagnosis.conflicts):
                 excluded = _dependency_dependents(
@@ -1357,8 +1358,6 @@ async def prepare_environment(
                         preserved_dists=preserved_map or None,
                     )
                 except PluginError as error:
-                    if not (stable or staged_rejected or preserved):
-                        raise
                     logger.warning(
                         "隔离后无法重建插件环境，保留现有环境并继续启动：{}", error
                     )
@@ -1395,22 +1394,28 @@ async def prepare_environment(
                     record.info.package_name,
                 )
                 return
-            validate_install_metadata(
-                dist.metadata,
-                package_name=record.info.package_name,
-                plugin_name=record.info.plugin_name,
-            )
-            for raw in dist.requires or []:
-                requirement = Requirement(raw)
-                if canonicalize_name(requirement.name) == canonicalize_name(
-                    CORE_DISTRIBUTION_NAME
-                ) and (requirement.marker is None or requirement.marker.evaluate()):
-                    if not requirement.specifier.contains(
-                        to_pep440(core_version), prereleases=True
-                    ):
-                        raise PluginError(
-                            f"插件升级后仍不兼容主程序：{record.info.plugin_name}"
-                        )
+            try:
+                validate_install_metadata(
+                    dist.metadata,
+                    package_name=record.info.package_name,
+                    plugin_name=record.info.plugin_name,
+                )
+                for raw in dist.requires or []:
+                    requirement = Requirement(raw)
+                    if canonicalize_name(requirement.name) == canonicalize_name(
+                        CORE_DISTRIBUTION_NAME
+                    ) and (requirement.marker is None or requirement.marker.evaluate()):
+                        if not requirement.specifier.contains(
+                            to_pep440(core_version), prereleases=True
+                        ):
+                            raise PluginError("不兼容主程序")
+            except PluginError as error:
+                logger.warning(
+                    "插件 {} 升级校验未通过，取消切换并保留现有插件环境继续启动：{}",
+                    record.info.plugin_name,
+                    error,
+                )
+                return
         remove_tree(previous, missing_ok=True)
         # Distribution 保存暂存路径，改名后不能再从该对象读取元数据。
         fingerprint["installed"] = {

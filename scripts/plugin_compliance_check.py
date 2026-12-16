@@ -2,7 +2,7 @@
 """AUTO-MAS 插件强制合规检查统一入口（PR CI 与开发端运行前环境校验共用）。
 
 用法示例：
-  开发端预检（零执行静态检查，与宿主共用 AUTO_MAS_DEV_PLUGINS 白名单）：
+  开发端预检（零执行静态检查，扫描 plugins 下全部本地插件）：
     python scripts/plugin_compliance_check.py --dev --mode dev-preflight
   PR CI 检查（静态零执行 → 构建实际 wheel → 完整依赖 → 子进程隔离动态契约）：
     python scripts/plugin_compliance_check.py path/to/plugin --mode pr-ci --build-wheels --candidate-origin official --runtime --require-non-empty
@@ -43,9 +43,7 @@ from app.plugin.compliance.static_packaging import (  # noqa: E402
     current_runner_platform,
 )
 from app.plugin.runtime.dev_selection import (  # noqa: E402
-    is_local_source_selected,
     iter_local_project_dirs,
-    selected_dev_plugins,
 )
 from app.plugin.types import CORE_PLUGIN_NAME  # noqa: E402
 
@@ -54,17 +52,12 @@ ENFORCEMENT_MODES = ("shadow", "enforce-new", "enforce-strict")
 
 
 def _discover_dev_projects(repo_root: Path) -> tuple[list[Path], list[str]]:
-    selected = selected_dev_plugins(repo_root)
-    included: list[Path] = []
-    excluded: list[str] = []
-    for folder in sorted(iter_local_project_dirs([repo_root / "plugins"])):
-        if folder.name == CORE_PLUGIN_NAME:
-            continue
-        if not is_local_source_selected(folder, selected):
-            excluded.append(folder.name)
-            continue
-        included.append(folder)
-    return included, excluded
+    included = [
+        folder
+        for folder in sorted(iter_local_project_dirs([repo_root / "plugins"]))
+        if folder.name != CORE_PLUGIN_NAME
+    ]
+    return included, []
 
 
 def _wheel_sha256(path: Path) -> str:

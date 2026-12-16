@@ -5,10 +5,19 @@
 ## 1. 本地源码联调
 
 1. **统一放在主仓 `plugins/` 下**（不配置外部多路径）：单包插件仓库直接克隆或复制到 `plugins/<插件目录>`（例如 `plugins/maa_adapter`、`plugins/src_adapter`）；多包仓库（Monorepo，如 `AUTO-MAS-HSR-Adapter`、`AUTO-MAS-MaaFW`、`AUTO-MAS-SignFlow`）直接整仓克隆或复制到 `plugins/<仓库目录>`，宿主发现、源码监视与 `plugin_compliance_check.py --dev` 预检会自动展开 `plugins/<仓库目录>/packages/<子包>`，无需为子包逐个建目录联接。新建专项也可直接复制模板 `examples/script-adapter-template/` 到 `plugins/example_adapter/`。
-2. 同 ID 本地源码包自动优先覆盖 `plugins/pypi/` 中已安装的发行包；启动宿主后在插件中心启用即可。需要只启用部分本地源码时，可通过 `AUTO_MAS_DEV_PLUGINS` 或 `.automas-dev-plugins.toml` 的 `plugins = [...]` 按子包目录名、`auto-mas-id` 或多包仓库目录名筛选（核心 SDK `auto_mas_core` 始终保留）。
+2. 同 ID 本地源码包自动优先覆盖 `plugins/pypi/` 中已安装的发行包；启动宿主后在插件中心启用即可。
 3. **实际 SDK 版本**：源码宿主读取 `plugins/auto_mas_core/pyproject.toml` 的 `[project].version`，wheel 使用发行元数据。开发契约修订采用 `.devN`；不再从主程序版本推算，也不读取 `AUTO_MAS_DEV_CORE_VERSION`。登记、求解、环境记录和合规检查使用同一实际身份。合并修订分配与发行同步分别由 T20 #2520、T21 #2521 跟进，见[插件环境变更](environment-changes.md)。
 4. 修改插件前端后只需在插件 `frontend/` 运行 `node build.mjs` 生成 `src/<pkg>/ui/*.{js,css}` 并重启开发后端即可生效，**开发期无需打包 Python wheel 或推送 PyPI**。
 5. 未发布的共用库同样直接放在 `plugins/<库目录>` 或多包仓库的 `plugins/<仓库目录>/packages/<库目录>`（`pyproject.toml` 的 `keywords` 含 `auto-mas-library`）；需先卸载共享环境里的同名发行包，修改后重启后端生效。
+
+### 校验边界
+
+校验可以报错、留诊断、拦截合并或拒绝操作，但不阻断宿主启动：
+
+1. **失败只约束被校验对象**：插件版本不匹配、平台声明不适用、自身有错或候选冲突，只让该插件不可挂载并保留可见诊断；其他插件和宿主照常启动。开发环境与发行版相同。
+2. **阶段决定处置方式**：开发联调期只报错并尽量继续；PR/CI 拒绝合并；安装/发行拒绝这次安装或发布。拒绝的是对象或操作，不是宿主启动。
+3. **只有宿主自身的问题才阻断启动**：核心插件、配置存储、Runtime 制品与受管环境完整性。
+4. **规则只写一处**：校验逻辑跟随插件发现、加载、安装入口，不按环境散落开关，也不为同一规则在加载、求解、CI 各写一套。
 
 ## 2. 按契约分层验证
 
@@ -76,13 +85,7 @@ uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
 
 ### 2.4 本地 PR 预检
 
-在主仓提交前运行：
-
-```powershell
-uv run --no-sync python scripts/pr_check.py
-# 纯文档 / Skill / 测试 / CI 改动使用：
-uv run --no-sync python scripts/pr_check.py --skip-changelog
-```
+提交前按 [scripts/README.md](../../scripts/README.md) 运行 `scripts/pr_check.py`；纯文档 / Skill / 测试 / CI 改动加 `--skip-changelog`。
 
 ### 2.5 发行件与旧档验收
 
