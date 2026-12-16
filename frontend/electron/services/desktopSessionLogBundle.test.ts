@@ -1,9 +1,38 @@
-import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  access,
+  link,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vite-plus/test'
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import AdmZip = require('adm-zip')
 import { writeDesktopSessionLogBundle } from './desktopSessionLogBundle'
+
+const interrupted = vi.hoisted(() => ({ path: '' }))
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    async open(...args: Parameters<typeof fs.open>) {
+      const handle = await fs.open(...args)
+      if (args[0] === interrupted.path) {
+        const read = handle.createReadStream.bind(handle)
+        // 模拟文件在通过初次校验后缩短；归档仍真实走写入、完成及替换入口。
+        handle.createReadStream = options => read({ ...options, end: 1 })
+      }
+      return handle
+    },
+  }
+})
 
 let root: string
 let application: string
@@ -24,6 +53,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  interrupted.path = ''
   await rm(root, { recursive: true, force: true })
 })
 
@@ -94,12 +124,13 @@ it('同一安装根的三个来源各收一次，并记录确实缺失的目录'
   ])
 })
 
-it('不跟随跳出数据根的日志目录联接或日志链接', async () => {
+it('不跟随跳出数据根的日志目录联接、符号链接或硬链接', async () => {
   await put(application, 'debug/app.log', 'allowed')
   await put(runtime, 'debug/runtime/m5.log', 'also allowed')
   const outside = join(root, 'unrelated')
   await put(outside, 'host.log', 'not allowed')
   await symlink(outside, join(application, 'debug', 'desktop-session'), 'junction')
+  await link(join(outside, 'host.log'), join(application, 'debug', 'startup-hardware.log'))
   if (process.platform !== 'win32') {
     await symlink(join(outside, 'host.log'), join(application, 'debug', 'frontend.log'))
   }
@@ -109,6 +140,7 @@ it('不跟随跳出数据根的日志目录联接或日志链接', async () => {
   const zip = new AdmZip(await readFile(destination))
   expect(zip.getEntry('desktop-session/host.log')).toBeNull()
   expect(zip.getEntry('application/frontend.log')).toBeNull()
+  expect(zip.getEntry('application/startup-hardware.log')).toBeNull()
   expect(JSON.parse(zip.readAsText('log-export-omissions.json'))).toContainEqual({
     path: 'desktop-session/',
     reason: 'unsafe-path',
@@ -127,4 +159,20 @@ it('没有日志时不产生空包；误把已有轮转选为输出位置不覆�
     'desktop_session_log_destination_is_source'
   )
   expect(await readFile(archived, 'utf8')).toBe('keep original')
+})
+
+it('读到半截日志失败时不替换已有的完整归档', async () => {
+  const prior = new AdmZip()
+  prior.addFile('previous.log', Buffer.from('完整的旧日志'))
+  const bytes = prior.toBuffer()
+  await put(root, 'support.zip', bytes)
+  await put(application, 'debug/app.log', '新日志需要完整保存')
+  interrupted.path = await realpath(join(application, 'debug', 'app.log'))
+
+  await expect(
+    writeDesktopSessionLogBundle({ application, runtime }, destination)
+  ).rejects.toThrow()
+
+  expect((await readFile(destination)).equals(bytes)).toBe(true)
+  expect((await readdir(root)).filter(name => name.startsWith('.auto-mas-logs-'))).toEqual([])
 })
