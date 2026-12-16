@@ -60,7 +60,7 @@ const PLUGIN_CENTER_VIEW_KEY = 'plugin-center'
 
 declare module 'vue-router' {
   interface RouteMeta {
-    /** 同值的路由在内容区复用同一页面实例；缺省按路径区分。 */
+    /** 内容区复用标识，配置编辑页还按配置区分，缺省按路径区分。 */
     viewKey?: string
   }
 }

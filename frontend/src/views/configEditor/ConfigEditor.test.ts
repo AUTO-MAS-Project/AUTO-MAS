@@ -162,7 +162,8 @@ function detail(
 }
 
 function nativeDetail(id: string, mode: 'config' | 'view', source = 'independent') {
-  if (id === 's') {
+  const isUser = id === 'u' || id === 'v'
+  if (!isUser) {
     vi.mocked(Service.getPluginRegistryApiPluginRegistryGetPost).mockResolvedValue({
       code: 200,
       order: [{ uid: 'demo', type: 'PluginRecord' }],
@@ -185,11 +186,11 @@ function nativeDetail(id: string, mode: 'config' | 'view', source = 'independent
   const supported_modes = [mode === 'view' ? TaskMode.SCRIPT_VIEW : TaskMode.SCRIPT_CONFIG]
   return detail(
     id,
-    { info: { supported_modes, ...(id === 'u' && { mode: source }) } },
+    { info: { supported_modes, ...(isUser && { mode: source }) } },
     {
       info: [
         { field: 'supported_modes', editable: false },
-        ...(id === 'u'
+        ...(isUser
           ? [
               {
                 field: 'mode',
@@ -1179,6 +1180,7 @@ describe('Demo15 配置编辑器', () => {
   })
 
   it('主编辑页与子页双向切换先保存，守卫拦截时不写入，无修改时不重提', async () => {
+    const createEditor = vi.spyOn(editorModule, 'useDeclarativeConfigEditor')
     const { view, write, edit, getPanel } = await mountSubPageEditor()
     await edit('Draft')
     getPanel()!.openPage('extra')
@@ -1201,6 +1203,7 @@ describe('Demo15 配置编辑器', () => {
     expect(getPanel()!.values.value.info?.name).toBe('Updated')
     expect(write).toHaveBeenLastCalledWith({ scriptId: 's', data: { info: { name: 'Updated' } } })
     await view.router.push(subPagePath)
+    expect(createEditor).toHaveBeenCalledOnce()
     await view.router.push('/scripts')
     expect(write).toHaveBeenCalledTimes(2)
   })
@@ -2963,6 +2966,52 @@ describe('Demo15 配置编辑器', () => {
       view.app.unmount()
     }
   })
+
+  it.each([
+    ['账号', userPath, '/scripts/s/users/v/edit/plugin/Demo15', 'core.edit.accountScriptConfig'],
+    ['托管', scriptPath, '/scripts/t/edit/plugin/Demo15', 'core.edit.openConfigWindow'],
+  ])('切换%s后可立即打开配置，迟到的启动响应只关闭旧任务', async (_, from, to, launch) => {
+    const user = from === userPath
+    const read = user
+      ? vi.spyOn(Service, 'getUserApiScriptsUserGetPost')
+      : vi.spyOn(Service, 'getScriptApiScriptsGetPost')
+    read.mockResolvedValueOnce(nativeDetail(user ? 'u' : 's', 'config'))
+    read.mockResolvedValue(nativeDetail(user ? 'v' : 't', 'config'))
+    const late = deferred<TaskCreateOut>()
+    const start = mockNativeTask('new-session').mockReturnValueOnce(late.promise)
+    const stop = vi.spyOn(taskApi, 'stopNativeConfig').mockResolvedValue({ code: 200 })
+    const view = await editorView(from, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(view.find('button', launch)).toBeDefined())
+      vi.useFakeTimers()
+      const opening = view.click(launch)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(start).toHaveBeenCalledOnce()
+      const navigation = view.router.push(to)
+      await vi.advanceTimersByTimeAsync(8500)
+      await Promise.all([opening, navigation])
+      expect(view.router.currentRoute.value.path).toBe(to)
+      await view.click(launch)
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2))
+      expect(start).toHaveBeenLastCalledWith({
+        mode: TaskMode.SCRIPT_CONFIG,
+        tasks: { 0: { uid: user ? 's' : 't', children: { 0: { uid: user ? 'v' : 'default' } } } },
+      })
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.scripts.mask.saveConfig')).toBeDefined()
+      )
+      late.resolve({ code: 200, taskId: 'old-session' })
+      await vi.waitFor(() =>
+        expect(stop).toHaveBeenCalledExactlyOnceWith('old-session', 'close', expect.any(Number))
+      )
+      expect(view.find('button', 'core.scripts.mask.saveConfig')).toBeDefined()
+    } finally {
+      view.app.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('启动响应迟到时允许离开，只关闭该响应返回的任务', async () => {
     vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue(nativeDetail('u', 'config'))
     let accept!: (value: TaskCreateOut) => void

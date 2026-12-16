@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { type RouteLocationNormalized, useRoute, useRouter } from 'vue-router'
-import { useEditorNavigation } from '@/router/editorNavigation'
+import { routeViewKey, useEditorNavigation } from '@/router/editorNavigation'
 import { ConfigEditShell, StateView } from '@/components/ui'
 import { DeclarativeForm } from '@/components/declarative'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
@@ -312,14 +312,7 @@ if (props.mode !== 'plan') {
   // 等目标页的插件能力检查完成再保存，避免漏掉等待期间的输入。
   const removeGuard = router.beforeResolve((to, from) => {
     if (!canNavigate(to)) return false
-    if (
-      !to.meta.viewKey ||
-      to.meta.viewKey !== from.meta.viewKey ||
-      to.params.scriptType !== from.params.scriptType ||
-      to.params.scriptId !== from.params.scriptId ||
-      to.params.userId !== from.params.userId
-    )
-      return beforeLeave()
+    if (!to.meta.viewKey || routeViewKey(to) !== routeViewKey(from)) return beforeLeave()
     return to.params.pageId === from.params.pageId || beforePageChange()
   })
   onUnmounted(removeGuard)

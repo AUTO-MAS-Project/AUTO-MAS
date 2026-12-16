@@ -1,9 +1,14 @@
-import { defineComponent, h } from 'vue'
+import { cloneVNode, defineComponent, h, type VNode } from 'vue'
 import { createI18n } from 'vue-i18n'
-import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import {
+  createMemoryHistory,
+  createRouter,
+  type RouteLocationNormalized,
+  RouterView,
+} from 'vue-router'
 import { VueQueryPlugin, type QueryClient } from '@tanstack/vue-query'
 import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
-import { registerEditorNavigation } from '@/router/editorNavigation'
+import { registerEditorNavigation, routeViewKey } from '@/router/editorNavigation'
 import { fire, testView } from './vueRenderer'
 
 /** 走真实路由、表单和锁，AntD 控件在 Node 渲染器中保留插槽和事件。 */
@@ -22,7 +27,10 @@ export async function editorView(path: string, client: QueryClient) {
   })
   registerEditorNavigation(router)
   await router.push(path)
-  const view = testView(defineComponent(() => () => h(RouterView)))
+  // 与 AppLayout 使用相同的实例复用规则。
+  const renderPage = ({ Component, route }: { Component: VNode; route: RouteLocationNormalized }) =>
+    cloneVNode(Component, { key: routeViewKey(route) })
+  const view = testView(defineComponent(() => () => h(RouterView, null, { default: renderPage })))
   view.stub({
     ABreadcrumb: 'nav',
     ABreadcrumbItem: 'span',
