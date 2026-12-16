@@ -13,6 +13,7 @@
         :request-preview="repairPreview && !repairUnsupported ? previewRepair : undefined"
         :busy="previewing || updating"
         :allow-empty-retry="canRetryQuery"
+        @selection-change="selection = $event"
         :changes="repairPreview && 'changes' in repairPreview ? repairPreview.changes : undefined"
       />
       <p v-else-if="message" class="failure-message">{{ message }}</p>
@@ -21,7 +22,7 @@
       <p v-if="updateHint" class="failure-message">{{ updateHint }}</p>
 
       <div class="failure-actions">
-        <a-button v-if="storedReport" @click="exitRepair">
+        <a-button v-if="storedReport || startupBlocked" @click="exitRepair">
           {{ t('bootstrap.pluginConflict.exitRepair') }}
         </a-button>
         <a-button
@@ -39,10 +40,10 @@
           :key="action.kind"
           :type="index === 0 ? 'primary' : 'text'"
           :loading="action.kind === 'run-doctor' && doctorRunning"
-          :disabled="updating && action.kind !== 'open-log'"
-          @click="emit('action', action.kind)"
+          :disabled="(updating || previewing) && action.kind !== 'open-log'"
+          @click="runAction(action.kind)"
         >
-          {{ t(action.labelKey) }}
+          {{ t(action.kind === 'retry' && retryPlan ? 'bootstrap.comp.confirm' : action.labelKey) }}
         </a-button>
         <a-button
           v-if="runtimeMode === 'managed' && canUpdateRuntime"
@@ -118,8 +119,14 @@ import { useI18n } from 'vue-i18n'
 import { message as feedback } from 'ant-design-vue'
 import { FileZipOutlined, TeamOutlined } from '@ant-design/icons-vue'
 import { useLogExport } from '@/composables/useLogExport'
-import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
-import type { OnlinePluginPreview } from '../../../../electron/services/runtime/pluginConflictReport'
+import PluginConflictPanel, {
+  type UninstallSelection,
+} from '@/components/app/PluginConflictPanel.vue'
+import { canPreviewStartup } from '../../../../electron/services/runtime/pluginConflictReport'
+import type {
+  OnlinePluginPreview,
+  StartupRetry,
+} from '../../../../electron/services/runtime/pluginConflictReport'
 import type { RuntimeDoctorCheck, RuntimeFailureFields, RuntimeInitMode } from '@/types/electron'
 import { useRuntimeBinaryUpdate } from '../useRuntimeBinaryUpdate'
 import type {
@@ -142,6 +149,7 @@ interface Props {
   doctorChecks?: RuntimeDoctorCheck[] | null
   doctorRunning?: boolean
   runtimeMode?: RuntimeInitMode
+  startupBlocked?: boolean
   showSkipButton?: boolean
   /** 有排障文档可看时给出链接，目前只有后端启动段有。 */
   docsUrl?: string
@@ -161,7 +169,7 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<{
-  action: [kind: FailureActionKind]
+  action: [kind: FailureActionKind, repair?: StartupRetry]
   skip: []
   'open-docs': []
   'runtime-updated': []
@@ -176,21 +184,48 @@ const repairUnsupported = computed(
 )
 const previewing = ref(false)
 const previewMessage = ref('')
+const selection = ref<UninstallSelection>('empty')
+const retryPlan = computed(() => {
+  const preview = repairPreview.value
+  return selection.value === 'matched' && preview && 'changes' in preview ? preview : undefined
+})
 let disposed = false
 const visibleReport = computed(
   () => lastSolveReport.value ?? storedReport.value ?? props.conflictReport
 )
 const canRetryQuery = computed(() => {
   const result = repairPreview.value
-  if (!result) return storedReport.value?.outcome === 'query_incomplete'
+  if (!result)
+    return (
+      storedReport.value?.outcome === 'query_incomplete' && canPreviewStartup(storedReport.value)
+    )
   return 'report' in result && result.report?.outcome === 'query_incomplete'
 })
 const availableActions = computed(() =>
   storedReport.value
-    ? props.failureActions.filter(action => action.kind === 'open-log')
+    ? props.failureActions.filter(
+        action =>
+          action.kind === 'open-log' ||
+          (action.kind === 'retry' &&
+            (retryPlan.value ||
+              (selection.value === 'empty' && storedReport.value?.outcome !== 'unsolvable')))
+      )
     : props.failureActions
 )
 const exitRepair = () => window.electronAPI.appQuit()
+function runAction(kind: FailureActionKind) {
+  const preview = retryPlan.value
+  if (kind === 'retry' && preview) {
+    emit('action', kind, {
+      operationId: preview.operationId,
+      uninstalls: [...preview.changes.uninstalls],
+      resolved: preview.changes.resolved.map(({ packageName, version }) => ({
+        packageName,
+        version,
+      })),
+    })
+  } else emit('action', kind)
+}
 const { exportingLogs, packageLogs } = useLogExport()
 const {
   updating,
@@ -228,6 +263,10 @@ async function previewRepair(uninstalls?: string[]) {
   try {
     const api = window.electronAPI
     const operationId = storedReport.value?.operationId
+    // 新预检即使中断，也不能继续确认上一轮的结果。
+    const previous = repairPreview.value
+    if (previous && 'changes' in previous)
+      repairPreview.value = { operationId: previous.operationId, choices: previous.choices }
     const result = await api.pluginStartupPreview?.(operationId, uninstalls)
     if (disposed || !result) return
     repairPreview.value = result
@@ -255,8 +294,7 @@ onMounted(async () => {
   const report = props.conflictReport
   if (!report?.startupOutcome) return
   storedReport.value = report
-  if (report.outcome === 'unsolvable' || report.outcome === 'query_incomplete')
-    await previewRepair()
+  if (canPreviewStartup(report)) await previewRepair()
 })
 
 onUnmounted(() => {

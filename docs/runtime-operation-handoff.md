@@ -21,8 +21,8 @@
 | 参与方 | 核心职责 | 明确不负责 |
 | --- | --- | --- |
 | **Electron 主进程** | 唯一主控编排与 `active.json` 唯一写者；启动降级与交接检查；调用 T02 发行查询（`catalog` / `yanks`）；呈现影响预览与离线修复页；发送带令牌的受控关闭；交接安装程序；业务就绪后推进成功版本与结算归档 | 不直接执行 `uv` 求解；不绕过 Runtime 强杀后端进程树 |
-| **AUTO-MAS-Runtime（纯 Go）** | 本机环境与受管 `uv` 联合求解（原样输出 `native.uv.lock` 与 `uv` 尝试证据 `evidence.json`）；准备/校验/换入/回退独立候选环境与暂存源码；停启与监督后端；确认旧后端退出后执行停稳复核、兜底备份及整包升级失败无后端场景的归档还原 | 不代理业务 HTTP/WS；不解读插件业务语义或市场规则；不替用户决定卸载；**不内嵌 SQLite 引擎**；不调用业务 Python 执行 T02 |
-| **Python 后端** | 提供在线求解输入与插件要求；用户确认后通过 `ChangeGate` 停接单并处理在途任务；在线批次排空后刷盘并备份同批三目录；启动后加载必需插件、执行配置迁移并上报业务就绪/失败阶段；普通插件批次及同 SDK 热更回退时在导入 `Config` 之前还原同批三目录 | 不写 `active.json`；不抢占跨进程操作锁；不执行环境换入 |
+| **AUTO-MAS-Runtime（纯 Go）** | 本机环境与受管 `uv` 联合求解（原样输出 `native.uv.lock` 与 `uv` 尝试证据 `evidence.json`）；准备/校验/换入/回退独立候选环境与暂存源码；停启与监督后端；确认旧后端退出后执行停稳复核、兜底备份及停稳态归档还原 | 不代理业务 HTTP/WS；不解读插件业务语义或市场规则；不替用户决定卸载；**不内嵌 SQLite 引擎**；不调用业务 Python 执行 T02 |
+| **Python 后端** | 提供在线求解输入与插件要求；用户确认后通过 `ChangeGate` 停接单并处理在途任务；在线批次排空后刷盘并备份同批三目录；启动后加载必需插件、执行配置迁移并上报业务就绪/失败阶段 | 不写 `active.json`；不抢占跨进程操作锁；不执行环境换入 |
 | **Windows 安装程序** | 校验目标版本严格高于已装版本并确认旧进程退出；覆盖安装时保留用户数据、操作记录和候选目录；完成后拉起新版 Electron（直接运行无记录时同样保留数据并拉起新版） | 不修改或删除 `runtime-state/operations/` 与 `runtime/candidates/`；不决定业务回滚 |
 
 | 路径 | Electron | Runtime | Python | 安装程序 | 归属根与不变量 |
@@ -36,7 +36,7 @@
 | `<app-root>/runtime-state/operations/history/<id>.json` | **W（结案归档）** | R | 只读诊断 | **禁删改** | 终态归档记录，保留可追溯操作号 |
 | `<app-root>/runtime/candidates/<id>/{venv,repo,installer}/` | 写 `installer/` 暂存包 | **W**（`venv/`、`repo/`） | 只读诊断 | **禁删改** | 独立隔离候选空间，不与旧 `repo.update-*` / `.frontend-updates/*` 碰撞 |
 | `<app-root>/runtime/previous/<id>/{venv,repo}/` | R | **W（换入前保留）** | 只读诊断 | **禁删改** | 换入前保留的旧环境与旧源码副本，仅在业务就绪结算后清理 |
-| `<data-root>/backup/AUTO-MAS-op-<id>.zip` | R（核对摘要） | W*（停稳兜底）/ R（停稳复核与整包失败无后端还原） | W*（在线批次）/ R（配置前还原） | **禁删改** | 同批 `config/`、`data/`、`history/` 三目录归档 |
+| `<data-root>/backup/AUTO-MAS-op-<id>.zip` | R（核对摘要） | W*（停稳兜底）/ R（停稳复核与还原） | W*（在线批次） | **禁删改** | 同批 `config/`、`data/`、`history/` 三目录归档 |
 
 ### 1.3 版本与兼容口径
 
@@ -89,7 +89,7 @@
 | `target` | `object` | `appVersion`、`originAppVersion`、`lastSuccessfulAppVersion`、`sdkVersion`、`pythonVersion`、`platform`、`targetSourceCommit`、`sourceChannel` |
 | `baseline` | `object` | 6 项基线指纹：`appVersion`、`sdkVersion`、`sourceCommit`、`environmentDigest`、`installedPluginsDigest`、`revocationSnapshotDigest`、`capturedAt` |
 | `lock` | `object \| null` | `{ path, sha256(裸64hex), sizeBytes, uvVersion, preservedVerbatim: true, generatedAt }`；无解/未完成为 `null` |
-| `candidate` | `object \| null` | `{ venvDir, stagedSourceDir, installerPath, installerSha256, candidateDigest, verifiedAt }` |
+| `candidate` | `object \| null` | `{ venvDir, reuseActiveVenv?, stagedSourceDir, installerPath, installerSha256, candidateDigest, verifiedAt }` |
 | `preservedPrevious` | `object \| null` | `{ venvDir, sourceDir, capturedAt }`；换入前保留的旧环境与旧源码副本，就绪结算后清理 |
 | `userDecisions` | `object` | `{ inFlightTaskPolicy ("wait"\|"stop"\|null), confirmedUninstalls (默认 []), confirmedAt }` |
 | `backup` | `object` | `{ executor ("python_online"\|"runtime_startup"\|"none"), backupId, archivePath, archiveSha256, directories: ["config","data","history"], completedAt, verifiedAtStop ("pending"\|"reused"\|"rebacked_up"\|"created_quiescent"\|"not_needed"), restoreRequiredBeforeConfigLoad }` |
@@ -145,7 +145,7 @@
   - `AUTO_MAS_OPERATION_ID`：当前 26 位 ULID；
   - `AUTO_MAS_START_REASON`：严格限定为 T03 `app/core/lifecycle.py` 已冻结的 3 项枚举 **`"normal" | "restart" | "update_restart"`**（严禁注入未定义字面量导致启动校验失败）；
   - `AUTO_MAS_TIMED_RESUME_FROM`：带时区的 UTC RFC 3339 基准时间（供 T03 补算停接单窗口）；
-  - `AUTO_MAS_RESTORE_MANIFEST`：普通插件批次或同 SDK 热更回退时直接指向 `<app-root>/runtime-state/operations/active.json`（Python 仅只读其中的 `backup` 归档路径与 SHA-256），指示旧后端在导入 `Config` 与预读 `setting.yaml` 之前执行还原。
+  - `AUTO_MAS_RESTORE_MANIFEST` 仅兼容旧调用方。T10 由 Runtime 停稳还原，不再向旧后端注入。
 - **业务就绪结算红线**：仅在 Python 业务启动、必需插件加载与配置迁移全部完成后上报业务就绪，Electron 才允许推进 `initializedVersion`、`lastSuccessfulAppVersion` 并清理 `preservedPrevious`。
 
 ### 3.4 对接已合入 T02（`#2437` / PR `#2428`）与退出码分离
@@ -183,9 +183,9 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
 - **普通插件批次 / 同 SDK 热更失败恢复与数据读取顺序（严格对齐 `#2435` 流程图 2）**：
   1. Runtime 停止启动失败的新后端实例并确认进程退出；
   2. Runtime 换回 `preservedPrevious` 保留的旧环境（同 SDK 热更同时换回旧源码，并由 Electron 将失败提交追加至 `skipped-commits.json`）；
-  3. Runtime 拉起旧环境 Python 进程，经 `AUTO_MAS_RESTORE_MANIFEST` 指向 `<app-root>/runtime-state/operations/active.json` 传入同批备份归档摘要；
-  4. **旧后端 Python 在导入 `Config` 与预读 `setting.yaml` 之前**，按 `active.json.backup` 核验并还原同批 `config/`、`data/`、`history/` 三个数据目录；
-  5. 还原完成后旧后端正常加载配置、初始化插件并重新验证业务就绪（若恢复仍失败则进入无后端修复页）。
+  3. Runtime 在后端停稳时按 `active.json.backup` 核验并还原同批 `config/`、`data/`、`history/`；
+  4. Electron 收到 `dataRestored=true` 后按还原后的注册表复查撤包；
+  5. 仅在查询完整且旧版本可用时启动旧后端重验业务就绪，否则进入无后端修复页。
 
 ### 4.3 路径 B：启动接管 / 整包升级（`startup-handoff-success.json`）
 
@@ -198,6 +198,17 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
   4. 打开无后端修复页，按新 SDK 重新求解兼容插件组合或供用户选择卸载/导出日志。
 
 ---
+
+### T10 启动接管补充（2026-12-16）
+
+- Electron 以独立的 `operation lease` 子进程持有同根 `operation.lock`。收到 `state.details.locked=true` 才可接管，关闭标准输入或进程退出即释放。磁盘文件存在本身不能说明锁被持有。
+- `workspace stage --operation-id <操作号> --version <版本> --release-commit <提交>` 在主根暂存锁下将指定提交放到 `runtime/candidates/<操作号>/repo`，不改变现役仓库。首装和直接覆盖在真实应用根调用 `environment ensure --tools-for <操作号> --release-commit <提交>`，复用受管 Python 和缓存，在候选的 `tools/` 仅同步目标的 `startup` 组。直接覆盖可无 `oldBackend`，仍须独占变更锁、后端锁并排除未结监督事务。
+- `operation discard-candidate` 只移除换入前、待修复操作的候选 venv。退出修复界面保留现场。只有备份在移动前失效才返回 `BACKUP_INVALID_BEFORE_SWAP`。换入遇撤包时，先核验并撤销已发生的目录移动，再以可重试的 `VERSION_REVOKED` 要求重新准备。
+- 非整包回退在 `rolling_back` 设置 `failureEvidence.restoreBeforeQuery` 与 `backup.restoreRequiredBeforeConfigLoad`，按 C26 恢复。整包恢复保留新版，重新求解前由 `settle` 核对目标源码并清理旧副本。
+- 启动工具和官方源候选按 C17 改写临时锁副本，原生锁及其证据保持不变。求解缓存按索引地址隔离，项目和虚拟环境仍按次清理。
+- 在线批次只有锁时，`candidate verify --lock-only` 复核输入、证据与原生锁，返回 `lockVerified` 与 `wheels`，不声明环境已验证。先查锁定插件撤包，再准备候选和备份。
+- 仅 `same_sdk_hot_update` 可在已装插件、Python、SDK、宿主依赖和约束与现役完全一致，且撤包检查通过时复用受管环境。此时 `candidate.reuseActiveVenv=true`，`candidate.venvDir`、`lock` 和 `preservedPrevious.venvDir` 均为 `null`，`candidate.candidateDigest` 为现役环境摘要。Runtime 换入前重验该摘要、提交和 SDK，仅移动源码。回退同样只换回源码，并还原同批数据。
+- `operation swap` 可随核验结果返回现役口径的 `environmentDigest`。业务就绪后将操作号和成功环境一起原子写入前端配置。若写入后仍处于 `verifying_boot`，核对相同操作、版本及源码后续做结案。
 
 ## 5. 启动辨认守卫与确定性阶段路由（C27）
 
@@ -239,7 +250,7 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
 | --- | --- |
 | [`manifest.json`](./fixtures/operation-handoff/manifest.json) | 锁定 `fixtureCount = 6` 及 6 份样例的精确 `sizeBytes` 与裸 `sha256` |
 | [`native.uv.lock`](./fixtures/operation-handoff/native.uv.lock) | Runtime 固定 **`uv 0.12.3 --no-config`**（CPython `3.12.13`）对最小虚拟宿主 + `auto-mas-core==5.10.0b1` + 真实已发布插件 `auto-mas-maa-adapter==0.1.4` 求解产出的精简原生锁（`1248` 字节，3 包），经 Runtime `uv.PlanLock()` 真实解析 |
-| [`online-batch-success.json`](./fixtures/operation-handoff/online-batch-success.json) | 路径 A 成功：`python_online`、`backup.completedAt < oldBackend.exitedAt`、`reused`、`preservedPrevious`、`update_restart`、Python 配置前还原顺序 |
+| [`online-batch-success.json`](./fixtures/operation-handoff/online-batch-success.json) | 路径 A 成功：`python_online`、`backup.completedAt < oldBackend.exitedAt`、`reused`、`preservedPrevious`、`update_restart`、停稳还原后查询撤包 |
 | [`startup-handoff-success.json`](./fixtures/operation-handoff/startup-handoff-success.json) | 路径 B 成功：`runtime_startup`、`oldBackend.exitedAt < owner.startedAt < backup.completedAt`、`created_quiescent`、`preservedPrevious`、`update_restart`、整包失败无后端修复恢复序 |
 | [`unsolvable.json`](./fixtures/operation-handoff/unsolvable.json) | 运行中预检无解：`t02CatalogStatus = "ok"`、`t02YanksStatus = "yanked"`（`t02_cli` 退 `1`）+ `uv` 退 `1` 确定无解、`confirmedUninstalls = []`、`persistAsActiveNeedsRepair = false` |
 | [`query-incomplete.json`](./fixtures/operation-handoff/query-incomplete.json) | 启动期 T02 `yanks` 未完成：`evidencePath = null`（Electron 写）、`t02_cli` 退 `1` + `queryIncomplete = true`、`excludedVersions` 保留既往 ∪ 本轮新确认并集、`persistAsActiveNeedsRepair = true` |
@@ -254,5 +265,5 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
 - **T08 (`#2443` / Runtime `T15.3`)**：候选换入、`preservedPrevious` 旧副本保留、停稳复核与兜底备份（结合实码定型 SQLite 处理，纯 Go 不强绑引擎）、按场景恢复。
 - **T09 (`#2444`)**：离线可用冲突报告（区分无解、查询未完成与运行中预检失败）。
 - **T10 (`#2445`)**：Electron 启动五步守卫（降级最前置）、跨进程操作锁与接管路由。
-- **T11 (`#2446`)**：Python 配置前还原、插件加载、配置迁移与业务就绪上报。
+- **T11 (`#2446`)**：兼容旧版配置前还原、插件加载、配置迁移与业务就绪上报。
 - **T12 (`#2447` / Runtime `T15.4`) / T13 (`#2448`) / T14 (`#2449` / Runtime `T15.5`) / T15 (`#2450`)**：预置锁与安装器三条精简契约、整包交接、同 SDK 热更（`skipped-commits.json`）、在线插件批量变更及四路径联调验收（T16–T18）。

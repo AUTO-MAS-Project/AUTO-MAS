@@ -60,6 +60,8 @@ export type SolverInputSource =
       repoRoot: string
       dataRoot: string
       stagedSourceRoot?: string
+      baselineRoot?: string
+      hostSite?: string
     }
 
 const INPUT_TIMEOUT = 30_000
@@ -138,12 +140,13 @@ export async function readSolverInputPreview(
     '-m',
     'app.plugin.solver_input',
     '--repo-root',
-    source.repoRoot,
+    source.baselineRoot ?? source.repoRoot,
     '--data-root',
     source.dataRoot,
     '--request',
     '-',
   ]
+  if (source.hostSite) args.push('--host-site', source.hostSite)
   if (source.stagedSourceRoot) args.push('--staged-source', source.stagedSourceRoot)
   return new Promise((resolve, reject) => {
     const child = execFile(
@@ -182,7 +185,9 @@ export async function readSolverInputPreview(
 export interface ReleaseMetadata {
   catalog?: Record<string, unknown>
   excludedVersions: Record<string, string[]>
+  packages?: { packageName: string; version: string }[]
   yanksChecked?: boolean
+  yanksStatus?: 'ok' | 'yanked' | 'incomplete'
 }
 
 function releaseQuery(
@@ -226,7 +231,8 @@ export async function readReleaseMetadata(
   state: ReleaseMetadata,
   options: {
     catalogTarget?: { appVersion: string; originAppVersion?: string; manifest?: string }
-    requestedInstalls?: readonly PluginPreviewTarget[]
+    requestedInstalls?: readonly Pick<PluginPreviewTarget, 'packageName' | 'version'>[]
+    pinsOnly?: boolean
     checkYanks: boolean
   },
   signal: AbortSignal
@@ -253,13 +259,9 @@ export async function readReleaseMetadata(
     state.catalog = catalog
   }
   if (options.checkYanks && !state.yanksChecked) {
-    const args = [
-      'yanks',
-      '--registry',
-      join(source.dataRoot, 'config', 'plugin_registry.yaml'),
-      '--excluded',
-      JSON.stringify(state.excludedVersions),
-    ]
+    const args = ['yanks', '--excluded', JSON.stringify(state.excludedVersions)]
+    if (!options.pinsOnly || !options.requestedInstalls?.length)
+      args.push('--registry', join(source.dataRoot, 'config', 'plugin_registry.yaml'))
     for (const item of options.requestedInstalls ?? [])
       args.push('--package', `${item.packageName}==${item.version}`)
     const yanks = await releaseQuery(source, args, signal)
@@ -274,8 +276,25 @@ export async function readReleaseMetadata(
           ...new Set([...(state.excludedVersions[name] ?? []), ...versions]),
         ]
     }
-    if (yanks?.status !== 'ok' && yanks?.status !== 'yanked')
+    if (
+      (yanks?.status !== 'ok' && yanks?.status !== 'yanked') ||
+      !excluded ||
+      typeof excluded !== 'object' ||
+      Array.isArray(excluded) ||
+      !Object.values(excluded).every(
+        versions => Array.isArray(versions) && versions.every(v => typeof v === 'string')
+      ) ||
+      (yanks.status === 'yanked' && !Object.keys(excluded).length)
+    ) {
+      state.yanksStatus = 'incomplete'
       return previewError('YANK_QUERY_INCOMPLETE', '未能查清插件撤包状态，请重试', true)
+    }
+    if (
+      Array.isArray(yanks.packages) &&
+      yanks.packages.every(p => typeof p?.packageName === 'string' && typeof p.version === 'string')
+    )
+      state.packages = yanks.packages
+    state.yanksStatus = yanks.status
     state.yanksChecked = true
   }
 }

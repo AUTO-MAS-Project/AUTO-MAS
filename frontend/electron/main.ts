@@ -488,6 +488,8 @@ function createTray(): boolean {
   return true
 }
 
+let startupPlanRequested = false
+
 // 显示主窗口
 function showMainWindow(): void {
   if (!mainWindow) return
@@ -1033,6 +1035,7 @@ function createWindow() {
       isAutoStart &&
       isInitialStartup &&
       config.Start.IfMinimizeDirectly &&
+      !startupPlanRequested &&
       hideMainWindowToTray()
     ) {
       notifyWindowActivity('background')
@@ -2380,9 +2383,14 @@ ipcMain.handle('get-initialized-version', async () => {
 
 ipcMain.handle('set-initialized-version', async (_event, version: string) => {
   try {
+    if (resolveRuntimeLaunchModeDetail().mode === 'managed') {
+      if (!getBackendService().getStatus().isRunning) return false
+      version = app.getVersion()
+    }
     const config = loadConfig()
+    if (config.initializedVersion === version) return true
     config.initializedVersion = version
-    saveConfig(config)
+    if (!saveConfig(config)) return false
     logger.info(`初始化版本已保存: ${version}`)
     return true
   } catch (error) {
@@ -2475,20 +2483,26 @@ app.whenReady().then(async () => {
   const startupConfig = loadConfig()
   // 只有安装版的安装目录能承接正式升级；源码启动与安装版切开发后端都关闭桌面更新。
   const desktopUpdateTarget = resolveDesktopUpdateTarget()
-  const desktopUpdatesEnabled =
-    process.platform !== 'darwin' && desktopUpdateTarget === 'install'
+  const desktopUpdatesEnabled = process.platform !== 'darwin' && desktopUpdateTarget === 'install'
   const updateRoot = path.dirname(app.getPath('exe'))
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  if (desktopUpdatesEnabled) await recoverUpdateMaterials(updateRoot)
-  void startDesktopStartup({
-    version: app.getVersion(),
-    initializedVersion:
-      typeof startupConfig.initializedVersion === 'string'
-        ? startupConfig.initializedVersion
-        : undefined,
-    autoUpdate: startupConfig.Update.IfAutoUpdate,
-  }).then(result => {
+  void startDesktopStartup(
+    {
+      version: app.getVersion(),
+      initializedVersion:
+        typeof startupConfig.initializedVersion === 'string'
+          ? startupConfig.initializedVersion
+          : undefined,
+      autoUpdate: startupConfig.Update.IfAutoUpdate,
+    },
+    () => {
+      // 确认可能早于窗口加载结束，页面就绪后也不能再次藏到托盘。
+      startupPlanRequested = true
+      showMainWindow()
+    }
+  ).then(result => {
+    if (result.success && desktopUpdatesEnabled) void recoverUpdateMaterials(updateRoot)
     if (!result.success) {
       const attempt = localStartupAttempt()
       attempt?.logResult(

@@ -29,7 +29,8 @@ uv run --no-sync python scripts/build_release_preset.py --app frontend/dist/win-
 - T13 在排空、刷盘和确认退出后，以 `/OPERATION_ID=<ULID>` 交接。Rust 安装器复核同一目录的待接管记录、安装包和用户锁，保留操作记录及候选。直接运行不认领用户候选。
 - 安装器提交文件前核验主程序、Runtime 和预置文件的摘要。版本变化时，桌面端复核安装版本、发行清单和预置文件。Runtime 可能在首次初始化完成前自行更新，重试时不再拿随包摘要校验可执行文件。
 - 直接安装缺少有效交接记录，或用户候选、用户锁与实际目标不匹配时，保留原记录，按上次成功版本到实际版本的区间重新准备。首次启动省略起点。预置清单或随包文件损坏、版本降级、操作协议无法识别时仍阻止启动。
-- 匹配的待接管记录会阻止旧启动流程。T10 负责持有操作锁、复核环境基线和撤包状态，并调用 `RuntimeClient.verifyCandidate` 重验用户候选。
+- 带校验预置、已有受管插件环境或存在交接记录的受管安装走 T10。启动时先阻断版本回退，按实际安装版本与上次成功版本核对原升级区间，按实际源码提交核对热更。只有环境、插件和撤包检查通过才复用，用户候选还须经 `RuntimeClient.verifyCandidate` 重验。业务就绪后才记录成功版本。未启用预置且没有受管插件或交接记录的旧包沿用原路径。
+- 在 `frontend` 下运行 `yarn vp test run electron/services/startupHandoff.test.ts src/views/Initialization/`，用临时安装目录验证分流、重试、换入中断和业务失败恢复。测试替代了 Runtime、发行查询和后端进程，实包仍需单独验收。
 - `cargo test --manifest-path installer/Cargo.toml` 使用真实打包器和安装器入口文件，在临时目录验证样例载荷。正式验收还需记录实际目标提交、主程序与 Runtime 版本、平台、SDK、锁和 wheel 摘要，并验证签名安装包与实际接管。
 
 ## 撤包
