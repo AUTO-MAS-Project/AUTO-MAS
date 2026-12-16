@@ -16,7 +16,6 @@ import {
 } from '@/types/games'
 
 import { activeActions } from '@/services/backgroundTasks'
-import { isRefreshingGame } from '@/services/gameOperations'
 
 const reserved = new Set(['ui', 'action', 'creation', 'devices'])
 
@@ -97,11 +96,7 @@ export function buildTargetOperationsMap(rows: readonly GameRow[]) {
   const result = new Map<string, GameOperation[]>()
   for (const row of rows) {
     const operations = [row, ...gameDevices(row)].flatMap(({ uid, document }) =>
-      activeActions(document.ui?.hints)
-        .filter(
-          item => !(item.group === 'action' && item.field === 'refresh' && isRefreshingGame(uid))
-        )
-        .map(item => ({ ...item, configUid: uid, gameId: row.uid }))
+      activeActions(document.ui?.hints).map(item => ({ ...item, configUid: uid, gameId: row.uid }))
     )
     if (operations.length) result.set(row.uid, operations)
   }

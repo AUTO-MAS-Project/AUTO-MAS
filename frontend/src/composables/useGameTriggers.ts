@@ -102,6 +102,7 @@ export function useGameTriggers() {
     run: (row: GameRow, uid: string, field: string, options?: TriggerOptions) =>
       runGameOperation(row.uid, () => run(row, uid, field, true, options)),
     refreshAutomatically: (row: GameRow) => run(row, row.uid, 'refresh', false),
+    refreshSnapshot: refresh,
     async cancel({ gameId, configUid, group, field }: GameOperation) {
       try {
         checkedGameResponse(await submit(gameId, configUid, group, field, false))

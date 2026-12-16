@@ -965,6 +965,7 @@
   "core.games.recoveryPending": "待恢復配置",
   "core.games.recoveryShort": "待恢復",
   "core.games.refresh": "重新整理裝置",
+  "core.games.refreshBusy": "正在重新整理裝置，請稍後再試",
   "core.games.required": "請填寫名稱並選擇有效路徑",
   "core.games.retry": "重試",
   "core.games.saveFailed": "儲存失敗，請重試",

@@ -965,6 +965,7 @@
   "core.games.recoveryPending": "Settings recovery pending",
   "core.games.recoveryShort": "Recovery",
   "core.games.refresh": "Refresh devices",
+  "core.games.refreshBusy": "Devices are refreshing. Please try again shortly.",
   "core.games.required": "Enter a name and select a valid path.",
   "core.games.retry": "Retry",
   "core.games.saveFailed": "Save failed. Please retry.",

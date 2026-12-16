@@ -965,6 +965,7 @@
   "core.games.recoveryPending": "Väntar på att inställningarna återställs",
   "core.games.recoveryShort": "Återhämtning",
   "core.games.refresh": "Uppdatera enhetslistan",
+  "core.games.refreshBusy": "Enhetslistan uppdateras. Försök igen om en stund.",
   "core.games.required": "Ange ett namn och välj en giltig väg.",
   "core.games.retry": "Försök igen",
   "core.games.saveFailed": "Det gick inte att spara. Försök igen.",

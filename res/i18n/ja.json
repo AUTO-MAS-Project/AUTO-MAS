@@ -965,6 +965,7 @@
   "core.games.recoveryPending": "設定の復元待ち",
   "core.games.recoveryShort": "復元待ち",
   "core.games.refresh": "デバイスを更新",
+  "core.games.refreshBusy": "デバイスを更新中です。しばらくしてからもう一度お試しください。",
   "core.games.required": "名前と有効なパスを指定してください。",
   "core.games.retry": "再試行",
   "core.games.saveFailed": "保存に失敗しました。再試行してください。",

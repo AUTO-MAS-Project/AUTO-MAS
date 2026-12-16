@@ -1,13 +1,14 @@
 import { computed, onActivated, onDeactivated, ref, watch, type Ref } from 'vue'
 import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
 import { useGameTriggers } from '@/composables/useGameTriggers'
+import { triggerBusy } from '@/services/backgroundTasks'
 import { refreshIdleGame } from '@/services/gameOperations'
 import { gameActionHint, gameDevices, type GameRow } from '@/types/games'
 import { buildTargetOperationsMap, isTargetInUse } from './gamePresentation'
 
 /** 只有游戏管理页需要轮询实际设备。托管配置等页面共用游戏快照，不启动轮询。 */
 export function useGameAutoRefresh(rows: Ref<GameRow[]>, activeKey: Ref<string | undefined>) {
-  const { refreshAutomatically } = useGameTriggers()
+  const { refreshAutomatically, refreshSnapshot } = useGameTriggers()
   const visibility = useDocumentVisibility()
   const active = ref(true)
   const failed = new Set<string>()
@@ -33,6 +34,13 @@ export function useGameAutoRefresh(rows: Ref<GameRow[]>, activeKey: Ref<string |
     }
   }
 
+  function syncSlowRefresh(uid: string) {
+    // WS 断线或通知未到时补读快照，不重复探测设备。
+    if (!active.value || visibility.value !== 'visible') return
+    const row = rows.value.find(item => item.uid === uid)
+    if (row && !triggerBusy(gameActionHint(row, uid, 'refresh'))) void refreshSnapshot()
+  }
+
   const { pause, resume } = useIntervalFn(
     () => {
       tick++
@@ -42,7 +50,12 @@ export function useGameAutoRefresh(rows: Ref<GameRow[]>, activeKey: Ref<string |
         if (operations.value.has(row.uid) || isTargetInUse(row)) continue
         if (gameDevices(row).some(device => device.document.ui?.usage)) continue
         const hint = gameActionHint(row, row.uid, 'refresh')
-        if (hint?.editable && hint.state !== 'busy') void refreshIdleGame(row, () => refresh(row))
+        if (!hint?.editable || triggerBusy(hint)) continue
+        void refreshIdleGame(
+          row,
+          () => refresh(row),
+          () => syncSlowRefresh(row.uid)
+        )
       }
     },
     1000,

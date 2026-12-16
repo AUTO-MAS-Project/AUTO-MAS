@@ -965,6 +965,7 @@
   "core.games.recoveryPending": "待恢复配置",
   "core.games.recoveryShort": "待恢复",
   "core.games.refresh": "刷新设备",
+  "core.games.refreshBusy": "设备正在刷新，请稍后重试",
   "core.games.required": "请填写名称并选择有效路径",
   "core.games.retry": "重试",
   "core.games.saveFailed": "保存失败，请重试",

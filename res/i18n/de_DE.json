@@ -965,6 +965,7 @@
   "core.games.recoveryPending": "Wiederherstellung der Einstellungen ausstehend",
   "core.games.recoveryShort": "Rückforderung",
   "core.games.refresh": "Geräte aktualisieren",
+  "core.games.refreshBusy": "Die Geräte werden aktualisiert. Bitte versuche es gleich noch einmal.",
   "core.games.required": "Geben Sie einen Namen ein und wählen Sie einen gültigen Pfad.",
   "core.games.retry": "Erneut versuchen",
   "core.games.saveFailed": "Speichern fehlgeschlagen. Bitte versuchen Sie es erneut.",
