@@ -477,7 +477,7 @@ declare module '@auto-mas/ui' {
       icon?: Component
       variant?: 'card' | 'plain' | 'sub'
       density?: 'default' | 'compact'
-      collapsible?: boolean
+      collapsible?: boolean | 'header'
       anchorId?: string
       collapsed?: boolean
     },

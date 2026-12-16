@@ -58,9 +58,9 @@ async def test_registry_provided_script(monkeypatch, with_plan):
             expander_class=Demo15Expander,
             plan_type=Demo15PlanConfig if with_plan else None,
             activity_game="arknights" if with_plan else None,
-            desktop_session_check=None
+            execution_session_check=None
             if with_plan
-            else lambda config, elevated: "admin_required",
+            else lambda config, context: "unsupported_config",
         )
 
     registry = PluginRegistryCollection.build()

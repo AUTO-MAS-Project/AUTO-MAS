@@ -142,7 +142,7 @@ async def test_local_tool_requires_proof_for_current_page(
     from hmac import digest
     from time import time
 
-    from app.core.desktop_session import lifecycle
+    from app.core import local_control_auth
     from app.plugin.http import plugin_route
 
     record, ui = demo_package
@@ -150,7 +150,7 @@ async def test_local_tool_requires_proof_for_current_page(
     data = json.loads(manifest.read_bytes())
     data["bindings"].append({"surface": "tools", "page": "plan"})
     manifest.write_text(json.dumps(data), encoding="utf8")
-    monkeypatch.setattr(lifecycle, "_control_token", "test-secret")
+    monkeypatch.setattr(local_control_auth, "_control_token", "test-secret")
     monkeypatch.setattr(
         record._plugin_cls,
         "read_local",

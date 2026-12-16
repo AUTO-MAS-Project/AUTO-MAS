@@ -465,3 +465,44 @@ async def test_network_retry_permanent_failure_and_unconfirmed_writer(manager):
     with pytest.raises(FluxdownCancelUnconfirmed):
         manager.request(changed.model_copy(update={"downloader": "builtin"}), owner="B")
     assert not await manager.shutdown_all()
+
+
+@pytest.mark.asyncio
+async def test_remote_download_owners_are_separate(manager, monkeypatch):
+    """同一托管的不同执行轮次也只拥有各自登记的下载。"""
+    import app.core as core
+    from app.execution_session.errors import SessionUnavailable
+    from app.execution_session.remote_runner import RemoteL3Runner
+
+    monkeypatch.setattr(core, "Downloads", manager)
+    script = SimpleNamespace(uid="same-script")
+    entry = SimpleNamespace(_lock_x=None)
+    first, second = RemoteL3Runner(script, entry), RemoteL3Runner(script, entry)
+    a = DownloadRequest(url="https://example.invalid/a", key="a", rid="a")
+    b = DownloadRequest(url="https://example.invalid/b", key="b", rid="b")
+    other = a.model_copy(update={"url": b.url, "rid": "different"})
+
+    async def invoke(runner, request, *, start=False):
+        return await runner.dispatch(
+            "download", {"start": start, "request": request.model_dump()}
+        )
+
+    async with second._cleanup:
+        async with first._cleanup:
+            await invoke(first, a, start=True)
+            await invoke(second, b, start=True)
+            with pytest.raises(SessionUnavailable):
+                await invoke(second, a)
+            with pytest.raises(SessionUnavailable):
+                await invoke(second, other, start=True)
+            with pytest.raises(SessionUnavailable):
+                await invoke(first, other)
+            with pytest.raises(PermissionError):
+                manager.query(a, owner=second._download_owner)
+            assert await manager.release(
+                a.cache_key, owner=second._download_owner, scoped=True
+            )
+            assert (await invoke(first, a))["identity"] == "a"
+        assert (await invoke(second, b))["identity"] == "b"
+        with pytest.raises(PermissionError):
+            manager.query(a, owner=first._download_owner)

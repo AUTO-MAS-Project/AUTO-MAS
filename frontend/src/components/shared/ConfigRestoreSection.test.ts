@@ -236,6 +236,7 @@ describe('配置恢复', () => {
         const restoring = confirm.mock.lastCall![0].onOk!()
         await view.click('core.edit.configRestorePreview')
         view.user.value = 'new'
+        view.open.value = true
         await nextTick()
         await vi.waitFor(() => expect(view.text()).toContain(timestamp))
         await view.click('core.edit.configRestorePreview')

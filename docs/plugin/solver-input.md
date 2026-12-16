@@ -29,8 +29,8 @@
 
 ## 预检失败与依赖检查
 
-- **目标源码与宿主约束**：从匹配目标发行版本或提交的源码读取项目与锁文件，也可使用 Runtime 暂存源码。指定提交时，暂存目录的实际 Git HEAD 必须匹配；省略发行版本时先从目标源码推断，再校验清单和降级。目标文件无法读取时，可传入目标的 `pyprojectToml` 和 `uvLock`，或同时提供 `hostDependencies` 与 `hostConstraints`。缺少约束时返回 `TARGET_HOST_METADATA_MISSING`，同时给出 `queryIncomplete: true` 和 `retryable: true`。
-- **清单和配置读取**：发行清单须匹配本次操作的目标和原始升级起点。T02 返回 `missing` 或 `incomplete` 时停止构造，可在查询成功后重试。已有托管、计划或游戏配置损坏时返回 `CORRUPT_CONFIG`，保留原文件以便修复后重算。
+- **目标源码与宿主约束**：存在已验证的本地目标载体（Runtime 暂存源码或当前仓库中可读的目标提交）时，以该目标的 `res/version.json`、`pyproject.toml` 与 `uv.lock` 为准；请求附带不一致的 `pyprojectToml`、`uvLock` 或 `hostDependencies`/`hostConstraints` 时拒绝求解（`TARGET_HOST_METADATA_MISMATCH`）。尚不存在本地目标源码时（如检查更新、尚未下载目标版本），继续接受发行源提供的 `pyprojectToml`、`uvLock`、`target.sdkVersion` 以及旧入口的 `hostDependencies`/`hostConstraints`，但宿主文件必须与目标 `appVersion` 对应。指定提交时，暂存目录的实际 Git HEAD 必须匹配；省略发行版本时先从目标源码推断，再校验清单和降级。已验证的目标源码缺少 `res/version.json` 时返回 `TARGET_APP_VERSION_MISSING`；缺少宿主锁定约束（包括无法读取源码且没有足够的远端元数据）时返回 `TARGET_HOST_METADATA_MISSING`。两者均附带 `queryIncomplete: true` 与 `retryable: true`。
+- **清单和配置读取**：发行清单须匹配本次操作的目标和原始升级起点。T02 返回 `missing` / `incomplete`、或随附 `res/version-plugins.json` 损坏/与目标不匹配时均停止构造并返回 `queryIncomplete: true` 与 `retryable: true`，可在查询或修复后重试。已有托管、计划或游戏配置损坏时返回 `CORRUPT_CONFIG`，保留原文件以便修复后重算。
 - **停机后的依赖检查**：两条入口共用磁盘发行元数据与静态服务声明，并沿用依赖声明选中的 extras。卸载前无法静态确认相关服务时返回 `SERVICE_METADATA_INCOMPLETE`。已装包的本地构建号保留在展示和精确撤包排除中，范围约束采用对应的 PEP 440 公开版本。
 
 ## T07 交接与迁移
@@ -58,7 +58,7 @@
 
 - Electron 在 `readyToSolve = true` 时加入实际现役基线 `baseline`。字段为 `appVersion`、`sdkVersion`，以及已有的 `sourceCommit`、`environmentDigest`、`installedPluginsDigest`、`revocationSnapshotDigest`。热更还要加入 Runtime 返回的受管 `stagedSourceDir`，并在 `target.targetSourceCommit` 携带该暂存目录对应的实际提交。CLI 的 `--staged-source` 是只读元数据来源，受管目录由 Electron 从同一操作的 Runtime 回执取得。拼装完成后由 `RuntimeClient.solveCandidate` 原子写入文件并发起求解。
 - 请求可传 `target.sourceChannel`。两条入口都接受带 `key` 和 `simpleUrl` 的源对象以及旧 URL 列表，`--source` 仍可重复传 URL。旧 URL 使用已登记的镜像键或按地址派生的稳定键。源顺序保留，Runtime 据此记录逐源尝试的证据。
-- `sdkPinnedPackages` 由发行清单与本轮保留、安装及升级的包求交，包含停用但保留的维护插件和本轮补装的维护插件。Runtime 根据该列表核验实际锁定的 wheel 是否精确依赖目标 SDK。撤包排除保存在 `excludedVersions` 中。
+- `sdkPinnedPackages` 由发行清单与本轮保留、安装及升级的包求交，包含停用但保留的维护插件和本轮补装的维护插件；正式版与预发布版都要求 Runtime 核验实际锁定的 wheel 是否精确依赖目标 SDK。撤包排除保存在 `excludedVersions` 中。
 - 原先的 `solverInput.target.sdk` 诊断迁移到响应外层的 `sdk`。预览用的 `inputDigest`、`operationKind`、`originAppVersion` 和 `confirmedUninstalls` 也在外层。预览摘要不含操作编号，候选证据使用 Runtime 对整份交接输入计算的 `solverInputDigest`。
 - 重算时传入原操作的 `operationId`。首次请求省略编号时自动生成 ULID。旧预览应使用原始请求重新构造，已落盘并关联候选证据的记录按交接契约重新预检。
 - `readyToSolve` 表示 T06 已完成输入构造且没有卸载冲突。目标平台沿用 T07 已支持的 `win32-x64`、`linux-x64` 和 `linux-arm64`，其余平台会返回 `INVALID_PLATFORM`。

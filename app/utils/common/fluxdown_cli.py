@@ -346,6 +346,8 @@ async def fluxdown_download(
             return 0, 0
         return total_bytes, latest_mtime
 
+    scope = current_process_scope.get()
+
     async def stop_process(process):
         try:
             if process.returncode is None:
@@ -360,6 +362,8 @@ async def fluxdown_download(
             raise FluxdownCancelUnconfirmed(
                 "FluxDown CLI 进程尚未确认退出，保留下载文件"
             ) from error
+        if scope is not None:
+            scope.release_exited(process)
 
     spawning = asyncio.create_task(
         create_subprocess(
@@ -479,6 +483,8 @@ async def fluxdown_download(
         record.status = "failed"
         raise
 
+    if scope is not None:
+        scope.release_exited(proc)
     record.duration_ms = int((time.monotonic() - t0) * 1000)
 
     if exit_code != 0:
@@ -1020,6 +1026,9 @@ def _run_cli(
         return process.returncode, (stdout or "") + (stderr or "")
     except (OSError, RuntimeError) as e:
         return 1, f"server 不可用: {e}"
+    finally:
+        if scope is not None:
+            scope.release_exited(process)
 
 
 def _parse_cli_json(text: str):

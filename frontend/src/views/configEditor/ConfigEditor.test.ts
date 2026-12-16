@@ -447,12 +447,25 @@ describe('Demo15 配置编辑器', () => {
     },
   }
 
-  it('插件账号页可读取支持的模式，宿主不重复渲染或生成操作字段', async () => {
+  it('插件账号页保留宿主操作入口，按需展开配置恢复', async () => {
     const panelMock = mockPanelComponent()
     const user = nativeDetail('u', 'config')
     vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
       ...user,
-      editor: { ...user.editor, frontendSurfaces: { user: wheel } },
+      editor: {
+        ...user.editor,
+        frontendSurfaces: { user: wheel },
+        backupTargets: [{ key: 'archive', kind: BackupTargetHint.kind.USER }],
+      },
+    })
+    vi.spyOn(Service, 'ensureConfigBackupApiApiScriptsBackupEnsurePost').mockResolvedValue({
+      code: 200,
+      created: false,
+      time: '',
+    })
+    vi.spyOn(Service, 'listConfigBackupsApiApiScriptsBackupListGet').mockResolvedValue({
+      code: 200,
+      data: [],
     })
     const view = await editorView(userPath, client)
     view.mount()
@@ -466,6 +479,22 @@ describe('Demo15 配置编辑器', () => {
       ).toBeUndefined()
       expect(view.find('button', 'core.edit.openConfigWindow')).toBeUndefined()
       expect(view.find('button', 'core.edit.accountScriptConfig')).toBeDefined()
+      const section = view
+        .all()
+        .find(node => String(node.props.class).includes('config-restore-group'))!
+      const toggle = view.all(section).find(node => node.tag === 'button')!
+      const body = view.all(section).find(node => node.props.class === 'ui-section-card-body')!
+      const scrollIntoView = vi.fn(() => expect(body.style.display).not.toBe('none'))
+      Object.assign(section.parent!, { scrollIntoView })
+      expect(toggle.props['aria-expanded']).toBe(false)
+      expect(body.style.display).toBe('none')
+      panelMock.getPanel()!.openRestoreModal()
+      await nextTick()
+      expect(toggle.props['aria-expanded']).toBe(true)
+      expect(body.style.display).not.toBe('none')
+      expect(scrollIntoView).toHaveBeenCalledOnce()
+      await fire(toggle, 'onClick')
+      expect(toggle.props['aria-expanded']).toBe(false)
     } finally {
       view.app.unmount()
     }

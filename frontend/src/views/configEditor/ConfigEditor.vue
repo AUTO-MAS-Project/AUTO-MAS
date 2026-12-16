@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, provide, ref, watch } from 'vue'
+import { computed, nextTick, provide, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
@@ -168,7 +168,7 @@ const [DefineRestore, RestoreModal] = createReusableTemplate<{
 }>()
 const restoreGroup = ref<HTMLElement | null>(null)
 const restoreOpen = ref(false)
-watch(configUid, () => {
+watch([configUid, userId, scriptId, () => props.subPage], () => {
   restoreOpen.value = false
 })
 function finish(activation?: PluginUiActivation) {
@@ -245,9 +245,12 @@ function makePanelEditor(locked: boolean, resolveMount = () => wheel.value) {
     startNativeSession: async (operation = 'config') => {
       if (!locked) await startNative(operation)
     },
-    openRestoreModal: () => {
-      if (subPageId.value) restoreOpen.value = true
-      else restoreGroup.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    openRestoreModal: async () => {
+      restoreOpen.value = true
+      if (!subPageId.value) {
+        await nextTick()
+        restoreGroup.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
     },
   })
 }

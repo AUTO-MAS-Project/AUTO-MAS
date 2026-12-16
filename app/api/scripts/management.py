@@ -56,7 +56,7 @@ from app.models.schema import (
     UserInBase,
 )
 from app.models.script_access import script_users
-from app.plugin.base.script import DesktopSessionReason
+from app.plugin.base.script import ExecutionSessionReason
 from app.utils import get_logger
 
 BAAHConfig = ConfigPayload[_config_models.BAAHConfig]
@@ -108,7 +108,7 @@ class ScriptIndexItem(BaseModel):
         description="所属插件当前是否可用；插件托管的插件不在已启用状态时为 false",
     )
 
-    desktopSessionReason: DesktopSessionReason | None = None
+    desktopSessionReason: ExecutionSessionReason | None = None
     desktopSessionSupported: bool | None = Field(
         default=None, description="查询单个托管时返回当前配置是否支持桌面分身"
     )
@@ -279,7 +279,7 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
         reason = None
         desktop_session_supported = None
         if script.scriptId and index:
-            from app.core.desktop_session.lifecycle import query_task_reason
+            from app.execution_session.temporary import query_task_reason
 
             entry = Config.ScriptConfig[script.scriptId]
             editor = config_editor_context(entry)
