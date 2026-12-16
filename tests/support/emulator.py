@@ -46,7 +46,7 @@ class VendorBoundary:
         }
 
 
-async def run_trigger(entry, field_name):
+async def run_trigger(entry, field_name, *, timeout=2):
     """经真实配置触发器执行，与界面按钮走同一条路径。"""
     from app.config.core.manager import ConfigManager
     from app.core.background_tasks import BackgroundTaskRegistry
@@ -61,7 +61,7 @@ async def run_trigger(entry, field_name):
         assert task is not None
         group = background.get_group("config-triggers")
         assert group is not None
-        assert await group.drain(2)
+        assert await group.drain(timeout)
         return background.public_result(task)
     finally:
         await dispatcher.shutdown_triggers()
