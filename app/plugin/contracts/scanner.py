@@ -155,14 +155,14 @@ def scan_package(
     if source is None:
         return None
     classes = _collect_classes(source)
-    class_info = _select_plugin_class(source, classes)
+    bindings = _module_bindings(source)
+    class_info = _select_plugin_class(source, classes, bindings)
     if class_info is None:
         return (
             _empty_contract(source, package_dir)
             if _has_generated_contract(package_dir)
             else None
         )
-    bindings = _module_bindings(source)
     provides = _effective_provides(class_info, classes, bindings)
     if not provides:
         # 最后一个服务被删掉时也要返回空契约，让 check 能发现旧 api.pyi 残留。
@@ -328,9 +328,9 @@ def _read_package(package_dir: Path, import_name: str) -> _PackageSource | None:
         except (OSError, SyntaxError, ValueError):
             continue
         parts = relative.with_suffix("").parts
-        module = (
-            import_name if parts == ("__init__",) else ".".join((import_name, *parts))
-        )
+        if parts and parts[-1] == "__init__":
+            parts = parts[:-1]
+        module = ".".join((import_name, *parts)) if parts else import_name
         modules.append((module, file, tree))
     return _PackageSource(package_dir, import_name, tuple(modules))
 
@@ -356,13 +356,13 @@ def _base_name(node: ast.expr) -> str:
 
 
 def _select_plugin_class(
-    source: _PackageSource, classes: dict[str, _ClassInfo]
+    source: _PackageSource,
+    classes: dict[str, _ClassInfo],
+    bindings: dict[str, dict[str, _Binding]],
 ) -> _ClassInfo | None:
-    exported = _exported_plugin(source)
+    exported = _exported_plugin(source, classes, bindings)
     if exported is not None:
-        for info in classes.values():
-            if info.name == exported:
-                return info
+        return exported
     # 未导出 PLUGIN 时只认包根（或约定 plugin 模块）里的声明，不能在任意
     # 子包里捡一个带 provides_services 的类当成插件。
     allowed_modules = {source.import_name, f"{source.import_name}.plugin"}
@@ -379,18 +379,40 @@ def _select_plugin_class(
     return None
 
 
-def _exported_plugin(source: _PackageSource) -> str | None:
+def _binding_class(
+    binding: _Binding, classes: dict[str, _ClassInfo]
+) -> _ClassInfo | None:
+    if binding.kind in {"from", "local"} and binding.attr is not None:
+        return classes.get(f"{binding.module}.{binding.attr}")
+    if binding.kind == "module":
+        return classes.get(binding.module)
+    return None
+
+
+def _exported_plugin(
+    source: _PackageSource,
+    classes: dict[str, _ClassInfo],
+    bindings: dict[str, dict[str, _Binding]],
+) -> _ClassInfo | None:
+    root_bindings = bindings.get(source.import_name, {})
     for module, _, tree in source.modules:
-        if not module.endswith("__init__") and module != source.import_name:
+        if module != source.import_name:
             continue
         for stmt in tree.body:
             if isinstance(stmt, ast.Assign):
                 for target in stmt.targets:
                     if isinstance(target, ast.Name) and target.id == "PLUGIN":
-                        return _base_name(stmt.value)
+                        resolved = _resolve_base(stmt.value, module, classes, bindings)
+                        if resolved is not None:
+                            return resolved
             elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
                 if stmt.target.id == "PLUGIN" and stmt.value is not None:
-                    return _base_name(stmt.value)
+                    resolved = _resolve_base(stmt.value, module, classes, bindings)
+                    if resolved is not None:
+                        return resolved
+    bound = root_bindings.get("PLUGIN")
+    if bound is not None:
+        return _binding_class(bound, classes)
     return None
 
 
@@ -457,10 +479,6 @@ def _merge_sequences(
     return result
 
 
-def _class_by_name(name: str, classes: dict[str, _ClassInfo]) -> _ClassInfo | None:
-    return next((item for item in classes.values() if item.name == name), None)
-
-
 def _resolve_base(
     node: ast.expr,
     module: str,
@@ -475,8 +493,7 @@ def _resolve_base(
             candidate = classes.get(f"{bound.module}.{bound.attr}")
             if candidate is not None:
                 return candidate
-        candidate = classes.get(f"{module}.{node.id}")
-        return candidate if candidate is not None else _class_by_name(node.id, classes)
+        return classes.get(f"{module}.{node.id}")
     if isinstance(node, ast.Attribute):
         full = ast.unparse(node)
         candidate = classes.get(full)
@@ -488,25 +505,29 @@ def _resolve_base(
                 candidate = classes.get(f"{bound.module}.{node.attr}")
                 if candidate is not None:
                     return candidate
-        return _class_by_name(node.attr, classes)
-    return _class_by_name(_base_name(node), classes)
+    return None
 
 
 def _linearize(
     info: _ClassInfo,
     classes: dict[str, _ClassInfo],
     bindings: dict[str, dict[str, _Binding]],
-    stack: tuple[str, ...] = (),
+    stack: tuple[tuple[str, str], ...] = (),
 ) -> list[_ClassInfo | str]:
-    """按 Python C3 MRO 展开本包内的继承链；外部基类保留为终结点。"""
-    if info.name in stack:
+    """按 Python C3 MRO 展开本包内的继承链；外部基类保留为终结点。
+
+    防止同名类跨模块比较：同一类可能出现在两个包，只有 (module, name)
+    才能唯一标识；否则第二个 ``Base`` 会被误认为递归跳过。
+    """
+    key = (info.module, info.name)
+    if key in stack:
         return [info.name]
     direct: list[_ClassInfo | str] = []
     for base in info.node.bases:
         candidate = _resolve_base(base, info.module, classes, bindings)
         direct.append(candidate if candidate is not None else _base_name(base))
     sequences = [
-        _linearize(item, classes, bindings, (*stack, info.name))
+        _linearize(item, classes, bindings, (*stack, key))
         if isinstance(item, _ClassInfo)
         else [item]
         for item in direct
@@ -852,11 +873,16 @@ def _iter_module_scope(statements: list[ast.stmt]) -> list[ast.stmt]:
 
 
 def _resolve_import_module(
-    module: str, level: int, target: str | None, import_name: str
+    module: str,
+    level: int,
+    target: str | None,
+    import_name: str,
+    *,
+    is_package: bool,
 ) -> str | None:
     if level == 0:
         return target
-    base = import_name if module == import_name else module.rsplit(".", 1)[0]
+    base = module if is_package else module.rsplit(".", 1)[0]
     parts = base.split(".")
     keep = len(parts) - (level - 1)
     if keep < 1:
@@ -869,7 +895,7 @@ def _module_bindings(source: _PackageSource) -> dict[str, dict[str, _Binding]]:
     module_names = {module for module, _, _ in source.modules}
     bindings: dict[str, dict[str, _Binding]] = {}
     local_classes: dict[str, str] = {}
-    for module, _, tree in source.modules:
+    for module, path, tree in source.modules:
         table: dict[str, _Binding] = {}
         for statement in _iter_module_scope(tree.body):
             if isinstance(statement, ast.ClassDef):
@@ -881,7 +907,11 @@ def _module_bindings(source: _PackageSource) -> dict[str, dict[str, _Binding]]:
                 if statement.module == "__future__":
                     continue
                 resolved = _resolve_import_module(
-                    module, statement.level, statement.module, source.import_name
+                    module,
+                    statement.level,
+                    statement.module,
+                    source.import_name,
+                    is_package=path.name == "__init__.py",
                 )
                 if resolved is None:
                     continue

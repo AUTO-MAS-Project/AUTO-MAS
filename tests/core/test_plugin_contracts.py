@@ -1570,3 +1570,149 @@ class EmptyBase:
     # 左基类经 import 别名引入，MRO 上仍先于 ServiceBase 命中显式空表；
     # 不能因为别名解析不到就跳过它，去继承右侧基类的服务。
     assert scan_package(package) is None
+
+
+def test_empty_base_defined_in_subpackage_init_blocks_later_services(
+    tmp_path: Path,
+) -> None:
+    package = _write_package(
+        tmp_path,
+        "subpkg_base",
+        """
+from .sub import EmptyBase as ImportedEmpty
+
+
+class ServiceBase:
+    provides_services = {"subpkg.v1.run": "run"}
+
+    def run(self, value: str) -> str:
+        return value
+
+
+class Child(ImportedEmpty, ServiceBase):
+    pass
+
+
+PLUGIN = Child
+""",
+    )
+    subpackage = package / "sub"
+    subpackage.mkdir()
+    (subpackage / "__init__.py").write_text(
+        """
+class EmptyBase:
+    provides_services = {}
+""",
+        encoding="utf-8",
+    )
+
+    # 子包入口里的类模块名是 pkg.sub（不是 pkg.sub.__init__），
+    # 否则导入单元找不到它，就会误跳过左边的显式空表。
+    assert scan_package(package) is None
+
+
+def test_plugin_import_alias_is_recognized_as_export(tmp_path: Path) -> None:
+    package = _write_package(
+        tmp_path,
+        "plugin_alias",
+        """
+from .provider import Greeter as PLUGIN
+""",
+    )
+    (package / "provider.py").write_text(
+        """
+class Greeter:
+    provides_services = {"alias.v1.hello": "hello"}
+
+    def hello(self, name: str) -> str:
+        return f"hello {name}"
+""",
+        encoding="utf-8",
+    )
+
+    # 宿主读到的 PLUGIN 是导入别名，生成器也必须从它定位插件类。
+    provider = scan_package(package)
+    assert provider is not None
+    assert [service.service for service in provider.services] == ["alias.v1.hello"]
+
+
+def test_plugin_entry_alias_resolves_module_not_short_name(tmp_path: Path) -> None:
+    package = _write_package(
+        tmp_path,
+        "alias_entry",
+        """
+from .b import Greeter
+PLUGIN = Greeter
+""",
+    )
+    (package / "a.py").write_text(
+        """
+class Greeter:
+    provides_services = {"a.v1.wrong": "hello"}
+
+    def hello(self) -> str:
+        return "a"
+""",
+        encoding="utf-8",
+    )
+    (package / "b.py").write_text(
+        """
+class Greeter:
+    provides_services = {"b.v1.good": "hello"}
+
+    def hello(self) -> str:
+        return "b"
+""",
+        encoding="utf-8",
+    )
+
+    # a.py 也有同名 Greeter；入口绑定来自 b，不能按扫描顺序挑第一个。
+    provider = scan_package(package)
+    assert provider is not None
+    assert provider.class_module == "alias_entry.b"
+    assert [service.service for service in provider.services] == ["b.v1.good"]
+
+
+def test_inheritance_cycle_guard_uses_module_and_name(tmp_path: Path) -> None:
+    package = _write_package(
+        tmp_path,
+        "cycle_same_name",
+        """
+from .right import Base as RBase
+
+
+class ServiceBase:
+    provides_services = {"cycle.v1.run": "run"}
+
+    def run(self, value: str) -> str:
+        return value
+
+
+class Child(RBase, ServiceBase):
+    pass
+
+
+PLUGIN = Child
+""",
+    )
+    (package / "left.py").write_text(
+        """
+class Base:
+    provides_services = {}
+""",
+        encoding="utf-8",
+    )
+    (package / "right.py").write_text(
+        """
+from .left import Base as LeftBase
+
+
+class Base(LeftBase):
+    pass
+""",
+        encoding="utf-8",
+    )
+
+    # left.Base 与 right.Base 同名；继承链里必须按 (module, name) 防环，
+    # 否则 left.Base 的显式空表被当成递归跳过，误捡 ServiceBase 的服务。
+    assert scan_package(package) is None
