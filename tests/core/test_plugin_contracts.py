@@ -733,3 +733,258 @@ def use(services: SameTypesServices, left: LeftReply, right: RightReply) -> None
     assert completed.returncode != 0, completed.stdout + completed.stderr
     assert "left_models.Reply" in completed.stdout
     assert "right_models.Reply" in completed.stdout
+
+
+def _run_mypy_consumer(
+    tmp_path: Path, package: Path, consumer_text: str
+) -> subprocess.CompletedProcess[str]:
+    consumer = tmp_path / "consumer.py"
+    consumer.write_text(consumer_text, encoding="utf-8")
+    env = dict(os.environ)
+    env["MYPYPATH"] = str(package.parent)
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "mypy",
+            "--strict",
+            "--ignore-missing-imports",
+            str(consumer),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_local_type_in_package_root_is_imported_for_consumer(tmp_path: Path) -> None:
+    project = tmp_path / "local_root"
+    (project / "src" / "local_root").mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "local-root"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:local_root"]
+""",
+        encoding="utf-8",
+    )
+    package = project / "src" / "local_root"
+    (package / "__init__.py").write_text(
+        """
+from __future__ import annotations
+
+
+class Reply:
+    def read_text(self) -> str:
+        return "ok"
+
+
+class LocalPlugin:
+    provides_services = {"local.v1.hello": "hello"}
+
+    def hello(self) -> Reply:
+        return Reply()
+
+
+PLUGIN = LocalPlugin
+""",
+        encoding="utf-8",
+    )
+    result = generate_contracts(project)
+    pyi = result.contracts[0].pyi_text
+    assert "from . import Reply" in pyi
+    assert "-> Reply: ..." in pyi
+    compile(pyi, str(result.contracts[0].pyi_path), "exec")
+    write(result)
+    completed = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from local_root.api import LocalRootServices
+
+
+def use(services: LocalRootServices) -> None:
+    services.require("local.v1.hello")().read_text()
+""",
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_local_type_in_submodule_is_imported_for_consumer(tmp_path: Path) -> None:
+    project = tmp_path / "local_sub"
+    package = project / "src" / "local_sub"
+    package.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "local-sub"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:local_sub"]
+""",
+        encoding="utf-8",
+    )
+    (package / "__init__.py").write_text(
+        """
+from .plugin import LocalPlugin
+
+PLUGIN = LocalPlugin
+""",
+        encoding="utf-8",
+    )
+    (package / "plugin.py").write_text(
+        """
+from __future__ import annotations
+
+
+class Reply:
+    def read_text(self) -> str:
+        return "ok"
+
+
+class LocalPlugin:
+    provides_services = {"local.v1.hello": "hello"}
+
+    def hello(self) -> Reply:
+        return Reply()
+""",
+        encoding="utf-8",
+    )
+    result = generate_contracts(project)
+    pyi = result.contracts[0].pyi_text
+    assert "from .plugin import Reply" in pyi
+    compile(pyi, str(result.contracts[0].pyi_path), "exec")
+    write(result)
+    completed = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from local_sub.api import LocalSubServices
+
+
+def use(services: LocalSubServices) -> None:
+    services.require("local.v1.hello")().read_text()
+""",
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_quoted_forward_reference_imports_type(tmp_path: Path) -> None:
+    project = tmp_path / "quoted_ref"
+    package = project / "src" / "quoted_ref"
+    package.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "quoted-ref"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:quoted_ref"]
+""",
+        encoding="utf-8",
+    )
+    (package / "__init__.py").write_text(
+        """
+from .plugin import QuotedPlugin
+
+PLUGIN = QuotedPlugin
+""",
+        encoding="utf-8",
+    )
+    (package / "plugin.py").write_text(
+        """
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .models import Reply
+
+
+class QuotedPlugin:
+    provides_services = {"quoted.v1.get": "get"}
+
+    def get(self) -> "Reply":
+        raise NotImplementedError
+""",
+        encoding="utf-8",
+    )
+    (package / "models.py").write_text(
+        """
+class Reply:
+    def kind(self) -> str:
+        return "reply"
+""",
+        encoding="utf-8",
+    )
+    result = generate_contracts(project)
+    pyi = result.contracts[0].pyi_text
+    assert "from .models import Reply" in pyi
+    assert "-> Reply: ..." in pyi
+    write(result)
+    completed = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from quoted_ref.api import QuotedRefServices
+
+
+def use(services: QuotedRefServices) -> None:
+    services.require("quoted.v1.get")().kind()
+""",
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_type_checking_branch_wins_over_runtime_fallback(tmp_path: Path) -> None:
+    project = tmp_path / "branch_type"
+    package = project / "src" / "branch_type"
+    package.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "branch-type"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:branch_type"]
+""",
+        encoding="utf-8",
+    )
+    (package / "__init__.py").write_text(
+        """
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path as Reply
+else:
+    from pathlib import PurePath as Reply
+
+
+class BranchPlugin:
+    provides_services = {"branch.v1.dir": "directory"}
+
+    def directory(self) -> Reply:
+        return Reply()
+
+
+PLUGIN = BranchPlugin
+""",
+        encoding="utf-8",
+    )
+    result = generate_contracts(project)
+    pyi = result.contracts[0].pyi_text
+    assert "from pathlib import Path" in pyi
+    assert "PurePath" not in pyi
+    write(result)
+    completed = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from branch_type.api import BranchTypeServices
+
+
+def use(services: BranchTypeServices) -> None:
+    services.require("branch.v1.dir")().rmdir()
+""",
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr

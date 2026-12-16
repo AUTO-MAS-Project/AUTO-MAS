@@ -477,7 +477,7 @@ def _render_callable(info: _MethodInfo, renames: dict[str, str]) -> str:
     drop_first = "staticmethod" not in decorators
     args = _render_arguments(node.args, drop_first=drop_first, renames=renames)
     returns = (
-        _unparse_annotation(node.returns, renames)
+        _unparse_annotation(node.returns, renames, type_position=True)
         if node.returns is not None
         else "Any"
     )
@@ -503,7 +503,9 @@ def _render_arguments(
     for index, (arg, default) in enumerate(entries):
         text = arg.arg
         if arg.annotation is not None:
-            text += f": {_unparse_annotation(arg.annotation, renames)}"
+            text += (
+                f": {_unparse_annotation(arg.annotation, renames, type_position=True)}"
+            )
         if default is not None:
             text += f" = {_unparse_annotation(default, renames)}"
         rendered.append(text)
@@ -513,7 +515,7 @@ def _render_arguments(
     if args.vararg is not None:
         text = f"*{args.vararg.arg}"
         if args.vararg.annotation is not None:
-            text += f": {_unparse_annotation(args.vararg.annotation, renames)}"
+            text += f": {_unparse_annotation(args.vararg.annotation, renames, type_position=True)}"
         rendered.append(text)
     elif args.kwonlyargs:
         rendered.append("*")
@@ -521,7 +523,9 @@ def _render_arguments(
     for arg, default in zip(args.kwonlyargs, args.kw_defaults):
         text = arg.arg
         if arg.annotation is not None:
-            text += f": {_unparse_annotation(arg.annotation, renames)}"
+            text += (
+                f": {_unparse_annotation(arg.annotation, renames, type_position=True)}"
+            )
         if default is not None:
             text += f" = {_unparse_annotation(default, renames)}"
         rendered.append(text)
@@ -529,7 +533,7 @@ def _render_arguments(
     if args.kwarg is not None:
         text = f"**{args.kwarg.arg}"
         if args.kwarg.annotation is not None:
-            text += f": {_unparse_annotation(args.kwarg.annotation, renames)}"
+            text += f": {_unparse_annotation(args.kwarg.annotation, renames, type_position=True)}"
         rendered.append(text)
     return ", ".join(rendered)
 
@@ -538,28 +542,29 @@ def _annotation_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     names: set[str] = set()
     for arg in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]:
         if arg.annotation is not None:
-            names.update(
-                item.id
-                for item in ast.walk(arg.annotation)
-                if isinstance(item, ast.Name)
-            )
+            names.update(_type_names(arg.annotation))
     for arg in (node.args.vararg, node.args.kwarg):
         if arg is not None and arg.annotation is not None:
-            names.update(
-                item.id
-                for item in ast.walk(arg.annotation)
-                if isinstance(item, ast.Name)
-            )
+            names.update(_type_names(arg.annotation))
     for default in [*node.args.defaults, *node.args.kw_defaults]:
         if default is not None:
             names.update(
                 item.id for item in ast.walk(default) if isinstance(item, ast.Name)
             )
     if node.returns is not None:
-        names.update(
-            item.id for item in ast.walk(node.returns) if isinstance(item, ast.Name)
-        )
+        names.update(_type_names(node.returns))
     return names
+
+
+def _type_names(node: ast.expr) -> set[str]:
+    """注解里的类型名；顶层字符串按类型表达式解析，兼容前向引用。"""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            parsed = ast.parse(node.value, mode="eval").body
+        except SyntaxError:
+            return set()
+        return _type_names(parsed)
+    return {item.id for item in ast.walk(node) if isinstance(item, ast.Name)}
 
 
 _TYPING_PREIMPORTED = {"Any", "Literal", "Protocol", "overload"}
@@ -578,7 +583,19 @@ class _RenameNames(ast.NodeTransformer):
         return ast.copy_location(ast.Name(id=replacement, ctx=node.ctx), node)
 
 
-def _unparse_annotation(node: ast.expr, renames: dict[str, str]) -> str:
+def _unparse_annotation(
+    node: ast.expr, renames: dict[str, str], *, type_position: bool = False
+) -> str:
+    if type_position and isinstance(node, ast.Constant) and isinstance(node.value, str):
+        # 顶层字符串前向引用：按类型表达式展开后再改名，别名才能落进注解。
+        try:
+            parsed = ast.parse(node.value, mode="eval").body
+        except SyntaxError:
+            return ast.unparse(node)
+        clone = copy.deepcopy(parsed)
+        clone = _RenameNames(renames).visit(clone)
+        ast.fix_missing_locations(clone)
+        return ast.unparse(clone)
     if not renames:
         return ast.unparse(node)
     clone = copy.deepcopy(node)
@@ -587,14 +604,27 @@ def _unparse_annotation(node: ast.expr, renames: dict[str, str]) -> str:
     return ast.unparse(clone)
 
 
+def _is_type_checking_test(node: ast.expr) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id == "TYPE_CHECKING"
+    if isinstance(node, ast.Attribute):
+        return node.attr == "TYPE_CHECKING"
+    return False
+
+
 def _iter_module_scope(statements: list[ast.stmt]) -> list[ast.stmt]:
-    """收集模块层语句（含 TYPE_CHECKING/Try 分支里的导入），不进类/函数体。"""
+    """收集模块层语句，不进类/函数体。
+
+    ``TYPE_CHECKING`` 是明确的类型检查分支：按检查器视角只取 body；
+    ``else`` 是运行时回退，若也摊平会把前向引用绑定到错误的类型。
+    """
     result: list[ast.stmt] = []
     for statement in statements:
         result.append(statement)
         if isinstance(statement, ast.If):
             result.extend(_iter_module_scope(statement.body))
-            result.extend(_iter_module_scope(statement.orelse))
+            if not _is_type_checking_test(statement.test):
+                result.extend(_iter_module_scope(statement.orelse))
         elif isinstance(statement, ast.Try):
             result.extend(_iter_module_scope(statement.body))
             result.extend(_iter_module_scope(statement.orelse))
@@ -693,7 +723,11 @@ def _plan_imports(
             if binding is None:
                 warnings.append(f"{module}: 无法解析注解类型 {name}")
                 continue
-            if binding.kind == "local" and binding.module == module:
+            if (
+                binding.kind == "local"
+                and binding.module == f"{source.import_name}.api"
+            ):
+                # 生成物就是该模块的 stub，不能再从自身导入。
                 continue
             key = (binding.kind, binding.module, binding.attr)
             alias = name
@@ -744,12 +778,14 @@ def _import_line(binding: _Binding, alias: str, import_name: str) -> str | None:
         if binding.module == import_name:
             return f"import {binding.module}"
         return f"import {binding.module}{suffix}"
-    # local class 从其它模块导入时按包根相对路径引用。
+    # local class 从声明模块导入：api.pyi 是另一个文件，不能靠原模块可见性。
+    name = binding.attr or alias
+    suffix = f" as {alias}" if alias != name else ""
     if binding.module.startswith(f"{import_name}."):
         relative = binding.module.removeprefix(f"{import_name}.")
-        return f"from .{relative} import {binding.attr or alias}"
+        return f"from .{relative} import {name}{suffix}"
     if binding.module == import_name:
-        return f"from . import {binding.attr or alias}"
+        return f"from . import {name}{suffix}"
     return None
 
 
