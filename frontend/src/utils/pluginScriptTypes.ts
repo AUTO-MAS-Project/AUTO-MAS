@@ -63,6 +63,7 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
   const blockPlanConfigTypes = new Set<string>()
 
   const toolsPanels = new Map<string, { title: string; mount: FrontendSurfaceMount }>()
+  const gamePanels = new Map<string, FrontendSurfaceMount>()
   const settingsPanels = new Map<string, FrontendSurfaceMount>()
   const notificationPanels = new Map<string, FrontendSurfaceMount>()
   for (const document of Object.values(documents)) {
@@ -80,6 +81,7 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
         }
         if (surface === 'tools')
           toolsPanels.set(uid, { title: info.display_name || info.plugin_name, mount })
+        if (surface === 'game') gamePanels.set(info.plugin_name, mount)
         if (surface === 'settings') settingsPanels.set(uid, mount)
         if (surface === 'notification' && channel === info.plugin_name)
           notificationPanels.set(channel, mount)
@@ -123,6 +125,7 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
     byPlanConfigType,
     toolsPanels,
     settingsPanels,
+    gamePanels,
     notificationPanels,
     frontendByScriptKey,
     frontendByPlanConfigType,

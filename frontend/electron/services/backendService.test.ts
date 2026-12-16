@@ -413,6 +413,52 @@ describe('Runtime 启动与退出', () => {
     })
   })
 
+  it('returns the business failure to startup repair only after stopping the candidate', async () => {
+    const service = createService()
+    mockSpawn()
+    const businessFailure = {
+      stage: 'plugin_load',
+      code: 'BUSINESS_REQUIRED_PLUGIN_MISSING',
+      message: '必需插件未加载',
+      missingPackages: [{ packageName: 'auto-mas-test' }],
+    }
+    const commit = 'a'.repeat(40)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          version: 'v5.5.0-beta.3',
+          commit,
+          backgroundStatus: 'ready',
+          businessStatus: 'failed',
+          businessFailure,
+        })
+      )
+    )
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false, {
+      expectedCommit: commit,
+    })
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(
+      helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+        line({
+          ...base,
+          type: 'state',
+          sequence: 3,
+          stage: 'backend.run',
+          status: 'running',
+          message: 'core ready',
+          details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'pending' },
+        })
+    )
+    await vi.waitFor(() => expect(candidate.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(candidate.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    candidate.stdout.feed(stoppedResultLine)
+    candidate.close(0)
+    expect(await startup).toMatchObject({ success: false, businessFailure })
+    expect(service.getStatus().isRunning).toBe(false)
+  })
+
   it('does not let ordinary startBackend release a handoff candidate awaiting settlement', async () => {
     const service = createService()
     mockSpawn()
@@ -598,6 +644,21 @@ describe('Runtime 启动与退出', () => {
       expect(spawnMock.mock.calls.length).toBe(0)
     }
   )
+
+  it('受管安装降级时，完整启动和手动重试都不能跳过版本检查', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    mockSpawn()
+    const service = new InitializationService(appRoot)
+    const blocked = await service.startDesktopStartup({
+      version: '5.5.0-beta.2',
+      initializedVersion: '5.5.0-beta.3',
+      autoUpdate: false,
+    })
+    expect(blocked).toMatchObject({ success: false, code: 'STARTUP_BLOCKED' })
+    expect(blocked.error).toMatch(/v5\.5\.0-beta\.2.*v5\.5\.0-beta\.3/)
+    expect(await service.retryDesktopStartup()).toEqual(blocked)
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
 
   it('覆盖升级走完整初始化时，安装未结束不跑任何 Runtime 准备命令', async () => {
     process.env[RUNTIME_MODE_ENV] = 'managed'

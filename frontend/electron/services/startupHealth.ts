@@ -4,6 +4,13 @@ export const HEALTH_POLL_INTERVAL_MS = 500
 
 export interface StartupHealth {
   version?: string
+  commit?: string
+  businessFailure?: {
+    stage: 'plugin_load' | 'config_migration' | 'business_start'
+    code: string
+    message: string
+    missingPackages: unknown[]
+  } | null
   businessStatus?: string
   backgroundStatus?: string
   backgroundError?: string | null

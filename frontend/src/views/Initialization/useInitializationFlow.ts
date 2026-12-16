@@ -26,6 +26,10 @@ import type {
 } from '@/types/electron'
 import type { LaunchStep } from '@/types/launch'
 import type {
+  StartupRetry,
+  StartupPlan,
+} from '../../../electron/services/runtime/pluginConflictReport'
+import type {
   FailureAction,
   FailureActionKind,
   FailureNoticeKind,
@@ -55,6 +59,7 @@ export function useInitializationFlow() {
     progressIndeterminate: boolean
     failureActions: FailureAction[]
     failureNotice: FailureNoticeKind | null
+    startupBlocked?: boolean
     failureLogs: string
     conflictReport?: NonNullable<RuntimeFailureFields['runtimeFailure']>['conflictReport']
     failureLogPath: string
@@ -229,10 +234,11 @@ export function useInitializationFlow() {
       failureNotice: state.failureNotice,
       failureLogs: state.failureLogs,
       conflictReport: state.conflictReport,
+      startupBlocked: state.startupBlocked,
       doctorChecks: state.doctorChecks,
       doctorRunning: state.doctorRunning,
       runtimeMode: runtimeMode.value,
-      showSkipButton: step.canSkip,
+      showSkipButton: step.canSkip && !state.startupBlocked,
     }
   })
 
@@ -321,6 +327,8 @@ export function useInitializationFlow() {
     state.failureNotice = plan.notice
     state.failureLogs = failure.logs ?? ''
     state.conflictReport = failure.runtimeFailure?.conflictReport
+    state.startupBlocked =
+      failure.code === 'STARTUP_BLOCKED' || !!state.conflictReport?.startupOutcome
     state.failureLogPath = failure.logPath ?? ''
     state.doctorChecks = null
     state.doctorRunning = false
@@ -341,12 +349,21 @@ export function useInitializationFlow() {
     state.failureNotice = null
   }
 
+  const startupPlan = ref<StartupPlan>()
+  async function respondStartupPlan(accepted: boolean) {
+    const plan = startupPlan.value
+    if (!plan) return
+    await window.electronAPI.respondStartupPlan(plan.operationId, accepted)
+    if (startupPlan.value === plan) startupPlan.value = undefined
+  }
   function handleRuntimeInitializationProgress(progress: {
+    startupPlan?: StartupPlan
     stage: string
     progress: number
     message: string
     status?: 'started' | 'running' | 'completed' | 'failed'
   }) {
+    if (progress.stage === 'dependency') startupPlan.value = progress.startupPlan
     if (progress.stage === 'mirror' || progress.stage === 'complete') return
     if (!steps.some(step => step.key === progress.stage)) return
 
@@ -631,7 +648,7 @@ export function useInitializationFlow() {
     )
   }
 
-  async function handleFailureAction(kind: FailureActionKind) {
+  async function handleFailureAction(kind: FailureActionKind, repair?: StartupRetry) {
     recordRecoveryAction(kind)
     const state = currentState.value
 
@@ -651,6 +668,25 @@ export function useInitializationFlow() {
         await runRuntimeDoctor(state)
         return
       case 'retry':
+        if (state.startupBlocked) {
+          ensureAnalyticsAttempt()
+          resetRuntimeInitializationState()
+          stepStates.value.python.status = 'processing'
+          try {
+            const result = await window.electronAPI.backendStart(true, repair)
+            if (!result.success) {
+              const step = result.runtimeFailure?.conflictReport ? 'backend' : 'python'
+              currentStepIndex.value = steps.findIndex(item => item.key === step)
+              markStepFailed(step, result.error || t('bootstrap.init.msg.initFailed'), result)
+              return
+            }
+            markStepsBefore(steps.length - 1)
+            currentStepIndex.value = steps.length - 1
+          } catch (error) {
+            markStepFailed('python', String(error), { code: 'STARTUP_BLOCKED' })
+          }
+          return
+        }
         await handleRetry(false)
         return
       case 'rebuild-environment':
@@ -829,6 +865,8 @@ export function useInitializationFlow() {
 
   return {
     currentStep,
+    startupPlan,
+    respondStartupPlan,
     failureProps,
     flowKind,
     handleBackendComplete,

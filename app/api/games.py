@@ -1,20 +1,25 @@
 """插件游戏配置与设备管理入口，操作由配置管理器托管。"""
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, Field, SerializeAsAny
+from pydantic import BaseModel, Field, JsonValue, SerializeAsAny
 
-from app.config import CollectionOrderItem, ConfigError
+from app.api._config_editors import (
+    FrontendWriteGuard,
+    config_update_result,
+    require_frontend_activation,
+)
+from app.config import CollectionOrderItem, ComponentHint, ConfigError
 from app.config.core.manager import TriggerChangePending
 from app.config.wire import config_contract
 from app.core import Config, GameManager, Plugin
 from app.models.emulator import SettingsConflictError
-from app.models.schema import ConfigSnapshotOut, OutBase
+from app.models.schema import ConfigSnapshotOut, ConfigUpdateOut, OutBase
 from app.plugin.base.game import GameAdapterPlugin
 from app.plugin.base.managed_emulator import ManagedEmulatorControl
 from app.utils import get_logger
@@ -27,6 +32,9 @@ class GameTypeItem(BaseModel):
     name: str
     configType: str
     kind: str
+    pluginName: str
+    defaults: dict[str, JsonValue | None]
+    hints: list[ComponentHint]
 
 
 class GameTypesOut(ConfigSnapshotOut):
@@ -185,23 +193,36 @@ async def game_binding_options(body: GameBindingOptionsIn) -> GameBindingOptions
 
 @router.post("/types", tags=["Get"], response_model=GameTypesOut)
 async def game_types() -> GameTypesOut:
-    return GameTypesOut(
-        uiSources=[Config.plugin_registry.uid],
-        data=[
+    result = GameTypesOut(uiSources=[Config.plugin_registry.uid])
+    for record in Plugin.list_plugins():
+        declaration = Plugin.game_types.get(record.uid)
+        plugin_class = record._plugin_cls
+        if (
+            declaration is None
+            or plugin_class is None
+            or not issubclass(plugin_class, GameAdapterPlugin)
+        ):
+            continue
+        # 冷态配置只提供新建表单。沿用 API 的显隐和掩码，不注册游戏或创建控制器。
+        entry = declaration.game_class()
+        hints = [
+            hint
+            for hint in entry._get_ui_hints().get("info", [])
+            if "state" not in hint
+        ]
+        info = entry.info.model_dump(mode="json", context={"audience": "api"})
+        result.data.append(
             GameTypeItem(
                 type=plugin_class.game_type_key,
                 name=record.info.display_name or record.info.plugin_name,
-                configType=Plugin.game_types[record.uid].game_class.__name__,
-                kind=Plugin.game_types[record.uid]
-                .game_class.Info.model_fields["type"]
-                .default,
+                configType=type(entry).__name__,
+                kind=entry.info.type,
+                pluginName=record.info.plugin_name,
+                defaults={hint["field"]: info[hint["field"]] for hint in hints},
+                hints=hints,
             )
-            for record in Plugin.list_plugins()
-            if record.uid in Plugin.game_types
-            and (plugin_class := record._plugin_cls) is not None
-            and issubclass(plugin_class, GameAdapterPlugin)
-        ],
-    )
+        )
+    return result
 
 
 @router.post("/get", tags=["Get"], response_model=GameGetOut)
@@ -231,16 +252,35 @@ async def create_game(body: GameCreateIn) -> GameGetOut:
     return await get_games(GameGetIn(gameId=uid))
 
 
-@router.post("/update", tags=["Update"], response_model=OutBase)
-async def update_game(body: GameUpdateIn) -> OutBase:
-    await GameManager.update(body.gameId, body.data)
-    return OutBase()
+GameWriteGuard = Annotated[
+    FrontendWriteGuard | None, Depends(require_frontend_activation, scope="function")
+]
 
 
-@router.post("/device/update", tags=["Update"], response_model=OutBase)
-async def update_game_device(body: GameDeviceUpdateIn) -> OutBase:
-    await GameManager.update_device(body.gameId, body.deviceId, body.data)
-    return OutBase()
+@router.post("/update", tags=["Update"], response_model=ConfigUpdateOut)
+async def update_game(
+    body: GameUpdateIn, guard: GameWriteGuard = None
+) -> ConfigUpdateOut:
+    entry = Config.GameConfig[body.gameId]
+    if guard is not None:
+        guard(entry)
+    return await config_update_result(
+        entry, GameManager.update(body.gameId, body.data), ConfigUpdateOut()
+    )
+
+
+@router.post("/device/update", tags=["Update"], response_model=ConfigUpdateOut)
+async def update_game_device(
+    body: GameDeviceUpdateIn, guard: GameWriteGuard = None
+) -> ConfigUpdateOut:
+    device = Config.GameConfig[body.gameId].devices[body.deviceId]
+    if guard is not None:
+        guard(device)
+    return await config_update_result(
+        device,
+        GameManager.update_device(body.gameId, body.deviceId, body.data),
+        ConfigUpdateOut(),
+    )
 
 
 @router.post("/delete", tags=["Delete"], response_model=OutBase)

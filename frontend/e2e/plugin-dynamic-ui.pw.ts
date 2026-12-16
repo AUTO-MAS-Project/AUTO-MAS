@@ -52,21 +52,20 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
     })
     const record = (await getDemo15())!
     const command = async (field: 'enable' | 'disable') => {
-      const { data: taskId } = await post<{ data: string }>('/api/config/triggers/write', {
-        configUid: record.uid,
-        group: 'info',
-        field,
-        value: true,
-      })
+      const { triggerTasks } = await post<{ triggerTasks: Record<string, string> }>(
+        '/api/plugin_registry/update',
+        {
+          recordId: record.uid,
+          data: { info: { [field]: true } },
+        }
+      )
+      const taskId = triggerTasks[`info.${field}`]
       await expect
         .poll(
           async () => {
-            const { data } = await post<{ data: { state: string } }>(
-              '/api/config/triggers/result',
-              {
-                taskId,
-              }
-            )
+            const { data } = await post<{ data: { state: string } }>('/api/background_tasks/get', {
+              taskId,
+            })
             return data
           },
           { message: `demo15 ${field} trigger` }
@@ -102,9 +101,10 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         await expect(form.getByText('Mode', { exact: true })).toBeVisible()
         const retries = form.getByRole('spinbutton')
         await expect(retries).toHaveValue('0')
+        const saved = page.waitForResponse('**/api/scripts/update')
         await retries.fill('3')
-        await form.getByRole('button', { name: 'Complete', exact: true }).click()
-        await expect(page.getByText('Settings saved', { exact: true })).toBeVisible()
+        await retries.blur()
+        expect(await (await saved).json()).toMatchObject({ code: 200 })
 
         await page.reload()
         await openRunSettings()
@@ -118,7 +118,7 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         await expect(page.locator('.ant-select-dropdown:visible')).toBeVisible()
         await page.keyboard.press('Escape')
         await expect(page.locator('.content-popup-host > *')).toHaveCount(1)
-        await page.locator('.script-edit-header').getByRole('button', { name: /Back$/ }).click()
+        await page.getByRole('button', { name: /Back$/ }).click()
         await expect(page).toHaveURL(/#\/scripts$/)
         await expect(page.locator('.content-popup-host > *')).toHaveCount(0)
         await expect(page.getByRole('button', { name: /New managed script$/ })).toBeVisible()
@@ -138,7 +138,7 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         const userGetRoute = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
           const response = await route.fetch()
           const body = await response.json()
-          if (body?.editor) body.editor.nativeSession = 'config'
+          body.data[userId].info.supported_modes = ['ScriptConfig']
           await route.fulfill({ response, json: body })
         }
         const dispatchStartRoute = async (
@@ -166,7 +166,9 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         await page.route('**/api/dispatch/stop', dispatchStopRoute)
         try {
           await page.reload()
-          const openBtn = page.getByRole('button', { name: /Demo15/i })
+          const openBtn = page.getByRole('button', {
+            name: 'Edit script settings for this account',
+          })
           await expect(openBtn).toBeVisible()
           await openBtn.click()
 

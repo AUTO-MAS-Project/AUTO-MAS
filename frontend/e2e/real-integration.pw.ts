@@ -339,8 +339,8 @@ test.describe(`@real @game-schedule @account ${emulatorTag} real game flow`, () 
         if (!config.emulatorId || !config.emulatorIndex) {
           throw new Error('当前脚本未绑定模拟器')
         }
-        const refresh = await page.request.post(apiUrl('/api/config/triggers/write'), {
-          data: { configUid: config.emulatorId, group: 'action', field: 'refresh', value: true },
+        const refresh = await page.request.post(apiUrl('/api/games/update'), {
+          data: { gameId: config.emulatorId, data: { action: { refresh: true } } },
         })
         const refreshBody = await readBody(refresh)
         expect(refreshBody.code).toBe(200)
@@ -353,7 +353,7 @@ test.describe(`@real @game-schedule @account ${emulatorTag} real game flow`, () 
             .poll(
               async () => {
                 const body = await readBody(
-                  await page.request.post(apiUrl('/api/config/triggers/result'), {
+                  await page.request.post(apiUrl('/api/background_tasks/get'), {
                     data: { taskId },
                   })
                 )
@@ -366,14 +366,20 @@ test.describe(`@real @game-schedule @account ${emulatorTag} real game flow`, () 
             .toBe(true)
           expect(state, '设备操作未成功完成').toBe('succeeded')
         }
-        await waitTrigger(refreshBody.data)
-        const response = await page.request.post(apiUrl('/api/config/triggers/write'), {
-          data: { configUid: config.emulatorIndex, group: 'action', field: action, value: true },
+        await waitTrigger(
+          isRecord(refreshBody.triggerTasks) && refreshBody.triggerTasks['action.refresh']
+        )
+        const response = await page.request.post(apiUrl('/api/games/device/update'), {
+          data: {
+            gameId: config.emulatorId,
+            deviceId: config.emulatorIndex,
+            data: { action: { [action]: true } },
+          },
           timeout: 15_000,
         })
         const body = await readBody(response)
         expect(body.code).toBe(200)
-        await waitTrigger(body.data)
+        await waitTrigger(isRecord(body.triggerTasks) && body.triggerTasks[`action.${action}`])
       }
 
       try {

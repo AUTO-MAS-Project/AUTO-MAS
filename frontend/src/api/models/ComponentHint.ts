@@ -16,6 +16,7 @@ export type ComponentHint = {
     secret?: boolean;
     editable?: boolean;
     state?: TriggerUiState;
+    cancellable?: boolean;
     masked?: boolean;
     format?: (string | null);
     path_kind?: (PathKind | null);

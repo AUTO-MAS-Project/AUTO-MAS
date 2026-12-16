@@ -59,9 +59,9 @@ async function onCommit(group: string, field: string) {
   await saveBlockField(props.panel, { group, field, value })
 }
 
-function onAction(group: string, hint: DeclarativeHint, value: unknown) {
+function onAction(group: string, hint: DeclarativeHint) {
   if (!hint.field) return
-  void props.panel.runAction(group, hint.field, value)
+  void props.panel.runAction(group, hint.field)
 }
 </script>
 

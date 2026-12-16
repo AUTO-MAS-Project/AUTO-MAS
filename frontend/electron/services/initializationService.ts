@@ -22,6 +22,10 @@ import {
 // 导入日志服务
 import { getLogger } from './logger'
 import { installBlockMessage } from './installGuard'
+import { checkStartupVersion } from './installedRelease'
+import { StartupHandoff } from './startupHandoff'
+import { hasStartupOperation } from './startupOperation'
+import type { StartupRetry, StartupPlan } from './runtime/pluginConflictReport'
 import { canRetryStartup } from './startupRecovery'
 import { localStartupAttempt, inStartupOperation } from './startupHardware/monitor'
 const logger = getLogger('初始化服务')
@@ -29,6 +33,7 @@ const logger = getLogger('初始化服务')
 // ==================== 类型定义 ====================
 
 export interface InitializationProgress {
+  startupPlan?: StartupPlan
   stage: InitializationStage
   stageIndex: number
   totalStages: number
@@ -101,6 +106,16 @@ export class InitializationService {
   }
 
   private desktopStartup: Promise<InitializationResult> | null = null
+  private handoff?: StartupHandoff
+  private handoffCompletion?: Promise<void>
+  private pendingPlan?: { id: string; finish: (accepted: boolean) => void }
+
+  respondStartupPlan(id: string, accepted: boolean) {
+    if (!this.pendingPlan || this.pendingPlan.id !== id || typeof accepted !== 'boolean')
+      throw new Error('启动方案已变化')
+    this.pendingPlan.finish(accepted)
+  }
+  private startupPreferences?: { version: string; initializedVersion?: string; autoUpdate: boolean }
   private startupInstallBlock: string | null = null
   private desktopState: {
     runtimeMode: RuntimeLaunchMode
@@ -118,14 +133,18 @@ export class InitializationService {
   /** 进程拥有启动任务；晚到的窗口读取快照并接回同一结果，包括失败。 */
   startDesktopStartup(
     preferences: { version: string; initializedVersion?: string; autoUpdate: boolean },
-    onProgress?: InitializationProgressCallback
+    onProgress?: InitializationProgressCallback,
+    retry?: StartupRetry
   ): Promise<InitializationResult> {
     if (!this.ownsBackend) return Promise.resolve({ success: true, completedStages: [] })
     if (this.desktopStartup) return this.desktopStartup
-    const runtimeMode = resolveRuntimeLaunchConfig(this.appRoot).mode
+    this.startupPreferences = preferences
+    const config = resolveRuntimeLaunchConfig(this.appRoot)
+    const runtimeMode = config.mode
+    const takeover = runtimeMode === 'managed' && hasStartupOperation(config.appRoot)
     const fullInitialization =
       runtimeMode === 'managed' &&
-      (preferences.autoUpdate || preferences.initializedVersion !== preferences.version)
+      (takeover || preferences.autoUpdate || preferences.initializedVersion !== preferences.version)
     this.desktopState = {
       runtimeMode,
       flowKind: fullInitialization
@@ -146,9 +165,75 @@ export class InitializationService {
       onProgress?.(progress)
     }
     // 先登记 Promise，再执行，窗口创建无需等待这条链。
-    this.desktopStartup = Promise.resolve()
+    // 激活已放行窗口时，上一次交接可能仍持锁清理。等待后再检查退出状态。
+    this.desktopStartup = Promise.resolve(this.handoffCompletion)
       .then(async () => {
         if (this.closing) return this.cancelledStartup()
+        if (runtimeMode === 'managed') {
+          try {
+            checkStartupVersion(preferences.version, preferences.initializedVersion)
+            if (takeover) {
+              const progress = (message: string, startupPlan?: StartupPlan) =>
+                publish({
+                  stage: 'dependency',
+                  stageIndex: INITIALIZATION_STAGE_INDEX.dependency,
+                  totalStages: 7,
+                  progress: 0,
+                  indeterminate: true,
+                  status: 'running',
+                  message,
+                  startupPlan,
+                })
+              let onActivated!: () => void
+              const ready = new Promise<InitializationResult>(resolve => {
+                onActivated = () => resolve({ success: true, completedStages: ['backend'] })
+              })
+              const handoff = new StartupHandoff(
+                config,
+                this.backendService,
+                async (plan, signal) => {
+                  signal.throwIfAborted()
+                  return new Promise<boolean>(resolve => {
+                    const abort = () => finish(false)
+                    const finish = (accepted: boolean) => {
+                      this.pendingPlan = undefined
+                      signal.removeEventListener('abort', abort)
+                      progress('')
+                      resolve(accepted)
+                    }
+                    this.pendingPlan = { id: plan.operationId, finish }
+                    signal.addEventListener('abort', abort, { once: true })
+                    progress('', plan)
+                  })
+                },
+                onActivated
+              )
+              this.handoff = handoff
+              const startedAt = performance.now()
+              // 业务放行后仍由原任务持锁做结案清理。更新和退出等待同一个任务。
+              const completion = inStartupOperation(() =>
+                handoff.run(preferences.version, preferences.initializedVersion, progress, retry)
+              )
+              this.handoffCompletion = completion.then(
+                () => undefined,
+                () => undefined
+              )
+              const result = await Promise.race([completion, ready])
+              state.attempts.push({ attempt: 1, durationMs: performance.now() - startedAt, result })
+              return result
+            }
+          } catch (error) {
+            this.startupInstallBlock = error instanceof Error ? error.message : String(error)
+            return {
+              success: false,
+              completedStages: [],
+              failedStage: 'python',
+              code: 'STARTUP_BLOCKED',
+              error: this.startupInstallBlock,
+              retryable: false,
+            }
+          }
+        }
         if (fullInitialization && preferences.version !== preferences.initializedVersion) {
           this.startupInstallBlock = await installBlockMessage(undefined, preferences)
           if (this.closing) return this.cancelledStartup()
@@ -242,8 +327,26 @@ export class InitializationService {
     return this.desktopStartup
   }
 
+  retryDesktopStartup(retry?: StartupRetry, onProgress?: InitializationProgressCallback) {
+    if (!this.startupPreferences || !this.managedHandoff)
+      throw new Error('当前没有可重试的启动操作')
+    if (this.desktopState?.state === 'running' || this.backendService.getStatus().isRunning)
+      return this.desktopStartup ?? Promise.resolve({ success: true, completedStages: ['backend'] })
+    this.resetDesktopStartup()
+    this.startupInstallBlock = null
+    return this.startDesktopStartup(this.startupPreferences, onProgress, retry)
+  }
+
+  get managedHandoff() {
+    return !!this.handoff || !!this.startupInstallBlock
+  }
+
   /** 失败页沿用启动时的安装拒绝原因，放行前仍要检查当前安装标记。 */
   async runtimeUpdateBlockMessage(): Promise<string | null> {
+    if (this.handoff) {
+      await this.handoffCompletion
+      return installBlockMessage()
+    }
     return this.startupInstallBlock ?? installBlockMessage()
   }
 
@@ -268,7 +371,7 @@ export class InitializationService {
   async runEnvironmentOperation<T>(operation: () => Promise<T>): Promise<T> {
     this.assertBackendOwnership()
     this.resetDesktopStartup()
-    const running = Promise.resolve().then(operation)
+    const running = Promise.resolve(this.handoffCompletion).then(() => operation())
     this.environmentOperation = running
     try {
       return await running
@@ -287,6 +390,7 @@ export class InitializationService {
     this.shutdownRequested ||= shutdown
     if (this.stopFlight) return this.stopFlight
     this.closing = true
+    this.handoff?.cancel()
     const deadline = Date.now() + RUNTIME_STOP_TIMEOUT_MS + RUNTIME_KILL_WAIT_MS
     this.stopFlight = (async () => {
       const [result] = await Promise.all([
@@ -295,7 +399,11 @@ export class InitializationService {
       ])
       if (!result.success) throw new Error(result.error || '无法停止后端')
       const settled = await waitForSettle(
-        Promise.allSettled([this.desktopStartup, this.environmentOperation]),
+        Promise.allSettled([
+          this.desktopStartup,
+          this.handoffCompletion,
+          this.environmentOperation,
+        ]),
         Math.max(0, deadline - Date.now())
       )
       if (!settled) throw new Error('无法确认运行环境操作已结束，请重试退出。')
@@ -554,6 +662,13 @@ export class InitializationService {
     onProgress?: InitializationProgressCallback,
     mode: RuntimeRetryMode = 'auto'
   ): Promise<RuntimeStageOutcome> {
+    if (this.managedHandoff)
+      return {
+        success: false,
+        code: 'STARTUP_BLOCKED',
+        error: '请重试完整启动检查，不能单独修改受管环境。',
+        retryable: true,
+      }
     const runtimeService = this.getRuntimeService()
 
     return runtimeService.retryStage(stage, this.forwardRuntimeProgress(onProgress, 7), mode)

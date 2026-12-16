@@ -188,17 +188,10 @@ export const featureAnalyticsSchemas = {
     emulator_family: family,
     operation: ['open', 'close', 'show', 'hide', 'unknown'] as const,
   }),
-  emulator_instance_manage_finished: finished({
-    emulator_family: family,
-    action: ['create', 'delete', 'settings', 'batch_settings'] as const,
-    scope: ['single', 'batch'] as const,
-    count_bucket: count,
-  }),
   emulator_guard_changed: finished({
     guard_kind: ['stable', 'config'] as const,
     action: ['enable', 'disable', 'capture', 'apply'] as const,
   }),
-  avd_root_added: finished({ reason_kind: ['validated', 'invalid', 'unknown'] as const }),
   game_sign_requested: finished({ trigger_kind: ['manual'] as const }),
   community_account_manage_finished: finished({
     action: ['create', 'save', 'delete', 'enable', 'disable', 'reorder'] as const,

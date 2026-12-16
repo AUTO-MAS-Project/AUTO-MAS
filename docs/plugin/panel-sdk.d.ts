@@ -24,7 +24,7 @@ declare module '@auto-mas/host' {
   }
 
   export interface PluginPanelTarget {
-    kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools'
+    kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools' | 'game'
     scriptId: string | null
     userId: string | null
     planId: string | null
@@ -95,7 +95,8 @@ declare module '@auto-mas/host' {
     component?: string
     secret?: boolean
     editable?: boolean
-    state?: 'idle' | 'busy'
+    state?: 'idle' | 'busy' | 'cancelling'
+    cancellable?: boolean
     masked?: boolean
     format?: string | null
     path_kind?: 'file' | 'folder' | 'any' | null
@@ -194,8 +195,7 @@ declare module '@auto-mas/host' {
     registerBeforeLeave?: (guard: PluginPanelLeaveGuard, options?: { checkpoint?: boolean }) => () => void
     runAction: (
       group: string,
-      field: string,
-      value?: unknown
+      field: string
     ) => Promise<'success' | 'cancelled' | 'error'>
     pickPath: (options: PluginPanelPickPathOptions) => Promise<PluginPanelPickPathResult>
     confirm: (options: PluginPanelConfirmOptions) => Promise<{ confirmed: boolean }>
@@ -209,6 +209,8 @@ declare module '@auto-mas/host' {
     startNativeSession?: (operation?: 'config' | 'view') => Promise<void>
     /** 定位配置页末尾的恢复分组；插件子页沿用恢复弹窗。 */
     openRestoreModal?: () => void
+    /** 仅订阅当前启用实例的同名事件。指定了目标的消息只投递给对应配置。 */
+    onEvent<T extends object>(event: string, listener: (payload: T) => void): () => void
     onConfigReloaded: (listener: (revision: number) => void) => () => void
     showDesktopSession?: () => boolean
     onDesktopSessionChange?: (listener: (id: unknown) => void) => () => void
@@ -228,6 +230,14 @@ declare module '@auto-mas/host' {
    *   必须从 '@auto-mas/host' 调用；禁止再包一层，禁止各仓自己实现一份。
    *   把本文件复制到 env.d.ts 除外。
    */
+  /** game 挂载位只展示当前目标的运行态快照。业务结构由所属插件声明。 */
+  export type GamePanelContext<T extends object = Record<string, unknown>> =
+    Omit<PluginPanelContext, 'values' | 'surface' | 'saveConfig'> & {
+      readonly surface: 'game'
+      readonly values: ComputedRef<{ readonly ui: { readonly maintenance?: Readonly<T> | null } }>
+    }
+
+  export function usePanel<T extends object>(panel: GamePanelContext<T>): GamePanelContext<T>
   export function usePanel(
     panel: PluginPanelContext,
     options?: { checkpoint?: boolean }

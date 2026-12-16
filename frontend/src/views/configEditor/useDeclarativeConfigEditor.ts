@@ -303,11 +303,14 @@ export function useDeclarativeConfigEditor(
     },
     { immediate: true, flush: 'sync' }
   )
-  const {
-    activeFields,
-    runningKey,
-    runAction: executeAction,
-  } = useDeclarativeActions(configUid, saving, () => detail.refetch(), draft)
+  const { activeFields, runningKey, runAction: executeAction } = useDeclarativeActions(
+    configUid,
+    saving,
+    () => detail.refetch(),
+    () => ui.value?.hints,
+    (data, activation) => writeConfig(target.value, data, activation),
+    draft
+  )
   const replacingDraft = ref(false)
   // 普通后台回读期间允许继续编辑，只有明确替换草稿的回读需要锁住表单。
   const busy = computed(
@@ -772,11 +775,11 @@ export function useDeclarativeConfigEditor(
   }
 
   async function runAction(...args: Parameters<typeof executeAction>) {
-    const [group, hint, , owner] = args
+    const [group, hint, owner, panel] = args
     // 路径探测等动作会替换所属输入，仍由原有确认框处理未确认的路径。
     if (!owner) {
-      if (args[4] && !args[4].canRun()) return 'cancelled' as const
-      if (!(await readyForAction(args[4]?.activation))) return 'cancelled' as const
+      if (panel && !panel.canRun()) return 'cancelled' as const
+      if (!(await readyForAction(panel?.activation))) return 'cancelled' as const
       const current = ui.value?.hints?.[group]?.find(item => item.field === hint.field)
       if (!current || current.editable !== true) return 'cancelled' as const
       args[1] = current
@@ -905,12 +908,12 @@ export function useDeclarativeConfigEditor(
           ? { ...result, fieldErrors: scopedErrors(result.fieldErrors) }
           : result
       },
-      runAction: async (group, hint, value, canRun) => {
+      runAction: async (group, hint, canRun) => {
         if (!activation || !isActive()) return 'cancelled'
         const owner = hint.field
           ? resolveActionOwner(visiblePanelGroups, group, hint.field)
           : undefined
-        return runAction(group, hint, value, owner, {
+        return runAction(group, hint, owner, {
           activation,
           canRun: () => isActive() && canRun(),
         })

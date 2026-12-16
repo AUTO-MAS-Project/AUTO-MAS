@@ -14,6 +14,7 @@ import { prepareCoreUpgrade } from '../services/runtimeUpgradePreparation'
 import { stopAppUpdateForShutdown } from './appUpdateHandlers'
 import type { RuntimeBinaryAlignResult } from '../services/runtimeBinaryService'
 import type { RuntimeLaunchMode } from '../services/runtime'
+import type { StartupRetry } from '../services/runtime/pluginConflictReport'
 import { resolveRuntimeLaunchConfig, resolveRuntimeLaunchMode } from '../services/runtime'
 import type {
   CriticalFilesCheck,
@@ -98,12 +99,16 @@ export function getBackendService(): BackendService {
 }
 
 /** Electron ready 时发起，窗口只接入结果。 */
-export function startDesktopStartup(preferences: {
-  version: string
-  initializedVersion?: string
-  autoUpdate: boolean
-}) {
+export function startDesktopStartup(
+  preferences: {
+    version: string
+    initializedVersion?: string
+    autoUpdate: boolean
+  },
+  onPlan?: () => void
+) {
   return getInitService().startDesktopStartup(preferences, progress => {
+    if (progress.startupPlan) onPlan?.()
     const sender = initializationWindow?.webContents
     if (sender && !sender.isDestroyed()) sender.send('initialization-progress', progress)
   })
@@ -230,6 +235,12 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
 
       const initService = getInitService()
 
+      // 修复 Runtime 后仍须重新接管，不能通过旧的分段初始化覆盖待换入的环境。
+      if (initService.managedHandoff)
+        return initService.retryDesktopStartup(undefined, progress =>
+          sendToSender(event, 'initialization-progress', progress)
+        )
+
       const result = await initService.runEnvironmentOperation(() =>
         initService.initialize(progress => {
           sendToSender(event, 'initialization-progress', progress)
@@ -304,9 +315,13 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
 
   ipcMain.handle('desktop-startup-wait', () => getInitService().waitForDesktopStartup())
   ipcMain.handle('desktop-startup-status', () => getInitService().getDesktopStartupSnapshot())
+  ipcMain.handle('desktop-startup-confirm', (event, id: string, accepted: boolean) => {
+    if (event.sender !== initializationWindow?.webContents) throw new Error('启动确认窗口不匹配')
+    getInitService().respondStartupPlan(id, accepted)
+  })
   ipcMain.handle('desktop-startup-cancel', () => stopDesktopStartup())
 
-  ipcMain.handle('backend-start', async (event, retry = false) => {
+  ipcMain.handle('backend-start', async (event, retry = false, repair?: StartupRetry) => {
     logger.info('启动后端服务')
 
     const backend = getBackendService()
@@ -317,6 +332,10 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     })
 
     const init = getInitService()
+    if (init.managedHandoff && (retry || !init.waitForDesktopStartup()))
+      return init.retryDesktopStartup(repair, progress =>
+        sendToSender(event, 'initialization-progress', progress)
+      )
     if (retry) init.resetDesktopStartup()
     const startup = await init.waitForDesktopStartup()
     if (startup && !startup.success) return startup
@@ -359,7 +378,9 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
       sendToSender(event, 'backend-status', status)
     })
 
-    const result = await getInitService().runEnvironmentOperation(() =>
+    const init = getInitService()
+    if (init.managedHandoff && !backend.getStatus().isRunning) return init.retryDesktopStartup()
+    const result = await init.runEnvironmentOperation(() =>
       backend.restartBackend(
         undefined,
         reason === 'recovery' ? 'recovery' : reason === 'update' ? 'update' : 'manual'

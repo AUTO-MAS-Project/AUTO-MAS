@@ -150,6 +150,11 @@ export class OperationHandoff {
     return result
   }
 
+  async discardCandidate() {
+    const result = await this.run('discard-candidate')
+    if (result.cleanupPending !== false) throw new Error('候选仍被占用，请稍后重试')
+  }
+
   async settle() {
     const result = await this.run('settle')
     if (typeof result.cleanupPending !== 'boolean') throw new Error('Runtime 未确认结案清理')

@@ -66,15 +66,33 @@ class PluginRecord(ConfigEntry):
     """
 
     class Info(ConfigGroup):
-        package_name: str = Field(default="", description="发行包名")
-        plugin_name: str = Field(default="", description="插件名")
-        version: str = Field(default="", description="版本")
-        docs_url: str = Field(default="", description="文档 URL")
-        homepage: str = Field(default="", description="主页 URL")
-        repository: str = Field(default="", description="源码仓库 URL")
-        author: str = Field(default="", description="作者")
-        license: str = Field(default="", description="许可证")
-        requires_dist: list[str] = Field(default_factory=list, description="发行包依赖")
+        package_name: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="发行包名"
+        )
+        plugin_name: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="插件名"
+        )
+        version: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="版本"
+        )
+        docs_url: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="文档 URL"
+        )
+        homepage: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="主页 URL"
+        )
+        repository: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="源码仓库 URL"
+        )
+        author: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="作者"
+        )
+        license: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="许可证"
+        )
+        requires_dist: Annotated[list[str], ui(visibility=UiVisibility.DISABLE)] = (
+            Field(default_factory=list, description="发行包依赖")
+        )
         display_name_i18n: Annotated[
             dict[str, str], ui(visibility=UiVisibility.HIDE)
         ] = Field(default_factory=dict)
@@ -87,32 +105,34 @@ class PluginRecord(ConfigEntry):
         display_name: Virtual[str] = None
         description: Virtual[str] = None
         tags: Virtual[list[str]] = None
-        import_name: str = Field(
+        import_name: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
             default="",
             description="可 import 的顶层包名；发现刷新写入；load 读 __init__.PLUGIN",
         )
-        requires: list[str] = Field(
+        requires: Annotated[list[str], ui(visibility=UiVisibility.DISABLE)] = Field(
             default_factory=list,
             description="硬依赖服务名（load 后由类属性写入；启用级联）",
         )
-        wants: list[str] = Field(
+        wants: Annotated[list[str], ui(visibility=UiVisibility.DISABLE)] = Field(
             default_factory=list,
             description="弱依赖服务名（load 后由类属性写入；缺失降级）",
         )
         # 使用普通字符串暴露 OpenAPI，避免代码生成器无法表示空字符串枚举成员。
         # 运行期仍由发现器写入 installed / local，空值表示尚未发现来源。
-        source: str = Field(default="", description="发现源：installed | local")
-        state: PluginState = Field(
+        source: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="发现源：installed | local"
+        )
+        state: Annotated[PluginState, ui(visibility=UiVisibility.DISABLE)] = Field(
             default=PluginState.UNLOADED,
             description="插件状态（PluginState；Manager 回写）",
         )
         # OpenAPI 客户端不支持值为空字符串的枚举成员；生命周期值仍沿用
         # LifecycleContext 常量，由 Manager 写入并在运行期按字符串比较。
-        lifecycle_context: str = Field(
+        lifecycle_context: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
             default=LifecycleContext.IDLE,
             description="生命周期语境（LifecycleContext；Manager 写入，非 Trigger）",
         )
-        enabled: bool = Field(
+        enabled: Annotated[bool, ui(visibility=UiVisibility.DISABLE)] = Field(
             default=False, description="是否启用（意图；Manager 回写）"
         )
         auto_registered: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
@@ -125,12 +145,20 @@ class PluginRecord(ConfigEntry):
                 description="最近启用时登记的配置类型，供离线问题包校验归属",
             )
         )
-        last_error: str = Field(default="", description="最近错误")
-        is_core: bool = Field(default=False, description="是否核心插件")
-        is_local: bool = Field(default=False, description="是否本地目录插件")
-        code_drift: PluginCodeDrift = Field(
-            default=PluginCodeDrift.NORMAL,
-            description="与最近一次发现/磁盘的差异：normal=一致；needs_reload=需重载；package_removed=包缺失",
+        last_error: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="最近错误"
+        )
+        is_core: Annotated[bool, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default=False, description="是否核心插件"
+        )
+        is_local: Annotated[bool, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default=False, description="是否本地目录插件"
+        )
+        code_drift: Annotated[PluginCodeDrift, ui(visibility=UiVisibility.DISABLE)] = (
+            Field(
+                default=PluginCodeDrift.NORMAL,
+                description="与最近一次发现/磁盘的差异：normal=一致；needs_reload=需重载；package_removed=包缺失",
+            )
         )
         enable: Trigger = Field(default=None, description="启用（写 True 开闸）")
         disable: Trigger = Field(default=None, description="禁用（写 True 开闸）")

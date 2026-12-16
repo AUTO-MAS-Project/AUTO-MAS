@@ -1,3 +1,5 @@
+import { startupReleasePlan, startupSource } from './startupCandidate'
+import { canPreviewStartup } from './runtime/pluginConflictReport'
 import { lstat, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { readUpdateTargetDependencies } from './appUpdateService'
@@ -9,7 +11,6 @@ import {
   createRuntimeClient,
   readSolverInputPreview,
   readReleaseMetadata,
-  resolveSolverPython,
   solvePluginPreview,
   type ReleaseMetadata,
   type RuntimeSolverInput,
@@ -93,7 +94,7 @@ export class StartupPluginPreview {
     const repair = await readStartupRepair(config.appRoot)
     if (!repair) return
     const { manifest, report, revision, operationId } = repair
-    if (!['unsolvable', 'query_incomplete'].includes(report.outcome)) return
+    if (!canPreviewStartup(report)) return
     if (requestedId !== undefined && requestedId !== operationId)
       throw new Error('启动修复记录已变化，请重新打开应用')
     const rerun = uninstalls !== undefined
@@ -122,9 +123,17 @@ export class StartupPluginPreview {
     )
       throw new Error('请为当前修复记录选择卸载项')
 
-    const kind = manifest.kind
-    const target = manifest.target as Record<string, unknown> | null
+    const restored = report.recovery === 'restored_previous'
+    const kind = restored ? 'existing_install_repair' : manifest.kind
     const baseline = manifest.baseline as RuntimeSolverInput['baseline'] | null
+    // 热更已退回旧提交。不能再用失败候选的暂存源码和宿主依赖预览修复。
+    const target: Record<string, unknown> | null = restored
+      ? {
+          appVersion: baseline?.appVersion,
+          sdkVersion: baseline?.sdkVersion,
+          targetSourceCommit: baseline?.sourceCommit,
+        }
+      : (manifest.target as Record<string, unknown> | null)
     if (
       (kind !== 'existing_install_repair' &&
         kind !== 'first_run' &&
@@ -152,21 +161,26 @@ export class StartupPluginPreview {
       ({ operationId, choices: [], availability: 'runtime_unsupported' }) as const
     if (rerun && !config.runtimePath) return unsupported()
 
-    const python = resolveSolverPython(config)
-    const candidate = manifest.candidate as Record<string, unknown> | null
-    const staged = `runtime/candidates/${operationId}/repo`
-    const source = {
-      ...python,
-      stagedSourceRoot:
-        candidate?.stagedSourceDir === staged ? join(config.appRoot, staged) : undefined,
-    }
+    const source = startupSource(config, restored ? '' : operationId, kind)
     const attemptId = createCommandId()
-    const previous = await readPreviousSolverInput(config.appRoot, operationId)
+    const previous = restored
+      ? undefined
+      : await readPreviousSolverInput(config.appRoot, operationId)
     const origin = typeof target.originAppVersion === 'string' ? target.originAppVersion : undefined
-    const catalogNeeded =
-      kind === 'first_run' ||
-      kind === 'full_upgrade' ||
-      (kind === 'existing_install_repair' && !!origin)
+    const { includePresets, catalogTarget } = restored
+      ? { includePresets: false, catalogTarget: undefined }
+      : startupReleasePlan(
+          kind,
+          {
+            appVersion: target.appVersion,
+            originAppVersion: origin,
+            lastSuccessfulAppVersion:
+              typeof target.lastSuccessfulAppVersion === 'string'
+                ? target.lastSuccessfulAppVersion
+                : undefined,
+          },
+          config.appRoot
+        )
     const current = AbortSignal.any([signal, AbortSignal.timeout(210_000)])
     const client =
       rerun && config.runtimePath
@@ -194,17 +208,7 @@ export class StartupPluginPreview {
         source,
         session.release,
         {
-          catalogTarget: catalogNeeded
-            ? {
-                appVersion: target.appVersion,
-                originAppVersion: origin,
-                manifest: join(
-                  source.stagedSourceRoot ?? source.repoRoot,
-                  'res',
-                  'version-plugins.json'
-                ),
-              }
-            : undefined,
+          catalogTarget,
           checkYanks: rerun,
         },
         current
@@ -212,6 +216,7 @@ export class StartupPluginPreview {
       if (metadataError) return inputError(metadataError.code, metadataError.message, true)
       if (
         !session.host &&
+        report.recovery !== 'retained_new_sdk_restored_data' &&
         !source.stagedSourceRoot &&
         !previous?.hostDependencies &&
         (target.appVersion !== baseline.appVersion ||
@@ -242,6 +247,7 @@ export class StartupPluginPreview {
         source,
         {
           operationKind: kind,
+          includePresets,
           operationId: attemptId,
           target: {
             appVersion: target.appVersion,

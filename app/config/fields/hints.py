@@ -82,6 +82,7 @@ type UiBlock = HostBlock | DeclarativeBlock | PluginBlock
 class TriggerUiState(str, Enum):
     IDLE = "idle"
     BUSY = "busy"
+    CANCELLING = "cancelling"
 
 
 class ComponentHint(TypedDict, total=False):
@@ -93,6 +94,7 @@ class ComponentHint(TypedDict, total=False):
     secret: bool
     editable: bool
     state: TriggerUiState
+    cancellable: bool
     masked: bool
     format: str | None
     path_kind: PathKind | None
@@ -424,12 +426,12 @@ def hint_for_field(
             if m.ordered:
                 hint["ordered"] = True
         elif isinstance(m, UiHintMarker):
-            if m.widget:
+            if m.widget and not is_trigger:
                 hint["widget"] = m.widget
                 hint["component"] = m.widget
             if m.span is not None:
                 hint["span"] = m.span
-            if m.options is not None:
+            if m.options is not None and not is_trigger:
                 hint["options"] = [{"value": value} for value in m.options]
             if m.format:
                 hint["format"] = m.format
