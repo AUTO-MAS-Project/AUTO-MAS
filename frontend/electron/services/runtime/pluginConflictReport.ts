@@ -3,6 +3,7 @@ import type { RuntimeResultEvent } from './protocol'
 export interface StartupRetry {
   operationId: string
   uninstalls: string[]
+  resolved?: { packageName: string; version: string }[]
 }
 
 export interface ConflictPlugin {
@@ -70,6 +71,16 @@ export type OnlinePluginPreview =
         resolved: { packageName: string; version: string }[]
       }
     }
+
+export type StartupPlan = Extract<OnlinePluginPreview, { changes: unknown }>
+
+export function canPreviewStartup(report: PluginConflictReport) {
+  return (
+    report.outcome === 'unsolvable' ||
+    report.outcome === 'query_incomplete' ||
+    report.recovery === 'retained_new_sdk_restored_data'
+  )
+}
 
 export interface SolverInputUninstallConflict {
   pluginName: string

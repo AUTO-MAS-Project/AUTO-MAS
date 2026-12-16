@@ -580,6 +580,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
       status?: 'started' | 'running' | 'completed' | 'failed'
     }>
   } | null>
+  respondStartupPlan: (id: string, accepted: boolean) => Promise<void>
   cancelDesktopStartup: () => Promise<void>
 
   // 后端服务管理

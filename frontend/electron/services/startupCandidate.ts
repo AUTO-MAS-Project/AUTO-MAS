@@ -1,9 +1,8 @@
-import { dialog } from 'electron'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { sha256, type InstalledRelease } from './installedRelease'
-import { OperationFailure, OperationHandoff } from './operationHandoffService'
+import { OperationFailure } from './operationHandoffService'
 import {
   createRuntimeClient,
   readReleaseMetadata,
@@ -19,17 +18,100 @@ import {
   canonicalPackage,
   uninstallConflictReport,
   type ConflictPlugin,
+  type StartupRetry,
+  type StartupPlan,
 } from './runtime/pluginConflictReport'
 import {
   checkpoint,
   commitPattern,
   digest,
   readJson,
+  validCandidate,
   type StartupConfig,
   type StartupOperation,
 } from './startupOperation'
 
-type Source = ReturnType<typeof resolveSolverPython> & { stagedSourceRoot?: string }
+type Source = ReturnType<typeof resolveSolverPython> & {
+  stagedSourceRoot?: string
+  baselineRoot?: string
+  hostSite?: string
+}
+export type ConfirmPlan = (plan: StartupPlan, signal: AbortSignal) => Promise<boolean>
+
+/** 预检代码来自目标版本，旧安装仅作为基线读取。目录换入中断时也遵循相同规则。 */
+export function startupSource(
+  config: RuntimeLaunchConfig,
+  operationId: string,
+  kind: string
+): Source {
+  const source: Source = resolveSolverPython(config)
+  if (!operationId) return source
+  const candidate = join(config.appRoot, 'runtime/candidates', operationId)
+  const previous = join(config.appRoot, 'runtime/previous', operationId)
+  const staged = join(candidate, 'repo')
+  const python = process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'
+  if (existsSync(staged)) source.stagedSourceRoot = staged
+  if (kind === 'first_run' || kind === 'full_upgrade') {
+    if (source.stagedSourceRoot) {
+      if (kind === 'full_upgrade' && existsSync(source.repoRoot)) {
+        source.baselineRoot = source.repoRoot
+        const site = join(
+          config.appRoot,
+          'runtime/environment/venv',
+          process.platform === 'win32' ? 'Lib/site-packages' : 'lib/python3.12/site-packages'
+        )
+        if (existsSync(site)) source.hostSite = site
+      }
+      source.repoRoot = staged
+    }
+    const tools = join(candidate, 'tools', python)
+    if (source.stagedSourceRoot || existsSync(tools)) source.python = tools
+  } else if (!existsSync(source.repoRoot) && existsSync(join(previous, 'repo')))
+    source.repoRoot = join(previous, 'repo')
+  if (
+    !existsSync(source.python) &&
+    !source.stagedSourceRoot &&
+    existsSync(join(candidate, 'venv', python))
+  )
+    source.python = join(candidate, 'venv', python)
+  if (
+    !existsSync(source.python) &&
+    kind !== 'full_upgrade' &&
+    kind !== 'first_run' &&
+    existsSync(join(previous, 'venv', python))
+  )
+    source.python = join(previous, 'venv', python)
+  return source
+}
+// 直接覆盖、外部交接及换入续做使用同一份目标工具。已经换入源码时不再访问候选仓库。
+export async function prepareSource(
+  config: RuntimeLaunchConfig,
+  client: RuntimeClient,
+  op: StartupOperation
+) {
+  const source = startupSource(config, op.operationId, op.kind)
+  if (
+    source.stagedSourceRoot &&
+    (op.kind === 'first_run' || op.kind === 'full_upgrade') &&
+    (op.stage === 'preparing' || !existsSync(source.python))
+  ) {
+    const commit = op.target.targetSourceCommit
+    if (!commit || !commitPattern.test(commit)) throw new Error('无法确认目标源码提交')
+    checked(
+      await client.run([
+        'environment',
+        'ensure',
+        '--tools-for',
+        op.operationId,
+        '--release-commit',
+        commit,
+      ]),
+      'environment.ensure'
+    )
+  }
+  return source
+}
+
 type Pins = { packageName: string; version: string }[]
 
 export function pluginsDigest(pins: Pins) {
@@ -128,38 +210,28 @@ async function confirmChanges(
   op: StartupOperation,
   plugins: readonly ConflictPlugin[],
   pins: Pins,
-  signal: AbortSignal
+  signal: AbortSignal,
+  confirm: ConfirmPlan,
+  retry?: StartupRetry
 ) {
-  const lines = plugins.flatMap(p => {
-    const version = pins.find(pin => pin.packageName === canonicalPackage(p.packageName))?.version
-    if (version && p.installedVersion === version) return []
-    const data = p.affectedData
-    return [
-      p.displayName +
-        '  ' +
-        (p.installedVersion ?? '未安装') +
-        ' → ' +
-        (version ?? '卸载') +
-        '（脚本 ' +
-        data.scripts +
-        '，计划 ' +
-        data.plans +
-        '，游戏 ' +
-        data.games +
-        '）',
-    ]
-  })
-  const { response } = await dialog.showMessageBox({
-    type: 'question',
-    title: 'AUTO-MAS',
-    message: '确认准备 ' + op.target.appVersion + ' 的启动环境？',
-    detail: [...lines, '换入前会备份已有的配置、数据和历史记录。'].join('\n'),
-    buttons: ['确认并继续', '取消'],
-    defaultId: 1,
-    cancelId: 1,
-    signal,
-  })
-  if (response !== 0)
+  const uninstalls = op.userDecisions.confirmedUninstalls
+  const resolved = pins.filter(
+    p =>
+      plugins.find(item => canonicalPackage(item.packageName) === p.packageName)
+        ?.installedVersion !== p.version
+  )
+  if (
+    retry?.resolved &&
+    isDeepStrictEqual(uninstalls, retry.uninstalls) &&
+    pluginsDigest(retry.resolved) === pluginsDigest(resolved)
+  )
+    return
+  const accepted = await confirm(
+    { operationId: op.operationId, choices: plugins, changes: { uninstalls, resolved } },
+    signal
+  )
+  signal.throwIfAborted()
+  if (!accepted)
     throw new OperationFailure(
       'OPERATION_CANCELLED',
       'candidate.confirm',
@@ -173,12 +245,9 @@ async function verify(client: RuntimeClient, op: StartupOperation, staged?: stri
   const path = 'runtime-state/operations/' + operationId + '/native.uv.lock'
   if (
     !candidate ||
-    candidate.venvDir !== 'runtime/candidates/' + operationId + '/venv' ||
+    !lock ||
+    !validCandidate(op) ||
     (candidate.stagedSourceDir || undefined) !== staged ||
-    !/^sha256:[a-f0-9]{64}$/.test(candidate.candidateDigest) ||
-    !lock?.preservedVerbatim ||
-    lock.path !== path ||
-    !/^[a-f0-9]{64}$/.test(lock.sha256) ||
     (await sha256(join(client.appRoot, path))) !== lock.sha256
   )
     throw new OperationFailure(
@@ -214,15 +283,17 @@ async function verify(client: RuntimeClient, op: StartupOperation, staged?: stri
 export async function prepareStartupCandidate(
   config: RuntimeLaunchConfig,
   client: RuntimeClient,
-  handoff: OperationHandoff,
   op: StartupOperation,
   release: InstalledRelease | undefined,
   saved: StartupConfig['initializedEnvironment'],
   signal: AbortSignal,
-  progress: (message: string) => void
+  progress: (message: string) => void,
+  confirm: ConfirmPlan,
+  retry?: StartupRetry
 ) {
   const { appRoot, dataRoot } = config
-  const { target, kind, operationId, userDecisions, failureEvidence } = op
+  const { target, kind, userDecisions, failureEvidence } = op
+  let { operationId } = op
   const first = kind === 'first_run'
   const hot = kind === 'same_sdk_hot_update'
   const upgrade =
@@ -254,13 +325,8 @@ export async function prepareStartupCandidate(
     (hot && !staged)
   )
     throw new Error('无法确认目标源码提交')
-  let source: Source = resolveSolverPython(config)
-  // 首次安装没有可运行只读 CLI 的 Python。只在本次候选目录准备工具，不执行旧环境的 bootstrap。
   if (staged) {
-    if (
-      !existsSync(join(staging, 'repo')) ||
-      (first && !existsSync(resolveSolverPython({ ...config, appRoot: staging }).python))
-    ) {
+    if (!existsSync(join(staging, 'repo'))) {
       progress('正在准备目标版本源码')
       mkdirSync(staging, { recursive: true })
       const tools = createRuntimeClient({
@@ -272,9 +338,15 @@ export async function prepareStartupCandidate(
       signal.throwIfAborted()
       signal.addEventListener('abort', stop, { once: true })
       try {
-        const command = first ? ['bootstrap'] : ['workspace', 'sync']
         const actual = checked(
-          await tools.run([...command, '--version', target.appVersion]),
+          await tools.run([
+            'workspace',
+            'sync',
+            '--version',
+            target.appVersion,
+            '--release-commit',
+            target.targetSourceCommit,
+          ]),
           'workspace.sync'
         )
         if (actual.commit !== target.targetSourceCommit)
@@ -284,9 +356,8 @@ export async function prepareStartupCandidate(
         await tools.stop()
       }
     }
-    if (first) source = resolveSolverPython({ ...config, appRoot: staging })
-    source.stagedSourceRoot = join(staging, 'repo')
   }
+  const source = await prepareSource(config, client, op)
   const caps = readJson<Record<string, number>>(
     join(source.stagedSourceRoot ?? source.repoRoot, 'res/runtime-capabilities.json')
   )
@@ -315,6 +386,27 @@ export async function prepareStartupCandidate(
         }
       : undefined
   )
+  // T02 已读取全部现装发行插件。健康复用不需要构造 T06 输入或分配操作号。
+  const currentDigest = first ? undefined : await environmentDigest(client)
+  if (
+    !operationId &&
+    saved &&
+    saved.appVersion === target.appVersion &&
+    saved.sourceCommit === target.targetSourceCommit &&
+    saved.environmentDigest === currentDigest &&
+    saved.sdkVersion &&
+    (!target.sdkVersion || saved.sdkVersion === target.sdkVersion) &&
+    metadata.yanksStatus === 'ok' &&
+    metadata.packages &&
+    saved.installedPluginsDigest === pluginsDigest(metadata.packages) &&
+    existsSync(join(appRoot, 'runtime/environment/venv/auto-mas-managed-plugins.marker'))
+  ) {
+    return false
+  }
+  if (!operationId) {
+    checkpoint(appRoot, op)
+    operationId = op.operationId
+  }
   const preview = await readSolverInputPreview(
     source,
     {
@@ -368,7 +460,7 @@ export async function prepareStartupCandidate(
     appVersion: op.baseline.appVersion,
     sdkVersion: preview.baselineSdkVersion ?? target.sdkVersion,
     sourceCommit: current?.commit as string | undefined,
-    environmentDigest: first ? undefined : await environmentDigest(client),
+    environmentDigest: currentDigest,
     installedPluginsDigest: pluginsDigest(
       plugins.flatMap(p =>
         p.installedVersion ? [{ packageName: p.packageName, version: p.installedVersion }] : []
@@ -402,7 +494,6 @@ export async function prepareStartupCandidate(
     ) &&
     existsSync(join(appRoot, 'runtime/environment/venv/auto-mas-managed-plugins.marker'))
   ) {
-    await handoff.verifyTakeover()
     return false
   }
   const previous =
@@ -435,58 +526,77 @@ export async function prepareStartupCandidate(
   userDecisions.confirmedAt = null
   checkpoint(appRoot, op)
   progress('正在联合检查插件依赖')
-  if (first) checked(await client.run(['environment', 'ensure']), 'environment.ensure')
-  const run = await client.solveCandidate({ operationId, solverInput: input, plugins })
-  if (run.conflictReport) {
-    const report = run.conflictReport
-    failureEvidence.outcome =
-      report.outcome === 'uninstall_blocked'
-        ? 'unsolvable'
-        : report.outcome === 'failed'
-          ? 'prepare_failed'
-          : report.outcome
-    failureEvidence.conflicts = report.conflicts
-    failureEvidence.evidencePath = 'runtime-state/operations/' + operationId + '/evidence.json'
-    throw new OperationFailure(
-      report.code ?? run.code,
-      report.stage,
-      report.retryable,
-      report.message
+  let pins: Pins
+  for (;;) {
+    const prior = digest(input.excludedVersions ?? {})
+    const run = await client.solveCandidate({ operationId, solverInput: input, plugins })
+    if (run.conflictReport) {
+      const report = run.conflictReport
+      failureEvidence.outcome =
+        report.outcome === 'uninstall_blocked'
+          ? 'unsolvable'
+          : report.outcome === 'failed'
+            ? 'prepare_failed'
+            : report.outcome
+      failureEvidence.conflicts = report.conflicts
+      failureEvidence.evidencePath = 'runtime-state/operations/' + operationId + '/evidence.json'
+      throw new OperationFailure(
+        report.code ?? run.code,
+        report.stage,
+        report.retryable,
+        report.message
+      )
+    }
+    const solved = checked(run, 'candidate.solve', operationId)
+    const path = 'runtime-state/operations/' + operationId + '/native.uv.lock'
+    if (
+      solved.outcome !== 'solved' ||
+      solved.lockPath !== path ||
+      typeof solved.lockSha256 !== 'string' ||
+      solved.lockSha256 !== (await sha256(join(appRoot, path))) ||
+      typeof solved.lockSizeBytes !== 'number' ||
+      typeof solved.uvVersion !== 'string'
     )
-  }
-  const solved = checked(run, 'candidate.solve', operationId)
-  const path = 'runtime-state/operations/' + operationId + '/native.uv.lock'
-  if (
-    solved.outcome !== 'solved' ||
-    solved.lockPath !== path ||
-    typeof solved.lockSha256 !== 'string' ||
-    solved.lockSha256 !== (await sha256(join(appRoot, path))) ||
-    typeof solved.lockSizeBytes !== 'number' ||
-    typeof solved.uvVersion !== 'string'
-  )
-    throw new Error('联合求解未返回有效的原生锁')
-  op.lock = {
-    path,
-    sha256: solved.lockSha256,
-    sizeBytes: solved.lockSizeBytes,
-    uvVersion: solved.uvVersion,
-    preservedVerbatim: true,
-    generatedAt: new Date().toISOString(),
-  }
-  const pins = pluginPins(solved.wheels, plugins)
-  await queryStartupRelease(source, op, signal, undefined, pins)
-  if (pins.some(p => metadata.excludedVersions[p.packageName]?.includes(p.version)))
-    throw new OperationFailure(
-      'VERSION_REVOKED',
-      'yanks',
-      true,
-      '所选版本已撤回，请重新求解替代版本'
+      throw new Error('联合求解未返回有效的原生锁')
+    const lock = {
+      path,
+      sha256: solved.lockSha256,
+      sizeBytes: solved.lockSizeBytes,
+      uvVersion: solved.uvVersion,
+      preservedVerbatim: true as const,
+      generatedAt: new Date().toISOString(),
+    }
+    pins = pluginPins(solved.wheels, plugins)
+    const checkedPins = await queryStartupRelease(source, op, signal, undefined, pins)
+    if (!pins.some(p => checkedPins.excludedVersions[p.packageName]?.includes(p.version))) {
+      op.lock = lock
+      break
+    }
+    input.excludedVersions = checkedPins.excludedVersions
+    op.baseline.revocationSnapshotDigest = baseline.revocationSnapshotDigest = digest(
+      input.excludedVersions
     )
-  await confirmChanges(op, plugins, pins, signal)
+    checkpoint(appRoot, op)
+    if (prior === baseline.revocationSnapshotDigest)
+      throw new OperationFailure('VERSION_REVOKED', 'yanks', true, '求解仍选中了已撤回版本')
+  }
+  await confirmChanges(op, plugins, pins, signal, confirm, retry)
   signal.throwIfAborted()
   userDecisions.confirmedAt = new Date().toISOString()
   checkpoint(appRoot, op)
   progress('正在准备并核验候选环境')
+  await prepareConfirmed(client, op, staged, pins)
+  return true
+}
+
+async function prepareConfirmed(
+  client: RuntimeClient,
+  op: StartupOperation,
+  staged?: string,
+  pins?: Pins
+) {
+  const { operationId } = op
+  if (!op.lock || !op.userDecisions.confirmedAt) throw new Error('缺少已确认的原生锁')
   const prepared = checked(
     await client.prepareCandidate({ operationId }),
     'candidate.prepare',
@@ -507,6 +617,63 @@ export async function prepareStartupCandidate(
     verifiedAt: prepared.verifiedAt,
     pluginPins: pins,
   }
-  await verify(client, op, staged)
-  return true
+  if (!validCandidate(op))
+    throw new OperationFailure(
+      'CANDIDATE_INVALID',
+      'candidate.prepare',
+      true,
+      '候选路径或摘要与操作不匹配'
+    )
+  return prepared.wheels
+}
+
+// 在线交接可只有原生锁和求解输入。只查询其中的插件根依赖，不将宿主的全部间接依赖提交给 T02。
+export async function resumeCandidate(
+  config: RuntimeLaunchConfig,
+  client: RuntimeClient,
+  op: StartupOperation,
+  signal: AbortSignal
+) {
+  const { operationId, baseline } = op
+  const source = await prepareSource(config, client, op)
+  const current = await queryStartupRelease(source, op, signal)
+  if (
+    (op.kind !== 'first_run' && (await environmentDigest(client)) !== baseline.environmentDigest) ||
+    (current.packages &&
+      baseline.installedPluginsDigest &&
+      pluginsDigest(current.packages) !== baseline.installedPluginsDigest)
+  ) {
+    op.stage = 'preparing'
+    op.userDecisions.confirmedAt = null
+    throw new OperationFailure(
+      'BASELINE_CHANGED',
+      'candidate.verify',
+      true,
+      '现役环境已变化，请重新准备'
+    )
+  }
+  const wheels = op.candidate
+    ? await verify(client, op, op.candidate.stagedSourceDir ?? undefined)
+    : await prepareConfirmed(client, op)
+  const candidate = op.candidate
+  if (!candidate) throw new Error('缺少待交接候选')
+  if (!candidate.pluginPins) {
+    const input = readJson<RuntimeSolverInput>(
+      join(config.appRoot, 'runtime-state/operations', operationId, 'solver-input.json')
+    )
+    if (!input || input.operationId !== operationId || !Array.isArray(wheels))
+      throw new Error('无法核对原批次求解输入')
+    const roots = new Set(
+      input.requirements.map(s => canonicalPackage(s.match(/^[\w.-]+/)?.[0] ?? ''))
+    )
+    candidate.pluginPins = wheels.flatMap(w =>
+      typeof w?.package === 'string' &&
+      typeof w.version === 'string' &&
+      roots.has(canonicalPackage(w.package))
+        ? [{ packageName: canonicalPackage(w.package), version: w.version }]
+        : []
+    )
+  }
+  if (candidate.pluginPins.length)
+    await queryStartupRelease(source, op, signal, undefined, candidate.pluginPins)
 }

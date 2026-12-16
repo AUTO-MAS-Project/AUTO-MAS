@@ -6,7 +6,6 @@ import { activeManifest } from './operationHandoffService'
 import { StartupHandoff } from './startupHandoff'
 import {
   digest,
-  lockOperation,
   newOperation,
   readJson,
   writeJson,
@@ -20,7 +19,7 @@ const boundary = vi.hoisted(() => ({
   input: vi.fn(),
   confirm: vi.fn(),
 }))
-vi.mock('electron', () => ({ app: undefined, dialog: { showMessageBox: boundary.confirm } }))
+vi.mock('electron', () => ({ app: undefined, dialog: {} }))
 vi.mock('./runtime', async importOriginal => ({
   ...(await importOriginal<typeof import('./runtime')>()),
   createRuntimeClient: boundary.create,
@@ -49,6 +48,8 @@ let current: { version: string; commit: string }
 let lastId: string
 let swapApplied: boolean
 let swapFailed: boolean
+let swapFailureCode: string
+let dataRestored: boolean
 const backend = {
   getStatus: vi.fn(),
   startForHandoff: vi.fn(),
@@ -79,11 +80,6 @@ const operation = vi.fn(async (action: string, id: string) => {
   actions.push(action)
   const previous = 'runtime/previous/' + id
   const details: Record<string, unknown> = { oldBackendExited: true, environmentDigest }
-  if (action === 'verify-takeover' && op.stage === 'swapping' && swapApplied)
-    Object.assign(details, {
-      nextStage: 'verifying_boot',
-      preservedPrevious: { venvDir: previous + '/venv' },
-    })
   if (action === 'backup-quiescent') {
     expect(op.stage).toBe('backing_up')
     details.backup = {
@@ -98,9 +94,9 @@ const operation = vi.fn(async (action: string, id: string) => {
     }
   }
   if (action === 'swap') {
-    if (swapFailed)
+    if (swapFailed && !swapApplied)
       return {
-        ...result(id, { code: 'RENAME_FAILED', retryable: true }),
+        ...result(id, { code: swapFailureCode, retryable: true }),
         success: false,
         exitCode: 1,
       }
@@ -116,11 +112,16 @@ const operation = vi.fn(async (action: string, id: string) => {
       Object.assign(details, {
         recoveryResult: 'restored_previous',
         skippedCommit: commit,
+        dataRestored,
         restoreManifest: file,
       })
   }
+  if (action === 'discard-candidate') {
+    expect(op.status).toBe('needs_repair')
+    details.cleanupPending = false
+  }
   if (action === 'settle') {
-    expect(op.stage).toBe('completed')
+    expect(['completed', 'rolling_back']).toContain(op.stage)
     details.cleanupPending = false
   }
   return result(id, details)
@@ -132,7 +133,8 @@ beforeEach(async () => {
   config = path('config/frontend_config.json')
   file = activeManifest(root)
   actions = []
-  swapApplied = swapFailed = false
+  swapApplied = swapFailed = dataRestored = false
+  swapFailureCode = 'RENAME_FAILED'
   current = { version: origin, commit: oldCommit }
   const hashes: Record<string, string> = {}
   for (const name of [
@@ -147,7 +149,7 @@ beforeEach(async () => {
   }
   writeJson(path('resources/preset/release.json'), { schemaVersion: 1, ...release, sha256: hashes })
   writeJson(path('repo/res/runtime-capabilities.json'), caps)
-  boundary.confirm.mockResolvedValue({ response: 0 })
+  boundary.confirm.mockResolvedValue(true)
   boundary.query.mockImplementation(async (_, state, options) => {
     const target = options.catalogTarget
     if (target)
@@ -190,7 +192,11 @@ beforeEach(async () => {
     runtimePath: 'runtime.exe',
     operation,
     stop: async () => {},
-    baselineDigest: () => operation('baseline-digest', active().operationId),
+    acquireOperationLock: async () => async () => {},
+    baselineDigest: async () => {
+      actions.push('baseline-digest')
+      return result('', { environmentDigest })
+    },
     run: async (argv: string[]) => {
       const command = argv.slice(0, 2).join(' ')
       actions.push(command)
@@ -216,6 +222,7 @@ beforeEach(async () => {
     prepareCandidate: async ({ operationId: id }) => {
       actions.push('prepare')
       return result(id, {
+        wheels,
         candidateDigest,
         venvDir: 'runtime/candidates/' + id + '/venv',
         stagedSourceDir: current.commit === commit ? '' : 'runtime/candidates/' + id + '/repo',
@@ -240,17 +247,24 @@ beforeEach(async () => {
   backend.startForHandoff.mockImplementation(async env => {
     actions.push('boot')
     lastId = env.AUTO_MAS_OPERATION_ID
+    if (!lastId) {
+      expect(existsSync(file)).toBe(false)
+      return { success: true }
+    }
     expect(active().operationId).toBe(lastId)
-    expect(active().stage).toBe(env.AUTO_MAS_RESTORE_MANIFEST ? 'rolling_back' : 'verifying_boot')
+    expect(active().stage).toBe(
+      env.AUTO_MAS_RESTORE_MANIFEST || dataRestored ? 'rolling_back' : 'verifying_boot'
+    )
     return { success: true }
   })
   backend.activateAfterHandoff.mockImplementation(async () => {
-    expect(active().stage).toBe('completed')
+    if (existsSync(file)) expect(active().stage).toBe('completed')
     actions.push('activate')
   })
   service = new StartupHandoff(
     { mode: 'managed', appRoot: root, dataRoot: root, runtimePath: 'runtime.exe' },
-    backend
+    backend,
+    boundary.confirm
   )
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
@@ -329,7 +343,7 @@ it.each([false, true])(
     expect(backend.startForHandoff.mock.calls[0][0].AUTO_MAS_START_REASON).toBe('update_restart')
     expect(actions.includes('solve')).toBe(drift)
     expect(boundary.confirm).toHaveBeenCalledTimes(drift ? 1 : 0)
-    expect(actions).toContain('verify')
+    expect(actions.includes('verify')).toBe(!drift)
   }
 )
 
@@ -364,7 +378,6 @@ it('换入失败停在修复页，重启按磁盘结果续做，不重复换入�
     success: false,
     runtimeFailure: { conflictReport: { stage: 'swap', code: 'RENAME_FAILED' } },
   })
-  await service.discardPending()
   expect(actions).not.toContain('settle')
   expect(actions).not.toContain('boot')
   expect(active()).toMatchObject({
@@ -374,7 +387,7 @@ it('换入失败停在修复页，重启按磁盘结果续做，不重复换入�
   })
   swapApplied = true
   expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: true })
-  expect(actions.filter(action => action === 'swap')).toHaveLength(1)
+  expect(actions.filter(action => action === 'swap')).toHaveLength(2)
   expect(lastId).toBe(op.operationId)
 })
 
@@ -404,17 +417,91 @@ it('整包启动失败只还原数据，保留失败阶段和成功版本，修�
   current = { version, commit }
   expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: true })
   expect(actions.filter(action => action === 'recover')).toHaveLength(1)
+  expect(actions.filter(action => action === 'settle')).toHaveLength(2)
 })
 
-it('同一安装根不能并发接管，释放后可以重新获取', async () => {
-  const releaseLock = await lockOperation(root)
-  try {
-    await expect(lockOperation(root)).rejects.toThrow('占用')
-  } finally {
-    releaseLock()
+it('直接覆盖在监督握手前失败仍使用真升级身份还原数据', async () => {
+  backend.startForHandoff.mockResolvedValueOnce({ success: false, error: '未能握手' })
+  const res = await service.run(version, origin, vi.fn())
+  expect(res.success).toBe(false)
+  const op = active()
+  expect(op.kind).toBe('full_upgrade')
+  expect(op.processHandoff.oldBackend).toBeNull()
+  expect(op.failureEvidence.recoveryResult).toBe('retained_new_sdk_restored_data')
+  const staged = join(root, 'runtime/candidates', op.operationId, 'repo')
+  expect(boundary.query.mock.calls[0][0].repoRoot).toBe(staged)
+  expect(boundary.input.mock.calls[0][0]).toMatchObject({
+    repoRoot: staged,
+    baselineRoot: join(root, 'repo'),
+    python: expect.stringContaining('tools'),
+  })
+})
+
+it.each(['BACKUP_INVALID_BEFORE_SWAP', 'VERSION_REVOKED'])(
+  '换入被安全拒绝后退回最早需要执行的阶段 %s',
+  async code => {
+    const op = await pendingUpgrade()
+    swapFailed = true
+    swapFailureCode = code
+    expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: false, code })
+    expect(active().stage).toBe(code === 'VERSION_REVOKED' ? 'preparing' : 'backing_up')
+    expect(!!active().candidate).toBe(code !== 'VERSION_REVOKED')
+    swapFailed = false
+    expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: true })
+    expect(actions.includes('solve')).toBe(code === 'VERSION_REVOKED')
+    expect(actions.filter(a => a === 'backup-quiescent')).toHaveLength(2)
+    expect(lastId).toBe(op.operationId)
   }
-  const unlock = await lockOperation(root)
-  unlock()
+)
+
+it.each(['draining_and_preparing', 'handoff_pending', 'backing_up'] as const)(
+  '在线批次中断于 %s 时沿用原锁和已确认的批次',
+  async stage => {
+    const op = await pendingUpgrade()
+    current = { version, commit }
+    op.stage = stage
+    op.kind = 'online_plugin_batch'
+    op.target.originAppVersion = op.baseline.appVersion = version
+    op.baseline.sourceCommit = commit
+    op.candidate!.stagedSourceDir = null
+    if (stage === 'draining_and_preparing') op.candidate = null
+    writeJson(config, { initializedVersion: version })
+    writeJson(file, op)
+    expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+    expect(lastId).toBe(op.operationId)
+    expect(actions.includes('prepare')).toBe(stage === 'draining_and_preparing')
+    expect(actions.includes('verify')).toBe(stage !== 'draining_and_preparing')
+    expect(actions).toContain('backup-quiescent')
+    expect(actions).not.toContain('solve')
+    expect(actions).toContain('swap')
+    expect(boundary.confirm).not.toHaveBeenCalled()
+  }
+)
+
+it('修复页已确认相同方案时不再要求第二次确认', async () => {
+  const op = await pendingUpgrade()
+  op.status = 'needs_repair'
+  op.stage = 'preparing'
+  op.candidate = null
+  writeJson(file, op)
+  const retry = {
+    operationId: op.operationId,
+    uninstalls: [],
+    resolved: [{ packageName: 'auto-mas-test', version: '2.0' }],
+  }
+  expect(await service.run(version, origin, vi.fn(), retry)).toMatchObject({ success: true })
+  expect(boundary.confirm).not.toHaveBeenCalled()
+})
+
+it('独占锁被拒时不读取或改写交接记录', async () => {
+  boundary.create.mockReturnValueOnce({
+    acquireOperationLock: async () => {
+      throw new Error('占用')
+    },
+  })
+  await expect(service.run(version, origin, vi.fn())).rejects.toThrow('占用')
+  expect(actions).toEqual([])
+  expect(existsSync(file)).toBe(false)
 })
 
 it('首次安装先取得完整预置，业务就绪后才记录版本并放行自动任务', async () => {
@@ -428,13 +515,10 @@ it('首次安装先取得完整预置，业务就绪后才记录版本并放行�
     appVersion: version,
     originAppVersion: undefined,
   })
-  expect(actions.slice(-5)).toEqual([
-    'verify',
-    'verify-takeover',
-    'backup-quiescent',
-    'verify-takeover',
-    'swap',
-  ])
+  expect(actions.slice(-3)).toEqual(['prepare', 'backup-quiescent', 'swap'])
+  expect(actions).not.toContain('bootstrap')
+  expect(actions).not.toContain('verify-takeover')
+  expect(boundary.input.mock.calls[0][0].python).toContain('tools')
   boot.resolve({ success: true })
   expect(await pending).toMatchObject({ success: true })
   expect(readJson(config)).toMatchObject({ initializedVersion: version })
@@ -482,6 +566,8 @@ it('查询发现锁定版本已撤回时保留排除项，不确认、换入或�
       conflictReport: { conflicts: [{ packageName: 'auto-mas-test', revokedVersions: ['2.0'] }] },
     },
   })
+  expect(actions.filter(a => a === 'solve')).toHaveLength(2)
+  expect(active().lock).toBeNull()
   expect(active().failureEvidence.excludedVersions).toEqual({ 'auto-mas-test': ['2.0'] })
   expect(boundary.confirm).not.toHaveBeenCalled()
   expect(actions).not.toContain('prepare')
@@ -513,13 +599,12 @@ it('首次安装不接受残缺清单', async () => {
 })
 
 it('拒绝方案后只清理未换入候选并保留修复记录', async () => {
-  boundary.confirm.mockResolvedValueOnce({ response: 1 })
+  boundary.confirm.mockResolvedValueOnce(false)
   const result = await service.run(version, origin, vi.fn())
   expect(result.code).toBe('OPERATION_CANCELLED')
   const id = active().operationId
-  await service.discardPending()
   expect(active()).toMatchObject({ operationId: id, status: 'needs_repair', candidate: null })
-  expect(actions.at(-1)).toBe('settle')
+  expect(actions.at(-1)).toBe('discard-candidate')
   expect(actions).not.toContain('swap')
   expect(actions).not.toContain('boot')
 })
@@ -537,6 +622,12 @@ it.each([false, true])('已有安装核对插件登记摘要，登记改变时�
       installedPluginsDigest: digest([['auto-mas-test', '1.0']]),
     },
   })
+  if (!drift)
+    boundary.query.mockImplementationOnce(async (_, state) => {
+      state.yanksChecked = true
+      state.yanksStatus = 'ok'
+      state.packages = [{ packageName: 'auto-mas-test', version: '1.0' }]
+    })
   if (drift)
     boundary.input.mockImplementationOnce(async (_, request) => ({
       status: 'ok',
@@ -555,41 +646,54 @@ it.each([false, true])('已有安装核对插件登记摘要，登记改变时�
   expect(actions).toContain('baseline-digest')
   expect(actions.includes('solve')).toBe(drift)
   expect(actions.includes('swap')).toBe(drift)
+  if (!drift) {
+    expect(boundary.input).not.toHaveBeenCalled()
+    expect(actions).toEqual(['workspace check', 'baseline-digest', 'boot', 'activate'])
+    expect(existsSync(file)).toBe(false)
+    expect(existsSync(join(dirname(file), 'history'))).toBe(false)
+  }
   expect(boundary.query.mock.calls[0][2]).toMatchObject({ checkYanks: true })
   expect(actions).toContain('boot')
 })
 
-it('热更失败时恢复同批数据与旧提交，保留迁移诊断并跳过失败提交', async () => {
-  current = { version, commit: oldCommit }
-  const op = newOperation(version, version, release, false, {})
-  op.kind = 'same_sdk_hot_update'
-  op.stage = 'handoff_pending'
-  op.status = 'waiting_handoff'
-  op.target.originAppVersion = version
-  op.baseline.sdkVersion = sdk
-  const dir = 'runtime/candidates/' + op.operationId
-  op.candidate = {
-    candidateDigest,
-    stagedSourceDir: dir + '/repo',
-    venvDir: dir + '/venv',
-    verifiedAt: new Date().toISOString(),
+it.each([false, true])(
+  '热更失败时恢复同批数据与旧提交，保留迁移诊断并跳过失败提交（离线恢复 %s）',
+  async offline => {
+    dataRestored = offline
+    current = { version, commit: oldCommit }
+    const op = newOperation(version, version, release, false, {})
+    op.kind = 'same_sdk_hot_update'
+    op.stage = 'handoff_pending'
+    op.status = 'waiting_handoff'
+    op.target.originAppVersion = version
+    op.baseline.sdkVersion = sdk
+    const dir = 'runtime/candidates/' + op.operationId
+    op.candidate = {
+      candidateDigest,
+      stagedSourceDir: dir + '/repo',
+      venvDir: dir + '/venv',
+      verifiedAt: new Date().toISOString(),
+    }
+    writeJson(path(dir + '/repo/res/runtime-capabilities.json'), caps)
+    writeJson(file, op)
+    backend.startForHandoff.mockResolvedValueOnce({
+      success: false,
+      businessFailure: {
+        stage: 'config_migration',
+        code: 'BUSINESS_MIGRATION_FAILED',
+        message: '迁移失败',
+        missingPackages: [],
+      },
+    })
+    expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+    expect(backend.startForHandoff.mock.calls[1][0].AUTO_MAS_RESTORE_MANIFEST).toBe(
+      offline ? undefined : file
+    )
+    if (offline) expect(boundary.query.mock.calls.at(-1)?.[2].requestedInstalls).toBeUndefined()
+    expect(readJson(join(dirname(file), 'skipped-commits.json'))).toEqual([commit])
+    expect(readJson(join(dirname(file), 'history', op.operationId + '.json'))).toMatchObject({
+      status: 'rolled_back',
+      failureEvidence: { failedStage: 'config_migration', recoveryResult: 'restored_previous' },
+    })
   }
-  writeJson(path(dir + '/repo/res/runtime-capabilities.json'), caps)
-  writeJson(file, op)
-  backend.startForHandoff.mockResolvedValueOnce({
-    success: false,
-    businessFailure: {
-      stage: 'config_migration',
-      code: 'BUSINESS_MIGRATION_FAILED',
-      message: '迁移失败',
-      missingPackages: [],
-    },
-  })
-  expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
-  expect(backend.startForHandoff.mock.calls[1][0].AUTO_MAS_RESTORE_MANIFEST).toBe(file)
-  expect(readJson(join(dirname(file), 'skipped-commits.json'))).toEqual([commit])
-  expect(readJson(join(dirname(file), 'history', op.operationId + '.json'))).toMatchObject({
-    status: 'rolled_back',
-    failureEvidence: { failedStage: 'config_migration', recoveryResult: 'restored_previous' },
-  })
-})
+)

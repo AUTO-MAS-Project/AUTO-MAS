@@ -67,6 +67,21 @@ afterEach(() => {
 })
 
 describe('managed recovery routing', () => {
+  it('按操作号确认初始化窗口收到的方案，回复后移除待确认状态', async () => {
+    window.electronAPI.respondStartupPlan = vi.fn().mockResolvedValue(undefined)
+    await initialize()
+    const plan = {
+      operationId: 'pending-id',
+      choices: [],
+      changes: { uninstalls: [], resolved: [] },
+    }
+    receive({ stage: 'dependency', progress: 0, message: '', startupPlan: plan })
+    expect(flow.startupPlan.value).toEqual(plan)
+    await flow.respondStartupPlan(true)
+    expect(window.electronAPI.respondStartupPlan).toHaveBeenCalledWith(plan.operationId, true)
+    expect(flow.startupPlan.value).toBeUndefined()
+  })
+
   it('离线修复重试把预览选择交还主进程，失败时仍停在修复页', async () => {
     const api = window.electronAPI
     const report = {

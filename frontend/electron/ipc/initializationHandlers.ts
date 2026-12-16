@@ -311,6 +311,10 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
 
   ipcMain.handle('desktop-startup-wait', () => getInitService().waitForDesktopStartup())
   ipcMain.handle('desktop-startup-status', () => getInitService().getDesktopStartupSnapshot())
+  ipcMain.handle('desktop-startup-confirm', (event, id: string, accepted: boolean) => {
+    if (event.sender !== initializationWindow?.webContents) throw new Error('启动确认窗口不匹配')
+    getInitService().respondStartupPlan(id, accepted)
+  })
   ipcMain.handle('desktop-startup-cancel', () => stopDesktopStartup())
 
   ipcMain.handle('backend-start', async (event, retry = false, repair?: StartupRetry) => {

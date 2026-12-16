@@ -21,6 +21,7 @@ vi.mock('./runtime', () => ({
   resolveSolverPython: ({ appRoot, dataRoot }: { appRoot: string; dataRoot: string }) => ({
     kind: 'offline',
     repoRoot: join(appRoot, 'repo'),
+    python: join(appRoot, 'venv', 'python'),
     dataRoot,
   }),
   solvePluginPreview: boundary.solve,
@@ -176,6 +177,31 @@ it('retries without uninstalls only while the latest outcome is query incomplete
     }),
     expect.any(AbortSignal)
   )
+})
+
+it('整包恢复后从新版工具环境取得修复选择', async () => {
+  const staged = join(root, 'runtime/candidates', id, 'repo')
+  await mkdir(staged, { recursive: true })
+  await writeFile(
+    manifest,
+    JSON.stringify({
+      ...record,
+      kind: 'full_upgrade',
+      stage: 'rolling_back',
+      failureEvidence: {
+        ...record.failureEvidence,
+        outcome: 'startup_failed',
+        recoveryResult: 'retained_new_sdk_restored_data',
+      },
+    })
+  )
+  await expect(service.preview(id)).resolves.toMatchObject({
+    choices: expect.arrayContaining([plugin]),
+  })
+  expect(boundary.read.mock.calls[0][0]).toMatchObject({
+    repoRoot: staged,
+    python: expect.stringContaining('tools'),
+  })
 })
 
 it('rejects a stale repair record and a selection that was never offered', async () => {

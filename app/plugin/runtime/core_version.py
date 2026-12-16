@@ -53,17 +53,23 @@ def source_core_version(repo_root: Path, *, commit: str | None = None) -> Versio
             == "auto_mas_core._version.__version__"
         ):
             relative = CORE_PROJECT.parent / "src/auto_mas_core/_version.py"
+            versions = []
             for statement in ast.parse(read(relative), filename=str(relative)).body:
+                if isinstance(statement, ast.AnnAssign):
+                    target = statement.target
+                elif isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+                    target = statement.targets[0]
+                else:
+                    continue
                 if (
-                    isinstance(statement, ast.Assign)
-                    and any(
-                        isinstance(target, ast.Name) and target.id == "__version__"
-                        for target in statement.targets
-                    )
+                    isinstance(target, ast.Name)
+                    and target.id == "__version__"
                     and isinstance(statement.value, ast.Constant)
                     and isinstance(statement.value.value, str)
                 ):
-                    return Version(statement.value.value)
+                    versions.append(statement.value.value)
+            if len(versions) == 1:
+                return Version(versions[0])
         raise ValueError("缺少有效的 SDK 版本声明")
     except (
         OSError,

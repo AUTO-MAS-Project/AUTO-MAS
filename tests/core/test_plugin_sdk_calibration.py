@@ -184,6 +184,15 @@ def test_source_core_version_prefers_static_pyproject_and_falls_back_when_dynami
     )
     assert source_core_version(tmp_path) == Version("5.10.0b1")
 
+    version_file.write_text('__version__: str = "5.10.0b1"\n', encoding="utf-8")
+    assert source_core_version(tmp_path) == Version("5.10.0b1")
+    version_file.write_text(
+        '__version__ = "5.10.0b1"\n__version__: str = "5.10.0b2"\n', encoding="utf-8"
+    )
+    with pytest.raises(CoreMetadataError):
+        source_core_version(tmp_path)
+    version_file.write_text('__version__ = "5.10.0b1"\n', encoding="utf-8")
+
     # 与 Runtime 的候选核验一致，拒绝冲突声明和没有声明动态版本的旧属性。
     for declaration in ('version = "5.10.0b2"\ndynamic = ["version"]\n', ""):
         pyproject.write_text(

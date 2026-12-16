@@ -65,6 +65,8 @@ const FAIL_SETTLE_GRACE_MS = 2_000
 
 /** 诊断只记录命令类型，不把版本、路径或任意参数写入阶段记录。 */
 const DIAGNOSTIC_COMMANDS = new Set([
+  'operation lease',
+  'operation discard-candidate',
   'operation baseline-digest',
   'operation verify-takeover',
   'operation backup-quiescent',
@@ -1107,6 +1109,47 @@ export class RuntimeClient extends EventEmitter {
   private stopping = false
   constructor(private readonly options: RuntimeClientOptions) {
     super()
+  }
+
+  /** 租约单独占用标准输入，普通任务取消或结束都不能提前释放它。 */
+  async acquireOperationLock(onLost: () => void) {
+    let resolve!: () => void
+    let reject!: (error: unknown) => void
+    const ready = new Promise<void>((ok, fail) => {
+      resolve = ok
+      reject = fail
+    })
+    const session = new RuntimeSession(
+      this.options,
+      ['operation', 'lease'],
+      {
+        onState: e => {
+          if (e.status === 'running' && e.details?.locked === true) resolve()
+        },
+      },
+      this
+    )
+    let closing = false
+    const ended = session.completion.then(
+      r => {
+        if (!closing) {
+          onLost()
+          reject(new Error(r.result.message || '启动操作锁已释放'))
+        }
+      },
+      error => {
+        if (!closing) {
+          onLost()
+          reject(error)
+        }
+      }
+    )
+    await ready
+    return async () => {
+      closing = true
+      session.child.stdin.end()
+      await ended
+    }
   }
 
   baselineDigest(): Promise<RuntimeRunResult> {

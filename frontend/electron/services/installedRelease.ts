@@ -3,6 +3,8 @@ import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { activeManifest } from './operationHandoffService'
+import { isProtocol, tag, validCandidate, matchesRelease } from './startupOperation'
+export { tag } from './startupOperation'
 import { compareVersions } from './updateVersion'
 
 function missingFile(error: unknown): undefined {
@@ -19,8 +21,6 @@ export async function sha256(path: string) {
     return missingFile(error)
   }
 }
-
-export const tag = (s: string) => 'v' + s.replace(/^v/i, '')
 
 export function checkStartupVersion(version: string, initializedVersion?: string) {
   if (initializedVersion && compareVersions(version, initializedVersion) < 0)
@@ -59,7 +59,7 @@ export async function readInstalledRelease(
   checkStartupVersion(version, initializedVersion)
   const raw = await readFile(activeManifest(root), 'utf8').catch(missingFile)
   const record = raw === undefined ? undefined : JSON.parse(raw)
-  if (raw !== undefined && (record?.schemaVersion !== 1 || record?.handoffProtocol !== 1))
+  if (raw !== undefined && !isProtocol(record))
     throw new Error('无法识别操作记录，已保留原操作和候选')
 
   const versionInfo = await readFile(join(root, '.auto-mas-version'), 'utf8').catch(missingFile)
@@ -103,33 +103,16 @@ export async function readInstalledRelease(
   const prepare = { kind: 'prepare' as const, release, record }
   if (record?.kind !== 'full_upgrade' || record.stage !== 'handoff_pending') return prepare
   const origin = initializedVersion && tag(initializedVersion)
-  const id = record.operationId
   if (
     !origin ||
     record.status !== 'waiting_handoff' ||
     record.target?.appVersion !== target ||
     record.target.originAppVersion !== origin ||
     record.baseline?.appVersion !== origin ||
-    record.target.sdkVersion !== release.sdkVersion ||
-    record.target.pythonVersion !== release.pythonVersion ||
-    record.target.platform !== release.platform ||
-    (record.target.targetSourceCommit != null &&
-      record.target.targetSourceCommit !== release.sourceCommit) ||
-    typeof id !== 'string' ||
-    !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)
-  )
-    return prepare
-
-  const lock = 'runtime-state/operations/' + id + '/native.uv.lock'
-  const venv = 'runtime/candidates/' + id + '/venv'
-  if (
-    record.lock?.path !== lock ||
-    record.lock.preservedVerbatim !== true ||
-    !/^[0-9a-f]{64}$/.test(record.lock.sha256) ||
-    record.candidate?.venvDir !== venv ||
-    !/^sha256:[0-9a-f]{64}$/.test(record.candidate.candidateDigest) ||
-    record.lock.sha256 !== (await sha256(join(root, lock))) ||
-    !(await stat(join(root, venv)).catch(missingFile))?.isDirectory()
+    !matchesRelease(record, release) ||
+    !validCandidate(record) ||
+    record.lock.sha256 !== (await sha256(join(root, record.lock.path))) ||
+    !(await stat(join(root, record.candidate.venvDir)).catch(missingFile))?.isDirectory()
   )
     return prepare
   return { kind: 'handoff', release, record }

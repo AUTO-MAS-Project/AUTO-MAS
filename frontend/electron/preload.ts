@@ -158,6 +158,8 @@ const electronAPI = {
 
   waitDesktopStartup: () => ipcRenderer.invoke('desktop-startup-wait'),
   desktopStartupStatus: () => ipcRenderer.invoke('desktop-startup-status'),
+  respondStartupPlan: (id: string, accepted: boolean) =>
+    ipcRenderer.invoke('desktop-startup-confirm', id, accepted),
   cancelDesktopStartup: () => ipcRenderer.invoke('desktop-startup-cancel'),
 
   // 后端管理

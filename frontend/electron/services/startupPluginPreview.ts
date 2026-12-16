@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs'
+import { startupSource } from './startupCandidate'
+import { canPreviewStartup } from './runtime/pluginConflictReport'
 import { lstat, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { readUpdateTargetDependencies } from './appUpdateService'
@@ -10,7 +11,6 @@ import {
   createRuntimeClient,
   readSolverInputPreview,
   readReleaseMetadata,
-  resolveSolverPython,
   solvePluginPreview,
   type ReleaseMetadata,
   type RuntimeSolverInput,
@@ -94,7 +94,7 @@ export class StartupPluginPreview {
     const repair = await readStartupRepair(config.appRoot)
     if (!repair) return
     const { manifest, report, revision, operationId } = repair
-    if (!['unsolvable', 'query_incomplete'].includes(report.outcome)) return
+    if (!canPreviewStartup(report)) return
     if (requestedId !== undefined && requestedId !== operationId)
       throw new Error('启动修复记录已变化，请重新打开应用')
     const rerun = uninstalls !== undefined
@@ -153,17 +153,7 @@ export class StartupPluginPreview {
       ({ operationId, choices: [], availability: 'runtime_unsupported' }) as const
     if (rerun && !config.runtimePath) return unsupported()
 
-    const staged = `runtime/candidates/${operationId}/repo`
-    const stagedSourceRoot = join(config.appRoot, staged)
-    const python = resolveSolverPython(
-      kind === 'first_run' && existsSync(stagedSourceRoot)
-        ? { ...config, appRoot: dirname(stagedSourceRoot) }
-        : config
-    )
-    const source = {
-      ...python,
-      stagedSourceRoot: existsSync(stagedSourceRoot) ? stagedSourceRoot : undefined,
-    }
+    const source = startupSource(config, operationId, kind)
     const attemptId = createCommandId()
     const previous = await readPreviousSolverInput(config.appRoot, operationId)
     const origin = typeof target.originAppVersion === 'string' ? target.originAppVersion : undefined
@@ -216,6 +206,7 @@ export class StartupPluginPreview {
       if (metadataError) return inputError(metadataError.code, metadataError.message, true)
       if (
         !session.host &&
+        report.recovery !== 'retained_new_sdk_restored_data' &&
         !source.stagedSourceRoot &&
         !previous?.hostDependencies &&
         (target.appVersion !== baseline.appVersion ||

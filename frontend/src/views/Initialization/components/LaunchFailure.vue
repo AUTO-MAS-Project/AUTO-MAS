@@ -22,7 +22,7 @@
       <p v-if="updateHint" class="failure-message">{{ updateHint }}</p>
 
       <div class="failure-actions">
-        <a-button v-if="storedReport" @click="exitRepair">
+        <a-button v-if="storedReport || startupBlocked" @click="exitRepair">
           {{ t('bootstrap.pluginConflict.exitRepair') }}
         </a-button>
         <a-button
@@ -43,7 +43,13 @@
           :disabled="(updating || previewing) && action.kind !== 'open-log'"
           @click="runAction(action.kind)"
         >
-          {{ t(action.labelKey) }}
+          {{
+            t(
+              action.kind === 'retry' && repairPreview && 'changes' in repairPreview
+                ? 'bootstrap.comp.confirm'
+                : action.labelKey
+            )
+          }}
         </a-button>
         <a-button
           v-if="runtimeMode === 'managed' && canUpdateRuntime"
@@ -120,6 +126,7 @@ import { message as feedback } from 'ant-design-vue'
 import { FileZipOutlined, TeamOutlined } from '@ant-design/icons-vue'
 import { useLogExport } from '@/composables/useLogExport'
 import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
+import { canPreviewStartup } from '../../../../electron/services/runtime/pluginConflictReport'
 import type {
   OnlinePluginPreview,
   StartupRetry,
@@ -146,6 +153,7 @@ interface Props {
   doctorChecks?: RuntimeDoctorCheck[] | null
   doctorRunning?: boolean
   runtimeMode?: RuntimeInitMode
+  startupBlocked?: boolean
   showSkipButton?: boolean
   /** 有排障文档可看时给出链接，目前只有后端启动段有。 */
   docsUrl?: string
@@ -209,6 +217,10 @@ function runAction(kind: FailureActionKind) {
     emit('action', kind, {
       operationId: preview.operationId,
       uninstalls: [...preview.changes.uninstalls],
+      resolved: preview.changes.resolved.map(({ packageName, version }) => ({
+        packageName,
+        version,
+      })),
     })
   } else emit('action', kind)
 }
@@ -277,8 +289,7 @@ onMounted(async () => {
   const report = props.conflictReport
   if (!report?.startupOutcome) return
   storedReport.value = report
-  if (report.outcome === 'unsolvable' || report.outcome === 'query_incomplete')
-    await previewRepair()
+  if (canPreviewStartup(report)) await previewRepair()
 })
 
 onUnmounted(() => {

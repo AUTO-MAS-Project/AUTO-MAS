@@ -1,18 +1,39 @@
 import { createHash, randomUUID } from 'node:crypto'
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs'
-import { createServer } from 'node:net'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { activeManifest } from './operationHandoffService'
 import { createCommandId, type RuntimeSolverInput } from './runtime'
 import type { PluginConflictReport } from './runtime/pluginConflictReport'
-import { tag, type InstalledRelease } from './installedRelease'
+import type { InstalledRelease } from './installedRelease'
+
+export const tag = (s: string) => 'v' + s.replace(/^v/i, '')
+export const operationPattern = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/
+export const isProtocol = (r: { schemaVersion?: unknown; handoffProtocol?: unknown } | null) =>
+  r?.schemaVersion === 1 && r.handoffProtocol === 1
+export function matchesRelease(op: StartupOperation, release: InstalledRelease) {
+  const target = op.target
+  return (
+    target?.appVersion === release.appVersion &&
+    target.sdkVersion === release.sdkVersion &&
+    target.platform === release.platform &&
+    target.pythonVersion === release.pythonVersion &&
+    (target.targetSourceCommit == null || target.targetSourceCommit === release.sourceCommit)
+  )
+}
+export function validCandidate(op: StartupOperation) {
+  const { operationId: id, candidate, lock } = op
+  return (
+    typeof id === 'string' &&
+    operationPattern.test(id) &&
+    lock?.path === 'runtime-state/operations/' + id + '/native.uv.lock' &&
+    lock.preservedVerbatim === true &&
+    /^[a-f0-9]{64}$/.test(lock.sha256) &&
+    candidate?.venvDir === 'runtime/candidates/' + id + '/venv' &&
+    (!candidate.stagedSourceDir ||
+      candidate.stagedSourceDir === 'runtime/candidates/' + id + '/repo') &&
+    /^sha256:[a-f0-9]{64}$/.test(candidate.candidateDigest)
+  )
+}
 
 const stages = [
   'preparing',
@@ -92,6 +113,7 @@ export interface StartupOperation {
   failureEvidence: {
     outcome: PluginConflictReport['startupOutcome'] | 'none' | 'cancelled'
     excludedVersions: Record<string, string[]>
+    restoreBeforeQuery?: boolean
     t02YanksStatus?: string
     recoveryResult?: PluginConflictReport['recovery']
     failedStage?: string
@@ -108,11 +130,10 @@ export function readOperation(value: unknown): StartupOperation | undefined {
   if (value === undefined) return
   const r = value as StartupOperation
   if (
-    r?.schemaVersion !== 1 ||
-    r.handoffProtocol !== 1 ||
+    !isProtocol(r) ||
     r.writer !== 'electron' ||
     typeof r.operationId !== 'string' ||
-    !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(r.operationId) ||
+    !operationPattern.test(r.operationId) ||
     !stages.includes(r.stage) ||
     !statuses.includes(r.status) ||
     !kinds.includes(r.kind) ||
@@ -192,7 +213,8 @@ export function newOperation(
   initialized: string | undefined,
   release: InstalledRelease | undefined,
   first: boolean,
-  excludedVersions: Record<string, string[]>
+  excludedVersions: Record<string, string[]>,
+  probe = false
 ): StartupOperation {
   const now = new Date().toISOString()
   const appVersion = tag(version)
@@ -201,9 +223,12 @@ export function newOperation(
     schemaVersion: 1,
     handoffProtocol: 1,
     writer: 'electron',
-    operationId: createCommandId(),
-    // 直接覆盖没有旧进程的交接身份，由 Runtime 走停稳修复，仍按原区间补装。
-    kind: first ? 'first_run' : 'existing_install_repair',
+    operationId: probe ? '' : createCommandId(),
+    kind: first
+      ? 'first_run'
+      : origin && origin !== appVersion
+        ? 'full_upgrade'
+        : 'existing_install_repair',
     stage: 'preparing',
     status: 'in_progress',
     createdAt: now,
@@ -238,6 +263,7 @@ export function checkpoint(
   stage = op.stage,
   status: StartupOperation['status'] = 'in_progress'
 ) {
+  op.operationId ||= createCommandId()
   op.processHandoff.owner = owner
   op.updatedAt = new Date().toISOString()
   op.stage = stage
@@ -250,21 +276,4 @@ export function archive(root: string, op: StartupOperation) {
   const history = join(dirname(file), 'history')
   mkdirSync(history, { recursive: true })
   renameSync(file, join(history, op.operationId + '.json'))
-}
-
-/** 安装版用规范根目录对应的命名管道持锁，进程退出即释放，不靠删除过期文件抢锁。 */
-export async function lockOperation(root: string) {
-  const directory = dirname(activeManifest(root))
-  mkdirSync(directory, { recursive: true })
-  const key = join(realpathSync.native(directory), 'operation.lock')
-  const path =
-    process.platform === 'win32'
-      ? '\\\\.\\pipe\\auto-mas-operation-' + digest(key.toLowerCase()).slice(7)
-      : key
-  const server = createServer(socket => socket.destroy())
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', () => reject(new Error('启动操作被占用，请关闭另一个实例后重试')))
-    server.listen({ path, exclusive: true }, resolve)
-  })
-  return () => server.close()
 }

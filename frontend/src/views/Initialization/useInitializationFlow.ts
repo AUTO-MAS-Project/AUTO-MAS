@@ -25,7 +25,10 @@ import type {
   RuntimeInitMode,
 } from '@/types/electron'
 import type { LaunchStep } from '@/types/launch'
-import type { StartupRetry } from '../../../electron/services/runtime/pluginConflictReport'
+import type {
+  StartupRetry,
+  StartupPlan,
+} from '../../../electron/services/runtime/pluginConflictReport'
 import type {
   FailureAction,
   FailureActionKind,
@@ -231,6 +234,7 @@ export function useInitializationFlow() {
       failureNotice: state.failureNotice,
       failureLogs: state.failureLogs,
       conflictReport: state.conflictReport,
+      startupBlocked: state.startupBlocked,
       doctorChecks: state.doctorChecks,
       doctorRunning: state.doctorRunning,
       runtimeMode: runtimeMode.value,
@@ -345,12 +349,21 @@ export function useInitializationFlow() {
     state.failureNotice = null
   }
 
+  const startupPlan = ref<StartupPlan>()
+  async function respondStartupPlan(accepted: boolean) {
+    const plan = startupPlan.value
+    if (!plan) return
+    await window.electronAPI.respondStartupPlan(plan.operationId, accepted)
+    if (startupPlan.value === plan) startupPlan.value = undefined
+  }
   function handleRuntimeInitializationProgress(progress: {
+    startupPlan?: StartupPlan
     stage: string
     progress: number
     message: string
     status?: 'started' | 'running' | 'completed' | 'failed'
   }) {
+    if (progress.stage === 'dependency') startupPlan.value = progress.startupPlan
     if (progress.stage === 'mirror' || progress.stage === 'complete') return
     if (!steps.some(step => step.key === progress.stage)) return
 
@@ -852,6 +865,8 @@ export function useInitializationFlow() {
 
   return {
     currentStep,
+    startupPlan,
+    respondStartupPlan,
     failureProps,
     flowKind,
     handleBackendComplete,

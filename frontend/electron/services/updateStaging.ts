@@ -76,10 +76,29 @@ async function listProcesses(): Promise<UpdateProcess[]> {
 
 export async function isOperationOwnerAlive(owner: { pid: number; startedAt: string }) {
   if (owner.pid === process.pid || process.platform !== 'win32') return false
-  const processInfo = (await listProcesses()).find(item => item.pid === owner.pid)
-  return (
-    !!processInfo &&
-    (!processInfo.started || Date.parse(processInfo.started) <= Date.parse(owner.startedAt))
+  try {
+    process.kill(owner.pid, 0)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    throw error
+  }
+  // 仅在旧 PID 仍存在时核对创建时间，排除 PID 复用。
+  return new Promise<boolean>((resolve, reject) =>
+    execFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `(Get-Process -Id ${owner.pid} -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().ToString('o')`,
+      ],
+      { windowsHide: true, timeout: 5000, encoding: 'utf8' },
+      (err, data) => {
+        if (err) return reject(err)
+        const time = Date.parse(data.trim())
+        resolve(!Number.isFinite(time) || time <= Date.parse(owner.startedAt))
+      }
+    )
   )
 }
 

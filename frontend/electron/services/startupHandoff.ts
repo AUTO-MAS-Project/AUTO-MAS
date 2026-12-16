@@ -13,7 +13,9 @@ import {
 } from './runtime'
 import type { StartupRetry } from './runtime/pluginConflictReport'
 import {
-  checked,
+  resumeCandidate,
+  prepareSource,
+  type ConfirmPlan,
   environmentDigest,
   pluginsDigest,
   prepareStartupCandidate,
@@ -24,7 +26,7 @@ import {
   archive,
   checkpoint,
   commitPattern,
-  lockOperation,
+  matchesRelease,
   newOperation,
   readJson,
   readOperation,
@@ -54,24 +56,11 @@ function matches(
 ) {
   const { target, kind } = op
   if (target.appVersion !== version) return false
-  if (
-    kind === 'full_upgrade' ||
-    kind === 'first_run' ||
-    (kind === 'existing_install_repair' &&
-      target.originAppVersion &&
-      target.originAppVersion !== version)
-  ) {
-    const release = installed.release
-    if (
-      !release ||
-      target.sdkVersion !== release.sdkVersion ||
-      target.pythonVersion !== release.pythonVersion ||
-      target.platform !== release.platform ||
-      (target.targetSourceCommit && target.targetSourceCommit !== release.sourceCommit)
-    )
-      return false
+  if (kind === 'full_upgrade' || kind === 'first_run') {
+    if (!installed.release || !matchesRelease(op, installed.release)) return false
     if (kind === 'first_run') return !initialized
-    if (op.stage === 'handoff_pending') return installed.kind === 'handoff'
+    if (op.stage === 'handoff_pending' && op.status === 'waiting_handoff')
+      return installed.kind === 'handoff'
     return target.originAppVersion === initialized && op.baseline.appVersion === initialized
   }
   if (kind === 'same_sdk_hot_update' || kind === 'online_plugin_batch')
@@ -84,7 +73,7 @@ function matches(
         (target.sdkVersion === op.baseline.sdkVersion &&
           target.originAppVersion === version &&
           (op.candidate?.stagedSourceDir === 'runtime/candidates/' + op.operationId + '/repo' ||
-            (!op.candidate && op.stage === 'preparing' && op.status === 'needs_repair'))))
+            (!op.candidate && op.stage === 'preparing'))))
     )
   return (
     op.baseline.appVersion === version &&
@@ -118,26 +107,6 @@ function rememberFailure(op: StartupOperation, error: unknown) {
   }
 }
 
-// 目录换入可能中断在两次重命名之间。只使用已装环境、保留的旧环境或首装的独立工具。
-function recoverySource(config: RuntimeLaunchConfig, op: StartupOperation) {
-  const source = resolveSolverPython(config)
-  const previous = join(config.appRoot, 'runtime/previous', op.operationId)
-  if (!existsSync(source.python)) {
-    const tools = join(config.appRoot, 'runtime/candidates', op.operationId)
-    source.python =
-      op.kind === 'first_run'
-        ? resolveSolverPython({ ...config, appRoot: tools }).python
-        : join(previous, 'venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
-  }
-  if (!existsSync(source.repoRoot)) {
-    source.repoRoot =
-      op.kind === 'first_run'
-        ? join(config.appRoot, 'runtime/candidates', op.operationId, 'repo')
-        : join(previous, 'repo')
-  }
-  return source
-}
-
 type Backend = Pick<
   BackendService,
   'startForHandoff' | 'activateAfterHandoff' | 'stopForHandoff' | 'getStatus'
@@ -146,11 +115,11 @@ type Backend = Pick<
 /** 整个启动尝试只持有一份 active.json。Runtime 独占候选、备份和目录换入。 */
 export class StartupHandoff {
   private readonly controller = new AbortController()
-  private cleanupId?: string
 
   constructor(
     private readonly config: RuntimeLaunchConfig,
-    private readonly backend: Backend
+    private readonly backend: Backend,
+    private readonly confirm: ConfirmPlan
   ) {}
 
   cancel() {
@@ -163,44 +132,14 @@ export class StartupHandoff {
     return createRuntimeClient({ appRoot, dataRoot, runtimePath })
   }
 
-  /** 让 Runtime 只清理本次未换入的候选，保留可重试的原操作与撤包证据。 */
-  async discardPending() {
-    if (!this.cleanupId) return
-    const { appRoot, dataRoot } = this.config
-    const unlock = await lockOperation(appRoot)
-    try {
-      const op = readOperation(readJson(activeManifest(appRoot)))
-      if (
-        !op ||
-        op.operationId !== this.cleanupId ||
-        op.status !== 'needs_repair' ||
-        !beforeSwap(op)
-      )
-        return
-      const handoff = new OperationHandoff(this.client(), appRoot, dataRoot, op.operationId)
-      checkpoint(appRoot, op, 'completed', 'cancelled')
-      try {
-        if (await handoff.settle()) throw new Error('候选仍被占用，请稍后重试')
-        op.candidate = null
-        op.lock = null
-        op.userDecisions.confirmedAt = null
-        this.cleanupId = undefined
-      } finally {
-        checkpoint(appRoot, op, 'preparing', 'needs_repair')
-      }
-    } finally {
-      unlock()
-    }
-  }
-
   private async boot(op: StartupOperation, progress: (message: string) => void, restore?: string) {
     this.controller.signal.throwIfAborted()
-    const { appRoot, dataRoot } = this.config
+    const { dataRoot } = this.config
     const old = op.processHandoff.oldBackend
     progress(restore ? '正在恢复旧环境并验证业务' : '正在验证插件加载、配置迁移和业务启动')
     const result = await this.backend.startForHandoff(
       {
-        AUTO_MAS_OPERATION_ID: op.operationId,
+        AUTO_MAS_OPERATION_ID: op.operationId || undefined,
         AUTO_MAS_DATA_ROOT: dataRoot,
         AUTO_MAS_START_REASON:
           old?.exitReason === 'update_restart' ? 'update_restart' : old ? 'restart' : 'normal',
@@ -209,19 +148,9 @@ export class StartupHandoff {
       },
       true,
       {
-        expectedCommit: restore ? op.baseline.sourceCommit : op.target.targetSourceCommit,
+        expectedCommit:
+          op.stage === 'rolling_back' ? op.baseline.sourceCommit : op.target.targetSourceCommit,
         onProgress: progress,
-        onSupervise: pid => {
-          // 直接覆盖没有旧版后端身份。失败恢复时要确认本次监督进程已退出。
-          if (op.kind === 'existing_install_repair' && op.target.originAppVersion) {
-            op.processHandoff.oldBackend = {
-              pid,
-              startedAt: new Date().toISOString(),
-              exitReason: 'normal',
-            }
-            checkpoint(appRoot, op)
-          }
-        },
       }
     )
     if (!result.success) {
@@ -243,15 +172,8 @@ export class StartupHandoff {
   ) {
     const { appRoot } = this.config
     if (this.backend.getStatus().isRunning) await this.backend.stopForHandoff()
-    if (
-      op.kind === 'existing_install_repair' &&
-      op.target.originAppVersion &&
-      op.target.originAppVersion !== op.target.appVersion
-    ) {
-      if (!op.processHandoff.oldBackend)
-        throw new Error('未能确认新版后端的进程身份，已保留新版环境及备份')
-      op.kind = 'full_upgrade'
-    }
+    op.backup.restoreRequiredBeforeConfigLoad = true
+    op.failureEvidence.restoreBeforeQuery = op.kind !== 'full_upgrade'
     checkpoint(appRoot, op, 'rolling_back')
     const result = await handoff.recover()
     if (result.recoveryResult === 'retained_new_sdk_restored_data') {
@@ -266,10 +188,28 @@ export class StartupHandoff {
       const skipped = readJson<string[]>(file) ?? []
       writeJson(file, [...new Set([...skipped, result.skippedCommit])])
     }
-    op.backup.restoreRequiredBeforeConfigLoad = true
-    checkpoint(appRoot, op)
-    await this.boot(op, progress, result.restoreManifest)
-    op.failureEvidence.recoveryResult = 'restored_previous'
+    if (result.dataRestored === true) {
+      op.failureEvidence.recoveryResult = 'restored_previous'
+      checkpoint(appRoot, op)
+      // 还原后的注册表才代表旧环境。撤包或查询失败时禁止启动，转入新一轮离线求解。
+      const metadata = await queryStartupRelease(
+        resolveSolverPython(this.config),
+        op,
+        this.controller.signal
+      )
+      if (metadata.yanksStatus !== 'ok')
+        throw new OperationFailure(
+          'VERSION_REVOKED',
+          'yanks',
+          true,
+          '原环境包含撤回版本，请重新求解'
+        )
+      await this.boot(op, progress)
+    } else {
+      checkpoint(appRoot, op)
+      await this.boot(op, progress, result.restoreManifest)
+      op.failureEvidence.recoveryResult = 'restored_previous'
+    }
     return true
   }
 
@@ -322,7 +262,12 @@ export class StartupHandoff {
     checkStartupVersion(version, initialized)
     const blocked = await installBlockMessage(appRoot)
     if (blocked) throw new Error(blocked)
-    const unlock = await lockOperation(appRoot)
+    const client = this.client()
+    let lostLock = false
+    const unlock = await client.acquireOperationLock(() => {
+      lostLock = true
+      this.cancel()
+    })
     const signal = this.controller.signal
     try {
       const installed = await readInstalledRelease(appRoot, version, initialized)
@@ -337,34 +282,32 @@ export class StartupHandoff {
           retry.operationId !== active.operationId ||
           active.status !== 'needs_repair' ||
           !Array.isArray(retry.uninstalls) ||
-          !retry.uninstalls.every(name => typeof name === 'string'))
+          !retry.uninstalls.every(name => typeof name === 'string') ||
+          (retry.resolved !== undefined &&
+            (!Array.isArray(retry.resolved) ||
+              !retry.resolved.every(
+                p => typeof p?.packageName === 'string' && typeof p.version === 'string'
+              ))))
       )
         throw new Error('修复记录已变化，请重新打开应用')
       signal.throwIfAborted()
-      const client = this.client()
       const stop = () => void client.stop().catch(() => {})
       signal.addEventListener('abort', stop, { once: true })
       try {
-        const capabilities = await client.run(['version'])
-        checked(capabilities, 'version')
-        if (
-          !['candidate.solve.v1', 'operation.handoff.v1'].every(key =>
-            capabilities.hello.capabilities.includes(key)
-          )
-        )
-          throw new Error('Runtime 不支持候选核验与启动接管，请先更新 Runtime')
         let op = active
-        if (op?.stage === 'completed') {
-          if (await new OperationHandoff(client, appRoot, dataRoot, op.operationId).settle())
-            throw new Error('尚未完成上次操作清理，请重试')
-          archive(appRoot, op)
-          op = undefined
-        }
-        // 整包恢复只还原数据。新的求解不能覆盖旧操作的备份与保留目录。
         if (
           op?.stage === 'rolling_back' &&
-          op.failureEvidence.recoveryResult === 'retained_new_sdk_restored_data'
+          op.status === 'needs_repair' &&
+          op.failureEvidence.recoveryResult === 'restored_previous'
+        )
+          checkpoint(appRoot, op, 'completed', 'rolled_back')
+        if (
+          op?.stage === 'completed' ||
+          (op?.stage === 'rolling_back' &&
+            op.failureEvidence.recoveryResult === 'retained_new_sdk_restored_data')
         ) {
+          if (await new OperationHandoff(client, appRoot, dataRoot, op.operationId).settle())
+            throw new Error('尚未完成上次操作清理，请重试')
           archive(appRoot, op)
           op = undefined
         }
@@ -388,6 +331,18 @@ export class StartupHandoff {
             op = undefined
           }
         }
+        // 未确认或未生成锁的在线批次无法还原用户意图。原样归档，保留暂存材料，按旧环境重检。
+        if (
+          op?.kind === 'online_plugin_batch' &&
+          beforeSwap(op) &&
+          (!op.lock || !op.userDecisions.confirmedAt || !op.processHandoff.oldBackend)
+        ) {
+          if (op.processHandoff.oldBackend)
+            await new OperationHandoff(client, appRoot, dataRoot, op.operationId).verifyTakeover()
+          archive(appRoot, op)
+          op = undefined
+        }
+        const probe = !active && current === origin && !!saved.initializedEnvironment
         if (!op) {
           if (!installed.release && (!origin || origin !== current))
             throw new Error('缺少与实际安装版本匹配的发行清单，请重新运行完整安装程序')
@@ -398,15 +353,16 @@ export class StartupHandoff {
             !origin && isFresh(this.config),
             active?.failureEvidence.excludedVersions ??
               saved.initializedEnvironment?.excludedVersions ??
-              {}
+              {},
+            probe
           )
         }
-        const handoff = new OperationHandoff(client, appRoot, dataRoot, op.operationId)
-        if (beforeSwap(op) && op.kind === 'online_plugin_batch')
-          throw new Error('待处理的在线插件批次需要按原方案恢复，已保留操作和候选')
+        // 只读复用检查不分配操作号。准备阶段确认需要换入后才创建交接对象。
+        const operation = op
+        const handoff = () => new OperationHandoff(client, appRoot, dataRoot, operation.operationId)
         if (op.kind === 'full_upgrade')
           op.target.targetSourceCommit ??= installed.release?.sourceCommit
-        if (retry && beforeSwap(op)) {
+        if (retry && beforeSwap(op) && (retry.uninstalls.length || retry.resolved)) {
           op.userDecisions.confirmedUninstalls = [...new Set(retry.uninstalls)]
           op.userDecisions.confirmedAt = null
         }
@@ -425,61 +381,62 @@ export class StartupHandoff {
               excludedVersions: op.failureEvidence.excludedVersions,
               recoveryResult: 'not_needed',
             }
-            checkpoint(appRoot, op, 'preparing')
-            const swap = await prepareStartupCandidate(
-              this.config,
-              client,
-              handoff,
-              op,
-              installed.release,
-              saved.initializedEnvironment,
-              signal,
-              progress
-            )
+            const resume =
+              op.kind === 'online_plugin_batch' ||
+              (op.stage === 'backing_up' && op.candidate && op.userDecisions.confirmedAt)
+            let swap = true
+            if (resume) {
+              await resumeCandidate(this.config, client, op, signal)
+            } else {
+              if (!probe) checkpoint(appRoot, op, 'preparing')
+              swap = await prepareStartupCandidate(
+                this.config,
+                client,
+                op,
+                installed.release,
+                saved.initializedEnvironment,
+                signal,
+                progress,
+                this.confirm,
+                retry
+              )
+            }
             signal.throwIfAborted()
+            if (!swap && !op.operationId) {
+              await this.boot(op, progress)
+              signal.throwIfAborted()
+              await this.backend.activateAfterHandoff()
+              return { success: true, completedStages: ['backend'] }
+            }
             if (swap) {
               checkpoint(appRoot, op, 'backing_up')
               progress('正在确认旧后端已退出并备份数据')
-              await handoff.verifyTakeover()
-              op.backup = await handoff.quiescentBackup(op.kind)
+              op.backup = await handoff().quiescentBackup(op.kind)
               signal.throwIfAborted()
               checkpoint(appRoot, op, 'swapping')
             }
-          } else {
-            // 中断后不重新求解覆盖证据。换入中由 Runtime 按磁盘实况续做，启动中按可能已写盘恢复。
-            const pins = op.candidate?.pluginPins
-            const metadata = await queryStartupRelease(
-              recoverySource(this.config, op),
+          } else if (op.stage === 'swapping') {
+            await queryStartupRelease(
+              await prepareSource(this.config, client, op),
               op,
               signal,
               undefined,
-              pins
+              op.candidate?.pluginPins
             )
-            if (
-              op.stage === 'swapping' &&
-              pins?.some(p => metadata.excludedVersions[p.packageName]?.includes(p.version))
-            )
-              throw new OperationFailure(
-                'VERSION_REVOKED',
-                'yanks',
-                true,
-                '候选版本已撤回，已停止换入'
-              )
             checkpoint(appRoot, op)
           }
           if (op.stage === 'swapping') {
             progress('正在换入已核验的环境与源码')
-            const check = await handoff.verifyTakeover()
-            const result = check.nextStage === 'verifying_boot' ? check : await handoff.swap()
+            const result = await handoff().swap()
             op.preservedPrevious = result.preservedPrevious ?? null
             checkpoint(appRoot, op, 'verifying_boot')
           } else if (op.stage === 'verifying_boot' || op.stage === 'rolling_back') {
             if (!op.preservedPrevious) throw new Error('缺少可核验的恢复记录')
-            restored = await this.recover(op, handoff, progress)
+            restored = await this.recover(op, handoff(), progress)
             if (!restored) throw new Error('已恢复同批数据，请为新版主程序重新准备插件')
           }
           if (!restored) {
-            checkpoint(appRoot, op, 'verifying_boot')
+            if (op.stage !== 'verifying_boot') checkpoint(appRoot, op, 'verifying_boot')
             try {
               await this.boot(op, progress)
             } catch (error) {
@@ -487,28 +444,56 @@ export class StartupHandoff {
               if (
                 signal.aborted ||
                 !op.preservedPrevious ||
-                !(await this.recover(op, handoff, progress))
+                !(await this.recover(op, handoff(), progress))
               )
                 throw error
               restored = true
             }
           }
           signal.throwIfAborted()
-          await this.settle(op, handoff, client, version, restored)
+          await this.settle(op, handoff(), client, version, restored)
           return { success: true, completedStages: ['backend'] }
         } catch (error) {
           if (this.backend.getStatus().isRunning) await this.backend.stopForHandoff()
-          if (op.stage === 'completed') throw error
+          if (lostLock || op.stage === 'completed') throw error
           if (
             op.stage === 'rolling_back' &&
-            op.failureEvidence.recoveryResult !== 'retained_new_sdk_restored_data'
+            op.failureEvidence.recoveryResult !== 'retained_new_sdk_restored_data' &&
+            op.failureEvidence.recoveryResult !== 'restored_previous'
           )
             op.failureEvidence.recoveryResult = 'repair_required'
           rememberFailure(op, error)
-          if (op.failureEvidence.failedStage === 'candidate.verify')
-            op.userDecisions.confirmedAt = null
+          if (
+            op.stage === 'swapping' &&
+            error instanceof OperationFailure &&
+            error.failedStage === 'swap'
+          ) {
+            // Runtime 仅在确认目录未动或已撤销移动后返回这两种可重试错误。
+            if (error.code === 'BACKUP_INVALID_BEFORE_SWAP') op.stage = 'backing_up'
+            if (error.code === 'VERSION_REVOKED' && error.retryable) {
+              op.stage = 'preparing'
+              op.candidate = null
+              op.lock = null
+              op.userDecisions.confirmedAt = null
+            }
+          }
           checkpoint(appRoot, op, op.stage, 'needs_repair')
-          if (beforeSwap(op)) this.cleanupId = op.operationId
+          if (
+            beforeSwap(op) &&
+            error instanceof OperationFailure &&
+            ['OPERATION_CANCELLED', 'CANDIDATE_INVALID'].includes(error.code) &&
+            !signal.aborted
+          ) {
+            try {
+              await handoff().discardCandidate()
+              op.candidate = null
+              op.lock = null
+              op.userDecisions.confirmedAt = null
+              checkpoint(appRoot, op, 'preparing', 'needs_repair')
+            } catch (cleanupError) {
+              getLogger('启动接管').warn('未换入候选清理失败，已保留修复记录', cleanupError)
+            }
+          }
           const report = await readStartupConflictReport(appRoot)
           const message = error instanceof Error ? error.message : String(error)
           if (report) report.message = message
@@ -528,7 +513,7 @@ export class StartupHandoff {
         await client.stop()
       }
     } finally {
-      unlock()
+      await unlock()
     }
   }
 }

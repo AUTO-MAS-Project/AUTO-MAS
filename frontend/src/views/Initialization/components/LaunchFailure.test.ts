@@ -110,6 +110,28 @@ it.each([
   }
 })
 
+it('降级等不可重试的阻断没有冲突报告也可以退出修复', async () => {
+  const appQuit = vi.fn()
+  vi.stubGlobal('window', { electronAPI: { appQuit } })
+  const view = testView(
+    defineComponent(
+      () => () => h(LaunchFailure, { title: '启动', message: '当前版本过低', startupBlocked: true })
+    )
+  )
+  view.stub({ AAlert: 'div', AButton: 'button', AProgress: 'progress', ASpace: 'aside' })
+  view.app.use(
+    createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
+  )
+  view.mount()
+  try {
+    expect(view.find('button', '重试')).toBeUndefined()
+    await fire(view.find('button', '退出修复')!, 'onClick')
+    expect(appQuit).toHaveBeenCalledOnce()
+  } finally {
+    view.app.unmount()
+  }
+})
+
 it('普通启动失败不会读取旧安装留下的修复记录', async () => {
   const preview = vi.fn()
   vi.stubGlobal('window', {

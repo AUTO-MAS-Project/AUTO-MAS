@@ -25,7 +25,7 @@ import { installBlockMessage } from './installGuard'
 import { checkStartupVersion } from './installedRelease'
 import { StartupHandoff } from './startupHandoff'
 import { hasStartupOperation } from './startupOperation'
-import type { StartupRetry } from './runtime/pluginConflictReport'
+import type { StartupRetry, StartupPlan } from './runtime/pluginConflictReport'
 import { canRetryStartup } from './startupRecovery'
 import { localStartupAttempt, inStartupOperation } from './startupHardware/monitor'
 const logger = getLogger('初始化服务')
@@ -33,6 +33,7 @@ const logger = getLogger('初始化服务')
 // ==================== 类型定义 ====================
 
 export interface InitializationProgress {
+  startupPlan?: StartupPlan
   stage: InitializationStage
   stageIndex: number
   totalStages: number
@@ -106,6 +107,13 @@ export class InitializationService {
 
   private desktopStartup: Promise<InitializationResult> | null = null
   private handoff?: StartupHandoff
+  private pendingPlan?: { id: string; finish: (accepted: boolean) => void }
+
+  respondStartupPlan(id: string, accepted: boolean) {
+    if (!this.pendingPlan || this.pendingPlan.id !== id || typeof accepted !== 'boolean')
+      throw new Error('启动方案已变化')
+    this.pendingPlan.finish(accepted)
+  }
   private startupPreferences?: { version: string; initializedVersion?: string; autoUpdate: boolean }
   private startupInstallBlock: string | null = null
   private desktopState: {
@@ -163,9 +171,7 @@ export class InitializationService {
           try {
             checkStartupVersion(preferences.version, preferences.initializedVersion)
             if (takeover) {
-              const handoff = new StartupHandoff(config, this.backendService)
-              this.handoff = handoff
-              const progress = (message: string) =>
+              const progress = (message: string, startupPlan?: StartupPlan) =>
                 publish({
                   stage: 'dependency',
                   stageIndex: INITIALIZATION_STAGE_INDEX.dependency,
@@ -174,13 +180,33 @@ export class InitializationService {
                   indeterminate: true,
                   status: 'running',
                   message,
+                  startupPlan,
                 })
+              const handoff = new StartupHandoff(
+                config,
+                this.backendService,
+                async (plan, signal) => {
+                  signal.throwIfAborted()
+                  return new Promise<boolean>(resolve => {
+                    const abort = () => finish(false)
+                    const finish = (accepted: boolean) => {
+                      this.pendingPlan = undefined
+                      signal.removeEventListener('abort', abort)
+                      progress('')
+                      resolve(accepted)
+                    }
+                    this.pendingPlan = { id: plan.operationId, finish }
+                    signal.addEventListener('abort', abort, { once: true })
+                    progress('', plan)
+                  })
+                }
+              )
+              this.handoff = handoff
               const startedAt = performance.now()
               const result = await inStartupOperation(() =>
                 handoff.run(preferences.version, preferences.initializedVersion, progress, retry)
               )
               state.attempts.push({ attempt: 1, durationMs: performance.now() - startedAt, result })
-              if (result.code === 'OPERATION_CANCELLED') await handoff.discardPending()
               return result
             }
           } catch (error) {
@@ -191,7 +217,7 @@ export class InitializationService {
               failedStage: 'python',
               code: 'STARTUP_BLOCKED',
               error: this.startupInstallBlock,
-              retryable: true,
+              retryable: false,
             }
           }
         }
@@ -361,7 +387,6 @@ export class InitializationService {
         Math.max(0, deadline - Date.now())
       )
       if (!settled) throw new Error('无法确认运行环境操作已结束，请重试退出。')
-      await this.handoff?.discardPending()
       this.desktopStartup = null
       this.desktopState = null
       this.runtimeService = null

@@ -102,7 +102,6 @@ export interface BackendStatus {
 
 export interface BackendStartOptions {
   expectedCommit?: string
-  onSupervise?: (pid: number) => void
   timeout?: number // 启动超时时间（毫秒）
   onProgress?: (message: string) => void
   /** 启动交接使用的业务原因。 */
@@ -599,7 +598,6 @@ export class BackendService {
           resolveReady(baseUrl, event.details.startupActivation === 'pending')
         },
       })
-      if (handle.pid) options?.onSupervise?.(handle.pid)
       logger.info(
         `[启动计时] 桌面/Runtime 监督握手，阶段 ${(performance.now() - superviseStartedAt).toFixed(1)} ms`
       )
