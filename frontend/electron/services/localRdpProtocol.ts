@@ -1,5 +1,6 @@
 export type LocalRdpMode = 'desktop-session' | 'local-rdp'
 export type LocalRdpControlMode = 'manual' | 'mas'
+export type LocalRdpResolution = '1080p' | '1440p' | 'primary'
 
 export interface LocalRdpAccount {
   username: string
@@ -38,6 +39,7 @@ export interface LocalRdpDetection {
   // 仅表示诊断展示归属，不是连接或授权的依据。
   externallyManaged?: boolean
   recoveryOwnership?: 'auto-mas' | 'windows' | 'external' | 'unknown'
+  deployedTransactionId?: string | null
   versionUncovered?: boolean
   pendingRecovery?: LocalRdpRecovery | null
 }
@@ -78,10 +80,19 @@ export interface LocalRdpRequest {
     { transactionId: string },
     { state: 'rolled_back' | 'recovery_required'; detection: LocalRdpDetection },
   ]
+  uninstall: [
+    undefined,
+    {
+      state: 'rolled_back' | 'recovery_required'
+      transactionId?: string
+      detection: LocalRdpDetection
+    },
+  ]
   scan: [undefined, { accounts: LocalRdpAccount[] }]
   add: [LocalRdpAccountInput, LocalRdpState]
-  connect: [{ id: string }, LocalRdpState]
+  connect: [{ id: string; resolution: LocalRdpResolution }, LocalRdpState]
   disconnect: [{ id: string }, LocalRdpState]
+  show: [{ id: string }, LocalRdpState]
   control: [{ id: string; mode: LocalRdpControlMode }, LocalRdpState]
 }
 

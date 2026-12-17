@@ -138,8 +138,7 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
                     **current,
                     "hwnd": "42",
                     "parentPid": 9,
-                    "width": 800,
-                    "height": 600,
+                    "resolution": "1080p",
                 },
             )
         )
@@ -392,4 +391,78 @@ async def test_rdp_recovery_keeps_host_exclusive_until_worker_exits(
             async with asyncio.timeout(3):
                 while manager.local_mode_busy():
                     await asyncio.sleep(0.01)
+        assert not manager.local_mode_busy()
+
+
+@pytest.mark.parametrize(
+    ("resolution", "expected"), [("1080p", (1920, 1080)), ("1440p", (2560, 1440))]
+)
+def test_resolution_size_presets(resolution, expected):
+    assert preview.resolution_size(resolution) == expected
+
+
+def test_resolution_size_primary_reads_primary_display(monkeypatch):
+    monkeypatch.setattr(preview, "_primary_size", lambda: (3840, 2160))
+    assert preview.resolution_size("primary") == (3840, 2160)
+
+
+@pytest.mark.asyncio
+async def test_rdp_uninstall_requires_auto_mas_ownership_and_returns_detection(
+    local_api, monkeypatch
+):
+    from app.utils.windows.local_rdp import restore, system
+
+    app, manager, _ = local_api
+    transaction = uuid4()
+    detection = {
+        "checks": [],
+        "recoveryOwnership": "auto-mas",
+        "deployedTransactionId": str(transaction),
+    }
+    calls = []
+
+    def uninstall():
+        calls.append(1)
+        return {"state": "rolled_back", "transactionId": str(transaction)}
+
+    monkeypatch.setattr(restore, "uninstall", uninstall)
+    monkeypatch.setattr(system, "detect", lambda: detection)
+    url = "/internal/execution-session/local-preview/uninstall"
+    async with AsyncClient(
+        transport=ASGITransport(app, client=("127.0.0.1", 0)), base_url="http://test"
+    ) as client:
+        assert (await client.post(url)).status_code == 403
+        client.headers[desktop_session.CONTROL_HEADER] = "test"
+        response = await client.post(url)
+        assert response.json() == {
+            "state": "rolled_back",
+            "transactionId": str(transaction),
+            "detection": detection,
+        }
+        assert calls == [1]
+        assert not manager.local_mode_busy()
+
+        for blocked in (
+            {
+                "checks": [],
+                "externallyManaged": True,
+                "recoveryOwnership": "external",
+                "deployedTransactionId": None,
+            },
+            {
+                "checks": [],
+                "recoveryOwnership": "windows",
+                "deployedTransactionId": None,
+            },
+            {
+                "checks": [],
+                "recoveryOwnership": "auto-mas",
+                "deployedTransactionId": None,
+            },
+        ):
+            monkeypatch.setattr(system, "detect", lambda blocked=blocked: blocked)
+            assert (await client.post(url)).json() == {
+                "code": "rdp_not_managed_by_auto_mas"
+            }
+        assert calls == [1]
         assert not manager.local_mode_busy()

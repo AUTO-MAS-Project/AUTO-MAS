@@ -645,7 +645,9 @@ def test_bundled_recovery_stops_dependents_restores_registry_and_cleans_recorded
     monkeypatch.setattr(winreg, "OpenKey", opened_key)
     monkeypatch.setattr(winreg, "SetValueEx", set_value)
     monkeypatch.setattr(winreg, "DeleteValue", delete_value)
-    monkeypatch.setattr(restore.system, "_registry", lambda key, name: current.get((key, name)))
+    monkeypatch.setattr(
+        restore.system, "_registry", lambda key, name: current.get((key, name))
+    )
 
     result = restore._restore_bundled(transaction, tmp_path, work, loaded, record)
     assert result["state"] == "rolled_back"
@@ -683,7 +685,9 @@ def test_restart_service_stops_and_restores_dependents_first(monkeypatch):
 
     monkeypatch.setattr(bundled, "_service", opened_service)
     monkeypatch.setattr(bundled.system, "_service", opened_service)
-    monkeypatch.setattr(bundled, "_running_dependents", lambda service: ["UmRdpService"])
+    monkeypatch.setattr(
+        bundled, "_running_dependents", lambda service: ["UmRdpService"]
+    )
     monkeypatch.setattr(scm, "QueryServiceStatus", lambda service: (0, states[service]))
     monkeypatch.setattr(scm, "ControlService", control)
     monkeypatch.setattr(scm, "StartService", start)
@@ -899,7 +903,9 @@ def test_unlock_end_to_end_with_mocked_windows_interfaces(tmp_path, monkeypatch)
         states[service] = scm.SERVICE_RUNNING
 
     monkeypatch.setattr(unlock.system, "_service", opened_service)
-    monkeypatch.setattr(bundled, "_running_dependents", lambda service: ["UmRdpService"])
+    monkeypatch.setattr(
+        bundled, "_running_dependents", lambda service: ["UmRdpService"]
+    )
     monkeypatch.setattr(scm, "QueryServiceStatus", lambda service: (0, states[service]))
     monkeypatch.setattr(scm, "ControlService", control)
     monkeypatch.setattr(scm, "StartService", start)
@@ -948,6 +954,41 @@ def test_unlock_end_to_end_with_mocked_windows_interfaces(tmp_path, monkeypatch)
         winreg.REG_DWORD,
     )
     assert events == [
+        ("stop", "UmRdpService"),
+        ("stop", "TermService"),
+        ("start", "TermService"),
+        ("start", "UmRdpService"),
+    ]
+    assert states == {
+        "TermService": scm.SERVICE_RUNNING,
+        "UmRdpService": scm.SERVICE_RUNNING,
+    }
+
+    # 解锁完成后可由卸载入口还原原生设置并清理本次部署。
+    from app.utils.windows.local_rdp import restore
+
+    monkeypatch.setattr(restore, "_require_idle", lambda: None)
+    monkeypatch.setattr(restore.system, "transaction_root", lambda: tmp_path)
+    monkeypatch.setattr(bundled, "read_package", lambda: package)
+    monkeypatch.setattr(restore, "shell", SimpleNamespace(IsUserAnAdmin=lambda: True))
+    monkeypatch.setattr(restore, "_assert_protected", lambda *args, **kwargs: None)
+    uninstalled = restore.uninstall()
+    assert uninstalled["state"] == "rolled_back"
+    assert load_record(work)[1]["state"] == "rolled_back"
+    assert not deployed.parent.exists()
+    assert registry_state[(unlock.inventory.DLL[0], "ServiceDll")] == (
+        str(native_dll),
+        winreg.REG_EXPAND_SZ,
+    )
+    assert registry_state[(unlock.system.TERM_SERVER, "fDenyTSConnections")] == (
+        1,
+        winreg.REG_DWORD,
+    )
+    assert registry_state[(unlock.inventory.POLICY, "fSingleSessionPerUser")] == (
+        1,
+        winreg.REG_DWORD,
+    )
+    assert events[-4:] == [
         ("stop", "UmRdpService"),
         ("stop", "TermService"),
         ("start", "TermService"),

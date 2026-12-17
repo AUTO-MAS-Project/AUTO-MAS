@@ -34,6 +34,9 @@
     "title": "本地多用户",
     "mode": "会话模式",
     "modeHint": "断开当前模式的会话后再切换。",
+    "resolution": "连接分辨率",
+    "resolutionHint": "新建 RDP 连接时使用的桌面分辨率，已建立的连接不受影响。",
+    "primaryResolution": "同步主屏分辨率",
     "desktopSession": "桌面分身",
     "localRdp": "本地多用户",
     "desktopDisabled": "当前使用本地多用户模式。切回桌面分身后即可启动分身。",
@@ -78,7 +81,7 @@
     "channels": "RDP 通道",
     "noChannels": "尚未添加通道用户。",
     "connect": "连接",
-    "disconnect": "断开",
+    "disconnect": "断开连接",
     "channelIdle": "未连接",
     "channelConnecting": "连接中",
     "channelConnected": "已连接",
@@ -100,6 +103,8 @@
     "switchToMas": "切换到 MAS 管理",
     "switchToManual": "切换到手动管理",
     "controlFailed": "无法切换预览控制权",
+    "showPreview": "画面",
+    "showFailed": "打开画面失败。",
     "errors": {
       "close_unverified": "尚未确认预览已断开，请重试",
       "local_preview_host_missing": "当前版本缺少 FreeRDP 预览组件",
@@ -122,7 +127,13 @@
       "rdp_custom_ini_invalid": "INI 内容无效。",
       "rdp_custom_ini_too_large": "INI 内容过大。",
       "rdp_custom_ini_unreadable": "无法读取已保存的自定义 INI。",
-      "rdp_custom_ini_write_failed": "无法保存自定义 INI。"
+      "rdp_custom_ini_write_failed": "无法保存自定义 INI。",
+      "rdp_not_managed_by_auto_mas": "当前 RDP 不是由 AUTO-MAS 部署，无法卸载。",
+      "rdp_transaction_invalid": "无法读取当前 RDP 事务记录。",
+      "rdp_uninstall_state_invalid": "当前 RDP 事务不是已启用状态，无法卸载。",
+      "rdp_uninstall_failed": "卸载 RDP 失败。",
+      "rdp_recovery_admin_required": "请以管理员身份启动 AUTO-MAS。",
+      "wrapper_tool_running": "RDP 安装或卸载程序仍在运行，请等待它退出。"
     },
     "unlockSucceeded": "RDP 已启用，请重新检测后连接通道用户。",
     "unlockTitle": "启用本地多用户 RDP",
@@ -131,7 +142,14 @@
     "unlockRolledBack": "启用失败，系统设置已恢复。",
     "unlockConfirm": "将部署随包 RDP Wrapper 并重启远程桌面服务，现有远程会话可能断开。继续前请先保存工作。",
     "unlock": "启用 RDP",
-    "unlockFailed": "启用 RDP 失败。"
+    "unlockFailed": "启用 RDP 失败。",
+    "uninstall": "卸载 RDP",
+    "uninstallTitle": "卸载随包 RDP Wrapper",
+    "uninstallConfirm": "将停止远程桌面服务、还原系统原生 RDP 设置并清理随包组件，现有远程会话会断开。",
+    "uninstalling": "正在卸载",
+    "uninstallSucceeded": "RDP 已卸载并还原系统设置。",
+    "uninstallFailed": "卸载 RDP 失败。",
+    "uninstallNeedsRecovery": "卸载未完成，仍有设置待恢复。"
   },
   "en-US": {
     "recovery": {
@@ -168,6 +186,9 @@
     "title": "Local multi-user RDP",
     "mode": "Session mode",
     "modeHint": "Disconnect sessions in the current mode before switching.",
+    "resolution": "Connection resolution",
+    "resolutionHint": "Desktop resolution used for new RDP connections. Existing connections are unchanged.",
+    "primaryResolution": "Match primary display",
     "desktopSession": "Desktop Sessions",
     "localRdp": "Local multi-user RDP",
     "desktopDisabled": "Local multi-user mode is selected. Switch to Desktop Sessions to open a desktop session.",
@@ -234,6 +255,8 @@
     "switchToMas": "Switch to MAS control",
     "switchToManual": "Switch to manual control",
     "controlFailed": "Could not switch preview control",
+    "showPreview": "View",
+    "showFailed": "Could not open the preview window.",
     "errors": {
       "close_unverified": "Disconnection could not be confirmed. Try again.",
       "local_preview_host_missing": "This build is missing the FreeRDP preview component.",
@@ -256,7 +279,13 @@
       "rdp_custom_ini_invalid": "The INI content is invalid.",
       "rdp_custom_ini_too_large": "The INI content is too large.",
       "rdp_custom_ini_unreadable": "Could not read the saved custom INI.",
-      "rdp_custom_ini_write_failed": "Could not save the custom INI."
+      "rdp_custom_ini_write_failed": "Could not save the custom INI.",
+      "rdp_not_managed_by_auto_mas": "RDP is not deployed by AUTO-MAS and cannot be uninstalled here.",
+      "rdp_transaction_invalid": "Could not read the current RDP transaction record.",
+      "rdp_uninstall_state_invalid": "The current RDP transaction is not in an enabled state and cannot be uninstalled.",
+      "rdp_uninstall_failed": "Could not uninstall RDP.",
+      "rdp_recovery_admin_required": "Restart AUTO-MAS as administrator.",
+      "wrapper_tool_running": "An RDP installer or uninstaller is still running. Wait for it to exit."
     },
     "unlockSucceeded": "RDP is enabled. Check the environment again and connect a channel user.",
     "unlockTitle": "Enable local multi-user RDP",
@@ -265,7 +294,14 @@
     "unlockRolledBack": "Enabling failed and the system settings were restored.",
     "unlockConfirm": "This deploys the bundled RDP Wrapper and restarts Remote Desktop Services. Existing remote sessions may disconnect.",
     "unlock": "Enable RDP",
-    "unlockFailed": "Could not enable RDP."
+    "unlockFailed": "Could not enable RDP.",
+    "uninstall": "Uninstall RDP",
+    "uninstallTitle": "Uninstall bundled RDP Wrapper",
+    "uninstallConfirm": "This stops Remote Desktop Services, restores native RDP settings and removes the bundled components. Existing remote sessions will disconnect.",
+    "uninstalling": "Uninstalling",
+    "uninstallSucceeded": "RDP was uninstalled and system settings were restored.",
+    "uninstallFailed": "Could not uninstall RDP.",
+    "uninstallNeedsRecovery": "Uninstall did not complete. Some settings still need recovery."
   },
   "ja-JP": {
     "recovery": {
@@ -302,6 +338,9 @@
     "title": "ローカルマルチユーザー RDP",
     "mode": "セッションモード",
     "modeHint": "現在のセッションを切断してからモードを切り替えてください。",
+    "resolution": "接続解像度",
+    "resolutionHint": "新しい RDP 接続で使うデスクトップ解像度です。接続中のものには影響しません。",
+    "primaryResolution": "プライマリ ディスプレイに合わせる",
     "desktopSession": "デスクトップ分身",
     "localRdp": "ローカルマルチユーザー RDP",
     "desktopDisabled": "ローカルマルチユーザーモードが選択されています。分身を起動するにはモードを切り替えてください。",
@@ -368,6 +407,8 @@
     "switchToMas": "MAS 管理に切り替え",
     "switchToManual": "手動操作に切り替え",
     "controlFailed": "プレビューの操作モードを切り替えられませんでした",
+    "showPreview": "画面",
+    "showFailed": "画面を開けませんでした。",
     "unlockSucceeded": "RDP を有効化しました。再確認後、チャンネル ユーザーに接続してください。",
     "unlockTitle": "ローカルマルチユーザー RDP を有効化",
     "unlockNeedsRecovery": "有効化に失敗し、復元が必要な設定が残っています。",
@@ -376,6 +417,13 @@
     "unlockConfirm": "同梱の RDP Wrapper を配置し、リモート デスクトップ サービスを再起動します。既存の接続は切断される場合があります。",
     "unlock": "RDP を有効化",
     "unlockFailed": "RDP を有効化できませんでした。",
+    "uninstall": "RDP をアンインストール",
+    "uninstallTitle": "同梱 RDP Wrapper をアンインストール",
+    "uninstallConfirm": "リモート デスクトップ サービスを停止し、Windows 標準の RDP 設定に戻して同梱コンポーネントを削除します。既存のリモート セッションは切断されます。",
+    "uninstalling": "アンインストール中",
+    "uninstallSucceeded": "RDP をアンインストールし、システム設定を復元しました。",
+    "uninstallFailed": "RDP のアンインストールに失敗しました。",
+    "uninstallNeedsRecovery": "アンインストールが完了せず、復元が必要な設定が残っています。",
     "errors": {
       "rdp_wrapper_hash_mismatch": "同梱の RDP Wrapper の検証に失敗しました。",
       "rdp_wrapper_package_incomplete": "同梱の RDP Wrapper コンポーネントが不完全です。",
@@ -392,7 +440,13 @@
       "rdp_custom_ini_too_large": "INI の内容が大きすぎます。",
       "rdp_custom_ini_unreadable": "保存されたカスタム INI を読み込めません。",
       "rdp_custom_ini_write_failed": "カスタム INI を保存できません。",
-      "local_session_mode_busy": "セッションまたは操作を処理中です。しばらくしてから再試行してください。"
+      "local_session_mode_busy": "セッションまたは操作を処理中です。しばらくしてから再試行してください。",
+      "rdp_not_managed_by_auto_mas": "この RDP は AUTO-MAS が展開したものではないため、アンインストールできません。",
+      "rdp_transaction_invalid": "現在の RDP トランザクション記録を読み込めません。",
+      "rdp_uninstall_state_invalid": "現在の RDP トランザクションは有効化完了状態ではないため、アンインストールできません。",
+      "rdp_uninstall_failed": "RDP のアンインストールに失敗しました。",
+      "rdp_recovery_admin_required": "AUTO-MAS を管理者として起動してください。",
+      "wrapper_tool_running": "RDP のインストーラーまたはアンインストーラーが実行中です。終了を待ってください。"
     }
   }
 }

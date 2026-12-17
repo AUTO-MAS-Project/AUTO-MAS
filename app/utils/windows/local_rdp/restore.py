@@ -747,9 +747,14 @@ def _restore_bundled(
             **record.model_dump(mode="json", exclude_none=True),
             "transactionId": str(transaction),
         }
-    status = pending_recovery(root)
-    if not status or status.get("transactionId") != str(transaction):
-        raise StepBlocked("transaction_not_uniquely_recoverable")
+    uninstalling = record.state == "completed"
+    if uninstalling:
+        if pending_recovery(root):
+            raise StepBlocked("rdp_recovery_pending")
+    else:
+        status = pending_recovery(root)
+        if not status or status.get("transactionId") != str(transaction):
+            raise StepBlocked("transaction_not_uniquely_recoverable")
     _require_idle()
     snapshot = Snapshot.model_validate_json(json.dumps(raw))
     values = {(key, name): value for key, name, value in snapshot.registry}
@@ -773,6 +778,7 @@ def _restore_bundled(
         | scm.SERVICE_START
         | scm.SERVICE_ENUMERATE_DEPENDENTS
     ) as service:
+
         def service_state() -> int:
             return scm.QueryServiceStatus(service)[1]
 
@@ -850,22 +856,22 @@ def _restore_bundled(
             )
 
         def restored() -> bool:
-            return (
-                system._registry(*DLL) == values[DLL]
-                and all(
-                    system._registry(key, name) == values[(key, name)]
-                    or (
-                        (key, name) in inventory.SETTINGS
-                        and system._registry(key, name)
-                        == (inventory.SETTINGS[(key, name)], winreg.REG_DWORD)
-                    )
-                    for key, name in set(inventory.SETTINGS) | inventory.POLICY_KEYS
-                )
+            return system._registry(*DLL) == values[DLL] and all(
+                system._registry(key, name) == values[(key, name)]
+                for key, name in set(inventory.SETTINGS) | inventory.POLICY_KEYS
             )
 
         plan = [
-            RecoveryStep("service_stopped", lambda: service_state() == scm.SERVICE_STOPPED, stop),
-            RecoveryStep("ServiceDll", lambda: system._registry(*DLL) == values[DLL], restore_dll, ("service_stopped",), lambda: system._registry(*DLL) == values[DLL]),
+            RecoveryStep(
+                "service_stopped", lambda: service_state() == scm.SERVICE_STOPPED, stop
+            ),
+            RecoveryStep(
+                "ServiceDll",
+                lambda: system._registry(*DLL) == values[DLL],
+                restore_dll,
+                ("service_stopped",),
+                lambda: system._registry(*DLL) == values[DLL],
+            ),
             RecoveryStep(
                 "registry",
                 restored,
@@ -898,7 +904,12 @@ def _restore_bundled(
                     lambda name=name: _service_running(name),
                 )
             )
-        result = recover_steps(raw, plan, lambda data: _save_record(work, data))
+        result = recover_steps(
+            raw,
+            plan,
+            lambda data: _save_record(work, data),
+            allow_completed=uninstalling,
+        )
         return result.model_dump(mode="json", exclude_none=True)
 
 
@@ -922,9 +933,7 @@ def _stop_service(name: str) -> None:
 
 
 def _start_service(name: str) -> None:
-    with system._service(
-        scm.SERVICE_START | scm.SERVICE_QUERY_STATUS, name
-    ) as handle:
+    with system._service(scm.SERVICE_START | scm.SERVICE_QUERY_STATUS, name) as handle:
         if scm.QueryServiceStatus(handle)[1] != scm.SERVICE_START_PENDING:
             scm.StartService(handle, None)
         _wait(handle, scm.SERVICE_RUNNING)
@@ -934,6 +943,46 @@ def recover(transaction: UUID) -> dict:
     if not shell.IsUserAnAdmin():
         raise StepBlocked("rdp_recovery_admin_required")
     return _restore(transaction, system.transaction_root())
+
+
+def uninstall() -> dict:
+    """卸载当前由 AUTO-MAS 部署的随包 RDP Wrapper 并还原系统设置。"""
+    if not shell.IsUserAnAdmin():
+        raise StepBlocked("rdp_recovery_admin_required")
+    from . import bundled
+
+    root = system.transaction_root()
+    with _transaction_lock():
+        dll = system._dll_path()
+        if (
+            dll is None
+            or dll.name.casefold() != "rdpwrap.dll"
+            or dll.parent.parent != bundled.root_directory()
+        ):
+            raise StepBlocked("rdp_not_managed_by_auto_mas")
+        try:
+            transaction = UUID(dll.parent.name)
+        except ValueError:
+            raise StepBlocked("rdp_not_managed_by_auto_mas") from None
+        if dll != bundled.deployed_dll(transaction):
+            raise StepBlocked("rdp_not_managed_by_auto_mas")
+        if pending_recovery(root):
+            raise StepBlocked("rdp_recovery_pending")
+        work = root / (DIRECTORY_PREFIX + str(transaction))
+        try:
+            inspect_path(work, directory=True)
+            inspect_path(work / "transaction.json", directory=False)
+            _assert_protected(work, directory=True)
+            _assert_protected(work / "transaction.json", directory=False)
+            transaction, raw, record = load_record(work)
+        except FileNotFoundError:
+            raise StepBlocked("rdp_transaction_invalid") from None
+        except (OSError, ValueError):
+            raise StepBlocked("rdp_transaction_invalid") from None
+        if raw.get("kind") != "bundled" or record.state != "completed":
+            raise StepBlocked("rdp_uninstall_state_invalid")
+        _require_idle()
+        return _restore_bundled(transaction, root, work, raw, record)
 
 
 def main() -> int:

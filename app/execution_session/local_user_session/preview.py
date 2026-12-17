@@ -24,6 +24,20 @@ from .settings import LocalChannel
 
 SESSION_CONFIRM_TIMEOUT = 6.0
 SESSION_POLL_INTERVAL = 0.2
+RESOLUTION_SIZES = {"1080p": (1920, 1080), "1440p": (2560, 1440)}
+
+
+def _primary_size() -> tuple[int, int]:
+    from ..child_session.native import primary_size
+
+    return primary_size()
+
+
+def resolution_size(resolution: str) -> tuple[int, int]:
+    """把连接分辨率档位映射为 RDP 桌面尺寸；primary 读取本机主屏分辨率。"""
+    if resolution in RESOLUTION_SIZES:
+        return RESOLUTION_SIZES[resolution]
+    return _primary_size()
 
 
 @dataclass(frozen=True)

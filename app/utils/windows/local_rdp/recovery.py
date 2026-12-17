@@ -117,10 +117,13 @@ def recover_steps(
     raw: dict,
     steps: Iterable[RecoveryStep],
     save: Callable[[dict], None],
+    *,
+    allow_completed: bool = False,
 ) -> RecoveryRecord:
     """在事务锁内恢复并复核。调用方预先验证快照、权限及可操作的系统项。"""
     record = RecoveryRecord.model_validate(raw)
-    if record.state not in PENDING_STATES:
+    allowed = PENDING_STATES | ({"completed"} if allow_completed else set())
+    if record.state not in allowed:
         raise ValueError("当前事务不处于可恢复状态")
     ordered = tuple(steps)
     names: set[str] = set()

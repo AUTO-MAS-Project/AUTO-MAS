@@ -4,6 +4,7 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import {
   AimOutlined,
+  DeleteOutlined,
   DesktopOutlined,
   FileTextOutlined,
   LinkOutlined,
@@ -12,6 +13,7 @@ import {
   UserAddOutlined,
 } from '@ant-design/icons-vue'
 import { AppModal, SectionCard, SettingRow } from '@/components/ui'
+import { getConfig, saveConfig } from '@/utils/config'
 import { openExternalUrl } from '@/utils/openExternal'
 import LocalRdpRecovery from './LocalRdpRecovery.vue'
 import { localRdpCheckStyle } from './localRdpCheckPresentation'
@@ -21,6 +23,7 @@ import type {
   LocalRdpControlMode,
   LocalRdpDetection,
   LocalRdpMode,
+  LocalRdpResolution,
   LocalRdpState,
 } from '../../../electron/services/localRdpProtocol'
 
@@ -34,6 +37,9 @@ const accounts = ref<LocalRdpAccount[] | null>(null)
 const detecting = ref(false)
 const unlocking = ref(false)
 const unlockOpen = ref(false)
+const uninstalling = ref(false)
+const uninstallOpen = ref(false)
+const resolution = ref<LocalRdpResolution>('1080p')
 const iniOpen = ref(false)
 const iniContent = ref('')
 const savingIni = ref(false)
@@ -53,6 +59,7 @@ const account = ref({
 const adding = ref(false)
 const formError = ref('')
 let disposed = false
+let resolutionLoaded = false
 
 const apiAvailable = computed(() => Boolean(window.electronAPI?.localRdp))
 const supported = computed(() => apiAvailable.value && state.value?.supported !== false)
@@ -74,6 +81,19 @@ const canUnlock = computed(
 )
 const phaseIdle = (channel: LocalRdpState['channels'][number]) =>
   channel.phase === 'idle' || channel.phase === 'error'
+const channelsIdle = computed(() => channels.value.every(channel => phaseIdle(channel)))
+const canUninstall = computed(
+  () =>
+    supported.value &&
+    localMode.value &&
+    !uninstalling.value &&
+    !unlocking.value &&
+    channelsIdle.value &&
+    !detection.value?.pendingRecovery &&
+    !systemBusy.value &&
+    detection.value?.recoveryOwnership === 'auto-mas' &&
+    Boolean(detection.value?.deployedTransactionId)
+)
 const needsIni = computed(() => localMode.value && detection.value?.versionUncovered === true)
 const addLocked = computed(() => !supported.value || !localMode.value || state.value?.busy === true)
 const availableAccounts = computed(() => accounts.value ?? [])
@@ -83,6 +103,11 @@ const selectedAccount = computed(() =>
 const modeOptions = computed(() => [
   { value: 'desktop-session', label: text('desktopSession') },
   { value: 'local-rdp', label: text('localRdp') },
+])
+const resolutionOptions = computed(() => [
+  { value: '1080p', label: '1920 × 1080' },
+  { value: '1440p', label: '2560 × 1440' },
+  { value: 'primary', label: text('primaryResolution') },
 ])
 const accountKindOptions = computed(() => [
   { value: 'existing', label: text('existingAccount') },
@@ -193,6 +218,22 @@ async function saveIni() {
     savingIni.value = false
   }
 }
+async function loadResolution() {
+  if (resolutionLoaded) return
+  resolutionLoaded = true
+  try {
+    const config = await getConfig()
+    const value = config.localRdpResolution
+    if (value === '1080p' || value === '1440p' || value === 'primary') resolution.value = value
+  } catch {
+    // 读取不到偏好时沿用默认分辨率。
+  }
+}
+function changeResolution(value: unknown) {
+  if (value !== '1080p' && value !== '1440p' && value !== 'primary') return
+  resolution.value = value
+  void saveConfig({ localRdpResolution: value }).catch(() => undefined)
+}
 async function unlock() {
   const invoke = window.electronAPI?.localRdp
   if (!invoke || !canUnlock.value || unlocking.value) return
@@ -209,6 +250,23 @@ async function unlock() {
   } finally {
     unlocking.value = false
     unlockOpen.value = false
+  }
+}
+async function uninstallRdp() {
+  const invoke = window.electronAPI?.localRdp
+  if (!invoke || !canUninstall.value || uninstalling.value) return
+  uninstalling.value = true
+  try {
+    const outcome = await invoke('uninstall')
+    detection.value = outcome.detection
+    if (outcome.state === 'rolled_back') message.success(text('uninstallSucceeded'))
+    else message.warning(text('uninstallNeedsRecovery'))
+  } catch (error) {
+    message.error(errorText(error, text('uninstallFailed')))
+    await runAction('detect')
+  } finally {
+    uninstalling.value = false
+    uninstallOpen.value = false
   }
 }
 function accountLabel(item: LocalRdpAccount) {
@@ -290,9 +348,26 @@ async function toggleConnection(channel: LocalRdpState['channels'][number]) {
   acting.value.add(channel.id)
   try {
     const action = channel.phase === 'disconnecting' ? 'disconnect' : connectable(channel)
-    applyState(await invoke(action, { id: channel.id }))
+    if (action === 'connect') {
+      applyState(await invoke('connect', { id: channel.id, resolution: resolution.value }))
+    } else {
+      applyState(await invoke('disconnect', { id: channel.id }))
+    }
   } catch (error) {
     message.error(errorText(error, text('connectionFailed')))
+    await refreshState(false)
+  } finally {
+    acting.value.delete(channel.id)
+  }
+}
+async function showPreview(channel: LocalRdpState['channels'][number]) {
+  const invoke = window.electronAPI?.localRdp
+  if (!invoke || channel.phase !== 'connected' || acting.value.has(channel.id)) return
+  acting.value.add(channel.id)
+  try {
+    applyState(await invoke('show', { id: channel.id }))
+  } catch (error) {
+    message.error(errorText(error, text('showFailed')))
     await refreshState(false)
   } finally {
     acting.value.delete(channel.id)
@@ -318,6 +393,7 @@ watch(
     if (!active || !window.electronAPI?.localRdp) return
     void refreshState()
     void runAction('detect')
+    void loadResolution()
     const timer = setInterval(() => {
       if (!switching.value && !adding.value) void refreshState(false)
     }, 1500)
@@ -362,6 +438,17 @@ watch(
       />
     </SettingRow>
 
+    <SettingRow :label="text('resolution')" :hint="text('resolutionHint')">
+      <a-select
+        :value="resolution"
+        class="resolution-select"
+        :aria-label="text('resolution')"
+        :disabled="!supported"
+        :options="resolutionOptions"
+        @change="changeResolution"
+      />
+    </SettingRow>
+
     <SettingRow stacked :label="text('detection')" :hint="text('description')">
       <div class="toolbar">
         <a-button :loading="detecting" :disabled="!supported" @click="runAction('detect')">
@@ -371,6 +458,10 @@ watch(
         <a-button :disabled="!canUnlock" @click="unlockOpen = true">
           <template #icon><UnlockOutlined /></template>
           {{ text('unlock') }}
+        </a-button>
+        <a-button :disabled="!canUninstall" @click="uninstallOpen = true">
+          <template #icon><DeleteOutlined /></template>
+          {{ text('uninstall') }}
         </a-button>
         <a-button :loading="scanning" :disabled="!supported || scanning" @click="runAction('scan')">
           <template #icon><ScanOutlined /></template>
@@ -416,6 +507,18 @@ watch(
       @ok="unlock"
     >
       <p>{{ text('unlockConfirm') }}</p>
+    </AppModal>
+
+    <AppModal
+      v-model:open="uninstallOpen"
+      :title="text('uninstallTitle')"
+      :ok-text="uninstalling ? text('uninstalling') : text('uninstall')"
+      :submitting="uninstalling"
+      :ok-disabled="!canUninstall"
+      :ok-danger="true"
+      @ok="uninstallRdp"
+    >
+      <p>{{ text('uninstallConfirm') }}</p>
     </AppModal>
 
     <AppModal
@@ -489,6 +592,15 @@ watch(
                 @click="toggleControl(item)"
               >
                 {{ text(item.controlMode === 'mas' ? 'switchToManual' : 'switchToMas') }}
+              </a-button>
+              <a-button
+                v-if="item.phase === 'connected'"
+                type="link"
+                size="small"
+                :disabled="acting.has(item.id)"
+                @click="showPreview(item)"
+              >
+                {{ text('showPreview') }}
               </a-button>
               <a-button
                 type="link"

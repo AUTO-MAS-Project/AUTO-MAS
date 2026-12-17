@@ -9,6 +9,10 @@ import LocalRdpSettings from './LocalRdpSettings.vue'
 
 const notice = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 vi.mock('ant-design-vue', () => ({ message: notice }))
+vi.mock('@/utils/config', () => ({
+  getConfig: vi.fn(async () => ({})),
+  saveConfig: vi.fn(async () => undefined),
+}))
 vi.mock('@/components/ui', () => {
   const slot = defineComponent(
     (_, { slots }) =>
@@ -84,6 +88,7 @@ it('未覆盖当前版本时在添加通道用户旁提供获取 INI 弹窗并�
   )
   view.stub({
     'a-segmented': 'segmented',
+    'a-select': 'select',
     'a-button': 'button',
     'a-tag': 'tag',
     'a-textarea': 'textarea',

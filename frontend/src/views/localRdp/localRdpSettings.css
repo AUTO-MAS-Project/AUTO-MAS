@@ -87,3 +87,7 @@
 .ini-alert {
   margin-top: 8px;
 }
+.resolution-select {
+  width: 220px;
+  max-width: 100%;
+}

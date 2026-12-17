@@ -8,6 +8,10 @@ import { fire, testView } from '../../../tests/vueRenderer'
 import LocalRdpSettings from './LocalRdpSettings.vue'
 
 vi.mock('ant-design-vue', () => ({ message: { error: vi.fn() } }))
+vi.mock('@/utils/config', () => ({
+  getConfig: vi.fn(async () => ({})),
+  saveConfig: vi.fn(async () => undefined),
+}))
 vi.mock('@/components/ui', () => {
   const slot = defineComponent(
     (_, { slots }) =>
@@ -41,6 +45,7 @@ it('外部接管时卡片显示通过，版本由外部负责，实况只作为�
   )
   view.stub({
     'a-segmented': 'segmented',
+    'a-select': 'select',
     'a-button': 'button',
     'a-tag': 'tag',
   })

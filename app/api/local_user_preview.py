@@ -5,7 +5,7 @@ import os
 import platform
 import sys
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Request
@@ -17,6 +17,7 @@ from app.execution_session.errors import SessionUnavailable
 from app.execution_session.local_user_session.preview import (
     LocalPreviewService,
     PreviewWindow,
+    resolution_size,
 )
 from app.execution_session.local_user_session.settings import LocalChannel
 from app.execution_session.types import SessionControlMode
@@ -150,6 +151,43 @@ async def unlock_windows() -> dict[str, Any]:
     return await asyncio.shield(_run_unlock())
 
 
+@router.post("/uninstall")
+async def uninstall_windows() -> dict[str, Any]:
+    if not SUPPORTED:
+        return {"code": "local_preview_unavailable"}
+    return await asyncio.shield(_run_uninstall())
+
+
+async def _run_uninstall() -> dict[str, Any]:
+    from app.utils.windows.local_rdp.recovery import StepBlocked
+    from app.utils.windows.local_rdp.restore import uninstall
+    from app.utils.windows.local_rdp.system import detect as detect_environment
+
+    try:
+        async with ChangeGate.session_operation():
+            with sessions.rdp_environment_operation():
+                current = await asyncio.to_thread(detect_environment)
+                if (
+                    current.get("externallyManaged")
+                    or current.get("recoveryOwnership") != "auto-mas"
+                    or not current.get("deployedTransactionId")
+                ):
+                    raise StepBlocked("rdp_not_managed_by_auto_mas")
+                outcome = await asyncio.to_thread(uninstall)
+        return {
+            "state": outcome["state"],
+            "transactionId": outcome.get("transactionId"),
+            "detection": await asyncio.to_thread(detect_environment),
+        }
+    except (StepBlocked, SessionUnavailable, TaskAdmissionClosed) as error:
+        return _code(error)
+    except Exception:
+        from app.utils import get_logger
+
+        get_logger("本地多用户").exception("RDP 卸载失败")
+        return {"code": "rdp_uninstall_failed"}
+
+
 async def _run_unlock() -> dict[str, Any]:
     from app.utils.windows.local_rdp.recovery import StepBlocked
     from app.utils.windows.local_rdp.system import detect as detect_environment
@@ -280,8 +318,7 @@ class PreviewRequest(BaseModel, extra="forbid"):
 class AttachPreview(PreviewRequest):
     hwnd: str = Field(pattern=r"^[1-9][0-9]{0,19}$")
     parentPid: int = Field(gt=0, le=0x7FFFFFFF)
-    width: int = Field(gt=0, le=8192)
-    height: int = Field(gt=0, le=8192)
+    resolution: Literal["1080p", "1440p", "primary"] = "1080p"
 
 
 async def _watch_disconnect(request: Request, stop: asyncio.Event) -> None:
@@ -297,11 +334,12 @@ async def attach(view: AttachPreview, request: Request) -> dict[str, Any]:
     stop = asyncio.Event()
     watcher = asyncio.create_task(_watch_disconnect(request, stop))
     try:
+        width, height = await asyncio.to_thread(resolution_size, view.resolution)
         async with ChangeGate.session_operation():
             await service.attach(
                 view.id,
                 view.requestId,
-                PreviewWindow(view.hwnd, view.parentPid, view.width, view.height),
+                PreviewWindow(view.hwnd, view.parentPid, width, height),
                 stop,
             )
         return _snapshot()

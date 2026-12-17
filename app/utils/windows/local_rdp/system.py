@@ -118,6 +118,8 @@ def connection_port() -> int:
 
 
 def detect() -> dict:
+    from uuid import UUID
+
     checks: list[dict[str, str]] = []
 
     def add(key: str, ok: bool, detail: str) -> None:
@@ -127,6 +129,7 @@ def detect() -> dict:
 
     dll = None
     recovery_ownership = "unknown"
+    deployed_transaction = None
     try:
         dll = _dll_path()
         if dll and dll.name.casefold() == "rdpwrap.dll":
@@ -137,6 +140,10 @@ def detect() -> dict:
                 add("wrapper", True, "Windows 登记为由其他程序管理的 RDP Wrapper")
             elif dll.is_file():
                 recovery_ownership = "auto-mas"
+                try:
+                    deployed_transaction = str(UUID(dll.parent.name))
+                except ValueError:
+                    deployed_transaction = None
                 add("wrapper", True, "随包 RDP Wrapper 已部署")
             else:
                 add("wrapper", False, "已登记随包 RDP Wrapper，但未找到组件文件")
@@ -208,6 +215,7 @@ def detect() -> dict:
         "checks": checks,
         "externallyManaged": recovery_ownership == "external",
         "recoveryOwnership": recovery_ownership,
+        "deployedTransactionId": deployed_transaction,
         "versionUncovered": version_uncovered,
         "pendingRecovery": recovery,
     }

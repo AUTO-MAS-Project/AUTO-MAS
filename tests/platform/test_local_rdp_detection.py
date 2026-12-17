@@ -109,10 +109,28 @@ class TestLocalRdpDetection(TestCase):
             patch.object(Path, "read_bytes", return_value=b"no matching version"),
         ):
             checks = self.checks(recovery_owner="auto-mas")
+            result = self.system.detect()
 
         self.assertEqual(checks["wrapper"]["status"], "ok")
         self.assertIn("随包", checks["wrapper"]["detail"])
         self.assertEqual(checks["version"]["status"], "warning")
+        self.assertIsNone(result["deployedTransactionId"])
+
+    def test_deployed_bundled_install_reports_transaction_id(self):
+        import uuid
+
+        transaction = str(uuid.uuid4())
+        managed = self.managed_root / transaction / "rdpwrap.dll"
+        with (
+            patch.object(self.system, "_dll_path", return_value=managed),
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(self.system, "_ini_covers", return_value=True),
+            patch.object(Path, "read_bytes", return_value=b"[1.2.3.4]\r\nA.X64=1\r\n"),
+        ):
+            result = self.system.detect()
+
+        self.assertEqual(result["recoveryOwnership"], "auto-mas")
+        self.assertEqual(result["deployedTransactionId"], transaction)
 
     def test_version_uncovered_flag_reflects_effective_bundled_ini(self):
         from app.utils.windows.local_rdp import bundled

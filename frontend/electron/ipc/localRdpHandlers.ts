@@ -1,17 +1,22 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { getLocalApiEndpoint } from './initializationHandlers'
 import { isApplicationWindowSender } from './analyticsHandlers'
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
-import type { LocalRdpState } from '../services/localRdpProtocol'
+import type { LocalRdpResolution, LocalRdpState } from '../services/localRdpProtocol'
 
 type Preview = {
   window: BrowserWindow
   requestId: string
   abort: AbortController
   shown: boolean
+  connected: boolean
+  closing: boolean
+  released: boolean
   detaching?: Promise<void>
 }
+
+const RESOLUTIONS: readonly LocalRdpResolution[] = ['1080p', '1440p', 'primary']
 
 async function host<T extends object>(
   path: string,
@@ -39,11 +44,20 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
   const supported = process.platform === 'win32' && process.arch === 'x64'
   const previews = new Map<string, Preview>()
   let statusTimer: NodeJS.Timeout | undefined
+  let appQuitting = false
+
+  if (app && typeof app.on === 'function') {
+    app.on('before-quit', event => {
+      if (!event.defaultPrevented) appQuitting = true
+    })
+  }
 
   function watchWindows(): void {
     if (
       statusTimer ||
-      ![...previews.values()].some(preview => !preview.window.isDestroyed() && preview.shown)
+      ![...previews.values()].some(
+        preview => !preview.window.isDestroyed() && preview.connected && preview.shown
+      )
     )
       return
     statusTimer = setTimeout(async () => {
@@ -59,9 +73,19 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
     statusTimer.unref()
   }
 
+  function releaseWindow(id: string, preview: Preview): void {
+    preview.released = true
+    preview.closing = true
+    preview.abort.abort()
+    if (previews.get(id) === preview) previews.delete(id)
+    if (!preview.window.isDestroyed()) preview.window.destroy()
+  }
+
   async function state(): Promise<LocalRdpState> {
     if (!supported) return { supported: false, mode: 'desktop-session', busy: false, channels: [] }
-    const opened = [...previews].filter(([, preview]) => preview.shown)
+    const opened = [...previews].filter(
+      ([, preview]) => preview.connected && !preview.window.isDestroyed()
+    )
     const snapshot = await host<LocalRdpState>('local-preview/state')
     for (const [id, preview] of opened) {
       if (
@@ -69,7 +93,7 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
         !preview.window.isDestroyed() &&
         !snapshot.channels.some(channel => channel.id === id && channel.phase !== 'idle')
       ) {
-        preview.window.destroy()
+        releaseWindow(id, preview)
       }
     }
     return snapshot
@@ -80,6 +104,7 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
     preview.abort.abort()
     const operation = host('local-preview/detach', { id, requestId: preview.requestId }).then(
       () => {
+        preview.released = true
         if (previews.get(id) === preview) previews.delete(id)
       }
     )
@@ -90,15 +115,31 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
     return operation
   }
 
-  async function connect(id: string, owner: BrowserWindow): Promise<LocalRdpState> {
+  async function connect(
+    id: string,
+    owner: BrowserWindow,
+    resolution: LocalRdpResolution
+  ): Promise<LocalRdpState> {
     const existing = previews.get(id)
     if (existing) {
       if (!existing.window.isDestroyed()) {
-        if (existing.shown) existing.window.show()
-        return state()
+        const snapshot = await host<LocalRdpState>('local-preview/state')
+        const active = snapshot.channels.some(
+          channel => channel.id === id && channel.phase !== 'idle'
+        )
+        if (active) {
+          if (existing.connected) {
+            existing.shown = true
+            existing.window.show()
+            existing.window.focus()
+            watchWindows()
+          }
+          return snapshot
+        }
+        releaseWindow(id, existing)
+      } else {
+        previews.delete(id)
       }
-      await detach(id, existing)
-      if (previews.has(id)) return state()
     }
     const window = new BrowserWindow({
       parent: owner,
@@ -110,10 +151,29 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
       show: false,
       webPreferences: { sandbox: true, contextIsolation: true },
     })
-    const preview = { window, requestId: randomUUID(), abort: new AbortController(), shown: false }
+    const preview: Preview = {
+      window,
+      requestId: randomUUID(),
+      abort: new AbortController(),
+      shown: false,
+      connected: false,
+      closing: false,
+      released: false,
+    }
     previews.set(id, preview)
-    window.once('closed', () => void detach(id, preview).catch(() => undefined))
-    const { width, height } = window.getContentBounds()
+    window.on('close', event => {
+      if (preview.closing || appQuitting) return
+      // 关闭画面窗口只隐藏预览，保持已建立的 RDP 连接。
+      event.preventDefault()
+      window.hide()
+      preview.shown = false
+    })
+    window.on('closed', () => {
+      if (previews.get(id) === preview) previews.delete(id)
+      if (!preview.released && !preview.detaching && !appQuitting) {
+        void detach(id, preview).catch(() => undefined)
+      }
+    })
     try {
       const snapshot = await host<LocalRdpState>(
         'local-preview/attach',
@@ -122,8 +182,7 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
           requestId: preview.requestId,
           hwnd: window.getNativeWindowHandle().readBigUInt64LE().toString(),
           parentPid: process.pid,
-          width,
-          height,
+          resolution,
         },
         preview.abort.signal
       )
@@ -131,16 +190,38 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
       const channel = snapshot.channels.find(item => item.id === id && item.phase === 'connected')
       if (!channel) throw new Error('local_preview_disconnected')
       window.setTitle(`RDP · ${channel.username}`)
+      preview.connected = true
       preview.shown = true
       window.show()
       watchWindows()
       return snapshot
     } catch (error) {
       const cancelled = preview.abort.signal.aborted
+      preview.released = true
+      preview.closing = true
+      if (previews.get(id) === preview) previews.delete(id)
       if (!window.isDestroyed()) window.destroy()
       if (cancelled) return state()
       throw error
     }
+  }
+
+  async function show(id: string): Promise<LocalRdpState> {
+    const preview = previews.get(id)
+    if (!preview || preview.window.isDestroyed()) return state()
+    const snapshot = await host<LocalRdpState>('local-preview/state')
+    const active = snapshot.channels.some(channel => channel.id === id && channel.phase !== 'idle')
+    if (!active) {
+      releaseWindow(id, preview)
+      return snapshot
+    }
+    if (preview.connected) {
+      preview.shown = true
+      preview.window.show()
+      preview.window.focus()
+      watchWindows()
+    }
+    return snapshot
   }
 
   ipcMain.handle('local-rdp:invoke', async (event, action: unknown, payload: unknown) => {
@@ -156,6 +237,9 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
       return host('local-preview/ini', { content: input.content }, undefined, 120000)
     }
     if (action === 'unlock') return host('local-preview/unlock', {}, undefined, 600000)
+    if (action === 'uninstall') {
+      return host('local-preview/uninstall', {}, undefined, 600000)
+    }
     if (
       action === 'recover' &&
       'transactionId' in input &&
@@ -179,15 +263,26 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
     }
     if ('id' in input && typeof input.id === 'string' && input.id.length <= 128) {
       const id = input.id
-      if (action === 'connect') return connect(id, owner)
+      if (action === 'connect') {
+        const resolution = 'resolution' in input ? input.resolution : '1080p'
+        if (!RESOLUTIONS.includes(resolution as LocalRdpResolution)) {
+          throw new Error('local_preview_input_invalid')
+        }
+        return connect(id, owner, resolution as LocalRdpResolution)
+      }
       const preview = previews.get(id)
       if (action === 'disconnect') {
         if (preview) {
           await detach(id, preview)
-          if (!preview.window.isDestroyed()) preview.window.destroy()
+          if (!preview.window.isDestroyed()) {
+            preview.released = true
+            preview.closing = true
+            preview.window.destroy()
+          }
         }
         return state()
       }
+      if (action === 'show') return show(id)
       if (action === 'control' && preview && 'mode' in input) {
         return host('local-preview/control-mode', {
           id,
