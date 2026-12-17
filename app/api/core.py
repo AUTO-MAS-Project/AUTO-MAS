@@ -23,33 +23,35 @@
 
 import asyncio
 import os
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import (
     Literal,
-    Optional,
 )
 
-from fastapi import APIRouter, HTTPException, Request, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from pydantic import (
     BaseModel,
     Field,
 )
 
+from app.api._local_change import require_local_change_client
+from app.config import config_manager
 from app.core import (
     MCP,
+    ChangeGate,
     Commands,
     Config,
-    Dispatcher,
     MainConnection,
-    MainTimer,
     Notify,
-    Power,
-    Publisher,
     ShutdownCoordinator,
     Startup,
-    TaskManager,
 )
-from app.core.ws import protocol
+from app.core.change_drain import ChangeConflict, ChangePolicy
+from app.core.lifecycle import ExitReason
+from app.core.local_control_auth import CONTROL_HEADER, authenticated
+from app.core.operation_backup import publish_backup
+from app.core.operation_restore import ULID
 from app.models.schema import McpStatusData, OutBase
 from app.utils import get_logger, is_supervised, should_preserve_backend
 
@@ -77,6 +79,34 @@ class McpRetryOut(McpStatusOut):
 HEALTH_PROTOCOL_VERSION = 1
 
 
+class MissingPackageOut(BaseModel):
+    """没能就绪的必需插件，键与 T01 失败证据的 missingPackages 对齐。"""
+
+    packageName: str | None = Field(description="发行包名")
+    pluginId: str | None = Field(description="插件 ID")
+    installedVersion: str | None = Field(description="当前环境里的版本，未安装时为空")
+    reason: Literal[
+        "not_installed", "version_mismatch", "load_failed", "not_enabled", "disabled"
+    ] = Field(description="未就绪原因")
+    errorType: str | None = Field(
+        default=None,
+        description="加载或启用失败时的异常类型名，如 ImportError；不含异常正文，原文只进日志",
+    )
+
+
+class BusinessFailureOut(BaseModel):
+    """业务初始化失败的结算阶段；字段均有长度上限，整体远低于 64 KiB。"""
+
+    stage: Literal["plugin_load", "config_migration", "business_start"] = Field(
+        description="失败阶段：插件加载、配置迁移或业务启动"
+    )
+    code: str = Field(description="错误码，如 BUSINESS_REQUIRED_PLUGIN_MISSING")
+    message: str = Field(description="截断后的失败摘要")
+    missingPackages: list[MissingPackageOut] = Field(
+        default_factory=list, description="没能就绪的必需插件，最多 16 项"
+    )
+
+
 class BackendHealthOut(BaseModel):
     """后端核心服务与后台初始化状态。"""
 
@@ -89,9 +119,19 @@ class BackendHealthOut(BaseModel):
         default=None, description="当前插件或配置初始化步骤"
     )
     backgroundError: str | None = Field(default=None, description="后台初始化失败原因")
+    businessFailure: BusinessFailureOut | None = Field(
+        default=None, description="业务初始化失败时的结构化阶段与缺包清单"
+    )
     backgroundWarnings: list[str] = Field(
         default_factory=list,
         description="后台初始化中失败但不影响就绪的可选步骤，每项为「步骤名（异常）」",
+    )
+    capabilities: dict[str, int] = Field(
+        default_factory=lambda: {
+            "deferredBusinessStart": 1,
+            "operationOnlineBackup": 1,
+            "businessReadinessStages": 1,
+        }
     )
     protocol: int = Field(description="后端自身支持的健康检查协议版本")
     version: str = Field(description="后端版本号")
@@ -135,6 +175,12 @@ async def get_health(request: Request) -> BackendHealthOut:
         businessStatus=status,
         businessMessage=getattr(request.app.state, "business_message", None),
         backgroundError=getattr(request.app.state, "background_error", None),
+        businessFailure=(
+            BusinessFailureOut.model_validate(failure.to_health())
+            if (failure := getattr(request.app.state, "business_failure", None))
+            is not None
+            else None
+        ),
         backgroundWarnings=list(
             getattr(request.app.state, "background_warnings", None) or []
         ),
@@ -203,12 +249,23 @@ async def get_ws_meta() -> WebSocketMetaOut:
 
 # 启动期的系统通知（配置迁移结果之类）等主连接建立后再发，否则没人收。
 MainConnection.on_connect(Notify.flush_startup_notices)
-MainConnection.on_connect(MainTimer.send_pending_desktop_login)
-Dispatcher.register(
-    protocol.ID_MAIN,
-    protocol.DESKTOP_SESSION_LOGIN_FINISHED,
-    MainTimer.finish_desktop_login,
-)
+
+
+async def _resume_session_prompt() -> None:
+    from app.core import Publisher
+    from app.core.ws import protocol
+    from app.execution_session import child_provider
+
+    if child_provider.prompt is None:
+        return
+    await Publisher.send(
+        id=child_provider.kind,
+        type=protocol.EXECUTION_SESSION_PROMPT,
+        data=child_provider.prompt,
+    )
+
+
+MainConnection.on_connect(_resume_session_prompt)
 
 
 @router.websocket("/ws")
@@ -221,70 +278,159 @@ async def connect_websocket(websocket: WebSocket):
     await MainConnection.serve(websocket)
 
 
-# 关闭流程任务由模块持有，重复 /close 请求不重复触发
-_shutdown_task: Optional[asyncio.Task] = None
+class ChangeOwnerIn(BaseModel):
+    ownerId: str = Field(min_length=1)
 
 
-async def _shutdown_backend() -> None:
-    """后端正常关闭收尾：完成完整清理后再通知前端可退出，最后置退出标志。"""
+class ChangeBeginIn(ChangeOwnerIn):
+    policy: ChangePolicy
 
-    # 开发模式：后端保持存活以复用（定时器等服务不拆除），
-    # 只做轻量任务清理后即通知前端可退出
-    if should_preserve_backend():
-        try:
-            await TaskManager.stop_task("ALL")
-            with suppress(RuntimeError):
-                await Power.cancel_power_task()
-        except Exception as error:
-            logger.opt(exception=True).error(
-                "开发模式轻量清理失败，取消发送退出信号: "
-                f"{type(error).__name__}: {error}"
-            )
-            return
-        await Publisher.send(id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY)
-        logger.warning("后端开发模式下忽略退出请求，仅完成任务清理")
-        return
 
-    # 执行完整 teardown（任务/定时器/遥测等），失败则不发送完成信号，
-    # 避免前端在清理未完成时就认为可以退出
+@contextmanager
+def _change_conflicts() -> Iterator[None]:
     try:
-        await ShutdownCoordinator.run_teardown()
-    except Exception as e:
-        logger.opt(exception=True).error(
-            f"后端清理失败，取消发送退出信号: {type(e).__name__}: {e}"
+        yield
+    except ChangeConflict as error:
+        raise HTTPException(
+            409, detail={"reason": error.reason, "message": str(error)}
+        ) from error
+
+
+async def _require_change_control_token(request: Request) -> None:
+    if not authenticated(request.headers.get(CONTROL_HEADER)):
+        raise HTTPException(403, detail="仅允许已验证的桌面客户端控制环境变更")
+
+
+change_router = APIRouter(
+    prefix="/change-drain",
+    include_in_schema=False,
+    dependencies=[Depends(require_local_change_client)],
+)
+
+
+@change_router.get("")
+async def change_snapshot() -> dict[str, object]:
+    return ChangeGate.snapshot()
+
+
+@change_router.post("/begin", dependencies=[Depends(_require_change_control_token)])
+async def begin_change(body: ChangeBeginIn) -> dict[str, object]:
+    with _change_conflicts():
+        ChangeGate.begin(body.ownerId, body.policy)
+    return ChangeGate.snapshot()
+
+
+@change_router.post("/stop", dependencies=[Depends(_require_change_control_token)])
+async def stop_change(body: ChangeOwnerIn) -> dict[str, object]:
+    with _change_conflicts():
+        ChangeGate.upgrade_to_stop(body.ownerId)
+    return ChangeGate.snapshot()
+
+
+@change_router.post("/abort", dependencies=[Depends(_require_change_control_token)])
+async def abort_change(body: ChangeOwnerIn) -> dict[str, object]:
+    with _change_conflicts():
+        ChangeGate.abort(body.ownerId)
+    return ChangeGate.snapshot()
+
+
+@contextmanager
+def _backup_conflicts() -> Iterator[None]:
+    try:
+        yield
+    except ChangeConflict as error:
+        raise HTTPException(
+            409, detail={"code": error.reason.upper(), "canSafelyResume": False}
+        ) from error
+
+
+class ChangeBackupIn(ChangeOwnerIn):
+    operationId: str = Field(pattern=f"^{ULID.pattern}$")
+    instanceId: str = Field(min_length=1)
+
+
+@change_router.post("/backup", dependencies=[Depends(_require_change_control_token)])
+async def backup_change(body: ChangeBackupIn) -> dict[str, object]:
+    if (
+        body.ownerId != f"operation:{body.operationId}"
+        or body.instanceId != ChangeGate.instance_id
+    ):
+        raise HTTPException(
+            409, detail={"code": "BACKUP_OWNER_MISMATCH", "canSafelyResume": False}
         )
-        return
+    with _backup_conflicts(), ChangeGate.backup_window(body.ownerId):
+        async with config_manager.execution_gate():
+            try:
+                await config_manager.flush()
+            except Exception as error:
+                raise HTTPException(
+                    500,
+                    detail={"code": "CONFIG_FLUSH_FAILED", "canSafelyResume": False},
+                ) from error
+            snapshot = asyncio.create_task(
+                asyncio.to_thread(publish_backup, Config.work_path, body.operationId)
+            )
+            try:
+                return await asyncio.shield(snapshot)
+            except asyncio.CancelledError:
+                # Keep the gate held until the file worker has stopped using the roots.
+                await snapshot
+                raise
+            except Exception as error:
+                raise HTTPException(
+                    500,
+                    detail={
+                        "code": "BACKUP_PUBLICATION_FAILED",
+                        "canSafelyResume": True,
+                    },
+                ) from error
 
-    # 清理完成后通过主 WS 通知前端可以退出
-    await Publisher.send(id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY)
 
-    if Config.server is not None:
-        Config.server.should_exit = True
+router.include_router(change_router)
+
+
+class CloseIn(BaseModel):
+    reason: ExitReason = "normal"
 
 
 @Commands.register("core.close")
+async def _request_close(reason: ExitReason = "normal") -> OutBase:
+    with _change_conflicts():
+        accepted = ShutdownCoordinator.request_close(
+            reason, preserve_backend=should_preserve_backend()
+        )
+    return OutBase() if accepted else OutBase(message="关闭流程已在进行中")
+
+
 @router.post(
     "/close",
     summary="关闭后端程序",
     response_model=OutBase,
     status_code=200,
 )
-async def close() -> OutBase:
-    """关闭后端程序：启动清理流程，完成后经主 WS 发送 backend.shutdown.ready"""
-
-    global _shutdown_task
-
-    if _shutdown_task is not None and not _shutdown_task.done():
-        return OutBase(message="关闭流程已在进行中")
-
-    _shutdown_task = asyncio.create_task(_shutdown_backend())
-
-    def _on_done(task: asyncio.Task) -> None:
-        if task.cancelled():
-            return
-        exc = task.exception()
-        if exc is not None:
-            logger.error(f"关闭流程异常: {type(exc).__name__}: {exc}")
-
-    _shutdown_task.add_done_callback(_on_done)
-    return OutBase()
+async def close(request: Request, body: CloseIn | None = None) -> OutBase:
+    if body is not None and body.reason in ("restart", "update_restart"):
+        await require_local_change_client(request)
+        await _require_change_control_token(request)
+    if (
+        body is not None
+        and body.reason == "update_restart"
+        and ShutdownCoordinator.exit_reason is None
+    ):
+        if ChangeGate.active is None:
+            raise HTTPException(
+                409,
+                detail={
+                    "reason": "change_not_sealed",
+                    "message": "尚未封口环境变更，无法执行更新退出。",
+                },
+            )
+        if not ChangeGate.is_drained:
+            raise HTTPException(
+                409,
+                detail={
+                    "reason": "change_not_drained",
+                    "message": "仍有任务正在执行或收尾，请等待排空后再更新重启。",
+                },
+            )
+    return await _request_close(body.reason if body else "normal")

@@ -5,6 +5,7 @@ import sys
 from contextlib import AsyncExitStack
 from email.message import Message
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -12,9 +13,10 @@ import pytest_asyncio
 
 from app.core.plugin.manager import _PluginManager
 from app.models.config import PluginMeta, PluginRecord, PluginRegistryCollection
+from app.models.schema import PluginInstallation
 from app.plugin import uv
 from app.plugin.errors import PluginPrecheckError
-from app.plugin.runtime import loader
+from app.plugin.runtime import discover, loader
 from app.plugin.uv import environment, precheck
 from app.utils.common.log_flow.contracts import (
     FunctionRef,
@@ -231,6 +233,51 @@ async def test_install_checks_real_distribution_before_loading(installation, mod
     assert state.calls == [
         "auto-mas-install-probe" if automatic else "auto-mas-install-probe==1.0"
     ]
+
+
+@pytest.mark.asyncio
+async def test_discovery_failure_marks_installation_failed(installation, monkeypatch):
+    meta = PluginMeta.build(
+        info={
+            "package_name": "auto-mas-install-probe",
+            "plugin_name": "install_probe",
+            "version": "1.0",
+        }
+    )
+    install = uv.install
+    refresh = discover.refresh
+
+    async def publish(*args, **kwargs):
+        await install(*args, **kwargs)
+        environment.write_installation(
+            environment.InstallationRecord(
+                progress=PluginInstallation(
+                    installationId=uuid4(),
+                    metaId=meta.uid,
+                    packageName="auto-mas-install-probe",
+                    pluginName="install_probe",
+                    version="1.0",
+                    state="applying",
+                ),
+                core_version="5.10.0b2",
+                host_constraints=[],
+                baseline={},
+            )
+        )
+
+    async def fail_after_publish():
+        if environment.read_installation() is not None:
+            raise PluginPrecheckError("插件发现失败")
+        await refresh()
+
+    monkeypatch.setattr(uv, "install", publish)
+    monkeypatch.setattr(discover, "refresh", fail_after_publish)
+    with pytest.raises(PluginPrecheckError, match="插件发现失败"):
+        await _PluginManager().install(meta)
+    record = environment.read_installation()
+    assert record.progress.state == "failed"
+    assert record.progress.message
+    assert "install_probe" not in sys.modules
 
 
 @pytest.mark.asyncio

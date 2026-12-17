@@ -9,4 +9,3 @@ export type OkNtePlanConfig_Day16 = {
      */
     Key?: (OkNtePlanKey | null);
 };
-

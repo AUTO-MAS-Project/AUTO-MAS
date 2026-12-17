@@ -12,4 +12,3 @@ export type HistoryBucket = {
     data?: Record<string, (HistoryCounterStatistic | HistorySnapshotStatistic | HistoryKeyedSnapshotStatistic)>;
     aggregate_errors?: Array<HistoryAggregateError>;
 };
-

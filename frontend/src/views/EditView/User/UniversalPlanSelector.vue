@@ -34,7 +34,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CalendarOutlined } from '@ant-design/icons-vue'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import { navigateTo } from '@/router'
 import { usePlanApi } from '@/composables/usePlanApi'
 import { useSaveQueue } from '@/composables/useSaveQueue'
@@ -84,7 +84,8 @@ watch(
       if (current !== revision) return
       if (all.code !== 200) throw new Error(t('core.plan.universal.readFailed'))
       planOptions.value = all.index.flatMap(item => {
-        const info = all.data[item.uid]?.Info
+        const plan = all.data[item.uid]
+        const info = plan && 'Info' in plan ? plan.Info : undefined
         const matches = item.type === PLAN_CONFIG_TYPES.UNIVERSAL
         const ownerMatches = info && 'ScriptId' in info && info.ScriptId === props.scriptId
         return matches && ownerMatches ? [{ label: info?.Name ?? '', value: item.uid }] : []

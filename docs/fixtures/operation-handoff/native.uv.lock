@@ -1,0 +1,35 @@
+version = 1
+revision = 3
+requires-python = "==3.12.*"
+
+[[package]]
+name = "auto-mas"
+version = "5.10.0b1"
+source = { virtual = "." }
+dependencies = [
+    { name = "auto-mas-core" },
+    { name = "auto-mas-maa-adapter" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "auto-mas-core", directory = "core" },
+    { name = "auto-mas-maa-adapter", specifier = "==0.1.4" },
+]
+
+[[package]]
+name = "auto-mas-core"
+version = "5.10.0b1"
+source = { directory = "core" }
+
+[[package]]
+name = "auto-mas-maa-adapter"
+version = "0.1.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "auto-mas-core" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c8/87/8845038ec0f09d7fc16bd2d114d98d6e1449cbd67beee243cd4e1859e1ae/auto_mas_maa_adapter-0.1.4.tar.gz", hash = "sha256:f1eabfdf0ee00ff48821e8e8854803ae1af7c687e3d6e8746edd4cf8498bc7b9", size = 680997, upload-time = "2026-11-19T08:22:36.209Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/72/f0/860eb62f148be567ae4488f8a9b4bdf890d929dc1f51f6ce7b3b85ff0048/auto_mas_maa_adapter-0.1.4-py3-none-any.whl", hash = "sha256:d11bb61c50b9a120bcc67b90f6873a38125f37a18d7c19d7e4b93b3fc85e3500", size = 348043, upload-time = "2026-11-19T08:22:34.451Z" },
+]

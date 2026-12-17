@@ -1,10 +1,10 @@
 # Demo15 宿主编辑器回归示例
 
-`demo15` 用于回归宿主的托管、账号和计划 CRUD、配置框架及整页面板桥接。将本目录复制到 AUTO-MAS 的 `plugins/demo15/`，启动宿主，在插件中心启用 `demo15`。
+`demo15` 用于回归宿主的托管、账号和计划 CRUD、配置框架及 `panelApi: 2` 原生 Vue 整页面板挂载。将本目录复制到 AUTO-MAS 的 `plugins/demo15/`，启动宿主，在插件中心启用 `demo15`。
 
 - 托管向导包含分步编辑、自动定位示例路径、运行配置备份与恢复。区域字段驱动 `@plugin_route("/options/profiles")`，为区域配置下拉框提供选项。
 - 账号编辑验证字段显隐、密码掩码和加密保存。托管的访问令牌也走同一机制，原样提交掩码会保留原值。
-- 计划用两个 `ConfigTableColumn` 分组声明可转置的表格。`ui/manifest.json` 将 `Demo15PlanConfig` 绑定到整页 `plan` 面板，`ui/plan.js` 通过宿主桥接读取配置、同步锁状态和重载、暂存并提交字段修改。
+- 计划用两个 `ConfigTableColumn` 分组声明可转置的表格。`ui/manifest.json` 将 `Demo15PlanConfig` 绑定到 `panelApi: 2` 整页 `plan` 面板，`ui/plan.js` 通过 `globalThis.__AUTO_MAS_HOST__` 导出原生 Vue 组件并调用 `props.panel.saveConfig`，`ui/plan.css` 使用 `@scope (.mas-plugin-root[data-plugin-id='demo15'])` 隔离样式并消费 `--ant-*` 主题变量。
 
 | 对象 | 创建请求 | 详情和保存 |
 | --- | --- | --- |

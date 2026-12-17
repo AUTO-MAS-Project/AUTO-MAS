@@ -1,0 +1,7 @@
+# AUTO-MAS 插件合规检查受限存量豁免清单
+# 铁律：
+# 1. 禁止通配符 symbol = "*"；必须精确绑定 plugin_id + rule_id + error_category + symbol + expires_at。
+# 2. 核心红线规则（BASE-S01/S02/S05/S08、GAME-S03、UI-S01/S03）不可豁免。
+# 3. 超过 expires_at 自动失效并恢复阻断；仅用于存量过渡，新增违规零容忍。
+
+schema_version = 1

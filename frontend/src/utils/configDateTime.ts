@@ -1,5 +1,6 @@
 import dayjs, { type Dayjs } from 'dayjs'
 import utc from 'dayjs/plugin/utc'
+import { displayUtcOffset } from './hostTime'
 
 dayjs.extend(utc)
 
@@ -8,7 +9,7 @@ dayjs.extend(utc)
 // TODO(DST): 当前使用固定偏移；跨夏令时日期及页面打开期间偏移变化的策略留待统一处理。
 export const parseConfigTime = (
   value: string,
-  offsetMinutes = dayjs().utcOffset()
+  offsetMinutes = displayUtcOffset()
 ): Dayjs | undefined => {
   if (!value) return undefined
   const parsed = /^\d{2}:\d{2}$/.test(value)
@@ -21,7 +22,7 @@ export const parseConfigTime = (
 
 export const formatConfigDate = (
   value: string | null | undefined,
-  offsetMinutes = dayjs().utcOffset()
+  offsetMinutes = displayUtcOffset()
 ): string => {
   if (!value || /^\d{4}-\d{2}-\d{2}$/.test(value)) return value ?? ''
   return parseConfigTime(value, offsetMinutes)?.format('YYYY-MM-DD') ?? value
@@ -30,7 +31,7 @@ export const formatConfigDate = (
 export const serializeConfigTime = (
   value: Dayjs | string,
   original = '',
-  offsetMinutes = dayjs().utcOffset()
+  offsetMinutes = displayUtcOffset()
 ): string => {
   const parsed = dayjs.isDayjs(value) ? value : parseConfigTime(value, offsetMinutes)
   if (!parsed?.isValid()) throw new Error('Invalid configuration datetime')

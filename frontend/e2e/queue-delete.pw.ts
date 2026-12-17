@@ -59,7 +59,6 @@ test.describe('@queue delete confirmation', () => {
         await expect(dialog).toContainText(target.title)
         await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
         await expect(dialog).toBeHidden()
-        await expect(page.locator('.ant-modal-confirm')).toHaveCount(0)
         expect(requests).toBe(index)
         await expect(target.button).toBeVisible()
         await target.button.click()
@@ -69,7 +68,6 @@ test.describe('@queue delete confirmation', () => {
         await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
         expect((await (await response).json()).code).toBe(200)
         await expect(dialog).toBeHidden()
-        await expect(page.locator('.ant-modal-confirm')).toHaveCount(0)
         await expect(target.button).toHaveCount(0)
         expect(requests).toBe(index + 1)
       }

@@ -32,7 +32,7 @@ export function useLogExport() {
         // 保存对话框取消统一返回该中文文案，静默即可。
         if (result.error === '用户取消') return
         if (result.errorCode) {
-          logger.error(`打包日志失败: ${result.error}`)
+          logger.error(`打包日志失败: ${result.errorCode}`)
           message.error(t(ERROR_KEYS[result.errorCode]))
           return
         }
@@ -44,19 +44,18 @@ export function useLogExport() {
           ? t('bootstrap.logs.toast.packageIncomplete', { paths: result.skippedPaths.join(', ') })
           : t('bootstrap.logs.toast.packageExported')
       )
-      logger.info(`日志打包成功: ${result.zipPath}`)
+      logger.info('日志打包成功')
       if (result.zipPath) {
         try {
           await window.electronAPI.showItemInFolder?.(result.zipPath)
-        } catch (error) {
-          logger.error(`打开压缩包所在文件夹失败: ${String(error)}`)
+        } catch {
+          logger.error('打开压缩包所在文件夹失败')
           message.error(t('bootstrap.logs.toast.openFolderFailed'))
         }
       }
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      logger.error(`打包日志失败: ${reason}`)
-      message.error(t('bootstrap.logs.toast.packageError', { error: reason }))
+    } catch {
+      logger.error('打包日志失败')
+      message.error(t('bootstrap.logs.toast.packageFailed'))
     } finally {
       exportingLogs.value = false
     }

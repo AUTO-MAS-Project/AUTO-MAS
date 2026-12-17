@@ -1,5 +1,5 @@
-import { MaaFwService, OpenAPI } from '@/api'
 import { ApiError } from '@/api/core/ApiError'
+import { OpenAPI } from '@/api/core/OpenAPI'
 import { request } from '@/api/core/request'
 import { fetchScriptCapabilities } from '@/composables/useScriptCapabilities'
 
@@ -9,8 +9,8 @@ import { fetchScriptCapabilities } from '@/composables/useScriptCapabilities'
  * 口径与 MFW 导入一致（maafw_interface 的 `_resolve_interface_path`）：只看目录本身的
  * interface.json / interface.jsonc，不往上下层找。
  * - 第一段（宿主）：文件在不在。没装 MFW 也做，没装时只提醒、链到文档。
- * - 第二段（MFW 插件）：`/maafw/project/detect` 用导入时的同一个解析器确认能不能导入，
- *   顺带拿项目名与版本。插件旧版本没有这个接口（404）时只按第一段的结果提示。
+ * - 第二段（MFW 插件）：用导入时的同一个解析器确认能不能导入，顺带拿项目名与版本。
+ *   探测服务未提供时只按第一段的结果提示。
  */
 
 export const INTERFACE_FILES = ['interface.json', 'interface.jsonc'] as const
@@ -55,12 +55,12 @@ async function hasInterfaceFile(dir: string, fileExists: (path: string) => Promi
   return false
 }
 
-/** 插件检查；接口不存在（插件旧版本）返回 null，由调用方按「文件在」处理 */
+/** 探测服务未提供时返回 null，由调用方按「文件在」处理 */
 export async function detectWithPlugin(path: string): Promise<DetectData | null> {
   try {
-    const response = await request<{ code: number; data?: DetectData }>(OpenAPI, {
+    const response = await request<{ code: number; data: DetectData | null }>(OpenAPI, {
       method: 'POST',
-      url: '/api/scripts/maafw/project/detect',
+      url: '/api/scripts/project-hint/detect',
       body: { path },
       mediaType: 'application/json',
     })
@@ -104,9 +104,11 @@ export async function findMfwProject(
 
 /** 把目录导进一个刚建好的 MFW 脚本（第一次导入与换来源走同一个接口） */
 export async function importIntoMfw(scriptId: string, sourcePath: string) {
-  const response = await MaaFwService.reimportMaafwEmbeddedApiScriptsMaafwEmbeddedReimportPost({
-    scriptId,
-    sourcePath,
+  const response = await request<{ code: number; message: string }>(OpenAPI, {
+    method: 'POST',
+    url: '/api/scripts/project-hint/import',
+    body: { scriptId, sourcePath },
+    mediaType: 'application/json',
   })
   if (response.code !== 200) throw new Error(response.message || '导入失败')
 }

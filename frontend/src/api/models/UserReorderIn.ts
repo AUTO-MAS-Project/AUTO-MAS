@@ -12,4 +12,3 @@ export type UserReorderIn = {
      */
     indexList: Array<string>;
 };
-

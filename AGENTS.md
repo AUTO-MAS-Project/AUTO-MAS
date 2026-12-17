@@ -13,6 +13,7 @@
 - 开工就从最新的 `origin/dev` 拉分支（先 `git fetch`；fork 里是上游 `dev`），不要在旧的本地 `dev` 或旧分支上接着改——分支越旧，同步时越容易把这期间别人合入的改动整份盖掉。
 - 应用环境不再读取 `.env`：源码 Electron 与独立后端默认开发环境；打包 Electron 显式传入 `AUTO_MAS_ENV=production`。独立验证生产行为时也必须显式设置该变量；Runtime 托管状态与应用环境分别判断。
 - 本地开发边界：生产端固定 `36163`、开发端默认 `36164`（两者隔离共存，禁止触碰生产端进程）；AI 助手验证改动应走 `scripts/pr_check.py`、单元测试或自带临时端口与数据目录的隔离 `yarn e2e`，除非用户明确要求，不要在后台拉起常驻开发后端以免遗留幽灵进程（排查/清理当前仓库开发后端见 `scripts/dev_doctor.py`）。
+- AI 使用 worktree（包括宿主已建立的 worktree）时，装依赖、运行项目命令或清理环境前必须读 [mas-worktree](.agents/skills/mas-worktree/SKILL.md)。开工只做只读检查，先确认环境变量和现有环境；不明确时不得自动下载。
 - 按下方任务场景直接加载对应技能。选择验证方式或设计、修改、审查测试前读 `mas-verify-and-ci`，仅运行已选测试可直接执行。
 - 专项适配先降低配置门槛，游戏内操作、任务成败和上游配置语义复用上游公开入口，私有格式只透传。临时补位条件见 [专项黑箱边界](.agents/skills/mas-script-adapter/references/blackbox-boundary.md)。
 - 测试目录见 [tests/AGENTS.md](tests/AGENTS.md)，提交和维护见[开发文档站](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试提交与维护规范)。
@@ -29,6 +30,7 @@
 
 社区业务 PR 无需修改 `.agents/skills/`。技能健康检查可本地独立运行。
 
+- [mas-worktree](.agents/skills/mas-worktree/SKILL.md) — 工作树环境只读检查、兼容解释器复用和重复环境清理。
 - [mas-host-config-api](.agents/skills/mas-host-config-api/SKILL.md) — 宿主配置、迁移、HTTP、WebSocket 和 MCP。
 - [mas-host-frontend](.agents/skills/mas-host-frontend/SKILL.md) — 宿主前端、面板桥和匿名遥测。
 - [mas-script-adapter](.agents/skills/mas-script-adapter/SKILL.md) — 专项插件、私有面板、计划声明与配置恢复。
@@ -39,9 +41,9 @@
 ## 分支与 PR
 
 - `main`：禁止协助 push / force push；禁止以 `main` 为 base 创建 PR。仅维护者将 `dev` 合入 `main` 用于发布。`.github`文件夹，从`dev`合并到`main`是允许的。
-- `dev`：上游社区贡献的合并目标。外部贡献者应在自己的 fork 中从上游 `dev` 拉出开发分支，再向 `AUTO-MAS-Project/AUTO-MAS:dev` 提 PR。维护者直推 `dev` 的小修复同样适用碎片规则：用户可见的改动带一个 `changelog.d/` 碎片（格式同下），且不改 `CHANGELOG.md` 与版本号；「入账更新日志碎片」工作流每天北京时间 23:30 统一把已合并的碎片编译进 `CHANGELOG.md` 顶部的「未发布」段并删掉碎片；准备发版时再编译剩余碎片。
+- `dev`：上游社区贡献的合并目标。外部贡献者应在自己的 fork 中从上游 `dev` 拉出开发分支，再向 `AUTO-MAS-Project/AUTO-MAS:dev` 提 PR。维护者直推 `dev` 的小修复同样适用碎片规则：用户可见的改动带一个 `changelog.d/` 碎片（格式同下），且不改 `CHANGELOG.md` 与版本号；碎片保留在分支上，由「准备发版」统一编译进新版本段并删除，不再定时入账。
 - `tests/`：先按 `.agents/skills/mas-verify-and-ci/SKILL.md` 判断长期收益，通过该判断的确定、可重复行为或公共契约测试随实现进入同一 PR，并长期维护；真实账号、游戏或模拟器流程按 `docs/testing/e2e.md` 在作者环境验证并提供脱敏证据。具体分类、删除和 PR 验证要求见开发文档站「测试提交与维护规范」及 `tests/AGENTS.md`。
-- `release/{version}`：由发布流程维护，不接受直推。修复先进 `dev`，再以 cherry-pick PR 进 release 分支；PR 不得带入 `dev` 独有的提交，CI 会检查。cherry-pick PR 只带碎片（格式同下，同样晚间统一入账，发版前再编译剩余碎片），不改版本号、不编译更新日志；要出补丁版时，在最新 tag 对应的 release 分支上运行「准备发版」（每次发版都会新建 `release/<tag>` 分支，在更老的分支上准备会因版本号重号被拒）。本流程上线前建出的 release 分支仍按旧规则运行，要在其上沿用新规则，需把新工作流、`scripts/changelog.py` 与 `sync` 后的 `CHANGELOG.md` 一并 cherry-pick 进去。
+- `release/{version}`：由发布流程维护，不接受直推。修复先进 `dev`，再以 cherry-pick PR 进 release 分支；PR 不得带入 `dev` 独有的提交，CI 会检查。cherry-pick PR 只带碎片（格式同下，只在准备发版时统一编译），不改版本号、不编译更新日志；要出补丁版时，在最新 tag 对应的 release 分支上运行「准备发版」（每次发版都会新建 `release/<tag>` 分支，在更老的分支上准备会因版本号重号被拒）。本流程上线前建出的 release 分支仍按旧规则运行，要在其上沿用新规则，需把新工作流、`scripts/changelog.py` 与 `sync` 后的 `CHANGELOG.md` 一并 cherry-pick 进去。
 - 发版 PR：标题 `Release vX.Y.Z`，由「准备发版」工作流从 `dev` 或 `release/*` 创建，是唯一允许修改 `CHANGELOG.md`、`res/version.json` 与版本号的 PR；合并后由维护者手动运行「构建并发布应用程序」。外部贡献者不要开这类 PR。
 - 版本号只有 `vX.Y.Z` 与 `vX.Y.Z-beta.N` 两种形态：预发布号里的 `X.Y.Z` 就是将来的正式号，转正与最后一个 beta 同号；正式版热修出 `Z+1` 补丁版，从 release 分支发；N 只增不减。版本号由发版 PR 写入，其他 PR 不要改。
 

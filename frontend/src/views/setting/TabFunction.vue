@@ -1,18 +1,17 @@
 <script setup lang="ts">
+import { isRemoteWeb } from '@/utils/environment'
 import { useI18n } from 'vue-i18n'
-import { computed, ref } from 'vue'
-import { ControlOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
+import { computed } from 'vue'
+import { ControlOutlined } from '@ant-design/icons-vue'
 import type { GlobalConfig } from '@/api'
 import type { SettingChangeHandler, SettingGroupChangeHandler } from './settingTypes'
 import { navigateTo } from '@/router'
-import AppModal from '@/components/ui/AppModal.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import VoiceSettings from './components/VoiceSettings.vue'
 import DesktopSessionSettings from '../desktopSession/DesktopSessionSettings.vue'
 
 const { t } = useI18n()
-const telemetryDetailOpen = ref(false)
 
 const { settings, handleSettingChange, handleSettingGroupChange } = defineProps<{
   active: boolean
@@ -108,11 +107,8 @@ const handleHistoryOrderChange = (value: unknown) => {
 
       <SettingRow
         :label="t('core.setting.func.telemetry')"
-        :description="t('core.setting.func.telemetrySummary')"
+        :hint="t('core.setting.func.telemetryTip')"
       >
-        <a-button type="link" size="small" @click="telemetryDetailOpen = true">
-          {{ t('core.setting.func.telemetryDetails') }}
-        </a-button>
         <a-switch
           :checked="settings.Function?.IfEnableTelemetry !== false"
           :aria-label="t('core.setting.func.telemetry')"
@@ -123,35 +119,10 @@ const handleHistoryOrderChange = (value: unknown) => {
         />
       </SettingRow>
 
-      <!-- 拦广告的支持范围带列表，ⓘ 里放富文本，其余说明仍走 SettingRow 的 hint -->
-      <SettingRow>
-        <template #label>
-          <span class="row-label">
-            {{ t('core.setting.func.blockAds') }}
-            <a-tooltip :trigger="['hover', 'focus']">
-              <template #title>
-                <div style="max-width: 300px">
-                  <p>{{ t('core.setting.func.blockAdsIntro') }}</p>
-                  <ul style="margin: 8px 0; padding-left: 16px">
-                    <li>
-                      <strong>{{ t('core.emulator.type.mumu') }}</strong
-                      >: {{ t('core.setting.func.blockAdsMumu') }}
-                    </li>
-                    <li>
-                      <strong>{{ t('core.emulator.type.ldplayer') }}</strong
-                      >: {{ t('core.setting.func.blockAdsLd') }}
-                    </li>
-                  </ul>
-                </div>
-              </template>
-              <QuestionCircleOutlined
-                class="help-icon"
-                tabindex="0"
-                :aria-label="t('core.setting.func.blockAds')"
-              />
-            </a-tooltip>
-          </span>
-        </template>
+      <SettingRow
+        :label="t('core.setting.func.blockAds')"
+        :hint="t('core.setting.func.blockAdsIntro')"
+      >
         <a-switch
           :checked="settings.Function?.IfBlockAd === true"
           :aria-label="t('core.setting.func.blockAds')"
@@ -173,7 +144,8 @@ const handleHistoryOrderChange = (value: unknown) => {
     <VoiceSettings :settings="settings.Voice" :handle-setting-change="handleSettingChange" />
 
     <!-- 个人版编排的「并非神秘入口」已移入神秘入口，这里只留群友的「神秘入口」一个入口 -->
-    <div class="flavor-entries">
+    <!-- 神秘入口读取本机设备指纹，远程网关不转发 /api/mystery -->
+    <div v-if="!isRemoteWeb" class="flavor-entries">
       <a-button
         type="text"
         size="small"
@@ -183,51 +155,12 @@ const handleHistoryOrderChange = (value: unknown) => {
         <span class="mystery-entry-label">{{ t('core.mystery.entry') }}</span>
       </a-button>
     </div>
-
-    <AppModal
-      v-model:open="telemetryDetailOpen"
-      size="md"
-      :title="t('core.setting.func.telemetry')"
-      footer="close"
-    >
-      <p class="telemetry-detail-text">{{ t('core.setting.func.telemetryTip') }}</p>
-    </AppModal>
   </div>
 </template>
 
 <style scoped>
 .retention-select {
   width: 220px;
-}
-
-.telemetry-detail-text {
-  margin: 0;
-  color: var(--ant-color-text-secondary);
-  font-size: 14px;
-  line-height: 22px;
-}
-
-/* 行标签沿用 SettingRow 的 form 级排版，供富文本 ⓘ 的行使用 */
-.row-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ant-color-text);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.help-icon:focus-visible {
-  border-radius: 3px;
-  outline: 2px solid var(--ant-color-primary);
-  outline-offset: 2px;
-}
-
-.help-icon {
-  flex: 0 0 auto;
-  color: var(--ant-color-text-tertiary);
-  font-size: 14px;
-  cursor: help;
 }
 
 .flavor-entries {

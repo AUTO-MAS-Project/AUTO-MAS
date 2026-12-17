@@ -20,4 +20,3 @@ export type OpenClawQQCredentialsIn = {
      */
     clientSecret?: (string | null);
 };
-

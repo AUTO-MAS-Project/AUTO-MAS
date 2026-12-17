@@ -1,29 +1,31 @@
 <template>
   <a
     class="doc-link"
-    :href="localizedUrl"
+    :href="href"
     target="_blank"
     rel="noreferrer"
-    :aria-label="t('core.common.viewPageDocs')"
-    @click.prevent="openHelpLink(localizedUrl, 'docs', entrySource)"
+    :aria-label="title"
+    :title="title"
+    @click.prevent="openDocs"
   >
-    <BookOutlined />
-    {{ t('core.common.viewPageDocs') }}
-    <ExportOutlined />
+    <BookOutlined aria-hidden="true" />
   </a>
 </template>
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { computed } from 'vue'
-import { BookOutlined, ExportOutlined } from '@ant-design/icons-vue'
-import { openHelpLink, localizeDocUrl } from '@/utils/openExternal'
+import { BookOutlined } from '@ant-design/icons-vue'
+import { localizeDocUrl, openExternalUrl, openHelpLink } from '@/utils/openExternal'
 import type { AnalyticsEventProps } from '@/types/analytics'
 import { useLocale } from '@/composables/useLocale'
 import { useRoute } from 'vue-router'
 
 const props = defineProps<{
   url: string
+  label?: string
+  /** 固定地址沿用普通外链的打开方式，不改写语言路径。 */
+  direct?: boolean
   entrySource?: AnalyticsEventProps['help_link_requested']['entry_source']
 }>()
 const route = useRoute()
@@ -42,16 +44,24 @@ const entrySource = computed(
 )
 const { t } = useI18n()
 const { locale } = useLocale()
-/** 按界面语言打开对应语言的文档，避免英文用户落在中文文档页。 */
-const localizedUrl = computed(() => localizeDocUrl(props.url, locale.value))
+const title = computed(() => props.label ?? t('core.common.viewPageDocs'))
+const href = computed(() => (props.direct ? props.url : localizeDocUrl(props.url, locale.value)))
+
+function openDocs() {
+  if (props.direct) return openExternalUrl(href.value)
+  return openHelpLink(href.value, 'docs', entrySource.value)
+}
 </script>
 
 <style scoped>
 .doc-link {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  font-size: 24px;
   color: var(--ant-color-primary);
-  white-space: nowrap;
 }
 </style>

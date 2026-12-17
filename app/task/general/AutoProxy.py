@@ -28,6 +28,7 @@ from app.config import ConfigCollection
 from app.core import Config, Notify, Publisher
 from app.core.config.universal_plan import plan_directory, save_plan_config
 from app.core.history import aggregate_data
+from app.core.notify.localization import read_notification_text
 from app.core.notify.task_content import (
     build_script_statistics_payload as build_script_statistics_payload,
 )
@@ -475,7 +476,9 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                                 ProcessInfo(name=game_process_name)
                             )
                     elif isinstance(self.game_manager, DeviceBase):
-                        device_id = game_device_id(self.script_config)
+                        device_id = game_device_id(
+                            self.script_config, device=self.device
+                        )
                         logger.info(f"启动模拟器: {device_id}")
                         with operation(self, "start_game"):
                             await self.game_manager.open(device_id)
@@ -712,7 +715,9 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                         if self.game_path is not None:
                             await process.kill_process(self.game_path)
                 elif isinstance(self.game_manager, DeviceBase):
-                    await self.game_manager.close(game_device_id(self.script_config))
+                    await self.game_manager.close(
+                        game_device_id(self.script_config, device=self.device)
+                    )
             except Exception as e:
                 logger.opt(exception=True).warning(f"关闭游戏/模拟器失败: {e}")
 
@@ -1025,11 +1030,16 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         success_symbol = "√" if self.run_complete else "X"
 
         try:
+            text = await asyncio.to_thread(read_notification_text)
+            timestamp = datetime.now().strftime("%m-%d")
+            title = text.stats_title.format(account=self.cur_user_item.name)
             await Notify.push_statistics_report(
                 payload=build_script_statistics_payload(
-                    title=f"{datetime.now().strftime('%m-%d')} |{success_symbol}|  {self.cur_user_item.name} 的自动代理统计报告",
+                    title=f"{timestamp} |{success_symbol}|  {title}",
                     message=statistics,
-                    result_label="通用脚本执行结果",
+                    result_label=text.stats_result,
+                    text=text,
+                    text_result=text.stats_done if self.run_complete else None,
                 ),
                 user_config=self.cur_user_config,
                 task_info=self.task_info,

@@ -22,4 +22,3 @@ export type CoreUpgradePrecheckOut = {
     compatible: (boolean | null);
     conflicts?: Array<CoreUpgradeConflict>;
 };
-

@@ -36,4 +36,3 @@ export type GeneralConfig_Game = {
      */
     WaitTime?: (number | null);
 };
-

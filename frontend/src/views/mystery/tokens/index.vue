@@ -10,18 +10,40 @@
     <a-typography-paragraph>
       {{ t('core.mystery.tokens.migratedDescription') }}
     </a-typography-paragraph>
-    <a-button type="primary" @click="navigateTo('/plugins/signflow/settings')">
+    <a-button type="primary" :loading="opening" @click="openSignFlowSettings">
       {{ t('core.mystery.tokens.migratedAction') }}
     </a-button>
   </SectionCard>
 </template>
 
 <script setup lang="ts">
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { message } from 'ant-design-vue'
 import { navigateTo } from '@/router'
 import { SectionCard } from '@/components/ui'
+import { usePluginApi } from '@/composables/usePluginApi'
+import { apiErrorMessage } from '@/utils/apiResult'
+import { resolveSignFlowSettingsTarget } from './signflowEntry'
 
 const { t } = useI18n()
+const api = usePluginApi()
+const opening = ref(false)
+
+async function openSignFlowSettings() {
+  if (opening.value) return
+  opening.value = true
+  try {
+    const registry = await api.getRegistry()
+    const target = resolveSignFlowSettingsTarget(registry.data)
+    if (!target.installed) message.info(t('core.mystery.tokens.migratedNotInstalled'))
+    await navigateTo(target.path)
+  } catch (error) {
+    message.error(apiErrorMessage(error, t('core.plugins.loadFailed')))
+  } finally {
+    opening.value = false
+  }
+}
 </script>
 
 <style scoped>

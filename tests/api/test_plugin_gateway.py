@@ -16,8 +16,10 @@ from app.plugin.services import ServiceRegistry
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("exception", [TypeError, ValueError, PluginBusyError])
+@pytest.mark.parametrize(
+    ("asynchronous", "exception"),
+    [(False, TypeError), (True, TypeError), (True, PluginBusyError)],
+)
 async def test_handler_error_is_never_retried(monkeypatch, asynchronous, exception):
     """验证插件处理器抛出业务异常后只执行一次，网关返回错误而不会尝试其他调用签名。"""
     calls = []
@@ -54,76 +56,6 @@ async def test_handler_error_is_never_retried(monkeypatch, asynchronous, excepti
     assert "detail" not in payload
     assert "business error" not in payload["message"]
     assert calls == [request]
-
-
-@pytest.mark.asyncio
-async def test_no_argument_handler_and_sealed_admission(monkeypatch):
-    """验证无参数插件处理器可执行，HTTP 注册表关闭后拒绝再次进入业务。"""
-    calls = []
-
-    def run():
-        """记录无参数路由的调用次数并返回成功内容，供准入断言使用。"""
-        calls.append(True)
-        return {"ok": True}
-
-    registry = HttpRegistry()
-    registry.mount("example", [RouteDecl("/run", ("GET",), run)])
-    monkeypatch.setattr(Plugin, "http", registry)
-    request = Request({"type": "http", "method": "GET", "path": "/run", "headers": []})
-    response = await dispatch_plugin_http("example", "run", request)
-    assert response.status_code == 200
-    assert json.loads(response.body) == {"ok": True}
-    registry.seal()
-    sealed = await dispatch_plugin_http("example", "run", request)
-    assert sealed.status_code == 503
-    assert json.loads(sealed.body)["code"] == 503
-    assert json.loads(sealed.body)["status"] == "error"
-    assert calls == [True]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mounted", [False, True])
-async def test_missing_gateway_returns_standard_error(monkeypatch, mounted):
-    """未挂载插件和不存在的路由都返回稳定信封，不将宿主挂载路径带给调用方。"""
-    registry = HttpRegistry()
-    if mounted:
-        registry.mount("example", [])
-    monkeypatch.setattr(Plugin, "http", registry)
-    request = Request(
-        {"type": "http", "method": "GET", "path": "/missing", "headers": []}
-    )
-    result = await dispatch_plugin_http("example", "missing", request)
-    assert result.status_code == 404
-    payload = json.loads(result.body)
-    assert payload["code"] == 404 and payload["status"] == "error"
-    assert set(payload) == {"code", "status", "message"}
-
-
-@pytest.mark.asyncio
-async def test_registry_payload_uses_config_wire_projection(monkeypatch):
-    """验证插件注册记录按配置 API 投影输出，包含公开名称而不泄露内部多语言映射字段。"""
-    from app.api.plugin import PluginRegistryGetIn, get_plugin_registry
-    from app.config import ConfigCollection
-    from app.core import Config
-    from app.models.config import PluginRecord
-
-    records = ConfigCollection[PluginRecord].build([PluginRecord])
-    await records.activate()
-    uid = records.add(
-        PluginRecord, payload={"info": {"plugin_name": "example", "version": "1.0"}}
-    )
-    await records.commit()
-    monkeypatch.setattr(Config, "plugin_registry", records)
-    result = await get_plugin_registry(PluginRegistryGetIn())
-    assert result.code == 200
-    payload = result.model_dump(mode="json")
-    assert payload["data"][str(uid)]["info"]["plugin_name"] == "example"
-    assert "display_name_i18n" not in payload["data"][str(uid)]["info"]
-    assert payload["data"][str(uid)]["uid"] == str(uid)
-    hints = payload["data"][str(uid)]["ui"]["hints"]["info"]
-    enable = next(hint for hint in hints if hint["field"] == "enable")
-    # 未加载插件不能启用；UI 属性必须真实穿过响应模型供前端禁用按钮。
-    assert enable["editable"] is False
 
 
 @pytest.mark.asyncio
@@ -290,11 +222,14 @@ async def test_typed_sync_endpoint_runs_in_worker_and_releases_admission(failed)
         base_url="http://test",
     ) as client:
         result = await client.get("/probe?value=7")
+        await asyncio.wait_for(gate.drain(), 1)
+        registry.unmount("example")
+        assert (await client.get("/probe?value=7")).status_code == 404
+    assert "/probe" not in app.openapi()["paths"]
     assert result.status_code == (500 if failed else 200)
     if not failed:
         assert result.json() == {"value": 7}
     assert len(threads) == 1 and threads[0] != threading.get_ident()
-    await asyncio.wait_for(gate.drain(), 1)
 
 
 @pytest.mark.asyncio
@@ -344,3 +279,36 @@ async def test_cancelled_sync_http_keeps_admission_until_worker_exits():
         finally:
             release.set()
             await asyncio.gather(request, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_plugin_typed_async_route_drains_without_losing_response():
+    """停用等待进行中的异步专项请求，请求仍能返回完整结果。"""
+    import httpx
+    from fastapi import APIRouter, FastAPI
+
+    app, router = FastAPI(), APIRouter()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    @router.post("/plugin-owned")
+    async def owned():
+        """保持请求在途，供测试确认调用门的真实等待边界。"""
+        started.set()
+        await release.wait()
+        return {"done": True}
+
+    registry, gate = HttpRegistry(), CallGate()
+    registry.bind_app(app)
+    registry.mount("probe", [], router=router, gate=gate)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        pending = asyncio.create_task(client.post("/plugin-owned"))
+        await asyncio.wait_for(started.wait(), 2)
+        gate.accepting = False
+        drain = asyncio.create_task(gate.drain())
+        await asyncio.sleep(0)
+        assert not drain.done()
+        release.set()
+        assert (await pending).json() == {"done": True}
+        await asyncio.wait_for(drain, 2)

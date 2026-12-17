@@ -5,7 +5,7 @@
  * 用行而不是栅格，是为了让「标签 → 控件」的对应关系固定，选项多少都不改变排版；
  * 需要独占一行的控件（选项卡片、长输入）传 stacked。
  */
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from './FieldLabelWithHint.vue'
 
 withDefaults(
   defineProps<{

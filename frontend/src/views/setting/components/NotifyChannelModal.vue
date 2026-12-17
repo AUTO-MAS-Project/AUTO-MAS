@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, toRaw, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { createReusableTemplate } from '@vueuse/core'
-import PluginUiMount from '@/components/PluginUiMount.vue'
-import type { PluginUiEditor } from '@/composables/usePluginUiBridge'
+import PluginUiMount from '@/host/PluginUiMount.vue'
+import type { PluginUiEditor } from '@/host/usePluginUiRuntime'
 import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { compatibleWheel, indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
-import { usePluginSettingsDraft } from '@/views/plugins/settings/usePluginSettingsDraft'
+import { usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
 import type { SettingGroupChangeHandler } from '../settingTypes'
 import { useI18n } from 'vue-i18n'
 import type { NotifyChannelOut } from '@/api/models/NotifyChannelOut'
@@ -14,7 +14,7 @@ import { handleExternalLink } from '@/utils/openExternal'
 import { scopeFields, normalizeGroup } from '../notifyChannelView'
 import ClawBinding, { type ClawBindingState } from './ClawBinding.vue'
 import NotifyFieldRenderer from './NotifyFieldRenderer.vue'
-import WebhookManager from '@/components/WebhookManager.vue'
+import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import { channelIcon, channelIconColor } from './notifyChannelIcons'
 
@@ -132,13 +132,26 @@ const editor = computed<PluginUiEditor>(() => ({
     if (!commit || !changes.length) return { ok: true }
     const submitted = draft.snapshot()
     const key = props.channel?.key
+    const beforeWrite = revision.value
+    let ownValues: unknown
     saving.value = true
     try {
-      if (await props.saveGroup('Notify', draft.patch(submitted, changes).Notify!, activation)) {
+      const saved = await props.saveGroup(
+        'Notify',
+        draft.patch(submitted, changes).Notify!,
+        activation,
+        (previous, next) => {
+          if (revision.value === beforeWrite && toRaw(previous) === toRaw(props.values))
+            ownValues = next
+        }
+      )
+      if (saved) {
+        await nextTick()
         if (props.channel?.key === key) {
           draft.commit(submitted, changes)
           draft.reset(savedValues.value, { keepDraft: true })
-          revision.value++
+          if (ownValues === toRaw(props.values) && revision.value === beforeWrite + 1)
+            return { ok: true, readbackRevision: revision.value }
         }
         return { ok: true }
       }

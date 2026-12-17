@@ -15,4 +15,3 @@ export type GeneralUserConfigInput = {
     Info?: (GeneralUserConfig_InfoInput | null);
     Notify?: (GeneralUserConfig_NotifyInput | null);
 };
-

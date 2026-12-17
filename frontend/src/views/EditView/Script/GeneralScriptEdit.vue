@@ -1,11 +1,12 @@
 <template>
   <ScriptEditLayout
     :script-id="scriptId"
+    :script-name="formData.name"
     :loading="pageLoading"
     :header="{ scriptType: 'General', title: t('core.edit.editScript') }"
     :form="{ model: formData, rules }"
     :form-label="t('core.edit.generalScriptConfiguration')"
-    @cancel="handleCancel"
+    @cancel="handleCancel(route.params.id as string)"
   >
     <template #after-doc-actions>
       <GeneralTemplateUpload :script-id="scriptId" :script-name="formData.name" />
@@ -40,11 +41,7 @@
 
     <template #script-config>
       <!-- 基础配置 -->
-      <SectionCard
-        variant="card"
-        :title="t('core.edit.scriptConfiguration')"
-        :icon="SettingOutlined"
-      >
+      <SectionCard variant="plain" :title="t('core.edit.scriptConfiguration')">
         <a-row :gutter="24">
           <a-col :xs="24" :md="12">
             <a-form-item name="scriptPath" :rules="rules.scriptPath">
@@ -236,7 +233,7 @@
         </a-row>
       </SectionCard>
 
-      <SectionCard variant="card" :title="t('core.scheduler.log.title')" :icon="FileTextOutlined">
+      <SectionCard variant="plain" :title="t('core.scheduler.log.title')">
         <a-row :gutter="24">
           <a-col :xs="24" :md="12">
             <a-form-item name="logPath" :rules="rules.logPath">
@@ -390,7 +387,7 @@
     </template>
 
     <template #game-config>
-      <SectionCard variant="card" :title="t('core.edit.gameConfiguration')" :icon="ControlOutlined">
+      <SectionCard variant="plain" :title="t('core.edit.gameConfiguration')">
         <a-row :gutter="24">
           <a-col :xs="24" :md="12">
             <a-form-item>
@@ -497,11 +494,7 @@
 
     <template #run>
       <!-- 运行配置 -->
-      <SectionCard
-        variant="card"
-        :title="t('core.edit.runConfiguration')"
-        :icon="ThunderboltOutlined"
-      >
+      <SectionCard variant="plain" :title="t('core.edit.runConfiguration')">
         <ScriptRunLimitsSection
           v-model:hard-time-limit="generalConfig.Run.HardTimeLimit"
           v-model:daily-limit="generalConfig.Run.ProxyTimesLimit"
@@ -524,9 +517,9 @@
 import { SectionCard, SwitchTile } from '@/components/ui'
 import BoundGamePathField from '@/components/BoundGamePathField.vue'
 
-import PathPickerField from '@/components/PathPickerField.vue'
+import PathPickerField from '@/components/ui/PathPickerField.vue'
 import ScriptRunLimitsSection from './components/ScriptRunLimitsSection.vue'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import GeneralTemplateUpload from './components/GeneralTemplateUpload.vue'
 import { createGeneralScriptDraft } from './generalScriptDraft'
 import { useI18n } from 'vue-i18n'
@@ -534,18 +527,12 @@ import { computed, onMounted, reactive, ref, watch, nextTick } from 'vue'
 import ScriptBasicInfoCard from '@/components/ScriptBasicInfoCard.vue'
 import ScriptEditLayout from '@/components/ScriptEditLayout.vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useScriptEditorReturn } from '@/router/scriptEditorRoutes'
 import { message } from 'ant-design-vue'
 import type { GeneralScriptConfig, ScriptType } from '@/types/script.ts'
 import { useScriptApi } from '@/composables/useScriptApi.ts'
 import { useScriptSaveMutation } from '@/composables/useScriptSaveMutation'
-import {
-  ControlOutlined,
-  DeleteOutlined,
-  FileTextOutlined,
-  QuestionCircleOutlined,
-  SettingOutlined,
-  ThunderboltOutlined,
-} from '@ant-design/icons-vue'
+import { DeleteOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import LogTimestampSelector from '@/components/LogTimestampSelector.vue'
 import LogHookConfig from './components/LogHookConfig.vue'
 import PushLogConfig from './components/PushLogConfig.vue'
@@ -560,6 +547,7 @@ const logger = window.electronAPI.getLogger('通用脚本编辑')
 
 const route = useRoute()
 const router = useRouter()
+const handleCancel = useScriptEditorReturn()
 const scriptId = route.params.id as string
 const { getScript, updateScript, error: scriptApiError } = useScriptApi()
 
@@ -1024,10 +1012,6 @@ const loadScript = async () => {
     // 在 isInitializing 为 true 时被调度并能正确跳过，然后再清除初始化标志
     await nextTick()
   }
-}
-
-const handleCancel = () => {
-  router.push('/scripts')
 }
 
 const handleGameTypeChange = async (gameType: string) => {

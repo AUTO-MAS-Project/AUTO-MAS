@@ -1,58 +1,137 @@
-"""新账号默认值：插件版 MaaEnd 与内置专项一样按「原生 + 不覆写」建号。"""
+"""宿主新建账号时的原生来源与游戏绑定默认值。"""
+
+from typing import Annotated
 
 import pytest
+import pytest_asyncio
+from pydantic import Field
 
+from app.config import (
+    ConfigCollection,
+    ConfigGroup,
+    UiVisibility,
+    collection,
+    config_manager,
+    ui,
+)
 from app.core import Config, Plugin
-from app.models.config import ScriptEntry
-from app.utils import BASE_NATIVE
+from app.models.config import GeneralConfig, ScriptEntry, UserEntry
+from app.models.config.game import GameDeviceEntry, GameEntry
+from app.models.config.game_binding import AccountGameBinding
+from app.task.general.registration import build_config_handler
+from app.utils import BASE_NATIVE, BASE_SHARED
 
 
-class _PluginMaaEndConfig(ScriptEntry):
-    """插件版 MaaEnd 的托管类：只出现在插件登记表里，不在内置名单。"""
+class LegacyUser(UserEntry):
+    class LegacyInfo(ConfigGroup):
+        Base: str = BASE_SHARED
+        IfQuickConfig: bool = True
+
+    Info: LegacyInfo = Field(default_factory=LegacyInfo)
 
 
-class _PluginOkNteConfig(ScriptEntry):
-    """插件版 OkNte 的托管类：只出现在插件登记表里，不在内置名单。"""
+class LegacyScript(ScriptEntry):
+    users: ConfigCollection[LegacyUser] = collection(LegacyUser)
 
 
-class _OtherPluginConfig(ScriptEntry):
-    """别的插件专项：没有列进名单，行为不能跟着变。"""
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("script_key", "expected"),
+    [
+        ("MaaEnd", (BASE_NATIVE, False)),
+        ("OkNte", (BASE_NATIVE, False)),
+        ("Other", (BASE_SHARED, True)),
+    ],
+)
+async def test_legacy_plugin_native_defaults_on_account_creation(
+    monkeypatch, script_key, expected
+):
+    scripts = ConfigCollection.build([LegacyScript])
+    await scripts.activate()
+    script_id = scripts.add(LegacyScript)
+    await scripts.commit()
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setattr(Plugin, "script_classes", lambda: {script_key: LegacyScript})
+    monkeypatch.setattr(Plugin, "script_types", {})
+
+    _, user = await Config.add_user(str(script_id), native_defaults=True)
+    assert (user.Info.Base, user.Info.IfQuickConfig) == expected
 
 
-@pytest.fixture
-def plugin_script_classes(monkeypatch):
-    """按插件登记的脚本键登记假类，模拟已启用插件贡献的 script_classes。"""
-    monkeypatch.setattr(
-        Plugin,
-        "script_classes",
-        lambda: {
-            "MaaEnd": _PluginMaaEndConfig,
-            "OkNte": _PluginOkNteConfig,
-            "Other": _OtherPluginConfig,
-        },
+class HiddenGameUser(UserEntry):
+    game: Annotated[AccountGameBinding, ui(visibility=UiVisibility.HIDE)] = Field(
+        default_factory=AccountGameBinding
     )
 
 
-def test_plugin_maaend_user_defaults_are_native(plugin_script_classes):
-    """插件版 MaaEnd 也按原生来源、不覆写常规配置；认的是名单里的 "MaaEnd" 键。"""
-    assert Config._native_user_defaults(_PluginMaaEndConfig()) == {
-        "Info": {"Base": BASE_NATIVE, "IfQuickConfig": False}
-    }
+class HiddenGameScript(ScriptEntry):
+    users: ConfigCollection[HiddenGameUser] = collection(HiddenGameUser)
 
 
-def test_plugin_oknte_user_defaults_are_native(plugin_script_classes):
-    """插件版 OkNte 也按原生来源、不覆写常规配置；认的是名单里的 "OkNte" 键。"""
-    assert Config._native_user_defaults(_PluginOkNteConfig()) == {
-        "Info": {"Base": BASE_NATIVE, "IfQuickConfig": False}
-    }
+@pytest_asyncio.fixture
+async def game_host(monkeypatch):
+    games = ConfigCollection.build(GameEntry)
+    monkeypatch.setitem(config_manager._collections, "games", games)
+    await games.activate()
+    first = games.add(GameEntry)
+    second = games.add(GameEntry)
+    await games.commit()
+    scripts = ConfigCollection.build([LegacyScript, HiddenGameScript, GeneralConfig])
+    await scripts.activate()
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setattr(
+        Config, "_script_config_handlers", {GeneralConfig: build_config_handler()}
+    )
+    monkeypatch.setattr(Plugin, "script_classes", lambda: {"OkNte": LegacyScript})
+    monkeypatch.setattr(Plugin, "script_types", {})
+    return scripts, games[first], second
 
 
-def test_other_plugin_script_keeps_model_defaults(plugin_script_classes):
-    """名单外的插件专项不放行，返回 None 交给配置模型自己的缺省值。"""
-    assert Config._native_user_defaults(_OtherPluginConfig()) is None
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native_defaults", [False, True])
+async def test_add_user_inherits_game_without_device(game_host, native_defaults):
+    scripts, game, _ = game_host
+    device_id = game.devices.add(GameDeviceEntry)
+    await game.devices.commit()
+    uid = scripts.add(
+        LegacyScript,
+        payload={"game": {"game_id": str(game.uid), "device_id": str(device_id)}},
+    )
+    await scripts.commit()
+
+    _, user = await Config.add_user(str(uid), native_defaults=native_defaults)
+    assert (user.game.game_id, user.game.device_id) == ("@parent", "-")
 
 
-def test_missing_maaend_plugin_keeps_model_defaults(monkeypatch):
-    """MaaEnd 插件没启用时名单里没有这个键：返回 None，不是抛错。"""
-    monkeypatch.setattr(Plugin, "script_classes", lambda: {})
-    assert Config._native_user_defaults(_PluginMaaEndConfig()) is None
+@pytest.mark.asyncio
+@pytest.mark.parametrize("script_type", [LegacyScript, HiddenGameScript, GeneralConfig])
+async def test_add_user_skips_missing_or_hidden_game(game_host, script_type):
+    scripts, game, _ = game_host
+    uid = scripts.add(script_type)
+    await scripts.commit()
+    script = scripts[uid]
+    if script_type is not LegacyScript:
+        script.game.game_id = game.uid
+        await script.commit()
+        assert script.game.game_id == game.uid
+
+    _, user = await Config.add_user(str(uid))
+    assert user.game.game_id == "-"
+
+
+@pytest.mark.asyncio
+async def test_add_user_preserves_explicit_game_and_existing_account(game_host):
+    scripts, first, second = game_host
+    uid = scripts.add(LegacyScript, payload={"game": {"game_id": str(first.uid)}})
+    await scripts.commit()
+
+    user_id, user = await Config.add_user(str(uid), payload={"game": {"game_id": "-"}})
+    assert user.game.game_id == "-"
+    existing_id, existing = await Config.add_user(str(uid), first_only=True)
+    assert existing_id == user_id
+    assert existing.game.game_id == "-"
+
+    _, independent = await Config.add_user(
+        str(uid), payload={"game": {"game_id": str(second)}}
+    )
+    assert independent.game.game_id == second

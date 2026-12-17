@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "handoffProtocol": 1,
+  "fixtureCount": 6,
+  "files": [
+    {
+      "file": "interrupted-handoff.json",
+      "sizeBytes": 24357,
+      "sha256": "64ac97e2e46572782482bebb1bfa1b05ba1268442e508bdb126eca28e8ea229d"
+    },
+    {
+      "file": "native.uv.lock",
+      "sizeBytes": 1248,
+      "sha256": "5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec"
+    },
+    {
+      "file": "online-batch-success.json",
+      "sizeBytes": 5820,
+      "sha256": "9a11244f65948f026e5ddfc4593a627cf0c55fabb2c58a737f68e00b5bc66cd4"
+    },
+    {
+      "file": "query-incomplete.json",
+      "sizeBytes": 3269,
+      "sha256": "2b191c6bc06444f4e80f80d887f77aa970297981ce82c7638034763f527f1bfa"
+    },
+    {
+      "file": "startup-handoff-success.json",
+      "sizeBytes": 5945,
+      "sha256": "c153f18bab2fad737cdcfc34017e1d17959f4dd966a4ce29bb753ea36799f836"
+    },
+    {
+      "file": "unsolvable.json",
+      "sizeBytes": 3425,
+      "sha256": "fb56274dd3960951f8b409ef20dfca2dd23fa77497ca5f0cb05ac994995caadb"
+    }
+  ]
+}

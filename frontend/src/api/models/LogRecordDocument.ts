@@ -8,4 +8,3 @@ export type LogRecordDocument = {
     ui?: (LogRecord_ui | null);
     info?: (LogRecord_info | null);
 };
-

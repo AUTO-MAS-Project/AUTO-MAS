@@ -1,12 +1,17 @@
 import { useQueryClient } from '@tanstack/vue-query'
-import { Service, type ActiveTriggerField } from '@/api'
+import { useI18n } from 'vue-i18n'
+import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
+import { Service, type ConfigUpdateOut } from '@/api'
 import { beginAnalyticsOperation } from '@/utils/analytics'
+import { runGameOperation } from '@/services/gameOperations'
 import type { AnalyticsEventProps } from '@/types/analytics'
-import type { GameRow } from '@/types/games'
-import { ACTIVE_TRIGGERS_QUERY_KEY } from './useActiveTriggers'
+import type { GameRow, GameOperation } from '@/types/games'
+import { waitForBackgroundTask } from '@/services/backgroundTasks'
 import { checkedGameResponse, gameAdapter, GAMES_QUERY_KEY } from './useGamesApi'
 
+type TriggerOptions = { panel?: PluginUiActivation }
 type Operation = AnalyticsEventProps['game_operation_result']['operation']
+// 遥测仅允许既有枚举。插件自定义字段统一记为 unknown，不上传原始名称。
 const knownOperations = new Set<string>([
   'open',
   'close',
@@ -27,71 +32,80 @@ const knownOperations = new Set<string>([
 /** 提交配置触发器命令并观察后端记录的终态。 */
 export function useGameTriggers() {
   const client = useQueryClient()
-  const refresh = () =>
-    Promise.all([
-      client.invalidateQueries({ queryKey: ACTIVE_TRIGGERS_QUERY_KEY }),
-      client.invalidateQueries({ queryKey: GAMES_QUERY_KEY }),
-    ])
-  async function run(row: GameRow, uid: string, field: string): Promise<void> {
+  const { t } = useI18n()
+  const refresh = () => client.invalidateQueries({ queryKey: GAMES_QUERY_KEY })
+
+  function submit(
+    gameId: string,
+    uid: string,
+    group: string,
+    field: string,
+    value: boolean,
+    panel?: PluginUiActivation
+  ) {
+    const data = { [group]: { [field]: value } }
+    if (uid === gameId) {
+      const body = { gameId, data }
+      return panel
+        ? pluginUiPost<ConfigUpdateOut>('/api/games/update', body, panel)
+        : Service.updateGameApiGamesUpdatePost(body)
+    }
+    const body = { gameId, deviceId: uid, data }
+    return panel
+      ? pluginUiPost<ConfigUpdateOut>('/api/games/device/update', body, panel)
+      : Service.updateGameDeviceApiGamesDeviceUpdatePost(body)
+  }
+
+  async function run(
+    row: GameRow,
+    uid: string,
+    field: string,
+    manual: boolean,
+    { panel }: TriggerOptions = {}
+  ): Promise<'success' | 'cancelled'> {
     const adapter = gameAdapter(row.type.type)
     const operation = (knownOperations.has(field) ? field : 'unknown') as Operation
-    const accepted = beginAnalyticsOperation('game_operation_result')
-    const observed = beginAnalyticsOperation('game_operation_observed_finished')
+    const accepted = manual ? beginAnalyticsOperation('game_operation_result') : null
+    const observed = manual ? beginAnalyticsOperation('game_operation_observed_finished') : null
     try {
-      const response = await Service.writeConfigTriggerApiConfigTriggersWritePost({
-        configUid: uid,
-        group: 'action',
-        field,
-        value: true,
-      })
-      accepted.finish({
+      const response = await submit(row.uid, uid, 'action', field, true, panel)
+      accepted?.finish({
         adapter,
         operation,
         outcome: response.code === 200 ? 'accepted' : 'rejected',
       })
       checkedGameResponse(response)
-      if (!response.data) throw new Error('Operation record is missing')
-      const taskId = response.data
-      void refresh()
-      while (true) {
-        const result = checkedGameResponse(
-          await Service.getConfigTriggerResultApiConfigTriggersResultPost({ taskId })
-        ).data
-        if (!result) throw new Error('Trigger result is unavailable')
-        const { state, errorCode } = result
-        if (state !== 'running' && state !== 'cancelling') {
-          observed.finish({
-            adapter,
-            operation,
-            outcome:
-              state === 'succeeded' ? 'success' : state === 'cancelled' ? 'cancelled' : 'failure',
-          })
-          if (state === 'failed' || state === 'timed_out')
-            throw new Error(errorCode || 'Trigger failed')
-          return
-        }
-        await new Promise(resolve => setTimeout(resolve, 600))
+      if (manual) void refresh()
+      const result = await waitForBackgroundTask(response.triggerTasks?.[`action.${field}`])
+      if (!result) throw new Error(t('core.plugins.outcomeUnknown'))
+      const { state, errorCode, message } = result
+      const outcome =
+        state === 'succeeded' ? 'success' : state === 'cancelled' ? 'cancelled' : 'failure'
+      observed?.finish({ adapter, operation, outcome })
+      if (outcome === 'failure') {
+        const fallback =
+          field === 'close'
+            ? t('core.games.closeUnconfirmed')
+            : errorCode || t('core.plugins.actionFailed')
+        throw new Error(message?.trim() || fallback)
       }
+      return outcome
     } catch (error) {
-      accepted.finish({ adapter, operation, outcome: 'unknown' })
-      observed.finish({ adapter, operation, outcome: 'unknown' })
+      accepted?.finish({ adapter, operation, outcome: 'unknown' })
+      observed?.finish({ adapter, operation, outcome: 'unknown' })
       throw error
     } finally {
       await refresh()
     }
   }
   return {
-    run,
-    async cancel({ configUid, group, field }: ActiveTriggerField) {
+    run: (row: GameRow, uid: string, field: string, options?: TriggerOptions) =>
+      runGameOperation(row.uid, () => run(row, uid, field, true, options)),
+    refreshAutomatically: (row: GameRow) => run(row, row.uid, 'refresh', false),
+    refreshSnapshot: refresh,
+    async cancel({ gameId, configUid, group, field }: GameOperation) {
       try {
-        checkedGameResponse(
-          await Service.writeConfigTriggerApiConfigTriggersWritePost({
-            configUid,
-            group,
-            field,
-            value: false,
-          })
-        )
+        checkedGameResponse(await submit(gameId, configUid, group, field, false))
       } finally {
         await refresh()
       }

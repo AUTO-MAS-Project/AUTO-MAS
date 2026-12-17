@@ -17,6 +17,7 @@
     "build:main": "tsc -p tsconfig.electron.json && node scripts/build-startup-probe.cjs",
     "build": "vp build && yarn build:main && electron-builder --publish never",
     "web": "vp dev",
+    "build:remote": "cross-env VITE_AUTO_MAS_REMOTE_WEB=1 vp build --outDir dist-remote",
     "release": "vp build && yarn build:main && electron-builder --win --publish always",
     "release:full": "vp build && yarn build:main && electron-builder --win --publish always --config build-json/electron-builder-full.json",
     "release:lite": "vp build && yarn build:main && electron-builder --win --publish always --config build-json/electron-builder-lite.json",
@@ -27,7 +28,7 @@
     "format": "vp fmt . --write",
     "format:check": "vp fmt . --check",
     "typecheck": "vue-tsc -p tsconfig.app.json --noEmit",
-    "openapi": "openapi --input http://127.0.0.1:36164/openapi.json --output ./src/api --client axios && node scripts/postprocess-openapi.mjs",
+    "openapi": "node scripts/generate-openapi.mjs && node scripts/postprocess-openapi.mjs",
     "test": "vp test run",
     "e2e": "node e2e/run.mjs",
     "e2e:init": "node e2e/run.mjs --grep @init",
@@ -43,8 +44,10 @@
     "e2e:real:all": "node e2e/real-batch.mjs",
     "e2e:ui": "node e2e/run.mjs --ui",
     "e2e:report": "playwright show-report playwright-report/browser",
+    "e2e:plugins:check": "node --test e2e/plugin-acceptance.check.mjs",
     "e2e:check": "node --test e2e/harness.check.mjs && tsc -p tsconfig.e2e.json",
     "audit:baseline": "node scripts/audit-baseline.mjs",
+    "audit:i18n:plugins": "node scripts/i18n-audit.mjs --plugins",
     "audit:i18n": "node scripts/i18n-audit.mjs",
     "audit:unused": "knip --no-progress",
     "audit:duplicates": "jscpd src electron"
@@ -87,6 +90,10 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "electron/resources/worktree-profile-isolation.json",
+        "to": "worktree-profile-isolation.json"
       }
     ],
     "win": {
@@ -105,7 +112,8 @@
     "pinyin-pro": "^3.29.5",
     "smol-toml": "^1.9.1",
     "yaml": "2.8.1",
-    "yauzl": "^3.4.0"
+    "yauzl": "^3.4.0",
+    "yazl": "3.3.1"
   },
   "devDependencies": {
     "@ant-design/icons-vue": "^7.0.1",
@@ -120,6 +128,7 @@
     "@types/qrcode": "1.5.5",
     "@types/three": "^0",
     "@types/yauzl": "^3.4.0",
+    "@types/yazl": "3.3.1",
     "@vitejs/plugin-vue": "^6.0.1",
     "@vue/devtools-core": "8.2.1",
     "@vue/tsconfig": "^0.7.0",

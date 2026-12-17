@@ -36,13 +36,21 @@ const diagnosticGroups = computed(() => {
   const isAccountCheck = (code: string) =>
     code.startsWith('account_source_') ||
     code.startsWith('microsoft_internet_') ||
-    code === 'hello_only'
+    code === 'hello_only' ||
+    code === 'limit_blank_password' ||
+    code === 'credssp_ready'
   return [
     {
       title: 'environmentSection',
       items: checks.filter(check => !check.ok && !isAccountCheck(check.code)),
     },
-    { title: 'accountSection', items: checks.filter(check => isAccountCheck(check.code)) },
+    {
+      title: 'accountSection',
+      items: checks.filter(
+        check =>
+          isAccountCheck(check.code) && (check.code.startsWith('account_source_') || !check.ok)
+      ),
+    },
   ].filter(group => group.items.length)
 })
 
@@ -67,14 +75,6 @@ async function repairEnvironment() {
   }
   emit('repair-finished', code)
 }
-
-async function exportLogs() {
-  try {
-    await api?.desktopSessionExportLogs?.()
-  } catch {
-    message.error(t('bootstrap.desktopSession.exportLogsFailed'))
-  }
-}
 </script>
 
 <template>
@@ -98,16 +98,6 @@ async function exportLogs() {
       show-icon
       :message="t('bootstrap.desktopSession.recheckHint')"
     />
-    <a-button
-      v-if="
-        snapshot?.code === 'environment_recheck_failed' ||
-        snapshot?.code === 'environment_restore_failed' ||
-        snapshot?.code === 'environment_repair_failed'
-      "
-      @click="exportLogs"
-    >
-      {{ t('bootstrap.desktopSession.exportLogs') }}
-    </a-button>
     <template v-if="!checking">
       <a-flex v-for="group in diagnosticGroups" :key="group.title" vertical gap="small">
         <a-typography-text strong>{{

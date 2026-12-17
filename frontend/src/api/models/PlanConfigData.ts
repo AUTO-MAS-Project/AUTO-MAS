@@ -3,10 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { MaaEndPlanConfig } from './MaaEndPlanConfig';
-import type { MaaPlanConfig } from './MaaPlanConfig';
-import type { MSSPlanConfig } from './MSSPlanConfig';
 import type { OkNtePlanConfig } from './OkNtePlanConfig';
-import type { OkwwPlanConfig } from './OkwwPlanConfig';
+import type { PlanEntry } from './PlanEntry';
 import type { UniversalPlanConfig } from './UniversalPlanConfig';
-export type PlanConfigData = (MaaEndPlanConfig | UniversalPlanConfig | OkNtePlanConfig | MaaPlanConfig | MSSPlanConfig | OkwwPlanConfig);
-
+export type PlanConfigData = (MaaEndPlanConfig | UniversalPlanConfig | OkNtePlanConfig | PlanEntry);

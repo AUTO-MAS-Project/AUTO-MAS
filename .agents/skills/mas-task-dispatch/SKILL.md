@@ -12,4 +12,9 @@ description: "Use when changing task acceptance, runtime trees, L1–L4 dispatch
 - 子执行层使用 `await self.spawn(child)` 在同一 Task 执行。已启动任务通过 `await task.stop()` 等待唯一收尾，等待超时不能证明停止。应用独立后台任务归 `BackgroundTaskManager`。
 - `main_task` 与受保护的 `final_task` 各在自己的 Task 提交各自暂存。收尾只写变动字段，失败时也释放本层锁。`on_crash` 记录原失败并保护自身不抛新异常。
 
+## 插件环境变更（目标设计）
+
+- 用户确认在线批次或整包升级后立即停止接单。按用户选择等待在途任务自然结束，或调用既有取消入口并等待收尾，候选准备可并行。用户取消、整包安装包下载失败或候选准备失败时，若旧后端仍可安全提供服务则恢复接单。已经开始停机或换入时，先核实恢复结果再恢复接单。见 [在线插件批次](../../../docs/plugin/environment-changes.md#在线插件批次)。
+- 区分正常退出、普通重启和更新重启；有意更新重启不重复触发启动队列，积压定时触发按现有规则去重。
+
 要求树、资源锁与电源倒计时见 [调度框架](references/scheduler-framework.md)。从 `app/core/task_manager.py`、`app/task/lifecycle.py` 追踪实际入口，复用 `tests/core/test_task_tree_dispatch.py` 验证派发。

@@ -3,6 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { OptionHint } from './OptionHint';
+import type { OptionValue } from './OptionValue';
 import type { PathKind } from './PathKind';
 import type { TriggerUiState } from './TriggerUiState';
 /**
@@ -15,6 +16,7 @@ export type ComponentHint = {
     secret?: boolean;
     editable?: boolean;
     state?: TriggerUiState;
+    cancellable?: boolean;
     masked?: boolean;
     format?: (string | null);
     path_kind?: (PathKind | null);
@@ -23,6 +25,7 @@ export type ComponentHint = {
     min?: (number | null);
     max?: (number | null);
     precision?: number;
+    span?: number;
     step?: number;
     options?: (Array<OptionHint> | null);
     multiple?: boolean;
@@ -34,5 +37,5 @@ export type ComponentHint = {
     plan_type?: string;
     deps?: (Array<string> | null);
     widget?: (string | null);
+    show_when?: Record<string, Array<OptionValue>>;
 };
-

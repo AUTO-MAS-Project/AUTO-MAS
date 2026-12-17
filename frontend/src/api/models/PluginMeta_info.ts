@@ -64,4 +64,3 @@ export type PluginMeta_info = {
      */
     readonly install?: (string | null);
 };
-

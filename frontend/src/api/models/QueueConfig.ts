@@ -10,4 +10,3 @@ export type QueueConfig = {
     Info?: (QueueConfig_Info | null);
     Cycle?: (QueueConfig_Cycle | null);
 };
-

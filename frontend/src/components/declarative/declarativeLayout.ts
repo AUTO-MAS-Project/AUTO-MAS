@@ -1,5 +1,7 @@
+import { triggerBusy } from '@/services/backgroundTasks'
 import type { ConfigEntry_ui, UiSection, UiStep } from '@/api'
-import { computed, reactive, ref, watch, type ComputedRef } from 'vue'
+import { computed, reactive, ref, watch, type ComputedRef, type InjectionKey } from 'vue'
+import type DeclarativeControl from './DeclarativeControl.vue'
 import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
 import type { DeclarativeTableHint } from './DeclarativeTable.vue'
 
@@ -7,6 +9,27 @@ export const declarativeGroups = (ui?: ConfigEntry_ui | null) =>
   Object.entries(ui?.hints ?? {}).flatMap(([name, hints]) =>
     Array.isArray(hints) && hints.length ? [{ name, hints }] : []
   )
+
+/** 按编辑稿实时求 `show_when`，未命中的字段与整组一起隐藏；已受理的动作保持可见。 */
+export function visibleGroups(
+  groups: ReturnType<typeof declarativeGroups>,
+  values: Record<string, Record<string, unknown>>
+) {
+  return groups.flatMap(({ name, hints }) => {
+    const visible = hints.filter(hint => {
+      if (triggerBusy(hint)) return true
+      const rule = hint.show_when
+      if (!rule) return true
+      return Object.entries(rule).every(([path, allowed]) => {
+        const [group, field] = path.split('.')
+        const current = values[group]?.[field]
+        // 按原类型比较：数字 1 与文字 "1" 是不同选项
+        return allowed.some(value => value === current)
+      })
+    })
+    return visible.length ? [{ name, hints: visible }] : []
+  })
+}
 
 /** 接口按组分列，表单按组分行，再由表格组件应用 transpose。 */
 export const declarativeTables = (ui?: ConfigEntry_ui | null) =>
@@ -28,13 +51,25 @@ export function declarativeValues(
   )
 }
 
-export function isWideField(hint: DeclarativeHint) {
-  return (
-    hint.component === 'path' ||
+const FIELD_SPANS: Record<string, number> = {
+  button: 6,
+  switch: 6,
+  select: 8,
+  'ref-select': 8,
+  number: 8,
+  segmented: 8,
+}
+
+/** 24 格仅布局配置项，优先使用后端列宽声明，省略时使用控件宽度预设。 */
+export function configurationFieldSpan(hint: DeclarativeHint): number {
+  if (hint.span !== undefined) return hint.span
+  if (
     hint.component === 'textarea' ||
     hint.widget === 'textarea' ||
     (hint.multiple && hint.ordered)
   )
+    return 24
+  return FIELD_SPANS[hint.widget === 'segmented' ? 'segmented' : (hint.component ?? 'input')] ?? 12
 }
 
 /** 按显示坐标取列。转置后同一列可能混合多种控件，此时留给表格自适应。 */
@@ -56,13 +91,44 @@ export function tableColumnTypes(
 }
 
 type LayoutGroup = { name: string; hints: DeclarativeHint[] }
+
+export const groupEnable = (group: LayoutGroup) =>
+  group.hints.find(hint => hint.field === 'enabled')
+
+export function groupFieldRows(group: LayoutGroup): DeclarativeHint[][] {
+  const hints = group.hints.filter(hint => hint !== groupEnable(group))
+  if (group.name !== 'notify') return [hints]
+  const channels = ['if_send_mail', 'to_address', 'if_server_chan', 'server_chan_key']
+  return [
+    hints.filter(hint => !channels.includes(hint.field ?? '')),
+    ...[
+      ['if_send_mail', 'to_address'],
+      ['if_server_chan', 'server_chan_key'],
+    ].map(row => row.flatMap(field => hints.filter(hint => hint.field === field))),
+  ].filter(row => row.length)
+}
+
 type FieldLocation = { group: string; field: string }
 type CardContent =
   | { table: DeclarativeTableHint; columnTypes: Record<string, string> }
   | { group: LayoutGroup }
 
-const isAction = (hint: DeclarativeHint | undefined) =>
-  hint?.component === 'button' || hint?.component === 'dropdown-button'
+const isAction = (hint: DeclarativeHint | undefined) => hint?.component === 'button'
+
+export type PageActionPosition = '@header' | '@config_source'
+type PageAction = {
+  position: PageActionPosition
+  key: string
+  control: InstanceType<typeof DeclarativeControl>['$props']
+  run: () => void
+}
+
+export const pageActionsKey: InjectionKey<ComputedRef<PageAction[]>> = Symbol('configPageActions')
+
+export const isPageAction = (
+  hint: DeclarativeHint
+): hint is DeclarativeHint & { action_ref: PageActionPosition } =>
+  isAction(hint) && (hint.action_ref === '@header' || hint.action_ref === '@config_source')
 
 export function resolveActionOwner(
   groups: LayoutGroup[],
@@ -94,6 +160,10 @@ export function declarativeLayout(
   const referenced = new Set<string>()
   for (const [key, target] of fields) {
     if (!target.hint.field || !isAction(target.hint)) continue
+    if (isPageAction(target.hint)) {
+      referenced.add(key)
+      continue
+    }
     const owner = resolveActionOwner(groups, target.group, target.hint.field)
     if (!owner) continue
     actions.set(`${owner.group}.${owner.field}`, target)

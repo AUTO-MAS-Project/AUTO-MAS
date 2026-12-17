@@ -8,4 +8,3 @@ export type SettingMirrorCdkIn = {
      */
     cdk: string;
 };
-

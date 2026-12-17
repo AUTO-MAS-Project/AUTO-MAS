@@ -26,7 +26,6 @@ import LogHighlightSettings from '@/components/LogHighlightSettings.vue'
 import MascotSettings from './components/MascotSettings.vue'
 import CustomBackgroundSettings from './components/CustomBackgroundSettings.vue'
 import CursorSizeSetting from './components/CursorSizeSetting.vue'
-import PressSoundSettings from './components/PressSoundSettings.vue'
 import StartupWindowSettings from './components/StartupWindowSettings.vue'
 
 interface TabBasicProps {
@@ -253,8 +252,6 @@ const handleLocaleChange = (value: unknown): void => {
     <CustomBackgroundSettings />
 
     <MascotSettings />
-
-    <PressSoundSettings />
 
     <SectionCard :title="t('core.setting.basic.cursorSection')" :icon="AimOutlined">
       <SettingRow

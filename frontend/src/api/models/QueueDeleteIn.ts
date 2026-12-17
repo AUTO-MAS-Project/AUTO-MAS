@@ -8,4 +8,3 @@ export type QueueDeleteIn = {
      */
     queueId: string;
 };
-

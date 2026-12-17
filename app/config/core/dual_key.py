@@ -13,7 +13,7 @@ from pydantic_core.core_schema import SerializerFunctionWrapHandler
 from ..errors import DeletedNodeError
 from ..fields import UiVisibility, ui
 from ..fields.hints import migrate_legacy_fields, omit_masked_placeholders
-from ..signals import CollectionChangeEvent
+from ..signals import CollectionAddArguments, CollectionChangeEvent
 from .collection import CollectionOrderItem, ConfigCollection
 from .entry import ConfigEntry
 from .group import ConfigGroup
@@ -39,10 +39,17 @@ class DualKeyEntry(ConfigEntry):
 
     def _stage(self, op: StagedOp) -> None:
         if op.kind == StageKind.FIELD_SET and (op.group, op.field) == ("info", "index"):
-            if self.activation_state != NodeState.INITIALIZING:
-                raise AttributeError("info.index 仅允许在初始化时赋值")
-            _index_adapter.validate_python(op.value)
+            self._check_index(op.value)
+        elif op.kind == StageKind.FIELD_PATCH and op.payload:
+            info = op.payload.get("info", {})
+            if "index" in info:
+                self._check_index(info["index"])
         super()._stage(op)
+
+    def _check_index(self, value: object) -> None:
+        if self.activation_state != NodeState.INITIALIZING:
+            raise AttributeError("info.index 仅允许在初始化时赋值")
+        _index_adapter.validate_python(value)
 
     async def _activate_from_payload(
         self, payload: dict[str, Any], *, regenerate_uuids: bool = False
@@ -162,7 +169,11 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
         uid: UUID | str | None = None,
         payload: dict[str, Any] | None = None,
         regenerate_uuids: bool = False,
+        source_uid: UUID | None = None,
     ) -> UUID:
+        arguments = CollectionAddArguments(
+            entry_type, uid, deepcopy(payload), regenerate_uuids, source_uid
+        )
         resolved = (
             self.effective._entry_types[entry_type]
             if isinstance(entry_type, str)
@@ -189,12 +200,7 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
                     raise ValueError("该 index 已绑定其他 UUID")
                 uid = known_uid
                 break
-        return super().add(
-            resolved,
-            uid=uid,
-            payload=initial,
-            regenerate_uuids=regenerate_uuids,
-        )
+        return self._stage_add(resolved, uid, initial, arguments)
 
     def remove(self, uid: UUID | str) -> None:
         super().remove(self[uid].uid)

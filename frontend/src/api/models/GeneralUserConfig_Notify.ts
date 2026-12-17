@@ -28,4 +28,3 @@ export type GeneralUserConfig_Notify = {
      */
     ToAddress?: (string | null);
 };
-

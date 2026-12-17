@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from app.core.background_tasks import BackgroundTaskGroup
     from app.models.config import PluginConfig, PluginRecord
     from app.plugin.services import ServiceResolver
+    from app.plugin.ws_relay import PluginWsRelay
 
 
 class BasePlugin:
@@ -31,9 +32,10 @@ class BasePlugin:
     ) -> None:
         # 仅 enable 时由 Manager 构造注入；load 阶段不建实例。
         # record 只存弱引用，避免与 PluginRecord._plugin 形成不可回收环。
-        """绑定插件配置和注册记录的弱引用，预留启用阶段由宿主分配的背景任务组。"""
+        """绑定插件配置和注册记录的弱引用，预留启用阶段由宿主分配的能力。"""
         self.config = config
         self._background_tasks: BackgroundTaskGroup | None = None
+        self._ws_relay: PluginWsRelay | None = None
         self._record_ref: weakref.ReferenceType[PluginRecord] | None = (
             weakref.ref(record) if record is not None else None
         )
@@ -52,6 +54,17 @@ class BasePlugin:
         if self._background_tasks is None:
             raise RuntimeError("插件未绑定背景任务组")
         return self._background_tasks
+
+    def bind_ws_relay(self, relay: PluginWsRelay) -> None:
+        """绑定宿主为当前插件提供的消息中继。"""
+        self._ws_relay = relay
+
+    @property
+    def ws_relay(self) -> PluginWsRelay:
+        """取得宿主为当前插件分配的 WebSocket 转接入口。"""
+        if self._ws_relay is None:
+            raise RuntimeError("插件未绑定 WebSocket 转接入口")
+        return self._ws_relay
 
     @property
     def record(self) -> PluginRecord:

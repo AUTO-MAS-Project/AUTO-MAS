@@ -9,6 +9,7 @@ export const applicationEnvironment: ApplicationEnvironment =
       : 'production'
 
 export const isDevelopmentEnvironment = applicationEnvironment === 'development'
+export const isRemoteWeb = import.meta.env.VITE_AUTO_MAS_REMOTE_WEB === '1'
 
 /** 浏览器预览连接独立后端，不拥有其进程生命周期。 */
 export function isBrowserDevelopment(): boolean {
@@ -21,5 +22,5 @@ export function isBrowserDevelopment(): boolean {
 
 /** 浏览器和桌面只连接入口均不管理外部后端的进程。 */
 export function managesBackendProcess(): boolean {
-  return !isBrowserDevelopment() && window.backendOwnership !== 'external'
+  return !isRemoteWeb && !isBrowserDevelopment() && window.backendOwnership !== 'external'
 }

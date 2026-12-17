@@ -29,7 +29,7 @@
         <div class="header-cell index-cell">{{ t('core.queue.item.colIndex') }}</div>
         <div class="header-cell status-cell">{{ t('core.queue.time.colStatus') }}</div>
         <div class="header-cell days-cell">{{ t('core.queue.time.colDays') }}</div>
-        <div class="header-cell time-cell">{{ t('core.queue.time.colTime') }}</div>
+        <div class="header-cell time-cell">{{ t('core.queue.time.colTime') }}{{ zoneNote }}</div>
         <div class="header-cell actions-cell">{{ t('core.queue.item.colActions') }}</div>
       </template>
 
@@ -53,7 +53,12 @@
               queued(record.id, () => updateTimeSetDays(record))
             }
           "
-          @time="value => queued(record.id, () => updateTimeSetTime(record, value))"
+          @time="
+            value => {
+              const offset = record.timeOffset
+              queued(record.id, () => updateTimeSetTime(record, value, offset))
+            }
+          "
           @remove="deleteTimeSet(record.id)"
         />
       </template>
@@ -70,9 +75,10 @@ import { useI18n } from 'vue-i18n'
 import { computed, ref, nextTick, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { PlusOutlined } from '@ant-design/icons-vue'
-import dayjs, { type Dayjs } from 'dayjs'
+import type { Dayjs } from 'dayjs'
+import { displayUtcOffset } from '@/utils/hostTime'
 import { Service } from '@/composables/useTimeSetApi'
-import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
+import { useHostTimeRows } from '../useHostTimeRows'
 import { useInPlaceSaves } from '../useInPlaceSaves'
 
 const { t } = useI18n()
@@ -109,12 +115,6 @@ const looksDisabled = computed(() => props.disabled || props.dimmed)
 const loading = ref(false)
 const isDraggingTimeSet = ref(false)
 
-// 时间处理工具函数
-const timeOffset = dayjs().utcOffset()
-const parseTimeString = (value: string) => parseConfigTime(value, timeOffset)
-const formatTimeValue = (value: Dayjs | string, original: string) =>
-  serializeConfigTime(value, original, timeOffset)
-
 // 星期排序工具函数
 type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday'
 
@@ -134,14 +134,18 @@ const sortDays = (days: string[]): DayOfWeek[] => {
 // 计算属性 - 使用props传入的数据
 const timeSets = ref([...props.timeSets])
 
-// 处理时间数据，为每个项添加timeValue字段用于时间选择器
-const processTimeSets = (rawTimeSets: any[]) => {
-  return rawTimeSets.map(item => ({
-    ...item,
-    timeValue: parseTimeString(item.time),
-    days: sortDays(item.days || []),
-  }))
-}
+// 定时项按主机时钟显示与保存（见 useHostTimeRows）
+const {
+  zoneNote,
+  parseTime: parseTimeString,
+  formatTime: formatTimeValue,
+  withHostTime,
+  renderTime,
+} = useHostTimeRows(timeSets, () => isDraggingTimeSet.value)
+
+// 处理时间数据，为每个项添加选择器用的 timeValue 并排序星期
+const processTimeSets = (rawTimeSets: any[]) =>
+  rawTimeSets.map(item => ({ ...withHostTime(item), days: sortDays(item.days || []) }))
 
 // 监听props变化；就地保存没结束时不整表替换（见 useInPlaceSaves）
 const syncFromProps = () => {
@@ -188,23 +192,25 @@ const addTimeSet = async () => {
 
 // 更新定时项时间
 const updateTimeSetTime = async (
-  timeSet: { id: string; time: string; timeValue?: Dayjs },
-  value: Dayjs | string | null
+  timeSet: { id: string; time: string; timeValue?: Dayjs; timeOffset?: number },
+  value: Dayjs | string | null,
+  // 用户改动时这一行所用的显示偏移；之后偏移变了也按改动时看到的钟点保存
+  offset = timeSet.timeOffset ?? displayUtcOffset()
 ) => {
   if (readOnly.value) return
   try {
     // 清空表示显示日期的午夜；控件的 null 不写入页面状态或配置请求。
     const timeValue =
       value === null
-        ? parseTimeString(timeSet.time)?.startOf('day')
+        ? parseTimeString(timeSet.time, offset)?.startOf('day')
         : typeof value === 'string'
-          ? parseTimeString(value)
+          ? parseTimeString(value, offset)
           : value
     if (!timeValue?.isValid()) throw new Error(t('core.queue.time.selectTime'))
 
     // 普通编辑保留原小数秒，清空时归零；提交携带控件的显示偏移。
     const originalTime = value === null ? timeSet.time.replace(/\.\d+/, '') : timeSet.time
-    const timeString = formatTimeValue(timeValue, originalTime)
+    const timeString = formatTimeValue(timeValue, originalTime, offset)
     timeSet.timeValue = timeValue
 
     const queueId = props.queueId
@@ -221,6 +227,7 @@ const updateTimeSetTime = async (
     if (response.code === 200) {
       // 更新本地显示的时间
       timeSet.time = timeString
+      renderTime(timeSet)
       props.onSaved?.(queueId, timeSet.id, { time: timeString })
     } else {
       message.error(
@@ -229,14 +236,14 @@ const updateTimeSetTime = async (
         })
       )
       // 回滚时间值
-      timeSet.timeValue = parseTimeString(timeSet.time)
+      renderTime(timeSet)
     }
   } catch (error: any) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`更新时间失败: ${errorMsg}`)
     message.error(t('core.queue.toast.updateTimeFailed', { error: errorMsg }))
     // 回滚时间值
-    timeSet.timeValue = parseTimeString(timeSet.time)
+    renderTime(timeSet)
   }
 }
 

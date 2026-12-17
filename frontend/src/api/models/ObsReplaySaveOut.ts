@@ -17,4 +17,3 @@ export type ObsReplaySaveOut = {
     message?: string;
     capture_path?: (string | null);
 };
-

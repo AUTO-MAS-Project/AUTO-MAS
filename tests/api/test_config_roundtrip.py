@@ -130,13 +130,8 @@ class ConfigRoundtripTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self._get(), before)
 
         await self._update({"Update": {"Source": "MirrorChyan"}})
-        data = await self._get()
-        self.assertEqual(data["Update"]["Source"], "MirrorChyan")
-        self.assertEqual(data["Update"]["Channel"], "beta")
-        self.assertEqual(data["Function"]["IfAllowSleep"], True)
-        self.assertEqual(data["Notify"]["SMTPServerAddress"], "smtp.seed.example")
         expected = before | {"Update": before["Update"] | {"Source": "MirrorChyan"}}
-        self.assertEqual(data, expected)
+        self.assertEqual(await self._get(), expected)
         disk = self._on_disk()
         self.assertEqual(disk["Update"]["Source"], "MirrorChyan")
         self.assertEqual(disk["Update"]["Channel"], "beta")
@@ -155,7 +150,6 @@ class ConfigRoundtripTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.json()["code"], 200)
         after_null = await self._get()
-        self.assertEqual(after_null["Replay"]["Port"], 4457)
         self.assertTrue(after_null["Replay"]["PasswordConfigured"])
         self.assertEqual(after_null, expected)
         self.assertEqual(self.config.setting.Replay.Password, "seed-secret")

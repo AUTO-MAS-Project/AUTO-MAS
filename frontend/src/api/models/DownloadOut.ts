@@ -18,4 +18,3 @@ export type DownloadOut = {
     message?: string;
     data: DownloadSnapshot;
 };
-

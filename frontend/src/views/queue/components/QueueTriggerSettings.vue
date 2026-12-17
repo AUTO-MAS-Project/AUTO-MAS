@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import type { QueueConfig_Info, QueueUpdateIn } from '@/api'
 import { PowerSignal } from '@/api'
 import { queueApi } from '@/composables/useQueueApi'
+import { restartSelfUnavailable } from '@/utils/hostTime'
 import SettingToggleButton from '@/components/SettingToggleButton.vue'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 
 const props = defineProps<{
   queueId: string
@@ -22,24 +23,6 @@ const cyclic = ref(false)
 const after = ref(PowerSignal.NO_ACTION)
 const delay = ref<number | null>(1)
 const saving = ref(false)
-const supportsDesktop = ref<boolean>()
-onMounted(async () => {
-  try {
-    supportsDesktop.value = (await window.electronAPI.desktopSessionSupported?.()) === true
-  } catch {
-    supportsDesktop.value = false
-    message.error(t('bootstrap.desktopSession.loadTasksFailed'))
-  }
-})
-const locationOptions = computed(() => [
-  { value: 'main', label: t('bootstrap.desktopSession.mainFallbackMainGroup') },
-  {
-    value: 'desktop',
-    label: t('bootstrap.desktopSession.title'),
-    disabled: !supportsDesktop.value || after.value !== PowerSignal.NO_ACTION,
-  },
-])
-
 // 完成后操作选项。label 随语言变，必须是 computed
 const afterOptions = computed(() =>
   [
@@ -54,7 +37,7 @@ const afterOptions = computed(() =>
     { label: t('core.queue.action.Logoff'), value: PowerSignal.LOGOFF },
   ].map(option => ({
     ...option,
-    disabled: props.info?.ExecutionSession === 'desktop' && option.value !== PowerSignal.NO_ACTION,
+    disabled: option.value === PowerSignal.RESTART_SELF && restartSelfUnavailable(),
   }))
 )
 
@@ -168,32 +151,6 @@ function saveDelay() {
             </a-form-item>
           </a-col>
         </a-row>
-      </a-col>
-      <a-col :xs="24" :sm="12">
-        <a-form-item
-          html-for="queue-launch-location"
-          :label="t('bootstrap.desktopSession.queueLaunchLocation')"
-          :extra="
-            supportsDesktop === false
-              ? t('bootstrap.desktopSession.unsupported')
-              : after !== PowerSignal.NO_ACTION
-                ? t('bootstrap.desktopSession.powerAction')
-                : info?.ExecutionSession === 'desktop'
-                  ? t('bootstrap.desktopSession.queueAutoConnectHint')
-                  : undefined
-          "
-        >
-          <a-select
-            id="queue-launch-location"
-            :value="info?.ExecutionSession ?? 'main'"
-            :options="locationOptions"
-            size="large"
-            @change="
-              (value: NonNullable<QueueConfig_Info['ExecutionSession']>) =>
-                save({ Info: { ExecutionSession: value } })
-            "
-          />
-        </a-form-item>
       </a-col>
     </a-row>
   </a-form>

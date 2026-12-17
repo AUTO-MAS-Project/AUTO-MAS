@@ -17,4 +17,3 @@ export type ScriptTypesOut = {
     message?: string;
     types?: Array<string>;
 };
-

@@ -16,4 +16,3 @@ export type OutBase = {
      */
     message?: string;
 };
-

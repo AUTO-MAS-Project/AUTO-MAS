@@ -29,6 +29,8 @@ export const WS_ID_CONFIG = 'Config'
 export const WS_CONFIG_UI_CHANGED = 'config.ui.changed'
 export const WS_ID_PLUGIN = 'Plugin'
 export const WS_PLUGIN_CAPABILITIES_UPDATED = 'plugin.capabilities.updated'
+export const WS_PLUGIN_MESSAGE = 'plugin.message'
+export const WS_PLUGIN_EVENT = 'plugin.event'
 export const WS_ID_MCP = 'MCP'
 export const WS_MCP_STATUS_UPDATED = 'mcp.status.updated'
 export const WS_ID_I18N = 'I18n'
@@ -83,17 +85,31 @@ export const WS_EMULATOR_NOTICE = 'emulator.notice'
 // 模拟器启动 / 关闭 / 显示 / 隐藏这类后台操作结束（id=EmulatorManager）
 export const WS_EMULATOR_OPERATION_FINISHED = 'emulator.operation.finished'
 
-// ModAVD 更新（下载 / 解包 / 核对 / 换上）的进度（id=EmulatorManager，data 里带根目录）
-export const WS_AVD_UPDATE_PROGRESS = 'emulator2.avd-update.progress'
-
 // 虚拟显示器（id=Main）：真实显示器回来了但有任务在跑，问用户要不要拆；以及提示已作废
 export const WS_DISPLAY_DETACH_PROMPT = 'display.detach.prompt'
 export const WS_DISPLAY_DETACH_PROMPT_CLOSED = 'display.detach.prompt.closed'
 
 // 系统通知（id=Main）：后端启动期攒下的通知（如 M9A 配置迁移结果），主连接建立后发一次
 export const WS_SYSTEM_NOTICE = 'system.notice'
-export const WS_DESKTOP_SESSION_LOGIN_FINISHED = 'desktop-session.login.finished'
-export const WS_DESKTOP_SESSION_LOGIN_NEEDED = 'desktop-session.login.needed'
+export const WS_EXECUTION_SESSION_PROMPT = 'execution_session.prompt'
+export type SessionAccountSource =
+  | 'local'
+  | 'microsoft'
+  | 'active_directory'
+  | 'entra'
+  | 'other'
+  | 'unknown'
+
+export type SessionPrompt = {
+  state: 'waiting_auth' | 'waiting_takeover'
+  id: string
+  reason: string
+  expiresAt: number
+  readonly accountSource?: SessionAccountSource
+  readonly helloOnly?: boolean
+  readonly limitBlankPassword?: boolean
+  readonly credsspReady?: boolean
+}
 
 // ==================== 关键消息数据类型 ====================
 
@@ -168,6 +184,7 @@ export interface WSTaskScriptFinishedData extends WSTaskScriptStartedData {
 
 /** 新任务创建通知数据 (id=TaskManager, type=task.created) */
 export interface WSTaskCreatedData {
+  backgroundTaskId?: string | null
   targetId?: string | null
   trigger?: TaskTriggerReason
   taskId: string
@@ -245,24 +262,6 @@ export interface WSEmulatorOperationData {
   message: string
 }
 
-/**
- * ModAVD 更新进度 (id=EmulatorManager, type=emulator2.avd-update.progress)
- *
- * status 为 success / failed / idle 时这一次操作结束，界面据此重新取一次状态快照。
- */
-export interface WSAvdUpdateProgressData {
-  root: string
-  /** downloading / extracting / verifying / staged / installing / installed / failed */
-  stage: string
-  /** running / success / failed / idle */
-  status: string
-  message: string
-  percent?: number | null
-  downloadedBytes?: number | null
-  totalBytes?: number | null
-  speedBytesPerSec?: number | null
-}
-
 /** 一块显示器的工作区（去掉任务栏），物理像素、桌面坐标 */
 export interface WSDisplayMonitorRectData {
   left: number
@@ -293,11 +292,35 @@ export interface WSSystemNoticeData {
   lineKeys?: string[]
 }
 
+export interface WSPluginMessageImageData {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+  dataUrl: string
+  alt?: string | null
+}
+
+/** 插件完成、失败或错误通知 (type=plugin.message, id=Plugin) */
+export interface WSPluginMessageData {
+  pluginId: string
+  projectName: string
+  kind: 'completed' | 'failed' | 'error'
+  date: string
+  content: string
+  image?: WSPluginMessageImageData | null
+}
+
 type WSEmptyData = Record<string, never>
 
 /** 已知关键消息的 type → data 映射。未知消息回退到 WSJsonObject。 */
 interface WSMessageDataMap {
   [WS_CONFIG_UI_CHANGED]: { nodeUids: string[] }
+  [WS_PLUGIN_MESSAGE]: WSPluginMessageData
+  [WS_PLUGIN_EVENT]: {
+    pluginName: string
+    activationId: string
+    configUid: string | null
+    event: string
+    payload: WSJsonObject
+  }
   [WS_MCP_STATUS_UPDATED]: McpStatusData
   [WS_I18N_UPDATED]: { revision: string }
   [WS_TASK_INFO_UPDATED]: WSTaskInfoUpdatedData
@@ -323,12 +346,10 @@ interface WSMessageDataMap {
   [WS_GAMESIGN_RESULT_UPDATED]: WSGameSignResultData
   [WS_EMULATOR_NOTICE]: WSTaskNoticeData
   [WS_EMULATOR_OPERATION_FINISHED]: WSEmulatorOperationData
-  [WS_AVD_UPDATE_PROGRESS]: WSAvdUpdateProgressData
   [WS_DISPLAY_DETACH_PROMPT]: WSDisplayDetachPromptData
   [WS_DISPLAY_DETACH_PROMPT_CLOSED]: WSEmptyData
   [WS_SYSTEM_NOTICE]: WSSystemNoticeData
-  [WS_DESKTOP_SESSION_LOGIN_NEEDED]: { requestId?: string }
-  [WS_DESKTOP_SESSION_LOGIN_FINISHED]: { requestId: string; retryStartup: boolean }
+  [WS_EXECUTION_SESSION_PROMPT]: SessionPrompt | { state: 'idle' }
 }
 
 type WSKnownMessageType = keyof WSMessageDataMap

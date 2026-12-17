@@ -12,8 +12,11 @@ export type GlobalConfig_Start = {
      */
     IfMinimizeDirectly?: (boolean | null);
     /**
+     * 是否在软件启动时将系统默认输出静音，任务结束后恢复原状态
+     */
+    IfMuteOnStart?: (boolean | null);
+    /**
      * 是否自动启动
      */
     IfSelfStart?: (boolean | null);
 };
-

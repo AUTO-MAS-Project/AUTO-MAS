@@ -2,29 +2,27 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import type { QueueConfig_Cycle, QueueUpdateIn } from '@/api'
+import type { Dayjs } from 'dayjs'
+import type { ComponentHint, QueueConfig_Cycle, QueueUpdateIn } from '@/api'
 import { SectionCard } from '@/components/ui'
-import { useActiveTriggers } from '@/composables/useActiveTriggers'
+import { triggerBusy, waitForBackgroundTask } from '@/services/backgroundTasks'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import { queueApi } from '@/composables/useQueueApi'
-import dayjs from 'dayjs'
+import { displayUtcOffset } from '@/utils/hostTime'
+import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
 
-const props = defineProps<{ queueId: string; cycle?: QueueConfig_Cycle | null }>()
+const props = defineProps<{
+  queueId: string
+  cycle?: QueueConfig_Cycle | null
+  hints?: ComponentHint[]
+}>()
 const emit = defineEmits<{ refresh: [] }>()
 const { t } = useI18n()
 const interval = ref<number | null>(480)
 const { isSaving: saving, enqueue: enqueueSave } = useSaveQueue()
-const { data: activeTriggers, refetch: refreshTriggers } = useActiveTriggers()
-const resetting = computed(
-  () =>
-    activeTriggers.value?.some(
-      item =>
-        item.configUid === props.queueId && item.group === 'Cycle' && item.field === 'ResetTimer'
-    ) ?? false
+const resetting = computed(() =>
+  triggerBusy(props.hints?.find(item => item.field === 'ResetTimer'))
 )
-watch(resetting, (busy, wasBusy) => {
-  if (!busy && wasBusy) emit('refresh')
-})
 
 watch(
   () => props.cycle,
@@ -34,9 +32,25 @@ watch(
   { immediate: true }
 )
 
+// 选择器只承载手动值；没有手动值时留空，推算时间放在占位提示里，
+// 避免用户打开后原样确认就把自动时间固化成手动值。
+const nextRunOverride = computed(() =>
+  parseConfigTime(props.cycle?.NextRunAtOverride ?? '', displayUtcOffset())
+)
+const nextRunAuto = computed(() =>
+  parseConfigTime(props.cycle?.NextRunAt ?? '', displayUtcOffset())
+)
+const nextRunPlaceholder = computed(
+  () => nextRunAuto.value?.format('YYYY-MM-DD HH:mm') ?? t('core.queue.cycle.nextRun')
+)
+
 function save(data: NonNullable<QueueUpdateIn['data']['Cycle']>) {
   if (data.ResetTimer && resetting.value) return Promise.resolve()
-  const key = data.ResetTimer ? undefined : 'Cycle.IntervalMinutes'
+  const key = data.ResetTimer
+    ? undefined
+    : data.NextRunAtOverride !== undefined
+      ? 'Cycle.NextRunAtOverride'
+      : 'Cycle.IntervalMinutes'
   return enqueueSave(async () => {
     try {
       const response = await queueApi.updateQueue({
@@ -44,7 +58,12 @@ function save(data: NonNullable<QueueUpdateIn['data']['Cycle']>) {
         data: { Cycle: data },
       })
       if (response.code !== 200) throw new Error(response.message)
-      if (data.ResetTimer) await refreshTriggers()
+      if (data.ResetTimer) {
+        const result = await waitForBackgroundTask(response.triggerTasks?.['Cycle.ResetTimer'])
+        if (!result) throw new Error(t('core.plugins.outcomeUnknown'))
+        if (result.state !== 'succeeded')
+          throw new Error(result.message || t('core.plugins.actionFailed'))
+      }
     } catch (error) {
       message.error(error instanceof Error ? error.message : String(error))
     } finally {
@@ -65,6 +84,16 @@ function saveInterval() {
   }
   if (interval.value !== props.cycle?.IntervalMinutes)
     void save({ IntervalMinutes: interval.value })
+}
+
+function saveNextRun(value: Dayjs | null) {
+  // 没有手动值时的清空动作（打开选择器未选即确认）不是用户意图，不写配置。
+  if (!value && !props.cycle?.NextRunAtOverride) return
+  // 清空表示回到「上次运行 + 间隔」的自动推算。
+  const override = value
+    ? serializeConfigTime(value, props.cycle?.NextRunAtOverride ?? '', displayUtcOffset())
+    : null
+  void save({ NextRunAtOverride: override })
 }
 </script>
 
@@ -92,11 +121,34 @@ function saveInterval() {
           </a-form-item>
         </a-col>
         <a-col :xs="24" :sm="12" :xl="6">
-          <a-form-item :label="t('core.queue.cycle.nextRun')">
-            <div class="cycle-next-run">
-              <output class="cycle-next-run-time" :aria-label="t('core.queue.cycle.nextRun')">{{
-                cycle?.NextRunAt ? dayjs(cycle.NextRunAt).format('YYYY-MM-DD HH:mm') : '—'
-              }}</output>
+          <a-form-item
+            :label="t('core.queue.cycle.nextRun')"
+            :extra="
+              cycle?.NextRunAtOverride
+                ? t('core.queue.cycle.manualHint')
+                : t('core.queue.cycle.autoHint')
+            "
+          >
+            <a-date-picker
+              size="large"
+              show-time
+              format="YYYY-MM-DD HH:mm"
+              style="width: 100%"
+              :value="nextRunOverride"
+              :allow-clear="false"
+              :placeholder="nextRunPlaceholder"
+              :aria-label="t('core.queue.cycle.nextRun')"
+              :disabled="saving"
+              @change="(value: Dayjs | null) => saveNextRun(value)"
+            />
+            <div class="cycle-next-run-actions">
+              <a-button
+                v-if="cycle?.NextRunAtOverride"
+                size="large"
+                :disabled="saving"
+                @click="saveNextRun(null)"
+                >{{ t('core.queue.cycle.followInterval') }}</a-button
+              >
               <a-button
                 size="large"
                 :loading="saving || resetting"
@@ -119,35 +171,14 @@ function saveInterval() {
 .queue-cycle-settings :deep(.ant-form-item) {
   margin-bottom: 0;
 }
-.cycle-next-run {
+.cycle-next-run-actions {
   display: flex;
-  align-items: center;
-  height: 40px;
-  border: 1px solid var(--ant-color-border);
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--ant-color-bg-container);
+  gap: 8px;
+  margin-top: 8px;
 }
-.cycle-next-run-time {
-  display: flex;
-  align-items: center;
+
+.cycle-next-run-actions > .ant-btn {
   flex: 1;
-  min-width: 0;
-  padding: 0 11px;
-  color: var(--ant-color-text);
-  background: var(--ant-color-bg-container);
-  font-size: 14px;
-  white-space: nowrap;
-}
-.cycle-next-run > .ant-btn {
-  flex-shrink: 0;
-  height: 100%;
-  padding-inline: 10px;
-  border: 0;
-  border-left: 1px solid var(--ant-color-border);
-  border-radius: 0;
-  box-shadow: none;
-  font-size: 14px;
 }
 @media (max-width: 575px) {
   .queue-cycle-settings :deep(.ant-form-item) {

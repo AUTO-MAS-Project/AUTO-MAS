@@ -6,4 +6,3 @@ export type DeclarativeBlockOut = {
     kind?: 'declarative';
     groups: Array<string>;
 };
-

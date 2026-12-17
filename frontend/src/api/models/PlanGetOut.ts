@@ -29,4 +29,3 @@ export type PlanGetOut = {
      */
     data: Record<string, PlanConfigData>;
 };
-

@@ -8,4 +8,3 @@ export type UniversalPlanConfig = {
     ui?: (UniversalPlanConfig_ui | null);
     Info?: (UniversalPlanConfig_Info | null);
 };
-

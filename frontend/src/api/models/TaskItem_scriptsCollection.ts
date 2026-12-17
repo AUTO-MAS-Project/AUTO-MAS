@@ -8,4 +8,3 @@ export type TaskItem_scriptsCollection = {
     order?: Array<CollectionOrderItem>;
     data?: Record<string, TaskScriptItemDocument>;
 };
-

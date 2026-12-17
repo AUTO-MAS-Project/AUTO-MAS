@@ -7,13 +7,8 @@ import { message } from 'ant-design-vue'
 import {
   type ScriptUpdateIn,
   type ScriptGetOut,
-  type MaaFWInterfacePreviewOut,
-  type MaaFWAgentEnvPrepareOut,
   type ScriptCreateIn,
   type ScriptReorderIn,
-  type ScriptMirrorCdkData,
-  GetService,
-  MaaFwService,
   Service,
 } from '@/api'
 import type { ScriptDetail, ScriptType } from '@/types/script'
@@ -27,8 +22,6 @@ import {
   getAnalyticsScriptType,
   rememberAnalyticsScriptType,
 } from '@/utils/analytics'
-
-const logger = window.electronAPI.getLogger('脚本API')
 
 // 首页卫星与活动区共用在途的列表请求，完成后释放，后续读取仍取最新数据。
 interface ScriptListRequest {
@@ -82,7 +75,7 @@ async function projectScriptDetails(response: ScriptGetOut): Promise<ScriptDetai
       type,
       scriptConfigType: item.type,
       activityGame: item.activityGame,
-      name: config?.Info?.Name || declaredName || `${item.type}脚本`,
+      name: declaredName || `${item.type}脚本`,
       config,
     }
   })
@@ -92,19 +85,6 @@ export function useScriptApi() {
   const loading = ref(false)
   const error = ref<string | null>(null)
 
-  const queryMirrorCdk = async (cdk: string): Promise<ScriptMirrorCdkData> => {
-    try {
-      const response = await GetService.queryScriptMirrorCdkApiScriptsMirrorCdkPost({
-        type: 'MAA',
-        cdk,
-      })
-      if (response.code === 200) return response.data
-    } catch {
-      // 查询失败只显示状态，不把可能携带凭据的异常写入日志。
-    }
-    return { status: 'error', expiredTime: null, usingGlobalCdk: !cdk.trim() }
-  }
-
   // 添加脚本（支持从已有脚本复制创建）
   const addScript = async (type: ScriptType, scriptId?: string) => {
     loading.value = true
@@ -112,7 +92,7 @@ export function useScriptApi() {
 
     try {
       const requestData: ScriptCreateIn = {
-        type: type as ScriptCreateIn['type'],
+        type,
         scriptId: scriptId || null,
       }
 
@@ -225,62 +205,6 @@ export function useScriptApi() {
       return null
     } finally {
       loading.value = false
-    }
-  }
-
-  // 预览 MaaFW 项目 interface：返回后端原始响应，让编辑页把 code=400 的 message 原样呈现
-  const previewMaaFWInterface = async (
-    path: string,
-    scriptId?: string
-  ): Promise<MaaFWInterfacePreviewOut | null> => {
-    error.value = null
-    try {
-      // 带 scriptId 时后端按脚本解析有效根（内嵌副本优先），path 只是兜底。
-      return await observeFeature(
-        'adapter_setup_finished',
-        {
-          script_type: scriptId ? getAnalyticsScriptType(scriptId) : 'MaaFW',
-          operation_kind: 'preview',
-          engine_kind: 'unknown',
-        },
-        () => MaaFwService.previewMaafwInterfaceApiScriptsMaafwPreviewPost({ path, scriptId }),
-        apiOutcome
-      )
-    } catch (err) {
-      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.maafwPreviewFailed'))
-      error.value = errorMsg
-      logger.error(`预览 MaaFW interface 失败: ${errorMsg}`)
-      return null
-    }
-  }
-
-  const prepareMaaFWAgentEnv = async (
-    path: string,
-    scriptId?: string,
-    force = false
-  ): Promise<MaaFWAgentEnvPrepareOut | null> => {
-    error.value = null
-    try {
-      return await observeFeature(
-        'adapter_setup_finished',
-        {
-          script_type: scriptId ? getAnalyticsScriptType(scriptId) : 'MaaFW',
-          operation_kind: 'environment',
-          engine_kind: 'unknown',
-        },
-        () =>
-          MaaFwService.prepareMaafwAgentEnvApiScriptsMaafwAgentEnvPreparePost({
-            path,
-            scriptId,
-            force,
-          }),
-        result => (result.code === 200 && result.data?.cached ? 'current' : apiOutcome(result))
-      )
-    } catch (err) {
-      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.maafwEnvFailed'))
-      error.value = errorMsg
-      logger.error(`准备 MaaFW 运行环境失败: ${errorMsg}`)
-      return null
     }
   }
 
@@ -401,33 +325,14 @@ export function useScriptApi() {
     }
   }
 
-  const importScriptConfigFile = (scriptId: string, userId: string | null) =>
-    observeFeature(
-      'adapter_setup_finished',
-      {
-        script_type: getAnalyticsScriptType(scriptId),
-        operation_kind: 'import',
-        engine_kind: 'unknown',
-      },
-      () => Service.importScriptConfigFileApiScriptsConfigImportPost({ scriptId, userId }),
-      apiOutcome
-    ).then(response => {
-      if (response.code === 200) scriptListRequest = null
-      return response
-    })
-
   return {
     loading,
     error,
     addScript,
     getScripts,
     getScript,
-    previewMaaFWInterface,
-    prepareMaaFWAgentEnv,
     deleteScript,
     updateScript,
     reorderScript,
-    importScriptConfigFile,
-    queryMirrorCdk,
   }
 }

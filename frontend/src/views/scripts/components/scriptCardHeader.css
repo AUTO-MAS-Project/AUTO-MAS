@@ -6,18 +6,27 @@
   cursor: grabbing !important;
 }
 .script-header {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
   padding: var(--app-page-content-padding);
-  border-bottom: 1px solid var(--ant-color-border-secondary);
+  border-bottom: 1px solid var(--app-page-divider-color);
+}
+
+/* 收起后下面没有账号行，不留这条线 */
+.script-header.is-collapsed {
+  border-bottom-color: transparent;
 }
 
 .script-info {
   display: flex;
   align-items: center;
   gap: 12px;
-  flex: 1;
+  flex: 1 1 210px;
+  min-width: 0;
 }
 
 .script-drag-handle {
@@ -71,35 +80,61 @@
   word-break: break-word;
 }
 
+.script-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .script-type {
+  margin: 0;
   font-size: 12px;
   font-weight: 500;
   border-radius: 6px;
   border: 1px solid rgba(0, 0, 0, 0.15);
 }
 
+.script-user-count {
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ant-color-text-secondary);
+}
+
+/* 操作区整体换行，避免将下拉按钮与右侧操作拆开。 */
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
+  gap: 8px;
+  flex: none;
+  white-space: nowrap;
+  max-width: 100%;
 }
 
 .action-button {
   border-radius: 8px;
-  font-weight: 500;
+}
+@container (max-width: 700px) {
+  .header-actions {
+    gap: 6px;
+  }
+
+  .header-actions :deep(.ant-btn:not(.ant-btn-icon-only)) {
+    padding-inline: 8px;
+  }
 }
 
-.add-button {
-  border-color: var(--ant-color-primary);
-  color: var(--ant-color-primary);
+@container (max-width: 410px) {
+  .header-actions {
+    gap: 4px;
+    overflow-x: auto;
+  }
+
+  .header-actions :deep(.ant-btn:not(.ant-btn-icon-only)) {
+    padding-inline: 5px;
+    font-size: 12px;
+  }
 }
 
-.add-button:hover {
-  background: var(--ant-color-primary-bg);
-  border-color: var(--ant-color-primary-hover);
-  color: var(--ant-color-primary-hover);
-}
 @media (max-width: 768px) {
   .script-header {
     padding: var(--app-page-content-padding) var(--app-page-content-padding) 12px;
@@ -108,18 +143,12 @@
     gap: 12px;
   }
 
+  .script-info {
+    flex: none;
+  }
+
   .script-name {
     font-size: 16px;
-  }
-
-  .header-actions {
-    gap: 8px;
-  }
-
-  .action-button {
-    font-size: 12px;
-    height: 28px;
-    padding: 0 8px;
   }
 }
 
@@ -140,15 +169,5 @@
 
   .script-name {
     font-size: 15px;
-  }
-
-  .header-actions {
-    gap: 6px;
-  }
-
-  .action-button {
-    font-size: 11px;
-    height: 26px;
-    padding: 0 6px;
   }
 }

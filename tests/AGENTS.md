@@ -22,12 +22,13 @@
 # 安装开发依赖（首次或锁文件变更后）
 uv sync --locked --group dev
 
-# 首次运行专项集成测试前准备锁定插件 wheel
-uv run --no-sync python scripts/prepare_test_plugins.py
-
-# 运行单个测试文件或完整套件
+# 运行单个测试文件或完整宿主套件，不加载外部专项
 uv run --no-sync python -m pytest tests/models/test_queue_config.py -q
 uv run --no-sync python -m pytest tests -q
+
+# 合并完成 SDK 分号后，在同一宿主提交上用真实配套 wheel 显式验收
+uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir acceptance-wheels
+uv run --no-sync python -m pytest tests/plugin_acceptance -q
 ```
 
 ## 核心最小回归（MFW 族）
@@ -35,6 +36,12 @@ uv run --no-sync python -m pytest tests -q
 MFW 通用引擎（两块库与三块积木）和 MFW、M9A、MSS 三个专项已改由插件包提供，源码在 [AUTO-MAS-MaaFW](https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaFW) 与三个专项仓库；原先的 `tests/task/test_maafw_core.py` 核心最小回归随实现一起交给积木仓库维护，宿主不再放 MFW 引擎的测试。
 
 - 宿主只守升级链路：识别旧的 MFW 族托管与计划表类型、首次接手前的专属备份、插件安装失败时中止启动并保留原配置和版本，用例在 `tests/core/test_plugin_config_upgrade.py`。
+
+## 专项回归归属
+
+MAA 的下载选包、额度、活动配置和会话回归由 [MAA 适配器](https://github.com/AUTO-MAS-Project/AUTO-MAS-MAA-Adapter) 维护。主仓从锁定的发行包验证安装后的配置、计划和宿主接口兼容性。
+
+OK-NTE 的调度日志汇总由 [OK-NTE 适配器](https://github.com/AUTO-MAS-Project/AUTO-MAS-OkNte-Adapter) 验证。主仓覆盖通用日志采集与报告协议。
 
 ## 编写与隔离规范
 

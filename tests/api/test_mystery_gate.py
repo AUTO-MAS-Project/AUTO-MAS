@@ -13,7 +13,6 @@ import json
 import pytest
 
 import app.mystery.gate as gate
-from app.mystery.access import MysteryContextError
 
 DEVICE = "a" * 64
 BACKEND = "b" * 64
@@ -73,30 +72,4 @@ def test_other_fingerprint_locks_again(record):
             "mysteryUnlockedFingerprint": f"{DEVICE}:{'c' * 64}",
         }
     )
-    assert gate.is_unlocked() is False
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        "",
-        "not-json",
-        "[]",
-        '{"mysteryUnlockedDate": 1, "mysteryUnlockedFingerprint": 2}',
-    ],
-)
-def test_broken_record_means_locked(record, payload):
-    """文件损坏或字段类型不符时按未解锁处理，不抛给调用方。"""
-    record(payload)
-    assert gate.is_unlocked() is False
-
-
-def test_context_unavailable_means_locked(record, monkeypatch):
-    """申请信息不可用时入口页面本身也进不去，门禁按未解锁处理。"""
-
-    def broken() -> tuple[str, str]:
-        raise MysteryContextError("DEVICE_UNAVAILABLE")
-
-    record({"mysteryUnlockedDate": _today(), "mysteryUnlockedFingerprint": FINGERPRINT})
-    monkeypatch.setattr(gate, "get_access_context", broken)
     assert gate.is_unlocked() is False

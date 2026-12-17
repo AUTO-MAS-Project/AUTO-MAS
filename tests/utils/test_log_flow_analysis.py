@@ -20,7 +20,9 @@ async def test_analysis_flushes_accepted_lines_when_the_caller_is_cancelled():
 
     async def run() -> None:
         try:
-            async with analyze_logs(declaration, accept_push=True) as analysis:
+            async with analyze_logs(
+                declaration, accept_push=True, close_timeout=10
+            ) as analysis:
                 assert analysis.reporter is not None
                 started.set()
                 try:

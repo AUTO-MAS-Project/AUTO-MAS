@@ -46,21 +46,21 @@ def _resolve_plugin_package(
         return None
 
     from app.core.config import Config
+    from app.plugin.uv.ops import site_dir
 
     names = {reference.module.split(".", 1)[0] for reference in references}
-    dependency_root = (Config.plugins_path / "pypi" / "site-packages").resolve()
-    matches = (
+    matches = [
         (record.info.import_name, record._project_dir.resolve())
         for record in Config.plugin_registry.values()
         if record.info.import_name in names
         and record._plugin_cls is not None
         and record._project_dir is not None
-    )
-    # 已安装插件共享同一目录；若引用本地插件，优先为它绑定源码入口。
-    package = min(matches, key=lambda match: match[1] == dependency_root, default=None)
-    if package is None:
+    ]
+    if not matches:
         return None
-    name, import_root = package
+    dependency_root = site_dir(activate=False).resolve()
+    # 已安装插件共享同一目录；若引用本地插件，优先为它绑定源码入口。
+    name, import_root = min(matches, key=lambda match: match[1] == dependency_root)
     return WorkerPluginPackage(
         name=name,
         import_root=str(import_root),

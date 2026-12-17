@@ -59,6 +59,31 @@
     },
     {
       "files": [
+        "src/components/ui/**",
+        "src/components/blocks/**",
+        "src/components/declarative/**",
+        "src/host/**"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "(^|/)views(/|$)",
+                "message": "视图应从宿主块或共享层导入，宿主共享层不能反向导入 views。"
+              },
+              {
+                "regex": "(^|/)components/app(/|$)|^(\\.\\./)+app(/|$)",
+                "message": "应用窗口壳组件仅供宿主使用。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
         "src/composables/useScriptApi.ts",
         "src/composables/useBettergiGuiSession.ts",
         "src/composables/useUserApi.ts",

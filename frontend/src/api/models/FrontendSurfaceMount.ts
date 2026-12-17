@@ -10,4 +10,3 @@ export type FrontendSurfaceMount = {
     activationId: string;
     artifacts: Record<string, PanelArtifactInfo>;
 };
-

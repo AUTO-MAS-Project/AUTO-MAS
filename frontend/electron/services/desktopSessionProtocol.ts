@@ -13,6 +13,11 @@ export const DESKTOP_SESSION_CREDENTIAL_ERRORS: ReadonlySet<string> = new Set([
   'credential_unreadable',
   'account_mismatch',
   'rdp_authentication_failed',
+  'blank_password_restricted',
+  'credssp_policy_required',
+  'credssp_policy_cancelled',
+  'credssp_policy_blocked',
+  'credssp_login_failed',
 ])
 
 export type DesktopSessionConnectResult =
@@ -20,9 +25,6 @@ export type DesktopSessionConnectResult =
   | 'cancelled'
   | 'failed'
   | 'preview_unavailable'
-  | 'setup_required'
-  | 'credentials_rejected'
-  | 'login_state_save_failed'
 
 export const DESKTOP_SESSION_REPAIRS = [
   'child_enabled',
@@ -35,25 +37,25 @@ export type DesktopSessionRepair = (typeof DESKTOP_SESSION_REPAIRS)[number]
 
 export interface DesktopSessionRequest {
   queueIds: string[]
-  mode: 'proxy' | 'native'
-  resolution: '1080p' | 'primary'
-  password?: string
+  resolution: '1080p' | '1440p' | 'primary'
 }
 
-/** 密码只在设置页到主进程的本次连接中传递；空字符串表示显式无密码连接。 */
-export interface DesktopSessionFirstLogin {
-  mode: DesktopSessionRequest['mode']
-  resolution: DesktopSessionRequest['resolution']
-  forTask: boolean
-  password: string
-}
-
-export type DesktopSessionPendingRequest = Omit<DesktopSessionRequest, 'password'> & {
+export type DesktopSessionPendingRequest = DesktopSessionRequest & {
   taskConnectId?: number
   forTask: boolean
 }
 
 export type DesktopSessionStartRequest = DesktopSessionRequest & { taskConnectId?: number }
+
+export type DesktopSessionControlMode = 'mas' | 'manual'
+export type DesktopSessionIdlePolicy = 'logoff' | 'disconnect' | 'keep'
+
+export interface DesktopSessionStatus {
+  sessionId: number | null
+  controlMode: DesktopSessionControlMode | null
+  idleClosePolicy: DesktopSessionIdlePolicy
+  activeTasks: boolean
+}
 
 export interface DesktopSessionSnapshot {
   state: 'idle' | 'checking' | 'blocked' | 'connecting' | 'connected' | 'disconnected'
@@ -61,6 +63,8 @@ export interface DesktopSessionSnapshot {
   checks: DesktopSessionCheck[]
   repairPlan?: DesktopSessionRepair[]
   sessionId?: number
+  controlMode?: DesktopSessionControlMode
+  idleClosePolicy?: DesktopSessionIdlePolicy
   size?: [number, number]
   code?: string
   credentialWarning?: 'credential_save_failed'
@@ -77,7 +81,7 @@ export interface DesktopQueueResult {
   targetKind: 'queue' | 'script' | 'unknown'
   code: string
   label: string
-  reason?: 'admin_required' | 'unsupported_config' | 'plugin_unavailable' | null
+  reason?: 'unsupported_config' | 'plugin_unavailable' | 'environment_change_pending' | null
   executionSession?: 'main'
 }
 
@@ -86,11 +90,26 @@ export type DesktopSessionPromptTarget = Pick<DesktopQueueResult, 'label' | 'tar
 export interface DesktopSessionCloseRisk {
   activeTasks: boolean
   unmanagedPrograms: boolean | null
+  unmanagedProcesses?: string[]
+  adopted?: boolean
+  controlMode: DesktopSessionControlMode | null
+  idleClosePolicy: DesktopSessionIdlePolicy
+}
+
+export function desktopSessionDetachLabel(risk: DesktopSessionCloseRisk) {
+  if (risk.activeTasks) return 'closePreviewRunning'
+  if (risk.controlMode !== 'mas') return 'closePreviewKeep'
+  if (risk.idleClosePolicy === 'logoff') return 'closePreviewAutoLogoff'
+  if (risk.idleClosePolicy === 'disconnect') return 'closePreviewAutoDisconnect'
+  return 'closePreviewKeep'
 }
 
 export type DesktopSessionPromptContent =
   | { kind: 'dispatch'; main: DesktopSessionPromptTarget[]; desktop: DesktopSessionPromptTarget[] }
-  | { kind: 'close' | 'close-adopted' | 'quit'; risk: DesktopSessionCloseRisk }
+  | {
+      kind: 'close' | 'close-running' | 'close-idle' | 'close-adopted' | 'quit'
+      risk: DesktopSessionCloseRisk
+    }
   | { kind: 'takeover' | 'close-failed' }
 
 export type DesktopSessionPrompt = DesktopSessionPromptContent & { id: number }
@@ -102,6 +121,7 @@ export type DesktopSessionPromptAction =
   | 'desktop'
   | 'takeover'
   | 'disconnect'
+  | 'detach'
   | 'logoff'
 
 export interface DesktopSessionStartResult {

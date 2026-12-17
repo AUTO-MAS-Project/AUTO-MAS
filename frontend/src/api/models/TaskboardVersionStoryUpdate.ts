@@ -28,4 +28,3 @@ export type TaskboardVersionStoryUpdate = {
      */
     cover_url?: string;
 };
-

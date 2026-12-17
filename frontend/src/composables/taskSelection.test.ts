@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import {
   reconcileScope,
   scopeRequest,
+  selectedScopeUsers,
   type TaskScopeDraft,
   type TaskScopeEntry,
 } from './taskSelection'
@@ -29,6 +30,22 @@ const queue = (): TaskScopeDraft => ({
 const children = (draft: TaskScopeDraft) => scopeRequest(draft).tasks['0'].children!
 
 describe('任务范围要求树', () => {
+  it('沿用队列范围时省略账号子树，临时覆盖时发送确切账号', () => {
+    const draft = queue()
+    const [restricted, untouched] = draft.entries
+    restricted.configuredUserIds = ['u1', 'deleted']
+    untouched.configuredUserIds = ['deleted']
+    expect(selectedScopeUsers(restricted)).toEqual(['u1'])
+    expect(selectedScopeUsers(untouched)).toEqual([])
+    expect(scopeRequest(draft).tasks['0'].children).toBeUndefined()
+
+    restricted.selection = 'explicit'
+    restricted.selected = ['u2', 'u1']
+    expect(children(draft)['0'].children).toEqual({ '0': { uid: 'u1' }, '1': { uid: 'u2' } })
+    expect(children(draft)['1'].children).toEqual({})
+    expect(restricted.configuredUserIds).toEqual(['u1', 'deleted'])
+  })
+
   it('被删或被替换的显式队列项保留为失效选择并阻止启动，不误跑新对象', () => {
     const draft = queue()
     draft.selection = 'explicit'

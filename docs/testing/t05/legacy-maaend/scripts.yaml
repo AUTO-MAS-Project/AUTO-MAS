@@ -1,0 +1,22 @@
+order:
+  - uid: 6f2b1f31-9a44-4d13-8b9e-19f7d2c3a101
+    type: MaaEndConfig
+  - uid: 6f2b1f31-9a44-4d13-8b9e-19f7d2c3a104
+    type: GeneralConfig
+data:
+  6f2b1f31-9a44-4d13-8b9e-19f7d2c3a101:
+    Info:
+      Name: T05 旧 MaaEnd 托管
+    UserData:
+      order:
+        - uid: 6f2b1f31-9a44-4d13-8b9e-19f7d2c3a103
+          type: MaaEndUserConfig
+      data:
+        6f2b1f31-9a44-4d13-8b9e-19f7d2c3a103:
+          Info:
+            Name: T05 旧 MaaEnd 账号
+            SanityStrategy: MAS
+            SanityMode: 6f2b1f31-9a44-4d13-8b9e-19f7d2c3a102
+  6f2b1f31-9a44-4d13-8b9e-19f7d2c3a104:
+    Info:
+      Name: T05 通用托管

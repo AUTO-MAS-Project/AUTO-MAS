@@ -260,6 +260,7 @@ export interface AnalyticsEventProps extends FeatureAnalyticsEventProps {
       | 'days'
       | 'run_once'
       | 'reset'
+      | 'next'
       | 'configure'
     outcome: 'success' | 'failure'
     duration_bucket: AnalyticsDurationBucket
