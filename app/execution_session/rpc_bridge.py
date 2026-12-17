@@ -452,7 +452,7 @@ class Accounts:
                 mounted = True
             from .changes import RuntimeChanges
 
-            changes = RuntimeChanges(entry, uid, self.bridge)
+            changes = RuntimeChanges(entry, uid, self.bridge, result["snapshot"])
             self._mounted_users[uid] = entry
             yield entry
             if changes.failure:

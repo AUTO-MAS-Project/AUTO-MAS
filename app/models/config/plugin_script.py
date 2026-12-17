@@ -23,7 +23,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, get_args
 from uuid import UUID
 
 from pydantic import BeforeValidator, Field
@@ -31,6 +31,8 @@ from pydantic import BeforeValidator, Field
 from app.config import (
     ConfigCollection,
     ConfigGroup,
+    JsonDictString,
+    JsonListString,
     UiVisibility,
     Virtual,
     ui_visibility,
@@ -43,6 +45,7 @@ from .execution_session import ExecutionSessionOwner
 from .game_binding import AccountGameBinding, GameBinding, GameBindingOwner
 from .plan import PlanEntry
 from .queue import Webhook
+from .shared import AccountDataFields, AccountFields, AccountNotifyFields, _TaskState
 from .tag import TagItem
 
 
@@ -77,8 +80,12 @@ class UserEntry(GameBindingOwner):
         ] = Field(default=UserConfigMode.SCRIPT, description="配置来源")
         if_quick_config: bool = Field(default=True, description="覆写常规配置")
         # 代理情况（专项可扩展字段；基类仅保留日代理摘要）
-        proxy_status: str = Field(default="", description="代理情况摘要")
-        last_result: str = Field(default="", description="上次任务结果记录")
+        proxy_status: Annotated[str, _TaskState()] = Field(
+            default="", description="代理情况摘要"
+        )
+        last_result: Annotated[str, _TaskState()] = Field(
+            default="", description="上次任务结果记录"
+        )
         # 计划表选择：存 PlanEntry.uid；选项走 /api/plugin/options/plans（禁 ref name=）
         plan_id: Annotated[
             UUID | str,
@@ -168,3 +175,34 @@ class ScriptEntry(GameBindingOwner, ExecutionSessionOwner):
     @classmethod
     def bind_runtime_signals(cls) -> None:
         """设备绑定由公共游戏目标模型校验，不再保留 info 下的旧游戏字段。"""
+
+
+_JSON_MARKERS = (*get_args(JsonDictString)[1:], *get_args(JsonListString)[1:])
+
+
+def _task_owns_field(entry: ScriptEntry | UserEntry, group: str, name: str) -> bool:
+    """专项自行声明持久字段；重声明不能接管宿主的配置和标识。"""
+    base = UserEntry if isinstance(entry, UserEntry) else ScriptEntry
+    owner = base.model_fields.get(group)
+    if owner is not None and owner.annotation is not base.Info:
+        # 设备绑定、执行位置等整组由宿主管理，包括分身在本地补齐的引用。
+        return False
+    model = type(entry.__dict__[group])
+    # 插件自定义 update 可能在编辑器路径里准备或加密内嵌 JSON。内部提交不能
+    # 模拟这条流程；除共享运行记录外，不把这种不透明文档当作普通字符串回写。
+    if (
+        type(entry).update is not base.update
+        and not issubclass(model, AccountDataFields)
+        and any(marker in _JSON_MARKERS for marker in model.model_fields[name].metadata)
+    ):
+        return False
+    # 共享配置切片也可能挂在专项自行命名的分组上，按原声明而非大小写判定。
+    for source in (base.Info, *AccountFields, AccountNotifyFields, UserEntry.Notify):
+        if name in source.model_fields and (
+            (source is base.Info and owner is not None) or issubclass(model, source)
+        ):
+            return any(
+                isinstance(item, _TaskState)
+                for item in source.model_fields[name].metadata
+            )
+    return True

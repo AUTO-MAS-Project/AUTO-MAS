@@ -222,7 +222,9 @@ async def execute(request: Frame, bridge: Bridge) -> None:
         )
         from .changes import RuntimeChanges
 
-        script_changes = RuntimeChanges(entry, tree["script"], bridge)
+        script_changes = RuntimeChanges(
+            entry, tree["script"], bridge, request["config"]
+        )
         _task, script = await mirror.restore(tree)
         from pydantic import TypeAdapter
 

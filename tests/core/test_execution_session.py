@@ -657,11 +657,18 @@ class PLUGIN(ScriptAdapterPlugin):
 
 @pytest.mark.asyncio
 async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write():
+    from typing import Annotated
     from uuid import uuid4
 
     from pydantic import Field
 
-    from app.config import ConfigCollection, ConfigGroup, collection, config_manager
+    from app.config import (
+        ConfigCollection,
+        ConfigGroup,
+        collection,
+        config_manager,
+        legacy,
+    )
     from app.execution_session.remote_runner import RemoteL3Runner
     from app.execution_session.rpc_bridge import Accounts
     from app.models.config import UserEntry
@@ -669,11 +676,11 @@ async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write()
 
     class PatchUserConfig(UserEntry):
         class CurrentInfo(UserEntry.Info):
-            remained_day: int = 1
+            remained_day: Annotated[int, legacy(group="Info", name="RemainedDay")] = 1
 
         class OldInfo(ConfigGroup):
             RemainedDay: int = 1
-            SlotIdx: int = -1
+            Checkpoint: int = 0
 
         class ExtraData(ConfigGroup):
             ProxyTimes: int = 0
@@ -718,6 +725,7 @@ async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write()
                 user.info.remained_day = 0
                 user.info.proxy_status = "完成"
                 user.Info.RemainedDay = 9
+                user.Info.Checkpoint = 4
                 user.Data.ProxyTimes = 2
                 user.data.ProxyTimes = 3
                 await user.commit()
@@ -726,6 +734,7 @@ async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write()
             assert host.info.remained_day == 0
             assert host.info.proxy_status == "完成"
             assert host.Info.RemainedDay == 1
+            assert host.Info.Checkpoint == 4
             assert host.Data.ProxyTimes == 2
             assert host.data.ProxyTimes == 3
             for patch in (
@@ -733,6 +742,11 @@ async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write()
                 {"Info": {"SlotIdx": 2}},
                 {"info": {"name": "other", "remained_day": 7}},
                 {"info": {"remained_day": True}},
+                {"info": {"slot_idx": 1001}},  # 当前账号模型未声明
+                {"info": {"plan_id": "-"}},
+                {"info": {"enabled": False}},
+                {"info": {"tags": []}},
+                {"custom_webhooks": {"data": {}}},
                 {"notify": {"enabled": True}},
             ):
                 with pytest.raises(SessionUnavailable):
@@ -1685,14 +1699,13 @@ asyncio.run(run())
 
 
 @pytest.mark.asyncio
-async def test_slot_idx_patch_allows_non_negative_int_and_rejects_invalid():
+async def test_slot_idx_patch_follows_declared_range_and_strict_wire_type():
     from typing import Annotated
     from uuid import uuid4
 
     from pydantic import Field
 
     from app.config import ConfigCollection, collection, config_manager
-    from app.execution_session.changes import apply_patch
     from app.execution_session.remote_runner import RemoteL3Runner
     from app.execution_session.rpc_bridge import Accounts
     from app.models.config import UserEntry
@@ -1748,7 +1761,7 @@ async def test_slot_idx_patch_allows_non_negative_int_and_rejects_invalid():
         await loopback.call("patch_user", uid=str(uid), patch={"info": {"slot_idx": 0}})
         assert host_script.users[account].info.slot_idx == 0
 
-        for bad_value in (True, False, -1, -5, "1001", 1.5, None, 10000):
+        for bad_value in (True, False, -5, "1001", 1.5, None, 10000):
             with pytest.raises(SessionUnavailable):
                 await loopback.call(
                     "patch_user",
@@ -1764,10 +1777,10 @@ async def test_slot_idx_patch_allows_non_negative_int_and_rejects_invalid():
         assert host_script.users[account].info.name == "原名"
         assert host_script.users[account].info.slot_idx == 0
 
-    plain_user = UserEntry.build(uid=uuid4())
-    await plain_user.activate()
-    with pytest.raises(SessionUnavailable):
-        await apply_patch(plain_user, {"info": {"slot_idx": 1001}})
+        # 模型允许回到「未分配」，分身和主桌面对同一操作使用同一约束。
+        user.info.slot_idx = -1
+        await user.commit()
+        assert host_script.users[account].info.slot_idx == -1
 
 
 @pytest.mark.asyncio
