@@ -12,6 +12,7 @@ from app.models.config import GeneralConfig, UniversalPlanConfig
 from app.models.task import TaskMode
 from app.task.general import AutoProxy
 from app.task.general.manager import GeneralManager
+from app.utils import UTC4
 from tests.support.scheduler import create_runtime_tree
 from tests.support.scheduler import scheduler as scheduler
 
@@ -39,7 +40,13 @@ async def plan(scheduler, isolated_app_paths, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "mode, final_failure", [("File", False), ("Folder", False), ("File", True)]
+    "mode, outcome",
+    [
+        ("File", "success"),
+        ("Folder", "success"),
+        ("File", "error"),
+        ("File", "stop_during_replay"),
+    ],
 )
 async def test_plan_retry_and_next_account_read_their_own_config(
     scheduler,
@@ -49,7 +56,7 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     tmp_path_factory,
     monkeypatch,
     mode,
-    final_failure,
+    outcome,
 ):
     manager, scripts, _, sid = scheduler
     # 为按账号嵌套的计划运行副本预留 Windows 路径长度。
@@ -97,9 +104,13 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     monkeypatch.setattr(universal_plan, "datetime", clock)
     observed = []
     events = []
+    replay_started = asyncio.Event()
 
     async def replay():
         events.append("replay")
+        if outcome == "stop_during_replay":
+            replay_started.set()
+            await asyncio.Event().wait()
 
     async def stop(*args, **kwargs):
         events.append("stop")
@@ -115,7 +126,7 @@ async def test_plan_retry_and_next_account_read_their_own_config(
         clock.now.return_value = datetime(2026, 11, 3, 4, 1)
         events.append("launch")
         lines = ["FAIL"] if len(observed) == 1 else ["running", "DONE"]
-        if len(observed) == 2 and final_failure:
+        if len(observed) == 2 and outcome != "success":
             lines = ["retry started", "FAIL"]
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
         log.write_text("".join(f"{stamp} {line}\n" for line in lines))
@@ -129,19 +140,35 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     sleep = asyncio.sleep
     monkeypatch.setattr(asyncio, "sleep", lambda delay: sleep(min(delay, 0.01)))
     monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: GeneralManager})
+    start_day = datetime.now(UTC4).date()
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
     )
     run = manager.task_handler[uid]
+    if outcome == "stop_during_replay":
+        await asyncio.wait_for(replay_started.wait(), timeout=10)
+        await asyncio.wait_for(manager.stop(uid), timeout=5)
     await asyncio.wait_for(run.accomplish.wait(), timeout=10)
 
-    assert observed == ["Monday", "Monday", "native"]
-    if final_failure:
+    if outcome != "success":
         assert events.count("replay") == 1
         second_launch = events.index("launch", events.index("launch") + 1)
         assert events[second_launch + 1] == "replay"
     else:
         assert "replay" not in events
+    if outcome == "stop_during_replay":
+        assert observed == ["Monday", "Monday"]
+        days = await AutoProxy.History.search(
+            start_date=start_day, end_date=datetime.now(UTC4).date(), mode="DAILY"
+        )
+        records = [item for day in days.values() for item in day["first"].index]
+        assert len(records) == 2
+        details = [await AutoProxy.History.get_detail(record_id=r.id) for r in records]
+        assert all(r.status == "error" and not r.attachments for r in details)
+        assert all("FAIL" in r.log_content for r in details)
+        assert sum("retry started" in r.log_content for r in details) == 1
+        return
+    assert observed == ["Monday", "Monday", "native"]
     assert native.read_text() == "native"
     assert template.read_text() == "Monday"
     assert fixed.read_text() == "first fixed"
