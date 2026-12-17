@@ -5,7 +5,7 @@ from typing import Any, ClassVar
 
 from app.models.config.plugin_tool import ToolEntry
 
-from .extension import _AdapterPlugin
+from .extension import ExtensionPlugin
 
 
 @dataclass(frozen=True)
@@ -13,7 +13,7 @@ class ToolDecl:
     tool_class: type[ToolEntry]
 
 
-class ToolPlugin(_AdapterPlugin):
+class ToolPlugin(ExtensionPlugin):
     """插件自身设置仍通过 config_class 声明。"""
 
     tool_type_key: ClassVar[str] = ""

@@ -85,9 +85,10 @@ async def teardown_blockers(self) -> list[str]:
 
 `auto_mas_core.adapters.tool` 导出 `ToolPlugin`、`ToolDecl`、`ToolEntry` 和 `TagItem`。以 `tool_type_key` 与 `decl = ToolDecl(tool_class=...)` 登记独立工具配置，`ui.tag` 可返回标签。工具箱默认生成声明式表单，也可绑定 `tools` 自定义面板。[工具插件示例与生命周期](../../docs/plugin-development.md#工具箱插件)。
 
-## 游戏与专项适配
+## 游戏、专项与工具扩展
 
-- **类型声明**：通过 `GameTypeDecl` / `ScriptTypeDecl` 提交配置类型、控制器或展开类；宿主注入 `AdapterRuntime`。具体模拟器运行策略由品牌通过既有运行策略参数提供。覆写系统阶段入口时须调用 `super()`。
+- **类型声明**：通过 `GameTypeDecl`、`ScriptTypeDecl` 或 `ToolDecl` 声明扩展。宿主注入 `ExtensionRuntime`，统一管理配置登记与清理。具体模拟器运行策略由品牌通过既有运行策略参数提供。
+- **重载失败**：预检拒绝时配置保持原样。重载结束时，宿主会清理本次已拆卸且未恢复的扩展配置，包括因上游失败而未恢复的下游。
 - **任务展开**：继承 `UserExpander[MyScriptEntry]` 与具体模式 Worker（`AutoProxyWorker`、`ScriptConfigWorker`、`ScriptViewWorker`）。在 L4 内手写 `HistoryWrite` 并逐条 `await History.record(record)`，旧 `TaskHistorySession` 仅用于过渡。
 - **预下载与缓存键**：`ScriptTypeDecl.prefetch_check` 异步返回 `list[DownloadRequest]`（初查不取锁，L3 持锁后复查）。资源键默认是 URL，可用 `DownloadRequest.key` 指定插件命名空间内的稳定键；文件身份按 `rid` → `content_hash` → 空身份确定。消费时通过 `auto_mas_core.host.core_downloads.download_file()` 传入相同的 `key` 与身份信息，复制缓存后使用自身副本，L2 收尾释放引用。
 - **自动代理进度上报**：`auto_mas_core.adapters.script` 提供运行期进度接口（`observe_run(callback)` 接收 `(执行器, RunPoint)`，不改公共任务树或 WS 协议）：

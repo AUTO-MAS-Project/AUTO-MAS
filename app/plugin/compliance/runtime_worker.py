@@ -296,15 +296,15 @@ async def _verify_plugin(
 
         # 与宿主启用入口一致，适配插件的生命周期可以访问所属配置实例。
         if isinstance(instance, GameAdapterPlugin):
-            from app.core.plugin.adapters import GameAdapterRuntime
+            from app.core.plugin.extensions import GameAdapterRuntime
 
             instance.bind_runtime(GameAdapterRuntime(instance))
         elif isinstance(instance, ScriptAdapterPlugin):
-            from app.core.plugin.adapters import ScriptAdapterRuntime
+            from app.core.plugin.extensions import ScriptAdapterRuntime
 
             instance.bind_runtime(ScriptAdapterRuntime(instance))
         elif isinstance(instance, ToolPlugin):
-            from app.core.plugin.adapters import ToolPluginRuntime
+            from app.core.plugin.extensions import ToolPluginRuntime
 
             instance.bind_runtime(ToolPluginRuntime(instance))
         instance.bind_services(registry)

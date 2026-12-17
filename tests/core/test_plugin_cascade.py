@@ -921,6 +921,41 @@ async def cascaded_adapter(cascade_plugins, isolated_app_paths, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["upstream", "restore", "reload"])
+async def test_failed_reload_removes_unrestored_script_configs(
+    cascaded_adapter, tmp_path, failure
+):
+    """重载失败只清理这次已拆卸且未恢复的扩展，修复后可以再次启用。"""
+    env = cascaded_adapter
+    record = env.records["cascade_c"]
+    script_type = record._plugin.script_type
+    uid = env.scripts.add(script_type)
+    await env.scripts.commit()
+    if failure == "restore":
+        record._plugin_cls.fail_enable = True
+        await env.manager.reload(env.records["cascade_a"])
+        assert env.records["cascade_a"].info.state == PluginState.ENABLED
+    else:
+        target = "cascade_a" if failure == "upstream" else "cascade_c"
+        path = tmp_path / target / "__init__.py"
+        source = path.read_bytes()
+        path.write_text("raise RuntimeError('reload failed')\n", encoding="utf-8")
+        with pytest.raises(PluginOperationError, match=target):
+            await env.manager.reload(env.records[target])
+        path.write_bytes(source)
+
+    assert record.info.enabled and record._plugin is None
+    assert (
+        uid not in env.scripts and script_type.__name__ not in env.scripts.entry_types
+    )
+    assert record.uid not in env.manager.script_types
+    if failure == "reload":
+        await env.manager.reload(record)
+        assert record.info.state == PluginState.ENABLED
+        assert script_type.__name__ in env.scripts.entry_types
+
+
+@pytest.mark.asyncio
 async def test_direct_disable_removes_adapter_configs(cascaded_adapter, tmp_path):
     """直接停用适配插件时删除所属配置，再启用不会恢复已删除的成员。"""
     from app.config import config_manager

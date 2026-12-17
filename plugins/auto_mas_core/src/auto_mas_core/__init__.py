@@ -101,7 +101,7 @@ from app.plugin.base import (
     ToolPlugin,
 )
 from app.plugin.base.client import ClientControl
-from app.plugin.base.extension import AdapterRuntime
+from app.plugin.base.extension import ExtensionRuntime
 from app.plugin.base.script import ExecutionSessionCheckReason, FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginError, PluginPrecheckError
 from app.plugin.http import plugin_route
@@ -148,6 +148,7 @@ if TYPE_CHECKING:
 
 # 发现入口：核心插件类（非 Manager）
 PLUGIN = CorePlugin
+AdapterRuntime = ExtensionRuntime  # 兼容已发布插件的旧导入名。
 
 _LAZY = {
     "Config": ("app.core.config", "Config"),
@@ -187,6 +188,7 @@ __all__ = [
     "ModeWorker",
     "ScriptConfigWorker",
     "ScriptViewWorker",
+    "ExtensionRuntime",
     "AdapterRuntime",
     "ServiceResolver",
     "TRIGGER_TICKET",

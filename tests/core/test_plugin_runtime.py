@@ -351,7 +351,7 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
     from app.config import DualKeyCollection, collection
     from app.core import Config
     from app.core.game_manager import GameManager
-    from app.core.plugin.adapters import GameAdapterRuntime
+    from app.core.plugin.extensions import GameAdapterRuntime
     from app.models.config import GameDeviceEntry, GameEntry, ScriptEntry
     from app.plugin.base.game import GameControl, GameTypeDecl
     from app.plugin.types import LifecycleContext

@@ -1,4 +1,4 @@
-"""宿主拥有的适配器类型登记、锁检查与回滚。"""
+"""宿主负责的扩展类型登记、锁检查与回滚。"""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ async def _remove_type[T: ConfigNode](
         await collection.commit()
 
 
-class _AdapterRuntime:
+class _ExtensionRuntime:
     def __init__(
         self, plugin: GameAdapterPlugin | ScriptAdapterPlugin | ToolPlugin
     ) -> None:
@@ -86,7 +86,7 @@ class ScriptRegistrationSnapshot:
     prev_plan_type: type[ConfigEntry] | None = None
 
 
-class GameAdapterRuntime(_AdapterRuntime):
+class GameAdapterRuntime(_ExtensionRuntime):
     def __init__(self, plugin: GameAdapterPlugin) -> None:
         """绑定游戏、设备和控制器声明，并初始化宿主注册失败时使用的回滚快照。"""
         super().__init__(plugin)
@@ -299,7 +299,7 @@ class GameAdapterRuntime(_AdapterRuntime):
             await self.system_disable()
 
 
-class ScriptAdapterRuntime(_AdapterRuntime):
+class ScriptAdapterRuntime(_ExtensionRuntime):
     def __init__(self, plugin: ScriptAdapterPlugin) -> None:
         """绑定脚本、用户和计划声明，初始化脚本配置注册的回滚快照。"""
         super().__init__(plugin)
@@ -506,7 +506,7 @@ async def ensure_tool_entry(
         await tools.commit()
 
 
-class ToolPluginRuntime(_AdapterRuntime):
+class ToolPluginRuntime(_ExtensionRuntime):
     def __init__(self, plugin: ToolPlugin) -> None:
         super().__init__(plugin)
         cls = plugin.decl.tool_class

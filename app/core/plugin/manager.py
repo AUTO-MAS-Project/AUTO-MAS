@@ -34,6 +34,7 @@ from app.core.ws import Publisher
 from app.core.ws.protocol import ID_PLUGIN, PLUGIN_CAPABILITIES_UPDATED
 from app.mystery.gate import is_unlocked
 from app.plugin import uv as uv_tool
+from app.plugin.base.extension import ExtensionPlugin
 from app.plugin.base.game import GameAdapterPlugin, GameTypeDecl
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.base.script import (
@@ -81,7 +82,12 @@ from app.utils.common.environment import is_development_environment
 from app.utils.common.log_flow.session import LogFlowSession
 from app.utils.common.tools import to_pep440
 
-from .adapters import ToolPluginRuntime, ToolRegistration
+from .extensions import (
+    GameAdapterRuntime,
+    ScriptAdapterRuntime,
+    ToolPluginRuntime,
+    ToolRegistration,
+)
 
 if TYPE_CHECKING:
     from app.config import ConfigEntry, ConfigNode
@@ -914,12 +920,8 @@ class _PluginManager:
                 )
             )
             if isinstance(plugin, GameAdapterPlugin):
-                from app.core.plugin.adapters import GameAdapterRuntime
-
                 plugin.bind_runtime(GameAdapterRuntime(plugin))
             elif isinstance(plugin, ScriptAdapterPlugin):
-                from app.core.plugin.adapters import ScriptAdapterRuntime
-
                 plugin.bind_runtime(ScriptAdapterRuntime(plugin))
             elif isinstance(plugin, ToolPlugin):
                 plugin.bind_runtime(ToolPluginRuntime(plugin))
@@ -984,7 +986,7 @@ class _PluginManager:
                 replace(route, handler=gate.wrap(route.handler))
                 for route in collect_route_decls(plugin)
             ]
-            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin, ToolPlugin)):
+            if isinstance(plugin, ExtensionPlugin):
                 await plugin.system_enable()
             from app.core.i18n import PluginResources
 
@@ -1157,10 +1159,8 @@ class _PluginManager:
 
         plugin = record._plugin
         # 撤类型路径须先过锁预检（reload/cascade 不撤表，见设计 §7.2/§7.5）
-        if (
-            ctx in {LifecycleContext.NORMAL, LifecycleContext.UNLOAD}
-            and plugin is not None
-            and isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin, ToolPlugin))
+        if ctx in {LifecycleContext.NORMAL, LifecycleContext.UNLOAD} and isinstance(
+            plugin, ExtensionPlugin
         ):
             plugin.precheck_locks()
 
@@ -1186,7 +1186,7 @@ class _PluginManager:
                 )
 
             # ── 系统清理 → 插件收尾 ──
-            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin, ToolPlugin)):
+            if isinstance(plugin, ExtensionPlugin):
                 # 集合 remove 的提交回调仍需要本实例及其上游资源服务。
                 await plugin.system_disable()
             if plugin is not None:
@@ -1419,6 +1419,12 @@ class _PluginManager:
         was_running = record.info.state == PluginState.ENABLED
         want_enabled = was_running or record.info.enabled
         downs = self._downstream(record)
+        # 临时停用会摘掉实例。只在本次重载内保留旧扩展，以便撤销未恢复的配置登记。
+        extensions = [
+            item._plugin
+            for item in self._teardown_tree(record, enabled_only=True)
+            if isinstance(item._plugin, ExtensionPlugin)
+        ]
 
         # 先写语境；拆下游时本项仍保持原稳态以便随后 disable
         record.info.lifecycle_context = LifecycleContext.RELOAD
@@ -1461,6 +1467,10 @@ class _PluginManager:
             loader.clear(record)
             cls = loader.load(record)
             record._plugin_cls = cls
+            if not was_running:
+                # 故障重试时已撤销旧登记，按新加载的插件启用，不能再替换旧类型。
+                record.info.state = PluginState.DISABLED
+                record.info.lifecycle_context = LifecycleContext.IDLE
             # 新类的 requires / wants 写在暂存区；先提交，启用时的上游求解才看得到新版本的依赖。
             await record.commit()
             if want_enabled:
@@ -1468,7 +1478,9 @@ class _PluginManager:
                     record,
                     held=True,
                     dep_path=path_list,
-                    ctx=LifecycleContext.RELOAD,
+                    ctx=LifecycleContext.RELOAD
+                    if was_running
+                    else LifecycleContext.NORMAL,
                 )
 
             # ── 沿实际拆卸树恢复；enable 自身的上游求解不能代替下游树遍历 ──
@@ -1509,7 +1521,7 @@ class _PluginManager:
             record.info.last_error = ""
             record.info.code_drift = PluginCodeDrift.NORMAL
             await record.commit()
-            if want_enabled:
+            if was_running:
                 capabilities_changed.send(
                     self, name=record.info.plugin_name, enabled=True
                 )
@@ -1526,6 +1538,16 @@ class _PluginManager:
                 plugin=record._plugin,
             )
             raise PluginOperationError(str(exc), payload={"name": name}) from exc
+        finally:
+            # 恢复失败可能只发生在某个下游分支。仍有实例的插件未经拆卸或已恢复。
+            for previous in reversed(extensions):
+                if previous.record._plugin is None:
+                    try:
+                        await previous.system_disable()
+                    except Exception:
+                        logger.exception(
+                            f"重载后清理扩展配置失败: {previous.plugin_name}"
+                        )
 
     async def install(
         self, meta: PluginMeta, *, minimum_version: Version | None = None
@@ -2144,7 +2166,7 @@ class _PluginManager:
         if inst is not None:
             await self._close_instance_work(inst)
         if user_cleanup and inst is not None:
-            if isinstance(inst, (ScriptAdapterPlugin, GameAdapterPlugin, ToolPlugin)):
+            if isinstance(inst, ExtensionPlugin):
                 try:
                     await inst.system_rollback(during, life_ctx, exc)
                 except Exception:
@@ -2364,7 +2386,7 @@ class _PluginManager:
             if plugin is None:
                 continue
             name = record.info.plugin_name
-            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin, ToolPlugin)):
+            if isinstance(plugin, ExtensionPlugin):
                 try:
                     plugin.precheck_locks()
                 except PluginPrecheckError as exc:

@@ -353,7 +353,7 @@ async def upgrade_data(
         await activate_root(config.GameConfig)
     if config.ToolConfig.activation_state == NodeState.INACTIVE:
         from app.core.plugin import Plugin
-        from app.core.plugin.adapters import ensure_tool_entry
+        from app.core.plugin.extensions import ensure_tool_entry
 
         async with config_manager.transaction():
             await config.ToolConfig.activate(fast_init=True)
