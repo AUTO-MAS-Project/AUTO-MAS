@@ -18,6 +18,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PYTHONUTF8: "1"
+
 concurrency:
   group: python-tests-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -60,7 +63,7 @@ jobs:
                 run_python="true"
                 break
                 ;;
-              frontend/*|docs/*|changelog.d/*|*.md|.agents/*|.vscode/*)
+              frontend/*|docs/*|changelog.d/*|*.md|.agents/*|.vscode/*|.github/ISSUE_TEMPLATE/*)
                 ;;
               *)
                 run_python="true"

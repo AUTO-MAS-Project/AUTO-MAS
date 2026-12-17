@@ -197,6 +197,10 @@ command = [
   "pytest",
   "tests",
   "--ignore=tests/plugin_acceptance",
+  "-n",
+  "auto",
+  "--dist",
+  "loadscope",
   "-q",
 ]
 env = "python"
