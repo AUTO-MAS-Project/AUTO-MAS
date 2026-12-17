@@ -365,6 +365,32 @@ async def test_full_application_whitelist_and_schema_guards(monkeypatch):
             "taskId"
             in tools["get_task_status_api_dispatch_task__task_id__get"].description
         )
+        plan = tools["update_plan_api_plan_update_post"].inputSchema
+        assert set(plan["required"]) == {"planId", "data"}
+        day = {"Key": {"SanityTaskType": "Essence", "AutoEssenceMenu": None}}
+        data = {"ALL": day, "Day31": day}
+        jsonschema.validate(instance={"planId": "plan", "data": data}, schema=plan)
+        # 其他专项也接受 Key，单独检查 MaaEnd 分支，避免联合类型掩盖约束丢失。
+        maaend = next(
+            branch
+            for branch in plan["properties"]["data"]["anyOf"]
+            if branch.get("title") == "MaaEndPlanConfigInput"
+        )
+        for slot in ("ALL", "Day31"):
+            options = maaend["properties"][slot]["anyOf"]
+            fields = next(
+                item["properties"] for item in options if "properties" in item
+            )
+            assert {"$ref": "#/$defs/MaaEndAutoEssencePlanKey"} in fields["Key"][
+                "anyOf"
+            ]
+        schema = {**maaend, "$defs": plan["$defs"]}
+        jsonschema.validate(instance=data, schema=schema)
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(
+                instance={"Day31": {"Key": {"SanityTaskType": "?"}}}, schema=schema
+            )
+
         arguments = {
             "mode": "AutoProxy",
             "tasks": {
