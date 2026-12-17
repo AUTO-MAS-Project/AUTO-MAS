@@ -55,7 +55,7 @@ jobs:
           if [ "$RELEASE" = true ] || [[ "$PR_TITLE" == Release\ v* ]]; then
             args+=(--kind release)
           fi
-          python3 scripts/ci_checks.py run SDK-CONTRACT -- "${args[@]}"
+          python3 scripts/sdk_version.py check-pr "${args[@]}"
 
       - name: 等待前序 SDK 写回并复核队列候选
         if: github.event_name == 'merge_group'

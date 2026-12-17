@@ -48,10 +48,10 @@ jobs:
         run: uv sync --locked --only-group dev
 
       - name: 检查 Python lint（Ruff）
-        run: uv run --no-sync python scripts/ci_checks.py run RUFF-CHECK
+        run: uv run --no-sync ruff check .
 
       - name: 检查 Python 格式（Ruff）
-        run: uv run --no-sync python scripts/ci_checks.py run RUFF-FORMAT
+        run: uv run --no-sync ruff format --check .
 
   frontend-style:
     name: 前端代码规范（Oxlint / Oxfmt / Markdown）
@@ -89,10 +89,13 @@ jobs:
         run: yarn install --immutable --mode=skip-build
 
       - name: 检查前端 lint（Oxlint）
-        run: python3 scripts/ci_checks.py run FRONTEND-LINT
+        working-directory: frontend
+        run: yarn lint
 
       - name: 检查前端格式（Oxfmt）
-        run: python3 scripts/ci_checks.py run FRONTEND-FORMAT
+        working-directory: frontend
+        run: yarn format:check
 
       - name: 检查 Markdown 格式（markdownlint）
-        run: python3 scripts/ci_checks.py run MARKDOWN-LINT
+        working-directory: frontend
+        run: yarn lint:md
