@@ -370,7 +370,10 @@ def apply_registry(transaction_id: UUID, snapshot: dict) -> None:
 def verify_loaded(pid: int, dll: Path) -> None:
     try:
         process = psutil.Process(pid)
-        loaded = {Path(path).resolve() for path in process.memory_maps()}
+        loaded = {
+            Path(getattr(entry, "path", entry)).resolve()
+            for entry in process.memory_maps()
+        }
     except (psutil.Error, OSError):
         raise StepBlocked("service_loaded_dll_unverified") from None
     if dll.resolve() not in loaded:

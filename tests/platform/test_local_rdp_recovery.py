@@ -783,3 +783,35 @@ def test_verify_running_reads_status_ex_state_and_listener(monkeypatch):
     )
     with pytest.raises(unlock.StepBlocked, match="rdp_listener_missing"):
         unlock._verify_running(transaction)
+
+
+def test_verify_loaded_reads_memory_map_paths(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.utils.windows.local_rdp import bundled
+    from app.utils.windows.local_rdp.recovery import StepBlocked
+
+    dll = tmp_path / "rdpwrap.dll"
+    dll.write_bytes(b"dll")
+
+    class Process:
+        def __init__(self, maps):
+            self.maps = maps
+
+        def memory_maps(self):
+            return self.maps
+
+    monkeypatch.setattr(
+        bundled.psutil,
+        "Process",
+        lambda pid: Process([SimpleNamespace(path=str(dll))]),
+    )
+    bundled.verify_loaded(123, dll)
+
+    monkeypatch.setattr(
+        bundled.psutil,
+        "Process",
+        lambda pid: Process([SimpleNamespace(path=str(tmp_path / "other.dll"))]),
+    )
+    with pytest.raises(StepBlocked, match="service_loaded_dll_mismatch"):
+        bundled.verify_loaded(123, dll)
