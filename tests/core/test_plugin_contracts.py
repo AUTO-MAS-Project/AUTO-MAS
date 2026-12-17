@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -2064,6 +2065,13 @@ class Real:
 
     def read(self, value: str) -> str:
         return value
+
+
+class Helper:
+    provides_services = {"lazy.v1.other": "other"}
+
+    def other(self) -> str:
+        return "other"
 """,
         encoding="utf-8",
     )
@@ -2153,4 +2161,53 @@ PLUGIN = Missing
         item["category"] == "SERVICE_CONTRACT_UNRESOLVED"
         and item["severity"] == "BLOCKER"
         for item in report["findings"]
+    )
+
+
+def test_compliance_contract_blocker_is_reported_only_in_shadow(tmp_path: Path) -> None:
+    template = (
+        Path(__file__).resolve().parents[2] / "plugins" / "examples" / "demo_greeter"
+    )
+    project = tmp_path / "shadow_unresolved"
+    shutil.copytree(
+        template,
+        project,
+        ignore=shutil.ignore_patterns("*.egg-info", "__pycache__"),
+    )
+    package = project / "src" / "demo_greeter"
+    (package / "__init__.py").write_text(
+        """
+class Helper:
+    provides_services = {"shadow.v1.value": "value"}
+
+    def value(self) -> str:
+        return "x"
+
+PLUGIN = Missing
+""",
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(
+                Path(__file__).resolve().parents[2]
+                / "scripts"
+                / "plugin_compliance_check.py"
+            ),
+            str(project),
+            "--json",
+            "--check-types",
+            "--shadow",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    report = json.loads(completed.stdout)
+    assert report["blocked"] is False
+    assert any(
+        item["category"] == "SERVICE_CONTRACT_UNRESOLVED" for item in report["findings"]
     )

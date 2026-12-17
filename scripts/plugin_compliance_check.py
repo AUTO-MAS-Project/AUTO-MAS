@@ -395,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
                 if unresolved:
                     for provider in unresolved:
                         unresolved_contracts.append(str(provider.package_dir))
-                        if args.mode != "shadow":
+                        if enforcement != "shadow":
                             contracts_blocked = True
                         report.findings.append(
                             Finding(
