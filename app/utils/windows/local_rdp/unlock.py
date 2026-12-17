@@ -11,6 +11,7 @@ import pywintypes
 import win32file
 import win32security
 import win32service as scm
+import win32ts
 from win32com.shell import shell
 
 from app.utils.common.io import atomic_write
@@ -107,13 +108,13 @@ def _verify_running(transaction: UUID) -> None:
         raise StepBlocked("service_dll_readback_mismatch")
     with system._service(scm.SERVICE_QUERY_STATUS) as service:
         status = scm.QueryServiceStatusEx(service)
-        if status[1] != scm.SERVICE_RUNNING:
+        if status["CurrentState"] != scm.SERVICE_RUNNING:
             raise StepBlocked("term_service_not_running")
         pid = status["ProcessId"]
     bundled.verify_loaded(pid, deployed)
     if not any(
         entry["WinStationName"].casefold() == "rdp-tcp"
-        and entry["State"] == 1
+        and entry["State"] == win32ts.WTSListen
         for entry in system._sessions()
     ):
         raise StepBlocked("rdp_listener_missing")

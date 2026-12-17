@@ -737,3 +737,49 @@ def test_apply_registry_skips_non_setting_snapshot_rows(monkeypatch):
         (snapshot.POLICY, "fSingleSessionPerUser", 1),
     ]
     assert written == [Path("dll")]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows SCM/会话适配")
+def test_verify_running_reads_status_ex_state_and_listener(monkeypatch):
+    from pathlib import Path
+
+    import win32ts
+
+    from app.utils.windows.local_rdp import unlock
+
+    transaction = uuid4()
+    deployed = Path("C:/test/rdpwrap.dll")
+    status = {"CurrentState": unlock.scm.SERVICE_RUNNING, "ProcessId": 123}
+    events = []
+
+    @contextmanager
+    def opened_service(access):
+        yield object()
+
+    monkeypatch.setattr(unlock.bundled, "deployed_dll", lambda value: deployed)
+    monkeypatch.setattr(unlock.system, "_dll_path", lambda: deployed)
+    monkeypatch.setattr(unlock.system, "_service", opened_service)
+    monkeypatch.setattr(unlock.scm, "QueryServiceStatusEx", lambda service: status)
+    monkeypatch.setattr(
+        unlock.bundled, "verify_loaded", lambda pid, path: events.append((pid, path))
+    )
+    monkeypatch.setattr(
+        unlock.system,
+        "_sessions",
+        lambda: [{"WinStationName": "RDP-Tcp", "State": win32ts.WTSListen}],
+    )
+    unlock._verify_running(transaction)
+    assert events == [(123, deployed)]
+
+    status["CurrentState"] = unlock.scm.SERVICE_STOPPED
+    with pytest.raises(unlock.StepBlocked, match="term_service_not_running"):
+        unlock._verify_running(transaction)
+
+    status["CurrentState"] = unlock.scm.SERVICE_RUNNING
+    monkeypatch.setattr(
+        unlock.system,
+        "_sessions",
+        lambda: [{"WinStationName": "RDP-Tcp", "State": win32ts.WTSConnected}],
+    )
+    with pytest.raises(unlock.StepBlocked, match="rdp_listener_missing"):
+        unlock._verify_running(transaction)
