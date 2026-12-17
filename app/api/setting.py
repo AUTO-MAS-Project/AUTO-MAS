@@ -43,12 +43,14 @@ from pydantic import (
 from starlette.background import BackgroundTask
 
 import app.core.notify.bootstrap as notify_channels
+import app.core.notify.localization as notify_text
 import app.models.config as _config_models
 from app.api._config_editors import FrontendSession, frontend_session
 from app.api._error_codes import config_error_code
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config, Notify, StartupMute
 from app.core.config.upgrade_backup import UpgradeBackup
+from app.core.notify.notification_text import DEFAULT_TEXT
 from app.models.config import Webhook as WebhookConfig
 from app.models.notification import NotifyPayload, WebhookTargetSnapshot
 from app.models.schema import (
@@ -460,26 +462,33 @@ async def update_script(
 async def test_notify() -> OutBase:
     """测试通知"""
 
+    text = await asyncio.to_thread(notify_text.read_notification_text)
     try:
-        result = await Notify.send_test_notification()
+        result = await Notify.send_test_notification(text=text)
     except Exception as e:
         logger.opt(exception=True).warning(f"test_notify失败: {type(e).__name__}: {e}")
         return OutBase(
-            code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
+            code=500,
+            status="error",
+            message=f"{type(e).__name__}: {str(e)}"
+            if text is DEFAULT_TEXT
+            else text.operation_failed,
         )
     if result.failed:
         return OutBase(
             code=500,
             status="error",
-            message=f"部分通知发送失败: {'、'.join(result.failed)}",
+            message=text.test_failed.format(
+                channels=notify_text.channel_names(result.failed, text)
+            ),
         )
     if result.attempted == 0:
-        return OutBase(
-            code=400,
-            status="error",
-            message="没有已启用的通知渠道，请先完成绑定并开启通知",
+        return OutBase(code=400, status="error", message=text.test_no_target)
+    return OutBase(
+        message=text.test_accepted.format(
+            channels=notify_text.channel_names(result.succeeded, text)
         )
-    return OutBase(message=f"测试通知已提交至：{'、'.join(result.succeeded)}")
+    )
 
 
 @router.get(
@@ -694,6 +703,7 @@ def _webhook_test_snapshot(webhook: WebhookConfig) -> WebhookTargetSnapshot:
 async def test_webhook(webhook: WebhookTestIn = Body(...)) -> OutBase:
     """测试自定义Webhook"""
 
+    text = await asyncio.to_thread(notify_text.read_notification_text)
     try:
         webhook_config = WebhookConfig.build(
             payload=webhook.data.model_dump(exclude_unset=True)
@@ -701,13 +711,15 @@ async def test_webhook(webhook: WebhookTestIn = Body(...)) -> OutBase:
         await webhook_config.activate()
         await Notify.test_webhook(
             NotifyPayload(
-                title="AUTO-MAS Webhook测试",
-                text="这是一条测试消息，如果您收到此消息，说明Webhook配置正确！",
+                title=text.webhook_title,
+                text=text.webhook_body,
                 append_signature=False,
             ),
             _webhook_test_snapshot(webhook_config),
         )
     except Exception as e:
         logger.opt(exception=True).warning(f"test_webhook失败: {type(e).__name__}: {e}")
-        return OutBase(code=500, status="error", message=f"Webhook测试失败: {str(e)}")
-    return OutBase()
+        return OutBase(
+            code=500, status="error", message=notify_text.webhook_error(e, text)
+        )
+    return OutBase(message=text.webhook_success)

@@ -75,14 +75,6 @@ async function repairEnvironment() {
   }
   emit('repair-finished', code)
 }
-
-async function exportLogs() {
-  try {
-    await api?.desktopSessionExportLogs?.()
-  } catch {
-    message.error(t('bootstrap.desktopSession.exportLogsFailed'))
-  }
-}
 </script>
 
 <template>
@@ -106,16 +98,6 @@ async function exportLogs() {
       show-icon
       :message="t('bootstrap.desktopSession.recheckHint')"
     />
-    <a-button
-      v-if="
-        snapshot?.code === 'environment_recheck_failed' ||
-        snapshot?.code === 'environment_restore_failed' ||
-        snapshot?.code === 'environment_repair_failed'
-      "
-      @click="exportLogs"
-    >
-      {{ t('bootstrap.desktopSession.exportLogs') }}
-    </a-button>
     <template v-if="!checking">
       <a-flex v-for="group in diagnosticGroups" :key="group.title" vertical gap="small">
         <a-typography-text strong>{{

@@ -87,11 +87,11 @@ import { patchConfigFile } from './utils/configFile'
 import { getLogger, initializeLogger } from './services/logger'
 import { readLogContent, readLogIncrement } from './services/logFileReader'
 import {
-  CollectorState,
-  addDirectory,
   findCurrentIssueReportScript,
   resolveIssueReportScriptType,
 } from './services/issueReportCore'
+import { writeMasLogBundle } from './services/masLogBundle'
+import { resolveRuntimeDirectories } from './services/runtime/launchConfig'
 import { createInstallationIssueReport } from './services/installationIssueReportService'
 import { openSegmentedIssueReport } from './services/maaEndIssueReportService'
 import { resolveFrameworkIssueReport } from './services/maafwIssueReportService'
@@ -116,7 +116,6 @@ import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
 import { setupStartupHardware, localStartupAttempt } from './services/startupHardware/monitor'
 import { startupProbeConfig, flushStartupHardwareLog } from './services/startupHardware/config'
-import AdmZip = require('adm-zip')
 import { migrateUserData, selectUserDataLock } from './services/userDataMigration'
 import { recordDesktopStartup } from './services/startupTiming'
 
@@ -1357,23 +1356,16 @@ ipcMain.handle(
   }
 )
 
-ipcMain.handle('log:export', async (_event, rawDialogLabels?: unknown) => {
+ipcMain.handle('log:export', async (event, rawDialogLabels?: unknown) => {
   return observeDiagnosticExport('none', async () => {
     try {
-      if (!mainWindow)
+      if (!mainWindow || !isApplicationWindowSender(event, mainWindow, { allowDevelopment: true }))
         return { success: false, error: '窗口未初始化', errorCode: 'window-unavailable' }
 
       const dialogLabels =
         rawDialogLabels && typeof rawDialogLabels === 'object'
           ? (rawDialogLabels as { title?: unknown; zipFilterName?: unknown })
           : undefined
-      const appRoot = getAppRoot()
-      const debugDir = path.join(appRoot, 'debug')
-
-      if (!fs.existsSync(debugDir)) {
-        return { success: false, error: '日志目录不存在', errorCode: 'directory-missing' }
-      }
-
       // 选择保存位置
       const result = await dialog.showSaveDialog(mainWindow, {
         title: typeof dialogLabels?.title === 'string' ? dialogLabels.title : '导出日志',
@@ -1396,53 +1388,26 @@ ipcMain.handle('log:export', async (_event, rawDialogLabels?: unknown) => {
       const zipPath = result.filePath
       await flushStartupHardwareLog()
 
-      // 与问题包同一套脱敏（日志里的推送密钥、家目录等），但不设大小上限：这里要的就是全部日志
-      const zip = new AdmZip()
-      const state: CollectorState = {
-        zip,
-        entries: [],
-        archiveBytes: 0,
-        maxEntryBytes: Number.POSITIVE_INFINITY,
-        maxArchiveBytes: Number.POSITIVE_INFINITY,
+      // 启动异常时也使用同一个主进程入口，不需要后端提供日志路径。
+      const application = getAppRoot()
+      const { appRoot: runtime } = resolveRuntimeDirectories(application)
+      const exported = await writeMasLogBundle({ application, runtime }, zipPath)
+      if (!exported.success) {
+        const error =
+          exported.errorCode === 'directory-missing'
+            ? '日志目录不存在'
+            : '日志目录为空，没有可导出的文件'
+        return { ...exported, error }
       }
+      const { skippedPaths } = exported
+      if (skippedPaths.length) logger.warn('部分日志未能导出', skippedPaths)
+      logger.info('日志压缩包已导出')
 
-      // 递归收集 debug 目录，沿用脱敏并跳过符号链接；覆盖已有压缩包时不把自身再装进去。
-      const hasFiles = addDirectory(state, debugDir, '', {
-        includeFile: sourcePath => path.relative(sourcePath, zipPath) !== '',
-      })
-      if (!hasFiles) {
-        return { success: false, error: '日志目录为空，没有可导出的文件', errorCode: 'no-files' }
-      }
-
-      // 读不出来、解不开的文件不会原样放进包（那样就把没打码的内容发出去了），要让人知道少了哪些
-      const skipped = state.entries.filter(entry => entry.status === 'skipped')
-      for (const entry of state.entries) {
-        if (entry.status === 'skipped') {
-          logger.warn(`未能导出: ${entry.path}（${entry.reason}）`)
-        } else {
-          logger.info(`添加文件到压缩包: ${entry.path}`)
-        }
-      }
-
-      // 保存 ZIP 文件
-      zip.writeZip(zipPath)
-      logger.info(`日志压缩包已导出: ${zipPath}`)
-
-      return {
-        success: true,
-        message:
-          skipped.length > 0
-            ? `日志压缩包导出成功，${skipped.map(entry => entry.path).join('、')} 未能导出`
-            : '日志压缩包导出成功',
-        skippedPaths: skipped.map(entry => entry.path),
-        zipPath: zipPath,
-      }
+      return { success: true, skippedPaths, zipPath }
     } catch (error) {
-      logger.error('导出日志失败:', error)
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-      }
+      const code = (error as NodeJS.ErrnoException)?.code
+      logger.error('导出日志失败', typeof code === 'string' && /^[A-Z_]+$/.test(code) ? code : '')
+      return { success: false }
     }
   })
 })

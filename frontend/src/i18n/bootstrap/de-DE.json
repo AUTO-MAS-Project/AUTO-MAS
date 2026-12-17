@@ -148,7 +148,7 @@
       "doctorEmpty": "Nichts wurde überprüft",
       "doctorFailed": "Die Überprüfung der Umgebung ist fehlgeschlagen: {error}",
       "doctorRunning": "Ich überprüfe die Umgebung...",
-      "exportLogsHint": "Noch stecken? Paketieren Sie den Debug-Ordner als ZIP und teilen Sie ihn in der QQ Gruppe für Hilfe.",
+      "exportLogsHint": "Noch nicht gelöst? Exportieren Sie unten bereinigte Protokolle und teilen Sie sie in der QQ-Gruppe.",
       "internalErrorNotice": "Dies ist ein internes Problem; Retrying hilft nicht. Bitte melden Sie es mit dem Protokoll.",
       "joinGroup": "Treten Sie der QQ Gruppe für Hilfe bei",
       "openLogFailed": "Das Protokoll konnte nicht geöffnet werden: {error}",

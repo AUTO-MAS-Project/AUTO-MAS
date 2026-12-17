@@ -860,7 +860,7 @@ async def test_disconnect_during_account_cleanup_does_not_wait_for_reply(monkeyp
         await running.wait()
         raise EOFError
 
-    async def execute(request, connection):
+    async def execute(request, connection, *, log=None):
         running.set()
         try:
             await connection.call("acquire")
@@ -873,6 +873,87 @@ async def test_disconnect_during_account_cleanup_does_not_wait_for_reply(monkeyp
     monkeypatch.setattr(bridge, "read", eof)
     await asyncio.wait_for(worker_entry.serve({}, bridge), 3)
     assert cleaned.is_set()
+
+
+@pytest.mark.asyncio
+async def test_worker_diagnostics_does_not_wait_for_a_stalled_disk_sink():
+    from threading import Event
+
+    from app.execution_session.child_session.worker_diagnostics import (
+        WorkerDiagnosticWriter,
+    )
+
+    writing = Event()
+    release = Event()
+
+    def disk(event, **fields):
+        writing.set()
+        release.wait(10)
+
+    observer = WorkerDiagnosticWriter(capacity=2)
+    observer.start()
+    try:
+        assert observer.enqueue(disk, "blocked", {})
+        assert await asyncio.to_thread(writing.wait, 2)
+        accepted = await asyncio.wait_for(
+            asyncio.to_thread(
+                lambda: [observer.enqueue(disk, "next", {}) for _ in range(3)]
+            ),
+            2,
+        )
+        assert accepted == [True, True, False]
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_worker_diagnostics_distinguish_ready_run_and_business_failure(
+    monkeypatch,
+):
+    from io import BytesIO
+
+    from app.execution_session import worker_entry
+    from app.execution_session.protocol import VERSION, encode, read_frame
+
+    marker = "synthetic value must not enter local diagnostics"
+    reader = asyncio.StreamReader()
+    reader.feed_data(encode({"type": "hello", "version": VERSION, "token": marker}))
+    reader.feed_data(encode({"type": "run", "private": marker}))
+
+    class Writer(BytesIO):
+        async def drain(self):
+            pass
+
+    async def fail(request, bridge, *, log):
+        assert request["private"] == marker
+        raise ModuleNotFoundError(marker)
+
+    observed = []
+
+    def record(event, **fields):
+        observed.append((event, fields))
+
+    monkeypatch.setattr(worker_entry, "execute", fail)
+    wire = Writer()
+    await asyncio.wait_for(worker_entry.start(reader, wire, log=record), 3)
+    wire.seek(0)
+    assert read_frame(wire)["type"] == "ready"
+    assert read_frame(wire)["code"] == "error"
+    assert observed == [
+        ("worker_waiting_for_hello", {}),
+        ("worker_ready_sent", {}),
+        ("worker_run_received", {}),
+        ("worker_business_started", {}),
+        (
+            "worker_business_finished",
+            {
+                "code": "error",
+                "errorType": "ModuleNotFoundError",
+                "parentDisconnected": False,
+            },
+        ),
+    ]
+    assert marker not in repr(observed)
 
 
 @pytest.mark.asyncio

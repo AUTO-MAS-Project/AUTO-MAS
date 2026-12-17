@@ -2124,7 +2124,7 @@
   "core.setting.advanced.exportAction": "匯出",
   "core.setting.advanced.exportBackup": "匯出資料備份",
   "core.setting.advanced.exportLog": "匯出日誌壓縮包",
-  "core.setting.advanced.exportLogDesc": "包含執行日誌與崩潰記錄，排查問題時一併提交",
+  "core.setting.advanced.exportLogDesc": "包含已遮蔽敏感資料的執行、桌面分身與 Runtime 日誌，供排查問題；分享前請檢查",
   "core.setting.advanced.openDevTools": "開啟開發者工具",
   "core.setting.advanced.runtimeDebugSection": "執行與除錯",
   "core.setting.basic.appearance": "外觀與語言",
