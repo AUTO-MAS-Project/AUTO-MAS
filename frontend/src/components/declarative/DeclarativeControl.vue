@@ -2,13 +2,9 @@
 import { computed } from 'vue'
 import type { Dayjs } from 'dayjs'
 import { useI18n } from 'vue-i18n'
-import { DownOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
+import { FolderOpenOutlined } from '@ant-design/icons-vue'
 import { NumberStepper } from '@/components/ui'
-import {
-  DEFAULT_DROPDOWN_LIST_HEIGHT,
-  DEFAULT_DROPDOWN_OVERLAY_STYLE,
-  resolvePluginPopupContainer,
-} from '@/host/popupContainer'
+import { DEFAULT_DROPDOWN_LIST_HEIGHT, resolvePluginPopupContainer } from '@/host/popupContainer'
 import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
 import { isBrowserDevelopment } from '@/utils/environment'
 import DeclarativeOrderedSelect from './DeclarativeOrderedSelect.vue'
@@ -100,9 +96,7 @@ const kind = computed(() => {
   if ((component === 'segmented' || props.widget === 'segmented') && props.options.length)
     return 'segmented'
   if (component === 'ref-select') return 'select'
-  return ['switch', 'path', 'number', 'select', 'date', 'button', 'dropdown-button'].includes(
-    component
-  )
+  return ['switch', 'path', 'number', 'select', 'date', 'button'].includes(component)
     ? component
     : 'input'
 })
@@ -153,30 +147,6 @@ const updateTime = (value: string | null) => {
     >
       {{ label || t('core.common.confirm') }}
     </a-button>
-    <a-dropdown
-      v-else-if="kind === 'dropdown-button'"
-      class="declarative-control__dropdown"
-      :trigger="['click']"
-      :disabled="disabled || loading || !options.length"
-      :overlay-style="DEFAULT_DROPDOWN_OVERLAY_STYLE"
-      :get-popup-container="getPopupContainer ?? resolvePluginPopupContainer"
-    >
-      <a-button :size="size" :disabled="disabled || !options.length" :loading="loading">
-        {{ label || t('core.common.confirm') }} <DownOutlined />
-      </a-button>
-      <template #overlay>
-        <a-menu>
-          <!-- 直接派发声明值，避免菜单键把数字和同名字符串合并。 -->
-          <a-menu-item
-            v-for="(option, index) in options"
-            :key="index"
-            @click="update(option.value)"
-          >
-            {{ option.label || String(option.value) }}
-          </a-menu-item>
-        </a-menu>
-      </template>
-    </a-dropdown>
     <a-input-password
       v-else-if="kind === 'password'"
       :size="size"
@@ -350,6 +320,17 @@ const updateTime = (value: string | null) => {
   height: calc(var(--declarative-control-height) - 2px);
 }
 
+.declarative-control :deep(.ant-segmented-group),
+.declarative-control :deep(.ant-segmented-item-label) {
+  height: 100%;
+}
+
+.declarative-control :deep(.ant-segmented .ant-segmented-item-label) {
+  min-height: 0;
+  line-height: normal;
+  align-content: center;
+}
+
 .declarative-control :deep(.ant-select-selector) {
   min-height: var(--declarative-control-height);
 }
@@ -359,11 +340,15 @@ const updateTime = (value: string | null) => {
   height: var(--declarative-control-height);
 }
 
-.declarative-control:not(
-  .declarative-control--switch,
-  .declarative-control--button,
-  .declarative-control--dropdown-button
-),
+.declarative-control :deep(.ant-select-single .ant-select-selector) {
+  align-items: center;
+}
+
+.declarative-control :deep(.ant-select-single .ant-select-selection-search-input) {
+  height: 100%;
+}
+
+.declarative-control:not(.declarative-control--switch, .declarative-control--button),
 .declarative-control > :is(.ant-input-number, .ant-picker, .ant-select) {
   width: 100%;
 }

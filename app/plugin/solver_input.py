@@ -11,14 +11,39 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
+from .runtime.core_version import (
+    CoreVersionConflict,
+    actual_core_version,
+    source_core_version,
+)
 from .runtime.solver_input import (
     SolverInputError,
     SolverInputRequest,
     build_offline_solver_input,
 )
+
+
+def _baseline_sdk_version(sites: list[Path] | None, repo: Path | None) -> str | None:
+    # 覆盖安装的查询解释器属于目标版本，不能替代显式传入的现役基线。
+    versions = {
+        v for site in sites or () if (v := actual_core_version(site)) is not None
+    }
+    if len(versions) > 1:
+        raise CoreVersionConflict("宿主目录中的 Core 版本不一致")
+    if versions:
+        return str(versions.pop())
+    if repo is None and not sites:
+        try:
+            return version("auto-mas-core")
+        except PackageNotFoundError:
+            repo = Path(__file__).resolve().parents[2]
+    if repo is not None and (repo / "plugins/auto_mas_core/pyproject.toml").is_file():
+        return str(source_core_version(repo))
+    return None
 
 
 def _load_json_arg(raw: str) -> Any:
@@ -97,11 +122,6 @@ def _build_parser() -> argparse.ArgumentParser:
         action="append",
         help="用户明确选择的卸载项（插件 ID 或包名），可重复传入",
     )
-    parser.add_argument(
-        "--migration-selection",
-        choices=("referenced", "all"),
-        help="跨版本补装筛选方式（默认 referenced）",
-    )
     parser.add_argument("--locale", help="展示文案语言（默认 zh-CN）")
     return parser
 
@@ -127,7 +147,6 @@ def main(argv: list[str] | None = None) -> int:
                 operationKind=args.operation_kind,
                 operationId=args.operation_id,
                 sources=args.source,
-                migrationSelection=args.migration_selection,
                 locale=args.locale,
             )
         )
@@ -154,14 +173,18 @@ def main(argv: list[str] | None = None) -> int:
             payload["target"] = target
 
         request = SolverInputRequest.model_validate(payload)
+        repo_root = args.repo_root or Path(__file__).resolve().parents[2]
         result = build_offline_solver_input(
             request,
             data_root=args.data_root,
-            repo_root=args.repo_root or Path(__file__).resolve().parents[2],
+            repo_root=repo_root,
             staged_source_root=args.staged_source,
             target_core_site=args.target_core_site,
             plugins_site_dir=args.plugins_site,
             host_site_dirs=args.host_site,
+        )
+        result["baselineSdkVersion"] = _baseline_sdk_version(
+            args.host_site, args.repo_root
         )
     except SolverInputError as exc:
         result = {"status": "error", **exc.detail()}

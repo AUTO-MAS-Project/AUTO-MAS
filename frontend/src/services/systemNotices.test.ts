@@ -1,12 +1,7 @@
 import { renderToString } from '@vue/server-renderer'
 import { createSSRApp, type VNode } from 'vue'
 import { expect, it, vi } from 'vite-plus/test'
-import {
-  WS_DESKTOP_SESSION_LOGIN_FINISHED,
-  WS_DESKTOP_SESSION_LOGIN_NEEDED,
-  WS_ID_MAIN,
-  WS_PLUGIN_MESSAGE,
-} from './websocket/types'
+import { WS_EXECUTION_SESSION_PROMPT, WS_PLUGIN_MESSAGE } from './websocket/types'
 
 interface Notice {
   message: string
@@ -14,60 +9,33 @@ interface Notice {
   duration: number | null
 }
 
-const { prompt, send, translate, success, error } = vi.hoisted(() => ({
-  prompt: vi.fn<() => Promise<boolean>>(),
-  send: vi.fn(),
+const { translate, success, error } = vi.hoisted(() => ({
   translate: vi.fn<(key: string) => string>(key => key),
   success: vi.fn<(notice: Notice) => void>(),
   error: vi.fn<(notice: Notice) => void>(),
 }))
-vi.mock('@/composables/useDesktopSessionLogin', () => ({ promptScheduledDesktopLogin: prompt }))
-vi.mock('./websocket/connection', () => ({ send }))
 vi.mock('@/i18n', () => ({ translate }))
 vi.mock('ant-design-vue', () => ({ notification: { success, error } }))
 
-it('断线时取消登录，重投只回送取消结果，下次独立触发仍可登录', async () => {
-  vi.stubGlobal('window', { electronAPI: { getLogger: () => ({ warn: vi.fn() }) } })
-  const { bootstrapSystemNotices, disposeSystemNotices } = await import('./systemNotices')
+it('重连重投复用同一会话提示，宿主结束等待时清除', async () => {
+  const { dispose } = await setupPluginNotices()
+  const { sessionPrompt } = await import('./systemNotices')
   const { dispatchMessage } = await import('./websocket/subscriptions')
-  const deliver = (requestId: string) =>
-    dispatchMessage({ id: WS_ID_MAIN, type: WS_DESKTOP_SESSION_LOGIN_NEEDED, data: { requestId } })
-  let cancel!: (retry: boolean) => void
-  prompt
-    .mockReturnValueOnce(
-      new Promise<boolean>(resolve => {
-        cancel = resolve
-      })
-    )
-    .mockResolvedValue(true)
-  bootstrapSystemNotices()
+  const route = { id: 'child_session', type: WS_EXECUTION_SESSION_PROMPT }
+  const data = {
+    id: 'same',
+    state: 'waiting_auth',
+    expiresAt: Date.now() + 120000,
+    reason: 'password_required',
+  }
   try {
-    deliver('first')
-    await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
-    send.mockReturnValueOnce(false)
-    cancel(false)
-    const cancelled = { requestId: 'first', retryStartup: false }
-    await vi.waitFor(() =>
-      expect(send).toHaveBeenCalledWith(WS_ID_MAIN, WS_DESKTOP_SESSION_LOGIN_FINISHED, cancelled)
-    )
-
-    send.mockReturnValue(true)
-    deliver('first')
-    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2))
-    expect(send).toHaveBeenLastCalledWith(WS_ID_MAIN, WS_DESKTOP_SESSION_LOGIN_FINISHED, cancelled)
-    expect(prompt).toHaveBeenCalledTimes(1)
-
-    deliver('next')
-    await vi.waitFor(() =>
-      expect(send).toHaveBeenLastCalledWith(WS_ID_MAIN, WS_DESKTOP_SESSION_LOGIN_FINISHED, {
-        requestId: 'next',
-        retryStartup: true,
-      })
-    )
-    expect(prompt).toHaveBeenCalledTimes(2)
+    dispatchMessage({ ...route, data })
+    dispatchMessage({ ...route, data })
+    await vi.waitFor(() => expect(sessionPrompt.value).toEqual(data))
+    dispatchMessage({ ...route, data: { state: 'idle' } })
+    await vi.waitFor(() => expect(sessionPrompt.value).toBeUndefined())
   } finally {
-    disposeSystemNotices()
-    vi.unstubAllGlobals()
+    dispose()
   }
 })
 

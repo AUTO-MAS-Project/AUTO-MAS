@@ -17,7 +17,7 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import Field
 
 from app.api import (
-    config_triggers,
+    games,
     plan_router,
     plugin_router,
     scripts_router,
@@ -79,7 +79,7 @@ async def host(monkeypatch, isolated_app_paths):
         scripts_router,
         plan_router,
         plugin_router,
-        config_triggers.router,
+        games.router,
         setting_router,
     ):
         app.include_router(router)
@@ -142,7 +142,7 @@ async def test_local_tool_requires_proof_for_current_page(
     from hmac import digest
     from time import time
 
-    from app.core.desktop_session import lifecycle
+    from app.core import local_control_auth
     from app.plugin.http import plugin_route
 
     record, ui = demo_package
@@ -150,7 +150,7 @@ async def test_local_tool_requires_proof_for_current_page(
     data = json.loads(manifest.read_bytes())
     data["bindings"].append({"surface": "tools", "page": "plan"})
     manifest.write_text(json.dumps(data), encoding="utf8")
-    monkeypatch.setattr(lifecycle, "_control_token", "test-secret")
+    monkeypatch.setattr(local_control_auth, "_control_token", "test-secret")
     monkeypatch.setattr(
         record._plugin_cls,
         "read_local",
@@ -313,6 +313,49 @@ async def test_partial_manifest_and_ownership(host, demo_package):
         ).status_code == 404
 
 
+async def test_panel_event_never_follows_a_replaced_plugin_or_target(demo, monkeypatch):
+    from app.core.ws import MainConnection
+
+    client, record, _ = demo
+    assert record._plugin is not None
+    relay = record._plugin.ws_relay
+    activation = (await registry_document(client, record))["frontend"]["activationId"]
+    uid, _ = await Config.add_script("Demo15")
+    target = Config.ScriptConfig[uid]
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(MainConnection, "send", send)
+    assert await relay.emit("progress", {"nested": {"percent": 0}}, target=target)
+    assert send.await_args.args[0] == {
+        "id": "Plugin",
+        "type": "plugin.event",
+        "data": {
+            "pluginName": "demo15",
+            "activationId": activation,
+            "configUid": str(uid),
+            "event": "progress",
+            "payload": {"nested": {"percent": 0}},
+        },
+    }
+    with pytest.raises(ValueError):
+        await relay.emit("progress", {}, target=GeneralConfig())
+    with pytest.raises(ValueError):
+        await relay.emit("progress", {}, target=target.model_copy())
+    with pytest.raises(ValueError):
+        await relay.emit(" ", {})
+    with pytest.raises(ValueError):
+        await relay.emit("progress", {"bad": object()})  # type: ignore[dict-item]
+    await Plugin.disable(record)
+    await Plugin.enable(record)
+    send.reset_mock()
+    assert not await relay.emit("progress", {})
+    send.assert_not_awaited()
+    assert record._plugin is not None
+    assert await record._plugin.ws_relay.emit("progress", {})
+    event = send.await_args.args[0]["data"]
+    assert event["configUid"] is None
+    assert event["activationId"] != activation
+
+
 async def test_disable_reenable_and_reload_asset_revision(demo):
     client, record, ui = demo
     before = (await registry_document(client, record))["frontend"]
@@ -361,11 +404,15 @@ async def test_stale_activation_rejects_config_and_trigger_writes(demo):
         "/api/scripts/update": {"scriptId": uid, "data": {}},
         "/api/scripts/user/update": {"scriptId": uid, "userId": uid, "data": {}},
         "/api/plan/update": {"planId": uid, "data": {}},
-        "/api/config/triggers/write": {
-            "configUid": uid,
-            "group": "Info",
-            "field": "DiscoverPath",
-            "value": True,
+        "/api/games/update": {"gameId": uid, "data": {"action": {"refresh": True}}},
+        "/api/games/device/update": {
+            "gameId": uid,
+            "deviceId": uid,
+            "data": {"action": {"open": True}},
+        },
+        "/api/plugin_registry/update": {
+            "recordId": uid,
+            "data": {"info": {"enable": True}},
         },
     }
     script_id, _ = await Config.add_script("Demo15")
@@ -383,13 +430,8 @@ async def test_stale_activation_rejects_config_and_trigger_writes(demo):
         }
     }
     response = await client.post(
-        "/api/config/triggers/write",
-        json={
-            "configUid": str(script_id),
-            "group": "Info",
-            "field": "DiscoverPath",
-            "value": None,
-        },
+        "/api/scripts/update",
+        json={"scriptId": str(script_id), "data": {"Info": {"DiscoverPath": None}}},
         headers=headers,
     )
     assert response.status_code == 403
@@ -480,13 +522,8 @@ async def test_script_and_user_bindings_authorize_actual_targets(
         ("/api/scripts/update", {**ids, "data": {"Run": {"Retries": 4}}}),
         ("/api/scripts/user/update", {**user_ids, "data": {"Info": {"Id": "demo"}}}),
         (
-            "/api/config/triggers/write",
-            {
-                "configUid": str(script_id),
-                "group": "Info",
-                "field": "DiscoverPath",
-                "value": None,
-            },
+            "/api/scripts/update",
+            {"scriptId": str(script_id), "data": {"Info": {"DiscoverPath": None}}},
         ),
     ):
         response = await host.post(path, json=body, headers=headers)

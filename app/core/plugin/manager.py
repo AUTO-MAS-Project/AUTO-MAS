@@ -17,10 +17,9 @@ import importlib.metadata as importlib_metadata
 import re
 import sys
 import weakref
-from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
+from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
@@ -38,7 +37,6 @@ from app.plugin import uv as uv_tool
 from app.plugin.base.game import GameAdapterPlugin, GameTypeDecl
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.base.script import (
-    DesktopSessionReason,
     ScriptAdapterPlugin,
     ScriptTypeDecl,
 )
@@ -1001,6 +999,7 @@ class _PluginManager:
                 plan_type=decl.plan_type.__name__ if decl and decl.plan_type else None,
                 gate=gate,
                 block_pages=block_pages,
+                game=record.uid in self.game_types,
             )
             if routes or plugin.api_router is not None or frontend is not None:
                 self.http.mount(
@@ -1014,6 +1013,8 @@ class _PluginManager:
                     "script": plugin.script_type.__name__,
                     **({"plan": plugin.plan_type.__name__} if plugin.plan_type else {}),
                 }
+            elif isinstance(plugin, GameAdapterPlugin):
+                record.info.config_types = {"game": plugin.game_class.__name__}
             record.info.enabled = True
             record.info.auto_registered = False
             record.info.last_error = ""
@@ -1587,6 +1588,7 @@ class _PluginManager:
                                 plugin_name=plugin_id,
                                 version=version,
                             )
+                            await uv_tool.mark_ok(source)
                             break
                     else:
                         # 源码包也可安装；Simple 没有 wheel 时从官方精确版本 JSON 核验声明。
@@ -1805,6 +1807,29 @@ class _PluginManager:
             return mount.frontend
         return None
 
+    def panel_event_activation(
+        self, name: str, relay: PluginWsRelay, target: ConfigEntry | None
+    ) -> str | None:
+        """同名插件重载后，旧实例的中继不能借用新面板的启用标识。"""
+        from app.core.config import Config
+
+        record = Config.plugin_registry.by_name(name)
+        if (
+            record is None
+            or record._plugin is None
+            or record._plugin.ws_relay is not relay
+        ):
+            return None
+        frontend = self.mounted_frontend(record)
+        if frontend is None:
+            return None
+        if target is not None and (
+            self.trigger_owner(target) != record.uid
+            or config_manager.trigger_target(target.uid) is not target
+        ):
+            raise ValueError("事件目标不属于当前插件或配置已失效")
+        return frontend.activation_id
+
     def _frontend_target(
         self, entry: ConfigEntry
     ) -> tuple[str, MountedFrontend, tuple[str, ...]] | None:
@@ -1821,6 +1846,13 @@ class _PluginManager:
         parent = entry.parent
         if entry is record._config:
             surfaces = ("settings", "notification")
+        elif (
+            parent is Config.GameConfig
+            and (game := self.game_types.get(owner)) is not None
+            and type(entry) is game.game_class
+            and Config.GameConfig.get(entry.uid) is entry
+        ):
+            surfaces = ("game",)
         elif decl is None:
             return None
         elif parent is Config.PlanConfig and type(entry) is decl.plan_type:
@@ -1918,41 +1950,21 @@ class _PluginManager:
             None,
         )
 
-    def desktop_session_reason(
-        self, config, elevated: bool, *, defer_io: bool = False
-    ) -> DesktopSessionReason | Callable[[], DesktopSessionReason | None] | None:
-        """用当前实例的调用门保护能力判断与随后可能执行的资源读取。"""
+    @contextlib.contextmanager
+    def execution_adapter(self, config):
+        """只允许已启用的托管适配器进入子执行器，保持插件调用门至收尾结束。"""
         for record in self.list_plugins():
-            decl = self.script_types.get(record.uid)
-            if decl is None or type(config) is not decl.script_type:
+            registration = self.registered_script(record)
+            if registration is None or registration[1].script_type is not type(config):
                 continue
             gate = self._calls.get(record.uid)
-            if (
-                record.info.state != PluginState.ENABLED
-                or gate is None
-                or not gate.accepting
-            ):
+            cls = record._plugin_cls
+            if gate is None or not gate.accepting or cls is None:
                 break
-
-            def check[Result](
-                probe: Callable[[], Result],
-            ) -> Result | Literal["plugin_unavailable"]:
-                try:
-                    with gate.active_call():
-                        return probe()
-                except Exception as error:
-                    logger.opt(exception=True).warning(
-                        f"无法检查插件桌面分身能力: {error}"
-                    )
-                    return "plugin_unavailable"
-
-            reason = check(
-                partial(
-                    decl.desktop_session_reason, config, elevated, defer_io=defer_io
-                )
-            )
-            return partial(check, reason) if callable(reason) else reason
-        return "plugin_unavailable"
+            with gate.active_call():
+                yield registration[1], f"{cls.__module__}:{cls.__name__}"
+            return
+        raise PluginPrecheckError("托管所属插件当前不可用")
 
     def registered_script(
         self, record: PluginRecord

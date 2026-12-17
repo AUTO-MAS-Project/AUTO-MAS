@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from .plugin import Plugin as Plugin
     from .power import Power as Power
     from .startup import Startup as Startup
+    from .startup_mute import StartupMute as StartupMute
     from .task_manager import TaskManager as TaskManager
     from .taskboard import Taskboard as Taskboard
     from .timer import MainTimer as MainTimer
@@ -66,6 +67,7 @@ _LAZY_EXPORTS = {
     "TaskManager": (".task_manager", "TaskManager"),
     "MainTimer": (".timer", "MainTimer"),
     "Startup": (".startup", "Startup"),
+    "StartupMute": (".startup_mute", "StartupMute"),
     "MaaFWManager": (".maa_manager", "MaaFWManager"),
     "DesktopGuard": (".desktop_guard", "DesktopGuard"),
     "GameCalendar": (".game_calendar", "GameCalendar"),
@@ -85,6 +87,9 @@ _LAZY_EXPORTS = {
 def __getattr__(name: str):
     if name not in _LAZY_EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from app.execution_session.services import require_service
+
+    require_service(name)
     module_name, attribute_name = _LAZY_EXPORTS[name]
     value = getattr(import_module(module_name, __name__), attribute_name)
     globals()[name] = value
@@ -105,6 +110,7 @@ __all__ = [
     "TaskManager",
     "MainTimer",
     "Startup",
+    "StartupMute",
     "MaaFWManager",
     "DesktopGuard",
     "GameCalendar",

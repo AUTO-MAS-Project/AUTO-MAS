@@ -12,7 +12,7 @@ WebEvent = dict[str, JsonValue]
 _OBSERVERS: set[Queue[WebEvent | None]] = set()
 _LOCAL_ONLY = {
     protocol.BACKEND_SHUTDOWN_READY,
-    protocol.DESKTOP_SESSION_LOGIN_NEEDED,
+    protocol.EXECUTION_SESSION_PROMPT,
     protocol.FRONTEND_CLOSE_REQUESTED,
     protocol.FRONTEND_RESTART_REQUESTED,
     protocol.DISPLAY_DETACH_PROMPT,

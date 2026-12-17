@@ -40,6 +40,14 @@ AUTO-MAS 插件基类、配置骨架与开发 SDK。运行时由宿主提供真�
 - **宿主兼容性**：插件在 `pyproject.toml` 中声明实际支持的 `auto-mas-core` 依赖。快速迭代期的配套发包规则见[插件环境变更](../../docs/plugin/environment-changes.md)。
 - **本地加载与打包**：本地宿主直接加载 `src/` 并在插件共享环境登记元数据；打包发行使用 `uv build plugins/auto_mas_core`（含 `py.typed`）。
 
+## 执行会话迁移（5.10.0b2.dev3）
+
+从 `auto_mas_core.execution_session` 导入 `is_worker()` 可判断是否正在子执行器内运行；复用宿主统一判断，不依赖私有模块或环境变量自行推断。
+
+`ScriptTypeDecl`（由 `auto_mas_core` 和 `auto_mas_core.adapters.script` 导出）支持可选异步 `execution_session_prepare(TaskScriptItem, ScriptEntry) -> None`：非主会话启动前，在主进程托管锁及进程作用域内完成安装准备；失败或取消阻止子执行器启动。主会话沿用原准备流程。安装占用须在准备完成后释放，由子执行器重新取得并复核；预下载不承担安装。
+
+`auto_mas_core.desktop_session`、旧声明 `desktop_session` / `desktop_session_check`、`DesktopSessionRunFields`、`DesktopSessionCheckReason` 与跨会话 `desktop_actions` 透传模块已移除。插件统一使用 `auto_mas_core.execution_session`，通过 `ScriptTypeDecl.execution_session_check(script, context)` 声明执行会话检查，需要报告占用槽位时可选用 `execution_session_used_slots`。L3/L4 在目标会话内调用本地进程接口。
+
 ## 最小插件入口
 
 插件使用普通 Python 包 + `src/` 布局，在 `pyproject.toml` 中声明元数据、SDK 依赖与插件 keywords，并在包入口导出 `PLUGIN`：
@@ -93,7 +101,7 @@ point(self, "special", state="matched", key="daily")  # 在现有检测命中处
 
 - **游戏绑定与期望**：由托管和账号配置的 `GameBinding`、`AccountGameBinding` 字段定义、校验器及 UI 显隐表达。游戏相关 decl 仅保留 `supports_mod_avd`。托管可选游戏 UUID 或 `"-"`，账号另可选 `"@parent"`。未选择不隐式继承，设备选择不完整传 `None`；`game.expect` 是各级配置的只读虚拟字段。
 - **显式设备传参**：L2 构造 L3 时传 `device=`，L3 通过 `build_worker(user, config, *, device=None)` 构造 L4。任务直接使用 `self.device.open()` 等薄转发；借用者不释放父句柄。独立订阅沿用 `self.task_info.uid`，在哪层取得就在哪层必要收尾中释放，不使用全局当前游戏或票据。
-- **桌面分身**：`desktop_session_check(script, elevated)` 检查当前配置与权限；可返回只读探测函数，将资源读取放到工作线程。旧 `desktop_session(script)` 布尔检查沿用自身兼容窗口，与游戏设备绑定分别管理。
+- **执行会话** 使用 `execution_session_check(script, context)` 判断当前托管是否允许在目标会话运行。通过时返回 `None`，否则返回 `unsupported_config`。需要读取资源时可返回只读探测函数。未声明检查的插件仅在主桌面运行。L3 和 L4 在目标会话内使用本地进程接口。
 - **托管级检查与良性跳过**：`UserExpander.check()` 返回字符串时整个托管记「异常」；返回 `ScriptSkip(reason)`（从 `auto_mas_core` 或 `auto_mas_core.adapters.script` 导入）表示这次不是故障、只是暂时不能跑（例如项目正在更新或被占用）：托管和尚未开始的账号记「跳过」，任务收到一条 warning 提示，不派发任何账号。返回 `None` 照常运行。
 - **手动游戏更新**：使用普通 `SCRIPT_CONFIG`，由专项参数选择其自身执行器。框架不保留维护专用声明、隐藏 Update 派发或维护路由；配置和查看模式始终传入 `None`。
 - **控制器归属**：`EmulatorControl` 仅提供普通模拟器操作，`ManagedEmulatorControl` 承担设置与基准；品牌查询、预览和 ADB 扩展归品牌插件。资源通过 `game_control_created`、配置删除信号与插件生命周期配对释放，运行通知用 `config_manager.runtime_committed()`。
@@ -110,9 +118,6 @@ point(self, "special", state="matched", key="daily")  # 在现有检测命中处
 | --- | --- | --- |
 | `tools_common_ocr` | `app.tools.common.ocr` | `ocr_image`、`Box`、`OCRItem` |
 | `tools_common_game_calendar` | `app.tools.common.game_calendar` | 子模块 `stella` |
-| `utils_common_process_session` | `app.utils.common.process.session` | `desktop_process_target`、`DesktopProcessTarget` |
-| `utils_windows_desktop_session_process_runner` | `app.utils.windows.desktop_session.process_runner` | `launch_desktop_process`、`open_in_desktop`、`run_desktop_action` |
-| `task_desktop_session_worker` | `app.task.desktop_session_worker` | `request_desktop_action` |
 | `task_run_flow` | `app.task.run_flow` | `point`、`begin_attempt`、`game_update_result`、`operation`、`observe_run`、`RunPoint`、`PointState`、`RunStage` |
 | `task_game` | `app.task.game` | 即将移除的显式兼容入口：`BoundEmulator(device)`、`game_device_id`、`game_is_emulator`、`game_target_id` |
 | `task_client` | `app.task.client` | `client_executable_path`、`client_launcher_path`、`ClientProcess` |
@@ -125,7 +130,6 @@ point(self, "special", state="matched", key="daily")  # 在现有检测命中处
 | `utils_common_game_resolution` | `app.utils.common.game_resolution` | `UnityGameResolutionOverride`、`parse_resolution_option` |
 
   整包再导出的 `utils`、`services`、`services_common_update` 同样给出宿主按需加载的子模块，例如 `process_platform`、`telemetry`、`transport`，取到的就是宿主那一份模块对象，不用再直接导入 `app.*`。
-- **桌面分身里的动作**：由宿主写死的表分派，分身进程不导入插件包，所以插件只能用通用动作：`request_desktop_action(desktop, "list_windows", {})` 返回分身桌面上的全部窗口 `[[hwnd, 类名, 标题, pid], …]`（MaaFramework 的枚举顺序，已去掉失效句柄），窗口规则由调用方在本进程匹配；`request_desktop_action(desktop, "window_in_session", {"hwnd": "<句柄>"})` 返回这个窗口是否属于该分身。
 
 兼容的 `BoundEmulator`、`ClientProcess` 和旧配置读取方法标注“即将移除”，只消费显式配置或设备句柄，不自动取得任务上下文里的凭据。新代码使用标准句柄与当前配置。
 
@@ -157,7 +161,7 @@ result = await Notify.send_global(
 )
 ```
 
-`send_user()`、`send_statistics()`、`push_proxy_result()` 分别复用账号通知、统计策略与代理结果流程；`attempted == 0` 不代表已投递。
+主桌面和桌面分身均支持 `send_global()`、`send_user()`、`send_statistics()`、`push_proxy_result()` 和 `send_notice()`。前四项返回 `DispatchResult`，`attempted == 0` 不代表已投递；`send_notice()` 无返回值。分身通知只能引用本轮持有租约的账号，不能传入自定义通知配置；代理结果使用宿主任务与默认模板，`on_accepted` 在 RPC 返回后通知调用方。测试通知、测试 Webhook、自定义结果模板和签名分隔符仅主桌面支持。
 
 ## LogFlow 日志节点
 
@@ -179,7 +183,9 @@ L4 账号执行器传入本轮日志监视器、当前账号运行节点与规�
 ## 插件配置触发器（Trigger）
 
 - 在 `PluginConfig` 分组中声明 `field: Trigger = None`（或 `trigger(timeout=120, description="...")`，默认超时 15 分钟），并用 `@trigger_field("group.field")` 绑定无参同步或异步方法。
-- 通过 `entry.write_trigger(group, field, value)` 或 `/api/config/triggers/write` 写入（`True` 启动/返回后台任务 UUID，`False` 请求取消，`None` 跳过），通过 `/api/config/triggers/result` 查询触发器状态；配置任务与后台任务的关联由业务任务通过 WS 创建通知和运行快照上报，触发器基类不承接原生任务结果。
+- 后端可用 `entry.write_trigger(group, field, value)`。前端向所属配置的更新接口写触发器字段，`true` 启动或复用，`false` 请求取消，`null` 跳过。处理器无参数，配置字段只读出运行中的后台任务 UUID 或 `null`。
+- 界面从 `ui.hints` 读取 `state`（`idle`、`busy`、`cancelling`）、`editable` 和 `cancellable`。声明 `finish_on_cancel=True` 时隐藏取消入口。配置快照按 `config.ui.changed` 通知回读。
+- 更新响应的 `triggerTasks` 按 `group.field` 返回本次受理的任务 UUID。提交方需要确认结果时，将 `taskId` 发给 `POST /api/background_tasks/get`。触发器组按完成顺序保留最近 200 个公开摘要，可重复查询，读不到时结果未知。配置任务与后台任务的关联仍由业务任务通过 WS 创建通知和运行快照上报。
 - 同步处理器在独立线程池运行，异步处理器中的阻塞调用应使用 `run_in_worker`；需确保副作用完整收尾时可声明 `finish_on_cancel=True`。
 
 ## 临时桥接说明

@@ -173,7 +173,9 @@ class EmulatorEntry(GameEntry):
         type: Annotated[Literal["emulator"], ui(visibility=UiVisibility.HIDE)] = Field(  # pyright: ignore[reportIncompatibleVariableOverride]
             default="emulator", description="模拟器"
         )
-        path: ExecutablePath = Field(default=None, description="管理器或控制台路径")
+        path: Annotated[ExecutablePath, ui(span=24)] = Field(
+            default=None, description="管理器或控制台路径"
+        )
         max_wait_time: int = Field(
             default=300, ge=1, le=9999, description="操作最大等待时间（秒）"
         )

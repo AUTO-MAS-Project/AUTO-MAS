@@ -16,6 +16,7 @@ from typing import ClassVar, Literal, TypeVar, cast
 from uuid import UUID, uuid4
 
 from app.core import Config
+from app.execution_session.services import service as _runtime_service
 from app.models.schema import (
     HistoryAggregate,
     HistoryAggregateError,
@@ -1316,6 +1317,6 @@ class HistoryStore:
         return await self._run(export)
 
 
-History = HistoryStore()
+History = _runtime_service("history", HistoryStore)
 
 __all__ = ["History"]

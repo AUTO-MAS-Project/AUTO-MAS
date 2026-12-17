@@ -13,12 +13,11 @@
   />
 
   <!-- 主要内容 -->
-  <div class="scripts-header app-page-header">
-    <div class="header-left">
-      <div class="scripts-title">
-        <h1 class="page-title app-page-title">{{ t('core.scripts.title') }}</h1>
-        <DocLink :url="MAS_DOC_URLS.scripts" icon-only class="scripts-doc" />
-      </div>
+  <PageHeader :title="t('core.scripts.title')">
+    <template #meta>
+      <DocLink :url="MAS_DOC_URLS.scripts" />
+    </template>
+    <template #search>
       <a-input
         v-model:value="scriptSearchKeyword"
         allow-clear
@@ -28,8 +27,8 @@
       >
         <template #prefix><SearchOutlined /></template>
       </a-input>
-    </div>
-    <div class="header-actions">
+    </template>
+    <template #actions>
       <a-space wrap>
         <a-button
           size="large"
@@ -56,8 +55,8 @@
           {{ t('core.scripts.create.title') }}
         </a-button>
       </a-space>
-    </div>
-  </div>
+    </template>
+  </PageHeader>
 
   <a-alert
     v-if="scriptListError"
@@ -166,6 +165,7 @@ import {
 import { useMaaFWEmbeddedApi, type ProjectSourceItem } from '@/composables/useMaaFWEmbeddedApi'
 import { Service } from '@/api/services/Service'
 import DocLink from '@/components/DocLink.vue'
+import { PageHeader } from '@/components/ui'
 import { MAS_DOC_URLS } from '@/utils/openExternal'
 import { filterScriptsByKeyword } from '@/views/scripts/scriptSearch'
 import { useScriptCreation } from '@/views/scripts/useScriptCreation'
@@ -419,57 +419,8 @@ const handleToggleUserStatus = async (user: ScriptListUser) => {
   text-align: center;
 }
 
-.header-left {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  align-items: center;
-  gap: 16px;
-}
-
-.scripts-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.scripts-doc {
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  font-size: 24px;
-}
-
 .script-search {
-  min-width: 0;
-  width: min(360px, 40vw);
-}
-
-.header-actions {
-  flex-shrink: 0;
-}
-
-@media (max-width: 768px) {
-  .scripts-header {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .header-left {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .script-search {
-    width: 100%;
-  }
-}
-
-.page-title {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  width: 100%;
+  max-width: 360px;
 }
 </style>

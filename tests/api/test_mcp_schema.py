@@ -1,4 +1,4 @@
-"""完整 MCP 输入保留递归任务信息树的校验契约。"""
+"""MCP 工具保留共享计划模型和递归任务树的校验契约。"""
 
 import asyncio
 from copy import deepcopy
@@ -14,7 +14,7 @@ from app.core import Publisher
 
 
 @pytest.mark.asyncio
-async def test_full_application_recursive_schema_guards(monkeypatch):
+async def test_full_application_shared_and_recursive_schema_guards(monkeypatch):
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
@@ -43,6 +43,32 @@ async def test_full_application_recursive_schema_guards(monkeypatch):
                     }
         assert "get_mcp_status_api_core_mcp_status_get" not in tools
         assert "retry_mcp_api_core_mcp_retry_post" not in tools
+        plan = tools["update_plan_api_plan_update_post"].inputSchema
+        assert set(plan["required"]) == {"planId", "data"}
+        day = {"Key": {"SanityTaskType": "Essence", "AutoEssenceMenu": None}}
+        data = {"ALL": day, "Day31": day}
+        jsonschema.validate(instance={"planId": "plan", "data": data}, schema=plan)
+        # data 还接受通用插件对象，单独检查具体分支，避免它掩盖专项约束丢失。
+        maaend = next(
+            branch
+            for branch in plan["properties"]["data"]["anyOf"]
+            if branch.get("title") == "MaaEndPlanConfigInput"
+        )
+        for slot in ("ALL", "Day31"):
+            options = maaend["properties"][slot]["anyOf"]
+            fields = next(
+                item["properties"] for item in options if "properties" in item
+            )
+            assert {"$ref": "#/$defs/MaaEndAutoEssencePlanKey"} in fields["Key"][
+                "anyOf"
+            ]
+        schema = {**maaend, "$defs": plan["$defs"]}
+        jsonschema.validate(instance=data, schema=schema)
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(
+                instance={"Day31": {"Key": {"SanityTaskType": "?"}}}, schema=schema
+            )
+
         arguments = {
             "mode": "AutoProxy",
             "tasks": {

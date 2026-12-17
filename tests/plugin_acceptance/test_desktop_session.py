@@ -1,11 +1,11 @@
 """桌面分身按实际专项注册状态判断可用性。"""
 
+import pytest
 from whimbox_adapter.config import WhimboxConfig
 
-from app.core.desktop_session import lifecycle
+from app.execution_session.temporary import query_task_reason
 
 
-def test_unregistered_whimbox_is_unavailable():
-    assert (
-        lifecycle.task_unavailable_reason(WhimboxConfig.build()) == "plugin_unavailable"
-    )
+@pytest.mark.asyncio
+async def test_unregistered_whimbox_is_unavailable():
+    assert await query_task_reason(WhimboxConfig.build()) == "plugin_unavailable"

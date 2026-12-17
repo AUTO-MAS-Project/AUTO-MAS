@@ -123,7 +123,7 @@ async def test_trigger_failure_log_and_reason_omit_config_values(monkeypatch):
                 f"{config.uid} action.plain: business failed",
             ]
         )
-        wrapped = dispatcher.trigger_result(uids["wrapped"])
+        wrapped = background.public_result(uids["wrapped"])
         assert wrapped.error_code == "PluginOperationError"
         assert wrapped.message == described
         assert all(SECRET not in line for line in lines)
@@ -254,12 +254,12 @@ async def test_busy_lifecycle_leaves_running_work_and_service_available(
     async with manager._hold():
         with pytest.raises(PluginBusyError):
             await getattr(manager, action)(record)
-        assert dispatcher.trigger_result(operation).state == "running"
+        assert background.public_result(operation).state == "running"
         assert record.info.state == PluginState.ENABLED
         assert await manager.services.require("lifecycle_probe")() is record._plugin
     work._release.set()
     assert await background.get_group("config-triggers").drain(2)
-    assert dispatcher.trigger_result(operation).state == "succeeded"
+    assert background.public_result(operation).state == "succeeded"
 
 
 @pytest.mark.asyncio
@@ -283,7 +283,7 @@ async def test_disable_gives_up_when_trigger_outlasts_drain_limit(
     assert record.info.state == PluginState.ENABLED
     assert record._plugin is plugin
     assert await manager.services.require("lifecycle_probe")() is plugin
-    assert dispatcher.trigger_result(operation).state == "running"
+    assert background.public_result(operation).state == "running"
     # 暂停已撤回：这个插件的配置操作照常受理。
     second = CommandConfig.build()
     await second.activate()
@@ -291,7 +291,7 @@ async def test_disable_gives_up_when_trigger_outlasts_drain_limit(
     second._release.set()
     work._release.set()
     assert await background.get_group("config-triggers").drain(2)
-    assert dispatcher.trigger_result(operation).state == "succeeded"
+    assert background.public_result(operation).state == "succeeded"
     await manager.disable(record)
     assert record.info.state == PluginState.DISABLED
 
@@ -318,9 +318,9 @@ async def test_duplicate_busy_failure_and_repeatable_result():
         first._release.set()
         assert await background.get_group("config-triggers").drain(2)
         assert first._calls == 1
-        assert dispatcher.trigger_result(uid).state == "failed"
-        assert dispatcher.trigger_result(uid).error_code == "ValueError"
-        assert dispatcher.trigger_result(uid).state == "failed"
+        assert background.public_result(uid).state == "failed"
+        assert background.public_result(uid).error_code == "ValueError"
+        assert background.public_result(uid).state == "failed"
     finally:
         await dispatcher.shutdown_triggers()
 
@@ -343,7 +343,7 @@ async def test_prestart_cancel_and_protected_owner_pause():
             == uid
         )
         assert await background.get_group("config-triggers").drain(1)
-        assert dispatcher.trigger_result(uid).state == "cancelled"
+        assert background.public_result(uid).state == "cancelled"
         assert entry._calls == 0
         uid = dispatcher.submit_trigger(
             entry, group="action", field="fixed", value=True
@@ -365,10 +365,10 @@ async def test_prestart_cancel_and_protected_owner_pause():
         assert not entered.is_set()
         entry._release.set()
         await waiter
-        assert dispatcher.trigger_result(uid).state == "succeeded"
+        assert background.public_result(uid).state == "succeeded"
         uid = dispatcher.submit_trigger(entry, group="action", field="run", value=True)
         assert await background.get_group("config-triggers").drain(1)
-        assert dispatcher.trigger_result(uid).state == "succeeded"
+        assert background.public_result(uid).state == "succeeded"
     finally:
         await dispatcher.shutdown_triggers()
 
@@ -400,7 +400,10 @@ async def test_trigger_cleanup_precedes_lifecycle_return(waiting):
         else:
             await manager.shutdown_triggers()
         assert config.action.run is None
-        assert manager.trigger_result(uid).state == "cancelled"
+        if waiting == "shutdown":
+            assert background.public_result(uid) is None
+        else:
+            assert background.public_result(uid).state == "cancelled"
     finally:
         await manager.shutdown_triggers()
 
@@ -420,17 +423,98 @@ async def test_field_cancel_waits_for_protected_handler_and_skips_null(monkeypat
         uid = config.write_trigger("action", "fixed", True)
         await asyncio.wait_for(config._started.wait(), 1)
         await config.update(CommandConfig.model_validate({"action": {"fixed": None}}))
-        assert manager.trigger_result(uid).state == "running"
+        assert background.public_result(uid).state == "running"
         await config.update(CommandConfig.model_validate({"action": {"fixed": False}}))
         await asyncio.sleep(0)
         assert config.action.fixed == uid
-        assert manager.trigger_result(uid).state == "cancelling"
+        assert background.public_result(uid).state == "cancelling"
+        hints = {hint["field"]: hint for hint in config.ui.hints["action"]}
+        assert hints["fixed"]["state"] == "cancelling"
+        assert not hints["fixed"]["cancellable"] and hints["run"]["cancellable"]
         assert config.write_trigger("action", "fixed", True) == uid
         config._release.set()
         assert await background.get_group("config-triggers").drain(1)
         assert config.action.fixed is None
-        assert manager.trigger_result(uid).state == "cancelled"
+        assert background.public_result(uid).state == "cancelled"
         assert config._calls == 1
     finally:
         config._release.set()
         await manager.shutdown_triggers()
+
+
+@pytest.mark.asyncio
+async def test_public_summaries_do_not_fill_execution_slots_or_cross_groups():
+    background = BackgroundTaskRegistry()
+    public = background.register_group(
+        "public", max_running=1, max_retained=1, public_capacity=2
+    )
+    private = background.register_group("private", max_running=1, max_retained=1)
+    other = background.register_group(
+        "other", max_running=1, max_retained=1, public_capacity=1
+    )
+
+    async def complete(group):
+        handle = group.spawn(
+            lambda: asyncio.sleep(0, result="private"), retain_result=False
+        )
+        assert handle is not None
+        assert await handle.wait_done(1)
+        return handle.uid
+
+    hidden = private.spawn(lambda: asyncio.sleep(0, result="internal"))
+    assert hidden and background.public_result(hidden.uid) is None
+    assert await hidden.wait_done(1)
+    assert background.public_result(hidden.uid) is None
+    assert (await hidden.wait_take()).unwrap() == "internal"
+    isolated = await complete(other)
+    first, second = await complete(public), await complete(public)
+    assert background.public_result(first).state == "succeeded"
+    third = await complete(public)
+    assert background.public_result(first) is None
+    assert background.public_result(second).state == "succeeded"
+    assert background.public_result(third).state == "succeeded"
+    for _ in range(250):
+        await complete(public)
+    assert background.public_result(third) is None
+    assert background.public_result(isolated).state == "succeeded"
+    await background.shutdown()
+    assert background.public_result(isolated) is None
+
+
+@pytest.mark.asyncio
+async def test_trigger_receipt_reuse_cancel_and_nested_rollback(monkeypatch):
+    config = CommandConfig.build()
+    await config.activate()
+    registry = BackgroundTaskRegistry()
+    dispatcher = ConfigManager()
+    dispatcher.initialize_triggers(registry, max_running=1)
+    monkeypatch.setattr(config_manager, "_trigger_group", dispatcher._trigger_group)
+    start = CommandConfig.model_validate({"action": {"run": True}})
+    try:
+        with config_manager.collect_trigger_tasks(config) as tasks:
+            with pytest.raises(ValueError, match="rollback"):
+                async with config_manager.transaction():
+                    await config.update(start)
+                    raise ValueError("rollback")
+            assert tasks == {} and config.action.run is None
+            async with config_manager.transaction():
+                async with config_manager.transaction(new_boundary=True):
+                    await config.update(start)
+                assert not tasks
+        assert tasks == {"action.run": config.action.run}
+        await asyncio.wait_for(config._started.wait(), 1)
+        with config_manager.collect_trigger_tasks(config) as reused:
+            await asyncio.create_task(config.update(start))
+            assert not reused
+            await config.update(start)
+        assert reused == tasks and config._calls == 1
+        with config_manager.collect_trigger_tasks(config) as cancelled:
+            await config.update(
+                CommandConfig.model_validate({"action": {"run": False}})
+            )
+        assert cancelled == tasks
+        assert await registry.get_group("config-triggers").drain(1)
+        assert registry.public_result(tasks["action.run"]).state == "cancelled"
+    finally:
+        config._release.set()
+        await registry.shutdown()

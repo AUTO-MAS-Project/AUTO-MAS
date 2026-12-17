@@ -45,7 +45,7 @@
 
 | 组件 | props | 说明 |
 | :--- | :--- | :--- |
-| **`SectionCard`** | `title` `subtitle` `icon` `variant`(card/plain/sub) `density`(default/compact) `collapsible` `anchorId`；插槽 leading/default/title/actions/footer | ⚠️ **`container-type: inline-size` 不能关**。`DeclarativeForm.vue:260` 的 `@container (max-width: 640px)` 依赖 plain 卡作为查询容器 |
+| **`SectionCard`** | `title` `subtitle` `icon` `variant`(card/plain/sub) `density`(default/compact) `collapsible`（`true` 点击左侧箭头，`"header"` 点击标题行、箭头居右） `anchorId`；插槽 leading/default/title/actions/footer | ⚠️ **`container-type: inline-size` 不能关**。`DeclarativeForm.vue:260` 的 `@container (max-width: 640px)` 依赖 plain 卡作为查询容器 |
 | **`AppPage`** | `layout`(scroll/fill) `maxWidth` | 页面根骨架（44 行） |
 | **`AppModal`** | `open`(v-model) `size` `layer` `footer` | 事件 `ok`、`cancel`，可调用 `requestClose()` |
 | **`ConfigEditShell`** | — | 配置编辑外壳（74 行） |

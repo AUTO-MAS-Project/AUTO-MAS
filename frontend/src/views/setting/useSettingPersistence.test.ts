@@ -179,7 +179,7 @@ describe('settings persistence contract', () => {
 
   it('saves several fields of one group in a single request and applies none of them on failure', async () => {
     const settings = reactive<GlobalConfig>({
-      DesktopSession: { Targets: [], StartOnOpen: ['a'] },
+      Function: { IfSilence: false, IfAllowSleep: false },
     })
     const rejected: OutBase = { code: 500, status: 'error', message: 'setting rejected' }
     const write = vi
@@ -187,16 +187,16 @@ describe('settings persistence contract', () => {
       .mockImplementationOnce(() => reply(rejected))
       .mockImplementationOnce(() => reply(success))
     const persistence = createPersistence(settings)
-    const swap = { Targets: ['a'], StartOnOpen: [] }
+    const swap = { IfSilence: true, IfAllowSleep: true }
 
-    await expect(persistence.handleSettingGroupChange('DesktopSession', swap)).resolves.toBe(false)
-    expect(settings.DesktopSession).toEqual({ Targets: [], StartOnOpen: ['a'] })
+    await expect(persistence.handleSettingGroupChange('Function', swap)).resolves.toBe(false)
+    expect(settings.Function).toEqual({ IfSilence: false, IfAllowSleep: false })
 
-    await expect(persistence.handleSettingGroupChange('DesktopSession', swap)).resolves.toBe(true)
-    expect(settings.DesktopSession).toEqual(swap)
+    await expect(persistence.handleSettingGroupChange('Function', swap)).resolves.toBe(true)
+    expect(settings.Function).toEqual(swap)
     expect(write.mock.calls.map(([request]) => request.data)).toEqual([
-      { DesktopSession: swap },
-      { DesktopSession: swap },
+      { Function: swap },
+      { Function: swap },
     ])
   })
 

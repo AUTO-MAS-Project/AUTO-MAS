@@ -9,7 +9,9 @@ from app.core.config.upgrade import prepare_plugin_documents
 from app.plugin.calls import CallGate
 from app.plugin.errors import PluginError
 from app.plugin.frontend import MountedFrontend
+from app.plugin.runtime.core_version import CoreMetadataError, source_core_version
 from app.plugin.services import ServiceRegistry
+from packaging.version import Version
 
 
 def test_required_host_service_call():
@@ -59,3 +61,53 @@ def test_frontend_mount_enforces_script_ownership(tmp_path):
         "sample"
     ]
     assert foreign is not None and not foreign.bindings and foreign.diagnostics
+
+
+def test_source_core_version_prefers_static_pyproject_and_falls_back_when_dynamic(
+    tmp_path,
+):
+    core_dir = tmp_path / "plugins" / "auto_mas_core"
+    version_file = core_dir / "src" / "auto_mas_core" / "_version.py"
+    version_file.parent.mkdir(parents=True)
+    version_file.write_text('__version__ = "5.10.0b1"\n', encoding="utf-8")
+
+    pyproject = core_dir / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\nname = "auto_mas_core"\nversion = "5.10.0b2.dev3"\n',
+        encoding="utf-8",
+    )
+    assert source_core_version(tmp_path) == Version("5.10.0b2.dev3")
+
+    pyproject.write_text(
+        '[project]\nname = "auto_mas_core"\ndynamic = ["version"]\n'
+        "[tool.setuptools.dynamic]\n"
+        'version = {attr = "auto_mas_core._version.__version__"}\n',
+        encoding="utf-8",
+    )
+    assert source_core_version(tmp_path) == Version("5.10.0b1")
+
+    version_file.write_text('__version__: str = "5.10.0b1"\n', encoding="utf-8")
+    assert source_core_version(tmp_path) == Version("5.10.0b1")
+    version_file.write_text(
+        '__version__ = "5.10.0b1"\n__version__: str = "5.10.0b2"\n', encoding="utf-8"
+    )
+    with pytest.raises(CoreMetadataError):
+        source_core_version(tmp_path)
+    version_file.write_text('__version__ = "5.10.0b1"\n', encoding="utf-8")
+
+    # 与 Runtime 的候选核验一致，拒绝冲突声明和没有声明动态版本的旧属性。
+    for declaration in ('version = "5.10.0b2"\ndynamic = ["version"]\n', ""):
+        pyproject.write_text(
+            f"[project]\n{declaration}[tool.setuptools.dynamic]\n"
+            'version = {attr = "auto_mas_core._version.__version__"}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(CoreMetadataError):
+            source_core_version(tmp_path)
+
+    pyproject.write_text(
+        '[project]\nname = "auto_mas_core"\nversion = "not-a-version"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(CoreMetadataError, match="not-a-version"):
+        source_core_version(tmp_path)

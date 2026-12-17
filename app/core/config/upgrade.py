@@ -60,6 +60,7 @@ from app.plugin.runtime.legacy_game_config import (
 from app.plugin.runtime.legacy_game_config import (
     legacy_users as _users,
 )
+from app.plugin.runtime.registry_read import game_config_owners, registry_infos
 from app.plugin.runtime.version_plugins import bundled_plugins
 from app.plugin.types import PluginCodeDrift, PluginState
 from app.utils import UTC4, get_logger, io, looks_like_dpapi_blob
@@ -363,6 +364,7 @@ async def upgrade_data(
         if needs_plugin_upgrade:
             await migrate_adapter_configs(config)
         await _absorb_legacy_execution_session(config)
+        await migrate_execution_sessions(config)
         await config_manager.flush()
     # v1.11 → v2.0：文档转换、当前类型激活及最终保存全部成功。
     if version == "v1.11":
@@ -755,6 +757,71 @@ async def upgrade_legacy_data(config: AppConfig) -> None:
 
     cur.close()
     db.close()
+
+
+async def migrate_execution_sessions(config: AppConfig) -> None:
+    """切换到逐项派发时调用。旧调度仍读取队列设置期间不能提前消费迁移。"""
+    from app.models.config import GeneralConfig, QueueItem
+
+    group = config.setting.DesktopSession
+    if group.QueueSessionsMigrated and not group.Targets:
+        return
+    changed: set[str] = set()
+    pending: list[str] = []
+    async with config_manager.transaction():
+        if not group.QueueSessionsMigrated:
+            for queue in config.QueueConfig.values():
+                desktop = queue.Info.ExecutionSession == "desktop"
+                for item in queue.QueueItem.values():
+                    script = config.ScriptConfig.get(item.Info.ScriptId)
+                    target = "child_session" if desktop else "main"
+                    if desktop and isinstance(script, GeneralConfig):
+                        changed.add(script.Info.Name)
+                        target = "main"
+                    await item.update(
+                        QueueItem.model_validate(
+                            {"Info": {"ExecutionSession": target}}
+                        ),
+                        check_visibility=False,
+                    )
+        for uid in group.Targets:
+            entry = config.ScriptConfig.get(uid)
+            if isinstance(entry, GeneralConfig):
+                changed.add(entry.Info.Name)
+            elif isinstance(entry, ScriptEntry):
+                await entry.update(
+                    type(entry).model_validate(
+                        {"execution_session": {"target": "child_session"}}
+                    ),
+                    check_visibility=False,
+                )
+            else:
+                # 缺包档案保留原始 UID，重试时不再覆盖用户后来新增的队列项。
+                pending.append(uid)
+    # 先落盘新位置，再消耗旧清单，异常中断时可安全重试。
+    await config_manager.flush()
+    await config.setting.update(
+        GlobalConfig.model_validate(
+            {
+                "DesktopSession": {
+                    "Targets": pending,
+                    "QueueSessionsMigrated": True,
+                }
+            }
+        ),
+        check_visibility=False,
+    )
+    if changed:
+        config.startup_notices.append(
+            {
+                "level": "warning",
+                "title": "通用托管已改为在主桌面运行",
+                "lines": [
+                    "通用托管暂不支持桌面分身，单独启动和队列执行都将使用主桌面。",
+                    *sorted(changed),
+                ],
+            }
+        )
 
 
 async def _absorb_legacy_execution_session(config: AppConfig) -> None:
@@ -2008,7 +2075,11 @@ def required_game_plugins(root: Path) -> dict[str, str]:
     )
     for _, _, raw in _entries(legacy_devices):
         kinds.update(legacy_emulator_kinds(raw))
-    plugins = configured_game_plugins(root)
+    # 旧档升级只补装已知的官方包。注册表可用于报缺包，不直接作为安装来源。
+    configured = configured_game_plugins(root)
+    plugins = {
+        name: package for name, package, _, _ in PLUGINS.values() if name in configured
+    }
     # 客户端对象来自 MAS 自己保存的配置；不扫描系统进程或任意硬盘目录。
     for _, kind, script in _entries(
         {"order": [], "data": {}}
@@ -2023,17 +2094,22 @@ def required_game_plugins(root: Path) -> dict[str, str]:
     return {**plugins, **{PLUGINS[k][0]: PLUGINS[k][1] for k in kinds}}
 
 
-def configured_game_plugins(root: Path) -> dict[str, str]:
-    """游戏集合里已配置的游戏由哪些官方适配器提供：插件 ID → 发行包名。
-
-    只按游戏类型查官方映射；不认识的类型（第三方游戏插件）不在此列。
-    """
-    return {
-        values[0]: values[1]
-        for _, name, _ in _entries(_document(root, "games", "games"))
-        for values in PLUGINS.values()
-        if values[2] == name
-    }
+def configured_game_plugins(root: Path) -> dict[str, str | None]:
+    """按存量游戏的配置类名核对必需插件，停用或缺包时仍保留登记的归属。"""
+    kinds = [kind for _, kind, _ in _entries(_document(root, "games", "games"))]
+    if not kinds:
+        return {}
+    records = list(registry_infos(root / "plugin_registry.yaml"))
+    owners = game_config_owners(
+        (info["plugin_name"], info.get("config_types")) for info in records
+    )
+    packages = {name: package for name, package, _, _ in PLUGINS.values()}
+    packages.update(
+        (info["plugin_name"], info["package_name"])
+        for info in records
+        if info.get("package_name")
+    )
+    return {owner: packages.get(owner) for kind in kinds if (owner := owners.get(kind))}
 
 
 def _client_info(kind, script, path):

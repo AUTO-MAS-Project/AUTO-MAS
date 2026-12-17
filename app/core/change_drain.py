@@ -46,6 +46,8 @@ class _ChangeGate:
         self._stop_task: asyncio.Task[None] | None = None
         self._stop_error: str | None = None
         self._manual_community_sign_count = 0
+        self._session_operations = 0
+        self._draining_sessions: asyncio.Task[None] | None = None
         self.backup_in_progress = False
 
     @property
@@ -59,6 +61,16 @@ class _ChangeGate:
     def check_accepting(self) -> None:
         if self.active is not None:
             raise TaskAdmissionClosed()
+
+    @asynccontextmanager
+    async def session_operation(self) -> AsyncIterator[None]:
+        """独立诊断和手动预览不计入队列，排空时仍需等当前操作结束。"""
+        self.check_accepting()
+        self._session_operations += 1
+        try:
+            yield
+        finally:
+            self._session_operations -= 1
 
     @asynccontextmanager
     async def manual_community_sign(self) -> AsyncIterator[None]:
@@ -76,15 +88,43 @@ class _ChangeGate:
         return self._manual_community_sign_count + int(MainTimer.community_sign_active)
 
     @property
-    def is_drained(self) -> bool:
+    def _work_drained(self) -> bool:
         from app.core import TaskManager
 
         return (
             TaskManager.idle
+            and not self._session_operations
             and not TaskManager.finishing_count
             and not config_manager.active_trigger_count
             and not self.active_community_sign_count
         )
+
+    @property
+    def is_drained(self) -> bool:
+        from app.execution_session import sessions
+
+        if not self._work_drained or self._draining_sessions:
+            return False
+        if not sessions.active:
+            return True
+        if self.active and not self._stop_error:
+            self._draining_sessions = asyncio.create_task(
+                self._close_sessions(self.active)
+            )
+        return False
+
+    async def _close_sessions(self, change: ActiveChange) -> None:
+        from app.execution_session import sessions
+
+        try:
+            if self.active is change:
+                await sessions.shutdown()
+        except Exception as exc:
+            logger.exception("排空执行会话失败")
+            if self.active is change:
+                self._stop_error = str(exc)
+        finally:
+            self._draining_sessions = None
 
     def snapshot(self) -> dict[str, object]:
         from app.core import MainTimer, ShutdownCoordinator, TaskManager
@@ -170,17 +210,22 @@ class _ChangeGate:
         current = self._owned(owner_id, source)
         if self.backup_in_progress:
             raise ChangeConflict("backup_in_progress", "正在备份操作数据")
+        # 重试先清除上次失败并取消登录等待，空闲或已在停止时也必须执行。
+        self._stop_error = None
+        config_manager.cancel_active_triggers()
+        from app.execution_session import child_provider
+
+        child_provider.cancel_prompt()
         if current.policy == "stop":
-            if TaskManager.stopping_all or self.is_drained:
+            # 此处只检查业务任务，执行会话收尾统一由排空查询发起。
+            if TaskManager.stopping_all or self._work_drained:
                 return current
         else:
             current = replace(current, policy="stop")
         task = TaskManager.begin_stop_all()
         self._active = current
         self._stop_task = task
-        self._stop_error = None
         task.add_done_callback(self._stop_finished)
-        config_manager.cancel_active_triggers()
         return current
 
     def _stop_finished(self, task: asyncio.Task[None]) -> None:

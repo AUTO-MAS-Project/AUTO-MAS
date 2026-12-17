@@ -8,7 +8,12 @@
       "swap_failed": "候選環境未能換入。",
       "startup_failed": "後端未能使用候選環境啟動。"
     },
+    "source": "目標原始碼",
+    "restoreBackup": "還原備份（{time}）",
+    "reviewPlan": "檢視最終方案",
+    "restoreConfirm": "將以備份覆蓋目前設定、資料和歷程，再重新檢查啟動環境。確定還原？",
     "recovery": {
+      "retained_current": "已保留目前環境，請修復後重試。",
       "restored_previous": "已恢復原環境和資料。",
       "retained_new_sdk_restored_data": "已保留新 SDK，並恢復原資料。",
       "repair_required": "自動恢復未完成，當前環境仍需要修復。"
@@ -16,7 +21,7 @@
     "uninstallPreview": "待解除安裝",
     "unsolvable": "外掛依賴衝突",
     "query_incomplete": "外掛預檢未完成",
-    "uninstall_blocked": "所選解除安裝項仍被依賴",
+    "uninstall_blocked": "無法解除安裝所選外掛",
     "failed": "外掛環境變更失敗",
     "stage": "失敗階段  {stage}",
     "problem": "原因",
@@ -33,9 +38,10 @@
     "retryInstall": "重試安裝",
     "retryQuery": "重試預檢",
     "retryFailed": "未能完成啟動修復預檢，請重試。",
-    "previewReady": "預檢透過，尚未變更外掛環境",
+    "previewReady": "請核對以下套件變更和受影響的資料",
     "runtimeUnsupported": "當前 Runtime 版本暫不支援調整解除安裝項後重新預檢",
-    "resolvedPackages": "計劃安裝的外掛版本",
+    "dependencyChanges": "相依套件變更（{count}）",
+    "resolvedPackages": "最終套件變更",
     "exitRepair": "退出修復",
     "stages": {
       "draining_and_preparing": "排空任務並準備候選環境",
@@ -56,6 +62,11 @@
       "candidate_solve": "聯合求解",
       "candidate_prepare": "準備候選環境",
       "candidate_verify": "校驗候選環境"
+    },
+    "recovered": {
+      "hot": "熱更新失敗，已回復並略過該提交（{reason}）",
+      "plugins": "外掛變更失敗，已還原舊環境（{reason}）",
+      "install": "上次安裝未通過版本檢查，已啟動原有版本。"
     }
   },
   "common": {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { triggerBusy } from '@/services/backgroundTasks'
 import { computed, useId, watch } from 'vue'
 import './declarativeTypography.css'
 import './declarativeGrid.css'
@@ -35,6 +36,7 @@ const props = withDefaults(
     pluginName?: string | null
     options?: DeclarativeOptions
     blockMode?: boolean
+    hideGroupTitle?: boolean
     userInfoPreset?: boolean
     setupMode?: boolean
     submitDisabled?: boolean
@@ -68,7 +70,7 @@ const emit = defineEmits<{
   'update:value': [group: string, field: string, value: unknown]
   'update:optionsInvalid': [invalid: boolean]
   commit: [group: string, field: string]
-  action: [group: string, hint: DeclarativeHint, value: unknown, owner?: SettingsChange]
+  action: [group: string, hint: DeclarativeHint, owner?: SettingsChange]
   finish: []
 }>()
 // 动态选项按当前插件配置、字段声明和依赖值查询。
@@ -146,7 +148,7 @@ const scriptHooksIndex = computed(() => {
 
 function actionBusy(group: string, hint: DeclarativeHint) {
   const key = `${group}.${hint.field}`
-  return hint.state === 'busy' || props.activeFields.includes(key) || props.runningKey === key
+  return triggerBusy(hint) || props.activeFields.includes(key) || props.runningKey === key
 }
 
 function fieldBindings(group: string, hint: DeclarativeHint) {
@@ -167,12 +169,11 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
     retry: state?.error.value ? state.execute : undefined,
     onCommit: () => emit('commit', group, field),
     onBlur: () => emit('commit', group, field),
-    onAction: (value: unknown) => emit('action', group, hint, value),
+    onAction: () => emit('action', group, hint),
     inlineAction: action && {
       ...action,
-      options: translatedOptions(action.group, action.hint),
       loading: actionBusy(action.group, action.hint),
-      run: (value: unknown) => emit('action', action.group, action.hint, value, { group, field }),
+      run: () => emit('action', action.group, action.hint, { group, field }),
     },
   }
 }
@@ -228,7 +229,7 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
             :id="section.id"
             v-model:collapsed="collapsed[section.key]"
             :variant="sectionVariant"
-            :title="section.title"
+            :title="hideGroupTitle ? undefined : section.title"
             :collapsible="section.collapsible"
           >
             <template
@@ -238,7 +239,6 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
               <DocLink
                 v-if="i18n.config(`${section.group.name}.doc`)"
                 :url="i18n.config(`${section.group.name}.doc`)!"
-                icon-only
                 entry-source="script"
               />
               <DeclarativeField

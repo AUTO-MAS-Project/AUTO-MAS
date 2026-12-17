@@ -67,7 +67,6 @@ from app.models.config import (
     UserEntry,
 )
 from app.models.config.game_binding import AccountGameBinding, GameBinding
-from app.models.config.script import DesktopSessionRunFields
 from app.models.config.tag import TagItem
 from app.models.schema import (
     DownloadRequest,
@@ -100,7 +99,7 @@ from app.plugin.base import (
 )
 from app.plugin.base.client import ClientControl
 from app.plugin.base.extension import AdapterRuntime
-from app.plugin.base.script import DesktopSessionCheckReason, FirstAccountMode
+from app.plugin.base.script import ExecutionSessionCheckReason, FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginError, PluginPrecheckError
 from app.plugin.http import plugin_route
 from app.plugin.services import ServiceResolver
@@ -175,8 +174,7 @@ if not TYPE_CHECKING:
 __all__ = [
     "CollectionAddArguments",
     "CollectionChangeEvent",
-    "DesktopSessionCheckReason",
-    "DesktopSessionRunFields",
+    "ExecutionSessionCheckReason",
     "BackgroundTaskGroup",
     "BackgroundTaskHandle",
     "DownloadRequest",

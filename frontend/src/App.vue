@@ -21,6 +21,7 @@ import AppearanceDecoration from './components/app/AppearanceDecoration.vue'
 import AppearanceTryOnDock from './components/app/AppearanceTryOnDock.vue'
 import NewYearCelebration from './components/app/NewYearCelebration.vue'
 import ThemeTokenBridge from './components/app/themeTokenBridge'
+import SessionConnectionPrompt from './components/app/SessionConnectionPrompt.vue'
 import DesktopSessionPromptDialog from './components/app/DesktopSessionPromptDialog.vue'
 import { useCursorEffectStore } from './stores/cursorEffect'
 import { usePerformanceStore } from './stores/performance'
@@ -176,6 +177,7 @@ onMounted(async () => {
   <ConfigProvider :theme="antdTheme" :locale="antdLocale" :render-empty="renderEmpty">
     <ThemeTokenBridge />
     <DesktopSessionPromptDialog />
+    <SessionConnectionPrompt />
     <AppearanceDecoration />
     <!-- 初始化页面使用带标题栏的全屏布局 -->
     <div v-if="isInitializationPage" class="initialization-container">
