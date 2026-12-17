@@ -9,7 +9,7 @@ from app.config import (
     TransactionContext,
     config_manager,
 )
-from app.config.task_fields import _is_task_result, _task_writes
+from app.config.task_fields import _in_temporary_binding, _is_task_result, _task_writes
 from app.models.config import ScriptEntry, UserEntry
 
 from .errors import SessionUnavailable
@@ -43,7 +43,7 @@ class RuntimeChanges:
         @entry.connect(phase="runtime", kind="set")
         async def changed(sender: object, event: FieldChangeEvent) -> None:
             key = group, name = event.group, event.field
-            if not _is_task_result(entry, group, name):
+            if _in_temporary_binding() or not _is_task_result(entry, group, name):
                 return
             if key not in paths:
                 raise SessionUnavailable(

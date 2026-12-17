@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from decimal import Decimal
 from enum import Enum, auto
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, get_args
@@ -43,6 +44,8 @@ class _TaskField(Enum):
 @dataclass
 class _TaskWrites:
     root: ConfigEntry
+    accounts: ConfigNode | None = None
+    read_only: bool = False
     active: bool = True
 
 
@@ -53,8 +56,20 @@ _binding: ContextVar[ConfigEntry | None] = ContextVar(
 
 
 @contextmanager
-def _task_writes(root: ConfigEntry) -> Iterator[None]:
-    scope = _TaskWrites(root)
+def _task_writes(
+    root: ConfigEntry, *, accounts: ConfigNode | None = None, read_only: bool = False
+) -> Iterator[None]:
+    current = _writes.get()
+    if (
+        current is not None
+        and current.active
+        and current.root is root
+        and current.accounts is accounts
+        and current.read_only == read_only
+    ):
+        yield
+        return
+    scope = _TaskWrites(root, accounts, read_only)
     token = _writes.set(scope)
     try:
         yield
@@ -73,7 +88,12 @@ def _temporary_binding(entry: ConfigEntry) -> Iterator[None]:
         _binding.reset(token)
 
 
-def _under_task_writes(entry: ConfigEntry) -> bool:
+def _in_temporary_binding() -> bool:
+    """同一临时设备事务中，信号联动也只影响本地快照。"""
+    return _binding.get() is not None
+
+
+def _under_task_writes(entry: ConfigNode) -> bool:
     scope = _writes.get()
     node: ConfigNode | None = entry
     while scope is not None and node is not None:
@@ -83,6 +103,57 @@ def _under_task_writes(entry: ConfigEntry) -> bool:
             return True
         node = node.parent
     return False
+
+
+def _require_task_result_entry(entry: ConfigEntry) -> None:
+    scope = _writes.get()
+    assert scope is not None
+    if scope.read_only:
+        raise ValueError("执行前检查只读取任务配置")
+    if entry is not scope.root and (
+        scope.accounts is None or entry.parent is not scope.accounts
+    ):
+        raise ValueError("自动任务不能修改嵌套配置")
+
+
+def _typed_key(value: Any) -> tuple[type, Any]:
+    """仅用于本身可哈希的键/集合成员；成员里的类型同样有意义。"""
+    if isinstance(value, tuple):
+        return type(value), tuple(map(_typed_key, value))
+    if isinstance(value, frozenset):
+        return type(value), frozenset(map(_typed_key, value))
+    if isinstance(value, Decimal):
+        return type(value), value.as_tuple()
+    if isinstance(value, float):
+        return type(value), value.hex()
+    return type(value), value
+
+
+def _same_task_value(left: Any, right: Any) -> bool:
+    """自动任务的发布与所有者保护匹配真实类型，而非 Python 数值相等。"""
+    if left is right:
+        return True
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, (list, tuple)):
+        return len(left) == len(right) and all(
+            _same_task_value(a, b) for a, b in zip(left, right, strict=True)
+        )
+    if isinstance(left, dict):
+        right_values = {_typed_key(key): value for key, value in right.items()}
+        return len(left) == len(right) and all(
+            (key_type := _typed_key(key)) in right_values
+            and _same_task_value(value, right_values[key_type])
+            for key, value in left.items()
+        )
+    if isinstance(left, (set, frozenset)):
+        return set(map(_typed_key, left)) == set(map(_typed_key, right))
+    if isinstance(left, BaseModel):
+        return all(
+            _same_task_value(left.__dict__.get(name), right.__dict__.get(name))
+            for name in type(left).model_fields
+        ) and _same_task_value(left.model_extra, right.model_extra)
+    return bool(_typed_key(left) == _typed_key(right))
 
 
 def _group_type(annotation: object) -> type[ConfigGroup] | None:
@@ -102,29 +173,40 @@ def _roles(field: FieldInfo | None) -> set[_TaskField]:
 
 
 @lru_cache(maxsize=512)
-def _group_roles(cls: type[ConfigEntry], group: str) -> frozenset[_TaskField]:
-    # 覆写分组类型不能去掉原拥有者对该位置的声明。
-    return frozenset(
-        role
+def _group_specs(cls: type[ConfigEntry], group: str) -> tuple[FieldInfo, ...]:
+    return tuple(
+        field
         for base in cls.__mro__
-        for role in _roles(getattr(base, "model_fields", {}).get(group))
+        if (field := getattr(base, "model_fields", {}).get(group)) is not None
     )
 
 
+def _group_roles(cls: type[ConfigEntry], group: str) -> frozenset[_TaskField]:
+    return frozenset(role for spec in _group_specs(cls, group) for role in _roles(spec))
+
+
 @lru_cache(maxsize=4096)
+def _field_specs(
+    cls: type[ConfigEntry], model: type[BaseModel], group: str, name: str
+) -> tuple[FieldInfo, ...]:
+    # 重声明字段或分组不能抹掉原型中的所有权、秘密、引用和冻结声明。
+    groups = {model}
+    for spec in _group_specs(cls, group):
+        if source := _group_type(spec.annotation):
+            groups.add(source)
+    return tuple(
+        field
+        for source in groups
+        for base in source.__mro__
+        if (field := getattr(base, "model_fields", {}).get(name)) is not None
+    )
+
+
 def _field_roles(
     cls: type[ConfigEntry], model: type[BaseModel], group: str, name: str
 ) -> frozenset[_TaskField]:
-    groups = {model}
-    for base in cls.__mro__:
-        declaration = getattr(base, "model_fields", {}).get(group)
-        if declaration is not None and (source := _group_type(declaration.annotation)):
-            groups.add(source)
     return frozenset(
-        role
-        for source in groups
-        for base in source.__mro__
-        for role in _roles(getattr(base, "model_fields", {}).get(name))
+        role for spec in _field_specs(cls, model, group, name) for role in _roles(spec)
     )
 
 
@@ -219,14 +301,21 @@ def _task_field(entry: ConfigEntry, group: str, name: str) -> _TaskField:
             return role
     if (
         (group, name) in _legacy_aliases(cls)
-        or is_secret_field(field)
-        or is_reactive_model_field(field)
-        or field.exclude
-        or field.frozen
-        or entry._ui_visibility(group, name) == UiVisibility.MASKED
-        or _contains_restricted_member(
-            field.annotation, private=False, metadata=field.metadata
+        or any(
+            spec.exclude or spec.frozen or is_secret_field(spec)
+            for spec in _group_specs(cls, group)
         )
+        or any(
+            is_secret_field(spec)
+            or is_reactive_model_field(spec)
+            or spec.exclude
+            or spec.frozen
+            or _contains_restricted_member(
+                spec.annotation, private=False, metadata=spec.metadata
+            )
+            for spec in _field_specs(cls, model, group, name)
+        )
+        or entry._ui_visibility(group, name) == UiVisibility.MASKED
     ):
         return _TaskField.INPUT
     if _TaskField.RESULT not in roles and _has_legacy_json_codec(field):
@@ -250,7 +339,15 @@ def _private_task_inputs(entry: ConfigEntry, *, masked: bool = False) -> dict[st
     cls = type(entry)
     excluded: dict[str, Any] = dict.fromkeys(cls._task_host_private_groups, True)
     for group in (*cls._cfg_group_fields, *cls._cfg_collection_fields):
-        if excluded.get(group) is True or _TaskField.HOST in _group_roles(cls, group):
+        if (
+            excluded.get(group) is True
+            or _TaskField.HOST in _group_roles(cls, group)
+            or group in cls._cfg_group_fields
+            and any(
+                spec.exclude or is_secret_field(spec)
+                for spec in _group_specs(cls, group)
+            )
+        ):
             excluded[group] = True
         elif group in cls._cfg_group_fields:
             model = type(entry.__dict__[group])
@@ -292,7 +389,7 @@ def _check_task_values(entry: ConfigEntry, before: dict[str, dict[str, Any]]) ->
         after = effective.__dict__[group].__dict__
         for name, value in fields.items():
             stored = after.get(name)
-            if type(stored) is type(value) and stored == value:
+            if _same_task_value(stored, value):
                 continue
             role = _task_field(entry, group, name)
             if role in (_TaskField.RESULT, _TaskField.LEGACY_RESULT) or (

@@ -241,6 +241,12 @@ async def test_worker_dispatch_passes_leased_client_device(
     accounts = Accounts(GameLoopback(runner), LeaseUser, script_entry=worker_entry)
     by_user = dict(zip((user.uid for user in users), bindings, strict=True))
 
+    @LeaseUser.connect(phase="runtime", group="game", field="device_id")
+    async def local_binding_effect(sender, event):
+        if different_device and sender.parent and sender.parent.parent is worker_entry:
+            sender.info.proxy_status = "本轮设备启动"
+            await sender.commit()
+
     class GroupExpander(UserExpander):
         def build_worker(self, user, config, *, device=None):
             assert entry.users[user.info.user_id].is_locked
@@ -259,6 +265,12 @@ async def test_worker_dispatch_passes_leased_client_device(
             return SimpleNamespace(expander=self, user_info=user, user_config=config)
 
         async def spawn(self, worker):
+            if different_device:
+                # 补绑信号正常作用于分身，但不能在 L4 真正回写结果前影响宿主。
+                assert worker.user_config.info.proxy_status == "本轮设备启动"
+                assert (
+                    entry.users[worker.user_info.info.user_id].info.proxy_status == ""
+                )
             if write_status:
                 worker.user_config.info.proxy_status = "完成"
                 await worker.user_config.commit()
@@ -394,8 +406,10 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
         @model_serializer(mode="wrap")
         def _serialize(self, handler, info):
             raw = super()._serialize(handler, info)
-            if "notify" in raw:
-                raw["delivery_copy"] = raw["notify"]
+            # 已有专项在自定义导出中无条件弹出并改名；仍须看见原完整结构。
+            raw["Notify_CustomWebhooks"] = raw.pop("custom_webhooks")
+            raw["delivery_copy"] = raw["notify"]
+            raw["info"]["delivery_copy"] = raw["notify"]
             return raw
 
     class ReportScript(ScriptEntry):
@@ -442,6 +456,8 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
                 assert report_view.SOURCE_GROUPS.isdisjoint(row["snapshot"])
                 assert row["report_policy"] == expected
                 assert "channel-private" not in json.dumps(row)
+                assert "delivery_copy" not in row["snapshot"]
+                assert "delivery_copy" not in row["snapshot"]["info"]
             return result
 
     config = project_worker_script(entry)
@@ -892,7 +908,7 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(tmp_path):
 
     from pydantic import BaseModel
 
-    from app.config import JsonDictString, legacy
+    from app.config import ConfigEntry, JsonDictString, legacy
     from app.config.task_fields import _TaskField
     from app.core.task_manager import _TaskManager
     from app.execution_session.remote_runner import project_worker_script
@@ -908,6 +924,11 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(tmp_path):
     class Parameters(ConfigGroup):
         limit: Annotated[int, _TaskField.INPUT] = 10
         checkpoint: int = 0
+        tri_state: int | bool = 0
+        observations: list[int | bool] = Field(default_factory=lambda: [0])
+        input_types: Annotated[list[int | bool], _TaskField.INPUT] = Field(
+            default_factory=lambda: [0]
+        )
         backup: InternalRecord = Field(default_factory=InternalRecord)
         prepared: Annotated[JsonDictString, _TaskField.PREPARED] = "{}"
         archive: Annotated[
@@ -917,13 +938,30 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(tmp_path):
     class OldBox(ConfigGroup):
         vault: str = ""
 
-    class TaskUser(UserEntry):
+    class PrivateSection(ConfigGroup):
+        token: str = ""
+
+    class NestedRecord(ConfigEntry):
+        class Attributes(ConfigGroup):
+            count: int = 0
+            vault: Annotated[str, _TaskField.HOST] = ""
+
+        attributes: Attributes = Field(default_factory=Attributes)
+
+    class OwnerUser(UserEntry):
+        guarded: PrivateSection = Field(default_factory=PrivateSection, exclude=True)
+
+    class TaskUser(OwnerUser):
         class Metadata(UserEntry.Info):
             name: str = "旧名"
+            # 重声明成普通字符串也不能接管上界已声明的引用用途。
+            plan_id: str = "-"
 
+        guarded: PrivateSection = Field(default_factory=PrivateSection)
         info: Metadata = Field(default_factory=Metadata)
         recipe: Parameters = Field(default_factory=Parameters)
         old_box: OldBox = Field(default_factory=OldBox)
+        records: ConfigCollection[NestedRecord] = collection(NestedRecord)
 
     class TaskScript(ScriptEntry):
         recipe: Parameters = Field(default_factory=Parameters)
@@ -939,8 +977,18 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(tmp_path):
         account.recipe.archive = "user-private"
         account.old_box.vault = "old-private"
         account.recipe.backup = InternalRecord(counters=7, vault="nested-private")
+        account.guarded.token = "group-private"
         await entry.commit()
         await account.commit()
+        record_id = account.records.add(
+            NestedRecord,
+            payload={"attributes": {"count": 7, "vault": "member-private"}},
+        )
+        await account.records.commit()
+        hook_id = account.custom_webhooks.add(
+            Webhook, payload={"Data": {"Template": "original"}}
+        )
+        await account.custom_webhooks.commit()
 
         def stored():
             return config_io.read_dict_file(path)["users"]["data"][user.info.user_id]
@@ -951,9 +999,30 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(tmp_path):
                 assert config is not None and config.is_locked
                 assert config.recipe.checkpoint == self.expander.expected
                 assert config.recipe.limit == 10
+                record = config.records[record_id]
+                assert record.attributes.count == 7
                 if self.expander.remote:
                     assert config.recipe.archive == config.old_box.vault == ""
                     assert config.recipe.backup == InternalRecord()
+                    assert config.guarded.token == record.attributes.vault == ""
+                    assert not config.custom_webhooks
+                if self.expander.expected == 5:
+                    assert config.recipe.tri_state is False
+                    assert config.recipe.observations[0] is False
+                with pytest.raises(ConfigAggregateError, match="不能修改嵌套配置"):
+                    record.attributes.count = 100
+                    await record.commit()
+                with pytest.raises(ConfigAggregateError, match="不能修改配置集合"):
+                    config.records.add(NestedRecord)
+                    await config.records.commit()
+                if not self.expander.remote:
+                    hook = config.custom_webhooks[hook_id]
+                    with pytest.raises(ConfigAggregateError, match="不能修改嵌套配置"):
+                        hook.Data.Template = "modified"
+                        await hook.commit()
+                    with pytest.raises(ConfigAggregateError, match="不能修改配置集合"):
+                        config.custom_webhooks.add(Webhook)
+                        await config.custom_webhooks.commit()
 
                 async def settings_editor():
                     with pytest.raises(ConfigAggregateError, match="配置已锁定"):
@@ -965,6 +1034,9 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(tmp_path):
                 if self.expander.change:
                     async with config_manager.transaction():
                         config.recipe.checkpoint = self.expander.change
+                        if self.expander.remote:
+                            config.recipe.tri_state = False
+                            config.recipe.observations = [False]
                         await config.commit()
                         # 捕获失败也不能把该错误的输入改动夹带进父事务。
                         with pytest.raises(
@@ -973,10 +1045,18 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(tmp_path):
                             config.recipe.limit = 11
                             await config.commit()
                         assert config.recipe.limit == 10
+                        with pytest.raises(
+                            ConfigAggregateError, match="不是自动任务结果"
+                        ):
+                            config.recipe.input_types = [False]
+                            await config.commit()
+                        assert type(config.recipe.input_types[0]) is int
 
                 async def forbidden_inputs():
                     for group, field, value in (
                         (config.info, "name", "改名"),
+                        (config.info, "plan_id", "接管引用"),
+                        (config.guarded, "token", "改受限分组"),
                         (config.recipe, "prepared", '{"private":true}'),
                         (config.recipe, "archive", "泄漏"),
                         (config.old_box, "vault", "旧别名"),
@@ -1032,11 +1112,20 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(tmp_path):
         assert stored()["recipe"] == {
             "limit": 10,
             "checkpoint": 5,
+            "tri_state": False,
+            "observations": [False],
+            "input_types": [0],
             "prepared": "{}",
             "archive": "user-private",
             "backup": {"counters": 7, "vault": "nested-private"},
         }
+        assert stored()["recipe"]["tri_state"] is False
+        assert stored()["recipe"]["observations"][0] is False
+        assert type(stored()["recipe"]["input_types"][0]) is int
         assert stored()["old_box"]["vault"] == "old-private"
+        assert len(account.records) == len(account.custom_webhooks) == 1
+        assert account.records[record_id].attributes.vault == "member-private"
+        assert account.custom_webhooks[hook_id].Data.Template == "original"
 
         await main(5)
 
@@ -1063,3 +1152,64 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(tmp_path):
         assert stored()["recipe"]["limit"] == 14
     finally:
         config_manager.unregister_root(entry)
+
+
+@pytest.mark.asyncio
+async def test_plan_lease_follows_only_readable_references(monkeypatch):
+    from uuid import UUID
+
+    from app.config import ref
+    from app.config.task_fields import _TaskField
+    from app.models.config.plan import PlanEntry
+
+    class Inputs(ConfigGroup):
+        marker: str = ""
+        private: Annotated[str, _TaskField.HOST] = ""
+
+    class Plan(PlanEntry):
+        inputs: Inputs = Field(default_factory=Inputs)
+
+    class PlanRefs(ConfigGroup):
+        primary: Annotated[
+            UUID | Literal["-"], ref("PlanConfig", default="-", entry_types=(Plan,))
+        ] = "-"
+        archive: Annotated[
+            UUID | Literal["-"],
+            ref("PlanConfig", default="-", entry_types=(Plan,)),
+            _TaskField.HOST,
+        ] = "-"
+
+    class PlanUser(UserEntry):
+        choices: PlanRefs = Field(default_factory=PlanRefs)
+
+    class PlanScript(ScriptEntry):
+        users: ConfigCollection[PlanUser] = collection(PlanUser)
+
+    plans = ConfigCollection.build([Plan])
+    await plans.activate()
+    monkeypatch.setitem(config_manager._collections, "PlanConfig", plans)
+    monkeypatch.setattr(core.Config, "PlanConfig", plans)
+    public = plans.add(
+        Plan, payload={"inputs": {"marker": "usable", "private": "plan-private"}}
+    )
+    hidden = plans.add(Plan, payload={"inputs": {"marker": "host-archive"}})
+    await plans.commit()
+
+    _, entry, script, runner = await make_runner(PlanScript, PlanUser)
+    first = next(iter(script.users.values()))
+    account = entry.users[first.info.user_id]
+    account.choices.primary = public
+    account.choices.archive = hidden
+    await account.commit()
+    uid = str(first.uid)
+    try:
+        row = await runner.dispatch("try_user", {"uid": uid})
+        assert row["snapshot"]["choices"] == {"primary": str(public)}
+        assert set(row["plans"]) == {str(public)}
+        assert row["plans"][str(public)]["inputs"] == {"marker": "usable"}
+        assert plans[public].is_locked and not plans[hidden].is_locked
+    finally:
+        if account.is_locked:
+            await runner.dispatch("release_user", {"uid": uid})
+        await runner._cleanup.aclose()
+    assert not plans[public].is_locked

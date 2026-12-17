@@ -473,9 +473,10 @@ async def test_real_l3_replays_validation_failure(
 
     module_name = f"synthetic_l3_adapter_{uuid4().hex}"
     (tmp_path / f"{module_name}.py").write_text(
-        """from pathlib import Path
+        """import asyncio
+from pathlib import Path
 from pydantic import Field
-from app.config import ConfigCollection, ConfigGroup, collection
+from app.config import ConfigAggregateError, ConfigCollection, ConfigGroup, collection
 from app.models.config import ScriptEntry, UserEntry
 from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
 from app.task.mode_worker import AutoProxyWorker
@@ -513,7 +514,21 @@ class SyntheticWorker(AutoProxyWorker):
 
 
 class SyntheticExpander(UserExpander):
+    def __init__(self, script, config, *, device=None):
+        super().__init__(script, config, device=device)
+        self.constructor_check = asyncio.create_task(self._probe_constructor_scope())
+
+    async def _probe_constructor_scope(self):
+        self.script_config.info.name = "构造器后台写设置"
+        try:
+            await self.script_config.commit()
+        except ConfigAggregateError as error:
+            assert "不是自动任务结果" in str(error)
+        else:
+            raise AssertionError("构造器子任务不能绕过任务配置规则")
+
     async def check(self) -> str | None:
+        await self.constructor_check
         assert self.script_config.notify.if_send_six_star
         assert self.script_config.notify.to_address == ""
         if not self.script_config.Info.RootPath:

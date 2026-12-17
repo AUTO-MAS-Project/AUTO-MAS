@@ -16,7 +16,7 @@ from pydantic.fields import FieldInfo
 from pydantic_core import to_jsonable_python
 
 from app.config.fields.exposure import can_project_field
-from app.config.task_fields import _is_task_result
+from app.config.task_fields import _is_task_result, _same_task_value
 
 from .errors import SessionUnavailable
 from .protocol import Frame
@@ -84,24 +84,6 @@ def _dump(value: object) -> str:
     return json.dumps(value, sort_keys=True, allow_nan=False, ensure_ascii=False)
 
 
-def _stored_shape(value: object) -> tuple[type, object]:
-    """防止两种可比较为相等的实际类型混在一起，如 int/float 或联合类型。"""
-    cls = type(value)
-    if isinstance(value, BaseModel):
-        return cls, tuple(
-            (name, _stored_shape(value.__dict__[name])) for name in cls.model_fields
-        )
-    if isinstance(value, dict):
-        return cls, frozenset(
-            (_stored_shape(key), _stored_shape(item)) for key, item in value.items()
-        )
-    if isinstance(value, (list, tuple)):
-        return cls, tuple(_stored_shape(item) for item in value)
-    if isinstance(value, (set, frozenset)):
-        return cls, frozenset(_stored_shape(item) for item in value)
-    return cls, _worker_value(value, complete=True)
-
-
 def _wire_matches(value: object, wire: object) -> bool:
     if isinstance(value, (list, tuple)):
         return (
@@ -146,7 +128,7 @@ def parse_runtime_value(field: FieldInfo, wire: object) -> object:
 
 
 def runtime_matches(field: FieldInfo, value: object, wire: object) -> bool:
-    return _stored_shape(parse_runtime_value(field, wire)) == _stored_shape(value)
+    return _same_task_value(parse_runtime_value(field, wire), value)
 
 
 def same_wire(left: object, right: object) -> bool:

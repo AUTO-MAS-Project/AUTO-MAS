@@ -5,7 +5,12 @@ from __future__ import annotations
 import asyncio
 from abc import abstractmethod
 from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    nullcontext,
+)
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, AsyncIterator, Protocol
@@ -64,18 +69,19 @@ class ScriptSkip:
     reason: str
 
 
+def _automatic_task_config(entry: object, mode: TaskMode, *, read_only: bool = False):
+    from app.config.task_fields import _task_writes
+
+    if mode == TaskMode.AUTO_PROXY and isinstance(entry, ScriptEntry):
+        return _task_writes(entry, accounts=entry.users, read_only=read_only)
+    return nullcontext()
+
+
 async def _run_with_task_config(
     expander: UserExpander, run: Callable[[], Awaitable[None]]
 ) -> None:
-    """主桌面和分身用同一自动任务语义；设置和原生配置编辑仍用原路径。"""
-    from app.config.task_fields import _task_writes
-
-    if expander.task_info.mode == TaskMode.AUTO_PROXY and isinstance(
-        expander.script_config, ScriptEntry
-    ):
-        with _task_writes(expander.script_config):
-            await run()
-    else:
+    """主桌面与分身使用相同的绑定配置语义；设置和配置模式仍走原流程。"""
+    with _automatic_task_config(expander.script_config, expander.task_info.mode):
         await run()
 
 

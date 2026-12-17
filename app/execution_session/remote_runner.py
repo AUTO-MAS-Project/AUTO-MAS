@@ -14,6 +14,7 @@ import psutil
 
 from app.config.fields.exposure import is_secret_field
 from app.config.task_fields import _private_task_inputs
+from app.config.task_projection import _export_task_input, _reads_task_input
 from app.models.notification import report_view
 
 from . import mirror
@@ -54,12 +55,8 @@ def sanitize_proxy_address(raw: str | None) -> str | None:
 
 def sanitize_config_entry(entry: "ConfigEntry") -> Frame:
     """导出只读配置快照并剥离所有加密、密钥、掩码及通知凭据字段。"""
-    payload = report_view.without_sources(
-        entry.model_dump(
-            mode="json",
-            context={"audience": "persist"},
-            exclude=set(report_view.SOURCE_GROUPS),
-        )
+    payload = _export_task_input(
+        entry, audience="persist", extra_groups=report_view.SOURCE_GROUPS
     )
     for field_name, field_info in type(entry).model_fields.items():
         if is_secret_field(field_info):
@@ -235,7 +232,7 @@ class RemoteL3Runner:
 
         snapshots = {}
         for (group, name), ref in type(entry)._cfg_ref_specs.items():
-            if ref.target != "PlanConfig":
+            if ref.target != "PlanConfig" or not _reads_task_input(entry, group, name):
                 continue
             key = getattr(getattr(entry, group), name)
             if not isinstance(key, UUID):
@@ -248,9 +245,7 @@ class RemoteL3Runner:
                 raise SessionUnsupported("引用的计划已删除")
             ticket = await plan.lock_s()
             self._cleanup.push_async_callback(plan.unlock, ticket)
-            snapshots[str(key)] = self._plans[key] = plan.model_dump(
-                mode="json", context={"audience": "export"}
-            )
+            snapshots[str(key)] = self._plans[key] = _export_task_input(plan)
         return snapshots
 
     async def _release(self, uid: str) -> None:
@@ -297,17 +292,7 @@ class RemoteL3Runner:
             plans = await self._referenced_plans(entry)
         except SessionUnsupported as error:
             return await self._failed_user_resource(uid, error)
-        excluded = _private_task_inputs(entry)
-        payload = entry.model_dump(
-            mode="json", context={"audience": "export"}, exclude=excluded
-        )
-        # 某些旧序列化器自组文档；再次剔除拥有者明确排除的列，其它租约输入不变。
-        for group, rule in excluded.items():
-            if rule is True:
-                payload.pop(group, None)
-            elif isinstance(fields := payload.get(group), dict):
-                for name in rule:
-                    fields.pop(name, None)
+        payload = _export_task_input(entry)
         self._user_paths[uid] = runtime_paths(entry, payload)
         return {
             "plans": plans,

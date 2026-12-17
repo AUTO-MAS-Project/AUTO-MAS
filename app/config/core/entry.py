@@ -73,6 +73,8 @@ from ..signals import FieldChangeEvent
 from ..task_fields import (
     _capture_task_values,
     _check_task_values,
+    _require_task_result_entry,
+    _same_task_value,
     _TaskField,
     _under_task_writes,
 )
@@ -645,6 +647,8 @@ class ConfigEntry(ConfigNode):
             raise TypeError(f"Entry 不支持: {op.kind.value}")
         use_init = self.activation_state == NodeState.INITIALIZING
         task_write = not use_init and _under_task_writes(self)
+        if task_write:
+            _require_task_result_entry(self)
         # 捕获拒绝后，父事务也不能意外发布已经修改的工作副本。
         async with config_manager.transaction(new_boundary=task_write):
             self._build_workspace()
@@ -681,7 +685,7 @@ class ConfigEntry(ConfigNode):
                 self.validate_update({name: {} for name in patch})
             for group_name, field_name, old, _ in changes:
                 new = self.effective.__dict__[group_name].__dict__.get(field_name)
-                changed = old != new
+                changed = not _same_task_value(old, new) if task_write else old != new
                 if changed:
                     config_manager.mark_ui_changed(self)
                 if use_init or changed:
