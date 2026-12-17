@@ -2028,3 +2028,129 @@ class Real:
         .callables[0]
         .startswith("def __call__(self, value: str) -> str")
     )
+
+
+def test_lazy_plugin_export_is_not_treated_as_empty_contract(tmp_path: Path) -> None:
+    project = tmp_path / "lazy_export"
+    (project / "src" / "lazy_export").mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "lazy-export"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:lazy_export"]
+""",
+        encoding="utf-8",
+    )
+    package = project / "src" / "lazy_export"
+    (package / "__init__.py").write_text(
+        """
+__all__ = ["PLUGIN"]
+
+
+def __getattr__(name: str) -> object:
+    if name == "PLUGIN":
+        from .impl import Real
+
+        return Real
+    raise AttributeError(name)
+""",
+        encoding="utf-8",
+    )
+    (package / "impl.py").write_text(
+        """
+class Real:
+    provides_services = {"lazy.v1.read": "read"}
+
+    def read(self, value: str) -> str:
+        return value
+""",
+        encoding="utf-8",
+    )
+
+    provider = scan_package(package)
+    assert provider is not None
+    assert provider.unresolved_export is True
+    assert provider.services == ()
+    assert "懒导出" in provider.warnings[0]
+
+    result = generate_contracts(project)
+    assert result.contracts
+    try:
+        write(result)
+    except ValueError as exc:
+        assert "unresolved" in str(exc)
+    else:
+        raise AssertionError("lazy export contracts must not be written")
+
+    existing = package / "api.pyi"
+    existing.write_text("SENTINEL\\n", encoding="utf-8")
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(
+                Path(__file__).resolve().parents[2] / "scripts" / "plugin_contracts.py"
+            ),
+            "generate",
+            str(project),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert existing.read_text(encoding="utf-8") == "SENTINEL\\n"
+
+
+def test_compliance_contract_blocker_affects_exit_code(tmp_path: Path) -> None:
+    project = tmp_path / "compliance_unresolved"
+    (project / "src" / "compliance_unresolved").mkdir(parents=True)
+    (project / "README.md").write_text("demo\n", encoding="utf-8")
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "compliance-unresolved"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:compliance_unresolved"]
+""",
+        encoding="utf-8",
+    )
+    package = project / "src" / "compliance_unresolved"
+    (package / "__init__.py").write_text(
+        """
+class Helper:
+    provides_services = {"compliance.v1.value": "value"}
+
+    def value(self) -> str:
+        return "x"
+
+PLUGIN = Missing
+""",
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(
+                Path(__file__).resolve().parents[2]
+                / "scripts"
+                / "plugin_compliance_check.py"
+            ),
+            str(project),
+            "--json",
+            "--check-types",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    report = json.loads(completed.stdout)
+    assert report["blocked"] is True
+    assert report["stage_status"]["contracts"] == "FAIL"
+    assert any(
+        item["category"] == "SERVICE_CONTRACT_UNRESOLVED"
+        and item["severity"] == "BLOCKER"
+        for item in report["findings"]
+    )

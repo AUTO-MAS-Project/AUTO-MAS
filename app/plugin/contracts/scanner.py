@@ -156,6 +156,16 @@ def scan_package(
         return None
     classes = _collect_classes(source)
     bindings = _module_bindings(source)
+    if _has_lazy_plugin_export(source, bindings):
+        return _empty_contract(
+            source,
+            package_dir,
+            unresolved_export=True,
+            warnings=(
+                "PLUGIN 由 __all__ + 模块 __getattr__ 懒导出，静态生成无法看到实现；"
+                "请保留并手写 api.pyi，或改成显式 PLUGIN 导出",
+            ),
+        )
     declared, class_info = _select_plugin_class(source, classes, bindings)
     if class_info is None:
         if declared:
@@ -984,6 +994,52 @@ def _expression_binding(value: ast.expr, table: dict[str, _Binding]) -> _Binding
         if bound is not None and bound.kind == "module":
             return _Binding("from", bound.module, value.attr)
     return None
+
+
+def _declared_all(tree: ast.Module) -> set[str]:
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            targets = [tgt.id for tgt in stmt.targets if isinstance(tgt, ast.Name)]
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            targets = [stmt.target.id]
+        else:
+            targets = []
+        if "__all__" not in targets or stmt.value is None:
+            continue
+        value = stmt.value
+        if isinstance(value, (ast.Tuple, ast.List)):
+            return {
+                item.value
+                for item in value.elts
+                if isinstance(item, ast.Constant) and isinstance(item.value, str)
+            }
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            return {value.value}
+    return set()
+
+
+def _has_lazy_plugin_export(
+    source: _PackageSource, bindings: dict[str, dict[str, _Binding]]
+) -> bool:
+    """宿主接受 ``__all__ + __getattr__`` 懒导出；静态生成器无法看到实现。"""
+    root = next(
+        (tree for module, _, tree in source.modules if module == source.import_name),
+        None,
+    )
+    if root is None:
+        return False
+    has_getattr = any(
+        isinstance(stmt, ast.FunctionDef) and stmt.name == "__getattr__"
+        for stmt in root.body
+    )
+    if not has_getattr or "PLUGIN" not in _declared_all(root):
+        return False
+    table = bindings.get(source.import_name, {})
+    if "PLUGIN" in table:
+        return False
+    return not any(
+        isinstance(stmt, ast.ClassDef) and stmt.name == "PLUGIN" for stmt in root.body
+    )
 
 
 def _module_bindings(source: _PackageSource) -> dict[str, dict[str, _Binding]]:
