@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import NonNegativeInt, TypeAdapter, ValidationError
 
 from app.config import config_manager
 from app.config.signals import FieldChangeEvent
@@ -11,15 +11,20 @@ from app.models.config import ScriptEntry, UserEntry
 from .errors import SessionUnavailable
 from .rpc_bridge import Bridge
 
+_DATA_GROUPS = ("Data", "data")
+# 写回的是已分配槽位，不能用配置里表示「未分配」的 -1；剩余天数允许 -1。
+_USER_INFO_FIELDS: dict[str, TypeAdapter[Any]] = {
+    "remained_day": TypeAdapter(int),
+    "slot_idx": TypeAdapter(NonNegativeInt),
+    "proxy_status": TypeAdapter(str),
+}
+
 
 def writable(entry: ScriptEntry | UserEntry, group: str, field: str) -> bool:
-    if group in ("Data", "data"):
-        return True
-    return isinstance(entry, UserEntry) and (group, field) in {
-        ("Info", "RemainedDay"),
-        ("Info", "SlotIdx"),
-        ("info", "proxy_status"),
-    }
+    # 旧存档由配置加载层迁移；运行时的变更采集和宿主授权使用同一套字段名。
+    return group in _DATA_GROUPS or (
+        isinstance(entry, UserEntry) and group == "info" and field in _USER_INFO_FIELDS
+    )
 
 
 class RuntimeChanges:
@@ -47,7 +52,7 @@ class RuntimeChanges:
                 .items()
                 if writable(self.entry, name, field)
             }
-            for name in ("Data", "data", "Info", "info")
+            for name in (*_DATA_GROUPS, "info")
             if name in self.entry._cfg_group_fields
         }
 
@@ -95,11 +100,9 @@ async def apply_patch[T: (ScriptEntry, UserEntry)](entry: T, patch: dict) -> Non
         )
     ):
         raise SessionUnavailable("运行状态写回超出授权范围")
-    if isinstance(entry, UserEntry) and "Info" in patch and "SlotIdx" in patch["Info"]:
-        slot_idx = patch["Info"]["SlotIdx"]
-        if isinstance(slot_idx, bool) or not isinstance(slot_idx, int) or slot_idx < 0:
-            raise SessionUnavailable("运行状态写回字段值非法")
     try:
+        for field, value in patch.get("info", {}).items():
+            _USER_INFO_FIELDS[field].validate_python(value, strict=True)
         validated = type(entry).model_validate(patch)
     except ValidationError as exc:
         raise SessionUnavailable("运行状态写回字段值非法") from exc

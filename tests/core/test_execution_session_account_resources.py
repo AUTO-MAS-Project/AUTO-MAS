@@ -3,7 +3,7 @@
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -29,6 +29,7 @@ from app.execution_session.types import WorkerLaunchSpec
 from app.models.config import ScriptEntry, UserEntry
 from app.models.config.game import GameDeviceEntry, GameEntry
 from app.models.config.game_binding import GameBinding
+from app.models.config.queue import Webhook
 from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
 from app.plugin.base.game import DeviceSubscribeError, GameControl
 from app.task.game import acquire_configured_device
@@ -87,11 +88,11 @@ async def add_game(games, *, kind="client"):
     return game, device
 
 
-async def make_runner(script_type=LeaseScript):
+async def make_runner(script_type=LeaseScript, user_type=LeaseUser):
     entry = script_type.build(uid=uuid4())
     await entry.activate()
     ids = [
-        entry.users.add(LeaseUser, payload={"info": {"name": name}})
+        entry.users.add(user_type, payload={"info": {"name": name}})
         for name in ("账号 A", "账号 B")
     ]
     await entry.users.commit()
@@ -336,7 +337,87 @@ async def test_first_resource_failure_persists_once_before_release(
     assert not any(account.is_locked for account in entry.users.values())
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("as_group", [False, True])
+async def test_worker_report_flags_survive_without_notification_channels(as_group):
+    import json
+
+    from app.execution_session.remote_runner import project_worker_script
+
+    class Reports(UserEntry.Notify):
+        if_send_statistic: bool = False
+        if_send_drop_statistics: bool = True
+        if_send_inventory: bool = False
+        push_log_mode: Literal["关闭", "逐条", "汇总"] = "汇总"
+
+    class ReportUser(UserEntry):
+        notify: Reports = Field(default_factory=Reports)
+        Notify_CustomWebhooks: ConfigCollection[Webhook] = collection(Webhook)
+
+    class ReportScript(ScriptEntry):
+        class OldNotify(ConfigGroup):
+            Enabled: bool = True
+
+        notify: Reports = Field(default_factory=Reports)
+        Notify: OldNotify = Field(default_factory=OldNotify)
+        users: ConfigCollection[ReportUser] = collection(ReportUser)
+
+    _, entry, script, runner = await make_runner(ReportScript, ReportUser)
+    first = next(iter(script.users.values()))
+    account = entry.users[first.info.user_id]
+    for config in (entry, account):
+        config.notify.enabled = True
+        config.notify.if_send_drop_statistics = False
+        config.notify.if_send_inventory = True
+        config.notify.push_log_mode = "关闭"
+        config.notify.to_address = "channel-private@example.invalid"
+        config.notify.server_chan_key = "channel-private"
+        await config.commit()
+    for hooks in (account.custom_webhooks, account.Notify_CustomWebhooks):
+        hooks.add(
+            Webhook,
+            payload={"Data": {"Url": "https://example.invalid/channel-private"}},
+        )
+        await hooks.commit()
+
+    uid = str(first.uid)
+    if as_group:
+        row = (await runner.dispatch("try_group", {"uids": [uid]}))[uid]
+    else:
+        row = await runner.dispatch("try_user", {"uid": uid})
+    try:
+        for config, payload in (
+            (entry, project_worker_script(entry)),
+            (account, row["snapshot"]),
+        ):
+            assert payload["notify"] == {
+                "enabled": True,
+                "if_send_statistic": False,
+                "if_send_drop_statistics": False,
+                "if_send_inventory": True,
+                "push_log_mode": "关闭",
+            }
+            assert {"Notify", "custom_webhooks", "Notify_CustomWebhooks"}.isdisjoint(
+                payload
+            )
+            assert "channel-private" not in json.dumps(payload)
+            mounted = type(config).build(uid=config.uid, payload=payload)
+            await mounted.activate()
+            assert mounted.notify.if_send_drop_statistics is False
+            assert mounted.notify.if_send_inventory is True
+            assert mounted.notify.push_log_mode == "关闭"
+    finally:
+        await runner.dispatch("release_user", {"uid": uid})
+
+
 class ProjectionScript(LeaseScript):
+    class UnsafeReports(ConfigGroup):
+        enabled: bool = False
+        if_send_inventory: str = "account-B-only"
+        push_log_mode: str = "https://example.invalid/account-B-only"
+
+    notify: UnsafeReports = Field(default_factory=UnsafeReports)
+
     class Options(ConfigGroup):
         path: str = "local-settings.json"
         retries: list[int] = Field(default_factory=lambda: [1, 2])
@@ -394,6 +475,7 @@ async def test_startup_projection_only_exposes_account_after_lease(
     await runner._run_worker(lease, "projection", launch, None)
     request = drive.await_args.args[1]
     startup = request["config"]
+    assert startup["notify"] == {"enabled": False}
     assert {"UserData", "users"}.isdisjoint(startup)
     assert startup["options"] == {"path": "local-settings.json", "retries": [1, 2]}
     serialized = json.dumps(request)

@@ -10,12 +10,12 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from pathlib import PurePath
-from typing import TYPE_CHECKING, Any, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Literal, get_args, get_origin
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import psutil
-from pydantic import BaseModel, SecretBytes, SecretStr
+from pydantic import BaseModel, SecretBytes, SecretStr, TypeAdapter, ValidationError
 from pydantic_core import to_jsonable_python
 
 from . import mirror
@@ -31,6 +31,8 @@ if TYPE_CHECKING:
     from app.models.config import GlobalConfig, ScriptEntry, UserEntry
     from app.models.schema import DownloadRequest
     from app.models.task import TaskScriptItem
+
+_EXCLUDED_NOTIFICATION_GROUPS = ("Notify", "custom_webhooks", "Notify_CustomWebhooks")
 
 
 def sanitize_proxy_address(raw: str | None) -> str | None:
@@ -82,7 +84,7 @@ def _is_secret_field(field_info: object) -> bool:
 def sanitize_config_entry(entry: "ConfigEntry") -> Frame:
     """导出只读配置快照并剥离所有加密、密钥、掩码及通知凭据字段。"""
     payload = entry.model_dump(mode="json", context={"audience": "persist"})
-    for group in ("notify", "Notify", "custom_webhooks", "Notify_CustomWebhooks"):
+    for group in ("notify", *_EXCLUDED_NOTIFICATION_GROUPS):
         payload.pop(group, None)
     for field_name, field_info in type(entry).model_fields.items():
         if _is_secret_field(field_info):
@@ -229,34 +231,15 @@ def collect_service_plugins(entry: "ScriptEntry") -> tuple[str | None, list[Fram
     return root_record.info.plugin_name, serialized
 
 
-def _strip_notification_settings(payload: Frame) -> None:
-    # 仅保留专项同步判断是否生成报告所需的开关，不传渠道地址或密钥。
-    for group in ("notify", "Notify", "custom_webhooks"):
-        settings = payload.pop(group, None)
-        if group == "Notify" and isinstance(settings, dict):
-            payload[group] = {
-                key: settings[key]
-                for key in (
-                    "Enabled",
-                    "IfSendStatistic",
-                    "IfSendDropStatistics",
-                    "IfSendInventory",
-                    "PushLogMode",
-                )
-                if key in settings
-            }
-
-
 _UNPROJECTABLE = object()
-_NOTIFICATION_FLAGS = frozenset(
-    {
-        "Enabled",
-        "IfSendStatistic",
-        "IfSendDropStatistics",
-        "IfSendInventory",
-        "PushLogMode",
-    }
-)
+_TOGGLE = TypeAdapter(bool)
+_NOTIFICATION_FLAGS: dict[str, TypeAdapter[Any]] = {
+    "enabled": _TOGGLE,
+    "if_send_statistic": _TOGGLE,
+    "if_send_drop_statistics": _TOGGLE,
+    "if_send_inventory": _TOGGLE,
+    "push_log_mode": TypeAdapter(Literal["关闭", "逐条", "汇总"]),
+}
 
 
 def _worker_value(value):
@@ -321,17 +304,31 @@ def _worker_fields(model: BaseModel, *, only: frozenset[str] | None = None) -> F
     return payload
 
 
+def _worker_report_flags(group: BaseModel) -> Frame:
+    """托管和账号只下发生成报告所需的开关与模式，渠道、地址和密钥留在宿主。"""
+    flags = {}
+    for name, value in _worker_fields(
+        group, only=frozenset(_NOTIFICATION_FLAGS)
+    ).items():
+        try:
+            flags[name] = _NOTIFICATION_FLAGS[name].validate_python(value, strict=True)
+        except ValidationError:
+            # 同名但不符合报告字段类型的值（如任意地址）不跨进程传输。
+            continue
+    return flags
+
+
 def project_worker_script(entry: "ScriptEntry") -> Frame:
     """Only declared typed script groups cross bootstrap; accounts require a lease."""
     from app.config import ConfigGroup
 
     values = object.__getattribute__(entry, "__dict__")
     return {
-        name: _worker_fields(
-            values[name], only=_NOTIFICATION_FLAGS if name == "Notify" else None
-        )
+        name: _worker_report_flags(values[name])
+        if name == "notify"
+        else _worker_fields(values[name])
         for name in type(entry)._cfg_group_fields
-        if name not in {"ui", "notify", "custom_webhooks", "Notify_CustomWebhooks"}
+        if name not in ("ui", *_EXCLUDED_NOTIFICATION_GROUPS)
         and isinstance(values.get(name), ConfigGroup)
     }
 
@@ -418,7 +415,9 @@ class RemoteL3Runner:
         except SessionUnsupported as error:
             return await self._failed_user_resource(uid, error)
         payload = entry.model_dump(mode="json", context={"audience": "export"})
-        _strip_notification_settings(payload)
+        for group in _EXCLUDED_NOTIFICATION_GROUPS:
+            payload.pop(group, None)
+        payload["notify"] = _worker_report_flags(entry.notify)
         return {
             "plans": plans,
             "snapshot": payload,

@@ -668,22 +668,27 @@ async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write()
     from app.models.task import TaskUserItem
 
     class PatchUserConfig(UserEntry):
-        class ExtraInfo(ConfigGroup):
-            Name: str = ""
+        class CurrentInfo(UserEntry.Info):
+            remained_day: int = 1
+
+        class OldInfo(ConfigGroup):
             RemainedDay: int = 1
+            SlotIdx: int = -1
 
         class ExtraData(ConfigGroup):
             ProxyTimes: int = 0
 
-        Info: ExtraInfo = Field(default_factory=ExtraInfo)
+        info: CurrentInfo = Field(default_factory=CurrentInfo)
+        Info: OldInfo = Field(default_factory=OldInfo)
         Data: ExtraData = Field(default_factory=ExtraData)
+        data: ExtraData = Field(default_factory=ExtraData)
 
     class PatchScriptConfig(ScriptEntry):
         users: ConfigCollection[PatchUserConfig] = collection(PatchUserConfig)
 
     entry = PatchScriptConfig.build(uid=uuid4())
     await entry.activate()
-    account = entry.users.add(PatchUserConfig, payload={"Info": {"RemainedDay": 1}})
+    account = entry.users.add(PatchUserConfig)
     await entry.users.commit()
     script = TaskScriptItem.build()
     await script.activate()
@@ -710,21 +715,38 @@ async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write()
         ) as user:
             assert entry.users[account].is_locked
             async with config_manager.transaction():
-                user.Info.RemainedDay = 0
+                user.info.remained_day = 0
+                user.info.proxy_status = "完成"
+                user.Info.RemainedDay = 9
                 user.Data.ProxyTimes = 2
+                user.data.ProxyTimes = 3
                 await user.commit()
-                assert entry.users[account].Info.RemainedDay == 1
-            assert entry.users[account].Info.RemainedDay == 0
-            assert entry.users[account].Data.ProxyTimes == 2
-            with pytest.raises(SessionUnavailable):
-                await runner.dispatch(
-                    "patch_user",
-                    {"uid": str(uid), "patch": {"Info": {"Name": "other"}}},
-                )
+                assert entry.users[account].info.remained_day == 1
+            host = entry.users[account]
+            assert host.info.remained_day == 0
+            assert host.info.proxy_status == "完成"
+            assert host.Info.RemainedDay == 1
+            assert host.Data.ProxyTimes == 2
+            assert host.data.ProxyTimes == 3
+            for patch in (
+                {"Info": {"RemainedDay": 9}},
+                {"Info": {"SlotIdx": 2}},
+                {"info": {"name": "other", "remained_day": 7}},
+                {"info": {"remained_day": True}},
+                {"notify": {"enabled": True}},
+            ):
+                with pytest.raises(SessionUnavailable):
+                    await runner.dispatch(
+                        "patch_user", {"uid": str(uid), "patch": patch}
+                    )
+            assert host.info.remained_day == 0
+            user.info.remained_day = -1
+            await user.commit()
+            assert host.info.remained_day == -1
     assert not entry.users[account].is_locked
     with pytest.raises(SessionUnavailable):
         await runner.dispatch(
-            "patch_user", {"uid": str(uid), "patch": {"Data": {"ProxyTimes": 0}}}
+            "patch_user", {"uid": str(uid), "patch": {"info": {"remained_day": 1}}}
         )
 
 
@@ -1669,7 +1691,7 @@ async def test_slot_idx_patch_allows_non_negative_int_and_rejects_invalid():
 
     from pydantic import Field
 
-    from app.config import ConfigCollection, ConfigGroup, collection, config_manager
+    from app.config import ConfigCollection, collection, config_manager
     from app.execution_session.changes import apply_patch
     from app.execution_session.remote_runner import RemoteL3Runner
     from app.execution_session.rpc_bridge import Accounts
@@ -1677,11 +1699,11 @@ async def test_slot_idx_patch_allows_non_negative_int_and_rejects_invalid():
     from app.models.task import TaskUserItem
 
     class SlotUser(UserEntry):
-        class InfoFields(ConfigGroup):
-            Name: str = Field(default="原名")
-            SlotIdx: Annotated[int, Field(ge=-1, le=9999)] = Field(default=-1)
+        class InfoFields(UserEntry.Info):
+            name: str = Field(default="原名")
+            slot_idx: Annotated[int, Field(ge=-1, le=9999)] = Field(default=-1)
 
-        Info: InfoFields = Field(default_factory=InfoFields)
+        info: InfoFields = Field(default_factory=InfoFields)
 
     class SlotScript(ScriptEntry):
         users: ConfigCollection[SlotUser] = collection(SlotUser)
@@ -1719,32 +1741,33 @@ async def test_slot_idx_patch_allows_non_negative_int_and_rejects_invalid():
     ) as user:
         assert user is not None
         async with config_manager.transaction():
-            user.Info.SlotIdx = 1001
+            user.info.slot_idx = 1001
             await user.commit()
-        assert host_script.users[account].Info.SlotIdx == 1001
+        assert host_script.users[account].info.slot_idx == 1001
 
-        await loopback.call("patch_user", uid=str(uid), patch={"Info": {"SlotIdx": 0}})
-        assert host_script.users[account].Info.SlotIdx == 0
+        await loopback.call("patch_user", uid=str(uid), patch={"info": {"slot_idx": 0}})
+        assert host_script.users[account].info.slot_idx == 0
 
         for bad_value in (True, False, -1, -5, "1001", 1.5, None, 10000):
             with pytest.raises(SessionUnavailable):
                 await loopback.call(
                     "patch_user",
                     uid=str(uid),
-                    patch={"Info": {"SlotIdx": bad_value}},
+                    patch={"info": {"slot_idx": bad_value}},
                 )
         with pytest.raises(SessionUnavailable):
             await loopback.call(
                 "patch_user",
                 uid=str(uid),
-                patch={"Info": {"Name": "越权修改"}},
+                patch={"info": {"name": "越权修改"}},
             )
-        assert host_script.users[account].Info.Name == "原名"
+        assert host_script.users[account].info.name == "原名"
+        assert host_script.users[account].info.slot_idx == 0
 
     plain_user = UserEntry.build(uid=uuid4())
     await plain_user.activate()
     with pytest.raises(SessionUnavailable):
-        await apply_patch(plain_user, {"Info": {"SlotIdx": 1001}})
+        await apply_patch(plain_user, {"info": {"slot_idx": 1001}})
 
 
 @pytest.mark.asyncio
