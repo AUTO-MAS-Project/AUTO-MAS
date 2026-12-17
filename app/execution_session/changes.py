@@ -1,22 +1,26 @@
 """托管与账号只沿当前执行租约搬运已提交的配置差量。"""
 
 import asyncio
-import json
 from uuid import UUID
-
-from pydantic import BaseModel, TypeAdapter
 
 from app.config import (
     ConfigAggregateError,
     FieldChangeEvent,
     TransactionContext,
-    UiVisibility,
     config_manager,
 )
+from app.config.task_fields import _is_task_result, _task_writes
 from app.models.config import ScriptEntry, UserEntry
 
 from .errors import SessionUnavailable
-from .projection import RuntimePaths, runtime_paths, runtime_value
+from .projection import (
+    RuntimePaths,
+    parse_runtime_value,
+    runtime_matches,
+    runtime_paths,
+    runtime_value,
+    same_wire,
+)
 from .protocol import Frame
 from .rpc_bridge import Bridge
 
@@ -31,33 +35,37 @@ class RuntimeChanges:
         self.uid = uid
         self.bridge = bridge
         self.failure: Exception | None = None
-        paths = runtime_paths(entry, snapshot, mounted=True)
+        paths = runtime_paths(entry, snapshot)
         pending: dict[TransactionContext, _Batch] = {}
         sending = asyncio.Lock()
         sender_task = None
 
         @entry.connect(phase="runtime", kind="set")
         async def changed(sender: object, event: FieldChangeEvent) -> None:
-            key = event.group, event.field
-            if key not in paths:
+            key = group, name = event.group, event.field
+            if not _is_task_result(entry, group, name):
                 return
+            if key not in paths:
+                raise SessionUnavailable(
+                    f"运行结果未完整下发，无法保存：{group}.{name}"
+                )
             ctx = config_manager.current
             assert ctx is not None
             scope = ctx.root
-            group, name = key
-            if entry._ui_visibility(group, name) == UiVisibility.MASKED:
-                raise SessionUnavailable("运行状态写回超出授权范围")
-            # 普通 commit 逐操作提交，回调却等整批执行入口释放后才运行。
-            # 在本事务工作区冻结线值，不能到回调时再读后续事务已改过的 live。
-            current = runtime_value(entry.effective.__dict__[group].__dict__[name])
-            batch = pending.setdefault(scope, {})
+            field = type(entry.__dict__[group]).model_fields[name]
+            # 先冻结本次工作区，不能在根事务回调中读到未来提交的值。
+            current = runtime_value(
+                field, entry.effective.__dict__[group].__dict__[name]
+            )
+            batch = pending.get(scope, {})
             first = not batch
             previous = batch.get(key)
             initial = (
-                runtime_value(entry.__dict__[group].__dict__[name])
+                runtime_value(field, entry.__dict__[group].__dict__[name])
                 if previous is None
                 else previous[0]
             )
+            pending[scope] = batch
             batch[key] = initial, current
 
             # 子边界可能单独回退，包括再次写入父事务已改动的同一字段。
@@ -107,7 +115,7 @@ class RuntimeChanges:
         try:
             patch: Frame = {}
             for (group, name), (initial, current) in batch.items():
-                if initial != current:
+                if not same_wire(initial, current):
                     patch.setdefault(group, {})[name] = current
             if patch:
                 method = (
@@ -119,20 +127,6 @@ class RuntimeChanges:
         except Exception as exc:
             # 配置框架记录回调失败后会继续收尾，必须在释放账号前向 L3 报告。
             self.failure = exc
-
-
-def _fully_supplied(value: object) -> bool:
-    """差量到字段为止；嵌套文档必须完整，不能用缺省值悄悄补齐被裁掉的列。"""
-    if isinstance(value, BaseModel):
-        fields = type(value).model_fields.keys()
-        return fields == value.model_fields_set and all(
-            _fully_supplied(value.__dict__[key]) for key in fields
-        )
-    if isinstance(value, dict):
-        return all(_fully_supplied(item) for item in value.values())
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return all(_fully_supplied(item) for item in value)
-    return True
 
 
 async def apply_patch(
@@ -157,23 +151,25 @@ async def apply_patch(
             for group, fields in patch.items():
                 model = type(entry.__dict__[group])
                 for name, value in fields.items():
-                    if entry._ui_visibility(group, name) == UiVisibility.MASKED:
+                    if not _is_task_result(entry, group, name):
                         raise SessionUnavailable("运行状态写回超出授权范围")
-                    # 只校验 JSON 线型，避免 true 或 "1" 被当作整数。取值及关联约束
-                    # 交给原对象的配置模型，不能拿其它字段的默认值拼成一份新配置。
-                    parsed = TypeAdapter(
-                        model.model_fields[name].annotation
-                    ).validate_json(json.dumps(value, allow_nan=False), strict=True)
-                    if not _fully_supplied(parsed):
-                        raise SessionUnavailable("运行状态字段不完整")
+                    parse_runtime_value(model.model_fields[name], value)
             validated = entry.validate_update(patch)
-            # 迁移别名或掩码占位不能将一笔回写改写为另一组字段或空操作。
+            # 迁移别名或掩码占位不能将一笔回写改成别列或空操作。
             if validated.model_fields_set != patch.keys() or any(
                 validated.__dict__[group].model_fields_set != fields.keys()
                 for group, fields in patch.items()
             ):
                 raise SessionUnavailable("运行状态写回超出授权范围")
-            await entry.update(validated, check_visibility=False)
+            with _task_writes(entry):
+                await entry.update(validated, check_visibility=False)
+            # 宿主的真实模型及信号若把值改成另一个结果，回退而不是给虚假 ACK。
+            for group, fields in patch.items():
+                storage = entry.effective.__dict__[group]
+                for name, value in fields.items():
+                    field = type(storage).model_fields[name]
+                    if not runtime_matches(field, storage.__dict__[name], value):
+                        raise SessionUnavailable("宿主无法原样保存运行结果字段")
         except (ValueError, TypeError, ConfigAggregateError) as exc:
             raise SessionUnavailable("运行状态写回字段值非法") from exc
         if entry._lock_x != token:

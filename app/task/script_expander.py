@@ -523,8 +523,10 @@ class ScriptExpander(TaskBase):
 
     async def _run_plugin(self, plugin: UserExpander) -> None:
         """为插件运行登记独立进程归属与停止确认，沿当前持锁协程执行完整 L3 生命周期。"""
+        from app.task.user_expander import _run_with_task_config
+
         async with self._plugin_scope():
-            await self.spawn(plugin)
+            await _run_with_task_config(plugin, lambda: self.spawn(plugin))
 
     @asynccontextmanager
     async def _plugin_scope(self):

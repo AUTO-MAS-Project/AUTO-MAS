@@ -1,5 +1,8 @@
 """执行器的配置投影。回写只能取本次实际下发、可完整往返的持久字段。"""
 
+import json
+import math
+from collections.abc import Collection
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -8,11 +11,12 @@ from types import UnionType
 from typing import TYPE_CHECKING, Literal, Union, get_args, get_origin
 from uuid import UUID
 
-from pydantic import BaseModel, SecretBytes, SecretStr
+from pydantic import BaseModel, SecretBytes, SecretStr, TypeAdapter
+from pydantic.fields import FieldInfo
 from pydantic_core import to_jsonable_python
 
 from app.config.fields.exposure import can_project_field
-from app.models.notification import report_view
+from app.config.task_fields import _is_task_result
 
 from .errors import SessionUnavailable
 from .protocol import Frame
@@ -28,6 +32,10 @@ def _worker_value(value, *, complete: bool = False):
     """Wire values without invoking plugin-owned Pydantic serialization hooks."""
     from app.config import ConfigCollection, ConfigEntry
 
+    if type(value) is float and not math.isfinite(value):
+        return _UNPROJECTABLE
+    if isinstance(value, Decimal) and not value.is_finite():
+        return _UNPROJECTABLE
     if value is None or type(value) in (bool, int, float, str):
         return value
     if isinstance(value, (UUID, PurePath, date, datetime, time, timedelta, Decimal)):
@@ -38,7 +46,9 @@ def _worker_value(value, *, complete: bool = False):
         return _UNPROJECTABLE
     if type(value) in (list, tuple, set, frozenset):
         values = [_worker_value(item, complete=complete) for item in value]
-        return _UNPROJECTABLE if any(x is _UNPROJECTABLE for x in values) else values
+        if any(x is _UNPROJECTABLE for x in values):
+            return _UNPROJECTABLE
+        return sorted(values, key=_dump) if type(value) in (set, frozenset) else values
     if type(value) is dict:
         out = {}
         for key, item in value.items():
@@ -56,24 +66,103 @@ def _worker_value(value, *, complete: bool = False):
     return _UNPROJECTABLE
 
 
-def runtime_value(value):
-    """冻结本次信号的线值；不允许用带缺口的子投影覆盖整个字段。"""
-    result = _worker_value(value, complete=True)
-    if result is _UNPROJECTABLE:
-        raise SessionUnavailable("运行状态字段无法完整投影")
-    return result
-
-
-def worker_fields(model: BaseModel, *, complete: bool = False) -> Frame:
+def worker_fields(
+    model: BaseModel, *, complete: bool = False, excluded: Collection[str] = ()
+) -> Frame:
     payload = {}
     values = object.__getattribute__(model, "__dict__")
     for name, field in type(model).model_fields.items():
-        if name not in values or not can_project_field(field):
+        if name in excluded or name not in values or not can_project_field(field):
             continue
         value = _worker_value(values[name], complete=complete)
         if value is not _UNPROJECTABLE:
             payload[name] = value
     return payload
+
+
+def _dump(value: object) -> str:
+    return json.dumps(value, sort_keys=True, allow_nan=False, ensure_ascii=False)
+
+
+def _stored_shape(value: object) -> tuple[type, object]:
+    """防止两种可比较为相等的实际类型混在一起，如 int/float 或联合类型。"""
+    cls = type(value)
+    if isinstance(value, BaseModel):
+        return cls, tuple(
+            (name, _stored_shape(value.__dict__[name])) for name in cls.model_fields
+        )
+    if isinstance(value, dict):
+        return cls, frozenset(
+            (_stored_shape(key), _stored_shape(item)) for key, item in value.items()
+        )
+    if isinstance(value, (list, tuple)):
+        return cls, tuple(_stored_shape(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return cls, frozenset(_stored_shape(item) for item in value)
+    return cls, _worker_value(value, complete=True)
+
+
+def _wire_matches(value: object, wire: object) -> bool:
+    if isinstance(value, (list, tuple)):
+        return (
+            isinstance(wire, list)
+            and len(value) == len(wire)
+            and all(
+                _wire_matches(item, raw) for item, raw in zip(value, wire, strict=True)
+            )
+        )
+    if isinstance(value, dict):
+        return (
+            isinstance(wire, dict)
+            and {str(key) for key in value} == wire.keys()
+            and all(_wire_matches(item, wire[str(key)]) for key, item in value.items())
+        )
+    if isinstance(value, BaseModel):
+        fields = type(value).model_fields.keys()
+        return (
+            isinstance(wire, dict)
+            and fields == wire.keys()
+            and fields == value.model_fields_set
+            and all(_wire_matches(value.__dict__[name], wire[name]) for name in fields)
+        )
+    encoded = _worker_value(value, complete=True)
+    if isinstance(value, (set, frozenset)):
+        return (
+            isinstance(wire, list)
+            and isinstance(encoded, list)
+            and sorted(map(_dump, wire)) == sorted(map(_dump, encoded))
+        )
+    return type(encoded) is type(wire) and encoded == wire
+
+
+def parse_runtime_value(field: FieldInfo, wire: object) -> object:
+    """严格验证线型，拒绝未提供或多提供的嵌套列及被丢弃的元素。"""
+    if not _round_trips(field.annotation, field.metadata):
+        raise SessionUnavailable("运行结果字段没有可用的线型")
+    value = TypeAdapter(field.annotation).validate_json(_dump(wire), strict=True)
+    if not _wire_matches(value, wire):
+        raise SessionUnavailable("运行结果字段无法无损同步")
+    return value
+
+
+def runtime_matches(field: FieldInfo, value: object, wire: object) -> bool:
+    return _stored_shape(parse_runtime_value(field, wire)) == _stored_shape(value)
+
+
+def same_wire(left: object, right: object) -> bool:
+    """例如 false、0 与 0.0 不是同一种线值。"""
+    return _dump(left) == _dump(right)
+
+
+def runtime_value(field: FieldInfo, value: object):
+    """冻结本次提交，并验证能重新装配成原存储类型。"""
+    result = _worker_value(value, complete=True)
+    try:
+        if result is not _UNPROJECTABLE and runtime_matches(field, value, result):
+            return result
+    except (TypeError, ValueError):
+        pass
+    raise SessionUnavailable("运行结果字段无法无损同步")
 
 
 def _round_trips(annotation, metadata=(), parents=()) -> bool:
@@ -133,47 +222,21 @@ def _round_trips(annotation, metadata=(), parents=()) -> bool:
     )
 
 
-def runtime_paths(
-    entry: "ScriptEntry | UserEntry", payload: Frame, *, mounted: bool = False
-) -> RuntimePaths:
-    """只保存租约投影中的键，不保留账号快照，也不接受对端自报写权限。"""
-    from app.config import LegacyMarker, UiVisibility
-    from app.models.config.plugin_script import _task_owns_field
-
-    aliases = {
-        (marker.group, marker.name)
-        for group in type(entry)._cfg_group_fields
-        for name, field in type(entry.__dict__[group]).model_fields.items()
-        for marker in field.metadata
-        if isinstance(marker, LegacyMarker)
-        and (marker.group, marker.name) != (group, name)
-    }
+def runtime_paths(entry: "ScriptEntry | UserEntry", payload: Frame) -> RuntimePaths:
+    """只留本次完整下发的结果键；具体字段用途由配置层解释。"""
     paths = set()
     for group in type(entry)._cfg_group_fields:
         projected = payload.get(group)
-        if (
-            not isinstance(projected, dict)
-            or group == "ui"
-            or group in report_view.SOURCE_GROUPS
-            or not can_project_field(type(entry).model_fields[group])
-        ):
+        if not isinstance(projected, dict):
             continue
         model = entry.__dict__[group]
         for name, field in type(model).model_fields.items():
-            if (
-                name in projected
-                and (group, name) not in aliases
-                and _task_owns_field(entry, group, name)
-                and can_project_field(field)
-                and not field.frozen
-                and _round_trips(field.annotation, field.metadata)
-                and entry._ui_visibility(group, name) != UiVisibility.MASKED
-                # 宿主在下发时验证完整性。分身重新挂载后集合迭代顺序可不同。
-                and (
-                    mounted
-                    or _worker_value(model.__dict__[name], complete=True)
-                    == projected[name]
-                )
-            ):
-                paths.add((group, name))
+            if name not in projected or not _is_task_result(entry, group, name):
+                continue
+            try:
+                if runtime_matches(field, model.__dict__[name], projected[name]):
+                    paths.add((group, name))
+            except (TypeError, ValueError, SessionUnavailable):
+                # 读取投影保留原路径；真正尝试持久化不完整结果时明确拒绝。
+                continue
     return frozenset(paths)

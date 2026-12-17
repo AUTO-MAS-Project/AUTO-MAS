@@ -118,6 +118,7 @@ async def execute(request: Frame, bridge: Bridge) -> None:
     from app.models.notification.report_view import mount_task_policy
     from app.plugin.services import ServiceRegistry
     from app.task.game import acquire_configured_device
+    from app.task.user_expander import _run_with_task_config
     from app.utils.common.process.scope import TaskProcessScope, current_process_scope
 
     from . import mirror
@@ -251,7 +252,7 @@ async def execute(request: Frame, bridge: Bridge) -> None:
         expander.account_group_scope = accounts.group
         expander.account_game_scope = accounts.game
         expander.used_slots = accounts.used_slots
-        run = asyncio.create_task(expander.run())
+        run = asyncio.create_task(_run_with_task_config(expander, expander.run))
         stop = asyncio.create_task(bridge.stop.wait())
         try:
             done, _ = await asyncio.wait(

@@ -13,6 +13,7 @@ from uuid import UUID
 import psutil
 
 from app.config.fields.exposure import is_secret_field
+from app.config.task_fields import _private_task_inputs
 from app.models.notification import report_view
 
 from . import mirror
@@ -204,12 +205,11 @@ def project_worker_script(entry: "ScriptEntry") -> Frame:
     from app.config import ConfigGroup
 
     values = object.__getattribute__(entry, "__dict__")
+    excluded = _private_task_inputs(entry, masked=True)
     return {
-        name: worker_fields(values[name])
+        name: worker_fields(values[name], excluded=excluded.get(name, ()))
         for name in type(entry)._cfg_group_fields
-        if name != "ui"
-        and name not in report_view.SOURCE_GROUPS
-        and isinstance(values.get(name), ConfigGroup)
+        if excluded.get(name) is not True and isinstance(values.get(name), ConfigGroup)
     }
 
 
@@ -297,13 +297,17 @@ class RemoteL3Runner:
             plans = await self._referenced_plans(entry)
         except SessionUnsupported as error:
             return await self._failed_user_resource(uid, error)
-        payload = report_view.without_sources(
-            entry.model_dump(
-                mode="json",
-                context={"audience": "export"},
-                exclude=set(report_view.SOURCE_GROUPS),
-            )
+        excluded = _private_task_inputs(entry)
+        payload = entry.model_dump(
+            mode="json", context={"audience": "export"}, exclude=excluded
         )
+        # 某些旧序列化器自组文档；再次剔除拥有者明确排除的列，其它租约输入不变。
+        for group, rule in excluded.items():
+            if rule is True:
+                payload.pop(group, None)
+            elif isinstance(fields := payload.get(group), dict):
+                for name in rule:
+                    fields.pop(name, None)
         self._user_paths[uid] = runtime_paths(entry, payload)
         return {
             "plans": plans,

@@ -64,6 +64,21 @@ class ScriptSkip:
     reason: str
 
 
+async def _run_with_task_config(
+    expander: UserExpander, run: Callable[[], Awaitable[None]]
+) -> None:
+    """主桌面和分身用同一自动任务语义；设置和原生配置编辑仍用原路径。"""
+    from app.config.task_fields import _task_writes
+
+    if expander.task_info.mode == TaskMode.AUTO_PROXY and isinstance(
+        expander.script_config, ScriptEntry
+    ):
+        with _task_writes(expander.script_config):
+            await run()
+    else:
+        await run()
+
+
 class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
     history: TaskHistorySession
 

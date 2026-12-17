@@ -18,6 +18,7 @@ from app.config import (
     virtual_field,
 )
 from app.config.fields.ref import RefDeleteAction
+from app.config.task_fields import _TaskField
 
 
 async def clear_deleted_target(entry, event):
@@ -153,7 +154,7 @@ class AccountGameBinding(_GameBindingFields):
 
 
 class GameBindingOwner(ConfigEntry):
-    game: GameBinding | AccountGameBinding = Field(
+    game: Annotated[GameBinding | AccountGameBinding, _TaskField.BINDING] = Field(
         default_factory=GameBinding, description="游戏与设备"
     )
 

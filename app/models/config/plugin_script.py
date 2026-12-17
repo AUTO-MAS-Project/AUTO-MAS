@@ -23,29 +23,30 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, get_args
+from typing import Annotated, ClassVar
 from uuid import UUID
 
 from pydantic import BeforeValidator, Field
 
 from app.config import (
     ConfigCollection,
+    ConfigEntry,
     ConfigGroup,
-    JsonDictString,
-    JsonListString,
     UiVisibility,
     Virtual,
     ui_visibility,
     virtual_field,
 )
 from app.config.shortcuts import collection, legacy, ref, select, ui
+from app.config.task_fields import _TaskField
+from app.models.notification.report_view import SOURCE_GROUPS
 from app.utils import normalize_base_source
 
 from .execution_session import ExecutionSessionOwner
 from .game_binding import AccountGameBinding, GameBinding, GameBindingOwner
 from .plan import PlanEntry
 from .queue import Webhook
-from .shared import AccountDataFields, AccountFields, AccountNotifyFields, _TaskState
+from .shared import AccountDataFields
 from .tag import TagItem
 
 
@@ -60,6 +61,8 @@ class UserConfigMode(StrEnum):
 class UserEntry(GameBindingOwner):
     """用户配置上界：插件子类扩展；删用户时由宿主订阅清本地 data/。"""
 
+    _task_host_private_groups: ClassVar[frozenset[str]] = SOURCE_GROUPS
+
     game: AccountGameBinding = Field(
         default_factory=AccountGameBinding, description="游戏与设备"
     )
@@ -72,18 +75,29 @@ class UserEntry(GameBindingOwner):
 
     class Info(ConfigGroup):
         supported_modes: Virtual[list[str]] = None
-        name: str = Field(default="新用户", description="用户名")
-        enabled: bool = Field(default=True, description="是否启用")
-        config_path: str = Field(default="", description="配置文件来源路径")
+        name: Annotated[str, _TaskField.INPUT] = Field(
+            default="新用户", description="用户名"
+        )
+        enabled: Annotated[bool, _TaskField.INPUT] = Field(
+            default=True, description="是否启用"
+        )
+        config_path: Annotated[str, _TaskField.INPUT] = Field(
+            default="", description="配置文件来源路径"
+        )
         mode: Annotated[
-            UserConfigMode, BeforeValidator(normalize_base_source), select()
+            UserConfigMode,
+            BeforeValidator(normalize_base_source),
+            select(),
+            _TaskField.INPUT,
         ] = Field(default=UserConfigMode.SCRIPT, description="配置来源")
-        if_quick_config: bool = Field(default=True, description="覆写常规配置")
+        if_quick_config: Annotated[bool, _TaskField.INPUT] = Field(
+            default=True, description="覆写常规配置"
+        )
         # 代理情况（专项可扩展字段；基类仅保留日代理摘要）
-        proxy_status: Annotated[str, _TaskState()] = Field(
+        proxy_status: Annotated[str, _TaskField.RESULT] = Field(
             default="", description="代理情况摘要"
         )
-        last_result: Annotated[str, _TaskState()] = Field(
+        last_result: Annotated[str, _TaskField.RESULT] = Field(
             default="", description="上次任务结果记录"
         )
         # 计划表选择：存 PlanEntry.uid；选项走 /api/plugin/options/plans（禁 ref name=）
@@ -133,6 +147,9 @@ class UserEntry(GameBindingOwner):
     notify: Notify = Field(default_factory=Notify, description="用户通知")
     custom_webhooks: ConfigCollection[Webhook] = collection(Webhook)
 
+    def _legacy_task_json_result(self, model: type[ConfigGroup]) -> bool:
+        return _unmigrated_task_json_result(self, UserEntry, model)
+
     @virtual_field("info.supported_modes")
     def _supported_modes(self) -> list[str]:
         """账号沿用所属托管的专项能力。"""
@@ -155,14 +172,21 @@ class UserEntry(GameBindingOwner):
 class ScriptEntry(GameBindingOwner, ExecutionSessionOwner):
     """脚本配置上界：至少脚本名 + 游戏选择；users 由适配器挂具体 user_type。"""
 
+    _task_host_private_groups: ClassVar[frozenset[str]] = SOURCE_GROUPS
+
     game: GameBinding = Field(default_factory=GameBinding, description="游戏与设备")
 
     class Info(ConfigGroup):
         supported_modes: Virtual[list[str]] = None
-        name: str = Field(default="新脚本", description="脚本名称")
+        name: Annotated[str, _TaskField.INPUT] = Field(
+            default="新脚本", description="脚本名称"
+        )
 
     info: Info = Field(default_factory=Info, description="脚本信息")
     users: ConfigCollection[UserEntry] = collection(UserEntry)
+
+    def _legacy_task_json_result(self, model: type[ConfigGroup]) -> bool:
+        return _unmigrated_task_json_result(self, ScriptEntry, model)
 
     @virtual_field("info.supported_modes")
     def _supported_modes(self) -> list[str]:
@@ -177,32 +201,14 @@ class ScriptEntry(GameBindingOwner, ExecutionSessionOwner):
         """设备绑定由公共游戏目标模型校验，不再保留 info 下的旧游戏字段。"""
 
 
-_JSON_MARKERS = (*get_args(JsonDictString)[1:], *get_args(JsonListString)[1:])
+def _unmigrated_task_json_result(
+    entry: ConfigEntry,
+    owner: type[UserEntry] | type[ScriptEntry],
+    model: type[ConfigGroup],
+) -> bool:
+    """只保持 dev5 尚未标注的旧 JSON 字符串行为，配套迁移后删除。
 
-
-def _task_owns_field(entry: ScriptEntry | UserEntry, group: str, name: str) -> bool:
-    """专项自行声明持久字段；重声明不能接管宿主的配置和标识。"""
-    base = UserEntry if isinstance(entry, UserEntry) else ScriptEntry
-    owner = base.model_fields.get(group)
-    if owner is not None and owner.annotation is not base.Info:
-        # 设备绑定、执行位置等整组由宿主管理，包括分身在本地补齐的引用。
-        return False
-    model = type(entry.__dict__[group])
-    # 插件自定义 update 可能在编辑器路径里准备或加密内嵌 JSON。内部提交不能
-    # 模拟这条流程；除共享运行记录外，不把这种不透明文档当作普通字符串回写。
-    if (
-        type(entry).update is not base.update
-        and not issubclass(model, AccountDataFields)
-        and any(marker in _JSON_MARKERS for marker in model.model_fields[name].metadata)
-    ):
-        return False
-    # 共享配置切片也可能挂在专项自行命名的分组上，按原声明而非大小写判定。
-    for source in (base.Info, *AccountFields, AccountNotifyFields, UserEntry.Notify):
-        if name in source.model_fields and (
-            (source is base.Info and owner is not None) or issubclass(model, source)
-        ):
-            return any(
-                isinstance(item, _TaskState)
-                for item in source.model_fields[name].metadata
-            )
-    return True
+    周期记录仍需写入；带专用保存流程的旧文档仍不能通用回写。
+    普通类型、已声明字段和执行传输均不经过这条兼容路径。
+    """
+    return type(entry).update is owner.update or issubclass(model, AccountDataFields)
