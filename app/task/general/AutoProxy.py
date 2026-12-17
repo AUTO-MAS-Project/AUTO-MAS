@@ -978,7 +978,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                     message=statistics,
                     result_label=text.stats_result,
                     text=text,
-                    text_result=text.stats_done if self.run_complete else None,
+                    text_result=text.stats_done if self.run_book else None,
                 ),
                 user_config=self.cur_user_config,
                 task_info=self.task_info,
