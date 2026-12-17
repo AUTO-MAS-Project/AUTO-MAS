@@ -221,6 +221,10 @@ def read_wheel_manifest(
             expected_plugin_id=plugins.get(package),
             library=package in libraries,
         )
+        if info.package != canonicalize_name(package):
+            raise PluginMetadataError(
+                f"wheel 发行名与来源键不一致：{wheel.name}（来源键 {package}）"
+            )
         if info.plugin_id is not None:
             if info.plugin_id in plugin_ids:
                 raise PluginMetadataError(f"插件 ID 缺失或重复：{wheel.name}")

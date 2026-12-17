@@ -202,7 +202,7 @@ jobs:
           EVIDENCE_PRESENT: ${{ steps.evidence.outcome == 'success' }}
           UPGRADE_BASELINE: ${{ inputs.upgrade_baseline }}
         run: |
-          $args = @(
+          $cliArgs = @(
             'scripts/plugin_release_acceptance.py',
             '--host-root', '.',
             '--host-sha', $env:HOST_SHA,
@@ -212,15 +212,15 @@ jobs:
             '--report', 'acceptance-report.json'
           )
           if ($env:EVIDENCE_PRESENT -eq 'true') {
-            $args += @('--expected-digests', 'acceptance-evidence')
+            $cliArgs += @('--expected-digests', 'acceptance-evidence')
           }
           foreach ($item in ($env:UPGRADE_BASELINE -split ',' | Where-Object { $_.Trim() })) {
-            $args += @('--upgrade-baseline', $item.Trim())
+            $cliArgs += @('--upgrade-baseline', $item.Trim())
           }
           if ($env:STAGE -eq 'release') {
-            $args += '--require-complete'
+            $cliArgs += '--require-complete'
           }
-          uv run --no-sync python @args
+          uv run --no-sync python @cliArgs
           $code = $LASTEXITCODE
           if (!(Test-Path -LiteralPath 'acceptance-report.json')) { exit $code }
           $report = Get-Content -LiteralPath 'acceptance-report.json' -Raw | ConvertFrom-Json

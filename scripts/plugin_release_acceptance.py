@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import sys
 from pathlib import Path
 
@@ -70,15 +69,6 @@ def main(argv: list[str] | None = None) -> int:
     except ToolError as error:
         print(f"验收无法完成：{error}", file=sys.stderr)
         return 2
-    if ctx.report_path is not None:
-        try:
-            ctx.report_path.write_text(
-                json.dumps(report, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as error:
-            print(f"无法写入验收报告 {ctx.report_path}：{error}", file=sys.stderr)
-            return 2
     summary = report["summary"]
     resolution = report["resolution"]["status"]
     print(

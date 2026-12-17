@@ -84,22 +84,25 @@ def _load_manifest(path: Path) -> Inventory:
     ordered = tuple(sorted(libraries))
     if overlap := set(plugins) & libraries:
         raise InputError(f"配套清单中插件与共享库重名：{', '.join(sorted(overlap))}")
+    if not plugins and not ordered:
+        raise InputError(f"配套清单不能为空：{path}")
     return Inventory(plugins, ordered)
 
 
-def _evidence_files(paths: list[Path]) -> list[Path]:
-    files: list[Path] = []
+def _evidence_files(paths: list[Path]) -> list[tuple[Path, bool]]:
+    files: dict[Path, bool] = {}
     for path in paths:
         if path.is_dir():
             found = sorted(path.rglob("plugin-compliance.json"))
             if not found:
                 raise InputError(f"证据目录中没有 plugin-compliance.json：{path}")
-            files.extend(found)
+            for item in found:
+                files[item] = True
         elif path.is_file():
-            files.append(path)
+            files.setdefault(path, False)
         else:
             raise InputError(f"证据路径不存在：{path}")
-    return list(dict.fromkeys(files))
+    return list(files.items())
 
 
 def _evidence_entry(item: Any, file: Path) -> tuple[str, Evidence] | None:
@@ -133,8 +136,13 @@ def _evidence_entry(item: Any, file: Path) -> tuple[str, Evidence] | None:
 
 
 def _read_evidence(
-    file: Path, host_sha: str, sdk: Version, platform_key: tuple[str, str, str]
-) -> list[Any]:
+    file: Path,
+    host_sha: str,
+    sdk: Version,
+    platform_key: tuple[str, str, str],
+    *,
+    skip_other_platform: bool,
+) -> list[Any] | None:
     try:
         document = json.loads(file.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -161,6 +169,9 @@ def _read_evidence(
     if evidence_sdk != sdk:
         raise InputError(f"合规证据 SDK {evidence_sdk} 与实际 SDK {sdk} 不一致：{file}")
     if evidence_platform != platform_key:
+        if skip_other_platform:
+            # 目录形式的证据批次可能同时含多个平台的 T04 报告，只采用当前平台的。
+            return None
         raise InputError(f"合规证据平台与当前平台不一致：{file}")
     provenance = document.get("provenance")
     if not isinstance(provenance, list):
@@ -176,8 +187,17 @@ def _load_evidence(
     packages: set[str],
 ) -> dict[str, list[Evidence]]:
     collected: dict[str, list[Evidence]] = {}
-    for file in _evidence_files(paths):
-        for item in _read_evidence(file, host_sha, sdk, platform_key):
+    for file, from_directory in _evidence_files(paths):
+        entries = _read_evidence(
+            file,
+            host_sha,
+            sdk,
+            platform_key,
+            skip_other_platform=from_directory,
+        )
+        if entries is None:
+            continue
+        for item in entries:
             parsed = _evidence_entry(item, file)
             if parsed is None:
                 continue
@@ -267,6 +287,8 @@ def load_context(args: argparse.Namespace) -> Context:
     parsed = urlparse(source)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise InputError(f"--source 必须是 HTTP(S) Simple 发行源：{source}")
+    if parsed.username is not None or parsed.password is not None:
+        raise InputError("--source 不能包含用户名或密码，请改用代理或环境变量")
     platform_key, platform_tag = _current_platform()
     evidence = _load_evidence(
         list(args.expected_digests), host_sha, sdk, platform_key, inventory.packages()

@@ -46,7 +46,7 @@ uv run --no-sync python -m pytest tests/plugin_acceptance -q
 | 输入错误 | 参数、宿主、清单、证据输入无效（如宿主/SDK/平台与证据不符、报告含 FAIL 或 `tool_error`/`blocked`） | 2 |
 | 依赖求解工具错误 | uv 不可用、索引或缓存异常等非明确无解故障；已就绪的单包行降为 `pending / dependencies_not_run` 并保留子结果 | 非零 |
 
-证据只接受 T04 `plugin-compliance.json` 的 `provenance[]`（实际受检制品），不把 `skipped_wheels[]` 或验收自身输出当作通过证据；同一平台优先级出现摘要冲突记 `evidence_conflict`。有证据时只验收证据指定的文件名与摘要；没有证据时按当前平台 `sys_tags()` 优先级从新到旧选择第一个 `Requires-Dist auto-mas-core==<SDK>` 精确匹配的 wheel，找不到记待验收 `no_sdk_compatible_wheel`。升级实测从同一发行源取 `--upgrade-baseline` 指定的已装 wheel，在临时目录用 `uv pip install --target --no-deps --offline` 先装基线再升级到候选，回读版本与 `Requires-Dist`；只证明 wheel 文件替换成功。
+证据只接受 T04 `plugin-compliance.json` 的 `provenance[]`（实际受检制品），不把 `skipped_wheels[]` 或验收自身输出当作通过证据；同一平台优先级出现摘要冲突记 `evidence_conflict`。`--expected-digests` 传目录时（如同时含 Linux 与 Windows 报告的 `acceptance-evidence`），报告按当前平台筛选，其它平台报告跳过；显式传入单个文件时平台不一致直接报输入错误。发行源查询失败记 `failed / query_failed`，不复用旧缓存。空配套清单或含用户名密码的 `--source` 按输入错误拒绝。有证据时只验收证据指定的文件名与摘要；没有证据时按当前平台 `sys_tags()` 优先级从新到旧选择第一个 `Requires-Dist auto-mas-core==<SDK>` 精确匹配的 wheel，找不到记待验收 `no_sdk_compatible_wheel`。升级实测从同一发行源取 `--upgrade-baseline` 指定的已装 wheel，在临时目录用 `uv pip install --target --no-deps --offline` 先装基线再升级到候选，回读版本与 `Requires-Dist`；只证明 wheel 文件替换成功。
 
 整批依赖求解复用宿主 `uv.lock` 锁定依赖元数据与合成 `auto-mas-core` wheel，执行 `uv pip compile --only-binary :all:`。仅明确 `No solution found` 记 `dependency_unresolved`，其余非零退出记 `tool_error`。
 

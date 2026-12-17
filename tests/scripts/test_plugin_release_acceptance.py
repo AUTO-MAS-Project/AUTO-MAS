@@ -907,3 +907,163 @@ def test_evidence_filename_only_on_other_platform_reported_as_evidence_incompati
         )
     )
     assert result == (None, None, "evidence_incompatible")
+
+
+def test_directory_evidence_skips_other_platform_reports(tmp_path):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    wheel = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
+    directory = tmp_path / "acceptance-evidence"
+    (directory / "current").mkdir(parents=True)
+    (directory / "other").mkdir()
+    current = _evidence(directory / "current", wheels=[(wheel, _sha256(wheel))])
+    current.rename(directory / "current/plugin-compliance.json")
+    other_platform = (
+        "3.12-linux-x86_64" if sys.platform == "win32" else "3.12-windows-amd64"
+    )
+    foreign = directory / "other/plugin-compliance.json"
+    foreign.write_text(
+        json.dumps(
+            {
+                "host_commit": HOST_SHA,
+                "host_core_version": "5.10.0b2.dev5",
+                "platform": other_platform,
+                "stage_status": {"static": "PASS", "runtime": "PASS"},
+                "blocked": False,
+                "tool_error": False,
+                "provenance": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx = load_context(
+        _parser().parse_args(
+            _args(
+                host,
+                manifest,
+                "https://example.test/simple/",
+                "--expected-digests",
+                str(directory),
+            )
+        )
+    )
+    entries = ctx.evidence["sample-plugin"]
+    assert len(entries) == 1 and entries[0].sha256 == _sha256(wheel)
+
+    # 显式单文件仍按平台严格校验。
+    with pytest.raises(InputError, match="平台"):
+        load_context(
+            _parser().parse_args(
+                _args(
+                    host,
+                    manifest,
+                    "https://example.test/simple/",
+                    "--expected-digests",
+                    str(foreign),
+                )
+            )
+        )
+
+
+def test_query_failure_is_failed_not_pending(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    from plugin_acceptance import source as source_module
+
+    async def failing_fetch(client, source, package):
+        return [], "query_failed"
+
+    monkeypatch.setattr(
+        __import__("plugin_acceptance.verify", fromlist=["x"]),
+        "fetch_links",
+        failing_fetch,
+    )
+    assert source_module.MAX_PAGE_BYTES > 0
+    code = main(
+        _args(
+            host,
+            manifest,
+            "https://example.test/simple/",
+            "--report",
+            str(tmp_path / "r.json"),
+        )
+    )
+    assert code == 1
+    (row,) = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"]
+    assert row["status"] == "failed" and row["reason"] == "query_failed"
+
+
+def test_empty_manifest_rejected(tmp_path):
+    host = _host(tmp_path / "host")
+    manifest = tmp_path / "empty.toml"
+    manifest.write_text("libraries = []\n[plugins]\n", encoding="utf-8")
+    args = _parser().parse_args(_args(host, manifest, "https://example.test/simple/"))
+    with pytest.raises(InputError, match="不能为空"):
+        load_context(args)
+
+
+def test_report_write_failure_does_not_deliver_downloads(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    old = _wheel(tmp_path / "old", version="1.0.0", core=">=0.1.0")
+    new = _wheel(tmp_path / "new", version="2.0.0", core="==5.10.0b2.dev5")
+    _publish(
+        tmp_path,
+        source,
+        "sample-plugin",
+        [(old, {"sha256": _sha256(old)}), (new, {"sha256": _sha256(new)})],
+    )
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+    downloads = tmp_path / "downloads"
+    report_path = tmp_path / "missing-dir" / "report.json"
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--upgrade-baseline",
+                "sample-plugin==1.0.0",
+                "--download-dir",
+                str(downloads),
+                "--report",
+                str(report_path),
+            )
+        )
+    assert code == 2
+    assert not downloads.exists()
+
+
+def test_source_with_credentials_rejected(tmp_path):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    args = _parser().parse_args(
+        _args(host, manifest, "https://user:secret@example.test/simple/")
+    )
+    with pytest.raises(InputError, match="用户名或密码"):
+        load_context(args)
+
+
+def test_manifest_reader_rejects_source_key_mismatch(tmp_path):
+    from plugin_acceptance.wheel_manifest import read_wheel_manifest
+
+    wheel = _wheel(tmp_path / "b", version="2.0.0", core=">=0.1.0")
+    with pytest.raises(ValueError, match="来源键"):
+        read_wheel_manifest({"_wrong": wheel})
+
+    # 页面与 sidecar 体积守卫存在。
+    from plugin_acceptance import source as source_module
+
+    assert source_module.MAX_PAGE_BYTES > 0
+    assert source_module.MAX_METADATA_BYTES > 0
+
+
+def test_workflow_does_not_overwrite_powershell_args_automatic_variable():
+    text = (ROOT / ".github/workflows/plugin-acceptance.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "$args" not in text

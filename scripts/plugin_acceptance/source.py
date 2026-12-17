@@ -16,6 +16,31 @@ from app.plugin.runtime.market_index import SimpleWheelLink, parse_wheel_links
 from .common import filename_safe
 
 MAX_WHEEL_BYTES = 512 * 1024 * 1024
+MAX_PAGE_BYTES = 16 * 1024 * 1024
+MAX_METADATA_BYTES = 8 * 1024 * 1024
+
+
+async def _get_capped(
+    client: httpx.AsyncClient,
+    url: str,
+    limit: int,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, str | None] | None:
+    """流式读取响应体到上限；超限、网络错误返回 None，成功返回状态码与文本。"""
+    try:
+        async with client.stream("GET", url, headers=headers) as response:
+            if response.status_code != 200:
+                return response.status_code, None
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in response.aiter_bytes():
+                size += len(chunk)
+                if size > limit:
+                    return None
+                chunks.append(chunk)
+            return response.status_code, b"".join(chunks).decode("utf-8", "replace")
+    except httpx.HTTPError:
+        return None
 
 
 async def fetch_links(
@@ -23,18 +48,18 @@ async def fetch_links(
 ) -> tuple[list[SimpleWheelLink], str | None]:
     """读取单包 Simple 页面，返回 wheel 链接或失败原因。"""
     url = urljoin(source.rstrip("/") + "/", package + "/")
-    try:
-        response = await client.get(
-            url, headers={"Accept": "application/vnd.pypi.simple.v1+html"}
-        )
-    except httpx.HTTPError:
+    fetched = await _get_capped(
+        client, url, MAX_PAGE_BYTES, {"Accept": "application/vnd.pypi.simple.v1+html"}
+    )
+    if fetched is None:
         return [], "query_failed"
-    if response.status_code == 404:
+    status, text = fetched
+    if status == 404:
         return [], "not_published"
-    if response.status_code != 200:
+    if status != 200 or text is None:
         return [], "query_failed"
     try:
-        return parse_wheel_links(response.text, str(response.url), package), None
+        return parse_wheel_links(text, url, package), None
     except ValueError:
         return [], "query_failed"
 
@@ -81,20 +106,20 @@ async def fetch_metadata(
     if declaration is None:
         return None
     algorithm, expected = declaration
-    try:
-        response = await client.get(metadata_url(link.url))
-    except httpx.HTTPError:
+    url = metadata_url(link.url)
+    fetched = await _get_capped(client, url, MAX_METADATA_BYTES)
+    if fetched is None:
         return None
-    if response.status_code != 200:
+    status, content = fetched
+    if status != 200 or content is None:
         return None
-    content = response.content
     if algorithm:
         try:
-            if hashlib.new(algorithm, content).hexdigest() != expected:
+            if hashlib.new(algorithm, content.encode("utf-8")).hexdigest() != expected:
                 return None
         except (ValueError, TypeError):
             return None
     try:
-        return Parser().parsestr(content.decode("utf-8"))
-    except UnicodeDecodeError:
+        return Parser().parsestr(content)
+    except ValueError:
         return None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import ssl
 import tempfile
@@ -12,6 +13,7 @@ import httpx
 from packaging.tags import sys_tags
 
 from plugin_acceptance.common import (
+    ToolError,
     filename_safe,
     select_evidence,
     tag_rank,
@@ -34,7 +36,6 @@ PENDING_REASONS = frozenset(
         "evidence_artifact_not_published",
         "yanked",
         "not_published",
-        "query_failed",
         "no_platform_wheel",
         "no_sdk_compatible_wheel",
     }
@@ -198,7 +199,8 @@ async def _check_package(
         return _result(row, "pending", "evidence_incompatible")
     raw_links, page_problem = await fetch_links(client, ctx.source, package)
     if page_problem is not None:
-        return _result(row, "pending", page_problem)
+        status = "pending" if page_problem in PENDING_REASONS else "failed"
+        return _result(row, status, page_problem)
     links = [link for link in raw_links if tag_rank(link.tags, rank) is not None]
     if not links:
         return _result(row, "pending", "no_platform_wheel")
@@ -354,26 +356,38 @@ async def verify(ctx: Context) -> dict[str, Any]:
             ]
             resolution = await resolve_batch(ctx, wheels, work)
         _apply_resolution(rows, selected, ready, resolution)
+        summary = {
+            status: sum(1 for row in rows.values() if row["status"] == status)
+            for status in ("passed", "pending", "failed")
+        }
+        complete = (
+            summary["pending"] == 0
+            and summary["failed"] == 0
+            and resolution["status"] == "passed"
+        )
+        report = {
+            "schema": 1,
+            "stage": ctx.stage,
+            "hostSha": ctx.host_sha,
+            "sdk": str(ctx.sdk),
+            "platform": ctx.platform_tag,
+            "source": ctx.source,
+            "strict": ctx.strict,
+            "complete": complete,
+            "resolution": resolution,
+            "summary": summary,
+            "packages": [rows[package] for package, _ in ctx.inventory.items()],
+        }
+        # 先落报告再交付制品：报告写不出时不留下看似被验收通过的下载。
+        if ctx.report_path is not None:
+            try:
+                ctx.report_path.write_text(
+                    json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as error:
+                raise ToolError(
+                    f"无法写入验收报告 {ctx.report_path}：{error}"
+                ) from error
         _commit_downloads(ctx.download_dir, rows, selected)
-    summary = {
-        status: sum(1 for row in rows.values() if row["status"] == status)
-        for status in ("passed", "pending", "failed")
-    }
-    complete = (
-        summary["pending"] == 0
-        and summary["failed"] == 0
-        and resolution["status"] == "passed"
-    )
-    return {
-        "schema": 1,
-        "stage": ctx.stage,
-        "hostSha": ctx.host_sha,
-        "sdk": str(ctx.sdk),
-        "platform": ctx.platform_tag,
-        "source": ctx.source,
-        "strict": ctx.strict,
-        "complete": complete,
-        "resolution": resolution,
-        "summary": summary,
-        "packages": [rows[package] for package, _ in ctx.inventory.items()],
-    }
+    return report
