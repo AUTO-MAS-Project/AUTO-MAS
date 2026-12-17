@@ -50,6 +50,7 @@ beforeEach(() => {
     'resources/preset/native.uv.lock',
     'resources/preset/solver-input.json',
     'resources/preset/evidence.json',
+    'resources/preset/startup_preflight.exe',
     'resources/preset/version-plugins.json',
   ]) {
     put(name, name)
@@ -89,18 +90,21 @@ it('Runtime 已自行更新但初始化未完成，重启仍能继续准备', as
   expect(await installBlockMessage(root, upgrade)).toBeNull()
 })
 
-it.each(['version-plugins.json', 'native.uv.lock', 'solver-input.json', 'evidence.json'])(
-  '发行预置文件 %s 损坏或缺失时提示重装，不暴露磁盘路径',
-  async name => {
-    const path = 'resources/preset/' + name
-    put(path, 'damaged')
-    expect(await installBlockMessage(root, upgrade)).toContain('安装文件缺失或损坏')
-    rmSync(join(root, path))
-    const message = await installBlockMessage(root, upgrade)
-    expect(message).toContain('安装文件缺失或损坏')
-    expect(message).not.toContain(root)
-  }
-)
+it.each([
+  'startup_preflight.exe',
+  'version-plugins.json',
+  'native.uv.lock',
+  'solver-input.json',
+  'evidence.json',
+])('发行预置文件 %s 损坏或缺失时提示重装，不暴露磁盘路径', async name => {
+  const path = 'resources/preset/' + name
+  put(path, 'damaged')
+  expect(await installBlockMessage(root, upgrade)).toContain('安装文件缺失或损坏')
+  rmSync(join(root, path))
+  const message = await installBlockMessage(root, upgrade)
+  expect(message).toContain('安装文件缺失或损坏')
+  expect(message).not.toContain(root)
+})
 
 it('只有匹配的待接管记录才阻止旧启动流程，Runtime 自更新不影响交接', async () => {
   pending()

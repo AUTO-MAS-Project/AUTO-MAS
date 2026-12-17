@@ -203,17 +203,21 @@ async def test_catalog_uses_valid_mirror_while_primary_is_waiting():
 
 
 @pytest.mark.asyncio
-async def test_local_catalog_falls_back_in_preferred_source_order(tmp_path):
+@pytest.mark.parametrize("online", [True, False])
+async def test_refresh_bypasses_valid_local_catalog(tmp_path, online):
     target = "v9.0.0"
     table = json.loads(MANIFEST.read_bytes())
     table.update(targetVersion=target, pending=[])
+    local = tmp_path / "manifest.json"
+    local.write_text(json.dumps(table), encoding="utf8")
+    table["presets"][0]["minVersion"] = "9.9.9"
     calls = []
 
     def serve(request):
         calls.append(request.url.host)
         return (
             httpx.Response(404)
-            if request.url.host == "cnb.cool"
+            if not online or request.url.host == "cnb.cool"
             else httpx.Response(200, json=table)
         )
 
@@ -221,11 +225,15 @@ async def test_local_catalog_falls_back_in_preferred_source_order(tmp_path):
         result = await query_version_plugins(
             client,
             target,
-            manifest=tmp_path / "missing.json",
+            manifest=local,
             preferred_source="cnb",
             fallback=True,
         )
-    assert result["status"] == "ok"
+    if online:
+        assert result["status"] == "ok"
+        assert result["presets"][0]["minVersion"] == "9.9.9"
+    else:
+        assert result["status"] == "missing"
     assert calls == ["cnb.cool", "raw.githubusercontent.com"]
 
 

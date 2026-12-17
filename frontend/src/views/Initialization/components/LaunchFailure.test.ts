@@ -187,16 +187,16 @@ it('整包恢复后取消全部卸载可普通重试，只有选择匹配才可�
     expect(view.find('button', '重试')).toBeTruthy()
     await select(true)
     await fire(view.find('button', '重新预检')!, 'onClick')
-    await vi.waitFor(() => expect(view.find('button', '确认')).toBeTruthy())
+    await vi.waitFor(() => expect(view.find('button', '查看最终方案')).toBeTruthy())
     await select(false)
-    expect(view.find('button', '确认')).toBeUndefined()
+    expect(view.find('button', '查看最终方案')).toBeUndefined()
     await fire(view.find('button', '重试')!, 'onClick')
     expect(action).toHaveBeenCalledExactlyOnceWith('retry')
     await select(true)
-    await fire(view.find('button', '确认')!, 'onClick')
-    expect(action).toHaveBeenLastCalledWith('retry', { operationId: 'op', ...changes })
+    await fire(view.find('button', '查看最终方案')!, 'onClick')
+    expect(action).toHaveBeenLastCalledWith('retry', { operationId: 'op', uninstalls: ['test'] })
     await fire(view.find('button', '重新预检')!, 'onClick')
-    await vi.waitFor(() => expect(view.find('button', '确认')).toBeUndefined())
+    await vi.waitFor(() => expect(view.find('button', '查看最终方案')).toBeUndefined())
     expect(view.find('button', '重试')).toBeUndefined()
     expect(view.find('button', '重新预检')?.props.disabled).toBe(false)
   } finally {
@@ -242,6 +242,41 @@ it('普通启动失败不会读取旧安装留下的修复记录', async () => {
   try {
     await vi.waitFor(() => expect(view.find('p', '本次启动失败')).toBeTruthy())
     expect(preview).not.toHaveBeenCalled()
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('可用历史备份须明确确认后按原编号还原', async () => {
+  const { view, action } = mountRepair(
+    {
+      operationId: 'op',
+      stage: 'config_migration',
+      outcome: 'failed',
+      startupOutcome: 'startup_failed',
+      retryable: true,
+      message: '失败',
+      conflicts: [],
+      backup: { id: 'history', completedAt: '2026-01-01T00:00:00Z' },
+    },
+    vi.fn()
+  )
+  try {
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    window.confirm = confirm
+    const label = zhCN.pluginConflict.restoreBackup.replace(
+      '{time}',
+      new Date('2026-01-01T00:00:00Z').toLocaleString()
+    )
+    await vi.waitFor(() => expect(view.find('button', label)).toBeTruthy())
+    await fire(view.find('button', label)!, 'onClick')
+    expect(action).not.toHaveBeenCalled()
+    await fire(view.find('button', label)!, 'onClick')
+    expect(action).toHaveBeenCalledWith('retry', {
+      operationId: 'op',
+      uninstalls: [],
+      restoreBackupId: 'history',
+    })
   } finally {
     view.app.unmount()
   }

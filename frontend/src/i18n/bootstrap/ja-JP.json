@@ -8,7 +8,12 @@
       "swap_failed": "候補環境への切り替えに失敗しました。",
       "startup_failed": "候補環境でバックエンドを起動できませんでした。不足しているパッケージがあれば下に表示されます。"
     },
+    "source": "対象コミット",
+    "restoreBackup": "バックアップを復元（{time}）",
+    "reviewPlan": "最終プランを確認",
+    "restoreConfirm": "設定、データ、履歴をこのバックアップで上書きして起動を再確認しますか？",
     "recovery": {
+      "retained_current": "現在の環境を保持しました。修復後に再試行してください。",
       "restored_previous": "以前の環境とデータを復元しました。",
       "retained_new_sdk_restored_data": "新しい SDK を維持し、以前のデータを復元しました。",
       "repair_required": "自動復元が完了しませんでした。環境の修復が必要です。"
@@ -18,7 +23,7 @@
     "retryFailed": "起動修復の事前確認が完了しませんでした。再試行してください。",
     "unsolvable": "プラグインの依存関係が競合しています",
     "query_incomplete": "プラグインの事前確認が完了していません",
-    "uninstall_blocked": "選択したプラグインは他のプラグインから参照されています",
+    "uninstall_blocked": "選択したプラグインは削除できません",
     "failed": "プラグイン環境の変更に失敗しました",
     "stage": "失敗した段階  {stage}",
     "problem": "原因",
@@ -35,7 +40,7 @@
     "retryInstall": "インストールを再試行",
     "previewReady": "事前確認が完了しました。プラグイン環境は変更されていません。",
     "runtimeUnsupported": "現在の Runtime ではアンインストール対象を変更して事前確認をやり直せません。",
-    "resolvedPackages": "インストール予定のプラグインバージョン",
+    "resolvedPackages": "対象ロックファイルのパッケージバージョン",
     "exitRepair": "修復を終了",
     "stages": {
       "draining_and_preparing": "タスクの終了待ちと候補環境の準備",

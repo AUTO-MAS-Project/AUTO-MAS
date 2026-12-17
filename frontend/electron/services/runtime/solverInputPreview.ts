@@ -60,8 +60,8 @@ export type SolverInputSource =
       repoRoot: string
       dataRoot: string
       stagedSourceRoot?: string
-      baselineRoot?: string
       hostSite?: string
+      preflight?: boolean
     }
 
 const INPUT_TIMEOUT = 30_000
@@ -140,7 +140,7 @@ export async function readSolverInputPreview(
     '-m',
     'app.plugin.solver_input',
     '--repo-root',
-    source.baselineRoot ?? source.repoRoot,
+    source.repoRoot,
     '--data-root',
     source.dataRoot,
     '--request',
@@ -151,7 +151,7 @@ export async function readSolverInputPreview(
   return new Promise((resolve, reject) => {
     const child = execFile(
       source.python,
-      args,
+      source.preflight ? ['solver-input', ...args.slice(3)] : args,
       {
         cwd: source.repoRoot,
         windowsHide: true,
@@ -191,7 +191,7 @@ export interface ReleaseMetadata {
 }
 
 function releaseQuery(
-  source: ReturnType<typeof resolveSolverPython>,
+  source: ReturnType<typeof resolveSolverPython> & { preflight?: boolean },
   args: string[],
   signal: AbortSignal
 ): Promise<Record<string, unknown> | undefined> {
@@ -199,7 +199,7 @@ function releaseQuery(
   return new Promise((resolve, reject) => {
     execFile(
       source.python,
-      ['-B', '-m', 'app.plugin.release_query', ...args],
+      source.preflight ? args : ['-B', '-m', 'app.plugin.release_query', ...args],
       {
         cwd: source.repoRoot,
         env: { ...process.env, ...buildRuntimeEnv(source.dataRoot) },
@@ -211,7 +211,8 @@ function releaseQuery(
       },
       (error, output) => {
         if (signal.aborted) return reject(signal.reason)
-        if (error && error.code !== 1) return resolve(undefined)
+        if (error && error.code !== 1)
+          return resolve({ reason: error.killed ? 'timeout' : 'query_failed' })
         try {
           const result = JSON.parse(output)
           resolve(
@@ -225,12 +226,63 @@ function releaseQuery(
   })
 }
 
+// 查询结果只投影白名单原因、HTTP 状态与发行包名。原始 URL、异常和代理信息不进界面。
+function queryFailure(stage: string, result?: Record<string, unknown>) {
+  const reasons = new Map(
+    Object.entries({
+      timeout: '请求超时',
+      deadline: '查询超时',
+      not_found: '未找到发行文件（404）',
+      http_error: '服务器错误',
+      connection_error: '连接失败',
+      invalid_manifest: '清单格式无效',
+      target_mismatch: '清单与目标版本不符',
+      version_missing: '未找到指定版本',
+      invalid_input: '查询参数无效',
+      invalid_registry: '本地插件登记损坏',
+      read_error: '读取失败',
+      query_failed: '查询失败',
+    })
+  )
+  const messages = new Set<string>()
+  function collect(row: Record<string, unknown>, prefix = '') {
+    if (typeof row.reason === 'string' && reasons.has(row.reason))
+      messages.add(
+        prefix +
+          reasons.get(row.reason) +
+          (typeof row.httpStatus === 'number' && row.httpStatus !== 404
+            ? '（HTTP ' + row.httpStatus + '）'
+            : '')
+      )
+    if (Array.isArray(row.attempts))
+      for (const a of row.attempts) {
+        if (a && typeof a === 'object')
+          collect({ reason: a.reason, httpStatus: a.httpStatus }, prefix)
+      }
+  }
+  if (result) {
+    collect(result)
+    if (Array.isArray(result.packages))
+      for (const item of result.packages) {
+        if (
+          item?.status === 'incomplete' &&
+          typeof item.packageName === 'string' &&
+          /^[\w.-]{1,160}$/.test(item.packageName)
+        ) {
+          if (!item.attempts?.length) messages.add(item.packageName + ' 查询未完成')
+          else collect(item, item.packageName + ' ')
+        }
+      }
+  }
+  return stage + '查询未完成（' + ([...messages].join('，') || '响应格式无效') + '），请重试'
+}
+
 /** 发行元数据只从 T02 取得；T06 在线和停机入口只接收本轮快照。 */
 export async function readReleaseMetadata(
-  source: ReturnType<typeof resolveSolverPython>,
+  source: ReturnType<typeof resolveSolverPython> & { preflight?: boolean },
   state: ReleaseMetadata,
   options: {
-    catalogTarget?: { appVersion: string; originAppVersion?: string; manifest?: string }
+    catalogTarget?: { appVersion: string; originAppVersion?: string }
     requestedInstalls?: readonly Pick<PluginPreviewTarget, 'packageName' | 'version'>[]
     pinsOnly?: boolean
     checkYanks: boolean
@@ -248,12 +300,12 @@ export async function readReleaseMetadata(
     const preferred =
       typeof configuredSource === 'string' ? configuredSource.toLowerCase() : undefined
     if (preferred === 'github' || preferred === 'cnb') args.push('--prefer', preferred)
-    if (target.manifest) args.push('--manifest', target.manifest, '--fallback')
+    // 发行文件的哈希在接管前校验，本轮补装和预置要求仍向数据站查询。
     const catalog = await releaseQuery(source, args, signal)
     if (catalog?.status !== 'ok')
       return previewError(
         'RELEASE_CATALOG_UNAVAILABLE',
-        '未能取得目标版本的插件发行清单，请重试',
+        queryFailure('插件发行清单', catalog),
         true
       )
     state.catalog = catalog
@@ -287,7 +339,7 @@ export async function readReleaseMetadata(
       (yanks.status === 'yanked' && !Object.keys(excluded).length)
     ) {
       state.yanksStatus = 'incomplete'
-      return previewError('YANK_QUERY_INCOMPLETE', '未能查清插件撤包状态，请重试', true)
+      return previewError('YANK_QUERY_INCOMPLETE', queryFailure('插件撤包', yanks), true)
     }
     if (
       Array.isArray(yanks.packages) &&

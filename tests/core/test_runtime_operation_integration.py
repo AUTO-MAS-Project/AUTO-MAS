@@ -53,7 +53,9 @@ def runtime_command(app, root, command, discard=False):
 
 
 @pytest.mark.parametrize("late_write", [False, True])
-def test_runtime_restores_committed_online_batch(tmp_path, late_write):
+def test_full_upgrade_restores_only_dirty_migration(tmp_path, late_write, monkeypatch):
+    from app.core.config.upgrade import mark_operation_migration
+
     app = tmp_path / "runtime-root"
     root = tmp_path / "user-root"
     manifest = app / "runtime-state/operations/active.json"
@@ -171,10 +173,19 @@ assert ShutdownCoordinator.exit_reason == "update_restart"
     assert result["verifiedAtStop"] == ("rebacked_up" if late_write else "reused")
     assert result["completedAt"] == online["completedAt"]
     record.update(backup=result, stage="rolling_back")
+    # 握手前失败不能用备份覆盖当前文件，只有迁移确实进入写入区且停稳水位变化才还原。
+    untouched = run("recover")
+    assert untouched["recoveryResult"] == "retained_current"
+    assert untouched["dataRestored"] is False
+    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OP)
+    mark_operation_migration(root)
+    assert run("recover")["dataRestored"] is False
     frontend.write_text("damaged")
     (root / "history/partial-migration").touch()
     db.write_bytes(b"damaged")
-    assert run("recover")["recoveryResult"] == "retained_new_sdk_restored_data"
+    restored = run("recover")
+    assert restored["recoveryResult"] == "retained_new_sdk_restored_data"
+    assert restored["dataRestored"] is True
     assert not (root / "history/partial-migration").exists()
     with closing(sqlite3.connect(db)) as conn:
         rows = [r[0] for r in conn.execute("SELECT value FROM events ORDER BY rowid")]

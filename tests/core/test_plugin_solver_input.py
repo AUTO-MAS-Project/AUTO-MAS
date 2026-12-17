@@ -542,6 +542,7 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         "hostDependencies": si["hostDependencies"],
         "hostConstraints": si["hostConstraints"],
         "requirements": [
+            "auto-mas-baah-adapter>=0.1.0",
             "auto-mas-maa-adapter>=0.1.4",
             "auto-mas-maafw-adapter>=0.3.0",
             "auto-mas-mumu-adapter>=0.1.3",
@@ -549,6 +550,7 @@ async def test_online_and_offline_produce_equivalent_solver_input(
             "auto-mas-whimbox-adapter>=0.4.0",
         ],
         "sdkPinnedPackages": [
+            "auto-mas-baah-adapter",
             "auto-mas-maa-adapter",
             "auto-mas-maafw-adapter",
             "auto-mas-mumu-adapter",
@@ -580,7 +582,7 @@ async def test_online_and_offline_produce_equivalent_solver_input(
     assert by_name["mumu_adapter"]["affectedData"]["games"] == 1
     assert by_name["whimbox_adapter"]["displayName"] == "奇想盒"
     assert "dev_local_only" not in by_name
-    assert "baah_adapter" not in by_name
+    assert by_name["baah_adapter"]["action"] == "install"
     assert "gone_adapter" not in by_name
 
 
@@ -2187,6 +2189,7 @@ def test_sdk_pinned_packages_apply_to_release_and_prerelease(tmp_path: Path):
         host_site_dirs=[],
     )
     assert beta["solverInput"]["sdkPinnedPackages"] == [
+        "auto-mas-baah-adapter",
         "auto-mas-maa-adapter",
         "auto-mas-maafw-adapter",
         "auto-mas-mumu-adapter",
@@ -2232,3 +2235,30 @@ def test_baseline_sdk_uses_explicit_installation(tmp_path, monkeypatch):
     assert cli._baseline_sdk_version([site], tmp_path) == "5.10.0b1"
     assert cli._baseline_sdk_version([], tmp_path) == "5.10.0b2"
     assert cli._baseline_sdk_version(None, None) == "5.10.0b3"
+
+
+def test_all_interval_nodes_are_required_even_without_references(tmp_path):
+    data, catalog = _build_fixture_data_root(tmp_path)
+    catalog["migrations"] = {
+        "v5.9.1": ["baah_adapter"],
+        "v5.10.0-beta.1": ["mumu_adapter"],
+    }
+    result = build_offline_solver_input(
+        SolverInputRequest(
+            operationKind="full_upgrade",
+            target={
+                "originAppVersion": catalog["originVersion"],
+                "appVersion": catalog["targetVersion"],
+            },
+            catalog={"status": "ok", **catalog},
+            confirmedUninstalls=["mumu_adapter"],
+        ),
+        data_root=data,
+        repo_root=ROOT,
+    )
+    assert not result["readyToSolve"]
+    assert result["uninstallConflicts"][0]["reason"] == "required_by_release"
+    requirements = result["solverInput"]["requirements"]
+    assert "auto-mas-baah-adapter>=0.1.0" in requirements
+    assert "auto-mas-mumu-adapter>=0.1.3" in requirements
+    assert all("maafw-adapter" not in req for req in requirements)

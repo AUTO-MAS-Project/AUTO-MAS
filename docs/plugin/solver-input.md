@@ -23,8 +23,8 @@
 - **实际 `auto-mas-core` 与 PEP 440 匹配**：读取实际安装环境（`actual_core_version`）或目标源码/提交（`source_core_version`）中的 `auto-mas-core` 版本，不沿用开发态自动顺延或环境变量覆写；显式 `target.sdkVersion` 与载体实际版本不一致时失败关闭。按 PEP 440 匹配目标并显式区分快速迭代期开发修订（`kind = "dev_revision"`，带 `.devN`）与发行 SDK（`kind = "release"`）。
 - **已装插件与版本下限**：纳入所有已装发行插件（含已停用项），跳过核心与本地源码，默认保留 `>=<installedVersion>` 下限并与预置/补装 `minVersion` 取较大值。
 - **游戏配置归属**由宿主在游戏插件成功启用时写入 `plugin_registry.yaml` 的 `info.config_types.game`，值为 `games.yaml` 索引使用的配置类名。启动检查按这份登记核对必需插件及其版本下限，在线预检和停机修复据此统计游戏数量。插件停用后仍可识别归属。同名的托管配置单独统计。旧档尚无对应登记时，沿用历史游戏类型映射，预检期间不加载插件或回写配置。
-- **预置、跨版本补装与撤包排除**：合并 T02 `catalog` 的 `presets`（首次安装或显式 `includePresets`）与 `migrations`（按只读配置扫描筛选命中的存量配置项或 `migrationSelection="all"`），合并并始终保留 `excludedVersions`，由 Runtime 将排除项转换成 `!=` 约束。
-- **卸载同意与依赖者冲突**：未列入 `confirmedUninstalls` 的插件及其依赖一律保留。当用户选择的卸载项仍被任一保留插件通过 `Requires-Dist`（含穿透非插件共享库）或静态 AST 解析的 `requires -> provides_services` 直接/传递引用时，在 `uninstallConflicts` 列出全部依赖者与关系路径，并置 `readyToSolve = false`、保留该依赖不被静默移除。改选卸载项后重新构造时，继续保留目标 SDK、宿主约束、其余补装项与 `excludedVersions`。
+- **预置、跨版本补装与撤包排除**：合并 T02 `catalog` 的 `presets`（首次安装或显式 `includePresets`）与 `migrations`（原始升级区间内的全部节点，无需旧配置引用，目录中的其他可选专项不自动安装），合并并始终保留 `excludedVersions`，由 Runtime 将排除项转换成 `!=` 约束。
+- **卸载同意与依赖者冲突**：本轮预置与区间补装均为必需约束。选择卸载必需项时即使没有依赖者也会返回 `required_by_release`，允许改选。未列入 `confirmedUninstalls` 的插件及其依赖一律保留。当用户选择的卸载项仍被任一保留插件通过 `Requires-Dist`（含穿透非插件共享库）或静态 AST 解析的 `requires -> provides_services` 直接/传递引用时，在 `uninstallConflicts` 列出全部依赖者与关系路径，并置 `readyToSolve = false`、保留该依赖不被静默移除。改选卸载项后重新构造时，继续保留目标 SDK、宿主约束、其余补装项与 `excludedVersions`。
 
 相关契约见[跨进程交接契约（T01）](../runtime-operation-handoff.md)与[发行插件查询（T02）](./release-queries.md)。
 

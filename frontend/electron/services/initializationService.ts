@@ -70,6 +70,7 @@ export interface InitializationProgress {
 export type InitializationProgressCallback = (progress: InitializationProgress) => void
 
 export interface InitializationResult {
+  recoveryMessage?: string
   success: boolean
   error?: string
   completedStages: string[]
@@ -184,10 +185,6 @@ export class InitializationService {
                   message,
                   startupPlan,
                 })
-              let onActivated!: () => void
-              const ready = new Promise<InitializationResult>(resolve => {
-                onActivated = () => resolve({ success: true, completedStages: ['backend'] })
-              })
               const handoff = new StartupHandoff(
                 config,
                 this.backendService,
@@ -206,11 +203,17 @@ export class InitializationService {
                     progress('', plan)
                   })
                 },
-                onActivated
+                message => {
+                  void import('electron')
+                    .then(({ dialog }) =>
+                      dialog.showMessageBox({ type: 'warning', message, buttons: ['确定'] })
+                    )
+                    .catch(error => getLogger('启动接管').warn('未能显示回退提示', error))
+                }
               )
               this.handoff = handoff
               const startedAt = performance.now()
-              // 业务放行后仍由原任务持锁做结案清理。更新和退出等待同一个任务。
+              // 只有完成结案尝试并放行业务后才通知页面成功。
               const completion = inStartupOperation(() =>
                 handoff.run(preferences.version, preferences.initializedVersion, progress, retry)
               )
@@ -218,7 +221,7 @@ export class InitializationService {
                 () => undefined,
                 () => undefined
               )
-              const result = await Promise.race([completion, ready])
+              const result = await completion
               state.attempts.push({ attempt: 1, durationMs: performance.now() - startedAt, result })
               return result
             }
@@ -385,7 +388,7 @@ export class InitializationService {
   }
 
   /** 取消覆盖 Runtime 对齐、bootstrap 和尚未就绪的 supervise。 */
-  stopDesktopStartup(shutdown = false): Promise<void> {
+  stopDesktopStartup(shutdown = false, allowUncleanExit = false): Promise<void> {
     if (!this.ownsBackend) return Promise.resolve()
     this.shutdownRequested ||= shutdown
     if (this.stopFlight) return this.stopFlight
@@ -397,7 +400,6 @@ export class InitializationService {
         this.backendService.stopBackend(),
         this.runtimeService?.shutdown(),
       ])
-      if (!result.success) throw new Error(result.error || '无法停止后端')
       const settled = await waitForSettle(
         Promise.allSettled([
           this.desktopStartup,
@@ -407,6 +409,12 @@ export class InitializationService {
         Math.max(0, deadline - Date.now())
       )
       if (!settled) throw new Error('无法确认运行环境操作已结束，请重试退出。')
+      if (!result.success) {
+        // 只有最终强退可以接受已证实退出但未正常落盘的实例。安装、重启和正常停止仍返回失败。
+        if (!shutdown || !allowUncleanExit || !result.processExited)
+          throw new Error(result.error || '无法停止后端')
+        logger.warn('后端已异常退出，仅结束前端，未确认数据落盘', result.termination)
+      }
       this.desktopStartup = null
       this.desktopState = null
       this.runtimeService = null

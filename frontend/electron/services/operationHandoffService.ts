@@ -150,6 +150,28 @@ export class OperationHandoff {
     return result
   }
 
+  async latestBackup() {
+    const { backup } = await this.run('latest-backup')
+    if (!backup || typeof backup !== 'object') return
+    const b = backup as Record<string, unknown>
+    if (
+      typeof b.backupId !== 'string' ||
+      !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(b.backupId) ||
+      typeof b.archiveSha256 !== 'string' ||
+      !/^sha256:[0-9a-f]{64}$/.test(b.archiveSha256) ||
+      typeof b.completedAt !== 'string' ||
+      !Number.isFinite(Date.parse(b.completedAt))
+    )
+      return
+    return { id: b.backupId, sha256: b.archiveSha256, completedAt: b.completedAt }
+  }
+
+  async restoreBackup() {
+    const result = await this.run('restore-backup')
+    if (result.oldBackendExited !== true || result.dataRestored !== true)
+      throw new Error('未确认历史数据备份还原完成')
+  }
+
   async discardCandidate() {
     const result = await this.run('discard-candidate')
     if (result.cleanupPending !== false) throw new Error('候选仍被占用，请稍后重试')

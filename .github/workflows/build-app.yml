@@ -245,7 +245,7 @@ jobs:
         run: |
           uv sync --locked --no-dev
           if ($LASTEXITCODE -ne 0) { throw "准备发行查询环境失败" }
-          uv run --no-sync python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $env:VERSION_TAG
+          uv run --no-sync --with pyinstaller==6.16.0 python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $env:VERSION_TAG
           if ($LASTEXITCODE -ne 0) { throw "预置锁核验失败，停止打包" }
         shell: pwsh
 

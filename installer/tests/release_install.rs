@@ -17,6 +17,7 @@ fn pack(base: &Path, version: &str, damaged: Option<&str>) -> std::path::PathBuf
     for path in [
         "AUTO-MAS.exe",
         "resources/auto-mas-runtime.exe",
+        "resources/preset/startup_preflight.exe",
         "resources/preset/version-plugins.json",
         "resources/preset/native.uv.lock",
         "resources/preset/solver-input.json",

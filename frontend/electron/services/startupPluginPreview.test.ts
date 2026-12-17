@@ -130,7 +130,7 @@ it('reads the startup report and previews an explicit selection through the loca
 
 it('retries without uninstalls only while the latest outcome is query incomplete', async () => {
   const catalog = { status: 'ok' }
-  boundary.release.mockImplementationOnce(async (_source, state) => {
+  boundary.release.mockImplementation(async (_source, state) => {
     state.catalog = catalog
   })
   const oldInput = join(dirname(manifest), id, 'solver-input.json')
@@ -179,7 +179,7 @@ it('retries without uninstalls only while the latest outcome is query incomplete
   )
 })
 
-it('整包恢复后从新版工具环境取得修复选择', async () => {
+it('整包恢复后仅从现役新版环境取得修复选择，不运行残留的暂存工具', async () => {
   const staged = join(root, 'runtime/candidates', id, 'repo')
   await mkdir(staged, { recursive: true })
   await writeFile(
@@ -199,9 +199,10 @@ it('整包恢复后从新版工具环境取得修复选择', async () => {
     choices: expect.arrayContaining([plugin]),
   })
   expect(boundary.read.mock.calls[0][0]).toMatchObject({
-    repoRoot: staged,
-    python: expect.stringContaining('tools'),
+    repoRoot: join(root, 'repo'),
+    python: join(root, 'venv', 'python'),
   })
+  expect(boundary.read.mock.calls[0][0].stagedSourceRoot).toBeUndefined()
 })
 
 it('rejects a stale repair record and a selection that was never offered', async () => {
@@ -235,7 +236,10 @@ it.each(['online_plugin_batch', 'same_sdk_hot_update'])(
     })
     const [source, request] = boundary.read.mock.calls[0]
     expect(source.stagedSourceRoot).toBeUndefined()
-    expect(boundary.release.mock.calls[0][2].catalogTarget).toBeUndefined()
+    expect(boundary.release.mock.calls[0][2].catalogTarget).toEqual({
+      appVersion: record.baseline.appVersion,
+      originAppVersion: record.baseline.appVersion,
+    })
     expect(request.includePresets).toBe(false)
     expect(request).toMatchObject({
       operationKind: 'existing_install_repair',

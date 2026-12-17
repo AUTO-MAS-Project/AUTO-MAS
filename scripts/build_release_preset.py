@@ -199,8 +199,42 @@ def build(app: Path, tag: str, root: Path) -> None:
 
     # 只交付发行证据，构建机上的 venv 不会成为用户的已验证候选。
     out = copy_preset_files(app, work, table)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--onefile",
+            # SDK 的类型提示会让静态分析收录整个业务宿主与图像处理依赖。
+            "--exclude-module",
+            "app.plugin.base",
+            "--exclude-module",
+            "app.core",
+            "--exclude-module",
+            "app.api",
+            "--exclude-module",
+            "cv2",
+            "--exclude-module",
+            "PIL",
+            "--exclude-module",
+            "numpy",
+            "--noconfirm",
+            "--paths",
+            str(ROOT),
+            "--distpath",
+            str(out),
+            "--workpath",
+            str(root / "preflight-build"),
+            "--specpath",
+            str(root),
+            str(ROOT / "scripts/startup_preflight.py"),
+        ],
+        cwd=ROOT,
+        check=True,
+    )
     paths = [
         "AUTO-MAS.exe",
+        "resources/preset/startup_preflight.exe",
         RUNTIME,
         *(f"resources/preset/{p}" for p in (*FILES, "version-plugins.json")),
     ]

@@ -8,7 +8,12 @@
       "swap_failed": "Die Kandidatenumgebung konnte nicht aktiviert werden.",
       "startup_failed": "Das Backend konnte nicht mit der Kandidatenumgebung beginnen. Fehlende Pakete werden unten aufgeführt, wenn verfügbar."
     },
+    "source": "Ziel-Commit",
+    "restoreBackup": "Sicherung wiederherstellen ({time})",
+    "reviewPlan": "Endgültigen Plan prüfen",
+    "restoreConfirm": "Konfiguration, Daten und Verlauf aus dieser Sicherung ersetzen und den Start erneut prüfen?",
     "recovery": {
+      "retained_current": "Aktuelle Umgebung beibehalten. Bitte zuerst reparieren.",
       "restored_previous": "Die bisherige Umgebung und Daten wurden wiederhergestellt.",
       "retained_new_sdk_restored_data": "Der neue SDK wurde beibehalten und die bisherigen Daten wiederhergestellt.",
       "repair_required": "Automatische Wiederherstellung nicht beendet. Die Umgebung muss noch repariert werden."
@@ -18,7 +23,7 @@
     "retryFailed": "Die Start-Reparatur Precheck konnte nicht beendet. Versuchen Sie es erneut.",
     "unsolvable": "Plugin Abhängigkeitskonflikt",
     "query_incomplete": "Plugin-Vorabprüfung unvollständig",
-    "uninstall_blocked": "Andere Plugins hängen immer noch von den ausgewählten Plugins ab",
+    "uninstall_blocked": "Ausgewählte Plugins können nicht entfernt werden",
     "failed": "Modul-Umgebungsänderung fehlgeschlagen",
     "stage": "Fehler bei {stage}",
     "problem": "Ursache",
@@ -35,7 +40,7 @@
     "retryInstall": "Installation erneut testen",
     "previewReady": "Die Plugin-Umgebung hat sich nicht verändert.",
     "runtimeUnsupported": "Diese Version von Runtime kann den Precheck nicht mit der Deinstallationsauswahl erneut ausführen.",
-    "resolvedPackages": "Plugin-Versionen für die Installation geplant",
+    "resolvedPackages": "Paketversionen in der Zielsperrdatei",
     "exitRepair": "Reparatur der Ausfahrt",
     "stages": {
       "draining_and_preparing": "Aufgaben erledigen und den Kandidaten vorbereiten",

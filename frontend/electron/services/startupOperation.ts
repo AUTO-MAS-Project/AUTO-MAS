@@ -95,6 +95,11 @@ export interface StartupOperation {
     verifiedAt: string
     pluginPins?: { packageName: string; version: string }[]
   } | null
+  catalogDigest?: string
+  replacedRevoked?: boolean
+  retainedOperations?: string[]
+  restoreBackupID?: string
+  restoreBackupSHA256?: string
   preservedPrevious: unknown
   backup: Record<string, unknown>
   processHandoff: {
@@ -110,12 +115,16 @@ export interface StartupOperation {
   userDecisions: {
     confirmedUninstalls: string[]
     confirmedAt: string | null
+    confirmedPlan?: string
     inFlightTaskPolicy: string | null
   }
   failureEvidence: {
     outcome: PluginConflictReport['startupOutcome'] | 'none' | 'cancelled'
     excludedVersions: Record<string, string[]>
     restoreBeforeQuery?: boolean
+    dataRestored?: boolean
+    swapState?: string
+    backup?: { id: string; completedAt: string; sha256: string }
     t02YanksStatus?: string
     recoveryResult?: PluginConflictReport['recovery']
     failedStage?: string
@@ -203,6 +212,7 @@ export interface StartupConfig {
   initializedVersion?: string
   initializedEnvironment?: Baseline & {
     operationId?: string
+    catalogDigest?: string
     excludedVersions: Record<string, string[]>
   }
 }

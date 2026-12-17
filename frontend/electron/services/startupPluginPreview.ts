@@ -1,4 +1,10 @@
-import { startupReleasePlan, startupSource } from './startupCandidate'
+import { readInstalledRelease } from './installedRelease'
+import {
+  ensureReleaseSolver,
+  releasePreflight,
+  startupReleasePlan,
+  startupSource,
+} from './startupCandidate'
 import { canPreviewStartup } from './runtime/pluginConflictReport'
 import { lstat, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -118,7 +124,9 @@ export class StartupPluginPreview {
       rerun &&
       (requestedId !== operationId ||
         !Array.isArray(uninstalls) ||
-        (!chosen.length && session.report.outcome !== 'query_incomplete') ||
+        (!chosen.length &&
+          !['query_incomplete', 'uninstall_blocked'].includes(session.report.outcome) &&
+          session.report.code !== 'UNINSTALL_BLOCKED') ||
         chosen.some(name => !session.choices.some(choice => name === choice.pluginName)))
     )
       throw new Error('请为当前修复记录选择卸载项')
@@ -161,26 +169,38 @@ export class StartupPluginPreview {
       ({ operationId, choices: [], availability: 'runtime_unsupported' }) as const
     if (rerun && !config.runtimePath) return unsupported()
 
-    const source = startupSource(config, restored ? '' : operationId, kind)
+    const retained =
+      report.recovery === 'retained_current' || report.recovery === 'retained_new_sdk_restored_data'
+    const needsPreflight = (kind === 'first_run' || kind === 'full_upgrade') && !retained
+    if (needsPreflight && !(await readInstalledRelease(config.appRoot, target.appVersion)).release)
+      return inputError('TARGET_HOST_METADATA_MISSING', '缺少与目标匹配的发行清单', true)
+    const preflight = needsPreflight
+      ? releasePreflight(config, {
+          appVersion: target.appVersion,
+          sdkVersion: String(target.sdkVersion),
+          targetSourceCommit: String(target.targetSourceCommit),
+        })
+      : undefined
+    const source =
+      preflight?.source ?? startupSource(config, restored || retained ? '' : operationId)
     const attemptId = createCommandId()
     const previous = restored
       ? undefined
       : await readPreviousSolverInput(config.appRoot, operationId)
     const origin = typeof target.originAppVersion === 'string' ? target.originAppVersion : undefined
     const { includePresets, catalogTarget } = restored
-      ? { includePresets: false, catalogTarget: undefined }
-      : startupReleasePlan(
-          kind,
-          {
-            appVersion: target.appVersion,
-            originAppVersion: origin,
-            lastSuccessfulAppVersion:
-              typeof target.lastSuccessfulAppVersion === 'string'
-                ? target.lastSuccessfulAppVersion
-                : undefined,
-          },
-          config.appRoot
-        )
+      ? {
+          includePresets: false,
+          catalogTarget: { appVersion: target.appVersion, originAppVersion: target.appVersion },
+        }
+      : startupReleasePlan(kind, {
+          appVersion: target.appVersion,
+          originAppVersion: origin,
+          lastSuccessfulAppVersion:
+            typeof target.lastSuccessfulAppVersion === 'string'
+              ? target.lastSuccessfulAppVersion
+              : undefined,
+        })
     const current = AbortSignal.any([signal, AbortSignal.timeout(210_000)])
     const client =
       rerun && config.runtimePath
@@ -204,6 +224,7 @@ export class StartupPluginPreview {
       }
       if (session.supportsSolve === false) return unsupported()
 
+      if (rerun) session.release = { excludedVersions: session.release.excludedVersions }
       const metadataError = await readReleaseMetadata(
         source,
         session.release,
@@ -215,8 +236,9 @@ export class StartupPluginPreview {
       )
       if (metadataError) return inputError(metadataError.code, metadataError.message, true)
       if (
+        !preflight &&
         !session.host &&
-        report.recovery !== 'retained_new_sdk_restored_data' &&
+        !retained &&
         !source.stagedSourceRoot &&
         !previous?.hostDependencies &&
         (target.appVersion !== baseline.appVersion ||
@@ -251,7 +273,7 @@ export class StartupPluginPreview {
           operationId: attemptId,
           target: {
             appVersion: target.appVersion,
-            originAppVersion: origin,
+            originAppVersion: catalogTarget?.originAppVersion,
             pythonVersion: target.pythonVersion ?? session.host?.python_version,
             platform: target.platform,
             sdkVersion: target.sdkVersion,
@@ -259,6 +281,7 @@ export class StartupPluginPreview {
             sourceChannel: target.sourceChannel,
           },
           ...previous,
+          ...preflight?.host,
           catalog: session.release.catalog,
           excludedVersions: session.release.excludedVersions,
           pyprojectToml: session.host?.project,
@@ -273,6 +296,7 @@ export class StartupPluginPreview {
         return inputError(preview.code, preview.message, preview.queryIncomplete === true)
       session.choices = preview.plugins.filter(plugin => plugin.installedVersion !== null)
       if (!client) return respond(report)
+      if (preflight && preview.readyToSolve) await ensureReleaseSolver(client, current)
       const result = await solvePluginPreview(client, preview, {
         operationId,
         attemptId,

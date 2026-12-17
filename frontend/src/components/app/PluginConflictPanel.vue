@@ -19,6 +19,12 @@
       class="resolved-list"
       :aria-label="t('bootstrap.pluginConflict.resolvedPackages')"
     >
+      <li v-if="currentChanges.sourceCommit">
+        {{ t('bootstrap.pluginConflict.source') }} <code>{{ currentChanges.sourceCommit }}</code>
+      </li>
+      <li v-if="currentChanges.lockSha256">
+        SHA-256 <code>{{ currentChanges.lockSha256 }}</code>
+      </li>
       <li v-for="choice in pendingUninstalls" :key="choice.pluginName">
         <strong>{{ choice.displayName }}</strong>
         <span>

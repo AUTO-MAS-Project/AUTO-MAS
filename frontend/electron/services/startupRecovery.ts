@@ -130,6 +130,7 @@ export async function readStartupRepair(appRoot: string) {
       recovery === 'not_needed' ||
       recovery === 'restored_previous' ||
       recovery === 'retained_new_sdk_restored_data' ||
+      recovery === 'retained_current' ||
       recovery === 'repair_required'
         ? recovery
         : undefined,
@@ -138,6 +139,14 @@ export async function readStartupRepair(appRoot: string) {
     message: '',
     conflicts: [...rows.values()],
   }
+  const backup = evidence.backup as { id?: string; completedAt?: string } | undefined
+  if (
+    backup?.id &&
+    operationPattern.test(backup.id) &&
+    backup.completedAt &&
+    Number.isFinite(Date.parse(backup.completedAt))
+  )
+    report.backup = { id: backup.id, completedAt: backup.completedAt }
   return { operationId: manifest.operationId, report, manifest, revision }
 }
 

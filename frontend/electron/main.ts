@@ -263,7 +263,7 @@ let forceKillPromise: Promise<void> | null = null
 async function forceKillRelatedProcesses(): Promise<void> {
   if (forceKillPromise) return forceKillPromise
   forceKillPromise = (async () => {
-    await stopDesktopStartup(true)
+    await stopDesktopStartup(true, true)
     logger.info('本次桌面启动的后端资源已释放')
   })().finally(() => {
     forceKillPromise = null
@@ -664,7 +664,7 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
 
   try {
     await forceKillRelatedProcesses()
-    // Runtime 终态确认后才允许 Electron 退出。
+    // 强退仅结束前端，不会据此继续安装。
     await finishCoordinatedQuit()
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)

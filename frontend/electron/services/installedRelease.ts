@@ -96,6 +96,7 @@ export async function readInstalledRelease(
     record?.stage === 'handoff_pending'
   ) {
     for (const name of [
+      'resources/preset/startup_preflight.exe',
       'resources/preset/version-plugins.json',
       'resources/preset/native.uv.lock',
       'resources/preset/solver-input.json',

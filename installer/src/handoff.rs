@@ -130,6 +130,7 @@ pub fn check_release(
         "AUTO-MAS.exe",
         "resources/auto-mas-runtime.exe",
         "resources/preset/native.uv.lock",
+        "resources/preset/startup_preflight.exe",
         "resources/preset/version-plugins.json",
         "resources/preset/solver-input.json",
         "resources/preset/evidence.json",

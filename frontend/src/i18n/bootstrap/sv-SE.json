@@ -8,7 +8,12 @@
       "swap_failed": "Kandidatmiljön kunde inte aktiveras.",
       "startup_failed": "Backend misslyckades med att börja med kandidatmiljön. saknade paket listas nedan när de är tillgängliga."
     },
+    "source": "Källkodsversion",
+    "restoreBackup": "Återställ säkerhetskopia ({time})",
+    "reviewPlan": "Granska slutlig plan",
+    "restoreConfirm": "Ersätt inställningar, data och historik med säkerhetskopian och kontrollera starten igen?",
     "recovery": {
+      "retained_current": "Nuvarande miljö har behållits. Reparera den innan du försöker igen.",
       "restored_previous": "Den tidigare miljön och data återställdes.",
       "retained_new_sdk_restored_data": "Den nya SDK hölls och de tidigare uppgifterna återställdes.",
       "repair_required": "Den automatiska återhämtningen avslutades inte. Miljön behöver fortfarande reparation."
@@ -18,7 +23,7 @@
     "retryFailed": "Startup reparation precheck kunde inte avsluta. Försök igen.",
     "unsolvable": "Pluginberoende konflikt",
     "query_incomplete": "Plugin precheck ofullständig",
-    "uninstall_blocked": "Andra plugins är fortfarande beroende av de valda plugin",
+    "uninstall_blocked": "Valda plugin kan inte tas bort",
     "failed": "Plugin miljöförändring misslyckades",
     "stage": "Misslyckades vid {stage}",
     "problem": "Orsak",
@@ -35,7 +40,7 @@
     "retryInstall": "Försök installera igen",
     "previewReady": "Precheck passerade. Plugin-miljön har inte förändrats.",
     "runtimeUnsupported": "Denna version av Runtime kan inte köra precheck med avinstallera val.",
-    "resolvedPackages": "Plugin versioner planerade för installation",
+    "resolvedPackages": "Paketversioner i den nya låsfilen",
     "exitRepair": "Exit reparation",
     "stages": {
       "draining_and_preparing": "dränera uppgifter och förbereda kandidaten",

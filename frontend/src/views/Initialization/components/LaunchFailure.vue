@@ -22,6 +22,17 @@
       <p v-if="updateHint" class="failure-message">{{ updateHint }}</p>
 
       <div class="failure-actions">
+        <a-button
+          v-if="storedReport?.backup"
+          :disabled="updating || previewing"
+          @click="restoreBackup"
+        >
+          {{
+            t('bootstrap.pluginConflict.restoreBackup', {
+              time: new Date(storedReport.backup.completedAt).toLocaleString(),
+            })
+          }}
+        </a-button>
         <a-button v-if="storedReport || startupBlocked" @click="exitRepair">
           {{ t('bootstrap.pluginConflict.exitRepair') }}
         </a-button>
@@ -43,7 +54,13 @@
           :disabled="(updating || previewing) && action.kind !== 'open-log'"
           @click="runAction(action.kind)"
         >
-          {{ t(action.kind === 'retry' && retryPlan ? 'bootstrap.comp.confirm' : action.labelKey) }}
+          {{
+            t(
+              action.kind === 'retry' && retryPlan
+                ? 'bootstrap.pluginConflict.reviewPlan'
+                : action.labelKey
+            )
+          }}
         </a-button>
         <a-button
           v-if="runtimeMode === 'managed' && canUpdateRuntime"
@@ -199,7 +216,12 @@ const canRetryQuery = computed(() => {
     return (
       storedReport.value?.outcome === 'query_incomplete' && canPreviewStartup(storedReport.value)
     )
-  return 'report' in result && result.report?.outcome === 'query_incomplete'
+  return (
+    'report' in result &&
+    (result.report?.outcome === 'query_incomplete' ||
+      result.report?.outcome === 'uninstall_blocked' ||
+      result.report?.code === 'UNINSTALL_BLOCKED')
+  )
 })
 const availableActions = computed(() =>
   storedReport.value
@@ -212,6 +234,20 @@ const availableActions = computed(() =>
       )
     : props.failureActions
 )
+function restoreBackup() {
+  const report = storedReport.value
+  if (
+    report?.operationId &&
+    report.backup &&
+    window.confirm(t('bootstrap.pluginConflict.restoreConfirm'))
+  ) {
+    emit('action', 'retry', {
+      operationId: report.operationId,
+      uninstalls: [],
+      restoreBackupId: report.backup.id,
+    })
+  }
+}
 const exitRepair = () => window.electronAPI.appQuit()
 function runAction(kind: FailureActionKind) {
   const preview = retryPlan.value
@@ -219,10 +255,6 @@ function runAction(kind: FailureActionKind) {
     emit('action', kind, {
       operationId: preview.operationId,
       uninstalls: [...preview.changes.uninstalls],
-      resolved: preview.changes.resolved.map(({ packageName, version }) => ({
-        packageName,
-        version,
-      })),
     })
   } else emit('action', kind)
 }
