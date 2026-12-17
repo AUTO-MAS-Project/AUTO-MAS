@@ -8,7 +8,12 @@
       "swap_failed": "The candidate environment could not be activated.",
       "startup_failed": "The backend failed to start with the candidate environment. Missing packages are listed below when available."
     },
+    "source": "Source commit",
+    "restoreBackup": "Restore backup ({time})",
+    "reviewPlan": "Review final plan",
+    "restoreConfirm": "Replace configuration, data and history with this backup and check startup again?",
     "recovery": {
+      "retained_current": "Current environment retained. Repair it before retrying.",
       "restored_previous": "The previous environment and data were restored.",
       "retained_new_sdk_restored_data": "The new SDK was kept and the previous data restored.",
       "repair_required": "Automatic recovery did not finish. The environment still needs repair."
@@ -18,7 +23,7 @@
     "retryFailed": "The startup repair precheck could not finish. Try again.",
     "unsolvable": "Plugin dependency conflict",
     "query_incomplete": "Plugin precheck incomplete",
-    "uninstall_blocked": "Other plugins still depend on the selected plugins",
+    "uninstall_blocked": "Selected plugins cannot be removed",
     "failed": "Plugin environment change failed",
     "stage": "Failed at {stage}",
     "problem": "Cause",
@@ -33,9 +38,10 @@
     "previewAgain": "Run precheck again",
     "retryOriginalPreview": "Retry precheck with previous selection",
     "retryInstall": "Retry installation",
-    "previewReady": "Precheck passed. The plugin environment has not changed.",
+    "previewReady": "Review the package changes and affected data",
     "runtimeUnsupported": "This version of Runtime cannot rerun the precheck with uninstall selections.",
-    "resolvedPackages": "Plugin versions planned for installation",
+    "dependencyChanges": "Dependency changes ({count})",
+    "resolvedPackages": "Final package changes",
     "exitRepair": "Exit repair",
     "stages": {
       "draining_and_preparing": "Draining tasks and preparing the candidate",
@@ -56,6 +62,11 @@
       "candidate_solve": "Resolving dependencies",
       "candidate_prepare": "Preparing the candidate environment",
       "candidate_verify": "Verifying the candidate environment"
+    },
+    "recovered": {
+      "hot": "Update rolled back. This commit will be skipped ({reason}).",
+      "plugins": "Plugin changes failed. The previous environment was restored ({reason}).",
+      "install": "The last installer failed its version check. The existing version has started."
     }
   },
   "common": {

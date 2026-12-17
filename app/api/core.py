@@ -130,7 +130,6 @@ class BackendHealthOut(BaseModel):
         default_factory=lambda: {
             "deferredBusinessStart": 1,
             "operationOnlineBackup": 1,
-            "operationPreConfigRestore": 1,
             "businessReadinessStages": 1,
         }
     )

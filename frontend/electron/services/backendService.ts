@@ -9,7 +9,6 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
  */
 
 import * as fs from 'fs'
-import { join } from 'node:path'
 import { OperationFailure } from './operationHandoffService'
 import { installBlockMessage } from './installGuard'
 import { readInstalledRuntimeVersion } from './runtimeBinaryService'
@@ -138,6 +137,8 @@ function deriveWebsocketEndpoint(baseUrl: string): string {
 
 export interface BackendStopResult {
   success: boolean
+  termination?: 'forced' | 'failed' | 'unknown'
+  processExited?: boolean
   error?: string
 }
 
@@ -162,6 +163,7 @@ export class BackendService {
   // restart 在一个队列单元内直接调用内部 stop/start，避免公共方法二次入队造成自锁。
   private operationTail: Promise<void> = Promise.resolve()
   private startFlight: Promise<BackendStartResult> | null = null
+  private uncleanStop?: BackendStopResult
   private stopFlight: Promise<BackendStopResult> | null = null
   private restartFlight: Promise<BackendStartResult> | null = null
   private stopRequested = false
@@ -271,15 +273,6 @@ export class BackendService {
       const launch = useManagedSource
         ? { ...config, mode: 'managed' as const, repo: undefined, reuseManagedEnvironment: false }
         : config
-      if (env.AUTO_MAS_RESTORE_MANIFEST) {
-        const caps = JSON.parse(
-          fs.readFileSync(
-            join(launch.repo ?? join(config.appRoot, 'repo'), 'res', 'runtime-capabilities.json'),
-            'utf8'
-          )
-        )
-        if (caps?.operationPreConfigRestore !== 1) throw new Error('旧后端缺少配置前归档还原能力')
-      }
       return this.observeBackendStart(() => this.startBackendViaRuntime(launch, options, env))
     })
   }
@@ -490,8 +483,7 @@ export class BackendService {
       (operationEnv?.AUTO_MAS_START_REASON === 'update_restart' ||
         options?.startReason === 'update_restart' ||
         operationEnv?.AUTO_MAS_TIMED_RESUME_FROM ||
-        options?.timedResumeFrom ||
-        operationEnv?.AUTO_MAS_RESTORE_MANIFEST)
+        options?.timedResumeFrom)
     ) {
       // 自更新、离线复用或路径覆盖时，只认实际执行的 Runtime。
       const version = await readInstalledRuntimeVersion(runtimePath, config.appRoot)
@@ -905,6 +897,7 @@ export class BackendService {
 
   /** 记下监督句柄与后端地址，并在 Runtime 结束时清理状态。 */
   private adoptRuntimeHandle(handle: RuntimeSuperviseHandle, baseUrl: string): void {
+    this.uncleanStop = undefined
     this.runtimeHandle = handle
     this.runtimeBaseUrl = baseUrl
     this.startTime = new Date()
@@ -912,6 +905,14 @@ export class BackendService {
 
     const onFinished = (): void => {
       if (this.runtimeHandle !== handle) return
+      if (!this.stopRequested && !this.runtimeStopping) {
+        this.uncleanStop = {
+          success: false,
+          termination: 'unknown',
+          processExited: true,
+          error: '监督进程意外退出，未确认数据落盘',
+        }
+      }
       logger.info('Runtime 监督进程已结束，清理后端运行状态')
       this.clearRuntimeState(handle)
     }
@@ -1046,6 +1047,7 @@ export class BackendService {
     handle: RuntimeSuperviseHandle | null = this.runtimeHandle
   ): Promise<BackendStopResult> {
     if (!handle) {
+      if (this.uncleanStop) return this.uncleanStop
       logger.info('Runtime 链路未持有监督句柄，无需停止后端')
       return { success: true }
     }
@@ -1053,22 +1055,32 @@ export class BackendService {
     logger.info(`向 Runtime 发送 shutdown，Runtime PID: ${handle.pid}`)
     try {
       const outcome = await handle.shutdown({ timeoutMs: RUNTIME_SHUTDOWN_TIMEOUT_MS })
-      if (!outcome.success) {
-        logger.warn(`Runtime 关闭后端报告失败: ${outcome.code} ${outcome.result.message}`)
-      } else {
-        logger.info('Runtime 已确认后端关闭')
-      }
-      // completion 兑现即意味着 Runtime 已给出终态且进程已退出，进程树随之清理完毕。
       this.clearRuntimeState(handle)
+      const forced = outcome.warnings.some(w => w.code === 'BACKEND_FORCE_TERMINATED')
+      if (forced || !outcome.success || outcome.exitCode !== 0 || outcome.protocolErrors.length) {
+        const error = forced ? '后端被强制停止，未确认数据落盘' : '后端关闭失败，未确认数据落盘'
+        logger.warn(error)
+        return (this.uncleanStop = {
+          success: false,
+          processExited: true,
+          termination: forced ? 'forced' : 'failed',
+          error,
+        })
+      }
+      this.uncleanStop = undefined
+      logger.info('Runtime 已确认后端关闭')
       return { success: true }
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : String(error)
       if (this.hasRuntimeProcessExited(error)) {
         this.clearRuntimeState(handle)
-        // 关闭超时被客户端 kill、或 Runtime 没给终态就退出：进程本身已经不在了，
-        // 后端进程树随 Job Object 一并回收，对调用方而言后端已停止，不必再弹「无法安全退出」。
-        logger.warn(`Runtime 未给出关闭终态就已退出，按已停止处理: ${errorMsg}`)
-        return { success: true }
+        logger.warn('Runtime 已退出，未收到正常关闭终态')
+        return (this.uncleanStop = {
+          success: false,
+          processExited: true,
+          termination: 'unknown',
+          error: '未能确认后端正常退出和数据落盘',
+        })
       }
       logger.error(`Runtime 关闭后端失败: ${errorMsg}`)
       return { success: false, error: errorMsg }

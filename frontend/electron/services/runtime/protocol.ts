@@ -165,6 +165,8 @@ export type RuntimeResultStatus = RuntimeProgressStatus | RuntimeStateStatus
  * stdin 控制命令；调用方按契约只信 hello 宣告的能力，没宣告就不发对应命令。
  */
 export type OperationCommand =
+  | 'latest-backup'
+  | 'restore-backup'
   | 'discard-candidate'
   | 'verify-takeover'
   | 'backup-quiescent'
