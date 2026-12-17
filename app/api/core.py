@@ -284,6 +284,11 @@ class ChangeOwnerIn(BaseModel):
 
 class ChangeBeginIn(ChangeOwnerIn):
     policy: ChangePolicy
+    instanceId: str | None = None
+
+
+class ChangeAbortIn(ChangeOwnerIn):
+    leaseId: str | None = None
 
 
 @contextmanager
@@ -316,6 +321,8 @@ async def change_snapshot() -> dict[str, object]:
 @change_router.post("/begin", dependencies=[Depends(_require_change_control_token)])
 async def begin_change(body: ChangeBeginIn) -> dict[str, object]:
     with _change_conflicts():
+        if body.instanceId is not None and body.instanceId != ChangeGate.instance_id:
+            raise ChangeConflict("instance_changed", "后端已重新启动，请重新预检")
         ChangeGate.begin(body.ownerId, body.policy)
     return ChangeGate.snapshot()
 
@@ -328,9 +335,9 @@ async def stop_change(body: ChangeOwnerIn) -> dict[str, object]:
 
 
 @change_router.post("/abort", dependencies=[Depends(_require_change_control_token)])
-async def abort_change(body: ChangeOwnerIn) -> dict[str, object]:
+async def abort_change(body: ChangeAbortIn) -> dict[str, object]:
     with _change_conflicts():
-        ChangeGate.abort(body.ownerId)
+        await ChangeGate.abort_online(body.ownerId, body.leaseId)
     return ChangeGate.snapshot()
 
 
@@ -412,6 +419,11 @@ async def close(request: Request, body: CloseIn | None = None) -> OutBase:
     if body is not None and body.reason in ("restart", "update_restart"):
         await require_local_change_client(request)
         await _require_change_control_token(request)
+        # 桌面整包升级沿用 close，不改变普通关闭与既有调用方的请求模型。
+        lease_id = request.headers.get("X-Mas-Change-Lease")
+        if body.reason == "update_restart" and lease_id is not None:
+            with _change_conflicts():
+                ChangeGate.check_update_exit(lease_id)
     if (
         body is not None
         and body.reason == "update_restart"

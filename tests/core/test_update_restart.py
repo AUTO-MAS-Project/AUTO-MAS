@@ -505,3 +505,36 @@ async def test_snapshot_handoff_keeps_timed_admission(
     )
     await new_timer.timed_start()
     assert new_seen == [(str(uid), TaskTriggerReason.TIMED)]
+
+
+@pytest.mark.asyncio
+async def test_update_close_checks_same_lease_after_last_snapshot(
+    scheduler, monkeypatch, desktop_control_headers
+):
+    coordinator, _, _, teardown, app = _setup_coordinator(monkeypatch)
+    monkeypatch.setattr(core, "TaskManager", scheduler[0])
+    owner = {"ownerId": "operation:upgrade"}
+    begin = owner | {"policy": "wait", "instanceId": ChangeGate.instance_id}
+    path = "/api/core/change-drain"
+    async with _local_client(app, desktop_control_headers) as client:
+        stale = await client.post(path + "/begin", json=begin | {"instanceId": "old"})
+        assert stale.status_code == 409 and ChangeGate.active is None
+        lease = (await client.post(path + "/begin", json=begin)).json()["leaseId"]
+        assert (await client.post(path + "/abort", json=owner)).status_code == 200
+        renewed = (await client.post(path + "/begin", json=begin)).json()["leaseId"]
+        assert lease and renewed and lease != renewed
+        stale = await client.post(path + "/abort", json=owner | {"leaseId": lease})
+        assert stale.status_code == 409
+        for token, expected in ((lease, 409), (renewed, 200)):
+            reply = await client.post(
+                "/api/core/close",
+                headers={"X-Mas-Change-Lease": token},
+                json={"reason": "update_restart"},
+            )
+            assert reply.status_code == expected
+            if expected == 409:
+                teardown.assert_not_awaited()
+                assert coordinator.exit_reason is None
+        await coordinator._exit_task
+        teardown.assert_awaited_once()
+        assert coordinator.exit_reason == "update_restart"
