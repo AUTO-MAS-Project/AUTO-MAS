@@ -6,24 +6,20 @@ import secrets
 import sys
 from contextlib import AsyncExitStack
 from dataclasses import asdict
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import psutil
-from pydantic import BaseModel, TypeAdapter, ValidationError
+
+from app.config.fields.exposure import is_secret_field
+from app.models.notification import report_view
 
 from . import mirror
 from .errors import SessionUnavailable, SessionUnsupported
 from .games import GameReservations
 from .manager import SessionLease
-from .projection import (
-    EXCLUDED_NOTIFICATION_GROUPS,
-    RuntimePaths,
-    is_secret_field,
-    runtime_paths,
-    worker_fields,
-)
+from .projection import RuntimePaths, runtime_paths, worker_fields
 from .protocol import VERSION, Frame, check_terminal, encode, receive
 from .provider import WorkerHandle
 from .types import WorkerLaunchSpec
@@ -57,9 +53,13 @@ def sanitize_proxy_address(raw: str | None) -> str | None:
 
 def sanitize_config_entry(entry: "ConfigEntry") -> Frame:
     """导出只读配置快照并剥离所有加密、密钥、掩码及通知凭据字段。"""
-    payload = entry.model_dump(mode="json", context={"audience": "persist"})
-    for group in ("notify", *EXCLUDED_NOTIFICATION_GROUPS):
-        payload.pop(group, None)
+    payload = report_view.without_sources(
+        entry.model_dump(
+            mode="json",
+            context={"audience": "persist"},
+            exclude=set(report_view.SOURCE_GROUPS),
+        )
+    )
     for field_name, field_info in type(entry).model_fields.items():
         if is_secret_field(field_info):
             payload.pop(field_name, None)
@@ -77,13 +77,7 @@ def sanitize_config_entry(entry: "ConfigEntry") -> Frame:
 def sanitize_global_setting(setting: "GlobalConfig") -> Frame:
     """构建子执行器可用的只读全局设置快照，严格剥离全部凭据与通道密钥。"""
     payload = sanitize_config_entry(setting)
-    payload.pop("Notify_CustomWebhooks", None)
-    payload["Notify"] = {
-        "IfSendStatistic": bool(setting.Notify.IfSendStatistic),
-        "IfSendSixStar": bool(setting.Notify.IfSendSixStar),
-        "IfPushPlyer": bool(setting.Notify.IfPushPlyer),
-        "SendTaskResultTime": setting.Notify.SendTaskResultTime,
-    }
+    payload.update(report_view.global_view(setting))
     update = payload.get("Update")
     if isinstance(update, dict):
         update.pop("MirrorChyanCDK", None)
@@ -205,41 +199,16 @@ def collect_service_plugins(entry: "ScriptEntry") -> tuple[str | None, list[Fram
     return root_record.info.plugin_name, serialized
 
 
-_TOGGLE = TypeAdapter(bool)
-_NOTIFICATION_FLAGS: dict[str, TypeAdapter[Any]] = {
-    "enabled": _TOGGLE,
-    "if_send_statistic": _TOGGLE,
-    "if_send_drop_statistics": _TOGGLE,
-    "if_send_inventory": _TOGGLE,
-    "push_log_mode": TypeAdapter(Literal["关闭", "逐条", "汇总"]),
-}
-
-
-def _worker_report_flags(group: BaseModel) -> Frame:
-    """托管和账号只下发生成报告所需的开关与模式，渠道、地址和密钥留在宿主。"""
-    flags = {}
-    for name, value in worker_fields(
-        group, only=frozenset(_NOTIFICATION_FLAGS)
-    ).items():
-        try:
-            flags[name] = _NOTIFICATION_FLAGS[name].validate_python(value, strict=True)
-        except ValidationError:
-            # 同名但不符合报告字段类型的值（如任意地址）不跨进程传输。
-            continue
-    return flags
-
-
 def project_worker_script(entry: "ScriptEntry") -> Frame:
     """Only declared typed script groups cross bootstrap; accounts require a lease."""
     from app.config import ConfigGroup
 
     values = object.__getattribute__(entry, "__dict__")
     return {
-        name: _worker_report_flags(values[name])
-        if name == "notify"
-        else worker_fields(values[name])
+        name: worker_fields(values[name])
         for name in type(entry)._cfg_group_fields
-        if name not in ("ui", *EXCLUDED_NOTIFICATION_GROUPS)
+        if name != "ui"
+        and name not in report_view.SOURCE_GROUPS
         and isinstance(values.get(name), ConfigGroup)
     }
 
@@ -328,14 +297,18 @@ class RemoteL3Runner:
             plans = await self._referenced_plans(entry)
         except SessionUnsupported as error:
             return await self._failed_user_resource(uid, error)
-        payload = entry.model_dump(mode="json", context={"audience": "export"})
-        for group in EXCLUDED_NOTIFICATION_GROUPS:
-            payload.pop(group, None)
-        payload["notify"] = _worker_report_flags(entry.notify)
+        payload = report_view.without_sources(
+            entry.model_dump(
+                mode="json",
+                context={"audience": "export"},
+                exclude=set(report_view.SOURCE_GROUPS),
+            )
+        )
         self._user_paths[uid] = runtime_paths(entry, payload)
         return {
             "plans": plans,
             "snapshot": payload,
+            "report_policy": report_view.task_policy(entry),
             "statistics": bool(Notify.user_statistic_targets(entry)),
         }
 
@@ -753,7 +726,7 @@ class RemoteL3Runner:
         )
         request: Frame = {
             "game": game,
-            "global_statistics": Config.setting.Notify.IfSendStatistic,
+            "global_statistics": report_view.global_statistics_enabled(Config.setting),
             "type": "run",
             "plans": await self._referenced_plans(self.entry),
             "module": module,
@@ -778,6 +751,7 @@ class RemoteL3Runner:
                 ),
             },
             "config": project_worker_script(self.entry),
+            "report_policy": report_view.task_policy(self.entry),
         }
         self._script_paths = runtime_paths(self.entry, request["config"])
         process = await lease.spawn_worker(spec)

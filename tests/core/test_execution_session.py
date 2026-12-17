@@ -482,8 +482,12 @@ from app.task.mode_worker import AutoProxyWorker
 from app.task.user_expander import UserExpander
 
 
+class Reports(UserEntry.Notify):
+    if_send_six_star: bool = False
+
+
 class SyntheticUserConfig(UserEntry):
-    pass
+    notify: Reports = Field(default_factory=Reports)
 
 
 class SyntheticScriptConfig(ScriptEntry):
@@ -491,11 +495,14 @@ class SyntheticScriptConfig(ScriptEntry):
         RootPath: str = ""
 
     Info: ExtraInfo = Field(default_factory=ExtraInfo)
+    notify: Reports = Field(default_factory=Reports)
     users: ConfigCollection[SyntheticUserConfig] = collection(SyntheticUserConfig)
 
 
 class SyntheticWorker(AutoProxyWorker):
     async def check(self) -> str | None:
+        assert self.user_config.notify.if_send_six_star
+        assert self.user_config.notify.to_address == ""
         exe = Path(self.expander.script_config.Info.RootPath) / "synthetic_app.exe"
         if not exe.exists():
             return f"缺少可执行文件：{exe.name}"
@@ -507,6 +514,8 @@ class SyntheticWorker(AutoProxyWorker):
 
 class SyntheticExpander(UserExpander):
     async def check(self) -> str | None:
+        assert self.script_config.notify.if_send_six_star
+        assert self.script_config.notify.to_address == ""
         if not self.script_config.Info.RootPath:
             return "未配置安装目录"
         return None
@@ -597,6 +606,11 @@ class PLUGIN(ScriptAdapterPlugin):
         payload = (
             {"Info": {"RootPath": str(tmp_path / "game")}} if stage == "user" else {}
         )
+        policy_source = {
+            "if_send_six_star": True,
+            "to_address": "channel@example.invalid",
+        }
+        payload["notify"] = policy_source
         entry = PLUGIN.decl.script_type.build(uid=uuid4(), payload=payload)
         await entry.activate()
         monkeypatch.setattr(Config, "ScriptConfig", {str(entry.uid): entry})
@@ -614,7 +628,9 @@ class PLUGIN(ScriptAdapterPlugin):
         )
         await task.scripts.commit()
         script = task.scripts[sid]
-        account = entry.users.add(PLUGIN.decl.user_type)
+        account = entry.users.add(
+            PLUGIN.decl.user_type, payload={"notify": policy_source}
+        )
         disabled = entry.users.add(
             PLUGIN.decl.user_type, payload={"info": {"enabled": False}}
         )

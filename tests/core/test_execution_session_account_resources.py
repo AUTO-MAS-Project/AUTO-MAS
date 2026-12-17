@@ -352,16 +352,25 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
     import json
 
     from app.execution_session.remote_runner import project_worker_script
+    from app.models.notification import report_view
 
     class Reports(UserEntry.Notify):
         if_send_statistic: bool = False
         if_send_drop_statistics: bool = True
         if_send_inventory: bool = False
+        if_send_six_star: bool = False
         push_log_mode: Literal["关闭", "逐条", "汇总"] = "汇总"
 
     class ReportUser(UserEntry):
         notify: Reports = Field(default_factory=Reports)
         Notify_CustomWebhooks: ConfigCollection[Webhook] = collection(Webhook)
+
+        @model_serializer(mode="wrap")
+        def _serialize(self, handler, info):
+            raw = super()._serialize(handler, info)
+            if "notify" in raw:
+                raw["delivery_copy"] = raw["notify"]
+            return raw
 
     class ReportScript(ScriptEntry):
         class OldNotify(ConfigGroup):
@@ -378,6 +387,7 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
         config.notify.enabled = True
         config.notify.if_send_drop_statistics = False
         config.notify.if_send_inventory = True
+        config.notify.if_send_six_star = True
         config.notify.push_log_mode = "关闭"
         config.notify.to_address = "channel-private@example.invalid"
         config.notify.server_chan_key = "channel-private"
@@ -389,39 +399,53 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
         )
         await hooks.commit()
 
-    uid = str(first.uid)
-    if as_group:
-        row = (await runner.dispatch("try_group", {"uids": [uid]}))[uid]
-    else:
-        row = await runner.dispatch("try_user", {"uid": uid})
-    try:
-        for config, payload in (
-            (entry, project_worker_script(entry)),
-            (account, row["snapshot"]),
-        ):
-            assert payload["notify"] == {
-                "enabled": True,
-                "if_send_statistic": False,
-                "if_send_drop_statistics": False,
-                "if_send_inventory": True,
-                "push_log_mode": "关闭",
-            }
-            assert {"Notify", "custom_webhooks", "Notify_CustomWebhooks"}.isdisjoint(
-                payload
+    expected = {
+        "enabled": True,
+        "if_send_statistic": False,
+        "if_send_drop_statistics": False,
+        "if_send_inventory": True,
+        "if_send_six_star": True,
+        "push_log_mode": "关闭",
+    }
+
+    class ReportsBridge(Loopback):
+        async def call(self, method, **data):
+            result = await super().call(method, **data)
+            if method in ("try_group", "try_user"):
+                row = result[str(first.uid)] if method == "try_group" else result
+                assert report_view.SOURCE_GROUPS.isdisjoint(row["snapshot"])
+                assert row["report_policy"] == expected
+                assert "channel-private" not in json.dumps(row)
+            return result
+
+    config = project_worker_script(entry)
+    assert report_view.SOURCE_GROUPS.isdisjoint(config)
+    assert "channel-private" not in json.dumps(config)
+    accounts = Accounts(ReportsBridge(runner), ReportUser)
+    async with accounts.group((first,)) if as_group else accounts.open(first) as leased:
+        mounted = leased[first.info.user_id] if as_group else leased
+        assert mounted.notify.if_send_drop_statistics is False
+        assert mounted.notify.if_send_inventory and mounted.notify.if_send_six_star
+        assert mounted.notify.push_log_mode == "关闭"
+        assert not mounted.notify.to_address and not mounted.notify.server_chan_key
+        with pytest.raises(SessionUnavailable):
+            await runner.dispatch(
+                "patch_user",
+                {
+                    "uid": str(first.uid),
+                    "patch": {"notify": {"if_send_inventory": False}},
+                },
             )
-            assert "channel-private" not in json.dumps(payload)
-            mounted = type(config).build(uid=config.uid, payload=payload)
-            await mounted.activate()
-            assert mounted.notify.if_send_drop_statistics is False
-            assert mounted.notify.if_send_inventory is True
-            assert mounted.notify.push_log_mode == "关闭"
-    finally:
-        await runner.dispatch("release_user", {"uid": uid})
+    assert account.notify.if_send_inventory
 
 
 class ProjectionScript(LeaseScript):
     class UnsafeReports(ConfigGroup):
         enabled: bool = False
+        if_send_six_star: Annotated[bool, ui(secret=True)] = True
+        if_send_drop_statistics: Annotated[
+            bool, ui(visibility=lambda _: UiVisibility.MASKED)
+        ] = True
         if_send_inventory: str = "account-B-only"
         push_log_mode: str = "https://example.invalid/account-B-only"
 
@@ -484,7 +508,8 @@ async def test_startup_projection_only_exposes_account_after_lease(
     await runner._run_worker(lease, "projection", launch, None)
     request = drive.await_args.args[1]
     startup = request["config"]
-    assert startup["notify"] == {"enabled": False}
+    assert "notify" not in startup
+    assert request["report_policy"] == {"enabled": False}
     assert {"UserData", "users"}.isdisjoint(startup)
     assert startup["options"] == {"path": "local-settings.json", "retries": [1, 2]}
     serialized = json.dumps(request)

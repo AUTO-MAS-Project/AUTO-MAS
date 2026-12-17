@@ -5,12 +5,14 @@ from decimal import Decimal
 from enum import Enum
 from pathlib import PurePath
 from types import UnionType
-from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin
+from typing import TYPE_CHECKING, Literal, Union, get_args, get_origin
 from uuid import UUID
 
 from pydantic import BaseModel, SecretBytes, SecretStr
-from pydantic.fields import FieldInfo
 from pydantic_core import to_jsonable_python
+
+from app.config.fields.exposure import can_project_field
+from app.models.notification import report_view
 
 from .errors import SessionUnavailable
 from .protocol import Frame
@@ -18,35 +20,8 @@ from .protocol import Frame
 if TYPE_CHECKING:
     from app.models.config import ScriptEntry, UserEntry
 
-EXCLUDED_NOTIFICATION_GROUPS = ("Notify", "custom_webhooks", "Notify_CustomWebhooks")
 _UNPROJECTABLE = object()
 type RuntimePaths = frozenset[tuple[str, str]]
-
-
-def _is_secret_type(annotation: object) -> bool:
-    if isinstance(annotation, type) and issubclass(
-        annotation, (SecretStr, SecretBytes)
-    ):
-        return True
-    return any(_is_secret_type(arg) for arg in get_args(annotation))
-
-
-def is_secret_field(field_info: object) -> bool:
-    from app.config.fields import (
-        UiHintMarker,
-        UiVisibility,
-        is_encrypted_model_field,
-    )
-
-    if is_encrypted_model_field(field_info):
-        return True
-    if _is_secret_type(getattr(field_info, "annotation", None)):
-        return True
-    return any(
-        isinstance(meta, UiHintMarker)
-        and (meta.secret or meta.visibility == UiVisibility.MASKED)
-        for meta in getattr(field_info, "metadata", ())
-    )
 
 
 def _worker_value(value, *, complete: bool = False):
@@ -89,40 +64,11 @@ def runtime_value(value):
     return result
 
 
-def _has_opaque_type(annotation) -> bool:
-    return (
-        annotation is Any
-        or annotation is object
-        or (annotation in (dict, list, tuple, set, frozenset))
-        or (
-            get_origin(annotation) is not None
-            and any(_has_opaque_type(arg) for arg in get_args(annotation))
-        )
-    )
-
-
-def _projectable(field: FieldInfo) -> bool:
-    from app.config.fields import is_reactive_model_field
-
-    return not (
-        field.exclude
-        or _has_opaque_type(field.annotation)
-        or is_secret_field(field)
-        or is_reactive_model_field(field)
-    )
-
-
-def worker_fields(
-    model: BaseModel, *, only: frozenset[str] | None = None, complete: bool = False
-) -> Frame:
+def worker_fields(model: BaseModel, *, complete: bool = False) -> Frame:
     payload = {}
     values = object.__getattribute__(model, "__dict__")
     for name, field in type(model).model_fields.items():
-        if (
-            name not in values
-            or (only is not None and name not in only)
-            or not _projectable(field)
-        ):
+        if name not in values or not can_project_field(field):
             continue
         value = _worker_value(values[name], complete=complete)
         if value is not _UNPROJECTABLE:
@@ -151,7 +97,7 @@ def _round_trips(annotation, metadata=(), parents=()) -> bool:
             return False
         if issubclass(base, BaseModel):
             return base.model_config.get("extra") != "allow" and all(
-                _projectable(field)
+                can_project_field(field)
                 and not field.frozen
                 and _round_trips(field.annotation, field.metadata, parents)
                 for field in base.model_fields.values()
@@ -207,8 +153,9 @@ def runtime_paths(
         projected = payload.get(group)
         if (
             not isinstance(projected, dict)
-            or group in ("ui", "notify", *EXCLUDED_NOTIFICATION_GROUPS)
-            or not _projectable(type(entry).model_fields[group])
+            or group == "ui"
+            or group in report_view.SOURCE_GROUPS
+            or not can_project_field(type(entry).model_fields[group])
         ):
             continue
         model = entry.__dict__[group]
@@ -217,7 +164,7 @@ def runtime_paths(
                 name in projected
                 and (group, name) not in aliases
                 and _task_owns_field(entry, group, name)
-                and _projectable(field)
+                and can_project_field(field)
                 and not field.frozen
                 and _round_trips(field.annotation, field.metadata)
                 and entry._ui_visibility(group, name) != UiVisibility.MASKED

@@ -115,6 +115,7 @@ async def execute(request: Frame, bridge: Bridge) -> None:
     from app.models.config import GlobalConfig, ScriptEntry
     from app.models.config.game import GameEntry
     from app.models.config.plan import PlanEntry
+    from app.models.notification.report_view import mount_task_policy
     from app.plugin.services import ServiceRegistry
     from app.task.game import acquire_configured_device
     from app.utils.common.process.scope import TaskProcessScope, current_process_scope
@@ -211,7 +212,7 @@ async def execute(request: Frame, bridge: Bridge) -> None:
         await config.ScriptConfig.commit()
         entry = decl.script_type.build(
             uid=tree["info"]["script_id"],
-            payload=request["config"],
+            payload=mount_task_policy(request["config"], request.get("report_policy")),
             parent=config.ScriptConfig,
         )
         await entry.activate()

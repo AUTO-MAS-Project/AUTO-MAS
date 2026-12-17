@@ -433,13 +433,16 @@ class Accounts:
         mounted = False
         try:
             from app.config.core.collection import CollectionOrderItem
+            from app.models.notification.report_view import mount_task_policy
 
             await mount_plans(result["plans"], self.plan_type)
             if result["statistics"]:
                 self.bridge.statistics.add(user.info.user_id)
             entry = self.user_type.build(
                 uid=user.info.user_id,
-                payload=result["snapshot"],
+                payload=mount_task_policy(
+                    result["snapshot"], result.get("report_policy")
+                ),
                 parent=users,
             )
             await entry.activate()

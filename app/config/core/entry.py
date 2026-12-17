@@ -1079,22 +1079,34 @@ class ConfigEntry(ConfigNode):
         ``mode=python`` 与 audience 正交：仍导出各组，不做 UI 裁剪（由 Group 侧处理）。
         """
         _ = handler
+        groups = self._cfg_group_fields
+        collections = self._cfg_collection_fields
+        # 这里自行构建文档，不调用 handler(self)。先响应整组 exclude，防止包裹
+        # 本序列化器的专项在改名或复制一组时把调用者已排除的组重新带入输出。
+        excluded = info.exclude
+        if isinstance(excluded, dict):
+            excluded = {
+                key for key, value in excluded.items() if value is True or value is ...
+            }
+        if excluded:
+            groups = tuple(name for name in groups if name not in excluded)
+            collections = tuple(name for name in collections if name not in excluded)
         dump_mode = info.mode if info.mode in ("json", "python") else "json"
         if dump_mode == "python":
             # 内部代理：各组 / 嵌套 Collection 原样 python dump，不套 audience
             out_py: dict[str, Any] = {}
-            for gname in self._cfg_group_fields:
+            for gname in groups:
                 out_py[gname] = cast(ConfigGroup, self.__dict__[gname]).model_dump(
                     mode="python"
                 )
-            for cname in self._cfg_collection_fields:
+            for cname in collections:
                 out_py[cname] = cast(
                     ConfigCollection[ConfigNode], self.__dict__[cname]
                 ).model_dump(mode="python")
             return out_py
         ctx = ExportContext.from_dump(info.context)
         out: dict[str, Any] = {}
-        for gname in self._cfg_group_fields:
+        for gname in groups:
             if gname == "ui" and ctx.audience != "api":
                 continue
             if (
@@ -1107,7 +1119,7 @@ class ConfigEntry(ConfigNode):
             )
             if ctx.audience != "api" or values:
                 out[gname] = values
-        for cname in self._cfg_collection_fields:
+        for cname in collections:
             out[cname] = cast(
                 ConfigCollection[ConfigNode], self.__dict__[cname]
             ).model_dump(mode=dump_mode, context=ctx)
