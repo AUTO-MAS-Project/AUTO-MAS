@@ -1,5 +1,25 @@
 {
   "zh-CN": {
+    "rdpStatus": {
+      "title": "本地 RDP 状态",
+      "description": "只读检查 Windows 的 RDP 登记、服务和监听，不检测版本兼容性或连接能力。",
+      "owner": {
+        "windows": "Windows 原生登记",
+        "external": "通过（由其他应用接管）",
+        "unknown": "未确认 RDP 归属"
+      },
+      "service": { "running": "服务正在运行", "stopped": "服务未运行", "unknown": "服务状态未知" },
+      "listener": {
+        "listening": "正在监听",
+        "not-listening": "未检测到监听",
+        "unknown": "监听状态未知"
+      },
+      "check": "重新检测",
+      "restore": "还原 RDP",
+      "managedElsewhere": "RDP 由其他软件接管，AUTO-MAS 无法替它还原。",
+      "readOnly": "当前版本只提供状态检测，不修改或还原 Windows RDP 设置。",
+      "failed": "未能获取 RDP 状态，请重新检测。"
+    },
     "title": "桌面分身",
     "queueLaunchLocation": "启动位置",
     "firstLoginHint": "首次连接桌面分身，请输入当前 Windows 账户密码，或选择无密码连接。",
@@ -180,6 +200,30 @@
     }
   },
   "en-US": {
+    "rdpStatus": {
+      "title": "Local RDP status",
+      "description": "Reads the Windows RDP registration, service, and listener. This does not verify compatibility or connectivity.",
+      "owner": {
+        "windows": "Windows registration",
+        "external": "Passed (managed by another app)",
+        "unknown": "Ownership unknown"
+      },
+      "service": {
+        "running": "Service running",
+        "stopped": "Service stopped",
+        "unknown": "Service status unknown"
+      },
+      "listener": {
+        "listening": "Listening",
+        "not-listening": "No listener detected",
+        "unknown": "Listener status unknown"
+      },
+      "check": "Check again",
+      "restore": "Restore RDP",
+      "managedElsewhere": "Another app manages RDP. AUTO-MAS cannot restore its settings.",
+      "readOnly": "This build only reports status. It does not change or restore Windows RDP settings.",
+      "failed": "Could not read RDP status. Please check again."
+    },
     "title": "Desktop Session",
     "queueLaunchLocation": "Launch location",
     "firstLoginHint": "For your first connection, enter your Windows account password or choose to connect without a password.",
@@ -360,6 +404,30 @@
     }
   },
   "ja-JP": {
+    "rdpStatus": {
+      "title": "ローカル RDP の状態",
+      "description": "Windows の RDP 登録、サービス、リスナーを読み取ります。互換性や接続可否は確認しません。",
+      "owner": {
+        "windows": "Windows の登録",
+        "external": "合格（他のアプリが管理）",
+        "unknown": "管理元を確認できません"
+      },
+      "service": {
+        "running": "サービス実行中",
+        "stopped": "サービス停止中",
+        "unknown": "サービスの状態は不明"
+      },
+      "listener": {
+        "listening": "待機中",
+        "not-listening": "リスナー未検出",
+        "unknown": "リスナーの状態は不明"
+      },
+      "check": "再確認",
+      "restore": "RDP を元に戻す",
+      "managedElsewhere": "他のアプリが RDP を管理しているため、AUTO-MAS では元に戻せません。",
+      "readOnly": "このバージョンは状態の確認専用です。Windows の RDP 設定は変更・復元しません。",
+      "failed": "RDP の状態を取得できませんでした。再確認してください。"
+    },
     "title": "デスクトップセッション",
     "queueLaunchLocation": "起動先",
     "firstLoginHint": "初回は現在の Windows アカウントのパスワードを入力するか、パスワードなしで接続してください。",

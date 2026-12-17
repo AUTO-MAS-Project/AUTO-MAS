@@ -1,5 +1,6 @@
 """桌面分身主进程与执行器之间的本机控制接口。"""
 
+import asyncio
 import sys
 from typing import Literal
 from uuid import UUID
@@ -15,6 +16,7 @@ from app.core.desktop_session.lifecycle import (
     authenticated,
 )
 from app.plugin.base.script import DesktopSessionReason
+from app.utils.windows.rdp_status import RdpStatus, read_rdp_status
 
 
 class QueueSelection(BaseModel):
@@ -95,6 +97,12 @@ def authorize(request: Request) -> None:
         or not authenticated(request.headers.get(CONTROL_HEADER))
     ):
         raise HTTPException(status_code=403)
+
+
+@router.get("/rdp-status", response_model=RdpStatus)
+async def rdp_status(request: Request) -> RdpStatus:
+    authorize(request)
+    return await asyncio.to_thread(read_rdp_status)
 
 
 @router.post("/describe", response_model=RuntimeDescriptionOut)

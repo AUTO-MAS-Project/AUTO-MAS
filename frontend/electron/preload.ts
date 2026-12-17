@@ -378,6 +378,7 @@ const electronAPI = {
   // API 端点获取
   getApiEndpoint: (key: string) => ipcRenderer.invoke('get-api-endpoint', key),
   desktopSessionSupported: () => ipcRenderer.invoke('desktop-session:supported'),
+  desktopReadRdpStatus: () => ipcRenderer.invoke('desktop-session:rdp-status'),
   desktopSessionOpen: (input: import('./services/desktopSessionProtocol').DesktopSessionRequest) =>
     ipcRenderer.invoke('desktop-session:open', input),
   desktopSessionConnectForTask: (
