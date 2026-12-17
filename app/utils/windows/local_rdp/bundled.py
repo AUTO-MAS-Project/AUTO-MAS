@@ -359,9 +359,7 @@ def _set_registry(key: str, name: str, value: int) -> None:
 
 def apply_registry(transaction_id: UUID, snapshot: dict) -> None:
     for key, name, _ in snapshot["registry"]:
-        if key == inventory.POLICY and name == "fDenyTSConnections":
-            continue
-        if key == inventory.POLICY and name == "fSingleSessionPerUser":
+        if (key, name) not in inventory.SETTINGS:
             continue
         _set_registry(key, name, inventory.SETTINGS[(key, name)])
     if snapshot.get("policySingleSessionPresent"):
@@ -381,9 +379,16 @@ def verify_loaded(pid: int, dll: Path) -> None:
 
 def _stop_running_dependent(name: str) -> None:
     with system._service(scm.SERVICE_STOP | scm.SERVICE_QUERY_STATUS, name) as handle:
-        if scm.QueryServiceStatus(handle)[1] != scm.SERVICE_STOPPED:
-            scm.ControlService(handle, scm.SERVICE_CONTROL_STOP)
-            _wait(handle, scm.SERVICE_STOPPED)
+        state = scm.QueryServiceStatus(handle)[1]
+        if state == scm.SERVICE_STOPPED:
+            return
+        if state != scm.SERVICE_STOP_PENDING:
+            try:
+                scm.ControlService(handle, scm.SERVICE_CONTROL_STOP)
+            except pywintypes.error as error:
+                if error.winerror != 1062:
+                    raise
+        _wait(handle, scm.SERVICE_STOPPED)
 
 
 def _ensure_dependent_running(name: str) -> None:
@@ -411,7 +416,11 @@ def restart_service(work, *, start_after: bool) -> list[str]:
         if state == scm.SERVICE_RUNNING:
             for name in dependents:
                 _stop_running_dependent(name)
-            scm.ControlService(service, scm.SERVICE_CONTROL_STOP)
+            try:
+                scm.ControlService(service, scm.SERVICE_CONTROL_STOP)
+            except pywintypes.error as error:
+                if error.winerror != 1062:
+                    raise
             _wait(service, scm.SERVICE_STOPPED)
         elif state == scm.SERVICE_STOP_PENDING:
             _wait(service, scm.SERVICE_STOPPED)

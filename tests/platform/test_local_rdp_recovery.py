@@ -703,3 +703,37 @@ def test_restart_service_stops_and_restores_dependents_first(monkeypatch):
         "UmRdpService": scm.SERVICE_RUNNING,
     }
 
+
+def test_apply_registry_skips_non_setting_snapshot_rows(monkeypatch):
+    from pathlib import Path
+
+    from app.utils.windows.local_rdp import bundled, snapshot
+
+    calls = []
+    written = []
+    monkeypatch.setattr(
+        bundled,
+        "_set_registry",
+        lambda key, name, value: calls.append((key, name, value)),
+    )
+    monkeypatch.setattr(bundled, "write_service_dll", written.append)
+    monkeypatch.setattr(bundled, "deployed_dll", lambda transaction: Path("dll"))
+    bundled.apply_registry(
+        uuid4(),
+        {
+            "registry": [
+                [snapshot.POLICY, "fDenyTSConnections", None],
+                [snapshot.POLICY, "fSingleSessionPerUser", (1, 4)],
+                [bundled.system.TERM_SERVER, "fDenyTSConnections", (1, 4)],
+                [bundled.system.TERM_SERVER, "fSingleSessionPerUser", (1, 4)],
+                [bundled.system.SERVICE_PARAMETERS, "ServiceDll", ("x", 2)],
+            ],
+            "policySingleSessionPresent": True,
+        },
+    )
+    assert calls == [
+        (bundled.system.TERM_SERVER, "fDenyTSConnections", 0),
+        (bundled.system.TERM_SERVER, "fSingleSessionPerUser", 1),
+        (snapshot.POLICY, "fSingleSessionPerUser", 1),
+    ]
+    assert written == [Path("dll")]

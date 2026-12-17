@@ -816,11 +816,21 @@ def _restore_bundled(
                         winreg.SetValueEx(handle, name, 0, original[1], original[0])
 
         def stop() -> None:
-            if service_state() != scm.SERVICE_STOPPED:
+            state = service_state()
+            if state != scm.SERVICE_STOPPED:
                 for name in snapshot.service_dependents:
                     _stop_service(name)
-                scm.ControlService(service, scm.SERVICE_CONTROL_STOP)
-                _wait(service, scm.SERVICE_STOPPED)
+                state = service_state()
+                if state == scm.SERVICE_STOP_PENDING:
+                    _wait(service, scm.SERVICE_STOPPED)
+                    return
+                if state != scm.SERVICE_STOPPED:
+                    try:
+                        scm.ControlService(service, scm.SERVICE_CONTROL_STOP)
+                    except pywintypes.error as error:
+                        if error.winerror != 1062:
+                            raise
+                    _wait(service, scm.SERVICE_STOPPED)
 
         def start() -> None:
             if service_state() != scm.SERVICE_START_PENDING:
@@ -899,9 +909,16 @@ def _service_running(name: str) -> bool:
 
 def _stop_service(name: str) -> None:
     with system._service(scm.SERVICE_STOP | scm.SERVICE_QUERY_STATUS, name) as handle:
-        if scm.QueryServiceStatus(handle)[1] != scm.SERVICE_STOPPED:
-            scm.ControlService(handle, scm.SERVICE_CONTROL_STOP)
-            _wait(handle, scm.SERVICE_STOPPED)
+        state = scm.QueryServiceStatus(handle)[1]
+        if state == scm.SERVICE_STOPPED:
+            return
+        if state != scm.SERVICE_STOP_PENDING:
+            try:
+                scm.ControlService(handle, scm.SERVICE_CONTROL_STOP)
+            except pywintypes.error as error:
+                if error.winerror != 1062:
+                    raise
+        _wait(handle, scm.SERVICE_STOPPED)
 
 
 def _start_service(name: str) -> None:
