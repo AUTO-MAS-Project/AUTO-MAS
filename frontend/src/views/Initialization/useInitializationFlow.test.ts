@@ -67,6 +67,35 @@ afterEach(() => {
 })
 
 describe('managed recovery routing', () => {
+  it('下载完成时依赖步骤仍在处理，直到收到步骤完成事件', async () => {
+    await initialize()
+    const state = () => flow.launchSteps.value.find(step => step.key === 'dependency')?.state
+    receive({
+      stage: 'dependency',
+      runtimeStage: 'candidate.solve',
+      item: 'python.tar.gz',
+      status: 'running',
+      progress: 100,
+      message: '正在下载受管 Python',
+    })
+    expect(state()).toBe('current')
+    receive({
+      stage: 'dependency',
+      status: 'running',
+      progress: 0,
+      message: '正在联合检查插件依赖',
+    })
+    expect(state()).toBe('current')
+    receive({ stage: 'dependency', status: 'completed', progress: 100 })
+    expect(state()).toBe('done')
+  })
+
+  it('未传步骤状态的旧安装器仍可通过百分比完成步骤', async () => {
+    await initialize()
+    receive({ stage: 'dependency', progress: 100 })
+    expect(flow.launchSteps.value.find(step => step.key === 'dependency')?.state).toBe('done')
+  })
+
   it('按操作号确认初始化窗口收到的方案，回复后移除待确认状态', async () => {
     window.electronAPI.respondStartupPlan = vi.fn().mockResolvedValue(undefined)
     await initialize()

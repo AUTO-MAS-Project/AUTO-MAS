@@ -122,11 +122,6 @@ def _build_parser() -> argparse.ArgumentParser:
         action="append",
         help="用户明确选择的卸载项（插件 ID 或包名），可重复传入",
     )
-    parser.add_argument(
-        "--migration-selection",
-        choices=("referenced", "all"),
-        help="跨版本补装筛选方式（默认 referenced）",
-    )
     parser.add_argument("--locale", help="展示文案语言（默认 zh-CN）")
     return parser
 
@@ -152,7 +147,6 @@ def main(argv: list[str] | None = None) -> int:
                 operationKind=args.operation_kind,
                 operationId=args.operation_id,
                 sources=args.source,
-                migrationSelection=args.migration_selection,
                 locale=args.locale,
             )
         )

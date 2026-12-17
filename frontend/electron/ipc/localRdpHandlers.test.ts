@@ -228,3 +228,45 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
     )
   }
 )
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  '关闭或重启前等待已受理系统操作结算，期间仍可查询等待状态',
+  async () => {
+    let resolveUnlock!: (response: Response) => void
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>(resolve => {
+            resolveUnlock = resolve
+          })
+      )
+    )
+    const service = registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+    const invoke = handle.mock.calls[0][1]
+    const waitIdle = handle.mock.calls.find(call => call[0] === 'local-rdp:wait-idle')?.[1]
+    expect(waitIdle).toBeDefined()
+    const unlock = invoke({}, 'unlock')
+    const waiting = service.waitForSystemOperations()
+    let idleHandlerDone = false
+    const idleHandler = Promise.resolve(waitIdle({})).then(() => {
+      idleHandlerDone = true
+    })
+    let settled = false
+    void waiting.then(() => {
+      settled = true
+    })
+    await Promise.resolve()
+    expect(service.pendingSystemOperations).toBe(true)
+    expect(settled).toBe(false)
+    expect(idleHandlerDone).toBe(false)
+    resolveUnlock(Response.json({ state: 'completed' }))
+    await expect(unlock).resolves.toEqual({ state: 'completed' })
+    await waiting
+    await idleHandler
+    expect(settled).toBe(true)
+    expect(idleHandlerDone).toBe(true)
+    expect(service.pendingSystemOperations).toBe(false)
+    await service.waitForSystemOperations()
+  }
+)

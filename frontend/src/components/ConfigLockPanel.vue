@@ -1,5 +1,5 @@
 <template>
-  <div :class="contentClass" :inert="configLocked || disabled">
+  <div :class="contentClass" :inert="configLocked || disabled || saving" :aria-busy="saving">
     <ConfigProvider :component-disabled="configLocked || disabled">
       <a-alert
         v-if="configLocked"
@@ -28,6 +28,7 @@ const props = withDefaults(
     userId?: string
     contentClass: string
     disabled?: boolean
+    saving?: boolean
     gameBinding?: 'auto' | 'none'
   }>(),
   { gameBinding: 'auto', userId: undefined }

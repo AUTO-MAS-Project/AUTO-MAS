@@ -53,7 +53,7 @@ def runtime_command(app, root, command, discard=False):
 
 
 @pytest.mark.parametrize("late_write", [False, True])
-def test_runtime_restores_committed_online_batch(tmp_path, late_write):
+def test_full_upgrade_restores_early_writes(tmp_path, late_write):
     app = tmp_path / "runtime-root"
     root = tmp_path / "user-root"
     manifest = app / "runtime-state/operations/active.json"
@@ -171,10 +171,20 @@ assert ShutdownCoordinator.exit_reason == "update_restart"
     assert result["verifiedAtStop"] == ("rebacked_up" if late_write else "reused")
     assert result["completedAt"] == online["completedAt"]
     record.update(backup=result, stage="rolling_back")
+    # 无写入时不还原。插件发现可能在迁移前改写注册表，必须能恢复这些早期写入。
+    untouched = run("recover")
+    assert untouched["recoveryResult"] == "retained_current"
+    assert untouched["dataRestored"] is False
+    registry = root / "config/plugin_registry.yaml"
+    registry.write_text("plugins: []")
+    assert run("recover")["dataRestored"] is True
+    assert not registry.exists()
     frontend.write_text("damaged")
     (root / "history/partial-migration").touch()
     db.write_bytes(b"damaged")
-    assert run("recover")["recoveryResult"] == "retained_new_sdk_restored_data"
+    restored = run("recover")
+    assert restored["recoveryResult"] == "retained_new_sdk_restored_data"
+    assert restored["dataRestored"] is True
     assert not (root / "history/partial-migration").exists()
     with closing(sqlite3.connect(db)) as conn:
         rows = [r[0] for r in conn.execute("SELECT value FROM events ORDER BY rowid")]

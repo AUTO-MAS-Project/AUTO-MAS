@@ -1,0 +1,6 @@
+import { bootstrapMcpStatus, disposeMcpStatus } from '@/composables/useMcpApi'
+
+    registerResidentResource('mcp-status', {
+      bootstrap: bootstrapMcpStatus,
+      dispose: disposeMcpStatus,
+    })

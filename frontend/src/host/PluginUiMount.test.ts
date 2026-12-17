@@ -283,7 +283,8 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       const pending = oldGuard()
       await vi.waitFor(() => expect(hanging).toHaveBeenCalledOnce())
       mount.value = { ...mount.value, revision: 'rev2' }
-      await expect(pending).resolves.toBe(true)
+      // 重挂载终止旧守卫，不能将尚未收齐的编辑当作已就绪。
+      await expect(pending).resolves.toBe(false)
       expect(hooks.has(oldGuard)).toBe(false)
       expect(fetch.mock.lastCall?.[1]?.signal?.aborted).toBe(true)
       await vi.waitFor(() => expect(getPanel()?.mount.revision).toBe('rev2'))
@@ -306,18 +307,27 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     expect(hooks.size).toBe(0)
   })
 
-  it('单个守卫抛错、拒绝或超时均放行，并清除定时器', async () => {
+  it('单个守卫抛错、拒绝或超时均阻止离开，并清除定时器', async () => {
     const { hooks, registerBeforeLeave } = leaveHooks()
-    const { view, getPanel } = mountWheel({ registerBeforeLeave })
+    const { view, getPanel, editor } = mountWheel({ registerBeforeLeave })
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       await vi.waitFor(() => expect(getPanel()).not.toBeNull())
       vi.useFakeTimers()
       const register = getPanel()!.registerBeforeLeave!
-      register(() => {
+      const cancel = register(() => false)
+      await expect([...hooks][0]!()).resolves.toBe(false)
+      expect(editor.value.notify).not.toHaveBeenCalled()
+      cancel()
+      const offSync = register(() => {
         throw new Error('sync')
       })
-      register(() => Promise.reject(new Error('async')))
+      await expect([...hooks][0]!()).resolves.toBe(false)
+      expect(editor.value.notify).toHaveBeenCalledWith('error', 'core.plugins.editorGuardFailed')
+      offSync()
+      const offAsync = register(() => Promise.reject(new Error('async')))
+      await expect([...hooks][0]!()).resolves.toBe(false)
+      offAsync()
       const hanging = vi.fn(() => deferred<boolean>().promise)
       register(hanging)
       const run = [...hooks][0]!()
@@ -327,8 +337,13 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       await vi.advanceTimersByTimeAsync(9_999)
       expect(error).toHaveBeenCalledTimes(2)
       await vi.advanceTimersByTimeAsync(1)
-      await expect(run).resolves.toBe(true)
+      await expect(run).resolves.toBe(false)
       expect(error).toHaveBeenCalledTimes(3)
+      expect(editor.value.notify).toHaveBeenCalledTimes(3)
+      expect(editor.value.notify).toHaveBeenLastCalledWith(
+        'error',
+        'core.plugins.editorGuardTimeout'
+      )
       expect(error).toHaveBeenLastCalledWith(
         expect.any(String),
         'demo15',
@@ -410,7 +425,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       expect(confirmSignal?.aborted).toBe(false)
 
       await vi.advanceTimersByTimeAsync(10_000)
-      await expect(pending).resolves.toBe(true)
+      await expect(pending).resolves.toBe(false)
       expect(confirmSignal?.aborted).toBe(true)
       expect(secondGuard).not.toHaveBeenCalled()
       expect(vi.getTimerCount()).toBe(0)
@@ -461,7 +476,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       await vi.advanceTimersByTimeAsync(3_999)
       expect(error).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1)
-      await expect(run).resolves.toBe(true)
+      await expect(run).resolves.toBe(false)
       expect(error).toHaveBeenCalledOnce()
       expect(skipped).not.toHaveBeenCalled()
       expect(vi.getTimerCount()).toBe(0)

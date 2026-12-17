@@ -38,6 +38,7 @@ from pydantic import (
 )
 
 from app.plugin.compliance.service_declarations import scan_static_plugin_services
+from app.plugin.package_indexes import DEFAULT_MIRRORS
 from app.plugin.requirements import without_yanked_pin_exemption
 from app.plugin.runtime.core_version import (
     CoreMetadataError,
@@ -109,15 +110,6 @@ def new_operation_id() -> str:
         chars[idx] = _ULID_ALPHABET[value & 0x1F]
         value >>= 5
     return "".join(chars)
-
-
-# 与 app/plugin/uv/ops.py 保持同一镜像优先级顺序。
-DEFAULT_MIRRORS = {
-    "https://mirrors.aliyun.com/pypi/simple/": "aliyun",
-    "https://pypi.tuna.tsinghua.edu.cn/simple/": "tsinghua",
-    "https://pypi.mirrors.ustc.edu.cn/simple/": "ustc",
-    "https://pypi.org/simple/": "pypi",
-}
 
 
 # 平台归一化及确定性 PEP 508 marker 环境映射（与 T01 平台标识对齐）。
@@ -259,7 +251,6 @@ class SolverInputRequest(BaseModel):
     sources: list[str | SolverSource] | None = None
     catalog: CatalogInput | None = None
     includePresets: bool | None = None
-    migrationSelection: Literal["referenced", "all"] = "referenced"
     excludedVersions: dict[str, list[str]] = Field(default_factory=dict)
     requestedInstalls: list[RequestedPluginChange] = Field(default_factory=list)
     confirmedUninstalls: list[str] = Field(default_factory=list)
@@ -666,11 +657,14 @@ def resolve_sources(
 ) -> list[dict[str, str]]:
     """保留尝试顺序，旧 URL 使用 Runtime 的镜像键或按地址生成稳定键。"""
     if explicit_sources is None:
-        explicit_sources = (
-            [preferred_mirror, *DEFAULT_MIRRORS]
-            if preferred_mirror and preferred_mirror.strip()
-            else list(DEFAULT_MIRRORS)
-        )
+        if not preferred_mirror or not preferred_mirror.strip():
+            # 未指定源时由 Runtime 按本机测速结果排序。
+            return []
+        # 旧插件安装器自动记住上次成功源，不代表用户要求固定候选源顺序。
+        preferred = _normalize_source_url(preferred_mirror)
+        if preferred in DEFAULT_MIRRORS:
+            return []
+        explicit_sources = [preferred]
     if not explicit_sources:
         raise SolverInputError("INVALID_SOURCE", "发行源列表不能为空")
 
@@ -1801,10 +1795,12 @@ def _resolve_solver_target(
         or (
             request.operationKind == "existing_install_repair"
             and target.originAppVersion is not None
+            and target.originAppVersion != target.appVersion
         )
     )
     if (
         catalog is None
+        and not needs_release_catalog
         and source_root_for_host is not None
         and bundled_table is not None
         and target.appVersion == bundled_table.targetVersion
@@ -2091,16 +2087,10 @@ def _merge_plugin_nodes(
                     "INVALID_CATALOG", f"补装节点引用了未知插件：{plugin_id}"
                 )
             canon_pkg = canonicalize_name(cat_entry.packageName, validate=True)
-            already_installed = canon_pkg in nodes and nodes[canon_pkg]["installed"]
-            referenced_in_config = plugin_id in affected_by_plugin
-            if (
-                request.migrationSelection == "all"
-                or referenced_in_config
-                or already_installed
-            ):
-                node = _ensure_node(plugin_name=plugin_id, package_name=canon_pkg)
-                node["origins"].add("migration")
-                apply_catalog_floor(node, cat_entry)
+            # T02 已按升级区间切片，只有明确列入 migrations 的专项才是必装项。
+            node = _ensure_node(plugin_name=plugin_id, package_name=canon_pkg)
+            node["origins"].add("migration")
+            apply_catalog_floor(node, cat_entry)
 
     # 同时对已装且在 catalog 中声明了 minVersion 的插件继承版本下限
     if catalog is not None:
@@ -2312,7 +2302,13 @@ def _uninstall_conflicts(
                     seen_for_root.add(dep_pkg)
                     bfs_queue.append(new_path)
 
-    blocked_uninstalls = set(paths_from_retained)
+    # 区间内补装节点和本轮预置是独立根约束；可选专项仅出现在目录中时不受保护。
+    required = {
+        pkg
+        for pkg in confirmed_uninstall_pkgs
+        if nodes[pkg]["origins"] & {"migration", "preset"}
+    }
+    blocked_uninstalls = set(paths_from_retained) | required
     effective_uninstalls: set[str] = confirmed_uninstall_pkgs - blocked_uninstalls
 
     if effective_uninstalls:
@@ -2333,7 +2329,7 @@ def _uninstall_conflicts(
         target_node = nodes[target_pkg]
         dep_entries: list[dict[str, Any]] = []
         seen_dependents: set[tuple[str, str]] = set()
-        for path, last_edge in paths_from_retained[target_pkg]:
+        for path, last_edge in paths_from_retained.get(target_pkg, []):
             root_dep_pkg = path[0]
             root_dep_node = nodes[root_dep_pkg]
             dedup_key = (root_dep_pkg, last_edge["relation"])
@@ -2358,7 +2354,11 @@ def _uninstall_conflicts(
             {
                 "pluginName": target_node["pluginName"],
                 "packageName": target_pkg,
-                "reason": "uninstall_still_referenced",
+                "reason": (
+                    "required_by_release"
+                    if target_pkg in required and not dep_entries
+                    else "uninstall_still_referenced"
+                ),
                 "dependents": dep_entries,
             }
         )
@@ -2411,7 +2411,8 @@ def _format_plugins(
         else:
             if out_pkg in blocked_uninstalls:
                 action = "uninstall_blocked"
-                node["origins"].add("dependency_of_retained")
+                if reverse_dependents[out_pkg]:
+                    node["origins"].add("dependency_of_retained")
             elif not node["installed"]:
                 action = "install"
             elif (
@@ -2595,7 +2596,7 @@ def build_solver_input(
     solver_payload: dict[str, Any] = {
         "schemaVersion": 1,
         "target": runtime_target,
-        "sources": resolved.sources,
+        **({"sources": resolved.sources} if resolved.sources else {}),
         "hostDependencies": resolved.host_deps,
         "hostConstraints": resolved.host_constraints,
         "requirements": sorted(requirements),
@@ -2617,6 +2618,10 @@ def build_solver_input(
         "originAppVersion": target.originAppVersion,
         "confirmedUninstalls": sorted(confirmed_uninstall_ids),
         "plugins": plugins_out,
+        # 与插件扫描共享只读元数据，不导入安装包或把本机清单混入目标约束。
+        "installedPackages": {
+            name: str(Version(dist.version)) for name, dist in all_site_dists.items()
+        },
         "uninstallConflicts": uninstall_conflicts,
     }
 

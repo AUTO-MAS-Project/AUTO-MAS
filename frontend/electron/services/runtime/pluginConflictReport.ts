@@ -3,7 +3,7 @@ import type { RuntimeResultEvent } from './protocol'
 export interface StartupRetry {
   operationId: string
   uninstalls: string[]
-  resolved?: { packageName: string; version: string }[]
+  restoreBackupId?: string
 }
 
 export interface ConflictPlugin {
@@ -29,7 +29,7 @@ export interface PluginConflictRow {
   dependents: readonly string[]
   dependencyPaths?: readonly (readonly string[])[]
   affectedData?: ConflictPlugin['affectedData']
-  reason?: 'missing_version' | 'uninstall_still_referenced'
+  reason?: 'missing_version' | 'uninstall_still_referenced' | 'required_by_release'
   message?: string
 }
 
@@ -37,10 +37,14 @@ export interface PluginConflictReport {
   operationId?: string
   /** 目录换入尚未确认，只允许续做原方案。 */
   retryOnly?: boolean
+  choices?: readonly ConflictPlugin[]
+  confirmedUninstalls?: readonly string[]
+  backup?: { id: string; completedAt: string }
   recovery?:
     | 'not_needed'
     | 'restored_previous'
     | 'retained_new_sdk_restored_data'
+    | 'retained_current'
     | 'repair_required'
   startupOutcome?:
     | 'unsolvable'
@@ -69,8 +73,11 @@ export type OnlinePluginPreview =
       operationId: string
       choices: readonly ConflictPlugin[]
       changes: {
+        sourceCommit?: string
+        lockSha256?: string
         uninstalls: readonly string[]
-        resolved: { packageName: string; version: string }[]
+        resolved: { packageName: string; version: string; installedVersion?: string }[]
+        removed?: { packageName: string; version: string }[]
       }
     }
 
@@ -79,14 +86,17 @@ export type StartupPlan = Extract<OnlinePluginPreview, { changes: unknown }>
 export function canPreviewStartup(report: PluginConflictReport) {
   if (report.retryOnly) return false
   return (
+    report.code === 'VERSION_REVOKED' ||
+    (report.stage === 'verify-takeover' && report.retryable) ||
     report.outcome === 'unsolvable' ||
     report.outcome === 'query_incomplete' ||
-    (report.recovery === 'restored_previous' && report.code === 'VERSION_REVOKED') ||
+    report.recovery === 'retained_current' ||
     report.recovery === 'retained_new_sdk_restored_data'
   )
 }
 
 export interface SolverInputUninstallConflict {
+  reason?: string
   pluginName: string
   packageName: string
   dependents: readonly {
@@ -110,7 +120,9 @@ export function uninstallConflictReport(
     outcome: 'uninstall_blocked',
     stage: 'candidate.input',
     retryable: false,
-    message: '选中的卸载项仍被保留插件依赖，请调整卸载项后重新预览',
+    message: uninstallConflicts.some(item => item.reason === 'required_by_release')
+      ? '选中项含本次发行必装插件，请调整卸载项后重新预览'
+      : '选中的卸载项仍被保留插件依赖，请调整卸载项后重新预览',
     conflicts: uninstallConflicts.map(conflict => {
       const plugin = pluginsByName.get(conflict.pluginName)
       return {
@@ -118,11 +130,15 @@ export function uninstallConflictReport(
         packageName: conflict.packageName,
         displayName: plugin?.displayName,
         installedVersion: plugin?.installedVersion,
+        message: conflict.reason === 'required_by_release' ? '本次发行必装插件' : undefined,
         requirements: [...new Set(conflict.dependents.flatMap(dep => dep.requirement || []))],
         dependents: [...new Set(conflict.dependents.map(dep => displayName(dep.pluginName)))],
         dependencyPaths: conflict.dependents.map(dep => dep.path.map(displayName)),
         affectedData: plugin?.affectedData,
-        reason: 'uninstall_still_referenced',
+        reason:
+          conflict.reason === 'required_by_release'
+            ? 'required_by_release'
+            : 'uninstall_still_referenced',
       }
     }),
   }

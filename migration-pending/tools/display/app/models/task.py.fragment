@@ -1,0 +1,2 @@
+    # 前后脚本固定在主桌面运行，实屏恢复时仍需确认后再移除虚拟屏。
+    _extra_script_running: bool = PrivateAttr(default=False)

@@ -7,6 +7,7 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import Antd from 'ant-design-vue'
 import type { GameBindingOptionsOut } from '@/api'
 import type { GameBindingValue } from '@/types/games'
+import { gameBindingDraftKey, type GameBindingDraft } from '@/composables/useGameBinding'
 import GameBindingFields from './GameBindingFields.vue'
 
 const { updateScript, updateUser } = vi.hoisted(() => ({
@@ -29,12 +30,16 @@ async function render({
   userId,
   options,
   binding = emptyBinding,
+  draft,
+  immediate,
   namespace,
   messages = {},
 }: {
   userId?: string
   options?: GameBindingOptionsOut
   binding?: GameBindingValue
+  draft?: GameBindingDraft
+  immediate?: boolean
   namespace?: string
   messages?: Messages
 }) {
@@ -51,7 +56,8 @@ async function render({
     ],
   })
   await router.push(userId ? `/scripts/script/users/${userId}` : '/scripts/script')
-  const app = createSSRApp(() => h(GameBindingFields, { scriptId: 'script', namespace }))
+  const app = createSSRApp(() => h(GameBindingFields, { scriptId: 'script', namespace, immediate }))
+  if (draft) app.provide(gameBindingDraftKey, draft)
   app.use(router)
   app.use(Antd)
   app.use(VueQueryPlugin, { queryClient: client })
@@ -134,6 +140,29 @@ describe('游戏绑定显示和清理', () => {
     expect(html).not.toContain('core.games.defaultBinding')
     expect(html).not.toContain('core.games.selectDevice')
   })
+  it('编辑页使用同一份绑定草稿，切换目标清空旧设备，未迁移面板仍立即保存', async () => {
+    const draft: GameBindingDraft = {
+      value: { game_id: 'old', device_id: 'old-device' },
+      disabled: false,
+      deviceDisabled: false,
+      update: vi.fn(),
+    }
+    const options = { supported: true, data: [{ value: 'new', label: 'new' }] }
+    const editor = await render({ draft, options })
+    expect(editor.selects[0]!.attrs.value).toBe('old')
+    editor.selects[0]!.change('new')
+    expect(draft.update).toHaveBeenCalledExactlyOnceWith({ game_id: 'new', device_id: '-' })
+    expect(updateScript).not.toHaveBeenCalled()
+    const legacy = await render({ draft, options, immediate: true })
+    legacy.selects[0]!.change('new')
+    await vi.waitFor(() =>
+      expect(updateScript).toHaveBeenCalledWith('script', {
+        game: { game_id: 'new', device_id: '-' },
+      })
+    )
+    expect(draft.update).toHaveBeenCalledOnce()
+  })
+
   it('等待能力响应期间保留托管绑定区，确认不支持后隐藏空绑定', async () => {
     expect((await render({})).html).toContain('core.games.defaultBinding')
     expect((await render({ options: unsupported })).html).not.toContain('core.games.defaultBinding')

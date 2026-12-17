@@ -1,11 +1,14 @@
 """本地子执行器入口。标准输入输出由父进程独占，第三方打印转到标准错误。"""
 
+from __future__ import annotations
+
 import asyncio
 import os
 import sys
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from .errors import SessionUnsupported
@@ -19,6 +22,9 @@ from .rpc_bridge import (
     WorkerDownloads,
 )
 from .services import WorkerPlugin, WorkerServices, install_worker_services
+
+if TYPE_CHECKING:
+    from .child_session.worker_diagnostics import QueuedWorkerLog
 
 
 def _build_worker_config(request: Frame) -> SimpleNamespace:
@@ -90,7 +96,9 @@ async def _enable_worker_plugin(
     return name, instance, bg_group
 
 
-async def execute(request: Frame, bridge: Bridge) -> None:
+async def execute(
+    request: Frame, bridge: Bridge, *, log: QueuedWorkerLog | None = None
+) -> None:
     paths = request["paths"]
     sys.path[:] = request["import_roots"]
     os.chdir(paths["cwd"])
@@ -137,7 +145,11 @@ async def execute(request: Frame, bridge: Bridge) -> None:
     config.ScriptConfig = ConfigCollection.build([ScriptEntry], name="ScriptConfig")
     await config.ScriptConfig.activate()
 
+    if log is not None:
+        log("worker_plugin_import_started")
     plugin = _import_plugin_class(request["module"])
+    if log is not None:
+        log("worker_plugin_imported")
     decl = plugin.decl
     tree = request["tree"]
     if plugin.script_type_key != tree["info"]["script_type"]:
@@ -251,6 +263,8 @@ async def execute(request: Frame, bridge: Bridge) -> None:
         expander.account_group_scope = accounts.group
         expander.account_game_scope = accounts.game
         expander.used_slots = accounts.used_slots
+        if log is not None:
+            log("worker_task_started")
         run = asyncio.create_task(expander.run())
         stop = asyncio.create_task(bridge.stop.wait())
         try:
@@ -315,16 +329,29 @@ async def execute(request: Frame, bridge: Bridge) -> None:
         raise asyncio.CancelledError
 
 
-async def serve(request: Frame, bridge: Bridge) -> None:
+async def serve(
+    request: Frame, bridge: Bridge, *, log: QueuedWorkerLog | None = None
+) -> None:
     async def run() -> None:
+        failure_type = None
+        if log is not None:
+            log("worker_business_started")
         try:
-            await execute(request, bridge)
+            await execute(request, bridge, log=log)
         except asyncio.CancelledError:
             result = terminal(None, True)
         except Exception as error:
+            failure_type = type(error).__name__
             result = terminal(error, False)
         else:
             result = terminal(None, False)
+        if log is not None:
+            log(
+                "worker_business_finished",
+                code=result["code"],
+                errorType=failure_type,
+                parentDisconnected=bridge.disconnected,
+            )
         if bridge.disconnected:
             return
         bridge.emit(result)
@@ -347,13 +374,17 @@ async def serve(request: Frame, bridge: Bridge) -> None:
         await asyncio.gather(reader, writer, job, return_exceptions=True)
 
 
-async def start(reader: Reader, writer: Writer) -> None:
+async def start(
+    reader: Reader, writer: Writer, *, log: QueuedWorkerLog | None = None
+) -> None:
     # 分身使用 pythonw 启动，插件和日志模块导入前需要可写的标准流。
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
     if sys.stdout is None:
         sys.stdout = sys.stderr
 
+    if log is not None:
+        log("worker_waiting_for_hello")
     hello = await receive(reader)
     if hello["type"] != "hello" or hello["version"] != VERSION:
         raise SessionUnsupported("执行协议版本不匹配")
@@ -368,10 +399,14 @@ async def start(reader: Reader, writer: Writer) -> None:
         )
     )
     await writer.drain()
+    if log is not None:
+        log("worker_ready_sent")
     request = await receive(reader)
     if request["type"] != "run":
         raise SessionUnsupported("未收到运行请求")
-    await serve(request, Bridge(reader, writer))
+    if log is not None:
+        log("worker_run_received")
+    await serve(request, Bridge(reader, writer), log=log)
 
 
 class Stdio:
@@ -406,20 +441,51 @@ def main() -> None:
     parser.add_argument("--pipe")
     parser.add_argument("--parent-pid", type=int)
     parser.add_argument("--session-id", type=int)
+    parser.add_argument("--diagnostics", type=Path)
+    parser.add_argument("--correlation")
     args = parser.parse_args()
     if args.pipe:
         from app.execution_session.child_session.launcher import connect_executor_pipe
         from app.execution_session.child_session.native import process_session
 
+        from .child_session.diagnostics import DesktopLog, error_fields
         from .child_session.stream import PipeStream
+        from .child_session.worker_diagnostics import QueuedWorkerLog
 
-        if process_session(os.getpid()) != args.session_id:
-            raise SessionUnsupported("子执行器会话不符")
-        stream = PipeStream(connect_executor_pipe(args.pipe, args.parent_pid))
+        log = None
+        correlation = args.correlation or ""
+        if (
+            args.diagnostics is not None
+            and len(correlation) == 32
+            and all(character in "0123456789abcdef" for character in correlation)
+        ):
+            log = QueuedWorkerLog(
+                DesktopLog(
+                    args.diagnostics,
+                    role="business-worker",
+                    correlation=correlation,
+                    sessionId=args.session_id,
+                )
+            )
+            log("worker_entry_started", controllerPid=args.parent_pid)
+        stage = "session_identity"
+        stream = None
         try:
-            asyncio.run(start(stream, stream))
+            if process_session(os.getpid()) != args.session_id:
+                raise SessionUnsupported("子执行器会话不符")
+            stage = "pipe_connect"
+            stream = PipeStream(connect_executor_pipe(args.pipe, args.parent_pid))
+            if log is not None:
+                log("worker_pipe_connected")
+            stage = "protocol"
+            asyncio.run(start(stream, stream, log=log))
+        except BaseException as error:
+            if log is not None:
+                log("worker_entry_failed", stage=stage, **error_fields(error))
+            raise
         finally:
-            stream.close()
+            if stream is not None:
+                stream.close()
     else:
         stdio = Stdio()
         asyncio.run(start(stdio, stdio))

@@ -83,9 +83,7 @@ def sanitize_global_setting(setting: "GlobalConfig") -> Frame:
         update["ProxyAddress"] = (
             sanitize_proxy_address(setting.Update.ProxyAddress) or ""
         )
-    replay = payload.get("Replay")
-    if isinstance(replay, dict):
-        replay.pop("Password", None)
+    payload.pop("Replay", None)
     data = payload.get("Data")
     if isinstance(data, dict):
         data.pop("ShareAppearanceUploads", None)
@@ -479,15 +477,19 @@ class RemoteL3Runner:
             return (
                 [window.start.isoformat(), window.end.isoformat()] if window else None
             )
-        if method == "user_history":
+        if method in {"user_history", "record_history"}:
             from app.core import History
+            from app.core.history import HistorySaveError
             from app.models.schema import HistoryWrite
 
             uid = data["uid"]
             if uid not in self._held:
                 raise SessionUnavailable("账号租约已失效")
             user = self.script.users[uid]
-            for raw in data["records"]:
+            records = (
+                [data["record"]] if method == "record_history" else data["records"]
+            )
+            for raw in records:
                 record = HistoryWrite.model_validate(
                     {
                         **raw,
@@ -497,7 +499,31 @@ class RemoteL3Runner:
                         "attachments": [],
                     }
                 )
-                await History.record(record)
+                try:
+                    saved = await History.record(record)
+                except HistorySaveError as error:
+                    if method != "record_history":
+                        raise
+                    # 文件路径和系统异常文本只留在宿主。
+                    return {
+                        "save_error": {
+                            "record_id": str(error.record_id)
+                            if error.record_id
+                            else None,
+                            "record_saved": error.record_saved,
+                            "errors": [
+                                {
+                                    "stage": issue.stage,
+                                    "error_type": issue.error_type,
+                                    "recovered": issue.recovered,
+                                    "message": "宿主历史存储异常",
+                                }
+                                for issue in error.errors
+                            ],
+                        }
+                    }
+                if method == "record_history":
+                    return saved.model_dump(mode="json")
             return None
         if method == "local_notice":
             from app.core import Notify

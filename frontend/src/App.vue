@@ -62,13 +62,8 @@ const pageReady = ref(false)
 // 判断是否为初始化页面
 const isInitializationPage = computed(() => route.name === 'Initialization')
 
-// 判断是否为独立页面（不需要 AppLayout 的页面：日志窗口、虚拟显示器询问弹窗）
-const isStandalonePage = computed(
-  () =>
-    route.name === 'Logs' ||
-    route.name === 'VirtualDisplayPrompt' ||
-    route.name === 'DesktopSession'
-)
+// 判断是否为独立页面（不需要 AppLayout 的页面：日志窗口、桌面分身）
+const isStandalonePage = computed(() => route.name === 'Logs' || route.name === 'DesktopSession')
 
 const { trackStartedTask } = useSchedulerStore()
 const desktopSessionTasks = window.electronAPI?.onDesktopSessionTasksStarted?.(tasks => {
@@ -117,28 +112,6 @@ watch(
     }
   }
 )
-watch(
-  () => route.name,
-  name => {
-    if (name === 'VirtualDisplayPrompt') void languageResources.ensure()
-  },
-  { immediate: true }
-)
-
-async function retryLanguageResources() {
-  if (isStandalonePage.value) await languageResources.refresh()
-  else await retryAppEntry()
-}
-
-async function closeStandaloneWindow() {
-  try {
-    await window.electronAPI.closeVirtualDisplayPrompt?.()
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.warn(`关闭虚拟显示器询问弹窗失败: ${errorMsg}`)
-  }
-}
-
 async function recoverInitialization() {
   cancelAppEntry()
   languageResources.cancelEntry()
@@ -189,16 +162,7 @@ onMounted(async () => {
     <!-- 独立页面（如日志窗口）使用全屏布局，不包含 AppLayout -->
     <div v-else-if="isStandalonePage" class="standalone-container">
       <!-- 桌面分身使用启动词表，交接期间也能运行。 -->
-      <router-view
-        v-if="route.name === 'Logs' || route.name === 'DesktopSession' || languageResources.ready"
-      />
-      <!-- 辅助窗口不能进入主应用初始化，否则会建立第二条主 WebSocket。 -->
-      <I18nResourceGate
-        v-else
-        standalone
-        @retry="retryLanguageResources"
-        @close="closeStandaloneWindow"
-      />
+      <router-view />
     </div>
     <!-- 其他页面使用带标题栏的应用布局 - 仅在初始化完成后挂载 -->
     <div v-else-if="isAppReady || languageResources.requested" class="app-container">
@@ -207,11 +171,11 @@ onMounted(async () => {
         v-if="languageResources.ready && performanceStore.initialized"
         @page-ready="pageReady = true"
       />
-      <I18nResourceGate v-else @retry="retryLanguageResources" @recover="recoverInitialization" />
+      <I18nResourceGate v-else @retry="retryAppEntry" @recover="recoverInitialization" />
       <AppearanceTryOnDock v-if="languageResources.ready && performanceStore.initialized" />
     </div>
 
-    <!-- 开发构建才带调试面板；独立小窗口（日志、虚拟显示器询问）里它会盖住内容，不挂 -->
+    <!-- 开发构建才带调试面板；独立小窗口（日志、桌面分身）里它会盖住内容，不挂 -->
     <DebugPanel v-if="DebugPanel && !isStandalonePage && languageResources.ready" />
 
     <!-- 以下组件仅在初始化完成后挂载 -->

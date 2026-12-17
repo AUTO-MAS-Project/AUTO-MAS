@@ -42,6 +42,7 @@ PLUGIN = ExampleAdapterPlugin
 - 依赖与能力：`requires`、`wants`、`provides_services`、`config_class`、`api_router`。
 - 生命周期钩子：`pre_unload()`、`teardown_blockers()`、`on_enable()`、`on_reload()`、`on_disable()`、`on_unload()`、`on_teardown()`、`on_fail_cleanup(...)`。
 - 宿主在途调用由 `app/plugin/calls.py::CallGate` 保护；重载与停用前会对整棵依赖树调用两轮 `teardown_blockers()`，任一返回非空即拒绝操作。
+- 重载预检被拒绝时保留全部配置。重载结束时，宿主会移除本次已拆卸且未恢复的扩展所登记的托管、计划表、游戏或工具配置，包括因上游失败而跳过恢复的下游。已恢复分支保留原配置，失败分支保留下次启动的启用意图。
 - **禁止**在模块导入期触发宿主初始化或持有无法在 `on_disable` / `on_unload` 释放的全局资源。
 
 ## 3. SDK 导入边界与 `ScriptTypeDecl`
@@ -70,7 +71,7 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
     )
 ```
 
-`app/core/plugin/adapters.py::ScriptAdapterRuntime.system_enable` 按启动、运行时启用、重载分别调用 `register_initial_type`、`add_type`、`reload_type`，并在失败时回滚。
+`app/core/plugin/extensions.py::ScriptAdapterRuntime.system_enable` 按启动、运行时启用、重载分别调用 `register_initial_type`、`add_type`、`reload_type`，并在失败时回滚。
 
 游戏相关的 `ScriptTypeDecl` 声明仅保留 `supports_mod_avd`。游戏可选范围、显隐及校验由当前配置字段定义表达；设备期望来自各级 `game.expect` 只读虚拟字段。托管不接受继承值，账号以 `"@parent"` 显式继承父设备，`"-"` 表示未选择。
 

@@ -471,6 +471,8 @@ class HistoryStore:
                             )
                         )
                 attachments: list[HistoryAttachment] = []
+                # 视频可能是外部程序保存的唯一原件。先跨盘安全复制，数据库提交后再转移所有权。
+                video_moves: list[tuple[HistoryAttachment, Path, os.stat_result]] = []
                 for index, source in enumerate(record.attachments):
                     if cancel.is_set():
                         raise HistoryStorageError("历史服务正在关闭，归档已停止")
@@ -490,7 +492,8 @@ class HistoryStore:
                     try:
                         if not source.path.is_file():
                             raise OSError(f"附件不是可读普通文件：{source.path}")
-                        size = source.path.stat().st_size
+                        original = source.path.stat()
+                        size = original.st_size
                         attachment.byte_size = size
                         if source.kind == "video":
                             quota = self._enforce_quota(
@@ -532,7 +535,7 @@ class HistoryStore:
                         ).close()
                         connection.commit()
                         move_issue = None
-                        if source.archive_mode == "move":
+                        if source.archive_mode == "move" and source.kind != "video":
                             try:
                                 if cancel.is_set():
                                     raise HistoryStorageError(
@@ -574,7 +577,16 @@ class HistoryStore:
                                         "历史服务正在关闭，归档已停止"
                                     )
                                 _ = temporary.rename(target)
-                                attachment.saved_via = "copy"
+                                if (
+                                    source.kind == "video"
+                                    and source.archive_mode == "move"
+                                ):
+                                    video_moves.append(
+                                        (attachment, source.path, original)
+                                    )
+                                    attachment.saved_via = "move"
+                                else:
+                                    attachment.saved_via = "copy"
                                 attachment.available = True
                                 if move_issue is not None:
                                     move_issue.recovered = True
@@ -674,6 +686,32 @@ class HistoryStore:
                     ).close()
                     if cancel.is_set():
                         raise HistoryStorageError("历史服务正在关闭，归档已停止")
+                # 提交后仅尝试清理仍为原件的源路径。文件被替换或占用时优先保留。
+                for video, path, original in video_moves:
+                    try:
+                        current = path.stat()
+                        if (
+                            not cancel.is_set()
+                            and os.path.samestat(original, current)
+                            and current.st_size == original.st_size
+                            and current.st_mtime_ns == original.st_mtime_ns
+                        ):
+                            path.unlink()
+                            continue
+                    except OSError as error:
+                        logger.warning(
+                            f"视频已归档，无法移除源文件（{type(error).__name__}）"
+                        )
+                    # 原件仍在，按复制回退。主事务已完成，维护失败不能让调用方重写。
+                    video.saved_via = "copy"
+                    try:
+                        with connection:
+                            connection.execute(
+                                "UPDATE attachments SET saved_via='copy' WHERE id=?",
+                                (str(video.id),),
+                            ).close()
+                    except sqlite3.Error:
+                        logger.warning("视频已归档，记录复制回退状态失败")
                 result = HistoryRecord(
                     id=record_id,
                     time=record.time,

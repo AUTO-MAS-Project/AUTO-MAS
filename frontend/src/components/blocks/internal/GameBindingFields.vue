@@ -1,5 +1,5 @@
 <template>
-  <template v-if="routeVisible && (bindingSupported || hasBinding || !query.data.value)">
+  <template v-if="routeVisible && (bindingSupported || hasBinding || loading)">
     <SectionCard
       :variant="variant === 'section' ? 'plain' : 'card'"
       :title="bindingText('game.label', 'core.games.defaultBinding')"
@@ -39,7 +39,7 @@
             >
               <a-select
                 :value="binding.game_id"
-                :loading="query.isPending.value"
+                :loading="loading"
                 :disabled="controlsDisabled"
                 show-search
                 option-filter-prop="label"
@@ -74,7 +74,12 @@
             >
               <a-select
                 :value="binding.device_id"
-                :disabled="controlsDisabled || !bindingSupported || binding.game_id === '-'"
+                :disabled="
+                  controlsDisabled ||
+                  draft?.deviceDisabled ||
+                  !bindingSupported ||
+                  binding.game_id === '-'
+                "
                 @change="selectDevice"
               >
                 <a-select-option value="-">{{
@@ -98,14 +103,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 import '@/components/declarative/declarativeTypography.css'
 import '@/components/declarative/declarativeGrid.css'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { DesktopOutlined } from '@ant-design/icons-vue'
 import { SectionCard } from '@/components/ui'
-import { useGameBinding } from '@/composables/useGameBinding'
+import { gameBindingDraftKey, useGameBinding } from '@/composables/useGameBinding'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 
 const props = withDefaults(
@@ -113,6 +118,7 @@ const props = withDefaults(
     scriptId: string
     variant?: 'card' | 'section'
     namespace?: string
+    immediate?: boolean
   }>(),
   { variant: 'card' }
 )
@@ -135,9 +141,10 @@ const bindingText = (path: string, fallback: string) => i18n.value.config(path) 
 const routeVisible = computed(
   () => route.meta.scriptPage !== 'userAdd' && !route.path.includes('/users/add/')
 )
+const draft = props.immediate ? undefined : inject(gameBindingDraftKey, undefined)
 const {
   binding,
-  query,
+  loading,
   targetOptions,
   bindingSupported,
   hasBinding,
@@ -150,7 +157,7 @@ const {
   selectTarget,
   selectDevice,
   reload,
-} = useGameBinding({ scriptId: () => props.scriptId, userId, enabled: routeVisible })
+} = useGameBinding({ scriptId: () => props.scriptId, userId, enabled: routeVisible, draft })
 </script>
 
 <style scoped>

@@ -1,0 +1,2 @@
+  ['Display', 'IfEnableVirtualDisplay', 'emulator', 'virtual_display'],
+  ['Display', 'VirtualDisplayMode', 'emulator', 'virtual_display_mode'],

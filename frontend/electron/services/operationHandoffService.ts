@@ -1,4 +1,3 @@
-import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { RuntimeClient } from './runtime/client'
 import type { OperationCommand } from './runtime/protocol'
@@ -46,13 +45,6 @@ function checkedBackup(value: unknown, id: string, kind: string, online: boolean
   return b
 }
 
-function samePath(left: string, right: string): boolean {
-  if (!path.isAbsolute(left) || !path.isAbsolute(right)) return false
-  const a = fs.realpathSync.native(left)
-  const b = fs.realpathSync.native(right)
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
-}
-
 export function activeManifest(appRoot: string) {
   return path.join(appRoot, 'runtime-state', 'operations', 'active.json')
 }
@@ -95,7 +87,6 @@ export async function onlineBackup(
 export class OperationHandoff {
   constructor(
     private readonly runtime: Pick<RuntimeClient, 'operation'>,
-    private readonly appRoot: string,
     private readonly dataRoot: string,
     private readonly id: string
   ) {}
@@ -134,6 +125,12 @@ export class OperationHandoff {
 
   async swap() {
     const result = await this.run('swap')
+    if (
+      result.oldBackendExited === true &&
+      result.nextStage === 'preparing' &&
+      result.previousParked === true
+    )
+      return result
     if (result.oldBackendExited !== true || result.nextStage !== 'verifying_boot')
       throw new Error('Runtime 未确认候选换入')
     return result
@@ -141,13 +138,31 @@ export class OperationHandoff {
 
   async recover() {
     const result = await this.run('recover')
-    if (
-      result.recoveryResult === 'restored_previous' &&
-      (typeof result.restoreManifest !== 'string' ||
-        !samePath(result.restoreManifest, activeManifest(this.appRoot)))
-    )
-      throw new Error('Runtime 还原清单身份不匹配')
+    if (result.recoveryResult === 'restored_previous' && result.dataRestored !== true)
+      throw new Error('Runtime 未确认同批数据已还原')
     return result
+  }
+
+  async latestBackup() {
+    const { backup } = await this.run('latest-backup')
+    if (!backup || typeof backup !== 'object') return
+    const b = backup as Record<string, unknown>
+    if (
+      typeof b.backupId !== 'string' ||
+      !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(b.backupId) ||
+      typeof b.archiveSha256 !== 'string' ||
+      !/^sha256:[0-9a-f]{64}$/.test(b.archiveSha256) ||
+      typeof b.completedAt !== 'string' ||
+      !Number.isFinite(Date.parse(b.completedAt))
+    )
+      return
+    return { id: b.backupId, sha256: b.archiveSha256, completedAt: b.completedAt }
+  }
+
+  async restoreBackup() {
+    const result = await this.run('restore-backup')
+    if (result.oldBackendExited !== true || result.dataRestored !== true)
+      throw new Error('未确认历史数据备份还原完成')
   }
 
   async discardCandidate() {

@@ -70,6 +70,17 @@ def isolated_config_roots():
     config_manager._roots.update(roots)
 
 
+@pytest.fixture(autouse=True)
+def isolated_resolution_cache(monkeypatch):
+    """默认关闭解析结果磁盘缓存，避免测试之间通过持久化缓存相互影响。"""
+    try:
+        from app.core import Config
+
+        monkeypatch.setattr(Config.setting.uv, "resolution_cache", False)
+    except Exception:
+        return
+
+
 @pytest.fixture
 def isolated_app_paths(tmp_path, monkeypatch):
     """为需要真实 Config 路径的测试隔离用户目录，保留源码及内置资源位置。"""

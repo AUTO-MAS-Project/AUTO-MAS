@@ -166,32 +166,6 @@ else:
 type HistoryCounterValue = int | float | dict[str, HistoryCounterValue]
 
 
-class McpStatusData(BaseModel):
-    """MCP 的 HTTP 快照与 WS 进度共用契约；revision 在同一进程内单调递增。"""
-
-    enabled: bool
-    environmentEnabled: bool = Field(description="启动环境是否允许启用 MCP")
-    state: Literal["skipped", "pending", "running", "ready", "failed", "cancelled"]
-    stage: Literal["importing", "building", "validating", "mounting"] | None
-    startedAt: AwareDatetime | None
-    finishedAt: AwareDatetime | None
-    elapsedMs: int = Field(ge=0)
-    toolCount: int = Field(ge=0)
-    error: (
-        Literal[
-            "import_failed",
-            "build_failed",
-            "validation_failed",
-            "mount_failed",
-            "cleanup_failed",
-        ]
-        | None
-    )
-    instanceId: str = Field(description="后端进程标识；重启后 revision 重新开始")
-    runId: str = Field(description="加载尝试标识，显式重试时更换")
-    revision: int = Field(ge=0)
-
-
 class HistoryCounterStatistic(BaseModel):
     kind: Literal["counter"] = "counter"
     # 现有客户端生成器不能编译递归 Record 别名；仅展开传输首层，Python仍完整校验数值树。
@@ -408,7 +382,7 @@ def _config_update_issues(
         ):
             yield field_path or issue["loc"], issue["msg"]
     else:
-        yield (), str(error)
+        yield field_path or (), str(error)
 
 
 class ConfigUpdateOut(OutBase):
@@ -647,24 +621,6 @@ class ComboBoxItem(BaseModel):
 
 class ComboBoxOut(OutBase):
     data: List[ComboBoxItem] = Field(..., description="下拉框选项")
-
-
-class VirtualDisplayCheckResultItem(BaseModel):
-    """检测的三段之一。分开报是有意的：给用户的下一步动作完全不同。"""
-
-    stage: Literal["installed", "openable", "effective"] = Field(description="检测阶段")
-    passed: bool = Field(description="该阶段是否通过")
-    message: str = Field(description="面向用户的说明")
-
-
-class VirtualDisplayCheckOut(OutBase):
-    driverVersion: Optional[int] = Field(default=None, description="驱动次版本号")
-    monitors: str = Field(default="", description="检测时的显示器概况")
-    holding: Optional[str] = Field(
-        default=None,
-        description="守卫此刻挂着的虚拟显示器（设备名与模式），没挂时为空；设置页据此显示当前挂着哪块",
-    )
-    results: list[VirtualDisplayCheckResultItem] = Field(default_factory=list)
 
 
 class DeviceInfo(BaseModel):
@@ -1077,29 +1033,6 @@ class WSPowerSignData(BaseModel):
     """电源标志更新数据 (id=Main, type=power.sign.updated)"""
 
     signal: PowerSignal = Field(..., description="电源操作信号")
-
-
-class WSDisplayMonitorRectData(BaseModel):
-    """一块显示器的工作区（去掉任务栏），物理像素、桌面坐标。"""
-
-    left: int = Field(..., description="左边界")
-    top: int = Field(..., description="上边界")
-    right: int = Field(..., description="右边界")
-    bottom: int = Field(..., description="下边界")
-
-
-class WSDisplayDetachPromptData(BaseModel):
-    """真实显示器回来了但有任务在跑, 问用户要不要拆虚拟屏 (id=Main, type=display.detach.prompt)
-
-    虚拟屏是主显示器, 回来的真实屏只是第二块, 任务栏和主窗口都留在看不见的那块上,
-    所以弹窗必须放到 `monitor` 指的那块屏上, 前端据此把它摆到该屏右下角。
-    """
-
-    returned: list[str] = Field(..., description="回来的真实显示设备名列表")
-    monitor: Optional[WSDisplayMonitorRectData] = Field(
-        default=None,
-        description="回来那块屏的工作区; 读不到时为空, 前端自行挑一块非主显示器",
-    )
 
 
 class WSGameSignResultData(BaseModel):
@@ -1657,13 +1590,6 @@ class WebhookIndexItem(BaseModel):
     type: Literal["Webhook"] = Field(..., description="配置类型")
 
 
-class ObsReplayCheckOut(OutBase):
-    connected: bool = False
-    replayActive: bool = False
-    version: str = ""
-    directory: str = ""
-
-
 class WebhookInBase(BaseModel):
     scriptId: Optional[str] = Field(
         default=None, description="所属托管ID, 获取全局设置的Webhook数据时无需携带"
@@ -1790,8 +1716,6 @@ __all__ = [
     "TagItem",
     "ComboBoxItem",
     "ComboBoxOut",
-    "VirtualDisplayCheckResultItem",
-    "VirtualDisplayCheckOut",
     "DeviceInfo",
     "UpdateDownloadSnapshot",
     "EmulatorDeleteIn",
@@ -1823,8 +1747,6 @@ __all__ = [
     "WSFrontendCloseRequestedData",
     "PowerCountdownSnapshot",
     "WSPowerSignData",
-    "WSDisplayMonitorRectData",
-    "WSDisplayDetachPromptData",
     "WSGameSignResultData",
     "WSUpdateProgressData",
     "WSMaaFWEnvPrepareProgressData",
@@ -1875,7 +1797,6 @@ __all__ = [
     "MaaFWAgentEnvInfo",
     "MaaFWAgentEnvPrepareData",
     "WebhookIndexItem",
-    "ObsReplayCheckOut",
     "WebhookInBase",
     "WebhookGetIn",
     "ConfigDataT",

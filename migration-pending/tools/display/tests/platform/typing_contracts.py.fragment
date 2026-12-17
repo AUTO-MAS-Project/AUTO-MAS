@@ -1,0 +1,11 @@
+from app.utils.contracts.vdd import VddAPI
+
+from app.utils.unsupported import vdd as unsupported_vdd
+
+from app.utils.windows import vdd as windows_vdd
+
+vdd_windows: VddAPI = windows_vdd
+
+vdd_unsupported: VddAPI = unsupported_vdd
+
+assert_type(utils.vdd, VddAPI)

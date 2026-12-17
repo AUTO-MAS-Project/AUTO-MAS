@@ -1,0 +1,3 @@
+| `virtual_display_action_finished` | 虚拟显示器检查、拆除与用户选择 | `action` |
+
+| `virtual_display_prompt_answered` | 显示器恢复提示的用户选择 | `choice` |

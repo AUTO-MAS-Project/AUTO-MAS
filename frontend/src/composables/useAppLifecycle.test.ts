@@ -14,6 +14,7 @@ const appQuit = vi.fn()
 const observeBackendClose = vi.fn()
 const backendRestart = vi.fn()
 const systemResume = vi.fn((_handler: () => void) => () => undefined)
+const localRdpWaitIdle = vi.fn()
 
 const connectionMocks = vi.hoisted(() => ({
   connect: vi.fn(async () => true),
@@ -85,6 +86,7 @@ describe('useAppLifecycle 关闭流程', () => {
     stopBackend.mockResolvedValue({ success: true })
     killAllProcesses.mockResolvedValue({ success: true })
     appQuit.mockResolvedValue(undefined)
+    localRdpWaitIdle.mockResolvedValue(undefined)
     vi.stubGlobal('window', {
       electronAPI: {
         getLogger: () => logger,
@@ -96,6 +98,8 @@ describe('useAppLifecycle 关闭流程', () => {
         backendRestart,
         onSystemResume: systemResume,
         onAppCloseRequested: vi.fn(() => () => undefined),
+        localRdpWaitIdle,
+        appRestartOnQuit: vi.fn(async () => undefined),
       },
       setTimeout: (fn: () => void, ms?: number) => setTimeout(fn, ms),
       clearTimeout: (id: number) => clearTimeout(id),
@@ -143,8 +147,8 @@ describe('useAppLifecycle 关闭流程', () => {
         type: 'frontend.close.requested',
         data: closeRequest,
       })
+      await vi.waitFor(() => expect(stopBackend).toHaveBeenCalledOnce())
       expect(observeBackendClose).toHaveBeenCalledWith(closeRequest)
-      expect(stopBackend).toHaveBeenCalledOnce()
       expect(callOrder(observeBackendClose)).toBeLessThan(callOrder(stopBackend))
       expect(appQuit).not.toHaveBeenCalled()
       finishStop({ success: true })
@@ -175,6 +179,32 @@ describe('useAppLifecycle 关闭流程', () => {
       expect(closePost).not.toHaveBeenCalled()
       expect(killAllProcesses).not.toHaveBeenCalled()
       expect(backendStatus).not.toHaveBeenCalled()
+    })
+
+    it('后端请求重启时先等本地系统操作结算再关闭后端', async () => {
+      let finishIdle!: () => void
+      localRdpWaitIdle.mockImplementation(
+        () =>
+          new Promise<void>(resolve => {
+            finishIdle = resolve
+          })
+      )
+      await loadLifecycle()
+      subscriptionHandlers.get('frontend.restart.requested')?.({
+        id: 'Main',
+        type: 'frontend.restart.requested',
+        data: {},
+      })
+      await Promise.resolve()
+      expect(localRdpWaitIdle).toHaveBeenCalledOnce()
+      expect(stopBackend).not.toHaveBeenCalled()
+      expect(appQuit).not.toHaveBeenCalled()
+      finishIdle()
+      await vi.waitFor(() => expect(stopBackend).toHaveBeenCalledOnce())
+      await vi.waitFor(() => expect(appQuit).toHaveBeenCalledOnce())
+      expect(localRdpWaitIdle.mock.invocationCallOrder[0]).toBeLessThan(
+        stopBackend.mock.invocationCallOrder[0]
+      )
     })
   })
 })

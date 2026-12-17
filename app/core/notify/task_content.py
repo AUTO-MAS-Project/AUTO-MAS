@@ -33,6 +33,7 @@ from pathlib import Path
 
 from app.core import Notify
 from app.core.notify import templates as _notification_template
+from app.core.notify.notification_text import DEFAULT_TEXT, NotificationText
 from app.models.notification import (
     NotificationImage,
     NotificationSummary,
@@ -72,19 +73,25 @@ def build_user_statistics_payload(*, title: str, message: dict) -> NotifyPayload
 
 
 def build_script_statistics_payload(
-    *, title: str, message: dict, result_label: str
+    *,
+    title: str,
+    message: dict,
+    result_label: str,
+    text: NotificationText = DEFAULT_TEXT,
+    text_result: str | None = None,
 ) -> NotifyPayload:
     """构造使用专项结果标签的简单统计通知，沿用末尾两次换行。"""
 
     message_html = _notification_template.deferred_notification_template(
         "general_statistics.html", message
     )
+    result = message["user_result"] if text_result is None else text_result
     return NotifyPayload(
         title=title,
         text=(
-            f"开始时间: {message['start_time']}\n"
-            f"结束时间: {message['end_time']}\n"
-            f"{result_label}: {message['user_result']}\n\n"
+            f"{text.stats_start}: {message['start_time']}\n"
+            f"{text.stats_end}: {message['end_time']}\n"
+            f"{result_label}: {result}\n\n"
         ),
         html=message_html,
     )

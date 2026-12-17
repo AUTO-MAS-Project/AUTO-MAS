@@ -93,10 +93,10 @@ def test_retry_rebuilds_only_preset_output(preset, tmp_path):
     out = preset.copy_preset_files(app, work, table)
     (out / "release.json").write_bytes(b"stale")
     (out / "obsolete.txt").write_bytes(b"stale")
-    (work / "native.uv.lock").write_bytes(b"new")
+    (work / "solver-input.json").write_bytes(b"new")
 
     preset.copy_preset_files(app, work, table)
     assert {p.name for p in out.iterdir()} == {*preset.FILES, table.name}
-    assert (out / "native.uv.lock").read_bytes() == b"new"
+    assert (out / "solver-input.json").read_bytes() == b"new"
     assert (out / table.name).read_bytes() == b"catalog"
     assert binary.read_bytes() == b"runtime"
