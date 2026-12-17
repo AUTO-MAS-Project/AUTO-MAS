@@ -815,3 +815,145 @@ def test_verify_loaded_reads_memory_map_paths(tmp_path, monkeypatch):
     )
     with pytest.raises(StepBlocked, match="service_loaded_dll_mismatch"):
         bundled.verify_loaded(123, dll)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows SCM/注册表/会话适配")
+def test_unlock_end_to_end_with_mocked_windows_interfaces(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import win32ts
+
+    from app.utils.common.io import atomic_write as write_file
+    from app.utils.windows.local_rdp import bundled, unlock
+
+    scm, winreg = unlock.scm, unlock.winreg
+    transaction = uuid4()
+    package_dir = tmp_path / "package"
+    package_dir.mkdir()
+    package_dll = package_dir / "rdpwrap.dll"
+    package_ini = package_dir / "rdpwrap.ini"
+    package_dll.write_bytes(b"wrapped dll")
+    package_ini.write_bytes(b"merged ini")
+    package = bundled.WrapperPackage(
+        directory=package_dir,
+        dll=package_dll,
+        ini=package_ini,
+        dll_sha256=sha256(package_dll.read_bytes()).hexdigest(),
+        ini_sha256=sha256(package_ini.read_bytes()).hexdigest(),
+        manifest={},
+    )
+    wrapper_root = tmp_path / "wrapper-root"
+    work = tmp_path / (DIRECTORY_PREFIX + str(transaction))
+    work.mkdir()
+    native_dll = tmp_path / "termsrv.dll"
+    values = {}
+    snapshot_keys = (
+        (unlock.inventory.POLICY, "fDenyTSConnections"),
+        (unlock.inventory.POLICY, "fSingleSessionPerUser"),
+        (unlock.system.TERM_SERVER, "fDenyTSConnections"),
+        (unlock.system.TERM_SERVER, "fSingleSessionPerUser"),
+        unlock.inventory.DLL,
+    )
+    for key in snapshot_keys:
+        if key == unlock.inventory.DLL:
+            values[key] = (str(native_dll), winreg.REG_EXPAND_SZ)
+        elif key[0] == unlock.inventory.POLICY:
+            values[key] = (0 if key[1] == "fDenyTSConnections" else 1, winreg.REG_DWORD)
+        else:
+            values[key] = (1, winreg.REG_DWORD)
+    registry_state = dict(values)
+    raw = {
+        "schemaVersion": 4,
+        "kind": "bundled",
+        "transactionId": str(transaction),
+        "state": "prepared",
+        "registry": [[key[0], key[1], value] for key, value in values.items()],
+        "version": ["10.0.0.0"],
+        "service_start_type": scm.SERVICE_AUTO_START,
+        "service_state": scm.SERVICE_RUNNING,
+        "service_dependents": ["UmRdpService"],
+        "policySingleSessionPresent": True,
+        "packageDllSha256": package.dll_sha256,
+        "packageIniSha256": package.ini_sha256,
+        "recovery": {},
+    }
+    write_file(work / "transaction.json", json.dumps(raw).encode())
+
+    monkeypatch.setattr(bundled, "root_directory", lambda: wrapper_root)
+    monkeypatch.setattr(unlock, "_prepare", lambda: (transaction, raw, work, package))
+    monkeypatch.setattr(unlock.bundled, "read_effective_package", lambda: package)
+
+    states = {"TermService": scm.SERVICE_RUNNING, "UmRdpService": scm.SERVICE_RUNNING}
+    events = []
+
+    @contextmanager
+    def opened_service(access, name=unlock.system.SERVICE):
+        yield name
+
+    def control(service, code):
+        events.append(("stop", service))
+        states[service] = scm.SERVICE_STOPPED
+
+    def start(service, args=None):
+        events.append(("start", service))
+        states[service] = scm.SERVICE_RUNNING
+
+    monkeypatch.setattr(unlock.system, "_service", opened_service)
+    monkeypatch.setattr(bundled, "_running_dependents", lambda service: ["UmRdpService"])
+    monkeypatch.setattr(scm, "QueryServiceStatus", lambda service: (0, states[service]))
+    monkeypatch.setattr(scm, "ControlService", control)
+    monkeypatch.setattr(scm, "StartService", start)
+    monkeypatch.setattr(
+        scm,
+        "QueryServiceStatusEx",
+        lambda service: {"CurrentState": states[service], "ProcessId": 4242},
+    )
+
+    @contextmanager
+    def opened_key(root, key, *args):
+        yield key
+
+    def set_value(key, name, reserved, kind, value):
+        registry_state[(key, name)] = (value, kind)
+
+    monkeypatch.setattr(winreg, "OpenKey", opened_key)
+    monkeypatch.setattr(winreg, "SetValueEx", set_value)
+    monkeypatch.setattr(
+        unlock.system, "_registry", lambda key, name: registry_state.get((key, name))
+    )
+    monkeypatch.setattr(
+        unlock.system,
+        "_sessions",
+        lambda: [{"WinStationName": "RDP-Tcp", "State": win32ts.WTSListen}],
+    )
+    deployed = wrapper_root / str(transaction) / "rdpwrap.dll"
+
+    class Process:
+        def memory_maps(self):
+            return [SimpleNamespace(path=str(deployed))]
+
+    monkeypatch.setattr(bundled.psutil, "Process", lambda pid: Process())
+
+    outcome = unlock.unlock()
+    assert outcome == {"state": "completed", "transactionId": str(transaction)}
+    assert load_record(work)[1]["state"] == "completed"
+    assert deployed.is_file()
+    assert (deployed.parent / "rdpwrap.ini").read_bytes() == b"merged ini"
+    assert registry_state[(unlock.inventory.DLL[0], "ServiceDll")] == (
+        str(deployed),
+        winreg.REG_EXPAND_SZ,
+    )
+    assert registry_state[(unlock.system.TERM_SERVER, "fDenyTSConnections")] == (
+        0,
+        winreg.REG_DWORD,
+    )
+    assert events == [
+        ("stop", "UmRdpService"),
+        ("stop", "TermService"),
+        ("start", "TermService"),
+        ("start", "UmRdpService"),
+    ]
+    assert states == {
+        "TermService": scm.SERVICE_RUNNING,
+        "UmRdpService": scm.SERVICE_RUNNING,
+    }
