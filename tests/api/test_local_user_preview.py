@@ -244,6 +244,40 @@ async def test_account_validation_and_binding_keep_secrets_out_of_state(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows 恢复入口")
 @pytest.mark.asyncio
+async def test_custom_ini_save_requires_auth_and_returns_updated_detection(
+    local_api, monkeypatch
+):
+    from app.utils.windows.local_rdp import bundled, system
+    from app.utils.windows.local_rdp.recovery import StepBlocked
+
+    app, manager, _ = local_api
+    saved = []
+    detection = {"checks": [], "versionUncovered": False}
+    monkeypatch.setattr(bundled, "save_custom_ini", saved.append)
+    monkeypatch.setattr(system, "detect", lambda: detection)
+    url = "/internal/execution-session/local-preview/ini"
+    async with AsyncClient(
+        transport=ASGITransport(app, client=("127.0.0.1", 0)), base_url="http://test"
+    ) as client:
+        content = "[10.0.99999.1]\nTest.X64=1\n"
+        assert (await client.post(url, json={"content": content})).status_code == 403
+        client.headers[desktop_session.CONTROL_HEADER] = "test"
+        response = await client.post(url, json={"content": content})
+        assert response.json() == detection
+        assert saved == [content]
+        assert not manager.local_mode_busy()
+
+        def reject(_content: str) -> None:
+            raise StepBlocked("rdp_custom_ini_uncovered")
+
+        monkeypatch.setattr(bundled, "save_custom_ini", reject)
+        response = await client.post(url, json={"content": content})
+        assert response.json() == {"code": "rdp_custom_ini_uncovered"}
+        assert not manager.local_mode_busy()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 恢复入口")
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("ownership", "record_state", "record_matches", "code"),
     [

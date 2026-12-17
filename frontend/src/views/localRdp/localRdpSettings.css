@@ -65,3 +65,25 @@
 .account-form :deep(.ant-form-item) {
   margin-bottom: 14px;
 }
+.ini-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-right: 24px;
+}
+.ini-modal-title {
+  color: var(--ant-color-text);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+.ini-input {
+  margin-top: 8px;
+  font-family: var(--ant-font-family-code, monospace);
+  font-size: 12px;
+  line-height: 18px;
+}
+.ini-alert {
+  margin-top: 8px;
+}

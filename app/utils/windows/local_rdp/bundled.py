@@ -8,12 +8,13 @@ import shutil
 import struct
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID
 
 import psutil
+import pywintypes
 import win32event
 import win32service as scm
 import win32ts
@@ -25,6 +26,8 @@ from .recovery import StepBlocked
 ROOT_NAME = "AUTO-MAS RDP Wrapper"
 WAIT_SECONDS = 45
 MAX_COMPONENT_BYTES = 16 * 1024 * 1024
+CUSTOM_INI_NAME = "rdpwrap-custom.ini"
+MAX_CUSTOM_INI_BYTES = 2 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -35,10 +38,11 @@ class WrapperPackage:
     dll_sha256: str
     ini_sha256: str
     manifest: dict
+    ini_override: bytes | None = None
 
     @property
     def ini_bytes(self) -> bytes:
-        return self.ini.read_bytes()
+        return self.ini_override if self.ini_override is not None else self.ini.read_bytes()
 
 
 def root_directory() -> Path:
@@ -65,6 +69,109 @@ def package_directory() -> Path:
         if (candidate / "manifest.json").is_file():
             return candidate
     return candidates[-1]
+
+
+def custom_ini_path() -> Path:
+    from app.core import Config
+
+    return Config.config_path / CUSTOM_INI_NAME
+
+
+def read_custom_ini() -> bytes | None:
+    path = custom_ini_path()
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise StepBlocked("rdp_custom_ini_unreadable") from None
+    if len(data) > MAX_CUSTOM_INI_BYTES:
+        raise StepBlocked("rdp_custom_ini_too_large")
+    return data
+
+
+def _split_ini(data: bytes) -> tuple[list[str], list[tuple[str, list[str]]]]:
+    lines = data.decode("utf-8-sig", errors="replace").splitlines()
+    preamble: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
+    current: list[str] | None = None
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = [line]
+            sections.append((stripped[1:-1], current))
+        elif current is None:
+            preamble.append(line)
+        else:
+            current.append(line)
+    return preamble, sections
+
+
+def merge_ini(base: bytes, custom: bytes) -> bytes:
+    """合并随包与自定义 INI；同名节由自定义内容覆盖，其余节保持原样。"""
+    preamble, base_sections = _split_ini(base)
+    _, custom_sections = _split_ini(custom)
+    overrides = {name: lines for name, lines in custom_sections}
+    merged: list[tuple[str, list[str]]] = []
+    seen: set[str] = set()
+    for name, lines in base_sections:
+        merged.append((name, overrides.get(name, lines)))
+        if name in overrides:
+            seen.add(name)
+    for name, lines in overrides.items():
+        if name not in seen:
+            merged.append((name, lines))
+    output = [*preamble]
+    for _, lines in merged:
+        output.extend(lines)
+    return ("\r\n".join(output).rstrip("\r\n") + "\r\n").encode("utf-8")
+
+
+def with_custom_ini(
+    package: WrapperPackage, custom: bytes | None = None
+) -> WrapperPackage:
+    if custom is None:
+        custom = read_custom_ini()
+    if custom is None:
+        return package
+    merged = merge_ini(package.ini_bytes, custom)
+    return replace(
+        package,
+        ini_sha256=sha256(merged).hexdigest(),
+        ini_override=merged,
+    )
+
+
+def read_effective_package(directory: Path | None = None) -> WrapperPackage:
+    return with_custom_ini(read_package(directory))
+
+
+def effective_ini_bytes() -> bytes:
+    return read_effective_package().ini_bytes
+
+
+def save_custom_ini(content: str) -> None:
+    text = content.lstrip("\ufeff")
+    if not text.strip() or "\x00" in text:
+        raise StepBlocked("rdp_custom_ini_invalid")
+    encoded = text.encode("utf-8")
+    if len(encoded) > MAX_CUSTOM_INI_BYTES:
+        raise StepBlocked("rdp_custom_ini_too_large")
+    try:
+        versions = system._versions()
+    except (OSError, KeyError, RuntimeError, pywintypes.error):
+        raise StepBlocked("rdp_custom_ini_invalid") from None
+    if not system._ini_covers(encoded, versions):
+        raise StepBlocked("rdp_custom_ini_uncovered")
+    normalized = ("\r\n".join(text.splitlines()) + "\r\n").encode("utf-8")
+    from app.utils.common.io import atomic_write
+
+    try:
+        path = custom_ini_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, normalized)
+    except OSError:
+        raise StepBlocked("rdp_custom_ini_write_failed") from None
 
 
 def _hash(path: Path) -> str:
@@ -216,7 +323,7 @@ def stage(transaction: UUID, package: WrapperPackage) -> Path:
     dll = directory / "rdpwrap.dll"
     ini = directory / "rdpwrap.ini"
     shutil.copyfile(package.dll, dll)
-    shutil.copyfile(package.ini, ini)
+    ini.write_bytes(package.ini_bytes)
     if _hash(dll) != package.dll_sha256.casefold():
         raise StepBlocked("rdp_wrapper_hash_mismatch")
     if _hash(ini) != package.ini_sha256.casefold():
@@ -302,7 +409,9 @@ def restart_service(work, *, start_after: bool) -> list[str]:
         return dependents
 
 
-def cleanup(transaction: UUID, package: WrapperPackage) -> None:
+def cleanup(
+    transaction: UUID, package: WrapperPackage, *, ini_sha256: str | None = None
+) -> None:
     directory = deployment_directory(transaction)
     if not directory.exists():
         return
@@ -310,7 +419,7 @@ def cleanup(transaction: UUID, package: WrapperPackage) -> None:
         raise StepBlocked("deployment_path_invalid")
     for name, expected in (
         ("rdpwrap.dll", package.dll_sha256),
-        ("rdpwrap.ini", package.ini_sha256),
+        ("rdpwrap.ini", ini_sha256 or package.ini_sha256),
     ):
         path = directory / name
         if path.exists():

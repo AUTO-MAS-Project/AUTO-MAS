@@ -113,3 +113,29 @@ class TestLocalRdpDetection(TestCase):
         self.assertEqual(checks["wrapper"]["status"], "ok")
         self.assertIn("随包", checks["wrapper"]["detail"])
         self.assertEqual(checks["version"]["status"], "warning")
+
+    def test_version_uncovered_flag_reflects_effective_bundled_ini(self):
+        from app.utils.windows.local_rdp import bundled
+
+        with (
+            patch.object(self.system, "_dll_path", return_value=self.native_dll),
+            patch.object(Path, "is_file", return_value=False),
+        ):
+            with patch.object(
+                bundled,
+                "effective_ini_bytes",
+                return_value=b"[1.2.3.4]\r\nTest.X64=1\r\n",
+            ):
+                covered = self.system.detect()
+            with patch.object(
+                bundled,
+                "effective_ini_bytes",
+                return_value=b"[9.9.9.9]\r\nTest.X64=1\r\n",
+            ):
+                uncovered = self.system.detect()
+
+        self.assertFalse(covered["versionUncovered"])
+        self.assertTrue(uncovered["versionUncovered"])
+        checks = {check["key"]: check for check in uncovered["checks"]}
+        self.assertEqual(checks["version"]["status"], "warning")
+        self.assertIn("尚未被 INI 覆盖", checks["version"]["detail"])

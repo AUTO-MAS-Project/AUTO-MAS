@@ -174,6 +174,7 @@ def detect() -> dict:
         )
     except pywintypes.error:
         add("listener", False, "无法读取 RDP 监听状态")
+    version_uncovered = False
     if recovery_ownership == "external":
         checks.append(
             {
@@ -185,17 +186,19 @@ def detect() -> dict:
     else:
         try:
             versions = _versions()
-            ini = (
-                dll.parent
-                if dll and dll.name.casefold() == "rdpwrap.dll"
-                else _install_directory()
-            ) / "rdpwrap.ini"
-            covered = ini.is_file() and _ini_covers(ini.read_bytes(), versions)
+            if dll and dll.name.casefold() == "rdpwrap.dll":
+                ini = dll.parent / "rdpwrap.ini"
+                covered = ini.is_file() and _ini_covers(ini.read_bytes(), versions)
+            else:
+                from . import bundled
+
+                covered = _ini_covers(bundled.effective_ini_bytes(), versions)
             suffix = "已被 INI 覆盖" if covered else "尚未被 INI 覆盖"
             add("version", covered, f"TermService {versions[0]} {suffix}")
+            version_uncovered = not covered
         except PermissionError:
             add("version", False, "无法确认版本兼容性：缺少读取权限。")
-        except (OSError, KeyError, pywintypes.error):
+        except (OSError, KeyError, RuntimeError, pywintypes.error):
             add("version", False, "无法检测 TermService 版本或 INI 配置")
     try:
         recovery = pending_recovery(transaction_root())
@@ -205,5 +208,6 @@ def detect() -> dict:
         "checks": checks,
         "externallyManaged": recovery_ownership == "external",
         "recoveryOwnership": recovery_ownership,
+        "versionUncovered": version_uncovered,
         "pendingRecovery": recovery,
     }

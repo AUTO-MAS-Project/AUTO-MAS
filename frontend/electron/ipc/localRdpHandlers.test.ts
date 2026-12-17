@@ -77,7 +77,9 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
 it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
   '解锁请求只允许主窗口发起',
   async () => {
-    const fetch = vi.fn(async () => Response.json({ state: 'completed', detection: { checks: [] } }))
+    const fetch = vi.fn(async () =>
+      Response.json({ state: 'completed', detection: { checks: [] } })
+    )
     vi.stubGlobal('fetch', fetch)
     registerLocalRdp(() => ({}) as Electron.BrowserWindow)
     const invoke = handle.mock.calls[0][1]
@@ -91,6 +93,29 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
     expect(fetch).toHaveBeenCalledWith(
       'http://127.0.0.1:36164/internal/execution-session/local-preview/unlock',
       expect.objectContaining({ method: 'POST', body: '{}' })
+    )
+  }
+)
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  '自定义 INI 提交只允许主窗口发起并转发到后端',
+  async () => {
+    const content = '[10.0.29639.1000]\nTest.X64=1\n'
+    const detection = { checks: [], versionUncovered: false }
+    const fetch = vi.fn(async () => Response.json(detection))
+    vi.stubGlobal('fetch', fetch)
+    registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+    const invoke = handle.mock.calls[0][1]
+    authorize.mockReturnValue(false)
+    await expect(invoke({}, 'saveIni', { content })).rejects.toThrow('local_preview_unavailable')
+    authorize.mockReturnValue(true)
+    await expect(invoke({}, 'saveIni', { content })).resolves.toEqual(detection)
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:36164/internal/execution-session/local-preview/ini',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ content }) })
+    )
+    await expect(invoke({}, 'saveIni', { content: 1 })).rejects.toThrow(
+      'local_preview_input_invalid'
     )
   }
 )

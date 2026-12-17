@@ -5,11 +5,14 @@ import { useI18n } from 'vue-i18n'
 import {
   AimOutlined,
   DesktopOutlined,
+  FileTextOutlined,
+  LinkOutlined,
   ScanOutlined,
   UnlockOutlined,
   UserAddOutlined,
 } from '@ant-design/icons-vue'
 import { AppModal, SectionCard, SettingRow } from '@/components/ui'
+import { openExternalUrl } from '@/utils/openExternal'
 import LocalRdpRecovery from './LocalRdpRecovery.vue'
 import { localRdpCheckStyle } from './localRdpCheckPresentation'
 import type {
@@ -31,6 +34,10 @@ const accounts = ref<LocalRdpAccount[] | null>(null)
 const detecting = ref(false)
 const unlocking = ref(false)
 const unlockOpen = ref(false)
+const iniOpen = ref(false)
+const iniContent = ref('')
+const savingIni = ref(false)
+const iniError = ref('')
 const scanning = ref(false)
 const switching = ref(false)
 const acting = ref(new Set<string>())
@@ -67,6 +74,7 @@ const canUnlock = computed(
 )
 const phaseIdle = (channel: LocalRdpState['channels'][number]) =>
   channel.phase === 'idle' || channel.phase === 'error'
+const needsIni = computed(() => localMode.value && detection.value?.versionUncovered === true)
 const addLocked = computed(() => !supported.value || !localMode.value || state.value?.busy === true)
 const availableAccounts = computed(() => accounts.value ?? [])
 const selectedAccount = computed(() =>
@@ -158,6 +166,31 @@ async function runAction(kind: 'detect' | 'scan') {
     message.error(errorText(error, text(`${kind}Failed`)))
   } finally {
     busy.value = false
+  }
+}
+function openIniDialog() {
+  if (addLocked.value) return
+  iniError.value = ''
+  iniOpen.value = true
+}
+function openIniSource() {
+  void openExternalUrl('https://github.com/stascorp/rdpwrap/issues')
+}
+async function saveIni() {
+  const invoke = window.electronAPI?.localRdp
+  const content = iniContent.value
+  if (!invoke || !content.trim() || savingIni.value) return
+  savingIni.value = true
+  iniError.value = ''
+  try {
+    detection.value = await invoke('saveIni', { content })
+    iniOpen.value = false
+    iniContent.value = ''
+    message.success(text('iniSucceeded'))
+  } catch (error) {
+    iniError.value = errorText(error, text('iniFailed'))
+  } finally {
+    savingIni.value = false
   }
 }
 async function unlock() {
@@ -347,6 +380,10 @@ watch(
           <template #icon><UserAddOutlined /></template>
           {{ text('addAccount') }}
         </a-button>
+        <a-button v-if="needsIni" :disabled="addLocked" @click="openIniDialog">
+          <template #icon><FileTextOutlined /></template>
+          {{ text('getIni') }}
+        </a-button>
       </div>
 
       <a-list v-if="checks.length" size="small" bordered :data-source="checks" class="result-list">
@@ -379,6 +416,36 @@ watch(
       @ok="unlock"
     >
       <p>{{ text('unlockConfirm') }}</p>
+    </AppModal>
+
+    <AppModal
+      v-model:open="iniOpen"
+      size="lg"
+      :title="text('iniTitle')"
+      :ok-text="savingIni ? text('iniSaving') : text('iniSave')"
+      :submitting="savingIni"
+      :ok-disabled="!iniContent.trim() || savingIni"
+      @ok="saveIni"
+    >
+      <template #header>
+        <div class="ini-modal-header">
+          <span class="ini-modal-title">{{ text('iniTitle') }}</span>
+          <a-button size="small" :disabled="savingIni" @click="openIniSource">
+            <template #icon><LinkOutlined /></template>
+            {{ text('getIni') }}
+          </a-button>
+        </div>
+      </template>
+      <p class="form-detail">{{ text('iniHint') }}</p>
+      <a-textarea
+        v-model:value="iniContent"
+        class="ini-input"
+        :rows="12"
+        :disabled="savingIni"
+        :placeholder="text('iniPlaceholder')"
+        spellcheck="false"
+      />
+      <a-alert v-if="iniError" type="error" show-icon class="ini-alert" :message="iniError" />
     </AppModal>
 
     <SettingRow stacked :label="text('scanTitle')">

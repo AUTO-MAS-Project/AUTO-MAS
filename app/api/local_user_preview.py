@@ -107,6 +107,34 @@ class RecoveryRequest(BaseModel, extra="forbid"):
     transactionId: UUID
 
 
+class WrapperIniRequest(BaseModel, extra="forbid"):
+    content: str
+
+
+@router.post("/ini")
+async def save_wrapper_ini(request: WrapperIniRequest) -> dict[str, Any]:
+    if not SUPPORTED:
+        return {"code": "local_preview_unavailable"}
+    from app.utils.windows.local_rdp import bundled, system
+    from app.utils.windows.local_rdp.recovery import StepBlocked
+
+    def apply() -> dict[str, Any]:
+        bundled.save_custom_ini(request.content)
+        return system.detect()
+
+    try:
+        async with ChangeGate.session_operation():
+            with sessions.rdp_environment_operation():
+                return await asyncio.to_thread(apply)
+    except (StepBlocked, SessionUnavailable, TaskAdmissionClosed) as error:
+        return _code(error)
+    except Exception:
+        from app.utils import get_logger
+
+        get_logger("本地多用户").exception("保存自定义 RDP Wrapper INI 失败")
+        return {"code": "local_preview_failed"}
+
+
 @router.post("/recover")
 async def recover_windows(request: RecoveryRequest) -> dict[str, Any]:
     if not SUPPORTED:

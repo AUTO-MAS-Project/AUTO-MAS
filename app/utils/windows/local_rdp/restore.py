@@ -762,6 +762,7 @@ def _restore_bundled(
     raw.update(schemaVersion=4, transactionId=str(transaction))
     package = bundled.read_package()
     deployed = bundled.deployed_dll(transaction)
+    recorded_ini_sha256 = raw.get("packageIniSha256")
 
     with system._service(
         scm.SERVICE_QUERY_CONFIG
@@ -824,7 +825,13 @@ def _restore_bundled(
             _wait(service, scm.SERVICE_RUNNING)
 
         def cleanup() -> None:
-            bundled.cleanup(transaction, package)
+            bundled.cleanup(
+                transaction,
+                package,
+                ini_sha256=recorded_ini_sha256
+                if isinstance(recorded_ini_sha256, str)
+                else None,
+            )
 
         def restored() -> bool:
             return (

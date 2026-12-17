@@ -14,9 +14,8 @@ from win32com.shell import shell
 
 from app.utils.common.io import atomic_write
 
-from . import bundled
+from . import bundled, system
 from . import snapshot as inventory
-from . import system
 from .recovery import DIRECTORY_PREFIX, StepBlocked, pending_recovery
 
 
@@ -37,7 +36,7 @@ def _save(work: Path, data: dict) -> None:
     )
 
 
-def _prepare() -> tuple[UUID, dict, Path]:
+def _prepare() -> tuple[UUID, dict, Path, bundled.WrapperPackage]:
     if not shell.IsUserAnAdmin():
         raise StepBlocked("rdp_unlock_admin_required")
     root = system.transaction_root()
@@ -45,7 +44,7 @@ def _prepare() -> tuple[UUID, dict, Path]:
         if pending_recovery(root):
             raise StepBlocked("rdp_recovery_pending")
         bundled._assert_idle()
-        package = bundled.read_package()
+        package = bundled.read_effective_package()
         native = system._system_dll()
         current = system._dll_path()
         if current != native or not native.is_file():
@@ -92,7 +91,7 @@ def _prepare() -> tuple[UUID, dict, Path]:
         _save(stage, raw)
         work = root / (DIRECTORY_PREFIX + str(transaction))
         stage.rename(work)
-        return transaction, raw, work
+        return transaction, raw, work, package
 
 
 def _verify_running(transaction: UUID) -> None:
@@ -114,11 +113,10 @@ def _verify_running(transaction: UUID) -> None:
 
 
 def unlock() -> dict:
-    transaction, raw, work = _prepare()
+    transaction, raw, work, package = _prepare()
     try:
         raw["state"] = "applying"
         _save(work, raw)
-        package = bundled.read_package()
         bundled.stage(transaction, package)
         bundled.restart_service(
             lambda: bundled.apply_registry(transaction, raw), start_after=True

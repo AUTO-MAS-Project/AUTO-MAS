@@ -38,6 +38,7 @@ export interface LocalRdpDetection {
   // 仅表示诊断展示归属，不是连接或授权的依据。
   externallyManaged?: boolean
   recoveryOwnership?: 'auto-mas' | 'windows' | 'external' | 'unknown'
+  versionUncovered?: boolean
   pendingRecovery?: LocalRdpRecovery | null
 }
 
@@ -63,6 +64,7 @@ export interface LocalRdpRequest {
   state: [undefined, LocalRdpState]
   mode: [{ mode: LocalRdpMode }, LocalRdpState]
   detect: [undefined, LocalRdpDetection]
+  saveIni: [{ content: string }, LocalRdpDetection]
   unlock: [
     undefined,
     {

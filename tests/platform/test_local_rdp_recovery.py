@@ -99,6 +99,54 @@ def test_install_path_resolves_bundled_wrapper_without_sibling_repo(
     assert bundled.package_directory() == package
 
 
+def test_custom_ini_overrides_matching_sections_and_appends_new_version():
+    from app.utils.windows.local_rdp import bundled
+
+    base = b"; bundled\r\n[Main]\r\nUpdated=1\r\n[10.0.1.1]\r\nA.X64=1\r\n"
+    custom = b"[10.0.1.1]\r\nA.X64=2\r\n[10.0.2.2]\r\nB.X64=3\r\n"
+    merged = bundled.merge_ini(base, custom).decode("utf-8")
+    assert "Updated=1" in merged
+    assert "A.X64=2" in merged
+    assert "A.X64=1" not in merged
+    assert "[10.0.2.2]" in merged and "B.X64=3" in merged
+
+
+def test_custom_ini_must_cover_current_version_and_merges_with_bundled(
+    tmp_path, monkeypatch
+):
+    from app.core import Config
+    from app.utils.windows.local_rdp import bundled, system
+    from app.utils.windows.local_rdp.recovery import StepBlocked
+
+    monkeypatch.setattr(Config, "config_path", tmp_path / "config")
+    monkeypatch.setattr(system, "_versions", lambda: ["10.0.99999.1"])
+    with pytest.raises(StepBlocked, match="rdp_custom_ini_uncovered"):
+        bundled.save_custom_ini("[10.0.11111.1]\nOnly.Other=1\n")
+    assert bundled.read_custom_ini() is None
+
+    bundled.save_custom_ini("[10.0.99999.1]\nTest.X64=1\n")
+    saved = bundled.read_custom_ini()
+    assert saved is not None and b"\r\n" in saved
+    assert b"[10.0.99999.1]" in saved
+
+    ini = tmp_path / "rdpwrap.ini"
+    ini.write_bytes(b"; bundled\r\n[Main]\r\nUpdated=1\r\n[10.0.1.1]\r\nA.X64=1\r\n")
+    package = bundled.WrapperPackage(
+        directory=tmp_path,
+        dll=tmp_path / "rdpwrap.dll",
+        ini=ini,
+        dll_sha256="0" * 64,
+        ini_sha256=sha256(ini.read_bytes()).hexdigest(),
+        manifest={},
+    )
+    monkeypatch.setattr(bundled, "read_package", lambda directory=None: package)
+    effective = bundled.read_effective_package()
+    assert b"Updated=1" in effective.ini_bytes
+    assert b"Test.X64=1" in effective.ini_bytes
+    assert effective.ini_sha256 == sha256(effective.ini_bytes).hexdigest()
+    assert effective.ini_sha256 != package.ini_sha256
+
+
 def write_record(root, data):
     work = root / (DIRECTORY_PREFIX + str(uuid4()))
     work.mkdir()

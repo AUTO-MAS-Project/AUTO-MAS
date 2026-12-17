@@ -152,6 +152,9 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
     if (!supported) throw new Error('local_preview_unavailable')
     const input = payload && typeof payload === 'object' ? payload : {}
     if (action === 'detect') return host('local-preview/detect')
+    if (action === 'saveIni' && 'content' in input && typeof input.content === 'string') {
+      return host('local-preview/ini', { content: input.content }, undefined, 120000)
+    }
     if (action === 'unlock') return host('local-preview/unlock', {}, undefined, 600000)
     if (
       action === 'recover' &&
