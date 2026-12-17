@@ -72,6 +72,10 @@ ProxyStatus = Literal["未知", "成功", "失败", "维护中", "运行中"]
 """账号上次运行结果：全部专项共用一套取值，写入方与展示方按此对齐。"""
 
 
+class _TaskState:
+    """宿主基础配置中由任务维护的持久状态，不是编辑器权限或新的插件接口。"""
+
+
 class AccountNameFields(ConfigGroup):
     """账号名称与启用状态、剩余天数、备注、标签。全部专项都有。"""
 
@@ -81,8 +85,8 @@ class AccountNameFields(ConfigGroup):
 
     Notes: str = Field(default_factory=lambda: "无", description="备注")
 
-    RemainedDay: Annotated[int, Field(ge=-1, le=9999), none_as(-1)] = Field(
-        default_factory=lambda: -1, description="剩余天数"
+    RemainedDay: Annotated[int, Field(ge=-1, le=9999), none_as(-1), _TaskState()] = (
+        Field(default_factory=lambda: -1, description="剩余天数")
     )
 
     Status: bool = Field(default_factory=lambda: True, description="是否启用")

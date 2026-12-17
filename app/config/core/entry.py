@@ -697,6 +697,35 @@ class ConfigEntry(ConfigNode):
 
     # ──────────────── 更新 ────────────────
 
+    def validate_update(self, data: dict[str, Any]) -> Self:
+        """按当前生效配置校验差量，补齐的值不计入专项收到的 fields_set。"""
+        values: dict[str, Any] = {}
+        supplied: dict[str, dict[str, Any]] = {}
+        for name in self._cfg_group_fields:
+            group = self.effective.__dict__[name]
+            if name not in data:
+                # 未改的分组也参与跨组校验，但不把已加载的配置当成新输入。
+                cold = group.model_copy()
+                cold.model_fields_set.clear()
+                values[name] = cold
+                continue
+            fields = data[name]
+            if not isinstance(fields, dict):
+                values[name] = fields
+                continue
+            # 字段校验器也可能读取同组其它值（ValidationInfo.data）。
+            supplied[name] = fields
+            values[name] = {
+                key: group.__dict__[key]
+                for key, field in type(group).model_fields.items()
+                if not is_reactive_model_field(field)
+            } | fields
+        updated = type(self).model_validate(values)
+        for name, fields in supplied.items():
+            updated.__dict__[name].model_fields_set.intersection_update(fields)
+        updated.model_fields_set.intersection_update(data)
+        return updated
+
     async def update(self, other: Self, *, check_visibility: bool = True) -> None:
         """用同类冷态 Entry 的 Group 字段更新本实例，自动 ``commit``。
 
@@ -960,22 +989,34 @@ class ConfigEntry(ConfigNode):
         ``mode=python`` 与 audience 正交：仍导出各组，不做 UI 裁剪（由 Group 侧处理）。
         """
         _ = handler
+        groups = self._cfg_group_fields
+        collections = self._cfg_collection_fields
+        # 这里自行构建文档，不调用 handler(self)。先响应整组 exclude，防止包裹
+        # 本序列化器的专项在改名或复制一组时把调用者已排除的组重新带入输出。
+        excluded = info.exclude
+        if isinstance(excluded, dict):
+            excluded = {
+                key for key, value in excluded.items() if value is True or value is ...
+            }
+        if excluded:
+            groups = tuple(name for name in groups if name not in excluded)
+            collections = tuple(name for name in collections if name not in excluded)
         dump_mode = info.mode if info.mode in ("json", "python") else "json"
         if dump_mode == "python":
             # 内部代理：各组 / 嵌套 Collection 原样 python dump，不套 audience
             out_py: dict[str, Any] = {}
-            for gname in self._cfg_group_fields:
+            for gname in groups:
                 out_py[gname] = cast(ConfigGroup, self.__dict__[gname]).model_dump(
                     mode="python"
                 )
-            for cname in self._cfg_collection_fields:
+            for cname in collections:
                 out_py[cname] = cast(
                     ConfigCollection[ConfigNode], self.__dict__[cname]
                 ).model_dump(mode="python")
             return out_py
         ctx = ExportContext.from_dump(info.context)
         out: dict[str, Any] = {}
-        for gname in self._cfg_group_fields:
+        for gname in groups:
             if gname == "ui" and ctx.audience != "api":
                 continue
             if (
@@ -988,7 +1029,7 @@ class ConfigEntry(ConfigNode):
             )
             if ctx.audience != "api" or values:
                 out[gname] = values
-        for cname in self._cfg_collection_fields:
+        for cname in collections:
             out[cname] = cast(
                 ConfigCollection[ConfigNode], self.__dict__[cname]
             ).model_dump(mode=dump_mode, context=ctx)
