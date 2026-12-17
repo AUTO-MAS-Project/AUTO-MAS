@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import winreg
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -36,6 +37,15 @@ def _save(work: Path, data: dict) -> None:
     )
 
 
+def _policy_restricts_rdp() -> bool:
+    policy = system._registry(inventory.POLICY, "fDenyTSConnections")
+    return policy is not None and (
+        policy[1] != winreg.REG_DWORD
+        or not isinstance(policy[0], int)
+        or policy[0] != 0
+    )
+
+
 def _prepare() -> tuple[UUID, dict, Path, bundled.WrapperPackage]:
     if not shell.IsUserAnAdmin():
         raise StepBlocked("rdp_unlock_admin_required")
@@ -52,10 +62,7 @@ def _prepare() -> tuple[UUID, dict, Path, bundled.WrapperPackage]:
         versions = system._versions()
         if not system._ini_covers(package.ini_bytes, versions):
             raise StepBlocked("rdp_wrapper_version_unsupported")
-        policy = system._registry(inventory.POLICY, "fDenyTSConnections")
-        if policy is not None and (
-            policy[1] != 0x00010001 or not isinstance(policy[0], int) or policy[0] != 0
-        ):
+        if _policy_restricts_rdp():
             raise StepBlocked("rdp_policy_restricted")
         transaction = uuid4()
         with system._service(

@@ -147,6 +147,34 @@ def test_custom_ini_must_cover_current_version_and_merges_with_bundled(
     assert effective.ini_sha256 != package.ini_sha256
 
 
+@pytest.mark.parametrize(
+    ("value", "blocked"),
+    [
+        (None, False),
+        ((0, None), False),
+        ((1, None), True),
+        (("0", None), True),
+        ((0, 11), True),
+    ],
+)
+def test_rdp_policy_only_blocks_restrictive_group_policy(monkeypatch, value, blocked):
+    import winreg
+
+    from app.utils.windows.local_rdp import unlock
+
+    if isinstance(value, tuple):
+        value = (value[0], winreg.REG_DWORD if value[1] is None else value[1])
+    calls = []
+
+    def registry(key, name):
+        calls.append((key, name))
+        return value
+
+    monkeypatch.setattr(unlock.system, "_registry", registry)
+    assert unlock._policy_restricts_rdp() is blocked
+    assert calls == [(unlock.inventory.POLICY, "fDenyTSConnections")]
+
+
 def write_record(root, data):
     work = root / (DIRECTORY_PREFIX + str(uuid4()))
     work.mkdir()
