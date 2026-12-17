@@ -1,6 +1,23 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { randomUUID } from 'node:crypto'
+import { normalizeOutputLogLevel, type OutputLogLevel } from './logOutputLevel'
+
+let startupOutputLogLevel: OutputLogLevel | undefined
+
+/** 桌面初始化时读取，后续启动或重启后端都沿用该级别。 */
+export function getStartupOutputLogLevel(appRoot: string): OutputLogLevel {
+  if (startupOutputLogLevel !== undefined) return startupOutputLogLevel
+
+  try {
+    const config = readConfigFile(path.join(appRoot, 'config', 'frontend_config.json'))
+    startupOutputLogLevel = normalizeOutputLogLevel(config.logOutputLevel)
+  } catch {
+    // 日志早于配置界面启动。损坏的文件留给设置页严格读取并报错，不覆盖原文件。
+    startupOutputLogLevel = 'INFO'
+  }
+  return startupOutputLogLevel
+}
 
 function readConfigFile(configPath: string): Record<string, unknown> {
   if (!fs.existsSync(configPath)) return {}

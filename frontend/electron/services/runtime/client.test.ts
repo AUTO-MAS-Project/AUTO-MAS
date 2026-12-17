@@ -346,11 +346,11 @@ describe('一次性命令退出', () => {
     )
     privateChild.close(0)
     expect(await privateRun).toMatchObject({ success: true })
-    const diagnostics = loggerMock.info.mock.calls
-      .map(([message]) => String(message))
-      .filter(message => message.startsWith('[Runtime进程] '))
+    // 也覆盖诊断前后的普通日志，避免 DEBUG 另行记录启动参数。
+    const diagnostics = Object.values(loggerMock)
+      .flatMap(logger => logger.mock.calls.flat())
       .join('\n')
-    expect(diagnostics).not.toBe('')
+    expect(diagnostics).toContain('[Runtime进程] ')
     for (const secret of [
       'private diagnostic',
       'private-argument',
@@ -359,6 +359,7 @@ describe('一次性命令退出', () => {
       APP_ROOT,
       RUNTIME_PATH,
     ]) {
+      expect(diagnostics).not.toContain(secret)
       expect(diagnostics).not.toContain(JSON.stringify(secret).slice(1, -1))
     }
   })

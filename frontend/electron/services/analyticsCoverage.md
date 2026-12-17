@@ -72,7 +72,7 @@
 | T064 | `home_activity_load_finished`：首页活动信息加载与来源 | 已接入（busy 跳过不重复计） |
 | T065 | `home_layout_changed`：首页布局与快捷任务保存 | 已接入 |
 | T066 | `history_query_finished`：历史记录检索 | 已接入 |
-| T067 | `diagnostic_export_finished`：问题包与普通日志导出 | 已接入 |
+| T067 | `diagnostic_export_finished`：问题包与普通日志导出 | 已接入。日志输出级别仅用于本机排障，不采集档位及其保存结果。 |
 | T068 | `data_backup_export_finished`：MAS 数据备份导出 | 已接入 |
 | 整包升级备份 | 后端指标 `auto_mas.upgrade_backup.attempts`，仅记录创建尝试的成功或失败 | 由迁移前备份流程记录，复用 ZIP 和清理旧档不计 |
 | 更新备份目录迁移 | 后端指标 `auto_mas.upgrade_backup.directory_moves`，仅记录迁移结果 | 由确认后的目录迁移入口记录，选择路径或取消不计 |

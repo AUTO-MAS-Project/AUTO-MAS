@@ -558,9 +558,10 @@ class ProcessRunner:
         cleanup 只用于明确的进程清理命令（如 taskkill），允许任务作用域关闭后执行。
         """
 
-        command = [str(program), *args]
+        # 参数可能包含账号凭据，即使开启 DEBUG 也只记录程序名。
+        program_name = Path(program).name
         started_at = time.monotonic()
-        logger.debug(f"启动子进程: {command}")
+        logger.debug(f"启动子进程: {program_name}")
         if deadline is not None and deadline <= started_at:
             raise TimeoutError
         loop = asyncio.get_running_loop()
@@ -684,18 +685,18 @@ class ProcessRunner:
                     )
                 except ProcessCleanupUnconfirmed as cleanup_error:
                     logger.warning(
-                        f"子进程命令超时且清理未确认: {command} - 用时: "
+                        f"子进程命令超时且清理未确认: {program_name} - 用时: "
                         f"{time.monotonic() - started_at:.3f}秒 - 超时时间: {timeout}秒"
                     )
                     raise TimeoutError(str(cleanup_error)) from cleanup_error
             logger.warning(
-                f"子进程命令超时: {command} - 用时: "
+                f"子进程命令超时: {program_name} - 用时: "
                 f"{time.monotonic() - started_at:.3f}秒 - 超时时间: {timeout}秒"
             )
             raise timeout_error
 
-        logger.info(
-            f"子进程已退出: {command} - 用时: {time.monotonic() - started_at:.3f}秒"
+        logger.debug(
+            f"子进程已退出: {program_name} - 用时: {time.monotonic() - started_at:.3f}秒"
         )
         scope = current_process_scope.get()
         if scope is not None and not cleanup:

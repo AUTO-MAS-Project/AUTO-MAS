@@ -39,7 +39,9 @@ const pluginRecord = (scriptType: string, surface = PanelBinding.surface.SCRIPT)
   },
 })
 
-beforeEach(() => vi.stubGlobal('window', { electronAPI: { getLogger: () => ({ info: vi.fn() }) } }))
+beforeEach(() =>
+  vi.stubGlobal('window', { electronAPI: { getLogger: () => ({ info: vi.fn(), debug: vi.fn() }) } })
+)
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()

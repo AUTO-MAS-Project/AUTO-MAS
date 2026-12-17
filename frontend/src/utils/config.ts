@@ -3,6 +3,7 @@ import type { ThemeMode, ThemeColor } from '@/composables/useTheme'
 import type { CursorEffect } from '@/types/cursorEffect'
 import type { HomeLayoutConfig } from '@/types/home'
 import type { HomeSatelliteStyle } from '@/types/homeSatellite'
+import type { OutputLogLevel } from '../../electron/utils/logOutputLevel'
 
 const logger = window.electronAPI.getLogger('配置管理')
 
@@ -16,6 +17,7 @@ export interface FrontendConfig {
 
   /** 设置页右侧分区目录的显示偏好。 */
   settingsShowNavigation?: boolean
+  logOutputLevel?: OutputLogLevel
   /** 旧版「打开分身时一并启动」的选择；已移到后端 StartOnOpen，只在迁移时读取，原样保留以便降级。 */
   desktopSessionQueueIds?: string[]
   /** 旧选择已并入 StartOnOpen；只在设置保存成功后置位。 */
@@ -166,10 +168,8 @@ async function getConfigInternal(options: { strict?: boolean } = {}): Promise<Fr
     if (localConfig) {
       const parsed = JSON.parse(localConfig)
       config = { ...config, ...parsed, ...(fileConfig ?? {}) }
-      logger.info(`从localStorage迁移配置: ${JSON.stringify(parsed)}`)
     } else if (fileConfig) {
       config = { ...config, ...fileConfig }
-      logger.info(`从文件加载配置: 键=${Object.keys(fileConfig).join(',')}`)
     }
 
     if (themeConfig) {
@@ -180,11 +180,6 @@ async function getConfigInternal(options: { strict?: boolean } = {}): Promise<Fr
       if (!fileConfig || fileConfig.themeColor === undefined) {
         config.themeColor = parsed.themeColor || 'blue'
       }
-      logger.info(`从localStorage迁移主题配置: ${JSON.stringify(parsed)}`)
-    }
-
-    if (!localConfig && !themeConfig && fileConfig) {
-      logger.info(`从文件加载配置: 键=${Object.keys(fileConfig).join(',')}`)
     }
 
     return { ...config, ...legacyThemePatch }
@@ -231,13 +226,11 @@ export async function getConfig(options: { strict?: boolean } = {}): Promise<Fro
 export async function saveConfig(config: Partial<FrontendConfig>): Promise<void> {
   return enqueueConfigOperation(async () => {
     try {
-      logger.info(`开始保存配置: 键=${Object.keys(config).join(',')}`)
       const defaults = await getConfigInternal() // 保留默认值和旧配置迁移
       await window.electronAPI.saveConfig(config, defaults)
       // 迁移曾失败时旧主题键还在；用户已显式保存新值，删掉对应旧键，免得下次迁移把它覆盖回去。
       if (config.themeMode !== undefined) localStorage.removeItem('theme-mode')
       if (config.themeColor !== undefined) localStorage.removeItem('theme-color')
-      logger.info('配置保存成功')
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : String(error)
       logger.error(`保存配置失败: ${errorMsg}`)
