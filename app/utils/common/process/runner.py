@@ -739,14 +739,10 @@ class ProcessRunner:
 
         return ProcessResult(
             stdout=(
-                decoded_stdout
-                if decoded_stdout is not None
-                else decode_bytes(stdout)
+                decoded_stdout if decoded_stdout is not None else decode_bytes(stdout)
             ),
             stderr=(
-                decoded_stderr
-                if decoded_stderr is not None
-                else decode_bytes(stderr)
+                decoded_stderr if decoded_stderr is not None else decode_bytes(stderr)
             ),
             returncode=(
                 stream_returncode

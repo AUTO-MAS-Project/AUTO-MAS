@@ -44,7 +44,9 @@ async def test_plan_retry_and_next_account_read_their_own_config(
 ):
     manager, scripts, _, sid = scheduler
     # 为按账号嵌套的计划运行副本预留 Windows 路径长度。
-    monkeypatch.setattr(isolated_app_paths, "data_path", tmp_path_factory.mktemp("plan"))
+    monkeypatch.setattr(
+        isolated_app_paths, "data_path", tmp_path_factory.mktemp("plan")
+    )
     script = scripts[sid]
     native = tmp_path / "external" / "settings.ini"
     native.parent.mkdir()

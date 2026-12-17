@@ -173,7 +173,7 @@ import { Service } from '@/api'
 import ExtraScriptSection from '@/components/ExtraScriptSection.vue'
 import UserNotifyConfig from '@/components/UserNotifyConfig.vue'
 import GeneralUserConfigurationSection from './GeneralUserConfigurationSection.vue'
-import ConfigRestoreSection from '@/views/EditView/User/components/ConfigRestoreSection.vue'
+import ConfigRestoreSection from '@/views/editView/user/components/ConfigRestoreSection.vue'
 import { useConfigBackupApi } from '@/composables/useConfigBackupApi'
 
 const { t } = useI18n()

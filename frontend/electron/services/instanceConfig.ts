@@ -41,9 +41,7 @@ export function isPackagedApplication(): boolean {
 
 // 使用开发后端的安装版也隔离端口、用户数据与遥测。
 export function getApplicationEnvironment(): ApplicationEnvironment {
-  return isPackagedApplication() && !getDeveloperBackendRepo()
-    ? 'production'
-    : 'development'
+  return isPackagedApplication() && !getDeveloperBackendRepo() ? 'production' : 'development'
 }
 
 export function isDevelopmentEnvironment(): boolean {

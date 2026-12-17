@@ -33,7 +33,6 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, Field
 
-from .service_declarations import scan_static_plugin_services
 from app.plugin.requirements import without_yanked_pin_exemption
 from app.plugin.runtime.core_version import (
     CoreMetadataError,
@@ -63,6 +62,8 @@ from app.plugin.types import (
     CORE_DISTRIBUTION_NAME,
     CORE_PLUGIN_NAME,
 )
+
+from .service_declarations import scan_static_plugin_services
 
 OperationKind = Literal[
     "first_run",

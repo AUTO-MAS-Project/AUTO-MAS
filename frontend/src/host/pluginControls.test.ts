@@ -612,5 +612,4 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
       }
     }
   })
-
 })

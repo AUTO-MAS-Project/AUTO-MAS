@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 import { evaluateUploadPrecheck } from './uploadPrecheck'
 
-
 describe('uploadPrecheck', () => {
   it('带自定义菜单图标但缺少 menuIcons.default 时必须硬性阻止上传', () => {
     const result = evaluateUploadPrecheck({

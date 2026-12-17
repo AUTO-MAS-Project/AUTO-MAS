@@ -6,10 +6,7 @@ import {
   updatableEntries,
   type PluginModelContext,
 } from '../pluginCenterModel'
-import {
-  batchUpdateState,
-  upToDateEntries,
-} from './updatesModel'
+import { batchUpdateState, upToDateEntries } from './updatesModel'
 
 const context: PluginModelContext = {
   appIcon: '',

@@ -2449,8 +2449,7 @@ app.whenReady().then(async () => {
   const startupConfig = loadConfig()
   // 只有安装版的安装目录能承接正式升级；源码启动与安装版切开发后端都关闭桌面更新。
   const desktopUpdateTarget = resolveDesktopUpdateTarget()
-  const desktopUpdatesEnabled =
-    process.platform !== 'darwin' && desktopUpdateTarget === 'install'
+  const desktopUpdatesEnabled = process.platform !== 'darwin' && desktopUpdateTarget === 'install'
   const updateRoot = path.dirname(app.getPath('exe'))
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())

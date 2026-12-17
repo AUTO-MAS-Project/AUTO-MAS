@@ -14,9 +14,9 @@ import pytest
 from auto_mas_core.log_flow import SubmitResult
 
 from app.models.task import TaskUserItem
-from app.utils.common.log_flow.analysis import analyze_logs
 from app.utils.common.log.flow_file import FlowFileSource
 from app.utils.common.log.flow_monitor import LogFlowMonitor as LogMonitor
+from app.utils.common.log_flow.analysis import analyze_logs
 from app.utils.common.log_flow.contracts import (
     MAX_NATIVE_PENDING_RECORDS,
     MAX_NODE_FRAMES,
@@ -44,7 +44,6 @@ from app.utils.common.log_flow.observation import (
 )
 from app.utils.common.log_flow.report import render_node_details
 from app.utils.common.log_flow.session import LogFlowSession
-
 
 WORKER_TEST_TIMEOUT = 10
 

@@ -263,7 +263,7 @@ const onMenuClick: MenuProps['onClick'] = info => {
     router.addRoute({
       path: '/update-download-dev',
       name: 'UpdateDownloadDev',
-      component: () => import('@/views/UpdateDownloadDev.vue'),
+      component: () => import('@/views/devtools/UpdateDownloadDev.vue'),
       meta: { title: t('core.comp.updateDownloadTest'), skipGuard: true },
     })
   }

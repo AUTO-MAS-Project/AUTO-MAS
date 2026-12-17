@@ -184,7 +184,7 @@ const onWebhookListed = (items: { name: string; uid: string }[]) =>
 <template>
   <!-- z-index 900 让弹窗连同遮罩整体压在标题栏（1000）之下；
        内部嵌套浮层挂 wrap 容器后也在这个层叠上下文里 -->
-  <!-- transition 名不对应任何 CSS = 瞬显瞬隐；对齐 Scripts.vue 配置MAA 遮罩
+  <!-- transition 名不对应任何 CSS = 瞬显瞬隐；对齐 views/scripts/index.vue 的配置 MAA 遮罩
        （.maa-config-mask）的无动画行为：长淡入在主线程被内容挂载卡住时会
        掉帧，被感知成遮罩闪一下 -->
   <AppModal

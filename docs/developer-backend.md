@@ -17,7 +17,7 @@ $env:AUTO_MAS_BACKEND_REPO = '<AUTO-MAS 源码路径>'
 也可用辅助脚本生成启动脚本；附加 `--copy-data` 会将日常配置与数据复制为独立测试副本（已有开发配置时拒绝覆盖）：
 
 ```powershell
-python scripts/prepare-developer-backend.py --source . --base '<安装目录>' --copy-data
+python scripts/prepare_developer_backend.py --source . --base '<安装目录>' --copy-data
 ```
 
 ## 隔离与行为差异

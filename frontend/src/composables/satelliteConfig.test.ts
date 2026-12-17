@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test'
-import { buildOrbitModules, orbitKeysByScriptId } from './satellite-config'
+import { buildOrbitModules, orbitKeysByScriptId } from './satelliteConfig'
 import { collectSatelliteStatuses } from './useSatelliteStatus'
 
 const t = (key: string) => (key === 'core.home.game.arknights' ? '明日方舟' : key)

@@ -5,6 +5,7 @@ import sys
 from io import BytesIO
 
 from PIL import Image, ImageGrab
+
 from app.utils.windows.desktop_session.native import process_session, session_state
 
 

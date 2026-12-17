@@ -40,7 +40,7 @@ import {
   centerIconUrl,
   orbitKeysByScriptId,
   type OrbitModule,
-} from '@/composables/satellite-config'
+} from '@/composables/satelliteConfig'
 import { useSatelliteStatus } from '@/composables/useSatelliteStatus'
 import { requestUpdateCheck } from '@/composables/useUpdateChecker'
 import { usePerformanceStore } from '@/stores/performance'

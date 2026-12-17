@@ -17,5 +17,6 @@
     "src/api/**",
     "playwright-report/**",
     "test-results/**",
+    "debug/**",
   ],
 }

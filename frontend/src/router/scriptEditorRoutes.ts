@@ -20,8 +20,8 @@ type LazyPage = Extract<RouteRecordRaw, { component: unknown }>['component']
 
 const EDITOR_PAGES: Record<string, { script: LazyPage; user: LazyPage }> = {
   General: {
-    script: () => import('@/views/EditView/Script/GeneralScriptEdit.vue'),
-    user: () => import('@/views/EditView/User/GeneralUserEdit.vue'),
+    script: () => import('@/views/editView/script/GeneralScriptEdit.vue'),
+    user: () => import('@/views/editView/user/GeneralUserEdit.vue'),
   },
 }
 

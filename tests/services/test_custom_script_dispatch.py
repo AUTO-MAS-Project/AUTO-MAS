@@ -481,7 +481,9 @@ async def test_process_runner_stream_exit_before_limit_not_turned_into_timeout_d
     monkeypatch.setattr(process_runner, "create_subprocess", fake_create)
     monkeypatch.setattr(process_runner, "observe_process_exit", fake_observe)
     monkeypatch.setattr(process_runner, "stop_process", fake_stop)
-    monkeypatch.setattr(process_runner, "close_process_pipes", lambda _p: eof_gate.set())
+    monkeypatch.setattr(
+        process_runner, "close_process_pipes", lambda _p: eof_gate.set()
+    )
     monkeypatch.setattr(process_runner, "_STREAM_EOF_GRACE_SECONDS", 5.0)
     monkeypatch.setattr(process_runner._StreamCollector, "drain", tracked_drain)
 
@@ -495,9 +497,7 @@ async def test_process_runner_stream_exit_before_limit_not_turned_into_timeout_d
         kwargs["timeout"] = 10.0
         kwargs["deadline"] = time.monotonic() + 0.25
 
-    run_task = asyncio.create_task(
-        ProcessRunner.run_process("fake-script", **kwargs)
-    )
+    run_task = asyncio.create_task(ProcessRunner.run_process("fake-script", **kwargs))
     try:
         await asyncio.wait_for(drain_entered.wait(), timeout=2)
         # 等到外层执行时限（0.25s）明确到期，而独立排空宽限（5.0s）远未到期

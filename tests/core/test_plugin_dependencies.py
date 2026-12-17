@@ -8,7 +8,6 @@ from zipfile import ZipFile
 import pytest
 from packaging.requirements import Requirement
 
-from app.plugin.errors import PluginError
 from app.plugin.types import PluginCodeDrift
 from app.plugin.uv import precheck
 
@@ -240,11 +239,20 @@ def test_dev_local_plugin_targets_isolate_invalid_candidates(monkeypatch, tmp_pa
         assert any(name in warning for warning in warnings)
 
 
-def test_production_local_plugin_targets_reject_invalid_metadata(monkeypatch, tmp_path):
-    """生产环境遇到无法参与求解的本地候选仍拒绝并报告原因。"""
+@pytest.mark.parametrize("env", ["development", "production"])
+def test_local_plugin_targets_isolate_invalid_metadata(monkeypatch, tmp_path, env):
+    """本地插件元数据无效时只隔离该候选，不按环境抛错。"""
     bad = tmp_path / "bad-metadata"
     bad.mkdir()
     (bad / "pyproject.toml").write_text("[project\n", encoding="utf-8")
-    monkeypatch.setenv("AUTO_MAS_ENV", "production")
-    with pytest.raises(PluginError, match="本地插件 bad-metadata 无法参与依赖求解"):
-        precheck.plugin_targets([_local_plugin_record("bad-metadata", bad / "src")])
+    monkeypatch.setenv("AUTO_MAS_ENV", env)
+    messages = []
+    sink = precheck.logger.add(messages.append, level="WARNING")
+    try:
+        assert (
+            precheck.plugin_targets([_local_plugin_record("bad-metadata", bad / "src")])
+            == []
+        )
+    finally:
+        precheck.logger.remove(sink)
+    assert any("bad-metadata" in str(message.record["message"]) for message in messages)

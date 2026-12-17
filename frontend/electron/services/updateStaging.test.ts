@@ -52,10 +52,12 @@ async function expectReleased(directory: string, cleanup: () => Promise<void>): 
   const [, warnedPath, failure] = native.warn.mock.lastCall ?? []
   expect(warnedPath).toBe(directory)
   expect(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']).toContain(failure?.code)
-  await expect.poll(async () => {
-    await cleanup()
-    return outcome()
-  }).toBe('ENOENT')
+  await expect
+    .poll(async () => {
+      await cleanup()
+      return outcome()
+    })
+    .toBe('ENOENT')
 }
 
 it('可用材料在原前端存活时保留，进程退出或 PID 被复用后回收', async () => {

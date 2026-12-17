@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-
 const warn = vi.hoisted(() => vi.fn())
 vi.mock('./logger', () => ({ getLogger: () => ({ warn, info: vi.fn(), error: vi.fn() }) }))
 
-const { validateAppearanceManifest } =
-  await import('./appearanceService')
+const { validateAppearanceManifest } = await import('./appearanceService')
 
 const manifestWith = (menuIcons: Record<string, string>) => ({
   formatVersion: 1,

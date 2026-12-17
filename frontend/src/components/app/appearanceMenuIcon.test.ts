@@ -10,5 +10,4 @@ describe('侧边栏菜单图标兜底', () => {
     const vnode = createAppearanceMenuIcon('plugins', BuiltIn, { default: 'default-url' })
     expect(vnode.props?.src).toBe('default-url')
   })
-
 })

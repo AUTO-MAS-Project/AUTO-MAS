@@ -93,13 +93,17 @@ test('@mascot 旧包导入、原生 IPC 与桌宠操作反馈', async ({ request
       await cursor(x + 12, y)
       await page.mouse.move(x + 12, y)
       if (releaseBeforeReply) {
-        await expect.poll(() => app.evaluate(() => globalThis.mascotE2E.isDragReplyWaiting())).toBe(true)
+        await expect
+          .poll(() => app.evaluate(() => globalThis.mascotE2E.isDragReplyWaiting()))
+          .toBe(true)
       } else {
         await expect.poll(async () => (await snapshot()).dragging).toBe(true)
       }
       await page.mouse.up()
       if (releaseBeforeReply) await app.evaluate(() => globalThis.mascotE2E.replyToDrag())
-      await expect.poll(() => app.evaluate(() => globalThis.mascotE2E.positions.length)).toBe(positions + 1)
+      await expect
+        .poll(() => app.evaluate(() => globalThis.mascotE2E.positions.length))
+        .toBe(positions + 1)
       await expect.poll(async () => (await snapshot()).dragging).toBe(false)
     }
     await test.step('拖动与回执前松手均能正常释放', async () => {

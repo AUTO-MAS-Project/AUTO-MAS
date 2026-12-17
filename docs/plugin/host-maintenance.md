@@ -46,5 +46,5 @@
 
 - 后端配置与计划：`app/models/config/__init__.py::{CLASS_BOOK,PLAN_BOOK}`（内置 `General` 专项与 `UniversalPlanConfig` 计划）。
 - 后端任务：`app/task/general/`。
-- 前端编辑页与表格：`frontend/src/views/EditView/{Script,User}/`、`frontend/src/views/plan/tables/`。
+- 前端编辑页与表格：`frontend/src/views/editView/{script,user}/`、`frontend/src/views/plan/tables/`。
 - 问题包诊断目录白名单：`frontend/electron/services/issueReportCore.ts::ADAPTER_DEBUG_SUBDIRS`（目前仍由宿主侧统一维护）。

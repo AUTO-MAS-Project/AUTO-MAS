@@ -29,14 +29,14 @@ import {
   buildOrbitModules,
   centerIconUrl,
   orbitKeysByScriptId,
-} from '@/composables/satellite-config'
+} from '@/composables/satelliteConfig'
 import { useSatelliteStatus } from '@/composables/useSatelliteStatus'
 import { requestUpdateCheck } from '@/composables/useUpdateChecker'
 import { usePerformanceStore } from '@/stores/performance'
 import { connectionState, onConnected } from '@/services/websocket/connection'
 import { createCenterPokeCounter } from './satellite/centerPoke'
 import { createAnimationFrameScheduler } from './satellite/frameScheduler'
-import { SatelliteScene, type SatellitePick } from './satellite-classic/satelliteScene'
+import { SatelliteScene, type SatellitePick } from './satelliteClassic/satelliteScene'
 import SatelliteEffectsPausedChip from './satellite/SatelliteEffectsPausedChip.vue'
 
 /** 前台按此间隔刷新配置与持久化历史，后台暂停。 */

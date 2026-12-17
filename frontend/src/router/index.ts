@@ -35,19 +35,19 @@ const devRoutes =
         {
           path: '/TestRouter',
           name: 'TestRouter',
-          component: () => import('../views/TestRouter.vue'),
+          component: () => import('../views/devtools/TestRouter.vue'),
           meta: { title: '测试路由' },
         },
         {
           path: '/OCRdev',
           name: 'OCRdev',
-          component: () => import('../views/OCRdev.vue'),
+          component: () => import('../views/devtools/OCRdev.vue'),
           meta: { title: 'OCR测试' },
         },
         {
           path: '/OverlayMaskDev',
           name: 'OverlayMaskDev',
-          component: () => import('../views/OverlayMaskDev.vue'),
+          component: () => import('../views/devtools/OverlayMaskDev.vue'),
           meta: { title: '遮罩彩蛋测试' },
         },
       ]
@@ -103,19 +103,19 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/initialization',
     name: 'Initialization',
-    component: () => import('../views/Initialization/index.vue'),
+    component: () => import('../views/initialization/index.vue'),
     meta: { title: 'AUTO-MAS 初始化' },
   },
   {
     path: '/home',
     name: 'Home',
-    component: () => measureStartup('首页模块加载', () => import('../views/Home.vue')),
+    component: () => measureStartup('首页模块加载', () => import('../views/home/index.vue')),
     meta: { title: '主页' },
   },
   {
     path: '/scripts',
     name: 'Scripts',
-    component: () => import('../views/Scripts.vue'),
+    component: () => import('../views/scripts/index.vue'),
     meta: { title: '脚本管理' },
   },
   ...buildScriptEditorRoutes(),

@@ -3,7 +3,7 @@
  *
  * 后端收尾时若判定本次 GUI 改动不能生效（队列结构或配置方案被改、配置读不出
  * 或从未写过），会下发 task.config.discarded；该帧由收尾过程发出，与停止响应
- * 分属两条链路，到达顺序不保证。脚本级（Scripts.vue）与用户级
+ * 分属两条链路，到达顺序不保证。脚本级（views/scripts/index.vue）与用户级
  * （useNativeGuiSession）两个入口都要能承受两种顺序，判定与文案统一在此维护。
  */
 

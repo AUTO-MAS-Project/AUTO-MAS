@@ -304,12 +304,8 @@ def plugin_targets(
                 ):
                     raise ValueError("project.name 缺失或不是字符串")
             except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
-                if not is_development_environment():
-                    raise PluginError(
-                        f"本地插件 {record.info.plugin_name} 无法参与依赖求解：{exc}"
-                    ) from exc
                 logger.warning(
-                    "本地开发插件 {} 无法参与依赖求解，已隔离本候选：{}",
+                    "本地插件 {} 无法参与依赖求解，已隔离本候选：{}",
                     record.info.plugin_name,
                     exc,
                 )

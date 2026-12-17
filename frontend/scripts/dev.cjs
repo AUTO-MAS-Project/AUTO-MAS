@@ -311,7 +311,7 @@ if (process.versions.electron && process.type === 'browser') {
     serverStart = import('vite')
       .then(({ createServer }) =>
         createServer({
-          server: { warmup: { clientFiles: ['./src/main.ts', './src/views/Home.vue'] } },
+          server: { warmup: { clientFiles: ['./src/main.ts', './src/views/home/index.vue'] } },
         })
       )
       .then(async vite => {
