@@ -2123,7 +2123,7 @@
   "core.setting.advanced.exportAction": "导出",
   "core.setting.advanced.exportBackup": "导出数据备份",
   "core.setting.advanced.exportLog": "导出日志压缩包",
-  "core.setting.advanced.exportLogDesc": "包含运行日志与崩溃记录，排查问题时一并提交",
+  "core.setting.advanced.exportLogDesc": "包含脱敏后的运行、桌面分身和 Runtime 日志，供排查问题；共享前请检查",
   "core.setting.advanced.openDevTools": "打开开发者工具",
   "core.setting.advanced.runtimeDebugSection": "运行与调试",
   "core.setting.basic.appearance": "外观与语言",

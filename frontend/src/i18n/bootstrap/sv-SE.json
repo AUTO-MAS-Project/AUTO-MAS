@@ -148,7 +148,7 @@
       "doctorEmpty": "Ingenting kontrollerades",
       "doctorFailed": "Miljökontrollen misslyckades: {error}",
       "doctorRunning": "Kontrollera miljön...",
-      "exportLogsHint": "Är problemet kvar? Packa felsökningsmappen som en ZIP-fil och dela den i QQ-gruppen för att få hjälp.",
+      "exportLogsHint": "Kvarstår problemet? Exportera maskerade loggar med knappen nedan innan du delar dem i QQ-gruppen.",
       "internalErrorNotice": "Detta är ett internt problem; retrying hjälper inte. Vänligen rapportera det med loggen.",
       "joinGroup": "Gå med i QQ-gruppen för att få hjälp",
       "openLogFailed": "Kunde inte öppna loggen: {error}",

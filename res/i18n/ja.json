@@ -2123,7 +2123,7 @@
   "core.setting.advanced.exportAction": "書き出す",
   "core.setting.advanced.exportBackup": "バックアップを書き出す",
   "core.setting.advanced.exportLog": "ログのアーカイブを書き出す",
-  "core.setting.advanced.exportLogDesc": "実行ログとクラッシュ記録を含みます。問題を報告する際に一緒に添付してください",
+  "core.setting.advanced.exportLogDesc": "アプリ、デスクトップ分身、Runtime のログを機密情報を伏せて出力します。共有前にご確認ください。",
   "core.setting.advanced.openDevTools": "開発者ツールを開く",
   "core.setting.advanced.runtimeDebugSection": "実行とデバッグ",
   "core.setting.basic.appearance": "外観と言語",

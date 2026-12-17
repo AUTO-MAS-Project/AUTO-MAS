@@ -148,7 +148,7 @@
       "doctorEmpty": "Nothing was checked",
       "doctorFailed": "The environment check failed: {error}",
       "doctorRunning": "Checking the environment...",
-      "exportLogsHint": "Still stuck? Package the debug folder as a ZIP and share it in the QQ group for help.",
+      "exportLogsHint": "Still stuck? Use the button below to export redacted logs before sharing them in the QQ group.",
       "internalErrorNotice": "This is an internal problem; retrying will not help. Please report it with the log.",
       "joinGroup": "Join the QQ group for help",
       "openLogFailed": "Could not open the log: {error}",

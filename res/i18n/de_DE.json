@@ -2123,7 +2123,7 @@
   "core.setting.advanced.exportAction": "Exportieren",
   "core.setting.advanced.exportBackup": "Eine Datensicherung exportieren",
   "core.setting.advanced.exportLog": "Ein Protokollarchiv exportieren",
-  "core.setting.advanced.exportLogDesc": "Einschließlich Laufzeitprotokolle und Crash-Datensätze — bei Problemmeldungen anhängen",
+  "core.setting.advanced.exportLogDesc": "Enthält bereinigte Protokolle der Anwendung, der Desktop-Sitzung und der Runtime. Vor dem Teilen prüfen.",
   "core.setting.advanced.openDevTools": "DevTools öffnen",
   "core.setting.advanced.runtimeDebugSection": "Laufzeit und Debugging",
   "core.setting.basic.appearance": "Aussehen und Sprache",

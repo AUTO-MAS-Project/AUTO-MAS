@@ -2123,7 +2123,7 @@
   "core.setting.advanced.exportAction": "Export",
   "core.setting.advanced.exportBackup": "Export a data backup",
   "core.setting.advanced.exportLog": "Export a log archive",
-  "core.setting.advanced.exportLogDesc": "Includes runtime logs and crash records — attach it when reporting a problem",
+  "core.setting.advanced.exportLogDesc": "Includes redacted application, desktop session, and Runtime logs. Review before sharing.",
   "core.setting.advanced.openDevTools": "Open DevTools",
   "core.setting.advanced.runtimeDebugSection": "Runtime and debugging",
   "core.setting.basic.appearance": "Appearance and language",

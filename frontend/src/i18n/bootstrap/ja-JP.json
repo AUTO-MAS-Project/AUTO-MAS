@@ -148,7 +148,7 @@
       "doctorEmpty": "確認できた項目がありません",
       "doctorFailed": "実行環境の確認に失敗しました: {error}",
       "doctorRunning": "実行環境を確認しています...",
-      "exportLogsHint": "解決しない場合は、debug フォルダーを ZIP にまとめて QQ グループで共有し、調査を依頼できます。",
+      "exportLogsHint": "解決しない場合は、下のボタンで機密情報を伏せたログを書き出してから QQ グループで共有してください。",
       "internalErrorNotice": "これはプログラム内部の問題で、再試行しても解決しません。ログを添えて報告してください",
       "joinGroup": "QQ グループで相談",
       "openLogFailed": "ログを開けませんでした: {error}",
