@@ -1,5 +1,6 @@
 """联合解析保留禁用插件，并将目标宿主真实依赖写入 SDK 发行元数据。"""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zipfile import ZipFile
@@ -7,6 +8,8 @@ from zipfile import ZipFile
 import pytest
 from packaging.requirements import Requirement
 
+from app.plugin.errors import PluginError
+from app.plugin.types import PluginCodeDrift
 from app.plugin.uv import ops, precheck
 
 
@@ -581,3 +584,71 @@ async def test_removed_local_plugin_stays_visible_without_becoming_remote_depend
     assert record._project_dir is None
     assert precheck.plugin_targets(registry.values()) == []
     assert registry.by_name("unpublished-local") is record
+
+
+def _write_local_project(path: Path) -> None:
+    path.mkdir(parents=True)
+    (path / "pyproject.toml").write_text(
+        f'[project]\nname = "{path.name}"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+
+def _local_plugin_record(
+    name: str, project_dir: Path | None, *, enabled: bool = False
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        info=SimpleNamespace(
+            plugin_name=name,
+            package_name="",
+            source="local",
+            enabled=enabled,
+            code_drift=PluginCodeDrift.NORMAL,
+        ),
+        _project_dir=project_dir,
+    )
+
+
+def test_dev_local_plugin_targets_isolate_invalid_candidates(monkeypatch, tmp_path):
+    """开发态无法参与求解的本地候选只隔离自身，健康插件照常求解。"""
+    healthy = tmp_path / "healthy"
+    bad_toml = tmp_path / "bad-toml"
+    missing_name = tmp_path / "missing-name"
+    no_pyproject = tmp_path / "no-pyproject"
+    _write_local_project(healthy)
+    bad_toml.mkdir()
+    (bad_toml / "pyproject.toml").write_text("[project\n", encoding="utf-8")
+    missing_name.mkdir()
+    (missing_name / "pyproject.toml").write_text(
+        '[project]\nversion = "1.0.0"\n', encoding="utf-8"
+    )
+    no_pyproject.mkdir()
+    monkeypatch.setenv("AUTO_MAS_ENV", "development")
+    records = [
+        _local_plugin_record("healthy-local", healthy / "src", enabled=True),
+        _local_plugin_record("bad-toml", bad_toml / "src"),
+        _local_plugin_record("bad-missing-name", missing_name / "src"),
+        _local_plugin_record("bad-no-pyproject", no_pyproject / "src"),
+        _local_plugin_record("bad-no-source", None),
+    ]
+    messages = []
+    sink = precheck.logger.add(messages.append, level="WARNING")
+    try:
+        targets = precheck.plugin_targets(records)
+    finally:
+        precheck.logger.remove(sink)
+    assert targets == [str(healthy.resolve())]
+    warnings = [str(message.record["message"]) for message in messages]
+    assert len(warnings) == 4
+    for name in ("bad-toml", "bad-missing-name", "bad-no-pyproject", "bad-no-source"):
+        assert any(name in warning for warning in warnings)
+
+
+def test_production_local_plugin_targets_reject_invalid_metadata(monkeypatch, tmp_path):
+    """生产环境遇到无法参与求解的本地候选仍拒绝并报告原因。"""
+    bad = tmp_path / "bad-metadata"
+    bad.mkdir()
+    (bad / "pyproject.toml").write_text("[project\n", encoding="utf-8")
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    with pytest.raises(PluginError, match="本地插件 bad-metadata 无法参与依赖求解"):
+        precheck.plugin_targets([_local_plugin_record("bad-metadata", bad / "src")])

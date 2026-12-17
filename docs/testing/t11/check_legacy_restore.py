@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, patch
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-FIXTURE = REPO / "docs/testing/t05/legacy-maaend"
+FIXTURE = REPO / "docs/testing/t11/legacy-maaend"
 NAMES = ("scripts.yaml", "plans.yaml", "queues.yaml")
 OPERATION_ID = "01K9T1M000C3D4E5F6G7H8J9K0"
 

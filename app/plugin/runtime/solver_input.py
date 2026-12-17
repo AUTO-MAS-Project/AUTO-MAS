@@ -37,7 +37,7 @@ from pydantic import (
     Field,
 )
 
-from app.plugin.compliance.service_declarations import scan_static_plugin_services
+from .service_declarations import scan_static_plugin_services
 from app.plugin.package_indexes import DEFAULT_MIRRORS
 from app.plugin.requirements import without_yanked_pin_exemption
 from app.plugin.runtime.core_version import (

@@ -28,7 +28,6 @@ const PLUGIN_CATEGORY_ORDER: readonly PluginCategory[] = [
   'local',
 ]
 export type InstalledFilter = 'all' | 'official' | 'update' | 'fault'
-export const INSTALLED_FILTERS: readonly InstalledFilter[] = ['all', 'official', 'update', 'fault']
 export type InstalledCategoryFilter = 'all' | PluginCategory
 export const INSTALLED_CATEGORY_FILTERS: readonly InstalledCategoryFilter[] = [
   'all',
@@ -46,7 +45,6 @@ export const INSTALLED_STATUS_FILTERS: readonly InstalledStatusFilter[] = [
   'fault',
 ]
 export type MarketFilter = 'all' | 'specialized' | 'extension'
-export const MARKET_FILTERS: readonly MarketFilter[] = ['all', 'specialized', 'extension']
 /** 前端预设的「装机必备」推荐插件标识，按展示顺序排列。 */
 export const FEATURED_PLUGIN_IDS: readonly string[] = [
   'general_emulator_adapter',
@@ -758,11 +756,6 @@ export const actionVisible = (view: Pick<PluginView, 'ui'>, action: LifecycleAct
 export const actionEditable = (view: Pick<PluginView, 'ui'>, action: LifecycleAction | 'install') =>
   actionHint(view, action)?.editable === true
 
-/** 不带数据的普通插件用行内开关启停；带数据的走「更多」菜单。 */
-export function usesInlineToggle(view: Pick<InstalledPluginView, 'binding' | 'disableImpact'>) {
-  return view.binding === null && view.disableImpact.length === 0
-}
-
 export interface ToggleState {
   visible: boolean
   checked: boolean
@@ -810,13 +803,6 @@ export function matchesSearch(view: PluginView, query: string): boolean {
   return [view.name, view.description, view.pluginId, view.packageName, view.author, ...view.tags]
     .flatMap(value => firstText(value) ?? [])
     .some(value => value.toLowerCase().includes(needle))
-}
-
-export function matchesInstalledFilter(view: InstalledPluginView, filter: InstalledFilter) {
-  if (filter === 'official') return view.official
-  if (filter === 'update') return view.upgrade !== null
-  if (filter === 'fault') return view.fault
-  return true
 }
 
 export function matchesInstalledCategory(

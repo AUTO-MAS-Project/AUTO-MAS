@@ -1360,19 +1360,14 @@ class _PluginManager:
             )
         self._assert_allowed(record, "reload")
 
-        # 触碰旧运行实例（pre_reload）及拆卸下游之前，先对新源码执行零执行编译与静态合规预检：
-        # 无法编译或合规违约时立即拒绝，不调用旧实例任何钩子，完整保留旧实例与下游照常运行。
+        # 触碰旧运行实例（pre_reload）及拆卸下游之前，先对新源码执行零执行编译预检：
+        # 无法编译时立即拒绝，不调用旧实例任何钩子，完整保留旧实例与下游照常运行。
         if (
             record.info.source == "local"
             and record._project_dir is not None
             and record.info.import_name
         ):
-            from app.plugin.runtime.dev_selection import (
-                check_local_source_compliance,
-                check_local_source_syntax,
-                dev_compliance_enabled,
-                local_source_project_root,
-            )
+            from app.plugin.runtime.dev_selection import check_local_source_syntax
 
             syntax_error = check_local_source_syntax(
                 record._project_dir, record.info.import_name
@@ -1382,19 +1377,6 @@ class _PluginManager:
                     f"插件 `{name}` 新源码无法编译或入口缺失，已取消重载并保留旧运行实例：{syntax_error}",
                     payload={"name": name, "error": syntax_error},
                 )
-            if dev_compliance_enabled():
-                project_root = local_source_project_root(record._project_dir)
-                if project_root is not None:
-                    violations = check_local_source_compliance(project_root)
-                    if violations:
-                        summary = "；".join(str(v) for v in violations[:3])
-                        raise PluginPrecheckError(
-                            f"本地插件 `{name}` 新源码未通过重载前静态合规检查，已取消重载并保留旧运行实例：{summary}",
-                            payload={
-                                "name": name,
-                                "findings": [str(v) for v in violations],
-                            },
-                        )
 
         # 钩子只打挂载单例；未挂载则跳过，禁止为钩子静默 new
         hung = record._plugin

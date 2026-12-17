@@ -16,7 +16,7 @@ import yaml
 
 from tests.support.business_startup import REPO, run_startup
 
-T05 = REPO / "docs/testing/t05/legacy-maaend"
+T05 = REPO / "docs/testing/t11/legacy-maaend"
 T05_NAMES = ("scripts.yaml", "plans.yaml", "queues.yaml")
 GAME = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a501"
 MUMU_PACKAGE = "auto-mas-mumu-adapter"

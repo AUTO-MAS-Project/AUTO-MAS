@@ -1,89 +1,17 @@
-"""用实际宿主和合规入口复核 SDK 契约样例。"""
+"""用实际宿主复核 SDK 契约样例。"""
 
 import json
-from shutil import copytree
 
 import pytest
 from auto_mas_core import BasePlugin
-from packaging.version import Version
 
 from app.core.config.upgrade import prepare_plugin_documents
 from app.plugin.calls import CallGate
-from app.plugin.compliance import run_compliance_check
-from app.plugin.compliance.sdk_manifest import (
-    ROOT,
-    SDK_SOURCE,
-    CoreMetadataError,
-    load_sdk_manifest,
-    sdk_revision_status,
-    source_core_version,
-)
 from app.plugin.errors import PluginError
 from app.plugin.frontend import MountedFrontend
+from app.plugin.runtime.core_version import CoreMetadataError, source_core_version
 from app.plugin.services import ServiceRegistry
-from tests.wheel_support import library_wheel
-
-
-def test_check_reads_target_release_core_metadata(tmp_path, monkeypatch):
-    released = source_core_version(ROOT)
-    info = tmp_path / f"auto_mas_core-{released}.dist-info"
-    info.mkdir()
-    metadata = info / "METADATA"
-    metadata.write_text(
-        f"Metadata-Version: 2.1\nName: auto-mas-core\nVersion: {released}\n"
-    )
-    wheel = library_wheel(tmp_path)
-    monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "99.0")
-    report = run_compliance_check([wheel], target_core_site=tmp_path)
-    assert report.host_core_version == str(released)
-    assert not report.blocked
-    metadata.write_text("Metadata-Version: 2.1\nName: auto-mas-core\nVersion: 99.0\n")
-    with pytest.raises(CoreMetadataError, match="不一致"):
-        run_compliance_check([wheel], target_core_site=tmp_path)
-
-
-def test_source_sdk_export_change_requires_revision(tmp_path, monkeypatch):
-    before = load_sdk_manifest(ROOT, production=True)
-    staged = tmp_path / SDK_SOURCE
-    copytree(
-        ROOT / SDK_SOURCE, staged, ignore=lambda _, names: {"__pycache__"} & set(names)
-    )
-    (tmp_path / "plugins/auto_mas_core/pyproject.toml").write_text(
-        (ROOT / "plugins/auto_mas_core/pyproject.toml").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
-    exports = sorted(before.root_exports - {"BasePlugin"})
-    assert "BasePlugin" in before.root_exports
-    (staged / "__init__.py").write_text(f"__all__ = {exports!r}\n")
-    monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "99.0")
-    after = load_sdk_manifest(tmp_path, production=True)
-    assert before.root_exports - after.root_exports == {"BasePlugin"}
-    assert (
-        sdk_revision_status(
-            Version(before.host_core_version),
-            source_core_version(tmp_path),
-            contract_changed=True,
-        )
-        == "FAIL"
-    )
-
-
-@pytest.mark.parametrize(
-    ("before", "after", "changed", "status"),
-    [
-        ("5.10.0b2.dev9", "5.10.0b2.dev10", True, "PASS"),
-        ("5.10.0b2.dev10", "5.10.0b2.dev9", False, "FAIL"),
-        ("5.10.0b3.dev1", "5.10.0b2.dev10", False, "FAIL"),
-        ("5.10.0b2", "5.10.0b1", False, "FAIL"),
-        ("5.10.0b2", "5.10.0b2", False, "NOT_APPLICABLE"),
-        ("5.10.0b2", "5.10.0b3", True, "NOT_APPLICABLE"),
-    ],
-)
-def test_sdk_revision_status(before, after, changed, status):
-    assert (
-        sdk_revision_status(Version(before), Version(after), contract_changed=changed)
-        == status
-    )
+from packaging.version import Version
 
 
 def test_required_host_service_call():
@@ -95,32 +23,6 @@ def test_required_host_service_call():
     services.unregister_owner("host")
     with pytest.raises(PluginError, match="host.probe"):
         consumer.services.require("host.probe")
-
-
-def test_lifecycle_failure_is_reported_by_runtime_probe(tmp_path):
-    package = tmp_path / "src" / "sdk_sample"
-    package.mkdir(parents=True)
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "sdk-sample"\nversion = "1"\n'
-        'keywords = ["auto-mas-plugin", "auto-mas-id:sdk_sample"]\n'
-        'dependencies = ["auto-mas-core>=0.1.0"]\n'
-    )
-    (package / "__init__.py").write_text(
-        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
-        "class Plugin(BasePlugin):\n"
-        "    async def on_enable(self):\n"
-        "        raise RuntimeError('sample hook failed')\n"
-        "PLUGIN = Plugin\n"
-    )
-    report = run_compliance_check(
-        [tmp_path], candidate_origin="official", run_runtime=True
-    )
-    assert report.stage_status == {"static": "PASS", "runtime": "FAIL"}
-    assert report.rule_coverage["BASE-R03"] == "FAIL"
-    assert any(
-        f.rule == "BASE-R03" and "sample hook failed" in f.error
-        for f in report.findings
-    )
 
 
 def test_config_contract_preserves_legacy_adapter_data(tmp_path):

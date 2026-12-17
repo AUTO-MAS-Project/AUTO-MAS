@@ -1,7 +1,7 @@
 # 插件前端架构（`panelApi: 2`）
 
 > 状态：**现行规范**
-> 本文是插件前端**唯一规范**；与 `ui.md` 冲突时以**本文为准**。
+> 本文是插件前端**唯一规范**。
 > 配套契约：[component-contracts.md](component-contracts.md) · 类型真源：[panel-sdk.d.ts](panel-sdk.d.ts)
 
 ---
@@ -114,7 +114,7 @@ export function usePanel(panel: PluginPanelContext, options?: { checkpoint?: boo
 
 宿主配置正式写入、`usePanel(panel).saveConfig`、`props.panel.saveConfig` 与自定义控件均复用同一条 `useSaveQueue`，每次保存只入队一次。
 
-专项编辑页可用 `usePanel(props.panel, { checkpoint: true })` 启用宿主草稿。普通表单把 `panel.editPhase` 传给 `saveConfig`。在返回的面板上调用 `commit` 或省略阶段，会先更新草稿，再立即触发整页 Checkpoint。只有最终写入才进入队列。未启用的面板仍按指定字段提交，插件设置页继续使用自己的保存入口。具体行为见[动态 UI](ui.md)。
+专项编辑页可用 `usePanel(props.panel, { checkpoint: true })` 启用宿主草稿。普通表单把 `panel.editPhase` 传给 `saveConfig`。在返回的面板上调用 `commit` 或省略阶段，会先更新草稿，再立即触发整页 Checkpoint。只有最终写入才进入队列。未启用的面板仍按指定字段提交，插件设置页继续使用自己的保存入口。具体行为见本节下文的 Checkpoint 与离页守卫说明。
 
 Checkpoint 开始时宿主立即暂停用户交互。注册了 `{ checkpoint: true }` 的守卫可完成已经开始的编辑，随后宿主冻结草稿并提交一次。超过 200 ms 才显示保存提示。重载或卸载使正在等待的守卫失效，宿主取消这次提交并保留草稿。保存期间收到的刷新请求等待写入结算，与保存后的回读合并。
 
