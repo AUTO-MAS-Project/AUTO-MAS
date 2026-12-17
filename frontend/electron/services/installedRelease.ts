@@ -1,9 +1,15 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { lstat, readFile, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { activeManifest } from './operationHandoffService'
-import { isProtocol, tag, validCandidate, matchesRelease } from './startupOperation'
+import {
+  isProtocol,
+  operationPattern,
+  tag,
+  validCandidate,
+  matchesRelease,
+} from './startupOperation'
 export { tag } from './startupOperation'
 import { compareVersions } from './updateVersion'
 
@@ -95,16 +101,30 @@ export async function readInstalledRelease(
     record?.kind === 'full_upgrade' ||
     record?.stage === 'handoff_pending'
   ) {
-    for (const name of [
+    const names = new Set([
+      'resources/preset/startup_preflight/startup_preflight.exe',
       'resources/preset/version-plugins.json',
-      'resources/preset/native.uv.lock',
       'resources/preset/solver-input.json',
-      'resources/preset/evidence.json',
-    ]) {
-      const digest = release.sha256?.[name]
-      if (!digest || digest !== (await sha256(join(root, name))))
-        throw new Error('安装文件缺失或损坏，请重新运行完整安装程序')
+    ])
+    for (const path of Object.keys(release.sha256 ?? {})) {
+      if (!path.startsWith('resources/preset/startup_preflight/')) continue
+      if (
+        path.split('/').some(part => !part || part === '.' || part === '..' || /[\\\\:]/.test(part))
+      )
+        throw new Error('发行清单路径无效')
+      names.add(path)
     }
+    // 目录模式包含大量依赖文件。限制并发打开的句柄，全部校验通过后才允许执行。
+    const files = [...names]
+    await Promise.all(
+      Array.from({ length: Math.min(8, files.length) }, async () => {
+        for (let name = files.pop(); name; name = files.pop()) {
+          const digest = release.sha256?.[name]
+          if (!digest || digest !== (await sha256(join(root, name))))
+            throw new Error('安装文件缺失或损坏，请重新运行完整安装程序')
+        }
+      })
+    )
   }
   // 直接安装可能留下其他版本的交接记录。只阻止旧 bootstrap 越过与本次安装匹配的候选。
   const prepare = { kind: 'prepare' as const, release, record }
@@ -122,4 +142,33 @@ export async function readInstalledRelease(
   )
     return prepare
   return { kind: 'handoff', release, record }
+}
+
+/** 安装器只写版本检查失败的回执。仅消费本次操作或手工安装的回执，不把原始原因当作界面文案。 */
+export async function consumeInstallFailure(root: string, version: string, operationId?: string) {
+  const ids =
+    operationId && operationPattern.test(operationId) ? [operationId, 'manual'] : ['manual']
+  let failed = false
+  for (const id of ids) {
+    const file = join(root, '.auto-mas-install-' + id + '.json')
+    try {
+      const info = await lstat(file)
+      if (!info.isFile() || info.size > 65536) continue
+      const record = JSON.parse(await readFile(file, 'utf8'))
+      if (
+        record?.stage !== 'version_check' ||
+        record.success !== false ||
+        (id === 'manual' ? record.operationId != null : record.operationId !== id) ||
+        typeof record.targetVersion !== 'string' ||
+        typeof record.installedVersion !== 'string' ||
+        tag(record.installedVersion) !== tag(version)
+      )
+        continue
+      failed = true
+      await unlink(file)
+    } catch {
+      // 诊断回执可能不存在、损坏或只读，不改变启动和接管判定。
+    }
+  }
+  return failed
 }

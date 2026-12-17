@@ -203,17 +203,21 @@ async def test_catalog_uses_valid_mirror_while_primary_is_waiting():
 
 
 @pytest.mark.asyncio
-async def test_local_catalog_falls_back_in_preferred_source_order(tmp_path):
+@pytest.mark.parametrize("online", [True, False])
+async def test_refresh_bypasses_valid_local_catalog(tmp_path, online):
     target = "v9.0.0"
     table = json.loads(MANIFEST.read_bytes())
     table.update(targetVersion=target, pending=[])
+    local = tmp_path / "manifest.json"
+    local.write_text(json.dumps(table), encoding="utf8")
+    table["presets"][0]["minVersion"] = "9.9.9"
     calls = []
 
     def serve(request):
         calls.append(request.url.host)
         return (
             httpx.Response(404)
-            if request.url.host == "cnb.cool"
+            if not online or request.url.host == "cnb.cool"
             else httpx.Response(200, json=table)
         )
 
@@ -221,11 +225,15 @@ async def test_local_catalog_falls_back_in_preferred_source_order(tmp_path):
         result = await query_version_plugins(
             client,
             target,
-            manifest=tmp_path / "missing.json",
+            manifest=local,
             preferred_source="cnb",
             fallback=True,
         )
-    assert result["status"] == "ok"
+    if online:
+        assert result["status"] == "ok"
+        assert result["presets"][0]["minVersion"] == "9.9.9"
+    else:
+        assert result["status"] == "missing"
     assert calls == ["cnb.cool", "raw.githubusercontent.com"]
 
 
@@ -435,3 +443,60 @@ def test_release_snapshot_gate(mode, tmp_path):
     path.write_text(json.dumps(table), encoding="utf-8")
     with pytest.raises(release["ChangelogError"]):
         release["read_plugin_table"](path, target)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("catalog_status", "yanks_status", "expected_status", "exit_code"),
+    [
+        ("ok", "ok", "ok", 0),
+        ("ok", "yanked", "yanked", 1),
+        ("ok", "incomplete", "incomplete", 1),
+        ("missing", "ok", "missing", 1),
+        ("incomplete", "yanked", "incomplete", 1),
+    ],
+)
+async def test_snapshot_starts_catalog_and_yanks_together(
+    tmp_path,
+    monkeypatch,
+    capsys,
+    catalog_status,
+    yanks_status,
+    expected_status,
+    exit_code,
+):
+    from app.plugin import release_query
+    from app.plugin.runtime import version_plugins
+
+    started = asyncio.Event()
+
+    async def table(client, target, origin, **opts):
+        assert target == "v5.10.0"
+        await asyncio.wait_for(started.wait(), timeout=2)
+        return {"status": catalog_status}
+
+    async def yanks(client, registry, excluded, packages):
+        assert registry == tmp_path / "registry.yaml"
+        started.set()
+        return {"status": yanks_status, "excludedVersions": {"test": ["1.0"]}}
+
+    monkeypatch.setattr(version_plugins, "query_version_plugins", table)
+    monkeypatch.setattr(release_query, "query_yanks", yanks)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "startup_preflight",
+            "snapshot",
+            "--target",
+            "v5.10.0",
+            "--registry",
+            str(tmp_path / "registry.yaml"),
+        ],
+    )
+    assert await release_query.main() == exit_code
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == expected_status
+    assert data["catalog"]["status"] == catalog_status
+    assert data["yanks"]["status"] == yanks_status
+    assert data["yanks"]["excludedVersions"] == {"test": ["1.0"]}
