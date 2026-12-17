@@ -12,7 +12,6 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from app.plugin.runtime.market_index import SimpleWheelLink
 from app.plugin.uv import precheck
 from app.utils import ProcessRunner
 from plugin_acceptance.common import (
@@ -20,7 +19,7 @@ from plugin_acceptance.common import (
     filename_safe,
     tag_rank,
 )
-from plugin_acceptance.source import download
+from plugin_acceptance.source import SimpleWheelLink, download
 from plugin_acceptance.wheel_manifest import (
     PluginMetadataError,
     WheelMetadata,

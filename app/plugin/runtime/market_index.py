@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import io
 import re
-from dataclasses import dataclass
 from email.message import Message
 from email.parser import Parser
 from html.parser import HTMLParser
@@ -15,7 +14,6 @@ from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 from zipfile import ZipFile
 
 import httpx
-from packaging.tags import Tag
 from packaging.utils import (
     canonicalize_name,
     parse_sdist_filename,
@@ -37,69 +35,6 @@ class _Links(HTMLParser):
         attributes = dict(attrs)
         if tag == "a" and attributes.get("href"):
             self.files.append(attributes)
-
-
-@dataclass(frozen=True)
-class SimpleWheelLink:
-    """标准 Simple 页面中的一条 wheel 链接及其声明属性。"""
-
-    url: str
-    filename: str
-    version: Version
-    tags: frozenset[Tag]
-    yanked: bool
-    sha256: str | None
-    metadata_hash: tuple[str, str] | None = None
-
-
-def _metadata_declaration(attributes: dict[str, str | None]) -> tuple[str, str] | None:
-    """读取 PEP 658 元数据 sidecar 声明；未声明返回 None，声明 true 时算法为空。"""
-    raw = attributes.get("data-core-metadata") or attributes.get(
-        "data-dist-info-metadata"
-    )
-    if not raw or raw == "false":
-        return None
-    if raw == "true":
-        return ("", "")
-    algorithm, _, digest = raw.partition("=")
-    return (algorithm, digest) if algorithm and digest else None
-
-
-def parse_wheel_links(page: str, page_url: str, package: str) -> list[SimpleWheelLink]:
-    """解析 Simple 页面中指定发行包的 wheel 链接、撤回标记与 SHA-256 声明。"""
-    parser = _Links()
-    parser.feed(page)
-    parser.close()
-    canonical = canonicalize_name(package)
-    links: list[SimpleWheelLink] = []
-    for attributes in parser.files:
-        url, fragment = urldefrag(urljoin(page_url, attributes["href"] or ""))
-        filename = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
-        if not filename.endswith(".whl"):
-            continue
-        try:
-            name, version, _, tags = parse_wheel_filename(filename)
-        except ValueError:
-            continue
-        if name != canonical:
-            continue
-        sha256 = None
-        if fragment.startswith("sha256="):
-            candidate = fragment.removeprefix("sha256=")
-            if re.fullmatch(r"[0-9a-f]{64}", candidate):
-                sha256 = candidate
-        links.append(
-            SimpleWheelLink(
-                url=url,
-                filename=filename,
-                version=version,
-                tags=frozenset(tags),
-                yanked="data-yanked" in attributes,
-                sha256=sha256,
-                metadata_hash=_metadata_declaration(attributes),
-            )
-        )
-    return links
 
 
 def release_yanked(page: str, package: str, version: Version) -> bool | None:

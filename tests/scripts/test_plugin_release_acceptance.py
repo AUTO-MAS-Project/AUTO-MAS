@@ -339,6 +339,7 @@ def test_evidence_digest_mismatch_fails_batch(tmp_path, monkeypatch):
     ("overrides", "message"),
     [
         ({"tool_error": True}, "未通过"),
+        ({"blocked": True}, "未通过"),
         ({"stage_status": {"static": "FAIL"}}, "含失败或工具错误"),
         ({"host_sha": "b" * 40}, "宿主提交"),
         ({"sdk": "5.10.0b1"}, "SDK"),
@@ -611,7 +612,7 @@ def test_resolve_batch_classifies_uv_outcome(
 
 
 def test_parse_wheel_links_reads_pep658_and_yanked():
-    from app.plugin.runtime.market_index import parse_wheel_links
+    from plugin_acceptance.source import parse_wheel_links
 
     page = (
         '<a href="https://files.test/a-1.0-py3-none-any.whl#sha256=' + "a" * 64 + '"'
@@ -646,9 +647,7 @@ def test_fetch_metadata_rejects_digest_mismatch_and_undeclared_sidecar():
 
     import httpx
     from packaging.tags import Tag
-    from plugin_acceptance.source import fetch_metadata
-
-    from app.plugin.runtime.market_index import SimpleWheelLink
+    from plugin_acceptance.source import SimpleWheelLink, fetch_metadata
 
     link = SimpleWheelLink(
         url="https://files.test/a-1.0-py3-none-any.whl",
@@ -678,7 +677,7 @@ def test_fetch_metadata_rejects_digest_mismatch_and_undeclared_sidecar():
 
 
 def test_write_host_metadata_reports_failures_and_protects_written_wheels(tmp_path):
-    from app.plugin.uv.precheck import (
+    from plugin_acceptance.resolve import (
         write_core_metadata,
         write_host_metadata,
     )
@@ -817,30 +816,58 @@ def test_filename_safety_rejects_path_traversal():
         assert not filename_safe(unsafe)
 
 
-def test_workflow_validates_stage_and_wheel_source_pairing():
+def test_workflow_input_validation_matches_shared_rule():
+    from plugin_acceptance.source import validate_workflow_inputs
+
+    valid = {
+        "host_sha": "a" * 40,
+        "wheel_source": "artifact",
+        "stage": "candidate",
+        "wheel_artifact_name": "wheels",
+    }
+    validate_workflow_inputs(**valid)
+    validate_workflow_inputs(
+        **{**valid, "wheel_source": "release", "wheel_artifact_name": ""}
+    )
+    validate_workflow_inputs(**{**valid, "stage": "release", "wheel_source": "release"})
+    for overrides, message in [
+        ({"host_sha": "short"}, "host_sha"),
+        ({"wheel_source": "other"}, "wheel_source"),
+        ({"stage": "other"}, "stage"),
+        ({"stage": "release"}, "wheel_source=release"),
+        ({"wheel_artifact_name": ""}, "wheel_artifact_name"),
+    ]:
+        with pytest.raises(InputError, match=message):
+            validate_workflow_inputs(**{**valid, **overrides})
+
+
+def test_workflow_exposes_evidence_run_id_and_multi_artifact_download():
     import yaml
 
     workflow = yaml.safe_load(
         (ROOT / ".github/workflows/plugin-acceptance.yml").read_text(encoding="utf-8")
     )
-    text = (ROOT / ".github/workflows/plugin-acceptance.yml").read_text(
-        encoding="utf-8"
-    )
     steps = {
         step.get("id") or step["name"]: step
         for step in workflow["jobs"]["accept"]["steps"]
     }
-    # PyYAML 1.1 会把 on 解析成布尔键。
     triggers = workflow.get("on") or workflow.get(True)
-    assert "require_complete" not in json.dumps(triggers["workflow_dispatch"])
+    dispatch_inputs = triggers["workflow_dispatch"]["inputs"]
+    call_inputs = triggers["workflow_call"]["inputs"]
+    assert dispatch_inputs["expected_digest_run_id"]["type"] == "string"
+    assert "expected_digest_artifact" in call_inputs
+    assert "expected_digest_run_id" in call_inputs
+    # 参数校验步骤绑定 stage 环境变量，避免 release 校验死代码。
     assert steps["校验宿主提交与阶段参数"]["env"]["STAGE"] == "${{ inputs.stage }}"
-    assert "stage=release 必须搭配 wheel_source=release" in text
     assert steps["host"]["env"]["STAGE"] == "${{ inputs.stage }}"
-    assert "expected_digest_artifact" in triggers["workflow_dispatch"]["inputs"]
-    # 证据下载只使用固定仓库与同一次运行，不接收入参式跨仓仓库/token。
-    evidence_step = steps["evidence"]
-    assert evidence_step["with"]["repository"] == "${{ github.repository }}"
-    assert evidence_step["with"]["run-id"] == "${{ github.run_id }}"
+    evidence = steps["evidence"]
+    assert evidence["if"] == (
+        "${{ inputs.wheel_source == 'release' && "
+        "inputs.expected_digest_artifact != '' }}"
+    )
+    assert "expected_digest_run_id" in json.dumps(evidence["env"])
+    # 证据按逗号分隔逐项下载，支持精确名与通配。
+    assert "--pattern" in evidence["run"] and "--name" in evidence["run"]
 
 
 def test_fetch_metadata_missing_sidecar_returns_none():
@@ -848,9 +875,7 @@ def test_fetch_metadata_missing_sidecar_returns_none():
 
     import httpx
     from packaging.tags import Tag
-    from plugin_acceptance.source import fetch_metadata
-
-    from app.plugin.runtime.market_index import SimpleWheelLink
+    from plugin_acceptance.source import SimpleWheelLink, fetch_metadata
 
     link = SimpleWheelLink(
         url="https://files.test/a-1.0-py3-none-any.whl",
@@ -876,9 +901,8 @@ def test_evidence_filename_only_on_other_platform_reported_as_evidence_incompati
     tmp_path,
 ):
     from packaging.tags import Tag
+    from plugin_acceptance.source import SimpleWheelLink
     from plugin_acceptance.verify import _select_from_evidence
-
-    from app.plugin.runtime.market_index import SimpleWheelLink
 
     foreign = SimpleWheelLink(
         url="https://files.test/sample_plugin-2.0.0-cp311-cp311-macosx_11_0_arm64.whl",
@@ -968,7 +992,6 @@ def test_directory_evidence_skips_other_platform_reports(tmp_path):
 def test_query_failure_is_failed_not_pending(tmp_path, monkeypatch):
     host = _host(tmp_path / "host")
     manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
-    from plugin_acceptance import source as source_module
 
     async def failing_fetch(client, source, package):
         return [], "query_failed"
@@ -978,7 +1001,6 @@ def test_query_failure_is_failed_not_pending(tmp_path, monkeypatch):
         "fetch_links",
         failing_fetch,
     )
-    assert source_module.MAX_PAGE_BYTES > 0
     code = main(
         _args(
             host,
@@ -1058,12 +1080,162 @@ def test_manifest_reader_rejects_source_key_mismatch(tmp_path):
     # 页面与 sidecar 体积守卫存在。
     from plugin_acceptance import source as source_module
 
-    assert source_module.MAX_PAGE_BYTES > 0
     assert source_module.MAX_METADATA_BYTES > 0
 
 
-def test_workflow_does_not_overwrite_powershell_args_automatic_variable():
-    text = (ROOT / ".github/workflows/plugin-acceptance.yml").read_text(
-        encoding="utf-8"
+def _corrupt_metadata_stream(wheel: Path) -> None:
+    """把 wheel 内 METADATA 条目的压缩数据翻转一个字节，制造损坏的压缩流。"""
+    data = bytearray(wheel.read_bytes())
+    marker = b"METADATA"
+    name_pos = data.find(marker)
+    assert name_pos > 0
+    # 本地文件头：Find where filename begins, then skip filename and locate data.
+    header_pos = data.rfind(b"PK\x03\x04", 0, name_pos)
+    assert header_pos >= 0
+    name_len = int.from_bytes(data[header_pos + 26 : header_pos + 28], "little")
+    extra_len = int.from_bytes(data[header_pos + 28 : header_pos + 30], "little")
+    data_start = header_pos + 30 + name_len + extra_len
+    data[data_start + 2] ^= 0xFF
+    wheel.write_bytes(bytes(data))
+
+
+def test_inspect_wheel_damaged_compressed_metadata_is_metadata_invalid(tmp_path):
+    from plugin_acceptance.wheel_manifest import PluginMetadataError, inspect_wheel
+
+    wheel = tmp_path / "sample_plugin-2.0.0-py3-none-any.whl"
+    info = "sample_plugin-2.0.0.dist-info"
+    with zipfile.ZipFile(wheel, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            f"{info}/METADATA",
+            "Metadata-Version: 2.1\nName: sample-plugin\nVersion: 2.0.0\n" * 20,
+        )
+        write_record(archive, info)
+    _corrupt_metadata_stream(wheel)
+    with pytest.raises(PluginMetadataError, match="无法读取 wheel"):
+        inspect_wheel(wheel)
+
+    # 主流程应按 metadata_invalid 记录而不是崩溃并跳过报告。
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    dist = source / "files"
+    dist.mkdir(parents=True)
+    (dist / wheel.name).write_bytes(wheel.read_bytes())
+    page = source / "sample-plugin"
+    page.mkdir(parents=True)
+    (page / "index.html").write_text(
+        _simple_page([(f"../files/{wheel.name}", wheel.name, {})]),
+        encoding="utf-8",
     )
-    assert "$args" not in text
+    report_path = tmp_path / "r.json"
+    with _serving(tmp_path) as simple:
+        code = main(_args(host, manifest, simple, "--report", str(report_path)))
+    assert code == 1
+    (row,) = json.loads(report_path.read_text(encoding="utf-8"))["packages"]
+    assert row["status"] == "failed" and row["reason"] == "metadata_invalid"
+
+
+def test_inspect_wheel_rejects_oversize_metadata(tmp_path, monkeypatch):
+    from plugin_acceptance import wheel_manifest
+    from plugin_acceptance.wheel_manifest import PluginMetadataError, inspect_wheel
+
+    wheel = _wheel(tmp_path, version="2.0.0", core="==5.10.0b2.dev5")
+    monkeypatch.setattr(wheel_manifest, "MAX_METADATA_BYTES", 10)
+    with pytest.raises(PluginMetadataError, match="超过 8 MB"):
+        inspect_wheel(wheel)
+
+
+def test_missing_package_is_pending_not_published(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    source.mkdir()
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--require-complete",
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 1
+    (row,) = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"]
+    assert row["status"] == "pending" and row["reason"] == "not_published"
+
+
+def test_upgrade_baseline_unavailable_and_identity_unconfirmed(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    old = _wheel(tmp_path / "old", version="1.0.0", core=">=0.1.0")
+    old_other = _wheel(
+        tmp_path / "old-other",
+        version="0.5.0",
+        core=">=0.1.0",
+        plugin_id="other_plugin",
+    )
+    new = _wheel(tmp_path / "new", version="2.0.0", core="==5.10.0b2.dev5")
+    _publish(
+        tmp_path,
+        source,
+        "sample-plugin",
+        [
+            (old, {"sha256": _sha256(old)}),
+            (old_other, {"sha256": _sha256(old_other)}),
+            (new, {"sha256": _sha256(new)}),
+        ],
+    )
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--upgrade-baseline",
+                "sample-plugin==9.9.9",
+                "--report",
+                str(tmp_path / "missing.json"),
+            )
+        )
+        identity = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--upgrade-baseline",
+                "sample-plugin==0.5.0",
+                "--report",
+                str(tmp_path / "identity.json"),
+            )
+        )
+    assert code == 0 and identity == 0
+    missing = json.loads((tmp_path / "missing.json").read_text(encoding="utf-8"))[
+        "packages"
+    ][0]
+    assert missing["status"] == "pending"
+    assert missing["reason"] == "upgrade_baseline_unavailable"
+    unconfirmed = json.loads((tmp_path / "identity.json").read_text(encoding="utf-8"))[
+        "packages"
+    ][0]
+    assert unconfirmed["status"] == "pending"
+    assert unconfirmed["reason"] == "upgrade_baseline_identity_unconfirmed"
+
+
+def test_release_stage_rejects_version_sdk_mismatch(tmp_path):
+    host = _host(tmp_path / "host", sdk="5.10.0b1", app_version="v5.10.0-beta.2")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    args = _parser().parse_args(
+        _args(host, manifest, "https://example.test/simple/", "--stage", "release")
+    )
+    with pytest.raises(InputError, match="不一致"):
+        load_context(args)

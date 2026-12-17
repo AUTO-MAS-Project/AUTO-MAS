@@ -34,7 +34,7 @@ uv run --no-sync python -m pytest tests/plugin_acceptance -q
 
 `--download-dir` 只接收已通过验收（`passed`）的 wheel；待验收与失败制品不会写入。未指定 `--host-sha` 时取宿主检出 `HEAD`，传入 `--sdk` 时必须与宿主实际 SDK 一致。`--stage release` 要求宿主 `res/version.json` 的发行版本映射后与实际 SDK 一致且不含 `.devN`。
 
-`.github/workflows/plugin-acceptance.yml` 的发行源模式固定主仓与受维护宿主提交：输入 `host_sha`、`wheel_source=release`、`stage=candidate|release`、可选的 `expected_digest_artifact`（本仓同次运行的 T04 报告 artifact）和 `upgrade_baseline`（逗号分隔）。非严格模式下存在待验收包时仍上传报告、写 warning 并跳过安装与集成测试；工作流在 `stage=release` 时进入严格模式（存在待验收即失败），本地 CLI 可另传 `--require-complete` 对 `stage=candidate` 开启同样口径。工作流不读取跨仓证据，跨仓证据由本地下载后作为目录传给 `--expected-digests`；`expected_digest_artifact` 只接受单个精确 artifact 名称（不支持通配）。
+`.github/workflows/plugin-acceptance.yml` 的发行源模式固定主仓与受维护宿主提交：输入 `host_sha`、`wheel_source=release`、`stage=candidate|release`、可选的 `expected_digest_artifact`（逗号分隔的 T04 artifact 名称，每项可为精确名或 `gh run download --pattern` 通配，如 `plugin-compliance-{ubuntu-latest,windows-latest}-1` 分列填写）、`expected_digest_run_id`（产生证据的本仓运行编号，留空取本次运行）和 `upgrade_baseline`（逗号分隔）。`workflow_dispatch` 手动触发时，证据 artifact 来自另一次运行，需填写 `expected_digest_run_id`；`workflow_call` 留空即读取调用方本次运行。非严格模式下存在待验收包时仍上传报告、写 warning 并跳过安装与集成测试；工作流在 `stage=release` 时进入严格模式（存在待验收即失败），本地 CLI 可另传 `--require-complete` 对 `stage=candidate` 开启同样口径。工作流不读取跨仓证据，跨仓证据由本地下载后作为目录传给 `--expected-digests`；目录中的多平台报告会按当前平台筛选。
 
 ## 状态口径
 

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import lzma
 import re
 import tomllib
+import zlib
 from dataclasses import dataclass, replace
 from email.parser import Parser
 from pathlib import Path
@@ -22,6 +24,7 @@ from packaging.version import InvalidVersion, Version
 REQUIRED_PACKAGES = (
     Path(__file__).resolve().parents[2] / "tests/plugin_acceptance/packages.toml"
 )
+MAX_METADATA_BYTES = 8 * 1024 * 1024
 
 
 class PluginMetadataError(ValueError):
@@ -146,13 +149,28 @@ def inspect_wheel(
             ]
             if len(paths) != 1:
                 raise PluginMetadataError(f"wheel 必须包含唯一 METADATA：{wheel.name}")
+            entry = archive.getinfo(paths[0])
+            if entry.file_size > MAX_METADATA_BYTES:
+                raise PluginMetadataError(f"wheel 的 METADATA 超过 8 MB：{wheel.name}")
             try:
-                metadata = Parser().parsestr(archive.read(paths[0]).decode("utf-8"))
+                metadata = Parser().parsestr(archive.read(entry).decode("utf-8"))
             except UnicodeDecodeError as error:
                 raise PluginMetadataError(
                     f"wheel 元数据不是有效 UTF-8：{wheel.name}"
                 ) from error
-    except (BadZipFile, OSError, KeyError, RuntimeError) as error:
+    except PluginMetadataError:
+        raise
+    except (
+        BadZipFile,
+        OSError,
+        KeyError,
+        RuntimeError,
+        EOFError,
+        NotImplementedError,
+        ValueError,
+        zlib.error,
+        lzma.LZMAError,
+    ) as error:
         raise PluginMetadataError(f"无法读取 wheel：{wheel.name}") from error
     info = inspect_metadata(
         metadata,
@@ -162,7 +180,8 @@ def inspect_wheel(
         library=library,
     )
     try:
-        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        with wheel.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
     except OSError as error:
         raise PluginMetadataError(f"无法读取 wheel：{wheel.name}") from error
     return replace(info, sha256=digest)

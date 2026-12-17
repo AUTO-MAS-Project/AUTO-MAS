@@ -3,21 +3,117 @@
 from __future__ import annotations
 
 import hashlib
+import re
+from dataclasses import dataclass
 from email.message import Message
 from email.parser import Parser
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, urldefrag, urljoin, urlsplit, urlunsplit
 
 import httpx
+from packaging.tags import Tag
+from packaging.utils import canonicalize_name, parse_wheel_filename
+from packaging.version import Version
 
-from app.plugin.runtime.market_index import SimpleWheelLink, parse_wheel_links
-
-from .common import filename_safe
+from .common import InputError, filename_safe
 
 MAX_WHEEL_BYTES = 512 * 1024 * 1024
 MAX_PAGE_BYTES = 16 * 1024 * 1024
 MAX_METADATA_BYTES = 8 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class SimpleWheelLink:
+    """标准 Simple 页面中的一条 wheel 链接及其声明属性。"""
+
+    url: str
+    filename: str
+    version: Version
+    tags: frozenset[Tag]
+    yanked: bool
+    sha256: str | None
+    metadata_hash: tuple[str, str] | None = None
+
+
+class _Links(HTMLParser):
+    """读取 Simple 页面中每个分发文件的链接及标准元数据属性。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.files: list[dict[str, str | None]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        if tag == "a" and attributes.get("href"):
+            self.files.append(attributes)
+
+
+def _metadata_declaration(attributes: dict[str, str | None]) -> tuple[str, str] | None:
+    """读取 PEP 658 元数据 sidecar 声明；未声明返回 None，声明 true 时算法为空。"""
+    raw = attributes.get("data-core-metadata") or attributes.get(
+        "data-dist-info-metadata"
+    )
+    if not raw or raw == "false":
+        return None
+    if raw == "true":
+        return ("", "")
+    algorithm, _, digest = raw.partition("=")
+    return (algorithm, digest) if algorithm and digest else None
+
+
+def validate_workflow_inputs(
+    *, host_sha: str, wheel_source: str, stage: str, wheel_artifact_name: str
+) -> None:
+    """校验工作流阶段/发行源参数组合，供 workflow 与本地回归共用。"""
+    if not re.fullmatch(r"[0-9a-f]{40}", host_sha):
+        raise InputError("host_sha 必须是已完成 SDK 分号的完整提交 SHA")
+    if wheel_source not in {"artifact", "release"}:
+        raise InputError("wheel_source 必须是 artifact 或 release")
+    if stage not in {"candidate", "release"}:
+        raise InputError("stage 必须是 candidate 或 release")
+    if stage == "release" and wheel_source != "release":
+        raise InputError("stage=release 必须搭配 wheel_source=release")
+    if wheel_source == "artifact" and not wheel_artifact_name:
+        raise InputError("wheel_source=artifact 时 wheel_artifact_name 必填")
+
+
+def parse_wheel_links(page: str, page_url: str, package: str) -> list[SimpleWheelLink]:
+    """解析 Simple 页面中指定发行包的 wheel 链接、撤回标记与 SHA-256 声明。"""
+    parser = _Links()
+    parser.feed(page)
+    parser.close()
+    canonical = canonicalize_name(package)
+    links: list[SimpleWheelLink] = []
+    for attributes in parser.files:
+        url, fragment = urldefrag(urljoin(page_url, attributes["href"] or ""))
+        filename = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+        if not filename.endswith(".whl"):
+            continue
+        try:
+            name, version, _, tags = parse_wheel_filename(filename)
+        except ValueError:
+            continue
+        if name != canonical:
+            continue
+        sha256 = None
+        if fragment.startswith("sha256="):
+            candidate = fragment.removeprefix("sha256=")
+            if re.fullmatch(r"[0-9a-f]{64}", candidate):
+                sha256 = candidate
+        links.append(
+            SimpleWheelLink(
+                url=url,
+                filename=filename,
+                version=version,
+                tags=frozenset(tags),
+                yanked="data-yanked" in attributes,
+                sha256=sha256,
+                metadata_hash=_metadata_declaration(attributes),
+            )
+        )
+    return links
 
 
 async def _get_capped(
