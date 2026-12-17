@@ -471,7 +471,7 @@ async def test_real_l3_replays_validation_and_derived_result(
     from app.core.task_manager import _TaskManager
     from app.models.task import TaskItem, TaskUserItem
     from app.task import script_expander
-    from app.utils.io import read_dict_file
+    from app.utils.common.io import read_dict_file
 
     module_name = f"synthetic_l3_adapter_{uuid4().hex}"
     (tmp_path / f"{module_name}.py").write_text(
