@@ -51,4 +51,3 @@ export type FluxdownRecord = {
      */
     timestamp?: (string | null);
 };
-

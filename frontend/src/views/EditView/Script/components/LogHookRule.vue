@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { OptionCapsule } from '@/components/ui'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import { useI18n } from 'vue-i18n'
 import { computed, ref, watch } from 'vue'
 
@@ -76,12 +75,11 @@ const typeOptions = [
     @remove="emit('remove')"
   >
     <template #type>
-      <OptionCapsule
-        :value="local.type"
-        @change="onTypeChange($event as LogHookType)"
-        :options="typeOptions"
-        size="small"
-      />
+      <a-select :value="local.type" class="rule-type-select" size="small" @change="onTypeChange">
+        <a-select-option v-for="opt in typeOptions" :key="opt.value" :value="opt.value">
+          {{ opt.label }}
+        </a-select-option>
+      </a-select>
     </template>
 
     <div class="hook-rule-form">
@@ -139,6 +137,10 @@ const typeOptions = [
 </template>
 
 <style scoped>
+.rule-type-select {
+  width: 96px;
+}
+
 .hook-rule-form :deep(.compact-form-item) {
   margin-bottom: 0;
 }

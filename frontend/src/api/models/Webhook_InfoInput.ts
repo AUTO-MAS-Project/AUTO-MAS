@@ -2,14 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type Webhook_InfoInput = {
-    /**
-     * 是否启用
-     */
-    Enabled?: (boolean | null);
-    /**
-     * Webhook 名称
-     */
-    Name?: (string | null);
-};
-
+export type { Webhook_Info as Webhook_InfoInput } from './Webhook_Info';

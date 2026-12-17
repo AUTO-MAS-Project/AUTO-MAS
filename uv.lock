@@ -154,6 +154,12 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "ruff" },
 ]
+startup = [
+    { name = "httpx", extra = ["socks"] },
+    { name = "packaging" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -205,6 +211,12 @@ dev = [
     { name = "pytest", specifier = "==9.1.1" },
     { name = "pytest-asyncio", specifier = "==1.4.0" },
     { name = "ruff", specifier = "==0.16.8" },
+]
+startup = [
+    { name = "httpx", extras = ["socks"] },
+    { name = "packaging" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
 ]
 
 [[package]]

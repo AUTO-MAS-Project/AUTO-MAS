@@ -8,9 +8,16 @@
 
 from __future__ import annotations
 
+import tomllib
+from importlib.metadata import version
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from packaging.version import Version
+
 from app.config import (
+    CollectionAddArguments,
+    CollectionChangeEvent,
     ConfigCollection,
     ConfigEntry,
     ConfigGroup,
@@ -56,13 +63,16 @@ from app.models.config import (
     PlanEntry,
     PluginConfig,
     ScriptEntry,
+    UserConfigMode,
     UserEntry,
 )
-from app.models.config.script import DesktopSessionRunFields
+from app.models.config.game_binding import AccountGameBinding, GameBinding
 from app.models.config.tag import TagItem
 from app.models.schema import (
     DownloadRequest,
     DownloadSnapshot,
+    WSPluginMessageData,
+    WSPluginMessageImageData,
 )
 from app.models.task import (
     LogRecord,
@@ -83,16 +93,23 @@ from app.plugin.base import (
     GameAdapterPlugin,
     GameControl,
     GameTypeDecl,
+    ManagedEmulatorControl,
     ScriptAdapterPlugin,
     ScriptTypeDecl,
 )
 from app.plugin.base.client import ClientControl
 from app.plugin.base.extension import AdapterRuntime
-from app.plugin.base.script import DesktopSessionCheckReason, FirstAccountMode
+from app.plugin.base.script import ExecutionSessionCheckReason, FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginError, PluginPrecheckError
 from app.plugin.http import plugin_route
 from app.plugin.services import ServiceResolver
 from app.plugin.types import PLUGIN_API_VERSION, PluginState
+from app.plugin.ws_relay import (
+    PluginWsImage,
+    PluginWsMessageKind,
+    PluginWsRelay,
+    send_plugin_ws_message,
+)
 from app.task import (
     MODE_WORKERS,
     AutoProxyWorker,
@@ -104,8 +121,19 @@ from app.task import (
 from app.task.user_expander import ScriptSkip
 from app.utils.common.config.restore import ConfigRestorePool, RestoreContext
 
-from ._version import __version__
 from .core_plugin import CorePlugin
+
+# 源码导入跟随本项目声明；wheel 导入读取自身发行元数据。
+_project = Path(__file__).resolve().parents[2] / "pyproject.toml"
+__version__ = (
+    str(
+        Version(
+            tomllib.loads(_project.read_text(encoding="utf-8"))["project"]["version"]
+        )
+    )
+    if _project.is_file()
+    else version("auto-mas-core")
+)
 
 if TYPE_CHECKING:
     from app.core.config import Config as Config
@@ -144,8 +172,9 @@ if not TYPE_CHECKING:
 
 
 __all__ = [
-    "DesktopSessionCheckReason",
-    "DesktopSessionRunFields",
+    "CollectionAddArguments",
+    "CollectionChangeEvent",
+    "ExecutionSessionCheckReason",
     "BackgroundTaskGroup",
     "BackgroundTaskHandle",
     "DownloadRequest",
@@ -167,6 +196,8 @@ __all__ = [
     "DualKeyEntry",
     "ConfigEntry",
     "ConfigGroup",
+    "GameBinding",
+    "AccountGameBinding",
     "ConfigRestorePool",
     "ConfigTableColumn",
     "CorePlugin",
@@ -175,6 +206,7 @@ __all__ = [
     "DeviceSubscribeError",
     "DeviceSubscription",
     "EmulatorControl",
+    "ManagedEmulatorControl",
     "EmulatorDeviceEntry",
     "EmulatorEntry",
     "EmulatorExpect",
@@ -214,18 +246,25 @@ __all__ = [
     "PluginBusyError",
     "PluginError",
     "Publisher",
+    "PluginWsImage",
+    "PluginWsMessageKind",
+    "PluginWsRelay",
     "ScriptEntry",
     "TagItem",
     "TaskMode",
     "TaskScriptItem",
     "TaskUserItem",
     "UserEntry",
+    "UserConfigMode",
     "UserExpander",
     "ScriptSkip",
     "WSTaskNoticeData",
+    "WSPluginMessageData",
+    "WSPluginMessageImageData",
     "encrypted",
     "protocol",
     "select",
+    "send_plugin_ws_message",
     "virtual_field",
     "PluginPrecheckError",
     "PluginState",

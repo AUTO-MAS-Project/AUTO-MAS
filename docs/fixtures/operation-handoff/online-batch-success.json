@@ -1,0 +1,159 @@
+{
+  "schemaVersion": 1,
+  "handoffProtocol": 1,
+  "scenario": "online_batch_success",
+  "operationId": "01K9T1B000A1B2C3D4E5F6G7H8",
+  "kind": "online_plugin_batch",
+  "stage": "completed",
+  "status": "ready",
+  "writer": "electron",
+  "createdAt": "2026-12-07T02:00:00Z",
+  "updatedAt": "2026-12-07T02:01:42Z",
+  "target": {
+    "appVersion": "v5.10.0-beta.1",
+    "originAppVersion": "v5.10.0-beta.1",
+    "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+    "sdkVersion": "5.10.0b1",
+    "pythonVersion": "3.12.13",
+    "platform": "win32-x64",
+    "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+    "sourceChannel": "pypi"
+  },
+  "baseline": {
+    "appVersion": "v5.10.0-beta.1",
+    "sdkVersion": "5.10.0b1",
+    "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+    "environmentDigest": "sha256:5ebd2934b50bee849091b2d3bcd2d2a517e0b9731679b933cc7c23c9018afe03",
+    "installedPluginsDigest": "sha256:597984535b07fcd19478fca50f1b89cf4b9e6c3c3336d59e7923bb7e7e1cea53",
+    "revocationSnapshotDigest": "sha256:dc2dc798ee33c00d26d7f97ae2536f0942e41358721895ae394c4f7246aca710",
+    "capturedAt": "2026-12-07T02:00:01Z"
+  },
+  "lock": {
+    "fixtureFile": "native.uv.lock",
+    "path": "runtime-state/operations/01K9T1B000A1B2C3D4E5F6G7H8/native.uv.lock",
+    "sha256": "5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec",
+    "sizeBytes": 1248,
+    "uvVersion": "0.12.3",
+    "preservedVerbatim": true,
+    "generatedAt": "2026-12-07T02:00:08Z"
+  },
+  "candidate": {
+    "venvDir": "runtime/candidates/01K9T1B000A1B2C3D4E5F6G7H8/venv",
+    "stagedSourceDir": null,
+    "installerPath": null,
+    "installerSha256": null,
+    "candidateDigest": "sha256:4bee19b53006c47f16fc5a42795052c50c41afa250c7b289f7c08db3c5c18a55",
+    "verifiedAt": "2026-12-07T02:00:52Z"
+  },
+  "preservedPrevious": {
+    "venvDir": "runtime/previous/01K9T1B000A1B2C3D4E5F6G7H8/venv",
+    "sourceDir": null,
+    "capturedAt": "2026-12-07T02:01:16Z"
+  },
+  "userDecisions": {
+    "inFlightTaskPolicy": "wait",
+    "confirmedUninstalls": [],
+    "confirmedAt": "2026-12-07T02:00:15Z"
+  },
+  "backup": {
+    "executor": "python_online",
+    "backupId": "01K9T1B000A1B2C3D4E5F6G7H8",
+    "archivePath": "backup/AUTO-MAS-op-01K9T1B000A1B2C3D4E5F6G7H8.zip",
+    "archiveSha256": "sha256:82a851481d490077a4462f70b16fa59bff93d66676db95c1485004551d121599",
+    "directories": [
+      "config",
+      "data",
+      "history"
+    ],
+    "completedAt": "2026-12-07T02:01:10Z",
+    "verifiedAtStop": "reused",
+    "restoreRequiredBeforeConfigLoad": false
+  },
+  "processHandoff": {
+    "changeGateOwnerId": "operation:01K9T1B000A1B2C3D4E5F6G7H8",
+    "owner": {
+      "pid": 14820,
+      "startedAt": "2026-12-07T01:40:00Z",
+      "executable": "C:\\Program Files\\AUTO-MAS\\AUTO-MAS.exe"
+    },
+    "oldBackend": {
+      "pid": 22104,
+      "startedAt": "2026-12-07T01:40:04Z",
+      "exitReason": "update_restart",
+      "timedResumeFrom": "2026-12-07T02:00:15Z",
+      "exitedAt": "2026-12-07T02:01:14Z"
+    }
+  },
+  "failureEvidence": {
+    "outcome": "none",
+    "failedStage": null,
+    "code": null,
+    "retryable": false,
+    "evidencePath": null,
+    "sourceAttempts": [
+      {
+        "tool": "uv",
+        "source": "pypi",
+        "exitCode": 0,
+        "queryIncomplete": false,
+        "status": "succeeded"
+      }
+    ],
+    "missingPackages": [],
+    "conflicts": [],
+    "revokedPackages": [],
+    "excludedVersions": {},
+    "recoveryResult": "not_needed"
+  },
+  "restoreReadOrder": [
+    "1. Runtime 停止启动失败的新后端实例并确认进程退出",
+    "2. Runtime 换回 preservedPrevious 中保留的旧环境（同 SDK 热更同时换回旧源码并向 skipped-commits.json 追加失败提交）",
+    "3. Runtime 拉起旧环境 Python 进程，通过 AUTO_MAS_RESTORE_MANIFEST 指向 active.json 传入同批归档摘要",
+    "4. 旧后端 Python 在导入 Config 及预读 setting.yaml 之前，按 active.json.backup 校验并还原同批 config/、data/、history/ 三个数据目录",
+    "5. 还原完成后旧后端正常完成配置加载、插件初始化并重新验证业务就绪"
+  ],
+  "walkthroughSteps": [
+    {
+      "step": 1,
+      "stage": "preparing",
+      "actor": "electron+python+runtime",
+      "note": "Python 提供在线求解输入与插件要求，Runtime 执行受管 uv 联合求解并原样落盘 native.uv.lock，前端展示影响并等待用户确认"
+    },
+    {
+      "step": 2,
+      "stage": "draining_and_preparing",
+      "actor": "electron+python+runtime",
+      "note": "用户确认等待在途任务后，Python 通过 ChangeGate 停接单并排空任务，同时 Runtime 准备并校验独立候选 venv"
+    },
+    {
+      "step": 3,
+      "stage": "backing_up",
+      "actor": "python",
+      "note": "仍在运行的旧后端（executor=python_online）在排空后刷盘并备份 config/、data/、history/，记录 backup.completedAt=02:01:10Z"
+    },
+    {
+      "step": 4,
+      "stage": "handoff_pending",
+      "actor": "electron+runtime",
+      "note": "Electron 携控制令牌请求 update_restart 关闭旧后端，Runtime 确认旧进程退出并记录 oldBackend.exitedAt=02:01:14Z（严格晚于 backup.completedAt）"
+    },
+    {
+      "step": 5,
+      "stage": "swapping",
+      "actor": "runtime",
+      "note": "Runtime 停稳复核候选与同批备份有效（verifiedAtStop=reused），保留旧环境至 preservedPrevious 后原子换入候选环境"
+    },
+    {
+      "step": 6,
+      "stage": "verifying_boot",
+      "actor": "runtime+python",
+      "note": "Runtime 以 AUTO_MAS_START_REASON=update_restart 与 AUTO_MAS_TIMED_RESUME_FROM 拉起新后端，Python 加载必需插件、完成配置迁移并上报业务就绪"
+    },
+    {
+      "step": 7,
+      "stage": "completed",
+      "actor": "electron+runtime",
+      "note": "业务就绪后结算同一 operationId，清理保留的旧环境副本并归档操作记录"
+    }
+  ]
+}

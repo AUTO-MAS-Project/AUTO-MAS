@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import cached_property, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -71,6 +72,36 @@ async def save_user_history(
         await dependencies.discard_capture()
 
 
+async def record_resource_failure(
+    script,
+    user,
+    *,
+    stage: str,
+    error: Exception,
+    history: object | None = None,
+) -> None:
+    """仅为未进入账号执行的资源失败保存真实历史，不采集游戏附件。"""
+    from app.execution_session.services import is_worker
+
+    message = f"{stage}游戏资源准备失败，账号未开始执行：{error}"
+    record = HistoryWrite(
+        time=datetime.now(timezone.utc),
+        username=user.info.name,
+        script_name=script.info.name,
+        status="error",
+        message=message,
+        logs=script.current.log + message + "\n",
+    )
+    try:
+        session = history if history is not None else (History if is_worker() else None)
+        if session is not None and not isinstance(session, TaskHistorySession):
+            await session.save_user_history([record], script=script, user=user)
+        else:
+            await History.record(record)
+    except Exception as failure:
+        logger.warning(f"资源准备失败的历史保存失败：{failure}")
+
+
 class TaskHistorySession:
     """一项任务的归档与回放归属；运行节点 UUID 就是轮次身份。"""
 
@@ -108,6 +139,7 @@ class TaskHistorySession:
         """专项确认最终失败后及时请求缓冲；此时只采集临时文件，不预建历史。"""
         if (
             not failed
+            or script.info.execution_session.kind != "main"
             or self.task.mode != "AutoProxy"
             or (self.cancelled or self.closed)
             or not user.log_record
@@ -133,6 +165,10 @@ class TaskHistorySession:
         if capture is not None:
             self._captures[key] = capture
 
+    @staticmethod
+    async def _no_attachments() -> list[HistoryAttachmentInput]:
+        return []
+
     async def save_user_history(
         self,
         records: Sequence[HistoryWrite],
@@ -140,6 +176,7 @@ class TaskHistorySession:
         script: ScriptItem,
         user: UserItem,
         log_warning: Callable[[str], None] | None = None,
+        collect_attachments: bool = True,
     ) -> None:
         """为本次用户历史装配能力，专项只交出已判定的条目与诊断入口。"""
 
@@ -149,7 +186,9 @@ class TaskHistorySession:
                 record=History.record,
                 collect_attachments=partial(
                     self.collect_user_history_attachments, script=script, user=user
-                ),
+                )
+                if collect_attachments
+                else self._no_attachments,
                 discard_capture=partial(
                     self.discard_user_history_capture, script=script, user=user
                 ),
@@ -231,7 +270,8 @@ class TaskHistorySession:
     def _request_unassigned_replay(self, script: ScriptItem, *, reason: str) -> None:
         """无用户归属的诊断只请求 OBS 原件，不创建 MAS 回放档案。"""
         if (
-            self.task.mode != "AutoProxy"
+            script.info.execution_session.kind != "main"
+            or self.task.mode != "AutoProxy"
             or (self.cancelled or self.closed)
             or not Config.setting.Replay.Enabled
         ):

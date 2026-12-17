@@ -1,4 +1,4 @@
-import { computed, ref, toValue, watch, type MaybeRefOrGetter } from 'vue'
+import { computed, toValue, type InjectionKey, type MaybeRefOrGetter } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import { useConfigQuery } from '@/services/configUiSync'
@@ -10,15 +10,22 @@ import { useSaveQueue } from '@/composables/useSaveQueue'
 import { useScriptConfigLock } from '@/composables/useScriptConfigLock'
 import { gameDevices, visibleDevices, type GameBindingValue } from '@/types/games'
 
-/**
- * 托管 / 账号的游戏目标绑定：读绑定与可选目标，保存时与脚本草稿同一个保存 scope。
- * 绑定卡片、账号覆写块和 MFW 控制配置里的内嵌控件共用这一份。
- */
+export interface GameBindingDraft {
+  readonly value: GameBindingValue
+  readonly disabled: boolean
+  readonly deviceDisabled: boolean
+  update(value: GameBindingValue): void
+}
+
+export const gameBindingDraftKey: InjectionKey<GameBindingDraft> = Symbol('gameBindingDraft')
+
+/** 编辑页使用宿主草稿，控制页和未迁移的面板继续即时保存。 */
 export function useGameBinding(options: {
   scriptId: MaybeRefOrGetter<string>
   /** 账号页传账号 ID；托管本体不传 */
   userId?: MaybeRefOrGetter<string | undefined>
   enabled?: MaybeRefOrGetter<boolean>
+  draft?: GameBindingDraft
 }) {
   const { t } = useI18n()
   const client = useQueryClient()
@@ -31,10 +38,24 @@ export function useGameBinding(options: {
   const { configLocked } = useScriptConfigLock(() =>
     userId.value ? { scriptId: scriptId.value, userId: userId.value } : scriptId.value
   )
-  const binding = ref<GameBindingValue>({ game_id: '-', device_id: '-' })
-  const overrideDraftOpen = ref(false)
+  const { draft } = options
   const queryKey = computed(() => ['game-binding', scriptId.value, userId.value])
-  const query = useGameBindingQuery(scriptId, userId, enabled)
+  // 编辑器已经读取本页配置，账号页只需补读托管的继承目标。
+  const query = useGameBindingQuery(
+    scriptId,
+    draft ? undefined : userId,
+    () => enabled.value && (!draft || !!userId.value)
+  )
+  const loading = computed(() => !draft && query.isPending.value)
+  const binding = computed<GameBindingValue>(() => {
+    if (draft) return draft.value
+    const value = save.isPending.value ? save.variables.value : query.data.value?.binding
+    return {
+      game_id: value?.game_id ?? '-',
+      device_id: value?.device_id ?? '-',
+      unavailable_reason: value?.unavailable_reason,
+    }
+  })
   const bindingOptions = useConfigQuery({
     queryKey: computed(() => ['game-binding-options', scriptId.value, userId.value]),
     enabled: computed(() => enabled.value && !!scriptId.value),
@@ -46,6 +67,15 @@ export function useGameBinding(options: {
         })
       ),
   })
+  const targetOptions = computed(() =>
+    (bindingOptions.data.value?.data ?? []).map(option => ({
+      ...option,
+      label:
+        option.value === '@parent'
+          ? t('core.games.inheritHint', { name: inheritedName.value })
+          : option.label,
+    }))
+  )
   const bindingSupported = computed(
     () =>
       bindingOptions.data.value?.supported !== false &&
@@ -86,7 +116,6 @@ export function useGameBinding(options: {
       (!bindingSupported.value && hasBinding.value ? t('core.games.bindingUnsupported') : '') ||
       (deviceMissing.value ? t('core.games.deviceDeleted') : '')
   )
-  // 类型不一致只是提示，绑定照常可用，不提供「清空」。
   const bindingWarning = computed(() => bindingProblem.value || selectedOptionWarning.value)
   const inheritedName = computed(
     () =>
@@ -112,60 +141,30 @@ export function useGameBinding(options: {
   })
   const saving = save.isPending
   const controlsDisabled = computed(
-    () => configLocked.value || saving.value || query.isPending.value
+    () => configLocked.value || saving.value || loading.value || !!draft?.disabled
   )
-  const overrideEnabled = computed(() => overrideDraftOpen.value || hasBinding.value)
   const error = computed(() => query.error.value ?? bindingOptions.error.value ?? save.error.value)
 
-  watch(
-    () => [scriptId.value, userId.value] as const,
-    () => {
-      overrideDraftOpen.value = false
-    }
-  )
-
-  watch(
-    () => query.data.value,
-    data => {
-      binding.value = {
-        game_id: data?.binding?.game_id ?? '-',
-        device_id: data?.binding?.device_id ?? '-',
-        unavailable_reason: data?.binding?.unavailable_reason,
-      }
-    },
-    { immediate: true }
-  )
-
-  async function toggleOverride(checked: unknown) {
-    overrideDraftOpen.value = Boolean(checked)
-    if (!checked && (hasBinding.value || binding.value.device_id !== '-')) await resetBinding()
+  async function change(value: GameBindingValue) {
+    if (draft) return draft.update(value)
+    await save.mutateAsync(value).catch(() => {})
   }
 
-  async function resetBinding() {
-    await save.mutateAsync({ game_id: '-', device_id: '-' }).catch(() => {})
+  function resetBinding() {
+    return change({ game_id: '-', device_id: '-' })
   }
 
-  async function selectTarget(value: unknown) {
-    if (typeof value !== 'string') return
-    if (value === '-') {
-      await resetBinding()
-      return
-    }
-    const target = games.rows.value.find(game => game.uid === value)
-    const device = target?.type.kind === 'client' ? (gameDevices(target)[0]?.uid ?? '-') : '-'
-    binding.value = { game_id: value, device_id: device }
-    overrideDraftOpen.value = false
-    await save.mutateAsync({ ...binding.value }).catch(() => {})
+  function selectTarget(value: unknown) {
+    if (typeof value === 'string') return change({ game_id: value, device_id: '-' })
   }
 
-  async function selectDevice(value: unknown) {
-    if (typeof value !== 'string') return
-    binding.value = { ...binding.value, device_id: value }
-    await save.mutateAsync({ ...binding.value }).catch(() => {})
+  function selectDevice(value: unknown) {
+    if (typeof value === 'string')
+      return change({ game_id: binding.value.game_id, device_id: value })
   }
 
   function reload() {
-    void query.refetch()
+    if (!draft || userId.value) void query.refetch()
     void bindingOptions.refetch()
     void games.refresh()
   }
@@ -173,8 +172,9 @@ export function useGameBinding(options: {
   return {
     games,
     binding,
-    query,
+    loading,
     options: bindingOptions,
+    targetOptions,
     bindingSupported,
     hasBinding,
     selectedOptionWarning,
@@ -187,9 +187,7 @@ export function useGameBinding(options: {
     inheritedName,
     saving,
     controlsDisabled,
-    overrideEnabled,
     error,
-    toggleOverride,
     resetBinding,
     selectTarget,
     selectDevice,

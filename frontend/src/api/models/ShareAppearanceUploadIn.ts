@@ -45,4 +45,3 @@ export namespace ShareAppearanceUploadIn {
         MASCOT = 'mascot',
     }
 }
-

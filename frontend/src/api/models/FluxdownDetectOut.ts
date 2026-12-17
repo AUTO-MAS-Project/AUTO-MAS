@@ -40,4 +40,3 @@ export type FluxdownDetectOut = {
      */
     candidates?: Array<FluxdownCandidateOut>;
 };
-

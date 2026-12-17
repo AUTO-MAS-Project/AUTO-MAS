@@ -48,7 +48,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.core import Config, GameCalendar, Taskboard
+from app.core import Config, GameCalendar, Plugin, Taskboard
 from app.core.history import HistoryStorageError
 from app.models.schema import (
     BlueArchiveActivityIn,
@@ -127,6 +127,22 @@ class ScriptStatusOverviewOut(OutBase):
 
 class InfoOut(OutBase):
     data: Dict[str, Any] = Field(..., description="收到的服务器数据")
+
+
+class HomeResourceStageActivity(BaseModel):
+    Tip: str = ""
+
+
+class HomeResourceStage(BaseModel):
+    Display: str
+    Value: str
+    Drop: str
+    DropName: str
+    Activity: HomeResourceStageActivity
+
+
+class HomeResourceStagesOut(OutBase):
+    data: list[HomeResourceStage]
 
 
 class VersionOut(OutBase):
@@ -584,6 +600,27 @@ async def get_overview(
         return InfoOut(data={"Proxy": await Config.get_proxy_overview()})
     except Exception as error:
         return InfoOut(code=500, status="error", message=str(error), data={"Proxy": []})
+
+
+@router.get(
+    "/home/resource-stages",
+    tags=["Get"],
+    summary="获取首页资源关卡",
+    response_model=HomeResourceStagesOut,
+)
+async def get_home_resource_stages() -> HomeResourceStagesOut:
+    overview = Plugin.services.get("arknights.stage_overview")
+    if overview is None:
+        return HomeResourceStagesOut(data=[])
+    try:
+        by_server = await overview(refresh=False)
+        official = by_server.get("Official", {"Resource": []})
+        return HomeResourceStagesOut(data=official["Resource"])
+    except Exception as error:
+        logger.warning(f"读取首页资源关卡失败（{type(error).__name__}）")
+        return HomeResourceStagesOut(
+            code=500, status="error", message="读取首页资源关卡失败", data=[]
+        )
 
 
 @router.post(

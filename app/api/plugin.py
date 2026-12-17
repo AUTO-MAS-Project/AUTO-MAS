@@ -48,15 +48,36 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api._config_editors import (
     FrontendWriteGuard,
     config_update_data,
+    config_update_result,
     require_frontend_activation,
 )
-from app.config import CollectionOrderItem, ConfigEntry, config_manager
+from app.api._local_change import require_local_change_client
+from app.config import (
+    CollectionOrderItem,
+    ConfigEntry,
+    UiHintsMap,
+    UiVisibility,
+    config_manager,
+)
+from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
-from app.config.wire import ConfigInput, ConfigPayload, config_group_contract
+from app.config.wire import (
+    ConfigInput,
+    ConfigPayload,
+    StrictConfigInput,
+    config_group_contract,
+)
 from app.core import Config
-from app.core.desktop_session.lifecycle import CONTROL_HEADER, authenticated
 from app.core.i18n import AppLocale, PluginResources
+from app.core.local_control_auth import (
+    CONTROL_HEADER,
+    authenticated,
+    authenticated_local_tool,
+)
 from app.core.plugin import Plugin
+from app.core.plugin.solver_input import (
+    build_online_solver_input as build_online_solver_input_snapshot,
+)
 from app.models.config import PluginMeta, PluginRecord
 from app.models.schema import (
     ComboBoxItem,
@@ -74,6 +95,10 @@ from app.plugin.base.script import FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginPrecheckError
 from app.plugin.http import PLUGIN_GATEWAY_PATH, PLUGIN_UI_PATH
 from app.plugin.runtime.issue_report import installed_issue_report_rules
+from app.plugin.runtime.solver_input import (
+    SolverInputError,
+    SolverInputRequest,
+)
 from app.plugin.types import (
     RESTRICTED_PLUGIN_NAMES,
     PluginState,
@@ -126,6 +151,11 @@ class PluginRegistryGetIn(BaseModel):
     )
 
 
+class PluginRegistryUpdateIn(BaseModel):
+    recordId: UUID
+    data: StrictConfigInput[PluginRecord]
+
+
 class PluginProvidedScriptType(BaseModel):
     """已启用专项在宿主登记的配置类型及能力。"""
 
@@ -133,12 +163,18 @@ class PluginProvidedScriptType(BaseModel):
     scriptConfigType: str
     userConfigType: str
     planConfigType: str | None = None
-    supportsGameBinding: bool
+    activityGame: str | None = Field(
+        default=None, description="专项声明的游戏标识，供首页活动与卫星展示使用"
+    )
     supportsDesktopSession: bool = Field(
         description="是否支持自动代理桌面分身，单个托管的可用性由运行时检查决定"
     )
-    hasAccountField: bool = Field(description="用户配置是否声明 Info.Id")
-    hasPasswordField: bool = Field(description="用户配置是否声明 Info.Password")
+    hasAccountField: bool = Field(description="用户配置是否声明 info.id")
+    hasPasswordField: bool = Field(description="用户配置是否声明 info.password")
+    userConfigHints: UiHintsMap = Field(
+        default_factory=dict,
+        description="账号配置的字段定义底板；空账号列表也可查询可选来源",
+    )
     firstAccountMode: FirstAccountMode = "direct"
     blockSurfaces: list[Literal["script", "setup", "user", "plan"]] = Field(
         default_factory=list
@@ -282,7 +318,7 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
     if registration is None:
         return None
     script_key, decl = registration
-    info = decl.user_type.model_fields.get("Info")
+    info = decl.user_type.model_fields.get("info")
     info_fields = getattr(info.annotation, "model_fields", {}) if info else {}
     block_surfaces: list[Literal["script", "setup", "user", "plan"]] = []
     if decl.script_type.ui_blocks:
@@ -293,17 +329,25 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         block_surfaces.append("plan")
     return PluginProvidedScriptType(
         scriptKey=script_key,
+        activityGame=decl.activity_game,
         firstAccountMode=decl.first_account_mode,
         scriptConfigType=decl.script_type.__name__,
         userConfigType=decl.user_type.__name__,
         planConfigType=decl.plan_type.__name__ if decl.plan_type else None,
-        supportsGameBinding=decl.supports_game_binding is not False,
         supportsDesktopSession=TaskMode.AUTO_PROXY in decl.supported_modes
-        and (
-            decl.desktop_session_check is not None or decl.desktop_session is not None
-        ),
-        hasAccountField="Id" in info_fields,
-        hasPasswordField="Password" in info_fields,
+        and decl.execution_session_check is not None,
+        hasAccountField="id" in info_fields,
+        hasPasswordField="password" in info_fields,
+        userConfigHints={
+            group: [
+                hint
+                for hint in hints
+                if decl.user_type._cfg_ui_visibility.get((group, hint.get("field")))
+                != UiVisibility.HIDE
+            ]
+            for group, hints in decl.user_type._cfg_ui_hints.items()
+            if decl.user_type._cfg_ui_visibility.get((group, None)) != UiVisibility.HIDE
+        },
         blockSurfaces=block_surfaces,
     )
 
@@ -378,6 +422,24 @@ async def get_plugin_registry(
         )
 
 
+@_registry.post("/update", tags=["Update"], response_model=ConfigUpdateOut)
+async def update_plugin_registry(
+    body: PluginRegistryUpdateIn,
+    guard: FrontendWriteGuard | None = Depends(
+        require_frontend_activation, scope="function"
+    ),
+) -> ConfigUpdateOut:
+    """仅允许通过注册表配置的触发器操作插件生命周期。"""
+    try:
+        entry = Config.plugin_registry[body.recordId]
+    except KeyError:
+        return ConfigUpdateOut(code=404, status="error", message="未找到插件记录")
+    if guard is not None:
+        guard(entry)
+    patch = PluginRecord.model_validate(body.data.model_dump(exclude_unset=True))
+    return await config_update_result(entry, entry.update(patch), ConfigUpdateOut())
+
+
 # ==================== 目录 plugin_catalog ====================
 
 
@@ -431,21 +493,25 @@ async def get_plugin_catalog(
     "/update",
     tags=["Update"],
     summary="提交目录项的安装触发器",
-    response_model=OutBase,
+    response_model=ConfigUpdateOut,
 )
 async def update_plugin_catalog(
     body: PluginCatalogUpdateIn = Body(...),
-) -> OutBase:
-    """按目录配置类型校验并保存局部补丁，命令身份由独立操作入口提供。"""
+    guard: FrontendWriteGuard | None = Depends(
+        require_frontend_activation, scope="function"
+    ),
+) -> ConfigUpdateOut:
+    """只接受可见目录项的安装命令。"""
     try:
-        await Config.plugin_catalog[UUID(body.metaId)].update(
-            PluginMeta.model_validate(body.data.model_dump(exclude_unset=True))
-        )
-    except ConfigAggregateError as e:
-        return OutBase(code=500, status="error", message=str(e))
-    except Exception as e:
-        return OutBase(code=500, status="error", message=f"{type(e).__name__}: {e}")
-    return OutBase()
+        entry = Config.plugin_catalog[UUID(body.metaId)]
+    except (KeyError, ValueError):
+        return ConfigUpdateOut(code=404, status="error", message="未找到插件目录项")
+    if not _market_visible(entry):
+        return ConfigUpdateOut(code=404, status="error", message="未找到插件目录项")
+    if guard is not None:
+        guard(entry)
+    patch = PluginMeta.model_validate(body.data.model_dump(exclude_unset=True))
+    return await config_update_result(entry, entry.update(patch), ConfigUpdateOut())
 
 
 @_catalog.post(
@@ -535,10 +601,16 @@ async def update_plugin_config(
             guard(cfg)
         data = config_update_data(cfg, body.data, extra="forbid")
         patch = type(cfg).model_validate(data)
-        async with config_manager.transaction():
-            await cfg.update(patch)
+
+        async def update() -> None:
+            async with config_manager.transaction():
+                await cfg.update(patch)
+
+        return await config_update_result(cfg, update(), PluginConfigUpdateOut())
     except HTTPException:
         raise
+    except TriggerChangePending as error:
+        return PluginConfigUpdateOut(code=409, status="error", message=error.message)
     except KeyError:
         return PluginConfigUpdateOut(
             code=404, status="error", message="未找到对应插件配置"
@@ -551,7 +623,6 @@ async def update_plugin_config(
         return PluginConfigUpdateOut(
             code=500, status="error", message=f"{type(e).__name__}: {e}"
         )
-    return PluginConfigUpdateOut()
 
 
 # ==================== 运行时列表 /api/plugin/list ====================
@@ -644,6 +715,34 @@ async def export_segmented_issue_report(
         needsDirectory=result.needs_directory,
         incompleteCount=result.incomplete_count,
     )
+
+
+@_runtime.post(
+    "/solver-input",
+    dependencies=[Depends(require_local_change_client)],
+    include_in_schema=False,
+)
+async def build_online_solver_input(
+    body: dict[str, Any] = Body(default_factory=dict),
+) -> JSONResponse:
+    """在线构造与启动修复等价的联合求解输入及可展示插件条目（只读、仅本机客户端）。"""
+    try:
+        solver_req = SolverInputRequest.model_validate(body)
+    except ValidationError as exc:
+        logger.warning(f"求解输入请求参数无效，校验错误数：{exc.error_count()}")
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_INPUT", "message": "求解输入请求参数无效"},
+        ) from exc
+
+    try:
+        result = await build_online_solver_input_snapshot(solver_req)
+    except SolverInputError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=exc.detail(),
+        ) from exc
+    return JSONResponse(content=result)
 
 
 @_runtime.post(
@@ -787,10 +886,6 @@ async def dispatch_plugin_http(
             decl_path = decl_path.rstrip("/") or "/"
             if decl_path == rel and method in decl.methods:
                 if decl.local_tool:
-                    from app.core.desktop_session.lifecycle import (
-                        authenticated_local_tool,
-                    )
-
                     frontend = mount.frontend
                     page = request.headers.get("x-plugin-ui-page", "")
                     if (
@@ -922,7 +1017,12 @@ async def resume_after_plugin_installation_restart(
     body: PluginInstallationRestartIn,
 ) -> OutBase:
     """前端未能重启后端时归还资格，候选环境继续保留。"""
-    Plugin.cancel_installation_restart(body.installationId)
+    from app.core.change_drain import ChangeConflict
+
+    try:
+        Plugin.cancel_installation_restart(body.installationId)
+    except ChangeConflict as error:
+        return OutBase(code=409, status="error", message=str(error))
     return OutBase()
 
 

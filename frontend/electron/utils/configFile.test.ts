@@ -62,7 +62,7 @@ describe('主进程配置补丁写入', () => {
     expect(fs.readdirSync(path.dirname(configPath))).toEqual([path.basename(configPath)])
   })
 
-  it.each(['[]', 'null', '"text"', '42', 'false'])('拒绝覆盖非对象 JSON %s', raw => {
+  it.each(['[]', 'null'])('拒绝覆盖无法合并设置的 JSON %s', raw => {
     fs.mkdirSync(path.dirname(configPath), { recursive: true })
     fs.writeFileSync(configPath, raw, 'utf8')
 

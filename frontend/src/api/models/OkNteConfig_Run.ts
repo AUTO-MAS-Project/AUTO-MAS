@@ -20,4 +20,3 @@ export type OkNteConfig_Run = {
      */
     RunTimesLimit?: (number | null);
 };
-

@@ -177,6 +177,7 @@ async def precheck_core_upgrade(
                 plugins=Config.plugin_registry.values(),
                 dependencies=dependencies,
                 python_version=body.python_version,
+                lockfile=body.lockfile,
             )
     except (PluginError, ValueError, KeyError, TypeError, OSError):
         logger.exception("目标运行环境兼容性检查未完成")
@@ -239,7 +240,7 @@ async def get_fluxdown_release() -> FluxdownReleaseOut:
             tag=release.tag,
             cli_url=release.cli_url,
             server_url=release.server_url,
-            release_page=_fluxdown_install.RELEASE_PAGE,
+            release_page=release.release_page,
             mirrors=list(_fluxdown_install.SUPPORTED_MIRRORS),
         )
     except Exception as e:

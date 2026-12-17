@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "handoffProtocol": 1,
+  "scenario": "query_incomplete",
+  "operationId": "01K9T1Q000D4E5F6G7H8J9K0M1",
+  "kind": "existing_install_repair",
+  "stage": "preparing",
+  "status": "needs_repair",
+  "writer": "electron",
+  "createdAt": "2026-12-07T02:30:00Z",
+  "updatedAt": "2026-12-07T02:30:11Z",
+  "target": {
+    "appVersion": "v5.10.0-beta.1",
+    "originAppVersion": "v5.10.0-beta.1",
+    "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+    "sdkVersion": "5.10.0b1",
+    "pythonVersion": "3.12.13",
+    "platform": "win32-x64",
+    "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+    "sourceChannel": "pypi"
+  },
+  "baseline": {
+    "appVersion": "v5.10.0-beta.1",
+    "sdkVersion": "5.10.0b1",
+    "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+    "environmentDigest": "sha256:5ebd2934b50bee849091b2d3bcd2d2a517e0b9731679b933cc7c23c9018afe03",
+    "installedPluginsDigest": "sha256:597984535b07fcd19478fca50f1b89cf4b9e6c3c3336d59e7923bb7e7e1cea53",
+    "revocationSnapshotDigest": "sha256:dc2dc798ee33c00d26d7f97ae2536f0942e41358721895ae394c4f7246aca710",
+    "capturedAt": "2026-12-07T02:30:01Z"
+  },
+  "lock": null,
+  "candidate": null,
+  "preservedPrevious": null,
+  "userDecisions": {
+    "inFlightTaskPolicy": null,
+    "confirmedUninstalls": [],
+    "confirmedAt": null
+  },
+  "backup": {
+    "executor": "none",
+    "backupId": null,
+    "archivePath": null,
+    "archiveSha256": null,
+    "directories": [
+      "config",
+      "data",
+      "history"
+    ],
+    "completedAt": null,
+    "verifiedAtStop": "not_needed",
+    "restoreRequiredBeforeConfigLoad": false
+  },
+  "processHandoff": {
+    "changeGateOwnerId": null,
+    "owner": {
+      "pid": 27012,
+      "startedAt": "2026-12-07T02:29:58Z",
+      "executable": "C:\\Program Files\\AUTO-MAS\\AUTO-MAS.exe"
+    },
+    "oldBackend": null
+  },
+  "failureEvidence": {
+    "outcome": "query_incomplete",
+    "failedStage": "preparing",
+    "code": "METADATA_QUERY_INCOMPLETE",
+    "retryable": true,
+    "persistAsActiveNeedsRepair": true,
+    "evidencePath": null,
+    "t02QueryCommand": "yanks",
+    "t02QueryStatus": "incomplete",
+    "sourceAttempts": [
+      {
+        "tool": "t02_cli",
+        "source": "pypi-yank-api",
+        "exitCode": 1,
+        "t02JsonStatus": "incomplete",
+        "queryIncomplete": true,
+        "status": "timeout"
+      },
+      {
+        "tool": "t02_cli",
+        "source": "cnb-release-manifest",
+        "exitCode": 0,
+        "t02JsonStatus": "ok",
+        "queryIncomplete": false,
+        "status": "succeeded"
+      }
+    ],
+    "missingPackages": [],
+    "conflicts": [],
+    "revokedPackages": [
+      {
+        "packageName": "auto-mas-plugin-mumu",
+        "version": "0.1.3",
+        "source": "pypi",
+        "retainedFromPriorSnapshot": true,
+        "confirmedAt": "2026-12-06T12:00:00Z"
+      },
+      {
+        "packageName": "auto-mas-plugin-maa",
+        "version": "0.1.9",
+        "source": "pypi",
+        "retainedFromPriorSnapshot": false,
+        "confirmedAt": "2026-12-07T02:30:06Z"
+      }
+    ],
+    "excludedVersions": {
+      "auto-mas-plugin-mumu": [
+        "0.1.3"
+      ],
+      "auto-mas-plugin-maa": [
+        "0.1.9"
+      ]
+    },
+    "recoveryResult": "not_needed"
+  }
+}

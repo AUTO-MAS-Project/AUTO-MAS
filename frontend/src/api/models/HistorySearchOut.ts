@@ -21,4 +21,3 @@ export type HistorySearchOut = {
      */
     data: Record<string, Record<string, HistoryBucket>>;
 };
-

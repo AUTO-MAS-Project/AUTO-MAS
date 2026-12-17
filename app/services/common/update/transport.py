@@ -140,6 +140,50 @@ async def request_mirror_resource(
     return payload
 
 
+def _validate_mirror_query_params(params: Mapping[str, str]) -> None:
+    if any(key.strip().casefold() == "cdk" for key in params):
+        raise ValueError("Mirror 酱版本查询参数不得携带 CDK")
+
+
+async def query_mirror_version(
+    resource_id: str,
+    *,
+    params: Mapping[str, str],
+    proxy: httpx.Proxy | None = None,
+    timeout: float = 10,
+) -> str:
+    """只查询版本，不申请付费下载地址；调用方负责版本和渠道判断。"""
+    _validate_mirror_query_params(params)
+    payload = await request_mirror_resource(
+        resource_id, params=params, proxy=proxy, timeout=timeout
+    )
+    data = payload.get("data")
+    version = data.get("version_name") if isinstance(data, dict) else None
+    if not isinstance(version, str) or not version.strip():
+        raise RuntimeError("Mirror酱未返回最新版本号")
+    return version
+
+
+async def authorize_mirror_download(
+    resource_id: str,
+    *,
+    cdk: str,
+    params: Mapping[str, str],
+    proxy: httpx.Proxy | None = None,
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """实际下载前申请授权；仅在调用方完成版本、缓存和本地预检后调用。
+
+    不替专项选择全量/增量、版本或包格式；响应仍需按专项规则校验。
+    """
+    _validate_mirror_query_params(params)
+    if not cdk.strip():
+        raise ValueError("Mirror 酱下载授权缺少 CDK")
+    return await request_mirror_resource(
+        resource_id, params={**params, "cdk": cdk.strip()}, proxy=proxy, timeout=timeout
+    )
+
+
 async def query_mirror_cdk_status(
     resource_id: str,
     *,
@@ -156,13 +200,9 @@ async def query_mirror_cdk_status(
         return MirrorCdkStatus(status="absent")
 
     params = {"os": platform_os, "arch": platform_arch, "channel": channel}
-    latest = await request_mirror_resource(
+    latest_version = await query_mirror_version(
         resource_id, params=params, proxy=proxy, timeout=timeout
     )
-    data = latest.get("data")
-    latest_version = data.get("version_name") if isinstance(data, dict) else None
-    if not isinstance(latest_version, str) or not latest_version.strip():
-        raise RuntimeError("Mirror酱未返回最新版本号")
 
     status = "ok"
     try:

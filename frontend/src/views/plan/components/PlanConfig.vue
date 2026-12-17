@@ -24,6 +24,7 @@
           @press-enter="$emit('finish-edit-plan-name')"
         />
       </span>
+      <slot name="status" />
     </template>
     <template #actions>
       <a-space :wrap="compact">
@@ -150,6 +151,13 @@ const handleRotateDaysChange = (value: number | string | null) => {
   margin-bottom: 0;
 }
 
+.plan-config-card > :deep(.section-header) {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--ant-color-bg-container);
+}
+
 .plan-title-display {
   display: flex;
   align-items: center;
@@ -177,8 +185,8 @@ const handleRotateDaysChange = (value: number | string | null) => {
 
 .config-table-container {
   border-radius: 8px;
-  overflow: hidden;
-  /* border: 1px solid var(--ant-color-border-secondary); */
+  /* 保留圆角裁剪，让错误提示跟随外层页面滚动。 */
+  overflow: clip;
 }
 
 .plan-config-compact :deep(.section-header) {

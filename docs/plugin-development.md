@@ -6,43 +6,77 @@ AUTO-MAS 主程序仓库维护**宿主运行时、核心 SDK（`plugins/auto_mas
 
 | 归属 | 专项 / 计划 | 维护方式 |
 | --- | --- | --- |
-| **外置插件（默认路径）** | `MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`、`Okww`、`HSR`（含 `MaaPlanConfig`、`MSSPlanConfig`、`MaaEndPlanConfig`、`OkwwPlanConfig` 等插件计划） | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
-| **存量内置（仅维护）** | `CLASS_BOOK`：`General`、`OkNte`；`PLAN_BOOK`：`UniversalPlanConfig`、`OkNtePlanConfig` | 保留在主仓 `app/models/config/`、`app/task/`、`frontend/src/views/EditView/`，**不再新增内置专项** |
+| **外置插件（默认路径）** | `MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`、`Okww`、`OkNte`、`HSR`（含各插件计划表）与 `Running-Overview` 工具页 | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
+| **存量内置（仅维护）** | `CLASS_BOOK`：`General`；`PLAN_BOOK`：`UniversalPlanConfig` | 保留在主仓 `app/models/config/`、`app/task/`、`frontend/src/views/EditView/`，**不再新增内置专项** |
 
 ## 目录结构
 
 ```text
 AUTO-MAS/
 ├── app/                   # 宿主后端、插件运行时与公共 API
-├── frontend/src/          # 宿主前端、通用编辑器与 iframe 桥接
-├── docs/plugin/           # 插件开发专题契约文档
+├── frontend/src/          # 宿主前端：host/、components/{ui,blocks,declarative}/、views/{configEditor,pluginCenter}/
+├── docs/plugin/           # 插件开发专题契约文档与标准类型真源（panel-sdk.d.ts）
 ├── examples/
-│   ├── script-adapter-template/  # 可复制起步的最小专项插件模板（L1 + L2 + L3 + Plan + 三语）
-│   └── demo15/                   # 公共 CRUD、配置框架与整面 plan 面板回归样本
+│   ├── script-adapter-template/  # 可复制起步的最小专项插件模板
+│   └── demo15/                   # 公共 CRUD、配置框架与整面 plan 面板回归样本（直连 panel.saveConfig）
 └── plugins/
     ├── auto_mas_core/     # 主仓跟踪的核心 SDK
-    ├── src_adapter/       # 本地克隆的下游基准：零构建原生 L3 面板（.gitignore 忽略）
-    └── zzzod_adapter/     # 本地克隆的下游基准：可选 Vue/Vite L3 面板与复杂私有 HTTP（.gitignore 忽略）
+    ├── maa_adapter/       # 本地联调黄金样板：Vite + Vue 原生整页组合 + extra 全屏子页（.gitignore 忽略）
+    ├── src_adapter/       # 本地联调基线：零构建原生面板（.gitignore 忽略）
+    └── <monorepo>/packages/<pkg>/  # 多包插件仓库整仓直接放进 plugins/ 即可自动展开（.gitignore 忽略）
 ```
 
-Runtime 运行时，用户插件装在安装根目录的 `plugins/`（同 ID 本地源码优先覆盖发行包），SDK 随 `repo/plugins/auto_mas_core/` 更新。
+无论是开发态本地源码联调还是 Runtime 发行包运行，插件统一落在工作根目录的 `plugins/` 下（同 ID 本地源码优先覆盖 `plugins/pypi/` 发行包），SDK 随 `repo/plugins/auto_mas_core/` 更新。
 
-## 插件界面：三层积木选型
+## 插件界面：宿主外壳 + 原生 Vue 整页组合（`panelApi: 2`）
 
-托管、首次设置、账号、计划及插件设置统一由后端通过 `ui_blocks` 编排，前端由通用壳（`ConfigEditor.vue` / `ConfigBlockList.vue`）渲染。按 **L1 → L2 → L3** 递进选型：
+托管、首次设置、账号、计划、独立子页及插件设置统一由宿主外壳（`frontend/src/views/configEditor/ConfigEditor.vue`）承载（新插件统一使用整页或声明式挂载，旧面板仍有 `ConfigBlockList.vue` 兼容入口）：
 
-1. **L1 `HostBlock(name)`**：零前端代码，复用宿主内置业务块（`game_binding`、`config_restore`、`native_session`、`webhooks`）。
-2. **L2 `DeclarativeBlock(groups)`**：零前端代码，在 `ScriptEntry` / `UserEntry` / `PlanEntry` 上用 `Annotated[..., ui(...)]`、`select(...)`、`UiVisibility` 与 `ConfigTableColumn` 组合声明式控件与表格。
-3. **L3 `PluginBlock(page_id, fallback_groups=...)`**：仅用于声明式表达不了的局部高交互卡片，由插件随 wheel 交付前端产物并通过 `MountedFrontend` 挂载；可编辑配置块必须提供 `fallback_groups` 兜底，页头、配置锁、保存与离页守卫归宿主。
+1. **纯声明式（零前端代码）**：插件不提供页面脚本时，宿主自动按配置 Schema 渲染 `DeclarativeForm`，同时作为插件脚本异常时的整页兜底。
+2. **原生 Vue 页面 + 宿主两层零件**：插件在 `ui/manifest.json` 注册 `panelApi: 2` 页面（`.js` + `.css`），组合 `@auto-mas/ui` 原语（`SectionCard`、`PipelineRow`、`AppModal` 等）与 `@auto-mas/blocks` 标准业务块（`BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock`、`ScriptHooksBlock`、`NotifyBlock`、`WebhooksBlock`、`DeclarativeGroup`），也可以写只属于自己的专项部分，并可通过 `surface: "extra"` + `panel.openPage(pageId)` 挂载独立全屏子页。插件不能自建外壳、写队列或自己请求配置。
+   `@auto-mas/host` 通过宿主的 `host` 键导出 `usePanel`，带 `frontend/` 构建链的插件统一写 `const panel = usePanel(props.panel)`；零构建插件可直接通过参数使用 `panel`。
 
 原则：
 - 新增或外迁专项**不再**往主仓添加静态 `entry.ts` 或手写整页 Vue（SRC / MAA / 奇想盒 / BetterGI / MaaFW 系列 / MaaEnd / 绝区零一条龙 / BAAH 已移出）。
-- 插件文案统一放在包内 `i18n/{zh-CN,en-US,ja-JP}.json`（命名空间 `plugins.<id>`），由宿主 `I18nManager` 解析。
-- 插件私有 HTTP（`@plugin_route` / 动态 `api_router`）不运行主仓 `yarn openapi`；面板通过 `panel.request(method, path, body?)` 调用，宿主薄封装放 `frontend/src/services/`。
+- 插件文案统一放在包内 `i18n/{zh-CN,en-US,ja-JP}.json`（命名空间 `plugins.<id>`），由宿主 `I18nManager` 解析。可另提供 `zh-TW.json`、`de-DE.json`、`sv-SE.json`。
+- 插件私有 HTTP（`@plugin_route` / 动态 `api_router`）不运行主仓 `yarn openapi`；面板通过 `panel.request(method, path, body?)` 调用。
 
 ## 专题文档导航
 
+- **[插件环境变更、启动与恢复](plugin/environment-changes.md)**：环境变更方案、SDK 配套版本、发行 wheel 与旧档验收，以及分阶段启用边界。
 - **[后端与 SDK 契约](plugin/backend.md)**：`pyproject.toml` 元数据、`PLUGIN` 入口、`ScriptAdapterPlugin` / `ScriptTypeDecl`、`ScriptEntry`/`UserEntry`/`PlanEntry`、`UserExpander`、`@plugin_route` 与 `api_router`、包内 i18n。
-- **[界面与前端面板契约](plugin/ui.md)**：L1/L2/L3 完整用法、`ui/manifest.json`、`panel-sdk.js` 公开 API、`panel-base.css` 与 `--mas-*` 主题、锁/草稿/保存、零构建静态 vs 可选 Vite opaque-origin 打包。
-- **[宿主维护指南](plugin/host-maintenance.md)**：宿主插件生命周期、动态 CRUD 与实时 OpenAPI、宿主前端路由与 `SCRIPT_PLUGIN_BINDINGS`、通用编辑器与 `MessageChannel` 桥、主题投影与存量内置兼容。
-- **[本地联调、验证与发布](plugin/testing-and-release.md)**：本地源码覆盖、`tests/requirements-plugins.txt` 锁定 wheel 回归、SRC/ZzzOd 双下游基线联调、隔离 E2E 与 PyPI 发布。
+- **[插件前端架构](plugin/frontend-architecture.md)**（**唯一规范**；与 `ui.md` 冲突时以本文为准）：核心原则「宿主产生页面，专项写出页面」、两层零件、`usePanel` / `useSaveQueue` 纪律、命名与目录、词表与工程红线。
+- **[界面与前端面板契约](plugin/ui.md)**：`panelApi: 2` 原生 Vue 整页挂载、`ui/manifest.json`、`extraPages` 独立子页路由、`PluginPanelContext`、`@auto-mas/host` 的 `usePanel`、标准 `build.mjs` 与工程红线。
+- **[宿主组件契约](plugin/component-contracts.md)**：`@auto-mas/ui` / `@auto-mas/blocks` 每个公开导出的 props、事件与双向绑定签名；`createCustomControl` 作为可选接口的接管边界与错误码。
+- **[宿主维护指南](plugin/host-maintenance.md)**：宿主插件生命周期、动态 CRUD 与实时 OpenAPI、宿主前端路由与注册表中的 manifest 入口和插件图标、通用编辑器与存量内置兼容。
+- **[本地联调、验证与发布](plugin/testing-and-release.md)**：本地源码覆盖、宿主回归与合并后配套 wheel 验收、`maa_adapter`（Vite+Vue 黄金样板）与 `src_adapter`（零构建）双下游基线联调、隔离 E2E 与 PyPI 发布。
+- **[LogFlow 接入与迁移](../.agents/skills/mas-script-adapter/references/logflow-api.md)**：在 L4 接入日志节点分析，并验证账号运行树和通知。
+
+
+## 执行会话
+
+宿主在单独运行托管时读取 `execution_session.target`。队列项的 `Info.ExecutionSession` 默认为 `inherit`，也可指定 `main` 或 `child_session`。手动使用「打开分身并启动任务」时，宿主逐项检查能力，在本次调度中优先使用分身。用户可以跳过不支持的托管，或明确同意在主桌面执行它们。这个选择不写回配置。
+
+专项通过 `ScriptTypeDecl.execution_session_check` 声明能力。`context` 仅包含目标执行会话 `session`；检查通过返回 `None`，不支持时仅返回 `unsupported_config`。宿主在等待登录之前检查一次，在取得托管锁后复查。检查只读配置，涉及磁盘访问时返回一个无参数探测函数，由宿主移到工作线程执行。未声明能力时只在主桌面运行。
+
+```python
+def execution_session_check(script, context):
+    if script.game.game_id != "-" and not _is_client_game(script):
+        return "unsupported_config"
+    return None
+```
+
+依赖当前配置但不适合在目标会话运行时，返回 `"unsupported_config"`。脚本和账号执行器已经在选定会话内运行，直接调用本地进程、窗口与设备接口。升级插件时删除旧的分身动作转发、进程目标判断和托管运行组中的会话字段。保持模块导入无副作用，执行器导入插件时不会启动主程序的定时器或读取整个宿主配置。
+
+需要在主桌面完成安装等准备时，声明可选的异步 `execution_session_prepare(script: TaskScriptItem, config: ScriptEntry) -> None`。宿主仅在非主会话路径、取得托管 X 锁并复核能力后调用，准备成功才启动子执行器；主会话沿用插件原准备流程。钩子与子执行器调用共用进程监管及停止确认，失败或取消不会启动子执行器。预下载仍只负责下载。插件须在钩子内持有原安装目录占用并在完成后释放，子执行器重新取得占用并核对当前安装；未确认停写时仍使用原延迟释放机制。回调只在主进程运行，不序列化或下发凭据。
+
+本机预览工具从 `auto_mas_core.execution_session` 导入 `connected_session_id`、`desktop_frames` 和 `SessionUnavailable`。先读取当前连接，按需拉取帧，面板关闭时关闭异步生成器。预览不会主动发起登录。远程 Web 的交互留待后续设计。
+
+### 主桌面与桌面分身的通知契约
+
+两端均可通过 `auto_mas_core.notify.Notify` 调用 `send_global`、
+`send_user`、`send_statistics`、`push_proxy_result` 与 `send_notice`。
+用户通知与统计通知在分身只能传入当前执行租约内的账号；全局通知和统计策略由宿主解析。
+`system_timeout_seconds`、`attempts`、`retry_delay` 和 `compact_summary`
+按各方法的签名透传。分身的代理结果报告使用宿主任务与默认模板；自定义结果模板、
+自定义签名分隔和 `send_test_notification`、`test_webhook` 仅主桌面支持。

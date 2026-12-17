@@ -8,12 +8,14 @@ import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import Antd, { InputNumber } from 'ant-design-vue'
 import zhCN from '../../../../res/i18n/zh_CN.json'
-import { PathKind, Service } from '@/api'
+import { PathKind, Service, TriggerUiState } from '@/api'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
-import { usePluginSettingsDraft } from '@/views/plugins/settings/usePluginSettingsDraft'
+import { usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
 import { requestApi } from '@/utils/apiResult'
-import { declarativeTables } from './declarativeLayout'
+import { declarativeTables, declarativeGroups, visibleGroups } from './declarativeLayout'
 import DeclarativeForm from './DeclarativeForm.vue'
+
+vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))
 
 beforeEach(() => vi.stubGlobal('window', {}))
 afterEach(() => vi.unstubAllGlobals())
@@ -104,8 +106,8 @@ async function render(
         { field: 'device', component: 'select', endpoint: '/api/plugin/options/games' },
         {
           field: 'refresh',
-          component: 'dropdown-button',
-          options: [{ value: 'refresh', label: 'Refresh now' }],
+          component: 'button',
+          description: 'Refresh now',
         },
       ],
     },
@@ -160,25 +162,8 @@ async function render(
       fallbackWarn: false,
       messages: {
         en: {
-          demo: { matrix: { label: 'Matrix' }, alpha: { label: 'First', name: { label: 'Name' } } },
+          demo: { matrix: { label: 'Matrix' }, alpha: { label: 'First', name: { label: 'name' } } },
         },
-      },
-    })
-  )
-  app.component(
-    'ADropdown',
-    defineComponent({
-      setup(_, { slots }) {
-        return () => slots.overlay?.()
-      },
-    })
-  )
-  app.component(
-    'AMenuItem',
-    defineComponent({
-      setup(_, { emit, slots }) {
-        selectAction.set(String(slots.default?.()[0]?.children), () => emit('click'))
-        return () => h('span', slots.default?.())
       },
     })
   )
@@ -186,6 +171,8 @@ async function render(
   let columns: Array<{ key: string; width?: number; align?: string }> = []
   app.mixin({
     created() {
+      if (this.$options.__name === 'DeclarativeControl' && this.$props.component === 'button')
+        selectAction.set(String(this.$props.label), () => this.$emit('update:modelValue', true))
       if (this.$options.name === 'AButton' && this.$attrs['aria-label'])
         pick.set(String(this.$attrs['aria-label']), () => this.$emit('click'))
       if (this.$options.name === 'AInputNumber') numeric = this.$props
@@ -200,10 +187,142 @@ async function render(
   return { html, edit, update, action, selectAction, pick, columns, numeric }
 }
 
+it.each([
+  ['script', 'plain'],
+  ['user', 'plain'],
+  ['settings', 'card'],
+] as const)('预设界面按 %s 所在的页面容器选择分组样式', (scope, variant) => {
+  const client = new QueryClient()
+  const view = mountForm(
+    () => ({
+      groups: [{ name: 'info', hints: [{ field: 'name', component: 'input' }] }],
+      values: { info: { name: '' } },
+      uid: 'preset-section',
+      namespace: 'demo',
+      scope,
+    }),
+    client
+  )
+  try {
+    const section = view.all().find(node => String(node.props.class).includes('form-section'))
+    expect(section?.props.class).toContain('ui-section-card--' + variant)
+  } finally {
+    view.app.unmount()
+    client.clear()
+  }
+})
+
+it('通知渠道在报告选项之后分两行占满，禁用状态来自后端声明', () => {
+  const client = new QueryClient()
+  const view = mountForm(
+    () => ({
+      groups: [
+        {
+          name: 'notify',
+          hints: [
+            { field: 'to_address', component: 'input', span: 18, editable: false },
+            { field: 'server_chan_key', component: 'password', span: 18, editable: false },
+            { field: 'enabled', component: 'switch', editable: true },
+            { field: 'if_send_mail', component: 'switch', span: 6, editable: false },
+            { field: 'if_send_statistic', component: 'switch', editable: false },
+            { field: 'if_server_chan', component: 'switch', span: 6, editable: false },
+          ],
+        },
+      ],
+      values: {
+        notify: {
+          enabled: false,
+          if_send_statistic: true,
+          if_send_mail: true,
+          to_address: '',
+          if_server_chan: false,
+          server_chan_key: '',
+        },
+      },
+      uid: 'notification-layout',
+      namespace: 'demo',
+      scope: 'user',
+    }),
+    client
+  )
+  try {
+    const rows = view.all().filter(node => node.props.class === 'config-field-grid')
+    expect(rows).toHaveLength(3)
+    expect(view.text(rows[0])).toContain('if_send_statistic')
+    expect(view.text(rows[1])).toContain('if_send_mail')
+    expect(view.text(rows[1])).toContain('to_address')
+    expect(view.text(rows[2])).toContain('if_server_chan')
+    expect(view.text(rows[2])).toContain('server_chan_key')
+    expect(
+      view
+        .all()
+        .filter(
+          node =>
+            node.props['aria-label'] === 'enabled' &&
+            String(node.props.class ?? '').includes('declarative-field')
+        )
+    ).toHaveLength(1)
+    expect(
+      view
+        .all()
+        .filter(node => node.tag === 'input')
+        .every(node => node.props.disabled === true)
+    ).toBe(true)
+  } finally {
+    view.app.unmount()
+    client.clear()
+  }
+})
+
 describe('插件声明式表格与字段反馈', () => {
-  it('运行次数支持步进和直接输入，零值显示不限制，普通数字保留小数步长', async () => {
+  it('布尔状态按钮切换真实布尔值并保存，只读时不提交，也不触发动作', async () => {
+    const values = reactive({ options: { enabled: false } })
+    const disabled = ref(false)
+    const action = vi.fn()
+    const commit = vi.fn()
+    const client = new QueryClient()
+    const view = mountForm(
+      () => ({
+        groups: [{ name: 'options', hints: [{ field: 'enabled', component: 'switch' }] }],
+        values,
+        disabled: disabled.value,
+        uid: 'boolean-options',
+        namespace: 'demo',
+        scope: 'user',
+        'onUpdate:value': (_group: string, _field: string, value: unknown) => {
+          values.options.enabled = value as boolean
+        },
+        onAction: action,
+        onCommit: commit,
+      }),
+      client
+    )
+    const toggle = () =>
+      view.all().find(node => node.tag === 'button' && 'aria-pressed' in node.props)!
+    try {
+      expect(toggle().props['aria-pressed']).toBe(false)
+      const parents = []
+      for (let node = toggle().parent; node; node = node.parent)
+        parents.push(String(node.props.class ?? ''))
+      expect(parents).toContain('section-header')
+      await fire(toggle(), 'onClick')
+      expect(values.options.enabled).toBe(true)
+      expect(toggle().props['aria-pressed']).toBe(true)
+      expect(commit).toHaveBeenCalledWith('options', 'enabled')
+      disabled.value = true
+      await nextTick()
+      await fire(toggle(), 'onClick')
+      expect(values.options.enabled).toBe(true)
+      expect(action).not.toHaveBeenCalled()
+    } finally {
+      view.app.unmount()
+      client.clear()
+    }
+  })
+
+  it('数字控件按词条显示特殊值和单位，支持直接编辑及小数步进', async () => {
     const values = reactive<Record<string, Record<string, unknown>>>({
-      Run: { ProxyTimesLimit: 0, Ratio: 0.2 },
+      run: { duration: -1, proxy_times_limit: 0, Ratio: 0.2 },
     })
     const client = new QueryClient()
     const view = testView(
@@ -215,9 +334,10 @@ describe('插件声明式表格与字段反馈', () => {
             scope: 'script',
             groups: [
               {
-                name: 'Run',
+                name: 'run',
                 hints: [
-                  { field: 'ProxyTimesLimit', component: 'number', min: 0, max: 4, precision: 0 },
+                  { field: 'duration', component: 'number', min: -1, precision: 0 },
+                  { field: 'proxy_times_limit', component: 'number', min: 0, max: 4, precision: 0 },
                   { field: 'Ratio', component: 'number', min: 0, max: 0.3, step: 0.1 },
                 ],
               },
@@ -234,7 +354,16 @@ describe('插件声明式表格与字段反馈', () => {
         locale: 'zh-CN',
         flatJson: true,
         missingWarn: false,
-        messages: { 'zh-CN': { ...zhCN } },
+        messages: {
+          'zh-CN': {
+            ...zhCN,
+            'demo.run.proxy_times_limit.label': '账号单日代理次数上限',
+            'demo.run.duration.unit': '天',
+            'demo.run.duration.valueLabels.-1': '无限',
+            'demo.run.proxy_times_limit.unit': '次 / 天',
+            'demo.run.proxy_times_limit.zeroLabel': '不限制',
+          },
+        },
       })
     )
     view.mount()
@@ -246,6 +375,20 @@ describe('插件声明式表格与字段反馈', () => {
     const daily = zhCN['core.edit.runsPerDayThis']
     const input = spinbutton(daily)
     try {
+      const duration = spinbutton('duration')
+      expect(view.text(field('duration'))).toContain('无限')
+      expect(view.text(field('duration'))).not.toContain('天')
+      await fire(duration, 'onFocus', {})
+      expect(duration.props.value).toBe('-1')
+      expect(view.text(field('duration'))).not.toContain('无限')
+      await fire(duration, 'onBlur', {})
+      expect(view.text(field('duration'))).toContain('无限')
+      expect(values.run?.duration).toBe(-1)
+      await fire(button('duration', '增加'), 'onClick')
+      expect(values.run?.duration).toBe(0)
+      expect(view.text(field('duration'))).toContain('天')
+      expect(view.text(field('duration'))).not.toContain('无限')
+
       expect(input.props.value).toBe('0')
       expect(view.text(field(daily))).toContain('不限制')
       expect(button(daily, '减少').props.disabled).toBe(true)
@@ -261,11 +404,11 @@ describe('插件声明式表格与字段反馈', () => {
       expect(view.text(field(daily))).not.toContain('不限制')
       await fire(input, 'onInput', { target: { value: '3' } })
       await fire(input, 'onBlur', {})
-      expect(values.Run?.ProxyTimesLimit).toBe(3)
+      expect(values.run?.proxy_times_limit).toBe(3)
       expect(input.props.value).toBe('3')
 
       await fire(button('Ratio', '增加'), 'onClick')
-      expect(values.Run?.Ratio).toBe(0.3)
+      expect(values.run?.Ratio).toBe(0.3)
       expect(spinbutton('Ratio').props.value).toBe('0.3')
       expect(button('Ratio', '增加').props.disabled).toBe(true)
     } finally {
@@ -293,11 +436,13 @@ describe('插件声明式表格与字段反馈', () => {
       ['alpha', 'exe', 'D:/demo.exe'],
     ])
   })
-  it('浏览器开发模式可以手动编辑和清空路径', async () => {
+  it('浏览器开发模式保留路径控件，禁用原生选择按钮并允许手动编辑和清空', async () => {
     vi.stubGlobal('window', { __AUTO_MAS_BROWSER_DEV_MODE__: true })
     const { html, pick, edit, update } = await render(false, false)
-    expect(pick.has('core.comp.pickFile')).toBe(false)
-    expect(pick.has('core.edit.pickDirectory')).toBe(false)
+    expect(pick.has('core.comp.pickFile')).toBe(true)
+    expect(pick.has('core.edit.pickDirectory')).toBe(true)
+    expect(html).toMatch(/<button(?=[^>]*aria-label="core.comp.pickFile")(?=[^>]*disabled)[^>]*>/)
+    expect(html).not.toContain('core.plugins.pathMustExistHint')
     expect(html.match(/<input\b[^>]*value="old.exe"[^>]*>/)?.[0]).not.toContain('readonly')
     edit.get('old.exe')!('new.exe')
     edit.get('old.exe')!('')
@@ -308,11 +453,11 @@ describe('插件声明式表格与字段反馈', () => {
   })
   it('步骤保留同一编辑稿，错误定位到收起的表格，同 UID 重读保留展开选择', async () => {
     const draft = usePluginSettingsDraft()
-    draft.reset({ Main: { Path: 'old' }, Run: { Count: 2 } }, { keepDraft: false })
+    draft.reset({ Main: { path: 'old' }, run: { Count: 2 } }, { keepDraft: false })
     const uid = ref('uid')
     const groups = ref([
-      { name: 'Main', hints: [{ field: 'Path' }] },
-      { name: 'Run', hints: [{ field: 'Count' }] },
+      { name: 'Main', hints: [{ field: 'path' }] },
+      { name: 'run', hints: [{ field: 'Count' }] },
     ])
     const finish = vi.fn()
     const client = new QueryClient()
@@ -333,7 +478,7 @@ describe('插件声明式表格与字段反馈', () => {
           'group:Main': { collapsible: true, default_collapsed: true },
           'table:retries': { step: 'run', collapsible: true, default_collapsed: true },
         },
-        tables: [{ key: 'retries', rows: ['Run'], columns: ['Count'] }],
+        tables: [{ key: 'retries', rows: ['run'], columns: ['Count'] }],
         'onUpdate:value': draft.update,
         onFinish: finish,
       }),
@@ -362,7 +507,7 @@ describe('插件声明式表格与字段反馈', () => {
       expect(toggle().props['aria-expanded']).toBe(true)
       expect(view.find('input')!.props.value).toBe('new')
       await requestApi(
-        async () => ({ code: 422, fieldErrors: { 'Run.Count': 'invalid' } }),
+        async () => ({ code: 422, fieldErrors: { 'run.Count': 'invalid' } }),
         'save failed'
       ).catch(draft.saveFailed)
       await nextTick()
@@ -395,9 +540,9 @@ describe('插件声明式表格与字段反馈', () => {
       { field: 'Limit' },
       { field: 'Trial' },
       profile,
-      { field: 'Password', secret: true },
+      { field: 'password', secret: true },
       { field: 'Token', masked: true },
-      ...['Password', 'Token', 'Hidden'].map(field => ({
+      ...['password', 'Token', 'Hidden'].map(field => ({
         field: 'By' + field,
         option_source: 'denied',
         depends_on: { q: 'Setup.' + field },
@@ -408,7 +553,7 @@ describe('插件声明式表格与字段反馈', () => {
       Limit: 0,
       Trial: false,
       Profile: 7 as number | boolean,
-      Password: 'private',
+      password: 'private',
       Token: 'masked',
       Hidden: 'hidden',
     })
@@ -497,7 +642,7 @@ describe('插件声明式表格与字段反馈', () => {
   it.each([
     {
       transpose: false,
-      headers: ['Name', 'note'],
+      headers: ['name', 'note'],
       rows: [
         ['First', 'A1', 'A2'],
         ['beta', 'B1'],
@@ -507,7 +652,7 @@ describe('插件声明式表格与字段反馈', () => {
       transpose: true,
       headers: ['First', 'beta'],
       rows: [
-        ['Name', 'A1', 'B1'],
+        ['name', 'A1', 'B1'],
         ['note', 'A2'],
       ],
     },
@@ -525,49 +670,6 @@ describe('插件声明式表格与字段反馈', () => {
     expect(html).toContain('value="outside"')
     edit.get('B1')!('changed')
     expect(update).toHaveBeenCalledWith('beta', 'name', 'changed')
-  })
-
-  it('目录只计入实际渲染的卡片，表格字段与空表不重复占位', async () => {
-    const three = await render(false)
-    const nav = three.html.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)![1]!
-    const links = [...nav.matchAll(/href="#([^"]+)"/g)]
-    expect(links).toHaveLength(3)
-    for (const [, id] of links) expect(three.html).toContain(`id="${id}"`)
-    expect(nav).toContain('Matrix')
-    expect(nav).not.toContain('invisible')
-    expect((await render(false, false)).html).not.toContain('<nav')
-  })
-
-  it('相邻与独立布尔字段均使用带标签的开关，保留字段顺序和反馈', async () => {
-    const { html } = await render(false)
-    const switches = html.match(/<button\b[^>]*role="switch"[^>]*>/g) ?? []
-    const control = (label: string) =>
-      switches.find(button => button.includes(`aria-label="${label}"`))
-    expect(control('enabled')).toContain('aria-checked="true"')
-    expect(control('locked')).toMatch(/\sdisabled(?:[\s>])/)
-    expect(control('single')).toContain('aria-checked="false"')
-    expect(html).toContain('aria-label="Check for updates before starting each new run."')
-    expect(html).toMatch(
-      /value="outside"[\s\S]*invalid switch[\s\S]*core.plugins.readOnly[\s\S]*ant-segmented[\s\S]*single[\s\S]*<textarea/
-    )
-    expect(html).toMatch(/exe[\s\S]*core.plugins.pathMustExistHint/)
-    expect(html).toMatch(/missing_dir[\s\S]*role="alert"[^>]*>missing directory</)
-  })
-
-  it('常规与转置表格按可见列类型定宽，单元格使用紧凑控件', async () => {
-    const { columns, html, numeric } = await render(false)
-    expect(numeric).toMatchObject({ min: 0, step: 0.1 })
-    expect(columns.map(({ width }) => width)).toEqual([108, undefined, undefined, 84, 116])
-    expect(columns.find(column => column.key === 'on')?.align).toBe('center')
-    const table = html.match(/<tbody\b[^>]*>([\s\S]*?)<\/tbody>/)![1]!
-    expect(table).toContain('role="switch"')
-    expect(table).toContain('ant-input-number')
-    expect(table).not.toMatch(/ant-input(?:-number)?-lg/)
-    expect((await render(true)).columns.map(({ width }) => width)).toEqual([
-      108,
-      undefined,
-      undefined,
-    ])
   })
 
   it('保存错误留在对应单元格，选项加载失败在普通字段内显示并可重试', async () => {
@@ -631,14 +733,60 @@ describe('插件声明式表格与字段反馈', () => {
     }
   })
 
-  it('下拉动作携带分组和字段声明，走独立动作入口', async () => {
+  it('按钮动作按分组和字段名提交启动命令', async () => {
     const { action, selectAction, update } = await render(false)
-    selectAction.get('Refresh now')!()
+    selectAction.get('refresh')!()
     expect(action).toHaveBeenCalledWith(
       'other',
-      expect.objectContaining({ field: 'refresh', component: 'dropdown-button' }),
-      'refresh'
+      expect.objectContaining({ field: 'refresh', component: 'button' })
     )
     expect(update).not.toHaveBeenCalled()
+  })
+})
+
+describe('分组实时显隐', () => {
+  const groups = declarativeGroups({
+    hints: {
+      Instance: [{ field: 'RunMode', component: 'select' }],
+      server: [{ field: 'Url', show_when: { 'Instance.RunMode': ['server'] } }],
+    },
+  })
+
+  it('按草稿值过滤 show_when，未命中时整组隐藏', () => {
+    const names = (values: Record<string, Record<string, unknown>>) =>
+      visibleGroups(groups, values).map(({ name }) => name)
+    expect(names({ Instance: { RunMode: 'cli' } })).toEqual(['Instance'])
+    expect(names({ Instance: { RunMode: 'server' } })).toEqual(['Instance', 'server'])
+  })
+
+  it('按原类型比较，数字 1 与文字 "1" 不互相命中', () => {
+    const typed = declarativeGroups({
+      hints: {
+        Instance: [{ field: 'mode' }],
+        server: [{ field: 'Url', show_when: { 'Instance.mode': [1] } }],
+      },
+    })
+    const names = (mode: unknown) =>
+      visibleGroups(typed, { Instance: { mode: mode } }).map(({ name }) => name)
+    expect(names(1)).toEqual(['Instance', 'server'])
+    expect(names('1')).toEqual(['Instance'])
+  })
+
+  it('已受理的动作即使未命中 show_when 也保持可见', () => {
+    const busyGroups = declarativeGroups({
+      hints: {
+        Instance: [{ field: 'RunMode' }],
+        server: [
+          {
+            field: 'Restart',
+            state: TriggerUiState.BUSY,
+            show_when: { 'Instance.RunMode': ['server'] },
+          },
+        ],
+      },
+    })
+    expect(
+      visibleGroups(busyGroups, { Instance: { RunMode: 'cli' } }).map(({ name }) => name)
+    ).toEqual(['Instance', 'server'])
   })
 })

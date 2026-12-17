@@ -8,12 +8,11 @@ import json
 import os
 import threading
 import weakref
-from collections import OrderedDict, deque
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Generator, Literal, cast
@@ -50,11 +49,9 @@ if TYPE_CHECKING:
         BackgroundTaskGroup,
         BackgroundTaskHandle,
         BackgroundTaskRegistry,
-        BackgroundTaskState,
         TaskOutcome,
     )
 
-    from ..fields.hints import OptionValue
     from .collection import ConfigCollection
     from .entry import ConfigEntry
     from .node import ConfigNode, NodeState
@@ -157,13 +154,14 @@ class TriggerUnavailable(RuntimeError):
     """触发器请求无法受理。"""
 
 
-@dataclass(frozen=True)
-class TriggerResult:
-    state: BackgroundTaskState
-    error_code: str | None = None
-    # 仅 ReportableError 填写：写给用户的原因及其附加信息（已保证可 JSON 序列化）。
-    message: str | None = None
-    detail: dict[str, Any] | None = None
+class TriggerChangePending(TriggerUnavailable):
+    """环境变更封口期间拒绝新的触发器。"""
+
+    reason = "environment_change_pending"
+    message = "正在准备环境变更，暂不接受新的配置操作。"
+
+    def __init__(self) -> None:
+        super().__init__(self.reason)
 
 
 def _reportable(error: BaseException | None) -> tuple[str | None, dict | None]:
@@ -215,10 +213,9 @@ def _trigger_error_text(error: BaseException | None) -> str:
 class _RunningTrigger:
     handle: BackgroundTaskHandle[None]
     entry: ConfigEntry
-    group: str
-    field: str
     owner: UUID | None
     finish_on_cancel: bool
+    handler_task: asyncio.Task | None = None
 
 
 class ConfigManager:
@@ -257,13 +254,13 @@ class ConfigManager:
         self._trigger_background: BackgroundTaskRegistry | None = None
         self._trigger_owner: Callable[[ConfigEntry], UUID | None] = lambda _: None
         self._triggers: dict[UUID, _RunningTrigger] = {}
-        self._trigger_results: OrderedDict[UUID, TriggerResult] = OrderedDict()
+        self._trigger_receipts: dict[ExecutionOwner, tuple[UUID, dict[str, UUID]]] = {}
         self._paused_trigger_owners: dict[UUID, int] = {}
         self._trigger_current: ContextVar[UUID | None] = ContextVar(
             "config_trigger", default=None
         )
+        self._change_pending = False
         self._triggers_closed = False
-        self._triggers_restarting = False
 
     def bind_ui_listener(
         self, listener: Callable[[frozenset[UUID]], None] | None
@@ -330,6 +327,8 @@ class ConfigManager:
             "config-triggers",
             max_running=max_running,
             max_retained=max_running,
+            public_capacity=200,
+            describe_error=_reportable,
             execution_timeout=execution_timeout,
         )
         self._trigger_background = background
@@ -342,7 +341,6 @@ class ConfigManager:
         group: str,
         field: str,
         value: bool | None,
-        option: OptionValue | None = None,
     ) -> UUID | None:
         """定位实时配置，写入指定触发器字段。"""
         return self.submit_trigger(
@@ -350,11 +348,10 @@ class ConfigManager:
             group=group,
             field=field,
             value=value,
-            option=option,
         )
 
     def trigger_target(self, config_uid: UUID) -> ConfigEntry:
-        """定位触发器实际作用的配置，用于写入和面板授权。"""
+        """按配置 UUID 定位触发器实际作用的配置。"""
         from .entry import ConfigEntry
 
         pending = list(self.iter_persist_roots())
@@ -365,16 +362,44 @@ class ConfigManager:
             pending.extend(node.iter_children())
         raise TriggerUnavailable("trigger_target_not_found")
 
+    @contextmanager
+    def collect_trigger_tasks(self, entry: ConfigEntry) -> Iterator[dict[str, UUID]]:
+        """只收集本次更新实际受理的任务，兼容覆写 update 的配置类型。"""
+        tasks: dict[str, UUID] = {}
+        # 后台任务会复制上下文，仅当前写入者可以追加回执。
+        owner = execution_owner()
+        previous = self._trigger_receipts.get(owner)
+        self._trigger_receipts[owner] = (entry.uid, tasks)
+        try:
+            yield tasks
+        finally:
+            if previous is None:
+                del self._trigger_receipts[owner]
+            else:
+                self._trigger_receipts[owner] = previous
+
+    def trigger_cancelling(self, uid: UUID) -> bool:
+        current = self._triggers.get(uid)
+        return current is not None and current.handle.cancelling()
+
     def apply_trigger_field(
         self, entry: ConfigEntry, group: str, field: str, value: bool | None
     ) -> None:
-        """配置字段写入无需返回任务 UID，事务内推迟到根提交之后受理。"""
+        """事务内推迟到根提交之后受理，回滚不产生回执。"""
         if value is None:
             return
         if (ctx := self.current) is not None:
             ctx.triggers.append((entry, group, field, value))
         else:
-            self.submit_trigger(entry, group=group, field=field, value=value)
+            uid = self.submit_trigger(entry, group=group, field=field, value=value)
+            receipt = self._trigger_receipts.get(execution_owner())
+            if uid is not None and receipt is not None and receipt[0] == entry.uid:
+                receipt[1][f"{group}.{field}"] = uid
+
+    def check_trigger_start(self, entry: ConfigEntry, group: str, field: str) -> None:
+        """封口只拒绝新的启动请求，查询已占用的字段仍可返回现有任务。"""
+        if self._change_pending and field not in entry.__dict__[group]._trigger_uids:
+            raise TriggerChangePending()
 
     def submit_trigger(
         self,
@@ -383,21 +408,24 @@ class ConfigManager:
         group: str,
         field: str,
         value: bool | None,
-        option: OptionValue | None = None,
     ) -> UUID | None:
         """None 跳过，True 请求启动，False 请求取消当前字段的任务。"""
         from app.core.background_tasks import wait_until_settled
+        from app.utils.remote_origin import (
+            REMOTE_PLUGIN_CHANGE_UNAVAILABLE,
+            remote_plugin_change_denied,
+        )
 
         from ..fields.hints import UiVisibility
         from ..fields.ref import _TriggerTimeout, validate_trigger_command
         from .group import ConfigGroup
 
+        if remote_plugin_change_denied(entry, group, field):
+            raise TriggerUnavailable(REMOTE_PLUGIN_CHANGE_UNAVAILABLE)
         value = validate_trigger_command(value)
         handler_name = type(entry)._cfg_trigger_specs.get((group, field))
         if handler_name is None:
             raise TriggerUnavailable("trigger_field_not_found")
-        if option is not None and value is not True:
-            raise TriggerUnavailable("trigger_option_requires_start")
         if value is None:
             return None
         if self.current is not None:
@@ -417,12 +445,11 @@ class ConfigManager:
                         handle.cancel()
             return uid
         if uid is not None:
-            if option is not None:
-                raise TriggerUnavailable("trigger_busy")
             return uid
 
+        self.check_trigger_start(entry, group, field)
         background = self._trigger_group
-        if self._triggers_closed or self._triggers_restarting or background is None:
+        if self._triggers_closed or background is None:
             raise TriggerUnavailable("trigger_unavailable")
         if entry.is_locked:
             raise TriggerUnavailable("trigger_target_locked")
@@ -436,28 +463,10 @@ class ConfigManager:
             raise TriggerUnavailable("trigger_not_editable")
         handler = getattr(entry, handler_name)
         finish_on_cancel = bool(getattr(handler, "__trigger_finish_on_cancel__", False))
-        if option is not None:
-            hint = next(
-                (
-                    item
-                    for item in entry._get_ui_hints().get(group, [])
-                    if item.get("field") == field
-                ),
-                None,
-            )
-            if not hint or hint.get("component") != "dropdown-button":
-                raise TriggerUnavailable("trigger_invalid_option")
-            if not hint.get("endpoint") and not any(
-                choice["value"] == option
-                and isinstance(choice["value"], bool) == isinstance(option, bool)
-                for choice in hint.get("options") or ()
-            ):
-                raise TriggerUnavailable("trigger_invalid_option")
-            # 兼容原来仅用 true 启动的无参处理器。
-            if option is not True or inspect.signature(handler).parameters:
-                handler = partial(handler, option)
 
         async def invoke() -> None:
+            assert task is not None
+            self._triggers[task.uid].handler_task = asyncio.current_task()
             result = (
                 handler()
                 if inspect.iscoroutinefunction(handler)
@@ -494,51 +503,41 @@ class ConfigManager:
 
         def finished(handle: BackgroundTaskHandle[None]) -> None:
             outcome = cast("TaskOutcome[None]", handle.group.try_take(handle))
-            error_code = (
-                type(outcome.error).__name__ if outcome.error is not None else None
-            )
-            message, detail = _reportable(outcome.error)
             with self.runtime_transaction(entry):
                 target._trigger_uids.pop(field)
                 self._triggers.pop(handle.uid)
-                self._trigger_results[handle.uid] = TriggerResult(
-                    outcome.state, error_code, message, detail
-                )
-                if len(self._trigger_results) > 200:
-                    self._trigger_results.popitem(last=False)
             if outcome.state in ("failed", "timed_out"):
                 trigger_logger.warning(
                     f"{entry.uid} {group}.{field}: {_trigger_error_text(outcome.error)}"
                 )
 
         with self.runtime_transaction(entry):
-            self._triggers[uid] = _RunningTrigger(
-                task, entry, group, field, owner, finish_on_cancel
-            )
+            self._triggers[uid] = _RunningTrigger(task, entry, owner, finish_on_cancel)
             target._trigger_uids[field] = uid
             task.add_done_callback(finished)
         return uid
 
-    def trigger_result(self, uid: UUID) -> TriggerResult | None:
-        from app.core.background_tasks import BackgroundTaskState
+    @property
+    def active_trigger_count(self) -> int:
+        return len(self._triggers)
 
-        running = self._triggers.get(uid)
-        if running is not None:
-            state = (
-                BackgroundTaskState.CANCELLING
-                if running.handle.cancelling()
-                else BackgroundTaskState.RUNNING
-            )
-            return TriggerResult(state)
-        return self._trigger_results.get(uid)
+    def in_active_trigger(self, *, require_finish_on_cancel: bool) -> bool:
+        """仅已登记的处理协程可继续执行，独立子任务会继承上下文但没有准入资格。"""
+        uid = self._trigger_current.get()
+        running = self._triggers.get(uid) if uid is not None else None
+        return (
+            running is not None
+            and running.handler_task is asyncio.current_task()
+            and (not require_finish_on_cancel or running.finish_on_cancel)
+        )
 
-    def active_triggers(self) -> list[tuple[UUID, str, str, UUID, bool]]:
-        return [
-            (item.entry.uid, item.group, item.field, uid, item.handle.cancelling())
-            for uid, item in self._triggers.items()
-        ]
+    def set_change_pending(self, pending: bool) -> None:
+        self._change_pending = pending
 
-    async def _drain_triggers(self, owners: set[UUID] | None = None) -> None:
+    def cancel_active_triggers(
+        self, owners: set[UUID] | None = None
+    ) -> list[_RunningTrigger]:
+        # 同步选中并发出取消，撤销封口后受理的新触发器不属于这次停止。
         selected = [
             item
             for uid, item in self._triggers.items()
@@ -549,6 +548,10 @@ class ConfigManager:
             if not item.finish_on_cancel and not item.handle.cancelling():
                 with self.runtime_transaction(item.entry):
                     item.handle.cancel()
+        return selected
+
+    async def _drain_triggers(self, owners: set[UUID] | None = None) -> None:
+        selected = self.cancel_active_triggers(owners)
         await asyncio.gather(*(item.handle.wait_done() for item in selected))
 
     @asynccontextmanager
@@ -571,15 +574,6 @@ class ConfigManager:
                     self._paused_trigger_owners[owner] = count
                 else:
                     del self._paused_trigger_owners[owner]
-
-    def prepare_trigger_restart(self) -> bool:
-        if self._triggers:
-            return False
-        self._triggers_restarting = True
-        return True
-
-    def cancel_trigger_restart(self) -> None:
-        self._triggers_restarting = False
 
     def seal_triggers(self) -> None:
         self._triggers_closed = True
@@ -945,7 +939,7 @@ class ConfigManager:
         errors: list[Exception] = []
         for entry, group, field_name, value in ctx.triggers:
             try:
-                self.submit_trigger(entry, group=group, field=field_name, value=value)
+                self.apply_trigger_field(entry, group, field_name, value)
             except Exception as error:
                 errors.append(error)
         if errors:
@@ -1040,6 +1034,11 @@ class ConfigManager:
 
     def COMMIT(self, ctx: TransactionContext) -> bool:
         self._check_staged(ctx)
+        if ctx.parent is None and self._change_pending:
+            # 字段订阅可能在等待时遇到封口，发布 live 前复检。
+            for entry, group, field, value in ctx.triggers:
+                if value:
+                    self.check_trigger_start(entry, group, field)
         for unit in ctx.registered:
             if isinstance(unit, type):
                 unit._COMMIT_signal(ctx)

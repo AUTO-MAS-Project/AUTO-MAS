@@ -37,6 +37,10 @@
 .editorconfig text eol=lf
 *.lock   text eol=lf
 
+# T01 跨仓共享契约夹具：原生锁保留原始字节（禁换行转换），JSON 固定 LF
+docs/fixtures/operation-handoff/*.lock -text -eol
+docs/fixtures/operation-handoff/*.json text eol=lf
+
 # 二进制文件 —— 不做任何换行转换
 *.png    binary
 *.jpg    binary

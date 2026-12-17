@@ -2,11 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { OkNtePlanKey } from './OkNtePlanKey';
-export type OkNtePlanConfig_Day27Input = {
-    /**
-     * 体力计划参数
-     */
-    Key?: (OkNtePlanKey | null);
-};
-
+export type { OkNtePlanConfig_Day27 as OkNtePlanConfig_Day27Input } from './OkNtePlanConfig_Day27';

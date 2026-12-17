@@ -24,4 +24,3 @@ export type NotifyChannelsOut = {
      */
     channels?: Array<NotifyChannelOut>;
 };
-

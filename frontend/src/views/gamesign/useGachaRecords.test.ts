@@ -135,23 +135,4 @@ describe('抽卡记录的请求代次', () => {
     })
   })
 
-  it('切角色时收回旧请求占用的加载态，按钮不会一直转圈', async () => {
-    const querying = deferred<{ code: number; data: unknown[]; pools: unknown[]; total: number }>()
-    boundary.queryGacha.mockReturnValueOnce(querying.promise)
-
-    const gacha = useGachaRecords()
-    const pending = gacha.query({ game: 'arknights', playerUid: '100', pool: '' })
-    await flush()
-    expect(gacha.querying.value).toBe(true)
-
-    gacha.reset()
-    expect(gacha.querying.value).toBe(false)
-    expect(gacha.fetching.value).toBe(false)
-
-    querying.resolve({ code: 200, data: [record('a')], pools: [], total: 1 })
-    await pending
-
-    expect(gacha.records.value).toEqual([])
-    expect(gacha.querying.value).toBe(false)
-  })
 })

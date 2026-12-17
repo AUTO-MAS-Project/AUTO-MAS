@@ -48,4 +48,3 @@ export type ShareAppearanceMineItem = {
      */
     updatedAt?: string;
 };
-

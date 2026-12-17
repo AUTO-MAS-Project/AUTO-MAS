@@ -12,4 +12,3 @@ export type GlobalConfig_Display = {
      */
     VirtualDisplayMode?: ('1920x1080@60' | '1920x1080@30' | null);
 };
-

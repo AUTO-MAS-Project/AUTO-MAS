@@ -9,4 +9,3 @@ export type I18nMessagesData = {
     revision: string;
     messages: Record<string, JsonValue>;
 };
-

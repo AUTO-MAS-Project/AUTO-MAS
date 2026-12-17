@@ -251,17 +251,19 @@ function showDivider(idx: number): boolean {
 }
 
 /* Dark mode elevated primary-tinted thumb */
-:global(html.dark) .ui-option-capsule--filled {
+html.dark .ui-option-capsule--filled {
   background: var(--ant-color-fill-quaternary);
   box-shadow: inset 0 0 0 1px var(--ant-color-border-secondary);
 }
 
-:global(html.dark) .ui-option-capsule--filled.ui-option-capsule--disabled {
+html.dark .ui-option-capsule--filled.ui-option-capsule--disabled {
   background: var(--ant-color-bg-container-disabled);
   box-shadow: none;
 }
 
-:global(html.dark) .ui-option-capsule--filled .ui-option-capsule__item--active {
+html.dark
+  .ui-option-capsule--filled:not(.ui-option-capsule--disabled)
+  .ui-option-capsule__item--active {
   background: var(--ant-color-primary-bg);
   color: var(--ant-color-text-light-solid);
   box-shadow:

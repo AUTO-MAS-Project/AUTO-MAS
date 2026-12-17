@@ -93,7 +93,8 @@ app
     if (imports.some(result => !result.success)) throw new Error(JSON.stringify(imports))
     let kind = 'full'
     let preferences = { desktopMascotPosition: { x: 100, y: 350 } }
-    let delay = 0
+    let holdNextDrag = false
+    let releaseDragReply
     const positions = []
     const errors = []
     const service = new DesktopMascotService({
@@ -113,7 +114,13 @@ app
     )
     ipcMain.removeHandler('desktop-mascot:drag-start')
     ipcMain.handle('desktop-mascot:drag-start', async (event, offset) => {
-      if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+      if (holdNextDrag) {
+        holdNextDrag = false
+        await new Promise(resolve => {
+          releaseDragReply = resolve
+        })
+        releaseDragReply = undefined
+      }
       return service.startDrag(event.sender, offset)
     })
     globalThis.mascotE2E = {
@@ -130,9 +137,11 @@ app
           y: Math.round(bounds.y + position.y),
         })
       },
-      delayDrag: value => {
-        delay = value
+      holdDragReply: () => {
+        holdNextDrag = true
       },
+      isDragReplyWaiting: () => releaseDragReply !== undefined,
+      replyToDrag: () => releaseDragReply?.(),
       select: value => {
         kind = value
         service.sync()
@@ -142,6 +151,7 @@ app
         service.syncPreferences()
       },
       dispose: () => {
+        releaseDragReply?.()
         disposeHandlers()
         service.dispose()
       },

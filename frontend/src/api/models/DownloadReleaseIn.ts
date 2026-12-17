@@ -7,4 +7,3 @@ export type DownloadReleaseIn = {
     url?: (string | null);
     key?: (string | null);
 };
-

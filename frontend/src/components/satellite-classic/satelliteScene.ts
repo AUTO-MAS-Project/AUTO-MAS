@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { watchEffect, type WatchStopHandle } from 'vue'
 import { translate as t } from '@/i18n'
 import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
-import type { ScriptType } from '@/types/script'
+
 import { createRainbowIcon, type RainbowIcon } from '../satellite/centerRainbow'
 import { loadImageToCanvas } from '../satellite/sceneParts'
 import {
@@ -30,9 +30,9 @@ import {
 type CardMesh = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
 
 interface Satellite {
-  /** 卫星键，运行状态按它取：一般就是脚本类型，通用 MFW 每个项目一颗 */
+  /** 卫星键，运行状态按它取：每个游戏一颗 */
   key: string
-  type: ScriptType
+  type: string
   card: CardMesh
   baseAngle: number
   activityGlow: THREE.Sprite
@@ -43,9 +43,9 @@ interface Satellite {
 
 export interface SatelliteSceneModule {
   key: string
-  scriptType: ScriptType
+  game: string
   iconUrl: string
-  /** iconUrl 加载不出来时换用的图标（通用 MFW 项目图标取不到时用 MFW 图标） */
+  /** iconUrl 加载不出来时换用的图标（资源加载失败时使用） */
   fallbackIconUrl?: string
 }
 
@@ -268,7 +268,7 @@ export class SatelliteScene {
       this.cardScene.add(card)
       return {
         key: modules[index].key,
-        type: modules[index].scriptType,
+        type: modules[index].game,
         card,
         baseAngle: getSatelliteBaseAngle(index, modules.length),
         activityGlow: this.createGlowSprite(),

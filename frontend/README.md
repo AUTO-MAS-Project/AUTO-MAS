@@ -14,16 +14,22 @@
 ```text
 src/
 ├── api/            # OpenAPI 自动生成的后端客户端（勿手改）
-├── components/     # 公共组件与开发工作台
-├── composables/    # 组合式函数（主题、API、任务运行态等）
+├── host/           # 插件挂载运行时（installHostRuntime、usePluginUiRuntime、PluginUiMount）
+├── components/
+│   ├── ui/         # @auto-mas/ui 小控件（不认 panel）
+│   ├── blocks/     # @auto-mas/blocks 整块（认 panel）
+│   └── declarative/  # 宿主声明式渲染器
+├── composables/    # 组合式函数（含唯一写队列 useSaveQueue）
 ├── i18n/           # 启动期词表与国际化封装
-├── plugins/        # 静态脚本插件入口注册
+├── plugins/        # 现行专项辅助入口（声明元数据已由插件 manifest bindings 提供）
 ├── router/         # 路由配置
 ├── services/       # WebSocket、快照与前端服务
 ├── styles/         # 全局样式与外观变量
-├── views/          # 业务页面（home / scripts / plan / queue / scheduler / history / setting / taskboard / games / gamesign / plugins 等）
+├── views/          # 宿主自己的页面（配置编辑器、插件中心、设置、队列等）
 └── main.ts         # 渲染进程入口
 ```
+
+插件前端唯一规范见 [`docs/plugin/frontend-architecture.md`](../docs/plugin/frontend-architecture.md)。宿主通过 `host` 键注入 `@auto-mas/host`（导出 `usePanel`），`@auto-mas/ui` 与 `@auto-mas/blocks` 控件已归位至 `components/ui/` 与 `components/blocks/`。
 
 ## 安装依赖
 
@@ -58,6 +64,15 @@ yarn dev
 - `yarn dev`（与 `yarn dev:fullstack` 相同）会自动屏蔽宿主 IDE 可能注入的 `ELECTRON_RUN_AS_NODE`，使用 Rolldown 编译主进程并并行启动 Vite 与 Electron，后台持续运行 Electron 类型检查。
 - 渲染层支持 Vite HMR；修改 Electron 主进程代码后需重启 Electron 生效。
 - 默认通过 `AUTO_MAS_HTTP_PORT` 指定端口（1024–65535，默认 `36164`）；退出 Electron 时会经 Runtime 一并关闭后端进程树。如需多 worktree 并行预览，因 `yarn dev` 固定监听 Vite `5173`，请对第二个 worktree 使用 `yarn backend` + `yarn web -- --port <其他端口>`。
+
+在 Apple Silicon Mac 上，先按照上述步骤准备源码依赖。开发环境需要包含 [Runtime #53](https://github.com/AUTO-MAS-Project/AUTO-MAS-Runtime/pull/53) 的 arm64 Runtime。进入对应版本的 AUTO-MAS-Runtime 源码目录，运行以下命令安装到个人工具目录，然后在主项目的 `frontend/` 运行 `yarn dev`。
+
+```sh
+mkdir -p ~/.local/bin
+go build -o ~/.local/bin/auto-mas-runtime ./cmd/auto-mas-runtime
+```
+
+也可以用 `AUTO_MAS_RUNTIME_EXE` 指定已构建的可执行文件。建议把源码和工具放在后台作业可以读取的目录（例如 `~/Developer` 和 `~/.local/bin`）。Runtime 读取源码目录中已准备好的 `.venv`，两种源码启动方式共用源码目录里的配置和任务记录；Runtime 状态默认保存在开发版用户目录的 `auto-mas-runtime/` 子目录。此前试用过独立 profile 的用户可在旧版导出配置，再在新版导入。首次启动会校验并准备固定版本的 uv。
 
 ### 2. 独立后端 + 浏览器预览（无需 Runtime）
 

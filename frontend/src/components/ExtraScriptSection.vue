@@ -98,8 +98,8 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
-import PathPickerField from '@/components/PathPickerField.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
+import PathPickerField from '@/components/ui/PathPickerField.vue'
 import SettingToggleButton from '@/components/SettingToggleButton.vue'
 import { SectionCard } from '@/components/ui'
 

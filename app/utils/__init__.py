@@ -354,7 +354,7 @@ _PLATFORM_MODULES = {
         "vdd": ".windows.vdd",
         "process_platform": ".windows.process",
     },
-    "darwin": {"file_lock": ".posix.file_lock"},
+    "darwin": {"file_lock": ".posix.file_lock", "secret": ".macos.secret"},
     "linux": {"file_lock": ".posix.file_lock"},
 }
 

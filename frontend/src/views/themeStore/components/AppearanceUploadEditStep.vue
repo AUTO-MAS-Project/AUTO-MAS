@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { OptionCapsule } from '@/components/ui'
 import type { SelectValue } from 'ant-design-vue/es/select'
 import { useI18n } from 'vue-i18n'
 import type { AppearanceCoverMode } from '@/composables/useShareApi'
@@ -77,21 +76,22 @@ const { t } = useI18n()
 
     <section class="upload-section">
       <div class="upload-label">{{ t('core.themeStore.category') }}</div>
-      <OptionCapsule
+      <a-select
         :value="category"
         :disabled="!allowCategoryChange || submitting || inspecting || Boolean(zipPath)"
         :aria-label="t('core.themeStore.category')"
+        style="width: 100%"
         @change="
-          value => {
+          (value: SelectValue) => {
             if (value === 'theme' || value === 'mascot') $emit('category-change', value)
           }
         "
-        :options="[
-          { value: 'theme', label: t('core.themeStore.categories.theme') },
-          { value: 'mascot', label: t('core.themeStore.categories.mascot') },
-        ]"
-        block
-      />
+      >
+        <a-select-option value="theme">{{ t('core.themeStore.categories.theme') }}</a-select-option>
+        <a-select-option value="mascot">{{
+          t('core.themeStore.categories.mascot')
+        }}</a-select-option>
+      </a-select>
     </section>
 
     <AppearancePackagePicker

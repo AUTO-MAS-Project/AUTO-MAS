@@ -6,7 +6,6 @@ import { getConfig, saveConfig, type FrontendConfig } from '@/utils/config'
 import { createAppearanceCursorApplier, normalizeCursorSize } from '@/components/appearanceCursor'
 import { createAppearanceBackgroundApplier } from './appearanceBackground'
 import { createAppearanceSurfaceColor, getAppearanceSurfaceOpacity } from './appearanceSurfaces'
-import { pluginPanelTheme } from './pluginPanelTheme'
 import type { InstalledAppearance, OnlineAppearanceInstallResult } from '@/types/appearance'
 import {
   clampCustomSurfaceOpacity,
@@ -86,35 +85,6 @@ const displayedCustomSurfaceOpacity = computed(
   () => customSurfaceOpacityPreview.value ?? customSurfaceOpacity.value
 )
 const isDark = ref(false)
-
-watch(
-  [isDark, resolvedAntTokens],
-  ([dark, tokens]) => {
-    const mode = dark ? 'dark' : 'light'
-    pluginPanelTheme.value = {
-      mode,
-      tokens: tokens
-        ? {
-            '--mas-bg-base': tokens.colorBgContainer,
-            '--mas-bg-elevated': tokens.colorBgElevated,
-            '--mas-text-primary': tokens.colorText,
-            '--mas-text-secondary': tokens.colorTextSecondary,
-            '--mas-border': tokens.colorBorder,
-            '--mas-radius': `${tokens.borderRadius}px`,
-            '--mas-primary': tokens.colorPrimary,
-            '--mas-text-on-primary': tokens.colorTextLightSolid,
-            '--mas-danger': tokens.colorError,
-            '--mas-warning': tokens.colorWarning,
-            '--mas-success': tokens.colorSuccess,
-            '--mas-font-family': tokens.fontFamily,
-            '--mas-font-size': `${tokens.fontSize}px`,
-            '--mas-disabled-bg': tokens.colorBgContainerDisabled,
-          }
-        : {},
-    }
-  },
-  { immediate: true }
-)
 
 const logger = window.electronAPI.getLogger('主题')
 const applyAppearanceBackground = createAppearanceBackgroundApplier({ logger })
@@ -266,6 +236,21 @@ const updateCSSVariables = () => {
     root.style.setProperty('--app-page-title-color', pageTitleColor)
   } else {
     root.style.removeProperty('--app-page-title-color')
+  }
+  // 第二主题色：外观包指定了就用它，没指定时回到样式里的默认推导（主题色往正文色靠一半）。
+  const secondaryColor = activeAppearance.value?.tokens.colorSecondary
+  if (secondaryColor) {
+    root.style.setProperty('--app-theme-secondary-color', secondaryColor)
+  } else {
+    root.style.removeProperty('--app-theme-secondary-color')
+  }
+  // 页头放在表面上时的标题色：显式的第二主题色优先，其次是旧包自己设的标题色；
+  // 两者都没有时不写，样式里回落到推导出的第二主题色。
+  const headerTitleColor = secondaryColor ?? pageTitleColor
+  if (headerTitleColor) {
+    root.style.setProperty('--app-page-header-title-color', headerTitleColor)
+  } else {
+    root.style.removeProperty('--app-page-header-title-color')
   }
   if (!resolvedAntTokens.value) return
   const customTokens = activeAppearance.value?.tokens

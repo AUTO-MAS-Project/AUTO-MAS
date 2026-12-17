@@ -56,4 +56,3 @@ export namespace ShareAuthStatusOut {
         EXPIRED = 'expired',
     }
 }
-

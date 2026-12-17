@@ -1,11 +1,19 @@
 """托管、账号和计划共用的编辑上下文与局部更新契约。"""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Literal
 
 from fastapi import Depends, HTTPException, Request
 
-from app.config import ConfigEntry, DeclarativeBlock, HostBlock, PluginBlock
+from app.config import (
+    ConfigEntry,
+    DeclarativeBlock,
+    HostBlock,
+    PluginBlock,
+    config_manager,
+)
+from app.config.core.manager import TriggerChangePending, TriggerUnavailable
+from app.config.errors import ConfigAggregateError
 from app.config.wire import config_contract
 from app.core import Plugin
 from app.models.config import ScriptEntry, UserEntry
@@ -13,11 +21,11 @@ from app.models.schema import (
     BackupTargetHint,
     ConfigBlockOut,
     ConfigEditorContext,
+    ConfigUpdateOut,
     DeclarativeBlockOut,
     HostBlockOut,
     PluginBlockOut,
 )
-from app.models.task import TaskMode
 from app.plugin.frontend import MountedFrontend
 
 
@@ -29,19 +37,6 @@ def _config_blocks(entry: ConfigEntry) -> list[ConfigBlockOut] | None:
     projected: list[ConfigBlockOut] = []
     for block in blocks:
         match block:
-            case HostBlock("maintenance"):
-                decl = (
-                    Plugin.script_decl(entry)
-                    if isinstance(entry, ScriptEntry)
-                    else None
-                )
-                if (
-                    decl is not None
-                    and (targets := decl.maintenance_targets) is not None
-                ):
-                    projected.append(
-                        HostBlockOut(name="maintenance", maintenanceTargets=targets)
-                    )
             case HostBlock(name):
                 projected.append(HostBlockOut(name=name))
             case DeclarativeBlock(groups):
@@ -68,12 +63,12 @@ def config_editor_context(entry: ConfigEntry) -> ConfigEditorContext:
     uid = str(entry.uid)
     editor = ConfigEditorContext(
         configUid=uid,
-        autoSave=entry.ui_auto_save,
         pluginName=record.info.plugin_name if record is not None else None,
         i18nNamespace=(
             f"plugins.{record.info.plugin_name}.config" if record is not None else None
         ),
         frontendSurfaces=Plugin.resolve_frontend_surfaces(entry),
+        extraPages=Plugin.resolve_extra_frontend_pages(entry),
         blocks=_config_blocks(entry),
         locked=entry.is_locked,
     )
@@ -89,10 +84,6 @@ def config_editor_context(entry: ConfigEntry) -> ConfigEditorContext:
         for pool in decl.restore_pools
         if pool.editor_scope == scope
     ]
-    modes = {"view": TaskMode.SCRIPT_VIEW, "config": TaskMode.SCRIPT_CONFIG}
-    session = entry.ui_native_session
-    if session is not None and modes[session] in decl.supported_modes:
-        editor.nativeSession = session
     return editor
 
 
@@ -153,3 +144,25 @@ def config_update_data(
     """在路由内按实际类型校验，以业务响应返回字段错误并保留局部更新语义。"""
     contract = config_contract(type(entry), mode="input", extra=extra)
     return contract.model_validate(data).model_dump(exclude_unset=True)
+
+
+async def config_update_result[T: ConfigUpdateOut](
+    entry: ConfigEntry, update: Awaitable[object], response: T
+) -> T:
+    """沿用各配置的校验和事务，按实际受理结果返回回执，包括同批中已成功的命令。"""
+    with config_manager.collect_trigger_tasks(entry) as tasks:
+        try:
+            await update
+        except TriggerChangePending as error:
+            response.code = 409
+            response.status = "error"
+            response.reason = error.reason
+            response.message = error.message
+        except ConfigAggregateError as exc:
+            if not all(isinstance(e, TriggerUnavailable) for e in exc.errors):
+                raise
+            response.code = 409
+            response.status = "error"
+            response.message = "\n".join(map(str, exc.errors))
+        response.triggerTasks = tasks
+        return response

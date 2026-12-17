@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { FileTextOutlined, UploadOutlined } from '@ant-design/icons-vue'
+import { UploadOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 
 import type { MyAppearanceItem } from '@/composables/useShareApi'
 import type { AppearanceCategory, AppearanceFilter } from '@/types/mascotPack'
 import { useAppearanceSettings } from '@/views/setting/useAppearanceSettings'
-import { MAS_DOC_URLS, openExternalUrl } from '@/utils/openExternal'
+import { MAS_DOC_URLS } from '@/utils/openExternal'
+import DocLink from '@/components/DocLink.vue'
 import { AppPage, PageHeader, PageSurface } from '@/components/ui'
 import AppearanceUploadModal from './components/AppearanceUploadModal.vue'
 import MyAppearanceList from './components/MyAppearanceList.vue'
@@ -131,14 +132,6 @@ const openUpload = (fileId: number | null = null, resourceCategory?: AppearanceC
   uploadOpen.value = true
 }
 
-/**
- * 打开外观包与桌宠包的文档。
- * 文档站暂无英文版外观指南，先固定打开中文页。
- */
-const openDocs = (): void => {
-  void openExternalUrl(MAS_DOC_URLS.appearance)
-}
-
 const handleUploaded = (): void => {
   invalidateMine()
   void outdated.refresh()
@@ -220,12 +213,12 @@ onBeforeUnmount(() => {
   <AppPage layout="scroll">
     <component :is="modalContextHolder" />
     <PageHeader :title="t('core.themeStore.title')">
+      <template #meta>
+        <!-- 文档站暂无英文版外观指南，先固定打开中文页。 -->
+        <DocLink :url="MAS_DOC_URLS.appearance" :label="t('core.themeStore.openDocs')" direct />
+      </template>
       <template #actions>
         <ThemeStoreAccount :account="account" />
-        <a-button @click="openDocs">
-          <template #icon><FileTextOutlined /></template>
-          {{ t('core.themeStore.openDocs') }}
-        </a-button>
         <a-button type="primary" @click="openUpload()">
           <template #icon><UploadOutlined /></template>
           {{ t('core.themeStore.upload.open') }}

@@ -8,4 +8,3 @@ export type ToolsConfig = {
     ui?: (ToolsConfig_ui | null);
     GameSign?: (ToolsConfig_GameSign | null);
 };
-

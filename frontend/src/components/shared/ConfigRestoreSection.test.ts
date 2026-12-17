@@ -12,6 +12,13 @@ import SharedRestore from './ConfigRestoreSection.vue'
 const confirm = vi.hoisted(() => vi.fn<(options: ConfirmOptions) => Promise<boolean>>())
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm }) }))
 vi.mock('@/components/ui', () => ({
+  SectionCard: defineComponent({
+    props: ['title'],
+    setup:
+      (props, { slots }) =>
+      () =>
+        h('section', [h('h3', props.title), slots.default?.()]),
+  }),
   AppModal: defineComponent({
     props: ['open', 'title'],
     emits: ['update:open'],
@@ -44,9 +51,9 @@ const list = () =>
 const previewResponse = (name: string) => ({ code: 200, target: 'a', time, data: { name } })
 const timestamp = '2026-11-25 10:11:12'
 
-function mount(component: Component = SharedRestore) {
+function mount(component: Component = SharedRestore, embedded = false) {
   const user = ref<string | null>(null)
-  const open = ref(true)
+  const open = ref(!embedded)
   const detail = vi.fn().mockResolvedValue(true)
   const restored = vi.fn()
   const view = testView(
@@ -64,6 +71,7 @@ function mount(component: Component = SharedRestore) {
               scriptId: 's',
               userId: user.value,
               open: open.value,
+              embedded,
               'onUpdate:open': (value: boolean) => {
                 open.value = value
               },
@@ -172,28 +180,6 @@ afterEach(() => {
 })
 
 describe('配置恢复', () => {
-  it('旧入口透传预览和标题插槽、详情回调及弹窗开关', async () => {
-    const listed = list()
-    const preview = vi
-      .spyOn(Service, 'getConfigBackupPreviewApiApiScriptsBackupPreviewGet')
-      .mockResolvedValue(previewResponse('first'))
-    const view = mount(LegacyRestore)
-    try {
-      await vi.waitFor(() => expect(view.text()).toContain(timestamp))
-      expect(listed).toHaveBeenCalledWith('s', 'a', null)
-      await view.click('core.edit.configRestorePreview')
-      await vi.waitFor(() => expect(view.text()).toContain('Summary a first'))
-      expect(view.text()).toContain('Title ' + timestamp)
-      expect(preview).toHaveBeenCalledWith('s', time, 'a', null)
-      await view.click('core.edit.configRestoreDetailView')
-      expect(view.detail).toHaveBeenCalledWith('a', { time }, null)
-      await view.click('close core.edit.configRestoreTitle')
-      expect(view.open.value).toBe(false)
-    } finally {
-      view.app.unmount()
-    }
-  })
-
   it('损坏备份只有在同一目标的二次确认后才强制恢复', async () => {
     list()
     const restore = vi
@@ -231,35 +217,39 @@ describe('配置恢复', () => {
     }
   })
 
-  it('新账号的预览先完成，迟到的旧摘要和恢复回调不能污染当前账号', async () => {
-    list()
-    const previous = deferred<ConfigBackupPreviewOut>()
-    vi.spyOn(Service, 'getConfigBackupPreviewApiApiScriptsBackupPreviewGet')
-      .mockReturnValueOnce(previous.promise)
-      .mockResolvedValue(previewResponse('new account'))
-    const pending = deferred<ConfigBackupRestoreOut>()
-    vi.spyOn(Service, 'restoreConfigBackupApiApiScriptsBackupRestorePost').mockReturnValue(
-      pending.promise
-    )
-    const view = mount()
-    try {
-      await vi.waitFor(() => expect(view.text()).toContain(timestamp))
-      await view.click('core.edit.configRestoreAction')
-      const restoring = confirm.mock.lastCall![0].onOk!()
-      await view.click('core.edit.configRestorePreview')
-      view.user.value = 'new'
-      await nextTick()
-      await vi.waitFor(() => expect(view.text()).toContain(timestamp))
-      await view.click('core.edit.configRestorePreview')
-      await vi.waitFor(() => expect(view.text()).toContain('new account'))
-      previous.resolve(previewResponse('old account'))
-      pending.resolve({ code: 200, target: 'a' })
-      await restoring
-      await nextTick()
-      expect(view.text()).not.toContain('old account')
-      expect(view.restored).not.toHaveBeenCalled()
-    } finally {
-      view.app.unmount()
+  it.each([false, true])(
+    '内嵌=%s 时，新账号的预览先完成，迟到的旧摘要和恢复回调不能污染当前账号',
+    async embedded => {
+      list()
+      const previous = deferred<ConfigBackupPreviewOut>()
+      vi.spyOn(Service, 'getConfigBackupPreviewApiApiScriptsBackupPreviewGet')
+        .mockReturnValueOnce(previous.promise)
+        .mockResolvedValue(previewResponse('new account'))
+      const pending = deferred<ConfigBackupRestoreOut>()
+      vi.spyOn(Service, 'restoreConfigBackupApiApiScriptsBackupRestorePost').mockReturnValue(
+        pending.promise
+      )
+      const view = mount(SharedRestore, embedded)
+      try {
+        await vi.waitFor(() => expect(view.text()).toContain(timestamp))
+        await view.click('core.edit.configRestoreAction')
+        const restoring = confirm.mock.lastCall![0].onOk!()
+        await view.click('core.edit.configRestorePreview')
+        view.user.value = 'new'
+        view.open.value = true
+        await nextTick()
+        await vi.waitFor(() => expect(view.text()).toContain(timestamp))
+        await view.click('core.edit.configRestorePreview')
+        await vi.waitFor(() => expect(view.text()).toContain('new account'))
+        previous.resolve(previewResponse('old account'))
+        pending.resolve({ code: 200, target: 'a' })
+        await restoring
+        await nextTick()
+        expect(view.text()).not.toContain('old account')
+        expect(view.restored).not.toHaveBeenCalled()
+      } finally {
+        view.app.unmount()
+      }
     }
-  })
+  )
 })

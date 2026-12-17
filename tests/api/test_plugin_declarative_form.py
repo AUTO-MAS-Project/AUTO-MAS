@@ -9,15 +9,15 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import Field, PrivateAttr, ValidationInfo, field_validator
 
-from app.api import config_triggers, plugin
+from app.api import background_tasks, plugin
 from app.config import (
     ConfigCollection,
     ConfigGroup,
     Trigger,
+    config_manager,
     ref,
     select,
     trigger_field,
-    ui,
 )
 from app.config.core.manager import ConfigManager
 from app.config.fields.hints import hint_for_field
@@ -43,9 +43,8 @@ class Settings(PluginConfig):
             return value
 
     class Actions(ConfigGroup):
-        run: Annotated[
-            Trigger, ui(widget="dropdown-button", options=["refresh", False, True])
-        ] = None
+        run: Trigger = None
+        check: Trigger = None
         plan: Annotated[
             str, select(endpoint="/api/plugin/options/plans", plan_type="FirstPlan")
         ] = "-"
@@ -56,8 +55,12 @@ class Settings(PluginConfig):
     _received: list[str | bool] = PrivateAttr(default_factory=list)
 
     @trigger_field("actions.run")
-    def run(self, option: str | bool):
-        self._received.append(option)
+    def run(self):
+        self._received.append("run")
+
+    @trigger_field("actions.check")
+    def check(self):
+        self._received.append("check")
 
 
 @pytest_asyncio.fixture
@@ -69,38 +72,11 @@ async def form(monkeypatch):
     monkeypatch.setattr(Config, "plugin_registry", {record.uid: record})
     app = FastAPI()
     app.include_router(plugin.router)
-    app.include_router(config_triggers.router)
+    app.include_router(background_tasks.router)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
         yield client, str(record.uid), cfg
-
-
-@pytest.mark.asyncio
-async def test_numeric_and_plan_hints_reach_form(form):
-    client, record, _ = form
-    result = await client.post("/api/plugin_config/get", json={"recordId": record})
-    hints = result.json()["data"]["ui"]["hints"]
-    fields = {item["field"]: item for item in hints["left"]}
-    assert fields["ratio"]["component"] == "number"
-    assert 0 < fields["ratio"]["step"] < 1
-    assert "precision" not in fields["ratio"]
-    assert fields["lower"]["precision"] == 0 and fields["lower"]["min"] == 0
-    assert fields["upper"]["max"] == 0
-    assert fields["positive"]["min"] == fields["negative"]["max"] == 0
-    assert [item["value"] for item in fields["retention"]["options"]] == [7, 15, 30]
-    save_ok = await client.post(
-        "/api/plugin_config/update",
-        json={"recordId": record, "data": {"left": {"retention": 15}}},
-    )
-    assert save_ok.json()["code"] == 200
-    actions = {item["field"]: item for item in hints["actions"]}
-    assert actions["plan"]["plan_type"] == "FirstPlan"
-    assert [item["value"] for item in actions["run"]["options"]] == [
-        "refresh",
-        False,
-        True,
-    ]
 
 
 @pytest.mark.asyncio
@@ -159,32 +135,38 @@ async def test_invalid_patch_identifies_only_rejected_fields(form):
 
 
 @pytest.mark.asyncio
-async def test_dropdown_selection_reaches_handler(form, monkeypatch):
-    client, _, cfg = form
+async def test_update_returns_committed_tasks_and_repeatable_results(form, monkeypatch):
+    client, record, cfg = form
     manager = ConfigManager()
-    monkeypatch.setattr(manager, "iter_persist_roots", lambda: iter((cfg,)))
     background = BackgroundTaskRegistry()
-    manager.initialize_triggers(background, max_running=1)
-    monkeypatch.setattr(config_triggers, "config_manager", manager)
-    body = {
-        "configUid": str(cfg.uid),
-        "group": "actions",
-        "field": "run",
-        "value": True,
-    }
+    manager.initialize_triggers(background, max_running=2)
+    monkeypatch.setattr(config_manager, "_trigger_group", manager._trigger_group)
+    monkeypatch.setattr(background_tasks, "BackgroundTaskManager", background)
+
+    async def update(**commands):
+        return (
+            await client.post(
+                "/api/plugin_config/update",
+                json={"recordId": record, "data": {"actions": commands}},
+            )
+        ).json()
+
     try:
-        for option in ("refresh", False, True):
-            result = (
-                await client.post(
-                    "/api/config/triggers/write", json=body | {"option": option}
-                )
-            ).json()
-            assert result["data"]
-            assert await background.get_group("config-triggers").drain(2)
-        rejected = await client.post(
-            "/api/config/triggers/write", json=body | {"option": 0}
+        assert (await update(run="refresh"))["status"] == "error"
+        assert not (await update(run=None))["triggerTasks"]
+        result = await update(run=True, check=True)
+        tasks = result["triggerTasks"]
+        assert (
+            set(tasks) == {"actions.run", "actions.check"}
+            and len(set(tasks.values())) == 2
         )
-        assert rejected.json()["status"] == "error"
-        assert cfg._received == ["refresh", False, True]
+        assert await background.get_group("config-triggers").drain(2)
+        assert sorted(cfg._received) == ["check", "run"]
+        for task_id in tasks.values():
+            for _ in range(2):
+                response = await client.post(
+                    "/api/background_tasks/get", json={"taskId": task_id}
+                )
+                assert response.json()["data"]["state"] == "succeeded"
     finally:
         await manager.shutdown_triggers()

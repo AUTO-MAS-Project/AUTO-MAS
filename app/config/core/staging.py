@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 if TYPE_CHECKING:
+    from ..signals import CollectionAddArguments
     from .node import ConfigNode
 
 
@@ -15,6 +16,7 @@ class StageKind(str, Enum):
     """暂存写操作种类（Entry 字段 / Collection 结构）。"""
 
     FIELD_SET = "field_set"
+    FIELD_PATCH = "field_patch"
     COLLECTION_ADD = "collection_add"
     COLLECTION_REMOVE = "collection_remove"
     COLLECTION_SET_ORDER = "collection_set_order"
@@ -37,6 +39,7 @@ class StagedOp:
     payload: dict[str, Any] | None = None
     order: tuple[UUID, ...] | None = None
     regenerate_uuids: bool = False
+    add_arguments: CollectionAddArguments | None = None
 
     @classmethod
     def field_set(cls, group: str, field: str, value: object) -> StagedOp:
@@ -49,14 +52,15 @@ class StagedOp:
         *,
         uid: UUID,
         payload: dict[str, Any] | None,
-        regenerate_uuids: bool = False,
+        arguments: CollectionAddArguments,
     ) -> StagedOp:
         return cls(
             kind=StageKind.COLLECTION_ADD,
             entry_type=entry_type,
             uid=uid,
             payload=payload,
-            regenerate_uuids=regenerate_uuids,
+            regenerate_uuids=arguments.regenerate_uuids,
+            add_arguments=arguments,
         )
 
     @classmethod

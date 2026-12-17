@@ -11,22 +11,18 @@ import {
   genericEditorRoutes,
   useScriptEditorNavigation,
 } from '@/router/scriptEditorRoutes'
-import {
-  PluginProvidedScriptType,
-  Service,
-  type PluginRegistryDocument,
-  type ScriptIndexItem,
-} from '@/api'
+import { PluginProvidedScriptType, Service, type PluginRegistryDocument } from '@/api'
 import { PLUGIN_EDITOR_SCRIPT_TYPES } from '@/types/script'
 import { queryClient } from '@/services/queryClient'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { getAvailablePlanTypes, getPlanTypeDescriptor } from '@/utils/planTypeRegistry'
 import { projectPlanList } from '../plan/planList'
-import { buildCreateRequest, getScriptTypeOptions } from './components/scriptCreateFlow'
-import { toScriptListUser } from './scriptListModel'
+import { toScriptListItem, toScriptListUser } from './scriptListModel'
 
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
-vi.mock('@/components/GameBindingSection.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/components/blocks/internal/GameBindingFields.vue', () => ({
+  default: { render: () => null },
+}))
 
 const demo = {
   uid: 'plugin',
@@ -37,7 +33,6 @@ const demo = {
     scriptConfigType: 'DemoRunnerConfig',
     userConfigType: 'Demo15LoginConfig',
     planConfigType: 'Demo15PlanConfig',
-    supportsGameBinding: false,
     supportsDesktopSession: false,
     hasAccountField: true,
     hasPasswordField: false,
@@ -53,22 +48,27 @@ afterEach(() => {
 })
 
 describe('运行时专项', () => {
-  it('按插件名称创建新类型，保留原始创建标识和备用图标', () => {
-    const options = getScriptTypeOptions(['Demo15'], types, key => key)
-    expect(options).toEqual([
-      expect.objectContaining({
-        value: 'Demo15',
-        title: 'Demo Runner',
-        description: 'Run a demo',
-        icon: expect.stringMatching(/.+/),
-      }),
-    ])
+  it('空账号托管也按来源实际选项显示共享配置入口，专项名称不参与判定', () => {
+    const script = {
+      uid: 's',
+      name: 'Demo',
+      type: 'MAA',
+      scriptConfigType: 'DemoRunnerConfig',
+      config: { info: { supported_modes: ['ScriptView'] } },
+    }
+    expect(toScriptListItem(script, []).configActions).toEqual([])
+    const definition = {
+      ...demo.providedScript,
+      userConfigHints: {
+        info: [{ field: 'mode', options: [{ value: 'native' }] }],
+      },
+    }
+    expect(toScriptListItem(script, [], null, definition).configActions).toEqual([])
+    definition.userConfigHints.info[0].options.push({ value: 'shared' })
     expect(
-      buildCreateRequest({ type: options[0].value, configMode: 'custom', template: null })
-    ).toEqual({ kind: 'new', type: 'Demo15' })
-    expect(getScriptTypeOptions([], types, key => key)).toEqual([])
+      toScriptListItem({ ...script, type: 'Demo15' }, [], null, definition).configActions
+    ).toEqual(['view'])
   })
-
   it('未知类型进入通用托管和账号编辑器，已注册的专用入口优先', async () => {
     vi.stubGlobal('window', { electronAPI: { getLogger: () => ({}) } })
     const router = createRouter({
@@ -80,7 +80,7 @@ describe('运行时专项', () => {
       .provide(routerKey, router)
       .runWithContext(useScriptEditorNavigation)
     const resolve = () => router.resolve(push.mock.lastCall![0])
-    const editor = (await import('@/views/plugins/ConfigEditor.vue')).default
+    const editor = (await import('@/views/configEditor/ConfigEditor.vue')).default
     for (const mode of ['script', 'user'] as const) {
       if (mode === 'script') openEditor('Demo15', mode, { id: 's' })
       else openEditor('Demo15', mode, { scriptId: 's', userId: 'u' })
@@ -218,18 +218,21 @@ describe('运行时专项', () => {
   ] as const)('$mode 编辑在 dirty=$dirty 时仅在向导完成后创建首账号', async ({ mode, dirty }) => {
     vi.spyOn(message, 'success').mockImplementation(vi.fn())
     vi.spyOn(message, 'error').mockImplementation(vi.fn())
-    vi.stubGlobal('window', { electronAPI: { getLogger: () => ({ error: vi.fn() }) } })
-    const settings: Record<string, Record<string, unknown>> = { Setup: { Name: 'initial' } }
+    vi.stubGlobal(
+      'window',
+      Object.assign(new EventTarget(), { electronAPI: { getLogger: () => ({ error: vi.fn() }) } })
+    )
+    const settings: Record<string, Record<string, unknown>> = { Setup: { name: 'initial' } }
     const state = {
       code: 200,
       data: {
         s: {
           ...settings,
           ui: {
-            hints: { Setup: [{ field: 'Name' }], Run: [{ field: 'Count' }] },
+            hints: { Setup: [{ field: 'name' }], run: [{ field: 'Count' }] },
             tables: [],
             steps: [{ key: 'setup' }, { key: 'run' }],
-            sections: { 'group:Run': { step: 'run' } },
+            sections: { 'group:run': { step: 'run' } },
           },
         },
       },
@@ -246,15 +249,11 @@ describe('运行时专项', () => {
       index: [],
       data: { first: {} },
     })
-    vi.spyOn(Service, 'getActiveConfigTriggersApiConfigTriggersActiveGet').mockResolvedValue({
-      code: 200,
-      data: [],
-    })
     const write = vi
       .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
       .mockResolvedValueOnce({
         code: 422,
-        fieldErrors: { 'Setup.Name': 'invalid' },
+        fieldErrors: { 'Setup.name': 'invalid' },
       })
       .mockResolvedValue({ code: 200 })
     const create = vi
@@ -288,10 +287,12 @@ describe('运行时专项', () => {
       expect(view.find('button', 'core.taskboard.complete')!.props.disabled).toBe(false)
       await view.click('core.taskboard.complete')
       if (dirty)
-        expect(write).toHaveBeenLastCalledWith({
-          scriptId: 's',
-          data: { Setup: { Name: 'valid' } },
-        })
+        await vi.waitFor(() =>
+          expect(write).toHaveBeenLastCalledWith({
+            scriptId: 's',
+            data: { Setup: { name: 'valid' } },
+          })
+        )
       else expect(write).not.toHaveBeenCalled()
       if (mode === 'script') {
         await vi.waitFor(() =>
@@ -313,29 +314,6 @@ describe('运行时专项', () => {
     }
   })
 
-  it('列表和详情按注册表解析脚本配置类名', async () => {
-    vi.stubGlobal('window', { electronAPI: { getLogger: () => ({}) } })
-    vi.spyOn(Service, 'getPluginRegistryApiPluginRegistryGetPost').mockResolvedValue({
-      code: 200,
-      data: registry,
-    })
-    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
-      code: 200,
-      index: [{ uid: 's', type: 'DemoRunnerConfig' as ScriptIndexItem['type'] }],
-      data: { s: { info: { name: 'Demo task' }, Info: {} } },
-    })
-    const { useScriptApi } = await import('@/composables/useScriptApi')
-    const api = useScriptApi()
-    const expected = {
-      uid: 's',
-      name: 'Demo task',
-      type: 'Demo15',
-      scriptConfigType: 'DemoRunnerConfig',
-    }
-    expect(await api.getScripts()).toMatchObject([expected])
-    expect(await api.getScript('s')).toMatchObject(expected)
-  })
-
   it.each([
     [true, false],
     [false, true],
@@ -350,18 +328,35 @@ describe('运行时专项', () => {
     const user = toScriptListUser(
       's',
       index,
-      { Info: { Id: 'login', Password: 'example' } },
+      { info: { id: 'login', password: 'example' } },
       plugins.byUserConfigType.get(index.type)
     )
     expect(user).toMatchObject({
       id: 'u',
       scriptId: 's',
       showAccount: hasAccountField,
-      Info: {
-        Id: hasAccountField ? 'login' : undefined,
-        Password: hasPasswordField ? 'example' : undefined,
+      info: {
+        id: hasAccountField ? 'login' : undefined,
+        password: hasPasswordField ? 'example' : undefined,
       },
     })
+  })
+
+  it('声明式插件账号按声明字段名读取名称与启用状态', () => {
+    const index = { uid: 'u', type: 'Demo15LoginConfig' }
+    const user = toScriptListUser(
+      's',
+      index,
+      { info: { name: '夜间方案', enabled: false } },
+      types.byUserConfigType.get(index.type)
+    )
+    expect(user).toMatchObject({
+      name: '夜间方案',
+      info: { name: '夜间方案', enabled: false },
+    })
+    expect(
+      toScriptListUser('s', index, { info: {} }, types.byUserConfigType.get(index.type))
+    ).toMatchObject({ name: '账号u', info: { name: '账号u', enabled: true } })
   })
 
   it('没有专用表格的计划可列出和创建，停用后退出新建菜单', () => {

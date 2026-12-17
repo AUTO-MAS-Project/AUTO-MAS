@@ -11,4 +11,3 @@ export type TableHint = {
     rows: Array<string>;
     transpose: boolean;
 };
-

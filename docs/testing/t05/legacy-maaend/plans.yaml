@@ -1,0 +1,12 @@
+order:
+  - uid: 6f2b1f31-9a44-4d13-8b9e-19f7d2c3a102
+    type: MaaEndPlanConfig
+data:
+  6f2b1f31-9a44-4d13-8b9e-19f7d2c3a102:
+    Info:
+      Name: T05 旧 MaaEnd 计划
+      Mode: ALL
+    ALL:
+      Key:
+        SanityTaskType: OperatorProgression
+        OperatorProgression: T-Creds

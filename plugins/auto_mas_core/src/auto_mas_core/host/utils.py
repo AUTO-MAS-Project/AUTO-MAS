@@ -3,6 +3,8 @@
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
+from app.utils.remote_origin import is_remote_request as is_remote_request
+
 if TYPE_CHECKING:
     from app.utils import *  # noqa: F403 - SDK 整包静态再导出，复用宿主自身的公开符号声明。
     from app.utils.common.log.patterns import match_log_signs as match_log_signs

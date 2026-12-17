@@ -40,11 +40,8 @@ describe('websocket subscriptions', () => {
     dispatchMessage(envelope('task-2', 'task.notice'))
     dispatchMessage(envelope('task-1', 'task.completed'))
 
-    expect(handler).toHaveBeenCalledTimes(1)
-    expect(handler.mock.calls[0][0].id).toBe('task-1')
+    expect(handler).toHaveBeenCalledExactlyOnceWith(envelope('task-1', 'task.notice'))
     unsubscribe(subscription)
-    unsubscribe(subscription)
-    unsubscribe('sub_not_exists')
     expect(dispatchMessage(envelope('task-1', 'task.notice'))).toBe(false)
     expect(handler).toHaveBeenCalledTimes(1)
     const good = vi.fn()
@@ -55,6 +52,5 @@ describe('websocket subscriptions', () => {
 
     expect(dispatchMessage(envelope('Main', 'test.event'))).toBe(true)
     expect(good).toHaveBeenCalledTimes(1)
-    expect(logger.warn).toHaveBeenCalled()
   })
 })

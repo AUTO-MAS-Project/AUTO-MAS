@@ -2,9 +2,9 @@ import { captureStartupHostFailure } from '../sentry'
 import { StartupHardwareLog } from './localLog'
 import { app } from 'electron'
 import path from 'node:path'
-import { getBackendOwnership, getDeveloperBackendRepo } from '../instanceConfig'
+import { getBackendOwnership, isPackagedApplication } from '../instanceConfig'
 import { getAppRoot } from '../environmentService'
-import { resolveDevelopmentRuntimeRoot, resolveRuntimeLaunchMode } from '../runtime/launchConfig'
+import { resolveRuntimeDirectories } from '../runtime/launchConfig'
 import type { ProbeConfig } from './monitor'
 
 let log: StartupHardwareLog | undefined
@@ -14,19 +14,16 @@ export function flushStartupHardwareLog() {
 export function startupProbeConfig(): ProbeConfig {
   const install = path.dirname(app.getPath('exe'))
   const owned = getBackendOwnership() === 'owned'
-  const managed = resolveRuntimeLaunchMode() === 'managed'
-  const data = getAppRoot()
-  const root = managed ? data : resolveDevelopmentRuntimeRoot(data)
-  const repo = managed ? path.join(root, 'repo') : data
+  const config = resolveRuntimeDirectories(getAppRoot())
+  const { appRoot: root, dataRoot: data } = config
+  const repo = config.repo ?? path.join(root, 'repo')
   const runtime = path.join(root, 'runtime')
   const directories = [
     install,
     repo,
     path.join(runtime, 'cache', 'uv'),
     path.join(runtime, 'environment', 'python'),
-    managed ||
-    (!!getDeveloperBackendRepo() &&
-      (app.isPackaged || !!process.env.AUTO_MAS_BACKEND_RUNTIME_ROOT?.trim()))
+    config.mode === 'managed' || config.reuseManagedEnvironment
       ? path.join(runtime, 'environment', 'venv')
       : path.join(repo, '.venv'),
     app.getPath('temp'),
@@ -42,7 +39,7 @@ export function startupProbeConfig(): ProbeConfig {
     executable:
       process.platform !== 'win32'
         ? undefined
-        : !app.isPackaged
+        : !isPackagedApplication()
           ? path.join(__dirname, '..', '..', 'startup-probe.exe')
           : path.join(
               process.resourcesPath,

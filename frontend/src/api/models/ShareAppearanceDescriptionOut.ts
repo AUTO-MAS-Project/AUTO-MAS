@@ -21,4 +21,3 @@ export type ShareAppearanceDescriptionOut = {
      */
     data?: (ShareAppearanceMineItem | null);
 };
-

@@ -9,4 +9,3 @@ export type TaskboardArchiveIn = {
      */
     archived?: Array<TaskboardArchivedActivity>;
 };
-

@@ -60,4 +60,3 @@ export type OkNteUserConfig_InfoInput = {
      */
     Resource?: (string | null);
 };
-

@@ -1,4 +1,4 @@
-"""完整 MCP 输入保留递归任务信息树的校验契约。"""
+"""MCP 工具保留共享计划模型和递归任务树的校验契约。"""
 
 import asyncio
 from copy import deepcopy
@@ -14,7 +14,7 @@ from app.core import Publisher
 
 
 @pytest.mark.asyncio
-async def test_full_application_recursive_schema_guards(monkeypatch):
+async def test_full_application_shared_and_recursive_schema_guards(monkeypatch):
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
@@ -41,15 +41,34 @@ async def test_full_application_recursive_schema_guards(monkeypatch):
                     tools = {
                         tool.name: tool for tool in (await session.list_tools()).tools
                     }
-        assert set(tools) == set(module.included_operations(app))
-        assert not any("_zzzod_" in name for name in tools)
-        assert set(service._instance.operation_map) == set(tools)
         assert "get_mcp_status_api_core_mcp_status_get" not in tools
         assert "retry_mcp_api_core_mcp_retry_post" not in tools
-        assert (
-            "taskId"
-            in tools["get_task_status_api_dispatch_task__task_id__get"].description
+        plan = tools["update_plan_api_plan_update_post"].inputSchema
+        assert set(plan["required"]) == {"planId", "data"}
+        day = {"Key": {"SanityTaskType": "Essence", "AutoEssenceMenu": None}}
+        data = {"ALL": day, "Day31": day}
+        jsonschema.validate(instance={"planId": "plan", "data": data}, schema=plan)
+        # data 还接受通用插件对象，单独检查具体分支，避免它掩盖专项约束丢失。
+        maaend = next(
+            branch
+            for branch in plan["properties"]["data"]["anyOf"]
+            if branch.get("title") == "MaaEndPlanConfigInput"
         )
+        for slot in ("ALL", "Day31"):
+            options = maaend["properties"][slot]["anyOf"]
+            fields = next(
+                item["properties"] for item in options if "properties" in item
+            )
+            assert {"$ref": "#/$defs/MaaEndAutoEssencePlanKey"} in fields["Key"][
+                "anyOf"
+            ]
+        schema = {**maaend, "$defs": plan["$defs"]}
+        jsonschema.validate(instance=data, schema=schema)
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(
+                instance={"Day31": {"Key": {"SanityTaskType": "?"}}}, schema=schema
+            )
+
         arguments = {
             "mode": "AutoProxy",
             "tasks": {
@@ -131,10 +150,6 @@ async def test_plugin_tools_follow_enable_and_disable_in_same_session(monkeypatc
                         tool.name for tool in (await session.list_tools()).tools
                     } == {"get_profile"}
                     registry.mount("adapter", [], router=routes, gate=CallGate())
-                    assert module.included_operations(app) == (
-                        "get_profile",
-                        "get_adapter_options",
-                    )
                     result = await session.call_tool("get_adapter_options")
                     assert not result.isError and "Win32" in result.content[0].text
                     assert {
@@ -147,5 +162,7 @@ async def test_plugin_tools_follow_enable_and_disable_in_same_session(monkeypatc
                     assert {
                         tool.name for tool in (await session.list_tools()).tools
                     } == {"get_profile"}
+                    assert (await session.call_tool("get_adapter_options")).isError
+                    assert (await http.get("/adapter/options")).status_code == 404
     finally:
         await service.shutdown()

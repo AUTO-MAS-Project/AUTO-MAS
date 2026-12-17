@@ -19,4 +19,3 @@ export type MysteryContextOut = {
     data?: (MysteryContextData | null);
     errorCode?: ('DEVICE_UNAVAILABLE' | 'BACKEND_UNAVAILABLE' | null);
 };
-

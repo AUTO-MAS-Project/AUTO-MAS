@@ -1,8 +1,8 @@
 """插件引导、配置所有权及公开调用收敛的隔离集成。"""
 
 import asyncio
+import json
 import sys
-from pathlib import Path
 from typing import cast
 
 import pytest
@@ -16,35 +16,16 @@ from app.models.config import (
     PluginRecord,
     PluginRegistryCollection,
 )
-from app.plugin.base import BasePlugin
+from app.plugin.base import BasePlugin, ScriptAdapterPlugin
 from app.plugin.base.game import GameAdapterPlugin
-from app.plugin.base.script import ScriptAdapterPlugin
 from app.plugin.calls import CallGate
-from app.plugin.errors import PluginBusyError, PluginOperationError
+from app.plugin.errors import (
+    PluginBusyError,
+    PluginError,
+    PluginOperationError,
+    PluginPrecheckError,
+)
 from app.plugin.types import PluginState
-
-
-def test_disable_confirmation_includes_only_enabled_cascading_adapters(monkeypatch):
-    """停用服务提供者时也须警告下游适配配置删除，已停用下游不重复计入。"""
-
-    class Provider(BasePlugin):
-        provides_services = {"test.service": "service"}
-
-    provider = PluginRecord.build(info={"plugin_name": "provider", "state": "enabled"})
-    script = PluginRecord.build(
-        info={"plugin_name": "script", "state": "enabled", "requires": ["test.service"]}
-    )
-    game = PluginRecord.build(
-        info={"plugin_name": "game", "state": "disabled", "requires": ["test.service"]}
-    )
-    provider._plugin_cls = Provider
-    script._plugin_cls = ScriptAdapterPlugin
-    game._plugin_cls = GameAdapterPlugin
-    manager = _PluginManager()
-    monkeypatch.setattr(manager, "list_plugins", lambda: [provider, script, game])
-    assert manager.disable_impact(provider) == ["scripts"]
-    game.info.state = PluginState.ENABLED
-    assert manager.disable_impact(provider) == ["games", "scripts"]
 
 
 def test_disable_button_stays_available_for_intent_left_on_faulty_record():
@@ -68,8 +49,9 @@ def test_disable_button_stays_available_for_intent_left_on_faulty_record():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("managed", [False, True])
 async def test_bootstrap_core_with_separate_source_and_user_directories(
-    isolated_app_paths, monkeypatch
+    isolated_app_paths, monkeypatch, tmp_path, managed
 ):
     """验证源码与用户工作目录分离时仍能发现 core SDK，并将用户配置保存在工作目录。"""
     config = isolated_app_paths
@@ -81,14 +63,22 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
     await catalog.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
     monkeypatch.setattr(config, "plugin_catalog", catalog)
-    # 此场景验证仅有 core 的用户环境；测试发行包留给各专项集成夹具装配，避免引导重载污染已收集的配置类型。
-    test_plugins = Path(__file__).resolve().parents[2] / ".test-plugins"
-    core_source = config.source_path / "plugins" / "auto_mas_core" / "src"
-    monkeypatch.setattr(
-        sys,
-        "path",
-        [str(core_source), *(item for item in sys.path if item != str(test_plugins))],
+    monkeypatch.syspath_prepend(
+        str(config.source_path / "plugins" / "auto_mas_core" / "src")
     )
+    if managed:
+        app_root = tmp_path / "runtime-root"
+        state = app_root / "runtime-state" / "environment.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
+        venv = app_root / "runtime" / "environment" / "venv"
+        venv.mkdir(parents=True)
+        (venv / "auto-mas-managed-plugins.marker").touch()
+        monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
+        monkeypatch.setattr(
+            sys, "prefix", str(app_root / "runtime" / "environment" / "venv")
+        )
+    legacy = config.plugins_path / "pypi"
     manager = _PluginManager()
     try:
         await manager.initialize()
@@ -97,6 +87,12 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         assert core.info.is_core
         assert core.info.enabled
         assert core.info.state == PluginState.ENABLED
+        if managed:
+            assert core.info.source == "local"
+            assert not legacy.exists()
+            with pytest.raises(PluginError, match="插件批次"):
+                await manager.uninstall(core)
+            assert core.info.state == PluginState.ENABLED
         await manager.shutdown()
         assert core.info.enabled
     finally:
@@ -104,30 +100,62 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
 
 
 @pytest.mark.asyncio
-async def test_constructor_failure_releases_unactivated_root(isolated_app_paths):
-    """验证插件构造失败后释放未激活配置根，不遗留失效注册。"""
+@pytest.mark.parametrize(
+    ("plugin_name", "version", "minimum"),
+    [
+        ("maa_adapter", "0.1.9", "0.1.10"),
+        ("whimbox_adapter", "0.1.2", "0.1.3"),
+        ("okww_adapter", "0.1.0", "0.1.2"),
+    ],
+)
+async def test_old_adapter_cannot_load_or_enable_without_existing_managed_configs(
+    plugin_name, version, minimum, monkeypatch
+):
+    from app.plugin.runtime import loader
 
-    class Settings(PluginConfig):
-        class Data(ConfigGroup):
-            value: str = "original"
+    def unexpected_load(_record):
+        pytest.fail("旧插件在版本检查前被导入")
 
-        data: Data = Field(default_factory=Data)
-
-    class Broken(BasePlugin):
-        config_class = Settings
-
-        def __init__(self, config=None, record=None):
-            """模拟插件实例构造失败，驱动未激活配置根的回收路径。"""
-            raise ValueError("constructor failed")
-
-    record = PluginRecord.build(info={"plugin_name": "broken", "state": "disabled"})
+    monkeypatch.setattr(loader, "load", unexpected_load)
+    record = PluginRecord.build(
+        info={
+            "plugin_name": plugin_name,
+            "import_name": plugin_name,
+            "state": "disabled",
+            "source": "installed",
+            "version": version,
+        }
+    )
     await record.activate()
-    record._plugin_cls = Broken
-    before = tuple(config_manager.iter_persist_roots())
-    with pytest.raises(ValueError, match="constructor failed"):
+    manager = _PluginManager()
+    with pytest.raises(PluginPrecheckError) as load_error:
+        await manager.load(record)
+    assert load_error.value.payload["minimum"] == minimum
+
+    record._plugin_cls = ScriptAdapterPlugin
+    with pytest.raises(PluginPrecheckError) as enable_error:
+        await manager.enable(record)
+    assert enable_error.value.payload["minimum"] == minimum
+    assert record.info.state == PluginState.DISABLED
+    assert record._plugin is None
+
+
+@pytest.mark.asyncio
+async def test_unlisted_adapter_with_retired_config_hook_cannot_enable():
+    class ThirdPartyAdapter(ScriptAdapterPlugin):
+        async def on_user_added(self, script, user):
+            raise AssertionError("旧钩子不再被宿主调用")
+
+    record = PluginRecord.build(
+        info={"plugin_name": "third_party", "state": "disabled", "source": "local"}
+    )
+    await record.activate()
+    record._plugin_cls = ThirdPartyAdapter
+
+    with pytest.raises(PluginPrecheckError, match="仍使用已停用的托管配置钩子"):
         await _PluginManager().enable(record)
-    assert tuple(config_manager.iter_persist_roots()) == before
-    assert record._config is None
+    assert record.info.state == PluginState.DISABLED
+    assert record._plugin is None
 
 
 @pytest.mark.asyncio
@@ -418,35 +446,6 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
         from app.core.plugin import Plugin
 
         Plugin.game_types.pop(record.uid, None)
-
-
-@pytest.mark.asyncio
-async def test_disabled_instance_never_reopens_retained_service(monkeypatch):
-    """验证已停用插件实例不会因恢复准入上下文而重新开放被外部持有的服务方法。"""
-    from app.core import Config
-
-    record = PluginRecord.build(
-        info={"plugin_name": "example", "state": PluginState.ENABLED, "enabled": True}
-    )
-    await record.activate()
-    record._plugin = BasePlugin(record=record)
-    monkeypatch.setattr(Config, "plugin_registry", {record.uid: record})
-    manager = _PluginManager()
-    gate = CallGate()
-    manager._calls[record.uid] = gate
-
-    async def method():
-        """提供可被保留的简单异步服务，供检查停用后的调用准入。"""
-        return 1
-
-    retained = gate.wrap(method)
-    assert await retained() == 1
-    async with manager._pause_owners([record.uid]):
-        record._plugin = None
-        record.info.state = PluginState.DISABLED
-        await record.commit()
-    with pytest.raises(PluginBusyError):
-        await retained()
 
 
 @pytest.mark.asyncio

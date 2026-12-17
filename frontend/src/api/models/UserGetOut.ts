@@ -3,20 +3,12 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { BAAHUserConfig } from './BAAHUserConfig';
-import type { BetterGIUserConfig } from './BetterGIUserConfig';
 import type { ConfigEditorContext } from './ConfigEditorContext';
 import type { GeneralUserConfig } from './GeneralUserConfig';
-import type { HSRUserConfig } from './HSRUserConfig';
-import type { M9AUserConfig } from './M9AUserConfig';
 import type { MaaEndUserConfig } from './MaaEndUserConfig';
-import type { MaaFWUserConfig } from './MaaFWUserConfig';
-import type { MaaUserConfig } from './MaaUserConfig';
-import type { MSSUserConfig } from './MSSUserConfig';
 import type { OkNteUserConfig } from './OkNteUserConfig';
-import type { OkwwUserConfig } from './OkwwUserConfig';
-import type { SrcUserConfig } from './SrcUserConfig';
+import type { UserEntry } from './UserEntry';
 import type { UserIndexItem } from './UserIndexItem';
-import type { WhimboxUserConfig } from './WhimboxUserConfig';
 export type UserGetOut = {
     /**
      * 状态码
@@ -39,6 +31,5 @@ export type UserGetOut = {
     /**
      * 账号数据字典, key来自于index列表的uid
      */
-    data: Record<string, (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | MaaUserConfig | SrcUserConfig | BetterGIUserConfig | WhimboxUserConfig | MaaFWUserConfig | M9AUserConfig | MSSUserConfig | OkwwUserConfig | HSRUserConfig)>;
+    data: Record<string, (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | UserEntry)>;
 };
-

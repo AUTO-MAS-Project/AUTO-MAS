@@ -20,4 +20,3 @@ export type OkNteUserConfig_Data = {
      */
     LastTaskIndex?: (number | null);
 };
-

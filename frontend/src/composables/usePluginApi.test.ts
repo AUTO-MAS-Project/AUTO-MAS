@@ -17,8 +17,9 @@ vi.mock('@/api', async importOriginal => ({
   Service: {
     updatePluginConfigApiPluginConfigUpdatePost: vi.fn(),
     refreshPluginCatalogApiPluginCatalogRefreshPost: vi.fn(),
-    writeConfigTriggerApiConfigTriggersWritePost: boundary.start,
-    getConfigTriggerResultApiConfigTriggersResultPost: boundary.get,
+    updatePluginCatalogApiPluginCatalogUpdatePost: boundary.start,
+    updatePluginRegistryApiPluginRegistryUpdatePost: vi.fn(),
+    getBackgroundTaskApiBackgroundTasksGetPost: boundary.get,
     getPluginInstallationApiPluginInstallationGetPost: boundary.installation,
     preparePluginInstallationRestartApiPluginInstallationRestartPost: boundary.prepare,
     resumeAfterPluginInstallationRestartApiPluginInstallationResumePost: boundary.resume,
@@ -40,10 +41,10 @@ vi.mock('@/services/websocket/connection', () => ({ reconnectNow: boundary.recon
 
 import { usePluginApi } from './usePluginApi'
 
-const request = { configUid: 'market-entry', group: 'info', field: 'install', value: true }
+const metaId = 'market-entry'
 const progress = (state: string) => ({
   code: 200,
-  data: { installationId: 'installation', metaId: request.configUid, state },
+  data: { installationId: 'installation', metaId, state },
 })
 
 describe('插件安装的热加载与重启交接', () => {
@@ -52,7 +53,7 @@ describe('插件安装的热加载与重启交接', () => {
     vi.clearAllMocks()
     boundary.start.mockResolvedValue({
       code: 200,
-      data: 'task',
+      triggerTasks: { 'info.install': 'task' },
     })
     boundary.get.mockResolvedValue({ code: 200, data: { state: 'succeeded' } })
     boundary.installation.mockResolvedValue(progress('succeeded'))
@@ -75,13 +76,50 @@ describe('插件安装的热加载与重启交接', () => {
     const scope = effectScope()
     try {
       const api = scope.run(usePluginApi)!
-      await api.runCommand('install', request)
+      await api.runCommand('install', metaId)
       expect(boundary.restart).not.toHaveBeenCalled()
       expect(boundary.finish).toHaveBeenCalledWith({ action: 'install', outcome: 'success' })
     } finally {
       scope.stop()
     }
   })
+
+  it.each(['unsolvable', 'query_incomplete'] as const)(
+    '安装预检失败时保留 %s 的结构化结果',
+    async outcome => {
+      boundary.get.mockResolvedValue({
+        code: 200,
+        data: {
+          state: 'failed',
+          message: '预检失败',
+          detail: { outcome, conflicts: ['auto-mas-core'], detail: '原始求解日志' },
+        },
+      })
+      const scope = effectScope()
+      try {
+        const api = scope.run(usePluginApi)!
+        await expect(api.runCommand('install', metaId)).rejects.toMatchObject({
+          conflictReport: {
+            operationId: 'task',
+            outcome,
+            message: '预检失败',
+            retryable: outcome === 'query_incomplete',
+            conflicts:
+              outcome === 'unsolvable'
+                ? [{ packageName: 'auto-mas-core', requirements: [], dependents: [] }]
+                : [],
+          },
+        })
+        expect(boundary.restart).not.toHaveBeenCalled()
+        expect(boundary.finish).toHaveBeenCalledExactlyOnceWith({
+          action: 'install',
+          outcome: 'failure',
+        })
+      } finally {
+        scope.stop()
+      }
+    }
+  )
 
   it('当前业务结束前不重启，加载确认后才报告安装成功', async () => {
     boundary.installation
@@ -94,7 +132,7 @@ describe('插件安装的热加载与重启交接', () => {
     const scope = effectScope()
     try {
       const api = scope.run(usePluginApi)!
-      const execution = api.runCommand('install', request)
+      const execution = api.runCommand('install', metaId)
       await vi.advanceTimersByTimeAsync(0)
       expect(boundary.restart).not.toHaveBeenCalled()
       expect(boundary.finish).not.toHaveBeenCalled()
@@ -125,7 +163,7 @@ describe('插件安装的热加载与重启交接', () => {
       const scope = effectScope()
       try {
         const api = scope.run(usePluginApi)!
-        await expect(api.runCommand('install', request)).rejects.toThrow()
+        await expect(api.runCommand('install', metaId)).rejects.toThrow()
         expect(boundary.restart).toHaveBeenCalledTimes(2)
         expect(boundary.resume).toHaveBeenCalled()
         expect(boundary.finish).toHaveBeenCalledWith({ action: 'install', outcome: 'failure' })
@@ -135,42 +173,13 @@ describe('插件安装的热加载与重启交接', () => {
     }
   )
 
-  it.each([
-    [true, '插件环境启动未完成，已保留原环境，请检查后重试'],
-    [false, '新插件环境加载失败，下次启动将恢复原环境'],
-  ])('新环境启动失败后显示后端记下的原因（恢复成功：%s）', async (recovered, expected) => {
-    const failed = (message: string) => ({
-      code: 200,
-      data: { ...progress('failed').data, message },
-    })
-    boundary.installation
-      .mockResolvedValueOnce({ code: 200, data: null })
-      .mockResolvedValueOnce(progress('waiting_restart'))
-      .mockResolvedValueOnce(failed('新插件环境加载失败，下次启动将恢复原环境'))
-      .mockResolvedValue(failed('插件环境启动未完成，已保留原环境，请检查后重试'))
-    boundary.restart
-      .mockResolvedValueOnce({ success: false })
-      .mockResolvedValue({ success: recovered })
-    const scope = effectScope()
-    try {
-      const api = scope.run(usePluginApi)!
-      await expect(api.runCommand('install', request)).rejects.toMatchObject({
-        message: expected,
-      })
-      expect(boundary.restart).toHaveBeenCalledTimes(2)
-      expect(boundary.finish).toHaveBeenCalledWith({ action: 'install', outcome: 'failure' })
-    } finally {
-      scope.stop()
-    }
-  })
-
   it('外部后端保留待重启结果，不误报安装成功', async () => {
     boundary.installation.mockResolvedValue(progress('waiting_restart'))
     boundary.manages.mockReturnValue(false)
     const scope = effectScope()
     try {
       const api = scope.run(usePluginApi)!
-      await expect(api.runCommand('install', request)).rejects.toThrow()
+      await expect(api.runCommand('install', metaId)).rejects.toThrow()
       expect(boundary.restart).not.toHaveBeenCalled()
       expect(boundary.finish).toHaveBeenCalledWith({ action: 'install', outcome: 'unknown' })
     } finally {
@@ -184,7 +193,7 @@ describe('插件安装的热加载与重启交接', () => {
       .mockResolvedValue(progress('succeeded'))
     const scope = effectScope()
     try {
-      await scope.run(usePluginApi)!.runCommand('install', request)
+      await scope.run(usePluginApi)!.runCommand('install', metaId)
       expect(boundary.start).not.toHaveBeenCalled()
       expect(boundary.restart).toHaveBeenCalledTimes(1)
     } finally {
@@ -197,7 +206,7 @@ describe('插件安装的热加载与重启交接', () => {
     boundary.prepare.mockRejectedValue(new Error('disconnected'))
     const scope = effectScope()
     try {
-      await expect(scope.run(usePluginApi)!.runCommand('install', request)).rejects.toThrow(
+      await expect(scope.run(usePluginApi)!.runCommand('install', metaId)).rejects.toThrow(
         'disconnected'
       )
       expect(boundary.resume).toHaveBeenCalledWith({ installationId: 'installation' })
@@ -213,7 +222,7 @@ import { BackgroundTaskState, Service } from '@/api'
 const finish = boundary.finish
 describe('plugin commands and settings', () => {
   const scopes: ReturnType<typeof effectScope>[] = []
-  const body = { configUid: 'config', group: 'info', field: 'enable', value: true }
+  const recordId = 'config'
   const createApi = () => {
     // 在真实 Vue 作用域内创建业务封装，确保轮询释放使用正式生命周期。
     const scope = effectScope()
@@ -246,13 +255,13 @@ describe('plugin commands and settings', () => {
     async (state, outcome) => {
       // 后台受理与完成分开；不同终态必须保留独立结果且只观测一次。
       const start = vi
-        .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
-        .mockResolvedValue({ code: 200, data: 'task' })
+        .spyOn(Service, 'updatePluginRegistryApiPluginRegistryUpdatePost')
+        .mockResolvedValue({ code: 200, triggerTasks: { 'info.enable': 'task' } })
       const query = vi
-        .spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost')
+        .spyOn(Service, 'getBackgroundTaskApiBackgroundTasksGetPost')
         .mockResolvedValue({ code: 200, data: { state } })
       const settled = createApi()
-        .runCommand('enable', body)
+        .runCommand('enable', recordId)
         .then(
           () => 'success',
           () => 'error'
@@ -261,46 +270,22 @@ describe('plugin commands and settings', () => {
       expect(finish).not.toHaveBeenCalled()
       await vi.runAllTimersAsync()
       expect(await settled).toBe(state === 'succeeded' ? 'success' : 'error')
-      expect(start).toHaveBeenCalledWith(body)
+      expect(start).toHaveBeenCalledWith({ recordId, data: { info: { enable: true } } }, 'en-US')
       expect(query).toHaveBeenCalledWith({ taskId: 'task' })
       expect(finish).toHaveBeenCalledExactlyOnceWith({ action: 'enable', outcome })
     }
   )
 
-  it.each([
-    [
-      '已有插件安装等待重启或恢复，请先重启后端完成该操作',
-      '已有插件安装等待重启或恢复，请先重启后端完成该操作',
-    ],
-    [null, 'core.plugins.actionFailed'],
-  ])('命令失败时显示后端给的原因，没有原因时显示操作失败（%s）', async (reason, expected) => {
-    boundary.installation.mockResolvedValue({ code: 200, data: null })
-    vi.spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost').mockResolvedValue({
-      code: 200,
-      data: 'task',
-    })
-    vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost').mockResolvedValue({
-      code: 200,
-      data: { state: BackgroundTaskState.FAILED, errorCode: 'PluginError', message: reason },
-    })
-    const settled = createApi()
-      .runCommand('install', { ...body, field: 'install' })
-      .catch(error => error)
-    await vi.runAllTimersAsync()
-    expect(await settled).toMatchObject({ message: expected })
-    expect(finish).toHaveBeenCalledExactlyOnceWith({ action: 'install', outcome: 'failure' })
-  })
-
   it('reports unknown after repeated query failures without resubmitting the command', async () => {
     // 轮询网络故障不能变成操作成功，也不能重复提交产生副作用的命令。
     const start = vi
-      .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
-      .mockResolvedValue({ code: 200, data: 'task' })
+      .spyOn(Service, 'updatePluginRegistryApiPluginRegistryUpdatePost')
+      .mockResolvedValue({ code: 200, triggerTasks: { 'info.enable': 'task' } })
     const query = vi
-      .spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost')
+      .spyOn(Service, 'getBackgroundTaskApiBackgroundTasksGetPost')
       .mockRejectedValue(new Error('disconnected'))
     const settled = createApi()
-      .runCommand('enable', body)
+      .runCommand('enable', recordId)
       .catch(error => error)
     await vi.runAllTimersAsync()
     expect(await settled).toMatchObject({ message: 'core.plugins.outcomeUnknown' })
@@ -308,41 +293,6 @@ describe('plugin commands and settings', () => {
     expect(query).toHaveBeenCalledTimes(3)
     expect(finish).toHaveBeenCalledExactlyOnceWith({ action: 'enable', outcome: 'unknown' })
   })
-
-  it('saves settings without expecting operation IDs or polling command state', async () => {
-    // 普通配置保存只消费保存结果，不再依赖 update 返回操作列表。
-    const save = vi
-      .spyOn(Service, 'updatePluginConfigApiPluginConfigUpdatePost')
-      .mockResolvedValue({ code: 200 })
-    const query = vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost')
-    const patch = { recordId: 'record', data: { info: { value: true } } }
-    expect(await createApi().updateConfig(patch)).toEqual({ code: 200 })
-    expect(save).toHaveBeenCalledWith(patch, 'en-US')
-    expect(query).not.toHaveBeenCalled()
-    expect(finish).toHaveBeenCalledExactlyOnceWith({ action: 'config', outcome: 'success' })
-  })
-
-  it.each(['config', 'refresh'] as const)(
-    'records explicit %s rejection as failure',
-    async action => {
-      // 后端已明确回复失败时不再记录 unknown，只有传输中断才保留未知结果。
-      vi.spyOn(Service, 'updatePluginConfigApiPluginConfigUpdatePost').mockResolvedValue({
-        code: 400,
-        message: 'rejected',
-      })
-      vi.spyOn(Service, 'refreshPluginCatalogApiPluginCatalogRefreshPost').mockResolvedValue({
-        code: 500,
-        message: 'rejected',
-      })
-      const api = createApi()
-      await expect(
-        action === 'config'
-          ? api.updateConfig({ recordId: 'record', data: {} })
-          : api.refreshCatalog()
-      ).rejects.toThrow('rejected')
-      expect(finish).toHaveBeenCalledExactlyOnceWith({ action, outcome: 'failure' })
-    }
-  )
 
   it('shares catalog refreshes and observes only newly started manual batches', async () => {
     const refresh = vi

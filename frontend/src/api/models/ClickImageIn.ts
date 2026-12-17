@@ -24,4 +24,3 @@ export type ClickImageIn = {
      */
     threshold?: number;
 };
-

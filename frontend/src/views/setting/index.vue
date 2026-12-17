@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
-import { pendingDesktopLogin } from '@/composables/useDesktopSessionLogin'
 import { message } from 'ant-design-vue'
 import { openConfirm } from '@/composables/useConfirm'
 import type { SelectValue } from 'ant-design-vue/es/select'
@@ -68,9 +67,9 @@ const {
 const route = useRoute()
 const activeKey = ref('basic')
 watch(
-  [() => route.query.tab, pendingDesktopLogin],
-  ([tab, login]) => {
-    if (login || tab === 'function' || tab === 'desktop-session') activeKey.value = 'function'
+  () => route.query.tab,
+  tab => {
+    if (tab === 'function' || tab === 'desktop-session') activeKey.value = 'function'
   },
   { immediate: true }
 )

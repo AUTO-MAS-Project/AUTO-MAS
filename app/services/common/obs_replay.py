@@ -272,9 +272,13 @@ class _ObsClient:
                 or response.get("requestId") != request_id
             ):
                 continue
-            status = response.get("requestStatus") or {}
-            if not status.get("result", False) and raise_for_status:
-                raise _ObsProtocolError("OBS请求失败")
+            status = response.get("requestStatus")
+            if not isinstance(status, dict):
+                status = {}
+            if raise_for_status and status.get("result") is not True:
+                code = status.get("code")
+                detail = f"，状态码 {code}" if type(code) is int else ""
+                raise _ObsProtocolError(f"OBS请求失败：{request_type}{detail}")
             result = response.get("responseData")
             return result if isinstance(result, dict) else {}
 

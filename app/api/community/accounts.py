@@ -43,7 +43,8 @@ from app.config.wire import (
     ConfigPayload,
     config_group_contract,
 )
-from app.core import Community, Config, Notify
+from app.core import ChangeGate, Community, Config, Notify
+from app.core.change_drain import TaskAdmissionClosed
 from app.core.community.sign import CommunitySignInProgressError
 from app.models.schema import OutBase
 from app.tools.common.community.contracts import is_community_sign_completed
@@ -307,7 +308,7 @@ async def manual_game_sign() -> OutBase:
         from app.tools import community as _tool_community
 
         # 流程锁覆盖签到和结果落盘，通知在锁外发送，避免慢渠道阻塞后续操作。
-        async with Community.community_sign_flow():
+        async with ChangeGate.manual_community_sign(), Community.community_sign_flow():
             results = await Community.run_community_sign_in(force=True)
 
             # 格式化并存储结果
@@ -350,6 +351,12 @@ async def manual_game_sign() -> OutBase:
         if warning_messages:
             return OutBase(status="warning", message="；".join(warning_messages))
 
+    except TaskAdmissionClosed as e:
+        return OutBase(
+            code=409,
+            status="error",
+            message=str(e),
+        )
     except CommunitySignInProgressError as e:
         _log_community_api_error("游戏社区签到并发冲突", e)
         return OutBase(

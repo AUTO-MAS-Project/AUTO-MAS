@@ -31,4 +31,3 @@ export type ConfigBackupPreviewOut = {
      */
     data: Record<string, any>;
 };
-

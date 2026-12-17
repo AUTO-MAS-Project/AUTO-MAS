@@ -55,4 +55,3 @@ export namespace GameCalendarActivityCompletionIn {
         GLOBAL = 'global',
     }
 }
-

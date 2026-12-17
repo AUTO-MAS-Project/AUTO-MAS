@@ -12,12 +12,12 @@ import { startSkippedInitializationStartup } from '@/utils/skippedInitialization
 import {
   buildScriptEditorRoutes,
   genericEditorRoutes,
+  hasBuiltinScriptEditor,
   pluginEditorRedirects,
   resolveScriptPanelRoute,
 } from './scriptEditorRoutes'
-import { isBuiltinScriptType } from '@/utils/scriptMetadata'
-import { SCRIPT_PLUGIN_BINDINGS } from '@/plugins/scriptAdapters'
 import { registerRouterAnalytics } from './analytics'
+import { registerEditorNavigation } from './editorNavigation'
 import { measureStartup } from '@/utils/startupTiming'
 import { translate as t } from '@/i18n'
 import { fetchScriptCapabilities } from '@/composables/useScriptCapabilities'
@@ -55,12 +55,12 @@ const devRoutes =
     : []
 
 // 插件中心三个页签共用一个外壳；viewKey 相同，切换页签时外壳实例与进行中的安装不被重建。
-const PluginCenterView = () => import('@/views/Plugins.vue')
+const PluginCenterView = () => import('@/views/pluginCenter/PluginsView.vue')
 const PLUGIN_CENTER_VIEW_KEY = 'plugin-center'
 
 declare module 'vue-router' {
   interface RouteMeta {
-    /** 同值的路由在内容区复用同一页面实例；缺省按路径区分。 */
+    /** 内容区复用标识，配置编辑页还按配置区分，缺省按路径区分。 */
     viewKey?: string
   }
 }
@@ -88,7 +88,7 @@ const routes: RouteRecordRaw[] = [
     path: '/plugins/:pluginId/settings',
     name: 'PluginSettings',
     component: () =>
-      /* 进入插件配置路由时按需加载声明式设置页面。 */ import('@/views/PluginSettingsPage.vue'),
+      /* 进入插件配置路由时按需加载声明式设置页面。 */ import('@/views/pluginCenter/PluginSettingsPage.vue'),
     meta: { title: '插件设置' },
   },
   {
@@ -258,6 +258,7 @@ const router = createRouter({
   routes,
 })
 
+registerEditorNavigation(router)
 router.beforeEach(async (to, from, next) => {
   logger.info(`路由守卫：${JSON.stringify({ to: to.path, from: from.path })}`)
 
@@ -353,11 +354,7 @@ router.beforeEach(async to => {
     logger.warn(`读取 ${type} 插件面板失败: ${String(error)}`)
   }
   // 随宿主提供的编辑器可以直接打开；独立插件路由检查当前能力。
-  if (
-    isBuiltinScriptType(type) &&
-    !SCRIPT_PLUGIN_BINDINGS.some(binding => binding.scriptType === type)
-  )
-    return
+  if (hasBuiltinScriptEditor(type)) return
   try {
     const types = await fetchScriptCapabilities()
     if (types.includes(type)) return

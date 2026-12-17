@@ -17,4 +17,3 @@ export type OkNteConfigInput = {
     Run?: (OkNteConfig_RunInput | null);
     Script?: (OkNteConfig_ScriptInput | null);
 };
-

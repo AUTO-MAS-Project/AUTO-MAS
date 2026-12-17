@@ -8,4 +8,3 @@ export type PluginCatalogGetIn = {
      */
     metaId?: (string | null);
 };
-

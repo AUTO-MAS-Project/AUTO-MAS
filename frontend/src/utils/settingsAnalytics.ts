@@ -7,6 +7,7 @@ const entries = [
   ['Start', 'IfSelfStart', 'startup', 'auto_start'],
   ['Start', 'IfScheduledWakeUp', 'scheduler', 'scheduled_wakeup'],
   ['Start', 'IfMinimizeDirectly', 'startup', 'silent_start'],
+  ['Start', 'IfMuteOnStart', 'startup', 'mute_on_start'],
   ['UI', 'IfShowTray', 'close', 'show_tray'],
   ['Function', 'HistoryRetentionTime', 'other', 'history_retention'],
   ['Function', 'IfAllowSleep', 'scheduler', 'allow_sleep'],

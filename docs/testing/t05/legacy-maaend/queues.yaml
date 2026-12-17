@@ -1,0 +1,21 @@
+order:
+  - uid: 6f2b1f31-9a44-4d13-8b9e-19f7d2c3a105
+    type: QueueConfig
+data:
+  6f2b1f31-9a44-4d13-8b9e-19f7d2c3a105:
+    Info:
+      Name: T05 对照队列
+      TimeEnabled: false
+    QueueItem:
+      order:
+        - uid: 6f2b1f31-9a44-4d13-8b9e-19f7d2c3a106
+          type: QueueItem
+        - uid: 6f2b1f31-9a44-4d13-8b9e-19f7d2c3a107
+          type: QueueItem
+      data:
+        6f2b1f31-9a44-4d13-8b9e-19f7d2c3a106:
+          Info:
+            ScriptId: 6f2b1f31-9a44-4d13-8b9e-19f7d2c3a101
+        6f2b1f31-9a44-4d13-8b9e-19f7d2c3a107:
+          Info:
+            ScriptId: 6f2b1f31-9a44-4d13-8b9e-19f7d2c3a104

@@ -18,4 +18,3 @@ export type I18nLocalesOut = {
     message?: string;
     data: I18nLocalesData;
 };
-

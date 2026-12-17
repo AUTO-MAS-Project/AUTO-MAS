@@ -28,4 +28,3 @@ export type BAAHUserConfig_Notify = {
      */
     ToAddress?: (string | null);
 };
-
