@@ -244,6 +244,56 @@ async def test_account_validation_and_binding_keep_secrets_out_of_state(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows 恢复入口")
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ownership", "record_state", "record_matches", "code"),
+    [
+        ("external", "recovery_required", True, "rdp_recovery_ownership_unverified"),
+        ("unknown", "recovery_required", True, "rdp_recovery_ownership_unverified"),
+        (
+            "auto-mas",
+            "recovery_required",
+            False,
+            "transaction_not_uniquely_recoverable",
+        ),
+        ("auto-mas", "completed", True, "transaction_not_uniquely_recoverable"),
+    ],
+)
+async def test_rdp_recovery_revalidates_owner_and_record_before_system_changes(
+    local_api, monkeypatch, ownership, record_state, record_matches, code
+):
+    from unittest.mock import Mock
+
+    from app.utils.windows.local_rdp import restore, system
+
+    app, manager, _ = local_api
+    transaction = uuid4()
+    restore_mock = Mock()
+    monkeypatch.setattr(restore, "recover", restore_mock)
+    monkeypatch.setattr(
+        system,
+        "detect",
+        lambda: {
+            "recoveryOwnership": ownership,
+            "pendingRecovery": {
+                "state": record_state,
+                "transactionId": str(transaction if record_matches else uuid4()),
+            },
+        },
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app, client=("127.0.0.1", 0)), base_url="http://test"
+    ) as client:
+        client.headers[desktop_session.CONTROL_HEADER] = "test"
+        response = await client.post(
+            "/internal/execution-session/local-preview/recover",
+            json={"transactionId": str(transaction)},
+        )
+    assert response.json() == {"code": code}
+    restore_mock.assert_not_called()
+    assert not manager.local_mode_busy()
+
+
+@pytest.mark.asyncio
 async def test_rdp_recovery_keeps_host_exclusive_until_worker_exits(
     local_api, monkeypatch
 ):
@@ -265,7 +315,16 @@ async def test_rdp_recovery_keeps_host_exclusive_until_worker_exits(
 
     monkeypatch.setattr(restore, "recover", recover)
     monkeypatch.setattr(
-        system, "detect", lambda: {"checks": [], "pendingRecovery": None}
+        system,
+        "detect",
+        lambda: {
+            "checks": [],
+            "recoveryOwnership": "auto-mas",
+            "pendingRecovery": {
+                "state": "recovery_required",
+                "transactionId": str(transaction),
+            },
+        },
     )
     base = "/internal/execution-session"
     url = base + "/local-preview/recover"

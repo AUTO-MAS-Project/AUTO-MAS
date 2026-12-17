@@ -153,13 +153,26 @@ async def _run_unlock() -> dict[str, Any]:
 
 
 async def _run_recovery(transaction: UUID) -> dict[str, Any]:
-    from app.utils.windows.local_rdp.recovery import StepBlocked
+    from app.utils.windows.local_rdp.recovery import PENDING_STATES, StepBlocked
     from app.utils.windows.local_rdp.restore import recover
     from app.utils.windows.local_rdp.system import detect as detect_environment
 
     try:
         async with ChangeGate.session_operation():
             with sessions.rdp_environment_operation():
+                current = await asyncio.to_thread(detect_environment)
+                if current.get("externallyManaged") or current.get(
+                    "recoveryOwnership"
+                ) not in (
+                    "auto-mas",
+                    "windows",
+                ):
+                    raise StepBlocked("rdp_recovery_ownership_unverified")
+                pending = current.get("pendingRecovery") or {}
+                if pending.get("state") not in PENDING_STATES or pending.get(
+                    "transactionId"
+                ) != str(transaction):
+                    raise StepBlocked("transaction_not_uniquely_recoverable")
                 outcome = await asyncio.to_thread(recover, transaction)
         return {
             "state": outcome["state"],

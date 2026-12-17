@@ -1,8 +1,10 @@
 """第三批 RDP 事务的失败隔离及重启恢复。"""
 
 import json
+import struct
 import sys
 from contextlib import contextmanager
+from hashlib import sha256
 from uuid import uuid4
 
 import pytest
@@ -17,10 +19,15 @@ from app.utils.windows.local_rdp.recovery import (
 )
 
 
-def test_bundled_package_rejects_tampered_manifest(tmp_path):
-    from hashlib import sha256
-    import json
-
+@pytest.mark.parametrize(
+    ("tamper", "expected_code"),
+    [
+        ("dll_content", "rdp_wrapper_hash_mismatch"),
+        ("ini_content", "rdp_wrapper_hash_mismatch"),
+        ("dll_header", "rdp_wrapper_architecture_invalid"),
+    ],
+)
+def test_bundled_package_rejects_tampered_files(tmp_path, tamper, expected_code):
     from app.utils.windows.local_rdp import bundled
     from app.utils.windows.local_rdp.recovery import StepBlocked
 
@@ -28,7 +35,6 @@ def test_bundled_package_rejects_tampered_manifest(tmp_path):
     package.mkdir()
     dll = package / "rdpwrap.dll"
     ini = package / "rdpwrap.ini"
-    import struct
 
     data = bytearray(256)
     data[:2] = b"MZ"
@@ -48,8 +54,14 @@ def test_bundled_package_rejects_tampered_manifest(tmp_path):
     }
     (package / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     assert bundled.read_package(package).dll == dll
-    dll.write_bytes(b"changed")
-    with pytest.raises(StepBlocked, match="rdp_wrapper_hash_mismatch"):
+    if tamper == "dll_content":
+        data[-1] ^= 1  # Change the digest while keeping the test header intact.
+        dll.write_bytes(data)
+    elif tamper == "ini_content":
+        ini.write_bytes(ini.read_bytes() + b"\n")
+    else:
+        dll.write_bytes(b"invalid PE header")
+    with pytest.raises(StepBlocked, match=expected_code):
         bundled.read_package(package)
 
 

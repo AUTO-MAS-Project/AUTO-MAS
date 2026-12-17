@@ -27,8 +27,17 @@ export interface LocalRdpState {
   busy: boolean
 }
 
+export interface LocalRdpCheck {
+  key: string
+  status: 'ok' | 'warning' | 'error' | 'delegated'
+  detail: string
+}
+
 export interface LocalRdpDetection {
-  checks: { key: string; status: 'ok' | 'warning' | 'error'; detail: string }[]
+  checks: LocalRdpCheck[]
+  // 仅表示诊断展示归属，不是连接或授权的依据。
+  externallyManaged?: boolean
+  recoveryOwnership?: 'auto-mas' | 'windows' | 'external' | 'unknown'
   pendingRecovery?: LocalRdpRecovery | null
 }
 

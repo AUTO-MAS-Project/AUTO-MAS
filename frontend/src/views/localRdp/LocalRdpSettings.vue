@@ -11,8 +11,10 @@ import {
 } from '@ant-design/icons-vue'
 import { AppModal, SectionCard, SettingRow } from '@/components/ui'
 import LocalRdpRecovery from './LocalRdpRecovery.vue'
+import { localRdpCheckStyle } from './localRdpCheckPresentation'
 import type {
   LocalRdpAccount,
+  LocalRdpCheck,
   LocalRdpControlMode,
   LocalRdpDetection,
   LocalRdpMode,
@@ -188,12 +190,8 @@ function accountTags(item: LocalRdpAccount) {
   ].filter(tag => tag !== null)
   return tags.length ? tags : [['accountReady', 'success']]
 }
-const checkStyle = (status: LocalRdpDetection['checks'][number]['status']) =>
-  status === 'ok'
-    ? ['checkOk', 'success']
-    : status === 'warning'
-      ? ['checkWarning', 'warning']
-      : ['checkError', 'error']
+const checkStyle = (check: LocalRdpCheck) =>
+  localRdpCheckStyle(check, detection.value?.externallyManaged)
 
 async function openAccountDialog() {
   if (addLocked.value) return
@@ -355,8 +353,8 @@ watch(
         <template #renderItem="{ item }">
           <a-list-item>
             <template #actions>
-              <a-tag :color="checkStyle(item.status)[1]">
-                {{ text(checkStyle(item.status)[0]) }}
+              <a-tag :color="checkStyle(item)[1]">
+                {{ text(checkStyle(item)[0]) }}
               </a-tag>
             </template>
             <span class="list-text">{{ item.detail }}</span>
@@ -364,8 +362,8 @@ watch(
         </template>
       </a-list>
       <LocalRdpRecovery
-        v-if="detection?.pendingRecovery"
-        :recovery="detection.pendingRecovery"
+        v-if="apiAvailable"
+        :detection="detection"
         :disabled="!supported || !state || state.busy"
         @updated="detection = $event"
         @refresh="runAction('detect')"

@@ -1,6 +1,5 @@
 """本机 RDP 只读检测。"""
 
-import os
 import re
 import winreg
 from contextlib import contextmanager
@@ -127,23 +126,27 @@ def detect() -> dict:
         )
 
     dll = None
+    recovery_ownership = "unknown"
     try:
         dll = _dll_path()
-        managed = bool(
-            dll
-            and dll.name.casefold() == "rdpwrap.dll"
-            and dll.is_file()
-            and dll.parent.parent == _install_directory()
-        )
-        installed = bool(dll and dll.name.casefold() == "rdpwrap.dll" and dll.is_file())
-        add(
-            "wrapper",
-            installed,
-            "随包 RDP Wrapper 已部署" if managed
-            else "检测到其它 RDP Wrapper" if installed
-            else "未检测到可用的 RDP Wrapper",
-        )
-    except OSError:
+        if dll and dll.name.casefold() == "rdpwrap.dll":
+            if dll.parent.parent != _install_directory():
+                # 此项仅确认 Windows 登记的管理归属，不代表监听或版本兼容。
+                # 外部程序可能不允许当前账户读取其组件目录。
+                recovery_ownership = "external"
+                add("wrapper", True, "Windows 登记为由其他程序管理的 RDP Wrapper")
+            elif dll.is_file():
+                recovery_ownership = "auto-mas"
+                add("wrapper", True, "随包 RDP Wrapper 已部署")
+            else:
+                add("wrapper", False, "已登记随包 RDP Wrapper，但未找到组件文件")
+        else:
+            if dll is not None and dll == _system_dll() and dll.is_file():
+                recovery_ownership = "windows"
+            add("wrapper", False, "未检测到已登记的 RDP Wrapper")
+    except PermissionError:
+        add("wrapper", False, "无法确认 RDP Wrapper 状态：缺少读取权限")
+    except (OSError, pywintypes.error):
         add("wrapper", False, "无法读取 RDP Wrapper 状态")
     try:
         with _service(win32service.SERVICE_QUERY_STATUS) as service:
@@ -171,20 +174,36 @@ def detect() -> dict:
         )
     except pywintypes.error:
         add("listener", False, "无法读取 RDP 监听状态")
-    try:
-        versions = _versions()
-        ini = (
-            dll.parent
-            if dll and dll.name.casefold() == "rdpwrap.dll"
-            else _install_directory()
-        ) / "rdpwrap.ini"
-        covered = ini.is_file() and _ini_covers(ini.read_bytes(), versions)
-        suffix = "已被 INI 覆盖" if covered else "尚未被 INI 覆盖"
-        add("version", covered, f"TermService {versions[0]} {suffix}")
-    except (OSError, KeyError, pywintypes.error):
-        add("version", False, "无法检测 TermService 版本或 INI 配置")
+    if recovery_ownership == "external":
+        checks.append(
+            {
+                "key": "version",
+                "status": "delegated",
+                "detail": "版本兼容性由原应用负责，AUTO-MAS 未检测。",
+            }
+        )
+    else:
+        try:
+            versions = _versions()
+            ini = (
+                dll.parent
+                if dll and dll.name.casefold() == "rdpwrap.dll"
+                else _install_directory()
+            ) / "rdpwrap.ini"
+            covered = ini.is_file() and _ini_covers(ini.read_bytes(), versions)
+            suffix = "已被 INI 覆盖" if covered else "尚未被 INI 覆盖"
+            add("version", covered, f"TermService {versions[0]} {suffix}")
+        except PermissionError:
+            add("version", False, "无法确认版本兼容性：缺少读取权限。")
+        except (OSError, KeyError, pywintypes.error):
+            add("version", False, "无法检测 TermService 版本或 INI 配置")
     try:
         recovery = pending_recovery(transaction_root())
     except (OSError, pywintypes.error):
         recovery = {"state": "manual_review", "reason": "transaction_root_unreadable"}
-    return {"checks": checks, "pendingRecovery": recovery}
+    return {
+        "checks": checks,
+        "externallyManaged": recovery_ownership == "external",
+        "recoveryOwnership": recovery_ownership,
+        "pendingRecovery": recovery,
+    }
