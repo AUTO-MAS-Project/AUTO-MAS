@@ -454,29 +454,33 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "MCP", "Power"):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["script", "user", "derived"])
+@pytest.mark.parametrize("stage", ["script", "user", "derived", "host_derived"])
 async def test_real_l3_replays_validation_and_derived_result(
     scheduler, tmp_path, monkeypatch, stage
 ):
     import importlib
     import os
     import sys
-    from contextlib import nullcontext
+    from contextlib import ExitStack, nullcontext
     from dataclasses import replace
     from unittest.mock import AsyncMock, Mock
     from uuid import uuid4
 
+    from app.config import config_manager
     from app.core import Config, Notify, Plugin
     from app.core.task_manager import _TaskManager
     from app.models.task import TaskItem, TaskUserItem
     from app.task import script_expander
+    from app.utils.io import read_dict_file
 
     module_name = f"synthetic_l3_adapter_{uuid4().hex}"
     (tmp_path / f"{module_name}.py").write_text(
         """import asyncio
 from pathlib import Path
+from typing import Annotated
 from pydantic import Field, model_validator
 from app.config import ConfigAggregateError, ConfigCollection, ConfigGroup, collection
+from app.config.task_fields import _TaskField
 from app.execution_session.services import is_worker
 from app.models.config import ScriptEntry, UserEntry
 from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
@@ -491,12 +495,24 @@ class Reports(UserEntry.Notify):
 class Runtime(ConfigGroup):
     checkpoint: int = 0
     derived_result: int = 0
+    derive_on_host: Annotated[bool, _TaskField.INPUT] = False
+    host_multiplier: Annotated[int, _TaskField.HOST] = 0
 
     @model_validator(mode="after")
-    def derive_worker_result(self, info):
-        # 模拟只存在于分身的本轮读数。主机不会靠重跑此校验补出漏传结果。
-        if is_worker() and (info.context or {}).get("entry") is not None:
-            object.__setattr__(self, "derived_result", self.__dict__["checkpoint"] * 3)
+    def derive_result(self, info):
+        if (info.context or {}).get("entry") is None:
+            return self
+        if self.__dict__["derive_on_host"]:
+            # 这项宿主配置不下发，分身无结果差量，宿主却会另行算出一个值。
+            multiplier = self.__dict__["host_multiplier"]
+        elif is_worker():
+            # 模拟只存在于分身的本轮读数，宿主不能靠重跑校验补回漏传。
+            multiplier = 3
+        else:
+            return self
+        object.__setattr__(
+            self, "derived_result", self.__dict__["checkpoint"] * multiplier
+        )
         return self
 
 
@@ -524,9 +540,11 @@ class SyntheticWorker(AutoProxyWorker):
         return None
 
     async def main_logic(self) -> None:
-        self.user_config.result.checkpoint = 7
+        result = self.user_config.result
+        assert result.host_multiplier == 0
+        result.checkpoint = 7
         await self.user_config.commit()
-        assert self.user_config.result.derived_result == 21
+        assert result.derived_result == (0 if result.derive_on_host else 21)
         await self.user_info.set_state(status="完成")
 
 
@@ -619,6 +637,7 @@ class PLUGIN(ScriptAdapterPlugin):
             process.session = session
             return process
 
+    persistence = ExitStack()
     try:
         manager = ExecutionSessionManager()
         provider = LocalWorker()
@@ -635,7 +654,7 @@ class PLUGIN(ScriptAdapterPlugin):
         monkeypatch.setattr(Plugin, "check_prefetch", decl.prefetch_check)
         (tmp_path / "work").mkdir()
         (tmp_path / "game").mkdir()
-        if stage == "derived":
+        if stage in {"derived", "host_derived"}:
             # 存在性检查的占位文件，测试不会启动它。
             (tmp_path / "game" / "synthetic_app.exe").touch()
         payload = (
@@ -663,13 +682,19 @@ class PLUGIN(ScriptAdapterPlugin):
         )
         await task.scripts.commit()
         script = task.scripts[sid]
-        account = entry.users.add(
-            PLUGIN.decl.user_type, payload={"notify": policy_source}
-        )
+        account_payload = {"notify": policy_source}
+        if stage == "host_derived":
+            persisted_path = tmp_path / "managed.yaml"
+            config_manager.register_root(entry, persisted_path)
+            persistence.callback(config_manager.unregister_root, entry)
+            account_payload["result"] = {"derive_on_host": True, "host_multiplier": 3}
+        account = entry.users.add(PLUGIN.decl.user_type, payload=account_payload)
         disabled = entry.users.add(
             PLUGIN.decl.user_type, payload={"info": {"enabled": False}}
         )
         await entry.users.commit()
+        if stage == "host_derived":
+            await config_manager.flush()
         uid = script.users.add(
             TaskUserItem, payload={"info": {"user_id": str(account)}}
         )
@@ -687,7 +712,7 @@ class PLUGIN(ScriptAdapterPlugin):
         await asyncio.wait_for(expander._run_script(script), 30)
         assert not entry.is_locked
         assert (await manager.request_close(child)).closed
-        if stage != "script":
+        if stage in {"user", "derived"}:
             assert script.users[skip].status == "跳过", (
                 script.status,
                 script.current.log,
@@ -695,12 +720,26 @@ class PLUGIN(ScriptAdapterPlugin):
                 report.await_count,
                 provider.calls,
             )
+        if stage != "script":
             assert not entry.users[account].is_locked
             assert not entry.users[disabled].is_locked
         if stage == "derived":
             assert script.status == script.users[uid].status == "完成"
             persisted = entry.users[account].result
             assert (persisted.checkpoint, persisted.derived_result) == (7, 21)
+        elif stage == "host_derived":
+            assert script.status == "异常"
+            assert "主进程处理执行器请求失败" in script.current.log
+            result = entry.users[account].result
+            assert (result.checkpoint, result.derived_result) == (0, 0)
+            await config_manager.flush()
+            stored = read_dict_file(persisted_path)["users"]["data"][str(account)]
+            assert stored["result"] == {
+                "checkpoint": 0,
+                "derived_result": 0,
+                "derive_on_host": True,
+                "host_multiplier": 3,
+            }
         else:
             assert script.status == "异常"
             assert script.users[uid].status == "异常"
@@ -708,6 +747,7 @@ class PLUGIN(ScriptAdapterPlugin):
             assert ("安装目录" if stage == "script" else "synthetic_app.exe") in reason
         assert report.await_args.kwargs["task_info"] is task
     finally:
+        persistence.close()
         sys.modules.pop(module_name, None)
 
 

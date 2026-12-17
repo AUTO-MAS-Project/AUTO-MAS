@@ -9,7 +9,13 @@ from app.config import (
     TransactionContext,
     config_manager,
 )
-from app.config.task_fields import _in_temporary_binding, _is_task_result, _task_writes
+from app.config.task_fields import (
+    _capture_task_values,
+    _checked_task_changes,
+    _in_temporary_binding,
+    _is_task_result,
+    _task_writes,
+)
 from app.models.config import ScriptEntry, UserEntry
 
 from .errors import SessionUnavailable
@@ -143,7 +149,7 @@ async def apply_patch(
         )
     ):
         raise SessionUnavailable("运行状态写回超出授权范围")
-    async with config_manager.transaction():
+    async with config_manager.transaction(new_boundary=True):
         # 等待配置执行入口期间，原票据可能已经归还。
         if token is None or entry._lock_x != token:
             raise SessionUnavailable("配置租约已失效")
@@ -167,7 +173,12 @@ async def apply_patch(
             ):
                 raise SessionUnavailable("运行状态写回超出授权范围")
             with _task_writes(entry):
+                before = _capture_task_values(entry)
                 await entry.update(validated, check_visibility=False)
+                actual = _checked_task_changes(entry, before)
+                # 宿主热校验或订阅不能把分身未提交的结果一并保存。
+                if any(name not in patch.get(group, {}) for group, name in actual):
+                    raise SessionUnavailable("宿主产生了未提交的运行结果字段")
             # 宿主的真实模型及信号若把值改成另一个结果，回退而不是给虚假 ACK。
             for group, fields in patch.items():
                 storage = entry.effective.__dict__[group]
