@@ -1978,3 +1978,53 @@ PLUGIN = Missing
     assert completed.returncode == 1, completed.stdout + completed.stderr
     assert existing.read_text(encoding="utf-8") == "SENTINEL\n"
     assert "cannot generate unresolved" in completed.stdout
+
+
+def test_export_assignment_alias_is_resolved_for_inheritance(tmp_path: Path) -> None:
+    project = tmp_path / "chain_inherit"
+    package = project / "src" / "chain_inherit"
+    (package / "sub").mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        """
+from .sub import Provider
+
+
+class Plugin(Provider):
+    pass
+
+
+PLUGIN = Plugin
+""",
+        encoding="utf-8",
+    )
+    (package / "sub" / "__init__.py").write_text(
+        """
+from .impl import Real
+
+Provider = Real
+""",
+        encoding="utf-8",
+    )
+    (package / "sub" / "impl.py").write_text(
+        """
+class Real:
+    provides_services = {"chain.inherit.v1.read": "read"}
+
+    def read(self, value: str) -> str:
+        return value
+""",
+        encoding="utf-8",
+    )
+
+    provider = scan_package(package)
+    assert provider is not None
+    assert provider.class_name == "Plugin"
+    assert provider.unresolved_export is False
+    assert [service.service for service in provider.services] == [
+        "chain.inherit.v1.read"
+    ]
+    assert (
+        provider.services[0]
+        .callables[0]
+        .startswith("def __call__(self, value: str) -> str")
+    )
