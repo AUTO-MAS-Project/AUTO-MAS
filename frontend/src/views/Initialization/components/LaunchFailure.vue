@@ -13,6 +13,7 @@
         :request-preview="storedReport?.choices?.length ? submitSelection : undefined"
         :busy="updating"
         :allow-empty-retry="canRetryQuery"
+        allow-cleared-selection
         @selection-change="selection = $event"
       />
       <p v-else-if="message" class="failure-message">{{ message }}</p>
@@ -27,7 +28,7 @@
             })
           }}
         </a-button>
-        <a-button v-if="storedReport || startupBlocked" @click="exitRepair">
+        <a-button v-if="storedReport || startupBlocked" :loading="exiting" @click="exitRepair">
           {{ t('bootstrap.pluginConflict.exitRepair') }}
         </a-button>
         <a-button
@@ -190,6 +191,7 @@ const availableActions = computed(() =>
           action.kind === 'open-log' ||
           (action.kind === 'retry' &&
             selection.value === 'empty' &&
+            !storedReport.value?.confirmedUninstalls?.length &&
             !canRetryQuery.value &&
             (storedReport.value?.outcome !== 'unsolvable' || !storedReport.value.choices?.length))
       )
@@ -212,7 +214,20 @@ function restoreBackup() {
     },
   })
 }
-const exitRepair = () => window.electronAPI.appQuit()
+const exiting = ref(false)
+async function exitRepair() {
+  if (exiting.value) return
+  exiting.value = true
+  try {
+    // appQuit 已视作协调完成，必须先等待启动操作停止并清理未应用候选。
+    await window.electronAPI.cancelDesktopStartup()
+    await window.electronAPI.appQuit()
+  } catch (error) {
+    feedback.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    exiting.value = false
+  }
+}
 const { exportingLogs, packageLogs } = useLogExport()
 const {
   updating,

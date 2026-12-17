@@ -134,7 +134,14 @@ it('取消全部卸载可普通重试，选中后只向启动主流程提交一�
 
 it('降级等不可重试的阻断没有冲突报告也可以退出修复', async () => {
   const appQuit = vi.fn()
-  vi.stubGlobal('window', { electronAPI: { appQuit } })
+  let finishCleanup!: () => void
+  const cancelDesktopStartup = vi.fn(
+    () =>
+      new Promise<void>(resolve => {
+        finishCleanup = resolve
+      })
+  )
+  vi.stubGlobal('window', { electronAPI: { appQuit, cancelDesktopStartup } })
   const view = testView(
     defineComponent(
       () => () => h(LaunchFailure, { title: '启动', message: '当前版本过低', startupBlocked: true })
@@ -148,7 +155,10 @@ it('降级等不可重试的阻断没有冲突报告也可以退出修复', asyn
   try {
     expect(view.find('button', '重试')).toBeUndefined()
     await fire(view.find('button', '退出修复')!, 'onClick')
-    expect(appQuit).toHaveBeenCalledOnce()
+    expect(cancelDesktopStartup).toHaveBeenCalledOnce()
+    expect(appQuit).not.toHaveBeenCalled()
+    finishCleanup()
+    await vi.waitFor(() => expect(appQuit).toHaveBeenCalledOnce())
   } finally {
     view.app.unmount()
   }
@@ -197,6 +207,47 @@ it('可用历史备份须明确确认后按原编号还原', async () => {
       uninstalls: [],
       restoreBackupId: 'history',
     })
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('多轮无解回显已确认的卸载项，可以追加或全部清空后重试', async () => {
+  const { view, action } = mountRepair({
+    operationId: 'op',
+    outcome: 'unsolvable',
+    startupOutcome: 'unsolvable',
+    stage: 'candidate.solve',
+    retryable: true,
+    message: '',
+    conflicts: [],
+    confirmedUninstalls: ['first'],
+    choices: ['first', 'second'].map(pluginName => ({
+      pluginName,
+      displayName: pluginName,
+      packageName: pluginName,
+      installedVersion: '1.0',
+      requiresDist: [],
+      dependents: [],
+      effectiveSpecifier: null,
+      affectedData: { scripts: 0, plans: 0, games: 0 },
+    })),
+  })
+  try {
+    const [a, b] = view.all().filter(el => el.tag === 'input')
+    expect(a.props.checked).toBe(true)
+    expect(b.props.checked).toBe(false)
+    await fire(b, 'onChange', { target: { checked: true } })
+    const button = view.find('button', '重新预检')!
+    await fire(button, 'onClick')
+    expect(action).toHaveBeenLastCalledWith('retry', {
+      operationId: 'op',
+      uninstalls: ['first', 'second'],
+    })
+    for (const box of [a, b]) await fire(box, 'onChange', { target: { checked: false } })
+    expect(button.props.disabled).toBe(false)
+    await fire(button, 'onClick')
+    expect(action).toHaveBeenLastCalledWith('retry', { operationId: 'op', uninstalls: [] })
   } finally {
     view.app.unmount()
   }

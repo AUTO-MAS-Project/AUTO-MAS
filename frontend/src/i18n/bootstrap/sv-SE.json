@@ -40,6 +40,7 @@
     "retryInstall": "Försök installera igen",
     "previewReady": "Granska paketändringar och berörda data",
     "runtimeUnsupported": "Denna version av Runtime kan inte köra precheck med avinstallera val.",
+    "dependencyChanges": "Ändrade beroenden ({count})",
     "resolvedPackages": "Slutliga paketändringar",
     "exitRepair": "Exit reparation",
     "stages": {

@@ -141,8 +141,19 @@ it('reads a repair report with the frozen handoff fixtures and no backend', asyn
       dependents: ['托管插件'],
       affectedData: { scripts: 2, plans: 1, games: 0 },
     })
+    enriched.userDecisions.confirmedUninstalls = ['mumu', 'removed']
+    enriched.failureEvidence.choices = [
+      {
+        pluginName: 'mumu',
+        packageName: 'auto-mas-plugin-mumu',
+        displayName: 'MuMu',
+        installedVersion: '0.1.3',
+        affectedData: { scripts: 2, plans: 1, games: 0 },
+      },
+    ]
     fs.writeFileSync(manifest, JSON.stringify(enriched))
     await expect(readStartupConflictReport(root)).resolves.toMatchObject({
+      confirmedUninstalls: ['mumu'],
       conflicts: [
         {
           displayName: 'MuMu',

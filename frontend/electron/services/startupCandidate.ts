@@ -9,6 +9,7 @@ import {
   readSolverInputPreview,
   resolveSolverPython,
   type RuntimeClient,
+  type RuntimeProgressEvent,
   type RuntimeLaunchConfig,
   type RuntimeRunResult,
   type ReleaseMetadata,
@@ -83,14 +84,39 @@ export async function ensureReleaseSolver(client: RuntimeClient, signal: AbortSi
   checked(await runSourceCommand(client, ['environment', 'ensure'], signal), 'environment.ensure')
 }
 
+export type StartupProgress = (message: string, transfer?: RuntimeProgressEvent) => void
+
+function transferProgress(progress: StartupProgress) {
+  return (event: RuntimeProgressEvent) => {
+    // 求解尝试也有 current/total，只有带 item 的事件才代表下载字节。
+    if (event.item) progress(event.message, event)
+  }
+}
+
 type Pins = { packageName: string; version: string }[]
 
 export function pluginsDigest(pins: Pins) {
   return digest(pins.map(p => [canonicalPackage(p.packageName), p.version]).sort())
 }
 
-export async function environmentDigest(client: RuntimeClient) {
-  const run = await client.baselineDigest()
+type WorkspaceDetails = Record<string, unknown>
+
+export async function environmentDigest(
+  client: RuntimeClient,
+  publishWorkspace?: (workspace: WorkspaceDetails) => void
+) {
+  const run = await client.baselineDigest({
+    onState({ stage, details }) {
+      const workspace = details.workspace
+      if (
+        stage === 'workspace.check' &&
+        workspace &&
+        typeof workspace === 'object' &&
+        !Array.isArray(workspace)
+      )
+        publishWorkspace?.(workspace as WorkspaceDetails)
+    },
+  })
   const { environmentDigest } = checked(run, 'baseline-digest')
   if (typeof environmentDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(environmentDigest))
     throw new Error('Runtime 未返回有效的现役环境摘要')
@@ -370,15 +396,17 @@ async function inspectStartupSource(
   op: StartupOperation,
   release: InstalledRelease | undefined,
   signal: AbortSignal,
-  progress: (message: string) => void
+  progress: (message: string) => void,
+  workspace: Promise<WorkspaceDetails | undefined>
 ) {
   const { target, kind, operationId } = op
   const { first, upgrade, includePresets, catalogTarget } = startupReleasePlan(kind, target)
   const hot = kind === 'same_sdk_hot_update'
   const dir = 'runtime/candidates/' + operationId
-  const current = first
-    ? undefined
-    : checked(await client.run(['workspace', 'check']), 'workspace.check')
+  let current = await workspace
+  signal.throwIfAborted()
+  if (!first && current === undefined)
+    current = checked(await client.run(['workspace', 'check']), 'workspace.check')
   signal.throwIfAborted()
   if (
     current &&
@@ -406,14 +434,7 @@ async function inspectStartupSource(
   const source = preflight?.source ?? startupSource(config, operationId)
   if (!preflight && (!hot || source.stagedSourceRoot)) verifySourceCapabilities(source)
   progress('正在核对发行清单和插件撤包状态')
-  if (op.previousParked)
-    source.hostSite = join(
-      config.appRoot,
-      'runtime/previous',
-      operationId,
-      'venv',
-      process.platform === 'win32' ? 'Lib/site-packages' : 'lib/python3.12/site-packages'
-    )
+  if (op.previousParked) source.hostSite = parkedSite(config.appRoot, operationId)
   const metadata = await queryStartupRelease(source, op, signal, catalogTarget)
   // 取消修复会清理暂存 repo。重试时只读目标提交的宿主声明，确认前不重新暂存。
   let host: Record<string, unknown> | undefined = preflight?.host
@@ -443,6 +464,54 @@ async function inspectStartupSource(
   return { source, current, staged, metadata, includePresets, first, upgrade, hot, host }
 }
 
+// 换入或恢复后，注册表和磁盘安装版本可能来自不同时间点。只读取 T06 本地快照，
+// 不重新查发行清单、不求解，也不采用上次候选目录里的插件作为当前选项。
+export async function readRepairChoices(
+  config: RuntimeLaunchConfig,
+  op: StartupOperation,
+  signal: AbortSignal
+) {
+  const { operationId, target, previousParked } = op
+  // 整包失败时使用随包预检工具读取现役 site-packages，避免再依赖启动失败的解释器。
+  const preflight = op.kind === 'full_upgrade' ? releasePreflight(config, target) : undefined
+  const source: Source =
+    preflight?.source ??
+    (previousParked ? startupSource(config, operationId) : resolveSolverPython(config))
+  delete source.stagedSourceRoot
+  if (previousParked) source.hostSite = parkedSite(config.appRoot, operationId)
+  const preview = await readSolverInputPreview(
+    source,
+    {
+      operationId,
+      operationKind: 'existing_install_repair',
+      includePresets: false,
+      ...preflight?.host,
+      target: {
+        appVersion: previousParked && !preflight ? op.baseline.appVersion : target.appVersion,
+        platform: target.platform,
+        ...(preflight && {
+          sdkVersion: target.sdkVersion,
+          pythonVersion: target.pythonVersion,
+          targetSourceCommit: target.targetSourceCommit,
+        }),
+      },
+    },
+    signal
+  )
+  if (preview.status === 'error') throw new Error(preview.code)
+  return preview.plugins.filter(item => item.installedVersion != null)
+}
+
+function parkedSite(appRoot: string, id: string) {
+  return join(
+    appRoot,
+    'runtime/previous',
+    id,
+    'venv',
+    process.platform === 'win32' ? 'Lib/site-packages' : 'lib/python3.12/site-packages'
+  )
+}
+
 export async function prepareStartupCandidate(
   config: RuntimeLaunchConfig,
   client: RuntimeClient,
@@ -450,7 +519,7 @@ export async function prepareStartupCandidate(
   release: InstalledRelease | undefined,
   saved: StartupConfig['initializedEnvironment'],
   signal: AbortSignal,
-  progress: (message: string) => void,
+  progress: StartupProgress,
   confirm: ConfirmPlan
 ) {
   const { appRoot } = config
@@ -459,16 +528,27 @@ export async function prepareStartupCandidate(
   // 摘要失败时中止并行的只读预检和撤包查询，等它们退出后再向上报告原始故障。
   const abortSource = new AbortController()
   const sourceSignal = AbortSignal.any([signal, abortSource.signal])
+  // 新 Runtime 在计算摘要前先返回源码检查，撤包查询仍与哈希并行。
+  // 旧版没有该事件，或原环境已隔离时，仍走独立 workspace check。
+  let publishWorkspace!: (workspace: WorkspaceDetails | undefined) => void
+  const workspace = new Promise<WorkspaceDetails | undefined>(resolve => {
+    publishWorkspace = resolve
+  })
+  const baselineCheck = async () => {
+    try {
+      if (kind === 'first_run') return
+      if (op.previousParked) return op.baseline.environmentDigest
+      return await environmentDigest(client, publishWorkspace)
+    } catch (error) {
+      abortSource.abort(error)
+      throw error
+    } finally {
+      publishWorkspace(undefined)
+    }
+  }
   const [inspection, environment] = await Promise.allSettled([
-    inspectStartupSource(config, client, op, release, sourceSignal, progress),
-    kind === 'first_run'
-      ? undefined
-      : op.previousParked
-        ? op.baseline.environmentDigest
-        : environmentDigest(client).catch(error => {
-            abortSource.abort(error)
-            throw error
-          }),
+    inspectStartupSource(config, client, op, release, sourceSignal, progress, workspace),
+    baselineCheck(),
   ])
   if (environment.status === 'rejected') throw environment.reason
   if (inspection.status === 'rejected') throw inspection.reason
@@ -612,7 +692,12 @@ export async function prepareStartupCandidate(
   let resolved: Pins
   for (;;) {
     const previousExclusions = digest(input.excludedVersions ?? {})
-    const run = await client.solveCandidate({ operationId, solverInput: input, plugins })
+    const run = await client.solveCandidate({
+      operationId,
+      solverInput: input,
+      plugins,
+      onProgress: transferProgress(progress),
+    })
     if (run.conflictReport) {
       const report = run.conflictReport
       failureEvidence.outcome =
@@ -725,20 +810,21 @@ export async function prepareStartupCandidate(
     return true
   }
   progress('正在准备并核验候选环境')
-  await prepareConfirmed(client, op, staged, pins)
+  await prepareConfirmed(client, op, progress, staged, pins)
   return true
 }
 
 async function prepareConfirmed(
   client: RuntimeClient,
   op: StartupOperation,
+  progress: StartupProgress,
   staged?: string,
   pins?: Pins
 ) {
   const { operationId } = op
   if (!op.lock || !op.userDecisions.confirmedAt) throw new Error('缺少已确认的原生锁')
   const prepared = checked(
-    await client.prepareCandidate({ operationId }),
+    await client.prepareCandidate({ operationId, onProgress: transferProgress(progress) }),
     'candidate.prepare',
     operationId
   )
@@ -772,7 +858,8 @@ export async function resumeCandidate(
   config: RuntimeLaunchConfig,
   client: RuntimeClient,
   op: StartupOperation,
-  signal: AbortSignal
+  signal: AbortSignal,
+  progress: StartupProgress
 ) {
   const { operationId, baseline } = op
   const source = startupSource(config, operationId)
@@ -833,5 +920,5 @@ export async function resumeCandidate(
       throw new OperationFailure('VERSION_REVOKED', 'yanks', true, '候选包含撤回版本，请重新求解')
   }
   if (op.candidate) op.candidate.pluginPins = pins
-  else await prepareConfirmed(client, op, undefined, pins)
+  else await prepareConfirmed(client, op, progress, undefined, pins)
 }

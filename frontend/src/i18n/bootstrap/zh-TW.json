@@ -40,6 +40,7 @@
     "retryFailed": "未能完成啟動修復預檢，請重試。",
     "previewReady": "請核對以下套件變更和受影響的資料",
     "runtimeUnsupported": "當前 Runtime 版本暫不支援調整解除安裝項後重新預檢",
+    "dependencyChanges": "相依套件變更（{count}）",
     "resolvedPackages": "最終套件變更",
     "exitRepair": "退出修復",
     "stages": {

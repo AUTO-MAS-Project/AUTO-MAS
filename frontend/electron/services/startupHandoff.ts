@@ -22,6 +22,8 @@ import {
   startupSource,
   releasePreflight,
   type ConfirmPlan,
+  type StartupProgress,
+  readRepairChoices,
   environmentDigest,
   pluginsDigest,
   prepareStartupCandidate,
@@ -331,7 +333,7 @@ export class StartupHandoff {
   async run(
     version: string,
     initialized: string | undefined,
-    progress: (message: string) => void,
+    progress: StartupProgress,
     retry?: StartupRetry
   ): Promise<InitializationResult> {
     const { appRoot, dataRoot } = this.config
@@ -498,8 +500,24 @@ export class StartupHandoff {
         const handoff = () => new OperationHandoff(client, dataRoot, operation.operationId)
         if (op.kind === 'full_upgrade')
           op.target.targetSourceCommit ??= installed.release?.sourceCommit
-        if (retry && beforeSwap(op) && !retry.restoreBackupId) {
-          op.userDecisions.confirmedUninstalls = [...new Set(retry.uninstalls)]
+        if (beforeSwap(op) && !retry?.restoreBackupId) {
+          const prior = op.userDecisions.confirmedUninstalls
+          const selected = retry ? [...new Set(retry.uninstalls)] : prior
+          // 在线交接的原生锁只能重放原批次。调整卸载项后必须按现役环境重新求解并确认。
+          if (
+            op.kind === 'online_plugin_batch' &&
+            (selected.length !== prior.length ||
+              selected.some(name => !prior.includes(name)) ||
+              op.failureEvidence.code === 'VERSION_REVOKED')
+          ) {
+            await handoff().verifyTakeover()
+            op.kind = 'existing_install_repair'
+            op.candidate = null
+            op.lock = null
+            op.userDecisions.confirmedAt = null
+            delete op.userDecisions.confirmedPlan
+          }
+          op.userDecisions.confirmedUninstalls = selected
         }
         try {
           let restored = false
@@ -574,7 +592,7 @@ export class StartupHandoff {
             const resume = op.kind === 'online_plugin_batch'
             let swap = true
             if (resume) {
-              await resumeCandidate(this.config, client, op, signal)
+              await resumeCandidate(this.config, client, op, signal, progress)
             } else {
               if (!probe) checkpoint(appRoot, op, 'preparing')
               swap = await prepareStartupCandidate(
@@ -727,6 +745,31 @@ export class StartupHandoff {
             } catch (backupError) {
               getLogger('启动接管').warn('不可用的历史数据备份', backupError)
             }
+          }
+          const evidence = op.failureEvidence
+          const retained =
+            evidence.recoveryResult === 'retained_current' ||
+            evidence.recoveryResult === 'retained_new_sdk_restored_data'
+          const changedEnvironment =
+            retained || evidence.recoveryResult === 'restored_previous' || op.previousParked
+          const needsChoices =
+            retained ||
+            evidence.code === 'VERSION_REVOKED' ||
+            evidence.outcome === 'query_incomplete'
+          if (
+            !signal.aborted &&
+            op.stage !== 'swapping' &&
+            needsChoices &&
+            (changedEnvironment || op.kind === 'online_plugin_batch')
+          ) {
+            delete evidence.choices
+            try {
+              evidence.choices = await readRepairChoices(this.config, op, signal)
+            } catch (readError) {
+              getLogger('启动接管').warn('读取当前可卸载插件失败', readError)
+            }
+            if (lostLock) throw error
+            checkpoint(appRoot, op, op.stage, 'needs_repair')
           }
           const report = await readStartupConflictReport(appRoot)
           const message = [

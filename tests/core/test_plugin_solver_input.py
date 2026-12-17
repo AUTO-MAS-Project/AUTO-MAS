@@ -530,15 +530,6 @@ async def test_online_and_offline_produce_equivalent_solver_input(
             "platform": "win32-x64",
             "sourceChannel": "release",
         },
-        "sources": [
-            {
-                "key": "tsinghua",
-                "simpleUrl": "https://pypi.tuna.tsinghua.edu.cn/simple/",
-            },
-            {"key": "aliyun", "simpleUrl": "https://mirrors.aliyun.com/pypi/simple/"},
-            {"key": "ustc", "simpleUrl": "https://pypi.mirrors.ustc.edu.cn/simple/"},
-            {"key": "pypi", "simpleUrl": "https://pypi.org/simple/"},
-        ],
         "hostDependencies": si["hostDependencies"],
         "hostConstraints": si["hostConstraints"],
         "requirements": [
@@ -2269,7 +2260,18 @@ def test_default_sources_use_runtime_speed_ranking(tmp_path):
 
     assert resolve_sources(None) == []
     assert resolve_sources(None, preferred_mirror=" ") == []
+    for url in (
+        "https://pypi.org/simple",
+        "https://pypi.tuna.tsinghua.edu.cn/simple/",
+        "https://mirrors.aliyun.com/pypi/simple/",
+        "https://pypi.mirrors.ustc.edu.cn/simple/",
+        "https://mirrors.cloud.tencent.com/pypi/simple/",
+        "https://mirrors.huaweicloud.com/repository/pypi/simple/",
+    ):
+        assert resolve_sources(None, preferred_mirror=url) == []
+        assert len(resolve_sources([url])) == 1
     custom = "https://example.org/simple"
+    assert len(resolve_sources(None, preferred_mirror=custom)) == 1
     assert (
         resolve_sources(None, preferred_mirror=custom)[0]["simpleUrl"].rstrip("/")
         == custom

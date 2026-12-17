@@ -178,6 +178,13 @@ export async function readStartupConflictReport(appRoot: string) {
         },
       ]
     })
+    const confirmed = (manifest.userDecisions as { confirmedUninstalls?: unknown } | null)
+      ?.confirmedUninstalls
+    if (Array.isArray(confirmed)) {
+      report.confirmedUninstalls = report.choices
+        .filter(choice => confirmed.includes(choice.pluginName))
+        .map(choice => choice.pluginName)
+    }
   }
   return report
 }

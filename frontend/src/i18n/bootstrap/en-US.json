@@ -40,6 +40,7 @@
     "retryInstall": "Retry installation",
     "previewReady": "Review the package changes and affected data",
     "runtimeUnsupported": "This version of Runtime cannot rerun the precheck with uninstall selections.",
+    "dependencyChanges": "Dependency changes ({count})",
     "resolvedPackages": "Final package changes",
     "exitRepair": "Exit repair",
     "stages": {

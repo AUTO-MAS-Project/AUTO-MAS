@@ -40,6 +40,7 @@
     "retryInstall": "Installation erneut testen",
     "previewReady": "Paketänderungen und betroffene Daten prüfen",
     "runtimeUnsupported": "Diese Version von Runtime kann den Precheck nicht mit der Deinstallationsauswahl erneut ausführen.",
+    "dependencyChanges": "Geänderte Abhängigkeiten ({count})",
     "resolvedPackages": "Endgültige Paketänderungen",
     "exitRepair": "Reparatur der Ausfahrt",
     "stages": {

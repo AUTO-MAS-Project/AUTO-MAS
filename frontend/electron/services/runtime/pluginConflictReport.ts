@@ -38,6 +38,7 @@ export interface PluginConflictReport {
   /** 目录换入尚未确认，只允许续做原方案。 */
   retryOnly?: boolean
   choices?: readonly ConflictPlugin[]
+  confirmedUninstalls?: readonly string[]
   backup?: { id: string; completedAt: string }
   recovery?:
     | 'not_needed'

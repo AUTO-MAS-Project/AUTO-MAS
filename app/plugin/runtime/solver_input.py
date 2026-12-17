@@ -38,6 +38,7 @@ from pydantic import (
 )
 
 from app.plugin.compliance.service_declarations import scan_static_plugin_services
+from app.plugin.package_indexes import DEFAULT_MIRRORS
 from app.plugin.requirements import without_yanked_pin_exemption
 from app.plugin.runtime.core_version import (
     CoreMetadataError,
@@ -109,15 +110,6 @@ def new_operation_id() -> str:
         chars[idx] = _ULID_ALPHABET[value & 0x1F]
         value >>= 5
     return "".join(chars)
-
-
-# 与 app/plugin/uv/ops.py 保持同一镜像优先级顺序。
-DEFAULT_MIRRORS = {
-    "https://mirrors.aliyun.com/pypi/simple/": "aliyun",
-    "https://pypi.tuna.tsinghua.edu.cn/simple/": "tsinghua",
-    "https://pypi.mirrors.ustc.edu.cn/simple/": "ustc",
-    "https://pypi.org/simple/": "pypi",
-}
 
 
 # 平台归一化及确定性 PEP 508 marker 环境映射（与 T01 平台标识对齐）。
@@ -668,7 +660,11 @@ def resolve_sources(
         if not preferred_mirror or not preferred_mirror.strip():
             # 未指定源时由 Runtime 按本机测速结果排序。
             return []
-        explicit_sources = [preferred_mirror, *DEFAULT_MIRRORS]
+        # 旧插件安装器自动记住上次成功源，不代表用户要求固定候选源顺序。
+        preferred = _normalize_source_url(preferred_mirror)
+        if preferred in DEFAULT_MIRRORS:
+            return []
+        explicit_sources = [preferred]
     if not explicit_sources:
         raise SolverInputError("INVALID_SOURCE", "发行源列表不能为空")
 

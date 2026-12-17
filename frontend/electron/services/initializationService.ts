@@ -6,7 +6,12 @@
 import { BackendService, BackendStartResult } from './backendService'
 import { getBackendOwnership } from './instanceConfig'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
-import { RuntimeLaunchMode, RuntimeRemediation, resolveRuntimeLaunchConfig } from './runtime'
+import {
+  type RuntimeProgressEvent,
+  RuntimeLaunchMode,
+  RuntimeRemediation,
+  resolveRuntimeLaunchConfig,
+} from './runtime'
 import {
   BootstrapProgressUpdate,
   INITIALIZATION_STAGE_INDEX,
@@ -176,15 +181,26 @@ export class InitializationService {
           try {
             checkStartupVersion(preferences.version, preferences.initializedVersion)
             if (takeover) {
-              const progress = (message: string, startupPlan?: StartupPlan) =>
+              const progress = (
+                message: string,
+                transfer?: RuntimeProgressEvent,
+                startupPlan?: StartupPlan
+              ) =>
                 publish({
                   stage: 'dependency',
                   stageIndex: INITIALIZATION_STAGE_INDEX.dependency,
                   totalStages: 7,
-                  progress: 0,
-                  indeterminate: true,
+                  progress: transfer?.percent ?? 0,
+                  indeterminate: transfer?.percent == null,
                   status: 'running',
                   message,
+                  runtimeStage: transfer?.stage,
+                  runtimeStatus: transfer?.status,
+                  item: transfer?.item,
+                  source: transfer?.source,
+                  current: transfer?.current,
+                  total: transfer?.total,
+                  bytesPerSecond: transfer?.bytesPerSecond,
                   startupPlan,
                 })
               const handoff = new StartupHandoff(
@@ -202,7 +218,7 @@ export class InitializationService {
                     }
                     this.pendingPlan = { id: plan.operationId, finish }
                     signal.addEventListener('abort', abort, { once: true })
-                    progress('', plan)
+                    progress('', undefined, plan)
                   })
                 }
               )

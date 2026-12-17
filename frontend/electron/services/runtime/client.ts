@@ -1155,8 +1155,8 @@ export class RuntimeClient extends EventEmitter {
     }
   }
 
-  baselineDigest(): Promise<RuntimeRunResult> {
-    return this.run(['operation', 'baseline-digest'])
+  baselineDigest(options?: RuntimeRunOptions): Promise<RuntimeRunResult> {
+    return this.run(['operation', 'baseline-digest'], options)
   }
 
   operation(

@@ -250,9 +250,7 @@ def build(app: Path, tag: str, root: Path) -> None:
         "sdkVersion": verified["sdkVersion"],
         "pythonVersion": verified["pythonVersion"],
         "platform": verified["platform"],
-        "candidateDigest": verified["candidateDigest"],
         "uvVersion": solved["uvVersion"],
-        "wheels": solved["wheels"],
         "sha256": {name: digest(app / name) for name in paths},
     }
     (out / "release.json").write_text(json.dumps(manifest, indent=2), encoding="utf8")
