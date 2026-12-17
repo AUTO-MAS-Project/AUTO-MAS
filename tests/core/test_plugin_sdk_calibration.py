@@ -4,6 +4,7 @@ import json
 
 import pytest
 from auto_mas_core import BasePlugin
+from packaging.version import Version
 
 from app.core.config.upgrade import prepare_plugin_documents
 from app.plugin.calls import CallGate
@@ -11,7 +12,6 @@ from app.plugin.errors import PluginError
 from app.plugin.frontend import MountedFrontend
 from app.plugin.runtime.core_version import CoreMetadataError, source_core_version
 from app.plugin.services import ServiceRegistry
-from packaging.version import Version
 
 
 def test_required_host_service_call():

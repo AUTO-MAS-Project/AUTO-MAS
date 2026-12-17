@@ -16,11 +16,7 @@ const { settings, handleSettingChange } = defineProps<{
 
 const { t } = useI18n()
 
-type StartKey =
-  | 'IfSelfStart'
-  | 'IfScheduledWakeUp'
-  | 'IfMinimizeDirectly'
-  | 'IfMuteOnStart'
+type StartKey = 'IfSelfStart' | 'IfScheduledWakeUp' | 'IfMinimizeDirectly' | 'IfMuteOnStart'
 
 const startValue = (key: StartKey) => settings.Start?.[key] === true
 const setStart = (key: StartKey, value: boolean) => handleSettingChange('Start', key, value)
