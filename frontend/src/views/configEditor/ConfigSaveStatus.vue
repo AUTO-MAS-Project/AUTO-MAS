@@ -33,7 +33,7 @@ watch(
       <template #content>
         <div class="save-popover" @keydown.esc="open = false">
           <div class="save-row">
-            <strong>{{ t('core.plugins.unsavedCount', { count }) }}</strong>
+            <strong>{{ t('core.edit.youHaveUnsavedChanges') }}</strong>
             <kbd>Ctrl + S</kbd>
           </div>
           <p v-if="!failed && canSave">{{ t('core.plugins.unsavedOnLeave') }}</p>
@@ -51,7 +51,7 @@ watch(
         type="button"
         class="pill pending"
         :class="{ failed }"
-        :aria-label="t('core.plugins.unsavedCount', { count }) + ' · ' + t('core.plugins.save')"
+        :aria-label="t('core.edit.youHaveUnsavedChanges') + ' · ' + t('core.plugins.save')"
         :aria-disabled="saveDisabled"
         aria-keyshortcuts="Control+s Meta+s"
         @click="!saveDisabled && emit('save')"
