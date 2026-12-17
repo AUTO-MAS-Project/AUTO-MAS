@@ -49,7 +49,9 @@ class _TaskWrites:
     active: bool = True
 
 
-_writes: ContextVar[_TaskWrites | None] = ContextVar("config_task_writes", default=None)
+_writes: ContextVar[tuple[_TaskWrites, ...]] = ContextVar(
+    "config_task_writes", default=()
+)
 _binding: ContextVar[ConfigEntry | None] = ContextVar(
     "config_task_binding", default=None
 )
@@ -59,18 +61,19 @@ _binding: ContextVar[ConfigEntry | None] = ContextVar(
 def _task_writes(
     root: ConfigEntry, *, accounts: ConfigNode | None = None, read_only: bool = False
 ) -> Iterator[None]:
-    current = _writes.get()
-    if (
-        current is not None
-        and current.active
-        and current.root is root
-        and current.accounts is accounts
-        and current.read_only == read_only
-    ):
-        yield
-        return
+    stack = _writes.get()
+    if stack:
+        current = stack[-1]
+        if (
+            current.active
+            and current.root is root
+            and current.accounts is accounts
+            and current.read_only == read_only
+        ):
+            yield
+            return
     scope = _TaskWrites(root, accounts, read_only)
-    token = _writes.set(scope)
+    token = _writes.set((*stack, scope))
     try:
         yield
     finally:
@@ -81,39 +84,46 @@ def _task_writes(
 @contextmanager
 def _temporary_binding(entry: ConfigEntry) -> Iterator[None]:
     """设备拥有者只补当前分身快照的订阅绑定，不改变持久角色。"""
-    token = _binding.set(entry)
-    try:
-        yield
-    finally:
-        _binding.reset(token)
+    with _task_writes(entry):
+        token = _binding.set(entry)
+        try:
+            yield
+        finally:
+            _binding.reset(token)
 
 
 def _in_temporary_binding() -> bool:
-    """同一临时设备事务中，信号联动也只影响本地快照。"""
     return _binding.get() is not None
 
 
-def _under_task_writes(entry: ConfigNode) -> bool:
-    scope = _writes.get()
+def _matching_task_writes(entry: ConfigNode) -> tuple[_TaskWrites, ...]:
+    scopes = _writes.get()
+    if not scopes:
+        return ()
     node: ConfigNode | None = entry
-    while scope is not None and node is not None:
-        if node is scope.root:
-            if not scope.active:
-                raise ValueError("自动任务的配置写入作用域已结束")
-            return True
+    ancestors = set()
+    while node is not None:
+        ancestors.add(id(node))
         node = node.parent
-    return False
+    matches = tuple(scope for scope in scopes if id(scope.root) in ancestors)
+    if any(not scope.active for scope in matches):
+        raise ValueError("自动任务的配置写入作用域已结束")
+    return matches
+
+
+def _under_task_writes(entry: ConfigNode) -> bool:
+    return bool(_matching_task_writes(entry))
 
 
 def _require_task_result_entry(entry: ConfigEntry) -> None:
-    scope = _writes.get()
-    assert scope is not None
-    if scope.read_only:
-        raise ValueError("执行前检查只读取任务配置")
-    if entry is not scope.root and (
-        scope.accounts is None or entry.parent is not scope.accounts
-    ):
-        raise ValueError("自动任务不能修改嵌套配置")
+    # 账号 RPC 的窄作用域不覆盖宿主原托管的规则；信号跨节点仍复核两层。
+    for scope in _matching_task_writes(entry):
+        if scope.read_only:
+            raise ValueError("执行前检查只读取任务配置")
+        if entry is not scope.root and (
+            scope.accounts is None or entry.parent is not scope.accounts
+        ):
+            raise ValueError("自动任务不能修改嵌套配置")
 
 
 def _typed_key(value: Any) -> tuple[type, Any]:
@@ -356,7 +366,12 @@ def _private_task_inputs(entry: ConfigEntry, *, masked: bool = False) -> dict[st
                 for name, field in model.model_fields.items()
                 if _TaskField.HOST in _field_roles(cls, model, group, name)
                 or _contains_restricted_member(field.annotation, private=True)
-                or masked
+                or (group, name) in cls._cfg_ref_specs
+                and any(
+                    spec.exclude or is_secret_field(spec)
+                    for spec in _field_specs(cls, model, group, name)
+                )
+                or (masked or (group, name) in cls._cfg_ref_specs)
                 and entry._ui_visibility(group, name) == UiVisibility.MASKED
             }
             if names:
@@ -373,27 +388,41 @@ def _private_task_inputs(entry: ConfigEntry, *, masked: bool = False) -> dict[st
     return excluded
 
 
-def _capture_task_values(entry: ConfigEntry) -> dict[str, dict[str, Any]]:
-    """覆盖热校验关联写入，不把原地修改可变值变成受支持的写法。"""
+type _TaskValues = dict[str, tuple[dict[str, Any], dict[str, Any]]]
+
+
+def _capture_task_values(entry: ConfigEntry) -> _TaskValues:
+    """覆盖热校验关联写入；框架仍只支持整字段赋值。"""
     effective = entry.effective
     return {
-        group: {name: model.__dict__.get(name) for name in type(model).model_fields}
+        group: (
+            {name: model.__dict__.get(name) for name in type(model).model_fields},
+            dict(model.model_extra or {}),
+        )
         for group in type(entry)._cfg_group_fields
         if (model := effective.__dict__.get(group)) is not None
     }
 
 
-def _check_task_values(entry: ConfigEntry, before: dict[str, dict[str, Any]]) -> None:
+def _checked_task_changes(
+    entry: ConfigEntry, before: _TaskValues
+) -> dict[tuple[str, str], Any]:
+    """返回整个本次操作真实修改的已声明字段及旧值；提供给事务信号。"""
     effective = entry.effective
-    for group, fields in before.items():
-        after = effective.__dict__[group].__dict__
+    binding = _binding.get()
+    changed = {}
+    for group, (fields, extras) in before.items():
+        model = effective.__dict__[group]
+        if not _same_task_value(extras, model.model_extra or {}):
+            raise ValueError(f"自动任务不能修改未声明配置字段：{group}")
         for name, value in fields.items():
-            stored = after.get(name)
-            if _same_task_value(stored, value):
+            if _same_task_value(model.__dict__.get(name), value):
                 continue
             role = _task_field(entry, group, name)
-            if role in (_TaskField.RESULT, _TaskField.LEGACY_RESULT) or (
-                role is _TaskField.BINDING and _binding.get() is entry
-            ):
-                continue
-            raise ValueError(f"此项不是自动任务结果：{group}.{name}")
+            if binding is not None:
+                if entry is not binding or role is not _TaskField.BINDING:
+                    raise ValueError(f"临时设备绑定不能修改其它配置：{group}.{name}")
+            elif role not in (_TaskField.RESULT, _TaskField.LEGACY_RESULT):
+                raise ValueError(f"此项不是自动任务结果：{group}.{name}")
+            changed[group, name] = value
+    return changed

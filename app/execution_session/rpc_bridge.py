@@ -415,6 +415,7 @@ class Accounts:
                     async with config_manager.transaction():
                         entry.game.game_id = game["uid"]
                         entry.game.device_id = game["device_id"]
+                        entry.game.unavailable_reason = ""
                         await entry.commit()
             yield
         finally:

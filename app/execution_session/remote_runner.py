@@ -14,7 +14,7 @@ import psutil
 
 from app.config.fields.exposure import is_secret_field
 from app.config.task_fields import _private_task_inputs
-from app.config.task_projection import _export_task_input, _reads_task_input
+from app.config.task_projection import _export_task_input, _has_projected_reference
 from app.models.notification import report_view
 
 from . import mirror
@@ -227,15 +227,19 @@ class RemoteL3Runner:
         self._game_leases: set[str] = set()
         self._failed_game_leases: set[str] = set()
 
-    async def _referenced_plans(self, entry: "ScriptEntry | UserEntry") -> Frame:
+    async def _referenced_plans(
+        self, entry: "ScriptEntry | UserEntry", snapshot: Frame
+    ) -> Frame:
         from app.core import Config
 
         snapshots = {}
         for (group, name), ref in type(entry)._cfg_ref_specs.items():
-            if ref.target != "PlanConfig" or not _reads_task_input(entry, group, name):
+            if ref.target != "PlanConfig":
                 continue
             key = getattr(getattr(entry, group), name)
-            if not isinstance(key, UUID):
+            if not isinstance(key, UUID) or not _has_projected_reference(
+                entry, snapshot, group, name, key
+            ):
                 continue
             if key in self._plans:
                 snapshots[str(key)] = self._plans[key]
@@ -288,11 +292,11 @@ class RemoteL3Runner:
         from app.core import Notify
 
         entry, _ = self._held[uid]
+        payload = _export_task_input(entry)
         try:
-            plans = await self._referenced_plans(entry)
+            plans = await self._referenced_plans(entry, payload)
         except SessionUnsupported as error:
             return await self._failed_user_resource(uid, error)
-        payload = _export_task_input(entry)
         self._user_paths[uid] = runtime_paths(entry, payload)
         return {
             "plans": plans,
@@ -713,11 +717,12 @@ class RemoteL3Runner:
             if hasattr(Config, "setting")
             else None
         )
+        config_snapshot = project_worker_script(self.entry)
         request: Frame = {
             "game": game,
             "global_statistics": report_view.global_statistics_enabled(Config.setting),
             "type": "run",
-            "plans": await self._referenced_plans(self.entry),
+            "plans": await self._referenced_plans(self.entry, config_snapshot),
             "module": module,
             "plugin_name": plugin_name,
             "service_plugins": service_plugins,
@@ -739,7 +744,7 @@ class RemoteL3Runner:
                     getattr(Config, "resource_path", spec.source_root / "res")
                 ),
             },
-            "config": project_worker_script(self.entry),
+            "config": config_snapshot,
             "report_policy": report_view.task_policy(self.entry),
         }
         self._script_paths = runtime_paths(self.entry, request["config"])

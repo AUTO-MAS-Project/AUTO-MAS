@@ -454,8 +454,8 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "MCP", "Power"):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["script", "user"])
-async def test_real_l3_replays_validation_failure(
+@pytest.mark.parametrize("stage", ["script", "user", "derived"])
+async def test_real_l3_replays_validation_and_derived_result(
     scheduler, tmp_path, monkeypatch, stage
 ):
     import importlib
@@ -475,8 +475,9 @@ async def test_real_l3_replays_validation_failure(
     (tmp_path / f"{module_name}.py").write_text(
         """import asyncio
 from pathlib import Path
-from pydantic import Field
+from pydantic import Field, model_validator
 from app.config import ConfigAggregateError, ConfigCollection, ConfigGroup, collection
+from app.execution_session.services import is_worker
 from app.models.config import ScriptEntry, UserEntry
 from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
 from app.task.mode_worker import AutoProxyWorker
@@ -487,8 +488,21 @@ class Reports(UserEntry.Notify):
     if_send_six_star: bool = False
 
 
+class Runtime(ConfigGroup):
+    checkpoint: int = 0
+    derived_result: int = 0
+
+    @model_validator(mode="after")
+    def derive_worker_result(self, info):
+        # 模拟只存在于分身的本轮读数。主机不会靠重跑此校验补出漏传结果。
+        if is_worker() and (info.context or {}).get("entry") is not None:
+            object.__setattr__(self, "derived_result", self.__dict__["checkpoint"] * 3)
+        return self
+
+
 class SyntheticUserConfig(UserEntry):
     notify: Reports = Field(default_factory=Reports)
+    result: Runtime = Field(default_factory=Runtime)
 
 
 class SyntheticScriptConfig(ScriptEntry):
@@ -510,6 +524,9 @@ class SyntheticWorker(AutoProxyWorker):
         return None
 
     async def main_logic(self) -> None:
+        self.user_config.result.checkpoint = 7
+        await self.user_config.commit()
+        assert self.user_config.result.derived_result == 21
         await self.user_info.set_state(status="完成")
 
 
@@ -618,8 +635,11 @@ class PLUGIN(ScriptAdapterPlugin):
         monkeypatch.setattr(Plugin, "check_prefetch", decl.prefetch_check)
         (tmp_path / "work").mkdir()
         (tmp_path / "game").mkdir()
+        if stage == "derived":
+            # 存在性检查的占位文件，测试不会启动它。
+            (tmp_path / "game" / "synthetic_app.exe").touch()
         payload = (
-            {"Info": {"RootPath": str(tmp_path / "game")}} if stage == "user" else {}
+            {"Info": {"RootPath": str(tmp_path / "game")}} if stage != "script" else {}
         )
         policy_source = {
             "if_send_six_star": True,
@@ -667,7 +687,7 @@ class PLUGIN(ScriptAdapterPlugin):
         await asyncio.wait_for(expander._run_script(script), 30)
         assert not entry.is_locked
         assert (await manager.request_close(child)).closed
-        if stage == "user":
+        if stage != "script":
             assert script.users[skip].status == "跳过", (
                 script.status,
                 script.current.log,
@@ -677,10 +697,15 @@ class PLUGIN(ScriptAdapterPlugin):
             )
             assert not entry.users[account].is_locked
             assert not entry.users[disabled].is_locked
-        assert script.status == "异常"
-        assert script.users[uid].status == "异常"
-        reason = script.users[uid].iter_history_logs()[0][1].status
-        assert ("安装目录" if stage == "script" else "synthetic_app.exe") in reason
+        if stage == "derived":
+            assert script.status == script.users[uid].status == "完成"
+            persisted = entry.users[account].result
+            assert (persisted.checkpoint, persisted.derived_result) == (7, 21)
+        else:
+            assert script.status == "异常"
+            assert script.users[uid].status == "异常"
+            reason = script.users[uid].iter_history_logs()[0][1].status
+            assert ("安装目录" if stage == "script" else "synthetic_app.exe") in reason
         assert report.await_args.kwargs["task_info"] is task
     finally:
         sys.modules.pop(module_name, None)

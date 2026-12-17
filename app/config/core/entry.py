@@ -72,7 +72,8 @@ from ..shortcuts import virtual_field
 from ..signals import FieldChangeEvent
 from ..task_fields import (
     _capture_task_values,
-    _check_task_values,
+    _checked_task_changes,
+    _in_temporary_binding,
     _require_task_result_entry,
     _same_task_value,
     _TaskField,
@@ -677,13 +678,22 @@ class ConfigEntry(ConfigNode):
                     )
             if errors:
                 raise ConfigAggregateError(errors)
-            if before is not None:
-                _check_task_values(self, before)
             if op.kind == StageKind.FIELD_PATCH and not use_init:
                 # 实际写入范围已按权限过滤，异步准备期间关联值也可能已变化。
                 # 在当前事务的工作副本上校验最终组合，校验失败不得发出联动信号。
                 self.validate_update({name: {} for name in patch})
-            for group_name, field_name, old, _ in changes:
+            if before is None:
+                signals = [(group, name, old) for group, name, old, _ in changes]
+            else:
+                actual = _checked_task_changes(self, before)
+                if _in_temporary_binding():
+                    # 设备仅装配本次内存视图。保留校验但不触发可写结果的业务信号。
+                    return
+                # 先保持显式操作的顺序，再报告热校验推导出的其它结果。
+                order = dict.fromkeys((group, name) for group, name, _, _ in changes)
+                order.update(dict.fromkeys(actual))
+                signals = [(g, n, actual[g, n]) for g, n in order if (g, n) in actual]
+            for group_name, field_name, old in signals:
                 new = self.effective.__dict__[group_name].__dict__.get(field_name)
                 changed = not _same_task_value(old, new) if task_write else old != new
                 if changed:

@@ -148,13 +148,18 @@ async def apply_patch(
         if token is None or entry._lock_x != token:
             raise SessionUnavailable("配置租约已失效")
         try:
+            typed: Frame = {}
             for group, fields in patch.items():
                 model = type(entry.__dict__[group])
+                typed[group] = {}
                 for name, value in fields.items():
                     if not _is_task_result(entry, group, name):
                         raise SessionUnavailable("运行状态写回超出授权范围")
-                    parse_runtime_value(model.model_fields[name], value)
-            validated = entry.validate_update(patch)
+                    typed[group][name] = parse_runtime_value(
+                        model.model_fields[name], value
+                    )
+            # 模型继续校验已还原的类型，不再靠 Python 的宽松模式猜联合类型。
+            validated = entry.validate_update(typed)
             # 迁移别名或掩码占位不能将一笔回写改成别列或空操作。
             if validated.model_fields_set != patch.keys() or any(
                 validated.__dict__[group].model_fields_set != fields.keys()

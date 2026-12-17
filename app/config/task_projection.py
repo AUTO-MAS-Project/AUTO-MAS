@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
+from uuid import UUID
 
 from .core.collection import ConfigCollection
 from .core.entry import ConfigEntry
@@ -93,5 +94,25 @@ def _export_task_input(
     )
 
 
-def _reads_task_input(entry: ConfigEntry, group: str, field: str) -> bool:
-    return not _blocked(_private_task_inputs(entry), group, field)
+def _has_projected_reference(
+    entry: ConfigEntry, payload: dict, group: str, field: str, key: UUID
+) -> bool:
+    """只有确实投影了当前引用才查询额外资源；不再猜测权限或暴露私有 UUID。"""
+    canonical = group, field
+    locations = [
+        canonical,
+        *(
+            alias
+            for alias, targets in _legacy_aliases(type(entry)).items()
+            if canonical in targets
+        ),
+    ]
+    for name, column in locations:
+        row = payload.get(name)
+        if isinstance(row, dict) and isinstance(value := row.get(column), str):
+            try:
+                if UUID(value) == key:
+                    return True
+            except ValueError:
+                pass
+    return False

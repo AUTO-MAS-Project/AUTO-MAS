@@ -180,7 +180,9 @@ async def test_worker_dispatch_passes_leased_client_device(
     client, client_device = await add_game(host_games)
     resolved_device = client_device
     if different_device:
-        resolved_device = client.devices.add(GameDeviceEntry)
+        resolved_device = client.devices.add(
+            GameDeviceEntry, payload={"info": {"index": "alternate"}}
+        )
         await client.devices.commit()
         reserve = runner.games.reserve
 
@@ -241,10 +243,14 @@ async def test_worker_dispatch_passes_leased_client_device(
     accounts = Accounts(GameLoopback(runner), LeaseUser, script_entry=worker_entry)
     by_user = dict(zip((user.uid for user in users), bindings, strict=True))
 
+    overlay_callbacks = []
+
     @LeaseUser.connect(phase="runtime", group="game", field="device_id")
     async def local_binding_effect(sender, event):
         if different_device and sender.parent and sender.parent.parent is worker_entry:
-            sender.info.proxy_status = "本轮设备启动"
+            overlay_callbacks.append(event.field)
+            # 与下方真正 L4 写入相同：如果补绑先写了这个结果，后续就会被当作无变化。
+            sender.info.proxy_status = "完成"
             await sender.commit()
 
     class GroupExpander(UserExpander):
@@ -266,8 +272,9 @@ async def test_worker_dispatch_passes_leased_client_device(
 
         async def spawn(self, worker):
             if different_device:
-                # 补绑信号正常作用于分身，但不能在 L4 真正回写结果前影响宿主。
-                assert worker.user_config.info.proxy_status == "本轮设备启动"
+                # 仅装配设备，不运行可能污染结果基线的配置回调。
+                assert not overlay_callbacks
+                assert worker.user_config.info.proxy_status == ""
                 assert (
                     entry.users[worker.user_info.info.user_id].info.proxy_status == ""
                 )
@@ -340,7 +347,7 @@ async def test_first_resource_failure_persists_once_before_release(
 
     monkeypatch.setattr(history_core.History, "record", record)
 
-    async def plans(config):
+    async def plans(config, snapshot):
         if stage == "plan" and str(config.uid) == first.info.user_id:
             raise SessionUnsupported("引用的计划已删除")
         return {}
@@ -723,7 +730,6 @@ async def test_worker_commits_only_projected_changes_on_the_original_lease(
         for field, value in (
             ("attachment", Attachment(count=2)),
             ("mixed", {"1": 4}),
-            ("mixed_scalar", Decimal("1.25")),
             ("measurement", float("inf")),
         ):
             with pytest.raises(ConfigAggregateError, match="无法保存|无法无损同步"):
@@ -733,6 +739,19 @@ async def test_worker_commits_only_projected_changes_on_the_original_lease(
         assert (
             local.progress.mixed_scalar == "plain" and local.progress.measurement == 0
         )
+
+        # JSON 字符串经严格解析可恢复 Decimal。宿主不能再把它当普通 str。
+        local.progress.mixed_scalar = Decimal("1.25")
+        await local.commit()
+        assert patches == [{"progress": {"mixed_scalar": "1.25"}}]
+        assert type(original.mixed_scalar) is Decimal
+        assert original.mixed_scalar == Decimal("1.25")
+        patches.clear()
+        # 相同线值不能表达另一个联合分支时，明确回退，不发送歧义数据。
+        with pytest.raises(ConfigAggregateError, match="无法无损同步"):
+            local.progress.mixed_scalar = "1.25"
+            await local.commit()
+        assert not patches
 
         # 普通提交释放入口前有三次独立发布，不能提前把最后一个值送到第一笔。
         async def advance():
@@ -1178,9 +1197,33 @@ async def test_plan_lease_follows_only_readable_references(monkeypatch):
             ref("PlanConfig", default="-", entry_types=(Plan,)),
             _TaskField.HOST,
         ] = "-"
+        masked: Annotated[
+            UUID | Literal["-"],
+            ref("PlanConfig", default="-", entry_types=(Plan,)),
+            ui(visibility=UiVisibility.MASKED),
+        ] = "-"
+        credential: Annotated[
+            UUID | Literal["-"],
+            ref("PlanConfig", default="-", entry_types=(Plan,)),
+            ui(secret=True),
+        ] = "-"
+        excluded: Annotated[
+            UUID | Literal["-"],
+            ref("PlanConfig", default="-", entry_types=(Plan,)),
+        ] = Field(default="-", exclude=True)
+        omitted: Annotated[
+            UUID | Literal["-"],
+            ref("PlanConfig", default="-", entry_types=(Plan,)),
+        ] = "-"
 
     class PlanUser(UserEntry):
         choices: PlanRefs = Field(default_factory=PlanRefs)
+
+        @model_serializer(mode="wrap")
+        def _serialize(self, handler, info):
+            raw = super()._serialize(handler, info)
+            raw["choices"].pop("omitted", None)
+            return raw
 
     class PlanScript(ScriptEntry):
         users: ConfigCollection[PlanUser] = collection(PlanUser)
@@ -1200,6 +1243,10 @@ async def test_plan_lease_follows_only_readable_references(monkeypatch):
     account = entry.users[first.info.user_id]
     account.choices.primary = public
     account.choices.archive = hidden
+    account.choices.masked = hidden
+    account.choices.credential = hidden
+    account.choices.excluded = hidden
+    account.choices.omitted = hidden
     await account.commit()
     uid = str(first.uid)
     try:
@@ -1213,3 +1260,31 @@ async def test_plan_lease_follows_only_readable_references(monkeypatch):
             await runner.dispatch("release_user", {"uid": uid})
         await runner._cleanup.aclose()
     assert not plans[public].is_locked
+
+
+@pytest.mark.asyncio
+async def test_account_patch_signal_does_not_shadow_parent_task_settings():
+    from app.config.task_fields import _task_writes
+
+    _, entry, script, runner = await make_runner()
+    user = next(iter(script.users.values()))
+    host = entry.users[user.info.user_id]
+    old_name = entry.info.name
+
+    @host.connect(phase="runtime", group="info", field="proxy_status")
+    async def derived_config_write(sender, event):
+        assert entry.is_locked and sender.is_locked
+        entry.info.name = "不应趁账号回执改托管设置"
+        await entry.commit()
+
+    ticket = await entry.lock_x(cascade=False)
+    try:
+        with _task_writes(entry, accounts=entry.users):
+            with pytest.raises(SessionUnavailable):
+                async with Accounts(Loopback(runner), LeaseUser).open(user) as child:
+                    child.info.proxy_status = "已完成"
+                    await child.commit()
+        assert entry.info.name == old_name
+        assert host.info.proxy_status == "" and not host.is_locked
+    finally:
+        await entry.unlock(ticket)
