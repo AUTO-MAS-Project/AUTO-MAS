@@ -997,25 +997,47 @@ def _expression_binding(value: ast.expr, table: dict[str, _Binding]) -> _Binding
 
 
 def _declared_all(tree: ast.Module) -> set[str]:
+    """收集模块所有显式 ``__all__`` 声明，含增量拼接与最终重赋值。"""
+    declared: set[str] = set()
     for stmt in tree.body:
         if isinstance(stmt, ast.Assign):
-            targets = [tgt.id for tgt in stmt.targets if isinstance(tgt, ast.Name)]
+            targets = [tgt for tgt in stmt.targets if isinstance(tgt, ast.Name)]
         elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            targets = [stmt.target.id]
+            targets = [stmt.target]
         else:
             targets = []
-        if "__all__" not in targets or stmt.value is None:
+        if not any(tgt.id == "__all__" for tgt in targets) or stmt.value is None:
             continue
-        value = stmt.value
-        if isinstance(value, (ast.Tuple, ast.List)):
-            return {
-                item.value
-                for item in value.elts
-                if isinstance(item, ast.Constant) and isinstance(item.value, str)
-            }
-        if isinstance(value, ast.Constant) and isinstance(value.value, str):
-            return {value.value}
-    return set()
+        declared |= _all_names(stmt.value, declared)
+        if not isinstance(stmt.value, (ast.Tuple, ast.List)):
+            continue
+        if not any(isinstance(item, ast.Starred) for item in stmt.value.elts):
+            declared = _all_names(stmt.value, set())
+        for item in stmt.value.elts:
+            if isinstance(item, ast.Starred) and isinstance(item.value, ast.Name):
+                if item.value.id == "__all__":
+                    declared |= _all_names(stmt.value, declared)
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.AugAssign) or not isinstance(stmt.target, ast.Name):
+            continue
+        if stmt.target.id != "__all__" or not isinstance(stmt.op, ast.Add):
+            continue
+        declared |= _all_names(stmt.value, declared)
+    return declared
+
+
+def _all_names(value: ast.expr, previous: set[str]) -> set[str]:
+    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+        return {value.value}
+    if not isinstance(value, (ast.Tuple, ast.List)):
+        return set(previous)
+    names: set[str] = set()
+    for item in value.elts:
+        if isinstance(item, ast.Constant) and isinstance(item.value, str):
+            names.add(item.value)
+        elif isinstance(item, ast.Starred) and isinstance(item.value, ast.Name):
+            names |= previous
+    return names
 
 
 def _has_lazy_plugin_export(

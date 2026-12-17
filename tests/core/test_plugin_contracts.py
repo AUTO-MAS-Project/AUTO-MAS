@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from app.plugin.contracts import (
     check,
     discover_providers,
@@ -2107,6 +2109,59 @@ class Helper:
     )
     assert completed.returncode == 1, completed.stdout + completed.stderr
     assert existing.read_text(encoding="utf-8") == "SENTINEL\\n"
+
+
+def test_split_all_then_added_plugin_is_unresolved(tmp_path: Path) -> None:
+    project = tmp_path / "split_all_lazy"
+    package = project / "src" / "split_all_lazy"
+    package.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "split-all-lazy"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:split_all_lazy"]
+""",
+        encoding="utf-8",
+    )
+    (package / "__init__.py").write_text(
+        """
+__all__: list[str] = []
+
+
+def __getattr__(name: str) -> object:
+    if name == "PLUGIN":
+        from .impl import Real
+
+        return Real
+    raise AttributeError(name)
+
+
+__all__ = [*__all__, "PLUGIN"]
+""",
+        encoding="utf-8",
+    )
+    (package / "impl.py").write_text(
+        """
+class Real:
+    provides_services = {"split.v1.read": "read"}
+
+    def read(self, value: str) -> str:
+        return value
+""",
+        encoding="utf-8",
+    )
+
+    provider = scan_package(package)
+    assert provider is not None
+    assert provider.unresolved_export is True
+    assert "懒导出" in provider.warnings[0]
+
+    # 旧生成物仍在时，不能把“入口解析失败”当成服务已删空覆盖掉。
+    generated = generate_contracts(project)
+    assert generated.contracts
+    with pytest.raises(ValueError, match="unresolved"):
+        write(generated)
 
 
 def test_compliance_contract_blocker_affects_exit_code(tmp_path: Path) -> None:
