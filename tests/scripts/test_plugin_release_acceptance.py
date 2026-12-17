@@ -26,8 +26,7 @@ from packaging.tags import sys_tags  # noqa: E402
 from packaging.utils import parse_wheel_filename  # noqa: E402
 from packaging.version import Version  # noqa: E402
 from plugin_acceptance import verify as verify_module  # noqa: E402
-from plugin_acceptance.common import InputError  # noqa: E402
-from plugin_acceptance.inputs import load_context  # noqa: E402
+from plugin_acceptance.inputs import InputError, load_context  # noqa: E402
 from plugin_acceptance.wheel_manifest import (  # noqa: E402
     SdkVersionMismatch,
     inspect_wheel,
@@ -165,19 +164,25 @@ def _evidence(
     stage_status: dict[str, str] | None = None,
     blocked: bool = False,
     tool_error: bool = False,
+    enforcement_mode: str = "enforce-strict",
+    artifact_coverage: dict[str, dict[str, str]] | None = None,
 ) -> Path:
     provenance = []
+    coverage: dict[str, dict[str, str]] = {}
     for wheel, sha in wheels:
         name, version, _, _ = parse_wheel_filename(wheel.name)
+        raw_path = f"/tmp/{wheel.name}"
         provenance.append(
             {
-                "path": f"/tmp/{wheel.name}",
+                "path": raw_path,
                 "kind": "local_wheel",
                 "wheel_sha256": sha,
                 "package_name": str(name),
                 "version": str(version),
             }
         )
+        coverage[raw_path] = {"BASE-S01": "PASS"}
+    root.mkdir(parents=True, exist_ok=True)
     path = root / f"evidence-{len(list(root.glob('evidence-*.json')))}.json"
     path.write_text(
         json.dumps(
@@ -185,7 +190,12 @@ def _evidence(
                 "host_commit": host_sha,
                 "host_core_version": sdk,
                 "platform": platform_tag or _platform_tag(),
-                "stage_status": stage_status or {"static": "PASS", "runtime": "PASS"},
+                "stage_status": stage_status
+                or {"static": "PASS", "install": "PASS", "runtime": "PASS"},
+                "enforcement_mode": enforcement_mode,
+                "artifact_coverage": (
+                    artifact_coverage if artifact_coverage is not None else coverage
+                ),
                 "blocked": blocked,
                 "tool_error": tool_error,
                 "provenance": provenance,
@@ -340,10 +350,20 @@ def test_evidence_digest_mismatch_fails_batch(tmp_path, monkeypatch):
     [
         ({"tool_error": True}, "未通过"),
         ({"blocked": True}, "未通过"),
-        ({"stage_status": {"static": "FAIL"}}, "含失败或工具错误"),
+        ({"stage_status": {"static": "FAIL", "install": "PASS"}}, "含失败或工具错误"),
         ({"host_sha": "b" * 40}, "宿主提交"),
         ({"sdk": "5.10.0b1"}, "SDK"),
         ({"platform_tag": "3.12-plan9-sparc"}, "平台"),
+        (
+            {"stage_status": {"static": "NOT_RUN", "install": "PASS"}},
+            "evidence_incomplete",
+        ),
+        (
+            {"stage_status": {"static": "PASS", "install": "PASS", "runtime": "FAIL"}},
+            "含失败或工具错误",
+        ),
+        ({"enforcement_mode": "shadow"}, "evidence_not_strict"),
+        ({"artifact_coverage": {}}, "evidence_coverage_incomplete"),
     ],
 )
 def test_invalid_evidence_rejected_before_download(tmp_path, overrides, message):
@@ -579,7 +599,7 @@ def test_resolve_batch_classifies_uv_outcome(
 ):
     from types import SimpleNamespace
 
-    from plugin_acceptance import resolve as resolve_module
+    from plugin_acceptance import batch as batch_module
 
     ctx = SimpleNamespace(
         sdk="5.10.0b2.dev5",
@@ -596,23 +616,23 @@ def test_resolve_batch_classifies_uv_outcome(
         return SimpleNamespace(returncode=returncode, stdout="", stderr=detail)
 
     monkeypatch.setattr(
-        resolve_module.precheck, "locked_dependencies", locked_dependencies
+        batch_module.precheck, "locked_dependencies", locked_dependencies
     )
     monkeypatch.setattr(
-        resolve_module.precheck,
+        batch_module.precheck,
         "locked_host_metadata",
         lambda lockfile, dependencies: {},
     )
-    monkeypatch.setattr(resolve_module, "run_uv", fake_run_uv)
+    monkeypatch.setattr(batch_module, "run_uv", fake_run_uv)
     wheel = _wheel(tmp_path / "w", version="2.0.0", core="==5.10.0b2.dev5")
     result = __import__("asyncio").run(
-        resolve_module.resolve_batch(ctx, [("sample-plugin", wheel)], tmp_path / "work")
+        batch_module.resolve_batch(ctx, [("sample-plugin", wheel)], tmp_path / "work")
     )
     assert result["status"] == expected
 
 
 def test_parse_wheel_links_reads_pep658_and_yanked():
-    from plugin_acceptance.source import parse_wheel_links
+    from app.plugin.runtime.market_index import parse_simple_wheel_links
 
     page = (
         '<a href="https://files.test/a-1.0-py3-none-any.whl#sha256=' + "a" * 64 + '"'
@@ -620,7 +640,7 @@ def test_parse_wheel_links_reads_pep658_and_yanked():
         '<a href="https://files.test/a-1.1-py3-none-any.whl" data-yanked="broken">a-1.1</a>'
         '<a href="https://files.test/a-1.2.tar.gz">sdist</a>'
     )
-    links = parse_wheel_links(page, "https://index.test/simple/a/", "a")
+    links = parse_simple_wheel_links(page, "https://index.test/simple/a/", "a")
     assert [link.filename for link in links] == [
         "a-1.0-py3-none-any.whl",
         "a-1.1-py3-none-any.whl",
@@ -676,37 +696,60 @@ def test_fetch_metadata_rejects_digest_mismatch_and_undeclared_sidecar():
     assert len(seen) == 1
 
 
-def test_write_host_metadata_reports_failures_and_protects_written_wheels(tmp_path):
-    from plugin_acceptance.resolve import (
-        write_core_metadata,
-        write_host_metadata,
-    )
+def test_resolve_batch_writes_locked_host_metadata_and_protects_core(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
 
-    links = tmp_path / "links"
-    links.mkdir()
-    write_core_metadata(links, "5.10.0b2.dev5", ["dep==1.0"])
-    metadata = {
-        "auto-mas-core": (
-            "9.9.9",
-            "Metadata-Version: 2.1\nName: auto-mas-core\nVersion: 9.9.9\n",
-        ),
-        "dep": ("1.0", "Metadata-Version: 2.1\nName: dep\nVersion: 1.0\n"),
-        "broken": ("bad-version", "Metadata-Version: 2.1\nName: broken\n"),
-    }
-    failures = write_host_metadata(links, metadata, reserved={"auto-mas-core"})
-    assert [name for name, _ in failures] == ["broken"]
-    assert failures[0][1]
-    names = sorted(path.name for path in links.glob("*.whl"))
-    assert names == [
-        "auto_mas_core-5.10.0b2.dev5-py3-none-any.whl",
-        "dep-1.0-py3-none-any.whl",
-    ]
+    from plugin_acceptance import batch as batch_module
+
+    calls = []
+
+    def fake_write(directory, name, version, raw_meta):
+        calls.append((name, version))
+        return Path(directory) / f"{name}-{version}-py3-none-any.whl"
+
+    async def locked_dependencies(**kwargs):
+        return ["dep==1.0"]
+
+    async def fake_run_uv(args, *, timeout, env=None):
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(
+        batch_module.precheck, "locked_dependencies", locked_dependencies
+    )
+    monkeypatch.setattr(
+        batch_module.precheck,
+        "locked_host_metadata",
+        lambda lockfile, dependencies: {
+            "auto-mas-core": (
+                "9.9.9",
+                "Metadata-Version: 2.1\nName: auto-mas-core\nVersion: 9.9.9\n",
+            ),
+            "dep": ("1.0", "Metadata-Version: 2.1\nName: dep\nVersion: 1.0\n"),
+        },
+    )
+    monkeypatch.setattr(batch_module.precheck, "write_raw_metadata_wheel", fake_write)
+    monkeypatch.setattr(batch_module, "run_uv", fake_run_uv)
+    (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    ctx = SimpleNamespace(
+        sdk="5.10.0b2.dev5",
+        source="https://example.test/simple/",
+        host_root=tmp_path,
+    )
+    wheel = _wheel(tmp_path / "w", version="2.0.0", core="==5.10.0b2.dev5")
+    result = asyncio.run(
+        batch_module.resolve_batch(ctx, [("sample-plugin", wheel)], tmp_path / "work")
+    )
+    assert result["status"] == "passed"
+    assert calls == [("dep", "1.0")]
 
 
 def test_resolve_batch_tool_error_when_host_metadata_write_fails(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from plugin_acceptance import resolve as resolve_module
+    from plugin_acceptance import batch as batch_module
 
     ctx = SimpleNamespace(
         sdk="5.10.0b2.dev5",
@@ -720,10 +763,10 @@ def test_resolve_batch_tool_error_when_host_metadata_write_fails(tmp_path, monke
         return ["dep==1.0"]
 
     monkeypatch.setattr(
-        resolve_module.precheck, "locked_dependencies", locked_dependencies
+        batch_module.precheck, "locked_dependencies", locked_dependencies
     )
     monkeypatch.setattr(
-        resolve_module.precheck,
+        batch_module.precheck,
         "locked_host_metadata",
         lambda lockfile, dependencies: {
             "dep": ("1.0", "Metadata-Version: 2.1\nName: dep\nVersion: 1.0\n"),
@@ -732,7 +775,7 @@ def test_resolve_batch_tool_error_when_host_metadata_write_fails(tmp_path, monke
     )
     wheel = _wheel(tmp_path / "w", version="2.0.0", core="==5.10.0b2.dev5")
     result = __import__("asyncio").run(
-        resolve_module.resolve_batch(ctx, [("sample-plugin", wheel)], tmp_path / "work")
+        batch_module.resolve_batch(ctx, [("sample-plugin", wheel)], tmp_path / "work")
     )
     assert result["status"] == "tool_error"
     assert "broken" in result["reason"]
@@ -809,39 +852,14 @@ def test_yanked_only_version_is_pending_with_yanked_reason(tmp_path, monkeypatch
 
 
 def test_filename_safety_rejects_path_traversal():
-    from plugin_acceptance.common import filename_safe
+    from plugin_acceptance.inputs import filename_safe
 
     assert filename_safe("auto_mas_probe-1.0-py3-none-any.whl")
     for unsafe in ("", "../evil.whl", "a/b.whl", "a\\b.whl", ".."):
         assert not filename_safe(unsafe)
 
 
-def test_workflow_input_validation_matches_shared_rule():
-    from plugin_acceptance.source import validate_workflow_inputs
-
-    valid = {
-        "host_sha": "a" * 40,
-        "wheel_source": "artifact",
-        "stage": "candidate",
-        "wheel_artifact_name": "wheels",
-    }
-    validate_workflow_inputs(**valid)
-    validate_workflow_inputs(
-        **{**valid, "wheel_source": "release", "wheel_artifact_name": ""}
-    )
-    validate_workflow_inputs(**{**valid, "stage": "release", "wheel_source": "release"})
-    for overrides, message in [
-        ({"host_sha": "short"}, "host_sha"),
-        ({"wheel_source": "other"}, "wheel_source"),
-        ({"stage": "other"}, "stage"),
-        ({"stage": "release"}, "wheel_source=release"),
-        ({"wheel_artifact_name": ""}, "wheel_artifact_name"),
-    ]:
-        with pytest.raises(InputError, match=message):
-            validate_workflow_inputs(**{**valid, **overrides})
-
-
-def test_workflow_exposes_evidence_run_id_and_multi_artifact_download():
+def test_workflow_exposes_evidence_manifest_and_package_inputs():
     import yaml
 
     workflow = yaml.safe_load(
@@ -854,20 +872,27 @@ def test_workflow_exposes_evidence_run_id_and_multi_artifact_download():
     triggers = workflow.get("on") or workflow.get(True)
     dispatch_inputs = triggers["workflow_dispatch"]["inputs"]
     call_inputs = triggers["workflow_call"]["inputs"]
-    assert dispatch_inputs["expected_digest_run_id"]["type"] == "string"
-    assert "expected_digest_artifact" in call_inputs
-    assert "expected_digest_run_id" in call_inputs
-    # 参数校验步骤绑定 stage 环境变量，避免 release 校验死代码。
+    for name in (
+        "evidence_manifest",
+        "expected_digest_artifact",
+        "expected_digest_run_id",
+        "packages",
+        "upgrade_baseline",
+    ):
+        assert name in dispatch_inputs, name
+        assert name in call_inputs, name
+    # 参数校验步骤绑定 stage 环境变量；发行版本校验统一在 CLI --stage release 完成。
     assert steps["校验宿主提交与阶段参数"]["env"]["STAGE"] == "${{ inputs.stage }}"
-    assert steps["host"]["env"]["STAGE"] == "${{ inputs.stage }}"
+    assert "res/version.json" not in steps["host"]["run"]
     evidence = steps["evidence"]
     assert evidence["if"] == (
         "${{ inputs.wheel_source == 'release' && "
-        "inputs.expected_digest_artifact != '' }}"
+        "(inputs.expected_digest_artifact != '' || inputs.evidence_manifest != '') }}"
     )
-    assert "expected_digest_run_id" in json.dumps(evidence["env"])
-    # 证据按逗号分隔逐项下载，支持精确名与通配。
+    assert "evidence_manifest" in json.dumps(evidence["env"])
+    # 证据按逗号分隔逐项下载，支持精确名与 Go filepath.Match 通配。
     assert "--pattern" in evidence["run"] and "--name" in evidence["run"]
+    assert "Contains('*')" not in evidence["run"]
 
 
 def test_fetch_metadata_missing_sidecar_returns_none():
@@ -917,12 +942,19 @@ def test_evidence_filename_only_on_other_platform_reported_as_evidence_incompati
         filename = foreign.filename
         sha256 = "0" * 64
 
+    class Selection:
+        libraries: set[str] = set()
+        expected_ids = {"sample-plugin": "sample_plugin"}
+
     result = asyncio.run(
         _select_from_evidence(
-            type("Ctx", (), {"sdk": Version("5.10.0b2.dev5")})(),
+            type(
+                "Ctx",
+                (),
+                {"sdk": Version("5.10.0b2.dev5"), "selection": Selection()},
+            )(),
             {},
             "sample-plugin",
-            "sample_plugin",
             Entry(),
             [],
             [foreign],
@@ -1239,3 +1271,453 @@ def test_release_stage_rejects_version_sdk_mismatch(tmp_path):
     )
     with pytest.raises(InputError, match="不一致"):
         load_context(args)
+
+
+def test_directory_evidence_skips_failed_reports_from_other_platform(tmp_path):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    wheel = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
+    directory = tmp_path / "acceptance-evidence"
+    (directory / "current").mkdir(parents=True)
+    (directory / "other").mkdir()
+    (directory / "current/plugin-compliance.json").write_text(
+        _evidence(directory / "current", wheels=[(wheel, _sha256(wheel))]).read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
+    )
+    other_platform = (
+        "3.12-linux-x86_64" if sys.platform == "win32" else "3.12-windows-amd64"
+    )
+    # 其它平台的报告含 FAIL/tool_error/blocked 与旧宿主提交，应被平台筛选先跳过。
+    (directory / "other/plugin-compliance.json").write_text(
+        json.dumps(
+            {
+                "host_commit": "b" * 40,
+                "host_core_version": "5.10.0b1",
+                "platform": other_platform,
+                "stage_status": {"static": "FAIL"},
+                "blocked": True,
+                "tool_error": True,
+                "provenance": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx = load_context(
+        _parser().parse_args(
+            _args(
+                host,
+                manifest,
+                "https://example.test/simple/",
+                "--expected-digests",
+                str(directory),
+            )
+        )
+    )
+    entries = ctx.evidence["sample-plugin"]
+    assert len(entries) == 1 and entries[0].sha256 == _sha256(wheel)
+
+
+def _publish_package(tmp_path, source, package, plugin_id, versions):
+    """按 (旧版本, 旧core) / (新版本) 发布并返回新旧 wheel。"""
+    old = _wheel(
+        tmp_path / f"old-{package}",
+        package=package,
+        plugin_id=plugin_id,
+        version=versions[0],
+        core=">=0.1.0",
+    )
+    new = _wheel(
+        tmp_path / f"new-{package}",
+        package=package,
+        plugin_id=plugin_id,
+        version=versions[1],
+        core="==5.10.0b2.dev5",
+    )
+    _publish(
+        tmp_path,
+        source,
+        package,
+        [(old, {"sha256": _sha256(old)}), (new, {"sha256": _sha256(new)})],
+    )
+    return old, new
+
+
+def test_subset_acceptance_not_blocked_by_other_packages(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(
+        tmp_path, {"first-plugin": "first_plugin", "second-plugin": "second_plugin"}
+    )
+    source = tmp_path / "simple"
+    old, new = _publish_package(
+        tmp_path, source, "first-plugin", "first_plugin", ("1.0.0", "2.0.0")
+    )
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+    downloads = tmp_path / "downloads"
+    report_path = tmp_path / "report.json"
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--package",
+                "first-plugin",
+                "--expected-digests",
+                str(evidence),
+                "--upgrade-baseline",
+                "first-plugin==1.0.0",
+                "--download-dir",
+                str(downloads),
+                "--report",
+                str(report_path),
+                "--require-complete",
+            )
+        )
+    assert code == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert [row["packageName"] for row in report["packages"]] == ["first-plugin"]
+    assert report["packages"][0]["status"] == "passed"
+    assert report["fullBatch"] is False
+    assert (downloads / new.name).is_file()
+    assert not (downloads / old.name).exists()
+
+
+def test_full_batch_missing_package_still_resolves_and_delivers_ready_subset(
+    tmp_path, monkeypatch
+):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(
+        tmp_path, {"first-plugin": "first_plugin", "second-plugin": "second_plugin"}
+    )
+    source = tmp_path / "simple"
+    old, new = _publish_package(
+        tmp_path, source, "first-plugin", "first_plugin", ("1.0.0", "2.0.0")
+    )
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+    downloads = tmp_path / "downloads"
+    report_path = tmp_path / "report.json"
+
+    async def resolve_subset(ctx, wheels, work):
+        assert [package for package, _ in wheels] == ["first-plugin"]
+        return {"status": "passed"}
+
+    monkeypatch.setattr(verify_module, "resolve_batch", resolve_subset)
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--upgrade-baseline",
+                "first-plugin==1.0.0",
+                "--download-dir",
+                str(downloads),
+                "--report",
+                str(report_path),
+            )
+        )
+    assert code == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    rows = {row["packageName"]: row for row in report["packages"]}
+    assert rows["first-plugin"]["status"] == "passed"
+    assert rows["second-plugin"]["status"] == "pending"
+    assert rows["second-plugin"]["reason"] == "not_published"
+    assert (downloads / new.name).is_file()
+
+
+def test_legacy_wheel_without_plugin_id_is_skipped_not_metadata_invalid(
+    tmp_path, monkeypatch
+):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    legacy = _wheel(
+        tmp_path / "legacy",
+        version="0.9.0",
+        core=">=5.8,<5.9",
+        plugin_id=None,
+    )
+    _publish(tmp_path, source, "sample-plugin", [(legacy, {})])
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 0 or code == 1
+    (row,) = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"]
+    assert row["status"] == "pending"
+    assert row["reason"] == "no_sdk_compatible_wheel"
+
+
+def test_directory_evidence_tolerates_shadow_and_stale_reports(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(
+        tmp_path, {"first-plugin": "first_plugin", "second-plugin": "second_plugin"}
+    )
+    source = tmp_path / "simple"
+    first_old, first_new = _publish_package(
+        tmp_path, source, "first-plugin", "first_plugin", ("1.0.0", "2.0.0")
+    )
+    second_old, second_new = _publish_package(
+        tmp_path, source, "second-plugin", "second_plugin", ("1.0.0", "2.0.0")
+    )
+    evidence_dir = tmp_path / "evidence"
+    (evidence_dir / "first").mkdir(parents=True)
+    (evidence_dir / "second").mkdir()
+    (evidence_dir / "broken").mkdir()
+    (evidence_dir / "first/plugin-compliance.json").write_text(
+        _evidence(
+            tmp_path / "ev1",
+            wheels=[(first_new, _sha256(first_new))],
+            enforcement_mode="shadow",
+        ).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (evidence_dir / "second/plugin-compliance.json").write_text(
+        _evidence(
+            tmp_path / "ev2",
+            wheels=[(second_new, _sha256(second_new))],
+            host_sha="b" * 40,
+        ).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (evidence_dir / "broken/plugin-compliance.json").write_text(
+        "{not json", encoding="utf-8"
+    )
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence_dir),
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    rows = {row["packageName"]: row for row in report["packages"]}
+    assert rows["first-plugin"]["reason"] == "evidence_not_strict"
+    assert rows["second-plugin"]["reason"] == "evidence_stale"
+    assert code == 0
+    assert len(report["skippedReports"]) >= 2
+
+
+def test_yanked_baseline_and_auto_baseline_upgrade(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    old = _wheel(tmp_path / "old", version="1.0.0", core=">=0.1.0")
+    new = _wheel(tmp_path / "new", version="2.0.0", core="==5.10.0b2.dev5")
+    dist = source / "files"
+    dist.mkdir(parents=True)
+    (dist / old.name).write_bytes(old.read_bytes())
+    (dist / new.name).write_bytes(new.read_bytes())
+    page = source / "sample-plugin"
+    page.mkdir(parents=True)
+    (page / "index.html").write_text(
+        _simple_page(
+            [
+                (f"../files/{old.name}", old.name, {"data-yanked": "retracted"}),
+                (f"../files/{new.name}", new.name, {}),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--upgrade-baseline",
+                "sample-plugin==1.0.0",
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+        auto = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--report",
+                str(tmp_path / "auto.json"),
+            )
+        )
+    assert code == 0 and auto == 0
+    row = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"][0]
+    assert row["upgrade"] == "passed"
+    assert row["upgradeInfo"]["baselineYanked"] is True
+    auto_row = json.loads((tmp_path / "auto.json").read_text(encoding="utf-8"))[
+        "packages"
+    ][0]
+    assert auto_row["upgrade"] == "passed"
+    assert auto_row["upgradeInfo"]["baseline"] == "1.0.0"
+
+
+def test_new_package_without_history_passes_strict_mode(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    new = _wheel(tmp_path / "new", version="1.0.0", core="==5.10.0b2.dev5")
+    _publish(tmp_path, source, "sample-plugin", [(new, {"sha256": _sha256(new)})])
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--require-complete",
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 0
+    row = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"][0]
+    assert row["upgrade"] == "not_applicable"
+    assert row["upgradeReason"] == "new_package"
+
+
+def test_third_party_package_requires_plugin_marker_and_exact_sdk(
+    tmp_path, monkeypatch
+):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    third = _wheel(
+        tmp_path / "third",
+        package="third-party-plugin",
+        plugin_id="third_party_plugin",
+        version="1.0.0",
+        core="==5.10.0b2.dev5",
+    )
+    _publish(
+        tmp_path, source, "third-party-plugin", [(third, {"sha256": _sha256(third)})]
+    )
+    evidence = _evidence(tmp_path, wheels=[(third, _sha256(third))])
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--package",
+                "third-party-plugin",
+                "--expected-digests",
+                str(evidence),
+                "--require-complete",
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 0
+    row = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"][0]
+    assert row["thirdParty"] is True
+    assert row["status"] == "passed"
+
+
+def test_markdown_support_table_lists_each_package(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    new = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
+    _publish(tmp_path, source, "sample-plugin", [(new, {"sha256": _sha256(new)})])
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    markdown = tmp_path / "table.md"
+    with _serving(tmp_path) as simple:
+        main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--report",
+                str(tmp_path / "r.json"),
+                "--markdown",
+                str(markdown),
+            )
+        )
+    text = markdown.read_text(encoding="utf-8")
+    assert "sample_plugin" in text
+    assert "2.0.0" in text
+    assert _sha256(new) in text
+
+
+def test_upgrade_tool_error_reported_pending_with_tool_errors(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    old, new = _publish_package(
+        tmp_path, source, "sample-plugin", "sample_plugin", ("1.0.0", "2.0.0")
+    )
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+
+    async def tool_failure(*args, **kwargs):
+        return ("tool_error", "uv 执行失败：不存在的 uv", {})
+
+    monkeypatch.setattr(verify_module, "check_upgrade", tool_failure)
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 1
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    (row,) = report["packages"]
+    assert row["status"] == "pending"
+    assert row["reason"] == "upgrade_tool_error"
+    assert report["summary"]["toolErrors"] == 1
+
+
+def test_history_scan_cap_leaves_package_pending(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    wheels = []
+    for index in range(12):
+        version = f"1.{index}.0"
+        wheel = _wheel(
+            tmp_path / f"build-{index}",
+            version=version,
+            core=">=5.8,<5.9",
+        )
+        wheels.append((wheel, {"sha256": _sha256(wheel)}))
+    _publish(tmp_path, source, "sample-plugin", wheels)
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(_args(host, manifest, simple, "--report", str(tmp_path / "r.json")))
+    assert code == 0
+    (row,) = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"]
+    assert row["status"] == "pending"
+    assert row["reason"] == "history_scan_exhausted"

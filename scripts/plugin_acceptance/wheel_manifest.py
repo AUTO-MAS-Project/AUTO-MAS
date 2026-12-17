@@ -67,8 +67,13 @@ def inspect_metadata(
     sdk_version: str | None = None,
     expected_plugin_id: str | None = None,
     library: bool = False,
+    require_plugin: bool = False,
 ) -> WheelMetadata:
-    """按文件名核对已解析 METADATA 的发行身份、插件 ID 与目标 SDK 依赖。"""
+    """按文件名核对已解析 METADATA 的发行身份、目标 SDK 依赖与插件标记。
+
+    目标 SDK 约束先于插件身份判断，避免历史旧版 wheel 在无证据扫描中
+    被误报为元数据损坏。
+    """
     try:
         wheel_name, wheel_version, _, _ = parse_wheel_filename(filename)
     except InvalidWheelFilename as error:
@@ -87,13 +92,28 @@ def inspect_metadata(
     if parsed_version != wheel_version:
         raise PluginMetadataError(f"wheel 版本与文件名不一致：{filename}")
     keywords = re.split(r"[,\s]+", metadata.get("Keywords", ""))
+    is_plugin = "auto-mas-plugin" in keywords
     ids = [
         key.removeprefix("auto-mas-id:")
         for key in keywords
         if key.startswith("auto-mas-id:")
     ]
+    requires_core = _core_requirements(metadata)
+    if sdk_version is not None:
+        target = Version(str(sdk_version))
+        requirements = [Requirement(value) for value in requires_core]
+        if is_plugin and (
+            len(requirements) != 1
+            or requirements[0].marker is not None
+            or str(requirements[0].specifier) != f"=={target}"
+        ):
+            raise SdkVersionMismatch(f"{filename} 必须精确依赖 auto-mas-core=={target}")
+        if not is_plugin and any(
+            not req.specifier.contains(target, prereleases=True) for req in requirements
+        ):
+            raise SdkVersionMismatch(f"{filename} 不兼容 auto-mas-core=={target}")
     plugin_id = None
-    if "auto-mas-plugin" in keywords:
+    if is_plugin:
         if len(ids) != 1 or not ids[0]:
             raise PluginMetadataError(f"插件 ID 缺失或重复：{filename}")
         plugin_id = ids[0]
@@ -101,6 +121,8 @@ def inspect_metadata(
         raise PluginMetadataError(
             f"声明了插件 ID 但缺少 auto-mas-plugin 标识：{filename}"
         )
+    if require_plugin and plugin_id is None:
+        raise PluginMetadataError(f"{filename} 必须声明 auto-mas-plugin 插件标记")
     if expected_plugin_id is not None and plugin_id != expected_plugin_id:
         raise PluginMetadataError(
             f"{filename} 应声明插件 ID {expected_plugin_id}，"
@@ -108,20 +130,6 @@ def inspect_metadata(
         )
     if library and plugin_id is not None:
         raise PluginMetadataError(f"{filename} 应为共享库，却声明了插件 ID {plugin_id}")
-    requires_core = _core_requirements(metadata)
-    if sdk_version is not None:
-        target = Version(str(sdk_version))
-        requirements = [Requirement(value) for value in requires_core]
-        if plugin_id and (
-            len(requirements) != 1
-            or requirements[0].marker is not None
-            or str(requirements[0].specifier) != f"=={target}"
-        ):
-            raise SdkVersionMismatch(f"{filename} 必须精确依赖 auto-mas-core=={target}")
-        if not plugin_id and any(
-            not req.specifier.contains(target, prereleases=True) for req in requirements
-        ):
-            raise SdkVersionMismatch(f"{filename} 不兼容 auto-mas-core=={target}")
     return WheelMetadata(
         package=package,
         version=raw_version,
@@ -138,6 +146,7 @@ def inspect_wheel(
     sdk_version: str | None = None,
     expected_plugin_id: str | None = None,
     library: bool = False,
+    require_plugin: bool = False,
 ) -> WheelMetadata:
     """只读 wheel 元数据，核对发行身份、插件 ID 与目标 SDK 依赖。"""
     try:
@@ -178,6 +187,7 @@ def inspect_wheel(
         sdk_version=sdk_version,
         expected_plugin_id=expected_plugin_id,
         library=library,
+        require_plugin=require_plugin,
     )
     try:
         with wheel.open("rb") as stream:
@@ -221,26 +231,36 @@ def read_wheel_manifest(
     *,
     required_packages: Path | None = None,
     sdk_version: str | None = None,
+    packages: set[str] | None = None,
 ) -> list[dict[str, str | None]]:
-    """完整批次按清单核对包的身份，普通依赖库仅参与安装。"""
+    """按清单核对包的身份；指定 ``packages`` 时只校验并返回选中子集。"""
     plugins: dict[str, str] = {}
     libraries: set[str] = set()
     if required_packages is not None:
         if not sdk_version:
             raise ValueError("完整批次必须指定宿主 SDK 版本")
         plugins, libraries = load_inventory(required_packages)
-        if missing := (plugins.keys() | libraries) - sources.keys():
+        required = plugins.keys() | libraries
+        if packages is not None:
+            required = required & packages
+        if missing := required - sources.keys():
             raise ValueError(f"配套 wheel 缺少维护包：{', '.join(sorted(missing))}")
     manifest: list[dict[str, str | None]] = []
     plugin_ids: set[str] = set()
     for package, wheel in sources.items():
+        canonical = canonicalize_name(package)
+        if packages is not None and canonical not in packages:
+            continue
+        listed_plugin = canonical in plugins
+        listed_library = canonical in libraries
         info = inspect_wheel(
             wheel,
             sdk_version=sdk_version,
-            expected_plugin_id=plugins.get(package),
-            library=package in libraries,
+            expected_plugin_id=plugins.get(canonical),
+            library=listed_library,
+            require_plugin=not listed_plugin and not listed_library,
         )
-        if info.package != canonicalize_name(package):
+        if info.package != canonical:
             raise PluginMetadataError(
                 f"wheel 发行名与来源键不一致：{wheel.name}（来源键 {package}）"
             )

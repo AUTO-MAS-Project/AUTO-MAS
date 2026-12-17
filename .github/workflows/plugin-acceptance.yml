@@ -37,12 +37,22 @@ on:
         default: ''
         type: string
       expected_digest_artifact:
-        description: 可选：逗号分隔的 T04 plugin-compliance.json artifact 名称（每项可为精确名或通配）
+        description: 可选（同仓快捷写法）：逗号分隔的 T04 artifact 名称列表；每项为精确名或 Go filepath.Match 通配
         required: false
         default: ''
         type: string
       expected_digest_run_id:
         description: 可选：产生证据 artifact 的本仓 workflow run ID；留空取本次运行
+        required: false
+        default: ''
+        type: string
+      evidence_manifest:
+        description: 可选：JSON 数组，每项 {repository?, run_id?, artifact|pattern}，可跨仓收集 T04 证据
+        required: false
+        default: ''
+        type: string
+      packages:
+        description: 可选：逗号分隔的发行名子集（含第三方样本）；留空验收完整维护清单
         required: false
         default: ''
         type: string
@@ -73,12 +83,22 @@ on:
         default: ''
         type: string
       expected_digest_artifact:
-        description: 逗号分隔的 T04 artifact 名称（精确名或通配）
+        description: 逗号分隔的 T04 artifact 名称列表（精确名或 Go filepath.Match 通配）
         required: false
         default: ''
         type: string
       expected_digest_run_id:
         description: 留空时读取调用工作流本次运行的 artifact
+        required: false
+        default: ''
+        type: string
+      evidence_manifest:
+        description: 可选 JSON 数组，每项 {repository?, run_id?, artifact|pattern}
+        required: false
+        default: ''
+        type: string
+      packages:
+        description: 可选逗号分隔发行名子集
         required: false
         default: ''
         type: string
@@ -152,20 +172,11 @@ jobs:
 
       - name: 准备宿主环境并记录实际 SDK
         id: host
-        env:
-          STAGE: ${{ inputs.stage }}
         run: |
           uv sync --locked --group dev
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sdk = uv run --no-sync python -c "from app.plugin.runtime.core_version import current_core_version; print(current_core_version())"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($env:STAGE -eq 'release') {
-            $declared = (Get-Content -LiteralPath 'res/version.json' -Raw | ConvertFrom-Json).version
-            $release = uv run --no-sync python -c "from app.utils.common.tools import to_pep440; import sys; print(to_pep440(sys.argv[1]))" $declared
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            if ($sdk -match '\.dev\d+$') { throw "发行阶段不接受开发 SDK：$sdk" }
-            if ($release.Trim() -ne $sdk.Trim()) { throw "宿主发行版本 $release 与实际 SDK $sdk 不一致" }
-          }
           "sdk=$sdk" >> $env:GITHUB_OUTPUT
           "Host: ${{ inputs.host_sha }}; SDK: $sdk" >> $env:GITHUB_STEP_SUMMARY
 
@@ -194,28 +205,58 @@ jobs:
 
       - name: 下载 T04 证据摘要
         id: evidence
-        if: ${{ inputs.wheel_source == 'release' && inputs.expected_digest_artifact != '' }}
+        if: ${{ inputs.wheel_source == 'release' && (inputs.expected_digest_artifact != '' || inputs.evidence_manifest != '') }}
         env:
           GH_TOKEN: ${{ github.token }}
+          EVIDENCE_TOKEN: ${{ secrets.EVIDENCE_TOKEN }}
           ARTIFACT_NAMES: ${{ inputs.expected_digest_artifact }}
           EVIDENCE_RUN_ID: ${{ inputs.expected_digest_run_id || github.run_id }}
+          EVIDENCE_MANIFEST: ${{ inputs.evidence_manifest }}
         run: |
           if ($env:EVIDENCE_RUN_ID -notmatch '^[0-9]+$') {
             throw 'expected_digest_run_id 必须是数字运行编号'
           }
-          $index = 0
-          foreach ($item in ($env:ARTIFACT_NAMES -split ',' | Where-Object { $_.Trim() })) {
-            $name = $item.Trim()
-            $target = Join-Path 'acceptance-evidence' "artifact-$index"
-            if ($name.Contains('*')) {
-              gh run download $env:EVIDENCE_RUN_ID --repo $env:GITHUB_REPOSITORY --pattern $name --dir $target
-            } else {
-              gh run download $env:EVIDENCE_RUN_ID --repo $env:GITHUB_REPOSITORY --name $name --dir $target
+          $entries = @()
+          if ($env:EVIDENCE_MANIFEST) {
+            try {
+              $entries = @($env:EVIDENCE_MANIFEST | ConvertFrom-Json)
+            } catch {
+              throw "evidence_manifest 不是有效 JSON：$_"
             }
-            if ($LASTEXITCODE -ne 0) { throw "下载证据 artifact 失败：$name" }
+          }
+          foreach ($item in ($env:ARTIFACT_NAMES -split ',' | Where-Object { $_.Trim() })) {
+            $entries += [pscustomobject]@{
+              repository = $env:GITHUB_REPOSITORY
+              run_id = $env:EVIDENCE_RUN_ID
+              artifact = $item.Trim()
+            }
+          }
+          if (!$entries.Count) { throw '未提供证据 artifact 或 manifest' }
+          $index = 0
+          foreach ($entry in $entries) {
+            $repo = if ($entry.repository) { [string]$entry.repository } else { $env:GITHUB_REPOSITORY }
+            $runId = if ($entry.run_id) { [string]$entry.run_id } else { $env:EVIDENCE_RUN_ID }
+            if ($repo -notmatch '^[\w.-]+/[\w.-]+$') { throw "evidence_manifest repository 无效：$repo" }
+            if ($runId -notmatch '^[0-9]+$') { throw "evidence_manifest run_id 必须为数字：$runId" }
+            $artifact = [string]$entry.artifact
+            $pattern = [string]$entry.pattern
+            if ([bool]$artifact -eq [bool]$pattern) {
+              throw 'evidence_manifest 每项必须且只能提供 artifact 或 pattern 之一'
+            }
+            if ($repo -ne $env:GITHUB_REPOSITORY -and !$env:EVIDENCE_TOKEN) {
+              throw "跨仓证据需要 EVIDENCE_TOKEN：$repo"
+            }
+            $token = if ($repo -ne $env:GITHUB_REPOSITORY -and $env:EVIDENCE_TOKEN) { $env:EVIDENCE_TOKEN } else { $env:GH_TOKEN }
+            $env:GH_TOKEN = $token
+            $target = Join-Path 'acceptance-evidence' "artifact-$index"
+            if ($pattern) {
+              gh run download $runId --repo $repo --pattern $pattern --dir $target
+            } else {
+              gh run download $runId --repo $repo --name $artifact --dir $target
+            }
+            if ($LASTEXITCODE -ne 0) { throw "下载证据 artifact 失败：$repo/$runId/$artifact$pattern" }
             $index += 1
           }
-          if ($index -eq 0) { throw 'expected_digest_artifact 为空' }
 
       - name: 从实际发行源验收配套 wheel
         id: release
@@ -225,6 +266,7 @@ jobs:
           HOST_SHA: ${{ inputs.host_sha }}
           HOST_SDK: ${{ steps.host.outputs.sdk }}
           EVIDENCE_PRESENT: ${{ steps.evidence.outcome == 'success' }}
+          PACKAGES: ${{ inputs.packages }}
           UPGRADE_BASELINE: ${{ inputs.upgrade_baseline }}
         run: |
           $cliArgs = @(
@@ -238,6 +280,9 @@ jobs:
           )
           if ($env:EVIDENCE_PRESENT -eq 'true') {
             $cliArgs += @('--expected-digests', 'acceptance-evidence')
+          }
+          foreach ($item in ($env:PACKAGES -split ',' | Where-Object { $_.Trim() })) {
+            $cliArgs += @('--package', $item.Trim())
           }
           foreach ($item in ($env:UPGRADE_BASELINE -split ',' | Where-Object { $_.Trim() })) {
             $cliArgs += @('--upgrade-baseline', $item.Trim())
@@ -255,10 +300,13 @@ jobs:
             "$($row.packageName) | $($row.status) | $($row.reason) | $($row.version) | $($row.filename) | $($row.sha256)" >> $env:GITHUB_STEP_SUMMARY
           }
           if ($code -ne 0) { exit $code }
-          if ($report.complete) {
+          if ($report.complete -and $report.fullBatch) {
             $wheels = @(Get-ChildItem -LiteralPath acceptance-wheels -Filter '*.whl' -File -Recurse)
             "AUTO_MAS_E2E_EXTRA_WHEELS=$($wheels.FullName -join [IO.Path]::PathSeparator)" >> $env:GITHUB_ENV
             "ready=true" >> $env:GITHUB_OUTPUT
+          } elseif ($report.complete) {
+            "::warning::子集验收通过；跳过需要完整批次的离线安装、集成测试与插件 E2E"
+            "ready=false" >> $env:GITHUB_OUTPUT
           } else {
             "::warning::存在待验收包，跳过离线安装、配套集成测试与插件 E2E；本次不代表验收通过"
             "ready=false" >> $env:GITHUB_OUTPUT
@@ -275,7 +323,12 @@ jobs:
       - name: 校验完整批次和 SDK 依赖并离线安装
         id: prepare
         if: ${{ steps.artifact.outputs.ready == 'true' || steps.release.outputs.ready == 'true' }}
-        run: uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir acceptance-wheels
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          $prepareArgs = @('scripts/prepare_test_plugins.py', '--wheel-dir', 'acceptance-wheels')
+          if ($env:PACKAGES) { $prepareArgs += @('--packages', $env:PACKAGES) }
+          uv run --no-sync python @prepareArgs
 
       - name: 运行配套插件集成测试
         if: ${{ steps.prepare.outcome == 'success' }}

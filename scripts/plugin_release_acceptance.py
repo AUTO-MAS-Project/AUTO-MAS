@@ -13,9 +13,10 @@ for entry in (str(SCRIPTS), str(ROOT)):
     if entry not in sys.path:
         sys.path.insert(0, entry)
 
-from plugin_acceptance.common import InputError, ToolError  # noqa: E402
 from plugin_acceptance.inputs import (  # noqa: E402
     DEFAULT_SOURCE,
+    InputError,
+    ToolError,
     load_context,
 )
 from plugin_acceptance.verify import verify  # noqa: E402
@@ -37,6 +38,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--manifest", type=Path, default=REQUIRED_PACKAGES)
     parser.add_argument("--download-dir", type=Path, help="必须为空的制品输出目录")
     parser.add_argument("--report", type=Path, help="验收报告 JSON 输出路径")
+    parser.add_argument("--markdown", type=Path, help="逐包支持表 Markdown 输出路径")
+    parser.add_argument(
+        "--package",
+        action="append",
+        default=[],
+        help="只验收指定发行名（可重复或逗号分隔）；未在清单中的名称按第三方样本处理",
+    )
     parser.add_argument(
         "--expected-digests",
         type=Path,
@@ -76,7 +84,11 @@ def main(argv: list[str] | None = None) -> int:
         f"通过 {summary['passed']}，待验收 {summary['pending']}，"
         f"失败 {summary['failed']}，依赖求解 {resolution}"
     )
-    if summary["failed"] or resolution in ("dependency_unresolved", "tool_error"):
+    if (
+        summary["failed"]
+        or summary.get("toolErrors", 0)
+        or resolution in ("dependency_unresolved", "tool_error")
+    ):
         return 1
     if ctx.strict and summary["pending"]:
         return 1

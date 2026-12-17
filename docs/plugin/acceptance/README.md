@@ -17,15 +17,20 @@
 阶段 B 与 C2 源码宿主前置：
 
 ```powershell
-# 本轮目录必须为空；报告写到独立文件。--expected-digests 可重复传文件或目录
+# 本轮目录必须为空；报告与逐包支持表写到独立文件。--expected-digests 可重复传文件或目录
 uv run --no-sync python scripts/plugin_release_acceptance.py `
   --host-root . --stage candidate `
   --download-dir acceptance-wheels --report acceptance-report.json `
-  --expected-digests acceptance-evidence `
-  --upgrade-baseline auto-mas-maa-adapter==0.1.10
+  --markdown acceptance-support.md `
+  --expected-digests acceptance-evidence
+# 只验收子集或第三方样本（可重复或逗号分隔；未在清单中的名称按第三方插件处理，
+# 须声明 auto-mas-plugin 与唯一 auto-mas-id 并精确依赖目标 SDK）
+uv run --no-sync python scripts/plugin_release_acceptance.py --package auto-mas-maa-adapter,third-party-plugin
 ```
 
-验收通过后，再用本轮制品跑离线安装、集成测试与插件 E2E：
+未传 `--upgrade-baseline` 时自动取比候选旧且有当前平台兼容 wheel 的最高版本作为已装基线；没有任何旧版本的首版新插件记 `upgrade=not_applicable / new_package`，不阻塞严格模式。显式传入 `--upgrade-baseline` 时允许指向已撤回版本，用于验证撤包替代升级，并在报告 `upgradeInfo.baselineYanked` 记录。
+
+验收通过后，再用本轮制品跑离线安装、集成测试与插件 E2E（子集验收传 `--packages`）：
 
 ```powershell
 uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir acceptance-wheels
@@ -34,21 +39,27 @@ uv run --no-sync python -m pytest tests/plugin_acceptance -q
 
 `--download-dir` 只接收已通过验收（`passed`）的 wheel；待验收与失败制品不会写入。未指定 `--host-sha` 时取宿主检出 `HEAD`，传入 `--sdk` 时必须与宿主实际 SDK 一致。`--stage release` 要求宿主 `res/version.json` 的发行版本映射后与实际 SDK 一致且不含 `.devN`。
 
-`.github/workflows/plugin-acceptance.yml` 的发行源模式固定主仓与受维护宿主提交：输入 `host_sha`、`wheel_source=release`、`stage=candidate|release`、可选的 `expected_digest_artifact`（逗号分隔的 T04 artifact 名称，每项可为精确名或 `gh run download --pattern` 通配，如 `plugin-compliance-{ubuntu-latest,windows-latest}-1` 分列填写）、`expected_digest_run_id`（产生证据的本仓运行编号，留空取本次运行）和 `upgrade_baseline`（逗号分隔）。`workflow_dispatch` 手动触发时，证据 artifact 来自另一次运行，需填写 `expected_digest_run_id`；`workflow_call` 留空即读取调用方本次运行。非严格模式下存在待验收包时仍上传报告、写 warning 并跳过安装与集成测试；工作流在 `stage=release` 时进入严格模式（存在待验收即失败），本地 CLI 可另传 `--require-complete` 对 `stage=candidate` 开启同样口径。工作流不读取跨仓证据，跨仓证据由本地下载后作为目录传给 `--expected-digests`；目录中的多平台报告会按当前平台筛选。
+`.github/workflows/plugin-acceptance.yml` 的发行源模式固定主仓与受维护宿主提交：输入 `host_sha`、`wheel_source=release`、`stage=candidate|release`、可选的 `packages`（逗号分隔子集/第三方样本）、`evidence_manifest`（JSON 数组，每项 `{repository?, run_id?, artifact|pattern}`，用于收集分布在各配套插件仓的 T04 报告；跨仓条目需要 `secrets.EVIDENCE_TOKEN`）、同仓快捷写法 `expected_digest_artifact`（逗号分隔，每项为精确名或 Go `filepath.Match` 通配 `*`/`?`/`[...]`）与 `expected_digest_run_id`（留空取本次运行），以及可选 `upgrade_baseline`（逗号分隔，仅需指定撤包替代基线时使用）。`workflow_dispatch` 手动触发时证据 artifact 来自另一次运行，需填写 `expected_digest_run_id`；`workflow_call` 留空即读取调用方本次运行。
+
+非严格模式下存在待验收包时，对已就绪的子集求解并在通过时交付其 wheel，同时跳过后备的整批集成测试与插件 E2E；工作流在 `stage=release` 时进入严格模式（存在待验收即失败），本地 CLI 可另传 `--require-complete` 对 `stage=candidate` 开启同样口径。发行版本与 `.devN` 校验统一由 CLI `--stage release` 完成。
 
 ## 状态口径
 
 | 状态 | 含义 | 退出码 |
 | --- | --- | --- |
 | `passed`（通过） | 从发行源下载、身份/精确 SDK/证据摘要一致、升级实测通过、整批依赖可解 | 0 |
-| `pending`（待验收） | 未发布、无当前平台 wheel、无可精确匹配目标 SDK 的 wheel、缺证据或证据仅含其他平台、未提供升级基线或基线不可用等；批次不完整时依赖求解跳过并记 `dependencies_not_run` | 非严格 0；严格非零 |
+| `pending`（待验收） | 未发布、无当前平台 wheel、无可精确匹配目标 SDK 的 wheel、历史扫描超过上限、缺证据或证据仅含其他平台、证据非严格档或当前阶段未 PASS、升级基线不可用、子集依赖无解（`subset_dependency_unresolved`）等 | 非严格 0；严格非零 |
 | `failed`（失败） | 身份或元数据无效、SDK 不符、证据冲突或摘要不一致、升级替换失败或版本未升高、整批依赖无解 | 非零 |
 | 输入错误 | 参数、宿主、清单、证据输入无效（如宿主/SDK/平台与证据不符、报告含 FAIL 或 `tool_error`/`blocked`） | 2 |
 | 依赖求解工具错误 | uv 不可用、索引或缓存异常等非明确无解故障；已就绪的单包行降为 `pending / dependencies_not_run` 并保留子结果 | 非零 |
 
-证据只接受 T04 `plugin-compliance.json` 的 `provenance[]`（实际受检制品），不把 `skipped_wheels[]` 或验收自身输出当作通过证据；同一平台优先级出现摘要冲突记 `evidence_conflict`。`--expected-digests` 传目录时（如同时含 Linux 与 Windows 报告的 `acceptance-evidence`），报告按当前平台筛选，其它平台报告跳过；显式传入单个文件时平台不一致直接报输入错误。发行源查询失败记 `failed / query_failed`，不复用旧缓存。空配套清单或含用户名密码的 `--source` 按输入错误拒绝。有证据时只验收证据指定的文件名与摘要；没有证据时按当前平台 `sys_tags()` 优先级从新到旧选择第一个 `Requires-Dist auto-mas-core==<SDK>` 精确匹配的 wheel，找不到记待验收 `no_sdk_compatible_wheel`。升级实测从同一发行源取 `--upgrade-baseline` 指定的已装 wheel，在临时目录用 `uv pip install --target --no-deps --offline` 先装基线再升级到候选，回读版本与 `Requires-Dist`；只证明 wheel 文件替换成功。
+证据只接受 T04 `plugin-compliance.json` 的 `provenance[]`（实际受检制品），不把 `skipped_wheels[]` 或验收自身输出当作通过证据；同一平台优先级出现摘要冲突记 `evidence_conflict`。有效证据须同时满足：当前平台、`host_commit` 与宿主一致、`host_core_version` 等于实际 SDK、`blocked=false`、`tool_error=false`、`enforcement_mode=enforce-strict`、`stage_status.static/install` 为 `PASS`、`runtime` 不为 `FAIL/tool_error`，且 `artifact_coverage[path]` 只含 `PASS/NOT_APPLICABLE` 并至少一项 `PASS`。`--expected-digests` 传目录时按报告归类而不中断整批：其它平台跳过，旧宿主/旧 SDK 报告记对应包 `evidence_stale`，当前平台失败报告记 `evidence_check_failed`，`shadow`/非严格档记 `evidence_not_strict`，缺失阶段记 `evidence_incomplete`，覆盖不全记 `evidence_coverage_incomplete`，损坏或非 T04 文件记入 `skippedReports`；显式传入单个文件时上述问题直接报输入错误（退出码 2）。发行源查询失败记 `failed / query_failed`，不复用旧缓存。空配套清单或含用户名密码的 `--source` 按输入错误拒绝。
 
-整批依赖求解复用宿主 `uv.lock` 锁定依赖元数据与合成 `auto-mas-core` wheel，执行 `uv pip compile --only-binary :all:`。仅明确 `No solution found` 记 `dependency_unresolved`，其余非零退出记 `tool_error`。
+有证据时只验收证据指定的文件名与摘要；没有证据时按当前平台 `sys_tags()` 优先级从新到旧选择第一个 `Requires-Dist auto-mas-core==<SDK>` 精确匹配的 wheel，先校验 SDK 依赖再校验插件身份，历史旧版不会误报 `metadata_invalid`；最多扫描 `MAX_HISTORY_SCANS`（10）个版本，超出记 `history_scan_exhausted`。
+
+升级实测从同一发行源取基线 wheel，在临时目录用 `uv pip install --target --no-deps --offline` 先装基线再升级到候选，回读版本与 `Requires-Dist`，并用宿主 SDK 源码做一次隔离进程导入冒烟；uv 不可用/超时记 `upgrade_tool_error`（非零退出），基线下载失败记 `baseline_download_failed`。该步骤证明 wheel 替换、依赖声明与导入成功，不覆盖旧档迁移；旧档迁移沿用 T05/T11 样本脚本。
+
+对已就绪子集（证据与升级均通过）执行整批依赖求解，复用宿主 `uv.lock` 锁定依赖元数据与合成 `auto-mas-core` wheel，`uv pip compile --only-binary :all:`。完整清单求解通过时子集记 `passed` 并交付 wheel；完整清单明确无解记 `dependency_unresolved`；子集求解无解不连坐其余包，记 `subset_dependency_unresolved`；其余非零退出记 `tool_error`。
 
 版本演进规则：旧 SDK 仍受支持时，切换精确目标的配套包提升插件主版本，旧线在原主版本内继续维护；撤回旧包前，为每条仍受支持的 SDK 线验证替代包。
 

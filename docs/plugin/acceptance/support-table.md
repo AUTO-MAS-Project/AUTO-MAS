@@ -12,11 +12,37 @@
 
 ## B 开发修订（源码宿主 + 实际发行源配套预发布包）
 
-`scripts/plugin_release_acceptance.py --stage candidate`（含证据摘要与 `--upgrade-baseline`）；本次在 `2026-12-17` 用宿主 `dbe0b1ddef6ed349751e9edb154d712f6348a0e3`、Windows x64、SDK `5.10.0b2.dev5`、`https://pypi.org/simple/` 只读运行，全部 26 个包记为「待验收」：17 个没有精确 `auto-mas-core==5.10.0b2.dev5` 的兼容 wheel，1 个尚未发布，8 个有兼容 wheel 但还没有当前宿主提交的 T04 证据摘要（`general-emulator`、`ldplayer`、`mod-avd`、`mumu`、`win-process` 的 `1.0.0b3` 已精确声明 SDK，以及 3 个共享库）。证据与已装基线需各配套仓发布对应制品后补齐。
+`scripts/plugin_release_acceptance.py --stage candidate`（自动选择比候选旧的已装基线做升级实测并导入冒烟）；本次在 `2026-12-18` 用宿主 `5c3d6107c80e8704a32d04cd7c6d84b4650a8735`、Windows x64、SDK `5.10.0b2.dev5`、`https://pypi.org/simple/` 只读运行，逐包记录如下（由 `--markdown` 生成）：26 个包均「待验收」，其中 17 个没有精确 `auto-mas-core==5.10.0b2.dev5` 的兼容 wheel，1 个尚未发布，8 个有兼容 wheel 且升级实测通过、但缺当前宿主提交的严格 T04 证据。第三方样本位见下表末尾，尚无实测记录。
 
-| 宿主提交 | 平台 | 实际 SDK | 插件名 | wheel 版本 | SHA-256 | 证据摘要 | 升级实测 | 结果 |
+| 宿主提交 | 平台 | 实际 SDK | 插件名 | wheel 版本 | SHA-256 | 证据 | 升级 | 结果与原因 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `dbe0b1dde` | Windows x64 | `5.10.0b2.dev5` | 全部受维护包 | - | - | 待补 T04 证据 | 待补已装基线 | 待验收 |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | baah_adapter | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | bettergi_adapter | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | general_emulator_adapter | 1.0.0b3 | 169e5c88d0c9d5fa10f26321503e2a458034de688257a6fc7d0254cea60611bd | missing | passed | pending / awaiting_evidence |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | hsr_adapter | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | hsr_m7a | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | hsr_sra | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | ldplayer_adapter | 1.0.0b3 | 11b9c6cf1ee716bc294c2ea708d441c056017d9547e1b8292f1f43a7a523e6e9 | missing | passed | pending / awaiting_evidence |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | m9a_adapter | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | maa_adapter | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | maaend_adapter | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | maafw_adapter | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | maafw_agent_env | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | maafw_project_update | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | maafw_runner | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | mod_avd_adapter | 1.0.0b4 | 6501186f47e560282f0a157421be115c667929aef8c49b762b54567c1417e051 | missing | passed | pending / awaiting_evidence |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | mss_adapter | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | mumu_adapter | 1.0.0b3 | 622ff5e4d57b598d1a82555fac56b2876e1e41ed64a03e8b6729cdaa631aaae8 | missing | passed | pending / awaiting_evidence |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | oknte_adapter | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | okww_adapter | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | src_adapter | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | whimbox_adapter | - | - | not_run | not_run | pending / no_sdk_compatible_wheel |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | win_process_adapter | 1.0.0b3 | dd2053ed8d2d20e55e2b49f17aefdb068474c63705a1550bdb0b5cb2cb7cfa60 | missing | passed | pending / awaiting_evidence |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | zzzod_adapter | - | - | not_run | not_run | pending / not_published |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | auto-mas-maafw-adapter-kit | 0.3.1 | 4557fee0f32df65ee111446388a8a3c45eccae54fbfd4a49463a94e42993e4a7 | missing | not_applicable | pending / awaiting_evidence |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | auto-mas-maafw-interface | 0.3.1 | 8ae2724a2ac700f0b258205444cca596e022d5b316355e5bf5efb7f99ab26e1b | missing | not_applicable | pending / awaiting_evidence |
+| `5c3d6107c8` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | auto-mas-maafw-native | 0.3.0 | 44a91f81369efea9265ad690320cab377e5e22b37654c34aa791ab404f0b42be | missing | not_applicable | pending / awaiting_evidence |
+| 待验收 | - | - | 第三方插件样本 | - | - | - | - | 待验收：以 `--package <发行名>` 验收，须声明 `auto-mas-plugin` 与 `auto-mas-id` 并精确依赖目标 SDK |
 
 ## C 准备发版
 
