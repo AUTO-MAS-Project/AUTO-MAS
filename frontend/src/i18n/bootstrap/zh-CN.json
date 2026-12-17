@@ -137,7 +137,7 @@
       "doctorEmpty": "没有检查到任何项目",
       "doctorFailed": "检查运行环境失败：{error}",
       "doctorRunning": "正在检查运行环境...",
-      "exportLogsHint": "仍然无法解决？可将 debug 文件夹打包为 ZIP，发到 QQ 群帮助排查。",
+      "exportLogsHint": "仍然无法解决？请用下方按钮导出脱敏日志，再发到 QQ 群帮助排查。",
       "internalErrorNotice": "这是程序内部的问题，重试也不会有帮助，请带上日志反馈给开发者",
       "joinGroup": "加群寻求帮助",
       "openLogFailed": "打开日志失败：{error}",

@@ -1,3 +1,3 @@
-project: tools
+project: settings
 beta-only: true
-桌面分身支持将主程序、运行环境及分身的原始日志一并导出
+在设置中一并导出桌面分身和 Runtime 的脱敏诊断日志

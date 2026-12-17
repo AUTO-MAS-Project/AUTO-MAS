@@ -137,7 +137,7 @@
       "doctorEmpty": "沒有檢查到任何專案",
       "doctorFailed": "檢查執行環境失敗：{error}",
       "doctorRunning": "正在檢查執行環境...",
-      "exportLogsHint": "仍然無法解決？可將 debug 資料夾打包為 ZIP，發到 QQ 群幫助排查。",
+      "exportLogsHint": "仍然無法解決？請用下方按鈕匯出去除敏感資料的日誌，再傳到 QQ 群協助排查。",
       "internalErrorNotice": "這是程式內部的問題，重試也不會有幫助，請帶上日誌反饋給開發者",
       "joinGroup": "加群尋求幫助",
       "openLogFailed": "開啟日誌失敗：{error}",

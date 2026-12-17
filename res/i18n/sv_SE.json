@@ -2114,7 +2114,7 @@
   "core.setting.advanced.exportAction": "Exportera",
   "core.setting.advanced.exportBackup": "Exportera en data backup",
   "core.setting.advanced.exportLog": "Exportera ett loggarkiv",
-  "core.setting.advanced.exportLogDesc": "Inkluderar körtidsloggar och kraschregister - bifoga det när du rapporterar ett problem",
+  "core.setting.advanced.exportLogDesc": "Innehåller maskerade loggar från appen, skrivbordssessionen och Runtime. Granska dem innan du delar.",
   "core.setting.advanced.openDevTools": "Öppna utvecklarverktygen",
   "core.setting.advanced.runtimeDebugSection": "Runtime och debugging",
   "core.setting.basic.appearance": "Utseende och språk",

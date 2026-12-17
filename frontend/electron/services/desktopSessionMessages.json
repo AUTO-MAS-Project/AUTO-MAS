@@ -166,13 +166,13 @@
       "host_exited": "桌面分身预览进程已退出。",
       "environment_changed": "环境已变化，请重新检测后启动。",
       "environment_repair_cancelled": "已取消环境修复。",
-      "environment_repair_failed": "环境修复失败，请导出分身日志并联系开发者。",
-      "environment_restore_failed": "无法确认原设置已恢复，请导出分身日志并联系开发者。",
+      "environment_repair_failed": "环境修复失败，请在设置中导出日志并联系开发者。",
+      "environment_restore_failed": "无法确认原设置已恢复，请在设置中导出日志并联系开发者。",
       "account_locked": "Windows 账户已锁定，请先解锁账户。可查看 Windows 安全日志中的事件 4625。",
       "rdp_authentication_failed": "远程桌面认证失败，请检查凭据窗口和 Windows 安全日志中的事件 4625。",
       "rdp_connection_failed": "远程桌面连接失败，请检查凭据窗口和 Windows 安全日志中的事件 4625。",
       "rdp_home_compatibility": "当前 Windows 家庭版可能存在子会话兼容性限制。请先检查凭据窗口和 Windows 安全日志中的事件 4625。如果没有认证失败，可考虑手动升级到专业版。",
-      "environment_recheck_failed": "修复后仍有检测项未通过。已尝试恢复原设置，请导出分身日志并联系开发者。"
+      "environment_recheck_failed": "修复后仍有检测项未通过。已尝试恢复原设置，请在设置中导出日志并联系开发者。"
     },
     "diagnostics": {
       "windows": "仅支持 Windows 10 1809 及以上或 Windows 11 客户端。",
@@ -232,9 +232,6 @@
     "accountSection": "Windows 账号与密码",
     "compatibilitySection": "Windows 家庭版兼容性",
     "tryRepair": "尝试修复环境",
-    "exportLogs": "导出分身日志",
-    "exportRawLogsWarning": "将原样打包 AUTO-MAS 的日志到本地，不会上传。日志可能包含个人信息，请在分享前检查。",
-    "exportLogsFailed": "无法导出分身日志。",
     "authenticationDetail": "Windows 安全事件 4625 · {time} · 状态 {status} / {substatus}",
     "reasons": {
       "unsupported_config": "当前托管配置不支持桌面分身。",
@@ -411,13 +408,13 @@
       "host_exited": "The desktop session preview process exited.",
       "environment_changed": "The environment changed. Check it again before starting.",
       "environment_repair_cancelled": "Environment repair was cancelled.",
-      "environment_repair_failed": "Environment repair failed. Export the desktop session logs and contact the developers.",
-      "environment_restore_failed": "Restoration could not be confirmed. Export the desktop session logs and contact the developers.",
+      "environment_repair_failed": "Environment repair failed. Export logs from Settings and contact the developers.",
+      "environment_restore_failed": "Restoration could not be confirmed. Export logs from Settings and contact the developers.",
       "account_locked": "The Windows account is locked. Unlock it first. See event 4625 in the Windows Security log.",
       "rdp_authentication_failed": "Remote Desktop authentication failed. Check the credentials window and event 4625 in the Windows Security log.",
       "rdp_connection_failed": "The Remote Desktop connection failed. Check the credentials window and event 4625 in the Windows Security log.",
       "rdp_home_compatibility": "This Windows Home edition may have child session compatibility limitations. Check the credentials window and event 4625 in the Windows Security log first. If authentication was successful, consider manually upgrading to Pro.",
-      "environment_recheck_failed": "Some checks still failed after repair. Restoration was attempted. Export the desktop session logs and contact the developers."
+      "environment_recheck_failed": "Some checks still failed after repair. Restoration was attempted. Export logs from Settings and contact the developers."
     },
     "diagnostics": {
       "windows": "Requires Windows 10 version 1809 or later, or Windows 11.",
@@ -477,9 +474,6 @@
     "accountSection": "Windows account and password",
     "compatibilitySection": "Windows Home compatibility",
     "tryRepair": "Try to repair environment",
-    "exportLogs": "Export desktop session logs",
-    "exportRawLogsWarning": "This saves the original AUTO-MAS logs locally without uploading them. Logs may contain personal information. Review them before sharing.",
-    "exportLogsFailed": "Could not export desktop session logs.",
     "authenticationDetail": "Windows Security event 4625 · {time} · Status {status} / {substatus}",
     "reasons": {
       "unsupported_config": "This script configuration does not support Desktop Session.",
@@ -656,13 +650,13 @@
       "host_exited": "セッションのプレビュープロセスが終了しました。",
       "environment_changed": "環境が変わりました。再チェックしてから起動してください。",
       "environment_repair_cancelled": "環境の修復をキャンセルしました。",
-      "environment_repair_failed": "環境の修復に失敗しました。ログをエクスポートして開発者に連絡してください。",
-      "environment_restore_failed": "元の設定への復元を確認できませんでした。ログをエクスポートして開発者に連絡してください。",
+      "environment_repair_failed": "環境の修復に失敗しました。設定からログをエクスポートして開発者に連絡してください。",
+      "environment_restore_failed": "元の設定への復元を確認できませんでした。設定からログをエクスポートして開発者に連絡してください。",
       "account_locked": "Windows アカウントがロックされています。先にロックを解除してください。Windows セキュリティログのイベント 4625 を確認できます。",
       "rdp_authentication_failed": "リモートデスクトップ認証に失敗しました。資格情報のウィンドウと Windows セキュリティログのイベント 4625 を確認してください。",
       "rdp_connection_failed": "リモートデスクトップ接続に失敗しました。資格情報のウィンドウと Windows セキュリティログのイベント 4625 を確認してください。",
       "rdp_home_compatibility": "Windows Home では子セッションの互換性に制限がある場合があります。先に資格情報のウィンドウと Windows セキュリティログのイベント 4625 を確認してください。認証の問題がなければ、Pro への手動アップグレードを検討してください。",
-      "environment_recheck_failed": "修復後もチェックに失敗しました。元の設定への復元を試みました。ログをエクスポートして開発者に連絡してください。"
+      "environment_recheck_failed": "修復後もチェックに失敗しました。元の設定への復元を試みました。設定からログをエクスポートして開発者に連絡してください。"
     },
     "diagnostics": {
       "windows": "Windows 10 バージョン 1809 以降または Windows 11 が必要です。",
@@ -722,9 +716,6 @@
     "accountSection": "Windows アカウントとパスワード",
     "compatibilitySection": "Windows Home の互換性",
     "tryRepair": "環境の修復を試みる",
-    "exportLogs": "デスクトップ分身ログをエクスポート",
-    "exportRawLogsWarning": "AUTO-MAS の元のログをローカルに保存します。アップロードは行いません。個人情報が含まれることがあるため、共有前にご確認ください。",
-    "exportLogsFailed": "ログをエクスポートできませんでした。",
     "authenticationDetail": "Windows セキュリティイベント 4625 · {time} · 状態 {status} / {substatus}",
     "reasons": {
       "unsupported_config": "現在のスクリプト設定ではデスクトップ分身を使用できません。",
@@ -901,13 +892,13 @@
       "host_exited": "桌面分身預覽程序已退出。",
       "environment_changed": "環境已變化，請重新檢測後啟動。",
       "environment_repair_cancelled": "已取消環境修復。",
-      "environment_repair_failed": "環境修復失敗，請匯出分身日誌並聯系開發者。",
-      "environment_restore_failed": "無法確認原設定已恢復，請匯出分身日誌並聯系開發者。",
+      "environment_repair_failed": "環境修復失敗，請在設定中匯出日誌並聯絡開發者。",
+      "environment_restore_failed": "無法確認原設定已恢復，請在設定中匯出日誌並聯絡開發者。",
       "account_locked": "Windows 賬戶已鎖定，請先解鎖賬戶。可檢視 Windows 安全日誌中的事件 4625。",
       "rdp_authentication_failed": "遠端桌面認證失敗，請檢查憑據視窗和 Windows 安全日誌中的事件 4625。",
       "rdp_connection_failed": "遠端桌面連線失敗，請檢查憑據視窗和 Windows 安全日誌中的事件 4625。",
       "rdp_home_compatibility": "當前 Windows 家庭版可能存在子會話相容性限制。請先檢查憑據視窗和 Windows 安全日誌中的事件 4625。如果沒有認證失敗，可考慮手動升級到專業版。",
-      "environment_recheck_failed": "修復後仍有檢測項未透過。已嘗試恢復原設定，請匯出分身日誌並聯系開發者。"
+      "environment_recheck_failed": "修復後仍有檢測項未透過。已嘗試恢復原設定，請在設定中匯出日誌並聯絡開發者。"
     },
     "diagnostics": {
       "windows": "僅支援 Windows 10 1809 及以上或 Windows 11 客戶端。",
@@ -967,9 +958,6 @@
     "accountSection": "Windows 賬號與密碼",
     "compatibilitySection": "Windows 家庭版相容性",
     "tryRepair": "嘗試修復環境",
-    "exportLogs": "匯出分身日誌",
-    "exportRawLogsWarning": "將原樣打包 AUTO-MAS 的日誌到本機，不會上傳。日誌可能包含個人資料，請在分享前檢查。",
-    "exportLogsFailed": "無法匯出分身日誌。",
     "authenticationDetail": "Windows 安全事件 4625 · {time} · 狀態 {status} / {substatus}",
     "reasons": {
       "unsupported_config": "當前託管配置不支援桌面分身。",
@@ -1146,13 +1134,13 @@
       "host_exited": "Der Desktop-Sitzungsvorschau-Prozess wurde beendet.",
       "environment_changed": "Die Umgebung änderte sich. Überprüfen Sie es noch einmal vor dem Start.",
       "environment_repair_cancelled": "Die Umweltreparatur wurde abgesagt.",
-      "environment_repair_failed": "Umweltreparatur fehlgeschlagen. Exportieren Sie die Desktop-Sitzung Protokolle und kontaktieren Sie die Entwickler.",
-      "environment_restore_failed": "Wiederherstellung konnte nicht bestätigt werden. Exportieren Sie die Desktop-Sitzungsprotokolle und kontaktieren Sie die Entwickler.",
+      "environment_repair_failed": "Umweltreparatur fehlgeschlagen. Exportieren Sie die Protokolle in den Einstellungen und kontaktieren Sie die Entwickler.",
+      "environment_restore_failed": "Wiederherstellung konnte nicht bestätigt werden. Exportieren Sie die Protokolle in den Einstellungen und kontaktieren Sie die Entwickler.",
       "account_locked": "Das Windows-Konto ist gesperrt. Entsperren Sie es zuerst. Siehe Ereignis 4625 im Windows-Sicherheitsprotokoll.",
       "rdp_authentication_failed": "Die Remote-Desktop-Authentifizierung ist fehlgeschlagen. Überprüfen Sie das Anmeldedatenfenster und Ereignis 4625 im Windows-Sicherheitsprotokoll.",
       "rdp_connection_failed": "Die Remote-Desktop-Verbindung ist fehlgeschlagen. Überprüfen Sie das Anmeldeinformationenfenster und Ereignis 4625 im Windows-Sicherheitsprotokoll.",
       "rdp_home_compatibility": "Diese Windows Home Edition kann Einschränkungen für die Kompatibilität von Kindersitzungen haben. Überprüfen Sie zuerst das Anmeldeinformationen-Fenster und Ereignis 4625 im Windows Security Protokoll. Wenn die Authentifizierung erfolgreich war, sollten Sie ein manuelles Upgrade auf Pro erwägen.",
-      "environment_recheck_failed": "Einige Kontrollen nach der Reparatur noch fehlgeschlagen. Wiederherstellung wurde versucht. Exportieren Sie die Desktop-Sitzungsprotokolle und kontaktieren Sie die Entwickler."
+      "environment_recheck_failed": "Einige Kontrollen nach der Reparatur noch fehlgeschlagen. Wiederherstellung wurde versucht. Exportieren Sie die Protokolle in den Einstellungen und kontaktieren Sie die Entwickler."
     },
     "diagnostics": {
       "windows": "Benötigt Windows 10 Version 1809 oder höher, oder Windows 11.",
@@ -1212,9 +1200,6 @@
     "accountSection": "Windows-Konto und Passwort",
     "compatibilitySection": "Windows Home Kompatibilität",
     "tryRepair": "Versuchen Sie, Umgebung zu reparieren",
-    "exportLogs": "Desktop-Sitzungsprotokolle exportieren",
-    "exportRawLogsWarning": "Die Originalprotokolle von AUTO-MAS werden lokal gespeichert und nicht hochgeladen. Sie können personenbezogene Daten enthalten. Prüfe sie vor dem Teilen.",
-    "exportLogsFailed": "Desktop-Sitzungsprotokolle können nicht exportiert werden.",
     "authenticationDetail": "Windows-Sicherheitsereignis 4625 · {time} · Status {status} / {substatus}",
     "reasons": {
       "unsupported_config": "Diese Skript-Konfiguration unterstützt keine Desktop-Sitzung.",
@@ -1391,13 +1376,13 @@
       "host_exited": "Desktop session förhandsgranskningsprocessen avslutades.",
       "environment_changed": "Miljön förändrades. Kontrollera det igen innan du börjar.",
       "environment_repair_cancelled": "Miljöreparation avbröts.",
-      "environment_repair_failed": "Miljöreparation misslyckades. Exportera skrivbordssessionens loggar och kontakta utvecklarna.",
-      "environment_restore_failed": "Återställning kunde inte bekräftas. Exportera skrivbordet session loggar och kontakta utvecklarna.",
+      "environment_repair_failed": "Miljöreparation misslyckades. Exportera loggarna i Inställningar och kontakta utvecklarna.",
+      "environment_restore_failed": "Återställning kunde inte bekräftas. Exportera loggarna i Inställningar och kontakta utvecklarna.",
       "account_locked": "Windows-kontot är låst. Lås upp det först. Se händelse 4625 i Windows Security-loggen.",
       "rdp_authentication_failed": "Fjärrskrivbordsautentisering misslyckades. Kontrollera referensfönstret och händelse 4625 i Windows Security-loggen.",
       "rdp_connection_failed": "Fjärrskrivbordsanslutningen misslyckades. Kontrollera referensfönstret och händelse 4625 i Windows Security-loggen.",
       "rdp_home_compatibility": "Den här Windows Home-utgåvan kan ha begränsningar för kompatibilitet med barnsessioner. Kontrollera referensfönstret och händelse 4625 i Windows Security-loggen först. Om autentiseringen var framgångsrik, överväga manuellt uppgradering till Pro.",
-      "environment_recheck_failed": "Vissa kontroller misslyckades fortfarande efter reparation. Återställning försökte. Exportera skrivbordssessionens loggar och kontakta utvecklarna."
+      "environment_recheck_failed": "Vissa kontroller misslyckades fortfarande efter reparation. Återställning försökte. Exportera loggarna i Inställningar och kontakta utvecklarna."
     },
     "diagnostics": {
       "windows": "Kräver Windows 10 version 1809 eller senare, eller Windows 11.",
@@ -1457,9 +1442,6 @@
     "accountSection": "Windows-konto och lösenord",
     "compatibilitySection": "Windows Home Kompatibilitet",
     "tryRepair": "Försök att reparera miljön",
-    "exportLogs": "Exportera skrivbordssessionens loggar",
-    "exportRawLogsWarning": "AUTO-MAS ursprungliga loggar sparas lokalt och laddas inte upp. De kan innehålla personuppgifter. Granska dem innan du delar dem.",
-    "exportLogsFailed": "Det gick inte att exportera skrivbordssessionens loggar.",
     "authenticationDetail": "Windows Security händelse 4625 · {time} · Status {status} / {substatus}",
     "reasons": {
       "unsupported_config": "Denna skriptkonfiguration stöder inte Desktop Session.",
