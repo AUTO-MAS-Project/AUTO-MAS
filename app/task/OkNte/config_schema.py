@@ -1157,6 +1157,18 @@ TASK_INDEX_MAP: dict[str, int] = {
     "CinemaDateTask.json": 19,
 }
 
+# 所有已知 OK-NTE 内置配置文件名（casefold 键），含面板外内置任务与旧版日常文件，
+# 用于将独立第三方插件 JSON 与内置配置文件区分开。
+KNOWN_BUILTIN_CONFIG_FILES: frozenset[str] = frozenset(
+    name.casefold()
+    for name in (
+        *CONFIG_DISPLAY_NAMES,
+        *TASK_INDEX_MAP,
+        *(filename for files in CONFIG_GROUPS.values() for filename in files),
+        LEGACY_DAILY_TASK_FILE,
+    )
+)
+
 
 # ─── JSON 字段自动发现 ────────────────────────────────────────────────────
 

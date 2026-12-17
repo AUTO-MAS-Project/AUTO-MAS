@@ -18,6 +18,7 @@
 import ast
 import asyncio
 import json
+import os
 import re
 import shutil
 import time
@@ -76,6 +77,7 @@ from . import push_log as _push_log
 from .config_schema import (
     DAILY_ROUTINE_CONFIGS_FILE,
     DAILY_ROUTINE_TASK_FILE,
+    KNOWN_BUILTIN_CONFIG_FILES,
     LEGACY_DAILY_TASK_FILE,
     _read_json_object,
     append_missing_plugin_routine_items,
@@ -98,8 +100,10 @@ from .tools.launcher_start import (
     launcher_process_paths,
 )
 from .tools.native_config import (
+    _is_hidden_entry,
     backfill_missing_plugin_configs,
     copy_safe_native_config_dir,
+    list_safe_native_json_files,
     publish_staged_config,
     resolve_native_baseline_dir,
     stage_config,
@@ -1026,6 +1030,51 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 tmp = target.with_suffix(".json.tmp")
                 shutil.copyfile(update_files.native_path(src, force=True), tmp)
                 tmp.replace(target)
+
+            # 将 GUI 保存到 QuickConfig 的独立第三方插件 JSON（经安全过滤且排除所有已知内置配置）
+            # 原样覆写到暂存目录，避免下轮托管仍读旧值并在任务结束后把旧值回写覆盖 QuickConfig。
+            plugin_files = {
+                key: src
+                for key, src in list_safe_native_json_files(source, strict=True).items()
+                if key not in KNOWN_BUILTIN_CONFIG_FILES
+            }
+            if plugin_files:
+                staged_entries_by_key: dict[str, list[str]] = {}
+                blocked_staged_keys: dict[str, str] = {}
+                with os.scandir(
+                    update_files.native_path(staged_path, force=True)
+                ) as entries:
+                    for entry in entries:
+                        entry_key = entry.name.casefold()
+                        if _is_hidden_entry(entry) or not entry.is_file(
+                            follow_symlinks=False
+                        ):
+                            blocked_staged_keys.setdefault(entry_key, entry.name)
+                            continue
+                        staged_entries_by_key.setdefault(entry_key, []).append(
+                            entry.name
+                        )
+                for key, src in plugin_files.items():
+                    if key in blocked_staged_keys:
+                        raise ValueError(
+                            f"暂存目录存在不可覆写的同名隐藏或非普通文件: {blocked_staged_keys[key]}"
+                        )
+                    matched = staged_entries_by_key.get(key)
+                    if matched and len(matched) > 1:
+                        names = ", ".join(sorted(matched))
+                        raise ValueError(f"暂存目录存在大小写冲突配置文件: {names}")
+                    target_name = matched[0] if matched else src.name
+                    target = Path(
+                        update_files.native_path(staged_path / target_name, force=True)
+                    )
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+                    try:
+                        shutil.copyfile(update_files.native_path(src, force=True), tmp)
+                        tmp.replace(target)
+                    finally:
+                        if tmp.exists():
+                            tmp.unlink()
         else:
             src = source / staged_path.name
             target = Path(update_files.native_path(staged_path, force=True))

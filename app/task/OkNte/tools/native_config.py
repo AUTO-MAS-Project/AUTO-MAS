@@ -46,13 +46,22 @@ def _is_hidden_entry(entry: os.DirEntry[str]) -> bool:
     return False
 
 
-def collect_safe_native_json_names(directory: Path) -> frozenset[str]:
-    """收集目录中可安全参与补齐/合并的顶层普通 .json 文件名（casefold 键，跳过隐藏、符号链接与大小写冲突）。"""
+def list_safe_native_json_files(
+    directory: Path, *, strict: bool = False
+) -> dict[str, Path]:
+    """收集目录中可安全参与补齐/覆写的顶层普通 .json 文件（按 casefold 键去重，跳过隐藏、符号链接、框架文件与大小写冲突）。
+
+    ``strict=True`` 时，目录不安全或扫描触发 ``OSError`` 会直接抛出，避免把读取失败误判为无插件文件。
+    """
     if _is_unsafe_path(directory):
-        return frozenset()
+        if strict:
+            raise ValueError(f"OK-NTE 配置目录不安全: {directory}")
+        return {}
     native_dir = update_files.native_path(directory, force=True)
     if not os.path.isdir(native_dir):
-        return frozenset()
+        if strict:
+            raise FileNotFoundError(f"OK-NTE 配置目录不存在: {directory}")
+        return {}
     grouped: dict[str, list[os.DirEntry[str]]] = {}
     try:
         with os.scandir(native_dir) as entries:
@@ -68,8 +77,23 @@ def collect_safe_native_json_names(directory: Path) -> frozenset[str]:
                     continue
                 grouped.setdefault(key, []).append(entry)
     except OSError:
-        return frozenset()
-    return frozenset(key for key, items in grouped.items() if len(items) == 1)
+        if strict:
+            raise
+        return {}
+    result: dict[str, Path] = {}
+    for key in sorted(grouped):
+        items = grouped[key]
+        if len(items) == 1:
+            result[key] = directory / items[0].name
+        else:
+            names = ", ".join(sorted(item.name for item in items))
+            logger.warning(f"跳过 OK-NTE 仅大小写冲突配置文件: {names}")
+    return result
+
+
+def collect_safe_native_json_names(directory: Path) -> frozenset[str]:
+    """收集目录中可安全参与补齐/合并的顶层普通 .json 文件名（casefold 键，跳过隐藏、符号链接与大小写冲突）。"""
+    return frozenset(list_safe_native_json_files(directory))
 
 
 def record_snapshot_safe_names(

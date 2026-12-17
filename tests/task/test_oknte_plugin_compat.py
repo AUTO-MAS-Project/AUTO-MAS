@@ -1,4 +1,5 @@
 import json
+import os
 import uuid
 from unittest.mock import AsyncMock
 
@@ -1028,3 +1029,226 @@ async def test_api_save_and_staged_runtime_reject_null_routine_items_without_mut
     await task.prepare()
     with pytest.raises(ValueError, match="Routine Items 必须是列表"):
         task._apply_oknte_quick_config(staged_corrupt, native_baseline=live)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["native", "shared"])
+async def test_gui_saved_plugin_json_in_quick_config_survives_proxy_and_writeback(
+    tmp_path, monkeypatch, mode
+):
+    mas_root = tmp_path / "mas"
+    mas_root.mkdir()
+    monkeypatch.chdir(mas_root)
+
+    script_root = tmp_path / "oknte"
+    script_root.mkdir()
+    launcher = script_root / "ok-nte.exe"
+    launcher.touch()
+    log = script_root / "runtime.log"
+    log.touch()
+    live = script_root / "configs"
+    _write_json(live / "Basic Options.json", {"v": "base"})
+    _write_json(live / "CityDeliveryTask.json", {"路线": "旧路线"})
+    _write_json(live / "ok-script.json", {"framework": "native_old"})
+    _write_json(
+        live / DAILY_ROUTINE_TASK_FILE,
+        {
+            "Routine Items": [
+                {"id": "daily_anomaly", "enabled": True},
+                {"id": "city_delivery", "enabled": True},
+            ]
+        },
+    )
+
+    script_id = str(uuid.uuid4())
+    uid = uuid.uuid4()
+    if mode == "shared":
+        shared_dir = mas_config_dir(script_id, "Default")
+        _write_json(shared_dir / "Basic Options.json", {"v": "shared"})
+        _write_json(shared_dir / "CityDeliveryTask.json", {"路线": "共享旧路线"})
+
+    config = await activate_config(
+        OkNteConfig(
+            Info={"RootPath": script_root},
+            Script={"ScriptPath": launcher, "ConfigPath": live, "LogPath": log},
+        )
+    )
+    account = await activate_config(
+        OkNteUserConfig(
+            Info={"Mode": mode, "IfQuickConfig": True},
+            Task={"TaskIndex": "2"},
+        )
+    )
+
+    monkeypatch.setattr(process, "kill_process", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        OkNteProcessManager, "confirm_stopped", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        "app.task.OkNte.ScriptConfig.archive_mas_runtime_backup", lambda *_: None
+    )
+    monkeypatch.setattr(
+        "app.task.OkNte.AutoProxy.archive_mas_runtime_backup", lambda *_: None
+    )
+
+    # 1. GUI 会话加载配置后，用户在 OK-NTE 窗口修改独立插件 JSON（含自定义原始格式字节）并保存回 QuickConfig，
+    #    同时 QuickConfig 里留有一份旧的面板外内置文件 AutoLoginTask.json
+    _root_gui, script_gui, _ = await create_runtime_tree(
+        script_id=script_id, user_id=str(uid)
+    )
+    gui_task = ScriptConfigTask(script_gui, config, {uid: account}, None)
+    await gui_task.set_oknte()
+    gui_task._gui_started = True
+    raw_plugin_bytes = b'{\n    "route": "GUI-new",\n    "keep_raw_format": true\n}\n'
+    (live / "CityDeliveryTask.json").write_bytes(raw_plugin_bytes)
+    _write_json(live / "AutoLoginTask.json", {"account": "stale_quick_builtin"})
+    _write_json(live / "ok-script.json", {"framework": "gui_stale"})
+    _write_json(live / ".hidden.json", {"secret": "gui_hidden"})
+    await gui_task.final_task()
+
+    qdir = quick_config_dir(script_id, str(uid))
+    assert (qdir / "CityDeliveryTask.json").read_bytes() == raw_plugin_bytes
+
+    # 2. 模拟任务前原生/共享基底仍为旧插件值（含小写变体名）且更新了内置 AutoLoginTask.json：
+    #    下轮托管应原样读到 GUI 新插件字节，不让 Quick 中旧内置 AutoLoginTask.json 盖掉新基底，
+    #    不覆写原生 ok-script.json / .hidden.json，且回写后 QuickConfig 仍保持原字节。
+    temp_snapshot = mas_root / "data" / script_id / "Temp"
+    _write_json(temp_snapshot / "Basic Options.json", {"v": "base"})
+    _write_json(temp_snapshot / "citydeliverytask.json", {"route": "native_old"})
+    _write_json(temp_snapshot / "AutoLoginTask.json", {"account": "fresh_base_builtin"})
+    _write_json(temp_snapshot / "ok-script.json", {"framework": "native_fresh"})
+    _write_json(
+        temp_snapshot / DAILY_ROUTINE_TASK_FILE,
+        {
+            "Routine Items": [
+                {"id": "daily_anomaly", "enabled": True},
+                {"id": "city_delivery", "enabled": True},
+            ]
+        },
+    )
+    io.write_native_config_snapshot(
+        temp_snapshot,
+        script_id=script_id,
+        original_exists=True,
+        baseline=io.dir_fingerprint(temp_snapshot),
+    )
+    if mode == "shared":
+        shared_dir = mas_config_dir(script_id, "Default")
+        _write_json(
+            shared_dir / "AutoLoginTask.json", {"account": "fresh_base_builtin"}
+        )
+
+    _root_run, script_run, _ = await create_runtime_tree(
+        script_id=script_id, user_id=str(uid)
+    )
+    proxy_task = AutoProxyTask(script_run, config, {uid: account}, None)
+    assert await proxy_task.check() == "Pass"
+    await proxy_task.prepare()
+    await proxy_task.set_oknte()
+
+    assert (live / "CityDeliveryTask.json").read_bytes() == raw_plugin_bytes
+    assert json.loads((live / "AutoLoginTask.json").read_text(encoding="utf-8")) == {
+        "account": "fresh_base_builtin"
+    }
+    if mode == "native":
+        assert json.loads((live / "ok-script.json").read_text(encoding="utf-8")) == {
+            "framework": "native_fresh"
+        }
+    assert not (live / ".hidden.json").exists()
+
+    await proxy_task.update_config()
+    assert (qdir / "CityDeliveryTask.json").read_bytes() == raw_plugin_bytes
+
+
+@pytest.mark.asyncio
+async def test_quick_config_plugin_override_aborts_on_scan_error_without_clobbering(
+    tmp_path, monkeypatch
+):
+    mas_root = tmp_path / "mas"
+    mas_root.mkdir()
+    monkeypatch.chdir(mas_root)
+
+    script_root = tmp_path / "oknte"
+    script_root.mkdir()
+    launcher = script_root / "ok-nte.exe"
+    launcher.touch()
+    log = script_root / "runtime.log"
+    log.touch()
+    live = script_root / "configs"
+    live_plugin_bytes = b'{"route": "live_original"}\n'
+    _write_json(live / "Basic Options.json", {"v": "base"})
+    (live / "CityDeliveryTask.json").write_bytes(live_plugin_bytes)
+    _write_json(
+        live / DAILY_ROUTINE_TASK_FILE,
+        {"Routine Items": [{"id": "daily_anomaly", "enabled": True}]},
+    )
+
+    script_id = str(uuid.uuid4())
+    uid = uuid.uuid4()
+    qdir = quick_config_dir(script_id, str(uid))
+    quick_plugin_bytes = b'{"route": "gui_saved_new"}\n'
+    _write_json(qdir / "Basic Options.json", {"v": "quick"})
+    (qdir / "CityDeliveryTask.json").write_bytes(quick_plugin_bytes)
+    _write_json(
+        qdir / DAILY_ROUTINE_TASK_FILE,
+        {"Routine Items": [{"id": "daily_anomaly", "enabled": True}]},
+    )
+
+    temp_snapshot = mas_root / "data" / script_id / "Temp"
+    _write_json(temp_snapshot / "Basic Options.json", {"v": "base"})
+    (temp_snapshot / "CityDeliveryTask.json").write_bytes(live_plugin_bytes)
+    _write_json(
+        temp_snapshot / DAILY_ROUTINE_TASK_FILE,
+        {"Routine Items": [{"id": "daily_anomaly", "enabled": True}]},
+    )
+    io.write_native_config_snapshot(
+        temp_snapshot,
+        script_id=script_id,
+        original_exists=True,
+        baseline=io.dir_fingerprint(temp_snapshot),
+    )
+
+    config = await activate_config(
+        OkNteConfig(
+            Info={"RootPath": script_root},
+            Script={"ScriptPath": launcher, "ConfigPath": live, "LogPath": log},
+        )
+    )
+    account = await activate_config(
+        OkNteUserConfig(
+            Info={"Mode": "native", "IfQuickConfig": True},
+            Task={"TaskIndex": "2"},
+        )
+    )
+    monkeypatch.setattr(process, "kill_process", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        OkNteProcessManager, "confirm_stopped", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        "app.task.OkNte.AutoProxy.archive_mas_runtime_backup", lambda *_: None
+    )
+
+    _root, script_run, _ = await create_runtime_tree(
+        script_id=script_id, user_id=str(uid)
+    )
+    proxy_task = AutoProxyTask(script_run, config, {uid: account}, None)
+    assert await proxy_task.check() == "Pass"
+    await proxy_task.prepare()
+
+    real_scandir = os.scandir
+    qdir_resolved = str(qdir.resolve()).casefold()
+
+    def failing_scandir(path="."):
+        text = str(path).removeprefix("\\\\?\\").casefold()
+        if text == qdir_resolved:
+            raise OSError("transient scandir failure")
+        return real_scandir(path)
+
+    monkeypatch.setattr(
+        "app.task.OkNte.tools.native_config.os.scandir", failing_scandir
+    )
+    with pytest.raises(OSError, match="transient scandir failure"):
+        await proxy_task.set_oknte()
+
+    assert (live / "CityDeliveryTask.json").read_bytes() == live_plugin_bytes
+    assert (qdir / "CityDeliveryTask.json").read_bytes() == quick_plugin_bytes
