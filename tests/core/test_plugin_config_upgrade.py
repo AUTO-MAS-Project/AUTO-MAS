@@ -15,10 +15,10 @@ from app.core.config.upgrade import (
     backup_legacy_maafw_documents,
     backup_legacy_zzzod_users,
     migrate_account_webhooks,
-    retire_baah_plans,
     prepare_plugin_documents,
     required_adapter_plugins,
     required_host_libraries,
+    retire_baah_plans,
 )
 from app.utils import io as config_io
 
