@@ -351,6 +351,7 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
     from app.config import DualKeyCollection, collection
     from app.core import Config
     from app.core.game_manager import GameManager
+    from app.core.plugin import Plugin
     from app.core.plugin.extensions import GameAdapterRuntime
     from app.models.config import GameDeviceEntry, GameEntry, ScriptEntry
     from app.plugin.base.game import GameControl, GameTypeDecl
@@ -425,6 +426,9 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
 
     plugin = Adapter(record=record)
     monkeypatch.setattr(Config, "GameConfig", games)
+    monkeypatch.setitem(
+        Plugin.game_types, record.uid, GameTypeDecl(Game, Device, Control, search)
+    )
     received = []
 
     async def removed(sender, event):
@@ -450,9 +454,6 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
         assert received == [device_uid]
     finally:
         type(old.devices).disconnect(removed, kind="remove")
-        from app.core.plugin import Plugin
-
-        Plugin.game_types.pop(record.uid, None)
 
 
 @pytest.mark.asyncio

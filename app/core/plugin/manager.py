@@ -1419,11 +1419,11 @@ class _PluginManager:
         was_running = record.info.state == PluginState.ENABLED
         want_enabled = was_running or record.info.enabled
         downs = self._downstream(record)
-        # 临时停用会摘掉实例。只在本次重载内保留旧扩展，以便撤销未恢复的配置登记。
-        extensions = [
+        # 临时停用会摘掉实例。保留本次参与重载的插件，便于清理和报告未恢复的下游。
+        previous_plugins = [
             item._plugin
             for item in self._teardown_tree(record, enabled_only=True)
-            if isinstance(item._plugin, ExtensionPlugin)
+            if item._plugin is not None
         ]
 
         # 先写语境；拆下游时本项仍保持原稳态以便随后 disable
@@ -1431,6 +1431,9 @@ class _PluginManager:
         await record.commit()
         deps: dict[str, Any] = {}
         tear: dict[str, Any] = {}
+        failures: dict[str, str] = {}
+        cleanup_errors: list[str] = []
+        root_error: Exception | None = None
 
         try:
             # ── 拆下游 ──
@@ -1468,7 +1471,7 @@ class _PluginManager:
             cls = loader.load(record)
             record._plugin_cls = cls
             if not was_running:
-                # 故障重试时已撤销旧登记，按新加载的插件启用，不能再替换旧类型。
+                # 故障重试走启用流程，由扩展核对集合中实际保留的登记。
                 record.info.state = PluginState.DISABLED
                 record.info.lifecycle_context = LifecycleContext.IDLE
             # 新类的 requires / wants 写在暂存区；先提交，启用时的上游求解才看得到新版本的依赖。
@@ -1490,6 +1493,7 @@ class _PluginManager:
                 for dep_id, children in tree.items():
                     restored_record = self._record_by_plugin_id(dep_id)
                     if restored_record is None or restored_record._plugin_cls is None:
+                        failures[dep_id] = "插件未加载"
                         continue
                     try:
                         await self.enable(
@@ -1500,6 +1504,7 @@ class _PluginManager:
                         )
                     except Exception as exc:
                         logger.exception(f"重载后恢复下游失败: {dep_id}")
+                        failures[dep_id] = str(exc) or type(exc).__name__
                         restored_record.info.state = PluginState.FAULT_RUNTIME
                         restored_record.info.last_error = str(exc)
                         await restored_record.commit()
@@ -1528,8 +1533,9 @@ class _PluginManager:
                 await Publisher.send(
                     id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
                 )
-            return deps
         except Exception as exc:
+            root_error = exc
+            failures[name] = str(exc) or type(exc).__name__
             await self._fail_branch(
                 record,
                 fault=PluginState.FAULT_RUNTIME,
@@ -1537,17 +1543,32 @@ class _PluginManager:
                 exc=exc,
                 plugin=record._plugin,
             )
-            raise PluginOperationError(str(exc), payload={"name": name}) from exc
         finally:
-            # 恢复失败可能只发生在某个下游分支。仍有实例的插件未经拆卸或已恢复。
-            for previous in reversed(extensions):
-                if previous.record._plugin is None:
+            for previous in reversed(previous_plugins):
+                if previous.record._plugin is not None:
+                    continue
+                owner = previous.plugin_name
+                failures.setdefault(owner, "上游未恢复，已跳过")
+                if isinstance(previous, ExtensionPlugin):
                     try:
                         await previous.system_disable()
-                    except Exception:
-                        logger.exception(
-                            f"重载后清理扩展配置失败: {previous.plugin_name}"
+                    except Exception as exc:
+                        logger.exception(f"重载后清理扩展配置失败: {owner}")
+                        reason = (
+                            "请检查目录权限和文件占用"
+                            if isinstance(exc, OSError)
+                            else type(exc).__name__
                         )
+                        cleanup_errors.append(f"{owner} 配置清理失败：{reason}")
+
+        # 汇总错误不能再进入根插件的失败回滚，否则会拆掉已恢复的分支。
+        if failures:
+            reasons = [f"{owner}：{reason}" for owner, reason in failures.items()]
+            raise PluginOperationError(
+                "重载未全部完成，未恢复的插件：" + "；".join(reasons + cleanup_errors),
+                payload={"name": name, **deps},
+            ) from root_error
+        return deps
 
     async def install(
         self, meta: PluginMeta, *, minimum_version: Version | None = None
