@@ -235,3 +235,22 @@ def test_pr_check_reuses_common_venv_without_creating_worktree_venv(
     assert sub_env is not None
     assert sub_env["UV_PROJECT_ENVIRONMENT"] == str(main_root / ".venv")
     assert not (wt_root / ".venv").exists()
+
+
+def test_ci_checks_cli_handles_cp1252_stdout() -> None:
+    """英文 Windows runner 默认 cp1252 控制台下输出中文标题不得报 UnicodeEncodeError。"""
+    import os
+    import subprocess
+
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "cp1252"
+    env.pop("PYTHONUTF8", None)
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "ci_checks.py"), "list"],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    assert b"BACKEND-TEST" in proc.stdout

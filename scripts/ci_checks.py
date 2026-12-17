@@ -623,8 +623,20 @@ def _execute_check_args(args: argparse.Namespace) -> int:
     return run_gates(gates, dry_run=args.dry_run)
 
 
+def _configure_utf8_stdio() -> None:
+    """在英文 Windows runner（cp1252）等非 UTF-8 控制台下安全输出中文日志。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def check_main(argv: list[str] | None = None) -> int:
     """本地 PR 预检独立入口（供 scripts/pr_check.py 兼容转发）。"""
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="AUTO-MAS 本地 PR 一键预检：读取 .github/ci-checks.toml 按改动路径运行对应 CI 门禁。"
     )
@@ -633,6 +645,7 @@ def check_main(argv: list[str] | None = None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="AUTO-MAS CI 检查真源统一入口（.github/ci-checks.toml）。"
     )
