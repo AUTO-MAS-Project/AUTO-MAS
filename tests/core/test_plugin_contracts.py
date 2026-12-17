@@ -2164,6 +2164,36 @@ class Real:
         write(generated)
 
 
+def test_last_plugin_binding_wins_over_earlier_assignment(tmp_path: Path) -> None:
+    project = tmp_path / "last_binding"
+    package = _write_package(
+        project,
+        "last_binding",
+        """
+class Old:
+    provides_services = {"old.v1.value": "value"}
+
+    def value(self) -> str:
+        return "old"
+
+
+class Current:
+    provides_services = {"current.v1.value": "value"}
+
+    def value(self) -> int:
+        return 1
+
+PLUGIN = Old
+PLUGIN = Current
+""",
+    )
+    provider = scan_package(package)
+    assert provider is not None
+    assert provider.unresolved_export is False
+    assert [service.service for service in provider.services] == ["current.v1.value"]
+    assert provider.services[0].callables == ("def __call__(self) -> int: ...",)
+
+
 def test_unparsable_root_does_not_overwrite_contracts(tmp_path: Path) -> None:
     project = tmp_path / "broken_root"
     package = _write_package(

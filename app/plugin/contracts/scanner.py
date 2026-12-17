@@ -463,28 +463,33 @@ def _exported_plugin(
     bindings: dict[str, dict[str, _Binding]],
 ) -> tuple[bool, _ClassInfo | None]:
     declared = False
+    last: _ClassInfo | None = None
     root_bindings = bindings.get(source.import_name, {})
     for module, _, tree in source.modules:
         if module != source.import_name:
             continue
         for stmt in tree.body:
+            target: ast.expr | None = None
+            value: ast.expr | None = None
             if isinstance(stmt, ast.Assign):
-                for target in stmt.targets:
-                    if isinstance(target, ast.Name) and target.id == "PLUGIN":
-                        declared = True
-                        resolved = _resolve_base(stmt.value, module, classes, bindings)
-                        if resolved is not None:
-                            return True, resolved
-            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-                if stmt.target.id == "PLUGIN" and stmt.value is not None:
-                    declared = True
-                    resolved = _resolve_base(stmt.value, module, classes, bindings)
-                    if resolved is not None:
-                        return True, resolved
+                for candidate in stmt.targets:
+                    if isinstance(candidate, ast.Name) and candidate.id == "PLUGIN":
+                        target = candidate
+                        value = stmt.value
+            elif isinstance(stmt, ast.AnnAssign):
+                if isinstance(stmt.target, ast.Name) and stmt.target.id == "PLUGIN":
+                    target = stmt.target
+                    value = stmt.value
+            if target is None or value is None:
+                continue
+            declared = True
+            # 宿主 import 后读取的是最后一次绑定；多次赋值以最后一条为准。
+            last = _resolve_base(value, module, classes, bindings)
     bound = root_bindings.get("PLUGIN")
     if bound is not None:
-        return True, _binding_class(bound, classes, bindings)
-    return declared, None
+        declared = True
+        last = _binding_class(bound, classes, bindings)
+    return declared, last
 
 
 def _declared_provides(node: ast.ClassDef) -> dict[str, str] | None:
