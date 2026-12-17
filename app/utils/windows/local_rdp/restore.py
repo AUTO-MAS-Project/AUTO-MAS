@@ -762,6 +762,7 @@ def _restore_bundled(
     raw.update(schemaVersion=4, transactionId=str(transaction))
     package = bundled.read_package()
     deployed = bundled.deployed_dll(transaction)
+    recorded_dll_sha256 = raw.get("packageDllSha256")
     recorded_ini_sha256 = raw.get("packageIniSha256")
 
     with system._service(
@@ -790,7 +791,7 @@ def _restore_bundled(
                     winreg.SetValueEx(handle, DLL[1], 0, original[1], original[0])
 
         def restore_registry() -> None:
-            for key, name in sorted(inventory.SETTINGS | set(inventory.POLICY_KEYS)):
+            for key, name in sorted(set(inventory.SETTINGS) | inventory.POLICY_KEYS):
                 original = values[(key, name)]
                 current = system._registry(key, name)
                 target = (
@@ -816,6 +817,8 @@ def _restore_bundled(
 
         def stop() -> None:
             if service_state() != scm.SERVICE_STOPPED:
+                for name in snapshot.service_dependents:
+                    _stop_service(name)
                 scm.ControlService(service, scm.SERVICE_CONTROL_STOP)
                 _wait(service, scm.SERVICE_STOPPED)
 
@@ -828,6 +831,9 @@ def _restore_bundled(
             bundled.cleanup(
                 transaction,
                 package,
+                dll_sha256=recorded_dll_sha256
+                if isinstance(recorded_dll_sha256, str)
+                else None,
                 ini_sha256=recorded_ini_sha256
                 if isinstance(recorded_ini_sha256, str)
                 else None,
@@ -843,7 +849,7 @@ def _restore_bundled(
                         and system._registry(key, name)
                         == (inventory.SETTINGS[(key, name)], winreg.REG_DWORD)
                     )
-                    for key, name in inventory.SETTINGS | set(inventory.POLICY_KEYS)
+                    for key, name in set(inventory.SETTINGS) | inventory.POLICY_KEYS
                 )
             )
 
@@ -889,6 +895,13 @@ def _restore_bundled(
 def _service_running(name: str) -> bool:
     with system._service(scm.SERVICE_QUERY_STATUS, name) as handle:
         return scm.QueryServiceStatus(handle)[1] == scm.SERVICE_RUNNING
+
+
+def _stop_service(name: str) -> None:
+    with system._service(scm.SERVICE_STOP | scm.SERVICE_QUERY_STATUS, name) as handle:
+        if scm.QueryServiceStatus(handle)[1] != scm.SERVICE_STOPPED:
+            scm.ControlService(handle, scm.SERVICE_CONTROL_STOP)
+            _wait(handle, scm.SERVICE_STOPPED)
 
 
 def _start_service(name: str) -> None:

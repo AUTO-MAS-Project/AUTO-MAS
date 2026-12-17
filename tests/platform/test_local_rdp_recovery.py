@@ -195,6 +195,38 @@ def test_bundled_schema_v4_record_is_recoverable_not_invalid(tmp_path):
     assert load_record(work)[2].schemaVersion == 4
 
 
+def test_cleanup_uses_recorded_hashes_when_bundled_build_changed(tmp_path, monkeypatch):
+    from app.utils.windows.local_rdp import bundled
+    from app.utils.windows.local_rdp.recovery import StepBlocked
+
+    root = tmp_path / "wrapper-root"
+    monkeypatch.setattr(bundled, "root_directory", lambda: root)
+    transaction = uuid4()
+    directory = bundled.deployment_directory(transaction)
+    directory.mkdir(parents=True)
+    dll = directory / "rdpwrap.dll"
+    ini = directory / "rdpwrap.ini"
+    dll.write_bytes(b"deployed dll")
+    ini.write_bytes(b"deployed ini")
+    package = bundled.WrapperPackage(
+        directory=tmp_path,
+        dll=tmp_path / "current.dll",
+        ini=tmp_path / "current.ini",
+        dll_sha256="0" * 64,
+        ini_sha256="1" * 64,
+        manifest={},
+    )
+    with pytest.raises(StepBlocked, match="deployment_cleanup_hash_mismatch"):
+        bundled.cleanup(transaction, package)
+    bundled.cleanup(
+        transaction,
+        package,
+        dll_sha256=sha256(dll.read_bytes()).hexdigest(),
+        ini_sha256=sha256(ini.read_bytes()).hexdigest(),
+    )
+    assert not directory.exists()
+
+
 def test_bundled_transaction_snapshot_does_not_require_installed_before():
     from app.utils.windows.local_rdp.snapshot import Snapshot
 
@@ -514,3 +546,116 @@ def test_snapshot_records_installer_scope_and_original_ini(tmp_path, monkeypatch
     assert pending_recovery(root) is None
     with pytest.raises(restore.StepBlocked, match="installer_snapshot_incomplete"):
         restore._read_snapshot({**raw, "installer": None})
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows SCM/注册表适配")
+def test_bundled_recovery_stops_dependents_restores_registry_and_cleans_recorded_files(
+    tmp_path, monkeypatch
+):
+    from app.utils.windows.local_rdp import bundled, restore, snapshot
+
+    scm, winreg = restore.scm, restore.winreg
+    transaction = uuid4()
+    native_dll = tmp_path / "termsrv.dll"
+    native_dll.write_bytes(b"native")
+    wrapper_root = tmp_path / "wrapper-root"
+    deployed_dir = wrapper_root / str(transaction)
+    deployed_dir.mkdir(parents=True)
+    deployed_dll = deployed_dir / "rdpwrap.dll"
+    deployed_ini = deployed_dir / "rdpwrap.ini"
+    deployed_dll.write_bytes(b"deployed dll")
+    deployed_ini.write_bytes(b"deployed ini")
+
+    values = {}
+    for key in snapshot.BASE_REGISTRY:
+        if key == snapshot.DLL:
+            values[key] = (str(native_dll), winreg.REG_EXPAND_SZ)
+        elif key == (snapshot.POLICY, "fDenyTSConnections"):
+            values[key] = None
+        else:
+            values[key] = (1, winreg.REG_DWORD)
+    current = {
+        key: (1, winreg.REG_DWORD)
+        if key == (snapshot.POLICY, "fDenyTSConnections")
+        else value
+        for key, value in values.items()
+    }
+    raw = {
+        "schemaVersion": 4,
+        "kind": "bundled",
+        "transactionId": str(transaction),
+        "state": "recovery_required",
+        "version": ["10.0.0.0"],
+        "registry": [[key[0], key[1], value] for key, value in values.items()],
+        "service_start_type": scm.SERVICE_AUTO_START,
+        "service_state": scm.SERVICE_RUNNING,
+        "service_dependents": ["UmRdpService"],
+        "policySingleSessionPresent": True,
+        "packageDllSha256": sha256(deployed_dll.read_bytes()).hexdigest(),
+        "packageIniSha256": sha256(deployed_ini.read_bytes()).hexdigest(),
+        "recovery": {},
+    }
+    work = tmp_path / (DIRECTORY_PREFIX + str(transaction))
+    work.mkdir()
+    atomic_write(work / "transaction.json", json.dumps(raw).encode())
+    _, loaded, record = load_record(work)
+    package = bundled.WrapperPackage(
+        directory=tmp_path,
+        dll=tmp_path / "new.dll",
+        ini=tmp_path / "new.ini",
+        dll_sha256="0" * 64,
+        ini_sha256="1" * 64,
+        manifest={},
+    )
+    monkeypatch.setattr(bundled, "root_directory", lambda: wrapper_root)
+    monkeypatch.setattr(bundled, "read_package", lambda: package)
+    monkeypatch.setattr(restore, "_require_idle", lambda: None)
+    states = {"TermService": scm.SERVICE_RUNNING, "UmRdpService": scm.SERVICE_RUNNING}
+    events = []
+
+    @contextmanager
+    def opened_service(access, name="TermService"):
+        yield name
+
+    def control(service, code):
+        events.append(("stop", service))
+        states[service] = scm.SERVICE_STOPPED
+
+    def start(service, args=None):
+        events.append(("start", service))
+        states[service] = scm.SERVICE_RUNNING
+
+    monkeypatch.setattr(restore.system, "_service", opened_service)
+    monkeypatch.setattr(scm, "QueryServiceStatus", lambda service: (0, states[service]))
+    monkeypatch.setattr(scm, "ControlService", control)
+    monkeypatch.setattr(scm, "StartService", start)
+
+    @contextmanager
+    def opened_key(root, key, *args):
+        yield key
+
+    def set_value(key, name, reserved, kind, value):
+        current[(key, name)] = (value, kind)
+
+    def delete_value(key, name):
+        if (key, name) not in current:
+            raise FileNotFoundError(name)
+        del current[(key, name)]
+
+    monkeypatch.setattr(winreg, "OpenKey", opened_key)
+    monkeypatch.setattr(winreg, "SetValueEx", set_value)
+    monkeypatch.setattr(winreg, "DeleteValue", delete_value)
+    monkeypatch.setattr(restore.system, "_registry", lambda key, name: current.get((key, name)))
+
+    result = restore._restore_bundled(transaction, tmp_path, work, loaded, record)
+    assert result["state"] == "rolled_back"
+    assert all(step["status"] == "ok" for step in result["recovery"].values())
+    assert not deployed_dir.exists()
+    assert (snapshot.POLICY, "fDenyTSConnections") not in current
+    assert events[:2] == [("stop", "UmRdpService"), ("stop", "TermService")]
+    assert ("start", "TermService") in events
+    assert ("start", "UmRdpService") in events
+    assert states == {
+        "TermService": scm.SERVICE_RUNNING,
+        "UmRdpService": scm.SERVICE_RUNNING,
+    }

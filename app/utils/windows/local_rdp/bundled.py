@@ -410,7 +410,11 @@ def restart_service(work, *, start_after: bool) -> list[str]:
 
 
 def cleanup(
-    transaction: UUID, package: WrapperPackage, *, ini_sha256: str | None = None
+    transaction: UUID,
+    package: WrapperPackage,
+    *,
+    dll_sha256: str | None = None,
+    ini_sha256: str | None = None,
 ) -> None:
     directory = deployment_directory(transaction)
     if not directory.exists():
@@ -418,7 +422,7 @@ def cleanup(
     if directory.is_symlink() or not directory.is_dir():
         raise StepBlocked("deployment_path_invalid")
     for name, expected in (
-        ("rdpwrap.dll", package.dll_sha256),
+        ("rdpwrap.dll", dll_sha256 or package.dll_sha256),
         ("rdpwrap.ini", ini_sha256 or package.ini_sha256),
     ):
         path = directory / name
