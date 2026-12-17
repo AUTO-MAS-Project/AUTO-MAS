@@ -2,7 +2,6 @@ import { readUpdateTargetDependencies } from './appUpdateService'
 import { readBackendDocument } from './backendConfig'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
 import { sha256, type InstalledRelease } from './installedRelease'
 import { OperationFailure } from './operationHandoffService'
 import {
@@ -47,6 +46,8 @@ export function startupSource(config: RuntimeLaunchConfig, operationId: string):
   const staged = join(candidate, 'repo')
   const python = process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'
   if (existsSync(staged)) source.stagedSourceRoot = staged
+  if (!existsSync(source.python) && existsSync(join(previous, 'venv', python)))
+    source.python = join(previous, 'venv', python)
   if (!existsSync(source.repoRoot) && existsSync(join(previous, 'repo')))
     source.repoRoot = join(previous, 'repo')
   if (
@@ -55,8 +56,6 @@ export function startupSource(config: RuntimeLaunchConfig, operationId: string):
     existsSync(join(candidate, 'venv', python))
   )
     source.python = join(candidate, 'venv', python)
-  if (!existsSync(source.python) && existsSync(join(previous, 'venv', python)))
-    source.python = join(previous, 'venv', python)
   return source
 }
 
@@ -79,7 +78,7 @@ async function runSourceCommand(client: RuntimeClient, args: string[], signal?: 
   }
 }
 
-// 空安装目录尚无固定版本 uv。这里只准备求解器，不能传 --tools-for 或触碰候选源码。
+// 空安装目录尚无固定版本 uv。这里只准备求解器，受管解释器由候选命令按目标版本准备。
 export async function ensureReleaseSolver(client: RuntimeClient, signal: AbortSignal) {
   checked(await runSourceCommand(client, ['environment', 'ensure'], signal), 'environment.ensure')
 }
@@ -178,23 +177,60 @@ function pluginPins(wheels: unknown, plugins: readonly ConflictPlugin[]): Pins {
     })
 }
 
+// 只规范对象键和不参与选择顺序的集合，不改变镜像优先级。
+function semanticDigest(value: unknown) {
+  const normalize = (v: unknown, key = ''): unknown => {
+    if (Array.isArray(v)) {
+      const items = v.map(item => normalize(item))
+      return key === 'sources'
+        ? items
+        : items.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+    }
+    if (v && typeof v === 'object')
+      return Object.fromEntries(
+        Object.entries(v)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, x]) => [k, normalize(x, k)])
+      )
+    return v
+  }
+  return digest(normalize(value))
+}
+function inputFingerprint(input: RuntimeSolverInput) {
+  const { stagedSourceDir: _staged, operationId: _id, ...values } = input
+  return semanticDigest(values)
+}
+
 async function confirmChanges(
   op: StartupOperation,
   plugins: readonly ConflictPlugin[],
   resolved: Pins,
+  installed: Record<string, string>,
   signal: AbortSignal,
   confirm: ConfirmPlan,
   prior?: string
 ) {
   const uninstalls = op.userDecisions.confirmedUninstalls
+  const versions = new Map(Object.entries(installed))
+  for (const p of plugins)
+    if (p.installedVersion) versions.set(canonicalPackage(p.packageName), p.installedVersion)
+  const targetPackages = new Set(resolved.map(p => p.packageName))
+  const uninstallPackages = new Set(
+    plugins.filter(p => p.action === 'uninstall').map(p => canonicalPackage(p.packageName))
+  )
   const changes = {
     uninstalls,
-    resolved,
+    resolved: resolved
+      .filter(p => versions.get(p.packageName) !== p.version)
+      .map(p => ({ ...p, installedVersion: versions.get(p.packageName) })),
+    removed: [...versions]
+      .filter(([name]) => !targetPackages.has(name) && !uninstallPackages.has(name))
+      .map(([packageName, version]) => ({ packageName, version })),
     sourceCommit: op.target.targetSourceCommit,
     lockSha256: op.lock!.sha256,
   }
   const { capturedAt: _capturedAt, ...baseline } = op.baseline
-  const plan = digest({
+  const plan = semanticDigest({
     baseline,
     target: op.target,
     plugins,
@@ -267,11 +303,12 @@ export function startupReleasePlan(
   const upgrade =
     kind === 'full_upgrade' || (!!originAppVersion && originAppVersion !== target.appVersion)
   const includePresets = first || !originAppVersion
-  const catalogTarget = { appVersion: target.appVersion, originAppVersion }
+  const catalogTarget =
+    includePresets || upgrade ? { appVersion: target.appVersion, originAppVersion } : undefined
   return { first, upgrade, includePresets, catalogTarget }
 }
 
-// 发行锁只提供目标宿主元数据。本轮仍按最新目录、安装状态和排除集合重解。
+// 随包求解输入只提供目标宿主元数据。本轮仍按最新目录、安装状态和排除集合重解。
 export function releasePreflight(
   config: RuntimeLaunchConfig,
   target: Pick<StartupOperation['target'], 'targetSourceCommit' | 'appVersion' | 'sdkVersion'>
@@ -299,7 +336,7 @@ export function releasePreflight(
   )
   const source: Source = {
     ...resolveSolverPython(config),
-    python: join(dir, 'startup_preflight.exe'),
+    python: join(dir, 'startup_preflight', 'startup_preflight.exe'),
     repoRoot: dir,
     preflight: true,
     hostSite,
@@ -369,6 +406,14 @@ async function inspectStartupSource(
   const source = preflight?.source ?? startupSource(config, operationId)
   if (!preflight && (!hot || source.stagedSourceRoot)) verifySourceCapabilities(source)
   progress('正在核对发行清单和插件撤包状态')
+  if (op.previousParked)
+    source.hostSite = join(
+      config.appRoot,
+      'runtime/previous',
+      operationId,
+      'venv',
+      process.platform === 'win32' ? 'Lib/site-packages' : 'lib/python3.12/site-packages'
+    )
   const metadata = await queryStartupRelease(source, op, signal, catalogTarget)
   // 取消修复会清理暂存 repo。重试时只读目标提交的宿主声明，确认前不重新暂存。
   let host: Record<string, unknown> | undefined = preflight?.host
@@ -418,25 +463,31 @@ export async function prepareStartupCandidate(
     inspectStartupSource(config, client, op, release, sourceSignal, progress),
     kind === 'first_run'
       ? undefined
-      : environmentDigest(client).catch(error => {
-          abortSource.abort(error)
-          throw error
-        }),
+      : op.previousParked
+        ? op.baseline.environmentDigest
+        : environmentDigest(client).catch(error => {
+            abortSource.abort(error)
+            throw error
+          }),
   ])
   if (environment.status === 'rejected') throw environment.reason
   if (inspection.status === 'rejected') throw inspection.reason
   const { source, current, staged, metadata, includePresets, first, upgrade, hot } =
     inspection.value
+  if (
+    op.previousParked &&
+    (!environment.value || !existsSync(join(appRoot, 'runtime/previous', operationId, 'venv')))
+  )
+    throw new Error('未找到已隔离的原环境，不能重新求解')
   const currentDigest = environment.value
-  // 同版也确认清单，内容有变时重算宿主与插件要求。
-  const catalogDigest = digest([
-    metadata.catalog?.presets,
-    metadata.catalog?.adapters,
-    metadata.catalog?.companions,
-  ])
+  // 同版没有跨版本区间，不因数据站缺少静态标签阻塞暖启动。撤包仍每轮重查。
+  const catalogDigest = metadata.catalog
+    ? digest([metadata.catalog?.presets, metadata.catalog?.adapters, metadata.catalog?.companions])
+    : saved?.catalogDigest
   op.catalogDigest = catalogDigest
   const matchesBaseline =
     !first &&
+    !op.previousParked &&
     !upgrade &&
     !userDecisions.confirmedUninstalls.length &&
     saved &&
@@ -495,7 +546,9 @@ export async function prepareStartupCandidate(
     throw new OperationFailure(preview.code, 'candidate.input', true, preview.message)
   }
   const { solverInput, plugins } = preview
+  failureEvidence.choices = plugins.filter(item => item.installedVersion != null)
   op.replacedRevoked =
+    !!op.previousParked ||
     metadata.yanksStatus === 'yanked' ||
     plugins.some(
       p =>
@@ -548,15 +601,11 @@ export async function prepareStartupCandidate(
       join(appRoot, 'runtime-state/operations', operationId, 'solver-input.json')
     )
   const reusable =
-    unchanged && op.candidate && isDeepStrictEqual(previous, JSON.parse(JSON.stringify(input)))
+    unchanged && op.candidate && previous && inputFingerprint(previous) === inputFingerprint(input)
       ? { candidate: op.candidate, sha: op.lock?.sha256 }
       : undefined
   const prior = userDecisions.confirmedAt ? userDecisions.confirmedPlan : undefined
-  delete userDecisions.confirmedPlan
-  op.candidate = null
-  op.lock = null
-  userDecisions.confirmedAt = null
-  checkpoint(appRoot, op)
+  // 查询或求解的瞬时失败不作废已确认材料，待取到新锁后才比较和替换。
   progress('正在联合检查插件依赖')
   if (source.preflight) await ensureReleaseSolver(client, signal)
   let pins: Pins
@@ -620,7 +669,18 @@ export async function prepareStartupCandidate(
     if (previousExclusions === baseline.revocationSnapshotDigest)
       throw new OperationFailure('VERSION_REVOKED', 'yanks', true, '求解仍选中了已撤回版本')
   }
-  userDecisions.confirmedPlan = await confirmChanges(op, plugins, resolved, signal, confirm, prior)
+  delete userDecisions.confirmedPlan
+  userDecisions.confirmedAt = null
+  op.candidate = null
+  userDecisions.confirmedPlan = await confirmChanges(
+    op,
+    plugins,
+    resolved,
+    preview.installedPackages ?? {},
+    signal,
+    confirm,
+    prior
+  )
   signal.throwIfAborted()
   userDecisions.confirmedAt = new Date().toISOString()
   checkpoint(appRoot, op)
@@ -651,7 +711,7 @@ export async function prepareStartupCandidate(
   }
   if (staged) verifySourceCapabilities(startupSource(config, operationId))
   if (reusable && reusable.sha === op.lock.sha256) {
-    op.candidate = reusable.candidate
+    op.candidate = { ...reusable.candidate, stagedSourceDir: staged ?? null }
     progress('正在复核本轮同锁的交接候选')
     const actual = pluginPins(await verify(client, op, staged), plugins)
     if (pluginsDigest(actual) !== pluginsDigest(pins))

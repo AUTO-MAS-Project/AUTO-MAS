@@ -325,9 +325,7 @@ def main():
     startup_mark("后端/环境与权限检查完成")
     with startup_stage("后端/临时目录"):
         configure_temporary_directory(Path.cwd())
-        from app.core.operation_restore import managed_startup, restore_before_config
-
-        restore_before_config(Path.cwd())
+        from app.core.operation_restore import managed_startup
 
     with startup_stage("后端/配置组件导入与构造"):
         from app.core import Config

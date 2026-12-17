@@ -8,7 +8,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import shlex
 import shutil
 import sqlite3
@@ -94,26 +93,6 @@ def _clear_legacy_history() -> None:
         "data/history.db-wal",
     ):
         (Path.cwd() / name).unlink(missing_ok=True)
-
-
-def mark_operation_migration(data_root: Path) -> None:
-    """仅登记本次操作进入迁移写入区，实际写入由 Runtime 对比停稳备份确认。"""
-    operation = os.getenv("AUTO_MAS_OPERATION_ID")
-    if not operation:
-        return
-    if not re.fullmatch(r"[0-7][0-9A-HJKMNP-TV-Z]{25}", operation):
-        raise ValueError("启动操作编号无效")
-    directory = data_root / "backup"
-    directory.mkdir(exist_ok=True)
-    marker = directory / f"{operation}.migration"
-    try:
-        with marker.open("xb") as stream:
-            stream.write(b"started")
-            stream.flush()
-            os.fsync(stream.fileno())
-    except FileExistsError:
-        if marker.read_bytes() != b"started":
-            raise ValueError("迁移记录损坏") from None
 
 
 async def upgrade_data(
@@ -222,7 +201,6 @@ async def upgrade_data(
                 # 激活前确认必需插件都已就绪，缺包按插件加载失败，不当作配置损坏。
                 ensure_required_plugins(config.config_path)
         if needs_plugin_upgrade:
-            mark_operation_migration(config.config_path.parent)
             prepare_plugin_documents(config.config_path)
 
     async def activate_root(node: ConfigEntry | ConfigCollection) -> None:
@@ -243,7 +221,6 @@ async def upgrade_data(
                     await activate_root(registry)
             await prepare_plugins()
             prepare_plugins = None
-        mark_operation_migration(config.config_path.parent)
         await upgrade_legacy_data(config)
         version = "v1.11"
 
@@ -274,7 +251,6 @@ async def upgrade_data(
             prepare_plugins = None
 
         # 早期分目录升级刚生成聚合 JSON，须在插件就绪、转换 YAML 前补齐迁移标记。
-        mark_operation_migration(config.config_path.parent)
         prepare_plugin_documents(config.config_path)
         entry_migrations: LegacyEntryMigrations = {}
         script_path = config.config_path / "ScriptConfig.json"
@@ -353,7 +329,6 @@ async def upgrade_data(
         # 必需插件核对都在 plugin_load 内（触发器与下载中心归 business_start）；
         # 只有之前的 zzzod 旧用户备份出错时归外层 config_migration。
         await prepare_plugins()
-    mark_operation_migration(config.config_path.parent)
     if m9a_managed is None:
         # 整理要读 interface，MFW 解析库随插件装进插件环境，所以排在插件就绪之后、
         # 托管集合激活之前（激活后旧键就按插件类丢了）。
@@ -1031,7 +1006,6 @@ def retire_baah_plans(config_path: Path) -> None:
         return
 
     # 先保留完整原文件；备份失败就不改有效配置，重试也不覆盖已有备份。
-    mark_operation_migration(config_path.parent)
     original = path.read_bytes()
     backup = config_path / "retired-baah-plans" / hashlib.sha256(original).hexdigest()
     target = backup / path.name

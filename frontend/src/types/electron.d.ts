@@ -168,6 +168,9 @@ export interface RuntimeDoctorCheck {
  * 绝不解析 `error` 里的中文文案。
  */
 export interface RuntimeFailureFields {
+  recoveryKind?: 'hot' | 'plugins'
+  installCheckFailed?: boolean
+  recoveryMessage?: string
   runtimeFailure?: {
     conflictReport?: import('../../electron/services/runtime/pluginConflictReport').PluginConflictReport
   }
@@ -246,13 +249,6 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     uninstalls?: readonly string[]
   ): Promise<import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview>
   pluginPreviewCancel(): Promise<void>
-  pluginStartupPreview(
-    operationId?: string,
-    uninstalls?: readonly string[]
-  ): Promise<
-    import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview | undefined
-  >
-  pluginStartupPreviewCancel(): Promise<void>
   appUpdateStart(
     version: string,
     input: import('../../electron/services/appUpdateTypes').AppUpdateSettings,

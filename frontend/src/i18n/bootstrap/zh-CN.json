@@ -38,9 +38,9 @@
     "retryInstall": "重试安装",
     "retryQuery": "重试预检",
     "retryFailed": "未能完成启动修复预检，请重试。",
-    "previewReady": "预检通过，尚未变更插件环境",
+    "previewReady": "请核对以下包变更和受影响的数据",
     "runtimeUnsupported": "当前 Runtime 版本暂不支持调整卸载项后重新预检",
-    "resolvedPackages": "目标锁中的包版本",
+    "resolvedPackages": "最终包变更",
     "exitRepair": "退出修复",
     "stages": {
       "draining_and_preparing": "排空任务并准备候选环境",
@@ -61,6 +61,11 @@
       "candidate_solve": "联合求解",
       "candidate_prepare": "准备候选环境",
       "candidate_verify": "校验候选环境"
+    },
+    "recovered": {
+      "hot": "热更失败，已回退并跳过该提交（{reason}）",
+      "plugins": "插件变更失败，已恢复旧环境（{reason}）",
+      "install": "上次安装未通过版本检查，已启动原有版本。"
     }
   },
   "common": {

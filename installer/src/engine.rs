@@ -577,6 +577,13 @@ where
         upgraded,
         install_mode,
     };
+    // 成功安装后，上次同编号版本校验失败的提示已失效。
+    let id = req
+        .operation_id
+        .as_deref()
+        .filter(|id| crate::handoff::valid_id(id))
+        .unwrap_or("manual");
+    let _ = fs::remove_file(install_dir.join(format!(".auto-mas-install-{id}.json")));
     on_event(InstallEvent::Completed {
         install_dir: result.install_dir.clone(),
         result: result.clone(),

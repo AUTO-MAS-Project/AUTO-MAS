@@ -443,3 +443,42 @@ def test_release_snapshot_gate(mode, tmp_path):
     path.write_text(json.dumps(table), encoding="utf-8")
     with pytest.raises(release["ChangelogError"]):
         release["read_plugin_table"](path, target)
+
+
+@pytest.mark.asyncio
+async def test_snapshot_starts_catalog_and_yanks_together(
+    tmp_path, monkeypatch, capsys
+):
+    from app.plugin import release_query
+    from app.plugin.runtime import version_plugins
+
+    started = asyncio.Event()
+
+    async def table(client, target, origin, **opts):
+        assert target == "v5.10.0"
+        await asyncio.wait_for(started.wait(), timeout=2)
+        return {"status": "incomplete", "attempts": [{"reason": "timeout"}]}
+
+    async def yanks(client, registry, excluded, packages):
+        assert registry == tmp_path / "registry.yaml"
+        started.set()
+        return {"status": "yanked", "excludedVersions": {"test": ["1.0"]}}
+
+    monkeypatch.setattr(version_plugins, "query_version_plugins", table)
+    monkeypatch.setattr(release_query, "query_yanks", yanks)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "startup_preflight",
+            "snapshot",
+            "--target",
+            "v5.10.0",
+            "--registry",
+            str(tmp_path / "registry.yaml"),
+        ],
+    )
+    await release_query.main()
+    data = json.loads(capsys.readouterr().out)
+    assert data["catalog"]["status"] == "incomplete"
+    assert data["yanks"]["excludedVersions"] == {"test": ["1.0"]}

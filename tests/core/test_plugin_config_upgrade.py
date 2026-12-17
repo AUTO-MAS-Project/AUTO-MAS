@@ -566,9 +566,7 @@ asyncio.run(run())
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_migration_records_only_current_operation_before_plan_write(
-    tmp_path, monkeypatch
-):
+def test_interrupted_plan_write_does_not_leave_migration_marker(tmp_path, monkeypatch):
     operation = "01K9T1B000A1B2C3D4E5F6G7H8"
     monkeypatch.setenv("AUTO_MAS_OPERATION_ID", operation)
     config = tmp_path / "config"
@@ -582,7 +580,7 @@ def test_migration_records_only_current_operation_before_plan_write(
     )
 
     def fail(*args, **kwargs):
-        assert marker.read_bytes() == b"started"
+        assert not marker.exists()
         raise OSError("interrupted")
 
     monkeypatch.setattr(config_io, "atomic_write", fail)

@@ -2262,3 +2262,31 @@ def test_all_interval_nodes_are_required_even_without_references(tmp_path):
     assert "auto-mas-baah-adapter>=0.1.0" in requirements
     assert "auto-mas-mumu-adapter>=0.1.3" in requirements
     assert all("maafw-adapter" not in req for req in requirements)
+
+
+def test_default_sources_use_runtime_speed_ranking(tmp_path):
+    from app.plugin.runtime.solver_input import resolve_sources
+
+    assert resolve_sources(None) == []
+    assert resolve_sources(None, preferred_mirror=" ") == []
+    custom = "https://example.org/simple"
+    assert (
+        resolve_sources(None, preferred_mirror=custom)[0]["simpleUrl"].rstrip("/")
+        == custom
+    )
+    assert len(resolve_sources([custom])) == 1
+    data, catalog = _build_fixture_data_root(tmp_path)
+    (data / "config/setting.yaml").unlink()
+    result = build_offline_solver_input(
+        SolverInputRequest(
+            operationKind="existing_install_repair",
+            target={
+                "appVersion": catalog["targetVersion"],
+                "originAppVersion": catalog["targetVersion"],
+            },
+        ),
+        data_root=data,
+        repo_root=ROOT,
+    )
+    assert "sources" not in result["solverInput"]
+    assert isinstance(result["installedPackages"], dict)

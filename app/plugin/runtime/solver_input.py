@@ -665,11 +665,10 @@ def resolve_sources(
 ) -> list[dict[str, str]]:
     """保留尝试顺序，旧 URL 使用 Runtime 的镜像键或按地址生成稳定键。"""
     if explicit_sources is None:
-        explicit_sources = (
-            [preferred_mirror, *DEFAULT_MIRRORS]
-            if preferred_mirror and preferred_mirror.strip()
-            else list(DEFAULT_MIRRORS)
-        )
+        if not preferred_mirror or not preferred_mirror.strip():
+            # 未指定源时由 Runtime 按本机测速结果排序。
+            return []
+        explicit_sources = [preferred_mirror, *DEFAULT_MIRRORS]
     if not explicit_sources:
         raise SolverInputError("INVALID_SOURCE", "发行源列表不能为空")
 
@@ -1800,6 +1799,7 @@ def _resolve_solver_target(
         or (
             request.operationKind == "existing_install_repair"
             and target.originAppVersion is not None
+            and target.originAppVersion != target.appVersion
         )
     )
     if (
@@ -2600,7 +2600,7 @@ def build_solver_input(
     solver_payload: dict[str, Any] = {
         "schemaVersion": 1,
         "target": runtime_target,
-        "sources": resolved.sources,
+        **({"sources": resolved.sources} if resolved.sources else {}),
         "hostDependencies": resolved.host_deps,
         "hostConstraints": resolved.host_constraints,
         "requirements": sorted(requirements),
@@ -2622,6 +2622,10 @@ def build_solver_input(
         "originAppVersion": target.originAppVersion,
         "confirmedUninstalls": sorted(confirmed_uninstall_ids),
         "plugins": plugins_out,
+        # 与插件扫描共享只读元数据，不导入安装包或把本机清单混入目标约束。
+        "installedPackages": {
+            name: str(Version(dist.version)) for name, dist in all_site_dists.items()
+        },
         "uninstallConflicts": uninstall_conflicts,
     }
 

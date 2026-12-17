@@ -7,26 +7,20 @@
       </h2>
 
       <PluginConflictPanel
-        v-if="visibleReport"
-        :report="visibleReport"
-        :uninstall-choices="repairPreview?.choices"
-        :request-preview="repairPreview && !repairUnsupported ? previewRepair : undefined"
-        :busy="previewing || updating"
+        v-if="conflictReport"
+        :report="conflictReport"
+        :uninstall-choices="storedReport?.choices"
+        :request-preview="storedReport?.choices?.length ? submitSelection : undefined"
+        :busy="updating"
         :allow-empty-retry="canRetryQuery"
         @selection-change="selection = $event"
-        :changes="repairPreview && 'changes' in repairPreview ? repairPreview.changes : undefined"
       />
       <p v-else-if="message" class="failure-message">{{ message }}</p>
-      <p v-if="previewMessage" class="failure-message" role="status">{{ previewMessage }}</p>
       <p v-if="noticeText" class="failure-notice">{{ noticeText }}</p>
       <p v-if="updateHint" class="failure-message">{{ updateHint }}</p>
 
       <div class="failure-actions">
-        <a-button
-          v-if="storedReport?.backup"
-          :disabled="updating || previewing"
-          @click="restoreBackup"
-        >
+        <a-button v-if="storedReport?.backup" :disabled="updating" @click="restoreBackup">
           {{
             t('bootstrap.pluginConflict.restoreBackup', {
               time: new Date(storedReport.backup.completedAt).toLocaleString(),
@@ -37,12 +31,9 @@
           {{ t('bootstrap.pluginConflict.exitRepair') }}
         </a-button>
         <a-button
-          v-if="
-            storedReport && canRetryQuery && !repairUnsupported && !repairPreview?.choices.length
-          "
-          :loading="previewing"
+          v-if="canRetryQuery && !storedReport?.choices?.length"
           :disabled="updating"
-          @click="previewRepair([])"
+          @click="submitSelection([])"
         >
           {{ t('bootstrap.pluginConflict.retryQuery') }}
         </a-button>
@@ -51,21 +42,15 @@
           :key="action.kind"
           :type="index === 0 ? 'primary' : 'text'"
           :loading="action.kind === 'run-doctor' && doctorRunning"
-          :disabled="(updating || previewing) && action.kind !== 'open-log'"
-          @click="runAction(action.kind)"
+          :disabled="updating && action.kind !== 'open-log'"
+          @click="emit('action', action.kind)"
         >
-          {{
-            t(
-              action.kind === 'retry' && retryPlan
-                ? 'bootstrap.pluginConflict.reviewPlan'
-                : action.labelKey
-            )
-          }}
+          {{ t(action.labelKey) }}
         </a-button>
         <a-button
           v-if="runtimeMode === 'managed' && canUpdateRuntime"
           :loading="updating"
-          :disabled="doctorRunning || previewing"
+          :disabled="doctorRunning"
           @click="updateRuntime"
         >
           {{ t('bootstrap.init.failure.updateRuntime') }}
@@ -131,19 +116,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { message as feedback } from 'ant-design-vue'
+import { message as feedback, Modal } from 'ant-design-vue'
 import { FileZipOutlined, TeamOutlined } from '@ant-design/icons-vue'
 import { useLogExport } from '@/composables/useLogExport'
 import PluginConflictPanel, {
   type UninstallSelection,
 } from '@/components/app/PluginConflictPanel.vue'
 import { canPreviewStartup } from '../../../../electron/services/runtime/pluginConflictReport'
-import type {
-  OnlinePluginPreview,
-  StartupRetry,
-} from '../../../../electron/services/runtime/pluginConflictReport'
+import type { StartupRetry } from '../../../../electron/services/runtime/pluginConflictReport'
 import type { RuntimeDoctorCheck, RuntimeFailureFields, RuntimeInitMode } from '@/types/electron'
 import { useRuntimeBinaryUpdate } from '../useRuntimeBinaryUpdate'
 import type {
@@ -193,71 +175,44 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const storedReport = ref<Props['conflictReport']>()
-const repairPreview = ref<OnlinePluginPreview>()
-const lastSolveReport = ref<Props['conflictReport']>()
-const repairUnsupported = computed(
-  () => repairPreview.value && 'availability' in repairPreview.value
+const storedReport = computed(() =>
+  props.conflictReport?.startupOutcome ? props.conflictReport : undefined
 )
-const previewing = ref(false)
-const previewMessage = ref('')
 const selection = ref<UninstallSelection>('empty')
-const retryPlan = computed(() => {
-  const preview = repairPreview.value
-  return selection.value === 'matched' && preview && 'changes' in preview ? preview : undefined
-})
-let disposed = false
-const visibleReport = computed(
-  () => lastSolveReport.value ?? storedReport.value ?? props.conflictReport
+const canRetryQuery = computed(
+  () => storedReport.value?.outcome === 'query_incomplete' && canPreviewStartup(storedReport.value)
 )
-const canRetryQuery = computed(() => {
-  const result = repairPreview.value
-  if (!result)
-    return (
-      storedReport.value?.outcome === 'query_incomplete' && canPreviewStartup(storedReport.value)
-    )
-  return (
-    'report' in result &&
-    (result.report?.outcome === 'query_incomplete' ||
-      result.report?.outcome === 'uninstall_blocked' ||
-      result.report?.code === 'UNINSTALL_BLOCKED')
-  )
-})
 const availableActions = computed(() =>
-  storedReport.value
-    ? props.failureActions.filter(
+  !storedReport.value
+    ? props.failureActions
+    : props.failureActions.filter(
         action =>
           action.kind === 'open-log' ||
           (action.kind === 'retry' &&
-            (retryPlan.value ||
-              (selection.value === 'empty' && storedReport.value?.outcome !== 'unsolvable')))
+            selection.value === 'empty' &&
+            !canRetryQuery.value &&
+            (storedReport.value?.outcome !== 'unsolvable' || !storedReport.value.choices?.length))
       )
-    : props.failureActions
 )
+function submitSelection(uninstalls: string[]) {
+  const id = storedReport.value?.operationId
+  if (id) emit('action', 'retry', { operationId: id, uninstalls })
+}
 function restoreBackup() {
-  const report = storedReport.value
-  if (
-    report?.operationId &&
-    report.backup &&
-    window.confirm(t('bootstrap.pluginConflict.restoreConfirm'))
-  ) {
-    emit('action', 'retry', {
-      operationId: report.operationId,
-      uninstalls: [],
-      restoreBackupId: report.backup.id,
-    })
-  }
+  const { operationId, backup } = storedReport.value ?? {}
+  if (!operationId || !backup) return
+  Modal.confirm({
+    title: t('bootstrap.pluginConflict.restoreConfirm'),
+    onOk: () => {
+      if (
+        storedReport.value?.operationId === operationId &&
+        storedReport.value.backup?.id === backup.id
+      )
+        emit('action', 'retry', { operationId, uninstalls: [], restoreBackupId: backup.id })
+    },
+  })
 }
 const exitRepair = () => window.electronAPI.appQuit()
-function runAction(kind: FailureActionKind) {
-  const preview = retryPlan.value
-  if (kind === 'retry' && preview) {
-    emit('action', kind, {
-      operationId: preview.operationId,
-      uninstalls: [...preview.changes.uninstalls],
-    })
-  } else emit('action', kind)
-}
 const { exportingLogs, packageLogs } = useLogExport()
 const {
   updating,
@@ -288,51 +243,8 @@ const hasDetails = computed(
 
 const detailsOpen = ref(false)
 
-async function previewRepair(uninstalls?: string[]) {
-  if (previewing.value || updating.value) return
-  previewing.value = true
-  previewMessage.value = ''
-  try {
-    const api = window.electronAPI
-    const operationId = storedReport.value?.operationId
-    // 新预检即使中断，也不能继续确认上一轮的结果。
-    const previous = repairPreview.value
-    if (previous && 'changes' in previous)
-      repairPreview.value = { operationId: previous.operationId, choices: previous.choices }
-    const result = await api.pluginStartupPreview?.(operationId, uninstalls)
-    if (disposed || !result) return
-    repairPreview.value = result
-    if ('availability' in result) {
-      previewMessage.value = t('bootstrap.pluginConflict.runtimeUnsupported')
-    } else if ('report' in result && result.report) {
-      const report = result.report
-      if (report.outcome === 'unsolvable' || report.outcome === 'uninstall_blocked') {
-        lastSolveReport.value = report
-      } else if (report.message || report.code !== storedReport.value?.code) {
-        // 预检查询失败时继续展示上一次有效报告；重试资格仍由最新预检结果决定。
-        previewMessage.value = report.message || t('bootstrap.pluginConflict.retryFailed')
-      }
-    }
-  } catch {
-    if (!disposed) previewMessage.value = t('bootstrap.pluginConflict.retryFailed')
-  } finally {
-    previewing.value = false
-  }
-}
-
-onMounted(async () => {
+onMounted(() => {
   if (props.runtimeMode === 'managed') void checkForUpdate()
-  // 启动接管确认操作匹配后才传入修复报告，普通启动失败不读取旧记录。
-  const report = props.conflictReport
-  if (!report?.startupOutcome) return
-  storedReport.value = report
-  if (canPreviewStartup(report)) await previewRepair()
-})
-
-onUnmounted(() => {
-  disposed = true
-  if (storedReport.value && previewing.value)
-    void window.electronAPI.pluginStartupPreviewCancel?.().catch(() => {})
 })
 
 async function handleJoinGroup() {

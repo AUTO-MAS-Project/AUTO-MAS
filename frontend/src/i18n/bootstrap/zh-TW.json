@@ -38,9 +38,9 @@
     "retryInstall": "重試安裝",
     "retryQuery": "重試預檢",
     "retryFailed": "未能完成啟動修復預檢，請重試。",
-    "previewReady": "預檢透過，尚未變更外掛環境",
+    "previewReady": "請核對以下套件變更和受影響的資料",
     "runtimeUnsupported": "當前 Runtime 版本暫不支援調整解除安裝項後重新預檢",
-    "resolvedPackages": "目標鎖中的套件版本",
+    "resolvedPackages": "最終套件變更",
     "exitRepair": "退出修復",
     "stages": {
       "draining_and_preparing": "排空任務並準備候選環境",
@@ -61,6 +61,11 @@
       "candidate_solve": "聯合求解",
       "candidate_prepare": "準備候選環境",
       "candidate_verify": "校驗候選環境"
+    },
+    "recovered": {
+      "hot": "熱更新失敗，已回復並略過該提交（{reason}）",
+      "plugins": "外掛變更失敗，已還原舊環境（{reason}）",
+      "install": "上次安裝未通過版本檢查，已啟動原有版本。"
     }
   },
   "common": {

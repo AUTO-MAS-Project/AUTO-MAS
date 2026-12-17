@@ -38,9 +38,9 @@
     "previewAgain": "Kör precheck igen",
     "retryOriginalPreview": "Retry precheck med tidigare urval",
     "retryInstall": "Försök installera igen",
-    "previewReady": "Precheck passerade. Plugin-miljön har inte förändrats.",
+    "previewReady": "Granska paketändringar och berörda data",
     "runtimeUnsupported": "Denna version av Runtime kan inte köra precheck med avinstallera val.",
-    "resolvedPackages": "Paketversioner i den nya låsfilen",
+    "resolvedPackages": "Slutliga paketändringar",
     "exitRepair": "Exit reparation",
     "stages": {
       "draining_and_preparing": "dränera uppgifter och förbereda kandidaten",
@@ -61,6 +61,11 @@
       "candidate_solve": "Lösa beroenden",
       "candidate_prepare": "Förbereda kandidatmiljö",
       "candidate_verify": "Verifiera kandidatmiljön"
+    },
+    "recovered": {
+      "hot": "Uppdateringen återställdes. Denna commit hoppas över ({reason}).",
+      "plugins": "Ändringen av tillägg misslyckades. Föregående miljö har återställts ({reason}).",
+      "install": "Versionskontrollen misslyckades vid senaste installationen. Den befintliga versionen har startats."
     }
   },
   "common": {

@@ -53,9 +53,7 @@ def runtime_command(app, root, command, discard=False):
 
 
 @pytest.mark.parametrize("late_write", [False, True])
-def test_full_upgrade_restores_only_dirty_migration(tmp_path, late_write, monkeypatch):
-    from app.core.config.upgrade import mark_operation_migration
-
+def test_full_upgrade_restores_early_writes(tmp_path, late_write):
     app = tmp_path / "runtime-root"
     root = tmp_path / "user-root"
     manifest = app / "runtime-state/operations/active.json"
@@ -173,13 +171,14 @@ assert ShutdownCoordinator.exit_reason == "update_restart"
     assert result["verifiedAtStop"] == ("rebacked_up" if late_write else "reused")
     assert result["completedAt"] == online["completedAt"]
     record.update(backup=result, stage="rolling_back")
-    # 握手前失败不能用备份覆盖当前文件，只有迁移确实进入写入区且停稳水位变化才还原。
+    # 无写入时不还原。插件发现可能在迁移前改写注册表，必须能恢复这些早期写入。
     untouched = run("recover")
     assert untouched["recoveryResult"] == "retained_current"
     assert untouched["dataRestored"] is False
-    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OP)
-    mark_operation_migration(root)
-    assert run("recover")["dataRestored"] is False
+    registry = root / "config/plugin_registry.yaml"
+    registry.write_text("plugins: []")
+    assert run("recover")["dataRestored"] is True
+    assert not registry.exists()
     frontend.write_text("damaged")
     (root / "history/partial-migration").touch()
     db.write_bytes(b"damaged")

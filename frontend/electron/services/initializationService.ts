@@ -70,7 +70,9 @@ export interface InitializationProgress {
 export type InitializationProgressCallback = (progress: InitializationProgress) => void
 
 export interface InitializationResult {
+  installCheckFailed?: boolean
   recoveryMessage?: string
+  recoveryKind?: 'hot' | 'plugins'
   success: boolean
   error?: string
   completedStages: string[]
@@ -202,13 +204,6 @@ export class InitializationService {
                     signal.addEventListener('abort', abort, { once: true })
                     progress('', plan)
                   })
-                },
-                message => {
-                  void import('electron')
-                    .then(({ dialog }) =>
-                      dialog.showMessageBox({ type: 'warning', message, buttons: ['确定'] })
-                    )
-                    .catch(error => getLogger('启动接管').warn('未能显示回退提示', error))
                 }
               )
               this.handoff = handoff
@@ -415,6 +410,7 @@ export class InitializationService {
           throw new Error(result.error || '无法停止后端')
         logger.warn('后端已异常退出，仅结束前端，未确认数据落盘', result.termination)
       }
+      await this.handoff?.discardOnExit()
       this.desktopStartup = null
       this.desktopState = null
       this.runtimeService = null

@@ -32,10 +32,14 @@
           {{ t('bootstrap.pluginConflict.affectedCounts', choice.affectedData) }}
         </span>
       </li>
+      <li v-for="item in currentChanges.removed" :key="item.packageName">
+        {{ t('bootstrap.pluginConflict.uninstallPreview') }} ·
+        <code>{{ item.packageName }}=={{ item.version }}</code>
+      </li>
       <li v-for="item in resolvedChanges" :key="item.packageName">
         <code
-          ><template v-if="item.choice?.installedVersion"
-            >{{ item.choice.installedVersion }} → </template
+          ><template v-if="item.installedVersion || item.choice?.installedVersion"
+            >{{ item.installedVersion ?? item.choice?.installedVersion }} → </template
           >{{ item.packageName }}=={{ item.version }}</code
         >
         <span v-if="item.choice">{{

@@ -15,7 +15,7 @@ from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = "resources/auto-mas-runtime.exe"
-FILES = ("native.uv.lock", "solver-input.json", "evidence.json")
+FILES = ("solver-input.json",)
 
 
 def digest(path: Path) -> str:
@@ -204,7 +204,7 @@ def build(app: Path, tag: str, root: Path) -> None:
             sys.executable,
             "-m",
             "PyInstaller",
-            "--onefile",
+            "--onedir",
             # SDK 的类型提示会让静态分析收录整个业务宿主与图像处理依赖。
             "--exclude-module",
             "app.plugin.base",
@@ -234,7 +234,11 @@ def build(app: Path, tag: str, root: Path) -> None:
     )
     paths = [
         "AUTO-MAS.exe",
-        "resources/preset/startup_preflight.exe",
+        *(
+            p.relative_to(app).as_posix()
+            for p in sorted((out / "startup_preflight").rglob("*"))
+            if p.is_file()
+        ),
         RUNTIME,
         *(f"resources/preset/{p}" for p in (*FILES, "version-plugins.json")),
     ]
@@ -261,5 +265,6 @@ if __name__ == "__main__":
     parser.add_argument("--app", required=True, type=Path)
     parser.add_argument("--version", required=True)
     options = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="mas-preset-") as temp:
+    # PyInstaller 需要脚本和 spec 位于同一盘符，系统临时目录未必与检出目录同盘。
+    with tempfile.TemporaryDirectory(prefix="mas-preset-", dir=ROOT) as temp:
         build(options.app.resolve(), options.version, Path(temp))

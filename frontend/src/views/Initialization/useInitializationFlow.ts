@@ -349,6 +349,23 @@ export function useInitializationFlow() {
     state.failureNotice = null
   }
 
+  const showRecovery = (
+    result?: {
+      installCheckFailed?: boolean
+      recoveryKind?: 'hot' | 'plugins'
+      recoveryMessage?: string
+    } | null
+  ) => {
+    if (result?.installCheckFailed)
+      message.warning(t('bootstrap.pluginConflict.recovered.install'), 8)
+    if (result?.recoveryKind)
+      message.warning(
+        t(`bootstrap.pluginConflict.recovered.${result.recoveryKind}`, {
+          reason: result.recoveryMessage || t('bootstrap.init.msg.initFailed'),
+        }),
+        8
+      )
+  }
   const startupPlan = ref<StartupPlan>()
   async function respondStartupPlan(accepted: boolean) {
     const plan = startupPlan.value
@@ -680,6 +697,7 @@ export function useInitializationFlow() {
               markStepFailed(step, result.error || t('bootstrap.init.msg.initFailed'), result)
               return
             }
+            showRecovery(result)
             markStepsBefore(steps.length - 1)
             currentStepIndex.value = steps.length - 1
           } catch (error) {
@@ -830,6 +848,7 @@ export function useInitializationFlow() {
         markStepFailed(failedStep, result.error || t('bootstrap.init.msg.initFailed'), result)
         return
       }
+      showRecovery(result)
       markStepsBefore(steps.length - 1)
       currentStepIndex.value = steps.length - 1
       return

@@ -38,9 +38,9 @@
     "previewAgain": "Vorabüberprüfung erneut ausführen",
     "retryOriginalPreview": "Vorabprüfung mit vorheriger Auswahl wiederholen",
     "retryInstall": "Installation erneut testen",
-    "previewReady": "Die Plugin-Umgebung hat sich nicht verändert.",
+    "previewReady": "Paketänderungen und betroffene Daten prüfen",
     "runtimeUnsupported": "Diese Version von Runtime kann den Precheck nicht mit der Deinstallationsauswahl erneut ausführen.",
-    "resolvedPackages": "Paketversionen in der Zielsperrdatei",
+    "resolvedPackages": "Endgültige Paketänderungen",
     "exitRepair": "Reparatur der Ausfahrt",
     "stages": {
       "draining_and_preparing": "Aufgaben erledigen und den Kandidaten vorbereiten",
@@ -61,6 +61,11 @@
       "candidate_solve": "Auflösung von Abhängigkeiten",
       "candidate_prepare": "Vorbereitung der Bewerberumgebung",
       "candidate_verify": "Überprüfung der Bewerberumgebung"
+    },
+    "recovered": {
+      "hot": "Update zurückgesetzt. Dieser Commit wird übersprungen ({reason}).",
+      "plugins": "Plugin-Änderung fehlgeschlagen. Vorherige Umgebung wiederhergestellt ({reason}).",
+      "install": "Die letzte Installation scheiterte an der Versionsprüfung. Die bisherige Version wurde gestartet."
     }
   },
   "common": {

@@ -40,6 +40,7 @@ export type SolverInputPreview =
       status: 'ok'
       readyToSolve: boolean
       baselineSdkVersion?: string | null
+      installedPackages?: Record<string, string>
       solverInput: Omit<RuntimeSolverInput, 'baseline' | 'stagedSourceDir'>
       plugins: readonly ConflictPlugin[]
       uninstallConflicts: readonly SolverInputUninstallConflict[]
@@ -290,6 +291,13 @@ export async function readReleaseMetadata(
   signal: AbortSignal
 ): Promise<Extract<SolverInputPreview, { status: 'error' }> | undefined> {
   const target = options.catalogTarget
+  const checkYanks = options.checkYanks && !state.yanksChecked
+  const combined =
+    source.preflight && target && !state.catalog && checkYanks && !options.requestedInstalls?.length
+  const registry = join(source.dataRoot, 'config', 'plugin_registry.yaml')
+  const excludedArgs = ['--excluded', JSON.stringify(state.excludedVersions)]
+  let catalogRequest: ReturnType<typeof releaseQuery> | undefined
+  let yanksRequest: ReturnType<typeof releaseQuery> | undefined
   if (target && !state.catalog) {
     const settings = readBackendDocument(source.dataRoot, 'setting.yaml', 'Config.json') as
       | { Update?: { Source?: string } }
@@ -301,22 +309,32 @@ export async function readReleaseMetadata(
       typeof configuredSource === 'string' ? configuredSource.toLowerCase() : undefined
     if (preferred === 'github' || preferred === 'cnb') args.push('--prefer', preferred)
     // 发行文件的哈希在接管前校验，本轮补装和预置要求仍向数据站查询。
-    const catalog = await releaseQuery(source, args, signal)
-    if (catalog?.status !== 'ok')
-      return previewError(
-        'RELEASE_CATALOG_UNAVAILABLE',
-        queryFailure('插件发行清单', catalog),
-        true
-      )
-    state.catalog = catalog
+    if (combined) {
+      args[0] = 'snapshot'
+      args.push('--registry', registry, ...excludedArgs)
+    }
+    catalogRequest = releaseQuery(source, args, signal)
   }
-  if (options.checkYanks && !state.yanksChecked) {
-    const args = ['yanks', '--excluded', JSON.stringify(state.excludedVersions)]
-    if (!options.pinsOnly || !options.requestedInstalls?.length)
-      args.push('--registry', join(source.dataRoot, 'config', 'plugin_registry.yaml'))
+  if (checkYanks && !combined) {
+    const args = ['yanks', ...excludedArgs]
+    if (!options.pinsOnly || !options.requestedInstalls?.length) args.push('--registry', registry)
     for (const item of options.requestedInstalls ?? [])
       args.push('--package', `${item.packageName}==${item.version}`)
-    const yanks = await releaseQuery(source, args, signal)
+    yanksRequest = releaseQuery(source, args, signal)
+  }
+  const [snapshot, separate] = await Promise.all([catalogRequest, yanksRequest])
+  const catalog = combined ? (snapshot?.catalog as Record<string, unknown> | undefined) : snapshot
+  const yanks = combined ? (snapshot?.yanks as Record<string, unknown> | undefined) : separate
+  const catalogError =
+    catalogRequest && catalog?.status !== 'ok'
+      ? previewError(
+          'RELEASE_CATALOG_UNAVAILABLE',
+          queryFailure('插件发行清单', catalog ?? snapshot),
+          true
+        )
+      : undefined
+  if (catalog?.status === 'ok') state.catalog = catalog
+  if (checkYanks) {
     const excluded = yanks?.excludedVersions
     if (excluded && typeof excluded === 'object' && !Array.isArray(excluded)) {
       const confirmed = Object.entries(excluded).filter(
@@ -339,7 +357,9 @@ export async function readReleaseMetadata(
       (yanks.status === 'yanked' && !Object.keys(excluded).length)
     ) {
       state.yanksStatus = 'incomplete'
-      return previewError('YANK_QUERY_INCOMPLETE', queryFailure('插件撤包', yanks), true)
+      return (
+        catalogError ?? previewError('YANK_QUERY_INCOMPLETE', queryFailure('插件撤包', yanks), true)
+      )
     }
     if (
       Array.isArray(yanks.packages) &&
@@ -349,6 +369,7 @@ export async function readReleaseMetadata(
     state.yanksStatus = yanks.status
     state.yanksChecked = true
   }
+  return catalogError
 }
 
 export async function solvePluginPreview(

@@ -20,6 +20,7 @@ it.each([
     status: 'incomplete',
     attempts: [{ reason, source: 'https://invalid/?token=secret' }],
   })
+  response({ status: 'ok', packages: [] })
   const error = await readReleaseMetadata(
     source,
     { excludedVersions: {} },
@@ -66,4 +67,23 @@ it('部分撤包失败保留已确认的排除项和受影响包名，隐藏地�
     excludedVersions: { old: ['0.9', '1.0'] },
     yanksStatus: 'incomplete',
   })
+})
+
+it('发行预检一次并发查询，清单失败仍保留已知撤包', async () => {
+  exec.mockClear()
+  response({
+    catalog: { status: 'incomplete', attempts: [{ reason: 'timeout' }] },
+    yanks: { status: 'yanked', excludedVersions: { test: ['1.0'] } },
+  })
+  const state = { excludedVersions: {} }
+  const error = await readReleaseMetadata(
+    { ...source, preflight: true },
+    state,
+    { checkYanks: true, catalogTarget: { appVersion: 'v9.0.0' } },
+    new AbortController().signal
+  )
+  expect(error?.code).toBe('RELEASE_CATALOG_UNAVAILABLE')
+  expect(exec).toHaveBeenCalledOnce()
+  expect(exec.mock.calls[0][1][0]).toBe('snapshot')
+  expect(state.excludedVersions).toEqual({ test: ['1.0'] })
 })

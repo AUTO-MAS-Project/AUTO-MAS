@@ -31,12 +31,33 @@ async def main() -> int:
     yanks.add_argument(
         "--excluded", default="{}", help="本次操作已确认的包名到版本列表的 JSON 对象"
     )
+    snapshot = commands.add_parser(
+        "snapshot", help="启动时并发查询目录和已安装包撤包状态"
+    )
+    snapshot.add_argument("--target", required=True)
+    snapshot.add_argument("--origin")
+    snapshot.add_argument("--prefer", choices=["github", "cnb"])
+    snapshot.add_argument("--registry", type=Path, required=True)
+    snapshot.add_argument("--excluded", default="{}")
     args = parser.parse_args()
     if args.query == "yanks" and args.registry is None and not args.package:
         yanks.error("至少指定 --registry 或 --package")
     try:
         async with httpx.AsyncClient(proxy=args.proxy, follow_redirects=True) as client:
-            if args.query == "catalog":
+            if args.query == "snapshot":
+                from .runtime.version_plugins import query_version_plugins
+
+                excluded = json.loads(args.excluded)
+                if not isinstance(excluded, dict):
+                    raise ValueError("无效的撤包排除记录")
+                table, checked = await asyncio.gather(
+                    query_version_plugins(
+                        client, args.target, args.origin, preferred_source=args.prefer
+                    ),
+                    query_yanks(client, args.registry, excluded, set()),
+                )
+                result = {"status": "ok", "catalog": table, "yanks": checked}
+            elif args.query == "catalog":
                 from .runtime.version_plugins import query_version_plugins
 
                 result = await query_version_plugins(

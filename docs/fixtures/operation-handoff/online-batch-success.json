@@ -107,10 +107,10 @@
   },
   "restoreReadOrder": [
     "1. Runtime 停止启动失败的新后端实例并确认进程退出",
-    "2. Runtime 确认旧环境不在排除集中再换回旧环境，同 SDK 热更同时换回旧源码",
-    "3. Runtime 停稳校验并还原同批 config/、data/、history/，返回 dataRestored=true",
-    "4. Electron 记录失败的热更提交，并根据还原后的注册表复查撤包",
-    "5. 查询完整且旧版本未撤回时才启动旧后端并重新验证业务就绪，否则进入修复页"
+    "2. Runtime 核对原环境未命中已知撤包后换回原环境",
+    "3. Runtime 在后端停止时校验并还原同批 config/、data/、history/，返回 dataRestored=true",
+    "4. Electron 根据还原后的注册表复查撤包，查询完整且旧版本可用时才启动旧后端",
+    "5. 旧后端验证业务就绪后再放行，恢复失败或旧版本不可用时进入无后端修复页"
   ],
   "walkthroughSteps": [
     {

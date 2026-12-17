@@ -37,6 +37,7 @@ export interface PluginConflictReport {
   operationId?: string
   /** 目录换入尚未确认，只允许续做原方案。 */
   retryOnly?: boolean
+  choices?: readonly ConflictPlugin[]
   backup?: { id: string; completedAt: string }
   recovery?:
     | 'not_needed'
@@ -74,7 +75,8 @@ export type OnlinePluginPreview =
         sourceCommit?: string
         lockSha256?: string
         uninstalls: readonly string[]
-        resolved: { packageName: string; version: string }[]
+        resolved: { packageName: string; version: string; installedVersion?: string }[]
+        removed?: { packageName: string; version: string }[]
       }
     }
 
@@ -83,9 +85,9 @@ export type StartupPlan = Extract<OnlinePluginPreview, { changes: unknown }>
 export function canPreviewStartup(report: PluginConflictReport) {
   if (report.retryOnly) return false
   return (
+    report.code === 'VERSION_REVOKED' ||
     report.outcome === 'unsolvable' ||
     report.outcome === 'query_incomplete' ||
-    (report.recovery === 'restored_previous' && report.code === 'VERSION_REVOKED') ||
     report.recovery === 'retained_current' ||
     report.recovery === 'retained_new_sdk_restored_data'
   )

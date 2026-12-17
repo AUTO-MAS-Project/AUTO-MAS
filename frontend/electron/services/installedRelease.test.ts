@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vite-plus/test'
 import { installBlockMessage } from './installGuard'
-import { inspectInstalledRelease } from './installedRelease'
+import { inspectInstalledRelease, consumeInstallFailure } from './installedRelease'
 import { activeManifest } from './operationHandoffService'
 
 let root: string
@@ -47,10 +47,9 @@ beforeEach(() => {
   for (const name of [
     'AUTO-MAS.exe',
     'resources/auto-mas-runtime.exe',
-    'resources/preset/native.uv.lock',
     'resources/preset/solver-input.json',
-    'resources/preset/evidence.json',
-    'resources/preset/startup_preflight.exe',
+    'resources/preset/startup_preflight/startup_preflight.exe',
+    'resources/preset/startup_preflight/_internal/python312.dll',
     'resources/preset/version-plugins.json',
   ]) {
     put(name, name)
@@ -91,11 +90,10 @@ it('Runtime 已自行更新但初始化未完成，重启仍能继续准备', as
 })
 
 it.each([
-  'startup_preflight.exe',
+  'startup_preflight/startup_preflight.exe',
+  'startup_preflight/_internal/python312.dll',
   'version-plugins.json',
-  'native.uv.lock',
   'solver-input.json',
-  'evidence.json',
 ])('发行预置文件 %s 损坏或缺失时提示重装，不暴露磁盘路径', async name => {
   const path = 'resources/preset/' + name
   put(path, 'damaged')
@@ -153,4 +151,22 @@ it('无法识别的操作协议仍须保留并阻断', async () => {
   writeFileSync(activeManifest(root), original)
   expect(await installBlockMessage(root, upgrade)).toContain('无法识别')
   expect(readFileSync(activeManifest(root), 'utf8')).toBe(original)
+})
+
+it('只消费与现役版本、操作编号匹配的安装失败回执', async () => {
+  const note = {
+    stage: 'version_check',
+    success: false,
+    targetVersion: origin,
+    installedVersion: target,
+    operationId: id,
+  }
+  const name = '.auto-mas-install-' + id + '.json'
+  put(name, JSON.stringify(note))
+  expect(await consumeInstallFailure(root, target)).toBe(false)
+  expect(await consumeInstallFailure(root, origin, id)).toBe(false)
+  expect(await consumeInstallFailure(root, target, id)).toBe(true)
+  expect(await consumeInstallFailure(root, target, id)).toBe(false)
+  put('.auto-mas-install-manual.json', JSON.stringify({ ...note, operationId: null }))
+  expect(await consumeInstallFailure(root, target)).toBe(true)
 })

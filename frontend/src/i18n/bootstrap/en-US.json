@@ -38,9 +38,9 @@
     "previewAgain": "Run precheck again",
     "retryOriginalPreview": "Retry precheck with previous selection",
     "retryInstall": "Retry installation",
-    "previewReady": "Precheck passed. The plugin environment has not changed.",
+    "previewReady": "Review the package changes and affected data",
     "runtimeUnsupported": "This version of Runtime cannot rerun the precheck with uninstall selections.",
-    "resolvedPackages": "Package versions in the target lock",
+    "resolvedPackages": "Final package changes",
     "exitRepair": "Exit repair",
     "stages": {
       "draining_and_preparing": "Draining tasks and preparing the candidate",
@@ -61,6 +61,11 @@
       "candidate_solve": "Resolving dependencies",
       "candidate_prepare": "Preparing the candidate environment",
       "candidate_verify": "Verifying the candidate environment"
+    },
+    "recovered": {
+      "hot": "Update rolled back. This commit will be skipped ({reason}).",
+      "plugins": "Plugin changes failed. The previous environment was restored ({reason}).",
+      "install": "The last installer failed its version check. The existing version has started."
     }
   },
   "common": {
