@@ -153,11 +153,11 @@ def included_operations(app: FastAPI) -> tuple[str, ...]:
 
 
 def _patch_fastapi_mcp_schema_references() -> None:
-    """展开非递归引用，递归处保留 $ref，随后迁入工具自己的 $defs。
+    """仅展开请求体外层，嵌套模型由 _localize_tool_schema 按工具去重。
 
-    fastapi-mcp 0.4.0 会无限展开递归模型；按深度截断仍可能超过
-    Pydantic 的序列化上限。按当前引用链停止展开，不限制参数本身的层数。
-    需同时替换 utils 与 convert 两处按名绑定的引用；上游支持递归后可移除。
+    fastapi-mcp 0.4.0 读取请求体的 properties 和 required 生成参数。
+    响应示例仍按原规则展开，遇到递归引用时停止，避免无限展开。
+    需同时替换 utils 与 convert 两处按名绑定的引用；上游支持递归及引用复用后可移除。
     """
     import fastapi_mcp.openapi.convert as _fm_convert
     from fastapi_mcp.openapi import utils as _fm_utils
@@ -166,6 +166,8 @@ def _patch_fastapi_mcp_schema_references() -> None:
         schema_part: dict[str, Any],
         reference_schema: dict[str, Any],
         _refs: frozenset[str] = frozenset(),
+        *,
+        _request_body: bool = False,
     ) -> dict[str, Any]:
         schema_part = schema_part.copy()
         ref = schema_part.get("$ref", "")
@@ -178,14 +180,23 @@ def _patch_fastapi_mcp_schema_references() -> None:
             schema_part.pop("$ref")
             _refs = _refs | {ref}
         for key, value in schema_part.items():
+            # 转换器只消费 paths；不再把整张组件表及请求体中的重复字段逐一展开。
+            if key == "components" and "openapi" in schema_part:
+                continue
+            if _request_body and key == "properties":
+                continue
             if isinstance(value, dict):
                 schema_part[key] = resolve_references(
-                    schema_part=value, reference_schema=reference_schema, _refs=_refs
+                    value,
+                    reference_schema,
+                    _refs,
+                    _request_body=_request_body
+                    or (key == "requestBody" and "operationId" in schema_part),
                 )
             elif isinstance(value, list):
                 schema_part[key] = [
                     resolve_references(
-                        schema_part=item, reference_schema=reference_schema, _refs=_refs
+                        item, reference_schema, _refs, _request_body=_request_body
                     )
                     if isinstance(item, dict)
                     else item
@@ -200,8 +211,9 @@ def _patch_fastapi_mcp_schema_references() -> None:
 def _localize_tool_schema(
     schema: dict[str, Any], components: dict[str, Any]
 ) -> dict[str, Any]:
-    """把剩余引用及其传递依赖迁入工具内，避免依赖原 OpenAPI 文档。"""
+    """共享和递归模型在工具内只定义一次，单次引用不额外引入 $defs。"""
     definitions: dict[str, Any] = {}
+    references: dict[str, list[dict[str, Any]]] = {}
 
     def rewrite(value: Any) -> Any:
         if isinstance(value, list):
@@ -213,13 +225,21 @@ def _localize_tool_schema(
         if ref.startswith("#/components/schemas/"):
             model_name = ref.split("/")[-1]
             result["$ref"] = f"#/$defs/{model_name}"
-            if model_name not in definitions:
-                # 先登记，互相引用的模型也只复制一次。
-                definitions[model_name] = {}
+            if model_name not in references:
+                # 先登记再递归。定义按依赖在前的顺序写入，递归模型不会无限展开。
+                references[model_name] = []
                 definitions[model_name] = rewrite(components[model_name])
+            references[model_name].append(result)
         return result
 
     result = rewrite(schema)
+    # 单次引用就地展开，保留字段自身的说明与约束，避免简单工具反而变大。
+    for name in list(definitions):
+        if len(references[name]) == 1:
+            field = references[name][0]
+            field.pop("$ref")
+            for key, value in definitions.pop(name).items():
+                field.setdefault(key, value)
     if definitions:
         result["$defs"] = definitions
     return result
