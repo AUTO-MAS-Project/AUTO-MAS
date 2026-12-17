@@ -11,12 +11,14 @@ from packaging.utils import parse_wheel_filename
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
 
-from app.plugin.runtime.core_version import current_core_version  # noqa: E402
-from frontend.e2e.fixtures.wheel_manifest import (  # noqa: E402
+from plugin_acceptance.wheel_manifest import (  # noqa: E402
     REQUIRED_PACKAGES,
     read_wheel_manifest,
 )
+
+from app.plugin.runtime.core_version import current_core_version  # noqa: E402
 
 
 def prepare(wheel_dir: Path, required_packages: Path, target: Path) -> None:

@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
@@ -729,6 +729,38 @@ def _write_distribution_metadata(
     if not raw_meta:
         raw_meta = str(distribution.metadata)
     return _write_raw_metadata_wheel(directory, name, distribution.version, raw_meta)
+
+
+def write_core_metadata(
+    directory: Path, version: str, dependencies: Sequence[str]
+) -> Path:
+    """生成目标 SDK 的合成 wheel，供独立验收复用同一份依赖声明。"""
+    return _write_core_metadata(directory, version, dependencies)
+
+
+def write_host_metadata(
+    directory: Path,
+    host_metadata: Mapping[str, tuple[str, str]],
+    *,
+    reserved: Collection[str] = (),
+) -> tuple[tuple[str, str], ...]:
+    """将宿主锁定依赖元数据写成纯元数据 wheel，返回未能写入的（包名，原因）。
+
+    已写入目录的 wheel 与 ``reserved`` 中的包名受保护，不会被同名宿主依赖覆盖。
+    """
+    protected = {canonicalize_name(name) for name in reserved}
+    for existing in directory.glob("*.whl"):
+        protected.add(canonicalize_name(existing.name.split("-", 1)[0]))
+    failures: list[tuple[str, str]] = []
+    for name, (version, raw_meta) in sorted(host_metadata.items()):
+        canon = canonicalize_name(name)
+        if canon in protected:
+            continue
+        try:
+            _write_raw_metadata_wheel(directory, canon, version, raw_meta)
+        except (OSError, InvalidVersion) as error:
+            failures.append((name, f"{type(error).__name__}: {error}"))
+    return tuple(failures)
 
 
 def locked_host_metadata(

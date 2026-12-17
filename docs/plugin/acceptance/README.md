@@ -1,0 +1,61 @@
+# 发行件验收与实测记录
+
+本目录承接 [#2451](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2451)（T16）：按开发修订和发行 SDK 分别验收真实配套 wheel，并留下可复核的实测记录。规则与相邻任务见 [发行件与旧档验收](../testing-and-release.md#25-发行件与旧档验收)、[发行验收](../environment-changes.md#发行验收) 和 [#2435](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435)。
+
+## 三个阶段
+
+| 阶段 | 时机 | 验收内容 | 入口 |
+| --- | --- | --- | --- |
+| A 合入前 | 宿主 PR / 合并后 | 用测试构建的 wheel 验证契约、安装、升级和失败回滚；不要求新 SDK 的真实配套包已上架 | `scripts/prepare_test_plugins.py` + `pytest tests/plugin_acceptance`；`plugin-acceptance.yml`（`wheel_source=artifact`） |
+| B 开发修订 | SDK 契约变更合入 `dev` 且 CI 写入最终 `.devN` 后 | 从实际发行源下载配套预发布 wheel，核对精确 SDK 依赖、T04 证据摘要并实测从已装版本升级；缺包或缺证据记「待验收」 | `scripts/plugin_release_acceptance.py`；`plugin-acceptance.yml`（`stage=candidate, wheel_source=release`） |
+| C 准备发版 | 发版前 | 用实际发行宿主和精确配套的真实 wheel 启动应用，复验预置插件、迁移所需插件、旧档升级，以及面板保存回读、任务排序、账号引用、宿主消息 | 发行宿主人工实测并写入支持表 C1；`plugin-acceptance.yml`（`stage=release, wheel_source=release`）只作 C2 源码宿主前置回归 |
+
+开发修订的通过记录只适用于对应开发版本，不能当作发行 SDK 验收；C2 通过也不等于 C1 完成。
+
+## 验收命令
+
+阶段 B 与 C2 源码宿主前置：
+
+```powershell
+# 本轮目录必须为空；报告写到独立文件。--expected-digests 可重复传文件或目录
+uv run --no-sync python scripts/plugin_release_acceptance.py `
+  --host-root . --stage candidate `
+  --download-dir acceptance-wheels --report acceptance-report.json `
+  --expected-digests acceptance-evidence `
+  --upgrade-baseline auto-mas-maa-adapter==0.1.10
+```
+
+验收通过后，再用本轮制品跑离线安装、集成测试与插件 E2E：
+
+```powershell
+uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir acceptance-wheels
+uv run --no-sync python -m pytest tests/plugin_acceptance -q
+```
+
+`--download-dir` 只接收已通过验收（`passed`）的 wheel；待验收与失败制品不会写入。未指定 `--host-sha` 时取宿主检出 `HEAD`，传入 `--sdk` 时必须与宿主实际 SDK 一致。`--stage release` 要求宿主 `res/version.json` 的发行版本映射后与实际 SDK 一致且不含 `.devN`。
+
+`.github/workflows/plugin-acceptance.yml` 的发行源模式固定主仓与受维护宿主提交：输入 `host_sha`、`wheel_source=release`、`stage=candidate|release`、可选的 `expected_digest_artifact`（本仓同次运行的 T04 报告 artifact）和 `upgrade_baseline`（逗号分隔）。非严格模式下存在待验收包时仍上传报告、写 warning 并跳过安装与集成测试；工作流在 `stage=release` 时进入严格模式（存在待验收即失败），本地 CLI 可另传 `--require-complete` 对 `stage=candidate` 开启同样口径。工作流不读取跨仓证据，跨仓证据由本地下载后作为目录传给 `--expected-digests`；`expected_digest_artifact` 只接受单个精确 artifact 名称（不支持通配）。
+
+## 状态口径
+
+| 状态 | 含义 | 退出码 |
+| --- | --- | --- |
+| `passed`（通过） | 从发行源下载、身份/精确 SDK/证据摘要一致、升级实测通过、整批依赖可解 | 0 |
+| `pending`（待验收） | 未发布、无当前平台 wheel、无可精确匹配目标 SDK 的 wheel、缺证据或证据仅含其他平台、未提供升级基线或基线不可用等；批次不完整时依赖求解跳过并记 `dependencies_not_run` | 非严格 0；严格非零 |
+| `failed`（失败） | 身份或元数据无效、SDK 不符、证据冲突或摘要不一致、升级替换失败或版本未升高、整批依赖无解 | 非零 |
+| 输入错误 | 参数、宿主、清单、证据输入无效（如宿主/SDK/平台与证据不符、报告含 FAIL 或 `tool_error`/`blocked`） | 2 |
+| 依赖求解工具错误 | uv 不可用、索引或缓存异常等非明确无解故障；已就绪的单包行降为 `pending / dependencies_not_run` 并保留子结果 | 非零 |
+
+证据只接受 T04 `plugin-compliance.json` 的 `provenance[]`（实际受检制品），不把 `skipped_wheels[]` 或验收自身输出当作通过证据；同一平台优先级出现摘要冲突记 `evidence_conflict`。有证据时只验收证据指定的文件名与摘要；没有证据时按当前平台 `sys_tags()` 优先级从新到旧选择第一个 `Requires-Dist auto-mas-core==<SDK>` 精确匹配的 wheel，找不到记待验收 `no_sdk_compatible_wheel`。升级实测从同一发行源取 `--upgrade-baseline` 指定的已装 wheel，在临时目录用 `uv pip install --target --no-deps --offline` 先装基线再升级到候选，回读版本与 `Requires-Dist`；只证明 wheel 文件替换成功。
+
+整批依赖求解复用宿主 `uv.lock` 锁定依赖元数据与合成 `auto-mas-core` wheel，执行 `uv pip compile --only-binary :all:`。仅明确 `No solution found` 记 `dependency_unresolved`，其余非零退出记 `tool_error`。
+
+版本演进规则：旧 SDK 仍受支持时，切换精确目标的配套包提升插件主版本，旧线在原主版本内继续维护；撤回旧包前，为每条仍受支持的 SDK 线验证替代包。
+
+## 样本与发版前复核
+
+- 样本覆盖官方插件、第三方插件和存在旧档迁移的插件。旧档沿用 [T05 旧档](../../testing/t05/README.md) 与 [T11 缺包旧档](../../testing/t11/README.md)。
+- 每个受维护插件为每个受支持的开发修订和发行 SDK 分别验证并发布配套包；清单见 [packages.toml](../../../tests/plugin_acceptance/packages.toml)。
+- C1 发行宿主需人工复核：启动、预置插件与迁移插件启用（来源 `installed`）、旧配置升级后 UID/账号/计划引用与队列顺序、面板保存回读与过期保存 `stale_config`、任务与排序、账号引用、宿主消息在线投递与离线失败。现有对应入口：`scripts/prepare_test_plugins.py`、`tests/plugin_acceptance`、`yarn e2e:plugins:check`、`docs/testing/t11/check_legacy_restore.py`、`tests/plugin_acceptance/test_adapter_upgrade.py`、`frontend/src/host/PluginUiMount.test.ts`、`tests/core/test_plugin_ws_relay.py`。
+
+实测结果见 [support-table.md](support-table.md)。未执行或配套包尚未发布时保留「待验收」，发布后用同一入口重跑并更新。
