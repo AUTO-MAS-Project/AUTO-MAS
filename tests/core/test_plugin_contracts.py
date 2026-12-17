@@ -1812,3 +1812,169 @@ keywords = ["auto-mas-plugin", "auto-mas-id:broken_entry_cli"]
     )
     assert checked.returncode == 1, checked.stdout + checked.stderr
     assert "cannot be resolved" in checked.stdout
+
+
+def test_chained_export_assignment_resolves_provider(tmp_path: Path) -> None:
+    project = tmp_path / "chain_export"
+    package = project / "src" / "chain_export"
+    (package / "sub").mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        """
+from .sub import Provider
+
+PLUGIN = Provider
+""",
+        encoding="utf-8",
+    )
+    (package / "sub" / "__init__.py").write_text(
+        """
+from .impl import Real
+
+Provider = Real
+""",
+        encoding="utf-8",
+    )
+    (package / "sub" / "impl.py").write_text(
+        """
+class Real:
+    provides_services = {"chain.v1.read": "read"}
+
+    def read(self, value: str) -> str:
+        return value
+""",
+        encoding="utf-8",
+    )
+
+    provider = scan_package(package)
+    assert provider is not None
+    assert provider.unresolved_export is False
+    assert provider.class_name == "Real"
+    assert provider.class_module == "chain_export.sub.impl"
+    assert provider.services[0].service == "chain.v1.read"
+
+
+def test_overload_alias_is_recognized_and_typed_for_consumers(tmp_path: Path) -> None:
+    project = tmp_path / "alias_overload"
+    (project / "src" / "alias_overload").mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "alias-overload"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:alias_overload"]
+""",
+        encoding="utf-8",
+    )
+    package = project / "src" / "alias_overload"
+    (package / "__init__.py").write_text(
+        """
+from typing import overload as ov
+
+
+class AliasPlugin:
+    provides_services = {"alias.v1.read": "read"}
+
+    @ov
+    def read(self, value: str) -> str: ...
+    @ov
+    def read(self, value: int) -> int: ...
+    def read(self, value: object) -> object:
+        return value
+""",
+        encoding="utf-8",
+    )
+
+    provider = scan_package(package)
+    assert provider is not None
+    service = provider.services[0]
+    assert service.is_overload is True
+    assert len(service.callables) == 2
+    assert any("value: str" in item for item in service.callables)
+    assert any("value: int" in item for item in service.callables)
+
+    result = generate_contracts(project)
+    write(result)
+    compile(result.contracts[0].pyi_text, "api.pyi", "exec")
+
+    good = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from alias_overload.api import AliasOverloadServices
+
+
+def use(services: AliasOverloadServices) -> None:
+    text: str = services.require("alias.v1.read")("value")
+    number: int = services.require("alias.v1.read")(7)
+""",
+    )
+    assert good.returncode == 0, good.stdout + good.stderr
+
+    bad = _run_mypy_consumer(
+        tmp_path,
+        package,
+        """
+from alias_overload.api import AliasOverloadServices
+
+
+def use(services: AliasOverloadServices) -> None:
+    services.require("alias.v1.read")(b"value")
+""",
+    )
+    assert bad.returncode != 0, bad.stdout + bad.stderr
+
+
+def test_unresolved_export_is_never_written(tmp_path: Path) -> None:
+    project = tmp_path / "unresolved"
+    (project / "src" / "unresolved").mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        """
+[project]
+name = "unresolved"
+version = "0.1.0"
+keywords = ["auto-mas-plugin", "auto-mas-id:unresolved"]
+""",
+        encoding="utf-8",
+    )
+    package = project / "src" / "unresolved"
+    (package / "__init__.py").write_text(
+        """
+class Helper:
+    provides_services = {"unresolved.v1.value": "value"}
+
+    def value(self) -> str:
+        return "x"
+
+PLUGIN = Missing
+""",
+        encoding="utf-8",
+    )
+    result = generate_contracts(project)
+    assert result.contracts
+    assert result.contracts[0].provider.unresolved_export is True
+
+    try:
+        write(result)
+    except ValueError as exc:
+        assert "unresolved" in str(exc)
+    else:
+        raise AssertionError("unresolved contracts must not be written")
+
+    existing = package / "api.pyi"
+    existing.write_text("SENTINEL\n", encoding="utf-8")
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(
+                Path(__file__).resolve().parents[2] / "scripts" / "plugin_contracts.py"
+            ),
+            "generate",
+            str(project),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert existing.read_text(encoding="utf-8") == "SENTINEL\n"
+    assert "cannot generate unresolved" in completed.stdout

@@ -380,11 +380,33 @@ def main(argv: list[str] | None = None) -> int:
         from app.plugin.contracts import generate_contracts, write
 
         stale_contracts: list[str] = []
+        unresolved_contracts: list[str] = []
         for path in projects:
             if not path.is_dir():
                 continue
             try:
                 generated = generate_contracts(path)
+                unresolved = [
+                    contract.provider
+                    for contract in generated.contracts
+                    if contract.provider.unresolved_export
+                ]
+                if unresolved:
+                    for provider in unresolved:
+                        unresolved_contracts.append(str(provider.package_dir))
+                        report.findings.append(
+                            Finding(
+                                "BASE-S15",
+                                "SERVICE_CONTRACT_UNRESOLVED",
+                                str(provider.package_dir),
+                                1,
+                                "插件入口已声明但无法解析，不能生成服务契约",
+                                "检查 PLUGIN / provides_services 的导入与赋值链，或改用手写 api.pyi",
+                                severity="BLOCKER",
+                                owner="plugin",
+                            )
+                        )
+                    continue
                 if args.emit_types:
                     write(generated)
                 if args.check_types:
@@ -392,7 +414,8 @@ def main(argv: list[str] | None = None) -> int:
             except (OSError, ValueError) as exc:
                 input_errors.append(f"契约生成失败 {path}：{exc}")
         if args.check_types:
-            report.stage_status["contracts"] = "FAIL" if stale_contracts else "PASS"
+            failed = bool(stale_contracts or unresolved_contracts)
+            report.stage_status["contracts"] = "FAIL" if failed else "PASS"
             for item in stale_contracts:
                 report.findings.append(
                     Finding(

@@ -180,6 +180,7 @@ def scan_package(
         )
     warnings: list[str] = []
     literal_names, typing_modules = _literal_imports(bindings)
+    overload_names, overload_modules = _overload_imports(bindings)
     used_by_module: dict[str, set[str]] = {}
     drafts: list[
         tuple[
@@ -197,7 +198,15 @@ def scan_package(
             warnings.append(f"{service_name}: 找不到方法 {method_name}，回退为 Any")
             drafts.append((service_name, method_name, [], [], False, ""))
             continue
-        overloads = [item for item in definitions if _is_overload(item.node)]
+        overloads = [
+            item
+            for item in definitions
+            if _is_overload(
+                item.node,
+                overload_names.get(item.module, set()),
+                overload_modules.get(item.module, set()),
+            )
+        ]
         selected = overloads if len(overloads) >= 2 else [definitions[-1]]
         is_overload = len(selected) >= 2
         # 重载的说明通常写在实现上，签名渲染仍只用 overload 定义。
@@ -611,8 +620,23 @@ def _find_methods(
     return []
 
 
-def _is_overload(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return any(_decorator_name(item) == "overload" for item in node.decorator_list)
+def _is_overload(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    names: set[str],
+    modules: set[str],
+) -> bool:
+    for item in node.decorator_list:
+        target = item.func if isinstance(item, ast.Call) else item
+        if isinstance(target, ast.Name) and target.id in names:
+            return True
+        if (
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id in modules
+            and target.attr == "overload"
+        ):
+            return True
+    return False
 
 
 def _decorator_name(node: ast.expr) -> str:
@@ -799,6 +823,29 @@ def _literal_imports(
     return literal_names, typing_modules
 
 
+def _overload_imports(
+    bindings: dict[str, dict[str, _Binding]],
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """每个模块里 typing.overload 的直接名与 typing 模块别名。"""
+    names: dict[str, set[str]] = {}
+    modules: dict[str, set[str]] = {}
+    for module, table in bindings.items():
+        direct: set[str] = set()
+        aliases: set[str] = set()
+        for name, binding in table.items():
+            if (
+                binding.kind == "from"
+                and binding.module in _LITERAL_MODULES
+                and binding.attr == "overload"
+            ):
+                direct.add(name)
+            elif binding.kind == "module" and binding.module in _LITERAL_MODULES:
+                aliases.add(name)
+        names[module] = direct
+        modules[module] = aliases
+    return names, modules
+
+
 def _is_literal(
     node: ast.expr, literal_names: set[str], typing_modules: set[str]
 ) -> bool:
@@ -928,6 +975,17 @@ def _resolve_import_module(
     return f"{base}.{target}" if target else base
 
 
+def _expression_binding(value: ast.expr, table: dict[str, _Binding]) -> _Binding | None:
+    """模块级 ``Provider = Real`` / ``Provider = mod.Real`` 的绑定来源。"""
+    if isinstance(value, ast.Name):
+        return table.get(value.id)
+    if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+        bound = table.get(value.value.id)
+        if bound is not None and bound.kind == "module":
+            return _Binding("from", bound.module, value.attr)
+    return None
+
+
 def _module_bindings(source: _PackageSource) -> dict[str, dict[str, _Binding]]:
     module_names = {module for module, _, _ in source.modules}
     bindings: dict[str, dict[str, _Binding]] = {}
@@ -968,6 +1026,20 @@ def _module_bindings(source: _PackageSource) -> dict[str, dict[str, _Binding]]:
                     else:
                         root = alias.name.split(".")[0]
                         table[root] = _Binding("module", root)
+            elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                value = statement.value
+                if value is None:
+                    continue
+                targets = (
+                    statement.targets
+                    if isinstance(statement, ast.Assign)
+                    else [statement.target]
+                )
+                bound = _expression_binding(value, table)
+                if bound is not None:
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            table[target.id] = bound
         bindings[module] = table
     for module, _, tree in source.modules:
         for statement in tree.body:

@@ -89,6 +89,13 @@ def _print_human(rows: list[dict[str, object]]) -> None:
 
 def _cmd_generate(args: argparse.Namespace) -> int:
     providers = _scan(args.paths)
+    unresolved = [provider for provider in providers if provider.unresolved_export]
+    if unresolved:
+        print("cannot generate unresolved plugin contracts:")
+        for provider in unresolved:
+            for warning in provider.warnings:
+                print(f"  {provider.package_name}: {warning}")
+        return 1
     result = generate_many(providers)
     write(result)
     for contract in result.contracts:

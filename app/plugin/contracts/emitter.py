@@ -35,6 +35,14 @@ def generate_many(providers: list[ProviderContract]) -> GenerationResult:
 
 
 def write(result: GenerationResult, *, write_py_typed: bool = True) -> None:
+    unresolved = [
+        contract.provider
+        for contract in result.contracts
+        if contract.provider.unresolved_export
+    ]
+    if unresolved:
+        names = ", ".join(provider.import_name for provider in unresolved)
+        raise ValueError(f"cannot write unresolved plugin contracts: {names}")
     for contract in result.contracts:
         contract.pyi_path.parent.mkdir(parents=True, exist_ok=True)
         contract.pyi_path.write_text(contract.pyi_text, encoding="utf-8")
