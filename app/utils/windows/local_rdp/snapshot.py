@@ -64,7 +64,7 @@ class Snapshot(BaseModel, strict=True, extra="ignore"):
     service_start_type: int = Field(ge=scm.SERVICE_AUTO_START, le=scm.SERVICE_DISABLED)
     service_state: int
     service_dependents: list[str]
-    installed_before: bool
+    installed_before: bool = False
     kind: str | None = None
     policySingleSessionPresent: bool = False
     iniSha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")

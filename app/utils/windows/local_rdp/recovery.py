@@ -26,7 +26,7 @@ class RecoveryRecord(BaseModel, extra="ignore"):
     state: str = Field(
         pattern=r"^(prepared|applying|completed|rolling_back|recovery_required|rolled_back)$"
     )
-    schemaVersion: int = Field(default=1, ge=1, le=3)
+    schemaVersion: int = Field(default=1, ge=1, le=4)
     recovery: dict[str, StepResult] = Field(default_factory=dict)
 
     @model_validator(mode="after")

@@ -175,6 +175,42 @@ def test_rdp_policy_only_blocks_restrictive_group_policy(monkeypatch, value, blo
     assert calls == [(unlock.inventory.POLICY, "fDenyTSConnections")]
 
 
+def test_bundled_schema_v4_record_is_recoverable_not_invalid(tmp_path):
+    transaction = uuid4()
+    work = tmp_path / (DIRECTORY_PREFIX + str(transaction))
+    work.mkdir()
+    raw = {
+        "schemaVersion": 4,
+        "kind": "bundled",
+        "transactionId": str(transaction),
+        "state": "recovery_required",
+        "recovery": {},
+    }
+    atomic_write(work / "transaction.json", json.dumps(raw).encode())
+    assert pending_recovery(tmp_path) == {
+        "state": "recovery_required",
+        "transactionId": str(transaction),
+        "steps": {},
+    }
+    assert load_record(work)[2].schemaVersion == 4
+
+
+def test_bundled_transaction_snapshot_does_not_require_installed_before():
+    from app.utils.windows.local_rdp.snapshot import Snapshot
+
+    raw = {
+        "schemaVersion": 4,
+        "kind": "bundled",
+        "version": ["1.2.3.4"],
+        "registry": [],
+        "service_start_type": 2,
+        "service_state": 4,
+        "service_dependents": [],
+    }
+    snapshot = Snapshot.model_validate_json(json.dumps(raw))
+    assert snapshot.installed_before is False
+
+
 def write_record(root, data):
     work = root / (DIRECTORY_PREFIX + str(uuid4()))
     work.mkdir()
