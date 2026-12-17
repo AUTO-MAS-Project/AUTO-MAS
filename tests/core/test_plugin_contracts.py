@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -2165,26 +2164,32 @@ PLUGIN = Missing
 
 
 def test_compliance_contract_blocker_is_reported_only_in_shadow(tmp_path: Path) -> None:
-    template = (
-        Path(__file__).resolve().parents[2] / "plugins" / "examples" / "demo_greeter"
-    )
     project = tmp_path / "shadow_unresolved"
-    shutil.copytree(
-        template,
-        project,
-        ignore=shutil.ignore_patterns("*.egg-info", "__pycache__"),
+    src = project / "src" / "shadow_unresolved"
+    src.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        "[project]\n"
+        'name = "automas-shadow-unresolved"\n'
+        'version = "0.1.0"\n'
+        'keywords = ["auto-mas-plugin", "auto-mas-id:shadow_unresolved"]\n'
+        'dependencies = ["auto-mas-core>=0.1.0"]\n',
+        encoding="utf-8",
     )
-    package = project / "src" / "demo_greeter"
-    (package / "__init__.py").write_text(
-        """
-class Helper:
-    provides_services = {"shadow.v1.value": "value"}
-
-    def value(self) -> str:
-        return "x"
-
-PLUGIN = Missing
-""",
+    (project / "README.md").write_text(
+        '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"示例"},"description_i18n":{"zh-CN":"描述"},"tags_i18n":{"zh-CN":["工具"]}} -->\n'
+        "# Sample\n",
+        encoding="utf-8",
+    )
+    (src / "__init__.py").write_text(
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+        "\n"
+        "class Helper(BasePlugin):\n"
+        '    provides_services = {"shadow.v1.value": "value"}\n'
+        "\n"
+        "    def value(self) -> str:\n"
+        '        return "x"\n'
+        "\n"
+        "PLUGIN = Missing\n",
         encoding="utf-8",
     )
     completed = subprocess.run(
