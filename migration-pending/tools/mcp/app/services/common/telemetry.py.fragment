@@ -1,0 +1,26 @@
+_mcp_loaded = False
+
+    # 保留现有 Web 与日志采集，避免自动探测在监听前导入可选 MCP 服务。
+
+    if _mcp_loaded:
+        from sentry_sdk.integrations.mcp import MCPIntegration
+
+        integrations.append(MCPIntegration())
+
+def enable_mcp_integration() -> None:
+    """MCP 实际加载后安装诊断集成，遥测关闭时只记住已加载状态。"""
+    global _mcp_loaded
+
+    _mcp_loaded = True
+    if not _sentry_started:
+        return
+
+    from sentry_sdk.integrations import setup_integrations
+    from sentry_sdk.integrations.mcp import MCPIntegration
+
+    client = sentry_sdk.get_client()
+    client.integrations.update(
+        setup_integrations(
+            [MCPIntegration()], with_defaults=False, options=client.options
+        )
+    )

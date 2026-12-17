@@ -1,4 +1,4 @@
-"""队列附加脚本的主桌面显示保护。"""
+"""队列附加脚本顺序和执行作用域。"""
 
 import asyncio
 from unittest.mock import AsyncMock
@@ -6,16 +6,17 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.config import ConfigCollection, config_manager
-from app.core import Config, desktop_guard
+from app.core import Config
 from app.models.config import QueueConfig, QueueItem, ScriptEntry
 from app.models.task import TaskMode
+from app.services.common.custom_script import custom_script_scope
 from app.task.script_expander import ScriptExpander
 from tests.support.scheduler import scheduler as scheduler
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("extra", [None, "before", "after"])
-async def test_child_queue_prepares_and_protects_main_desktop(
+async def test_child_queue_runs_extra_scripts_in_order(
     scheduler, monkeypatch, tmp_path, extra
 ):
     manager, _, queues, _ = scheduler
@@ -39,18 +40,14 @@ async def test_child_queue_prepares_and_protects_main_desktop(
     items = queues[qid].QueueItem
     items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
     await items.commit()
-    ensure = AsyncMock()
-    monkeypatch.setattr(desktop_guard, "ensure_desktop_available", ensure)
     stages = []
 
     async def run_extra(actual_path, label):
         assert actual_path == path
-        assert desktop_guard._task_running() is True
         stages.append(extra)
 
     async def run_child(self, script):
         assert script.info.execution_session.kind == "child_session"
-        assert desktop_guard._task_running() is False
         stages.append("child")
 
     monkeypatch.setattr("app.task.script_expander.execute_script_task", run_extra)
@@ -66,13 +63,11 @@ async def test_child_queue_prepares_and_protects_main_desktop(
         if extra == "after"
         else ["child"]
     )
-    assert desktop_guard._task_running() is False
-    assert ensure.await_count == int(extra is not None)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancelled", [False, True])
-async def test_extra_script_clears_desktop_protection_on_failure(
+async def test_extra_script_resets_scope_on_failure(
     scheduler, monkeypatch, tmp_path, cancelled
 ):
     from app.models.task import TaskItem
@@ -85,14 +80,14 @@ async def test_extra_script_clears_desktop_protection_on_failure(
     manager._running[info.task_id] = run
 
     async def fail(*args):
-        assert desktop_guard._task_running() is True
+        assert custom_script_scope.get() == "queue"
         raise asyncio.CancelledError if cancelled else RuntimeError("脚本失败")
 
     monkeypatch.setattr("app.task.script_expander.execute_script_task", fail)
     try:
         with pytest.raises(asyncio.CancelledError if cancelled else RuntimeError):
             await run._run_extra_script(tmp_path / "extra.py", "队列运行前脚本")
-        assert desktop_guard._task_running() is False
+        assert custom_script_scope.get() is None
     finally:
         manager._running.pop(info.task_id)
 

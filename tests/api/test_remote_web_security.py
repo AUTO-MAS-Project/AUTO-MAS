@@ -78,6 +78,7 @@ def remote(tmp_path):
         "/api/plugin_catalog/refresh",
         "/api/plugin_registry/get",
         "/api/plugin_config/update",
+        "/api/tool_config/update",
     ):
         backend.add_api_route(path, lambda: {"reached": True}, methods=["GET", "POST"])
 
@@ -293,6 +294,7 @@ async def test_remote_outbound_keeps_lan_targets():
         "/api/plugin_catalog/refresh",
         "/api/plugin_registry/get",
         "/api/plugin_config/update",
+        "/api/tool_config/update",
     ],
 )
 def test_plugin_queries_and_plugin_owned_routes_stay_available(remote, path):

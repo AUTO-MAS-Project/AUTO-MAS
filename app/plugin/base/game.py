@@ -17,7 +17,7 @@ from app.config.core.node import LockTicket
 from app.models.config.game import TRIGGER_TICKET, GameDeviceEntry, GameEntry
 from app.utils import get_logger
 
-from .extension import _AdapterPlugin
+from .extension import ExtensionPlugin
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -437,7 +437,7 @@ class GameTypeDecl:
     resolve_installation: Callable[[str], str | None] | None = None
 
 
-class GameAdapterPlugin(_AdapterPlugin, ABC):
+class GameAdapterPlugin(ExtensionPlugin, ABC):
     """登记游戏适配类型；重载使用 reload_type 保留游戏与设备身份。"""
 
     game_type_key: ClassVar[str] = ""

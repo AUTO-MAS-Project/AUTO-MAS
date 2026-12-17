@@ -1,0 +1,5 @@
+class ObsReplayCheckOut(OutBase):
+    connected: bool = False
+    replayActive: bool = False
+    version: str = ""
+    directory: str = ""

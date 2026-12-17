@@ -167,7 +167,6 @@ if TYPE_CHECKING:
     from .contracts.registry import RegistryAPI
     from .contracts.secret import SecretAPI
     from .contracts.update_native import UpdateNativeAPI
-    from .contracts.vdd import VddAPI
     from .contracts.window import WindowAPI
 
     audio: AudioAPI
@@ -179,7 +178,6 @@ if TYPE_CHECKING:
     registry: RegistryAPI
     secret: SecretAPI
     update_native: UpdateNativeAPI
-    vdd: VddAPI
     window: WindowAPI
 
     IS_ELEVATED: bool
@@ -330,7 +328,6 @@ _COMMON_MODULES = {
     "errors": ".common.errors",
     "process_platform": ".common.process.platform",
     "game_update": ".common.game_update",
-    "vdd": ".unsupported.vdd",
     "websocket": ".common.websocket",
     "OCR": ".common.OCR",
     "i18n": ".common.i18n",
@@ -351,7 +348,6 @@ _PLATFORM_MODULES = {
         "display": ".windows.display",
         "secret": ".windows.secret",
         "audio": ".windows.audio",
-        "vdd": ".windows.vdd",
         "process_platform": ".windows.process",
     },
     "darwin": {"file_lock": ".posix.file_lock", "secret": ".macos.secret"},
@@ -534,7 +530,6 @@ __all__ = [
     "errors",
     "process_platform",
     "game_update",
-    "vdd",
     "websocket",
     "OCR",
     "i18n",

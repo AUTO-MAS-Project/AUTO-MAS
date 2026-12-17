@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -137,3 +138,7 @@ def require_service(name: str) -> None:
 
 def is_worker() -> bool:
     return _worker is not None
+
+
+# 绑定 L4 的运行节点，子任务继承此上下文。主进程仍对每次写入复核租约。
+history_user_uid: ContextVar[str | None] = ContextVar("history_user_uid", default=None)

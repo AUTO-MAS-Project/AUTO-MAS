@@ -1,0 +1,3 @@
+| T015 | `virtual_display_action_finished`：虚拟屏手动检查与拆除 | 内置工具下线期间暂停 |
+
+| T016 | `virtual_display_prompt_answered`：显示器恢复提示选择 | 已接入（经限定窗口专用桥） |

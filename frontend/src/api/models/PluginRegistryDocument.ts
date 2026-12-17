@@ -25,7 +25,7 @@ export type PluginRegistryDocument = {
     /**
      * 停用本插件及其级联下游时会删除的配置领域
      */
-    disableImpact?: Array<'scripts' | 'games' | 'plans'>;
+    disableImpact?: Array<'scripts' | 'games' | 'plans' | 'tools'>;
     /**
      * 直接上游插件名（requires 的提供者）
      */

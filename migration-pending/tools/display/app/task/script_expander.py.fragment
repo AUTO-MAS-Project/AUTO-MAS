@@ -1,0 +1,15 @@
+            from app.core.desktop_guard import ensure_desktop_available
+
+            if (
+                info.execution.script_before
+                or info.execution.script_after
+                or any(
+                    script.info.execution_session.kind == "main"
+                    for script in info.script_list
+                )
+            ):
+                await ensure_desktop_available()
+
+        self.task_info._extra_script_running = True
+
+            self.task_info._extra_script_running = False
