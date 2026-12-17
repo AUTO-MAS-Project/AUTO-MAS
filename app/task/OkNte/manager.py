@@ -39,7 +39,11 @@ from app.utils import io as _utils_io
 from .AutoProxy import AutoProxyTask
 from .ScriptConfig import ScriptConfigTask
 from .tools.backup_archive import archive_native_backup
-from .tools.native_config import config_file_fingerprint
+from .tools.native_config import (
+    collect_safe_native_json_names,
+    config_file_fingerprint,
+    record_snapshot_safe_names,
+)
 from .tools.runtime import OkNteProcessManager
 
 logger = get_logger("OK-NTE 调度器")
@@ -186,10 +190,16 @@ class OkNteManager(ScriptManagerBase):
             if self.script_config_path.exists():
                 self.had_original_script_config = True
                 if self.script_config.Script.ConfigPathMode == "Folder":
+                    safe_names = collect_safe_native_json_names(self.script_config_path)
                     _utils_io.commit_native_config_snapshot(
                         self.temp_path,
                         self.script_config_path,
                         script_id=self.script_info.script_id,
+                    )
+                    record_snapshot_safe_names(
+                        self.temp_path,
+                        script_id=self.script_info.script_id,
+                        safe_names=safe_names,
                     )
                 elif self.script_config.Script.ConfigPathMode == "File":
                     self.temp_path.mkdir(parents=True, exist_ok=True)

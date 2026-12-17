@@ -127,7 +127,10 @@ def list_configs(
 
 
 def save_configs(script_id: str, user_id: str, *, configs: dict) -> list[str]:
-    from app.task.OkNte.config_schema import update_oknte_config_data
+    from app.task.OkNte.config_schema import (
+        DAILY_ROUTINE_TASK_FILE,
+        update_oknte_config_data,
+    )
 
     # 写入账号配置目录
     mas_config_dir = _oknte_mas_config_dir(script_id, user_id)
@@ -144,7 +147,13 @@ def save_configs(script_id: str, user_id: str, *, configs: dict) -> list[str]:
     updated_files = []
     for filename, data in configs.items():
         filepath = _oknte_config_file_path(mas_config_dir, filename)
-        update_oknte_config_data(filepath, data)
+        update_oknte_config_data(
+            filepath,
+            data,
+            preserve_routine_extras=(
+                filename.casefold() == DAILY_ROUTINE_TASK_FILE.casefold()
+            ),
+        )
         updated_files.append(filename)
 
     return updated_files

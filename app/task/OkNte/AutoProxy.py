@@ -74,9 +74,13 @@ from app.utils.common.process.session import desktop_process_target
 
 from . import push_log as _push_log
 from .config_schema import (
+    DAILY_ROUTINE_CONFIGS_FILE,
     DAILY_ROUTINE_TASK_FILE,
     LEGACY_DAILY_TASK_FILE,
+    _read_json_object,
+    append_missing_plugin_routine_items,
     get_all_config_info,
+    write_oknte_config_data,
 )
 from .tools.account_switch import async_switch_account
 from .tools.arguments import task_argument
@@ -93,7 +97,13 @@ from .tools.launcher_start import (
     detect_game_maintenance_text,
     launcher_process_paths,
 )
-from .tools.native_config import publish_staged_config, stage_config
+from .tools.native_config import (
+    backfill_missing_plugin_configs,
+    copy_safe_native_config_dir,
+    publish_staged_config,
+    resolve_native_baseline_dir,
+    stage_config,
+)
 from .tools.runtime import OkNteProcessManager, runtime_dir
 
 logger = get_logger("OK-NTE 自动代理")
@@ -783,13 +793,24 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
 
     def _oknte_source_config_dir(self, mas_config_dir: Path) -> Path | None:
         temp = Path.cwd() / "data" / self.script_info.script_id / "Temp"
+        has_snapshot = (
+            _utils_io.read_native_config_snapshot(
+                temp, expected_script_id=self.script_info.script_id
+            )
+            is not None
+        )
         candidates = [
             self._oknte_legacy_mas_config_dir(),
             temp,
-            self.script_config_path,
-            runtime_dir(self.script_root_path) / "configs",
-            self.script_root_path / "configs",
         ]
+        if not has_snapshot:
+            candidates.extend(
+                [
+                    self.script_config_path,
+                    runtime_dir(self.script_root_path) / "configs",
+                    self.script_root_path / "configs",
+                ]
+            )
         for config_dir in candidates:
             if not config_dir.is_dir() or (
                 config_dir == temp and not any(temp.iterdir())
@@ -801,16 +822,35 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
             return config_dir
         return None
 
-    def _ensure_oknte_mas_config_dir(self) -> Path:
+    def _ensure_oknte_mas_config_dir(
+        self, *, native_baseline: Path | None = None
+    ) -> Path:
         mas_config_dir = self._oknte_mas_config_dir()
         if mas_config_dir.exists() and any(mas_config_dir.iterdir()):
             return mas_config_dir
 
         mas_config_dir.mkdir(parents=True, exist_ok=True)
         if self.script_config.Script.ConfigPathMode == "File":
-            native = Path.cwd() / f"data/{self.script_info.script_id}/Temp/config.temp"
-            source = native if native.is_file() else self.script_config_path
-            if not source.is_file():
+            temp = Path.cwd() / "data" / self.script_info.script_id / "Temp"
+            file_snapshot = _utils_io.read_native_config_snapshot(
+                temp, expected_script_id=self.script_info.script_id
+            )
+            if file_snapshot is not None:
+                snap_file = temp / "config.temp"
+                source = (
+                    snap_file
+                    if file_snapshot.original_exists and snap_file.is_file()
+                    else None
+                )
+            elif native_baseline is not None and native_baseline.is_file():
+                source = native_baseline
+            else:
+                source = (
+                    self.script_config_path
+                    if self.script_config_path.is_file()
+                    else None
+                )
+            if source is None:
                 raise FileNotFoundError("OK-NTE 配置文件未初始化，请先设置有效配置路径")
             shutil.copy(
                 source,
@@ -822,7 +862,14 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
         if source_config_dir is None:
             raise FileNotFoundError("OK-NTE 配置目录未初始化，请先设置有效配置路径")
 
-        shutil.copytree(source_config_dir, mas_config_dir, dirs_exist_ok=True)
+        if source_config_dir == self._oknte_legacy_mas_config_dir():
+            shutil.copytree(source_config_dir, mas_config_dir, dirs_exist_ok=True)
+        else:
+            copy_safe_native_config_dir(
+                source_config_dir,
+                mas_config_dir,
+                script_id=self.script_info.script_id,
+            )
         return mas_config_dir
 
     async def set_oknte(self) -> None:
@@ -840,6 +887,23 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 self.script_info.script_id, str(self.cur_user_uid)
             )
         live = self.script_config_path
+        if folder_mode:
+            native_baseline = resolve_native_baseline_dir(
+                temp, live, script_id=self.script_info.script_id
+            )
+        else:
+            file_snapshot = _utils_io.read_native_config_snapshot(
+                temp, expected_script_id=self.script_info.script_id
+            )
+            if file_snapshot is not None:
+                snap_file = temp / "config.temp"
+                native_baseline = (
+                    snap_file
+                    if file_snapshot.original_exists and snap_file.is_file()
+                    else None
+                )
+            else:
+                native_baseline = live if live.is_file() else None
         # 用任务开始前的原生基线或 MAS 账号配置作为本轮来源。
         if self.native_base:
             baseline = temp if folder_mode else temp / "config.temp"
@@ -849,6 +913,10 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
             source = mas_dir if folder_mode else mas_dir / live.name
         with stage_config(source, live, folder_mode=folder_mode) as staged:
             target_dir = staged if folder_mode else staged.parent
+            if folder_mode and not self.native_base:
+                backfill_missing_plugin_configs(
+                    staged, native_baseline, script_id=self.script_info.script_id
+                )
             if not folder_mode:
                 for name in (DAILY_ROUTINE_TASK_FILE, LEGACY_DAILY_TASK_FILE):
                     sibling = Path(
@@ -858,7 +926,10 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                         shutil.copyfile(sibling, target_dir / name)
 
             quick_config_takeover(
-                self.cur_user_config, lambda: self._apply_oknte_quick_config(staged)
+                self.cur_user_config,
+                lambda: self._apply_oknte_quick_config(
+                    staged, native_baseline=native_baseline
+                ),
             )
             if self.plan_active:
                 from app.core import Config
@@ -884,27 +955,83 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
             )
         logger.info("OK-NTE 运行参数配置完成: 自动代理")
 
-    def _apply_oknte_quick_config(self, staged_path: Path) -> None:
-        """覆盖编辑器实际保存的原生文件，不解析或重新建模任务内容。"""
+    def _apply_oknte_quick_config(
+        self, staged_path: Path, *, native_baseline: Path | None = None
+    ) -> None:
+        """覆盖编辑器实际保存的原生文件，保留暂存目录中缺失的插件日常项与插件子配置。"""
 
         source = ensure_quick_config_dir(
-            self.script_info.script_id, str(self.cur_user_uid), self.script_config
+            self.script_info.script_id,
+            str(self.cur_user_uid),
+            self.script_config,
+            native_config_dir=native_baseline,
         )
         if self.script_config.Script.ConfigPathMode == "Folder":
+            from .config_schema import _KNOWN_ROUTINE_IDS
+
             for info in get_all_config_info():
-                src = source / info["filename"]
+                filename = info["filename"]
+                src = source / filename
                 if not src.is_file():
                     continue
-                target = staged_path / src.name
+                target = Path(
+                    update_files.native_path(staged_path / src.name, force=True)
+                )
                 target.parent.mkdir(parents=True, exist_ok=True)
+                if (
+                    not self.native_base
+                    and filename == DAILY_ROUTINE_TASK_FILE
+                    and target.is_file()
+                ):
+                    quick_data = _read_json_object(src)
+                    staged_data = _read_json_object(target)
+                    if "Routine Items" in staged_data and not isinstance(
+                        staged_data["Routine Items"], list
+                    ):
+                        raise ValueError(
+                            f"OK-NTE 日常任务配置 Routine Items 必须是列表: {target}"
+                        )
+                    quick_items = quick_data.get("Routine Items")
+                    staged_items = staged_data.get("Routine Items")
+                    if isinstance(quick_items, list) and isinstance(staged_items, list):
+                        merged_items = append_missing_plugin_routine_items(
+                            quick_items, staged_items
+                        )
+                        if merged_items != quick_items:
+                            write_oknte_config_data(
+                                target, {**quick_data, "Routine Items": merged_items}
+                            )
+                            continue
+                elif (
+                    not self.native_base
+                    and filename == DAILY_ROUTINE_CONFIGS_FILE
+                    and target.is_file()
+                ):
+                    quick_data = _read_json_object(src)
+                    staged_data = _read_json_object(target)
+                    merged_data = dict(quick_data)
+                    added = False
+                    for key, value in staged_data.items():
+                        if (
+                            isinstance(key, str)
+                            and not key.startswith("_")
+                            and key not in _KNOWN_ROUTINE_IDS
+                            and key not in merged_data
+                        ):
+                            merged_data[key] = value
+                            added = True
+                    if added:
+                        write_oknte_config_data(target, merged_data)
+                        continue
                 tmp = target.with_suffix(".json.tmp")
-                shutil.copyfile(src, tmp)
+                shutil.copyfile(update_files.native_path(src, force=True), tmp)
                 tmp.replace(target)
         else:
             src = source / staged_path.name
-            tmp = staged_path.with_suffix(".tmp")
-            shutil.copyfile(src, tmp)
-            tmp.replace(staged_path)
+            target = Path(update_files.native_path(staged_path, force=True))
+            tmp = target.with_suffix(".tmp")
+            shutil.copyfile(update_files.native_path(src, force=True), tmp)
+            tmp.replace(target)
         logger.info("OK-NTE 覆写常规配置已应用")
 
     async def update_config(self) -> None:

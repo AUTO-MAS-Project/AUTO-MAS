@@ -28,7 +28,9 @@ OK-NTE 配置文件 Schema 定义
 from __future__ import annotations
 
 import json
+import os
 from copy import deepcopy
+from itertools import islice
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
@@ -36,7 +38,7 @@ from time import sleep
 from typing import Any
 from xml.etree import ElementTree
 
-from app.utils import get_logger
+from app.utils import get_logger, update_files
 from app.utils import i18n as _utils_i18n
 
 logger = get_logger("OK-NTE 配置 Schema")
@@ -100,31 +102,145 @@ def _translation_candidates(root: Path) -> tuple[list[Path], list[Path]]:
     return gettext_candidates, ts_candidates
 
 
-def _file_state(path: Path) -> tuple[Path, int | None]:
-    """候选文件的缓存状态：存在记 mtime_ns，不存在记 None。"""
+def _file_state(path: Path) -> tuple[Path, int | None, int | None]:
+    """候选文件的缓存状态：存在记 (mtime_ns, size)，不存在记 (None, None)。"""
     try:
-        return (path, path.stat().st_mtime_ns)
+        st = path.stat()
+        return (path, st.st_mtime_ns, st.st_size)
     except OSError:
-        return (path, None)
+        return (path, None, None)
 
 
-# 标签解析缓存: 安装目录 -> (全部候选文件的存在性/mtime 快照, 标签); 每次请求重解析 .mo/.ts 太慢
+# 标签解析缓存: 安装目录 -> (全部候选文件的存在性/mtime/size 快照, 标签); 每次请求重解析 .mo/.ts 太慢
 # 快照必须覆盖所有候选而非仅命中的文件——ok-nte 自更新带来新翻译文件时才能触发重扫
 _OPTION_LABELS_CACHE: dict[
-    Path, tuple[tuple[tuple[Path, int | None], ...], dict[str, str]]
+    Path, tuple[tuple[tuple[Path, int | None, int | None], ...], dict[str, str]]
 ] = {}
+
+
+_MAX_PLUGIN_MANIFEST_BYTES = 256 * 1024
+_MAX_PLUGIN_DIR_ENTRIES = 256
+
+
+def _is_unsafe_path(path: Path) -> bool:
+    """检查路径是否为符号链接或 Windows 目录联接。"""
+    try:
+        if path.is_symlink():
+            return True
+        isjunction = getattr(os.path, "isjunction", None)
+        if isjunction is not None and isjunction(path):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _has_unsafe_ancestor(path: Path, *, stop_at: Path) -> bool:
+    """检查从 path 到 stop_at（含）之间是否存在符号链接或目录联接。"""
+    current = path
+    while True:
+        if _is_unsafe_path(current):
+            return True
+        if current == stop_at or current.parent == current:
+            return False
+        current = current.parent
+
+
+def _plugin_manifest_candidates(root: Path) -> tuple[list[Path], list[Path]]:
+    """返回 OK-NTE 第三方插件根目录与可读的 manifest.json 候选路径。"""
+    app_root = root / "data" / "apps" / "ok-nte"
+    plugin_roots: list[Path] = []
+    manifests: list[Path] = []
+    seen_roots: set[Path] = set()
+    if _is_unsafe_path(root):
+        return plugin_roots, manifests
+    for base in (root, app_root / "working"):
+        if _has_unsafe_ancestor(base, stop_at=root):
+            continue
+        for folder_name in ("ok_import", "ok_tasks"):
+            plugin_root = base / folder_name
+            if plugin_root in seen_roots:
+                continue
+            seen_roots.add(plugin_root)
+            plugin_roots.append(plugin_root)
+            if not plugin_root.is_dir() or _is_unsafe_path(plugin_root):
+                continue
+            try:
+                with os.scandir(plugin_root) as entries:
+                    sampled = list(islice(entries, _MAX_PLUGIN_DIR_ENTRIES * 2))
+                subdirs = sorted(
+                    (
+                        Path(entry.path)
+                        for entry in sampled
+                        if not entry.name.startswith(".")
+                        and entry.name != "__pycache__"
+                        and entry.is_dir(follow_symlinks=False)
+                    ),
+                    key=lambda item: (item.name.casefold(), item.name),
+                )[:_MAX_PLUGIN_DIR_ENTRIES]
+            except OSError:
+                continue
+            for subdir in subdirs:
+                if _is_unsafe_path(subdir):
+                    continue
+                manifest = subdir / "manifest.json"
+                if manifest.is_file() and not _is_unsafe_path(manifest):
+                    manifests.append(manifest)
+    return plugin_roots, manifests
+
+
+def _load_plugin_manifest_labels(manifests: list[Path]) -> tuple[dict[str, str], bool]:
+    """从插件 manifest.json 读取插件 ID → 显示名映射（纯只读 JSON，不执行代码）。
+
+    返回 ``(labels, all_succeeded)``；有单个 manifest 读失败时返回 ``all_succeeded=False``，
+    防止把残缺结果写入缓存。
+    """
+    labels: dict[str, str] = {}
+    all_succeeded = True
+    for manifest in manifests:
+        try:
+            with manifest.open("rb") as stream:
+                raw = stream.read(_MAX_PLUGIN_MANIFEST_BYTES + 1)
+            if len(raw) > _MAX_PLUGIN_MANIFEST_BYTES:
+                all_succeeded = False
+                continue
+            data = json.loads(raw.decode("utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
+            all_succeeded = False
+            continue
+        if not isinstance(data, dict):
+            all_succeeded = False
+            continue
+        script_name = data.get("script_name")
+        if not isinstance(script_name, str) or not script_name.strip():
+            continue
+        display_name = script_name.strip()
+        folder_key = manifest.parent.name
+        if folder_key:
+            labels.setdefault(folder_key, display_name)
+        file_name = data.get("file_name")
+        if isinstance(file_name, str) and file_name.strip():
+            labels.setdefault(file_name.strip(), display_name)
+    return labels, all_succeeded
 
 
 def load_oknte_option_labels(root_path: Path | str) -> dict[str, str]:
     """从 OK-NTE 安装目录自动加载选项的英文→中文翻译映射。
 
-    搜索优先级：ok.mo > ok.po，同时补充 ok-script 框架的 zh_CN.ts。
-    解析结果按全部候选文件的存在性与 mtime 快照缓存，候选出现、更新或删除都会重扫。
+    搜索优先级：ok.mo > ok.po，同时补充 ok-script 框架的 zh_CN.ts 与插件 manifest 显示名。
+    解析结果按全部候选文件的存在性与 mtime/size 快照缓存，候选出现、更新或删除都会重扫。
     """
     root = Path(root_path)
     gettext_candidates, ts_candidates = _translation_candidates(root)
+    plugin_roots, manifest_candidates = _plugin_manifest_candidates(root)
     snapshot = tuple(
-        _file_state(path) for path in (*gettext_candidates, *ts_candidates)
+        _file_state(path)
+        for path in (
+            *gettext_candidates,
+            *ts_candidates,
+            *plugin_roots,
+            *manifest_candidates,
+        )
     )
 
     cached = _OPTION_LABELS_CACHE.get(root)
@@ -152,8 +268,14 @@ def load_oknte_option_labels(root_path: Path | str) -> dict[str, str]:
             found = True
             break
 
-    # 没读到任何文件时不缓存, 否则安装完成后也不会再去找
-    if found:
+    plugin_labels, manifests_ok = _load_plugin_manifest_labels(manifest_candidates)
+    if plugin_labels:
+        for key, value in plugin_labels.items():
+            labels.setdefault(key, value)
+        found = True
+
+    # 没读到任何文件或存在清单读取失败时不缓存, 避免残缺结果长期滞留
+    if found and manifests_ok:
         _OPTION_LABELS_CACHE[root] = (snapshot, labels)
     return labels
 
@@ -322,39 +444,103 @@ def merge_oknte_config_data(
     return _deep_merge_config(existing_data, update_data)
 
 
-def _normalize_daily_routine_items(raw_items: Any) -> list[dict[str, Any]]:
-    """按新版 ok-nte 的日常任务项结构补齐缺失项并处理互斥组。"""
+def _normalize_daily_routine_items(
+    raw_items: Any,
+    *,
+    extra_items: Any = None,
+) -> list[dict[str, Any]]:
+    """按新版 ok-nte 的日常任务项结构补齐缺失项并处理互斥组。
+
+    - 已知内置项按 id 去重，保留其扩展字段；
+    - 未知（插件或上游新增）项原样保留，不丢弃重复条目或扩展字段；
+    - extra_items（通常来自原生配置或已有文件）：按 (id, 出现次序) 匹配已有条目深合并补齐缺失的扩展属性
+      （已有值与 enabled 优先），多余的新条目追加到末尾；
+    - 补齐缺失内置项时，若同互斥组已有用户启用的项，则新补默认项以 enabled=False 插入，不抢占用户选择。
+    """
 
     entries = {item["id"]: item for item in DAILY_ROUTINE_ITEMS}
     normalized: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    seen_known: set[str] = set()
+    indices_by_id: dict[str, list[int]] = {}
 
     if isinstance(raw_items, list):
         for raw_item in raw_items:
             if not isinstance(raw_item, dict):
                 continue
             task_id = raw_item.get("id")
-            if not isinstance(task_id, str) or not task_id or task_id in seen:
+            if not isinstance(task_id, str) or not task_id:
                 continue
-            normalized.append(
-                {"id": task_id, "enabled": bool(raw_item.get("enabled", False))}
-                if task_id in entries
-                else deepcopy(raw_item)
-            )
-            seen.add(task_id)
+            if task_id in entries:
+                if task_id in seen_known:
+                    continue
+                item_copy = deepcopy(raw_item)
+                item_copy["id"] = task_id
+                item_copy["enabled"] = bool(raw_item.get("enabled", False))
+                indices_by_id.setdefault(task_id, []).append(len(normalized))
+                normalized.append(item_copy)
+                seen_known.add(task_id)
+            else:
+                item_copy = deepcopy(raw_item)
+                item_copy["id"] = task_id
+                item_copy["enabled"] = bool(raw_item.get("enabled", False))
+                indices_by_id.setdefault(task_id, []).append(len(normalized))
+                normalized.append(item_copy)
+
+    if isinstance(extra_items, list):
+        consumed_by_id: dict[str, int] = {}
+        for raw_extra in extra_items:
+            if not isinstance(raw_extra, dict):
+                continue
+            task_id = raw_extra.get("id")
+            if not isinstance(task_id, str) or not task_id:
+                continue
+            extra_copy = deepcopy(raw_extra)
+            extra_copy["id"] = task_id
+            extra_copy["enabled"] = bool(raw_extra.get("enabled", False))
+            bucket = indices_by_id.get(task_id)
+            occ = consumed_by_id.get(task_id, 0)
+            if bucket is not None and occ < len(bucket):
+                idx = bucket[occ]
+                consumed_by_id[task_id] = occ + 1
+                merged_item = _deep_merge_config(extra_copy, normalized[idx])
+                merged_item["id"] = task_id
+                merged_item["enabled"] = bool(normalized[idx].get("enabled", False))
+                normalized[idx] = merged_item
+            elif task_id in entries and task_id in seen_known:
+                continue
+            else:
+                consumed_by_id[task_id] = occ + 1
+                indices_by_id.setdefault(task_id, []).append(len(normalized))
+                normalized.append(extra_copy)
+                if task_id in entries:
+                    seen_known.add(task_id)
+
+    # 先收集已有项中已启用的互斥组，避免补齐缺失内置默认项时把用户已有互斥选择覆盖关闭
+    active_exclusive_groups = {
+        entries[item["id"]]["exclusiveGroup"]
+        for item in normalized
+        if item["id"] in entries
+        and entries[item["id"]].get("exclusiveGroup")
+        and item["enabled"]
+    }
 
     insert_at = 0
     for item in DAILY_ROUTINE_ITEMS:
-        if item["id"] in seen:
+        if item["id"] in seen_known:
             insert_at = next(
                 index + 1
                 for index, current in enumerate(normalized)
                 if current["id"] == item["id"]
             )
             continue
-        normalized.insert(
-            insert_at, {"id": item["id"], "enabled": bool(item["enabled"])}
+        group = item.get("exclusiveGroup")
+        default_enabled = bool(item["enabled"]) and (
+            not group or group not in active_exclusive_groups
         )
+        normalized.insert(insert_at, {"id": item["id"], "enabled": default_enabled})
+        if default_enabled and group:
+            active_exclusive_groups.add(group)
+        seen_known.add(item["id"])
         insert_at += 1
 
     enabled_groups: set[str] = set()
@@ -381,14 +567,15 @@ def _read_json_object(path: Path) -> dict[str, Any]:
 
 
 def _write_oknte_config_data(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    native_target = Path(update_files.native_path(path, force=True))
+    native_target.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
         with NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
+            dir=native_target.parent,
+            prefix=f".{native_target.name}.",
             suffix=".tmp",
             delete=False,
         ) as tmp_file:
@@ -396,7 +583,7 @@ def _write_oknte_config_data(path: Path, data: dict[str, Any]) -> None:
             json.dump(data, tmp_file, ensure_ascii=False, indent=4)
         for retry in range(5):
             try:
-                tmp_path.replace(path)
+                tmp_path.replace(native_target)
                 break
             except PermissionError:
                 if retry == 4:
@@ -414,16 +601,55 @@ def write_oknte_config_data(path: Path, data: dict[str, Any]) -> None:
         _write_oknte_config_data(path, data)
 
 
+def validate_routine_task_file(path: Path) -> dict[str, Any] | None:
+    """校验 DailyRoutineTask.json（若存在）为合法对象且 Routine Items 为列表。"""
+    native_target = Path(update_files.native_path(path, force=True))
+    if not native_target.is_file() or _is_unsafe_path(native_target):
+        return None
+    data = _read_json_object(native_target)
+    if "Routine Items" in data and not isinstance(data["Routine Items"], list):
+        raise ValueError(f"OK-NTE 日常任务配置 Routine Items 必须是列表: {path}")
+    return data
+
+
 def update_oknte_config_data(
     path: Path,
     update_data: dict[str, Any],
+    *,
+    preserve_routine_extras: bool = False,
 ) -> dict[str, Any]:
     """在同一写锁内读取、深合并并保存 OK-NTE 配置。"""
 
+    native_path = Path(update_files.native_path(path, force=True))
     with _OKNTE_CONFIG_WRITE_LOCK:
-        existing_data = _read_json_object(path)
-        merged_data = merge_oknte_config_data(existing_data, update_data)
-        _write_oknte_config_data(path, merged_data)
+        existing_data = _read_json_object(native_path)
+        patch = update_data
+        if preserve_routine_extras and isinstance(update_data, dict):
+            if "Routine Items" in update_data and not isinstance(
+                update_data["Routine Items"], list
+            ):
+                raise ValueError(
+                    f"OK-NTE 日常任务配置 Routine Items 必须是列表: {path}"
+                )
+            if isinstance(update_data.get("Routine Items"), list):
+                existing_items = existing_data.get("Routine Items")
+                if "Routine Items" in existing_data and not isinstance(
+                    existing_items, list
+                ):
+                    raise ValueError(
+                        f"OK-NTE 日常任务配置 Routine Items 必须是列表: {path}"
+                    )
+                patch = {
+                    **update_data,
+                    "Routine Items": _normalize_daily_routine_items(
+                        update_data["Routine Items"],
+                        extra_items=existing_items
+                        if isinstance(existing_items, list)
+                        else None,
+                    ),
+                }
+        merged_data = merge_oknte_config_data(existing_data, patch)
+        _write_oknte_config_data(native_path, merged_data)
     return merged_data
 
 
@@ -499,20 +725,236 @@ def _daily_routine_configs_from_legacy(legacy: dict[str, Any]) -> dict[str, Any]
     return configs
 
 
-def ensure_oknte_daily_routine_configs(config_dir: Path) -> None:
+def _read_native_routine_items(
+    native_config_dir: Path | None,
+    *,
+    target_dir: Path,
+    allowed_names: frozenset[str] | None = None,
+) -> list[Any] | None:
+    """安全读取原生 DailyRoutineTask.json 中的 Routine Items，供合并新增插件日常项。"""
+    if native_config_dir is None or _is_unsafe_path(native_config_dir):
+        return None
+    if (
+        allowed_names is not None
+        and DAILY_ROUTINE_TASK_FILE.casefold() not in allowed_names
+    ):
+        return None
+    try:
+        if native_config_dir.resolve() == target_dir.resolve():
+            return None
+    except OSError:
+        return None
+    native_routine_path = Path(
+        update_files.native_path(
+            native_config_dir / DAILY_ROUTINE_TASK_FILE, force=True
+        )
+    )
+    if not native_routine_path.is_file() or _is_unsafe_path(native_routine_path):
+        return None
+    try:
+        native_data = _read_json_object(native_routine_path)
+    except Exception as exc:
+        logger.warning(
+            f"跳过合并原生 OK-NTE 日常任务项，文件无法读取: {native_routine_path} ({exc})"
+        )
+        return None
+    raw_items = native_data.get("Routine Items")
+    return raw_items if isinstance(raw_items, list) else None
+
+
+def _read_native_plugin_subconfigs(
+    native_config_dir: Path | None,
+    *,
+    target_dir: Path,
+    allowed_names: frozenset[str] | None = None,
+) -> dict[str, Any]:
+    """读取原生 DailyRoutineTaskConfigs.json 中属于未知/插件子任务的配置子树。"""
+    if native_config_dir is None or _is_unsafe_path(native_config_dir):
+        return {}
+    if (
+        allowed_names is not None
+        and DAILY_ROUTINE_CONFIGS_FILE.casefold() not in allowed_names
+    ):
+        return {}
+    try:
+        if native_config_dir.resolve() == target_dir.resolve():
+            return {}
+    except OSError:
+        return {}
+    native_path = Path(
+        update_files.native_path(
+            native_config_dir / DAILY_ROUTINE_CONFIGS_FILE, force=True
+        )
+    )
+    if not native_path.is_file() or _is_unsafe_path(native_path):
+        return {}
+    try:
+        native_data = _read_json_object(native_path)
+    except Exception as exc:
+        logger.warning(
+            f"跳过合并原生 OK-NTE 插件日常子配置，文件无法读取: {native_path} ({exc})"
+        )
+        return {}
+    return {
+        key: deepcopy(value)
+        for key, value in native_data.items()
+        if isinstance(key, str)
+        and not key.startswith("_")
+        and key not in _KNOWN_ROUTINE_IDS
+    }
+
+
+def append_missing_plugin_routine_items(
+    current_items: list[Any], extra_items: list[Any]
+) -> list[Any]:
+    """仅补齐 extra_items 中尚未出现在 current_items 的插件/未知项，不改写已有项或内置开关。"""
+    result = deepcopy(current_items)
+    indices_by_id: dict[str, list[int]] = {}
+    for idx, item in enumerate(result):
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]:
+            indices_by_id.setdefault(item["id"], []).append(idx)
+
+    consumed_by_id: dict[str, int] = {}
+    for raw_extra in extra_items:
+        if not isinstance(raw_extra, dict):
+            continue
+        task_id = raw_extra.get("id")
+        if not isinstance(task_id, str) or not task_id or task_id in _KNOWN_ROUTINE_IDS:
+            continue
+        extra_copy = deepcopy(raw_extra)
+        extra_copy["id"] = task_id
+        extra_copy["enabled"] = bool(raw_extra.get("enabled", False))
+        bucket = indices_by_id.get(task_id)
+        occ = consumed_by_id.get(task_id, 0)
+        if bucket is not None and occ < len(bucket):
+            idx = bucket[occ]
+            consumed_by_id[task_id] = occ + 1
+            merged = _deep_merge_config(extra_copy, result[idx])
+            merged["id"] = task_id
+            merged["enabled"] = bool(result[idx].get("enabled", False))
+            result[idx] = merged
+        else:
+            consumed_by_id[task_id] = occ + 1
+            indices_by_id.setdefault(task_id, []).append(len(result))
+            result.append(extra_copy)
+    return result
+
+
+def merge_missing_routine_items(
+    target_routine_path: Path, native_routine_path: Path
+) -> bool:
+    """将原生 DailyRoutineTask.json 中尚未出现在目标文件的插件日常项合并进去。
+
+    保留目标文件已有的项顺序、内置开关与扩展键，不对已有项做全量重写；
+    目标文件损坏时抛错阻断，原生文件损坏时告警跳过。
+    """
+    target_native = Path(update_files.native_path(target_routine_path, force=True))
+    if not target_native.is_file() or _is_unsafe_path(target_native):
+        return False
+    # 先校验目标文件自身是否完好，避免原生缺失/损坏时掩盖目标损坏
+    target_data = _read_json_object(target_native)
+    if "Routine Items" in target_data and not isinstance(
+        target_data["Routine Items"], list
+    ):
+        raise ValueError(
+            f"OK-NTE 日常任务配置 Routine Items 必须是列表: {target_routine_path}"
+        )
+    current_items = target_data.get("Routine Items")
+    if not isinstance(current_items, list):
+        return False
+
+    native_file = Path(update_files.native_path(native_routine_path, force=True))
+    if not native_file.is_file() or _is_unsafe_path(native_file):
+        return False
+    try:
+        native_data = _read_json_object(native_file)
+    except Exception as exc:
+        logger.warning(
+            f"跳过合并原生 OK-NTE 日常任务项，文件无法读取: {native_routine_path} ({exc})"
+        )
+        return False
+    native_items = native_data.get("Routine Items")
+    if not isinstance(native_items, list) or not native_items:
+        return False
+
+    merged_items = append_missing_plugin_routine_items(current_items, native_items)
+    if merged_items == current_items:
+        return False
+
+    updated = {**target_data, "Routine Items": merged_items}
+    write_oknte_config_data(target_native, updated)
+    return True
+
+
+def merge_missing_plugin_subconfigs(
+    target_configs_path: Path, source_configs_path: Path
+) -> bool:
+    """将来源 DailyRoutineTaskConfigs.json 中缺失的未知/插件子任务配置补入目标文件。"""
+    target_native = Path(update_files.native_path(target_configs_path, force=True))
+    if not target_native.is_file() or _is_unsafe_path(target_native):
+        return False
+    target_data = _read_json_object(target_native)
+
+    source_native = Path(update_files.native_path(source_configs_path, force=True))
+    if not source_native.is_file() or _is_unsafe_path(source_native):
+        return False
+    try:
+        source_data = _read_json_object(source_native)
+    except Exception as exc:
+        logger.warning(
+            f"跳过合并 OK-NTE 插件日常子配置，文件无法读取: {source_configs_path} ({exc})"
+        )
+        return False
+
+    updated = deepcopy(target_data)
+    changed = False
+    for key, value in source_data.items():
+        if (
+            isinstance(key, str)
+            and not key.startswith("_")
+            and key not in _KNOWN_ROUTINE_IDS
+            and key not in updated
+        ):
+            updated[key] = deepcopy(value)
+            changed = True
+    if not changed:
+        return False
+    write_oknte_config_data(target_native, updated)
+    return True
+
+
+def ensure_oknte_daily_routine_configs(
+    config_dir: Path,
+    *,
+    native_config_dir: Path | None = None,
+    allowed_native_names: frozenset[str] | None = None,
+) -> None:
     """补齐新版 ok-nte DailyRoutine 配置，并从旧 DailyTask 配置迁移初值。"""
 
     legacy_data = _read_json_object(config_dir / LEGACY_DAILY_TASK_FILE)
     routine_path = config_dir / DAILY_ROUTINE_TASK_FILE
     routine_configs_path = config_dir / DAILY_ROUTINE_CONFIGS_FILE
+    native_extra_items = _read_native_routine_items(
+        native_config_dir, target_dir=config_dir, allowed_names=allowed_native_names
+    )
+    native_plugin_subconfigs = _read_native_plugin_subconfigs(
+        native_config_dir, target_dir=config_dir, allowed_names=allowed_native_names
+    )
 
     routine_default = deepcopy(DEFAULT_CONFIG_DATA[DAILY_ROUTINE_TASK_FILE])
     if legacy_data and not routine_path.is_file():
         routine_default["Routine Items"] = _daily_routine_items_from_legacy(legacy_data)
     current_routine_data = _read_json_object(routine_path)
+    if "Routine Items" in current_routine_data and not isinstance(
+        current_routine_data["Routine Items"], list
+    ):
+        raise ValueError(
+            f"OK-NTE 日常任务配置 Routine Items 必须是列表: {routine_path}"
+        )
     routine_data = _deep_merge_config(routine_default, current_routine_data)
     routine_data["Routine Items"] = _normalize_daily_routine_items(
-        routine_data.get("Routine Items")
+        routine_data.get("Routine Items"),
+        extra_items=native_extra_items,
     )
     if routine_data != current_routine_data:
         write_oknte_config_data(routine_path, routine_data)
@@ -520,6 +962,10 @@ def ensure_oknte_daily_routine_configs(config_dir: Path) -> None:
     routine_configs_default = deepcopy(DEFAULT_CONFIG_DATA[DAILY_ROUTINE_CONFIGS_FILE])
     if legacy_data and not routine_configs_path.is_file():
         routine_configs_default = _daily_routine_configs_from_legacy(legacy_data)
+    if native_plugin_subconfigs:
+        routine_configs_default = _deep_merge_config(
+            native_plugin_subconfigs, routine_configs_default
+        )
     current_routine_configs_data = _read_json_object(routine_configs_path)
     routine_configs_data = _deep_merge_config(
         routine_configs_default,
@@ -739,6 +1185,9 @@ def _translate(key: str, labels: dict[str, str]) -> str:
     return key
 
 
+_KNOWN_ROUTINE_IDS: set[str] = {item["id"] for item in DAILY_ROUTINE_ITEMS}
+
+
 def build_fields_for_config(
     filename: str,
     json_data: dict[str, Any],
@@ -795,8 +1244,16 @@ def build_fields_for_config(
 
     def make_field(name: str, raw_value: Any) -> dict[str, Any]:
         seen.add(name)
-        real_filename, _sep, _nested_group = filename.partition("::")
-        opts = _get_select_options(real_filename, name)
+        real_filename, _sep, nested_group = filename.partition("::")
+        # 日常子任务里，未知/插件子任务不能误套用内置子任务的 SELECT_OPTIONS
+        if (
+            real_filename == DAILY_ROUTINE_CONFIGS_FILE
+            and nested_group
+            and nested_group.split("::")[0] not in _KNOWN_ROUTINE_IDS
+        ):
+            opts = None
+        else:
+            opts = _get_select_options(real_filename, name)
         description = (
             PILGRIMAGE_DESCRIPTIONS.get(name, "")
             if filename == f"{DAILY_ROUTINE_CONFIGS_FILE}::anomaly_pilgrimage"
