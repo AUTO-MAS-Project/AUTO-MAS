@@ -575,6 +575,8 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   checkRuntimeBackendUpdate: () => Promise<{
     updateAvailable: boolean
     precheckError?: string
+    /** 目标后端改变了插件 SDK，不能热更，只能下载完整安装包。 */
+    requiresFullUpgrade?: boolean
     staged?: boolean
     currentCommit?: string
     remoteCommit?: string

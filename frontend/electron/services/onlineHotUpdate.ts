@@ -1,0 +1,256 @@
+import { dirname, join } from 'node:path'
+import { getLogger } from './logger'
+import { activeManifest, OperationFailure, OperationHandoff } from './operationHandoffService'
+import type { RuntimeClient, RuntimeLaunchConfig } from './runtime'
+import { checked, prepareStartupCandidate } from './startupCandidate'
+import {
+  archive,
+  checkpoint,
+  commitPattern,
+  newOperation,
+  readJson,
+  readOperation,
+  tag,
+  type StartupConfig,
+  type StartupOperation,
+} from './startupOperation'
+
+const logger = getLogger('同 SDK 热更')
+
+export type OnlineHotUpdateResult =
+  /** 交接记录已落盘，下次启动由启动接管换入。confirmAtStartup 表示插件版本变化需在启动时确认。 */
+  | { status: 'ready'; operationId: string; confirmAtStartup: boolean; commitMessage?: string }
+  /** 该提交此前热更失败并已回退，不再自动准备。 */
+  | { status: 'skipped' }
+  /** 交接锁或其他操作占用，稍后重试即可，当前后端不受影响。 */
+  | { status: 'busy'; message: string }
+  | {
+      status: 'rejected'
+      code: string
+      retryable: boolean
+      message: string
+      /** 插件 SDK 变化，只能通过完整安装包升级。 */
+      requiresFullUpgrade: boolean
+    }
+
+export interface OnlineHotUpdateRequest {
+  /** 当前主程序版本。热更不改变主程序版本。 */
+  appVersion: string
+  /** Runtime 远端检查返回的发布分支版本，用于暂存。 */
+  releaseVersion: string
+  remoteCommit: string
+  /**
+   * 正在运行的后端监督进程。下次启动时 Runtime 凭它确认旧后端已退出，才允许备份与换入。
+   * startedAt 不得早于进程实际创建时间。
+   */
+  oldBackend: { pid: number; startedAt: string }
+  signal?: AbortSignal
+}
+
+export function readSkippedCommits(appRoot: string): string[] {
+  const value = readJson<unknown>(join(dirname(activeManifest(appRoot)), 'skipped-commits.json'))
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+}
+
+/** 本模块写出、仍等待下次启动接管的热更记录。 */
+function pendingHotUpdate(op: StartupOperation) {
+  return (
+    op.kind === 'same_sdk_hot_update' &&
+    op.status === 'waiting_handoff' &&
+    (op.stage === 'handoff_pending' || (op.stage === 'preparing' && !op.candidate))
+  )
+}
+
+/**
+ * 运行中放弃本次热更：记为已取消并交由 Runtime 清理候选目录，再归档。
+ * 清理失败时保留 completed 记录，下次启动会补做结案，不影响当前业务。
+ */
+async function abandon(
+  config: RuntimeLaunchConfig,
+  client: RuntimeClient,
+  op: StartupOperation,
+  error?: unknown
+) {
+  const evidence = op.failureEvidence
+  if (evidence.outcome === 'none') evidence.outcome = 'cancelled'
+  if (error instanceof OperationFailure) {
+    evidence.failedStage = error.failedStage
+    evidence.code = error.code
+    evidence.retryable = error.retryable
+  } else if (error !== undefined) {
+    evidence.failedStage = op.stage
+    evidence.code = 'HOT_UPDATE_PREPARE_FAILED'
+    evidence.retryable = true
+  }
+  checkpoint(config.appRoot, op, 'completed', 'cancelled')
+  try {
+    const pending = await new OperationHandoff(client, config.dataRoot, op.operationId).settle()
+    if (!pending) archive(config.appRoot, op)
+  } catch (cleanupError) {
+    logger.warn('热更候选清理失败，下次启动将重试结案', cleanupError)
+  }
+}
+
+function rejected(error: unknown): OnlineHotUpdateResult {
+  const failure = error instanceof OperationFailure ? error : undefined
+  const code = failure?.code ?? 'HOT_UPDATE_PREPARE_FAILED'
+  return {
+    status: 'rejected',
+    code,
+    retryable: failure?.retryable ?? true,
+    message: error instanceof Error ? error.message : String(error),
+    requiresFullUpgrade: code === 'SDK_VERSION_MISMATCH',
+  }
+}
+
+/**
+ * 应用运行时准备同 SDK 热更：把暂存钉到远端检查的提交，复用启动接管的候选准备，
+ * 核对 SDK 后写入交接记录。换入、回退与失败提交记账均由下次启动的接管流程完成。
+ */
+export async function prepareOnlineHotUpdate(
+  config: RuntimeLaunchConfig,
+  client: RuntimeClient,
+  request: OnlineHotUpdateRequest
+): Promise<OnlineHotUpdateResult> {
+  const { appRoot, dataRoot } = config
+  const { remoteCommit } = request
+  const version = tag(request.appVersion)
+  if (!commitPattern.test(remoteCommit))
+    return rejected(
+      new OperationFailure(
+        'INVALID_COMMIT',
+        'workspace.check',
+        true,
+        'Runtime 未返回有效的更新提交'
+      )
+    )
+  if (readSkippedCommits(appRoot).includes(remoteCommit)) return { status: 'skipped' }
+  const { oldBackend } = request
+  if (
+    !Number.isSafeInteger(oldBackend.pid) ||
+    oldBackend.pid <= 0 ||
+    !Number.isFinite(Date.parse(oldBackend.startedAt))
+  )
+    return { status: 'busy', message: '后端尚未就绪，暂不准备后端更新' }
+  const saved = readJson<StartupConfig>(join(dataRoot, 'config/frontend_config.json')) ?? {}
+  if (!saved.initializedVersion || tag(saved.initializedVersion) !== version)
+    return { status: 'busy', message: '当前版本尚未完成启动检查，暂不准备后端更新' }
+
+  const controller = new AbortController()
+  const signal = request.signal
+    ? AbortSignal.any([request.signal, controller.signal])
+    : controller.signal
+  let unlock: () => Promise<void>
+  try {
+    unlock = await client.acquireOperationLock(() => controller.abort())
+  } catch (error) {
+    return { status: 'busy', message: error instanceof Error ? error.message : String(error) }
+  }
+  try {
+    let existing: StartupOperation | undefined
+    try {
+      existing = readOperation(readJson(activeManifest(appRoot)))
+    } catch (error) {
+      return { status: 'busy', message: error instanceof Error ? error.message : String(error) }
+    }
+    if (existing) {
+      if (!pendingHotUpdate(existing))
+        return { status: 'busy', message: '存在尚未完成的启动或插件操作' }
+      if (
+        existing.target.appVersion === version &&
+        existing.target.targetSourceCommit === remoteCommit
+      )
+        return {
+          status: 'ready',
+          operationId: existing.operationId,
+          confirmAtStartup: existing.stage === 'preparing',
+        }
+      // 远端已前进。旧记录尚未换入，作废后按新提交重新准备。
+      await abandon(config, client, existing)
+      if (readJson(activeManifest(appRoot)) !== undefined)
+        return { status: 'busy', message: '上一次热更准备尚未清理完成' }
+    }
+
+    const op = newOperation(
+      version,
+      version,
+      undefined,
+      false,
+      saved.initializedEnvironment?.excludedVersions ?? {}
+    )
+    op.kind = 'same_sdk_hot_update'
+    op.target.originAppVersion = version
+    op.target.targetSourceCommit = remoteCommit
+    op.target.sdkVersion = op.baseline.sdkVersion = saved.initializedEnvironment?.sdkVersion ?? ''
+    op.processHandoff.oldBackend = { ...oldBackend, exitReason: 'update_restart' }
+    // 先落盘再暂存，中途退出时启动接管能认领或清理候选目录。
+    checkpoint(appRoot, op, 'preparing')
+    let deferred = false
+    try {
+      const staged = checked(
+        await client.run([
+          'workspace',
+          'stage',
+          '--operation-id',
+          op.operationId,
+          '--version',
+          request.releaseVersion,
+          '--release-commit',
+          remoteCommit,
+        ]),
+        'workspace.stage'
+      )
+      if (staged.commit !== remoteCommit || staged.staged !== true)
+        throw new OperationFailure(
+          'STAGED_SOURCE_MISMATCH',
+          'workspace.stage',
+          true,
+          '暂存的源码提交与远端检查不一致'
+        )
+      signal.throwIfAborted()
+      await prepareStartupCandidate(
+        config,
+        client,
+        op,
+        undefined,
+        saved.initializedEnvironment,
+        signal,
+        message => logger.debug(message),
+        async ({ changes }) => {
+          // 后台检查不能弹窗。包与卸载项均不变时无需展示，直接接受；
+          // 否则交给下次启动确认。已接受的方案未变时启动接管不会再次询问。
+          if (!changes.uninstalls.length && !changes.resolved.length && !changes.removed?.length)
+            return true
+          deferred = true
+          return false
+        }
+      )
+      checkpoint(appRoot, op, 'handoff_pending', 'waiting_handoff')
+      return {
+        status: 'ready',
+        operationId: op.operationId,
+        confirmAtStartup: false,
+        commitMessage: typeof staged.commitMessage === 'string' ? staged.commitMessage : undefined,
+      }
+    } catch (error) {
+      if (
+        deferred &&
+        error instanceof OperationFailure &&
+        error.code === 'OPERATION_CANCELLED' &&
+        !signal.aborted
+      ) {
+        op.candidate = null
+        op.lock = null
+        op.userDecisions.confirmedAt = null
+        checkpoint(appRoot, op, 'preparing', 'waiting_handoff')
+        return { status: 'ready', operationId: op.operationId, confirmAtStartup: true }
+      }
+      // 应用退出或丢失交接锁时保留记录，由下次启动接管继续或清理。
+      if (signal.aborted) throw error
+      await abandon(config, client, op, error)
+      return rejected(error)
+    }
+  } finally {
+    await unlock()
+  }
+}

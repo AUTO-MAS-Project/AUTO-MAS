@@ -33,6 +33,8 @@ vi.mock('child_process', () => ({ spawn: vi.fn() }))
 // 覆盖安装检测单独由 installGuard.test.ts 覆盖；这里只控制它的结论。
 const installGuard = vi.hoisted(() => ({ check: vi.fn() }))
 vi.mock('./installGuard', () => ({ installBlockMessage: installGuard.check }))
+const hotUpdate = vi.hoisted(() => ({ prepare: vi.fn() }))
+vi.mock('./onlineHotUpdate', () => ({ prepareOnlineHotUpdate: hotUpdate.prepare }))
 // 更新弹窗的检查不渲染 DOM；启动、更新状态与退出协调仍运行生产代码。
 vi.mock('ant-design-vue', () => ({ Modal: {}, message: {}, notification: {} }))
 vi.mock('https', () => ({
@@ -2382,161 +2384,227 @@ it.each(['ready', 'failed'] as const)('插件与业务初始化 %s 后才决定�
   backend.close(0)
 })
 
-it.each(['compatible', 'conflict', 'network', 'quit-stage', 'quit-precheck'] as const)(
-  '%s：只有依赖预检通过才暂存，失败保留正在运行的后端',
-  async outcome => {
-    process.env[RUNTIME_MODE_ENV] = 'managed'
-    process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
-    const service = createService()
-    mockSpawn()
-    const startup = service.startBackend()
-    const backend = await passManagedPreparation()
-    backend.stdout.feed(helloLine + runningStateLine)
-    expect(await startup).toEqual({ success: true })
-    const commit = 'b'.repeat(40)
-    let checked = false
-    let preparations = 0
-    const latePrecheck = Promise.withResolvers<Response>()
-    metadataNetwork.fetch.mockImplementation(async (url: string) => {
-      // 使用候选提交的真实依赖输入，执行实际前端解析与后端预检请求。
-      expect(url).toContain(`/${commit}/`)
-      if (url.endsWith('/.python-version')) return new Response('3.12.13\n')
-      if (url.endsWith('/uv.lock')) return new Response('version=1\n')
-      return new Response('[project]\nversion="5.5.0b3"\ndependencies=["pydantic>=2"]\n')
-    })
-    fetchMock.mockImplementation(async (url: URL) => {
-      if (url.pathname.endsWith('/quit/prepare')) {
-        preparations += 1
-        return Response.json({ prepared: false, code: 'session_close_unverified' })
-      }
-      if (url.pathname === '/api/setting/get')
-        return Response.json({ code: 200, data: { Update: {} } })
-      if (url.pathname === '/api/update/precheck') {
-        checked = true
-        if (outcome === 'network') throw new Error('precheck connection failed')
-        if (outcome === 'quit-precheck') return latePrecheck.promise
-        return Response.json({
-          code: 200,
-          compatible: outcome === 'compatible' || outcome === 'quit-stage',
-          conflicts: outcome === 'conflict' ? [{ message: 'adapter requires dependency<2' }] : [],
-        })
-      }
-      throw new Error(`Unexpected endpoint: ${url.pathname}`)
-    })
-    const pending = service.checkRuntimeBackendUpdate()
-    const check = await waitForSpawn(3)
-    const reply = (command: string, details: Record<string, unknown>, stage: string) =>
-      line({
-        ...base,
-        type: 'hello',
-        sequence: 1,
-        runtimeVersion: 'dev',
-        command,
-        capabilities: [],
-      }) +
+it('跟随 dev 的 alpha 安装不准备同 SDK 热更', async () => {
+  process.env[RUNTIME_MODE_ENV] = 'managed'
+  process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  const service = createService()
+  mockSpawn()
+  const startup = service.startBackend()
+  const backend = await passManagedPreparation()
+  backend.stdout.feed(helloLine + runningStateLine)
+  expect(await startup).toEqual({ success: true })
+  hotUpdate.prepare.mockReset()
+  const pending = service.checkRuntimeBackendUpdate()
+  const check = await waitForSpawn(3)
+  check.stdout.feed(
+    line({
+      ...base,
+      type: 'hello',
+      sequence: 1,
+      runtimeVersion: 'dev',
+      command: 'workspace check',
+      capabilities: [],
+    }) +
       line({
         ...base,
         type: 'result',
         sequence: 2,
         success: true,
         code: 'OK',
-        stage,
+        stage: 'workspace.check',
         status: 'succeeded',
         message: '完成',
         retryable: false,
         remediation: [],
-        details,
-      })
-    check.stdout.feed(
-      reply(
-        'workspace check',
-        {
+        details: {
           healthy: true,
-          version: 'v5.5.0-beta.3',
+          version: 'v5.10.0-alpha.1',
+          branch: 'dev',
           commit: 'a'.repeat(40),
-          remoteCommit: commit,
+          remoteCommit: 'b'.repeat(40),
           updateAvailable: true,
         },
-        'workspace.check'
-      )
-    )
-    check.close(0)
-    if (outcome === 'quit-stage' || outcome === 'quit-precheck') {
-      await vi.waitFor(() => expect(checked).toBe(true))
-      const stage = outcome === 'quit-stage' ? await waitForSpawn(4) : null
-      if (stage) {
-        stage.stdout.feed(
-          line({
-            ...base,
-            type: 'hello',
-            sequence: 1,
-            runtimeVersion: 'dev',
-            command: 'workspace stage',
-            capabilities: ['stdin.cancel'],
-          })
-        )
-      }
-      const exiting = service.stopBackendForApplicationExit('normal')
-      if (stage) {
-        await vi.waitFor(() => expect(stage.stdin.chunks).toHaveLength(1))
-        expect(JSON.parse(stage.stdin.chunks[0])).toMatchObject({ command: 'cancel' })
-        expect(preparations).toBe(0)
-        expect(backend.stdin.chunks).toHaveLength(0)
-        stage.stdout.feed(
-          line({
-            ...base,
-            type: 'result',
-            sequence: 2,
-            success: false,
-            code: 'OPERATION_CANCELLED',
-            stage: 'workspace.verify',
-            status: 'cancelled',
-            message: '已取消',
-            retryable: true,
-            remediation: ['retry'],
-            details: {},
-          })
-        )
-        stage.close(10)
-      }
-      try {
-        await expect(exiting).resolves.toMatchObject({ success: false })
-        expect(preparations).toBe(1)
-        expect(backend.stdin.chunks).toHaveLength(0)
-      } finally {
-        latePrecheck.resolve(Response.json({ code: 200, compatible: true }))
-      }
-      expect(await pending).toEqual({ updateAvailable: false })
-      const next = stage ? 5 : 4
-      expect(spawnMock).toHaveBeenCalledTimes(next)
-      // 预检失败后可重新检查，但旧网络结果不得再开启 workspace stage。
-      const retry = service.checkRuntimeBackendUpdate()
-      const fresh = await waitForSpawn(next)
-      fresh.stdout.feed(reply('workspace check', { updateAvailable: false }, 'workspace.check'))
-      fresh.close(0)
-      expect(await retry).toMatchObject({ updateAvailable: false })
-    } else if (outcome === 'compatible') {
-      const stage = await waitForSpawn(4)
-      expect(checked).toBe(true)
-      stage.stdout.feed(reply('workspace stage', { staged: true, commit }, 'workspace.verify'))
-      stage.close(0)
-      expect(await pending).toMatchObject({ staged: true, remoteCommit: commit })
-    } else {
-      expect(await pending).toMatchObject({
-        updateAvailable: true,
-        staged: false,
-        remoteCommit: commit,
-        precheckError:
-          outcome === 'conflict' ? 'adapter requires dependency<2' : 'precheck connection failed',
       })
-      expect(checked).toBe(true)
-      expect(spawnMock).toHaveBeenCalledTimes(4)
-    }
-    expect(service.getStatus().isRunning).toBe(true)
-    backend.stdout.feed(stoppedResultLine)
-    backend.close(0)
+  )
+  check.close(0)
+  expect(await pending).toMatchObject({ updateAvailable: false, staged: false })
+  expect(hotUpdate.prepare).not.toHaveBeenCalled()
+  backend.stdout.feed(stoppedResultLine)
+  backend.close(0)
+})
+
+it('已准备好后仍查远端：同一提交沿用提交说明，远端前进时改准备新提交', async () => {
+  process.env[RUNTIME_MODE_ENV] = 'managed'
+  process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  const service = createService()
+  mockSpawn()
+  const startup = service.startBackend()
+  const backend = await passManagedPreparation()
+  backend.stdout.feed(helloLine + runningStateLine)
+  expect(await startup).toEqual({ success: true })
+  const check = (remoteCommit: string) =>
+    line({
+      ...base,
+      type: 'hello',
+      sequence: 1,
+      runtimeVersion: 'dev',
+      command: 'workspace check',
+      capabilities: [],
+    }) +
+    line({
+      ...base,
+      type: 'result',
+      sequence: 2,
+      success: true,
+      code: 'OK',
+      stage: 'workspace.check',
+      status: 'succeeded',
+      message: '完成',
+      retryable: false,
+      remediation: [],
+      details: {
+        healthy: true,
+        version: 'v5.5.0-beta.3',
+        commit: 'a'.repeat(40),
+        remoteCommit,
+        updateAvailable: true,
+      },
+    })
+  const first = 'b'.repeat(40)
+  const second = 'c'.repeat(40)
+  hotUpdate.prepare.mockReset()
+  hotUpdate.prepare
+    .mockResolvedValueOnce({
+      status: 'ready',
+      operationId: 'x',
+      confirmAtStartup: false,
+      commitMessage: 'fix',
+    })
+    .mockResolvedValueOnce({ status: 'ready', operationId: 'x', confirmAtStartup: false })
+    .mockResolvedValueOnce({ status: 'ready', operationId: 'y', confirmAtStartup: false })
+  for (const [index, remoteCommit, commitMessage] of [
+    [3, first, 'fix'],
+    [4, first, 'fix'],
+    [5, second, undefined],
+  ] as const) {
+    const pending = service.checkRuntimeBackendUpdate()
+    const child = await waitForSpawn(index)
+    child.stdout.feed(check(remoteCommit))
+    child.close(0)
+    expect(await pending).toMatchObject({ staged: true, remoteCommit, commitMessage })
+    expect(hotUpdate.prepare).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ remoteCommit })
+    )
   }
-)
+  expect(hotUpdate.prepare).toHaveBeenCalledTimes(3)
+  backend.stdout.feed(stoppedResultLine)
+  backend.close(0)
+})
+
+it.each([
+  {
+    name: 'ready',
+    hot: { status: 'ready', operationId: 'x', confirmAtStartup: false, commitMessage: 'fix' },
+    expected: { updateAvailable: true, staged: true, commitMessage: 'fix' },
+  },
+  {
+    name: 'skipped',
+    hot: { status: 'skipped' },
+    expected: { updateAvailable: false, staged: false },
+  },
+  {
+    name: 'busy',
+    hot: { status: 'busy', message: '存在尚未完成的启动或插件操作' },
+    expected: { updateAvailable: true, staged: false, error: '存在尚未完成的启动或插件操作' },
+  },
+  {
+    name: 'sdk',
+    hot: {
+      status: 'rejected',
+      code: 'SDK_VERSION_MISMATCH',
+      retryable: false,
+      message: '目标源码或 SDK 与交接不匹配，请使用完整安装包',
+      requiresFullUpgrade: true,
+    },
+    expected: {
+      updateAvailable: true,
+      staged: false,
+      requiresFullUpgrade: true,
+      precheckError: '此后端更新改变了插件 SDK，无法热更，请下载完整安装包升级',
+    },
+  },
+])('$name：远端提交交给同 SDK 热更准备，结果映射到标题栏提示', async ({ hot, expected }) => {
+  process.env[RUNTIME_MODE_ENV] = 'managed'
+  process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  const service = createService()
+  mockSpawn()
+  const startup = service.startBackend()
+  const backend = await passManagedPreparation()
+  backend.stdout.feed(helloLine + runningStateLine)
+  expect(await startup).toEqual({ success: true })
+  const commit = 'b'.repeat(40)
+  hotUpdate.prepare.mockReset()
+  hotUpdate.prepare.mockResolvedValueOnce(hot)
+  const checkReply =
+    line({
+      ...base,
+      type: 'hello',
+      sequence: 1,
+      runtimeVersion: 'dev',
+      command: 'workspace check',
+      capabilities: [],
+    }) +
+    line({
+      ...base,
+      type: 'result',
+      sequence: 2,
+      success: true,
+      code: 'OK',
+      stage: 'workspace.check',
+      status: 'succeeded',
+      message: '完成',
+      retryable: false,
+      remediation: [],
+      details: {
+        healthy: true,
+        version: 'v5.5.0-beta.3',
+        commit: 'a'.repeat(40),
+        remoteCommit: commit,
+        updateAvailable: true,
+      },
+    })
+
+  const pending = service.checkRuntimeBackendUpdate()
+  const check = await waitForSpawn(3)
+  check.stdout.feed(checkReply)
+  check.close(0)
+  expect(await pending).toMatchObject({ ...expected, remoteCommit: commit })
+  expect(hotUpdate.prepare).toHaveBeenCalledWith(
+    expect.objectContaining({ mode: 'managed' }),
+    expect.anything(),
+    expect.objectContaining({
+      releaseVersion: 'v5.5.0-beta.3',
+      remoteCommit: commit,
+      oldBackend: { pid: expect.any(Number), startedAt: expect.any(String) },
+    })
+  )
+  // 准备热更不重启或停止正在运行的后端，除检查外不再拉起 Runtime。
+  expect(spawnMock).toHaveBeenCalledTimes(4)
+  if (hot.status === 'rejected') {
+    // SDK 变化不可重试：同一提交下一轮检查直接复用结论，不再下载。
+    const again = service.checkRuntimeBackendUpdate()
+    const recheck = await waitForSpawn(4)
+    recheck.stdout.feed(checkReply)
+    recheck.close(0)
+    expect(await again).toMatchObject({ ...expected, remoteCommit: commit })
+    expect(hotUpdate.prepare).toHaveBeenCalledTimes(1)
+  }
+  expect(service.getStatus().isRunning).toBe(true)
+  backend.stdout.feed(stoppedResultLine)
+  backend.close(0)
+})
 
 it('只有明确强退且进程已退出才允许放弃等待正常停机', async () => {
   const { InitializationService } = await import('./initializationService')

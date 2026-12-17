@@ -212,6 +212,14 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 - 在线批次只有锁时，`candidate verify --lock-only` 复核输入、证据与原生锁，返回 `lockVerified` 与 `wheels`，不声明环境已验证。先查锁定插件撤包，再准备候选和备份。
 - `operation swap` 可随核验结果返回现役口径的 `environmentDigest`。业务就绪后将操作号和成功环境一起原子写入前端配置。若写入后仍处于 `verifying_boot`，核对相同操作、版本及源码后续做结案。
 
+### T14 运行中准备同 SDK 热更（2026-12-17）
+
+- 跟随 `dev` 的 alpha 安装不做同 SDK 热更：`dev` 上 SDK 契约变化频繁，且合入到版本回写之间存在同号窗口。
+- 应用运行时 `workspace check --remote` 发现同分支新提交，Electron 在交接锁下写入 `same_sdk_hot_update`。先以 `preparing` 落盘，再用 `workspace stage --operation-id --release-commit` 钉住该提交，复用启动接管的候选准备核对 SDK 与依赖。成功后停在 `handoff_pending` / `waiting_handoff`，`processHandoff.oldBackend` 记录运行中的后端监督进程，`exitReason = "update_restart"`。
+- 运行中不弹窗。求解结果与现役相比包和卸载项均无变化时直接接受方案，启动接管见方案未变不再询问；有任何包变化（含宿主间接依赖）时记录停在 `preparing` / `waiting_handoff` 且无候选，由下次启动展示完整方案并确认。
+- SDK 版本与现役不同返回不可重试的 `SDK_VERSION_MISMATCH`，指引整包升级。热更约定 Python 版本不变，由发布分支规则保证，不另行比较。运行中失败一律按 `completed` / `cancelled` 结案，由 `settle` 清理候选后归档；`skipped-commits.json` 中的提交不再准备。同一提交重复检查复用已落盘记录，远端前进时作废旧记录重新准备。
+- 下次启动在准备阶段失败或用户拒绝插件变化时放弃该热更（`completed` / `cancelled`），并按现役环境重新启动；旧后端退出或备份核验失败仍进入修复页。
+
 ## 5. 启动辨认守卫与确定性阶段路由（C27）
 
 ### 5.1 启动守卫顺序（降级阻断最前置）

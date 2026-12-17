@@ -1,8 +1,9 @@
 import { mkdtempSync, mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { activeManifest } from './operationHandoffService'
+import { prepareOnlineHotUpdate } from './onlineHotUpdate'
 import { StartupHandoff } from './startupHandoff'
 import type { InitializationProgress } from './initializationService'
 import {
@@ -75,6 +76,7 @@ let swapApplied: boolean
 let swapFailed: boolean
 let swapFailureCode: string
 let dataRestored: boolean
+let backupFailure: boolean
 const backend = {
   getStatus: vi.fn(),
   startForHandoff: vi.fn(),
@@ -110,6 +112,12 @@ const operation = vi.fn(async (action: string, id: string) => {
   const details: Record<string, unknown> = { oldBackendExited: true, environmentDigest }
   if (action === 'backup-quiescent') {
     expect(op.stage).toBe('backing_up')
+    if (backupFailure)
+      return {
+        ...result(id, { code: 'BACKEND_STILL_RUNNING', retryable: true }),
+        success: false,
+        exitCode: 1,
+      }
     details.backup = {
       executor: 'runtime_startup',
       verifiedAtStop: 'created_quiescent',
@@ -168,7 +176,7 @@ beforeEach(async () => {
   config = path('config/frontend_config.json')
   file = activeManifest(root)
   actions = []
-  swapApplied = swapFailed = dataRestored = false
+  swapApplied = swapFailed = dataRestored = backupFailure = false
   swapFailureCode = 'RENAME_FAILED'
   current = { version: origin, commit: oldCommit }
   const hashes: Record<string, string> = {}
@@ -249,7 +257,8 @@ beforeEach(async () => {
         const id = argv[argv.indexOf('--operation-id') + 1]
         writeJson(path('runtime/candidates/' + id + '/repo/res/runtime-capabilities.json'), caps)
       }
-      return result('', { commit, staged: true })
+      const pinned = argv.indexOf('--release-commit')
+      return result('', { commit: pinned < 0 ? commit : argv[pinned + 1], staged: true })
     },
     solveCandidate: async ({ operationId: id, solverInput }) => {
       actions.push('solve')
@@ -1149,6 +1158,292 @@ it('结案返回前不放行业务也不返回启动成功', async () => {
     guard.mockRestore()
     vi.unstubAllEnvs()
   }
+})
+
+describe('运行中准备同 SDK 热更（T14）', () => {
+  const launch = () =>
+    ({ mode: 'managed', appRoot: root, dataRoot: root, runtimePath: 'runtime.exe' }) as const
+  const oldBackend = { pid: 4242, startedAt: new Date().toISOString() }
+  const prepare = (remoteCommit = commit) =>
+    prepareOnlineHotUpdate(launch(), boundary.create({ appRoot: root }), {
+      appVersion: version,
+      releaseVersion: version,
+      remoteCommit,
+      oldBackend,
+    })
+  const skippedFile = () => join(dirname(file), 'skipped-commits.json')
+
+  function installed(sdkVersion = sdk) {
+    current = { version, commit: oldCommit }
+    writeFileSync(path('runtime/environment/venv/auto-mas-managed-plugins.marker'), '')
+    writeJson(config, {
+      initializedVersion: version,
+      initializedEnvironment: {
+        appVersion: version,
+        sourceCommit: oldCommit,
+        sdkVersion,
+        environmentDigest,
+        installedPluginsDigest: digest([['auto-mas-test', '1.0']]),
+        excludedVersions: {},
+      },
+    })
+    boundary.query.mockImplementation(async (_, state) => {
+      state.yanksChecked = true
+      state.yanksStatus = 'ok'
+      state.packages = [{ packageName: 'auto-mas-test', version: '1.0' }]
+    })
+  }
+
+  /** 现役与目标源码各生成一份 T06 输入；可分别改写目标的 SDK 与宿主约束。 */
+  function sources(
+    target: { sdkVersion?: string; baselineSdk?: string; constraint?: string } = {}
+  ) {
+    const original = boundary.input.getMockImplementation()!
+    boundary.input.mockImplementation(async (source, request) => {
+      const value = await original(source, request)
+      const staged = !!source.stagedSourceRoot
+      value.baselineSdkVersion = target.baselineSdk ?? sdk
+      value.solverInput.target.targetSourceCommit = request.target.targetSourceCommit
+      value.solverInput.target.platform = request.target.platform
+      value.solverInput.target.sdkVersion = staged
+        ? (target.sdkVersion ?? target.baselineSdk ?? sdk)
+        : (target.baselineSdk ?? sdk)
+      value.solverInput.hostDependencies = ['dep']
+      value.solverInput.hostConstraints = [staged ? (target.constraint ?? 'dep==1') : 'dep==1']
+      return value
+    })
+  }
+
+  it('写出的交接记录由下次启动直接换入暂存源码', async () => {
+    installed()
+    // 包版本不变：后台准备直接接受方案，无需启动时确认。
+    wheels = [{ package: 'auto-mas-test', version: '1.0' }]
+    sources()
+    const result = await prepare()
+    expect(result).toMatchObject({ status: 'ready', confirmAtStartup: false })
+    const op = active()
+    expect(op).toMatchObject({
+      kind: 'same_sdk_hot_update',
+      stage: 'handoff_pending',
+      status: 'waiting_handoff',
+      target: { appVersion: version, originAppVersion: version, targetSourceCommit: commit },
+      baseline: { appVersion: version, sdkVersion: sdk, sourceCommit: oldCommit },
+      // 下次启动凭旧后端身份确认它已退出，才允许备份与换入。
+      processHandoff: { oldBackend: { ...oldBackend, exitReason: 'update_restart' } },
+      candidate: {
+        stagedSourceDir: 'runtime/candidates/' + op.operationId + '/repo',
+      },
+    })
+    // 运行中只暂存与核对，不触碰现役环境。
+    expect(actions).toContain('workspace stage')
+    expect(actions).not.toContain('swap')
+    expect(boundary.confirm).not.toHaveBeenCalled()
+
+    actions = []
+    expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+    expect(actions).not.toContain('workspace stage')
+    expect(actions).toContain('swap')
+    expect(actions).not.toContain('solve')
+    expect(readJson(join(dirname(file), 'history', op.operationId + '.json'))).toMatchObject({
+      status: 'ready',
+      target: { targetSourceCommit: commit },
+    })
+  })
+
+  it('同一提交重复检查不重复暂存；远端前进时作废旧记录并按新提交准备', async () => {
+    installed()
+    // 包版本不变：后台准备直接接受方案，无需启动时确认。
+    wheels = [{ package: 'auto-mas-test', version: '1.0' }]
+    sources()
+    const first = (await prepare()) as { operationId: string }
+    expect(await prepare()).toEqual({
+      status: 'ready',
+      operationId: first.operationId,
+      confirmAtStartup: false,
+    })
+    expect(actions.filter(a => a === 'workspace stage')).toHaveLength(1)
+
+    const newer = 'c'.repeat(40)
+    const second = await prepare(newer)
+    expect(second).toMatchObject({ status: 'ready', confirmAtStartup: false })
+    expect((second as { operationId: string }).operationId).not.toBe(first.operationId)
+    expect(active().target.targetSourceCommit).toBe(newer)
+    // 旧记录已按取消结案，Runtime 清理了它的候选目录。
+    expect(actions).toContain('settle')
+    expect(readJson(join(dirname(file), 'history', first.operationId + '.json'))).toMatchObject({
+      stage: 'completed',
+      status: 'cancelled',
+    })
+  })
+
+  it('插件版本需要变化时留到下次启动确认，运行中不弹窗', async () => {
+    installed()
+    sources({ constraint: 'dep==2' })
+    expect(await prepare()).toMatchObject({ status: 'ready', confirmAtStartup: true })
+    expect(boundary.confirm).not.toHaveBeenCalled()
+    expect(active()).toMatchObject({
+      stage: 'preparing',
+      status: 'waiting_handoff',
+      candidate: null,
+      lock: null,
+      userDecisions: { confirmedAt: null },
+    })
+
+    expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+    expect(boundary.confirm).toHaveBeenCalledOnce()
+    expect(actions).toContain('prepare')
+    expect(actions).toContain('swap')
+  })
+
+  it.each([
+    { name: '相邻开发修订', baselineSdk: '5.10.0b2.dev5', sdkVersion: '5.10.0b2.dev6' },
+    { name: '开发修订转正', baselineSdk: '5.10.0b2.dev5', sdkVersion: '5.10.0b2' },
+    { name: '契约变更递增预发布号', baselineSdk: '5.10.0b2', sdkVersion: '5.10.0b3' },
+  ])('$name：SDK 不同则拒绝热更并指引整包升级，现役不受影响', async target => {
+    installed(target.baselineSdk)
+    sources(target)
+    expect(await prepare()).toMatchObject({
+      status: 'rejected',
+      code: 'SDK_VERSION_MISMATCH',
+      retryable: false,
+      requiresFullUpgrade: true,
+    })
+    expect(existsSync(file)).toBe(false)
+    expect(actions).toContain('settle')
+    expect(actions).not.toContain('solve')
+    expect(actions).not.toContain('swap')
+    expect(backend.stopForHandoff).not.toHaveBeenCalled()
+  })
+
+  it('换入后启动失败回退并记下失败提交，此后不再准备同一提交', async () => {
+    installed()
+    sources()
+    expect(await prepare()).toMatchObject({ status: 'ready' })
+    dataRestored = true
+    backend.startForHandoff.mockResolvedValueOnce({
+      success: false,
+      businessFailure: { stage: 'plugin_load', code: 'PLUGIN_LOAD_FAILED', message: '加载失败' },
+    })
+    expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+    expect(actions).toContain('recover')
+    expect(readJson(skippedFile())).toEqual([commit])
+
+    actions = []
+    expect(await prepare()).toEqual({ status: 'skipped' })
+    expect(actions).toEqual([])
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it.each([
+    { name: '准备中途退出留下的记录', leftover: true },
+    { name: '启动时拒绝插件变化', leftover: false },
+  ])('$name：热更在换入前失败时放弃热更，按现役环境启动', async ({ leftover }) => {
+    installed()
+    let op: StartupOperation
+    if (leftover) {
+      // 运行中准备到一半应用退出：记录停在 preparing，目标源码已暂存。
+      sources()
+      expect(await prepare()).toMatchObject({ status: 'ready' })
+      op = active()
+      op.stage = 'preparing'
+      op.status = 'in_progress'
+      op.candidate = null
+      writeJson(file, op)
+      // 启动复核时发现目标 SDK 不同。
+      sources({ sdkVersion: '5.10.0b2.dev9' })
+    } else {
+      sources({ constraint: 'dep==2' })
+      expect(await prepare()).toMatchObject({ status: 'ready', confirmAtStartup: true })
+      op = active()
+      boundary.confirm.mockResolvedValue(false)
+    }
+    actions = []
+    expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+    expect(actions).not.toContain('swap')
+    expect(actions).toContain('settle')
+    expect(actions).toContain('boot')
+    expect(backend.activateAfterHandoff).toHaveBeenCalled()
+    expect(existsSync(file)).toBe(false)
+    expect(readJson(join(dirname(file), 'history', op.operationId + '.json'))).toMatchObject({
+      stage: 'completed',
+      status: 'cancelled',
+      failureEvidence: { code: leftover ? 'SDK_VERSION_MISMATCH' : 'OPERATION_CANCELLED' },
+    })
+  })
+
+  it('T06 直接报告 SDK 不同时按不可重试拒绝，定时检查不再重复下载', async () => {
+    installed()
+    const original = boundary.input.getMockImplementation()!
+    boundary.input.mockImplementation(async (source, request) =>
+      source.stagedSourceRoot
+        ? {
+            status: 'error',
+            code: 'SDK_VERSION_MISMATCH',
+            message:
+              '显式 target.sdkVersion (5.10.0b2) 与实际 auto-mas-core (5.10.0b2.dev6) 不一致',
+            retryable: false,
+            queryIncomplete: false,
+          }
+        : original(source, request)
+    )
+    expect(await prepare()).toMatchObject({
+      status: 'rejected',
+      code: 'SDK_VERSION_MISMATCH',
+      retryable: false,
+      requiresFullUpgrade: true,
+    })
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('旧后端退出或备份未确认时保留现场进入修复，不当作放弃热更', async () => {
+    installed()
+    sources()
+    expect(await prepare()).toMatchObject({ status: 'ready' })
+    const op = active()
+    backupFailure = true
+    expect(await service.run(version, version, vi.fn())).toMatchObject({
+      success: false,
+      code: 'BACKEND_STILL_RUNNING',
+    })
+    expect(active()).toMatchObject({
+      operationId: op.operationId,
+      kind: 'same_sdk_hot_update',
+      status: 'needs_repair',
+    })
+    expect(actions).not.toContain('settle')
+    expect(actions).not.toContain('swap')
+  })
+
+  it('已有其他未完成操作时不改动现场', async () => {
+    installed()
+    const op = newOperation(version, version, undefined, false, {})
+    op.kind = 'online_plugin_batch'
+    op.stage = 'draining_and_preparing'
+    writeJson(file, op)
+    const before = readFileSync(file, 'utf8')
+    expect(await prepare()).toMatchObject({ status: 'busy' })
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect(actions).toEqual([])
+  })
+
+  it('交接锁被占用或尚未完成启动检查时稍后重试', async () => {
+    installed()
+    const client = boundary.create({ appRoot: root })
+    client.acquireOperationLock = async () => {
+      throw new Error('无法独占交接锁')
+    }
+    await expect(
+      prepareOnlineHotUpdate(launch(), client, {
+        appVersion: version,
+        releaseVersion: version,
+        remoteCommit: commit,
+        oldBackend,
+      })
+    ).resolves.toEqual({ status: 'busy', message: '无法独占交接锁' })
+    writeJson(config, { initializedVersion: origin })
+    expect(await prepare()).toMatchObject({ status: 'busy' })
+    expect(existsSync(file)).toBe(false)
+  })
 })
 
 it('只有宿主间接依赖变化也展示完整方案，取消后不准备候选', async () => {

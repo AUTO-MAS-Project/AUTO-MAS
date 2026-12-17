@@ -46,6 +46,8 @@ import { readStartupConflictReport } from './startupRecovery'
 import { outsideStartupOperation } from './startupHardware/monitor'
 import { isOperationOwnerAlive } from './updateStaging'
 
+const HOT_UPDATE_ABANDONED = Symbol('hot-update-abandoned')
+
 function isFresh(config: RuntimeLaunchConfig) {
   if (existsSync(join(config.appRoot, 'runtime/environment/venv'))) return false
   return ['config', 'data', 'history'].every(name => {
@@ -347,6 +349,20 @@ export class StartupHandoff {
     progress: StartupProgress,
     retry?: StartupRetry
   ): Promise<InitializationResult> {
+    const result = await this.attempt(version, initialized, progress, retry)
+    if (result !== HOT_UPDATE_ABANDONED) return result
+    // 热更记录已结案归档，按现役环境重新走一次启动检查。
+    const fallback = await this.attempt(version, initialized, progress)
+    if (fallback === HOT_UPDATE_ABANDONED) throw new Error('未能放弃本次后端热更，请重试')
+    return fallback
+  }
+
+  private async attempt(
+    version: string,
+    initialized: string | undefined,
+    progress: (message: string) => void,
+    retry?: StartupRetry
+  ): Promise<InitializationResult | typeof HOT_UPDATE_ABANDONED> {
     const { appRoot, dataRoot } = this.config
     this.pendingDiscard = undefined
     const configFile = join(dataRoot, 'config/frontend_config.json')
@@ -705,6 +721,20 @@ export class StartupHandoff {
             )
           }
           if (lostLock || op.stage === 'completed') throw error
+          // 同 SDK 热更在准备阶段失败或被拒绝时现役环境未动，放弃本次热更，不让它阻塞启动。
+          // 旧后端退出或备份核验失败仍按原流程进入修复页，不能当作取消。
+          if (op.kind === 'same_sdk_hot_update' && op.stage === 'preparing' && !signal.aborted) {
+            rememberFailure(op, error)
+            getLogger('启动接管').warn('同 SDK 热更未能准备，已放弃并按现役环境启动', error)
+            try {
+              checkpoint(appRoot, op, 'completed', 'cancelled')
+              if (!(await handoff().settle())) archive(appRoot, op)
+              return HOT_UPDATE_ABANDONED
+            } catch (cleanupError) {
+              getLogger('启动接管').warn('放弃热更时清理失败，已保留记录', cleanupError)
+              throw error
+            }
+          }
           if (
             op.stage === 'rolling_back' &&
             op.failureEvidence.recoveryResult !== 'retained_current' &&
