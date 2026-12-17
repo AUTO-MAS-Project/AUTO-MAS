@@ -133,8 +133,16 @@ def unlock() -> dict:
         _save(work, raw)
         return {"state": "completed", "transactionId": str(transaction)}
     except Exception as error:
+        from app.utils import get_logger
+
         from .restore import recover
 
+        get_logger("本地多用户").warning(
+            "RDP 解锁失败，事务={}：{}: {}",
+            transaction,
+            type(error).__name__,
+            error,
+        )
         try:
             recovered = recover(transaction)
         except Exception as recovery_error:

@@ -659,3 +659,47 @@ def test_bundled_recovery_stops_dependents_restores_registry_and_cleans_recorded
         "TermService": scm.SERVICE_RUNNING,
         "UmRdpService": scm.SERVICE_RUNNING,
     }
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows SCM/适配")
+def test_restart_service_stops_and_restores_dependents_first(monkeypatch):
+    from app.utils.windows.local_rdp import bundled
+
+    scm = bundled.scm
+    states = {"TermService": scm.SERVICE_RUNNING, "UmRdpService": scm.SERVICE_RUNNING}
+    events = []
+
+    @contextmanager
+    def opened_service(access, name="TermService"):
+        yield name
+
+    def control(service, code):
+        events.append(("stop", service))
+        states[service] = scm.SERVICE_STOPPED
+
+    def start(service, args=None):
+        events.append(("start", service))
+        states[service] = scm.SERVICE_RUNNING
+
+    monkeypatch.setattr(bundled, "_service", opened_service)
+    monkeypatch.setattr(bundled.system, "_service", opened_service)
+    monkeypatch.setattr(bundled, "_running_dependents", lambda service: ["UmRdpService"])
+    monkeypatch.setattr(scm, "QueryServiceStatus", lambda service: (0, states[service]))
+    monkeypatch.setattr(scm, "ControlService", control)
+    monkeypatch.setattr(scm, "StartService", start)
+    dependents = bundled.restart_service(
+        lambda: events.append(("work", "apply")), start_after=True
+    )
+    assert dependents == ["UmRdpService"]
+    assert events == [
+        ("stop", "UmRdpService"),
+        ("stop", "TermService"),
+        ("work", "apply"),
+        ("start", "TermService"),
+        ("start", "UmRdpService"),
+    ]
+    assert states == {
+        "TermService": scm.SERVICE_RUNNING,
+        "UmRdpService": scm.SERVICE_RUNNING,
+    }
+

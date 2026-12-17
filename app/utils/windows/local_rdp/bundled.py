@@ -379,6 +379,23 @@ def verify_loaded(pid: int, dll: Path) -> None:
         raise StepBlocked("service_loaded_dll_mismatch")
 
 
+def _stop_running_dependent(name: str) -> None:
+    with system._service(scm.SERVICE_STOP | scm.SERVICE_QUERY_STATUS, name) as handle:
+        if scm.QueryServiceStatus(handle)[1] != scm.SERVICE_STOPPED:
+            scm.ControlService(handle, scm.SERVICE_CONTROL_STOP)
+            _wait(handle, scm.SERVICE_STOPPED)
+
+
+def _ensure_dependent_running(name: str) -> None:
+    with system._service(scm.SERVICE_START | scm.SERVICE_QUERY_STATUS, name) as handle:
+        state = scm.QueryServiceStatus(handle)[1]
+        if state == scm.SERVICE_RUNNING:
+            return
+        if state != scm.SERVICE_START_PENDING:
+            scm.StartService(handle, None)
+        _wait(handle, scm.SERVICE_RUNNING)
+
+
 def restart_service(work, *, start_after: bool) -> list[str]:
     access = (
         scm.SERVICE_QUERY_CONFIG
@@ -392,20 +409,21 @@ def restart_service(work, *, start_after: bool) -> list[str]:
         dependents = _running_dependents(service)
         state = scm.QueryServiceStatus(service)[1]
         if state == scm.SERVICE_RUNNING:
+            for name in dependents:
+                _stop_running_dependent(name)
             scm.ControlService(service, scm.SERVICE_CONTROL_STOP)
             _wait(service, scm.SERVICE_STOPPED)
-        elif state not in (scm.SERVICE_STOPPED, scm.SERVICE_STOP_PENDING):
+        elif state == scm.SERVICE_STOP_PENDING:
+            _wait(service, scm.SERVICE_STOPPED)
+        elif state != scm.SERVICE_STOPPED:
             raise StepBlocked("term_service_transitional")
         work()
         if start_after:
-            scm.StartService(service, None)
+            if scm.QueryServiceStatus(service)[1] != scm.SERVICE_START_PENDING:
+                scm.StartService(service, None)
             _wait(service, scm.SERVICE_RUNNING)
             for name in dependents:
-                with system._service(
-                    scm.SERVICE_START | scm.SERVICE_QUERY_STATUS, name
-                ) as handle:
-                    scm.StartService(handle, None)
-                    _wait(handle, scm.SERVICE_RUNNING)
+                _ensure_dependent_running(name)
         return dependents
 
 
