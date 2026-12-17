@@ -48,10 +48,16 @@ def root_directory() -> Path:
 
 
 def package_directory() -> Path:
+    from app.core import Config
+
     candidates = []
     app_root = os.getenv("AUTO_MAS_APP_ROOT")
     if app_root:
         candidates.append(Path(app_root) / "resources" / "rdp-wrapper")
+    candidates.append(Path(Config.install_path) / "resources" / "rdp-wrapper")
+    # 安装布局中源码位于 <安装目录>/repo，资源与 repo 同级放在 <安装目录>/resources。
+    candidates.append(Path(__file__).resolve().parents[5] / "resources" / "rdp-wrapper")
+    # 源码运行时原生组件由 CI/本地构建输出到 frontend/build-native。
     candidates.append(
         Path(__file__).resolve().parents[4] / "frontend" / "build-native" / "rdp-wrapper"
     )

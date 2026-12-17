@@ -65,6 +65,40 @@ def test_bundled_package_rejects_tampered_files(tmp_path, tamper, expected_code)
         bundled.read_package(package)
 
 
+def test_packaged_install_resolves_bundled_wrapper_next_to_resources(
+    tmp_path, monkeypatch
+):
+    from app.core import Config
+    from app.utils.windows.local_rdp import bundled
+
+    monkeypatch.delenv("AUTO_MAS_APP_ROOT", raising=False)
+    install = tmp_path / "AUTO-MAS"
+    package = install / "resources" / "rdp-wrapper"
+    package.mkdir(parents=True)
+    (package / "manifest.json").write_text("{}", encoding="utf-8")
+    source = install / "repo" / "app" / "utils" / "windows" / "local_rdp" / "bundled.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("", encoding="utf-8")
+    monkeypatch.setattr(Config, "install_path", tmp_path / "elsewhere")
+    monkeypatch.setattr(bundled, "__file__", str(source))
+    assert bundled.package_directory() == package.resolve()
+
+
+def test_install_path_resolves_bundled_wrapper_without_sibling_repo(
+    tmp_path, monkeypatch
+):
+    from app.core import Config
+    from app.utils.windows.local_rdp import bundled
+
+    monkeypatch.delenv("AUTO_MAS_APP_ROOT", raising=False)
+    install = tmp_path / "AUTO-MAS"
+    package = install / "resources" / "rdp-wrapper"
+    package.mkdir(parents=True)
+    (package / "manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(Config, "install_path", install)
+    assert bundled.package_directory() == package
+
+
 def write_record(root, data):
     work = root / (DIRECTORY_PREFIX + str(uuid4()))
     work.mkdir()
