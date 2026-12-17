@@ -1,0 +1,1 @@
+        patch("app.core.desktop_guard.ensure_desktop_available", AsyncMock()),

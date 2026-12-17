@@ -108,7 +108,7 @@ import {
   UnorderedListOutlined,
   ToolOutlined,
 } from '@ant-design/icons-vue'
-import { computed, onUnmounted, watch } from 'vue'
+import { computed, watch } from 'vue'
 import type { Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useTheme } from '@/composables/useTheme'
@@ -117,7 +117,6 @@ import type { MenuProps } from 'ant-design-vue'
 import type { AppearanceMenuIconKey } from '@/types/appearance'
 import { createAppearanceMenuIcon } from './appearanceMenuIcon'
 import { useBackendI18nStore } from '@/stores/backendI18n'
-import { cancelMcpPaint, scheduleMcpAfterPaint } from '@/composables/useMcpApi'
 import { resetContentScroll } from '@/router/scriptListScroll'
 import { routeViewKey } from '@/router/editorNavigation'
 
@@ -135,13 +134,9 @@ const route = useRoute()
 const { isDark, activeAppearance } = useTheme()
 const { isRouteLocked, triggerBlockCallback } = useRouteLock()
 
-// 首页等布局就绪；若用户提前切页，由当前业务页的首帧接续启动放行。
 function onPageMounted(): void {
   emit('pageReady')
-  if (route.name !== 'Home') scheduleMcpAfterPaint()
 }
-watch(() => route.path, cancelMcpPaint, { flush: 'pre' })
-onUnmounted(cancelMcpPaint)
 
 // 内容区由布局滚动，查询参数变化不会切换滚动位置。
 watch(() => route.path, resetContentScroll)

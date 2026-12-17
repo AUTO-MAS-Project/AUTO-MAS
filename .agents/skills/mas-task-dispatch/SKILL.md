@@ -18,3 +18,7 @@ description: "Use when changing task acceptance, runtime trees, L1–L4 dispatch
 - 区分正常退出、普通重启和更新重启；有意更新重启不重复触发启动队列，积压定时触发按现有规则去重。
 
 要求树、资源锁与电源倒计时见 [调度框架](references/scheduler-framework.md)。从 `app/core/task_manager.py`、`app/task/lifecycle.py` 追踪实际入口，复用 `tests/core/test_task_tree_dispatch.py` 验证派发。
+
+## 分身历史写入
+
+L4 启动至收尾期间绑定 `history_user_uid`，在同一协程复位。主进程按运行 UID 校验账号租约，重建脚本名、用户名并排除文件附件。提前的资源失败仍由原有资源失败入口记账。分身内装配工具服务时没有工具页实例，插件应先用 `is_worker()` 判断本机资源是否适用。

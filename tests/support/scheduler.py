@@ -83,13 +83,11 @@ async def scheduler():
         patch("app.core.Power", power),
         patch("app.core.BackgroundTaskManager", background),
         patch("app.task.prefetch.BackgroundTaskManager", background),
-        patch("app.task.history_core.BackgroundTaskManager", background),
         patch.object(Config, "ScriptConfig", scripts),
         patch.object(Config, "QueueConfig", queues),
         patch.dict(config_manager._collections, {"ScriptConfig": scripts}),
         patch("app.task.script_expander.Notify", notify),
         patch("app.core.ws.Publisher.send", AsyncMock(return_value=True)),
-        patch("app.core.desktop_guard.ensure_desktop_available", AsyncMock()),
     ):
         yield manager, scripts, queues, sid
         for run in list(manager._running.values()):

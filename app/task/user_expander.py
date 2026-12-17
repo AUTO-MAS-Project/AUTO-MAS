@@ -300,7 +300,13 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                     or worker.user_config is not self._user_config
                 ):
                     raise ValueError("插件执行器未绑定当前用户及已锁配置")
-                await self.spawn(worker)
+                from app.execution_session.services import history_user_uid
+
+                token = history_user_uid.set(str(user.uid))
+                try:
+                    await self.spawn(worker)
+                finally:
+                    history_user_uid.reset(token)
             finally:
                 await wait_until_settled(
                     asyncio.create_task(self._release_dispatched_user(remote_game))

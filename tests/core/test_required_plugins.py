@@ -1,4 +1,4 @@
-"""必需插件：core 与存量配置引用的专项、游戏适配插件（含版本下限）。"""
+"""必需插件：core 与存量配置引用的专项、游戏和工具插件（含版本下限）。"""
 
 import json
 from pathlib import Path
@@ -112,8 +112,8 @@ def test_configured_game_adapters_are_required(tmp_path):
     ]
 
 
-def test_game_startup_uses_registered_owner_without_expanding_auto_install(tmp_path):
-    """停用和缺包不丢归属，游戏登记优先于旧映射，也不能被同名托管配置冒领。"""
+def test_startup_uses_registered_owners_without_expanding_auto_install(tmp_path):
+    """按集合区分同名类型。仅有历史登记、没有存量配置的工具不能拦截启动。"""
     from app.core.config.upgrade import required_game_plugins, required_minimum_versions
 
     games = {"one": "ThirdPartyGame", "two": "MuMuGame", "three": "ThirdPartyGame"}
@@ -124,10 +124,19 @@ def test_game_startup_uses_registered_owner_without_expanding_auto_install(tmp_p
             "data": {uid: {} for uid in games},
         },
     )
+    io.write_file(
+        tmp_path / "plugin_tools.yaml",
+        {
+            "order": [{"uid": "one", "type": "ThirdPartyGame"}],
+            "data": {"one": {}},
+        },
+    )
     records = {
         "script": {"script": "ThirdPartyGame"},
         "custom": {"game": "ThirdPartyGame"},
         "other": {"game": "MuMuGame"},
+        "counter": {"tool": "ThirdPartyGame"},
+        "disabled": {"tool": "MuMuGame"},
     }
     io.write_file(
         tmp_path / "plugin_registry.yaml",
@@ -154,6 +163,7 @@ def test_game_startup_uses_registered_owner_without_expanding_auto_install(tmp_p
     ] == [
         ("custom", "dist-custom"),
         ("other", "dist-other"),
+        ("counter", "dist-counter"),
     ]
     assert "mumu_adapter" not in required_minimum_versions(tmp_path)
     assert not required_game_plugins(tmp_path)

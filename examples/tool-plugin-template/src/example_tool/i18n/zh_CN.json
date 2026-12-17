@@ -1,0 +1,5 @@
+{
+  "plugins.example_tool.tools.config.counter.label": "计数器",
+  "plugins.example_tool.tools.config.counter.count.label": "计数",
+  "plugins.example_tool.tools.config.counter.reset.label": "清零"
+}

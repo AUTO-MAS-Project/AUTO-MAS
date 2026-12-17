@@ -65,6 +65,7 @@ class ScriptExpander(TaskBase):
         self._device: DeviceHandle | None = None
         self._started_at = time.perf_counter()
         self.history = TaskHistorySession(info)
+        self.stop_requested = False
         # L2 持有恢复事件与汇总；TODO(脚本更新迁移)：旧 manager 的检查、安装和恢复也统一上移至此层。
         self._recovery = ScriptRecoverySession(info)
         self.report_coordinator: TaskReportCoordinator | None = None
@@ -76,7 +77,7 @@ class ScriptExpander(TaskBase):
 
     async def stop(self) -> None:
         """先确认插件更新停写及原生配置保存，再取消任务并等待级联收尾。"""
-        self.history.cancelled = True
+        self.stop_requested = True
         if self.running:
             # 停写检查期间也不再派发下一项。
             self.cancelled = True
@@ -118,17 +119,6 @@ class ScriptExpander(TaskBase):
         info = self.task_info
         await info.set_state(status="running")
         if info.mode == TaskMode.AUTO_PROXY:
-            from app.core.desktop_guard import ensure_desktop_available
-
-            if (
-                info.execution.script_before
-                or info.execution.script_after
-                or any(
-                    script.info.execution_session.kind == "main"
-                    for script in info.script_list
-                )
-            ):
-                await ensure_desktop_available()
             if (info.execution.script_before or info.execution.script_after) and any(
                 script.info.execution_session.kind != "main"
                 for script in info.script_list
@@ -226,11 +216,9 @@ class ScriptExpander(TaskBase):
         if path is None:
             return
         scope_token = custom_script_scope.set("queue")
-        self.task_info._extra_script_running = True
         try:
             await execute_script_task(path, label)
         finally:
-            self.task_info._extra_script_running = False
             custom_script_scope.reset(scope_token)
 
     async def _run_script(self, script: TaskScriptItem) -> None:
@@ -477,7 +465,6 @@ class ScriptExpander(TaskBase):
                         lease.release()
             self._manager = None
             self._plugin = None
-            self.history.observe(script)
             script._manager_controls_users = False
 
     async def _subscribe_device(
@@ -597,8 +584,6 @@ class ScriptExpander(TaskBase):
         elif self.error:
             await info.set_state(status="error")
         await self._recovery.publish_recovery_summary()
-        self.history.cancelled |= self.cancelled
-        await self.history.close()
         if self.report_coordinator is not None:
             self.report_coordinator.finish()
         if (

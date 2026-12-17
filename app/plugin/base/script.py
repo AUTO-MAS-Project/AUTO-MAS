@@ -13,7 +13,7 @@ from app.models.schema import DownloadRequest
 from app.models.task import TaskMode, TaskScriptItem
 from app.task.user_expander import UserExpander
 
-from .extension import _AdapterPlugin
+from .extension import ExtensionPlugin
 
 if TYPE_CHECKING:
     from app.utils.common.config.restore import ConfigRestorePool
@@ -108,7 +108,7 @@ def _validate_execution_session_reason(
     raise ValueError("执行会话能力检查须同步返回有效值")
 
 
-class ScriptAdapterPlugin(_AdapterPlugin):
+class ScriptAdapterPlugin(ExtensionPlugin):
     """启用时把脚本配置类登记进 ScriptConfig；reload 时 reload_type 换类保 uid。"""
 
     script_type_key: ClassVar[str] = ""

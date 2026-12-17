@@ -22,12 +22,12 @@ import uuid
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional, Protocol
 
 from app.config import ConfigCollection
-from app.core import Config, Notify, Publisher
+from app.core import Config, History, Notify, Publisher
 from app.core.config.universal_plan import plan_directory, save_plan_config
-from app.core.history import aggregate_data
+from app.core.history import HistorySaveError, aggregate_data
 from app.core.notify.localization import read_notification_text
 from app.core.notify.task_content import (
     build_script_statistics_payload as build_script_statistics_payload,
@@ -36,7 +36,12 @@ from app.core.ws import protocol
 from app.models.config import GeneralConfig, GeneralUserConfig
 from app.models.emulator import DeviceBase
 from app.models.notification import LocalNotice
-from app.models.schema import HistoryAggregationItem, HistoryWrite, WSTaskNoticeData
+from app.models.schema import (
+    HistoryAggregationItem,
+    HistoryAttachmentInput,
+    HistoryWrite,
+    WSTaskNoticeData,
+)
 from app.models.task import LogRecord, ScriptItem
 from app.task.base import ScriptAutoProxyBase
 from app.task.client import client_executable_path
@@ -120,6 +125,37 @@ def _format_to_prefix_regex(fmt: str) -> re.Pattern[str]:
     return re.compile("^" + "".join(parts))  # 不加 $ → re.match 做前缀匹配
 
 
+class _Replay(Protocol):
+    @property
+    def path(self) -> Path: ...
+
+    @property
+    def archive_mode(self) -> Literal["copy", "move"]: ...
+
+
+async def _failure_replay() -> HistoryAttachmentInput | None:
+    """在停止进程前取当前服务，故障只影响本次视频。"""
+    try:
+        from app.core import Plugin
+
+        save = Plugin.services.get("obs.save_replay")
+        if save is None:
+            return None
+        async with asyncio.timeout(120):
+            replay: _Replay | None = await save()
+        if replay is not None:
+            return HistoryAttachmentInput(
+                path=replay.path,
+                kind="video",
+                role="failure_replay",
+                display_name="失败回放",
+                archive_mode=replay.archive_mode,
+            )
+    except Exception as error:
+        logger.warning(f"失败回放不可用，继续保存历史（{type(error).__name__}）")
+    return None
+
+
 class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
     """自动代理模式"""
 
@@ -136,6 +172,8 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             raise RuntimeError("ScriptItem 未绑定到 TaskItem")
 
         self.task_info = script_info.task_info
+        self._attempt_started = False
+        self._replay: asyncio.Task[HistoryAttachmentInput | None] | None = None
         self.script_info = script_info
         self.script_config = script_config
         self.user_config = user_config
@@ -400,6 +438,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         for i in range(self.script_config.Run.RunTimesLimit):
             if self.run_complete:
                 break
+            self._attempt_started = False
             begin_attempt(self, i + 1)
             logger.info(
                 f"账号 {self.cur_user_item.name} - 尝试次数: {i + 1}/{self.script_config.Run.RunTimesLimit}"
@@ -500,6 +539,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                     target_process=self.script_target_process_info,
                 )
 
+            self._attempt_started = True
             # 等待日志文件生成
             await self.script_info.set_log("正在等待脚本日志文件生成")
             if_get_file = False
@@ -601,7 +641,10 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                     f"{self.cur_user_log.status}\n正在中止相关程序"
                 )
 
-                await self.kill_managed_process()
+                async with asyncio.TaskGroup() as tasks:
+                    if i + 1 == self.script_config.Run.RunTimesLimit:
+                        await self._request_replay(tasks)
+                    await self.kill_managed_process()
 
                 await Notify.send_notice(
                     LocalNotice(
@@ -642,7 +685,10 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         await self.cur_user_log.set_state(content=[f"{error_message}, 无日志记录"])
         await self.cur_user_log.set_state(status=error_message)
 
-        await self.kill_managed_process()
+        async with asyncio.TaskGroup() as tasks:
+            # 日志缺失时脚本已经启动，游戏或模拟器启动失败时不采集。
+            await self._request_replay(tasks)
+            await self.kill_managed_process()
 
         await Notify.send_notice(
             LocalNotice(
@@ -899,19 +945,25 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             logger.info(f"通用脚本任务结果: {self.cur_user_log.status}, 日志锁已释放")
             self.wait_event.set()
 
+    async def _request_replay(self, tasks: asyncio.TaskGroup) -> None:
+        """正常失败在关进程前采集，异常中止在收尾补发。"""
+        if self._attempt_started and self._replay is None and not self.stopped_manually:
+            self._replay = tasks.create_task(_failure_replay())
+            await asyncio.sleep(0)
+
     async def final_task(self):
 
         if self.check_result != "Pass":
             return
 
-        self.history.begin_user_history_capture(
-            self.script_info,
-            self.cur_user_item,
-            failed=bool(self.cur_user_item.log_record)
-            and not self.run_complete
-            and not self.stopped_manually,
-        )
+        async with asyncio.TaskGroup() as tasks:
+            if not self.run_complete:
+                await self._request_replay(tasks)
+            await self._finish_account(self._replay)
 
+    async def _finish_account(
+        self, capture: asyncio.Task[HistoryAttachmentInput | None] | None
+    ) -> None:
         # 结束各子任务。准备阶段可能在监控器建立之前就失败，这里只停确实建起来的那一个，
         # 否则 AttributeError 会顶掉最初那个真正的错误，后面的进程清理也一并被吃掉。
         if self.general_log_monitor is not None:
@@ -994,13 +1046,25 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         # 将本次采集的推送日志回写到账号项，供调度器聚合到推送报告
         self.user_state(self.cur_user_item).push_log = list(self.push_log_buffer)
 
-        if history_records:
-            await self.history.save_user_history(
-                history_records,
-                script=self.script_info,
-                user=self.cur_user_item,
-                log_warning=logger.opt(exception=True).warning,
-            )
+        if capture is not None and history_records:
+            # 回放被取消时仍要写历史。只等待任务结束，让收尾自身的取消正常传播。
+            if not capture.done():
+                await asyncio.wait((capture,))
+            attachment = None if capture.cancelled() else capture.result()
+            if attachment is not None and history_records[-1].status == "error":
+                history_records[-1].attachments.append(attachment)
+        for record in history_records:
+            try:
+                await History.record(record)
+            except HistorySaveError as error:
+                state = (
+                    "记录已保存，部分内容归档失败"
+                    if error.record_saved
+                    else "记录未保存"
+                )
+                logger.warning(f"历史{state}：{error}")
+            except Exception as error:
+                logger.warning(f"历史保存失败：{error}")
 
         if self.run_complete:
             await Notify.send_notice(

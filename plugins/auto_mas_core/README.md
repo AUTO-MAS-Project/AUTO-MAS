@@ -81,10 +81,15 @@ async def teardown_blockers(self) -> list[str]:
   每次操作调用两遍：第一遍在暂停之前，调用准入还开着、可能有调用在途，这时拒绝就一个调用门都不关，在跑的工作不受打扰；第二遍在整棵树的调用准入已关闭、在途调用已结束之后。暂停时等在途调用收尾最多 15 秒，到时还有调用没结束就以 `PluginBusyError`（「插件系统忙，请稍后重试」）拒绝本次操作、恢复调用准入，在途调用照常完成。方法只读、要快，不得发起生命周期操作；抛出异常也按拒绝处理；默认返回空列表。`pre_disable()` 等钩子的调用时机不变：它们在级联途中才被调用，拒绝会落进上游的失败分支，需要整体拒绝时用本方法。
 - **退出与重载**：`on_teardown()` 用于应用退出清理（保留启用状态）。退出时宿主先只封外部入口（插件 HTTP 与新的生命周期操作），停完任务之后才封服务注册表和调用门，再按下游优先调 `on_teardown()`，任务收尾期间插件之间的服务调用照常可用；服务调用被拒时抛 `PluginBusyError`（`PluginError` 的子类，SDK 顶层导出）。普通禁用会移除类型及关联配置；适配器重载通过 `reload_type` 保留配置身份与引用。
 
-## 游戏与专项适配
+## 工具插件
 
-- **类型声明**：通过 `GameTypeDecl` / `ScriptTypeDecl` 提交配置类型、控制器或展开类；宿主注入 `AdapterRuntime`。具体模拟器运行策略由品牌通过既有运行策略参数提供。覆写系统阶段入口时须调用 `super()`。
-- **任务展开**：继承 `UserExpander[MyScriptEntry]` 与具体模式 Worker（`AutoProxyWorker`、`ScriptConfigWorker`、`ScriptViewWorker`）。L2 派发前自动绑定 `UserExpander.history`（`TaskHistorySession`）。
+`auto_mas_core.adapters.tool` 导出 `ToolPlugin`、`ToolDecl`、`ToolEntry` 和 `TagItem`。以 `tool_type_key` 与 `decl = ToolDecl(tool_class=...)` 登记独立工具配置，`ui.tag` 可返回标签。工具箱默认生成声明式表单，也可绑定 `tools` 自定义面板。[工具插件示例与生命周期](../../docs/plugin-development.md#工具箱插件)。
+
+## 游戏、专项与工具扩展
+
+- **类型声明**：通过 `GameTypeDecl`、`ScriptTypeDecl` 或 `ToolDecl` 声明扩展。宿主注入 `ExtensionRuntime`，统一管理配置登记与清理。具体模拟器运行策略由品牌通过既有运行策略参数提供。
+- **重载失败**：预检拒绝时配置保持原样。重载结束时，宿主会清理本次已拆卸且未恢复的扩展配置，包括因上游失败而未恢复的下游。
+- **任务展开**：继承 `UserExpander[MyScriptEntry]` 与具体模式 Worker（`AutoProxyWorker`、`ScriptConfigWorker`、`ScriptViewWorker`）。在 L4 内手写 `HistoryWrite` 并逐条 `await History.record(record)`，旧 `TaskHistorySession` 仅用于过渡。
 - **预下载与缓存键**：`ScriptTypeDecl.prefetch_check` 异步返回 `list[DownloadRequest]`（初查不取锁，L3 持锁后复查）。资源键默认是 URL，可用 `DownloadRequest.key` 指定插件命名空间内的稳定键；文件身份按 `rid` → `content_hash` → 空身份确定。消费时通过 `auto_mas_core.host.core_downloads.download_file()` 传入相同的 `key` 与身份信息，复制缓存后使用自身副本，L2 收尾释放引用。
 - **自动代理进度上报**：`auto_mas_core.adapters.script` 提供运行期进度接口（`observe_run(callback)` 接收 `(执行器, RunPoint)`，不改公共任务树或 WS 协议）：
 
@@ -179,6 +184,7 @@ L4 账号执行器传入本轮日志监视器、当前账号运行节点与规�
 
 - **市场展示信息**：在插件 README 顶部使用 `<!-- auto-mas:i18n ... -->` 声明 `display_name_i18n`、`description_i18n`、`tags_i18n`（随 `project.readme` 进入发行包 METADATA，本地源码与市场共用解析）。
 - **界面词表**：放在包内 `i18n/` 目录，键名以 `plugins.<plugin_id>.*` 为前缀，与 core 词表由同一后端快照下发。
+- **动态文案**：从 `auto_mas_core.host.core` 导入 `I18n`，虚拟字段与命令可用 `I18n.plugin_text(plugin_id, "panel.status.ready")` 同步读取当前请求语言的文案。仅使用已加载快照，缺词时返回完整键。运行态缓存消息键和参数，读取时翻译，切换语言无需重新检测。
 
 ## 插件配置触发器（Trigger）
 
@@ -191,3 +197,9 @@ L4 账号执行器传入本轮日志监视器、当前账号运行节点与规�
 ## 临时桥接说明
 
 `auto_mas_core.host.core_script_update`、`core_script_update_recovery` 与 `core_script_update_queue` 仅用于旧 manager 过渡期复用，不作为新插件的更新协议；后续将统一迁入 L2 后移除。
+
+## 可选录制与历史附件
+
+专项通过 `wants = ("obs.save_replay",)` 请求可选服务。每次最终失败时从 `Plugin.services.get` 查询，成功时把结果的 `path` 和 `archive_mode` 填入 `HistoryAttachmentInput`。服务缺失、返回 `None` 或失败时仍应正常写入日志与统计，取消保持传播。`HistorySaveError.record_saved` 为真时不要重写。旧专项的自动回放已停止。
+
+分身只代理当前账号的历史数据，忽略附件路径。工具插件应先检查 `auto_mas_core.execution_session.is_worker()`。本机外部程序的 WebSocket 可通过 `auto_mas_core.local_socket.connect_local(port)` 连接，限本机根路径，调用结束必须关闭。宿主页面消息仍走 `ws_relay`。

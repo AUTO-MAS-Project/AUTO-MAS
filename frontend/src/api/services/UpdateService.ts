@@ -24,6 +24,7 @@ import type { ScriptUpdateIn } from '../models/ScriptUpdateIn';
 import type { SettingUpdateIn } from '../models/SettingUpdateIn';
 import type { TimeSetReorderIn } from '../models/TimeSetReorderIn';
 import type { TimeSetUpdateIn } from '../models/TimeSetUpdateIn';
+import type { ToolUpdateIn } from '../models/ToolUpdateIn';
 import type { UserReorderIn } from '../models/UserReorderIn';
 import type { UserUpdateIn } from '../models/UserUpdateIn';
 import type { WebhookUpdateIn_WebhookInput_ } from '../models/WebhookUpdateIn_WebhookInput_';
@@ -96,6 +97,30 @@ export class UpdateService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_config/update',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Update Tool Config
+     * @param requestBody
+     * @param locale
+     * @returns ConfigUpdateOut Successful Response
+     * @throws ApiError
+     */
+    public static updateToolConfigApiToolConfigUpdatePost(
+        requestBody: ToolUpdateIn,
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ConfigUpdateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tool_config/update',
             query: {
                 'locale': locale,
             },

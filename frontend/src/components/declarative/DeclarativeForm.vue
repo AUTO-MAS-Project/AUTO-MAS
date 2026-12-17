@@ -107,9 +107,11 @@ const stepItems = computed(() =>
 )
 const wizard = computed(() => !props.blockMode && (props.setupMode || stepItems.value.length > 1))
 
-// 托管和账号编辑器已有整页容器，分组共用通栏样式，保留独立的向导流程。
+// 托管、账号和工具页已有整页容器，分组共用通栏样式，保留独立的向导流程。
 const sectionVariant = computed(() =>
-  props.blockMode || props.scope === 'script' || props.scope === 'user' ? 'plain' : 'card'
+  props.blockMode || props.scope === 'script' || props.scope === 'user' || props.scope === 'tools'
+    ? 'plain'
+    : 'card'
 )
 const formId = useId()
 function sectionTitle(name: string) {

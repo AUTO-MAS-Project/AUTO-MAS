@@ -436,7 +436,7 @@ assert app.core.GameManager is services.game_manager
 assert app.core.Downloads is services.downloads
 assert app.core.GameMaintenance is services.game_maintenance
 from app.execution_session.errors import SessionUnsupported
-for name in ("MainTimer", "TaskManager", "ChangeGate", "MCP", "Power"):
+for name in ("MainTimer", "TaskManager", "ChangeGate", "Power"):
     try:
         getattr(app.core, name)
     except SessionUnsupported:
@@ -1354,7 +1354,7 @@ async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
 
     sanitized = sanitize_global_setting(setting)
     assert "MirrorChyanCDK" not in sanitized["Update"]
-    assert "Password" not in sanitized["Replay"]
+    assert "Replay" not in sanitized
     serialized = json.dumps(sanitized, ensure_ascii=False)
     for secret in (
         "cdk-top-secret-value",
@@ -1433,7 +1433,7 @@ async def check():
     assert Config.setting.Function.IfSilence is True
     assert Config.setting.Update.MirrorChyanCDK == ""
     assert Config.setting.Notify.ServerChanKey == ""
-    assert Config.setting.Replay.Password == ""
+    assert not hasattr(Config.setting, "Replay")
     assert len(Config.setting.Notify_CustomWebhooks) == 0
     try:
         Config.setting.Function.IfSilence = False
@@ -1477,7 +1477,7 @@ from pydantic import Field
 from auto_mas_core import (
     ConfigCollection,
     ConfigGroup,
-    ExtensionPlugin,
+    ExtensionPlugin, ToolDecl, ToolEntry, ToolPlugin,
     Plugin,
     PluginConfig,
     ScriptAdapterPlugin,
@@ -1515,6 +1515,17 @@ class UpstreamPlugin(ExtensionPlugin):
         TEARDOWN_LOG.append("upstream")
 
 
+class OptionalTool(ToolPlugin):
+    tool_type_key = "demo_optional"
+    decl = ToolDecl(tool_class=ToolEntry)
+    provides_services = {"demo.tool.capture": "capture"}
+
+    async def capture(self):
+        from auto_mas_core.execution_session import is_worker
+        assert is_worker()
+        return None
+
+
 class DownstreamEnginePlugin(ExtensionPlugin):
     requires = ("demo.script.v1.contract",)
     provides_services = {"demo.engine.v1.run": "run_engine"}
@@ -1537,6 +1548,8 @@ class DemoScript(ScriptEntry):
 class DemoExpander(UserExpander):
     async def main_task(self):
         assert SLOT["resolver"] is not None
+        assert Plugin.services.get("demo.missing") is None
+        assert await Plugin.services.get("demo.tool.capture")() is None
         assert SLOT["resolver"].require("demo.upstream.v1.ping")() == (
             "https://service.example",
             "",
@@ -1575,6 +1588,7 @@ class DemoExpander(UserExpander):
 class DemoScriptPlugin(ScriptAdapterPlugin):
     script_type_key = "DemoServiceScript"
     requires = ("demo.upstream.v1.ping",)
+    wants = ("demo.tool.capture","demo.missing")
     provides_services = {"demo.script.v1.contract": "contract"}
     decl = ScriptTypeDecl(
         script_type=DemoScript,
@@ -1630,11 +1644,21 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
                     "plugin_name": "demo_script",
                     "state": PluginState.ENABLED,
                     "requires": ["demo.upstream.v1.ping"],
+                    "wants": ["demo.tool.capture", "demo.missing"],
                 }
             },
         )
         await script_rec.activate()
         script_rec._plugin_cls = demo.DemoScriptPlugin
+
+        tool_rec = PluginRecord.build(
+            uid=uuid4(),
+            payload={
+                "info": {"plugin_name": "demo_optional", "state": PluginState.ENABLED}
+            },
+        )
+        await tool_rec.activate()
+        tool_rec._plugin_cls = demo.OptionalTool
 
         engine_rec = PluginRecord.build(
             uid=uuid4(),
@@ -1652,7 +1676,7 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
         monkeypatch.setattr(
             Plugin,
             "list_plugins",
-            lambda: [upstream_rec, script_rec, engine_rec],
+            lambda: [upstream_rec, script_rec, tool_rec, engine_rec],
         )
         monkeypatch.setattr(
             Plugin,
@@ -1670,6 +1694,7 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
         assert plugin_name == "demo_script"
         assert [(item["name"], item["phase"]) for item in specs] == [
             ("demo_upstream", "before"),
+            ("demo_optional", "before"),
             ("demo_engine", "after"),
         ]
         assert specs[0]["config"]["info"]["endpoint"] == "https://service.example"

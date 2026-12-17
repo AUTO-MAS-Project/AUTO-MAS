@@ -22,6 +22,7 @@ PLUGIN_BASES = {
     "ExtensionPlugin",
     "GameAdapterPlugin",
     "ScriptAdapterPlugin",
+    "ToolPlugin",
 }
 GAME_PLUGIN_BASES = {"GameAdapterPlugin"}
 GAME_CONTROL_BASES = {"GameControl", "EmulatorControl", "ClientControl"}

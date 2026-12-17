@@ -419,3 +419,79 @@ async def test_startup_projection_only_exposes_account_after_lease(
     assert not account_a.is_locked
     with pytest.raises(SessionUnavailable):
         await runner.dispatch("patch_user", {"uid": account_id, "patch": {}})
+
+
+@pytest.mark.asyncio
+async def test_history_record_is_bound_to_leased_runtime_user(
+    store, monkeypatch, tmp_path
+):
+    from app.execution_session.rpc_bridge import HistorySession
+    from app.execution_session.services import history_user_uid
+    from app.models.schema import HistoryAttachmentInput, HistoryWrite
+
+    task, entry, script, runner = await make_runner()
+    assert script.task_info is task
+    user = next(iter(script.users.values()))
+    uid = str(user.uid)
+    monkeypatch.setattr(core, "History", store)
+    session = HistorySession(Loopback(runner))
+    original = tmp_path / "local.mp4"
+    original.write_bytes(b"host")
+    record = HistoryWrite(
+        time=datetime.now(timezone.utc),
+        username="forged",
+        script_name="forged",
+        status="error",
+        message="failed",
+        logs="worker",
+        attachments=[
+            HistoryAttachmentInput(
+                path=original,
+                kind="video",
+                role="failure_replay",
+                display_name="file",
+                archive_mode="move",
+            )
+        ],
+    )
+    with pytest.raises(SessionUnavailable):
+        await session.record(record)
+    token = history_user_uid.set(uid)
+    try:
+        await runner.dispatch("try_user", {"uid": uid})
+        try:
+            saved = await session.record(record)
+            assert (saved.username, saved.script_name) == (
+                user.info.name,
+                script.info.name,
+            )
+            assert not saved.attachments and original.read_bytes() == b"host"
+            assert (await store.get_detail(record_id=saved.id)).log_content == "worker"
+
+            from app.core.history import HistorySaveError
+            from app.models.schema import HistoryStorageIssue
+
+            for persisted in (True, False):
+                issue = HistoryStorageIssue(
+                    stage="write_log" if persisted else "database",
+                    error_type="OSError",
+                    message=str(original),
+                    target_path=str(original),
+                )
+                failure = HistorySaveError(
+                    record_id=saved.id, record_saved=persisted, errors=[issue]
+                )
+                monkeypatch.setattr(store, "record", AsyncMock(side_effect=failure))
+                with pytest.raises(HistorySaveError) as caught:
+                    await session.record(record)
+                assert caught.value.record_saved is persisted
+                assert caught.value.record_id == saved.id
+                assert caught.value.errors[0].stage == issue.stage
+                assert caught.value.errors[0].target_path is None
+                assert str(original) not in str(caught.value)
+        finally:
+            await runner.dispatch("release_user", {"uid": uid})
+        with pytest.raises(SessionUnavailable):
+            await session.record(record)
+    finally:
+        history_user_uid.reset(token)

@@ -238,6 +238,7 @@ class AppConfig:
             PluginMeta,
             PluginRecord,
             PluginRegistryCollection,
+            ToolEntry,
         )
 
         self.plugin_registry = PluginRegistryCollection.build(
@@ -249,6 +250,9 @@ class AppConfig:
             [PluginMeta],
             name="plugin_catalog",
             file=self.config_path / "plugin_catalog.yaml",
+        )
+        self.ToolConfig = ConfigCollection[ToolEntry].build(
+            [], name="ToolConfig", file=self.config_path / "plugin_tools.yaml"
         )
         self.GameConfig = ConfigCollection[GameEntry].build(
             [GameEntry],
@@ -470,7 +474,7 @@ class AppConfig:
         self.setting.connect(
             on_video_limit,
             phase="runtime",
-            group="Replay",
+            group="History",
             field="VideoStorageLimitMiB",
         )
 
@@ -1561,15 +1565,6 @@ class AppConfig:
 
         logger.success("工具设置更新成功")
 
-    def obs_replay_options(self):
-        """读取 OBS 连接与保留策略，服务层不依赖全局配置。"""
-        from app.services import obs_replay as _service_obs_replay
-
-        return _service_obs_replay.ObsReplayOptions(
-            port=self.setting.Replay.Port,
-            password=self.setting.Replay.Password,
-        )
-
     async def get_setting(self) -> Dict[str, Any]:
         """获取全局设置"""
 
@@ -1583,14 +1578,6 @@ class AppConfig:
 
         logger.info("更新全局设置")
 
-        replay = data.get("Replay")
-        if replay is not None:
-            replay = {
-                key: value
-                for key, value in replay.items()
-                if value is not None and key != "PasswordConfigured"
-            }
-            data = {**data, "Replay": replay}
         await self.setting.update(type(self.setting).model_validate(data))
 
         logger.success("全局设置更新成功")

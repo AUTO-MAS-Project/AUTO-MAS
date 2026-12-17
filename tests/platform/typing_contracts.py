@@ -28,7 +28,6 @@ from app.utils.contracts.registry import RegistryAPI
 from app.utils.contracts.secret import SecretAPI
 from app.utils.contracts.startup import StartupManager
 from app.utils.contracts.update_native import UpdateNativeAPI
-from app.utils.contracts.vdd import VddAPI
 from app.utils.contracts.window import WindowAPI
 from app.utils.macos import secret as macos_secret
 from app.utils.posix import file_lock as posix_file_lock
@@ -37,7 +36,6 @@ from app.utils.unsupported import display as unsupported_display
 from app.utils.unsupported import file_lock as unsupported_file_lock
 from app.utils.unsupported import registry as unsupported_registry
 from app.utils.unsupported import secret as unsupported_secret
-from app.utils.unsupported import vdd as unsupported_vdd
 from app.utils.unsupported import window as unsupported_window
 from app.utils.windows import audio as windows_audio
 from app.utils.windows import display as windows_display
@@ -48,7 +46,6 @@ from app.utils.windows import registry as windows_registry
 from app.utils.windows import secret as windows_secret
 from app.utils.windows import startup as windows_startup
 from app.utils.windows import update_native as windows_update
-from app.utils.windows import vdd as windows_vdd
 from app.utils.windows import window as windows_window
 from app.utils.windows.power import WindowsPowerController
 
@@ -73,8 +70,6 @@ secret_windows: SecretAPI = windows_secret
 secret_unsupported: SecretAPI = unsupported_secret
 update_windows: UpdateNativeAPI = windows_update
 update_common: UpdateNativeAPI = common_update
-vdd_windows: VddAPI = windows_vdd
-vdd_unsupported: VddAPI = unsupported_vdd
 window_windows: WindowAPI = windows_window
 window_unsupported: WindowAPI = unsupported_window
 power_windows: PowerController = WindowsPowerController()
@@ -93,7 +88,6 @@ notification_entry: NotificationAPI = native
 assert_type(utils.registry, RegistryAPI)
 assert_type(utils.secret, SecretAPI)
 assert_type(utils.update_native, UpdateNativeAPI)
-assert_type(utils.vdd, VddAPI)
 assert_type(utils.window.get_window_handles(123), list[int])
 assert_type(utils.window.get_client_size(123), tuple[int, int] | None)
 assert_type(utils.display.list_monitors(), list[MonitorInfo])

@@ -29,6 +29,7 @@ from .plan import *
 from .plugin import *
 from .plugin_emulator import *
 from .plugin_script import *
+from .plugin_tool import *
 from .queue import *
 from .script import *
 from .setting import *

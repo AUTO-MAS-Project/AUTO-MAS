@@ -1,7 +1,6 @@
 export type { WSTaskPrefetchData } from '@/api'
 import type { PowerSignal, TaskItemDocument, TaskTriggerReason } from '@/api'
 // WebSocket 统一消息协议类型
-import type { McpStatusData } from '../../api'
 import type { FrontendCloseRequest } from '../../types/appLifecycle'
 // 与后端 app/core/ws/protocol.py、app/models/schema.py 保持一致
 
@@ -31,13 +30,10 @@ export const WS_ID_PLUGIN = 'Plugin'
 export const WS_PLUGIN_CAPABILITIES_UPDATED = 'plugin.capabilities.updated'
 export const WS_PLUGIN_MESSAGE = 'plugin.message'
 export const WS_PLUGIN_EVENT = 'plugin.event'
-export const WS_ID_MCP = 'MCP'
-export const WS_MCP_STATUS_UPDATED = 'mcp.status.updated'
 export const WS_ID_I18N = 'I18n'
 export const WS_I18N_UPDATED = 'i18n.updated'
 export const WS_ID_TASK_MANAGER = 'TaskManager'
 export const WS_ID_UPDATE = 'Update'
-export const WS_ID_GAME_SIGN = 'GameSign'
 export const WS_ID_EMULATOR_MANAGER = 'EmulatorManager'
 
 // ==================== 消息类别 ====================
@@ -76,18 +72,11 @@ export const WS_UPDATE_CANCELLED = 'update.cancelled'
 export const WS_MAAFW_ENV_PREPARE_PROGRESS = 'maafw.env-prepare.progress'
 // MFW 项目手动更新过程：检查 / 下载 / 覆盖 / 校验与逐行日志（id=<scriptId>）
 
-// 游戏签到结果（id=GameSign）
-export const WS_GAMESIGN_RESULT_UPDATED = 'gamesign.result.updated'
-
 // 通用错误提示（id=EmulatorManager）
 export const WS_EMULATOR_NOTICE = 'emulator.notice'
 
 // 模拟器启动 / 关闭 / 显示 / 隐藏这类后台操作结束（id=EmulatorManager）
 export const WS_EMULATOR_OPERATION_FINISHED = 'emulator.operation.finished'
-
-// 虚拟显示器（id=Main）：真实显示器回来了但有任务在跑，问用户要不要拆；以及提示已作废
-export const WS_DISPLAY_DETACH_PROMPT = 'display.detach.prompt'
-export const WS_DISPLAY_DETACH_PROMPT_CLOSED = 'display.detach.prompt.closed'
 
 // 系统通知（id=Main）：后端启动期攒下的通知（如 M9A 配置迁移结果），主连接建立后发一次
 export const WS_SYSTEM_NOTICE = 'system.notice'
@@ -241,12 +230,6 @@ interface WSUpdateFailedData {
   message: string
 }
 
-/** 游戏签到结果广播数据 (id=GameSign, type=gamesign.result.updated) */
-export interface WSGameSignResultData {
-  /** JSON 序列化的签到结果数据，与 GET 快照接口返回一致 */
-  result: string
-}
-
 /**
  * 模拟器操作结束 (type=emulator.operation.finished)
  *
@@ -260,26 +243,6 @@ export interface WSEmulatorOperationData {
   ok: boolean
   /** 失败原因，成功时为空 */
   message: string
-}
-
-/** 一块显示器的工作区（去掉任务栏），物理像素、桌面坐标 */
-export interface WSDisplayMonitorRectData {
-  left: number
-  top: number
-  right: number
-  bottom: number
-}
-
-/**
- * 真实显示器回来了但有任务在跑，问用户要不要拆虚拟屏 (id=Main, type=display.detach.prompt)
- *
- * 虚拟屏是主显示器，回来的真实屏只是第二块，任务栏和主窗口都留在看不见的那块上，
- * 所以弹窗必须放到 monitor 指的那块屏上（右下角）。monitor 为空时由主进程自行挑一块非主显示器。
- */
-export interface WSDisplayDetachPromptData {
-  /** 回来的真实显示设备名列表 */
-  returned: string[]
-  monitor?: WSDisplayMonitorRectData | null
 }
 
 /** 系统通知数据 (type=system.notice, id=Main) */
@@ -321,7 +284,6 @@ interface WSMessageDataMap {
     event: string
     payload: WSJsonObject
   }
-  [WS_MCP_STATUS_UPDATED]: McpStatusData
   [WS_I18N_UPDATED]: { revision: string }
   [WS_TASK_INFO_UPDATED]: WSTaskInfoUpdatedData
   [WS_TASK_LOG_UPDATED]: WSTaskLogUpdatedData
@@ -343,11 +305,8 @@ interface WSMessageDataMap {
   [WS_UPDATE_FAILED]: WSUpdateFailedData
   [WS_UPDATE_CANCELLED]: WSEmptyData
   [WS_MAAFW_ENV_PREPARE_PROGRESS]: WSMaaFWEnvPrepareProgressData
-  [WS_GAMESIGN_RESULT_UPDATED]: WSGameSignResultData
   [WS_EMULATOR_NOTICE]: WSTaskNoticeData
   [WS_EMULATOR_OPERATION_FINISHED]: WSEmulatorOperationData
-  [WS_DISPLAY_DETACH_PROMPT]: WSDisplayDetachPromptData
-  [WS_DISPLAY_DETACH_PROMPT_CLOSED]: WSEmptyData
   [WS_SYSTEM_NOTICE]: WSSystemNoticeData
   [WS_EXECUTION_SESSION_PROMPT]: SessionPrompt | { state: 'idle' }
 }
