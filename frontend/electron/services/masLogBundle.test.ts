@@ -48,24 +48,56 @@ it('脱敏应用、分身和单独 Runtime 根目录中的日志与轮转，不�
   rotated.addFile(appRotation, Buffer.from('application rotation password="old local fixture"\n'))
   await put(application, 'debug/' + appRotation + '.zip', rotated.toBuffer())
   const admitted = [
-    [application, 'app.log', '应用启动 token="fixture app value"'],
-    [application, 'frontend.old.log', 'old frontend authorization="Bearer fixture-auth"'],
-    [application, 'frontend-lifecycle.log.1', 'Electron preflight secret=fixture-front'],
-    [application, 'startup-hardware.log.1', 'startup hardware cookie=fixture-startup'],
+    [application, 'app.log', '应用启动 token="fixture app value"', '应用启动 token="***"'],
+    [
+      application,
+      'frontend.old.log',
+      'old frontend authorization="Bearer fixture-auth"',
+      'old frontend authorization="***"',
+    ],
+    [
+      application,
+      'frontend-lifecycle.log.1',
+      'Electron preflight secret=fixture-front',
+      'Electron preflight secret=***',
+    ],
+    [
+      application,
+      'startup-hardware.log.1',
+      'startup hardware cookie=fixture-startup',
+      'startup hardware cookie=***',
+    ],
     [
       application,
       'desktop-session/executor-start.LOG.4',
       'worker handshake password=fixture-worker',
+      'worker handshake password=***',
     ],
-    [application, 'desktop-session/lifecycle.log', 'session settled api_key=fixture-session'],
-    [application, 'desktop-session/host.log', 'repair accepted user_name="fixture user name"'],
-    [application, 'desktop-session/control.log.2', 'control event token=fixture-control'],
+    [
+      application,
+      'desktop-session/lifecycle.log',
+      'session settled api_key=fixture-session',
+      'session settled api_key=***',
+    ],
+    [
+      application,
+      'desktop-session/host.log',
+      'repair accepted user_name="fixture user name"',
+      'repair accepted user_name="***"',
+    ],
+    [
+      application,
+      'desktop-session/control.log.2',
+      'control event token=fixture-control',
+      'control event token=***',
+    ],
     [
       runtime,
       'runtime/backend-supervise-attempt-20261216.001.log',
       'Runtime attempt token=fixture-runtime',
+      'Runtime attempt token=***',
     ],
-    [runtime, 'runtime/m5.log', 'managed backend secret=fixture-m5'],
+    [runtime, 'runtime/m5.log', 'managed backend secret=fixture-m5', 'managed backend secret=***'],
   ] as const
   for (const [root, name, content] of admitted) {
     await put(root, 'debug/' + name, content + '\n')
@@ -90,10 +122,9 @@ it('脱敏应用、分身和单独 Runtime 根目录中的日志与轮转，不�
       .map(entry => entry.entryName)
       .sort()
   ).toEqual([...admitted.map(([, name]) => name), 'frontend.log', 'rotated/' + appRotation].sort())
-  for (const [, name, original] of admitted) {
+  for (const [, name, , redacted] of admitted) {
     const text = archive.readAsText(name)
-    expect(text).toContain(original.split(' ').slice(0, 2).join(' '))
-    expect(text).toContain('***')
+    expect(text).toBe(redacted + '\n')
     expect(text).not.toContain('fixture')
   }
   expect(archive.readAsText('rotated/' + appRotation)).toBe('application rotation password="***"\n')
@@ -152,10 +183,11 @@ it('不跟随日志目录联接或已知文件名的硬链接', async () => {
   const unrelated = await put(runtime, 'other/host.log', 'outside fixture')
   await link(unrelated, join(application, 'debug', 'frontend.log'))
   await symlink(dirname(unrelated), join(application, 'debug', 'desktop-session'), 'junction')
-  await expect(writeMasLogBundle({ application, runtime }, path)).resolves.toMatchObject({
-    success: true,
-    skippedPaths: ['frontend.log', 'desktop-session/'],
-  })
+  const result = await writeMasLogBundle({ application, runtime }, path)
+  expect(result.success ? [...result.skippedPaths].sort() : result).toEqual([
+    'desktop-session/',
+    'frontend.log',
+  ])
   expect((await inspect(path)).getEntries().map(entry => entry.entryName)).toEqual([
     'app.log',
     'log-export-omissions.json',
