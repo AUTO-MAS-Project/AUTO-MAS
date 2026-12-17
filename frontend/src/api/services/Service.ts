@@ -65,12 +65,8 @@ import type { I18nLocalesOut } from '../models/I18nLocalesOut';
 import type { I18nMessagesOut } from '../models/I18nMessagesOut';
 import type { ImportProjectIn } from '../models/ImportProjectIn';
 import type { InfoOut } from '../models/InfoOut';
-import type { McpRetryOut } from '../models/McpRetryOut';
-import type { McpStatusOut } from '../models/McpStatusOut';
 import type { NoticeOut } from '../models/NoticeOut';
 import type { NotifyChannelsOut } from '../models/NotifyChannelsOut';
-import type { ObsReplayCheckOut } from '../models/ObsReplayCheckOut';
-import type { ObsReplaySaveOut } from '../models/ObsReplaySaveOut';
 import type { OutBase } from '../models/OutBase';
 import type { PatternDebugIn } from '../models/PatternDebugIn';
 import type { PatternDebugOut } from '../models/PatternDebugOut';
@@ -177,8 +173,12 @@ import type { TimeSetGetIn } from '../models/TimeSetGetIn';
 import type { TimeSetGetOut } from '../models/TimeSetGetOut';
 import type { TimeSetReorderIn } from '../models/TimeSetReorderIn';
 import type { TimeSetUpdateIn } from '../models/TimeSetUpdateIn';
+import type { ToolGetIn } from '../models/ToolGetIn';
+import type { ToolGetOut } from '../models/ToolGetOut';
+import type { ToolListOut } from '../models/ToolListOut';
 import type { ToolsGetOut } from '../models/ToolsGetOut';
 import type { ToolsUpdateIn } from '../models/ToolsUpdateIn';
+import type { ToolUpdateIn } from '../models/ToolUpdateIn';
 import type { UniversalPlanStateIn } from '../models/UniversalPlanStateIn';
 import type { UniversalPlanStateOut } from '../models/UniversalPlanStateOut';
 import type { UserConfigDirIn } from '../models/UserConfigDirIn';
@@ -191,8 +191,6 @@ import type { UserGetOut } from '../models/UserGetOut';
 import type { UserReorderIn } from '../models/UserReorderIn';
 import type { UserUpdateIn } from '../models/UserUpdateIn';
 import type { VersionOut } from '../models/VersionOut';
-import type { VirtualDisplayCheckOut } from '../models/VirtualDisplayCheckOut';
-import type { VirtualDisplayDetachOut } from '../models/VirtualDisplayDetachOut';
 import type { WebhookCreateOut_Webhook_ } from '../models/WebhookCreateOut_Webhook_';
 import type { WebhookDeleteIn } from '../models/WebhookDeleteIn';
 import type { WebhookGetIn } from '../models/WebhookGetIn';
@@ -370,6 +368,75 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_config/update',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * List Tool Configs
+     * 只读取标签与身份，未选中的工具无需加载表单。
+     * @param locale
+     * @returns ToolListOut Successful Response
+     * @throws ApiError
+     */
+    public static listToolConfigsApiToolConfigListGet(
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ToolListOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/tool_config/list',
+            query: {
+                'locale': locale,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Tool Config
+     * @param requestBody
+     * @param locale
+     * @returns ToolGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getToolConfigApiToolConfigGetPost(
+        requestBody: ToolGetIn,
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ToolGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tool_config/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Update Tool Config
+     * @param requestBody
+     * @param locale
+     * @returns ConfigUpdateOut Successful Response
+     * @throws ApiError
+     */
+    public static updateToolConfigApiToolConfigUpdatePost(
+        requestBody: ToolUpdateIn,
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ConfigUpdateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tool_config/update',
             query: {
                 'locale': locale,
             },
@@ -948,39 +1015,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/core/health',
-        });
-    }
-    /**
-     * 获取 MCP 服务状态
-     * @returns McpStatusOut Successful Response
-     * @throws ApiError
-     */
-    public static getMcpStatusApiCoreMcpStatusGet(): CancelablePromise<McpStatusOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/core/mcp/status',
-        });
-    }
-    /**
-     * 通知首页首帧已渲染
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static notifyMcpHomePaintedApiCoreMcpHomePaintedPost(): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/core/mcp/home-painted',
-        });
-    }
-    /**
-     * 重新加载失败的 MCP 服务
-     * @returns McpRetryOut Successful Response
-     * @throws ApiError
-     */
-    public static retryMcpApiCoreMcpRetryPost(): CancelablePromise<McpRetryOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/core/mcp/retry',
         });
     }
     /**
@@ -2949,28 +2983,6 @@ export class Service {
         });
     }
     /**
-     * 检查 OBS 回放缓冲
-     * @returns ObsReplayCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static checkObsReplayApiSettingObsCheckPost(): CancelablePromise<ObsReplayCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/obs/check',
-        });
-    }
-    /**
-     * 试存 OBS 回放
-     * @returns ObsReplaySaveOut Successful Response
-     * @throws ApiError
-     */
-    public static saveObsReplayApiSettingObsSavePost(): CancelablePromise<ObsReplaySaveOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/obs/save',
-        });
-    }
-    /**
      * 导出数据备份
      * 导出数据、配置与历史记录。
      * @returns any Successful Response
@@ -3147,52 +3159,6 @@ export class Service {
             errors: {
                 422: `Validation Error`,
             },
-        });
-    }
-    /**
-     * 检测虚拟显示驱动
-     * 三段式检测虚拟显示驱动。
-     *
-     * 前两段验「能不能调用」，第三段真插一块屏再拆掉，验「有没有效果」——只做前两段
-     * 会出现「设置页显示检测通过、无人值守时照样失败」的假信号。第三段会真的改变桌面
-     * 拓扑，所以只挂在用户手动触发的按钮上，不在任务流程里自动跑。
-     * @returns VirtualDisplayCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static checkVirtualDisplayApiSettingVirtualDisplayCheckPost(): CancelablePromise<VirtualDisplayCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/virtual-display/check',
-        });
-    }
-    /**
-     * 立即拆除虚拟显示器
-     * 用户明示要拆：真实显示器回来时的询问弹窗和设置页的「立即拆除」都走这里。
-     *
-     * 任务在不在跑都照办。拆完守卫的巡检照常：桌面上还有真实输出就什么都不做，一块都没有
-     * 的话下一轮会重新挂上——要彻底停用得关开关。
-     * @returns VirtualDisplayDetachOut Successful Response
-     * @throws ApiError
-     */
-    public static detachVirtualDisplayApiSettingVirtualDisplayDetachPost(): CancelablePromise<VirtualDisplayDetachOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/virtual-display/detach',
-        });
-    }
-    /**
-     * 查询虚拟显示驱动状态
-     * 只查驱动装没装、能不能调，不改变桌面拓扑。
-     *
-     * 设置页打开时自动调用，用来决定开关能不能打开。不做缓存也不持久化：一次 0.2ms，
-     * 而存下来的状态只会变陈旧。
-     * @returns VirtualDisplayCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static virtualDisplayStatusApiSettingVirtualDisplayStatusPost(): CancelablePromise<VirtualDisplayCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/virtual-display/status',
         });
     }
     /**

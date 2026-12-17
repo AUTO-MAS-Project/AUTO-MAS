@@ -30,7 +30,7 @@ async def plan(scheduler, isolated_app_paths, monkeypatch):
     await first.commit()
     history = HistoryStore()
     await history.initialize(video_limit_bytes=0)
-    monkeypatch.setattr("app.task.history_core.History", history)
+    monkeypatch.setattr("app.task.general.AutoProxy.History", history)
     try:
         yield plan
     finally:
@@ -38,13 +38,24 @@ async def plan(scheduler, isolated_app_paths, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["File", "Folder"])
+@pytest.mark.parametrize(
+    "mode, final_failure", [("File", False), ("Folder", False), ("File", True)]
+)
 async def test_plan_retry_and_next_account_read_their_own_config(
-    scheduler, isolated_app_paths, plan, tmp_path, tmp_path_factory, monkeypatch, mode
+    scheduler,
+    isolated_app_paths,
+    plan,
+    tmp_path,
+    tmp_path_factory,
+    monkeypatch,
+    mode,
+    final_failure,
 ):
     manager, scripts, _, sid = scheduler
     # 为按账号嵌套的计划运行副本预留 Windows 路径长度。
-    monkeypatch.setattr(isolated_app_paths, "data_path", tmp_path_factory.mktemp("plan"))
+    monkeypatch.setattr(
+        isolated_app_paths, "data_path", tmp_path_factory.mktemp("plan")
+    )
     script = scripts[sid]
     native = tmp_path / "external" / "settings.ini"
     native.parent.mkdir()
@@ -85,17 +96,33 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     clock.now.return_value = datetime(2026, 11, 3, 3, 59)
     monkeypatch.setattr(universal_plan, "datetime", clock)
     observed = []
+    events = []
+
+    async def replay():
+        events.append("replay")
+
+    async def stop(*args, **kwargs):
+        events.append("stop")
+
+    from app.core import Plugin
+
+    services = {"obs.save_replay": replay}
+    monkeypatch.setattr(Plugin.services, "get", services.get)
 
     async def launch(*args, **kwargs):
         observed.append(native.read_text())
         native.write_text(f"{observed[-1]} edited")
         clock.now.return_value = datetime(2026, 11, 3, 4, 1)
+        events.append("launch")
         lines = ["FAIL"] if len(observed) == 1 else ["running", "DONE"]
+        if len(observed) == 2 and final_failure:
+            lines = ["retry started", "FAIL"]
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
         log.write_text("".join(f"{stamp} {line}\n" for line in lines))
 
     monkeypatch.chdir(isolated_app_paths.work_path)
     monkeypatch.setattr(AutoProxy.ProcessManager, "open_process", launch)
+    monkeypatch.setattr(AutoProxy.ProcessManager, "kill", stop)
     monkeypatch.setattr(AutoProxy.process, "kill_process", AsyncMock())
     monkeypatch.setattr(AutoProxy, "Notify", AsyncMock())
     monkeypatch.setattr("app.task.general.manager.Notify", AsyncMock())
@@ -109,6 +136,12 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     await asyncio.wait_for(run.accomplish.wait(), timeout=10)
 
     assert observed == ["Monday", "Monday", "native"]
+    if final_failure:
+        assert events.count("replay") == 1
+        second_launch = events.index("launch", events.index("launch") + 1)
+        assert events[second_launch + 1] == "replay"
+    else:
+        assert "replay" not in events
     assert native.read_text() == "native"
     assert template.read_text() == "Monday"
     assert fixed.read_text() == "first fixed"

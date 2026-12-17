@@ -494,9 +494,9 @@ class _TaskManager:
                 if native_config_action is not None:
                     if run.task_info.mode == TaskMode.AUTO_PROXY:
                         raise ValueError("仅原生配置或查看会话接受保存与关闭操作")
-                    # stop() 在第一次 await 前标记 history.cancelled，同一事件循环内
+                    # stop() 在第一次 await 前标记 stop_requested，同一事件循环内
                     # 后来的关闭、超时或保存请求均不能覆盖已经受理的意图。
-                    if not run.history.cancelled and not self._stopping_all:
+                    if not run.stop_requested and not self._stopping_all:
                         run.task_info._native_config_action = native_config_action
                 await run.stop()
             return

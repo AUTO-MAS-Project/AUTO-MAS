@@ -351,6 +351,14 @@ async def upgrade_data(
     config.GameConfig.connect(GameManager.on_add, phase="both", kind="add")
     if config.GameConfig.activation_state == NodeState.INACTIVE:
         await activate_root(config.GameConfig)
+    if config.ToolConfig.activation_state == NodeState.INACTIVE:
+        from app.core.plugin import Plugin
+        from app.core.plugin.adapters import ensure_tool_entry
+
+        async with config_manager.transaction():
+            await config.ToolConfig.activate(fast_init=True)
+            for tool in Plugin.tool_types.values():
+                await ensure_tool_entry(config.ToolConfig, tool.tool_class)
     for _old, _new, key in CONFIG_FILES:
         if key == "EmulatorConfig":
             continue
@@ -1228,6 +1236,7 @@ def preserve_pre_upgrade(
         *(old for old, _new, _key in CONFIG_FILES),
         *(new for _old, new, _key in CONFIG_FILES),
         "games.yaml",
+        "plugin_tools.yaml",
         "plugins/*.yaml",
         "plugin_registry.yaml",
         "plugin_catalog.yaml",

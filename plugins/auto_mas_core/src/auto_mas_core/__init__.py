@@ -63,6 +63,7 @@ from app.models.config import (
     PlanEntry,
     PluginConfig,
     ScriptEntry,
+    ToolEntry,
     UserConfigMode,
     UserEntry,
 )
@@ -96,6 +97,8 @@ from app.plugin.base import (
     ManagedEmulatorControl,
     ScriptAdapterPlugin,
     ScriptTypeDecl,
+    ToolDecl,
+    ToolPlugin,
 )
 from app.plugin.base.client import ClientControl
 from app.plugin.base.extension import AdapterRuntime
@@ -152,7 +155,7 @@ _LAZY = {
     "Publisher": ("app.core.ws", "Publisher"),
     "protocol": ("app.core.ws", "protocol"),
     "WSTaskNoticeData": ("app.models.schema", "WSTaskNoticeData"),
-    "History": ("app.core.history", "History"),
+    "History": ("app.core", "History"),
 }
 
 
@@ -251,6 +254,9 @@ __all__ = [
     "PluginWsRelay",
     "ScriptEntry",
     "TagItem",
+    "ToolDecl",
+    "ToolEntry",
+    "ToolPlugin",
     "TaskMode",
     "TaskScriptItem",
     "TaskUserItem",

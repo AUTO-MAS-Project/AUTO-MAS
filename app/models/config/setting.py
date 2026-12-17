@@ -36,13 +36,11 @@ from app.config import (
     ConfigCollection,
     ConfigGroup,
     UiVisibility,
-    Virtual,
     collection,
     encrypted,
     legacy,
     tz,
     ui,
-    virtual_field,
 )
 from app.config.types import (
     JsonDictString,
@@ -200,7 +198,10 @@ class GlobalConfig(DomainEntry):
             description="虚拟显示器的刷新率（分辨率固定 1920x1080）。 分辨率固定是因为只有它 Windows 给 100% 缩放，再高会被自动上缩放，游戏窗口 又要面对 DPI 虚拟化。取值必须在驱动 advertise 的模式表里，否则会被 BADMODE 拒绝。",
         )
 
-    Display: DisplayFields = Field(default_factory=DisplayFields)
+    # 保留旧档的虚拟显示器设置，供工具迁移读取。
+    Display: Annotated[DisplayFields, ui(visibility=UiVisibility.HIDE)] = Field(
+        default_factory=DisplayFields
+    )
 
     class DesktopSessionFields(ConfigGroup):
         IdleClosePolicy: Literal["logoff", "disconnect", "keep"] = Field(
@@ -258,9 +259,9 @@ class GlobalConfig(DomainEntry):
             default_factory=lambda: False, description="是否屏蔽模拟器广告"
         )
 
-        IfEnableMCP: bool = Field(
-            default_factory=lambda: True,
-            description="启动时是否启用 MCP 服务，重启后生效",
+        IfEnableMCP: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
+            default_factory=lambda: False,
+            description="旧档 MCP 启动偏好，仅供迁移",
         )
 
         IfEnableTelemetry: bool = Field(
@@ -380,37 +381,17 @@ class GlobalConfig(DomainEntry):
 
     Notify: NotifyFields = Field(default_factory=NotifyFields)
 
-    class ReplayFields(ConfigGroup):
-        Enabled: bool = Field(
-            default_factory=lambda: False,
-            description="连接已运行的 OBS，在自动代理最终失败时保存回放。",
-        )
-
-        VideoStorageLimitMiB: Annotated[int, Field(ge=1, le=1048576)] = Field(
+    class HistoryFields(ConfigGroup):
+        VideoStorageLimitMiB: Annotated[
+            int,
+            Field(ge=1, le=1048576),
+            legacy(group="Replay", name="VideoStorageLimitMiB"),
+        ] = Field(
             default_factory=lambda: 1024,
-            description="历史视频容量上限（MiB），仅回收历史视频，不清理 OBS 原文件。",
+            description="历史视频容量上限（MiB），仅回收已归档的历史视频。",
         )
 
-        Password: Annotated[str, encrypted(), ui(visibility=UiVisibility.MASKED)] = (
-            Field(
-                default_factory=lambda: "",
-                description="OBS 认证密码按现有敏感配置规则加密落盘。",
-            )
-        )
-        Port: Annotated[int, Field(ge=1, le=65535)] = Field(
-            default_factory=lambda: 4455,
-            description="OBS WebSocket 仅连接本机。",
-        )
-
-        PasswordConfigured: Virtual[bool] = Field(
-            default=None, description="OBS 密码是否已配置，只读"
-        )
-
-    Replay: ReplayFields = Field(default_factory=ReplayFields)
-
-    @virtual_field("Replay.PasswordConfigured")
-    def replay_password_configured(self):
-        return bool(self.Replay.Password)
+    History: HistoryFields = Field(default_factory=HistoryFields)
 
     class StartFields(ConfigGroup):
         IfScheduledWakeUp: bool = Field(

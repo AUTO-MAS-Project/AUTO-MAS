@@ -1,0 +1,5 @@
+{
+  "plugins.example_tool.tools.config.counter.label": "Counter",
+  "plugins.example_tool.tools.config.counter.count.label": "Count",
+  "plugins.example_tool.tools.config.counter.reset.label": "Reset"
+}

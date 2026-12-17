@@ -421,13 +421,12 @@ def main():
             app.state.business_message = "正在加载业务配置"
             TaskManager.plugin_expander = Plugin.resolve_script_expander
 
-        from app.core import MCP, BackgroundTaskManager, History
-        from app.services import obs_replay as _service_obs_replay
+        from app.core import BackgroundTaskManager, History
 
         background_task: asyncio.Task | None = None
 
         async def initialize_background_services() -> None:
-            """后台完成主业务初始化，就绪后独立启动可选 MCP 服务。
+            """后台完成主业务初始化。
 
             lifespan 提前 yield 以开放健康和关闭入口；前端继续等待插件、配置与
             历史准备完成，再确认主业务就绪和自动任务放行。
@@ -469,11 +468,6 @@ def main():
                 from app.core import StartupMute
 
                 await StartupMute.apply()
-
-            async def start_desktop_guard() -> None:
-                from app.core import DesktopGuard
-
-                await DesktopGuard.start()
 
             app.state.background_status = "running"
             try:
@@ -553,7 +547,6 @@ def main():
                         lines=[line],
                     )
 
-                MCP.configure(enabled=Config.setting.Function.IfEnableMCP)
                 startup_mark("后端/必要配置就绪")
                 with startup_stage("后端/历史组件导入"):
                     from app.utils import UTC4
@@ -561,7 +554,7 @@ def main():
                 # 升级与历史存储是任务启动的前置条件，失败不进入后台可选初始化。
                 with startup_stage("后端/历史存储初始化"):
                     await History.initialize(
-                        video_limit_bytes=Config.setting.Replay.VideoStorageLimitMiB
+                        video_limit_bytes=Config.setting.History.VideoStorageLimitMiB
                         * 1024
                         * 1024
                     )
@@ -571,13 +564,6 @@ def main():
                         retention_days=Config.setting.Function.HistoryRetentionTime,
                     )
 
-                with startup_stage("后端/录像临时文件清理"):
-                    await _service_obs_replay.ObsReplay.cleanup_temporary()
-
-                # 显示输出守卫要早于主定时器：定时器可能立刻拉起一轮任务，而任务开跑前
-                # 会要求守卫强制巡检一次，守卫没起来那次巡检就是空转。守卫失败不拦定时器：
-                # 空转一次巡检远比定时任务整夜不触发轻。
-                await run_optional_step("桌面显示输出守卫", start_desktop_guard)
                 # 调度可能立即启动任务，先清理已删除设备的残留绑定。
                 await run_optional_step("游戏绑定清理", GameManager.startup_maintenance)
 
@@ -647,10 +633,6 @@ def main():
                     f"后台初始化失败（{failure.stage}/{failure.code}）: "
                     f"{app.state.background_error}"
                 )
-            # 不属于上面的主业务失败边界；MCP 错误只由专属组件记录。
-            if app.state.background_status == "ready":
-                with startup_stage("后端/MCP 启动任务提交"):
-                    MCP.start(app)
 
         app.state.background_status = "starting"
         app.state.business_message = "正在初始化配置与插件"
@@ -679,9 +661,6 @@ def main():
             Plugin.seal_entries()
             await Plugin.stop_watching()
 
-            # 同步封禁新加载，独立回收 MCP；不能让不可取消线程挡住停止主业务。
-            mcp_shutdown = asyncio.create_task(MCP.shutdown(), name="mcp-shutdown")
-
             # 先停止仍在执行的后台初始化，避免它在 teardown 期间继续启动服务
             if background_task is not None and not background_task.done():
                 background_task.cancel()
@@ -708,22 +687,17 @@ def main():
                     # 取消的任务不会走 task_ended 的 idle 分支，退出前必须兜底恢复。
                     with suppress(Exception):
                         await StartupMute.restore()
-            # 排在停任务之后：还有任务在收尾时把它脚下的屏拆掉没有意义。后端退出后没人
-            # 会再来收尾这块屏，所以这一步不能省。
-            from app.core import DesktopGuard
             from app.execution_session import sessions
 
             try:
                 await sessions.shutdown()
             except Exception:
-                # 单个执行会话收尾失败不能跳过显示守卫、插件、下载停写和配置落盘。
+                # 单个执行会话收尾失败不能跳过插件、下载停写和配置落盘。
                 logger.exception("关闭执行会话失败，继续完成其余服务收尾")
-            await DesktopGuard.stop()
             # 任务 final_task 可能在收尾时重新安排电源操作，停止后再次兜底取消。
             with suppress(RuntimeError):
                 await Power.cancel_power_task()
 
-            await _service_obs_replay.ObsReplay.stop()
             from app.core import Downloads, Plugin
 
             await config_manager.shutdown_triggers()
@@ -736,11 +710,6 @@ def main():
             await Notify.close()
 
             await config_manager.flush()
-            try:
-                await mcp_shutdown
-            except Exception:
-                # MCP 是可选服务，清理失败不能跳过主业务的任何收尾步骤。
-                logger.exception("MCP 服务收尾失败，详见后端日志")
             if not downloads_clean:
                 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
 

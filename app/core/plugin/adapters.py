@@ -14,13 +14,14 @@ from app.config import (
     NodeState,
     config_manager,
 )
-from app.models.config import GameDeviceEntry, GameEntry
+from app.models.config import GameDeviceEntry, GameEntry, ToolEntry
 from app.plugin.types import LifecycleContext, PluginState
 
 if TYPE_CHECKING:
     from app.models.config import PluginRecord
     from app.plugin.base.game import GameAdapterPlugin
     from app.plugin.base.script import ScriptAdapterPlugin
+    from app.plugin.base.tool import ToolPlugin
 
 
 def _locked_subtree(node: ConfigNode) -> bool:
@@ -42,7 +43,9 @@ async def _remove_type[T: ConfigNode](
 
 
 class _AdapterRuntime:
-    def __init__(self, plugin: GameAdapterPlugin | ScriptAdapterPlugin) -> None:
+    def __init__(
+        self, plugin: GameAdapterPlugin | ScriptAdapterPlugin | ToolPlugin
+    ) -> None:
         """保存插件名称及注册记录的弱引用，让宿主适配接线不延长插件实例的存活时间。"""
         self._record_ref = weakref.ref(plugin.record)
         self.plugin_name = plugin.plugin_name
@@ -483,3 +486,119 @@ class ScriptAdapterRuntime(_AdapterRuntime):
 
         if during in {PluginState.DISABLING, PluginState.UNLOADING}:
             await self.system_disable()
+
+
+@dataclass(frozen=True)
+class ToolRegistration:
+    key: str
+    tool_class: type[ToolEntry]
+
+
+async def ensure_tool_entry(
+    tools: ConfigCollection[ToolEntry], cls: type[ToolEntry]
+) -> None:
+    """冷启动恢复和热启用共用单实例约束。"""
+    entries = [entry for entry in tools.values() if type(entry) is cls]
+    if len(entries) > 1:
+        raise ValueError(f"工具配置重复：{cls.__name__}")
+    if not entries:
+        tools.add(cls)
+        await tools.commit()
+
+
+class ToolPluginRuntime(_AdapterRuntime):
+    def __init__(self, plugin: ToolPlugin) -> None:
+        super().__init__(plugin)
+        cls = plugin.decl.tool_class
+        key = plugin.tool_type_key
+        # 仅提供自定义页面的插件也能直接声明 ToolEntry，按类型键隔离存储身份。
+        if cls is ToolEntry:
+            cls = type(f"ToolEntry_{key}", (ToolEntry,), {})
+        self.tool = ToolRegistration(key, cls)
+        self.previous: ToolRegistration | None = None
+
+    def instances(self) -> Iterable[ConfigNode]:
+        from app.core import Config
+
+        return tuple(
+            item
+            for item in Config.ToolConfig.values()
+            if type(item) is self.tool.tool_class
+        )
+
+    def precheck_locks(self) -> None:
+        from app.plugin.errors import PluginPrecheckError
+
+        for entry in self.instances():
+            if _locked_subtree(entry):
+                raise PluginPrecheckError(f"工具配置 {entry.uid} 正在使用")
+
+    async def system_enable(self) -> None:
+        from app.core import Config, Plugin
+
+        tools = Config.ToolConfig
+        uid = self.record.uid
+        cls = self.tool.tool_class
+        if self.lifecycle_context == LifecycleContext.RELOAD_CASCADE:
+            self.tool = Plugin.tool_types[uid]
+            return
+        for owner, registration in Plugin.tool_types.items():
+            if owner != uid and (
+                registration.key == self.tool.key
+                or registration.tool_class.__name__ == cls.__name__
+            ):
+                raise ValueError(
+                    f"工具类型键或配置类名重复：{self.tool.key} / {cls.__name__}"
+                )
+        self.previous = Plugin.tool_types.get(uid)
+        if self.previous and (
+            self.previous.key != self.tool.key
+            or self.previous.tool_class.__name__ != cls.__name__
+        ):
+            raise ValueError("重载不能改变工具类型键或配置类名")
+        if tools.activation_state == NodeState.INACTIVE:
+            tools.register_initial_type(cls)
+        else:
+            async with config_manager.transaction():
+                if self.previous:
+                    tools.reload_type(cls)
+                else:
+                    tools.add_type(cls)
+                await tools.commit()
+                await ensure_tool_entry(tools, cls)
+        Plugin.tool_types[uid] = self.tool
+
+    async def system_disable(self) -> None:
+        from app.core import Config, Plugin
+
+        if self.lifecycle_context in {
+            LifecycleContext.RELOAD,
+            LifecycleContext.RELOAD_CASCADE,
+        }:
+            return
+        await _remove_type(Config.ToolConfig, self.tool.tool_class)
+        Plugin.tool_types.pop(self.record.uid, None)
+
+    async def system_rollback(
+        self,
+        during: PluginState,
+        lifecycle_context: LifecycleContext,
+        exc: BaseException,
+    ) -> None:
+        from app.core import Config, Plugin
+
+        uid = self.record.uid
+        if (
+            during != PluginState.ENABLING
+            or lifecycle_context == LifecycleContext.RELOAD_CASCADE
+            or Plugin.tool_types.get(uid) is not self.tool
+        ):
+            return
+        tools = Config.ToolConfig
+        if self.previous:
+            tools.reload_type(self.previous.tool_class)
+            await tools.commit()
+            Plugin.tool_types[uid] = self.previous
+        else:
+            await _remove_type(tools, self.tool.tool_class)
+            Plugin.tool_types.pop(uid, None)

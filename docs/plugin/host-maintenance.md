@@ -20,11 +20,10 @@
 | 实时 OpenAPI 扩展 | `app/plugin/openapi.py::{bind_openapi,extend_script_contracts,extend_game_contracts}` |
 | 大型数据升级 | `app/core/config/upgrade.py::upgrade_data`（历史版本段、配置格式转换、专项与游戏插件接手、备份和迁移通知）；`AppConfig.check_data()` 只负责调用 |
 
-### OpenAPI 与 MCP 边界
+### OpenAPI 边界
 
 - 宿主静态生成的 `frontend/src/api/` 仅服务主仓受跟踪契约；改动宿主公共 schema 后按 `bind_openapi` 隔离生成（或确认无插件污染后再更新），严禁手改生成文件。
 - 插件 `@plugin_route` 网关 `include_in_schema=False`；`BasePlugin.api_router` 仅影响运行期实时 OpenAPI，不进主仓生成客户端。
-- `/mcp` 由 `app/core/mcp.py::{MCP_INCLUDED_OPERATIONS,_tool_schema_app,_build_mcp}` 白名单筛选暴露，不会把所有动态路由自动暴露成 MCP 工具。
 
 ## 2. 宿主前端关键触点
 

@@ -39,6 +39,7 @@ from app.plugin.base.emulator import EmulatorControl
 from app.plugin.base.game import DeviceSubscribeError, GameAdapterPlugin, GameControl
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.base.script import ScriptAdapterPlugin
+from app.plugin.base.tool import ToolPlugin
 from app.plugin.calls import CallGate
 from app.plugin.errors import PluginBusyError
 from app.plugin.frontend import MountedFrontend
@@ -302,6 +303,10 @@ async def _verify_plugin(
             from app.core.plugin.adapters import ScriptAdapterRuntime
 
             instance.bind_runtime(ScriptAdapterRuntime(instance))
+        elif isinstance(instance, ToolPlugin):
+            from app.core.plugin.adapters import ToolPluginRuntime
+
+            instance.bind_runtime(ToolPluginRuntime(instance))
         instance.bind_services(registry)
         instance.bind_ws_relay(
             PluginWsRelay(plugin_id=plugin_id, default_project_name=plugin_id)

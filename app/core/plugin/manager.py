@@ -40,6 +40,7 @@ from app.plugin.base.script import (
     ScriptAdapterPlugin,
     ScriptTypeDecl,
 )
+from app.plugin.base.tool import ToolPlugin
 from app.plugin.calls import CallGate, call_context
 from app.plugin.errors import (
     PluginBusyError,
@@ -79,6 +80,8 @@ from app.utils import get_logger
 from app.utils.common.environment import is_development_environment
 from app.utils.common.log_flow.session import LogFlowSession
 from app.utils.common.tools import to_pep440
+
+from .adapters import ToolPluginRuntime, ToolRegistration
 
 if TYPE_CHECKING:
     from app.config import ConfigEntry, ConfigNode
@@ -204,6 +207,7 @@ class _PluginManager:
         self.http = HttpRegistry()
         # 已启用适配：注册项 uid → 类型声明（脚本 decl 含 expander_class）
         self.script_types: dict[UUID, ScriptTypeDecl] = {}
+        self.tool_types: dict[UUID, ToolRegistration] = {}
         self.game_types: dict[UUID, GameTypeDecl] = {}
         self._busy = asyncio.Lock()
         self._initialized = False
@@ -220,7 +224,7 @@ class _PluginManager:
         self.startup_errors: dict[str, str] = {}
 
     def trigger_owner(self, entry: ConfigEntry) -> UUID | None:
-        """从插件记录、专属配置及游戏或脚本声明中确定配置节点所属插件，未归属插件时返回 None。"""
+        """从插件记录、专属配置及游戏、工具或脚本声明中确定配置节点所属插件，未归属插件时返回 None。"""
         from app.models.config import PluginRecord
 
         if isinstance(entry, PluginRecord):
@@ -230,8 +234,11 @@ class _PluginManager:
                 return record.uid
         node: ConfigNode | None = entry
         while node is not None:
-            for uid, decl in self.game_types.items():
-                if isinstance(node, (decl.game_class, decl.device_class)):
+            for tool_uid, tool in self.tool_types.items():
+                if type(node) is tool.tool_class:
+                    return tool_uid
+            for uid, game in self.game_types.items():
+                if isinstance(node, (game.game_class, game.device_class)):
                     return uid
             for uid, decl in self.script_types.items():
                 # 账号可复用同一类型，由其所属托管确定插件。
@@ -914,6 +921,8 @@ class _PluginManager:
                 from app.core.plugin.adapters import ScriptAdapterRuntime
 
                 plugin.bind_runtime(ScriptAdapterRuntime(plugin))
+            elif isinstance(plugin, ToolPlugin):
+                plugin.bind_runtime(ToolPluginRuntime(plugin))
             plugin.bind_services(self._service_resolver)
             plugin.bind_ws_relay(
                 PluginWsRelay(
@@ -975,7 +984,7 @@ class _PluginManager:
                 replace(route, handler=gate.wrap(route.handler))
                 for route in collect_route_decls(plugin)
             ]
-            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin)):
+            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin, ToolPlugin)):
                 await plugin.system_enable()
             from app.core.i18n import PluginResources
 
@@ -1015,6 +1024,10 @@ class _PluginManager:
                 }
             elif isinstance(plugin, GameAdapterPlugin):
                 record.info.config_types = {"game": plugin.game_class.__name__}
+            elif isinstance(plugin, ToolPlugin):
+                record.info.config_types = {
+                    "tool": self.tool_types[record.uid].tool_class.__name__
+                }
             record.info.enabled = True
             record.info.auto_registered = False
             record.info.last_error = ""
@@ -1147,7 +1160,7 @@ class _PluginManager:
         if (
             ctx in {LifecycleContext.NORMAL, LifecycleContext.UNLOAD}
             and plugin is not None
-            and isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin))
+            and isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin, ToolPlugin))
         ):
             plugin.precheck_locks()
 
@@ -1173,7 +1186,7 @@ class _PluginManager:
                 )
 
             # ── 系统清理 → 插件收尾 ──
-            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin)):
+            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin, ToolPlugin)):
                 # 集合 remove 的提交回调仍需要本实例及其上游资源服务。
                 await plugin.system_disable()
             if plugin is not None:
@@ -1862,6 +1875,7 @@ class _PluginManager:
             return None
         decl = self.script_types.get(owner)
         parent = entry.parent
+        surfaces: tuple[str, ...]
         if entry is record._config:
             surfaces = ("settings", "notification")
         elif (
@@ -1871,6 +1885,13 @@ class _PluginManager:
             and Config.GameConfig.get(entry.uid) is entry
         ):
             surfaces = ("game",)
+        elif (
+            (tool := self.tool_types.get(owner)) is not None
+            and type(entry) is tool.tool_class
+            and parent is Config.ToolConfig
+            and Config.ToolConfig.get(entry.uid) is entry
+        ):
+            surfaces = ("tools",)
         elif decl is None:
             return None
         elif parent is Config.PlanConfig and type(entry) is decl.plan_type:
@@ -2022,6 +2043,19 @@ class _PluginManager:
                 return await self._calls[record.uid].wrap(decl.prefetch_check)(config)
         raise PluginPrecheckError("托管所属插件当前不可用")
 
+    def registered_tool(self, record: PluginRecord) -> ToolRegistration | None:
+        if record.info.state != PluginState.ENABLED:
+            return None
+        return self.tool_types.get(record.uid)
+
+    @contextlib.contextmanager
+    def use_tool(self, record: PluginRecord):
+        gate = self._calls.get(record.uid)
+        if self.registered_tool(record) is None or gate is None or not gate.accepting:
+            raise PluginBusyError("工具暂不可用")
+        with gate.active_call():
+            yield
+
     def _script_decl_gate(self, config):
         """按托管配置找声明及其插件的调用门；声明在、门不在时门为 ``None``。"""
         for uid, decl in self.script_types.items():
@@ -2110,7 +2144,7 @@ class _PluginManager:
         if inst is not None:
             await self._close_instance_work(inst)
         if user_cleanup and inst is not None:
-            if isinstance(inst, (ScriptAdapterPlugin, GameAdapterPlugin)):
+            if isinstance(inst, (ScriptAdapterPlugin, GameAdapterPlugin, ToolPlugin)):
                 try:
                     await inst.system_rollback(during, life_ctx, exc)
                 except Exception:
@@ -2330,7 +2364,7 @@ class _PluginManager:
             if plugin is None:
                 continue
             name = record.info.plugin_name
-            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin)):
+            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin, ToolPlugin)):
                 try:
                     plugin.precheck_locks()
                 except PluginPrecheckError as exc:
@@ -2434,9 +2468,9 @@ class _PluginManager:
 
     def disable_impact(
         self, record: PluginRecord
-    ) -> list[Literal["scripts", "games", "plans"]]:
+    ) -> list[Literal["scripts", "games", "plans", "tools"]]:
         """汇总停用本插件及级联下游时会删除的配置领域，供前端确认。"""
-        impact: set[Literal["scripts", "games", "plans"]] = set()
+        impact: set[Literal["scripts", "games", "plans", "tools"]] = set()
         visited: set[UUID] = set()
         pending = [record]
         while pending:
@@ -2454,6 +2488,8 @@ class _PluginManager:
                         impact.add("plans")
                 if issubclass(cls, GameAdapterPlugin):
                     impact.add("games")
+                if issubclass(cls, ToolPlugin):
+                    impact.add("tools")
             pending.extend(self._downstream(current))
         return sorted(impact)
 

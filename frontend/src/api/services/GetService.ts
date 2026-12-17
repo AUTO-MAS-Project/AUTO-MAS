@@ -34,7 +34,6 @@ import type { HomeResourceStagesOut } from '../models/HomeResourceStagesOut';
 import type { InfoOut } from '../models/InfoOut';
 import type { NoticeOut } from '../models/NoticeOut';
 import type { NotifyChannelsOut } from '../models/NotifyChannelsOut';
-import type { ObsReplayCheckOut } from '../models/ObsReplayCheckOut';
 import type { OCRScreenshotIn } from '../models/OCRScreenshotIn';
 import type { OCRScreenshotOut } from '../models/OCRScreenshotOut';
 import type { PlanComboxIn } from '../models/PlanComboxIn';
@@ -82,6 +81,9 @@ import type { TaskRuntimeSnapshot } from '../models/TaskRuntimeSnapshot';
 import type { TaskStatusOut } from '../models/TaskStatusOut';
 import type { TimeSetGetIn } from '../models/TimeSetGetIn';
 import type { TimeSetGetOut } from '../models/TimeSetGetOut';
+import type { ToolGetIn } from '../models/ToolGetIn';
+import type { ToolGetOut } from '../models/ToolGetOut';
+import type { ToolListOut } from '../models/ToolListOut';
 import type { ToolsGetOut } from '../models/ToolsGetOut';
 import type { UniversalPlanStateIn } from '../models/UniversalPlanStateIn';
 import type { UniversalPlanStateOut } from '../models/UniversalPlanStateOut';
@@ -90,7 +92,6 @@ import type { UserConfigDirOut } from '../models/UserConfigDirOut';
 import type { UserGetIn } from '../models/UserGetIn';
 import type { UserGetOut } from '../models/UserGetOut';
 import type { VersionOut } from '../models/VersionOut';
-import type { VirtualDisplayCheckOut } from '../models/VirtualDisplayCheckOut';
 import type { WebhookGetIn } from '../models/WebhookGetIn';
 import type { WebhookGetOut_Webhook_ } from '../models/WebhookGetOut_Webhook_';
 import type { CancelablePromise } from '../core/CancelablePromise';
@@ -162,6 +163,51 @@ export class GetService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_config/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * List Tool Configs
+     * 只读取标签与身份，未选中的工具无需加载表单。
+     * @param locale
+     * @returns ToolListOut Successful Response
+     * @throws ApiError
+     */
+    public static listToolConfigsApiToolConfigListGet(
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ToolListOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/tool_config/list',
+            query: {
+                'locale': locale,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Tool Config
+     * @param requestBody
+     * @param locale
+     * @returns ToolGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getToolConfigApiToolConfigGetPost(
+        requestBody: ToolGetIn,
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ToolGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tool_config/get',
             query: {
                 'locale': locale,
             },
@@ -985,17 +1031,6 @@ export class GetService {
         });
     }
     /**
-     * 检查 OBS 回放缓冲
-     * @returns ObsReplayCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static checkObsReplayApiSettingObsCheckPost(): CancelablePromise<ObsReplayCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/obs/check',
-        });
-    }
-    /**
      * 导出数据备份
      * 导出数据、配置与历史记录。
      * @returns any Successful Response
@@ -1048,37 +1083,6 @@ export class GetService {
             errors: {
                 422: `Validation Error`,
             },
-        });
-    }
-    /**
-     * 检测虚拟显示驱动
-     * 三段式检测虚拟显示驱动。
-     *
-     * 前两段验「能不能调用」，第三段真插一块屏再拆掉，验「有没有效果」——只做前两段
-     * 会出现「设置页显示检测通过、无人值守时照样失败」的假信号。第三段会真的改变桌面
-     * 拓扑，所以只挂在用户手动触发的按钮上，不在任务流程里自动跑。
-     * @returns VirtualDisplayCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static checkVirtualDisplayApiSettingVirtualDisplayCheckPost(): CancelablePromise<VirtualDisplayCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/virtual-display/check',
-        });
-    }
-    /**
-     * 查询虚拟显示驱动状态
-     * 只查驱动装没装、能不能调，不改变桌面拓扑。
-     *
-     * 设置页打开时自动调用，用来决定开关能不能打开。不做缓存也不持久化：一次 0.2ms，
-     * 而存下来的状态只会变陈旧。
-     * @returns VirtualDisplayCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static virtualDisplayStatusApiSettingVirtualDisplayStatusPost(): CancelablePromise<VirtualDisplayCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/virtual-display/status',
         });
     }
     /**

@@ -1,211 +1,109 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { message } from 'ant-design-vue'
-import { OpenAPI } from '@/api'
-import PluginUiMount from '@/host/PluginUiMount.vue'
-import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
+import { onBeforeRouteLeave } from 'vue-router'
+import { AppPage, PageHeader, PageSurface, StateView } from '@/components/ui'
 import { onConnected } from '@/services/websocket/connection'
 import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
 import { WS_ID_PLUGIN, WS_PLUGIN_CAPABILITIES_UPDATED } from '@/services/websocket/types'
-import type { PluginUiEditor } from '@/host/usePluginUiRuntime'
-import { compatibleWheel, indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
-import { useMcpApi } from '@/composables/useMcpApi'
-import { isRemoteWeb } from '@/utils/environment'
-import { AppPage, PageHeader, PageSurface, StateView } from '@/components/ui'
-import McpStartupSwitch from './components/McpStartupSwitch.vue'
-import McpAgentPrompt from './components/McpAgentPrompt.vue'
-import VirtualDisplayTool from './components/VirtualDisplayTool.vue'
-import FailureReplayTool from './components/FailureReplayTool.vue'
+import { compatibleWheel } from '@/utils/pluginScriptTypes'
+import { useToolList } from '@/composables/useToolConfig'
+import ToolPanel from './ToolPanel.vue'
 
-const { t, locale } = useI18n()
-const registry = usePluginRegistry()
+const { t } = useI18n()
+const list = useToolList()
+const activeTab = ref('')
+const panel = ref<InstanceType<typeof ToolPanel>>()
 const tools = computed(() =>
-  [...indexPluginScriptTypes(registry.data.value?.data).toolsPanels].flatMap(([uid, panel]) => {
-    const mount = compatibleWheel(panel.mount)
-    return mount ? [{ key: 'plugin:' + uid, uid, title: panel.title, mount }] : []
+  (list.data.value?.data ?? []).flatMap(item => {
+    const mount = compatibleWheel(item.legacyPanel)
+    return item.configUid || mount ? [{ ...item, configUid: item.configUid ?? '', mount }] : []
   })
 )
-const editor = computed<PluginUiEditor>(() => ({
-  locale: locale.value,
-  locked: true,
-  busy: false,
-  groups: [],
-  values: {},
-  configRevision: 0,
-  save: async () => ({ ok: false, code: 'read_only', message: t('core.plugins.saveFailed') }),
-  runAction: async () => 'error',
-  notify: (severity, text) => void message[severity](text),
-}))
-async function refreshTool(key: string) {
-  return (await registry.refetch()).isSuccess && tools.value.some(tool => tool.key === key)
+const active = computed(() => tools.value.find(tool => tool.pluginId === activeTab.value))
+watch(
+  tools,
+  entries => {
+    if (!active.value) activeTab.value = entries[0]?.pluginId ?? ''
+  },
+  { immediate: true }
+)
+
+async function refresh() {
+  const current = active.value
+  const result = await list.refetch({ cancelRefetch: false })
+  return (
+    result.isSuccess &&
+    !!current &&
+    active.value?.pluginId === current.pluginId &&
+    active.value?.configUid === current.configUid
+  )
 }
-const activeTab = ref('mcp')
-// 插件页签自行处理刷新和卸载；停留在内置工具时也要能看到新启用的插件。
-const refreshInactiveRegistry = () => {
-  if (!activeTab.value.startsWith('plugin:')) void registry.refetch()
+const refreshTools = () => {
+  void refresh()
 }
 const subscription = subscribe(
   { id: WS_ID_PLUGIN, type: WS_PLUGIN_CAPABILITIES_UPDATED },
-  refreshInactiveRegistry
+  refreshTools
 )
-const offConnected = onConnected(refreshInactiveRegistry)
+const offConnected = onConnected(refreshTools)
 onUnmounted(() => {
   unsubscribe(subscription)
   offConnected()
 })
-watch(tools, panels => {
-  if (activeTab.value.startsWith('plugin:') && !panels.some(tool => tool.key === activeTab.value))
-    activeTab.value = 'mcp'
-})
-const { status, loading, retrying, error, refresh, retry, dispose } = useMcpApi()
-const tick = ref(0)
-const observedAt = ref(performance.now())
-let timer: ReturnType<typeof setInterval> | undefined
-const running = computed(() => status.value?.state === 'running')
-const description = computed(() => {
-  const snapshot = status.value
-  if (!snapshot) return ''
-  return t(`core.tools.mcp.${snapshot.state === 'running' ? snapshot.stage : snapshot.state}`)
-})
-const elapsed = computed(() => {
-  const snapshot = status.value
-  if (!snapshot) return '—'
-  const extra = running.value ? Math.max(0, tick.value - observedAt.value) : 0
-  return `${((snapshot.elapsedMs + extra) / 1000).toFixed(1)} s`
-})
-const address = computed(() => `${OpenAPI.BASE.replace(/\/+$/, '')}/mcp`)
-const statusColor = computed(() => {
-  if (status.value?.state === 'ready') return 'success'
-  if (status.value?.state === 'failed') return 'error'
-  return running.value ? 'processing' : 'default'
-})
-
-// 用浏览器单调时钟累计收到快照后的时长，不受两端墙钟偏差影响。
-watch(status, () => {
-  observedAt.value = performance.now()
-  tick.value = observedAt.value
-})
-onMounted(() => {
-  void refresh()
-  timer = setInterval(() => {
-    tick.value = performance.now()
-  }, 250)
-})
-onUnmounted(() => {
-  clearInterval(timer)
-  dispose()
-})
+async function selectTab(key: string | number) {
+  if (panel.value && !(await panel.value.canLeave())) return
+  if (tools.value.some(tool => tool.pluginId === key)) activeTab.value = String(key)
+}
+onBeforeRouteLeave(() => panel.value?.canLeave() ?? true)
 </script>
 
 <template>
   <AppPage layout="scroll" class="tools-page">
     <PageHeader :title="t('core.tools.title')" />
-    <PageSurface padding="none" :scrollable="false">
-      <a-tabs v-model:active-key="activeTab" type="card" class="tools-tabs">
-        <a-tab-pane key="mcp" :tab="t('core.tools.mcp.title')">
-          <div class="tools-panel">
-            <a-alert v-if="error" type="error" show-icon :message="error" class="tools-error">
-              <template #action>
-                <a-button size="small" :loading="loading" @click="refresh">{{
-                  t('core.tools.mcp.refresh')
-                }}</a-button>
-              </template>
-            </a-alert>
-            <StateView
-              :loading="loading && !status"
-              :empty="!status"
-              :empty-description="t('core.tools.mcp.noStatus')"
-              :min-height="160"
-            >
-              <template v-if="status">
-                <McpStartupSwitch :status="status" />
-                <div class="tools-service-header">
-                  <a-space>
-                    <a-spin v-if="running" size="small" />
-                    <a-tag :color="statusColor">{{ description }}</a-tag>
-                  </a-space>
-                  <!-- 重启 MCP 服务只在主机桌面进行，远程网关不转发 -->
-                  <a-button
-                    v-if="status.state === 'failed' && !isRemoteWeb"
-                    type="primary"
-                    :loading="retrying"
-                    :disabled="retrying || status.error === 'cleanup_failed'"
-                    @click="retry"
-                    >{{ t('core.tools.mcp.retry') }}</a-button
-                  >
-                </div>
-                <a-descriptions :column="1" size="small">
-                  <a-descriptions-item :label="t('core.tools.mcp.elapsed')">{{
-                    elapsed
-                  }}</a-descriptions-item>
-                  <a-descriptions-item
-                    v-if="status.state === 'ready'"
-                    :label="t('core.tools.mcp.toolCount')"
-                  >
-                    {{ status.toolCount }}
-                  </a-descriptions-item>
-                  <a-descriptions-item
-                    v-if="status.state === 'ready'"
-                    :label="t('core.tools.mcp.address')"
-                  >
-                    <a-typography-text copyable>{{ address }}</a-typography-text>
-                  </a-descriptions-item>
-                </a-descriptions>
-                <a-alert
-                  v-if="status.error"
-                  type="error"
-                  show-icon
-                  :message="t(`core.tools.mcp.errors.${status.error}`)"
-                  :description="t('core.tools.mcp.seeLogs')"
-                />
-                <McpAgentPrompt :address="address" />
-              </template>
-            </StateView>
-          </div>
-        </a-tab-pane>
-        <!-- 虚拟显示器操作主机的显示设备，远程网关不转发 -->
-        <a-tab-pane
-          v-if="!isRemoteWeb"
-          key="virtualDisplay"
-          :tab="t('core.setting.display.section')"
-        >
-          <div class="tools-panel">
-            <VirtualDisplayTool />
-          </div>
-        </a-tab-pane>
-        <a-tab-pane key="failureReplay" :tab="t('core.setting.replay.section')">
-          <div class="tools-panel">
-            <FailureReplayTool />
-          </div>
-        </a-tab-pane>
-        <a-tab-pane v-for="tool in tools" :key="tool.key" :tab="tool.title">
-          <div v-if="activeTab === tool.key" class="tools-panel">
-            <PluginUiMount
-              :mount="tool.mount"
-              :target="{
-                kind: 'tools',
-                pluginId: tool.uid,
-                configUid: tool.uid,
-                scriptId: null,
-                userId: null,
-                planId: null,
-              }"
-              :editor="editor"
-              :refresh="() => refreshTool(tool.key)"
-            >
-              <template #fallback
-                ><a-alert type="error" show-icon :message="t('core.plugins.loadFailed')"
-              /></template>
-            </PluginUiMount>
-          </div>
-        </a-tab-pane>
-      </a-tabs>
+    <PageSurface class="tools-surface" padding="none" :scrollable="false">
+      <StateView
+        :loading="list.isPending.value"
+        :empty="!tools.length"
+        :min-height="320"
+        empty-size="lg"
+        :empty-description="t('core.tools.empty')"
+        :error="list.isError.value ? t('core.plugins.loadFailed') : undefined"
+        @retry="refresh"
+      >
+        <a-tabs :active-key="activeTab" type="card" class="tools-tabs" @change="selectTab">
+          <a-tab-pane v-for="tool in tools" :key="tool.pluginId">
+            <template #tab>
+              <a-space>
+                {{ tool.title }}
+                <a-tag v-if="tool.tag?.text.trim()" :color="tool.tag.color">{{
+                  tool.tag.text
+                }}</a-tag>
+              </a-space>
+            </template>
+            <div v-if="activeTab === tool.pluginId" class="tools-panel">
+              <ToolPanel
+                :key="tool.configUid || tool.pluginId"
+                :ref="instance => (panel = instance as InstanceType<typeof ToolPanel> | undefined)"
+                :plugin-id="tool.pluginId"
+                :config-uid="tool.configUid"
+                :legacy="tool.mount"
+                :refresh="refresh"
+              />
+            </div>
+          </a-tab-pane>
+        </a-tabs>
+      </StateView>
     </PageSurface>
   </AppPage>
 </template>
 
 <style scoped>
+.tools-surface {
+  display: flex;
+  flex-direction: column;
+}
+
 .tools-tabs {
   margin: 0;
   padding: 12px;
@@ -235,19 +133,6 @@ onUnmounted(() => {
 .tools-panel {
   width: 100%;
   padding: 24px;
-}
-
-.tools-service-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin-bottom: 24px;
-}
-
-.tools-error {
-  margin-bottom: 16px;
 }
 
 @media (max-width: 860px) {
