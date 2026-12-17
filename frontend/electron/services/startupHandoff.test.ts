@@ -1547,6 +1547,37 @@ it('在线批次撤包后调整卸载项重新求解，多轮无解仍允许清�
   const failure = await service.run(version, version, vi.fn())
   expect(failure.code).toBe('VERSION_REVOKED')
   expect(failure.runtimeFailure?.conflictReport?.choices?.[0].pluginName).toBe('test')
+  // 旧后端暂未退出时，保留原批次及可选插件，允许在同一修复页重试。
+  operation.mockResolvedValueOnce({
+    ...result(op.operationId, { code: 'BACKEND_STILL_RUNNING', retryable: true }),
+    success: false,
+    exitCode: 1,
+  })
+  const busy = await service.run(version, version, vi.fn(), {
+    operationId: op.operationId,
+    uninstalls: ['test'],
+  })
+  expect(busy).toMatchObject({
+    success: false,
+    code: 'BACKEND_STILL_RUNNING',
+    retryable: true,
+    runtimeFailure: {
+      conflictReport: {
+        operationId: op.operationId,
+        stage: 'verify-takeover',
+        retryable: true,
+        choices: [{ pluginName: 'test' }],
+      },
+    },
+  })
+  expect(active()).toMatchObject({
+    status: 'needs_repair',
+    kind: 'online_plugin_batch',
+    candidate: op.candidate,
+    lock: op.lock,
+    userDecisions: op.userDecisions,
+  })
+  expect(actions).not.toContain('swap')
   const preview = boundary.input.getMockImplementation()!
   boundary.input.mockImplementation(async (source, request) => ({
     ...(await preview(source, request)),

@@ -500,26 +500,26 @@ export class StartupHandoff {
         const handoff = () => new OperationHandoff(client, dataRoot, operation.operationId)
         if (op.kind === 'full_upgrade')
           op.target.targetSourceCommit ??= installed.release?.sourceCommit
-        if (beforeSwap(op) && !retry?.restoreBackupId) {
-          const prior = op.userDecisions.confirmedUninstalls
-          const selected = retry ? [...new Set(retry.uninstalls)] : prior
-          // 在线交接的原生锁只能重放原批次。调整卸载项后必须按现役环境重新求解并确认。
-          if (
-            op.kind === 'online_plugin_batch' &&
-            (selected.length !== prior.length ||
-              selected.some(name => !prior.includes(name)) ||
-              op.failureEvidence.code === 'VERSION_REVOKED')
-          ) {
-            await handoff().verifyTakeover()
-            op.kind = 'existing_install_repair'
-            op.candidate = null
-            op.lock = null
-            op.userDecisions.confirmedAt = null
-            delete op.userDecisions.confirmedPlan
-          }
-          op.userDecisions.confirmedUninstalls = selected
-        }
         try {
+          if (beforeSwap(op) && !retry?.restoreBackupId) {
+            const prior = op.userDecisions.confirmedUninstalls
+            const selected = retry ? [...new Set(retry.uninstalls)] : prior
+            // 在线交接的原生锁只能重放原批次。调整卸载项后必须按现役环境重新求解并确认。
+            if (
+              op.kind === 'online_plugin_batch' &&
+              (selected.length !== prior.length ||
+                selected.some(name => !prior.includes(name)) ||
+                op.failureEvidence.code === 'VERSION_REVOKED')
+            ) {
+              await handoff().verifyTakeover()
+              op.kind = 'existing_install_repair'
+              op.candidate = null
+              op.lock = null
+              op.userDecisions.confirmedAt = null
+              delete op.userDecisions.confirmedPlan
+            }
+            op.userDecisions.confirmedUninstalls = selected
+          }
           let restored = false
           let recoveryMessage: string | undefined
           if (retry?.restoreBackupId) {

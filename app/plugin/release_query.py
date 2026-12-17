@@ -56,7 +56,11 @@ async def main() -> int:
                     ),
                     query_yanks(client, args.registry, excluded, set()),
                 )
-                result = {"status": "ok", "catalog": table, "yanks": checked}
+                # 与桌面端的诊断优先级一致。清单失败也保留已查明的撤包排除项。
+                status = (
+                    table["status"] if table["status"] != "ok" else checked["status"]
+                )
+                result = {"status": status, "catalog": table, "yanks": checked}
             elif args.query == "catalog":
                 from .runtime.version_plugins import query_version_plugins
 

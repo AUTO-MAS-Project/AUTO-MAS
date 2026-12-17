@@ -282,7 +282,11 @@ export function useInitializationFlow() {
     const previousMessage = state.message
     networkActivity.value = reduceNetworkActivity(networkActivity.value, progress)
 
-    if (progress.status === 'completed' || (progress.progress ?? 0) >= 100) {
+    // 单个下载完成时整个步骤可能仍在运行。只有旧版无状态事件才按百分比判定完成。
+    if (
+      progress.status === 'completed' ||
+      (progress.status === undefined && (progress.progress ?? 0) >= 100)
+    ) {
       state.status = 'success'
       state.message = progress.message || ''
       state.progress = 100

@@ -72,6 +72,7 @@ it('部分撤包失败保留已确认的排除项和受影响包名，隐藏地�
 it('发行预检一次并发查询，清单失败仍保留已知撤包', async () => {
   exec.mockClear()
   response({
+    status: 'incomplete',
     catalog: { status: 'incomplete', attempts: [{ reason: 'timeout' }] },
     yanks: { status: 'yanked', excludedVersions: { test: ['1.0'] } },
   })

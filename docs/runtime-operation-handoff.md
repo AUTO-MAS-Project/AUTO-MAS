@@ -152,7 +152,7 @@
 
 ### 3.4 对接已合入 T02（`#2437` / PR `#2428`）与退出码分离
 
-T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` 两个子命令**（不设独立替换包查询命令）：
+T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并发执行两项查询的 `snapshot`。没有独立的替换包查询命令。
 
 | T02 子命令 | JSON `status` | CLI 退出码 | 交接与求解处置 |
 | --- | --- | --- | --- |
@@ -162,6 +162,8 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
 | **`yanks`** | `ok` | `0` | 撤包查询**完整**且无命中，保留既有 `excludedVersions` 继续求解 |
 | **`yanks`** | `yanked` | `1` | **完整查询下的有效撤包事实**：合并 `既往 ∪ 本轮新确认` 至 `excludedVersions` 作为 `!=` 排除约束（新候选与回退目标同受门禁）；带入排除约束求解仍无可行解时判定为确定 **`outcome = "unsolvable"`**（`retryable = false`，对照 `unsolvable.json`） |
 | **`yanks`** | `incomplete` | `1` | 注册表损坏或官方索引未查清：强制保留 `既往 ∪ 本轮新确认` 至 `excludedVersions`（对照 `query-incomplete.json`），阻断求解/启动/恢复，记 `outcome = "query_incomplete"`、`retryable = true` |
+| **`snapshot`** | `ok` | `0` | 仅当 `catalog` 和 `yanks` 均为 `ok` |
+| **`snapshot`** | `missing` / `incomplete` / `yanked` | `1` | 优先返回清单的非 `ok` 状态，否则返回撤包状态。分别处理两个子结果，保留已确认的排除项。 |
 
 - **T02 → T06 → T07 核验分工**：T02 交付清单与撤包排除项；T06 汇总求解输入；T07（Runtime）在 `uv` 联合求解完成后，直接核验候选锁 `native.uv.lock` 实际选中 wheel 的发行源、文件名、SHA-256 与精确 `auto-mas-core==<SDK>` 依赖。
 - **退出码严格分离（`sourceAttempts[].tool`）**：

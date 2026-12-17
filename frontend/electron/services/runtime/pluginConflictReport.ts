@@ -87,6 +87,7 @@ export function canPreviewStartup(report: PluginConflictReport) {
   if (report.retryOnly) return false
   return (
     report.code === 'VERSION_REVOKED' ||
+    (report.stage === 'verify-takeover' && report.retryable) ||
     report.outcome === 'unsolvable' ||
     report.outcome === 'query_incomplete' ||
     report.recovery === 'retained_current' ||

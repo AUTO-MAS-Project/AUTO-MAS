@@ -446,8 +446,24 @@ def test_release_snapshot_gate(mode, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("catalog_status", "yanks_status", "expected_status", "exit_code"),
+    [
+        ("ok", "ok", "ok", 0),
+        ("ok", "yanked", "yanked", 1),
+        ("ok", "incomplete", "incomplete", 1),
+        ("missing", "ok", "missing", 1),
+        ("incomplete", "yanked", "incomplete", 1),
+    ],
+)
 async def test_snapshot_starts_catalog_and_yanks_together(
-    tmp_path, monkeypatch, capsys
+    tmp_path,
+    monkeypatch,
+    capsys,
+    catalog_status,
+    yanks_status,
+    expected_status,
+    exit_code,
 ):
     from app.plugin import release_query
     from app.plugin.runtime import version_plugins
@@ -457,12 +473,12 @@ async def test_snapshot_starts_catalog_and_yanks_together(
     async def table(client, target, origin, **opts):
         assert target == "v5.10.0"
         await asyncio.wait_for(started.wait(), timeout=2)
-        return {"status": "incomplete", "attempts": [{"reason": "timeout"}]}
+        return {"status": catalog_status}
 
     async def yanks(client, registry, excluded, packages):
         assert registry == tmp_path / "registry.yaml"
         started.set()
-        return {"status": "yanked", "excludedVersions": {"test": ["1.0"]}}
+        return {"status": yanks_status, "excludedVersions": {"test": ["1.0"]}}
 
     monkeypatch.setattr(version_plugins, "query_version_plugins", table)
     monkeypatch.setattr(release_query, "query_yanks", yanks)
@@ -478,7 +494,9 @@ async def test_snapshot_starts_catalog_and_yanks_together(
             str(tmp_path / "registry.yaml"),
         ],
     )
-    await release_query.main()
+    assert await release_query.main() == exit_code
     data = json.loads(capsys.readouterr().out)
-    assert data["catalog"]["status"] == "incomplete"
+    assert data["status"] == expected_status
+    assert data["catalog"]["status"] == catalog_status
+    assert data["yanks"]["status"] == yanks_status
     assert data["yanks"]["excludedVersions"] == {"test": ["1.0"]}
