@@ -381,14 +381,20 @@ async def test_rdp_recovery_keeps_host_exclusive_until_worker_exits(
             assert (await client.post(url, json=body)).json() == {
                 "code": "local_session_mode_busy"
             }
+            from app.core import ChangeGate
+
+            settled = asyncio.create_task(ChangeGate.wait_session_operations())
             job.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await job
             assert manager.local_mode_busy()
+            await asyncio.sleep(0.05)
+            assert not settled.done()
         finally:
             release.set()
             await asyncio.gather(job, return_exceptions=True)
             async with asyncio.timeout(3):
+                await settled
                 while manager.local_mode_busy():
                     await asyncio.sleep(0.01)
         assert not manager.local_mode_busy()

@@ -701,7 +701,8 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
 function requestRendererClose(
   reason: string,
   confirmRunningTasks = false,
-  checkedSession = false
+  checkedSession = false,
+  checkedLocalRdp = false
 ): void {
   if (!canRequestRendererClose({ coordinatedQuit, forceQuitInProgress, quitRequestInFlight }))
     return
@@ -711,6 +712,18 @@ function requestRendererClose(
       quitRequestInFlight = false
       if (confirmed) requestRendererClose(reason, confirmRunningTasks, true)
     })
+    return
+  }
+  if (localRdp?.pendingSystemOperations && !checkedLocalRdp) {
+    // 已受理的本地 RDP 系统操作结算后再进入退出流程，不提前强杀或释放占用。
+    quitRequestInFlight = true
+    void localRdp
+      .waitForSystemOperations()
+      .catch(() => undefined)
+      .then(() => {
+        quitRequestInFlight = false
+        requestRendererClose(reason, confirmRunningTasks, checkedSession, true)
+      })
     return
   }
   observeScheduledWakeupQuit({ automatic: false })
@@ -752,6 +765,7 @@ function updateTrayVisibility(config: AppConfig) {
 
 let mainWindow: Electron.BrowserWindow | null = null
 let desktopSession: ReturnType<typeof registerDesktopSession> | undefined
+let localRdp: ReturnType<typeof registerLocalRdp> | undefined
 const mainWindowIcon = path.join(__dirname, '../public/AUTO-MAS.ico')
 let logWindow: Electron.BrowserWindow | null = null
 const saveMascotPreferences = (patch: Partial<DesktopMascotHostPreferences>): void => {
@@ -1745,6 +1759,8 @@ ipcMain.handle('app-wait-for-quit-confirmation', () => {
 ipcMain.handle('app-prepare-quit', async () => {
   if (coordinatedQuit || forceQuitInProgress) return null
   if (activeQuitPreparation !== null) return activeQuitPreparation
+  if (localRdp) await localRdp.waitForSystemOperations()
+  if (coordinatedQuit || forceQuitInProgress) return null
   if (desktopSession && !(await desktopSession.closeForAppQuit())) return null
   observeScheduledWakeupQuit({ automatic: false })
   closeTelemetry ??= beginMainFeature('app_close_finished')
@@ -2229,7 +2245,7 @@ if (process.platform === 'win32') {
 
 app.whenReady().then(async () => {
   // 在 Electron 就绪后启动桌面运行能力、注册各业务 IPC 与更新服务，并创建应用窗口。
-  registerLocalRdp(() => mainWindow)
+  localRdp = registerLocalRdp(() => mainWindow)
   desktopSession = registerDesktopSession(
     () => mainWindow,
     mainWindowIcon,

@@ -79,6 +79,35 @@ def _local_client(app, headers=None):
 
 
 @pytest.mark.asyncio
+async def test_exit_waits_for_accepted_session_operation_before_teardown(monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    coordinator, server, send, teardown, _ = _setup_coordinator(monkeypatch)
+
+    async def operation():
+        async with ChangeGate.session_operation():
+            entered.set()
+            await release.wait()
+
+    task = asyncio.create_task(operation())
+    await asyncio.wait_for(entered.wait(), 2)
+    try:
+        assert coordinator.request_exit(restart=True)
+        await asyncio.sleep(0.05)
+        teardown.assert_not_awaited()
+        with pytest.raises(TaskAdmissionClosed):
+            async with ChangeGate.session_operation():
+                pass
+        release.set()
+        await task
+        await asyncio.wait_for(coordinator._exit_task, 2)
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+    teardown.assert_awaited_once()
+    assert server.should_exit
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("reason", "internal"),
     [

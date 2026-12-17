@@ -418,6 +418,13 @@ const runBackendRequestedClose = async (
   showClosingOverlay()
   stopReconnect()
   shutdownConnection(restart ? '后端请求重启' : '后端请求关闭')
+  try {
+    // 后端主动退出/重启与正常退出共用边界：先让已受理的本地系统操作结算。
+    await window.electronAPI?.localRdpWaitIdle?.()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    logger.warn(`等待本地系统操作结算失败: ${message}`)
+  }
   if (restart) {
     // 先把「退出后重新拉起」交给主进程，之后无论走哪条退出路径都会被重新拉起；
     // 退出本身不作特殊处理，与「退出软件」共用同一条已协调好的流程

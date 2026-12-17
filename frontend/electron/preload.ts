@@ -383,6 +383,7 @@ const electronAPI = {
       action,
       input[0]
     )) as import('./services/localRdpProtocol').LocalRdpInvoke,
+  localRdpWaitIdle: () => ipcRenderer.invoke('local-rdp:wait-idle'),
   desktopSessionSupported: () => ipcRenderer.invoke('desktop-session:supported'),
   desktopReadRdpStatus: () => ipcRenderer.invoke('desktop-session:rdp-status'),
   desktopSessionOpen: (input: import('./services/desktopSessionProtocol').DesktopSessionRequest) =>

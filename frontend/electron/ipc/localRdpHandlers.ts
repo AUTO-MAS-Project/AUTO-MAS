@@ -40,11 +40,30 @@ async function host<T extends object>(
   return result
 }
 
-export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
+export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
+  readonly pendingSystemOperations: boolean
+  waitForSystemOperations: () => Promise<void>
+} {
   const supported = process.platform === 'win32' && process.arch === 'x64'
   const previews = new Map<string, Preview>()
+  const pendingSystem = new Set<Promise<void>>()
   let statusTimer: NodeJS.Timeout | undefined
   let appQuitting = false
+
+  // 系统设置类操作已受理后必须结算，关闭/重启应用不能提前强杀宿主或释放互斥占用。
+  function trackSystem<T>(task: Promise<T>): Promise<T> {
+    const settled = task.then(
+      () => undefined,
+      () => undefined
+    )
+    pendingSystem.add(settled)
+    void settled.finally(() => pendingSystem.delete(settled))
+    return task
+  }
+
+  async function waitForSystemOperations(): Promise<void> {
+    while (pendingSystem.size) await Promise.all([...pendingSystem])
+  }
 
   if (app && typeof app.on === 'function') {
     app.on('before-quit', event => {
@@ -234,11 +253,13 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
     const input = payload && typeof payload === 'object' ? payload : {}
     if (action === 'detect') return host('local-preview/detect')
     if (action === 'saveIni' && 'content' in input && typeof input.content === 'string') {
-      return host('local-preview/ini', { content: input.content }, undefined, 120000)
+      return trackSystem(host('local-preview/ini', { content: input.content }, undefined, 120000))
     }
-    if (action === 'unlock') return host('local-preview/unlock', {}, undefined, 600000)
+    if (action === 'unlock') {
+      return trackSystem(host('local-preview/unlock', {}, undefined, 600000))
+    }
     if (action === 'uninstall') {
-      return host('local-preview/uninstall', {}, undefined, 600000)
+      return trackSystem(host('local-preview/uninstall', {}, undefined, 600000))
     }
     if (
       action === 'recover' &&
@@ -248,11 +269,8 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
       if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.transactionId)) {
         throw new Error('local_preview_input_invalid')
       }
-      return host(
-        'local-preview/recover',
-        { transactionId: input.transactionId },
-        undefined,
-        600000
+      return trackSystem(
+        host('local-preview/recover', { transactionId: input.transactionId }, undefined, 600000)
       )
     }
     if (action === 'scan') return host('local-preview/accounts')
@@ -293,4 +311,19 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): void {
     }
     throw new Error('local_preview_input_invalid')
   })
+
+  ipcMain.handle('local-rdp:wait-idle', async event => {
+    const owner = mainWindow()
+    if (!owner || !isApplicationWindowSender(event, owner, { allowDevelopment: true })) {
+      throw new Error('local_preview_unavailable')
+    }
+    await waitForSystemOperations()
+  })
+
+  return {
+    get pendingSystemOperations(): boolean {
+      return pendingSystem.size > 0
+    },
+    waitForSystemOperations,
+  }
 }
