@@ -10,15 +10,23 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Awaitable, Callable, Sequence
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, ClassVar, Generic, Iterator, Self, TypeVar, cast
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, PrivateAttr, SerializationInfo, model_serializer
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    SerializationInfo,
+    ValidationError,
+    model_serializer,
+)
 from pydantic_core.core_schema import SerializerFunctionWrapHandler
 
-from ..errors import ConfigAggregateError, DeletedNodeError
-from ..signals import CollectionChangeEvent
+from ..errors import ConfigAggregateError, ConfigError, DeletedNodeError
+from ..signals import CollectionAddArguments, CollectionChangeEvent
 from .manager import TransactionContext, config_manager
 from .node import ConfigNode, ExportContext, NodeState, _ActivationState
 from .staging import StagedOp, StageKind
@@ -38,6 +46,37 @@ class CollectionOrderItem(BaseModel):
     type: str  # Entry 子类名，如 "ExampleQueue"
 
 
+def _describe_error(exc: BaseException) -> str:
+    """单个错误的描述：只有类型名、字段路径和错误类别，不带任何输入值。
+
+    异常正文（尤其 pydantic 的校验错误）会带着配置原值，里面可能有密码、令牌、
+    Webhook 地址，不能进界面和日志。
+    """
+    if isinstance(exc, ValidationError):
+        parts = []
+        for error in exc.errors(include_url=False, include_input=False):
+            loc = ".".join(str(part) for part in error.get("loc", ())) or "<根>"
+            parts.append(f"{loc}（{error.get('type', 'unknown')}）")
+        if parts:
+            return f"{type(exc).__name__}: " + "，".join(parts)
+    return f"TypeError: {exc}" if isinstance(exc, TypeError) else type(exc).__name__
+
+
+def _error_summary(exc: BaseException, limit: int = 300) -> str:
+    """配置加载失败的简短原因，保留定位并隐藏校验输入值。"""
+    errors: list[BaseException] = []
+    pending: list[BaseException] = [exc]
+    while pending:
+        # 逐层提交会把同一个错误包几层聚合，摘要只留最里面的。
+        current = pending.pop(0)
+        if isinstance(current, ConfigAggregateError) and current.errors:
+            pending[:0] = current.errors
+        else:
+            errors.append(current)
+    text = "; ".join(_describe_error(e) for e in errors) or type(exc).__name__
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 class ConfigCollection(ConfigNode, Generic[TEntry]):
     """L1 配置集合。"""
 
@@ -47,7 +86,6 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
     _entry_types: dict[str, type[TEntry]] = PrivateAttr(default_factory=dict)
     # remove 守卫（挂 live；不经工作区拷贝语义影响读路径）
     _remove_guards: list[RemoveGuard[TEntry]] = PrivateAttr(default_factory=list)
-
     order: list[CollectionOrderItem] = Field(default_factory=list)
     data: dict[UUID, TEntry] = Field(default_factory=dict)
 
@@ -191,6 +229,8 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                         collection=self,
                         uid=entry.uid,
                         entry=entry,
+                        entry_type=op.entry_type,
+                        add_arguments=op.add_arguments,
                     ),
                 )
             elif op.kind == StageKind.COLLECTION_REMOVE:
@@ -407,7 +447,9 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
             raise DeletedNodeError(self.uid)
         if isinstance(uid, str):
             uid = UUID(uid)
-        entry = self.effective.data[uid]
+        entry = self.effective.data.get(uid)
+        if entry is None:
+            raise KeyError(uid)
         if entry.deleted:
             raise DeletedNodeError(entry.uid)
         return entry
@@ -465,8 +507,21 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         uid: UUID | str | None = None,
         payload: dict[str, Any] | None = None,
         regenerate_uuids: bool = False,
+        source_uid: UUID | None = None,
     ) -> UUID:
-        """新增成员；``regenerate_uuids`` 传给激活流程，控制嵌套成员身份。"""
+        """新增成员；``source_uid`` 仅记录复制来源，嵌套身份由 ``regenerate_uuids`` 控制。"""
+        arguments = CollectionAddArguments(
+            entry_type, uid, deepcopy(payload), regenerate_uuids, source_uid
+        )
+        return self._stage_add(entry_type, uid, deepcopy(arguments.payload), arguments)
+
+    def _stage_add(
+        self,
+        entry_type: type[TEntry] | str,
+        uid: UUID | str | None,
+        payload: dict[str, Any] | None,
+        arguments: CollectionAddArguments,
+    ) -> UUID:
         # ACTIVE：运行时追加；INITIALIZING：activate 热化复用本路径（→ init_add）
         if self.activation_state == NodeState.INACTIVE:
             raise ValueError("须先 activate")
@@ -488,7 +543,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                 etype,
                 uid=resolved,
                 payload=payload,
-                regenerate_uuids=regenerate_uuids,
+                arguments=arguments,
             )
         )
         return resolved
@@ -692,45 +747,75 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
     ) -> None:
         payload = payload or {}
         order = payload.get("order")
-        if not isinstance(order, list):
-            order = []
+        if order is not None and not isinstance(order, list):
+            raise TypeError(f"order 须为 list，收到 {type(order).__name__}")
         data_raw = payload.get("data")
-        data: dict[str, Any] = (
-            cast(dict[str, Any], data_raw) if isinstance(data_raw, dict) else {}
-        )
+        if data_raw is not None and not isinstance(data_raw, dict):
+            raise TypeError(f"data 须为 dict，收到 {type(data_raw).__name__}")
+        data = data_raw or {}
+        if any(not isinstance(key, str) for key in data):
+            raise TypeError("data 的 UUID 键须为字符串")
 
         # 清空冷态残留（写 effective / ws；外层 activate 已建工作区）
         object.__setattr__(self.effective, "order", [])
         object.__setattr__(self.effective, "data", {})
-
+        seen: set[UUID] = set()
         errors: list[Exception] = []
-        for item in order:
+        for item in order or ():
+            member_uid: UUID | None = None
+            type_name = ""
             try:
                 if not isinstance(item, dict):
                     raise TypeError(f"order 项须为 dict，收到 {type(item).__name__}")
-                uid = UUID(str(item["uid"]))
-                type_name = str(item["type"])
-                raw = data.get(str(uid))
+                uid = item["uid"]
+                if isinstance(uid, str):
+                    uid = UUID(uid)
+                elif not isinstance(uid, UUID):
+                    raise TypeError(
+                        f"order 的 uid 须为 UUID，收到 {type(uid).__name__}"
+                    )
+                member_uid = uid
+                type_name = item["type"]
+                if uid in seen:
+                    raise ValueError(f"集合索引重复使用 UID: {uid}")
+                seen.add(uid)
+                key = str(uid)
+                if key not in data:
+                    raise ValueError(f"order 的 uid {uid} 缺少对应的 data 条目")
+                raw = data[key]
                 if isinstance(raw, ConfigNode):
                     payload = raw.model_dump(
                         mode="json",
                         context=ExportContext(audience="persist"),
                     )
+                elif raw is None:
+                    payload = {}
                 elif isinstance(raw, dict):
                     payload = cast(dict[str, Any], raw)
                 else:
-                    payload = {}
+                    raise TypeError(
+                        f"data[{uid}] 须为 ConfigNode 或 dict，收到 {type(raw).__name__}"
+                    )
                 async with config_manager.transaction(new_boundary=True):
                     self.add(
                         type_name,
                         uid=None if regenerate_uuids else uid,
                         payload=payload,
                         regenerate_uuids=regenerate_uuids,
+                        source_uid=uid if regenerate_uuids else None,
                     )
                     await self.commit()
             except Exception as exc:  # noqa: BLE001
-                errors.append(exc)
+                # 保留成员身份与字段定位，不把凭据等配置原值写入启动错误。
+                errors.append(
+                    ConfigError(
+                        f"配置成员 {type_name} {member_uid} 加载失败：{_error_summary(exc)}"
+                    )
+                )
 
+        if not errors and len(seen) != len(data):
+            # 每个已读取的 UID 都已在 data 中校验过。遗漏成员时不能把部分索引写回原文件。
+            errors.append(ConfigError("集合 data 中存在未列入 order 的成员"))
         if errors:
             raise ConfigAggregateError(errors)
 

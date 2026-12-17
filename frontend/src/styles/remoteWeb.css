@@ -1,0 +1,30 @@
+/* 远程网页专用样式：仅由 remoteEntry.ts 引入，桌面端不加载。 */
+
+/* 窄屏（AppLayout 的 compactNavigation）时侧边栏只显示图标 */
+.app-sider--compact .sider-content .ant-menu {
+  width: 100%;
+}
+
+.app-sider--compact .sider-content .ant-menu .ant-menu-item {
+  height: 44px;
+  justify-content: center;
+  padding: 0 !important;
+}
+
+.app-sider--compact .sider-content .ant-menu .ant-menu-item-icon {
+  flex-shrink: 0;
+}
+
+/* 文字保留给读屏，视觉上隐藏 */
+.app-sider--compact .sider-content .ant-menu-title-content {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.app-body--compact .ant-empty-image img {
+  width: 100%;
+  object-fit: contain;
+}

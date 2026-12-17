@@ -6,7 +6,7 @@ import { beginAnalyticsOperation, getAnalyticsScriptType } from '@/utils/analyti
 
 interface ConfigBackupApiOptions {
   scriptId: MaybeRefOrGetter<string>
-  userId: MaybeRefOrGetter<string>
+  userId?: MaybeRefOrGetter<string | null | undefined>
   logger: Pick<ReturnType<typeof window.electronAPI.getLogger>, 'error'>
 }
 
@@ -60,40 +60,40 @@ export function useConfigBackupApi({ scriptId, userId, logger }: ConfigBackupApi
   const restoreApi = {
     list: async (target: string) => {
       const { scriptId, userId } = context()
-      return Service.listConfigBackupsApiApiScriptsBackupListGet(scriptId, userId, target)
+      return Service.listConfigBackupsApiApiScriptsBackupListGet(scriptId, target, userId)
     },
     preview: async (target: string, time: string) => {
       const { scriptId, userId } = context()
       return Service.getConfigBackupPreviewApiApiScriptsBackupPreviewGet(
         scriptId,
-        userId,
         time,
-        target
+        target,
+        userId
       )
     },
-    // 普通入口维持双参数契约；有损坏配置二次确认的页面显式接入带 force 的 restore。
-    restore: (target: string, time: string) => restore(target, time),
+    restore,
     readFile: async (target: string, time: string, path: string) => {
       const { scriptId, userId } = context()
       return Service.getConfigBackupFileApiApiScriptsBackupFileGet(
         scriptId,
-        userId,
         time,
         target,
-        path
+        path,
+        userId
       )
     },
   }
 
   // 不缓存、不合并、不自动重试归档或恢复；每次调用对应原来的一个请求。
-  const ensure = async (target: string) =>
-    Service.ensureConfigBackupApiApiScriptsBackupEnsurePost({ ...context(), target })
+  const ensure = async (target: string, ids = context()) =>
+    Service.ensureConfigBackupApiApiScriptsBackupEnsurePost({ ...ids, target })
 
   /** 归档失败提示后继续编辑；需要展示专项诊断的页面自行处理 ensure 的响应。 */
-  const ensureBackup = async (target: string) => {
-    if (!toValue(userId)) return
+  const ensureBackup = async (target: string, ids = context()) => {
+    // 旧账号编辑页用空串表示账号尚未创建；托管级备份允许省略账号。
+    if (ids.userId === '') return
     try {
-      const resp = await ensure(target)
+      const resp = await ensure(target, ids)
       if (resp.code !== 200)
         throw new Error(resp.message || t('core.edit.configRestoreEnsureFailed'))
     } catch (e) {

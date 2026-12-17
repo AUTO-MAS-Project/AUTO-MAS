@@ -6,4 +6,3 @@ export type GameDeviceIn = {
     gameId: string;
     deviceId: string;
 };
-

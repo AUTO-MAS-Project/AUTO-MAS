@@ -32,4 +32,3 @@ export type ADBScreenshotOut = {
      */
     serial: string;
 };
-

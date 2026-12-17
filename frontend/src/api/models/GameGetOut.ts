@@ -3,12 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { CollectionOrderItem } from './CollectionOrderItem';
-import type { GameRuntimeData } from './GameRuntimeData';
-import type { GeneralGameDocument } from './GeneralGameDocument';
-import type { LDPlayerGameDocument } from './LDPlayerGameDocument';
-import type { ModAvdGameDocument } from './ModAvdGameDocument';
-import type { MuMuGameDocument } from './MuMuGameDocument';
-import type { WinProcessGameDocument } from './WinProcessGameDocument';
+import type { GameEntryDocument } from './GameEntryDocument';
 export type GameGetOut = {
     /**
      * 状态码
@@ -24,7 +19,5 @@ export type GameGetOut = {
     message?: string;
     uiSources?: Array<string>;
     order?: Array<CollectionOrderItem>;
-    data?: Record<string, (MuMuGameDocument | LDPlayerGameDocument | ModAvdGameDocument | GeneralGameDocument | WinProcessGameDocument)>;
-    runtime?: Record<string, GameRuntimeData>;
+    data?: Record<string, GameEntryDocument>;
 };
-

@@ -23,7 +23,7 @@
             <!-- 脚本头部信息 -->
             <ScriptCardHeader
               :script="script"
-              :configuring="props.activeConnections.has(script.id)"
+              :configuring="props.configuringScriptIds.has(script.id)"
               :collapsed="isUsersCollapsed(script.id)"
               :searching="props.searching"
               :copying-script-id="props.copyingScriptId"
@@ -75,7 +75,7 @@
                     :password-expanded="expandedUserPasswords.has(user.id)"
                     @toggle-disclosure="toggleDisclosure"
                     @edit="emit('editUser', $event)"
-                    @delete="emit('deleteUser', $event)"
+                    :delete-user="props.deleteUser"
                     @toggle-status="emit('toggleUserStatus', $event)"
                   />
                 </template>
@@ -103,20 +103,22 @@ import ScriptUserRow from '@/views/scripts/components/ScriptUserRow.vue'
 import { ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { Modal } from 'ant-design-vue'
+import { useConfirm } from '@/composables/useConfirm'
 import draggable from 'vuedraggable'
 import type { ScriptListItem, ScriptListUser } from '@/views/scripts/scriptListModel'
 import { useScriptApi } from '@/composables/useScriptApi'
 import { useUserApi } from '@/composables/useUserApi'
 const { t } = useI18n()
+const { confirm } = useConfirm()
 const { reorderScript } = useScriptApi()
 const { reorderUser } = useUserApi()
 interface Props {
   scripts: ScriptListItem[]
-  activeConnections: Map<string, { subscriptionIds: string[]; taskId: string }>
+  configuringScriptIds: ReadonlySet<string>
   copyingScriptId?: string | null
   searching?: boolean
   retryingUsers?: ReadonlySet<string>
+  deleteUser: (user: ScriptListUser) => void | Promise<unknown>
 }
 
 interface Emits {
@@ -131,17 +133,7 @@ interface Emits {
 
   (e: 'editUser', user: ScriptListUser): void
 
-  (e: 'deleteUser', user: ScriptListUser): void
-
-  (e: 'startMaaConfig', script: ScriptListItem): void
-
-  (e: 'startSrcConfig', script: ScriptListItem): void
-
-  (e: 'startMaaEndConfig', script: ScriptListItem): void
-
-  (e: 'startOkwwConfig', script: ScriptListItem): void
-
-  (e: 'startWhimboxConfig', script: ScriptListItem): void
+  (e: 'startConfig', script: ScriptListItem, operation: 'config' | 'view'): void
 
   (e: 'toggleUserStatus', user: ScriptListUser): void
 
@@ -193,11 +185,11 @@ const handleDelete = (script: ScriptListItem) => {
 }
 
 const handleDeleteConfirm = (script: ScriptListItem) => {
-  Modal.confirm({
+  void confirm({
+    tone: 'danger',
     title: t('core.comp.deleteThisScript'),
-    content: t('core.comp.thisCannotBeUndone2'),
+    description: t('core.comp.thisCannotBeUndone2'),
     okText: t('core.comp.ok'),
-    okType: 'danger',
     cancelText: t('core.comp.cancel'),
     onOk: () => handleDelete(script),
   })
@@ -252,20 +244,9 @@ const toggleDisclosure = (userId: string, kind: 'account' | 'password') => {
 }
 const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
   switch (action) {
-    case 'startMaaConfig':
-      emit('startMaaConfig', script)
-      break
-    case 'startSrcConfig':
-      emit('startSrcConfig', script)
-      break
-    case 'startMaaEndConfig':
-      emit('startMaaEndConfig', script)
-      break
-    case 'startOkwwConfig':
-      emit('startOkwwConfig', script)
-      break
-    case 'startWhimboxConfig':
-      emit('startWhimboxConfig', script)
+    case 'startConfig':
+    case 'viewConfig':
+      emit('startConfig', script, action === 'viewConfig' ? 'view' : 'config')
       break
     case 'edit':
       emit('edit', script)
@@ -368,8 +349,26 @@ const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
   flex-direction: column;
 }
 
-.script-card:hover {
+.script-card.app-page-surface:is(:hover, :has(:focus-visible), :has(.ant-dropdown-open)) {
   border-color: var(--ant-color-primary);
+}
+
+.script-card {
+  transition:
+    background-color 0.2s ease,
+    backdrop-filter 0.2s ease,
+    box-shadow 0.2s ease,
+    border-color 0.2s ease;
+}
+
+/* 带背景图的外观下，没被鼠标指着、里面也没有键盘焦点和展开菜单的托管卡片几乎透明，
+   把背景图露出来；鼠标移上去恢复成皮肤设定的不透明度和毛玻璃。 */
+html.appearance-background-custom
+  .script-card:not(:hover):not(:has(:focus-visible)):not(:has(.ant-dropdown-open)) {
+  background-color: color-mix(in srgb, var(--app-appearance-surface-bg) 25%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
 }
 .users-section {
   flex: 1;

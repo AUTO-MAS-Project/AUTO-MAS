@@ -22,35 +22,59 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from enum import StrEnum
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from app.config import (
     ConfigCollection,
     ConfigGroup,
+    UiVisibility,
     Virtual,
+    ui_visibility,
     virtual_field,
 )
-from app.config.shortcuts import collection, ref, select, ui
+from app.config.shortcuts import collection, legacy, ref, select, ui
+from app.utils import normalize_base_source
 
-from .game_binding import GameBindingOwner
+from .execution_session import ExecutionSessionOwner
+from .game_binding import AccountGameBinding, GameBinding, GameBindingOwner
 from .plan import PlanEntry
 from .queue import Webhook
 from .tag import TagItem
 
 
+class UserConfigMode(StrEnum):
+    """原生配置来源，旧中文取值在读入时转换。"""
+
+    SCRIPT = "shared"
+    USER = "independent"
+    DIRECT = "native"
+
+
 class UserEntry(GameBindingOwner):
     """用户配置上界：插件子类扩展；删用户时由宿主订阅清本地 data/。"""
 
+    game: AccountGameBinding = Field(
+        default_factory=AccountGameBinding, description="游戏与设备"
+    )
+
+    @ui_visibility("game.device_id")
+    def _inherited_device_visibility(self) -> UiVisibility:
+        return (
+            UiVisibility.HIDE if self.game.game_id == "@parent" else UiVisibility.SHOW
+        )
+
     class Info(ConfigGroup):
+        supported_modes: Virtual[list[str]] = None
         name: str = Field(default="新用户", description="用户名")
         enabled: bool = Field(default=True, description="是否启用")
         config_path: str = Field(default="", description="配置文件来源路径")
-        mode: Annotated[Literal["脚本", "用户", "直控"], select()] = Field(
-            default="脚本", description="配置来源"
-        )
+        mode: Annotated[
+            UserConfigMode, BeforeValidator(normalize_base_source), select()
+        ] = Field(default=UserConfigMode.SCRIPT, description="配置来源")
         if_quick_config: bool = Field(default=True, description="覆写常规配置")
         # 代理情况（专项可扩展字段；基类仅保留日代理摘要）
         proxy_status: str = Field(default="", description="代理情况摘要")
@@ -64,21 +88,50 @@ class UserEntry(GameBindingOwner):
         tags: Virtual[list[TagItem]] = None
 
     class Notify(ConfigGroup):
-        """用户独立通知策略；专项继承后可补充自身报告选项。"""
+        """通用账号通知渠道；报告类别由专项自行声明。"""
 
-        enabled: bool = Field(default=False, description="是否启用用户通知")
-        if_send_statistic: bool = Field(default=False, description="是否发送统计信息")
-        if_send_six_star: bool = Field(default=False, description="是否发送六星通知")
-        if_send_mail: bool = Field(default=False, description="是否发送邮件通知")
-        to_address: str = Field(default="", description="邮件接收地址")
-        if_server_chan: bool = Field(default=False, description="是否启用 Server 酱")
-        server_chan_key: Annotated[str, ui(secret=True)] = Field(
-            default="", description="Server 酱推送密钥"
+        enabled: Annotated[bool, legacy(group="Notify", name="Enabled")] = Field(
+            default=False, description="是否启用用户通知"
         )
+        if_send_mail: Annotated[
+            bool,
+            legacy(group="Notify", name="IfSendMail"),
+            ui(span=6, visibility=lambda entry: entry._notify_visibility()),
+        ] = Field(default=False, description="是否发送邮件通知")
+        to_address: Annotated[
+            str,
+            legacy(group="Notify", name="ToAddress"),
+            ui(span=18, visibility=lambda entry: entry._notify_visibility()),
+        ] = Field(default="", description="邮件接收地址")
+        if_server_chan: Annotated[
+            bool,
+            legacy(group="Notify", name="IfServerChan"),
+            ui(span=6, visibility=lambda entry: entry._notify_visibility()),
+        ] = Field(default=False, description="是否启用 Server 酱")
+        server_chan_key: Annotated[
+            str,
+            legacy(group="Notify", name="ServerChanKey"),
+            ui(
+                span=18,
+                secret=True,
+                visibility=lambda entry: entry._notify_visibility(),
+            ),
+        ] = Field(default="", description="Server 酱推送密钥")
+
+    def _notify_visibility(self) -> UiVisibility:
+        """通过 UI 声明禁用渠道和专项报告选项，不隐式改动其配置值。"""
+        return UiVisibility.SHOW if self.notify.enabled else UiVisibility.DISABLE
 
     info: Info = Field(default_factory=Info, description="用户信息")
     notify: Notify = Field(default_factory=Notify, description="用户通知")
     custom_webhooks: ConfigCollection[Webhook] = collection(Webhook)
+
+    @virtual_field("info.supported_modes")
+    def _supported_modes(self) -> list[str]:
+        """账号沿用所属托管的专项能力。"""
+        collection = self.parent
+        script = collection.parent if collection is not None else None
+        return script.info.supported_modes if isinstance(script, ScriptEntry) else []
 
     @virtual_field("info.tags")
     def compute_tags(self) -> list[TagItem]:
@@ -92,14 +145,25 @@ class UserEntry(GameBindingOwner):
         return tags
 
 
-class ScriptEntry(GameBindingOwner):
+class ScriptEntry(GameBindingOwner, ExecutionSessionOwner):
     """脚本配置上界：至少脚本名 + 游戏选择；users 由适配器挂具体 user_type。"""
 
+    game: GameBinding = Field(default_factory=GameBinding, description="游戏与设备")
+
     class Info(ConfigGroup):
+        supported_modes: Virtual[list[str]] = None
         name: str = Field(default="新脚本", description="脚本名称")
 
     info: Info = Field(default_factory=Info, description="脚本信息")
     users: ConfigCollection[UserEntry] = collection(UserEntry)
+
+    @virtual_field("info.supported_modes")
+    def _supported_modes(self) -> list[str]:
+        """只读投影当前专项声明，停用或未注册时没有可用操作。"""
+        from app.core import Plugin
+
+        decl = Plugin.script_decl(self)
+        return [mode.value for mode in decl.supported_modes] if decl else []
 
     @classmethod
     def bind_runtime_signals(cls) -> None:

@@ -11,15 +11,16 @@ export type TagItem = {
      */
     text: string;
     /**
-     * 标签颜色
+     * 标签颜色；default 跟随当前主题底色
      */
     color: TagItem.color;
 };
 export namespace TagItem {
     /**
-     * 标签颜色
+     * 标签颜色；default 跟随当前主题底色
      */
     export enum color {
+        DEFAULT = 'default',
         RED = 'red',
         BLUE = 'blue',
         GREEN = 'green',
@@ -35,4 +36,3 @@ export namespace TagItem {
         GOLD = 'gold',
     }
 }
-

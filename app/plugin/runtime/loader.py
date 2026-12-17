@@ -7,7 +7,6 @@ import importlib.abc
 import importlib.machinery
 import importlib.util
 import sys
-from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 from types import ModuleType
@@ -15,50 +14,11 @@ from typing import TYPE_CHECKING
 
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.errors import PluginPrecheckError
-from app.plugin.types import PLUGIN_API_VERSION, PLUGIN_ATTR
+from app.plugin.types import PLUGIN_ATTR
+from app.utils.common.source_import import SourceFinder, SourceLoader
 
 if TYPE_CHECKING:
     from app.models.config import PluginRecord
-
-
-class _SourceLoader(importlib.machinery.SourceFileLoader):
-    def get_code(self, fullname: str):
-        """直接读取并编译插件源码，避免重载时复用旧的字节码缓存。"""
-        source_path = self.get_filename(fullname)
-        return self.source_to_code(self.get_data(source_path), source_path)
-
-
-class _SourceFinder(importlib.abc.MetaPathFinder):
-    def __init__(self, package_name: str, package_dir: Path) -> None:
-        """限定当前源码查找器负责的插件包名与源码目录。"""
-        self.package_name = package_name
-        self.package_dir = package_dir
-
-    def find_spec(
-        self,
-        fullname: str,
-        path: Sequence[str] | None = None,
-        target: ModuleType | None = None,
-    ):
-        """仅为目标插件及其子模块生成源码加载规则，其他模块交给默认导入机制处理。"""
-        if fullname != self.package_name and not fullname.startswith(
-            f"{self.package_name}."
-        ):
-            return None
-        spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
-        if spec is None or spec.origin is None:
-            return spec
-        try:
-            origin = Path(spec.origin).resolve()
-            origin.relative_to(self.package_dir)
-        except (OSError, ValueError):
-            return spec
-        return importlib.util.spec_from_file_location(
-            fullname,
-            origin,
-            loader=_SourceLoader(fullname, str(origin)),
-            submodule_search_locations=spec.submodule_search_locations,
-        )
 
 
 def clear(record: PluginRecord) -> None:
@@ -161,13 +121,36 @@ def load(record: PluginRecord) -> type[BasePlugin]:
             payload={"name": record.info.plugin_name, "import_name": import_name},
         ) from exc
 
-    finder: _SourceFinder | None = None
+    if record.info.source == "local" and record.info.plugin_name != "auto_mas_core":
+        from .dev_selection import (
+            check_local_source_compliance,
+            dev_compliance_enabled,
+            local_source_project_root,
+        )
+
+        if dev_compliance_enabled():
+            project_root = local_source_project_root(load_search_root)
+            if project_root is not None:
+                violations = check_local_source_compliance(project_root)
+                if violations:
+                    clear(record)
+                    summary = "；".join(str(v) for v in violations[:3])
+                    raise PluginPrecheckError(
+                        f"本地插件 {record.info.plugin_name or import_name} 未通过加载前静态合规检查（仅拦截本候选，不影响其他插件）：{summary}",
+                        payload={
+                            "name": record.info.plugin_name,
+                            "import_name": import_name,
+                            "findings": [str(v) for v in violations],
+                        },
+                    )
+
+    finder: SourceFinder | None = None
     if record.info.source == "local":
         # Development plugins bypass pyc through one temporary finder for entry and submodules.
         spec = importlib.util.spec_from_file_location(
             import_name,
             origin,
-            loader=_SourceLoader(import_name, str(origin)),
+            loader=SourceLoader(import_name, str(origin)),
             submodule_search_locations=spec.submodule_search_locations,
         )
         if spec is None:
@@ -175,7 +158,7 @@ def load(record: PluginRecord) -> type[BasePlugin]:
                 f"无法创建插件加载 spec: {import_name}",
                 payload={"name": record.info.plugin_name, "import_name": import_name},
             )
-        finder = _SourceFinder(import_name, package_dir)
+        finder = SourceFinder(import_name, package_dir)
         sys.meta_path.insert(0, finder)
 
     module_loader = spec.loader
@@ -231,24 +214,6 @@ def load(record: PluginRecord) -> type[BasePlugin]:
             f"`{import_name}.{PLUGIN_ATTR}` 须为 BasePlugin 子类",
             payload={"name": record.info.plugin_name, "import_name": import_name},
         )
-
-    declared_api = getattr(module, "PLUGIN_API_VERSION", None)
-    # 协议主版本独立于 SDK 的宿主发行版本范围。
-    if declared_api is not None:
-        expected_major = str(PLUGIN_API_VERSION).split(".", 1)[0]
-        actual_major = str(declared_api).split(".", 1)[0]
-        if actual_major != expected_major:
-            clear(record)
-            raise PluginPrecheckError(
-                f"插件 {import_name} 的协议主版本 {declared_api} "
-                f"与当前 {PLUGIN_API_VERSION} 不兼容",
-                payload={
-                    "name": record.info.plugin_name,
-                    "import_name": import_name,
-                    "expected": PLUGIN_API_VERSION,
-                    "actual": str(declared_api),
-                },
-            )
 
     record.info.requires = list(getattr(cls, "requires", []) or [])
     record.info.wants = list(getattr(cls, "wants", []) or [])

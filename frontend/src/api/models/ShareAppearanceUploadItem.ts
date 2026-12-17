@@ -24,4 +24,3 @@ export type ShareAppearanceUploadItem = {
      */
     updatedAt?: string;
 };
-

@@ -80,15 +80,24 @@ async def execute_notification_command(
         return f"存在同名{label}，请先在 MAS 中改为不同名称后重试。"
     uid = matches[0]
     from app.core import TaskManager
-    from app.models.task import TaskMode
+    from app.core.change_drain import TaskAdmissionClosed
+    from app.models.schema import TaskSelectionNode
+    from app.models.task import TaskMode, TaskTriggerReason
 
-    selection = (
-        {"uid": str(uid)}
-        if action == "start_queue"
-        else {"uid": "-", "children": {0: {"uid": str(uid)}}}
-    )
     try:
-        await TaskManager.start(TaskMode.AUTO_PROXY, {0: selection})
+        if action == "start_queue":
+            await TaskManager.start(
+                TaskMode.AUTO_PROXY,
+                {0: TaskSelectionNode(uid=str(uid))},
+                trigger=TaskTriggerReason.MANUAL,
+            )
+        else:
+            await TaskManager.start(
+                TaskMode.AUTO_PROXY,
+                {0: {"uid": "-", "children": {0: {"uid": str(uid)}}}},
+            )
+    except TaskAdmissionClosed as error:
+        return str(error)
     except (ValueError, RuntimeError):
         return f"暂时无法启动，请在 MAS 中检查{label}状态或等待当前任务结束。"
     if action == "retry_script":

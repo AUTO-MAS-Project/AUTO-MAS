@@ -20,4 +20,3 @@ export type ScriptUploadIn = {
      */
     acknowledged?: boolean;
 };
-

@@ -6,6 +6,10 @@ const repositoryRoot = path.resolve(frontendRoot, '..')
 const backendPort = Number(process.env.AUTO_MAS_E2E_BACKEND_PORT ?? 36174)
 const frontendPort = Number(process.env.AUTO_MAS_E2E_FRONTEND_PORT ?? 5174)
 const realE2E = process.env.AUTO_MAS_E2E_REAL === '1'
+const isolatedPreview = !realE2E && process.env.AUTO_MAS_E2E_IN_PLACE !== '1'
+const backendEntry = isolatedPreview
+  ? path.join(frontendRoot, 'e2e', 'fixtures', 'preview_host.py')
+  : path.join(repositoryRoot, 'main.py')
 const dataRoot = process.env.AUTO_MAS_E2E_DATA_ROOT
 if (!dataRoot) throw new Error('请通过 yarn e2e 或 yarn e2e:real:local 启动测试')
 
@@ -58,7 +62,7 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `uv run --project "${repositoryRoot}" python "${path.join(repositoryRoot, 'main.py')}"`,
+      command: `uv run --project "${repositoryRoot}" python "${backendEntry}"`,
       cwd: dataRoot,
       url: `http://127.0.0.1:${backendPort}/api/core/health`,
       timeout: 120_000,

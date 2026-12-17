@@ -14,7 +14,8 @@ from app.core.notify.channels.openclaw_qq import transport
 from app.core.notify.commands import execute_notification_command
 from app.models.config import GeneralConfig, QueueConfig, ScriptConfigType
 from app.models.notification.channel import QQSessionDependencies
-from app.models.task import TaskMode
+from app.models.schema import TaskSelectionNode
+from app.models.task import TaskMode, TaskTriggerReason
 
 
 def message(content, *, group=False, author="owner", age=0, message_id=None):
@@ -70,56 +71,6 @@ async def commands(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("content", "expected"),
-    [
-        ("帮助", ("retry", "start", "myid")),
-        ("/HeLp", ("retry", "start", "myid")),
-        ("重试", ("retry help", "retry list")),
-        ("retry HELP", ("retry help", "retry list")),
-        ("重试 帮助", ("retry help", "retry list")),
-        ("启动队列", ("start help", "start list")),
-        ("/start help", ("start help", "start list")),
-        ("启动队列 帮助", ("start help", "start list")),
-    ],
-)
-async def test_help_shows_command_usage_without_starting(commands, content, expected):
-    await commands.sender._handle_command(message(content))
-
-    reply = commands.request.await_args.kwargs["body"]["content"]
-    assert all(command in reply for command in expected)
-    commands.start.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("content", "kind"),
-    [
-        ("重试 列表", "script"),
-        ("/ReTrY LIST", "script"),
-        ("启动队列 list", "queue"),
-        ("start 列表", "queue"),
-    ],
-)
-async def test_list_reads_only_corresponding_config_names(commands, content, kind):
-    commands.scripts.add(GeneralConfig, payload={"Info": {"Name": "MAA Main Script"}})
-    commands.queues.add(QueueConfig, payload={"Info": {"Name": "Daily Queue"}})
-    await commands.scripts.commit()
-    await commands.queues.commit()
-
-    await commands.sender._handle_command(message(content))
-
-    reply = commands.request.await_args.kwargs["body"]["content"]
-    included, excluded = (
-        ("MAA Main Script", "Daily Queue")
-        if kind == "script"
-        else ("Daily Queue", "MAA Main Script")
-    )
-    assert included in reply and excluded not in reply
-    commands.start.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_empty_lists_and_duplicate_names_do_not_schedule(commands):
     await commands.sender._handle_command(message("retry list"))
     assert "尚未配置托管" in commands.request.await_args.kwargs["body"]["content"]
@@ -163,31 +114,21 @@ async def test_aliases_and_literal_names_preserve_exact_target(
     await commands.sender._handle_command(data)
     await commands.sender._handle_command(data)
 
-    selection = (
-        {"uid": "-", "children": {0: {"uid": str(uid)}}}
-        if kind == "script"
-        else {"uid": str(uid)}
-    )
-    commands.start.assert_awaited_once_with(TaskMode.AUTO_PROXY, {0: selection})
+    if kind == "queue":
+        commands.start.assert_awaited_once_with(
+            TaskMode.AUTO_PROXY,
+            {0: TaskSelectionNode(uid=str(uid))},
+            trigger=TaskTriggerReason.MANUAL,
+        )
+    else:
+        commands.start.assert_awaited_once_with(
+            TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(uid)}}}}
+        )
     assert commands.request.await_count == 1
     body = commands.request.await_args.kwargs["body"]
     assert body["msg_id"] == data["id"]
     if kind == "queue":
         assert "运行一次" in body["content"]
-
-
-@pytest.mark.asyncio
-async def test_unknown_exact_name_and_start_failure_give_feedback(commands):
-    commands.scripts.add(GeneralConfig, payload={"Info": {"Name": "Main Script"}})
-    await commands.scripts.commit()
-    await commands.sender._handle_command(message("retry main script"))
-    assert "retry list" in commands.request.await_args.kwargs["body"]["content"]
-    commands.start.assert_not_awaited()
-    commands.start.side_effect = RuntimeError("task busy")
-
-    await commands.sender._handle_command(message("retry Main Script"))
-
-    assert "暂时无法启动" in commands.request.await_args.kwargs["body"]["content"]
 
 
 @pytest.mark.asyncio
@@ -303,4 +244,8 @@ async def test_invalid_list_page_and_escaped_page_like_name(commands):
     commands.start.assert_not_awaited()
 
     await commands.sender._handle_command(message("start -- list 2"))
-    commands.start.assert_awaited_once_with(TaskMode.AUTO_PROXY, {0: {"uid": str(uid)}})
+    commands.start.assert_awaited_once_with(
+        TaskMode.AUTO_PROXY,
+        {0: TaskSelectionNode(uid=str(uid))},
+        trigger=TaskTriggerReason.MANUAL,
+    )

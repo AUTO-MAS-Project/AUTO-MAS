@@ -8,6 +8,7 @@ from datetime import datetime
 
 from app.config import ConfigError, config_manager
 from app.core import Config
+from app.execution_session.services import service as _runtime_service
 from app.services import game_maintenance as _service_game_maintenance
 
 
@@ -43,8 +44,11 @@ async def _write_cache(
         raise OSError(f"维护信息缓存更新失败: {exc}") from exc
 
 
-GameMaintenance = _service_game_maintenance.GameMaintenanceClient(
-    read_cache=_read_cache, write_cache=_write_cache
+GameMaintenance = _runtime_service(
+    "game_maintenance",
+    lambda: _service_game_maintenance.GameMaintenanceClient(
+        read_cache=_read_cache, write_cache=_write_cache
+    ),
 )
 
 

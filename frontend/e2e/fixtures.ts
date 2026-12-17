@@ -41,7 +41,7 @@ const createApp = (page: Page, testInfo: TestInfo): App => ({
         '.tab-title',
         '.overview-panel-container',
         '.log-panel-container',
-        '.queue-scope',
+        '.scope-sheet',
         '.script-select',
         '.queue-title-text',
         '.ant-select-dropdown',
@@ -88,6 +88,17 @@ export const test = base.extend<{ app: App }>({
     })
     await page.route('**/api/info/*/activity', route => route.abort())
     try {
+      // 核心健康接口会早于业务初始化就绪，直接调用领域接口前须等待业务可用。
+      const backend = `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? 36174}`
+      await expect
+        .poll(
+          async () =>
+            (await (await page.request.get(`${backend}/api/core/health`)).json()).businessStatus,
+          {
+            timeout: 45_000,
+          }
+        )
+        .toBe('ready')
       await use(createApp(page, testInfo))
     } finally {
       await attachBackendLog(testInfo)

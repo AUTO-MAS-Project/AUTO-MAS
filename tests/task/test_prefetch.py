@@ -4,11 +4,11 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from maa_adapter.config.script import MaaConfig
 
 from app.core import Config
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.downloads import DownloadManager
+from app.models.config import ScriptEntry
 from app.models.schema import DownloadRequest
 from app.task.prefetch import PREFETCH_PATHS_KEY, PrefetchSession
 from tests.config_support import activate_config
@@ -16,50 +16,11 @@ from tests.support.scheduler import create_runtime_tree
 
 
 @pytest.mark.asyncio
-async def test_l2_progress_does_not_replace_logs_or_advance_log_sequence(monkeypatch):
-    """新 L2 进度仍使用独立字段，大段日志及后续日志增量不受进度更新和清空影响。"""
-    from unittest.mock import AsyncMock
-
-    from app.core import Publisher
-    from app.core.task_manager import _TaskManager
-    from app.core.ws import protocol
-    from app.models.task import WSTaskPrefetchData
-    from app.task.script_expander import ScriptExpander
-
-    root, script, _ = await create_runtime_tree()
-    registry = _TaskManager()
-    registry._running[root.uid] = ScriptExpander(root, registry)
-    monkeypatch.setattr("app.core.task_manager.TaskManager", registry)
-    sent = AsyncMock(return_value=True)
-    monkeypatch.setattr(Publisher, "send", sent)
-    session = PrefetchSession(root, {})
-    await script.set_log("x" * 200_010 + "\n")
-    baseline = root.get_log_snapshot()["logSeq"]
-    sent.reset_mock()
-    progress = WSTaskPrefetchData(target="本轮托管", progress="50%")
-    await session._set_progress(progress)
-    snapshot = registry.get_runtime_snapshot().tasks[0]
-    assert snapshot.task.current.prefetch == progress
-    assert snapshot.logSeq == baseline
-    assert snapshot.log == script.current.log
-    await script.append_log("next\n")
-    await session._set_progress(None)
-    logs = [
-        call.kwargs["data"]
-        for call in sent.await_args_list
-        if call.kwargs["type"] == protocol.TASK_LOG_UPDATED
-    ]
-    assert len(logs) == 1 and logs[0].append and logs[0].log == "next\n"
-    assert root.current.prefetch is None
-    assert root.get_log_snapshot()["logSeq"] == baseline + 1
-
-
-@pytest.mark.asyncio
 async def test_recheck_retains_old_urls_and_updates_identity_under_lock(
     monkeypatch, tmp_path
 ):
     """验证配置锁内复查可增加新需求和文件身份，旧 URL 保留到统一收尾，成功路径按最新需求传递。"""
-    entry = await activate_config(MaaConfig.build())
+    entry = await activate_config(ScriptEntry.build())
     root, script, user = await create_runtime_tree(script_id=str(entry.uid))
     monkeypatch.setattr(Config, "ScriptConfig", {entry.uid: entry})
     registry = BackgroundTaskRegistry()
@@ -147,7 +108,7 @@ async def test_recheck_retains_old_urls_and_updates_identity_under_lock(
 @pytest.mark.asyncio
 async def test_failed_download_publishes_no_path(monkeypatch, tmp_path):
     """验证永久失败的预下载不会向后续专项传入文件路径。"""
-    entry = await activate_config(MaaConfig.build())
+    entry = await activate_config(ScriptEntry.build())
     root, script, _ = await create_runtime_tree(script_id=str(entry.uid))
     monkeypatch.setattr(Config, "ScriptConfig", {entry.uid: entry})
     registry = BackgroundTaskRegistry()
@@ -179,3 +140,29 @@ async def test_failed_download_publishes_no_path(monkeypatch, tmp_path):
     finally:
         await downloads.shutdown_all()
         await registry.shutdown(timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_prefetch_keeps_admission_day_during_cancel(monkeypatch, tmp_path):
+    """模拟受理后跨日，两轮预下载都检查受理日的托管，取消后释放引用。"""
+    entry = await activate_config(ScriptEntry.build())
+    root, script, _ = await create_runtime_tree(script_id=str(entry.uid))
+    monkeypatch.setattr(Config, "ScriptConfig", {entry.uid: entry})
+    root._schedule_day = "Tuesday" if root._schedule_day == "Monday" else "Monday"
+    script._run_days = (root._schedule_day,)
+    seen = []
+
+    async def check(config):
+        seen.append(config)
+        if len(seen) == 2:
+            raise asyncio.CancelledError
+        return []
+
+    session = PrefetchSession(root, {}, check=check)
+    try:
+        await session.start()
+        with pytest.raises(asyncio.CancelledError):
+            await session.prepare(script, entry)
+        assert seen == [entry, entry]
+    finally:
+        await session.close()

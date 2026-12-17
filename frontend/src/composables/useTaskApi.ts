@@ -1,7 +1,15 @@
+import { te, translate as t } from '@/i18n'
 import { configSessionRequest } from './useTaskOptions'
 import { TaskMode } from '@/api'
-import { observeFeature } from '@/utils/featureAnalytics'
-import { ApiError, Service, type TaskCreateIn, type TaskCreateOut, type TaskParams } from '@/api'
+import { requestWithTimeout } from '@/utils/apiResult'
+import {
+  ApiError,
+  Service,
+  type OutBase,
+  type TaskCreateIn,
+  type TaskCreateOut,
+  type TaskParams,
+} from '@/api'
 import {
   analyticsScriptType,
   beginAnalyticsOperation,
@@ -30,6 +38,8 @@ function taskRequestError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
 
+export class TaskStartCancelled extends Error {}
+
 export type TaskTargetKind = AnalyticsEventProps['task_start_result']['target_kind']
 
 type TaskStartMetadata = {
@@ -44,12 +54,37 @@ function nativeScriptType(taskId: string, targetId = '') {
 
 export type NativeConfigStopAction = 'save' | 'close' | 'timeout'
 
+const NATIVE_CLOSE_REQUEST_MS = 5000
+const NATIVE_CLOSE_RETRY_MS = 2000
+
 /** 仅记录停止请求的受理结果；不能由停止成功推断原生配置已经保存。 */
-export async function stopNativeConfig(taskId: string, action: NativeConfigStopAction = 'close') {
+export async function stopNativeConfig(
+  taskId: string,
+  action: NativeConfigStopAction = 'close',
+  retryUntil = 0
+) {
   const operation = beginAnalyticsOperation('native_config_action_finished')
   const script_type = nativeScriptType(taskId)
   try {
-    const response = await Service.stopTaskApiDispatchStopPost({ taskId })
+    let response: OutBase
+    while (true) {
+      const remaining = retryUntil - Date.now()
+      if (retryUntil && remaining <= 0) throw new Error(t('core.plan.universal.stopFailed'))
+      try {
+        const request = Service.stopTaskApiDispatchStopPost({ taskId, nativeConfigAction: action })
+        response = await (retryUntil
+          ? requestWithTimeout(request, Math.min(remaining, NATIVE_CLOSE_REQUEST_MS))
+          : request)
+        break
+      } catch (error) {
+        // 晚到会话的关闭可以重试。后端按任务 ID 去重，整个关闭只记录一次受理结果。
+        const retryRemaining = retryUntil - Date.now()
+        if (retryRemaining <= 0) throw error
+        await new Promise<void>(resolve =>
+          window.setTimeout(resolve, Math.min(retryRemaining, NATIVE_CLOSE_RETRY_MS))
+        )
+      }
+    }
     operation.finish({
       script_type,
       operation: action,
@@ -106,6 +141,7 @@ export async function requestTaskStart(
   try {
     response = await Service.addTaskApiDispatchStartPost(request)
   } catch (error) {
+    if (error instanceof TaskStartCancelled) throw error
     resumeOperation?.finish({ ...resumeDimensions, request_outcome: 'failure' })
     nativeOperation?.finish({
       script_type: getAnalyticsScriptType(targetId),
@@ -129,6 +165,10 @@ export async function requestTaskStart(
     outcome: response.code === 200 && response.taskId ? 'accepted' : 'failure',
   })
   if (response.code === 200 && response.taskId) registerAcceptedTask(response.taskId, request.mode)
+  if (response.reason) {
+    const key = `bootstrap.desktopSession.reasons.${response.reason}`
+    if (te(key)) return { ...response, message: t(key) }
+  }
   return response
 }
 
@@ -142,47 +182,6 @@ export async function requestScriptConfigStart(
   const mode = viewOnly ? TaskMode.SCRIPT_VIEW : TaskMode.SCRIPT_CONFIG
   const request = await configSessionRequest(taskId, mode, targetKind, params)
   return requestTaskStart(request, { source: 'script_config', target_kind: targetKind })
-}
-
-export function requestUserUpdateStart(
-  userId: string,
-  scriptType: AnalyticsEventProps['adapter_setup_finished']['script_type']
-): Promise<TaskCreateOut> {
-  return observeFeature(
-    'adapter_setup_finished',
-    {
-      script_type: scriptType,
-      operation_kind: 'update',
-      engine_kind: 'unknown',
-    },
-    () => requestMaintenanceStart(userId),
-    result => (result.code === 200 && result.taskId ? 'accepted' : 'rejected')
-  )
-}
-
-// TODO(插件迁移，#1845)：存量维护继续使用兼容入口，操作标识、查询和停止待插件统一适配。
-export async function requestMaintenanceStart(
-  targetId: string,
-  metadata: TaskStartMetadata = {}
-): Promise<TaskCreateOut> {
-  // 维护已移出调度模式，沿用既有统计类别以保持请求受理口径。
-  const operation = beginAnalyticsOperation('task_start_result')
-  const dimensions = {
-    source: metadata.source ?? ('script_update' as const),
-    target_kind: metadata.target_kind ?? ('unknown' as const),
-    mode: 'Update' as const,
-  }
-  try {
-    const response = await Service.startOperationApiScriptsOperationsStartPost({ targetId })
-    operation.finish({
-      ...dimensions,
-      outcome: response.code === 200 && response.taskId ? 'accepted' : 'failure',
-    })
-    return { ...response, taskId: response.taskId ?? '' }
-  } catch (error) {
-    operation.finish({ ...dimensions, outcome: 'failure' })
-    throw error
-  }
 }
 
 /** 共用任务操作只处理请求结果；缺少后端说明时，提示文案由入口负责。 */

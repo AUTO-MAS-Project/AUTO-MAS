@@ -16,7 +16,7 @@ test.describe('@scheduler safeguards', () => {
     expect(payload.index).toEqual([])
 
     await expect(page.getByText('Scheduler', { exact: true }).first()).toBeVisible()
-    const runButtons = page.locator('.task-control .ant-btn')
+    const runButtons = page.locator('.task-control .run-action')
     await expect(runButtons).toHaveCount(1)
     await expect(runButtons.first()).toBeDisabled()
     await expect(page.locator('.overview-panel .ant-empty')).toBeVisible()
@@ -24,8 +24,8 @@ test.describe('@scheduler safeguards', () => {
 
     await page.locator('.tab-add-btn').click()
     await expect(page.locator('.ant-tabs-tab')).toHaveCount(2)
-    await expect(page.locator('.task-control .ant-btn')).toHaveCount(2)
-    await expect(page.locator('.task-control .ant-btn').last()).toBeDisabled()
+    await expect(runButtons).toHaveCount(2)
+    await expect(runButtons.last()).toBeDisabled()
     await expect(page.locator('.tab-remove-btn')).toBeEnabled()
 
     await page.locator('.tab-remove-btn').click()

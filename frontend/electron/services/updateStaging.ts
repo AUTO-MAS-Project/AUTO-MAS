@@ -74,6 +74,34 @@ async function listProcesses(): Promise<UpdateProcess[]> {
   return records
 }
 
+export async function isOperationOwnerAlive(owner: { pid: number; startedAt: string }) {
+  if (owner.pid === process.pid || process.platform !== 'win32') return false
+  try {
+    process.kill(owner.pid, 0)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+  }
+  // 仅在旧 PID 仍存在时核对创建时间，排除 PID 复用。
+  return new Promise<boolean>(resolve =>
+    execFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `(Get-Process -Id ${owner.pid} -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().ToString('o')`,
+      ],
+      { windowsHide: true, timeout: 5000, encoding: 'utf8' },
+      (err, data) => {
+        if (err) return resolve(true)
+        const time = Date.parse(data.trim())
+        resolve(!Number.isFinite(time) || time <= Date.parse(owner.startedAt))
+      }
+    )
+  )
+}
+
 function validIdentity(value: unknown): value is ProcessIdentity {
   // 校验落盘的进程身份；缺失启动时间意味着身份未确认，恢复时采取保留策略。
   if (!value || typeof value !== 'object') return false

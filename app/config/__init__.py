@@ -1,6 +1,6 @@
 """AUTO-MAS 配置基类（统一 Node 抽象、配置文档、冷/热态、blinker 信号）。
 
-由原 ``config_framework_v2`` 迁入 ``app.config``；设计规格见仓库根 ``配置基类.md``。
+设计规格见仓库根 ``配置基类.md``。
 """
 
 from __future__ import annotations
@@ -25,26 +25,34 @@ from .core.manager import (
     config_manager,
 )
 from .core.node import ConfigNode, ExportContext, LockTicket, NodeState
-from .signals import CollectionChangeEvent, FieldChangeEvent
+from .signals import CollectionAddArguments, CollectionChangeEvent, FieldChangeEvent
 from .core.collection import CollectionOrderItem, ConfigCollection
 from .core.group import ConfigGroup, ConfigTableColumn
 from .core.entry import ConfigEntry
+from .core.dual_key import DualKeyCollection, DualKeyEntry
 from .core.staging import StagedOp, StageKind
 from .fields import (
     UI_MASKED_VALUE,
     ComponentHint,
+    DeclarativeBlock,
     EncryptedMarker,
     EncryptedValue,
+    HostBlock,
+    HostBlockName,
     LegacyMarker,
     OnDeleteCallback,
     OptionHint,
+    PluginBlock,
     RefDeleteAction,
     RefField,
     Select,
     TableHint,
     Trigger,
+    UiBlock,
     UiHintMarker,
     UiHintsMap,
+    UiSection,
+    UiStep,
     UiTablesList,
     UiVisibility,
     Virtual,
@@ -92,6 +100,8 @@ __all__ = [
     "NodeState",
     "ConfigEntry",
     "ConfigCollection",
+    "DualKeyCollection",
+    "DualKeyEntry",
     "ConfigGroup",
     "ConfigTableColumn",
     "ConfigManager",
@@ -110,7 +120,14 @@ __all__ = [
     "ComponentHint",
     "OptionHint",
     "TableHint",
+    "HostBlockName",
+    "HostBlock",
+    "DeclarativeBlock",
+    "PluginBlock",
+    "UiBlock",
     "UiHintsMap",
+    "UiSection",
+    "UiStep",
     "UiTablesList",
     "UiHintMarker",
     "UiVisibility",
@@ -126,6 +143,7 @@ __all__ = [
     "is_encrypted_model_field",
     # 信号
     "FieldChangeEvent",
+    "CollectionAddArguments",
     "CollectionChangeEvent",
     "StageKind",
     "StagedOp",

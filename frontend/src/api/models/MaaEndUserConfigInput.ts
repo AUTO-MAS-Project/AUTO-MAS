@@ -17,4 +17,3 @@ export type MaaEndUserConfigInput = {
     Notify?: (MaaEndUserConfig_NotifyInput | null);
     Task?: (MaaEndUserConfig_TaskInput | null);
 };
-

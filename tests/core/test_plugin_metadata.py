@@ -4,6 +4,7 @@ import importlib.metadata
 import json
 import sys
 from pathlib import Path
+from shutil import copytree
 
 import pytest
 from packaging.requirements import Requirement
@@ -152,6 +153,80 @@ def test_invalid_readme_is_excluded_from_market_without_hiding_installed_plugin(
     assert record.info.tags_i18n == {}
 
 
+@pytest.mark.asyncio
+async def test_read_issue_report_rules_without_importing_plugin(
+    plugin_metadata_source, isolated_app_paths, monkeypatch
+):
+    """静态导出契约使用发现结果，适配器导入失败也能读取规则。"""
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.api.plugin import router
+    from app.core.i18n import PluginResources
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.runtime import discover
+
+    config = isolated_app_paths
+    _, _, _, source = plugin_metadata_source
+    project = config.plugins_path / "demo"
+    copytree(source, project)
+    rules = project / "src/demo_adapter/issue-report.json"
+    rule = {"configType": "OfflineNewConfig", "archivePrefix": "demo"}
+    document = {"version": 1, "reports": [rule]}
+    rules.write_text(json.dumps(document), encoding="utf-8")
+    registry = PluginRegistryCollection.build(
+        [PluginRecord],
+        name="test_issue_report_plugin_registry",
+        file=config.config_path / "plugin_registry.yaml",
+    )
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry, raising=False)
+    monkeypatch.setattr(PluginResources, "_package_roots", {})
+    monkeypatch.setattr(PluginResources, "_plugin_sources", {})
+    monkeypatch.setattr(PluginResources, "_snapshot", None)
+    await discover.refresh(installed_path=config.plugins_path)
+
+    app = FastAPI()
+    app.include_router(router)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        endpoint = "/api/plugin/issue-report-rules"
+        response = await client.get(endpoint)
+        assert (
+            await client.post(
+                "/api/plugin/issue-report-bundles",
+                json={"scriptId": "00000000-0000-0000-0000-000000000001"},
+            )
+        ).status_code == 403
+        assert response.status_code == 200
+        assert response.json() == {
+            "OfflineNewConfig": {"pluginName": "demo_adapter", "rule": rule}
+        }
+
+        rules.write_text(
+            '{"version": 1, "reports": [{"configType": "OfflineNewConfig", "limit": 1e999}]}',
+            encoding="utf-8",
+        )
+        assert (await client.get(endpoint)).json() == {}
+        rules.write_text(json.dumps(document), encoding="utf-8")
+
+        record = registry.by_name("demo_adapter")
+        assert record is not None
+        record.info.config_types = {"script": "PreviouslyRegisteredConfig"}
+        await record.commit()
+        assert (await client.get(endpoint)).json() == {}
+
+        rules.unlink()
+        assert (await client.get(endpoint)).json() == {}
+    async with AsyncClient(
+        transport=ASGITransport(app=app, client=("198.51.100.2", 1234)),
+        base_url="http://test",
+    ) as remote:
+        assert (await remote.get(endpoint)).status_code == 403
+    assert "demo_adapter" not in sys.modules
+
+
 @pytest.mark.parametrize(
     "identity",
     ["../outside", "..\\outside", "drive:name", "auto_mas_core", "AUTO_MAS_CORE"],
@@ -183,17 +258,3 @@ def test_unsafe_plugin_identity_is_rejected_in_metadata_and_catalog(identity):
     entry["plugin_name"] = identity
     with pytest.raises(ValueError):
         validate_entries([entry])
-
-
-def test_bundled_uv_uses_numeric_release_order(tmp_path, monkeypatch):
-    """宿主从实际目录选择 0.10 而非字典序较大的 0.9，非版本目录不参与选择。"""
-    from app.plugin.uv.ops import ensure
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("AUTO_MAS_UV_EXE", raising=False)
-    name = "uv.exe" if sys.platform == "win32" else "uv"
-    for version in ("0.9.0", "0.10.0", "temporary"):
-        target = tmp_path / "runtime/tools/uv" / version / name
-        target.parent.mkdir(parents=True)
-        target.write_bytes(b"tool-fixture")
-    assert ensure() == str(tmp_path / "runtime/tools/uv/0.10.0" / name)

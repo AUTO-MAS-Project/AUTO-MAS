@@ -1,6 +1,6 @@
 [project]
 name = "auto-mas"
-version = "5.9.0b1"
+version = "5.10.0b1"
 description = "AUTO-MAS 多脚本、多配置管理与自动化软件"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -53,6 +53,8 @@ dependencies = [
 Repository = "https://github.com/AUTO-MAS-Project/AUTO-MAS"
 
 [dependency-groups]
+# 首装和覆盖安装时，仅为发行查询与离线求解准备目标版本的工具。
+startup = ["httpx[socks]", "packaging", "pydantic", "pyyaml"]
 # 仅开发/回归测试使用，生产安装不需要
 dev = [
     "mypy==2.4.1",

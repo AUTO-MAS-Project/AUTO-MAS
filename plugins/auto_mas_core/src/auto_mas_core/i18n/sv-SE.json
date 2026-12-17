@@ -1,0 +1,5 @@
+{
+  "plugins.auto_mas_core.display_name": "AUTO-MAS-kärna",
+  "plugins.auto_mas_core.description": "AUTO-MAS kärnplugin och SDK för pluginutveckling",
+  "plugins.auto_mas_core.tags": "[\"Kärna\", \"SDK\"]"
+}

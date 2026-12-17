@@ -22,7 +22,7 @@
 
 FluxDown 的下载能力由两个发布包共同提供：CLI 包给出 ``fluxdown.exe``，
 Server 包给出 ``fluxdown-agent.exe`` 与 ``fluxdownd.exe``，三者必须位于同一
-目录才能启用断点续传。这里负责解析官方最新 Release、按镜像下载两个 zip、
+目录才能启用断点续传。这里负责查找官方最新可安装的组件 Release、按镜像下载两个 zip、
 校验 sha256、安全解压并原子替换到 MAS 用户数据目录，最后把路径写回
 ``Update.FluxdownPath``。
 
@@ -54,11 +54,19 @@ from app.core import Config
 from app.services.common.update.transport import download_file
 from app.utils import fluxdown_cli as _fluxdown_cli
 from app.utils import get_logger, update_native
+from app.utils.common.update_files import (
+    UnsafeLinkError,
+    copy_tree,
+    native_path,
+    remove_tree,
+    replace_path,
+)
 
 logger = get_logger("FluxDown")
 
 _REPOSITORY = "zerx-lab/FluxDown"
-_GITHUB_API_LATEST = f"https://api.github.com/repos/{_REPOSITORY}/releases/latest"
+_GITHUB_API_RELEASES = f"https://api.github.com/repos/{_REPOSITORY}/releases"
+_GITHUB_API_LATEST = f"{_GITHUB_API_RELEASES}/latest"
 _GITHUB_RELEASES = f"https://github.com/{_REPOSITORY}/releases"
 RELEASE_PAGE = f"{_GITHUB_RELEASES}/latest"
 
@@ -99,6 +107,8 @@ def _server_names() -> tuple[str, str]:
 
 
 _RELEASE_CACHE_TTL = 600.0
+_RELEASES_PER_PAGE = 100
+_RELEASE_LOOKBACK_PAGES = 3
 _MAX_ARCHIVE_BYTES = 256 * 1024**2
 _MAX_MEMBER_BYTES = 512 * 1024**2
 _MAX_EXTRACTED_BYTES = 1024**3
@@ -107,7 +117,7 @@ _MAX_MEMBERS = 4096
 
 @dataclass(frozen=True)
 class FluxdownRelease:
-    """一次最新 Release 的解析结果。"""
+    """同一正式 Release 中的一对 CLI 和 Server。"""
 
     version: str
     tag: str
@@ -118,6 +128,14 @@ class FluxdownRelease:
     server_url: str
     cli_sha256: str | None
     server_sha256: str | None
+
+    @property
+    def release_page(self) -> str:
+        return f"{_GITHUB_RELEASES}/tag/{self.tag}"
+
+
+class _MissingReleaseAssets(RuntimeError):
+    """该发布未包含目标平台同版本的完整组件对。"""
 
 
 _release_cache: tuple[float, FluxdownRelease] | None = None
@@ -193,41 +211,77 @@ def _asset_sha256(asset: dict[str, Any]) -> str | None:
 
 
 async def fetch_latest_release(*, proxy: httpx.Proxy | None = None) -> FluxdownRelease:
-    """解析 FluxDown 最新 Release（10 分钟缓存，供设置页展示直链与安装共用）。"""
+    """选择官方最新可安装组件版本，供设置页与安装共用（缓存 10 分钟）。"""
 
     global _release_cache
     cached = _release_cache
     if cached and time.monotonic() - cached[0] < _RELEASE_CACHE_TTL:
         return cached[1]
 
-    payload = await _fetch_release_payload(proxy)
-    release = _parse_release(payload)
+    async with httpx.AsyncClient(
+        proxy=proxy, follow_redirects=False, timeout=20
+    ) as client:
+        release = await _select_release(client)
     _release_cache = (time.monotonic(), release)
     return release
 
 
-async def _fetch_release_payload(proxy: httpx.Proxy | None) -> dict[str, Any]:
+async def _get_release_response(
+    client: httpx.AsyncClient, url: str, *, params: dict[str, int] | None = None
+) -> tuple[httpx.Response, Any]:
     """摘要只信任 GitHub HTTPS API；下载镜像不能为自身软件包背书。"""
     try:
-        async with httpx.AsyncClient(
-            proxy=proxy, follow_redirects=False, timeout=20
-        ) as client:
-            response = await client.get(
-                _GITHUB_API_LATEST,
-                headers={
-                    "Accept": "application/vnd.github+json",
-                    "User-Agent": "AUTO-MAS",
-                },
-            )
-            response.raise_for_status()
-            payload = response.json()
-            if not isinstance(payload, dict):
-                raise RuntimeError("Release 响应不是对象")
-            return payload
-    except Exception as error:
+        response = await client.get(
+            url,
+            params=params,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "AUTO-MAS",
+            },
+        )
+        response.raise_for_status()
+        return response, response.json()
+    except (httpx.HTTPError, ValueError) as error:
         raise RuntimeError(
             f"无法从 GitHub 获取可信 FluxDown 版本信息: {error}"
         ) from error
+
+
+async def _select_release(client: httpx.AsyncClient) -> FluxdownRelease:
+    _, latest = await _get_release_response(client, _GITHUB_API_LATEST)
+    if not isinstance(latest, dict):
+        raise RuntimeError("FluxDown 最新 Release 响应不是对象")
+    try:
+        return _parse_release(latest)
+    except _MissingReleaseAssets as error:
+        missing = str(error)
+
+    # 上游可能单独发布桌面版，仅在资产确实缺失时向前查正式发布。
+    seen = {str(latest["tag_name"]).strip()}
+    for page in range(1, _RELEASE_LOOKBACK_PAGES + 1):
+        response, candidates = await _get_release_response(
+            client,
+            _GITHUB_API_RELEASES,
+            params={"per_page": _RELEASES_PER_PAGE, "page": page},
+        )
+        if not isinstance(candidates, list):
+            raise RuntimeError("FluxDown Release 列表响应不是数组")
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                raise RuntimeError("FluxDown Release 列表含无效发布")
+            if candidate.get("draft") or candidate.get("prerelease"):
+                continue
+            tag = str(candidate.get("tag_name") or "").strip()
+            if tag in seen:
+                continue
+            try:
+                return _parse_release(candidate)
+            except _MissingReleaseAssets:
+                seen.add(tag)
+        if "next" not in response.links:
+            break
+
+    raise RuntimeError(f"{missing}，在已查询的正式发布中也没有完整组件对")
 
 
 def _parse_release(payload: dict[str, Any]) -> FluxdownRelease:
@@ -243,16 +297,17 @@ def _parse_release(payload: dict[str, Any]) -> FluxdownRelease:
     server_name = _ASSET_SERVER.format(
         version=version, system=system, arch=arch, archive=archive
     )
-    assets = {
-        str(asset.get("name") or ""): asset
-        for asset in payload.get("assets") or []
-        if isinstance(asset, dict)
-    }
+    raw_assets = payload.get("assets")
+    if not isinstance(raw_assets, list) or not all(
+        isinstance(asset, dict) for asset in raw_assets
+    ):
+        raise RuntimeError(f"FluxDown Release {tag} 资产列表无效")
+    assets = {str(asset.get("name") or ""): asset for asset in raw_assets}
     cli_asset = assets.get(cli_name)
     server_asset = assets.get(server_name)
     if cli_asset is None or server_asset is None:
-        raise RuntimeError(
-            f"最新 Release {tag} 缺少 {system}/{arch} 的 CLI/Server 资产"
+        raise _MissingReleaseAssets(
+            f"Release {tag} 缺少 {system}/{arch} 的 CLI/Server 资产"
         )
 
     def url_of(name: str, asset: dict[str, Any]) -> str:
@@ -297,7 +352,7 @@ def _mirror_label(url: str) -> str:
 
 def _sha256_of(path: Path) -> str:
     digest = hashlib.sha256()
-    with open(path, "rb") as handle:
+    with open(native_path(path, force=True), "rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
@@ -316,7 +371,7 @@ async def _download_asset(
     if not sha256 or not re.fullmatch(r"[0-9a-f]{64}", sha256):
         raise RuntimeError(f"{name} 缺少可信的 SHA-256 摘要，拒绝安装")
     errors: list[str] = []
-    destination = work / name
+    destination = Path(native_path(work / name, force=True))
     for url in _download_urls(name, release.tag, mirror):
 
         async def on_progress(downloaded: int, total: int, speed: float) -> None:
@@ -382,7 +437,8 @@ def _common_root(names: Iterable[tuple[str, ...]]) -> str | None:
 def _extract_zip(archive: Path, target: Path) -> None:
     """安全解压到 target，剥掉发布包唯一的顶层目录。"""
 
-    with zipfile.ZipFile(archive) as bundle:
+    target = Path(native_path(target, force=True))
+    with zipfile.ZipFile(native_path(archive, force=True)) as bundle:
         entries: list[tuple[zipfile.ZipInfo, tuple[str, ...]]] = []
         infos = bundle.infolist()
         if (
@@ -416,7 +472,7 @@ def _extract_zip(archive: Path, target: Path) -> None:
 
 def _read_tar_members(archive: Path) -> list[tarfile.TarInfo]:
     """只读 tar.gz 目录，任何链接、特殊文件、异常路径均拒绝。"""
-    with tarfile.open(archive, "r:gz") as bundle:
+    with tarfile.open(native_path(archive, force=True), "r:gz") as bundle:
         members = bundle.getmembers()
     if (
         len(members) > _MAX_MEMBERS
@@ -439,7 +495,8 @@ def _extract_tar(archive: Path, target: Path) -> None:
     strip = _common_root(
         parts for member, parts in entries if member.isfile() and parts
     )
-    with tarfile.open(archive, "r:gz") as bundle:
+    target = Path(native_path(target, force=True))
+    with tarfile.open(native_path(archive, force=True), "r:gz") as bundle:
         for member, parts in entries:
             relative = parts[1:] if strip and parts[0] == strip else parts
             if not relative:
@@ -473,7 +530,7 @@ def _check_package(archive: Path, expected: set[str], forbidden: set[str]) -> No
     entries: list[tuple[str, tuple[str, ...], int]]
     try:
         if archive.name.endswith(".zip"):
-            with zipfile.ZipFile(archive) as bundle:
+            with zipfile.ZipFile(native_path(archive, force=True)) as bundle:
                 infos = bundle.infolist()
                 if (
                     len(infos) > _MAX_MEMBERS
@@ -518,6 +575,7 @@ def _check_package(archive: Path, expected: set[str], forbidden: set[str]) -> No
 
 def _assert_complete_install(directory: Path) -> None:
     """校验当前 OS 的三个组件同目录齐全，且不能是空文件。"""
+    directory = Path(native_path(directory, force=True))
     if not any(
         (directory / name).is_file() and (directory / name).stat().st_size > 0
         for name in _cli_names()
@@ -530,38 +588,66 @@ def _assert_complete_install(directory: Path) -> None:
             raise RuntimeError(f"安装目录中的 {name} 为空文件")
 
 
+_CLEANUP_RETRIES = 3
+_CLEANUP_RETRY_INTERVAL = 0.2
+
+
+def _clear_managed_dir(path: Path) -> None:
+    """提交前清空受管临时目录：容忍短暂句柄占用，仍失败或遇未知重解析点直接抛错。"""
+    for attempt in range(_CLEANUP_RETRIES):
+        try:
+            remove_tree(path, missing_ok=True)
+            return
+        except UnsafeLinkError:
+            raise
+        except PermissionError:
+            if attempt == _CLEANUP_RETRIES - 1:
+                raise
+            time.sleep(_CLEANUP_RETRY_INTERVAL)
+
+
+def _cleanup_install_dir(path: Path) -> None:
+    try:
+        remove_tree(path, missing_ok=True)
+    except OSError as error:
+        logger.warning(f"FluxDown 安装临时目录暂未清理: {path}: {error}")
+
+
 def _install_from(extracted: Path) -> Path:
     """把解压结果整理成可用的安装目录并原子替换旧版本。"""
 
     target = _install_dir()
+    managed_root = target.parent
     old_dir = target.with_name(target.name + ".old")
     # 上次回滚也失败时，先恢复唯一备份，绝不在重试中删掉它。
-    if old_dir.exists() and not target.exists():
-        os.replace(old_dir, target)
+    if os.path.lexists(native_path(old_dir, force=True)) and not os.path.lexists(
+        native_path(target, force=True)
+    ):
+        replace_path(old_dir, target)
     new_dir = target.with_name(target.name + ".new")
-    shutil.rmtree(new_dir, ignore_errors=True)
-    shutil.copytree(extracted, new_dir)
+    _clear_managed_dir(new_dir)
+    copy_tree(extracted, new_dir, boundary=managed_root)
 
     _assert_complete_install(new_dir)
 
     # 便携标记：CLI 与 server 都只认 exe 同目录的这个文件，缺了会写进用户本体
-    (new_dir / "portable").touch()
+    Path(native_path(new_dir / "portable", force=True)).touch()
 
     portable_data = target / "portable_data"
-    if portable_data.exists():
-        shutil.rmtree(new_dir / "portable_data", ignore_errors=True)
-        shutil.copytree(portable_data, new_dir / "portable_data")
-    shutil.rmtree(old_dir, ignore_errors=True)
+    if os.path.lexists(native_path(portable_data, force=True)):
+        _clear_managed_dir(new_dir / "portable_data")
+        copy_tree(portable_data, new_dir / "portable_data", boundary=managed_root)
+    _clear_managed_dir(old_dir)
     moved_old = False
     try:
-        if target.exists():
-            os.replace(target, old_dir)
+        if os.path.lexists(native_path(target, force=True)):
+            replace_path(target, old_dir)
             moved_old = True
-        os.replace(new_dir, target)
+        replace_path(new_dir, target)
     except OSError as error:
         if moved_old:
             try:
-                os.replace(old_dir, target)
+                replace_path(old_dir, target)
             except OSError as rollback_error:
                 raise RuntimeError(
                     f"替换与恢复 FluxDown 均失败，旧版本保留在 {old_dir}: {rollback_error}"
@@ -569,7 +655,7 @@ def _install_from(extracted: Path) -> Path:
         raise RuntimeError(
             f"替换 FluxDown 安装目录失败: {error}；请先停止正在进行的更新下载"
         ) from error
-    shutil.rmtree(old_dir, ignore_errors=True)
+    _cleanup_install_dir(old_dir)
     return target
 
 
@@ -613,7 +699,9 @@ async def install_fluxdown(
 def _can_write_directory(directory: Path) -> bool:
     """用实际创建文件检测安装目录是否可写，兼容 Windows ACL/UAC。"""
     try:
-        with tempfile.NamedTemporaryFile(prefix=".mas-fluxdown-write-", dir=directory):
+        with tempfile.NamedTemporaryFile(
+            prefix=".mas-fluxdown-write-", dir=native_path(directory, force=True)
+        ):
             pass
     except OSError:
         return False
@@ -687,6 +775,8 @@ def _choose_install_target(configured_path: str) -> tuple[Path, bool]:
 
 def _install_missing_to_existing(extracted: Path, target: Path) -> None:
     """只添加缺少的程序，不覆盖用户桌面版、Agent 或 CLI 的现有版本。"""
+    extracted = Path(native_path(extracted, force=True))
+    target = Path(native_path(target, force=True))
     if not any(
         (target / name).is_file()
         for name in (
@@ -813,9 +903,9 @@ async def _install_locked(
 
     temp = Config.data_path / "fluxdown" / "install_tmp"
     work, extracted = temp / "download", temp / "extract"
-    shutil.rmtree(temp, ignore_errors=True)
-    work.mkdir(parents=True, exist_ok=True)
-    extracted.mkdir(parents=True, exist_ok=True)
+    _clear_managed_dir(temp)
+    os.makedirs(native_path(work, force=True), exist_ok=True)
+    os.makedirs(native_path(extracted, force=True), exist_ok=True)
 
     cli_size = server_size = 0
     retry_managed = False
@@ -862,15 +952,26 @@ async def _install_locked(
                     _install_missing_to_existing(extracted, target)
                     return
                 if not need_cli:
+                    installed_dir = Path(native_path(target, force=True))
                     current_cli = next(
-                        (target / n for n in _cli_names() if (target / n).is_file()),
+                        (
+                            installed_dir / n
+                            for n in _cli_names()
+                            if (installed_dir / n).is_file()
+                        ),
                         None,
                     )
                     if current_cli is not None:
-                        shutil.copy2(current_cli, extracted / current_cli.name)
+                        shutil.copy2(
+                            current_cli,
+                            native_path(extracted / current_cli.name, force=True),
+                        )
                 if not need_server:
                     for name in _server_names():
-                        shutil.copy2(target / name, extracted / name)
+                        shutil.copy2(
+                            native_path(target / name, force=True),
+                            native_path(extracted / name, force=True),
+                        )
                 _assert_complete_install(extracted)
                 _install_from(extracted)
 
@@ -886,7 +987,7 @@ async def _install_locked(
         else:
             _assert_complete_install(target)
     finally:
-        shutil.rmtree(temp, ignore_errors=True)
+        _cleanup_install_dir(temp)
 
     if retry_managed:
         return await _install_locked(

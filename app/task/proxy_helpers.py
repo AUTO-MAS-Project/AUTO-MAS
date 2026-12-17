@@ -37,12 +37,10 @@ import asyncio
 import shlex
 from collections.abc import Callable, Iterable
 
-import psutil
-
 from app.utils import constants as _utils_constants
 from app.utils import get_logger
 from app.utils import process as process_tools
-from app.utils.common.process.operations import iter_processes
+from app.utils.common.process.operations import iter_scoped_process_info
 
 logger = get_logger("专项进程清理")
 
@@ -85,12 +83,9 @@ def find_pids_by_name(process_name: str) -> list[int]:
     """按进程名收集 PID（同步全进程扫描，调用方放到线程里跑）。"""
 
     pids: list[int] = []
-    for process in iter_processes(["name"]):
-        try:
-            if process.info["name"] == process_name:
-                pids.append(process.pid)
-        except psutil.Error:
-            continue
+    for process, info in iter_scoped_process_info(["name"]):
+        if info["name"] == process_name:
+            pids.append(process.pid)
     return pids
 
 
@@ -152,7 +147,7 @@ CONFIG_BASE_NATIVE = _utils_constants.BASE_NATIVE
 
 
 def read_config_base(config: object, default: str = CONFIG_BASE_INDEPENDENT) -> str:
-    """读取用户配置的 Info.Base，未知值回落到 shared/independent（绝不回落成 native）。
+    """读取用户配置来源，未知值回落到 shared/independent（绝不回落成 native）。
 
     native 跳过 MAS 来源导入，因此未知值不能静默解释成 native。
     """
@@ -160,7 +155,12 @@ def read_config_base(config: object, default: str = CONFIG_BASE_INDEPENDENT) -> 
     if config is None:
         return default
     try:
-        raw = config.Info.Base  # type: ignore[attr-defined]
+        legacy_info = getattr(config, "Info", None)
+        if hasattr(legacy_info, "Base"):
+            # 即将移除：仅供尚未迁移小写字段的存量专项使用，迁完后删除此入口。
+            raw = legacy_info.Base
+        else:
+            raw = config.info.mode  # type: ignore[attr-defined]
     except (AttributeError, KeyError, TypeError):
         return default
     # 存量配置里可能还是旧来源字面量（脚本/用户/直控），一并归一
@@ -195,7 +195,12 @@ def user_uses_quick_config(config: object, default: bool = True) -> bool:
     if config is None:
         return default
     try:
-        raw = config.Info.IfQuickConfig  # type: ignore[attr-defined]
+        legacy_info = getattr(config, "Info", None)
+        if hasattr(legacy_info, "IfQuickConfig"):
+            # 即将移除：仅供尚未迁移小写字段的存量专项使用，迁完后删除此入口。
+            raw = legacy_info.IfQuickConfig
+        else:
+            raw = config.info.if_quick_config  # type: ignore[attr-defined]
     except (AttributeError, KeyError, TypeError):
         return default
     return bool(raw) if raw is not None else default

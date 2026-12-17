@@ -52,4 +52,3 @@ export type OkNteConfig_Game = {
      */
     WaitTime?: (number | null);
 };
-

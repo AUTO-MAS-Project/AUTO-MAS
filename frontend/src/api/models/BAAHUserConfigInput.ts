@@ -15,4 +15,3 @@ export type BAAHUserConfigInput = {
     Info?: (BAAHUserConfig_InfoInput | null);
     Notify?: (BAAHUserConfig_NotifyInput | null);
 };
-

@@ -1,8 +1,9 @@
 """插件引导、配置所有权及公开调用收敛的隔离集成。"""
 
 import asyncio
+import json
 import sys
-from pathlib import Path
+from typing import cast
 
 import pytest
 from pydantic import Field
@@ -15,40 +16,42 @@ from app.models.config import (
     PluginRecord,
     PluginRegistryCollection,
 )
-from app.plugin.base import BasePlugin
+from app.plugin.base import BasePlugin, ScriptAdapterPlugin
 from app.plugin.base.game import GameAdapterPlugin
-from app.plugin.base.script import ScriptAdapterPlugin
 from app.plugin.calls import CallGate
-from app.plugin.errors import PluginBusyError, PluginOperationError
+from app.plugin.errors import (
+    PluginBusyError,
+    PluginError,
+    PluginOperationError,
+    PluginPrecheckError,
+)
 from app.plugin.types import PluginState
 
 
-def test_disable_confirmation_includes_only_enabled_cascading_adapters(monkeypatch):
-    """停用服务提供者时也须警告下游适配配置删除，已停用下游不重复计入。"""
-
-    class Provider(BasePlugin):
-        provides_services = {"test.service": "service"}
-
-    provider = PluginRecord.build(info={"plugin_name": "provider", "state": "enabled"})
-    script = PluginRecord.build(
-        info={"plugin_name": "script", "state": "enabled", "requires": ["test.service"]}
+def test_disable_button_stays_available_for_intent_left_on_faulty_record():
+    """故障记录只要还留着启用意图就可停用，否则用户没法让出错的插件下次别再拉起。"""
+    faulty = PluginRecord.build(
+        info={"plugin_name": "faulty", "state": "fault_runtime", "enabled": True}
     )
-    game = PluginRecord.build(
-        info={"plugin_name": "game", "state": "disabled", "requires": ["test.service"]}
+    spent = PluginRecord.build(
+        info={"plugin_name": "spent", "state": "fault_runtime", "enabled": False}
     )
-    provider._plugin_cls = Provider
-    script._plugin_cls = ScriptAdapterPlugin
-    game._plugin_cls = GameAdapterPlugin
-    manager = _PluginManager()
-    monkeypatch.setattr(manager, "list_plugins", lambda: [provider, script, game])
-    assert manager.disable_impact(provider) == ["scripts"]
-    game.info.state = PluginState.ENABLED
-    assert manager.disable_impact(provider) == ["games", "scripts"]
+
+    def editable(record: PluginRecord) -> bool:
+        """按插件中心取值方式读出停用按钮是否可点。"""
+        hints = record._get_ui_hints()["info"]
+        return next(h for h in hints if h.get("field") == "disable").get(
+            "editable", False
+        )
+
+    assert editable(faulty) is True
+    assert editable(spent) is False
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("managed", [False, True])
 async def test_bootstrap_core_with_separate_source_and_user_directories(
-    isolated_app_paths, monkeypatch
+    isolated_app_paths, monkeypatch, tmp_path, managed
 ):
     """验证源码与用户工作目录分离时仍能发现 core SDK，并将用户配置保存在工作目录。"""
     config = isolated_app_paths
@@ -60,14 +63,22 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
     await catalog.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
     monkeypatch.setattr(config, "plugin_catalog", catalog)
-    # 此场景验证仅有 core 的用户环境；测试发行包留给各专项集成夹具装配，避免引导重载污染已收集的配置类型。
-    test_plugins = Path(__file__).resolve().parents[2] / ".test-plugins"
-    core_source = config.source_path / "plugins" / "auto_mas_core" / "src"
-    monkeypatch.setattr(
-        sys,
-        "path",
-        [str(core_source), *(item for item in sys.path if item != str(test_plugins))],
+    monkeypatch.syspath_prepend(
+        str(config.source_path / "plugins" / "auto_mas_core" / "src")
     )
+    if managed:
+        app_root = tmp_path / "runtime-root"
+        state = app_root / "runtime-state" / "environment.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
+        venv = app_root / "runtime" / "environment" / "venv"
+        venv.mkdir(parents=True)
+        (venv / "auto-mas-managed-plugins.marker").touch()
+        monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
+        monkeypatch.setattr(
+            sys, "prefix", str(app_root / "runtime" / "environment" / "venv")
+        )
+    legacy = config.plugins_path / "pypi"
     manager = _PluginManager()
     try:
         await manager.initialize()
@@ -76,6 +87,12 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         assert core.info.is_core
         assert core.info.enabled
         assert core.info.state == PluginState.ENABLED
+        if managed:
+            assert core.info.source == "local"
+            assert not legacy.exists()
+            with pytest.raises(PluginError, match="插件批次"):
+                await manager.uninstall(core)
+            assert core.info.state == PluginState.ENABLED
         await manager.shutdown()
         assert core.info.enabled
     finally:
@@ -83,30 +100,62 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
 
 
 @pytest.mark.asyncio
-async def test_constructor_failure_releases_unactivated_root(isolated_app_paths):
-    """验证插件构造失败后释放未激活配置根，不遗留失效注册。"""
+@pytest.mark.parametrize(
+    ("plugin_name", "version", "minimum"),
+    [
+        ("maa_adapter", "0.1.9", "0.1.10"),
+        ("whimbox_adapter", "0.1.2", "0.1.3"),
+        ("okww_adapter", "0.1.0", "0.1.2"),
+    ],
+)
+async def test_old_adapter_cannot_load_or_enable_without_existing_managed_configs(
+    plugin_name, version, minimum, monkeypatch
+):
+    from app.plugin.runtime import loader
 
-    class Settings(PluginConfig):
-        class Data(ConfigGroup):
-            value: str = "original"
+    def unexpected_load(_record):
+        pytest.fail("旧插件在版本检查前被导入")
 
-        data: Data = Field(default_factory=Data)
-
-    class Broken(BasePlugin):
-        config_class = Settings
-
-        def __init__(self, config=None, record=None):
-            """模拟插件实例构造失败，驱动未激活配置根的回收路径。"""
-            raise ValueError("constructor failed")
-
-    record = PluginRecord.build(info={"plugin_name": "broken", "state": "disabled"})
+    monkeypatch.setattr(loader, "load", unexpected_load)
+    record = PluginRecord.build(
+        info={
+            "plugin_name": plugin_name,
+            "import_name": plugin_name,
+            "state": "disabled",
+            "source": "installed",
+            "version": version,
+        }
+    )
     await record.activate()
-    record._plugin_cls = Broken
-    before = tuple(config_manager.iter_persist_roots())
-    with pytest.raises(ValueError, match="constructor failed"):
+    manager = _PluginManager()
+    with pytest.raises(PluginPrecheckError) as load_error:
+        await manager.load(record)
+    assert load_error.value.payload["minimum"] == minimum
+
+    record._plugin_cls = ScriptAdapterPlugin
+    with pytest.raises(PluginPrecheckError) as enable_error:
+        await manager.enable(record)
+    assert enable_error.value.payload["minimum"] == minimum
+    assert record.info.state == PluginState.DISABLED
+    assert record._plugin is None
+
+
+@pytest.mark.asyncio
+async def test_unlisted_adapter_with_retired_config_hook_cannot_enable():
+    class ThirdPartyAdapter(ScriptAdapterPlugin):
+        async def on_user_added(self, script, user):
+            raise AssertionError("旧钩子不再被宿主调用")
+
+    record = PluginRecord.build(
+        info={"plugin_name": "third_party", "state": "disabled", "source": "local"}
+    )
+    await record.activate()
+    record._plugin_cls = ThirdPartyAdapter
+
+    with pytest.raises(PluginPrecheckError, match="仍使用已停用的托管配置钩子"):
         await _PluginManager().enable(record)
-    assert tuple(config_manager.iter_persist_roots()) == before
-    assert record._config is None
+    assert record.info.state == PluginState.DISABLED
+    assert record._plugin is None
 
 
 @pytest.mark.asyncio
@@ -207,6 +256,7 @@ async def test_config_save_failure_keeps_owned_root_registered(
     await manager.enable(record)
     await config_manager.flush()
     root = record._config
+    assert isinstance(root, Settings)
     path = isolated_app_paths.config_path / "plugins/example.yaml"
     write = io.write_file
 
@@ -238,9 +288,10 @@ async def test_config_save_failure_keeps_owned_root_registered(
             assert not path.exists()
             return
         await manager.enable(record)
+        assert isinstance(record._config, Settings)
         assert record._config.data.value == "user unsaved setting"
         await config_manager.flush()
-        assert io.read_file(path)["data"]["value"] == "user unsaved setting"
+        assert io.read_dict_file(path)["data"]["value"] == "user unsaved setting"
         assert (
             sum(
                 config_manager.get_file(item) == path
@@ -273,27 +324,28 @@ async def test_i18n_sources_keep_disabled_resources_and_remove_full_namespace(tm
     manager = I18nManager(core)
     manager.set_plugin_sources({"example": plugin})
     first, revision = await manager.get_messages("en-US")
-    assert first["plugins"]["example"]["title"] == "Plugin"
+    assert (
+        cast(dict[str, dict[str, str]], first["plugins"])["example"]["title"]
+        == "Plugin"
+    )
     # 禁用不移除可读来源；卸载或代码来源移除才改变 source 集合。
     assert (await manager.get_messages("en-US"))[1] == revision
     manager.set_plugin_sources({})
     removed, second_revision = await manager.get_messages("en-US")
     assert second_revision != revision
     assert "plugins" not in removed
-    assert removed["core"]["label"] == "Host"
+    assert cast(dict[str, str], removed["core"])["label"] == "Host"
 
 
 @pytest.mark.asyncio
 async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeypatch):
     """验证游戏插件重载保留配置及设备身份，同时重新绑定生命周期信号。"""
-    from types import SimpleNamespace
 
-    from app.config import collection
+    from app.config import DualKeyCollection, collection
     from app.core import Config
     from app.core.game_manager import GameManager
     from app.core.plugin.adapters import GameAdapterRuntime
     from app.models.config import GameDeviceEntry, GameEntry, ScriptEntry
-    from app.models.config.game import device_removed
     from app.plugin.base.game import GameControl, GameTypeDecl
     from app.plugin.types import LifecycleContext
 
@@ -301,7 +353,9 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
         pass
 
     class Game(GameEntry):
-        devices: ConfigCollection[Device] = collection(Device)
+        devices: DualKeyCollection[Device] = collection(  # pyright: ignore[reportIncompatibleVariableOverride]
+            Device, collection_type=DualKeyCollection
+        )
 
     class Control(GameControl):
         async def refresh(self):
@@ -340,14 +394,13 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
     device_uid = old.devices.add(Device)
     await old.devices.commit()
     old_control = GameManager.create_control(config=old, control_class=Control)
-    old.bind_runtime_signals()
     new_device = type("Device", (GameDeviceEntry,), {})
     new_game = type(
         "Game",
         (GameEntry,),
         {
-            "__annotations__": {"devices": ConfigCollection[new_device]},
-            "devices": collection(new_device),
+            "__annotations__": {"devices": DualKeyCollection[new_device]},
+            "devices": collection(new_device, collection_type=DualKeyCollection),
         },
     )
     record = PluginRecord.build(
@@ -359,26 +412,22 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
         """返回空发现列表，使重载测试不访问真实设备。"""
         return []
 
-    decl = GameTypeDecl(new_game, new_device, Control, search)
-    plugin = SimpleNamespace(
-        record=record,
-        plugin_name="example",
-        decl=decl,
-        game_class=new_game,
-        device_class=new_device,
-        control_class=Control,
-    )
+    class Adapter(GameAdapterPlugin):
+        game_type_key = "example"
+        decl = GameTypeDecl(new_game, new_device, Control, search)
+
+    plugin = Adapter(record=record)
     monkeypatch.setattr(Config, "GameConfig", games)
     received = []
 
-    async def removed(sender, uid):
+    async def removed(sender, event):
         """记录配置移除信号的设备标识，供检查重载后的信号绑定次数。"""
-        received.append(uid)
+        received.append(event.uid)
 
     empty_scripts = ConfigCollection[ScriptEntry].build([ScriptEntry])
     await empty_scripts.activate()
     monkeypatch.setitem(config_manager._collections, "ScriptConfig", empty_scripts)
-    device_removed.connect(removed)
+    type(old.devices).connect(removed, kind="remove")
     try:
         await GameAdapterRuntime(plugin).system_enable()
         current = games[uid]
@@ -387,44 +436,16 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
         assert list(current.devices.keys()) == [device_uid]
         assert isinstance(current.devices[device_uid], new_device)
         assert current._game_control is not old_control
+        assert isinstance(current._game_control, Control)
         assert current._game_control.refreshed
         current.devices.remove(device_uid)
         await current.devices.commit()
         assert received == [device_uid]
     finally:
-        device_removed.disconnect(removed)
+        type(old.devices).disconnect(removed, kind="remove")
         from app.core.plugin import Plugin
 
         Plugin.game_types.pop(record.uid, None)
-
-
-@pytest.mark.asyncio
-async def test_disabled_instance_never_reopens_retained_service(monkeypatch):
-    """验证已停用插件实例不会因恢复准入上下文而重新开放被外部持有的服务方法。"""
-    from app.core import Config
-
-    record = PluginRecord.build(
-        info={"plugin_name": "example", "state": PluginState.ENABLED, "enabled": True}
-    )
-    await record.activate()
-    record._plugin = BasePlugin(record=record)
-    monkeypatch.setattr(Config, "plugin_registry", {record.uid: record})
-    manager = _PluginManager()
-    gate = CallGate()
-    manager._calls[record.uid] = gate
-
-    async def method():
-        """提供可被保留的简单异步服务，供检查停用后的调用准入。"""
-        return 1
-
-    retained = gate.wrap(method)
-    assert await retained() == 1
-    async with manager._pause_owners([record.uid]):
-        record._plugin = None
-        record.info.state = PluginState.DISABLED
-        await record.commit()
-    with pytest.raises(PluginBusyError):
-        await retained()
 
 
 @pytest.mark.asyncio

@@ -23,10 +23,10 @@ from __future__ import annotations
 
 import calendar
 from datetime import datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BeforeValidator, ConfigDict, Field, create_model
+from pydantic import Field
 
 from app.config import (
     ConfigEntry,
@@ -38,11 +38,7 @@ from app.utils import constants as _utils_constants
 
 from .base import DomainEntry
 from .shared import (
-    OkwwTaskFields,
-    default_baah_plan_key,
-    normalize_baah_plan_key,
     normalize_maaend_plan_key,
-    normalize_mss_plan_key,
     schema_model,
 )
 
@@ -215,274 +211,6 @@ class MaaEndPlanConfig(WeeklyKeyPlan):
         return normalized_data
 
 
-class BAAHPlanConfig(WeeklyKeyPlan):
-    "BAAH 计划表配置。"
-
-    def get_current_key(self) -> dict[str, list[int]]:
-        """活动关卡由 BAAH 自身配置维护，不从计划表下发。"""
-        key = super().get_current_key()
-        key.pop("Event", None)
-        return key
-
-    class ALLFields(ConfigGroup):
-        Key: schema_model.BAAHPlanKey = Field(
-            description="BAAH 计划表专项 key",
-            default_factory=lambda: schema_model.BAAHPlanKey.model_validate(
-                default_baah_plan_key()
-            ),
-        )
-
-    ALL: ALLFields = Field(default_factory=ALLFields)
-
-    class FridayFields(ConfigGroup):
-        Key: schema_model.BAAHPlanKey = Field(
-            description="BAAH 计划表专项 key",
-            default_factory=lambda: schema_model.BAAHPlanKey.model_validate(
-                default_baah_plan_key()
-            ),
-        )
-
-    Friday: FridayFields = Field(default_factory=FridayFields)
-
-    Day1: ALLFields = Field(default_factory=ALLFields)
-    Day2: ALLFields = Field(default_factory=ALLFields)
-    Day3: ALLFields = Field(default_factory=ALLFields)
-    Day4: ALLFields = Field(default_factory=ALLFields)
-    Day5: ALLFields = Field(default_factory=ALLFields)
-    Day6: ALLFields = Field(default_factory=ALLFields)
-    Day7: ALLFields = Field(default_factory=ALLFields)
-    Day8: ALLFields = Field(default_factory=ALLFields)
-    Day9: ALLFields = Field(default_factory=ALLFields)
-    Day10: ALLFields = Field(default_factory=ALLFields)
-    Day11: ALLFields = Field(default_factory=ALLFields)
-    Day12: ALLFields = Field(default_factory=ALLFields)
-    Day13: ALLFields = Field(default_factory=ALLFields)
-    Day14: ALLFields = Field(default_factory=ALLFields)
-    Day15: ALLFields = Field(default_factory=ALLFields)
-    Day16: ALLFields = Field(default_factory=ALLFields)
-    Day17: ALLFields = Field(default_factory=ALLFields)
-    Day18: ALLFields = Field(default_factory=ALLFields)
-    Day19: ALLFields = Field(default_factory=ALLFields)
-    Day20: ALLFields = Field(default_factory=ALLFields)
-    Day21: ALLFields = Field(default_factory=ALLFields)
-    Day22: ALLFields = Field(default_factory=ALLFields)
-    Day23: ALLFields = Field(default_factory=ALLFields)
-    Day24: ALLFields = Field(default_factory=ALLFields)
-    Day25: ALLFields = Field(default_factory=ALLFields)
-    Day26: ALLFields = Field(default_factory=ALLFields)
-    Day27: ALLFields = Field(default_factory=ALLFields)
-    Day28: ALLFields = Field(default_factory=ALLFields)
-    Day29: ALLFields = Field(default_factory=ALLFields)
-    Day30: ALLFields = Field(default_factory=ALLFields)
-    Day31: ALLFields = Field(default_factory=ALLFields)
-
-    class InfoFields(ConfigGroup):
-        RotateDays: Annotated[int, Field(ge=1, le=31)] = Field(
-            default=3, description="多天轮换天数"
-        )
-        Mode: Literal["ALL", "Weekly", "Rotate"] = Field(
-            description="计划表模式", default_factory=lambda: "ALL"
-        )
-
-        Name: str = Field(
-            description="计划表名称", default_factory=lambda: "新 BAAH 计划表"
-        )
-
-    Info: InfoFields = Field(default_factory=InfoFields)
-
-    class MondayFields(ConfigGroup):
-        Key: schema_model.BAAHPlanKey = Field(
-            description="BAAH 计划表专项 key",
-            default_factory=lambda: schema_model.BAAHPlanKey.model_validate(
-                default_baah_plan_key()
-            ),
-        )
-
-    Monday: MondayFields = Field(default_factory=MondayFields)
-
-    class SaturdayFields(ConfigGroup):
-        Key: schema_model.BAAHPlanKey = Field(
-            description="BAAH 计划表专项 key",
-            default_factory=lambda: schema_model.BAAHPlanKey.model_validate(
-                default_baah_plan_key()
-            ),
-        )
-
-    Saturday: SaturdayFields = Field(default_factory=SaturdayFields)
-
-    class SundayFields(ConfigGroup):
-        Key: schema_model.BAAHPlanKey = Field(
-            description="BAAH 计划表专项 key",
-            default_factory=lambda: schema_model.BAAHPlanKey.model_validate(
-                default_baah_plan_key()
-            ),
-        )
-
-    Sunday: SundayFields = Field(default_factory=SundayFields)
-
-    class ThursdayFields(ConfigGroup):
-        Key: schema_model.BAAHPlanKey = Field(
-            description="BAAH 计划表专项 key",
-            default_factory=lambda: schema_model.BAAHPlanKey.model_validate(
-                default_baah_plan_key()
-            ),
-        )
-
-    Thursday: ThursdayFields = Field(default_factory=ThursdayFields)
-
-    class TuesdayFields(ConfigGroup):
-        Key: schema_model.BAAHPlanKey = Field(
-            description="BAAH 计划表专项 key",
-            default_factory=lambda: schema_model.BAAHPlanKey.model_validate(
-                default_baah_plan_key()
-            ),
-        )
-
-    Tuesday: TuesdayFields = Field(default_factory=TuesdayFields)
-
-    class WednesdayFields(ConfigGroup):
-        Key: schema_model.BAAHPlanKey = Field(
-            description="BAAH 计划表专项 key",
-            default_factory=lambda: schema_model.BAAHPlanKey.model_validate(
-                default_baah_plan_key()
-            ),
-        )
-
-    Wednesday: WednesdayFields = Field(default_factory=WednesdayFields)
-
-    @classmethod
-    def normalize_payload(cls, data):
-        normalized_data = super().normalize_payload(data)
-        for group in ["ALL", *calendar.day_name, *(f"Day{i}" for i in range(1, 32))]:
-            group_data = normalized_data.get(group)
-            if isinstance(group_data, dict) and group_data:
-                normalized_data[group] = {"Key": normalize_baah_plan_key(group_data)}
-        return normalized_data
-
-
-class MSSPlanConfig(WeeklyKeyPlan):
-    "MSS 计划表配置：每个日期槽位存一套悬赏试炼配置。"
-
-    class ALLFields(ConfigGroup):
-        Key: schema_model.MSSPlanKey = Field(
-            description="MSS 计划表专项 key",
-            default_factory=schema_model.MSSPlanKey,
-        )
-
-    ALL: ALLFields = Field(default_factory=ALLFields)
-
-    class FridayFields(ConfigGroup):
-        Key: schema_model.MSSPlanKey = Field(
-            description="MSS 计划表专项 key",
-            default_factory=schema_model.MSSPlanKey,
-        )
-
-    Friday: FridayFields = Field(default_factory=FridayFields)
-
-    Day1: ALLFields = Field(default_factory=ALLFields)
-    Day2: ALLFields = Field(default_factory=ALLFields)
-    Day3: ALLFields = Field(default_factory=ALLFields)
-    Day4: ALLFields = Field(default_factory=ALLFields)
-    Day5: ALLFields = Field(default_factory=ALLFields)
-    Day6: ALLFields = Field(default_factory=ALLFields)
-    Day7: ALLFields = Field(default_factory=ALLFields)
-    Day8: ALLFields = Field(default_factory=ALLFields)
-    Day9: ALLFields = Field(default_factory=ALLFields)
-    Day10: ALLFields = Field(default_factory=ALLFields)
-    Day11: ALLFields = Field(default_factory=ALLFields)
-    Day12: ALLFields = Field(default_factory=ALLFields)
-    Day13: ALLFields = Field(default_factory=ALLFields)
-    Day14: ALLFields = Field(default_factory=ALLFields)
-    Day15: ALLFields = Field(default_factory=ALLFields)
-    Day16: ALLFields = Field(default_factory=ALLFields)
-    Day17: ALLFields = Field(default_factory=ALLFields)
-    Day18: ALLFields = Field(default_factory=ALLFields)
-    Day19: ALLFields = Field(default_factory=ALLFields)
-    Day20: ALLFields = Field(default_factory=ALLFields)
-    Day21: ALLFields = Field(default_factory=ALLFields)
-    Day22: ALLFields = Field(default_factory=ALLFields)
-    Day23: ALLFields = Field(default_factory=ALLFields)
-    Day24: ALLFields = Field(default_factory=ALLFields)
-    Day25: ALLFields = Field(default_factory=ALLFields)
-    Day26: ALLFields = Field(default_factory=ALLFields)
-    Day27: ALLFields = Field(default_factory=ALLFields)
-    Day28: ALLFields = Field(default_factory=ALLFields)
-    Day29: ALLFields = Field(default_factory=ALLFields)
-    Day30: ALLFields = Field(default_factory=ALLFields)
-    Day31: ALLFields = Field(default_factory=ALLFields)
-
-    class InfoFields(ConfigGroup):
-        RotateDays: Annotated[int, Field(ge=1, le=31)] = Field(
-            default=7, description="多天轮换天数"
-        )
-        Mode: Literal["ALL", "Weekly", "Rotate"] = Field(
-            description="计划表模式", default_factory=lambda: "ALL"
-        )
-
-        Name: str = Field(
-            description="计划表名称", default_factory=lambda: "新 MSS 计划表"
-        )
-
-    Info: InfoFields = Field(default_factory=InfoFields)
-
-    class MondayFields(ConfigGroup):
-        Key: schema_model.MSSPlanKey = Field(
-            description="MSS 计划表专项 key",
-            default_factory=schema_model.MSSPlanKey,
-        )
-
-    Monday: MondayFields = Field(default_factory=MondayFields)
-
-    class SaturdayFields(ConfigGroup):
-        Key: schema_model.MSSPlanKey = Field(
-            description="MSS 计划表专项 key",
-            default_factory=schema_model.MSSPlanKey,
-        )
-
-    Saturday: SaturdayFields = Field(default_factory=SaturdayFields)
-
-    class SundayFields(ConfigGroup):
-        Key: schema_model.MSSPlanKey = Field(
-            description="MSS 计划表专项 key",
-            default_factory=schema_model.MSSPlanKey,
-        )
-
-    Sunday: SundayFields = Field(default_factory=SundayFields)
-
-    class ThursdayFields(ConfigGroup):
-        Key: schema_model.MSSPlanKey = Field(
-            description="MSS 计划表专项 key",
-            default_factory=schema_model.MSSPlanKey,
-        )
-
-    Thursday: ThursdayFields = Field(default_factory=ThursdayFields)
-
-    class TuesdayFields(ConfigGroup):
-        Key: schema_model.MSSPlanKey = Field(
-            description="MSS 计划表专项 key",
-            default_factory=schema_model.MSSPlanKey,
-        )
-
-    Tuesday: TuesdayFields = Field(default_factory=TuesdayFields)
-
-    class WednesdayFields(ConfigGroup):
-        Key: schema_model.MSSPlanKey = Field(
-            description="MSS 计划表专项 key",
-            default_factory=schema_model.MSSPlanKey,
-        )
-
-    Wednesday: WednesdayFields = Field(default_factory=WednesdayFields)
-
-    @classmethod
-    def normalize_payload(cls, data):
-        normalized_data = super().normalize_payload(data)
-        for group in ["ALL", *calendar.day_name, *(f"Day{i}" for i in range(1, 32))]:
-            group_data = normalized_data.get(group)
-            if isinstance(group_data, dict):
-                normalized_data[group] = {"Key": normalize_mss_plan_key(group_data)}
-        return normalized_data
-
-
 class UniversalPlanConfig(PlanDaysConfig):
     """通用脚本完整原生配置的按日轮换。"""
 
@@ -575,114 +303,8 @@ class OkNtePlanConfig(WeeklyKeyPlan):
     Info: InfoFields = Field(default_factory=InfoFields)
 
 
-type OkwwPlanPanelFile = Literal[
-    "DailyTask.json",
-    "FarmEchoTask.json",
-    "NightmareNestTask.json",
-    "AutoCombatTask.json",
-    "Character Config.json",
-    "Monthly Card Config.json",
-]
-
-
-# 日常字段只声明一次；计划中的空值表示继承，不把默认值当作当天覆写。
-OkwwPlanKey = create_model(
-    "OkwwPlanKey",
-    __config__=ConfigDict(extra="forbid"),
-    Configs=(
-        dict[OkwwPlanPanelFile, dict[str, Any]],
-        Field(default_factory=dict, description="原生任务配置覆写"),
-    ),
-    **{
-        name: (
-            Annotated[field.annotation | None, *metadata]
-            if (
-                metadata := [
-                    item
-                    for item in field.metadata
-                    if not isinstance(item, BeforeValidator)
-                ]
-            )
-            else field.annotation | None,
-            Field(default=None, description=field.description),
-        )
-        for name, field in OkwwTaskFields.model_fields.items()
-    },
-)
-
-
-class OkwwPlanConfig(WeeklyKeyPlan):
-    """按北京时间 04:00 切日，叠加当日任务设置。"""
-
-    class DayFields(ConfigGroup):
-        Key: OkwwPlanKey = Field(
-            default_factory=lambda: OkwwPlanKey(
-                WhichToFarm="Tacet Suppression",
-                WhichTacetSuppressionToFarm=1,
-                WhichForgeryChallengeToFarm=1,
-                MaterialSelection="Shell Credit",
-            ),
-            description="体力计划参数",
-        )
-
-    ALL: DayFields = Field(default_factory=DayFields)
-    Monday: DayFields = Field(default_factory=DayFields)
-    Tuesday: DayFields = Field(default_factory=DayFields)
-    Wednesday: DayFields = Field(default_factory=DayFields)
-    Thursday: DayFields = Field(default_factory=DayFields)
-    Friday: DayFields = Field(default_factory=DayFields)
-    Saturday: DayFields = Field(default_factory=DayFields)
-    Sunday: DayFields = Field(default_factory=DayFields)
-    Day1: DayFields = Field(default_factory=DayFields)
-    Day2: DayFields = Field(default_factory=DayFields)
-    Day3: DayFields = Field(default_factory=DayFields)
-    Day4: DayFields = Field(default_factory=DayFields)
-    Day5: DayFields = Field(default_factory=DayFields)
-    Day6: DayFields = Field(default_factory=DayFields)
-    Day7: DayFields = Field(default_factory=DayFields)
-    Day8: DayFields = Field(default_factory=DayFields)
-    Day9: DayFields = Field(default_factory=DayFields)
-    Day10: DayFields = Field(default_factory=DayFields)
-    Day11: DayFields = Field(default_factory=DayFields)
-    Day12: DayFields = Field(default_factory=DayFields)
-    Day13: DayFields = Field(default_factory=DayFields)
-    Day14: DayFields = Field(default_factory=DayFields)
-    Day15: DayFields = Field(default_factory=DayFields)
-    Day16: DayFields = Field(default_factory=DayFields)
-    Day17: DayFields = Field(default_factory=DayFields)
-    Day18: DayFields = Field(default_factory=DayFields)
-    Day19: DayFields = Field(default_factory=DayFields)
-    Day20: DayFields = Field(default_factory=DayFields)
-    Day21: DayFields = Field(default_factory=DayFields)
-    Day22: DayFields = Field(default_factory=DayFields)
-    Day23: DayFields = Field(default_factory=DayFields)
-    Day24: DayFields = Field(default_factory=DayFields)
-    Day25: DayFields = Field(default_factory=DayFields)
-    Day26: DayFields = Field(default_factory=DayFields)
-    Day27: DayFields = Field(default_factory=DayFields)
-    Day28: DayFields = Field(default_factory=DayFields)
-    Day29: DayFields = Field(default_factory=DayFields)
-    Day30: DayFields = Field(default_factory=DayFields)
-    Day31: DayFields = Field(default_factory=DayFields)
-
-    class InfoFields(ConfigGroup):
-        Name: str = Field(default="新 Okww 计划表", description="计划表名称")
-        Mode: Literal["ALL", "Weekly", "Rotate"] = Field(
-            default="Weekly", description="计划模式"
-        )
-        RotateDays: int = Field(default=7, ge=1, le=31, description="轮换天数")
-
-    Info: InfoFields = Field(default_factory=InfoFields)
-
-
 type PlanConfigType = (
-    PlanEntry
-    | MaaEndPlanConfig
-    | BAAHPlanConfig
-    | MSSPlanConfig
-    | UniversalPlanConfig
-    | OkNtePlanConfig
-    | OkwwPlanConfig
+    PlanEntry | MaaEndPlanConfig | UniversalPlanConfig | OkNtePlanConfig
 )
 
 
@@ -690,10 +312,7 @@ __all__ = [
     "PlanEntry",
     "PlanConfigType",
     "OkNtePlanConfig",
-    "OkwwPlanConfig",
     "UniversalPlanConfig",
     "WeeklyKeyPlan",
     "MaaEndPlanConfig",
-    "BAAHPlanConfig",
-    "MSSPlanConfig",
 ]

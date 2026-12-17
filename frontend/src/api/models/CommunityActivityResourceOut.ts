@@ -23,4 +23,3 @@ export type CommunityActivityResourceOut = {
      */
     status: string;
 };
-

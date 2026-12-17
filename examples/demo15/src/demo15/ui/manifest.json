@@ -1,0 +1,11 @@
+{
+  "manifestVersion": 1,
+  "pages": {
+    "plan": {
+      "web": { "entry": "plan.js", "panelApi": 2, "styles": ["plan.css"] }
+    }
+  },
+  "bindings": [
+    { "surface": "plan", "planType": "Demo15PlanConfig", "page": "plan" }
+  ]
+}

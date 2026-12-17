@@ -5,8 +5,9 @@ import { message } from 'ant-design-vue'
 import type { QueueConfig_Info, QueueUpdateIn } from '@/api'
 import { PowerSignal } from '@/api'
 import { queueApi } from '@/composables/useQueueApi'
+import { restartSelfUnavailable } from '@/utils/hostTime'
 import SettingToggleButton from '@/components/SettingToggleButton.vue'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 
 const props = defineProps<{
   queueId: string
@@ -22,19 +23,23 @@ const cyclic = ref(false)
 const after = ref(PowerSignal.NO_ACTION)
 const delay = ref<number | null>(1)
 const saving = ref(false)
-
 // 完成后操作选项。label 随语言变，必须是 computed
-const afterOptions = computed(() => [
-  { label: t('core.queue.action.NoAction'), value: PowerSignal.NO_ACTION },
-  { label: t('core.queue.action.Shutdown'), value: PowerSignal.SHUTDOWN },
-  { label: t('core.queue.action.ShutdownForce'), value: PowerSignal.SHUTDOWN_FORCE },
-  { label: t('core.queue.action.Reboot'), value: PowerSignal.REBOOT },
-  { label: t('core.queue.action.Hibernate'), value: PowerSignal.HIBERNATE },
-  { label: t('core.queue.action.Sleep'), value: PowerSignal.SLEEP },
-  { label: t('core.queue.action.KillSelf'), value: PowerSignal.KILL_SELF },
-  { label: t('core.queue.action.RestartSelf'), value: PowerSignal.RESTART_SELF },
-  { label: t('core.queue.action.Logoff'), value: PowerSignal.LOGOFF },
-])
+const afterOptions = computed(() =>
+  [
+    { label: t('core.queue.action.NoAction'), value: PowerSignal.NO_ACTION },
+    { label: t('core.queue.action.Shutdown'), value: PowerSignal.SHUTDOWN },
+    { label: t('core.queue.action.ShutdownForce'), value: PowerSignal.SHUTDOWN_FORCE },
+    { label: t('core.queue.action.Reboot'), value: PowerSignal.REBOOT },
+    { label: t('core.queue.action.Hibernate'), value: PowerSignal.HIBERNATE },
+    { label: t('core.queue.action.Sleep'), value: PowerSignal.SLEEP },
+    { label: t('core.queue.action.KillSelf'), value: PowerSignal.KILL_SELF },
+    { label: t('core.queue.action.RestartSelf'), value: PowerSignal.RESTART_SELF },
+    { label: t('core.queue.action.Logoff'), value: PowerSignal.LOGOFF },
+  ].map(option => ({
+    ...option,
+    disabled: option.value === PowerSignal.RESTART_SELF && restartSelfUnavailable(),
+  }))
+)
 
 watch(
   () => props.info,
@@ -72,7 +77,7 @@ function saveDelay() {
 <template>
   <a-form layout="vertical" class="queue-trigger-settings" :disabled="saving">
     <a-row :gutter="[24, 0]">
-      <a-col :xs="24" :sm="8" :xl="5">
+      <a-col :xs="24" :sm="8">
         <a-form-item :label="t('core.queue.runOnStart')">
           <a-select
             v-model:value="startup"
@@ -85,7 +90,7 @@ function saveDelay() {
           </a-select>
         </a-form-item>
       </a-col>
-      <a-col :xs="24" :sm="8" :xl="5">
+      <a-col :xs="24" :sm="8">
         <a-form-item :label="t('core.queue.scheduled')">
           <SettingToggleButton
             v-model="timed"
@@ -95,7 +100,7 @@ function saveDelay() {
           />
         </a-form-item>
       </a-col>
-      <a-col :xs="24" :sm="8" :xl="5">
+      <a-col :xs="24" :sm="8">
         <a-form-item :label="t('core.queue.triggers.cycleEnabled')">
           <SettingToggleButton
             v-model="cyclic"
@@ -105,17 +110,12 @@ function saveDelay() {
           />
         </a-form-item>
       </a-col>
-      <!-- 两项始终共用原来的 9 列；隐藏延迟时由完成后操作占满。 -->
-      <a-col :xs="24" :sm="24" :xl="9" class="after-action-group">
+      <a-col :xs="24" :sm="12" class="after-action-group">
         <a-row :gutter="[16, 0]">
           <a-col :span="after === PowerSignal.NO_ACTION ? 24 : 14">
             <a-form-item>
               <template #label>
-                <FieldLabelWithHint
-                  variant="form"
-                  :text="t('core.queue.afterDone')"
-                  :hint="t('core.queue.afterDoneTip')"
-                />
+                <FieldLabelWithHint variant="form" :text="t('core.queue.afterDone')" />
               </template>
               <a-select
                 v-model:value="after"

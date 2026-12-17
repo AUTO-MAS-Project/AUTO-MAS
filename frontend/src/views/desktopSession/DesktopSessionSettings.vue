@@ -1,145 +1,381 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { PowerSignal } from '@/api'
+import { BlockOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { fetchTaskTargets, type TaskTarget } from '@/composables/useTaskOptions'
+import type { GlobalConfig } from '@/api'
+import SectionCard from '@/components/ui/SectionCard.vue'
+import SettingRow from '@/components/ui/SettingRow.vue'
+import { openConfirm } from '@/composables/useConfirm'
 import { getConfig, saveConfig } from '@/utils/config'
-import {
-  MAX_DESKTOP_SESSION_TARGETS,
-  type DesktopSessionRequest,
-} from '../../../electron/services/desktopSessionProtocol'
+import type { SettingGroupChangeHandler } from '@/views/setting/settingTypes'
+import { useDesktopSessionTargets } from './useDesktopSessionTargets'
+import type { DesktopSessionRequest } from '../../../electron/services/desktopSessionProtocol'
+
+// 本次临时启动忽略托管默认和队列项覆盖。
+const props = defineProps<{
+  active: boolean
+  settings: GlobalConfig
+  handleSettingGroupChange: SettingGroupChangeHandler
+}>()
 
 const { t } = useI18n()
-const selected = ref<string[]>([])
-const targets = ref<TaskTarget[]>([])
-const options = computed(() => {
-  const atLimit = selected.value.length >= MAX_DESKTOP_SESSION_TARGETS
-  const selection = new Set(selected.value)
-  return targets.value.map(target => {
-    const hasPowerAction = Boolean(
-      target.afterAccomplish && target.afterAccomplish !== PowerSignal.NO_ACTION
-    )
-    const label = `${t(`core.scheduler.scope.${target.kind}`)} · ${target.name}`
-    return {
-      value: target.value,
-      disabled: (hasPowerAction || atLimit) && !selection.has(target.value),
-      label: hasPowerAction ? `${label} · ${t('bootstrap.desktopSession.powerAction')}` : label,
-    }
-  })
-})
-const loading = ref(false)
-const starting = ref(false)
-const mode = ref<DesktopSessionRequest['mode']>('proxy')
-const resolution = ref<DesktopSessionRequest['resolution']>('1080p')
+const text = (key: string) => t(`bootstrap.desktopSession.${key}`)
+
 const supported = ref<boolean>()
+const starting = ref<string | null>(null)
+const minimizeToTray = ref(false)
+const savingTrayPreference = ref(false)
+const resolution = ref<DesktopSessionRequest['resolution']>('1080p')
 
-async function loadQueues() {
-  loading.value = true
+const {
+  loading: loadingTargets,
+  adding,
+  atLimit,
+  candidates,
+  rows: targetRows,
+  launchIds,
+  load: loadTargets,
+  add: addTarget,
+  remove: removeTarget,
+} = useDesktopSessionTargets({
+  settings: () => props.settings,
+  save: props.handleSettingGroupChange,
+  onLoadFailed: () => message.error(text('loadTasksFailed')),
+})
+
+const addOptions = computed(() =>
+  candidates.value.map(target => ({
+    value: target.value,
+    label: text(target.kind === 'queue' ? 'queueLabel' : 'scriptLabel') + ' · ' + target.name,
+  }))
+)
+
+const rows = computed(() =>
+  targetRows.value.map(row => ({
+    ...row,
+    kindLabel: row.kind ? text(row.kind === 'queue' ? 'queueLabel' : 'scriptLabel') : undefined,
+    // 标签里是短语，不带句末标点（词表里这几句同时用在完整的提示句里）
+    issueText: row.issue ? text(row.issue).replace(/[。.]$/, '') : undefined,
+  }))
+)
+
+const desktop = computed(() => props.settings.DesktopSession)
+const policy = computed(() => desktop.value?.IdleClosePolicy ?? 'logoff')
+function saveDesktop(patch: NonNullable<GlobalConfig['DesktopSession']>) {
+  return props.handleSettingGroupChange('DesktopSession', patch)
+}
+const confirmingPolicy = ref(false)
+async function changePolicy(value: unknown) {
+  if (value !== 'keep' && value !== 'disconnect' && value !== 'logoff') return
+  if (value === policy.value || confirmingPolicy.value) return
+  if (policy.value === 'logoff') {
+    confirmingPolicy.value = true
+    try {
+      const confirmed = await openConfirm({
+        tone: 'warning',
+        title: text('idleConfirmTitle'),
+        description: text('idleWarning'),
+        okText: text('idleConfirmContinue'),
+        cancelText: text('cancel'),
+      })
+      if (!confirmed) return
+    } finally {
+      confirmingPolicy.value = false
+    }
+  }
+  void saveDesktop({ IdleClosePolicy: value })
+}
+
+const loggingOut = ref(false)
+async function logout() {
+  if (loggingOut.value) return
+  loggingOut.value = true
   try {
-    targets.value = await fetchTaskTargets()
-    selected.value = selected.value.filter(id => options.value.some(item => item.value === id))
+    const outcome = await window.electronAPI.desktopSessionLogout?.()
+    if (outcome === 'idle') message.info(text('idle'))
   } catch {
-    message.error(t('bootstrap.desktopSession.loadTasksFailed'))
+    message.error(text('closeFailed'))
   } finally {
-    loading.value = false
+    loggingOut.value = false
   }
 }
-
-function saveSelection(ids: string[]) {
-  selected.value = ids
-  // saveConfig 内部已按提交顺序串行落盘，这里不必再排一次队。
-  void saveConfig({ desktopSessionQueueIds: ids }).catch(() => {
-    message.error(t('bootstrap.desktopSession.saveFailed'))
-  })
-}
-
-async function open() {
+async function open(queueIds: string[], key: string) {
   const launch = window.electronAPI?.desktopSessionOpen
-  if (!launch) return
-  starting.value = true
+  if (!launch || supported.value !== true) return
+  starting.value = key
   try {
-    await launch({ queueIds: [...selected.value], mode: mode.value, resolution: resolution.value })
+    await launch({
+      queueIds: [...queueIds],
+      resolution: resolution.value,
+    })
   } catch {
-    message.error(t('bootstrap.desktopSession.openFailed'))
+    message.error(text('openFailed'))
   } finally {
-    starting.value = false
+    starting.value = null
   }
+}
+
+async function changeMinimizeToTray(value: boolean) {
+  savingTrayPreference.value = true
+  try {
+    await saveConfig({ desktopSessionMinimizeToTray: value })
+    minimizeToTray.value = value
+  } catch {
+    message.error(text('trayPreferenceSaveFailed'))
+  } finally {
+    savingTrayPreference.value = false
+  }
+}
+
+const clearingCredentials = ref(false)
+async function clearCredentials() {
+  clearingCredentials.value = true
+  try {
+    const result = await window.electronAPI?.desktopSessionClearCredentials?.()
+    if (!result || result.code) throw new Error()
+    if (result.cleared) message.success(text('credentialsCleared'))
+    else message.info(text('credentialsEmpty'))
+  } catch {
+    message.error(text('clearCredentialsFailed'))
+  } finally {
+    clearingCredentials.value = false
+  }
+}
+
+function changeResolution(value: unknown) {
+  if (value !== '1080p' && value !== '1440p' && value !== 'primary') return
+  resolution.value = value
+  void saveConfig({ desktopSessionResolution: value }).catch(() => undefined)
 }
 
 onMounted(async () => {
-  if (!(await window.electronAPI?.desktopSessionSupported?.())) {
-    supported.value = false
-    return
+  void loadTargets()
+  try {
+    const config = await getConfig()
+    minimizeToTray.value = config.desktopSessionMinimizeToTray === true
+    if (
+      config.desktopSessionResolution === 'primary' ||
+      config.desktopSessionResolution === '1440p'
+    )
+      resolution.value = config.desktopSessionResolution
+  } catch {
+    // 读不到偏好时用默认参数。
   }
   try {
-    const saved = (await getConfig()).desktopSessionQueueIds
-    if (Array.isArray(saved)) selected.value = saved.filter(id => typeof id === 'string')
+    supported.value = (await window.electronAPI?.desktopSessionSupported?.()) === true
   } catch {
-    message.warning(t('bootstrap.desktopSession.loadSelectionFailed'))
+    supported.value = false
+    message.error(text('loadTasksFailed'))
   }
-  await loadQueues()
-  supported.value = true
 })
 </script>
 
 <template>
-  <a-card :title="t('bootstrap.desktopSession.title')" class="settings-card">
-    <a-flex vertical gap="middle">
-      <a-alert type="warning" show-icon :message="t('bootstrap.desktopSession.experimental')" />
-      <a-alert
-        v-if="supported === false"
-        type="info"
-        :message="t('bootstrap.desktopSession.unsupported')"
+  <SectionCard :title="text('title')" :icon="BlockOutlined">
+    <a-alert type="warning" show-icon class="card-alert" :message="text('experimental')" />
+    <a-alert
+      v-if="supported === false"
+      type="info"
+      show-icon
+      class="card-alert"
+      :message="text('unsupported')"
+    />
+
+    <SettingRow :label="text('resolution')">
+      <a-select
+        :value="resolution"
+        class="row-select"
+        :aria-label="text('resolution')"
+        :options="[
+          { value: '1080p', label: '1920 × 1080' },
+          { value: '1440p', label: '2560 × 1440' },
+          { value: 'primary', label: text('primaryResolution') },
+        ]"
+        @change="changeResolution"
       />
-      <template v-else-if="supported">
+    </SettingRow>
+
+    <SettingRow :label="text('minimizeToTray')">
+      <a-switch
+        :checked="minimizeToTray"
+        :aria-label="text('minimizeToTray')"
+        :loading="savingTrayPreference"
+        @change="changeMinimizeToTray"
+      />
+    </SettingRow>
+
+    <SettingRow stacked>
+      <div class="targets">
         <a-select
-          :value="selected"
-          :options="options"
-          :loading="loading"
-          :disabled="starting"
-          mode="multiple"
+          :value="null"
+          show-search
+          class="add-select"
           option-filter-prop="label"
-          :placeholder="t('bootstrap.desktopSession.selectTasks')"
-          @dropdown-visible-change="(visible: boolean) => visible && !loading && loadQueues()"
-          @change="saveSelection"
+          :options="addOptions"
+          :loading="loadingTargets || adding"
+          :disabled="atLimit || adding"
+          :placeholder="text('selectTasks')"
+          :aria-label="text('selectTasks')"
+          @dropdown-visible-change="
+            (visible: boolean) => visible && !loadingTargets && loadTargets()
+          "
+          @select="addTarget"
         />
-        <a-space wrap>
-          <a-select
-            v-model:value="resolution"
-            :aria-label="t('bootstrap.desktopSession.resolution')"
-            :options="[
-              { value: '1080p', label: '1920 × 1080' },
-              { value: 'primary', label: t('bootstrap.desktopSession.primaryResolution') },
-            ]"
-          />
-          <a-select
-            v-model:value="mode"
-            :aria-label="t('bootstrap.desktopSession.minimizeMode')"
-            :options="[
-              { value: 'proxy', label: t('bootstrap.desktopSession.proxy') },
-              { value: 'native', label: t('bootstrap.desktopSession.native') },
-            ]"
-          />
-        </a-space>
-        <a-flex justify="space-between" align="center" gap="middle">
-          <a-typography-text type="secondary">{{
-            t('bootstrap.desktopSession.emptySelection')
-          }}</a-typography-text>
-          <a-button
-            type="primary"
-            :loading="starting"
-            :disabled="loading || selected.length > MAX_DESKTOP_SESSION_TARGETS"
-            @click="open"
-          >
-            {{
-              selected.length
-                ? t('bootstrap.desktopSession.openWithTasks')
-                : t('bootstrap.desktopSession.open')
-            }}
-          </a-button>
-        </a-flex>
-      </template>
-    </a-flex>
-  </a-card>
+        <a-list v-if="rows.length" size="small" bordered :data-source="rows" class="target-list">
+          <template #renderItem="{ item }">
+            <a-list-item>
+              <template #actions>
+                <a-button
+                  type="link"
+                  size="small"
+                  :disabled="supported !== true || !item.launchable"
+                  :loading="starting === item.id"
+                  @click="open([item.id], item.id)"
+                >
+                  {{ text('start') }}
+                </a-button>
+                <a-button
+                  type="link"
+                  size="small"
+                  danger
+                  :disabled="adding"
+                  @click="removeTarget(item.id)"
+                >
+                  {{ text('removeTarget') }}
+                </a-button>
+              </template>
+              <div class="target-main">
+                <span class="target-name">
+                  <a-tag v-if="item.kindLabel" class="target-kind">{{ item.kindLabel }}</a-tag>
+                  <!-- 查不到名字时（已删除，或名单还没读回）不把 uid 当名字显示 -->
+                  <span v-if="item.name !== item.id" class="target-label" :title="item.name">{{
+                    item.name
+                  }}</span>
+                </span>
+                <a-tag v-if="item.issueText" color="warning" class="target-issue">
+                  {{ item.issueText }}
+                </a-tag>
+              </div>
+            </a-list-item>
+          </template>
+        </a-list>
+      </div>
+    </SettingRow>
+
+    <SettingRow :label="text('idlePolicy')">
+      <a-select
+        class="row-select"
+        :value="policy"
+        :aria-label="text('idlePolicy')"
+        :options="
+          ['logoff', 'disconnect', 'keep'].map(value => ({ value, label: text('idle_' + value) }))
+        "
+        @change="changePolicy"
+      />
+    </SettingRow>
+    <a-alert v-if="policy !== 'logoff'" type="warning" show-icon :message="text('idleWarning')" />
+
+    <template #footer>
+      <div class="footer-actions">
+        <a-button
+          :disabled="supported !== true"
+          :loading="clearingCredentials"
+          @click="clearCredentials"
+          >{{ text('clearCredentials') }}</a-button
+        >
+        <a-button
+          danger
+          :disabled="supported !== true || starting !== null || loggingOut"
+          :loading="loggingOut"
+          @click="logout"
+          >{{ text('closeLogoff') }}</a-button
+        >
+        <a-button
+          :disabled="supported !== true || starting !== null"
+          :loading="starting === 'open'"
+          @click="open([], 'open')"
+        >
+          {{ text('open') }}
+        </a-button>
+        <a-button
+          type="primary"
+          :disabled="supported !== true || starting !== null || !launchIds.length"
+          :loading="starting === 'all'"
+          @click="open(launchIds, 'all')"
+        >
+          {{ text('openWithTasks') }}
+        </a-button>
+      </div>
+    </template>
+  </SectionCard>
 </template>
+
+<style scoped>
+.card-alert {
+  margin-bottom: 8px;
+}
+
+.row-select,
+.add-select,
+.targets {
+  width: 100%;
+}
+
+.targets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.target-list :deep(.ant-list-item) {
+  gap: 8px;
+}
+
+.target-list :deep(.ant-list-item-action) {
+  flex: 0 0 auto;
+  margin-inline-start: 0;
+}
+
+.target-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.target-name {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.target-kind {
+  flex: 0 0 auto;
+}
+
+.target-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.target-issue {
+  max-width: 100%;
+  margin-inline-end: 0;
+  white-space: normal;
+}
+
+.footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+</style>

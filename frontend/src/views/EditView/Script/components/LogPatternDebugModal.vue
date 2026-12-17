@@ -2,6 +2,8 @@
 import { useI18n } from 'vue-i18n'
 import { BugOutlined, FileTextOutlined } from '@ant-design/icons-vue'
 import { computed, reactive, watch } from 'vue'
+import { AppModal } from '@/components/ui'
+import { isRemoteWeb } from '@/utils/environment'
 import { useLogPatternDebug } from '../composables/useLogPatternDebug'
 import type { PushLogPattern } from '../composables/usePushLogPatterns'
 
@@ -55,22 +57,16 @@ const configPreview = computed(() => {
 </script>
 
 <template>
-  <a-modal
+  <AppModal
     :open="open"
     :title="title"
-    width="900px"
-    :footer="null"
+    :icon="BugOutlined"
+    :width="900"
+    footer="none"
+    scroll="none"
     :body-style="{ height: '60vh', minHeight: 0, overflow: 'hidden' }"
-    :destroy-on-close="true"
     @update:open="(v: boolean) => emit('update:open', v)"
   >
-    <template #title>
-      <span class="modal-title">
-        <BugOutlined />
-        {{ title }}
-      </span>
-    </template>
-
     <div class="debug-body">
       <!-- 左侧：输入 -->
       <div class="debug-input-pane">
@@ -90,7 +86,11 @@ const configPreview = computed(() => {
               style="width: 80px"
             />
             <span class="debug-toolbar-hint">{{ t('core.edit.lines') }}</span>
+            <a-typography-text v-if="isRemoteWeb" type="secondary">
+              {{ t('bootstrap.comp.remoteDesktopOnly') }}
+            </a-typography-text>
             <a-button
+              v-else
               type="primary"
               size="small"
               :loading="debug.loadingLog"
@@ -184,16 +184,10 @@ const configPreview = computed(() => {
         />
       </div>
     </div>
-  </a-modal>
+  </AppModal>
 </template>
 
 <style scoped>
-.modal-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .debug-body {
   display: flex;
   gap: 16px;

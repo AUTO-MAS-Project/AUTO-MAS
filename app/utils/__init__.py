@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from .common import expression as expression
     from .common import fluxdown_cli as fluxdown_cli
     from .common import game_apk as game_apk
+    from .common import game_resolution as game_resolution
     from .common import game_update as game_update
     from .common import hpatchz as hpatchz
     from .common import i18n as i18n
@@ -128,14 +129,6 @@ if TYPE_CHECKING:
     from .common.constants import PLAN_CONSUMER_VALUES as PLAN_CONSUMER_VALUES
     from .common.constants import RESERVED_NAMES as RESERVED_NAMES
     from .common.constants import SKLAND_SM_CONFIG as SKLAND_SM_CONFIG
-    from .common.constants import (
-        STARRAIL_CN_UPDATE_LINK_URL as STARRAIL_CN_UPDATE_LINK_URL,
-    )
-    from .common.constants import STARRAIL_PACKAGE_NAME as STARRAIL_PACKAGE_NAME
-    from .common.constants import STARRAIL_STAGE_BOOK as STARRAIL_STAGE_BOOK
-    from .common.constants import (
-        STARRAIL_UPDATE_LINK_SERVER as STARRAIL_UPDATE_LINK_SERVER,
-    )
     from .common.constants import TASK_MODE_ZH as TASK_MODE_ZH
     from .common.constants import TIME_FIELDS as TIME_FIELDS
     from .common.constants import TYPE_BOOK as TYPE_BOOK
@@ -151,6 +144,9 @@ if TYPE_CHECKING:
     from .common.process.manager import ProcessManager as ProcessManager
     from .common.process.manager import is_process_alive as is_process_alive
     from .common.process.manager import is_process_running as is_process_running
+    from .common.process.manager import (
+        wait_process_window_ready as wait_process_window_ready,
+    )
     from .common.process.runner import ProcessResult as ProcessResult
     from .common.process.runner import ProcessRunner as ProcessRunner
     from .common.security import dpapi_decrypt as dpapi_decrypt
@@ -206,6 +202,10 @@ _LAZY_EXPORTS = {
     "ProcessResult": (".common.process.runner", "ProcessResult"),
     "is_process_running": (".common.process.manager", "is_process_running"),
     "is_process_alive": (".common.process.manager", "is_process_alive"),
+    "wait_process_window_ready": (
+        ".common.process.manager",
+        "wait_process_window_ready",
+    ),
     "RegexMatcher": (".common.log.patterns", "RegexMatcher"),
     "MultiLineAggregator": (".common.log.patterns", "MultiLineAggregator"),
     "compile_regex": (".common.log.patterns", "compile_regex"),
@@ -274,10 +274,6 @@ _LAZY_EXPORTS = {
     ),
     "MAAEND_SANITY_TASK_FIELDS": (".common.constants", "MAAEND_SANITY_TASK_FIELDS"),
     "ENDFIELD_SERVER_PRESETS": (".common.constants", "ENDFIELD_SERVER_PRESETS"),
-    "STARRAIL_PACKAGE_NAME": (".common.constants", "STARRAIL_PACKAGE_NAME"),
-    "STARRAIL_CN_UPDATE_LINK_URL": (".common.constants", "STARRAIL_CN_UPDATE_LINK_URL"),
-    "STARRAIL_UPDATE_LINK_SERVER": (".common.constants", "STARRAIL_UPDATE_LINK_SERVER"),
-    "STARRAIL_STAGE_BOOK": (".common.constants", "STARRAIL_STAGE_BOOK"),
     "TIME_FIELDS": (".common.constants", "TIME_FIELDS"),
     "RESERVED_NAMES": (".common.constants", "RESERVED_NAMES"),
     "ILLEGAL_CHARS": (".common.constants", "ILLEGAL_CHARS"),
@@ -324,6 +320,7 @@ _COMMON_MODULES = {
     "constants": ".common.constants",
     "io": ".common.io",
     "game_apk": ".common.game_apk",
+    "game_resolution": ".common.game_resolution",
     "display": ".unsupported.display",
     "fluxdown_cli": ".common.fluxdown_cli",
     "supervision": ".common.supervision",
@@ -357,7 +354,7 @@ _PLATFORM_MODULES = {
         "vdd": ".windows.vdd",
         "process_platform": ".windows.process",
     },
-    "darwin": {"file_lock": ".posix.file_lock"},
+    "darwin": {"file_lock": ".posix.file_lock", "secret": ".macos.secret"},
     "linux": {"file_lock": ".posix.file_lock"},
 }
 
@@ -440,6 +437,7 @@ __all__ = [
     "ProcessResult",
     "is_process_running",
     "is_process_alive",
+    "wait_process_window_ready",
     "RegexMatcher",
     "MultiLineAggregator",
     "compile_regex",
@@ -489,10 +487,6 @@ __all__ = [
     "MAAEND_INVENTORY_TARGET_DEFAULTS",
     "MAAEND_SANITY_TASK_FIELDS",
     "ENDFIELD_SERVER_PRESETS",
-    "STARRAIL_PACKAGE_NAME",
-    "STARRAIL_CN_UPDATE_LINK_URL",
-    "STARRAIL_UPDATE_LINK_SERVER",
-    "STARRAIL_STAGE_BOOK",
     "TIME_FIELDS",
     "RESERVED_NAMES",
     "ILLEGAL_CHARS",
@@ -530,6 +524,7 @@ __all__ = [
     "constants",
     "io",
     "game_apk",
+    "game_resolution",
     "display",
     "fluxdown_cli",
     "supervision",

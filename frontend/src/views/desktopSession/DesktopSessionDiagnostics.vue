@@ -2,6 +2,8 @@
 import { computed, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
+import { WarningOutlined } from '@ant-design/icons-vue'
+import { AppModal } from '@/components/ui'
 import type {
   DesktopSessionRepair,
   DesktopSessionSnapshot,
@@ -16,6 +18,7 @@ const { snapshot } = defineProps<{
 const emit = defineEmits<{
   check: []
   'repair-finished': [code: string | undefined]
+  'repair-cancelled': []
 }>()
 const repairing = defineModel<boolean>('repairing', { required: true })
 const confirming = defineModel<boolean>('confirming', { required: true })
@@ -33,15 +36,28 @@ const diagnosticGroups = computed(() => {
   const isAccountCheck = (code: string) =>
     code.startsWith('account_source_') ||
     code.startsWith('microsoft_internet_') ||
-    code === 'hello_only'
+    code === 'hello_only' ||
+    code === 'limit_blank_password' ||
+    code === 'credssp_ready'
   return [
     {
       title: 'environmentSection',
       items: checks.filter(check => !check.ok && !isAccountCheck(check.code)),
     },
-    { title: 'accountSection', items: checks.filter(check => isAccountCheck(check.code)) },
+    {
+      title: 'accountSection',
+      items: checks.filter(
+        check =>
+          isAccountCheck(check.code) && (check.code.startsWith('account_source_') || !check.ok)
+      ),
+    },
   ].filter(group => group.items.length)
 })
+
+function cancelRepair() {
+  confirming.value = false
+  emit('repair-cancelled')
+}
 
 async function repairEnvironment() {
   const plan = repairConfirmation.value
@@ -119,14 +135,16 @@ async function exportLogs() {
       </a-flex>
     </template>
   </template>
-  <a-modal
+  <AppModal
     :open="confirming"
+    size="sm"
+    :icon="WarningOutlined"
     :title="t('bootstrap.desktopSession.repairTitle')"
     :ok-text="t('bootstrap.desktopSession.repairContinue')"
     :cancel-text="t('bootstrap.desktopSession.cancel')"
-    :ok-button-props="{ danger: true }"
+    ok-danger
     @ok="repairEnvironment"
-    @cancel="confirming = false"
+    @cancel="cancelRepair"
   >
     <a-alert type="warning" show-icon :message="t('bootstrap.desktopSession.repairConfirm')" />
     <ul>
@@ -134,5 +152,5 @@ async function exportLogs() {
         {{ t(`bootstrap.desktopSession.repairs.${item}`) }}
       </li>
     </ul>
-  </a-modal>
+  </AppModal>
 </template>

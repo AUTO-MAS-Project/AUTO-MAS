@@ -44,6 +44,7 @@ from app.config import (
 from app.config.shortcuts import ui_visibility
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.types import (
+    RESTRICTED_PLUGIN_NAMES,
     LifecycleContext,
     PluginCodeDrift,
     PluginState,
@@ -65,15 +66,33 @@ class PluginRecord(ConfigEntry):
     """
 
     class Info(ConfigGroup):
-        package_name: str = Field(default="", description="发行包名")
-        plugin_name: str = Field(default="", description="插件名")
-        version: str = Field(default="", description="版本")
-        docs_url: str = Field(default="", description="文档 URL")
-        homepage: str = Field(default="", description="主页 URL")
-        repository: str = Field(default="", description="源码仓库 URL")
-        author: str = Field(default="", description="作者")
-        license: str = Field(default="", description="许可证")
-        requires_dist: list[str] = Field(default_factory=list, description="发行包依赖")
+        package_name: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="发行包名"
+        )
+        plugin_name: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="插件名"
+        )
+        version: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="版本"
+        )
+        docs_url: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="文档 URL"
+        )
+        homepage: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="主页 URL"
+        )
+        repository: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="源码仓库 URL"
+        )
+        author: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="作者"
+        )
+        license: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="许可证"
+        )
+        requires_dist: Annotated[list[str], ui(visibility=UiVisibility.DISABLE)] = (
+            Field(default_factory=list, description="发行包依赖")
+        )
         display_name_i18n: Annotated[
             dict[str, str], ui(visibility=UiVisibility.HIDE)
         ] = Field(default_factory=dict)
@@ -86,40 +105,60 @@ class PluginRecord(ConfigEntry):
         display_name: Virtual[str] = None
         description: Virtual[str] = None
         tags: Virtual[list[str]] = None
-        import_name: str = Field(
+        import_name: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
             default="",
             description="可 import 的顶层包名；发现刷新写入；load 读 __init__.PLUGIN",
         )
-        requires: list[str] = Field(
+        requires: Annotated[list[str], ui(visibility=UiVisibility.DISABLE)] = Field(
             default_factory=list,
             description="硬依赖服务名（load 后由类属性写入；启用级联）",
         )
-        wants: list[str] = Field(
+        wants: Annotated[list[str], ui(visibility=UiVisibility.DISABLE)] = Field(
             default_factory=list,
             description="弱依赖服务名（load 后由类属性写入；缺失降级）",
         )
         # 使用普通字符串暴露 OpenAPI，避免代码生成器无法表示空字符串枚举成员。
         # 运行期仍由发现器写入 installed / local，空值表示尚未发现来源。
-        source: str = Field(default="", description="发现源：installed | local")
-        state: PluginState = Field(
+        source: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="发现源：installed | local"
+        )
+        state: Annotated[PluginState, ui(visibility=UiVisibility.DISABLE)] = Field(
             default=PluginState.UNLOADED,
             description="插件状态（PluginState；Manager 回写）",
         )
         # OpenAPI 客户端不支持值为空字符串的枚举成员；生命周期值仍沿用
         # LifecycleContext 常量，由 Manager 写入并在运行期按字符串比较。
-        lifecycle_context: str = Field(
+        lifecycle_context: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
             default=LifecycleContext.IDLE,
             description="生命周期语境（LifecycleContext；Manager 写入，非 Trigger）",
         )
-        enabled: bool = Field(
+        enabled: Annotated[bool, ui(visibility=UiVisibility.DISABLE)] = Field(
             default=False, description="是否启用（意图；Manager 回写）"
         )
-        last_error: str = Field(default="", description="最近错误")
-        is_core: bool = Field(default=False, description="是否核心插件")
-        is_local: bool = Field(default=False, description="是否本地目录插件")
-        code_drift: PluginCodeDrift = Field(
-            default=PluginCodeDrift.NORMAL,
-            description="与最近一次发现/磁盘的差异：normal=一致；needs_reload=需重载；package_removed=包缺失",
+        auto_registered: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
+            default=False,
+            description="发现时自动登记、尚未启用成功且用户没改过启停；启用成功或用户停用后清除",
+        )
+        config_types: Annotated[dict[str, str], ui(visibility=UiVisibility.HIDE)] = (
+            Field(
+                default_factory=dict,
+                description="最近启用时登记的配置类型，供离线问题包校验归属",
+            )
+        )
+        last_error: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default="", description="最近错误"
+        )
+        is_core: Annotated[bool, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default=False, description="是否核心插件"
+        )
+        is_local: Annotated[bool, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default=False, description="是否本地目录插件"
+        )
+        code_drift: Annotated[PluginCodeDrift, ui(visibility=UiVisibility.DISABLE)] = (
+            Field(
+                default=PluginCodeDrift.NORMAL,
+                description="与最近一次发现/磁盘的差异：normal=一致；needs_reload=需重载；package_removed=包缺失",
+            )
         )
         enable: Trigger = Field(default=None, description="启用（写 True 开闸）")
         disable: Trigger = Field(default=None, description="禁用（写 True 开闸）")
@@ -215,11 +254,11 @@ class PluginRecord(ConfigEntry):
 
     @ui_visibility("info.disable")
     def _vis_disable(self) -> UiVisibility:
-        """仅已启用且非核心可禁用。"""
+        """运行中或仍留着启用意图的可停用；核心与过渡态不可。"""
         info = self.effective.info
         if info.is_core or self._lifecycle_busy():
             return UiVisibility.DISABLE
-        if info.state == PluginState.ENABLED:
+        if info.state == PluginState.ENABLED or info.enabled:
             return UiVisibility.SHOW
         return UiVisibility.DISABLE
 
@@ -337,6 +376,12 @@ class PluginMeta(ConfigEntry):
         )
         description: Annotated[Virtual[str], ui(visibility=UiVisibility.DISABLE)] = None
         tags: Annotated[Virtual[list[str]], ui(visibility=UiVisibility.DISABLE)] = None
+        icon_png: Annotated[str | None, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default=None, description="市场发布版本的 PNG 头像"
+        )
+        publisher_organization: Annotated[
+            str | None, ui(visibility=UiVisibility.DISABLE)
+        ] = Field(default=None, description="官方目录核对的 PyPI 组织")
         # 从当前注册记录投影安装版本，随安装结果回读，不写入市场目录。
         installed_version: Annotated[
             Virtual[str | None], ui(visibility=UiVisibility.DISABLE)
@@ -350,24 +395,23 @@ class PluginMeta(ConfigEntry):
     info: Info = Field(default_factory=Info, description="目录项")
 
     @staticmethod
-    def _locale() -> str:
-        """读取当前请求的插件展示语言，供名称、描述与标签选择使用。"""
-        return plugin_locale.get()
+    def _locale_fallbacks() -> tuple[str, ...]:
+        """名称、描述和标签使用同一回退顺序，兼容插件旧词表的别名。"""
+        fallbacks = {
+            "zh-CN": ("zh-CN", "zh_CN", "en-US", "en"),
+            "zh-TW": ("zh-TW", "zh_TW", "zh-CN", "zh_CN", "en-US", "en"),
+            "en-US": ("en-US", "en"),
+            "ja-JP": ("ja-JP", "ja", "en-US", "en"),
+            "de-DE": ("de-DE", "de_DE", "de", "en-US", "en"),
+            "sv-SE": ("sv-SE", "sv_SE", "sv", "en-US", "en"),
+        }
+        return fallbacks.get(plugin_locale.get(), fallbacks["en-US"])
 
     @staticmethod
     def _pick_str(mapping: dict[str, str]) -> str:
-        """按当前语言和固定回退顺序选择非空文本，均缺失时选择任一非空文本或返回空串。"""
-        locale = PluginMeta._locale()
-        fallbacks = {
-            "zh-CN": ("zh-CN", "zh_CN", "en-US", "en"),
-            "en-US": ("en-US", "en", "zh-CN", "zh_CN"),
-            "ja-JP": ("ja-JP", "ja", "en-US", "en", "zh-CN", "zh_CN"),
-        }
-        for key in fallbacks[locale]:
+        """按当前语言和固定回退顺序选择非空文本，均缺失时返回空串。"""
+        for key in PluginMeta._locale_fallbacks():
             value = mapping.get(key)
-            if isinstance(value, str) and value:
-                return value
-        for value in mapping.values():
             if isinstance(value, str) and value:
                 return value
         return ""
@@ -375,17 +419,8 @@ class PluginMeta(ConfigEntry):
     @staticmethod
     def _pick_tags(mapping: dict[str, list[str]]) -> list[str]:
         """按当前语言和固定回退顺序选择非空标签列表，返回独立副本，无可用标签时返回空列表。"""
-        locale = PluginMeta._locale()
-        fallbacks = {
-            "zh-CN": ("zh-CN", "zh_CN", "en-US", "en"),
-            "en-US": ("en-US", "en", "zh-CN", "zh_CN"),
-            "ja-JP": ("ja-JP", "ja", "en-US", "en", "zh-CN", "zh_CN"),
-        }
-        for key in fallbacks[locale]:
+        for key in PluginMeta._locale_fallbacks():
             value = mapping.get(key)
-            if isinstance(value, list) and value:
-                return list(value)
-        for value in mapping.values():
             if isinstance(value, list) and value:
                 return list(value)
         return []
@@ -503,8 +538,13 @@ class PluginMeta(ConfigEntry):
     async def on_install(self) -> None:
         """执行前复查市场条目的安装权限，再复用预检、安装及升级加载流程。"""
         from app.core.plugin import Plugin
+        from app.mystery.gate import is_unlocked
         from app.plugin.errors import PluginPrecheckError
 
         if self._vis_install() != UiVisibility.SHOW:
             raise PluginPrecheckError("当前插件不可安装或升级，请刷新市场后重试")
+        # 受控插件与市场可见性同源，绕过市场的直接安装请求同样被拒。
+        if self.effective.info.plugin_name in RESTRICTED_PLUGIN_NAMES:
+            if not is_unlocked():
+                raise PluginPrecheckError("该插件需要先在神秘入口解锁后才能安装")
         await Plugin.install(self)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import { useI18n } from 'vue-i18n'
 import { computed, ref, watch } from 'vue'
 

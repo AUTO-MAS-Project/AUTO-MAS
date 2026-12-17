@@ -1,346 +1,246 @@
-import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { PassThrough, Writable } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
-import { validateAnalyticsEvent } from './analyticsPolicy'
 import { DesktopSessionService } from './desktopSessionService'
-
-const analytics = vi.hoisted(() => ({ getContext: vi.fn(), recordMainEvent: vi.fn() }))
-const host = vi.hoisted(() => ({
-  report: vi.fn(),
-  command: vi.fn(),
-  connect: vi.fn(),
-  exit: vi.fn(),
-}))
 
 vi.mock('../ipc/initializationHandlers', () => ({
   getLocalApiEndpoint: () => 'http://127.0.0.1:36164',
 }))
-vi.mock('electron', () => ({ session: {} }))
-vi.mock('./instanceConfig', () => ({}))
-vi.mock('./analyticsService', () => ({ analyticsService: analytics }))
-vi.mock('node:child_process', () => ({
-  spawn: () => {
-    const child = new EventEmitter()
-    host.exit.mockImplementation(() => child.emit('exit'))
-    const stdout = new PassThrough()
-    const stderr = new PassThrough()
-    const report = (event: object) => stdout.write(`${JSON.stringify(event)}\n`)
-    host.report.mockImplementation(report)
-    const stdin = new Writable({
-      write(chunk, _encoding, done) {
-        const { action, approvedRepairs } = JSON.parse(String(chunk))
-        host.command(action)
-        if (action === 'connect') {
-          report(host.connect() ?? { event: 'state', state: 'connected', sessionId: 7 })
-        }
-        if (action === 'check') {
-          const ready = host.connect.mock.calls.length > 0
-          report({
-            event: 'diagnostics',
-            checks: [{ code: 'child_enabled', ok: ready, required: true }],
-            repairs: ready ? [] : ['child_enabled'],
-          })
-        }
-        if (action === 'repair' && approvedRepairs?.includes('child_enabled')) {
-          report({
-            event: 'diagnostics',
-            checks: [{ code: 'child_enabled', ok: true, required: true }],
-          })
-          report({ event: 'repair_finished' })
-        }
-        if (action === 'close') report({ event: 'state', state: 'idle' })
-        done()
-      },
-      final(done) {
-        stdout.end()
-        stderr.end()
-        done()
-      },
-    })
-    queueMicrotask(() => report({ event: 'ready' }))
-    return Object.assign(child, { stdin, stdout, stderr })
-  },
-}))
-
+vi.mock('./desktopSessionControl', () => ({ desktopSessionControlToken: 'test' }))
+const { begin } = vi.hoisted(() => ({ begin: vi.fn(() => ({ finish: vi.fn() })) }))
+vi.mock('./featureAnalytics', () => ({ beginMainFeature: begin }))
 afterEach(() => {
+  begin.mockClear()
   vi.unstubAllGlobals()
-  vi.resetAllMocks()
 })
 
-it('closes a host that is still being prepared by the first check', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'mas-desktop-close-during-check-'))
-  const runtime = Promise.withResolvers<Response>()
-  vi.stubGlobal('fetch', async (url: string) =>
-    new URL(url).pathname.endsWith('/describe') ? runtime.promise : Response.json({ updated: true })
-  )
-  const service = new DesktopSessionService(vi.fn(), vi.fn(), vi.fn())
-  const check = service.check()
-  const close = service.close()
-  runtime.resolve(Response.json({ python: 'python', root, source: root }))
-  try {
-    await Promise.all([check, close])
-    expect(host.command.mock.calls).toEqual([['close']])
-    expect(service.snapshot.state).toBe('idle')
-  } finally {
-    await service.close()
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-it('repairs only through the approved repair operation', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'mas-desktop-repair-'))
-  vi.stubGlobal('fetch', async (url: string) =>
-    new URL(url).pathname.endsWith('/describe')
-      ? Response.json({ python: 'python', root, source: root })
-      : Response.json({ updated: true })
-  )
-  const service = new DesktopSessionService(vi.fn(), vi.fn(), vi.fn())
-  host.connect.mockReturnValue({ event: 'state', state: 'idle', code: 'environment_blocked' })
-  try {
-    expect(await service.check()).toMatchObject({ state: 'blocked', repairPlan: ['child_enabled'] })
-    expect(
-      await service.start(
-        { queueIds: [], mode: 'proxy', resolution: '1080p' },
-        1n,
-        [0, 0, 100, 100]
-      )
-    ).toMatchObject({ code: 'environment_blocked' })
-    expect(await service.repair(['term_service_disabled'])).toBe('environment_changed')
-    expect(host.command).not.toHaveBeenCalledWith('repair')
-    expect(await service.repair(['child_enabled'])).toBeUndefined()
-    expect(service.snapshot).toMatchObject({ state: 'idle', repairPlan: [] })
-    expect(host.command.mock.calls.filter(([action]) => action === 'repair')).toEqual([['repair']])
-  } finally {
-    await service.close()
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-it.each([
-  { idle: true, hostExited: false },
-  { idle: false, hostExited: false },
-  { idle: true, hostExited: true },
-])(
-  'checks and waits for old tasks before reconnecting ($idle, $hostExited)',
-  async ({ idle, hostExited }) => {
-    const root = mkdtempSync(join(tmpdir(), 'mas-desktop-reconnect-'))
-    const queueId = '00000000-0000-4000-8000-000000000001'
-    const request = { mode: 'proxy', resolution: '1080p' } as const
-    const pendingStop = Promise.withResolvers<Response>()
-    const stopRequested = vi.fn()
-    vi.stubGlobal('fetch', async (url: string) => {
-      switch (new URL(url).pathname) {
-        case '/internal/desktop-session/describe':
-          return Response.json({ python: 'python', root, source: root })
-        case '/internal/desktop-session/process-scope':
-          return Response.json({ updated: true })
-        case '/internal/desktop-session/queues':
-          return Response.json({
-            results: [{ queueId, taskId: queueId, targetKind: 'script', label: 'Probe', code: '' }],
-          })
-        case '/internal/desktop-session/stop':
-          stopRequested()
-          return stopRequested.mock.calls.length === 1
-            ? pendingStop.promise
-            : Response.json({ idle: true })
-        default:
-          throw new Error(`Unexpected request to ${url}`)
-      }
-    })
-
-    const service = new DesktopSessionService(vi.fn(), vi.fn(), vi.fn())
-    const bounds: [number, number, number, number] = [0, 0, 100, 100]
-    try {
-      await service.start({ ...request, queueIds: [queueId] }, 1n, bounds)
-      expect(service.snapshot.executing).toBe(true)
-      if (hostExited) host.exit()
-      else host.report({ event: 'state', state: 'disconnected' })
-      expect(service.snapshot.state).toBe('disconnected')
-      await service.check()
-      host.command.mockClear()
-
-      const reconnect = service.start({ ...request, queueIds: [] }, 1n, bounds)
-      await vi.waitFor(() => expect(stopRequested).toHaveBeenCalledOnce())
-      expect(host.command).not.toHaveBeenCalled()
-      pendingStop.resolve(Response.json({ idle }))
-
-      if (idle) {
-        expect(await reconnect).toEqual({ queues: [] })
-        expect(host.command.mock.calls.slice(0, 2)).toEqual([['close'], ['connect']])
-      } else {
-        expect(await reconnect).toEqual({ code: 'executor_failed', queues: [] })
-        expect(host.command).not.toHaveBeenCalled()
-        expect(service.snapshot).toMatchObject({
-          state: 'disconnected',
-          executing: true,
-          sessionId: 7,
-        })
-      }
-    } finally {
-      pendingStop.resolve(Response.json({ idle: true }))
-      await service.close()
-      rmSync(root, { recursive: true, force: true })
-    }
-  }
-)
-
-it('dispatches and stops tasks through the same main backend', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'mas-desktop-dispatch-'))
-  const queueId = '00000000-0000-4000-8000-000000000001'
-  const taskId = '00000000-0000-4000-8000-000000000002'
-  const requests: string[] = []
-  vi.stubGlobal('fetch', async (url: string) => {
-    const endpoint = new URL(url)
-    expect(endpoint.origin).toBe('http://127.0.0.1:36164')
-    requests.push(endpoint.pathname)
-    switch (endpoint.pathname) {
-      case '/internal/desktop-session/describe':
-        return Response.json({ python: 'python', root, source: root })
-      case '/internal/desktop-session/process-scope':
-        return Response.json({ updated: true })
-      case '/internal/desktop-session/queues':
+it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
+  '按托管确认混合队列，预览关闭只分离 %s',
+  async choice => {
+    const calls: { path: string; body: Record<string, unknown> }[] = []
+    vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+      const path = new URL(url).pathname
+      const body = JSON.parse(String(options.body))
+      calls.push({ path, body })
+      if (path.endsWith('/attach'))
         return Response.json({
-          results: [{ queueId, taskId, targetKind: 'script', label: 'Probe', code: '' }],
+          sessionId: 7,
+          controlMode: 'manual',
+          idleClosePolicy: 'keep',
+          size: [1920, 1080],
         })
-      case '/internal/desktop-session/stop':
-        return Response.json({ idle: true })
-      default:
-        throw new Error(`Unexpected request to ${url}`)
+      if (path.endsWith('/view')) return Response.json({})
+      const queue = { queueId: 'q', targetKind: 'queue', label: 'Queue', code: '', taskId: '' }
+      return Response.json({
+        results: [
+          body.preview
+            ? {
+                ...queue,
+                items: [
+                  { itemId: 'one', scriptId: 's', label: 'supported' },
+                  { itemId: 'two', scriptId: 'g', label: 'general', reason: 'unsupported_config' },
+                  { itemId: 'three', scriptId: 's', label: 'supported' },
+                ],
+              }
+            : { ...queue, taskId: 'accepted' },
+        ],
+      })
+    })
+    const accepted = vi.fn()
+    const service = new DesktopSessionService(vi.fn(), accepted)
+    const keepConnected = choice === 'cancel' || choice === 'abort'
+    if (keepConnected) {
+      service.snapshot = {
+        ...service.snapshot,
+        state: 'connected',
+        sessionId: 7,
+        controlMode: 'manual',
+      }
     }
-  })
-
-  const tasksStarted = vi.fn()
-  const service = new DesktopSessionService(vi.fn(), vi.fn(), tasksStarted)
-  try {
-    const result = await service.start(
-      { queueIds: [queueId], mode: 'proxy', resolution: '1080p' },
-      1n,
-      [0, 0, 100, 100]
+    let confirm!: (value: 'split' | 'desktop' | 'cancel' | null) => void
+    const confirmTaskDispatch = vi.fn(
+      () =>
+        new Promise<'split' | 'desktop' | 'cancel' | null>(resolve => {
+          confirm = resolve
+        })
     )
-    expect(result.queues[0]?.taskId).toBe(taskId)
-    expect(tasksStarted).toHaveBeenCalledWith(result.queues)
-    const dispatchEvents = analytics.recordMainEvent.mock.calls
-      .map(([, event]) => event)
-      .filter(event => event.name === 'task_start_result')
-    expect(dispatchEvents).toEqual([
+    const started = service.start({ queueIds: ['q'], resolution: '1080p' }, 42n, [0, 0, 960, 540], {
+      confirmTaskDispatch,
+    })
+    await vi.waitFor(() => expect(confirmTaskDispatch).toHaveBeenCalledOnce())
+    expect(calls).toEqual([
       {
-        name: 'task_start_result',
-        props: {
-          source: 'desktop_session',
-          mode: 'AutoProxy',
-          target_kind: 'script',
-          outcome: 'accepted',
-          duration_bucket: expect.any(String),
-        },
+        path: '/internal/execution-session/temporary',
+        body: { targets: ['q'], preview: true },
       },
     ])
-    expect(validateAnalyticsEvent(dispatchEvents[0], false)).toEqual(dispatchEvents[0])
-    expect(validateAnalyticsEvent(dispatchEvents[0], true)).toBeNull()
-    await service.close()
-    expect(requests).toContain('/internal/desktop-session/stop')
-    expect(requests).not.toContain('/internal/desktop-session/handoff')
-    expect(service.snapshot.executing).toBe(false)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-it('preserves the session-changed error when the backend rejects dispatch', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'mas-desktop-dispatch-conflict-'))
-  vi.stubGlobal('fetch', async (url: string) => {
-    if (url.endsWith('/describe')) return Response.json({ python: 'python', root, source: root })
-    if (url.endsWith('/queues'))
-      return Response.json(
-        { code: 'session_changed', status: 'error', message: '桌面分身连接已断开' },
-        { status: 409 }
-      )
-    return Response.json({ updated: true, idle: true })
-  })
-  const tasksStarted = vi.fn()
-  const service = new DesktopSessionService(vi.fn(), vi.fn(), tasksStarted)
-  try {
-    const result = await service.start(
-      { queueIds: ['00000000-0000-4000-8000-000000000001'], mode: 'proxy', resolution: '1080p' },
-      1n,
-      [0, 0, 100, 100]
-    )
-    expect(result).toEqual({ code: 'session_changed', queues: [] })
-    expect(tasksStarted).not.toHaveBeenCalled()
-  } finally {
-    await service.close()
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-it.each([
-  { choice: 'split', dispatchedIds: ['desktop', 'emulator'], mainIds: ['emulator'] },
-  { choice: 'desktop', dispatchedIds: ['desktop'] },
-  { choice: 'cancel', dispatchedIds: [] },
-] as const)(
-  'waits for the mixed-session choice ($choice)',
-  async ({ choice, dispatchedIds, ...expected }) => {
-    const root = mkdtempSync(join(tmpdir(), 'mas-desktop-mixed-'))
-    const preview = [
-      { queueId: 'desktop', taskId: '', targetKind: 'script', label: 'Desktop task', code: '' },
-      {
-        queueId: 'emulator',
-        taskId: '',
-        targetKind: 'queue',
-        label: 'Emulator queue',
-        code: 'unsupported_target',
-      },
-    ]
-    const submissions: unknown[] = []
-    vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
-      const endpoint = new URL(url).pathname
-      if (endpoint.endsWith('/describe'))
-        return Response.json({ python: 'python', root, source: root })
-      if (endpoint.endsWith('/queues')) {
-        const body = JSON.parse(String(options.body))
-        if (body.previewOnly) return Response.json({ results: preview })
-        submissions.push(body)
-        return Response.json({
-          results: preview
-            .filter(target => body.queueIds.includes(target.queueId))
-            .map(target => ({ ...target, taskId: `task-${target.queueId}`, code: '' })),
-        })
-      }
-      return Response.json({ updated: true, idle: true })
+    expect(begin).not.toHaveBeenCalled()
+    expect(accepted).not.toHaveBeenCalled()
+    expect(confirmTaskDispatch).toHaveBeenCalledWith({
+      desktop: [
+        expect.objectContaining({ label: 'supported' }),
+        expect.objectContaining({ label: 'supported' }),
+      ],
+      main: [expect.objectContaining({ label: 'general' })],
     })
-
-    const service = new DesktopSessionService(vi.fn(), vi.fn(), vi.fn())
-    try {
-      const result = await service.start(
-        { queueIds: ['desktop', 'emulator'], mode: 'proxy', resolution: '1080p' },
-        1n,
-        [0, 0, 100, 100],
-        {
-          confirmTakeover: async () => false,
-          confirmTaskDispatch: async ({ desktop, main }) => {
-            expect(submissions).toEqual([])
-            expect(desktop.map(target => target.label)).toEqual(['Desktop task'])
-            expect(main.map(target => target.label)).toEqual(['Emulator queue'])
-            return choice
-          },
-        }
-      )
-      expect(result.code).toBeUndefined()
-      expect(submissions).toEqual(
-        dispatchedIds.length
-          ? [
-              {
-                queueIds: dispatchedIds,
-                ...('mainIds' in expected ? { mainSessionQueueIds: expected.mainIds } : {}),
-              },
-            ]
-          : []
-      )
-    } finally {
-      await service.close()
-      rmSync(root, { recursive: true, force: true })
+    if (choice === 'abort') service.cancelPreviewStart()
+    confirm(choice === 'abort' ? 'split' : choice)
+    const result = await started
+    expect(service.snapshot.busy).toBe(false)
+    if (!choice || choice === 'cancel' || choice === 'abort') {
+      expect(result).toEqual({ queues: [] })
+      expect(service.snapshot.sessionId).toBe(keepConnected ? 7 : undefined)
+      expect(service.snapshot.controlMode).toBe(keepConnected ? 'manual' : undefined)
+      expect(calls).toHaveLength(1)
+      expect(begin).not.toHaveBeenCalled()
+      expect(accepted).not.toHaveBeenCalled()
+    } else {
+      expect(calls.map(call => call.path.split('/').at(-1))).toEqual([
+        'temporary',
+        'attach',
+        'temporary',
+      ])
+      expect(calls[1].body.owner).toBe('42')
+      expect(calls[2].body).toEqual({
+        targets: ['q'],
+        confirmedMain: choice === 'split' ? [['two', 'g']] : [],
+      })
+      expect(result.queues[0].taskId).toBe('accepted')
+      expect(accepted).toHaveBeenCalledOnce()
     }
+    await service.detach()
+    expect(calls.at(-1)?.body).toEqual({ action: 'detach' })
+    expect(calls.some(call => call.path.includes('shutdown'))).toBe(false)
   }
 )
+
+it('同步宿主控制方式，并在宿主自动注销后清除预览状态', async () => {
+  vi.useFakeTimers()
+  const connected = { sessionId: 7, size: [1920, 1080], activeTasks: false }
+  const changed = vi.fn()
+  const calls: { route: string; body: Record<string, unknown> }[] = []
+  vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+    const route = new URL(url).pathname.split('/').at(-1)!
+    calls.push({ route, body: JSON.parse(String(options.body)) })
+    if (route === 'attach') {
+      return Response.json({ ...connected, controlMode: 'manual', idleClosePolicy: 'keep' })
+    }
+    if (route === 'control-mode') {
+      return Response.json({ ...connected, controlMode: 'mas', idleClosePolicy: 'logoff' })
+    }
+    if (route === 'status') {
+      return Response.json({ sessionId: null, controlMode: null, idleClosePolicy: 'keep' })
+    }
+    throw new Error(route)
+  })
+  try {
+    const service = new DesktopSessionService(changed, vi.fn())
+    await service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
+    expect(service.snapshot.controlMode).toBe('manual')
+    await expect(service.setControlMode('mas')).resolves.toMatchObject({ controlMode: 'mas' })
+    expect(calls[1]).toEqual({ route: 'control-mode', body: { sessionId: 7, mode: 'mas' } })
+    expect(service.snapshot.controlMode).toBe('mas')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(service.snapshot).toMatchObject({ state: 'idle', sessionId: undefined })
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ state: 'idle' }))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(calls.map(call => call.route)).toEqual(['attach', 'control-mode', 'status'])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['split', 'desktop'] as const)(
+  '没有适合分身的项目时 %s 不连接，也不记录连接结果',
+  async choice => {
+    const calls: Record<string, unknown>[] = []
+    const accepted = {
+      queueId: 'main',
+      targetKind: 'script',
+      taskId: 'accepted',
+      executionSession: 'main',
+      label: 'Main',
+      code: '',
+    }
+    const missing = {
+      queueId: 'removed',
+      code: 'target_missing',
+      taskId: '',
+      targetKind: 'unknown',
+    }
+    vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+      expect(new URL(url).pathname).toMatch(/\/temporary$/)
+      const body = JSON.parse(String(options.body))
+      calls.push(body)
+      return Response.json({
+        results: body.preview
+          ? [
+              {
+                ...accepted,
+                taskId: '',
+                items: [
+                  {
+                    itemId: 'item',
+                    scriptId: 'script',
+                    label: 'Unsupported',
+                    reason: 'unsupported_config',
+                  },
+                ],
+              },
+              missing,
+            ]
+          : [accepted],
+      })
+    })
+    const tasksStarted = vi.fn()
+    const service = new DesktopSessionService(vi.fn(), tasksStarted)
+    const result = await service.start(
+      { queueIds: ['main', 'removed'], resolution: '1080p' },
+      42n,
+      [0, 0, 960, 540],
+      { confirmTaskDispatch: async () => choice }
+    )
+    expect(service.snapshot).toMatchObject({ state: 'idle', busy: false })
+    expect(calls[0]).toEqual({ targets: ['main', 'removed'], preview: true })
+    if (choice === 'split') {
+      expect(calls[1]).toEqual({
+        targets: ['main'],
+        confirmedMain: [['item', 'script']],
+        mainOnly: true,
+      })
+      expect(result.queues).toEqual([accepted, missing])
+      expect(tasksStarted).toHaveBeenCalledWith([accepted])
+    } else {
+      expect(calls).toHaveLength(1)
+      expect(result.queues).toEqual([missing])
+      expect(tasksStarted).not.toHaveBeenCalled()
+    }
+    expect(begin).not.toHaveBeenCalledWith('desktop_session_connection_finished')
+  }
+)
+
+it('取消预览请求时，不弹出迟到的确认框', async () => {
+  let complete!: (value: Response) => void
+  const fetch = vi.fn(
+    () =>
+      new Promise<Response>(resolve => {
+        complete = resolve
+      })
+  )
+  vi.stubGlobal('fetch', fetch)
+  const confirmTaskDispatch = vi.fn()
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const started = service.start({ queueIds: ['q'], resolution: '1080p' }, 42n, [0, 0, 960, 540], {
+    confirmTaskDispatch,
+  })
+  service.cancelPreviewStart()
+  complete(
+    Response.json({
+      results: [
+        { queueId: 'q', items: [{ itemId: 'one', scriptId: 's', reason: 'unsupported_config' }] },
+      ],
+    })
+  )
+  await expect(started).resolves.toEqual({ queues: [] })
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(confirmTaskDispatch).not.toHaveBeenCalled()
+  expect(begin).not.toHaveBeenCalled()
+})

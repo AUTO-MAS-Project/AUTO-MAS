@@ -17,4 +17,3 @@ export type OkNteUserConfigInput = {
     Notify?: (OkNteUserConfig_NotifyInput | null);
     Task?: (OkNteUserConfig_TaskInput | null);
 };
-

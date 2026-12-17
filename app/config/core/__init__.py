@@ -17,10 +17,13 @@ from .node import ConfigNode, LockTicket, NodeState
 from .collection import ConfigCollection, RemoveGuard
 from .group import ConfigGroup, ConfigTableColumn
 from .entry import ConfigEntry
+from .dual_key import DualKeyCollection, DualKeyEntry
 from .staging import StagedOp, StageKind
 # isort: on
 
 __all__ = [
+    "DualKeyCollection",
+    "DualKeyEntry",
     "ConfigCollection",
     "ConfigEntry",
     "ConfigGroup",

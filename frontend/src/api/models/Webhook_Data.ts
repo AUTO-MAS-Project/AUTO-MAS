@@ -20,4 +20,3 @@ export type Webhook_Data = {
      */
     Url?: (string | null);
 };
-

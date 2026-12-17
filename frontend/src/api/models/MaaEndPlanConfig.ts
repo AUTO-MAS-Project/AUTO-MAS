@@ -41,8 +41,10 @@ import type { MaaEndPlanConfig_Saturday } from './MaaEndPlanConfig_Saturday';
 import type { MaaEndPlanConfig_Sunday } from './MaaEndPlanConfig_Sunday';
 import type { MaaEndPlanConfig_Thursday } from './MaaEndPlanConfig_Thursday';
 import type { MaaEndPlanConfig_Tuesday } from './MaaEndPlanConfig_Tuesday';
+import type { MaaEndPlanConfig_ui } from './MaaEndPlanConfig_ui';
 import type { MaaEndPlanConfig_Wednesday } from './MaaEndPlanConfig_Wednesday';
 export type MaaEndPlanConfig = {
+    ui?: (MaaEndPlanConfig_ui | null);
     ALL?: (MaaEndPlanConfig_ALL | null);
     Friday?: (MaaEndPlanConfig_Friday | null);
     Day1?: (MaaEndPlanConfig_Day1 | null);
@@ -84,4 +86,3 @@ export type MaaEndPlanConfig = {
     Tuesday?: (MaaEndPlanConfig_Tuesday | null);
     Wednesday?: (MaaEndPlanConfig_Wednesday | null);
 };
-

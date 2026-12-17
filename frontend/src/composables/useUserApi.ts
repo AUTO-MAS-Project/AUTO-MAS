@@ -6,7 +6,7 @@ import { message } from 'ant-design-vue'
 import { translate as t } from '@/i18n'
 import { Service } from '@/api'
 import type {
-  UserInBase,
+  UserCreateIn,
   UserCreateOut,
   UserUpdateIn,
   UserDeleteIn,
@@ -25,6 +25,7 @@ import {
 const logger = window.electronAPI.getLogger('用户API')
 
 interface AddUserOptions {
+  firstOnly?: boolean
   showError?: boolean
   playSuccessSound?: boolean
 }
@@ -48,8 +49,9 @@ export function useUserApi() {
     const showError = options.showError ?? true
 
     try {
-      const requestData: UserInBase = {
+      const requestData: UserCreateIn = {
         scriptId,
+        firstOnly: options.firstOnly,
       }
 
       const response = await Service.addUserApiScriptsUserAddPost(requestData)
@@ -91,7 +93,7 @@ export function useUserApi() {
       scriptId,
       userId,
       getAnalyticsScriptType(scriptId),
-      userData.Info
+      'info' in userData ? userData.info : undefined
     )
     const operation = beginAnalyticsOperation('config_write_finished')
     const dimensions = {
@@ -154,7 +156,7 @@ export function useUserApi() {
       }
 
       for (const [id, user] of Object.entries(response.data))
-        rememberUserAnalytics(scriptId, id, user.Info)
+        rememberUserAnalytics(scriptId, id, 'info' in user ? user.info : undefined)
       return response
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, t('core.apiErrors.userListFailed'))

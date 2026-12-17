@@ -7,6 +7,25 @@ export interface DesktopSessionCheck {
 
 export const MAX_DESKTOP_SESSION_TARGETS = 100
 
+export const DESKTOP_SESSION_CREDENTIAL_ERRORS: ReadonlySet<string> = new Set([
+  'password_required',
+  'password_invalid',
+  'credential_unreadable',
+  'account_mismatch',
+  'rdp_authentication_failed',
+  'blank_password_restricted',
+  'credssp_policy_required',
+  'credssp_policy_cancelled',
+  'credssp_policy_blocked',
+  'credssp_login_failed',
+])
+
+export type DesktopSessionConnectResult =
+  | 'connected'
+  | 'cancelled'
+  | 'failed'
+  | 'preview_unavailable'
+
 export const DESKTOP_SESSION_REPAIRS = [
   'child_enabled',
   'rdp_local_disabled',
@@ -18,9 +37,24 @@ export type DesktopSessionRepair = (typeof DESKTOP_SESSION_REPAIRS)[number]
 
 export interface DesktopSessionRequest {
   queueIds: string[]
-  mode: 'proxy' | 'native'
-  resolution: '1080p' | 'primary'
-  password?: string
+  resolution: '1080p' | '1440p' | 'primary'
+}
+
+export type DesktopSessionPendingRequest = DesktopSessionRequest & {
+  taskConnectId?: number
+  forTask: boolean
+}
+
+export type DesktopSessionStartRequest = DesktopSessionRequest & { taskConnectId?: number }
+
+export type DesktopSessionControlMode = 'mas' | 'manual'
+export type DesktopSessionIdlePolicy = 'logoff' | 'disconnect' | 'keep'
+
+export interface DesktopSessionStatus {
+  sessionId: number | null
+  controlMode: DesktopSessionControlMode | null
+  idleClosePolicy: DesktopSessionIdlePolicy
+  activeTasks: boolean
 }
 
 export interface DesktopSessionSnapshot {
@@ -29,6 +63,8 @@ export interface DesktopSessionSnapshot {
   checks: DesktopSessionCheck[]
   repairPlan?: DesktopSessionRepair[]
   sessionId?: number
+  controlMode?: DesktopSessionControlMode
+  idleClosePolicy?: DesktopSessionIdlePolicy
   size?: [number, number]
   code?: string
   credentialWarning?: 'credential_save_failed'
@@ -45,8 +81,48 @@ export interface DesktopQueueResult {
   targetKind: 'queue' | 'script' | 'unknown'
   code: string
   label: string
+  reason?: 'unsupported_config' | 'plugin_unavailable' | 'environment_change_pending' | null
   executionSession?: 'main'
 }
+
+export type DesktopSessionPromptTarget = Pick<DesktopQueueResult, 'label' | 'targetKind' | 'reason'>
+
+export interface DesktopSessionCloseRisk {
+  activeTasks: boolean
+  unmanagedPrograms: boolean | null
+  unmanagedProcesses?: string[]
+  adopted?: boolean
+  controlMode: DesktopSessionControlMode | null
+  idleClosePolicy: DesktopSessionIdlePolicy
+}
+
+export function desktopSessionDetachLabel(risk: DesktopSessionCloseRisk) {
+  if (risk.activeTasks) return 'closePreviewRunning'
+  if (risk.controlMode !== 'mas') return 'closePreviewKeep'
+  if (risk.idleClosePolicy === 'logoff') return 'closePreviewAutoLogoff'
+  if (risk.idleClosePolicy === 'disconnect') return 'closePreviewAutoDisconnect'
+  return 'closePreviewKeep'
+}
+
+export type DesktopSessionPromptContent =
+  | { kind: 'dispatch'; main: DesktopSessionPromptTarget[]; desktop: DesktopSessionPromptTarget[] }
+  | {
+      kind: 'close' | 'close-running' | 'close-idle' | 'close-adopted' | 'quit'
+      risk: DesktopSessionCloseRisk
+    }
+  | { kind: 'takeover' | 'close-failed' }
+
+export type DesktopSessionPrompt = DesktopSessionPromptContent & { id: number }
+
+export type DesktopSessionPromptAction =
+  | 'cancel'
+  | 'acknowledge'
+  | 'split'
+  | 'desktop'
+  | 'takeover'
+  | 'disconnect'
+  | 'detach'
+  | 'logoff'
 
 export interface DesktopSessionStartResult {
   code?: string

@@ -31,4 +31,3 @@ export type OpenClawQQStatusOut = {
      */
     state?: string;
 };
-

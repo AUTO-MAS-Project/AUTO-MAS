@@ -4,7 +4,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiOutlined, BellOutlined, FileTextOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import type { GlobalConfig, NotifyChannelOut } from '@/api'
-import type { DynamicSettingChangeHandler } from './settingTypes'
+import type { DynamicSettingChangeHandler, SettingGroupChangeHandler } from './settingTypes'
 import { Service } from '@/api'
 import { useClawBinding } from './useClawBinding'
 import NotifyChannelCard from './components/NotifyChannelCard.vue'
@@ -20,9 +20,12 @@ import {
 } from './notifyChannelView'
 import NotifyFieldRenderer from './components/NotifyFieldRenderer.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
-import { handleExternalLink } from '@/utils/openExternal'
+import DocLink from '@/components/DocLink.vue'
+import { MAS_DOC_URLS } from '@/utils/openExternal'
 
 const props = defineProps<{
+  configUid: string
+  saveGroup: SettingGroupChangeHandler
   settings: GlobalConfig
   handleSettingChange: DynamicSettingChangeHandler
   testNotify: () => Promise<void>
@@ -186,12 +189,11 @@ const modalPopupContainer = () =>
 
     <SectionCard :title="t('core.setting.notify.channelsTitle')" :icon="BellOutlined">
       <template #actions>
-        <a-button
-          href="https://doc.auto-mas.top/docs/advanced-features/notification.html"
-          @click="handleExternalLink"
-        >
-          {{ t('core.setting.notify.usageDoc') }}
-        </a-button>
+        <DocLink
+          :url="MAS_DOC_URLS.notification"
+          :label="t('core.setting.notify.usageDoc')"
+          direct
+        />
         <a-button type="primary" :loading="testingNotify" @click="testNotify">
           {{ t('core.setting.notify.sendTest') }}
         </a-button>
@@ -255,6 +257,8 @@ const modalPopupContainer = () =>
     </SectionCard>
 
     <NotifyChannelModal
+      :config-uid="configUid"
+      :save-group="saveGroup"
       :open="activeChannel != null"
       :channel="activeChannel"
       :values="notifyValues"

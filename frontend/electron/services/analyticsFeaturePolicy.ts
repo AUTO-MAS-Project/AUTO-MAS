@@ -64,7 +64,6 @@ const gameOperation = [
 const plan = [
   'MaaPlanConfig',
   'MaaEndPlanConfig',
-  'BAAHPlanConfig',
   'MSSPlanConfig',
   'OkwwPlanConfig',
   'OkNtePlanConfig',
@@ -79,6 +78,7 @@ const finished = <T extends Record<string, readonly string[]>>(fields: T) => ({
 })
 
 export const featureAnalyticsSchemas = {
+  tool_panel_opened: finished({}),
   game_target_changed: finished({
     adapter: gameAdapter,
     action: [
@@ -188,17 +188,10 @@ export const featureAnalyticsSchemas = {
     emulator_family: family,
     operation: ['open', 'close', 'show', 'hide', 'unknown'] as const,
   }),
-  emulator_instance_manage_finished: finished({
-    emulator_family: family,
-    action: ['create', 'delete', 'settings', 'batch_settings'] as const,
-    scope: ['single', 'batch'] as const,
-    count_bucket: count,
-  }),
   emulator_guard_changed: finished({
     guard_kind: ['stable', 'config'] as const,
     action: ['enable', 'disable', 'capture', 'apply'] as const,
   }),
-  avd_root_added: finished({ reason_kind: ['validated', 'invalid', 'unknown'] as const }),
   game_sign_requested: finished({ trigger_kind: ['manual'] as const }),
   community_account_manage_finished: finished({
     action: ['create', 'save', 'delete', 'enable', 'disable', 'reorder'] as const,
@@ -206,12 +199,19 @@ export const featureAnalyticsSchemas = {
   community_activity_requested: finished({
     operation_kind: ['refresh', 'sign', 'reward', 'action'] as const,
   }),
+  // 附属插件（SignFlow）的三类用户操作：抽卡查询、抽卡读取、凭据刷新。
+  // 单独建事件而不复用 community_activity_requested：它们的成败由插件端点决定，
+  // 与宿主社区活动接口不是同一条链路，混在一起会让失败率互相污染。
+  signflow_requested: finished({
+    action: ['gacha_query', 'gacha_fetch', 'token_refresh'] as const,
+  }),
   settings_change_finished: finished({
     setting_key: [
       'auto_start',
       'scheduled_wakeup',
       'start_minimized',
       'silent_start',
+      'mute_on_start',
       'show_tray',
       'close_to_tray',
       'hide_close',
@@ -259,8 +259,11 @@ export const featureAnalyticsSchemas = {
       'dark',
       'auto',
       'zh-CN',
+      'zh-TW',
       'en-US',
       'ja-JP',
+      'de-DE',
+      'sv-SE',
       'low',
       'normal',
       'custom',

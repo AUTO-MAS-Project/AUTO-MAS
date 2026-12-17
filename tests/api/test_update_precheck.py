@@ -176,7 +176,10 @@ async def test_disconnected_precheck_stops_solver_before_releasing_plugin_lock(
             "-c",
             "import subprocess, sys, time; from pathlib import Path; "
             "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(30)']); "
-            f"Path({str(child_file)!r}).write_text(str(child.pid)); time.sleep(30)",
+            f"child_file = Path({str(child_file)!r}); "
+            "temp_file = child_file.with_suffix('.tmp'); "
+            "temp_file.write_text(str(child.pid)); temp_file.replace(child_file); "
+            "time.sleep(30)",
             **kwargs,
         )
         processes.append(process)
@@ -203,9 +206,13 @@ async def test_disconnected_precheck_stops_solver_before_releasing_plugin_lock(
     child_pid = None
     try:
         async with asyncio.timeout(5):
-            while not child_file.is_file():
-                await asyncio.sleep(0.01)
-        child_pid = int(child_file.read_text())
+            while True:
+                try:
+                    child_pid = int(child_file.read_text())
+                except (FileNotFoundError, ValueError):
+                    await asyncio.sleep(0.01)
+                else:
+                    break
         assert Plugin._busy.locked()
         disconnected.set()
         done, _ = await asyncio.wait({task}, timeout=5)

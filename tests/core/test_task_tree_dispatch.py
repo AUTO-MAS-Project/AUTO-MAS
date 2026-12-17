@@ -1,17 +1,26 @@
 """任务创建、信息树身份与内建/插件分流的隔离回归。"""
 
 import asyncio
+from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
+from typing import cast
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import pytest
 
+from app.config import ConfigCollection
+from app.core import Config, Publisher
 from app.core.background_tasks import BackgroundTaskRegistry
+from app.core.ws import protocol
 from app.models.config import (
     GeneralConfig,
     QueueConfig,
     QueueItem,
 )
-from app.models.task import TaskMode
+from app.models.task import TaskMode, TaskTriggerReason
+from app.task.general.manager import GeneralManager
+from app.utils.contracts.power import PowerSignal
 from tests.support.scheduler import Builtin
 from tests.support.scheduler import scheduler as scheduler
 
@@ -34,6 +43,7 @@ async def test_repeated_queue_items_run_in_order_with_independent_identity(
 
     class ObservedBuiltin(Builtin):
         async def main_task(self):
+            assert self.context is not None
             calls.append(self.context.params["position"])
             await super().main_task()
 
@@ -45,6 +55,7 @@ async def test_repeated_queue_items_run_in_order_with_independent_identity(
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": str(qid), "children": children}}
     )
+    assert manager.get_runtime_snapshot().tasks[0].targetId == str(qid)
     run = manager.task_handler[uid]
     await asyncio.wait_for(run.accomplish.wait(), 4)
     assert run.task_info.status == "success", (
@@ -58,35 +69,467 @@ async def test_repeated_queue_items_run_in_order_with_independent_identity(
 
 
 @pytest.mark.asyncio
-async def test_plugin_task_keeps_its_registered_script_type(scheduler, monkeypatch):
-    from whimbox_adapter.plugin import Plugin as WhimboxAdapter
-
-    from app.core.plugin import Plugin
-
-    manager, scripts, _, _ = scheduler
-    config_type = WhimboxAdapter.decl.script_type
-    scripts.add_type(config_type)
-    await scripts.commit()
-    script_id = scripts.add(config_type)
-    await scripts.commit()
-    monkeypatch.setattr(
-        Plugin, "script_classes", lambda: {WhimboxAdapter.script_type_key: config_type}
+async def test_queue_account_scope_keeps_valid_accounts_and_accepts_manual_override(
+    scheduler,
+    monkeypatch,
+):
+    manager, scripts, queues, sid = scheduler
+    first, second = scripts[sid].UserData.keys()
+    deleted = uuid4()
+    qid = queues.add(
+        QueueConfig, payload={"Info": {"AfterAccomplish": PowerSignal.SHUTDOWN}}
     )
-    monkeypatch.setattr(manager, "manager_factories", {config_type: Builtin})
-
-    uid = await manager.start(
-        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(script_id)}}}}
+    await queues.commit()
+    items = queues[qid].QueueItem
+    restricted = items.add(
+        QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [first, deleted]}}
     )
-    run = manager.task_handler[uid]
+    items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [deleted]}})
+    items.add(QueueItem, payload={"Info": {"ScriptId": sid}})
+    await items.commit()
+
+    set_signal = AsyncMock()
+    monkeypatch.setattr("app.core.Power.set_signal", set_signal)
+    task_id = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}}, trigger=TaskTriggerReason.TIMED
+    )
+    run = manager.task_handler[task_id]
     await asyncio.wait_for(run.accomplish.wait(), 4)
-    assert run.task_info.script_list[0].info.script_type == "Whimbox"
+    set_signal.assert_awaited_once_with(PowerSignal.SHUTDOWN, overwrite=False, delay=60)
+    assert run.task_info.status == "success"
+    rows = run.task_info.script_list
+    assert [[u.user_id for u in row.user_list] for row in rows] == [
+        [str(first)],
+        [],
+        [str(first), str(second)],
+    ]
+    assert rows[1].status == "跳过"
+    assert "指定账号已全部失效" in rows[1].log
+
+    task_id = await manager.start(
+        TaskMode.AUTO_PROXY,
+        {
+            0: {
+                "uid": str(qid),
+                "children": {
+                    0: {"uid": str(restricted), "children": {0: {"uid": str(second)}}}
+                },
+            }
+        },
+    )
+    run = manager.task_handler[task_id]
+    await asyncio.wait_for(run.accomplish.wait(), 4)
+    assert [u.user_id for u in run.task_info.script_list[0].user_list] == [str(second)]
+    assert items[restricted].Info.UserIds == [first, deleted]
 
 
 @pytest.mark.asyncio
-async def test_stop_all_blocks_new_requests_and_waits_for_inflight_creation(scheduler):
+async def test_queue_with_only_deleted_selected_accounts_skips_shutdown(scheduler):
+    manager, scripts, queues, sid = scheduler
+    first, _ = scripts[sid].UserData.keys()
+    qid = queues.add(
+        QueueConfig, payload={"Info": {"AfterAccomplish": PowerSignal.SHUTDOWN}}
+    )
+    await queues.commit()
+    items = queues[qid].QueueItem
+    items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [first]}})
+    await items.commit()
+    scripts[sid].UserData.remove(first)
+    await scripts[sid].UserData.commit()
+
+    with patch("app.core.Power.set_signal", AsyncMock()) as set_signal:
+        task_id = await manager.start(
+            TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}}, trigger=TaskTriggerReason.TIMED
+        )
+        run = manager.task_handler[task_id]
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+
+    row = run.task_info.script_list[0]
+    assert row.status == "跳过"
+    assert not row.users
+    set_signal.assert_not_awaited()
+    assert any(
+        call.kwargs["id"] == str(task_id)
+        and call.kwargs["type"] == protocol.TASK_NOTICE
+        and call.kwargs["data"].level == "warning"
+        and "跳过完成后电源操作" in call.kwargs["data"].message
+        for call in cast(AsyncMock, Publisher.send).await_args_list
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep_valid_item", [False, True])
+async def test_queue_power_after_selected_account_deleted_during_pre_script(
+    scheduler, isolated_app_paths, tmp_path, monkeypatch, keep_valid_item
+):
+    manager, scripts, queues, sid = scheduler
+    script = scripts[sid]
+    first, second = script.UserData.keys()
+    pre_script = tmp_path / "before.py"
+    pre_script.touch()
+    executable = tmp_path / "script.exe"
+    executable.touch()
+    script.Script.ScriptPath = executable
+    script.Script.ConfigPathMode = "File"
+    script.Script.ConfigPath = tmp_path / "settings.ini"
+    script.Script.LogPath = tmp_path / "script.log"
+    await script.commit()
+    qid = queues.add(
+        QueueConfig,
+        payload={
+            "Info": {
+                "AfterAccomplish": PowerSignal.SHUTDOWN,
+                "IfScriptBeforeTask": True,
+                "ScriptBeforeTask": pre_script,
+            }
+        },
+    )
+    await queues.commit()
+    items = queues[qid].QueueItem
+    items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [first]}})
+    if keep_valid_item:
+        items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [second]}})
+    await items.commit()
+
+    before_started = asyncio.Event()
+    before_finished = asyncio.Event()
+
+    async def wait_in_pre_script(path, label):
+        assert path == pre_script
+        before_started.set()
+        await before_finished.wait()
+
+    async def run_script_account(self, user, task):
+        await user.set_state(status="完成")
+
+    monkeypatch.chdir(isolated_app_paths.work_path)
+    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: GeneralManager})
+    monkeypatch.setattr(GeneralManager, "run_user_task", run_script_account)
+    monkeypatch.setattr("app.task.general.manager.Notify", AsyncMock())
+    monkeypatch.setattr(
+        "app.task.script_expander.execute_script_task", wait_in_pre_script
+    )
+
+    with patch("app.core.Power.set_signal", AsyncMock()) as set_signal:
+        task_id = await manager.start(
+            TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}}, trigger=TaskTriggerReason.TIMED
+        )
+        run = manager.task_handler[task_id]
+        await asyncio.wait_for(before_started.wait(), 4)
+        assert [u.user_id for u in run.task_info.script_list[0].user_list] == [
+            str(first)
+        ]
+        script.UserData.remove(first)
+        await script.UserData.commit()
+        before_finished.set()
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+
+    assert run.task_info.status == "success", run.task_info.script_list[0].log
+    assert not run.task_info.script_list[0].user_list
+    if keep_valid_item:
+        (user,) = run.task_info.script_list[1].user_list
+        assert user.user_id == str(second)
+        assert user.status == "完成"
+        set_signal.assert_awaited_once_with(
+            PowerSignal.SHUTDOWN, overwrite=False, delay=60
+        )
+    else:
+        set_signal.assert_not_awaited()
+        assert any(
+            call.kwargs["id"] == str(task_id)
+            and call.kwargs["type"] == protocol.TASK_NOTICE
+            and call.kwargs["data"].level == "warning"
+            and "跳过完成后电源操作" in call.kwargs["data"].message
+            for call in cast(AsyncMock, Publisher.send).await_args_list
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expired", [True, False])
+@pytest.mark.parametrize("failure", ["missing_log", "device"])
+async def test_general_queue_power_when_preparation_fails(
+    scheduler, isolated_app_paths, tmp_path, monkeypatch, expired, failure
+):
+    manager, scripts, queues, sid = scheduler
+    script = scripts[sid]
+    first, _ = script.UserData.keys()
+    executable = tmp_path / "script.exe"
+    executable.touch()
+    script.Script.ScriptPath = executable
+    script.Script.ConfigPathMode = "File"
+    script.Script.ConfigPath = tmp_path / "settings.ini"
+    if failure == "device":
+        script.Script.LogPath = tmp_path / "script.log"
+    await script.commit()
+    if expired:
+        script.UserData[first].Info.RemainedDay = 0
+        await script.UserData[first].commit()
+
+    qid = queues.add(
+        QueueConfig, payload={"Info": {"AfterAccomplish": PowerSignal.SHUTDOWN}}
+    )
+    await queues.commit()
+    items = queues[qid].QueueItem
+    items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [first]}})
+    await items.commit()
+
+    subscribe_device = AsyncMock(side_effect=RuntimeError("模拟器已被占用"))
+    monkeypatch.chdir(isolated_app_paths.work_path)
+    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: GeneralManager})
+    monkeypatch.setattr("app.task.general.manager.Notify", AsyncMock())
+    monkeypatch.setattr(
+        "app.task.script_expander.acquire_configured_device", subscribe_device
+    )
+
+    with patch("app.core.Power.set_signal", AsyncMock()) as set_signal:
+        task_id = await manager.start(
+            TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}}, trigger=TaskTriggerReason.TIMED
+        )
+        run = manager.task_handler[task_id]
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+
+    (row,) = run.task_info.script_list
+    if failure == "device":
+        subscribe_device.assert_awaited_once()
+    else:
+        subscribe_device.assert_not_awaited()
+        assert row.status == "异常"
+    assert [user.user_id for user in row.user_list] == [str(first)]
+    if expired:
+        set_signal.assert_not_awaited()
+    else:
+        set_signal.assert_awaited_once_with(
+            PowerSignal.SHUTDOWN, overwrite=False, delay=60
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["deleted", "mixed", "failed"])
+async def test_plugin_queue_power_uses_locked_account_admission(
+    scheduler, tmp_path, monkeypatch, scenario
+):
+    from app.config import collection
+    from app.core import Plugin
+    from app.models.config import PluginRecord, ScriptEntry, UserEntry
+    from app.plugin.base.script import ScriptTypeDecl
+    from app.task import AutoProxyWorker, UserExpander
+
+    manager, scripts, queues, _ = scheduler
+
+    class Account(UserEntry):
+        pass
+
+    class AdapterScript(ScriptEntry):
+        users: ConfigCollection[Account] = collection(Account)  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    class Worker(AutoProxyWorker):
+        async def main_logic(self) -> None:
+            if scenario == "failed":
+                raise RuntimeError("账号运行失败")
+            await self.user_info.set_state(status="完成")
+
+    class Expander(UserExpander[AdapterScript]):
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
+
+    scripts.add_type(AdapterScript)
+    await scripts.commit()
+    sid = scripts.add(AdapterScript)
+    await scripts.commit()
+    users = scripts[sid].users
+    first = users.add(Account, payload={"info": {"name": "账号A"}})
+    second = users.add(Account, payload={"info": {"name": "账号B"}})
+    await users.commit()
+    declaration = ScriptTypeDecl(
+        script_type=AdapterScript, user_type=Account, expander_class=Expander
+    )
+    record = PluginRecord.build(info={"plugin_name": "power_probe", "state": "enabled"})
+    monkeypatch.setattr(Plugin, "script_types", {record.uid: declaration})
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
+
+    pre_script = tmp_path / "before.py"
+    pre_script.touch()
+    qid = queues.add(
+        QueueConfig,
+        payload={
+            "Info": {
+                "AfterAccomplish": PowerSignal.SHUTDOWN,
+                "IfScriptBeforeTask": True,
+                "ScriptBeforeTask": pre_script,
+            }
+        },
+    )
+    await queues.commit()
+    items = queues[qid].QueueItem
+    items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [first]}})
+    if scenario == "mixed":
+        items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [second]}})
+    await items.commit()
+
+    async def run_pre_script(path, label):
+        assert path == pre_script
+        if scenario != "failed":
+            users.remove(first)
+            await users.commit()
+
+    monkeypatch.setattr("app.task.script_expander.execute_script_task", run_pre_script)
+    with patch("app.core.Power.set_signal", AsyncMock()) as set_signal:
+        task_id = await manager.start(
+            TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}}, trigger=TaskTriggerReason.TIMED
+        )
+        run = manager.task_handler[task_id]
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+
+    (first_run,) = run.task_info.script_list[0].user_list
+    assert first_run.user_id == str(first)
+    assert first_run.status == "异常"
+    if scenario == "deleted":
+        set_signal.assert_not_awaited()
+    else:
+        if scenario == "mixed":
+            (second_run,) = run.task_info.script_list[1].user_list
+            assert second_run.status == "完成"
+        else:
+            assert "账号运行失败" in first_run.result
+        set_signal.assert_awaited_once_with(
+            PowerSignal.SHUTDOWN, overwrite=False, delay=60
+        )
+
+
+@pytest.mark.asyncio
+async def test_queue_item_account_update_preserves_scope_on_unrelated_patches(
+    scheduler,
+):
+    from app.api.queue import QueueItemUpdateIn, update_item
+
+    _, scripts, queues, sid = scheduler
+    first = next(iter(scripts[sid].UserData.keys()))
+    qid = queues.add(QueueConfig)
+    await queues.commit()
+    items = queues[qid].QueueItem
+    item_id = items.add(QueueItem, payload={"Info": {"ScriptId": sid}})
+    await items.commit()
+    args = str(qid), str(item_id)
+
+    await Config.update_queue_item(
+        *args, {"Info": {"UserIds": [first]}}, expected_script_id=str(sid)
+    )
+    await Config.update_queue_item(*args, {"Schedule": {"Days": ["Monday"]}})
+    await Config.update_queue_item(*args, {"Info": {"ScriptId": str(sid)}})
+    assert items[item_id].Info.UserIds == [first]
+    for rejected in ([], [first, first], [uuid4()]):
+        with pytest.raises(ValueError):
+            await Config.update_queue_item(*args, {"Info": {"UserIds": rejected}})
+    with pytest.raises(ValueError, match="托管已变更"):
+        await Config.update_queue_item(
+            *args, {"Info": {"UserIds": None}}, expected_script_id="-"
+        )
+    result = await update_item(
+        QueueItemUpdateIn.model_validate(
+            {
+                "queueId": args[0],
+                "queueItemId": args[1],
+                "data": {"Info": {"ScriptId": "-"}},
+            }
+        )
+    )
+    assert result.code == 500
+    assert result.message == "更换托管时请选择新托管的账号范围"
+    assert items[item_id].Info.UserIds == [first]
+    await Config.update_queue_item(*args, {"Info": {"ScriptId": "-", "UserIds": None}})
+    assert items[item_id].Info.ScriptId == "-"
+    assert items[item_id].Info.UserIds is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "reason", "expected"),
+    [
+        (
+            "逐条",
+            "complete",
+            "12:16 - ✅ 成功: 领取奖励\n    12:16 - ✅ 成功: 消耗体力",
+        ),
+        ("汇总", "complete", "✅ 成功: 领取奖励, 消耗体力"),
+        ("关闭", "complete", None),
+        ("汇总", "timeout", "✅ 成功: 领取奖励, 消耗体力\n    ⚠️ 节点采集不完整"),
+    ],
+)
+async def test_logflow_nodes_reach_completed_task_result(
+    scheduler, monkeypatch, mode, reason, expected
+):
+    from app.task.log_flow.report import LogFlowTaskReport
+    from app.utils.common.log_flow.observation import Node, SessionSummary
+
+    manager, _, _, sid = scheduler
+    timestamp = datetime.now().astimezone().replace(hour=12, minute=16).timestamp()
+    pre_completion_result: list[str] = []
+
+    class WithLogFlowNodes(Builtin):
+        async def main_task(self):
+            await super().main_task()
+            first = self.script_info.user_list[0]
+            await first.set_state(status="完成")
+            summary = SessionSummary(
+                reason=reason,
+                nodes=(
+                    Node(
+                        sequence=1,
+                        node_type="普通",
+                        text="领取奖励",
+                        source="file",
+                        timestamp=timestamp,
+                        status="success",
+                    ),
+                    Node(
+                        sequence=2,
+                        node_type="普通",
+                        text="消耗体力",
+                        source="file",
+                        timestamp=timestamp,
+                        status="success",
+                    ),
+                ),
+            )
+            LogFlowTaskReport(self.script_info).record(first, mode, summary)
+            pre_completion_result.append(self.script_info.info.result)
+
+    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: WithLogFlowNodes})
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 4)
+    completed = next(
+        call.kwargs["data"]
+        for call in cast(AsyncMock, Publisher.send).call_args_list
+        if call.kwargs["id"] == str(uid)
+        and call.kwargs["type"] == protocol.TASK_COMPLETED
+    )
+
+    assert pre_completion_result and "领取奖励" not in pre_completion_result[0]
+    assert completed.outcome == "success"
+    assert ("领取奖励" in completed.result) == (mode != "关闭")
+    assert ("节点采集不完整" in completed.result) == (
+        reason != "complete" and mode != "关闭"
+    )
+    if expected:
+        assert expected in completed.result
+        assert completed.result.index("first:") < completed.result.index(expected)
+        assert completed.result.index(expected) < completed.result.index("second:")
+    assert manager.get_task_status(str(uid)).detail == completed.result
+
+
+@pytest.mark.asyncio
+async def test_stop_all_blocks_new_requests_and_waits_for_inflight_creation(
+    scheduler, monkeypatch
+):
+    from app import core
     from app.models.task import TaskItem
 
     manager, _, _, sid = scheduler
+    monkeypatch.setattr(core, "TaskManager", manager)
     entered, release = asyncio.Event(), asyncio.Event()
     activate = TaskItem.activate
 
@@ -106,7 +549,7 @@ async def test_stop_all_blocks_new_requests_and_waits_for_inflight_creation(sche
             )
         )
         await asyncio.wait_for(entered.wait(), 3)
-        assert not manager.prepare_restart()
+        assert not core.ChangeGate.begin("update", "wait", require_idle=True)
         stopping = asyncio.create_task(manager.stop("ALL"))
         await asyncio.sleep(0)
         try:
@@ -118,10 +561,12 @@ async def test_stop_all_blocks_new_requests_and_waits_for_inflight_creation(sche
         await asyncio.wait_for(creating, 3)
         await asyncio.wait_for(stopping, 3)
     assert not manager.task_handler
-    assert manager.prepare_restart()
-    with pytest.raises(RuntimeError, match="准备重启"):
-        await manager.start(TaskMode.AUTO_PROXY, {})
-    manager.cancel_restart()
+    assert core.ChangeGate.begin("update", "wait", require_idle=True)
+    try:
+        with pytest.raises(RuntimeError, match="准备重启"):
+            await manager.start(TaskMode.AUTO_PROXY, {})
+    finally:
+        core.ChangeGate.abort("update")
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
     )
@@ -136,7 +581,7 @@ async def test_prefetch_dispatch_waits_for_real_download_cleanup(
     scheduler, monkeypatch, tmp_path, cancel
 ):
     """通过真实调度验证预下载复查发生在配置锁内，任务结束或取消时等待下载停写并释放引用。"""
-    from app.core.downloads import DownloadManager
+    from app.core.downloads import DownloadManager, download_method, download_observer
     from app.core.notify.lifecycle import NotificationTaskBase
     from app.models.schema import DownloadRequest
     from app.task import prefetch
@@ -148,6 +593,12 @@ async def test_prefetch_dispatch_waits_for_real_download_cleanup(
 
     async def transfer(request, path, progress):
         """模拟可完成或等待取消的下载，并在清理阶段等待测试放行以检查真实停写时机。"""
+        if observer := download_observer.get():
+            token = download_method.set("FluxDown")
+            try:
+                observer(path, 1, 2, 1)
+            finally:
+                download_method.reset(token)
         started.set()
         try:
             if cancel:
@@ -170,7 +621,7 @@ async def test_prefetch_dispatch_waits_for_real_download_cleanup(
     calls = []
     lock_checked = asyncio.Event()
 
-    class PrefetchBuiltin(Builtin):
+    class PrefetchBuiltin(Builtin, NotificationTaskBase):
         @staticmethod
         async def check_prefetch(config):
             """记录预下载检查时是否已取得配置锁，并返回固定需求供前后两次检查对照。"""
@@ -197,6 +648,17 @@ async def test_prefetch_dispatch_waits_for_real_download_cleanup(
         await asyncio.wait_for(started.wait(), 3)
         if cancel:
             await asyncio.wait_for(lock_checked.wait(), 3)
+
+            async def visible_prefetch():
+                while True:
+                    snapshot = run.task_info.current.prefetch
+                    if snapshot is not None and snapshot.method:
+                        return snapshot
+                    await asyncio.sleep(0.01)
+
+            snapshot = await asyncio.wait_for(visible_prefetch(), 3)
+            assert snapshot.target == run.task_info.script_list[0].info.name
+            assert snapshot.method == "FluxDown"
             stop = asyncio.create_task(run.stop())
             await asyncio.wait_for(cleanup.wait(), 3)
             assert not stop.done()
@@ -245,7 +707,7 @@ async def test_unconfirmed_prefetch_writer_blocks_following_scripts(
     monkeypatch.setattr(prefetch, "Downloads", downloads)
     entered = []
 
-    class UnsafeBuiltin(Builtin):
+    class UnsafeBuiltin(Builtin, NotificationTaskBase):
         @staticmethod
         async def check_prefetch(config):
             """为未确认停写场景声明固定预下载需求。"""
@@ -342,3 +804,554 @@ async def test_recovery_summary_reaches_current_task_completion(
         manager.get_task(uid)["current"]["recovery_summary"]
         == notices[0]["data"].message
     )
+
+
+@pytest.mark.asyncio
+async def test_cycle_admitted_before_waiting_for_session(scheduler, monkeypatch):
+    from app.core import timer
+    from app.task.script_expander import ScriptExpander
+
+    manager, _, queues, sid = scheduler
+    qid = queues.add(QueueConfig, payload={"Info": {"CycleEnabled": True}})
+    await queues.commit()
+    items = queues[qid].QueueItem
+    items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    await items.commit()
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def run(self, script):
+        waiting.set()
+        await release.wait()
+
+    monkeypatch.setattr(ScriptExpander, "_run_script", run)
+    monkeypatch.setattr("app.core.TaskManager", manager)
+    monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
+    clock = timer._MainTimer()
+    await clock.timed_start()
+    try:
+        await asyncio.wait_for(waiting.wait(), 3)
+        assert queues[qid].Cycle.LastRunAt is not None
+        await clock.timed_start()
+        assert len(manager.task_info) == 1
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_desktop_queue_rechecks_plugin_before_admission(
+    scheduler, monkeypatch, tmp_path
+):
+    from dataclasses import replace
+
+    from auto_mas_core import (
+        AutoProxyWorker,
+        ConfigCollection,
+        ScriptEntry,
+        ScriptTypeDecl,
+        UserEntry,
+        UserExpander,
+        collection,
+    )
+    from pydantic import Field
+
+    from app.api.queue import QueueSetInBase, add_item
+    from app.config import ConfigGroup
+    from app.core import Plugin
+    from app.models.config import PluginRecord
+    from app.plugin.calls import CallGate
+    from app.plugin.types import PluginState
+
+    class ProbeUser(UserEntry):
+        pass
+
+    class BaseProbeScript(ScriptEntry):
+        class RunFields(ConfigGroup):
+            AllowDesktop: bool = True
+
+        users: ConfigCollection[ProbeUser] = collection(ProbeUser)  # pyright: ignore[reportIncompatibleVariableOverride]
+        Run: RunFields = Field(default_factory=RunFields)
+
+    class ProbeScript(BaseProbeScript):
+        pass
+
+    class ProbeWorker(AutoProxyWorker):
+        async def main_logic(self):
+            await self.user_info.set_state(status="完成")
+
+    class ProbeExpander(UserExpander[ProbeScript]):
+        def build_worker(self, user, config, *, device=None):
+            return ProbeWorker(self, user, config, device=device)
+
+    def check_desktop_session(config, context):
+        assert context.session.kind == "child_session"
+        return None if config.Run.AllowDesktop else "unsupported_config"
+
+    manager, scripts, queues, _ = scheduler
+    scripts.add_type(BaseProbeScript)
+    scripts.add_type(ProbeScript)
+    await scripts.commit()
+    sid = scripts.add(ProbeScript, payload={"info": {"name": "Probe"}})
+    await scripts.commit()
+    qid = queues.add(QueueConfig)
+    await queues.commit()
+    record = PluginRecord.build(
+        info={"plugin_name": "desktop_session_probe", "state": PluginState.ENABLED}
+    )
+    gate = CallGate()
+    decl = ScriptTypeDecl(
+        script_type=ProbeScript,
+        user_type=ProbeUser,
+        expander_class=ProbeExpander,
+        supported_modes=(TaskMode.AUTO_PROXY,),
+        execution_session_check=check_desktop_session,
+    )
+    # 两个已启用的专项可复用配置基类，但各自声明运行能力。
+    base_record = PluginRecord.build(
+        info={"plugin_name": "base_probe", "state": PluginState.ENABLED}
+    )
+    base_decl = replace(decl, script_type=BaseProbeScript, execution_session_check=None)
+    monkeypatch.setattr(
+        Plugin, "script_types", {base_record.uid: base_decl, record.uid: decl}
+    )
+    monkeypatch.setattr(Plugin, "script_classes", lambda: {"ProbeAdapter": ProbeScript})
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [base_record, record])
+    monkeypatch.setattr(
+        Plugin, "_calls", {base_record.uid: CallGate(), record.uid: gate}
+    )
+    monkeypatch.setattr("app.core.TaskManager", manager)
+
+    users = scripts[sid].users
+    users.add(ProbeUser)
+    await users.commit()
+
+    item = await add_item(QueueSetInBase(queueId=str(qid)))
+    assert item.code == 200, item.message
+    queue_item = queues[qid].QueueItem[item.queueItemId]
+    queue_item.Info.ScriptId = sid
+    await queue_item.commit()
+
+    from app.execution_session.temporary import preview
+    from app.plugin.base.script import ScriptAdapterPlugin
+
+    class Adapter(ScriptAdapterPlugin):
+        script_type_key = "ProbeAdapter"
+
+    record._plugin_cls = Adapter
+    base_record._plugin_cls = Adapter
+    assert (await preview(qid))[0].reason is None
+    scripts[sid].Run.AllowDesktop = False
+    await scripts[sid].commit()
+    assert (await preview(sid))[0].reason == "unsupported_config"
+    scripts[sid].Run.AllowDesktop = True
+    await scripts[sid].commit()
+    monkeypatch.setitem(
+        Plugin.script_types, record.uid, replace(decl, execution_session_check=None)
+    )
+    assert (await preview(qid))[0].reason == "unsupported_config"
+    monkeypatch.setitem(
+        Plugin.script_types,
+        record.uid,
+        replace(decl, execution_session_check=lambda *_: asyncio.sleep(0)),
+    )
+    with pytest.raises(ValueError, match="同步"):
+        await preview(qid)
+    await asyncio.wait_for(gate.drain(), 1)
+    gate.accepting = False
+    assert (await preview(qid))[0].reason == "plugin_unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["account", "script"])
+async def test_script_config_dispatch_uses_normal_task_tree(
+    scheduler, monkeypatch, scope
+):
+    from app.config import collection
+    from app.core import Plugin
+    from app.models.config import PluginRecord, ScriptEntry, UserEntry
+    from app.plugin.base.script import ScriptTypeDecl
+    from app.task import ScriptConfigWorker, UserExpander
+
+    class Account(UserEntry):
+        pass
+
+    class AdapterScript(ScriptEntry):
+        users: ConfigCollection[Account] = collection(Account)
+
+    received = []
+    background_id = uuid4()
+
+    class Worker(ScriptConfigWorker):
+        async def main_logic(self):
+            received.append((self.user_config, self.device))
+            await self.user_info.set_state(status="完成")
+
+    class Expander(UserExpander):
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
+
+    decl = ScriptTypeDecl(
+        script_type=AdapterScript,
+        user_type=Account,
+        expander_class=Expander,
+    )
+    manager, scripts, _, _ = scheduler
+    scripts.add_type(AdapterScript)
+    await scripts.commit()
+    sid = scripts.add(AdapterScript)
+    await scripts.commit()
+    users = scripts[sid].users
+    account_id = users.add(Account)
+    await users.commit()
+    record = PluginRecord.build(info={"plugin_name": "example", "state": "enabled"})
+    monkeypatch.setattr(Plugin, "script_types", {record.uid: decl})
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
+    finished = asyncio.Event()
+
+    async def on_ended(*_, **__):
+        finished.set()
+
+    manager.task_ended.connect(on_ended, sender=manager)
+    try:
+        task_id = await manager.start(
+            TaskMode.SCRIPT_CONFIG,
+            {
+                0: {
+                    "uid": str(sid),
+                    "children": {
+                        0: {"uid": "default" if scope == "script" else str(account_id)}
+                    },
+                }
+            },
+            background_task_id=background_id,
+        )
+        active = manager.get_runtime_snapshot().tasks[0]
+        assert active.backgroundTaskId == str(background_id)
+        created = next(
+            call.kwargs["data"]
+            for call in Publisher.send.await_args_list
+            if call.kwargs.get("type") == protocol.TASK_CREATED
+        )
+        assert created.backgroundTaskId == str(background_id)
+        await asyncio.wait_for(finished.wait(), 4)
+        completed = manager.get_finished_snapshot().tasks[-1]
+        assert completed.backgroundTaskId == str(background_id)
+        assert manager.get_task_status(str(task_id)).status == "success"
+        assert received == [(None if scope == "script" else users[account_id], None)]
+        assert any(
+            item.taskId == str(task_id)
+            for item in manager.get_finished_snapshot().tasks
+        )
+        assert not scripts[sid].is_locked
+        assert not users[account_id].is_locked
+    finally:
+        manager.task_ended.disconnect(on_ended, sender=manager)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True], ids=["plugin", "legacy"])
+async def test_running_log_follows_latest_account_attempt(
+    scheduler, monkeypatch, legacy
+):
+    from app.config import collection
+    from app.core import Plugin
+    from app.models.config import PluginRecord, ScriptEntry, UserEntry
+    from app.models.task import LogRecord
+    from app.plugin.base.script import ScriptTypeDecl
+    from app.task import UserExpander
+
+    manager, scripts, _, sid = scheduler
+    started_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    observed = []
+    baseline = 0
+
+    async def write_logs(script, user):
+        nonlocal baseline
+        root = script.task_info
+
+        def frames():
+            return [
+                call.kwargs["data"]
+                for call in cast(AsyncMock, Publisher.send).call_args_list
+                if call.kwargs["id"] == root.task_id
+                and call.kwargs["type"] == protocol.TASK_LOG_UPDATED
+            ]
+
+        def observe():
+            nonlocal published
+            updates = frames()
+            (snapshot,) = manager.get_runtime_snapshot().tasks
+            observed.append(
+                (
+                    [
+                        (frame.log, frame.append, frame.seq)
+                        for frame in updates[published:]
+                    ],
+                    (snapshot.log, snapshot.logSeq),
+                )
+            )
+            published = len(updates)
+
+        first = await user.add_log_record(started_at, LogRecord())
+        (initial,) = manager.get_runtime_snapshot().tasks
+        baseline = initial.logSeq
+        published = len(frames())
+        script.current.log = "启动游戏\n"
+        await script.commit()
+        observe()
+        script.current.log += "切换账号\n"
+        await script.commit()
+        observe()
+        await first.append_content("账号已登录\n")
+        observe()
+        await first.append_content("任务已开始\n")
+        observe()
+
+        if not legacy:
+            retry = await user.add_log_record(
+                started_at + timedelta(seconds=1), LogRecord(content=[""])
+            )
+            observe()
+            script.current.log = "重试启动游戏\n"
+            await script.commit()
+            observe()
+            await retry.set_state(content=["重试账号已登录\n"])
+            observe()
+            await retry.set_state(content=[])
+            observe()
+
+    if legacy:
+
+        class LoggingBuiltin(Builtin):
+            async def main_task(self):
+                await self.script_info.set_current_index(0)
+                await write_logs(self.script_info, self.script_info.user_list[0])
+                await super().main_task()
+
+        monkeypatch.setattr(
+            manager, "manager_factories", {GeneralConfig: LoggingBuiltin}
+        )
+    else:
+
+        class Account(UserEntry):
+            pass
+
+        class AdapterScript(ScriptEntry):
+            users: ConfigCollection[Account] = collection(Account)  # pyright: ignore[reportIncompatibleVariableOverride]
+
+        class LoggingExpander(UserExpander[AdapterScript]):
+            defer_game_session = True
+
+            async def dispatch_users(self, users):
+                (user,) = users
+                self.script_info.current.index = user.uid
+                await self.script_info.commit()
+                await write_logs(self.script_info, user)
+                await user.set_state(status="完成")
+
+            def build_worker(self, user, config, *, device=None):
+                raise AssertionError("此测试在托管层写入日志")
+
+        scripts.add_type(AdapterScript)
+        await scripts.commit()
+        sid = scripts.add(AdapterScript)
+        await scripts.commit()
+        users = scripts[sid].users
+        users.add(Account)
+        await users.commit()
+        declaration = ScriptTypeDecl(
+            script_type=AdapterScript, user_type=Account, expander_class=LoggingExpander
+        )
+        record = PluginRecord.build(
+            info={"plugin_name": "log_probe", "state": "enabled"}
+        )
+        monkeypatch.setattr(Plugin, "script_types", {record.uid: declaration})
+        monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+        monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
+
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 4)
+    assert run.task_info.status == "success", run.error
+
+    startup = "启动游戏\n切换账号\n"
+    expected = [
+        ([("启动游戏\n", legacy, baseline + 1)], ("启动游戏\n", baseline + 1)),
+        ([("切换账号\n", True, baseline + 2)], (startup, baseline + 2)),
+    ]
+    if legacy:
+        expected.extend([([], (startup, baseline + 2))] * 2)
+    else:
+        expected.extend(
+            [
+                (
+                    [("账号已登录\n", False, baseline + 3)],
+                    ("账号已登录\n", baseline + 3),
+                ),
+                (
+                    [("任务已开始\n", True, baseline + 4)],
+                    ("账号已登录\n任务已开始\n", baseline + 4),
+                ),
+                ([(startup, False, baseline + 5)], (startup, baseline + 5)),
+                (
+                    [("重试启动游戏\n", False, baseline + 6)],
+                    ("重试启动游戏\n", baseline + 6),
+                ),
+                (
+                    [("重试账号已登录\n", False, baseline + 7)],
+                    ("重试账号已登录\n", baseline + 7),
+                ),
+                (
+                    [("重试启动游戏\n", False, baseline + 8)],
+                    ("重试启动游戏\n", baseline + 8),
+                ),
+            ]
+        )
+    assert observed == expected
+
+
+@pytest.mark.asyncio
+async def test_switching_plugin_account_clears_previous_account_prompt(
+    scheduler, monkeypatch
+):
+    from app.config import collection
+    from app.core import Plugin
+    from app.models.config import PluginRecord, ScriptEntry, UserEntry
+    from app.models.task import LogRecord
+    from app.plugin.base.script import ScriptTypeDecl
+    from app.task import AutoProxyWorker, UserExpander
+
+    manager, scripts, _, _ = scheduler
+    started_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    second_account_initial_log: list[str] = []
+
+    class Account(UserEntry):
+        pass
+
+    class AdapterScript(ScriptEntry):
+        users: ConfigCollection[Account] = collection(Account)  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    class TwoAccountWorker(AutoProxyWorker):
+        async def main_logic(self) -> None:
+            record = await self.user_info.add_log_record(started_at, LogRecord())
+            if self.user_info.info.name == "账号A":
+                self.script_info.current.log = "账号A启动提示\n"
+                await self.script_info.commit()
+                await record.append_content("账号A正文\n")
+            else:
+                (snapshot,) = manager.get_runtime_snapshot().tasks
+                second_account_initial_log.append(snapshot.log)
+            await self.user_info.set_state(status="完成")
+
+    class TwoAccountExpander(UserExpander[AdapterScript]):
+        defer_game_session = True
+
+        def build_worker(self, user, config, *, device=None):
+            return TwoAccountWorker(self, user, config)
+
+    scripts.add_type(AdapterScript)
+    await scripts.commit()
+    sid = scripts.add(AdapterScript)
+    await scripts.commit()
+    users = scripts[sid].users
+    users.add(Account, payload={"info": {"name": "账号A"}})
+    users.add(Account, payload={"info": {"name": "账号B"}})
+    await users.commit()
+    declaration = ScriptTypeDecl(
+        script_type=AdapterScript, user_type=Account, expander_class=TwoAccountExpander
+    )
+    record = PluginRecord.build(
+        info={"plugin_name": "log_probe_two", "state": "enabled"}
+    )
+    monkeypatch.setattr(Plugin, "script_types", {record.uid: declaration})
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
+
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 4)
+    assert run.task_info.status == "success", run.error
+    assert second_account_initial_log == [""]
+    (finished,) = manager.get_finished_snapshot().tasks
+    assert "账号A" not in finished.log
+
+
+@pytest.mark.asyncio
+async def test_finished_runs_keep_final_log_for_late_clients(scheduler, monkeypatch):
+    from app.models.task import LogRecord
+
+    manager, _, _, sid = scheduler
+    marker = "账号原文"
+
+    class LoggingBuiltin(Builtin):
+        async def main_task(self):
+            # 多账号长日志：每个账号各有一份远超截断上限的原文
+            for user in self.script_info.users.values():
+                await user.add_log_record(
+                    datetime.now().astimezone(),
+                    LogRecord(content=[f"{marker}{n}" for n in range(30_000)]),
+                )
+            await self.script_info.set_log("第一行\n最后一行")
+            await super().main_task()
+
+    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: LoggingBuiltin})
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    assert manager.get_finished_snapshot().tasks == []
+    await asyncio.wait_for(manager.task_handler[uid].accomplish.wait(), 10)
+
+    # 运行结束后才连上的客户端仍能拿到最终日志与结果
+    assert manager.get_runtime_snapshot().tasks == []
+    snapshot = manager.get_finished_snapshot()
+    (finished,) = snapshot.tasks
+    assert finished.taskId == str(uid)
+    assert finished.outcome == "success"
+    assert "最后一行" in finished.log
+    assert finished.logSeq is None and finished.finishedAt
+    # 任务树只带身份与状态，账号日志原文不随缓存返回
+    body = snapshot.model_dump_json()
+    assert marker not in finished.task.model_dump_json()
+    assert body.count(marker) <= finished.log.count(marker)
+    assert len(body) < 400_000
+
+
+@pytest.mark.asyncio
+async def test_remote_start_refuses_restart_queue_when_backend_is_unsupervised(
+    scheduler, monkeypatch
+):
+    from app.utils.contracts.power import PowerSignal
+    from app.utils.remote_origin import remote_request
+
+    manager, _, queues, sid = scheduler
+    qid = queues.add(
+        QueueConfig,
+        payload={"Info": {"Name": "queue", "AfterAccomplish": "RestartSelf"}},
+    )
+    await queues.commit()
+    queues[qid].QueueItem.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    await queues[qid].QueueItem.commit()
+    assert queues[qid].Info.AfterAccomplish == PowerSignal.RESTART_SELF
+    supervised = "app.utils.common.supervision.is_supervised"
+
+    # 旧队列在桌面设过“重启软件”：网页启动时拒绝，不建树也不登记运行
+    monkeypatch.setattr(supervised, lambda: False)
+    with remote_request(), pytest.raises(RuntimeError, match="完成后操作"):
+        await manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}})
+    assert manager.get_runtime_snapshot().tasks == []
+
+    # 定时与桌面启动不经远程网页，不受影响；托管时网页启动也照常受理。
+    # 受理后立即停止，不让测试真的走到电源操作。
+    for remote, is_supervised in ((False, False), (True, True)):
+        monkeypatch.setattr(supervised, lambda value=is_supervised: value)
+        with remote_request() if remote else nullcontext():
+            uid = await manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}})
+        run = manager.task_handler[uid]
+        await manager.stop_task(uid)
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+        assert run.task_info.status == "cancelled"

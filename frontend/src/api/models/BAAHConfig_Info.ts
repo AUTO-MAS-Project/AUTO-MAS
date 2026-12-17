@@ -8,4 +8,3 @@ export type BAAHConfig_Info = {
      */
     Name?: (string | null);
 };
-

@@ -1,14 +1,23 @@
 <!-- auto-mas:i18n
 {
   "display_name_i18n": {
+    "de_DE": "AUTO-MAS-Kern",
+    "sv_SE": "AUTO-MAS-kärna",
+    "zh_TW": "AUTO-MAS 核心",
     "zh_CN": "AUTO-MAS 核心",
     "en": "AUTO-MAS Core"
   },
   "description_i18n": {
+    "de_DE": "Kern-Plugin von AUTO-MAS und SDK für die Plugin-Entwicklung.",
+    "sv_SE": "AUTO-MAS kärnplugin och SDK för pluginutveckling.",
+    "zh_TW": "AUTO-MAS 核心系統外掛與開發者 SDK",
     "zh_CN": "AUTO-MAS 核心系统插件与开发者 SDK",
     "en": "AUTO-MAS core system plugin and developer SDK"
   },
   "tags_i18n": {
+    "de_DE": ["Kern","SDK"],
+    "sv_SE": ["Kärna","SDK"],
+    "zh_TW": ["核心","SDK"],
     "zh_CN": [
       "核心",
       "SDK"
@@ -23,22 +32,28 @@
 
 # auto_mas_core
 
-AUTO-MAS 插件基类、配置骨架与开发 SDK。运行时由宿主提供真实实现；SDK 不提供独立运行的宿主。
+AUTO-MAS 插件基类、配置骨架与开发 SDK。运行时由宿主提供真实实现，SDK 本身不包含独立宿主。
 
-## 版本与安装
+## 版本与构建
 
-发行版本与宿主一致，由 `scripts/changelog.py` 从 `CHANGELOG.md` 生成，沿用发布 CI 的 PEP 440 版本转换。宿主依赖同时生成到 `host-dependencies.txt`，供 wheel 元数据、共享环境解析和升级预检对齐。修改宿主依赖后运行 `python scripts/changelog.py sync`。
+- **SDK 版本**：以 `pyproject.toml` 的 `[project].version` 为唯一声明，开发契约修订采用 `.devN`。源码宿主读取该字段，wheel 读取发行元数据，不从主程序版本推算。日常 `scripts/changelog.py sync` 保留 SDK 开发版本并同步 `host-dependencies.txt`。合并修订分配与发行同步分别由 T20 #2520、T21 #2521 跟进。
+- **宿主兼容性**：插件在 `pyproject.toml` 中声明实际支持的 `auto-mas-core` 依赖。快速迭代期的配套发包规则见[插件环境变更](../../docs/plugin/environment-changes.md)。
+- **本地加载与打包**：本地宿主直接加载 `src/` 并在插件共享环境登记元数据；打包发行使用 `uv build plugins/auto_mas_core`（含 `py.typed`）。
 
-`PLUGIN_API_VERSION = "6"` 是独立的插件协议版本，不能用作 SDK 发行版本。插件声明兼容的宿主发行范围，例如 `auto_mas_core>=5.8,<5.9`；加载器同时检查协议版本。
+## 执行会话迁移（5.10.0b2.dev3）
 
-本地宿主直接加载本目录 `src/`，并在插件共享环境登记对应发行元数据，不要求 uv workspace。发布包使用 `uv build plugins/auto_mas_core`；`py.typed` 随 wheel 发布。
+从 `auto_mas_core.execution_session` 导入 `is_worker()` 可判断是否正在子执行器内运行；复用宿主统一判断，不依赖私有模块或环境变量自行推断。
 
-## 最小入口
+`ScriptTypeDecl`（由 `auto_mas_core` 和 `auto_mas_core.adapters.script` 导出）支持可选异步 `execution_session_prepare(TaskScriptItem, ScriptEntry) -> None`：非主会话启动前，在主进程托管锁及进程作用域内完成安装准备；失败或取消阻止子执行器启动。主会话沿用原准备流程。安装占用须在准备完成后释放，由子执行器重新取得并复核；预下载不承担安装。
 
-插件使用普通包和 `src/` 布局，在 `pyproject.toml` 声明发行信息、SDK 依赖及插件门禁 keywords，包入口导出 `PLUGIN`：
+`auto_mas_core.desktop_session`、旧声明 `desktop_session` / `desktop_session_check`、`DesktopSessionRunFields`、`DesktopSessionCheckReason` 与跨会话 `desktop_actions` 透传模块已移除。插件统一使用 `auto_mas_core.execution_session`，通过 `ScriptTypeDecl.execution_session_check(script, context)` 声明执行会话检查，需要报告占用槽位时可选用 `execution_session_used_slots`。L3/L4 在目标会话内调用本地进程接口。
+
+## 最小插件入口
+
+插件使用普通 Python 包 + `src/` 布局，在 `pyproject.toml` 中声明元数据、SDK 依赖与插件 keywords，并在包入口导出 `PLUGIN`：
 
 ```python
-from auto_mas_core import BasePlugin, PLUGIN_API_VERSION
+from auto_mas_core import BasePlugin
 from auto_mas_core.utils import get_logger
 
 
@@ -47,79 +62,132 @@ class PLUGIN(BasePlugin):
         get_logger("demo").info("插件已启用")
 ```
 
-插件通过 SDK 导入公开能力，避免直接依赖宿主 `app.*` 内部模块。配置使用 `PluginConfig`、`ConfigEntry`、`ConfigGroup`、`collection` 和现有 stage/commit、锁与信号机制。宿主从构造时起跟踪配置根，保存成功后才注销。卸载删除该插件的全部所属配置。
+插件通过 SDK 导入公开能力，避免直接依赖宿主内部 `app.*` 模块。自有配置继承 `PluginConfig`，沿用 `ConfigEntry`、`ConfigGroup`、`collection` 与现有的 stage/commit、锁与信号机制。卸载插件会清除该插件所属的全部配置。
 
-## 生命周期与资源
+## 生命周期、服务与路由
 
-宿主在 `pre_enable()` 前绑定 `self.services` 和 `self.background_tasks`。后台工作使用当前实例的任务组。停用、卸载和重载时，宿主关闭新调用准入，等待在途调用及真实背景工作结束；插件负责其外部进程、订阅和私有资源。
+- **资源绑定与停用**：宿主在 `pre_enable()` 前绑定 `self.services` 与 `self.background_tasks`。停用、卸载或重载时，宿主先关闭新调用准入并等待在途调用与后台任务结束；外部进程、订阅与私有资源由插件自行释放。
+- **服务与 HTTP**：跨插件服务通过 `provides_services` 声明，使用 `self.services.get(name)` / `require(name)` 消费（提供者先于依赖者启用）。HTTP 路由使用 `plugin_route` 声明。
+- **插件依赖插件**：在 `requires` 写对方提供的服务名，并在 `pyproject.toml` 的 `dependencies` 写对方的发行包。从插件中心安装时，宿主先加载（只加载、不启用）按 `Requires-Dist` 一起装上的新插件，再加载或重载目标；启用目标时沿 `requires` 先启用上游，装完不用重启。插件注册表（`/api/plugin_registry/get`）每条记录给出 `dependsOn`（直接上游）、`missingServices`（找不到提供者的服务）、`disableCascade`（停用或重载会一并拆掉的插件）和 `uninstallCascade`（卸载会一并卸掉的插件）；`disableImpact` 列出会被删除的配置领域，声明了 `plan_type` 的专项含 `plans`。
+- **失败原因**：插件命令（启用、停用、重载、卸载、安装）失败时，界面显示 `PluginError`（及其子类）的消息，`payload` 一并返回。宿主自己的拒绝原因、钩子里抛出的 `PluginError`，以及生命周期执行阶段被宿主包成 `PluginOperationError` 的原异常文本都会原样显示，因此钩子里的异常消息要写给用户看，不要带密钥或隐私；不是 `PluginError` 的异常直接冒出命令时只报类名。依赖无法共同满足时，消息会列出 uv 诊断里涉及的包。
+- **拆卸前的拒绝出口**：停用、重载、卸载、卸包和安装升级会连带拆掉依赖本插件的全部下游。宿主在动任何实例之前先对整棵要拆的树一起预检：适配器的托管被任务锁住，或任一插件的 `teardown_blockers()` 返回非空，整个操作被拒绝，界面显示每条原因，树上的插件和托管保持原样。有在途工作而又不对应托管锁的插件（运行、手动更新、准备环境等）覆写这个方法：
 
-服务通过 `provides_services` 声明，使用 `self.services.get(name)` 或 `require(name)` 消费，提供者启用早于依赖它的插件。HTTP 使用 `plugin_route` 声明，宿主在执行前绑定调用参数，业务异常不会触发二次调用。
+```python
+async def teardown_blockers(self) -> list[str]:
+    n = len(self._running)
+    return [f"有 {n} 个运行未结束"] if n else []
+```
 
-`on_teardown()` 用于程序退出清理，保留用户的启用选择。普通禁用沿用类型移除语义；适配器重载通过 `reload_type` 保留配置身份与引用。
+  每次操作调用两遍：第一遍在暂停之前，调用准入还开着、可能有调用在途，这时拒绝就一个调用门都不关，在跑的工作不受打扰；第二遍在整棵树的调用准入已关闭、在途调用已结束之后。暂停时等在途调用收尾最多 15 秒，到时还有调用没结束就以 `PluginBusyError`（「插件系统忙，请稍后重试」）拒绝本次操作、恢复调用准入，在途调用照常完成。方法只读、要快，不得发起生命周期操作；抛出异常也按拒绝处理；默认返回空列表。`pre_disable()` 等钩子的调用时机不变：它们在级联途中才被调用，拒绝会落进上游的失败分支，需要整体拒绝时用本方法。
+- **退出与重载**：`on_teardown()` 用于应用退出清理（保留启用状态）。退出时宿主先只封外部入口（插件 HTTP 与新的生命周期操作），停完任务之后才封服务注册表和调用门，再按下游优先调 `on_teardown()`，任务收尾期间插件之间的服务调用照常可用；服务调用被拒时抛 `PluginBusyError`（`PluginError` 的子类，SDK 顶层导出）。普通禁用会移除类型及关联配置；适配器重载通过 `reload_type` 保留配置身份与引用。
 
 ## 游戏与专项适配
 
-游戏和脚本通过 `GameTypeDecl` / `ScriptTypeDecl` 提交真实配置类型、控制器或展开类。宿主注入 `AdapterRuntime`；`GameControl.runtime` 提供当前 `silent` 和 `block_ad` 策略。覆写系统阶段入口时调用 `super()`。
+- **类型声明**：通过 `GameTypeDecl` / `ScriptTypeDecl` 提交配置类型、控制器或展开类；宿主注入 `AdapterRuntime`。具体模拟器运行策略由品牌通过既有运行策略参数提供。覆写系统阶段入口时须调用 `super()`。
+- **任务展开**：继承 `UserExpander[MyScriptEntry]` 与具体模式 Worker（`AutoProxyWorker`、`ScriptConfigWorker`、`ScriptViewWorker`）。L2 派发前自动绑定 `UserExpander.history`（`TaskHistorySession`）。
+- **预下载与缓存键**：`ScriptTypeDecl.prefetch_check` 异步返回 `list[DownloadRequest]`（初查不取锁，L3 持锁后复查）。资源键默认是 URL，可用 `DownloadRequest.key` 指定插件命名空间内的稳定键；文件身份按 `rid` → `content_hash` → 空身份确定。消费时通过 `auto_mas_core.host.core_downloads.download_file()` 传入相同的 `key` 与身份信息，复制缓存后使用自身副本，L2 收尾释放引用。
+- **自动代理进度上报**：`auto_mas_core.adapters.script` 提供运行期进度接口（`observe_run(callback)` 接收 `(执行器, RunPoint)`，不改公共任务树或 WS 协议）：
 
-专项 `ScriptTypeDecl.prefetch_check` 接收脚本配置，异步返回 `list[DownloadRequest]`，空列表表示无需预下载。初查不取锁，L3 运行前取得配置锁后再复查。下载交由统一管理器，L3 从任务参数的专用 `prefetch_paths` 键读取资源键到路径的映射；不自动传入 L4。资源键默认是原 URL，`DownloadRequest.key` 可用插件命名空间内的稳定键替代变化的下载地址。
+```python
+from auto_mas_core.adapters.script import begin_attempt, operation, point
 
-资源键只定位资源；文件身份仍按 `rid`、`content_hash`、空身份的顺序确定。同一键和身份共享下载，URL 更新不会中止在用传输，后续重试使用最新地址；身份变化会另建文件，旧文件继续保留。查询、等待和释放必须使用同一资源键，Python 调用可用 `request.cache_key`，HTTP 释放可传 `key`，原 `url` 输入继续有效。
+begin_attempt(self, attempt_number)  # 从 1 起，真正开始重试时触发 retry
+with operation(self, "start_script"):  # 包裹失败时抛异常的调用
+    await launcher.start()
+point(self, "special", state="matched", key="daily")  # 在现有检测命中处上报
+```
 
-专项通过 `auto_mas_core.host.core_downloads.download_file()` 消费时传入相同的 `key` 与 `rid`／哈希；宿主只复制本 L2 已交付且身份匹配的缓存文件，文件缺失或身份不匹配则执行正常下载。脚本复制后使用自己的副本，L2 收尾释放引用；最后一次释放取消未完成下载，已完成缓存仍按容量规则回收。
+脚本更新与游戏更新分别使用 `script_update` / `game_update`，仅在受管更新真正进入时报告。
 
-迁移测试插件可通过 `auto_mas_core.host` 复用现有模拟器、MAA 共用工具等真实宿主能力；这些出口不提供独立宿主或旧任务框架。L2 在派发前向 `UserExpander.history` 绑定当前任务的实际 `TaskHistorySession`，供专项归档使用。
+- **游戏绑定与期望**：由托管和账号配置的 `GameBinding`、`AccountGameBinding` 字段定义、校验器及 UI 显隐表达。游戏相关 decl 仅保留 `supports_mod_avd`。托管可选游戏 UUID 或 `"-"`，账号另可选 `"@parent"`。未选择不隐式继承，设备选择不完整传 `None`；`game.expect` 是各级配置的只读虚拟字段。
+- **显式设备传参**：L2 构造 L3 时传 `device=`，L3 通过 `build_worker(user, config, *, device=None)` 构造 L4。任务直接使用 `self.device.open()` 等薄转发；借用者不释放父句柄。独立订阅沿用 `self.task_info.uid`，在哪层取得就在哪层必要收尾中释放，不使用全局当前游戏或票据。
+- **执行会话** 使用 `execution_session_check(script, context)` 判断当前托管是否允许在目标会话运行。通过时返回 `None`，否则返回 `unsupported_config`。需要读取资源时可返回只读探测函数。未声明检查的插件仅在主桌面运行。L3 和 L4 在目标会话内使用本地进程接口。
+- **托管级检查与良性跳过**：`UserExpander.check()` 返回字符串时整个托管记「异常」；返回 `ScriptSkip(reason)`（从 `auto_mas_core` 或 `auto_mas_core.adapters.script` 导入）表示这次不是故障、只是暂时不能跑（例如项目正在更新或被占用）：托管和尚未开始的账号记「跳过」，任务收到一条 warning 提示，不派发任何账号。返回 `None` 照常运行。
+- **手动游戏更新**：使用普通 `SCRIPT_CONFIG`，由专项参数选择其自身执行器。框架不保留维护专用声明、隐藏 Update 派发或维护路由；配置和查看模式始终传入 `None`。
+- **控制器归属**：`EmulatorControl` 仅提供普通模拟器操作，`ManagedEmulatorControl` 承担设置与基准；品牌查询、预览和 ADB 扩展归品牌插件。资源通过 `game_control_created`、配置删除信号与插件生命周期配对释放，运行通知用 `config_manager.runtime_committed()`。
+- **任务停止**：运行后更新和环境确认等可选操作放在可取消的主流程。操作自行发送外部停止、等待结束并关闭句柄。`finish()` 负责必须完成的保存、恢复和释放资源。宿主保证收尾只执行一次，重复停止等待同一次收尾。
 
-任务展开使用 `UserExpander` 与真实模式的 `ModeWorker` 子类：`AutoProxyWorker`、`ScriptConfigWorker`、`ScriptViewWorker`。插件提供实际执行、结果判定以及 `finish()` 所需的保存与恢复，不依赖未实现的历史写入协议。
+- **账号配置来源**由 `info.mode` 指定，类型为 `UserConfigMode`。`SCRIPT`、`USER`、`DIRECT` 分别序列化为 `shared`、`independent`、`native`。读取旧配置时，基类将 `脚本`、`用户`、`直控` 转换为对应的新值。
+- **配置动作** 由专项声明支持的任务模式，托管与账号通过只读虚拟字段 info.supported_modes 提供给前端。脚本编辑和查看直接调度，导入或打开文件夹由专项自行声明触发器。
+- **集合与提交**：初始化与运行时新增都要处理时，订阅 `kind="add", phase="both"`。运行时复制的 `event.add_arguments` 提供 `source_uid`、原始 `payload` 和 `regenerate_uuids`。用所属集合的 `register_remove_guard()` 拒绝不安全的删除、捕获后续所需资源，用 `remove` 信号登记 `on_commit()`。整托管删除由托管集合捕获其全部账号资源。提交前改动的文件应登记 `on_rollback()`。成功回调失败时配置已经生效。
+- **账号更新**：单字段规则放在配置校验或字段信号中。需要多个字段联动或异步准备时覆写配置类的 `update()`，在短事务里复核准备所依据的状态并调用基类提交。任务快照在账号新增、项目导入和相关设置变化后补齐，读取账号没有写入副作用。
+- **局部更新**：复用 `model_validate()` 与 `update()`，按 `model_fields_set` 处理明确提交的字段。专项准备业务字段后写回传入对象，再调用基类提交。
+- **MFW 专项用到的宿主出口**：下列 `auto_mas_core.host` 模块只开放 `__all__` 里列出的名字，其余名字取不到；Windows 专属模块在取属性时才导入宿主模块，非 Windows 上导入 SDK 不出错。
 
-展开类可以继承 `UserExpander[MyScriptEntry]`，使 `script_config` 保留专项配置类型。仓库的 `pyrightconfig.json` 已声明 SDK 源码路径；包内其他模块使用相对导入，独立插件工程则在自己的开发环境安装 SDK。
+| SDK 模块 | 宿主模块 | 开放的名字 |
+| --- | --- | --- |
+| `tools_common_ocr` | `app.tools.common.ocr` | `ocr_image`、`Box`、`OCRItem` |
+| `tools_common_game_calendar` | `app.tools.common.game_calendar` | 子模块 `stella` |
+| `task_run_flow` | `app.task.run_flow` | `point`、`begin_attempt`、`game_update_result`、`operation`、`observe_run`、`RunPoint`、`PointState`、`RunStage` |
+| `task_game` | `app.task.game` | 即将移除的显式兼容入口：`BoundEmulator(device)`、`game_device_id`、`game_is_emulator`、`game_target_id` |
+| `task_client` | `app.task.client` | `client_executable_path`、`client_launcher_path`、`ClientProcess` |
+| `utils_common_process_operations` | `app.utils.common.process.operations` | `iter_processes`、`managed_process`、`terminate_process` |
+| `utils_common_zip_range` | `app.utils.common.zip_range` | `HealSkip`、`RangeHTTPReader`、`RangeReadCancelled`、`RangeSpeedGuard`、`format_size` |
+| `models_notification_channel` | `app.models.notification.channel` | `DispatchResult`、`NotifyTarget` |
+| `core_config_manager` | `app.core.config.manager` | `normalize_proxy_address` |
+| `core_notify_formats_maafw` | `app.core.notify.formats.maafw` | `build_statistics_payload` |
+| `core_notify_lifecycle` | `app.core.notify.lifecycle` | `NotificationTaskBase`（宿主自己的类，可直接继承） |
+| `utils_common_game_resolution` | `app.utils.common.game_resolution` | `UnityGameResolutionOverride`、`parse_resolution_option` |
 
-## 静态类型与开发环境
+  整包再导出的 `utils`、`services`、`services_common_update` 同样给出宿主按需加载的子模块，例如 `process_platform`、`telemetry`、`transport`，取到的就是宿主那一份模块对象，不用再直接导入 `app.*`。
 
-SDK 顶层及 `host.*`、`utils`、`services`、`plugin` 的静态导出直接引用宿主的真实类型；运行时仍按需加载宿主能力。配置继承、泛型、装饰器和单例方法的类型不应通过动态 `__getattr__` 退化为 `Any`。
+兼容的 `BoundEmulator`、`ClientProcess` 和旧配置读取方法标注“即将移除”，只消费显式配置或设备句柄，不自动取得任务上下文里的凭据。新代码使用标准句柄与当前配置。
 
-当前 wheel 包含 `py.typed`，但没有携带 `app.*` 的类型桩。独立插件工程仅安装 wheel 仍不足以解析宿主类型；开发时需要同版本宿主源码，并将宿主根目录加入 Pyright/Pylance 的 `extraPaths`。使用源码版 SDK 时，同时加入 `plugins/auto_mas_core/src`。`py.typed` 只标记包提供类型信息，不会补齐这些外部定义。
+## 托管配置的加载状态
 
-在宿主仓库运行 `pyright tests/core/plugin_sdk_typing.py plugins/auto_mas_core/src/auto_mas_core`，验证配置构建、集合泛型、虚拟字段、响应模型和宿主单例的类型。该文件是静态契约，不作为 pytest 运行入口。按项目开发方式，插件调试和类型检查依托匹配的宿主源码，不单独交付宿主类型桩。
+- **完整加载**：插件化迁移在配置版本升级中一次性执行。宿主先安装并启用必需插件，再实例化配置；安装、迁移、实例化或落盘失败时中止启动，不推进对应版本检查点。正常启动同样要求所有配置能够完整加载。
+- **清理前先判加载完整**：凡是按「托管集合里有没有」来判断某样东西已经没人用、可以清理的（项目副本、环境、缓存目录等），必须先看 `Config.managed_configs_loaded()`：
+
+```python
+from auto_mas_core import Config
+
+if not Config.managed_configs_loaded():
+    return  # 托管没有完整加载，这一轮整轮跳过，不删任何东西
+```
+
+  只有它为真时，按托管集合回答「不在了」才算数。插件可能早于托管集合完成激活便启动维护任务，因此每轮清理前仍须确认加载状态；尚未完成时跳过清理，不根据未就绪的集合删除外部资源。
 
 ## 宿主服务与通知
 
-`auto_mas_core.services` 导出真实的 `BackgroundTaskManager`、`Downloads`、`Notify` 和 `run_in_worker`。跨插件服务总线位于 `auto_mas_core.plugin.services`；新插件优先使用实例绑定的 `self.services`。
-
-从 `auto_mas_core.notify` 获取宿主的实际 `Notify` 单例及消息类型，直接沿用渠道、模板、统计和签到摘要；没有插件专用通知协议或绑定：
+- `auto_mas_core.services` 导出宿主的 `BackgroundTaskManager`、`Downloads`、`Notify` 与 `run_in_worker`。
+- `auto_mas_core.notify` 直接复用宿主通知渠道、模板、统计与签到摘要：
 
 ```python
 from auto_mas_core.notify import Notify, NotifyPayload
 
-# 位于插件异步方法内
 result = await Notify.send_global(
-    NotifyPayload(title="通知标题", text="通知正文"), include_system=True
+    NotifyPayload(title="通知标题", text="通知正文"),
+    include_system=True,
 )
 ```
 
-`send_user()`、`send_statistics()` 和 `push_proxy_result()` 分别复用账号通知、统计策略和代理结果流程。`attempted == 0` 不表示已投递。通知服务统一读取新用户的 `notify` 配置和来源专项保留的 `Notify` 分组；调用方直接传入用户配置。
+主桌面和桌面分身均支持 `send_global()`、`send_user()`、`send_statistics()`、`push_proxy_result()` 和 `send_notice()`。前四项返回 `DispatchResult`，`attempted == 0` 不代表已投递；`send_notice()` 无返回值。分身通知只能引用本轮持有租约的账号，不能传入自定义通知配置；代理结果使用宿主任务与默认模板，`on_accepted` 在 RPC 返回后通知调用方。测试通知、测试 Webhook、自定义结果模板和签名分隔符仅主桌面支持。
 
-## 界面与多语言
+## LogFlow 日志节点
 
-插件市场的名称、简介和标签统一在 README 开头的 `<!-- auto-mas:i18n … -->` 注释内声明，
-使用 `display_name_i18n`、`description_i18n`、`tags_i18n` 三个语言映射。
-这份 README 经 `project.readme` 进入发行包 METADATA 正文及 PyPI JSON 的 `info.description`，
-本地源码、已安装插件和未安装的市场条目共用同一解析方式。
-`project.description` 使用普通简介，`keywords` 保留普通关键词和插件身份标记，
-`project.urls` 只保存真实链接，不再用 URL 或 Keywords 携带多语言 JSON。
-此处仅描述市场展示元数据；插件业务界面的语言资源仍按下述资源机制提供。
+L4 账号执行器传入本轮日志监视器、当前账号运行节点与规则，使用 `await self.spawn(LogFlow(monitor, self.user_info, rules))` 运行。LogFlow 负责实时更新运行树、排空尾部和提交采集终态。专项按原业务结果决策，并在托管层按需汇总通知。
 
-宿主提供插件中心、市场和声明式配置页面。插件语言资源放在包内 `i18n/`，键使用 `plugins.<plugin_id>.*`；core 与插件资源由同一个后端快照提供。当前 SDK 不声明任意 iframe、自定义元素或动态前端资源加载器。
+完整 L4 范例、来源组合和查询方法见 [LogFlow 接入与迁移](https://github.com/AUTO-MAS-Project/AUTO-MAS/blob/dev/.agents/skills/mas-script-adapter/references/logflow-api.md)。
 
-## 插件配置命令
+## 静态类型与开发环境
 
-插件自有配置继承 `PluginConfig`。在配置分组声明 `field: Trigger = None`，用 `@trigger_field("group.field")` 绑定无参同步或异步实例方法。
+- SDK 顶层及 `host.*`、`utils`、`services`、`plugin` 均静态引用宿主真实类型；wheel 含 `py.typed`，但不打包 `app.*` 类型桩。
+- 独立插件工程开发时需配合同版本宿主源码，并将宿主根目录（源码版 SDK 另加 `plugins/auto_mas_core/src`）加入 Pyright / Pylance 的 `extraPaths`。
+- 在主仓库中可通过 `pyright tests/core/plugin_sdk_typing.py plugins/auto_mas_core/src/auto_mas_core` 校验 SDK 静态类型契约。
 
-用 `entry.write_trigger(group, field, value)` 写入命令。传 `None` 跳过，传 `True` 启动或返回当前任务 UUID，传 `False` 请求取消当前任务。配置 `update()` 也接受同样的命令值，仍返回 `None`。属性读取返回 `UUID | None`。接口使用配置自身 UID，可通过 `/api/config/triggers/write` 写入，并通过 `/api/config/triggers/result` 查任务结果。触发器字段和 UUID 从配置文件及备份中省略。
+## 市场元数据与界面多语言
 
-配置管理器托管执行和回收。同步处理器进入独立线程池，异步处理器通过事件循环运行。异步处理器中的阻塞调用应使用 `run_in_worker`。默认超时 15 分钟。可在字段声明时使用 `field: Trigger = trigger(timeout=120, description="刷新资源")` 覆盖，单位秒。取消或超时后，已经开始的线程调用须实际退出才清除字段占用。插件方法若有必须完整收尾的副作用，可以声明 `finish_on_cancel=True`，让已经开始的处理器安全完成后再结束任务。可中断的异步方法应使用 `finally` 清理资源。
+- **市场展示信息**：在插件 README 顶部使用 `<!-- auto-mas:i18n ... -->` 声明 `display_name_i18n`、`description_i18n`、`tags_i18n`（随 `project.readme` 进入发行包 METADATA，本地源码与市场共用解析）。
+- **界面词表**：放在包内 `i18n/` 目录，键名以 `plugins.<plugin_id>.*` 为前缀，与 core 词表由同一后端快照下发。
 
+## 插件配置触发器（Trigger）
 
-## 旧脚本更新桥接
+- 在 `PluginConfig` 分组中声明 `field: Trigger = None`（或 `trigger(timeout=120, description="...")`，默认超时 15 分钟），并用 `@trigger_field("group.field")` 绑定无参同步或异步方法。
+- 后端可用 `entry.write_trigger(group, field, value)`。前端向所属配置的更新接口写触发器字段，`true` 启动或复用，`false` 请求取消，`null` 跳过。处理器无参数，配置字段只读出运行中的后台任务 UUID 或 `null`。
+- 界面从 `ui.hints` 读取 `state`（`idle`、`busy`、`cancelling`）、`editable` 和 `cancellable`。声明 `finish_on_cancel=True` 时隐藏取消入口。配置快照按 `config.ui.changed` 通知回读。
+- 更新响应的 `triggerTasks` 按 `group.field` 返回本次受理的任务 UUID。提交方需要确认结果时，将 `taskId` 发给 `POST /api/background_tasks/get`。触发器组按完成顺序保留最近 200 个公开摘要，可重复查询，读不到时结果未知。配置任务与后台任务的关联仍由业务任务通过 WS 创建通知和运行快照上报。
+- 同步处理器在独立线程池运行，异步处理器中的阻塞调用应使用 `run_in_worker`；需确保副作用完整收尾时可声明 `finish_on_cancel=True`。
 
-`auto_mas_core.host.core_script_update`、`core_script_update_recovery` 和 `core_script_update_queue` 仅供临时复用旧 manager 的测试适配使用，不作为新插件更新协议。
-预下载由 L2 的 `PrefetchSession` 统一处理；恢复汇总位于 `app/task/script_update.py`。检查、安装和恢复业务后续全部迁入 L2，再删除旧 manager 的兼容入口及这些桥接。
+## 临时桥接说明
+
+`auto_mas_core.host.core_script_update`、`core_script_update_recovery` 与 `core_script_update_queue` 仅用于旧 manager 过渡期复用，不作为新插件的更新协议；后续将统一迁入 L2 后移除。

@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from app.core.background_tasks import BackgroundTaskGroup
     from app.models.config import PluginConfig, PluginRecord
     from app.plugin.services import ServiceResolver
+    from app.plugin.ws_relay import PluginWsRelay
 
 
 class BasePlugin:
@@ -31,9 +32,10 @@ class BasePlugin:
     ) -> None:
         # 仅 enable 时由 Manager 构造注入；load 阶段不建实例。
         # record 只存弱引用，避免与 PluginRecord._plugin 形成不可回收环。
-        """绑定插件配置和注册记录的弱引用，预留启用阶段由宿主分配的背景任务组。"""
+        """绑定插件配置和注册记录的弱引用，预留启用阶段由宿主分配的能力。"""
         self.config = config
         self._background_tasks: BackgroundTaskGroup | None = None
+        self._ws_relay: PluginWsRelay | None = None
         self._record_ref: weakref.ReferenceType[PluginRecord] | None = (
             weakref.ref(record) if record is not None else None
         )
@@ -52,6 +54,17 @@ class BasePlugin:
         if self._background_tasks is None:
             raise RuntimeError("插件未绑定背景任务组")
         return self._background_tasks
+
+    def bind_ws_relay(self, relay: PluginWsRelay) -> None:
+        """绑定宿主为当前插件提供的消息中继。"""
+        self._ws_relay = relay
+
+    @property
+    def ws_relay(self) -> PluginWsRelay:
+        """取得宿主为当前插件分配的 WebSocket 转接入口。"""
+        if self._ws_relay is None:
+            raise RuntimeError("插件未绑定 WebSocket 转接入口")
+        return self._ws_relay
 
     @property
     def record(self) -> PluginRecord:
@@ -83,6 +96,17 @@ class BasePlugin:
 
     async def pre_unload(self) -> None:
         """卸载前的业务预检。"""
+
+    async def teardown_blockers(self) -> list[str]:
+        """拆卸前的「能不能拆」：返回不能停的原因，空列表表示可以。
+
+        停用、重载、卸载、卸包以及安装升级在动任何实例之前，对要拆的整棵树（本插件和
+        依赖它的全部下游）逐个调用一次；任一插件返回非空，整个操作被拒绝，原因显示给用户。
+        每次操作问两遍：第一遍在暂停之前，整棵树的调用准入还开着、可能有调用在途，这时拒绝就
+        一个调用门都不关；第二遍在调用准入已关闭、在途调用已结束之后，关上两遍之间的窗口。
+        只读、要快，不得发起生命周期操作，不得等待本插件的服务调用；抛出异常也按拒绝处理。
+        """
+        return []
 
     async def on_enable(self) -> None:
         """启用业务资源。"""

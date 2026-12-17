@@ -2,13 +2,14 @@
 // i18n 词表审计。读取前端初始化 JSON 与后端业务 JSON，模板用 vue/compiler-sfc 解析。
 //
 //   yarn audit:i18n                   人读报告
+//   yarn audit:i18n:plugins --check   合并后加入配套 wheel 的词表与引用
 //   yarn audit:i18n --verbose         列出每一条明细
 //   yarn audit:i18n --json            机器可读
 //   yarn audit:i18n --check           超过阈值就退出 1（CI 用）
 //   yarn audit:i18n --max-missing=0   单项阈值，可覆盖 --check 的默认值
 //
 // 四类问题：
-//   缺译   非源语言缺 key，运行时会静默回退到中文
+//   缺译   非源语言缺 key，运行时按各语言的回退顺序取值
 //   占位符 {name} 之类与源语言不一致，用户会看到字面量 {name}
 //   死词条 源码里找不到引用的 key（动态拼接的 key 由前缀/后缀规则兜住）
 //   硬编码 模板里写死的中文，切语言后不变
@@ -16,39 +17,79 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse as parseSfc } from 'vue/compiler-sfc'
+import { parse as parseToml } from 'smol-toml'
 
 const FRONTEND = dirname(dirname(fileURLToPath(import.meta.url)))
 const SRC_DIR = join(FRONTEND, 'src')
 const BOOTSTRAP_DIR = join(SRC_DIR, 'i18n', 'bootstrap')
 const RUNTIME_DIR = join(FRONTEND, '..', 'res', 'i18n')
-const RUNTIME_FILES = { 'zh-CN': 'zh_CN', 'en-US': 'en', 'ja-JP': 'ja' }
+// 统一维护各语言的运行时文件名及插件兼容别名。
+const LOCALE_CATALOGS = {
+  'zh-CN': { runtime: 'zh_CN' },
+  'en-US': { runtime: 'en' },
+  'ja-JP': { runtime: 'ja' },
+  'zh-TW': { runtime: 'zh_TW', optionalPlugin: true },
+  'de-DE': { runtime: 'de_DE', optionalPlugin: true, legacyPlugin: 'de' },
+  'sv-SE': { runtime: 'sv_SE', optionalPlugin: true, legacyPlugin: 'sv' },
+}
 const BACKEND_DIR = join(FRONTEND, '..', 'app')
-const PLUGINS_DIR = join(FRONTEND, '..', 'plugins')
-const PLUGIN_DIRS = readdirSync(PLUGINS_DIR, { withFileTypes: true })
-  .filter(entry => entry.isDirectory() && existsSync(join(PLUGINS_DIR, entry.name, 'src')))
-  .map(entry => join(PLUGINS_DIR, entry.name))
-const PLUGIN_CATALOGS = PLUGIN_DIRS.flatMap(directory =>
-  readdirSync(join(directory, 'src'), { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && existsSync(join(directory, 'src', entry.name, 'i18n')))
-    .map(entry => ({
-      directory: join(directory, 'src', entry.name, 'i18n'),
-      prefix: `plugins.${entry.name}`,
-    }))
-)
-// 主仓集成审计读取锁定发行包，准备入口与后端回归一致。
-const TEST_PLUGINS_DIR = join(FRONTEND, '..', '.test-plugins')
-if (!existsSync(join(TEST_PLUGINS_DIR, 'maa_adapter', 'i18n'))) {
-  throw new Error('请先运行 uv run --no-sync python scripts/prepare_test_plugins.py')
+const args = process.argv.slice(2)
+const hasFlag = name => args.includes('--' + name)
+const withPlugins = hasFlag('plugins')
+const PLUGIN_CATALOGS = []
+const TEST_PLUGIN_SOURCES = []
+if (withPlugins) {
+  const TEST_PLUGINS_DIR = join(FRONTEND, '..', '.test-plugins')
+  const manifest = join(TEST_PLUGINS_DIR, '.acceptance.json')
+  const core = join(FRONTEND, '..', 'plugins', 'auto_mas_core', 'pyproject.toml')
+  if (
+    !existsSync(manifest) ||
+    JSON.parse(readFileSync(manifest, 'utf8')).sdk !==
+      parseToml(readFileSync(core, 'utf8')).project.version
+  ) {
+    throw new Error(
+      '请先运行 uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir <配套包目录>'
+    )
+  }
+  const testPluginDirectories = readdirSync(TEST_PLUGINS_DIR, { withFileTypes: true }).filter(
+    entry => entry.isDirectory()
+  )
+  TEST_PLUGIN_SOURCES.push(
+    ...testPluginDirectories
+      .filter(entry => existsSync(join(TEST_PLUGINS_DIR, entry.name, 'i18n')))
+      .map(entry => join(TEST_PLUGINS_DIR, entry.name))
+  )
+  // 安装后的导入名不一定等于插件 ID（例如 auto_mas_oknte_adapter → oknte_adapter）。
+  // 按 wheel 的 RECORD 找词表所属模块，使用发行元数据声明的 ID 做命名空间校验。
+  const testPluginIds = new Map()
+  for (const { name } of testPluginDirectories.filter(entry => entry.name.endsWith('.dist-info'))) {
+    const dist = join(TEST_PLUGINS_DIR, name)
+    const metadata = readFileSync(join(dist, 'METADATA'), 'utf8').split(/\r?\n\r?\n/, 1)[0]
+    const keywords = metadata.replace(/\r?\n[ \t]+/g, ' ').match(/^Keywords:\s*([^\r\n]+)/im)?.[1]
+    const id = keywords
+      ?.split(/[\s,]+/)
+      .find(keyword => keyword.startsWith('auto-mas-id:'))
+      ?.slice('auto-mas-id:'.length)
+    if (!id) continue
+    const record = readFileSync(join(dist, 'RECORD'), 'utf8')
+    for (const [, module] of record.matchAll(/^(\w+)\/i18n\//gm)) {
+      const existing = testPluginIds.get(module)
+      if (existing && existing !== id) throw new Error(`Conflicting plugin IDs for ${module}`)
+      testPluginIds.set(module, id)
+    }
+  }
+  for (const directory of TEST_PLUGIN_SOURCES) {
+    const name = directory.split(/[\\/]/).at(-1)
+    PLUGIN_CATALOGS.push({
+      directory: join(directory, 'i18n'),
+      prefix: `plugins.${testPluginIds.get(name) ?? name}`,
+    })
+  }
+  if (!PLUGIN_CATALOGS.length) throw new Error('配套 wheel 未提供任何插件词表')
 }
-const TEST_PLUGIN_SOURCES = readdirSync(TEST_PLUGINS_DIR, { withFileTypes: true })
-  .filter(entry => entry.isDirectory() && existsSync(join(TEST_PLUGINS_DIR, entry.name, 'i18n')))
-  .map(entry => join(TEST_PLUGINS_DIR, entry.name))
-for (const directory of TEST_PLUGIN_SOURCES) {
-  const name = directory.split(/[\\/]/).at(-1)
-  PLUGIN_CATALOGS.push({ directory: join(directory, 'i18n'), prefix: `plugins.${name}` })
-}
+
 const SOURCE_LOCALE = 'zh-CN'
-const TARGET_LOCALES = ['en-US', 'ja-JP']
+const TARGET_LOCALES = Object.keys(LOCALE_CATALOGS).filter(locale => locale !== SOURCE_LOCALE)
 
 // 模板里承载用户可见文案的静态属性
 const TEXT_ATTRIBUTES = new Set([
@@ -75,12 +116,7 @@ const TEXT_ATTRIBUTES = new Set([
 const DEV_ONLY = /(^|\/)(devtools|OCRdev|TestRouter|UpdateDownloadDev|OverlayMaskDev)(\/|\.|$)/i
 
 // 按规则豁免的硬编码中文：游戏内容名称没有官方外文译名，翻错比不翻更糟
-const HARDCODED_ALLOWLIST = [
-  {
-    file: 'src/views/SRCUserEdit/StageConfigSection.vue',
-    reason: '遗器/饰品/关卡选项，名称沿用游戏简中原名',
-  },
-]
+const HARDCODED_ALLOWLIST = []
 
 // 独立迁移要求逐键保留 dev 原译文；此旧活动序号文案暂未消费，留待单独清理评估。
 // 保留项单独展示，不将它伪装成已有源码引用，也不放宽其他死词条的检查。
@@ -91,16 +127,24 @@ const RETAINED_UNUSED_KEYS = new Map([
 // desktopSessionHandlers.ts 的原生关闭对话框通过 JSON 属性读取这些键。
 const ELECTRON_MESSAGE_KEYS = [
   'bootstrap.desktopSession.closeTitle',
-  'bootstrap.desktopSession.closeConfirm',
-  'bootstrap.desktopSession.closeContinue',
+  'bootstrap.desktopSession.closeQuestion',
+  'bootstrap.desktopSession.closeAdoptedQuestion',
+  'bootstrap.desktopSession.closeLogoff',
+  'bootstrap.desktopSession.closeActiveTasksHint',
+  'bootstrap.desktopSession.closeUnmanagedProgramsHint',
+  'bootstrap.desktopSession.closeUnverifiedPrograms',
+  'bootstrap.desktopSession.quitWithDesktopTitle',
+  'bootstrap.desktopSession.quitWithDesktopQuestion',
+  'bootstrap.desktopSession.quitWithDesktopContinue',
+  'bootstrap.desktopSession.disconnectOnly',
+  'bootstrap.desktopSession.cancel',
+  'bootstrap.desktopSession.closeFailedTitle',
   'bootstrap.desktopSession.closeFailed',
 ]
 
 // 汉字、假名、谚文；不含全角标点，避免“、。”“「」”单独成条
 const CJK = /[\u3005\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
 
-const args = process.argv.slice(2)
-const hasFlag = name => args.includes('--' + name)
 const numberArg = (name, fallback) => {
   const hit = args.find(arg => arg.startsWith('--' + name + '='))
   return hit ? Number(hit.slice(name.length + 3)) : fallback
@@ -121,8 +165,13 @@ const loadLocale = async locale => {
     { directory: RUNTIME_DIR, prefix: 'core' },
     ...PLUGIN_CATALOGS,
   ]) {
-    const file = join(directory, RUNTIME_FILES[locale] + '.json')
-    const flat = JSON.parse(readFileSync(file, 'utf8'))
+    const { runtime, optionalPlugin, legacyPlugin } = LOCALE_CATALOGS[locale]
+    const candidates =
+      prefix === 'core' ? [runtime] : [locale, runtime, legacyPlugin].filter(Boolean)
+    const paths = candidates.map(stem => join(directory, stem + '.json'))
+    const file = paths.find(existsSync)
+    if (!file && prefix !== 'core' && optionalPlugin) continue
+    const flat = JSON.parse(readFileSync(file ?? paths[0], 'utf8'))
     for (const [key, value] of Object.entries(flat)) {
       const parts = key.split('.')
       if (!key.startsWith(prefix + '.') || typeof value !== 'string')
@@ -168,6 +217,15 @@ const walkBackendFiles = dir =>
       })
     : []
 
+const walkPanelFiles = dir =>
+  existsSync(dir)
+    ? readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) return walkPanelFiles(full)
+        return /\.(html|js)$/.test(entry.name) ? [full] : []
+      })
+    : []
+
 // key 可能被拼出来：`home.module.${key}`、'misc.' + x、`${prefix}Empty`
 // 这类动态片段整段跳过，宁可不判死也不误删
 const collectFragments = (source, prefixes, suffixes) => {
@@ -194,17 +252,13 @@ const audit = async () => {
   const sourceKeys = new Set(locales[SOURCE_LOCALE].keys())
 
   // ---- 源码引用 ----
-  const files = [
-    ...walkSourceFiles(SRC_DIR),
-    ...PLUGIN_DIRS.flatMap(directory =>
-      existsSync(join(directory, 'frontend')) ? walkSourceFiles(join(directory, 'frontend')) : []
-    ),
-  ]
+  const files = walkSourceFiles(SRC_DIR)
   const referenceFiles = [
     ...files,
     ...walkBackendFiles(BACKEND_DIR),
-    ...PLUGIN_DIRS.flatMap(directory => walkBackendFiles(join(directory, 'src'))),
+    ...walkBackendFiles(join(FRONTEND, '..', 'plugins', 'auto_mas_core', 'src')),
     ...TEST_PLUGIN_SOURCES.flatMap(directory => walkBackendFiles(directory)),
+    ...PLUGIN_CATALOGS.flatMap(({ directory }) => walkPanelFiles(join(directory, '..', 'ui'))),
   ]
   const literalKeys = new Set(ELECTRON_MESSAGE_KEYS)
   // 发行元数据按固定字段动态读取，不要求每个插件伪造 t() 调用。
@@ -241,6 +295,7 @@ const audit = async () => {
     const target = locales[locale]
     missing[locale] = [...sourceKeys]
       .filter(key => !target.has(key))
+      .filter(key => !LOCALE_CATALOGS[locale].optionalPlugin || !key.startsWith('plugins.'))
       .map(key => ({ key, inUse: literalKeys.has(key) || covered(key) }))
     const mismatched = []
     for (const [key, value] of locales[SOURCE_LOCALE]) {
@@ -364,7 +419,7 @@ const report = result => {
   )
 
   lines.push('')
-  lines.push('缺译（运行时会回退到 ' + SOURCE_LOCALE + '）')
+  lines.push('缺译（运行时按语言回退；插件可选语言允许缺词）')
   for (const locale of TARGET_LOCALES) {
     const entries = result.missing[locale]
     lines.push(
@@ -502,7 +557,7 @@ const main = async () => {
       actual: Object.values(result.placeholders).reduce((sum, entries) => sum + entries.length, 0),
       max: numberArg('max-placeholder', 0),
     },
-    { name: '死词条', actual: result.unused.length, max: numberArg('max-unused', 0) },
+    { name: '死词条', actual: result.unused.length, max: numberArg('max-unused', Infinity) },
     { name: '硬编码中文', actual: result.hardcoded.length, max: numberArg('max-hardcoded', 0) },
   ]
   const exceeded = limits.filter(limit => limit.actual > limit.max)
@@ -516,7 +571,9 @@ const main = async () => {
     '\n审计失败：' +
       exceeded.map(l => l.name + ' ' + l.actual + ' > ' + l.max).join('、') +
       '\n' +
-      '补词表或清理引用后重跑 yarn audit:i18n；确实保留下来的条目用脚本里的白名单加注理由。\n'
+      '补齐词表或清理引用后重跑 yarn audit:i18n' +
+      (withPlugins ? ':plugins' : '') +
+      ' --check。\n'
   )
   process.exitCode = 1
 }

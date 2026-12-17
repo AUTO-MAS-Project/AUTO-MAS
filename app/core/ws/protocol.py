@@ -44,6 +44,8 @@ ID_CONFIG = "Config"
 CONFIG_UI_CHANGED = "config.ui.changed"
 ID_PLUGIN = "Plugin"
 PLUGIN_CAPABILITIES_UPDATED = "plugin.capabilities.updated"
+PLUGIN_MESSAGE = "plugin.message"
+PLUGIN_EVENT = "plugin.event"
 ID_I18N = "I18n"
 I18N_UPDATED = "i18n.updated"
 ID_TASK_MANAGER = "TaskManager"
@@ -74,6 +76,7 @@ TASK_SCRIPT_FINISHED = "task.script.finished"
 BACKEND_SHUTDOWN_READY = "backend.shutdown.ready"
 # 启动期攒下来、主连接建立后一次性发出的系统通知（id=Main）：配置迁移结果之类。
 SYSTEM_NOTICE = "system.notice"
+EXECUTION_SESSION_PROMPT = "execution_session.prompt"
 FRONTEND_CLOSE_REQUESTED = "frontend.close.requested"
 # 与上一条同理，只是收尾后由 Electron 重新拉起：队列的「完成后操作」选了重启软件
 FRONTEND_RESTART_REQUESTED = "frontend.restart.requested"
@@ -101,9 +104,6 @@ EMULATOR_NOTICE = "emulator.notice"
 
 # 模拟器启动 / 关闭 / 显示 / 隐藏这类后台操作结束（id=EmulatorManager）
 EMULATOR_OPERATION_FINISHED = "emulator.operation.finished"
-
-# ModAVD 更新（下载 / 解包 / 核对 / 换上）的进度（id=EmulatorManager，data 里带根目录）
-AVD_UPDATE_PROGRESS = "emulator2.avd-update.progress"
 
 # 虚拟显示器（id=Main）：真实显示器回来了但有任务在跑，问用户要不要拆；以及提示已作废
 DISPLAY_DETACH_PROMPT = "display.detach.prompt"

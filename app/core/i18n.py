@@ -1,4 +1,4 @@
-"""按需提供 Weblate 单语 JSON，前端通过 Vue I18n 执行翻译与回退。"""
+"""宿主词表和插件包资源，按发现与启用生命周期分别发布。"""
 
 from __future__ import annotations
 
@@ -8,22 +8,32 @@ import json
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
+from PIL import Image
 from pydantic import JsonValue
 
 from app.core import Config
 from app.utils import get_logger
 
+if TYPE_CHECKING:
+    from app.plugin.calls import CallGate
+    from app.plugin.frontend import MountedFrontend
+
+
 logger = get_logger("国际化资源")
 
-type AppLocale = Literal["zh-CN", "en-US", "ja-JP"]
+type AppLocale = Literal["zh-CN", "zh-TW", "en-US", "ja-JP", "de-DE", "sv-SE"]
 
 LOCALE_FILES: dict[AppLocale, str] = {
     "zh-CN": "zh_CN.json",
+    "zh-TW": "zh_TW.json",
     "en-US": "en.json",
     "ja-JP": "ja.json",
+    "de-DE": "de_DE.json",
+    "sv-SE": "sv_SE.json",
 }
+_OPTIONAL_LOCALES = frozenset({"zh-TW", "de-DE", "sv-SE"})
 _RESERVED_KEYS = frozenset({"__proto__", "prototype", "constructor"})
 
 
@@ -36,18 +46,83 @@ class I18nSnapshot:
     signatures: tuple[tuple[str, int, int], ...]
 
 
-class I18nManager:
+class PluginResourceManager:
     """缓存只读资源快照；读盘失败保留旧快照，但向本次请求报告失败。"""
 
     def __init__(self, directory: Path) -> None:
         """绑定 core 语言资源目录，初始化插件资源登记、快照缓存及刷新锁。"""
         self._directory = directory
+        self._package_roots: dict[str, Path] = {}
         self._plugin_sources: dict[str, Path] = {}
         self._snapshot: I18nSnapshot | None = None
         self._lock = asyncio.Lock()
 
+    def set_package_roots(self, roots: dict[str, Path]) -> None:
+        """登记发现阶段确认的包身份及其语言资源目录。"""
+        self._package_roots = dict(roots)
+        self._plugin_sources = {name: root / "i18n" for name, root in roots.items()}
+
+    async def get_plugin_icon(self, name: str) -> str | None:
+        """从发现阶段确认的包读取独立图标，插件未启用也可展示。"""
+        from app.plugin.runtime.icon import read_package_icon
+
+        package = self._package_roots.get(name)
+        if package is None:
+            return None
+        try:
+            return await asyncio.to_thread(read_package_icon, package)
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            Image.DecompressionBombError,
+        ) as error:
+            logger.warning(f"读取插件 {name} 的图标失败：{type(error).__name__}")
+            return None
+
+    async def remove_package(self, name: str) -> None:
+        """卸载成功后撤下词表，并通过现有语言修订通知刷新客户端。"""
+        self._package_roots.pop(name, None)
+        if self._plugin_sources.pop(name, None) is not None:
+            try:
+                await self.get_locales()
+            except (OSError, ValueError) as error:
+                # 卸载已提交；其他词表读取失败时留给下一次语言请求重试。
+                logger.warning(f"卸载 {name} 后刷新词表失败：{error}")
+
+    def load_frontend(
+        self,
+        name: str,
+        *,
+        script_key: str | None,
+        plan_type: str | None,
+        gate: CallGate,
+        block_pages: set[str],
+        game: bool = False,
+    ) -> MountedFrontend | None:
+        """从同一已登记包读取本次启用的 UI 快照，由 HTTP 挂载持有到停用。"""
+        from app.plugin.frontend import MountedFrontend
+
+        package = self._package_roots.get(name)
+        if package is None:
+            return None
+        return MountedFrontend.load(
+            package=package,
+            name=name,
+            script_key=script_key,
+            plan_type=plan_type,
+            gate=gate,
+            block_pages=block_pages,
+            game=game,
+        )
+
     def set_plugin_sources(self, sources: dict[str, Path]) -> None:
         """生命周期提供可读资源目录；禁用保留，卸载/来源消失时移除。"""
+        self._package_roots = {
+            name: root
+            for name, root in self._package_roots.items()
+            if sources.get(name) == root / "i18n"
+        }
         self._plugin_sources = dict(sources)
 
     async def get_locales(self) -> tuple[list[AppLocale], str]:
@@ -81,17 +156,23 @@ class I18nManager:
                 logger.debug(f"语言资源变更通知发送失败：{error}")
         return snapshot
 
-    def _read_snapshot(self, previous: I18nSnapshot | None) -> I18nSnapshot:
-        """读取并合并 core 与已登记插件的语言文件，复用未变化资源并生成带内容修订号的新快照。"""
-        files: list[tuple[AppLocale, str, Path]] = [
-            (locale, "core", self._directory / filename)
-            for locale, filename in LOCALE_FILES.items()
-        ]
-        sources = dict(self._plugin_sources)
+    def _resource_files(
+        self, sources: dict[str, Path]
+    ) -> list[tuple[AppLocale, str, Path]]:
+        """列出实际参与快照的资源；旧目录允许没有新加入的宿主词表。"""
+        files: list[tuple[AppLocale, str, Path]] = []
+        for locale, filename in LOCALE_FILES.items():
+            path = self._directory / filename
+            if locale in _OPTIONAL_LOCALES and not path.exists():
+                continue
+            files.append((locale, "core", path))
         aliases = {
             "zh-CN": ("zh-CN.json", "zh_CN.json"),
+            "zh-TW": ("zh-TW.json", "zh_TW.json"),
             "en-US": ("en-US.json", "en.json"),
             "ja-JP": ("ja-JP.json", "ja.json"),
+            "de-DE": ("de-DE.json", "de_DE.json", "de.json"),
+            "sv-SE": ("sv-SE.json", "sv_SE.json", "sv.json"),
         }
         for name, directory in sorted(sources.items()):
             for locale, names in aliases.items():
@@ -105,19 +186,34 @@ class I18nManager:
                 )
                 if path is not None:
                     files.append((locale, f"plugins.{name}", path))
-        paths = [path for _, _, path in files]
-        stats = [path.stat() for path in paths]
+        return files
+
+    @staticmethod
+    def _resource_signatures(
+        files: list[tuple[AppLocale, str, Path]],
+    ) -> tuple[tuple[str, int, int], ...]:
+        return tuple(
+            (str(path), stat.st_mtime_ns, stat.st_size)
+            for _, _, path in files
+            for stat in (path.stat(),)
+        )
+
+    def _read_snapshot(self, previous: I18nSnapshot | None) -> I18nSnapshot:
+        """读取并合并 core 与已登记插件的语言文件，复用未变化资源并生成带内容修订号的新快照。"""
+        sources = dict(self._plugin_sources)
+        files = self._resource_files(sources)
         source_signatures = tuple(
             (f"{name}:{directory}", 0, 0) for name, directory in sorted(sources.items())
         )
-        signatures = source_signatures + tuple(
-            (str(path), stat.st_mtime_ns, stat.st_size)
-            for path, stat in zip(paths, stats, strict=True)
-        )
+        signatures = source_signatures + self._resource_signatures(files)
         if previous is not None and previous.signatures == signatures:
             return previous
 
-        catalogs: dict[AppLocale, dict[str, JsonValue]] = {}
+        # 即使没有可选宿主词表，也保留该语言的空目录；插件词表可正常合并，
+        # 其余缺失的键由前端按语言回退，不在后端拷贝源词表。
+        catalogs: dict[AppLocale, dict[str, JsonValue]] = {
+            locale: {} for locale in LOCALE_FILES
+        }
         digest = hashlib.sha256()
         digest.update(repr(source_signatures).encode())
         for locale, prefix, path in files:
@@ -127,7 +223,7 @@ class I18nManager:
             digest.update(raw)
             digest.update(b"\0")
             messages = self._parse_catalog(raw, filename=str(path), prefix=prefix)
-            catalog = catalogs.setdefault(locale, {})
+            catalog = catalogs[locale]
             if prefix == "core":
                 catalog.update(messages)
             else:
@@ -136,15 +232,11 @@ class I18nManager:
                 plugins.update(messages["plugins"])
 
         # 编辑期间跨文件读取不能形成看似有效的混合快照，下次请求可以重试。
-        final_stats = [path.stat() for path in paths]
         if (
-            signatures
+            sources != self._plugin_sources
+            or signatures
             != source_signatures
-            + tuple(
-                (str(path), stat.st_mtime_ns, stat.st_size)
-                for path, stat in zip(paths, final_stats, strict=True)
-            )
-            or sources != self._plugin_sources
+            + self._resource_signatures(self._resource_files(sources))
         ):
             raise ValueError("语言资源正在更新，请重试")
         return I18nSnapshot(
@@ -187,6 +279,8 @@ class I18nManager:
         return messages
 
 
-I18n = I18nManager(Config.resource_path / "i18n")
+PluginResources = PluginResourceManager(Config.resource_path / "i18n")
+I18nManager = PluginResourceManager
+I18n = PluginResources
 
-__all__ = ["I18n"]
+__all__ = ["I18n", "I18nManager", "PluginResourceManager", "PluginResources"]

@@ -1,3 +1,4 @@
+import { operationAttempt } from './startupHardware/monitor'
 import { beginMainFeature } from './featureAnalytics'
 /**
  * Runtime 可执行文件对齐到线上最新版
@@ -372,7 +373,7 @@ export const RUNTIME_VERSION_PROBE_TIMEOUT_MS = 15_000
  * 跑不起来或没报版本时返回 null，调用方按「需要换」处理：一个连版本都问不出来的 exe，
  * 本来也该换掉。
  */
-async function readInstalledRuntimeVersion(
+export async function readInstalledRuntimeVersion(
   runtimePath: string,
   appRoot: string,
   onEnvironmentReuse?: (supported: boolean) => void
@@ -963,12 +964,14 @@ async function downloadTarget(
 
     logger.info(`尝试从 ${label} 下载 Runtime ${target.version}: ${source.url}`)
     const downloadPath = nextDownloadPath(runtimePath)
+    const observeDownload = operationAttempt()?.beginDesktopDownload(index + 1)
     const result = await downloadWithTimeout(
       download,
       source.url,
       downloadPath,
       Math.min(deadline - Date.now(), sourceTimeoutMs),
-      progress =>
+      progress => {
+        observeDownload?.(progress.downloadedSize, progress.speed)
         options.onProgress?.({
           phase: 'download',
           progress: progress.progress,
@@ -982,7 +985,8 @@ async function downloadTarget(
           bytesPerSecond: progress.speed,
           current: progress.downloadedSize,
           total: progress.totalSize,
-        }),
+        })
+      },
       isCancelled
     )
     if (result.cancelled) return { status: 'cancelled' }

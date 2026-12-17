@@ -15,18 +15,16 @@
 #   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
 #   Contact: DLmaster_361@163.com
 import asyncio
-import inspect
 import json
 import os
-import shutil
-import sqlite3
 import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -49,81 +47,48 @@ if TYPE_CHECKING:
     from app.config import ConfigEntry
     from app.utils.common.config import restore as _utils_config_restore
 
-from app.config import ConfigCollection, ConfigEntry, NodeState, config_manager
-from app.core.config.plugin_upgrade import (
-    install_adapter_plugin,
-    install_adapter_plugins,
-    prepare_plugin_documents,
-    required_adapter_plugins,
+from app.config import (
+    ConfigCollection,
+    ConfigEntry,
+    UiVisibility,
+    config_manager,
 )
+from app.core.business_readiness import business_stage
 from app.core.config.upgrade import (
-    CONFIG_FILES,
-    LegacyEntryMigrations,
-    contains_legacy_type,
-    convert_legacy,
-    is_blank_file,
-    preserve_pre_upgrade,
-    upgrade_json_configs,
+    adapter_package,
+    install_adapter_plugin,
+    upgrade_data,
 )
 from app.models.config import (
     CLASS_BOOK,
     PLAN_BOOK,
-    BAAHConfig,
-    BAAHPlanConfig,
-    BAAHUserConfig,
-    BetterGIConfig,
-    BetterGIUserConfig,
     EmulatorConfig,
     GameSignAccountGroup,
     GeneralConfig,
     GeneralUserConfig,
     GlobalConfig,
-    HSRConfig,
-    HSRUserConfig,
-    M9AConfig,
-    M9AUserConfig,
-    MaaEndConfig,
-    MaaEndPlanConfig,
-    MaaEndUserConfig,
-    MaaFWConfig,
-    MaaFWUserConfig,
-    MSSConfig,
-    MSSPlanConfig,
-    MSSUserConfig,
-    OkNteConfig,
-    OkNtePlanConfig,
-    OkNteUserConfig,
-    OkwwConfig,
-    OkwwPlanConfig,
-    OkwwUserConfig,
     PlanConfigType,
     PlanEntry,
     QueueConfig,
     QueueItem,
+    ScriptConfigCollection,
     ScriptConfigType,
     ScriptEntry,
-    SrcConfig,
-    SrcUserConfig,
     TimeSet,
     UniversalPlanConfig,
     UserConfigType,
     UserEntry,
     Webhook,
-    ZzzOdConfig,
-    ZzzOdUserConfig,
 )
+from app.models.config.game_binding import AccountGameBinding, GameBindingOwner
 from app.models.schema import PlanComboxConsumer, ScriptStatusOverviewItem
 from app.models.script_access import entry_name, script_users
 from app.models.script_contracts import ScriptConfigHandler
-from app.task.M9A.migration import (
-    migrate_legacy_m9a_scripts,
-    normalize_m9a_managed_entries,
-    repair_m9a_migration_losses,
-)
 from app.utils import constants as _utils_constants
 from app.utils import get_logger, is_supervised
 from app.utils import io as _utils_io
 from app.utils.common.startup_timing import startup_stage
+from app.utils.remote_origin import ensure_remote_target_allowed
 
 DEFAULT_GAME_PLUGIN_INSTALL_TIMEOUT = 90
 
@@ -139,7 +104,7 @@ DIAGNOSTIC_SCREENSHOT_MAX_BYTES = 10 * 1024 * 1024
 # 累积，不跟随历史记录保留时间设置
 DIAGNOSTIC_RETENTION_DAYS = 15
 
-#: 本进程启动时刻；启动清理只碰比它更早的半成品。
+#: 本进程启动时刻；启动清理只碰比它更早的半成品。MFW 项目更新插件 0.1.0 直接读它，别改名。
 _PROCESS_STARTED_AT = time.time()
 
 logger = get_logger("配置管理")
@@ -202,20 +167,51 @@ def normalize_proxy_address(raw: str | None) -> str | None:
     return text
 
 
-def _clear_legacy_history() -> None:
-    """清理旧版历史存储的目录、升级标记和整数主键数据库。"""
+def _script_config_access(entry_type: type):
+    """配置写入期间借用所属插件的既有调用门。"""
+    if not issubclass(entry_type, ScriptEntry):
+        return nullcontext()
+    from app.core import Plugin
 
-    for path in (Path.cwd() / "history", Path.cwd() / "data/replays"):
-        if path.exists():
-            shutil.rmtree(path)
-    (Path.cwd() / "data/history-storage.json").unlink(missing_ok=True)
-    for name in (
-        "data/history.db",
-        "data/history.db-journal",
-        "data/history.db-shm",
-        "data/history.db-wal",
+    for uid, decl in Plugin.script_types.items():
+        if decl.script_type is entry_type:
+            gate = Plugin._calls.get(uid)
+            if gate is not None:
+                return gate.active_call()
+            break
+    return nullcontext()
+
+
+def _should_inherit_parent_game(
+    script_config: ConfigEntry, user_config: ConfigEntry
+) -> bool:
+    if not (
+        isinstance(script_config, GameBindingOwner)
+        and isinstance(user_config, GameBindingOwner)
+        and isinstance(user_config.game, AccountGameBinding)
+        and script_config.game.game_id != "-"
+        and user_config.game.game_id == "-"
+        and script_config._ui_visibility("game", "game_id") != UiVisibility.HIDE
+        and user_config._ui_visibility("game", "game_id") != UiVisibility.HIDE
     ):
-        (Path.cwd() / name).unlink(missing_ok=True)
+        return False
+    ref_spec = type(user_config)._cfg_ref_specs.get(("game", "game_id"))
+    return ref_spec is not None and "@parent" in ref_spec.allow_values
+
+
+async def _update_config_entry(entry: ConfigEntry, data: dict[str, Any]) -> None:
+    """按目标类型解析更新输入，任一字段热校验失败时撤回整次编辑。"""
+    if (
+        isinstance(entry, UserEntry)
+        and type(entry).update is not UserEntry.update
+        and not config_manager.in_transaction
+    ):
+        # 覆写账号更新的专项自行包裹提交，文件读取等异步准备可在事务外执行。
+        await entry.update(entry.validate_update(data))
+        return
+    # 调用方可能捕获校验错误后继续提交其余工作，编辑失败必须独立回滚。
+    async with config_manager.transaction(new_boundary=True):
+        await entry.update(entry.validate_update(data))
 
 
 class QueueNotFoundError(LookupError):
@@ -227,11 +223,11 @@ class QueueItemNotFoundError(LookupError):
 
 
 class AppConfig:
-    VERSION = "v5.9.0-beta.1"
+    VERSION = "v5.10.0-beta.1"
 
     def __init__(self) -> None:
         # Runtime 的用户目录与源码目录分离：资源随源码更新，用户文件留在工作目录。
-        """确定源码资源与用户数据路径，读取版本信息并建立业务配置集合、迁移状态及应用级并发锁。"""
+        """确定源码资源与用户数据路径，读取版本信息并建立业务配置集合及应用级并发锁。"""
         self.work_path = Path.cwd()
         self.temp_path = self.work_path / "temp"
         self.source_path = Path(__file__).resolve().parents[3]
@@ -256,6 +252,8 @@ class AppConfig:
             Callable[["ConfigEntry"], list["_utils_config_restore.ConfigRestorePool"]]
             | None
         ) = None
+        # 不同托管也可能指向同一脚本目录，失败回滚不能覆盖另一份已恢复的文件。
+        self._backup_restore_lock = asyncio.Lock()
 
         logger.info(f"AUTO-MAS 后端 {self.VERSION}，工作目录 {self.work_path}")
 
@@ -286,15 +284,18 @@ class AppConfig:
             file=self.config_path / "plugin_catalog.yaml",
         )
         self.GameConfig = ConfigCollection[GameEntry].build(
-            [GameEntry], name="games", file=self.config_path / "games.yaml"
+            [GameEntry],
+            name="games",
+            file=self.config_path / "games.yaml",
         )
         self._legacy_emulators = ConfigCollection[EmulatorConfig].build(
             [EmulatorConfig]
         )
         self.PlanConfig = ConfigCollection[PlanConfigType].build(
-            [item["config_class"] for item in PLAN_BOOK.values()], name="PlanConfig"
+            [item["config_class"] for item in PLAN_BOOK.values()],
+            name="PlanConfig",
         )
-        self.ScriptConfig = ConfigCollection[ScriptConfigType].build(
+        self.ScriptConfig = ScriptConfigCollection.build(
             list(CLASS_BOOK.values()), name="ScriptConfig"
         )
         self.QueueConfig = ConfigCollection[QueueConfig].build(
@@ -304,7 +305,7 @@ class AppConfig:
 
         self.ToolsConfig = ToolsConfig.build()
         self.startup_notices = self.setting.startup_notices
-        self._config_nodes = {
+        self._config_nodes: dict[str, ConfigEntry | ConfigCollection] = {
             "setting": self.setting,
             "EmulatorConfig": self._legacy_emulators,
             "PlanConfig": self.PlanConfig,
@@ -313,27 +314,10 @@ class AppConfig:
             "ToolsConfig": self.ToolsConfig,
             "GameSignAccounts": self.ToolsConfig.GameSign_Accounts,
         }
-        self._m9a_migration = None
-        self._m9a_repair = None
-        self._m9a_managed = None
         # ACTIVE 也可能是部分激活的结果；只有加载成功返回后才允许按引用回收。
         self._script_configs_loaded = False
-        from app.task.MaaFW.tools.embedded.maintenance import MaaFWMaintenanceService
-
-        self.maafw_maintenance = MaaFWMaintenanceService(
-            script_configs=lambda: tuple(
-                (str(uid), config) for uid, config in self.ScriptConfig.data.items()
-            ),
-            scripts_loaded_intact=self.script_config_loaded_intact,
-            retention_days=lambda: self.setting.Function.HistoryRetentionTime,
-            process_started_at=_PROCESS_STARTED_AT,
-        )
         for model in (
             *CLASS_BOOK.values(),
-            MaaEndUserConfig,
-            BAAHUserConfig,
-            MSSUserConfig,
-            HSRUserConfig,
             QueueItem,
         ):
             related_config = getattr(model, "related_config", None)
@@ -425,20 +409,27 @@ class AppConfig:
         """初始化配置管理"""
 
         # check_data 创建数据版本库，后续启动沿用该库，不再尝试安装默认插件。
+        # 受管环境的预置插件由 Runtime 批次换入：这里只加载并启用已装好的预置插件，
+        # 缺的不在进程内下载（install_adapter_plugin 的受管分支），按警告跳过。
         first_start = (
             prepare_plugins is not None
             and not self.database_path.exists()
             and not any(self.config_path.iterdir())
         )
-        with startup_stage("后端/配置/数据检查与加载"):
+        # 插件准备在 check_data 内层记为 plugin_load；数据版本、迁移、激活与落盘归
+        # config_migration。之后的自启、防休眠等系统设置失败归 business_start。
+        with (
+            startup_stage("后端/配置/数据检查与加载"),
+            business_stage("config_migration"),
+        ):
             await self.check_data(prepare_plugins=prepare_plugins)
         if first_start:
-            from app.core.config.game_upgrade import DEFAULT_GAME_PLUGINS
+            from app.core.config.upgrade import default_game_plugins
 
             with startup_stage("后端/配置/首次安装游戏管理插件"):
                 try:
                     async with asyncio.timeout(DEFAULT_GAME_PLUGIN_INSTALL_TIMEOUT):
-                        for name, package in DEFAULT_GAME_PLUGINS:
+                        for name, package in default_game_plugins():
                             try:
                                 await install_adapter_plugin(name, package)
                             except Exception as error:
@@ -447,14 +438,6 @@ class AppConfig:
                                 )
                 except TimeoutError:
                     logger.warning("首次安装游戏管理插件超时，可在插件市场手动安装")
-        with startup_stage("后端/配置/专项迁移"):
-            if self._m9a_migration is not None:
-                if self._m9a_migration.changed or self._m9a_migration.failure:
-                    await self._settle_m9a_migration(self._m9a_migration)
-            for result in (self._m9a_repair, self._m9a_managed):
-                if result is not None and result.needs_notice:
-                    self.startup_notices.append(result.notice())
-
         # 游戏社区：恢复当天的结果快照，跨日结果不继续展示
         with startup_stage("后端/配置/签到结果恢复"):
             today = datetime.now(tz=_utils_constants.UTC8).strftime("%Y-%m-%d")
@@ -567,581 +550,8 @@ class AppConfig:
         logger.info("程序初始化完成")
 
     async def check_data(self, *, prepare_plugins=None) -> None:
-        """历史升级按段提交；框架与插件化升级须配置迁移、激活并落盘后推进。
-
-        后续迁移失败不回退已完成的历史版本，下次从该检查点及逐文件记录继续。
-        """
-        if self.database_path.exists():
-            with closing(sqlite3.connect(self.database_path)) as database:
-                version = database.execute("SELECT v FROM version").fetchone()[0]
-        else:
-            version = "v1.11"
-        if version not in {
-            "v1.7",
-            "v1.8",
-            "v1.9",
-            "v1.10",
-            "v1.11",
-            "v2.0",
-            "v2.1",
-            "v2.2",
-        }:
-            raise ValueError(f"不支持的数据版本：{version}，配置文件未迁移")
-        if version != "v2.2":
-            # 在任何配置框架或插件化转换前保留完整旧数据，重试沿用首次备份。
-            await asyncio.to_thread(
-                preserve_pre_upgrade, self.config_path, database_path=self.database_path
-            )
-        # 已升级用户也可能失去此前随主仓交付的专项源码，激活领域配置前补齐所需实现。
-        required = required_adapter_plugins(self.config_path)
-        from app.core.config.game_upgrade import (
-            migrate_game_documents,
-            required_game_plugins,
-        )
-
-        required.update(required_game_plugins(self.config_path))
-        prepare_runtime = prepare_plugins
-
-        async def migrate_games() -> None:
-            from app.core import Plugin
-
-            resolvers = {
-                declaration.game_class.__name__: declaration.resolve_installation
-                for declaration in Plugin.game_types.values()
-                if declaration.resolve_installation is not None
-            }
-            await asyncio.to_thread(
-                migrate_game_documents, self.config_path, resolve_installation=resolvers
-            )
-
-        async def prepare_plugin_upgrade() -> None:
-            """装配运行环境并补齐已有配置所需的插件，旧格式转换只在升级阶段执行。"""
-            if prepare_runtime is not None:
-                await prepare_runtime()
-            if required:
-                await install_adapter_plugins(required)
-            if version != "v2.2":
-                prepare_plugin_documents(self.config_path)
-
-        prepare_plugins = prepare_plugin_upgrade
-        if version not in {"v2.0", "v2.1", "v2.2"}:
-            prepared_early = prepare_plugins is not None and version not in {
-                "v1.11",
-                "v2.0",
-                "v2.1",
-                "v2.2",
-            }
-            if prepared_early and prepare_plugins is not None:
-                # 最老的分目录配置升级也会创建专项成员，须先登记插件的冷类型。
-                await self.setting.activate(fast_init=True)
-                for registry in (self.plugin_registry, self.plugin_catalog):
-                    if registry.activation_state == NodeState.INACTIVE:
-                        await registry.activate(fast_init=True)
-                await prepare_plugins()
-                prepare_plugins = None
-            await self._upgrade_legacy_data()
-            if prepared_early or self.setting.activation_state == NodeState.INACTIVE:
-                source = self.config_path / "Config.json"
-                if source.exists() and not is_blank_file(source):
-                    # 空白主配置没有可迁数据，跳过转换；随后统一升级会按默认
-                    # 配置生成 setting.yaml 并照常归档，激活走下方统一分支。
-
-                    self.setting = GlobalConfig.build(
-                        payload=convert_legacy(
-                            _utils_io.read_dict_file(source), self.setting
-                        )
-                    )
-                    self._config_nodes["setting"] = self.setting
-                    self.startup_notices = self.setting.startup_notices
-                    await self.setting.activate(fast_init=True)
-
-            if prepare_plugins is not None:
-                if self.setting.activation_state == NodeState.INACTIVE:
-                    await self.setting.activate(fast_init=True)
-                for registry in (self.plugin_registry, self.plugin_catalog):
-                    if registry.activation_state == NodeState.INACTIVE:
-                        await registry.activate(fast_init=True)
-                await prepare_plugins()
-                prepare_plugins = None
-
-            # 早期分目录升级刚生成聚合 JSON，须在插件就绪、转换 YAML 前补齐迁移标记。
-            prepare_plugin_documents(self.config_path)
-            entry_migrations: LegacyEntryMigrations = {}
-            script_path = self.config_path / "ScriptConfig.json"
-            if script_path.exists():
-                self._m9a_migration = await asyncio.to_thread(
-                    migrate_legacy_m9a_scripts,
-                    script_path,
-                    global_mirror_cdk=str(self.setting.Update.MirrorChyanCDK or ""),
-                )
-                self._m9a_repair = await asyncio.to_thread(
-                    repair_m9a_migration_losses,
-                    script_path,
-                    skip_uids=set(self._m9a_migration.migrated_uids),
-                )
-                self._m9a_managed = await asyncio.to_thread(
-                    normalize_m9a_managed_entries, script_path
-                )
-                if await asyncio.to_thread(
-                    contains_legacy_type, script_path, HSRConfig.__name__
-                ):
-                    from app.task.HSR.migration import (
-                        archive_legacy_direct_for_upgrade,
-                        migrate_legacy_user_payload,
-                    )
-
-                    entry_migrations = {HSRUserConfig: migrate_legacy_user_payload}
-                    notice = await archive_legacy_direct_for_upgrade(script_path)
-                    if notice is not None:
-                        self.startup_notices.append(notice)
-            prepared = {
-                key: await node.to_dict()
-                for key, node in self._config_nodes.items()
-                if node.activation_state == NodeState.ACTIVE
-            }
-            # 先保留旧设备及账号路径并转换绑定，再让当前模型转换历史 JSON。
-            await install_adapter_plugins(required_game_plugins(self.config_path))
-            await migrate_games()
-            await asyncio.to_thread(
-                upgrade_json_configs,
-                self.config_path,
-                self._config_nodes,
-                prepared_documents=prepared,
-                entry_migrations=entry_migrations,
-            )
-        if self._m9a_managed is None:
-            self._m9a_managed = await asyncio.to_thread(
-                normalize_m9a_managed_entries, self.config_path / "scripts.yaml"
-            )
-        for _old, new, key in CONFIG_FILES:
-            if key == "EmulatorConfig":
-                continue
-            config_manager.register_root(
-                self._config_nodes[key], self.config_path / new
-            )
-        if self.setting.activation_state == NodeState.INACTIVE:
-            await self.setting.activate(fast_init=True)
-        for collection in (self.plugin_registry, self.plugin_catalog):
-            if collection.activation_state == NodeState.INACTIVE:
-                await collection.activate(fast_init=True)
-        if prepare_plugins is not None:
-            await prepare_plugins()
-        await migrate_games()
-        from app.core.game_manager import GameManager
-        from app.models.config import GameEntry
-        from app.models.config.game import device_removed
-
-        self.GameConfig.connect(GameManager.on_add, phase="both", kind="add")
-        device_removed.connect(GameManager.on_device_removed, weak=False)
-        self.GameConfig.connect(GameEntry.on_add_devices, phase="both", kind="add")
-        if self.GameConfig.activation_state == NodeState.INACTIVE:
-            await self.GameConfig.activate(fast_init=True)
-        for _old, _new, key in CONFIG_FILES:
-            if key == "EmulatorConfig":
-                continue
-            node = self._config_nodes[key]
-            if node.activation_state == NodeState.INACTIVE:
-                with startup_stage(f"后端/配置/激活/{key}"):
-                    await node.activate(fast_init=True)
-                if key == "ScriptConfig":
-                    self._script_configs_loaded = True
-        with startup_stage("后端/配置/专项初始化与保存"):
-            if version != "v2.2":
-                from app.core.config.plugin_upgrade import migrate_adapter_configs
-
-                await migrate_adapter_configs(self)
-            for script in self.ScriptConfig.values():
-                await self._initialize_script_config(script)
-            await config_manager.flush()
-        if version not in {"v2.0", "v2.1", "v2.2"}:
-            # 本次迁移、全部配置激活及最终保存均成功后，才标记 v2.0。
-            with closing(sqlite3.connect(self.database_path)) as database:
-                database.execute("UPDATE version SET v = ?", ("v2.0",))
-                database.commit()
-            version = "v2.0"
-        if version == "v2.0":
-            await asyncio.to_thread(_clear_legacy_history)
-            with closing(sqlite3.connect(self.database_path)) as database:
-                database.execute("UPDATE version SET v = ?", ("v2.1",))
-                database.commit()
-            version = "v2.1"
-        if version == "v2.1":
-            # v2.1→v2.2：对应插件已安装、旧配置已迁移且 flush 成功后才推进。
-            with closing(sqlite3.connect(self.database_path)) as database:
-                database.execute("UPDATE version SET v = ?", ("v2.2",))
-                database.commit()
-
-    async def _upgrade_legacy_data(self) -> None:
-        """沿用历史分段升级策略，每段成功后提交对应版本检查点。"""
-
-        # 生成主数据库
-        if not self.database_path.exists():
-            db = sqlite3.connect(self.database_path)
-            cur = db.cursor()
-            cur.execute("CREATE TABLE version(v text)")
-            cur.execute("INSERT INTO version VALUES(?)", ("v1.11",))
-            db.commit()
-            cur.close()
-            db.close()
-
-        # 数据文件版本更新
-        db = sqlite3.connect(self.database_path)
-        cur = db.cursor()
-        cur.execute("SELECT * FROM version WHERE True")
-        version = cur.fetchall()
-
-        if version[0][0] != "v1.11":
-            logger.info(
-                "数据文件版本更新开始",
-            )
-            if_streaming = False
-            # v1.7-->v1.8
-            if version[0][0] == "v1.7" or if_streaming:
-                logger.info(
-                    "数据文件版本更新: v1.7-->v1.8",
-                )
-                if_streaming = True
-
-                if (self.config_path / "QueueConfig").exists():
-                    for QueueConfig in (self.config_path / "QueueConfig").glob(
-                        "*.json"
-                    ):
-                        with QueueConfig.open(encoding="utf-8") as f:
-                            queue_config = json.load(f)
-
-                        queue_config["QueueSet"]["TimeEnabled"] = queue_config[
-                            "QueueSet"
-                        ]["Enabled"]
-
-                        for i in range(10):
-                            queue_config["Queue"][f"Script_{i}"] = queue_config[
-                                "Queue"
-                            ][f"Member_{i + 1}"]
-                            queue_config["Time"][f"Enabled_{i}"] = queue_config["Time"][
-                                f"TimeEnabled_{i}"
-                            ]
-                            queue_config["Time"][f"Set_{i}"] = queue_config["Time"][
-                                f"TimeSet_{i}"
-                            ]
-
-                        with QueueConfig.open("w", encoding="utf-8") as f:
-                            json.dump(queue_config, f, ensure_ascii=False, indent=4)
-
-                cur.execute("DELETE FROM version WHERE v = ?", ("v1.7",))
-                cur.execute("INSERT INTO version VALUES(?)", ("v1.8",))
-                db.commit()
-            # v1.8-->v1.9
-            if version[0][0] == "v1.8" or if_streaming:
-                logger.info(
-                    "数据文件版本更新: v1.8-->v1.9",
-                )
-                if_streaming = True
-
-                # 仅历史阶段临时使用旧基类。此时新配置尚无持久化根，不能用
-                # 新 commit 代替旧 load 的同步保存，再删除来源或推进检查点。
-                from app.models.legacy_config import LegacyCollection, LegacyConfig
-
-                legacy_emulators = LegacyCollection()
-                legacy_plans = LegacyCollection()
-                legacy_scripts = LegacyCollection()
-                legacy_queues = LegacyCollection()
-                for node, filename in (
-                    (legacy_emulators, "EmulatorConfig.json"),
-                    (legacy_plans, "PlanConfig.json"),
-                    (legacy_scripts, "ScriptConfig.json"),
-                    (legacy_queues, "QueueConfig.json"),
-                ):
-                    await node.connect(self.config_path / filename)
-
-                def legacy_uid(path: Path) -> uuid.UUID:
-                    # 旧目录没有 UUID；使用相对来源身份，阶段中断重试不会重复导入。
-                    return uuid.uuid5(
-                        uuid.NAMESPACE_URL,
-                        f"auto-mas:legacy-v1.8:{path.relative_to(self.config_path).as_posix()}",
-                    )
-
-                if (self.config_path / "config.json").exists():
-                    (self.config_path / "config.json").rename(
-                        self.config_path / "Config.json"
-                    )
-                # 保留尚待后续阶段转换的旧键；不提前按新字段表加载和裁剪。
-                legacy_setting = LegacyConfig()
-                await legacy_setting.connect(self.config_path / "Config.json")
-
-                plan_dict = {"固定": "Fixed"}
-
-                if (self.config_path / "MaaPlanConfig").exists():
-                    for MaaPlanConfig in (self.config_path / "MaaPlanConfig").iterdir():
-                        if (
-                            MaaPlanConfig.is_dir()
-                            and (MaaPlanConfig / "config.json").exists()
-                        ):
-                            maa_plan_config = json.loads(
-                                (MaaPlanConfig / "config.json").read_text(
-                                    encoding="utf-8"
-                                )
-                            )
-                            uid = legacy_uid(MaaPlanConfig)
-                            await legacy_plans.put(
-                                uid=uid,
-                                type_name="MaaPlanConfig",
-                                payload=maa_plan_config,
-                            )
-                            plan_dict[MaaPlanConfig.name] = str(uid)
-
-                # 旧引用校验器会把“禁用”纠正为 '-'；中间文档直接使用该标记。
-                script_dict: dict[str, str] = {"禁用": "-"}
-
-                if (self.config_path / "MaaConfig").exists():
-                    for MaaConfig in (self.config_path / "MaaConfig").iterdir():
-                        if MaaConfig.is_dir():
-                            maa_config = json.loads(
-                                (MaaConfig / "config.json").read_text(encoding="utf-8")
-                            )
-                            maa_config["Info"] = maa_config["MaaSet"]
-                            maa_config["Run"] = maa_config["RunSet"]
-
-                            uid = legacy_uid(MaaConfig)
-                            sc = await legacy_scripts.put(
-                                uid=uid, type_name="MaaConfig", payload=maa_config
-                            )
-                            script_dict[MaaConfig.name] = str(uid)
-
-                            if (MaaConfig / "Default/gui.json").exists():
-                                (self.data_path / f"{uid}/Default/ConfigFile").mkdir(
-                                    parents=True, exist_ok=True
-                                )
-                                shutil.copy(
-                                    MaaConfig / "Default/gui.json",
-                                    self.work_path
-                                    / f"data/{uid}/Default/ConfigFile/gui.json",
-                                )
-
-                            for user in (MaaConfig / "UserData").iterdir():
-                                if user.is_dir() and (user / "config.json").exists():
-                                    user_config = json.loads(
-                                        (user / "config.json").read_text(
-                                            encoding="utf-8"
-                                        )
-                                    )
-
-                                    stage_cfg = user_config.setdefault("Stage", {})
-                                    plan_name = user_config["Info"]["StageMode"]
-                                    if (
-                                        isinstance(plan_name, str)
-                                        and plan_name not in plan_dict
-                                    ):
-                                        # 清理旧目录中断时，计划目录可能已删，但聚合文件已保存。
-                                        plan_uid = legacy_uid(
-                                            self.config_path
-                                            / "MaaPlanConfig"
-                                            / plan_name
-                                        )
-                                        if plan_uid in legacy_plans:
-                                            plan_dict[plan_name] = str(plan_uid)
-                                    stage_cfg["StageMode"] = plan_dict.get(
-                                        plan_name, "Fixed"
-                                    )
-                                    user_config["Info"]["Password"] = ""
-
-                                    user_uid = legacy_uid(user)
-                                    users = await sc.get_collection(
-                                        "users"
-                                        if isinstance(sc, ScriptEntry)
-                                        else "UserData"
-                                    )
-                                    await users.put(
-                                        uid=user_uid,
-                                        type_name="MaaUserConfig",
-                                        payload=user_config,
-                                    )
-
-                                    if (user / "Routine/gui.json").exists():
-                                        (
-                                            self.work_path
-                                            / f"data/{uid}/{user_uid}/ConfigFile"
-                                        ).mkdir(parents=True, exist_ok=True)
-                                        shutil.copy(
-                                            user / "Routine/gui.json",
-                                            self.work_path
-                                            / f"data/{uid}/{user_uid}/ConfigFile/gui.json",
-                                        )
-                                    if (
-                                        user / "Infrastructure/infrastructure.json"
-                                    ).exists():
-                                        (
-                                            self.work_path
-                                            / f"data/{uid}/{user_uid}/Infrastructure"
-                                        ).mkdir(parents=True, exist_ok=True)
-                                        shutil.copy(
-                                            user / "Infrastructure/infrastructure.json",
-                                            self.work_path
-                                            / f"data/{uid}/{user_uid}/Infrastructure/infrastructure.json",
-                                        )
-
-                if (self.config_path / "GeneralConfig").exists():
-                    for GeneralConfig in (self.config_path / "GeneralConfig").iterdir():
-                        if GeneralConfig.is_dir():
-                            general_config = json.loads(
-                                (GeneralConfig / "config.json").read_text(
-                                    encoding="utf-8"
-                                )
-                            )
-                            general_config["Info"] = {
-                                "Name": general_config["Script"]["Name"],
-                                "RootPath": general_config["Script"]["RootPath"],
-                            }
-
-                            uid = legacy_uid(GeneralConfig)
-                            sc = await legacy_scripts.put(
-                                uid=uid,
-                                type_name="GeneralConfig",
-                                payload=general_config,
-                            )
-                            script_dict[GeneralConfig.name] = str(uid)
-
-                            for user in (GeneralConfig / "SubData").iterdir():
-                                if user.is_dir() and (user / "config.json").exists():
-                                    user_config = json.loads(
-                                        (user / "config.json").read_text(
-                                            encoding="utf-8"
-                                        )
-                                    )
-
-                                    user_uid = legacy_uid(user)
-                                    users = await sc.get_collection(
-                                        "users"
-                                        if isinstance(sc, ScriptEntry)
-                                        else "UserData"
-                                    )
-                                    await users.put(
-                                        uid=user_uid,
-                                        type_name="GeneralUserConfig",
-                                        payload=user_config,
-                                    )
-
-                                    if (user / "ConfigFiles").exists():
-                                        (self.data_path / f"{uid}/{user_uid}").mkdir(
-                                            parents=True, exist_ok=True
-                                        )
-                                        shutil.move(
-                                            user / "ConfigFiles",
-                                            self.work_path
-                                            / f"data/{uid}/{user_uid}/ConfigFile",
-                                        )
-
-                if (self.config_path / "QueueConfig").exists():
-                    for QueueConfig in (self.config_path / "QueueConfig").glob(
-                        "*.json"
-                    ):
-                        queue_config = json.loads(
-                            QueueConfig.read_text(encoding="utf-8")
-                        )
-
-                        queue_config["Info"] = queue_config["QueueSet"]
-                        uid = legacy_uid(QueueConfig)
-                        qc = await legacy_queues.put(
-                            uid=uid, type_name="QueueConfig", payload=queue_config
-                        )
-
-                        times = await qc.get_collection("TimeSet")
-                        items = await qc.get_collection("QueueItem")
-                        for i in range(10):
-                            script_name = queue_config["Queue"][f"Script_{i}"]
-                            if (
-                                isinstance(script_name, str)
-                                and script_name not in script_dict
-                            ):
-                                for folder in ("GeneralConfig", "MaaConfig"):
-                                    script_uid = legacy_uid(
-                                        self.config_path / folder / script_name
-                                    )
-                                    if script_uid in legacy_scripts:
-                                        script_dict[script_name] = str(script_uid)
-                                        break
-                            await times.put(
-                                uid=legacy_uid(QueueConfig / f"TimeSet/{i}"),
-                                type_name="TimeSet",
-                                payload={
-                                    "Info": {
-                                        "Enabled": queue_config["Time"][f"Enabled_{i}"],
-                                        "Time": queue_config["Time"][f"Set_{i}"],
-                                    }
-                                },
-                            )
-                            await items.put(
-                                uid=legacy_uid(QueueConfig / f"QueueItem/{i}"),
-                                type_name="QueueItem",
-                                payload={
-                                    "Info": {
-                                        "ScriptId": script_dict.get(script_name, "-")
-                                    }
-                                },
-                            )
-
-                # 旧保存链已逐笔写入聚合 JSON；最终再次等待全部文件落盘，
-                # 才允许清理来源并推进版本。后续 YAML 失败可从这些 JSON 继续。
-                for node in (
-                    legacy_emulators,
-                    legacy_plans,
-                    legacy_scripts,
-                    legacy_queues,
-                ):
-                    await node.save()
-
-                if (self.config_path / "QueueConfig").exists():
-                    shutil.rmtree(self.config_path / "QueueConfig")
-                if (self.config_path / "MaaPlanConfig").exists():
-                    shutil.rmtree(self.config_path / "MaaPlanConfig")
-                if (self.config_path / "MaaConfig").exists():
-                    shutil.rmtree(self.config_path / "MaaConfig")
-                if (self.config_path / "GeneralConfig").exists():
-                    shutil.rmtree(self.config_path / "GeneralConfig")
-                if (self.data_path / "gameid.txt").exists():
-                    (self.data_path / "gameid.txt").unlink()
-                if (self.data_path / "key").exists():
-                    shutil.rmtree(self.data_path / "key")
-
-                cur.execute("DELETE FROM version WHERE v = ?", ("v1.8",))
-                cur.execute("INSERT INTO version VALUES(?)", ("v1.9",))
-                db.commit()
-            # v1.9-->v1.10
-            if version[0][0] == "v1.9" or if_streaming:
-                logger.info(
-                    "数据文件版本更新: v1.9-->v1.10",
-                )
-                if_streaming = True
-
-                if (self.config_path / "Config.json").exists():
-                    data = json.loads(
-                        (self.config_path / "Config.json").read_text(encoding="utf-8")
-                    )
-                    function = data.setdefault("Function", {})
-                    function["IfBlockAd"] = function.get(
-                        "IfBlockAd", function.get("IfSkipMumuSplashAds", False)
-                    )
-                    (self.config_path / "Config.json").write_text(
-                        json.dumps(data, ensure_ascii=False, indent=4), encoding="utf-8"
-                    )
-
-                cur.execute("DELETE FROM version WHERE v = ?", ("v1.9",))
-                cur.execute("INSERT INTO version VALUES(?)", ("v1.10",))
-                db.commit()
-            # v1.10-->v1.11
-            if version[0][0] == "v1.10" or if_streaming:
-                logger.info(
-                    "数据文件版本更新: v1.10-->v1.11",
-                )
-                if_streaming = True
-
-                cur.execute("DELETE FROM version WHERE v = ?", ("v1.10",))
-                cur.execute("INSERT INTO version VALUES(?)", ("v1.11",))
-                db.commit()
-
-            logger.success("数据文件版本更新完成")
-
-        cur.close()
-        db.close()
+        """统一执行数据升级并加载当前配置。"""
+        await upgrade_data(self, prepare_plugins=prepare_plugins)
 
     async def get_git_version(self) -> tuple[bool, str, str]:
         """获取Git版本信息，如果Git不可用则返回默认值。
@@ -1205,86 +615,40 @@ class AppConfig:
         script_id: str | None = None,
         *,
         payload: dict[str, Any] | None = None,
-    ) -> tuple[
-        uuid.UUID,
-        ScriptEntry
-        | SrcConfig
-        | GeneralConfig
-        | MaaEndConfig
-        | M9AConfig
-        | MaaFWConfig
-        | OkwwConfig
-        | OkNteConfig
-        | HSRConfig
-        | BetterGIConfig
-        | ZzzOdConfig
-        | BAAHConfig
-        | MSSConfig,
-    ]:
+    ) -> tuple[uuid.UUID, ScriptConfigType]:
         """添加托管配置"""
 
         logger.info(f"添加托管配置: {script}, 从 {script_id} 复制")
 
-        if script_id is None:
-            async with config_manager.transaction():
-                _config_uid = self.ScriptConfig.add(
-                    self.script_classes[script], payload=payload
-                )
-                await self.ScriptConfig.commit()
-                _config_entry = self.ScriptConfig[_config_uid]
-                await self._initialize_script_config(_config_entry)
-            return _config_uid, _config_entry
-        else:
-            script_uid = uuid.UUID(script_id)
-
-            if not isinstance(
-                self.ScriptConfig[script_uid], self.script_classes[script]
-            ):
-                raise TypeError(f"托管配置类型不匹配: {script_id} {script}")
-
-            document = self.ScriptConfig[script_uid].model_dump(
-                context={"audience": "persist"}
+        if script not in self.script_classes and (
+            package := adapter_package(f"{script}Config")
+        ):
+            # 改由插件提供的类型，插件没装上或没启用时说清楚该装哪个包，不只回一个 KeyError。
+            raise ValueError(
+                f"{script} 托管由插件提供，插件还没装上或没启用：请在插件中心安装并启用 {package}"
             )
-            if isinstance(self.ScriptConfig[script_uid], GeneralConfig):
-                # 日配置属于原脚本和原用户，复制托管后先沿用固定配置。
-                for user in document["UserData"]["data"].values():
-                    user.setdefault("Info", {})["PlanMode"] = "Fixed"
+        entry_type = self.script_classes[script]
+        source_uid = uuid.UUID(script_id) if script_id is not None else None
+        with _script_config_access(entry_type):
             async with config_manager.transaction():
-                new_uid = self.ScriptConfig.add(
-                    self.script_classes[script], payload=document, regenerate_uuids=True
+                if source_uid is not None:
+                    source = self.ScriptConfig[source_uid]
+                    if not isinstance(source, entry_type):
+                        raise TypeError(f"托管配置类型不匹配: {script_id} {script}")
+                    payload = source.model_dump(context={"audience": "persist"})
+                    if isinstance(source, GeneralConfig):
+                        # 日配置属于原脚本和原用户，复制托管后先沿用固定配置。
+                        for user in payload["UserData"]["data"].values():
+                            user.setdefault("Info", {})["PlanMode"] = "Fixed"
+                uid = self.ScriptConfig.add(
+                    entry_type,
+                    payload=payload,
+                    regenerate_uuids=source_uid is not None,
+                    source_uid=source_uid,
                 )
                 await self.ScriptConfig.commit()
-                new_config = self.ScriptConfig[new_uid]
-                await self._initialize_script_config(new_config)
-            user_ids = {
-                item["uid"]: uid
-                for item, uid in zip(
-                    document[
-                        "users" if isinstance(new_config, ScriptEntry) else "UserData"
-                    ]["order"],
-                    script_users(new_config).keys(),
-                )
-            }
-
-            # 专项副本在配置事务成功后、通用账号数据复制前准备。
-            handler = self._get_script_config_handler(new_config)
-            if handler is not None and handler.clone_script is not None:
-                await handler.clone_script(self.ScriptConfig[script_uid], new_config)
-
-            # 复制账号数据
-            if (self.data_path / f"{script_id}").exists():
-                shutil.copytree(
-                    self.data_path / f"{script_id}",
-                    self.data_path / f"{new_uid}",
-                    dirs_exist_ok=True,
-                )
-                for old_user, new_user in user_ids.items():
-                    if (self.data_path / f"{new_uid}/{old_user}").exists():
-                        (self.data_path / f"{new_uid}/{old_user}").rename(
-                            self.data_path / f"{new_uid}/{new_user}"
-                        )
-
-            return new_uid, new_config
+                entry = self.ScriptConfig[uid]
+        return uid, entry
 
     async def get_script(self, script_id: str | None) -> tuple[list, dict]:
         """获取托管配置"""
@@ -1306,14 +670,7 @@ class AppConfig:
     async def update_script_settings(
         self, script_id: str, data: Dict[str, Dict[str, Any]]
     ) -> str | None:
-        """编辑保存先检查设备绑定，再按原有锁和提交规则更新配置。"""
-        from app.core import GameManager
-
-        refusal = await GameManager.validate_binding(
-            script_id, data, script=self.ScriptConfig[script_id]
-        )
-        if refusal:
-            return refusal
+        """编辑保存复用配置字段校验及信号，按原有锁和提交规则更新。"""
         await self.update_script(script_id, data)
         return None
 
@@ -1335,56 +692,36 @@ class AppConfig:
         if self.ScriptConfig[uid].is_locked:
             raise RuntimeError(f"托管 {script_id} 正在运行, 无法更新配置项")
 
-        handler = self._get_script_config_handler(self.ScriptConfig[uid])
-        if handler is not None and handler.validate_update is not None:
-            handler.validate_update(data)
-
-        # 补丁由目标的实际类型创建；通过基类视图保留同型 update 的配对关系。
-        entry = cast(ConfigEntry, self.ScriptConfig[uid])
-        await entry.update(type(entry).model_validate(data))
+        entry = self.ScriptConfig[uid]
+        with _script_config_access(type(entry)):
+            await _update_config_entry(entry, data)
 
     async def del_script(self, script_id: str) -> None:
-        """删除托管配置"""
-
+        """删除托管与队列引用；托管集合信号处理目录。"""
         logger.info(f"删除托管配置: {script_id}")
-
         uid = uuid.UUID(script_id)
-
-        if self.ScriptConfig[uid].is_locked:
+        script = self.ScriptConfig[uid]
+        if script.is_locked:
             raise RuntimeError(f"托管 {script_id} 正在运行, 无法删除")
 
-        # 删除脚本相关的队列项
-        for queue in self.QueueConfig.values():
-            for key, value in queue.QueueItem.items():
-                if value.Info.ScriptId == uid:
-                    queue.QueueItem.remove(key)
-                    await queue.QueueItem.commit()
+        with _script_config_access(type(script)):
+            async with config_manager.transaction():
+                for queue in self.QueueConfig.values():
+                    for key, value in list(queue.QueueItem.items()):
+                        if value.Info.ScriptId == uid:
+                            queue.QueueItem.remove(key)
+                            await queue.QueueItem.commit()
+                self.ScriptConfig.remove(uid)
+                await self.ScriptConfig.commit()
 
-        script_config = self.ScriptConfig[uid]
-        handler = self._get_script_config_handler(script_config)
-        if handler is not None and handler.prepare_script_removal is not None:
-            await handler.prepare_script_removal(script_config)
-
-        self.ScriptConfig.remove(uid)
-        await self.ScriptConfig.commit()
-        if handler is not None and handler.after_script_removal is not None:
-            handler.after_script_removal()
-        # 数据目录里可能有只读文件（如脚本配置目录快照带进来的 .git 对象）：裸
-        # rmtree 删到它们会抛 PermissionError，而此时配置已经移除，目录残留在磁盘上、
-        # 再点这个托管还会报「配置项不存在」。目录删除是阻塞 IO（force_rmtree 内部
-        # 还有 sleep 重试），放线程里跑，别让事件循环跟着等。
-        script_data_dir = self.data_path / f"{uid}"
-        if script_data_dir.exists():
-            await asyncio.to_thread(_utils_io.force_rmtree, script_data_dir)
-        if handler is not None and handler.cleanup_script_files is not None:
-            await handler.cleanup_script_files(str(uid))
+                config_manager.on_commit(partial(self._remove_start_on_open, uid))
 
     async def reorder_script(self, index_list: list[str]) -> None:
         """重新排序托管"""
 
         logger.info(f"重新排序托管: {index_list}")
 
-        self.ScriptConfig.set_order([uuid.UUID(_) for _ in index_list])
+        self.ScriptConfig.set_order(list(map(uuid.UUID, index_list)))
         await self.ScriptConfig.commit()
 
     async def get_user(
@@ -1395,21 +732,12 @@ class AppConfig:
         uid = uuid.UUID(script_id)
 
         script_config = self.ScriptConfig[uid]
-        handler = self._get_script_config_handler(script_config)
-        if handler is not None and handler.prepare_user_read is not None:
-            await handler.prepare_user_read(
-                script_config,
-                user_ids=None if user_id is None else [str(uuid.UUID(user_id))],
-            )
-
         if user_id is None:
             # 获取全部账号配置
-            data = script_users(self.ScriptConfig[uid]).model_dump(
-                context={"audience": "api"}
-            )
+            data = script_users(script_config).model_dump(context={"audience": "api"})
         else:
             # 获取指定账号配置
-            entry = script_users(self.ScriptConfig[uid])[uuid.UUID(user_id)]
+            entry = script_users(script_config)[uuid.UUID(user_id)]
             return (
                 [{"uid": str(entry.uid), "type": type(entry).__name__}],
                 {str(entry.uid): entry.model_dump(context={"audience": "api"})},
@@ -1420,24 +748,26 @@ class AppConfig:
 
     def _native_user_defaults(self, script: ConfigEntry) -> dict[str, Any] | None:
         """返回常规建号的初始来源，不修改配置模型的存量缺省值。"""
-        if isinstance(script, (GeneralConfig, HSRConfig)):
+        if isinstance(script, GeneralConfig):
             return {"Info": {"Base": _utils_constants.BASE_NATIVE}}
 
+        if isinstance(script, ScriptEntry):
+            from app.core import Plugin
+
+            decl = Plugin.script_decl(script)
+            if decl is not None and decl.new_user_defaults is not None:
+                return decl.new_user_defaults()
+
+        # 没有自行声明默认值的插件，仅对名单内的专项保留原生配置默认值。
         plugin_defaults = isinstance(script, ScriptEntry) and type(script) in (
             self.script_classes.get("MAA"),
             self.script_classes.get("Whimbox"),
+            self.script_classes.get("SRC"),
+            self.script_classes.get("BetterGI"),
+            self.script_classes.get("MaaEnd"),
+            self.script_classes.get("OkNte"),
         )
-        if not plugin_defaults and not isinstance(
-            script,
-            (
-                SrcConfig,
-                MaaEndConfig,
-                OkwwConfig,
-                OkNteConfig,
-                BetterGIConfig,
-                ZzzOdConfig,
-            ),
-        ):
+        if not plugin_defaults:
             return None
 
         return {"Info": {"Base": _utils_constants.BASE_NATIVE, "IfQuickConfig": False}}
@@ -1448,56 +778,44 @@ class AppConfig:
         *,
         payload: dict[str, Any] | None = None,
         native_defaults: bool = False,
+        first_only: bool = False,
     ) -> tuple[
         uuid.UUID,
-        UserEntry
-        | SrcUserConfig
-        | GeneralUserConfig
-        | MaaEndUserConfig
-        | M9AUserConfig
-        | MaaFWUserConfig
-        | OkwwUserConfig
-        | OkNteUserConfig
-        | HSRUserConfig
-        | BetterGIUserConfig
-        | ZzzOdUserConfig
-        | BAAHUserConfig
-        | MSSUserConfig,
+        UserEntry | GeneralUserConfig,
     ]:
         """添加账号配置"""
 
         logger.info(f"{script_id} 添加账号配置")
 
         script_config = self.ScriptConfig[uuid.UUID(script_id)]
+        with _script_config_access(type(script_config)):
+            async with config_manager.transaction():
+                users = script_users(script_config)
+                if first_only and (existing := next(users.items(), None)) is not None:
+                    return existing
 
-        handler = self._get_script_config_handler(script_config)
-        if isinstance(script_config, ScriptEntry):
-            # 插件用户集合在类型声明时已收窄，不再通过另一份处理器登记账号类。
-            user_class = next(iter(script_config.users.entry_types.values()))
-        else:
-            # [兼容旧专项] 特调账号类优先于 MaaFW 父类型处理器。
-            user_class = getattr(script_config, "USER_CONFIG_CLASS", None)
-            if user_class is None and handler is not None:
-                user_class = handler.user_config_class
-        if user_class is None:
-            raise TypeError(f"不支持的托管配置类型: {type(script_config)}")
+                if isinstance(script_config, ScriptEntry):
+                    # 插件用户集合在类型声明时已收窄，不再通过另一份处理器登记账号类。
+                    user_class = next(iter(script_config.users.entry_types.values()))
+                else:
+                    handler = self._get_script_config_handler(script_config)
+                    user_class = (
+                        handler.user_config_class if handler is not None else None
+                    )
+                if user_class is None:
+                    raise TypeError(f"不支持的托管配置类型: {type(script_config)}")
 
-        # handler 选择具体用户类，集合登记表在 add 时核验；联合类型不保留这层配对。
-        users = cast(ConfigCollection[ConfigEntry], script_users(script_config))
-        if native_defaults and payload is None:
-            payload = self._native_user_defaults(script_config)
-        uid = users.add(user_class, payload=payload)
-        await users.commit()
-        config = script_users(script_config)[uid]
-        if handler is not None and handler.initialize_user is not None:
-
-            async def rollback() -> None:
-                # 只撤回本次集合成员，不递归走完整删除生命周期或碰共享目录。
-                script_users(script_config).remove(uid)
-                await script_users(script_config).commit()
-
-            await handler.initialize_user(script_config, config, rollback=rollback)
-
+                if native_defaults and payload is None:
+                    payload = self._native_user_defaults(script_config)
+                explicit_game = isinstance(payload, dict) and "game" in payload
+                uid = users.add(user_class, payload=payload)
+                await users.commit()
+                config = users[uid]
+                if not explicit_game and _should_inherit_parent_game(
+                    script_config, config
+                ):
+                    config.game.game_id = "@parent"
+                    await config.commit()
         return uid, config
 
     async def flush(self) -> None:
@@ -1516,9 +834,10 @@ class AppConfig:
 
         self._restore_pool_resolver = resolver
 
-    def restore_service(
-        self, script_id: str, user_id: str, *, force: bool = False
-    ) -> "_utils_config_restore.ConfigRestoreService":
+    @contextmanager
+    def _using_restore_service(
+        self, script_id: str, user_id: str | None, target: str, *, force: bool = False
+    ) -> Iterator["_utils_config_restore.ConfigRestoreService"]:
         """[兼容旧专项] 通过原有解析函数取得恢复池并构建运行时服务。
 
         专项只声明池表（普通函数，显式收 :class:`RestoreContext`），由宿主
@@ -1529,23 +848,37 @@ class AppConfig:
         from app.utils.common.config import restore as _utils_config_restore
 
         script_config = self.ScriptConfig[uuid.UUID(script_id)]
-        if self._restore_pool_resolver is None:
-            raise RuntimeError("配置恢复未初始化：请先由宿主装配恢复池解析函数")
-        # [兼容旧专项] 插件通过自己的 API 构建恢复服务，宿主不再接收插件池表。
-        pools = self._restore_pool_resolver(script_config)
-        return _utils_config_restore.build_restore_service(
-            _utils_config_restore.RestoreContext(
-                config=self,
-                script_config=script_config,
-                script_id=script_id,
-                user_id=user_id,
-                force=force,
-            ),
-            pools,
-        )
+        scope: AbstractContextManager[Sequence[_utils_config_restore.ConfigRestorePool]]
+        if isinstance(script_config, ScriptEntry):
+            from app.core import Plugin
+
+            scope = Plugin.use_script_restore_pools(script_config)
+        else:
+            if self._restore_pool_resolver is None:
+                raise RuntimeError("配置恢复未初始化：请先由宿主装配恢复池解析函数")
+            scope = nullcontext(self._restore_pool_resolver(script_config))
+        with scope as pools:
+            pool = next((pool for pool in pools if pool.key == target), None)
+            if pool is None:
+                raise ValueError(f"不支持的恢复目标: {target}")
+            if user_id is None:
+                if pool.editor_scope != "script":
+                    raise ValueError(f"恢复目标 {target} 需要 userId")
+            elif user_id not in script_users(script_config):
+                raise ValueError(f"账号 {user_id} 不属于托管 {script_id}")
+            yield _utils_config_restore.build_restore_service(
+                _utils_config_restore.RestoreContext(
+                    config=self,
+                    script_config=script_config,
+                    script_id=script_id,
+                    user_id=user_id,
+                    force=force,
+                ),
+                list(pools),
+            )
 
     async def list_config_backups(
-        self, script_id: str, user_id: str, target: str
+        self, script_id: str, user_id: str | None, target: str
     ) -> dict:
         """列出配置备份（时间倒序，每项带 base 来源标注）与当前 base 来源。
 
@@ -1554,14 +887,14 @@ class AppConfig:
         target 取值由专项池定义。
         """
 
-        service = self.restore_service(script_id, user_id)
-        return {
-            "items": await service.list(target),
-            "base": await service.current_base(target),
-        }
+        with self._using_restore_service(script_id, user_id, target) as service:
+            return {
+                "items": await service.list(target),
+                "base": await service.current_base(target),
+            }
 
     async def ensure_config_backup(
-        self, script_id: str, user_id: str, target: str
+        self, script_id: str, user_id: str | None, target: str
     ) -> dict:
         """按需归档目标池当前配置（指纹去重，无变化自动跳过）。
 
@@ -1569,10 +902,17 @@ class AppConfig:
         （各专项任务流程调用专项归档函数，不经本方法）。
         """
 
-        return await self.restore_service(script_id, user_id).ensure(target)
+        with self._using_restore_service(script_id, user_id, target) as service:
+            return await service.ensure(target)
 
     async def restore_config_backup(
-        self, script_id: str, user_id: str, ts: str, target: str, *, force: bool = False
+        self,
+        script_id: str,
+        user_id: str | None,
+        ts: str,
+        target: str,
+        *,
+        force: bool = False,
     ) -> dict:
         """把指定备份恢复到目标位置（恢复前存底、跨来源切换由服务层自理）。
 
@@ -1586,23 +926,26 @@ class AppConfig:
         确认。
         """
 
-        uid = uuid.UUID(script_id)
-        if self.ScriptConfig[uid].is_locked:
-            raise RuntimeError(f"托管 {script_id} 正在运行, 无法恢复配置")
-
-        await self.restore_service(script_id, user_id, force=force).restore(target, ts)
+        async with self._backup_restore_lock:
+            with self._using_restore_service(
+                script_id, user_id, target, force=force
+            ) as service:
+                if self.ScriptConfig[script_id].is_locked:
+                    raise RuntimeError(f"托管 {script_id} 正在运行, 无法恢复配置")
+                await service.restore(target, ts)
         return {"target": target}
 
     async def get_config_backup_preview(
-        self, script_id: str, user_id: str, ts: str, target: str
+        self, script_id: str, user_id: str | None, ts: str, target: str
     ) -> dict:
         """读取指定备份的配置摘要（纯读不恢复）；载荷结构由专项定义。"""
 
-        payload = await self.restore_service(script_id, user_id).preview(target, ts)
+        with self._using_restore_service(script_id, user_id, target) as service:
+            payload = await service.preview(target, ts)
         return {"time": ts, "target": target, "data": payload}
 
     async def get_config_backup_file(
-        self, script_id: str, user_id: str, ts: str, target: str, path: str
+        self, script_id: str, user_id: str | None, ts: str, target: str, path: str
     ) -> dict:
         """只读读取指定备份内一个文本文件（预览「查看原始文件」用）。
 
@@ -1610,9 +953,8 @@ class AppConfig:
         ``config_archive.read_backup_text`` 与专项池函数保证。
         """
 
-        content = await self.restore_service(script_id, user_id).read_backup_file(
-            target, ts, path
-        )
+        with self._using_restore_service(script_id, user_id, target) as service:
+            content = await service.read_backup_file(target, ts, path)
         return {"time": ts, "target": target, **content}
 
     async def update_user(
@@ -1629,8 +971,6 @@ class AppConfig:
         之前再判一次，不成立就不写。判断与写入之间不让出，期间插不进别的写入。
         """
 
-        from app.core import GameManager
-
         logger.info(f"{script_id} 更新账号配置: {user_id}")
 
         script_uid = uuid.UUID(script_id)
@@ -1638,75 +978,29 @@ class AppConfig:
         script_config = self.ScriptConfig[script_uid]
         user_config = script_users(script_config)[user_uid]
 
-        refusal = await GameManager.validate_binding(
-            script_id, data, owner=user_config, script=script_config
-        )
-        if refusal:
-            raise ValueError(refusal)
+        with _script_config_access(type(script_config)):
+            if isinstance(user_config, UserEntry) and precondition is None:
+                await _update_config_entry(user_config, data)
+                return True
+            async with config_manager.execution_gate():
+                if precondition is not None and not precondition():
+                    return False
+                if isinstance(script_config, GeneralConfig):
+                    plan_id = (data.get("Info") or {}).get("PlanMode", "Fixed")
+                    if plan_id != "Fixed":
+                        from app.core.config.universal_plan import plan_directory
 
-        if isinstance(user_config, UserEntry) and precondition is None:
-            # 插件配置只走配置基类已定义的更新入口，专项准备和信号由插件内部负责。
-            await user_config.update(type(user_config).model_validate(data))
-            return True
-
-        guard: Callable[[], None] | None = None
-        handler = self._get_script_config_handler(script_config)
-        if handler is not None and handler.prepare_user_update is not None:
-            prepared = handler.prepare_user_update(
-                script_config, user_config, data=data
-            )
-            if inspect.isawaitable(prepared):
-                guard = await prepared
-            else:
-                guard = prepared
-
-        # 网络预处理不占用配置入口；复核快照归属和提交之间不插入其他写入。
-        async with config_manager.execution_gate():
-            if precondition is not None and not precondition():
-                return False
-            if guard is not None:
-                guard()
-            if isinstance(script_config, GeneralConfig):
-                plan_id = (data.get("Info") or {}).get("PlanMode", "Fixed")
-                if plan_id != "Fixed":
-                    from app.core.config.universal_plan import plan_directory
-
-                    plan_directory(
-                        data_path=self.data_path,
-                        plan=cast(
-                            UniversalPlanConfig,
-                            self.PlanConfig[uuid.UUID(str(plan_id))],
-                        ),
-                        script_id=script_id,
-                        user_id=user_id,
-                    )
-            entry = cast(ConfigEntry, user_config)
-            await entry.update(type(entry).model_validate(data))
+                        plan_directory(
+                            data_path=self.data_path,
+                            plan=cast(
+                                UniversalPlanConfig,
+                                self.PlanConfig[uuid.UUID(str(plan_id))],
+                            ),
+                            script_id=script_id,
+                            user_id=user_id,
+                        )
+                await _update_config_entry(user_config, data)
         return True
-
-    async def import_script_config_file(
-        self, script_id: str, user_id: Optional[str]
-    ) -> None:
-        """从外部脚本目录导入配置文件"""
-
-        logger.info(f"{script_id} - {user_id or 'Default'} 导入脚本配置文件")
-
-        script_config = self.ScriptConfig[uuid.UUID(script_id)]
-
-        if script_config.is_locked:
-            raise RuntimeError(f"托管 {script_id} 正在运行，无法导入配置文件")
-
-        handler = self._get_script_config_handler(script_config)
-        if handler is None or handler.import_config is None:
-            raise TypeError("当前托管类型暂不支持导入配置文件")
-
-        config_owner = user_id or "Default"
-        target_config_dir = self.data_path / f"{script_id}/{config_owner}/ConfigFile"
-        imported = handler.import_config(
-            script_config, target_config_dir, user_id=user_id
-        )
-        if inspect.isawaitable(imported):
-            await imported
 
     def bind_script_config_handler(
         self, entry_type: type[ConfigEntry], handler: ScriptConfigHandler | None
@@ -1722,12 +1016,13 @@ class AppConfig:
     def _get_script_config_handler(
         self, script: ConfigEntry
     ) -> ScriptConfigHandler | None:
-        """[兼容旧专项] 查找存量配置回调，随插件配置能力迁移一并移除。"""
+        """查找旧专项登记的配置回调。"""
         if isinstance(script, ScriptEntry):
             return None
-        for entry_type, handler in self._script_config_handlers.items():
-            if isinstance(script, entry_type):
-                return handler
+        # 按确切类型查：子类不因父类登记过就拿到父类的回调（M9A、MSS 各自登记）。
+        entry_type = type(script)
+        if entry_type in self._script_config_handlers:
+            return self._script_config_handlers[entry_type]
         raise RuntimeError(f"专项配置处理器未登记: {type(script).__name__}")
 
     def script_supports_mod_avd(self, script: ConfigEntry) -> bool:
@@ -1738,26 +1033,27 @@ class AppConfig:
             return next(
                 d.supports_mod_avd
                 for d in Plugin.script_types.values()
-                if isinstance(script, d.script_type)
+                if type(script) is d.script_type
             )
         handler = self._get_script_config_handler(script)
         return handler is not None and handler.supports_mod_avd
 
-    def script_game_kinds(self, script: ConfigEntry, patch: dict) -> tuple[str, ...]:
-        handler = self._get_script_config_handler(script)
-        if handler is None:
-            return ()
-        expected = (
-            handler.expected_game_kind(script, patch)
-            if handler.expected_game_kind is not None
-            else None
-        )
-        return (expected,) if expected is not None else handler.game_kinds
-
-    async def _initialize_script_config(self, script: ConfigEntry) -> None:
-        handler = self._get_script_config_handler(script)
-        if handler is not None and handler.initialize is not None:
-            await handler.initialize(script)
+    async def _remove_start_on_open(self, uid: uuid.UUID) -> None:
+        """删除托管或队列后尽力从分身临时启动清单移除；失败只记日志，不影响删除。"""
+        try:
+            key = str(uid)
+            group = self.setting.DesktopSession
+            if key not in group.StartOnOpen:
+                return
+            changes = {"StartOnOpen": [t for t in group.StartOnOpen if t != key]}
+            await self.setting.update(
+                GlobalConfig.model_validate({"DesktopSession": changes}),
+                check_visibility=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                f"从桌面分身清单移除 {uid} 失败: {type(exc).__name__}: {exc}"
+            )
 
     async def del_user(self, script_id: str, user_id: str) -> None:
         """删除账号配置"""
@@ -1768,20 +1064,12 @@ class AppConfig:
         user_uid = uuid.UUID(user_id)
         script_config = self.ScriptConfig[script_uid]
 
-        handler = self._get_script_config_handler(script_config)
-        cleanup = None
-        if handler is not None and handler.prepare_user_removal is not None:
-            cleanup = handler.prepare_user_removal(script_config, user_uid)
+        users = script_users(script_config)
 
-        script_users(script_config).remove(user_uid)
-        await script_users(script_config).commit()
-        if cleanup is not None:
-            await cleanup()
-
-        # 与 del_script 同理：账号数据目录里可能有只读文件，裸 rmtree 删不干净还抛异常。
-        user_data_dir = self.data_path / f"{script_id}/{user_id}"
-        if user_data_dir.exists():
-            await asyncio.to_thread(_utils_io.force_rmtree, user_data_dir)
+        with _script_config_access(type(script_config)):
+            async with config_manager.transaction():
+                users.remove(user_uid)
+                await users.commit()
 
     async def get_user_config_dir(self, script_id: str, user_id: str) -> Path:
         """获取专项声明的生效配置目录，未声明时沿用账号数据目录。"""
@@ -1828,21 +1116,17 @@ class AppConfig:
         *,
         payload: dict[str, Any] | None = None,
         script_id: str | None = None,
-    ) -> tuple[
-        uuid.UUID,
-        PlanEntry
-        | MaaEndPlanConfig
-        | BAAHPlanConfig
-        | MSSPlanConfig
-        | UniversalPlanConfig
-        | OkNtePlanConfig
-        | OkwwPlanConfig,
-    ]:
+    ) -> tuple[uuid.UUID, PlanConfigType]:
         """添加计划表"""
 
         logger.info(f"添加计划表: {script}")
 
-        plan_class = self.PlanConfig.entry_types.get(script)
+        class_name = {
+            "MaaEndPlan": "MaaEndPlanConfig",
+            "OkNtePlan": "OkNtePlanConfig",
+            "OkwwPlan": "OkwwPlanConfig",
+        }.get(script, script)
+        plan_class = self.PlanConfig.entry_types.get(class_name)
         if plan_class is None or not issubclass(plan_class, PlanEntry):
             # [兼容旧专项] 旧创建标识仅供尚未迁移的计划类型使用。
             plan_class = next(
@@ -1928,8 +1212,7 @@ class AppConfig:
                 data["Info"]["ScriptId"]
             ) != str(plan.Info.ScriptId):
                 raise ValueError("通用脚本计划表所属脚本不可修改")
-        entry = cast(ConfigEntry, plan)
-        await entry.update(type(entry).model_validate(data))
+        await _update_config_entry(plan, data)
 
     async def del_plan(self, plan_id: str) -> None:
         """删除计划表配置"""
@@ -2093,9 +1376,23 @@ class AppConfig:
         logger.info(f"更新调度队列配置: {queue_id}")
 
         queue_uid = uuid.UUID(queue_id)
-        await self.QueueConfig[queue_uid].update(
-            type(self.QueueConfig[queue_uid]).model_validate(data)
-        )
+        queue = self.QueueConfig[queue_uid]
+        async with config_manager.transaction():
+            was_cycle_enabled = queue.Info.CycleEnabled
+            patch = type(queue).model_validate(data)
+            await queue.update(patch)
+            if queue.Info.CycleEnabled and not was_cycle_enabled:
+                # 首次启用从当前时刻起算，首个触发等一个完整间隔，不等启动/保存后的下一次轮询。
+                # 同一请求显式给出的手动时间优先于重置；只有省略才代表接受自动推算。
+                override = (
+                    patch.Cycle.NextRunAtOverride
+                    if "NextRunAtOverride" in patch.Cycle.model_fields_set
+                    else None
+                )
+                queue.advance_cycle_timer()
+                if override is not None:
+                    queue.Cycle.NextRunAtOverride = override
+                await queue.commit()
 
     async def del_queue(self, queue_id: str) -> None:
         """删除调度队列配置"""
@@ -2106,6 +1403,7 @@ class AppConfig:
 
         self.QueueConfig.remove(queue_uid)
         await self.QueueConfig.commit()
+        await self._remove_start_on_open(queue_uid)
 
     async def get_time_set(
         self, queue_id: str, time_set_id: Optional[str]
@@ -2228,7 +1526,12 @@ class AppConfig:
         return uid, config
 
     async def update_queue_item(
-        self, queue_id: str, queue_item_id: str, data: Dict[str, Dict[str, Any]]
+        self,
+        queue_id: str,
+        queue_item_id: str,
+        data: Dict[str, Dict[str, Any]],
+        *,
+        expected_script_id: str | None = None,
     ) -> None:
         """更新队列项配置"""
 
@@ -2236,15 +1539,34 @@ class AppConfig:
 
         queue_uid = uuid.UUID(queue_id)
         queue_item_uid = uuid.UUID(queue_item_id)
-        await (
-            self.QueueConfig[queue_uid]
-            .QueueItem[queue_item_uid]
-            .update(
-                type(
-                    self.QueueConfig[queue_uid].QueueItem[queue_item_uid]
-                ).model_validate(data)
+        async with config_manager.transaction():
+            item = self.QueueConfig[queue_uid].QueueItem[queue_item_uid]
+            if (
+                expected_script_id is not None
+                and str(item.Info.ScriptId) != expected_script_id
+            ):
+                raise ValueError("托管已变更，请刷新后重新选择账号")
+            patch = type(item).model_validate(data)
+            info = data.get("Info", {})
+            script_id = (
+                patch.Info.ScriptId if "ScriptId" in info else item.Info.ScriptId
             )
-        )
+            if (
+                str(script_id) != str(item.Info.ScriptId)
+                and item.Info.UserIds is not None
+                and "UserIds" not in info
+            ):
+                raise ValueError("更换托管时请选择新托管的账号范围")
+            if "UserIds" in info and patch.Info.UserIds is not None:
+                script = self.ScriptConfig.get(script_id) if script_id != "-" else None
+                users = patch.Info.UserIds
+                if script is None or any(
+                    uid not in script_users(script) for uid in users
+                ):
+                    raise ValueError("指定账号必须属于当前托管，请刷新后重新选择账号")
+                if len(set(users)) != len(users):
+                    raise ValueError("指定账号不能重复")
+            await item.update(patch)
 
     async def del_queue_item(self, queue_id: str, queue_item_id: str) -> None:
         """删除队列项配置"""
@@ -2495,6 +1817,18 @@ class AppConfig:
 
         logger.success("全局设置更新成功")
 
+    def _webhook_collection(
+        self, script_id: str | None, user_id: str | None
+    ) -> ConfigCollection[Webhook]:
+        """定位全局或账号的 Webhook 集合，不依赖专项字段大小写。"""
+        if script_id is None and user_id is None:
+            return self.setting.Notify_CustomWebhooks
+        user = script_users(self.ScriptConfig[uuid.UUID(script_id)])[uuid.UUID(user_id)]
+        # 即将移除：尚未迁移的存量专项仍以旧集合名保存通知配置。
+        if "Notify_CustomWebhooks" in type(user).model_fields:
+            return user.Notify_CustomWebhooks
+        return user.custom_webhooks
+
     async def get_webhook(
         self,
         script_id: Optional[str],
@@ -2503,38 +1837,16 @@ class AppConfig:
     ) -> tuple[list, dict]:
         """获取webhook配置"""
 
-        if script_id is None and user_id is None:
-            logger.info(f"获取全局webhook设置: {webhook_id}")
-
-            if webhook_id is None:
-                data = self.setting.Notify_CustomWebhooks.model_dump(
-                    context={"audience": "api"}
-                )
-            else:
-                entry = self.setting.Notify_CustomWebhooks[uuid.UUID(webhook_id)]
-                return (
-                    [{"uid": str(entry.uid), "type": type(entry).__name__}],
-                    {str(entry.uid): entry.model_dump(context={"audience": "api"})},
-                )
-
+        logger.info(f"获取 webhook 设置: {script_id} - {user_id} - {webhook_id}")
+        collection = self._webhook_collection(script_id, user_id)
+        if webhook_id is None:
+            data = collection.model_dump(context={"audience": "api"})
         else:
-            logger.info(f"获取webhook设置: {script_id} - {user_id} - {webhook_id}")
-
-            script_uid = uuid.UUID(script_id)
-            user_uid = uuid.UUID(user_id)
-
-            if webhook_id is None:
-                data = script_users(self.ScriptConfig[script_uid])[
-                    user_uid
-                ].Notify_CustomWebhooks.model_dump(context={"audience": "api"})
-            else:
-                entry = script_users(self.ScriptConfig[script_uid])[
-                    user_uid
-                ].Notify_CustomWebhooks[uuid.UUID(webhook_id)]
-                return (
-                    [{"uid": str(entry.uid), "type": type(entry).__name__}],
-                    {str(entry.uid): entry.model_dump(context={"audience": "api"})},
-                )
+            entry = collection[uuid.UUID(webhook_id)]
+            return (
+                [{"uid": str(entry.uid), "type": type(entry).__name__}],
+                {str(entry.uid): entry.model_dump(context={"audience": "api"})},
+            )
 
         index = data["order"]
         return list(index), data["data"]
@@ -2544,30 +1856,11 @@ class AppConfig:
     ) -> tuple[uuid.UUID, Webhook]:
         """添加webhook配置"""
 
-        if script_id is None and user_id is None:
-            logger.info("添加全局webhook配置")
-
-            uid = self.setting.Notify_CustomWebhooks.add(Webhook)
-            await self.setting.Notify_CustomWebhooks.commit()
-            config = self.setting.Notify_CustomWebhooks[uid]
-            return uid, config
-
-        else:
-            logger.info(f"添加webhook配置: {script_id} - {user_id}")
-
-            script_uid = uuid.UUID(script_id)
-            user_uid = uuid.UUID(user_id)
-
-            uid = script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks.add(Webhook)
-            await script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks.commit()
-            config = script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks[uid]
-            return uid, config
+        logger.info(f"添加 webhook 配置: {script_id} - {user_id}")
+        collection = self._webhook_collection(script_id, user_id)
+        uid = collection.add(Webhook)
+        await collection.commit()
+        return uid, collection[uid]
 
     async def update_webhook(
         self,
@@ -2578,40 +1871,21 @@ class AppConfig:
     ) -> None:
         """更新 webhook 配置"""
 
+        url = (data.get("Data") or {}).get("Url")
+        if isinstance(url, str) and url:
+            # 远程网页保存的地址之后会由后端推送，不能指向本机服务
+            await ensure_remote_target_allowed(url)
+
         webhook_uid = uuid.UUID(webhook_id)
 
-        if script_id is None and user_id is None:
-            logger.info(f"更新 webhook 全局配置: {webhook_id}")
-
-            for group, items in data.items():
-                for name, value in items.items():
-                    await self.setting.Notify_CustomWebhooks[webhook_uid].update(
-                        type(
-                            self.setting.Notify_CustomWebhooks[webhook_uid]
-                        ).model_validate({group: {name: value}}),
-                        check_visibility=False,
-                    )
-
-        else:
-            logger.info(f"更新 webhook 配置: {script_id} - {user_id} - {webhook_id}")
-
-            script_uid = uuid.UUID(script_id)
-            user_uid = uuid.UUID(user_id)
-
-            for group, items in data.items():
-                for name, value in items.items():
-                    await (
-                        script_users(self.ScriptConfig[script_uid])[user_uid]
-                        .Notify_CustomWebhooks[webhook_uid]
-                        .update(
-                            type(
-                                script_users(self.ScriptConfig[script_uid])[
-                                    user_uid
-                                ].Notify_CustomWebhooks[webhook_uid]
-                            ).model_validate({group: {name: value}}),
-                            check_visibility=False,
-                        )
-                    )
+        logger.info(f"更新 webhook 配置: {script_id} - {user_id} - {webhook_id}")
+        entry = self._webhook_collection(script_id, user_id)[webhook_uid]
+        for group, items in data.items():
+            for name, value in items.items():
+                await entry.update(
+                    type(entry).model_validate({group: {name: value}}),
+                    check_visibility=False,
+                )
 
     async def del_webhook(
         self, script_id: Optional[str], user_id: Optional[str], webhook_id: str
@@ -2620,24 +1894,10 @@ class AppConfig:
 
         webhook_uid = uuid.UUID(webhook_id)
 
-        if script_id is None and user_id is None:
-            logger.info(f"删除全局 webhook 配置: {webhook_id}")
-
-            self.setting.Notify_CustomWebhooks.remove(webhook_uid)
-            await self.setting.Notify_CustomWebhooks.commit()
-
-        else:
-            logger.info(f"删除 webhook 配置: {script_id} - {user_id} - {webhook_id}")
-
-            script_uid = uuid.UUID(script_id)
-            user_uid = uuid.UUID(user_id)
-
-            script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks.remove(webhook_uid)
-            await script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks.commit()
+        logger.info(f"删除 webhook 配置: {script_id} - {user_id} - {webhook_id}")
+        collection = self._webhook_collection(script_id, user_id)
+        collection.remove(webhook_uid)
+        await collection.commit()
 
     @property
     def proxy(self) -> Optional[httpx.Proxy]:
@@ -2696,10 +1956,15 @@ class AppConfig:
 
         logger.info("开始获取托管下拉框信息")
         data = [{"label": "未选择", "value": "-"}]
+        types = {cls: name for name, cls in self.script_classes.items()}
         for uid, script in self.ScriptConfig.items():
+            script_type = type(script)
+            label = _utils_constants.TYPE_BOOK.get(
+                script_type.__name__, types.get(script_type, script_type.__name__)
+            )
             data.append(
                 {
-                    "label": f"{_utils_constants.TYPE_BOOK[type(script).__name__]} - {entry_name(script)}",
+                    "label": f"{label} - {entry_name(script)}",
                     "value": str(uid),
                 }
             )
@@ -2710,18 +1975,25 @@ class AppConfig:
     async def get_plan_combox(self, consumer: PlanComboxConsumer):
         """获取指定消费方的计划下拉框信息"""
 
-        consumer_config = next(
-            (item for item in PLAN_BOOK.values() if item["consumer"] == consumer),
-            None,
-        )
-        if consumer_config is None:
-            raise TypeError(f"不支持的计划表消费方类型: {consumer}")
+        if consumer == "okww":
+            plan_class = self.PlanConfig.entry_types.get("OkwwPlanConfig")
+        elif consumer == "maaend":
+            plan_class = self.PlanConfig.entry_types.get("MaaEndPlanConfig")
+        elif consumer == "oknte":
+            plan_class = self.PlanConfig.entry_types.get("OkNtePlanConfig")
+        else:
+            consumer_config = next(
+                (item for item in PLAN_BOOK.values() if item["consumer"] == consumer),
+                None,
+            )
+            if consumer_config is None:
+                raise TypeError(f"不支持的计划表消费方类型: {consumer}")
+            plan_class = consumer_config["config_class"]
 
-        plan_class = consumer_config["config_class"]
         logger.info(f"开始获取 {consumer} 计划下拉框信息")
         data = [{"label": "固定", "value": "Fixed"}]
         for uid, plan in self.PlanConfig.items():
-            if isinstance(plan, plan_class):
+            if plan_class is not None and isinstance(plan, plan_class):
                 data.append(
                     {
                         "label": plan.info.name
@@ -2809,77 +2081,12 @@ class AppConfig:
             json.loads(self.setting.Data.Notice).get("notice_dict", {}),
         )
 
-    async def _settle_m9a_migration(self, report: Any) -> None:
-        """旧 M9A 配置迁完之后的两件收尾：原先有归档的托管用 MaaFW 池归档一次；结果攒成系统通知。
+    def managed_configs_loaded(self) -> bool:
+        """托管配置是否已完整加载：只有它为真时，按托管集合判「不在了」才算数。
 
-        旧 M9A 池（``data/<sid>/M9ABackups/``）不再被列出也不支持恢复，目录原地保留。此时
-        副本还没建，native 池按来源目录归档；引擎首次运行前还会按有效根再归档一次，指纹去重。
+        激活成功返回过的托管；空表再核对持久文件，
+        避免把损坏配置当成无引用。瞬时值：每轮清理前现取，为假时整轮跳过。
         """
-
-        from app.task.MaaFW.tools.backup_archive import (
-            archive_mas_runtime_backup,
-            archive_native_backup,
-            read_overlay_values,
-        )
-
-        archived: list[str] = []
-        for uid_text in report.migrated_uids:
-            legacy_pool = self.data_path / uid_text / "M9ABackups"
-            if not legacy_pool.is_dir():
-                continue
-            try:
-                script_config = self.ScriptConfig[uuid.UUID(uid_text)]
-                if not isinstance(script_config, MaaFWConfig):
-                    continue
-            except (KeyError, ValueError):
-                continue
-            source = str(script_config.Info.Path or "").strip()
-            try:
-                if source and Path(source).is_dir():
-                    await asyncio.to_thread(
-                        archive_native_backup, uid_text, Path(source)
-                    )
-                for user_uid, user_config in script_users(script_config).items():
-                    await asyncio.to_thread(
-                        archive_mas_runtime_backup,
-                        uid_text,
-                        str(user_uid),
-                        read_overlay_values(user_config),
-                    )
-                archived.append(str(script_config.Info.Name or uid_text[:8]))
-            except Exception as exc:  # noqa: BLE001 - 归档失败不该挡住启动
-                logger.warning(f"M9A 迁移后归档失败（{uid_text[:8]}）：{exc}")
-        lines = list(report.summary_lines())
-        if report.failure:
-            lines.insert(
-                0,
-                "旧 M9A 配置迁移失败，既有托管的任务队列与周期记录可能已被重置；"
-                f"迁移前的原文件已备份为 {report.backup_path.name if report.backup_path else '（备份也失败）'}，"
-                f"原因：{report.failure}",
-            )
-        if archived:
-            lines.append("原先有归档的托管已按新格式归档一次：" + "、".join(archived))
-        # 失败行已经带了备份文件名（或「备份也失败」），不再重复一遍
-        if report.backup_path is not None and not report.failure:
-            lines.append(f"迁移前的配置已备份为 {report.backup_path.name}")
-        self.startup_notices.append(
-            {
-                "level": "warning" if report.needs_attention else "info",
-                "title": (
-                    "M9A 托管迁移失败"
-                    if report.failure
-                    else (
-                        "M9A 托管已并入 MFW 引擎"
-                        if report.migrated_scripts
-                        else "已按项目识别出 M9A 托管"
-                    )
-                ),
-                "lines": lines,
-            }
-        )
-
-    def script_config_loaded_intact(self) -> bool:
-        """确认托管集合加载成功；空表再核对持久文件，避免把损坏配置当成无引用。"""
 
         if not self._script_configs_loaded:
             return False
@@ -2893,6 +2100,10 @@ class AppConfig:
         except (OSError, ValueError):
             return False
         return not bool(data.get("order"))
+
+    def script_config_loaded_intact(self) -> bool:
+        """旧名，同 ``managed_configs_loaded``；随内置 MFW 一起删。"""
+        return self.managed_configs_loaded()
 
     def clean_debug_diagnostics(self) -> None:
         """清理 debug 目录下过期的失败诊断文件。

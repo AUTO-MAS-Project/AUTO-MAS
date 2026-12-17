@@ -21,4 +21,3 @@ export type ShareInspectOut = {
      */
     risks?: Array<ShareRiskItem>;
 };
-

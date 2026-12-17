@@ -7,7 +7,7 @@ import { translate as t } from '@/i18n'
 import { ref, type Ref } from 'vue'
 import { Modal, notification } from 'ant-design-vue'
 import { Service } from '@/api'
-import { managesBackendProcess } from '@/utils/environment'
+import { isRemoteWeb, managesBackendProcess } from '@/utils/environment'
 import { beginAnalyticsOperation } from '@/utils/analytics'
 import type { AnalyticsEventProps } from '@/types/analytics'
 import type { FrontendCloseRequest } from '@/types/appLifecycle'
@@ -18,7 +18,6 @@ import {
   confirmCloseIfRunningTasks,
   hasRunningTasks,
 } from '@/composables/useQueueCloseConfirmation'
-import { clearStageOptionsCache } from '@maa/plan/usePlanDataCoordinator'
 import { cancelBackgroundInitCheck, checkBackgroundInit } from '@/services/backgroundInitNotice'
 import { realtimeSnapshotApi } from '@/services/realtimeSnapshotApi'
 import {
@@ -289,8 +288,6 @@ const handleConnected = async (): Promise<void> => {
   backendStatus.value = 'running'
   endIntentionalBackendRestart('后端已重新连上')
   dismissDisconnectIncident()
-  // 后端重启/重连后关卡数据可能已变，让计划页下次重新拉关卡选项
-  clearStageOptionsCache()
   // 后台初始化（主定时器等）失败时 UI 其余部分照常可用，只能靠这里提示出来
   void checkBackgroundInit()
   await refreshLifecycleSnapshots()
@@ -679,9 +676,11 @@ const showDisconnectNotice = (event: WSDisconnectEvent): void => {
     key: DISCONNECT_NOTICE_KEY,
     message: t('bootstrap.misc.lostConnectionBackend'),
     description: t(
-      !managesBackendProcess()
-        ? 'bootstrap.misc.devBackendReconnecting'
-        : 'bootstrap.misc.checkingBackendRecoveringAutomatically'
+      isRemoteWeb
+        ? 'bootstrap.misc.remoteBackendReconnecting'
+        : !managesBackendProcess()
+          ? 'bootstrap.misc.devBackendReconnecting'
+          : 'bootstrap.misc.checkingBackendRecoveringAutomatically'
     ),
     // 持续到重连成功或关闭流程开始时按 key 收起，不自动消失
     duration: null,

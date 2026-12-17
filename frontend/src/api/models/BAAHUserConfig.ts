@@ -6,7 +6,9 @@ import type { BAAHUserConfig_Data } from './BAAHUserConfig_Data';
 import type { BAAHUserConfig_game } from './BAAHUserConfig_game';
 import type { BAAHUserConfig_Info } from './BAAHUserConfig_Info';
 import type { BAAHUserConfig_Notify } from './BAAHUserConfig_Notify';
+import type { BAAHUserConfig_ui } from './BAAHUserConfig_ui';
 export type BAAHUserConfig = {
+    ui?: (BAAHUserConfig_ui | null);
     /**
      * 游戏与设备
      */
@@ -15,4 +17,3 @@ export type BAAHUserConfig = {
     Info?: (BAAHUserConfig_Info | null);
     Notify?: (BAAHUserConfig_Notify | null);
 };
-

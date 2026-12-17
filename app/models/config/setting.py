@@ -24,7 +24,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
 from app.config import (
     ConfigCollection,
@@ -42,6 +48,7 @@ from app.config.types import (
     JsonDictString,
     UrlString,
 )
+from app.config.wire import reject_bool_as_int
 
 from .base import DomainEntry
 from .queue import Webhook
@@ -59,6 +66,17 @@ QQGroupCommandWhitelist = Annotated[
     Field(max_length=100),
 ]
 
+DESKTOP_SESSION_TARGET_LIMIT = 100
+
+DesktopSessionTargetId = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        to_lower=True,
+        pattern=r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+    ),
+]
+
 
 class FluxdownRecord(BaseModel):
     """FluxDown 下载历史中的一条记录。"""
@@ -70,6 +88,9 @@ class FluxdownRecord(BaseModel):
     segments: int | None = Field(default=None, description="分段数")
     proxy: str | None = Field(default=None, description="使用的代理")
     checksum: str | None = Field(default=None, description="校验信息")
+    diagnostic: dict[str, object] | None = Field(
+        default=None, description="统一下载诊断摘要（不包含凭据和原始压缩包）"
+    )
     status: str | None = Field(
         default=None,
         description="状态：success、failed、checksum_fail、fluxdown_fallback",
@@ -98,6 +119,10 @@ class GlobalConfig(DomainEntry):
     class UvFields(ConfigGroup):
         preferred_mirror: Annotated[str, ui(visibility=UiVisibility.HIDE)] = Field(
             default="", description="插件安装最近成功的 PyPI 镜像"
+        )
+        resolution_cache: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
+            default=True,
+            description="缓存插件依赖解析结果，关闭后每次安装都会重新解析",
         )
 
     plugin: PluginHostFields = Field(
@@ -177,9 +202,48 @@ class GlobalConfig(DomainEntry):
 
     Display: DisplayFields = Field(default_factory=DisplayFields)
 
+    class DesktopSessionFields(ConfigGroup):
+        IdleClosePolicy: Literal["logoff", "disconnect", "keep"] = Field(
+            default="logoff", description="任务创建的分身空闲后的收尾方式"
+        )
+
+        Targets: Annotated[
+            list[DesktopSessionTargetId], ui(visibility=UiVisibility.HIDE)
+        ] = Field(
+            default_factory=list,
+            max_length=DESKTOP_SESSION_TARGET_LIMIT,
+            description="尚待迁移的旧版桌面分身托管",
+        )
+        StartOnOpen: list[DesktopSessionTargetId] = Field(
+            default_factory=list,
+            max_length=DESKTOP_SESSION_TARGET_LIMIT,
+            description="打开桌面分身并启动任务时一并派发的队列和托管，按派发顺序排列",
+        )
+        QueueSessionsMigrated: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = (
+            Field(default=False, description="存量队列项已记录原执行位置")
+        )
+        LegacyMigrated: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
+            default=False,
+            description="是否已把托管旧的执行会话设置并入单独启动清单",
+        )
+
+        @field_validator("Targets", "StartOnOpen")
+        @classmethod
+        def _dedupe_targets(cls, value: list[str]) -> list[str]:
+            return list(dict.fromkeys(value))
+
+    DesktopSession: DesktopSessionFields = Field(
+        default_factory=DesktopSessionFields, description="桌面分身"
+    )
+
     class FunctionFields(ConfigGroup):
-        HistoryRetentionTime: Literal[7, 15, 30, 60, 90, 180, 365, 0] = Field(
-            default_factory=lambda: 0, description="历史记录保留时间（天）"
+        HistoryRetentionTime: Annotated[
+            Literal[7, 15, 30, 60, 90, 180, 365, 0], BeforeValidator(reject_bool_as_int)
+        ] = Field(default_factory=lambda: 0, description="历史记录保留时间（天）")
+
+        HistoryOrder: Literal["desc", "asc"] = Field(
+            default_factory=lambda: "desc",
+            description="历史记录页同一天内记录条目的顺序：desc 最新在前，asc 最早在前",
         )
 
         IfAgreeBilibili: bool = Field(
@@ -357,6 +421,11 @@ class GlobalConfig(DomainEntry):
         IfMinimizeDirectly: bool = Field(
             default_factory=lambda: False,
             description="是否在开机自启或定时唤醒启动时静默进入托盘",
+        )
+
+        IfMuteOnStart: bool = Field(
+            default_factory=lambda: False,
+            description="是否在软件启动时将系统默认输出静音，任务结束后恢复原状态",
         )
 
         IfSelfStart: bool = Field(

@@ -1,0 +1,4 @@
+interface:
+  display_name: "MAS Script Adapter"
+  short_description: "Develop script adapters and plan declarations"
+  default_prompt: "Use $mas-script-adapter for this AUTO-MAS task."

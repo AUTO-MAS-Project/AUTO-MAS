@@ -102,7 +102,7 @@ wheels = [
 
 [[package]]
 name = "auto-mas"
-version = "5.9.0b1"
+version = "5.10.0b1"
 source = { virtual = "." }
 dependencies = [
     { name = "aiofiles" },
@@ -153,6 +153,12 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
+]
+startup = [
+    { name = "httpx", extra = ["socks"] },
+    { name = "packaging" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -205,6 +211,12 @@ dev = [
     { name = "pytest", specifier = "==9.1.1" },
     { name = "pytest-asyncio", specifier = "==1.4.0" },
     { name = "ruff", specifier = "==0.16.8" },
+]
+startup = [
+    { name = "httpx", extras = ["socks"] },
+    { name = "packaging" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
 ]
 
 [[package]]

@@ -50,17 +50,13 @@ T = TypeVar("T")
 # 操作与标签过滤在 fastapi-mcp 0.4.0 中取并集，因此只用操作白名单。
 # 保留既有工具名；删除、清理、发布、登录和应用更新接口不自动暴露。
 MCP_INCLUDED_OPERATIONS = (
-    # 通用配置、MaaEnd 动态选项与试运行
+    # 通用配置与试运行
     "add_script_api_scripts_add_post",
     "get_script_api_scripts_get_post",
     "update_script_api_scripts_update_post",
     "add_user_api_scripts_user_add_post",
     "get_user_api_scripts_user_get_post",
     "update_user_api_scripts_user_update_post",
-    "import_script_config_file_api_scripts_config_import_post",
-    "get_maafw_embedded_status_api_scripts_maafw_embedded_status_post",
-    "reimport_maafw_embedded_api_scripts_maafw_embedded_reimport_post",
-    "get_maaend_options_api_scripts_maaend_options_post",
     "get_plan_combox_api_info_combox_plan_post",
     "game_types_api_games_types_post",
     "get_games_api_games_get_post",
@@ -86,56 +82,17 @@ MCP_INCLUDED_OPERATIONS = (
     # 只读历史记录与编号详情，用于核对已结束的运行。
     "search_history_api_history_search_post",
     "get_history_detail_api_history_detail_post",
-    # MFW / M9A / MSS 项目与外壳配置
-    "preview_maafw_interface_api_scripts_maafw_preview_post",
-    "list_maafw_shell_instances_api_scripts_maafw_shell_instances_post",
-    "import_maafw_shell_instances_api_scripts_maafw_shell_instances_import_post",
-    "resolve_maafw_game_package_api_scripts_maafw_game_package_post",
-    # HSR 引擎能力、托管配置和动态选项
-    "get_hsr_capabilities_api_api_scripts_hsr_capabilities_get",
-    "get_hsr_managed_config_api_api_scripts_hsr_managed_config_get",
-    "get_hsr_stage_options_api_api_scripts_hsr_stage_options_get",
-    "get_hsr_sra_profiles_api_api_scripts_hsr_sra_profiles_get",
-    # BetterGI 任务来源、配置组与设置
-    "get_bettergi_game_info_api_api_scripts_bettergi_game_info_get",
-    "get_bettergi_strategies_api_api_scripts_bettergi_strategies_get",
-    "get_bettergi_custom_groups_api_api_scripts_bettergi_one_dragon_custom_groups_get",
-    "get_bettergi_one_dragon_configs_api_api_scripts_bettergi_one_dragon_configs_get",
-    "get_bettergi_js_scripts_api_api_scripts_bettergi_js_scripts_get",
-    "get_bettergi_key_mouse_scripts_api_api_scripts_bettergi_key_mouse_scripts_get",
-    "get_bettergi_script_groups_api_api_scripts_bettergi_script_groups_get",
-    "get_bettergi_script_group_detail_api_api_scripts_bettergi_script_group_detail_get",
-    "get_bettergi_script_settings_ui_api_api_scripts_bettergi_script_settings_ui_get",
-    "get_bettergi_script_readme_api_api_scripts_bettergi_script_readme_get",
-    "get_bettergi_auto_pathing_tree_api_api_scripts_bettergi_auto_pathing_tree_get",
-    "get_bettergi_one_dragon_settings_api_api_scripts_bettergi_one_dragon_settings_get",
-    "save_bettergi_one_dragon_settings_api_api_scripts_bettergi_one_dragon_settings_post",
-    "save_bettergi_script_group_api_api_scripts_bettergi_script_group_save_post",
-    "set_one_dragon_plan_step_enabled_api_scripts_bettergi_one_dragon_plan_step_enabled_post",
-    # ZZZ-OD 实例、任务和原生配置
-    "get_zzzod_instances_api_api_scripts_zzzod_instances_get",
-    "add_zzzod_instance_api_api_scripts_zzzod_instances_add_post",
-    "rename_zzzod_instance_api_api_scripts_zzzod_instances_rename_post",
-    "set_zzzod_instance_active_in_od_api_api_scripts_zzzod_instances_active_in_od_post",
-    "set_zzzod_active_instance_api_api_scripts_zzzod_instances_set_active_post",
-    "set_zzzod_instance_force_login_api_api_scripts_zzzod_instances_force_login_post",
-    "set_zzzod_instance_run_mode_api_api_scripts_zzzod_instances_run_mode_post",
-    "get_zzzod_teams_api_api_scripts_zzzod_teams_get",
-    "save_zzzod_teams_api_api_scripts_zzzod_teams_save_post",
-    "get_zzzod_catalog_api_api_scripts_zzzod_catalog_get",
-    "get_zzzod_app_config_api_api_scripts_zzzod_app_config_get",
-    "get_zzzod_task_options_api_api_scripts_zzzod_options_get",
-    "save_zzzod_app_config_api_api_scripts_zzzod_app_config_save_post",
-    "get_zzzod_native_config_api_api_scripts_zzzod_native_config_get",
-    "save_zzzod_native_config_api_api_scripts_zzzod_native_config_save_post",
-    "get_zzzod_launchers_api_api_scripts_zzzod_launchers_get",
-    "import_zzzod_config_api_api_scripts_zzzod_import_post",
-    # BAAH 原生配置名称
-    "get_baah_config_names_api_api_scripts_baah_config_names_get",
-    # OK-NTE 配置字段与批量编辑
-    "get_oknte_configs_list_api_scripts_oknte_configs_list_post",
-    "batch_update_oknte_configs_api_scripts_oknte_configs_batch_update_post",
 )
+
+
+def _declared_tool_routes(app: FastAPI) -> tuple[APIRoute, ...]:
+    return tuple(
+        route
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        and route.include_in_schema
+        and (route.openapi_extra or {}).get("x-auto-mas-mcp") is True
+    )
 
 
 def included_operations(app: FastAPI) -> tuple[str, ...]:
@@ -144,19 +101,36 @@ def included_operations(app: FastAPI) -> tuple[str, ...]:
         *MCP_INCLUDED_OPERATIONS,
         *(
             route.operation_id or route.unique_id
-            for route in app.routes
-            if isinstance(route, APIRoute)
-            and (route.openapi_extra or {}).get("x-auto-mas-mcp") is True
+            for route in _declared_tool_routes(app)
         ),
     )
 
 
-def _patch_fastapi_mcp_schema_references() -> None:
-    """展开非递归引用，递归处保留 $ref，随后迁入工具自己的 $defs。
+def _tool_schema_app(app: FastAPI) -> FastAPI:
+    """在事件循环内截取当前路由，供线程生成工具定义。"""
+    operations = set(included_operations(app))
+    schema_app = FastAPI(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        openapi_url=None,
+        routes=[
+            route
+            for route in app.routes
+            if isinstance(route, APIRoute)
+            and (route.operation_id or route.unique_id) in operations
+        ],
+    )
+    schema_app.openapi_version = app.openapi_version
+    return schema_app
 
-    fastapi-mcp 0.4.0 会无限展开递归模型；按深度截断仍可能超过
-    Pydantic 的序列化上限。按当前引用链停止展开，不限制参数本身的层数。
-    需同时替换 utils 与 convert 两处按名绑定的引用；上游支持递归后可移除。
+
+def _patch_fastapi_mcp_schema_references() -> None:
+    """仅展开请求体外层，嵌套模型由 _localize_tool_schema 按工具去重。
+
+    fastapi-mcp 0.4.0 读取请求体的 properties 和 required 生成参数。
+    响应示例仍按原规则展开，遇到递归引用时停止，避免无限展开。
+    需同时替换 utils 与 convert 两处按名绑定的引用；上游支持递归及引用复用后可移除。
     """
     import fastapi_mcp.openapi.convert as _fm_convert
     from fastapi_mcp.openapi import utils as _fm_utils
@@ -165,6 +139,8 @@ def _patch_fastapi_mcp_schema_references() -> None:
         schema_part: dict[str, Any],
         reference_schema: dict[str, Any],
         _refs: frozenset[str] = frozenset(),
+        *,
+        _request_body: bool = False,
     ) -> dict[str, Any]:
         schema_part = schema_part.copy()
         ref = schema_part.get("$ref", "")
@@ -177,14 +153,23 @@ def _patch_fastapi_mcp_schema_references() -> None:
             schema_part.pop("$ref")
             _refs = _refs | {ref}
         for key, value in schema_part.items():
+            # 转换器只消费 paths；不再把整张组件表及请求体中的重复字段逐一展开。
+            if key == "components" and "openapi" in schema_part:
+                continue
+            if _request_body and key == "properties":
+                continue
             if isinstance(value, dict):
                 schema_part[key] = resolve_references(
-                    schema_part=value, reference_schema=reference_schema, _refs=_refs
+                    value,
+                    reference_schema,
+                    _refs,
+                    _request_body=_request_body
+                    or (key == "requestBody" and "operationId" in schema_part),
                 )
             elif isinstance(value, list):
                 schema_part[key] = [
                     resolve_references(
-                        schema_part=item, reference_schema=reference_schema, _refs=_refs
+                        item, reference_schema, _refs, _request_body=_request_body
                     )
                     if isinstance(item, dict)
                     else item
@@ -199,8 +184,9 @@ def _patch_fastapi_mcp_schema_references() -> None:
 def _localize_tool_schema(
     schema: dict[str, Any], components: dict[str, Any]
 ) -> dict[str, Any]:
-    """把剩余引用及其传递依赖迁入工具内，避免依赖原 OpenAPI 文档。"""
+    """共享和递归模型在工具内只定义一次，单次引用不额外引入 $defs。"""
     definitions: dict[str, Any] = {}
+    references: dict[str, list[dict[str, Any]]] = {}
 
     def rewrite(value: Any) -> Any:
         if isinstance(value, list):
@@ -212,13 +198,21 @@ def _localize_tool_schema(
         if ref.startswith("#/components/schemas/"):
             model_name = ref.split("/")[-1]
             result["$ref"] = f"#/$defs/{model_name}"
-            if model_name not in definitions:
-                # 先登记，互相引用的模型也只复制一次。
-                definitions[model_name] = {}
+            if model_name not in references:
+                # 先登记再递归。定义按依赖在前的顺序写入，递归模型不会无限展开。
+                references[model_name] = []
                 definitions[model_name] = rewrite(components[model_name])
+            references[model_name].append(result)
         return result
 
     result = rewrite(schema)
+    # 单次引用就地展开，保留字段自身的说明与约束，避免简单工具反而变大。
+    for name in list(definitions):
+        if len(references[name]) == 1:
+            field = references[name][0]
+            field.pop("$ref")
+            for key, value in definitions.pop(name).items():
+                field.setdefault(key, value)
     if definitions:
         result["$defs"] = definitions
     return result
@@ -321,15 +315,7 @@ def _validate_mcp(
         if name in tool_names
     }
     for tool in mcp.tools:
-        if tool.name == "get_maaend_options_api_scripts_maaend_options_post":
-            tool.description = (tool.description or "") + (
-                "\n\n先创建 MaaEnd 托管并设置 Info.Path 为已安装的 MaaEnd 目录，"
-                "再用该托管的 scriptId 查询动态选项。"
-                "根据 controllerTypes 判断控制器协议：Adb 需配置模拟器与实例，"
-                "Win32 需配置游戏路径。控制器、基质与采集选项使用返回的真实值；"
-                "检查返回的 code，查询失败时先处理错误，不要猜测选项。"
-            )
-        elif tool.name == "get_task_status_api_dispatch_task__task_id__get":
+        if tool.name == "get_task_status_api_dispatch_task__task_id__get":
             tool.description = (tool.description or "") + (
                 "\n\n按 taskId 单点查询一个任务：运行中返回 running，已结束返回"
                 "success/error/cancelled 及结果文本与错误信息，不返回日志。"
@@ -375,6 +361,8 @@ class McpService:
         self._instance: FastApiMCP | None = None
         self._client: httpx.AsyncClient | None = None
         self._routes: list[Any] = []
+        self._plugin_tool_routes: tuple[APIRoute, ...] = ()
+        self._tool_refresh_lock = asyncio.Lock()
 
     def configure(self, *, enabled: bool) -> None:
         """必要配置就绪后固定本次启动策略，不触发加载。"""
@@ -495,20 +483,8 @@ class McpService:
 
             app = self._app
             assert app is not None
-            schema_app = FastAPI(
-                title=app.title,
-                version=app.version,
-                description=app.description,
-                openapi_url=None,
-                routes=[
-                    route
-                    for route in app.routes
-                    if isinstance(route, APIRoute)
-                    and (route.operation_id or route.unique_id)
-                    in included_operations(app)
-                ],
-            )
-            schema_app.openapi_version = app.openapi_version
+            plugin_tool_routes = _declared_tool_routes(app)
+            schema_app = _tool_schema_app(app)
             self._client = httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
                 base_url="http://apiserver",
@@ -541,6 +517,8 @@ class McpService:
                 original = route.app
 
                 async def available(scope, receive, send, endpoint=original):
+                    if not self._closing and scope["method"] == "POST":
+                        await self._refresh_plugin_tools(app)
                     if self._closing:
                         await JSONResponse(
                             {"detail": "MCP service is closing"}, status_code=503
@@ -549,6 +527,7 @@ class McpService:
                         await endpoint(scope, receive, send)
 
                 route.app = available
+            self._plugin_tool_routes = plugin_tool_routes
             self._status.toolCount = len(self._instance.tools)
             self._finish("ready")
             logger.info(
@@ -580,7 +559,41 @@ class McpService:
                     logger.exception("MCP 资源清理失败，已禁止再次加载")
             await self._publish()
 
+    async def _refresh_plugin_tools(self, app: FastAPI) -> None:
+        """插件启停后刷新工具定义，沿用当前连接和请求转发客户端。"""
+        if _declared_tool_routes(app) == self._plugin_tool_routes:
+            return
+        async with self._tool_refresh_lock:
+            routes = _declared_tool_routes(app)
+            instance, client = self._instance, self._client
+            if self._closing or routes == self._plugin_tool_routes:
+                return
+            if instance is None or client is None:
+                return
+            schema_app = _tool_schema_app(app)
+
+            def build() -> FastApiMCP:
+                updated = _build_mcp(type(instance), schema_app, client)
+                _validate_mcp(updated, included_operations(schema_app))
+                return updated
+
+            try:
+                updated = await asyncio.to_thread(build)
+            except Exception:
+                logger.opt(exception=True).warning("刷新插件 MCP 工具失败")
+                return
+            if self._closing or _declared_tool_routes(app) != routes:
+                return
+            # 现有会话每次从实例读取工具和操作表，替换定义时无需重新挂载服务。
+            instance.tools = updated.tools
+            instance.operation_map = updated.operation_map
+            instance._request = updated._request
+            self._plugin_tool_routes = routes
+            self._status.toolCount = len(updated.tools)
+            self._status.revision += 1
+
     async def _release(self) -> None:
+        self._plugin_tool_routes = ()
         if self._app is not None and self._routes:
             owned = {id(route) for route in self._routes}
             self._app.router.routes[:] = [

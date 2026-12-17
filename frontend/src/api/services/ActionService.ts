@@ -12,8 +12,6 @@ import type { GameGetOut } from '../models/GameGetOut';
 import type { GameIdIn } from '../models/GameIdIn';
 import type { GameSearchOut } from '../models/GameSearchOut';
 import type { GameSettingsOut } from '../models/GameSettingsOut';
-import type { MaaEndLogBundleIn } from '../models/MaaEndLogBundleIn';
-import type { MaaEndLogBundleOut } from '../models/MaaEndLogBundleOut';
 import type { ObsReplaySaveOut } from '../models/ObsReplaySaveOut';
 import type { OutBase } from '../models/OutBase';
 import type { PatternDebugIn } from '../models/PatternDebugIn';
@@ -22,7 +20,6 @@ import type { PluginCatalogRefreshIn } from '../models/PluginCatalogRefreshIn';
 import type { PluginInstallationOut } from '../models/PluginInstallationOut';
 import type { PluginInstallationRestartIn } from '../models/PluginInstallationRestartIn';
 import type { PowerIn } from '../models/PowerIn';
-import type { ScriptConfigImportIn } from '../models/ScriptConfigImportIn';
 import type { ScriptUploadIn } from '../models/ScriptUploadIn';
 import type { ShareAppearanceDescriptionIn } from '../models/ShareAppearanceDescriptionIn';
 import type { ShareAppearanceDescriptionOut } from '../models/ShareAppearanceDescriptionOut';
@@ -31,8 +28,6 @@ import type { ShareAppearanceUploadOut } from '../models/ShareAppearanceUploadOu
 import type { ShareAuthStatusOut } from '../models/ShareAuthStatusOut';
 import type { TaskCreateIn } from '../models/TaskCreateIn';
 import type { TaskCreateOut } from '../models/TaskCreateOut';
-import type { TriggerWriteIn } from '../models/TriggerWriteIn';
-import type { TriggerWriteOut } from '../models/TriggerWriteOut';
 import type { VirtualDisplayDetachOut } from '../models/VirtualDisplayDetachOut';
 import type { WebhookTestIn } from '../models/WebhookTestIn';
 import type { CancelablePromise } from '../core/CancelablePromise';
@@ -48,7 +43,7 @@ export class ActionService {
      * @throws ApiError
      */
     public static refreshPluginCatalogApiPluginCatalogRefreshPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
         requestBody?: PluginCatalogRefreshIn,
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
@@ -74,7 +69,7 @@ export class ActionService {
      */
     public static preparePluginInstallationRestartApiPluginInstallationRestartPost(
         requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<PluginInstallationOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -99,7 +94,7 @@ export class ActionService {
      */
     public static resumeAfterPluginInstallationRestartApiPluginInstallationResumePost(
         requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -107,26 +102,6 @@ export class ActionService {
             query: {
                 'locale': locale,
             },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Write Config Trigger
-     * 写入三态命令并立即返回受影响的任务 UUID。
-     * @param requestBody
-     * @returns TriggerWriteOut Successful Response
-     * @throws ApiError
-     */
-    public static writeConfigTriggerApiConfigTriggersWritePost(
-        requestBody: TriggerWriteIn,
-    ): CancelablePromise<TriggerWriteOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/config/triggers/write',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -158,25 +133,6 @@ export class ActionService {
         });
     }
     /**
-     * 从脚本目录导入配置文件
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static importScriptConfigFileApiScriptsConfigImportPost(
-        requestBody: ScriptConfigImportIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/config/import',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * 分享托管配置到配置中心
      * @param requestBody
      * @returns OutBase Successful Response
@@ -188,25 +144,6 @@ export class ActionService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/Upload/web',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 打开已有 MaaEnd 日志包或保存当前日志
-     * @param requestBody
-     * @returns MaaEndLogBundleOut Successful Response
-     * @throws ApiError
-     */
-    public static resolveMaaendLogBundleApiScriptsMaaendLogBundlePost(
-        requestBody: MaaEndLogBundleIn,
-    ): CancelablePromise<MaaEndLogBundleOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/maaend/log-bundle',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

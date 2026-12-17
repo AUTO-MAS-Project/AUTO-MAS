@@ -7,4 +7,3 @@
  */
 export type PluginCatalogRefreshIn = {
 };
-

@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { ConfigUpdateOut } from '../models/ConfigUpdateOut';
 import type { GameBatchSettingsIn } from '../models/GameBatchSettingsIn';
 import type { GameDeviceUpdateIn } from '../models/GameDeviceUpdateIn';
 import type { GameSettingsIn } from '../models/GameSettingsIn';
@@ -12,10 +13,11 @@ import type { PlanReorderIn } from '../models/PlanReorderIn';
 import type { PlanUpdateIn } from '../models/PlanUpdateIn';
 import type { PluginCatalogUpdateIn } from '../models/PluginCatalogUpdateIn';
 import type { PluginConfigUpdateIn } from '../models/PluginConfigUpdateIn';
+import type { PluginConfigUpdateOut } from '../models/PluginConfigUpdateOut';
+import type { PluginRegistryUpdateIn } from '../models/PluginRegistryUpdateIn';
 import type { QueueItemReorderIn } from '../models/QueueItemReorderIn';
 import type { QueueItemUpdateIn } from '../models/QueueItemUpdateIn';
 import type { QueueUpdateIn } from '../models/QueueUpdateIn';
-import type { ScriptDeleteIn } from '../models/ScriptDeleteIn';
 import type { ScriptReorderIn } from '../models/ScriptReorderIn';
 import type { ScriptTemplateImportIn } from '../models/ScriptTemplateImportIn';
 import type { ScriptUpdateIn } from '../models/ScriptUpdateIn';
@@ -23,10 +25,7 @@ import type { SettingUpdateIn } from '../models/SettingUpdateIn';
 import type { TimeSetReorderIn } from '../models/TimeSetReorderIn';
 import type { TimeSetUpdateIn } from '../models/TimeSetUpdateIn';
 import type { ToolsUpdateIn } from '../models/ToolsUpdateIn';
-import type { UserInfrastPlanSelectIn } from '../models/UserInfrastPlanSelectIn';
-import type { UserInfrastPlanSelectOut } from '../models/UserInfrastPlanSelectOut';
 import type { UserReorderIn } from '../models/UserReorderIn';
-import type { UserSetIn } from '../models/UserSetIn';
 import type { UserUpdateIn } from '../models/UserUpdateIn';
 import type { WebhookUpdateIn_WebhookInput_ } from '../models/WebhookUpdateIn_WebhookInput_';
 import type { CancelablePromise } from '../core/CancelablePromise';
@@ -34,17 +33,42 @@ import { OpenAPI } from '../core/OpenAPI';
 import { request as __request } from '../core/request';
 export class UpdateService {
     /**
-     * 提交目录项的安装触发器
-     * 按目录配置类型校验并保存局部补丁，命令身份由独立操作入口提供。
+     * Update Plugin Registry
+     * 仅允许通过注册表配置的触发器操作插件生命周期。
      * @param requestBody
      * @param locale
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
+     * @throws ApiError
+     */
+    public static updatePluginRegistryApiPluginRegistryUpdatePost(
+        requestBody: PluginRegistryUpdateIn,
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ConfigUpdateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_registry/update',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 提交目录项的安装触发器
+     * 只接受可见目录项的安装命令。
+     * @param requestBody
+     * @param locale
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updatePluginCatalogApiPluginCatalogUpdatePost(
         requestBody: PluginCatalogUpdateIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<OutBase> {
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_catalog/update',
@@ -63,13 +87,13 @@ export class UpdateService {
      * 按插件实际配置类型校验并保存局部补丁，返回配置更新结果。
      * @param requestBody
      * @param locale
-     * @returns OutBase Successful Response
+     * @returns PluginConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updatePluginConfigApiPluginConfigUpdatePost(
         requestBody: PluginConfigUpdateIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<OutBase> {
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<PluginConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_config/update',
@@ -106,12 +130,12 @@ export class UpdateService {
     /**
      * 更新托管配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateScriptApiScriptsUpdatePost(
         requestBody: ScriptUpdateIn,
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/update',
@@ -144,12 +168,12 @@ export class UpdateService {
     /**
      * 更新账号配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateUserApiScriptsUserUpdatePost(
         requestBody: UserUpdateIn,
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/user/update',
@@ -220,12 +244,12 @@ export class UpdateService {
     /**
      * 更新计划表配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updatePlanApiPlanUpdatePost(
         requestBody: PlanUpdateIn,
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plan/update',
@@ -258,12 +282,12 @@ export class UpdateService {
     /**
      * Update Game
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateGameApiGamesUpdatePost(
         requestBody: GameUpdateIn,
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/games/update',
@@ -277,12 +301,12 @@ export class UpdateService {
     /**
      * Update Game Device
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateGameDeviceApiGamesDeviceUpdatePost(
         requestBody: GameDeviceUpdateIn,
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/games/device/update',
@@ -334,12 +358,12 @@ export class UpdateService {
     /**
      * 更新调度队列配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateQueueApiQueueUpdatePost(
         requestBody: QueueUpdateIn,
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/queue/update',
@@ -458,63 +482,6 @@ export class UpdateService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/setting/webhook/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 导入基建配置文件
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static importInfrastructureApiScriptsUserInfrastructurePost(
-        requestBody: UserSetIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/user/infrastructure',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 设置基建班次
-     * @param requestBody
-     * @returns UserInfrastPlanSelectOut Successful Response
-     * @throws ApiError
-     */
-    public static setInfrastPlanSelectApiScriptsUserInfrastructurePlanSelectPost(
-        requestBody: UserInfrastPlanSelectIn,
-    ): CancelablePromise<UserInfrastPlanSelectOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/user/infrastructure/plan-select',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 手动刷新 MAA 养成材料数据与干员目录
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static refreshMaaCultivateDataApiScriptsMaaCultivateRefreshPost(
-        requestBody: ScriptDeleteIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/maa/cultivate/refresh',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

@@ -1,0 +1,4 @@
+interface:
+  display_name: "MAS Task Dispatch"
+  short_description: "Maintain scheduling, locks and task lifecycle"
+  default_prompt: "Use $mas-task-dispatch for this AUTO-MAS task."

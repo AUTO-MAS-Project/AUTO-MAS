@@ -1,4 +1,4 @@
-import { isDevelopmentEnvironment as isDev } from '@/utils/environment'
+import { isDevelopmentEnvironment as isDev, isRemoteWeb } from '@/utils/environment'
 import type { DesktopMascotTaskHostAPI } from '@/types/desktopMascot'
 import type { ElectronAPI } from '@/types/electron'
 import { getDefaultHttpEndpoint, getDefaultWebSocketEndpoint } from '@/utils/backendEndpoint'
@@ -9,7 +9,7 @@ type Logger = ReturnType<ElectronAPI['getLogger']>
 const BACKEND_HTTP_ENDPOINT = getDefaultHttpEndpoint()
 const BACKEND_WS_ENDPOINT = getDefaultWebSocketEndpoint()
 // 不能叫 app-config：utils/config.ts 把它当旧版 localStorage 配置，读一次就迁移并删除
-const CONFIG_KEY = 'auto-mas.browser-dev.config'
+const CONFIG_KEY = isRemoteWeb ? 'auto-mas.remote-web.config' : 'auto-mas.browser-dev.config'
 const INITIALIZED_VERSION_KEY = 'app-initialized-version'
 const ONLINE_APPEARANCE_UNSUPPORTED = {
   success: false,
@@ -17,13 +17,14 @@ const ONLINE_APPEARANCE_UNSUPPORTED = {
   error: '浏览器预览不支持在线外观',
 }
 
-const readJsonStorage = <T>(key: string): T | null => {
+const readJsonStorage = <T>(key: string, strict = false): T | null => {
   const raw = localStorage.getItem(key)
-  if (!raw) return null
+  if (raw === null) return null
 
   try {
     return JSON.parse(raw) as T
-  } catch {
+  } catch (error) {
+    if (strict) throw error
     return null
   }
 }
@@ -112,11 +113,12 @@ const browserDevElectronAPI = {
   onNativeWindowCloseRequested: () => () => undefined,
   selectFolder: async () => null,
   selectFile: async () => [],
+  getUpgradeBackupDirectory: async () => null,
   saveConfig: async (config: Record<string, unknown>, defaults?: Record<string, unknown>) => {
-    const current = readJsonStorage<Record<string, unknown>>(CONFIG_KEY)
+    const current = readJsonStorage<Record<string, unknown>>(CONFIG_KEY, true)
     localStorage.setItem(CONFIG_KEY, JSON.stringify({ ...defaults, ...current, ...config }))
   },
-  loadConfig: async () => readJsonStorage(CONFIG_KEY),
+  loadConfig: async (strict = false) => readJsonStorage(CONFIG_KEY, strict),
   resetConfig: async () => {
     localStorage.removeItem(CONFIG_KEY)
   },
@@ -152,12 +154,44 @@ const browserDevElectronAPI = {
     success: false,
     error: '浏览器预览不支持读取封面图片',
   }),
+  onOnlineAppearancePrepareProgress: () => () => undefined,
   onAppearanceChanged: () => () => undefined,
   onThemeConfigChanged: () => () => undefined,
   backendStatus: async () => ({ isRunning: true, runtimeSupervised: false }),
 } as unknown as ElectronAPI
 
-if (isDev && !window.electronAPI) {
+if (isRemoteWeb && !window.electronAPI) {
+  const selectHostPath = async (options?: { defaultPath?: string }) => {
+    const { translate } = await import('@/i18n')
+    return (
+      window.prompt(translate('bootstrap.comp.remoteHostPath'), options?.defaultPath)?.trim() ||
+      null
+    )
+  }
+  window.electronAPI = {
+    ...browserDevElectronAPI,
+    selectFolder: selectHostPath,
+    selectFile: async (_filters, options) => {
+      const path = await selectHostPath(options)
+      return path ? [path] : []
+    },
+    saveTextFile: async (name, content) => {
+      const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = name
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      return { success: true, filePath: name }
+    },
+  }
+} else if (import.meta.env.DEV && isDev && !window.electronAPI) {
   ;(window as BrowserDevWindow).__AUTO_MAS_BROWSER_DEV_MODE__ = true
-  window.electronAPI = browserDevElectronAPI
+  window.electronAPI = {
+    ...browserDevElectronAPI,
+    async verifyMysteryAccessCode(accessCode, context) {
+      const { verifyMysteryAccessCode } = await import('../../electron/services/mysteryAccessCode')
+      return verifyMysteryAccessCode(accessCode, context)
+    },
+  }
 }

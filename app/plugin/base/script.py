@@ -2,20 +2,34 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, get_args
 
+from app.execution_session import ExecutionSessionSpec
 from app.models.config.plan import PlanEntry
 from app.models.config.plugin_script import ScriptEntry, UserEntry
 from app.models.schema import DownloadRequest
-from app.models.task import TaskMode
+from app.models.task import TaskMode, TaskScriptItem
 from app.task.user_expander import UserExpander
 
 from .extension import _AdapterPlugin
 
 if TYPE_CHECKING:
-    from .emulator import EmulatorExpect
+    from app.utils.common.config.restore import ConfigRestorePool
+
+
+ExecutionSessionCheckReason = Literal["unsupported_config"]
+type ExecutionSessionProbe = Callable[[], ExecutionSessionCheckReason | None]
+
+
+@dataclass(frozen=True)
+class ExecutionSessionCheckContext:
+    session: ExecutionSessionSpec
+
+
+ExecutionSessionReason = Literal[ExecutionSessionCheckReason, "plugin_unavailable"]
+FirstAccountMode = Literal["direct", "wizard"]
 
 
 @dataclass(frozen=True)
@@ -24,7 +38,6 @@ class ScriptTypeDecl:
 
     与游戏适配的 ``GameTypeDecl`` 同形。``plan_type`` 为 ``None`` 表示
     该脚本不用计划表；其余三项必填且须是收窄后的子类。
-    ``expect_builder`` 从脚本配置解析模拟器期望；``None`` 表示只备份还原。
     """
 
     script_type: type[ScriptEntry]
@@ -36,15 +49,63 @@ class ScriptTypeDecl:
         TaskMode.SCRIPT_VIEW,
         TaskMode.SCRIPT_CONFIG,
     )
-    expect_builder: Callable[[ScriptEntry], EmulatorExpect | None] | None = None
     prefetch_check: Callable[[ScriptEntry], Awaitable[list[DownloadRequest]]] | None = (
         None
     )
     # 以下为对接现有 MAS 业务新增的声明，不属于来源框架的原始类型声明。
     # 首页活动展示和活动提醒使用的游戏标识，不声明游戏适配能力。
     activity_game: str | None = None
-    game_kinds: tuple[str, ...] = ()
     supports_mod_avd: bool = False
+    restore_pools: tuple[ConfigRestorePool, ...] = ()
+    first_account_mode: FirstAccountMode = "direct"
+
+    # 仅公共建号入口应用，存量账号继续按配置模型读取。
+    new_user_defaults: Callable[[], dict[str, Any]] | None = None
+
+    execution_session_check: (
+        Callable[
+            [ScriptEntry, ExecutionSessionCheckContext],
+            ExecutionSessionCheckReason | ExecutionSessionProbe | None,
+        ]
+        | None
+    ) = None
+
+    # 共享安装目录的槽号由掌握完整配置的主进程计算，只下发占用编号。
+    execution_session_used_slots: (
+        Callable[[ScriptEntry, frozenset[str]], set[int]] | None
+    ) = None
+
+    # 非主会话启动前，由持托管锁的主进程完成安装等本机准备；不跨进程传递回调。
+    execution_session_prepare: (
+        Callable[[TaskScriptItem, ScriptEntry], Awaitable[None]] | None
+    ) = None
+
+    async def execution_session_reason(
+        self, config: ScriptEntry, context: ExecutionSessionCheckContext
+    ) -> ExecutionSessionCheckReason | None:
+        if context.session.kind == "main":
+            return None
+        if (
+            self.execution_session_check is None
+            or TaskMode.AUTO_PROXY not in self.supported_modes
+        ):
+            return "unsupported_config"
+        result = self.execution_session_check(config, context)
+        if callable(result):
+            import asyncio
+
+            result = await asyncio.to_thread(result)
+        return _validate_execution_session_reason(result)
+
+
+def _validate_execution_session_reason(
+    result: object,
+) -> ExecutionSessionCheckReason | None:
+    if result is None or result in get_args(ExecutionSessionCheckReason):
+        return cast(ExecutionSessionCheckReason | None, result)
+    if isinstance(result, Coroutine):
+        result.close()
+    raise ValueError("执行会话能力检查须同步返回有效值")
 
 
 class ScriptAdapterPlugin(_AdapterPlugin):
@@ -74,10 +135,10 @@ class ScriptAdapterPlugin(_AdapterPlugin):
         self.expander_class = self.decl.expander_class
         self.plan_type = self.decl.plan_type
         self.supported_modes = self.decl.supported_modes
-        if self.decl.expect_builder is not None and not callable(
-            self.decl.expect_builder
+        if self.decl.execution_session_check is not None and not callable(
+            self.decl.execution_session_check
         ):
-            raise ValueError("expect_builder 须为可调用或 None")
+            raise ValueError("execution_session_check 须为可调用或 None")
         self._validate_decl()
 
     def _validate_decl(self) -> None:

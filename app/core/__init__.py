@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .background_tasks import BackgroundTaskManager as BackgroundTaskManager
+    from .change_drain import ChangeGate as ChangeGate
+    from .change_drain import TaskAdmissionClosed as TaskAdmissionClosed
     from .community import Community as Community
     from .config import Config as Config
     from .desktop_guard import DesktopGuard as DesktopGuard
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
     from .plugin import Plugin as Plugin
     from .power import Power as Power
     from .startup import Startup as Startup
+    from .startup_mute import StartupMute as StartupMute
     from .task_manager import TaskManager as TaskManager
     from .taskboard import Taskboard as Taskboard
     from .timer import MainTimer as MainTimer
@@ -51,6 +54,8 @@ if TYPE_CHECKING:
     from .ws import Publisher as Publisher
 
 _LAZY_EXPORTS = {
+    "ChangeGate": (".change_drain", "ChangeGate"),
+    "TaskAdmissionClosed": (".change_drain", "TaskAdmissionClosed"),
     "Plugin": (".plugin", "Plugin"),
     "Downloads": (".downloads", "Downloads"),
     "GameManager": (".game_manager", "GameManager"),
@@ -62,6 +67,7 @@ _LAZY_EXPORTS = {
     "TaskManager": (".task_manager", "TaskManager"),
     "MainTimer": (".timer", "MainTimer"),
     "Startup": (".startup", "Startup"),
+    "StartupMute": (".startup_mute", "StartupMute"),
     "MaaFWManager": (".maa_manager", "MaaFWManager"),
     "DesktopGuard": (".desktop_guard", "DesktopGuard"),
     "GameCalendar": (".game_calendar", "GameCalendar"),
@@ -81,6 +87,9 @@ _LAZY_EXPORTS = {
 def __getattr__(name: str):
     if name not in _LAZY_EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from app.execution_session.services import require_service
+
+    require_service(name)
     module_name, attribute_name = _LAZY_EXPORTS[name]
     value = getattr(import_module(module_name, __name__), attribute_name)
     globals()[name] = value
@@ -88,6 +97,8 @@ def __getattr__(name: str):
 
 
 __all__ = [
+    "ChangeGate",
+    "TaskAdmissionClosed",
     "Plugin",
     "Downloads",
     "GameManager",
@@ -99,6 +110,7 @@ __all__ = [
     "TaskManager",
     "MainTimer",
     "Startup",
+    "StartupMute",
     "MaaFWManager",
     "DesktopGuard",
     "GameCalendar",

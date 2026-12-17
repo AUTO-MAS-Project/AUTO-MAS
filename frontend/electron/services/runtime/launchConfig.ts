@@ -1,4 +1,8 @@
-import { getDeveloperBackendRepo, isDevelopmentEnvironment } from '../instanceConfig'
+import {
+  getDeveloperBackendRepo,
+  isDevelopmentEnvironment,
+  isPackagedApplication,
+} from '../instanceConfig'
 /**
  * Runtime 启动模式与可执行文件定位。
  *
@@ -8,6 +12,7 @@ import { getDeveloperBackendRepo, isDevelopmentEnvironment } from '../instanceCo
 
 import { app } from 'electron'
 import * as fs from 'fs'
+import * as os from 'node:os'
 import * as path from 'path'
 
 import { getLogger } from '../logger'
@@ -154,6 +159,12 @@ export function resolveRuntimeExecutable(): string | null {
     logger.warn(`${RUNTIME_EXE_ENV} 指向的文件不存在：${configured}`)
   }
 
+  if (process.platform === 'darwin' && app && !isPackagedApplication()) {
+    if (process.arch !== 'arm64' || configured) return null
+    const local = path.join(os.homedir(), '.local', 'bin', 'auto-mas-runtime')
+    return isExistingFile(local) ? local : null
+  }
+
   // 非 Electron 环境（单元测试）下 resourcesPath 不存在。
   const resourcesPath = typeof process.resourcesPath === 'string' ? process.resourcesPath : ''
   if (resourcesPath) {
@@ -187,7 +198,7 @@ export const RUNTIME_DEVELOPMENT_ROOT_DIRNAME = 'auto-mas-runtime'
 export function resolveDevelopmentRuntimeRoot(dataRoot: string): string {
   const configured = process.env.AUTO_MAS_BACKEND_RUNTIME_ROOT?.trim()
   if (getDeveloperBackendRepo() && configured) return path.resolve(configured)
-  if (getDeveloperBackendRepo() && app?.isPackaged) return path.dirname(app.getPath('exe'))
+  if (getDeveloperBackendRepo() && isPackagedApplication()) return path.dirname(app.getPath('exe'))
   if (typeof app?.getPath === 'function') {
     return path.join(app.getPath('userData'), RUNTIME_DEVELOPMENT_ROOT_DIRNAME)
   }
@@ -202,27 +213,32 @@ export function resolveDevelopmentRuntimeRoot(dataRoot: string): string {
  * `development` 模式下它是开发者跑的这份源码检出，作为 `--repo` 传给 Runtime，而 Runtime 根目录
  * 另取仓外位置（见 `resolveDevelopmentRuntimeRoot`）。
  */
-export function resolveRuntimeLaunchConfig(appRoot: string): RuntimeLaunchConfig {
+export function resolveRuntimeDirectories(
+  appRoot: string
+): Omit<RuntimeLaunchConfig, 'runtimePath'> {
   const mode = resolveRuntimeLaunchMode()
   if (mode === 'development') {
     const developerRepo = getDeveloperBackendRepo()
     return {
       mode,
-      runtimePath: resolveRuntimeExecutable(),
       appRoot: resolveDevelopmentRuntimeRoot(appRoot),
       repo: developerRepo ?? appRoot,
       dataRoot: developerRepo ?? appRoot,
       reuseManagedEnvironment:
         !!developerRepo &&
-        (!!app?.isPackaged || !!process.env.AUTO_MAS_BACKEND_RUNTIME_ROOT?.trim()),
+        (isPackagedApplication() ||
+          (process.platform !== 'darwin' && !!process.env.AUTO_MAS_BACKEND_RUNTIME_ROOT?.trim())),
     }
   }
 
   return {
     mode,
-    runtimePath: resolveRuntimeExecutable(),
     appRoot,
     repo: undefined,
     dataRoot: appRoot,
   }
+}
+
+export function resolveRuntimeLaunchConfig(appRoot: string): RuntimeLaunchConfig {
+  return { ...resolveRuntimeDirectories(appRoot), runtimePath: resolveRuntimeExecutable() }
 }

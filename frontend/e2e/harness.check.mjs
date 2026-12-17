@@ -3,9 +3,14 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { parse } from 'yaml'
+import { parse, stringify } from 'yaml'
 import { cleanupRealRun } from './real-cleanup.ts'
-import { acquireRealRunLock, seedBrowserProfile, seedRealProfile } from './run.mjs'
+import {
+  acquireRealRunLock,
+  seedBrowserProfile,
+  seedHistoryProfile,
+  seedRealProfile,
+} from './run.mjs'
 
 test('真实任务响应缺失时先找回并终止任务，空闲未确认时不关闭模拟器', async () => {
   const calls = []
@@ -47,37 +52,15 @@ test('真实任务响应缺失时先找回并终止任务，空闲未确认时�
   assert.deepEqual(calls, [])
 })
 
-test('插件与历史种子只写普通隔离根，真实与就地模式保持原数据', async () => {
+test('历史种子写入隔离根，真实与就地模式保持原数据', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-history-check-'))
   try {
     await seedBrowserProfile(root, { real: true, inPlace: false })
     await seedBrowserProfile(root, { real: false, inPlace: true })
     assert.deepEqual(await readdir(root), [])
-    await seedBrowserProfile(root, { real: false, inPlace: false })
+    await seedHistoryProfile(root)
     assert.ok((await readFile(path.join(root, 'data', 'history.db'))).length > 0)
     assert.ok((await readdir(path.join(root, 'history'))).length > 0)
-    const pluginRegistry = parse(
-      await readFile(path.join(root, 'config', 'plugin_registry.yaml'), 'utf8')
-    )
-    const enabledPlugins = Object.values(pluginRegistry.data)
-      .map(({ info }) => info)
-      .filter(({ enabled }) => enabled)
-    assert.ok(enabledPlugins.some(({ plugin_name }) => plugin_name === 'maa_adapter'))
-    if (process.env.AUTO_MAS_E2E_PLUGIN_PROJECTS) {
-      for (const name of [
-        'mumu_adapter',
-        'ldplayer_adapter',
-        'mod_avd_adapter',
-        'general_emulator_adapter',
-        'win_process_adapter',
-      ]) {
-        assert.ok(
-          enabledPlugins.some(
-            ({ plugin_name, source }) => plugin_name === name && source === 'local'
-          )
-        )
-      }
-    }
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -175,18 +158,18 @@ test('真实流程按公开 MAS 配置隔离用户并允许无模拟器专项', 
         serial: 101,
       },
       {
-        scriptType: 'BAAHConfig',
-        userType: 'BAAHUserConfig',
-        planField: 'StageMode',
-        planType: 'BAAHPlanConfig',
-        serial: 104,
-      },
-      {
         scriptType: 'MSSConfig',
         userType: 'MSSUserConfig',
         planField: 'PlanMode',
         planType: 'MSSPlanConfig',
         serial: 107,
+      },
+      {
+        scriptType: 'OkwwConfig',
+        userType: 'OkwwUserConfig',
+        planField: 'PlanMode',
+        planType: 'OkwwPlanConfig',
+        serial: 122,
       },
       {
         scriptType: 'OkNteConfig',
@@ -217,6 +200,7 @@ test('真实流程按公开 MAS 配置隔离用户并允许无模拟器专项', 
         Name: `${scriptType} account`,
         Status: true,
         ...(planField && variantPlanId ? { [planField]: variantPlanId } : {}),
+        ...(scriptType === 'MaaEndConfig' ? { AutoEssenceMode: 'Native' } : {}),
       }
       const variantScript = collection(variantScriptId, scriptType, {
         Info: { Name: `${scriptType} script` },
@@ -518,6 +502,92 @@ test('真实流程无需环境变量即可选中本机第一个已启用用户',
   }
 })
 
+test('真实隔离按账号绑定选择设备，并保留 L2 使用的托管游戏', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-e2e-game-binding-'))
+  const source = path.join(root, 'source')
+  const config = path.join(source, 'config')
+  const uid = serial => `00000000-0000-0000-0000-${String(serial).padStart(12, '0')}`
+  const scriptId = uid(1)
+  const userId = uid(2)
+  const parentId = uid(3)
+  const independentId = uid(4)
+  const parentDeviceId = uid(5)
+  const independentDeviceId = uid(6)
+  const collection = (type, data) => ({
+    order: Object.keys(data).map(uid => ({ uid, type })),
+    data,
+  })
+  try {
+    await mkdir(config, { recursive: true })
+    await writeFile(
+      path.join(config, '.config-migration-v2.json'),
+      JSON.stringify({
+        version: 2,
+        complete: true,
+        steps: { game_parent_binding: { state: 'complete', source_sha256: 'source-only' } },
+      })
+    )
+    await writeFile(
+      path.join(config, 'games.yaml'),
+      stringify(
+        collection('MuMuGame', {
+          [parentId]: {
+            info: { type: 'emulator' },
+            devices: collection('MuMuDevice', { [parentDeviceId]: { info: { index: '0' } } }),
+          },
+          [independentId]: {
+            info: { type: 'emulator' },
+            devices: collection('MuMuDevice', {
+              [independentDeviceId]: { info: { index: '0' } },
+            }),
+          },
+          [uid(7)]: { info: { type: 'emulator' } },
+        })
+      )
+    )
+    for (const [name, binding, gameIds, emulatorId, emulatorIndex] of [
+      ['unselected', { game_id: '-', device_id: '-' }, [parentId], '', ''],
+      ['parent', { game_id: '@parent', device_id: '-' }, [parentId], parentId, parentDeviceId],
+      [
+        'independent',
+        { game_id: independentId, device_id: independentDeviceId },
+        [parentId, independentId],
+        independentId,
+        independentDeviceId,
+      ],
+    ]) {
+      const scripts = collection('MaaConfig', {
+        [scriptId]: {
+          Info: { Name: 'isolated script' },
+          game: { game_id: parentId, device_id: parentDeviceId },
+          users: collection('MaaUserConfig', {
+            [userId]: { Info: { Name: 'isolated account', Status: true }, game: binding },
+          }),
+        },
+      })
+      const original = stringify(scripts)
+      await writeFile(path.join(config, 'scripts.yaml'), original)
+      const target = path.join(root, name)
+      const selected = await seedRealProfile(source, target, {})
+      assert.equal(selected.emulatorId, emulatorId, name)
+      assert.equal(selected.emulatorIndex, emulatorIndex, name)
+      const games = parse(await readFile(path.join(target, 'config', 'games.yaml'), 'utf8'))
+      assert.deepEqual(
+        games.order.map(item => item.uid),
+        gameIds,
+        name
+      )
+      const migration = JSON.parse(
+        await readFile(path.join(target, 'config', '.config-migration-v2.json'), 'utf8')
+      )
+      assert.deepEqual(migration.steps.game_parent_binding, { state: 'complete' })
+      assert.equal(await readFile(path.join(config, 'scripts.yaml'), 'utf8'), original)
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('MAA 现行格式把 StageMode 放在 Stage 组时也复制计划表', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-e2e-stage-'))
   const source = path.join(root, 'source')
@@ -550,3 +620,101 @@ test('MAA 现行格式把 StageMode 放在 Stage 组时也复制计划表', asyn
     await rm(root, { recursive: true, force: true })
   }
 })
+
+for (const { label, yaml, group, field } of [
+  { label: '现行 YAML users', yaml: true, group: null, field: 'users' },
+  { label: '历史 YAML UserData', yaml: true, group: null, field: 'UserData' },
+  {
+    label: '历史 JSON SubConfigsInfo.UserData',
+    yaml: false,
+    group: 'SubConfigsInfo',
+    field: 'UserData',
+  },
+]) {
+  test(`MaaEnd 真实入口按 ${label} 裁剪账号并保留两种计划引用`, async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-e2e-maaend-'))
+    const source = path.join(root, 'source')
+    const target = path.join(root, 'target')
+    const config = path.join(source, 'config')
+    const scriptId = '00000000-0000-0000-0000-000000000031'
+    const userId = '00000000-0000-0000-0000-000000000032'
+    const otherUserId = '00000000-0000-0000-0000-000000000033'
+    const sanityPlanId = '00000000-0000-0000-0000-000000000034'
+    const essencePlanId = '00000000-0000-0000-0000-000000000035'
+    const otherPlanId = '00000000-0000-0000-0000-000000000036'
+    const webhookId = '00000000-0000-0000-0000-000000000037'
+    const scriptFile = yaml ? 'scripts.yaml' : 'ScriptConfig.json'
+    const planFile = yaml ? 'plans.yaml' : 'PlanConfig.json'
+    const serialize = yaml ? value => stringify(value, { version: '1.1' }) : JSON.stringify
+    const deserialize = yaml ? text => parse(text, { version: '1.1' }) : JSON.parse
+    const collection = (type, members) => {
+      const order = Object.keys(members).map(uid => ({ uid, type }))
+      return yaml ? { order, data: members } : { instances: order, ...members }
+    }
+    const info = {
+      Name: 'isolated MaaEnd test account',
+      Status: true,
+      Password: 'opaque-ciphertext',
+      SanityMode: sanityPlanId,
+      AutoEssenceMode: essencePlanId,
+    }
+    const other = { Info: { Name: 'unselected account', Status: true, Password: 'unselected' } }
+    const hooks = collection('Webhook', {
+      [webhookId]: { Info: { Name: 'test only' }, Data: { Url: 'http://127.0.0.1:1' } },
+    })
+    const users = collection('MaaEndUserConfig', {
+      [userId]: {
+        Info: info,
+        Notify: { Enabled: true, ServerChanKey: 'do-not-copy' },
+        ...(yaml
+          ? { Notify_CustomWebhooks: hooks }
+          : { SubConfigsInfo: { Notify_CustomWebhooks: hooks } }),
+      },
+      [otherUserId]: other,
+    })
+    const script = group ? { [group]: { [field]: users } } : { [field]: users }
+    script.Game = { RestoreResolution: 'Off' }
+    if (field === 'users') {
+      // 双字段时只复制新字段中的目标，不能把旧字段里的账号和密码带入隔离根。
+      script.UserData = collection('MaaEndUserConfig', { [otherUserId]: other })
+    }
+    const original = serialize(collection('MaaEndConfig', { [scriptId]: script }))
+    const plans = {
+      [essencePlanId]: { Info: { Name: 'essence plan' } },
+      [otherPlanId]: { Info: { Name: 'unused plan' } },
+      [sanityPlanId]: { Info: { Name: 'sanity plan' } },
+    }
+    try {
+      await mkdir(config, { recursive: true })
+      await writeFile(path.join(config, scriptFile), original)
+      await writeFile(path.join(config, planFile), serialize(collection('MaaEndPlanConfig', plans)))
+
+      const selected = await seedRealProfile(source, target, {})
+      assert.equal(selected.userId, userId)
+      const targetConfig = path.join(target, 'config')
+      assert.deepEqual((await readdir(targetConfig)).sort(), [scriptFile, planFile].sort())
+      const scripts = deserialize(await readFile(path.join(targetConfig, scriptFile), 'utf8'))
+      const savedScript = (scripts.data ?? scripts)[scriptId]
+      assert.equal(savedScript.Game.RestoreResolution, 'Off')
+      const savedUsers = (group ? savedScript[group] : savedScript)[field]
+      assert.deepEqual(
+        savedUsers,
+        collection('MaaEndUserConfig', {
+          [userId]: yaml ? { Info: info } : { Info: info, SubConfigsInfo: {} },
+        })
+      )
+      if (field === 'users') assert.equal(savedScript.UserData, undefined)
+      const selectedPlans = deserialize(await readFile(path.join(targetConfig, planFile), 'utf8'))
+      assert.deepEqual(
+        selectedPlans,
+        collection('MaaEndPlanConfig', {
+          [essencePlanId]: plans[essencePlanId],
+          [sanityPlanId]: plans[sanityPlanId],
+        })
+      )
+      assert.equal(await readFile(path.join(config, scriptFile), 'utf8'), original)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+}

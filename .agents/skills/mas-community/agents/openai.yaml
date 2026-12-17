@@ -1,0 +1,4 @@
+interface:
+  display_name: "MAS Community"
+  short_description: "Maintain game sign-in and daily activity"
+  default_prompt: "Use $mas-community for this AUTO-MAS task."

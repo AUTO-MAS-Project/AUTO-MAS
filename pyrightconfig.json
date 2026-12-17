@@ -1,3 +1,7 @@
 {
-  "extraPaths": ["plugins/auto_mas_core/src"]
+  "extraPaths": [
+    "plugins/auto_mas_core/src",
+    ".test-plugins",
+    "examples/demo15/src"
+  ]
 }

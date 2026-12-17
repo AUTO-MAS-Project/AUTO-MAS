@@ -1,7 +1,7 @@
 import { spawn } from 'child_process'
 import { BrowserWindow } from 'electron'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,7 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { BackendService } from './backendService'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { InitializationService } from './initializationService'
+import { activeManifest } from './operationHandoffService'
 import { RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
+import { prepareSystemResumeRecovery } from './scheduledWakeup'
 
 // 更新准备本身由下载/预检集成测试守护；这里继续覆盖 Runtime 提交后的关闭协议。
 vi.mock(
@@ -27,6 +29,9 @@ vi.mock(
   })
 )
 vi.mock('child_process', () => ({ spawn: vi.fn() }))
+// 覆盖安装检测单独由 installGuard.test.ts 覆盖；这里只控制它的结论。
+const installGuard = vi.hoisted(() => ({ check: vi.fn() }))
+vi.mock('./installGuard', () => ({ installBlockMessage: installGuard.check }))
 // 更新弹窗的检查不渲染 DOM；启动、更新状态与退出协调仍运行生产代码。
 vi.mock('ant-design-vue', () => ({ Modal: {}, message: {}, notification: {} }))
 vi.mock('https', () => ({
@@ -40,6 +45,7 @@ vi.mock('https', () => ({
 const appState = vi.hoisted(() => ({ isPackaged: false, appPath: '', userData: '' }))
 const metadataNetwork = vi.hoisted(() => ({ fetch: vi.fn(), setProxy: vi.fn() }))
 const ipcHandlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>())
+const logWarning = vi.hoisted(() => vi.fn())
 vi.mock('electron', () => ({
   session: { fromPartition: () => metadataNetwork },
   ipcMain: {
@@ -65,7 +71,7 @@ vi.mock('../utils/processManager', () => ({
 vi.mock('./logger', () => ({
   getLogger: () => ({
     error: vi.fn(),
-    warn: vi.fn(),
+    warn: logWarning,
     info: vi.fn(),
     verbose: vi.fn(),
     debug: vi.fn(),
@@ -279,9 +285,12 @@ beforeEach(() => {
   appState.userData = mkdtempSync(join(tmpdir(), 'auto-mas-backend-userdata-'))
   runtimeRoot = join(appState.userData, 'auto-mas-runtime')
   spawnMock.mockReset()
+  installGuard.check.mockReset()
+  installGuard.check.mockResolvedValue(null)
   killAllMock.mockClear()
   vi.stubEnv('AUTO_MAS_HTTP_PORT', undefined)
   fetchMock.mockReset()
+  logWarning.mockClear()
   // 各用例显式构造宿主环境，验证应用环境不会被继承值覆盖。
   delete process.env.AUTO_MAS_ENV
   // 就绪时的后端版本由健康接口给出。
@@ -316,6 +325,195 @@ describe('Runtime 启动与退出', () => {
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
   })
 
+  it('leaves active operation records for the caller that owns startup handoff', async () => {
+    const active = join(runtimeRoot, 'runtime-state', 'operations', 'active.json')
+    mkdirSync(dirname(active), { recursive: true })
+    writeFileSync(active, 'pending handoff')
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const backend = await passEnvironmentEnsure()
+    backend.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    expect(readFileSync(active, 'utf8')).toBe('pending handoff')
+    backend.stdout.feed(stoppedResultLine)
+    backend.close(0)
+  })
+
+  it('rejects forced termination as a handoff shutdown even with a successful Runtime result', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const backend = await passEnvironmentEnsure()
+    backend.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    const stopped = expect(service.stopForHandoff()).rejects.toMatchObject({
+      code: 'BACKEND_FORCE_TERMINATED',
+      failedStage: 'backend.shutdown',
+    })
+    await vi.waitFor(() => expect(backend.stdin.chunks).toHaveLength(1))
+    backend.stdout.feed(
+      line({
+        ...base,
+        type: 'warning',
+        sequence: 8,
+        stage: 'backend.shutdown',
+        code: 'BACKEND_FORCE_TERMINATED',
+        message: 'forced shutdown',
+        retryable: false,
+        remediation: [],
+        details: {},
+      }) + stoppedResultLine
+    )
+    backend.close(0)
+    await stopped
+  })
+
+  it('rejects a handoff boot without deferred automatic business', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(helloLine + runningStateLine)
+    await vi.waitFor(() => expect(candidate.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(candidate.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    candidate.stdout.feed(stoppedResultLine)
+    candidate.close(0)
+    expect(await startup).toMatchObject({
+      success: false,
+      error: expect.stringContaining('后端未确认自动业务延迟放行'),
+    })
+  })
+
+  it('preserves candidate startup failure when cleanup force-terminates a stuck candidate', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(helloLine + runningStateLine)
+    await vi.waitFor(() => expect(candidate.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(candidate.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    candidate.stdout.feed(
+      line({
+        ...base,
+        type: 'warning',
+        sequence: 8,
+        stage: 'backend.shutdown',
+        code: 'BACKEND_FORCE_TERMINATED',
+        message: 'forced candidate cleanup',
+        retryable: false,
+        remediation: [],
+        details: {},
+      }) + stoppedResultLine
+    )
+    candidate.close(0)
+    expect(await startup).toMatchObject({
+      success: false,
+      error: expect.stringContaining('后端未确认自动业务延迟放行'),
+    })
+  })
+
+  it('returns the business failure to startup repair only after stopping the candidate', async () => {
+    const service = createService()
+    mockSpawn()
+    const businessFailure = {
+      stage: 'plugin_load',
+      code: 'BUSINESS_REQUIRED_PLUGIN_MISSING',
+      message: '必需插件未加载',
+      missingPackages: [{ packageName: 'auto-mas-test' }],
+    }
+    const commit = 'a'.repeat(40)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          version: 'v5.5.0-beta.3',
+          commit,
+          backgroundStatus: 'ready',
+          businessStatus: 'failed',
+          businessFailure,
+        })
+      )
+    )
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false, {
+      expectedCommit: commit,
+    })
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(
+      helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+        line({
+          ...base,
+          type: 'state',
+          sequence: 3,
+          stage: 'backend.run',
+          status: 'running',
+          message: 'core ready',
+          details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'pending' },
+        })
+    )
+    await vi.waitFor(() => expect(candidate.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(candidate.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    candidate.stdout.feed(stoppedResultLine)
+    candidate.close(0)
+    expect(await startup).toMatchObject({ success: false, businessFailure })
+    expect(service.getStatus().isRunning).toBe(false)
+  })
+
+  it('does not let ordinary startBackend release a handoff candidate awaiting settlement', async () => {
+    const service = createService()
+    mockSpawn()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          version: 'v5.5.0-beta.3',
+          backgroundStatus: 'ready',
+          businessStatus: 'ready',
+        })
+      )
+    )
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(
+      helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+        line({
+          ...base,
+          type: 'state',
+          sequence: 3,
+          stage: 'backend.run',
+          status: 'running',
+          message: 'core ready',
+          details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'pending' },
+        })
+    )
+    expect(await startup).toEqual({ success: true })
+
+    expect(await service.startBackend()).toMatchObject({
+      success: false,
+      error: expect.stringContaining('受管操作等待结算确认'),
+    })
+    expect(candidate.stdin.chunks).toHaveLength(0)
+
+    const activated = service.activateAfterHandoff()
+    await vi.waitFor(() =>
+      expect(candidate.stdin.chunks.join('')).toContain('"command":"activate"')
+    )
+    candidate.stdout.feed(
+      line({
+        ...base,
+        type: 'state',
+        sequence: 4,
+        stage: 'backend.run',
+        status: 'running',
+        message: 'active',
+        details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'active' },
+      })
+    )
+    await activated
+    candidate.stdout.feed(stoppedResultLine)
+    candidate.close(0)
+  })
+
   it.each([
     [false, 'development', undefined, '36164'],
     [true, 'managed', undefined, '36163'],
@@ -326,6 +524,14 @@ describe('Runtime 启动与退出', () => {
       appState.isPackaged = isPackaged
       process.env[RUNTIME_MODE_ENV] = mode
       vi.stubEnv('AUTO_MAS_HTTP_PORT', port)
+      if (mode === 'managed') {
+        const manifest = activeManifest(appRoot)
+        const previousRepair = readFileSync(
+          new URL('../../../docs/fixtures/operation-handoff/query-incomplete.json', import.meta.url)
+        )
+        mkdirSync(dirname(manifest), { recursive: true })
+        writeFileSync(manifest, previousRepair)
+      }
       const service = createService()
       mockSpawn()
 
@@ -393,6 +599,9 @@ describe('Runtime 启动与退出', () => {
         expect(spawnedEnv(index).AUTO_MAS_HTTP_PORT).toBe(port)
         expect(spawnedEnv(index).AUTO_MAS_DEV).toBeUndefined()
         expect(spawnedEnv(index).AUTO_MAS_ENV).toBe(isPackaged ? 'production' : 'development')
+        expect(spawnedEnv(index).AUTO_MAS_DESKTOP_VERSION).toBe(
+          isPackaged && mode === 'managed' ? '5.5.0-beta.3' : undefined
+        )
         expect(spawnedEnv(index).AUTO_MAS_INSTALL_TOKEN).toBe(
           getFluxdownInstallEnvironment().AUTO_MAS_INSTALL_TOKEN
         )
@@ -403,7 +612,147 @@ describe('Runtime 启动与退出', () => {
     }
   )
 
-  it('Runtime 报告就绪但后端版本不匹配时显式失败，不采纳句柄', async () => {
+  it.each([
+    ['日常启动', false, '5.5.0-beta.3', null],
+    ['完整初始化', true, '5.5.0-beta.3', null],
+    ['升级前检查', false, '5.5.0-beta.2', '安装没有完成'],
+  ] as const)(
+    '%s在安装检查期间退出，取消启动且不运行 Runtime',
+    async (_, autoUpdate, initializedVersion, message) => {
+      process.env[RUNTIME_MODE_ENV] = 'managed'
+      const checking = Promise.withResolvers<void>()
+      const checked = Promise.withResolvers<string | null>()
+      installGuard.check.mockImplementationOnce(() => {
+        checking.resolve()
+        return checked.promise
+      })
+      spawnMock.mockImplementation(() => {
+        throw new Error('退出后不应再启动 Runtime')
+      })
+      const service = new InitializationService(appRoot)
+      const startup = service.startDesktopStartup({
+        version: '5.5.0-beta.3',
+        initializedVersion,
+        autoUpdate,
+      })
+      await checking.promise
+      const stop = service.stopDesktopStartup(true)
+      checked.resolve(message)
+
+      await stop
+      expect(await startup).toMatchObject({ success: false, code: 'OPERATION_CANCELLED' })
+      expect(spawnMock.mock.calls.length).toBe(0)
+    }
+  )
+
+  it('受管安装降级时，完整启动和手动重试都不能跳过版本检查', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    mockSpawn()
+    const service = new InitializationService(appRoot)
+    const blocked = await service.startDesktopStartup({
+      version: '5.5.0-beta.2',
+      initializedVersion: '5.5.0-beta.3',
+      autoUpdate: false,
+    })
+    expect(blocked).toMatchObject({ success: false, code: 'STARTUP_BLOCKED' })
+    expect(blocked.error).toMatch(/v5\.5\.0-beta\.2.*v5\.5\.0-beta\.3/)
+    expect(await service.retryDesktopStartup()).toEqual(blocked)
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('覆盖升级走完整初始化时，安装未结束不跑任何 Runtime 准备命令', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+    installGuard.check.mockResolvedValue('安装程序正在更新 AUTO-MAS，请等安装完成后再启动')
+    mockSpawn()
+    const service = new InitializationService(appRoot)
+
+    const result = await service.startDesktopStartup({
+      version: '5.5.0-beta.3',
+      initializedVersion: '5.5.0-beta.2',
+      autoUpdate: false,
+    })
+
+    expect(result).toMatchObject({ success: false, retryable: false })
+    expect(result.error).toContain('安装程序正在更新')
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('覆盖安装未结束时日常启动不采集唤醒状态、不启动 Runtime', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    installGuard.check.mockResolvedValue('安装程序正在更新 AUTO-MAS，请等安装完成后再启动')
+    const service = createService()
+    mockSpawn()
+
+    const capture = vi.spyOn(await import('./scheduledWakeup'), 'captureScheduledWakeupContext')
+    try {
+      const result = await service.startBackend()
+
+      expect(result).toMatchObject({ success: false, retryable: false })
+      expect(result.error).toContain('安装程序正在更新')
+      expect(capture).not.toHaveBeenCalled()
+      expect(spawnMock).not.toHaveBeenCalled()
+    } finally {
+      capture.mockRestore()
+    }
+  })
+
+  it('覆盖安装未结束时受管交接启动同样被拦，不启动 Runtime', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    installGuard.check.mockResolvedValue('上次安装没有完成，文件可能不全')
+    const service = createService()
+    mockSpawn()
+
+    const result = await service.startForHandoff(
+      { AUTO_MAS_OPERATION_ID: '01ARZ3NDEKTSV4RRFFQ69G5FAV' },
+      false
+    )
+
+    expect(result).toMatchObject({ success: false })
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('不传补跑基准时不拿系统恢复时刻顶替', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'development'
+    prepareSystemResumeRecovery()
+    const service = createService()
+    mockSpawn()
+
+    const pending = service.startBackend({ startReason: 'update_restart' })
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine)
+    child.stdout.feed(runningStateLine)
+    expect(await pending).toEqual({ success: true })
+    expect(spawnedEnv(1).AUTO_MAS_SYSTEM_RESUME).toBeTruthy()
+    expect(spawnedEnv(1).AUTO_MAS_TIMED_RESUME_FROM).toBeUndefined()
+  })
+
+  it('启动交接走环境变量，supervise 参数不变，旧版 Runtime 仍能解析', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'development'
+    const service = createService()
+    mockSpawn()
+
+    const pending = service.startBackend({
+      startReason: 'update_restart',
+      timedResumeFrom: '2026-12-09T10:00:00.000Z',
+    })
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine)
+    child.stdout.feed(runningStateLine)
+    expect(await pending).toEqual({ success: true })
+
+    const args = spawnedArgs(1)
+    expect(args).not.toContain('--start-reason')
+    expect(args).not.toContain('--timed-resume-from')
+    expect(spawnedEnv(1).AUTO_MAS_START_REASON).toBe('update_restart')
+    expect(spawnedEnv(1).AUTO_MAS_TIMED_RESUME_FROM).toBe('2026-12-09T10:00:00.000Z')
+
+    child.stdout.feed(stoppedResultLine)
+    child.close(0)
+  })
+
+  it('生产环境 Runtime 报告就绪但后端版本不匹配时显式失败，不采纳句柄', async () => {
+    appState.isPackaged = true
     const service = createService()
     mockSpawn()
     // Runtime 经 ndjson 上报的 baseUrl 上跑着旧版本后端。
@@ -433,6 +782,57 @@ describe('Runtime 启动与退出', () => {
     expect(killAllMock).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['v5.6.1', 'v5.6.1'],
+    [undefined, '（未上报）'],
+    // 纯空白版本沿用 #2379 之前的判定：按「未上报」提示，不原样打印空格。
+    ['   ', '（未上报）'],
+  ] as const)('源码开发不拦截后端版本 %s，就绪后只告警', async (version, shown) => {
+    const service = createService()
+    mockSpawn()
+    fetchMock.mockImplementation(async () =>
+      Response.json({ version, backgroundStatus: 'ready', businessStatus: 'ready' })
+    )
+
+    const pending = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(
+      helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+        line({
+          ...base,
+          type: 'state',
+          sequence: 3,
+          stage: 'backend.run',
+          status: 'running',
+          message: 'core ready',
+          details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'pending' },
+        })
+    )
+    await vi.waitFor(() => expect(child.stdin.chunks.join('')).toContain('"command":"activate"'))
+    child.stdout.feed(
+      line({
+        ...base,
+        type: 'state',
+        sequence: 4,
+        stage: 'backend.run',
+        status: 'running',
+        message: 'active',
+        details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'active' },
+      })
+    )
+
+    expect(await pending).toEqual({ success: true })
+    // 只读一次健康接口：开发环境不再先单独确认后端版本。
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const warnings = logWarning.mock.calls.map(([message]) => String(message))
+    expect(warnings).toContain(
+      `开发环境：后端版本 ${shown} 与前端版本 v5.5.0-beta.3 不同，请核对两端的源码提交。`
+    )
+
+    child.stdout.feed(stoppedResultLine)
+    child.close(0)
+  })
+
   describe.each(['before-hello', 'checking-version', 'shutdown-timeout'])('关闭阶段 %s', phase => {
     it('stopBackend 只发一次 shutdown，不做任何进程清理', async () => {
       const service = createService()
@@ -440,6 +840,7 @@ describe('Runtime 启动与退出', () => {
       vi.useFakeTimers()
       let finishHealth: () => void = () => undefined
       if (phase === 'checking-version') {
+        appState.isPackaged = true
         fetchMock.mockImplementationOnce(
           () =>
             new Promise(resolve => {
@@ -959,6 +1360,51 @@ describe('主进程拥有两种模式的启动生命周期', () => {
       })
     }
   )
+})
+
+it.each([
+  ['安装正在进行', '安装正在进行'],
+  ['上次安装没有完成', '上次安装没有完成'],
+  ['无法确认安装状态', '无法确认安装状态'],
+  ['发行锁损坏且无安装标记', null, true],
+  ['应用正在关闭', null],
+] as const)('失败页在%s时不探测或更新 Runtime', async (error, blocked, blockedAtStartup) => {
+  process.env[RUNTIME_MODE_ENV] = 'managed'
+  vi.resetModules()
+  ipcHandlers.clear()
+  const { InitializationService } = await import('./initializationService')
+  const runtime = vi
+    .spyOn(InitializationService.prototype, 'getRuntimeService')
+    .mockImplementation(() => {
+      throw new Error('被拦截时不能触碰安装目录里的 Runtime')
+    })
+  try {
+    const handlers = await import('../ipc/initializationHandlers')
+    const window = new BrowserWindow()
+    handlers.registerInitializationHandlers(window)
+    if (blockedAtStartup) {
+      installGuard.check.mockResolvedValueOnce(error)
+      const startup = await handlers.startDesktopStartup({
+        version: '5.10.0',
+        initializedVersion: '5.9.0',
+        autoUpdate: false,
+      })
+      expect(startup).toMatchObject({ success: false, error })
+    }
+    const checked = Promise.withResolvers<string | null>()
+    installGuard.check.mockReturnValue(checked.promise)
+    const check = ipcHandlers.get('check-runtime-binary-update')?.()
+    const update = ipcHandlers.get('update-runtime-binary')?.({ sender: window.webContents })
+    if (blocked === null && !blockedAtStartup) await handlers.stopDesktopStartup(true)
+    checked.resolve(blocked)
+    expect(await check).toEqual({ status: 'skipped' })
+    expect(await update).toEqual({ status: 'failed', error })
+    expect(runtime).not.toHaveBeenCalled()
+  } finally {
+    runtime.mockRestore()
+    vi.resetModules()
+    ipcHandlers.clear()
+  }
 })
 
 it('Runtime 故障修复沿用独立更新入口，不先调用后端材料准备', async () => {

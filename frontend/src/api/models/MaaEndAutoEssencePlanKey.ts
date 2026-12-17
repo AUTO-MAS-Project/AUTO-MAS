@@ -20,4 +20,3 @@ export type MaaEndAutoEssencePlanKey = {
      */
     AutoEssenceTargetWeapons?: Array<string>;
 };
-

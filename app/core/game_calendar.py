@@ -28,16 +28,9 @@ SCRIPT_CALENDAR_GAMES = {
     CLASS_BOOK[script]: game
     for script, game in {
         "MaaEnd": "endfield",
-        "SRC": "starrail",
-        "HSR": "starrail",
-        "BetterGI": "genshin",
-        "ZzzOd": "zenless",
-        "Okww": "wutheringwaves",
         "OkNte": "nte",
-        "M9A": "reverse1999",
-        "BAAH": "bluearchive",
-        "MSS": "stellasora",
     }.items()
+    if script in CLASS_BOOK
 }
 BAAH_CALENDAR_SERVERS = {"CN": "cn", "JP": "jp", "Globle": "global"}
 
@@ -265,7 +258,13 @@ class _GameCalendar:
             if game is None:
                 continue
             for user in script_users(script).values():
-                if not user.Info.Status:
+                # 即将移除：非插件化的存量账号仍使用 Info.Status。
+                enabled = (
+                    user.info.enabled
+                    if "info" in type(user).model_fields
+                    else user.Info.Status
+                )
+                if not enabled:
                     continue
                 source, label = _tool_game_calendar.CALENDAR_GAMES[game]
                 if game == "bluearchive":
