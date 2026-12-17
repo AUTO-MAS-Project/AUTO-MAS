@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
 import { parse } from 'smol-toml'
 import { normalizeAppVersion, readUpgradeRelease } from './appUpdateService'
 import { readDrain, taskCounts } from './upgradePreparation'
+import { currentUpdateOwner } from './updateStaging'
 import type { AppUpdateSettings, UpgradeConfirmation, UpgradeReview } from './appUpdateTypes'
 import type { PluginPreviewService } from './pluginPreviewService'
 import { UpgradePreview } from './upgradePreview'
@@ -42,6 +42,7 @@ export class FullUpgrade {
   private session?: {
     materials: UpgradePreview
     settings: AppUpdateSettings['settings']
+    owner: Awaited<ReturnType<typeof currentUpdateOwner>>
     directory: string
     review?: UpgradeReview
   }
@@ -69,6 +70,8 @@ export class FullUpgrade {
   async open(version: string, settings: AppUpdateSettings['settings'], signal: AbortSignal) {
     const appVersion = normalizeAppVersion(version)
     const originAppVersion = this.origin(appVersion)
+    const owner = await currentUpdateOwner()
+    signal.throwIfAborted()
     const { identity, host } = await readUpgradeRelease(appVersion, settings, signal)
     const core = parse(host.core ?? '').project as { name?: string; version?: string } | undefined
     if (
@@ -89,7 +92,7 @@ export class FullUpgrade {
     const directory = await mkdtemp(join(tmpdir(), 'auto-mas-catalog-'))
     const manifest = join(directory, 'version-plugins.json')
     const materials = new UpgradePreview(target, manifest)
-    this.session = { materials, settings, directory }
+    this.session = { materials, settings, owner, directory }
     await writeFile(manifest, host.catalog)
     signal.throwIfAborted()
     const preview = await this.preview.openUpgrade(
@@ -167,7 +170,10 @@ export class FullUpgrade {
     const {
       materials: { target },
       settings,
+      owner,
     } = session
+    if (this.origin(target.appVersion) !== target.originAppVersion)
+      throw new Error('当前应用版本已变化，请重新预检')
     const base = this.backendUrl()
     session.review = undefined
     return {
@@ -175,21 +181,13 @@ export class FullUpgrade {
       settings,
       base,
       proof,
+      owner,
       backend: this.backend(),
       review,
       decision: {
         confirmedAt: new Date().toISOString(),
         confirmedUninstalls: proof.uninstalls,
         inFlightTaskPolicy: input.policy,
-      },
-      checkBackend: async (signal: AbortSignal) => {
-        const tasks = await readTasks(base, signal)
-        if (
-          this.origin(target.appVersion) !== target.originAppVersion ||
-          tasks.instanceId !== review.tasks.instanceId ||
-          (input.policy === 'stop' && !isDeepStrictEqual(tasks, review.tasks))
-        )
-          throw new Error('当前应用、后端或在途任务已变化，请重新预检')
       },
     }
   }

@@ -86,6 +86,6 @@ export interface AppUpdateSnapshot {
   conflictPreview?: OnlinePluginPreview
 }
 export interface AppUpdateEvent {
-  type: 'preview' | 'progress' | 'completed' | 'failed' | 'cancelled'
+  type: 'preview' | 'progress' | 'completed' | 'failed' | 'cancelled' | 'backend-repair'
   snapshot: AppUpdateSnapshot
 }

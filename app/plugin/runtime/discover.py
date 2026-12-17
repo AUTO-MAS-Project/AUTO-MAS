@@ -325,6 +325,8 @@ async def refresh(
                                 **info,
                                 "code_drift": PluginCodeDrift.NORMAL,
                                 "enabled": draft.info.enabled,
+                                # 系统自动登记的停用记录不代表用户的停用意图。
+                                "auto_registered": not draft.info.enabled,
                             }
                         },
                     )

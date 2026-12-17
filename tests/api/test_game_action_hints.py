@@ -5,18 +5,23 @@ from typing import Annotated
 import pytest
 from pydantic import Field
 
-from app.api.games import GameGetIn, get_games
+from app.api.games import GameGetIn, game_types, get_games
 from app.config import ConfigCollection, UiVisibility, config_manager, ui
-from app.core import Config
+from app.core import Config, Plugin
 from app.core.game_manager import _GameManager
-from app.models.emulator import DeviceStatus
+from app.models.config.managed_emulator import (
+    ManagedEmulatorDevice,
+    ManagedEmulatorEntry,
+)
+from app.models.config.plugin import PluginRecord
+from app.plugin.base.game import GameAdapterPlugin, GameTypeDecl
+from app.plugin.calls import CallGate
+from app.plugin.frontend import MountedFrontend
+from tests.support.emulator import ProbeControl
 
-control_module = pytest.importorskip("ldplayer_adapter.control")
-from ldplayer_adapter.config import LDPlayerDevice, LDPlayerGame  # noqa: E402
 
-
-class HiddenGuardGame(LDPlayerGame):
-    class Info(LDPlayerGame.Info):
+class HiddenGuardGame(ManagedEmulatorEntry):
+    class Info(ManagedEmulatorEntry.Info):
         config_guard: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
             default=False, description="此配置不提供自动守卫"
         )
@@ -29,8 +34,43 @@ def fields(hints):
 
 
 @pytest.mark.asyncio
+async def test_game_type_exposes_only_new_target_info(isolated_app_paths, monkeypatch):
+    """新建模板取自插件冷态配置，使用与编辑相同的显隐、默认值和字段约束。"""
+
+    async def search():
+        raise AssertionError("查询模板不应发起设备发现")
+
+    class Adapter(GameAdapterPlugin):
+        game_type_key = "probe"
+        decl = GameTypeDecl(
+            HiddenGuardGame, ManagedEmulatorDevice, ProbeControl, search
+        )
+
+    record = PluginRecord.build(info={"plugin_name": "other_name"})
+    await record.activate()
+    record._plugin_cls = Adapter
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    monkeypatch.setattr(Plugin, "game_types", {record.uid: Adapter.decl})
+    monkeypatch.setattr(
+        Config, "plugin_registry", ConfigCollection.build([PluginRecord])
+    )
+
+    (item,) = (await game_types()).data
+    assert (item.type, item.pluginName) == ("probe", "other_name")
+    assert item.defaults["max_wait_time"] == 300
+    assert item.defaults["path"] is None
+    assert not {"config_guard", "baselines", "boss_key", "type"} & item.defaults.keys()
+    assert item.hints == HiddenGuardGame()._get_ui_hints()["info"]
+    hints = {hint["field"]: hint for hint in item.hints}
+    assert hints["path"]["path_kind"] == "file"
+    assert hints["path"]["span"] == 24
+    assert hints["max_wait_time"]["min"] == 1
+    assert not {"config_guard", "baselines", "boss_key", "type"} & hints.keys()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "game_class, guarded", [(LDPlayerGame, True), (HiddenGuardGame, False)]
+    "game_class, guarded", [(ManagedEmulatorEntry, True), (HiddenGuardGame, False)]
 )
 async def test_capture_hint_follows_config_visibility(
     isolated_app_paths, tmp_path, monkeypatch, game_class, guarded
@@ -38,7 +78,7 @@ async def test_capture_hint_follows_config_visibility(
     games = ConfigCollection.build([game_class])
     monkeypatch.setitem(config_manager._collections, "games", games)
     monkeypatch.setattr(Config, "GameConfig", games)
-    executable = tmp_path / "ldconsole.exe"
+    executable = tmp_path / "probe.exe"
     executable.touch()
     await games.activate()
     game_uid = games.add(
@@ -47,43 +87,16 @@ async def test_capture_hint_follows_config_visibility(
     )
     await games.commit()
     game = games[game_uid]
-    device = game.devices.add(LDPlayerDevice, payload={"info": {"index": "0"}})
+    device = game.devices.add(ManagedEmulatorDevice, payload={"info": {"index": "0"}})
     await game.devices.commit()
     game.info.baselines = {str(device): {"resolution_width": 1280}}
     await game.commit()
-    _GameManager.create_control(config=game, control_class=control_module.Control)
+    _GameManager.create_control(config=game, control_class=ProbeControl)
     snapshot = (await get_games(GameGetIn(gameId=game_uid))).model_dump()["data"][
         str(game_uid)
     ]
     assert ("capture" in fields(snapshot["ui"]["hints"])) is guarded
     assert "settings" in fields(snapshot["devices"]["data"][str(device)]["ui"]["hints"])
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("package", ["general_emulator_adapter", "mod_avd_adapter"])
-async def test_plugin_config_keeps_unsupported_actions_hidden(
-    isolated_app_paths, monkeypatch, package
-):
-    adapter = pytest.importorskip(package).PLUGIN()
-    games = ConfigCollection.build([adapter.game_class])
-    monkeypatch.setattr(Config, "GameConfig", games)
-    await games.activate()
-    uid = games.add(adapter.game_class)
-    await games.commit()
-    game = games[uid]
-    device_uid = game.devices.add(adapter.device_class)
-    await game.devices.commit()
-    game.devices[device_uid].info.status = DeviceStatus.ONLINE
-    await game.devices[device_uid].commit()
-    _GameManager.create_control(config=game, control_class=adapter.control_class)
-    snapshot = (await get_games(GameGetIn(gameId=uid))).model_dump()["data"][str(uid)]
-    actions = fields(snapshot["devices"]["data"][str(device_uid)]["ui"]["hints"])
-    if package == "general_emulator_adapter":
-        assert "settings" not in actions
-        assert "capture" not in fields(snapshot["ui"]["hints"])
-    else:
-        assert not actions.intersection({"minimize", "maximize", "open_store"})
-        assert "settings" in actions
 
 
 @pytest.mark.asyncio
@@ -101,7 +114,7 @@ async def test_device_extension_uses_config_snapshot_and_readonly_hints(
     from app.config import ConfigGroup, DualKeyCollection, UiVisibility, collection, ui
     from app.config.fields.hints import UI_MASKED_VALUE
 
-    class InformationDevice(LDPlayerDevice):
+    class InformationDevice(ManagedEmulatorDevice):
         class Details(ConfigGroup):
             renderer: str = Field(default="vulkan", description="渲染器")
             secret: Annotated[str, ui(visibility=UiVisibility.MASKED)] = Field(
@@ -115,7 +128,7 @@ async def test_device_extension_uses_config_snapshot_and_readonly_hints(
             default_factory=Details
         )
 
-    class InformationGame(LDPlayerGame):
+    class InformationGame(ManagedEmulatorEntry):
         devices: DualKeyCollection[InformationDevice] = collection(  # pyright: ignore[reportIncompatibleVariableOverride]
             InformationDevice, collection_type=DualKeyCollection
         )
@@ -123,14 +136,14 @@ async def test_device_extension_uses_config_snapshot_and_readonly_hints(
     games = ConfigCollection.build([InformationGame])
     monkeypatch.setattr(Config, "GameConfig", games)
     await games.activate()
-    executable = tmp_path / "ldconsole.exe"
+    executable = tmp_path / "probe.exe"
     executable.touch()
     uid = games.add(InformationGame, payload={"info": {"path": str(executable)}})
     await games.commit()
     game = games[uid]
     device_uid = game.devices.add(InformationDevice)
     await game.devices.commit()
-    _GameManager.create_control(config=game, control_class=control_module.Control)
+    _GameManager.create_control(config=game, control_class=ProbeControl)
     app = FastAPI()
     app.include_router(router)
     async with AsyncClient(
@@ -170,3 +183,57 @@ async def test_device_extension_uses_config_snapshot_and_readonly_hints(
             json={"gameId": str(uid), "data": {"ui": {"in_use": True}}},
         )
         assert rejected.json()["code"] == 409
+
+
+@pytest.mark.asyncio
+async def test_game_panel_binding_is_limited_to_live_game(
+    isolated_app_paths, tmp_path, monkeypatch
+):
+    import json
+
+    async def search():
+        return []
+
+    games = ConfigCollection.build([HiddenGuardGame])
+    monkeypatch.setattr(Config, "GameConfig", games)
+    await games.activate()
+    uid = games.add(HiddenGuardGame)
+    await games.commit()
+    game = games[uid]
+    record = PluginRecord.build(info={"plugin_name": "test_game"})
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    (ui / "panel.js").write_text("void 0")
+    (ui / "manifest.json").write_text(
+        json.dumps(
+            {
+                "manifestVersion": 1,
+                "pages": {"details": {"web": {"entry": "panel.js", "panelApi": 2}}},
+                "bindings": [{"surface": "game", "page": "details"}],
+            }
+        )
+    )
+    frontend = MountedFrontend.load(
+        tmp_path, "test_game", None, None, CallGate(), game=True
+    )
+    other = MountedFrontend.load(tmp_path, "test_game", None, None, CallGate())
+    assert frontend is not None and frontend.bindings[0].surface == "game"
+    assert other is not None and not other.bindings and other.diagnostics
+    monkeypatch.setattr(Config, "plugin_registry", {record.uid: record})
+    monkeypatch.setattr(
+        Plugin,
+        "game_types",
+        {
+            record.uid: GameTypeDecl(
+                HiddenGuardGame, ManagedEmulatorDevice, ProbeControl, search
+            )
+        },
+    )
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    monkeypatch.setattr(Plugin, "mounted_frontend", lambda _: frontend)
+    assert [
+        (name, binding.page) for name, _, binding in Plugin.frontend_bindings(game)
+    ] == [("test_game", "details")]
+    assert not list(Plugin.frontend_bindings(game.model_copy()))
+    assert not list(Plugin.frontend_bindings(ManagedEmulatorDevice()))
+    assert game.compute_tag() is None

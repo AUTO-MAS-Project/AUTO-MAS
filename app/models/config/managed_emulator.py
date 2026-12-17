@@ -79,22 +79,25 @@ class ManagedEmulatorEntry(EmulatorEntry):
         return hints
 
     class Info(EmulatorEntry.Info):
-        stable_mode: bool = Field(
+        stable_mode: Annotated[bool, ui(span=8)] = Field(
             default=False, description="启动前确保适合自动化的稳定设置，关闭不还原"
         )
-        config_guard: bool = Field(
+        config_guard: Annotated[bool, ui(span=8)] = Field(
             default=False, description="启动前与关闭后确保已保存的用户设置"
         )
         baselines: Annotated[
             dict[str, dict[str, int]], ui(visibility=UiVisibility.HIDE)
         ] = Field(default_factory=dict, description="各实例由用户明确保存的设置基准")
-        force_kill_before_launch: bool = Field(
+        force_kill_before_launch: Annotated[bool, ui(span=12)] = Field(
             default=False, description="启动前清理残留进程"
         )
-        force_kill_on_close: bool = Field(
+        force_kill_on_close: Annotated[bool, ui(span=12)] = Field(
             default=False, description="关闭时清理残留进程"
         )
-        boss_key: list[str] = Field(default_factory=list, description="老板键快捷键")
+        # 仅保留历史配置，当前受控模拟器没有消费这一设置。
+        boss_key: Annotated[list[str], ui(visibility=UiVisibility.HIDE)] = Field(
+            default_factory=list, description="老板键快捷键"
+        )
 
     info: Info = Field(default_factory=Info)  # pyright: ignore[reportIncompatibleVariableOverride]
     devices: DualKeyCollection[ManagedEmulatorDevice] = collection(  # type: ignore[assignment]

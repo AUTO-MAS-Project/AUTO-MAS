@@ -23,13 +23,17 @@ if TYPE_CHECKING:
 
 logger = get_logger("国际化资源")
 
-type AppLocale = Literal["zh-CN", "en-US", "ja-JP"]
+type AppLocale = Literal["zh-CN", "zh-TW", "en-US", "ja-JP", "de-DE", "sv-SE"]
 
 LOCALE_FILES: dict[AppLocale, str] = {
     "zh-CN": "zh_CN.json",
+    "zh-TW": "zh_TW.json",
     "en-US": "en.json",
     "ja-JP": "ja.json",
+    "de-DE": "de_DE.json",
+    "sv-SE": "sv_SE.json",
 }
+_OPTIONAL_LOCALES = frozenset({"zh-TW", "de-DE", "sv-SE"})
 _RESERVED_KEYS = frozenset({"__proto__", "prototype", "constructor"})
 
 
@@ -94,6 +98,7 @@ class PluginResourceManager:
         plan_type: str | None,
         gate: CallGate,
         block_pages: set[str],
+        game: bool = False,
     ) -> MountedFrontend | None:
         """从同一已登记包读取本次启用的 UI 快照，由 HTTP 挂载持有到停用。"""
         from app.plugin.frontend import MountedFrontend
@@ -108,6 +113,7 @@ class PluginResourceManager:
             plan_type=plan_type,
             gate=gate,
             block_pages=block_pages,
+            game=game,
         )
 
     def set_plugin_sources(self, sources: dict[str, Path]) -> None:
@@ -150,17 +156,23 @@ class PluginResourceManager:
                 logger.debug(f"语言资源变更通知发送失败：{error}")
         return snapshot
 
-    def _read_snapshot(self, previous: I18nSnapshot | None) -> I18nSnapshot:
-        """读取并合并 core 与已登记插件的语言文件，复用未变化资源并生成带内容修订号的新快照。"""
-        files: list[tuple[AppLocale, str, Path]] = [
-            (locale, "core", self._directory / filename)
-            for locale, filename in LOCALE_FILES.items()
-        ]
-        sources = dict(self._plugin_sources)
+    def _resource_files(
+        self, sources: dict[str, Path]
+    ) -> list[tuple[AppLocale, str, Path]]:
+        """列出实际参与快照的资源；旧目录允许没有新加入的宿主词表。"""
+        files: list[tuple[AppLocale, str, Path]] = []
+        for locale, filename in LOCALE_FILES.items():
+            path = self._directory / filename
+            if locale in _OPTIONAL_LOCALES and not path.exists():
+                continue
+            files.append((locale, "core", path))
         aliases = {
             "zh-CN": ("zh-CN.json", "zh_CN.json"),
+            "zh-TW": ("zh-TW.json", "zh_TW.json"),
             "en-US": ("en-US.json", "en.json"),
             "ja-JP": ("ja-JP.json", "ja.json"),
+            "de-DE": ("de-DE.json", "de_DE.json", "de.json"),
+            "sv-SE": ("sv-SE.json", "sv_SE.json", "sv.json"),
         }
         for name, directory in sorted(sources.items()):
             for locale, names in aliases.items():
@@ -174,19 +186,34 @@ class PluginResourceManager:
                 )
                 if path is not None:
                     files.append((locale, f"plugins.{name}", path))
-        paths = [path for _, _, path in files]
-        stats = [path.stat() for path in paths]
+        return files
+
+    @staticmethod
+    def _resource_signatures(
+        files: list[tuple[AppLocale, str, Path]],
+    ) -> tuple[tuple[str, int, int], ...]:
+        return tuple(
+            (str(path), stat.st_mtime_ns, stat.st_size)
+            for _, _, path in files
+            for stat in (path.stat(),)
+        )
+
+    def _read_snapshot(self, previous: I18nSnapshot | None) -> I18nSnapshot:
+        """读取并合并 core 与已登记插件的语言文件，复用未变化资源并生成带内容修订号的新快照。"""
+        sources = dict(self._plugin_sources)
+        files = self._resource_files(sources)
         source_signatures = tuple(
             (f"{name}:{directory}", 0, 0) for name, directory in sorted(sources.items())
         )
-        signatures = source_signatures + tuple(
-            (str(path), stat.st_mtime_ns, stat.st_size)
-            for path, stat in zip(paths, stats, strict=True)
-        )
+        signatures = source_signatures + self._resource_signatures(files)
         if previous is not None and previous.signatures == signatures:
             return previous
 
-        catalogs: dict[AppLocale, dict[str, JsonValue]] = {}
+        # 即使没有可选宿主词表，也保留该语言的空目录；插件词表可正常合并，
+        # 其余缺失的键由前端按语言回退，不在后端拷贝源词表。
+        catalogs: dict[AppLocale, dict[str, JsonValue]] = {
+            locale: {} for locale in LOCALE_FILES
+        }
         digest = hashlib.sha256()
         digest.update(repr(source_signatures).encode())
         for locale, prefix, path in files:
@@ -196,7 +223,7 @@ class PluginResourceManager:
             digest.update(raw)
             digest.update(b"\0")
             messages = self._parse_catalog(raw, filename=str(path), prefix=prefix)
-            catalog = catalogs.setdefault(locale, {})
+            catalog = catalogs[locale]
             if prefix == "core":
                 catalog.update(messages)
             else:
@@ -205,15 +232,11 @@ class PluginResourceManager:
                 plugins.update(messages["plugins"])
 
         # 编辑期间跨文件读取不能形成看似有效的混合快照，下次请求可以重试。
-        final_stats = [path.stat() for path in paths]
         if (
-            signatures
+            sources != self._plugin_sources
+            or signatures
             != source_signatures
-            + tuple(
-                (str(path), stat.st_mtime_ns, stat.st_size)
-                for path, stat in zip(paths, final_stats, strict=True)
-            )
-            or sources != self._plugin_sources
+            + self._resource_signatures(self._resource_files(sources))
         ):
             raise ValueError("语言资源正在更新，请重试")
         return I18nSnapshot(

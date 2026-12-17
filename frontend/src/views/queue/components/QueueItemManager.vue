@@ -27,6 +27,9 @@
         <div class="header-cell drag-cell"></div>
         <div class="header-cell index-cell">{{ t('core.queue.item.colIndex') }}</div>
         <div class="header-cell script-cell">{{ t('core.queue.item.colScript') }}</div>
+        <div class="header-cell session-cell">
+          {{ t('bootstrap.desktopSession.executionSession') }}
+        </div>
         <div class="header-cell accounts-cell">{{ t('core.queue.accounts.column') }}</div>
         <div class="header-cell days-cell">
           {{ t('core.queue.item.colDays') }}
@@ -50,6 +53,14 @@
             :disabled="looksDisabled || savingScope"
             allow-clear
             @change="(value: unknown) => updateQueueItemScript(record, value)"
+          />
+        </div>
+        <div class="row-cell session-cell">
+          <ExecutionSessionSelect
+            scope="queue_item"
+            :value="record.session"
+            :disabled="looksDisabled || loading"
+            @change="value => updateSession(record, value)"
           />
         </div>
         <div class="row-cell accounts-cell">
@@ -102,6 +113,7 @@
 </template>
 
 <script setup lang="ts">
+import ExecutionSessionSelect from '@/components/ExecutionSessionSelect.vue'
 import DragHandle from '@/components/DragHandle.vue'
 import QueueDeleteButton from './QueueDeleteButton.vue'
 import QueueAccountPicker from './QueueAccountPicker.vue'
@@ -255,6 +267,37 @@ const loadOptions = async () => {
 }
 
 // 更新队列项脚本
+const updateSession = async (record: QueueItemRow, session: string) => {
+  if (readOnly.value) return
+  try {
+    loading.value = true
+
+    const response = await queueApi.updateItem({
+      queueId: props.queueId,
+      queueItemId: record.id,
+      data: {
+        Info: { ExecutionSession: session },
+      },
+    })
+
+    if (response.code === 200) {
+      emit('refresh')
+    } else {
+      message.error(
+        t('core.queue.toast.updateScriptFailed', {
+          error: response.message || t('core.queue.toast.unknownError'),
+        })
+      )
+    }
+  } catch (error: any) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`更新脚本失败: ${errorMsg}`)
+    message.error(t('core.queue.toast.updateScriptFailed', { error: errorMsg }))
+  } finally {
+    loading.value = false
+  }
+}
+
 const updateQueueItemScript = async (record: QueueItemRow, value: unknown) => {
   const saved = await changeScript(record, typeof value === 'string' ? value : null)
   if (saved === false)
@@ -380,6 +423,11 @@ onMounted(() => {
   margin-right: 6px !important;
 }
 
+.session-cell {
+  flex: 1 1 154px;
+  min-width: 124px;
+}
+
 /* 拖拽表格业务列样式 */
 .script-cell {
   flex: 3 1 320px;
@@ -394,6 +442,7 @@ onMounted(() => {
 
 /* 响应式设计：窄屏行转为纵向排列，flex-basis 会变成高度基准，改为按内容撑开 */
 @media (max-width: 768px) {
+  .row-cell.session-cell,
   .row-cell.script-cell,
   .row-cell.days-cell {
     flex: 0 0 auto;

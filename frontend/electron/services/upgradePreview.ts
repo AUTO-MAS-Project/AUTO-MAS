@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, realpath } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { compareVersions } from './updateVersion'
-import * as solver from './runtime/solverInputPreview'
+import { createPreviewDirectory } from './runtime/solverInputPreview'
+import { candidateBaseline, checked, environmentDigest } from './startupCandidate'
+import { commitPattern } from './startupOperation'
 import {
   type RuntimeClient,
   type RuntimeRunResult,
@@ -31,50 +33,22 @@ type Release = Pick<
   archiveSha256: string
 }
 
-// 整包升级只使用宿主提供的操作锁。
-export function hasOperationLease(client: RuntimeClient): client is RuntimeClient & {
-  withOperationLease(work: (assertHeld: () => void) => Promise<void>): Promise<void>
-} {
-  return 'withOperationLease' in client && typeof client.withOperationLease === 'function'
-}
-
-async function upgradeBaseline(
-  client: RuntimeClient,
-  origin: string,
-  config: RuntimeLaunchConfig,
-  signal: AbortSignal
-) {
+async function upgradeBaseline(client: RuntimeClient, origin: string, signal: AbortSignal) {
   signal.throwIfAborted()
-  if (!('readHotUpdateBaseline' in solver) || typeof solver.readHotUpdateBaseline !== 'function')
-    throw new Error('当前应用缺少整包升级交接能力，请使用配套安装包')
-  const current = await client.run(['workspace', 'check'])
-  const { commit, version, healthy } = current.result.details
+  const { commit, version, healthy } = checked(
+    await client.run(['workspace', 'check']),
+    'workspace.check'
+  )
   if (
-    !current.success ||
     !healthy ||
     typeof version !== 'string' ||
     compareVersions(version, origin) !== 0 ||
     typeof commit !== 'string' ||
-    !/^[a-f0-9]{40}$/.test(commit)
+    !commitPattern.test(commit)
   )
     throw new Error('当前后端与已安装版本不一致，请先完成启动修复')
   signal.throwIfAborted()
-  const digest = await client.baselineDigest()
-  const { environmentDigest } = digest.result.details
-  if (
-    !digest.success ||
-    typeof environmentDigest !== 'string' ||
-    !/^sha256:[a-f0-9]{64}$/.test(environmentDigest)
-  )
-    throw new Error('无法核实当前运行环境，请重新预检')
-  const {
-    installedPluginsDigest,
-    sdkVersion,
-  }: { installedPluginsDigest: string; sdkVersion: string } = await solver.readHotUpdateBaseline(
-    resolveSolverPython(config),
-    signal
-  )
-  return { sourceCommit: commit, environmentDigest, installedPluginsDigest, sdkVersion }
+  return { sourceCommit: commit, environmentDigest: await environmentDigest(client) }
 }
 
 /** 求解后和安装前都要刷新选中版本的撤包状态。 */
@@ -111,12 +85,16 @@ function checkReceipt(
   plugins: readonly ConflictPlugin[],
   uninstalls: readonly string[]
 ) {
-  if (run.protocolErrors.length) throw new Error(run.result.message)
-  const { lockSha256, lockSizeBytes, uvVersion, wheels } = run.result.details
+  const { lockSha256, lockSizeBytes, uvVersion, wheels, lockPath, outcome } = checked(
+    run,
+    'candidate.solve',
+    operationId
+  )
   // 帧编号标识进程会话，只有 details 中的操作号标识求解目录。
   if (
     run.hello.operationId !== run.result.operationId ||
-    run.result.details.operationId !== operationId ||
+    outcome !== 'solved' ||
+    lockPath !== 'runtime-state/operations/' + operationId + '/native.uv.lock' ||
     typeof lockSha256 !== 'string' ||
     !/^[0-9a-f]{64}$/.test(lockSha256) ||
     !Array.isArray(wheels)
@@ -148,7 +126,7 @@ function checkReceipt(
 /** 整包预检拥有候选源码和原生锁，写入正式记录后交由操作清理。 */
 export class UpgradePreview {
   readonly metadata: ReleaseMetadata = { excludedVersions: Object.create(null) }
-  private source?: { writer: RuntimeClient; remove: () => Promise<void> }
+  private source?: { writer: RuntimeClient; remove: () => Promise<void>; staged?: boolean }
   proof?: {
     config: RuntimeLaunchConfig
     baseline: RuntimeSolverInput['baseline']
@@ -167,15 +145,15 @@ export class UpgradePreview {
   ) {}
 
   get identity() {
-    return { targetSourceCommit: this.target.targetSourceCommit, platform: 'win32-x64' }
+    return {
+      targetSourceCommit: this.target.targetSourceCommit,
+      platform: 'win32-x64',
+      sourceChannel: 'release',
+    }
   }
 
   get catalogTarget() {
     return { ...this.target, manifest: this.manifest }
-  }
-
-  supports(client: RuntimeClient, capabilities: readonly string[]) {
-    return hasOperationLease(client) && capabilities.includes('operation.coordinator.v1')
   }
 
   /** 先撤销旧确认。停写未确认时保留目录和写入方，禁止复用或删除。 */
@@ -202,32 +180,36 @@ export class UpgradePreview {
       const parent = join(root, 'runtime', 'candidates')
       await mkdir(parent, { recursive: true })
       if (relative(parent, await realpath(parent))) throw new Error('候选目录指向其他位置')
-      const remove = await solver.createPreviewDirectory(join(parent, operationId))
+      const remove = await createPreviewDirectory(join(parent, operationId))
       this.source = { writer: client, remove }
     }
     signal.throwIfAborted()
-    const stage = await client.run([
-      'workspace',
-      'stage',
-      '--version',
-      target.appVersion,
-      '--release-commit',
-      target.targetSourceCommit,
-      '--operation-id',
-      operationId,
-    ])
-    signal.throwIfAborted()
-    const details = stage.result.details
-    if (
-      !stage.success ||
-      stage.protocolErrors.length ||
-      stage.hello.operationId !== operationId ||
-      stage.result.operationId !== operationId ||
-      details.commit !== target.targetSourceCommit ||
-      details.version !== target.appVersion ||
-      details.stagedSourceDir !== stagedSourceDir
-    )
-      throw new Error('无法核验固定提交的候选源码，请检查配套 Runtime 和发行版本')
+    // Runtime 拒绝重复发布同号 repo。重算沿用已核对的固定提交，准备候选时仍会重验源码。
+    if (!this.source.staged) {
+      const stage = await client.run([
+        'workspace',
+        'stage',
+        '--version',
+        target.appVersion,
+        '--release-commit',
+        target.targetSourceCommit,
+        '--operation-id',
+        operationId,
+      ])
+      signal.throwIfAborted()
+      const details = checked(stage, 'workspace.stage')
+      if (
+        stage.hello.operationId !== stage.result.operationId ||
+        details.commit !== target.targetSourceCommit ||
+        details.version !== target.appVersion ||
+        details.staged !== true
+      )
+        throw new Error('无法核验固定提交的候选源码，请检查配套 Runtime 和发行版本')
+      this.source.staged = true
+    }
+    const directory = join(await realpath(client.appRoot), stagedSourceDir)
+    if (!(await lstat(directory)).isDirectory() || relative(directory, await realpath(directory)))
+      throw new Error('候选源码目录已变化，请重新预检')
     return stagedSourceDir
   }
 
@@ -245,24 +227,19 @@ export class UpgradePreview {
       actual.appVersion !== target.appVersion ||
       actual.sdkVersion !== target.sdkVersion ||
       actual.platform !== this.identity.platform ||
+      actual.sourceChannel !== this.identity.sourceChannel ||
       actual.pythonVersion !== target.pythonVersion ||
       actual.targetSourceCommit !== target.targetSourceCommit
     )
       throw new Error('求解输入与目标发行版本不一致')
     const origin = target.originAppVersion
-    const environment = await upgradeBaseline(client, origin, config, signal)
-    if (environment.sdkVersion !== preview.baselineSdkVersion)
-      throw new Error('已安装 SDK 版本发生变化，请重新预检')
+    const environment = await upgradeBaseline(client, origin, signal)
     const { excludedVersions } = metadata
-    const revocations = Object.keys(excludedVersions)
-      .sort()
-      .map(k => [k, excludedVersions[k]])
-    const baseline = {
-      ...options.baseline,
-      ...environment,
-      revocationSnapshotDigest:
-        'sha256:' + createHash('sha256').update(JSON.stringify(revocations)).digest('hex'),
-    }
+    const baseline = candidateBaseline(
+      { ...options.baseline, ...environment },
+      preview.plugins,
+      excludedVersions
+    )
     const stagedSourceDir =
       preview.readyToSolve && !preview.uninstallConflicts.length
         ? await this.stage(client, operationId, signal)
@@ -293,9 +270,7 @@ export class UpgradePreview {
               const failure = await checkSelectedVersions(config, latest, selected, control)
               if (failure) throw new Error(failure.message)
             }
-            if (
-              !isDeepStrictEqual(await upgradeBaseline(check, origin, config, control), environment)
-            )
+            if (!isDeepStrictEqual(await upgradeBaseline(check, origin, control), environment))
               throw new Error('当前运行环境已变化，请重新预检')
             const [current, lock, solver] = await Promise.all([
               readInput(control),

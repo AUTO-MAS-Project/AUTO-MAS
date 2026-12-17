@@ -39,6 +39,8 @@ export interface CoreUpgradePrecheckOut extends OutBase {
 
 export class DownloadWriterUnconfirmed extends Error {}
 
+const REFERENCE_REQUEST_TIMEOUT_MS = 30_000
+
 export async function backendRequest<T>(
   baseUrl: string,
   endpoint: string,
@@ -78,11 +80,21 @@ export async function downloadAndCopy(
   try {
     while (!accepted) {
       options.signal?.throwIfAborted()
+      // 先等独立的申请截止，避免用户取消让释放抢在同一引用的申请之前。
+      const deadline = AbortSignal.timeout(REFERENCE_REQUEST_TIMEOUT_MS)
       accepted =
         (
-          await backendRequest<DownloadAcquireOut>(baseUrl, '/api/download/request', {
-            owner,
-            request,
+          await backendRequest<DownloadAcquireOut>(
+            baseUrl,
+            '/api/download/request',
+            { owner, request },
+            deadline
+          ).catch(error => {
+            if (deadline.aborted)
+              throw new DownloadWriterUnconfirmed('无法确认下载引用申请，已保留下载现场', {
+                cause: error,
+              })
+            throw error
           })
         ).accepted === true
       if (!accepted) await pause()
@@ -106,10 +118,12 @@ export async function downloadAndCopy(
     }
   } finally {
     // 申请响应丢失也可能已计数；幂等释放 owner 可以同时覆盖该边界。
-    await backendRequest<OutBase>(baseUrl, '/api/download/release', {
-      owner,
-      url: request.url,
-    }).catch(error => {
+    await backendRequest<OutBase>(
+      baseUrl,
+      '/api/download/release',
+      { owner, url: request.url },
+      AbortSignal.timeout(REFERENCE_REQUEST_TIMEOUT_MS)
+    ).catch(error => {
       // 释放响应丢失时无法确认引用及写入者已收敛，不能把普通网络错误当作可安全重启下载。
       throw error instanceof DownloadWriterUnconfirmed
         ? error

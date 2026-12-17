@@ -2,18 +2,21 @@ import type { ElectronAPI, InstallStageResult } from '../src/types/electron'
 import { expect, test } from './fixtures'
 
 type InitializationProgress = Parameters<ElectronAPI['onInitializationProgress']>[0]
+type UpdateListener = Parameters<ElectronAPI['onAppUpdate']>[0]
 
 declare global {
   interface Window {
     initializationStartupProbe: {
       progress: InitializationProgress
       finish: (result: InstallStageResult) => void
+      failUpgrade: () => void
+      repairRestarts: () => number
     }
   }
 }
 
 test.describe('@init main-process startup status', () => {
-  for (const outcome of ['success', 'failure'] as const) {
+  for (const outcome of ['success', 'failure', 'upgrade-repair'] as const) {
     test(`shows starting while the backend is pending, then handles ${outcome}`, async ({
       app,
       page,
@@ -25,8 +28,11 @@ test.describe('@init main-process startup status', () => {
         })
         let progressListener: InitializationProgress | undefined
         let ready = false
+        let repair: InstallStageResult | undefined
+        let repairStarts = 0
+        const updateListeners = new Set<UpdateListener>()
         let finish!: (result: InstallStageResult) => void
-        const startup = new Promise<InstallStageResult>(resolve => {
+        let startup = new Promise<InstallStageResult>(resolve => {
           finish = result => {
             ready = result.success
             resolve(result)
@@ -35,6 +41,32 @@ test.describe('@init main-process startup status', () => {
         window.initializationStartupProbe = {
           progress: value => progressListener?.(value),
           finish: result => finish(result),
+          repairRestarts: () => repairStarts,
+          failUpgrade: () => {
+            ready = false
+            repair = {
+              success: false,
+              failedStage: 'backend',
+              error: '无法确认后端正常退出',
+              code: 'STARTUP_BLOCKED',
+              retryable: false,
+            }
+            startup = Promise.resolve(repair)
+            for (const listener of updateListeners)
+              listener({
+                type: 'backend-repair',
+                snapshot: {
+                  status: 'failed',
+                  version: null,
+                  source: null,
+                  downloaded_size: 0,
+                  file_size: 0,
+                  speed: 0,
+                  file: null,
+                  message: repair.error!,
+                },
+              })
+          },
         }
         let bridge: ElectronAPI | undefined
         Object.defineProperty(window, 'electronAPI', {
@@ -49,17 +81,19 @@ test.describe('@init main-process startup status', () => {
                 runtimeMode: 'managed',
                 flowKind: 'update',
                 fullInitialization: true,
-                state: 'running',
-                progress: [
-                  {
-                    stage: 'dependency',
-                    stageIndex: 6,
-                    totalStages: 7,
-                    progress: 0,
-                    status: 'started',
-                    message: 'Checking startup environment',
-                  },
-                ],
+                state: repair ? 'failed' : 'running',
+                progress: repair
+                  ? []
+                  : [
+                      {
+                        stage: 'dependency',
+                        stageIndex: 6,
+                        totalStages: 7,
+                        progress: 0,
+                        status: 'started',
+                        message: 'Checking startup environment',
+                      },
+                    ],
               }),
               waitDesktopStartup: () => startup,
               onInitializationProgress: callback => {
@@ -68,7 +102,14 @@ test.describe('@init main-process startup status', () => {
               removeInitializationProgressListener: () => {
                 progressListener = undefined
               },
-              backendStart: () => startup,
+              onAppUpdate: callback => {
+                updateListeners.add(callback)
+                return () => void updateListeners.delete(callback)
+              },
+              backendStart: () => {
+                if (repair) repairStarts++
+                return startup
+              },
               backendStatus: async () => ({ isRunning: ready, runtimeSupervised: true }),
               checkRuntimeBinaryUpdate: async () => ({ status: 'skipped' }),
             }
@@ -108,7 +149,7 @@ test.describe('@init main-process startup status', () => {
 
       await page.evaluate(outcome => {
         window.initializationStartupProbe.finish(
-          outcome === 'success'
+          outcome !== 'failure'
             ? { success: true }
             : {
                 success: false,
@@ -118,8 +159,17 @@ test.describe('@init main-process startup status', () => {
               }
         )
       }, outcome)
-      if (outcome === 'success') {
+      if (outcome !== 'failure') {
         await expect(page).toHaveURL(/#\/home$/)
+        if (outcome === 'upgrade-repair') {
+          await page.evaluate(() => window.initializationStartupProbe.failUpgrade())
+          await expect(page).toHaveURL(/#\/initialization$/)
+          await expect(page.getByText('无法确认后端正常退出', { exact: true })).toBeVisible()
+          await expect(page.getByRole('button', { name: /^重\s*试$/ })).toHaveCount(0)
+          expect(
+            await page.evaluate(() => window.initializationStartupProbe.repairRestarts())
+          ).toBe(0)
+        }
       } else {
         await expect(
           page.getByText('Backend startup failed for test', { exact: true })

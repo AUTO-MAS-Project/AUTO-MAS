@@ -26,7 +26,11 @@ import type { PluginPreviewService, UpgradePreviewTarget } from './pluginPreview
 import { getLogger } from './logger'
 import { startInstaller } from './upgradeArtifacts'
 import type { FullUpgrade } from './fullUpgrade'
-import { UpgradePreparation, RecoveryUnconfirmed } from './upgradePreparation'
+import {
+  UpgradePreparation,
+  RecoveryUnconfirmed,
+  BackendRepairRequired,
+} from './upgradePreparation'
 
 type ChangelogData = Record<string, Record<string, string[]>>
 
@@ -467,7 +471,8 @@ export class AppUpdateService {
           this.upgradeFailed(
             appVersion,
             error instanceof Error ? error.message : '升级准备失败',
-            !unconfirmed
+            !unconfirmed,
+            error instanceof BackendRepairRequired
           )
         }
       } finally {
@@ -495,7 +500,12 @@ export class AppUpdateService {
     return Promise.race([confirmed, this.running.then(() => this.snapshot)])
   }
 
-  private upgradeFailed(version: string | null, message: string, retryable: boolean) {
+  private upgradeFailed(
+    version: string | null,
+    message: string,
+    retryable: boolean,
+    backendRepair = false
+  ) {
     const phase = this.snapshot.preparation?.phase
     this.snapshot = {
       ...initial(),
@@ -511,7 +521,7 @@ export class AppUpdateService {
         retryable,
       },
     }
-    this.emit('preview')
+    this.emit(backendRepair ? 'backend-repair' : 'preview')
   }
 
   async recalculate(operationId: string, uninstalls?: readonly string[]) {

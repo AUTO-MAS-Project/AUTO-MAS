@@ -1,0 +1,148 @@
+"""An open read-only preview and the right to keep a session are independent."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.execution_session import ExecutionSessionManager, ExecutionSessionSpec
+from app.execution_session.child_session.provider import ChildSessionProvider
+from app.execution_session.errors import SessionUnavailable
+from app.execution_session.types import (
+    CloseResult,
+    EnvironmentProbeResult,
+    ReadySession,
+)
+
+CHILD = ExecutionSessionSpec(kind="child_session")
+
+
+@asynccontextmanager
+async def _operation():
+    yield
+
+
+def session_manager(*, adopted=False):
+    provider = ChildSessionProvider()
+    provider.probe_environment = lambda: EnvironmentProbeResult(True)
+    provider.ensure_ready = AsyncMock(
+        return_value=ReadySession(CHILD, 7, "sid", 9, adopted)
+    )
+    provider.preview_command = AsyncMock()
+    provider.request_close = AsyncMock(return_value=CloseResult(True))
+    manager = ExecutionSessionManager(policy=lambda: "keep")
+    manager.register(provider)
+    return manager, provider
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ack_lost", [False, True])
+async def test_task_session_switched_manual_remains_manual_after_detach(ack_lost):
+    manager, provider = session_manager()
+    async with await manager.acquire_session_lease(CHILD, preview=True, for_task=True):
+        manager.preview(CHILD, True)
+    provider.ensure_ready.assert_awaited_once()
+    assert provider.ensure_ready.call_args.kwargs["control_mode"] == "mas"
+    assert manager.control_mode(CHILD) == "mas"
+    if ack_lost:
+        # The viewer could already have unlocked input, so retain user applications.
+        provider.preview_command.side_effect = SessionUnavailable("ack_lost")
+        with pytest.raises(SessionUnavailable, match="ack_lost"):
+            await manager.set_control_mode(CHILD, "manual")
+    else:
+        await manager.set_control_mode(CHILD, "manual")
+    assert manager.control_mode(CHILD) == "manual"
+    assert manager._slots[CHILD].origin == "task_created"
+    manager.preview(CHILD, False)
+    await manager.settle_idle()
+    provider.request_close.assert_not_awaited()
+    await manager.shutdown()
+    provider.request_close.assert_awaited_once_with(7, mode="disconnect", force=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adopted", [False, True])
+async def test_explicit_mas_schedules_checked_logoff_even_with_preview(adopted):
+    manager, provider = session_manager(adopted=adopted)
+    async with await manager.acquire_session_lease(CHILD, preview=not adopted):
+        manager.preview(CHILD, True)
+    assert provider.ensure_ready.call_args.kwargs["control_mode"] == (
+        "mas" if adopted else "manual"
+    )
+    assert manager.control_mode(CHILD) == "manual"
+    loop = asyncio.get_running_loop()
+    before = loop.time()
+    await manager.set_control_mode(CHILD, "mas")
+    after = loop.time()
+    provider.preview_command.assert_awaited_once_with("control_mode", controlMode="mas")
+    assert manager._slots[CHILD].origin == ("adopted" if adopted else "manual_opened")
+    assert manager.idle_close_policy(CHILD) == "logoff"
+    timer = manager._slots[CHILD].idle
+    assert timer is not None and before + 20 <= timer.when() <= after + 20
+    provider.request_close.assert_not_awaited()
+    provider.request_close.return_value = CloseResult(
+        False, "close_blocked", ("editor.exe",)
+    )
+    await manager.settle_idle()
+    provider.request_close.assert_awaited_once_with(7, mode="logoff", force=False)
+    assert manager.active
+
+    # A blocked checked idle close does not override the subsequent manual switch.
+    await manager.set_control_mode(CHILD, "manual")
+    provider.request_close.return_value = CloseResult(True)
+    await manager.shutdown()
+    provider.request_close.assert_awaited_with(7, mode="disconnect", force=True)
+
+
+@pytest.mark.asyncio
+async def test_mas_shutdown_uses_current_mode_not_original_adoption():
+    manager, provider = session_manager(adopted=True)
+    async with await manager.acquire_session_lease(CHILD):
+        pass
+    await manager.set_control_mode(CHILD, "mas")
+    await manager.shutdown()
+    provider.request_close.assert_awaited_once_with(7, mode="logoff", force=True)
+
+
+@pytest.mark.asyncio
+async def test_control_route_requires_local_auth_and_current_session(monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.api import desktop_session
+
+    manager, provider = session_manager()
+    async with await manager.acquire_session_lease(CHILD, preview=True) as lease:
+        provider.session = lease.session
+
+    monkeypatch.setattr(desktop_session, "sessions", manager)
+    monkeypatch.setattr(desktop_session, "provider", provider)
+    monkeypatch.setattr(desktop_session, "authenticated", lambda token: token == "test")
+    monkeypatch.setattr(desktop_session.ChangeGate, "session_operation", _operation)
+    app = FastAPI()
+    desktop_session.install_control(app)
+    async with AsyncClient(
+        transport=ASGITransport(app, client=("127.0.0.1", 0)),
+        base_url="http://test",
+    ) as client:
+        url = "/internal/execution-session/control-mode"
+        rejected = await client.post(url, json={"sessionId": 7, "mode": "mas"})
+        assert rejected.status_code == 403
+        headers = {desktop_session.CONTROL_HEADER: "test"}
+        stale = await client.post(
+            url, headers=headers, json={"sessionId": 6, "mode": "mas"}
+        )
+        assert stale.json() == {"code": "session_changed"}
+        provider.preview_command.assert_not_awaited()
+        accepted = await client.post(
+            url, headers=headers, json={"sessionId": 7, "mode": "mas"}
+        )
+        assert accepted.json() == {
+            "sessionId": 7,
+            "controlMode": "mas",
+            "idleClosePolicy": "logoff",
+            "activeTasks": False,
+        }
+        assert "/internal/execution-session/control-mode" not in app.openapi()["paths"]
+    await manager.shutdown()

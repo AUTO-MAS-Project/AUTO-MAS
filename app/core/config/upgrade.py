@@ -26,7 +26,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Literal, get_args
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from packaging.version import Version
+from packaging.version import InvalidVersion, Version
 
 from app.config import (
     ConfigCollection,
@@ -37,8 +37,9 @@ from app.config import (
 )
 from app.config.fields import is_encrypted_model_field, is_reactive_model_field
 from app.config.fields.encrypted import EncryptedValue
-from app.config.fields.hints import migrate_legacy_fields
+from app.config.fields.hints import migrate_legacy_collections, migrate_legacy_fields
 from app.config.types import TzMarker, normalize_path_input
+from app.core.business_readiness import business_stage
 from app.models.config import BAAHConfig, GlobalConfig, ScriptEntry
 from app.models.config.setting import DESKTOP_SESSION_TARGET_LIMIT
 from app.models.config.shared import local_timezone
@@ -59,6 +60,7 @@ from app.plugin.runtime.legacy_game_config import (
 from app.plugin.runtime.legacy_game_config import (
     legacy_users as _users,
 )
+from app.plugin.runtime.registry_read import game_config_owners, registry_infos
 from app.plugin.runtime.version_plugins import bundled_plugins
 from app.plugin.types import PluginCodeDrift, PluginState
 from app.utils import UTC4, get_logger, io, looks_like_dpapi_blob
@@ -68,6 +70,7 @@ from app.utils import io as _utils_io
 from app.utils.common.startup_timing import startup_stage
 
 if TYPE_CHECKING:
+    from app.core.business_readiness import MissingPlugin
     from app.core.config.manager import AppConfig
     from app.models.config import PluginRegistryCollection
 
@@ -116,16 +119,20 @@ async def upgrade_data(
         "v2.1",
         "v2.2",
         "v2.3",
+        "v2.4",
     }:
         raise ValueError(f"不支持的数据版本：{version}，配置文件未迁移")
+    needs_plugin_upgrade = version not in {"v2.3", "v2.4"}
     # 升级前置：先保留原始数据，再准备各版本转换所需的插件类型。
-    if version != "v2.3":
+    if needs_plugin_upgrade:
         # 在任何配置框架或插件化转换前保留完整旧数据，重试沿用首次备份。
         await asyncio.to_thread(
             preserve_pre_upgrade, config.config_path, database_path=config.database_path
         )
     # 插件化升级一次性补齐存量配置所需实现，正常启动不自动补装。
-    required = required_adapter_plugins(config.config_path) if version != "v2.3" else {}
+    required = (
+        required_adapter_plugins(config.config_path) if needs_plugin_upgrade else {}
+    )
     if "hsr_adapter" in required and version == "v2.2":
         await asyncio.to_thread(
             backup_legacy_hsr, config.config_path, config.database_path
@@ -139,7 +146,7 @@ async def upgrade_data(
         await asyncio.to_thread(
             backup_legacy_okww, config.config_path, config.database_path
         )
-    if version != "v2.3" and _utils_environment.install_zzzod_for_development():
+    if needs_plugin_upgrade and _utils_environment.install_zzzod_for_development():
         required.setdefault("zzzod_adapter", "auto-mas-zzzod-adapter")
     for adapter, config_type in (
         ("src", "SrcConfig"),
@@ -158,7 +165,7 @@ async def upgrade_data(
         await asyncio.to_thread(backup_legacy_oknte_documents, config.config_path)
 
     required_games = (
-        required_game_plugins(config.config_path) if version != "v2.3" else {}
+        required_game_plugins(config.config_path) if needs_plugin_upgrade else {}
     )
     required.update(required_games)
     prepare_runtime = prepare_plugins
@@ -179,10 +186,21 @@ async def upgrade_data(
         """装配运行环境并补齐已有配置所需的插件，旧格式转换只在升级阶段执行。"""
         if "zzzod_adapter" in required:
             await asyncio.to_thread(backup_legacy_zzzod_users, config.config_path)
-        if prepare_runtime is not None:
-            await prepare_runtime()
-        await install_adapter_plugins(required)
-        if version != "v2.3":
+        with business_stage("plugin_load"):
+            if prepare_runtime is not None:
+                await prepare_runtime()
+            await install_adapter_plugins(required)
+            if prepare_runtime is not None:
+                from app.core.plugin.required import (
+                    enable_discovered_required_plugins,
+                    ensure_required_plugins,
+                )
+
+                # 本次才登记的必需插件没有用户停用意图，先按接手方式启用。
+                await enable_discovered_required_plugins(config.config_path)
+                # 激活前确认必需插件都已就绪，缺包按插件加载失败，不当作配置损坏。
+                ensure_required_plugins(config.config_path)
+        if needs_plugin_upgrade:
             prepare_plugin_documents(config.config_path)
 
     async def activate_root(node: ConfigEntry | ConfigCollection) -> None:
@@ -193,7 +211,7 @@ async def upgrade_data(
     prepare_plugins = prepare_plugin_upgrade
 
     # v1.7 → v1.11：历史分目录格式，每个版本段在成功后独立提交。
-    if version not in {"v2.0", "v2.1", "v2.2", "v2.3"}:
+    if version not in {"v2.0", "v2.1", "v2.2", "v2.3", "v2.4"}:
         prepared_early = version != "v1.11"
         if prepared_early:
             # 最老的分目录配置升级也会创建专项成员，须先登记插件的冷类型。
@@ -269,7 +287,8 @@ async def upgrade_data(
             if node.activation_state == NodeState.ACTIVE
         }
         # 先保留旧设备及账号路径并转换绑定，再让当前模型转换历史 JSON。
-        await install_adapter_plugins(required_game_plugins(config.config_path))
+        with business_stage("plugin_load"):
+            await install_adapter_plugins(required_game_plugins(config.config_path))
         await migrate_games()
         migration_nodes = config._config_nodes
         if "baah_adapter" in required:
@@ -306,6 +325,9 @@ async def upgrade_data(
         if collection.activation_state == NodeState.INACTIVE:
             await activate_root(collection)
     if prepare_plugins is not None:
+        # 这里的 prepare_plugins 已换成 prepare_plugin_upgrade：插件环境准备、补装与
+        # 必需插件核对都在 plugin_load 内（触发器与下载中心归 business_start）；
+        # 只有之前的 zzzod 旧用户备份出错时归外层 config_migration。
         await prepare_plugins()
     if m9a_managed is None:
         # 整理要读 interface，MFW 解析库随插件装进插件环境，所以排在插件就绪之后、
@@ -315,11 +337,14 @@ async def upgrade_data(
             config.config_path / "scripts.yaml",
             registered_types=config.ScriptConfig.entry_types,
         )
-    if version != "v2.3":
+    if needs_plugin_upgrade:
         await migrate_games()
 
     # v2.3 游戏继承语义升级：独立迁移记录只转换一次，不改变已有数据版本号。
     await asyncio.to_thread(migrate_game_parent_bindings, config.config_path)
+    # v2.3 → v2.4：旧专项与基类同时持久化的 Webhook 必须在账号激活前处理。
+    if version != "v2.4":
+        await asyncio.to_thread(migrate_account_webhooks, config.config_path)
     from app.core.game_manager import GameManager
 
     # 当前配置统一激活与保存；该阶段失败不得提前推进 v2 的任何检查点。
@@ -336,9 +361,10 @@ async def upgrade_data(
             if key == "ScriptConfig":
                 config._script_configs_loaded = True
     with startup_stage("后端/配置/专项初始化与保存"):
-        if version != "v2.3":
+        if needs_plugin_upgrade:
             await migrate_adapter_configs(config)
         await _absorb_legacy_execution_session(config)
+        await migrate_execution_sessions(config)
         await config_manager.flush()
     # v1.11 → v2.0：文档转换、当前类型激活及最终保存全部成功。
     if version == "v1.11":
@@ -363,6 +389,12 @@ async def upgrade_data(
     if version == "v2.2":
         with closing(sqlite3.connect(config.database_path)) as database:
             database.execute("UPDATE version SET v = ?", ("v2.3",))
+            database.commit()
+        version = "v2.3"
+    # v2.3 → v2.4：新集合已通过激活和保存，才提交检查点。
+    if version == "v2.3":
+        with closing(sqlite3.connect(config.database_path)) as database:
+            database.execute("UPDATE version SET v = ?", ("v2.4",))
             database.commit()
 
     if m9a_migration is not None and (m9a_migration.changed or m9a_migration.failure):
@@ -727,6 +759,71 @@ async def upgrade_legacy_data(config: AppConfig) -> None:
     db.close()
 
 
+async def migrate_execution_sessions(config: AppConfig) -> None:
+    """切换到逐项派发时调用。旧调度仍读取队列设置期间不能提前消费迁移。"""
+    from app.models.config import GeneralConfig, QueueItem
+
+    group = config.setting.DesktopSession
+    if group.QueueSessionsMigrated and not group.Targets:
+        return
+    changed: set[str] = set()
+    pending: list[str] = []
+    async with config_manager.transaction():
+        if not group.QueueSessionsMigrated:
+            for queue in config.QueueConfig.values():
+                desktop = queue.Info.ExecutionSession == "desktop"
+                for item in queue.QueueItem.values():
+                    script = config.ScriptConfig.get(item.Info.ScriptId)
+                    target = "child_session" if desktop else "main"
+                    if desktop and isinstance(script, GeneralConfig):
+                        changed.add(script.Info.Name)
+                        target = "main"
+                    await item.update(
+                        QueueItem.model_validate(
+                            {"Info": {"ExecutionSession": target}}
+                        ),
+                        check_visibility=False,
+                    )
+        for uid in group.Targets:
+            entry = config.ScriptConfig.get(uid)
+            if isinstance(entry, GeneralConfig):
+                changed.add(entry.Info.Name)
+            elif isinstance(entry, ScriptEntry):
+                await entry.update(
+                    type(entry).model_validate(
+                        {"execution_session": {"target": "child_session"}}
+                    ),
+                    check_visibility=False,
+                )
+            else:
+                # 缺包档案保留原始 UID，重试时不再覆盖用户后来新增的队列项。
+                pending.append(uid)
+    # 先落盘新位置，再消耗旧清单，异常中断时可安全重试。
+    await config_manager.flush()
+    await config.setting.update(
+        GlobalConfig.model_validate(
+            {
+                "DesktopSession": {
+                    "Targets": pending,
+                    "QueueSessionsMigrated": True,
+                }
+            }
+        ),
+        check_visibility=False,
+    )
+    if changed:
+        config.startup_notices.append(
+            {
+                "level": "warning",
+                "title": "通用托管已改为在主桌面运行",
+                "lines": [
+                    "通用托管暂不支持桌面分身，单独启动和队列执行都将使用主桌面。",
+                    *sorted(changed),
+                ],
+            }
+        )
+
+
 async def _absorb_legacy_execution_session(config: AppConfig) -> None:
     """把托管旧的「执行会话=桌面分身」并入单独启动清单，只做一次。
 
@@ -871,6 +968,30 @@ def migrate_game_parent_bindings(config_path: Path) -> None:
         temporary.replace(path)
     steps["game_parent_binding"] = {**progress, "state": "complete"}
     _utils_io.write_file(record_path, record)
+
+
+def migrate_account_webhooks(config_path: Path) -> None:
+    """仅移除旧 MAA、SRC 账号上遮蔽专项 Webhook 的空基类集合。"""
+    path = config_path / "scripts.yaml"
+    if not path.is_file() or is_blank_file(path):
+        return
+    document = _utils_io.read_dict_file(path)
+    changed = False
+    for _, kind, script in _entries(document):
+        if kind not in {"MaaConfig", "SrcConfig"}:
+            continue
+        for _, _, account in _entries(_users(script)):
+            old = account.get("Notify_CustomWebhooks")
+            if not old or old == {"order": [], "data": {}}:
+                continue
+            if account.get("custom_webhooks") in ({}, {"order": [], "data": {}}):
+                del account["custom_webhooks"]
+                changed = True
+    if changed:
+        backup = config_path / "legacy-json" / "v2.3-webhooks" / path.name
+        if not backup.exists():
+            _utils_io.atomic_write(backup, path.read_bytes())
+        _utils_io.write_file(path, document)
 
 
 def retire_baah_plans(config_path: Path) -> None:
@@ -1068,6 +1189,7 @@ def convert_legacy(
     subconfigs = source.get("SubConfigsInfo", {})
     if not isinstance(subconfigs, dict):
         raise ValueError("嵌套配置无效")
+    subconfigs = migrate_legacy_collections(type(node), subconfigs)
     for name in node._cfg_collection_fields:
         result[name] = convert_legacy(
             subconfigs.get(name, {}),
@@ -1286,6 +1408,9 @@ MAAFW_FAMILY_PLUGINS = frozenset({"maafw_adapter", "m9a_adapter", "mss_adapter"}
 # 宿主内置托管要的库：托管类型 → 需求。它们不是插件，不进注册表，只随启动前的共享环境
 # 准备装进插件环境；只写下限，和依赖同一个库的插件按各自范围共存。
 _HOST_LIBRARIES: dict[str, str] = {}
+
+# 按 HSR 托管里填的路径推断的引擎插件：不接手托管类型，缺了不妨碍配置激活。
+HSR_ENGINE_PLUGINS = frozenset({"hsr_m7a", "hsr_sra"})
 # [迁移期，后续移除] 旧配置钩子切换为模型信号期间的额外版本下限。
 # 配套插件迁移及支持基线切换完成后，与专用查询、检查及下限合并逻辑一起移除。
 _CONFIG_SIGNAL_ADAPTER_VERSIONS = {
@@ -1405,14 +1530,18 @@ def required_adapter_plugins(config_path: Path) -> dict[str, str]:
 
 
 def required_minimum_versions(config_path: Path) -> dict[str, Version]:
-    """存量配置要的专项插件里带版本下限的那些：插件 ID → 下限。
+    """存量配置要的专项与游戏适配插件里带版本下限的那些：插件 ID → 下限。
 
-    启动前的共享环境准备按它把低于下限的已装专项（连同同族）升上来；仍没达标的，
+    启动前的共享环境准备按它把低于下限的已装插件（连同同族）升上来；仍没达标的，
     插件管理器这一轮不启用它，免得旧类接手配置。
     """
+    names = {
+        *required_adapter_plugins(config_path),
+        *configured_game_plugins(config_path),
+    }
     return {
         name: minimum
-        for name in required_adapter_plugins(config_path)
+        for name in sorted(names)
         if (minimum := _minimum_version(name)) is not None
     }
 
@@ -1430,15 +1559,94 @@ BELOW_MINIMUM_RESTART = "新版本已准备好，重启后生效"
 BELOW_MINIMUM_FAILED = "插件版本过低，升级没有完成"
 
 
+class RequiredPluginUnavailable(Exception):
+    """进程内补装必需插件没能就绪：携带要汇总的缺包项与可选提示。"""
+
+    def __init__(self, missing: MissingPlugin, *, note: str | None = None) -> None:
+        super().__init__(f"{missing.plugin_name}：{missing.reason}")
+        self.missing = missing
+        self.note = note
+
+
 async def install_adapter_plugins(required: dict[str, str]) -> None:
-    """在领域集合激活前复用插件安装及启用入口，失败时中止配置升级。"""
+    """在领域集合激活前复用插件安装及启用入口，失败时中止配置升级。
+
+    受管启动不在进程内装包：缺的插件全部列出后按插件加载阶段一次失败；按托管路径推断
+    的 HSR 引擎不算必需插件，缺了只记警告。
+    已装好的插件加载或启用失败时，按插件 ID 记为 load_failed / not_enabled（errorType
+    只带异常类型名），汇总后一次失败，修复页能拿到具体插件。
+    普通启动仍在进程内补装：装包失败、专项旧版本装好但要重启（BELOW_MINIMUM_*）或装后
+    仍未登记时，同样按插件记为 not_installed / version_mismatch 并入同一份清单，不丢掉
+    已核对出的其他插件。
+    """
+    from app.core.plugin.required import (
+        managed_plugin_environment,
+        missing_plugins_error,
+    )
+
+    missing = []
+    cause: BaseException | None = None
+    note: str | None = None
     for name, package in required.items():
-        await install_adapter_plugin(name, package)
+        try:
+            await install_adapter_plugin(name, package)
+        except RequiredPluginUnavailable as error:
+            if name in HSR_ENGINE_PLUGINS and managed_plugin_environment():
+                # 受管启动不补装引擎；它不接手托管类型，与必需插件核对一致，不拦启动。
+                logger.warning(f"HSR 引擎插件 {package} 未就绪，可在插件中心补装")
+                continue
+            if error.__cause__ is not None:
+                logger.opt(exception=error.__cause__).warning(
+                    f"补装必需插件 {package} 未就绪：{error.missing.reason}"
+                )
+            missing.append(error.missing)
+            if error.note is not None:
+                note = error.note
+            # 汇总后保留首个插件的原异常作原因，日志仍能看到正文。
+            if error.__cause__ is not None:
+                cause = cause or error.__cause__
+        except Exception as error:
+            logger.opt(exception=True).warning(f"补装必需插件 {package} 失败：{error}")
+            missing.append(_install_failure(name, package, error))
+            cause = cause or error
+    if missing:
+        error = missing_plugins_error(missing, note=note)
+        if cause is None:
+            raise error
+        raise error from cause
+
+
+def _install_failure(
+    name: str, package: str, error: BaseException | None
+) -> MissingPlugin:
+    """进程内补装没能装好的必需插件：仍低于下限记 version_mismatch，否则记 not_installed。"""
+    from app.core import Config
+    from app.core.plugin.required import build_missing_plugin, installed_version
+
+    record = Config.plugin_registry.by_name(name)
+    minimum = _minimum_version(name)
+    installed = installed_version(record)
+    try:
+        below = bool(installed and minimum and Version(installed) < minimum)
+    except InvalidVersion:
+        below = False
+    return build_missing_plugin(
+        name,
+        package,
+        "version_mismatch" if below else "not_installed",
+        record=record,
+        error_type=None if error is None else type(error).__name__,
+    )
 
 
 async def install_adapter_plugin(name: str, package: str) -> None:
     """确保适配插件已安装、加载并启用。"""
     from app.core import Config, Plugin
+    from app.core.plugin.required import (
+        build_missing_plugin,
+        installed_version,
+        managed_plugin_environment,
+    )
     from app.models.config import PluginMeta
 
     if name in {MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME}:
@@ -1448,13 +1656,36 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         await discover.refresh()
     record = Config.plugin_registry.by_name(name)
     minimum = _minimum_version(name)
-    needs_upgrade = (
-        minimum is not None
-        and record is not None
-        and record.info.source == "installed"
-        and record.info.version
-        and Version(record.info.version) < minimum
-    )
+
+    def unavailable(
+        reason: str,
+        error: BaseException | None = None,
+        *,
+        note: str | None = None,
+    ) -> RequiredPluginUnavailable:
+        # 按插件 ID 与原因结算进缺包清单；异常只留类型名，正文留在原因链与日志里。
+        return RequiredPluginUnavailable(
+            build_missing_plugin(
+                name,
+                package,
+                reason,
+                record=record,
+                error_type=None if error is None else type(error).__name__,
+            ),
+            note=note,
+        )
+
+    installed = installed_version(record)
+    try:
+        needs_upgrade = bool(
+            minimum is not None
+            and record is not None
+            and record.info.source == "installed"
+            and installed
+            and Version(installed) < minimum
+        )
+    except InvalidVersion:
+        needs_upgrade = False
     # 专项的旧版本不能接手配置，要等新版代码就绪。
     hold = bool(needs_upgrade) and bool(adapter_plugin_types(name))
     if (
@@ -1464,6 +1695,9 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         or record._project_dir is None
         or not (record._project_dir / record.info.import_name).is_dir()
     ):
+        if managed_plugin_environment():
+            # 受管环境的插件集合只由 Runtime 批次换入，缺包交修复页补齐后重启。
+            raise unavailable("version_mismatch" if needs_upgrade else "not_installed")
         try:
             result = await Plugin.install(
                 PluginMeta.build(info={"plugin_name": name, "package_name": package}),
@@ -1471,20 +1705,27 @@ async def install_adapter_plugin(name: str, package: str) -> None:
             )
         except Exception as error:
             if hold:
-                raise RuntimeError(f"{BELOW_MINIMUM_FAILED}：{error}") from error
+                logger.opt(exception=True).warning(f"{BELOW_MINIMUM_FAILED}：{error}")
+                raise unavailable("version_mismatch", error) from error
             raise
         if hold and (result or {}).get("restart_required"):
             # 新版本只在候选目录里，进程里加载的仍是旧版本：不启用、不接手，等重启。
-            raise RuntimeError(BELOW_MINIMUM_RESTART)
+            raise unavailable("version_mismatch", note=BELOW_MINIMUM_RESTART)
         record = Config.plugin_registry.by_name(name)
     if record is None:
         raise RuntimeError(f"适配插件安装后未登记：{name}")
     if record._plugin_cls is None:
-        await Plugin.load(record)
+        try:
+            await Plugin.load(record)
+        except Exception as error:
+            raise unavailable("load_failed", error) from error
     if record.info.state != PluginState.ENABLED:
-        await Plugin.enable(record)
+        try:
+            await Plugin.enable(record)
+        except Exception as error:
+            raise unavailable("not_enabled", error) from error
     if record.info.state != PluginState.ENABLED:
-        raise RuntimeError(f"适配插件未启用：{name}")
+        raise unavailable("not_enabled")
 
 
 def _has_legacy_adapter_entry(collection: dict[str, Any], kind: str) -> bool:
@@ -1674,12 +1915,25 @@ def prepare_plugin_documents(config_path: Path) -> None:
         for item in index:
             if item["type"] != "MaaConfig":
                 continue
-            update = entries[item["uid"]].setdefault("Update", {})
-            if "TakeoverMigrationVersion" not in update:
-                update["TakeoverMigrationVersion"] = 0
+            entry = entries[item["uid"]]
+            current_names = "updates" in entry
+            update = entry.setdefault("updates" if current_names else "Update", {})
+            takeover_marker = (
+                "takeover_migration_version"
+                if current_names
+                else "TakeoverMigrationVersion"
+            )
+            channel_marker = (
+                "channel_migration_version"
+                if current_names
+                else "ChannelMigrationVersion"
+            )
+            channel = "channel" if current_names else "Channel"
+            if takeover_marker not in update:
+                update[takeover_marker] = 0
                 changed = True
-            if "ChannelMigrationVersion" not in update and "Channel" not in update:
-                update["ChannelMigrationVersion"] = 0
+            if channel_marker not in update and channel not in update:
+                update[channel_marker] = 0
                 changed = True
         if changed:
             backup = config_path / "legacy-plugin" / name
@@ -1690,7 +1944,11 @@ def prepare_plugin_documents(config_path: Path) -> None:
 
 async def migrate_maa_update_channel(config: Any, *, data_path: Path) -> None:
     """旧脚本首次升级沿用原配置通道；持久化后只服从用户的新选择。"""
-    if config.Update.ChannelMigrationVersion:
+    # 即将移除：旧版 MAA 插件仍使用 Update/Info；配套包迁完后删除旧字段入口。
+    current_names = "updates" in type(config).model_fields
+    updates = config.updates if current_names else config.Update
+    marker = "channel_migration_version" if current_names else "ChannelMigrationVersion"
+    if getattr(updates, marker):
         return
     from app.task.proxy_helpers import (
         CONFIG_BASE_NATIVE,
@@ -1701,11 +1959,15 @@ async def migrate_maa_update_channel(config: Any, *, data_path: Path) -> None:
     # 此时所需插件已经安装并加载；仅复用正常更新业务的只读识别能力，
     # 不再由插件声明迁移钩子或负责迁移写入。
     software = import_module("maa_adapter.updates.software.service")
-    install = config.Info.Path
+    install = config.info.path if current_names else config.Info.Path
     root = data_path / str(config.uid)
     directories = []
-    for user_id, user in config.UserData.items():
-        if not user.Info.Status or user.Info.RemainedDay == 0:
+    for user_id, user in config.users.items():
+        enabled = user.info.enabled if current_names else user.Info.Status
+        remained_day = (
+            user.info.remained_day if current_names else user.Info.RemainedDay
+        )
+        if not enabled or remained_day == 0:
             continue
         base = read_config_base(user, CONFIG_BASE_SHARED)
         if base == CONFIG_BASE_NATIVE:
@@ -1733,7 +1995,12 @@ async def migrate_maa_update_channel(config: Any, *, data_path: Path) -> None:
     channel = "beta" if channel in ("beta", "alpha") else "stable"
     await config.update(
         type(config).model_validate(
-            {"Update": {"Channel": channel, "ChannelMigrationVersion": 1}}
+            {
+                "updates" if current_names else "Update": {
+                    "channel" if current_names else "Channel": channel,
+                    marker: 1,
+                }
+            }
         ),
         check_visibility=False,
     )
@@ -1747,16 +2014,31 @@ async def migrate_adapter_configs(config: Any) -> None:
         decl = Plugin.script_decl(script)
         if decl is None or decl.script_type.__name__ != "MaaConfig":
             continue
-        if not script.Update.TakeoverMigrationVersion:
+        # 即将移除：仅支持更新期间尚未切换小写字段的旧配套包。
+        current_names = "updates" in type(script).model_fields
+        updates = script.updates if current_names else script.Update
+        marker = (
+            "takeover_migration_version"
+            if current_names
+            else "TakeoverMigrationVersion"
+        )
+        if not getattr(updates, marker):
             enabled = bool(
-                script.Update.MirrorChyanCDK.strip()
+                getattr(
+                    updates, "mirror_chyan_cdk" if current_names else "MirrorChyanCDK"
+                ).strip()
                 or config.setting.Update.MirrorChyanCDK.strip()
             )
-            values = {"TakeoverMigrationVersion": 1}
+            values = {marker: 1}
             if enabled:
-                values["TakeoverEnabled"] = True
+                values["takeover_enabled" if current_names else "TakeoverEnabled"] = (
+                    True
+                )
             await script.update(
-                type(script).model_validate({"Update": values}), check_visibility=False
+                type(script).model_validate(
+                    {"updates" if current_names else "Update": values}
+                ),
+                check_visibility=False,
             )
         await migrate_maa_update_channel(script, data_path=config.data_path)
 
@@ -1793,8 +2075,11 @@ def required_game_plugins(root: Path) -> dict[str, str]:
     )
     for _, _, raw in _entries(legacy_devices):
         kinds.update(legacy_emulator_kinds(raw))
-    for _, name, _ in _entries(_document(root, "games", "games")):
-        kinds.update(kind for kind, values in PLUGINS.items() if values[2] == name)
+    # 旧档升级只补装已知的官方包。注册表可用于报缺包，不直接作为安装来源。
+    configured = configured_game_plugins(root)
+    plugins = {
+        name: package for name, package, _, _ in PLUGINS.values() if name in configured
+    }
     # 客户端对象来自 MAS 自己保存的配置；不扫描系统进程或任意硬盘目录。
     for _, kind, script in _entries(
         {"order": [], "data": {}}
@@ -1806,7 +2091,25 @@ def required_game_plugins(root: Path) -> dict[str, str]:
         for _, _, user in _entries(_users(script)):
             if _client_path(kind, script, user):
                 kinds.add("client")
-    return {PLUGINS[k][0]: PLUGINS[k][1] for k in kinds}
+    return {**plugins, **{PLUGINS[k][0]: PLUGINS[k][1] for k in kinds}}
+
+
+def configured_game_plugins(root: Path) -> dict[str, str | None]:
+    """按存量游戏的配置类名核对必需插件，停用或缺包时仍保留登记的归属。"""
+    kinds = [kind for _, kind, _ in _entries(_document(root, "games", "games"))]
+    if not kinds:
+        return {}
+    records = list(registry_infos(root / "plugin_registry.yaml"))
+    owners = game_config_owners(
+        (info["plugin_name"], info.get("config_types")) for info in records
+    )
+    packages = {name: package for name, package, _, _ in PLUGINS.values()}
+    packages.update(
+        (info["plugin_name"], info["package_name"])
+        for info in records
+        if info.get("package_name")
+    )
+    return {owner: packages.get(owner) for kind in kinds if (owner := owners.get(kind))}
 
 
 def _client_info(kind, script, path):

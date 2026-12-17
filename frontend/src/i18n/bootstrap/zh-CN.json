@@ -246,7 +246,10 @@
   "locale": {
     "en-US": "English",
     "ja-JP": "日本語",
-    "zh-CN": "简体中文"
+    "zh-CN": "简体中文",
+    "zh-TW": "繁體中文",
+    "de-DE": "Deutsch",
+    "sv-SE": "Svenska"
   },
   "logs": {
     "autoUpdate": "自动更新",
@@ -316,6 +319,7 @@
   },
   "apiErrors": {
     "settingsLoadFailed": "获取设置失败",
-    "pluginPanelFallback": "插件界面不可用，已切换到内置编辑器。"
+    "pluginPanelUnavailable": "插件界面不可用。",
+    "pluginPanelFallback": "插件界面不可用，已切换到预设界面。"
   }
 }

@@ -4,6 +4,7 @@ import { pathToFileURL } from 'url'
 import { beforeEach, expect, it, vi } from 'vite-plus/test'
 import { registerAppUpdateHandlers } from './appUpdateHandlers'
 import type { BackendService } from '../services/backendService'
+import type { AppUpdateEvent } from '../services/appUpdateTypes'
 import type { DesktopUpdateTarget } from '../services/instanceConfig'
 
 const mocks = vi.hoisted(() => ({
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   stopTasks: vi.fn(),
   switchSource: vi.fn(),
   install: vi.fn(),
+  publish: undefined as ((event: AppUpdateEvent) => void) | undefined,
 }))
 
 vi.mock('electron', () => ({
@@ -28,6 +30,10 @@ vi.mock('../services/instanceConfig', () => ({ getDevelopmentServerUrl: () => un
 vi.mock('../services/appUpdateService', () => ({
   checkAppUpdate: mocks.check,
   AppUpdateService: class {
+    constructor(_root: string, _base: () => string, publish: (event: AppUpdateEvent) => void) {
+      mocks.publish = publish
+    }
+
     start = mocks.start
     confirm = mocks.confirm
     stopTasks = mocks.stopTasks
@@ -40,10 +46,12 @@ beforeEach(() => vi.clearAllMocks())
 
 function bridge(updateTarget: DesktopUpdateTarget, updatesEnabled = true, testFullUpgrade = false) {
   const mainFrame = { url: pathToFileURL(resolve('test-app/dist/index.html')).href }
-  const webContents = { mainFrame }
+  const send = vi.fn()
+  const webContents = { mainFrame, send }
   const window = { isDestroyed: () => false, webContents } as unknown as BrowserWindow
   const event = { sender: webContents, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent
   const quit = vi.fn(async () => {})
+  const recordFailure = vi.fn()
   registerAppUpdateHandlers({
     installRoot: resolve('test-install'),
     versions: () => ({ version: '5.9.0', initializedVersion: '5.9.0' }),
@@ -55,9 +63,12 @@ function bridge(updateTarget: DesktopUpdateTarget, updatesEnabled = true, testFu
     backend: () => ({}) as BackendService,
     ownsBackend: () => true,
     quit,
+    recordUpgradeShutdownFailure: recordFailure,
   })
   return {
     quit,
+    recordFailure,
+    send,
     invoke: async (name: string, ...args: unknown[]) => {
       const handler = mocks.handle.mock.calls.find(
         ([channel]) => channel === `app-update:${name}`
@@ -129,4 +140,25 @@ it('显式联调才注册确认，禁止直接安装或退出', async () => {
   expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(input)
   expect(mocks.handle.mock.calls.map(([channel]) => channel)).not.toContain('app-update:install')
   expect(quit).not.toHaveBeenCalled()
+})
+
+it('通知主窗口前先令初始化 IPC 返回升级退出失败', () => {
+  const { send, recordFailure } = bridge('install', true, true)
+  const event: AppUpdateEvent = {
+    type: 'backend-repair',
+    snapshot: {
+      status: 'failed',
+      message: '无法确认后端正常退出',
+      version: 'v5.10.0',
+      source: null,
+      downloaded_size: 0,
+      file_size: 0,
+      speed: 0,
+      file: null,
+    },
+  }
+  mocks.publish!(event)
+  expect(recordFailure).toHaveBeenCalledExactlyOnceWith(event.snapshot.message)
+  expect(recordFailure).toHaveBeenCalledBefore(send)
+  expect(send).toHaveBeenCalledExactlyOnceWith('app-update:event', event)
 })

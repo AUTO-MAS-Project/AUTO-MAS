@@ -2,30 +2,34 @@
 import { computed, reactive } from 'vue'
 import ScriptHooksFields from './internal/ScriptHooksFields.vue'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
+import { saveBlockField } from './internal/saveBlockField'
 
 const props = defineProps<{ panel: PluginPanelContext }>()
 const pending = reactive<Record<string, unknown>>({})
 
 const infoValues = computed<Record<string, unknown>>(() => ({
-  ...((props.panel.values.value.Info as Record<string, unknown> | undefined) ?? {}),
+  ...((props.panel.values.value.info as Record<string, unknown> | undefined) ?? {}),
   ...pending,
 }))
 
 function onUpdate(_group: string, field: string, value: unknown) {
-  pending[field] = value
-  void props.panel.saveConfig([{ group: 'Info', field, value }], 'draft')
+  if (!props.panel.checkpoint) pending[field] = value
+  void props.panel.saveConfig([{ group: 'info', field, value }], 'draft')
 }
 
 async function onCommit(_group: string, field: string) {
+  if (props.panel.editPhase) return
   const value = field in pending ? pending[field] : infoValues.value[field]
   delete pending[field]
-  await props.panel.saveConfig([{ group: 'Info', field, value }], 'commit')
+  await saveBlockField(props.panel, { group: 'info', field, value })
 }
 </script>
 
 <template>
   <ScriptHooksFields
     :values="infoValues"
+    :namespace="`plugins.${panel.mount.pluginName}.config`"
+    :hints="panel.groups.value.find(group => group.name === 'info')?.hints ?? []"
     :errors="panel.fieldErrors.value"
     :disabled="panel.locked.value || panel.busy.value"
     @update:value="onUpdate"

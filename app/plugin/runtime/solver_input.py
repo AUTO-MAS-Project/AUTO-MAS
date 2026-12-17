@@ -31,7 +31,11 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+)
 
 from app.plugin.compliance.service_declarations import scan_static_plugin_services
 from app.plugin.requirements import without_yanked_pin_exemption
@@ -54,7 +58,11 @@ from app.plugin.runtime.legacy_game_config import (
     legacy_users,
 )
 from app.plugin.runtime.metadata import distribution_import_name, read_plugin_metadata
-from app.plugin.runtime.registry_read import installed_release, registry_infos
+from app.plugin.runtime.registry_read import (
+    game_config_owners,
+    installed_release,
+    registry_infos,
+)
 from app.plugin.runtime.version_plugins import (
     VersionPlugins,
     release_version,
@@ -75,6 +83,15 @@ OperationKind = Literal[
 SdkKind = Literal["release", "dev_revision"]
 SdkSource = Literal["installed_package", "source_tree", "source_commit", "explicit"]
 PluginAction = Literal["keep", "install", "upgrade", "uninstall", "uninstall_blocked"]
+
+_QUERY_INCOMPLETE_CODES = frozenset(
+    {
+        "QUERY_INCOMPLETE",
+        "RELEASE_MANIFEST_MISSING",
+        "TARGET_APP_VERSION_MISSING",
+        "TARGET_HOST_METADATA_MISSING",
+    }
+)
 
 _CORE_CANON = canonicalize_name(CORE_DISTRIBUTION_NAME)
 _SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -137,8 +154,11 @@ _PLATFORM_ALIASES: dict[str, str] = {
 
 _LOCALE_FALLBACKS: dict[str, tuple[str, ...]] = {
     "zh-CN": ("zh-CN", "zh_CN", "en-US", "en"),
-    "en-US": ("en-US", "en", "zh-CN", "zh_CN"),
-    "ja-JP": ("ja-JP", "ja", "en-US", "en", "zh-CN", "zh_CN"),
+    "zh-TW": ("zh-TW", "zh_TW", "zh-CN", "zh_CN", "en-US", "en"),
+    "en-US": ("en-US", "en"),
+    "ja-JP": ("ja-JP", "ja", "en-US", "en"),
+    "de-DE": ("de-DE", "de_DE", "de", "en-US", "en"),
+    "sv-SE": ("sv-SE", "sv_SE", "sv", "en-US", "en"),
 }
 
 
@@ -151,7 +171,13 @@ class SolverInputError(ValueError):
         super().__init__(message)
         self.code = code
         self.message = message
-        self.query_incomplete = query_incomplete
+        # 所有查询未完成 / 缺少目标元数据错误一律统一标记为可重试，避免各分支漏传。
+        self.query_incomplete = query_incomplete or code in _QUERY_INCOMPLETE_CODES
+
+    @classmethod
+    def incomplete(cls, code: str, message: str) -> SolverInputError:
+        """构造统一的可重试查询未完成错误。"""
+        return cls(code, message, query_incomplete=True)
 
     def detail(self) -> dict[str, Any]:
         detail: dict[str, Any] = {"code": self.code, "message": self.message}
@@ -260,7 +286,14 @@ class InstalledPluginRecord:
     display_name_i18n: Mapping[str, str] = ()  # type: ignore[assignment]
     description_i18n: Mapping[str, str] = ()  # type: ignore[assignment]
     tags_i18n: Mapping[str, tuple[str, ...]] = ()  # type: ignore[assignment]
-    config_types: tuple[str, ...] = ()
+    # 保留集合名，游戏和托管可在各自的集合内使用同名配置类。旧注册表只存类型列表。
+    config_types: Mapping[str, str] | tuple[str, ...] = ()
+
+    @property
+    def config_type_names(self) -> Iterable[str]:
+        if isinstance(self.config_types, Mapping):
+            return (name for name in self.config_types.values() if name)
+        return self.config_types
 
 
 @dataclass(frozen=True)
@@ -983,6 +1016,64 @@ def _collect_host_constraints_from_site(
     return [f"{name}=={ver}" for name, ver in sorted(versions.items())]
 
 
+def _lock_app_version(
+    *, proj_text: str | None, lock_text: str | None
+) -> Version | None:
+    """核对远端宿主文件与目标主程序版本；两文件主程序版本必须一致。"""
+    project_name: str | None = None
+    project_version: Version | None = None
+    if proj_text is not None:
+        try:
+            project = tomllib.loads(proj_text)["project"]
+            project_name = canonicalize_name(str(project["name"]))
+            project_version = _parse_pep440_version(
+                str(project["version"]), field_name="project.version"
+            )
+        except (tomllib.TOMLDecodeError, KeyError, TypeError) as exc:
+            raise SolverInputError(
+                "INVALID_PYPROJECT", f"无法解析 pyproject.toml：{exc}"
+            ) from exc
+    if lock_text is None:
+        return project_version
+    try:
+        lock = tomllib.loads(lock_text)
+        packages = lock["package"]
+        if not isinstance(packages, list):
+            raise TypeError("uv.lock 缺少 package 列表")
+    except (tomllib.TOMLDecodeError, KeyError, TypeError) as exc:
+        raise SolverInputError(
+            "INVALID_HOST_LOCK", f"目标宿主 uv.lock 无法解析：{exc}"
+        ) from exc
+    roots: list[Mapping[str, Any]] = []
+    for pkg in packages:
+        if not isinstance(pkg, dict) or not isinstance(pkg.get("name"), str):
+            continue
+        if project_name is not None:
+            if canonicalize_name(pkg["name"]) == project_name:
+                roots.append(pkg)
+        elif (
+            isinstance(pkg.get("source"), dict) and pkg["source"].get("virtual") == "."
+        ):
+            roots.append(pkg)
+    if project_name is not None and not roots:
+        raise SolverInputError("INVALID_HOST_LOCK", "uv.lock 缺少主程序条目")
+    if len(roots) > 1:
+        raise SolverInputError("INVALID_HOST_LOCK", "uv.lock 主程序条目不唯一")
+    if not roots:
+        return project_version
+    try:
+        lock_version = _parse_pep440_version(
+            str(roots[0].get("version", "")), field_name="uv.lock root version"
+        )
+    except SolverInputError as exc:
+        raise SolverInputError("INVALID_HOST_LOCK", exc.message) from exc
+    if project_version is not None and lock_version != project_version:
+        raise SolverInputError(
+            "INVALID_HOST_LOCK", "uv.lock 与 pyproject.toml 主程序版本不一致"
+        )
+    return lock_version
+
+
 def resolve_host_dependencies_and_constraints(
     *,
     explicit_dependencies: Sequence[str] | None,
@@ -995,6 +1086,8 @@ def resolve_host_dependencies_and_constraints(
     marker_env: Mapping[str, str],
     host_site_dirs: Sequence[Path],
     require_lock: bool = False,
+    expected_app_version: Version | None = None,
+    bound_target: bool = False,
 ) -> tuple[list[str], list[str]]:
     """统一构造目标宿主直接依赖与宿主版本约束，在线与离线产出一致。"""
 
@@ -1011,32 +1104,22 @@ def resolve_host_dependencies_and_constraints(
                 result.add(item)
         return sorted(result)
 
-    if explicit_dependencies is not None and explicit_constraints is not None:
-        return normalized(explicit_dependencies), normalized(
-            explicit_constraints, exclude_core=True
-        )
+    target_project = (
+        _read_repo_file(source_root, Path("pyproject.toml"), commit=source_commit)
+        if source_root is not None
+        else None
+    )
+    target_lock = (
+        _read_repo_file(source_root, Path("uv.lock"), commit=source_commit)
+        if source_root is not None
+        else None
+    )
 
-    proj_text = pyproject_toml
-    lock_text = uv_lock
-    if proj_text is None and source_root is not None:
-        proj_text = _read_repo_file(
-            source_root, Path("pyproject.toml"), commit=source_commit
-        )
-    if lock_text is None and source_root is not None and proj_text is not None:
-        lock_text = _read_repo_file(source_root, Path("uv.lock"), commit=source_commit)
-
-    if require_lock and (proj_text is None or lock_text is None):
-        raise SolverInputError(
-            "TARGET_HOST_METADATA_MISSING",
-            "缺少目标源码的宿主依赖及锁定约束",
-            query_incomplete=True,
-        )
-
-    if proj_text is not None and lock_text is not None:
+    def parse_host_lock(project: str, lock: str) -> tuple[list[str], list[str]]:
         try:
-            deps, pins = _extract_host_deps_from_lock(
-                pyproject_text=proj_text,
-                lock_text=lock_text,
+            return _extract_host_deps_from_lock(
+                pyproject_text=project,
+                lock_text=lock,
                 python_version=python_version,
                 marker_env=marker_env,
             )
@@ -1056,6 +1139,57 @@ def resolve_host_dependencies_and_constraints(
             raise SolverInputError(
                 "INVALID_HOST_LOCK", f"目标宿主锁文件含无效依赖或版本：{exc}"
             ) from exc
+
+    if bound_target:
+        for filename, supplied, target in (
+            ("pyproject.toml", pyproject_toml, target_project),
+            ("uv.lock", uv_lock, target_lock),
+        ):
+            if supplied is None or target is None:
+                continue
+            if supplied.replace("\r\n", "\n") == target.replace("\r\n", "\n"):
+                continue
+            # 文件不一致时优先报告请求中的格式错误，一致时只解析目标文件。
+            if pyproject_toml is not None and uv_lock is not None:
+                parse_host_lock(pyproject_toml, uv_lock)
+            raise SolverInputError(
+                "TARGET_HOST_METADATA_MISMATCH",
+                f"请求中的 {filename} 与已验证的目标源码不一致",
+            )
+        proj_text = target_project
+        lock_text = target_lock
+    else:
+        proj_text = pyproject_toml if pyproject_toml is not None else target_project
+        lock_text = (
+            uv_lock
+            if uv_lock is not None
+            else (target_lock if proj_text is not None else None)
+        )
+
+    if not bound_target and expected_app_version is not None:
+        lock_version = _lock_app_version(proj_text=proj_text, lock_text=lock_text)
+        if lock_version is not None and lock_version != expected_app_version:
+            raise SolverInputError(
+                "TARGET_HOST_METADATA_MISMATCH",
+                f"宿主锁对应的主程序版本 {lock_version} 与目标版本 {expected_app_version} 不一致",
+            )
+
+    if not bound_target and (
+        explicit_dependencies is not None and explicit_constraints is not None
+    ):
+        # 远端目标尚未下载时，保留调用方提供宿主约束的旧入口。
+        return normalized(explicit_dependencies), normalized(
+            explicit_constraints, exclude_core=True
+        )
+
+    if require_lock and (proj_text is None or lock_text is None):
+        raise SolverInputError.incomplete(
+            "TARGET_HOST_METADATA_MISSING",
+            "缺少目标源码的宿主依赖及锁定约束",
+        )
+
+    if proj_text is not None and lock_text is not None:
+        deps, pins = parse_host_lock(proj_text, lock_text)
     else:
         raw_deps: list[str] = []
         if explicit_dependencies is not None:
@@ -1090,20 +1224,35 @@ def resolve_host_dependencies_and_constraints(
                 if canonicalize_name(Requirement(item).name) != _CORE_CANON
             ]
 
-    if explicit_dependencies is not None:
-        deps = normalized(explicit_dependencies)
-    if explicit_constraints is not None:
-        pins = normalized(explicit_constraints, exclude_core=True)
+    if bound_target:
+        # 本地目标载体为准；请求里额外给出的依赖或约束必须与之相符，不能混算。
+        # 空列表沿用旧客户端的「未提供」语义，不参与比对，也不覆盖目标解析结果。
+        if explicit_dependencies:
+            explicit_deps = normalized(explicit_dependencies)
+            if explicit_deps != deps:
+                raise SolverInputError(
+                    "TARGET_HOST_METADATA_MISMATCH",
+                    "请求中的宿主依赖与已验证的目标源码不一致",
+                )
+        if explicit_constraints:
+            explicit_pins = normalized(explicit_constraints, exclude_core=True)
+            if explicit_pins != pins:
+                raise SolverInputError(
+                    "TARGET_HOST_METADATA_MISMATCH",
+                    "请求中的宿主约束与已验证的目标源码不一致",
+                )
+    else:
+        if explicit_dependencies is not None:
+            deps = normalized(explicit_dependencies)
+        if explicit_constraints is not None:
+            pins = normalized(explicit_constraints, exclude_core=True)
     return deps, pins
 
 
 def _pick_i18n_text(mapping: Mapping[str, str], locale: str, fallback: str) -> str:
-    order = _LOCALE_FALLBACKS.get(locale, ("zh-CN", "zh_CN", "en-US", "en"))
+    order = _LOCALE_FALLBACKS.get(locale, _LOCALE_FALLBACKS["en-US"])
     for key in order:
         value = mapping.get(key)
-        if isinstance(value, str) and value:
-            return value
-    for value in mapping.values():
         if isinstance(value, str) and value:
             return value
     return fallback
@@ -1184,12 +1333,10 @@ def read_registry_records_from_file(registry_path: Path) -> list[InstalledPlugin
     for info in infos:
         raw_package = info.get("package_name") or ""
         raw_cfg_types = info.get("config_types")
-        if isinstance(raw_cfg_types, dict):
-            raw_cfg_types = list(raw_cfg_types.values())
         cfg_types = (
-            tuple(sorted(_config_strings(raw_cfg_types)))
+            _config_strings(raw_cfg_types)
             if isinstance(raw_cfg_types, list)
-            else ()
+            else _config_text_map(raw_cfg_types)
         )
 
         records.append(
@@ -1276,6 +1423,7 @@ def _scan_config_references(
     config_dir: Path | None,
     *,
     type_to_plugin: Mapping[str, str],
+    game_type_to_plugin: Mapping[str, str],
 ) -> dict[str, dict[str, Any]]:
     """只读扫描存量配置文件中的托管/计划/游戏引用（不迁移、不写盘、不导入 Config）。"""
     counts: dict[str, dict[str, Any]] = {}
@@ -1332,7 +1480,6 @@ def _scan_config_references(
             _bump(plugin_name, bucket, label)
 
     # 2) 游戏与旧模拟器
-    game_type_to_plugin = {tag: pname for pname, _, tag, _ in GAME_PLUGINS.values()}
     for kind, _ in _iter_collection_items(_read_dict_doc(config_dir, "games.yaml")):
         if owner := game_type_to_plugin.get(kind):
             _bump(owner, "games", kind)
@@ -1457,7 +1604,9 @@ def _bundled_table(
     try:
         return VersionPlugins.model_validate_json(raw)
     except ValueError as exc:
-        raise SolverInputError("QUERY_INCOMPLETE", "随附的发行插件清单损坏") from exc
+        raise SolverInputError.incomplete(
+            "QUERY_INCOMPLETE", "随附的发行插件清单损坏"
+        ) from exc
 
 
 @dataclass(frozen=True)
@@ -1529,7 +1678,12 @@ def _resolve_solver_target(
         raise SolverInputError("INVALID_APP_VERSION", str(exc)) from exc
 
     if staged_source_root is not None or effective_host_commit is not None:
-        if source_app_ver is not None and target_app_ver != source_app_ver:
+        if source_app_ver is None:
+            raise SolverInputError.incomplete(
+                "TARGET_APP_VERSION_MISSING",
+                "目标源码载体缺少 res/version.json，无法核对目标发行版本",
+            )
+        elif target_app_ver != source_app_ver:
             raise SolverInputError(
                 "TARGET_APP_VERSION_MISMATCH",
                 f"目标发行版本 {target_tag} 与源码版本 {source_tag} 不一致",
@@ -1550,12 +1704,11 @@ def _resolve_solver_target(
         if catalog.status in {"missing", "incomplete"} or (
             catalog.status == "ok" and catalog.targetVersion is None
         ):
-            raise SolverInputError(
+            raise SolverInputError.incomplete(
                 "RELEASE_MANIFEST_MISSING"
                 if catalog.status == "missing"
                 else "QUERY_INCOMPLETE",
                 "目标发行插件清单尚未取得",
-                query_incomplete=True,
             )
         if target.appVersion is not None and (
             (catalog.status == "ok" or catalog.targetVersion is not None)
@@ -1584,15 +1737,14 @@ def _resolve_solver_target(
                 "migrations",
             }.issubset(catalog.model_fields_set)
         ):
-            raise SolverInputError(
-                "QUERY_INCOMPLETE", "目标发行插件清单内容不完整", query_incomplete=True
+            raise SolverInputError.incomplete(
+                "QUERY_INCOMPLETE", "目标发行插件清单内容不完整"
             )
 
     if target.appVersion is None:
-        raise SolverInputError(
+        raise SolverInputError.incomplete(
             "TARGET_APP_VERSION_MISSING",
             "缺少目标主程序发行版本",
-            query_incomplete=True,
         )
 
     platform_id = normalize_platform(target.platform)
@@ -1603,10 +1755,9 @@ def _resolve_solver_target(
         source_sha is not None or target_tag is not None
     ) and source_root_for_host is None
     if external_target and target.sdkVersion is None and target_core_site is None:
-        raise SolverInputError(
+        raise SolverInputError.incomplete(
             "TARGET_HOST_METADATA_MISSING",
             "缺少目标 auto-mas-core 版本",
-            query_incomplete=True,
         )
     sdk = resolve_target_sdk(
         explicit_sdk_version=target.sdkVersion,
@@ -1631,6 +1782,8 @@ def _resolve_solver_target(
         require_lock=source_sha is not None
         or staged_source_root is not None
         or external_target,
+        expected_app_version=target_app_ver,
+        bound_target=source_root_for_host is not None,
     )
 
     # 当前工作树的适配器归属只补充显示；求解的发行清单必须来自目标。
@@ -1661,15 +1814,14 @@ def _resolve_solver_target(
                 target.appVersion, target.originAppVersion
             )
         except ValueError as exc:
-            raise SolverInputError("QUERY_INCOMPLETE", str(exc)) from exc
+            raise SolverInputError.incomplete("QUERY_INCOMPLETE", str(exc)) from exc
         catalog = CatalogInput(**plan)
     if needs_release_catalog and (
         catalog is None or (include_presets and not catalog.presets)
     ):
-        raise SolverInputError(
+        raise SolverInputError.incomplete(
             "RELEASE_MANIFEST_MISSING",
             "目标发行版本缺少适用的插件清单",
-            query_incomplete=True,
         )
     return _ResolvedTarget(
         target,
@@ -1721,7 +1873,9 @@ def _index_catalog(
 
     # 也把注册表中已记录的 config_types 及随仓 version-plugins.json 的适配器类型归属纳入只读配置引用统计
     for rec in installed_records:
-        for cfg_type in rec.config_types:
+        if isinstance(rec.config_types, Mapping) and rec.config_types.get("game"):
+            continue
+        for cfg_type in rec.config_type_names:
             type_to_plugin.setdefault(cfg_type, rec.plugin_name)
     if bundled_table is not None:
         for adapter_entry in bundled_table.adapters:
@@ -1729,7 +1883,11 @@ def _index_catalog(
                 type_to_plugin.setdefault(cfg_type, adapter_entry.pluginName)
 
     affected_by_plugin = _scan_config_references(
-        config_dir, type_to_plugin=type_to_plugin
+        config_dir,
+        type_to_plugin=type_to_plugin,
+        game_type_to_plugin=game_config_owners(
+            (rec.plugin_name, rec.config_types) for rec in installed_records
+        ),
     )
     return catalog_by_id, catalog_by_pkg, affected_by_plugin
 
@@ -1850,7 +2008,7 @@ def _merge_plugin_nodes(
         node["enabled"] = rec.enabled
         node["installedVersion"] = actual_ver
         node["origins"].add("installed")
-        node["configTypes"].update(rec.config_types)
+        node["configTypes"].update(rec.config_type_names)
 
         # 依赖声明：site-packages METADATA 优先，回退注册表持久化记录
         if site_info is not None and site_info["requires_dist"]:
@@ -2423,7 +2581,7 @@ def build_solver_input(
     if target.sourceChannel:
         runtime_target["sourceChannel"] = target.sourceChannel
 
-    # 只令 Runtime 校验本轮实际保留、安装或升级的维护范围内发行包。
+    # 维护范围内、本轮保留或安装的发行包在正式版与预发布版中都要求 Runtime 精确核验 SDK 锁定。
     maintained_packages = set(catalog_by_pkg)
     if (bundled_table := resolved.bundled_table) is not None:
         maintained_packages.update(
@@ -2516,6 +2674,7 @@ __all__ = [
     "SdkSource",
     "SolverInputError",
     "SolverInputRequest",
+    "SolverSource",
     "SolverTargetInput",
     "build_marker_environment",
     "build_offline_solver_input",

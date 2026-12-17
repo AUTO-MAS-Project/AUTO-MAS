@@ -4,10 +4,11 @@ import os
 import sys
 from pathlib import Path
 
-# SDK 跟随当前宿主源码，专项回归消费已发布发行包，准备过程不污染运行期插件目录。
+# 默认只收集宿主测试。真实配套批次必须显式指定 tests/plugin_acceptance。
+collect_ignore = ["plugin_acceptance"]
+
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "plugins/auto_mas_core/src"))
-sys.path.insert(0, str(root / ".test-plugins"))
 
 import pytest  # noqa: E402 - 插件源码路径须在加载测试依赖前登记。
 
@@ -67,6 +68,17 @@ def isolated_config_roots():
     config_manager._save_handle = None
     config_manager._roots.clear()
     config_manager._roots.update(roots)
+
+
+@pytest.fixture(autouse=True)
+def isolated_resolution_cache(monkeypatch):
+    """默认关闭解析结果磁盘缓存，避免测试之间通过持久化缓存相互影响。"""
+    try:
+        from app.core import Config
+
+        monkeypatch.setattr(Config.setting.uv, "resolution_cache", False)
+    except Exception:
+        return
 
 
 @pytest.fixture

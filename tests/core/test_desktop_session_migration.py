@@ -95,16 +95,20 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
     assert _desktop_session(config) == {
         "Targets": [],
         "StartOnOpen": [],
+        "IdleClosePolicy": "logoff",
         "LegacyMigrated": True,
+        "QueueSessionsMigrated": True,
     }
 
     _as_upgraded_from_beta(config)
 
     _run_config_startup(tmp_path, _START)
     assert _desktop_session(config) == {
-        "Targets": [desktop, second],
+        "Targets": [],
         "StartOnOpen": [],
+        "IdleClosePolicy": "logoff",
         "LegacyMigrated": True,
+        "QueueSessionsMigrated": True,
     }
     # 托管上的字段原样保留，降级后旧版本照旧按它路由。
     saved = config_io.read_dict_file(config / "scripts.yaml")["data"]
@@ -119,24 +123,28 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
     config_io.write_file(config / "setting.yaml", setting)
     _run_config_startup(tmp_path, _START)
     assert _desktop_session(config) == {
-        "Targets": [second],
+        "Targets": [],
         "StartOnOpen": [],
+        "IdleClosePolicy": "logoff",
         "LegacyMigrated": True,
+        "QueueSessionsMigrated": True,
     }
 
 
-def test_upgrade_keeps_existing_targets_and_truncates_at_limit(tmp_path):
+def test_upgrade_preserves_missing_packages_at_legacy_limit(tmp_path):
     config = tmp_path / "config"
     first, extra = _seed(tmp_path, [("D1", "desktop"), ("D2", "desktop")])
     existing = [str(uuid4()) for _ in range(99)]
     _as_upgraded_from_beta(config, targets=[*existing, first])
 
     _run_config_startup(tmp_path, _START)
-    # 已有的条目不重复，超出上限的不并入。
+    # 通用托管回到主桌面，缺包的 99 个档案仍保留。
     assert _desktop_session(config) == {
-        "Targets": [*existing, first],
+        "Targets": existing,
         "StartOnOpen": [],
+        "IdleClosePolicy": "logoff",
         "LegacyMigrated": True,
+        "QueueSessionsMigrated": True,
     }
     assert extra not in _desktop_session(config)["Targets"]
 
@@ -159,7 +167,7 @@ async def add_targets():
     await Config.ScriptConfig.commit()
     ids = [str(sid), str(qid), str(keep)]
     await Config.update_setting(
-        {"DesktopSession": {"Targets": ids, "StartOnOpen": ids}}
+        {"DesktopSession": {"StartOnOpen": ids}}
     )
     return sid, qid, keep
 
@@ -168,8 +176,7 @@ async def run():
     sid, qid, keep = await add_targets()
     await Config.del_script(str(sid))
     await Config.del_queue(str(qid))
-    # 两份清单都清理。
-    assert Config.setting.DesktopSession.Targets == [str(keep)]
+    assert not Config.setting.DesktopSession.Targets
     assert Config.setting.DesktopSession.StartOnOpen == [str(keep)]
 
     # 清理失败只记日志，删除本身照常完成。
@@ -182,7 +189,6 @@ async def run():
         await Config.del_script(str(sid))
         await Config.del_queue(str(qid))
     assert sid not in Config.ScriptConfig and qid not in Config.QueueConfig
-    assert str(sid) in Config.setting.DesktopSession.Targets
     assert str(sid) in Config.setting.DesktopSession.StartOnOpen
     await config_manager.flush()
 

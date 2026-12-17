@@ -9,7 +9,7 @@ import type {
   DesktopSessionRequest,
   DesktopSessionStartRequest,
   DesktopSessionConnectResult,
-  DesktopSessionFirstLogin,
+  DesktopSessionControlMode,
   DesktopSessionRepair,
   DesktopSessionSnapshot,
   DesktopSessionStartResult,
@@ -529,10 +529,9 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   // API 端点获取
   getApiEndpoint: (key: ElectronApiEndpointKey) => Promise<string>
   desktopSessionSupported?: () => Promise<boolean>
-  desktopSessionOpen?: (input: DesktopSessionRequest) => Promise<void | 'setup_required'>
-  desktopSessionConnectForTask?: (
-    login?: DesktopSessionFirstLogin
-  ) => Promise<DesktopSessionConnectResult>
+  desktopSessionOpen?: (input: DesktopSessionRequest) => Promise<void>
+  desktopSessionLogout?: () => Promise<string>
+  desktopSessionConnectForTask?: () => Promise<DesktopSessionConnectResult>
   desktopSessionCancelTaskConnect?: (id: number) => Promise<void>
   desktopSessionCheck?: () => Promise<DesktopSessionSnapshot | null>
   desktopSessionGetPrompt?: () => Promise<DesktopSessionPrompt | null>
@@ -542,8 +541,12 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   desktopSessionExportLogs?: () => Promise<boolean>
   desktopSessionPending?: () => Promise<DesktopSessionPendingRequest | null>
   desktopSessionStart?: (request: DesktopSessionStartRequest) => Promise<DesktopSessionStartResult>
+  desktopSessionSetControlMode?: (
+    mode: DesktopSessionControlMode
+  ) => Promise<{ code?: string; controlMode?: DesktopSessionControlMode | null }>
   desktopSessionBounds?: (bounds: { x: number; y: number; width: number; height: number }) => void
-  desktopSessionWindow?: (action: 'show' | 'hide') => void
+  desktopSessionShowPreview?: () => void
+  desktopSessionClearCredentials?: () => Promise<{ cleared?: boolean; code?: string }>
   authorizeLocalTool?: (
     base: string,
     plugin: string,
@@ -585,10 +588,14 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
       status?: 'started' | 'running' | 'completed' | 'failed'
     }>
   } | null>
+  respondStartupPlan: (id: string, accepted: boolean) => Promise<void>
   cancelDesktopStartup: () => Promise<void>
 
   // 后端服务管理
-  backendStart: (retry?: boolean) => Promise<InstallStageResult>
+  backendStart: (
+    retry?: boolean,
+    repair?: import('../../electron/services/runtime/pluginConflictReport').StartupRetry
+  ) => Promise<InstallStageResult>
   backendRestart: (reason?: 'manual' | 'recovery' | 'update') => Promise<InstallStageResult>
   backendStatus: () => Promise<BackendStatus>
   checkRuntimeBackendUpdate: () => Promise<{

@@ -142,7 +142,7 @@ const ensureSubscription = () => {
   disposeUpdateEvents = window.electronAPI.onAppUpdate(event => {
     // 把主进程更新快照分派到完成、取消、失败或进度处理，并同步实际下载来源。
     const snapshot = event.snapshot
-    if (event.type === 'preview') {
+    if (event.type === 'preview' || event.type === 'backend-repair') {
       invalidateSnapshot()
       previewBusy.value = false
       applyDownloadSnapshot(snapshot, true)

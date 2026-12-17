@@ -9,9 +9,14 @@ import { AppUpdateService } from './appUpdateService'
 import { FullUpgrade } from './fullUpgrade'
 import type { UpgradePreparationState } from './appUpdateTypes'
 import { PluginPreviewService } from './pluginPreviewService'
+import { createRuntimeClient } from './runtime'
+import { digest, readOperation } from './startupOperation'
+import { prepareStartupCandidate } from './startupCandidate'
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
+  owner: vi.fn(),
+  publish: vi.fn(),
   stage: vi.fn(),
   solve: vi.fn(),
   input: vi.fn(),
@@ -31,7 +36,8 @@ const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   quit: vi.fn(),
   leaseEnd: vi.fn(),
-  missingLease: vi.fn(),
+  missingHandoff: vi.fn(),
+  lease: vi.fn(),
 }))
 vi.mock('node:child_process', async original => ({
   ...(await original<typeof import('node:child_process')>()),
@@ -39,11 +45,7 @@ vi.mock('node:child_process', async original => ({
 }))
 vi.mock('electron', () => ({ session: { fromPartition: () => ({ fetch: mocks.fetch }) } }))
 vi.mock('./updateStaging', () => ({
-  currentUpdateOwner: async (pid = process.pid) => ({
-    pid,
-    startedAt: '2026-12-12T00:00:00Z',
-    executable: process.execPath,
-  }),
+  currentUpdateOwner: (pid = process.pid) => mocks.owner(pid),
   ensureInstallerIdle: mocks.idle,
   UpdateMaterial: {
     create: async () => ({ directory: root, dispose: async () => {}, setPhase: async () => {} }),
@@ -54,59 +56,76 @@ vi.mock('./backendDownloadService', async original => ({
   downloadAndCopy: mocks.download,
 }))
 vi.mock('./logger', () => ({ getLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }))
-vi.mock('./runtime/solverInputPreview', async original => ({
-  ...(await original<typeof import('./runtime/solverInputPreview')>()),
-  readHotUpdateBaseline: async () => ({
-    sdkVersion: '5.9.0',
-    installedPluginsDigest: 'sha256:' + '3'.repeat(64),
-  }),
-}))
-vi.mock('./runtime', async original => ({
-  ...(await original<typeof import('./runtime')>()),
-  readSolverInputPreview: mocks.input,
-  readReleaseMetadata: mocks.metadata,
-  createRuntimeClient: ({ appRoot }: { appRoot: string }) => ({
-    appRoot,
-    solveCandidate: mocks.solve,
-    withOperationLease: mocks.missingLease()
-      ? undefined
-      : async (work: (check: () => void) => Promise<void>) => {
-          try {
-            await work(() => {})
-          } finally {
-            mocks.leaseEnd()
-          }
-        },
-    operation: mocks.settle,
-    prepareCandidate: mocks.prepare,
-    verifyCandidate: mocks.verify,
-    stop: async () => {},
-    async run(args: string[]) {
-      if (args[1] === 'stage') {
-        await mocks.stage(this)
-        const id = args.at(-1)!
-        return receipt(id, {
-          stagedSourceDir: `runtime/candidates/${id}/repo`,
-          version: args[3],
-          commit: args[5],
-        })
-      }
-      return {
-        success: true,
-        hello: { capabilities: ['candidate.solve.v1', 'operation.coordinator.v1'] },
-        result: { details: { commit: '1'.repeat(40), healthy: true, version: 'v5.9.0' } },
-      }
+vi.mock('./runtime', async original => {
+  const api = await original<typeof import('./runtime')>()
+  return {
+    ...api,
+    readSolverInputPreview: mocks.input,
+    readReleaseMetadata: mocks.metadata,
+    createRuntimeClient: ({ appRoot }: { appRoot: string }) => {
+      // 保留真正的候选命令、落盘和回执解析。只替换 Runtime 进程与长期租约的边界。
+      const client = new api.RuntimeClient({ appRoot, runtimePath: process.execPath })
+      vi.spyOn(client, 'acquireOperationLock').mockImplementation(async onLost => {
+        mocks.lease(onLost)
+        return mocks.leaseEnd
+      })
+      vi.spyOn(client, 'run').mockImplementation(async args => {
+        const command = args.slice(0, 2).join(' ')
+        const id = args[args.indexOf('--operation-id') + 1]
+        switch (command) {
+          case 'version':
+            return {
+              ...receipt('version', {}),
+              hello: {
+                capabilities: mocks.missingHandoff()
+                  ? ['candidate.solve.v1']
+                  : ['candidate.solve.v1', 'operation.handoff.v1'],
+              },
+            }
+          case 'workspace check':
+            return receipt('check', { commit: '1'.repeat(40), healthy: true, version: 'v5.9.0' })
+          case 'workspace stage':
+            await mocks.stage(client)
+            await mkdir(join(appRoot, 'runtime', 'candidates', id, 'repo'))
+            return receipt('stage', {
+              staged: true,
+              version: args[args.indexOf('--version') + 1],
+              commit: args[args.indexOf('--release-commit') + 1],
+            })
+          case 'operation baseline-digest':
+            return mocks.digest()
+          case 'candidate solve':
+            return mocks.solve(
+              {
+                operationId: id,
+                solverInput: JSON.parse(await readFile(ops(id, 'solver-input.json'), 'utf8')),
+              },
+              client
+            )
+          case 'candidate prepare':
+            return mocks.prepare({ operationId: id }, client)
+          case 'candidate verify':
+            return mocks.verify({ operationId: id, expectedDigest: args.at(-1) })
+          case 'operation settle':
+            return mocks.settle('settle', id, args.at(-1))
+          case 'environment ensure':
+            return receipt('tools', {})
+          default:
+            throw new Error('意外的 Runtime 命令：' + command)
+        }
+      })
+      return client
     },
-    baselineDigest: mocks.digest,
-  }),
-}))
+  }
+})
 
 function receipt(operationId: string, details: object) {
   return {
     success: true,
     protocolErrors: [],
-    hello: { operationId },
-    result: { operationId, details },
+    exitCode: 0,
+    hello: { operationId, capabilities: ['candidate.solve.v1'] },
+    result: { operationId, details, success: true },
   }
 }
 
@@ -155,11 +174,15 @@ const drain = {
 }
 beforeEach(async () => {
   vi.resetAllMocks()
+  mocks.owner.mockImplementation(async pid => ({
+    pid,
+    startedAt: '2026-12-12T00:00:00Z',
+    executable: process.execPath,
+  }))
   root = await mkdtemp(join(tmpdir(), 'mas-t13-'))
-  mocks.digest.mockResolvedValue({
-    success: true,
-    result: { details: { environmentDigest: 'sha256:' + '2'.repeat(64) } },
-  })
+  mocks.digest.mockResolvedValue(
+    receipt('baseline', { environmentDigest: 'sha256:' + '2'.repeat(64) })
+  )
   mocks.fetch.mockImplementation(async (url: string) => {
     if (url.includes('/commits/')) return Response.json({ sha: commit })
     if (url.includes('/releases/tags/'))
@@ -198,7 +221,15 @@ beforeEach(async () => {
     solverInput: {
       schemaVersion: 1,
       operationId: request.operationId,
-      target: request.target,
+      target: {
+        appVersion: request.target.appVersion,
+        targetSourceCommit: request.target.targetSourceCommit,
+        sourceChannel: request.target.sourceChannel,
+        sdkVersion: request.target.sdkVersion,
+        platform: request.target.platform,
+        pythonVersion: request.target.pythonVersion,
+      },
+      excludedVersions: request.excludedVersions,
       requirements: request.confirmedUninstalls.includes('old')
         ? ['new-adapter']
         : ['new-adapter', 'old-adapter'],
@@ -209,11 +240,12 @@ beforeEach(async () => {
   mocks.solve.mockImplementation(async ({ operationId, solverInput }) => {
     const dir = ops(operationId)
     await writeFile(join(dir, 'native.uv.lock'), lock)
-    await writeFile(join(dir, 'solver-input.json'), JSON.stringify(solverInput))
     // 会话号与落盘目录的操作号不同。
     return receipt('01M1F936H536YEB3RQ199EYK09', {
       operationId,
       ...nativeLock,
+      outcome: 'solved',
+      lockPath: 'runtime-state/operations/' + operationId + '/native.uv.lock',
       uvVersion: '0.12.3',
       wheels: [
         { ...newWheel, package: 'New_Adapter' },
@@ -244,7 +276,7 @@ beforeEach(async () => {
     }),
     mocks.quit
   )
-  app = new AppUpdateService(root, url, vi.fn(), undefined, flow)
+  app = new AppUpdateService(root, url, mocks.publish, undefined, flow)
 })
 afterEach(async () => {
   await app.cancel()
@@ -303,7 +335,7 @@ it('同一份带协议错误的成功回执仅阻断整包交接，原只读预�
     response.result.message = '协议错误'
     return { ...response, protocolErrors: [new Error('坏行')] }
   })
-  mocks.missingLease.mockReturnValueOnce(true)
+  mocks.missingHandoff.mockReturnValueOnce(true)
   await expect(
     previewService.openUpgrade({
       appVersion: version,
@@ -320,8 +352,8 @@ it('同一份带协议错误的成功回执仅阻断整包交接，原只读预�
   expect(mocks.download).not.toHaveBeenCalled()
 })
 
-it('宿主缺少交接能力时，预检拒绝继续，不求解、不下载、不关停', async () => {
-  mocks.missingLease.mockReturnValueOnce(true)
+it('Runtime 未公告交接能力时，预检拒绝继续，不求解、不下载、不关停', async () => {
+  mocks.missingHandoff.mockReturnValueOnce(true)
   await app.start(version, settings)
   expect(app.snapshot).toMatchObject({ status: 'failed', conflictReport: { retryable: false } })
   for (const action of [mocks.solve, mocks.control, mocks.download, mocks.close, mocks.spawn])
@@ -364,18 +396,19 @@ it.each(['锁文件', '已装插件', '环境摘要', '后端实例', '在途任
     if (kind === '锁文件') await writeFile(path, 'changed')
     if (kind === '已装插件') mocks.input.mockResolvedValueOnce({ status: 'ok', plugins: [] })
     if (kind === '环境摘要')
-      mocks.digest.mockResolvedValueOnce({
-        success: true,
-        result: { details: { environmentDigest: 'sha256:' + '3'.repeat(64) } },
-      })
+      mocks.digest.mockResolvedValueOnce(
+        receipt('changed', { environmentDigest: 'sha256:' + '3'.repeat(64) })
+      )
     if (kind === '后端实例')
-      mocks.tasks.mockResolvedValueOnce(Response.json({ ...drain, instanceId: 'backend-2' }))
-    if (kind === '在途任务')
-      mocks.tasks.mockResolvedValueOnce(Response.json({ ...drain, runningCount: 3 }))
+      Object.assign(gate, { instanceId: 'backend-2', active: true, ownerId: 'another' })
+    if (kind === '在途任务') gate.runningCount++
     const result = await app.confirm({ operationId, revision, policy: 'stop' })
     expect(result.status).toBe('failed')
     expect(result.review).toBeUndefined()
-    expect(gate.active).toBe(false)
+    if (kind === '后端实例') {
+      expect(gate).toMatchObject({ instanceId: 'backend-2', active: true, ownerId: 'another' })
+      expect(mocks.control).toHaveBeenCalledOnce()
+    } else expect(gate.active).toBe(false)
     expect(mocks.download).not.toHaveBeenCalled()
     expect(mocks.prepare).not.toHaveBeenCalled()
     expect(gate.policy).toBe('wait')
@@ -401,9 +434,10 @@ it('整包预检缺少已装 SDK 时阻止求解，重试后使用原操作号',
 })
 
 it('整包冲突重算保留上次卸载选择，显式传入空列表才清除', async () => {
-  mocks.solve.mockResolvedValue({
-    conflictReport: { outcome: 'query_incomplete', retryable: true, conflicts: [] },
-  })
+  mocks.solve.mockImplementation(({ operationId }) => ({
+    success: false,
+    result: { stage: 'candidate.solve', details: { operationId, outcome: 'query_incomplete' } },
+  }))
   await app.start(version, settings)
   const { operationId } = app.snapshot.conflictPreview!
   for (const selection of [['old'], []]) {
@@ -414,9 +448,15 @@ it('整包冲突重算保留上次卸载选择，显式传入空列表才清除'
 })
 
 it('无解后只允许选择已装插件，调整后回到待确认', async () => {
-  mocks.solve.mockResolvedValueOnce({
-    conflictReport: { outcome: 'unsolvable', retryable: false, conflicts: [], message: '插件冲突' },
-  })
+  mocks.solve.mockImplementationOnce(({ operationId }) => ({
+    success: false,
+    result: {
+      stage: 'candidate.solve',
+      code: 'DEPENDENCY_UNSOLVABLE',
+      message: '插件冲突',
+      details: { operationId, outcome: 'unsolvable' },
+    },
+  }))
   await app.start(version, settings)
   expect(app.snapshot).toMatchObject({
     status: 'failed',
@@ -452,7 +492,7 @@ it('上一轮 Runtime 仍在写入时重算返回可重试的失败，保留目�
   await app.start(version, settings)
   const { operationId } = app.snapshot.review!
   const [writer] = mocks.stage.mock.calls[0]
-  writer.hasActiveSessions = true
+  const active = vi.spyOn(writer, 'hasActiveSessions', 'get').mockReturnValue(true)
   const result = await app.recalculate(operationId, [])
   expect(result).toMatchObject({
     status: 'failed',
@@ -462,7 +502,7 @@ it('上一轮 Runtime 仍在写入时重算返回可重试的失败，保留目�
   expect(result.review).toBeUndefined()
   expect(mocks.stage).toHaveBeenCalledOnce()
   expect((await stat(join(root, 'runtime', 'candidates', operationId))).isDirectory()).toBe(true)
-  writer.hasActiveSessions = false
+  active.mockReturnValue(false)
   await app.start(version, settings)
   expect(app.snapshot.status).toBe('awaiting_confirmation')
   expect(app.snapshot.review!.operationId).not.toBe(operationId)
@@ -476,13 +516,13 @@ it.each(['超时', '成功'])(
     const dir = join(root, 'runtime', 'candidates', operationId)
     const entered = Promise.withResolvers<void>()
     const stage = Promise.withResolvers<void>()
-    mocks.stage.mockImplementationOnce(client => {
-      client.hasActiveSessions = true
-      client.stop = async () => {
+    mocks.solve.mockImplementationOnce((_input, client) => {
+      const active = vi.spyOn(client, 'hasActiveSessions', 'get').mockReturnValue(true)
+      vi.spyOn(client, 'stop').mockImplementation(async () => {
         if (result === '超时') throw new Error('停止超时')
-        client.hasActiveSessions = false
+        active.mockReturnValue(false)
         stage.resolve()
-      }
+      })
       entered.resolve()
       return stage.promise
     })
@@ -505,7 +545,8 @@ it.each(['超时', '成功'])(
     stage.resolve()
     await new Promise<void>(resolve => setImmediate(resolve))
     expect(app.snapshot.review).toBeUndefined()
-    expect(mocks.solve).toHaveBeenCalledOnce()
+    expect(mocks.stage).toHaveBeenCalledOnce()
+    expect(mocks.solve).toHaveBeenCalledTimes(2)
   }
 )
 
@@ -541,7 +582,7 @@ const archiveHash = 'sha256:' + createHash('sha256').update(archive).digest('hex
 const candidateDigest = 'sha256:' + '1'.repeat(64)
 function candidate({ operationId }: { operationId: string }) {
   const dir = `runtime/candidates/${operationId}`
-  return receipt(operationId, {
+  return receipt('01M1F936H536YEB3RQ199EYK09', {
     operationId,
     candidateDigest,
     ...nativeLock,
@@ -588,9 +629,11 @@ function setupPreparation(drained = true) {
   })
   mocks.spawn.mockImplementation(() => childProcess('spawn'))
   mocks.control.mockImplementation(async (endpoint, body) => {
-    if (endpoint === 'change-drain/begin')
+    if (endpoint === 'change-drain/begin') {
+      if (body.instanceId !== gate.instanceId || gate.active)
+        return Response.json({ detail: { reason: 'instance_changed' } }, { status: 409 })
       Object.assign(gate, { active: true, ownerId: body.ownerId, policy: body.policy })
-    else {
+    } else {
       expect(body.ownerId).toBe(gate.ownerId)
       if (endpoint === 'change-drain/stop')
         Object.assign(gate, { policy: 'stop', runningCount: 0, isDrained: true })
@@ -648,16 +691,22 @@ async function beginDraining(policy: 'wait' | 'stop' = 'wait') {
 it.each(['wait', 'stop'] as const)('确认到暂停接单之间新增任务，按 %s 处理', async policy => {
   const gate = setupPreparation(false)
   const control = mocks.control.getMockImplementation()!
-  mocks.control.mockImplementationOnce((action, body) => {
+  await app.start(version, settings)
+  const { operationId, revision } = app.snapshot.review!
+  expect(mocks.owner).toHaveBeenCalledExactlyOnceWith(process.pid)
+  const previewReads = mocks.tasks.mock.calls.length
+  mocks.control.mockImplementationOnce(async (action, body) => {
+    expect(mocks.tasks).toHaveBeenCalledTimes(previewReads)
+    expect(mocks.owner).toHaveBeenCalledTimes(1)
+    expect((await activeRecord()).operationId).toBe(operationId)
     gate.runningCount++
     return control(action, body)
   })
-  await app.start(version, settings)
-  const { operationId, revision } = app.snapshot.review!
   const result = await app.confirm({ operationId, revision, policy })
   expect(mocks.control).toHaveBeenCalledWith('change-drain/begin', {
     ownerId: 'operation:' + operationId,
     policy: 'wait',
+    instanceId: 'backend-1',
   })
   if (policy === 'wait') {
     expect(result).toMatchObject({ status: 'confirmed', review: { tasks: { runningCount: 3 } } })
@@ -716,6 +765,7 @@ it.each(['已恢复接单', '未确认接单'])(
       expect(mocks.control).toHaveBeenCalledWith('change-drain/begin', {
         ownerId: 'operation:' + operationId,
         policy: 'wait',
+        instanceId: 'backend-1',
       })
       expect(mocks.download.mock.calls[0][1].downloader).toBe('fluxdown')
       expect(mocks.verify).toHaveBeenCalledWith({ operationId, expectedDigest: candidateDigest })
@@ -930,6 +980,51 @@ it('候选较慢时先显示已验包，任务收尾与验包不能替代候选�
   expect(mocks.spawn).toHaveBeenCalledOnce()
 })
 
+it('确认后候选进程停机超时，即使命令永不返回也能结束取消并保留现场', async () => {
+  const gate = setupPreparation()
+  const stopped = vi.fn(async () => {
+    throw new Error('Runtime 退出未确认')
+  })
+  mocks.prepare.mockImplementationOnce((_input, client) => {
+    vi.spyOn(client, 'stop').mockImplementation(stopped)
+    vi.spyOn(client, 'hasActiveSessions', 'get').mockReturnValue(true)
+    return new Promise<never>(() => {})
+  })
+  const operationId = await begin()
+  await waitForPreparation({ download: 'verified' })
+  await app.cancel()
+  expect(stopped).toHaveBeenCalledOnce()
+  expect(gate.active).toBe(false)
+  expect(app.snapshot).toMatchObject({
+    status: 'failed',
+    message: expect.stringContaining('无法确认候选进程已退出'),
+    conflictReport: { retryable: false },
+  })
+  expect(await activeRecord()).toMatchObject({
+    operationId,
+    status: 'needs_repair',
+    failureEvidence: { code: 'CANDIDATE_STOP_UNCONFIRMED' },
+  })
+  expect(await readFile(ops(operationId, 'native.uv.lock'), 'utf8')).toBe(lock)
+  expect((await stat(join(root, 'runtime/candidates', operationId, 'repo'))).isDirectory()).toBe(
+    true
+  )
+  for (const fn of [mocks.settle, mocks.close, mocks.spawn]) expect(fn).not.toHaveBeenCalled()
+})
+
+it('准备中丢失交接锁，停止安装并保留记录，不再替其他持有人归档', async () => {
+  const { operationId } = await beginDraining()
+  await waitForPreparation({ download: 'verified', environmentReady: true })
+  const before = await activeRecord()
+  mocks.lease.mock.calls[0][0]()
+  await waitForFailure()
+  expect(app.snapshot.conflictReport?.retryable).toBe(false)
+  expect(await activeRecord()).toEqual(before)
+  expect(mocks.control.mock.calls.map(([action]) => action)).toEqual(['change-drain/begin'])
+  expect(await readFile(ops(operationId, 'native.uv.lock'), 'utf8')).toBe(lock)
+  for (const fn of [mocks.settle, mocks.close, mocks.spawn]) expect(fn).not.toHaveBeenCalled()
+})
+
 it('下载过程中退出会中断本次写入并等待恢复接单，无迟到的完成事件', async () => {
   const gate = setupPreparation()
   mocks.download.mockImplementationOnce((_url, _req, _path, { signal }) => untilAbort(signal))
@@ -1086,6 +1181,59 @@ it.each(['正常退出', '租约收尾失败', '自动退出失败'])(
   }
 )
 
+it('整包记录交给新进程后，T10 对同一基线仅复核候选，不再求解或要求二次确认', async () => {
+  setupPreparation()
+  const excluded = { 'old-adapter': ['0.9'], 'new-adapter': ['1.1'] }
+  mocks.metadata.mockImplementation(async (_source, state) => {
+    state.catalog = {
+      status: 'ok',
+      targetVersion: version,
+      originVersion: 'v5.9.0',
+      presets: [newWheel],
+      adapters: [],
+      companions: [],
+      migrations: {},
+    }
+    Object.assign(state.excludedVersions, excluded)
+    state.yanksChecked = true
+    state.yanksStatus = 'ok'
+  })
+  const operationId = await begin()
+  await vi.waitFor(() => expect(mocks.quit).toHaveBeenCalledOnce(), { timeout: 3500 })
+  const record = readOperation(await activeRecord())!
+  expect(record.baseline).toMatchObject({
+    installedPluginsDigest: digest([['old-adapter', '1.0']]),
+    revocationSnapshotDigest: digest(excluded),
+  })
+  const staged = join(root, 'runtime/candidates', operationId, 'repo/res')
+  await mkdir(staged)
+  await writeFile(
+    join(staged, 'runtime-capabilities.json'),
+    JSON.stringify({
+      solverInput: 1,
+      businessReadinessStages: 1,
+      deferredBusinessStart: 1,
+    })
+  )
+  const config = { mode: 'managed' as const, appRoot: root, dataRoot: root, runtimePath: 'runtime' }
+  const confirm = vi.fn()
+  const reused = await prepareStartupCandidate(
+    config,
+    createRuntimeClient(config),
+    record,
+    { appVersion: version, sourceCommit: commit, ...target },
+    undefined,
+    new AbortController().signal,
+    vi.fn(),
+    confirm
+  )
+  expect(reused).toBe(true)
+  expect(mocks.solve).toHaveBeenCalledOnce()
+  expect(mocks.prepare).toHaveBeenCalledOnce()
+  expect(mocks.verify).toHaveBeenCalledTimes(2)
+  expect(confirm).not.toHaveBeenCalled()
+})
+
 it('创建请求发出后，取消、关窗和重复确认不会撤销安装或启动第二次', async () => {
   setupPreparation()
   const child = childProcess()
@@ -1203,9 +1351,25 @@ it.each(['强停', '退出结果未知', '覆盖标记', '安装器仍运行', '
     expect(mocks.settle).not.toHaveBeenCalled()
     expect(mocks.control).toHaveBeenCalledOnce()
     if (kind !== '安装器仍运行') expect(mocks.spawn).not.toHaveBeenCalled()
+    const repair = mocks.publish.mock.calls.filter(([event]) => event.type === 'backend-repair')
     if (kind === '强停' || kind === '退出结果未知') {
       expect((await activeRecord()).processHandoff.oldBackend).toBeNull()
-    }
+      expect(repair).toEqual([
+        [
+          {
+            type: 'backend-repair',
+            snapshot: expect.objectContaining({
+              status: 'failed',
+              message: expect.stringContaining('无法确认后端正常退出'),
+              conflictReport: expect.objectContaining({
+                stage: 'handoff_pending',
+                retryable: false,
+              }),
+            }),
+          },
+        ],
+      ])
+    } else expect(repair).toHaveLength(0)
   }
 )
 

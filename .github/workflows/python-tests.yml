@@ -86,13 +86,10 @@ jobs:
         if: steps.scope.outputs.run_python == 'true'
         run: uv sync --locked --group dev
 
-      - name: Run full pytest suite
+      - name: Run host pytest suite
         if: steps.scope.outputs.run_python == 'true'
-        # 集成回归按摘要准备插件发行包，不依赖开发者的本地源码目录。
-        # SDK 与宿主运行依赖仍来自本次提交及 uv.lock。宿主插件合规用例也在这里运行。
-        run: |
-          uv run --no-sync python scripts/prepare_test_plugins.py
-          uv run --no-sync python -m pytest tests -q
+        # 真实专项另用已分号宿主和同一批 wheel 验收。框架测试保留真实加载器和临时插件。
+        run: uv run --no-sync python -m pytest tests --ignore=tests/plugin_acceptance -q
 
       - name: Check platform contracts for Windows, Linux and macOS
         if: steps.scope.outputs.run_python == 'true' && matrix.os == 'ubuntu-latest'

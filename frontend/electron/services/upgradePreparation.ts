@@ -18,7 +18,6 @@ import { currentUpdateOwner, ensureInstallerIdle } from './updateStaging'
 import { inspectInstalledRelease } from './installedRelease'
 import { waitForSettle } from './runtime/shutdown'
 import { createRuntimeClient } from './runtime'
-import { hasOperationLease } from './upgradePreview'
 import {
   prepareInstaller,
   prepareEnvironment,
@@ -57,6 +56,8 @@ export function taskCounts(data: UpgradeTasks): UpgradeTasks {
 }
 
 export class RecoveryUnconfirmed extends Error {}
+export class BackendRepairRequired extends RecoveryUnconfirmed {}
+class AdmissionRejected extends Error {}
 
 /** 同一安装根持有 Runtime 租约，首次发布不覆盖旧记录，后续只替换自己的原修订。 */
 function checkpoint(root: string, assertHeld: () => void) {
@@ -162,9 +163,12 @@ export class UpgradePreparation {
     // 变更请求发出后先等回执或超时，再回读处理丢失响应，避免取消抢在 begin 前面。
     const body = {
       ownerId: this.ownerId,
-      ...(action === 'begin' && { policy: 'wait' }),
+      ...(action === 'begin' && { policy: 'wait', instanceId: this.instanceId }),
     }
     const res = await this.plan.backend.requestHandoffControl(`change-drain/${action}`, body)
+    // begin(wait) 的 409 在封口前返回；断连或超时仍需回读，不能猜测封口结果。
+    if (action === 'begin' && res.status === 409)
+      throw new AdmissionRejected('后端实例或接单状态已变化，请重新预检')
     if (!res.ok) throw new Error(`后端未接受任务变更请求 (${res.status})`)
     return res.json()
   }
@@ -270,21 +274,23 @@ export class UpgradePreparation {
       throw new Error('尚未确认原版本后端已恢复接单')
   }
 
-  async run(download: (signal: AbortSignal) => Promise<string>, signal: AbortSignal) {
-    const { review, proof, decision, target, base } = this.plan
+  async run(download: (signal: AbortSignal) => Promise<string>, request: AbortSignal) {
+    const { review, proof, decision, target, base, owner } = this.plan
     this.publish(this.state)
     const { appRoot, dataRoot, runtimePath } = proof.config
     const { operationId } = review
     const runtime = { appRoot, dataRoot, runtimePath: runtimePath! }
     const coordinator = createRuntimeClient(runtime)
+    const lease = new AbortController()
+    const signal = AbortSignal.any([request, lease.signal])
+    const assertHeld = () => lease.signal.throwIfAborted()
     try {
-      if (!hasOperationLease(coordinator))
-        throw new Error('当前应用缺少整包升级操作锁，请使用配套安装包')
-      await coordinator.withOperationLease(async assertHeld => {
-        ensureIdle(appRoot)
-        const owner = await currentUpdateOwner()
-        await this.plan.checkBackend(signal)
+      const unlock = await coordinator.acquireOperationLock(() =>
+        lease.abort(new RecoveryUnconfirmed('整包升级操作锁已丢失，已停止交接'))
+      )
+      try {
         signal.throwIfAborted()
+        ensureIdle(appRoot)
         const journal = checkpoint(appRoot, assertHeld)
         const now = new Date().toISOString()
         const { archiveSha256, ...identity } = target
@@ -337,8 +343,24 @@ export class UpgradePreparation {
         const group = new AbortController()
         const control = AbortSignal.any([group.signal, signal])
         const client = createRuntimeClient(runtime)
-        const stop = () => void client.stop().catch(() => {})
-        control.addEventListener('abort', stop, { once: true })
+        // stop() 有自己的退出时限。超时后命令的 close 可能永远不来，不能再等同一个未决命令。
+        let stopping: Promise<boolean> | undefined
+        const stop = () =>
+          (stopping ??= client.stop().then(
+            () => !client.hasActiveSessions,
+            () => false
+          ))
+        const aborted = new Promise<void>(resolve =>
+          control.addEventListener('abort', () => resolve(), { once: true })
+        )
+        const watch = <T>(command: Promise<T>) =>
+          Promise.race([
+            command,
+            aborted.then(async () => {
+              if (await stop()) return command
+              throw control.reason
+            }),
+          ])
         let workers: Promise<unknown>[] = []
         let shutdown: Shutdown | undefined
         let stopped = false
@@ -355,7 +377,7 @@ export class UpgradePreparation {
           control.throwIfAborted()
           this.inspect(gate, true)
           // 在暂停接单后复核预检材料，失败时仍可恢复接单，不提前停止任务。
-          await proof.verify(client, control)
+          await watch(proof.verify(client, control))
           control.throwIfAborted()
           if (decision.inFlightTaskPolicy === 'stop') await stopTasks()
           record.stage = 'draining_and_preparing'
@@ -369,7 +391,7 @@ export class UpgradePreparation {
               this.progress({ download: 'verified' })
               return result
             })
-          const environment = prepareEnvironment(this.plan, client, control).then(result => {
+          const environment = watch(prepareEnvironment(this.plan, client, control)).then(result => {
             control.throwIfAborted()
             this.progress({ environmentReady: true })
             return result
@@ -397,7 +419,7 @@ export class UpgradePreparation {
           const tasks = drain()
           workers = [installer, environment, artifacts, tasks]
           const [{ selected, candidate }] = await Promise.all([artifacts, tasks])
-          await proof.verify(client, control, selected)
+          await watch(proof.verify(client, control, selected))
           await inspectInstalledRelease(appRoot, target.originAppVersion)
           control.throwIfAborted()
           shutdown = this.plan.backend.reserveUpgradeShutdown()
@@ -417,7 +439,7 @@ export class UpgradePreparation {
             await shutdown.stop()
             stopped = true
           } catch (error) {
-            throw new RecoveryUnconfirmed(
+            throw new BackendRepairRequired(
               '无法确认后端正常退出，已保留升级记录。' +
                 (error instanceof Error ? error.message : '请检查运行日志')
             )
@@ -446,10 +468,14 @@ export class UpgradePreparation {
           this.launched = true
           child.unref()
         } catch (failure) {
-          if (this.launched || failure instanceof RecoveryUnconfirmed) throw failure
-          this.progress({ phase: 'resuming' })
+          if (this.launched) throw failure
           group.abort()
-          const results = await Promise.allSettled([...workers, client.stop()])
+          if (!(failure instanceof RecoveryUnconfirmed) && !lease.signal.aborted)
+            this.progress({ phase: 'resuming' })
+          const [results, confirmed] = await Promise.all([Promise.allSettled(workers), stop()])
+          // 即使失锁也须收住本进程的写入；此后不再替新的持有人修改封口或操作记录。
+          if (failure instanceof RecoveryUnconfirmed) throw failure
+          assertHeld()
           try {
             if (stopped) {
               journal.check()
@@ -458,11 +484,22 @@ export class UpgradePreparation {
               )
               await inspectInstalledRelease(appRoot, target.originAppVersion)
               checkInstallMarker(appRoot)
-            } else {
+            } else if (!(failure instanceof AdmissionRejected)) {
               await this.restore()
             }
-            if (client.hasActiveSessions || results.at(-1)?.status === 'rejected')
-              throw new Error('候选进程尚未退出')
+            if (!confirmed) {
+              record.status = 'needs_repair'
+              Object.assign(record.failureEvidence, {
+                outcome: 'prepare_failed',
+                failedStage: record.stage,
+                code: 'CANDIDATE_STOP_UNCONFIRMED',
+                retryable: false,
+                persistAsActiveNeedsRepair: true,
+                recoveryResult: 'repair_required',
+              })
+              journal.save(record)
+              throw new Error('无法确认候选进程已退出，已保留候选和原生锁')
+            }
             journal.check()
             shutdown?.release()
             // 旧后端重新接单后才能结案。恢复未确认时保留本次操作、候选和原生锁。
@@ -480,7 +517,10 @@ export class UpgradePreparation {
                   recoveryResult: 'repair_required',
                 })
                 journal.save(record)
-                throw error
+                throw new BackendRepairRequired(
+                  '原版本后端恢复失败，已保留升级记录。' +
+                    (error instanceof Error ? error.message : '请检查运行日志')
+                )
               }
             }
             const cancelled = signal.aborted
@@ -497,6 +537,7 @@ export class UpgradePreparation {
             journal.archive(operationId)
             await proof.dispose()
           } catch (error) {
+            if (error instanceof BackendRepairRequired) throw error
             throw new RecoveryUnconfirmed(
               '升级恢复未完成，已保留操作记录。' +
                 (error instanceof Error ? error.message : '请检查后端状态')
@@ -506,10 +547,10 @@ export class UpgradePreparation {
             if (result.status === 'rejected' && result.reason instanceof DownloadWriterUnconfirmed)
               throw result.reason
           throw failure
-        } finally {
-          control.removeEventListener('abort', stop)
         }
-      })
+      } finally {
+        await unlock()
+      }
     } finally {
       await coordinator.stop()
     }

@@ -45,6 +45,7 @@ export function registerAppUpdateHandlers(options: {
   backend: () => BackendService
   ownsBackend: () => boolean
   quit: () => Promise<void>
+  recordUpgradeShutdownFailure: (message: string) => void
 }): void {
   // 注册应用更新 IPC，绑定主窗口、后端归属与更新服务，并限制请求必须来自应用页面。
   const resolveLaunch = () => resolveRuntimeLaunchConfig(options.installRoot)
@@ -62,6 +63,8 @@ export function registerAppUpdateHandlers(options: {
     options.installRoot,
     options.backendUrl,
     event => {
+      if (event.type === 'backend-repair' && event.snapshot.message)
+        options.recordUpgradeShutdownFailure(event.snapshot.message)
       // 把更新服务事件发送给仍存活的主窗口，供渲染进程刷新下载和安装状态。
       const window = options.window()
       if (window && !window.isDestroyed()) window.webContents.send('app-update:event', event)

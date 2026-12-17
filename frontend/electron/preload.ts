@@ -158,6 +158,8 @@ const electronAPI = {
 
   waitDesktopStartup: () => ipcRenderer.invoke('desktop-startup-wait'),
   desktopStartupStatus: () => ipcRenderer.invoke('desktop-startup-status'),
+  respondStartupPlan: (id: string, accepted: boolean) =>
+    ipcRenderer.invoke('desktop-startup-confirm', id, accepted),
   cancelDesktopStartup: () => ipcRenderer.invoke('desktop-startup-cancel'),
 
   // 后端管理
@@ -397,9 +399,8 @@ const electronAPI = {
   desktopSessionSupported: () => ipcRenderer.invoke('desktop-session:supported'),
   desktopSessionOpen: (input: import('./services/desktopSessionProtocol').DesktopSessionRequest) =>
     ipcRenderer.invoke('desktop-session:open', input),
-  desktopSessionConnectForTask: (
-    login?: import('./services/desktopSessionProtocol').DesktopSessionFirstLogin
-  ) => ipcRenderer.invoke('desktop-session:connect-for-task', login),
+  desktopSessionLogout: () => ipcRenderer.invoke('desktop-session:logout'),
+  desktopSessionConnectForTask: () => ipcRenderer.invoke('desktop-session:connect-for-task'),
   desktopSessionCancelTaskConnect: (id: number) =>
     ipcRenderer.invoke('desktop-session:cancel-task-connect', id),
   desktopSessionCheck: () => ipcRenderer.invoke('desktop-session:check'),
@@ -421,10 +422,13 @@ const electronAPI = {
   desktopSessionStart: (
     input: import('./services/desktopSessionProtocol').DesktopSessionStartRequest
   ) => ipcRenderer.invoke('desktop-session:start', input),
+  desktopSessionSetControlMode: (
+    mode: import('./services/desktopSessionProtocol').DesktopSessionControlMode
+  ) => ipcRenderer.invoke('desktop-session:control-mode', mode),
   desktopSessionBounds: (bounds: Electron.Rectangle) =>
     ipcRenderer.send('desktop-session:bounds', bounds),
-  desktopSessionWindow: (action: 'show' | 'hide') =>
-    ipcRenderer.send('desktop-session:window', action),
+  desktopSessionShowPreview: () => ipcRenderer.send('desktop-session:show-preview'),
+  desktopSessionClearCredentials: () => ipcRenderer.invoke('desktop-session:clear-credentials'),
   authorizeLocalTool: (base: string, plugin: string, activation: string, page: string) =>
     ipcRenderer.invoke('tool-panel:authorize', base, plugin, activation, page),
   onDesktopSessionConnectionChanged: (callback: (id: number | null) => void) => {
@@ -461,7 +465,10 @@ const electronAPI = {
     ipcRenderer.invoke('initialize', targetBranch, startBackend),
 
   // 后端服务管理（startBackend/stopBackend 与 backendStart 两套命名都有渲染进程在用，先都保留）
-  backendStart: (retry?: boolean) => ipcRenderer.invoke('backend-start', retry),
+  backendStart: (
+    retry?: boolean,
+    repair?: import('./services/runtime/pluginConflictReport').StartupRetry
+  ) => ipcRenderer.invoke('backend-start', retry, repair),
   backendRestart: (reason?: 'manual' | 'recovery' | 'update') =>
     ipcRenderer.invoke('backend-restart', reason),
   backendStatus: () => ipcRenderer.invoke('backend-status'),

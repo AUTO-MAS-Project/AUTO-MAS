@@ -1,4 +1,5 @@
 import { lstat, readFile } from 'node:fs/promises'
+import { isProtocol, operationPattern } from './startupOperation'
 import { activeManifest } from './operationHandoffService'
 import type { RuntimeRunResult } from './runtime/client'
 import type { RuntimeRemediation } from './runtime/protocol'
@@ -24,11 +25,10 @@ export async function readStartupRepair(appRoot: string) {
     return
   }
   if (
-    manifest?.schemaVersion !== 1 ||
-    manifest.handoffProtocol !== 1 ||
+    !isProtocol(manifest) ||
     manifest.status !== 'needs_repair' ||
     typeof manifest.operationId !== 'string' ||
-    !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(manifest.operationId)
+    !operationPattern.test(manifest.operationId)
   )
     return
 
@@ -122,6 +122,7 @@ export async function readStartupRepair(appRoot: string) {
   const recovery = evidence.recoveryResult
   const report: PluginConflictReport = {
     operationId: manifest.operationId,
+    retryOnly: manifest.stage === 'swapping',
     stage: evidence.failedStage,
     code: evidence.code,
     startupOutcome: outcome,

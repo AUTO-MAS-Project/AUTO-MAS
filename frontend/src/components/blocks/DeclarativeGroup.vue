@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
+import { computed, inject, reactive } from 'vue'
 import { DeclarativeForm } from '@/components/declarative'
 import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
+import { commitAccountFieldKey, saveBlockField } from './internal/saveBlockField'
 
 const props = defineProps<{
   panel: PluginPanelContext
@@ -10,6 +11,7 @@ const props = defineProps<{
 }>()
 
 const pending = reactive<Record<string, Record<string, unknown>>>({})
+const commitAccountField = inject(commitAccountFieldKey, null)
 
 const selectedGroups = computed(() =>
   props.groups
@@ -38,25 +40,28 @@ const scope = computed(() =>
         ? 'settings'
         : props.panel.surface
 )
-
+const userInfoPreset = computed(() => scope.value === 'user' && props.groups.includes('info'))
 function onUpdate(group: string, field: string, value: unknown) {
-  if (!pending[group]) pending[group] = {}
-  pending[group][field] = value
+  if (!props.panel.checkpoint) {
+    if (!pending[group]) pending[group] = {}
+    pending[group][field] = value
+  }
   void props.panel.saveConfig([{ group, field, value }], 'draft')
 }
 
 async function onCommit(group: string, field: string) {
+  if (props.panel.editPhase) return commitAccountField?.(group, field, props.panel)
   const value =
     pending[group] && field in pending[group]
       ? pending[group][field]
       : mergedValues.value[group]?.[field]
   if (pending[group]) delete pending[group][field]
-  await props.panel.saveConfig([{ group, field, value }], 'commit')
+  await saveBlockField(props.panel, { group, field, value })
 }
 
-function onAction(group: string, hint: DeclarativeHint, value: unknown) {
+function onAction(group: string, hint: DeclarativeHint) {
   if (!hint.field) return
-  void props.panel.runAction(group, hint.field, value)
+  void props.panel.runAction(group, hint.field)
 }
 </script>
 
@@ -64,6 +69,7 @@ function onAction(group: string, hint: DeclarativeHint, value: unknown) {
   <DeclarativeForm
     v-if="selectedGroups.length"
     block-mode
+    :user-info-preset="userInfoPreset"
     :groups="selectedGroups"
     :values="mergedValues"
     :errors="panel.fieldErrors.value"

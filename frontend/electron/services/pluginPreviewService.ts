@@ -191,7 +191,7 @@ export class PluginPreviewService {
         if (!version.success) throw new Error(version.result.message)
         session.supportsSolve =
           version.hello.capabilities.includes('candidate.solve.v1') &&
-          (!materials || materials.supports(client, version.hello.capabilities))
+          (!materials || version.hello.capabilities.includes('operation.handoff.v1'))
       }
       if (!session.supportsSolve) return unsupported()
 

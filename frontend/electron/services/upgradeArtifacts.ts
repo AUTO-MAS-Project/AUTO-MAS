@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import type { FullUpgrade } from './fullUpgrade'
+import { checked } from './startupCandidate'
 import { type RuntimeClient, type RuntimeRunResult } from './runtime'
 import { canonicalPackage } from './runtime/pluginConflictReport'
 
@@ -121,13 +122,9 @@ function candidateReceipt(run: RuntimeRunResult, plan: ConfirmedUpgrade) {
     review: { operationId },
     proof: { lock },
   } = plan
-  if (!run.success || run.protocolErrors.length)
-    throw new Error(run.result.message || '候选环境准备失败')
-  const details = run.result.details
+  const details = checked(run, run.result.stage, operationId)
   if (
-    run.hello.operationId !== operationId ||
-    run.result.operationId !== operationId ||
-    details.operationId !== operationId ||
+    run.hello.operationId !== run.result.operationId ||
     details.lockSha256 !== lock.sha256 ||
     details.stagedSourceDir !== `runtime/candidates/${operationId}/repo`
   )

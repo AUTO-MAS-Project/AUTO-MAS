@@ -43,8 +43,13 @@ class EmulatorGameUpdateTask(TaskExecuteBase):
         self.script_config = script_config
         # 更新可能早于代理配置锁；清理必须始终指向本次实际启动的设备。
         self.emulator_index = emulator_manager.device_uid
-        self.time_limit = script_config.Run.GameUpdateTimeLimit
-        self.if_auto_install = script_config.Run.IfAutoInstallGameApk
+        if hasattr(script_config, "run"):
+            self.time_limit = script_config.run.game_update_time_limit
+            self.if_auto_install = script_config.run.if_auto_install_game_apk
+        else:
+            # 即将移除：存量专项迁完小写配置字段后删除。
+            self.time_limit = script_config.Run.GameUpdateTimeLimit
+            self.if_auto_install = script_config.Run.IfAutoInstallGameApk
         self._bound_emulator = emulator_manager
         self.server = server
         self.package_name = package_name

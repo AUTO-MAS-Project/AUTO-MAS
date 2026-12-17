@@ -10,6 +10,8 @@ import { useUpdateModal } from './composables/useUpdateChecker.ts'
 import { useAppClosing } from './composables/useAppClosing.ts'
 import { useAudioPlayer } from './composables/useAudioPlayer.ts'
 import { useAppInitialization } from './composables/useAppInitialization.ts'
+import { disposeAppLifecycle } from './composables/useAppLifecycle'
+import { shutdown as shutdownConnection } from './services/websocket/connection'
 import AppLayout from './components/app/AppLayout.vue'
 import TitleBar from './components/app/TitleBar.vue'
 import UpdateModal from './components/app/UpdateModal.vue'
@@ -21,6 +23,7 @@ import AppearanceDecoration from './components/app/AppearanceDecoration.vue'
 import AppearanceTryOnDock from './components/app/AppearanceTryOnDock.vue'
 import NewYearCelebration from './components/app/NewYearCelebration.vue'
 import ThemeTokenBridge from './components/app/ThemeTokenBridge'
+import SessionConnectionPrompt from './components/app/SessionConnectionPrompt.vue'
 import DesktopSessionPromptDialog from './components/app/DesktopSessionPromptDialog.vue'
 import { useCursorEffectStore } from './stores/cursorEffect'
 import { usePerformanceStore } from './stores/performance'
@@ -146,6 +149,15 @@ async function recoverInitialization() {
   await navigateTo('/initialization', { replace: true })
 }
 
+const stopUpgradeRepair = window.electronAPI?.onAppUpdate?.(event => {
+  if (event.type === 'backend-repair' && !isStandalonePage.value) {
+    disposeAppLifecycle()
+    shutdownConnection('整包升级交接失败')
+    void recoverInitialization()
+  }
+})
+onBeforeUnmount(() => stopUpgradeRepair?.())
+
 onMounted(async () => {
   logger.info('App组件已挂载')
   logger.info('主题初始化完成')
@@ -176,6 +188,7 @@ onMounted(async () => {
   <ConfigProvider :theme="antdTheme" :locale="antdLocale" :render-empty="renderEmpty">
     <ThemeTokenBridge />
     <DesktopSessionPromptDialog />
+    <SessionConnectionPrompt />
     <AppearanceDecoration />
     <!-- 初始化页面使用带标题栏的全屏布局 -->
     <div v-if="isInitializationPage" class="initialization-container">

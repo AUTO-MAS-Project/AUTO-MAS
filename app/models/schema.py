@@ -408,10 +408,14 @@ def _config_update_issues(
         ):
             yield field_path or issue["loc"], issue["msg"]
     else:
-        yield (), str(error)
+        yield field_path or (), str(error)
 
 
 class ConfigUpdateOut(OutBase):
+    triggerTasks: dict[str, UUID] = Field(
+        default_factory=dict, description="本次实际受理的 group.field 与后台任务 UUID"
+    )
+    reason: str | None = None
     fieldErrors: dict[str, str] = Field(
         default_factory=dict, description="按 group.field 定位的校验错误"
     )
@@ -455,7 +459,15 @@ class PanelBinding(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     surface: Literal[
-        "script", "setup", "user", "plan", "settings", "notification", "extra", "tools"
+        "script",
+        "setup",
+        "user",
+        "plan",
+        "settings",
+        "notification",
+        "extra",
+        "tools",
+        "game",
     ]
     page: str
     scriptType: str | None = None
@@ -497,7 +509,11 @@ ConfigBlockOut = Annotated[
 class ConfigEditorContext(BaseModel):
     """单项编辑的身份及宿主能力；字段提示由配置节点的 ui 提供。"""
 
-    autoSave: bool = False
+    autoSave: bool = Field(
+        default=True,
+        deprecated=True,
+        description="[已弃用，待移除] 兼容旧前端，固定为 true；动态 UI 统一自动保存，自定义页面自行提交。",
+    )
 
     configUid: str
     locked: bool = False
@@ -841,6 +857,18 @@ class WSPluginMessageImageData(BaseModel):
         return self
 
 
+class WSPluginEventData(BaseModel):
+    """面板业务事件。路由身份由宿主填充，业务数据由所属插件定义。"""
+
+    model_config = ConfigDict(strict=True, allow_inf_nan=False)
+
+    pluginName: str
+    activationId: str
+    configUid: str | None
+    event: Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
+    payload: dict[str, JsonValue]
+
+
 class WSPluginMessageData(BaseModel):
     """插件完成、失败或错误通知 (type=plugin.message, id=Plugin)。"""
 
@@ -874,33 +902,6 @@ class WSEmulatorOperationData(BaseModel):
     )
     ok: bool = Field(..., description="是否成功")
     message: str = Field(default="", description="失败原因; 成功时为空")
-
-
-class WSAvdUpdateProgressData(BaseModel):
-    """ModAVD 更新进度 (type=emulator2.avd-update.progress, id=EmulatorManager)
-
-    下载、解包、核对、换上共用；``status`` 为 success / failed / idle 时这一次操作结束，
-    界面据此重新取一次状态快照。
-    """
-
-    root: str = Field(..., description="ModAVD 根目录")
-    stage: str = Field(
-        ...,
-        description=(
-            "阶段: downloading / extracting / verifying / staged / installing / "
-            "installed / failed"
-        ),
-    )
-    status: str = Field(..., description="running / success / failed / idle")
-    message: str = Field(default="", description="当前阶段的用户可读描述")
-    percent: Optional[float] = Field(default=None, description="当前阶段进度百分比")
-    downloadedBytes: Optional[int] = Field(
-        default=None, description="已处理字节数（下载 / 解包 / 核对）"
-    )
-    totalBytes: Optional[int] = Field(default=None, description="本阶段总字节数")
-    speedBytesPerSec: Optional[float] = Field(
-        default=None, description="下载速度 (B/s)，首个采样点为 null"
-    )
 
 
 WSTaskInfoUpdatedData = TaskTreeData
@@ -1804,7 +1805,6 @@ __all__ = [
     "WSSystemNoticeData",
     "WSPluginMessageData",
     "WSPluginMessageImageData",
-    "WSAvdUpdateProgressData",
     "WSEmulatorOperationData",
     "WSTaskInfoUpdatedData",
     "WSTaskLogUpdatedData",

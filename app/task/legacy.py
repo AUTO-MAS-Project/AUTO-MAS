@@ -208,15 +208,7 @@ class _LegacyExecution(TaskBase):
                     pass
                 raise
         finally:
-            try:
-                if self._owns_scope:
-                    await wait_until_settled(
-                        asyncio.create_task(
-                            self._process_scope.close_desktop_processes()
-                        )
-                    )
-            finally:
-                current_process_scope.reset(token)
+            current_process_scope.reset(token)
 
     def request_stop_checks(self):
         if self._owns_scope and self._stop_request is None:

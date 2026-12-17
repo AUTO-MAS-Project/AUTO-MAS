@@ -29,9 +29,12 @@ test.describe('@i18n language resources', () => {
     await expectLanguage(page, 'English', 'Settings')
 
     for (const language of [
-      { option: '简体中文', settings: '设置', home: '主页' },
-      { option: '日本語', settings: '設定', home: 'ホーム' },
-      { option: 'English', settings: 'Settings', home: 'Home' },
+      { locale: 'zh-CN', option: '简体中文', settings: '设置', home: '主页' },
+      { locale: 'zh-TW', option: '繁體中文', settings: '設定', home: '首頁' },
+      { locale: 'ja-JP', option: '日本語', settings: '設定', home: 'ホーム' },
+      { locale: 'de-DE', option: 'Deutsch', settings: 'Einstellungen', home: 'Startseite' },
+      { locale: 'sv-SE', option: 'Svenska', settings: 'Inställningar', home: 'Hem' },
+      { locale: 'en-US', option: 'English', settings: 'Settings', home: 'Home' },
     ]) {
       await chooseLanguage(page, language.option)
       await expectLanguage(page, language.option, language.settings)
@@ -41,6 +44,7 @@ test.describe('@i18n language resources', () => {
       await expectLanguage(page, language.option, language.settings)
       await page.reload()
       await expectLanguage(page, language.option, language.settings)
+      await expect(page.locator('html')).toHaveAttribute('lang', language.locale)
     }
     await app.evidence('i18n-language-reloaded')
   })
