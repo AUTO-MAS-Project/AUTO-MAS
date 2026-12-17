@@ -39,9 +39,23 @@ it('外部归属通过，但不提供可触发的还原动作或掩盖监听结�
     expect(view.text()).toContain('未检测到监听')
     expect(view.text()).toContain('AUTO-MAS 无法替它还原')
 
+    read.mockResolvedValueOnce({ ownership: 'unknown', service: 'unknown', listener: 'unknown' })
+    await fire(view.find('button', '重新检测')!, 'onClick')
+    await vi.waitFor(() => expect(view.text()).toContain('无法确认 RDP 当前归属，暂不可恢复。'))
+    expect(view.find('tag', '通过（由其他应用接管）')).toBeUndefined()
+    expect(view.find('button', '还原 RDP')?.props.disabled).toBe(true)
+    expect(view.text()).not.toContain('AUTO-MAS 无法替它还原')
+
+    read.mockResolvedValueOnce({ ownership: 'windows', service: 'running', listener: 'listening' })
+    await fire(view.find('button', '重新检测')!, 'onClick')
+    await vi.waitFor(() => expect(view.text()).toContain('当前版本只提供状态检测'))
+    expect(view.text()).not.toContain('无法确认 RDP 当前归属')
+    expect(view.find('button', '还原 RDP')?.props.disabled).toBe(true)
+
     read.mockRejectedValueOnce(new Error('offline'))
     await fire(view.find('button', '重新检测')!, 'onClick')
     await vi.waitFor(() => expect(view.text()).toContain('未能获取 RDP 状态'))
+    expect(view.text()).toContain('未取得检测结果，无法判断 RDP 归属。')
     expect(view.find('tag', '通过（由其他应用接管）')).toBeUndefined()
     expect(view.find('button', '还原 RDP')?.props.disabled).toBe(true)
   } finally {

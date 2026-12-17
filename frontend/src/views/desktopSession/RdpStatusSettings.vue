@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import type { DesktopRdpStatus } from '../../../electron/services/desktopSessionProtocol'
@@ -11,6 +11,13 @@ const checking = ref(false)
 const failed = ref(false)
 const status = ref<DesktopRdpStatus>()
 const text = (key: string) => t(`bootstrap.desktopSession.rdpStatus.${key}`)
+
+const restoreHint = computed(() => {
+  if (!status.value) return 'checkRequired'
+  if (status.value.ownership === 'external') return 'managedElsewhere'
+  if (status.value.ownership === 'unknown') return 'ownershipUnverified'
+  return 'readOnly'
+})
 
 async function refresh() {
   const read = window.electronAPI?.desktopReadRdpStatus
@@ -56,7 +63,7 @@ watch(
     </a-space>
     <p v-if="failed" role="status">{{ text('failed') }}</p>
     <p id="rdp-restore-unavailable">
-      {{ text(status?.ownership === 'external' ? 'managedElsewhere' : 'readOnly') }}
+      {{ text(restoreHint) }}
     </p>
   </SettingRow>
 </template>

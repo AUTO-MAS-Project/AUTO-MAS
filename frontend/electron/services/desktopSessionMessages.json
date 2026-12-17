@@ -17,6 +17,8 @@
       "check": "重新检测",
       "restore": "还原 RDP",
       "managedElsewhere": "RDP 由其他软件接管，AUTO-MAS 无法替它还原。",
+      "checkRequired": "未取得检测结果，无法判断 RDP 归属。",
+      "ownershipUnverified": "无法确认 RDP 当前归属，暂不可恢复。",
       "readOnly": "当前版本只提供状态检测，不修改或还原 Windows RDP 设置。",
       "failed": "未能获取 RDP 状态，请重新检测。"
     },
@@ -221,6 +223,8 @@
       "check": "Check again",
       "restore": "Restore RDP",
       "managedElsewhere": "Another app manages RDP. AUTO-MAS cannot restore its settings.",
+      "checkRequired": "RDP ownership cannot be determined without a status result.",
+      "ownershipUnverified": "RDP ownership could not be verified. Recovery is unavailable.",
       "readOnly": "This build only reports status. It does not change or restore Windows RDP settings.",
       "failed": "Could not read RDP status. Please check again."
     },
@@ -425,6 +429,8 @@
       "check": "再確認",
       "restore": "RDP を元に戻す",
       "managedElsewhere": "他のアプリが RDP を管理しているため、AUTO-MAS では元に戻せません。",
+      "checkRequired": "確認結果がないため、RDP の管理元を判定できません。",
+      "ownershipUnverified": "RDP の管理元を確認できないため、復元できません。",
       "readOnly": "このバージョンは状態の確認専用です。Windows の RDP 設定は変更・復元しません。",
       "failed": "RDP の状態を取得できませんでした。再確認してください。"
     },
