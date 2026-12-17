@@ -5,6 +5,7 @@ import shutil
 from contextvars import ContextVar
 from pathlib import Path
 
+PREFETCH_PATHS_KEY = "prefetch_paths"
 prefetch_paths: ContextVar[dict[str, str]] = ContextVar("prefetch_paths", default={})
 
 

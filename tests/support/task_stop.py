@@ -5,7 +5,6 @@ import asyncio
 from blinker import Signal
 
 from app.models.task import TaskItem, TaskMode
-from app.task.history_core import TaskHistorySession
 from app.task.legacy import TaskExecuteBase
 
 
@@ -16,7 +15,7 @@ class StopTask(TaskExecuteBase):
         super().__init__()
         self.execution.ended = Signal()
         self.task_info = info or TaskItem(info={"mode": TaskMode.AUTO_PROXY})
-        self.history = TaskHistorySession(self.task_info)
+        self.stop_requested = False
 
     @property
     def _stop_scope(self):
@@ -33,7 +32,7 @@ class StopTask(TaskExecuteBase):
         self.execute()
 
     async def final_task(self):
-        await self.history.close()
+        pass
 
     async def on_crash(self, error):
         raise error

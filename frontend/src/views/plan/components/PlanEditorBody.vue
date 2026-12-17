@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue'
-import { createReusableTemplate } from '@vueuse/core'
+import type { RouteLocationNormalized } from 'vue-router'
+import { createReusableTemplate, useElementSize } from '@vueuse/core'
 import ConfigEditor from '@/views/configEditor/ConfigEditor.vue'
 import { type getPlanTypeDescriptor, type PlanChangeHandler } from '@/utils/planTypeRegistry'
 import type { PlanMode } from '@/utils/planDays'
@@ -35,10 +36,17 @@ const emit = defineEmits<{
 const [DefineTable, EditorTable] = createReusableTemplate()
 const planTable = ref<{ beforeLeave?: () => boolean | Promise<boolean> } | null>(null)
 const pluginEditor = ref<InstanceType<typeof ConfigEditor> | null>(null)
+const saveTarget = ref<HTMLElement | null>(null)
+// 窄窗口的模式选择会换到第二行，错误提示紧贴实际页头下沿。
+const { height: headerHeight } = useElementSize(
+  () => saveTarget.value?.closest<HTMLElement>('.section-header'),
+  undefined,
+  { box: 'border-box' }
+)
 defineExpose({
-  beforeLeave: async () =>
+  beforeLeave: async (to?: RouteLocationNormalized) =>
     (await (planTable.value?.beforeLeave?.() ?? true)) &&
-    (await (pluginEditor.value?.beforeLeave() ?? true)),
+    (await (pluginEditor.value?.beforeLeave(to) ?? true)),
 })
 
 async function selectViewMode(next: 'config' | 'simple') {
@@ -87,6 +95,7 @@ async function finishEditName() {
     />
     <PlanConfig
       v-model:current-plan-name="name"
+      :style="{ '--plan-editor-header-height': headerHeight + 'px' }"
       :view-mode="viewMode"
       :current-mode="mode"
       :rotate-days="rotateDays"
@@ -100,11 +109,13 @@ async function finishEditName() {
       @start-edit-plan-name="startEditName"
       @finish-edit-plan-name="finishEditName"
     >
+      <template #status><span ref="saveTarget" /></template>
       <ConfigEditor
         v-if="!descriptor || (hasPanel && viewMode === 'config')"
         ref="pluginEditor"
         mode="plan"
         :plan-id="planId"
+        :save-target="saveTarget"
       >
         <template v-if="descriptor" #fallback><EditorTable /></template>
       </ConfigEditor>

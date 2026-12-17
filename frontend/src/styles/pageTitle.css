@@ -16,7 +16,7 @@
   min-height: var(--app-page-header-height);
   display: flex;
   flex-shrink: 0;
-  justify-content: space-between;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--app-page-header-gap);
   margin-bottom: var(--app-page-header-gap);
@@ -25,11 +25,5 @@
 .app-page-header .app-page-title {
   margin: 0;
   line-height: var(--app-page-title-line-height);
-}
-
-@media (max-width: 1024px) {
-  .app-page-header {
-    flex-direction: column;
-    align-items: stretch;
-  }
+  overflow-wrap: anywhere;
 }

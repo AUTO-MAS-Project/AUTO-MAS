@@ -62,8 +62,6 @@ input,button{box-sizing:border-box;width:100%;padding:.7rem;font:inherit}button{
 # needed for status and startup notices.
 REMOTE_CORE_PATHS = {
     "/api/core/health",
-    "/api/core/mcp/status",
-    "/api/core/mcp/home-painted",
 }
 # 远程网页页面实际使用的分组。纯桌面能力（OCR 截图点击、安装器更新）与页面不用的
 # 通用下载（下载器直接出站，无法逐次套用远程来源的出站限制）不放行。
@@ -78,11 +76,12 @@ REMOTE_API_GROUPS = {
     "i18n",
     "setting",
     "share",
-    "config",
+    "background_tasks",
     "plugin",
     "plugin_registry",
     "plugin_catalog",
     "plugin_config",
+    "tool_config",
     "res",
     "tools",
 }

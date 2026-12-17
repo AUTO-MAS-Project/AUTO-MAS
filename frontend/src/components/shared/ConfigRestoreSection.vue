@@ -58,6 +58,10 @@
     variant="plain"
     class="config-restore-group"
     :title="t('core.edit.configRestoreTitle')"
+    :class="{ 'account-restore-section': userId != null }"
+    :collapsible="userId != null ? 'header' : false"
+    :collapsed="!open"
+    @update:collapsed="emit('update:open', !$event)"
   >
     <RestoreContents />
   </SectionCard>
@@ -99,6 +103,7 @@ import { computed, h, inject, onScopeDispose, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { routeLocationKey } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import '@/components/declarative/declarativeTypography.css'
 import { message } from 'ant-design-vue'
 import { AppModal, SectionCard } from '@/components/ui'
 import { useConfirm } from '@/composables/useConfirm'
@@ -234,7 +239,7 @@ function confirmRestore(item: BackupItem, view?: 'script' | 'user') {
     restoring.value = true
     try {
       const resp = await props.api.restore(target, item.time, force || undefined)
-      if (version !== generation) return
+      if (!resp || version !== generation) return
       if (resp.code === 409 && !force) {
         const copy = buildCorruptedForceConfirm(t, resp.message ?? '')
         void confirm({
@@ -266,6 +271,10 @@ function confirmRestore(item: BackupItem, view?: 'script' | 'user') {
 </script>
 
 <style scoped>
+.account-restore-section {
+  margin-block-start: 32px;
+}
+
 .restore-lock-alert {
   margin-bottom: 12px;
 }

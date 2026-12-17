@@ -240,6 +240,7 @@ import AppModal from '@/components/ui/AppModal.vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { useWebhookTest } from '@/composables/useWebhookTest'
 import { useWebhookList, type WebhookItem } from '@/composables/useWebhookList'
+import { saveWebhook } from './saveWebhook'
 
 const { t } = useI18n()
 const { confirm } = useConfirm()
@@ -323,8 +324,8 @@ const formRef = ref()
 const { loading, apiWebhooks, loadWebhooks } = useWebhookList(props, items => emit('listed', items))
 
 // 表单数据
+let draft = { uid: '' }
 const formData = reactive({
-  uid: '',
   name: '',
   url: '',
   template: '',
@@ -368,7 +369,7 @@ const showAddModal = () => {
 // 编辑 Webhook
 const editWebhook = (webhook: WebhookItem) => {
   isEditing.value = true
-  formData.uid = webhook.uid
+  draft = { uid: webhook.uid }
   formData.name = webhook.name
   formData.url = webhook.url
   formData.template = webhook.template
@@ -392,37 +393,18 @@ const toggleWebhookEnabled = async (webhook: WebhookItem) => {
     try {
       const headers = webhook.headers ? JSON.stringify(webhook.headers) : null
 
-      if (props.mode === 'global') {
-        // 全局模式：使用setting接口
-        await Service.updateWebhookApiSettingWebhookUpdatePost({
-          scriptId: null,
-          userId: null,
-          webhookId: webhook.uid,
-          data: toWebhookPayload(
-            webhook.name,
-            webhook.url,
-            webhook.template,
-            webhook.method,
-            newEnabled,
-            headers
-          ),
-        })
-      } else {
-        // 用户模式：使用scripts接口
-        await Service.updateWebhookApiScriptsWebhookUpdatePost({
-          scriptId: props.scriptId || null,
-          userId: props.userId || null,
-          webhookId: webhook.uid,
-          data: toWebhookPayload(
-            webhook.name,
-            webhook.url,
-            webhook.template,
-            webhook.method,
-            newEnabled,
-            headers
-          ),
-        })
-      }
+      await saveWebhook(
+        props,
+        { uid: webhook.uid },
+        toWebhookPayload(
+          webhook.name,
+          webhook.url,
+          webhook.template,
+          webhook.method,
+          newEnabled,
+          headers
+        )
+      )
 
       // 重新加载最新数据
       await loadWebhooks()
@@ -532,7 +514,7 @@ const removeHeader = (index: number) => {
 
 // 重置表单
 const resetForm = () => {
-  formData.uid = ''
+  draft = { uid: '' }
   formData.name = ''
   formData.url = ''
   formData.template = ''
@@ -544,9 +526,12 @@ const resetForm = () => {
 
 // 提交表单
 const handleSubmit = async () => {
+  if (submitting.value) return
+  submitting.value = true
+  const current = draft
   try {
     await formRef.value.validate()
-    submitting.value = true
+    if (current !== draft) return
 
     // 转换 headersList 为 headers 对象
     const headers: Record<string, string> = {}
@@ -559,57 +544,18 @@ const handleSubmit = async () => {
     if (props.mode === 'global' || (props.scriptId && props.userId)) {
       // API模式：新增时先创建记录拿到 uid，再写入表单内容
       try {
-        if (!isEditing.value) {
-          const addResponse =
-            props.mode === 'global'
-              ? await Service.addWebhookApiSettingWebhookAddPost()
-              : await Service.addWebhookApiScriptsWebhookAddPost({
-                  scriptId: props.scriptId || null,
-                  userId: props.userId || null,
-                })
-          if (addResponse.code !== 200) {
-            throw new Error(addResponse.message || '')
-          }
-          formData.uid = addResponse.webhookId
-          logger.info(`创建新Webhook，ID: ${addResponse.webhookId}`)
-        }
-
-        const headersJson = Object.keys(headers).length > 0 ? JSON.stringify(headers) : null
-
-        if (props.mode === 'global') {
-          // 全局模式：使用setting接口
-          await Service.updateWebhookApiSettingWebhookUpdatePost({
-            scriptId: null,
-            userId: null,
-            webhookId: formData.uid,
-            data: toWebhookPayload(
-              formData.name,
-              formData.url,
-              formData.template,
-              formData.method,
-              formData.enabled,
-              headersJson
-            ),
-          })
-        } else {
-          // 用户模式：使用scripts接口
-          await Service.updateWebhookApiScriptsWebhookUpdatePost({
-            scriptId: props.scriptId || null,
-            userId: props.userId || null,
-            webhookId: formData.uid,
-            data: toWebhookPayload(
-              formData.name,
-              formData.url,
-              formData.template,
-              formData.method,
-              formData.enabled,
-              headersJson
-            ),
-          })
-        }
-
-        // 重新加载最新数据
+        const data = toWebhookPayload(
+          formData.name,
+          formData.url,
+          formData.template,
+          formData.method,
+          formData.enabled,
+          Object.keys(headers).length > 0 ? JSON.stringify(headers) : null
+        )
+        await saveWebhook(props, current, data, !isEditing.value)
+        if (current !== draft) return
         await loadWebhooks()
+        if (current !== draft) return
 
         if (isEditing.value) {
           message.success(t('core.comp.webhookUpdated'))
@@ -620,13 +566,14 @@ const handleSubmit = async () => {
         closeModal()
       } catch (error) {
         const errorMsg = error instanceof Error ? error.message : String(error)
+        if (current !== draft) return
         logger.error(`保存Webhook失败: ${errorMsg}`)
         message.error(t('core.comp.couldNotSaveWebhook'))
       }
     } else {
       // 本地模式：更新本地数据
       const webhookData: CustomWebhook = {
-        id: formData.uid || `webhook_${Date.now()}`,
+        id: draft.uid || `webhook_${Date.now()}`,
         name: formData.name,
         url: formData.url,
         template: formData.template,
@@ -662,9 +609,10 @@ const handleSubmit = async () => {
 const closeModal = () => {
   modalVisible.value = false
 
-  // 延迟重置表单，确保弹窗完全关闭后再重置
+  draft = { uid: '' }
+  // 关窗动画结束前若再次打开，不能清掉新表单或已创建的 ID。
   setTimeout(() => {
-    resetForm()
+    if (!modalVisible.value) resetForm()
   }, 100)
 }
 
@@ -675,6 +623,7 @@ onMounted(() => {
 
 // 监听props变化，重新加载数据
 watch([() => props.scriptId, () => props.userId, () => props.mode], () => {
+  if (modalVisible.value) closeModal()
   loadWebhooks()
 })
 </script>

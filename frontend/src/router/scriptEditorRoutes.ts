@@ -218,28 +218,28 @@ export const genericEditorRoutes: RouteRecordRaw[] = [
     name: genericPanelRoute.script,
     component: genericEditor,
     props: { mode: 'script' },
-    meta: { title: 'core.comp.editScript', scriptPage: 'script' },
+    meta: { title: 'core.comp.editScript', scriptPage: 'script', viewKey: 'config-script' },
   },
   {
     path: '/scripts/:scriptId/edit/plugin/:scriptType/page/:pageId',
     name: 'GenericScriptSubPage',
     component: genericEditor,
     props: route => ({ mode: 'script', subPage: String(route.params.pageId ?? '') }),
-    meta: { title: 'core.comp.editScript', scriptPage: 'script' },
+    meta: { title: 'core.comp.editScript', scriptPage: 'script', viewKey: 'config-script' },
   },
   {
     path: PAGE_ROUTES.userEdit.path('plugin/:scriptType'),
     name: genericPanelRoute.user,
     component: genericEditor,
     props: { mode: 'user' },
-    meta: { title: 'core.comp.editUser', scriptPage: 'userEdit' },
+    meta: { title: 'core.comp.editUser', scriptPage: 'userEdit', viewKey: 'config-user' },
   },
   {
     path: '/scripts/:scriptId/users/:userId/edit/plugin/:scriptType/page/:pageId',
     name: 'GenericUserSubPage',
     component: genericEditor,
     props: route => ({ mode: 'user', subPage: String(route.params.pageId ?? '') }),
-    meta: { title: 'core.comp.editUser', scriptPage: 'userEdit' },
+    meta: { title: 'core.comp.editUser', scriptPage: 'userEdit', viewKey: 'config-user' },
   },
 ]
 

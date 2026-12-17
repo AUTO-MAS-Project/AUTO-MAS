@@ -117,6 +117,7 @@
 </template>
 
 <script setup lang="ts">
+import type { GameOperation } from '@/types/games'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
@@ -125,13 +126,11 @@ import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import ApiRetryAlert from '@/components/ui/internal/ApiRetryAlert.vue'
 import DocLink from '@/components/DocLink.vue'
 import { AppModal, AppPage, NoData, PageHeader, PageSurface, StateView } from '@/components/ui'
-import type { ActiveTriggerField } from '@/api'
 import { useGamesApi } from '@/composables/useGamesApi'
 import { useGameTriggers } from '@/composables/useGameTriggers'
-import { useActiveTriggers } from '@/composables/useActiveTriggers'
 import { useConfirm } from '@/composables/useConfirm'
 import { MAS_DOC_URLS } from '@/utils/openExternal'
-import { buildTargetOperationsMap } from './gamePresentation'
+import { useGameAutoRefresh } from './useGameAutoRefresh'
 import GameEditor from './components/GameEditor.vue'
 import GameTargetPanel from './components/GameTargetPanel.vue'
 import GameTargetRail from './components/GameTargetRail.vue'
@@ -162,8 +161,8 @@ const orderedRows = computed(() => {
   )
 })
 const operations = useGameTriggers()
-const { data: activeTriggers } = useActiveTriggers()
 const activeKey = ref<string>()
+const operationsByTarget = useGameAutoRefresh(api.rows, activeKey)
 const dirtyTargetUid = ref<string | null>(null)
 const switchingTarget = ref(false)
 const editorOpen = ref(false)
@@ -197,10 +196,6 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   resizeObserver = null
 })
-
-const operationsByTarget = computed(() =>
-  buildTargetOperationsMap(api.rows.value, activeTriggers.value)
-)
 
 const activeRow = computed(() => api.rows.value.find(row => row.uid === activeKey.value))
 const isActiveEditorDirty = computed(() =>
@@ -237,15 +232,6 @@ async function selectTarget(uid: string): Promise<void> {
 const activeRowOperations = computed(() =>
   activeRow.value ? (operationsByTarget.value.get(activeRow.value.uid) ?? []) : []
 )
-
-const allActiveOperationKey = computed(() =>
-  Array.from(operationsByTarget.value.values())
-    .flatMap(items => items.map(item => item.taskId))
-    .sort()
-    .join(',')
-)
-
-watch(allActiveOperationKey, () => void api.refresh())
 
 watch(
   orderedRows,
@@ -290,7 +276,7 @@ async function importFound(uid: string) {
   }
 }
 
-async function cancel(field: ActiveTriggerField) {
+async function cancel(field: GameOperation) {
   try {
     await operations.cancel(field)
   } catch (error) {

@@ -1,34 +1,33 @@
 import { lstat, readFile } from 'node:fs/promises'
+import { isProtocol, operationPattern } from './startupOperation'
 import { activeManifest } from './operationHandoffService'
 import type { RuntimeRunResult } from './runtime/client'
 import type { RuntimeRemediation } from './runtime/protocol'
 import {
   canonicalPackage,
+  canPreviewStartup,
   candidateConflictReport,
   type PluginConflictReport,
   type PluginConflictRow,
 } from './runtime/pluginConflictReport'
 
-/** 修复记录的原文也用于检查预检期间记录是否被其他进程替换。 */
-export async function readStartupRepair(appRoot: string) {
+/** 只向渲染层提供本轮失败及可选插件，原始记录与证据路径留在主进程。 */
+export async function readStartupConflictReport(appRoot: string) {
   const file = activeManifest(appRoot)
-  let revision: string
   let manifest: Record<string, unknown>
   try {
     const stats = await lstat(file)
     if (!stats.isFile() || stats.size > 4 * 1024 * 1024) return
-    revision = await readFile(file, 'utf8')
-    manifest = JSON.parse(revision)
+    manifest = JSON.parse(await readFile(file, 'utf8'))
   } catch {
     // 旧版或首次启动可以没有操作记录，继续显示启动流程原有的失败原因。
     return
   }
   if (
-    manifest?.schemaVersion !== 1 ||
-    manifest.handoffProtocol !== 1 ||
+    !isProtocol(manifest) ||
     manifest.status !== 'needs_repair' ||
     typeof manifest.operationId !== 'string' ||
-    !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(manifest.operationId)
+    !operationPattern.test(manifest.operationId)
   )
     return
 
@@ -122,6 +121,7 @@ export async function readStartupRepair(appRoot: string) {
   const recovery = evidence.recoveryResult
   const report: PluginConflictReport = {
     operationId: manifest.operationId,
+    retryOnly: manifest.stage === 'swapping',
     stage: evidence.failedStage,
     code: evidence.code,
     startupOutcome: outcome,
@@ -129,6 +129,7 @@ export async function readStartupRepair(appRoot: string) {
       recovery === 'not_needed' ||
       recovery === 'restored_previous' ||
       recovery === 'retained_new_sdk_restored_data' ||
+      recovery === 'retained_current' ||
       recovery === 'repair_required'
         ? recovery
         : undefined,
@@ -137,12 +138,55 @@ export async function readStartupRepair(appRoot: string) {
     message: '',
     conflicts: [...rows.values()],
   }
-  return { operationId: manifest.operationId, report, manifest, revision }
-}
-
-/** 证据路径和原始日志留在主进程。 */
-export async function readStartupConflictReport(appRoot: string) {
-  return (await readStartupRepair(appRoot))?.report
+  const backup = evidence.backup as { id?: string; completedAt?: string } | undefined
+  if (
+    backup?.id &&
+    operationPattern.test(backup.id) &&
+    backup.completedAt &&
+    Number.isFinite(Date.parse(backup.completedAt))
+  )
+    report.backup = { id: backup.id, completedAt: backup.completedAt }
+  if (canPreviewStartup(report) && Array.isArray(evidence.choices)) {
+    report.choices = evidence.choices.flatMap(item => {
+      if (
+        !item ||
+        ![item.pluginName, item.packageName, item.displayName, item.installedVersion].every(
+          v => typeof v === 'string'
+        ) ||
+        !['scripts', 'plans', 'games'].every(
+          k => Number.isSafeInteger(item.affectedData?.[k]) && item.affectedData[k] >= 0
+        )
+      )
+        return []
+      const {
+        pluginName,
+        packageName,
+        displayName,
+        installedVersion,
+        affectedData: { scripts, plans, games },
+      } = item
+      return [
+        {
+          pluginName,
+          packageName,
+          displayName,
+          installedVersion,
+          affectedData: { scripts, plans, games },
+          requiresDist: [],
+          dependents: [],
+          effectiveSpecifier: null,
+        },
+      ]
+    })
+    const confirmed = (manifest.userDecisions as { confirmedUninstalls?: unknown } | null)
+      ?.confirmedUninstalls
+    if (Array.isArray(confirmed)) {
+      report.confirmedUninstalls = report.choices
+        .filter(choice => confirmed.includes(choice.pluginName))
+        .map(choice => choice.pluginName)
+    }
+  }
+  return report
 }
 
 /** 保留失败边界的事实；进程退出只能由本机 RuntimeClient 确认。 */

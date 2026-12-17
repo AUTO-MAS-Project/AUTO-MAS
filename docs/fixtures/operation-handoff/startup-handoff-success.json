@@ -122,13 +122,13 @@
       "step": 2,
       "stage": "handoff_pending",
       "actor": "electron+runtime+installer",
-      "note": "Electron 携控制令牌请求 update_restart 关闭旧后端并记录 oldBackend.exitedAt=02:09:25Z；交接安装程序，安装器校验目标版本高于已装版本并确认旧进程退出，保留用户数据/操作记录/候选目录后拉起新版 Electron"
+      "note": "Electron 携控制令牌请求 update_restart 关闭旧后端并记录 oldBackend.exitedAt=02:09:25Z；交接安装程序，安装器等待旧进程退出后复读已装版本并校验目标严格升版，保留用户数据/操作记录/候选目录后拉起新版 Electron"
     },
     {
       "step": 3,
       "stage": "backing_up",
       "actor": "electron+runtime",
-      "note": "新版 Electron（v5.10.0-beta.1，owner.startedAt=02:10:02Z）直接接管 active.json；Runtime 确认旧后端已退出后执行停稳备份（executor=runtime_startup，backup.completedAt=02:10:12Z，晚于 oldBackend.exitedAt 与 owner.startedAt）"
+      "note": "新版 Electron（v5.10.0-beta.1，owner.startedAt=02:10:02Z）接管 active.json，重查清单和撤包、联合求解并复核完整方案确认后，Runtime 确认旧后端已退出再执行停稳备份（executor=runtime_startup，backup.completedAt=02:10:12Z，晚于 oldBackend.exitedAt 与 owner.startedAt）"
     },
     {
       "step": 4,

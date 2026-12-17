@@ -1,5 +1,4 @@
 import { finishAssetPackageJobs } from './services/assetPackageProcess'
-import { detachPromptVirtualDisplay } from './services/virtualDisplayPromptActions'
 import {
   diagnosticScriptType,
   observeDiagnosticExport,
@@ -88,11 +87,11 @@ import { patchConfigFile } from './utils/configFile'
 import { getLogger, initializeLogger } from './services/logger'
 import { readLogContent, readLogIncrement } from './services/logFileReader'
 import {
-  CollectorState,
-  addDirectory,
   findCurrentIssueReportScript,
   resolveIssueReportScriptType,
 } from './services/issueReportCore'
+import { writeMasLogBundle } from './services/masLogBundle'
+import { resolveRuntimeDirectories } from './services/runtime/launchConfig'
 import { createInstallationIssueReport } from './services/installationIssueReportService'
 import { openSegmentedIssueReport } from './services/maaEndIssueReportService'
 import { resolveFrameworkIssueReport } from './services/maafwIssueReportService'
@@ -108,7 +107,6 @@ import {
   resolveStopAllTasksShortcut,
   isDevelopmentEnvironment,
   getDevelopmentServerUrl,
-  getDeveloperBackendRepo,
   getRendererEnvironmentArguments,
   getBackendOwnership,
   isPackagedApplication,
@@ -118,7 +116,6 @@ import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
 import { setupStartupHardware, localStartupAttempt } from './services/startupHardware/monitor'
 import { startupProbeConfig, flushStartupHardwareLog } from './services/startupHardware/config'
-import AdmZip = require('adm-zip')
 import { migrateUserData, selectUserDataLock } from './services/userDataMigration'
 import { recordDesktopStartup } from './services/startupTiming'
 
@@ -264,7 +261,7 @@ let forceKillPromise: Promise<void> | null = null
 async function forceKillRelatedProcesses(): Promise<void> {
   if (forceKillPromise) return forceKillPromise
   forceKillPromise = (async () => {
-    await stopDesktopStartup(true)
+    await stopDesktopStartup(true, true)
     logger.info('本次桌面启动的后端资源已释放')
   })().finally(() => {
     forceKillPromise = null
@@ -317,6 +314,8 @@ const isAutoStart = process.argv.includes('--auto-start') || isScheduledWakeup
 // 配置接口
 interface AppConfig extends DesktopMascotHostPreferences {
   confirmBeforeClose: boolean
+  desktopSessionMinimizeToTray?: boolean
+  desktopSessionResolution?: unknown
   upgradeBackup?: { enabled?: boolean; directory?: string | null }
   lastCloseAction: 'quit' | 'tray'
   UI: {
@@ -344,6 +343,7 @@ interface AppConfig extends DesktopMascotHostPreferences {
 // 默认配置
 const defaultConfig: AppConfig = {
   confirmBeforeClose: true,
+  desktopSessionMinimizeToTray: false,
   lastCloseAction: 'quit',
   UI: {
     IfShowTray: false,
@@ -486,6 +486,8 @@ function createTray(): boolean {
   return true
 }
 
+let startupPlanRequested = false
+
 // 显示主窗口
 function showMainWindow(): void {
   if (!mainWindow) return
@@ -542,6 +544,12 @@ function rebuildTrayMenu(items: TrayItem[]): void {
     })
   })
 
+  if (desktopSession?.canShowPreview) {
+    menuItems.unshift({
+      label: desktopSession.showPreviewLabel,
+      click: desktopSession.showPreview,
+    })
+  }
   tray.setContextMenu(Menu.buildFromTemplate(menuItems))
 }
 
@@ -654,7 +662,7 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
 
   try {
     await forceKillRelatedProcesses()
-    // Runtime 终态确认后才允许 Electron 退出。
+    // 强退仅结束前端，不会据此继续安装。
     await finishCoordinatedQuit()
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
@@ -689,12 +697,18 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
   }
 }
 
-function requestRendererClose(reason: string, confirmRunningTasks = false): void {
+function requestRendererClose(
+  reason: string,
+  confirmRunningTasks = false,
+  checkedSession = false
+): void {
   if (!canRequestRendererClose({ coordinatedQuit, forceQuitInProgress, quitRequestInFlight }))
     return
-  if (desktopSession?.active) {
+  if (desktopSession && !checkedSession) {
+    quitRequestInFlight = true
     void desktopSession.closeForAppQuit().then(confirmed => {
-      if (confirmed) requestRendererClose(reason, confirmRunningTasks)
+      quitRequestInFlight = false
+      if (confirmed) requestRendererClose(reason, confirmRunningTasks, true)
     })
     return
   }
@@ -722,6 +736,7 @@ function updateTrayVisibility(config: AppConfig) {
   // 普通最小化保留任务栏入口；隐藏到托盘后必须保留托盘恢复入口。
   const shouldShowTray =
     config.UI.IfShowTray ||
+    desktopSession?.hiddenToTray ||
     forceTrayVisibleUntilWindowShown ||
     !mainWindow ||
     (!mainWindow.isVisible() && !mainWindow.isMinimized())
@@ -738,7 +753,6 @@ let mainWindow: Electron.BrowserWindow | null = null
 let desktopSession: ReturnType<typeof registerDesktopSession> | undefined
 const mainWindowIcon = path.join(__dirname, '../public/AUTO-MAS.ico')
 let logWindow: Electron.BrowserWindow | null = null
-let virtualDisplayPromptWindow: Electron.BrowserWindow | null = null
 const saveMascotPreferences = (patch: Partial<DesktopMascotHostPreferences>): void => {
   patchConfigFile(path.join(getAppRoot(), 'config', 'frontend_config.json'), patch, defaultConfig)
 }
@@ -1018,6 +1032,7 @@ function createWindow() {
       isAutoStart &&
       isInitialStartup &&
       config.Start.IfMinimizeDirectly &&
+      !startupPlanRequested &&
       hideMainWindowToTray()
     ) {
       notifyWindowActivity('background')
@@ -1171,7 +1186,6 @@ function createWindow() {
     logger.info('主窗口已关闭')
     mainRendererRecovery = null
     nativeCloseHandlerReady = false
-    closeVirtualDisplayPrompt()
     // 清理监听（可选）
     screen.removeListener('display-metrics-changed', handleDisplayConfigurationChanged)
     screen.removeListener('display-removed', handleDisplayConfigurationChanged)
@@ -1310,191 +1324,6 @@ function createLogWindow(file?: LogWindowFile) {
   })
 }
 
-// ==================== 虚拟显示器询问弹窗 ====================
-// 真实显示器回来了但有任务在跑，后端不拆虚拟屏、改为问用户。此时虚拟屏是主显示器，
-// 主窗口和任务栏都留在看不见的那块上，所以这个弹窗必须另开窗口、放到回来的那块屏
-// 右下角，而不是画在主窗口里。它只是一个壳：数据由主窗口渲染进程从后端消息转来，
-// 用户选择由弹窗发出，拆除请求由主进程持有直到接口返回。
-
-interface VirtualDisplayPromptPayload {
-  /** 回来的真实显示设备名 */
-  returned: string[]
-  /** 回来那块屏的工作区，物理像素；后端读不到时为空 */
-  monitor?: { left: number; top: number; right: number; bottom: number } | null
-}
-
-let virtualDisplayPromptPayload: VirtualDisplayPromptPayload | null = null
-let virtualPromptAnalytics: ReturnType<
-  typeof beginMainFeature<'virtual_display_prompt_answered'>
-> | null = null
-ipcMain.on('vdd-prompt:observe', (event, choice: unknown) => {
-  if (!isApplicationWindowSender(event, virtualDisplayPromptWindow, { allowDevelopment: true }))
-    return
-  if (choice !== 'keep') return
-  virtualPromptAnalytics?.finish({ choice: 'keep', outcome: 'success' })
-  virtualPromptAnalytics = null
-})
-
-// 拆除会先广播关闭弹窗再返回 HTTP；请求与终态由主进程持有，避免窗口销毁后漏记。
-ipcMain.handle('vdd-prompt:detach', async event => {
-  if (!isApplicationWindowSender(event, virtualDisplayPromptWindow, { allowDevelopment: true }))
-    return null
-  virtualPromptAnalytics?.finish({ choice: 'remove', outcome: 'accepted' })
-  virtualPromptAnalytics = null
-  return detachPromptVirtualDisplay(getLocalApiEndpoint())
-})
-
-const VDD_PROMPT_WIDTH = 460
-const VDD_PROMPT_HEIGHT = 240
-const VDD_PROMPT_MARGIN = 16
-
-function isVirtualDisplayPromptPayload(value: unknown): value is VirtualDisplayPromptPayload {
-  if (!value || typeof value !== 'object') return false
-  const candidate = value as Partial<VirtualDisplayPromptPayload>
-  if (!Array.isArray(candidate.returned)) return false
-  const monitor = candidate.monitor
-  if (monitor == null) return true
-  return (
-    typeof monitor === 'object' &&
-    ['left', 'top', 'right', 'bottom'].every(
-      key => typeof (monitor as Record<string, unknown>)[key] === 'number'
-    )
-  )
-}
-
-/**
- * 弹窗该落在哪块屏。
- * 后端给的矩形是物理像素，Electron 的屏幕坐标是 DIP，Windows 上要先换算再找屏；
- * 没给矩形就挑一块非主显示器——虚拟屏是在无输出时挂上的，此刻一定是主显示器。
- */
-function resolveVirtualDisplayPromptDisplay(payload: VirtualDisplayPromptPayload): Display {
-  const rect = payload.monitor
-  if (rect) {
-    const physicalCenter = {
-      x: Math.round((rect.left + rect.right) / 2),
-      y: Math.round((rect.top + rect.bottom) / 2),
-    }
-    const dipCenter =
-      process.platform === 'win32' && typeof screen.screenToDipPoint === 'function'
-        ? screen.screenToDipPoint(physicalCenter)
-        : physicalCenter
-    return screen.getDisplayNearestPoint(dipCenter)
-  }
-  const primary = screen.getPrimaryDisplay()
-  return screen.getAllDisplays().find(display => display.id !== primary.id) ?? primary
-}
-
-function virtualDisplayPromptBounds(display: Display): Rectangle {
-  const area = display.workArea
-  return {
-    x: area.x + area.width - VDD_PROMPT_WIDTH - VDD_PROMPT_MARGIN,
-    y: area.y + area.height - VDD_PROMPT_HEIGHT - VDD_PROMPT_MARGIN,
-    width: VDD_PROMPT_WIDTH,
-    height: VDD_PROMPT_HEIGHT,
-  }
-}
-
-function showVirtualDisplayPrompt(payload: VirtualDisplayPromptPayload): void {
-  virtualDisplayPromptPayload = payload
-  const display = resolveVirtualDisplayPromptDisplay(payload)
-  const bounds = virtualDisplayPromptBounds(display)
-
-  if (virtualDisplayPromptWindow && !virtualDisplayPromptWindow.isDestroyed()) {
-    virtualDisplayPromptWindow.setBounds(bounds)
-    virtualDisplayPromptWindow.webContents.send('vdd-prompt:data', payload)
-    virtualDisplayPromptWindow.showInactive()
-    return
-  }
-
-  logger.info(
-    `创建虚拟显示器询问弹窗：回来的显示器 ${payload.returned.join(', ')}，落在显示器 ${display.id} 的 ${JSON.stringify(bounds)}`
-  )
-
-  virtualPromptAnalytics = beginMainFeature('virtual_display_prompt_answered')
-  const win = new BrowserWindow({
-    ...bounds,
-    frame: false,
-    resizable: false,
-    minimizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    show: false,
-    title: '虚拟显示器 - AUTO-MAS',
-    webPreferences: {
-      additionalArguments: getRendererEnvironmentArguments(),
-      nodeIntegration: false,
-      nodeIntegrationInSubFrames: false,
-      sandbox: true,
-      contextIsolation: true,
-      preload: path.join(__dirname, 'preload.js'),
-    },
-    autoHideMenuBar: true,
-  })
-  virtualDisplayPromptWindow = win
-  win.setMenuBarVisibility(false)
-
-  const hash = '/vdd-prompt'
-  const devServer = getDevelopmentServerUrl()
-  if (devServer) {
-    win.loadURL(`${devServer}#${hash}`)
-  } else {
-    win.loadFile(path.join(app.getAppPath(), 'dist', 'index.html'), { hash })
-  }
-
-  win.once('ready-to-show', () => {
-    if (win.isDestroyed()) return
-    // 创建时给的 bounds 可能被 DPI 折算挪动，显示前再摆一次
-    win.setBounds(bounds)
-    // 不抢焦点：正在跑的脚本可能靠键盘操作游戏，焦点一走就打断
-    win.showInactive()
-  })
-
-  win.on('closed', () => {
-    if (virtualDisplayPromptWindow === win) {
-      virtualDisplayPromptWindow = null
-      virtualDisplayPromptPayload = null
-      virtualPromptAnalytics = null
-    }
-    logger.info('虚拟显示器询问弹窗已关闭')
-  })
-}
-
-function closeVirtualDisplayPrompt(): void {
-  const win = virtualDisplayPromptWindow
-  virtualDisplayPromptWindow = null
-  virtualDisplayPromptPayload = null
-  virtualPromptAnalytics = null
-  if (win && !win.isDestroyed()) {
-    win.close()
-  }
-}
-
-ipcMain.handle('vdd-prompt:show', (_event, payload: unknown) => {
-  if (!isVirtualDisplayPromptPayload(payload)) {
-    logger.warn(`虚拟显示器询问弹窗收到无法识别的数据: ${JSON.stringify(payload)}`)
-    return { success: false, error: 'invalid payload' }
-  }
-  try {
-    showVirtualDisplayPrompt(payload)
-    return { success: true }
-  } catch (error) {
-    logger.error('打开虚拟显示器询问弹窗失败:', error)
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : String(error),
-    }
-  }
-})
-
-ipcMain.handle('vdd-prompt:close', () => {
-  closeVirtualDisplayPrompt()
-})
-
-// 弹窗页面挂载后自己来取：主进程在 did-finish-load 时推送会早于 Vue 组件注册监听
-ipcMain.handle('vdd-prompt:get', () => virtualDisplayPromptPayload)
-
 // 日志系统 IPC 处理器
 ipcMain.handle(
   'log:write',
@@ -1527,23 +1356,16 @@ ipcMain.handle(
   }
 )
 
-ipcMain.handle('log:export', async (_event, rawDialogLabels?: unknown) => {
+ipcMain.handle('log:export', async (event, rawDialogLabels?: unknown) => {
   return observeDiagnosticExport('none', async () => {
     try {
-      if (!mainWindow)
+      if (!mainWindow || !isApplicationWindowSender(event, mainWindow, { allowDevelopment: true }))
         return { success: false, error: '窗口未初始化', errorCode: 'window-unavailable' }
 
       const dialogLabels =
         rawDialogLabels && typeof rawDialogLabels === 'object'
           ? (rawDialogLabels as { title?: unknown; zipFilterName?: unknown })
           : undefined
-      const appRoot = getAppRoot()
-      const debugDir = path.join(appRoot, 'debug')
-
-      if (!fs.existsSync(debugDir)) {
-        return { success: false, error: '日志目录不存在', errorCode: 'directory-missing' }
-      }
-
       // 选择保存位置
       const result = await dialog.showSaveDialog(mainWindow, {
         title: typeof dialogLabels?.title === 'string' ? dialogLabels.title : '导出日志',
@@ -1566,53 +1388,26 @@ ipcMain.handle('log:export', async (_event, rawDialogLabels?: unknown) => {
       const zipPath = result.filePath
       await flushStartupHardwareLog()
 
-      // 与问题包同一套脱敏（日志里的推送密钥、家目录等），但不设大小上限：这里要的就是全部日志
-      const zip = new AdmZip()
-      const state: CollectorState = {
-        zip,
-        entries: [],
-        archiveBytes: 0,
-        maxEntryBytes: Number.POSITIVE_INFINITY,
-        maxArchiveBytes: Number.POSITIVE_INFINITY,
+      // 启动异常时也使用同一个主进程入口，不需要后端提供日志路径。
+      const application = getAppRoot()
+      const { appRoot: runtime } = resolveRuntimeDirectories(application)
+      const exported = await writeMasLogBundle({ application, runtime }, zipPath)
+      if (!exported.success) {
+        const error =
+          exported.errorCode === 'directory-missing'
+            ? '日志目录不存在'
+            : '日志目录为空，没有可导出的文件'
+        return { ...exported, error }
       }
+      const { skippedPaths } = exported
+      if (skippedPaths.length) logger.warn('部分日志未能导出', skippedPaths)
+      logger.info('日志压缩包已导出')
 
-      // 递归收集 debug 目录，沿用脱敏并跳过符号链接；覆盖已有压缩包时不把自身再装进去。
-      const hasFiles = addDirectory(state, debugDir, '', {
-        includeFile: sourcePath => path.relative(sourcePath, zipPath) !== '',
-      })
-      if (!hasFiles) {
-        return { success: false, error: '日志目录为空，没有可导出的文件', errorCode: 'no-files' }
-      }
-
-      // 读不出来、解不开的文件不会原样放进包（那样就把没打码的内容发出去了），要让人知道少了哪些
-      const skipped = state.entries.filter(entry => entry.status === 'skipped')
-      for (const entry of state.entries) {
-        if (entry.status === 'skipped') {
-          logger.warn(`未能导出: ${entry.path}（${entry.reason}）`)
-        } else {
-          logger.info(`添加文件到压缩包: ${entry.path}`)
-        }
-      }
-
-      // 保存 ZIP 文件
-      zip.writeZip(zipPath)
-      logger.info(`日志压缩包已导出: ${zipPath}`)
-
-      return {
-        success: true,
-        message:
-          skipped.length > 0
-            ? `日志压缩包导出成功，${skipped.map(entry => entry.path).join('、')} 未能导出`
-            : '日志压缩包导出成功',
-        skippedPaths: skipped.map(entry => entry.path),
-        zipPath: zipPath,
-      }
+      return { success: true, skippedPaths, zipPath }
     } catch (error) {
-      logger.error('导出日志失败:', error)
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-      }
+      const code = (error as NodeJS.ErrnoException)?.code
+      logger.error('导出日志失败', typeof code === 'string' && /^[A-Z_]+$/.test(code) ? code : '')
+      return { success: false }
     }
   })
 })
@@ -1949,7 +1744,7 @@ ipcMain.handle('app-wait-for-quit-confirmation', () => {
 ipcMain.handle('app-prepare-quit', async () => {
   if (coordinatedQuit || forceQuitInProgress) return null
   if (activeQuitPreparation !== null) return activeQuitPreparation
-  if (desktopSession?.active && !(await desktopSession.closeForAppQuit())) return null
+  if (desktopSession && !(await desktopSession.closeForAppQuit())) return null
   observeScheduledWakeupQuit({ automatic: false })
   closeTelemetry ??= beginMainFeature('app_close_finished')
   clearQuitFallback()
@@ -2173,6 +1968,7 @@ ipcMain.handle('save-config', (event, patch, defaults) => {
     desktopMascot.configChanged(patch)
 
     if (patch && typeof patch === 'object') {
+      if ('desktopSessionMinimizeToTray' in patch) desktopSession?.refreshMinimizePreference()
       const themeChanged = [
         'themeMode',
         'themeColor',
@@ -2247,10 +2043,10 @@ ipcMain.handle('update-tray-config', async (_event, trayItems: TrayItem[]) => {
     saved = saveConfig(currentConfig)
     if (!saved) return false
 
-    // 销毁并重建托盘，强制右键菜单即时刷新为新配置；刷新失败不应导致配置保存失败
+    // 原地刷新菜单，保留已隐藏窗口的恢复入口。
     try {
-      if (tray) destroyTray()
       updateTrayVisibility(currentConfig)
+      rebuildTrayMenu(currentConfig.UI.TrayItems ?? DEFAULT_TRAY_ITEMS)
     } catch (refreshError) {
       logger.error('刷新托盘菜单失败', refreshError)
     }
@@ -2364,9 +2160,14 @@ ipcMain.handle('get-initialized-version', async () => {
 
 ipcMain.handle('set-initialized-version', async (_event, version: string) => {
   try {
+    if (resolveRuntimeLaunchModeDetail().mode === 'managed') {
+      if (!getBackendService().getStatus().isRunning) return false
+      version = app.getVersion()
+    }
     const config = loadConfig()
+    if (config.initializedVersion === version) return true
     config.initializedVersion = version
-    saveConfig(config)
+    if (!saveConfig(config)) return false
     logger.info(`初始化版本已保存: ${version}`)
     return true
   } catch (error) {
@@ -2431,17 +2232,27 @@ app.whenReady().then(async () => {
     () => mainWindow,
     mainWindowIcon,
     () => loadConfig().language,
-    {
-      completed: () => loadConfig().desktopSessionLoginCompleted === true,
-      markCompleted: () => {
-        patchConfigFile(path.join(getAppRoot(), 'config', 'frontend_config.json'), {
-          desktopSessionLoginCompleted: true,
-        })
-      },
-    },
     () => {
       const config = loadConfig()
-      return { mode: config.desktopSessionMode, resolution: config.desktopSessionResolution }
+      return {
+        minimizeToTray: config.desktopSessionMinimizeToTray,
+        resolution: config.desktopSessionResolution,
+      }
+    },
+    {
+      refresh(ensureVisible = false) {
+        try {
+          const config = loadConfig()
+          if (ensureVisible && !createTray()) return false
+          updateTrayVisibility(config)
+          if (!tray || tray.isDestroyed()) return false
+          rebuildTrayMenu(config.UI.TrayItems ?? DEFAULT_TRAY_ITEMS)
+          return true
+        } catch (error) {
+          logger.error('刷新桌面分身托盘入口失败', error)
+          return false
+        }
+      },
     }
   )
   keepAwakeForScheduledWakeup(process.argv)
@@ -2449,20 +2260,26 @@ app.whenReady().then(async () => {
   const startupConfig = loadConfig()
   // 只有安装版的安装目录能承接正式升级；源码启动与安装版切开发后端都关闭桌面更新。
   const desktopUpdateTarget = resolveDesktopUpdateTarget()
-  const desktopUpdatesEnabled =
-    process.platform !== 'darwin' && desktopUpdateTarget === 'install'
+  const desktopUpdatesEnabled = process.platform !== 'darwin' && desktopUpdateTarget === 'install'
   const updateRoot = path.dirname(app.getPath('exe'))
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  if (desktopUpdatesEnabled) await recoverUpdateMaterials(updateRoot)
-  void startDesktopStartup({
-    version: app.getVersion(),
-    initializedVersion:
-      typeof startupConfig.initializedVersion === 'string'
-        ? startupConfig.initializedVersion
-        : undefined,
-    autoUpdate: startupConfig.Update.IfAutoUpdate,
-  }).then(result => {
+  void startDesktopStartup(
+    {
+      version: app.getVersion(),
+      initializedVersion:
+        typeof startupConfig.initializedVersion === 'string'
+          ? startupConfig.initializedVersion
+          : undefined,
+      autoUpdate: startupConfig.Update.IfAutoUpdate,
+    },
+    () => {
+      // 确认可能早于窗口加载结束，页面就绪后也不能再次藏到托盘。
+      startupPlanRequested = true
+      showMainWindow()
+    }
+  ).then(result => {
+    if (result.success && desktopUpdatesEnabled) void recoverUpdateMaterials(updateRoot)
     if (!result.success) {
       const attempt = localStartupAttempt()
       attempt?.logResult(

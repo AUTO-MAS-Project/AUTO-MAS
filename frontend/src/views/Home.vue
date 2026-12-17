@@ -1,9 +1,10 @@
 <template>
   <div class="home-page">
-    <div class="home-header app-page-header">
-      <h1 class="home-title app-page-title">{{ greeting }}</h1>
-
-      <div class="header-actions">
+    <PageHeader>
+      <template #title>
+        <h1 class="home-title app-page-title">{{ greeting }}</h1>
+      </template>
+      <template #actions>
         <a-button
           :type="layoutDrawerOpen ? 'primary' : 'default'"
           class="layout-edit-button"
@@ -26,8 +27,8 @@
           </template>
           {{ t('core.home.viewNotice') }}
         </a-button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <NoticeModal
       v-model:visible="noticeVisible"
@@ -124,6 +125,7 @@
 import { useI18n } from 'vue-i18n'
 import { computed, onMounted, watch } from 'vue'
 import { BellOutlined, EditOutlined } from '@ant-design/icons-vue'
+import { PageHeader } from '@/components/ui'
 import NoticeModal from '@/components/NoticeModal.vue'
 import SatelliteAnimation from '@/components/SatelliteAnimation.vue'
 import SatelliteClassic from '@/components/SatelliteClassic.vue'
@@ -144,7 +146,6 @@ import { useHomeOverview } from '@/views/home/useHomeOverview'
 import { useHomeQuickStart } from '@/views/home/useHomeQuickStart'
 import { usePerformanceStore } from '@/stores/performance'
 import { useHomeSatelliteStore } from '@/stores/homeSatellite'
-import { scheduleMcpAfterPaint } from '@/composables/useMcpApi'
 
 defineOptions({
   name: 'HomeView',
@@ -219,14 +220,6 @@ const {
 
 const { t } = useI18n()
 
-watch(
-  layoutReady,
-  ready => {
-    if (ready) scheduleMcpAfterPaint()
-  },
-  { flush: 'post' }
-)
-
 const activities = useHomeActivities({
   visibleKeys: visibleActivityKeys,
   resources: resourceData,
@@ -291,14 +284,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
 .layout-edit-button {
   min-width: 104px;
 }
@@ -322,16 +307,5 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-@media (max-width: 800px) {
-  .home-header {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .header-actions {
-    justify-content: flex-start;
-  }
 }
 </style>

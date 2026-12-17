@@ -1,8 +1,29 @@
 import { fallbackLocales, normalizeLocale } from '@/i18n'
 
-export type DeclarativeI18nScope = 'script' | 'user' | 'plan' | 'settings' | 'tools'
+export type DeclarativeI18nScope =
+  | 'script'
+  | 'user'
+  | 'game'
+  | 'device'
+  | 'plan'
+  | 'settings'
+  | 'tools'
 
 const hostKeys: Partial<Record<DeclarativeI18nScope, Record<string, string>>> = {
+  device: {
+    'info.adb_address.label': 'core.games.adbAddress',
+  },
+  game: {
+    'creation.name.label': 'core.games.name',
+    'info.name.label': 'core.games.name',
+    'info.concurrent_execution.label': 'core.games.concurrent',
+    'info.path.label': 'core.games.executable',
+    'info.max_wait_time.label': 'core.games.waitTime',
+    'info.stable_mode.label': 'core.games.stableMode',
+    'info.config_guard.label': 'core.games.configGuard',
+    'info.force_kill_before_launch.label': 'core.games.forceBeforeLaunch',
+    'info.force_kill_on_close.label': 'core.games.forceClose',
+  },
   script: {
     'info.label': 'core.edit.basicInfo',
     'info.name.label': 'core.edit.scriptName',
@@ -16,12 +37,24 @@ const hostKeys: Partial<Record<DeclarativeI18nScope, Record<string, string>>> = 
     'info.mode.options.native': 'core.edit.directControl',
     'info.if_quick_config.label': 'core.edit.enableQuickConfiguration',
     'info.name.label': 'core.edit.username',
+    'info.id.label': 'core.edit.accountId',
+    'info.password.label': 'core.edit.password',
+    'info.notes.label': 'core.edit.note',
+    'info.remained_day.label': 'core.edit.daysLeft',
+    'info.config_path.label': 'core.edit.configurationFilePath',
+    'info.plan_id.label': 'core.plan.selectLabel',
+    'info.script_hooks.label': 'core.comp.extraScripts',
+    'info.if_script_before_task.label': 'core.comp.runScriptBeforeTask',
+    'info.script_before_task.label': 'core.comp.runScriptBeforeTask',
+    'info.if_script_after_task.label': 'core.comp.runScriptAfterTask',
+    'info.script_after_task.label': 'core.comp.runScriptAfterTask',
     'info.enabled.label': 'core.edit.enabled',
     'info.enabled.options.on': 'core.edit.enabled3',
     'info.enabled.options.off': 'core.edit.disabled',
     'notify.label': 'core.edit.notificationSettings',
     'notify.enabled.label': 'core.edit.enableNotifications',
     'notify.if_send_mail.label': 'core.edit.emailNotification',
+    'notify.if_send_statistic.label': 'core.edit.statistics',
     'notify.if_server_chan.label': 'core.edit.serverchan',
     'notify.server_chan_key.label': 'core.setting.notify.serverChanKey',
     'notify.server_chan_key.tip': 'core.setting.notify.serverChanKeyTip',

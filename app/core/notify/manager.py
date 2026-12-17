@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import replace
@@ -50,6 +51,8 @@ from app.core.notify.coordinator import (
     NOTIFICATION_FAST_PATH_WAIT_SECONDS,
     TaskReportCoordinator,
 )
+from app.core.notify.localization import read_notification_text, report_titles
+from app.core.notify.notification_text import NotificationText
 from app.core.notify.tasks import NotificationTasks
 from app.models.notification import (
     LocalNotice,
@@ -507,17 +510,17 @@ class NotificationManager:
 
     async def send_test_notification(
         self,
+        *,
+        text: NotificationText | None = None,
     ) -> DispatchResult:
         """向全部已启用的全局渠道发送测试通知。"""
 
-        text = (
-            "这是 AUTO-MAS 外部通知测试信息。如果你看到了这段内容，说明 AUTO-MAS "
-            "的通知功能已经正确配置且可以正常工作！"
-        )
+        if text is None:
+            text = await asyncio.to_thread(read_notification_text)
         return await self.dispatch(
             NotifyPayload(
-                title="AUTO-MAS测试通知",
-                text=text,
+                title=text.test_title,
+                text=text.test_body,
                 append_signature=False,
             ),
             [
@@ -562,19 +565,18 @@ class NotificationManager:
         ):
             return DispatchResult()
 
-        message_text = (
-            f"任务开始时间: {report.start_time}, 结束时间: {report.end_time}\n"
-            f"已完成数: {report.completed_count}, 未完成数: {report.uncompleted_count}\n\n"
-            f"{report.result}"
+        text = await asyncio.to_thread(read_notification_text)
+        message_text = text.report_body.format(
+            start=report.start_time,
+            end=report.end_time,
+            completed=report.completed_count,
+            incomplete=report.uncompleted_count,
+            result=report.result,
         )
-        counts = (
-            f"已完成账号数: {report.completed_count}, "
-            f"未完成账号数: {report.uncompleted_count}"
+        counts = text.report_counts.format(
+            completed=report.completed_count, incomplete=report.uncompleted_count
         )
-        # 有未完成的用户时摘要标题不能再说「已完成！」；调用方显式给的摘要标题优先
-        summary_title = report.summary_title or title.replace(
-            "报告", "存在异常" if report.uncompleted_count > 0 else "已完成！"
-        )
+        title, summary_title = report_titles(title, report, text)
         return await prepared.dispatch(
             NotifyPayload(
                 title=title,

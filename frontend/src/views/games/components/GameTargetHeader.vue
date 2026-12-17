@@ -2,8 +2,8 @@
   <header class="detail-header">
     <div class="detail-identity">
       <div class="detail-title-row">
-        <h2 class="detail-title">{{ targetName }}</h2>
-        <a-tag>{{ game.type.name }}</a-tag>
+        <h2 class="detail-title" :title="targetName">{{ targetName }}</h2>
+        <a-tag class="detail-adapter" :title="game.type.name">{{ game.type.name }}</a-tag>
         <StatusChip v-if="targetInUse" tone="processing">{{ t('core.games.inUse') }}</StatusChip>
       </div>
       <div v-if="displayPath" class="detail-path-row">
@@ -16,34 +16,22 @@
     </div>
 
     <a-space wrap class="detail-actions">
-      <a-button
-        v-if="hint('refresh')"
-        :loading="hint('refresh')?.state === 'busy'"
-        :disabled="!canRun('refresh')"
-        @click="refreshDevices"
-      >
-        <template #icon><ReloadOutlined /></template>
-        {{ t('core.games.refresh') }}
-      </a-button>
+      <slot name="operations" />
       <a-button
         v-if="hint('create_instance')"
         type="primary"
         ghost
         :disabled="!canRun('create_instance')"
-        :loading="hint('create_instance')?.state === 'busy'"
+        :loading="triggerBusy(hint('create_instance'))"
         @click="emit('createInstance')"
       >
         <template #icon><PlusOutlined /></template>
-        {{
-          t(
-            game.type.type === 'general_emulator'
-              ? 'core.games.addConnection'
-              : 'core.games.createInstance'
-          )
-        }}
+        {{ actionText('create_instance', 'core.games.createInstance') }}
       </a-button>
-      <a-dropdown v-if="hasBatchMenu">
-        <a-button> {{ t('core.games.more') }} <DownOutlined /> </a-button>
+      <a-dropdown v-if="hasBatchMenu" :trigger="['click']" placement="bottomRight">
+        <a-button type="text" :aria-label="t('core.games.more')" :title="t('core.games.more')">
+          <template #icon><EllipsisOutlined /></template>
+        </a-button>
         <template #overlay>
           <a-menu @click="headerMenuAction">
             <a-menu-item
@@ -72,41 +60,37 @@
 </template>
 
 <script setup lang="ts">
+import { triggerBusy } from '@/services/backgroundTasks'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import {
   CopyOutlined,
   DeleteOutlined,
-  DownOutlined,
+  EllipsisOutlined,
   FolderOpenOutlined,
   PlusOutlined,
-  ReloadOutlined,
 } from '@ant-design/icons-vue'
 import { StatusChip } from '@/components/ui'
 import { useConfirm } from '@/composables/useConfirm'
 import { Service } from '@/api'
 import { gameActionHint, gameInfoText, type GameRow } from '@/types/games'
 import { useGamesApi } from '@/composables/useGamesApi'
-import { useGameTriggers } from '@/composables/useGameTriggers'
+import { useGameActionText } from '../useGameActionText'
 import { isTargetInUse, resolveEditableGameTarget } from '../gamePresentation'
 
 const props = defineProps<{ game: GameRow }>()
 const emit = defineEmits<{ createInstance: [] }>()
 
 const { t } = useI18n()
+const actionText = useGameActionText('game', () => props.game)
 const { confirm } = useConfirm()
 const api = useGamesApi()
-const operations = useGameTriggers()
 
 const hint = (field: string) => gameActionHint(props.game, props.game.uid, field)
 const canRun = (field: string) => hint(field)?.editable === true
 const targetName = computed(() => props.game.document.info?.name || t('core.emulator.unnamed'))
-const displayPath = computed(() => {
-  const path = gameInfoText(props.game.document.info, 'path')
-  if (path) return path
-  return props.game.type.type === 'general_emulator' ? t('core.games.noLaunchProgram') : ''
-})
+const displayPath = computed(() => gameInfoText(props.game.document.info, 'path'))
 const targetInUse = computed(() => isTargetInUse(props.game))
 const hasBatchMenu = computed(() => Boolean(hint('stable_mode') || hint('capture')))
 
@@ -117,15 +101,6 @@ async function copyPath() {
     message.success(t('core.games.pathCopied'))
   } catch {
     message.error(t('core.comp.copyFailed'))
-  }
-}
-
-async function refreshDevices() {
-  if (!canRun('refresh')) return
-  try {
-    await operations.run(props.game, props.game.uid, 'refresh')
-  } catch (error) {
-    message.error(String(error))
   }
 }
 
@@ -160,7 +135,7 @@ function headerMenuAction({ key }: { key: string | number }) {
       const target = resolveEditableGameTarget(api.rows.value, targetUid, key)
       if (!target) return
       try {
-        const result = await api.change(target.type.type, stable ? 'stable_mode' : 'capture', () =>
+        const result = await api.change(target, stable ? 'stable_mode' : 'capture', () =>
           stable
             ? Service.applyStableModeApiGamesStableModeApplyPost({ gameId: target.uid })
             : Service.captureBaselinesApiGamesGuardCapturePost({ gameId: target.uid })
@@ -183,6 +158,7 @@ function headerMenuAction({ key }: { key: string | number }) {
 
 <style scoped>
 .detail-header {
+  container-type: inline-size;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
@@ -194,17 +170,37 @@ function headerMenuAction({ key }: { key: string | number }) {
 
 .detail-identity {
   min-width: 0;
-  flex: 1 1 280px;
+  flex: 1;
+}
+
+/* 窄窗口按可用宽度换行，不随取消按钮的出现和消失换行。 */
+@container (max-width: 560px) {
+  .detail-identity {
+    flex-basis: 100%;
+  }
+
+  .detail-actions {
+    margin-inline-start: auto;
+  }
 }
 
 .detail-title-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  /* 为「使用中」标记预留行高，操作开始时不挤动下方列表。 */
+  min-height: 24px;
   gap: 8px;
 }
 
+.detail-title,
+.detail-adapter {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .detail-title {
+  min-width: 4ch;
   margin: 0;
   font-size: 18px;
   font-weight: 600;

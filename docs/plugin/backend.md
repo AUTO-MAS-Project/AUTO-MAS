@@ -42,6 +42,7 @@ PLUGIN = ExampleAdapterPlugin
 - 依赖与能力：`requires`、`wants`、`provides_services`、`config_class`、`api_router`。
 - 生命周期钩子：`pre_unload()`、`teardown_blockers()`、`on_enable()`、`on_reload()`、`on_disable()`、`on_unload()`、`on_teardown()`、`on_fail_cleanup(...)`。
 - 宿主在途调用由 `app/plugin/calls.py::CallGate` 保护；重载与停用前会对整棵依赖树调用两轮 `teardown_blockers()`，任一返回非空即拒绝操作。
+- 重载预检被拒绝时保留全部配置。重载结束时，宿主会移除本次已拆卸且未恢复的扩展所登记的托管、计划表、游戏或工具配置，包括因上游失败而跳过恢复的下游。已恢复分支保留原配置，失败分支保留下次启动的启用意图。
 - **禁止**在模块导入期触发宿主初始化或持有无法在 `on_disable` / `on_unload` 释放的全局资源。
 
 ## 3. SDK 导入边界与 `ScriptTypeDecl`
@@ -70,7 +71,7 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
     )
 ```
 
-`app/core/plugin/adapters.py::ScriptAdapterRuntime.system_enable` 按启动、运行时启用、重载分别调用 `register_initial_type`、`add_type`、`reload_type`，并在失败时回滚。
+`app/core/plugin/extensions.py::ScriptAdapterRuntime.system_enable` 按启动、运行时启用、重载分别调用 `register_initial_type`、`add_type`、`reload_type`，并在失败时回滚。
 
 游戏相关的 `ScriptTypeDecl` 声明仅保留 `supports_mod_avd`。游戏可选范围、显隐及校验由当前配置字段定义表达；设备期望来自各级 `game.expect` 只读虚拟字段。托管不接受继承值，账号以 `"@parent"` 显式继承父设备，`"-"` 表示未选择。
 
@@ -116,8 +117,9 @@ L2 持有托管资源至 L3 完整结束，L3 持有独立账号资源至 L4 必
 
 ## 7. 包内国际化（i18n）
 
-插件文案统一放在包内 `i18n/{zh-CN,en-US,ja-JP}.json`（宿主 `I18nManager` 即 `app/core/i18n.py::PluginResourceManager` 在发现阶段自动登记包根，并暴露 `/api/i18n/{locales,messages}`）：
+插件文案统一放在包内 `i18n/{zh-CN,en-US,ja-JP}.json`；有译文时同目录可加 `zh-TW.json`、`de-DE.json`、`sv-SE.json`（宿主 `I18nManager` 即 `app/core/i18n.py::PluginResourceManager` 在发现阶段自动登记包根，并暴露 `/api/i18n/{locales,messages}`）：
 
+- `available` 代表该语言可请求，不保证宿主或插件拥有对应译文。繁中未译词条先回退简中；德语、瑞典语未译词条回退英文。
 - 声明式配置与块标题读取 `plugins.<plugin_id>.config.*` 命名空间。
 - `panelApi: 2` 原生页面通过宿主 `vue-i18n`（`useI18n()` / `panel.t()` / `panel.translate(keys)`）按同一命名空间拉取翻译，避免把插件词条塞进宿主 `res/i18n/`。
 

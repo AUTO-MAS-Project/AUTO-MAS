@@ -24,7 +24,7 @@ declare module '@auto-mas/host' {
   }
 
   export interface PluginPanelTarget {
-    kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools'
+    kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools' | 'game'
     scriptId: string | null
     userId: string | null
     planId: string | null
@@ -95,7 +95,8 @@ declare module '@auto-mas/host' {
     component?: string
     secret?: boolean
     editable?: boolean
-    state?: 'idle' | 'busy'
+    state?: 'idle' | 'busy' | 'cancelling'
+    cancellable?: boolean
     masked?: boolean
     format?: string | null
     path_kind?: 'file' | 'folder' | 'any' | null
@@ -176,26 +177,30 @@ declare module '@auto-mas/host' {
       path: string,
       body?: unknown
     ) => Promise<PluginPanelRequestResult<T>>
+    /** 启用 Checkpoint 的编辑页将普通输入暂存，旧宿主不提供此字段。 */
+    readonly editPhase?: 'draft'
+    /** 在依赖最新配置的业务动作前调用，返回 false 时必须停止动作。 */
+    checkpoint?: () => Promise<boolean>
     saveConfig: (
       changes: PluginPanelChange[],
       phase?: 'draft' | 'commit'
     ) => Promise<PluginPanelSaveResult>
     /**
-     * 切换账号、离开配置编辑页或正常关闭应用前执行。返回 false 拦截，返回 true 放行。
+     * 切换子页、切换账号、离开配置编辑页或正常关闭应用前执行。返回 false 拦截，返回 true 放行。
      * 返回手动注销函数；面板卸载、重载或降级时由宿主自动清理。
-     * 单次离页/关窗中所有插件守卫共用 10 秒总超时预算：单个守卫抛错时记录错误、关闭其守卫弹窗并继续后续守卫；总预算耗尽时记录错误、关闭本次插件守卫弹窗并跳过剩余插件守卫（宿主保存队列、未保存草稿确认与原生会话停止仍照常保护）。
+     * 单次离页或关窗中所有插件守卫共用 10 秒。守卫抛错或超时时，宿主中止本次离开，关闭守卫弹窗并保留草稿。
      * 如需在守卫内弹确认，请使用入参 `context.confirm` 并尊重 `context.signal`（勿用面板级 `panel.confirm`）；仍建议以冲刷在途写入与快速校验为主，避免长耗时交互确认。
      * 旧宿主或未接入离页守卫的宿主容器中为 undefined。
      */
-    registerBeforeLeave?: (guard: PluginPanelLeaveGuard) => () => void
+    registerBeforeLeave?: (guard: PluginPanelLeaveGuard, options?: { checkpoint?: boolean }) => () => void
     runAction: (
       group: string,
-      field: string,
-      value?: unknown
+      field: string
     ) => Promise<'success' | 'cancelled' | 'error'>
     pickPath: (options: PluginPanelPickPathOptions) => Promise<PluginPanelPickPathResult>
     confirm: (options: PluginPanelConfirmOptions) => Promise<{ confirmed: boolean }>
     notify: (severity: PluginPanelSeverity, message: string) => void
+    /** 进入子页和返回主编辑页都会先保存。守卫拒绝或保存失败时停留在原页。 */
     openPage: (pageId: string, query?: Record<string, string>) => void
     back: () => void
     /** 使用系统默认应用打开 HTTP(S) 或邮件链接。 */
@@ -204,6 +209,8 @@ declare module '@auto-mas/host' {
     startNativeSession?: (operation?: 'config' | 'view') => Promise<void>
     /** 定位配置页末尾的恢复分组；插件子页沿用恢复弹窗。 */
     openRestoreModal?: () => void
+    /** 仅订阅当前启用实例的同名事件。指定了目标的消息只投递给对应配置。 */
+    onEvent<T extends object>(event: string, listener: (payload: T) => void): () => void
     onConfigReloaded: (listener: (revision: number) => void) => () => void
     showDesktopSession?: () => boolean
     onDesktopSessionChange?: (listener: (id: unknown) => void) => () => void
@@ -223,7 +230,18 @@ declare module '@auto-mas/host' {
    *   必须从 '@auto-mas/host' 调用；禁止再包一层，禁止各仓自己实现一份。
    *   把本文件复制到 env.d.ts 除外。
    */
-  export function usePanel(panel: PluginPanelContext): PluginPanelContext
+  /** game 挂载位只展示当前目标的运行态快照。业务结构由所属插件声明。 */
+  export type GamePanelContext<T extends object = Record<string, unknown>> =
+    Omit<PluginPanelContext, 'values' | 'surface' | 'saveConfig'> & {
+      readonly surface: 'game'
+      readonly values: ComputedRef<{ readonly ui: { readonly maintenance?: Readonly<T> | null } }>
+    }
+
+  export function usePanel<T extends object>(panel: GamePanelContext<T>): GamePanelContext<T>
+  export function usePanel(
+    panel: PluginPanelContext,
+    options?: { checkpoint?: boolean }
+  ): PluginPanelContext
 }
 
 declare module '@auto-mas/ui' {
@@ -477,7 +495,7 @@ declare module '@auto-mas/ui' {
       icon?: Component
       variant?: 'card' | 'plain' | 'sub'
       density?: 'default' | 'compact'
-      collapsible?: boolean
+      collapsible?: boolean | 'header'
       anchorId?: string
       collapsed?: boolean
     },

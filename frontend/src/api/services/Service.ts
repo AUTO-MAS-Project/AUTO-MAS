@@ -2,8 +2,9 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { ActiveTriggersOut } from '../models/ActiveTriggersOut';
 import type { BackendHealthOut } from '../models/BackendHealthOut';
+import type { BackgroundTaskIn } from '../models/BackgroundTaskIn';
+import type { BackgroundTaskOut } from '../models/BackgroundTaskOut';
 import type { BlueArchiveActivityIn } from '../models/BlueArchiveActivityIn';
 import type { CloseIn } from '../models/CloseIn';
 import type { ComboBoxOut } from '../models/ComboBoxOut';
@@ -64,12 +65,8 @@ import type { I18nLocalesOut } from '../models/I18nLocalesOut';
 import type { I18nMessagesOut } from '../models/I18nMessagesOut';
 import type { ImportProjectIn } from '../models/ImportProjectIn';
 import type { InfoOut } from '../models/InfoOut';
-import type { McpRetryOut } from '../models/McpRetryOut';
-import type { McpStatusOut } from '../models/McpStatusOut';
 import type { NoticeOut } from '../models/NoticeOut';
 import type { NotifyChannelsOut } from '../models/NotifyChannelsOut';
-import type { ObsReplayCheckOut } from '../models/ObsReplayCheckOut';
-import type { ObsReplaySaveOut } from '../models/ObsReplaySaveOut';
 import type { OutBase } from '../models/OutBase';
 import type { PatternDebugIn } from '../models/PatternDebugIn';
 import type { PatternDebugOut } from '../models/PatternDebugOut';
@@ -96,6 +93,7 @@ import type { PluginInstallationRestartIn } from '../models/PluginInstallationRe
 import type { PluginPlanOptionsIn } from '../models/PluginPlanOptionsIn';
 import type { PluginRegistryGetIn } from '../models/PluginRegistryGetIn';
 import type { PluginRegistryGetOut } from '../models/PluginRegistryGetOut';
+import type { PluginRegistryUpdateIn } from '../models/PluginRegistryUpdateIn';
 import type { PluginRuntimeListOut } from '../models/PluginRuntimeListOut';
 import type { PowerCountdownSnapshot } from '../models/PowerCountdownSnapshot';
 import type { PowerIn } from '../models/PowerIn';
@@ -175,12 +173,12 @@ import type { TimeSetGetIn } from '../models/TimeSetGetIn';
 import type { TimeSetGetOut } from '../models/TimeSetGetOut';
 import type { TimeSetReorderIn } from '../models/TimeSetReorderIn';
 import type { TimeSetUpdateIn } from '../models/TimeSetUpdateIn';
+import type { ToolGetIn } from '../models/ToolGetIn';
+import type { ToolGetOut } from '../models/ToolGetOut';
+import type { ToolListOut } from '../models/ToolListOut';
 import type { ToolsGetOut } from '../models/ToolsGetOut';
 import type { ToolsUpdateIn } from '../models/ToolsUpdateIn';
-import type { TriggerResultIn } from '../models/TriggerResultIn';
-import type { TriggerResultOut } from '../models/TriggerResultOut';
-import type { TriggerWriteIn } from '../models/TriggerWriteIn';
-import type { TriggerWriteOut } from '../models/TriggerWriteOut';
+import type { ToolUpdateIn } from '../models/ToolUpdateIn';
 import type { UniversalPlanStateIn } from '../models/UniversalPlanStateIn';
 import type { UniversalPlanStateOut } from '../models/UniversalPlanStateOut';
 import type { UserConfigDirIn } from '../models/UserConfigDirIn';
@@ -193,8 +191,6 @@ import type { UserGetOut } from '../models/UserGetOut';
 import type { UserReorderIn } from '../models/UserReorderIn';
 import type { UserUpdateIn } from '../models/UserUpdateIn';
 import type { VersionOut } from '../models/VersionOut';
-import type { VirtualDisplayCheckOut } from '../models/VirtualDisplayCheckOut';
-import type { VirtualDisplayDetachOut } from '../models/VirtualDisplayDetachOut';
 import type { WebhookCreateOut_Webhook_ } from '../models/WebhookCreateOut_Webhook_';
 import type { WebhookDeleteIn } from '../models/WebhookDeleteIn';
 import type { WebhookGetIn } from '../models/WebhookGetIn';
@@ -217,11 +213,36 @@ export class Service {
      */
     public static getPluginRegistryApiPluginRegistryGetPost(
         requestBody: PluginRegistryGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<PluginRegistryGetOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_registry/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Update Plugin Registry
+     * 仅允许通过注册表配置的触发器操作插件生命周期。
+     * @param requestBody
+     * @param locale
+     * @returns ConfigUpdateOut Successful Response
+     * @throws ApiError
+     */
+    public static updatePluginRegistryApiPluginRegistryUpdatePost(
+        requestBody: PluginRegistryUpdateIn,
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ConfigUpdateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_registry/update',
             query: {
                 'locale': locale,
             },
@@ -242,7 +263,7 @@ export class Service {
      */
     public static getPluginCatalogApiPluginCatalogGetPost(
         requestBody: PluginCatalogGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<PluginCatalogGetOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -259,16 +280,16 @@ export class Service {
     }
     /**
      * 提交目录项的安装触发器
-     * 按目录配置类型校验并保存局部补丁，命令身份由独立操作入口提供。
+     * 只接受可见目录项的安装命令。
      * @param requestBody
      * @param locale
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updatePluginCatalogApiPluginCatalogUpdatePost(
         requestBody: PluginCatalogUpdateIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<OutBase> {
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_catalog/update',
@@ -291,7 +312,7 @@ export class Service {
      * @throws ApiError
      */
     public static refreshPluginCatalogApiPluginCatalogRefreshPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
         requestBody?: PluginCatalogRefreshIn,
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
@@ -317,7 +338,7 @@ export class Service {
      */
     public static getPluginConfigApiPluginConfigGetPost(
         requestBody: PluginConfigGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<PluginConfigGetOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -342,11 +363,80 @@ export class Service {
      */
     public static updatePluginConfigApiPluginConfigUpdatePost(
         requestBody: PluginConfigUpdateIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<PluginConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_config/update',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * List Tool Configs
+     * 只读取标签与身份，未选中的工具无需加载表单。
+     * @param locale
+     * @returns ToolListOut Successful Response
+     * @throws ApiError
+     */
+    public static listToolConfigsApiToolConfigListGet(
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ToolListOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/tool_config/list',
+            query: {
+                'locale': locale,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Tool Config
+     * @param requestBody
+     * @param locale
+     * @returns ToolGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getToolConfigApiToolConfigGetPost(
+        requestBody: ToolGetIn,
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ToolGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tool_config/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Update Tool Config
+     * @param requestBody
+     * @param locale
+     * @returns ConfigUpdateOut Successful Response
+     * @throws ApiError
+     */
+    public static updateToolConfigApiToolConfigUpdatePost(
+        requestBody: ToolUpdateIn,
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
+    ): CancelablePromise<ConfigUpdateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tool_config/update',
             query: {
                 'locale': locale,
             },
@@ -365,7 +455,7 @@ export class Service {
      * @throws ApiError
      */
     public static listPluginsApiPluginListPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<PluginRuntimeListOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -386,7 +476,7 @@ export class Service {
      * @throws ApiError
      */
     public static pluginGameOptionsApiPluginOptionsGamesPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<ComboBoxOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -409,7 +499,7 @@ export class Service {
      */
     public static pluginDeviceOptionsApiPluginOptionsDevicesPost(
         requestBody: PluginGameDevicesIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<ComboBoxOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -433,7 +523,7 @@ export class Service {
      * @throws ApiError
      */
     public static pluginPlanOptionsApiPluginOptionsPlansPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
         requestBody?: PluginPlanOptionsIn,
     ): CancelablePromise<ComboBoxOut> {
         return __request(OpenAPI, {
@@ -459,7 +549,7 @@ export class Service {
      */
     public static getPluginInstallationApiPluginInstallationGetPost(
         requestBody: PluginInstallationGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<PluginInstallationOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -484,7 +574,7 @@ export class Service {
      */
     public static preparePluginInstallationRestartApiPluginInstallationRestartPost(
         requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<PluginInstallationOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -509,7 +599,7 @@ export class Service {
      */
     public static resumeAfterPluginInstallationRestartApiPluginInstallationResumePost(
         requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -525,50 +615,18 @@ export class Service {
         });
     }
     /**
-     * Write Config Trigger
-     * 写入三态命令并立即返回受影响的任务 UUID。
-     * @param requestBody
-     * @returns TriggerWriteOut Successful Response
-     * @throws ApiError
-     */
-    public static writeConfigTriggerApiConfigTriggersWritePost(
-        requestBody: TriggerWriteIn,
-    ): CancelablePromise<TriggerWriteOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/config/triggers/write',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Active Config Triggers
-     * 读取当前占用的配置触发器字段。
-     * @returns ActiveTriggersOut Successful Response
-     * @throws ApiError
-     */
-    public static getActiveConfigTriggersApiConfigTriggersActiveGet(): CancelablePromise<ActiveTriggersOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/config/triggers/active',
-        });
-    }
-    /**
-     * Get Config Trigger Result
+     * Get Background Task
      * 读取任务执行状态和近期终态。
      * @param requestBody
-     * @returns TriggerResultOut Successful Response
+     * @returns BackgroundTaskOut Successful Response
      * @throws ApiError
      */
-    public static getConfigTriggerResultApiConfigTriggersResultPost(
-        requestBody: TriggerResultIn,
-    ): CancelablePromise<TriggerResultOut> {
+    public static getBackgroundTaskApiBackgroundTasksGetPost(
+        requestBody: BackgroundTaskIn,
+    ): CancelablePromise<BackgroundTaskOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/config/triggers/result',
+            url: '/api/background_tasks/get',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -957,39 +1015,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/core/health',
-        });
-    }
-    /**
-     * 获取 MCP 服务状态
-     * @returns McpStatusOut Successful Response
-     * @throws ApiError
-     */
-    public static getMcpStatusApiCoreMcpStatusGet(): CancelablePromise<McpStatusOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/core/mcp/status',
-        });
-    }
-    /**
-     * 通知首页首帧已渲染
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static notifyMcpHomePaintedApiCoreMcpHomePaintedPost(): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/core/mcp/home-painted',
-        });
-    }
-    /**
-     * 重新加载失败的 MCP 服务
-     * @returns McpRetryOut Successful Response
-     * @throws ApiError
-     */
-    public static retryMcpApiCoreMcpRetryPost(): CancelablePromise<McpRetryOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/core/mcp/retry',
         });
     }
     /**
@@ -2247,12 +2272,12 @@ export class Service {
     /**
      * Update Game
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateGameApiGamesUpdatePost(
         requestBody: GameUpdateIn,
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/games/update',
@@ -2266,12 +2291,12 @@ export class Service {
     /**
      * Update Game Device
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateGameDeviceApiGamesDeviceUpdatePost(
         requestBody: GameDeviceUpdateIn,
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/games/device/update',
@@ -2459,12 +2484,12 @@ export class Service {
     /**
      * 更新调度队列配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateQueueApiQueueUpdatePost(
         requestBody: QueueUpdateIn,
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<ConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/queue/update',
@@ -2925,7 +2950,7 @@ export class Service {
      * @throws ApiError
      */
     public static getMessagesApiI18NMessagesGet(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE',
     ): CancelablePromise<I18nMessagesOut> {
         return __request(OpenAPI, {
             method: 'GET',
@@ -2955,28 +2980,6 @@ export class Service {
             errors: {
                 422: `Validation Error`,
             },
-        });
-    }
-    /**
-     * 检查 OBS 回放缓冲
-     * @returns ObsReplayCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static checkObsReplayApiSettingObsCheckPost(): CancelablePromise<ObsReplayCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/obs/check',
-        });
-    }
-    /**
-     * 试存 OBS 回放
-     * @returns ObsReplaySaveOut Successful Response
-     * @throws ApiError
-     */
-    public static saveObsReplayApiSettingObsSavePost(): CancelablePromise<ObsReplaySaveOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/obs/save',
         });
     }
     /**
@@ -3156,52 +3159,6 @@ export class Service {
             errors: {
                 422: `Validation Error`,
             },
-        });
-    }
-    /**
-     * 检测虚拟显示驱动
-     * 三段式检测虚拟显示驱动。
-     *
-     * 前两段验「能不能调用」，第三段真插一块屏再拆掉，验「有没有效果」——只做前两段
-     * 会出现「设置页显示检测通过、无人值守时照样失败」的假信号。第三段会真的改变桌面
-     * 拓扑，所以只挂在用户手动触发的按钮上，不在任务流程里自动跑。
-     * @returns VirtualDisplayCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static checkVirtualDisplayApiSettingVirtualDisplayCheckPost(): CancelablePromise<VirtualDisplayCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/virtual-display/check',
-        });
-    }
-    /**
-     * 立即拆除虚拟显示器
-     * 用户明示要拆：真实显示器回来时的询问弹窗和设置页的「立即拆除」都走这里。
-     *
-     * 任务在不在跑都照办。拆完守卫的巡检照常：桌面上还有真实输出就什么都不做，一块都没有
-     * 的话下一轮会重新挂上——要彻底停用得关开关。
-     * @returns VirtualDisplayDetachOut Successful Response
-     * @throws ApiError
-     */
-    public static detachVirtualDisplayApiSettingVirtualDisplayDetachPost(): CancelablePromise<VirtualDisplayDetachOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/virtual-display/detach',
-        });
-    }
-    /**
-     * 查询虚拟显示驱动状态
-     * 只查驱动装没装、能不能调，不改变桌面拓扑。
-     *
-     * 设置页打开时自动调用，用来决定开关能不能打开。不做缓存也不持久化：一次 0.2ms，
-     * 而存下来的状态只会变陈旧。
-     * @returns VirtualDisplayCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static virtualDisplayStatusApiSettingVirtualDisplayStatusPost(): CancelablePromise<VirtualDisplayCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/virtual-display/status',
         });
     }
     /**

@@ -87,8 +87,14 @@ sequenceDiagram
         E->>R: 结算操作并清理保留的旧环境
         E-->>UI: 完成本批
     else 启动失败
-        E->>R: 停止失败实例，换回旧环境并启动恢复
-        B->>B: 首次读取业务配置前还原同批备份
+        E->>R: 停止失败实例并确认退出
+        R->>R: 核验原环境未命中撤包，换回旧环境并停稳还原同批备份
+        R-->>E: 返回环境和数据恢复结果
+        opt 恢复成功且根据还原后的注册表复查撤包通过
+            E->>R: 启动旧环境
+            R->>B: 使用已还原的数据启动旧后端
+            B-->>E: 返回业务就绪结果
+        end
         E-->>U: 显示恢复结果，恢复失败则进入无后端修复页
     end
 ```
@@ -155,7 +161,7 @@ sequenceDiagram
         I->>N: 安装成功后启动新版
     else 同 SDK 热更
         E->>R: 暂存目标后端源码，读取实际提交和 SDK
-        break SDK 身份或契约变化
+        break SDK 变化
             E-->>U: 提示使用整包升级，继续当前运行
         end
         E->>B: 取得已装插件及依赖要求
@@ -185,15 +191,15 @@ sequenceDiagram
     alt 环境和源码已满足全部要求
         N->>R: 复用已核验的环境
     else 需要换入
-        N->>R: 复核交接候选，必要时重解
+        N->>R: 按本轮完整输入重解，再复核同锁的交接候选
         break 查询未完成或依赖无解
             N-->>U: 重试、明确选择卸载项后重算，或退出
         end
-        opt 新方案或已确认的基线发生变化
+        opt 完整方案尚未确认或锁、基线、数据影响等发生变化
             N-->>U: 预览最终变更和数据影响
             U->>N: 确认最新方案
             break 用户取消
-                N-->>U: 保留原环境，结束本轮准备
+                N-->>U: 保留原环境和修复记录，清理未应用候选
             end
         end
         N->>R: 准备或复核候选及所需源码
@@ -217,6 +223,7 @@ sequenceDiagram
         B-->>N: 业务就绪
         N->>N: 记录成功初始化版本并结算操作
         N->>R: 清理保留的旧环境与源码
+        R-->>N: 返回清理结果，未完成则保留完成记录待重试
         N-->>U: 进入应用
     else 启动失败
         B-->>N: 上报失败阶段
@@ -226,7 +233,7 @@ sequenceDiagram
     end
 ```
 
-整包升级与热更都在本次运行内预检并准备。整包下载或候选准备失败、用户中途取消时，恢复接单，当前应用继续运行。热更以**实际暂存提交**为准。SDK 身份或插件契约变化应提示整包升级。准备失败保留当前运行，只有校验通过才宣布可在下次启动生效。普通退出只需完成业务收尾和刷盘，由 Runtime 确认退出，已有热更记录留待下次启动。
+整包升级与热更都在本次运行内预检并准备。整包下载或候选准备失败、用户中途取消时，恢复接单，当前应用继续运行。热更以**实际暂存提交**为准。SDK 变化应提示整包升级。准备失败保留当前运行，只有校验通过才宣布可在下次启动生效。普通退出只需完成业务收尾和刷盘，由 Runtime 确认退出，已有热更记录留待下次启动。
 
 ## 恢复与业务就绪
 
@@ -234,33 +241,77 @@ sequenceDiagram
 
 缺包旧档须保留原 UID、账号、计划与队列引用，以便重新启用后恢复。
 
+### 业务就绪的失败阶段
+
+必需插件包括 `auto_mas_core`、存量托管与计划表引用类型对应的专项插件（按本版本发行清单的 `minVersion` 带版本下限）、以及 `games.yaml` 中的游戏和 `plugin_tools.yaml` 中的工具所需的插件。工具配置类型按注册表的 `info.config_types.tool` 匹配。正常停用或卸载后，只有注册表登记、没有对应工具配置的插件不计入必需插件。游戏配置类名优先匹配注册表的 `info.config_types.game`，旧档缺少相应登记时才查历史映射。插件停用后仍检查已有引用。旧档迁移只自动补装已知的官方包，不根据注册表下载第三方包。按托管路径推断的 HSR 引擎不接手托管类型，不算必需插件，受管启动缺了只记警告。core 与配置引用的插件须已安装、版本满足、加载并启用；存量配置要的专项低于迁移期版本下限时同样列入缺包清单（`version_mismatch`），不在导入前笼统失败。配置要求的插件如果是发现时自动登记进注册表、还没接手成功的（注册表记录带 `auto_registered`，例如注册表缺了这一条的旧档补包后重启，或上次补到低于下限的旧包失败、换合规包后再启动），没有用户的停用意图，核对前按旧档接手的方式加载并启用；这个标记随注册表持久保存，启用成功或用户在插件中心停用后清除，用户停用过的仍报 `disabled`。旧版本读到这个键时按未知字段忽略。
+
+Python 启动期不读 `solver-input.json`，不按在线批次的求解输入判断业务能否就绪。本批新装、尚未写进配置的插件导入失败时不拦就绪，由插件中心显示 `fault_load`。换入后安装环境的启动端核验（是否需要、由谁核验、交接什么结果）作为后续问题交给 T15（#2450）评估，核验方和交接结果先定清楚再落代码。任一必需插件不满足时，缺包的旧档整体启动失败，不保留占位继续启动，交修复页处理。Python 在配置激活前中止启动：从 v2.2、v2.3、v2.4 启动时配置文件与数据版本保持不变；从 v1.x 启动时聚合 JSON 可能已改写，原件留在 `legacy-json` 备份，数据版本不推进，下次从检查点继续。存量配置读不了时跳过配置来源的核对，损坏在配置激活时按 `config_migration` 暴露。
+
+只有本版本发行清单登记了托管类型的专项和官方映射里的游戏类型会按缺插件报告。第三方插件提供的托管或游戏类型缺插件时，仍在配置激活处失败，归 `config_migration`，没有缺包清单。受管启动（`AUTO_MAS_OPERATION_ID` 或受管 venv）只核对，不在业务进程内安装或补装插件。首次启动的预置插件由 Runtime 批次装进受管 venv，Python 只负责加载并启用已装好的预置插件，缺的按警告跳过。旧档由插件接手时，已装好的必需专项在加载或启用这一步失败，同样按 `load_failed` / `not_enabled` 进缺包清单；普通启动在进程内补装失败（装包出错、装好后要重启才能生效或装后仍未登记）时按 `not_installed` / `version_mismatch` 并入同一份清单，`errorType` 为原异常类型名，不丢掉已核对出的其他插件；新版本已装好、要重启才生效时，摘要末尾保留「新版本已准备好，重启后生效」。
+
+后台初始化失败时，健康响应在 `businessStatus = failed` 和原有 `backgroundError` 之外给出 `businessFailure`，静态能力清单与健康响应的 `capabilities` 声明 `businessReadinessStages: 1`：
+
+| `stage` | 覆盖范围 | `code` |
+| --- | --- | --- |
+| `plugin_load` | 插件环境准备、发现、加载与启用，旧档升级补装，必需插件核对（插件准备里的触发器与下载中心初始化除外） | `BUSINESS_PLUGIN_LOAD_FAILED`；缺必需插件时为 `BUSINESS_REQUIRED_PLUGIN_MISSING` |
+| `config_migration` | 数据版本检查、配置迁移、激活与落盘，以及专项迁移结算 | `BUSINESS_MIGRATION_FAILED` |
+| `business_start` | 触发器与下载中心初始化，配置就绪后的系统设置（开机自启、防休眠等）、历史库、录像清理、主业务定时器等后续步骤 | `BUSINESS_START_FAILED` |
+
+`missingPackages` 的键与 T01 `failureEvidence.missingPackages[]` 对齐，每项含 `packageName`、`pluginId`、`installedVersion`、`reason`（`not_installed`、`version_mismatch`、`load_failed`、`not_enabled`、`disabled`）与 `errorType`（加载或启用失败时的异常类型名，如 `ImportError`；不含异常正文，原文只写入日志）。同一插件被多处要求时只列一项（保留先核对出的那项），最多 16 项。各字段均有长度上限，整个 `businessFailure` 不超过 16 KiB，`backgroundError` 与 `message` 同样截断到 300 字，健康响应整体低于 Runtime 的 64 KiB 上限。Electron 把 `businessFailure` 写入 `active.json` 的 `failureEvidence`（`failedStage = verifying_boot`）归 T15（#2450）。
+
+```json
+{
+  "businessStatus": "failed",
+  "backgroundError": "缺少必需插件：maa_adapter",
+  "businessFailure": {
+    "stage": "plugin_load",
+    "code": "BUSINESS_REQUIRED_PLUGIN_MISSING",
+    "message": "缺少必需插件：maa_adapter",
+    "missingPackages": [
+      {
+        "packageName": "auto-mas-maa-adapter",
+        "pluginId": "maa_adapter",
+        "installedVersion": null,
+        "reason": "not_installed",
+        "errorType": null
+      }
+    ]
+  }
+}
+```
+
+缺包旧档、迁移后撤包、加载失败的复现见 [T11](../testing/t11/README.md)。
+
 | 失败场景 | 恢复边界 |
 | --- | --- |
 | 退出、备份或目录换入中断 | 核对操作阶段、目录实际归属和同批备份。停住业务，从可确认的步骤重试或按下列策略恢复。 |
-| 普通插件批次 | 停止失败实例，成套换回原插件环境。恢复进程在读取业务配置前还原换入前同一批次的三个目录，重新等待业务就绪。 |
-| 热更 | 停止失败实例，恢复旧源码、匹配的插件环境及同批数据。记下失败提交，下次启动跳过该提交。 |
-| 整包升级 | 停止失败实例，保留新版主程序和 SDK。迁移已经写入数据时还原换入前备份，在无后端修复页为新版 SDK 重解或由用户选择卸载。 |
-| 涉及已撤回插件 | 撤包排除同样约束回退。仅恢复仍可用的组合，必要时先恢复数据。没有替代包时阻断启动，允许明确卸载或等待新版本。 |
+| 普通插件批次 | Runtime 停止失败实例并确认退出。确认原环境未命中已知撤包后，成套换回旧插件环境与换入前同一时点的 `config/`、`data/`、`history/` 备份。Electron 收到 `dataRestored=true` 后按还原后的注册表复查撤包，通过后才启动旧后端并重新验证业务就绪。恢复失败或无法确认旧版本可用时进入无后端修复页。 |
+| 热更 | 停止失败实例，恢复旧源码、匹配的插件环境及同批数据。复查撤包，记录并跳过失败提交，恢复成功也提示回退原因。 |
+| 整包升级 | 停止失败实例，保留新版主程序和 SDK。停稳比对三个目录，含插件加载阶段在内的任何写入导致内容变化时还原换入前备份，在无后端修复页为新版 SDK 重解或由用户选择卸载。 |
+| 涉及已撤回插件 | 优先于热更和普通回退。禁止换回已撤回版本，保留现役，仅在三目录内容变化时还原同批数据。部分换入后新旧版本都已撤回时隔离两边，不启动后端，允许重新求解。没有替代包时阻断启动，允许明确卸载或等待新版本。 |
 | 全新安装、未变更包的常规启动，或恢复后仍失败 | 保留失败阶段与诊断，进入无后端修复页，按实际情况提供重试、从有效备份恢复或导出日志。放弃准备或退出修复流程时清理未应用的候选并保留修复记录。 |
 
 ## 操作备份与接管接口
 
-Python 在静态能力清单与健康响应的 `capabilities` 中声明 `operationOnlineBackup: 1` 和 `operationPreConfigRestore: 1`。Electron 使用桌面控制令牌调用 `POST /api/core/change-drain/backup`，传入同一实例的 `instanceId`、`operationId` 和 `ownerId = operation:<operationId>`。成功响应包含 `backup` 与 `sourceDigest`。仅在失败响应明确给出 `detail.canSafelyResume = true` 且后端确认解除封口后，Electron 才恢复当前环境。
+Python 在静态能力清单与健康响应的 `capabilities` 中声明 `operationOnlineBackup: 1`。Electron 使用桌面控制令牌调用 `POST /api/core/change-drain/backup`，传入同一实例的 `instanceId`、`operationId` 和 `ownerId = operation:<operationId>`。成功响应包含 `backup` 与 `sourceDigest`。仅在失败响应明确给出 `detail.canSafelyResume = true` 且后端确认解除封口后，Electron 才恢复当前环境。
 
-Runtime 通过 `operation.handoff.v1` 声明六个子命令。`baseline-digest` 只读输出当前受管环境摘要；其余五个子命令共享 `--app-root`、`--data-root` 和 `--operation-id`，读取 Electron 保存的检查点，通过协议 v1 的单个 `result.details` 返回本次结果。
+Runtime 通过 `operation.handoff.v1` 声明以下子命令。`baseline-digest` 只读输出当前受管环境摘要；其余子命令共享 `--app-root`、`--data-root` 和 `--operation-id`，读取 Electron 保存的检查点，通过协议 v1 的单个 `result.details` 返回本次结果。
 
 | `operation` 子命令 | 编排消费的结果 |
 | --- | --- |
 | `baseline-digest` | 只读核验受管解释器与已安装发行版元数据，返回 `environmentDigest` |
-| `verify-takeover` | 确认旧进程退出。处于 `swapping` 时根据磁盘目录判定候选是否已经生效 |
+| `verify-takeover` | 确认旧进程退出。处于 `swapping` 时核对备份、撤包及目录，返回 `venvState`、`sourceState` 和 `nextStep`（`replan` 或 `resume_swap`） |
 | `backup-quiescent` | 返回复用、停稳重备、新建或首次安装豁免后的同批 `backup` |
 | `swap` | 返回 `nextStage = verifying_boot` 与保留目录。结果丢失时使用同一操作号重入 |
-| `recover` | 返回 `recoveryResult`。旧环境启动消费 `restoreManifest`，热更同时返回 `skippedCommit` |
+| `recover` | 返回 `recoveryResult`。普通批次与热更换回旧环境时必须返回 `dataRestored=true`。热更另返回 `skippedCommit` |
+| `discard-candidate` | 仅清除尚未换入的本次候选，包括 venv、repo、tools |
+| `latest-backup` | 查询最近校验有效的历史操作备份，无可用备份则省略 `backup` |
+| `restore-backup` | 重新核验用户确认的编号、摘要和归档，停稳恢复并返回 `dataRestored` |
 | `settle` | 返回 `cleanupPending`。占用解除后重新执行即可完成清理 |
 
 Python 在线使用 SQLite Backup API 将数据库快照写入 ZIP。为与停稳态逐字节比对，分别在快照前后遍历三目录并读取物理文件（包括 SQLite 侧文件）。两次清单相同时，按 UTF-8 相对路径升序拼接目录行 `path/\n` 和文件行 `path\0hex\n`，其中 `hex` 为文件内容 SHA-256 的小写十六进制。三根和空目录均有目录行。整个清单的 `sha256:<hex>` 写入 ZIP 注释，由归档摘要一并保护。清单发生变化时注释为空，强制停稳重备。停稳重备保留原在线批次的 `completedAt`，并用 `verifiedAtStop = rebacked_up` 标明结果。
 
-`candidate.candidateDigest` 沿用 T07 候选准备和验证计算的摘要。Runtime 换入与接管时复用同一套验证，旧环境身份用 `operation baseline-digest` 只读取得 `baseline.environmentDigest`。它核对受管解释器与已安装发行版的 METADATA 和 RECORD，生成的 Python 字节码不影响摘要。热更还需匹配源码提交与受跟踪文件。候选 venv 根中的 `auto-mas-managed-plugins.marker` 随环境原子换入或回退，Python 以此区分 T07 插件环境与旧 M5 venv。普通或热更回退时，Electron 传入的 `AUTO_MAS_RESTORE_MANIFEST` 为 Runtime 根下的 `runtime-state/operations/active.json` 绝对路径；受管启动用 `AUTO_MAS_DATA_ROOT` 将 Python 的工作目录设置为用户数据根。
+`candidate.candidateDigest` 沿用 T07 候选准备和验证计算的摘要。Runtime 换入与接管时复用同一套验证，旧环境身份用 `operation baseline-digest` 只读取得 `baseline.environmentDigest`。它核对受管解释器与已安装发行版的 METADATA 和 RECORD，生成的 Python 字节码不影响摘要。热更还需匹配源码提交与受跟踪文件。候选 venv 根中的 `auto-mas-managed-plugins.marker` 随环境原子换入或回退，Python 以此区分 T07 插件环境与旧 M5 venv。普通批次与热更由 Runtime 在 Python 重启前还原。后端只读取同编号的操作阶段和环境标记，按原环境选择插件发现范围。受管启动用 `AUTO_MAS_DATA_ROOT` 将 Python 的工作目录设置为用户数据根。
 
 ## 发行验收
 

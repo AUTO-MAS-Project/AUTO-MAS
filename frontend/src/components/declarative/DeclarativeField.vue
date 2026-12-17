@@ -25,16 +25,15 @@ const props = withDefaults(
     inlineAction?: {
       group: string
       hint: DeclarativeHint
-      options: Required<DeclarativeOption>[]
       loading: boolean
-      run: (value: unknown) => void
+      run: () => void
     }
   }>(),
   { error: undefined, retry: undefined, inlineAction: undefined }
 )
 const emit = defineEmits<{
   'update:value': [value: unknown]
-  action: [value: unknown]
+  action: []
   blur: []
   commit: []
 }>()
@@ -48,6 +47,7 @@ function fieldLabel(group: string, hint: DeclarativeHint) {
 }
 const label = computed(() => fieldLabel(props.group, props.hint))
 const tip = computed(() => i18n.value.tip(props.group, props.hint))
+const warning = computed(() => i18n.value.config(`${props.group}.${props.hint.field}.warning`))
 const stepper = computed(() => {
   if (props.tableCell || props.hint.component !== 'number') return undefined
   const path = `${props.group}.${props.hint.field}`
@@ -62,14 +62,13 @@ const stepper = computed(() => {
   }
 })
 const isAction = computed(() =>
-  /* 判断当前控件是否为按钮类动作，以区分触发操作和普通编辑。 */ [
-    'button',
-    'dropdown-button',
-  ].includes(props.hint.component || '')
+  /* 判断当前控件是否为按钮类动作，以区分触发操作和普通编辑。 */ ['button'].includes(
+    props.hint.component || ''
+  )
 )
 const update = (value: unknown) =>
   /* 按控件语义发送动作事件或字段值变更事件，由上层决定执行或保存。 */ isAction.value
-    ? emit('action', value)
+    ? emit('action')
     : emit('update:value', value)
 const pick = async () => {
   // 按路径类型打开文件或目录选择器，将选中路径提交给表单，并展示选择失败原因。
@@ -129,13 +128,13 @@ const pick = async () => {
         :compact="tableCell"
         :component="inlineAction.hint.component"
         :label="fieldLabel(inlineAction.group, inlineAction.hint)"
-        :options="inlineAction.options"
         :loading="inlineAction.loading"
         :disabled="disabled || inlineAction.loading || inlineAction.hint.editable !== true"
         @update:model-value="inlineAction.run"
       />
     </div>
     <p v-if="error" class="field-error" role="alert">{{ error }}</p>
+    <p v-else-if="warning" class="field-error">{{ warning }}</p>
     <a-button v-if="retry" size="small" type="link" :loading="loading" @click="retry">
       {{ t('core.common.retry') }}
     </a-button>

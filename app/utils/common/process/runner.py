@@ -16,7 +16,7 @@ from app.utils import get_logger
 
 from .platform import breakaway_rejected
 from .scope import current_process_scope, current_update_scope, detached_process_context
-from .session import desktop_process_target, restricted_session
+from .session import restricted_session
 
 logger = get_logger("进程管理")
 _PROCESS_CLEANUP_SECONDS = 8
@@ -79,7 +79,9 @@ def run_process_sync(
             scope.cleanup_failed = True
             logger.error(f"同步命令清理未确认（pid {process.pid}），保留资源占用")
             raise ProcessCleanupUnconfirmed("同步命令进程未确认停止") from error
+        scope.release_exited(process)
         raise
+    scope.release_exited(process)
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
@@ -216,6 +218,8 @@ async def stop_process(
         # 默认不等待 EOF，直接关闭命令的全部管道。日志监控仍需读取尾部。
         if close_pipes:
             close_process_pipes(process)
+            if scope is not None:
+                scope.release_exited(process)
 
     # 停进程树在线程里执行；重复停止不能只取消等待，让 pip 等写入者继续运行。
     cleanup = asyncio.create_task(stop_and_wait(), context=detached_process_context())
@@ -539,7 +543,6 @@ class ProcessRunner:
         env: Mapping[str, str] | None = None,
         deadline: float | None = None,
         cleanup: bool = False,
-        retain_desktop_descendants: bool = False,
         on_output: ProcessOutputCallback | None = None,
         stream_tail_chars: int = _DEFAULT_STREAM_TAIL_CHARS,
     ) -> ProcessResult:
@@ -566,45 +569,6 @@ class ProcessRunner:
             if deadline is None
             else loop.time() + max(0, deadline - time.monotonic())
         )
-        desktop = desktop_process_target.get()
-        # 分身断线后仍需从主会话执行带会话范围的进程清理。
-        if desktop is not None and not cleanup:
-            from app.utils.windows.desktop_session.process_runner import (
-                launch_desktop_process,
-            )
-
-            scope = current_process_scope.get()
-            if scope is not None:
-                scope.ensure_can_start()
-            async with asyncio.timeout_at(expires_at):
-                remote = await launch_desktop_process(
-                    desktop,
-                    argv=command,
-                    cwd=cwd
-                    or (Path(program).parent if Path(program).is_file() else None),
-                    capture=True,
-                    merge=if_merge_std,
-                    env=env,
-                    retain=retain_desktop_descendants and scope is not None,
-                )
-                try:
-                    async with asyncio.timeout(timeout):
-                        code, stdout, stderr = await remote.wait_result()
-                    if code == 0 and retain_desktop_descendants and scope is not None:
-                        scope.retain_desktop_process(remote.stop)
-                    else:
-                        await remote.stop()
-                except BaseException:
-                    await remote.stop()
-                    raise
-            decoded_stdout = decode_bytes(stdout)
-            decoded_stderr = decode_bytes(stderr)
-            if on_output is not None:
-                if decoded_stdout:
-                    on_output("stdout", decoded_stdout)
-                if decoded_stderr:
-                    on_output("stderr", decoded_stderr)
-            return ProcessResult(decoded_stdout, decoded_stderr, code)
 
         process = None
         stdout: bytes | None = None
@@ -739,14 +703,10 @@ class ProcessRunner:
 
         return ProcessResult(
             stdout=(
-                decoded_stdout
-                if decoded_stdout is not None
-                else decode_bytes(stdout)
+                decoded_stdout if decoded_stdout is not None else decode_bytes(stdout)
             ),
             stderr=(
-                decoded_stderr
-                if decoded_stderr is not None
-                else decode_bytes(stderr)
+                decoded_stderr if decoded_stderr is not None else decode_bytes(stderr)
             ),
             returncode=(
                 stream_returncode

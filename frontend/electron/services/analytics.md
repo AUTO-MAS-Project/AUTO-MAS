@@ -37,8 +37,6 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `app_close_finished` | 正常退出收尾、取消或强制退出（不含隐藏至托盘） | `close_kind` |
 | `tray_action_requested` | 托盘菜单动作使用情况 | `action_kind` |
 | `stop_all_requested` | 全局紧急停止请求 | `source` |
-| `virtual_display_action_finished` | 虚拟显示器检查、拆除与用户选择 | `action` |
-| `virtual_display_prompt_answered` | 显示器恢复提示的用户选择 | `choice` |
 | `desktop_session_connection_finished` | 桌面分身连接结果 | `reason_kind` |
 | `desktop_session_environment_repair_finished` | 桌面分身环境修复与复查结果 | `outcome` / 耗时桶 |
 
@@ -68,7 +66,6 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `plan_edit_finished` | 简单/复杂视图与轮换计划编辑 | `plan_type`、`view_kind`、`operation_kind` |
 | `adapter_setup_finished` | 专项配置引导与独有操作（如保存、刷新、预览、BAAH 推荐配置生成） | `script_type`、`operation_kind`、`engine_kind` |
 | `plugin_action_finished` | 插件安装、启停、配置保存与市场手动刷新 | `action`、`outcome` / 耗时桶 |
-| `mcp_retry_requested` | MCP 手动重新加载请求受理结果 | `outcome` / 耗时桶 |
 
 ### 3. 模拟器、游戏、社区、通知、更新、设置与工具
 
@@ -77,13 +74,11 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `emulator_discovery_finished` | 模拟器搜索与导入 | `emulator_family`、`action`、`count_bucket` |
 | `emulator_operation_result` | 模拟器启停/显示请求受理结果 | `emulator_family`、`operation` |
 | `emulator_operation_observed_finished` | 前端观察到的模拟器操作结局 | `emulator_family`、`operation` |
-| `emulator_instance_manage_finished` | 实例增删与批量设置 | `emulator_family`、`action`、`scope`、`count_bucket` |
 | `emulator_guard_changed` | 稳定模式与配置守卫变更 | `guard_kind`、`action` |
 | `tool_panel_opened` | 工具页面板的挂载结果 | 无插件名、对象标识或画面 |
 | `game_target_changed` | 游戏目标管理、发现与批量操作 | `adapter`、`action` |
 | `game_operation_result` | 插件设备命令受理结果 | `adapter`、`operation` |
 | `game_operation_observed_finished` | 按唯一操作 ID 确认的设备操作终态 | `adapter`、`operation` |
-| `avd_root_added` | 自定义 AVD 安装导入 | `reason_kind` |
 | `game_sign_requested` | 手动签到触发与被占用拒绝 | `trigger_kind` |
 | `community_account_manage_finished` | 社区签到账号增删与启停 | `action` |
 | `community_login_finished` | 社区凭据获取终态（扫码生成/扫码确认/保存、短信、账密） | `provider`、`stage` |
@@ -118,7 +113,7 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 - **初始化 v2**：从 `v2` 起将取消独立记为 `cancelled`，Runtime 对齐失败记为 `runtime_binary`；确认主连接可用且业务词表就绪才计为成功。自动恢复最多两轮，不计为用户恢复动作；缺失 Runtime 触发的补装按 `flow_kind=update` 记录。
 - **渲染进程恢复**：由主进程 `rendererRecoveryService.ts` 唯一观察，页面加载完成且收到 Vue 挂载就绪 IPC 才记 `success`（30 秒未确认记 `unknown`，退出/关机打断记 `cancelled`）。
 - **任务与逐脚本观察**：整任务 `success` 仅表示执行器正常收尾，不代表每个账号成功；逐脚本 `script_run_finished` 另带 `partial_failure`（`yes` / `no` / `unknown`）。恢复快照不补报样本，仅按成对收到的开始/完成事件计数。
-- **请求受理 vs 执行完成**：安装启动、停止任务、原生配置保存、MCP 重载等无可靠终态信号的接口只记录请求受理（`accepted` / `rejected` / `unknown`），不伪造执行成功。
+- **请求受理 vs 执行完成**：安装启动、停止任务、原生配置保存等无可靠终态信号的接口只记录请求受理（`accepted` / `rejected` / `unknown`），不伪造执行成功。
 - **更新检查与换源**：自动检查每进程最多记一次，不按定时轮询累计；下载中途换源属于同一次下载尝试，不提前结束 `update_download_finished`。
 - **启动硬件统计**：桌面启动时启用每秒一次的只读采样器（最长 10 分钟），并在 `initialization_finished_v2` / `initialization_stage_finished_v2` 附加有限硬件档位字段；关闭遥测后仍仅写入本地 `debug/startup-hardware.log` 供日志包排查。
 

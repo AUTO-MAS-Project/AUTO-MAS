@@ -65,6 +65,10 @@ const FAIL_SETTLE_GRACE_MS = 2_000
 
 /** 诊断只记录命令类型，不把版本、路径或任意参数写入阶段记录。 */
 const DIAGNOSTIC_COMMANDS = new Set([
+  'operation lease',
+  'operation latest-backup',
+  'operation restore-backup',
+  'operation discard-candidate',
   'operation baseline-digest',
   'operation verify-takeover',
   'operation backup-quiescent',
@@ -275,6 +279,7 @@ export interface RuntimeCandidateVerifyOptions extends RuntimeRunOptions {
   operationId: string
   /** 可选：期望的候选摘要（`sha256:...`），与磁盘重算摘要不一致时拒绝通过。 */
   expectedDigest?: string
+  lockOnly?: boolean
 }
 
 /** `backend supervise` 的长驻句柄。 */
@@ -1109,8 +1114,49 @@ export class RuntimeClient extends EventEmitter {
     super()
   }
 
-  baselineDigest(): Promise<RuntimeRunResult> {
-    return this.run(['operation', 'baseline-digest'])
+  /** 租约单独占用标准输入，普通任务取消或结束都不能提前释放它。 */
+  async acquireOperationLock(onLost: () => void) {
+    let resolve!: () => void
+    let reject!: (error: unknown) => void
+    const ready = new Promise<void>((ok, fail) => {
+      resolve = ok
+      reject = fail
+    })
+    const session = new RuntimeSession(
+      this.options,
+      ['operation', 'lease'],
+      {
+        onState: e => {
+          if (e.status === 'running' && e.details?.locked === true) resolve()
+        },
+      },
+      this
+    )
+    let closing = false
+    const ended = session.completion.then(
+      r => {
+        if (!closing) {
+          onLost()
+          reject(new Error(r.result.message || '启动操作锁已释放'))
+        }
+      },
+      error => {
+        if (!closing) {
+          onLost()
+          reject(error)
+        }
+      }
+    )
+    await ready
+    return async () => {
+      closing = true
+      session.child.stdin.end()
+      await ended
+    }
+  }
+
+  baselineDigest(options?: RuntimeRunOptions): Promise<RuntimeRunResult> {
+    return this.run(['operation', 'baseline-digest'], options)
   }
 
   operation(
@@ -1219,6 +1265,7 @@ export class RuntimeClient extends EventEmitter {
   /** 触发 Runtime 只读重验独立候选环境的锁哈希、wheel 完整性、源码提交、平台、SDK 与基线（T07 / `candidate verify`）。 */
   async verifyCandidate(options: RuntimeCandidateVerifyOptions): Promise<RuntimeRunResult> {
     const command = ['candidate', 'verify', '--operation-id', options.operationId]
+    if (options.lockOnly) command.push('--lock-only')
     if (options.expectedDigest) command.push('--expected-digest', options.expectedDigest)
     const run = await this.run(command, options)
     const conflictReport = candidateConflictReport(run.result, options.operationId)

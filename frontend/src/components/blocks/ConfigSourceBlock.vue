@@ -4,10 +4,12 @@ import { useI18n } from 'vue-i18n'
 import { SectionCard } from '@/components/ui'
 import GeneralConfigModeSelector from '@/components/blocks/internal/GeneralConfigModeSelector.vue'
 import ConfigPageActions from '@/components/declarative/ConfigPageActions.vue'
+import '@/components/declarative/declarativeTypography.css'
 import type { ConfigModeOption } from '@/components/blocks/internal/configModeOptions'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
 import { overlayValues, sourceCards } from './internal/configSourceFields'
+import { saveBlockField } from './internal/saveBlockField'
 
 export type ConfigFieldBinding = { group: string; field: string }
 
@@ -127,7 +129,7 @@ async function handleBaseChange(value: boolean | string) {
   if (savingMode.value || disabled.value) return
   savingMode.value = true
   try {
-    await props.panel.saveConfig([{ group: binding.group, field: binding.field, value }], 'commit')
+    await saveBlockField(props.panel, { ...binding, value })
   } finally {
     savingMode.value = false
   }
@@ -140,7 +142,7 @@ async function handleQuickConfigChange(value: boolean) {
   if (savingMode.value || disabled.value) return
   savingMode.value = true
   try {
-    await props.panel.saveConfig([{ group: binding.group, field: binding.field, value }], 'commit')
+    await saveBlockField(props.panel, { ...binding, value })
   } finally {
     savingMode.value = false
   }
@@ -167,6 +169,7 @@ async function handleQuickConfigChange(value: boolean) {
   </template>
   <SectionCard
     v-else-if="!embedded && (modeOptions.length || quickOptions.length)"
+    class="config-info-section"
     variant="plain"
     :title="t('core.edit.configurationSource')"
   >

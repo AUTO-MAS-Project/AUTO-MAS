@@ -44,7 +44,7 @@ AUTHORIZED_OVERRIDE_HOOKS: frozenset[str] = frozenset(
 UNRESOLVED_HOST_PRIVATE_MEMBERS: frozenset[str] = frozenset(
     {
         "_cfg_group_fields",
-        "_adapter_runtime",
+        "_extension_runtime",
         "_degraded_wants",
         "_plugin_cls",
     }

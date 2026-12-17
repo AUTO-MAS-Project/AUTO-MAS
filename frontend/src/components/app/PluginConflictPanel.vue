@@ -6,7 +6,7 @@
       show-icon
       :message="t('bootstrap.pluginConflict.previewReady')"
     />
-    <template v-else>
+    <template v-else-if="report">
       <a-alert type="warning" show-icon :message="title" :description="description" />
       <p class="failure-stage">{{ t('bootstrap.pluginConflict.stage', { stage }) }}</p>
       <p v-if="report.recovery && report.recovery !== 'not_needed'">
@@ -19,6 +19,12 @@
       class="resolved-list"
       :aria-label="t('bootstrap.pluginConflict.resolvedPackages')"
     >
+      <li v-if="currentChanges.sourceCommit">
+        {{ t('bootstrap.pluginConflict.source') }} <code>{{ currentChanges.sourceCommit }}</code>
+      </li>
+      <li v-if="currentChanges.lockSha256">
+        SHA-256 <code>{{ currentChanges.lockSha256 }}</code>
+      </li>
       <li v-for="choice in pendingUninstalls" :key="choice.pluginName">
         <strong>{{ choice.displayName }}</strong>
         <span>
@@ -26,11 +32,35 @@
           {{ t('bootstrap.pluginConflict.affectedCounts', choice.affectedData) }}
         </span>
       </li>
-      <li v-for="item in currentChanges.resolved" :key="item.packageName">
-        <code>{{ item.packageName }}=={{ item.version }}</code>
+      <li v-for="item in pluginChanges" :key="item.packageName">
+        <code
+          ><template v-if="item.installedVersion || item.choice.installedVersion"
+            >{{ item.installedVersion ?? item.choice.installedVersion }} → </template
+          >{{ item.packageName }}=={{ item.version }}</code
+        >
+        <span>{{ t('bootstrap.pluginConflict.affectedCounts', item.choice.affectedData) }}</span>
+      </li>
+      <li v-if="dependencyCount">
+        <details>
+          <summary>
+            {{ t('bootstrap.pluginConflict.dependencyChanges', { count: dependencyCount }) }}
+          </summary>
+          <ul>
+            <li v-for="item in currentChanges.removed" :key="item.packageName">
+              {{ t('bootstrap.pluginConflict.uninstallPreview') }} ·
+              <code>{{ item.packageName }}=={{ item.version }}</code>
+            </li>
+            <li v-for="item in dependencies" :key="item.packageName">
+              <code
+                ><template v-if="item.installedVersion">{{ item.installedVersion }} → </template
+                >{{ item.packageName }}=={{ item.version }}</code
+              >
+            </li>
+          </ul>
+        </details>
       </li>
     </ul>
-    <ul v-else-if="report.conflicts.length" class="conflict-list">
+    <ul v-else-if="report?.conflicts.length" class="conflict-list">
       <li v-for="(row, index) in report.conflicts" :key="index" class="conflict-row">
         <strong>{{ row.displayName || row.pluginName || row.packageName || row.message }}</strong>
         <code v-if="row.packageName && (row.displayName || row.pluginName)">{{
@@ -92,7 +122,7 @@
           @change="selectUninstall(choice.pluginName, ($event.target as HTMLInputElement).checked)"
         />
         <span>
-          <strong>{{ choice.displayName }}</strong>
+          <strong>{{ choice.displayName }}</strong> <code>{{ choice.installedVersion }}</code>
           <small>{{ t('bootstrap.pluginConflict.affectedCounts', choice.affectedData) }}</small>
         </span>
       </label>
@@ -113,6 +143,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { canonicalPackage } from '../../../electron/services/runtime/pluginConflictReport'
 import type {
   ConflictPlugin,
   OnlinePluginPreview,
@@ -121,7 +152,7 @@ import type {
 
 const props = withDefaults(
   defineProps<{
-    report: PluginConflictReport
+    report?: PluginConflictReport
     uninstallChoices?: readonly ConflictPlugin[]
     requestPreview?: (uninstalls: string[]) => void
     busy?: boolean
@@ -129,9 +160,17 @@ const props = withDefaults(
     allowClearedSelection?: boolean
     changes?: Extract<OnlinePluginPreview, { changes: unknown }>['changes']
   }>(),
-  { uninstallChoices: () => [], requestPreview: undefined, busy: false, changes: undefined }
+  {
+    report: undefined,
+    uninstallChoices: () => [],
+    requestPreview: undefined,
+    busy: false,
+    changes: undefined,
+  }
 )
 
+export type UninstallSelection = 'empty' | 'pending' | 'matched'
+const emit = defineEmits<{ 'selection-change': [selection: UninstallSelection] }>()
 const { t, te } = useI18n()
 const selected = ref<string[]>([])
 const selectionEdited = ref(false)
@@ -142,6 +181,11 @@ const currentChanges = computed(() => {
     ? changes
     : undefined
 })
+watch(
+  () => (currentChanges.value ? 'matched' : selected.value.length ? 'pending' : 'empty'),
+  selection => emit('selection-change', selection),
+  { immediate: true }
+)
 const pendingUninstalls = computed(() =>
   props.uninstallChoices.filter(choice =>
     currentChanges.value?.uninstalls.includes(choice.pluginName)
@@ -154,11 +198,14 @@ function selectUninstall(pluginName: string, checked: boolean) {
     : selected.value.filter(name => name !== pluginName)
 }
 watch(
-  () => props.report.operationId,
+  [() => props.report?.operationId, () => props.report?.confirmedUninstalls],
   () => {
-    selected.value = []
+    selected.value = props.uninstallChoices
+      .filter(choice => props.report?.confirmedUninstalls?.includes(choice.pluginName))
+      .map(choice => choice.pluginName)
     selectionEdited.value = false
-  }
+  },
+  { immediate: true }
 )
 watch(
   () => props.uninstallChoices,
@@ -177,13 +224,37 @@ watch(
   { immediate: true }
 )
 
-const title = computed(() => t(`bootstrap.pluginConflict.${props.report.outcome}`))
-const description = computed(() =>
-  props.report.startupOutcome
-    ? t(`bootstrap.pluginConflict.startup.${props.report.startupOutcome}`)
-    : props.report.message || props.report.code
+const choicesByPackage = computed(
+  () => new Map(props.uninstallChoices.map(p => [canonicalPackage(p.packageName), p]))
+)
+const pluginChanges = computed(
+  () =>
+    currentChanges.value?.resolved.flatMap(item => {
+      const choice = choicesByPackage.value.get(canonicalPackage(item.packageName))
+      return choice ? [{ ...item, choice }] : []
+    }) ?? []
+)
+const dependencies = computed(
+  () =>
+    currentChanges.value?.resolved.filter(
+      p => !choicesByPackage.value.has(canonicalPackage(p.packageName))
+    ) ?? []
+)
+const dependencyCount = computed(
+  () => dependencies.value.length + (currentChanges.value?.removed?.length ?? 0)
+)
+const title = computed(() =>
+  t(`bootstrap.pluginConflict.${props.report?.outcome ?? 'previewReady'}`)
+)
+const description = computed(
+  () =>
+    props.report?.message ||
+    (props.report?.startupOutcome
+      ? t(`bootstrap.pluginConflict.startup.${props.report.startupOutcome}`)
+      : props.report?.code)
 )
 const stage = computed(() => {
+  if (!props.report) return ''
   const key = `bootstrap.pluginConflict.stages.${props.report.stage.replace(/[^a-z0-9_]/gi, '_')}`
   return te(key) ? t(key) : props.report.stage
 })
@@ -204,6 +275,9 @@ const stage = computed(() => {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+summary {
+  cursor: pointer;
 }
 .resolved-list {
   margin: 8px 0;

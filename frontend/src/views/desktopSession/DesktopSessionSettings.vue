@@ -1,25 +1,18 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import DesktopSessionPasswordDialog from './components/DesktopSessionPasswordDialog.vue'
-import { finishDesktopLogin, pendingDesktopLogin } from '@/composables/useDesktopSessionLogin'
 import { BlockOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import type { GlobalConfig } from '@/api'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
+import { openConfirm } from '@/composables/useConfirm'
 import { getConfig, saveConfig } from '@/utils/config'
 import type { SettingGroupChangeHandler } from '@/views/setting/settingTypes'
-import { useDesktopSessionTargets, type DesktopSessionLaunchMode } from './useDesktopSessionTargets'
+import { useDesktopSessionTargets } from './useDesktopSessionTargets'
 import type { DesktopSessionRequest } from '../../../electron/services/desktopSessionProtocol'
 
-/**
- * 设置 → 功能里的桌面分身卡片：集中管理在分身里跑的队列和托管。
- * 两份清单存在后端 GlobalConfig.DesktopSession，读写走设置页的保存链路：
- * Targets 是单独启动时进分身的托管，StartOnOpen 是「打开分身并启动任务」一并派发的队列和托管；
- * 托管行用下拉选其一或两者，队列只在 StartOnOpen 里。
- * 分辨率与最小化方式只有 Electron 用，存在 frontend_config。
- */
+// 本次临时启动忽略托管默认和队列项覆盖。
 const props = defineProps<{
   active: boolean
   settings: GlobalConfig
@@ -31,7 +24,8 @@ const text = (key: string) => t(`bootstrap.desktopSession.${key}`)
 
 const supported = ref<boolean>()
 const starting = ref<string | null>(null)
-const mode = ref<DesktopSessionRequest['mode']>('proxy')
+const minimizeToTray = ref(false)
+const savingTrayPreference = ref(false)
 const resolution = ref<DesktopSessionRequest['resolution']>('1080p')
 
 const {
@@ -43,135 +37,78 @@ const {
   launchIds,
   load: loadTargets,
   add: addTarget,
-  setMode,
   remove: removeTarget,
 } = useDesktopSessionTargets({
   settings: () => props.settings,
   save: props.handleSettingGroupChange,
-  onAddRejected: issue => message.warning(text(issue)),
   onLoadFailed: () => message.error(text('loadTasksFailed')),
 })
 
 const addOptions = computed(() =>
-  candidates.value.map(({ target, powerAction }) => {
-    const label = `${t(`core.scheduler.scope.${target.kind}`)} · ${target.name}`
-    return {
-      value: target.value,
-      disabled: powerAction,
-      label: powerAction ? `${label} · ${text('powerAction')}` : label,
-    }
-  })
-)
-
-const launchModeOptions = computed(() =>
-  (['startOnOpen', 'standalone', 'both'] as const).map(value => ({
-    value,
-    label: text(
-      { startOnOpen: 'runStartOnOpen', standalone: 'runStandalone', both: 'runBoth' }[value]
-    ),
+  candidates.value.map(target => ({
+    value: target.value,
+    label: text(target.kind === 'queue' ? 'queueLabel' : 'scriptLabel') + ' · ' + target.name,
   }))
 )
 
 const rows = computed(() =>
   targetRows.value.map(row => ({
     ...row,
-    launchMode: (row.standalone && row.startOnOpen
-      ? 'both'
-      : row.standalone
-        ? 'standalone'
-        : 'startOnOpen') as DesktopSessionLaunchMode,
     kindLabel: row.kind ? text(row.kind === 'queue' ? 'queueLabel' : 'scriptLabel') : undefined,
     // 标签里是短语，不带句末标点（词表里这几句同时用在完整的提示句里）
     issueText: row.issue ? text(row.issue).replace(/[。.]$/, '') : undefined,
   }))
 )
 
-const loginDialog = ref(false)
-const loginError = ref('')
-const pendingOpenIds = ref<string[]>()
-
-function closeLogin() {
-  loginDialog.value = false
-  loginError.value = ''
-  pendingOpenIds.value = undefined
-  finishDesktopLogin('cancelled')
+const desktop = computed(() => props.settings.DesktopSession)
+const policy = computed(() => desktop.value?.IdleClosePolicy ?? 'logoff')
+function saveDesktop(patch: NonNullable<GlobalConfig['DesktopSession']>) {
+  return props.handleSettingGroupChange('DesktopSession', patch)
+}
+const confirmingPolicy = ref(false)
+async function changePolicy(value: unknown) {
+  if (value !== 'keep' && value !== 'disconnect' && value !== 'logoff') return
+  if (value === policy.value || confirmingPolicy.value) return
+  if (policy.value === 'logoff') {
+    confirmingPolicy.value = true
+    try {
+      const confirmed = await openConfirm({
+        tone: 'warning',
+        title: text('idleConfirmTitle'),
+        description: text('idleWarning'),
+        okText: text('idleConfirmContinue'),
+        cancelText: text('cancel'),
+      })
+      if (!confirmed) return
+    } finally {
+      confirmingPolicy.value = false
+    }
+  }
+  void saveDesktop({ IdleClosePolicy: value })
 }
 
-watch(
-  [pendingDesktopLogin, () => props.active, supported],
-  ([waiting, active, available]) => {
-    if (!active) {
-      if (loginDialog.value) closeLogin()
-      return
-    }
-    if (!waiting) return
-    if (available === false) finishDesktopLogin('failed')
-    if (available) loginDialog.value = true
-  },
-  { immediate: true }
-)
-onBeforeUnmount(closeLogin)
-
-async function submitLogin(password: string) {
-  if (starting.value) return
-  const openIds = pendingOpenIds.value
-  starting.value = 'login'
-  loginError.value = ''
+const loggingOut = ref(false)
+async function logout() {
+  if (loggingOut.value) return
+  loggingOut.value = true
   try {
-    const result = await window.electronAPI.desktopSessionConnectForTask?.({
-      password,
-      mode: mode.value,
-      resolution: resolution.value,
-      forTask: openIds === undefined,
-    })
-    if (!loginDialog.value) return
-    if (result !== 'connected') {
-      if (result === 'cancelled') closeLogin()
-      else
-        loginError.value = t(
-          result === 'credentials_rejected'
-            ? 'bootstrap.desktopSession.loginRejected'
-            : result === 'login_state_save_failed'
-              ? 'bootstrap.desktopSession.loginStateSaveFailed'
-              : result === 'preview_unavailable'
-                ? 'bootstrap.desktopSession.errors.preview_unavailable'
-                : 'bootstrap.desktopSession.startFailed'
-        )
-      return
-    }
-    loginDialog.value = false
-    finishDesktopLogin('connected')
-    pendingOpenIds.value = undefined
-    if (openIds?.length) {
-      await window.electronAPI.desktopSessionOpen?.({
-        queueIds: openIds,
-        mode: mode.value,
-        resolution: resolution.value,
-      })
-    }
+    const outcome = await window.electronAPI.desktopSessionLogout?.()
+    if (outcome === 'idle') message.info(text('idle'))
   } catch {
-    if (loginDialog.value) loginError.value = t('bootstrap.desktopSession.startFailed')
-    else message.error(t('bootstrap.desktopSession.openFailed'))
+    message.error(text('closeFailed'))
   } finally {
-    starting.value = null
+    loggingOut.value = false
   }
 }
-
 async function open(queueIds: string[], key: string) {
   const launch = window.electronAPI?.desktopSessionOpen
   if (!launch || supported.value !== true) return
   starting.value = key
   try {
-    const result = await launch({
+    await launch({
       queueIds: [...queueIds],
-      mode: mode.value,
       resolution: resolution.value,
     })
-    if (result === 'setup_required' && props.active) {
-      pendingOpenIds.value = [...queueIds]
-      loginError.value = ''
-      loginDialog.value = true
-    }
   } catch {
     message.error(text('openFailed'))
   } finally {
@@ -179,32 +116,49 @@ async function open(queueIds: string[], key: string) {
   }
 }
 
-function saveConnection(patch: {
-  desktopSessionMode?: DesktopSessionRequest['mode']
-  desktopSessionResolution?: DesktopSessionRequest['resolution']
-}) {
-  // saveConfig 内部已按提交顺序串行落盘；失败时本次打开仍用界面上的值。
-  void saveConfig(patch).catch(() => undefined)
+async function changeMinimizeToTray(value: boolean) {
+  savingTrayPreference.value = true
+  try {
+    await saveConfig({ desktopSessionMinimizeToTray: value })
+    minimizeToTray.value = value
+  } catch {
+    message.error(text('trayPreferenceSaveFailed'))
+  } finally {
+    savingTrayPreference.value = false
+  }
 }
 
-function changeMode(value: unknown) {
-  if (value !== 'proxy' && value !== 'native') return
-  mode.value = value
-  saveConnection({ desktopSessionMode: value })
+const clearingCredentials = ref(false)
+async function clearCredentials() {
+  clearingCredentials.value = true
+  try {
+    const result = await window.electronAPI?.desktopSessionClearCredentials?.()
+    if (!result || result.code) throw new Error()
+    if (result.cleared) message.success(text('credentialsCleared'))
+    else message.info(text('credentialsEmpty'))
+  } catch {
+    message.error(text('clearCredentialsFailed'))
+  } finally {
+    clearingCredentials.value = false
+  }
 }
 
 function changeResolution(value: unknown) {
-  if (value !== '1080p' && value !== 'primary') return
+  if (value !== '1080p' && value !== '1440p' && value !== 'primary') return
   resolution.value = value
-  saveConnection({ desktopSessionResolution: value })
+  void saveConfig({ desktopSessionResolution: value }).catch(() => undefined)
 }
 
 onMounted(async () => {
   void loadTargets()
   try {
     const config = await getConfig()
-    if (config.desktopSessionMode === 'native') mode.value = 'native'
-    if (config.desktopSessionResolution === 'primary') resolution.value = 'primary'
+    minimizeToTray.value = config.desktopSessionMinimizeToTray === true
+    if (
+      config.desktopSessionResolution === 'primary' ||
+      config.desktopSessionResolution === '1440p'
+    )
+      resolution.value = config.desktopSessionResolution
   } catch {
     // 读不到偏好时用默认参数。
   }
@@ -235,22 +189,19 @@ onMounted(async () => {
         :aria-label="text('resolution')"
         :options="[
           { value: '1080p', label: '1920 × 1080' },
+          { value: '1440p', label: '2560 × 1440' },
           { value: 'primary', label: text('primaryResolution') },
         ]"
         @change="changeResolution"
       />
     </SettingRow>
 
-    <SettingRow :label="text('minimizeMode')">
-      <a-select
-        :value="mode"
-        class="row-select"
-        :aria-label="text('minimizeMode')"
-        :options="[
-          { value: 'proxy', label: text('proxy') },
-          { value: 'native', label: text('native') },
-        ]"
-        @change="changeMode"
+    <SettingRow :label="text('minimizeToTray')">
+      <a-switch
+        :checked="minimizeToTray"
+        :aria-label="text('minimizeToTray')"
+        :loading="savingTrayPreference"
+        @change="changeMinimizeToTray"
       />
     </SettingRow>
 
@@ -275,16 +226,6 @@ onMounted(async () => {
           <template #renderItem="{ item }">
             <a-list-item>
               <template #actions>
-                <a-select
-                  v-if="item.kind === 'script'"
-                  size="small"
-                  class="mode-select"
-                  :value="item.launchMode"
-                  :options="launchModeOptions"
-                  :disabled="!item.known || adding"
-                  :aria-label="text('launchMode')"
-                  @change="(value: DesktopSessionLaunchMode) => setMode(item.id, value)"
-                />
                 <a-button
                   type="link"
                   size="small"
@@ -322,8 +263,34 @@ onMounted(async () => {
       </div>
     </SettingRow>
 
+    <SettingRow :label="text('idlePolicy')">
+      <a-select
+        class="row-select"
+        :value="policy"
+        :aria-label="text('idlePolicy')"
+        :options="
+          ['logoff', 'disconnect', 'keep'].map(value => ({ value, label: text('idle_' + value) }))
+        "
+        @change="changePolicy"
+      />
+    </SettingRow>
+    <a-alert v-if="policy !== 'logoff'" type="warning" show-icon :message="text('idleWarning')" />
+
     <template #footer>
       <div class="footer-actions">
+        <a-button
+          :disabled="supported !== true"
+          :loading="clearingCredentials"
+          @click="clearCredentials"
+          >{{ text('clearCredentials') }}</a-button
+        >
+        <a-button
+          danger
+          :disabled="supported !== true || starting !== null || loggingOut"
+          :loading="loggingOut"
+          @click="logout"
+          >{{ text('closeLogoff') }}</a-button
+        >
         <a-button
           :disabled="supported !== true || starting !== null"
           :loading="starting === 'open'"
@@ -341,16 +308,6 @@ onMounted(async () => {
         </a-button>
       </div>
     </template>
-    <DesktopSessionPasswordDialog
-      v-model:open="loginDialog"
-      first-login
-      :submitting="starting === 'login'"
-      @submit="submitLogin"
-      @cancel="closeLogin"
-    >
-      <a-typography-text>{{ t('bootstrap.desktopSession.firstLoginHint') }}</a-typography-text>
-      <a-alert v-if="loginError" type="error" show-icon :message="loginError" />
-    </DesktopSessionPasswordDialog>
   </SectionCard>
 </template>
 
@@ -379,10 +336,6 @@ onMounted(async () => {
 .target-list :deep(.ant-list-item-action) {
   flex: 0 0 auto;
   margin-inline-start: 0;
-}
-
-.mode-select {
-  width: 112px;
 }
 
 .target-main {

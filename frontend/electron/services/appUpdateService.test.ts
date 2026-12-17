@@ -278,6 +278,11 @@ describe('前端应用升级编排', () => {
         conflictPreview: undefined,
       })
       compatible = true
+      // 强停虽然已确认进程消失，仍不能据此启动安装器。
+      stopBackend.mockResolvedValueOnce({ success: false })
+      await expect(service.install(backend)).rejects.toThrow('后端未能停止')
+      expect(native.spawn).not.toHaveBeenCalled()
+      expect(startBackend).not.toHaveBeenCalled()
       native.spawn.mockImplementationOnce(() => {
         const child = new EventEmitter()
         queueMicrotask(() => child.emit('error', new Error('installer denied')))
@@ -290,8 +295,8 @@ describe('前端应用升级编排', () => {
       const installing = service.install(backend).catch(error => error)
       await expect(service.install(backend)).rejects.toThrow('安装已经开始')
       expect(await installing).toBeUndefined()
-      expect(stopBackend).toHaveBeenCalledTimes(2)
-      expect(checks).toBe(4)
+      expect(stopBackend).toHaveBeenCalledTimes(3)
+      expect(checks).toBe(5)
       expect(native.spawn).toHaveBeenCalledTimes(2)
       await expect(service.install(backend)).rejects.toThrow('安装已经开始')
       expect(native.setProxy).toHaveBeenCalledWith({ proxyRules: 'http://127.0.0.1:7890' })

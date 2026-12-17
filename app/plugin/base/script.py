@@ -6,21 +6,29 @@ from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, get_args
 
+from app.execution_session import ExecutionSessionSpec
 from app.models.config.plan import PlanEntry
 from app.models.config.plugin_script import ScriptEntry, UserEntry
 from app.models.schema import DownloadRequest
-from app.models.task import TaskMode
+from app.models.task import TaskMode, TaskScriptItem
 from app.task.user_expander import UserExpander
 
-from .extension import _AdapterPlugin
+from .extension import ExtensionPlugin
 
 if TYPE_CHECKING:
     from app.utils.common.config.restore import ConfigRestorePool
 
 
-DesktopSessionCheckReason = Literal["admin_required", "unsupported_config"]
-type DesktopSessionProbe = Callable[[], DesktopSessionCheckReason | None]
-DesktopSessionReason = Literal[DesktopSessionCheckReason, "plugin_unavailable"]
+ExecutionSessionCheckReason = Literal["unsupported_config"]
+type ExecutionSessionProbe = Callable[[], ExecutionSessionCheckReason | None]
+
+
+@dataclass(frozen=True)
+class ExecutionSessionCheckContext:
+    session: ExecutionSessionSpec
+
+
+ExecutionSessionReason = Literal[ExecutionSessionCheckReason, "plugin_unavailable"]
 FirstAccountMode = Literal["direct", "wizard"]
 
 
@@ -48,57 +56,59 @@ class ScriptTypeDecl:
     # 首页活动展示和活动提醒使用的游戏标识，不声明游戏适配能力。
     activity_game: str | None = None
     supports_mod_avd: bool = False
-    # [兼容旧调用方] MFW 系已发布适配器使用布尔能力检查。
-    desktop_session: Callable[[ScriptEntry], bool] | None = None
     restore_pools: tuple[ConfigRestorePool, ...] = ()
-    # 同步读取托管配置与提权状态，也可返回只读取资源的函数，由详情和预览在工作线程运行。
-    desktop_session_check: (
-        Callable[
-            [ScriptEntry, bool], DesktopSessionCheckReason | DesktopSessionProbe | None
-        ]
-        | None
-    ) = None
     first_account_mode: FirstAccountMode = "direct"
 
     # 仅公共建号入口应用，存量账号继续按配置模型读取。
     new_user_defaults: Callable[[], dict[str, Any]] | None = None
 
-    def desktop_session_reason(
-        self, config: ScriptEntry, elevated: bool, *, defer_io: bool = False
-    ) -> DesktopSessionCheckReason | DesktopSessionProbe | None:
-        """校验能力和返回值，详情和预览可将资源读取推迟到工作线程。"""
-        if TaskMode.AUTO_PROXY not in self.supported_modes:
+    execution_session_check: (
+        Callable[
+            [ScriptEntry, ExecutionSessionCheckContext],
+            ExecutionSessionCheckReason | ExecutionSessionProbe | None,
+        ]
+        | None
+    ) = None
+
+    # 共享安装目录的槽号由掌握完整配置的主进程计算，只下发占用编号。
+    execution_session_used_slots: (
+        Callable[[ScriptEntry, frozenset[str]], set[int]] | None
+    ) = None
+
+    # 非主会话启动前，由持托管锁的主进程完成安装等本机准备；不跨进程传递回调。
+    execution_session_prepare: (
+        Callable[[TaskScriptItem, ScriptEntry], Awaitable[None]] | None
+    ) = None
+
+    async def execution_session_reason(
+        self, config: ScriptEntry, context: ExecutionSessionCheckContext
+    ) -> ExecutionSessionCheckReason | None:
+        if context.session.kind == "main":
+            return None
+        if (
+            self.execution_session_check is None
+            or TaskMode.AUTO_PROXY not in self.supported_modes
+        ):
             return "unsupported_config"
-        if self.desktop_session_check is not None:
-            result = self.desktop_session_check(config, elevated)
-            if callable(result):
+        result = self.execution_session_check(config, context)
+        if callable(result):
+            import asyncio
 
-                def read_reason() -> DesktopSessionCheckReason | None:
-                    return _validate_desktop_session_reason(result())
-
-                return read_reason if defer_io else read_reason()
-            return _validate_desktop_session_reason(result)
-        if self.desktop_session is not None:
-            supported = self.desktop_session(config)
-            if isinstance(supported, bool):
-                return None if supported else "unsupported_config"
-            if isinstance(supported, Coroutine):
-                supported.close()
-            raise ValueError("桌面分身能力检查须同步返回有效值")
-        return "unsupported_config"
+            result = await asyncio.to_thread(result)
+        return _validate_execution_session_reason(result)
 
 
-def _validate_desktop_session_reason(
+def _validate_execution_session_reason(
     result: object,
-) -> DesktopSessionCheckReason | None:
-    if result is None or result in get_args(DesktopSessionCheckReason):
-        return cast(DesktopSessionCheckReason | None, result)
+) -> ExecutionSessionCheckReason | None:
+    if result is None or result in get_args(ExecutionSessionCheckReason):
+        return cast(ExecutionSessionCheckReason | None, result)
     if isinstance(result, Coroutine):
         result.close()
-    raise ValueError("桌面分身能力检查须同步返回有效值")
+    raise ValueError("执行会话能力检查须同步返回有效值")
 
 
-class ScriptAdapterPlugin(_AdapterPlugin):
+class ScriptAdapterPlugin(ExtensionPlugin):
     """启用时把脚本配置类登记进 ScriptConfig；reload 时 reload_type 换类保 uid。"""
 
     script_type_key: ClassVar[str] = ""
@@ -125,10 +135,10 @@ class ScriptAdapterPlugin(_AdapterPlugin):
         self.expander_class = self.decl.expander_class
         self.plan_type = self.decl.plan_type
         self.supported_modes = self.decl.supported_modes
-        if self.decl.desktop_session_check is not None and not callable(
-            self.decl.desktop_session_check
+        if self.decl.execution_session_check is not None and not callable(
+            self.decl.execution_session_check
         ):
-            raise ValueError("desktop_session_check 须为可调用或 None")
+            raise ValueError("execution_session_check 须为可调用或 None")
         self._validate_decl()
 
     def _validate_decl(self) -> None:

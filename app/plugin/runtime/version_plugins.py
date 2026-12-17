@@ -151,7 +151,8 @@ async def query_version_plugins(
             return {"source": url, "reason": "connection_error"}
 
     attempts = []
-    if manifest is not None:
+    # 指定发行源时必须重新确认，显式的纯本地检查仅供构建和校验使用。
+    if manifest is not None and not fallback:
         try:
             outcome = parse(manifest.read_bytes(), "local")
         except FileNotFoundError:

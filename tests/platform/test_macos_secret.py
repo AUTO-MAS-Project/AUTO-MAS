@@ -22,29 +22,32 @@ async def test_keychain_config_export_and_import(tmp_path, monkeypatch):
     source = tmp_path / "source" / "setting.yaml"
     setting = await activate_config(GlobalConfig.build(), source)
     plaintext = "迁移测试凭据🔑"
-    setting.Replay.Password = plaintext
+    setting.Notify.AuthorizationCode = plaintext
     await setting.commit()
     await config_manager.flush()
 
-    ciphertext = config_io.read_dict_file(source)["Replay"]["Password"]
+    ciphertext = config_io.read_dict_file(source)["Notify"]["AuthorizationCode"]
     assert ciphertext.startswith(MACOS_SECRET_PREFIX)
     assert plaintext not in ciphertext
     reloaded = await activate_config(GlobalConfig.build(), source)
-    assert reloaded.Replay.Password == plaintext
+    assert reloaded.Notify.AuthorizationCode == plaintext
 
     target = tmp_path / "target"
     await config_manager.export(target)
     imported_file = target / source.name
-    assert config_io.read_dict_file(imported_file)["Replay"]["Password"] == plaintext
+    assert (
+        config_io.read_dict_file(imported_file)["Notify"]["AuthorizationCode"]
+        == plaintext
+    )
 
     # 模拟新的数据目录启动：导入明文时应使用该目录的钥匙串密钥。
     account = hashlib.sha256(b"auto-mas test import profile").hexdigest()
     monkeypatch.setattr(secret, "_PROFILE_ACCOUNT", account)
     imported = await activate_config(GlobalConfig.build(), imported_file)
-    restored = config_io.read_dict_file(imported_file)["Replay"]["Password"]
+    restored = config_io.read_dict_file(imported_file)["Notify"]["AuthorizationCode"]
     assert restored.startswith(f"{MACOS_SECRET_PREFIX}{account}:")
     assert restored != ciphertext
-    assert imported.Replay.Password == plaintext
+    assert imported.Notify.AuthorizationCode == plaintext
 
 
 @pytest.mark.asyncio
@@ -54,15 +57,15 @@ async def test_copied_windows_secret_stays_encrypted_on_mac(tmp_path):
         bytes.fromhex("01000000d08c9ddf0115d1118c7a00c04fc297eb")
     ).decode()
     path = tmp_path / "setting.yaml"
-    config_io.write_file(path, {"Replay": {"Password": raw}})
+    config_io.write_file(path, {"Notify": {"AuthorizationCode": raw}})
     setting = await activate_config(GlobalConfig.build(), path)
-    assert setting.Replay.Password == ""
-    setting.Replay.Port = 4456
+    assert setting.Notify.AuthorizationCode == ""
+    setting.Notify.SMTPServerAddress = "smtp.example.com"
     await setting.commit()
     await config_manager.flush()
-    saved = config_io.read_dict_file(path)["Replay"]
-    assert saved["Port"] == 4456
-    assert saved["Password"] == "DPAPI:" + raw
+    saved = config_io.read_dict_file(path)["Notify"]
+    assert saved["SMTPServerAddress"] == "smtp.example.com"
+    assert saved["AuthorizationCode"] == "DPAPI:" + raw
     with pytest.raises(PydanticSerializationError, match="来自 Windows"):
         await config_manager.export(tmp_path / "export")
 

@@ -12,7 +12,6 @@ import type { GameGetOut } from '../models/GameGetOut';
 import type { GameIdIn } from '../models/GameIdIn';
 import type { GameSearchOut } from '../models/GameSearchOut';
 import type { GameSettingsOut } from '../models/GameSettingsOut';
-import type { ObsReplaySaveOut } from '../models/ObsReplaySaveOut';
 import type { OutBase } from '../models/OutBase';
 import type { PatternDebugIn } from '../models/PatternDebugIn';
 import type { PatternDebugOut } from '../models/PatternDebugOut';
@@ -28,9 +27,6 @@ import type { ShareAppearanceUploadOut } from '../models/ShareAppearanceUploadOu
 import type { ShareAuthStatusOut } from '../models/ShareAuthStatusOut';
 import type { TaskCreateIn } from '../models/TaskCreateIn';
 import type { TaskCreateOut } from '../models/TaskCreateOut';
-import type { TriggerWriteIn } from '../models/TriggerWriteIn';
-import type { TriggerWriteOut } from '../models/TriggerWriteOut';
-import type { VirtualDisplayDetachOut } from '../models/VirtualDisplayDetachOut';
 import type { WebhookTestIn } from '../models/WebhookTestIn';
 import type { CancelablePromise } from '../core/CancelablePromise';
 import { OpenAPI } from '../core/OpenAPI';
@@ -45,7 +41,7 @@ export class ActionService {
      * @throws ApiError
      */
     public static refreshPluginCatalogApiPluginCatalogRefreshPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
         requestBody?: PluginCatalogRefreshIn,
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
@@ -71,7 +67,7 @@ export class ActionService {
      */
     public static preparePluginInstallationRestartApiPluginInstallationRestartPost(
         requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<PluginInstallationOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -96,7 +92,7 @@ export class ActionService {
      */
     public static resumeAfterPluginInstallationRestartApiPluginInstallationResumePost(
         requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -104,26 +100,6 @@ export class ActionService {
             query: {
                 'locale': locale,
             },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Write Config Trigger
-     * 写入三态命令并立即返回受影响的任务 UUID。
-     * @param requestBody
-     * @returns TriggerWriteOut Successful Response
-     * @throws ApiError
-     */
-    public static writeConfigTriggerApiConfigTriggersWritePost(
-        requestBody: TriggerWriteIn,
-    ): CancelablePromise<TriggerWriteOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/config/triggers/write',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -329,17 +305,6 @@ export class ActionService {
         });
     }
     /**
-     * 试存 OBS 回放
-     * @returns ObsReplaySaveOut Successful Response
-     * @throws ApiError
-     */
-    public static saveObsReplayApiSettingObsSavePost(): CancelablePromise<ObsReplaySaveOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/obs/save',
-        });
-    }
-    /**
      * 测试通知
      * 测试通知
      * @returns OutBase Successful Response
@@ -392,21 +357,6 @@ export class ActionService {
             errors: {
                 422: `Validation Error`,
             },
-        });
-    }
-    /**
-     * 立即拆除虚拟显示器
-     * 用户明示要拆：真实显示器回来时的询问弹窗和设置页的「立即拆除」都走这里。
-     *
-     * 任务在不在跑都照办。拆完守卫的巡检照常：桌面上还有真实输出就什么都不做，一块都没有
-     * 的话下一轮会重新挂上——要彻底停用得关开关。
-     * @returns VirtualDisplayDetachOut Successful Response
-     * @throws ApiError
-     */
-    public static detachVirtualDisplayApiSettingVirtualDisplayDetachPost(): CancelablePromise<VirtualDisplayDetachOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/virtual-display/detach',
         });
     }
     /**

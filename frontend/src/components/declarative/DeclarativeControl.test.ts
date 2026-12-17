@@ -94,15 +94,7 @@ describe('声明式控件的读写契约', () => {
     expect(onCommit).toHaveBeenCalledOnce()
   })
 
-  it('下拉动作保留所选项的值和类型，普通动作提交 true', async () => {
-    const dropdown = await render(
-      { component: 'dropdown-button', options: [{ value: 1 }, { value: '1' }] },
-      'a-dropdown',
-      'a-menu-item'
-    )
-    dropdown.inputs['a-menu-item']![1]!.emit('click')
-    expect(dropdown.update).toHaveBeenCalledWith('1')
-
+  it('普通动作提交 true', async () => {
     const button = await render({ component: 'button' }, 'a-button')
     button.inputs['a-button']![0]!.emit('click')
     expect(button.update).toHaveBeenCalledWith(true)

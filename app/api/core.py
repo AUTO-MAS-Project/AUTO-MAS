@@ -38,24 +38,20 @@ from pydantic import (
 from app.api._local_change import require_local_change_client
 from app.config import config_manager
 from app.core import (
-    MCP,
     ChangeGate,
     Commands,
     Config,
-    Dispatcher,
     MainConnection,
-    MainTimer,
     Notify,
     ShutdownCoordinator,
     Startup,
 )
 from app.core.change_drain import ChangeConflict, ChangePolicy
-from app.core.desktop_session.lifecycle import CONTROL_HEADER, authenticated
 from app.core.lifecycle import ExitReason
+from app.core.local_control_auth import CONTROL_HEADER, authenticated
 from app.core.operation_backup import publish_backup
 from app.core.operation_restore import ULID
-from app.core.ws import protocol
-from app.models.schema import McpStatusData, OutBase
+from app.models.schema import OutBase
 from app.utils import get_logger, is_supervised, should_preserve_backend
 
 router = APIRouter(prefix="/api/core", tags=["核心信息"])
@@ -69,17 +65,37 @@ class WebSocketMetaOut(BaseModel):
     wsPath: str = Field(default="/api/core/ws", description="主 WebSocket 路径")
 
 
-class McpStatusOut(OutBase):
-    data: McpStatusData
-
-
-class McpRetryOut(McpStatusOut):
-    accepted: bool = Field(description="仅表示已受理加载，成功以 data.state=ready 为准")
-
-
 # AUTO-MAS-Runtime 健康检查协议版本：固定返回后端自身支持的版本，不回显监督器注入值，
 # 协议升级后只有如此监督器才能检出版本不兼容。
 HEALTH_PROTOCOL_VERSION = 1
+
+
+class MissingPackageOut(BaseModel):
+    """没能就绪的必需插件，键与 T01 失败证据的 missingPackages 对齐。"""
+
+    packageName: str | None = Field(description="发行包名")
+    pluginId: str | None = Field(description="插件 ID")
+    installedVersion: str | None = Field(description="当前环境里的版本，未安装时为空")
+    reason: Literal[
+        "not_installed", "version_mismatch", "load_failed", "not_enabled", "disabled"
+    ] = Field(description="未就绪原因")
+    errorType: str | None = Field(
+        default=None,
+        description="加载或启用失败时的异常类型名，如 ImportError；不含异常正文，原文只进日志",
+    )
+
+
+class BusinessFailureOut(BaseModel):
+    """业务初始化失败的结算阶段；字段均有长度上限，整体远低于 64 KiB。"""
+
+    stage: Literal["plugin_load", "config_migration", "business_start"] = Field(
+        description="失败阶段：插件加载、配置迁移或业务启动"
+    )
+    code: str = Field(description="错误码，如 BUSINESS_REQUIRED_PLUGIN_MISSING")
+    message: str = Field(description="截断后的失败摘要")
+    missingPackages: list[MissingPackageOut] = Field(
+        default_factory=list, description="没能就绪的必需插件，最多 16 项"
+    )
 
 
 class BackendHealthOut(BaseModel):
@@ -94,6 +110,9 @@ class BackendHealthOut(BaseModel):
         default=None, description="当前插件或配置初始化步骤"
     )
     backgroundError: str | None = Field(default=None, description="后台初始化失败原因")
+    businessFailure: BusinessFailureOut | None = Field(
+        default=None, description="业务初始化失败时的结构化阶段与缺包清单"
+    )
     backgroundWarnings: list[str] = Field(
         default_factory=list,
         description="后台初始化中失败但不影响就绪的可选步骤，每项为「步骤名（异常）」",
@@ -102,7 +121,7 @@ class BackendHealthOut(BaseModel):
         default_factory=lambda: {
             "deferredBusinessStart": 1,
             "operationOnlineBackup": 1,
-            "operationPreConfigRestore": 1,
+            "businessReadinessStages": 1,
         }
     )
     protocol: int = Field(description="后端自身支持的健康检查协议版本")
@@ -147,6 +166,12 @@ async def get_health(request: Request) -> BackendHealthOut:
         businessStatus=status,
         businessMessage=getattr(request.app.state, "business_message", None),
         backgroundError=getattr(request.app.state, "background_error", None),
+        businessFailure=(
+            BusinessFailureOut.model_validate(failure.to_health())
+            if (failure := getattr(request.app.state, "business_failure", None))
+            is not None
+            else None
+        ),
         backgroundWarnings=list(
             getattr(request.app.state, "background_warnings", None) or []
         ),
@@ -162,7 +187,7 @@ async def get_health(request: Request) -> BackendHealthOut:
     "/startup/activate", response_model=BackendHealthOut, include_in_schema=False
 )
 async def activate_startup(request: Request) -> BackendHealthOut:
-    """监督器完成就绪与身份校验后幂等放行；不进入 MCP 工具目录。"""
+    """监督器完成就绪与身份校验后幂等放行。"""
 
     if request.app.state.background_status != "ready":
         raise HTTPException(status_code=409, detail="后端尚未就绪")
@@ -171,31 +196,6 @@ async def activate_startup(request: Request) -> BackendHealthOut:
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return await get_health(request)
-
-
-@router.get("/mcp/status", summary="获取 MCP 服务状态", response_model=McpStatusOut)
-async def get_mcp_status() -> McpStatusOut:
-    return McpStatusOut(data=MCP.status())
-
-
-@router.post("/mcp/home-painted", summary="通知首页首帧已渲染", response_model=OutBase)
-async def notify_mcp_home_painted() -> OutBase:
-    MCP.notify_home_painted()
-    return OutBase()
-
-
-@router.post(
-    "/mcp/retry", summary="重新加载失败的 MCP 服务", response_model=McpRetryOut
-)
-async def retry_mcp() -> McpRetryOut:
-    accepted = MCP.retry()
-    return McpRetryOut(
-        code=200 if accepted else 409,
-        status="success" if accepted else "error",
-        message="" if accepted else "MCP 当前状态不允许重新加载",
-        accepted=accepted,
-        data=MCP.status(),
-    )
 
 
 @router.get(
@@ -215,12 +215,23 @@ async def get_ws_meta() -> WebSocketMetaOut:
 
 # 启动期的系统通知（配置迁移结果之类）等主连接建立后再发，否则没人收。
 MainConnection.on_connect(Notify.flush_startup_notices)
-MainConnection.on_connect(MainTimer.send_pending_desktop_login)
-Dispatcher.register(
-    protocol.ID_MAIN,
-    protocol.DESKTOP_SESSION_LOGIN_FINISHED,
-    MainTimer.finish_desktop_login,
-)
+
+
+async def _resume_session_prompt() -> None:
+    from app.core import Publisher
+    from app.core.ws import protocol
+    from app.execution_session import child_provider
+
+    if child_provider.prompt is None:
+        return
+    await Publisher.send(
+        id=child_provider.kind,
+        type=protocol.EXECUTION_SESSION_PROMPT,
+        data=child_provider.prompt,
+    )
+
+
+MainConnection.on_connect(_resume_session_prompt)
 
 
 @router.websocket("/ws")
