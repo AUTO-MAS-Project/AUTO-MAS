@@ -33,6 +33,7 @@ class _PackageSource:
     package_dir: Path
     import_name: str
     modules: tuple[tuple[str, Path, ast.Module], ...]
+    root_error: str = ""
 
 
 @dataclass(frozen=True)
@@ -154,6 +155,13 @@ def scan_package(
     source = _read_package(package_dir, import_name or package_dir.name)
     if source is None:
         return None
+    if source.root_error:
+        return _empty_contract(
+            source,
+            package_dir,
+            unresolved_export=True,
+            warnings=(source.root_error,),
+        )
     classes = _collect_classes(source)
     bindings = _module_bindings(source)
     if _has_lazy_plugin_export(source, bindings):
@@ -351,8 +359,19 @@ def _read_package(package_dir: Path, import_name: str) -> _PackageSource | None:
     init = package_dir / "__init__.py"
     if not init.is_file():
         return None
-    modules: list[tuple[str, Path, ast.Module]] = []
+    try:
+        root_tree = ast.parse(init.read_bytes(), filename=str(init))
+    except (OSError, SyntaxError, ValueError) as exc:
+        return _PackageSource(
+            package_dir,
+            import_name,
+            (),
+            root_error=f"包根 __init__.py 无法读取或解析：{exc}",
+        )
+    modules: list[tuple[str, Path, ast.Module]] = [(import_name, init, root_tree)]
     for file in sorted(package_dir.rglob("*.py")):
+        if file == init:
+            continue
         relative = file.relative_to(package_dir)
         if any(part in _SKIP_DIRS for part in relative.parts):
             continue

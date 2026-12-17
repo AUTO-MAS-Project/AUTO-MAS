@@ -2164,6 +2164,41 @@ class Real:
         write(generated)
 
 
+def test_unparsable_root_does_not_overwrite_contracts(tmp_path: Path) -> None:
+    project = tmp_path / "broken_root"
+    package = _write_package(
+        project,
+        "broken_root",
+        """
+class RootPlugin:
+    provides_services = {"broken.v1.value": "value"}
+
+    def value(self) -> str:
+        return "x"
+
+PLUGIN = RootPlugin
+""",
+    )
+    result = generate_contracts(project)
+    write(result)
+    pyi_before = (package / "api.pyi").read_text(encoding="utf-8")
+    services_before = (package / "services.json").read_text(encoding="utf-8")
+
+    (package / "__init__.py").write_text("def broken(:\\n", encoding="utf-8")
+
+    provider = scan_package(package)
+    assert provider is not None
+    assert provider.unresolved_export is True
+    assert "无法读取或解析" in provider.warnings[0]
+
+    generated = generate_contracts(project)
+    assert generated.contracts
+    with pytest.raises(ValueError, match="unresolved"):
+        write(generated)
+    assert (package / "api.pyi").read_text(encoding="utf-8") == pyi_before
+    assert (package / "services.json").read_text(encoding="utf-8") == services_before
+
+
 def test_compliance_contract_blocker_affects_exit_code(tmp_path: Path) -> None:
     project = tmp_path / "compliance_unresolved"
     (project / "src" / "compliance_unresolved").mkdir(parents=True)
