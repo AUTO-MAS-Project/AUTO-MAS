@@ -44,6 +44,7 @@ class ProviderContract:
     services: tuple[ServiceContract, ...]
     imports: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    unresolved_export: bool = False
 
     @property
     def aggregate_protocol(self) -> str:

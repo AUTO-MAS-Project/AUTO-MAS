@@ -156,8 +156,15 @@ def scan_package(
         return None
     classes = _collect_classes(source)
     bindings = _module_bindings(source)
-    class_info = _select_plugin_class(source, classes, bindings)
+    declared, class_info = _select_plugin_class(source, classes, bindings)
     if class_info is None:
+        if declared:
+            return _empty_contract(
+                source,
+                package_dir,
+                unresolved_export=True,
+                warnings=("PLUGIN 已声明，但无法解析到对应的插件类",),
+            )
         return (
             _empty_contract(source, package_dir)
             if _has_generated_contract(package_dir)
@@ -266,7 +273,12 @@ def scan_package(
 
 
 def _empty_contract(
-    source: _PackageSource, package_dir: Path, class_info: _ClassInfo | None = None
+    source: _PackageSource,
+    package_dir: Path,
+    class_info: _ClassInfo | None = None,
+    *,
+    unresolved_export: bool = False,
+    warnings: tuple[str, ...] = (),
 ) -> ProviderContract:
     """保留身份信息、服务为空；供检查旧契约残留。"""
     return ProviderContract(
@@ -277,6 +289,8 @@ def _empty_contract(
         class_name=class_info.name if class_info is not None else "",
         class_module=class_info.module if class_info is not None else "",
         services=(),
+        warnings=warnings,
+        unresolved_export=unresolved_export,
     )
 
 
@@ -359,10 +373,13 @@ def _select_plugin_class(
     source: _PackageSource,
     classes: dict[str, _ClassInfo],
     bindings: dict[str, dict[str, _Binding]],
-) -> _ClassInfo | None:
-    exported = _exported_plugin(source, classes, bindings)
+) -> tuple[bool, _ClassInfo | None]:
+    declared, exported = _exported_plugin(source, classes, bindings)
     if exported is not None:
-        return exported
+        return declared, exported
+    if declared:
+        # 显式声明了 PLUGIN 却解析不到类：不能退回按裸名猜一个旁类。
+        return True, None
     # 未导出 PLUGIN 时只认包根（或约定 plugin 模块）里的声明，不能在任意
     # 子包里捡一个带 provides_services 的类当成插件。
     allowed_modules = {source.import_name, f"{source.import_name}.plugin"}
@@ -372,20 +389,33 @@ def _select_plugin_class(
         if _declared_provides(info.node) is not None and info.module in allowed_modules
     ]
     if candidates:
-        return sorted(candidates, key=lambda info: info.node.lineno)[0]
+        return False, sorted(candidates, key=lambda info: info.node.lineno)[0]
     for info in classes.values():
         if info.bases and info.module in allowed_modules:
-            return info
-    return None
+            return False, info
+    return False, None
 
 
 def _binding_class(
-    binding: _Binding, classes: dict[str, _ClassInfo]
+    binding: _Binding,
+    classes: dict[str, _ClassInfo],
+    bindings: dict[str, dict[str, _Binding]],
+    seen: tuple[tuple[str, str], ...] = (),
 ) -> _ClassInfo | None:
-    if binding.kind in {"from", "local"} and binding.attr is not None:
+    """沿模块导出链解析类；子包 ``__init__`` 转出的类要能追到定义模块。"""
+    if binding.kind == "local" and binding.attr is not None:
         return classes.get(f"{binding.module}.{binding.attr}")
-    if binding.kind == "module":
-        return classes.get(binding.module)
+    if binding.kind == "from" and binding.attr is not None:
+        candidate = classes.get(f"{binding.module}.{binding.attr}")
+        if candidate is not None:
+            return candidate
+        key = (binding.module, binding.attr)
+        if key in seen:
+            return None
+        exported = bindings.get(binding.module, {}).get(binding.attr)
+        if exported is None:
+            return None
+        return _binding_class(exported, classes, bindings, (*seen, key))
     return None
 
 
@@ -393,7 +423,8 @@ def _exported_plugin(
     source: _PackageSource,
     classes: dict[str, _ClassInfo],
     bindings: dict[str, dict[str, _Binding]],
-) -> _ClassInfo | None:
+) -> tuple[bool, _ClassInfo | None]:
+    declared = False
     root_bindings = bindings.get(source.import_name, {})
     for module, _, tree in source.modules:
         if module != source.import_name:
@@ -402,18 +433,20 @@ def _exported_plugin(
             if isinstance(stmt, ast.Assign):
                 for target in stmt.targets:
                     if isinstance(target, ast.Name) and target.id == "PLUGIN":
+                        declared = True
                         resolved = _resolve_base(stmt.value, module, classes, bindings)
                         if resolved is not None:
-                            return resolved
+                            return True, resolved
             elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
                 if stmt.target.id == "PLUGIN" and stmt.value is not None:
+                    declared = True
                     resolved = _resolve_base(stmt.value, module, classes, bindings)
                     if resolved is not None:
-                        return resolved
+                        return True, resolved
     bound = root_bindings.get("PLUGIN")
     if bound is not None:
-        return _binding_class(bound, classes)
-    return None
+        return True, _binding_class(bound, classes, bindings)
+    return declared, None
 
 
 def _declared_provides(node: ast.ClassDef) -> dict[str, str] | None:
@@ -489,8 +522,8 @@ def _resolve_base(
     table = bindings.get(module, {})
     if isinstance(node, ast.Name):
         bound = table.get(node.id)
-        if bound is not None and bound.kind == "from" and bound.attr is not None:
-            candidate = classes.get(f"{bound.module}.{bound.attr}")
+        if bound is not None:
+            candidate = _binding_class(bound, classes, bindings)
             if candidate is not None:
                 return candidate
         return classes.get(f"{module}.{node.id}")
@@ -503,6 +536,10 @@ def _resolve_base(
             bound = table.get(node.value.id)
             if bound is not None and bound.kind == "module":
                 candidate = classes.get(f"{bound.module}.{node.attr}")
+                if candidate is not None:
+                    return candidate
+                imported = _Binding("from", bound.module, node.attr)
+                candidate = _binding_class(imported, classes, bindings)
                 if candidate is not None:
                     return candidate
     return None

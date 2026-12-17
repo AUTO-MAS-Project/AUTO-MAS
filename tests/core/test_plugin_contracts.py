@@ -1716,3 +1716,99 @@ class Base(LeftBase):
     # left.Base 与 right.Base 同名；继承链里必须按 (module, name) 防环，
     # 否则 left.Base 的显式空表被当成递归跳过，误捡 ServiceBase 的服务。
     assert scan_package(package) is None
+
+
+def test_subpackage_reexport_resolves_entry_provider(tmp_path: Path) -> None:
+    package = _write_package(
+        tmp_path,
+        "nested_entry",
+        """
+from .sub import Provider
+PLUGIN = Provider
+""",
+    )
+    subpackage = package / "sub"
+    subpackage.mkdir()
+    (subpackage / "__init__.py").write_text(
+        """
+from .impl import Provider
+""",
+        encoding="utf-8",
+    )
+    (subpackage / "impl.py").write_text(
+        """
+class Provider:
+    provides_services = {"nested.v1.hello": "hello"}
+
+    def hello(self, name: str) -> str:
+        return f"hello {name}"
+""",
+        encoding="utf-8",
+    )
+
+    # 子包 __init__ 再转出 Provider，入口解析必须沿模块导出链追到 impl。
+    provider = scan_package(package)
+    assert provider is not None
+    assert provider.class_module == "nested_entry.sub.impl"
+    assert [service.service for service in provider.services] == ["nested.v1.hello"]
+
+
+def test_unresolved_entry_does_not_fall_back_to_helper(tmp_path: Path) -> None:
+    package = _write_package(
+        tmp_path,
+        "broken_entry",
+        """
+from .sub import Missing
+PLUGIN = Missing
+
+
+class Helper:
+    provides_services = {"helper.v1.wrong": "hello"}
+
+    def hello(self, value: str) -> str:
+        return value
+""",
+    )
+    subpackage = package / "sub"
+    subpackage.mkdir()
+    (subpackage / "__init__.py").write_text("", encoding="utf-8")
+
+    # PLUGIN 已声明但解析失败：不能退回按裸名把 Helper 当成插件。
+    provider = scan_package(package)
+    assert provider is not None
+    assert provider.unresolved_export is True
+    assert provider.services == ()
+    assert provider.class_name == ""
+    assert provider.warnings and "PLUGIN" in provider.warnings[0]
+
+
+def test_cli_check_fails_when_entry_export_is_unresolved(tmp_path: Path) -> None:
+    package_dir = _write_package(
+        tmp_path,
+        "broken_entry_cli",
+        """
+from .sub import Missing
+PLUGIN = Missing
+""",
+    )
+    (package_dir.parents[1] / "pyproject.toml").write_text(
+        """
+[project]
+name = "broken-entry-cli"
+keywords = ["auto-mas-plugin", "auto-mas-id:broken_entry_cli"]
+""",
+        encoding="utf-8",
+    )
+    subpackage = package_dir / "sub"
+    subpackage.mkdir()
+    (subpackage / "__init__.py").write_text("", encoding="utf-8")
+    script = Path(__file__).resolve().parents[2] / "scripts" / "plugin_contracts.py"
+    checked = subprocess.run(
+        [sys.executable, str(script), "check", str(tmp_path)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert checked.returncode == 1, checked.stdout + checked.stderr
+    assert "cannot be resolved" in checked.stdout

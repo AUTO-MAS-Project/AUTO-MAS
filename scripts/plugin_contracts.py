@@ -105,6 +105,13 @@ def _cmd_generate(args: argparse.Namespace) -> int:
 def _cmd_check(args: argparse.Namespace) -> int:
     providers = _scan(args.paths)
     result = generate_many(providers)
+    unresolved = [provider for provider in providers if provider.unresolved_export]
+    if unresolved:
+        print("contracts cannot be resolved:")
+        for provider in unresolved:
+            for warning in provider.warnings:
+                print(f"  {provider.package_name}: {warning}")
+        return 1
     stale = check(result)
     if not providers:
         print("no providers with provides_services")
