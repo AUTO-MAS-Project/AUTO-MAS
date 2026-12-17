@@ -11,4 +11,3 @@ export type CommunityActivityQueryIn = {
      */
     accountIds?: (Array<string> | null);
 };
-

@@ -8,4 +8,3 @@ export type GameBindingOption = {
     disabledReason?: (string | null);
     warning?: (string | null);
 };
-

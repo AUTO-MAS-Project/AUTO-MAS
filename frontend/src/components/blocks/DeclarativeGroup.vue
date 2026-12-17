@@ -38,7 +38,7 @@ const scope = computed(() =>
         ? 'settings'
         : props.panel.surface
 )
-
+const userInfoPreset = computed(() => scope.value === 'user' && props.groups.includes('info'))
 function onUpdate(group: string, field: string, value: unknown) {
   if (!pending[group]) pending[group] = {}
   pending[group][field] = value
@@ -54,9 +54,9 @@ async function onCommit(group: string, field: string) {
   await props.panel.saveConfig([{ group, field, value }], 'commit')
 }
 
-function onAction(group: string, hint: DeclarativeHint, value: unknown) {
+function onAction(group: string, hint: DeclarativeHint) {
   if (!hint.field) return
-  void props.panel.runAction(group, hint.field, value)
+  void props.panel.runAction(group, hint.field)
 }
 </script>
 
@@ -64,6 +64,7 @@ function onAction(group: string, hint: DeclarativeHint, value: unknown) {
   <DeclarativeForm
     v-if="selectedGroups.length"
     block-mode
+    :user-info-preset="userInfoPreset"
     :groups="selectedGroups"
     :values="mergedValues"
     :errors="panel.fieldErrors.value"

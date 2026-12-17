@@ -1,31 +1,23 @@
 <template>
-  <!-- 配置会话遮罩层：MAA / SRC / MaaEnd / ok-ww 共用一份，按会话种类取文案 -->
-  <div v-if="configMaskView" class="maa-config-mask">
-    <div class="mask-content">
-      <div class="mask-icon">
-        <SettingOutlined :style="{ fontSize: '48px', color: configMaskView.iconColor }" />
-      </div>
-      <h2 class="mask-title">{{ configMaskView.title }}</h2>
-      <p class="mask-description">
-        <template v-if="configMaskView.description">
-          {{ configMaskView.description }}
-          <br />
-        </template>
-        {{ configMaskView.tip }}
-      </p>
-      <div class="mask-actions">
-        <a-button type="primary" size="large" @click="handleSaveConfigMask">
-          {{ configMaskView.button }}
-        </a-button>
-      </div>
-    </div>
-  </div>
+  <NativeGuiSessionModal
+    :mode="
+      nativeConfig.showViewMask.value ? 'view' : nativeConfig.showConfigMask.value ? 'config' : null
+    "
+    :subtitle="configuringScript?.name"
+    :stopping="nativeConfig.stopping.value"
+    @finish="
+      nativeConfig.currentSessionViewOnly.value
+        ? nativeConfig.stopSession(true)
+        : nativeConfig.saveSession()
+    "
+  />
 
   <!-- 主要内容 -->
-  <div class="scripts-header app-page-header">
-    <div class="header-left">
-      <h1 class="page-title app-page-title">{{ t('core.scripts.title') }}</h1>
+  <PageHeader :title="t('core.scripts.title')">
+    <template #meta>
       <DocLink :url="MAS_DOC_URLS.scripts" />
+    </template>
+    <template #search>
       <a-input
         v-model:value="scriptSearchKeyword"
         allow-clear
@@ -35,8 +27,8 @@
       >
         <template #prefix><SearchOutlined /></template>
       </a-input>
-    </div>
-    <div class="header-actions">
+    </template>
+    <template #actions>
       <a-space wrap>
         <a-button
           size="large"
@@ -63,8 +55,8 @@
           {{ t('core.scripts.create.title') }}
         </a-button>
       </a-space>
-    </div>
-  </div>
+    </template>
+  </PageHeader>
 
   <a-alert
     v-if="scriptListError"
@@ -120,11 +112,7 @@
     @add-user="handleAddUser"
     @edit-user="handleEditUser"
     :delete-user="handleDeleteUser"
-    @start-maa-config="handleStartMAAConfig"
-    @start-src-config="handleStartSRCConfig"
-    @start-maa-end-config="handleStartMaaEndConfig"
-    @start-okww-config="handleStartOkwwConfig"
-    @start-whimbox-config="handleStartWhimboxConfig"
+    @start-config="handleStartConfig"
     @toggle-user-status="handleToggleUserStatus"
     @scripts-reordered="handleScriptsReordered"
   />
@@ -149,22 +137,15 @@
 
 <script setup lang="ts">
 import { TaskMode } from '@/api'
-import { requestScriptConfigStart, stopNativeConfig } from '@/composables/useTaskApi'
 
 import { useI18n } from 'vue-i18n'
-import { buildConfigMaskView, maaEndConfigNotice } from './scripts/configMaskView'
-import type { ConfigMaskKind } from './scripts/configMaskView'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
+import NativeGuiSessionModal from './configEditor/NativeGuiSessionModal.vue'
+import type { ConfigOperation } from '@/composables/scriptConfig'
 import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
 import { message } from 'ant-design-vue'
-import {
-  DownOutlined,
-  PlusOutlined,
-  SearchOutlined,
-  SettingOutlined,
-  UpOutlined,
-} from '@ant-design/icons-vue'
+import { DownOutlined, PlusOutlined, SearchOutlined, UpOutlined } from '@ant-design/icons-vue'
 import ScriptTable from '@/views/scripts/components/ScriptTable.vue'
 import ScriptsEmptyState from '@/views/scripts/components/ScriptsEmptyState.vue'
 import { getApiErrorMessage } from '@/utils/apiError'
@@ -175,16 +156,7 @@ import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
 import { useScriptApi } from '@/composables/useScriptApi'
 import { useScriptList } from '@/views/scripts/useScriptList'
 import { useUserApi } from '@/composables/useUserApi'
-import { useWebSocket } from '@/composables/useWebSocket'
 import { onTaskRuntimeEvent } from '@/composables/useTaskRuntimeState'
-import {
-  WS_TASK_COMPLETED,
-  WS_TASK_CONFIG_DISCARDED,
-  WS_TASK_NOTICE,
-  type WSTaskCompletedData,
-  type WSTaskConfigDiscardedData,
-  type WSTaskNoticeData,
-} from '@/services/websocket/types'
 import {
   TEMPLATE_PAGE_SIZE,
   useTemplateApi,
@@ -193,12 +165,12 @@ import {
 import { useMaaFWEmbeddedApi, type ProjectSourceItem } from '@/composables/useMaaFWEmbeddedApi'
 import { Service } from '@/api/services/Service'
 import DocLink from '@/components/DocLink.vue'
-import { showConfigDiscardWarning } from '@/utils/configSessionDiscard'
+import { PageHeader } from '@/components/ui'
 import { MAS_DOC_URLS } from '@/utils/openExternal'
 import { filterScriptsByKeyword } from '@/views/scripts/scriptSearch'
 import { useScriptCreation } from '@/views/scripts/useScriptCreation'
 
-const { t, te, locale } = useI18n()
+const { t } = useI18n()
 defineOptions({ name: 'ScriptsPage' })
 const logger = window.electronAPI.getLogger('脚本管理')
 
@@ -211,10 +183,9 @@ const {
   getScriptUsers,
   loading: listLoading,
   error: scriptListError,
-} = useScriptList()
+} = useScriptList({ rememberScroll: true })
 const retryingUsers = ref(new Set<string>())
 const { updateUser, deleteUser } = useUserApi()
-const { subscribe, unsubscribe } = useWebSocket()
 const { getShareTemplates, importScriptFromTemplate, error: templateError } = useTemplateApi()
 const { listEmbeddedSources, cloneEmbedded } = useMaaFWEmbeddedApi()
 
@@ -236,54 +207,25 @@ const mfwSources = ref<ProjectSourceItem[]>([])
 const mfwSourcesLoading = ref(false)
 const mfwSourcesError = ref<string | null>(null)
 
-// 配置会话遮罩：同一时刻只会有一个配置会话在前台
-const configMask = ref<{ kind: ConfigMaskKind; script: ScriptListItem } | null>(null)
-const clearConfigMask = () => {
-  configMask.value = null
-}
-const configMaskView = computed(() =>
-  buildConfigMaskView(configMask.value?.kind ?? null, t, te, locale.value)
+const nativeConfig = usePluginNativeGuiSession()
+const configuringScript = ref<ScriptListItem | null>(null)
+const configuringScriptIds = computed(
+  () =>
+    new Set(
+      nativeConfig.taskId.value && configuringScript.value ? [configuringScript.value.id] : []
+    )
 )
-const handleSaveConfigMask = () => {
-  const mask = configMask.value
-  if (!mask) return
-  switch (mask.kind) {
-    case 'MAA':
-      void handleSaveMAAConfig(mask.script)
-      break
-    case 'SRC':
-      void handleSaveSRCConfig(mask.script)
-      break
-    case 'MaaEnd':
-      void handleSaveMaaEndConfig(mask.script)
-      break
-    case 'Okww':
-      void nativeConfig.saveSession()
-      break
-    case 'Whimbox':
-      void handleSaveWhimboxConfig(mask.script)
-      break
-  }
+watch(nativeConfig.taskId, id => {
+  if (!id) configuringScript.value = null
+})
+onBeforeRouteLeave(() => nativeConfig.stopSession(true))
+onUnmounted(() => void nativeConfig.dispose())
+
+async function handleStartConfig(script: ScriptListItem, operation: ConfigOperation) {
+  if (!script.configActions?.includes(operation)) return
+  if (await nativeConfig.startConfig(script.id, 'default', operation))
+    configuringScript.value = script
 }
-
-// 配置会话超时：30 分钟没保存就自动断开
-const CONFIG_SESSION_TIMEOUT_MS = 30 * 60 * 1000
-// 丢弃帧由任务收尾过程发出，与停止响应分属两条链路：停止后等一个回合再判定改动是否生效
-const DISCARD_FRAME_GRACE_MS = 300
-
-// 配置会话的连接记录（键为 scriptId）
-type ConfigSessionConnection = {
-  subscriptionIds: string[]
-  taskId: string
-  timeoutId?: ReturnType<typeof setTimeout>
-  /** 后端下发的丢弃原因（structure/unreadable/not_written），改动未被丢弃为 null */
-  discardedReason: string | null
-  /** 丢弃提示是否已弹过：完成帧与停止响应都会走到会话结束，只提示一次 */
-  discardWarned: boolean
-}
-
-// WebSocket连接管理：scriptId -> ConfigSessionConnection
-const activeConnections = ref<Map<string, ConfigSessionConnection>>(new Map())
 
 // 定时队列等别处发起的任务结束后，用户的代理状态已在后端更新，防抖后重新拉一次列表；
 // removed 是断线期间结束、没收到完成通知的任务
@@ -307,13 +249,6 @@ onMounted(() => {
 onUnmounted(() => {
   disposeTaskRuntimeListener?.()
   clearTimeout(taskCompletedReloadTimer)
-  for (const connection of activeConnections.value.values()) {
-    for (const subscriptionId of connection.subscriptionIds) {
-      unsubscribe(subscriptionId)
-    }
-    if (connection.timeoutId) clearTimeout(connection.timeoutId)
-  }
-  activeConnections.value.clear()
 })
 
 const retryScriptUsers = async (scriptId: string) => {
@@ -432,234 +367,6 @@ const handleDeleteUser = async (user: ScriptListUser) => {
   }
 }
 
-const clearConfigSession = (
-  targetId: string,
-  subscriptionIds: string[] | undefined,
-  clearState: () => void
-) => {
-  if (subscriptionIds) {
-    for (const subscriptionId of subscriptionIds) {
-      unsubscribe(subscriptionId)
-    }
-  }
-  const connection = activeConnections.value.get(targetId)
-  if (connection?.timeoutId) clearTimeout(connection.timeoutId)
-  activeConnections.value.delete(targetId)
-  clearState()
-}
-
-// 结束一次配置会话：释放订阅与遮罩，必要时补一次「改动被丢弃」提示。
-// 返回改动是否生效（false 表示后端已丢弃，调用方不该再提示「已保存」）。
-const finishConfigSession = (
-  targetId: string,
-  connection: ConfigSessionConnection,
-  clearState: () => void
-) => {
-  clearConfigSession(targetId, connection.subscriptionIds, clearState)
-  if (connection.discardedReason && !connection.discardWarned) {
-    connection.discardWarned = true
-    showConfigDiscardWarning(t, connection.discardedReason)
-  }
-  return connection.discardedReason === null
-}
-
-// 会话超时定时器挂在连接记录上，会话结束或页面卸载时一并清掉
-const scheduleConfigSessionTimeout = (
-  targetId: string,
-  clearState: () => void,
-  onTimeout: () => void
-) => {
-  const connection = activeConnections.value.get(targetId)
-  if (!connection) return
-  connection.timeoutId = setTimeout(() => {
-    const current = activeConnections.value.get(targetId)
-    if (!current) return
-    clearConfigSession(targetId, current.subscriptionIds, clearState)
-    onTimeout()
-  }, CONFIG_SESSION_TIMEOUT_MS)
-}
-
-const startConfigSession = async (
-  targetId: string,
-  label: string,
-  setActiveState: () => void,
-  clearState: () => void,
-  onCompleted?: (data: WSTaskCompletedData, discardedReason: string | null) => void
-) => {
-  if (activeConnections.value.has(targetId)) {
-    message.warning(t('core.scripts.toast.targetConfiguring'))
-    return false
-  }
-
-  const response = await requestScriptConfigStart(targetId, false, 'script')
-  if (response.code !== 200 || !response.taskId) {
-    throw new Error(response.message || t('core.scripts.toast.startFailedRaw', { label }))
-  }
-
-  setActiveState()
-  let sessionEnded = false
-  // 连接记录先建好：丢弃帧与完成帧都可能早于停止响应到达，两个回调都要读到同一份记录
-  const connection: ConfigSessionConnection = {
-    subscriptionIds: [],
-    taskId: response.taskId,
-    discardedReason: null,
-    discardWarned: false,
-  }
-  connection.subscriptionIds.push(
-    subscribe({ id: response.taskId, type: WS_TASK_NOTICE }, wsMessage => {
-      const data = wsMessage.data as unknown as WSTaskNoticeData
-      if (data.level === 'error') {
-        message.error(t('core.scripts.toast.configFailed', { label, error: data.message }))
-      }
-    }),
-    subscribe({ id: response.taskId, type: WS_TASK_CONFIG_DISCARDED }, wsMessage => {
-      const data = wsMessage.data as unknown as WSTaskConfigDiscardedData
-      connection.discardedReason = data.reason
-      logger.info(`收到配置会话丢弃通知: reason=${data.reason}`)
-    }),
-    subscribe({ id: response.taskId, type: WS_TASK_COMPLETED }, wsMessage => {
-      sessionEnded = true
-      finishConfigSession(targetId, connection, clearState)
-      onCompleted?.(wsMessage.data as unknown as WSTaskCompletedData, connection.discardedReason)
-    })
-  )
-  if (sessionEnded) {
-    for (const subscriptionId of connection.subscriptionIds) {
-      unsubscribe(subscriptionId)
-    }
-    return false
-  }
-  activeConnections.value.set(targetId, connection)
-  return true
-}
-
-const stopConfigSession = async (targetId: string, label: string, clearState: () => void) => {
-  const connection = activeConnections.value.get(targetId)
-  if (!connection) {
-    message.error(t('core.scripts.toast.noSession'))
-    return false
-  }
-  const response = await stopNativeConfig(connection.taskId, 'save')
-  if (response.code !== 200) {
-    throw new Error(response.message || t('core.scripts.toast.saveFailedRaw', { label }))
-  }
-  // 丢弃帧先于停止响应写出，但到达顺序不保证，等一个回合再判定改动是否生效
-  await new Promise(resolve => setTimeout(resolve, DISCARD_FRAME_GRACE_MS))
-  return finishConfigSession(targetId, connection, clearState)
-}
-
-// 脚本级配置会话（MAA / SRC / Whimbox）：走通用的 start/stop，带 sessionEnded 竞态守卫
-const handleStartScriptConfig = async (script: ScriptListItem, kind: 'MAA' | 'SRC' | 'Whimbox') => {
-  try {
-    const started = await startConfigSession(
-      script.id,
-      kind,
-      () => {
-        configMask.value = { kind, script }
-      },
-      clearConfigMask,
-      (data, discardedReason) => {
-        logger.info(`脚本 ${script.name} 配置任务已结束`)
-        // 改动被丢弃时弹窗已说明去向，再提示「已完成」互相矛盾
-        if (discardedReason) return
-        if (data.outcome === 'success') {
-          message.success(t('core.scripts.toast.configDone', { name: script.name }))
-        }
-      }
-    )
-    if (!started) return
-
-    message.success(t('core.scripts.toast.configStarted', { name: script.name, label: kind }))
-    scheduleConfigSessionTimeout(script.id, clearConfigMask, () =>
-      message.info(t('core.scripts.toast.sessionTimeout', { name: script.name }))
-    )
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`启动${kind}配置失败: ${errorMsg}`)
-    message.error(t('core.scripts.toast.startConfigError', { label: kind, error: errorMsg }))
-  }
-}
-
-const handleSaveScriptConfig = async (script: ScriptListItem, kind: 'MAA' | 'SRC' | 'Whimbox') => {
-  try {
-    const saved = await stopConfigSession(script.id, kind, clearConfigMask)
-    if (saved) message.success(t('core.scripts.toast.configSaved', { name: script.name }))
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`保存${kind}配置失败: ${errorMsg}`)
-    message.error(t('core.scripts.toast.saveConfigError', { label: kind, error: errorMsg }))
-  }
-}
-
-const handleStartMAAConfig = (script: ScriptListItem) => handleStartScriptConfig(script, 'MAA')
-const handleSaveMAAConfig = (script: ScriptListItem) => handleSaveScriptConfig(script, 'MAA')
-const handleStartSRCConfig = (script: ScriptListItem) => handleStartScriptConfig(script, 'SRC')
-const handleSaveSRCConfig = (script: ScriptListItem) => handleSaveScriptConfig(script, 'SRC')
-// 奇想盒：无参数拉起原生 app（下载跑图路线、配置模型/键位等都在那边做，MAS 零写入）
-const handleStartWhimboxConfig = (script: ScriptListItem) =>
-  handleStartScriptConfig(script, 'Whimbox')
-const handleSaveWhimboxConfig = (script: ScriptListItem) =>
-  handleSaveScriptConfig(script, 'Whimbox')
-
-const handleStartMaaEndConfig = async (script: ScriptListItem) => {
-  try {
-    const controllerType = script.controllerType
-    if (controllerType !== 'Win32-Front') {
-      message.warning(maaEndConfigNotice(t, te, locale.value))
-      return
-    }
-
-    const started = await startConfigSession(
-      script.id,
-      'MaaEnd',
-      () => {
-        configMask.value = { kind: 'MaaEnd', script }
-      },
-      clearConfigMask
-    )
-    if (!started) return
-
-    message.success(maaEndConfigNotice(t, te, locale.value, script.name))
-    scheduleConfigSessionTimeout(script.id, clearConfigMask, () =>
-      message.info(t('core.scripts.toast.sessionTimeout', { name: script.name }))
-    )
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`启动 MaaEnd 配置失败: ${errorMsg}`)
-    message.error(t('core.scripts.toast.startConfigError', { label: 'MaaEnd', error: errorMsg }))
-  }
-}
-
-const handleSaveMaaEndConfig = async (script: ScriptListItem) => {
-  try {
-    const saved = await stopConfigSession(script.id, 'MaaEnd', clearConfigMask)
-    if (saved) {
-      message.success(t('core.scripts.toast.configSaved', { name: script.name }))
-    }
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`保存 MaaEnd 配置失败: ${errorMsg}`)
-    message.error(t('core.scripts.toast.saveConfigError', { label: 'MaaEnd', error: errorMsg }))
-  }
-}
-
-const nativeConfig = usePluginNativeGuiSession()
-const configuringScriptIds = computed(() => {
-  const ids = new Set(activeConnections.value.keys())
-  if (configMask.value?.kind === 'Okww') ids.add(configMask.value.script.id)
-  return ids
-})
-watch(nativeConfig.taskId, id => {
-  if (!id && configMask.value?.kind === 'Okww') clearConfigMask()
-})
-onBeforeRouteLeave(() => nativeConfig.stopSession(true))
-onUnmounted(() => void nativeConfig.dispose())
-
-const handleStartOkwwConfig = async (script: ScriptListItem) => {
-  if (await nativeConfig.startSession(script.id, false, 'script'))
-    configMask.value = { kind: 'Okww', script }
-}
-
 const handleToggleUserStatus = async (user: ScriptListUser) => {
   try {
     // 找到该用户对应的脚本
@@ -668,17 +375,18 @@ const handleToggleUserStatus = async (user: ScriptListUser) => {
       message.error(t('core.scripts.toast.scriptNotFound'))
       return
     }
-    const newStatus = !user.Info.Status
+    const newStatus = !user.info.enabled
 
-    // 后端是单字段 set：只发送 Status，避免 Info.Tag 等虚拟字段混入触发后端报错
+    const binding = user.statusBinding
+    if (!binding) return
     const result = await updateUser(script.id, user.id, {
-      Info: { Status: newStatus },
+      [binding.group]: { [binding.field]: newStatus },
     })
 
     if (result) {
       message.success(t('core.scripts.toast.userStatusUpdated'))
       // 更新本地用户状态
-      user.Info.Status = newStatus
+      user.info.enabled = newStatus
     }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
@@ -691,56 +399,6 @@ const handleToggleUserStatus = async (user: ScriptListUser) => {
 <style scoped>
 .script-list-error {
   margin-bottom: 16px;
-}
-
-.maa-config-mask {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 9999;
-}
-
-.mask-content {
-  background: var(--ant-color-bg-elevated);
-  border-radius: 8px;
-  padding: 24px;
-  max-width: 480px;
-  width: 100%;
-  text-align: center;
-  box-shadow:
-    0 6px 16px 0 rgba(0, 0, 0, 0.08),
-    0 3px 6px -4px rgba(0, 0, 0, 0.12),
-    0 9px 28px 8px rgba(0, 0, 0, 0.05);
-  border: 1px solid var(--ant-color-border);
-}
-
-.mask-icon {
-  margin-bottom: 16px;
-}
-
-.mask-title {
-  font-size: 18px;
-  font-weight: 600;
-  margin: 0 0 8px;
-  color: var(--ant-color-text);
-}
-
-.mask-description {
-  font-size: 14px;
-  color: var(--ant-color-text-secondary);
-  margin: 0 0 24px;
-  line-height: 1.5;
-}
-
-.mask-actions {
-  display: flex;
-  justify-content: center;
 }
 
 .link {
@@ -761,42 +419,8 @@ const handleToggleUserStatus = async (user: ScriptListUser) => {
   text-align: center;
 }
 
-.header-left {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  align-items: center;
-  gap: 16px;
-}
-
 .script-search {
-  width: min(360px, 40vw);
-}
-
-.header-actions {
-  flex-shrink: 0;
-}
-
-@media (max-width: 768px) {
-  .scripts-header {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .header-left {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .script-search {
-    width: 100%;
-  }
-}
-
-.page-title {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  width: 100%;
+  max-width: 360px;
 }
 </style>

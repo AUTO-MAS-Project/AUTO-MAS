@@ -20,4 +20,3 @@ export type GeneralConfig_Run = {
      */
     RunTimesLimit?: (number | null);
 };
-

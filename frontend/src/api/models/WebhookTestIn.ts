@@ -17,4 +17,3 @@ export type WebhookTestIn = {
      */
     data: WebhookInput;
 };
-

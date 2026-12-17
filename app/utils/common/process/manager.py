@@ -25,7 +25,7 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import psutil
 
@@ -40,10 +40,7 @@ from app.utils import (
 from .operations import iter_process_info
 from .runner import create_subprocess
 from .scope import current_process_scope
-from .session import desktop_process_target, process_in_scope
-
-if TYPE_CHECKING:
-    from app.utils.windows.desktop_session.process_runner import DesktopProcess
+from .session import process_in_scope
 
 logger = get_logger("进程管理")
 
@@ -62,8 +59,6 @@ _WINDOW_READY_FALLBACK_SECONDS = 60.0
 # 窗口就绪轮询间隔（秒）: 游戏窗口从首次出现到画出客户区通常在数秒内, 0.5 秒
 # 足够跟手, 也不会让进程扫描占满事件循环
 _WINDOW_READY_POLL_SECONDS = 0.5
-
-# 桌面分身里等待窗口就绪时, 在用户上限之外再留给拉起 worker 进程的余量（秒）
 _DESKTOP_READY_GRACE_SECONDS = 30.0
 
 
@@ -112,31 +107,23 @@ def _read_field(proc: psutil.Process, field: str) -> object:
 
 
 def is_process_running(process_name: str, *, exe: str | None = None) -> bool:
-    """在调用者所在桌面查找指定进程的可见窗口。"""
+    """在调用者所在桌面查找指定进程可见的主窗口。"""
 
-    target = ProcessInfo(name=process_name, exe=exe)
-    for proc, info in iter_process_info(["name", "exe"] if exe else ["name"]):
-        with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-            if match_process(proc, target, info=info):
-                # 平台不支持窗口能力时 get_window_handles 返回空列表, 循环不进入
-                for hwnd in get_window_handles(proc.pid):
-                    if window.is_visible(hwnd):
-                        return True
-    return False
+    return _find_main_window(ProcessInfo(name=process_name, exe=exe)) is not None
 
 
 async def has_process_window(process_name: str, *, exe: str | None = None) -> bool:
-    """在任务所在桌面查找指定进程的可见窗口。"""
-    desktop = desktop_process_target.get()
-    if desktop is None:
-        return is_process_running(process_name, exe=exe)
+    """在任务所在桌面查找指定进程可见的主窗口。"""
+    return is_process_running(process_name, exe=exe)
 
-    from app.utils.windows.desktop_session.process_runner import run_desktop_action
 
-    code, _, _ = await run_desktop_action(
-        desktop, "has_process_window", {"name": process_name, "exe": exe}
-    )
-    return code == 0
+def _is_window_visible(hwnd: int) -> bool:
+    """窗口当前是否可见；查询途中窗口已销毁按不可见处理。"""
+
+    try:
+        return bool(window.is_visible(hwnd))
+    except Exception:
+        return False
 
 
 def _is_client_ready(hwnd: int) -> bool:
@@ -146,9 +133,9 @@ def _is_client_ready(hwnd: int) -> bool:
     仍是 0×0, 这时截图拿到空图会把脚本的识别结果带偏。
     """
 
+    if not _is_window_visible(hwnd):
+        return False
     try:
-        if not window.is_visible(hwnd):
-            return False
         size = window.get_client_size(hwnd)
     except Exception:
         # 轮询期间窗口被销毁属预期状态, 按「还没就绪」处理, 下一轮重新取句柄
@@ -156,22 +143,36 @@ def _is_client_ready(hwnd: int) -> bool:
     return size is not None and size[0] > 0 and size[1] > 0
 
 
-def _find_ready_window(target: ProcessInfo) -> int | None:
-    """在调用者所在桌面找第一个已就绪的主窗口句柄。"""
+def _find_main_window(
+    target: ProcessInfo, *, require_client_area: bool = False
+) -> int | None:
+    """在调用者所在桌面查找匹配的可见主窗口句柄。
 
+    ``require_client_area=False`` 只要求主窗口已可见（允许初始化阶段的 0×0
+    客户区），用于判断是否已有主窗口可等待，避免对正在初始化的窗口二次启动；
+    ``require_client_area=True`` 额外要求客户区有面积，用于截图前的就绪等待。
+    """
+
+    predicate = _is_client_ready if require_client_area else _is_window_visible
     if target.pid is not None:
         # MAS 自己拉起的进程: 精确到实例, 也不会被同名的旧实例抢先
         hwnd = get_main_window_handle(target.pid)
-        return hwnd if hwnd is not None and _is_client_ready(hwnd) else None
+        return hwnd if hwnd is not None and predicate(hwnd) else None
 
     for proc, info in iter_process_info(["name"]):
         with suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             if not match_process(proc, target, info=info):
                 continue
             hwnd = get_main_window_handle(proc.pid)
-            if hwnd is not None and _is_client_ready(hwnd):
+            if hwnd is not None and predicate(hwnd):
                 return hwnd
     return None
+
+
+def _find_ready_window(target: ProcessInfo) -> int | None:
+    """在调用者所在桌面找第一个已就绪的主窗口句柄。"""
+
+    return _find_main_window(target, require_client_area=True)
 
 
 def _describe_process(target: ProcessInfo) -> str:
@@ -219,29 +220,6 @@ async def wait_process_window_ready(
 
     # 桌面分身里游戏在子会话中, 主会话的进程扫描看不到它; 整体交给分身的 worker
     # 一次性等完, 避免每轮轮询都拉起一个进程
-    desktop = desktop_process_target.get()
-    if desktop is not None:
-        from app.utils.windows.desktop_session.process_runner import run_desktop_action
-
-        try:
-            async with asyncio.timeout(timeout + _DESKTOP_READY_GRACE_SECONDS):
-                code, _, _ = await run_desktop_action(
-                    desktop,
-                    "wait_process_window_ready",
-                    {
-                        "pid": target.pid,
-                        "name": target.name,
-                        "exe": target.exe,
-                        "timeout": timeout,
-                    },
-                )
-        except TimeoutError:
-            code = 1
-        if code == 0:
-            return True
-        raise RuntimeError(
-            f"游戏窗口在 {timeout:g} 秒内未就绪（{_describe_process(target)}）"
-        )
 
     deadline = time.monotonic() + timeout
     while True:
@@ -308,7 +286,6 @@ class ProcessManager:
         super().__init__()
 
         self.process: asyncio.subprocess.Process | None = None
-        self._desktop_process: DesktopProcess | None = None
         self.target_process: psutil.Process | None = None
         self.window_title = window_title
         self.window_class_name = window_class_name
@@ -327,8 +304,6 @@ class ProcessManager:
             return self.target_process.pid
         if self.process is not None:
             return self.process.pid
-        if self._desktop_process is not None:
-            return self._desktop_process.pid
         return None
 
     @property
@@ -342,13 +317,9 @@ class ProcessManager:
         return None
 
     @property
-    def desktop_process(self) -> "DesktopProcess | None":
-        return self._desktop_process
-
-    @property
-    def launched_process(self) -> "asyncio.subprocess.Process | DesktopProcess | None":
-        """由本管理器启动的进程句柄，含桌面分身代理。"""
-        return self._desktop_process or self.process
+    def launched_process(self) -> "asyncio.subprocess.Process | None":
+        """由本管理器启动的进程句柄。"""
+        return self.process
 
     @property
     def main_hwnd(self) -> int | None:
@@ -373,8 +344,6 @@ class ProcessManager:
         elevated: bool = False,
         breakaway: bool = False,
         owned: bool = True,
-        retain_desktop_descendants: bool = False,
-        desktop_root_only: bool = False,
         env: dict[str, str] | None = None,
     ) -> None:
         """
@@ -392,8 +361,6 @@ class ProcessManager:
             elevated (bool): 若为 True 且在 Windows 上, 以管理员权限启动进程（触发 UAC），此时不直接持有子进程句柄，依赖 target_process 追踪。
             breakaway (bool): 若为 True 且在 Windows 上, 让子进程脱离监督器的 Job Object（CREATE_BREAKAWAY_FROM_JOB）。只给游戏/模拟器这类不该随后端退出的进程用, 脚本本体、MAA、agent 等保持默认 False。
             owned (bool): 是否加入任务清理；游戏由调用方按关闭选项收尾时传 False，进程管理器仍保留跟踪及显式关闭能力。
-            retain_desktop_descendants (bool): 在分身内保留启动器派生进程，直到管理器收尾。
-            desktop_root_only (bool): 分身执行器收尾只停止主进程，派生进程可以继续运行。
             env (dict[str, str] | None): 子进程环境变量, 默认 None 表示继承当前进程; 传入时会整体替换, 需要保留现有环境的调用点自行并上 os.environ。elevated 走 ShellExecute, 该分支不支持指定环境。
         """
 
@@ -410,71 +377,6 @@ class ProcessManager:
             raise ValueError("目标进程信息不完整")
 
         await self.clear()
-
-        desktop = desktop_process_target.get()
-        if desktop is not None:
-            # 分身执行器继承宿主权限，生产包已在入口提权。
-            if (
-                stdin not in (asyncio.subprocess.DEVNULL, asyncio.subprocess.PIPE)
-                or stdout not in (asyncio.subprocess.DEVNULL, asyncio.subprocess.PIPE)
-                or stderr
-                not in (
-                    asyncio.subprocess.DEVNULL,
-                    asyncio.subprocess.PIPE,
-                    asyncio.subprocess.STDOUT,
-                )
-            ):
-                raise ValueError("桌面分身暂不支持此进程启动方式")
-            from app.utils.windows.desktop_session.process_runner import (
-                launch_desktop_process,
-            )
-
-            scope = current_process_scope.get()
-            if scope is not None:
-                scope.ensure_can_start()
-            started = time.time()
-            self._desktop_process = await launch_desktop_process(
-                desktop,
-                argv=[str(program), *args],
-                cwd=cwd or (Path(program).parent if Path(program).is_file() else None),
-                owned=owned and not desktop_root_only,
-                retain=(
-                    retain_desktop_descendants
-                    or breakaway
-                    or target_process is not None
-                ),
-                drain=null_stream_to_pipe,
-                env=env,
-                stream_limit=(
-                    2**16
-                    if asyncio.subprocess.PIPE in (stdin, stdout, stderr)
-                    else None
-                ),
-                merge=stderr == asyncio.subprocess.STDOUT,
-                interactive=stdin == asyncio.subprocess.PIPE,
-                stream_stdout=stdout == asyncio.subprocess.PIPE,
-                stream_stderr=stderr == asyncio.subprocess.PIPE,
-                stop_root_only=desktop_root_only,
-            )
-            if scope is not None and scope.closed:
-                await self._desktop_process.stop()
-                raise asyncio.CancelledError
-            if scope is not None and owned:
-                if retain_desktop_descendants and not desktop_root_only:
-                    scope.retain_desktop_process(self._desktop_process.stop)
-                else:
-                    scope.add_check(
-                        "停止桌面分身进程", self._desktop_process.stop, timeout=12
-                    )
-            if target_process is not None:
-                try:
-                    await self.search_process(
-                        target_process, min_create_time=started, owned=owned
-                    )
-                except BaseException:
-                    await self.clear()
-                    raise
-            return
 
         if elevated and process_platform.platform_process.supports_elevation:
             # 以管理员权限启动进程（触发 UAC），ShellExecute 不返回子进程句柄，
@@ -640,8 +542,6 @@ class ProcessManager:
             return False
         if self.process is not None:
             return self.process.returncode is None
-        if self._desktop_process is not None:
-            return self._desktop_process.running
         return False
 
     async def _reseek_target(self) -> bool:
@@ -704,24 +604,10 @@ class ProcessManager:
                     with suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(self.process.wait(), timeout=3)
 
-        if self._desktop_process is not None:
-            await self._desktop_process.stop()
         await self.clear()
 
-    async def clear(self, *, keep_desktop_descendants: bool = False) -> None:
+    async def clear(self) -> None:
         """清空跟踪的进程信息"""
-
-        if self._desktop_process is not None:
-            keep = (
-                keep_desktop_descendants
-                and self._desktop_process.returncode == 0
-                and current_process_scope.get() is not None
-            )
-            if not self._desktop_process.owned:
-                await self._desktop_process.release()
-            elif not keep:
-                await self._desktop_process.stop()
-            self._desktop_process = None
 
         # 清理残留的排水任务, 避免泄漏
         if self._drain_tasks:
@@ -732,6 +618,9 @@ class ProcessManager:
                 await asyncio.gather(*self._drain_tasks, return_exceptions=True)
             self._drain_tasks = []
 
+        scope = current_process_scope.get()
+        if scope is not None and self.process is not None:
+            scope.release_exited(self.process)
         self.process = None
         self.target_process = None
         self._target_info = None
@@ -760,8 +649,6 @@ class ProcessManager:
             bool: 操作是否成功
         """
 
-        if desktop_process_target.get() is not None:
-            return await self._operate_desktop_window("show_process_window")
         hwnd = self.main_hwnd
         if hwnd is None:
             return False
@@ -777,8 +664,6 @@ class ProcessManager:
         Returns:
             bool: 操作是否成功
         """
-        if desktop_process_target.get() is not None:
-            return await self._operate_desktop_window("hide_process_window")
         hwnd = self.main_hwnd
         if hwnd is None:
             return False
@@ -795,8 +680,6 @@ class ProcessManager:
             bool: 操作是否成功
         """
 
-        if desktop_process_target.get() is not None:
-            return await self._operate_desktop_window("minimize_process_window")
         hwnd = self.main_hwnd
         if hwnd is None:
             return False
@@ -813,8 +696,6 @@ class ProcessManager:
             bool: 操作是否成功
         """
 
-        if desktop_process_target.get() is not None:
-            return await self._operate_desktop_window("activate_process_window")
         hwnd = self.main_hwnd
         if hwnd is None:
             return False
@@ -824,38 +705,6 @@ class ProcessManager:
         except Exception:
             return False
 
-    async def _operate_desktop_window(self, action: str) -> bool:
-        desktop = desktop_process_target.get()
-        pid = self.main_pid
-        if desktop is None or pid is None:
-            return False
-        try:
-            if self.target_process is not None:
-                created = self.target_process.create_time()
-            elif self._desktop_process is not None:
-                created = self._desktop_process.create_time
-            else:
-                return False
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            return False
-        if created is None:
-            return False
-
-        from app.utils.windows.desktop_session.process_runner import run_desktop_action
-
-        code, _, _ = await run_desktop_action(
-            desktop,
-            action,
-            {
-                "pid": str(pid),
-                "createTime": created,
-                "title": self.window_title,
-                "class": self.window_class_name,
-            },
-            worker_module="app.utils.windows.desktop_session.process_worker",
-        )
-        return code == 0
-
     async def close(self) -> None:
         """请被管理进程自行退出，等它走完退出时的配置保存
 
@@ -864,11 +713,8 @@ class ProcessManager:
         """
 
         while await self.is_running():
-            if desktop_process_target.get() is not None:
-                accepted = await self._operate_desktop_window("close_process_window")
-            else:
-                hwnd = self.main_hwnd
-                accepted = hwnd is not None and window.close_window(hwnd)
+            hwnd = self.main_hwnd
+            accepted = hwnd is not None and window.close_window(hwnd)
             if not accepted:
                 return
             await asyncio.sleep(0.2)

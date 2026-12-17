@@ -6,4 +6,3 @@ export type NodeAttribute = {
     key: string;
     value: (boolean | number | string | null);
 };
-

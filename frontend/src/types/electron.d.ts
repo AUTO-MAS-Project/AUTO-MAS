@@ -10,7 +10,7 @@ import type {
   DesktopSessionRequest,
   DesktopSessionStartRequest,
   DesktopSessionConnectResult,
-  DesktopSessionFirstLogin,
+  DesktopSessionControlMode,
   DesktopSessionRepair,
   DesktopSessionSnapshot,
   DesktopSessionStartResult,
@@ -169,6 +169,9 @@ export interface RuntimeDoctorCheck {
  * 绝不解析 `error` 里的中文文案。
  */
 export interface RuntimeFailureFields {
+  runtimeFailure?: {
+    conflictReport?: import('../../electron/services/runtime/pluginConflictReport').PluginConflictReport
+  }
   /** Runtime 第 0 步失败的实际来源；界面仍沿用 failedStage。 */
   failureOrigin?: 'runtime_binary'
   /** Runtime 结果码，如 `MIRROR_EXHAUSTED` / `INTERNAL_ERROR`。 */
@@ -231,6 +234,26 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     input: import('../../electron/services/appUpdateTypes').AppUpdateSettings
   ): Promise<import('../../electron/services/appUpdateTypes').AppUpdateCheck>
   appUpdateStatus(): Promise<import('../../electron/services/appUpdateTypes').AppUpdateSnapshot>
+  appUpdateCancelPreview(operationId: string): Promise<void>
+  appUpdateRecalculate(
+    operationId: string,
+    uninstalls?: readonly string[]
+  ): Promise<import('../../electron/services/appUpdateTypes').AppUpdateSnapshot>
+  pluginPreviewOpen(
+    target: import('../../electron/services/runtime/pluginConflictReport').PluginPreviewTarget
+  ): Promise<import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview>
+  pluginPreviewSolve(
+    operationId: string,
+    uninstalls?: readonly string[]
+  ): Promise<import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview>
+  pluginPreviewCancel(): Promise<void>
+  pluginStartupPreview(
+    operationId?: string,
+    uninstalls?: readonly string[]
+  ): Promise<
+    import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview | undefined
+  >
+  pluginStartupPreviewCancel(): Promise<void>
   appUpdateStart(
     version: string,
     input: import('../../electron/services/appUpdateTypes').AppUpdateSettings,
@@ -498,12 +521,12 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
 
   // API 端点获取
   getApiEndpoint: (key: ElectronApiEndpointKey) => Promise<string>
+  localRdp?: import('../../electron/services/localRdpProtocol').LocalRdpInvoke
   desktopSessionSupported?: () => Promise<boolean>
   desktopReadRdpStatus?: () => Promise<DesktopRdpStatus>
-  desktopSessionOpen?: (input: DesktopSessionRequest) => Promise<void | 'setup_required'>
-  desktopSessionConnectForTask?: (
-    login?: DesktopSessionFirstLogin
-  ) => Promise<DesktopSessionConnectResult>
+  desktopSessionOpen?: (input: DesktopSessionRequest) => Promise<void>
+  desktopSessionLogout?: () => Promise<string>
+  desktopSessionConnectForTask?: () => Promise<DesktopSessionConnectResult>
   desktopSessionCancelTaskConnect?: (id: number) => Promise<void>
   desktopSessionCheck?: () => Promise<DesktopSessionSnapshot | null>
   desktopSessionGetPrompt?: () => Promise<DesktopSessionPrompt | null>
@@ -513,8 +536,12 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   desktopSessionExportLogs?: () => Promise<boolean>
   desktopSessionPending?: () => Promise<DesktopSessionPendingRequest | null>
   desktopSessionStart?: (request: DesktopSessionStartRequest) => Promise<DesktopSessionStartResult>
+  desktopSessionSetControlMode?: (
+    mode: DesktopSessionControlMode
+  ) => Promise<{ code?: string; controlMode?: DesktopSessionControlMode | null }>
   desktopSessionBounds?: (bounds: { x: number; y: number; width: number; height: number }) => void
-  desktopSessionWindow?: (action: 'show' | 'hide') => void
+  desktopSessionShowPreview?: () => void
+  desktopSessionClearCredentials?: () => Promise<{ cleared?: boolean; code?: string }>
   authorizeLocalTool?: (
     base: string,
     plugin: string,
@@ -556,10 +583,14 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
       status?: 'started' | 'running' | 'completed' | 'failed'
     }>
   } | null>
+  respondStartupPlan: (id: string, accepted: boolean) => Promise<void>
   cancelDesktopStartup: () => Promise<void>
 
   // 后端服务管理
-  backendStart: (retry?: boolean) => Promise<InstallStageResult>
+  backendStart: (
+    retry?: boolean,
+    repair?: import('../../electron/services/runtime/pluginConflictReport').StartupRetry
+  ) => Promise<InstallStageResult>
   backendRestart: (reason?: 'manual' | 'recovery' | 'update') => Promise<InstallStageResult>
   backendStatus: () => Promise<BackendStatus>
   checkRuntimeBackendUpdate: () => Promise<{

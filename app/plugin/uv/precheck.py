@@ -24,13 +24,13 @@ from packaging.version import InvalidVersion, Version
 
 from app.plugin.requirements import without_yanked_pin_exemption
 from app.utils import ProcessRunner, get_logger
+from app.utils.common.environment import is_development_environment
 from app.utils.common.tools import to_pep440
 
 from ..errors import PluginError, PluginPrecheckError, VersionConflict
 from ..types import (
     CORE_DISTRIBUTION_NAME,
     CORE_PLUGIN_NAME,
-    LOCAL_LIBRARY_TAG,
     PluginCodeDrift,
 )
 from .ops import candidates, ensure, mark_ok
@@ -539,7 +539,6 @@ async def resolve_environment(
     python_version: str | None = None,
     partial: bool = False,
     retry_note: str | None = None,
-    only_binary: bool | None = None,
 ) -> CoreCompat:
     """联合求解后仅安装插件侧发行包，固定并排除主程序已有依赖与自带 SDK。
 
@@ -550,10 +549,7 @@ async def resolve_environment(
     这时镜像判定无解只记 INFO，别的失败照旧 WARNING。
     """
     version = to_pep440(core_version)
-    if only_binary is None:
-        from app.plugin.runtime.dev_selection import market_compliance_mode
-
-        only_binary = market_compliance_mode() in {"enforce-new", "enforce-strict"}
+    only_binary = not is_development_environment()
     with tempfile.TemporaryDirectory(prefix="auto-mas-resolve-") as temporary:
         root = Path(temporary)
         links = root / "links"
@@ -585,7 +581,6 @@ async def resolve_environment(
         ]
         # 优先使用目标发行物（uv.lock）的受信宿主依赖元数据，否则在当前 Runtime 版本一致时
         # 复用 Runtime 已安装并验证过的宿主依赖，避免 PyAutoGUI 等仅发 sdist 的宿主依赖卡死求解，
-        # 同时保持外部新增第三方依赖严格走 --only-binary :all:。
         written_links: set[str] = {canonicalize_name(CORE_DISTRIBUTION_NAME)}
         if host_metadata:
             for pkg_name, (pkg_ver, raw_meta) in sorted(host_metadata.items()):
@@ -849,79 +844,6 @@ def dependency_closure(
                 (name, canonicalize_name(value)) for value in requirement.extras
             )
     return dependencies
-
-
-def installed_library_dependencies(
-    roots: Iterable[str],
-    installed: Mapping[str, importlib_metadata.Distribution],
-) -> list[str]:
-    """找出指定插件经已装发行包依赖到达的 AUTO-MAS 库。"""
-
-    def requires(name: str) -> Sequence[str]:
-        dist = installed.get(name)
-        return (dist.requires or ()) if dist is not None else ()
-
-    return [
-        name
-        for name in sorted(dependency_closure(roots, requires))
-        if name in installed
-        and LOCAL_LIBRARY_TAG
-        in re.split(r"[\s,]+", str(installed[name].metadata.get("Keywords") or ""))
-    ]
-
-
-def effective_library_dependencies(
-    roots: Iterable[str],
-    installed: Mapping[str, importlib_metadata.Distribution],
-) -> tuple[list[str], list[tuple[str, Path]]]:
-    """按宿主实际导入优先级展开依赖闭包内的 AUTO-MAS 共享库。
-
-    与 ``_mount_local_libraries`` 和 ``audit_installed_package`` 保持同一口径：
-    若 ``plugins/`` 下存在同名本地源码库，优先沿源码库依赖图展开并返回其源码目录，
-    忽略共享环境中被遮蔽的旧安装副本，同时确保真正生效的源码库仍接受合规校验。
-    """
-    root_set = {canonicalize_name(name) for name in roots}
-    local_libs = _local_library_specs()
-    pending: list[tuple[str, str]] = [(name, "") for name in root_set]
-    visited: set[tuple[str, str]] = set()
-    effective_installed: set[str] = set()
-    effective_local: dict[str, Path] = {}
-
-    while pending:
-        current, extra = pending.pop()
-        if (current, extra) in visited:
-            continue
-        visited.add((current, extra))
-
-        local_entry = local_libs.get(current) if current not in root_set else None
-        raw_requires: Sequence[str]
-        if local_entry is not None:
-            if isinstance(local_entry, str):
-                raise ValueError(local_entry)
-            effective_local[current] = local_entry.root_dir
-            raw_requires = (
-                local_entry.optional_dependencies.get(extra, ())
-                if extra
-                else local_entry.dependencies
-            )
-        else:
-            dist = installed.get(current)
-            if dist is None:
-                continue
-            if current not in root_set and LOCAL_LIBRARY_TAG in re.split(
-                r"[\s,]+", str(dist.metadata.get("Keywords") or "")
-            ):
-                effective_installed.add(current)
-            raw_requires = dist.requires or ()
-
-        for requirement in active_requirements(raw_requires, extra):
-            dep = canonicalize_name(requirement.name)
-            pending.append((dep, ""))
-            pending.extend(
-                (dep, canonicalize_name(value)) for value in requirement.extras
-            )
-
-    return sorted(effective_installed), sorted(effective_local.items())
 
 
 @dataclass(frozen=True)

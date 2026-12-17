@@ -16,4 +16,3 @@ export type BAAHConfig_Run = {
      */
     RunTimesLimit?: (number | null);
 };
-

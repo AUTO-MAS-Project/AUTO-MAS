@@ -1,0 +1,902 @@
+"""L2 驱动器。测试用本机进程通过父子专用管道通信，不开放网络监听。"""
+
+import asyncio
+import os
+import secrets
+import sys
+from contextlib import AsyncExitStack
+from dataclasses import asdict
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from enum import Enum
+from pathlib import PurePath
+from typing import TYPE_CHECKING, Any, get_args, get_origin
+from urllib.parse import urlsplit
+from uuid import UUID
+
+import psutil
+from pydantic import BaseModel, SecretBytes, SecretStr
+from pydantic_core import to_jsonable_python
+
+from . import mirror
+from .errors import SessionUnavailable, SessionUnsupported
+from .games import GameReservations
+from .manager import SessionLease
+from .protocol import VERSION, Frame, check_terminal, encode, receive
+from .provider import WorkerHandle
+from .types import WorkerLaunchSpec
+
+if TYPE_CHECKING:
+    from app.config import ConfigEntry, LockTicket
+    from app.models.config import GlobalConfig, ScriptEntry, UserEntry
+    from app.models.schema import DownloadRequest
+    from app.models.task import TaskScriptItem
+
+
+def sanitize_proxy_address(raw: str | None) -> str | None:
+    """仅放行不含凭据的规范代理地址，带 userinfo 或非法格式一律剥离为 None。"""
+    from app.core.config.manager import normalize_proxy_address
+
+    normalized = normalize_proxy_address(raw)
+    if not normalized:
+        return None
+    try:
+        parsed = urlsplit(normalized)
+    except ValueError:
+        return None
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return None
+    return normalized
+
+
+def _is_secret_type(annotation: object) -> bool:
+    if isinstance(annotation, type) and issubclass(
+        annotation, (SecretStr, SecretBytes)
+    ):
+        return True
+    return any(_is_secret_type(arg) for arg in get_args(annotation))
+
+
+def _is_secret_field(field_info: object) -> bool:
+    from app.config.fields import (
+        UiHintMarker,
+        UiVisibility,
+        is_encrypted_model_field,
+    )
+
+    if is_encrypted_model_field(field_info):
+        return True
+    if _is_secret_type(getattr(field_info, "annotation", None)):
+        return True
+    return any(
+        isinstance(meta, UiHintMarker)
+        and (meta.secret or meta.visibility == UiVisibility.MASKED)
+        for meta in getattr(field_info, "metadata", ())
+    )
+
+
+def sanitize_config_entry(entry: "ConfigEntry") -> Frame:
+    """导出只读配置快照并剥离所有加密、密钥、掩码及通知凭据字段。"""
+    payload = entry.model_dump(mode="json", context={"audience": "persist"})
+    for group in ("notify", "Notify", "custom_webhooks", "Notify_CustomWebhooks"):
+        payload.pop(group, None)
+    for field_name, field_info in type(entry).model_fields.items():
+        if _is_secret_field(field_info):
+            payload.pop(field_name, None)
+    for group_name in getattr(entry, "_cfg_group_fields", ()):
+        group_payload = payload.get(group_name)
+        if not isinstance(group_payload, dict):
+            continue
+        group_model = type(getattr(entry, group_name))
+        for field_name, field_info in group_model.model_fields.items():
+            if _is_secret_field(field_info):
+                group_payload.pop(field_name, None)
+    return payload
+
+
+def sanitize_global_setting(setting: "GlobalConfig") -> Frame:
+    """构建子执行器可用的只读全局设置快照，严格剥离全部凭据与通道密钥。"""
+    payload = sanitize_config_entry(setting)
+    payload.pop("Notify_CustomWebhooks", None)
+    payload["Notify"] = {
+        "IfSendStatistic": bool(setting.Notify.IfSendStatistic),
+        "IfSendSixStar": bool(setting.Notify.IfSendSixStar),
+        "IfPushPlyer": bool(setting.Notify.IfPushPlyer),
+        "SendTaskResultTime": setting.Notify.SendTaskResultTime,
+    }
+    update = payload.get("Update")
+    if isinstance(update, dict):
+        update.pop("MirrorChyanCDK", None)
+        update.pop("LastUpdateHistory", None)
+        update["ProxyAddress"] = (
+            sanitize_proxy_address(setting.Update.ProxyAddress) or ""
+        )
+    replay = payload.get("Replay")
+    if isinstance(replay, dict):
+        replay.pop("Password", None)
+    data = payload.get("Data")
+    if isinstance(data, dict):
+        data.pop("ShareAppearanceUploads", None)
+    return payload
+
+
+def collect_service_plugins(entry: "ScriptEntry") -> tuple[str | None, list[Frame]]:
+    """收集当前托管适配器在子执行器内所需的已启用依赖服务/引擎插件（含脱敏只读配置）。"""
+    from app.core import Plugin
+    from app.plugin.base.extension import ExtensionPlugin
+    from app.plugin.base.game import GameAdapterPlugin
+    from app.plugin.base.script import ScriptAdapterPlugin
+    from app.plugin.types import PluginState
+
+    enabled = [
+        record
+        for record in Plugin.list_plugins()
+        if record.info.state == PluginState.ENABLED
+        and record._plugin_cls is not None
+        and not record.info.is_core
+    ]
+    root_record = None
+    for record in enabled:
+        registration = Plugin.registered_script(record)
+        if registration is not None and registration[1].script_type is type(entry):
+            root_record = record
+            break
+    if root_record is None:
+        return None, []
+
+    provider_by_service: dict[str, object] = {}
+    for record in enabled:
+        provides = getattr(record._plugin_cls, "provides_services", None) or {}
+        for service_name in provides:
+            provider_by_service[service_name] = record
+
+    ordered: list[tuple[object, str]] = []
+    visited: set[UUID] = {root_record.uid}
+    visiting: set[UUID] = set()
+
+    def visit_upstream(record: object, phase: str) -> None:
+        uid = record.uid
+        if uid in visited or uid in visiting:
+            return
+        cls = record._plugin_cls
+        if cls is None or issubclass(cls, GameAdapterPlugin):
+            return
+        visiting.add(uid)
+        for service_name in (*record.info.requires, *record.info.wants):
+            provider = provider_by_service.get(service_name)
+            if provider is not None:
+                visit_upstream(provider, phase)
+        visiting.remove(uid)
+        visited.add(uid)
+        ordered.append((record, phase))
+
+    for service_name in (*root_record.info.requires, *root_record.info.wants):
+        provider = provider_by_service.get(service_name)
+        if provider is not None:
+            visit_upstream(provider, "before")
+
+    # 下游纯服务扩展插件（如 HSR 的 hsr_m7a / hsr_sra 依赖 hsr.adapter.v1.contract）在脚本插件后装配。
+    provided_services = set(
+        (getattr(root_record._plugin_cls, "provides_services", None) or {}).keys()
+    )
+    grown = bool(provided_services)
+    while grown:
+        grown = False
+        for record in enabled:
+            if record.uid in visited:
+                continue
+            cls = record._plugin_cls
+            if (
+                cls is None
+                or not issubclass(cls, ExtensionPlugin)
+                or issubclass(cls, (ScriptAdapterPlugin, GameAdapterPlugin))
+            ):
+                continue
+            provides = getattr(cls, "provides_services", None) or {}
+            if not provides:
+                continue
+            deps = (*record.info.requires, *record.info.wants)
+            if not any(svc in provided_services for svc in deps):
+                continue
+            for service_name in deps:
+                provider = provider_by_service.get(service_name)
+                if provider is not None and provider.uid not in visited:
+                    visit_upstream(provider, "after")
+            if record.uid not in visited:
+                visited.add(record.uid)
+                ordered.append((record, "after"))
+                provided_services.update(provides.keys())
+                grown = True
+
+    serialized: list[Frame] = []
+    for record, phase in ordered:
+        cls = record._plugin_cls
+        assert cls is not None
+        serialized.append(
+            {
+                "name": record.info.plugin_name,
+                "module": f"{cls.__module__}:{cls.__name__}",
+                "phase": phase,
+                "config": sanitize_config_entry(record._config)
+                if record._config is not None
+                else None,
+            }
+        )
+    return root_record.info.plugin_name, serialized
+
+
+def _strip_notification_settings(payload: Frame) -> None:
+    # 仅保留专项同步判断是否生成报告所需的开关，不传渠道地址或密钥。
+    for group in ("notify", "Notify", "custom_webhooks"):
+        settings = payload.pop(group, None)
+        if group == "Notify" and isinstance(settings, dict):
+            payload[group] = {
+                key: settings[key]
+                for key in (
+                    "Enabled",
+                    "IfSendStatistic",
+                    "IfSendDropStatistics",
+                    "IfSendInventory",
+                    "PushLogMode",
+                )
+                if key in settings
+            }
+
+
+_UNPROJECTABLE = object()
+_NOTIFICATION_FLAGS = frozenset(
+    {
+        "Enabled",
+        "IfSendStatistic",
+        "IfSendDropStatistics",
+        "IfSendInventory",
+        "PushLogMode",
+    }
+)
+
+
+def _worker_value(value):
+    """Wire values without invoking plugin-owned Pydantic serialization hooks."""
+    from app.config import ConfigCollection, ConfigEntry
+
+    if value is None or type(value) in (bool, int, float, str):
+        return value
+    if isinstance(value, (UUID, PurePath, date, datetime, time, timedelta, Decimal)):
+        return to_jsonable_python(value)
+    if isinstance(value, Enum):
+        return _worker_value(value.value)
+    if isinstance(value, (ConfigEntry, ConfigCollection, SecretStr, SecretBytes)):
+        return _UNPROJECTABLE
+    if type(value) in (list, tuple, set, frozenset):
+        values = [_worker_value(item) for item in value]
+        return _UNPROJECTABLE if any(x is _UNPROJECTABLE for x in values) else values
+    if type(value) is dict:
+        out = {}
+        for key, item in value.items():
+            k, v = _worker_value(key), _worker_value(item)
+            if type(k) not in (str, int) or v is _UNPROJECTABLE:
+                return _UNPROJECTABLE
+            out[str(k)] = v
+        return out
+    if isinstance(value, BaseModel):
+        return _worker_fields(value)
+    return _UNPROJECTABLE
+
+
+def _has_opaque_type(annotation) -> bool:
+    return (
+        annotation is Any
+        or annotation is object
+        or (annotation in (dict, list, tuple, set, frozenset))
+        or (
+            get_origin(annotation) is not None
+            and any(_has_opaque_type(arg) for arg in get_args(annotation))
+        )
+    )
+
+
+def _worker_fields(model: BaseModel, *, only: frozenset[str] | None = None) -> Frame:
+    from app.config.fields import is_trigger_model_field, is_virtual_model_field
+
+    payload = {}
+    values = object.__getattribute__(model, "__dict__")
+    for name, field in type(model).model_fields.items():
+        if (
+            name not in values
+            or (only is not None and name not in only)
+            or field.exclude
+            or _has_opaque_type(field.annotation)
+            or _is_secret_field(field)
+            or is_virtual_model_field(field)
+            or is_trigger_model_field(field)
+        ):
+            continue
+        value = _worker_value(values[name])
+        if value is not _UNPROJECTABLE:
+            payload[name] = value
+    return payload
+
+
+def project_worker_script(entry: "ScriptEntry") -> Frame:
+    """Only declared typed script groups cross bootstrap; accounts require a lease."""
+    from app.config import ConfigGroup
+
+    values = object.__getattribute__(entry, "__dict__")
+    return {
+        name: _worker_fields(
+            values[name], only=_NOTIFICATION_FLAGS if name == "Notify" else None
+        )
+        for name in type(entry)._cfg_group_fields
+        if name not in {"ui", "notify", "custom_webhooks", "Notify_CustomWebhooks"}
+        and isinstance(values.get(name), ConfigGroup)
+    }
+
+
+class RemoteL3Runner:
+    def __init__(self, script: "TaskScriptItem", entry: "ScriptEntry"):
+        self.script = script
+        self.entry = entry
+        self._script_token = entry._lock_x
+        self.stop = asyncio.Event()
+        self.games = GameReservations()
+        self._cleanup = AsyncExitStack()
+        self._plans: dict[UUID, Frame] = {}
+        self._download_owner = f"worker:{script.uid}:{secrets.token_hex(16)}"
+        self._downloads: dict[str, DownloadRequest] = {}
+        self._held: dict[str, tuple[UserEntry, LockTicket]] = {}
+        self._game_leases: set[str] = set()
+        self._failed_game_leases: set[str] = set()
+
+    async def _referenced_plans(self, entry: "ScriptEntry | UserEntry") -> Frame:
+        from app.core import Config
+
+        snapshots = {}
+        for (group, name), ref in type(entry)._cfg_ref_specs.items():
+            if ref.target != "PlanConfig":
+                continue
+            key = getattr(getattr(entry, group), name)
+            if not isinstance(key, UUID):
+                continue
+            if key in self._plans:
+                snapshots[str(key)] = self._plans[key]
+                continue
+            plan = Config.PlanConfig.get(key)
+            if plan is None:
+                raise SessionUnsupported("引用的计划已删除")
+            ticket = await plan.lock_s()
+            self._cleanup.push_async_callback(plan.unlock, ticket)
+            snapshots[str(key)] = self._plans[key] = plan.model_dump(
+                mode="json", context={"audience": "export"}
+            )
+        return snapshots
+
+    async def _release(self, uid: str) -> None:
+        entry, ticket = self._held[uid]
+        try:
+            await self._release_user_game(uid)
+        finally:
+            await entry.unlock(ticket)
+            del self._held[uid]
+
+    async def _lock_user(self, uid: str) -> bool | str:
+        if uid in self._held or uid in self._failed_game_leases:
+            raise SessionUnavailable("账号已持锁")
+        user = self.script.users[uid]
+        entry = self.entry.users.get(user.info.user_id)
+        if entry is None or (user._config_ref and user._config_ref() is not entry):
+            return False
+        ticket = await entry.try_lock_x(cascade=True)
+        if ticket is None:
+            return "busy"
+        self._held[uid] = entry, ticket
+        if self.entry.users.get(user.info.user_id) is not entry:
+            await self._release(uid)
+            return False
+        return True
+
+    async def _failed_user_resource(self, uid: str, error: Exception) -> Frame:
+        from app.task.history_core import record_resource_failure
+
+        try:
+            await record_resource_failure(
+                self.script, self.script.users[uid], stage="账号", error=error
+            )
+        finally:
+            await self._release(uid)
+        return {"unsupported": str(error)}
+
+    async def _snapshot_user(self, uid: str) -> Frame:
+        from app.core import Notify
+
+        entry, _ = self._held[uid]
+        try:
+            plans = await self._referenced_plans(entry)
+        except SessionUnsupported as error:
+            return await self._failed_user_resource(uid, error)
+        payload = entry.model_dump(mode="json", context={"audience": "export"})
+        _strip_notification_settings(payload)
+        return {
+            "plans": plans,
+            "snapshot": payload,
+            "statistics": bool(Notify.user_statistic_targets(entry)),
+        }
+
+    async def _acquire_user_game(self, uid: str) -> Frame:
+        from app.plugin.base.game import DeviceSubscribeError
+
+        held = self._held.get(uid)
+        if held is None or uid in self._game_leases:
+            raise SessionUnavailable("账号租约无效或已申请设备")
+        entry, ticket = held
+        user = self.script.users[uid]
+        if (
+            self.entry.users.get(user.info.user_id) is not entry
+            or entry._lock_x != ticket.token
+        ):
+            raise SessionUnavailable("账号租约已失效")
+        try:
+            game = await self.games.reserve(
+                uid, entry, subscriber=self.script.root.uid, usage=user.info.name
+            )
+        except (SessionUnsupported, DeviceSubscribeError) as error:
+            failure = await self._failed_user_resource(uid, error)
+            # 快照可能仍挂在分身；只允许它收尾，不再授权历史、通知或设备。
+            self._failed_game_leases.add(uid)
+            return failure
+        self._game_leases.add(uid)
+        return {"game": game}
+
+    async def _release_user_game(self, uid: str) -> None:
+        await self.games.release(uid)
+        self._game_leases.discard(uid)
+
+    async def _release_held_user(self, uid: str) -> None:
+        if uid in self._held:
+            await self._release(uid)
+
+    async def _release_download(self, key: str) -> None:
+        from app.core import Downloads
+        from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+
+        if self._downloads.pop(key, None) is None:
+            return
+        if not await Downloads.release(key, owner=self._download_owner, scoped=True):
+            raise FluxdownCancelUnconfirmed("执行器下载未确认停写")
+
+    async def dispatch(self, method: str, data: Frame) -> object:
+        if method == "download":
+            from app.core import Downloads
+            from app.models.schema import DownloadRequest
+            from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+
+            request = DownloadRequest.model_validate(data["request"])
+            key = request.cache_key
+            registered = self._downloads.get(key)
+            if registered is None and data["start"] is True:
+                if not Downloads.request(
+                    request, owner=self._download_owner, scoped=True
+                ):
+                    raise SessionUnavailable("下载资源忙")
+                self._downloads[key] = registered = request
+                self._cleanup.push_async_callback(self._release_download, key)
+            if registered is None or registered != request:
+                raise SessionUnavailable("执行器未登记该下载请求")
+            snapshot = Downloads.query(registered, owner=self._download_owner)
+            if snapshot.writer_unconfirmed:
+                raise FluxdownCancelUnconfirmed("执行器下载未确认停写")
+            return snapshot.model_dump(mode="json")
+        if method == "notice":
+            from app.core import Publisher
+            from app.core.ws import protocol
+            from app.models.schema import WSTaskNoticeData
+
+            task = self.script.task_info
+            if task is None:
+                raise SessionUnavailable("托管已脱离任务树")
+            await Publisher.send(
+                id=task.task_id,
+                type=protocol.TASK_NOTICE,
+                data=WSTaskNoticeData.model_validate(data["notice"]),
+            )
+            return None
+        if method == "try_group":
+            keys = data["uids"]
+            if len(set(keys)) != len(keys) or self._held:
+                raise SessionUnavailable("批次账号重复或尚未释放")
+            rows = {}
+            async with AsyncExitStack() as partial:
+                for key in keys:
+                    locked = await self._lock_user(key)
+                    if locked == "busy":
+                        return "busy"
+                    if locked:
+                        partial.push_async_callback(self._release_held_user, key)
+                    rows[key] = None
+                # 全组锁成功后再生成快照；避免后续账号忙时重复结算前缀失败。
+                for key in keys:
+                    if key in self._held:
+                        rows[key] = await self._snapshot_user(key)
+                partial.pop_all()
+            return rows
+        if method == "used_slots":
+            from app.core import Plugin
+
+            selected = frozenset(data["users"])
+            if not selected or not selected.issubset(
+                str(entry.uid) for entry, _ in self._held.values()
+            ):
+                raise SessionUnavailable("共享槽查询超出账号租约")
+            with Plugin.execution_adapter(self.entry) as (decl, _):
+                if decl.execution_session_used_slots is None:
+                    raise SessionUnsupported("专项未声明共享槽查询")
+                return sorted(decl.execution_session_used_slots(self.entry, selected))
+        if method == "try_user":
+            uid = data["uid"]
+            locked = await self._lock_user(uid)
+            if locked is not True:
+                return "busy" if locked == "busy" else None
+            try:
+                return await self._snapshot_user(uid)
+            except BaseException:
+                await self._release_held_user(uid)
+                raise
+        if method == "acquire_user_game":
+            return await self._acquire_user_game(data["uid"])
+        if method == "release_user_game":
+            uid = data["uid"]
+            if uid not in self._held or uid not in self._game_leases:
+                raise SessionUnavailable("设备租约已失效")
+            await self._release_user_game(uid)
+            return None
+        if method == "patch_script":
+            from app.core import Config
+
+            from .changes import apply_patch
+
+            if (
+                self._script_token is None
+                or self.entry._lock_x != self._script_token
+                or data["uid"] != str(self.script.uid)
+                or Config.ScriptConfig.get(self.script.info.script_id) is not self.entry
+            ):
+                raise SessionUnavailable("托管租约已失效")
+            await apply_patch(self.entry, data["patch"])
+            return None
+        if method == "patch_user":
+            from .changes import apply_patch
+
+            uid = data["uid"]
+            if uid not in self._held:
+                raise SessionUnavailable("账号租约已失效")
+            entry, ticket = self._held[uid]
+            if (
+                self.entry.users.get(self.script.users[uid].info.user_id) is not entry
+                or entry._lock_x != ticket.token
+            ):
+                raise SessionUnavailable("账号租约已失效")
+            await apply_patch(entry, data["patch"])
+            return None
+        if method == "release_user":
+            uid = data["uid"]
+            if uid in self._failed_game_leases:
+                self._failed_game_leases.remove(uid)
+            elif uid not in self._held:
+                raise SessionUnavailable("账号租约已失效")
+            else:
+                await self._release(uid)
+            return None
+        if method == "maintenance":
+            from app.core import Config, GameMaintenance
+
+            window = await GameMaintenance.get_active(data["game"], proxy=Config.proxy)
+            return (
+                [window.start.isoformat(), window.end.isoformat()] if window else None
+            )
+        if method == "user_history":
+            from app.core import History
+            from app.models.schema import HistoryWrite
+
+            uid = data["uid"]
+            if uid not in self._held:
+                raise SessionUnavailable("账号租约已失效")
+            user = self.script.users[uid]
+            for raw in data["records"]:
+                record = HistoryWrite.model_validate(
+                    {
+                        **raw,
+                        "username": user.info.name,
+                        "script_name": self.script.info.name,
+                        # 子会话不能指示主进程移动本地文件或采集主桌面回放。
+                        "attachments": [],
+                    }
+                )
+                await History.record(record)
+            return None
+        if method == "local_notice":
+            from app.core import Notify
+            from app.models.notification import LocalNotice
+
+            await Notify.send_notice(LocalNotice(**data["notice"]))
+            return None
+        if method in {"statistics", "notify", "proxy_result"}:
+            from app.core import Notify
+            from app.models.notification import resolve_content
+            from app.models.notification.report import TaskResultReport
+
+            from .rpc_bridge import unpack_payload
+
+            task = self.script.task_info
+            if task is None:
+                raise SessionUnavailable("托管已脱离任务树")
+
+            def held_account(user_id: str) -> "UserEntry":
+                for entry, _ in self._held.values():
+                    if str(entry.uid) == user_id:
+                        return entry
+                raise SessionUnavailable("账号租约已失效")
+
+            if method == "statistics":
+                result = await Notify.push_statistics_report(
+                    payload=unpack_payload(data["payload"]),
+                    user_config=held_account(data["user_id"])
+                    if data["user_id"]
+                    else None,
+                    task_info=task,
+                    compact_summary=data["compact_summary"],
+                )
+            elif method == "notify":
+                operation = data.get("operation")
+                if operation is not None:
+                    payload = unpack_payload(data["payload"])
+                    attempts = data["attempts"]
+                    retry_delay = data["retry_delay"]
+                    if operation == "global":
+                        result = await Notify.send_global(
+                            payload,
+                            include_system=data["include_system"],
+                            empty_policy=data["empty_policy"],
+                            system_timeout_seconds=data["system_timeout_seconds"],
+                            attempts=attempts,
+                            retry_delay=retry_delay,
+                        )
+                    elif operation == "user":
+                        result = await Notify.send_user(
+                            payload,
+                            held_account(data["uid"]),
+                            attempts=attempts,
+                            retry_delay=retry_delay,
+                        )
+                    elif operation == "statistics":
+                        result = await Notify.send_statistics(
+                            payload,
+                            held_account(data["uid"])
+                            if data["uid"] is not None
+                            else None,
+                            global_empty_policy=data["global_empty_policy"],
+                            compact_summary=data["compact_summary"],
+                            attempts=attempts,
+                            retry_delay=retry_delay,
+                        )
+                    else:
+                        raise SessionUnavailable("未授权的通知操作")
+                    return asdict(result)
+                targets = []
+                for target in data["targets"]:
+                    if target["scope"] == "global":
+                        targets.append(
+                            Notify.global_target(
+                                empty_policy=target.get("empty_policy", "send"),
+                                include_system=target.get("include_system", False),
+                                system_timeout_seconds=target.get(
+                                    "system_timeout_seconds"
+                                ),
+                            )
+                        )
+                    elif target["scope"] == "user":
+                        targets.append(Notify.user_target(held_account(target["uid"])))
+                    else:
+                        raise SessionUnavailable("未授权的通知目标")
+                result = await Notify.dispatch_task_notification(
+                    unpack_payload(data["payload"]), targets, task_info=task
+                )
+            else:
+                result = await Notify.push_proxy_result(
+                    title=data["title"],
+                    report=TaskResultReport.from_message(data["report"]),
+                    task_info=task,
+                    images=resolve_content(unpack_payload(data["images"]).images),
+                    include_system=data["include_system"],
+                )
+            return asdict(result)
+        raise SessionUnavailable("未授权的宿主调用")
+
+    async def drive(self, process: WorkerHandle, request: Frame) -> None:
+        reader, writer = process.stdout, process.stdin
+        assert reader is not None and writer is not None
+
+        async def send(message: Frame) -> None:
+            writer.write(encode(message))
+            await writer.drain()
+
+        async def controls() -> None:
+            await self.stop.wait()
+            await send({"type": "stop_requested"})
+
+        token = secrets.token_hex(32)
+        await send({"type": "hello", "version": VERSION, "token": token})
+        async with asyncio.timeout(20):
+            hello = await receive(reader)
+        # Windows venv 启动器会派生实际解释器，核对直接父子关系。
+        pid = hello.pop("pid")
+        try:
+            if hello != {"type": "ready", "version": VERSION, "token": token} or (
+                pid != process.pid
+                and (os.name != "nt" or psutil.Process(pid).ppid() != process.pid)
+            ):
+                raise SessionUnavailable("子进程身份或协议版本不符")
+        except psutil.Error as exc:
+            raise SessionUnavailable("子进程身份或协议版本不符") from exc
+        await send(request)
+        control = asyncio.create_task(controls())
+        try:
+            while True:
+                # 超时探测不能中断半帧读取，否则剩余正文会被误作下一帧长度。
+                reading = asyncio.create_task(receive(reader))
+                try:
+                    done, _ = await asyncio.wait([reading], timeout=10)
+                    if not done:
+                        await send({"type": "ping"})
+                    async with asyncio.timeout(10):
+                        message = await reading
+                finally:
+                    if not reading.done():
+                        reading.cancel()
+                        await asyncio.gather(reading, return_exceptions=True)
+                match message["type"]:
+                    case "pong":
+                        continue
+                    case "recovery":
+                        from app.core.script_update_recovery import RecoveryIncident
+                        from app.task.script_update import record_recovery_event
+
+                        record_recovery_event(
+                            RecoveryIncident(
+                                **{
+                                    **message["event"],
+                                    "script_id": str(self.entry.uid),
+                                    "script_type": self.script.info.script_type,
+                                }
+                            )
+                        )
+                    case "call":
+                        from app.utils.common.fluxdown_cli import (
+                            FluxdownCancelUnconfirmed,
+                        )
+
+                        reply = {"type": "reply", "id": message["id"]}
+                        try:
+                            reply["value"] = await self.dispatch(
+                                message["method"], message["data"]
+                            )
+                        except FluxdownCancelUnconfirmed:
+                            raise
+                        except Exception:
+                            reply["error"] = "主进程处理执行器请求失败"
+                        await send(reply)
+                    case "terminal":
+                        check_terminal(message)
+                        return
+                    case _:
+                        await mirror.apply(self.script, message)
+        finally:
+            control.cancel()
+            await asyncio.gather(control, return_exceptions=True)
+
+    async def run(
+        self, lease: SessionLease, module: str, spec: WorkerLaunchSpec
+    ) -> None:
+        if lease.session.target != self.script.info.execution_session:
+            raise SessionUnavailable("租约与托管执行位置不符")
+        async with self._cleanup:
+            game = await self.games.reserve(
+                "script",
+                self.entry,
+                subscriber=self.script.root.uid,
+                usage=self.script.info.name,
+            )
+            self._cleanup.push_async_callback(self.games.release, "script")
+            try:
+                await self._run_worker(lease, module, spec, game)
+            finally:
+                for uid in self._held:
+                    self._cleanup.push_async_callback(self._release, uid)
+
+    async def _run_worker(
+        self,
+        lease: SessionLease,
+        module: str,
+        spec: WorkerLaunchSpec,
+        game: Frame | None,
+    ) -> None:
+        from app.core import Config
+
+        plugin_name, service_plugins = collect_service_plugins(self.entry)
+        setting_snapshot = (
+            sanitize_global_setting(Config.setting)
+            if hasattr(Config, "setting")
+            else {}
+        )
+        proxy = (
+            sanitize_proxy_address(Config.setting.Update.ProxyAddress)
+            if hasattr(Config, "setting")
+            else None
+        )
+        request: Frame = {
+            "game": game,
+            "global_statistics": Config.setting.Notify.IfSendStatistic,
+            "type": "run",
+            "plans": await self._referenced_plans(self.entry),
+            "module": module,
+            "plugin_name": plugin_name,
+            "service_plugins": service_plugins,
+            "version": getattr(Config, "VERSION", ""),
+            "proxy": proxy,
+            "setting": setting_snapshot,
+            # 任务计划程序启动的解释器不会继承宿主挂载的 SDK 与插件库。
+            "import_roots": [os.path.abspath(path) for path in sys.path if path],
+            "tree": mirror.snapshot(self.script),
+            "paths": {
+                **{
+                    name: str(getattr(spec, name))
+                    for name in ("source_root", "work_path", "data_path", "cwd")
+                },
+                "config_path": str(
+                    getattr(Config, "config_path", spec.work_path / "config")
+                ),
+                "resource_path": str(
+                    getattr(Config, "resource_path", spec.source_root / "res")
+                ),
+            },
+            "config": project_worker_script(self.entry),
+        }
+        process = await lease.spawn_worker(spec)
+        if process.session != lease.session:
+            process.stdin.close()
+            await process.terminate()
+            await process.wait()
+            raise SessionUnavailable("执行器登录代次不符")
+        task = asyncio.create_task(self.drive(process, request))
+        try:
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                self.stop.set()
+                async with asyncio.timeout(15):
+                    await task
+                raise
+        finally:
+            if process.stdin:
+                process.stdin.close()
+            try:
+                async with asyncio.timeout(5):
+                    await process.wait()
+            except TimeoutError:
+                await process.terminate()
+                await process.wait()
+            except asyncio.CancelledError:
+                cleanup = asyncio.create_task(self._force_stop_worker(process))
+                while not cleanup.done():
+                    try:
+                        await asyncio.shield(cleanup)
+                    except asyncio.CancelledError:
+                        pass
+                raise
+
+    @staticmethod
+    async def _force_stop_worker(process: WorkerHandle) -> None:
+        await process.terminate()
+        await process.wait()

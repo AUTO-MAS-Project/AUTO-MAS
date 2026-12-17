@@ -392,23 +392,32 @@ def main():
 
         asyncio.create_task(warm_ssl())
 
+        from app.core.business_readiness import (
+            BusinessStartupError,
+            business_stage,
+            settle_business_failure,
+        )
+
         async def prepare_plugins() -> None:
             """初始化插件操作与统一下载中心，加载插件并接入专项任务展开器。"""
             from app.core import Downloads, Plugin
 
-            config_manager.initialize_triggers(
-                BackgroundTaskManager,
-                max_running=Config.setting.plugin.max_operations,
-                resolve_owner=Plugin.trigger_owner,
-            )
-            options = Config.setting.download
-            Downloads.initialize(
-                directory=Config.data_path / "downloads",
-                max_running=options.max_running,
-                attempts=options.attempts,
-                retry_delay=options.retry_delay,
-                background=BackgroundTaskManager,
-            )
+            # 调用方已把整个插件准备记为 plugin_load；触发器与下载中心不是插件，失败归
+            # business_start（最内层阶段优先）。
+            with business_stage("business_start"):
+                config_manager.initialize_triggers(
+                    BackgroundTaskManager,
+                    max_running=Config.setting.plugin.max_operations,
+                    resolve_owner=Plugin.trigger_owner,
+                )
+                options = Config.setting.download
+                Downloads.initialize(
+                    directory=Config.data_path / "downloads",
+                    max_running=options.max_running,
+                    attempts=options.attempts,
+                    retry_delay=options.retry_delay,
+                    background=BackgroundTaskManager,
+                )
             app.state.business_message = "正在检查并升级插件，完成后加载配置"
             await Plugin.initialize()
             app.state.business_message = "正在加载业务配置"
@@ -463,11 +472,6 @@ def main():
 
                 await DesktopGuard.start()
 
-            async def init_avd_update() -> None:
-
-                # 每个纳管的根目录跑一次 modavd update status（不联网），上次换上被打断的再 recover
-                await GameManager.startup_maintenance()
-
             app.state.background_status = "running"
             try:
                 upgrade_backup = None
@@ -509,16 +513,26 @@ def main():
                             logger.opt(exception=True).debug("准备升级前备份失败")
                             backup_warning = "backup_failed"
                     if upgrade_backup is not None:
-                        guarded = await asyncio.to_thread(
-                            upgrade_backup.begin_migration
-                        )
+                        # 记下迁移边界失败时迁移无法开始，按配置迁移阶段结算。
+                        with business_stage("config_migration"):
+                            guarded = await asyncio.to_thread(
+                                upgrade_backup.begin_migration
+                            )
                         if not guarded:
                             logger.info("升级备份状态暂不可写，已使用独立迁移标记")
                             backup_warning = "backup_failed"
                         app.state.upgrade_backup = upgrade_backup
                     app.state.business_message = "正在初始化配置与插件"
 
+                # 阶段在 init_config 内标记：插件加载为 plugin_load，数据检查与专项迁移为
+                # config_migration；未标记的失败（系统设置、历史库、主定时器等）归 business_start。
                 with startup_stage("后端/必要配置初始化"):
+                    if sys.platform == "win32":
+                        from app.execution_session.child_session.startup_guard import (
+                            recover_startup,
+                        )
+
+                        await asyncio.to_thread(recover_startup)
                     await Config.init_config(prepare_plugins=prepare_plugins)
 
                 if backup_warning is not None:
@@ -561,8 +575,8 @@ def main():
                 # 会要求守卫强制巡检一次，守卫没起来那次巡检就是空转。守卫失败不拦定时器：
                 # 空转一次巡检远比定时任务整夜不触发轻。
                 await run_optional_step("桌面显示输出守卫", start_desktop_guard)
-                # 要在主定时器之前：定时器可能马上拉起实例，而 sdk\emulator 可能正停在换到一半
-                await run_optional_step("ModAVD 更新恢复", init_avd_update)
+                # 调度可能立即启动任务，先清理已删除设备的残留绑定。
+                await run_optional_step("游戏绑定清理", GameManager.startup_maintenance)
 
                 async def start_main_timer() -> None:
                     await MainTimer.start()
@@ -595,7 +609,11 @@ def main():
                 if warnings:
                     logger.warning(f"部分后台服务启动失败: {'；'.join(warnings)}")
                 if timer_error is not None:
-                    app.state.background_error = timer_error
+                    failure = settle_business_failure(
+                        BusinessStartupError("business_start", timer_error)
+                    )
+                    app.state.business_failure = failure
+                    app.state.background_error = failure.message
                     app.state.background_status = "failed"
                     logger.error(f"后台初始化失败: {timer_error}")
                 else:
@@ -615,9 +633,15 @@ def main():
                 app.state.background_status = "cancelled"
                 raise
             except Exception as error:
+                failure = settle_business_failure(error)
+                app.state.business_failure = failure
                 app.state.background_status = "failed"
-                app.state.background_error = f"{type(error).__name__}: {error}"
-                logger.exception(f"后台初始化失败: {app.state.background_error}")
+                # 与结算摘要同一上限：异常正文可能很长，健康响应整体不能超过 64 KiB。
+                app.state.background_error = failure.message
+                logger.exception(
+                    f"后台初始化失败（{failure.stage}/{failure.code}）: "
+                    f"{app.state.background_error}"
+                )
             # 不属于上面的主业务失败边界；MCP 错误只由专属组件记录。
             if app.state.background_status == "ready":
                 with startup_stage("后端/MCP 启动任务提交"):
@@ -627,6 +651,7 @@ def main():
         app.state.business_message = "正在初始化配置与插件"
         app.state.background_error = None
         app.state.background_warnings = []
+        app.state.business_failure = None
         background_task = asyncio.create_task(initialize_background_services())
 
         async def shutdown_services() -> None:
@@ -675,7 +700,13 @@ def main():
             # 排在停任务之后：还有任务在收尾时把它脚下的屏拆掉没有意义。后端退出后没人
             # 会再来收尾这块屏，所以这一步不能省。
             from app.core import DesktopGuard
+            from app.execution_session import sessions
 
+            try:
+                await sessions.shutdown()
+            except Exception:
+                # 单个执行会话收尾失败不能跳过显示守卫、插件、下载停写和配置落盘。
+                logger.exception("关闭执行会话失败，继续完成其余服务收尾")
             await DesktopGuard.stop()
             # 任务 final_task 可能在收尾时重新安排电源操作，停止后再次兜底取消。
             with suppress(RuntimeError):
@@ -723,11 +754,12 @@ def main():
         from fastapi.middleware.cors import CORSMiddleware
 
         from app.api import (
+            background_tasks_router,
             community_router,
-            config_triggers_router,
             core_router,
             dispatch_router,
             downloads_router,
+            execution_session_router,
             games_router,
             history_router,
             i18n_router,
@@ -832,8 +864,9 @@ def main():
         app.include_router(update_router)
         app.include_router(ocr_router)
         app.include_router(openclaw_qq_router)
-        app.include_router(config_triggers_router)
+        app.include_router(background_tasks_router)
         app.include_router(downloads_router)
+        app.include_router(execution_session_router)
         app.include_router(plugin_router)
 
         app.mount(

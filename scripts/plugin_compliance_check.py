@@ -38,6 +38,10 @@ from app.plugin.compliance.models import (  # noqa: E402
     detect_host_commit,
 )
 from app.plugin.compliance.sdk_manifest import CoreMetadataError  # noqa: E402
+from app.plugin.compliance.static_packaging import (  # noqa: E402
+    TARGET_PLATFORM_SPECS,
+    current_runner_platform,
+)
 from app.plugin.runtime.dev_selection import (  # noqa: E402
     is_local_source_selected,
     iter_local_project_dirs,
@@ -114,6 +118,12 @@ def main(argv: list[str] | None = None) -> int:
         help="目标宿主 Python 版本（默认使用当前解释器版本）",
     )
     parser.add_argument(
+        "--target-platform",
+        choices=sorted(TARGET_PLATFORM_SPECS),
+        default=None,
+        help="目标宿主平台与架构（显式指定时按该平台同时校验 wheel 标签与环境 marker 依赖）",
+    )
+    parser.add_argument(
         "--select-platform-wheels",
         action="store_true",
         help="当同一发行版本包含多个平台 .whl 时，按当前平台标签仅选取匹配本平台的最佳 wheel，跳过其余平台变体",
@@ -149,6 +159,19 @@ def main(argv: list[str] | None = None) -> int:
         "--release",
         action="store_true",
         help="按生产/上架口径校验实际源码 SDK 与 README 市场头",
+    )
+    parser.add_argument(
+        "--target-core-site",
+        type=Path,
+        help="含目标发行 Core dist-info 的目录，须与受信宿主源码 SDK 版本一致",
+    )
+    parser.add_argument(
+        "--allow-artifact",
+        action="append",
+        nargs=2,
+        metavar=("SHA256", "REASON"),
+        default=[],
+        help="维护者按 wheel 完整 SHA-256 豁免原生产物和明确加壳规则，可重复传入",
     )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
@@ -235,14 +258,25 @@ def main(argv: list[str] | None = None) -> int:
     if duplicate_names:
         input_errors.append(f"候选中有重名 wheel：{', '.join(duplicate_names)}")
     projects = received
+    if args.target_platform is not None and args.runtime:
+        runner_platform = current_runner_platform()
+        if args.target_platform != runner_platform:
+            input_errors.append(
+                f"动态检查（--runtime）不支持跨平台目标 `{args.target_platform}`"
+                f"（当前运行器为 `{runner_platform or 'unknown'}`）"
+            )
     skipped: list[dict[str, str]] = []
     if args.select_platform_wheels and projects and not input_errors:
         reasons: dict[Path, str] = {}
-        projects, _ = select_platform_wheels(
-            projects,
-            target_python_version=args.python_version,
-            skip_reasons=reasons,
-        )
+        try:
+            projects, _ = select_platform_wheels(
+                projects,
+                target_python_version=args.python_version,
+                target_platform=args.target_platform,
+                skip_reasons=reasons,
+            )
+        except ValueError as exc:
+            input_errors.append(f"无法按目标平台筛选 wheel：{exc}")
         for path, reason in reasons.items():
             item = {"path": path.as_posix(), "reason": reason}
             try:
@@ -253,6 +287,15 @@ def main(argv: list[str] | None = None) -> int:
 
     origin: CandidateOrigin = args.candidate_origin
     trust_level = "pr_ci_advisory" if args.mode == "pr-ci" else "dev_local_untrusted"
+    allowed_artifacts: dict[str, str] = {}
+    for digest, reason in args.allow_artifact:
+        digest, reason = digest.lower(), reason.strip()
+        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            input_errors.append("--allow-artifact 须提供完整的 64 位十六进制 SHA-256")
+        elif not reason or digest in allowed_artifacts:
+            input_errors.append("--allow-artifact 须为每个不同的 SHA-256 提供豁免原因")
+        else:
+            allowed_artifacts[digest] = reason
 
     report = None
     if not input_errors:
@@ -270,11 +313,14 @@ def main(argv: list[str] | None = None) -> int:
                 release_mode=args.release,
                 verify_index_with_uv=args.verify_uv,
                 target_python_version=args.python_version,
+                target_platform=args.target_platform,
                 find_links=args.find_links or None,
                 no_index=args.no_index,
                 exceptions_file=args.exceptions,
                 excluded_local_sources=excluded,
                 repo_root=ROOT,
+                target_core_site=args.target_core_site,
+                allowed_artifacts=allowed_artifacts,
             )
         except (OSError, CoreMetadataError) as exc:
             input_errors.append(f"合规检查无法完成：{exc}")

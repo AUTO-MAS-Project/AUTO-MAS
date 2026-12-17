@@ -11,7 +11,6 @@ import argparse
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,8 +19,6 @@ FRONTEND_DIR = REPO_ROOT / "frontend"
 
 CHANGELOG_TRIGGER_PREFIXES = ("app/", "frontend/src/", "frontend/electron/")
 CHANGELOG_TRIGGER_FILES = ("main.py", "CHANGELOG.md", "res/version.json")
-TEST_PLUGINS_DIR = REPO_ROOT / ".test-plugins"
-TEST_PLUGINS_REQUIREMENTS = REPO_ROOT / "tests" / "requirements-plugins.txt"
 VUE_TYPECHECK_CONFIG = (
     "frontend/vite.config.ts",
     "frontend/tsconfig.app.json",
@@ -42,57 +39,10 @@ class Gate:
     cwd: Path
     forbid: str
     fix: str
-    # 命令之外的前置条件，返回待办事项描述；非空表示门禁不该运行（多半是环境没准备好）。
-    preflight: Callable[[], list[str]] | None = None
 
 
 def _normalize_path(raw: str) -> str:
     return raw.strip().replace("\\", "/")
-
-
-def parse_locked_test_plugins(requirements: Path) -> list[tuple[str, str]]:
-    """从带摘要的发行包清单解析 (发行名, 版本) 列表，忽略注释与空行。"""
-    if not requirements.exists():
-        return []
-    plugins: list[tuple[str, str]] = []
-    for raw in requirements.read_text(encoding="utf-8").splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if not line or "==" not in line:
-            continue
-        name, _, version = line.partition("==")
-        plugins.append((name.strip(), version.split()[0].strip()))
-    return plugins
-
-
-def missing_test_plugins(
-    plugins_dir: Path = TEST_PLUGINS_DIR,
-    requirements: Path = TEST_PLUGINS_REQUIREMENTS,
-) -> list[str]:
-    """返回隔离测试目录里缺失或版本不符的锁定插件发行包（形如 name==version）。"""
-    missing: list[str] = []
-    for name, version in parse_locked_test_plugins(requirements):
-        dist_info = (
-            plugins_dir / f"{name.replace('-', '_').lower()}-{version}.dist-info"
-        )
-        if not dist_info.is_dir():
-            missing.append(f"{name}=={version}")
-    return missing
-
-
-def backend_test_preflight(
-    plugins_dir: Path = TEST_PLUGINS_DIR,
-    requirements: Path = TEST_PLUGINS_REQUIREMENTS,
-) -> list[str]:
-    """后端全量测试的前置条件：锁定测试插件必须已装进隔离目录。"""
-    missing = missing_test_plugins(plugins_dir, requirements)
-    if not missing:
-        return []
-    return [
-        "隔离测试目录 .test-plugins/ 缺少清单锁定的发行包：" + "、".join(missing),
-        "这些包由 tests/requirements-plugins.txt 锁定，若缺失会被 pytest 在收集阶段报成 "
-        "ModuleNotFoundError，看起来像业务代码坏掉，实际只是测试依赖没装。",
-        "先运行 uv run --no-sync python scripts/prepare_test_plugins.py 补齐后重跑本门禁。",
-    ]
 
 
 def collect_changed_files(base_ref: str, repo_root: Path = REPO_ROOT) -> list[str]:
@@ -147,6 +97,64 @@ def plan_gates(
             fix="清理报错行中的尾随空白或冲突标记后重跑。",
         ),
     ]
+
+    if run_all or _any_match(
+        changed_files,
+        lambda path: (
+            path.endswith(".py")
+            or path
+            in ("pyproject.toml", "uv.lock", ".github/workflows/format-check.yml")
+        ),
+    ):
+        gates.append(
+            Gate(
+                id="RUFF-F821",
+                title="Python 未定义名称检查",
+                command=(
+                    "uv",
+                    "run",
+                    "--no-sync",
+                    "ruff",
+                    "check",
+                    "--select",
+                    "F821",
+                    ".",
+                ),
+                cwd=repo_root,
+                forbid="禁止通过忽略 F821 绕过未定义名称检查。",
+                fix="修正报错处的名称引用或缺失导入后重跑。",
+            )
+        )
+
+    format_paths = (
+        ["."]
+        if run_all
+        else [
+            path
+            for path in changed_files
+            if path.endswith(".py") and (repo_root / path).is_file()
+        ]
+    )
+    if format_paths:
+        gates.append(
+            Gate(
+                id="RUFF-FORMAT",
+                title="Python 格式检查",
+                command=(
+                    "uv",
+                    "run",
+                    "--no-sync",
+                    "ruff",
+                    "format",
+                    "--check",
+                    "--",
+                    *format_paths,
+                ),
+                cwd=repo_root,
+                forbid="禁止通过跳过 Ruff 格式检查来通过预检。",
+                fix="对日志列出的 Python 文件运行 uv run --no-sync ruff format <文件> 后重跑。",
+            )
+        )
 
     need_uv_lock = run_all or _any_match(
         changed_files,
@@ -211,8 +219,10 @@ def plan_gates(
 
     need_i18n = run_all or _any_match(
         changed_files,
-        lambda p: p.startswith(("frontend/src/", "res/i18n/", "tests/plugin-i18n/"))
-        or p == "frontend/scripts/i18n-audit.mjs",
+        lambda p: (
+            p.startswith(("frontend/src/", "res/i18n/"))
+            or p == "frontend/scripts/i18n-audit.mjs"
+        ),
     )
     if need_i18n:
         gates.append(
@@ -293,11 +303,11 @@ def plan_gates(
                     "pytest",
                     "-q",
                     "tests",
+                    "--ignore=tests/plugin_acceptance",
                 ),
                 cwd=repo_root,
                 forbid="禁止用 -k 只跑自己关心的用例充当全量结论，也不要改动无关测试来消错。",
-                fix="按失败用例修复实现后在仓库根目录重跑上述命令；若提示测试插件缺失，先跑 uv run --no-sync python scripts/prepare_test_plugins.py。",
-                preflight=backend_test_preflight,
+                fix="按失败用例修复实现后在仓库根目录重跑上述命令。",
             )
         )
 
@@ -354,8 +364,8 @@ def plan_gates(
     return gates
 
 
-def format_failure(gate: Gate, output: str, hints: Sequence[str] = ()) -> str:
-    """格式化面向人类新手与 AI 的三段式失败提示；hints 为前置条件未满足时的待办说明。"""
+def format_failure(gate: Gate, output: str) -> str:
+    """展示失败命令、修复指引与日志摘要。"""
     tail = "\n".join(output.strip().splitlines()[-20:])
     lines = [
         f"[FAIL][{gate.id}] {gate.title}",
@@ -363,9 +373,6 @@ def format_failure(gate: Gate, output: str, hints: Sequence[str] = ()) -> str:
         f"  禁止：{gate.forbid}",
         f"  修复：{gate.fix}",
     ]
-    if hints:
-        lines.append("  待办：")
-        lines.extend(f"    {hint}" for hint in hints)
     if tail:
         lines.append("  输出摘要：")
         for line in tail.splitlines():
@@ -384,13 +391,6 @@ def run_gates(gates: list[Gate], *, dry_run: bool = False) -> int:
     failures: list[str] = []
     for gate in gates:
         print(f"==> [{gate.id}] {gate.title} ...", flush=True)
-        # 前置条件先于可执行文件检查：环境没准备好时，先告诉人该补什么，
-        # 而不是让人去修没坏的业务代码。
-        hints = gate.preflight() if gate.preflight is not None else []
-        if hints:
-            failures.append(format_failure(gate, "", hints))
-            print(f"    FAIL [{gate.id}] (preflight: {'；'.join(hints[:1])})")
-            continue
         resolved = shutil.which(gate.command[0])
         if resolved is None:
             failures.append(

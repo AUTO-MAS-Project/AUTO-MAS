@@ -16,4 +16,3 @@ export type GameCalendarActivityInfo = {
      */
     endTime: string;
 };
-

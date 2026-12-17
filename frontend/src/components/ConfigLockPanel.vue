@@ -1,6 +1,6 @@
 <template>
-  <div :class="contentClass" :inert="configLocked">
-    <ConfigProvider :component-disabled="configLocked">
+  <div :class="contentClass" :inert="configLocked || disabled">
+    <ConfigProvider :component-disabled="configLocked || disabled">
       <a-alert
         v-if="configLocked"
         class="config-lock-alert"
@@ -27,6 +27,7 @@ const props = withDefaults(
     scriptId: string
     userId?: string
     contentClass: string
+    disabled?: boolean
     gameBinding?: 'auto' | 'none'
   }>(),
   { gameBinding: 'auto', userId: undefined }

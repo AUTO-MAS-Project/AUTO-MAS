@@ -36,4 +36,3 @@ export type MaaEndUserConfig_Notify = {
      */
     ToAddress?: (string | null);
 };
-

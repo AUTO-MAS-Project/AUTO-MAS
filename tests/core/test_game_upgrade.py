@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.core.config.game_upgrade import RECORD, migrate_game_documents
+from app.core.config.upgrade import RECORD, migrate_game_documents
 from app.utils import io
 
 

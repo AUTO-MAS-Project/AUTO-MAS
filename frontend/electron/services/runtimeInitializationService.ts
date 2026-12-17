@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { app } from 'electron'
 
 import { getLogger } from './logger'
+import { isPackagedApplication } from './instanceConfig'
 import { observeInitializationStage } from './initializationAnalytics'
 import {
   claimStartupAttempt,
@@ -25,6 +26,7 @@ import { runtimeFailureContext, type StartupFailureContext } from './startupReco
 import {
   RUNTIME_BINARY_ALIGN_ERROR,
   RUNTIME_BINARY_CANCELLED,
+  RUNTIME_LATEST_UNAVAILABLE,
   RuntimeBinaryAlignOptions,
   RuntimeBinaryAlignResult,
   RuntimeBinarySyncProgress,
@@ -141,7 +143,7 @@ export function toRuntimeVersion(raw: string): string {
 /** 本地打包通过 alpha 目标跟踪 dev，其余包沿用调用方目标或应用版本。 */
 export function resolveRuntimeTargetVersion(targetVersion?: string): string {
   if (
-    app.isPackaged &&
+    isPackagedApplication() &&
     process.resourcesPath &&
     existsSync(join(process.resourcesPath, 'auto-mas-backend-dev'))
   ) {
@@ -773,10 +775,11 @@ export class RuntimeInitializationService {
 
     // 第 0 步：先让 Runtime 自己对齐到线上最新版，再交给它去克隆源码。
     const aligned = await this.alignRuntime(bridge)
-    // 更新服务显式传 targetVersion，不能把切换到新版本的失败当成离线启动。
+    // 最新版查询可能同时遇到超时和 HTTP 拒绝。已有 Runtime 的启动可交由 bootstrap 校验。
+    // 更新服务显式传 targetVersion，切换到新版本仍要求完成对齐。
     const reuseEnvironment =
       !aligned.success &&
-      aligned.networkUnavailable === true &&
+      (aligned.code === RUNTIME_LATEST_UNAVAILABLE || aligned.networkUnavailable === true) &&
       this.options.launchConfig.runtimePath !== null &&
       this.options.targetVersion === undefined &&
       !this.cancelRequested
@@ -794,8 +797,8 @@ export class RuntimeInitializationService {
       command.push('--reuse-ready-environment')
     }
     if (reuseEnvironment) {
-      logger.warn('网络不可用，跳过 Runtime 更新检查，尝试复用本地运行环境启动')
-      bridge.observe(RUNTIME_BINARY_CHECK_STAGE, '网络不可用，跳过更新检查，正在检查本地运行环境')
+      logger.warn('Runtime 未完成线上对齐，尝试复用本地运行环境启动')
+      bridge.observe(RUNTIME_BINARY_CHECK_STAGE, 'Runtime 更新检查未完成，正在检查本地运行环境')
       // Runtime 仍检查仓库版本、环境状态与 venv 完整性；环境未就绪时不会伪装成成功。
       command.push('--if-needed')
     }

@@ -24,6 +24,7 @@ StageStatus = Literal[
 ]
 EnforcementMode = Literal["shadow", "enforce-new", "enforce-strict"]
 CandidateOrigin = Literal["official", "community"]
+ARTIFACT_PAYLOAD_RULE = "BASE-S14"
 
 NON_EXEMPTIBLE_RULES: frozenset[str] = frozenset(
     {
@@ -32,6 +33,7 @@ NON_EXEMPTIBLE_RULES: frozenset[str] = frozenset(
         "BASE-S05",
         "BASE-S08",
         "BASE-S13",
+        ARTIFACT_PAYLOAD_RULE,
         "GAME-S03",
         "UI-S01",
         "UI-S03",
@@ -224,7 +226,7 @@ def detect_host_commit(repo_root: Path) -> str:
 
 STATIC_RULES = tuple(
     f"{group}-S{i:02}"
-    for group, count in (("BASE", 13), ("GAME", 3), ("UI", 4))
+    for group, count in (("BASE", 14), ("GAME", 3), ("UI", 4))
     for i in range(1, count + 1)
 )
 

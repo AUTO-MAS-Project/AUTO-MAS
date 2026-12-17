@@ -1,0 +1,131 @@
+import { EventEmitter } from 'node:events'
+import { afterEach, expect, it, vi } from 'vite-plus/test'
+import { registerLocalRdp } from './localRdpHandlers'
+
+const { handle, authorize, windows } = vi.hoisted(() => ({
+  handle: vi.fn(),
+  authorize: vi.fn(() => true),
+  windows: [] as { show: ReturnType<typeof vi.fn>; isDestroyed: () => boolean }[],
+}))
+
+vi.mock('electron', () => ({
+  ipcMain: { handle },
+  BrowserWindow: class extends EventEmitter {
+    private destroyed = false
+    show = vi.fn()
+    setTitle = vi.fn()
+    constructor() {
+      super()
+      windows.push(this)
+    }
+    isDestroyed() {
+      return this.destroyed
+    }
+    destroy() {
+      this.destroyed = true
+      this.emit('closed')
+    }
+    getContentBounds() {
+      return { width: 800, height: 600 }
+    }
+    getNativeWindowHandle() {
+      const buffer = Buffer.alloc(8)
+      buffer.writeBigUInt64LE(42n)
+      return buffer
+    }
+  },
+}))
+vi.mock('./analyticsHandlers', () => ({ isApplicationWindowSender: authorize }))
+vi.mock('./initializationHandlers', () => ({ getLocalApiEndpoint: () => 'http://127.0.0.1:36164' }))
+vi.mock('../services/desktopSessionControl', () => ({ desktopSessionControlToken: 'test' }))
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  handle.mockClear()
+  authorize.mockReset().mockReturnValue(true)
+  windows.splice(0)
+})
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  '恢复只接受主窗口发送的事务编号',
+  async () => {
+    const transactionId = 'c54d39bf-2442-4679-a841-a914599dd3b1'
+    const fetch = vi.fn(async () => Response.json({ state: 'rolled_back' }))
+    vi.stubGlobal('fetch', fetch)
+    registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+    const invoke = handle.mock.calls[0][1]
+    authorize.mockReturnValue(false)
+    await expect(invoke({}, 'recover', { transactionId })).rejects.toThrow(
+      'local_preview_unavailable'
+    )
+    authorize.mockReturnValue(true)
+    await expect(invoke({}, 'recover', { transactionId: '../arbitrary' })).rejects.toThrow(
+      'local_preview_input_invalid'
+    )
+    expect(fetch).not.toHaveBeenCalled()
+    await expect(invoke({}, 'recover', { transactionId, directory: 'unused' })).resolves.toEqual({
+      state: 'rolled_back',
+    })
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:36164/internal/execution-session/local-preview/recover',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ transactionId }) })
+    )
+  }
+)
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  '解锁请求只允许主窗口发起',
+  async () => {
+    const fetch = vi.fn(async () => Response.json({ state: 'completed', detection: { checks: [] } }))
+    vi.stubGlobal('fetch', fetch)
+    registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+    const invoke = handle.mock.calls[0][1]
+    authorize.mockReturnValue(false)
+    await expect(invoke({}, 'unlock')).rejects.toThrow('local_preview_unavailable')
+    authorize.mockReturnValue(true)
+    await expect(invoke({}, 'unlock')).resolves.toEqual({
+      state: 'completed',
+      detection: { checks: [] },
+    })
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:36164/internal/execution-session/local-preview/unlock',
+      expect.objectContaining({ method: 'POST', body: '{}' })
+    )
+  }
+)
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  '等待宿主许可再显示窗口，宿主确认断开后回收窗口',
+  async () => {
+    vi.useFakeTimers()
+    const calls: { path: string; body?: Record<string, unknown> }[] = []
+    const channel = { id: 'one', username: 'Test', sid: 'S-1-5-21' }
+    const state = (phase: string) => ({
+      supported: true,
+      mode: 'local-rdp',
+      channels: [{ ...channel, phase }],
+    })
+    let approve!: (response: Response) => void
+    vi.stubGlobal('fetch', async (url: string, request: RequestInit) => {
+      const path = new URL(url).pathname
+      expect(request.headers).toMatchObject({ 'x-mas-desktop-session': 'test' })
+      calls.push({ path, body: request.body ? JSON.parse(String(request.body)) : undefined })
+      if (path.endsWith('/attach')) return new Promise<Response>(resolve => (approve = resolve))
+      return Response.json(state('idle'))
+    })
+    registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+    const invoke = handle.mock.calls[0][1]
+    const connecting = invoke({}, 'connect', { id: 'one' })
+    expect(windows[0].show).not.toHaveBeenCalled()
+    expect(calls[0].body).toMatchObject({ id: 'one', hwnd: '42' })
+    approve(Response.json(state('connected')))
+    await connecting
+    expect(windows[0].show).toHaveBeenCalledOnce()
+    await invoke({}, 'disconnect', { id: 'one' })
+    expect(windows[0].isDestroyed()).toBe(true)
+    expect(calls.filter(call => call.path.endsWith('/detach')).map(call => call.body)).toEqual([
+      { id: 'one', requestId: calls[0].body?.requestId },
+    ])
+  }
+)

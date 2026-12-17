@@ -76,6 +76,7 @@ import { getAppearance } from './services/appearanceService'
 import { getMascot } from './services/mascotPackageService'
 import { registerMysteryHandlers } from './ipc/mysteryHandlers'
 import { registerDesktopSession } from './ipc/desktopSessionHandlers'
+import { registerLocalRdp } from './ipc/localRdpHandlers'
 import {
   canElectronExitImmediately,
   canRequestRendererClose,
@@ -108,9 +109,10 @@ import {
   resolveStopAllTasksShortcut,
   isDevelopmentEnvironment,
   getDevelopmentServerUrl,
-  getDeveloperBackendRepo,
   getRendererEnvironmentArguments,
   getBackendOwnership,
+  isPackagedApplication,
+  resolveDesktopUpdateTarget,
 } from './services/instanceConfig'
 import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
@@ -315,6 +317,8 @@ const isAutoStart = process.argv.includes('--auto-start') || isScheduledWakeup
 // 配置接口
 interface AppConfig extends DesktopMascotHostPreferences {
   confirmBeforeClose: boolean
+  desktopSessionMinimizeToTray?: boolean
+  desktopSessionResolution?: unknown
   upgradeBackup?: { enabled?: boolean; directory?: string | null }
   lastCloseAction: 'quit' | 'tray'
   UI: {
@@ -342,6 +346,7 @@ interface AppConfig extends DesktopMascotHostPreferences {
 // 默认配置
 const defaultConfig: AppConfig = {
   confirmBeforeClose: true,
+  desktopSessionMinimizeToTray: false,
   lastCloseAction: 'quit',
   UI: {
     IfShowTray: false,
@@ -484,6 +489,8 @@ function createTray(): boolean {
   return true
 }
 
+let startupPlanRequested = false
+
 // 显示主窗口
 function showMainWindow(): void {
   if (!mainWindow) return
@@ -540,6 +547,12 @@ function rebuildTrayMenu(items: TrayItem[]): void {
     })
   })
 
+  if (desktopSession?.canShowPreview) {
+    menuItems.unshift({
+      label: desktopSession.showPreviewLabel,
+      click: desktopSession.showPreview,
+    })
+  }
   tray.setContextMenu(Menu.buildFromTemplate(menuItems))
 }
 
@@ -687,12 +700,18 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
   }
 }
 
-function requestRendererClose(reason: string, confirmRunningTasks = false): void {
+function requestRendererClose(
+  reason: string,
+  confirmRunningTasks = false,
+  checkedSession = false
+): void {
   if (!canRequestRendererClose({ coordinatedQuit, forceQuitInProgress, quitRequestInFlight }))
     return
-  if (desktopSession?.active) {
+  if (desktopSession && !checkedSession) {
+    quitRequestInFlight = true
     void desktopSession.closeForAppQuit().then(confirmed => {
-      if (confirmed) requestRendererClose(reason, confirmRunningTasks)
+      quitRequestInFlight = false
+      if (confirmed) requestRendererClose(reason, confirmRunningTasks, true)
     })
     return
   }
@@ -720,6 +739,7 @@ function updateTrayVisibility(config: AppConfig) {
   // 普通最小化保留任务栏入口；隐藏到托盘后必须保留托盘恢复入口。
   const shouldShowTray =
     config.UI.IfShowTray ||
+    desktopSession?.hiddenToTray ||
     forceTrayVisibleUntilWindowShown ||
     !mainWindow ||
     (!mainWindow.isVisible() && !mainWindow.isMinimized())
@@ -828,7 +848,7 @@ function parseConfigInteger(value: string | undefined, fallback: number): number
  * 打包分发不受影响（由 vite 产出的静态资源在 dist/ 中，正常读取）。
  */
 function assertDevelopmentRuntime(): void {
-  if (app.isPackaged) return
+  if (isPackagedApplication()) return
   if (getDevelopmentServerUrl()) return
 
   const message =
@@ -1016,6 +1036,7 @@ function createWindow() {
       isAutoStart &&
       isInitialStartup &&
       config.Start.IfMinimizeDirectly &&
+      !startupPlanRequested &&
       hideMainWindowToTray()
     ) {
       notifyWindowActivity('background')
@@ -1947,7 +1968,7 @@ ipcMain.handle('app-wait-for-quit-confirmation', () => {
 ipcMain.handle('app-prepare-quit', async () => {
   if (coordinatedQuit || forceQuitInProgress) return null
   if (activeQuitPreparation !== null) return activeQuitPreparation
-  if (desktopSession?.active && !(await desktopSession.closeForAppQuit())) return null
+  if (desktopSession && !(await desktopSession.closeForAppQuit())) return null
   observeScheduledWakeupQuit({ automatic: false })
   closeTelemetry ??= beginMainFeature('app_close_finished')
   clearQuitFallback()
@@ -2171,6 +2192,7 @@ ipcMain.handle('save-config', (event, patch, defaults) => {
     desktopMascot.configChanged(patch)
 
     if (patch && typeof patch === 'object') {
+      if ('desktopSessionMinimizeToTray' in patch) desktopSession?.refreshMinimizePreference()
       const themeChanged = [
         'themeMode',
         'themeColor',
@@ -2245,10 +2267,10 @@ ipcMain.handle('update-tray-config', async (_event, trayItems: TrayItem[]) => {
     saved = saveConfig(currentConfig)
     if (!saved) return false
 
-    // 销毁并重建托盘，强制右键菜单即时刷新为新配置；刷新失败不应导致配置保存失败
+    // 原地刷新菜单，保留已隐藏窗口的恢复入口。
     try {
-      if (tray) destroyTray()
       updateTrayVisibility(currentConfig)
+      rebuildTrayMenu(currentConfig.UI.TrayItems ?? DEFAULT_TRAY_ITEMS)
     } catch (refreshError) {
       logger.error('刷新托盘菜单失败', refreshError)
     }
@@ -2362,9 +2384,14 @@ ipcMain.handle('get-initialized-version', async () => {
 
 ipcMain.handle('set-initialized-version', async (_event, version: string) => {
   try {
+    if (resolveRuntimeLaunchModeDetail().mode === 'managed') {
+      if (!getBackendService().getStatus().isRunning) return false
+      version = app.getVersion()
+    }
     const config = loadConfig()
+    if (config.initializedVersion === version) return true
     config.initializedVersion = version
-    saveConfig(config)
+    if (!saveConfig(config)) return false
     logger.info(`初始化版本已保存: ${version}`)
     return true
   } catch (error) {
@@ -2425,39 +2452,59 @@ if (process.platform === 'win32') {
 
 app.whenReady().then(async () => {
   // 在 Electron 就绪后启动桌面运行能力、注册各业务 IPC 与更新服务，并创建应用窗口。
+  registerLocalRdp(() => mainWindow)
   desktopSession = registerDesktopSession(
     () => mainWindow,
     mainWindowIcon,
     () => loadConfig().language,
-    {
-      completed: () => loadConfig().desktopSessionLoginCompleted === true,
-      markCompleted: () => {
-        patchConfigFile(path.join(getAppRoot(), 'config', 'frontend_config.json'), {
-          desktopSessionLoginCompleted: true,
-        })
-      },
-    },
     () => {
       const config = loadConfig()
-      return { mode: config.desktopSessionMode, resolution: config.desktopSessionResolution }
+      return {
+        minimizeToTray: config.desktopSessionMinimizeToTray,
+        resolution: config.desktopSessionResolution,
+      }
+    },
+    {
+      refresh(ensureVisible = false) {
+        try {
+          const config = loadConfig()
+          if (ensureVisible && !createTray()) return false
+          updateTrayVisibility(config)
+          if (!tray || tray.isDestroyed()) return false
+          rebuildTrayMenu(config.UI.TrayItems ?? DEFAULT_TRAY_ITEMS)
+          return true
+        } catch (error) {
+          logger.error('刷新桌面分身托盘入口失败', error)
+          return false
+        }
+      },
     }
   )
   keepAwakeForScheduledWakeup(process.argv)
   recordDesktopStartup('Electron 就绪')
   const startupConfig = loadConfig()
-  const updateRoot = app.isPackaged ? path.dirname(app.getPath('exe')) : getAppRoot()
+  // 只有安装版的安装目录能承接正式升级；源码启动与安装版切开发后端都关闭桌面更新。
+  const desktopUpdateTarget = resolveDesktopUpdateTarget()
+  const desktopUpdatesEnabled = process.platform !== 'darwin' && desktopUpdateTarget === 'install'
+  const updateRoot = path.dirname(app.getPath('exe'))
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  const desktopUpdatesEnabled = process.platform !== 'darwin' && !getDeveloperBackendRepo()
-  if (desktopUpdatesEnabled) await recoverUpdateMaterials(updateRoot)
-  void startDesktopStartup({
-    version: app.getVersion(),
-    initializedVersion:
-      typeof startupConfig.initializedVersion === 'string'
-        ? startupConfig.initializedVersion
-        : undefined,
-    autoUpdate: startupConfig.Update.IfAutoUpdate,
-  }).then(result => {
+  void startDesktopStartup(
+    {
+      version: app.getVersion(),
+      initializedVersion:
+        typeof startupConfig.initializedVersion === 'string'
+          ? startupConfig.initializedVersion
+          : undefined,
+      autoUpdate: startupConfig.Update.IfAutoUpdate,
+    },
+    () => {
+      // 确认可能早于窗口加载结束，页面就绪后也不能再次藏到托盘。
+      startupPlanRequested = true
+      showMainWindow()
+    }
+  ).then(result => {
+    if (result.success && desktopUpdatesEnabled) void recoverUpdateMaterials(updateRoot)
     if (!result.success) {
       const attempt = localStartupAttempt()
       attempt?.logResult(
@@ -2480,6 +2527,7 @@ app.whenReady().then(async () => {
   registerAppUpdateHandlers({
     installRoot: updateRoot,
     updatesEnabled: desktopUpdatesEnabled,
+    updateTarget: desktopUpdateTarget,
     window: () => mainWindow,
     backendUrl: getLocalApiEndpoint,
     backend: getBackendService,

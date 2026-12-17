@@ -1,0 +1,27 @@
+{
+  "cjson": {
+    "license": "MIT License",
+    "name": "cJSON",
+    "version": "1.7.19"
+  },
+  "ffmpeg": {
+    "license": "GNU Lesser General Public License v2.1 or later",
+    "name": "FFmpeg",
+    "version": "9.0.2"
+  },
+  "freerdp": {
+    "license": "Apache License 2.0",
+    "name": "FreeRDP（含 WinPR）",
+    "version": "3.32.0"
+  },
+  "openssl": {
+    "license": "Apache License 2.0",
+    "name": "OpenSSL",
+    "version": "3.6.4"
+  },
+  "zlib": {
+    "license": "zlib License",
+    "name": "zlib",
+    "version": "1.3.2"
+  }
+}

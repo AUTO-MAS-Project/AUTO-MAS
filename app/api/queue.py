@@ -36,12 +36,12 @@ from pydantic import (
 )
 
 import app.models.config as _config_models
-from app.config.core.manager import TriggerChangePending
+from app.api._config_editors import config_update_result
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Commands, Config
 from app.core.config.manager import QueueItemNotFoundError, QueueNotFoundError
-from app.models.schema import ConfigSnapshotOut, OutBase
+from app.models.schema import ConfigSnapshotOut, ConfigUpdateOut, OutBase
 from app.utils import get_logger
 from app.utils.contracts.power import PowerSignal
 from app.utils.remote_origin import (
@@ -155,6 +155,9 @@ class QueueItemCreateOut(OutBase):
 class QueueItemUpdateIn(QueueSetInBase):
     queueItemId: str = Field(..., description="队列项ID")
     data: QueueItemInput = Field(..., description="队列项更新数据")
+    expectedScriptId: str | None = Field(
+        default=None, description="编辑账号时原托管 ID"
+    )
 
 
 class QueueItemDeleteIn(QueueSetInBase):
@@ -230,26 +233,29 @@ async def get_queues(queue: QueueGetIn = Body(...)) -> QueueGetOut:
     "/update",
     tags=["Update"],
     summary="更新调度队列配置信息",
-    response_model=OutBase,
+    response_model=ConfigUpdateOut,
     status_code=200,
 )
-async def update_queue(queue: QueueUpdateIn = Body(...)) -> OutBase:
+async def update_queue(queue: QueueUpdateIn = Body(...)) -> ConfigUpdateOut:
 
     data = queue.data.model_dump(exclude_unset=True)
     after = (data.get("Info") or {}).get("AfterAccomplish")
     if after == PowerSignal.RESTART_SELF and remote_restart_unavailable():
         # 队列跑完后同样会触发重启，与即时电源设置一并拒绝
-        return OutBase(code=409, status="error", message=REMOTE_RESTART_UNAVAILABLE)
+        return ConfigUpdateOut(
+            code=409, status="error", message=REMOTE_RESTART_UNAVAILABLE
+        )
     try:
-        await Config.update_queue(queue.queueId, data)
-    except TriggerChangePending as error:
-        return OutBase(code=409, status="error", message=error.message)
+        return await config_update_result(
+            Config.QueueConfig[UUID(queue.queueId)],
+            Config.update_queue(queue.queueId, data),
+            ConfigUpdateOut(),
+        )
     except Exception as e:
         logger.opt(exception=True).warning(f"update_queue失败: {type(e).__name__}: {e}")
-        return OutBase(
+        return ConfigUpdateOut(
             code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
         )
-    return OutBase()
 
 
 @router.post(
@@ -467,8 +473,14 @@ async def update_item(item: QueueItemUpdateIn = Body(...)) -> OutBase:
 
     try:
         await Config.update_queue_item(
-            item.queueId, item.queueItemId, item.data.model_dump(exclude_unset=True)
+            item.queueId,
+            item.queueItemId,
+            item.data.model_dump(exclude_unset=True),
+            expected_script_id=item.expectedScriptId,
         )
+    except ValueError as error:
+        logger.warning(f"update_item失败: {error}")
+        return OutBase(code=500, status="error", message=str(error))
     except Exception as e:
         logger.opt(exception=True).warning(f"update_item失败: {type(e).__name__}: {e}")
         return OutBase(

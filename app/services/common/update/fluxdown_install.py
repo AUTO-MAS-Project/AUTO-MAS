@@ -22,7 +22,7 @@
 
 FluxDown 的下载能力由两个发布包共同提供：CLI 包给出 ``fluxdown.exe``，
 Server 包给出 ``fluxdown-agent.exe`` 与 ``fluxdownd.exe``，三者必须位于同一
-目录才能启用断点续传。这里负责解析官方最新 Release、按镜像下载两个 zip、
+目录才能启用断点续传。这里负责查找官方最新可安装的组件 Release、按镜像下载两个 zip、
 校验 sha256、安全解压并原子替换到 MAS 用户数据目录，最后把路径写回
 ``Update.FluxdownPath``。
 
@@ -65,7 +65,8 @@ from app.utils.common.update_files import (
 logger = get_logger("FluxDown")
 
 _REPOSITORY = "zerx-lab/FluxDown"
-_GITHUB_API_LATEST = f"https://api.github.com/repos/{_REPOSITORY}/releases/latest"
+_GITHUB_API_RELEASES = f"https://api.github.com/repos/{_REPOSITORY}/releases"
+_GITHUB_API_LATEST = f"{_GITHUB_API_RELEASES}/latest"
 _GITHUB_RELEASES = f"https://github.com/{_REPOSITORY}/releases"
 RELEASE_PAGE = f"{_GITHUB_RELEASES}/latest"
 
@@ -106,6 +107,8 @@ def _server_names() -> tuple[str, str]:
 
 
 _RELEASE_CACHE_TTL = 600.0
+_RELEASES_PER_PAGE = 100
+_RELEASE_LOOKBACK_PAGES = 3
 _MAX_ARCHIVE_BYTES = 256 * 1024**2
 _MAX_MEMBER_BYTES = 512 * 1024**2
 _MAX_EXTRACTED_BYTES = 1024**3
@@ -114,7 +117,7 @@ _MAX_MEMBERS = 4096
 
 @dataclass(frozen=True)
 class FluxdownRelease:
-    """一次最新 Release 的解析结果。"""
+    """同一正式 Release 中的一对 CLI 和 Server。"""
 
     version: str
     tag: str
@@ -125,6 +128,14 @@ class FluxdownRelease:
     server_url: str
     cli_sha256: str | None
     server_sha256: str | None
+
+    @property
+    def release_page(self) -> str:
+        return f"{_GITHUB_RELEASES}/tag/{self.tag}"
+
+
+class _MissingReleaseAssets(RuntimeError):
+    """该发布未包含目标平台同版本的完整组件对。"""
 
 
 _release_cache: tuple[float, FluxdownRelease] | None = None
@@ -200,41 +211,77 @@ def _asset_sha256(asset: dict[str, Any]) -> str | None:
 
 
 async def fetch_latest_release(*, proxy: httpx.Proxy | None = None) -> FluxdownRelease:
-    """解析 FluxDown 最新 Release（10 分钟缓存，供设置页展示直链与安装共用）。"""
+    """选择官方最新可安装组件版本，供设置页与安装共用（缓存 10 分钟）。"""
 
     global _release_cache
     cached = _release_cache
     if cached and time.monotonic() - cached[0] < _RELEASE_CACHE_TTL:
         return cached[1]
 
-    payload = await _fetch_release_payload(proxy)
-    release = _parse_release(payload)
+    async with httpx.AsyncClient(
+        proxy=proxy, follow_redirects=False, timeout=20
+    ) as client:
+        release = await _select_release(client)
     _release_cache = (time.monotonic(), release)
     return release
 
 
-async def _fetch_release_payload(proxy: httpx.Proxy | None) -> dict[str, Any]:
+async def _get_release_response(
+    client: httpx.AsyncClient, url: str, *, params: dict[str, int] | None = None
+) -> tuple[httpx.Response, Any]:
     """摘要只信任 GitHub HTTPS API；下载镜像不能为自身软件包背书。"""
     try:
-        async with httpx.AsyncClient(
-            proxy=proxy, follow_redirects=False, timeout=20
-        ) as client:
-            response = await client.get(
-                _GITHUB_API_LATEST,
-                headers={
-                    "Accept": "application/vnd.github+json",
-                    "User-Agent": "AUTO-MAS",
-                },
-            )
-            response.raise_for_status()
-            payload = response.json()
-            if not isinstance(payload, dict):
-                raise RuntimeError("Release 响应不是对象")
-            return payload
-    except Exception as error:
+        response = await client.get(
+            url,
+            params=params,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "AUTO-MAS",
+            },
+        )
+        response.raise_for_status()
+        return response, response.json()
+    except (httpx.HTTPError, ValueError) as error:
         raise RuntimeError(
             f"无法从 GitHub 获取可信 FluxDown 版本信息: {error}"
         ) from error
+
+
+async def _select_release(client: httpx.AsyncClient) -> FluxdownRelease:
+    _, latest = await _get_release_response(client, _GITHUB_API_LATEST)
+    if not isinstance(latest, dict):
+        raise RuntimeError("FluxDown 最新 Release 响应不是对象")
+    try:
+        return _parse_release(latest)
+    except _MissingReleaseAssets as error:
+        missing = str(error)
+
+    # 上游可能单独发布桌面版，仅在资产确实缺失时向前查正式发布。
+    seen = {str(latest["tag_name"]).strip()}
+    for page in range(1, _RELEASE_LOOKBACK_PAGES + 1):
+        response, candidates = await _get_release_response(
+            client,
+            _GITHUB_API_RELEASES,
+            params={"per_page": _RELEASES_PER_PAGE, "page": page},
+        )
+        if not isinstance(candidates, list):
+            raise RuntimeError("FluxDown Release 列表响应不是数组")
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                raise RuntimeError("FluxDown Release 列表含无效发布")
+            if candidate.get("draft") or candidate.get("prerelease"):
+                continue
+            tag = str(candidate.get("tag_name") or "").strip()
+            if tag in seen:
+                continue
+            try:
+                return _parse_release(candidate)
+            except _MissingReleaseAssets:
+                seen.add(tag)
+        if "next" not in response.links:
+            break
+
+    raise RuntimeError(f"{missing}，在已查询的正式发布中也没有完整组件对")
 
 
 def _parse_release(payload: dict[str, Any]) -> FluxdownRelease:
@@ -250,16 +297,17 @@ def _parse_release(payload: dict[str, Any]) -> FluxdownRelease:
     server_name = _ASSET_SERVER.format(
         version=version, system=system, arch=arch, archive=archive
     )
-    assets = {
-        str(asset.get("name") or ""): asset
-        for asset in payload.get("assets") or []
-        if isinstance(asset, dict)
-    }
+    raw_assets = payload.get("assets")
+    if not isinstance(raw_assets, list) or not all(
+        isinstance(asset, dict) for asset in raw_assets
+    ):
+        raise RuntimeError(f"FluxDown Release {tag} 资产列表无效")
+    assets = {str(asset.get("name") or ""): asset for asset in raw_assets}
     cli_asset = assets.get(cli_name)
     server_asset = assets.get(server_name)
     if cli_asset is None or server_asset is None:
-        raise RuntimeError(
-            f"最新 Release {tag} 缺少 {system}/{arch} 的 CLI/Server 资产"
+        raise _MissingReleaseAssets(
+            f"Release {tag} 缺少 {system}/{arch} 的 CLI/Server 资产"
         )
 
     def url_of(name: str, asset: dict[str, Any]) -> str:

@@ -9,7 +9,6 @@ import io
 import json
 import os
 import platform
-import re
 import shutil
 import sys
 from collections.abc import Collection, Mapping
@@ -299,31 +298,15 @@ def verify_staged_integrity(
     return valid
 
 
-def effective_core_version(version: str | None = None) -> str:
-    """返回插件依赖求解与本地注册使用的宿主 SDK 版本。
+def effective_core_version() -> str:
+    """兼容入口：读取实际 SDK 身份。
 
-    生产环境严格沿用发行版本号；开发源码环境处于下一目标版本开发周期中，
-    默认将当前预发布号顺延一版（如 v5.10.0-beta.1 -> v5.10.0-beta.2），
-    正式号顺延下一小版本预发布号，并支持通过 AUTO_MAS_DEV_CORE_VERSION 显式覆写。
+    新代码应直接调用 ``app.plugin.runtime.core_version.current_core_version``。
+    待 ``app/core/plugin/manager.py`` 与 ``app/plugin/uv/ops.py`` 完成迁移后移除。
     """
-    from app.core import Config
-    from app.utils.common.environment import is_development_environment
+    from app.plugin.runtime.core_version import current_core_version
 
-    raw = Config.VERSION if version is None else version
-    if not is_development_environment():
-        return raw
-    override = os.environ.get("AUTO_MAS_DEV_CORE_VERSION", "").strip()
-    if override:
-        return override
-    beta = re.fullmatch(r"(v?\d+\.\d+\.\d+)-beta\.(\d+)", raw)
-    if beta:
-        return f"{beta.group(1)}-beta.{int(beta.group(2)) + 1}"
-    release = re.fullmatch(r"(v?)(\d+)\.(\d+)\.(\d+)", raw)
-    if release:
-        return (
-            f"{release.group(1)}{release.group(2)}.{int(release.group(3)) + 1}.0-beta.1"
-        )
-    return raw
+    return current_core_version()
 
 
 def environment_fingerprint(

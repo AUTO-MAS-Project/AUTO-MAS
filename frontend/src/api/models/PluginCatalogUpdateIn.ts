@@ -13,4 +13,3 @@ export type PluginCatalogUpdateIn = {
      */
     data: PluginMetaInput;
 };
-

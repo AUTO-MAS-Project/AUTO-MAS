@@ -15,4 +15,3 @@ export type ConfigBackupItemOut = {
      */
     base?: (string | null);
 };
-

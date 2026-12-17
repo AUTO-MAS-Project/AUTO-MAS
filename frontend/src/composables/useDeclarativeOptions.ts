@@ -1,5 +1,6 @@
 import { computed, type ComputedRef } from 'vue'
 import { useQueries } from '@tanstack/vue-query'
+import { ExecutionSessionService } from '@/api/services/ExecutionSessionService'
 import { useI18n } from 'vue-i18n'
 import {
   OpenAPI,
@@ -37,6 +38,14 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
   const { t, locale } = useI18n()
   function hostOptions(hint: DeclarativeHint, gameId: unknown) {
     switch (hint.endpoint) {
+      case '/api/execution-session/options?scope=script':
+        return ExecutionSessionService.executionSessionOptionsApiExecutionSessionOptionsGet(
+          'script'
+        )
+      case '/api/execution-session/options?scope=queue_item':
+        return ExecutionSessionService.executionSessionOptionsApiExecutionSessionOptionsGet(
+          'queue_item'
+        )
       case '/api/plugin/options/games':
         return Service.pluginGameOptionsApiPluginOptionsGamesPost()
       case '/api/plugin/options/devices':

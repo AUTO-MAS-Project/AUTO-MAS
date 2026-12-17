@@ -24,4 +24,3 @@ export type CommunityActivityOut = {
      */
     data?: Array<CommunityActivitySnapshotOut>;
 };
-

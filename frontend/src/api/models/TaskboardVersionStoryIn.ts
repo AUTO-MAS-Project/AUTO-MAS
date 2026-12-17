@@ -13,4 +13,3 @@ export type TaskboardVersionStoryIn = {
      */
     observed_at?: number;
 };
-

@@ -9,4 +9,3 @@ export type CollectionOrderItem = {
     uid: string;
     type: string;
 };
-

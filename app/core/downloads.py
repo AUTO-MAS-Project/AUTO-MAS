@@ -29,6 +29,7 @@ from app.core.download_diagnostics import (
     redact_history_error,
     safe_origin,
 )
+from app.execution_session.services import service as _runtime_service
 from app.models.config.setting import FluxdownRecord
 from app.models.schema import DownloadRequest, DownloadSnapshot
 from app.services.common.update import fluxdown as _service_update_fluxdown
@@ -265,6 +266,7 @@ class _Artifact:
 @dataclass
 class _Entry:
     owners: set[str] = field(default_factory=set)
+    scoped_owners: dict[str, DownloadRequest] = field(default_factory=dict)
     artifacts: dict[tuple[str, str | None], _Artifact] = field(default_factory=dict)
     retired: list[_Artifact] = field(default_factory=list)
     touched: float = field(default_factory=monotonic)
@@ -327,7 +329,9 @@ class DownloadManager:
         """返回下载中心是否已停止受理新请求，供调用方结束重试等待。"""
         return self._closing
 
-    def request(self, request: DownloadRequest, *, owner: str) -> bool:
+    def request(
+        self, request: DownloadRequest, *, owner: str, scoped: bool = False
+    ) -> bool:
         """按自定义 key 或 URL 及文件身份复用下载，成功后登记使用者；文件丢失时补下，容量忙时拒绝。"""
         if self._closing:
             raise RuntimeError("download_manager_closed")
@@ -340,6 +344,23 @@ class DownloadManager:
         ):
             raise FluxdownCancelUnconfirmed("download_writer_unconfirmed")
         artifact = entry.artifacts.get(request.identity) if entry else None
+        if (
+            entry is not None
+            and entry.owners - {owner}
+            and (scoped or entry.scoped_owners)
+        ):
+            # 不允许通过同一个缓存键替换其他租约的 URL 或内容身份。
+            # 完全相同的需求只增加引用，不修改已有下载轮次。
+            if (
+                artifact is None
+                or artifact.request != request
+                or artifact.snapshot.state == "cancelling"
+            ):
+                return False
+            entry.owners.add(owner)
+            if scoped:
+                entry.scoped_owners[owner] = request
+            return True
         if artifact is not None:
             if artifact.snapshot.writer_unconfirmed:
                 raise FluxdownCancelUnconfirmed("download_writer_unconfirmed")
@@ -355,6 +376,8 @@ class DownloadManager:
                 artifact.snapshot.url = request.url
                 artifact.snapshot.key = request.key
                 entry.owners.add(owner)
+                if scoped:
+                    entry.scoped_owners[owner] = request
                 entry.touched = monotonic()
                 return True
         entry = entry or _Entry()
@@ -362,6 +385,8 @@ class DownloadManager:
         if artifact is None:
             return False
         entry.owners.add(owner)
+        if scoped:
+            entry.scoped_owners[owner] = request
         entry.touched = monotonic()
         self._entries[request.cache_key] = entry
         return True
@@ -548,10 +573,20 @@ class DownloadManager:
         artifact = entry.artifacts.get(request.identity) if entry else None
         return artifact.method if artifact is not None else ""
 
-    def query(self, request: DownloadRequest) -> DownloadSnapshot:
+    def query(
+        self, request: DownloadRequest, *, owner: str | None = None
+    ) -> DownloadSnapshot:
         """返回指定文件身份的状态副本；成功文件已丢失且仍有使用者时，尝试补交下载。"""
         entry = self._entries.get(request.cache_key)
         artifact = entry.artifacts.get(request.identity) if entry else None
+        if owner is not None and (
+            entry is None
+            or owner not in entry.owners
+            or entry.scoped_owners.get(owner) != request
+            or artifact is None
+            or artifact.request != request
+        ):
+            raise PermissionError("下载资源未授权给此使用者")
         if artifact is None:
             kind, identity = request.identity
             return DownloadSnapshot(
@@ -607,12 +642,13 @@ class DownloadManager:
         ]
         return [self.query(request) for request in requests]
 
-    async def release(self, url: str, *, owner: str) -> bool:
+    async def release(self, url: str, *, owner: str, scoped: bool = False) -> bool:
         """按自定义 key 或原 URL 释放使用者引用，最后一次释放取消未完成轮次并等待停写。"""
         entry = self._entries.get(url)
-        if entry is None:
+        if entry is None or (scoped and owner not in entry.scoped_owners):
             return True
         entry.owners.discard(owner)
+        entry.scoped_owners.pop(owner, None)
         if entry.owners:
             return True
         artifacts = [*entry.artifacts.values(), *entry.retired]
@@ -692,4 +728,4 @@ class DownloadManager:
         return True
 
 
-Downloads = DownloadManager()
+Downloads = _runtime_service("downloads", DownloadManager)

@@ -1,40 +1,64 @@
 import asyncio
+import ctypes
 import os
 import subprocess
 import time
 from collections.abc import Sequence
-from contextlib import suppress
+from contextlib import ExitStack, suppress
+from ctypes import wintypes
 from pathlib import Path
 from threading import Lock
 from typing import Any
-from weakref import WeakKeyDictionary
 
 import psutil
 import pywintypes
 import win32api
 import win32con
+import win32event
 import win32job
 import win32process
+import winerror
 
 from app.utils.common.process.runner import ProcessRunner
 from app.utils.common.process.session import (
-    desktop_process_target,
     process_in_scope,
     restricted_session,
 )
 
 from ..contracts.process import ElevatedProcess
 
-_desktop_jobs: WeakKeyDictionary["WindowsTaskProcessJob", int] = WeakKeyDictionary()
+_query_job = ctypes.WinDLL("kernel32", use_last_error=True).QueryInformationJobObject
+_query_job.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_int,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+]
+_query_job.restype = wintypes.BOOL
 
 
-def desktop_task_processes(session_id: int) -> set[int]:
-    return {
-        pid
-        for job, session in tuple(_desktop_jobs.items())
-        if session == session_id
-        for pid in job.process_ids()
-    }
+def _job_process_ids(job: Any) -> tuple[int, ...]:
+    """读取实际返回的 PID 数量，避免 pywin32 在进程退出期间构造不完整元组。"""
+    capacity = 64
+    while True:
+        # JOBOBJECT_BASIC_PROCESS_ID_LIST：两个 DWORD，随后是 ULONG_PTR 数组。
+        buffer = ctypes.create_string_buffer(
+            8 + ctypes.sizeof(ctypes.c_size_t) * capacity
+        )
+        if _query_job(
+            int(job),
+            win32job.JobObjectBasicProcessIdList,
+            buffer,
+            ctypes.sizeof(buffer),
+            None,
+        ):
+            count = wintypes.DWORD.from_buffer(buffer, 4).value
+            return tuple((ctypes.c_size_t * count).from_buffer(buffer, 8))
+        error = ctypes.get_last_error()
+        if error != winerror.ERROR_MORE_DATA:
+            raise ctypes.WinError(error)
+        capacity = max(capacity * 2, wintypes.DWORD.from_buffer(buffer).value)
 
 
 class WindowsTaskProcessJob:
@@ -69,8 +93,6 @@ class WindowsTaskProcessJob:
             except BaseException:
                 self.close()
                 raise
-        if (desktop := desktop_process_target.get()) is not None:
-            _desktop_jobs[self] = desktop.session_id
 
     @staticmethod
     def _create_job() -> Any:
@@ -236,12 +258,29 @@ class WindowsTaskProcessJob:
             return True
 
     def kill(self) -> None:
-        with self._lock:
+        with self._lock, ExitStack() as handles:
             if self._closed:
                 return
             self._stopping = True
             errors = []
             jobs = (*self._handles.values(), *self._adopted)
+            processes = []
+            # Job 计数可能先于进程退出句柄归零；终止前固定已有进程，避免提前交还资源。
+            for job in jobs:
+                try:
+                    for pid in _job_process_ids(job):
+                        try:
+                            process = win32api.OpenProcess(
+                                win32con.SYNCHRONIZE, False, pid
+                            )
+                        except pywintypes.error as error:
+                            if error.winerror != winerror.ERROR_INVALID_PARAMETER:
+                                errors.append(error)
+                        else:
+                            handles.callback(process.Close)
+                            processes.append(process)
+                except Exception as error:
+                    errors.append(error)
             for job in jobs:
                 try:
                     win32job.TerminateJobObject(job, 1)
@@ -259,6 +298,13 @@ class WindowsTaskProcessJob:
                     if time.monotonic() >= deadline:
                         raise TimeoutError("任务进程组强制终止后仍有进程存活")
                     time.sleep(0.01)
+                for process in processes:
+                    remaining = max(0, int((deadline - time.monotonic()) * 1000))
+                    if (
+                        win32event.WaitForSingleObject(process, remaining)
+                        != win32con.WAIT_OBJECT_0
+                    ):
+                        raise TimeoutError("任务进程组强制终止后仍有进程未确认退出")
             except Exception as error:
                 errors.append(error)
             if errors:
@@ -271,9 +317,7 @@ class WindowsTaskProcessJob:
             return {
                 pid
                 for job in (*self._handles.values(), *self._adopted)
-                for pid in win32job.QueryInformationJobObject(
-                    job, win32job.JobObjectBasicProcessIdList
-                )
+                for pid in _job_process_ids(job)
             }
 
     def has_active_processes(self) -> bool:
@@ -327,16 +371,7 @@ class WindowsProcessPlatform:
     breakaway_flags = subprocess.CREATE_BREAKAWAY_FROM_JOB
 
     async def open_protocol(self, protocol_url: str) -> None:
-        desktop = desktop_process_target.get()
-        if desktop is None:
-            os.startfile(protocol_url)
-            return
-        from app.utils.common.process.scope import current_process_scope
-        from app.utils.windows.desktop_session.process_runner import open_in_desktop
-
-        if (scope := current_process_scope.get()) is not None:
-            scope.ensure_can_start()
-        await open_in_desktop(desktop, protocol_url)
+        os.startfile(protocol_url)
 
     async def kill_process(self, pid: int, kill_tree: bool = False) -> tuple[bool, str]:
         """用 taskkill 终止进程，返回 (是否成功, 失败原因)。"""

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, useId, useSlots, type Component } from 'vue'
-import { DownOutlined, RightOutlined } from '@ant-design/icons-vue'
+import { DownOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons-vue'
 
 /**
  * 通用分区容器。
@@ -16,7 +16,7 @@ const props = withDefaults(
     icon?: Component
     variant?: 'card' | 'plain' | 'sub'
     density?: 'default' | 'compact'
-    collapsible?: boolean
+    collapsible?: boolean | 'header'
     anchorId?: string
   }>(),
   {
@@ -55,7 +55,11 @@ const toggleCollapsed = () => {
     :data-section-anchor="anchorId"
   >
     <slot name="leading" />
-    <div v-if="hasHeader" class="section-header">
+    <div
+      v-if="hasHeader"
+      class="section-header"
+      :class="{ 'section-header--toggle': collapsible === 'header' }"
+    >
       <h3>
         <button
           v-if="collapsible"
@@ -66,7 +70,8 @@ const toggleCollapsed = () => {
           :aria-labelledby="titleId"
           @click="toggleCollapsed"
         >
-          <RightOutlined v-if="collapsed" aria-hidden="true" />
+          <LeftOutlined v-if="collapsed && collapsible === 'header'" aria-hidden="true" />
+          <RightOutlined v-else-if="collapsed" aria-hidden="true" />
           <DownOutlined v-else aria-hidden="true" />
         </button>
         <span v-if="icon" class="ui-section-card-icon" aria-hidden="true">
@@ -134,7 +139,7 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0 12px;
-  margin-bottom: 0;
+  margin-bottom: var(--config-section-header-gap, 0);
   min-height: 60px;
   padding: 16px 0 10px;
   border-bottom: 0;
@@ -157,11 +162,11 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0 12px;
-  margin-bottom: 16px;
+  margin-bottom: var(--config-section-header-gap, 16px);
 }
 
 .ui-section-card--plain.ui-section-card--compact .section-header {
-  margin-bottom: 12px;
+  margin-bottom: var(--config-section-header-gap, 12px);
   border-bottom-width: 1px;
 }
 
@@ -215,6 +220,9 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
   align-items: center;
   gap: inherit;
   min-width: 0;
+  font-size: var(--config-section-title-size, inherit);
+  font-weight: var(--config-section-title-weight, inherit);
+  line-height: var(--config-section-title-line-height, inherit);
 }
 
 .ui-section-card-toggle {
@@ -235,6 +243,29 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
 .ui-section-card-toggle:hover {
   background: var(--ant-color-fill-secondary);
   color: var(--ant-color-text);
+}
+
+.section-header--toggle {
+  position: relative;
+}
+
+.section-header--toggle > h3 {
+  padding-inline-end: 22px;
+}
+
+/* 有独立操作或副标题时，点击区域只覆盖标题单元格。 */
+.section-header--toggle:has(.ui-section-card-actions, .ui-section-card-subtitle) > h3 {
+  position: relative;
+}
+
+.section-header--toggle .ui-section-card-toggle {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  justify-content: flex-end;
+  padding-inline-end: 5px;
+  background: transparent;
 }
 
 .ui-section-card-icon {
@@ -304,7 +335,7 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
 
 .ui-section-card--card
   :deep(:is(.ant-select, .ant-input, .ant-input-number, .ant-btn, .ant-segmented)) {
-  font-size: 12px;
+  font-size: var(--config-control-font-size, 12px);
 }
 
 /* 只统一默认浅色外观的静止控件边框，保留交互态。 */

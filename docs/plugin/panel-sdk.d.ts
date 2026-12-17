@@ -24,7 +24,7 @@ declare module '@auto-mas/host' {
   }
 
   export interface PluginPanelTarget {
-    kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools'
+    kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools' | 'game'
     scriptId: string | null
     userId: string | null
     planId: string | null
@@ -95,7 +95,8 @@ declare module '@auto-mas/host' {
     component?: string
     secret?: boolean
     editable?: boolean
-    state?: 'idle' | 'busy'
+    state?: 'idle' | 'busy' | 'cancelling'
+    cancellable?: boolean
     masked?: boolean
     format?: string | null
     path_kind?: 'file' | 'folder' | 'any' | null
@@ -104,6 +105,8 @@ declare module '@auto-mas/host' {
     min?: number | null
     max?: number | null
     precision?: number
+    /** 字段在 24 格动态布局中的列宽（1—24）；省略时使用控件默认宽度。 */
+    span?: number
     step?: number
     options?: Array<{ value: string | number | boolean; label?: string }> | null
     multiple?: boolean
@@ -115,12 +118,25 @@ declare module '@auto-mas/host' {
     plan_type?: string
     deps?: string[] | null
     widget?: string | null
+    /** 分组级实时显隐：按编辑稿中的字段值决定是否展示，不需要先保存。 */
+    show_when?: Record<string, Array<string | number | boolean>>
   }
 
   export interface PluginPanelGroup {
     name: string
     hints: readonly DeclarativeHint[]
   }
+
+  export interface PluginPanelLeaveContext {
+    /** 本次守卫执行专属的中止信号；守卫结束、超时、取消或面板卸载后自动 abort。 */
+    readonly signal: AbortSignal
+    /** 绑定本次守卫生命周期的确认弹窗；超时或取消时自动关闭，已结束的守卫再次调用将直接返回 { confirmed: false }。 */
+    confirm: (options: PluginPanelConfirmOptions) => Promise<{ confirmed: boolean }>
+  }
+
+  export type PluginPanelLeaveGuard = (
+    context: PluginPanelLeaveContext
+  ) => Promise<boolean> | boolean
 
   export interface PluginPanelContext {
     /** 运行时已有。挂载元信息。 */
@@ -165,10 +181,17 @@ declare module '@auto-mas/host' {
       changes: PluginPanelChange[],
       phase?: 'draft' | 'commit'
     ) => Promise<PluginPanelSaveResult>
+    /**
+     * 切换账号、离开配置编辑页或正常关闭应用前执行。返回 false 拦截，返回 true 放行。
+     * 返回手动注销函数；面板卸载、重载或降级时由宿主自动清理。
+     * 单次离页/关窗中所有插件守卫共用 10 秒总超时预算：单个守卫抛错时记录错误、关闭其守卫弹窗并继续后续守卫；总预算耗尽时记录错误、关闭本次插件守卫弹窗并跳过剩余插件守卫（宿主保存队列、未保存草稿确认与原生会话停止仍照常保护）。
+     * 如需在守卫内弹确认，请使用入参 `context.confirm` 并尊重 `context.signal`（勿用面板级 `panel.confirm`）；仍建议以冲刷在途写入与快速校验为主，避免长耗时交互确认。
+     * 旧宿主或未接入离页守卫的宿主容器中为 undefined。
+     */
+    registerBeforeLeave?: (guard: PluginPanelLeaveGuard) => () => void
     runAction: (
       group: string,
-      field: string,
-      value?: unknown
+      field: string
     ) => Promise<'success' | 'cancelled' | 'error'>
     pickPath: (options: PluginPanelPickPathOptions) => Promise<PluginPanelPickPathResult>
     confirm: (options: PluginPanelConfirmOptions) => Promise<{ confirmed: boolean }>
@@ -178,8 +201,11 @@ declare module '@auto-mas/host' {
     /** 使用系统默认应用打开 HTTP(S) 或邮件链接。 */
     openExternal: (url: string) => void
     openScriptSettings?: () => void
-    startNativeSession?: () => Promise<void>
+    startNativeSession?: (operation?: 'config' | 'view') => Promise<void>
+    /** 定位配置页末尾的恢复分组；插件子页沿用恢复弹窗。 */
     openRestoreModal?: () => void
+    /** 仅订阅当前启用实例的同名事件。指定了目标的消息只投递给对应配置。 */
+    onEvent<T extends object>(event: string, listener: (payload: T) => void): () => void
     onConfigReloaded: (listener: (revision: number) => void) => () => void
     showDesktopSession?: () => boolean
     onDesktopSessionChange?: (listener: (id: unknown) => void) => () => void
@@ -199,6 +225,14 @@ declare module '@auto-mas/host' {
    *   必须从 '@auto-mas/host' 调用；禁止再包一层，禁止各仓自己实现一份。
    *   把本文件复制到 env.d.ts 除外。
    */
+  /** game 挂载位只展示当前目标的运行态快照。业务结构由所属插件声明。 */
+  export type GamePanelContext<T extends object = Record<string, unknown>> =
+    Omit<PluginPanelContext, 'values' | 'surface' | 'saveConfig'> & {
+      readonly surface: 'game'
+      readonly values: ComputedRef<{ readonly ui: { readonly maintenance?: Readonly<T> | null } }>
+    }
+
+  export function usePanel<T extends object>(panel: GamePanelContext<T>): GamePanelContext<T>
   export function usePanel(panel: PluginPanelContext): PluginPanelContext
 }
 
@@ -372,6 +406,9 @@ declare module '@auto-mas/ui' {
       step?: number
       precision?: number
       unit?: string
+      /** 当前数值的替代文案，聚焦编辑时恢复数字。 */
+      valueLabel?: string
+      /** @deprecated 即将移除，改用 valueLabel。 */
       zeroLabel?: string
       disabled?: boolean
       ariaLabel?: string
@@ -450,7 +487,7 @@ declare module '@auto-mas/ui' {
       icon?: Component
       variant?: 'card' | 'plain' | 'sub'
       density?: 'default' | 'compact'
-      collapsible?: boolean
+      collapsible?: boolean | 'header'
       anchorId?: string
       collapsed?: boolean
     },
@@ -561,7 +598,6 @@ declare module '@auto-mas/blocks' {
       quickConfigBinding?: ConfigFieldBinding
       options?: ConfigModeOption[]
       alertMessage?: string
-      showImport?: boolean
       showActions?: boolean
       showQuickConfig?: boolean
       quickConfigReadonly?: boolean
@@ -569,11 +605,9 @@ declare module '@auto-mas/blocks' {
       embedded?: boolean
     }
   >
+  /** 账号面的 info 分组使用宿主默认账号布局；其他分组保留声明式布局。 */
   export const DeclarativeGroup: DefineSetupFnComponent<PanelProps & { groups: string[] }>
   export const GameBindingBlock: DefineSetupFnComponent<PanelProps>
-  export const MaintenanceBlock: DefineSetupFnComponent<
-    PanelProps & { targets?: 'script' | 'account' | 'both' }
-  >
   export const NotifyBlock: DefineSetupFnComponent<PanelProps>
   export const ScriptHooksBlock: DefineSetupFnComponent<PanelProps>
   export const WebhooksBlock: DefineSetupFnComponent<PanelProps>

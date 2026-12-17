@@ -1,11 +1,10 @@
 <template>
-  <div class="plans-header app-page-header">
-    <div class="header-left">
-      <h1 class="page-title app-page-title">{{ t('core.plan.title') }}</h1>
-    </div>
-    <div class="header-actions">
-      <a-space size="middle">
-        <DocLink :url="MAS_DOC_URLS.plans" />
+  <PageHeader :title="t('core.plan.title')">
+    <template #meta>
+      <DocLink :url="MAS_DOC_URLS.plans" />
+    </template>
+    <template #actions>
+      <a-space class="header-actions" size="middle">
         <a-dropdown :trigger="['click']">
           <template #overlay>
             <a-menu @click="onAddPlanMenu">
@@ -35,8 +34,8 @@
           {{ t('core.plan.deleteCurrent') }}
         </ConfirmActionButton>
       </a-space>
-    </div>
-  </div>
+    </template>
+  </PageHeader>
   <UniversalPlanCreateDialog
     ref="universalDialog"
     :active-plan-id="activePlanId"
@@ -57,7 +56,7 @@ import {
   type PlanTypeOption,
 } from '@/utils/planTypeRegistry'
 import type { PlanListItem } from '../planList'
-import { ConfirmActionButton } from '@/components/ui'
+import { ConfirmActionButton, PageHeader } from '@/components/ui'
 import DocLink from '@/components/DocLink.vue'
 import { MAS_DOC_URLS } from '@/utils/openExternal'
 
@@ -92,20 +91,3 @@ const onAddPlanMenu = ({ key }: { key: string }) => {
   addPlan(key)
 }
 </script>
-
-<style scoped>
-.header-left {
-  flex: 1;
-  min-width: 0; /* 防止文字溢出 */
-}
-
-.page-title {
-  white-space: nowrap; /* 防止标题换行 */
-  overflow: hidden;
-  text-overflow: ellipsis; /* 长标题时显示省略号 */
-}
-
-.header-actions {
-  flex-shrink: 0;
-}
-</style>

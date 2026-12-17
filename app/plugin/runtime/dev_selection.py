@@ -11,28 +11,18 @@ from typing import TYPE_CHECKING
 
 from app.plugin.types import CORE_PLUGIN_NAME, PLUGIN_ID_TAG_PREFIX
 from app.utils import get_logger
+from app.utils.common.environment import is_development_environment
 
 if TYPE_CHECKING:
-    from app.plugin.compliance.models import EnforcementMode, Finding
+    from app.plugin.compliance.models import Finding
 
 logger = get_logger("开发插件选择")
 
 
 def dev_compliance_enabled() -> bool:
-    """是否启用开发态本地插件单候选合规隔离门禁。"""
-    return os.environ.get("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "").strip().lower() in {
-        "1",
-        "true",
-        "on",
-    }
-
-
-def market_compliance_mode() -> EnforcementMode | None:
-    """读取市场安装/升级合规准入档位；未配置或设为 off 时返回 None。"""
-    raw = os.environ.get("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "").strip().lower()
-    if raw in {"shadow", "enforce-new", "enforce-strict"}:
-        return raw  # type: ignore[return-value]
-    return None
+    """是否启用开发态本地插件单候选合规隔离门禁（开发态默认开启，可设 0/false/off/no 临时关闭）。"""
+    value = os.environ.get("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "").strip().lower()
+    return is_development_environment() and value not in {"0", "false", "off", "no"}
 
 
 def local_source_project_root(project_dir: Path | None) -> Path | None:
@@ -50,10 +40,13 @@ def local_source_project_root(project_dir: Path | None) -> Path | None:
 def check_local_source_compliance(project_root: Path) -> list[Finding]:
     """零执行静态校验单个本地开发插件工程，返回阻断级（BLOCKER/ERROR）诊断列表。"""
     from app.plugin.compliance import inspect_artifact
+    from app.plugin.compliance.sdk_manifest import load_sdk_manifest
+    from app.plugin.runtime.core_version import current_core_version
 
+    manifest = load_sdk_manifest(core_version=current_core_version())
     return [
         finding
-        for finding in inspect_artifact(project_root)
+        for finding in inspect_artifact(project_root, manifest=manifest)
         if finding.severity in {"BLOCKER", "ERROR"}
     ]
 

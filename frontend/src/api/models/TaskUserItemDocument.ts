@@ -12,4 +12,3 @@ export type TaskUserItemDocument = {
     info?: (TaskUserItem_info | null);
     logs?: TaskUserItem_logsCollection;
 };
-

@@ -72,8 +72,9 @@ async function* walk(dir) {
 let normalized = 0
 for await (const file of walk(apiDir)) {
   const content = await readFile(file, 'utf8')
-  if (!content.includes('\r\n')) continue
-  await writeFile(file, content.replaceAll('\r\n', '\n'), 'utf8')
+  const next = content.replaceAll('\r\n', '\n').trimEnd() + '\n'
+  if (next === content) continue
+  await writeFile(file, next, 'utf8')
   normalized += 1
 }
 console.log(

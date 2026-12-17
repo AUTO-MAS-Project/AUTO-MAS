@@ -20,4 +20,3 @@ export type SklandQrCheckOut = {
      */
     scan_code?: string;
 };
-

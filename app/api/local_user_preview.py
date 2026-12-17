@@ -1,0 +1,316 @@
+"""本地用户预览的 Electron 内部 API，挂载于已鉴权的执行会话路由。"""
+
+import asyncio
+import os
+import platform
+import sys
+from pathlib import Path
+from typing import Annotated, Any
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field, SecretStr, ValidationError
+
+from app.core.change_drain import ChangeGate, TaskAdmissionClosed
+from app.execution_session import sessions
+from app.execution_session.errors import SessionUnavailable
+from app.execution_session.local_user_session.preview import (
+    LocalPreviewService,
+    PreviewWindow,
+)
+from app.execution_session.local_user_session.settings import LocalChannel
+from app.execution_session.types import SessionControlMode
+
+router = APIRouter(prefix="/local-preview")
+SUPPORTED = sys.platform == "win32" and platform.machine().lower() in {
+    "amd64",
+    "x86_64",
+}
+
+
+def _executable() -> Path:
+    from app.core import Config
+
+    root = Path(os.getenv("AUTO_MAS_APP_ROOT") or Config.install_path)
+    bundled = root / "resources" / "local-rdp" / "auto-mas-local-rdp.exe"
+    if bundled.is_file() or os.getenv("AUTO_MAS_ENV") == "production":
+        return bundled
+    return Config.source_path / "frontend" / "build-native" / "local-rdp" / bundled.name
+
+
+service = LocalPreviewService(sessions, _executable)
+
+
+def _snapshot() -> dict[str, Any]:
+    settings = sessions.local_settings()
+    channels = []
+    for channel in settings.channels:
+        preview = service.connections.get(channel.id)
+        # 只回传公开字段，兼容配置中可能存在的其它字段。
+        row = channel.model_dump(include={"id", "username", "sid"})
+        if preview:
+            row.update(
+                phase="disconnecting"
+                if preview.stop.is_set()
+                else "connected"
+                if preview.attached
+                else "connecting",
+                controlMode=sessions.control_mode(preview.target),
+            )
+            if preview.diagnostics:
+                row["detail"] = preview.diagnostics
+        else:
+            row["phase"] = "idle"
+        channels.append(row)
+    return {
+        "supported": SUPPORTED,
+        "mode": settings.mode,
+        "busy": sessions.local_mode_busy(),
+        "channels": channels,
+    }
+
+
+def _code(error: Exception) -> dict[str, str]:
+    if isinstance(error, TaskAdmissionClosed):
+        return {"code": "busy"}
+    if isinstance(error, (RuntimeError, SessionUnavailable)):
+        return {"code": str(error)}
+    winerror = getattr(error, "winerror", None)
+    return {
+        "code": f"Windows {winerror}"
+        if isinstance(winerror, int)
+        else "local_preview_failed"
+    }
+
+
+@router.get("/state")
+async def state() -> dict[str, Any]:
+    try:
+        return _snapshot()
+    except SessionUnavailable as error:
+        return _code(error)
+
+
+@router.get("/detect")
+async def detect() -> dict[str, Any]:
+    if not SUPPORTED:
+        return {"code": "local_preview_unavailable"}
+    from app.utils.windows.local_rdp.system import detect as detect_environment
+
+    try:
+        return await asyncio.to_thread(detect_environment)
+    except Exception as error:
+        return _code(error)
+
+
+class RecoveryRequest(BaseModel, extra="forbid"):
+    transactionId: UUID
+
+
+@router.post("/recover")
+async def recover_windows(request: RecoveryRequest) -> dict[str, Any]:
+    if not SUPPORTED:
+        return {"code": "local_preview_unavailable"}
+    # 任务自己持有宿主门禁。HTTP 等待取消时，仍按实际 Windows 操作收尾。
+    return await asyncio.shield(_run_recovery(request.transactionId))
+
+
+@router.post("/unlock")
+async def unlock_windows() -> dict[str, Any]:
+    if not SUPPORTED:
+        return {"code": "local_preview_unavailable"}
+    return await asyncio.shield(_run_unlock())
+
+
+async def _run_unlock() -> dict[str, Any]:
+    from app.utils.windows.local_rdp.recovery import StepBlocked
+    from app.utils.windows.local_rdp.system import detect as detect_environment
+    from app.utils.windows.local_rdp.unlock import unlock
+
+    try:
+        async with ChangeGate.session_operation():
+            with sessions.rdp_environment_operation():
+                outcome = await asyncio.to_thread(unlock)
+        if outcome.get("error"):
+            return {
+                "state": outcome["state"],
+                "transactionId": outcome["transactionId"],
+                "error": outcome["error"],
+                "detection": await asyncio.to_thread(detect_environment),
+            }
+        return {
+            "state": outcome["state"],
+            "transactionId": outcome.get("transactionId"),
+            "detection": await asyncio.to_thread(detect_environment),
+        }
+    except (StepBlocked, SessionUnavailable, TaskAdmissionClosed) as error:
+        return _code(error)
+    except Exception:
+        from app.utils import get_logger
+
+        get_logger("本地多用户").exception("RDP 解锁失败")
+        return {"code": "rdp_unlock_failed"}
+
+
+async def _run_recovery(transaction: UUID) -> dict[str, Any]:
+    from app.utils.windows.local_rdp.recovery import PENDING_STATES, StepBlocked
+    from app.utils.windows.local_rdp.restore import recover
+    from app.utils.windows.local_rdp.system import detect as detect_environment
+
+    try:
+        async with ChangeGate.session_operation():
+            with sessions.rdp_environment_operation():
+                current = await asyncio.to_thread(detect_environment)
+                if current.get("externallyManaged") or current.get(
+                    "recoveryOwnership"
+                ) not in (
+                    "auto-mas",
+                    "windows",
+                ):
+                    raise StepBlocked("rdp_recovery_ownership_unverified")
+                pending = current.get("pendingRecovery") or {}
+                if pending.get("state") not in PENDING_STATES or pending.get(
+                    "transactionId"
+                ) != str(transaction):
+                    raise StepBlocked("transaction_not_uniquely_recoverable")
+                outcome = await asyncio.to_thread(recover, transaction)
+        return {
+            "state": outcome["state"],
+            "detection": await asyncio.to_thread(detect_environment),
+        }
+    except (StepBlocked, SessionUnavailable, TaskAdmissionClosed) as error:
+        return _code(error)
+    except Exception:
+        from app.utils import get_logger
+
+        get_logger("本地多用户").exception("RDP 事务恢复失败，编号={}", transaction)
+        return {"code": "rdp_recovery_failed"}
+
+
+@router.get("/accounts")
+async def accounts() -> dict[str, Any]:
+    if not SUPPORTED:
+        return {"code": "local_preview_unavailable"}
+    from app.utils.windows.local_rdp.accounts import scan
+
+    try:
+        return await asyncio.to_thread(scan)
+    except Exception as error:
+        return _code(error)
+
+
+class BindAccount(BaseModel, extra="forbid", strict=True):
+    username: str = Field(min_length=1, max_length=256)
+    password: SecretStr = Field(min_length=1, max_length=512)
+    create: bool
+    grantAccess: bool
+
+
+@router.post("/accounts")
+async def bind_account(request: Request) -> dict[str, Any]:
+    if not SUPPORTED:
+        return {"code": "local_preview_unavailable"}
+    from app.utils.windows.local_rdp.accounts import add
+
+    try:
+        # 自行校验请求，避免 FastAPI 的校验错误将输入密码放入响应。
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 8192:
+                return {"code": "local_account_input_invalid"}
+            body.extend(chunk)
+        input = BindAccount.model_validate_json(body)
+    except ValidationError:
+        return {"code": "local_account_input_invalid"}
+
+    def bind(channels: list[LocalChannel]) -> LocalChannel:
+        account = add(
+            {**input.model_dump(), "password": input.password.get_secret_value()}
+        )
+        existing = next(
+            (channel for channel in channels if channel.sid == account["sid"]), None
+        )
+        if existing:
+            return existing.model_copy(update={"username": account["username"]})
+        return LocalChannel(
+            id=uuid4().hex, username=account["username"], sid=account["sid"]
+        )
+
+    try:
+        async with ChangeGate.session_operation():
+            sessions.bind_local_channel(bind)
+        return _snapshot()
+    except Exception as error:
+        return _code(error)
+
+
+class PreviewRequest(BaseModel, extra="forbid"):
+    id: Annotated[str, Field(min_length=1, max_length=128)]
+    requestId: UUID
+
+
+class AttachPreview(PreviewRequest):
+    hwnd: str = Field(pattern=r"^[1-9][0-9]{0,19}$")
+    parentPid: int = Field(gt=0, le=0x7FFFFFFF)
+    width: int = Field(gt=0, le=8192)
+    height: int = Field(gt=0, le=8192)
+
+
+async def _watch_disconnect(request: Request, stop: asyncio.Event) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+    stop.set()
+
+
+@router.post("/attach")
+async def attach(view: AttachPreview, request: Request) -> dict[str, Any]:
+    if not SUPPORTED:
+        return {"code": "local_preview_unavailable"}
+    stop = asyncio.Event()
+    watcher = asyncio.create_task(_watch_disconnect(request, stop))
+    try:
+        async with ChangeGate.session_operation():
+            await service.attach(
+                view.id,
+                view.requestId,
+                PreviewWindow(view.hwnd, view.parentPid, view.width, view.height),
+                stop,
+            )
+        return _snapshot()
+    except asyncio.CancelledError:
+        if not stop.is_set():
+            raise
+        return {"code": "local_preview_cancelled"}
+    except Exception as error:
+        return _code(error)
+    finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
+
+
+@router.post("/detach")
+async def detach(view: PreviewRequest) -> dict[str, Any]:
+    try:
+        await service.detach(view.id, view.requestId)
+        return _snapshot()
+    except SessionUnavailable as error:
+        return _code(error)
+
+
+class PreviewControl(PreviewRequest):
+    mode: SessionControlMode
+
+
+@router.post("/control-mode")
+async def set_control_mode(view: PreviewControl) -> dict[str, Any]:
+    try:
+        async with ChangeGate.session_operation():
+            preview = service.get(view.id, view.requestId)
+            if not preview or not preview.attached or preview.stop.is_set():
+                return {"code": "session_changed"}
+            await sessions.set_control_mode(
+                preview.target, view.mode, expected_provider=preview
+            )
+        return _snapshot()
+    except (SessionUnavailable, TaskAdmissionClosed) as error:
+        return _code(error)

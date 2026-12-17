@@ -39,4 +39,3 @@ export type ConfigBackupFileOut = {
      */
     content: string;
 };
-

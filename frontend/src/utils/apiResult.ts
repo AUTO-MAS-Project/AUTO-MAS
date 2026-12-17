@@ -1,7 +1,27 @@
+import { CancelError, type CancelablePromise } from '@/api'
+
 type ResponseWithCode = {
   code?: number
   message?: string | null
   fieldErrors?: Record<string, string>
+}
+
+/** 限制单次请求的等待时间，到期时取消生成客户端仍在进行的传输。 */
+export async function requestWithTimeout<T>(request: CancelablePromise<T>, timeoutMs: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new CancelError('Request timed out'))
+          request.cancel()
+        }, timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** 后端已明确拒绝的业务结果，与传输中断导致的未知结果区分。 */

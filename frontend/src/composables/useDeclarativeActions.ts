@@ -2,34 +2,37 @@ import { computed, ref, type Ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import type { DeclarativeHint } from './useDeclarativeOptions'
-import { useActiveTriggers } from './useActiveTriggers'
+import { activeActions } from '@/services/backgroundTasks'
+import type { ConfigUpdateOut, UiHintsMap } from '@/api'
 import { OperationResultError, usePluginApi } from './usePluginApi'
 import { apiErrorMessage } from '@/utils/apiResult'
 import { useConfirm } from './useConfirm'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
-import type { SettingsChange, usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
+import type {
+  SettingsValues,
+  SettingsChange,
+  usePluginSettingsDraft,
+} from '@/composables/usePluginSettingsDraft'
 
 export function useDeclarativeActions(
   configUid: Readonly<Ref<string>>,
   saving: Readonly<Ref<boolean>>,
   refresh: () => Promise<unknown>,
+  hints: () => UiHintsMap | null | undefined,
+  write: (data: SettingsValues, activation?: PluginUiActivation) => Promise<ConfigUpdateOut>,
   draft?: ReturnType<typeof usePluginSettingsDraft>
 ) {
   const { t } = useI18n()
-  const { runCommand } = usePluginApi()
+  const { runConfigAction } = usePluginApi()
   const { confirm } = useConfirm()
   const runningKey = ref<string | null>(null)
-  const { data: activeTriggers } = useActiveTriggers()
   const activeFields = computed(() =>
-    activeTriggers.value
-      .filter(item => item.configUid === configUid.value)
-      .map(item => `${item.group}.${item.field}`)
+    activeActions(hints()).map(item => `${item.group}.${item.field}`)
   )
 
   const runAction = async (
     group: string,
     hint: DeclarativeHint,
-    value: unknown,
     owner?: SettingsChange,
     wheel?: { activation: PluginUiActivation; canRun: () => boolean }
   ) => {
@@ -44,14 +47,6 @@ export function useDeclarativeActions(
       activeFields.value.includes(`${group}.${field}`)
     )
       return 'error'
-    const dropdown = hint.component === 'dropdown-button'
-    if (
-      (!dropdown && value !== true) ||
-      (typeof value !== 'boolean' && typeof value !== 'string' && typeof value !== 'number')
-    ) {
-      message.error(t('core.plugins.actionFailed'))
-      return 'error'
-    }
     const uid = configUid.value
     runningKey.value = `${group}.${field}`
     try {
@@ -71,11 +66,8 @@ export function useDeclarativeActions(
       )
         return 'cancelled'
       if (uid !== configUid.value || (wheel && !wheel.canRun())) return 'cancelled'
-      const result = await runCommand(
-        'config',
-        { configUid: uid, group, field, value: true, ...(dropdown ? { option: value } : {}) },
-        undefined,
-        wheel?.activation
+      const result = await runConfigAction(`${group}.${field}`, () =>
+        write({ [group]: { [field]: true } }, wheel?.activation)
       )
       message.success(result.message || t('core.plugins.actionComplete'))
       if (configUid.value === uid) {

@@ -1,4 +1,8 @@
-import { getDeveloperBackendRepo, isDevelopmentEnvironment } from '../instanceConfig'
+import {
+  getDeveloperBackendRepo,
+  isDevelopmentEnvironment,
+  isPackagedApplication,
+} from '../instanceConfig'
 /**
  * Runtime 启动模式与可执行文件定位。
  *
@@ -155,7 +159,7 @@ export function resolveRuntimeExecutable(): string | null {
     logger.warn(`${RUNTIME_EXE_ENV} 指向的文件不存在：${configured}`)
   }
 
-  if (process.platform === 'darwin' && app?.isPackaged === false) {
+  if (process.platform === 'darwin' && app && !isPackagedApplication()) {
     if (process.arch !== 'arm64' || configured) return null
     const local = path.join(os.homedir(), '.local', 'bin', 'auto-mas-runtime')
     return isExistingFile(local) ? local : null
@@ -194,7 +198,7 @@ export const RUNTIME_DEVELOPMENT_ROOT_DIRNAME = 'auto-mas-runtime'
 export function resolveDevelopmentRuntimeRoot(dataRoot: string): string {
   const configured = process.env.AUTO_MAS_BACKEND_RUNTIME_ROOT?.trim()
   if (getDeveloperBackendRepo() && configured) return path.resolve(configured)
-  if (getDeveloperBackendRepo() && app?.isPackaged) return path.dirname(app.getPath('exe'))
+  if (getDeveloperBackendRepo() && isPackagedApplication()) return path.dirname(app.getPath('exe'))
   if (typeof app?.getPath === 'function') {
     return path.join(app.getPath('userData'), RUNTIME_DEVELOPMENT_ROOT_DIRNAME)
   }
@@ -222,7 +226,7 @@ export function resolveRuntimeDirectories(
       dataRoot: developerRepo ?? appRoot,
       reuseManagedEnvironment:
         !!developerRepo &&
-        (!!app?.isPackaged ||
+        (isPackagedApplication() ||
           (process.platform !== 'darwin' && !!process.env.AUTO_MAS_BACKEND_RUNTIME_ROOT?.trim())),
     }
   }

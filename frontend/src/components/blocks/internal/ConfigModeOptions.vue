@@ -171,7 +171,7 @@ const descriptionsExpanded = ref(false)
 .config-mode-title {
   color: var(--ant-color-text);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--config-control-font-weight, 600);
   line-height: 1.5;
 }
 
@@ -205,7 +205,7 @@ const descriptionsExpanded = ref(false)
 }
 
 .config-mode-details dt {
-  font-weight: 600;
+  font-weight: var(--config-control-font-weight, 600);
   color: var(--ant-color-text);
 }
 

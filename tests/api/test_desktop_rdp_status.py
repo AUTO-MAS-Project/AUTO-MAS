@@ -14,7 +14,7 @@ class TestDesktopRdpStatus(TestCase):
     def test_only_local_authenticated_requests_can_read_status(self):
         app = FastAPI()
         app.include_router(desktop_session.router)
-        endpoint = "/internal/desktop-session/rdp-status"
+        endpoint = "/internal/execution-session/rdp-status"
         headers = {desktop_session.CONTROL_HEADER: "test"}
         status = RdpStatus("external", "running", "listening")
         with (

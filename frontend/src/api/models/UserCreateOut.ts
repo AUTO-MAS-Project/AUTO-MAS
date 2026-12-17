@@ -3,18 +3,10 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { BAAHUserConfig } from './BAAHUserConfig';
-import type { BetterGIUserConfig } from './BetterGIUserConfig';
 import type { GeneralUserConfig } from './GeneralUserConfig';
-import type { HSRUserConfig } from './HSRUserConfig';
-import type { M9AUserConfig } from './M9AUserConfig';
 import type { MaaEndUserConfig } from './MaaEndUserConfig';
-import type { MaaFWUserConfig } from './MaaFWUserConfig';
-import type { MaaUserConfig } from './MaaUserConfig';
-import type { MSSUserConfig } from './MSSUserConfig';
 import type { OkNteUserConfig } from './OkNteUserConfig';
-import type { OkwwUserConfig } from './OkwwUserConfig';
-import type { SrcUserConfig } from './SrcUserConfig';
-import type { WhimboxUserConfig } from './WhimboxUserConfig';
+import type { UserEntry } from './UserEntry';
 export type UserCreateOut = {
     /**
      * 状态码
@@ -35,6 +27,5 @@ export type UserCreateOut = {
     /**
      * 账号配置数据
      */
-    data: (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | MaaUserConfig | SrcUserConfig | BetterGIUserConfig | WhimboxUserConfig | MaaFWUserConfig | M9AUserConfig | MSSUserConfig | OkwwUserConfig | HSRUserConfig);
+    data: (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | UserEntry);
 };
-

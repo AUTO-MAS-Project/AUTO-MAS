@@ -1,5 +1,9 @@
+import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
+import { WS_ID_PLUGIN, WS_PLUGIN_EVENT } from '@/services/websocket/types'
+import type { ConfigOperation } from '@/composables/scriptConfig'
 import {
   computed,
+  getCurrentScope,
   nextTick,
   onScopeDispose,
   ref,
@@ -28,7 +32,7 @@ import { openExternalUrl } from '@/utils/openExternal'
 import { acquirePluginStyles, loadPluginPanelComponent } from '@/host/hostRuntime'
 
 export interface PluginUiTarget {
-  kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools'
+  kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools' | 'game'
   pluginId?: string | null
   channelId?: string | null
   scriptId: string | null
@@ -47,6 +51,11 @@ export interface PluginUiChange {
 const severities = ['info', 'success', 'warning', 'error'] as const
 export type PluginUiSeverity = (typeof severities)[number]
 export type WheelMount = FrontendSurfaceMount & { entry: string; styles?: string[] }
+export interface PluginPanelLeaveContext {
+  readonly signal: AbortSignal
+  confirm: PluginPanelContext['confirm']
+}
+export type PluginPanelLeaveGuard = (context: PluginPanelLeaveContext) => Promise<boolean> | boolean
 export type PluginUiSaveResult =
   | { ok: true; readbackRevision?: number }
   | { ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
@@ -65,18 +74,20 @@ export interface PluginUiEditor {
   nativeSessionActive?: boolean
   nativeSessionLoading?: boolean
   waitForRead?: () => Promise<unknown>
+  registerBeforeLeave?: (
+    guard: (deadline?: number, signal?: AbortSignal) => Promise<boolean>
+  ) => () => void
   save: (changes: PluginUiChange[], commit: boolean) => Promise<PluginUiSaveResult>
   runAction: (
     group: string,
     hint: ComponentHint,
-    value: unknown,
     canRun: () => boolean
   ) => Promise<'success' | 'cancelled' | 'error'>
   notify: (severity: PluginUiSeverity, message: string) => void
   openPage?: (pageId: string, query?: Record<string, string>) => void
   back?: () => void
   openScriptSettings?: () => void
-  startNativeSession?: () => Promise<void> | void
+  startNativeSession?: (operation?: ConfigOperation) => Promise<void> | void
   openRestoreModal?: () => void
 }
 
@@ -113,11 +124,8 @@ export interface PluginPanelContext {
   request: (method: string, path: string, body?: unknown) => Promise<PluginPanelRequestResult>
   requestLocal?: (method: string, path: string, body?: unknown) => Promise<PluginPanelRequestResult>
   saveConfig: (changes: PluginUiChange[], phase?: 'draft' | 'commit') => Promise<PluginUiSaveResult>
-  runAction: (
-    group: string,
-    field: string,
-    value?: unknown
-  ) => Promise<'success' | 'cancelled' | 'error'>
+  registerBeforeLeave?: (guard: PluginPanelLeaveGuard) => () => void
+  runAction: (group: string, field: string) => Promise<'success' | 'cancelled' | 'error'>
   pickPath: (options: {
     mode: 'file' | 'folder'
     title?: string
@@ -136,13 +144,16 @@ export interface PluginPanelContext {
   back: () => void
   openExternal: (url: string) => void
   openScriptSettings: () => void
-  startNativeSession: () => Promise<void>
+  startNativeSession: (operation?: ConfigOperation) => Promise<void>
   openRestoreModal: () => void
+  /** 仅订阅当前启用实例的同名事件。指定了目标的消息只投递给对应配置。 */
+  onEvent<T extends object>(event: string, listener: (payload: T) => void): () => void
   onConfigReloaded: (listener: (revision: number) => void) => () => void
   showDesktopSession?: () => boolean
   onDesktopSessionChange?: (listener: (id: unknown) => void) => () => void
 }
 
+export const PLUGIN_BEFORE_LEAVE_TIMEOUT_MS = 10_000
 const requestMethods = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH'])
 const hostPluginNamespaces = new Set(['installation', 'options', 'registry'])
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -220,9 +231,101 @@ export function usePluginUiRuntime(
     const tool = target.kind === 'tools'
     const opened = tool ? beginAnalyticsOperation('tool_panel_opened') : undefined
     const requests = new AbortController()
+    const eventSubscriptions = new Set<string>()
+    const { configUid } = target
     const configListeners = new Set<(rev: number) => void>()
     const desktopListeners = new Set<(id: unknown) => void>()
+    const leaveGuards = new Set<PluginPanelLeaveGuard>()
     let active = true
+    const writable = () => active && !editor().locked
+
+    async function openConfirm(
+      options: Parameters<PluginPanelContext['confirm']>[0],
+      signal: AbortSignal,
+      guardScoped = false
+    ) {
+      if (guardScoped && signal.aborted) return { confirmed: false }
+      const current = editor()
+      if (!writable() || current.busy) throw new Error(current.busy ? 'busy' : 'read_only')
+      if (guardScoped) {
+        await window.electronAPI?.windowFocus?.()
+        if (!writable() || signal.aborted) return { confirmed: false }
+      }
+      const confirmed = await confirm({
+        signal,
+        title: options.title ?? pluginName,
+        description: options.message,
+        ...(options.confirmText !== undefined && { okText: options.confirmText }),
+        ...(options.cancelText !== undefined && { cancelText: options.cancelText }),
+        tone: options.danger ? 'danger' : 'info',
+      })
+      return { confirmed: writable() && !signal.aborted && confirmed }
+    }
+
+    async function runBeforeLeave(
+      deadline = Date.now() + PLUGIN_BEFORE_LEAVE_TIMEOUT_MS,
+      signal?: AbortSignal
+    ) {
+      if (!active) return true
+      if (signal?.aborted) return false
+      for (const guard of [...leaveGuards]) {
+        if (signal?.aborted) return false
+        if (!active || !leaveGuards.has(guard)) continue
+        const remainingMs = deadline - Date.now()
+        if (remainingMs <= 0) {
+          console.error('[usePluginUiRuntime] 插件离页守卫总耗时超时:', pluginName, pageId)
+          return true
+        }
+        const guardAbort = new AbortController()
+        const leaveContext: PluginPanelLeaveContext = {
+          signal: guardAbort.signal,
+          confirm: options => openConfirm(options, guardAbort.signal, true),
+        }
+        let timedOut = false
+        const allowed = await new Promise<boolean>(resolve => {
+          let settled = false
+          const finish = (allowed: boolean) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            requests.signal.removeEventListener('abort', onTeardown)
+            signal?.removeEventListener('abort', onCancel)
+            guardAbort.abort()
+            resolve(!active || (!signal?.aborted && allowed !== false))
+          }
+          const onTeardown = () => finish(true)
+          const onCancel = () => finish(false)
+          const fallback = (error: unknown) => {
+            if (settled) return
+            console.error('[usePluginUiRuntime] 插件离页守卫失败:', pluginName, pageId, error)
+            finish(true)
+          }
+          const timer = setTimeout(() => {
+            timedOut = true
+            fallback(new Error('插件离页守卫超时'))
+          }, remainingMs)
+          requests.signal.addEventListener('abort', onTeardown, { once: true })
+          signal?.addEventListener('abort', onCancel, { once: true })
+          void Promise.resolve()
+            .then(() =>
+              active && !signal?.aborted && leaveGuards.has(guard)
+                ? guard(leaveContext)
+                : !signal?.aborted
+            )
+            .then(finish, fallback)
+        })
+        if (signal?.aborted) return false
+        if (timedOut) return true
+        if (active && !allowed) return false
+      }
+      return true
+    }
+
+    const currentEditor = editor()
+    const offBeforeLeave =
+      typeof currentEditor.registerBeforeLeave === 'function'
+        ? currentEditor.registerBeforeLeave(runBeforeLeave)
+        : undefined
 
     const offDesktop = tool
       ? window.electronAPI?.onDesktopSessionConnectionChanged?.(id => {
@@ -244,15 +347,18 @@ export function usePluginUiRuntime(
     teardown = () => {
       active = false
       requests.abort()
+      offBeforeLeave?.()
+      leaveGuards.clear()
       stopRevisionWatch()
       offDesktop?.()
+      for (const id of eventSubscriptions) unsubscribe(id)
+      eventSubscriptions.clear()
       configListeners.clear()
       desktopListeners.clear()
       releaseStyles()
       opened?.finish({ outcome: 'cancelled' })
     }
 
-    const writable = () => active && !editor().locked
     const readOnly = (): PluginUiSaveResult => ({
       ok: false,
       code: 'read_only',
@@ -506,12 +612,23 @@ export function usePluginUiRuntime(
         return result.messages[key] ?? key
       },
       request: (method, path, body) => doRequest(method, path, body, false),
+      ...(offBeforeLeave && {
+        registerBeforeLeave(guard: PluginPanelLeaveGuard) {
+          if (!active || typeof guard !== 'function') return () => {}
+          leaveGuards.add(guard)
+          const unregister = () => {
+            leaveGuards.delete(guard)
+          }
+          if (getCurrentScope()) onScopeDispose(unregister)
+          return unregister
+        },
+      }),
       ...(tool && {
         requestLocal: (method: string, path: string, body?: unknown) =>
           doRequest(method, path, body, true),
         showDesktopSession: () => {
           if (document.hidden) return false
-          window.electronAPI?.desktopSessionWindow?.('show')
+          window.electronAPI?.desktopSessionShowPreview?.()
           return true
         },
         onDesktopSessionChange: (listener: (id: unknown) => void) => {
@@ -525,7 +642,7 @@ export function usePluginUiRuntime(
         // 不传 key，保留每次草稿和提交的先后顺序。
         return enqueue(() => write(submitted, phase))
       },
-      async runAction(group, field, value = true) {
+      async runAction(group, field) {
         const current = editor()
         if (!writable() || current.busy) throw new Error(current.busy ? 'busy' : 'read_only')
         const hint = hintFor(group, field)
@@ -536,7 +653,7 @@ export function usePluginUiRuntime(
           const latest = hintFor(group, field)
           return writable() && latest?.editable === true && latest.state === TriggerUiState.IDLE
         }
-        return current.runAction(group, hint, value, canRun)
+        return current.runAction(group, hint, canRun)
       },
       async pickPath(options) {
         const current = editor()
@@ -556,18 +673,8 @@ export function usePluginUiRuntime(
         if (!writable()) throw new Error('read_only')
         return { cancelled: !path, path: path ?? null }
       },
-      async confirm(options) {
-        const current = editor()
-        if (!writable() || current.busy) throw new Error(current.busy ? 'busy' : 'read_only')
-        const confirmed = await confirm({
-          signal: requests.signal,
-          title: options.title ?? pluginName,
-          description: options.message,
-          ...(options.confirmText !== undefined && { okText: options.confirmText }),
-          ...(options.cancelText !== undefined && { cancelText: options.cancelText }),
-          tone: options.danger ? 'danger' : 'info',
-        })
-        return { confirmed: writable() && confirmed }
+      confirm(options) {
+        return openConfirm(options, requests.signal)
       },
       notify(severity, message) {
         if (!severities.includes(severity) || !message.trim()) return
@@ -587,11 +694,33 @@ export function usePluginUiRuntime(
       openScriptSettings() {
         editor().openScriptSettings?.()
       },
-      async startNativeSession() {
-        await editor().startNativeSession?.()
+      async startNativeSession(operation: ConfigOperation = 'config') {
+        await editor().startNativeSession?.(operation)
       },
       openRestoreModal() {
         editor().openRestoreModal?.()
+      },
+      onEvent<T extends object>(event: string, listener: (payload: T) => void) {
+        if (!event.trim()) throw new Error('事件名不能为空')
+        if (!active) return () => {}
+        // 使用挂载时捕获的身份。切换配置或重载后，旧面板不能接收新实例的事件。
+        const id = subscribe({ id: WS_ID_PLUGIN, type: WS_PLUGIN_EVENT }, ({ data }) => {
+          if (
+            active &&
+            data.pluginName === pluginName &&
+            data.activationId === activationId &&
+            data.event === event &&
+            (data.configUid === null || data.configUid === configUid)
+          ) {
+            return listener(data.payload as T)
+          }
+        })
+        eventSubscriptions.add(id)
+        const off = () => {
+          if (eventSubscriptions.delete(id)) unsubscribe(id)
+        }
+        if (getCurrentScope()) onScopeDispose(off)
+        return off
       },
       onConfigReloaded(listener) {
         configListeners.add(listener)

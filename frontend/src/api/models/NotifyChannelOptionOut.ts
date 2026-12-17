@@ -15,4 +15,3 @@ export type NotifyChannelOptionOut = {
      */
     labelKey: string;
 };
-

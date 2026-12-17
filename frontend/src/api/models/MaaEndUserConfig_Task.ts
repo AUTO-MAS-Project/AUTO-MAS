@@ -144,4 +144,3 @@ export type MaaEndUserConfig_Task = {
      */
     WeaponProgression?: ('WeaponEXP' | 'WeaponTune' | null);
 };
-

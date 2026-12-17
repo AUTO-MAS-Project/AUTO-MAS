@@ -17,4 +17,3 @@ export type CoreUpgradePrecheckIn = {
      */
     python_version: string;
 };
-

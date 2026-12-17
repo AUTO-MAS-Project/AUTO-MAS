@@ -15,4 +15,3 @@ export type OpenClawQQGroup = {
      */
     lastSeen?: (string | null);
 };
-

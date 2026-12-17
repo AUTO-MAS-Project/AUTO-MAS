@@ -32,4 +32,3 @@ export type BAAHUserConfig_InfoInput = {
      */
     IfQuickConfig?: (boolean | null);
 };
-

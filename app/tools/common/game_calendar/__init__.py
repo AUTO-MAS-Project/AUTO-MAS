@@ -36,7 +36,8 @@ BLUEARCHIVE_SERVERS = {
     "jp": ("ba-jp", "日服"),
     "global": ("ba-global", "国际服"),
 }
-REVERSE1999_URL = "https://api.1999.fan/api/data/activity/cn.json"
+## 活动表由上游 M9A 项目维护（原 api.1999.fan 已失效）。
+REVERSE1999_URL = "https://raw.githubusercontent.com/MAA1999/M9A/refs/heads/main/data/activity/cn.json"
 
 
 def _timestamp_iso(value: object) -> str:
