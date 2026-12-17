@@ -2217,7 +2217,7 @@ class _PluginManager:
 
     @staticmethod
     def _startup_minimums() -> dict[str, Version]:
-        """存量配置要的专项与游戏适配插件里带版本下限的那些；读不了配置时按没有处理。"""
+        """存量配置要求的插件版本下限，读不了配置时按没有处理。"""
         from app.core.config import Config
         from app.core.config.upgrade import required_minimum_versions
 

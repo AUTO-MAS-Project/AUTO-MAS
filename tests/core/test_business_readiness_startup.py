@@ -360,6 +360,76 @@ asyncio.run(main(run))
     run_startup(tmp_path, body, managed=managed, managed_site=site if managed else None)
 
 
+def test_configured_tool_import_failure_preserves_tools_for_repair(tmp_path):
+    """工具曾正常启用，重启时导入失败应报出所属插件，修复后仍能读到原配置。"""
+    site = tmp_path / "managed-site"
+    package = "auto-mas-probe-tool"
+    code = """\
+from auto_mas_core import ConfigGroup, ToolDecl, ToolEntry, ToolPlugin
+from pydantic import Field
+
+class Options(ConfigGroup):
+    count: int = 0
+
+class ProbeTool(ToolEntry):
+    options: Options = Field(default_factory=Options)
+
+class Plugin(ToolPlugin):
+    tool_type_key = "probe"
+    decl = ToolDecl(tool_class=ProbeTool)
+
+PLUGIN = Plugin
+"""
+    install_plugin(site, package, "probe_tool", "1.0.0", code)
+    setup = r"""
+data_version("v2.4")
+
+async def run():
+    with no_install():
+        await Config.check_data(prepare_plugins=Plugin.initialize)
+        await Plugin.enable(Config.plugin_registry.by_name("probe_tool"))
+        (tool,) = Config.ToolConfig.values()
+        tool.options.count = 42
+        await tool.commit()
+
+asyncio.run(main(run))
+"""
+    run_startup(tmp_path, setup, managed=True, managed_site=site)
+    path = tmp_path / "config/plugin_tools.yaml"
+    original = path.read_bytes()
+    install_plugin(site, package, "probe_tool", "1.0.0", "raise ImportError('broken')")
+    broken = r"""
+async def run():
+    try:
+        with no_install():
+            await Config.check_data(prepare_plugins=Plugin.initialize)
+        raise AssertionError("配置所需的工具加载失败却继续启动")
+    except BusinessStartupError as error:
+        failure = settle_business_failure(error)
+        assert (failure.stage, failure.code) == (
+            "plugin_load", "BUSINESS_REQUIRED_PLUGIN_MISSING"
+        ), failure
+        assert missing_of(error) == [
+            ("probe_tool", "auto-mas-probe-tool", "load_failed")
+        ], failure.missing
+
+asyncio.run(main(run))
+"""
+    run_startup(tmp_path, broken, managed=True, managed_site=site)
+    assert path.read_bytes() == original
+    install_plugin(site, package, "probe_tool", "1.0.0", code)
+    repaired = r"""
+async def run():
+    with no_install():
+        await Config.check_data(prepare_plugins=Plugin.initialize)
+        (tool,) = Config.ToolConfig.values()
+        assert tool.options.count == 42
+
+asyncio.run(main(run))
+"""
+    run_startup(tmp_path, repaired, managed=True, managed_site=site)
+
+
 def test_managed_first_start_enables_preset_adapters(tmp_path):
     """受管首次启动：Runtime 换入的预置游戏适配器由 Python 加载并启用，不在进程内装包。
 

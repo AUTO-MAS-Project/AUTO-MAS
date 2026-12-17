@@ -1539,7 +1539,7 @@ def required_adapter_plugins(config_path: Path) -> dict[str, str]:
 
 
 def required_minimum_versions(config_path: Path) -> dict[str, Version]:
-    """存量配置要的专项与游戏适配插件里带版本下限的那些：插件 ID → 下限。
+    """存量配置要求的专项、游戏和工具插件中带版本下限的那些：插件 ID → 下限。
 
     启动前的共享环境准备按它把低于下限的已装插件（连同同族）升上来；仍没达标的，
     插件管理器这一轮不启用它，免得旧类接手配置。
@@ -1547,6 +1547,7 @@ def required_minimum_versions(config_path: Path) -> dict[str, Version]:
     names = {
         *required_adapter_plugins(config_path),
         *configured_game_plugins(config_path),
+        *configured_tool_plugins(config_path),
     }
     return {
         name: minimum
@@ -2119,6 +2120,22 @@ def configured_game_plugins(root: Path) -> dict[str, str | None]:
         if info.get("package_name")
     )
     return {owner: packages.get(owner) for kind in kinds if (owner := owners.get(kind))}
+
+
+def configured_tool_plugins(root: Path) -> dict[str, str | None]:
+    """只核对仍有配置的工具。正常停用后注册表仍保留上次启用的类型。"""
+    path = root / "plugin_tools.yaml"
+    if not path.is_file():
+        return {}
+    kinds = {kind for _, kind, _ in _entries(io.read_dict_file(path, allow_empty=True))}
+    if not kinds:
+        return {}
+    required: dict[str, str | None] = {}
+    for info in registry_infos(root / "plugin_registry.yaml"):
+        kind = info.get("config_types", {}).get("tool")
+        if kind in kinds and info.get("plugin_name"):
+            required[info["plugin_name"]] = info.get("package_name") or None
+    return required
 
 
 def _client_info(kind, script, path):

@@ -63,7 +63,7 @@ PLUGIN = Plugin
 ```
 
 - 工具类型键和具体配置类名须保持稳定且唯一。工具页可以直接声明 `ToolEntry` 来使用纯自定义面板。可选的 `config_class` 和 `self.config` 属于插件设置。
-- 宿主在 `Config.ToolConfig` 为每个工具管理一个配置实例，持久化到 `plugin_tools.yaml`。配置激活后可用 `self.instances()` 获取本插件所属实例，或用 `Config.ToolConfig[uid]` 读取已知实例。启动时先登记类型，再恢复集合，勿在 `on_enable` 中假定集合已激活。重载保留 UID 和数据，正常禁用或卸载会移除对应工具配置。
+- 宿主在 `Config.ToolConfig` 为每个工具管理一个配置实例，持久化到 `plugin_tools.yaml`。配置激活后可用 `self.instances()` 获取本插件所属实例，或用 `Config.ToolConfig[uid]` 读取已知实例。启动时先登记类型，再恢复集合，勿在 `on_enable` 中假定集合已激活。重载保留 UID 和数据，正常禁用或卸载会移除对应工具配置。启动时，仍有存量工具配置的插件按注册表中的 `info.config_types.tool` 核对。若插件缺失或加载失败，宿主在激活工具配置前报告缺少必需插件，保留原文件供修复后恢复。服务消费者的 `wants` 不会让未配置的工具成为必需插件。
 - 在配置类中声明普通分组与触发器。覆盖 `compute_tag` 时保留 `@virtual_field("ui.tag")`，从已有快照返回 `TagItem` 或 `None`。标签随配置提交通知更新，读取期间避免发起外部操作。
 - 默认表单与托管页共用渲染器，优先读取 `plugins.<id>.tools.config.<group>.<field>.label`。自定义页在 `ui/manifest.json` 中绑定 `{"surface":"tools","page":"overview"}`，通过面板的 `values`、`saveConfig` 和 `runAction` 操作当前工具配置。自定义页加载失败时回退到声明式表单。
 - 宿主用 `GET /api/tool_config/list` 读取条目与标签，`POST /api/tool_config/get` 按 `configUid` 获取详情，`POST /api/tool_config/update` 接收 `configUid` 和局部 `data`。插件页面使用面板桥。插件负责业务流程，操作和后台工作使用宿主管理的触发器或任务组。
