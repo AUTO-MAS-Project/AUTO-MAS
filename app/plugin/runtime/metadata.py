@@ -17,7 +17,6 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from app.plugin.errors import PluginPrecheckError
 from app.plugin.types import (
     CORE_DISTRIBUTION_NAME,
     CORE_PLUGIN_NAME,
@@ -321,6 +320,8 @@ def validate_install_metadata(
     version: str = "",
 ) -> str:
     """安装前后核对发行包、插件身份、版本和有效 SDK 依赖，返回确认的发行版本。"""
+    from app.plugin.errors import PluginPrecheckError
+
     record = parse_to_plugin_record(metadata, import_name="", source="installed")
     if (
         record is None

@@ -116,6 +116,8 @@ const { runningKey, activeFields, runAction } = useDeclarativeActions(
   configUid,
   saving,
   fetchSettings,
+  () => configUi.value?.hints,
+  (data, activation) => api.writeConfig({ recordId: pluginId.value, data }, activation),
   draft
 )
 const writeBusy = computed(
@@ -215,8 +217,8 @@ const editor = computed<PluginUiEditor>(() => ({
       fieldErrors: draft.errors.value,
     }
   },
-  runAction: (group, hint, value, canRun) =>
-    runAction(group, hint, value, resolveActionOwner(groups.value, group, hint.field!), {
+  runAction: (group, hint, canRun) =>
+    runAction(group, hint, resolveActionOwner(groups.value, group, hint.field!), {
       activation: wheel.value!,
       canRun,
     }),

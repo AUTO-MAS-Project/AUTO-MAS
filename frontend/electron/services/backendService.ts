@@ -101,6 +101,7 @@ export interface BackendStatus {
 }
 
 export interface BackendStartOptions {
+  expectedCommit?: string
   timeout?: number // 启动超时时间（毫秒）
   onProgress?: (message: string) => void
   /** 启动交接使用的业务原因。 */
@@ -111,6 +112,7 @@ export interface BackendStartOptions {
 
 export interface BackendStartResult {
   success: boolean
+  businessFailure?: StartupHealth['businessFailure']
   error?: string
   logs?: string
   /** Runtime 链路的结构化结果码，供界面决定重试或修复。 */
@@ -278,7 +280,7 @@ export class BackendService {
         )
         if (caps?.operationPreConfigRestore !== 1) throw new Error('旧后端缺少配置前归档还原能力')
       }
-      return this.startBackendViaRuntime(launch, options, env)
+      return this.observeBackendStart(() => this.startBackendViaRuntime(launch, options, env))
     })
   }
 
@@ -322,6 +324,10 @@ export class BackendService {
         error: '无法确认上一次 Runtime 进程已退出，请先停止后端后重试。',
       }
     }
+    return this.observeBackendStart(() => this.startBackendProcess(options))
+  }
+
+  private observeBackendStart(start: () => Promise<BackendStartResult>) {
     const startedAt = performance.now()
     refreshAnalyticsPreference()
     const context = analyticsService.getContext()
@@ -345,7 +351,7 @@ export class BackendService {
       async () => {
         let result: BackendStartResult
         try {
-          result = await this.startBackendProcess(options)
+          result = await start()
         } catch (error) {
           record(false)
           throw error
@@ -647,7 +653,7 @@ export class BackendService {
       this.startupHealthAbort = healthCheck
       void handle.closed.then(() => healthCheck.abort())
       if (this.runtimeStopping) healthCheck.abort()
-      let businessFailure: string | undefined
+      let businessFailure: StartupHealth | undefined
       // 版本只提示不拦截：仅开发环境在业务就绪后核对，打包链路仍走下面的硬校验。
       const warnVersion = development
         ? (ready: StartupHealth) => this.warnDevelopmentBackendVersion(ready)
@@ -659,6 +665,8 @@ export class BackendService {
         if (!development && !config.reuseManagedEnvironment) {
           health = await readStartupHealth(outcome.baseUrl, healthCheck.signal)
           this.assertBackendVersionMatches(health.version)
+          if (options?.expectedCommit && health.commit !== options.expectedCommit)
+            throw new Error('实际启动的后端提交与本次接管目标不一致')
         }
         if (outcome.deferred) {
           businessFailure = await this.waitForStartupBusiness(
@@ -706,11 +714,16 @@ export class BackendService {
       releaseStartup()
       if (operationEnv && (!outcome.deferred || businessFailure)) {
         await this.shutdownForHandoff(handle, { rejectForced: false })
-        return this.buildRuntimeStartFailure(
-          businessFailure ?? '后端未确认自动业务延迟放行',
-          stdoutLines,
-          stderrLines
-        )
+        return {
+          ...this.buildRuntimeStartFailure(
+            businessFailure?.backgroundError ??
+              businessFailure?.businessFailure?.message ??
+              (businessFailure ? '插件或业务初始化失败' : '后端未确认自动业务延迟放行'),
+            stdoutLines,
+            stderrLines
+          ),
+          businessFailure: businessFailure?.businessFailure,
+        }
       }
       this.adoptRuntimeHandle(handle, outcome.baseUrl)
       if (outcome.deferred) {
@@ -722,7 +735,8 @@ export class BackendService {
         }
         try {
           // 后端明确报告业务初始化失败时保留监督句柄和原有诊断入口。
-          if (businessFailure) throw new Error(businessFailure)
+          if (businessFailure)
+            throw new Error(businessFailure.backgroundError || '插件或业务初始化失败')
           await this.confirmAutomaticWork(handle, 'activate')
           this.activationPending = false
         } catch (error) {
@@ -760,14 +774,13 @@ export class BackendService {
     signal: AbortSignal,
     options?: BackendStartOptions,
     onReady?: (health: StartupHealth) => void
-  ): Promise<string | undefined> {
+  ): Promise<StartupHealth | undefined> {
     const deadline = Date.now() + BUSINESS_READY_TIMEOUT_MS
     let previousMessage: string | null = null
     while (Date.now() < deadline) {
       health ??= await readStartupHealth(baseUrl, signal, deadline)
       const status = health.businessStatus ?? health.backgroundStatus
-      if (status === 'failed' || status === 'cancelled')
-        return health.backgroundError || '插件或业务初始化失败'
+      if (status === 'failed' || status === 'cancelled') return health
       if (status === 'ready') {
         onReady?.(health)
         return

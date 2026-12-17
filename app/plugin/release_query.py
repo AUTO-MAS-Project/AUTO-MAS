@@ -8,7 +8,6 @@ from pathlib import Path
 import httpx
 from packaging.version import Version
 
-from .runtime.version_plugins import query_version_plugins
 from .runtime.yank_query import query_package_yanks, query_yanks
 
 
@@ -38,6 +37,8 @@ async def main() -> int:
     try:
         async with httpx.AsyncClient(proxy=args.proxy, follow_redirects=True) as client:
             if args.query == "catalog":
+                from .runtime.version_plugins import query_version_plugins
+
                 result = await query_version_plugins(
                     client,
                     args.target,

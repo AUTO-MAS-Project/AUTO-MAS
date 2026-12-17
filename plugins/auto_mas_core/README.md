@@ -183,7 +183,9 @@ L4 账号执行器传入本轮日志监视器、当前账号运行节点与规�
 ## 插件配置触发器（Trigger）
 
 - 在 `PluginConfig` 分组中声明 `field: Trigger = None`（或 `trigger(timeout=120, description="...")`，默认超时 15 分钟），并用 `@trigger_field("group.field")` 绑定无参同步或异步方法。
-- 通过 `entry.write_trigger(group, field, value)` 或 `/api/config/triggers/write` 写入（`True` 启动/返回后台任务 UUID，`False` 请求取消，`None` 跳过），通过 `/api/config/triggers/result` 查询触发器状态；配置任务与后台任务的关联由业务任务通过 WS 创建通知和运行快照上报，触发器基类不承接原生任务结果。
+- 后端可用 `entry.write_trigger(group, field, value)`。前端向所属配置的更新接口写触发器字段，`true` 启动或复用，`false` 请求取消，`null` 跳过。处理器无参数，配置字段只读出运行中的后台任务 UUID 或 `null`。
+- 界面从 `ui.hints` 读取 `state`（`idle`、`busy`、`cancelling`）、`editable` 和 `cancellable`。声明 `finish_on_cancel=True` 时隐藏取消入口。配置快照按 `config.ui.changed` 通知回读。
+- 更新响应的 `triggerTasks` 按 `group.field` 返回本次受理的任务 UUID。提交方需要确认结果时，将 `taskId` 发给 `POST /api/background_tasks/get`。触发器组按完成顺序保留最近 200 个公开摘要，可重复查询，读不到时结果未知。配置任务与后台任务的关联仍由业务任务通过 WS 创建通知和运行快照上报。
 - 同步处理器在独立线程池运行，异步处理器中的阻塞调用应使用 `run_in_worker`；需确保副作用完整收尾时可声明 `finish_on_cancel=True`。
 
 ## 临时桥接说明

@@ -1,11 +1,10 @@
+import { waitForBackgroundTask } from '@/services/backgroundTasks'
 import { onScopeDispose } from 'vue'
 import { getPluginRegistry } from './usePluginScriptTypes'
 import {
   Service,
   PluginInstallation,
-  type TriggerTaskResult,
-  type TriggerWriteIn,
-  type TriggerWriteOut,
+  type ConfigUpdateOut,
   type PluginConfigUpdateIn,
   type OutBase,
 } from '@/api'
@@ -174,90 +173,83 @@ export function usePluginApi() {
   }
   const submitTrigger = async (
     action: Action,
-    body: TriggerWriteIn,
-    activation?: PluginUiActivation
+    key: string,
+    submit: () => Promise<ConfigUpdateOut>
   ) => {
-    const accepted = await requestApi(
-      () =>
-        activation
-          ? pluginUiPost<TriggerWriteOut>('/api/config/triggers/write', body, activation)
-          : Service.writeConfigTriggerApiConfigTriggersWritePost(body),
-      t('core.plugins.actionFailed')
-    )
-    const taskId = accepted.data
+    const accepted = await requestApi(submit, t('core.plugins.actionFailed'))
+    const taskId = accepted.triggerTasks?.[key]
     if (!taskId) throw new OperationResultError('unknown')
-    let misses = 0
-    while (!disposed) {
-      let result: TriggerTaskResult
-      try {
-        const response = await requestApi(
-          () => Service.getConfigTriggerResultApiConfigTriggersResultPost({ taskId }),
-          t('core.plugins.outcomeUnknown')
-        )
-        if (!response.data) throw new OperationResultError('unknown')
-        result = response.data
-        misses = 0
-      } catch {
-        if (++misses >= 3) throw new OperationResultError('unknown')
-        await pause()
-        continue
+    const result = await waitForBackgroundTask(taskId, () => disposed)
+    if (!result) throw new OperationResultError('unknown')
+    if (result.state === 'succeeded') return accepted
+    if (result.state === 'failed' || result.state === 'timed_out') {
+      const reason = result.message || undefined
+      const outcome: unknown = result.detail?.outcome
+      if (action === 'install' && (outcome === 'unsolvable' || outcome === 'query_incomplete')) {
+        const packages: unknown = result.detail?.conflicts
+        const conflicts =
+          outcome === 'unsolvable' && Array.isArray(packages)
+            ? packages.flatMap((packageName: unknown) =>
+                typeof packageName === 'string'
+                  ? [{ packageName, requirements: [], dependents: [] }]
+                  : []
+              )
+            : []
+        throw new OperationResultError('failure', reason, {
+          operationId: taskId,
+          outcome,
+          stage: 'candidate.solve',
+          message: reason || t('core.plugins.actionFailed'),
+          conflicts,
+          retryable: outcome === 'query_incomplete',
+        })
       }
-      if (result.state === 'succeeded') return accepted
-      if (result.state === 'failed' || result.state === 'timed_out') {
-        const reason = result.message || undefined
-        const outcome: unknown = result.detail?.outcome
-        if (action === 'install' && (outcome === 'unsolvable' || outcome === 'query_incomplete')) {
-          const packages: unknown = result.detail?.conflicts
-          const conflicts =
-            outcome === 'unsolvable' && Array.isArray(packages)
-              ? packages.flatMap((packageName: unknown) =>
-                  typeof packageName === 'string'
-                    ? [{ packageName, requirements: [], dependents: [] }]
-                    : []
-                )
-              : []
-          throw new OperationResultError('failure', reason, {
-            operationId: taskId,
-            outcome,
-            stage: 'candidate.solve',
-            message: reason || t('core.plugins.actionFailed'),
-            conflicts,
-            retryable: outcome === 'query_incomplete',
-          })
-        }
-        throw new OperationResultError('failure', reason)
-      }
-      if (result.state === 'cancelled') throw new OperationResultError('cancelled')
-      await pause()
+      throw new OperationResultError('failure', reason)
     }
+    if (result.state === 'cancelled') throw new OperationResultError('cancelled')
     throw new OperationResultError('unknown')
   }
 
   const runCommand = (
-    action: Action,
-    body: TriggerWriteIn,
-    onProgress?: (stage: InstallationStage) => void,
-    activation?: PluginUiActivation
+    action: Exclude<Action, 'config' | 'refresh'>,
+    uid: string,
+    onProgress?: (stage: InstallationStage) => void
   ) =>
-    perform(action, async (): Promise<TriggerWriteOut> => {
+    perform(action, async (): Promise<ConfigUpdateOut> => {
       if (action === 'install') {
         // 页面重建或重启交接响应丢失后，可继续原候选，不重复提交安装命令。
         const pending = await requestApi(
-          () =>
-            Service.getPluginInstallationApiPluginInstallationGetPost({ metaId: body.configUid }),
+          () => Service.getPluginInstallationApiPluginInstallationGetPost({ metaId: uid }),
           t('core.plugins.actionFailed')
         )
         if (pending.data?.state === PluginInstallation.state.WAITING_RESTART) {
-          await finishInstallation(body.configUid, onProgress, pending.data)
+          await finishInstallation(uid, onProgress, pending.data)
           return { code: 200, status: 'success' }
         }
       }
-      const result = await submitTrigger(action, body, activation)
-      if (action === 'install') await finishInstallation(body.configUid, onProgress)
+      const result = await submitTrigger(action, `info.${action}`, () =>
+        action === 'install'
+          ? Service.updatePluginCatalogApiPluginCatalogUpdatePost(
+              { metaId: uid, data: { info: { install: true } } },
+              locale()
+            )
+          : Service.updatePluginRegistryApiPluginRegistryUpdatePost(
+              { recordId: uid, data: { info: { [action]: true } } },
+              locale()
+            )
+      )
+      if (action === 'install') await finishInstallation(uid, onProgress)
       return result
     })
+  const writeConfig = (body: PluginConfigUpdateIn, activation?: PluginUiActivation) =>
+    activation
+      ? pluginUiPost<ConfigUpdateOut>('/api/plugin_config/update', body, activation)
+      : Service.updatePluginConfigApiPluginConfigUpdatePost(body, locale())
   return {
     runCommand,
+    writeConfig,
+    runConfigAction: (key: string, submit: () => Promise<ConfigUpdateOut>) =>
+      perform('config', () => submitTrigger('config', key, submit)),
     getRegistry: getPluginRegistry,
     getCatalog: (language = locale()) =>
       /* 读取市场条目与安装字段的 UI 属性。 */ requestApi(
@@ -272,13 +264,7 @@ export function usePluginApi() {
       ),
     updateConfig: (body: PluginConfigUpdateIn, activation?: PluginUiActivation) =>
       perform('config', () =>
-        /* 保存普通配置字段；按钮动作通过 runCommand 独立提交。 */ requestApi(
-          () =>
-            activation
-              ? pluginUiPost<OutBase>('/api/plugin_config/update', body, activation)
-              : Service.updatePluginConfigApiPluginConfigUpdatePost(body, locale()),
-          t('core.plugins.actionFailed')
-        )
+        requestApi(() => writeConfig(body, activation), t('core.plugins.actionFailed'))
       ),
   }
 }

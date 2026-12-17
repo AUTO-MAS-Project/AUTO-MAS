@@ -77,13 +77,11 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `emulator_discovery_finished` | 模拟器搜索与导入 | `emulator_family`、`action`、`count_bucket` |
 | `emulator_operation_result` | 模拟器启停/显示请求受理结果 | `emulator_family`、`operation` |
 | `emulator_operation_observed_finished` | 前端观察到的模拟器操作结局 | `emulator_family`、`operation` |
-| `emulator_instance_manage_finished` | 实例增删与批量设置 | `emulator_family`、`action`、`scope`、`count_bucket` |
 | `emulator_guard_changed` | 稳定模式与配置守卫变更 | `guard_kind`、`action` |
 | `tool_panel_opened` | 工具页面板的挂载结果 | 无插件名、对象标识或画面 |
 | `game_target_changed` | 游戏目标管理、发现与批量操作 | `adapter`、`action` |
 | `game_operation_result` | 插件设备命令受理结果 | `adapter`、`operation` |
 | `game_operation_observed_finished` | 按唯一操作 ID 确认的设备操作终态 | `adapter`、`operation` |
-| `avd_root_added` | 自定义 AVD 安装导入 | `reason_kind` |
 | `game_sign_requested` | 手动签到触发与被占用拒绝 | `trigger_kind` |
 | `community_account_manage_finished` | 社区签到账号增删与启停 | `action` |
 | `community_login_finished` | 社区凭据获取终态（扫码生成/扫码确认/保存、短信、账密） | `provider`、`stage` |

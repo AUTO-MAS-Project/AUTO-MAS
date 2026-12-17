@@ -39,6 +39,7 @@ from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
     config_update_data,
+    config_update_result,
     require_frontend_activation,
 )
 from app.api._error_codes import config_error_code
@@ -359,10 +360,9 @@ async def update_script(
         invalid_format = reject_invalid_log_formats(data)
         if invalid_format:
             return ConfigUpdateOut(code=500, status="error", message=invalid_format)
-        # 设备绑定不受支持时拦截保存，避免先提交配置。
-        refusal = await Config.update_script_settings(script.scriptId, data)
-        if refusal:
-            return ConfigUpdateOut(code=500, status="error", message=refusal)
+        return await config_update_result(
+            entry, Config.update_script(script.scriptId, data), ConfigUpdateOut()
+        )
 
     except HTTPException:
         raise
@@ -377,7 +377,6 @@ async def update_script(
             status="error",
             message=f"{type(e).__name__}: {str(e)}",
         )
-    return ConfigUpdateOut()
 
 
 @router.post(

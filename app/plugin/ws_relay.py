@@ -1,22 +1,29 @@
-"""插件通过宿主主连接发送用户可见消息的 SDK 入口。"""
+"""插件通过宿主连接发送全局通知和所属面板业务事件。"""
 
 from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Self
+from typing import TYPE_CHECKING, Self
+
+from pydantic import JsonValue
 
 from app.models.notification import NotificationImage
 from app.models.schema import (
     MAX_PLUGIN_WS_IMAGE_BYTES,
+    WSPluginEventData,
     WSPluginMessageData,
     WSPluginMessageImageData,
 )
 from app.models.schema import (
     PluginWsMessageKind as PluginWsMessageKind,
 )
+
+if TYPE_CHECKING:
+    from app.config import ConfigEntry
 
 
 class PluginWsImage(WSPluginMessageImageData):
@@ -109,6 +116,35 @@ class PluginWsRelay:
     def __init__(self, plugin_id: str, default_project_name: str) -> None:
         self._plugin_id = plugin_id
         self._default_project_name = default_project_name.strip() or plugin_id
+
+    async def emit(
+        self,
+        event: str,
+        payload: Mapping[str, JsonValue],
+        *,
+        target: ConfigEntry | None = None,
+    ) -> bool:
+        """向本次启用的插件面板推送展示数据。指定目标后仅投递到该配置。
+
+        仅发送可向已授权界面公开的数据。返回值是主连接发送结果，不代表面板已消费。
+        """
+        from app.core import Plugin
+        from app.core.ws import Publisher
+        from app.core.ws.protocol import ID_PLUGIN, PLUGIN_EVENT
+
+        activation = Plugin.panel_event_activation(self._plugin_id, self, target)
+        if activation is None:
+            return False
+        if not isinstance(payload, Mapping):
+            raise TypeError("事件数据必须是 JSON 对象")
+        message = WSPluginEventData(
+            pluginName=self._plugin_id,
+            activationId=activation,
+            configUid=str(target.uid) if target is not None else None,
+            event=event,
+            payload=dict(payload),
+        )
+        return await Publisher.send(ID_PLUGIN, PLUGIN_EVENT, message)
 
     async def send(
         self,

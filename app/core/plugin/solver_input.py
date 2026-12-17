@@ -42,7 +42,7 @@ async def build_online_solver_input(request: SolverInputRequest) -> dict[str, An
             display_name_i18n=dict(rec.info.display_name_i18n),
             description_i18n=dict(rec.info.description_i18n),
             tags_i18n={k: tuple(v) for k, v in rec.info.tags_i18n.items()},
-            config_types=tuple(sorted(v for v in rec.info.config_types.values() if v)),
+            config_types=dict(rec.info.config_types),
         )
         for rec in Config.plugin_registry.values()
     ]

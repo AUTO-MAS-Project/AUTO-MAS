@@ -1,11 +1,19 @@
 """托管、账号和计划共用的编辑上下文与局部更新契约。"""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Literal
 
 from fastapi import Depends, HTTPException, Request
 
-from app.config import ConfigEntry, DeclarativeBlock, HostBlock, PluginBlock
+from app.config import (
+    ConfigEntry,
+    DeclarativeBlock,
+    HostBlock,
+    PluginBlock,
+    config_manager,
+)
+from app.config.core.manager import TriggerChangePending, TriggerUnavailable
+from app.config.errors import ConfigAggregateError
 from app.config.wire import config_contract
 from app.core import Plugin
 from app.models.config import ScriptEntry, UserEntry
@@ -13,6 +21,7 @@ from app.models.schema import (
     BackupTargetHint,
     ConfigBlockOut,
     ConfigEditorContext,
+    ConfigUpdateOut,
     DeclarativeBlockOut,
     HostBlockOut,
     PluginBlockOut,
@@ -135,3 +144,25 @@ def config_update_data(
     """在路由内按实际类型校验，以业务响应返回字段错误并保留局部更新语义。"""
     contract = config_contract(type(entry), mode="input", extra=extra)
     return contract.model_validate(data).model_dump(exclude_unset=True)
+
+
+async def config_update_result[T: ConfigUpdateOut](
+    entry: ConfigEntry, update: Awaitable[object], response: T
+) -> T:
+    """沿用各配置的校验和事务，按实际受理结果返回回执，包括同批中已成功的命令。"""
+    with config_manager.collect_trigger_tasks(entry) as tasks:
+        try:
+            await update
+        except TriggerChangePending as error:
+            response.code = 409
+            response.status = "error"
+            response.reason = error.reason
+            response.message = error.message
+        except ConfigAggregateError as exc:
+            if not all(isinstance(e, TriggerUnavailable) for e in exc.errors):
+                raise
+            response.code = 409
+            response.status = "error"
+            response.message = "\n".join(map(str, exc.errors))
+        response.triggerTasks = tasks
+        return response

@@ -58,7 +58,11 @@ from app.plugin.runtime.legacy_game_config import (
     legacy_users,
 )
 from app.plugin.runtime.metadata import distribution_import_name, read_plugin_metadata
-from app.plugin.runtime.registry_read import installed_release, registry_infos
+from app.plugin.runtime.registry_read import (
+    game_config_owners,
+    installed_release,
+    registry_infos,
+)
 from app.plugin.runtime.version_plugins import (
     VersionPlugins,
     release_version,
@@ -282,7 +286,14 @@ class InstalledPluginRecord:
     display_name_i18n: Mapping[str, str] = ()  # type: ignore[assignment]
     description_i18n: Mapping[str, str] = ()  # type: ignore[assignment]
     tags_i18n: Mapping[str, tuple[str, ...]] = ()  # type: ignore[assignment]
-    config_types: tuple[str, ...] = ()
+    # 保留集合名，游戏和托管可在各自的集合内使用同名配置类。旧注册表只存类型列表。
+    config_types: Mapping[str, str] | tuple[str, ...] = ()
+
+    @property
+    def config_type_names(self) -> Iterable[str]:
+        if isinstance(self.config_types, Mapping):
+            return (name for name in self.config_types.values() if name)
+        return self.config_types
 
 
 @dataclass(frozen=True)
@@ -1322,12 +1333,10 @@ def read_registry_records_from_file(registry_path: Path) -> list[InstalledPlugin
     for info in infos:
         raw_package = info.get("package_name") or ""
         raw_cfg_types = info.get("config_types")
-        if isinstance(raw_cfg_types, dict):
-            raw_cfg_types = list(raw_cfg_types.values())
         cfg_types = (
-            tuple(sorted(_config_strings(raw_cfg_types)))
+            _config_strings(raw_cfg_types)
             if isinstance(raw_cfg_types, list)
-            else ()
+            else _config_text_map(raw_cfg_types)
         )
 
         records.append(
@@ -1414,6 +1423,7 @@ def _scan_config_references(
     config_dir: Path | None,
     *,
     type_to_plugin: Mapping[str, str],
+    game_type_to_plugin: Mapping[str, str],
 ) -> dict[str, dict[str, Any]]:
     """只读扫描存量配置文件中的托管/计划/游戏引用（不迁移、不写盘、不导入 Config）。"""
     counts: dict[str, dict[str, Any]] = {}
@@ -1470,7 +1480,6 @@ def _scan_config_references(
             _bump(plugin_name, bucket, label)
 
     # 2) 游戏与旧模拟器
-    game_type_to_plugin = {tag: pname for pname, _, tag, _ in GAME_PLUGINS.values()}
     for kind, _ in _iter_collection_items(_read_dict_doc(config_dir, "games.yaml")):
         if owner := game_type_to_plugin.get(kind):
             _bump(owner, "games", kind)
@@ -1864,7 +1873,9 @@ def _index_catalog(
 
     # 也把注册表中已记录的 config_types 及随仓 version-plugins.json 的适配器类型归属纳入只读配置引用统计
     for rec in installed_records:
-        for cfg_type in rec.config_types:
+        if isinstance(rec.config_types, Mapping) and rec.config_types.get("game"):
+            continue
+        for cfg_type in rec.config_type_names:
             type_to_plugin.setdefault(cfg_type, rec.plugin_name)
     if bundled_table is not None:
         for adapter_entry in bundled_table.adapters:
@@ -1872,7 +1883,11 @@ def _index_catalog(
                 type_to_plugin.setdefault(cfg_type, adapter_entry.pluginName)
 
     affected_by_plugin = _scan_config_references(
-        config_dir, type_to_plugin=type_to_plugin
+        config_dir,
+        type_to_plugin=type_to_plugin,
+        game_type_to_plugin=game_config_owners(
+            (rec.plugin_name, rec.config_types) for rec in installed_records
+        ),
     )
     return catalog_by_id, catalog_by_pkg, affected_by_plugin
 
@@ -1993,7 +2008,7 @@ def _merge_plugin_nodes(
         node["enabled"] = rec.enabled
         node["installedVersion"] = actual_ver
         node["origins"].add("installed")
-        node["configTypes"].update(rec.config_types)
+        node["configTypes"].update(rec.config_type_names)
 
         # 依赖声明：site-packages METADATA 优先，回退注册表持久化记录
         if site_info is not None and site_info["requires_dist"]:
