@@ -386,6 +386,13 @@ jobs:
           files: artifacts/*
           prerelease: ${{ needs.build.outputs.is_prerelease }}
 
+      - name: 通知 dev 上的 SDK 机器人补齐发行标签
+        # 已发布的软件包不因通知失败重发。后续 dev 构建或手动同步可补齐。
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run ci-package.yml --ref dev -F sync_sdk_tags=true
+
       - name: 更新公告被熔断时开 issue 告知
         # 同一版重跑不重复开 issue：按标题找到已开的就追加评论。
         if: needs.build.outputs.note_cut_count != '' && needs.build.outputs.note_cut_count != '0'
