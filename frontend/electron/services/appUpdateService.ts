@@ -10,6 +10,8 @@ import type {
   AppUpdateSettings,
   AppUpdateSnapshot,
   AppUpdateEvent,
+  UpgradePlan,
+  UpgradePolicy,
 } from './appUpdateTypes'
 import type { CoreUpgradePrecheckOut } from './backendDownloadService'
 import { compareVersions } from './updateVersion'
@@ -18,6 +20,8 @@ import {
   downloadAndCopy,
   DownloadWriterUnconfirmed,
 } from './backendDownloadService'
+import type { FullUpgrade } from './fullUpgrade'
+import { OperationFailure } from './operationHandoffService'
 import type { BackendService } from './backendService'
 import { UpdateMaterial } from './updateStaging'
 import { PluginConflictError, upgradeConflictReport } from './runtime/pluginConflictReport'
@@ -282,11 +286,18 @@ export class AppUpdateService {
   private installation: Promise<void> | null = null
   private closing = false
   private originVersion?: string
+  private fullUpgrade?: FullUpgrade
+  private pending?: { operationId: string; finish: (policy: UpgradePolicy) => void }
   constructor(
     private root: string,
     private backendUrl: () => string,
     private publish: (event: AppUpdateEvent) => void,
-    private upgradePreview?: Pick<PluginPreviewService, 'openUpgrade' | 'solve' | 'cancel'>
+    private upgradePreview?: Pick<PluginPreviewService, 'openUpgrade' | 'solve' | 'cancel'>,
+    private desktop?: {
+      version: () => string
+      upgrade: (version: string, input: AppUpdateSettings) => FullUpgrade | undefined
+      quit: () => Promise<void>
+    }
   ) {
     // 绑定应用根目录、后端地址提供方和更新事件发布回调。
   }
@@ -316,6 +327,12 @@ export class AppUpdateService {
       snapshot.conflictPreview?.operationId !== operationId
     )
       throw new Error('升级预检已失效，请重新检查')
+    if (this.fullUpgrade) {
+      if (uninstalls !== undefined && snapshot.conflictReport?.outcome !== 'unsolvable')
+        throw new Error('依赖冲突尚未查清，请先按原方案重试')
+      await this.runUpgrade(this.fullUpgrade, uninstalls)
+      return this.snapshot
+    }
     const preview = await this.upgradePreview.solve(operationId, uninstalls)
     if (this.snapshot === snapshot) {
       this.snapshot = {
@@ -333,6 +350,7 @@ export class AppUpdateService {
     const snapshot = this.snapshot
     if (snapshot.status !== 'failed' || snapshot.conflictPreview?.operationId !== operationId)
       return
+    this.fullUpgrade = undefined
     this.snapshot = { ...snapshot, conflictPreview: undefined }
     await this.upgradePreview?.cancel()
   }
@@ -348,9 +366,17 @@ export class AppUpdateService {
   ): Promise<void> {
     // 拒绝并行更新，冻结本次版本与设置，建立取消信号并等待下载流程结束。
     if (this.closing || this.running || this.installing) throw new Error('已有更新操作正在执行')
+    if (this.snapshot.restartRequired) throw new Error('请重启应用后再更新')
     const target = normalizeAppVersion(version)
-    this.originVersion = input.currentVersion
+    const current = normalizeAppVersion(this.desktop?.version() ?? input.currentVersion)
+    const comparison = compareVersions(target, current)
+    if (comparison < 0) throw new Error('不允许回退到较低版本')
+    if (!comparison) throw new Error('当前已经是目标版本，无需升级')
+    input = { ...input, currentVersion: current }
+    this.originVersion = current
     this.downloader = downloader
+    this.fullUpgrade = this.desktop?.upgrade(target, input)
+    if (this.fullUpgrade) return this.runUpgrade(this.fullUpgrade)
     this.abort = new AbortController()
     this.snapshot = {
       ...initial(),
@@ -373,11 +399,136 @@ export class AppUpdateService {
     })
     await this.running
   }
+  confirmUpgrade(operationId: string, policy: UpgradePolicy) {
+    if (
+      !this.pending ||
+      this.pending.operationId !== operationId ||
+      (policy !== 'wait' && policy !== 'stop')
+    )
+      throw new Error('升级方案已失效，请重新检查')
+    this.pending.finish(policy)
+  }
+
+  private confirm(plan: UpgradePlan, signal: AbortSignal) {
+    signal.throwIfAborted()
+    return new Promise<UpgradePolicy>((resolve, reject) => {
+      const cancel = () => {
+        this.pending = undefined
+        reject(signal.reason)
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      this.pending = {
+        operationId: plan.operationId,
+        finish: policy => {
+          this.pending = undefined
+          signal.removeEventListener('abort', cancel)
+          this.snapshot = {
+            ...this.snapshot,
+            status: 'preparing',
+            plan: undefined,
+            message: '正在暂停受理新任务',
+          }
+          this.emit('progress')
+          resolve(policy)
+        },
+      }
+      this.snapshot = { ...this.snapshot, status: 'confirming', plan, message: null }
+      this.emit('progress')
+    })
+  }
+
+  private async runUpgrade(upgrade: FullUpgrade, uninstalls?: readonly string[]) {
+    const { version, input } = upgrade
+    this.abort = new AbortController()
+    const { signal } = this.abort
+    this.snapshot = {
+      ...initial(),
+      version,
+      source: input.settings.Source ?? 'CNB',
+      status: 'preparing',
+    }
+    const progress = (message: string) => {
+      this.snapshot = { ...this.snapshot, plan: undefined, message, status: 'preparing', speed: 0 }
+      this.emit('progress')
+    }
+    this.running = (async () => {
+      await this.material?.dispose()
+      this.material = null
+      await upgrade.run(
+        {
+          signal,
+          progress,
+          confirm: (plan, control) => this.confirm(plan, control),
+          download: async (hash, control) => {
+            const { file, material } = await this.download(version, input, control, hash)
+            control.throwIfAborted()
+            const installer = await this.extractInstaller(file, material, hash)
+            control.throwIfAborted()
+            this.emit('downloaded')
+            progress('安装包已校验，正在准备升级候选')
+            return installer
+          },
+          closing: () => {
+            this.installing = true
+            this.snapshot = {
+              ...this.snapshot,
+              status: 'installing',
+              message: '正在关闭后端并交接安装程序',
+            }
+            this.emit('progress')
+          },
+          launch: async (installer, id) => {
+            const material = this.material!
+            await material.setPhase('handoff')
+            try {
+              await this.launchInstaller(installer, material, id)
+            } catch (error) {
+              await material.setPhase('ready')
+              throw error
+            }
+          },
+        },
+        uninstalls
+      )
+    })()
+      .catch(async error => {
+        const restartRequired = this.installing
+          ? !(error instanceof OperationFailure && error.canSafelyResume)
+          : error instanceof OperationFailure && error.code === 'RESUME_UNCONFIRMED'
+        this.installing = false
+        const cancelled =
+          signal.aborted && !restartRequired && !(error instanceof DownloadWriterUnconfirmed)
+        await this.material?.dispose()
+        this.material = null
+        this.snapshot = {
+          ...this.snapshot,
+          status: cancelled ? 'cancelled' : 'failed',
+          speed: 0,
+          file: null,
+          plan: undefined,
+          restartRequired,
+          message: error instanceof Error ? error.message : String(error),
+          conflictReport: error instanceof PluginConflictError ? error.report : undefined,
+          conflictPreview: error instanceof PluginConflictError ? error.preview : undefined,
+        }
+        this.emit(cancelled ? 'cancelled' : 'failed')
+        if (!cancelled) throw error
+      })
+      .finally(() => {
+        this.running = null
+        this.abort = null
+        this.downloadAbort = null
+      })
+    await this.running
+    if (this.installing) await this.desktop!.quit()
+  }
+
   private async download(
     version: string,
     input: AppUpdateSettings,
-    signal: AbortSignal
-  ): Promise<void> {
+    signal: AbortSignal,
+    expectedHash?: string
+  ) {
     // 同一次更新持有整体取消信号；换源只中断当前下载，收尾后在原流程内继续。
     let current = input
     try {
@@ -402,10 +553,15 @@ export class AppUpdateService {
             this.snapshot = { ...initial(), status: 'switchingSource', version, source: 'CNB' }
             this.emit('progress')
           }
-          await this.precheck(version, currentSignal)
+          if (!expectedHash) await this.precheck(version, currentSignal)
           currentSignal.throwIfAborted()
           const source = current.settings.Source ?? 'CNB'
-          this.snapshot.status = 'downloading'
+          this.snapshot = {
+            ...this.snapshot,
+            status: 'downloading',
+            plan: undefined,
+            message: null,
+          }
           this.emit('progress')
           const asset = `AUTO-MAS-Setup-${version}-x64.zip`
           let url =
@@ -428,7 +584,12 @@ export class AppUpdateService {
           const file = path.join(material.directory, asset)
           await downloadAndCopy(
             this.backendUrl(),
-            { url, rid: version, downloader: this.downloader },
+            {
+              url,
+              rid: version,
+              downloader: this.downloader,
+              ...(expectedHash && { content_hash: expectedHash }),
+            },
             `${file}.part`,
             {
               signal: currentSignal,
@@ -448,9 +609,11 @@ export class AppUpdateService {
           await material.setPhase('ready')
           currentSignal.throwIfAborted()
           completed = true
-          this.snapshot = { ...this.snapshot, status: 'completed', file, speed: 0 }
-          this.emit('completed')
-          return
+          if (!expectedHash) {
+            this.snapshot = { ...this.snapshot, status: 'completed', file, speed: 0 }
+            this.emit('completed')
+          }
+          return { file, material }
         } catch (error) {
           // 未确认停写时保持失败；用户取消优先，不能在旧源收尾后重新启动下载。
           if (error instanceof DownloadWriterUnconfirmed) throw error
@@ -465,6 +628,7 @@ export class AppUpdateService {
         }
       }
     } catch (error) {
+      if (expectedHash) throw error
       const cancelled = signal.aborted && !(error instanceof DownloadWriterUnconfirmed)
       this.snapshot = {
         ...this.snapshot,
@@ -482,11 +646,17 @@ export class AppUpdateService {
   }
   async cancel(): Promise<void> {
     // 发出下载取消信号并等待收尾，下载器停写未确认时保留错误给调用方。
-    this.abort?.abort()
+    if (this.installing && this.fullUpgrade && !this.closing)
+      throw new Error('正在交接安装程序，不能取消')
+    if (!this.installing) this.abort?.abort()
     await this.upgradePreview?.cancel()
     await this.running?.catch(error => {
       // 取消流程忽略普通下载失败，但继续传播无法确认停写的错误。
-      if (error instanceof DownloadWriterUnconfirmed) throw error
+      if (
+        error instanceof DownloadWriterUnconfirmed ||
+        (this.fullUpgrade && this.snapshot.status === 'failed')
+      )
+        throw error
     })
   }
   async switchToCnb(): Promise<void> {
@@ -504,6 +674,7 @@ export class AppUpdateService {
   }
   async install(backend: BackendService): Promise<void> {
     // 在第一次等待前取得安装资格，并跟踪整段安装准备供退出流程等待。
+    if (this.fullUpgrade) throw new Error('请先确认本次升级方案')
     if (this.closing || this.installing) throw new Error('安装已经开始，请等待安装器启动')
     this.installing = true
     this.installation = this.performInstall(backend)
@@ -556,40 +727,14 @@ export class AppUpdateService {
         this.emit('completed')
       }
       if (this.closing) throw new Error('应用正在退出，已停止安装准备')
-      const archive = new AdmZip(file)
-      const entry = archive.getEntry('AUTO-MAS-Setup.exe')
-      if (!entry || entry.isDirectory) throw new Error('更新包缺少安装程序')
-      const installer = path.join(material.directory, 'AUTO-MAS-Setup.exe')
-      await fs.writeFile(`${installer}.part`, entry.getData())
-      await fs.rename(`${installer}.part`, installer)
+      const { installer } = await this.extractInstaller(file, material)
       if (this.closing) throw new Error('应用正在退出，已停止安装准备')
       await material.setPhase('handoff')
       const stopped = await backend.stopBackend()
       if (!stopped.success) throw new Error(stopped.error || '后端未能停止')
       try {
         if (this.closing) throw new Error('应用正在退出，已停止安装准备')
-        const child = spawn(
-          installer,
-          [
-            '/SP-',
-            '/SILENT',
-            '/NOCANCEL',
-            '/FORCECLOSEAPPLICATIONS',
-            '/LANG=Chinese',
-            `/DIR=${this.root}`,
-          ],
-          { detached: true, windowsHide: true, stdio: 'ignore' }
-        )
-        const exited = new Promise<void>(resolve => child.once('exit', () => resolve()))
-        await new Promise<void>((resolve, reject) => {
-          // 等待安装器进程确认启动，启动失败则拒绝安装 Promise 进入恢复流程。
-          child.once('spawn', resolve)
-          child.once('error', reject)
-        })
-        child.unref()
-        await material.recordInstaller(child.pid!)
-        // 交接记录写完后才允许清理，避免安装器很快退出时与身份落盘竞争。
-        void exited.then(() => material.installerExited())
+        await this.launchInstaller(installer, material)
       } catch (error) {
         if (!this.closing) await backend.startBackend()
         throw error
@@ -611,6 +756,48 @@ export class AppUpdateService {
       throw error
     }
   }
+  private async extractInstaller(file: string, material: UpdateMaterial, expectedHash?: string) {
+    // 摘要与解压使用同一份字节，避免校验后按路径重开已被替换的包。
+    const bytes = await fs.readFile(file)
+    if (expectedHash && createHash('sha256').update(bytes).digest('hex') !== expectedHash)
+      throw new Error('安装包摘要不匹配，请重新下载')
+    const archive = new AdmZip(bytes)
+    const entry = archive.getEntry('AUTO-MAS-Setup.exe')
+    if (!entry || entry.isDirectory) throw new Error('更新包缺少安装程序')
+    const installer = path.join(material.directory, 'AUTO-MAS-Setup.exe')
+    const executable = entry.getData()
+    await fs.writeFile(`${installer}.part`, executable)
+    await fs.rename(`${installer}.part`, installer)
+    return { installer, hash: createHash('sha256').update(executable).digest('hex') }
+  }
+
+  private async launchInstaller(installer: string, material: UpdateMaterial, operationId?: string) {
+    const child = spawn(
+      installer,
+      [
+        '/SP-',
+        '/SILENT',
+        '/NOCANCEL',
+        ...(operationId
+          ? ['/WAITFOREXIT', `/OPERATION_ID=${operationId}`]
+          : ['/FORCECLOSEAPPLICATIONS']),
+        '/LANG=Chinese',
+        `/DIR=${this.root}`,
+      ],
+      { detached: true, windowsHide: true, stdio: 'ignore' }
+    )
+    const exited = new Promise<void>(resolve => child.once('exit', () => resolve()))
+    await new Promise<void>((resolve, reject) => {
+      // 等待安装器进程确认启动，启动失败则拒绝安装 Promise 进入恢复流程。
+      child.once('spawn', resolve)
+      child.once('error', reject)
+    })
+    child.unref()
+    await material.recordInstaller(child.pid!)
+    // 交接记录写完后才允许清理，避免安装器很快退出时与身份落盘竞争。
+    void exited.then(() => material.installerExited())
+  }
+
   async shutdown(exiting = false): Promise<void> {
     // 先阻止新操作并等待下载和安装准备退出，再释放尚未交给安装器的材料。
     this.closing = true

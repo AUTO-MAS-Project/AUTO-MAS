@@ -1,17 +1,56 @@
 <template>
   <AppModal
     v-model:open="modalVisible"
-    :title="t('core.comp.downloadUpdateVersion', { version: latestVersion })"
+    :title="
+      upgradePlan
+        ? t('bootstrap.comp.upgradeConfirmation')
+        : t('core.comp.downloadUpdateVersion', { version: latestVersion })
+    "
     footer="none"
     :mask-closable="false"
     :submitting="installing"
-    :closable="status === 'completed' || status === 'failed'"
-    :keyboard="status === 'completed' || status === 'failed'"
+    :closable="!restartRequired && (status === 'completed' || status === 'failed')"
+    :keyboard="!restartRequired && (status === 'completed' || status === 'failed')"
     :z-index="9999"
     class="update-download-modal"
     @cancel="handleModalCancel"
   >
     <div class="download-container">
+      <div v-if="status === 'confirming' && upgradePlan" class="download-failed-section">
+        <PluginConflictPanel
+          :uninstall-choices="upgradePlan.choices"
+          :changes="upgradePlan.changes"
+        />
+        <p>
+          {{
+            t('bootstrap.comp.upgradeTasks', {
+              version: latestVersion,
+              count: upgradePlan.taskCount ?? '?',
+            })
+          }}
+        </p>
+        <div class="failed-actions">
+          <a-button :disabled="previewBusy" @click="cancel">{{
+            t('bootstrap.comp.cancel')
+          }}</a-button>
+          <a-button danger :disabled="previewBusy" @click="confirmUpgrade('stop')">
+            {{ t('bootstrap.comp.upgradeStop') }}
+          </a-button>
+          <a-button type="primary" :loading="previewBusy" @click="confirmUpgrade('wait')">
+            {{ t('bootstrap.comp.upgradeWait') }}
+          </a-button>
+        </div>
+      </div>
+      <div v-if="status === 'preparing' || status === 'installing'" class="main-progress">
+        <div class="progress-title"><a-spin size="small" />{{ upgradeMessage }}</div>
+        <div v-if="status === 'preparing'" class="download-actions">
+          <a-button danger @click="cancel">{{ t('bootstrap.comp.cancel') }}</a-button>
+          <a-button type="primary" ghost @click="background">{{
+            t('core.comp.downloadBackground')
+          }}</a-button>
+        </div>
+      </div>
+
       <!-- 下载进度区域 -->
       <div
         v-if="status === 'downloading' || status === 'cancelling' || status === 'switchingSource'"
@@ -78,7 +117,17 @@
 
       <!-- 下载失败区域 -->
       <div v-if="status === 'failed'" class="download-failed-section">
-        <template v-if="conflictReport">
+        <a-result v-if="restartRequired" status="error" :title="failureReason">
+          <template #extra>
+            <div class="failed-actions">
+              <a-button @click="viewLog">{{ t('bootstrap.launch.viewLog') }}</a-button>
+              <a-button type="primary" @click="restart">{{
+                t('bootstrap.misc.restartApp')
+              }}</a-button>
+            </div>
+          </template>
+        </a-result>
+        <template v-else-if="conflictReport">
           <PluginConflictPanel
             :report="conflictReport"
             :uninstall-choices="conflictPreview?.choices"
@@ -150,7 +199,12 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
+import { message } from 'ant-design-vue'
+import {
+  beginIntentionalBackendRestart,
+  endIntentionalBackendRestart,
+} from '@/composables/useAppLifecycle'
 import AppModal from '@/components/ui/AppModal.vue'
 import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
 import { useConfirm } from '@/composables/useConfirm'
@@ -161,6 +215,10 @@ const { confirm } = useConfirm()
 
 const {
   status,
+  upgradeMessage,
+  restartRequired,
+  upgradePlan,
+  confirmUpgrade,
   modalVisible,
   installing,
   sourceLabel,
@@ -185,6 +243,18 @@ const {
   install,
   installLater,
 } = useUpdateDownload()
+
+// 后端按计划断开时，不让生命周期协调器抢先执行异常恢复。
+watch(status, (current, previous) => {
+  if (current === 'installing') beginIntentionalBackendRestart('整包升级交接')
+  else if (previous === 'installing' && !restartRequired.value)
+    endIntentionalBackendRestart('取消整包升级交接')
+})
+const restart = () => window.electronAPI.appRestart()
+const viewLog = async () => {
+  const result = await window.electronAPI.openLogWindow('frontend')
+  if (!result.success && result.error) message.error(result.error)
+}
 
 // 后端在多次中断后会在失败原因里附上改用内置 (httpx) 的建议,此时给出显式选择按钮
 const showBuiltinRetry = computed(() => (failureReason.value ?? '').includes('httpx'))

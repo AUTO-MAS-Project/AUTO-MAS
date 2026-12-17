@@ -26,7 +26,7 @@ import {
   readRepairChoices,
   environmentDigest,
   pluginsDigest,
-  prepareStartupCandidate,
+  planCandidate,
   queryStartupRelease,
 } from './startupCandidate'
 import { getLogger } from './logger'
@@ -595,7 +595,7 @@ export class StartupHandoff {
               await resumeCandidate(this.config, client, op, signal, progress)
             } else {
               if (!probe) checkpoint(appRoot, op, 'preparing')
-              swap = await prepareStartupCandidate(
+              const prepare = await planCandidate(
                 this.config,
                 client,
                 op,
@@ -605,6 +605,7 @@ export class StartupHandoff {
                 progress,
                 this.confirm
               )
+              swap = prepare ? await prepare() : false
             }
             signal.throwIfAborted()
             if (!swap && !op.operationId) {

@@ -233,6 +233,9 @@ const sourceOptions = [
 
 const statusLabels = {
   idle: '空闲',
+  preparing: '准备升级',
+  confirming: '待确认',
+  installing: '正在安装',
   downloading: '下载中',
   cancelling: '取消中',
   switchingSource: '切源中',

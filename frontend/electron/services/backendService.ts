@@ -169,6 +169,7 @@ export class BackendService {
   private stopRequested = false
   // 本次监督进程的句柄与就绪地址。
   private runtimeHandle: RuntimeSuperviseHandle | null = null
+  private runtimeChildPid?: number
   private activationPending: false | 'normal' | 'handoff' = false
   private runtimeBaseUrl: string | null = null
   private startingRuntimeHandle: RuntimeSuperviseHandle | null = null
@@ -234,9 +235,15 @@ export class BackendService {
 
   /** T08 primitives for the caller that owns the operation record. */
   requestHandoffControl(
-    endpoint: 'change-drain/backup' | 'close',
-    body: object,
-    signal?: AbortSignal
+    endpoint:
+      | 'change-drain'
+      | 'change-drain/begin'
+      | 'change-drain/abort'
+      | 'change-drain/backup'
+      | 'close',
+    body?: object,
+    signal?: AbortSignal,
+    leaseId?: string
   ) {
     if (!this.runtimeHandle || !this.runtimeBaseUrl) throw new Error('无法确认受监督后端的地址')
     const url = new URL('/api/core/' + endpoint, this.runtimeBaseUrl)
@@ -244,12 +251,13 @@ export class BackendService {
       throw new Error('受控后端地址不是本机')
     const timeout = AbortSignal.timeout(endpoint === 'change-drain/backup' ? 30 * 60 * 1000 : 30000)
     return fetch(url, {
-      method: 'POST',
+      method: endpoint === 'change-drain' ? 'GET' : 'POST',
       redirect: 'error',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: {
         'Content-Type': 'application/json',
         'X-Mas-Desktop-Session': desktopSessionControlToken,
+        ...(leaseId && { 'X-Mas-Change-Lease': leaseId }),
       },
       body: JSON.stringify(body),
     })
@@ -260,6 +268,46 @@ export class BackendService {
       const handle = this.runtimeHandle ?? this.startingRuntimeHandle
       if (!handle) throw new Error('缺少后端监督句柄')
       return this.shutdownForHandoff(handle)
+    })
+  }
+
+  get upgradeBackendPid() {
+    if (!this.runtimeHandle?.capabilities.includes('stdin.shutdown') || !this.runtimeChildPid)
+      throw new Error('无法确认受监督的后端进程，不能交接升级')
+    return this.runtimeChildPid
+  }
+
+  /** 在同一个串行单元内锁存更新退出原因，并等待原监督句柄的成功终态。 */
+  stopForUpgrade(pid: number, leaseId: string) {
+    return this.enqueueOperation(async () => {
+      const handle = this.runtimeHandle
+      if (!handle || this.upgradeBackendPid !== pid || this.stopRequested)
+        throw new Error('升级期间后端已变化，请重新检查')
+      const response = await this.requestHandoffControl(
+        'close',
+        { reason: 'update_restart' },
+        undefined,
+        leaseId
+      )
+      const result = await response.json()
+      if (response.status === 409)
+        throw new OperationFailure(
+          'CLOSE_REFUSED',
+          'close',
+          true,
+          '后端拒绝更新退出，请重新预检',
+          true
+        )
+      if (
+        !response.ok ||
+        result?.code !== 200 ||
+        result.status !== 'success' ||
+        this.runtimeHandle !== handle ||
+        this.upgradeBackendPid !== pid
+      )
+        throw new Error('未能确认本轮后端接受更新退出，未运行安装程序')
+      await this.shutdownForHandoff(handle)
+      this.uncleanStop = undefined
     })
   }
 
@@ -577,6 +625,16 @@ export class BackendService {
           // 就绪的唯一判据是 backend.run 阶段进入 running 且带 baseUrl；其他阶段即便
           // status 同名也不算，baseUrl 必须取自事件本身而不是自行假定端口。
           if (event.stage !== 'backend.run' || event.status !== 'running') return
+          // 同一监督进程能重新拉起 Python；不能只记第一次 running，更不能使用 Runtime PID。
+          if (
+            !readyReported ||
+            this.runtimeHandle === handle ||
+            this.startingRuntimeHandle === handle
+          ) {
+            const pid = event.details.pid
+            this.runtimeChildPid =
+              typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
+          }
           if (readyReported) return
           const baseUrl = readRuntimeBaseUrl(event.details)
           if (!baseUrl) {
@@ -922,6 +980,7 @@ export class BackendService {
   private clearRuntimeState(handle: RuntimeSuperviseHandle): void {
     if (this.runtimeHandle !== handle) return
     this.runtimeHandle = null
+    this.runtimeChildPid = undefined
     this.activationPending = false
     this.runtimeBaseUrl = null
     this.startTime = null

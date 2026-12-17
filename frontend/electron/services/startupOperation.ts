@@ -89,6 +89,8 @@ export interface StartupOperation {
   candidate: {
     venvDir: string | null
     stagedSourceDir?: string | null
+    installerPath?: string
+    installerSha256?: string
     candidateDigest: string
     verifiedAt: string
     pluginPins?: { packageName: string; version: string }[]
@@ -108,6 +110,7 @@ export interface StartupOperation {
       startedAt: string
       timedResumeFrom?: string
       exitReason?: string
+      exitedAt?: string
     } | null
     changeGateOwnerId: string | null
   }
