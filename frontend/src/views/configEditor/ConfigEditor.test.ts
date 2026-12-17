@@ -1017,7 +1017,10 @@ describe('Demo15 配置编辑器', () => {
     expect(view.text()).toContain('core.edit.saveStateClean')
     await edit('First')
     expect(view.text()).toContain('core.edit.saveStateDirty')
-    expect(indicator()?.props['aria-label']).toContain('core.plugins.unsavedCount')
+    expect(view.text()).toContain('core.edit.youHaveUnsavedChanges')
+    expect(indicator()?.props['aria-label']).toBe(
+      'core.edit.youHaveUnsavedChanges · core.plugins.save'
+    )
     write.mockResolvedValueOnce({ code: 500, message: 'Network unavailable' })
     await fire(indicator()!, 'onClick')
     await vi.waitFor(() => expect(view.text()).toContain('Network unavailable'))
