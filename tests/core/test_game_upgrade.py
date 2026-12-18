@@ -5,8 +5,37 @@ from uuid import uuid4
 
 import pytest
 
-from app.core.config.game_upgrade import RECORD, migrate_game_documents
+from app.core.config.game_upgrade import RECORD, _client_info, migrate_game_documents
 from app.utils import io
+
+
+@pytest.mark.parametrize(
+    ("launcher", "layout"),
+    [
+        ("NTELauncher.exe", "hd/Client"),
+        ("NTELauncher/NTEGame.exe", "Client"),
+        ("NTEGlobal/NTEGlobalGame.exe", "hd/Client"),
+        ("NTETW/NTETWGame.exe", "Client"),
+    ],
+)
+def test_oknte_launcher_upgrade(tmp_path, launcher, layout):
+    client = tmp_path / layout / "Binaries/Win64/HTGame.exe"
+    client.parent.mkdir(parents=True)
+    client.touch()
+    path = tmp_path / launcher
+    info = _client_info("OkNteConfig", {}, str(path))
+    assert info["path"] == str(client)
+    assert info["launch_path"] == str(path)
+
+
+@pytest.mark.parametrize("layouts", [[], ["Client", "hd/Client"]])
+def test_oknte_upgrade_requires_unique_client(tmp_path, layouts):
+    for layout in layouts:
+        root = tmp_path / layout
+        root.mkdir(parents=True)
+        (root / "HTGame.exe").touch()
+    with pytest.raises(ValueError, match="无法从异环启动器确定唯一客户端路径"):
+        _client_info("OkNteConfig", {}, str(tmp_path / "NTELauncher.exe"))
 
 
 def collection(*entries):

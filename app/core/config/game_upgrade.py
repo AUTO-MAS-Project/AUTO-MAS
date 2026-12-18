@@ -146,22 +146,35 @@ def _client_info(kind, script, path):
             )
     elif kind == "OkNteConfig" and executable.name.casefold() != "htgame.exe":
         launcher = str(executable)
-        # 官方安装把 Client 与 NTELauncher 放在同一安装根下，不按全盘或进程名猜测。
+        launcher_subdirs = {"ntelauncher", "nteglobal", "ntetw"}
         install = (
             executable.parent.parent
-            if executable.parent.name.casefold() == "ntelauncher"
+            if executable.parent.name.casefold() in launcher_subdirs
             else executable.parent
         )
-        candidates = (
-            list((install / "Client").rglob("HTGame.exe"))
-            if (install / "Client").is_dir()
-            else []
+        # 只搜索安装根及其下一级（如 hd）中的 Client。
+        roots = [install / "Client"]
+        try:
+            children = sorted(install.iterdir())
+        except OSError:
+            children = []
+        roots.extend(
+            child / "Client"
+            for child in children
+            if child.name.casefold() not in launcher_subdirs and child.is_dir()
         )
+        candidates = {}
+        for root in roots:
+            if root.is_dir():
+                for candidate in sorted(root.rglob("HTGame.exe")):
+                    if candidate.is_file():
+                        key = os.path.normcase(str(candidate.resolve()))
+                        candidates.setdefault(key, candidate)
         if len(candidates) != 1:
             raise ValueError(
                 "无法从异环启动器确定唯一客户端路径，请在游戏管理中重新选择客户端"
             )
-        executable = candidates[0]
+        executable = next(iter(candidates.values()))
     arguments = game.get("Arguments") or ""
     return {
         "name": executable.stem,
