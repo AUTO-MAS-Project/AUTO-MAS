@@ -805,7 +805,22 @@ export async function planCandidate(
     // 本轮输入和实际锁一起签在确认上。重复读取不改环境，也不创建第二份锁。
     const fingerprint = (value: typeof preview) => {
       const { excludedVersions: _excluded, ...input } = value.solverInput
-      return semanticDigest([input, value.plugins, value.uninstallConflicts])
+      const plugins = value.plugins.map(
+        ({
+          displayName: _name,
+          displayNameI18n: _names,
+          descriptionI18n: _desc,
+          tagsI18n: _tags,
+          ...facts
+        }) => facts
+      )
+      return semanticDigest([
+        input,
+        plugins,
+        value.uninstallConflicts,
+        value.baselineSdkVersion,
+        value.installedPackages,
+      ])
     }
     const snapshot = fingerprint(preview)
     const wrongBaseline = () =>

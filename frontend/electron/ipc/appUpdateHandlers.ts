@@ -35,6 +35,16 @@ export async function stopAppUpdateForShutdown(exiting = false): Promise<void> {
   await updateService?.shutdown(exiting)
 }
 
+export async function reportPluginBatchRepair<T extends { success: boolean }>(
+  retry: () => Promise<T>
+) {
+  const batch = pluginBatch
+  const operationId = batch?.startupRepairOperation()
+  const result = await retry()
+  if (result.success && operationId) batch?.startupRepairSettled(operationId)
+  return result
+}
+
 export function registerAppUpdateHandlers(options: {
   installRoot: string
   updatesEnabled: boolean

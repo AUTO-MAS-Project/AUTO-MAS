@@ -1,11 +1,9 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import type { BackendService } from './backendService'
 import type { UpgradePolicy } from './appUpdateTypes'
-import { preflightFailure } from './fullUpgrade'
+import { checkedDrain, drainStatus, preflightFailure, resume, waitForDrain } from './fullUpgrade'
 import { getLogger } from './logger'
-import { drainStatus, resume } from './onlineChangeGate'
 import {
   activeManifest,
   onlineBackup,
@@ -111,15 +109,49 @@ export class PluginBatchService {
   }
 
   status(): PluginBatchSnapshot {
+    return this.snapshot.phase === 'idle'
+      ? (this.savedSettlement() ?? this.snapshot)
+      : this.snapshot
+  }
+
+  startupRepairOperation() {
+    const { phase, operationId } = this.snapshot
+    if (phase !== 'repair' || !operationId || this.current || this.backend().getStatus().isRunning)
+      return
+    const active = readOperation(readJson(activeManifest(this.launch().appRoot)))
+    if (
+      active
+        ? active.operationId === operationId
+        : this.savedSettlement()?.operationId === operationId
+    )
+      return operationId
+  }
+
+  startupRepairSettled(operationId: string) {
+    if (
+      this.snapshot.phase !== 'repair' ||
+      this.snapshot.operationId !== operationId ||
+      !this.backend().getStatus().isRunning
+    )
+      return
+    const active = readOperation(readJson(activeManifest(this.launch().appRoot)))
+    if (active && (active.operationId !== operationId || active.stage !== 'completed')) return
+    const result = this.savedSettlement()
+    if (result?.operationId === operationId) this.set(result)
+    else
+      this.set({
+        phase: 'failed',
+        operationId,
+        selection: this.snapshot.selection,
+        message: '后端已恢复，之前的插件方案未确认完成；请重新预览并确认',
+      })
+  }
+
+  private savedSettlement(): PluginBatchSnapshot | undefined {
     const { appRoot, dataRoot } = this.launch()
-    if (this.snapshot.phase === 'repair' && !this.current && this.backend().getStatus().isRunning) {
-      const active = readOperation(readJson(activeManifest(appRoot)))
-      if (!active || active.stage === 'completed') this.snapshot = { phase: 'idle' }
-    }
-    if (this.snapshot.phase !== 'idle') return this.snapshot
     const saved = readJson<StartupConfig>(join(dataRoot, 'config/frontend_config.json'))
     const pointer = saved?.lastOnlinePluginBatch
-    if (!pointer || !operationPattern.test(pointer.operationId)) return this.snapshot
+    if (!pointer || !operationPattern.test(pointer.operationId)) return
     const active = readOperation(readJson(activeManifest(appRoot)))
     const op =
       active?.operationId === pointer.operationId
@@ -129,7 +161,7 @@ export class PluginBatchService {
               join(appRoot, 'runtime-state/operations/history', pointer.operationId + '.json')
             )
           )
-    if (!op?.pluginBatch) return this.snapshot
+    if (!op?.pluginBatch) return
     if (pointer.repreview)
       return {
         phase: 'failed',
@@ -137,8 +169,7 @@ export class PluginBatchService {
         selection: op.pluginBatch.selection,
         message: '原环境已重新核验，之前的插件方案未应用；请重新预览并确认',
       }
-    if (op.stage !== 'completed' || !['ready', 'rolled_back'].includes(op.status))
-      return this.snapshot
+    if (op.stage !== 'completed' || !['ready', 'rolled_back'].includes(op.status)) return
     return {
       phase: op.status === 'rolled_back' ? 'rolled_back' : 'done',
       operationId: op.operationId,
@@ -281,29 +312,19 @@ export class PluginBatchService {
     let instanceId: string | undefined
     let leaseId: string | undefined
     let policy: UpgradePolicy | undefined
+    let gatePolicy: UpgradePolicy = 'wait'
     let revalidate: (() => Promise<void>) | undefined
     let began = false
     let recorded = false
-    const inspect = async () => {
-      const state = await drainStatus(backend, 'change-drain', undefined, signal)
-      return checked(state)
-    }
-    const checked = (state: Awaited<ReturnType<typeof drainStatus>>) => {
-      if (
-        state.instanceId !== instanceId ||
-        state.ownerId !== ownerId ||
-        state.policy !== policy ||
-        !state.active ||
-        state.leaseId !== leaseId ||
-        state.stopError ||
-        backend.upgradeBackendPid !== pid
+    const checked = (state: Awaited<ReturnType<typeof drainStatus>>) =>
+      checkedDrain(
+        backend,
+        state,
+        { pid, instanceId, ownerId, leaseId, policy: gatePolicy },
+        state.stopError || '后端收尾失败，或者已换成另一实例'
       )
-        throw new Error(state.stopError || '后端收尾失败，或者已换成另一实例')
-      return state
-    }
-    const wait = async () => {
-      while (!(await inspect()).isDrained) await delay(500, undefined, { signal })
-    }
+    const inspect = async () =>
+      checked(await drainStatus(backend, 'change-drain', undefined, signal))
     const confirm = async (plan: StartupPlan) => {
       op.pluginBatch = {
         selection: batch.selection,
@@ -312,7 +333,11 @@ export class PluginBatchService {
             pluginName: item.pluginName,
             packageName: item.packageName,
             version: item.version,
-            expectedEnabled: plan.choices.find(p => p.pluginName === item.pluginName)?.enabled,
+            expectedEnabled: plan.choices.find(
+              p =>
+                p.installedVersion &&
+                canonicalPackage(p.packageName) === canonicalPackage(item.packageName)
+            )?.enabled,
           })),
           ...plan.choices
             .filter(p => p.action === 'uninstall')
@@ -384,8 +409,9 @@ export class PluginBatchService {
       // 不在请求中途取消 begin。必须等服务端回执，再用本批身份撤销。
       const state = await drainStatus(backend, 'change-drain/begin', {
         ownerId,
-        policy,
+        policy: gatePolicy,
         instanceId,
+        deferSessionClose: true,
       })
       leaseId = state.leaseId
       checked(state)
@@ -399,7 +425,22 @@ export class PluginBatchService {
       checkpoint(appRoot, op, 'draining_and_preparing')
       recorded = true
       signal.throwIfAborted()
-      const tasks = [prepare(), wait()]
+      // 先只关准入，不能在用户确认的预览失效时停掉其原有任务或执行会话。
+      await revalidate()
+      signal.throwIfAborted()
+      if (policy === 'stop') {
+        gatePolicy = 'stop'
+        checked(
+          await drainStatus(backend, 'change-drain/begin', {
+            ownerId,
+            policy: gatePolicy,
+            instanceId,
+            leaseId,
+          })
+        )
+      }
+      signal.throwIfAborted()
+      const tasks = [prepare(), waitForDrain(inspect, signal)]
       await Promise.all(tasks).catch(async error => {
         branchAbort.abort(error)
         await Promise.allSettled(tasks)

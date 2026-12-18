@@ -251,6 +251,8 @@ class ChangeOwnerIn(BaseModel):
 class ChangeBeginIn(ChangeOwnerIn):
     policy: ChangePolicy
     instanceId: str | None = None
+    leaseId: str | None = None
+    deferSessionClose: bool = False
 
 
 class ChangeAbortIn(ChangeOwnerIn):
@@ -294,8 +296,13 @@ async def begin_change(body: ChangeBeginIn) -> dict[str, object]:
     with _change_conflicts():
         if body.instanceId is not None and body.instanceId != ChangeGate.instance_id:
             raise ChangeConflict("instance_changed", "后端已重新启动，请重新预检")
+        current = ChangeGate.active
+        if body.leaseId is not None and (
+            current is None or current.lease_id != body.leaseId
+        ):
+            raise ChangeConflict("change_in_progress", "本轮升级的封口已失效")
         ChangeGate.begin(body.ownerId, body.policy)
-    return ChangeGate.snapshot()
+    return ChangeGate.snapshot(close_sessions=not body.deferSessionClose)
 
 
 @change_router.post("/stop", dependencies=[Depends(_require_change_control_token)])

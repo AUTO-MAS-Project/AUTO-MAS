@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { activeManifest } from './operationHandoffService'
 import { StartupHandoff } from './startupHandoff'
+import { planCandidate } from './startupCandidate'
 import {
   digest,
   newOperation,
@@ -309,6 +310,73 @@ beforeEach(async () => {
   service = new StartupHandoff(launch, backend, boundary.confirm)
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+it('T15 同锁重验不比较市场文案，但仍比较版本、SDK、配置影响和真实锁字节', async () => {
+  current = { version, commit }
+  const launch = {
+    mode: 'managed',
+    appRoot: root,
+    dataRoot: root,
+    runtimePath: 'runtime.exe',
+  } as const
+  const op = newOperation(version, version, undefined, false, {})
+  op.kind = 'online_plugin_batch'
+  const realInput = boundary.input.getMockImplementation()!
+  let customize = (value: Awaited<ReturnType<typeof realInput>>) => value
+  boundary.input.mockImplementation(async (...args) => customize(await realInput(...args)))
+  let revalidate!: () => Promise<void>
+  await planCandidate(
+    launch,
+    boundary.create(launch),
+    op,
+    undefined,
+    undefined,
+    new AbortController().signal,
+    vi.fn(),
+    async () => true,
+    {
+      baseUrl: 'http://127.0.0.1:8240',
+      requestedInstalls: [
+        { uid: 'market', packageName: 'auto-mas-test', pluginName: 'test', version: '2.0' },
+      ],
+      revalidate: validate => {
+        revalidate = validate
+      },
+    }
+  )
+
+  customize = input => ({
+    ...input,
+    plugins: [
+      {
+        ...input.plugins[0],
+        displayName: '另一个名字',
+        displayNameI18n: { 'zh-CN': '新名字' },
+        descriptionI18n: { 'zh-CN': '新介绍' },
+        tagsI18n: { 'zh-CN': ['新标签'] },
+      },
+    ],
+  })
+  await expect(revalidate()).resolves.toBeUndefined()
+  customize = input => ({ ...input, baselineSdkVersion: '6.0' })
+  await expect(revalidate()).rejects.toMatchObject({ code: 'BASELINE_CHANGED' })
+  customize = input => ({ ...input, installedPackages: { 'auto-mas-test': '1.9' } })
+  await expect(revalidate()).rejects.toMatchObject({ code: 'BASELINE_CHANGED' })
+  customize = input => ({
+    ...input,
+    plugins: [{ ...input.plugins[0], affectedData: { scripts: 2, plans: 2, games: 0 } }],
+  })
+  await expect(revalidate()).rejects.toMatchObject({ code: 'BASELINE_CHANGED' })
+  customize = input => input
+  const lookup = boundary.query.getMockImplementation()!
+  boundary.query.mockImplementationOnce(async (...args) => {
+    await lookup(...args)
+    args[1].excludedVersions['auto-mas-test'] = ['2.0']
+  })
+  await expect(revalidate()).rejects.toMatchObject({ code: 'BASELINE_CHANGED' })
+  writeFileSync(path(op.lock!.path), 'modified')
+  await expect(revalidate()).rejects.toMatchObject({ code: 'BASELINE_CHANGED' })
+})
 
 it('优先阻断降级，即使记录无法解析也显示两个版本且不改现场', async () => {
   writeFileSync(path('runtime-state/operations/active.json'), '{')

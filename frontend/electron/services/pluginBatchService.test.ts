@@ -2,11 +2,11 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
-import { registerAppUpdateHandlers } from '../ipc/appUpdateHandlers'
+import { registerAppUpdateHandlers, reportPluginBatchRepair } from '../ipc/appUpdateHandlers'
 import { activeManifest, OperationFailure } from './operationHandoffService'
 import type { PluginBatchSelection, PluginBatchSnapshot } from './runtime/pluginConflictReport'
 import { PluginBatchService } from './pluginBatchService'
-import { readJson, writeJson, type StartupOperation } from './startupOperation'
+import { archive, readJson, writeJson, type StartupOperation } from './startupOperation'
 
 const io = vi.hoisted(() => ({
   commands: new Map<string, (...args: unknown[]) => unknown>(),
@@ -64,6 +64,7 @@ const backup = (id: string, verifiedAtStop = 'pending') => ({
 let root: string
 let supervisorRunning: boolean
 let gateOwner: string | null
+let gatePolicy: 'wait' | 'stop' | null
 let failAbort: boolean
 let drained: boolean
 let trace: string[]
@@ -71,6 +72,8 @@ let states: PluginBatchSnapshot[]
 let backend: ReturnType<typeof makeBackend>
 let work: (() => Promise<void>) | undefined
 let recoverBoot: boolean
+let failCommand: 'swap' | 'recover' | undefined
+let observedTargets: unknown
 const validate = vi.fn()
 const prepare = vi.fn()
 const environmentOperation = vi.fn((action: () => Promise<void>) => action())
@@ -83,7 +86,7 @@ const receipt = () => ({
   active: gateOwner !== null,
   leaseId: gateOwner ? 'same-lease' : null,
   ownerId: gateOwner,
-  policy: gateOwner ? 'wait' : null,
+  policy: gatePolicy,
   isDrained: drained,
   exitReason: null,
   timedResumeFrom: null,
@@ -100,12 +103,30 @@ function makeBackend() {
     getRuntimeApiEndpoints: () => ({ local }),
     getStatus: () => ({ isRunning: supervisorRunning }),
     requestHandoffControl: vi.fn(
-      async (action: string, body?: { operationId: string; ownerId: string }) => {
+      async (
+        action: string,
+        body?: {
+          operationId: string
+          ownerId: string
+          policy: 'wait' | 'stop'
+          leaseId?: string
+          deferSessionClose?: boolean
+        }
+      ) => {
         trace.push(action)
-        if (action === 'change-drain/begin') gateOwner = body!.ownerId
+        if (action === 'change-drain/begin') {
+          if (body!.policy === 'stop') {
+            expect(body!.ownerId).toBe(gateOwner)
+            expect(body!.leaseId).toBe('same-lease')
+            trace.push('stop:tasks')
+          } else expect(body!.deferSessionClose).toBe(true)
+          gateOwner = body!.ownerId
+          gatePolicy = body!.policy
+        }
         if (action === 'change-drain/abort') {
           if (failAbort) throw new Error('recovery receipt missing')
           gateOwner = null
+          gatePolicy = null
           return Response.json({ instanceId: 'same-backend', releasedOwnerId: body!.ownerId })
         }
         if (action === 'change-drain/backup')
@@ -144,9 +165,12 @@ beforeEach(() => {
   io.sender.mockReturnValue(true)
   supervisorRunning = true
   gateOwner = null
+  gatePolicy = null
   failAbort = false
   drained = true
   recoverBoot = false
+  failCommand = undefined
+  observedTargets = undefined
   work = undefined
   trace = []
   states = []
@@ -172,6 +196,8 @@ beforeEach(() => {
     stop: async () => {},
     operation: async (command: string, id: string) => {
       trace.push(command)
+      if (command === failCommand)
+        throw new OperationFailure('RUNTIME_TEST_FAILURE', command, true, 'fixture runtime failure')
       if (command === 'discard-candidate') {
         expect(opfile()?.status).toBe('needs_repair')
         expect(gateOwner).toBeNull()
@@ -181,7 +207,12 @@ beforeEach(() => {
         command === 'backup-quiescent'
           ? { oldBackendExited: true, backup: backup(id, 'rebacked_up') }
           : command === 'verify-takeover'
-            ? { oldBackendExited: true }
+            ? {
+                oldBackendExited: true,
+                venvState: 'previous_saved',
+                sourceState: 'pending',
+                nextStep: 'resume',
+              }
             : command === 'swap'
               ? {
                   oldBackendExited: true,
@@ -232,6 +263,7 @@ beforeEach(() => {
         {
           ...installed,
           installedVersion: null,
+          enabled: false,
           pluginName: 'alpha',
           packageName: 'alpha-pkg',
           displayName: 'alpha',
@@ -281,7 +313,9 @@ beforeEach(() => {
   )
   vi.stubGlobal('fetch', async (url: URL, options: RequestInit) => {
     expect(url.href).toBe(local + '/api/plugin/batch-result')
-    expect(JSON.parse(String(options.body)).operationId).toBe(opfile()!.operationId)
+    const body = JSON.parse(String(options.body))
+    expect(body.operationId).toBe(opfile()!.operationId)
+    observedTargets = body.targets
     trace.push('item-result')
     return Response.json([
       { pluginName: 'alpha', status: 'failed' },
@@ -334,6 +368,7 @@ it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳�
   })
   expect(trace.filter(stage => stage !== 'change-drain')).toEqual([
     'change-drain/begin',
+    'revalidate',
     'prepare',
     'revalidate',
     'change-drain/backup',
@@ -346,6 +381,11 @@ it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳�
     'settle',
     'activate',
     'unlock',
+  ])
+  expect(observedTargets).toEqual([
+    { pluginName: 'alpha', packageName: 'alpha-pkg', version: '1.0' },
+    { pluginName: 'beta', packageName: 'beta-pkg', version: '2.0', expectedEnabled: false },
+    { pluginName: 'gamma', packageName: 'gamma-pkg' },
   ])
   expect(opfile()).toBeUndefined()
   expect(
@@ -413,20 +453,103 @@ it.each([false, true])(
   }
 )
 
-it('核验发现基线变化时解封且要求同号重新确认，不取已失效的锁继续换入', async () => {
-  validate.mockRejectedValueOnce(
-    new OperationFailure('BASELINE_CHANGED', 'candidate.confirm', true, '配置已变化')
-  )
+it('旧预览选择立即停止也不停止任务：只封口、验出基线变化、按原租约解封', async () => {
+  validate.mockImplementationOnce(async () => {
+    trace.push('revalidate')
+    throw new OperationFailure('BASELINE_CHANGED', 'candidate.confirm', true, '配置已变化')
+  })
   const id = await preview()
-  await invoke('confirm', id, hash, 'wait')
+  await invoke('confirm', id, hash, 'stop')
   expect(current()).toMatchObject({
     phase: 'failed',
     operationId: id,
     report: { code: 'BASELINE_CHANGED' },
   })
-  expect(trace).toContain('change-drain/abort')
-  expect(trace).not.toContain('swap')
+  expect(trace.filter(stage => stage !== 'change-drain')).toEqual([
+    'change-drain/begin',
+    'revalidate',
+    'change-drain/abort',
+    'unlock',
+  ])
+  expect(backend.requestHandoffControl).toHaveBeenCalledWith('change-drain/abort', {
+    ownerId: 'operation:' + id,
+    leaseId: 'same-lease',
+    instanceId: 'same-backend',
+  })
   const next = await invoke('preview', selection, id)
   expect(next).toMatchObject({ phase: 'confirm', operationId: id })
   await invoke('cancel', id)
+})
+
+it('验过才沿用原租约停任务，候选和排空结束后再次核验才备份', async () => {
+  const id = await preview()
+  await invoke('confirm', id, hash, 'stop')
+  expect(trace.filter(stage => stage !== 'change-drain').slice(0, 7)).toEqual([
+    'change-drain/begin',
+    'revalidate',
+    'change-drain/begin',
+    'stop:tasks',
+    'prepare',
+    'revalidate',
+    'change-drain/backup',
+  ])
+})
+
+it('运行时回退失败仍记录需修复，随后同号启动修复只发布终态，不再重启后端', async () => {
+  const id = await preview()
+  recoverBoot = true
+  failCommand = 'recover'
+  await invoke('confirm', id, hash, 'wait')
+  expect(current()).toMatchObject({ phase: 'repair', operationId: id, canEnterRepair: true })
+  expect(opfile()).toMatchObject({
+    stage: 'rolling_back',
+    status: 'needs_repair',
+    failureEvidence: { recoveryResult: 'repair_required' },
+  })
+  await reportPluginBatchRepair(async () => ({ success: false }))
+  expect(current().phase).toBe('repair')
+  const count = states.length
+  await reportPluginBatchRepair(async () => {
+    supervisorRunning = true
+    const op = opfile()!
+    op.stage = 'completed'
+    op.status = 'rolled_back'
+    writeJson(activeManifest(root), op)
+    archive(root, op)
+    writeJson(join(root, 'config/frontend_config.json'), {
+      initializedVersion: version,
+      lastOnlinePluginBatch: { operationId: id },
+    })
+    return { success: true }
+  })
+  expect(states.slice(count)).toEqual([{ phase: 'rolled_back', operationId: id, items: undefined }])
+  expect(current()).toEqual(states.at(-1))
+  expect(backend.startForHandoff).toHaveBeenCalledOnce()
+})
+
+it('在线换入未完成时写出 T10 目录证据，不能当成无状态修复', async () => {
+  const id = await preview()
+  failCommand = 'swap'
+  await invoke('confirm', id, hash, 'wait')
+  expect(opfile()).toMatchObject({
+    stage: 'swapping',
+    status: 'needs_repair',
+    failureEvidence: { swapState: expect.stringContaining('旧目录已移出') },
+  })
+  expect(trace.slice(trace.indexOf('swap'))).toEqual(['swap', 'verify-takeover', 'unlock'])
+  expect(current()).toMatchObject({ phase: 'repair', report: { retryOnly: true } })
+})
+
+it('结案已归档但放行失败，重启修复后也从本批同号记录发终态', async () => {
+  const id = await preview()
+  backend.activateAfterHandoff.mockRejectedValueOnce(new Error('fixture activation failed'))
+  await invoke('confirm', id, hash, 'wait')
+  expect(current()).toMatchObject({ phase: 'repair', operationId: id })
+  expect(opfile()).toBeUndefined()
+  await reportPluginBatchRepair(async () => {
+    supervisorRunning = true
+    return { success: true }
+  })
+  expect(states.at(-1)).toMatchObject({ phase: 'done', operationId: id })
+  expect(backend.startForHandoff).toHaveBeenCalledOnce()
 })

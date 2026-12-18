@@ -12,6 +12,9 @@ export interface ConflictPlugin {
   pluginName: string
   packageName: string
   displayName: string
+  displayNameI18n?: Record<string, string>
+  descriptionI18n?: Record<string, string>
+  tagsI18n?: Record<string, readonly string[]>
   installedVersion: string | null
   effectiveSpecifier: string | null
   requiresDist: readonly string[]

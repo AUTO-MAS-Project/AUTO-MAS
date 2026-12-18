@@ -24,7 +24,6 @@ import {
   type StartupOperation,
 } from './startupOperation'
 import { processStart } from './updateStaging'
-import { drainStatus, resume } from './onlineChangeGate'
 
 const logger = getLogger('整包升级')
 
@@ -122,6 +121,78 @@ type Backend = Pick<
   BackendService,
   'requestHandoffControl' | 'upgradeBackendPid' | 'stopForUpgrade' | 'getRuntimeApiEndpoints'
 >
+
+export async function drainStatus(
+  backend: Pick<Backend, 'requestHandoffControl'>,
+  action: 'change-drain' | 'change-drain/begin',
+  body?: object,
+  signal?: AbortSignal
+) {
+  const response = await backend.requestHandoffControl(action, body, signal)
+  const value = await response.json()
+  if (!response.ok) throw new Error(value?.detail?.message || '无法确认后端的任务受理状态')
+  if (
+    typeof value?.instanceId !== 'string' ||
+    !value.instanceId ||
+    typeof value.active !== 'boolean' ||
+    typeof value.isDrained !== 'boolean' ||
+    (value.active ? typeof value.leaseId !== 'string' || !value.leaseId : value.leaseId !== null) ||
+    value.exitReason !== null ||
+    (value.stopError !== null && typeof value.stopError !== 'string') ||
+    (value.timedResumeFrom !== null &&
+      (typeof value.timedResumeFrom !== 'string' ||
+        !Number.isFinite(Date.parse(value.timedResumeFrom))))
+  )
+    throw new Error('后端状态已变化，请重新检查更新')
+  return value
+}
+
+type DrainState = Awaited<ReturnType<typeof drainStatus>>
+
+export function checkedDrain(
+  backend: Pick<Backend, 'upgradeBackendPid'>,
+  state: DrainState,
+  expected: {
+    pid: number
+    instanceId: string | undefined
+    ownerId: string
+    leaseId: string | undefined
+    policy: StartupOperation['userDecisions']['inFlightTaskPolicy'] | undefined
+  },
+  message: string
+) {
+  if (
+    state.instanceId !== expected.instanceId ||
+    state.leaseId !== expected.leaseId ||
+    backend.upgradeBackendPid !== expected.pid ||
+    !state.active ||
+    state.ownerId !== expected.ownerId ||
+    state.policy !== expected.policy ||
+    state.stopError !== null
+  )
+    throw new Error(message)
+  return state
+}
+
+export async function waitForDrain(inspect: () => Promise<DrainState>, signal: AbortSignal) {
+  while (!(await inspect()).isDrained) await delay(500, undefined, { signal })
+}
+
+export async function resume(
+  backend: Pick<Backend, 'requestHandoffControl'>,
+  ownerId: string,
+  instanceId: string,
+  leaseId?: string
+) {
+  const response = await backend.requestHandoffControl('change-drain/abort', {
+    ownerId,
+    instanceId,
+    leaseId,
+  })
+  const receipt = await response.json()
+  if (!response.ok || receipt?.instanceId !== instanceId || receipt.releasedOwnerId !== ownerId)
+    throw new Error('未确认本次封口已解除')
+}
 
 export function preflightFailure(
   op: StartupOperation,
@@ -260,24 +331,15 @@ export class FullUpgrade {
       const policy = op.userDecisions.inFlightTaskPolicy
       const handoff = new OperationHandoff(client, dataRoot, op.operationId)
       let leaseId: string | undefined
-      const check = (state: Awaited<ReturnType<typeof drainStatus>>) => {
-        if (
-          state.instanceId !== instanceId ||
-          state.leaseId !== leaseId ||
-          backend.upgradeBackendPid !== pid ||
-          !state.active ||
-          state.ownerId !== ownerId ||
-          state.policy !== policy ||
-          state.stopError !== null
+      const check = (state: DrainState) =>
+        checkedDrain(
+          backend,
+          state,
+          { pid, instanceId, ownerId, leaseId, policy },
+          '后端任务收尾失败或升级资格已变化'
         )
-          throw new Error('后端任务收尾失败或升级资格已变化')
-        return state
-      }
       const inspect = async () =>
         check(await drainStatus(backend, 'change-drain', undefined, signal))
-      const wait = async () => {
-        while (!(await inspect()).isDrained) await delay(500, undefined, { signal })
-      }
       let failedStage = 'change-drain/begin'
       let failedBranch: string | undefined
       const failBranch = (stage: string, error: unknown): never => {
@@ -329,7 +391,7 @@ export class FullUpgrade {
         recorded = true
         const branches = [
           stage().catch(error => failBranch(materialStage, error)),
-          wait().catch(error => failBranch('change-drain', error)),
+          waitForDrain(inspect, signal).catch(error => failBranch('change-drain', error)),
         ] as const
         const [installer] = await Promise.all(branches).catch(async error => {
           abort.abort(error)

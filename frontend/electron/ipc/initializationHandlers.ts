@@ -11,7 +11,7 @@ import { getDefaultApiEndpoints } from '../services/instanceConfig'
 import type { BackendService } from '../services/backendService'
 import { getLogger } from '../services/logger'
 import { prepareCoreUpgrade } from '../services/runtimeUpgradePreparation'
-import { stopAppUpdateForShutdown } from './appUpdateHandlers'
+import { reportPluginBatchRepair, stopAppUpdateForShutdown } from './appUpdateHandlers'
 import type { RuntimeBinaryAlignResult } from '../services/runtimeBinaryService'
 import type { RuntimeLaunchMode } from '../services/runtime'
 import type { StartupRetry } from '../services/runtime/pluginConflictReport'
@@ -111,11 +111,13 @@ export function startDesktopStartup(
   },
   onPlan?: () => void
 ) {
-  return getInitService().startDesktopStartup(preferences, progress => {
-    if (progress.startupPlan) onPlan?.()
-    const sender = initializationWindow?.webContents
-    if (sender && !sender.isDestroyed()) sender.send('initialization-progress', progress)
-  })
+  return reportPluginBatchRepair(() =>
+    getInitService().startDesktopStartup(preferences, progress => {
+      if (progress.startupPlan) onPlan?.()
+      const sender = initializationWindow?.webContents
+      if (sender && !sender.isDestroyed()) sender.send('initialization-progress', progress)
+    })
+  )
 }
 
 export async function stopDesktopStartup(shutdown = false, allowUncleanExit = false) {
@@ -241,8 +243,10 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
 
       // 修复 Runtime 后仍须重新接管，不能通过旧的分段初始化覆盖待换入的环境。
       if (initService.managedHandoff)
-        return initService.retryDesktopStartup(undefined, progress =>
-          sendToSender(event, 'initialization-progress', progress)
+        return reportPluginBatchRepair(() =>
+          initService.retryDesktopStartup(undefined, progress =>
+            sendToSender(event, 'initialization-progress', progress)
+          )
         )
 
       const result = await initService.runEnvironmentOperation(() =>
@@ -337,8 +341,10 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
 
     const init = getInitService()
     if (init.managedHandoff && (retry || !init.waitForDesktopStartup()))
-      return init.retryDesktopStartup(repair, progress =>
-        sendToSender(event, 'initialization-progress', progress)
+      return reportPluginBatchRepair(() =>
+        init.retryDesktopStartup(repair, progress =>
+          sendToSender(event, 'initialization-progress', progress)
+        )
       )
     if (retry) init.resetDesktopStartup()
     const startup = await init.waitForDesktopStartup()
@@ -385,7 +391,8 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     const init = getInitService()
     if (init.isEnvironmentBusy)
       return { success: false, error: '运行环境操作尚未结束，请稍后再试。' }
-    if (init.managedHandoff && !backend.getStatus().isRunning) return init.retryDesktopStartup()
+    if (init.managedHandoff && !backend.getStatus().isRunning)
+      return reportPluginBatchRepair(() => init.retryDesktopStartup())
     const result = await init.runEnvironmentOperation(() =>
       backend.restartBackend(
         undefined,

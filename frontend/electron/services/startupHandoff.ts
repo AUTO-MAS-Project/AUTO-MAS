@@ -417,6 +417,65 @@ export class StartupHandoff {
     }
   }
 
+  private async recordHandoffFailure(
+    op: StartupOperation,
+    handoff: OperationHandoff,
+    error: unknown
+  ) {
+    const { appRoot } = this.config
+    const { signal } = this.controller
+    if (
+      op.stage === 'rolling_back' &&
+      op.failureEvidence.recoveryResult !== 'retained_current' &&
+      op.failureEvidence.recoveryResult !== 'retained_new_sdk_restored_data' &&
+      op.failureEvidence.recoveryResult !== 'restored_previous'
+    )
+      op.failureEvidence.recoveryResult = 'repair_required'
+    rememberFailure(op, error)
+    if (
+      op.stage === 'swapping' &&
+      error instanceof OperationFailure &&
+      (error.failedStage === 'swap' || error.failedStage === 'verify-takeover')
+    ) {
+      // Runtime 仅在确认目录未动或已撤销移动后返回这两种可重试错误。
+      if (error.code === 'BACKUP_INVALID_BEFORE_SWAP') op.stage = 'backing_up'
+      if (error.code === 'VERSION_REVOKED' && error.retryable) {
+        op.stage = 'preparing'
+        op.candidate = null
+        op.lock = null
+        op.userDecisions.confirmedAt = null
+      }
+    }
+    checkpoint(appRoot, op, op.stage, 'needs_repair')
+    if (
+      op.stage === 'swapping' &&
+      !signal.aborted &&
+      op.failureEvidence.t02YanksStatus !== 'incomplete'
+    ) {
+      try {
+        const inspected = await handoff.verifyTakeover()
+        const labels: Record<string, string> = {
+          pending: '未移动',
+          previous_saved: '旧目录已移出',
+          installed: '已换入',
+        }
+        const describe = (state: unknown) => labels[String(state)] ?? '无需换入'
+        op.failureEvidence.swapState =
+          '环境' +
+          describe(inspected.venvState) +
+          '，源码' +
+          describe(inspected.sourceState) +
+          '，备份及撤包已复核。' +
+          (inspected.nextStep === 'replan' ? '重试将重新求解' : '重试将续做原方案')
+        if (inspected.nextStep === 'replan' && op.kind !== 'online_plugin_batch')
+          op.stage = 'preparing'
+      } catch {
+        op.failureEvidence.swapState = describeUnverifiedSwap(appRoot, op)
+      }
+      checkpoint(appRoot, op, op.stage, 'needs_repair')
+    }
+  }
+
   /** 在线编排已经持有操作锁，并独立证明了原后端已停机。 */
   async completeOnline(
     op: StartupOperation,
@@ -426,7 +485,7 @@ export class StartupHandoff {
   ) {
     if (op.kind !== 'online_plugin_batch' || !onlineReadyToSwap(op))
       throw new Error('在线批次尚未满足换入条件')
-    const { appRoot, dataRoot } = this.config
+    const { dataRoot } = this.config
     const handoff = new OperationHandoff(client, dataRoot, op.operationId)
     try {
       const result = await this.applyAndBoot(op, handoff, progress)
@@ -435,17 +494,7 @@ export class StartupHandoff {
     } catch (error) {
       if (this.backend.getStatus().isRunning) await this.backend.stopForHandoff()
       if (this.controller.signal.aborted || op.stage === 'completed') throw error
-      rememberFailure(op, error)
-      if (op.stage === 'swapping' && error instanceof OperationFailure) {
-        if (error.code === 'BACKUP_INVALID_BEFORE_SWAP') op.stage = 'backing_up'
-        if (error.code === 'VERSION_REVOKED' && error.retryable) {
-          op.stage = 'preparing'
-          op.candidate = null
-          op.lock = null
-          op.userDecisions.confirmedAt = null
-        }
-      }
-      checkpoint(appRoot, op, op.stage, 'needs_repair')
+      await this.recordHandoffFailure(op, handoff, error)
       throw error
     }
   }
@@ -769,56 +818,7 @@ export class StartupHandoff {
         } catch (error) {
           if (this.backend.getStatus().isRunning) await this.backend.stopForHandoff()
           if (lostLock || op.stage === 'completed') throw error
-          if (
-            op.stage === 'rolling_back' &&
-            op.failureEvidence.recoveryResult !== 'retained_current' &&
-            op.failureEvidence.recoveryResult !== 'retained_new_sdk_restored_data' &&
-            op.failureEvidence.recoveryResult !== 'restored_previous'
-          )
-            op.failureEvidence.recoveryResult = 'repair_required'
-          rememberFailure(op, error)
-          if (
-            op.stage === 'swapping' &&
-            error instanceof OperationFailure &&
-            (error.failedStage === 'swap' || error.failedStage === 'verify-takeover')
-          ) {
-            // Runtime 仅在确认目录未动或已撤销移动后返回这两种可重试错误。
-            if (error.code === 'BACKUP_INVALID_BEFORE_SWAP') op.stage = 'backing_up'
-            if (error.code === 'VERSION_REVOKED' && error.retryable) {
-              op.stage = 'preparing'
-              op.candidate = null
-              op.lock = null
-              op.userDecisions.confirmedAt = null
-            }
-          }
-          checkpoint(appRoot, op, op.stage, 'needs_repair')
-          if (
-            op.stage === 'swapping' &&
-            !signal.aborted &&
-            op.failureEvidence.t02YanksStatus !== 'incomplete'
-          ) {
-            try {
-              const inspected = await handoff().verifyTakeover()
-              const labels: Record<string, string> = {
-                pending: '未移动',
-                previous_saved: '旧目录已移出',
-                installed: '已换入',
-              }
-              const describe = (state: unknown) => labels[String(state)] ?? '无需换入'
-              op.failureEvidence.swapState =
-                '环境' +
-                describe(inspected.venvState) +
-                '，源码' +
-                describe(inspected.sourceState) +
-                '，备份及撤包已复核。' +
-                (inspected.nextStep === 'replan' ? '重试将重新求解' : '重试将续做原方案')
-              if (inspected.nextStep === 'replan' && op.kind !== 'online_plugin_batch')
-                op.stage = 'preparing'
-            } catch {
-              op.failureEvidence.swapState = describeUnverifiedSwap(appRoot, op)
-            }
-            checkpoint(appRoot, op, op.stage, 'needs_repair')
-          }
+          await this.recordHandoffFailure(op, handoff(), error)
           if (beforeSwap(op) && existsSync(join(appRoot, 'runtime/candidates', op.operationId)))
             this.pendingDiscard = op.operationId
           if (op.stage === 'verifying_boot' && !op.preservedPrevious && !signal.aborted) {
