@@ -49,4 +49,4 @@ jobs:
           version: "0.12.3"
 
       - name: 检查 uv.lock 是否与清单一致
-        run: uv lock --check
+        run: python3 scripts/ci_checks.py run UV-LOCK

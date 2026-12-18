@@ -1,9 +1,9 @@
 #!/bin/sh
 # AUTO-MAS opt-in pre-push hook（通过 git config core.hooksPath .githooks 启用）
-# 默认仅做温和提示、不阻断推送；若本机 .git/hooks/pre-push 存在（如本地 git-guard），会先串联执行。
+# 按 .github/ci-checks.toml 自动执行秒级快速检查（--fast），失败即阻断推送。
+# 若本机 .git/hooks/pre-push 存在（如本地 git-guard），会先串联执行。
 # 环境变量：
-#   MAS_SKIP_PR_CHECK=1     临时跳过本次预检
-#   MAS_PR_CHECK_STRICT=1   开启严格模式（预检失败时阻断推送）
+#   MAS_SKIP_PR_CHECK=1   仅跳过本次预检（仍保留本机 git-guard）
 set -u
 
 push_input=$(cat)
@@ -23,37 +23,72 @@ if [ -f "$local_hook" ] && [ -x "$local_hook" ]; then
   fi
 fi
 
-# 2. 临时静音开关
+# 2. 纯删分支推送无需跑预检
+if [ -n "$push_input" ]; then
+  has_non_delete=0
+  zero_sha="0000000000000000000000000000000000000000"
+  while IFS=' ' read -r _local_ref local_sha _remote_ref _remote_sha; do
+    [ -z "$local_sha" ] && continue
+    if [ "$local_sha" != "$zero_sha" ]; then
+      has_non_delete=1
+      break
+    fi
+  done <<EOF
+$push_input
+EOF
+  if [ "$has_non_delete" -eq 0 ]; then
+    exit 0
+  fi
+fi
+
+# 3. 紧急逃生开关（保留上方本地 guard）
 if [ "${MAS_SKIP_PR_CHECK:-0}" = "1" ]; then
-  echo "[pre-push] MAS_SKIP_PR_CHECK=1，已跳过 PR 预检" >&2
+  echo "[pre-push] MAS_SKIP_PR_CHECK=1，已跳过预检" >&2
   exit 0
 fi
 
 repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-if [ ! -f "$repo_root/scripts/pr_check.py" ]; then
+if [ ! -f "$repo_root/scripts/ci_checks.py" ]; then
   exit 0
 fi
 
-if ! command -v uv >/dev/null 2>&1; then
-  echo "[pre-push] 未检测到 uv，已跳过 PR 预检（手动运行：uv run --no-sync python scripts/pr_check.py）" >&2
+# 4. 优先复用已有 Python 3.11+（含 tomllib），避免在无 .venv 的 worktree 中触发 uv 新建空 .venv
+pick_python() {
+  for candidate in \
+    "$repo_root/.venv/Scripts/python.exe" \
+    "$repo_root/.venv/bin/python" \
+    "$common_dir/../.venv/Scripts/python.exe" \
+    "$common_dir/../.venv/bin/python"
+  do
+    if [ -x "$candidate" ] && "$candidate" -c 'import tomllib' >/dev/null 2>&1; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import tomllib' >/dev/null 2>&1; then
+      command -v "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+py_bin=$(pick_python 2>/dev/null || true)
+if [ -z "$py_bin" ]; then
+  echo "[pre-push] 未检测到可用的 Python 3.11+，已跳过预检（手动运行：python scripts/ci_checks.py check --fast）" >&2
   exit 0
 fi
 
-echo "[pre-push] 正在运行本地 PR 预检（默认只提示不阻断）..." >&2
-(cd "$repo_root" && uv run --no-sync python scripts/pr_check.py)
+echo "[pre-push] 正在按 .github/ci-checks.toml 运行快速预检（--fast）..." >&2
+(cd "$repo_root" && "$py_bin" scripts/ci_checks.py check --fast --detect-pr-labels)
 check_status=$?
 
 if [ "$check_status" -eq 0 ]; then
-  echo "[pre-push] PR 预检通过。" >&2
+  echo "[pre-push] 预检通过。" >&2
   exit 0
 fi
 
-if [ "${MAS_PR_CHECK_STRICT:-0}" = "1" ]; then
-  echo "[pre-push] 严格模式（MAS_PR_CHECK_STRICT=1）已拦截本次推送，请按上方提示修复后重试。" >&2
-  exit "$check_status"
-fi
-
 echo "" >&2
-echo "[pre-push] 提醒：以上门禁在 PR CI 中会红，建议按上方「修复：」处理后再更新分支。" >&2
-echo "[pre-push] 本次推送默认放行；纯文档/测试 PR 如仅 changelog 提示可忽略，或设 MAS_SKIP_PR_CHECK=1 临时静音。" >&2
-exit 0
+echo "[pre-push] 已拦截本次推送，请按上方「修复：」处理后重试；确需紧急放行可设 MAS_SKIP_PR_CHECK=1。" >&2
+exit "$check_status"

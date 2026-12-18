@@ -58,6 +58,7 @@ dev = [
     "mypy==2.4.1",
     "pytest==9.1.1",
     "pytest-asyncio==1.4.0",
+    "pytest-xdist==3.9.0",
     "ruff==0.16.8",
 ]
 
