@@ -1,8 +1,5 @@
-import hashlib
 import json
-import os
 import sqlite3
-import subprocess
 import sys
 import zipfile
 from contextlib import closing
@@ -11,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.core.operation_backup import publish_backup
-from app.core.operation_restore import ROOTS, managed_startup, restore_before_config
+from app.core.operation_restore import ROOTS, managed_startup, validate_entries
 
 ID = "01K9T1B000A1B2C3D4E5F6G7H8"
 
@@ -26,7 +23,6 @@ def operation(tmp_path, monkeypatch):
         (root / name).mkdir(parents=True)
     monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app))
     monkeypatch.setenv("AUTO_MAS_OPERATION_ID", ID)
-    monkeypatch.setenv("AUTO_MAS_RESTORE_MANIFEST", str(manifest))
     return root, manifest
 
 
@@ -84,7 +80,7 @@ async def test_managed_environment_keeps_previous_and_pending(operation, monkeyp
     )
 
 
-def test_restore_committed_wal_pending_files_and_attachments(operation):
+def test_online_backup_contains_committed_wal_and_attachments(operation):
     root, manifest = operation
     (root / "history/empty").mkdir()
     (root / "history/attachment").write_text("previous")
@@ -97,49 +93,29 @@ def test_restore_committed_wal_pending_files_and_attachments(operation):
         assert db_path.with_suffix(".db-wal").stat().st_size > 0
         result = publish(root, manifest)
         assert db_path.with_suffix(".db-wal").stat().st_size == 0
-    (root / "history/attachment").unlink()
-    db_path.write_bytes(b"partial migration")
-    (root / "config/partial").touch()
-    restore_before_config(root)
-    assert (root / "history/empty").is_dir()
-    assert (root / "history/attachment").read_text() == "previous"
-    assert not (root / "config/partial").exists()
-    with closing(sqlite3.connect(db_path)) as restored:
-        assert restored.execute("SELECT * FROM pending_files").fetchall() == [
-            ("attachment",)
-        ]
+    with zipfile.ZipFile(root / result["backup"]["archivePath"]) as archive:
+        assert archive.read("history/attachment") == b"previous"
+        assert "history/empty/" in archive.namelist()
+        snapshot = root / "snapshot.db"
+        snapshot.write_bytes(archive.read("data/history.db"))
+        with closing(sqlite3.connect(snapshot)) as restored:
+            assert restored.execute("SELECT * FROM pending_files").fetchall() == [
+                ("attachment",)
+            ]
     assert result["backup"]["executor"] == "python_online"
 
 
-def test_restore_accepts_an_absolute_alias_of_the_active_manifest(
-    operation, monkeypatch
-):
-    root, manifest = operation
-    setting = root / "config/setting.yaml"
-    setting.write_text("before")
-    publish(root, manifest)
-    # A hard link exercises the same file-identity check as a Windows 8.3 alias.
-    alias = manifest.with_name("alias.json")
-    os.link(manifest, alias)
-    monkeypatch.setenv("AUTO_MAS_RESTORE_MANIFEST", str(alias))
-
-    setting.write_text("after")
-    restore_before_config(root)
-
-    assert setting.read_text() == "before"
-
-
 @pytest.mark.parametrize(
-    "damage", ["truncated", "wrong_sha", "traversal", "case", "repeat", "symlink"]
+    "damage", ["truncated", "traversal", "case", "repeat", "symlink"]
 )
-def test_invalid_archive_leaves_all_live_roots(operation, damage):
+def test_online_backup_rejects_invalid_entries(operation, damage):
     root, manifest = operation
     publish(root, manifest)
     record = json.loads(manifest.read_text())
     archive = root / record["backup"]["archivePath"]
     if damage == "truncated":
         archive.write_bytes(archive.read_bytes()[:-15])
-    elif damage != "wrong_sha":
+    else:
         with zipfile.ZipFile(archive, "a") as writer:
             if damage == "symlink":
                 link = zipfile.ZipInfo("config/link")
@@ -152,79 +128,26 @@ def test_invalid_archive_leaves_all_live_roots(operation, damage):
                 writer.writestr(
                     "config/ENTRY" if damage == "case" else "config/entry", "second"
                 )
-    record["backup"]["archiveSha256"] = "sha256:" + (
-        "0" * 64
-        if damage == "wrong_sha"
-        else hashlib.sha256(archive.read_bytes()).hexdigest()
-    )
-    manifest.write_text(json.dumps(record))
-    for name in ROOTS:
-        (root / name / "live").touch()
     with pytest.raises((ValueError, zipfile.BadZipFile)):
-        restore_before_config(root)
-    assert all((root / name / "live").exists() for name in ROOTS)
+        with zipfile.ZipFile(archive) as reader:
+            validate_entries(reader)
 
 
-def test_retry_after_second_directory_rename_fails(operation, monkeypatch):
-    root, manifest = operation
-    for name in ROOTS:
-        (root / name / "value").write_text("old")
-    publish(root, manifest)
-    for name in ROOTS:
-        (root / name / "value").write_text("partial migration")
-    original = Path.rename
-
-    def fail_second(path, target):
-        if target == root / "data":
-            raise PermissionError("injected")
-        return original(path, target)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "rename", fail_second)
-        with pytest.raises(PermissionError, match="injected"):
-            restore_before_config(root)
-    assert [(root / n / "value").read_text() for n in ROOTS] == [
-        "partial migration"
-    ] * 3
-    restore_before_config(root)
-    assert [(root / n / "value").read_text() for n in ROOTS] == ["old"] * 3
-
-
-@pytest.mark.parametrize("bad", [False, True])
-def test_real_main_restores_before_first_config_import(operation, bad):
-    root, manifest = operation
-    (root / "config/setting.yaml").write_text("old")
-    publish(root, manifest)
-    (root / "config/setting.yaml").write_text("broken")
-    if bad:
-        archive = root / json.loads(manifest.read_text())["backup"]["archivePath"]
-        archive.write_bytes(b"damaged")
-    code = """
-import os, sys
-from pathlib import Path
-class ObserveConfig:
-    def find_spec(self, fullname, path, target=None):
-        if fullname == "app.core.config":
-            Path("config-observed").write_text(Path("config/setting.yaml").read_text())
-            raise SystemExit(42)
-sys.meta_path.insert(0, ObserveConfig())
-import main
-main.main()
-"""
-    env = os.environ | {
-        "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
-        "AUTO_MAS_SUPERVISED": "1",
-    }
-    proc = subprocess.run(
-        [sys.executable, "-c", code], cwd=root, env=env, capture_output=True, timeout=30
+def _write_rollback_record(app_root):
+    path = app_root / "runtime-state/operations/active.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "handoffProtocol": 1,
+                "writer": "electron",
+                "operationId": ID,
+                "status": "in_progress",
+                "stage": "rolling_back",
+            }
+        )
     )
-    if bad:
-        assert proc.returncode != 0
-        assert b"SHA-256 mismatch" in proc.stderr
-        assert not (root / "config-observed").exists()
-    else:
-        assert proc.returncode == 42, proc.stderr
-        assert (root / "config-observed").read_text() == "old"
 
 
 def _write_fake_plugin_dist(
@@ -331,13 +254,10 @@ async def test_first_migration_rollback_keeps_legacy_site_discovery(
     env_state.parent.mkdir(parents=True, exist_ok=True)
     env_state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
 
-    # 首次迁移失败回退：恢复启动仍带 AUTO_MAS_OPERATION_ID 与 AUTO_MAS_RESTORE_MANIFEST
-    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", "01K9T1B000A1B2C3D4E5F6G7H8")
+    # 首次迁移回退后仍传同一操作编号。旧 venv 没有受管标记。
+    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", ID)
     monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
-    monkeypatch.setenv(
-        "AUTO_MAS_RESTORE_MANIFEST",
-        str(app_root / "runtime-state" / "operations" / "active.json"),
-    )
+    _write_rollback_record(app_root)
     monkeypatch.setattr(sys, "prefix", str(venv_dir))
     monkeypatch.setattr(site_mod, "getsitepackages", lambda: [str(managed_site)])
     monkeypatch.setattr(discover, "_source_projects", lambda: [])
@@ -398,16 +318,12 @@ def test_plugin_discovery_mode_matrix(
     monkeypatch.setattr(sys, "path", sys.path.copy())
     monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
     monkeypatch.delenv("AUTO_MAS_OPERATION_ID", raising=False)
-    monkeypatch.delenv("AUTO_MAS_RESTORE_MANIFEST", raising=False)
     if operation:
         monkeypatch.setenv("AUTO_MAS_OPERATION_ID", ID)
     if restoring:
-        monkeypatch.setenv(
-            "AUTO_MAS_RESTORE_MANIFEST",
-            str(app_root / "runtime-state" / "operations" / "active.json"),
-        )
+        _write_rollback_record(app_root)
     env_state = app_root / "runtime-state" / "environment.json"
-    env_state.parent.mkdir(parents=True)
+    env_state.parent.mkdir(parents=True, exist_ok=True)
     env_state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
     plugins = tmp_path / "user" / "plugins"
     monkeypatch.setattr(Config, "plugins_path", plugins)
@@ -460,7 +376,7 @@ async def test_log_flow_worker_resolves_dependencies_from_active_layout(
     if marked:
         (prefix / "auto-mas-managed-plugins.marker").touch()
     env_state = app_root / "runtime-state" / "environment.json"
-    env_state.parent.mkdir(parents=True)
+    env_state.parent.mkdir(parents=True, exist_ok=True)
     env_state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
 
     managed_site = tmp_path / "managed-site"
@@ -487,7 +403,6 @@ async def test_log_flow_worker_resolves_dependencies_from_active_layout(
     monkeypatch.setattr(sys, "prefix", str(prefix))
     monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
     monkeypatch.delenv("AUTO_MAS_OPERATION_ID", raising=False)
-    monkeypatch.delenv("AUTO_MAS_RESTORE_MANIFEST", raising=False)
     monkeypatch.setattr(Config, "plugins_path", plugins_dir)
     real_get_path = sysconfig.get_path
     monkeypatch.setattr(

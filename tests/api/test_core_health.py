@@ -14,7 +14,7 @@ def startup(monkeypatch: pytest.MonkeyPatch) -> StartupActivation:
 
 
 @pytest.mark.asyncio
-async def test_runtime_activation_is_idempotent_and_not_an_mcp_tool(
+async def test_runtime_activation_is_idempotent_and_hidden_from_openapi(
     startup: StartupActivation,
 ) -> None:
     app = FastAPI()

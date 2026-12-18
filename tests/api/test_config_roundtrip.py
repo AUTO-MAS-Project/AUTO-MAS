@@ -6,7 +6,7 @@
 
 守的是：
 - 只提交一个深层字段时，同一父对象下的兄弟字段和其它顶层分组保持原值；
-- 缺省字段保持原值，Replay 保留其既有显式 null 不变更策略；
+- 缺省字段保持原值，只迁移旧回放容量；
 - 改动确实落盘，重新读取仍是新值。
 
 破坏方式：去掉 update_script 里的 exclude_unset=True，未提交字段会以 None
@@ -53,6 +53,7 @@ class ConfigRoundtripTest(unittest.IsolatedAsyncioTestCase):
             RuntimeGlobalConfig.model_validate(
                 {
                     "Function": {
+                        "IfEnableMCP": True,
                         "IfAllowSleep": True,
                         "HistoryRetentionTime": 30,
                         "IfSilence": False,
@@ -66,14 +67,14 @@ class ConfigRoundtripTest(unittest.IsolatedAsyncioTestCase):
                         "SMTPServerAddress": "smtp.seed.example",
                         "ToAddress": "seed@example.com",
                     },
-                    "Replay": {
-                        "Port": 4456,
-                        "MaxReplayCount": 5,
-                        "Password": "seed-secret",
+                    "History": {"VideoStorageLimitMiB": 4456},
+                    "Display": {
+                        "IfEnableVirtualDisplay": True,
+                        "VirtualDisplayMode": "1920x1080@30",
                     },
-                    "Display": {"VirtualDisplayMode": "1920x1080@30"},
                 }
-            )
+            ),
+            check_visibility=False,  # 模拟已有旧档，暂停的工具偏好不允许从设置页写入。
         )
 
         self._original_router_config = setting_api.Config
@@ -137,25 +138,34 @@ class ConfigRoundtripTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(disk["Update"]["Channel"], "beta")
         self.assertEqual(disk["Function"]["HistoryRetentionTime"], 30)
         self.assertEqual(disk["Notify"]["ToAddress"], "seed@example.com")
-        self.assertEqual(disk["Replay"]["Port"], 4456)
-        self.assertEqual(self.config.setting.Replay.Password, "seed-secret")
-
-        await self._update({"Replay": {"Port": 4457}})
-        expected["Replay"] = expected["Replay"] | {"Port": 4457}
-        self.assertEqual(self.config.setting.Replay.Password, "seed-secret")
-
-        response = await self.client.post(
-            "/api/setting/update",
-            json={"data": {"Replay": {"Password": None, "Port": None}}},
-        )
-        self.assertEqual(response.json()["code"], 200)
-        after_null = await self._get()
-        self.assertTrue(after_null["Replay"]["PasswordConfigured"])
-        self.assertEqual(after_null, expected)
-        self.assertEqual(self.config.setting.Replay.Password, "seed-secret")
+        self.assertEqual(disk["History"]["VideoStorageLimitMiB"], 4456)
+        self.assertTrue(disk["Function"]["IfEnableMCP"])
+        self.assertTrue(disk["Display"]["IfEnableVirtualDisplay"])
+        self.assertEqual(disk["Display"]["VirtualDisplayMode"], "1920x1080@30")
+        self.assertNotIn("Replay", disk)
+        await self._update({"History": {"VideoStorageLimitMiB": 4457}})
+        expected["History"] = {"VideoStorageLimitMiB": 4457}
+        self.assertEqual(await self._get(), expected)
         await config_manager.flush()
         reloaded = RuntimeGlobalConfig.model_validate(self._on_disk())
-        self.assertEqual(reloaded.Replay.Password, "seed-secret")
+        self.assertEqual(reloaded.History.VideoStorageLimitMiB, 4457)
+
+    def test_only_legacy_video_quota_is_adopted(self):
+        old = {
+            "Replay": {
+                "Enabled": True,
+                "Password": "old",
+                "Port": 5555,
+                "VideoStorageLimitMiB": 37,
+            }
+        }
+        config = RuntimeGlobalConfig.model_validate(old)
+        self.assertEqual(config.History.VideoStorageLimitMiB, 37)
+        self.assertNotIn("Replay", config.model_dump())
+        new = RuntimeGlobalConfig.model_validate(
+            old | {"History": {"VideoStorageLimitMiB": 55}}
+        )
+        self.assertEqual(new.History.VideoStorageLimitMiB, 55)
 
 
 if __name__ == "__main__":

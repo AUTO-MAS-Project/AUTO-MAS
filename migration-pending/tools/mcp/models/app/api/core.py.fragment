@@ -1,0 +1,2 @@
+class McpRetryOut(McpStatusOut):
+    accepted: bool = Field(description="仅表示已受理加载，成功以 data.state=ready 为准")

@@ -436,7 +436,7 @@ assert app.core.GameManager is services.game_manager
 assert app.core.Downloads is services.downloads
 assert app.core.GameMaintenance is services.game_maintenance
 from app.execution_session.errors import SessionUnsupported
-for name in ("MainTimer", "TaskManager", "ChangeGate", "MCP", "Power"):
+for name in ("MainTimer", "TaskManager", "ChangeGate", "Power"):
     try:
         getattr(app.core, name)
     except SessionUnsupported:
@@ -992,7 +992,7 @@ async def test_disconnect_during_account_cleanup_does_not_wait_for_reply(monkeyp
         await running.wait()
         raise EOFError
 
-    async def execute(request, connection):
+    async def execute(request, connection, *, log=None):
         running.set()
         try:
             await connection.call("acquire")
@@ -1005,6 +1005,87 @@ async def test_disconnect_during_account_cleanup_does_not_wait_for_reply(monkeyp
     monkeypatch.setattr(bridge, "read", eof)
     await asyncio.wait_for(worker_entry.serve({}, bridge), 3)
     assert cleaned.is_set()
+
+
+@pytest.mark.asyncio
+async def test_worker_diagnostics_does_not_wait_for_a_stalled_disk_sink():
+    from threading import Event
+
+    from app.execution_session.child_session.worker_diagnostics import (
+        WorkerDiagnosticWriter,
+    )
+
+    writing = Event()
+    release = Event()
+
+    def disk(event, **fields):
+        writing.set()
+        release.wait(10)
+
+    observer = WorkerDiagnosticWriter(capacity=2)
+    observer.start()
+    try:
+        assert observer.enqueue(disk, "blocked", {})
+        assert await asyncio.to_thread(writing.wait, 2)
+        accepted = await asyncio.wait_for(
+            asyncio.to_thread(
+                lambda: [observer.enqueue(disk, "next", {}) for _ in range(3)]
+            ),
+            2,
+        )
+        assert accepted == [True, True, False]
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_worker_diagnostics_distinguish_ready_run_and_business_failure(
+    monkeypatch,
+):
+    from io import BytesIO
+
+    from app.execution_session import worker_entry
+    from app.execution_session.protocol import VERSION, encode, read_frame
+
+    marker = "synthetic value must not enter local diagnostics"
+    reader = asyncio.StreamReader()
+    reader.feed_data(encode({"type": "hello", "version": VERSION, "token": marker}))
+    reader.feed_data(encode({"type": "run", "private": marker}))
+
+    class Writer(BytesIO):
+        async def drain(self):
+            pass
+
+    async def fail(request, bridge, *, log):
+        assert request["private"] == marker
+        raise ModuleNotFoundError(marker)
+
+    observed = []
+
+    def record(event, **fields):
+        observed.append((event, fields))
+
+    monkeypatch.setattr(worker_entry, "execute", fail)
+    wire = Writer()
+    await asyncio.wait_for(worker_entry.start(reader, wire, log=record), 3)
+    wire.seek(0)
+    assert read_frame(wire)["type"] == "ready"
+    assert read_frame(wire)["code"] == "error"
+    assert observed == [
+        ("worker_waiting_for_hello", {}),
+        ("worker_ready_sent", {}),
+        ("worker_run_received", {}),
+        ("worker_business_started", {}),
+        (
+            "worker_business_finished",
+            {
+                "code": "error",
+                "errorType": "ModuleNotFoundError",
+                "parentDisconnected": False,
+            },
+        ),
+    ]
+    assert marker not in repr(observed)
 
 
 @pytest.mark.asyncio
@@ -1405,7 +1486,7 @@ async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
 
     sanitized = sanitize_global_setting(setting)
     assert "MirrorChyanCDK" not in sanitized["Update"]
-    assert "Password" not in sanitized["Replay"]
+    assert "Replay" not in sanitized
     serialized = json.dumps(sanitized, ensure_ascii=False)
     for secret in (
         "cdk-top-secret-value",
@@ -1484,7 +1565,7 @@ async def check():
     assert Config.setting.Function.IfSilence is True
     assert Config.setting.Update.MirrorChyanCDK == ""
     assert Config.setting.Notify.ServerChanKey == ""
-    assert Config.setting.Replay.Password == ""
+    assert not hasattr(Config.setting, "Replay")
     assert len(Config.setting.Notify_CustomWebhooks) == 0
     try:
         Config.setting.Function.IfSilence = False
@@ -1528,7 +1609,7 @@ from pydantic import Field
 from auto_mas_core import (
     ConfigCollection,
     ConfigGroup,
-    ExtensionPlugin,
+    ExtensionPlugin, ToolDecl, ToolEntry, ToolPlugin,
     Plugin,
     PluginConfig,
     ScriptAdapterPlugin,
@@ -1566,6 +1647,17 @@ class UpstreamPlugin(ExtensionPlugin):
         TEARDOWN_LOG.append("upstream")
 
 
+class OptionalTool(ToolPlugin):
+    tool_type_key = "demo_optional"
+    decl = ToolDecl(tool_class=ToolEntry)
+    provides_services = {"demo.tool.capture": "capture"}
+
+    async def capture(self):
+        from auto_mas_core.execution_session import is_worker
+        assert is_worker()
+        return None
+
+
 class DownstreamEnginePlugin(ExtensionPlugin):
     requires = ("demo.script.v1.contract",)
     provides_services = {"demo.engine.v1.run": "run_engine"}
@@ -1588,6 +1680,8 @@ class DemoScript(ScriptEntry):
 class DemoExpander(UserExpander):
     async def main_task(self):
         assert SLOT["resolver"] is not None
+        assert Plugin.services.get("demo.missing") is None
+        assert await Plugin.services.get("demo.tool.capture")() is None
         assert SLOT["resolver"].require("demo.upstream.v1.ping")() == (
             "https://service.example",
             "",
@@ -1626,6 +1720,7 @@ class DemoExpander(UserExpander):
 class DemoScriptPlugin(ScriptAdapterPlugin):
     script_type_key = "DemoServiceScript"
     requires = ("demo.upstream.v1.ping",)
+    wants = ("demo.tool.capture","demo.missing")
     provides_services = {"demo.script.v1.contract": "contract"}
     decl = ScriptTypeDecl(
         script_type=DemoScript,
@@ -1681,11 +1776,21 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
                     "plugin_name": "demo_script",
                     "state": PluginState.ENABLED,
                     "requires": ["demo.upstream.v1.ping"],
+                    "wants": ["demo.tool.capture", "demo.missing"],
                 }
             },
         )
         await script_rec.activate()
         script_rec._plugin_cls = demo.DemoScriptPlugin
+
+        tool_rec = PluginRecord.build(
+            uid=uuid4(),
+            payload={
+                "info": {"plugin_name": "demo_optional", "state": PluginState.ENABLED}
+            },
+        )
+        await tool_rec.activate()
+        tool_rec._plugin_cls = demo.OptionalTool
 
         engine_rec = PluginRecord.build(
             uid=uuid4(),
@@ -1703,7 +1808,7 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
         monkeypatch.setattr(
             Plugin,
             "list_plugins",
-            lambda: [upstream_rec, script_rec, engine_rec],
+            lambda: [upstream_rec, script_rec, tool_rec, engine_rec],
         )
         monkeypatch.setattr(
             Plugin,
@@ -1721,6 +1826,7 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
         assert plugin_name == "demo_script"
         assert [(item["name"], item["phase"]) for item in specs] == [
             ("demo_upstream", "before"),
+            ("demo_optional", "before"),
             ("demo_engine", "after"),
         ]
         assert specs[0]["config"]["info"]["endpoint"] == "https://service.example"

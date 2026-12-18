@@ -9,6 +9,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict, replace
 from itertools import count
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 if TYPE_CHECKING:
     from app.models.config import ScriptEntry, UserEntry
@@ -21,7 +22,12 @@ if TYPE_CHECKING:
         UserNotificationConfig,
     )
     from app.models.notification.report import TaskResultReport
-    from app.models.schema import DownloadRequest, DownloadSnapshot, HistoryWrite
+    from app.models.schema import (
+        DownloadRequest,
+        DownloadSnapshot,
+        HistoryRecord,
+        HistoryWrite,
+    )
     from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
 
 from .errors import SessionUnavailable, SessionUnsupported
@@ -519,6 +525,29 @@ class Maintenance:
 class HistorySession:
     def __init__(self, bridge: Bridge):
         self.bridge = bridge
+
+    async def record(self, record: HistoryWrite) -> HistoryRecord:
+        """仅传输本次账号的历史数据，禁止跨桌面归档本地路径。"""
+        from app.core.history import HistorySaveError
+        from app.models.schema import HistoryRecord, HistoryStorageIssue
+
+        from .services import history_user_uid
+
+        uid = history_user_uid.get()
+        if uid is None:
+            raise SessionUnavailable("当前执行范围没有账号租约")
+        result = await self.bridge.call(
+            "record_history",
+            uid=uid,
+            record=record.model_dump(mode="json", exclude={"attachments"}),
+        )
+        if error := result.get("save_error"):
+            raise HistorySaveError(
+                record_id=UUID(error["record_id"]) if error["record_id"] else None,
+                record_saved=error["record_saved"],
+                errors=[HistoryStorageIssue.model_validate(e) for e in error["errors"]],
+            )
+        return HistoryRecord.model_validate(result)
 
     def begin_user_history_capture(
         self, script: TaskScriptItem, user: TaskUserItem, *, failed: bool

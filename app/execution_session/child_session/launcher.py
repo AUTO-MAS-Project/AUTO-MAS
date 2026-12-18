@@ -107,6 +107,7 @@ def run_executor(
     pipe_name: str,
     worker_module: str,
     log: DesktopLog,
+    correlation: str | None = None,
 ):
     import pythoncom
     import win32com.client
@@ -147,6 +148,8 @@ def run_executor(
     if worker_module == "app.execution_session.worker_entry":
         executor_module = worker_module
         handler_args = ["--execution-worker"]
+        if correlation is not None:
+            handler_args.extend(["--correlation", correlation])
     action.Arguments = subprocess.list2cmdline(
         [
             "-m",
@@ -158,14 +161,8 @@ def run_executor(
             pipe_name,
             "--parent-pid",
             str(os.getpid()),
-            *(
-                []
-                if handler_args == ["--execution-worker"]
-                else [
-                    "--diagnostics",
-                    str(root / "debug" / "desktop-session" / "executor-start.log"),
-                ]
-            ),
+            "--diagnostics",
+            str(root / "debug" / "desktop-session" / "executor-start.log"),
         ]
     )
     name = f"AUTO-MAS-DesktopSession-{uuid4().hex}"

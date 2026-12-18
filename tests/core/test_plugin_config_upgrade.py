@@ -18,6 +18,7 @@ from app.core.config.upgrade import (
     prepare_plugin_documents,
     required_adapter_plugins,
     required_host_libraries,
+    retire_baah_plans,
 )
 from app.utils import io as config_io
 
@@ -563,3 +564,26 @@ asyncio.run(run())
         timeout=45,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_interrupted_plan_write_does_not_leave_migration_marker(tmp_path, monkeypatch):
+    operation = "01K9T1B000A1B2C3D4E5F6G7H8"
+    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", operation)
+    config = tmp_path / "config"
+    config.mkdir()
+    marker = tmp_path / "backup" / (operation + ".migration")
+    retire_baah_plans(config)
+    assert not marker.exists()
+    plans = config / "plans.yaml"
+    plans.write_text(
+        "order: [{uid: x, type: BAAHPlanConfig}]\ndata: {x: {}}\n", encoding="utf8"
+    )
+
+    def fail(*args, **kwargs):
+        assert not marker.exists()
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(config_io, "atomic_write", fail)
+    with pytest.raises(OSError, match="interrupted"):
+        retire_baah_plans(config)
+    assert "BAAHPlanConfig" in plans.read_text(encoding="utf8")

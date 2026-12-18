@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.support.business_startup import REPO, run_startup
+from tests.support.business_startup import REPO, run_startup, start_main
 
 T05 = REPO / "docs/testing/t05/legacy-maaend"
 T05_NAMES = ("scripts.yaml", "plans.yaml", "queues.yaml")
@@ -358,6 +358,131 @@ asyncio.run(main(run))
     site = tmp_path / "managed-site"
     site.mkdir()
     run_startup(tmp_path, body, managed=managed, managed_site=site if managed else None)
+
+
+TOOL_CODE = """\
+from pathlib import Path
+from auto_mas_core import ConfigGroup, ToolDecl, ToolEntry, ToolPlugin
+from pydantic import Field
+
+class Options(ConfigGroup):
+    count: int = 0
+
+class ProbeTool(ToolEntry):
+    options: Options = Field(default_factory=Options)
+
+class Plugin(ToolPlugin):
+    tool_type_key = "probe"
+    decl = ToolDecl(tool_class=ProbeTool)
+
+    async def on_enable(self):
+        if Path("fail-enable").exists():
+            raise RuntimeError("probe enable failed")
+
+PLUGIN = Plugin
+"""
+
+
+def test_configured_tool_import_failure_preserves_tools_for_repair(tmp_path):
+    """工具曾正常启用，重启时导入失败应报出所属插件，修复后仍能读到原配置。"""
+    site = tmp_path / "managed-site"
+    package = "auto-mas-probe-tool"
+    install_plugin(site, package, "probe_tool", "1.0.0", TOOL_CODE)
+    setup = r"""
+data_version("v2.4")
+
+async def run():
+    with no_install():
+        await Config.check_data(prepare_plugins=Plugin.initialize)
+        await Plugin.enable(Config.plugin_registry.by_name("probe_tool"))
+        (tool,) = Config.ToolConfig.values()
+        tool.options.count = 42
+        await tool.commit()
+
+asyncio.run(main(run))
+"""
+    run_startup(tmp_path, setup, managed=True, managed_site=site)
+    path = tmp_path / "config/plugin_tools.yaml"
+    original = path.read_bytes()
+    install_plugin(site, package, "probe_tool", "1.0.0", "raise ImportError('broken')")
+    broken = r"""
+async def run():
+    try:
+        with no_install():
+            await Config.check_data(prepare_plugins=Plugin.initialize)
+        raise AssertionError("配置所需的工具加载失败却继续启动")
+    except BusinessStartupError as error:
+        failure = settle_business_failure(error)
+        assert (failure.stage, failure.code) == (
+            "plugin_load", "BUSINESS_REQUIRED_PLUGIN_MISSING"
+        ), failure
+        assert missing_of(error) == [
+            ("probe_tool", "auto-mas-probe-tool", "load_failed")
+        ], failure.missing
+
+asyncio.run(main(run))
+"""
+    run_startup(tmp_path, broken, managed=True, managed_site=site)
+    assert path.read_bytes() == original
+    install_plugin(site, package, "probe_tool", "1.0.0", TOOL_CODE)
+    repaired = r"""
+async def run():
+    with no_install():
+        await Config.check_data(prepare_plugins=Plugin.initialize)
+        (tool,) = Config.ToolConfig.values()
+        assert tool.options.count == 42
+
+asyncio.run(main(run))
+"""
+    run_startup(tmp_path, repaired, managed=True, managed_site=site)
+
+
+def test_failed_tool_reload_cleans_config_before_disable(tmp_path):
+    """预检拒绝时保留数据，重载失败后立即清理，停用后可正常重启。"""
+    install_plugin(
+        site_of(tmp_path, False),
+        "auto-mas-probe-tool",
+        "probe_tool",
+        "1.0.0",
+        TOOL_CODE,
+    )
+    setup = r"""
+from pathlib import Path
+import pytest
+from app.plugin.errors import PluginOperationError, PluginPrecheckError
+
+data_version("v2.4")
+
+async def run():
+    with no_install():
+        await Config.check_data(prepare_plugins=Plugin.initialize)
+        record = Config.plugin_registry.by_name("probe_tool")
+        await Plugin.enable(record)
+        (tool,) = Config.ToolConfig.values()
+        tool.options.count = 42
+        await tool.commit()
+        ticket = await tool.lock_s()
+        try:
+            with pytest.raises(PluginPrecheckError, match="工具配置"):
+                await Plugin.reload(record)
+            assert Config.ToolConfig[tool.uid].options.count == 42
+        finally:
+            await tool.unlock(ticket)
+        Path("fail-enable").touch()
+        with pytest.raises(PluginOperationError, match="probe enable failed"):
+            await Plugin.reload(record)
+        assert record.info.state == PluginState.FAULT_RUNTIME and record.info.enabled
+        assert tool.deleted and not list(Config.ToolConfig.values())
+        assert "ProbeTool" not in Config.ToolConfig.entry_types
+        assert record.uid not in Plugin.tool_types
+        await record.on_disable()
+        assert not record.info.enabled
+
+asyncio.run(main(run))
+"""
+    run_startup(tmp_path, setup)
+    health = start_main(tmp_path, "restart")["health"]
+    assert health["businessStatus"] == "ready", health
 
 
 def test_managed_first_start_enables_preset_adapters(tmp_path):

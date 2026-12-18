@@ -38,7 +38,6 @@ from pydantic import (
 from app.api._local_change import require_local_change_client
 from app.config import config_manager
 from app.core import (
-    MCP,
     ChangeGate,
     Commands,
     Config,
@@ -52,7 +51,7 @@ from app.core.lifecycle import ExitReason
 from app.core.local_control_auth import CONTROL_HEADER, authenticated
 from app.core.operation_backup import publish_backup
 from app.core.operation_restore import ULID
-from app.models.schema import McpStatusData, OutBase
+from app.models.schema import OutBase
 from app.utils import get_logger, is_supervised, should_preserve_backend
 
 router = APIRouter(prefix="/api/core", tags=["核心信息"])
@@ -64,14 +63,6 @@ class WebSocketMetaOut(BaseModel):
 
     devMode: bool = Field(description="退出前端时是否保留非托管的开发后端")
     wsPath: str = Field(default="/api/core/ws", description="主 WebSocket 路径")
-
-
-class McpStatusOut(OutBase):
-    data: McpStatusData
-
-
-class McpRetryOut(McpStatusOut):
-    accepted: bool = Field(description="仅表示已受理加载，成功以 data.state=ready 为准")
 
 
 # AUTO-MAS-Runtime 健康检查协议版本：固定返回后端自身支持的版本，不回显监督器注入值，
@@ -130,7 +121,6 @@ class BackendHealthOut(BaseModel):
         default_factory=lambda: {
             "deferredBusinessStart": 1,
             "operationOnlineBackup": 1,
-            "operationPreConfigRestore": 1,
             "businessReadinessStages": 1,
         }
     )
@@ -197,7 +187,7 @@ async def get_health(request: Request) -> BackendHealthOut:
     "/startup/activate", response_model=BackendHealthOut, include_in_schema=False
 )
 async def activate_startup(request: Request) -> BackendHealthOut:
-    """监督器完成就绪与身份校验后幂等放行；不进入 MCP 工具目录。"""
+    """监督器完成就绪与身份校验后幂等放行。"""
 
     if request.app.state.background_status != "ready":
         raise HTTPException(status_code=409, detail="后端尚未就绪")
@@ -206,31 +196,6 @@ async def activate_startup(request: Request) -> BackendHealthOut:
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return await get_health(request)
-
-
-@router.get("/mcp/status", summary="获取 MCP 服务状态", response_model=McpStatusOut)
-async def get_mcp_status() -> McpStatusOut:
-    return McpStatusOut(data=MCP.status())
-
-
-@router.post("/mcp/home-painted", summary="通知首页首帧已渲染", response_model=OutBase)
-async def notify_mcp_home_painted() -> OutBase:
-    MCP.notify_home_painted()
-    return OutBase()
-
-
-@router.post(
-    "/mcp/retry", summary="重新加载失败的 MCP 服务", response_model=McpRetryOut
-)
-async def retry_mcp() -> McpRetryOut:
-    accepted = MCP.retry()
-    return McpRetryOut(
-        code=200 if accepted else 409,
-        status="success" if accepted else "error",
-        message="" if accepted else "MCP 当前状态不允许重新加载",
-        accepted=accepted,
-        data=MCP.status(),
-    )
 
 
 @router.get(

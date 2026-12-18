@@ -33,6 +33,8 @@ from app.utils.common.update_files import (
 )
 
 from ..errors import PluginError, PluginPrecheckError
+from ..package_indexes import DEFAULT_MIRRORS
+from ..package_indexes import OFFICIAL_MIRROR as _OFFICIAL_MIRROR
 from .environment import (
     active_plugin_discovery_mode,
     effective_core_version,
@@ -49,15 +51,7 @@ logger = get_logger("插件 uv")
 library_failure: tuple[str, str] | None = None
 
 # ── PyPI simple 镜像（顺序即优先级；官方 PyPI 跨境解析很慢，强制放最后兜底）──
-_OFFICIAL_MIRROR = "https://pypi.org/simple/"
-_MIRRORS: list[str] = [
-    "https://mirrors.cloud.tencent.com/pypi/simple/",
-    "https://mirrors.huaweicloud.com/repository/pypi/simple/",
-    "https://mirrors.aliyun.com/pypi/simple/",
-    "https://pypi.tuna.tsinghua.edu.cn/simple/",
-    "https://pypi.mirrors.ustc.edu.cn/simple/",
-    _OFFICIAL_MIRROR,
-]
+_MIRRORS = list(DEFAULT_MIRRORS)
 
 
 def ensure() -> str:

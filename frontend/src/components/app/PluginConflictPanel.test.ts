@@ -70,3 +70,49 @@ it('显示约束和受影响数据，重新预检只传用户勾选的卸载项'
     view.app.unmount()
   }
 })
+
+it('确认页直接展示插件，依赖安装与移除归入默认折叠的列表', () => {
+  const view = testView(
+    defineComponent(
+      () => () =>
+        h(PluginConflictPanel, {
+          uninstallChoices: [
+            {
+              pluginName: 'test',
+              packageName: 'auto_mas_test',
+              displayName: '示例插件',
+              installedVersion: null,
+              effectiveSpecifier: null,
+              requiresDist: [],
+              dependents: [],
+              affectedData: { scripts: 0, plans: 0, games: 0 },
+            },
+          ],
+          changes: {
+            uninstalls: [],
+            resolved: [
+              { packageName: 'auto-mas-test', version: '2.0' },
+              { packageName: 'dep', version: '1.0' },
+            ],
+            removed: [{ packageName: 'old', version: '1.0' }],
+          },
+        })
+    )
+  )
+  view.stub({ AAlert: 'div' })
+  view.app.use(
+    createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
+  )
+  view.mount()
+  try {
+    const details = view.find('details')!
+    expect(details.props.open).toBeUndefined()
+    expect(view.text(details)).toContain('依赖变更（2）')
+    expect(view.text(details)).toContain('dep==1.0')
+    expect(view.text(details)).toContain('old==1.0')
+    expect(view.text(details)).not.toContain('auto-mas-test')
+    expect(view.text()).toContain('auto-mas-test==2.0')
+  } finally {
+    view.app.unmount()
+  }
+})
