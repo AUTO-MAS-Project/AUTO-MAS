@@ -393,7 +393,7 @@ class _MainTimer:
     async def schedule_calendar_notifications(self) -> None:
         """按已登记日程到点派发推送，不阻塞队列的定时启动。"""
 
-        if ChangeGate.active is not None:
+        if not ChangeGate.accepting:
             return
         if self.calendar_send_task is not None and not self.calendar_send_task.done():
             return
@@ -466,7 +466,7 @@ class _MainTimer:
         self._startup_scan_pending |= (
             startup and Startup.start_reason != "update_restart"
         )
-        if ChangeGate.active or TaskManager.stopping_all:
+        if not ChangeGate.accepting or TaskManager.stopping_all:
             return
 
         # 已触发记录只需覆盖秋季回拨的重复钟点，保留前一天即可
@@ -477,7 +477,7 @@ class _MainTimer:
         }
 
         for uid, queue in list(Config.QueueConfig.items()):
-            if ChangeGate.active or TaskManager.stopping_all:
+            if not ChangeGate.accepting or TaskManager.stopping_all:
                 return
             try:
                 due = self._due_timed_slots(
@@ -508,7 +508,7 @@ class _MainTimer:
                 ):
                     if not matched:
                         continue
-                    if ChangeGate.active or TaskManager.stopping_all:
+                    if not ChangeGate.accepting or TaskManager.stopping_all:
                         return
                     try:
                         await TaskManager.start(
@@ -538,7 +538,7 @@ class _MainTimer:
             except Exception as error:
                 logger.opt(exception=error).error(f"队列触发失败：{uid}")
 
-        if ChangeGate.active or TaskManager.stopping_all:
+        if not ChangeGate.accepting or TaskManager.stopping_all:
             return
         self._timed_cursor = now
         self._startup_scan_pending = False

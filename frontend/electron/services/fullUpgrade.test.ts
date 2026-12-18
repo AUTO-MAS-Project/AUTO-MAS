@@ -95,12 +95,13 @@ let hash: string
 const active = () => readJson<StartupOperation>(activeManifest(root))
 const history = (id: string) =>
   readJson<StartupOperation>(join(root, 'runtime-state/operations/history', id + '.json'))
-const invoke = (action: string, ...args: unknown[]) =>
+// renderer 调用 IPC 总是异步，包括读状态和确认方案。
+const invoke = async (action: string, ...args: unknown[]): Promise<unknown> =>
   io.commands.get('app-update:' + action)!({}, ...args)
-const status = () => invoke('status') as AppUpdateSnapshot
+const status = async () => (await invoke('status')) as AppUpdateSnapshot
 // renderer 自报的旧版本不得影响严格比较或升级区间。
 const start = (v = version) =>
-  invoke('start', v, { currentVersion: '5.7.0', settings: { Source: 'CNB' } }) as Promise<unknown>
+  invoke('start', v, { currentVersion: '5.7.0', settings: { Source: 'CNB' } })
 function result(operationId: string, details: object) {
   return {
     success: true,
@@ -358,7 +359,7 @@ beforeEach(async () => {
   })
 })
 afterEach(async () => {
-  if (!['installing', 'failed', 'idle', 'cancelled'].includes(status().status))
+  if (!['installing', 'failed', 'idle', 'cancelled'].includes((await status()).status))
     await invoke('cancel')
   vi.unstubAllGlobals()
   rmSync(root, { recursive: true, force: true })
@@ -366,12 +367,16 @@ afterEach(async () => {
 
 async function preview() {
   const done = start().catch(error => error as Error)
-  await vi.waitFor(() => expect(status().status, status().message ?? '').toBe('confirming'))
-  const plan = status().plan!
+  const { plan } = await vi.waitFor(async () => {
+    const snapshot = await status()
+    expect(snapshot.status, snapshot.message ?? '').toBe('confirming')
+    return snapshot
+  })
   expect(gate.active).toBe(false)
   expect(active()).toBeUndefined()
   expect(trace).toEqual(['solve'])
-  return { id: plan.operationId, plan, done }
+  expect(plan).toBeDefined()
+  return { id: plan!.operationId, plan: plan!, done }
 }
 
 it.each(['5.8.0', '5.9.0'])('按已安装版本拒绝 %s，不查询或封口', async v => {
@@ -407,11 +412,11 @@ it.each(['无清单', '无安装包', '无摘要', '摘要不符'])(
     expect(gate.active).toBe(false)
     expect(trace).toEqual([])
     expect(active()).toBeUndefined()
-    expect(status()).toMatchObject({
+    expect(await status()).toMatchObject({
       preflightFailed: true,
       message: expect.stringMatching(/清单/),
     })
-    expect(status().conflictPreview).toBeUndefined()
+    expect((await status()).conflictPreview).toBeUndefined()
   }
 )
 it('首次宿主依赖未取得时保留预检原因，重试无需先创建操作', async () => {
@@ -420,7 +425,7 @@ it('首次宿主依赖未取得时保留预检原因，重试无需先创建操�
     url.includes('/' + sourceCommit + '/') ? new Response('', { status: 503 }) : read(url)
   )
   await expect(start()).rejects.toThrow('未能取得目标版本的宿主依赖')
-  expect(status()).toMatchObject({ preflightFailed: true, conflictPreview: undefined })
+  expect(await status()).toMatchObject({ preflightFailed: true, conflictPreview: undefined })
   expect(active()).toBeUndefined()
   expect(gate.active).toBe(false)
   io.fetch.mockImplementation(read)
@@ -444,20 +449,22 @@ it('预览只读，拒绝、过期按钮和非法策略都不能封口', async (
     appVersion: version,
     originAppVersion: origin,
   })
-  expect(() => invoke('confirm', id + 'old', 'wait')).toThrow(/失效/)
-  expect(() => invoke('confirm', id, 'force')).toThrow(/失效/)
+  await expect(invoke('confirm', id + 'old', 'wait')).rejects.toThrow(/失效/)
+  await expect(invoke('confirm', id, 'force')).rejects.toThrow(/失效/)
   await invoke('cancel')
   await done
-  expect(status().status).toBe('cancelled')
+  expect((await status()).status).toBe('cancelled')
   expect(trace).toEqual(['solve'])
 })
 it.each(['wait', 'stop'])('%s：两支都成功，Runtime 确认退出后只交接同一编号', async policy => {
   const { id, done } = await preview()
   gate.isDrained = policy === 'stop'
-  invoke('confirm', id, policy)
-  expect(() => invoke('confirm', id, policy)).toThrow(/失效/)
+  const confirmation = invoke('confirm', id, policy)
+  await Promise.all([confirmation, expect(invoke('confirm', id, policy)).rejects.toThrow(/失效/)])
   if (policy === 'wait') {
-    await vi.waitFor(() => expect(active()?.candidate, status().message ?? '').toBeTruthy())
+    await vi.waitFor(async () =>
+      expect(active()?.candidate, (await status()).message ?? '').toBeTruthy()
+    )
     expect(active()).toMatchObject({
       kind: 'full_upgrade',
       operationId: id,
@@ -504,12 +511,15 @@ it.each(['wait', 'stop'])('%s：两支都成功，Runtime 确认退出后只交�
 it('补装区间未查全可重试，重算后仍须再次确认', async () => {
   io.query.mockResolvedValueOnce({ code: 'RELEASE_CATALOG_UNAVAILABLE', message: '补装查询失败' })
   await expect(start()).rejects.toThrow('补装查询失败')
-  const initial = status().conflictPreview!.operationId
-  expect(status().conflictReport).toMatchObject({ outcome: 'query_incomplete', retryable: true })
+  const initial = (await status()).conflictPreview!.operationId
+  expect((await status()).conflictReport).toMatchObject({
+    outcome: 'query_incomplete',
+    retryable: true,
+  })
   expect(trace).toEqual([])
   const retry = invoke('recalculate', initial)
-  await vi.waitFor(() => expect(status().status).toBe('confirming'))
-  expect(status().plan?.operationId).toBe(initial)
+  await vi.waitFor(async () => expect((await status()).status).toBe('confirming'))
+  expect((await status()).plan?.operationId).toBe(initial)
   expect(gate.active).toBe(false)
   await invoke('cancel')
   await retry
@@ -526,8 +536,8 @@ it('无解后拒绝过期批次和未列出的卸载项', async () => {
     },
   })
   await expect(start()).rejects.toThrow('无法同时满足')
-  const id = status().conflictPreview!.operationId
-  expect(status().conflictReport).toMatchObject({ outcome: 'unsolvable' })
+  const id = (await status()).conflictPreview!.operationId
+  expect((await status()).conflictReport).toMatchObject({ outcome: 'unsolvable' })
   await expect(invoke('recalculate', 'stale', ['demo'])).rejects.toThrow(/失效/)
   await expect(invoke('recalculate', id, ['unknown'])).rejects.toThrow(/卸载项/)
   expect(gate.active).toBe(false)
@@ -577,13 +587,13 @@ it('GitHub 换 CNB 的 IPC 不等排空，两次下载校验同一摘要，仍�
   const done = invoke('start', version, {
     currentVersion: origin,
     settings: { Source: 'GitHub' },
-  }) as Promise<unknown>
-  await vi.waitFor(() => expect(status().status).toBe('confirming'))
-  const id = status().plan!.operationId
-  invoke('confirm', id, 'wait')
+  })
+  await vi.waitFor(async () => expect((await status()).status).toBe('confirming'))
+  const id = (await status()).plan!.operationId
+  await invoke('confirm', id, 'wait')
   await entered.promise
   let acknowledged = false
-  const switching = (invoke('switch') as Promise<unknown>).then(() => (acknowledged = true))
+  const switching = invoke('switch').then(() => (acknowledged = true))
   try {
     await vi.waitFor(() => expect(active()?.stage).toBe('handoff_pending'))
     expect(acknowledged).toBe(true)
@@ -598,7 +608,7 @@ it('GitHub 换 CNB 的 IPC 不等排空，两次下载校验同一摘要，仍�
     await invoke('cancel')
     await Promise.all([switching, done])
   }
-  expect(status().status).toBe('cancelled')
+  expect((await status()).status).toBe('cancelled')
   expect(gate.active).toBe(false)
 })
 it('任务数不全不能当成 0，预览后 Python 重启则拒绝过期方案', async () => {
@@ -606,7 +616,7 @@ it('任务数不全不能当成 0，预览后 Python 重启则拒绝过期方案
   const { id, plan, done } = await preview()
   expect(plan.taskCount).toBeNull()
   backend.upgradeBackendPid++
-  invoke('confirm', id, 'wait')
+  await invoke('confirm', id, 'wait')
   expect(await done).toBeInstanceOf(Error)
   expect(trace).toEqual(['solve'])
 })
@@ -629,9 +639,9 @@ it.each([
       return sealed
     })
   }
-  invoke('confirm', id, 'stop')
+  await invoke('confirm', id, 'stop')
   expect(await done).toBeInstanceOf(Error)
-  expect(status().status).toBe('failed')
+  expect((await status()).status).toBe('failed')
   expect(trace).toContain('abort')
   expect(gate.active).toBe(false)
   if (mode === 'ZIP') expect(prepare).not.toHaveBeenCalled()
@@ -647,7 +657,7 @@ it.each(['取消', '锁变更', '安装程序变更', '候选丢失', '归属变
   '候选比排空先完成：%s 时不安装',
   async mode => {
     const { id, done } = await preview()
-    invoke('confirm', id, 'wait')
+    await invoke('confirm', id, 'wait')
     await vi.waitFor(() => expect(active()?.candidate).toBeTruthy())
     const op = active()!
     if (mode === '取消' || mode === '恢复失败') {
@@ -667,7 +677,7 @@ it.each(['取消', '锁变更', '安装程序变更', '候选丢失', '归属变
       gate.isDrained = true
     }
     await done
-    expect(status().status).toBe(mode === '取消' ? 'cancelled' : 'failed')
+    expect((await status()).status).toBe(mode === '取消' ? 'cancelled' : 'failed')
     if (mode === '归属变化' || mode === '同名重封') expect(trace).not.toContain('abort')
     else if (mode !== '恢复失败') expect(gate.active).toBe(false)
     if (mode === '恢复失败') {
@@ -704,15 +714,15 @@ it.each([
     io.spawn.mockImplementationOnce(() => {
       throw new Error('spawn')
     })
-  invoke('confirm', id, 'wait')
+  await invoke('confirm', id, 'wait')
   expect(await done).toBeInstanceOf(Error)
-  expect(status().status).toBe('failed')
+  expect((await status()).status).toBe('failed')
   expect(active()).toMatchObject({
     operationId: id,
     status: 'needs_repair',
     failureEvidence: { outcome: 'prepare_failed', failedStage },
   })
-  expect(status().restartRequired).toBe(true)
+  expect((await status()).restartRequired).toBe(true)
   await expect(start()).rejects.toThrow(/重启应用/)
   if (mode !== '安装器启动失败') {
     expect(active()?.processHandoff.oldBackend?.exitedAt).toBeUndefined()
@@ -724,7 +734,7 @@ it.each([
 it('新版本启动重读同一区间、重算且只复核同锁候选，保留停机时定时任务水位', async () => {
   const { id, done } = await preview()
   gate.isDrained = true
-  invoke('confirm', id, 'wait')
+  await invoke('confirm', id, 'wait')
   expect(await done).toEqual({ code: 200 })
   // 用独立文件夹模拟 T12 完成的文件替换，不运行安装器。
   const hashes: Record<string, string> = {}
@@ -803,8 +813,8 @@ function acceptUninstallFixture() {
 it('已确认无解才允许改选；查询未完成时只能按原选择重查并保留撤包排除', async () => {
   solve.mockResolvedValueOnce(conflict('unsolvable'))
   await expect(start()).rejects.toThrow('测试冲突')
-  const id = status().conflictPreview!.operationId
-  expect(status().conflictPreview!.choices).toEqual([
+  const id = (await status()).conflictPreview!.operationId
+  expect((await status()).conflictPreview!.choices).toEqual([
     expect.objectContaining({ pluginName: 'demo' }),
   ])
   acceptUninstallFixture()
@@ -815,14 +825,20 @@ it('已确认无解才允许改选；查询未完成时只能按原选择重查�
   })
   solve.mockResolvedValueOnce(conflict('query_incomplete'))
   await expect(invoke('recalculate', id, ['demo'])).rejects.toThrow('镜像暂未查全')
-  expect(status().conflictReport).toMatchObject({ outcome: 'query_incomplete', retryable: true })
-  expect(status().conflictPreview).toMatchObject({ operationId: id, choices: [] })
+  expect((await status()).conflictReport).toMatchObject({
+    outcome: 'query_incomplete',
+    retryable: true,
+  })
+  expect((await status()).conflictPreview).toMatchObject({ operationId: id, choices: [] })
   await expect(invoke('recalculate', id, [])).rejects.toThrow(/原方案|查全/)
   expect(solve).toHaveBeenCalledTimes(2)
   selectedWheels = []
   const retry = invoke('recalculate', id)
-  await vi.waitFor(() => expect(status().status).toBe('confirming'))
-  expect(status().plan).toMatchObject({ operationId: id, changes: { uninstalls: ['demo'] } })
+  await vi.waitFor(async () => expect((await status()).status).toBe('confirming'))
+  expect((await status()).plan).toMatchObject({
+    operationId: id,
+    changes: { uninstalls: ['demo'] },
+  })
   expect(io.input.mock.lastCall?.[1]).toMatchObject({
     confirmedUninstalls: ['demo'],
     excludedVersions: { demo: ['1.1'] },
@@ -840,7 +856,7 @@ it.each(['发行清单', '宿主依赖'])('%s 失联后仅重试同编号，保�
   })
   solve.mockResolvedValueOnce(conflict('unsolvable'))
   await expect(start()).rejects.toThrow('测试冲突')
-  const id = status().conflictPreview!.operationId
+  const id = (await status()).conflictPreview!.operationId
   acceptUninstallFixture()
 
   const fetch = io.fetch.getMockImplementation()!
@@ -852,8 +868,11 @@ it.each(['发行清单', '宿主依赖'])('%s 失联后仅重试同编号，保�
     return fetch(url)
   })
   await expect(invoke('recalculate', id, ['demo'])).rejects.toThrow(/清单|依赖/)
-  expect(status().conflictReport).toMatchObject({ outcome: 'query_incomplete', retryable: true })
-  expect(status().conflictPreview).toMatchObject({ operationId: id, choices: [] })
+  expect((await status()).conflictReport).toMatchObject({
+    outcome: 'query_incomplete',
+    retryable: true,
+  })
+  expect((await status()).conflictPreview).toMatchObject({ operationId: id, choices: [] })
   await expect(invoke('recalculate', id, [])).rejects.toThrow(/原方案/)
   expect(gate.active).toBe(false)
   expect(solve).toHaveBeenCalledOnce()
@@ -861,8 +880,11 @@ it.each(['发行清单', '宿主依赖'])('%s 失联后仅重试同编号，保�
   io.fetch.mockImplementation(fetch)
   selectedWheels = []
   const retry = invoke('recalculate', id)
-  await vi.waitFor(() => expect(status().status).toBe('confirming'))
-  expect(status().plan).toMatchObject({ operationId: id, changes: { uninstalls: ['demo'] } })
+  await vi.waitFor(async () => expect((await status()).status).toBe('confirming'))
+  expect((await status()).plan).toMatchObject({
+    operationId: id,
+    changes: { uninstalls: ['demo'] },
+  })
   expect(io.input.mock.lastCall?.[1]).toMatchObject({
     confirmedUninstalls: ['demo'],
     excludedVersions: { demo: ['1.1'] },
@@ -875,20 +897,20 @@ it.each(['发行清单', '宿主依赖'])('%s 失联后仅重试同编号，保�
 it('原生锁仍包含已选卸载的包时保持原环境，并允许调整选项', async () => {
   solve.mockResolvedValueOnce(conflict('unsolvable'))
   await expect(start()).rejects.toThrow('测试冲突')
-  const id = status().conflictPreview!.operationId
+  const id = (await status()).conflictPreview!.operationId
   acceptUninstallFixture()
   selectedWheels = [{ package: 'DeMo', version: '2.0' }]
-  const retry = (invoke('recalculate', id, ['demo']) as Promise<unknown>).catch(error => error)
-  await vi.waitFor(() => expect(['confirming', 'failed']).toContain(status().status))
-  expect(status().status).toBe('failed')
+  const retry = invoke('recalculate', id, ['demo']).catch(error => error)
+  await vi.waitFor(async () => expect(['confirming', 'failed']).toContain((await status()).status))
+  expect((await status()).status).toBe('failed')
   expect(await retry).toBeInstanceOf(Error)
-  expect(status().conflictReport).toMatchObject({
+  expect((await status()).conflictReport).toMatchObject({
     outcome: 'unsolvable',
     code: 'UNINSTALL_BLOCKED',
     message: expect.stringContaining('锁仍包含'),
     conflicts: [{ packageName: 'demo', reason: 'uninstall_still_referenced', dependents: [] }],
   })
-  expect(status().conflictPreview).toMatchObject({ operationId: id })
+  expect((await status()).conflictPreview).toMatchObject({ operationId: id })
   expect(gate.active).toBe(false)
   expect(active()).toBeUndefined()
   expect(prepare).not.toHaveBeenCalled()
@@ -898,16 +920,19 @@ it('原生锁仍包含已选卸载的包时保持原环境，并允许调整选�
 it('冲突改选后只预览，确认编号与卸载清单保存到同一次交接', async () => {
   solve.mockResolvedValueOnce(conflict('unsolvable'))
   await expect(start()).rejects.toThrow('测试冲突')
-  const id = status().conflictPreview!.operationId
+  const id = (await status()).conflictPreview!.operationId
   acceptUninstallFixture()
   selectedWheels = []
   const recalculate = invoke('recalculate', id, ['demo'])
-  await vi.waitFor(() => expect(status().status).toBe('confirming'))
-  expect(status().plan).toMatchObject({ operationId: id, changes: { uninstalls: ['demo'] } })
+  await vi.waitFor(async () => expect((await status()).status).toBe('confirming'))
+  expect((await status()).plan).toMatchObject({
+    operationId: id,
+    changes: { uninstalls: ['demo'] },
+  })
   expect(active()).toBeUndefined()
   expect(gate.active).toBe(false)
   gate.isDrained = true
-  invoke('confirm', id, 'wait')
+  await invoke('confirm', id, 'wait')
   await recalculate
   expect(active()?.userDecisions.confirmedUninstalls).toEqual(['demo'])
   expect(active()?.operationId).toBe(id)
@@ -918,9 +943,9 @@ it('后端明确拒绝且本轮封口仍有效，恢复接单，不锁死安装�
   backend.stopForUpgrade.mockRejectedValueOnce(
     new OperationFailure('CLOSE_REFUSED', 'close', true, '未关停', true)
   )
-  invoke('confirm', id, 'wait')
+  await invoke('confirm', id, 'wait')
   expect(await done).toBeInstanceOf(Error)
-  expect(status()).toMatchObject({ status: 'failed', restartRequired: false })
+  expect(await status()).toMatchObject({ status: 'failed', restartRequired: false })
   expect(gate.active).toBe(false)
   expect(active()).toBeUndefined()
   expect(io.spawn).not.toHaveBeenCalled()
@@ -944,7 +969,7 @@ it.each([
     return fetch(url)
   })
   const done = invoke('start', version, { currentVersion: origin, settings: { Source: setting } })
-  await vi.waitFor(() => expect(status().status).toBe('confirming'))
+  await vi.waitFor(async () => expect((await status()).status).toBe('confirming'))
   const primary = available === 'CNB' ? 'GitHub' : 'CNB'
   expect(seen).toEqual([primary, primary, available, available])
   await invoke('cancel')
@@ -952,7 +977,7 @@ it.each([
 })
 it('取消时直接按原租约撤销；收到回执之前不清掉操作记录', async () => {
   const { id, done } = await preview()
-  invoke('confirm', id, 'wait')
+  await invoke('confirm', id, 'wait')
   await vi.waitFor(() => expect(active()?.candidate).toBeTruthy())
   const respond = backend.requestHandoffControl.getMockImplementation()!
   let finish!: () => void
@@ -973,5 +998,5 @@ it('取消时直接按原租约撤销；收到回执之前不清掉操作记录'
   await cancelling
   await done
   expect(active()).toBeUndefined()
-  expect(status().status).toBe('cancelled')
+  expect((await status()).status).toBe('cancelled')
 })

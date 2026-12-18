@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -83,3 +83,47 @@ async def test_last_task_starts_countdown_which_blocks_new_work_until_cancelled(
     assert controller.power_task is None
     uid = await manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(queue.uid)}})
     await asyncio.wait_for(manager.task_handler[uid].accomplish.wait(), 2)
+
+
+@pytest.mark.asyncio
+async def test_unverified_session_logoff_skips_power_but_publishes_task_completion(
+    scheduler, monkeypatch
+):
+    from app.execution_session.errors import SessionCleanupUnconfirmed
+    from app.services import telemetry
+    from app.task import script_expander
+
+    manager, _, queues, sid = scheduler
+    _, queue = await make_queue(queues, sid, now=datetime.now().astimezone())
+    queue.Info.AfterAccomplish = PowerSignal.KILL_SELF
+    await queue.commit()
+    monkeypatch.setattr(
+        script_expander.sessions,
+        "settle_idle",
+        AsyncMock(
+            side_effect=SessionCleanupUnconfirmed("logoff_unconfirmed"),
+        ),
+    )
+    set_signal = AsyncMock()
+    monkeypatch.setattr(core.Power, "set_signal", set_signal)
+    duration = Mock()
+    monkeypatch.setattr(telemetry, "record_distribution", duration)
+
+    uid = await manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(queue.uid)}})
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 3)
+
+    set_signal.assert_not_awaited()
+    assert run.task_info.status == "error"
+    completed = [
+        call.kwargs["data"]
+        for call in core.Publisher.send.await_args_list
+        if call.kwargs["type"] == protocol.TASK_COMPLETED
+    ]
+    assert len(completed) == 1 and completed[0].outcome == "error"
+    assert completed[0].error == "logoff_unconfirmed"
+    assert any(
+        call.args[0] == "auto_mas.task.duration"
+        and call.kwargs["attributes"]["outcome"] == "error"
+        for call in duration.call_args_list
+    )

@@ -199,7 +199,7 @@ onScopeDispose(() => {
           }}
         </a-button>
         <a-button v-if="prompt.kind === 'close-running'" type="primary" @click="respond('detach')">
-          {{ text('closePreviewRunning') }}
+          {{ text(desktopSessionDetachLabel(prompt.risk)) }}
         </a-button>
         <a-button v-if="notice" type="primary" @click="respond('acknowledge')">
           {{ text('acknowledge') }}

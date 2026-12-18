@@ -246,13 +246,14 @@ describe('前端应用升级编排', () => {
         if (event.type === 'completed') copied = event.snapshot.file
       }
     )
-    const stopBackend = vi.fn(async () => {
+    const stopBackendForApplicationExit = vi.fn(async () => {
       // 在模拟后端停止前确认预检次数与复制文件完整，再移除后端缓存模拟进程退出清理。
       expect(checks).toBeGreaterThanOrEqual(3)
       expect(await readFile(copied!)).toEqual(archive.toBuffer())
       await rm(shared)
       return { success: true }
     })
+    const resumeAfterApplicationExit = vi.fn()
     const startBackend = vi.fn()
     native.spawn.mockImplementation((installer: string) => {
       // 检查安装器从前端副本目录启动，并返回可确认启动的受控子进程。
@@ -268,10 +269,14 @@ describe('前端应用升级编排', () => {
       expect(service.snapshot.status).toBe('completed')
       expect(copied).not.toBe(shared)
       expect(await readFile(copied!)).toEqual(archive.toBuffer())
-      const backend = { stopBackend, startBackend } as unknown as BackendService
+      const backend = {
+        stopBackendForApplicationExit,
+        resumeAfterApplicationExit,
+        startBackend,
+      } as unknown as BackendService
       compatible = false
       await expect(service.install(backend)).rejects.toThrow('plugin version conflict')
-      expect(stopBackend).not.toHaveBeenCalled()
+      expect(stopBackendForApplicationExit).not.toHaveBeenCalled()
       expect(service.snapshot).toMatchObject({
         status: 'failed',
         conflictReport: { outcome: 'unsolvable' },
@@ -279,7 +284,7 @@ describe('前端应用升级编排', () => {
       })
       compatible = true
       // 强停虽然已确认进程消失，仍不能据此启动安装器。
-      stopBackend.mockResolvedValueOnce({ success: false })
+      stopBackendForApplicationExit.mockResolvedValueOnce({ success: false })
       await expect(service.install(backend)).rejects.toThrow('后端未能停止')
       expect(native.spawn).not.toHaveBeenCalled()
       expect(startBackend).not.toHaveBeenCalled()
@@ -289,13 +294,15 @@ describe('前端应用升级编排', () => {
         return child
       })
       await expect(service.install(backend)).rejects.toThrow('installer denied')
+      expect(resumeAfterApplicationExit).toHaveBeenCalledOnce()
       expect(startBackend).toHaveBeenCalledTimes(1)
       expect(await readFile(copied!)).toEqual(archive.toBuffer())
       await writeFile(shared, archive.toBuffer())
       const installing = service.install(backend).catch(error => error)
       await expect(service.install(backend)).rejects.toThrow('安装已经开始')
       expect(await installing).toBeUndefined()
-      expect(stopBackend).toHaveBeenCalledTimes(3)
+      expect(stopBackendForApplicationExit).toHaveBeenCalledTimes(3)
+      expect(stopBackendForApplicationExit.mock.calls).toEqual([['normal'], ['normal'], ['normal']])
       expect(checks).toBe(5)
       expect(native.spawn).toHaveBeenCalledTimes(2)
       await expect(service.install(backend)).rejects.toThrow('安装已经开始')
@@ -685,15 +692,15 @@ it('已完成的更新包被外部移除时要求重新下载，不停止后端�
     () => 'http://127.0.0.1:36163',
     () => {}
   )
-  const stopBackend = vi.fn()
+  const stopBackendForApplicationExit = vi.fn()
   try {
     await service.start('v5.9.0', { currentVersion: 'v5.8.0', settings: { Source: 'CNB' } })
     await rm(service.snapshot.file!)
-    await expect(service.install({ stopBackend } as unknown as BackendService)).rejects.toThrow(
-      '重新下载'
-    )
+    await expect(
+      service.install({ stopBackendForApplicationExit } as unknown as BackendService)
+    ).rejects.toThrow('重新下载')
     expect(service.snapshot).toMatchObject({ status: 'failed', file: null })
-    expect(stopBackend).not.toHaveBeenCalled()
+    expect(stopBackendForApplicationExit).not.toHaveBeenCalled()
     expect(native.spawn).not.toHaveBeenCalled()
     await service.shutdown(true)
     expect(await readdir(join(root, '.frontend-updates'))).toEqual([])

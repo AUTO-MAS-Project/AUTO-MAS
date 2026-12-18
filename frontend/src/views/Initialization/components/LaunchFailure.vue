@@ -219,9 +219,10 @@ async function exitRepair() {
   if (exiting.value) return
   exiting.value = true
   try {
-    // appQuit 已视作协调完成，必须先等待启动操作停止并清理未应用候选。
-    await window.electronAPI.cancelDesktopStartup()
-    await window.electronAPI.appQuit()
+    // 启动操作清场与后端退出凭证都由主进程协同，不能直接绕过预检。
+    const result = await window.electronAPI.appStopBackendForQuit?.()
+    if (result?.success) await window.electronAPI.appQuit()
+    else feedback.warning(t('bootstrap.desktopSession.closeFailed'))
   } catch (error) {
     feedback.error(error instanceof Error ? error.message : String(error))
   } finally {

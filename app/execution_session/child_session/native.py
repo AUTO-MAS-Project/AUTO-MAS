@@ -1,7 +1,6 @@
 """桌面分身的 Win32 绑定。"""
 
 import ctypes as C
-import os
 from contextlib import contextmanager
 from ctypes import wintypes as W
 
@@ -83,16 +82,6 @@ def child_sessions_enabled():
 def set_child_sessions_enabled(*, enabled: bool) -> None:
     fn = bind(wtsapi32, "WTSEnableChildSessions", W.BOOL, W.BOOL)
     checked(fn(enabled), "WTSEnableChildSessions")
-
-
-def logoff_child(expected: int) -> None:
-    current = child_session()
-    if current is None:
-        return
-    if current != expected or current in (0, process_session(os.getpid())):
-        raise RuntimeError("session_changed")
-    logoff = bind(wtsapi32, "WTSLogoffSession", W.BOOL, W.HANDLE, W.DWORD, W.BOOL)
-    checked(logoff(None, current, True), "WTSLogoffSession")
 
 
 def session_state(session_id: int) -> int:
