@@ -1571,8 +1571,8 @@ def test_yanked_baseline_and_auto_baseline_upgrade(tmp_path, monkeypatch):
     auto_row = json.loads((tmp_path / "auto.json").read_text(encoding="utf-8"))[
         "packages"
     ][0]
-    assert auto_row["upgrade"] == "passed"
-    assert auto_row["upgradeInfo"]["baseline"] == "1.0.0"
+    assert auto_row["status"] == "pending"
+    assert auto_row["reason"] == "upgrade_baseline_unavailable"
 
 
 def test_new_package_without_history_passes_strict_mode(tmp_path, monkeypatch):
@@ -1721,3 +1721,148 @@ def test_history_scan_cap_leaves_package_pending(tmp_path, monkeypatch):
     (row,) = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"]
     assert row["status"] == "pending"
     assert row["reason"] == "history_scan_exhausted"
+
+
+def test_directory_evidence_skips_version_mismatched_provenance_entry(tmp_path):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    wheel = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
+    directory = tmp_path / "evidence"
+    (directory / "good").mkdir(parents=True)
+    (directory / "good/plugin-compliance.json").write_text(
+        _evidence(directory / "ev", wheels=[(wheel, _sha256(wheel))]).read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
+    )
+    bad = directory / "bad"
+    bad.mkdir()
+    document = json.loads(
+        (directory / "good/plugin-compliance.json").read_text(encoding="utf-8")
+    )
+    document["provenance"][0]["version"] = "9.9.9"
+    (bad / "plugin-compliance.json").write_text(json.dumps(document), encoding="utf-8")
+    ctx = load_context(
+        _parser().parse_args(
+            _args(
+                host,
+                manifest,
+                "https://example.test/simple/",
+                "--expected-digests",
+                str(directory),
+            )
+        )
+    )
+    assert len(ctx.evidence["sample-plugin"]) == 1
+
+
+def test_workflow_requires_full_batch_for_ready():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/plugin-acceptance.yml").read_text(encoding="utf-8")
+    )
+    steps = {
+        step.get("id") or step["name"]: step
+        for step in workflow["jobs"]["accept"]["steps"]
+    }
+    assert "$report.complete -and $report.fullBatch" in steps["release"]["run"]
+
+
+def test_failed_evidence_issue_overrides_valid_entry(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    wheel = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
+    _publish(tmp_path, source, "sample-plugin", [(wheel, {"sha256": _sha256(wheel)})])
+    directory = tmp_path / "evidence"
+    (directory / "good").mkdir(parents=True)
+    (directory / "bad").mkdir()
+    (directory / "good/plugin-compliance.json").write_text(
+        _evidence(directory / "ev1", wheels=[(wheel, _sha256(wheel))]).read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
+    )
+    bad = json.loads(
+        (directory / "good/plugin-compliance.json").read_text(encoding="utf-8")
+    )
+    bad["artifact_coverage"] = {}
+    (directory / "bad/plugin-compliance.json").write_text(
+        json.dumps(bad), encoding="utf-8"
+    )
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(directory),
+                "--expected-digests",
+                str(directory / "good/plugin-compliance.json"),
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    # good 单文件被覆盖不全的目录报告触发失败归类，不应被有效条目掩盖。
+    assert code == 1
+    row = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"][0]
+    assert row["status"] == "failed"
+    assert row["reason"] == "evidence_coverage_incomplete"
+
+
+def test_auto_baseline_ignores_yanked_versions(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    old = _wheel(tmp_path / "old", version="1.0.0", core=">=0.1.0")
+    new = _wheel(tmp_path / "new", version="2.0.0", core="==5.10.0b2.dev5")
+    dist = source / "files"
+    dist.mkdir(parents=True)
+    (dist / old.name).write_bytes(old.read_bytes())
+    (dist / new.name).write_bytes(new.read_bytes())
+    page = source / "sample-plugin"
+    page.mkdir(parents=True)
+    (page / "index.html").write_text(
+        _simple_page(
+            [
+                (f"../files/{old.name}", old.name, {"data-yanked": "retracted"}),
+                (f"../files/{new.name}", new.name, {}),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 0
+    row = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"][0]
+    assert row["status"] == "pending"
+    assert row["reason"] == "upgrade_baseline_unavailable"
+
+
+def test_import_smoke_tool_failure_is_tool_error(tmp_path, monkeypatch):
+    from plugin_acceptance import batch as batch_module
+
+    async def failing(*args, **kwargs):
+        raise TimeoutError("timeout")
+
+    monkeypatch.setattr(batch_module.ProcessRunner, "run_process", failing)
+    status, reason = asyncio.run(
+        batch_module._import_smoke(tmp_path, tmp_path, "sample_plugin")
+    )
+    assert status == "tool_error"
+    assert "导入冒烟无法执行" in reason
