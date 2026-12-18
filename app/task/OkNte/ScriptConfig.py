@@ -40,8 +40,14 @@ from .tools.backup_archive import (
     archive_mas_runtime_backup,
     ensure_quick_config_dir,
     mas_config_dir,
+    quick_config_dir,
 )
-from .tools.native_config import publish_staged_config, stage_config
+from .tools.native_config import (
+    backfill_missing_plugin_configs,
+    publish_staged_config,
+    resolve_native_baseline_dir,
+    stage_config,
+)
 from .tools.runtime import OkNteProcessManager
 
 logger = get_logger("OK-NTE 脚本设置")
@@ -97,7 +103,18 @@ class ScriptConfigTask(TaskExecuteBase):
         )
         if self.cur_user_item.user_id != "Default":
             cfg = self.user_config[uuid.UUID(self.cur_user_item.user_id)]
-            if self.view_only or user_uses_quick_config(cfg):
+            if self.view_only:
+                # 查看历史备份时只读定位已恢复目录，绝不触发 ensure 改写备份文件
+                restored_quick = quick_config_dir(
+                    self.script_info.script_id, self.cur_user_item.user_id
+                )
+                if restored_quick.is_dir() and any(restored_quick.iterdir()):
+                    self.mas_config_dir = restored_quick
+                else:
+                    self.mas_config_dir = mas_config_dir(
+                        self.script_info.script_id, self.cur_user_item.user_id
+                    )
+            elif user_uses_quick_config(cfg):
                 self.mas_config_dir = ensure_quick_config_dir(
                     self.script_info.script_id,
                     self.cur_user_item.user_id,
@@ -167,9 +184,20 @@ class ScriptConfigTask(TaskExecuteBase):
         live = self.script_config_path
         folder_mode = self.script_config.Script.ConfigPathMode == "Folder"
         snapshot = Path.cwd() / "data" / self.script_info.script_id / "Temp"
+        native_baseline = (
+            resolve_native_baseline_dir(
+                snapshot, live, script_id=self.script_info.script_id
+            )
+            if folder_mode and not self.view_only
+            else None
+        )
         source = self.mas_config_dir if folder_mode else self.mas_config_dir / live.name
         if folder_mode or source.is_file():
             with stage_config(source, live, folder_mode=folder_mode) as staged:
+                if folder_mode and not self.view_only:
+                    backfill_missing_plugin_configs(
+                        staged, native_baseline, script_id=self.script_info.script_id
+                    )
                 publish_staged_config(
                     staged,
                     live,

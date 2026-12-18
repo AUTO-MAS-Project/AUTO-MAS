@@ -9,6 +9,7 @@ from app.task.OkNte.config_schema import (
     DAILY_ROUTINE_CONFIGS_FILE,
     DAILY_ROUTINE_TASK_FILE,
     DEFAULT_CONFIG_DATA,
+    _deep_merge_config,
     update_oknte_config_data,
 )
 from app.utils.common.constants import UTC3
@@ -35,13 +36,18 @@ def apply_plan(config_dir: Path, key: OkNtePlanKey) -> None:
                 }
         if name == DAILY_ROUTINE_TASK_FILE and "Routine Items" in patch:
             base = (
-                json.loads(target.read_text(encoding="utf-8"))
+                json.loads(target.read_text(encoding="utf-8-sig"))
                 if target.is_file()
                 else DEFAULT_CONFIG_DATA[name]
             )
             overrides = {item["id"]: item for item in patch["Routine Items"]}
-            items = [
-                dict(overrides.pop(item["id"], item)) for item in base["Routine Items"]
-            ]
+            items = []
+            for item in base["Routine Items"]:
+                override = overrides.pop(item["id"], None)
+                items.append(
+                    _deep_merge_config(item, override)
+                    if override is not None
+                    else dict(item)
+                )
             patch = {**patch, "Routine Items": [*items, *overrides.values()]}
         update_oknte_config_data(target, patch)

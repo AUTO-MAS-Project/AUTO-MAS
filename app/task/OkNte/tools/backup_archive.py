@@ -40,6 +40,7 @@ import json
 import shutil
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 from app.utils import get_logger
 from app.utils import io as _utils_io
@@ -109,27 +110,73 @@ def quick_config_dir(script_id: str, user_id: str) -> Path:
     return mas_config_dir(script_id, user_id).with_name("QuickConfig")
 
 
-def ensure_quick_config_dir(script_id: str, user_id: str, script_config) -> Path:
-    """仅首次从旧账号配置或来源初始化面板；后续切来源不覆盖已保存值。"""
+_UNSET: Any = object()
+
+
+def ensure_quick_config_dir(
+    script_id: str,
+    user_id: str,
+    script_config,
+    *,
+    native_config_dir: Path | None = _UNSET,
+) -> Path:
+    """仅首次从旧账号配置或来源初始化面板；后续切来源不覆盖已保存值。
+
+    ``native_config_dir`` 默认未指定（交互面板调用），会按 ``ConfigPath`` 读取原生目录；
+    运行时传入 ``Path`` 或显式 ``None``（例如已提交空/无原生快照）时严格遵循入参，绝不回退到可能已被其他账号改写的 ``live``。
+    """
 
     target = quick_config_dir(script_id, user_id)
     if not target.exists() or not any(target.iterdir()):
-        source = mas_config_dir(script_id, user_id)
+        from_native = False
+        source: Path | None = mas_config_dir(script_id, user_id)
         if not source.is_dir() or not any(source.iterdir()):
             source = mas_config_dir(script_id, "Default")
         if not source.is_dir() or not any(source.iterdir()):
-            raw_path = str(script_config.Script.ConfigPath or "").strip()
-            if not raw_path:
-                raise ValueError("请先设置 OK-NTE 配置路径")
-            source = Path(raw_path)
-        if source.is_file():
-            _utils_io.atomic_write(target / source.name, source.read_bytes())
-        elif source.is_dir():
-            _utils_io.swap_in_dir(source, target)
+            from_native = True
+            if native_config_dir is _UNSET:
+                raw_path = str(script_config.Script.ConfigPath or "").strip()
+                if not raw_path:
+                    raise ValueError("请先设置 OK-NTE 配置路径")
+                source = Path(raw_path)
+            else:
+                source = native_config_dir
+        if source is not None and source.is_file():
+            raw_cfg = str(script_config.Script.ConfigPath or "").strip()
+            target_name = (
+                Path(raw_cfg).name
+                if script_config.Script.ConfigPathMode == "File" and raw_cfg
+                else source.name
+            )
+            _utils_io.atomic_write(target / target_name, source.read_bytes())
+        elif source is not None and source.is_dir():
+            if from_native:
+                from .native_config import copy_safe_native_config_dir
+
+                copy_safe_native_config_dir(source, target, script_id=script_id)
+            else:
+                _utils_io.swap_in_dir(source, target)
         else:
             raise FileNotFoundError("请先在 OK-NTE 中保存设置")
     if script_config.Script.ConfigPathMode == "Folder":
-        ensure_oknte_daily_routine_configs(target)
+        from .native_config import get_snapshot_safe_names
+
+        native_dir: Path | None
+        if native_config_dir is _UNSET:
+            raw_path = str(script_config.Script.ConfigPath or "").strip()
+            native_dir = Path(raw_path) if raw_path else None
+        else:
+            native_dir = native_config_dir
+        allowed_names = (
+            get_snapshot_safe_names(native_dir, script_id=script_id)
+            if native_dir is not None
+            else None
+        )
+        ensure_oknte_daily_routine_configs(
+            target,
+            native_config_dir=native_dir,
+            allowed_native_names=allowed_names,
+        )
     return target
 
 
