@@ -151,25 +151,34 @@ class PathPolicy:
                         not directory and self.kind == "folder"
                     ):
                         return False
+                    # 配置保留链接路径，文件后缀仍按真实目标校验。
+                    resolved = _resolve_path_for_policy(candidate)
                     if not directory and self.extensions:
                         if not any(
-                            candidate.name.lower().endswith("." + extension)
+                            resolved.name.lower().endswith("." + extension)
                             for extension in self.extensions
                         ):
                             return False
-                    compared = _path_for_comparison(candidate)
-                    if PathBlockPreset.ROOTS in self.blocked_dirs and compared == Path(
-                        compared.anchor
-                    ):
-                        return False
-                    return not (
-                        compared in blocked_exact
-                        or any(compared.is_relative_to(p) for p in blocked_trees)
-                        or any(
-                            compared.is_relative_to(p) or p.is_relative_to(compared)
-                            for p in blocked_overlaps
-                        )
+                    compared_paths = (
+                        _path_for_comparison(candidate),
+                        _path_for_comparison(resolved),
                     )
+                    for compared in compared_paths:
+                        if (
+                            PathBlockPreset.ROOTS in self.blocked_dirs
+                            and compared == Path(compared.anchor)
+                        ):
+                            return False
+                        if (
+                            compared in blocked_exact
+                            or any(compared.is_relative_to(p) for p in blocked_trees)
+                            or any(
+                                compared.is_relative_to(p) or p.is_relative_to(compared)
+                                for p in blocked_overlaps
+                            )
+                        ):
+                            return False
+                    return True
 
                 is_file, is_dir = path.is_file(), path.is_dir()
                 if (is_file and allowed(path, directory=False)) or (
@@ -184,7 +193,7 @@ class PathPolicy:
                     return None
                 # 仅要求存在的目录规则尝试一次去后缀；现有目录完整保留。
                 if self.kind != "file" and not is_dir:
-                    candidate = path.with_suffix("").resolve()
+                    candidate = Path(os.path.abspath(path.with_suffix("")))
                     if (
                         candidate != path
                         and candidate.is_dir()
@@ -237,14 +246,22 @@ def _resolve_windows_shortcut(path: Path) -> Path | None:
         return None
 
 
+def _resolve_path_for_policy(path: Path) -> Path:
+    """校验阻止目录时解析真实目标；仅对不存在的可选路径降级非严格解析。"""
+    try:
+        return path.resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        return path.resolve(strict=False)
+
+
 def _expand_raw_path(text: str) -> Path:
-    """展开 ``~`` / ``%ENV%`` 并 resolve。"""
+    """展开 ``~`` / ``%ENV%`` 并规范为绝对路径（保留符号链接与 NTFS Junction）。"""
     expanded = os.path.expandvars(os.path.expanduser(text.strip()))
-    return Path(expanded).resolve()
+    return Path(os.path.abspath(expanded))
 
 
 def normalize_path_input(value: object) -> Path | None:
-    """输入 → 绝对 Path；统一展开、解析符号链接及 Windows 快捷方式。"""
+    """输入 → 绝对 Path；统一展开环境变量及 Windows 快捷方式，保留目录链接。"""
     if value is None or not isinstance(value, (str, os.PathLike)):
         return None
     if isinstance(value, Path) and not value.parts:
@@ -256,16 +273,17 @@ def normalize_path_input(value: object) -> Path | None:
         path = _expand_raw_path(text)
         visited: set[Path] = set()
         while path.suffix.lower() == ".lnk" and not path.is_dir():
-            if path in visited or not path.is_file():
+            canonical = path.resolve(strict=False)
+            if canonical in visited or not path.is_file():
                 return None
-            visited.add(path)
+            visited.add(canonical)
             target = _resolve_windows_shortcut(path)
             if not target or not str(target).strip():
                 return None
             expanded = Path(os.path.expandvars(os.path.expanduser(str(target).strip())))
             if not expanded.is_absolute():
                 expanded = path.parent / expanded
-            path = expanded.resolve()
+            path = Path(os.path.abspath(expanded))
         return path
     except (OSError, ValueError, RuntimeError):
         return None

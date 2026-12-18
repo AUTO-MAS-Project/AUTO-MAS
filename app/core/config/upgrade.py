@@ -2191,7 +2191,7 @@ def _identity(path: str) -> str:
     resolved = normalize_path_input(path)
     if resolved is None:
         raise ValueError("原路径无法解析，请重新选择游戏目标")
-    return os.path.normcase(str(resolved))
+    return os.path.normcase(str(resolved.resolve()))
 
 
 def _client_launch_identity(info: dict) -> tuple[list[str], bool | None, str | None]:
@@ -2199,7 +2199,7 @@ def _client_launch_identity(info: dict) -> tuple[list[str], bool | None, str | N
     return (
         info.get("arguments", []),
         info.get("launch_with_launcher"),
-        os.path.normcase(str(launcher)) if launcher is not None else None,
+        os.path.normcase(str(launcher.resolve())) if launcher is not None else None,
     )
 
 
