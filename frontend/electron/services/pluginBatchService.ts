@@ -401,6 +401,18 @@ export class PluginBatchService {
     }
     try {
       signal.throwIfAborted()
+      const pending = this.activeOperation()
+      if (
+        pending?.kind === 'online_plugin_batch' &&
+        pending.stage === 'completed' &&
+        pending.status === 'cancelled'
+      ) {
+        // 上次取消已经解封，仅重试清理原批次，不能重放方案或再停旧后端。
+        const cleanup = new OperationHandoff(client, dataRoot, pending.operationId)
+        if (await cleanup.settle()) throw new Error('上次插件操作的候选仍被占用，请稍后重试')
+        signal.throwIfAborted()
+        archive(appRoot, pending)
+      }
       if (existsSync(activeManifest(appRoot))) throw new Error('已有未结案的操作，请先恢复')
       this.set({ ...this.snapshot, operationId: id })
       op.userDecisions.confirmedUninstalls = [...batch.selection.uninstalls]
@@ -544,19 +556,18 @@ export class PluginBatchService {
         if (op.failureEvidence.outcome === 'none')
           op.failureEvidence.outcome =
             !repair && batch.controller.signal.aborted ? 'cancelled' : 'prepare_failed'
-        // Runtime 只允许清除 needs_repair 的换入前候选；等旧实例解封后再原子归档。
-        checkpoint(appRoot, op, op.stage, 'needs_repair')
-        if (!repair) {
-          if (existsSync(join(appRoot, 'runtime/candidates', id))) {
-            const cleanup = createRuntimeClient(runtime)
-            await new OperationHandoff(cleanup, dataRoot, id)
-              .discardCandidate()
-              .catch(error => logger.warn('未应用候选待清理', error))
-              .finally(() => cleanup.stop())
-          }
-          if (!lost) {
-            checkpoint(appRoot, op, op.stage, 'cancelled')
-            archive(appRoot, op)
+        if (repair) checkpoint(appRoot, op, op.stage, 'needs_repair')
+        else {
+          // 原实例已解封。settle 使用暂存锁；失败或占用时保留终态，供下次预览或启动重试。
+          checkpoint(appRoot, op, 'completed', 'cancelled')
+          const cleanup = createRuntimeClient(runtime)
+          try {
+            const pending = await new OperationHandoff(cleanup, dataRoot, id).settle()
+            if (!pending && !lost) archive(appRoot, op)
+          } catch (error) {
+            logger.warn('未应用候选待清理', error)
+          } finally {
+            await cleanup.stop()
           }
         }
       }

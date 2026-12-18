@@ -126,9 +126,8 @@ export function usePluginBatch(reload: () => Promise<unknown>) {
       operationId.value = undefined
   }
 
-  async function preview(uninstalls?: string[]) {
+  async function preview() {
     if (!api || running.value) return
-    if (uninstalls) draft.value = { ...draft.value, uninstalls }
     if (!count.value) {
       edit()
       return

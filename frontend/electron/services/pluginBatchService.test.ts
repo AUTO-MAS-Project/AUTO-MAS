@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
@@ -20,6 +20,7 @@ const io = vi.hoisted(() => ({
   launch: vi.fn(),
   plan: vi.fn(),
   query: vi.fn(),
+  repairChoices: vi.fn(),
   sender: vi.fn(),
 }))
 vi.mock('electron', () => ({
@@ -44,6 +45,7 @@ vi.mock('./startupCandidate', async original => ({
   ...(await original<typeof import('./startupCandidate')>()),
   planCandidate: io.plan,
   queryOnlineBatchYanks: io.query,
+  readRepairChoices: io.repairChoices,
   queryStartupRelease: io.query,
 }))
 
@@ -72,6 +74,8 @@ let root: string
 let supervisorRunning: boolean
 let gateOwner: string | null
 let gatePolicy: 'wait' | 'stop' | null
+let parked: boolean
+let cleanupBlocked: boolean
 let failAbort: boolean
 let drained: boolean
 let trace: string[]
@@ -182,6 +186,8 @@ beforeEach(() => {
   supervisorRunning = true
   gateOwner = null
   gatePolicy = null
+  parked = false
+  cleanupBlocked = false
   failAbort = false
   drained = true
   recoverBoot = false
@@ -214,10 +220,12 @@ beforeEach(() => {
       trace.push(command)
       if (command === failCommand)
         throw new OperationFailure('RUNTIME_TEST_FAILURE', command, true, 'fixture runtime failure')
-      if (command === 'discard-candidate') {
-        expect(opfile()?.status).toBe('needs_repair')
+      if (command === 'settle' && opfile()?.status === 'cancelled') {
+        expect(opfile()?.stage).toBe('completed')
+        expect(supervisorRunning).toBe(true)
         expect(gateOwner).toBeNull()
-        rmSync(join(root, 'runtime/candidates', id), { recursive: true, force: true })
+        if (!cleanupBlocked)
+          rmSync(join(root, 'runtime/candidates', id), { recursive: true, force: true })
       }
       const details =
         command === 'backup-quiescent'
@@ -232,13 +240,14 @@ beforeEach(() => {
             : command === 'swap'
               ? {
                   oldBackendExited: true,
-                  nextStage: 'verifying_boot',
+                  nextStage: parked ? 'preparing' : 'verifying_boot',
+                  previousParked: parked,
                   environmentDigest: sha,
                   preservedPrevious: { venv: 'previous' },
                 }
               : command === 'recover'
                 ? { recoveryResult: 'restored_previous', dataRestored: true }
-                : { cleanupPending: false }
+                : { cleanupPending: cleanupBlocked }
       return {
         success: true,
         exitCode: 0,
@@ -487,11 +496,39 @@ it.each([false, true])(
       'change-drain/abort',
     ])
     expect(trace).not.toContain('swap')
-    expect(trace.includes('discard-candidate')).toBe(!fail)
+    expect(trace.includes('settle')).toBe(!fail)
+    expect(existsSync(join(root, 'runtime/candidates', id))).toBe(fail)
     expect(current().phase).toBe(fail ? 'repair' : 'cancelled')
     expect(opfile()?.status).toBe(fail ? 'needs_repair' : undefined)
   }
 )
+
+it('取消清理遇占用时保留终态，下次预览先结清原批且不重启旧后端', async () => {
+  cleanupBlocked = true
+  const id = await preview()
+  const candidate = join(root, 'runtime/candidates', id)
+  prepare.mockImplementationOnce(async () => {
+    mkdirSync(candidate, { recursive: true })
+    throw new Error('模拟准备失败')
+  })
+  await invoke('confirm', id, hash, 'wait')
+  expect(opfile()).toMatchObject({ operationId: id, stage: 'completed', status: 'cancelled' })
+  expect(existsSync(candidate)).toBe(true)
+  expect(current().phase).toBe('failed')
+
+  expect(await invoke('preview', selection, id)).toMatchObject({ phase: 'failed' })
+  expect(opfile()?.operationId).toBe(id)
+  cleanupBlocked = false
+  expect(await invoke('preview', selection, id)).toMatchObject({ phase: 'confirm' })
+  expect(opfile()).toBeUndefined()
+  expect(existsSync(candidate)).toBe(false)
+  expect(readJson(join(root, 'runtime-state/operations/history', id + '.json'))).toMatchObject({
+    status: 'cancelled',
+  })
+  expect(trace).not.toContain('stop:old')
+  expect(trace).not.toContain('boot:new')
+  await invoke('cancel', id)
+})
 
 it('旧预览选择立即停止也不停止任务：只封口、验出基线变化、按原租约解封', async () => {
   validate.mockImplementationOnce(async () => {
@@ -509,6 +546,7 @@ it('旧预览选择立即停止也不停止任务：只封口、验出基线变�
     'change-drain/begin',
     'revalidate',
     'change-drain/abort',
+    'settle',
     'unlock',
   ])
   expect(backend.requestHandoffControl).toHaveBeenCalledWith('change-drain/abort', {
@@ -599,6 +637,32 @@ it('运行时回退失败仍记录需修复，随后同号启动修复只发布�
   ])
   expect(current()).toEqual(states.at(-1))
   expect(backend.startForHandoff).toHaveBeenCalledOnce()
+})
+
+it('在线新旧均撤回时用已隔离目录刷新修复选项，不读无关历史备份', async () => {
+  parked = true
+  io.repairChoices.mockResolvedValue([
+    {
+      pluginName: 'only-live',
+      packageName: 'only-live-pkg',
+      displayName: 'live',
+      installedVersion: '1',
+      affectedData: { scripts: 0, plans: 0, games: 0 },
+    },
+  ])
+  const id = await preview()
+  await invoke('confirm', id, hash, 'wait')
+  expect(io.repairChoices).toHaveBeenCalledExactlyOnceWith(
+    expect.anything(),
+    expect.objectContaining({ operationId: id, previousParked: true }),
+    expect.anything()
+  )
+  expect(current()).toMatchObject({
+    phase: 'repair',
+    report: { operationId: id, choices: [{ pluginName: 'only-live' }] },
+  })
+  expect(trace).not.toContain('latest-backup')
+  expect(trace).not.toContain('boot:old')
 })
 
 it('在线换入未完成时写出 T10 目录证据，不能当成无状态修复', async () => {

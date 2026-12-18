@@ -451,6 +451,37 @@ export class StartupHandoff {
       }
       checkpoint(appRoot, op, op.stage, 'needs_repair')
     }
+    if (op.stage === 'verifying_boot' && !op.preservedPrevious && !signal.aborted) {
+      try {
+        op.failureEvidence.backup = await handoff.latestBackup()
+        checkpoint(appRoot, op, op.stage, 'needs_repair')
+      } catch (backupError) {
+        getLogger('启动接管').warn('不可用的历史数据备份', backupError)
+      }
+    }
+    const evidence = op.failureEvidence
+    const retained =
+      evidence.recoveryResult === 'retained_current' ||
+      evidence.recoveryResult === 'retained_new_sdk_restored_data'
+    const changedEnvironment =
+      retained || evidence.recoveryResult === 'restored_previous' || op.previousParked
+    const needsChoices =
+      retained || evidence.code === 'VERSION_REVOKED' || evidence.outcome === 'query_incomplete'
+    if (
+      !signal.aborted &&
+      op.stage !== 'swapping' &&
+      needsChoices &&
+      (changedEnvironment || op.kind === 'online_plugin_batch')
+    ) {
+      delete evidence.choices
+      try {
+        evidence.choices = await readRepairChoices(this.config, op, signal)
+      } catch (readError) {
+        getLogger('启动接管').warn('读取当前可卸载插件失败', readError)
+      }
+      signal.throwIfAborted()
+      checkpoint(appRoot, op, op.stage, 'needs_repair')
+    }
   }
 
   /** 在线编排已经持有操作锁，并独立证明了原后端已停机。 */
@@ -799,39 +830,6 @@ export class StartupHandoff {
           await this.recordHandoffFailure(op, handoff(), error)
           if (beforeSwap(op) && existsSync(join(appRoot, 'runtime/candidates', op.operationId)))
             this.pendingDiscard = op.operationId
-          if (op.stage === 'verifying_boot' && !op.preservedPrevious && !signal.aborted) {
-            try {
-              op.failureEvidence.backup = await handoff().latestBackup()
-              checkpoint(appRoot, op, op.stage, 'needs_repair')
-            } catch (backupError) {
-              getLogger('启动接管').warn('不可用的历史数据备份', backupError)
-            }
-          }
-          const evidence = op.failureEvidence
-          const retained =
-            evidence.recoveryResult === 'retained_current' ||
-            evidence.recoveryResult === 'retained_new_sdk_restored_data'
-          const changedEnvironment =
-            retained || evidence.recoveryResult === 'restored_previous' || op.previousParked
-          const needsChoices =
-            retained ||
-            evidence.code === 'VERSION_REVOKED' ||
-            evidence.outcome === 'query_incomplete'
-          if (
-            !signal.aborted &&
-            op.stage !== 'swapping' &&
-            needsChoices &&
-            (changedEnvironment || op.kind === 'online_plugin_batch')
-          ) {
-            delete evidence.choices
-            try {
-              evidence.choices = await readRepairChoices(this.config, op, signal)
-            } catch (readError) {
-              getLogger('启动接管').warn('读取当前可卸载插件失败', readError)
-            }
-            if (lostLock) throw error
-            checkpoint(appRoot, op, op.stage, 'needs_repair')
-          }
           const report = await readStartupConflictReport(appRoot)
           const message = [
             error instanceof Error ? error.message : String(error),

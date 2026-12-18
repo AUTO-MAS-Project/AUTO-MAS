@@ -56,6 +56,7 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
 import LaunchStatus from '@/components/app/LaunchStatus.vue'
 import { openLaunchLogWindow } from '@/utils/launch'
@@ -72,6 +73,7 @@ defineOptions({ name: 'RuntimeInitializationPage' })
 
 const { t } = useI18n()
 const resources = useBackendI18nStore()
+const pluginBatchRepair = useRoute().query.pluginBatchRepair
 const recoverInitialization = async () => {
   cancelAppEntry()
   resources.cancelEntry()
@@ -99,7 +101,7 @@ const {
   statusHint,
   statusProgress,
   statusTitle,
-} = useInitializationFlow()
+} = useInitializationFlow(typeof pluginBatchRepair === 'string' ? pluginBatchRepair : undefined)
 </script>
 
 <style scoped>

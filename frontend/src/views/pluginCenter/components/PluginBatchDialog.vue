@@ -17,7 +17,10 @@ function showInstalled() {
   emit('showInstalled')
 }
 function openRepair() {
-  if (batch.state.value.canEnterRepair) void navigateTo('/initialization')
+  if (batch.state.value.canEnterRepair)
+    void navigateTo('/initialization', {
+      query: { pluginBatchRepair: batch.state.value.operationId },
+    })
   else void window.electronAPI.appRestart()
 }
 </script>
@@ -54,6 +57,7 @@ function openRepair() {
         v-if="batch.state.value.report"
         :report="batch.state.value.report"
         :uninstall-choices="batch.state.value.report.choices"
+        v-model:selected-uninstalls="batch.draft.value.uninstalls"
         :request-preview="batch.preview"
         allow-cleared-selection
       />
