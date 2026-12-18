@@ -428,6 +428,29 @@ declare module '@auto-mas/ui' {
       step: []
     }
   >
+  export type OptionCapsuleValue = string | number | boolean
+  export interface OptionCapsuleOption {
+    label: string
+    value: OptionCapsuleValue
+    disabled?: boolean
+    badge?: string
+    hint?: string
+  }
+  export const OptionCapsule: UiComponent<
+    {
+      value?: OptionCapsuleValue | null
+      options: readonly OptionCapsuleOption[]
+      size?: 'middle' | 'small'
+      variant?: 'filled' | 'subtle'
+      block?: boolean
+      disabled?: boolean
+      ariaLabel?: string
+    },
+    {
+      'update:value': [value: OptionCapsuleValue]
+      change: [value: OptionCapsuleValue]
+    }
+  >
   export const PageHeader: UiComponent<
     { title?: string; subtitle?: string; icon?: unknown },
     {},
