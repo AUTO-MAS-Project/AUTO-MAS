@@ -17,7 +17,7 @@ import {
   type PluginBatchSnapshot,
   type StartupPlan,
 } from './runtime/pluginConflictReport'
-import { planCandidate, queryStartupRelease, startupSource } from './startupCandidate'
+import { planCandidate, queryOnlineBatchYanks, startupSource } from './startupCandidate'
 import { StartupHandoff } from './startupHandoff'
 import {
   archive,
@@ -28,7 +28,9 @@ import {
   readJson,
   readOperation,
   tag,
+  writeJson,
   type StartupConfig,
+  type StartupOperation,
 } from './startupOperation'
 import { readStartupConflictReport } from './startupRecovery'
 import { processStart } from './updateStaging'
@@ -91,6 +93,37 @@ function selectionOf(input: PluginBatchSelection): PluginBatchSelection {
   return { installs: [...installs.values()], uninstalls }
 }
 
+function settledBatch(op: StartupOperation): PluginBatchSnapshot {
+  if (op.status === 'rolled_back') {
+    const { code, failedStage, dataRestored, missingPackages } = op.failureEvidence
+    const stage =
+      failedStage === 'plugin_load'
+        ? '插件加载未完成'
+        : failedStage === 'config_migration'
+          ? '配置迁移未完成'
+          : '新版业务后端未能就绪'
+    const diagnostic = code && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? `（${code}）` : ''
+    const packages = (Array.isArray(missingPackages) ? missingPackages : []).flatMap(item => {
+      const name = (item as { packageName?: unknown } | null)?.packageName
+      return typeof name === 'string' && /^[a-z\d][a-z\d_.-]{0,99}$/i.test(name) ? [name] : []
+    })
+    const affected = packages.length ? `；相关包：${[...new Set(packages)].join('、')}` : ''
+    const data = dataRestored ? '配置、数据和历史记录已还原' : '没有数据还原的确认记录'
+    return {
+      phase: 'rolled_back',
+      operationId: op.operationId,
+      message: `${stage}${diagnostic}${affected}；${data}。`,
+    }
+  }
+  return {
+    phase: 'done',
+    operationId: op.operationId,
+    items:
+      op.pluginBatch?.items ??
+      op.pluginBatch?.targets.map(item => ({ pluginName: item.pluginName, status: 'unverified' })),
+  }
+}
+
 export class PluginBatchService {
   snapshot: PluginBatchSnapshot = { phase: 'idle' }
   private current?: Batch
@@ -109,34 +142,58 @@ export class PluginBatchService {
   }
 
   status(): PluginBatchSnapshot {
-    return this.snapshot.phase === 'idle'
-      ? (this.savedSettlement() ?? this.snapshot)
+    if (this.snapshot.phase !== 'idle' || !this.backend().getStatus().isRunning)
+      return this.snapshot
+    const active = this.activeOperation()
+    return !active || active.stage === 'completed'
+      ? (this.savedSettlement(active) ?? this.snapshot)
       : this.snapshot
+  }
+
+  private activeOperation() {
+    return readOperation(readJson(activeManifest(this.launch().appRoot)))
   }
 
   startupRepairOperation() {
     const { phase, operationId } = this.snapshot
     if (phase !== 'repair' || !operationId || this.current || this.backend().getStatus().isRunning)
       return
-    const active = readOperation(readJson(activeManifest(this.launch().appRoot)))
+    const active = this.activeOperation()
+    if (active?.operationId === operationId) return { operationId, repairOperationId: operationId }
+    const saved = this.savedSettlement(active)
     if (
-      active
-        ? active.operationId === operationId
-        : this.savedSettlement()?.operationId === operationId
+      saved?.operationId === operationId &&
+      (!active || (active.kind === 'existing_install_repair' && saved.phase === 'failed'))
     )
-      return operationId
+      return { operationId, repairOperationId: active?.operationId }
   }
 
-  startupRepairSettled(operationId: string) {
+  startupRepairSettled({
+    operationId,
+    repairOperationId,
+  }: {
+    operationId: string
+    repairOperationId?: string
+  }) {
     if (
       this.snapshot.phase !== 'repair' ||
       this.snapshot.operationId !== operationId ||
       !this.backend().getStatus().isRunning
     )
       return
-    const active = readOperation(readJson(activeManifest(this.launch().appRoot)))
-    if (active && (active.operationId !== operationId || active.stage !== 'completed')) return
-    const result = this.savedSettlement()
+    const active = this.activeOperation()
+    const result = this.savedSettlement(active)
+    if (
+      active &&
+      (active.stage !== 'completed' ||
+        (active.operationId !== repairOperationId &&
+          !(
+            active.kind === 'existing_install_repair' &&
+            result?.phase === 'failed' &&
+            result.operationId === operationId
+          )))
+    )
+      return
     if (result?.operationId === operationId) this.set(result)
     else
       this.set({
@@ -147,12 +204,11 @@ export class PluginBatchService {
       })
   }
 
-  private savedSettlement(): PluginBatchSnapshot | undefined {
+  private savedSettlement(active?: StartupOperation): PluginBatchSnapshot | undefined {
     const { appRoot, dataRoot } = this.launch()
     const saved = readJson<StartupConfig>(join(dataRoot, 'config/frontend_config.json'))
     const pointer = saved?.lastOnlinePluginBatch
     if (!pointer || !operationPattern.test(pointer.operationId)) return
-    const active = readOperation(readJson(activeManifest(appRoot)))
     const op =
       active?.operationId === pointer.operationId
         ? active
@@ -161,7 +217,8 @@ export class PluginBatchService {
               join(appRoot, 'runtime-state/operations/history', pointer.operationId + '.json')
             )
           )
-    if (!op?.pluginBatch) return
+    if (!op?.pluginBatch || op.operationId !== pointer.operationId || op.status === 'cancelled')
+      return
     if (pointer.repreview)
       return {
         phase: 'failed',
@@ -170,18 +227,7 @@ export class PluginBatchService {
         message: '原环境已重新核验，之前的插件方案未应用；请重新预览并确认',
       }
     if (op.stage !== 'completed' || !['ready', 'rolled_back'].includes(op.status)) return
-    return {
-      phase: op.status === 'rolled_back' ? 'rolled_back' : 'done',
-      operationId: op.operationId,
-      items:
-        op.status === 'ready'
-          ? (op.pluginBatch.items ??
-            op.pluginBatch.targets.map(item => ({
-              pluginName: item.pluginName,
-              status: 'unverified',
-            })))
-          : undefined,
-    }
+    return settledBatch(op)
   }
 
   async preview(input: PluginBatchSelection, operationId?: string) {
@@ -428,6 +474,17 @@ export class PluginBatchService {
       // 先只关准入，不能在用户确认的预览失效时停掉其原有任务或执行会话。
       await revalidate()
       signal.throwIfAborted()
+      if (existingId) {
+        const file = join(dataRoot, 'config/frontend_config.json')
+        const latest = readJson<StartupConfig>(file)
+        if (
+          latest?.lastOnlinePluginBatch?.repreview &&
+          latest.lastOnlinePluginBatch.operationId === id
+        ) {
+          delete latest.lastOnlinePluginBatch
+          writeJson(file, latest)
+        }
+      }
       if (policy === 'stop') {
         gatePolicy = 'stop'
         checked(
@@ -477,15 +534,7 @@ export class PluginBatchService {
       op.backup = await handoff.quiescentBackup(op.kind)
       // 检查停机期间已确认撤回的候选版本；Runtime 会在换入时核对磁盘与快照。
       const earlierExclusions = digest(op.failureEvidence.excludedVersions)
-      await queryStartupRelease(startupSource(config, id), op, signal)
-      if (op.candidate.pluginPins?.length)
-        await queryStartupRelease(
-          startupSource(config, id),
-          op,
-          signal,
-          undefined,
-          op.candidate.pluginPins
-        )
+      await queryOnlineBatchYanks(startupSource(config, id), op, signal, op.candidate.pluginPins)
       if (earlierExclusions !== digest(op.failureEvidence.excludedVersions))
         throw new OperationFailure(
           'VERSION_REVOKED',
@@ -495,13 +544,8 @@ export class PluginBatchService {
         )
       signal.throwIfAborted()
       checkpoint(appRoot, op, 'swapping')
-      const result = await startup.completeOnline(op, client, version, progress)
-      this.set({
-        operationId: id,
-        phase: result.restored ? 'rolled_back' : 'done',
-        message: result.restored ? result.recoveryMessage : undefined,
-        items: result.restored ? undefined : op.pluginBatch?.items,
-      })
+      await startup.completeOnline(op, client, version, progress)
+      this.set(settledBatch(op))
     } catch (error) {
       let issues = error
       let repair =

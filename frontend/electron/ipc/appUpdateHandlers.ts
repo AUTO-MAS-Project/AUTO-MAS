@@ -39,9 +39,9 @@ export async function reportPluginBatchRepair<T extends { success: boolean }>(
   retry: () => Promise<T>
 ) {
   const batch = pluginBatch
-  const operationId = batch?.startupRepairOperation()
+  const receipt = batch?.startupRepairOperation()
   const result = await retry()
-  if (result.success && operationId) batch?.startupRepairSettled(operationId)
+  if (result.success && receipt) batch?.startupRepairSettled(receipt)
   return result
 }
 

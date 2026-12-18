@@ -266,20 +266,28 @@ async def test_yanks_includes_requested_installs_and_filters_deleted_registry_en
         ),
         encoding="utf-8",
     )
-    calls = set()
+    calls = []
 
     def serve(request):
         package = request.url.path.split("/")[-2]
-        calls.add(package)
+        calls.append(package)
         version = "1.1" if package == "active" else "2.0"
+        yanked = ' data-yanked="fixture"' if package == "active" else ""
         return httpx.Response(
-            200, text=f'<a href="{package}-{version}-py3-none-any.whl">wheel</a>'
+            200,
+            text=f'<a href="{package}-{version}-py3-none-any.whl"{yanked}>wheel</a>',
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
-        result = await query_yanks(client, registry, {}, {("new", Version("2.0"))})
-    assert calls == {"active", "new"}
-    assert result["status"] == "ok"
+        result = await query_yanks(
+            client,
+            registry,
+            {},
+            {("ACTIVE", Version("1.1")), ("new", Version("2.0"))},
+        )
+    assert sorted(calls) == ["active", "new"]
+    assert result["status"] == "yanked"
+    assert result["excludedVersions"] == {"active": ["1.1"]}
 
 
 @pytest.mark.asyncio

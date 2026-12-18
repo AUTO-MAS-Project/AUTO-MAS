@@ -143,14 +143,15 @@ export async function queryStartupRelease(
   op: StartupOperation,
   signal: AbortSignal,
   catalogTarget?: Parameters<typeof readReleaseMetadata>[2]['catalogTarget'],
-  requestedInstalls?: Pins
+  requestedInstalls?: Pins,
+  pinsOnly = !!requestedInstalls?.length
 ) {
   const evidence = op.failureEvidence
   const release: ReleaseMetadata = { excludedVersions: evidence.excludedVersions }
   const error = await readReleaseMetadata(
     source,
     release,
-    { catalogTarget, requestedInstalls, checkYanks: true, pinsOnly: !!requestedInstalls?.length },
+    { catalogTarget, requestedInstalls, checkYanks: true, pinsOnly },
     signal
   )
   evidence.t02YanksStatus = release.yanksStatus ?? 'incomplete'
@@ -185,6 +186,16 @@ export async function queryStartupRelease(
     )
   }
   return release
+}
+
+/** T15 的三个检查点使用同一现役注册表，T02 可在一次 yanks 调用取注册表和锁定版本的并集。 */
+export function queryOnlineBatchYanks(
+  source: Source,
+  op: StartupOperation,
+  signal: AbortSignal,
+  pins: Pins = []
+) {
+  return queryStartupRelease(source, op, signal, undefined, pins, false)
 }
 
 function wheelVersions(wheels: unknown) {
@@ -844,8 +855,7 @@ export async function planCandidate(
         (await sha256(join(appRoot, op.lock!.path))) !== op.lock!.sha256
       )
         throw wrongBaseline()
-      await queryStartupRelease(source, op, signal)
-      if (pins.length) await queryStartupRelease(source, op, signal, undefined, pins)
+      await queryOnlineBatchYanks(source, op, signal, pins)
       if (digest(op.failureEvidence.excludedVersions) !== baseline.revocationSnapshotDigest)
         throw wrongBaseline()
     })

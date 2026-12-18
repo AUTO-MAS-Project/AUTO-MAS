@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { activeManifest } from './operationHandoffService'
 import { StartupHandoff } from './startupHandoff'
 import { planCandidate } from './startupCandidate'
+import { PluginBatchService } from './pluginBatchService'
 import {
   digest,
   newOperation,
@@ -357,7 +358,13 @@ it('T15 同锁重验不比较市场文案，但仍比较版本、SDK、配置影
       },
     ],
   })
+  boundary.query.mockClear()
   await expect(revalidate()).resolves.toBeUndefined()
+  expect(boundary.query).toHaveBeenCalledOnce()
+  expect(boundary.query.mock.calls[0][2]).toMatchObject({
+    pinsOnly: false,
+    requestedInstalls: [{ packageName: 'auto-mas-test', version: '2.0' }],
+  })
   customize = input => ({ ...input, baselineSdkVersion: '6.0' })
   await expect(revalidate()).rejects.toMatchObject({ code: 'BASELINE_CHANGED' })
   customize = input => ({ ...input, installedPackages: { 'auto-mas-test': '1.9' } })
@@ -1414,6 +1421,83 @@ it('交接输入仅缺少暂存目录时保留同锁候选，不再准备或确�
   expect(actions).not.toContain('prepare')
   expect(boundary.confirm).not.toHaveBeenCalled()
 })
+it.each(['before-backup', 'replan', 'marked-before-checkpoint'] as const)(
+  'T15 中断转修复后首轮校验失败，下一次就绪仍可找回原号原选择 (%s)',
+  async kind => {
+    const op = await pendingOnline()
+    const selection = {
+      installs: [
+        { uid: 'market', pluginName: 'test', packageName: 'auto-mas-test', version: '2.0' },
+      ],
+      uninstalls: [],
+    }
+    op.pluginBatch = { selection, targets: [] }
+    op.stage = 'backing_up'
+    op.status = 'needs_repair'
+    if (kind !== 'before-backup') {
+      op.backup = { executor: 'python_online' }
+      op.failureEvidence.code = 'VERSION_REVOKED'
+    }
+    if (kind === 'marked-before-checkpoint')
+      writeJson(config, {
+        initializedVersion: version,
+        lastOnlinePluginBatch: { operationId: op.operationId, repreview: true },
+      })
+    writeJson(file, op)
+    const history = join(root, 'runtime-state/operations/history', op.operationId + '.json')
+    const launch = {
+      mode: 'managed',
+      appRoot: root,
+      dataRoot: root,
+      runtimePath: 'runtime.exe',
+    } as const
+    const reopen = () =>
+      new PluginBatchService(
+        () => launch,
+        () => backend as never,
+        () => version,
+        vi.fn()
+      )
+    boundary.query.mockResolvedValueOnce({ code: 'YANK_QUERY_INCOMPLETE', message: '暂未查明' })
+    expect(await service.run(version, version, vi.fn())).toMatchObject({ success: false })
+    expect(readJson(config)).toMatchObject({
+      lastOnlinePluginBatch: { operationId: op.operationId, repreview: true },
+    })
+    const original = kind !== 'replan' ? readJson(history) : undefined
+    if (kind !== 'replan') {
+      expect(original).toMatchObject({ operationId: op.operationId, pluginBatch: { selection } })
+      expect(active().operationId).not.toBe(op.operationId)
+    } else
+      expect(active()).toMatchObject({
+        operationId: op.operationId,
+        kind: 'existing_install_repair',
+      })
+    expect(reopen().status()).toEqual({ phase: 'idle' })
+    expect(actions).not.toContain('swap')
+    expect(backend.startForHandoff).not.toHaveBeenCalled()
+
+    const retry = active()
+    retry.processHandoff.owner.pid = 2147483647
+    writeJson(file, retry)
+    const read = boundary.input.getMockImplementation()!
+    boundary.input.mockImplementation(async (source, request) => {
+      expect(request.operationKind).toBe('existing_install_repair')
+      return read(source, request)
+    })
+    expect(
+      (await new StartupHandoff(launch, backend, boundary.confirm).run(version, version, vi.fn()))
+        .success
+    ).toBe(true)
+    backend.getStatus.mockReturnValue({ isRunning: true })
+    expect(reopen().status()).toMatchObject({
+      phase: 'failed',
+      operationId: op.operationId,
+      selection,
+    })
+    if (original) expect(readJson(history)).toEqual(original)
+  }
+)
+
 async function pendingOnline() {
   const op = await pendingUpgrade()
   current = { version, commit }

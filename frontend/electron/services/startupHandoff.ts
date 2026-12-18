@@ -546,21 +546,19 @@ export class StartupHandoff {
       )
         throw new Error('修复记录已变化，请重新打开应用')
       signal.throwIfAborted()
-      let repreview: string | undefined
-      const success = async (): Promise<InitializationResult> => {
-        if (repreview) {
-          const latest = readJson<StartupConfig>(configFile) ?? {}
-          latest.lastOnlinePluginBatch = { operationId: repreview, repreview: true }
-          writeJson(configFile, latest)
-        }
-        return {
-          success: true,
-          completedStages: ['backend'],
-          ...((await consumeInstallFailure(appRoot, version, active?.operationId))
-            ? { installCheckFailed: true }
-            : {}),
-        }
+      const rememberRepreview = (op: StartupOperation) => {
+        if (!op.pluginBatch) return
+        const latest = readJson<StartupConfig>(configFile) ?? {}
+        latest.lastOnlinePluginBatch = { operationId: op.operationId, repreview: true }
+        writeJson(configFile, latest)
       }
+      const success = async (): Promise<InitializationResult> => ({
+        success: true,
+        completedStages: ['backend'],
+        ...((await consumeInstallFailure(appRoot, version, active?.operationId))
+          ? { installCheckFailed: true }
+          : {}),
+      })
       const stop = () => void client.stop().catch(() => {})
       signal.addEventListener('abort', stop, { once: true })
       try {
@@ -650,11 +648,14 @@ export class StartupHandoff {
           (!op.lock ||
             !op.userDecisions.confirmedAt ||
             !op.processHandoff.oldBackend ||
-            (op.pluginBatch && op.backup.executor !== 'python_online'))
+            (op.pluginBatch &&
+              (op.backup.executor !== 'python_online' ||
+                (saved.lastOnlinePluginBatch?.repreview &&
+                  saved.lastOnlinePluginBatch.operationId === op.operationId))))
         ) {
           if (op.processHandoff.oldBackend)
             await new OperationHandoff(client, dataRoot, op.operationId).verifyTakeover()
-          if (op.pluginBatch) repreview = op.operationId
+          rememberRepreview(op)
           archive(appRoot, op)
           op = undefined
         }
@@ -686,14 +687,14 @@ export class StartupHandoff {
             const prior = op.userDecisions.confirmedUninstalls
             const selected = retry ? [...new Set(retry.uninstalls)] : prior
             // 在线交接的原生锁只能重放原批次。调整卸载项后必须按现役环境重新求解并确认。
-            if (
+            const needsReplan =
               op.kind === 'online_plugin_batch' &&
               (selected.length !== prior.length ||
                 selected.some(name => !prior.includes(name)) ||
                 op.failureEvidence.code === 'VERSION_REVOKED')
-            ) {
+            if (needsReplan) {
               await handoff().verifyTakeover()
-              if (op.pluginBatch) repreview = op.operationId
+              rememberRepreview(op)
               op.kind = 'existing_install_repair'
               op.candidate = null
               op.lock = null
@@ -701,6 +702,7 @@ export class StartupHandoff {
               delete op.userDecisions.confirmedPlan
             }
             op.userDecisions.confirmedUninstalls = selected
+            if (needsReplan) checkpoint(appRoot, op, 'preparing')
           }
           if (retry?.restoreBackupId) {
             const selected = op.failureEvidence.backup
