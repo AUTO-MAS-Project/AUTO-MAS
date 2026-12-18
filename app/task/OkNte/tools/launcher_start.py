@@ -73,6 +73,11 @@ logger = get_logger("OK-NTE 启动器启动")
 
 # 游戏客户端与启动器进程名（对齐 ok-nte 上游 src/__init__.py）
 _GAME_PROCESS = "HTGame.exe"
+LAUNCHER_PROFILES = (
+    ("NTELauncher.exe", "NTELauncher", "NTEGame.exe"),
+    ("NTEGlobalLauncher.exe", "NTEGlobal", "NTEGlobalGame.exe"),
+    ("NTETWLauncher.exe", "NTETW", "NTETWGame.exe"),
+)
 LAUNCHER_EXES = ("NTEGame.exe", "NTEGlobalGame.exe", "NTETWGame.exe")
 
 # 静默启动（Game.LaunchMode == "Autoplay"）用的启动器参数：带 /autoplay 时启动器
@@ -185,13 +190,20 @@ def _find_game_hwnd() -> int | None:
     return _find_process_hwnd(_GAME_PROCESS)
 
 
+def is_launcher_shell(path: Path) -> bool:
+    return any(
+        path.name.casefold() == shell.casefold() for shell, _, _ in LAUNCHER_PROFILES
+    )
+
+
 def launcher_process_paths(launcher_path: Path) -> tuple[Path, ...]:
     """返回所选安装内可能承载启动器窗口的程序路径。"""
-    if launcher_path.name.casefold() == "ntegloballauncher.exe":
-        window_dir = launcher_path.parent
-        if window_dir.name.casefold() != "nteglobal":
-            window_dir = window_dir / "NTEGlobal"
-        return (launcher_path, window_dir / "NTEGlobalGame.exe")
+    for shell, subdir, window in LAUNCHER_PROFILES:
+        if launcher_path.name.casefold() == shell.casefold():
+            window_dir = launcher_path.parent
+            if window_dir.name.casefold() != subdir.casefold():
+                window_dir /= subdir
+            return (launcher_path, window_dir / window)
     if launcher_path.name.casefold() in {name.casefold() for name in LAUNCHER_EXES}:
         return (
             launcher_path,
