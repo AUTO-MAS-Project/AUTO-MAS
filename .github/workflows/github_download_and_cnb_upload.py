@@ -65,6 +65,7 @@ import requests
 
 # 导入 CNBReleaseUploader
 from cnb_release import CNBReleaseUploader
+from release_assets import release_assets
 from tqdm import tqdm
 
 DEFAULT_OWNER = "AUTO-MAS-Project"
@@ -72,18 +73,7 @@ DEFAULT_REPO = "AUTO-MAS"
 DEFAULT_WORKFLOW_FILE = "build-app.yml"
 DEFAULT_PROJECT_PATH = "AUTO-MAS-Project/AUTO-MAS"
 DEFAULT_ARTIFACT_NAMES = ["build-artifacts"]
-DEFAULT_ASSET_GLOB = "AUTO-MAS-*-x64.zip"
 DEFAULT_TARGET_COMMITISH = "main"
-
-
-def release_assets(directory: Path):
-    """旧包保持不变；已核验安装包的同名发布清单与 ZIP 一起上传。"""
-    for archive in directory.rglob(DEFAULT_ASSET_GLOB):
-        if archive.is_file():
-            yield archive
-            manifest = archive.with_suffix(".zip.json")
-            if archive.name.startswith("AUTO-MAS-Setup-") and manifest.is_file():
-                yield manifest
 
 
 def sanitize_release_body(release_body: Optional[str]) -> Optional[str]:
