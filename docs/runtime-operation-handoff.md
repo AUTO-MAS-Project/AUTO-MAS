@@ -218,7 +218,10 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 - 应用运行时 `workspace check --remote` 发现同分支新提交，Electron 在交接锁下写入 `same_sdk_hot_update`。先以 `preparing` 落盘，再用 `workspace stage --operation-id --release-commit` 钉住该提交，经 `planCandidate` 核对 SDK、求解并准备候选。成功后停在 `handoff_pending` / `waiting_handoff`。
 - `processHandoff.oldBackend` 记录受监督的 Python 后端进程及其系统创建时间，不使用 Runtime 监督进程或就绪时刻；复用记录时刷新为当前进程。准备阶段不写 `exitReason`，准备后用户正常关机再开机仍执行开机自动任务。
 - 运行中不弹窗，候选照常准备。求解结果与现役相比有任何包变化（含宿主间接依赖）或卸载项时清除 `confirmedAt`，下次启动展示完整方案；确认后锁与输入未变即复核并复用此候选。
-- SDK 版本与现役不同返回不可重试的 `SDK_VERSION_MISMATCH`，标题栏引导整包升级，不再提供旧的后端更新入口。热更约定 Python 版本不变，由发布分支规则保证，不另行比较。运行中失败一律按 `completed` / `cancelled` 结案，由 `settle` 清理候选后归档；`skipped-commits.json` 中的提交不再准备。
+- SDK 版本与现役不同返回不可重试的 `SDK_VERSION_MISMATCH`，标题栏提示需要整包升级，重新检查时同时刷新整包版本。同一提交只缓存这一种拒绝；求解无解可能因用户调整插件或上游补包而解开，每次检查都重新求解。热更约定 Python 版本不变，由发布分支规则保证，不另行比较。
+- 求解无解或查询未完成时随拒绝结果带回结构化冲突报告，标题栏用共用冲突面板只读展示冲突插件、依赖者与缺包，并提供重新检查；卸载冲突插件在插件中心完成。
+- 受管模式的运行中后端更新只走同 SDK 热更，旧接口的「同分支有新提交」不再提供点击更新入口，避免绕过 alpha 禁热更与失败提交跳过。
+- 运行中失败一律按 `completed` / `cancelled` 结案，由 `settle` 清理候选后归档。先核对已就绪记录再查 `skipped-commits.json`，名单中的提交不再准备。
 - 已有就绪记录时不追远端新提交：Runtime 只能清理当前记录的候选，先作废可用候选再验证新提交可能两头落空。新提交在换入后的下一轮检查准备。
 - 下次启动时，只有本轮从 `preparing` / `handoff_pending` 接管、在换入前失败或用户拒绝方案、且未隔离旧环境（无 `previousParked` / `replacedRevoked`）的热更才放弃并按现役环境重新启动。放弃后清理未完成时保留 `completed` 记录并提示重试。换入、撤包隔离、旧后端退出或备份核验失败仍进入修复页。
 

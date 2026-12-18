@@ -2439,6 +2439,79 @@ it('跟随 dev 的 alpha 安装不准备同 SDK 热更', async () => {
   backend.close(0)
 })
 
+it('退出应用时中止进行中的热更准备，结果不再视为有效', async () => {
+  process.env[RUNTIME_MODE_ENV] = 'managed'
+  process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  const service = createService()
+  mockSpawn()
+  const startup = service.startBackend()
+  const backend = await passManagedPreparation()
+  backend.stdout.feed(helloLine + runningStateLine)
+  expect(await startup).toEqual({ success: true })
+  let preparations = 0
+  fetchMock.mockImplementation(async (url: URL) => {
+    if (url.pathname.endsWith('/quit/prepare')) {
+      preparations += 1
+      return Response.json({
+        prepared: false,
+        code: 'session_close_unverified',
+      })
+    }
+    throw new Error(`Unexpected endpoint: ${url.pathname}`)
+  })
+  const started = Promise.withResolvers<AbortSignal>()
+  hotUpdate.prepare.mockReset()
+  hotUpdate.prepare.mockImplementation(
+    (_config: unknown, _client: unknown, input: { signal: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        started.resolve(input.signal)
+        input.signal.addEventListener('abort', () => reject(input.signal.reason), { once: true })
+      })
+  )
+  const pending = service.checkRuntimeBackendUpdate()
+  const check = await waitForSpawn(3)
+  check.stdout.feed(
+    line({
+      ...base,
+      type: 'hello',
+      sequence: 1,
+      runtimeVersion: 'dev',
+      command: 'workspace check',
+      capabilities: [],
+    }) +
+      line({
+        ...base,
+        type: 'result',
+        sequence: 2,
+        success: true,
+        code: 'OK',
+        stage: 'workspace.check',
+        status: 'succeeded',
+        message: '完成',
+        retryable: false,
+        remediation: [],
+        details: {
+          healthy: true,
+          version: 'v5.5.0-beta.3',
+          commit: 'a'.repeat(40),
+          remoteCommit: 'b'.repeat(40),
+          updateAvailable: true,
+        },
+      })
+  )
+  check.close(0)
+  const signal = await started.promise
+  const exiting = service.stopBackendForApplicationExit('normal')
+  // 先中止热更准备，再询问后端能否退出。
+  expect(signal.aborted).toBe(true)
+  expect(await pending).toEqual({ updateAvailable: false })
+  await expect(exiting).resolves.toMatchObject({ success: false })
+  expect(preparations).toBe(1)
+  expect(backend.stdin.chunks).toHaveLength(0)
+  backend.stdout.feed(stoppedResultLine)
+  backend.close(0)
+})
+
 it('已准备好后仍查远端：沿用提交说明，远端前进时保留已备好的提交', async () => {
   process.env[RUNTIME_MODE_ENV] = 'managed'
   process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
@@ -2563,6 +2636,23 @@ it.each([
       precheckError: '此后端更新改变了插件 SDK，无法热更，请下载完整安装包升级',
     },
   },
+  {
+    name: 'unsolvable',
+    hot: {
+      status: 'rejected',
+      code: 'DEPENDENCY_UNSOLVABLE',
+      retryable: false,
+      message: '插件依赖冲突',
+      requiresFullUpgrade: false,
+      conflictReport: { outcome: 'unsolvable', conflicts: [{ packageName: 'dep' }] },
+    },
+    expected: {
+      updateAvailable: true,
+      staged: false,
+      precheckError: '插件依赖冲突',
+      conflictReport: { outcome: 'unsolvable', conflicts: [{ packageName: 'dep' }] },
+    },
+  },
 ])('$name：远端提交交给同 SDK 热更准备，结果映射到标题栏提示', async ({ hot, expected }) => {
   process.env[RUNTIME_MODE_ENV] = 'managed'
   process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
@@ -2574,7 +2664,7 @@ it.each([
   expect(await startup).toEqual({ success: true })
   const commit = 'b'.repeat(40)
   hotUpdate.prepare.mockReset()
-  hotUpdate.prepare.mockResolvedValueOnce(hot)
+  hotUpdate.prepare.mockResolvedValue(hot)
   const checkReply =
     line({
       ...base,
@@ -2622,13 +2712,13 @@ it.each([
   // 准备热更不重启或停止正在运行的后端，除检查外不再拉起 Runtime。
   expect(spawnMock).toHaveBeenCalledTimes(4)
   if (hot.status === 'rejected') {
-    // SDK 变化不可重试：同一提交下一轮检查直接复用结论，不再下载。
     const again = service.checkRuntimeBackendUpdate()
     const recheck = await waitForSpawn(4)
     recheck.stdout.feed(checkReply)
     recheck.close(0)
     expect(await again).toMatchObject({ ...expected, remoteCommit: commit })
-    expect(hotUpdate.prepare).toHaveBeenCalledTimes(1)
+    // 同一提交的 SDK 不会再变，直接复用结论；求解无解可能因调整插件或补包而解开，必须重新求解。
+    expect(hotUpdate.prepare).toHaveBeenCalledTimes(hot.requiresFullUpgrade ? 1 : 2)
   }
   expect(service.getStatus().isRunning).toBe(true)
   backend.stdout.feed(stoppedResultLine)

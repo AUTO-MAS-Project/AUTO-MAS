@@ -1487,6 +1487,59 @@ describe('运行中准备同 SDK 热更（T14）', () => {
     expect(actions).not.toContain('boot')
   })
 
+  it('远端落到已跳过的提交时，已备好的热更仍报就绪', async () => {
+    installed()
+    wheels = [{ package: 'auto-mas-test', version: '1.0' }]
+    sources()
+    const first = (await prepare()) as { operationId: string }
+    const failed = 'd'.repeat(40)
+    writeJson(skippedFile(), [failed])
+    expect(await prepare(failed)).toMatchObject({
+      status: 'ready',
+      operationId: first.operationId,
+      remoteCommit: commit,
+    })
+    expect(active().operationId).toBe(first.operationId)
+  })
+
+  it('求解无解时带回冲突插件与依赖者明细，现役不受影响', async () => {
+    installed()
+    sources()
+    const conflicts = [
+      {
+        packageName: 'dep',
+        requirements: ['dep==1', 'dep==2'],
+        dependents: [{ pluginName: 'test', requirement: 'dep==2', path: ['auto-mas-test'] }],
+      },
+    ]
+    const base = boundary.create.getMockImplementation()!
+    boundary.create.mockImplementationOnce(options => ({
+      ...base(options),
+      solveCandidate: async ({ operationId: id }: { operationId: string }) => ({
+        ...result(id, { code: 'DEPENDENCY_UNSOLVABLE', retryable: false }),
+        success: false,
+        exitCode: 1,
+        conflictReport: {
+          operationId: id,
+          code: 'DEPENDENCY_UNSOLVABLE',
+          stage: 'candidate.solve',
+          retryable: false,
+          outcome: 'unsolvable',
+          message: '插件依赖冲突',
+          conflicts,
+        },
+      }),
+    }))
+    expect(await prepare()).toMatchObject({
+      status: 'rejected',
+      code: 'DEPENDENCY_UNSOLVABLE',
+      requiresFullUpgrade: false,
+      conflictReport: { outcome: 'unsolvable', conflicts },
+    })
+    expect(existsSync(file)).toBe(false)
+    expect(actions).not.toContain('swap')
+  })
+
   it('已有其他未完成操作时不改动现场', async () => {
     installed()
     const op = newOperation(version, version, undefined, false, {})

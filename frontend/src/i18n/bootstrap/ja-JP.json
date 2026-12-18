@@ -73,9 +73,7 @@
     "languageSaveFailed": "言語設定の保存に失敗しました。元の言語に戻しました。"
   },
   "comp": {
-    "backendAboutUpdateWhich": "バックエンドを更新します。更新にはバックエンドの再起動が必要で、実行中のタスクは中断されます。続行しますか？",
     "backendStarting": "バックエンドを起動しています",
-    "backendUpdateAvailableClick": "バックエンドの更新があります。クリックして更新してください",
     "backendUpdateCancelAction": "更新をキャンセル",
     "backendUpdateCancelled": "更新をキャンセルしました。バックエンドは元のままです",
     "backendUpdateContactSupport": "この問題は再試行では解決できません。上記のログファイルを添えて報告してください",

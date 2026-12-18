@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { getLogger } from './logger'
 import { activeManifest, OperationFailure, OperationHandoff } from './operationHandoffService'
 import type { RuntimeClient, RuntimeLaunchConfig } from './runtime'
+import type { PluginConflictReport } from './runtime/pluginConflictReport'
 import { checked, planCandidate, runSourceCommand } from './startupCandidate'
 import {
   archive,
@@ -42,6 +43,8 @@ export type OnlineHotUpdateResult =
       message: string
       /** 插件 SDK 变化，只能通过完整安装包升级。 */
       requiresFullUpgrade: boolean
+      /** 求解无解或查询未完成时的结构化冲突明细，供共用冲突面板展示。 */
+      conflictReport?: PluginConflictReport
     }
 
 export interface OnlineHotUpdateRequest {
@@ -108,15 +111,32 @@ async function abandon(
   }
 }
 
-function rejected(error: unknown): OnlineHotUpdateResult {
+function rejected(error: unknown, op?: StartupOperation): OnlineHotUpdateResult {
   const failure = error instanceof OperationFailure ? error : undefined
   const code = failure?.code ?? 'HOT_UPDATE_PREPARE_FAILED'
+  const message = error instanceof Error ? error.message : String(error)
+  const evidence = op?.failureEvidence
+  const outcome = evidence?.outcome
   return {
     status: 'rejected',
     code,
     retryable: failure?.retryable ?? true,
-    message: error instanceof Error ? error.message : String(error),
+    message,
     requiresFullUpgrade: code === 'SDK_VERSION_MISMATCH',
+    // 记录归档前取出冲突插件、依赖者与缺包明细，否则界面只剩一句摘要。
+    conflictReport:
+      op && failure && (outcome === 'unsolvable' || outcome === 'query_incomplete')
+        ? {
+            operationId: op.operationId,
+            code,
+            stage: failure.failedStage,
+            retryable: failure.retryable,
+            outcome,
+            message,
+            conflicts: outcome === 'query_incomplete' ? [] : (evidence?.conflicts ?? []),
+            confirmedUninstalls: op.userDecisions.confirmedUninstalls,
+          }
+        : undefined,
   }
 }
 
@@ -141,7 +161,6 @@ export async function prepareOnlineHotUpdate(
         'Runtime 未返回有效的更新提交'
       )
     )
-  if (readSkippedCommits(appRoot).includes(remoteCommit)) return { status: 'skipped' }
   const { oldBackend } = request
   if (
     !Number.isSafeInteger(oldBackend.pid) ||
@@ -185,6 +204,8 @@ export async function prepareOnlineHotUpdate(
       }
       return ready(existing)
     }
+    // 先核对已就绪的记录再查跳过名单：远端落到失败提交时，已备好的候选仍会在下次启动换入。
+    if (readSkippedCommits(appRoot).includes(remoteCommit)) return { status: 'skipped' }
 
     const op = newOperation(
       version,
@@ -263,7 +284,7 @@ export async function prepareOnlineHotUpdate(
       // 应用退出或丢失交接锁时保留记录，由下次启动接管继续或清理。
       if (signal.aborted) throw error
       await abandon(config, client, op, error)
-      return rejected(error)
+      return rejected(error, op)
     }
   } finally {
     await unlock()

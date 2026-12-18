@@ -2,6 +2,7 @@ import { beginMainFeature } from './featureAnalytics'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { prepareOnlineHotUpdate, type OnlineHotUpdateResult } from './onlineHotUpdate'
 import { processStart } from './updateStaging'
+import type { PluginConflictReport } from './runtime/pluginConflictReport'
 import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './scheduledWakeup'
 /**
  * 后端服务管理
@@ -162,6 +163,8 @@ interface RuntimeBackendUpdateCheck {
   requiresFullUpgrade?: boolean
   /** 候选已备好；包版本有变化，下次启动换入前需用户确认方案。 */
   confirmAtStartup?: boolean
+  /** 热更求解无解或查询未完成时的结构化冲突明细。 */
+  conflictReport?: PluginConflictReport
   staged?: boolean
   currentCommit?: string
   remoteCommit?: string
@@ -1811,8 +1814,12 @@ export class BackendService {
     if (this.runtimeStopping || this.startFlight) return Promise.resolve({ updateAvailable: false })
     // 已准备好也继续查远端，以刷新旧后端身份；已备好的提交保留到下次启动换入，不重复下载。
     if (this.runtimeUpdateFlight) return this.runtimeUpdateFlight
+    // 有任务运行时暂不检查；带上原因，避免前端把已备好的更新当作已作废。
     if ([...this.runtimeClients].some(client => client.hasActiveSessions))
-      return Promise.resolve({ updateAvailable: false })
+      return Promise.resolve({
+        updateAvailable: false,
+        error: 'Runtime 正在执行任务，稍后再检查后端更新',
+      })
     const cancellation = new AbortController()
     this.runtimeUpdateAbort = cancellation
     const operation = this.prepareRuntimeBackendUpdate(cancellation.signal)
@@ -1870,7 +1877,8 @@ export class BackendService {
         // alpha 跟随 dev，SDK 契约变化频繁且合入到版本回写之间存在同号窗口，不做同 SDK 热更。
         if (details.branch === 'dev')
           return { updateAvailable: false, staged: false, currentCommit, remoteCommit }
-        // 不可重试的拒绝（如 SDK 变化）按提交记住，避免每轮检查重新下载同一提交。
+        // 同一提交的 SDK 不会再变，只记住这一种拒绝，避免每轮检查重新下载。
+        // 求解无解可能因用户调整插件或上游补包而解开，每次检查都重新求解。
         const rejected = this.runtimeUpdateRejected
         if (rejected?.remoteCommit === remoteCommit) return rejected
         // 下次启动由 Runtime 核对旧后端已退出：记录受监督的 Python 进程及其系统创建时间。
@@ -1944,9 +1952,10 @@ export class BackendService {
           remoteCommit,
           precheckError: reason,
           requiresFullUpgrade: hot.requiresFullUpgrade || undefined,
+          conflictReport: hot.conflictReport,
           error: reason,
         }
-        if (!hot.retryable) this.runtimeUpdateRejected = failure
+        if (hot.requiresFullUpgrade) this.runtimeUpdateRejected = failure
         return failure
       }
       return {

@@ -9,6 +9,7 @@ import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { translate as t } from '@/i18n'
 import type { AppUpdateCheck } from '../../electron/services/appUpdateTypes'
+import type { PluginConflictReport } from '../../electron/services/runtime/pluginConflictReport'
 import { Service, type VersionOut } from '@/api'
 import { readUpdatePauseState, requestUpdateCheck } from './useUpdateChecker'
 const logger = window.electronAPI.getLogger('版本服务')
@@ -24,6 +25,7 @@ export const runtimeBackendUpdateConfirmAtStartup = ref(false)
 export const runtimeBackendUpdateBlocked = ref<{
   reason: string
   requiresFullUpgrade: boolean
+  conflictReport?: PluginConflictReport
 } | null>(null)
 
 const TITLEBAR_POLL_MS = 10 * 60 * 1000 // 10 分钟
@@ -93,6 +95,7 @@ export const checkRuntimeBackendUpdate = async () => {
       runtimeBackendUpdateBlocked.value = {
         reason: result.precheckError,
         requiresFullUpgrade: result.requiresFullUpgrade === true,
+        conflictReport: result.conflictReport,
       }
     } else if (result && !result.error) {
       clearRuntimeBackendUpdate()
@@ -104,6 +107,14 @@ export const checkRuntimeBackendUpdate = async () => {
     )
     return null
   }
+}
+
+/**
+ * 热更被拒绝后的手动重检。SDK 变化只能整包升级，同时刷新整包版本，拿到新版即可引导升级。
+ */
+export const recheckBlockedBackendUpdate = async () => {
+  const fullUpgrade = runtimeBackendUpdateBlocked.value?.requiresFullUpgrade === true
+  await Promise.allSettled([...(fullUpgrade ? [getAppVersion()] : []), checkRuntimeBackendUpdate()])
 }
 
 /**

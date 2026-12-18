@@ -73,9 +73,7 @@
     "languageSaveFailed": "Die Spracheinstellung konnte nicht gespeichert werden; auf die vorherige zurückgeführt."
   },
   "comp": {
-    "backendAboutUpdateWhich": "Das Backend ist dabei zu aktualisieren, welches es neu startet und unterbricht was auch immer läuft. Weiter?",
     "backendStarting": "Start des Backends",
-    "backendUpdateAvailableClick": "Ein Backend-Update steht zur Verfügung — Klicken Sie zum Aktualisieren",
     "backendUpdateCancelAction": "Das Update abbrechen",
     "backendUpdateCancelled": "Das Update wurde abgebrochen; das Backend ist unverändert",
     "backendUpdateContactSupport": "Retrying wird dies nicht beheben; bitte melden Sie das Problem zusammen mit der Protokolldatei oben",

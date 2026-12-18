@@ -579,6 +579,8 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     requiresFullUpgrade?: boolean
     /** 候选已备好，但包版本有变化，下次启动换入前需确认方案。 */
     confirmAtStartup?: boolean
+    /** 热更求解无解或查询未完成时的结构化冲突明细。 */
+    conflictReport?: import('../../electron/services/runtime/pluginConflictReport').PluginConflictReport
     staged?: boolean
     currentCommit?: string
     remoteCommit?: string

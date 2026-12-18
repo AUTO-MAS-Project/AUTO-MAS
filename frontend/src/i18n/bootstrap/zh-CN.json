@@ -73,9 +73,7 @@
     "languageSaveFailed": "语言设置保存失败，已恢复原语言"
   },
   "comp": {
-    "backendAboutUpdateWhich": "即将更新后端，这需要重启后端程序，你当前正在运行的任务将会被中断。确认继续？",
     "backendStarting": "正在启动后端",
-    "backendUpdateAvailableClick": "检测到后端更新，点击以更新后端",
     "backendUpdateCancelAction": "取消更新",
     "backendUpdateCancelled": "更新已取消，后端保持原版本",
     "backendUpdateContactSupport": "此问题无法通过重试解决，请携带上述日志文件反馈",

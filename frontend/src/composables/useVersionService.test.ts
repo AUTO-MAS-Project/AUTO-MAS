@@ -62,3 +62,41 @@ it('预检失败显示原因，同一失败不重复提醒；拒绝即作废就�
   await flow.checkRuntimeBackendUpdate()
   expect(flow.runtimeBackendUpdateBlocked.value).not.toBeNull()
 })
+
+it('被拒后重新检查：SDK 变化同时刷新整包版本，求解冲突只重查热更并保留明细', async () => {
+  const { i18n } = await import('@/i18n')
+  i18n.global.mergeLocaleMessage('zh-CN', zhCN)
+  i18n.global.locale.value = 'zh-CN'
+  const checker = await import('./useUpdateChecker')
+  const flow = await import('./useVersionService')
+  const conflictReport = { outcome: 'unsolvable', conflicts: [{ packageName: 'dep' }] }
+  check.mockResolvedValue({
+    updateAvailable: true,
+    staged: false,
+    precheckError: '插件依赖冲突',
+    conflictReport,
+    error: '插件依赖冲突',
+  })
+  await flow.checkRuntimeBackendUpdate()
+  expect(flow.runtimeBackendUpdateBlocked.value).toEqual({
+    reason: '插件依赖冲突',
+    requiresFullUpgrade: false,
+    conflictReport,
+  })
+  await flow.recheckBlockedBackendUpdate()
+  expect(check).toHaveBeenCalledTimes(2)
+  expect(checker.requestUpdateCheck).not.toHaveBeenCalled()
+
+  check.mockResolvedValue({
+    updateAvailable: true,
+    staged: false,
+    requiresFullUpgrade: true,
+    precheckError: '此后端更新改变了插件 SDK',
+    error: '此后端更新改变了插件 SDK',
+  })
+  await flow.checkRuntimeBackendUpdate()
+  vi.mocked(checker.requestUpdateCheck).mockResolvedValue({ if_need_update: true } as never)
+  await flow.recheckBlockedBackendUpdate()
+  expect(checker.requestUpdateCheck).toHaveBeenCalledOnce()
+  expect(flow.updateInfo.value).toMatchObject({ if_need_update: true })
+})

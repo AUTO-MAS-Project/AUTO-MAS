@@ -73,9 +73,7 @@
     "languageSaveFailed": "Failed to save the language setting; reverted to the previous one."
   },
   "comp": {
-    "backendAboutUpdateWhich": "The backend is about to update, which restarts it and interrupts whatever is running. Continue?",
     "backendStarting": "Starting the backend",
-    "backendUpdateAvailableClick": "A backend update is available — click to update",
     "backendUpdateCancelAction": "Cancel the update",
     "backendUpdateCancelled": "The update was cancelled; the backend is unchanged",
     "backendUpdateContactSupport": "Retrying will not fix this; please report the problem together with the log file above",

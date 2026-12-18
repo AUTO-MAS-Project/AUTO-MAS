@@ -73,9 +73,7 @@
     "languageSaveFailed": "Misslyckades med att spara språkinställningen; återgick till den tidigare."
   },
   "comp": {
-    "backendAboutUpdateWhich": "Backend är på väg att uppdatera, som startar om det och avbryter vad som helst som körs. Fortsätt?",
     "backendStarting": "Starta backend",
-    "backendUpdateAvailableClick": "En backend-uppdatering är tillgänglig - klicka för att uppdatera",
     "backendUpdateCancelAction": "Annullera uppdateringen",
     "backendUpdateCancelled": "Uppdateringen avbröts; backenden är oförändrad",
     "backendUpdateContactSupport": "Retrying kommer inte att åtgärda detta; vänligen rapportera problemet tillsammans med loggfilen ovan",
