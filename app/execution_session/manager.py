@@ -95,7 +95,7 @@ class SessionLease:
 
 
 class ExecutionSessionManager:
-    def __init__(self, *, grace: float = 20) -> None:
+    def __init__(self, *, grace: float = 60) -> None:
         self._grace = grace
         self._sealed: set[ExecutionSessionTarget] = set()
         self._providers: dict[str, ExecutionSessionProvider] = {}

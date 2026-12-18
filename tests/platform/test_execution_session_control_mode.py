@@ -80,7 +80,7 @@ async def test_explicit_mas_schedules_forced_logoff_even_with_preview(adopted):
     provider.preview_command.assert_awaited_once_with("control_mode", controlMode="mas")
     assert manager._slots[CHILD].origin == ("adopted" if adopted else "manual_opened")
     timer = manager._slots[CHILD].idle
-    assert timer is not None and before + 20 <= timer.when() <= after + 20
+    assert timer is not None and before + 60 <= timer.when() <= after + 60
     await manager.settle_idle()
     assert manager._slots[CHILD].idle is timer
     provider.request_close.assert_not_awaited()
