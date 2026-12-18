@@ -1217,6 +1217,15 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
 @pytest.mark.asyncio
 async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monkeypatch):
     root, _ = _build_fixture_data_root(tmp_path)
+    # 受管启动从已核验的源码加载 Core，不需要一个合成发行包或 dist-info。
+    initialized_sdk = str(source_core_version(ROOT))
+    monkeypatch.setattr(Plugin, "_core_pep440", initialized_sdk)
+
+    def missing_distribution(name: str) -> str:
+        assert name == "auto-mas-core"
+        raise metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr("app.core.plugin.solver_input.version", missing_distribution)
     registry = PluginRegistryCollection.build([PluginRecord])
     catalog = ConfigCollection[PluginMeta].build([PluginMeta])
     await registry.activate()
@@ -1279,6 +1288,7 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
         reply = await client.post(path, json=payload)
         assert reply.status_code == 200, reply.text
         assert reply.json()["solverInput"]["operationId"] == op_id
+        assert reply.json()["baselineSdkVersion"] == initialized_sdk
         requirements = map(Requirement, reply.json()["solverInput"]["requirements"])
         requirement = next(
             r for r in requirements if r.name == "auto-mas-whimbox-adapter"
@@ -1286,6 +1296,12 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
         assert "1.5" in requirement.specifier
         assert "1.4" not in requirement.specifier
         assert "1.6" not in requirement.specifier
+
+        old_preview = await client.post(
+            path, json={**payload, "onlineBatchApply": False}
+        )
+        assert old_preview.status_code == 200
+        assert old_preview.json()["baselineSdkVersion"] is None
 
         invalid = await client.post(
             path, json={**payload, "requestedInstalls": [{**change, "version": "0.1"}]}

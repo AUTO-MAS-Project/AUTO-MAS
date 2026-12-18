@@ -17,6 +17,7 @@ from packaging.utils import canonicalize_name
 
 from app.config import UiVisibility
 from app.core import Config
+from app.core.plugin import Plugin
 from app.plugin.runtime.solver_input import (
     CatalogDisplayRecord,
     InstalledPluginRecord,
@@ -94,10 +95,13 @@ async def build_online_solver_input(request: SolverInputRequest) -> dict[str, An
                     "UNINSTALL_CONFIG_IN_USE",
                     f"{plugin['displayName']} 仍被现有托管、计划或游戏使用，不能只移除插件包",
                 )
-    try:
-        result["baselineSdkVersion"] = version("auto-mas-core")
-    except PackageNotFoundError:
-        result["baselineSdkVersion"] = None
+    if request.onlineBatchApply:
+        result["baselineSdkVersion"] = Plugin.core_sdk_version
+    else:
+        try:
+            result["baselineSdkVersion"] = version("auto-mas-core")
+        except PackageNotFoundError:
+            result["baselineSdkVersion"] = None
     return result
 
 
