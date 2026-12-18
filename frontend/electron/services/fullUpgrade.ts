@@ -271,12 +271,14 @@ export class FullUpgrade {
             throw new Error('后端正在变更，请稍后重试')
           instanceId = snapshot.instanceId
           const counts = [snapshot.creatingCount, snapshot.runningCount, snapshot.finishingCount]
+          const taskCount = counts.every(n => Number.isSafeInteger(n) && n >= 0)
+            ? counts.reduce((a, b) => a + b, 0)
+            : null
           op.userDecisions.inFlightTaskPolicy = await actions.confirm(
             {
               ...plan,
-              taskCount: counts.every(n => Number.isSafeInteger(n) && n >= 0)
-                ? counts.reduce((a, b) => a + b, 0)
-                : null,
+              taskCount,
+              hasBackgroundWork: taskCount === 0 && !snapshot.isDrained,
             },
             signal
           )

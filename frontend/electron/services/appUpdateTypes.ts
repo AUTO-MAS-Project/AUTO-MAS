@@ -24,7 +24,7 @@ export interface AppUpdateSettings {
   }
 }
 export type UpgradePolicy = 'wait' | 'stop'
-export type UpgradePlan = StartupPlan & { taskCount: number | null }
+export type UpgradePlan = StartupPlan & { taskCount: number | null; hasBackgroundWork?: boolean }
 
 export interface AppUpdateSnapshot {
   status:
@@ -39,6 +39,7 @@ export interface AppUpdateSnapshot {
     | 'installing'
   plan?: UpgradePlan
   restartRequired?: boolean
+  preflightFailed?: boolean
   version: string | null
   source: string | null
   downloaded_size: number

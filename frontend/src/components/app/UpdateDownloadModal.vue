@@ -4,7 +4,9 @@
     :title="
       upgradePlan
         ? t('bootstrap.comp.upgradeConfirmation')
-        : t('core.comp.downloadUpdateVersion', { version: latestVersion })
+        : preflightFailed
+          ? t('bootstrap.comp.upgradePreflightFailed')
+          : t('core.comp.downloadUpdateVersion', { version: latestVersion })
     "
     footer="none"
     :mask-closable="false"
@@ -23,10 +25,15 @@
         />
         <p>
           {{
-            t('bootstrap.comp.upgradeTasks', {
-              version: latestVersion,
-              count: upgradePlan.taskCount ?? '?',
-            })
+            t(
+              upgradePlan.hasBackgroundWork
+                ? 'bootstrap.comp.upgradeBackgroundWork'
+                : 'bootstrap.comp.upgradeTasks',
+              {
+                version: latestVersion,
+                count: upgradePlan.taskCount ?? '?',
+              }
+            )
           }}
         </p>
         <div class="failed-actions">
@@ -41,8 +48,16 @@
           </a-button>
         </div>
       </div>
-      <div v-if="status === 'preparing' || status === 'installing'" class="main-progress">
-        <div class="progress-title"><a-spin size="small" />{{ upgradeMessage }}</div>
+      <div
+        v-if="
+          status === 'requesting' ||
+          status === 'preparing' ||
+          status === 'cancellingPreparation' ||
+          status === 'installing'
+        "
+        class="main-progress"
+      >
+        <div class="progress-title"><a-spin size="small" />{{ downloadHint }}</div>
         <div v-if="status === 'preparing'" class="download-actions">
           <a-button danger @click="cancel">{{ t('bootstrap.comp.cancel') }}</a-button>
           <a-button type="primary" ghost @click="background">{{
@@ -159,13 +174,23 @@
         <a-result
           v-else
           status="error"
-          :title="t('core.comp.downloadFailed')"
+          :title="
+            t(
+              preflightFailed ? 'bootstrap.comp.upgradePreflightFailed' : 'core.comp.downloadFailed'
+            )
+          "
           :sub-title="failureReason"
         >
           <template #extra>
             <div class="failed-actions">
-              <a-button type="primary" @click="retry">{{ t('core.comp.retryDownload') }}</a-button>
-              <a-button v-if="showBuiltinRetry" @click="retryWithBuiltin">
+              <a-button type="primary" @click="retry">{{
+                t(
+                  preflightFailed
+                    ? 'bootstrap.pluginConflict.retryQuery'
+                    : 'core.comp.retryDownload'
+                )
+              }}</a-button>
+              <a-button v-if="!preflightFailed && showBuiltinRetry" @click="retryWithBuiltin">
                 {{ t('core.comp.retryWithBuiltin') }}
               </a-button>
               <a-button @click="reset">{{ t('core.comp.close') }}</a-button>
@@ -215,7 +240,8 @@ const { confirm } = useConfirm()
 
 const {
   status,
-  upgradeMessage,
+  downloadHint,
+  preflightFailed,
   restartRequired,
   upgradePlan,
   confirmUpgrade,

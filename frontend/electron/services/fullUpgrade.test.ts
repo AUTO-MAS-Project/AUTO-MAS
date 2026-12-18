@@ -407,8 +407,27 @@ it.each(['无清单', '无安装包', '无摘要', '摘要不符'])(
     expect(gate.active).toBe(false)
     expect(trace).toEqual([])
     expect(active()).toBeUndefined()
+    expect(status()).toMatchObject({
+      preflightFailed: true,
+      message: expect.stringMatching(/清单/),
+    })
+    expect(status().conflictPreview).toBeUndefined()
   }
 )
+it('首次宿主依赖未取得时保留预检原因，重试无需先创建操作', async () => {
+  const read = io.fetch.getMockImplementation()!
+  io.fetch.mockImplementation(async (url: string) =>
+    url.includes('/' + sourceCommit + '/') ? new Response('', { status: 503 }) : read(url)
+  )
+  await expect(start()).rejects.toThrow('未能取得目标版本的宿主依赖')
+  expect(status()).toMatchObject({ preflightFailed: true, conflictPreview: undefined })
+  expect(active()).toBeUndefined()
+  expect(gate.active).toBe(false)
+  io.fetch.mockImplementation(read)
+  const { done } = await preview()
+  await invoke('cancel')
+  await done
+})
 it('预览只读，拒绝、过期按钮和非法策略都不能封口', async () => {
   const { id, plan, done } = await preview()
   expect(plan).toMatchObject({
@@ -513,6 +532,74 @@ it('无解后拒绝过期批次和未列出的卸载项', async () => {
   await expect(invoke('recalculate', id, ['unknown'])).rejects.toThrow(/卸载项/)
   expect(gate.active).toBe(false)
   expect(solve).toHaveBeenCalledOnce()
+})
+it.each([true, false])('队列为零时用真实排空状态提示后台工作，isDrained=%s', async drained => {
+  const previous = [gate.creatingCount, gate.finishingCount]
+  try {
+    Object.assign(gate, {
+      creatingCount: 0,
+      runningCount: 0,
+      finishingCount: 0,
+      isDrained: drained,
+    })
+    const { plan, done } = await preview()
+    expect(plan).toMatchObject({ taskCount: 0, hasBackgroundWork: !drained })
+    await invoke('cancel')
+    await done
+  } finally {
+    ;[gate.creatingCount, gate.finishingCount] = previous
+  }
+})
+
+it('GitHub 换 CNB 的 IPC 不等排空，两次下载校验同一摘要，仍可按原资格取消', async () => {
+  const entered = Promise.withResolvers<void>()
+  const http = globalThis.fetch
+  const hashes: string[] = []
+  vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+    const body = JSON.parse(String(init.body))
+    if (url.pathname === '/api/setting/update') {
+      expect(body.data.Update.Source).toBe('CNB')
+      return Response.json({ code: 200 })
+    }
+    if (url.pathname === '/api/download/request') {
+      hashes.push(body.request.content_hash)
+      if (body.request.url.includes('github.com'))
+        return Response.json({ code: 200, accepted: true })
+    }
+    if (url.pathname === '/api/download/query' && body.url.includes('github.com')) {
+      entered.resolve()
+      return new Promise<Response>((_, reject) =>
+        init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true })
+      )
+    }
+    return http(url, init)
+  })
+  const done = invoke('start', version, {
+    currentVersion: origin,
+    settings: { Source: 'GitHub' },
+  }) as Promise<unknown>
+  await vi.waitFor(() => expect(status().status).toBe('confirming'))
+  const id = status().plan!.operationId
+  invoke('confirm', id, 'wait')
+  await entered.promise
+  let acknowledged = false
+  const switching = (invoke('switch') as Promise<unknown>).then(() => (acknowledged = true))
+  try {
+    await vi.waitFor(() => expect(active()?.stage).toBe('handoff_pending'))
+    expect(acknowledged).toBe(true)
+    expect(hashes).toEqual([hash, hash])
+    expect(gate).toMatchObject({
+      ownerId: 'operation:' + id,
+      leaseId: 'new-lease',
+      isDrained: false,
+    })
+    expect(backend.stopForUpgrade).not.toHaveBeenCalled()
+  } finally {
+    await invoke('cancel')
+    await Promise.all([switching, done])
+  }
+  expect(status().status).toBe('cancelled')
+  expect(gate.active).toBe(false)
 })
 it('任务数不全不能当成 0，预览后 Python 重启则拒绝过期方案', async () => {
   gate.runningCount = NaN

@@ -281,6 +281,7 @@ export class AppUpdateService {
   snapshot = initial()
   private abort: AbortController | null = null
   private downloadAbort: AbortController | null = null
+  private sourceSwitch?: { resolve: () => void; reject: (error: unknown) => void }
   private running: Promise<void> | null = null
   private downloader: 'builtin' | 'fluxdown' | undefined
   private material: UpdateMaterial | null = null
@@ -382,10 +383,12 @@ export class AppUpdateService {
     this.abort = new AbortController()
     this.snapshot = {
       ...initial(),
-      status: 'downloading',
+      status: 'preparing',
+      message: '正在检查更新',
       version: target,
       source: input.settings.Source ?? 'CNB',
     }
+    this.emit('progress')
     const signal = this.abort.signal
     this.running = (async () => {
       await this.upgradePreview?.cancel()
@@ -441,6 +444,7 @@ export class AppUpdateService {
 
   private async runUpgrade(upgrade: FullUpgrade, uninstalls?: readonly string[]) {
     const { version, input } = upgrade
+    let preflight = true
     this.abort = new AbortController()
     const { signal } = this.abort
     this.snapshot = {
@@ -448,7 +452,9 @@ export class AppUpdateService {
       version,
       source: input.settings.Source ?? 'CNB',
       status: 'preparing',
+      message: '正在检查升级',
     }
+    this.emit('progress')
     const progress = (message: string) => {
       this.snapshot = { ...this.snapshot, plan: undefined, message, status: 'preparing', speed: 0 }
       this.emit('progress')
@@ -460,7 +466,10 @@ export class AppUpdateService {
         {
           signal,
           progress,
-          confirm: (plan, control) => this.confirm(plan, control),
+          confirm: (plan, control) => {
+            preflight = false
+            return this.confirm(plan, control)
+          },
           download: async (hash, control) => {
             const { file, material } = await this.download(version, input, control, hash)
             control.throwIfAborted()
@@ -509,6 +518,7 @@ export class AppUpdateService {
           file: null,
           plan: undefined,
           restartRequired,
+          preflightFailed: !cancelled && preflight,
           message: error instanceof Error ? error.message : String(error),
           conflictReport: error instanceof PluginConflictError ? error.report : undefined,
           conflictPreview: error instanceof PluginConflictError ? error.preview : undefined,
@@ -552,19 +562,20 @@ export class AppUpdateService {
               currentSignal
             )
             current = { ...current, settings: { ...current.settings, Source: 'CNB' } }
-            this.snapshot = { ...initial(), status: 'switchingSource', version, source: 'CNB' }
+            this.snapshot = {
+              ...this.snapshot,
+              source: 'CNB',
+              downloaded_size: 0,
+              file_size: 0,
+              speed: 0,
+            }
             this.emit('progress')
+            this.sourceSwitch?.resolve()
+            this.sourceSwitch = undefined
           }
           if (!expectedHash) await this.precheck(version, currentSignal)
           currentSignal.throwIfAborted()
           const source = current.settings.Source ?? 'CNB'
-          this.snapshot = {
-            ...this.snapshot,
-            status: 'downloading',
-            plan: undefined,
-            message: null,
-          }
-          this.emit('progress')
           const asset = `AUTO-MAS-Setup-${version}-x64.zip`
           let url =
             source === 'GitHub'
@@ -584,6 +595,14 @@ export class AppUpdateService {
           material = await UpdateMaterial.create(this.root, 'package', version)
           this.material = material
           const file = path.join(material.directory, asset)
+          currentSignal.throwIfAborted()
+          this.snapshot = {
+            ...this.snapshot,
+            status: 'downloading',
+            plan: undefined,
+            message: null,
+          }
+          this.emit('progress')
           await downloadAndCopy(
             this.backendUrl(),
             {
@@ -622,6 +641,7 @@ export class AppUpdateService {
           signal.throwIfAborted()
           if (download.signal.reason !== SWITCH_SOURCE) throw error
         } finally {
+          this.downloadAbort = null
           // 复制与后端释放请求均已退出；失败、取消和换源只回收本次前端副本。
           if (!completed && material) {
             await material.dispose()
@@ -630,6 +650,8 @@ export class AppUpdateService {
         }
       }
     } catch (error) {
+      this.sourceSwitch?.reject(error)
+      this.sourceSwitch = undefined
       if (expectedHash) throw error
       const cancelled = signal.aborted && !(error instanceof DownloadWriterUnconfirmed)
       this.snapshot = {
@@ -664,15 +686,19 @@ export class AppUpdateService {
   async switchToCnb(): Promise<void> {
     // 换源仅停止当前下载阶段；同一在途流程负责保存来源、重新预检及最终结果。
     if (
-      !this.running ||
+      !this.downloadAbort ||
       this.snapshot.status !== 'downloading' ||
       this.snapshot.source !== 'GitHub'
     )
       throw new Error('没有可切换的更新下载')
     this.snapshot = { ...this.snapshot, status: 'switchingSource', speed: 0 }
     this.emit('progress')
-    this.downloadAbort!.abort(SWITCH_SOURCE)
-    await this.running
+    // 旧源已停写、新源已保存即可关闭确认框，不等同一升级后续排空和交接。
+    const acknowledged = new Promise<void>((resolve, reject) => {
+      this.sourceSwitch = { resolve, reject }
+    })
+    this.downloadAbort.abort(SWITCH_SOURCE)
+    await acknowledged
   }
   async install(backend: BackendService): Promise<void> {
     // 在第一次等待前取得安装资格，并跟踪整段安装准备供退出流程等待。
