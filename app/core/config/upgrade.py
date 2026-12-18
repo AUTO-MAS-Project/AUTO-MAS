@@ -325,6 +325,13 @@ async def upgrade_data(
         if collection.activation_state == NodeState.INACTIVE:
             await activate_root(collection)
     if prepare_plugins is not None:
+        # 插件启用回调首次接管时要读取旧签到开关与账号；这两个根不依赖插件，
+        # 先于插件初始化激活，后续统一激活会跳过已激活节点。
+        for key in ("ToolsConfig", "GameSignAccounts"):
+            node = config._config_nodes[key]
+            if node.activation_state == NodeState.INACTIVE:
+                with startup_stage(f"后端/配置/激活/{key}"):
+                    await activate_root(node)
         # 这里的 prepare_plugins 已换成 prepare_plugin_upgrade：插件环境准备、补装与
         # 必需插件核对都在 plugin_load 内（触发器与下载中心归 business_start）；
         # 只有之前的 zzzod 旧用户备份出错时归外层 config_migration。

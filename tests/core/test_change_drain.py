@@ -429,6 +429,30 @@ async def test_legacy_plugin_seal_and_lifecycle_hold(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_plugin_round_is_drained_before_wait_exit(scheduler, monkeypatch):
+    monkeypatch.setattr(core, "TaskManager", scheduler[0])
+    gate = change_drain._ChangeGate()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def run_round():
+        async with gate.plugin_operation():
+            started.set()
+            await release.wait()
+
+    task = asyncio.create_task(run_round())
+    await started.wait()
+    gate.begin("update", "wait")
+    assert not gate.is_drained
+    with pytest.raises(TaskAdmissionClosed):
+        async with gate.plugin_operation():
+            pytest.fail("封口后不应登记新的插件轮次")
+    release.set()
+    await task
+    assert gate.is_drained
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("policy", "field"), [("wait", "run"), ("stop", "fixed")])
 async def test_admitted_trigger_can_finish_plugin_operation(
     scheduler, monkeypatch, policy, field

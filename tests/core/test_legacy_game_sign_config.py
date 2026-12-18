@@ -215,3 +215,61 @@ def test_embedded_game_sign_accounts_convert_from_legacy_json(tmp_path):
     assert tools["LegacyGameSign"]["NotifyEnabled"] is True
     assert tools["LegacyGameSign"]["RunOnStartup"] is False
     assert "GameSign" not in tools
+
+
+def test_legacy_game_sign_available_when_plugins_initialize(tmp_path):
+    """插件启用回调首次接管前，旧签到开关与账号已可读取。"""
+    _seed_current_data_version(tmp_path)
+    config = tmp_path / "config"
+    config.mkdir()
+    account_uid = "0f6f1e36-3c3f-4a5e-9c8a-5f5a3f6d1b21"
+    config_io.write_file(
+        config / "tools.yaml",
+        {
+            "GameSign": {
+                "Enabled": False,
+                "NotifyEnabled": False,
+                "RunOnStartup": True,
+                "LastSignDate": "2026-01-02",
+            }
+        },
+    )
+    config_io.write_file(
+        config / "game_sign_accounts.yaml",
+        {
+            "order": [{"uid": account_uid, "type": "GameSignAccountGroup"}],
+            "data": {
+                account_uid: {
+                    "GameSignAccount": {
+                        "Name": "旧账号",
+                        "Enabled": True,
+                    }
+                }
+            },
+        },
+    )
+    script = """
+import asyncio
+from app.core import Config
+
+async def run():
+    called = False
+
+    async def prepare():
+        nonlocal called
+        called = True
+        sign = Config.ToolsConfig.GameSign
+        assert sign is not None
+        assert sign.Enabled is False
+        assert sign.NotifyEnabled is False
+        assert sign.RunOnStartup is True
+        accounts = list(Config.ToolsConfig.GameSign_Accounts.items())
+        assert len(accounts) == 1
+        assert accounts[0][1].GameSignAccount.Name == '旧账号'
+
+    await Config.check_data(prepare_plugins=prepare)
+    assert called
+
+asyncio.run(run())
+"""
+    _run_config_script(tmp_path, script)

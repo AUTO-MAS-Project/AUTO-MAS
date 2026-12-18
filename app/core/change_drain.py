@@ -47,6 +47,7 @@ class _ChangeGate:
         self._stop_task: asyncio.Task[None] | None = None
         self._stop_error: str | None = None
         self._session_operations = 0
+        self._plugin_operations = 0
         self._draining_sessions: asyncio.Task[None] | None = None
         self.backup_in_progress = False
 
@@ -72,6 +73,16 @@ class _ChangeGate:
         finally:
             self._session_operations -= 1
 
+    @asynccontextmanager
+    async def plugin_operation(self) -> AsyncIterator[None]:
+        """登记插件正在执行的一轮真实业务；常驻循环和等待下一轮不计数。"""
+        self.check_accepting()
+        self._plugin_operations += 1
+        try:
+            yield
+        finally:
+            self._plugin_operations -= 1
+
     @property
     def _work_drained(self) -> bool:
         from app.core import TaskManager
@@ -79,6 +90,7 @@ class _ChangeGate:
         return (
             TaskManager.idle
             and not self._session_operations
+            and not self._plugin_operations
             and not TaskManager.finishing_count
             and not config_manager.active_trigger_count
         )
