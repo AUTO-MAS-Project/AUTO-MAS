@@ -259,6 +259,80 @@ def test_elevated_helper_supports_normal_commit_and_rollback(
         assert state.start_type == 4 and state.service_state == 1
 
 
+@pytest.mark.parametrize("opt_in", [False, True])
+@pytest.mark.parametrize(
+    "external", ["start_type", "rdp_type", "service_instance", "unknown_instance"]
+)
+def test_cancel_keeps_external_changes_but_releases_handles(
+    helper, monkeypatch, opt_in, external
+):
+    repair, state, _ = helper
+    state.decision = "-cancel"
+    if external == "unknown_instance":
+        state.process_type = 32  # no uniquely owned service process
+    repair.probe = lambda **_: (failed(*_PLAN), 3389)
+    opened, closed = [], []
+
+    def opened_handle(*_):
+        handle = object()
+        opened.append(handle)
+        return handle
+
+    monkeypatch.setattr(repair.win32service, "OpenSCManager", opened_handle)
+    monkeypatch.setattr(repair.win32service, "OpenService", opened_handle)
+    monkeypatch.setattr(repair.win32service, "CloseServiceHandle", closed.append)
+    wait = repair.win32event.WaitForMultipleObjects
+
+    def respond(handles, all_, timeout):
+        if timeout == repair.DECISION_TIMEOUT_MS:
+            assert state.child and state.rdp == (0, 4) and state.start_type == 3
+            if external == "start_type":
+                state.start_type = 2
+            elif external == "rdp_type":
+                state.rdp = ("user choice", 1)
+            elif external == "service_instance":
+                state.pid += 1
+        return wait(handles, all_, timeout)
+
+    monkeypatch.setattr(repair.win32event, "WaitForMultipleObjects", respond)
+
+    with pytest.raises(repair.RepairError, match="environment_restore_failed"):
+        repair._run(1, "test", _PLAN, allow_preserve=opt_in)
+
+    assert not state.child
+    assert state.start_type == (2 if external == "start_type" else 4)
+    assert state.rdp == (("user choice", 1) if external == "rdp_type" else (1, 4))
+    assert state.stops == (1 if external == "rdp_type" else 0)
+    assert state.service_state == (1 if external == "rdp_type" else 4)
+    assert closed == list(reversed(opened)) and opened
+    assert pending.load_record() is None  # live cleanup is not a reboot or crash
+
+
+def test_cancel_during_write_completes_that_write_and_skips_the_next(
+    helper, monkeypatch
+):
+    repair, state, _ = helper
+    repair.probe = lambda **_: (failed(*_PLAN), 3389)
+    cancel = False
+    writes = []
+    write = repair.winreg.SetValueEx
+
+    def finish_then_cancel(*args):
+        nonlocal cancel
+        write(*args)
+        writes.append(state.rdp)
+        cancel = True
+
+    monkeypatch.setattr(repair.winreg, "SetValueEx", finish_then_cancel)
+    monkeypatch.setattr(
+        repair.win32event, "WaitForMultipleObjects", lambda *_: 0 if cancel else 258
+    )
+    assert repair._run(1, "test", _PLAN) == repair.ROLLED_BACK
+    assert writes == [(0, 4), (1, 4)]
+    assert not state.child and state.start_type == 4 and state.service_state == 1
+    assert not state.ready and state.stops == 0
+
+
 def test_boot_state_ignores_local_file_and_requires_fresh_checks_after_reboot(
     helper,
     tmp_path,

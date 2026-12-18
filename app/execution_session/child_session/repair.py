@@ -30,6 +30,7 @@ from win32com.shell import shell, shellcon
 from app.utils.windows.host import IS_ELEVATED
 
 from . import credssp, pending_reboot
+from ._repair_setting import apply_setting
 from .credentials import current_identity
 from .environment import RDP_DENY, TERM_SERVER, probe, repair_plan
 from .native import (
@@ -409,7 +410,10 @@ class _ServiceStart:
 
 
 def _restore_stopped_service(
-    service, *, evidence: dict[str, str | int] | None = None
+    service,
+    *,
+    evidence: dict[str, str | int] | None = None,
+    expected_type: int | None = None,
 ) -> None:
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
@@ -420,6 +424,11 @@ def _restore_stopped_service(
             win32service.SERVICE_START_PENDING,
             win32service.SERVICE_STOP_PENDING,
         ):
+            if (
+                expected_type is not None
+                and win32service.QueryServiceConfig(service)[1] != expected_type
+            ):
+                raise RepairError("environment_restore_failed")
             if evidence is not None:
                 instance = _service_instance(service)
                 if not instance or not instance.items() <= evidence.items():
@@ -459,7 +468,12 @@ class _RepairJournal:
             pending_reboot.update(self.prepared)
 
 
-def _apply(journal: _RepairJournal, handles: ExitStack, rollback: ExitStack) -> None:
+def _apply(
+    journal: _RepairJournal,
+    handles: ExitStack,
+    rollback: ExitStack,
+    checkpoint: Callable[[], None],
+) -> None:
     changes = journal.changes
     rdp = None
     service = None
@@ -502,11 +516,18 @@ def _apply(journal: _RepairJournal, handles: ExitStack, rollback: ExitStack) -> 
 
     # 先允许连接再启动服务，服务一起来就建监听，不用等它再发现设置变化。
     if rdp is not None:
+        checkpoint()
         journal.before(pending_reboot.Change("rdp_local_disabled", 1, 0))
-        rollback.callback(winreg.SetValueEx, rdp, RDP_DENY, 0, original[1], original[0])
-        winreg.SetValueEx(rdp, RDP_DENY, 0, winreg.REG_DWORD, 0)
+        apply_setting(
+            rollback,
+            lambda: winreg.QueryValueEx(rdp, RDP_DENY),
+            lambda pair: winreg.SetValueEx(rdp, RDP_DENY, 0, pair[1], pair[0]),
+            original,
+            (0, winreg.REG_DWORD),
+        )
     if service is not None:
         if service_disabled:
+            checkpoint()
             journal.before(
                 pending_reboot.Change(
                     "term_service_disabled",
@@ -514,9 +535,15 @@ def _apply(journal: _RepairJournal, handles: ExitStack, rollback: ExitStack) -> 
                     win32service.SERVICE_DEMAND_START,
                 )
             )
-            rollback.callback(_set_start_type, service, start_type)
-            _set_start_type(service, win32service.SERVICE_DEMAND_START)
+            apply_setting(
+                rollback,
+                lambda: win32service.QueryServiceConfig(service)[1],
+                lambda value: _set_start_type(service, value),
+                start_type,
+                win32service.SERVICE_DEMAND_START,
+            )
         if win32service.QueryServiceStatus(service)[1] == win32service.SERVICE_STOPPED:
+            checkpoint()
             journal.before(
                 pending_reboot.Change(
                     "term_service_started",
@@ -527,22 +554,47 @@ def _apply(journal: _RepairJournal, handles: ExitStack, rollback: ExitStack) -> 
                     else start_type,
                 )
             )
-            launch = _clock_sample() if journal.persistent else None
+            expected_type = (
+                win32service.SERVICE_DEMAND_START if service_disabled else start_type
+            )
+
+            def restore_started() -> None:
+                if (
+                    win32service.QueryServiceStatus(service)[1]
+                    == win32service.SERVICE_STOPPED
+                ):
+                    return
+                if journal.start is None or journal.start.instance is None:
+                    raise RepairError("environment_restore_failed")
+                _restore_stopped_service(
+                    service,
+                    evidence=journal.start.instance,
+                    expected_type=expected_type,
+                )
+
+            launch = _clock_sample()
             try:
                 win32service.StartService(service, None)
             except pywintypes.error as exc:
                 if exc.winerror != winerror.ERROR_SERVICE_ALREADY_RUNNING:
+                    # 未确认启动成功时只核对原状，不认领或停止正在运行的实例。
+                    rollback.callback(restore_started)
                     raise
                 journal.writes.pop()  # Another caller started it; we do not own it.
             else:
-                rollback.callback(_restore_stopped_service, service)
-                if launch is not None:
-                    journal.start = _ServiceStart(service, launch, _clock_sample())
-                    journal.start.observe()
+                rollback.callback(restore_started)
+                journal.start = _ServiceStart(service, launch, _clock_sample())
+                journal.start.observe()
     if child_off:
+        checkpoint()
         journal.before(pending_reboot.Change("child_enabled", False, True))
-        rollback.callback(set_child_sessions_enabled, enabled=False)
-        set_child_sessions_enabled(enabled=True)
+        apply_setting(
+            rollback,
+            child_sessions_enabled,
+            lambda value: set_child_sessions_enabled(enabled=value),
+            False,
+            True,
+        )
 
 
 @contextmanager
@@ -948,7 +1000,16 @@ def _run(
         try:
             baseline = pending_reboot.lsm_baseline() if allow_preserve else None
             started = datetime.now(UTC)
-            _apply(journal, handles, rollback)
+
+            def checkpoint() -> None:
+                # 当前同步步骤先结束；收到取消或父进程退出后不再开始下一次写入。
+                if (
+                    win32event.WaitForMultipleObjects((parent, cancel), False, 0)
+                    != win32event.WAIT_TIMEOUT
+                ):
+                    raise RepairError("environment_repair_cancelled")
+
+            _apply(journal, handles, rollback, checkpoint)
             # 服务进入 RUNNING 后端口还要一会儿才监听，等到了再让主进程复检。
             # 家庭版也等：部分家庭版其实有监听，没有的最多等到超时。
             deadline = time.monotonic() + READY_WAIT_SECONDS
@@ -1001,9 +1062,13 @@ def _run(
             return ROLLED_BACK
         finally:
             try:
-                rollback.close()
-                if journal.prepared is not None:
-                    pending_reboot.clear(journal.prepared)
+                try:
+                    rollback.close()
+                finally:
+                    # 本进程已收尾；未完全恢复也不遗留“意外中断”标记。
+                    # 已成功保留等待重启的记录在 _try_preserve 中交接，不在此清理。
+                    if journal.prepared is not None:
+                        pending_reboot.clear(journal.prepared)
             except (OSError, pywintypes.error) as exc:
                 raise RepairError("environment_restore_failed") from exc
 

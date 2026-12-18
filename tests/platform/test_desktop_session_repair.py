@@ -18,6 +18,8 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 
     ("result", "disabled", "home"),
     [
         ("cancel", True, True),
+        ("concurrent", True, True),
+        ("cancel_during_write", True, True),
         ("failure", True, False),
         ("commit", True, False),
         ("commit", False, False),
@@ -39,10 +41,14 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
     service_start_type = original_start_type
     service_state = service.SERVICE_STOPPED
     change_log = []
+    opened = []
+    closed = []
 
     def write_rdp(_key, value_name, _reserved, kind, value):
         rdp[value_name] = value, kind
         change_log.append(("rdp", value))
+        if value == 0 and result == "cancel_during_write":
+            events.SetEvent(cancel)
 
     def set_child(*, enabled):
         nonlocal child_enabled
@@ -107,15 +113,23 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
         ),
     )
     monkeypatch.setattr(repair.pending_reboot, "load_record", lambda: None)
-    monkeypatch.setattr(service, "OpenSCManager", lambda *_: 1)
-    monkeypatch.setattr(service, "OpenService", lambda *_: 2)
-    monkeypatch.setattr(service, "CloseServiceHandle", lambda *_: None)
+    monkeypatch.setattr(service, "OpenSCManager", lambda *_: opened.append(1) or 1)
+    monkeypatch.setattr(service, "OpenService", lambda *_: opened.append(2) or 2)
+    monkeypatch.setattr(service, "CloseServiceHandle", closed.append)
     monkeypatch.setattr(
         service, "QueryServiceConfig", lambda _: (0, service_start_type)
     )
     monkeypatch.setattr(service, "QueryServiceStatus", lambda _: (0, service_state))
     monkeypatch.setattr(service, "ChangeServiceConfig", set_start_type)
     monkeypatch.setattr(service, "StartService", start_service)
+    # 此用例只关心配置/取消；单独的跨平台事务用例验证服务实例取证。
+    identity = {"servicePid": 10, "serviceCreatedUs": 20}
+    monkeypatch.setattr(
+        repair,
+        "_ServiceStart",
+        lambda *_: SimpleNamespace(instance=identity, observe=lambda: None),
+    )
+    monkeypatch.setattr(repair, "_service_instance", lambda _: identity)
     monkeypatch.setattr(service, "ControlService", stop_service)
     monkeypatch.setattr(repair, "_rdp_listening", listening)
     monkeypatch.setattr(repair.winreg, "OpenKey", lambda *_: nullcontext(rdp))
@@ -131,6 +145,9 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
 
     def respond(handles, wait_all, timeout):
         if timeout == repair.DECISION_TIMEOUT_MS:
+            if result == "concurrent":
+                # 用户在本次写入后改了类型与值；保留它，同时继续恢复另两项。
+                rdp[repair.RDP_DENY] = ("changed elsewhere", repair.winreg.REG_SZ)
             events.SetEvent(commit if result == "commit" else cancel)
         return wait(handles, wait_all, timeout)
 
@@ -144,7 +161,10 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
             )
             for suffix in ("-ready", "-commit", "-cancel")
         )
-        if result == "failure":
+        if result == "concurrent":
+            with pytest.raises(repair.RepairError, match="environment_restore_failed"):
+                repair._run(os.getpid(), name, changes)
+        elif result in {"failure", "cancel_during_write"}:
             assert repair._run(os.getpid(), name, changes) == repair.ROLLED_BACK
         else:
             assert repair._run(os.getpid(), name, changes) == (
@@ -152,14 +172,22 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
             )
             assert events.WaitForSingleObject(ready, 0) == events.WAIT_OBJECT_0
 
+    assert sorted(opened) == sorted(closed) and closed
+    if result == "cancel_during_write":
+        assert change_log == [("rdp", 0), ("rdp", 1)]
+        assert service_start_type == original_start_type
+        assert service_state == service.SERVICE_STOPPED and not child_enabled
+        return
+
     # 服务启动前就已允许连接。
     assert change_log[:2] == [("rdp", 0), ("start",)]
     # 复检前等到端口真正监听，家庭版也一样等。
     assert set(listener_probes) == (set() if result == "failure" else {3389})
     assert listener_ready is (result != "failure")
     assert rdp[repair.RDP_DENY] == (
-        0 if result == "commit" else 1,
-        repair.winreg.REG_DWORD,
+        ("changed elsewhere", repair.winreg.REG_SZ)
+        if result == "concurrent"
+        else (0 if result == "commit" else 1, repair.winreg.REG_DWORD)
     )
     assert child_enabled is (result == "commit")
     assert service_start_type == (
