@@ -584,16 +584,50 @@ where
 
 fn lock_install_directory(dir: &Path) -> Result<File, String> {
     // 同一目录跨会话互斥。锁随句柄释放，崩溃后无需删除锁文件。
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
+    lock_install_directory_for_cleanup(dir, false)
+}
+
+fn lock_install_directory_for_cleanup(dir: &Path, retire: bool) -> Result<File, String> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+        use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT};
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+        if retire {
+            // Only full removal needs DELETE on this same handle at finalization.
+            options.access_mode(GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE.0);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = retire;
+    let lock = options
         .open(dir.join(INSTALL_DIR_LOCK))
         .map_err(|err| format!("无法打开安装锁: {err}"))?;
+    let metadata = lock
+        .metadata()
+        .map_err(|err| format!("无法核对安装目录锁: {err}"))?;
+    if !metadata.is_file() {
+        return Err("安装目录锁不是普通文件".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if !plain_lock_attributes(metadata.file_attributes()) {
+            return Err("拒绝使用目录或重解析点作为安装目录锁".into());
+        }
+    }
     lock.try_lock()
         .map_err(|err| format!("安装目录正在使用中: {err}"))?;
     Ok(lock)
+}
+
+#[cfg(windows)]
+fn plain_lock_attributes(attributes: u32) -> bool {
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+    !has_reparse_attribute(attributes) && attributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
 }
 
 fn remove_install_marker(install_dir: &Path) -> Result<(), String> {
@@ -969,7 +1003,7 @@ fn run_uninstall_with_preflight(
         Err(err) => return Err(format!("无法保护卸载目录 {}: {err}", dir.display())),
     };
     require_plain_uninstall_root(&dir, false)?;
-    let lock = lock_install_directory(&dir)?;
+    let lock = lock_install_directory_for_cleanup(&dir, remove_user_data || created_for_lock)?;
     require_plain_uninstall_root(&dir, false)?;
     let marker = dir.join(INSTALLING_MARKER);
     require_no_install_marker(&marker).map_err(|err| format!("尚未卸载：{err}"))?;
@@ -1013,16 +1047,25 @@ fn run_uninstall_with_preflight(
     }
     windows_ops::remove_shortcuts(&dir)?;
     let remove_directory = remove_user_data || (created_for_lock && !kept_data);
-    // Keep the lock held through registry cleanup. Classic Windows deletion
-    // leaves the name pending until our locked handle is closed.
-    #[cfg(windows)]
+    finish_uninstall(
+        &dir,
+        lock,
+        remove_directory,
+        windows_ops::unregister_uninstall,
+    )
+}
+
+fn finish_uninstall(
+    dir: &Path,
+    lock: File,
+    remove_directory: bool,
+    unregister: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    // No shared cleanup may remain after the lock is retired.
+    unregister(dir)?;
     if remove_directory {
-        windows_ops::delete_file_on_last_close(&dir.join(INSTALL_DIR_LOCK))
-            .map_err(|err| format!("无法清理安装目录锁：{err}"))?;
-    }
-    windows_ops::unregister_uninstall(&dir)?;
-    if remove_directory {
-        remove_uninstalled_directory(&dir, lock)?;
+        remove_uninstalled_directory(dir, lock)
+            .map_err(|err| format!("卸载已完成，但安装锁或空目录尚未清理：{err}"))?;
     }
     Ok(())
 }
@@ -1051,19 +1094,24 @@ fn withdraw_uninstall_launcher(
     match windows_ops::delete_file_on_last_close(launcher) {
         Ok(()) => (),
         Err(err) if err.kind() == io::ErrorKind::NotFound => (),
-        Err(err) => return Err(format!(
-            "无法移除启动程序。请先正常退出 AUTO-MAS 再重试，尚未卸载：{err}"
-        )),
+        Err(err) => {
+            return Err(format!(
+                "无法移除启动程序。请先正常退出 AUTO-MAS 再重试，尚未卸载：{err}"
+            ))
+        }
     }
     drop(guard);
     require_no_install_marker(marker).map_err(|err| format!("卸载启动保护清理失败：{err}"))
 }
 
 fn remove_uninstalled_directory(dir: &Path, lock: File) -> Result<(), String> {
-    drop(lock);
+    #[cfg(windows)]
+    windows_ops::retire_directory_lock(&lock)
+        .map_err(|err| format!("无法清理安装目录锁：{err}"))?;
     #[cfg(not(windows))]
     fs::remove_file(dir.join(INSTALL_DIR_LOCK))
         .map_err(|err| format!("无法清理安装目录锁：{err}"))?;
+    drop(lock);
     // A new setup could have started after release. Only remove an empty
     // directory here; never recursively delete another setup's work.
     match fs::remove_dir(dir) {
@@ -1210,6 +1258,17 @@ mod tests {
         ));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn directory_lock_accepts_only_plain_file_attributes() {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+        assert!(plain_lock_attributes(FILE_ATTRIBUTE_NORMAL.0));
+        assert!(!plain_lock_attributes(FILE_ATTRIBUTE_DIRECTORY.0));
+        assert!(!plain_lock_attributes(FILE_ATTRIBUTE_REPARSE_POINT.0));
+    }
+
     #[test]
     fn uninstall_refusal_keeps_program_and_user_data() {
         let root = make_temp_dir("uninstall-refusal");
@@ -1294,18 +1353,28 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(windows)]
     #[test]
-    fn uninstall_does_not_release_the_lock_name_until_the_handle_closes() {
+    fn uninstall_keeps_lock_through_final_cleanup_and_can_retry() {
         let root = make_temp_dir("uninstall-retire-lock");
         let lock_path = root.join(INSTALL_DIR_LOCK);
-        let lock = lock_install_directory(&root).unwrap();
-        windows_ops::delete_file_on_last_close(&lock_path).unwrap();
-        assert!(lock_install_directory(&root).is_err());
-        drop(lock);
-        assert!(!lock_path.exists());
-        drop(lock_install_directory(&root).unwrap());
-        fs::remove_dir_all(root).unwrap();
+        let lock = lock_install_directory_for_cleanup(&root, true).unwrap();
+        let failure = finish_uninstall(&root, lock, true, |dir| {
+            assert_eq!(dir, root.as_path());
+            assert!(lock_path.is_file());
+            assert!(lock_install_directory(dir).is_err());
+            Err("fixture cleanup did not finish".into())
+        });
+        assert_eq!(failure.unwrap_err(), "fixture cleanup did not finish");
+        assert!(lock_path.is_file());
+
+        let lock = lock_install_directory_for_cleanup(&root, true).unwrap();
+        finish_uninstall(&root, lock, true, |dir| {
+            assert!(lock_path.is_file());
+            assert!(lock_install_directory(dir).is_err());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!root.exists());
     }
 
     #[test]
@@ -1513,8 +1582,12 @@ mod tests {
         run_uninstall(&target, false).unwrap();
         assert!(!target.join("AUTO-MAS.exe").exists());
         assert!(!target.join(INSTALLING_MARKER).exists());
-        assert!(target.join("config/settings.yaml").is_file());
-        assert!(target.join("logs/output.log").is_file());
+        assert_eq!(
+            fs::read(target.join("config/settings.yaml")).unwrap(),
+            b"user_keep: true"
+        );
+        assert_eq!(fs::read(target.join("logs/output.log")).unwrap(), b"log");
+        drop(lock_install_directory(&target).unwrap());
 
         // Full uninstall removing everything
         run_uninstall(&target, true).unwrap();

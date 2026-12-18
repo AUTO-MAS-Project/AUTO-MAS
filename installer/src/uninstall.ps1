@@ -19,7 +19,7 @@ try {
         Assert-AutoMasPlainInstallRoot $target
         $lockName = '.auto-mas-install.lock'
         $lockPath = Join-Path $target $lockName
-        $directoryLock = Open-AutoMasDirectoryLock $lockPath
+        $directoryLock = Open-AutoMasDirectoryLock $lockPath -Retire
         try {
             Assert-AutoMasPlainInstallRoot $target
             Assert-AutoMasRegisteredTarget $entry $target
@@ -60,11 +60,10 @@ try {
                 else { [IO.File]::Delete($item.FullName) }
             }
             foreach ($link in $links) { Remove-Item -LiteralPath $link -Force }
-            # Windows PowerShell File.Delete uses DeleteFile: pending until the
-            # locked handle closes. A new setup cannot replace the lock early.
-            [IO.File]::Delete($lockPath)
-            # Keep the entry available for a retry if files or shortcuts could not be removed.
-            Remove-Item -LiteralPath $entry -Recurse -Force
+            # Keep the registration for a retry if files or shortcuts could not be removed.
+            Complete-AutoMasLockedUninstall $directoryLock {
+                Remove-Item -LiteralPath $entry -Recurse -Force
+            }
         } finally { $directoryLock.Dispose() }
         # Never delete recursively after the lock has been released.
         try { [IO.Directory]::Delete($target, $false) }
@@ -72,7 +71,9 @@ try {
             $failure = $_.Exception
             while ($failure.InnerException) { $failure = $failure.InnerException }
             # A new setup may already have started, or removed the empty root.
-            if (($failure.HResult -band 0xffff) -notin @(2, 3, 145)) { throw }
+            if (($failure.HResult -band 0xffff) -notin @(2, 3, 145)) {
+                throw "AUTO-MAS was uninstalled, but its empty installation directory was not removed. $($failure.Message)"
+            }
         }
     } finally { $lock.Dispose() }
     exit 0

@@ -489,10 +489,32 @@ mod imp {
             .map(Some)
     }
 
+    pub fn retire_directory_lock(lock: &fs::File) -> windows::core::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{BOOLEAN, HANDLE};
+        use windows::Win32::Storage::FileSystem::{
+            FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
+        };
+
+        let info = FILE_DISPOSITION_INFO {
+            DeleteFile: BOOLEAN(1),
+        };
+        // Retire the locked object, not whatever happens to be at the path.
+        // Classic disposition leaves it pending until the handles close.
+        unsafe {
+            SetFileInformationByHandle(
+                HANDLE(lock.as_raw_handle()),
+                FileDispositionInfo,
+                std::ptr::from_ref(&info).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+        }
+    }
+
     pub fn delete_file_on_last_close(path: &Path) -> std::io::Result<()> {
         use windows::Win32::Storage::FileSystem::DeleteFileW;
-        // DeleteFileW marks deletion pending on Windows. In particular, an
-        // open, byte-locked installation lock cannot be replaced early.
+        // This removes the launcher while the startup marker is still held.
+        // Directory-lock retirement uses the existing lock handle instead.
         unsafe { DeleteFileW(&HSTRING::from(path.as_os_str())) }.map_err(|err| {
             if err.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
                 std::io::Error::from(std::io::ErrorKind::NotFound)
@@ -687,16 +709,51 @@ mod imp {
         )
     }
 
-    fn uninstall_payload(install_dir: &Path, all_users: bool, quiet: bool) -> String {
+    fn uninstall_payload(
+        install_dir: &Path,
+        all_users: bool,
+        quiet: bool,
+    ) -> Result<String, String> {
+        use std::os::windows::ffi::OsStrExt;
         let quoted_dir = install_dir.to_string_lossy().replace('\'', "''");
         let ps_bool = |b| if b { "$true" } else { "$false" };
-        encode_command(&format!(
-            "$target = '{quoted_dir}'; $machine = {}; $quiet = {};\n{}\n{}",
+        let mut source = format!(
+            "$target = '{quoted_dir}'; $machine = {}; $quiet = {};\n",
             ps_bool(all_users),
             ps_bool(quiet),
+        );
+        // Normalize only whitespace in our fixed scripts, not the target value.
+        // The here-string carries C# declarations, whose leading indent is immaterial.
+        for script in [
             include_str!("uninstall_preflight.ps1"),
-            include_str!("uninstall.ps1")
-        ))
+            include_str!("uninstall.ps1"),
+        ] {
+            for line in script.lines() {
+                source.push_str(line.trim_start_matches([' ', '\t']));
+                source.push('\n');
+            }
+        }
+        let payload = encode_command(&source);
+        let launcher_overhead = windows_powershell()?.as_os_str().encode_wide().count()
+            + " -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ".len()
+            + 3; // executable quotes and final NUL
+        if launcher_overhead + payload.len() > 32_767 {
+            return Err("安装目录过长，无法安全登记卸载命令".into());
+        }
+        Ok(payload)
+    }
+
+    #[test]
+    fn ordinary_uninstall_paths_fit_existing_command_transport() {
+        // Allow both non-ASCII/non-BMP text and escaped apostrophes in ordinary paths.
+        let dir = PathBuf::from(format!(r"C:\测试🦀\O'Brien\{}", "'".repeat(220)));
+        for machine in [false, true] {
+            for quiet in [false, true] {
+                assert!(uninstall_payload(&dir, machine, quiet).is_ok());
+            }
+        }
+        let oversized = PathBuf::from(format!(r"C:\{}", "x".repeat(32_767)));
+        assert!(uninstall_payload(&oversized, true, true).is_err());
     }
 
     fn windows_powershell() -> Result<PathBuf, String> {
@@ -764,6 +821,12 @@ foreach ($process in $blocked) {
     }
     if (-not $refused) { throw "Uninstall should have refused $($process.Name)" }
 }
+Initialize-AutoMasDirectoryLock
+if (-not [AutoMasDirectoryLockNative]::IsPlainFile(0x80) -or
+    [AutoMasDirectoryLockNative]::IsPlainFile(0x10) -or
+    [AutoMasDirectoryLockNative]::IsPlainFile(0x400)) {
+    throw 'Directory locks must accept only plain file attributes'
+}
 $refused = $false
 try {
     $unexpected = Open-AutoMasDirectoryLock $rustLockPath
@@ -784,15 +847,31 @@ try {
 } catch { $refused = $true }
 if (-not $refused) { throw 'Must refuse a reparse directory before any cleanup' }
 $freeLockPath = Join-Path $tempRoot 'fixture-unused.lock'
-$freeLock = Open-AutoMasDirectoryLock $freeLockPath
+[IO.File]::WriteAllText($freeLockPath, '')
+$freeLock = Open-AutoMasDirectoryLock $freeLockPath -Retire
 try {
-    [IO.File]::Delete($freeLockPath)
-    $refused = $false
+    $failed = $false
     try {
-        $unexpected = Open-AutoMasDirectoryLock $freeLockPath
-        $unexpected.Dispose()
-    } catch { $refused = $true }
-    if (-not $refused) { throw 'Must not replace the pending directory lock' }
+        Complete-AutoMasLockedUninstall $freeLock { throw 'fixture cleanup did not finish' }
+    } catch {
+        if ($_.Exception.Message -ne 'fixture cleanup did not finish') { throw }
+        $failed = $true
+    }
+    if (-not $failed -or -not (Test-Path -LiteralPath $freeLockPath)) {
+        throw 'Incomplete cleanup must leave the lock file intact'
+    }
+} finally { $freeLock.Dispose() }
+$freeLock = Open-AutoMasDirectoryLock $freeLockPath -Retire
+try {
+    Complete-AutoMasLockedUninstall $freeLock {
+        if (-not (Test-Path -LiteralPath $freeLockPath)) { throw 'The lock is missing during cleanup' }
+        $refused = $false
+        try {
+            $unexpected = Open-AutoMasDirectoryLock $freeLockPath
+            $unexpected.Dispose()
+        } catch { $refused = $true }
+        if (-not $refused) { throw 'Cleanup ran without the directory lock' }
+    }
 } finally { $freeLock.Dispose() }
 if (Test-Path -LiteralPath $freeLockPath) { throw 'Retired directory lock must vanish on release' }
 $marker = Join-Path $tempRoot '.auto-mas-installing'
@@ -820,9 +899,17 @@ if (-not $refused -or [IO.File]::ReadAllText($marker) -ne 'v5.10.0') {
 "#,
         ]
         .join("\n");
+        // The fixture now exceeds the command-line budget. Pass only the path
+        // of this test-owned source to the short launcher.
+        let fixture = fixture_root.join("preflight-fixture.ps1");
+        fs::write(&fixture, script).unwrap();
+        let run_fixture = format!(
+            "& ([ScriptBlock]::Create([IO.File]::ReadAllText('{}')))",
+            fixture.to_string_lossy().replace('\'', "''")
+        );
         let output = std::process::Command::new(windows_powershell().unwrap())
             .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
-            .arg(encode_command(&script))
+            .arg(encode_command(&run_fixture))
             .output();
         drop(rust_lock);
         fs::remove_dir_all(fixture_root).unwrap();
@@ -930,6 +1017,8 @@ try {{
         let exe = install_dir.join("AUTO-MAS.exe");
         let uninstall_string = uninstall_command(all_users, false)?;
         let quiet_string = uninstall_command(all_users, true)?;
+        let payload = uninstall_payload(install_dir, all_users, false)?;
+        let quiet_payload = uninstall_payload(install_dir, all_users, true)?;
 
         unsafe {
             let mut hkey = HKEY::default();
@@ -974,16 +1063,8 @@ try {{
                 set_reg_sz(hkey, "URLInfoAbout", "https://auto-mas.top/")?;
                 set_reg_sz(hkey, "InstallLocation", &install_dir.to_string_lossy())?;
                 set_reg_sz(hkey, "DisplayIcon", &exe.to_string_lossy())?;
-                set_reg_sz(
-                    hkey,
-                    "UninstallPayload",
-                    &uninstall_payload(install_dir, all_users, false),
-                )?;
-                set_reg_sz(
-                    hkey,
-                    "QuietUninstallPayload",
-                    &uninstall_payload(install_dir, all_users, true),
-                )?;
+                set_reg_sz(hkey, "UninstallPayload", &payload)?;
+                set_reg_sz(hkey, "QuietUninstallPayload", &quiet_payload)?;
                 set_reg_sz(hkey, "UninstallString", &uninstall_string)?;
                 set_reg_sz(hkey, "QuietUninstallString", &quiet_string)?;
                 set_reg_dword(hkey, "EstimatedSize", estimated_size_kb)?;

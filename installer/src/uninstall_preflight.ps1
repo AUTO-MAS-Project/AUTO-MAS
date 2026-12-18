@@ -67,9 +67,15 @@ function Assert-AutoMasRegisteredTarget([string]$entry, [string]$target) {
     }
 }
 
-function Open-AutoMasDirectoryLock([string]$path) {
-    $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
-    $handle = [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, $share)
+function Open-AutoMasDirectoryLock([string]$path, [switch]$Retire) {
+    Initialize-AutoMasDirectoryLock
+    $file = [AutoMasDirectoryLockNative]::OpenPlainFile($path, $Retire.IsPresent)
+    try {
+        $handle = [IO.FileStream]::new($file, [IO.FileAccess]::ReadWrite)
+    } catch {
+        $file.Dispose()
+        throw
+    }
     try {
         # Overlaps the whole-file exclusive LockFileEx used by the Rust setup.
         $handle.Lock(0, 1)
@@ -77,6 +83,89 @@ function Open-AutoMasDirectoryLock([string]$path) {
     } catch {
         $handle.Dispose()
         throw 'Another setup is using this installation directory.'
+    }
+}
+
+function Initialize-AutoMasDirectoryLock {
+    if ('AutoMasDirectoryLockNative' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class AutoMasDirectoryLockNative {
+    private const uint GenericReadWrite = 0xC0000000, Delete = 0x00010000;
+    private const uint ShareReadWriteDelete = 7, OpenAlways = 4;
+    private const uint OpenReparsePoint = 0x00200000, NormalAttributes = 0x80;
+    private const uint DirectoryAttribute = 0x10, ReparsePointAttribute = 0x400;
+    private const int FileDispositionInfo = 4, FileAttributeTagInfo = 9;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AttributeTagInfo {
+        public uint FileAttributes;
+        public uint ReparseTag;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(
+        string path, uint access, uint share, IntPtr securityAttributes,
+        uint creationDisposition, uint flags, IntPtr templateFile
+    );
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(
+        SafeFileHandle handle, int informationClass, out AttributeTagInfo info, uint size
+    );
+
+    public static bool IsPlainFile(uint attributes) {
+        return (attributes & (DirectoryAttribute | ReparsePointAttribute)) == 0;
+    }
+
+    public static SafeFileHandle OpenPlainFile(string path, bool retire) {
+        var handle = CreateFileW(path, GenericReadWrite | (retire ? Delete : 0),
+            ShareReadWriteDelete, IntPtr.Zero, OpenAlways, OpenReparsePoint | NormalAttributes, IntPtr.Zero);
+        try {
+            if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            AttributeTagInfo info;
+            if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, out info,
+                    (uint)Marshal.SizeOf(typeof(AttributeTagInfo))))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (!IsPlainFile(info.FileAttributes))
+                throw new IOException("The installation lock is not a plain file.");
+            return handle;
+        } catch {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(
+        SafeFileHandle handle, int informationClass, ref byte information, uint size
+    );
+
+    public static void RetireOnClose(SafeFileHandle handle) {
+        byte deleteFile = 1; // FILE_DISPOSITION_INFO.DeleteFile is a Win32 BOOLEAN.
+        if (!SetFileInformationByHandle(handle, FileDispositionInfo, ref deleteFile, sizeof(byte))) {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
+}
+'@
+}
+
+function Complete-AutoMasLockedUninstall([IO.FileStream]$directoryLock, [scriptblock]$unregister) {
+    # Leave the locked identity alone until the last shared cleanup succeeds.
+    & $unregister
+    try {
+        [AutoMasDirectoryLockNative]::RetireOnClose($directoryLock.SafeFileHandle)
+    } catch {
+        throw "AUTO-MAS was uninstalled, but its installation lock was not removed. $($_.Exception.Message)"
     }
 }
 
