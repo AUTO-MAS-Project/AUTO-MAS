@@ -89,7 +89,7 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `notification_binding_finished` | QQ 扫码绑定、手动配置与解绑 | `channel_kind`、`action` |
 | `webhook_test_finished` | 独立 Webhook 测试结果 | `scope_kind` |
 | `update_check_finished` | 手动检查与首次自动检查结果 | `trigger_kind`、`update_available` |
-| `update_download_started` | 本次本地下载首次获得进度或响应 | `source_kind`、`release_channel` |
+| `update_download_started` | 本次更新在主进程开始请求安装包（即便尚未收到字节） | `source_kind`、`release_channel` |
 | `update_download_finished` | 本地下载最终结局（完成/取消/失败） | `source` |
 | `update_source_changed` | 用户确认换源的结果 | `from_kind`、`to_kind`、`trigger_kind` |
 | `update_install_requested` | 立即安装或稍后安装选择 | `choice`、`request_outcome` |

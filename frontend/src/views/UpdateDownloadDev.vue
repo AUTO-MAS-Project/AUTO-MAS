@@ -187,6 +187,7 @@ type SimulatedSource = 'GitHub' | 'CNB' | 'MirrorChyan' | 'AutoSite'
 const {
   status,
   modalVisible,
+  downloadHint,
   source,
   sourceLabel,
   downloadedSize,
@@ -233,6 +234,11 @@ const sourceOptions = [
 
 const statusLabels = {
   idle: '空闲',
+  requesting: '检查升级',
+  cancellingPreparation: '取消升级中',
+  preparing: '准备升级',
+  confirming: '待确认',
+  installing: '正在安装',
   downloading: '下载中',
   cancelling: '取消中',
   switchingSource: '切源中',
@@ -248,17 +254,7 @@ const statusColor = computed(() => {
   return 'blue'
 })
 
-const titleBarPreview = computed(() => {
-  if (status.value === 'completed') return '下载完成，点击安装'
-  if (status.value === 'failed') return '下载失败，点击查看'
-  if (status.value === 'switchingSource') return '正在切换至 CNB 源'
-  if (status.value === 'cancelling') return '正在取消下载'
-  if (status.value === 'downloading') {
-    const sourceText = sourceLabel.value ? `从 ${sourceLabel.value}` : ''
-    return `正在${sourceText}下载 ${progressPercent.value.toFixed(1)}%`
-  }
-  return '检测到更新时显示原更新提示'
-})
+const titleBarPreview = computed(() => downloadHint.value || '检测到更新时显示原更新提示')
 
 watch(availableVersion, version => {
   if (version && !realTargetVersion.value) {

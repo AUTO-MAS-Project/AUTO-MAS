@@ -14,7 +14,7 @@ import {
 import { prepareCoreUpgrade, prepareRuntimeBinary } from './runtimeUpgradePreparation'
 import { resetLatestRuntimeVersionCache } from './runtimeReleaseService'
 import type { BackendService } from './backendService'
-import { recoverUpdateMaterials } from './updateStaging'
+import { recoverUpdateMaterials, UpdateMaterial } from './updateStaging'
 
 const native = vi.hoisted(
   () => /* 提前建立网络、代理和进程启动替身，供提升执行的模块 mock 共用。 */ ({
@@ -419,6 +419,52 @@ it.each([
   2000
 )
 
+it('等待创建下载目录时取消，不发布已开始下载也不向下载器发请求', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mas-cancel-before-package-'))
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const create = UpdateMaterial.create.bind(UpdateMaterial)
+  const staging = vi.spyOn(UpdateMaterial, 'create').mockImplementationOnce(async (...args) => {
+    entered.resolve()
+    await resume.promise
+    return create(...args)
+  })
+  const states: string[] = []
+  const requests: string[] = []
+  native.fetch.mockImplementation(async (url: string) => targetFile(url))
+  vi.stubGlobal('fetch', async (url: URL) => {
+    requests.push(url.pathname)
+    if (url.pathname === '/api/setting/get')
+      return Response.json({ code: 200, data: { Update: { Source: 'CNB' } } })
+    if (url.pathname === '/api/update/precheck')
+      return Response.json({ code: 200, compatible: true })
+    throw Error('Unexpected request: ' + url.pathname)
+  })
+  const service = new AppUpdateService(
+    root,
+    () => 'http://127.0.0.1:1',
+    event => states.push(event.snapshot.status)
+  )
+  const started = service
+    .start('v5.9.0', { currentVersion: 'v5.8.0', settings: { Source: 'CNB' } })
+    .catch(error => error)
+  try {
+    await entered.promise
+    const cancelled = service.cancel()
+    resume.resolve()
+    await Promise.all([started, cancelled])
+    expect(states).toContain('cancelled')
+    expect(states).not.toContain('downloading')
+    expect(requests).not.toContain('/api/download/request')
+    expect(await readdir(join(root, '.frontend-updates'))).toEqual([])
+  } finally {
+    resume.resolve()
+    staging.mockRestore()
+    await started
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it.each(['success', 'settings', 'precheck', 'unconfirmed', 'release-offline', 'cancel'] as const)(
   '换源作为同一下载流程执行，%s 路径不丢失终态或提前启动新源',
   async outcome => {
@@ -508,7 +554,9 @@ it.each(['success', 'settings', 'precheck', 'unconfirmed', 'release-offline', 'c
         release.resolve()
         await cancelled
       } else release.resolve()
-      await switching
+      if (['settings', 'unconfirmed', 'release-offline', 'cancel'].includes(outcome))
+        expect(await switching).toBeInstanceOf(Error)
+      else expect(await switching).toBeUndefined()
       await original
       expect(terminals).toEqual([
         outcome === 'success' ? 'completed' : outcome === 'cancel' ? 'cancelled' : 'failed',

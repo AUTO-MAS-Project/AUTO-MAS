@@ -347,6 +347,10 @@ const electronAPI = {
       input,
       downloader
     ),
+  appUpdateConfirm: (
+    operationId: string,
+    policy: import('./services/appUpdateTypes').UpgradePolicy
+  ) => ipcRenderer.invoke('app-update:confirm', operationId, policy),
   appUpdateCancel: () =>
     /* 请求主进程取消当前应用更新下载并等待收尾。 */ ipcRenderer.invoke('app-update:cancel'),
   appUpdateSwitch: () =>
