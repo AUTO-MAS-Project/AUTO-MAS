@@ -3,26 +3,21 @@
 from __future__ import annotations
 
 import json
-import lzma
-import platform
 import shutil
 import ssl
 import tempfile
-import zipfile
-import zlib
-from email.parser import Parser
 from pathlib import Path
 from typing import Any
 
 import httpx
-from packaging.markers import default_environment
-from packaging.requirements import Requirement
 from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name
 
-from app.plugin.errors import PluginError
-from app.plugin.uv import precheck
-from plugin_acceptance.batch import check_upgrade, resolve_batch
+from plugin_acceptance.batch import (
+    check_upgrade,
+    host_dependency_names,
+    resolve_batch,
+)
 from plugin_acceptance.inputs import (
     Context,
     ToolError,
@@ -35,8 +30,10 @@ from plugin_acceptance.wheel_manifest import (
     PluginMetadataError,
     SdkVersionMismatch,
     WheelMetadata,
+    active_requirements,
     inspect_metadata,
     inspect_wheel,
+    read_wheel_metadata,
 )
 
 PENDING_REASONS = frozenset(
@@ -387,61 +384,34 @@ async def _collect(
 
 
 def _declared_dependencies(path: Path) -> set[str] | None:
-    """读取已下载 wheel 的 METADATA 中非 auto-mas-core 依赖名；损坏返回 None。
-
-    只统计当前环境真实生效的依赖：未启用 extra 的条件依赖与当前平台不满足的
-    marker 不计入，避免把可选依赖误判为缺席依赖。
-    """
-    try:
-        with zipfile.ZipFile(path) as archive:
-            paths = [
-                name
-                for name in archive.namelist()
-                if name.endswith(".dist-info/METADATA")
-            ]
-            if len(paths) != 1:
-                return None
-            metadata = Parser().parsestr(archive.read(paths[0]).decode("utf-8"))
-    except (
-        OSError,
-        KeyError,
-        ValueError,
-        zipfile.BadZipFile,
-        RuntimeError,
-        EOFError,
-        NotImplementedError,
-        zlib.error,
-        lzma.LZMAError,
-    ):
+    """读取 wheel 的 METADATA 中当前环境生效的非 auto-mas-core 依赖名；损坏返回 None。"""
+    metadata = read_wheel_metadata(path)
+    if metadata is None:
         return None
-    environment = default_environment()
-    names: set[str] = set()
-    for raw in metadata.get_all("Requires-Dist", []) or []:
-        try:
-            requirement = Requirement(raw)
-        except ValueError:
-            continue
-        if requirement.marker is not None and not requirement.marker.evaluate(
-            environment
-        ):
-            continue
-        name = canonicalize_name(requirement.name)
-        if name != "auto-mas-core":
-            names.add(name)
-    return names
+    return {
+        canonicalize_name(requirement.name)
+        for requirement in active_requirements(metadata)
+        if canonicalize_name(requirement.name) != "auto-mas-core"
+    }
 
 
 async def _explained_by_missing_packages(
-    ctx: Context, selected: dict[str, Path], ready: set[str]
+    ctx: Context, selected: dict[str, Path], ready: set[str], work: Path
 ) -> tuple[list[str], str | None]:
-    """返回已就绪 wheel 声明但不在就绪集合与宿主锁定依赖中的包名。
+    """返回已就绪 wheel 声明的、属于受维护清单但未就绪且不在宿主锁定依赖中的包名。
 
-    宿主锁定依赖读取失败时返回 (空缺失, 失败原因)，由调用方在报告中保留，
-    不把工具故障静默当作「无缺席依赖」。
+    只有维护清单内未就绪的包（缺席配套包/共享库）才算子集缺依赖；普通 PyPI
+    第三方依赖不会把真实宿主冲突降级为待验收。宿主锁定依赖读取失败时返回
+    (空缺失, 失败原因)，由调用方在报告中保留，不把工具故障静默当作「无缺席依赖」。
     """
-    host_names, lock_error = await _host_dependency_names(ctx)
+    host_names, lock_error = await host_dependency_names(ctx, work)
     if host_names is None:
         return [], lock_error
+    unavailable = {
+        canonicalize_name(name)
+        for name in ctx.selection.inventory_packages
+        if name not in ready
+    }
     missing: set[str] = set()
     for package in ready:
         declared = _declared_dependencies(selected[package])
@@ -450,38 +420,9 @@ async def _explained_by_missing_packages(
         missing.update(
             name
             for name in declared
-            if name not in host_names and name not in ready and name != package
+            if name in unavailable and name not in host_names and name != package
         )
     return sorted(missing), None
-
-
-async def _host_dependency_names(
-    ctx: Context,
-) -> tuple[set[str] | None, str | None]:
-    """宿主锁定依赖名集合；无锁文件视为空集合，读取失败返回 (None, 原因)。"""
-    project = ctx.host_root / "pyproject.toml"
-    lock = ctx.host_root / "uv.lock"
-    if not project.is_file() or not lock.is_file():
-        return set(), None
-    try:
-        dependencies = await precheck.locked_dependencies(
-            project=project.read_text(encoding="utf-8"),
-            lockfile=lock.read_text(encoding="utf-8"),
-            python_version=platform.python_version(),
-        )
-        return (
-            {canonicalize_name(Requirement(item).name) for item in dependencies},
-            None,
-        )
-    except (
-        OSError,
-        ValueError,
-        KeyError,
-        TypeError,
-        PluginError,
-        TimeoutError,
-    ) as error:
-        return None, f"无法读取宿主锁定依赖：{error}"[:500]
 
 
 def _apply_resolution(
@@ -585,7 +526,7 @@ async def verify(ctx: Context) -> dict[str, Any]:
             resolution = await resolve_batch(ctx, wheels, work)
             if resolution["status"] == "dependency_unresolved" and not full_ready:
                 missing, lock_error = await _explained_by_missing_packages(
-                    ctx, selected, ready
+                    ctx, selected, ready, work
                 )
                 if missing:
                     resolution = {

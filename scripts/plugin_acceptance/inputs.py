@@ -70,6 +70,7 @@ class Selection:
     expected_ids: dict[str, str | None]
     libraries: set[str]
     full_batch: bool
+    inventory_packages: frozenset[str]
 
     def is_plugin(self, package: str) -> bool:
         """是否为插件（共享库返回 False，第三方样本按插件处理）。"""
@@ -175,6 +176,7 @@ def _load_manifest(path: Path) -> Inventory:
 
 
 def _parse_selection(inventory: Inventory, requested: list[str] | None) -> Selection:
+    inventory_packages = frozenset(inventory.packages())
     if not requested:
         items = inventory.items()
         return Selection(
@@ -182,6 +184,7 @@ def _parse_selection(inventory: Inventory, requested: list[str] | None) -> Selec
             expected_ids={package: expected for package, expected in items},
             libraries=set(inventory.libraries),
             full_batch=True,
+            inventory_packages=inventory_packages,
         )
     packages: list[str] = []
     for raw in requested:
@@ -203,6 +206,7 @@ def _parse_selection(inventory: Inventory, requested: list[str] | None) -> Selec
         libraries={package for package in packages if package in library_set},
         # 完整批次按名称集合判断：数量相等不能排除「清单包 + 第三方样本」或漏选。
         full_batch=set(packages) == inventory.packages(),
+        inventory_packages=inventory_packages,
     )
 
 

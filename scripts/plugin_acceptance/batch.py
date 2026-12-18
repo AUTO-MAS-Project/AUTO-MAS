@@ -7,6 +7,7 @@ import keyword
 import os
 import platform
 import sys
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -23,8 +24,12 @@ from plugin_acceptance.source import SimpleWheelLink, download
 from plugin_acceptance.wheel_manifest import (
     PluginMetadataError,
     WheelMetadata,
+    active_requirements,
     inspect_wheel,
+    read_wheel_metadata,
 )
+
+MAX_IMPORT_DEPENDENCIES = 40
 
 
 async def run_uv(
@@ -158,8 +163,8 @@ def _import_name(site: Path, package: str) -> str:
     return preferred
 
 
-async def _host_lock(ctx: Context, work: Path) -> tuple[list[str] | None, str | None]:
-    """读取宿主锁定依赖；宿主目录缺少锁文件时返回空列表（独立验收夹具）。"""
+async def host_lock(ctx: Context, work: Path) -> tuple[list[str] | None, str | None]:
+    """读取宿主锁定依赖并缓存在 work；宿主目录缺少锁文件时返回空列表（独立验收夹具）。"""
     project_file = ctx.host_root / "pyproject.toml"
     lock_file = ctx.host_root / "uv.lock"
     if not project_file.is_file() or not lock_file.is_file():
@@ -194,14 +199,31 @@ async def _host_lock(ctx: Context, work: Path) -> tuple[list[str] | None, str | 
         return None, f"无法读取宿主锁定依赖：{error}"[:500]
 
 
+async def host_dependency_names(
+    ctx: Context, work: Path
+) -> tuple[set[str] | None, str | None]:
+    """宿主锁定依赖的规范化发行名集合；读取失败返回 (None, 原因)。"""
+    dependencies, error = await host_lock(ctx, work)
+    if dependencies is None:
+        return None, error
+    names: set[str] = set()
+    for item in dependencies:
+        try:
+            names.add(canonicalize_name(Requirement(item).name))
+        except ValueError:
+            continue
+    return names, None
+
+
 async def prepare_solve_links(
     ctx: Context, work: Path
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """准备合成 SDK core wheel、宿主锁定依赖元数据与约束文件。
 
+    只写入目标 SDK 的 core 合成 wheel 与宿主锁定依赖元数据，供整批求解使用；
     成功返回 (环境信息, None)，失败返回 (None, tool_error 结果)。
     """
-    dependencies, error = await _host_lock(ctx, work)
+    dependencies, error = await host_lock(ctx, work)
     if error is not None or dependencies is None:
         return None, {"status": "tool_error", "reason": error}
     solve = work / "solve-env"
@@ -250,39 +272,7 @@ async def prepare_solve_links(
     }, None
 
 
-def _ensure_compatible_core(
-    ctx: Context, environment: dict[str, Any], requires_core: tuple[str, ...]
-) -> None:
-    """为旧基线精确锁定的历史 SDK 版本补充合成 core wheel，供升级环境求解。"""
-    links: Path = environment["links"]
-    for raw in requires_core:
-        try:
-            requirement = Requirement(raw)
-        except ValueError:
-            continue
-        specifiers = list(requirement.specifier)
-        if len(specifiers) != 1 or specifiers[0].operator != "==":
-            continue
-        version = specifiers[0].version
-        try:
-            if Version(version) == Version(str(ctx.sdk)):
-                continue
-        except InvalidVersion:
-            continue
-        target = links / (
-            f"{CORE_DISTRIBUTION_NAME.replace('-', '_')}-{version}-py3-none-any.whl"
-        )
-        if target.exists():
-            continue
-        try:
-            precheck.write_core_metadata(links, version, environment["dependencies"])
-        except (OSError, ValueError):
-            continue
-
-
-async def _install_into(
-    ctx: Context,
-    environment: dict[str, Any],
+async def _install_wheel(
     *,
     site: Path,
     package: str,
@@ -291,7 +281,7 @@ async def _install_into(
     work: Path,
     upgrade: bool = False,
 ) -> tuple[str, str | None]:
-    """在目标目录带依赖求解安装 wheel 并回读版本；返回 (状态, 原因)。"""
+    """把单个已下载 wheel 离线铺入目标目录（不求解依赖）并回读版本。"""
     args = [
         "pip",
         "install",
@@ -299,16 +289,10 @@ async def _install_into(
         str(site),
         "--python",
         sys.executable,
-        "--find-links",
-        str(environment["links"]),
-        "--index-url",
-        ctx.source,
-        "--constraint",
-        str(environment["constraints"]),
+        "--no-deps",
+        "--offline",
         "--only-binary",
         ":all:",
-        "--prerelease",
-        "allow",
     ]
     if upgrade:
         args.append("--upgrade")
@@ -323,8 +307,6 @@ async def _install_into(
         return "tool_error", str(error)[:300]
     if result.returncode != 0:
         detail = f"{result.stderr}\n{result.stdout}".strip()
-        if result.returncode == 1 and "No solution found" in detail:
-            return "failed", "dependency_unresolved"
         return "tool_error", detail[-300:]
     installed = _installed_metadata(site, package)
     if len(installed) != 1:
@@ -334,6 +316,97 @@ async def _install_into(
             return "failed", "upgrade_failed"
     except InvalidVersion:
         return "failed", "upgrade_failed"
+    return "passed", None
+
+
+def _distribution_metadata(site: Path, package: str) -> Message | None:
+    """返回目标目录中该发行包唯一的 METADATA；缺失或重复时返回 None。"""
+    found = _installed_metadata(site, package)
+    return found[0] if len(found) == 1 else None
+
+
+def _requirement_spec(requirement: Requirement) -> str:
+    """传给 uv 的安装规格：仅用于索引解析，保留版本约束，不带 extra 与环境 marker。"""
+    return f"{requirement.name}{requirement.specifier}"
+
+
+async def _install_dependency(
+    ctx: Context,
+    site: Path,
+    env: dict[str, str],
+    requirement: Requirement,
+) -> tuple[str, str | None]:
+    """从发行源向隔离导入目录安装单个非宿主依赖，不自动拉取依赖树。"""
+    if requirement.url is not None:
+        # 直接 URL 依赖不能静默退化为按发行名从索引解析。
+        return "failed", "upgrade_import_url_dependency"
+    args = [
+        "pip",
+        "install",
+        "--target",
+        str(site),
+        "--python",
+        sys.executable,
+        "--no-deps",
+        "--index-url",
+        ctx.source,
+        "--only-binary",
+        ":all:",
+        "--prerelease",
+        "allow",
+        _requirement_spec(requirement),
+    ]
+    try:
+        result = await run_uv(args, timeout=300, env=env)
+    except ToolError as error:
+        return "tool_error", str(error)[:300]
+    if result.returncode == 0:
+        return "passed", None
+    detail = f"{result.stderr}\n{result.stdout}".strip()
+    if result.returncode == 1 and "No solution found" in detail:
+        return "failed", "upgrade_import_failed"
+    return "tool_error", detail[-300:]
+
+
+async def _install_import_dependencies(
+    ctx: Context, *, site: Path, candidate_path: Path, work: Path
+) -> tuple[str, str | None]:
+    """为命中 T04 证据的候选补齐隔离导入环境的非宿主依赖（含传递依赖）。
+
+    宿主锁定依赖与 auto-mas-core 由宿主环境提供，不重复安装；候选新增的
+    共享库或第三方依赖从发行源装入 site 并逐层展开。
+    """
+    metadata = read_wheel_metadata(candidate_path)
+    if metadata is None:
+        return "tool_error", "无法读取候选 wheel 的依赖声明"
+    host_names, lock_error = await host_dependency_names(ctx, work)
+    if host_names is None:
+        return "tool_error", lock_error or "无法读取宿主锁定依赖"
+    skip = {canonicalize_name(CORE_DISTRIBUTION_NAME), *host_names}
+    env = {**os.environ, "UV_CACHE_DIR": str(work / "uv-cache")}
+    queue = list(active_requirements(metadata))
+    extras_by_name: dict[str, set[str]] = {}
+    while queue:
+        requirement = queue.pop(0)
+        name = canonicalize_name(requirement.name)
+        if name in skip:
+            continue
+        wanted = set(requirement.extras)
+        if name in extras_by_name:
+            combined = extras_by_name[name] | wanted
+            if combined == extras_by_name[name]:
+                continue
+            extras_by_name[name] = combined
+        else:
+            if len(extras_by_name) >= MAX_IMPORT_DEPENDENCIES:
+                return "tool_error", "候选非宿主依赖数量超过上限"
+            status, failure = await _install_dependency(ctx, site, env, requirement)
+            if status != "passed":
+                return status, failure
+            extras_by_name[name] = wanted
+        installed = _distribution_metadata(site, name)
+        if installed is not None:
+            queue.extend(active_requirements(installed, extras=extras_by_name[name]))
     return "passed", None
 
 
@@ -410,7 +483,6 @@ async def _load_baseline(
 
 
 async def _install_upgrade(
-    ctx: Context,
     *,
     site: Path,
     package: str,
@@ -420,15 +492,12 @@ async def _install_upgrade(
     candidate_path: Path,
     work: Path,
 ) -> tuple[str, str | None]:
-    """在带宿主锁定约束的环境中先装基线再升级候选，并回读版本与核心依赖。"""
-    environment, error = await prepare_solve_links(ctx, work)
-    if error is not None or environment is None:
-        return "tool_error", str((error or {}).get("reason"))[:300]
-    _ensure_compatible_core(ctx, environment, baseline_meta.requires_core)
-    _ensure_compatible_core(ctx, environment, candidate.requires_core)
-    status, failure = await _install_into(
-        ctx,
-        environment,
+    """离线先铺入基线旧 wheel 再以 --upgrade 替换为候选，并回读版本与核心依赖。
+
+    升级步只验证轮子替换与元数据，历史基线的 SDK 区间依赖与新版宿主差异不会
+    在此误杀；依赖兼容性由 resolve_batch 按宿主锁定约束统一校验。
+    """
+    status, failure = await _install_wheel(
         site=site,
         package=package,
         wheel=baseline_path,
@@ -437,9 +506,7 @@ async def _install_upgrade(
     )
     if status != "passed":
         return status, failure
-    status, failure = await _install_into(
-        ctx,
-        environment,
+    status, failure = await _install_wheel(
         site=site,
         package=package,
         wheel=candidate_path,
@@ -502,9 +569,8 @@ async def _upgrade_after_baseline(
     work: Path,
     run_import_smoke: bool,
 ) -> tuple[str, str | None]:
-    """基线就绪后安装升级候选、回读核验，并按需做隔离导入冒烟。"""
+    """基线就绪后安装升级候选、回读核验，并按需补齐依赖并做隔离导入冒烟。"""
     status, failure = await _install_upgrade(
-        ctx,
         site=site,
         package=package,
         baseline_meta=baseline_meta,
@@ -515,11 +581,17 @@ async def _upgrade_after_baseline(
     )
     if status != "passed":
         return status, failure
-    if run_import_smoke:
-        module = _import_name(site, package)
-        smoke_status, smoke_reason = await _import_smoke(site, ctx.host_root, module)
-        if smoke_status != "passed":
-            return smoke_status, smoke_reason
+    if not run_import_smoke:
+        return "passed", None
+    status, failure = await _install_import_dependencies(
+        ctx, site=site, candidate_path=candidate_path, work=work
+    )
+    if status != "passed":
+        return status, failure
+    module = _import_name(site, package)
+    smoke_status, smoke_reason = await _import_smoke(site, ctx.host_root, module)
+    if smoke_status != "passed":
+        return smoke_status, smoke_reason
     return "passed", None
 
 
@@ -540,7 +612,8 @@ async def check_upgrade(
     """返回 (passed|pending|failed|tool_error, 原因, 补充字段)。
 
     允许显式基线指向已撤回版本以验证撤包替代；未显式给出时自动选未撤回的旧版本，
-    候选为首版时记 not_applicable/new_package。升级在带依赖求解的环境中先装基线再升级。
+    候选为首版时记 not_applicable/new_package。升级在离线目标目录先装基线再替换为候选；
+    命中 T04 证据时才补齐非宿主依赖并做隔离导入冒烟。
     """
     (
         status,

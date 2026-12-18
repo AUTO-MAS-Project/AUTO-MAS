@@ -7,12 +7,15 @@ import lzma
 import re
 import tomllib
 import zlib
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from email.message import Message
 from email.parser import Parser
 from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile, ZipFile
 
+from packaging.markers import default_environment
 from packaging.requirements import Requirement
 from packaging.utils import (
     InvalidWheelFilename,
@@ -138,6 +141,64 @@ def _checked_plugin_id(
     return plugin_id
 
 
+def _read_metadata(archive: ZipFile, wheel_name: str) -> Message:
+    """读取 wheel 唯一 METADATA 并解析；格式或数量不合规抛 PluginMetadataError。"""
+    paths = [
+        name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
+    ]
+    if len(paths) != 1:
+        raise PluginMetadataError(f"wheel 必须包含唯一 METADATA：{wheel_name}")
+    entry = archive.getinfo(paths[0])
+    if entry.file_size > MAX_METADATA_BYTES:
+        raise PluginMetadataError(f"wheel 的 METADATA 超过 8 MB：{wheel_name}")
+    try:
+        return Parser().parsestr(archive.read(entry).decode("utf-8"))
+    except UnicodeDecodeError as error:
+        raise PluginMetadataError(
+            f"wheel 元数据不是有效 UTF-8：{wheel_name}"
+        ) from error
+
+
+def read_wheel_metadata(wheel: Path) -> Message | None:
+    """只读读取 wheel 的 METADATA；包体缺失、超限或损坏返回 None。"""
+    try:
+        with ZipFile(wheel) as archive:
+            return _read_metadata(archive, wheel.name)
+    except (
+        PluginMetadataError,
+        BadZipFile,
+        OSError,
+        KeyError,
+        RuntimeError,
+        EOFError,
+        NotImplementedError,
+        ValueError,
+        zlib.error,
+        lzma.LZMAError,
+    ):
+        return None
+
+
+def active_requirements(
+    metadata: Message, *, extras: Iterable[str] = ()
+) -> tuple[Requirement, ...]:
+    """返回当前环境真实生效的 Requires-Dist 依赖；未启用的 extra 依赖不计入。"""
+    environment = default_environment()
+    contexts = [environment, *({**environment, "extra": extra} for extra in extras)]
+    requirements: list[Requirement] = []
+    for raw in metadata.get_all("Requires-Dist", []) or []:
+        try:
+            requirement = Requirement(raw)
+        except ValueError:
+            continue
+        if requirement.marker is not None and not any(
+            requirement.marker.evaluate(context) for context in contexts
+        ):
+            continue
+        requirements.append(requirement)
+    return tuple(requirements)
+
+
 def inspect_metadata(
     metadata: Any,
     filename: str,
@@ -199,22 +260,7 @@ def inspect_wheel(
     """只读 wheel 元数据，核对发行身份、插件 ID 与目标 SDK 依赖。"""
     try:
         with ZipFile(wheel) as archive:
-            paths = [
-                name
-                for name in archive.namelist()
-                if name.endswith(".dist-info/METADATA")
-            ]
-            if len(paths) != 1:
-                raise PluginMetadataError(f"wheel 必须包含唯一 METADATA：{wheel.name}")
-            entry = archive.getinfo(paths[0])
-            if entry.file_size > MAX_METADATA_BYTES:
-                raise PluginMetadataError(f"wheel 的 METADATA 超过 8 MB：{wheel.name}")
-            try:
-                metadata = Parser().parsestr(archive.read(entry).decode("utf-8"))
-            except UnicodeDecodeError as error:
-                raise PluginMetadataError(
-                    f"wheel 元数据不是有效 UTF-8：{wheel.name}"
-                ) from error
+            metadata = _read_metadata(archive, wheel.name)
     except PluginMetadataError:
         raise
     except (

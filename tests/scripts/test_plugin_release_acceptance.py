@@ -895,10 +895,10 @@ def test_workflow_exposes_evidence_manifest_and_package_inputs():
     # 证据按逗号分隔逐项下载，支持精确名与 Go filepath.Match 通配。
     assert "--pattern" in evidence["run"] and "--name" in evidence["run"]
     assert "Contains('*')" not in evidence["run"]
-    # 手动触发时证据来自另一次运行：输入说明与运行时校验都要求填写运行编号。
+    # 手动触发时仅在使用 expected_digest_artifact 或 manifest 条目省略 run_id 时要求运行编号。
     run_id_input = dispatch_inputs["expected_digest_run_id"]
-    assert "手动触发必须填写" in run_id_input["description"]
-    assert "留空取本次运行" not in run_id_input["description"]
+    assert "省略 run_id" in run_id_input["description"]
+    assert "expected_digest_artifact" in run_id_input["description"]
     assert "EXPECTED_DIGEST_RUN_ID" in evidence["env"]
     assert "workflow_dispatch" in evidence["run"]
 
@@ -1985,7 +1985,7 @@ def test_import_smoke_does_not_interpolate_module_name(tmp_path, monkeypatch):
     assert len(seen) == 1
 
 
-def test_upgrade_command_uses_dependency_environment(monkeypatch, tmp_path):
+def test_upgrade_wheel_commands_use_offline_replacement(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
     from plugin_acceptance import batch as batch_module
@@ -1996,20 +1996,7 @@ def test_upgrade_command_uses_dependency_environment(monkeypatch, tmp_path):
         seen.append(args)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    environment = {
-        "links": tmp_path / "links",
-        "constraints": tmp_path / "constraints.txt",
-        "dependencies": [],
-        "python_version": "3.12.13",
-    }
-    environment["links"].mkdir()
-    environment["constraints"].write_text("", encoding="utf-8")
     wheel = _wheel(tmp_path / "w", version="2.0.0", core="==5.10.0b2.dev5")
-    ctx = SimpleNamespace(
-        sdk=Version("5.10.0b2.dev5"),
-        source="https://example.test/simple/",
-        host_root=tmp_path,
-    )
     monkeypatch.setattr(batch_module, "run_uv", fake_run_uv)
     site = tmp_path / "site"
     site.mkdir()
@@ -2021,9 +2008,7 @@ def test_upgrade_command_uses_dependency_environment(monkeypatch, tmp_path):
         encoding="utf-8",
     )
     status, reason = asyncio.run(
-        batch_module._install_into(
-            ctx,
-            environment,
+        batch_module._install_wheel(
             site=site,
             package="sample-plugin",
             wheel=wheel,
@@ -2034,9 +2019,241 @@ def test_upgrade_command_uses_dependency_environment(monkeypatch, tmp_path):
     )
     assert status == "passed" and reason is None
     command = seen[0]
-    assert "--no-deps" not in command and "--offline" not in command
-    assert "--find-links" in command and "--constraint" in command
+    assert "--no-deps" in command and "--offline" in command
     assert "--upgrade" in command
+    for flag in ("--find-links", "--constraint", "--index-url", "--prerelease"):
+        assert flag not in command
+
+    baseline_status, baseline_reason = asyncio.run(
+        batch_module._install_wheel(
+            site=site,
+            package="sample-plugin",
+            wheel=wheel,
+            expected_version=Version("2.0.0"),
+            work=tmp_path,
+        )
+    )
+    assert baseline_status == "passed" and baseline_reason is None
+    assert "--upgrade" not in seen[1]
+
+
+def test_upgrade_accepts_historical_sdk_range_baseline(tmp_path):
+    # 历史基线的 SDK 区间依赖与新版宿主不同，不应因套用新版约束而误杀。
+    from plugin_acceptance import batch as batch_module
+
+    old = _wheel(tmp_path / "old", version="1.0.0", core=">=5.9,<5.10")
+    new = _wheel(tmp_path / "new", version="2.0.0", core="==5.10.0b2.dev5")
+    site = tmp_path / "site"
+    work = tmp_path / "work"
+    status, reason = asyncio.run(
+        batch_module._install_upgrade(
+            site=site,
+            package="sample-plugin",
+            baseline_meta=inspect_wheel(old),
+            baseline_path=old,
+            candidate=inspect_wheel(new),
+            candidate_path=new,
+            work=work,
+        )
+    )
+    assert status == "passed" and reason is None
+    assert (site / "sample_plugin-2.0.0.dist-info").is_dir()
+    assert not (site / "sample_plugin-1.0.0.dist-info").exists()
+    # 升级步不再创建或写入共享求解目录。
+    assert not (work / "solve-env").exists()
+
+
+def test_shared_solve_links_contains_only_target_sdk_core(tmp_path):
+    from types import SimpleNamespace
+
+    from plugin_acceptance import batch as batch_module
+
+    ctx = SimpleNamespace(host_root=tmp_path / "host", sdk=Version("5.10.0b2.dev5"))
+    (tmp_path / "host").mkdir()
+    work = tmp_path / "work"
+
+    async def run():
+        return await batch_module.prepare_solve_links(ctx, work)
+
+    environment, error = asyncio.run(run())
+    assert error is None and environment is not None
+    cores = sorted(
+        path.name for path in environment["links"].glob("auto_mas_core-*.whl")
+    )
+    assert cores == ["auto_mas_core-5.10.0b2.dev5-py3-none-any.whl"]
+
+
+def test_import_dependencies_expand_non_host_transitive_deps(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from plugin_acceptance import batch as batch_module
+
+    candidate = _metadata_wheel(
+        tmp_path / "build",
+        requires=[
+            "auto-mas-core==5.10.0b2.dev5",
+            "host-dep>=1.0",
+            "shared-kit>=0.1",
+        ],
+    )
+    site = tmp_path / "site"
+    site.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    ctx = SimpleNamespace(source="https://example.test/simple/")
+    seen = []
+
+    async def fake_host_names(context, work_path):
+        return {"host-dep"}, None
+
+    async def fake_run_uv(args, *, timeout, env=None):
+        seen.append(args)
+        spec = args[-1]
+        if spec.startswith("shared-kit"):
+            name, module = "shared-kit", "shared_kit"
+            requires = ["transitive-dep>=2.0", "auto-mas-core==5.10.0b2.dev5"]
+        elif spec.startswith("transitive-dep"):
+            name, module = "transitive-dep", "transitive_dep"
+            requires = ["shared-kit>=0.1", "host-dep>=1.0"]
+        else:
+            raise AssertionError(spec)
+        info = site / f"{module}-1.0.dist-info"
+        info.mkdir(exist_ok=True)
+        requires_text = "".join(f"Requires-Dist: {item}\n" for item in requires)
+        (info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n{requires_text}",
+            encoding="utf-8",
+        )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(batch_module, "host_dependency_names", fake_host_names)
+    monkeypatch.setattr(batch_module, "run_uv", fake_run_uv)
+    status, reason = asyncio.run(
+        batch_module._install_import_dependencies(
+            ctx, site=site, candidate_path=candidate, work=work
+        )
+    )
+    assert status == "passed" and reason is None
+    assert [args[-1].split(">=")[0] for args in seen] == [
+        "shared-kit",
+        "transitive-dep",
+    ]
+    for args in seen:
+        assert "--no-deps" in args
+        assert "--find-links" not in args and "--constraint" not in args
+        assert "https://example.test/simple/" in args
+
+
+def test_import_dependency_unresolved_is_upgrade_import_failed(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from plugin_acceptance import batch as batch_module
+
+    candidate = _metadata_wheel(tmp_path / "build", requires=["shared-kit>=1.0"])
+    site = tmp_path / "site"
+    site.mkdir()
+
+    async def fake_host_names(context, work_path):
+        return set(), None
+
+    async def unresolved(args, *, timeout, env=None):
+        return SimpleNamespace(
+            returncode=1, stdout="", stderr="No solution found when resolving"
+        )
+
+    monkeypatch.setattr(batch_module, "host_dependency_names", fake_host_names)
+    monkeypatch.setattr(batch_module, "run_uv", unresolved)
+    status, reason = asyncio.run(
+        batch_module._install_import_dependencies(
+            SimpleNamespace(source="https://example.test/simple/"),
+            site=site,
+            candidate_path=candidate,
+            work=tmp_path,
+        )
+    )
+    assert status == "failed" and reason == "upgrade_import_failed"
+
+
+def test_import_dependency_rejects_direct_url_requirement(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from packaging.requirements import Requirement
+    from plugin_acceptance import batch as batch_module
+
+    candidate = _metadata_wheel(
+        tmp_path / "build",
+        requires=["shared-kit @ https://example.test/shared_kit-1.0-py3-none-any.whl"],
+    )
+    site = tmp_path / "site"
+    site.mkdir()
+
+    async def fake_host_names(context, work_path):
+        return set(), None
+
+    async def forbidden(args, *, timeout, env=None):
+        raise AssertionError("直接 URL 依赖不应退化为按索引名安装")
+
+    monkeypatch.setattr(batch_module, "host_dependency_names", fake_host_names)
+    monkeypatch.setattr(batch_module, "run_uv", forbidden)
+    status, reason = asyncio.run(
+        batch_module._install_import_dependencies(
+            SimpleNamespace(source="https://example.test/simple/"),
+            site=site,
+            candidate_path=candidate,
+            work=tmp_path,
+        )
+    )
+    assert status == "failed" and reason == "upgrade_import_url_dependency"
+
+    direct_status, direct_reason = asyncio.run(
+        batch_module._install_dependency(
+            SimpleNamespace(source="https://example.test/simple/"),
+            site,
+            {},
+            Requirement(
+                "shared-kit @ https://example.test/shared_kit-1.0-py3-none-any.whl"
+            ),
+        )
+    )
+    assert (
+        direct_status == "failed" and direct_reason == "upgrade_import_url_dependency"
+    )
+
+
+def test_upgrade_after_baseline_skips_import_deps_without_evidence(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from plugin_acceptance import batch as batch_module
+
+    async def fake_install_upgrade(**kwargs):
+        return "passed", None
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("无 T04 证据时不应安装依赖或导入候选")
+
+    monkeypatch.setattr(batch_module, "_install_upgrade", fake_install_upgrade)
+    monkeypatch.setattr(batch_module, "_install_import_dependencies", forbidden)
+    monkeypatch.setattr(batch_module, "_import_smoke", forbidden)
+    meta = inspect_wheel(
+        _wheel(tmp_path / "w", version="2.0.0", core="==5.10.0b2.dev5")
+    )
+    ctx = SimpleNamespace(host_root=tmp_path)
+    status, reason = asyncio.run(
+        batch_module._upgrade_after_baseline(
+            ctx,
+            site=tmp_path / "site",
+            package="sample-plugin",
+            baseline_meta=meta,
+            baseline_path=tmp_path / "old.whl",
+            candidate=meta,
+            candidate_path=tmp_path / "new.whl",
+            work=tmp_path,
+            run_import_smoke=False,
+        )
+    )
+    assert status == "passed" and reason is None
 
 
 def test_import_smoke_skipped_without_t04_evidence(tmp_path, monkeypatch):
@@ -2093,6 +2310,21 @@ def test_subset_real_dependency_conflict_fails(tmp_path, monkeypatch):
     assert row["status"] == "failed" and row["reason"] == "dependency_unresolved"
 
 
+def _wheel_with_extra_requirement(tmp_path: Path, base: Path, *requires: str) -> Path:
+    """在合成 wheel 的 METADATA 中追加 Requires-Dist 声明后返回新 wheel。"""
+    target_dir = tmp_path / f"extra-{len(list(tmp_path.glob('extra-*')))}"
+    target_dir.mkdir(parents=True)
+    rebuilt = target_dir / base.name
+    lines = "".join(f"Requires-Dist: {item}\n" for item in requires).encode()
+    with zipfile.ZipFile(base) as src, zipfile.ZipFile(rebuilt, "w") as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename.endswith("METADATA"):
+                data = data.replace(b"\n\n", b"\n" + lines + b"\n")
+            dst.writestr(item, data)
+    return rebuilt
+
+
 def test_subset_missing_dependency_stays_pending(tmp_path, monkeypatch):
     host = _host(tmp_path / "host")
     manifest = _manifest(
@@ -2105,16 +2337,8 @@ def test_subset_missing_dependency_stays_pending(tmp_path, monkeypatch):
         version="2.0.0",
         core="==5.10.0b2.dev5",
     )
-    # 候选声明依赖缺席的共享库。
-    legacy = tmp_path / "new2"
-    legacy.mkdir()
-    rebuilt = legacy / new.name
-    with zipfile.ZipFile(new) as src, zipfile.ZipFile(rebuilt, "w") as dst:
-        for item in src.infolist():
-            data = src.read(item.filename)
-            if item.filename.endswith("METADATA"):
-                data = data.replace(b"\n\n", b"\nRequires-Dist: missing-lib==1.0\n\n")
-            dst.writestr(item, data)
+    # 候选声明依赖受维护清单中尚未就绪的其他插件。
+    rebuilt = _wheel_with_extra_requirement(tmp_path, new, "other-plugin==1.0")
     _publish(
         tmp_path,
         source,
@@ -2151,10 +2375,78 @@ def test_subset_missing_dependency_stays_pending(tmp_path, monkeypatch):
     assert code == 0
     report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
     assert report["resolution"]["reason"] == "subset_dependency_unresolved"
-    assert report["resolution"]["missingDependencies"] == ["missing-lib"]
+    assert report["resolution"]["missingDependencies"] == ["other-plugin"]
     (row,) = report["packages"]
     assert row["status"] == "pending"
     assert row["reason"] == "subset_dependency_unresolved"
+
+
+def test_third_party_dependency_does_not_downgrade_real_conflict(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(
+        tmp_path, {"sample-plugin": "sample_plugin", "other-plugin": "other_plugin"}
+    )
+    source = tmp_path / "simple"
+    old = _wheel(tmp_path / "old", version="1.0.0", core=">=0.1.0")
+    new = _wheel(tmp_path / "new", version="2.0.0", core="==5.10.0b2.dev5")
+    # 普通 PyPI 第三方依赖不在受维护清单内，不能把真实宿主冲突降级为待验收。
+    rebuilt = _wheel_with_extra_requirement(tmp_path, new, "pywinauto>=1.0")
+    _publish(
+        tmp_path,
+        source,
+        "sample-plugin",
+        [(old, {"sha256": _sha256(old)}), (rebuilt, {"sha256": _sha256(rebuilt)})],
+    )
+    evidence = _evidence(tmp_path, wheels=[(rebuilt, _sha256(rebuilt))])
+    monkeypatch.setattr(
+        verify_module,
+        "check_upgrade",
+        lambda *args, **kwargs: asyncio.sleep(0, result=("passed", None, {})),
+    )
+    monkeypatch.setattr(
+        verify_module,
+        "resolve_batch",
+        _resolved({"status": "dependency_unresolved"}),
+    )
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--upgrade-baseline",
+                "sample-plugin==1.0.0",
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 1
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert report["resolution"] == {"status": "dependency_unresolved"}
+    rows = {row["packageName"]: row for row in report["packages"]}
+    assert rows["sample-plugin"]["status"] == "failed"
+    assert rows["sample-plugin"]["reason"] == "dependency_unresolved"
+
+
+def test_workflow_dispatch_requires_run_id_only_for_defaulted_entries():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/plugin-acceptance.yml").read_text(encoding="utf-8")
+    )
+    steps = {
+        step.get("id") or step["name"]: step
+        for step in workflow["jobs"]["accept"]["steps"]
+    }
+    script = steps["evidence"]["run"]
+    # manifest 条目自带 run_id 时无需 expected_digest_run_id；仅默认编号条目才要求。
+    assert "$missingRunId = @($manifestEntries | Where-Object { -not $_.run_id })" in (
+        script
+    )
+    assert "($artifactEntries.Count -gt 0 -or $missingRunId.Count -gt 0)" in script
+    assert "$entries = @($manifestEntries) + @($artifactEntries)" in script
 
 
 def test_workflow_maps_artifact_globs_and_keeps_default_token():
@@ -2196,22 +2488,6 @@ def test_import_name_ignores_dependency_dist_infos(tmp_path):
     )
     (target / "top_level.txt").write_text("sample_plugin\n", encoding="utf-8")
     assert _import_name(site, "sample-plugin") == "sample_plugin"
-
-
-def test_ensure_compatible_core_skips_invalid_version(tmp_path):
-    from types import SimpleNamespace
-
-    from plugin_acceptance import batch as batch_module
-
-    links = tmp_path / "links"
-    links.mkdir()
-    environment = {"links": links, "dependencies": []}
-    ctx = SimpleNamespace(sdk=Version("5.10.0b2.dev5"))
-    batch_module._ensure_compatible_core(
-        ctx, environment, ("auto-mas-core==1.*", "auto-mas-core==5.10.0b1")
-    )
-    names = sorted(path.name for path in links.glob("*.whl"))
-    assert names == ["auto_mas_core-5.10.0b1-py3-none-any.whl"]
 
 
 def test_declared_dependencies_handles_corrupted_metadata(tmp_path):
@@ -2359,20 +2635,21 @@ def _metadata_wheel(
 def test_host_dependency_names_reports_read_failures(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from plugin_acceptance import verify as verify_module
-    from plugin_acceptance.verify import _host_dependency_names
+    from plugin_acceptance import batch as batch_module
+    from plugin_acceptance.batch import host_dependency_names
 
     host = tmp_path / "host"
     host.mkdir()
     (host / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
     (host / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     ctx = SimpleNamespace(host_root=host)
+    work = tmp_path / "work"
 
     async def broken(**kwargs):
         raise ValueError("boom")
 
-    monkeypatch.setattr(verify_module.precheck, "locked_dependencies", broken)
-    names, error = asyncio.run(_host_dependency_names(ctx))
+    monkeypatch.setattr(batch_module.precheck, "locked_dependencies", broken)
+    names, error = asyncio.run(host_dependency_names(ctx, work))
     assert names is None
     assert error is not None and "boom" in error
 
@@ -2380,9 +2657,36 @@ def test_host_dependency_names_reports_read_failures(tmp_path, monkeypatch):
     async def unexpected(**kwargs):
         raise RuntimeError("unexpected")
 
-    monkeypatch.setattr(verify_module.precheck, "locked_dependencies", unexpected)
+    monkeypatch.setattr(batch_module.precheck, "locked_dependencies", unexpected)
     with pytest.raises(RuntimeError):
-        asyncio.run(_host_dependency_names(ctx))
+        asyncio.run(host_dependency_names(ctx, work))
+
+
+def test_host_dependency_names_reuses_cached_lock(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from plugin_acceptance import batch as batch_module
+    from plugin_acceptance.batch import host_dependency_names
+
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (host / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "host-lock.json").write_text(
+        json.dumps(["httpx==0.28.1", "packaging==25.0"]), encoding="utf-8"
+    )
+
+    async def forbidden(**kwargs):
+        raise AssertionError("已有缓存时不应重新导出宿主锁定依赖")
+
+    monkeypatch.setattr(batch_module.precheck, "locked_dependencies", forbidden)
+    names, error = asyncio.run(
+        host_dependency_names(SimpleNamespace(host_root=host), work)
+    )
+    assert error is None
+    assert names == {"httpx", "packaging"}
 
 
 def test_dependency_unresolved_keeps_host_lock_error_in_report(tmp_path, monkeypatch):
@@ -2409,7 +2713,9 @@ def test_dependency_unresolved_keeps_host_lock_error_in_report(tmp_path, monkeyp
     async def broken(**kwargs):
         raise ValueError("boom")
 
-    monkeypatch.setattr(verify_module.precheck, "locked_dependencies", broken)
+    from plugin_acceptance import batch as batch_module
+
+    monkeypatch.setattr(batch_module.precheck, "locked_dependencies", broken)
     with _serving(tmp_path) as simple:
         code = main(
             _args(

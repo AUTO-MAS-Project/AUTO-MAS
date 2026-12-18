@@ -42,7 +42,7 @@ on:
         default: ''
         type: string
       expected_digest_run_id:
-        description: 可选：产生证据 artifact 的本仓 workflow run ID；手动触发必须填写（证据来自另一次运行），workflow_call 留空读取调用方本次运行
+        description: 可选：产生证据 artifact 的本仓 workflow run ID；手动触发使用 expected_digest_artifact 或 manifest 条目省略 run_id 时必须填写（证据来自另一次运行），workflow_call 留空读取调用方本次运行
         required: false
         default: ''
         type: string
@@ -88,7 +88,7 @@ on:
         default: ''
         type: string
       expected_digest_run_id:
-        description: 留空时读取调用工作流本次运行的 artifact
+        description: 使用 expected_digest_artifact 或 manifest 省略 run_id 时的默认运行编号；留空时读取调用工作流本次运行的 artifact
         required: false
         default: ''
         type: string
@@ -215,36 +215,45 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           EVIDENCE_MANIFEST: ${{ inputs.evidence_manifest }}
         run: |
-          if ($env:EVENT_NAME -eq 'workflow_dispatch' -and !$env:EXPECTED_DIGEST_RUN_ID) {
-            throw '手动触发时证据 artifact 来自另一次运行，expected_digest_run_id 必须填写'
-          }
-          if ($env:EVIDENCE_RUN_ID -notmatch '^[0-9]+$') {
-            throw 'expected_digest_run_id 必须是数字运行编号'
-          }
-          $entries = @()
+          $manifestEntries = @()
           if ($env:EVIDENCE_MANIFEST) {
             try {
-              $entries = @($env:EVIDENCE_MANIFEST | ConvertFrom-Json)
+              $manifestEntries = @($env:EVIDENCE_MANIFEST | ConvertFrom-Json)
             } catch {
               throw "evidence_manifest 不是有效 JSON：$_"
             }
           }
+          $artifactEntries = @()
           foreach ($item in ($env:ARTIFACT_NAMES -split ',' | Where-Object { $_.Trim() })) {
             $name = $item.Trim()
             if ($name -match '[*?\[]') {
-              $entries += [pscustomobject]@{
+              $artifactEntries += [pscustomobject]@{
                 repository = $env:GITHUB_REPOSITORY
                 run_id = $env:EVIDENCE_RUN_ID
                 pattern = $name
               }
             } else {
-              $entries += [pscustomobject]@{
+              $artifactEntries += [pscustomobject]@{
                 repository = $env:GITHUB_REPOSITORY
                 run_id = $env:EVIDENCE_RUN_ID
                 artifact = $name
               }
             }
           }
+          # manifest 条目各自带 run_id 时无需 expected_digest_run_id；仅使用
+          # expected_digest_artifact 或 manifest 省略 run_id 时才需要默认运行编号。
+          $missingRunId = @($manifestEntries | Where-Object { -not $_.run_id })
+          if (
+            $env:EVENT_NAME -eq 'workflow_dispatch' -and
+            !$env:EXPECTED_DIGEST_RUN_ID -and
+            ($artifactEntries.Count -gt 0 -or $missingRunId.Count -gt 0)
+          ) {
+            throw '手动触发时证据 artifact 来自另一次运行，expected_digest_run_id 必须填写'
+          }
+          if ($env:EVIDENCE_RUN_ID -notmatch '^[0-9]+$') {
+            throw 'expected_digest_run_id 必须是数字运行编号'
+          }
+          $entries = @($manifestEntries) + @($artifactEntries)
           if (!$entries.Count) { throw '未提供证据 artifact 或 manifest' }
           $defaultToken = $env:GH_TOKEN
           $index = 0
