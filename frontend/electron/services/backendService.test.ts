@@ -35,6 +35,12 @@ const installGuard = vi.hoisted(() => ({ check: vi.fn() }))
 vi.mock('./installGuard', () => ({ installBlockMessage: installGuard.check }))
 const hotUpdate = vi.hoisted(() => ({ prepare: vi.fn() }))
 vi.mock('./onlineHotUpdate', () => ({ prepareOnlineHotUpdate: hotUpdate.prepare }))
+// 后端进程的系统创建时间只能在 Windows 上读取，这里固定返回。
+const BACKEND_STARTED_AT = '2026-12-18T00:00:00.000Z'
+vi.mock('./updateStaging', async importOriginal => ({
+  ...(await importOriginal<typeof import('./updateStaging')>()),
+  processStart: async (pid: number) => (pid === 9001 ? BACKEND_STARTED_AT : undefined),
+}))
 // 更新弹窗的检查不渲染 DOM；启动、更新状态与退出协调仍运行生产代码。
 vi.mock('ant-design-vue', () => ({ Modal: {}, message: {}, notification: {} }))
 vi.mock('https', () => ({
@@ -2433,7 +2439,7 @@ it('跟随 dev 的 alpha 安装不准备同 SDK 热更', async () => {
   backend.close(0)
 })
 
-it('已准备好后仍查远端：同一提交沿用提交说明，远端前进时改准备新提交', async () => {
+it('已准备好后仍查远端：沿用提交说明，远端前进时保留已备好的提交', async () => {
   process.env[RUNTIME_MODE_ENV] = 'managed'
   process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
   const service = createService()
@@ -2477,25 +2483,31 @@ it('已准备好后仍查远端：同一提交沿用提交说明，远端前进�
     .mockResolvedValueOnce({
       status: 'ready',
       operationId: 'x',
+      remoteCommit: first,
       confirmAtStartup: false,
       commitMessage: 'fix',
     })
-    .mockResolvedValueOnce({ status: 'ready', operationId: 'x', confirmAtStartup: false })
-    .mockResolvedValueOnce({ status: 'ready', operationId: 'y', confirmAtStartup: false })
-  for (const [index, remoteCommit, commitMessage] of [
-    [3, first, 'fix'],
-    [4, first, 'fix'],
-    [5, second, undefined],
+    // 复用已落盘记录：远端前进时待换入的仍是先备好的提交。
+    .mockResolvedValue({
+      status: 'ready',
+      operationId: 'x',
+      remoteCommit: first,
+      confirmAtStartup: false,
+    })
+  for (const [index, remote] of [
+    [3, first],
+    [4, first],
+    [5, second],
   ] as const) {
     const pending = service.checkRuntimeBackendUpdate()
     const child = await waitForSpawn(index)
-    child.stdout.feed(check(remoteCommit))
+    child.stdout.feed(check(remote))
     child.close(0)
-    expect(await pending).toMatchObject({ staged: true, remoteCommit, commitMessage })
+    expect(await pending).toMatchObject({ staged: true, remoteCommit: first, commitMessage: 'fix' })
     expect(hotUpdate.prepare).toHaveBeenLastCalledWith(
       expect.anything(),
       expect.anything(),
-      expect.objectContaining({ remoteCommit })
+      expect.objectContaining({ remoteCommit: remote })
     )
   }
   expect(hotUpdate.prepare).toHaveBeenCalledTimes(3)
@@ -2506,8 +2518,24 @@ it('已准备好后仍查远端：同一提交沿用提交说明，远端前进�
 it.each([
   {
     name: 'ready',
-    hot: { status: 'ready', operationId: 'x', confirmAtStartup: false, commitMessage: 'fix' },
+    hot: {
+      status: 'ready',
+      operationId: 'x',
+      remoteCommit: 'b'.repeat(40),
+      confirmAtStartup: false,
+      commitMessage: 'fix',
+    },
     expected: { updateAvailable: true, staged: true, commitMessage: 'fix' },
+  },
+  {
+    name: 'confirm',
+    hot: {
+      status: 'ready',
+      operationId: 'x',
+      remoteCommit: 'b'.repeat(40),
+      confirmAtStartup: true,
+    },
+    expected: { updateAvailable: true, staged: true, confirmAtStartup: true },
   },
   {
     name: 'skipped',
@@ -2587,7 +2615,8 @@ it.each([
     expect.objectContaining({
       releaseVersion: 'v5.5.0-beta.3',
       remoteCommit: commit,
-      oldBackend: { pid: expect.any(Number), startedAt: expect.any(String) },
+      // 受监督的 Python 进程及其系统创建时间，而非 Runtime 监督进程或就绪时刻。
+      oldBackend: { pid: 9001, startedAt: BACKEND_STARTED_AT },
     })
   )
   // 准备热更不重启或停止正在运行的后端，除检查外不再拉起 Runtime。

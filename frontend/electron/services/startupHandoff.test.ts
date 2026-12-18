@@ -292,6 +292,8 @@ beforeEach(async () => {
       actions.push('verify')
       return result(id, {
         ...identity,
+        // 在线热更按运行平台建记录；CI 不一定是 Windows，按记录回报目标平台。
+        platform: active().target.platform,
         candidateDigest,
         verified: true,
         wheels,
@@ -1229,69 +1231,85 @@ describe('运行中准备同 SDK 热更（T14）', () => {
       target: { appVersion: version, originAppVersion: version, targetSourceCommit: commit },
       baseline: { appVersion: version, sdkVersion: sdk, sourceCommit: oldCommit },
       // 下次启动凭旧后端身份确认它已退出，才允许备份与换入。
-      processHandoff: { oldBackend: { ...oldBackend, exitReason: 'update_restart' } },
+      processHandoff: { oldBackend },
       candidate: {
         stagedSourceDir: 'runtime/candidates/' + op.operationId + '/repo',
       },
     })
+    // 退出原因待实际为更新重启时才确定：准备后正常关机再开机不能跳过开机自动任务。
+    expect(op.processHandoff.oldBackend?.exitReason).toBeUndefined()
     // 运行中只暂存与核对，不触碰现役环境。
     expect(actions).toContain('workspace stage')
+    expect(actions).toContain('prepare')
     expect(actions).not.toContain('swap')
     expect(boundary.confirm).not.toHaveBeenCalled()
 
     actions = []
     expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
     expect(actions).not.toContain('workspace stage')
+    // 换入前按最新撤包快照重解；锁未变时只复核已备好的候选，不重新准备。
+    expect(actions).toContain('verify')
+    expect(actions).not.toContain('prepare')
     expect(actions).toContain('swap')
-    expect(actions).not.toContain('solve')
+    expect(backend.startForHandoff).toHaveBeenCalledWith(
+      expect.objectContaining({ AUTO_MAS_START_REASON: 'restart' }),
+      true,
+      expect.anything()
+    )
     expect(readJson(join(dirname(file), 'history', op.operationId + '.json'))).toMatchObject({
       status: 'ready',
       target: { targetSourceCommit: commit },
     })
   })
 
-  it('同一提交重复检查不重复暂存；远端前进时作废旧记录并按新提交准备', async () => {
+  it('重复检查不重复暂存；远端前进时保留已备好的候选，并刷新旧后端身份', async () => {
     installed()
     // 包版本不变：后台准备直接接受方案，无需启动时确认。
     wheels = [{ package: 'auto-mas-test', version: '1.0' }]
     sources()
     const first = (await prepare()) as { operationId: string }
-    expect(await prepare()).toEqual({
-      status: 'ready',
-      operationId: first.operationId,
-      confirmAtStartup: false,
-    })
+    const kept = { status: 'ready', operationId: first.operationId, remoteCommit: commit }
+    expect(await prepare()).toMatchObject({ ...kept, confirmAtStartup: false })
+    // Runtime 只能清理当前记录的候选，不能先毁掉已备好的候选再去验证新提交。
+    expect(await prepare('c'.repeat(40))).toMatchObject(kept)
     expect(actions.filter(a => a === 'workspace stage')).toHaveLength(1)
+    expect(actions).not.toContain('settle')
+    expect(active().target.targetSourceCommit).toBe(commit)
 
-    const newer = 'c'.repeat(40)
-    const second = await prepare(newer)
-    expect(second).toMatchObject({ status: 'ready', confirmAtStartup: false })
-    expect((second as { operationId: string }).operationId).not.toBe(first.operationId)
-    expect(active().target.targetSourceCommit).toBe(newer)
-    // 旧记录已按取消结案，Runtime 清理了它的候选目录。
-    expect(actions).toContain('settle')
-    expect(readJson(join(dirname(file), 'history', first.operationId + '.json'))).toMatchObject({
-      stage: 'completed',
-      status: 'cancelled',
-    })
+    // 后端崩溃被重新拉起后，记录改指向当前进程。
+    const restarted = { pid: 5151, startedAt: new Date(Date.now() + 1000).toISOString() }
+    expect(
+      await prepareOnlineHotUpdate(launch(), boundary.create({ appRoot: root }), {
+        appVersion: version,
+        releaseVersion: version,
+        remoteCommit: commit,
+        oldBackend: restarted,
+      })
+    ).toMatchObject(kept)
+    expect(active().processHandoff.oldBackend).toEqual(restarted)
   })
 
-  it('插件版本需要变化时留到下次启动确认，运行中不弹窗', async () => {
+  it('包版本有变化时照常备好候选，只把确认留到下次启动，运行中不弹窗', async () => {
     installed()
     sources({ constraint: 'dep==2' })
     expect(await prepare()).toMatchObject({ status: 'ready', confirmAtStartup: true })
     expect(boundary.confirm).not.toHaveBeenCalled()
-    expect(active()).toMatchObject({
-      stage: 'preparing',
+    expect(actions).toContain('prepare')
+    const op = active()
+    expect(op).toMatchObject({
+      stage: 'handoff_pending',
       status: 'waiting_handoff',
-      candidate: null,
-      lock: null,
       userDecisions: { confirmedAt: null },
     })
+    expect(op.lock).not.toBeNull()
+    expect(op.candidate).not.toBeNull()
+    actions = []
 
     expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+    // 启动换入前展示方案；确认后复核并复用运行中备好的候选。
     expect(boundary.confirm).toHaveBeenCalledOnce()
-    expect(actions).toContain('prepare')
+    expect(actions).toContain('verify')
+    expect(actions).not.toContain('prepare')
     expect(actions).toContain('swap')
   })
 
@@ -1412,6 +1430,61 @@ describe('运行中准备同 SDK 热更（T14）', () => {
     })
     expect(actions).not.toContain('settle')
     expect(actions).not.toContain('swap')
+  })
+
+  it('换入时新旧均撤包被隔离：现场留给修复页，不当作放弃热更', async () => {
+    installed()
+    sources()
+    expect(await prepare()).toMatchObject({ status: 'ready' })
+    const op = active()
+    const base = boundary.create.getMockImplementation()!
+    boundary.create.mockImplementationOnce(options => ({
+      ...base(options),
+      operation: async (action: string, id: string) => {
+        if (action === 'swap')
+          return result(id, {
+            oldBackendExited: true,
+            nextStage: 'preparing',
+            previousParked: true,
+          })
+        return operation(action, id)
+      },
+    }))
+    const failed = await service.run(version, version, vi.fn())
+    expect(failed).toMatchObject({ success: false, code: 'VERSION_REVOKED' })
+    expect(active()).toMatchObject({
+      operationId: op.operationId,
+      kind: 'same_sdk_hot_update',
+      stage: 'preparing',
+      status: 'needs_repair',
+      previousParked: true,
+    })
+    expect(actions).not.toContain('settle')
+    expect(actions).not.toContain('boot')
+  })
+
+  it('放弃热更时清理未完成：保留已结案记录并提示重试，不白跑一轮启动', async () => {
+    installed()
+    sources({ constraint: 'dep==2' })
+    expect(await prepare()).toMatchObject({ status: 'ready', confirmAtStartup: true })
+    const op = active()
+    boundary.confirm.mockResolvedValue(false)
+    const base = boundary.create.getMockImplementation()!
+    boundary.create.mockImplementationOnce(options => ({
+      ...base(options),
+      operation: async (action: string, id: string) => {
+        if (action === 'settle') return result(id, { cleanupPending: true })
+        return operation(action, id)
+      },
+    }))
+    actions = []
+    await expect(service.run(version, version, vi.fn())).rejects.toThrow('候选清理未完成')
+    expect(active()).toMatchObject({
+      operationId: op.operationId,
+      stage: 'completed',
+      status: 'cancelled',
+    })
+    expect(actions).not.toContain('boot')
   })
 
   it('已有其他未完成操作时不改动现场', async () => {

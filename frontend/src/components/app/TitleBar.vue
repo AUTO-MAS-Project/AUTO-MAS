@@ -38,6 +38,20 @@
             {{ t('bootstrap.comp.backendUpdateDevUnsupported') }}
           </span>
           <span
+            v-else-if="isRuntimeManaged && runtimeBackendUpdateBlocked"
+            class="update-hint clickable"
+            :title="runtimeBackendUpdateBlocked.reason"
+            @click="handleBlockedBackendUpdateClick"
+          >
+            {{
+              t(
+                runtimeBackendUpdateBlocked.requiresFullUpgrade
+                  ? 'bootstrap.comp.backendUpdateNeedsFullUpgrade'
+                  : 'bootstrap.comp.backendUpdateBlocked'
+              )
+            }}
+          </span>
+          <span
             v-else-if="
               isRuntimeManaged &&
               (runtimeBackendUpdateAvailable || backendUpdateInfo?.if_need_update)
@@ -139,6 +153,9 @@ import {
   backendUpdateInfo,
   runtimeBackendUpdateAvailable,
   runtimeBackendUpdateCommitMessage,
+  runtimeBackendUpdateConfirmAtStartup,
+  runtimeBackendUpdateBlocked,
+  checkRuntimeBackendUpdate,
 } from '@/composables/useVersionService'
 import { useUpdateModal } from '@/composables/useUpdateChecker'
 import { useAppInitialization } from '@/composables/useAppInitialization'
@@ -245,14 +262,44 @@ const handleAppUpdateClick = () => {
  */
 const resolveRuntimeUpdateVersion = (): string => updateInfo.value?.latest_version || version.value
 
+// 同 SDK 热更被拒绝：说明原因。SDK 变化只能整包升级，不能退回旧的后端更新入口。
+const handleBlockedBackendUpdateClick = () => {
+  const blocked = runtimeBackendUpdateBlocked.value
+  if (!blocked) return
+  const fullUpgrade = blocked.requiresFullUpgrade && !!updateInfo.value?.if_need_update
+  void confirm({
+    title: t(
+      blocked.requiresFullUpgrade
+        ? 'bootstrap.comp.backendUpdateNeedsFullUpgrade'
+        : 'bootstrap.comp.backendUpdateBlocked'
+    ),
+    description: blocked.reason,
+    okText: fullUpgrade
+      ? t('bootstrap.comp.updateAvailableHint', { version: updateInfo.value?.latest_version })
+      : t('bootstrap.comp.backendUpdateCheckAgain'),
+    cancelText: t('bootstrap.comp.cancel'),
+    onOk: async () => {
+      if (fullUpgrade) handleAppUpdateClick()
+      else await checkRuntimeBackendUpdate()
+    },
+  })
+}
+
 // 处理后端更新点击
 const handleBackendUpdateClick = () => {
+  const readyConfirm = () =>
+    runtimeBackendUpdateConfirmAtStartup.value
+      ? [
+          h('p', t('bootstrap.comp.backendUpdateReadyConfirm')),
+          h('p', t('bootstrap.comp.backendUpdateConfirmAtStartupNote')),
+        ]
+      : [h('p', t('bootstrap.comp.backendUpdateReadyConfirm'))]
   void confirm({
     title: t('bootstrap.comp.restartBackendUpdate'),
     description:
       runtimeBackendUpdateAvailable.value && runtimeBackendUpdateCommitMessage.value
         ? h('div', [
-            h('p', t('bootstrap.comp.backendUpdateReadyConfirm')),
+            ...readyConfirm(),
             h('strong', t('bootstrap.comp.backendUpdateLatestCommit')),
             h(
               'div',
@@ -267,11 +314,9 @@ const handleBackendUpdateClick = () => {
               runtimeBackendUpdateCommitMessage.value
             ),
           ])
-        : t(
-            runtimeBackendUpdateAvailable.value
-              ? 'bootstrap.comp.backendUpdateReadyConfirm'
-              : 'bootstrap.comp.backendAboutUpdateWhich'
-          ),
+        : runtimeBackendUpdateAvailable.value
+          ? h('div', readyConfirm())
+          : t('bootstrap.comp.backendAboutUpdateWhich'),
     okText: t('bootstrap.comp.confirm'),
     cancelText: t('bootstrap.comp.cancel'),
     onOk: async () => {

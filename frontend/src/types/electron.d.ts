@@ -577,6 +577,8 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     precheckError?: string
     /** 目标后端改变了插件 SDK，不能热更，只能下载完整安装包。 */
     requiresFullUpgrade?: boolean
+    /** 候选已备好，但包版本有变化，下次启动换入前需确认方案。 */
+    confirmAtStartup?: boolean
     staged?: boolean
     currentCommit?: string
     remoteCommit?: string

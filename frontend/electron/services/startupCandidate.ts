@@ -62,7 +62,11 @@ export function startupSource(config: RuntimeLaunchConfig, operationId: string):
 }
 
 // 只取消正在执行的源码命令，交接锁和后续修复仍由启动流程持有。
-async function runSourceCommand(client: RuntimeClient, args: string[], signal?: AbortSignal) {
+export async function runSourceCommand(
+  client: RuntimeClient,
+  args: string[],
+  signal?: AbortSignal
+) {
   signal?.throwIfAborted()
   let cancel: (() => void) | undefined
   try {

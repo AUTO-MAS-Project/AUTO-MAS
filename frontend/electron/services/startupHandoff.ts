@@ -31,6 +31,7 @@ import {
 } from './startupCandidate'
 import { getLogger } from './logger'
 import {
+  addSkippedCommit,
   archive,
   checkpoint,
   commitPattern,
@@ -38,6 +39,7 @@ import {
   newOperation,
   readJson,
   readOperation,
+  readSkippedCommits,
   writeJson,
   type StartupConfig,
   type StartupOperation,
@@ -273,9 +275,7 @@ export class StartupHandoff {
       throw new Error('未能确认恢复结果')
     if (op.kind === 'same_sdk_hot_update') {
       if (result.skippedCommit !== op.target.targetSourceCommit) throw new Error('恢复提交不匹配')
-      const file = join(dirname(activeManifest(appRoot)), 'skipped-commits.json')
-      const skipped = readJson<string[]>(file) ?? []
-      writeJson(file, [...new Set([...skipped, result.skippedCommit])])
+      addSkippedCommit(appRoot, op.target.targetSourceCommit!)
     }
     // 只有环境和同批数据都已恢复，才按旧注册表复查撤包并启动旧后端。
     op.failureEvidence.dataRestored = true
@@ -383,6 +383,8 @@ export class StartupHandoff {
       const current = tag(version)
       const origin = initialized && tag(initialized)
       const active = readOperation(installed.record)
+      // op 与 active 是同一对象，换入后会改写 stage；单独留存本轮接管时的阶段。
+      const entryStage = active?.stage
       if (active && (await isOperationOwnerAlive(active.processHandoff.owner)))
         throw new Error('上次操作仍由另一个进程持有，请退出旧版后重试')
       if (
@@ -485,10 +487,7 @@ export class StartupHandoff {
           op = undefined
         }
         if (op?.kind === 'same_sdk_hot_update' && beforeSwap(op) && op.target.targetSourceCommit) {
-          const skipped = readJson<string[]>(
-            join(dirname(activeManifest(appRoot)), 'skipped-commits.json')
-          )
-          if (skipped?.includes(op.target.targetSourceCommit)) {
+          if (readSkippedCommits(appRoot).includes(op.target.targetSourceCommit)) {
             archive(appRoot, op)
             op = undefined
           }
@@ -721,19 +720,33 @@ export class StartupHandoff {
             )
           }
           if (lostLock || op.stage === 'completed') throw error
-          // 同 SDK 热更在准备阶段失败或被拒绝时现役环境未动，放弃本次热更，不让它阻塞启动。
-          // 旧后端退出或备份核验失败仍按原流程进入修复页，不能当作取消。
-          if (op.kind === 'same_sdk_hot_update' && op.stage === 'preparing' && !signal.aborted) {
+          // 同 SDK 热更在换入前失败或被拒绝时现役环境未动，放弃本次热更，不让它阻塞启动。
+          // 只认本轮从换入前阶段接管、且从未隔离旧环境的记录：换入或撤包隔离后切回
+          // preparing 的现场必须留给修复页；旧后端退出或备份核验失败也不在此列。
+          if (
+            op.kind === 'same_sdk_hot_update' &&
+            op.stage === 'preparing' &&
+            (entryStage === 'preparing' || entryStage === 'handoff_pending') &&
+            !op.previousParked &&
+            !op.replacedRevoked &&
+            !signal.aborted
+          ) {
             rememberFailure(op, error)
             getLogger('启动接管').warn('同 SDK 热更未能准备，已放弃并按现役环境启动', error)
+            checkpoint(appRoot, op, 'completed', 'cancelled')
+            // 已结案的记录由下次启动补做清理，与常规结案的重试路径一致。
+            let pending: boolean
             try {
-              checkpoint(appRoot, op, 'completed', 'cancelled')
-              if (!(await handoff().settle())) archive(appRoot, op)
-              return HOT_UPDATE_ABANDONED
+              pending = await handoff().settle()
             } catch (cleanupError) {
               getLogger('启动接管').warn('放弃热更时清理失败，已保留记录', cleanupError)
-              throw error
+              throw new Error('已放弃本次后端热更，但候选清理未完成，请重试', {
+                cause: cleanupError,
+              })
             }
+            if (pending) throw new Error('已放弃本次后端热更，但候选清理未完成，请重试')
+            archive(appRoot, op)
+            return HOT_UPDATE_ABANDONED
           }
           if (
             op.stage === 'rolling_back' &&

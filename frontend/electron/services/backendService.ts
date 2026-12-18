@@ -1,6 +1,7 @@
 import { beginMainFeature } from './featureAnalytics'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { prepareOnlineHotUpdate, type OnlineHotUpdateResult } from './onlineHotUpdate'
+import { processStart } from './updateStaging'
 import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './scheduledWakeup'
 /**
  * 后端服务管理
@@ -159,6 +160,8 @@ interface RuntimeBackendUpdateCheck {
   precheckError?: string
   /** 目标提交改变了 SDK，只能整包升级。 */
   requiresFullUpgrade?: boolean
+  /** 候选已备好；包版本有变化，下次启动换入前需用户确认方案。 */
+  confirmAtStartup?: boolean
   staged?: boolean
   currentCommit?: string
   remoteCommit?: string
@@ -1806,7 +1809,7 @@ export class BackendService {
   /** 检查 managed 受管仓库的同分支远端 Commit，并在后台准备可供下次启动启用的更新。 */
   checkRuntimeBackendUpdate(): Promise<RuntimeBackendUpdateCheck> {
     if (this.runtimeStopping || this.startFlight) return Promise.resolve({ updateAvailable: false })
-    // 已准备好也要继续查远端：远端前进时作废旧热更，改准备新提交。同一提交不会重复下载。
+    // 已准备好也继续查远端，以刷新旧后端身份；已备好的提交保留到下次启动换入，不重复下载。
     if (this.runtimeUpdateFlight) return this.runtimeUpdateFlight
     if ([...this.runtimeClients].some(client => client.hasActiveSessions))
       return Promise.resolve({ updateAvailable: false })
@@ -1816,6 +1819,8 @@ export class BackendService {
       .then(result => {
         if (cancellation.signal.aborted) return { updateAvailable: false }
         if (result.staged) this.runtimeUpdateReady = result
+        // 不可热更或已无待换入的提交时，作废此前的就绪结论；瞬时失败保留。
+        else if (!result.error || result.precheckError) this.runtimeUpdateReady = null
         if (result.error) logger.debug(`后台后端更新未完成: ${result.error}`)
         return result
       })
@@ -1868,8 +1873,18 @@ export class BackendService {
         // 不可重试的拒绝（如 SDK 变化）按提交记住，避免每轮检查重新下载同一提交。
         const rejected = this.runtimeUpdateRejected
         if (rejected?.remoteCommit === remoteCommit) return rejected
-        const supervisor = this.runtimeHandle
-        if (!supervisor?.pid || !this.startTime)
+        // 下次启动由 Runtime 核对旧后端已退出：记录受监督的 Python 进程及其系统创建时间。
+        const supervisedPid = () => {
+          try {
+            return this.upgradeBackendPid
+          } catch {
+            return undefined
+          }
+        }
+        const pid = supervisedPid()
+        const startedAt = pid ? await processStart(pid) : undefined
+        // 读取创建时间期间后端可能已重启，PID 变了就不能作为交接依据。
+        if (!pid || !startedAt || supervisedPid() !== pid)
           return {
             updateAvailable: true,
             staged: false,
@@ -1887,7 +1902,7 @@ export class BackendService {
             appVersion: app.getVersion(),
             releaseVersion: version,
             remoteCommit,
-            oldBackend: { pid: supervisor.pid, startedAt: this.startTime.toISOString() },
+            oldBackend: { pid, startedAt },
             signal,
           })
         } finally {
@@ -1898,11 +1913,13 @@ export class BackendService {
             updateAvailable: true,
             staged: true,
             currentCommit,
-            remoteCommit,
-            // 同一提交复用已落盘记录时没有新的暂存回执，沿用上次拿到的提交说明。
+            // 远端已前进时，待换入的仍是先备好的提交。
+            remoteCommit: hot.remoteCommit,
+            confirmAtStartup: hot.confirmAtStartup || undefined,
+            // 复用已落盘记录时没有新的暂存回执，沿用上次拿到的提交说明。
             commitMessage:
               hot.commitMessage ??
-              (this.runtimeUpdateReady?.remoteCommit === remoteCommit
+              (this.runtimeUpdateReady?.remoteCommit === hot.remoteCommit
                 ? this.runtimeUpdateReady.commitMessage
                 : undefined),
           }
