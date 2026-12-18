@@ -60,6 +60,84 @@ def _core_requirements(metadata: object) -> tuple[str, ...]:
     return tuple(requirements)
 
 
+def _checked_version(
+    metadata: Any, filename: str, package: str, wheel_version: Version
+) -> str:
+    """核对元数据 Name/Version 与文件名一致；返回元数据中的原始版本字符串。"""
+    raw_name = metadata.get("Name")
+    raw_version = metadata.get("Version")
+    if raw_name is None or raw_version is None:
+        raise PluginMetadataError(f"wheel 元数据缺少 Name 或 Version：{filename}")
+    if canonicalize_name(raw_name) != package:
+        raise PluginMetadataError(f"wheel 发行名与文件名不一致：{filename}")
+    try:
+        parsed_version = Version(raw_version)
+    except InvalidVersion as error:
+        raise PluginMetadataError(f"wheel 元数据版本无效：{filename}") from error
+    if parsed_version != wheel_version:
+        raise PluginMetadataError(f"wheel 版本与文件名不一致：{filename}")
+    return str(raw_version)
+
+
+def _plugin_markers(metadata: Any) -> tuple[bool, bool, list[str]]:
+    """从 Keywords 返回 (auto-mas-plugin 标记, auto-mas-library 标记, 插件 ID 列表)。"""
+    keywords = re.split(r"[,\s]+", metadata.get("Keywords", ""))
+    ids = [
+        key.removeprefix("auto-mas-id:")
+        for key in keywords
+        if key.startswith("auto-mas-id:")
+    ]
+    return "auto-mas-plugin" in keywords, "auto-mas-library" in keywords, ids
+
+
+def _check_sdk_requirement(
+    filename: str, requires_core: tuple[str, ...], target: Version, expect_plugin: bool
+) -> None:
+    """核对 auto-mas-core 依赖：插件必须精确锁定目标 SDK，其余必须兼容。"""
+    requirements = [Requirement(value) for value in requires_core]
+    if expect_plugin and (
+        len(requirements) != 1
+        or requirements[0].marker is not None
+        or str(requirements[0].specifier) != f"=={target}"
+    ):
+        raise SdkVersionMismatch(f"{filename} 必须精确依赖 auto-mas-core=={target}")
+    if not expect_plugin and any(
+        not req.specifier.contains(target, prereleases=True) for req in requirements
+    ):
+        raise SdkVersionMismatch(f"{filename} 不兼容 auto-mas-core=={target}")
+
+
+def _checked_plugin_id(
+    filename: str,
+    is_plugin: bool,
+    ids: list[str],
+    *,
+    require_plugin: bool,
+    expected_plugin_id: str | None,
+    library: bool,
+) -> str | None:
+    """按插件标记、清单预期与共享库角色核对插件 ID；返回解析出的 ID。"""
+    plugin_id = None
+    if is_plugin:
+        if len(ids) != 1 or not ids[0]:
+            raise PluginMetadataError(f"插件 ID 缺失或重复：{filename}")
+        plugin_id = ids[0]
+    elif ids:
+        raise PluginMetadataError(
+            f"声明了插件 ID 但缺少 auto-mas-plugin 标识：{filename}"
+        )
+    if require_plugin and plugin_id is None:
+        raise PluginMetadataError(f"{filename} 必须声明 auto-mas-plugin 插件标记")
+    if expected_plugin_id is not None and plugin_id != expected_plugin_id:
+        raise PluginMetadataError(
+            f"{filename} 应声明插件 ID {expected_plugin_id}，"
+            f"实际为 {plugin_id or '未声明插件'}"
+        )
+    if library and plugin_id is not None:
+        raise PluginMetadataError(f"{filename} 应为共享库，却声明了插件 ID {plugin_id}")
+    return plugin_id
+
+
 def inspect_metadata(
     metadata: Any,
     filename: str,
@@ -79,64 +157,27 @@ def inspect_metadata(
     except InvalidWheelFilename as error:
         raise PluginMetadataError(f"wheel 文件名无效：{filename}") from error
     package = canonicalize_name(wheel_name)
-    raw_name = metadata.get("Name")
-    raw_version = metadata.get("Version")
-    if raw_name is None or raw_version is None:
-        raise PluginMetadataError(f"wheel 元数据缺少 Name 或 Version：{filename}")
-    if canonicalize_name(raw_name) != package:
-        raise PluginMetadataError(f"wheel 发行名与文件名不一致：{filename}")
-    try:
-        parsed_version = Version(raw_version)
-    except InvalidVersion as error:
-        raise PluginMetadataError(f"wheel 元数据版本无效：{filename}") from error
-    if parsed_version != wheel_version:
-        raise PluginMetadataError(f"wheel 版本与文件名不一致：{filename}")
-    keywords = re.split(r"[,\s]+", metadata.get("Keywords", ""))
-    is_plugin = "auto-mas-plugin" in keywords
-    ids = [
-        key.removeprefix("auto-mas-id:")
-        for key in keywords
-        if key.startswith("auto-mas-id:")
-    ]
+    raw_version = _checked_version(metadata, filename, package, wheel_version)
+    is_plugin, declares_library, ids = _plugin_markers(metadata)
     requires_core = _core_requirements(metadata)
     # 按调用方预期角色判断依赖约束：历史旧版可能没有插件关键字，不能据此跳过 SDK 校验。
-    declares_library = "auto-mas-library" in keywords
     expect_plugin = (
         (not library)
         and not declares_library
         and (is_plugin or require_plugin or expected_plugin_id is not None)
     )
     if sdk_version is not None:
-        target = Version(str(sdk_version))
-        requirements = [Requirement(value) for value in requires_core]
-        if expect_plugin and (
-            len(requirements) != 1
-            or requirements[0].marker is not None
-            or str(requirements[0].specifier) != f"=={target}"
-        ):
-            raise SdkVersionMismatch(f"{filename} 必须精确依赖 auto-mas-core=={target}")
-        if not expect_plugin and any(
-            not req.specifier.contains(target, prereleases=True) for req in requirements
-        ):
-            raise SdkVersionMismatch(f"{filename} 不兼容 auto-mas-core=={target}")
-    plugin_id = None
-    if is_plugin:
-        if len(ids) != 1 or not ids[0]:
-            raise PluginMetadataError(f"插件 ID 缺失或重复：{filename}")
-        plugin_id = ids[0]
-    elif ids:
-        raise PluginMetadataError(
-            f"声明了插件 ID 但缺少 auto-mas-plugin 标识：{filename}"
+        _check_sdk_requirement(
+            filename, requires_core, Version(str(sdk_version)), expect_plugin
         )
-    if require_plugin and plugin_id is None:
-        raise PluginMetadataError(f"{filename} 必须声明 auto-mas-plugin 插件标记")
-    if expected_plugin_id is not None and plugin_id != expected_plugin_id:
-        raise PluginMetadataError(
-            f"{filename} 应声明插件 ID {expected_plugin_id}，"
-            f"实际为 {plugin_id or '未声明插件'}"
-        )
-    if library and plugin_id is not None:
-        raise PluginMetadataError(f"{filename} 应为共享库，却声明了插件 ID {plugin_id}")
+    plugin_id = _checked_plugin_id(
+        filename,
+        is_plugin,
+        ids,
+        require_plugin=require_plugin,
+        expected_plugin_id=expected_plugin_id,
+        library=library,
+    )
     return WheelMetadata(
         package=package,
         version=raw_version,

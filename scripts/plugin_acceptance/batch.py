@@ -381,6 +381,148 @@ def _resolve_baseline(
     return None, link, False
 
 
+async def _load_baseline(
+    client: Any,
+    baseline_link: SimpleWheelLink,
+    *,
+    expected_id: str | None,
+    candidate_version: Version,
+    work: Path,
+) -> tuple[str, str | None, WheelMetadata | None, Path | None]:
+    """下载并核验基线 wheel；返回 (状态, 原因, 元数据, 路径)。"""
+    if not filename_safe(baseline_link.filename):
+        return "failed", "baseline_integrity_failed", None, None
+    downloaded = await download(client, baseline_link, work / "baselines")
+    if downloaded is None:
+        return "failed", "baseline_download_failed", None, None
+    baseline_path, digest = downloaded
+    if baseline_link.sha256 is not None and baseline_link.sha256 != digest:
+        return "failed", "baseline_integrity_failed", None, None
+    try:
+        baseline_meta = inspect_wheel(baseline_path)
+    except PluginMetadataError:
+        return "failed", "baseline_integrity_failed", None, None
+    if expected_id is not None and baseline_meta.plugin_id != expected_id:
+        return "pending", "upgrade_baseline_identity_unconfirmed", None, None
+    if candidate_version <= Version(baseline_meta.version):
+        return "failed", "upgrade_not_newer", None, None
+    return "passed", None, baseline_meta, baseline_path
+
+
+async def _install_upgrade(
+    ctx: Context,
+    *,
+    site: Path,
+    package: str,
+    baseline_meta: WheelMetadata,
+    baseline_path: Path,
+    candidate: WheelMetadata,
+    candidate_path: Path,
+    work: Path,
+) -> tuple[str, str | None]:
+    """在带宿主锁定约束的环境中先装基线再升级候选，并回读版本与核心依赖。"""
+    environment, error = await prepare_solve_links(ctx, work)
+    if error is not None or environment is None:
+        return "tool_error", str((error or {}).get("reason"))[:300]
+    _ensure_compatible_core(ctx, environment, baseline_meta.requires_core)
+    _ensure_compatible_core(ctx, environment, candidate.requires_core)
+    status, failure = await _install_into(
+        ctx,
+        environment,
+        site=site,
+        package=package,
+        wheel=baseline_path,
+        expected_version=Version(baseline_meta.version),
+        work=work,
+    )
+    if status != "passed":
+        return status, failure
+    status, failure = await _install_into(
+        ctx,
+        environment,
+        site=site,
+        package=package,
+        wheel=candidate_path,
+        expected_version=Version(candidate.version),
+        work=work,
+        upgrade=True,
+    )
+    if status != "passed":
+        return status, failure
+    installed = _installed_metadata(site, package)
+    if len(installed) != 1 or _metadata_core(installed[0]) != tuple(
+        sorted(candidate.requires_core)
+    ):
+        return "failed", "upgrade_failed"
+    return "passed", None
+
+
+async def _resolve_and_load_baseline(
+    client: Any,
+    links: list[SimpleWheelLink],
+    rank: dict[Any, int],
+    *,
+    candidate_version: Version,
+    baseline: Version | None,
+    expected_id: str | None,
+    work: Path,
+) -> tuple[str, str | None, dict[str, Any], WheelMetadata | None, Path | None]:
+    """确定基线版本并下载核验；返回 (状态, 原因, 补充字段, 元数据, 路径)。"""
+    extra: dict[str, Any] = {}
+    reason, baseline_link, yanked_baseline = _resolve_baseline(
+        links, candidate_version, baseline, rank
+    )
+    if reason == "new_package":
+        return "not_applicable", "new_package", extra, None, None
+    if reason is not None or baseline_link is None:
+        return "pending", "upgrade_baseline_unavailable", extra, None, None
+    extra["baseline"] = str(baseline_link.version) if baseline is None else None
+    extra["baselineYanked"] = yanked_baseline
+    status, reason, baseline_meta, baseline_path = await _load_baseline(
+        client,
+        baseline_link,
+        expected_id=expected_id,
+        candidate_version=candidate_version,
+        work=work,
+    )
+    if status != "passed":
+        return status, reason, extra, None, None
+    return "passed", None, extra, baseline_meta, baseline_path
+
+
+async def _upgrade_after_baseline(
+    ctx: Context,
+    *,
+    site: Path,
+    package: str,
+    baseline_meta: WheelMetadata,
+    baseline_path: Path,
+    candidate: WheelMetadata,
+    candidate_path: Path,
+    work: Path,
+    run_import_smoke: bool,
+) -> tuple[str, str | None]:
+    """基线就绪后安装升级候选、回读核验，并按需做隔离导入冒烟。"""
+    status, failure = await _install_upgrade(
+        ctx,
+        site=site,
+        package=package,
+        baseline_meta=baseline_meta,
+        baseline_path=baseline_path,
+        candidate=candidate,
+        candidate_path=candidate_path,
+        work=work,
+    )
+    if status != "passed":
+        return status, failure
+    if run_import_smoke:
+        module = _import_name(site, package)
+        smoke_status, smoke_reason = await _import_smoke(site, ctx.host_root, module)
+        if smoke_status != "passed":
+            return smoke_status, smoke_reason
+    return "passed", None
+
+
 async def check_upgrade(
     client: Any,
     ctx: Context,
@@ -400,75 +542,35 @@ async def check_upgrade(
     允许显式基线指向已撤回版本以验证撤包替代；未显式给出时自动选未撤回的旧版本，
     候选为首版时记 not_applicable/new_package。升级在带依赖求解的环境中先装基线再升级。
     """
-    extra: dict[str, Any] = {}
-    auto = baseline is None
-    reason, baseline_link, yanked_baseline = _resolve_baseline(
-        links, Version(candidate.version), baseline, rank
-    )
-    if reason == "new_package":
-        return "not_applicable", "new_package", extra
-    if reason is not None or baseline_link is None:
-        return "pending", "upgrade_baseline_unavailable", extra
-    extra["baseline"] = str(baseline_link.version) if auto else None
-    extra["baselineYanked"] = yanked_baseline
-    if not filename_safe(baseline_link.filename):
-        return "failed", "baseline_integrity_failed", extra
-    downloaded = await download(client, baseline_link, work / "baselines")
-    if downloaded is None:
-        return "failed", "baseline_download_failed", extra
-    baseline_path, digest = downloaded
-    if baseline_link.sha256 is not None and baseline_link.sha256 != digest:
-        return "failed", "baseline_integrity_failed", extra
-    try:
-        baseline_meta = inspect_wheel(baseline_path)
-    except PluginMetadataError:
-        return "failed", "baseline_integrity_failed", extra
-    if expected_id is not None and baseline_meta.plugin_id != expected_id:
-        return "pending", "upgrade_baseline_identity_unconfirmed", extra
-    if Version(candidate.version) <= Version(baseline_meta.version):
-        return "failed", "upgrade_not_newer", extra
-    environment, error = await prepare_solve_links(ctx, work)
-    if error is not None or environment is None:
-        return "tool_error", str((error or {}).get("reason"))[:300], extra
-    _ensure_compatible_core(ctx, environment, baseline_meta.requires_core)
-    _ensure_compatible_core(ctx, environment, candidate.requires_core)
-    site = work / "upgrade-sites" / package
-    status, failure = await _install_into(
-        ctx,
-        environment,
-        site=site,
-        package=package,
-        wheel=baseline_path,
-        expected_version=Version(baseline_meta.version),
+    (
+        status,
+        reason,
+        extra,
+        baseline_meta,
+        baseline_path,
+    ) = await _resolve_and_load_baseline(
+        client,
+        links,
+        rank,
+        candidate_version=Version(candidate.version),
+        baseline=baseline,
+        expected_id=expected_id,
         work=work,
     )
-    if status != "passed":
-        return status, failure, extra
-    status, failure = await _install_into(
+    if status != "passed" or baseline_meta is None or baseline_path is None:
+        return status, reason, extra
+    status, failure = await _upgrade_after_baseline(
         ctx,
-        environment,
-        site=site,
+        site=work / "upgrade-sites" / package,
         package=package,
-        wheel=candidate_path,
-        expected_version=Version(candidate.version),
+        baseline_meta=baseline_meta,
+        baseline_path=baseline_path,
+        candidate=candidate,
+        candidate_path=candidate_path,
         work=work,
-        upgrade=True,
+        run_import_smoke=run_import_smoke,
     )
-    if status != "passed":
-        return status, failure, extra
-    installed = _installed_metadata(site, package)
-    if len(installed) != 1 or _metadata_core(installed[0]) != tuple(
-        sorted(candidate.requires_core)
-    ):
-        return "failed", "upgrade_failed", extra
-    if run_import_smoke:
-        module = _import_name(site, package)
-        smoke_status, smoke_reason = await _import_smoke(site, ctx.host_root, module)
-        if smoke_status == "tool_error":
-            return "tool_error", smoke_reason, extra
-        if smoke_status == "failed":
-            return "failed", smoke_reason, extra
-    return "passed", None, extra
+    return status, failure, extra
 
 
 async def resolve_batch(

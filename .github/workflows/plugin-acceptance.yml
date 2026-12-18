@@ -42,7 +42,7 @@ on:
         default: ''
         type: string
       expected_digest_run_id:
-        description: 可选：产生证据 artifact 的本仓 workflow run ID；留空取本次运行
+        description: 可选：产生证据 artifact 的本仓 workflow run ID；手动触发必须填写（证据来自另一次运行），workflow_call 留空读取调用方本次运行
         required: false
         default: ''
         type: string
@@ -211,8 +211,13 @@ jobs:
           EVIDENCE_TOKEN: ${{ secrets.EVIDENCE_TOKEN }}
           ARTIFACT_NAMES: ${{ inputs.expected_digest_artifact }}
           EVIDENCE_RUN_ID: ${{ inputs.expected_digest_run_id || github.run_id }}
+          EXPECTED_DIGEST_RUN_ID: ${{ inputs.expected_digest_run_id }}
+          EVENT_NAME: ${{ github.event_name }}
           EVIDENCE_MANIFEST: ${{ inputs.evidence_manifest }}
         run: |
+          if ($env:EVENT_NAME -eq 'workflow_dispatch' -and !$env:EXPECTED_DIGEST_RUN_ID) {
+            throw '手动触发时证据 artifact 来自另一次运行，expected_digest_run_id 必须填写'
+          }
           if ($env:EVIDENCE_RUN_ID -notmatch '^[0-9]+$') {
             throw 'expected_digest_run_id 必须是数字运行编号'
           }

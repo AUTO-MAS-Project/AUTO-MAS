@@ -12,7 +12,9 @@
 
 ## B 开发修订（源码宿主 + 实际发行源配套预发布包）
 
-`scripts/plugin_release_acceptance.py --stage candidate`（自动选择未撤回的旧版本基线，在带宿主锁定约束与合成 SDK wheel 的环境中升级并做导入冒烟）；本次在 `2026-12-18` 用宿主 `2a49b6fff6fc3532524ba18c463a9ac5c4d44f2e`、Windows x64、SDK `5.10.0b2.dev5`、`https://pypi.org/simple/` 只读运行，逐包记录如下（由 `--markdown` 生成）：26 个包均「待验收」，其中 16 个没有精确 `auto-mas-core==5.10.0b2.dev5` 的兼容 wheel，1 个历史扫描超过 10 个版本（`maa_adapter`），1 个尚未发布，8 个有兼容 wheel 且升级实测与导入冒烟通过、但缺当前宿主提交的严格 T04 证据。第三方样本位见下表末尾，尚无实测记录。
+`scripts/plugin_release_acceptance.py --stage candidate`（自动选择未撤回的旧版本基线，在带宿主锁定约束与合成 SDK wheel 的环境中升级）；本次在 `2026-12-18` 用宿主 `2a49b6fff6fc3532524ba18c463a9ac5c4d44f2e`、Windows x64、SDK `5.10.0b2.dev5`、`https://pypi.org/simple/` 只读运行，逐包记录如下（由 `--markdown` 生成）：26 个包均「待验收」，其中 16 个没有精确 `auto-mas-core==5.10.0b2.dev5` 的兼容 wheel，1 个历史扫描超过 10 个版本（`maa_adapter`），1 个尚未发布，8 个有兼容 wheel 且升级实测通过、但缺当前宿主提交的严格 T04 证据。第三方样本位见下表末尾，尚无实测记录。
+
+> 测量范围注记：本段由验收脚本提交 `2a49b6fff` 生成。当时 `check_upgrade` 对命中候选一律执行导入冒烟，升级安装为 `--no-deps --offline` 单 wheel 覆盖，并非当前「带宿主锁定约束与合成 SDK wheel」的求解环境；当前入口仅在候选命中 T04 证据时才执行导入冒烟，缺证据候选不导入执行。因此本段 8 行 `missing` 证据的「升级实测通过」结论不能由当前代码复现，发版前须用当前代码重跑并按新输出刷新本段。
 
 | 宿主提交 | 平台 | 实际 SDK | 插件名 | wheel 版本 | SHA-256 | 证据 | 升级 | 结果与原因 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

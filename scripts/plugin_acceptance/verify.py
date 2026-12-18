@@ -15,10 +15,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from packaging.markers import default_environment
 from packaging.requirements import Requirement
 from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name
 
+from app.plugin.errors import PluginError
 from app.plugin.uv import precheck
 from plugin_acceptance.batch import check_upgrade, resolve_batch
 from plugin_acceptance.inputs import (
@@ -198,31 +200,33 @@ async def _select_without_evidence(
     return None, None, "no_sdk_compatible_wheel"
 
 
-async def _check_package(
+async def _select_candidate(
     ctx: Context,
+    row: dict[str, Any],
     package: str,
     rank: dict[Any, int],
     client: httpx.AsyncClient,
     staging: Path,
-    work: Path,
-) -> tuple[dict[str, Any], Path | None, bool]:
-    """核对单个受维护包的发行源制品、证据、升级与候选状态。"""
-    row = _new_row(ctx, package)
+) -> tuple[WheelMetadata | None, Path | None, list[Any], str, str | None]:
+    """选定候选制品与当前平台兼容链接；返回 (元数据, 路径, 链接, 行状态, 原因)。
+
+    原因非 None 表示未选出候选，行状态即该原因对应的 passed/pending/failed 口径。
+    """
     issue = ctx.evidence_issues.get(package)
     entry, problem = select_evidence(ctx.evidence.get(package, []), rank)
     if issue is not None and (entry is None or issue[0] == "failed"):
-        return _result(row, issue[0], issue[1])
+        return None, None, [], issue[0], issue[1]
     if problem == "conflict":
-        return _result(row, "failed", "evidence_conflict")
+        return None, None, [], "failed", "evidence_conflict"
     if problem == "incompatible":
-        return _result(row, "pending", "evidence_incompatible")
+        return None, None, [], "pending", "evidence_incompatible"
     raw_links, page_problem = await fetch_links(client, ctx.source, package)
     if page_problem is not None:
         status = "pending" if page_problem in PENDING_REASONS else "failed"
-        return _result(row, status, page_problem)
+        return None, None, [], status, page_problem
     links = [link for link in raw_links if tag_rank(link.tags, rank) is not None]
     if not links:
-        return _result(row, "pending", "no_platform_wheel")
+        return None, None, [], "pending", "no_platform_wheel"
     if entry is not None:
         meta, path, reason = await _select_from_evidence(
             ctx, row, package, entry, links, raw_links, client, staging
@@ -233,6 +237,89 @@ async def _check_package(
         )
     if reason is not None:
         status = "pending" if reason in PENDING_REASONS else "failed"
+        return None, None, [], status, reason
+    return meta, path, links, "selected", None
+
+
+async def _settle_upgrade(
+    ctx: Context,
+    row: dict[str, Any],
+    package: str,
+    client: httpx.AsyncClient,
+    links: list[Any],
+    candidate: WheelMetadata,
+    candidate_path: Path,
+    rank: dict[Any, int],
+    work: Path,
+    *,
+    has_evidence: bool,
+) -> tuple[bool, str | None]:
+    """执行升级实测并写回行字段；返回 (是否终止结算, 升级待验收原因)。"""
+    status, upgrade_reason, extra = await check_upgrade(
+        client,
+        ctx,
+        package=package,
+        expected_id=ctx.selection.expected_ids.get(package),
+        baseline=ctx.baselines.get(package),
+        links=links,
+        candidate=candidate,
+        candidate_path=candidate_path,
+        rank=rank,
+        work=work,
+        run_import_smoke=has_evidence,
+    )
+    row["upgradeInfo"] = extra
+    if status in ("passed", "not_applicable"):
+        row["upgrade"] = status
+        row["upgradeReason"] = upgrade_reason if status == "not_applicable" else None
+        return False, None
+    if status == "pending":
+        row["upgrade"] = "pending"
+        return False, upgrade_reason or "awaiting_upgrade"
+    if status == "tool_error":
+        row["upgrade"] = "pending"
+        row["status"] = "pending"
+        row["reason"] = "upgrade_tool_error"
+        row["upgradeReason"] = upgrade_reason
+        return True, None
+    row["upgrade"] = "failed"
+    row["status"] = "failed"
+    row["reason"] = upgrade_reason or "upgrade_failed"
+    return True, None
+
+
+def _finalize_row(
+    row: dict[str, Any], *, has_evidence: bool, pending_reason: str | None
+) -> bool:
+    """写回依赖求解前的行状态；返回是否进入就绪子集。"""
+    if not has_evidence:
+        row["status"] = "pending"
+        row["reason"] = "awaiting_evidence"
+        return False
+    if pending_reason is not None:
+        # 升级待验收的包不进入依赖求解的就绪子集。
+        row["status"] = "pending"
+        row["reason"] = pending_reason
+        return False
+    row["status"] = "pending"
+    row["reason"] = "dependencies_not_run"
+    return True
+
+
+async def _check_package(
+    ctx: Context,
+    package: str,
+    rank: dict[Any, int],
+    client: httpx.AsyncClient,
+    staging: Path,
+    work: Path,
+) -> tuple[dict[str, Any], Path | None, bool]:
+    """核对单个受维护包的发行源制品、证据、升级与候选状态。"""
+    row = _new_row(ctx, package)
+    meta, path, links, status, reason = await _select_candidate(
+        ctx, row, package, rank, client, staging
+    )
+    if reason is not None:
         return _result(row, status, reason)
     assert meta is not None and path is not None
     row.update(
@@ -241,49 +328,29 @@ async def _check_package(
         sha256=meta.sha256,
         requiresCore=list(meta.requires_core),
     )
-    pending_reason: str | None = "awaiting_evidence" if entry is None else None
+    has_evidence = row["evidence"] == "matched"
+    pending_reason: str | None = None
     if package not in ctx.selection.libraries:
-        baseline = ctx.baselines.get(package)
-        status, upgrade_reason, extra = await check_upgrade(
-            client,
+        terminal, upgrade_pending = await _settle_upgrade(
             ctx,
-            package=package,
-            expected_id=ctx.selection.expected_ids.get(package),
-            baseline=baseline,
-            links=links,
-            candidate=meta,
-            candidate_path=path,
-            rank=rank,
-            work=work,
-            run_import_smoke=entry is not None,
+            row,
+            package,
+            client,
+            links,
+            meta,
+            path,
+            rank,
+            work,
+            has_evidence=has_evidence,
         )
-        row["upgradeInfo"] = extra
-        if status in ("passed", "not_applicable"):
-            row["upgrade"] = status
-            row["upgradeReason"] = (
-                upgrade_reason if status == "not_applicable" else None
-            )
-        elif status == "pending":
-            row["upgrade"] = "pending"
-            pending_reason = pending_reason or upgrade_reason or "awaiting_upgrade"
-        elif status == "tool_error":
-            row["upgrade"] = "pending"
-            row["status"] = "pending"
-            row["reason"] = "upgrade_tool_error"
-            row["upgradeReason"] = upgrade_reason
+        if terminal:
             return row, path, False
-        else:
-            row["upgrade"] = "failed"
-            row["status"] = "failed"
-            row["reason"] = upgrade_reason or "upgrade_failed"
-            return row, path, False
-    if pending_reason is not None:
-        row["status"] = "pending"
-        row["reason"] = pending_reason
-        return row, path, False
-    row["status"] = "pending"
-    row["reason"] = "dependencies_not_run"
-    return row, path, True
+        pending_reason = upgrade_pending
+    return (
+        row,
+        path,
+        _finalize_row(row, has_evidence=has_evidence, pending_reason=pending_reason),
+    )
 
 
 async def _collect(
@@ -320,7 +387,11 @@ async def _collect(
 
 
 def _declared_dependencies(path: Path) -> set[str] | None:
-    """读取已下载 wheel 的 METADATA 中非 auto-mas-core 依赖名；损坏返回 None。"""
+    """读取已下载 wheel 的 METADATA 中非 auto-mas-core 依赖名；损坏返回 None。
+
+    只统计当前环境真实生效的依赖：未启用 extra 的条件依赖与当前平台不满足的
+    marker 不计入，避免把可选依赖误判为缺席依赖。
+    """
     try:
         with zipfile.ZipFile(path) as archive:
             paths = [
@@ -343,11 +414,16 @@ def _declared_dependencies(path: Path) -> set[str] | None:
         lzma.LZMAError,
     ):
         return None
+    environment = default_environment()
     names: set[str] = set()
     for raw in metadata.get_all("Requires-Dist", []) or []:
         try:
             requirement = Requirement(raw)
         except ValueError:
+            continue
+        if requirement.marker is not None and not requirement.marker.evaluate(
+            environment
+        ):
             continue
         name = canonicalize_name(requirement.name)
         if name != "auto-mas-core":
@@ -357,11 +433,15 @@ def _declared_dependencies(path: Path) -> set[str] | None:
 
 async def _explained_by_missing_packages(
     ctx: Context, selected: dict[str, Path], ready: set[str]
-) -> list[str]:
-    """返回已就绪 wheel 声明但不在就绪集合与宿主锁定依赖中的包名。"""
-    host_names = await _host_dependency_names(ctx)
+) -> tuple[list[str], str | None]:
+    """返回已就绪 wheel 声明但不在就绪集合与宿主锁定依赖中的包名。
+
+    宿主锁定依赖读取失败时返回 (空缺失, 失败原因)，由调用方在报告中保留，
+    不把工具故障静默当作「无缺席依赖」。
+    """
+    host_names, lock_error = await _host_dependency_names(ctx)
     if host_names is None:
-        return []
+        return [], lock_error
     missing: set[str] = set()
     for package in ready:
         declared = _declared_dependencies(selected[package])
@@ -372,24 +452,36 @@ async def _explained_by_missing_packages(
             for name in declared
             if name not in host_names and name not in ready and name != package
         )
-    return sorted(missing)
+    return sorted(missing), None
 
 
-async def _host_dependency_names(ctx: Context) -> set[str] | None:
-    """宿主锁定依赖名集合；无锁文件视为空集合，读取失败返回 None。"""
+async def _host_dependency_names(
+    ctx: Context,
+) -> tuple[set[str] | None, str | None]:
+    """宿主锁定依赖名集合；无锁文件视为空集合，读取失败返回 (None, 原因)。"""
     project = ctx.host_root / "pyproject.toml"
     lock = ctx.host_root / "uv.lock"
     if not project.is_file() or not lock.is_file():
-        return set()
+        return set(), None
     try:
         dependencies = await precheck.locked_dependencies(
             project=project.read_text(encoding="utf-8"),
             lockfile=lock.read_text(encoding="utf-8"),
             python_version=platform.python_version(),
         )
-    except Exception:
-        return None
-    return {canonicalize_name(Requirement(item).name) for item in dependencies}
+        return (
+            {canonicalize_name(Requirement(item).name) for item in dependencies},
+            None,
+        )
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        PluginError,
+        TimeoutError,
+    ) as error:
+        return None, f"无法读取宿主锁定依赖：{error}"[:500]
 
 
 def _apply_resolution(
@@ -437,9 +529,12 @@ def _commit_downloads(
     ]
     if not accepted:
         return
-    download_dir.mkdir(parents=True, exist_ok=True)
-    for path in accepted:
-        shutil.copyfile(path, download_dir / path.name)
+    try:
+        download_dir.mkdir(parents=True, exist_ok=True)
+        for path in accepted:
+            shutil.copyfile(path, download_dir / path.name)
+    except OSError as error:
+        raise ToolError(f"无法写入验收制品目录 {download_dir}：{error}") from error
 
 
 def _markdown(report: dict[str, Any]) -> str:
@@ -484,19 +579,23 @@ async def verify(ctx: Context) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="auto-mas-acceptance-") as temporary:
         work = Path(temporary)
         rows, selected, ready = await _collect(ctx, rank, work)
-        full_selection = len(ctx.selection.packages) == ctx.selection.total
-        full_ready = full_selection and len(ready) == len(rows) and bool(rows)
+        full_ready = ctx.selection.full_batch and len(ready) == len(rows) and bool(rows)
         if ready:
             wheels = [(package, selected[package]) for package in sorted(ready)]
             resolution = await resolve_batch(ctx, wheels, work)
             if resolution["status"] == "dependency_unresolved" and not full_ready:
-                missing = await _explained_by_missing_packages(ctx, selected, ready)
+                missing, lock_error = await _explained_by_missing_packages(
+                    ctx, selected, ready
+                )
                 if missing:
                     resolution = {
                         "status": "skipped",
                         "reason": "subset_dependency_unresolved",
                         "missingDependencies": missing,
                     }
+                elif lock_error is not None:
+                    # 宿主锁定依赖读不出时保留工具故障原因，不静默归为缺席依赖。
+                    resolution = dict(resolution, attributionError=lock_error)
         elif any(row["status"] == "failed" for row in rows.values()):
             resolution = {"status": "skipped", "reason": "existing_failures"}
         else:
@@ -526,7 +625,7 @@ async def verify(ctx: Context) -> dict[str, Any]:
             "strict": ctx.strict,
             "complete": complete,
             "selected": ctx.selection.packages,
-            "fullBatch": len(ctx.selection.packages) == ctx.selection.total,
+            "fullBatch": ctx.selection.full_batch,
             "resolution": resolution,
             "summary": dict(summary, toolErrors=tool_errors),
             "skippedReports": ctx.skipped_reports,

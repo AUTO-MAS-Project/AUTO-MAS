@@ -14,6 +14,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -276,6 +277,7 @@ def test_full_batch_passes_with_matching_evidence_and_upgrade(tmp_path, monkeypa
     (row,) = report["packages"]
     assert row["status"] == "passed" and row["upgrade"] == "passed"
     assert row["sha256"] == _sha256(new)
+    assert report["fullBatch"] is True
     assert (downloads / new.name).is_file()
     assert not (downloads / old.name).exists()
 
@@ -893,6 +895,12 @@ def test_workflow_exposes_evidence_manifest_and_package_inputs():
     # 证据按逗号分隔逐项下载，支持精确名与 Go filepath.Match 通配。
     assert "--pattern" in evidence["run"] and "--name" in evidence["run"]
     assert "Contains('*')" not in evidence["run"]
+    # 手动触发时证据来自另一次运行：输入说明与运行时校验都要求填写运行编号。
+    run_id_input = dispatch_inputs["expected_digest_run_id"]
+    assert "手动触发必须填写" in run_id_input["description"]
+    assert "留空取本次运行" not in run_id_input["description"]
+    assert "EXPECTED_DIGEST_RUN_ID" in evidence["env"]
+    assert "workflow_dispatch" in evidence["run"]
 
 
 def test_fetch_metadata_missing_sidecar_returns_none():
@@ -2212,3 +2220,399 @@ def test_declared_dependencies_handles_corrupted_metadata(tmp_path):
     wheel = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
     _corrupt_metadata_stream(wheel)
     assert _declared_dependencies(wheel) is None
+
+
+def test_third_party_sample_does_not_count_as_full_batch(tmp_path, monkeypatch):
+    # 选中数量与清单总数相等但混入第三方样本时，不得把未验收的清单包当作完整批次。
+    host = _host(tmp_path / "host")
+    manifest = _manifest(
+        tmp_path, {"sample-plugin": "sample_plugin", "other-plugin": "other_plugin"}
+    )
+    source = tmp_path / "simple"
+    _publish_package(
+        tmp_path, source, "sample-plugin", "sample_plugin", ("1.0.0", "2.0.0")
+    )
+    third = _wheel(
+        tmp_path / "third",
+        package="third-party-plugin",
+        plugin_id="third_party",
+        version="2.0.0",
+        core="==5.10.0b2.dev5",
+    )
+    _publish(
+        tmp_path, source, "third-party-plugin", [(third, {"sha256": _sha256(third)})]
+    )
+    evidence = _evidence(tmp_path, wheels=[(third, _sha256(third))])
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    monkeypatch.setattr(
+        verify_module,
+        "check_upgrade",
+        lambda *args, **kwargs: asyncio.sleep(0, result=("passed", None, {})),
+    )
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--package",
+                "sample-plugin,third-party-plugin",
+                "--expected-digests",
+                str(evidence),
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 0
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert report["fullBatch"] is False
+    assert [row["packageName"] for row in report["packages"]] == [
+        "sample-plugin",
+        "third-party-plugin",
+    ]
+
+
+def test_explicit_full_inventory_selection_is_full_batch(tmp_path, monkeypatch):
+    # 显式选中清单全集仍算完整批次；未发布包只影响 complete，不影响集合判断。
+    host = _host(tmp_path / "host")
+    manifest = _manifest(
+        tmp_path, {"sample-plugin": "sample_plugin", "other-plugin": "other_plugin"}
+    )
+    source = tmp_path / "simple"
+    _publish_package(
+        tmp_path, source, "sample-plugin", "sample_plugin", ("1.0.0", "2.0.0")
+    )
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    monkeypatch.setattr(
+        verify_module,
+        "check_upgrade",
+        lambda *args, **kwargs: asyncio.sleep(0, result=("passed", None, {})),
+    )
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--package",
+                "sample-plugin,other-plugin",
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 0
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert report["fullBatch"] is True
+    assert report["complete"] is False
+    rows = {row["packageName"]: row for row in report["packages"]}
+    assert rows["sample-plugin"]["status"] == "pending"
+    assert rows["other-plugin"]["reason"] == "not_published"
+
+
+def test_declared_dependencies_skips_inactive_markers_and_extras(tmp_path):
+    from plugin_acceptance.verify import _declared_dependencies
+
+    wheel = _metadata_wheel(
+        tmp_path / "build",
+        requires=[
+            "auto-mas-core==5.10.0b2.dev5",
+            "plain-dep>=1.0",
+            'extra-dep>=1.0; extra == "dev"',
+            'old-python-dep>=1.0; python_version < "3"',
+            'py3-dep>=1.0; python_version >= "3"',
+        ],
+    )
+    # 未启用 extra 与当前环境不满足的 marker 不计入缺席依赖。
+    assert _declared_dependencies(wheel) == {"plain-dep", "py3-dep"}
+
+
+def _metadata_wheel(
+    directory: Path,
+    *,
+    requires: list[str],
+    package: str = "sample-plugin",
+    version: str = "2.0.0",
+) -> Path:
+    """生成 METADATA 只声明给定 Requires-Dist 的合成 wheel。"""
+    module = package.replace("-", "_")
+    info = f"{module}-{version}.dist-info"
+    path = directory / f"{module}-{version}-py3-none-any.whl"
+    directory.mkdir(parents=True, exist_ok=True)
+    requires_text = "".join(f"Requires-Dist: {item}\n" for item in requires)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(f"{module}/__init__.py", "")
+        archive.writestr(
+            f"{info}/METADATA",
+            "Metadata-Version: 2.1\n"
+            f"Name: {package}\nVersion: {version}\n"
+            f"Keywords: auto-mas-plugin,auto-mas-id:sample_plugin\n"
+            f"{requires_text}\n",
+        )
+        archive.writestr(
+            f"{info}/WHEEL",
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        write_record(archive, info)
+    return path
+
+
+def test_host_dependency_names_reports_read_failures(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from plugin_acceptance import verify as verify_module
+    from plugin_acceptance.verify import _host_dependency_names
+
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (host / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    ctx = SimpleNamespace(host_root=host)
+
+    async def broken(**kwargs):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(verify_module.precheck, "locked_dependencies", broken)
+    names, error = asyncio.run(_host_dependency_names(ctx))
+    assert names is None
+    assert error is not None and "boom" in error
+
+    # 预期之外的异常不再被宽泛吞掉。
+    async def unexpected(**kwargs):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(verify_module.precheck, "locked_dependencies", unexpected)
+    with pytest.raises(RuntimeError):
+        asyncio.run(_host_dependency_names(ctx))
+
+
+def test_dependency_unresolved_keeps_host_lock_error_in_report(tmp_path, monkeypatch):
+    # 宿主锁定依赖读取失败时保留工具故障原因，不静默归为缺席依赖。
+    host = _host(tmp_path / "host")
+    (host / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (host / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    manifest = _manifest(
+        tmp_path, {"sample-plugin": "sample_plugin", "other-plugin": "other_plugin"}
+    )
+    source = tmp_path / "simple"
+    new = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
+    _publish(tmp_path, source, "sample-plugin", [(new, {"sha256": _sha256(new)})])
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+    monkeypatch.setattr(
+        verify_module, "resolve_batch", _resolved({"status": "dependency_unresolved"})
+    )
+    monkeypatch.setattr(
+        verify_module,
+        "check_upgrade",
+        lambda *args, **kwargs: asyncio.sleep(0, result=("passed", None, {})),
+    )
+
+    async def broken(**kwargs):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(verify_module.precheck, "locked_dependencies", broken)
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--package",
+                "sample-plugin",
+                "--expected-digests",
+                str(evidence),
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 1
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert report["resolution"]["status"] == "dependency_unresolved"
+    assert "boom" in report["resolution"]["attributionError"]
+    (row,) = report["packages"]
+    assert row["status"] == "failed" and row["reason"] == "dependency_unresolved"
+
+
+def _link(filename: str):
+    from packaging.tags import Tag
+    from plugin_acceptance.source import SimpleWheelLink
+
+    return SimpleWheelLink(
+        url=f"https://files.test/{filename}",
+        filename=filename,
+        version=Version("1.0"),
+        tags=frozenset({Tag("py3", "none", "any")}),
+        yanked=False,
+        sha256=None,
+    )
+
+
+def test_download_rejects_wheel_over_size_limit(tmp_path, monkeypatch):
+    from plugin_acceptance import source as source_module
+    from plugin_acceptance.source import download
+
+    monkeypatch.setattr(source_module, "MAX_WHEEL_BYTES", 4)
+    out = tmp_path / "out"
+
+    def handler(request):
+        return httpx.Response(200, content=b"123456789")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await download(client, _link("a-1.0-py3-none-any.whl"), out)
+
+    assert asyncio.run(run()) is None
+    # 超限中断后不留下半截制品。
+    assert not list(out.iterdir())
+
+
+def test_fetch_links_rejects_page_over_size_limit(tmp_path, monkeypatch):
+    from plugin_acceptance import source as source_module
+    from plugin_acceptance.source import fetch_links
+
+    monkeypatch.setattr(source_module, "MAX_PAGE_BYTES", 8)
+
+    def handler(request):
+        return httpx.Response(200, text="<html>oversized simple page</html>")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await fetch_links(client, "https://index.test/simple/", "a")
+
+    assert asyncio.run(run()) == ([], "query_failed")
+
+
+def test_download_cleans_partial_file_on_interrupt_and_http_errors(tmp_path):
+    from plugin_acceptance.source import download
+
+    out = tmp_path / "out"
+
+    class InterruptedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"partial"
+            raise httpx.ReadError("connection reset")
+
+    def interrupted(request):
+        return httpx.Response(200, stream=InterruptedStream())
+
+    async def run(handler, link):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await download(client, link, out)
+
+    assert asyncio.run(run(interrupted, _link("a-1.0-py3-none-any.whl"))) is None
+    assert not list(out.iterdir())
+
+    def server_error(request):
+        return httpx.Response(500)
+
+    assert asyncio.run(run(server_error, _link("b-1.0-py3-none-any.whl"))) is None
+    assert not list(out.iterdir())
+
+
+def test_download_rejects_unsafe_filenames_without_request(tmp_path):
+    from plugin_acceptance.source import download
+
+    out = tmp_path / "out"
+
+    def handler(request):
+        pytest.fail("不安全文件名不应发起请求")
+
+    async def run(filename):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await download(client, _link(filename), out)
+
+    for unsafe in ("../evil.whl", "a/b.whl", "a\\b.whl"):
+        assert asyncio.run(run(unsafe)) is None
+    assert not out.exists()
+
+
+def test_percent_decoded_traversal_filename_is_rejected_by_download(tmp_path):
+    from plugin_acceptance.inputs import filename_safe
+    from plugin_acceptance.source import download
+
+    from app.plugin.runtime.market_index import parse_simple_wheel_links
+
+    page = '<a href="files/pkg-1.0-py3-none-any%2E.whl#sha256=' + "a" * 64 + '">p</a>'
+    links = parse_simple_wheel_links(page, "https://index.test/simple/pkg/", "pkg")
+    (link,) = links
+    # URL 解码后的文件名含父目录跳转，download 的文件名守卫必须拒绝。
+    assert ".." in link.filename
+    assert not filename_safe(link.filename)
+
+    def handler(request):
+        pytest.fail("解码后的不安全文件名不应发起请求")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await download(client, link, tmp_path / "out")
+
+    assert asyncio.run(run()) is None
+
+
+def test_download_failure_is_failed_not_pending(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    new = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
+    _publish(tmp_path, source, "sample-plugin", [(new, {"sha256": _sha256(new)})])
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+
+    async def failing_download(client, link, directory):
+        return None
+
+    monkeypatch.setattr(verify_module, "download", failing_download)
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 1
+    (row,) = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"]
+    assert row["status"] == "failed" and row["reason"] == "download_failed"
+
+
+def test_commit_downloads_wraps_copy_errors_as_tool_error(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    new = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
+    _publish(tmp_path, source, "sample-plugin", [(new, {"sha256": _sha256(new)})])
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+    downloads = tmp_path / "downloads"
+
+    def failing_copy(src, dst, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    monkeypatch.setattr(
+        verify_module,
+        "check_upgrade",
+        lambda *args, **kwargs: asyncio.sleep(0, result=("passed", None, {})),
+    )
+    monkeypatch.setattr(verify_module.shutil, "copyfile", failing_copy)
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--download-dir",
+                str(downloads),
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    # 报告先落盘、制品交付失败时按工具错误退出，不留下裸 traceback。
+    assert code == 2
+    (row,) = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"]
+    assert row["status"] == "passed"
+    assert downloads.exists() and not list(downloads.iterdir())

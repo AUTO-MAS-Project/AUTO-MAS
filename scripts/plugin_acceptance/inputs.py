@@ -69,7 +69,7 @@ class Selection:
     packages: list[str]
     expected_ids: dict[str, str | None]
     libraries: set[str]
-    total: int
+    full_batch: bool
 
     def is_plugin(self, package: str) -> bool:
         """是否为插件（共享库返回 False，第三方样本按插件处理）。"""
@@ -181,7 +181,7 @@ def _parse_selection(inventory: Inventory, requested: list[str] | None) -> Selec
             packages=[package for package, _ in items],
             expected_ids={package: expected for package, expected in items},
             libraries=set(inventory.libraries),
-            total=len(items),
+            full_batch=True,
         )
     packages: list[str] = []
     for raw in requested:
@@ -201,7 +201,8 @@ def _parse_selection(inventory: Inventory, requested: list[str] | None) -> Selec
         packages=packages,
         expected_ids={package: inventory.plugins.get(package) for package in packages},
         libraries={package for package in packages if package in library_set},
-        total=len(inventory.plugins) + len(inventory.libraries),
+        # 完整批次按名称集合判断：数量相等不能排除「清单包 + 第三方样本」或漏选。
+        full_batch=set(packages) == inventory.packages(),
     )
 
 
@@ -314,6 +315,151 @@ def _report_failures(
     return issues, errors
 
 
+def _note_issue(
+    issues: dict[str, tuple[str, str]], package: str, status: str, reason: str
+) -> None:
+    """登记单包问题；失败问题优先覆盖已有的待验收问题。"""
+    current = issues.get(package)
+    if current is None or (status == "failed" and current[0] != "failed"):
+        issues[package] = (status, reason)
+
+
+def _report_packages(document: dict[str, Any], file: Path) -> set[str]:
+    """返回单份报告 provenance 中可解析的包名集合。"""
+    found: set[str] = set()
+    provenance = document.get("provenance")
+    if isinstance(provenance, list):
+        for item in provenance:
+            parsed = _evidence_entry(item, file, strict=False)
+            if parsed is not None:
+                found.add(parsed[0])
+    return found
+
+
+def _open_evidence_report(
+    file: Path, *, platform_key: tuple[str, str, str], from_directory: bool
+) -> tuple[dict[str, Any] | None, str | None]:
+    """读取并初检单份证据报告；返回 (报告, 跳过原因)，非当前平台报告为 (None, None)。
+
+    目录模式跳过损坏、非 T04 或平台不符的报告；显式传入单个文件时直接报输入错误。
+    """
+    try:
+        document = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        if not from_directory:
+            raise InputError(f"无法读取合规证据 {file}：{error}") from error
+        return None, f"invalid_json: {error}"
+    if not isinstance(document, dict) or (
+        "platform" not in document and "stage_status" not in document
+    ):
+        if not from_directory:
+            raise InputError(f"合规证据格式无效：{file}")
+        return None, "not_t04_report"
+    try:
+        evidence_platform = _platform_key(str(document.get("platform", "")))
+    except (InvalidVersion, ValueError) as error:
+        if not from_directory:
+            raise InputError(f"合规证据缺少有效的平台：{file}") from error
+        return None, "invalid_platform"
+    if evidence_platform != platform_key:
+        # 多个平台共用一份证据目录：只采用当前平台的报告。
+        if from_directory:
+            return None, None
+        raise InputError(f"合规证据平台与当前平台不一致：{file}")
+    return document, None
+
+
+def _consume_evidence_report(
+    document: dict[str, Any],
+    file: Path,
+    *,
+    from_directory: bool,
+    host_sha: str,
+    sdk: Version,
+    issues: dict[str, tuple[str, str]],
+) -> tuple[str | None, bool]:
+    """检查单份报告的阻断项与逐包问题；返回 (跳过原因, 是否停止采集)。"""
+    issues_for_report, errors = _report_failures(document, host_sha, sdk)
+    packages = _report_packages(document, file)
+    if errors:
+        if not from_directory:
+            raise InputError(f"{errors[0]}：{file}")
+        stale = any("宿主提交" in item or "SDK" in item for item in errors)
+        status, reason = (
+            ("pending", "evidence_stale")
+            if stale
+            else ("failed", "evidence_check_failed")
+        )
+        for package in packages:
+            _note_issue(issues, package, status, reason)
+        return "; ".join(errors), True
+    if issues_for_report:
+        if not from_directory:
+            _, _, reason = issues_for_report[0]
+            raise InputError(f"合规证据未满足严格检查（{reason}）：{file}")
+        for package, status, reason in issues_for_report:
+            targets = packages if package == "report" else {package}
+            for target in targets:
+                _note_issue(issues, target, status, reason)
+        return None, True
+    return None, False
+
+
+def _coverage_complete(coverage: Any, raw_path: str) -> bool:
+    """校验单份制品的 artifact_coverage 规则非空、取值合法且至少一项 PASS。"""
+    rules = coverage.get(raw_path) if isinstance(coverage, dict) else None
+    return (
+        isinstance(rules, dict)
+        and bool(rules)
+        and all(
+            isinstance(name, str)
+            and isinstance(value, str)
+            and value
+            in (
+                ALLOWED_RUNTIME_STATUS
+                if name in RUNTIME_RULES
+                else ALLOWED_STATIC_COVERAGE
+            )
+            for name, value in rules.items()
+        )
+        and "PASS" in rules.values()
+    )
+
+
+def _collect_report_evidence(
+    document: dict[str, Any],
+    file: Path,
+    *,
+    from_directory: bool,
+    selection: Selection,
+    collected: dict[str, list[Evidence]],
+    issues: dict[str, tuple[str, str]],
+) -> str | None:
+    """采集报告 provenance 中属于选中包的证据；返回跳过原因（无跳过为 None）。"""
+    provenance = document.get("provenance")
+    if not isinstance(provenance, list):
+        if not from_directory:
+            raise InputError(f"合规证据缺少 provenance：{file}")
+        return "missing_provenance"
+    coverage = document.get("artifact_coverage")
+    for item in provenance:
+        parsed = _evidence_entry(item, file, strict=not from_directory)
+        if parsed is None:
+            continue
+        package, evidence, raw_path = parsed
+        if package not in selection.packages:
+            continue
+        if not _coverage_complete(coverage, raw_path):
+            if not from_directory:
+                raise InputError(
+                    f"合规证据未满足严格检查（evidence_coverage_incomplete）：{file}"
+                )
+            _note_issue(issues, package, "failed", "evidence_coverage_incomplete")
+            continue
+        collected.setdefault(package, []).append(evidence)
+    return None
+
+
 def _load_evidence(
     paths: list[Path],
     host_sha: str,
@@ -328,115 +474,36 @@ def _load_evidence(
     collected: dict[str, list[Evidence]] = {}
     issues: dict[str, tuple[str, str]] = {}
     skipped: list[dict[str, str]] = []
-
-    def note(package: str, status: str, reason: str) -> None:
-        current = issues.get(package)
-        if current is None or (status == "failed" and current[0] != "failed"):
-            issues[package] = (status, reason)
-
-    def report_packages(document: dict[str, Any], file: Path) -> set[str]:
-        found: set[str] = set()
-        provenance = document.get("provenance")
-        if isinstance(provenance, list):
-            for item in provenance:
-                parsed = _evidence_entry(item, file, strict=False)
-                if parsed is not None:
-                    found.add(parsed[0])
-        return found
-
     for file, from_directory in _evidence_files(paths):
-        try:
-            document = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            if not from_directory:
-                raise InputError(f"无法读取合规证据 {file}：{error}") from error
-            skipped.append({"file": str(file), "reason": f"invalid_json: {error}"})
+        document, skip_reason = _open_evidence_report(
+            file, platform_key=platform_key, from_directory=from_directory
+        )
+        if document is None:
+            if skip_reason is not None:
+                skipped.append({"file": str(file), "reason": skip_reason})
             continue
-        if not isinstance(document, dict):
-            if not from_directory:
-                raise InputError(f"合规证据格式无效：{file}")
-            skipped.append({"file": str(file), "reason": "not_t04_report"})
+        skip_reason, blocked = _consume_evidence_report(
+            document,
+            file,
+            from_directory=from_directory,
+            host_sha=host_sha,
+            sdk=sdk,
+            issues=issues,
+        )
+        if skip_reason is not None:
+            skipped.append({"file": str(file), "reason": skip_reason})
+        if blocked:
             continue
-        if "platform" not in document and "stage_status" not in document:
-            if not from_directory:
-                raise InputError(f"合规证据格式无效：{file}")
-            skipped.append({"file": str(file), "reason": "not_t04_report"})
-            continue
-        try:
-            evidence_platform = _platform_key(str(document.get("platform", "")))
-        except (InvalidVersion, ValueError) as error:
-            if not from_directory:
-                raise InputError(f"合规证据缺少有效的平台：{file}") from error
-            skipped.append({"file": str(file), "reason": "invalid_platform"})
-            continue
-        if evidence_platform != platform_key:
-            if from_directory:
-                # 多个平台共用一份证据目录：只采用当前平台的报告。
-                continue
-            raise InputError(f"合规证据平台与当前平台不一致：{file}")
-        issues_for_report, errors = _report_failures(document, host_sha, sdk)
-        packages = report_packages(document, file)
-        if errors:
-            message = f"{errors[0]}：{file}"
-            if not from_directory:
-                raise InputError(message)
-            if any("宿主提交" in item or "SDK" in item for item in errors):
-                for package in packages:
-                    note(package, "pending", "evidence_stale")
-            else:
-                for package in packages:
-                    note(package, "failed", "evidence_check_failed")
-            skipped.append({"file": str(file), "reason": "; ".join(errors)})
-            continue
-        if issues_for_report:
-            if not from_directory:
-                _, _, reason = issues_for_report[0]
-                raise InputError(f"合规证据未满足严格检查（{reason}）：{file}")
-            for package, status, reason in issues_for_report:
-                targets = packages if package == "report" else {package}
-                for target in targets:
-                    note(target, status, reason)
-            continue
-        provenance = document.get("provenance")
-        if not isinstance(provenance, list):
-            if not from_directory:
-                raise InputError(f"合规证据缺少 provenance：{file}")
-            skipped.append({"file": str(file), "reason": "missing_provenance"})
-            continue
-        coverage = document.get("artifact_coverage")
-        for item in provenance:
-            parsed = _evidence_entry(item, file, strict=not from_directory)
-            if parsed is None:
-                continue
-            package, evidence, raw_path = parsed
-            if package not in selection.packages:
-                continue
-            rules = coverage.get(raw_path) if isinstance(coverage, dict) else None
-            valid_rules = (
-                isinstance(rules, dict)
-                and bool(rules)
-                and all(
-                    isinstance(name, str)
-                    and isinstance(value, str)
-                    and value
-                    in (
-                        ALLOWED_RUNTIME_STATUS
-                        if name in RUNTIME_RULES
-                        else ALLOWED_STATIC_COVERAGE
-                    )
-                    for name, value in rules.items()
-                )
-                and "PASS" in rules.values()
-            )
-            if not valid_rules:
-                if not from_directory:
-                    raise InputError(
-                        "合规证据未满足严格检查（evidence_coverage_incomplete）："
-                        f"{file}"
-                    )
-                note(package, "failed", "evidence_coverage_incomplete")
-                continue
-            collected.setdefault(package, []).append(evidence)
+        skip_reason = _collect_report_evidence(
+            document,
+            file,
+            from_directory=from_directory,
+            selection=selection,
+            collected=collected,
+            issues=issues,
+        )
+        if skip_reason is not None:
+            skipped.append({"file": str(file), "reason": skip_reason})
     return collected, issues, skipped
 
 
@@ -486,10 +553,8 @@ def _check_release(host_root: Path, sdk: Version) -> None:
         raise InputError(f"宿主发行版本 {release_version} 与实际 SDK {sdk} 不一致")
 
 
-def load_context(args: argparse.Namespace) -> Context:
-    """校验全部输入，失败时不触碰下载目录或报告文件。"""
-    inventory = _load_manifest(args.manifest)
-    selection = _parse_selection(inventory, args.package)
+def _resolve_host(args: argparse.Namespace) -> tuple[Path, Version]:
+    """校验宿主目录存在并返回 (宿主路径, 目标 SDK)。"""
     host_root = args.host_root.resolve()
     if not host_root.is_dir():
         raise InputError(f"宿主目录不存在：{host_root}")
@@ -504,8 +569,12 @@ def load_context(args: argparse.Namespace) -> Context:
             raise InputError(f"--sdk 无效：{args.sdk}") from error
         if sdk != host_sdk:
             raise InputError(f"--sdk {sdk} 与宿主实际 SDK {host_sdk} 不一致")
-    else:
-        sdk = host_sdk
+        return host_root, sdk
+    return host_root, host_sdk
+
+
+def _resolve_host_sha(host_root: Path, args: argparse.Namespace) -> str:
+    """确定宿主提交 SHA；显式传入时必须与宿主检出一致。"""
     head = detect_host_commit(host_root)
     head = None if head == "unknown" else head
     if args.host_sha:
@@ -514,18 +583,31 @@ def load_context(args: argparse.Namespace) -> Context:
             raise InputError("--host-sha 必须为 40 位十六进制提交 SHA")
         if head is not None and head != host_sha:
             raise InputError(f"--host-sha {host_sha} 与宿主检出提交 {head} 不一致")
-    elif head is not None:
-        host_sha = head
-    else:
-        raise InputError("无法确定宿主提交，请传入 --host-sha")
-    if args.stage == "release":
-        _check_release(host_root, sdk)
-    source = args.source
+        return host_sha
+    if head is not None:
+        return head
+    raise InputError("无法确定宿主提交，请传入 --host-sha")
+
+
+def _validated_source(source: str) -> str:
+    """校验 Simple 发行源为不含凭据的 HTTP(S) 地址。"""
     parsed = urlparse(source)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise InputError(f"--source 必须是 HTTP(S) Simple 发行源：{source}")
     if parsed.username is not None or parsed.password is not None:
         raise InputError("--source 不能包含用户名或密码，请改用代理或环境变量")
+    return source
+
+
+def load_context(args: argparse.Namespace) -> Context:
+    """校验全部输入，失败时不触碰下载目录或报告文件。"""
+    inventory = _load_manifest(args.manifest)
+    selection = _parse_selection(inventory, args.package)
+    host_root, sdk = _resolve_host(args)
+    host_sha = _resolve_host_sha(host_root, args)
+    if args.stage == "release":
+        _check_release(host_root, sdk)
+    source = _validated_source(args.source)
     platform_key, current_tag = _current_platform()
     evidence, issues, skipped = _load_evidence(
         list(args.expected_digests), host_sha, sdk, platform_key, selection
