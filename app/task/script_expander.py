@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -70,6 +70,7 @@ class ScriptExpander(TaskBase):
         self._device: DeviceHandle | None = None
         self._started_at = time.perf_counter()
         self.history = TaskHistorySession(info)
+        self.stop_requested = False
         # L2 持有恢复事件与汇总；TODO(脚本更新迁移)：旧 manager 的检查、安装和恢复也统一上移至此层。
         self._recovery = ScriptRecoverySession(info)
         self.report_coordinator: TaskReportCoordinator | None = None
@@ -95,16 +96,22 @@ class ScriptExpander(TaskBase):
 
     async def stop(self) -> None:
         """先确认插件更新停写及原生配置保存，再取消任务并等待级联收尾。"""
-        self.history.cancelled = True
+        self.stop_requested = True
         if self.running:
             # 停写检查期间也不再派发下一项。
             self.cancelled = True
         await self.task_info.set_state(status="cancelled")
-        if self._plugin_process_scope is not None:
+        if (scope := self._plugin_process_scope) is not None:
             if self._plugin_stop_checks is None:
-                self._plugin_stop_checks = asyncio.create_task(
-                    self._plugin_process_scope.run_checks()
-                )
+                from app.task.user_expander import _automatic_task_config
+
+                entry = self._script_config
+
+                async def checks() -> None:
+                    with _automatic_task_config(entry, self.task_info.mode):
+                        await scope.run_checks()
+
+                self._plugin_stop_checks = asyncio.create_task(checks())
             await asyncio.shield(self._plugin_stop_checks)
         if self._manager is not None:
             self._manager.stopped_manually = True
@@ -137,17 +144,6 @@ class ScriptExpander(TaskBase):
         info = self.task_info
         await info.set_state(status="running")
         if info.mode == TaskMode.AUTO_PROXY:
-            from app.core.desktop_guard import ensure_desktop_available
-
-            if (
-                info.execution.script_before
-                or info.execution.script_after
-                or any(
-                    script.info.execution_session.kind == "main"
-                    for script in info.script_list
-                )
-            ):
-                await ensure_desktop_available()
             if (info.execution.script_before or info.execution.script_after) and any(
                 script.info.execution_session.kind != "main"
                 for script in info.script_list
@@ -261,17 +257,17 @@ class ScriptExpander(TaskBase):
         if path is None:
             return
         scope_token = custom_script_scope.set("queue")
-        self.task_info._extra_script_running = True
         try:
             await execute_script_task(path, label)
         finally:
-            self.task_info._extra_script_running = False
             custom_script_scope.reset(scope_token)
 
     async def _run_script(self, script: TaskScriptItem) -> None:
         """确认专项配置身份并取得所需锁，复查预下载后选择插件 L3 或旧管理器执行，结束时释放资源并记录历史。"""
         from app.services import telemetry
+        from app.task.user_expander import _automatic_task_config
 
+        config_scope = ExitStack()
         entry: ScriptConfigType
         # 插件路径从解析执行对象起、到进入 L3 为止都还没有账号开始；这段失败按托管级检查失败处理。
         pre_dispatch_failed = False
@@ -308,9 +304,16 @@ class ScriptExpander(TaskBase):
                     ):
                         raise ValueError("该托管仅支持主桌面")
                     check = ExecutionSessionCheckContext(target)
-                    with Plugin.execution_adapter(entry) as (decl, _):
-                        if reason := await decl.execution_session_reason(entry, check):
-                            raise ValueError(f"当前配置不支持目标执行会话（{reason}）")
+                    with _automatic_task_config(
+                        entry, self.task_info.mode, read_only=True
+                    ):
+                        with Plugin.execution_adapter(entry) as (decl, _):
+                            if reason := await decl.execution_session_reason(
+                                entry, check
+                            ):
+                                raise ValueError(
+                                    f"当前配置不支持目标执行会话（{reason}）"
+                                )
                     # 会话登录可能需人工确认，等待期间不持托管 X 锁。
                     lease = await sessions.acquire_session_lease(target)
                 if self.dispatcher.plugin_expander is not None:
@@ -347,6 +350,10 @@ class ScriptExpander(TaskBase):
                     if Config.ScriptConfig.get(script.script_id) is not entry:
                         raise ValueError("托管配置已删除或替换")
                     pre_dispatch_failed = True
+                    # 在锁内先进入配置作用域，覆盖准备、工厂构造以及 L3/L4 收尾。
+                    config_scope.enter_context(
+                        _automatic_task_config(entry, self.task_info.mode)
+                    )
                     from app.core import Plugin
                     from app.plugin.errors import PluginPrecheckError
 
@@ -508,11 +515,13 @@ class ScriptExpander(TaskBase):
                 try:
                     await self._release_script_lock()
                 finally:
-                    if lease is not None:
-                        lease.release()
+                    try:
+                        if lease is not None:
+                            lease.release()
+                    finally:
+                        config_scope.close()
             self._manager = None
             self._plugin = None
-            self.history.observe(script)
             script._manager_controls_users = False
 
     async def _subscribe_device(
@@ -540,8 +549,11 @@ class ScriptExpander(TaskBase):
 
     async def _run_plugin(self, plugin: UserExpander) -> None:
         """为插件运行登记独立进程归属与停止确认，沿当前持锁协程执行完整 L3 生命周期。"""
-        async with self._plugin_scope():
-            await self.spawn(plugin)
+        from app.task.user_expander import _automatic_task_config
+
+        with _automatic_task_config(plugin.script_config, self.task_info.mode):
+            async with self._plugin_scope():
+                await self.spawn(plugin)
 
     @asynccontextmanager
     async def _plugin_scope(self):
@@ -632,8 +644,6 @@ class ScriptExpander(TaskBase):
         elif self.error:
             await info.set_state(status="error")
         await self._recovery.publish_recovery_summary()
-        self.history.cancelled |= self.cancelled
-        await self.history.close()
         if self.report_coordinator is not None:
             self.report_coordinator.finish()
         self.release_session_work()

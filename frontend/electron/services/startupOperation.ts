@@ -29,7 +29,6 @@ export function validCandidate(op: StartupOperation) {
     lock.preservedVerbatim === true &&
     /^[a-f0-9]{64}$/.test(lock.sha256) &&
     candidate?.venvDir === 'runtime/candidates/' + id + '/venv' &&
-    !candidate.reuseActiveVenv &&
     (!candidate.stagedSourceDir ||
       candidate.stagedSourceDir === 'runtime/candidates/' + id + '/repo') &&
     /^sha256:[a-f0-9]{64}$/.test(candidate.candidateDigest)
@@ -89,12 +88,19 @@ export interface StartupOperation {
   } | null
   candidate: {
     venvDir: string | null
-    reuseActiveVenv?: true
     stagedSourceDir?: string | null
+    installerPath?: string
+    installerSha256?: string
     candidateDigest: string
     verifiedAt: string
     pluginPins?: { packageName: string; version: string }[]
   } | null
+  catalogDigest?: string
+  replacedRevoked?: boolean
+  previousParked?: boolean
+  retainedOperations?: string[]
+  restoreBackupID?: string
+  restoreBackupSHA256?: string
   preservedPrevious: unknown
   backup: Record<string, unknown>
   processHandoff: {
@@ -104,23 +110,28 @@ export interface StartupOperation {
       startedAt: string
       timedResumeFrom?: string
       exitReason?: string
+      exitedAt?: string
     } | null
     changeGateOwnerId: string | null
   }
   userDecisions: {
     confirmedUninstalls: string[]
     confirmedAt: string | null
+    confirmedPlan?: string
     inFlightTaskPolicy: string | null
   }
   failureEvidence: {
     outcome: PluginConflictReport['startupOutcome'] | 'none' | 'cancelled'
     excludedVersions: Record<string, string[]>
-    restoreBeforeQuery?: boolean
+    dataRestored?: boolean
+    swapState?: string
+    backup?: { id: string; completedAt: string; sha256: string }
     t02YanksStatus?: string
     recoveryResult?: PluginConflictReport['recovery']
     failedStage?: string
     code?: string
     retryable?: boolean
+    choices?: PluginConflictReport['choices']
     conflicts?: PluginConflictReport['conflicts']
     missingPackages?: unknown[]
     revokedPackages?: { packageName: string; version: string }[]
@@ -203,6 +214,7 @@ export interface StartupConfig {
   initializedVersion?: string
   initializedEnvironment?: Baseline & {
     operationId?: string
+    catalogDigest?: string
     excludedVersions: Record<string, string[]>
   }
 }

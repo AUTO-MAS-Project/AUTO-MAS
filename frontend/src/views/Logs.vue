@@ -3,11 +3,10 @@ import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { FileZipOutlined, SyncOutlined } from '@ant-design/icons-vue'
+import { SyncOutlined } from '@ant-design/icons-vue'
 import { AppPage, PageHeader, PageSurface, StateView } from '@/components/ui'
 import VueMonacoEditor from '@/components/LocalMonacoEditor'
 import { useLogHighlight } from '@/composables/useLogHighlight'
-import { useLogExport } from '@/composables/useLogExport'
 const logger = window.electronAPI.getLogger('日志查看')
 const route = useRoute()
 const { t } = useI18n()
@@ -28,7 +27,6 @@ const selectedLogFile = ref<'app' | 'frontend'>(
   route.query.file === 'frontend' ? 'frontend' : 'app'
 )
 const realTimeEnabled = ref(true)
-const { exportingLogs, packageLogs } = useLogExport()
 let editorInstance: any = null
 let refreshInterval: ReturnType<typeof setInterval> | null = null
 // 已拿到的日志字节数，下一次只读这之后的新增部分；整份重载时归零
@@ -272,13 +270,6 @@ onUnmounted(() => {
               <SyncOutlined :spin="realTimeEnabled" />
             </template>
             {{ realTimeEnabled ? t('bootstrap.logs.autoUpdate') : t('bootstrap.logs.stopUpdate') }}
-          </a-button>
-
-          <a-button :loading="exportingLogs" @click="packageLogs">
-            <template #icon>
-              <FileZipOutlined />
-            </template>
-            {{ t('bootstrap.logs.package') }}
           </a-button>
         </a-space>
       </template>

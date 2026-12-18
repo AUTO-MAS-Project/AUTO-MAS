@@ -9,7 +9,6 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
  */
 
 import * as fs from 'fs'
-import { join } from 'node:path'
 import { OperationFailure } from './operationHandoffService'
 import { installBlockMessage } from './installGuard'
 import { readInstalledRuntimeVersion } from './runtimeBinaryService'
@@ -150,6 +149,8 @@ function deriveWebsocketEndpoint(baseUrl: string): string {
 
 export interface BackendStopResult {
   success: boolean
+  termination?: 'forced' | 'failed' | 'unknown'
+  processExited?: boolean
   error?: string
 }
 
@@ -185,6 +186,7 @@ export class BackendService {
   // restart 在一个队列单元内直接调用内部 stop/start，避免公共方法二次入队造成自锁。
   private operationTail: Promise<void> = Promise.resolve()
   private startFlight: Promise<BackendStartResult> | null = null
+  private uncleanStop?: BackendStopResult
   private stopFlight: Promise<BackendStopResult> | null = null
   private restartFlight: Promise<BackendStartResult> | null = null
   private stopRequested = false
@@ -205,6 +207,7 @@ export class BackendService {
   private localWindowExit = false
   private automaticExitCancellation?: AbortController
   private automaticExitObserver?: (request: OwnedAutomaticApplicationExit) => Promise<boolean>
+  private managedBackend?: ManagedBackendObservation
   private activationPending: false | 'normal' | 'handoff' = false
   private runtimeBaseUrl: string | null = null
   private startingRuntimeHandle: RuntimeSuperviseHandle | null = null
@@ -299,7 +302,22 @@ export class BackendService {
     if (!handle.capabilities.includes('stdin.shutdown')) throw new Error('Runtime 不支持受控关闭')
     const started = performance.now()
     this.runtimeLifecycle.record('shutdown_requested', { runtimePid: handle.pid, rejectForced })
-    const stopped = await handle.shutdown({ timeoutMs: RUNTIME_SHUTDOWN_TIMEOUT_MS })
+    let stopped: RuntimeRunResult
+    try {
+      stopped = await handle.shutdown({ timeoutMs: RUNTIME_SHUTDOWN_TIMEOUT_MS })
+    } catch (error) {
+      if (this.hasRuntimeProcessExited(error)) {
+        this.clearRuntimeState(handle)
+        this.uncleanStop = {
+          success: false,
+          processExited: true,
+          termination: 'unknown',
+          error: '未能确认后端正常退出和数据落盘',
+        }
+      }
+      throw error
+    }
+    const forced = stopped.warnings.find(warning => warning.code === 'BACKEND_FORCE_TERMINATED')
     const confirmedResult =
       stopped.success && stopped.exitCode === 0 && !stopped.protocolErrors.length
     this.runtimeLifecycle.record('shutdown_result', {
@@ -307,37 +325,54 @@ export class BackendService {
       confirmedResult,
       exitCode: stopped.exitCode,
       protocolErrors: stopped.protocolErrors.length,
-      forced: stopped.warnings.some(warning => warning.code === 'BACKEND_FORCE_TERMINATED'),
+      forced: Boolean(forced),
       elapsedMs: Math.round(performance.now() - started),
     })
-    if (!confirmedResult)
-      throw new OperationFailure(
-        stopped.code,
-        'backend.shutdown',
-        stopped.result.retryable,
-        stopped.result.message || 'Runtime 未确认后端正常退出'
-      )
     this.clearRuntimeState(handle)
-    if (rejectForced) {
-      const forced = stopped.warnings.find(warning => warning.code === 'BACKEND_FORCE_TERMINATED')
-      if (forced) throw new OperationFailure(forced.code, 'backend.shutdown', false, forced.message)
+    if (!confirmedResult || (rejectForced && forced)) {
+      const error = forced?.message || stopped.result.message || 'Runtime 未确认后端正常退出'
+      this.uncleanStop = {
+        success: false,
+        processExited: true,
+        termination: forced ? 'forced' : 'failed',
+        error,
+      }
+      throw new OperationFailure(
+        forced?.code ?? stopped.code,
+        'backend.shutdown',
+        forced ? false : stopped.result.retryable,
+        error
+      )
     }
+    this.uncleanStop = undefined
     return { success: true }
   }
 
   /** T08 primitives for the caller that owns the operation record. */
   requestHandoffControl(
-    endpoint: 'change-drain/backup' | 'close',
-    body: object,
+    endpoint:
+      | 'change-drain'
+      | 'change-drain/begin'
+      | 'change-drain/abort'
+      | 'change-drain/prepare-update-exit'
+      | 'change-drain/backup',
+    body?: object,
     signal?: AbortSignal
   ) {
     if (!this.runtimeHandle || !this.runtimeBaseUrl) throw new Error('无法确认受监督后端的地址')
     const url = new URL('/api/core/' + endpoint, this.runtimeBaseUrl)
     if (url.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
       throw new Error('受控后端地址不是本机')
-    const timeout = AbortSignal.timeout(endpoint === 'change-drain/backup' ? 30 * 60 * 1000 : 30000)
+    // 分身可能逐个注销；只延长撤销回执预算，不把超过普通请求的 30 秒误报成取消失败。
+    const timeout = AbortSignal.timeout(
+      endpoint === 'change-drain/backup'
+        ? 30 * 60_000
+        : endpoint === 'change-drain/abort'
+          ? 5 * 60_000
+          : 30_000
+    )
     return fetch(url, {
-      method: 'POST',
+      method: endpoint === 'change-drain' ? 'GET' : 'POST',
       redirect: 'error',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: {
@@ -359,6 +394,49 @@ export class BackendService {
     })
   }
 
+  get upgradeBackendPid() {
+    const pid = this.managedBackend?.pid
+    if (
+      !this.runtimeHandle?.capabilities.includes('stdin.shutdown') ||
+      !pid ||
+      this.managedBackend?.operationId !== this.runtimeHandle.hello.operationId
+    )
+      throw new Error('无法确认受监督的后端进程，不能交接升级')
+    return pid
+  }
+
+  /** 在同一个串行单元内锁存更新退出原因，并等待原监督句柄的成功终态。 */
+  stopForUpgrade(pid: number, leaseId: string) {
+    return this.enqueueOperation(async () => {
+      const handle = this.runtimeHandle
+      if (!handle || this.upgradeBackendPid !== pid || this.stopRequested)
+        throw new Error('升级期间后端已变化，请重新检查')
+      const response = await this.requestHandoffControl('change-drain/prepare-update-exit', {
+        leaseId,
+      })
+      const result = await response.json().catch(() => undefined)
+      if (response.status === 409)
+        throw new OperationFailure(
+          'CLOSE_REFUSED',
+          'close',
+          true,
+          '后端拒绝更新退出，请重新预检',
+          ['change_in_progress', 'change_not_drained'].includes(result?.detail?.reason)
+        )
+      if (
+        !response.ok ||
+        result?.code !== 200 ||
+        result.status !== 'success' ||
+        this.runtimeHandle !== handle ||
+        this.upgradeBackendPid !== pid
+      )
+        throw new Error('未能确认本轮后端接受更新退出，未运行安装程序')
+      await this.shutdownForHandoff(handle)
+      this.preparedBackendStopped = true
+      this.uncleanStop = undefined
+    })
+  }
+
   startForHandoff(
     env: NodeJS.ProcessEnv,
     useManagedSource: boolean,
@@ -369,15 +447,6 @@ export class BackendService {
       const launch = useManagedSource
         ? { ...config, mode: 'managed' as const, repo: undefined, reuseManagedEnvironment: false }
         : config
-      if (env.AUTO_MAS_RESTORE_MANIFEST) {
-        const caps = JSON.parse(
-          fs.readFileSync(
-            join(launch.repo ?? join(config.appRoot, 'repo'), 'res', 'runtime-capabilities.json'),
-            'utf8'
-          )
-        )
-        if (caps?.operationPreConfigRestore !== 1) throw new Error('旧后端缺少配置前归档还原能力')
-      }
       return this.observeBackendStart(() => this.startBackendViaRuntime(launch, options, env))
     })
   }
@@ -589,8 +658,7 @@ export class BackendService {
       (operationEnv?.AUTO_MAS_START_REASON === 'update_restart' ||
         options?.startReason === 'update_restart' ||
         operationEnv?.AUTO_MAS_TIMED_RESUME_FROM ||
-        options?.timedResumeFrom ||
-        operationEnv?.AUTO_MAS_RESTORE_MANIFEST)
+        options?.timedResumeFrom)
     ) {
       // 自更新、离线复用或路径覆盖时，只认实际执行的 Runtime。
       const version = await readInstalledRuntimeVersion(runtimePath, config.appRoot)
@@ -896,7 +964,7 @@ export class BackendService {
           businessFailure: businessFailure?.businessFailure,
         }
       }
-      this.adoptRuntimeHandle(handle, generation, outcome.baseUrl)
+      this.adoptRuntimeHandle(handle, generation, outcome.baseUrl, child)
       if (outcome.deferred) {
         this.activationPending = operationEnv ? 'handoff' : 'normal'
         if (operationEnv) {
@@ -1160,8 +1228,11 @@ export class BackendService {
   private adoptRuntimeHandle(
     handle: RuntimeSuperviseHandle,
     generation: symbol,
-    baseUrl: string
+    baseUrl: string,
+    child: ManagedBackendObservation
   ): void {
+    this.uncleanStop = undefined
+    this.managedBackend = child
     this.runtimeHandle = handle
     this.runtimeGeneration = generation
     this.runtimeBaseUrl = baseUrl
@@ -1173,6 +1244,14 @@ export class BackendService {
     const onFinished = (): void => {
       if (this.runtimeHandle !== handle) return
       this.runtimeLifecycle.record('supervisor_closed', { runtimePid: handle.pid })
+      if (!this.stopRequested && !this.runtimeStopping) {
+        this.uncleanStop = {
+          success: false,
+          termination: 'unknown',
+          processExited: true,
+          error: '监督进程意外退出，未确认数据落盘',
+        }
+      }
       logger.info('Runtime 监督进程已结束，清理后端运行状态')
       this.clearRuntimeState(handle)
     }
@@ -1271,6 +1350,7 @@ export class BackendService {
     this.automaticExitCancellation = undefined
     this.runtimeHandle = null
     this.runtimeGeneration = null
+    this.managedBackend = undefined
     this.activationPending = false
     this.runtimeBaseUrl = null
     this.startTime = null
@@ -1396,6 +1476,7 @@ export class BackendService {
     handle: RuntimeSuperviseHandle | null = this.runtimeHandle
   ): Promise<BackendStopResult> {
     if (!handle) {
+      if (this.uncleanStop) return this.uncleanStop
       logger.info('Runtime 链路未持有监督句柄，无需停止后端')
       return { success: true }
     }
@@ -1403,22 +1484,32 @@ export class BackendService {
     logger.info(`向 Runtime 发送 shutdown，Runtime PID: ${handle.pid}`)
     try {
       const outcome = await handle.shutdown({ timeoutMs: RUNTIME_SHUTDOWN_TIMEOUT_MS })
-      if (!outcome.success) {
-        logger.warn(`Runtime 关闭后端报告失败: ${outcome.code} ${outcome.result.message}`)
-      } else {
-        logger.info('Runtime 已确认后端关闭')
-      }
-      // completion 兑现即意味着 Runtime 已给出终态且进程已退出，进程树随之清理完毕。
       this.clearRuntimeState(handle)
+      const forced = outcome.warnings.some(w => w.code === 'BACKEND_FORCE_TERMINATED')
+      if (forced || !outcome.success || outcome.exitCode !== 0 || outcome.protocolErrors.length) {
+        const error = forced ? '后端被强制停止，未确认数据落盘' : '后端关闭失败，未确认数据落盘'
+        logger.warn(error)
+        return (this.uncleanStop = {
+          success: false,
+          processExited: true,
+          termination: forced ? 'forced' : 'failed',
+          error,
+        })
+      }
+      this.uncleanStop = undefined
+      logger.info('Runtime 已确认后端关闭')
       return { success: true }
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : String(error)
       if (this.hasRuntimeProcessExited(error)) {
         this.clearRuntimeState(handle)
-        // 关闭超时被客户端 kill、或 Runtime 没给终态就退出：进程本身已经不在了，
-        // 后端进程树随 Job Object 一并回收，对调用方而言后端已停止，不必再弹「无法安全退出」。
-        logger.warn(`Runtime 未给出关闭终态就已退出，按已停止处理: ${errorMsg}`)
-        return { success: true }
+        logger.warn('Runtime 已退出，未收到正常关闭终态')
+        return (this.uncleanStop = {
+          success: false,
+          processExited: true,
+          termination: 'unknown',
+          error: '未能确认后端正常退出和数据落盘',
+        })
       }
       logger.error(`Runtime 关闭后端失败: ${errorMsg}`)
       return { success: false, error: errorMsg }
@@ -1523,7 +1614,12 @@ export class BackendService {
     try {
       return await this.shutdownPreparedRuntime(handle, endpoint, reason, automatic)
     } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : String(error) }
+      return (
+        this.uncleanStop ?? {
+          success: false,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      )
     }
   }
 

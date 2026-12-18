@@ -52,19 +52,19 @@ jobs:
           run_python="false"
           while IFS= read -r file; do
             case "$file" in
-              *.py|pyproject.toml|uv.lock|.github/workflows/format-check.yml)
+              *.py|pyproject.toml|uv.lock|.github/workflows/format-check.yml|.github/ci-checks.toml|scripts/ci_checks.py)
                 run_python="true"
                 ;;
             esac
             case "$file" in
-              frontend/*|res/*|.github/workflows/format-check.yml)
+              frontend/*|res/*|.github/workflows/format-check.yml|.github/ci-checks.toml|scripts/ci_checks.py)
                 run_frontend="true"
                 ;;
             esac
             case "$file" in
               frontend/src/*.test.ts|frontend/src/*.test.tsx|frontend/src/*.test.vue|frontend/src/*.spec.ts|frontend/src/*.spec.tsx|frontend/src/*.spec.vue)
                 ;;
-              frontend/src/*.ts|frontend/src/*.tsx|frontend/src/*.vue|frontend/vite.config.ts|frontend/tsconfig.app.json|frontend/package.json|frontend/yarn.lock|frontend/.yarnrc.yml|.github/workflows/format-check.yml)
+              frontend/src/*.ts|frontend/src/*.tsx|frontend/src/*.vue|frontend/vite.config.ts|frontend/tsconfig.app.json|frontend/package.json|frontend/yarn.lock|frontend/.yarnrc.yml|.github/workflows/format-check.yml|.github/ci-checks.toml|scripts/ci_checks.py)
                 run_vue_typecheck="true"
                 ;;
             esac
@@ -87,7 +87,7 @@ jobs:
         if: steps.scope.outputs.run_python == 'true'
         run: |
           uv sync --locked --only-group dev
-          uv run --no-sync ruff check --select F821 .
+          uv run --no-sync python scripts/ci_checks.py run RUFF-F821
 
       - name: 设置 Node.js 环境
         if: steps.scope.outputs.run_frontend == 'true'
@@ -120,24 +120,20 @@ jobs:
 
       - name: 检查 Electron 主进程类型
         if: steps.scope.outputs.run_frontend == 'true'
-        working-directory: frontend
-        run: yarn build:main
+        run: python3 scripts/ci_checks.py run ELECTRON-BUILD-MAIN
 
       - name: 检查 Vue 应用与生成 API 的类型
         if: steps.scope.outputs.run_vue_typecheck == 'true'
-        working-directory: frontend
-        run: yarn typecheck
+        run: python3 scripts/ci_checks.py run VUE-TYPECHECK
 
       - name: 运行前端单元测试
         if: steps.scope.outputs.run_frontend == 'true'
-        working-directory: frontend
-        run: yarn test
+        run: python3 scripts/ci_checks.py run FRONTEND-TEST
 
       # 缺译、占位符差异、未知 key 与模板硬编码中文会破坏切换语言。未引用词条只报告数量。
       - name: 检查词表完整性
         if: steps.scope.outputs.run_frontend == 'true'
-        working-directory: frontend
-        run: yarn audit:i18n --check
+        run: python3 scripts/ci_checks.py run I18N-AUDIT
 
       # 历史种子通过 uv run --no-sync 调用宿主存储，需要运行依赖。
       - name: 准备 E2E 宿主环境
@@ -147,5 +143,4 @@ jobs:
       # 框架门禁仅验证隔离、历史存储和启动/停止契约；真实配套包由合并后的插件验收执行。
       - name: 检查 E2E 基础设施契约
         if: steps.scope.outputs.run_frontend == 'true'
-        working-directory: frontend
-        run: node --test e2e/harness.check.mjs
+        run: python3 scripts/ci_checks.py run E2E-HARNESS

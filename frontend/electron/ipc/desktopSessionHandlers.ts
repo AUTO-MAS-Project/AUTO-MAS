@@ -10,13 +10,10 @@ import {
   type Rectangle,
 } from 'electron'
 import { join } from 'node:path'
-import { readdir, readFile } from 'node:fs/promises'
-import AdmZip = require('adm-zip')
 import {
   DesktopSessionService,
   type DesktopSessionCloseOutcome,
 } from '../services/desktopSessionService'
-import { beginMainFeature } from '../services/featureAnalytics'
 import {
   MAX_DESKTOP_SESSION_TARGETS,
   desktopSessionDetachLabel,
@@ -820,34 +817,6 @@ export function registerDesktopSession(
   ipcMain.handle('desktop-session:logs', event =>
     fromPreview(event) && service.logFolder ? shell.openPath(service.logFolder) : ''
   )
-  ipcMain.handle('desktop-session:export-logs', async event => {
-    const window = preview
-    const folder = service.logFolder
-    if (!fromPreview(event) || !window || !folder) return false
-    const operation = beginMainFeature('diagnostic_export_finished')
-    let outcome: 'success' | 'failure' | 'cancelled' = 'failure'
-    try {
-      const { canceled, filePath } = await dialog.showSaveDialog(window, {
-        title: labels().exportLogs,
-        defaultPath: 'auto-mas-desktop-session-logs.zip',
-        filters: [{ name: 'ZIP', extensions: ['zip'] }],
-      })
-      if (canceled || !filePath) {
-        outcome = 'cancelled'
-        return false
-      }
-      const zip = new AdmZip()
-      const files = (await readdir(folder, { withFileTypes: true })).filter(
-        file => file.isFile() && /^(host|control)\.log(\.[1-4])?$/.test(file.name)
-      )
-      for (const file of files) zip.addFile(file.name, await readFile(join(folder, file.name)))
-      await zip.writeZipPromise(filePath)
-      outcome = 'success'
-      return true
-    } finally {
-      operation.finish({ outcome, bundle_kind: 'logs', script_type: 'none', incomplete: 'unknown' })
-    }
-  })
 
   return {
     get active() {

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Collection
+from itertools import groupby
 from pathlib import Path
 
 import httpx
@@ -25,11 +27,18 @@ def _installed(registry: Path) -> set[tuple[str, Version]]:
     }
 
 
-async def _query_release(
-    client: httpx.AsyncClient, package: str, version: Version
-) -> dict:
-    """从 PyPI 核对现装版本，避免下载镜像滞后的撤回标记放行启动。"""
+async def _query_package(
+    client: httpx.AsyncClient, package: str, versions: Collection[Version]
+) -> dict[Version, dict]:
+    """同一轮只取一次包索引，按版本核对现装及候选的撤回状态。"""
     failure: dict = {"source": _PYPI_INDEX}
+
+    def incomplete(reason: str) -> dict:
+        return {
+            "status": "incomplete",
+            "attempts": [dict(failure, reason=reason)],
+        }
+
     try:
         async with asyncio.timeout(10):
             for attempt in range(2):
@@ -54,21 +63,22 @@ async def _query_release(
                 if response.status_code not in (502, 503, 504) or attempt:
                     break
         if response.status_code == 200:
-            yanked = release_yanked(response.text, package, version)
-            if yanked is not None:
-                return {"status": "yanked" if yanked else "ok", "source": _PYPI_INDEX}
-            reason = "version_missing"
-        else:
-            reason = "not_found" if response.status_code == 404 else "http_error"
-            failure["httpStatus"] = response.status_code
+            page = response.text
+            return {
+                version: (
+                    incomplete("version_missing")
+                    if (yanked := release_yanked(page, package, version)) is None
+                    else {"status": "yanked" if yanked else "ok", "source": _PYPI_INDEX}
+                )
+                for version in versions
+            }
+        reason = "not_found" if response.status_code == 404 else "http_error"
+        failure["httpStatus"] = response.status_code
     except (TimeoutError, httpx.TimeoutException):
         reason = "timeout"
     except (httpx.HTTPError, ValueError):
         reason = "query_failed"
-    return {
-        "status": "incomplete",
-        "attempts": [dict(failure, reason=reason)],
-    }
+    return {version: incomplete(reason) for version in versions}
 
 
 async def query_yanks(
@@ -107,22 +117,27 @@ async def query_package_yanks(
     reason = None
     slots = asyncio.Semaphore(8)
 
-    async def check(package: str, version: Version, row: dict) -> None:
+    async def check(package: str, rows: dict[Version, dict]) -> None:
         async with slots:
-            row.update(await _query_release(client, package, version))
-            if row["status"] == "yanked":
-                excluded.setdefault(package, set()).add(version)
+            found = await _query_package(client, package, rows)
+            for version, result in found.items():
+                rows[version].update(result)
+                if result["status"] == "yanked":
+                    excluded.setdefault(package, set()).add(version)
 
     try:
         async with asyncio.timeout(60), asyncio.TaskGroup() as group:
-            for package, version in sorted(packages):
-                row = {
-                    "packageName": package,
-                    "version": str(version),
-                    "status": "incomplete",
+            for package, pins in groupby(sorted(packages), key=lambda pin: pin[0]):
+                rows = {
+                    version: {
+                        "packageName": package,
+                        "version": str(version),
+                        "status": "incomplete",
+                    }
+                    for _, version in pins
                 }
-                results.append(row)
-                group.create_task(check(package, version, row))
+                results.extend(rows.values())
+                group.create_task(check(package, rows))
     except TimeoutError:
         reason = "deadline"
     if any(row["status"] == "incomplete" for row in results):

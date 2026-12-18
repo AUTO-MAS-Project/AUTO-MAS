@@ -174,6 +174,13 @@ async def test_invalid_identity_and_locks_fail_without_changing_document():
     uid = records.add(record, payload={"info": {"index": "x"}})
     await records.commit()
     initial = await records.to_dict()
+    with pytest.raises(ConfigAggregateError, match="info.index"):
+        async with config_manager.transaction():
+            await records[uid].update(
+                record.model_validate({"info": {"index": "other"}}),
+                check_visibility=False,
+            )
+    assert await records.to_dict() == initial
     ticket = await records[uid].lock_s()
     try:
         with pytest.raises(ValueError, match="锁定"):

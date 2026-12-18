@@ -37,6 +37,7 @@ class ActiveChange:
     policy: ChangePolicy
     source: ChangeSource = "change"
     lease_id: str = field(default_factory=lambda: str(uuid4()))
+    update_exit_prepared: bool = False
 
 
 class _ChangeGate:
@@ -160,6 +161,7 @@ class _ChangeGate:
             "instanceId": self.instance_id,
             "active": active is not None,
             "ownerId": active.owner_id if active else None,
+            "leaseId": active.lease_id if active else None,
             "policy": active.policy if active else None,
             "isDrained": self.is_drained,
             "creatingCount": TaskManager.creating_count,
@@ -178,7 +180,11 @@ class _ChangeGate:
     def _check_exit(self) -> None:
         from app.core import ShutdownCoordinator
 
-        if self._quitting or ShutdownCoordinator.exit_reason is not None:
+        if (
+            self._quitting
+            or ShutdownCoordinator.exit_reason is not None
+            or (self.active and self.active.update_exit_prepared)
+        ):
             raise ChangeConflict("exit_pending", "后端已开始退出")
 
     def _owned(self, owner_id: str, source: ChangeSource) -> ActiveChange:
@@ -279,6 +285,43 @@ class _ChangeGate:
             yield
         finally:
             self.backup_in_progress = False
+
+    def check_update_exit(self, lease_id: str) -> None:
+        """同名操作重新封口也会更换租约；校验后立即锁存退出原因。"""
+        self._check_exit()
+        current = self.active
+        if (
+            current is None
+            or current.lease_id != lease_id
+            or current.source != "change"
+        ):
+            raise ChangeConflict("change_in_progress", "本轮升级的封口已失效")
+        if self._stop_task is not None or self._stop_error is not None:
+            raise ChangeConflict("change_not_drained", "停止在途任务尚未成功")
+
+    def prepare_update_exit(self, lease_id: str) -> None:
+        """只预留已排空租约的退出原因；启动 teardown 的仍是 Runtime 的 /close。"""
+        self.check_update_exit(lease_id)
+        if not self.is_drained:
+            raise ChangeConflict("change_not_drained", "仍有任务正在执行或收尾")
+        assert self.active is not None
+        self._active = replace(self.active, update_exit_prepared=True)
+
+    async def abort_online(self, owner_id: str, lease_id: str | None) -> None:
+        """先等已经发出的停止和会话关闭请求收尾，不能带着旧关闭请求重新接单。"""
+        self._check_exit()
+        current = self._owned(owner_id, "change")
+        if lease_id is not None and current.lease_id != lease_id:
+            raise ChangeConflict("change_in_progress", "本轮升级的封口已失效")
+        while pending := [
+            task
+            for task in (self._stop_task, self._draining_sessions)
+            if task is not None and not task.done()
+        ]:
+            await asyncio.wait(pending)
+            if self.active is not current:
+                raise ChangeConflict("change_in_progress", "排空期间封口已变化")
+        self.abort(owner_id, lease_id=current.lease_id)
 
     def abort(
         self,

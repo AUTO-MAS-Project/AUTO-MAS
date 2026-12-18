@@ -66,6 +66,8 @@ const FAIL_SETTLE_GRACE_MS = 2_000
 /** 诊断只记录命令类型，不把版本、路径或任意参数写入阶段记录。 */
 const DIAGNOSTIC_COMMANDS = new Set([
   'operation lease',
+  'operation latest-backup',
+  'operation restore-backup',
   'operation discard-candidate',
   'operation baseline-digest',
   'operation verify-takeover',
@@ -1153,8 +1155,8 @@ export class RuntimeClient extends EventEmitter {
     }
   }
 
-  baselineDigest(): Promise<RuntimeRunResult> {
-    return this.run(['operation', 'baseline-digest'])
+  baselineDigest(options?: RuntimeRunOptions): Promise<RuntimeRunResult> {
+    return this.run(['operation', 'baseline-digest'], options)
   }
 
   operation(

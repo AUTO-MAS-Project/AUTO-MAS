@@ -38,7 +38,6 @@ from pydantic import (
 from app.api._local_change import require_local_change_client
 from app.config import config_manager
 from app.core import (
-    MCP,
     ChangeGate,
     Commands,
     Config,
@@ -52,7 +51,7 @@ from app.core.lifecycle import ExitReason
 from app.core.local_control_auth import CONTROL_HEADER, authenticated
 from app.core.operation_backup import publish_backup
 from app.core.operation_restore import ULID
-from app.models.schema import McpStatusData, OutBase
+from app.models.schema import OutBase
 from app.utils import get_logger, is_supervised, should_preserve_backend
 
 router = APIRouter(prefix="/api/core", tags=["核心信息"])
@@ -64,14 +63,6 @@ class WebSocketMetaOut(BaseModel):
 
     devMode: bool = Field(description="退出前端时是否保留非托管的开发后端")
     wsPath: str = Field(default="/api/core/ws", description="主 WebSocket 路径")
-
-
-class McpStatusOut(OutBase):
-    data: McpStatusData
-
-
-class McpRetryOut(McpStatusOut):
-    accepted: bool = Field(description="仅表示已受理加载，成功以 data.state=ready 为准")
 
 
 # AUTO-MAS-Runtime 健康检查协议版本：固定返回后端自身支持的版本，不回显监督器注入值，
@@ -130,7 +121,6 @@ class BackendHealthOut(BaseModel):
         default_factory=lambda: {
             "deferredBusinessStart": 1,
             "operationOnlineBackup": 1,
-            "operationPreConfigRestore": 1,
             "businessReadinessStages": 1,
         }
     )
@@ -197,7 +187,7 @@ async def get_health(request: Request) -> BackendHealthOut:
     "/startup/activate", response_model=BackendHealthOut, include_in_schema=False
 )
 async def activate_startup(request: Request) -> BackendHealthOut:
-    """监督器完成就绪与身份校验后幂等放行；不进入 MCP 工具目录。"""
+    """监督器完成就绪与身份校验后幂等放行。"""
 
     if request.app.state.background_status != "ready":
         raise HTTPException(status_code=409, detail="后端尚未就绪")
@@ -206,31 +196,6 @@ async def activate_startup(request: Request) -> BackendHealthOut:
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return await get_health(request)
-
-
-@router.get("/mcp/status", summary="获取 MCP 服务状态", response_model=McpStatusOut)
-async def get_mcp_status() -> McpStatusOut:
-    return McpStatusOut(data=MCP.status())
-
-
-@router.post("/mcp/home-painted", summary="通知首页首帧已渲染", response_model=OutBase)
-async def notify_mcp_home_painted() -> OutBase:
-    MCP.notify_home_painted()
-    return OutBase()
-
-
-@router.post(
-    "/mcp/retry", summary="重新加载失败的 MCP 服务", response_model=McpRetryOut
-)
-async def retry_mcp() -> McpRetryOut:
-    accepted = MCP.retry()
-    return McpRetryOut(
-        code=200 if accepted else 409,
-        status="success" if accepted else "error",
-        message="" if accepted else "MCP 当前状态不允许重新加载",
-        accepted=accepted,
-        data=MCP.status(),
-    )
 
 
 @router.get(
@@ -285,6 +250,16 @@ class ChangeOwnerIn(BaseModel):
 
 class ChangeBeginIn(ChangeOwnerIn):
     policy: ChangePolicy
+    instanceId: str | None = None
+
+
+class ChangeAbortIn(ChangeOwnerIn):
+    leaseId: str | None = None
+    instanceId: str | None = None
+
+
+class UpdateExitIn(BaseModel):
+    leaseId: str = Field(min_length=1)
 
 
 @contextmanager
@@ -317,6 +292,8 @@ async def change_snapshot() -> dict[str, object]:
 @change_router.post("/begin", dependencies=[Depends(_require_change_control_token)])
 async def begin_change(body: ChangeBeginIn) -> dict[str, object]:
     with _change_conflicts():
+        if body.instanceId is not None and body.instanceId != ChangeGate.instance_id:
+            raise ChangeConflict("instance_changed", "后端已重新启动，请重新预检")
         ChangeGate.begin(body.ownerId, body.policy)
     return ChangeGate.snapshot()
 
@@ -329,10 +306,38 @@ async def stop_change(body: ChangeOwnerIn) -> dict[str, object]:
 
 
 @change_router.post("/abort", dependencies=[Depends(_require_change_control_token)])
-async def abort_change(body: ChangeOwnerIn) -> dict[str, object]:
+async def abort_change(body: ChangeAbortIn) -> dict[str, object]:
     with _change_conflicts():
-        ChangeGate.abort(body.ownerId)
+        if body.instanceId is not None:
+            if body.instanceId != ChangeGate.instance_id:
+                raise ChangeConflict("instance_changed", "后端已重新启动")
+            # begin 回执可能丢失。只撤销这次封口，不查询会推进分身关闭的排空快照。
+            current = ChangeGate.active
+            if (
+                current
+                and current.source == "change"
+                and current.owner_id == body.ownerId
+                and (body.leaseId is None or body.leaseId == current.lease_id)
+            ):
+                await ChangeGate.abort_online(body.ownerId, body.leaseId)
+            return {"instanceId": body.instanceId, "releasedOwnerId": body.ownerId}
+        await ChangeGate.abort_online(body.ownerId, body.leaseId)
     return ChangeGate.snapshot()
+
+
+@change_router.post(
+    "/prepare-update-exit", dependencies=[Depends(_require_change_control_token)]
+)
+async def prepare_update_exit(body: UpdateExitIn) -> OutBase:
+    with _change_conflicts():
+        if ShutdownCoordinator.owner_handoff:
+            # 同一活动租约下先完成分身收尾；受管 Runtime 的无请求体 /close
+            # 之后直接采用已预检的 update_restart 意图，不再另存一份状态。
+            ChangeGate.check_update_exit(body.leaseId)
+            await ShutdownCoordinator.prepare_quit("update_restart")
+        else:
+            ChangeGate.prepare_update_exit(body.leaseId)
+    return OutBase()
 
 
 @contextmanager
@@ -426,6 +431,11 @@ async def close(request: Request, body: CloseIn | None = None) -> OutBase:
     if body is not None and body.reason in ("restart", "update_restart"):
         await require_local_change_client(request)
         await _require_change_control_token(request)
+        # 桌面整包升级沿用 close，不改变普通关闭与既有调用方的请求模型。
+        lease_id = request.headers.get("X-Mas-Change-Lease")
+        if body.reason == "update_restart" and lease_id is not None:
+            with _change_conflicts():
+                ChangeGate.check_update_exit(lease_id)
     if (
         body is not None
         and body.reason == "update_restart"
@@ -447,7 +457,9 @@ async def close(request: Request, body: CloseIn | None = None) -> OutBase:
                     "message": "仍有任务正在执行或收尾，请等待排空后再更新重启。",
                 },
             )
+    reason = body.reason if body else "normal"
+    if body is None and ChangeGate.active and ChangeGate.active.update_exit_prepared:
+        # 旧 Runtime 的 stdin.shutdown 随后会发送无请求体的关闭请求。
+        reason = "update_restart"
     with _change_conflicts():
-        return await _close_response(
-            body.reason if body else "normal", runtime_loopback=runtime_loopback
-        )
+        return await _close_response(reason, runtime_loopback=runtime_loopback)

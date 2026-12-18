@@ -17,3 +17,8 @@ description: "Use when adding or maintaining a script adapter, SDK declaration, 
 - 插件环境变更属于 [目标设计](../../../docs/plugin/environment-changes.md#发行验收)，开发态沿用现有装载。快速迭代时按实际 `auto-mas-core` SDK（含开发修订）验证并发行精确配套 wheel；保留受支持旧 SDK 的兼容线，核对发行制品摘要和可升级性。
 - 迁移验收固定真实发行 wheel、宿主及旧档，检查账号、计划、队列引用、面板保存回读和消息转接；缺包时保留原数据与恢复入口。见 [恢复与业务就绪](../../../docs/plugin/environment-changes.md#恢复与业务就绪)。
 - 插件实现和测试由 [仓库索引](references/adapter-repositories.md) 定位。变更跨仓 SDK、声明表单或面板协议时，按 [下游联调](../../../docs/plugin/testing-and-release.md) 核对零构建面板和构建产物，记录双方版本。
+
+## 账号历史
+
+- 专项手写 `HistoryWrite`，在账号执行范围内逐条 `await History.record(record)`。查看 `HistorySaveError.record_saved`，记录已入库时禁止重发。分身按运行节点租约代写，忽略本地路径。旧 `TaskHistorySession` 只兼容保存。
+- 截图按尝试关联到各自的日志记录。脚本进程已经启动且确认最终失败时才可在停止进程前请求 `wants` 中的可选录制服务。由专项决定附件归属，隔离服务异常并传播任务取消。LogFlow 只处理日志。参见 [专项迁移](../../../docs/plugin-development.md#专项历史与可选录制)。

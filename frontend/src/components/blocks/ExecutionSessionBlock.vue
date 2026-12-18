@@ -10,7 +10,7 @@ async function save(value: string) {
   const panel = props.panel
   const result = await panel.saveConfig(
     [{ group: 'execution_session', field: 'target', value }],
-    'commit'
+    panel.editPhase ?? 'commit'
   )
   if (!result.ok) panel.notify('error', result.message || t('core.plugins.saveFailed'))
 }

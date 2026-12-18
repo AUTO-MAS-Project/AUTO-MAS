@@ -233,21 +233,22 @@ where
         None
     };
 
-    let current = installed_version(&install_dir, upgraded && previous_marker.is_none())?;
     let target = &embedded.manifest.version;
-    check_target(
-        current.as_deref(),
-        target,
-        previous_marker.is_some(),
-        upgraded,
-    )?;
-    crate::handoff::check_operation(
-        &install_dir,
-        exe_path,
-        req.operation_id.as_deref(),
-        target,
-        current.as_deref(),
-    )?;
+    let verify_version = || {
+        verify_installed_target(
+            &install_dir,
+            exe_path,
+            req.operation_id.as_deref(),
+            target,
+            previous_marker
+                .as_deref()
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .map(str::trim)
+                == Some(target.as_str()),
+            upgraded,
+        )
+    };
+    verify_version()?;
 
     let pid = std::process::id();
     let stage_dir = install_dir.join(format!(".mas-install-stage-{pid}"));
@@ -418,15 +419,8 @@ where
             emit_progress(89.0, "正在等待旧版本退出…", "AUTO-MAS.exe", total_bytes, 0);
             windows_ops::wait_for_exit(&install_dir, req.wait_for_exit)?;
         }
-        if req.operation_id.is_some() {
-            crate::handoff::check_operation(
-                &install_dir,
-                exe_path,
-                req.operation_id.as_deref(),
-                target,
-                current.as_deref(),
-            )?;
-        }
+        // 等待期间旧安装可能已改变。首轮校验只用于提前拒绝，不作为覆盖授权。
+        verify_version()?;
         fs::create_dir_all(&backup_dir).map_err(|e| format!("创建回滚备份目录失败: {e}"))?;
 
         for (idx, rel) in staged_rel_paths.iter().enumerate() {
@@ -574,6 +568,13 @@ where
         upgraded,
         install_mode,
     };
+    // 成功安装后，上次同编号版本校验失败的提示已失效。
+    let id = req
+        .operation_id
+        .as_deref()
+        .filter(|id| crate::handoff::valid_id(id))
+        .unwrap_or("manual");
+    let _ = fs::remove_file(install_dir.join(format!(".auto-mas-install-{id}.json")));
     on_event(InstallEvent::Completed {
         install_dir: result.install_dir.clone(),
         result: result.clone(),
@@ -735,6 +736,36 @@ fn installed_version(root: &Path, legacy: bool) -> Result<Option<String>, String
         }
         Err(err) => Err(format!("无法读取已装版本: {err}")),
     }
+}
+
+fn verify_installed_target(
+    root: &Path,
+    setup: &Path,
+    operation: Option<&str>,
+    target: &str,
+    repairing: bool,
+    installed: bool,
+) -> Result<(), String> {
+    let current = installed_version(root, installed && !repairing);
+    let result = (|| {
+        let version = current.as_ref().map_err(Clone::clone)?.as_deref();
+        check_target(version, target, repairing, installed)?;
+        crate::handoff::check_operation(root, setup, operation, target, version)
+    })();
+    if let Err(reason) = &result {
+        // 安装器不是 active.json 的写者，静默模式同样保留失败结果。
+        let id = operation
+            .filter(|id| crate::handoff::valid_id(id))
+            .unwrap_or("manual");
+        let result_path = root.join(format!(".auto-mas-install-{id}.json"));
+        let record = serde_json::json!({
+            "operationId": operation, "stage": "version_check", "success": false,
+            "targetVersion": target, "installedVersion": current.ok().flatten(), "reason": reason
+        });
+        fs::write(result_path, record.to_string())
+            .map_err(|e| format!("{reason}；无法保存版本核验结果：{e}"))?;
+    }
+    result
 }
 
 fn check_target(
@@ -1105,6 +1136,26 @@ mod tests {
         buf[0x80..0x84].copy_from_slice(b"PE\0\0");
         buf[0x98..0x9a].copy_from_slice(&0x20bu16.to_le_bytes());
         buf
+    }
+
+    #[test]
+    fn rereads_version_and_records_rejection_after_wait() {
+        let dir = std::env::temp_dir().join(format!("mas-wait-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join(VERSION_FILE);
+        let check = |repair| verify_installed_target(&dir, &dir, None, "v2.0.0", repair, true);
+        fs::write(&marker, "v1.0.0").unwrap();
+        check(false).unwrap();
+        fs::write(&marker, "v2.0.0").unwrap();
+        assert!(check(false).is_err());
+        check(true).unwrap();
+        fs::write(&marker, "v3.0.0").unwrap();
+        let id = "01K9T1B000A1B2C3D4E5F6G7H8";
+        assert!(verify_installed_target(&dir, &dir, Some(id), "v2.0.0", false, true).is_err());
+        let record = fs::read_to_string(dir.join(format!(".auto-mas-install-{id}.json"))).unwrap();
+        assert!(record.contains("v3.0.0") && record.contains("version_check"));
+        assert_eq!(fs::read_to_string(marker).unwrap(), "v3.0.0");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

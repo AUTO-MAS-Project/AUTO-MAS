@@ -65,6 +65,7 @@ const desktopUpdateUnsupported = async (): Promise<never> => {
 }
 const appUpdateBridge = {
   appUpdateCheck: desktopUpdateUnsupported,
+  appUpdateConfirm: desktopUpdateUnsupported,
   appUpdateStart: desktopUpdateUnsupported,
   appUpdateInstall: desktopUpdateUnsupported,
   appUpdateCancel: desktopUpdateUnsupported,
@@ -85,6 +86,7 @@ const appUpdateBridge = {
   ElectronAPI,
   | 'appUpdateCheck'
   | 'appUpdateStart'
+  | 'appUpdateConfirm'
   | 'appUpdateInstall'
   | 'appUpdateCancel'
   | 'appUpdateSwitch'
