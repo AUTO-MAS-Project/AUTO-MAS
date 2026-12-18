@@ -35,6 +35,28 @@ export const DESKTOP_SESSION_REPAIRS = [
 
 export type DesktopSessionRepair = (typeof DESKTOP_SESSION_REPAIRS)[number]
 
+export interface DesktopSessionPendingReboot {
+  status: 'pending_reboot' | 'reboot_recheck_failed' | 'repair_interrupted'
+  recordId: string
+  reason:
+    | 'lsm_access_denied'
+    | 'windows_pending_reboot'
+    | 'term_service_pending'
+    | 'repair_interrupted'
+  changes: DesktopSessionRepair[]
+  createdAt: string
+  // Undo is offered even if finishing it may require the service to stop.
+  canUndo: boolean
+  undoNeedsServiceStop?: true
+}
+
+export function desktopSessionRebootCode(status: DesktopSessionPendingReboot['status']) {
+  if (status === 'repair_interrupted') return 'environment_repair_interrupted'
+  return status === 'pending_reboot'
+    ? 'environment_reboot_required'
+    : 'environment_reboot_recheck_failed'
+}
+
 export interface DesktopSessionRequest {
   queueIds: string[]
   resolution: '1080p' | '1440p' | 'primary'
@@ -60,6 +82,7 @@ export interface DesktopSessionSnapshot {
   windowState: 'visible' | 'hidden' | 'minimized'
   checks: DesktopSessionCheck[]
   repairPlan?: DesktopSessionRepair[]
+  pendingReboot?: DesktopSessionPendingReboot
   sessionId?: number
   controlMode?: DesktopSessionControlMode
   size?: [number, number]

@@ -7,7 +7,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, model_validator
 
 from app.core.change_drain import ChangeConflict, ChangeGate, TaskAdmissionClosed
 from app.core.lifecycle import ExitReason
@@ -330,6 +330,20 @@ class Diagnostics(BaseModel):
         ]
         | None
     ) = None
+    allowPreservePendingReboot: StrictBool = False
+    undoRepair: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_operation(self):
+        if self.undoRepair is not None and self.repairs is not None:
+            raise ValueError("undo and repair are mutually exclusive")
+        if self.allowPreservePendingReboot and not self.repairs:
+            raise ValueError("preserve requires an approved repair plan")
+        if self.repairs is not None and (
+            not self.repairs or len(set(self.repairs)) != len(self.repairs)
+        ):
+            raise ValueError("repair plan must contain distinct actions")
+        return self
 
 
 @router.post("/diagnostics")
@@ -348,13 +362,27 @@ async def _inspect(
             await inspector._open()
             if request.repairs:
                 return await inspector._command(
-                    "repair", "repair_finished", approvedRepairs=request.repairs
+                    "repair",
+                    "repair_finished",
+                    approvedRepairs=request.repairs,
+                    allowPreservePendingReboot=request.allowPreservePendingReboot,
+                )
+            if request.undoRepair is not None:
+                return await inspector._command(
+                    "undo_repair",
+                    "undo_repair_finished",
+                    recordId=request.undoRepair.hex,
                 )
             result = await inspector._command("check", "diagnostics")
             return {
                 "checks": result["checks"],
                 "repairPlan": result["repairs"],
                 "logFolder": str(work_path / "debug" / "desktop-session"),
+                **{
+                    key: result[key]
+                    for key in ("pendingReboot", "code")
+                    if key in result
+                },
             }
     finally:
         await inspector._shutdown()

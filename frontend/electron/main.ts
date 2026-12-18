@@ -1487,15 +1487,17 @@ ipcMain.handle(
 ipcMain.handle('log:export', async (event, rawDialogLabels?: unknown) => {
   return observeDiagnosticExport('none', async () => {
     try {
-      if (!mainWindow || !isApplicationWindowSender(event, mainWindow, { allowDevelopment: true }))
-        return { success: false, error: '窗口未初始化', errorCode: 'window-unavailable' }
+      const owner = isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })
+        ? mainWindow
+        : desktopSession?.getPreviewOwner(event)
+      if (!owner) return { success: false, error: '窗口未初始化', errorCode: 'window-unavailable' }
 
       const dialogLabels =
         rawDialogLabels && typeof rawDialogLabels === 'object'
           ? (rawDialogLabels as { title?: unknown; zipFilterName?: unknown })
           : undefined
       // 选择保存位置
-      const result = await dialog.showSaveDialog(mainWindow, {
+      const result = await dialog.showSaveDialog(owner, {
         title: typeof dialogLabels?.title === 'string' ? dialogLabels.title : '导出日志',
         defaultPath: `logs-${new Date().toISOString().slice(0, 10)}.zip`,
         filters: [

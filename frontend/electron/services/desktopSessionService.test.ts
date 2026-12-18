@@ -276,3 +276,209 @@ it('预览窗手动注销只提交展示的会话令牌，目标变更时保留�
     controlMode: 'manual',
   })
 })
+
+const repairPlan = ['rdp_local_disabled'] as const
+const rebootRecord = {
+  status: 'pending_reboot',
+  recordId: '5b12aeea9de04507a0466f7771b13cf4',
+  reason: 'lsm_access_denied',
+  changes: [...repairPlan],
+  createdAt: '2026-12-15T07:00:00Z',
+  canUndo: true,
+} as const
+const listenerFailure = { code: 'rdp_listener', ok: false, required: true, value: null }
+const ready = { ...listenerFailure, ok: true }
+const logFolder = 'test-desktop-logs'
+
+function diagnosticsFetch(respond: (body: Record<string, unknown>) => object | Promise<object>) {
+  const requests: Record<string, unknown>[] = []
+  vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+    expect(new URL(url).pathname).toBe('/internal/execution-session/diagnostics')
+    const body = JSON.parse(String(options.body))
+    requests.push(body)
+    return Response.json(await respond(body))
+  })
+  return requests
+}
+
+it.each([
+  [{}, 'success'],
+  [{ code: 'environment_repair_cancelled' }, 'cancelled'],
+  [{ code: 'environment_recheck_failed' }, 'failure'],
+] as const)('未明确许可保留时传 false，并只记录本次修复 %s', async (result, outcome) => {
+  const requests = diagnosticsFetch(body =>
+    body.repairs ? result : { checks: [listenerFailure], repairPlan, logFolder }
+  )
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  await service.check()
+  await expect(service.repair([...repairPlan], 'true')).resolves.toBe('environment_changed')
+  expect(requests).toEqual([{}])
+  await expect(service.repair([...repairPlan])).resolves.toBe(
+    'code' in result ? result.code : undefined
+  )
+  expect(requests).toEqual([{}, { repairs: repairPlan, allowPreservePendingReboot: false }, {}])
+  expect(begin).toHaveBeenCalledExactlyOnceWith('desktop_session_environment_repair_finished')
+  const finish = begin.mock.results[0].value.finish
+  expect(finish).toHaveBeenCalledExactlyOnceWith({ outcome })
+})
+
+it('中断的修复即使实时检测正常也只能撤销，撤销失败后可重试', async () => {
+  const record = { ...rebootRecord, status: 'repair_interrupted', reason: 'repair_interrupted' }
+  const requests = diagnosticsFetch(body =>
+    body.undoRepair
+      ? { code: 'environment_undo_failed' }
+      : { checks: [ready], repairPlan, logFolder, pendingReboot: record }
+  )
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  await service.check()
+  await expect(service.repair([...repairPlan], true)).resolves.toBe('environment_changed')
+  await expect(
+    service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
+  ).resolves.toEqual({ code: 'environment_repair_interrupted', queues: [] })
+  await expect(service.undoRepair(record.recordId)).resolves.toBe('environment_undo_failed')
+  expect(requests).toEqual([{}, { undoRepair: record.recordId }, {}])
+  expect(service.snapshot).toMatchObject({
+    pendingReboot: record,
+    state: 'blocked',
+    repairPlan: [],
+  })
+})
+
+it('保留后重开与重检不重修，重启复查失败与通过按宿主结果更新', async () => {
+  let status: 'pending_reboot' | 'reboot_recheck_failed' | undefined
+  let rebooted = false
+  const requests = diagnosticsFetch(body => {
+    if (body.repairs) {
+      status = 'pending_reboot'
+      return { pendingReboot: rebootRecord }
+    }
+    return {
+      checks: [rebooted ? ready : listenerFailure],
+      repairPlan: status || rebooted ? [] : repairPlan,
+      logFolder,
+      ...(status ? { pendingReboot: { ...rebootRecord, status } } : {}),
+    }
+  })
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  await service.check()
+  await expect(service.repair([...repairPlan], true)).resolves.toBeUndefined()
+  expect(requests[1]).toEqual({ repairs: repairPlan, allowPreservePendingReboot: true })
+  expect(service.snapshot).toMatchObject({
+    pendingReboot: rebootRecord,
+    state: 'blocked',
+    repairPlan: [],
+  })
+  expect(begin).toHaveBeenCalledExactlyOnceWith('desktop_session_environment_repair_finished')
+  expect(begin.mock.results[0].value.finish).toHaveBeenCalledExactlyOnceWith({ outcome: 'partial' })
+
+  const reopened = new DesktopSessionService(vi.fn(), vi.fn())
+  await expect(reopened.check()).resolves.toMatchObject({ pendingReboot: rebootRecord })
+  const before = requests.length
+  await expect(reopened.repair([...repairPlan], true)).resolves.toBe('environment_changed')
+  await expect(
+    reopened.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
+  ).resolves.toEqual({ code: 'environment_reboot_required', queues: [] })
+  expect(requests).toHaveLength(before)
+
+  status = 'reboot_recheck_failed'
+  await expect(reopened.check()).resolves.toMatchObject({
+    state: 'blocked',
+    pendingReboot: { status },
+    repairPlan: [],
+    checks: [listenerFailure],
+  })
+  await expect(
+    reopened.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
+  ).resolves.toEqual({ code: 'environment_reboot_recheck_failed', queues: [] })
+
+  status = undefined
+  rebooted = true
+  await expect(reopened.check()).resolves.toMatchObject({
+    pendingReboot: undefined,
+    state: 'idle',
+    checks: [ready],
+  })
+  expect(begin).toHaveBeenCalledOnce()
+})
+
+it('仅撤销当前编号，失败保留记录，成功刷新检查，不伪报新的修复结果', async () => {
+  let active = true
+  let canUndo = false
+  let fail = true
+  const requests = diagnosticsFetch(body => {
+    if ('undoRepair' in body) {
+      if (fail) return { code: 'environment_undo_failed', pendingReboot: rebootRecord }
+      active = false
+      return {}
+    }
+    return {
+      checks: [listenerFailure],
+      repairPlan: active ? [] : repairPlan,
+      logFolder,
+      ...(active ? { pendingReboot: { ...rebootRecord, canUndo } } : {}),
+    }
+  })
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  await service.check()
+  await expect(service.undoRepair(rebootRecord.recordId)).resolves.toBe('environment_changed')
+  expect(requests).toEqual([{}])
+
+  canUndo = true
+  await service.check()
+  await expect(service.undoRepair('stale')).resolves.toBe('environment_changed')
+  expect(requests).toEqual([{}, {}])
+  await expect(service.undoRepair(rebootRecord.recordId)).resolves.toBe('environment_undo_failed')
+  expect(service.snapshot.pendingReboot).toEqual(rebootRecord)
+  fail = false
+  await expect(service.undoRepair(rebootRecord.recordId)).resolves.toBeUndefined()
+  expect(service.snapshot).toMatchObject({ pendingReboot: undefined, repairPlan, busy: false })
+  expect(requests).toEqual([
+    {},
+    {},
+    { undoRepair: rebootRecord.recordId },
+    {},
+    { undoRepair: rebootRecord.recordId },
+    {},
+  ])
+  expect(begin).not.toHaveBeenCalled()
+})
+
+it('迟到的修复前检查不能覆盖已经保留的设置', async () => {
+  let pending = false
+  let complete!: (value: object) => void
+  const before = { checks: [listenerFailure], repairPlan, logFolder }
+  const requests = diagnosticsFetch(body => {
+    if ('repairs' in body) {
+      pending = true
+      return { pendingReboot: rebootRecord }
+    }
+    if (pending) return { ...before, pendingReboot: rebootRecord, repairPlan: [] }
+    if (complete === undefined && requests.length > 1)
+      return new Promise(resolve => (complete = resolve))
+    return before
+  })
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  await service.check()
+  const stale = service.check()
+  await service.repair([...repairPlan], true)
+  complete(before)
+  await expect(stale).resolves.toMatchObject({ pendingReboot: rebootRecord, repairPlan: [] })
+})
+
+it('旧记录无法读取时保持阻断和错误提示，不因一般检查通过而误判环境可用', async () => {
+  let unavailable = false
+  diagnosticsFetch(() => ({
+    checks: [ready],
+    repairPlan: [],
+    logFolder,
+    ...(unavailable ? { code: 'environment_restore_failed' } : { pendingReboot: rebootRecord }),
+  }))
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  await service.check()
+  unavailable = true
+  await expect(service.check()).resolves.toMatchObject({
+    state: 'blocked',
+    code: 'environment_restore_failed',
+    pendingReboot: rebootRecord,
+  })
+})

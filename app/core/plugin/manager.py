@@ -1011,6 +1011,7 @@ class _PluginManager:
                 gate=gate,
                 block_pages=block_pages,
                 game=record.uid in self.game_types,
+                tool=record.uid in self.tool_types,
             )
             if routes or plugin.api_router is not None or frontend is not None:
                 self.http.mount(

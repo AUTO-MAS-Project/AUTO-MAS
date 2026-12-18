@@ -1,3 +1,0 @@
-# 虚拟显示器（id=Main）：真实显示器回来了但有任务在跑，问用户要不要拆；以及提示已作废
-DISPLAY_DETACH_PROMPT = "display.detach.prompt"
-DISPLAY_DETACH_PROMPT_CLOSED = "display.detach.prompt.closed"

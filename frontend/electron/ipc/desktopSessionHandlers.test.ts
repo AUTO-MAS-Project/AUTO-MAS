@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { BrowserWindow } from 'electron'
+import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import { beforeEach, expect, it, vi } from 'vite-plus/test'
 import type { DesktopSessionControlMode } from '../services/desktopSessionProtocol'
 import { registerDesktopSession } from './desktopSessionHandlers'
@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   handle: vi.fn(),
   on: vi.fn(),
   start: vi.fn(),
+  repair: vi.fn(),
+  undoRepair: vi.fn(),
   close: vi.fn(async () => {}),
   closeRisk: vi.fn(async () => ({
     adopted: false,
@@ -107,6 +109,8 @@ vi.mock('../services/desktopSessionService', () => ({
     closeRisk = mocks.closeRisk
     position = vi.fn()
     start = mocks.start
+    repair = mocks.repair
+    undoRepair = mocks.undoRepair
     waitForStart = async () => {}
     cancelPreviewStart = vi.fn()
     close = mocks.close
@@ -153,6 +157,27 @@ function openPreview(preferences = { minimizeToTray: false }, refresh = vi.fn(()
   invoke(main, 'open', { queueIds: [], resolution: 'primary' })
   return { bridge, main, window: preview! }
 }
+
+it('只允许已登记分身预览的当前顶层诊断页作为日志保存对话框的父窗口', () => {
+  const bridge = registerDesktopSession(
+    () => null,
+    '',
+    () => 'en-US'
+  )
+  bridge.showPreview()
+  const current = preview!
+  const eventFor = (win: TestWindow, frame = win.webContents.mainFrame) =>
+    ({ sender: win.webContents, senderFrame: frame }) as unknown as IpcMainInvokeEvent
+  const frame = current.webContents.mainFrame
+
+  expect(bridge.getPreviewOwner(eventFor(current))).toBe(current)
+  expect(bridge.getPreviewOwner(eventFor(new TestWindow()))).toBeNull()
+  expect(bridge.getPreviewOwner(eventFor(current, { url: frame.url }))).toBeNull()
+  frame.url = pathToFileURL(resolve('test-app/dist/index.html')).href + '#/settings'
+  expect(bridge.getPreviewOwner(eventFor(current))).toBeNull()
+  current.destroy()
+  expect(bridge.getPreviewOwner(eventFor(current))).toBeNull()
+})
 
 it.runIf(process.platform === 'win32' && process.arch === 'x64').each([false, true])(
   '未连接的预览直接关闭 (crashed=%s)',
@@ -623,4 +648,71 @@ it('只关本地窗口的原生确认默认取消，不查询预览或结束远�
   expect(mocks.closeRisk).not.toHaveBeenCalled()
   expect(mocks.close).not.toHaveBeenCalled()
   expect(mocks.detach).not.toHaveBeenCalled()
+})
+
+it('拒绝非预览窗口调用环境修复和撤销', () => {
+  const main = new TestWindow()
+  registerDesktopSession(
+    () => main as unknown as BrowserWindow,
+    '',
+    () => 'en-US'
+  )
+  expect(invoke(main, 'repair', ['rdp_local_disabled'], true)).toBe('invalid_request')
+  expect(invoke(main, 'undo-repair', 'repair-record')).toBe('invalid_request')
+  expect(mocks.repair).not.toHaveBeenCalled()
+  expect(mocks.undoRepair).not.toHaveBeenCalled()
+})
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  '只在验证后的预览窗口内透传本次同意和当前撤销编号',
+  () => {
+    const { window } = openPreview()
+    invoke(window, 'repair', ['rdp_local_disabled'], true)
+    invoke(window, 'undo-repair', 'repair-record')
+    expect(mocks.repair).toHaveBeenCalledExactlyOnceWith(['rdp_local_disabled'], true)
+    expect(mocks.undoRepair).toHaveBeenCalledExactlyOnceWith('repair-record')
+  }
+)
+
+it('应用退出正在确认时拒绝环境修复与撤销，取消后恢复准入', async () => {
+  // Only the platform predicate changes; the preview, service and dialogs are test doubles.
+  vi.stubGlobal(
+    'process',
+    Object.create(process, { platform: { value: 'win32' }, arch: { value: 'x64' } })
+  )
+  const risk = {
+    adopted: false,
+    controlMode: 'mas' as const,
+    sessionToken: null,
+    unmanagedProcesses: [],
+    active: true,
+    activeTasks: false,
+    unmanagedPrograms: false,
+  }
+  const pendingRisk = Promise.withResolvers<typeof risk>()
+  let quitting: Promise<boolean> | undefined
+  try {
+    const { bridge, main, window } = openPreview()
+    bridge.setRendererResponsive(main as unknown as BrowserWindow, false)
+    mocks.messageBox.mockResolvedValueOnce({ response: 1 })
+    mocks.closeRisk.mockReturnValueOnce(pendingRisk.promise)
+    quitting = bridge.confirmAppQuit()
+    expect(mocks.closeRisk).toHaveBeenCalledOnce()
+
+    expect(invoke(window, 'repair', ['rdp_local_disabled'], true)).toBe('busy')
+    expect(invoke(window, 'undo-repair', 'repair-record')).toBe('busy')
+    expect(mocks.repair).not.toHaveBeenCalled()
+    expect(mocks.undoRepair).not.toHaveBeenCalled()
+
+    pendingRisk.resolve(risk)
+    await expect(quitting).resolves.toBe(false)
+    invoke(window, 'repair', ['rdp_local_disabled'], true)
+    invoke(window, 'undo-repair', 'repair-record')
+    expect(mocks.repair).toHaveBeenCalledExactlyOnceWith(['rdp_local_disabled'], true)
+    expect(mocks.undoRepair).toHaveBeenCalledExactlyOnceWith('repair-record')
+  } finally {
+    pendingRisk.resolve(risk)
+    await quitting
+    vi.unstubAllGlobals()
+  }
 })
