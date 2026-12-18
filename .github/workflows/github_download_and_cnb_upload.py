@@ -76,6 +76,16 @@ DEFAULT_ASSET_GLOB = "AUTO-MAS-*-x64.zip"
 DEFAULT_TARGET_COMMITISH = "main"
 
 
+def release_assets(directory: Path):
+    """旧包保持不变；已核验安装包的同名发布清单与 ZIP 一起上传。"""
+    for archive in directory.rglob(DEFAULT_ASSET_GLOB):
+        if archive.is_file():
+            yield archive
+            manifest = archive.with_suffix(".zip.json")
+            if archive.name.startswith("AUTO-MAS-Setup-") and manifest.is_file():
+                yield manifest
+
+
 def sanitize_release_body(release_body: Optional[str]) -> Optional[str]:
     """移除 release body 首行的 HTML 注释，避免影响下游解析。"""
     if release_body is None:
@@ -426,7 +436,7 @@ def main():
                 continue
 
             # build-app.yml 的 build-artifacts 产物内是 AUTO-MAS-*-x64.zip
-            for file_path in artifact_extract_dir.rglob(DEFAULT_ASSET_GLOB):
+            for file_path in release_assets(artifact_extract_dir):
                 existing_files.append(str(file_path))
 
         if existing_files:
@@ -492,7 +502,7 @@ def main():
             )
 
             # 按本项目构筑产物格式筛选上传文件
-            for file_path in (Path(artifact_extract_dir)).rglob(DEFAULT_ASSET_GLOB):
+            for file_path in release_assets(artifact_extract_dir):
                 all_files.append(str(file_path))
 
     if not all_files:

@@ -239,17 +239,23 @@ export class BackendService {
       | 'change-drain'
       | 'change-drain/begin'
       | 'change-drain/abort'
-      | 'change-drain/backup'
-      | 'close',
+      | 'change-drain/prepare-update-exit'
+      | 'change-drain/backup',
     body?: object,
-    signal?: AbortSignal,
-    leaseId?: string
+    signal?: AbortSignal
   ) {
     if (!this.runtimeHandle || !this.runtimeBaseUrl) throw new Error('无法确认受监督后端的地址')
     const url = new URL('/api/core/' + endpoint, this.runtimeBaseUrl)
     if (url.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
       throw new Error('受控后端地址不是本机')
-    const timeout = AbortSignal.timeout(endpoint === 'change-drain/backup' ? 30 * 60 * 1000 : 30000)
+    // 分身可能逐个注销；只延长撤销回执预算，不把超过普通请求的 30 秒误报成取消失败。
+    const timeout = AbortSignal.timeout(
+      endpoint === 'change-drain/backup'
+        ? 30 * 60_000
+        : endpoint === 'change-drain/abort'
+          ? 5 * 60_000
+          : 30_000
+    )
     return fetch(url, {
       method: endpoint === 'change-drain' ? 'GET' : 'POST',
       redirect: 'error',
@@ -257,7 +263,6 @@ export class BackendService {
       headers: {
         'Content-Type': 'application/json',
         'X-Mas-Desktop-Session': desktopSessionControlToken,
-        ...(leaseId && { 'X-Mas-Change-Lease': leaseId }),
       },
       body: JSON.stringify(body),
     })
@@ -283,20 +288,17 @@ export class BackendService {
       const handle = this.runtimeHandle
       if (!handle || this.upgradeBackendPid !== pid || this.stopRequested)
         throw new Error('升级期间后端已变化，请重新检查')
-      const response = await this.requestHandoffControl(
-        'close',
-        { reason: 'update_restart' },
-        undefined,
-        leaseId
-      )
-      const result = await response.json()
+      const response = await this.requestHandoffControl('change-drain/prepare-update-exit', {
+        leaseId,
+      })
+      const result = await response.json().catch(() => undefined)
       if (response.status === 409)
         throw new OperationFailure(
           'CLOSE_REFUSED',
           'close',
           true,
           '后端拒绝更新退出，请重新预检',
-          true
+          ['change_in_progress', 'change_not_drained'].includes(result?.detail?.reason)
         )
       if (
         !response.ok ||

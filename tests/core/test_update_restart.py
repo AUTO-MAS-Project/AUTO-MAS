@@ -538,3 +538,37 @@ async def test_update_close_checks_same_lease_after_last_snapshot(
         await coordinator._exit_task
         teardown.assert_awaited_once()
         assert coordinator.exit_reason == "update_restart"
+
+
+@pytest.mark.asyncio
+async def test_supervised_upgrade_starts_teardown_only_on_runtime_close(
+    scheduler, monkeypatch, desktop_control_headers
+):
+    coordinator, server, send, teardown, app = _setup_coordinator(monkeypatch)
+    monkeypatch.setattr(core, "TaskManager", scheduler[0])
+    async with _local_client(app, desktop_control_headers) as client:
+        base = "/api/core/change-drain"
+        owner = {"ownerId": "operation:test"}
+        lease = (
+            await client.post(base + "/begin", json=owner | {"policy": "wait"})
+        ).json()["leaseId"]
+        assert (
+            await client.post(base + "/prepare-update-exit", json={"leaseId": "stale"})
+        ).status_code == 409
+        assert (
+            await client.post(base + "/prepare-update-exit", json={"leaseId": lease})
+        ).status_code == 200
+        assert coordinator.exit_reason is None and not server.should_exit
+        teardown.assert_not_awaited()
+        denied = await client.post(
+            base + "/abort",
+            json=owner | {"leaseId": lease, "instanceId": ChangeGate.instance_id},
+        )
+        assert (
+            denied.status_code == 409
+            and denied.json()["detail"]["reason"] == "exit_pending"
+        )
+        assert (await client.post("/api/core/close")).status_code == 200
+        await coordinator._exit_task
+        teardown.assert_awaited_once()
+        assert server.should_exit and coordinator.exit_reason == "update_restart"

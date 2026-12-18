@@ -1,3 +1,4 @@
+import { sdkVersionFromTag } from './updateVersion'
 import { readUpdateTargetDependencies } from './appUpdateService'
 import { readBackendDocument } from './backendConfig'
 import { existsSync, statSync } from 'node:fs'
@@ -461,7 +462,7 @@ async function inspectStartupSource(
     try {
       const info = await readUpdateTargetDependencies(
         target.targetSourceCommit,
-        target.appVersion.slice(1).replace(/-beta\.(\d+)$/, 'b$1'),
+        sdkVersionFromTag(target.appVersion),
         settings?.Update ?? {},
         signal
       )

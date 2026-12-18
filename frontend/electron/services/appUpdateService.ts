@@ -14,7 +14,7 @@ import type {
   UpgradePolicy,
 } from './appUpdateTypes'
 import type { CoreUpgradePrecheckOut } from './backendDownloadService'
-import { compareVersions } from './updateVersion'
+import { compareVersions, sdkVersionFromTag } from './updateVersion'
 import {
   backendRequest,
   downloadAndCopy,
@@ -143,9 +143,7 @@ export async function precheckAppVersion(
   // 读取目标版本依赖并执行兼容性预检；取消信号贯通网络请求和后端解析进程。
   signal?.throwIfAborted()
   const revision = commit && /^[a-f0-9]{40}$/i.test(commit) ? commit : normalizeAppVersion(version)
-  const expectedCoreVersion = normalizeAppVersion(version)
-    .slice(1)
-    .replace(/-beta\.(\d+)$/, 'b$1')
+  const expectedCoreVersion = sdkVersionFromTag(normalizeAppVersion(version))
   try {
     await checkTargetDependencies(baseUrl, version, revision, expectedCoreVersion, signal, preview)
   } catch (error) {
@@ -204,6 +202,10 @@ async function checkTargetDependencies(
     )
 }
 
+/** 镜像只提供下载；依赖与发版元数据始终从两个官方源取。 */
+export const officialUpdateSources = <T>(source: string | null | undefined, cnb: T, github: T) =>
+  source === 'GitHub' ? [github, cnb] : [cnb, github]
+
 export async function readUpdateTargetDependencies(
   revision: string,
   expectedAppVersion: string,
@@ -213,11 +215,11 @@ export async function readUpdateTargetDependencies(
   if (!/^[a-f0-9]{40}$/i.test(revision)) revision = normalizeAppVersion(revision)
   const network = session.fromPartition(`app-update-precheck:${randomUUID()}`)
   if (settings.ProxyAddress) await network.setProxy({ proxyRules: settings.ProxyAddress })
-  const sources = [
+  const sources = officialUpdateSources(
+    settings.Source,
     `https://cnb.cool/AUTO-MAS-Project/AUTO-MAS/-/git/raw/${revision}/`,
-    `https://raw.githubusercontent.com/AUTO-MAS-Project/AUTO-MAS/${revision}/`,
-  ]
-  if (settings.Source === 'GitHub') sources.reverse()
+    `https://raw.githubusercontent.com/AUTO-MAS-Project/AUTO-MAS/${revision}/`
+  )
   let target: { project: string; lockfile: string; python_version: string } | undefined
   let lastError: unknown
   for (const url of sources) {
@@ -320,7 +322,6 @@ export class AppUpdateService {
   async recalculate(operationId: string, uninstalls?: readonly string[]) {
     const snapshot = this.snapshot
     if (
-      !this.upgradePreview ||
       this.running ||
       this.installing ||
       snapshot.status !== 'failed' ||
@@ -333,6 +334,7 @@ export class AppUpdateService {
       await this.runUpgrade(this.fullUpgrade, uninstalls)
       return this.snapshot
     }
+    if (!this.upgradePreview) throw new Error('升级预检已失效，请重新检查')
     const preview = await this.upgradePreview.solve(operationId, uninstalls)
     if (this.snapshot === snapshot) {
       this.snapshot = {

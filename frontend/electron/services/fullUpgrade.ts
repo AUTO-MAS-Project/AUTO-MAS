@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { readUpdateTargetDependencies } from './appUpdateService'
+import { sdkVersionFromTag } from './updateVersion'
+import { officialUpdateSources, readUpdateTargetDependencies } from './appUpdateService'
 import type { AppUpdateSettings, UpgradePlan, UpgradePolicy } from './appUpdateTypes'
 import type { BackendService } from './backendService'
 import { sha256, type InstalledRelease } from './installedRelease'
@@ -33,41 +34,61 @@ async function readUpgradeTarget(version: string, input: AppUpdateSettings, sign
   if (input.settings.ProxyAddress)
     await network.setProxy({ proxyRules: input.settings.ProxyAddress })
   const repo = 'AUTO-MAS-Project/AUTO-MAS'
-  const control = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
-  // 下载源可以切换；是否为配套制品以及 ZIP 摘要只认官方发行记录。
-  const read = async (url: string) => {
-    try {
-      const response = await network.fetch(url, { signal: control })
-      if (response.ok) return await response.json()
-    } catch {
-      signal.throwIfAborted()
+  let verified: (InstalledRelease & { archiveSha256: string }) | undefined
+  for (const source of officialUpdateSources(input.settings.Source, 'CNB', 'GitHub')) {
+    const cnb = `https://cnb.cool/${repo}/-/releases`
+    const listingUrl =
+      source === 'CNB'
+        ? `${cnb}/tags/${version}`
+        : `https://api.github.com/repos/${repo}/releases/tags/${version}`
+    const base = source === 'CNB' ? cnb : `https://github.com/${repo}/releases`
+    const control = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
+    const read = async (url: string) => {
+      const response = await network.fetch(url, {
+        signal: control,
+        headers: { Accept: 'application/json' },
+      })
+      if (!response.ok) throw new Error(String(response.status))
+      return response.json()
     }
-    throw new Error('未取得 GitHub 官方发行清单或配套安装包，请检查网络及目标版本后重试')
+    signal.throwIfAborted()
+    // 一份清单和它的 ZIP 摘要必须来自同一个官方源；不拼接两边的记录。
+    const pair = await Promise.all([
+      read(listingUrl),
+      read(`${base}/download/${version}/${archive}.json`),
+    ]).catch(() => {
+      signal.throwIfAborted()
+      return undefined
+    })
+    if (!pair) continue
+    const [listing, release] = pair
+    const asset =
+      Array.isArray(listing?.assets) &&
+      listing.assets.find((item: { name?: string }) => item?.name === archive)
+    if (
+      listing?.tag_name !== version ||
+      !asset ||
+      release?.schemaVersion !== 1 ||
+      release.appVersion !== version ||
+      release.platform !== 'win32-x64' ||
+      release.sdkVersion !== sdkVersionFromTag(version) ||
+      typeof release.pythonVersion !== 'string' ||
+      !/^\d+\.\d+\.\d+$/.test(release.pythonVersion) ||
+      typeof release.sourceCommit !== 'string' ||
+      !commitPattern.test(release.sourceCommit) ||
+      release.archive !== archive ||
+      typeof release.archiveSha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(release.archiveSha256) ||
+      (source === 'CNB'
+        ? asset.hash_algo !== 'sha256' || asset.hash_value !== release.archiveSha256
+        : asset.digest !== 'sha256:' + release.archiveSha256)
+    )
+      throw new Error('目标发行清单、版本或安装包摘要不匹配，请重新检查更新')
+    verified = release
+    break
   }
-  const [listing, release] = await Promise.all([
-    read(`https://api.github.com/repos/${repo}/releases/tags/${version}`),
-    read(`https://github.com/${repo}/releases/download/${version}/${archive}.json`),
-  ])
-  const asset =
-    Array.isArray(listing?.assets) &&
-    listing.assets.find((item: { name?: string }) => item?.name === archive)
-  if (
-    listing?.tag_name !== version ||
-    !asset ||
-    release?.schemaVersion !== 1 ||
-    release.appVersion !== version ||
-    release.platform !== 'win32-x64' ||
-    release.sdkVersion !== version.slice(1).replace(/-beta\.(\d+)$/, 'b$1') ||
-    typeof release.pythonVersion !== 'string' ||
-    !/^\d+\.\d+\.\d+$/.test(release.pythonVersion) ||
-    typeof release.sourceCommit !== 'string' ||
-    !commitPattern.test(release.sourceCommit) ||
-    release.archive !== archive ||
-    typeof release.archiveSha256 !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(release.archiveSha256) ||
-    asset.digest !== 'sha256:' + release.archiveSha256
-  )
-    throw new Error('目标发行清单、版本或安装包摘要不匹配，请重新检查更新')
+  if (!verified) throw new Error('未取得官方发行清单或配套安装包，请检查网络及目标版本后重试')
+  const release = verified
   const host = await readUpdateTargetDependencies(
     release.sourceCommit,
     release.sdkVersion,
@@ -84,7 +105,7 @@ async function readUpgradeTarget(version: string, input: AppUpdateSettings, sign
   })
   if (host.python_version !== release.pythonVersion)
     throw new Error('目标版本的 Python 声明与预置不一致')
-  return { release: release as InstalledRelease & { archiveSha256: string }, host }
+  return { release, host }
 }
 
 interface UpgradeActions {
@@ -103,7 +124,7 @@ type Backend = Pick<
 
 async function drainStatus(
   backend: Backend,
-  action: 'change-drain' | 'change-drain/begin' | 'change-drain/abort',
+  action: 'change-drain' | 'change-drain/begin',
   body?: object,
   signal?: AbortSignal
 ) {
@@ -127,21 +148,14 @@ async function drainStatus(
 }
 
 async function resume(backend: Backend, ownerId: string, instanceId: string, leaseId?: string) {
-  // begin 的回执可能丢失。只释放本次持有的封口，不能解开另一批操作。
-  const current = await drainStatus(backend, 'change-drain')
-  if (
-    !current.active ||
-    current.ownerId !== ownerId ||
-    current.instanceId !== instanceId ||
-    (leaseId && current.leaseId !== leaseId)
-  )
-    return
-  const result = await drainStatus(backend, 'change-drain/abort', {
+  const response = await backend.requestHandoffControl('change-drain/abort', {
     ownerId,
-    leaseId: current.leaseId,
+    instanceId,
+    leaseId,
   })
-  if (result.active || result.instanceId !== current.instanceId)
-    throw new Error('无法确认后端已恢复接单')
+  const receipt = await response.json()
+  if (!response.ok || receipt?.instanceId !== instanceId || receipt.releasedOwnerId !== ownerId)
+    throw new Error('未确认本次封口已解除')
 }
 
 function preflightFailure(
@@ -325,7 +339,8 @@ export class FullUpgrade {
       const saveFailure = (error: unknown, status: 'cancelled' | 'needs_repair') => {
         const known = error instanceof OperationFailure ? error : undefined
         Object.assign(op.failureEvidence, {
-          outcome: actions.signal.aborted ? 'cancelled' : 'prepare_failed',
+          outcome:
+            status === 'cancelled' && actions.signal.aborted ? 'cancelled' : 'prepare_failed',
           failedStage: known?.failedStage ?? failedBranch ?? failedStage,
           code: known?.code ?? 'STARTUP_HANDOFF_FAILED',
           retryable: known?.retryable ?? true,
@@ -404,32 +419,33 @@ export class FullUpgrade {
         try {
           await resume(backend, ownerId, instanceId, leaseId)
         } catch {
-          throw new OperationFailure(
+          const failure = new OperationFailure(
             'RESUME_UNCONFIRMED',
             'change-drain/abort',
             false,
             '未能确认后端恢复接单，请重启应用后重试'
           )
-        } finally {
-          if (
-            recorded &&
-            !leaseLost &&
-            readJson<StartupOperation>(activeManifest(appRoot))?.operationId === op.operationId
-          ) {
-            saveFailure(error, 'cancelled')
-            if (existsSync(join(appRoot, 'runtime/candidates', op.operationId))) {
-              // 撤销会停止准备命令使用的客户端，不能再用它清理。租约保持到收尾完成。
-              const cleanup = new OperationHandoff(
-                createRuntimeClient(runtime),
-                dataRoot,
-                op.operationId
-              )
-              await cleanup
-                .discardCandidate()
-                .catch(reason => logger.warn('未应用候选待清理', reason))
-            }
-            if (!leaseLost) archive(appRoot, op)
+          if (!leaseLost) saveFailure(failure, 'needs_repair')
+          throw failure
+        }
+        if (
+          recorded &&
+          !leaseLost &&
+          readJson<StartupOperation>(activeManifest(appRoot))?.operationId === op.operationId
+        ) {
+          saveFailure(error, 'cancelled')
+          if (existsSync(join(appRoot, 'runtime/candidates', op.operationId))) {
+            // 撤销会停止准备命令使用的客户端，不能再用它清理。租约保持到收尾完成。
+            const cleanup = new OperationHandoff(
+              createRuntimeClient(runtime),
+              dataRoot,
+              op.operationId
+            )
+            await cleanup
+              .discardCandidate()
+              .catch(reason => logger.warn('未应用候选待清理', reason))
           }
+          if (!leaseLost) archive(appRoot, op)
         }
         throw error
       }

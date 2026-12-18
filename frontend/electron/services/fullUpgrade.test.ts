@@ -136,6 +136,11 @@ beforeEach(async () => {
     runtimePath: 'runtime.exe',
   })
   io.fetch.mockImplementation(async (url: string) => {
+    if (url.startsWith('https://cnb.cool/') && url.includes('/releases/tags/'))
+      return Response.json({
+        tag_name: version,
+        assets: [{ name: archive, hash_algo: 'sha256', hash_value: hash }],
+      })
     if (url.startsWith('https://api.github.com/'))
       return Response.json({
         tag_name: version,
@@ -315,10 +320,13 @@ beforeEach(async () => {
       expect(body.instanceId).toBe(gate.instanceId)
       Object.assign(gate, body, { active: true, leaseId: 'new-lease' })
     } else if (request === 'change-drain/abort') {
-      expect(body).toMatchObject({ ownerId: gate.ownerId, leaseId: gate.leaseId })
-      gate.leaseId = null
-      trace.push('abort')
-      gate.active = false
+      expect(body.instanceId).toBe(gate.instanceId)
+      if (body.ownerId === gate.ownerId && (!body.leaseId || body.leaseId === gate.leaseId)) {
+        gate.leaseId = null
+        trace.push('abort')
+        gate.active = false
+      }
+      return Response.json({ instanceId: gate.instanceId, releasedOwnerId: body.ownerId })
     }
     return Response.json(gate)
   })
@@ -385,8 +393,16 @@ it.each(['无清单', '无安装包', '无摘要', '摘要不符'])(
                   : 'sha256:' + (kind === '摘要不符' ? 'f'.repeat(64) : hash),
             },
           ]
-    io.fetch.mockResolvedValueOnce(Response.json({ tag_name: version, assets }))
-    if (kind === '无清单') io.fetch.mockResolvedValueOnce(new Response('', { status: 404 }))
+    const fetch = io.fetch.getMockImplementation()!
+    io.fetch.mockImplementation(async (url: string) => {
+      if (url.includes('/releases/tags/'))
+        return Response.json({
+          tag_name: version,
+          assets: assets.map(a => ({ ...a, hash_algo: 'sha256', hash_value: a.digest?.slice(7) })),
+        })
+      if (kind === '无清单' && url.endsWith('.zip.json')) return new Response('', { status: 404 })
+      return fetch(url)
+    })
     await expect(start()).rejects.toThrow(/清单/)
     expect(gate.active).toBe(false)
     expect(trace).toEqual([])
@@ -567,7 +583,18 @@ it.each(['取消', '锁变更', '安装程序变更', '候选丢失', '归属变
     expect(status().status).toBe(mode === '取消' ? 'cancelled' : 'failed')
     if (mode === '归属变化' || mode === '同名重封') expect(trace).not.toContain('abort')
     else if (mode !== '恢复失败') expect(gate.active).toBe(false)
-    expect(active()).toBeUndefined()
+    if (mode === '恢复失败') {
+      expect(active()).toMatchObject({
+        operationId: id,
+        status: 'needs_repair',
+        failureEvidence: {
+          code: 'RESUME_UNCONFIRMED',
+          failedStage: 'change-drain/abort',
+          outcome: 'prepare_failed',
+        },
+      })
+      expect(history(id)).toBeUndefined()
+    } else expect(active()).toBeUndefined()
     expect(backend.stopForUpgrade).not.toHaveBeenCalled()
     expect(io.spawn).not.toHaveBeenCalled()
   }
@@ -811,4 +838,53 @@ it('后端明确拒绝且本轮封口仍有效，恢复接单，不锁死安装�
   expect(active()).toBeUndefined()
   expect(io.spawn).not.toHaveBeenCalled()
   expect(quit).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['CNB', 'GitHub'],
+  ['GitHub', 'CNB'],
+  ['MirrorChyan', 'GitHub'],
+])('首选 %s 的官方元数据不可用时，改从 %s 同时取清单和包摘要', async (setting, available) => {
+  const fetch = io.fetch.getMockImplementation()!
+  const seen: string[] = []
+  io.fetch.mockImplementation(async (url: string, opts) => {
+    if (url.includes('/releases/')) {
+      const source = url.includes('cnb.cool') ? 'CNB' : 'GitHub'
+      expect(opts.headers.Accept).toBe('application/json')
+      seen.push(source)
+      if (source !== available) return new Response('', { status: 503 })
+    }
+    return fetch(url)
+  })
+  const done = invoke('start', version, { currentVersion: origin, settings: { Source: setting } })
+  await vi.waitFor(() => expect(status().status).toBe('confirming'))
+  const primary = available === 'CNB' ? 'GitHub' : 'CNB'
+  expect(seen).toEqual([primary, primary, available, available])
+  await invoke('cancel')
+  await done
+})
+it('取消时直接按原租约撤销；收到回执之前不清掉操作记录', async () => {
+  const { id, done } = await preview()
+  invoke('confirm', id, 'wait')
+  await vi.waitFor(() => expect(active()?.candidate).toBeTruthy())
+  const respond = backend.requestHandoffControl.getMockImplementation()!
+  let finish!: () => void
+  const stopped = new Promise<void>(resolve => {
+    finish = resolve
+  })
+  const requests: string[] = []
+  backend.requestHandoffControl.mockImplementation(async (...args) => {
+    requests.push(args[0])
+    if (args[0] === 'change-drain/abort') await stopped
+    return respond(...args)
+  })
+  const cancelling = invoke('cancel')
+  await vi.waitFor(() => expect(requests).toEqual(['change-drain/abort']))
+  expect(active()?.operationId).toBe(id)
+  expect(gate.active).toBe(true)
+  finish()
+  await cancelling
+  await done
+  expect(active()).toBeUndefined()
+  expect(status().status).toBe('cancelled')
 })

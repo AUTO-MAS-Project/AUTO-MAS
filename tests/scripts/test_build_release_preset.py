@@ -4,7 +4,9 @@ import importlib
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -100,3 +102,30 @@ def test_retry_rebuilds_only_preset_output(preset, tmp_path):
     assert (out / "solver-input.json").read_bytes() == b"new"
     assert (out / table.name).read_bytes() == b"catalog"
     assert binary.read_bytes() == b"runtime"
+
+
+def test_cnb_upload_includes_only_manifests_paired_with_setup_zip(
+    tmp_path, monkeypatch
+):
+    monkeypatch.syspath_prepend(str(ROOT / ".github/workflows"))
+    # 这里只验证发布制品选择，不需要工作流的进度条或上传凭据。
+    monkeypatch.setitem(sys.modules, "tqdm", SimpleNamespace(tqdm=None))
+    upload = importlib.import_module("github_download_and_cnb_upload")
+    setup = "AUTO-MAS-Setup-v5.10.0-x64.zip"
+    portable = "AUTO-MAS-Portable-v5.10.0-x64.zip"
+    legacy = "AUTO-MAS-Setup-v5.9.0-x64.zip"
+    for name in (
+        setup,
+        setup + ".json",
+        portable,
+        portable + ".json",
+        legacy,
+        "AUTO-MAS-Setup-v5.8.0-x64.zip.json",
+    ):
+        (tmp_path / name).touch()
+    assert {asset.name for asset in upload.release_assets(tmp_path)} == {
+        setup,
+        setup + ".json",
+        portable,
+        legacy,
+    }

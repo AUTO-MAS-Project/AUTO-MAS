@@ -373,11 +373,11 @@ describe('Runtime 启动与退出', () => {
     const stopped = service.stopForUpgrade(9002, 'lease-2')
     await vi.waitFor(() => expect(backend.stdin.chunks).toHaveLength(1))
     expect(request).toHaveBeenLastCalledWith(
-      expect.objectContaining({ pathname: '/api/core/close' }),
+      expect.objectContaining({ pathname: '/api/core/change-drain/prepare-update-exit' }),
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ reason: 'update_restart' }),
-        headers: expect.objectContaining({ 'X-Mas-Change-Lease': 'lease-2' }),
+        body: JSON.stringify({ leaseId: 'lease-2' }),
+        headers: expect.objectContaining({ 'X-Mas-Desktop-Session': expect.any(String) }),
       })
     )
     backend.stdout.feed(stoppedResultLine)
@@ -386,42 +386,54 @@ describe('Runtime 启动与退出', () => {
     expect(() => service.upgradeBackendPid).toThrow(/无法确认/)
   })
 
-  it.each(['reject', 'forced'])('整包关停不接受拒绝回执或 Runtime 强停：%s', async mode => {
-    const service = createService()
-    mockSpawn()
-    const startup = service.startBackend()
-    const backend = await passEnvironmentEnsure()
-    backend.stdout.feed(helloLine + runningStateLine)
-    await startup
-    vi.stubGlobal('fetch', async () =>
-      Response.json({ code: 200, status: 'success' }, { status: mode === 'reject' ? 409 : 200 })
-    )
-    const stopped = expect(service.stopForUpgrade(9001, 'lease-1')).rejects.toThrow(
-      mode === 'reject' ? /拒绝/ : /forced/
-    )
-    if (mode === 'forced') {
-      await vi.waitFor(() => expect(backend.stdin.chunks).toHaveLength(1))
-      backend.stdout.feed(
-        line({
-          ...base,
-          type: 'warning',
-          sequence: 8,
-          stage: 'backend.shutdown',
-          code: 'BACKEND_FORCE_TERMINATED',
-          message: 'forced',
-          retryable: false,
-          remediation: [],
-          details: {},
-        })
+  it.each(['change_not_drained', 'change_in_progress', 'exit_pending', 'non_json', 'forced'])(
+    '整包关停只在明确未退出时允许恢复：%s',
+    async mode => {
+      const service = createService()
+      mockSpawn()
+      const startup = service.startBackend()
+      const backend = await passEnvironmentEnsure()
+      backend.stdout.feed(helloLine + runningStateLine)
+      await startup
+      vi.stubGlobal('fetch', async () =>
+        mode === 'forced'
+          ? Response.json({ code: 200, status: 'success' })
+          : mode === 'non_json'
+            ? new Response('not JSON', { status: 409 })
+            : Response.json({ detail: { reason: mode } }, { status: 409 })
       )
-    } else {
+      const stop = expect(service.stopForUpgrade(9001, 'lease-1')).rejects
+      const stopped =
+        mode === 'forced'
+          ? stop.toThrow(/forced/)
+          : stop.toMatchObject({
+              code: 'CLOSE_REFUSED',
+              canSafelyResume: mode === 'change_not_drained' || mode === 'change_in_progress',
+            })
+      if (mode === 'forced') {
+        await vi.waitFor(() => expect(backend.stdin.chunks).toHaveLength(1))
+        backend.stdout.feed(
+          line({
+            ...base,
+            type: 'warning',
+            sequence: 8,
+            stage: 'backend.shutdown',
+            code: 'BACKEND_FORCE_TERMINATED',
+            message: 'forced',
+            retryable: false,
+            remediation: [],
+            details: {},
+          })
+        )
+      } else {
+        await stopped
+        expect(backend.stdin.chunks).toHaveLength(0)
+      }
+      backend.stdout.feed(stoppedResultLine)
+      backend.close(0)
       await stopped
-      expect(backend.stdin.chunks).toHaveLength(0)
     }
-    backend.stdout.feed(stoppedResultLine)
-    backend.close(0)
-    await stopped
-  })
+  )
 
   it('rejects forced termination as a handoff shutdown even with a successful Runtime result', async () => {
     const service = createService()

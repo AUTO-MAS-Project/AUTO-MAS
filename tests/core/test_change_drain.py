@@ -1052,3 +1052,33 @@ async def test_abort_waits_for_session_shutdown_before_accepting(
             finish.set()
         assert not (await pending).json()["active"]
         ChangeGate.check_accepting()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_receipt", [False, True])
+async def test_cancel_does_not_start_session_shutdown(
+    scheduler, change_client, monkeypatch, with_receipt
+):
+    from app import execution_session
+
+    manager = scheduler[0]
+    monkeypatch.setattr(core, "TaskManager", manager)
+    owner = {"ownerId": "operation:cancel", "instanceId": ChangeGate.instance_id}
+    sessions = SimpleNamespace(active=True, shutdown=AsyncMock())
+    monkeypatch.setattr(execution_session, "sessions", sessions)
+    # 最后一个任务刚结束，尚未再读排空快照，此刻按取消。
+    change = ChangeGate.begin(owner["ownerId"], "wait")
+    app = FastAPI()
+    app.include_router(core_api.router)
+    async with change_client(app) as client:
+        response = await client.post(
+            "/api/core/change-drain/abort",
+            json=owner | ({"leaseId": change.lease_id} if with_receipt else {}),
+        )
+        assert response.json() == {
+            "instanceId": ChangeGate.instance_id,
+            "releasedOwnerId": owner["ownerId"],
+        }
+    await asyncio.sleep(0)
+    sessions.shutdown.assert_not_awaited()
+    ChangeGate.check_accepting()
