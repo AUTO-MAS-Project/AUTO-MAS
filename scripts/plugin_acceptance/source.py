@@ -105,11 +105,6 @@ def metadata_url(url: str) -> str:
     )
 
 
-def has_glob(value: str) -> bool:
-    """判断 Simple/artifact 名称是否含 Go filepath.Match 通配字符。"""
-    return any(char in value for char in "*?[")
-
-
 async def fetch_metadata(
     client: httpx.AsyncClient, link: SimpleWheelLink
 ) -> Any | None:

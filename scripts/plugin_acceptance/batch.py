@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import keyword
 import os
 import platform
 import sys
@@ -64,44 +66,17 @@ def _metadata_core(metadata: Any) -> tuple[str, ...]:
     return tuple(sorted(values))
 
 
-async def _install_into(
-    wheel: Path, site: Path, package: str, expected_version: Version
-) -> tuple[str, str | None]:
-    """在目标目录安装单个 wheel 并回读版本；返回 (状态, 原因)。"""
-    try:
-        result = await run_uv(
-            [
-                "pip",
-                "install",
-                "--target",
-                str(site),
-                "--python",
-                sys.executable,
-                "--no-deps",
-                "--offline",
-                str(wheel),
-            ],
-            timeout=180,
-        )
-    except ToolError as error:
-        return "tool_error", str(error)
-    if result.returncode != 0:
-        return "failed", "upgrade_failed"
-    installed = _installed_metadata(site, package)
-    if len(installed) != 1:
-        return "failed", "upgrade_failed"
-    try:
-        if Version(str(installed[0]["Version"])) != expected_version:
-            return "failed", "upgrade_failed"
-    except InvalidVersion:
-        return "failed", "upgrade_failed"
-    return "passed", None
+def _valid_module_name(name: str) -> bool:
+    """只允许单个合法标识符作为导入名，避免把元数据拼进 Python 代码。"""
+    return name.isidentifier() and not keyword.iskeyword(name)
 
 
 async def _import_smoke(
     site: Path, host_root: Path, import_name: str
 ) -> tuple[str, str | None]:
     """在隔离进程中导入插件顶层模块；返回 (passed|tool_error|failed, 原因)。"""
+    if not _valid_module_name(import_name):
+        return "failed", "upgrade_import_failed"
     env = {
         key: value
         for key, value in os.environ.items()
@@ -114,7 +89,8 @@ async def _import_smoke(
         result = await ProcessRunner.run_process(
             sys.executable,
             "-c",
-            f"import {import_name}",
+            "import importlib, sys; importlib.import_module(sys.argv[1])",
+            import_name,
             timeout=60,
             cwd=host_root,
             env=env,
@@ -127,9 +103,21 @@ async def _import_smoke(
 
 
 def _import_name(site: Path, package: str) -> str:
-    """从已安装 dist-info 的 top_level 或 RECORD 读取插件顶层模块名。"""
+    """从属于该发行包的 dist-info 读取顶层模块名，避免选中依赖包。"""
+    from email.parser import Parser
+
     preferred = package.replace("-", "_")
+    canonical = canonicalize_name(package)
     for dist in site.glob("*.dist-info"):
+        metadata_path = dist / "METADATA"
+        if not metadata_path.is_file():
+            continue
+        try:
+            metadata = Parser().parsestr(metadata_path.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if canonicalize_name(metadata.get("Name", "")) != canonical:
+            continue
         top_level = dist / "top_level.txt"
         if top_level.is_file():
             names = [
@@ -170,24 +158,232 @@ def _import_name(site: Path, package: str) -> str:
     return preferred
 
 
-def _baseline_choices(
+async def _host_lock(ctx: Context, work: Path) -> tuple[list[str] | None, str | None]:
+    """读取宿主锁定依赖；宿主目录缺少锁文件时返回空列表（独立验收夹具）。"""
+    project_file = ctx.host_root / "pyproject.toml"
+    lock_file = ctx.host_root / "uv.lock"
+    if not project_file.is_file() or not lock_file.is_file():
+        return [], None
+    cache = work / "host-lock.json"
+    if cache.is_file():
+        try:
+            cached = json.loads(cache.read_text(encoding="utf-8"))
+            if isinstance(cached, list):
+                return [str(item) for item in cached], None
+        except (OSError, ValueError):
+            pass
+    try:
+        project = project_file.read_text(encoding="utf-8")
+        lockfile = lock_file.read_text(encoding="utf-8")
+        dependencies = await precheck.locked_dependencies(
+            project=project,
+            lockfile=lockfile,
+            python_version=platform.python_version(),
+        )
+        work.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(dependencies), encoding="utf-8")
+        return dependencies, None
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        PluginError,
+        TimeoutError,
+    ) as error:
+        return None, f"无法读取宿主锁定依赖：{error}"[:500]
+
+
+async def prepare_solve_links(
+    ctx: Context, work: Path
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """准备合成 SDK core wheel、宿主锁定依赖元数据与约束文件。
+
+    成功返回 (环境信息, None)，失败返回 (None, tool_error 结果)。
+    """
+    dependencies, error = await _host_lock(ctx, work)
+    if error is not None or dependencies is None:
+        return None, {"status": "tool_error", "reason": error}
+    solve = work / "solve-env"
+    links = solve / "links"
+    try:
+        links.mkdir(parents=True, exist_ok=True)
+        precheck.write_core_metadata(links, str(ctx.sdk), dependencies)
+        lock_file = ctx.host_root / "uv.lock"
+        host_metadata = (
+            precheck.locked_host_metadata(
+                lock_file.read_text(encoding="utf-8"), dependencies=dependencies
+            )
+            if lock_file.is_file()
+            else {}
+        )
+        for name, (version, raw_meta) in sorted(host_metadata.items()):
+            canon = canonicalize_name(name)
+            if canon == canonicalize_name(CORE_DISTRIBUTION_NAME):
+                continue
+            if any(
+                canonicalize_name(existing.name.split("-", 1)[0]) == canon
+                for existing in links.glob("*.whl")
+            ):
+                continue
+            try:
+                precheck.write_raw_metadata_wheel(links, canon, version, raw_meta)
+            except (OSError, InvalidVersion) as write_error:
+                return None, {
+                    "status": "tool_error",
+                    "reason": f"无法写入宿主锁定依赖元数据 {name}：{write_error}"[:500],
+                }
+        constraints = solve / "constraints.txt"
+        constraints.write_text(
+            "".join(f"{item}\n" for item in dependencies), encoding="utf-8"
+        )
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return None, {
+            "status": "tool_error",
+            "reason": f"无法生成求解输入：{error}"[:500],
+        }
+    return {
+        "links": links,
+        "constraints": constraints,
+        "dependencies": dependencies,
+        "python_version": platform.python_version(),
+    }, None
+
+
+def _ensure_compatible_core(
+    ctx: Context, environment: dict[str, Any], requires_core: tuple[str, ...]
+) -> None:
+    """为旧基线精确锁定的历史 SDK 版本补充合成 core wheel，供升级环境求解。"""
+    links: Path = environment["links"]
+    for raw in requires_core:
+        try:
+            requirement = Requirement(raw)
+        except ValueError:
+            continue
+        specifiers = list(requirement.specifier)
+        if len(specifiers) != 1 or specifiers[0].operator != "==":
+            continue
+        version = specifiers[0].version
+        try:
+            if Version(version) == Version(str(ctx.sdk)):
+                continue
+        except InvalidVersion:
+            continue
+        target = links / (
+            f"{CORE_DISTRIBUTION_NAME.replace('-', '_')}-{version}-py3-none-any.whl"
+        )
+        if target.exists():
+            continue
+        try:
+            precheck.write_core_metadata(links, version, environment["dependencies"])
+        except (OSError, ValueError):
+            continue
+
+
+async def _install_into(
+    ctx: Context,
+    environment: dict[str, Any],
+    *,
+    site: Path,
+    package: str,
+    wheel: Path,
+    expected_version: Version,
+    work: Path,
+    upgrade: bool = False,
+) -> tuple[str, str | None]:
+    """在目标目录带依赖求解安装 wheel 并回读版本；返回 (状态, 原因)。"""
+    args = [
+        "pip",
+        "install",
+        "--target",
+        str(site),
+        "--python",
+        sys.executable,
+        "--find-links",
+        str(environment["links"]),
+        "--index-url",
+        ctx.source,
+        "--constraint",
+        str(environment["constraints"]),
+        "--only-binary",
+        ":all:",
+        "--prerelease",
+        "allow",
+    ]
+    if upgrade:
+        args.append("--upgrade")
+    args.append(str(wheel))
+    try:
+        result = await run_uv(
+            args,
+            timeout=300,
+            env={**os.environ, "UV_CACHE_DIR": str(work / "uv-cache")},
+        )
+    except ToolError as error:
+        return "tool_error", str(error)[:300]
+    if result.returncode != 0:
+        detail = f"{result.stderr}\n{result.stdout}".strip()
+        if result.returncode == 1 and "No solution found" in detail:
+            return "failed", "dependency_unresolved"
+        return "tool_error", detail[-300:]
+    installed = _installed_metadata(site, package)
+    if len(installed) != 1:
+        return "failed", "upgrade_failed"
+    try:
+        if Version(str(installed[0]["Version"])) != expected_version:
+            return "failed", "upgrade_failed"
+    except InvalidVersion:
+        return "failed", "upgrade_failed"
+    return "passed", None
+
+
+def _resolve_baseline(
     links: list[SimpleWheelLink],
     candidate_version: Version,
+    baseline: Version | None,
     rank: dict[Any, int],
-) -> list[Version]:
-    """自动基线：比候选旧、未撤回且有当前平台兼容 wheel 的版本。"""
-    versions = {
-        link.version
+) -> tuple[str | None, SimpleWheelLink | None, bool]:
+    """确定基线 wheel；返回 (原因, 链接, 是否撤回)。"""
+    if baseline is not None:
+        candidates = [
+            link
+            for link in links
+            if link.version == baseline and tag_rank(link.tags, rank) is not None
+        ]
+        if not candidates:
+            return "upgrade_baseline_unavailable", None, False
+        link = min(
+            candidates,
+            key=lambda item: (
+                1 if item.yanked else 0,
+                tag_rank(item.tags, rank),
+                item.filename,
+            ),
+        )
+        return None, link, link.yanked
+    history = [
+        link
         for link in links
-        if link.version < candidate_version
-        and not link.yanked
-        and tag_rank(link.tags, rank) is not None
-    }
-    return sorted(versions, reverse=True)
+        if link.version < candidate_version and tag_rank(link.tags, rank) is not None
+    ]
+    active = [link for link in history if not link.yanked]
+    if not active:
+        return (
+            "upgrade_baseline_unavailable" if history else "new_package",
+            None,
+            False,
+        )
+    newest = max(link.version for link in active)
+    link = min(
+        (item for item in active if item.version == newest),
+        key=lambda item: (tag_rank(item.tags, rank), item.filename),
+    )
+    return None, link, False
 
 
 async def check_upgrade(
     client: Any,
+    ctx: Context,
     *,
     package: str,
     expected_id: str | None,
@@ -197,60 +393,23 @@ async def check_upgrade(
     candidate_path: Path,
     rank: dict[Any, int],
     work: Path,
-    host_root: Path | None = None,
+    run_import_smoke: bool = False,
 ) -> tuple[str, str | None, dict[str, Any]]:
     """返回 (passed|pending|failed|tool_error, 原因, 补充字段)。
 
-    允许显式基线指向已撤回版本以验证撤包替代；未显式给出时自动选旧版本，
-    候选为首版时记 not_applicable/new_package 而不阻塞严格模式。
+    允许显式基线指向已撤回版本以验证撤包替代；未显式给出时自动选未撤回的旧版本，
+    候选为首版时记 not_applicable/new_package。升级在带依赖求解的环境中先装基线再升级。
     """
     extra: dict[str, Any] = {}
-    yanked_baseline = False
-    if baseline is None:
-        choices = _baseline_choices(links, Version(candidate.version), rank)
-        has_any_history = any(
-            link.version < Version(candidate.version)
-            and tag_rank(link.tags, rank) is not None
-            for link in links
-        )
-        if not choices:
-            if not has_any_history:
-                return "not_applicable", "new_package", extra
-            # 有旧版本但全部都撤回或没有兼容平台 wheel，不用撤回版本冒充已装基线。
-            return "pending", "upgrade_baseline_unavailable", extra
-    if baseline is not None:
-        baseline_links = [
-            link
-            for link in links
-            if link.version == baseline and tag_rank(link.tags, rank) is not None
-        ]
-        if not baseline_links:
-            return "pending", "upgrade_baseline_unavailable", extra
-        baseline_link = min(
-            baseline_links,
-            key=lambda item: (
-                1 if item.yanked else 0,
-                tag_rank(item.tags, rank),
-                item.filename,
-            ),
-        )
-        yanked_baseline = baseline_link.yanked
-    else:
-        choices = _baseline_choices(links, Version(candidate.version), rank)
-        if not choices:
-            return "pending", "upgrade_baseline_unavailable", extra
-        chosen_version = choices[0]
-        baseline_link = min(
-            (
-                link
-                for link in links
-                if link.version == chosen_version
-                and tag_rank(link.tags, rank) is not None
-            ),
-            key=lambda item: (tag_rank(item.tags, rank), item.filename),
-        )
-        baseline = chosen_version
-        extra["baseline"] = str(chosen_version)
+    auto = baseline is None
+    reason, baseline_link, yanked_baseline = _resolve_baseline(
+        links, Version(candidate.version), baseline, rank
+    )
+    if reason == "new_package":
+        return "not_applicable", "new_package", extra
+    if reason is not None or baseline_link is None:
+        return "pending", "upgrade_baseline_unavailable", extra
+    extra["baseline"] = str(baseline_link.version) if auto else None
     extra["baselineYanked"] = yanked_baseline
     if not filename_safe(baseline_link.filename):
         return "failed", "baseline_integrity_failed", extra
@@ -268,29 +427,43 @@ async def check_upgrade(
         return "pending", "upgrade_baseline_identity_unconfirmed", extra
     if Version(candidate.version) <= Version(baseline_meta.version):
         return "failed", "upgrade_not_newer", extra
+    environment, error = await prepare_solve_links(ctx, work)
+    if error is not None or environment is None:
+        return "tool_error", str((error or {}).get("reason"))[:300], extra
+    _ensure_compatible_core(ctx, environment, baseline_meta.requires_core)
+    _ensure_compatible_core(ctx, environment, candidate.requires_core)
     site = work / "upgrade-sites" / package
-    status, reason = await _install_into(
-        baseline_path, site, package, Version(baseline_meta.version)
+    status, failure = await _install_into(
+        ctx,
+        environment,
+        site=site,
+        package=package,
+        wheel=baseline_path,
+        expected_version=Version(baseline_meta.version),
+        work=work,
     )
-    if status == "tool_error":
-        return "tool_error", reason, extra
     if status != "passed":
-        return "failed", reason, extra
-    status, reason = await _install_into(
-        candidate_path, site, package, Version(candidate.version)
+        return status, failure, extra
+    status, failure = await _install_into(
+        ctx,
+        environment,
+        site=site,
+        package=package,
+        wheel=candidate_path,
+        expected_version=Version(candidate.version),
+        work=work,
+        upgrade=True,
     )
-    if status == "tool_error":
-        return "tool_error", reason, extra
     if status != "passed":
-        return "failed", reason, extra
+        return status, failure, extra
     installed = _installed_metadata(site, package)
     if len(installed) != 1 or _metadata_core(installed[0]) != tuple(
         sorted(candidate.requires_core)
     ):
         return "failed", "upgrade_failed", extra
-    if host_root is not None:
+    if run_import_smoke:
         module = _import_name(site, package)
-        smoke_status, smoke_reason = await _import_smoke(site, host_root, module)
+        smoke_status, smoke_reason = await _import_smoke(site, ctx.host_root, module)
         if smoke_status == "tool_error":
             return "tool_error", smoke_reason, extra
         if smoke_status == "failed":
@@ -302,60 +475,18 @@ async def resolve_batch(
     ctx: Context, wheels: list[tuple[str, Path]], work: Path
 ) -> dict[str, Any]:
     """用宿主锁定依赖元数据与合成 SDK wheel 求解；区分无解与工具故障。"""
-    try:
-        project = (ctx.host_root / "pyproject.toml").read_text(encoding="utf-8")
-        lockfile = (ctx.host_root / "uv.lock").read_text(encoding="utf-8")
-        python_version = platform.python_version()
-        dependencies = await precheck.locked_dependencies(
-            project=project, lockfile=lockfile, python_version=python_version
-        )
-        host_metadata = precheck.locked_host_metadata(
-            lockfile, dependencies=dependencies
-        )
-    except (
-        OSError,
-        ValueError,
-        KeyError,
-        TypeError,
-        PluginError,
-        TimeoutError,
-    ) as error:
-        return {
-            "status": "tool_error",
-            "reason": f"无法读取宿主锁定依赖：{error}"[:500],
-        }
+    environment, error = await prepare_solve_links(ctx, work)
+    if error is not None or environment is None:
+        return error or {"status": "tool_error", "reason": "无法生成求解输入"}
     solve = work / "solve"
-    links = solve / "links"
-    try:
-        links.mkdir(parents=True, exist_ok=True)
-        precheck.write_core_metadata(links, str(ctx.sdk), dependencies)
-        for name, (version, raw_meta) in sorted(host_metadata.items()):
-            canon = canonicalize_name(name)
-            if canon == canonicalize_name(CORE_DISTRIBUTION_NAME):
-                continue
-            if any(
-                canonicalize_name(existing.name.split("-", 1)[0]) == canon
-                for existing in links.glob("*.whl")
-            ):
-                continue
-            try:
-                precheck.write_raw_metadata_wheel(links, canon, version, raw_meta)
-            except (OSError, InvalidVersion) as error:
-                return {
-                    "status": "tool_error",
-                    "reason": f"无法写入宿主锁定依赖元数据 {name}：{error}"[:500],
-                }
-        constraints = solve / "constraints.txt"
-        constraints.write_text("\n".join(dependencies) + "\n", encoding="utf-8")
-        requirements = solve / "requirements.in"
-        requirements.write_text(
-            "\n".join(f"{package} @ {path.as_uri()}" for package, path in wheels)
-            + "\n",
-            encoding="utf-8",
-        )
-    except (OSError, ValueError) as error:
-        return {"status": "tool_error", "reason": f"无法生成求解输入：{error}"[:500]}
+    solve.mkdir(parents=True, exist_ok=True)
+    requirements = solve / "requirements.in"
+    requirements.write_text(
+        "\n".join(f"{package} @ {path.as_uri()}" for package, path in wheels) + "\n",
+        encoding="utf-8",
+    )
     output = solve / "resolved.txt"
+    python_version = environment["python_version"]
     args = [
         "pip",
         "compile",
@@ -367,11 +498,11 @@ async def resolve_batch(
         "--only-binary",
         ":all:",
         "--find-links",
-        str(links),
+        str(environment["links"]),
         "--index-url",
         ctx.source,
         "--constraint",
-        str(constraints),
+        str(environment["constraints"]),
         "--prerelease",
         "allow",
         "--no-header",

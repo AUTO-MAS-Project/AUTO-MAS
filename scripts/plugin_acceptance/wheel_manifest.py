@@ -99,16 +99,23 @@ def inspect_metadata(
         if key.startswith("auto-mas-id:")
     ]
     requires_core = _core_requirements(metadata)
+    # 按调用方预期角色判断依赖约束：历史旧版可能没有插件关键字，不能据此跳过 SDK 校验。
+    declares_library = "auto-mas-library" in keywords
+    expect_plugin = (
+        (not library)
+        and not declares_library
+        and (is_plugin or require_plugin or expected_plugin_id is not None)
+    )
     if sdk_version is not None:
         target = Version(str(sdk_version))
         requirements = [Requirement(value) for value in requires_core]
-        if is_plugin and (
+        if expect_plugin and (
             len(requirements) != 1
             or requirements[0].marker is not None
             or str(requirements[0].specifier) != f"=={target}"
         ):
             raise SdkVersionMismatch(f"{filename} 必须精确依赖 auto-mas-core=={target}")
-        if not is_plugin and any(
+        if not expect_plugin and any(
             not req.specifier.contains(target, prereleases=True) for req in requirements
         ):
             raise SdkVersionMismatch(f"{filename} 不兼容 auto-mas-core=={target}")

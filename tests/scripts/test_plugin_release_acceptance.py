@@ -1866,3 +1866,349 @@ def test_import_smoke_tool_failure_is_tool_error(tmp_path, monkeypatch):
     )
     assert status == "tool_error"
     assert "导入冒烟无法执行" in reason
+
+
+def test_historical_wheel_without_plugin_markers_is_skipped_as_sdk_mismatch(
+    tmp_path, monkeypatch
+):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    path = legacy / "sample_plugin-0.8.0-py3-none-any.whl"
+    info = "sample_plugin-0.8.0.dist-info"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("sample_plugin/__init__.py", "")
+        archive.writestr(
+            f"{info}/METADATA",
+            "Metadata-Version: 2.1\nName: sample-plugin\nVersion: 0.8.0\n",
+        )
+        archive.writestr(
+            f"{info}/WHEEL",
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        write_record(archive, info)
+    _publish(tmp_path, source, "sample-plugin", [(path, {})])
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        code = main(_args(host, manifest, simple, "--report", str(tmp_path / "r.json")))
+    assert code == 0
+    (row,) = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"]
+    assert row["status"] == "pending"
+    assert row["reason"] == "no_sdk_compatible_wheel"
+
+
+def test_coverage_accepts_runtime_not_run_and_static_not_run(tmp_path):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    wheel = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
+    evidence = _evidence(
+        tmp_path,
+        wheels=[(wheel, _sha256(wheel))],
+        artifact_coverage={
+            f"/tmp/{wheel.name}": {
+                "BASE-S01": "PASS",
+                "BASE-S04": "NOT_RUN",
+                "BASE-R01": "NOT_RUN",
+            }
+        },
+    )
+    ctx = load_context(
+        _parser().parse_args(
+            _args(
+                host,
+                manifest,
+                "https://example.test/simple/",
+                "--expected-digests",
+                str(evidence),
+            )
+        )
+    )
+    assert ctx.evidence["sample-plugin"]
+
+    rejected = _evidence(
+        tmp_path,
+        wheels=[(wheel, _sha256(wheel))],
+        artifact_coverage={
+            f"/tmp/{wheel.name}": {
+                "BASE-S01": "NOT_VERIFIED",
+                "BASE-R01": "NOT_RUN",
+            }
+        },
+    )
+    with pytest.raises(InputError, match="evidence_coverage_incomplete"):
+        load_context(
+            _parser().parse_args(
+                _args(
+                    host,
+                    manifest,
+                    "https://example.test/simple/",
+                    "--expected-digests",
+                    str(rejected),
+                )
+            )
+        )
+
+
+def test_import_smoke_does_not_interpolate_module_name(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from plugin_acceptance import batch as batch_module
+
+    seen = []
+
+    async def fake_run(*args, **kwargs):
+        seen.append(args)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(batch_module.ProcessRunner, "run_process", fake_run)
+    status, _ = asyncio.run(
+        batch_module._import_smoke(tmp_path, tmp_path, "sample_plugin")
+    )
+    assert status == "passed"
+    code = seen[0][2]
+    assert "sample_plugin" not in code
+    assert seen[0][3] == "sample_plugin"
+    invalid_status, _ = asyncio.run(
+        batch_module._import_smoke(tmp_path, tmp_path, "x; import os")
+    )
+    assert invalid_status == "failed"
+    assert len(seen) == 1
+
+
+def test_upgrade_command_uses_dependency_environment(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from plugin_acceptance import batch as batch_module
+
+    seen = []
+
+    async def fake_run_uv(args, *, timeout, env=None):
+        seen.append(args)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    environment = {
+        "links": tmp_path / "links",
+        "constraints": tmp_path / "constraints.txt",
+        "dependencies": [],
+        "python_version": "3.12.13",
+    }
+    environment["links"].mkdir()
+    environment["constraints"].write_text("", encoding="utf-8")
+    wheel = _wheel(tmp_path / "w", version="2.0.0", core="==5.10.0b2.dev5")
+    ctx = SimpleNamespace(
+        sdk=Version("5.10.0b2.dev5"),
+        source="https://example.test/simple/",
+        host_root=tmp_path,
+    )
+    monkeypatch.setattr(batch_module, "run_uv", fake_run_uv)
+    site = tmp_path / "site"
+    site.mkdir()
+    info = site / "sample_plugin-2.0.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: sample-plugin\nVersion: 2.0.0\n"
+        "Requires-Dist: auto-mas-core==5.10.0b2.dev5\n",
+        encoding="utf-8",
+    )
+    status, reason = asyncio.run(
+        batch_module._install_into(
+            ctx,
+            environment,
+            site=site,
+            package="sample-plugin",
+            wheel=wheel,
+            expected_version=Version("2.0.0"),
+            work=tmp_path,
+            upgrade=True,
+        )
+    )
+    assert status == "passed" and reason is None
+    command = seen[0]
+    assert "--no-deps" not in command and "--offline" not in command
+    assert "--find-links" in command and "--constraint" in command
+    assert "--upgrade" in command
+
+
+def test_import_smoke_skipped_without_t04_evidence(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    old, new = _publish_package(
+        tmp_path, source, "sample-plugin", "sample_plugin", ("1.0.0", "2.0.0")
+    )
+    calls = []
+
+    async def tool_failure(*args, **kwargs):
+        calls.append(kwargs)
+        return ("passed", None, {})
+
+    monkeypatch.setattr(verify_module, "check_upgrade", tool_failure)
+    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    with _serving(tmp_path) as simple:
+        main(_args(host, manifest, simple, "--report", str(tmp_path / "r.json")))
+    assert calls[0]["run_import_smoke"] is False
+
+
+def test_subset_real_dependency_conflict_fails(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    source = tmp_path / "simple"
+    old, new = _publish_package(
+        tmp_path, source, "sample-plugin", "sample_plugin", ("1.0.0", "2.0.0")
+    )
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+    monkeypatch.setattr(
+        verify_module,
+        "resolve_batch",
+        _resolved({"status": "dependency_unresolved"}),
+    )
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--expected-digests",
+                str(evidence),
+                "--upgrade-baseline",
+                "sample-plugin==1.0.0",
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 1
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert report["resolution"] == {"status": "dependency_unresolved"}
+    (row,) = report["packages"]
+    assert row["status"] == "failed" and row["reason"] == "dependency_unresolved"
+
+
+def test_subset_missing_dependency_stays_pending(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(
+        tmp_path, {"sample-plugin": "sample_plugin", "other-plugin": "other_plugin"}
+    )
+    source = tmp_path / "simple"
+    old = _wheel(tmp_path / "old", version="1.0.0", core=">=0.1.0")
+    new = _wheel(
+        tmp_path / "new",
+        version="2.0.0",
+        core="==5.10.0b2.dev5",
+    )
+    # 候选声明依赖缺席的共享库。
+    legacy = tmp_path / "new2"
+    legacy.mkdir()
+    rebuilt = legacy / new.name
+    with zipfile.ZipFile(new) as src, zipfile.ZipFile(rebuilt, "w") as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename.endswith("METADATA"):
+                data = data.replace(b"\n\n", b"\nRequires-Dist: missing-lib==1.0\n\n")
+            dst.writestr(item, data)
+    _publish(
+        tmp_path,
+        source,
+        "sample-plugin",
+        [(old, {"sha256": _sha256(old)}), (rebuilt, {"sha256": _sha256(rebuilt)})],
+    )
+    evidence = _evidence(tmp_path, wheels=[(rebuilt, _sha256(rebuilt))])
+    monkeypatch.setattr(
+        verify_module,
+        "check_upgrade",
+        lambda *args, **kwargs: asyncio.sleep(0, result=("passed", None, {})),
+    )
+    monkeypatch.setattr(
+        verify_module,
+        "resolve_batch",
+        _resolved({"status": "dependency_unresolved"}),
+    )
+    with _serving(tmp_path) as simple:
+        code = main(
+            _args(
+                host,
+                manifest,
+                simple,
+                "--package",
+                "sample-plugin",
+                "--expected-digests",
+                str(evidence),
+                "--upgrade-baseline",
+                "sample-plugin==1.0.0",
+                "--report",
+                str(tmp_path / "r.json"),
+            )
+        )
+    assert code == 0
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert report["resolution"]["reason"] == "subset_dependency_unresolved"
+    assert report["resolution"]["missingDependencies"] == ["missing-lib"]
+    (row,) = report["packages"]
+    assert row["status"] == "pending"
+    assert row["reason"] == "subset_dependency_unresolved"
+
+
+def test_workflow_maps_artifact_globs_and_keeps_default_token():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/plugin-acceptance.yml").read_text(encoding="utf-8")
+    )
+    steps = {
+        step.get("id") or step["name"]: step
+        for step in workflow["jobs"]["accept"]["steps"]
+    }
+    script = steps["evidence"]["run"]
+    assert "$name -match '[*?\\[]'" in script
+    assert "pattern = $name" in script
+    assert "$defaultToken = $env:GH_TOKEN" in script
+    assert "else { $defaultToken }" in script
+    assert "else { $env:GH_TOKEN }" not in script
+
+
+def test_import_name_ignores_dependency_dist_infos(tmp_path):
+    from plugin_acceptance.batch import _import_name
+
+    site = tmp_path / "site"
+    site.mkdir()
+    for name, module in (("dep-lib", "dep_lib"), ("aaa-core", "aaa_core")):
+        info = site / f"{name.replace('-', '_')}-1.0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n",
+            encoding="utf-8",
+        )
+        (info / "top_level.txt").write_text(module + "\n", encoding="utf-8")
+    target = site / "sample_plugin-2.0.0.dist-info"
+    target.mkdir()
+    (target / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: sample-plugin\nVersion: 2.0.0\n",
+        encoding="utf-8",
+    )
+    (target / "top_level.txt").write_text("sample_plugin\n", encoding="utf-8")
+    assert _import_name(site, "sample-plugin") == "sample_plugin"
+
+
+def test_ensure_compatible_core_skips_invalid_version(tmp_path):
+    from types import SimpleNamespace
+
+    from plugin_acceptance import batch as batch_module
+
+    links = tmp_path / "links"
+    links.mkdir()
+    environment = {"links": links, "dependencies": []}
+    ctx = SimpleNamespace(sdk=Version("5.10.0b2.dev5"))
+    batch_module._ensure_compatible_core(
+        ctx, environment, ("auto-mas-core==1.*", "auto-mas-core==5.10.0b1")
+    )
+    names = sorted(path.name for path in links.glob("*.whl"))
+    assert names == ["auto_mas_core-5.10.0b1-py3-none-any.whl"]
+
+
+def test_declared_dependencies_handles_corrupted_metadata(tmp_path):
+    from plugin_acceptance.verify import _declared_dependencies
+
+    wheel = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
+    _corrupt_metadata_stream(wheel)
+    assert _declared_dependencies(wheel) is None

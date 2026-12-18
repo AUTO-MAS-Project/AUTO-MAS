@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import json
+import lzma
+import platform
 import shutil
 import ssl
 import tempfile
+import zipfile
+import zlib
+from email.parser import Parser
 from pathlib import Path
 from typing import Any
 
 import httpx
+from packaging.requirements import Requirement
 from packaging.tags import sys_tags
+from packaging.utils import canonicalize_name
 
+from app.plugin.uv import precheck
 from plugin_acceptance.batch import check_upgrade, resolve_batch
 from plugin_acceptance.inputs import (
     Context,
@@ -238,6 +246,7 @@ async def _check_package(
         baseline = ctx.baselines.get(package)
         status, upgrade_reason, extra = await check_upgrade(
             client,
+            ctx,
             package=package,
             expected_id=ctx.selection.expected_ids.get(package),
             baseline=baseline,
@@ -246,7 +255,7 @@ async def _check_package(
             candidate_path=path,
             rank=rank,
             work=work,
-            host_root=ctx.host_root,
+            run_import_smoke=entry is not None,
         )
         row["upgradeInfo"] = extra
         if status in ("passed", "not_applicable"):
@@ -308,6 +317,79 @@ async def _collect(
             if is_ready:
                 ready.add(package)
     return rows, selected, ready
+
+
+def _declared_dependencies(path: Path) -> set[str] | None:
+    """读取已下载 wheel 的 METADATA 中非 auto-mas-core 依赖名；损坏返回 None。"""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            paths = [
+                name
+                for name in archive.namelist()
+                if name.endswith(".dist-info/METADATA")
+            ]
+            if len(paths) != 1:
+                return None
+            metadata = Parser().parsestr(archive.read(paths[0]).decode("utf-8"))
+    except (
+        OSError,
+        KeyError,
+        ValueError,
+        zipfile.BadZipFile,
+        RuntimeError,
+        EOFError,
+        NotImplementedError,
+        zlib.error,
+        lzma.LZMAError,
+    ):
+        return None
+    names: set[str] = set()
+    for raw in metadata.get_all("Requires-Dist", []) or []:
+        try:
+            requirement = Requirement(raw)
+        except ValueError:
+            continue
+        name = canonicalize_name(requirement.name)
+        if name != "auto-mas-core":
+            names.add(name)
+    return names
+
+
+async def _explained_by_missing_packages(
+    ctx: Context, selected: dict[str, Path], ready: set[str]
+) -> list[str]:
+    """返回已就绪 wheel 声明但不在就绪集合与宿主锁定依赖中的包名。"""
+    host_names = await _host_dependency_names(ctx)
+    if host_names is None:
+        return []
+    missing: set[str] = set()
+    for package in ready:
+        declared = _declared_dependencies(selected[package])
+        if declared is None:
+            continue
+        missing.update(
+            name
+            for name in declared
+            if name not in host_names and name not in ready and name != package
+        )
+    return sorted(missing)
+
+
+async def _host_dependency_names(ctx: Context) -> set[str] | None:
+    """宿主锁定依赖名集合；无锁文件视为空集合，读取失败返回 None。"""
+    project = ctx.host_root / "pyproject.toml"
+    lock = ctx.host_root / "uv.lock"
+    if not project.is_file() or not lock.is_file():
+        return set()
+    try:
+        dependencies = await precheck.locked_dependencies(
+            project=project.read_text(encoding="utf-8"),
+            lockfile=lock.read_text(encoding="utf-8"),
+            python_version=platform.python_version(),
+        )
+    except Exception:
+        return None
+    return {canonicalize_name(Requirement(item).name) for item in dependencies}
 
 
 def _apply_resolution(
@@ -402,15 +484,19 @@ async def verify(ctx: Context) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="auto-mas-acceptance-") as temporary:
         work = Path(temporary)
         rows, selected, ready = await _collect(ctx, rank, work)
-        full_ready = len(ready) == len(rows) and bool(rows)
+        full_selection = len(ctx.selection.packages) == ctx.selection.total
+        full_ready = full_selection and len(ready) == len(rows) and bool(rows)
         if ready:
             wheels = [(package, selected[package]) for package in sorted(ready)]
             resolution = await resolve_batch(ctx, wheels, work)
             if resolution["status"] == "dependency_unresolved" and not full_ready:
-                resolution = {
-                    "status": "skipped",
-                    "reason": "subset_dependency_unresolved",
-                }
+                missing = await _explained_by_missing_packages(ctx, selected, ready)
+                if missing:
+                    resolution = {
+                        "status": "skipped",
+                        "reason": "subset_dependency_unresolved",
+                        "missingDependencies": missing,
+                    }
         elif any(row["status"] == "failed" for row in rows.values()):
             resolution = {"status": "skipped", "reason": "existing_failures"}
         else:

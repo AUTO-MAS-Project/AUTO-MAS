@@ -39,7 +39,7 @@ uv run --no-sync python -m pytest tests/plugin_acceptance -q
 
 `--download-dir` 只接收已通过验收（`passed`）的 wheel；待验收与失败制品不会写入。未指定 `--host-sha` 时取宿主检出 `HEAD`，传入 `--sdk` 时必须与宿主实际 SDK 一致。`--stage release` 要求宿主 `res/version.json` 的发行版本映射后与实际 SDK 一致且不含 `.devN`。
 
-`.github/workflows/plugin-acceptance.yml` 的发行源模式固定主仓与受维护宿主提交：输入 `host_sha`、`wheel_source=release`、`stage=candidate|release`、可选的 `packages`（逗号分隔子集/第三方样本）、`evidence_manifest`（JSON 数组，每项 `{repository?, run_id?, artifact|pattern}`，用于收集分布在各配套插件仓的 T04 报告；跨仓条目需要 `secrets.EVIDENCE_TOKEN`）、同仓快捷写法 `expected_digest_artifact`（逗号分隔，每项为精确名或 Go `filepath.Match` 通配 `*`/`?`/`[...]`）与 `expected_digest_run_id`（留空取本次运行），以及可选 `upgrade_baseline`（逗号分隔，仅需指定撤包替代基线时使用）。`workflow_dispatch` 手动触发时证据 artifact 来自另一次运行，需填写 `expected_digest_run_id`；`workflow_call` 留空即读取调用方本次运行。
+`.github/workflows/plugin-acceptance.yml` 的发行源模式固定主仓与受维护宿主提交：输入 `host_sha`、`wheel_source=release`、`stage=candidate|release`、可选的 `packages`（逗号分隔子集/第三方样本）、`evidence_manifest`（JSON 数组，每项 `{repository?, run_id?, artifact|pattern}`，用于收集分布在各配套插件仓的 T04 报告；跨仓条目需要 `secrets.EVIDENCE_TOKEN`）、同仓快捷写法 `expected_digest_artifact`（逗号分隔，每项为精确名或 Go `filepath.Match` 通配 `*`/`?`/`[...]`；含通配字符的项走 `--pattern`，其余走 `--name`）与 `expected_digest_run_id`（留空取本次运行），以及可选 `upgrade_baseline`（逗号分隔，仅需指定撤包替代基线时使用）。`workflow_dispatch` 手动触发时证据 artifact 来自另一次运行，需填写 `expected_digest_run_id`；`workflow_call` 留空即读取调用方本次运行。
 
 非严格模式下存在待验收包时，对已就绪的子集求解并在通过时交付其 wheel，同时跳过后备的整批集成测试与插件 E2E；工作流在 `stage=release` 时进入严格模式（存在待验收即失败），本地 CLI 可另传 `--require-complete` 对 `stage=candidate` 开启同样口径。发行版本与 `.devN` 校验统一由 CLI `--stage release` 完成。
 
@@ -53,13 +53,13 @@ uv run --no-sync python -m pytest tests/plugin_acceptance -q
 | 输入错误 | 参数、宿主、清单、证据输入无效（如宿主/SDK/平台与证据不符、报告含 FAIL 或 `tool_error`/`blocked`） | 2 |
 | 依赖求解工具错误 | uv 不可用、索引或缓存异常等非明确无解故障；已就绪的单包行降为 `pending / dependencies_not_run` 并保留子结果 | 非零 |
 
-证据只接受 T04 `plugin-compliance.json` 的 `provenance[]`（实际受检制品），不把 `skipped_wheels[]` 或验收自身输出当作通过证据；同一平台优先级出现摘要冲突记 `evidence_conflict`。有效证据须同时满足：当前平台、`host_commit` 与宿主一致、`host_core_version` 等于实际 SDK、`blocked=false`、`tool_error=false`、`enforcement_mode=enforce-strict`、`stage_status.static/install` 为 `PASS`、`runtime` 不为 `FAIL/tool_error`，且 `artifact_coverage[path]` 只含 `PASS/NOT_APPLICABLE` 并至少一项 `PASS`。`--expected-digests` 传目录时按报告归类而不中断整批：其它平台跳过，旧宿主/旧 SDK 报告记对应包 `evidence_stale`，当前平台失败报告记 `evidence_check_failed`，`shadow`/非严格档记 `evidence_not_strict`，缺失阶段记 `evidence_incomplete`，覆盖不全记 `evidence_coverage_incomplete`，损坏或非 T04 文件记入 `skippedReports`；显式传入单个文件时上述问题直接报输入错误（退出码 2）。发行源查询失败记 `failed / query_failed`，不复用旧缓存。空配套清单或含用户名密码的 `--source` 按输入错误拒绝。
+证据只接受 T04 `plugin-compliance.json` 的 `provenance[]`（实际受检制品），不把 `skipped_wheels[]` 或验收自身输出当作通过证据；同一平台优先级出现摘要冲突记 `evidence_conflict`。有效证据须同时满足：当前平台、`host_commit` 与宿主一致、`host_core_version` 等于实际 SDK、`blocked=false`、`tool_error=false`、`enforcement_mode=enforce-strict`、`stage_status.static/install` 为 `PASS`、`runtime` 不为 `FAIL/tool_error`，且 `artifact_coverage[path]` 非空并至少一项 `PASS`：`RUNTIME_RULES` 允许 `PASS/NOT_RUN/NOT_VERIFIED/NOT_APPLICABLE/SKIPPED_DEFERRED_PHASE`（社区候选跳过动态检查、纯原生共享库），其余静态规则允许 `PASS/NOT_APPLICABLE/NOT_RUN/SKIPPED_DEFERRED_PHASE`，出现 `FAIL/tool_error/NOT_VERIFIED` 记覆盖不全。`--expected-digests` 传目录时按报告归类而不中断整批：其它平台跳过，旧宿主/旧 SDK 报告记对应包 `evidence_stale`，当前平台失败报告记 `evidence_check_failed`，`shadow`/非严格档记 `evidence_not_strict`，缺失阶段记 `evidence_incomplete`，覆盖不全记 `evidence_coverage_incomplete`，损坏或非 T04 文件记入 `skippedReports`；显式传入单个文件时上述问题直接报输入错误（退出码 2）。发行源查询失败记 `failed / query_failed`，不复用旧缓存。空配套清单或含用户名密码的 `--source` 按输入错误拒绝。
 
 有证据时只验收证据指定的文件名与摘要；没有证据时按当前平台 `sys_tags()` 优先级从新到旧选择第一个 `Requires-Dist auto-mas-core==<SDK>` 精确匹配的 wheel，先校验 SDK 依赖再校验插件身份，历史旧版不会误报 `metadata_invalid`；最多扫描 `MAX_HISTORY_SCANS`（10）个版本，超出记 `history_scan_exhausted`。
 
-升级实测从同一发行源取基线 wheel，在临时目录用 `uv pip install --target --no-deps --offline` 先装基线再升级到候选，回读版本与 `Requires-Dist`，并用宿主 SDK 源码做一次隔离进程导入冒烟；uv 不可用/超时记 `upgrade_tool_error`（非零退出），基线下载失败记 `baseline_download_failed`。该步骤证明 wheel 替换、依赖声明与导入成功，不覆盖旧档迁移；旧档迁移沿用 T05/T11 样本脚本。
+升级实测从同一发行源取基线 wheel，在带宿主锁定约束与合成 SDK wheel 的临时环境中先安装基线、再升级到候选（`uv pip install --find-links --constraint --index-url --only-binary :all:`，不再只用 `--no-deps` 覆盖空目录），回读版本与 `Requires-Dist`；基线精确锁定的历史 SDK 版本补充合成 core wheel。仅当候选通过 T04 证据匹配时，才用该环境与宿主 SDK 源码做一次隔离进程导入冒烟（模块名经参数传递，不拼进代码）；缺证据的候选与第三方未审查包只做替换与元数据核对，不导入执行。uv 不可用/超时记 `upgrade_tool_error`（非零退出），基线下载失败记 `baseline_download_failed`。该步骤证明 wheel 替换、依赖声明与导入成功，不覆盖旧档迁移；旧档迁移沿用 T05/T11 样本脚本。
 
-对已就绪子集（证据与升级均通过）执行整批依赖求解，复用宿主 `uv.lock` 锁定依赖元数据与合成 `auto-mas-core` wheel，`uv pip compile --only-binary :all:`。完整清单求解通过时子集记 `passed` 并交付 wheel；完整清单明确无解记 `dependency_unresolved`；子集求解无解不连坐其余包，记 `subset_dependency_unresolved`；其余非零退出记 `tool_error`。
+对已就绪子集（证据与升级均通过）执行整批依赖求解，复用宿主 `uv.lock` 锁定依赖元数据与合成 `auto-mas-core` wheel，`uv pip compile --only-binary :all:`。求解通过时子集记 `passed` 并交付 wheel；完整清单明确无解记 `failed / dependency_unresolved`；非完整批次明确无解时，只有当已就绪 wheel 声明了不在就绪集合与宿主锁定依赖中的其他包（`resolution.missingDependencies`，即缺席维护包/共享库所致）才保持 `pending / subset_dependency_unresolved`，否则仍记 `failed / dependency_unresolved` 并非零退出；其余非零退出记 `tool_error`。
 
 版本演进规则：旧 SDK 仍受支持时，切换精确目标的配套包提升插件主版本，旧线在原主版本内继续维护；撤回旧包前，为每条仍受支持的 SDK 线验证替代包。
 

@@ -225,13 +225,23 @@ jobs:
             }
           }
           foreach ($item in ($env:ARTIFACT_NAMES -split ',' | Where-Object { $_.Trim() })) {
-            $entries += [pscustomobject]@{
-              repository = $env:GITHUB_REPOSITORY
-              run_id = $env:EVIDENCE_RUN_ID
-              artifact = $item.Trim()
+            $name = $item.Trim()
+            if ($name -match '[*?\[]') {
+              $entries += [pscustomobject]@{
+                repository = $env:GITHUB_REPOSITORY
+                run_id = $env:EVIDENCE_RUN_ID
+                pattern = $name
+              }
+            } else {
+              $entries += [pscustomobject]@{
+                repository = $env:GITHUB_REPOSITORY
+                run_id = $env:EVIDENCE_RUN_ID
+                artifact = $name
+              }
             }
           }
           if (!$entries.Count) { throw '未提供证据 artifact 或 manifest' }
+          $defaultToken = $env:GH_TOKEN
           $index = 0
           foreach ($entry in $entries) {
             $repo = if ($entry.repository) { [string]$entry.repository } else { $env:GITHUB_REPOSITORY }
@@ -246,7 +256,7 @@ jobs:
             if ($repo -ne $env:GITHUB_REPOSITORY -and !$env:EVIDENCE_TOKEN) {
               throw "跨仓证据需要 EVIDENCE_TOKEN：$repo"
             }
-            $token = if ($repo -ne $env:GITHUB_REPOSITORY -and $env:EVIDENCE_TOKEN) { $env:EVIDENCE_TOKEN } else { $env:GH_TOKEN }
+            $token = if ($repo -ne $env:GITHUB_REPOSITORY -and $env:EVIDENCE_TOKEN) { $env:EVIDENCE_TOKEN } else { $defaultToken }
             $env:GH_TOKEN = $token
             $target = Join-Path 'acceptance-evidence' "artifact-$index"
             if ($pattern) {

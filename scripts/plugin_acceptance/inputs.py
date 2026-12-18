@@ -13,7 +13,11 @@ from urllib.parse import urlparse
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 
-from app.plugin.compliance.models import detect_host_commit, platform_tag
+from app.plugin.compliance.models import (
+    RUNTIME_RULES,
+    detect_host_commit,
+    platform_tag,
+)
 from app.plugin.runtime.core_version import CoreMetadataError, source_core_version
 from app.utils.common.tools import to_pep440
 from plugin_acceptance.wheel_manifest import (
@@ -26,7 +30,9 @@ REQUIRED_PASS_STAGES = ("static", "install")
 ALLOWED_RUNTIME_STATUS = frozenset(
     {"PASS", "NOT_RUN", "NOT_VERIFIED", "NOT_APPLICABLE", "SKIPPED_DEFERRED_PHASE"}
 )
-ALLOWED_COVERAGE_STATUS = frozenset({"PASS", "NOT_APPLICABLE"})
+ALLOWED_STATIC_COVERAGE = frozenset(
+    {"PASS", "NOT_APPLICABLE", "NOT_RUN", "SKIPPED_DEFERRED_PHASE"}
+)
 
 
 class InputError(ValueError):
@@ -410,8 +416,15 @@ def _load_evidence(
                 isinstance(rules, dict)
                 and bool(rules)
                 and all(
-                    isinstance(value, str) and value in ALLOWED_COVERAGE_STATUS
-                    for value in rules.values()
+                    isinstance(name, str)
+                    and isinstance(value, str)
+                    and value
+                    in (
+                        ALLOWED_RUNTIME_STATUS
+                        if name in RUNTIME_RULES
+                        else ALLOWED_STATIC_COVERAGE
+                    )
+                    for name, value in rules.items()
                 )
                 and "PASS" in rules.values()
             )
