@@ -114,12 +114,12 @@ export function startDesktopStartup(
   })
 }
 
-export async function stopDesktopStartup(shutdown = false) {
+export async function stopDesktopStartup(shutdown = false, allowUncleanExit = false) {
   // 下载释放依赖仍存活的后端，必须在启动和后端清场之前完成。
   await stopAppUpdateForShutdown(shutdown)
   await Promise.all([
     abortRuntimeUpdateForShutdown(),
-    getInitService().stopDesktopStartup(shutdown),
+    getInitService().stopDesktopStartup(shutdown, allowUncleanExit),
   ])
 }
 

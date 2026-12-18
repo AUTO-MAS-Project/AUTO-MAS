@@ -1,0 +1,2 @@
+class ObsReplaySaveOut(OutBase):
+    capture_path: str | None = None

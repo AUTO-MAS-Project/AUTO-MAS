@@ -6,22 +6,22 @@ import secrets
 import sys
 from contextlib import AsyncExitStack
 from dataclasses import asdict
-from datetime import date, datetime, time, timedelta
-from decimal import Decimal
-from enum import Enum
-from pathlib import PurePath
-from typing import TYPE_CHECKING, Any, get_args, get_origin
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import psutil
-from pydantic import BaseModel, SecretBytes, SecretStr
-from pydantic_core import to_jsonable_python
+
+from app.config.fields.exposure import is_secret_field
+from app.config.task_fields import _private_task_inputs
+from app.config.task_projection import _export_task_input, _has_projected_reference
+from app.models.notification import report_view
 
 from . import mirror
 from .errors import SessionUnavailable, SessionUnsupported
 from .games import GameReservations
 from .manager import SessionLease
+from .projection import RuntimePaths, runtime_paths, worker_fields
 from .protocol import VERSION, Frame, check_terminal, encode, receive
 from .provider import WorkerHandle
 from .types import WorkerLaunchSpec
@@ -53,39 +53,13 @@ def sanitize_proxy_address(raw: str | None) -> str | None:
     return normalized
 
 
-def _is_secret_type(annotation: object) -> bool:
-    if isinstance(annotation, type) and issubclass(
-        annotation, (SecretStr, SecretBytes)
-    ):
-        return True
-    return any(_is_secret_type(arg) for arg in get_args(annotation))
-
-
-def _is_secret_field(field_info: object) -> bool:
-    from app.config.fields import (
-        UiHintMarker,
-        UiVisibility,
-        is_encrypted_model_field,
-    )
-
-    if is_encrypted_model_field(field_info):
-        return True
-    if _is_secret_type(getattr(field_info, "annotation", None)):
-        return True
-    return any(
-        isinstance(meta, UiHintMarker)
-        and (meta.secret or meta.visibility == UiVisibility.MASKED)
-        for meta in getattr(field_info, "metadata", ())
-    )
-
-
 def sanitize_config_entry(entry: "ConfigEntry") -> Frame:
     """导出只读配置快照并剥离所有加密、密钥、掩码及通知凭据字段。"""
-    payload = entry.model_dump(mode="json", context={"audience": "persist"})
-    for group in ("notify", "Notify", "custom_webhooks", "Notify_CustomWebhooks"):
-        payload.pop(group, None)
+    payload = _export_task_input(
+        entry, audience="persist", extra_groups=report_view.SOURCE_GROUPS
+    )
     for field_name, field_info in type(entry).model_fields.items():
-        if _is_secret_field(field_info):
+        if is_secret_field(field_info):
             payload.pop(field_name, None)
     for group_name in getattr(entry, "_cfg_group_fields", ()):
         group_payload = payload.get(group_name)
@@ -93,7 +67,7 @@ def sanitize_config_entry(entry: "ConfigEntry") -> Frame:
             continue
         group_model = type(getattr(entry, group_name))
         for field_name, field_info in group_model.model_fields.items():
-            if _is_secret_field(field_info):
+            if is_secret_field(field_info):
                 group_payload.pop(field_name, None)
     return payload
 
@@ -101,13 +75,7 @@ def sanitize_config_entry(entry: "ConfigEntry") -> Frame:
 def sanitize_global_setting(setting: "GlobalConfig") -> Frame:
     """构建子执行器可用的只读全局设置快照，严格剥离全部凭据与通道密钥。"""
     payload = sanitize_config_entry(setting)
-    payload.pop("Notify_CustomWebhooks", None)
-    payload["Notify"] = {
-        "IfSendStatistic": bool(setting.Notify.IfSendStatistic),
-        "IfSendSixStar": bool(setting.Notify.IfSendSixStar),
-        "IfPushPlyer": bool(setting.Notify.IfPushPlyer),
-        "SendTaskResultTime": setting.Notify.SendTaskResultTime,
-    }
+    payload.update(report_view.global_view(setting))
     update = payload.get("Update")
     if isinstance(update, dict):
         update.pop("MirrorChyanCDK", None)
@@ -115,9 +83,7 @@ def sanitize_global_setting(setting: "GlobalConfig") -> Frame:
         update["ProxyAddress"] = (
             sanitize_proxy_address(setting.Update.ProxyAddress) or ""
         )
-    replay = payload.get("Replay")
-    if isinstance(replay, dict):
-        replay.pop("Password", None)
+    payload.pop("Replay", None)
     data = payload.get("Data")
     if isinstance(data, dict):
         data.pop("ShareAppearanceUploads", None)
@@ -229,110 +195,16 @@ def collect_service_plugins(entry: "ScriptEntry") -> tuple[str | None, list[Fram
     return root_record.info.plugin_name, serialized
 
 
-def _strip_notification_settings(payload: Frame) -> None:
-    # 仅保留专项同步判断是否生成报告所需的开关，不传渠道地址或密钥。
-    for group in ("notify", "Notify", "custom_webhooks"):
-        settings = payload.pop(group, None)
-        if group == "Notify" and isinstance(settings, dict):
-            payload[group] = {
-                key: settings[key]
-                for key in (
-                    "Enabled",
-                    "IfSendStatistic",
-                    "IfSendDropStatistics",
-                    "IfSendInventory",
-                    "PushLogMode",
-                )
-                if key in settings
-            }
-
-
-_UNPROJECTABLE = object()
-_NOTIFICATION_FLAGS = frozenset(
-    {
-        "Enabled",
-        "IfSendStatistic",
-        "IfSendDropStatistics",
-        "IfSendInventory",
-        "PushLogMode",
-    }
-)
-
-
-def _worker_value(value):
-    """Wire values without invoking plugin-owned Pydantic serialization hooks."""
-    from app.config import ConfigCollection, ConfigEntry
-
-    if value is None or type(value) in (bool, int, float, str):
-        return value
-    if isinstance(value, (UUID, PurePath, date, datetime, time, timedelta, Decimal)):
-        return to_jsonable_python(value)
-    if isinstance(value, Enum):
-        return _worker_value(value.value)
-    if isinstance(value, (ConfigEntry, ConfigCollection, SecretStr, SecretBytes)):
-        return _UNPROJECTABLE
-    if type(value) in (list, tuple, set, frozenset):
-        values = [_worker_value(item) for item in value]
-        return _UNPROJECTABLE if any(x is _UNPROJECTABLE for x in values) else values
-    if type(value) is dict:
-        out = {}
-        for key, item in value.items():
-            k, v = _worker_value(key), _worker_value(item)
-            if type(k) not in (str, int) or v is _UNPROJECTABLE:
-                return _UNPROJECTABLE
-            out[str(k)] = v
-        return out
-    if isinstance(value, BaseModel):
-        return _worker_fields(value)
-    return _UNPROJECTABLE
-
-
-def _has_opaque_type(annotation) -> bool:
-    return (
-        annotation is Any
-        or annotation is object
-        or (annotation in (dict, list, tuple, set, frozenset))
-        or (
-            get_origin(annotation) is not None
-            and any(_has_opaque_type(arg) for arg in get_args(annotation))
-        )
-    )
-
-
-def _worker_fields(model: BaseModel, *, only: frozenset[str] | None = None) -> Frame:
-    from app.config.fields import is_trigger_model_field, is_virtual_model_field
-
-    payload = {}
-    values = object.__getattribute__(model, "__dict__")
-    for name, field in type(model).model_fields.items():
-        if (
-            name not in values
-            or (only is not None and name not in only)
-            or field.exclude
-            or _has_opaque_type(field.annotation)
-            or _is_secret_field(field)
-            or is_virtual_model_field(field)
-            or is_trigger_model_field(field)
-        ):
-            continue
-        value = _worker_value(values[name])
-        if value is not _UNPROJECTABLE:
-            payload[name] = value
-    return payload
-
-
 def project_worker_script(entry: "ScriptEntry") -> Frame:
     """Only declared typed script groups cross bootstrap; accounts require a lease."""
     from app.config import ConfigGroup
 
     values = object.__getattribute__(entry, "__dict__")
+    excluded = _private_task_inputs(entry, masked=True)
     return {
-        name: _worker_fields(
-            values[name], only=_NOTIFICATION_FLAGS if name == "Notify" else None
-        )
+        name: worker_fields(values[name], excluded=excluded.get(name, ()))
         for name in type(entry)._cfg_group_fields
-        if name not in {"ui", "notify", "custom_webhooks", "Notify_CustomWebhooks"}
-        and isinstance(values.get(name), ConfigGroup)
+        if excluded.get(name) is not True and isinstance(values.get(name), ConfigGroup)
     }
 
 
@@ -341,6 +213,8 @@ class RemoteL3Runner:
         self.script = script
         self.entry = entry
         self._script_token = entry._lock_x
+        self._script_paths: RuntimePaths = frozenset()
+        self._user_paths: dict[str, RuntimePaths] = {}
         self.stop = asyncio.Event()
         self.games = GameReservations()
         self._cleanup = AsyncExitStack()
@@ -351,7 +225,9 @@ class RemoteL3Runner:
         self._game_leases: set[str] = set()
         self._failed_game_leases: set[str] = set()
 
-    async def _referenced_plans(self, entry: "ScriptEntry | UserEntry") -> Frame:
+    async def _referenced_plans(
+        self, entry: "ScriptEntry | UserEntry", snapshot: Frame
+    ) -> Frame:
         from app.core import Config
 
         snapshots = {}
@@ -359,7 +235,9 @@ class RemoteL3Runner:
             if ref.target != "PlanConfig":
                 continue
             key = getattr(getattr(entry, group), name)
-            if not isinstance(key, UUID):
+            if not isinstance(key, UUID) or not _has_projected_reference(
+                entry, snapshot, group, name, key
+            ):
                 continue
             if key in self._plans:
                 snapshots[str(key)] = self._plans[key]
@@ -369,9 +247,7 @@ class RemoteL3Runner:
                 raise SessionUnsupported("引用的计划已删除")
             ticket = await plan.lock_s()
             self._cleanup.push_async_callback(plan.unlock, ticket)
-            snapshots[str(key)] = self._plans[key] = plan.model_dump(
-                mode="json", context={"audience": "export"}
-            )
+            snapshots[str(key)] = self._plans[key] = _export_task_input(plan)
         return snapshots
 
     async def _release(self, uid: str) -> None:
@@ -380,6 +256,7 @@ class RemoteL3Runner:
             await self._release_user_game(uid)
         finally:
             await entry.unlock(ticket)
+            self._user_paths.pop(uid, None)
             del self._held[uid]
 
     async def _lock_user(self, uid: str) -> bool | str:
@@ -413,15 +290,16 @@ class RemoteL3Runner:
         from app.core import Notify
 
         entry, _ = self._held[uid]
+        payload = _export_task_input(entry)
         try:
-            plans = await self._referenced_plans(entry)
+            plans = await self._referenced_plans(entry, payload)
         except SessionUnsupported as error:
             return await self._failed_user_resource(uid, error)
-        payload = entry.model_dump(mode="json", context={"audience": "export"})
-        _strip_notification_settings(payload)
+        self._user_paths[uid] = runtime_paths(entry, payload)
         return {
             "plans": plans,
             "snapshot": payload,
+            "report_policy": report_view.task_policy(entry),
             "statistics": bool(Notify.user_statistic_targets(entry)),
         }
 
@@ -564,7 +442,9 @@ class RemoteL3Runner:
                 or Config.ScriptConfig.get(self.script.info.script_id) is not self.entry
             ):
                 raise SessionUnavailable("托管租约已失效")
-            await apply_patch(self.entry, data["patch"])
+            await apply_patch(
+                self.entry, data["patch"], self._script_paths, self._script_token
+            )
             return None
         if method == "patch_user":
             from .changes import apply_patch
@@ -578,7 +458,7 @@ class RemoteL3Runner:
                 or entry._lock_x != ticket.token
             ):
                 raise SessionUnavailable("账号租约已失效")
-            await apply_patch(entry, data["patch"])
+            await apply_patch(entry, data["patch"], self._user_paths[uid], ticket.token)
             return None
         if method == "release_user":
             uid = data["uid"]
@@ -596,15 +476,19 @@ class RemoteL3Runner:
             return (
                 [window.start.isoformat(), window.end.isoformat()] if window else None
             )
-        if method == "user_history":
+        if method in {"user_history", "record_history"}:
             from app.core import History
+            from app.core.history import HistorySaveError
             from app.models.schema import HistoryWrite
 
             uid = data["uid"]
             if uid not in self._held:
                 raise SessionUnavailable("账号租约已失效")
             user = self.script.users[uid]
-            for raw in data["records"]:
+            records = (
+                [data["record"]] if method == "record_history" else data["records"]
+            )
+            for raw in records:
                 record = HistoryWrite.model_validate(
                     {
                         **raw,
@@ -614,7 +498,31 @@ class RemoteL3Runner:
                         "attachments": [],
                     }
                 )
-                await History.record(record)
+                try:
+                    saved = await History.record(record)
+                except HistorySaveError as error:
+                    if method != "record_history":
+                        raise
+                    # 文件路径和系统异常文本只留在宿主。
+                    return {
+                        "save_error": {
+                            "record_id": str(error.record_id)
+                            if error.record_id
+                            else None,
+                            "record_saved": error.record_saved,
+                            "errors": [
+                                {
+                                    "stage": issue.stage,
+                                    "error_type": issue.error_type,
+                                    "recovered": issue.recovered,
+                                    "message": "宿主历史存储异常",
+                                }
+                                for issue in error.errors
+                            ],
+                        }
+                    }
+                if method == "record_history":
+                    return saved.model_dump(mode="json")
             return None
         if method == "local_notice":
             from app.core import Notify
@@ -835,11 +743,12 @@ class RemoteL3Runner:
             if hasattr(Config, "setting")
             else None
         )
+        config_snapshot = project_worker_script(self.entry)
         request: Frame = {
             "game": game,
-            "global_statistics": Config.setting.Notify.IfSendStatistic,
+            "global_statistics": report_view.global_statistics_enabled(Config.setting),
             "type": "run",
-            "plans": await self._referenced_plans(self.entry),
+            "plans": await self._referenced_plans(self.entry, config_snapshot),
             "module": module,
             "plugin_name": plugin_name,
             "service_plugins": service_plugins,
@@ -861,8 +770,10 @@ class RemoteL3Runner:
                     getattr(Config, "resource_path", spec.source_root / "res")
                 ),
             },
-            "config": project_worker_script(self.entry),
+            "config": config_snapshot,
+            "report_policy": report_view.task_policy(self.entry),
         }
+        self._script_paths = runtime_paths(self.entry, request["config"])
         process = await lease.spawn_worker(spec)
         if process.session != lease.session:
             process.stdin.close()

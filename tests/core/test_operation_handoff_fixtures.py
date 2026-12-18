@@ -63,6 +63,7 @@ _VALID_RECOVERY_RESULTS = {
     "not_needed",
     "restored_previous",
     "retained_new_sdk_restored_data",
+    "retained_current",
     "repair_required",
 }
 
@@ -250,10 +251,9 @@ def test_walkthrough_timelines_and_failure_recovery_boundaries() -> None:
         ]
         is True
     )
-    assert (
-        cases["fullUpgradeInstalledTakeover"]["expectedDecision"]["retryStage"]
-        == "backing_up"
-    )
+    takeover = cases["fullUpgradeInstalledTakeover"]["expectedDecision"]
+    assert takeover["retryStage"] == "preparing"
+    assert takeover["action"] == "resolve_and_verify_confirmation"
     inc = cases["installerIncompleteBlocksTakeover"]
     assert inc["observedAtRestart"]["installerActive"] is True
     assert inc["observedAtRestart"]["targetInstallComplete"] is False
@@ -277,6 +277,10 @@ def test_walkthrough_timelines_and_failure_recovery_boundaries() -> None:
         == "restored_previous"
     )
     assert rollback_case["expectedDecision"]["recordSkippedCommit"]
+    assert (
+        rollback_case["expectedDecision"]["action"]
+        == "restore_at_stop_then_recheck_yanks"
+    )
     assert (
         cases["uvExitOneArtifactReadFailed"]["record"]["failureEvidence"]["outcome"]
         == "query_incomplete"

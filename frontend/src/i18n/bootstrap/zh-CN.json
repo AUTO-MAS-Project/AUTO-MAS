@@ -8,7 +8,12 @@
       "swap_failed": "候选环境未能换入。",
       "startup_failed": "后端未能使用候选环境启动。"
     },
+    "source": "目标源码",
+    "restoreBackup": "还原备份（{time}）",
+    "reviewPlan": "查看最终方案",
+    "restoreConfirm": "将用此备份覆盖当前配置、数据和历史记录，然后重新检查启动环境。确认还原？",
     "recovery": {
+      "retained_current": "已保留当前环境，请修复后重试。",
       "restored_previous": "已恢复原环境和数据。",
       "retained_new_sdk_restored_data": "已保留新 SDK，并恢复原数据。",
       "repair_required": "自动恢复未完成，当前环境仍需要修复。"
@@ -16,7 +21,7 @@
     "uninstallPreview": "待卸载",
     "unsolvable": "插件依赖冲突",
     "query_incomplete": "插件预检未完成",
-    "uninstall_blocked": "所选卸载项仍被依赖",
+    "uninstall_blocked": "所选插件无法卸载",
     "failed": "插件环境变更失败",
     "stage": "失败阶段  {stage}",
     "problem": "原因",
@@ -33,9 +38,10 @@
     "retryInstall": "重试安装",
     "retryQuery": "重试预检",
     "retryFailed": "未能完成启动修复预检，请重试。",
-    "previewReady": "预检通过，尚未变更插件环境",
+    "previewReady": "请核对以下包变更和受影响的数据",
     "runtimeUnsupported": "当前 Runtime 版本暂不支持调整卸载项后重新预检",
-    "resolvedPackages": "计划安装的插件版本",
+    "dependencyChanges": "依赖变更（{count}）",
+    "resolvedPackages": "最终包变更",
     "exitRepair": "退出修复",
     "stages": {
       "draining_and_preparing": "排空任务并准备候选环境",
@@ -56,6 +62,11 @@
       "candidate_solve": "联合求解",
       "candidate_prepare": "准备候选环境",
       "candidate_verify": "校验候选环境"
+    },
+    "recovered": {
+      "hot": "热更失败，已回退并跳过该提交（{reason}）",
+      "plugins": "插件变更失败，已恢复旧环境（{reason}）",
+      "install": "上次安装未通过版本检查，已启动原有版本。"
     }
   },
   "common": {
@@ -111,6 +122,14 @@
     "updateAvailableHint": "检测到更新 {version} 请尽快更新",
     "confirmExit": "确认关闭",
     "queueStillRunningClose": "队列正在运行中，确认关闭AUTO-MAS吗？",
+    "upgradeConfirmation": "确认整包升级",
+    "upgradeChecking": "正在检查升级",
+    "upgradeCancelling": "正在取消升级",
+    "upgradePreflightFailed": "升级预检失败",
+    "upgradeBackgroundWork": "还有后台任务待收尾。确认后暂停接单，准备完成且后台任务收尾后自动安装 {version}。",
+    "upgradeTasks": "预览时有 {count} 项任务在途。确认后暂停接单，准备完成且任务收尾后自动安装 {version}。",
+    "upgradeStop": "停止任务并升级",
+    "upgradeWait": "等任务结束后升级",
     "downloadReady": "下载完成，点击安装",
     "downloadSwitching": "正在切换至 CNB 源",
     "downloadCancelling": "正在取消下载",
@@ -137,7 +156,7 @@
       "doctorEmpty": "没有检查到任何项目",
       "doctorFailed": "检查运行环境失败：{error}",
       "doctorRunning": "正在检查运行环境...",
-      "exportLogsHint": "仍然无法解决？可将 debug 文件夹打包为 ZIP，发到 QQ 群帮助排查。",
+      "exportLogsHint": "仍然无法解决？请用下方按钮导出脱敏日志，再发到 QQ 群帮助排查。",
       "internalErrorNotice": "这是程序内部的问题，重试也不会有帮助，请带上日志反馈给开发者",
       "joinGroup": "加群寻求帮助",
       "openLogFailed": "打开日志失败：{error}",

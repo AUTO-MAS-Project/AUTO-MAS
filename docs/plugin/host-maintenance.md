@@ -13,18 +13,28 @@
 | 启动接入 | `main.py` 调用 `Plugin.initialize()`，绑定 `TaskManager.plugin_expander = Plugin.resolve_script_expander`，并调用 `Plugin.http.bind_app(app)`、`bind_openapi(app)` |
 | 生命周期管理 | `app/core/plugin/manager.py::_PluginManager`（加载、启停、依赖树、配置根、HTTP/UI 挂载、`resolve_extra_frontend_pages`、能力变更广播）；`app/plugin/calls.py::CallGate`（在途调用准入与拆卸预检） |
 | 实际 SDK 版本 | `app/plugin/runtime/core_version.py`：源码宿主读取 Core `[project].version`，发行安装读取 METADATA；插件登记、合规与环境记录共用实际身份。`effective_core_version()` 是兼容入口，新代码应改用 `current_core_version()`，待 manager 与 uv 调用方迁移后移除。目标提交按其实际声明核对，见[插件环境变更](environment-changes.md)。合并修订分配与发行同步分别由 T20 #2520、T21 #2521 跟进。 |
-| 专项运行时注册 | `app/core/plugin/adapters.py::ScriptAdapterRuntime`（`register_initial_type` / `add_type` / `reload_type` / 停用与回滚） |
+| 专项运行时注册 | `app/core/plugin/extensions.py::ScriptAdapterRuntime`（`register_initial_type` / `add_type` / `reload_type` / 停用与回滚） |
 | 公共 CRUD 与 UI 投影 | `app/api/scripts/{management,users}.py`、`app/api/plan.py`、`app/api/_config_editors.py`（`config_detail_ui`、`config_update_data`、`config_editor_context`、`frontend_session`、`require_frontend_activation`） |
 | 插件中心与选项 | `app/api/plugin.py`：`/api/plugin_registry/get`（兼容别名 `/api/plugin/registry/get`）、`/api/plugin_catalog/*`、`/api/plugin_config/*`、`/api/plugin/options/{games,devices,plans}` |
 | 网关与静态资源 | `app/api/plugin.py::{dispatch_plugin_http,dispatch_plugin_ui}`、`app/plugin/frontend.py::MountedFrontend`（仅接受 `web` 端 `panelApi === 2` 的 `.js`/`.css` 与 `qt-quick` 端 `.qml`） |
 | 实时 OpenAPI 扩展 | `app/plugin/openapi.py::{bind_openapi,extend_script_contracts,extend_game_contracts}` |
 | 大型数据升级 | `app/core/config/upgrade.py::upgrade_data`（历史版本段、配置格式转换、专项与游戏插件接手、备份和迁移通知）；`AppConfig.check_data()` 只负责调用 |
 
-### OpenAPI 与 MCP 边界
+### OpenAPI 边界
 
 - 宿主静态生成的 `frontend/src/api/` 仅服务主仓受跟踪契约；改动宿主公共 schema 后按 `bind_openapi` 隔离生成（或确认无插件污染后再更新），严禁手改生成文件。
 - 插件 `@plugin_route` 网关 `include_in_schema=False`；`BasePlugin.api_router` 仅影响运行期实时 OpenAPI，不进主仓生成客户端。
-- `/mcp` 由 `app/core/mcp.py::{MCP_INCLUDED_OPERATIONS,_tool_schema_app,_build_mcp}` 白名单筛选暴露，不会把所有动态路由自动暴露成 MCP 工具。
+
+### 自动任务配置：运行树之外的数据
+
+L2 选择执行器时交接 L3/L4 运行树，负责运行状态、日志与结果展示。托管及账号配置是另一条链路：主桌面在原 X 锁内使用真实配置，分身按托管与账号租约读取投影。事实源、对象身份和锁仍归宿主；执行器不增加配置授权。
+
+- **任务输入**供任务读取，不回写。宿主管理的基本信息、设备选择与调度设置由拥有者声明。临时补齐设备及它引发的本地信号联动只改分身当前内存，不回传、不落盘。
+- **任务结果**在两个自动任务入口使用同一配置模型。普通有类型的持久字段不需要再登记；旧别名、引用、响应式字段及不可完整替换的嵌套文档不能作为结果。运行构造、准备、执行和收尾都沿该边界；候选检查只读取。设置页、原生配置编辑和升级仍走原入口。
+- **专用编辑输入**可按需读取，保存须经拥有者的编辑或准备流程。**宿主私有值**不下发；通知地址、Webhooks 与密钥归宿主通知域。已有账号执行输入按原租约语义读取，嵌套配置集合按真实声明仅供读取，只有公开任务输入引用的计划才随租约下发。本标准不把同进程插件当作沙箱。
+- 分身仅发送已发布根事务的字段差量，含本次热校验衍生的实际结果改动。宿主复核原对象、原锁，用真实模型提交并回执；类型有损、字段未完整下发或宿主值被更改时明确失败。不回传快照。回执确认内存提交，文件仍由配置层合并保存。
+
+这些声明目前仅供宿主内部使用，不改变公开 SDK。未声明用途的旧 JSON 字符串先保持存量行为：已有周期记录须继续写入，旧专用编辑文档不得绕过准备流程。这段兼容只处理旧编码列，不决定普通字段；等配套插件分别声明结果、专用编辑或宿主私有后移除，不再按插件名、分组名或业务字段加特例。
 
 ## 2. 宿主前端关键触点
 

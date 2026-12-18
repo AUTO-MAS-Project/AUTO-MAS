@@ -374,3 +374,96 @@ def test_direct_notify_supports_user_channels_and_subscription_policy(kind):
             assert notify.recruitment_targets(user) == []
 
     _run(run())
+
+
+def test_localized_task_report_preserves_script_text_and_target(isolated_app_paths):
+    from app.core.notify.notification_text import LOCALE_TEXT
+    from app.models.notification.report import TaskResultReport
+
+    report = TaskResultReport.from_message(
+        {
+            "title": "自动代理任务报告",
+            "script_name": "报告组",
+            "start_time": "10:00",
+            "end_time": "10:05",
+            "completed_count": 2,
+            "uncompleted_count": 1,
+            "result": "脚本原文: {title}",
+        }
+    )
+    config = _Config({"SendTaskResultTime": "任何时刻"}, [("hook-1", _Webhook())])
+    for locale, text in LOCALE_TEXT.items():
+        (isolated_app_paths.config_path / "frontend_config.json").write_text(
+            f'{{"language":"{locale}"}}', encoding="utf-8"
+        )
+        notify = _Notify()
+        with _service(config, notifier=notify) as notifications:
+            result = _run(
+                notifications.push_proxy_result(
+                    title="12-17 | 报告组的自动代理任务报告",
+                    report=report,
+                )
+            )
+        assert result.succeeded == ("全局 Webhook 值班群",)
+        sent = notify.kwargs[0]
+        assert sent["title"] == "12-17 | " + text.report_title.format(script="报告组")
+        assert sent["content"].startswith(
+            text.report_body.format(
+                start="10:00",
+                end="10:05",
+                completed=2,
+                incomplete=1,
+                result="脚本原文: {title}",
+            )
+        )
+
+
+def test_localized_failure_notice_preserves_names(isolated_app_paths, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.core import Notify
+    from app.models.notification.channel import DispatchResult
+
+    (isolated_app_paths.config_path / "frontend_config.json").write_text(
+        '{"language":"ja-JP"}', encoding="utf-8"
+    )
+    notice = AsyncMock()
+    monkeypatch.setattr(Notify, "push_system_notice", notice)
+    result = DispatchResult(
+        attempted=3,
+        succeeded=("全局邮件",),
+        failed=("用户 Webhook 全局报告", "用户 Webhook 全局报告"),
+    )
+    _run(Notify.tasks.publish_notification_failure(result, system_notice=True))
+    notice.assert_awaited_once_with(
+        level="warning",
+        title="一部の通知の送信に失敗しました",
+        lines=["送信に失敗した通知先：アカウント Webhook 全局报告"],
+    )
+
+
+def test_localized_statistics_keep_custom_title_and_script_details():
+    from app.core.notify.localization import report_titles
+    from app.core.notify.notification_text import LOCALE_TEXT
+    from app.core.notify.task_content import build_script_statistics_payload
+    from app.models.notification.report import TaskResultReport
+
+    title = "12-17 | 自定义的自动代理任务报告"
+    report = TaskResultReport("10:00", "10:05", 0, 1, "错误", summary_title="外部报告")
+    text = LOCALE_TEXT["ja-JP"]
+    assert report_titles(title, report, text) == (title, "外部报告")
+    payload = build_script_statistics_payload(
+        title=title,
+        message={
+            "start_time": "10:00",
+            "end_time": "10:05",
+            "user_result": "错误 {title}",
+        },
+        result_label=text.stats_result,
+        text=text,
+    )
+    assert payload.title == title
+    assert (
+        payload.text
+        == "開始時刻: 10:00\n終了時刻: 10:05\n汎用スクリプトの実行結果: 错误 {title}\n\n"
+    )

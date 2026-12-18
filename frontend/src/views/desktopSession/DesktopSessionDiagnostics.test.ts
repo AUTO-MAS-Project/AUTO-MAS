@@ -1,12 +1,13 @@
 // @vitest-environment vue-client
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick, shallowRef } from 'vue'
+import { message } from 'ant-design-vue'
 import { fire, testView } from '../../../tests/vueRenderer'
 import type { DesktopSessionSnapshot } from '../../../electron/services/desktopSessionProtocol'
 import DesktopSessionDiagnostics from './DesktopSessionDiagnostics.vue'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
-vi.mock('ant-design-vue', () => ({ message: { error: vi.fn() } }))
+vi.mock('ant-design-vue', () => ({ message: { error: vi.fn(), success: vi.fn() } }))
 vi.mock('@/components/ui', async () => {
   const { defineComponent, h } = await import('vue')
   return {
@@ -32,14 +33,17 @@ const prefix = 'bootstrap.desktopSession.'
 const label = (key: string) => prefix + key
 const repair = vi.fn(async () => undefined)
 const undo = vi.fn(async () => undefined)
-const exportLogs = vi.fn(async () => true)
+const exportLogs = vi.fn<Window['electronAPI']['exportLogs']>()
+const showItemInFolder = vi.fn()
 
 function mountDiagnostics(current = snapshot) {
   vi.stubGlobal('window', {
     electronAPI: {
       desktopSessionRepair: repair,
       desktopSessionUndoRepair: undo,
-      desktopSessionExportLogs: exportLogs,
+      exportLogs,
+      showItemInFolder,
+      getLogger: () => ({ info() {}, error() {} }),
     },
   })
   const data = shallowRef(current)
@@ -74,6 +78,7 @@ function mountDiagnostics(current = snapshot) {
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.clearAllMocks()
+  exportLogs.mockReset()
 })
 
 it('每次打开修复确认框都默认不保留，只有本次勾选才发送 true', async () => {
@@ -184,8 +189,13 @@ it('等待重启时不显示再次修复，重启复查失败显示具体项与�
     expect(view.find('alert')?.props.message).toBe(label('pendingReboot.failedTitle'))
     expect(view.find('alert')?.props.description).toBe(label('pendingReboot.failedHelp'))
     expect(view.find('text', label('diagnostics.rdp_listener'))).toBeDefined()
-    await fire(view.find('button', label('exportLogs'))!, 'onClick')
-    expect(exportLogs).toHaveBeenCalledOnce()
+    exportLogs.mockResolvedValueOnce({ success: true, zipPath: 'logs.zip' })
+    await fire(view.find('button', 'bootstrap.logs.package')!, 'onClick')
+    await vi.waitFor(() => expect(showItemInFolder).toHaveBeenCalledWith('logs.zip'))
+    expect(exportLogs).toHaveBeenCalledExactlyOnceWith({
+      title: 'bootstrap.logs.package',
+      zipFilterName: 'bootstrap.misc.zipArchive',
+    })
 
     await fire(view.find('button', label('pendingReboot.undo'))!, 'onClick')
     expect(undo).not.toHaveBeenCalled()
@@ -198,6 +208,34 @@ it('等待重启时不显示再次修复，重启复查失败显示具体项与�
     await nextTick()
     expect(view.find('button', label('pendingReboot.undo'))).toBeUndefined()
     expect(view.find('alert')?.props.message).not.toBe(label('pendingReboot.failedTitle'))
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('诊断页的日志导出沿用设置的等待状态，重复点击不会重复打开，取消后可以重试', async () => {
+  let cancel!: () => void
+  exportLogs.mockImplementationOnce(
+    () => new Promise(resolve => (cancel = () => resolve({ success: false, error: '用户取消' })))
+  )
+  const view = mountDiagnostics({ ...snapshot, code: 'environment_undo_failed' })
+  const button = () => view.find('button', 'bootstrap.logs.package')!
+  try {
+    await fire(button(), 'onClick')
+    expect(button().props.loading).toBe(true)
+    await fire(button(), 'onClick')
+    expect(exportLogs).toHaveBeenCalledOnce()
+    cancel()
+    await vi.waitFor(() => expect(button().props.loading).toBe(false))
+    expect(message.error).not.toHaveBeenCalled()
+    expect(message.success).not.toHaveBeenCalled()
+    expect(showItemInFolder).not.toHaveBeenCalled()
+
+    exportLogs.mockResolvedValueOnce({ success: false, errorCode: 'no-files' })
+    await fire(button(), 'onClick')
+    await vi.waitFor(() =>
+      expect(message.error).toHaveBeenCalledWith('bootstrap.logs.toast.noFiles')
+    )
   } finally {
     view.app.unmount()
   }

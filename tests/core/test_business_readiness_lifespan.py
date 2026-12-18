@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import zipfile
 from contextlib import closing
 from pathlib import Path
 
@@ -116,7 +117,7 @@ def test_injected_failure_settles_in_its_stage(
     assert len(failure["message"]) <= BUSINESS_FAILURE_MESSAGE_MAX + 1
 
 
-def test_batch_rollback_restores_backup_before_config_is_read(tmp_path):
+def test_batch_rollback_boot_uses_runtime_restored_data(tmp_path):
     """普通批次验证启动缺必需插件失败后回退：读配置前已换回同批备份，旧环境照常就绪。
 
     候选盘面的配置引用了候选环境里没有的专项，验证启动按插件加载失败。
@@ -164,12 +165,15 @@ def test_batch_rollback_restores_backup_before_config_is_read(tmp_path):
         db.execute("UPDATE version SET v = 'v9.9'")
     (root / "history/note.txt").write_text("partial", encoding="utf-8")
 
-    # 3. 回退启动：Runtime 换回旧插件环境，带同一操作编号与恢复清单重启后端。
+    # 模拟 Runtime 成套换回数据后的盘面，只验证真实后端不再二次还原。
+    # 归档和换入本身由 Runtime 的 TestLostResultAndResume 覆盖。
+    with zipfile.ZipFile(root / backup["archivePath"]) as archive:
+        for name in ("config/scripts.yaml", "data/data.db", "history/note.txt"):
+            (root / name).write_bytes(archive.read(name))
     record.update(stage="rolling_back")
     active.write_text(json.dumps(record), encoding="utf-8")
-    rollback = start_main(
-        root, "rollback", env=env | {"AUTO_MAS_RESTORE_MANIFEST": str(active)}
-    )
+    (root / backup["archivePath"]).unlink()
+    rollback = start_main(root, "rollback", env=env)
     # 第一次导入 Config 之前三目录已换回同批备份，换回的配置不再引用 MAA。
     assert rollback["seen"] == {
         "config/scripts.yaml": baseline,

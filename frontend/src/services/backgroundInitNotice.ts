@@ -1,5 +1,5 @@
 // 后端后台初始化结果提示
-// 后端 lifespan 先让核心 API 就绪，再在后台挂 MCP、清理历史、起主定时器等；任一步失败
+// 后端 lifespan 先让核心 API 就绪，再在后台清理历史、起主定时器等；任一步失败
 // 只体现在 /api/core/health 的 backgroundStatus / backgroundError / backgroundWarnings 里。
 // 主连接建立（含重连）
 // 后查一次：初始化还没跑完就按固定间隔等到终态，超过上限不再等，不做常驻轮询。

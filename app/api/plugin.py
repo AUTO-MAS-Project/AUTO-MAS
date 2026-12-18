@@ -52,6 +52,7 @@ from app.api._config_editors import (
     require_frontend_activation,
 )
 from app.api._local_change import require_local_change_client
+from app.api.tool_config import router as tool_config_router
 from app.config import (
     CollectionOrderItem,
     ConfigEntry,
@@ -197,7 +198,7 @@ class PluginRegistryDocument(ConfigPayload[PluginRecord]):
     iconPng: str | None = Field(default=None, description="已安装插件的 PNG 头像")
     providedScript: PluginProvidedScriptType | None = None
     frontend: PluginFrontendInfo | None = None
-    disableImpact: list[Literal["scripts", "games", "plans"]] = Field(
+    disableImpact: list[Literal["scripts", "games", "plans", "tools"]] = Field(
         default_factory=list,
         description="停用本插件及其级联下游时会删除的配置领域",
     )
@@ -1030,6 +1031,7 @@ router = APIRouter(dependencies=[Depends(_locale_scope)])
 router.include_router(_registry)
 router.include_router(_catalog)
 router.include_router(_config)
+router.include_router(tool_config_router)
 router.include_router(_runtime)
 router.include_router(_installation)
 router.include_router(_gateway)

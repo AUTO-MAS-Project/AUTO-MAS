@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import nullcontext
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest_asyncio
 
@@ -57,7 +57,7 @@ class Builtin(TaskExecuteBase):
 
 
 @pytest_asyncio.fixture
-async def scheduler():
+async def scheduler(monkeypatch):
     scripts = ConfigCollection[ScriptConfigType].build([GeneralConfig])
     queues = ConfigCollection[QueueConfig].build([QueueConfig])
     await scripts.activate()
@@ -75,24 +75,30 @@ async def scheduler():
     notify = MagicMock()
     notify.task_notification_batch.side_effect = lambda **kwargs: nullcontext()
     background = BackgroundTaskRegistry()
+    import app.core as core_module
+    from app.core import task_manager as task_manager_module
     from app.core.power import _PowerManager
+    from app.core.timer import MainTimer
+    from app.core.ws import Publisher
+    from app.task import prefetch as prefetch_module
+    from app.task import script_expander as script_expander_module
 
     power = _PowerManager()
-    with (
-        patch("app.core.task_manager.TaskManager", manager),
-        patch("app.core.Power", power),
-        patch("app.core.BackgroundTaskManager", background),
-        patch("app.task.prefetch.BackgroundTaskManager", background),
-        patch("app.task.history_core.BackgroundTaskManager", background),
-        patch.object(Config, "ScriptConfig", scripts),
-        patch.object(Config, "QueueConfig", queues),
-        patch.dict(config_manager._collections, {"ScriptConfig": scripts}),
-        patch("app.task.script_expander.Notify", notify),
-        patch("app.core.ws.Publisher.send", AsyncMock(return_value=True)),
-        patch("app.core.desktop_guard.ensure_desktop_available", AsyncMock()),
-        patch("app.core.timer.MainTimer.schedule_community_for_task"),
-    ):
+    # 使用 monkeypatch 与用例体内的 monkeypatch.setattr 共享 LIFO 撤销栈，
+    # 避免 patch 与 monkeypatch 拆卸顺序交错把 Publisher.send 等全局属性永久留在 Mock 上。
+    monkeypatch.setattr(task_manager_module, "TaskManager", manager)
+    monkeypatch.setattr(core_module, "Power", power)
+    monkeypatch.setattr(core_module, "BackgroundTaskManager", background)
+    monkeypatch.setattr(prefetch_module, "BackgroundTaskManager", background)
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "QueueConfig", queues)
+    monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
+    monkeypatch.setattr(script_expander_module, "Notify", notify)
+    monkeypatch.setattr(Publisher, "send", AsyncMock(return_value=True))
+    monkeypatch.setattr(MainTimer, "schedule_community_for_task", MagicMock())
+    try:
         yield manager, scripts, queues, sid
+    finally:
         for run in list(manager._running.values()):
             await asyncio.wait_for(run.stop(), 3)
         await power.cancel_power_task()

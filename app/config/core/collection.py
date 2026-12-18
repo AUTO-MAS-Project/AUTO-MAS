@@ -27,6 +27,7 @@ from pydantic_core.core_schema import SerializerFunctionWrapHandler
 
 from ..errors import ConfigAggregateError, ConfigError, DeletedNodeError
 from ..signals import CollectionAddArguments, CollectionChangeEvent
+from ..task_fields import _under_task_writes
 from .manager import TransactionContext, config_manager
 from .node import ConfigNode, ExportContext, NodeState, _ActivationState
 from .staging import StagedOp, StageKind
@@ -190,6 +191,8 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
             op.kind == StageKind.COLLECTION_ADD
             and self.activation_state == NodeState.INITIALIZING
         )
+        if not use_init and _under_task_writes(self):
+            raise ValueError("自动任务不能修改配置集合")
         async with config_manager.transaction():
             self._build_workspace()
             changed = True

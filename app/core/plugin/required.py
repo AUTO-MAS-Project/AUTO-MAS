@@ -18,7 +18,7 @@
 
 #   Contact: DLmaster_361@163.com
 
-"""业务就绪前必须可用的插件：core 与存量配置引用的专项、游戏适配插件（含版本下限）。
+"""业务就绪前必须可用的插件：core 与存量配置引用的专项、游戏和工具插件（含版本下限）。
 
 缺任何一个都按「插件加载」阶段结算启动失败，并给出有上限的缺包清单；受管启动只校验，
 补包交给 Runtime 的插件批次，不在业务进程内安装。在线批次新装、尚未写进配置的插件
@@ -67,7 +67,7 @@ def managed_plugin_environment() -> bool:
 
 
 def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
-    """汇总必需插件：core、存量托管与计划引用的专项、已配置游戏的适配插件。
+    """汇总必需插件：core、存量托管与计划引用的专项、已配置游戏和工具的插件。
 
     同一插件多处要求时分别列出，缺包清单按插件 ID 去重。
     """
@@ -75,10 +75,22 @@ def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
         _minimum_version,
         adapter_plugin_types,
         configured_game_plugins,
+        configured_tool_plugins,
         required_adapter_plugins,
     )
 
     required = [RequiredPlugin(CORE_PLUGIN_NAME, None, None)]
+
+    def add(name: str, package: str | None) -> None:
+        minimum = _minimum_version(name)
+        required.append(
+            RequiredPlugin(
+                name,
+                package,
+                SpecifierSet(f">={minimum}") if minimum is not None else None,
+            )
+        )
+
     try:
         referenced = required_adapter_plugins(config_path)
     except Exception:
@@ -89,29 +101,20 @@ def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
         if not adapter_plugin_types(name):
             # HSR 引擎按托管里填的路径推断，不接手托管类型，缺了也不妨碍配置激活。
             continue
-        minimum = _minimum_version(name)
-        required.append(
-            RequiredPlugin(
-                name,
-                package,
-                SpecifierSet(f">={minimum}") if minimum is not None else None,
-            )
-        )
-    try:
-        games = configured_game_plugins(config_path)
-    except Exception:
-        logger.opt(exception=True).debug("读取已配置游戏的适配插件失败，跳过核对")
-        games = {}
-    for name, package in games.items():
-        # 游戏类型由适配插件登记，缺了游戏集合无法激活，与专项同按存量配置要求。
-        minimum = _minimum_version(name)
-        required.append(
-            RequiredPlugin(
-                name,
-                package,
-                SpecifierSet(f">={minimum}") if minimum is not None else None,
-            )
-        )
+        add(name, package)
+
+    # 游戏和工具的配置类型都由插件登记。分别读取，损坏的配置交给对应集合激活时报错。
+    for label, collect in (
+        ("游戏", configured_game_plugins),
+        ("工具", configured_tool_plugins),
+    ):
+        try:
+            owners = collect(config_path)
+        except Exception:
+            logger.opt(exception=True).debug(f"读取已配置{label}的插件失败，跳过核对")
+            continue
+        for name, package in owners.items():
+            add(name, package)
     return required
 
 

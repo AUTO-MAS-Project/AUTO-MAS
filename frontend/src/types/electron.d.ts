@@ -168,6 +168,9 @@ export interface RuntimeDoctorCheck {
  * 绝不解析 `error` 里的中文文案。
  */
 export interface RuntimeFailureFields {
+  recoveryKind?: 'hot' | 'plugins'
+  installCheckFailed?: boolean
+  recoveryMessage?: string
   runtimeFailure?: {
     conflictReport?: import('../../electron/services/runtime/pluginConflictReport').PluginConflictReport
   }
@@ -222,12 +225,6 @@ export interface RuntimeLaunchModeState {
   source: RuntimeLaunchModeSource
 }
 
-/** 真实显示器回来了但有任务在跑时，后端发来的询问数据（与 WSDisplayDetachPromptData 一致） */
-export interface VirtualDisplayPromptPayload {
-  returned: string[]
-  monitor?: { left: number; top: number; right: number; bottom: number } | null
-}
-
 export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHostAPI {
   appUpdateCheck(
     input: import('../../electron/services/appUpdateTypes').AppUpdateSettings
@@ -246,13 +243,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     uninstalls?: readonly string[]
   ): Promise<import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview>
   pluginPreviewCancel(): Promise<void>
-  pluginStartupPreview(
-    operationId?: string,
-    uninstalls?: readonly string[]
-  ): Promise<
-    import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview | undefined
-  >
-  pluginStartupPreviewCancel(): Promise<void>
+  appUpdateConfirm(operationId: string, policy: 'wait' | 'stop'): Promise<void>
   appUpdateStart(
     version: string,
     input: import('../../electron/services/appUpdateTypes').AppUpdateSettings,
@@ -422,19 +413,6 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   onLogSelectFile?: (callback: (file: 'app' | 'frontend') => void) => void
   removeLogSelectFileListener?: () => void
 
-  // 虚拟显示器询问弹窗：主窗口把后端消息转给主进程另开窗口放到真实屏右下角
-  showVirtualDisplayPrompt?: (
-    payload: VirtualDisplayPromptPayload
-  ) => Promise<{ success: boolean; error?: string }>
-  observeVirtualDisplayPrompt?: () => void
-  detachVirtualDisplayFromPrompt: () => Promise<import('@/api').VirtualDisplayDetachOut | null>
-  closeVirtualDisplayPrompt?: () => Promise<void>
-  /** 弹窗页面挂载后自己来取当前那一份数据；没有待处理的提示时为 null */
-  getVirtualDisplayPrompt?: () => Promise<VirtualDisplayPromptPayload | null>
-  onVirtualDisplayPromptData?: (
-    callback: (payload: VirtualDisplayPromptPayload) => void
-  ) => () => void
-
   // 获取模块化日志器（使用主进程配置）
   getLogger: (moduleName: string) => {
     debug: (...args: unknown[]) => Promise<void>
@@ -534,7 +512,6 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     allowPreservePendingReboot?: boolean
   ) => Promise<string | undefined>
   desktopSessionUndoRepair?: (recordId: string) => Promise<string | undefined>
-  desktopSessionExportLogs?: () => Promise<boolean>
   desktopSessionPending?: () => Promise<DesktopSessionPendingRequest | null>
   desktopSessionStart?: (request: DesktopSessionStartRequest) => Promise<DesktopSessionStartResult>
   desktopSessionSetControlMode?: (

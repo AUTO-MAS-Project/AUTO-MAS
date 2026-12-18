@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { WarningOutlined } from '@ant-design/icons-vue'
 import { AppModal } from '@/components/ui'
+import { useLogExport } from '@/composables/useLogExport'
 import type {
   DesktopSessionPendingReboot,
   DesktopSessionRepair,
@@ -25,6 +26,7 @@ const emit = defineEmits<{
 const repairing = defineModel<boolean>('repairing', { required: true })
 const confirming = defineModel<boolean>('confirming', { required: true })
 const { t, te } = useI18n()
+const { exportingLogs, packageLogs } = useLogExport()
 const api = window.electronAPI
 const repairConfirmation = shallowRef<DesktopSessionRepair[]>([])
 const undoConfirmation = shallowRef<DesktopSessionPendingReboot | null>(null)
@@ -115,14 +117,6 @@ async function changeEnvironment() {
   if (undo) emit('undo-finished', code)
   else emit('repair-finished', code)
 }
-
-async function exportLogs() {
-  try {
-    await api?.desktopSessionExportLogs?.()
-  } catch {
-    message.error(t('bootstrap.desktopSession.exportLogsFailed'))
-  }
-}
 </script>
 
 <template>
@@ -196,9 +190,10 @@ async function exportLogs() {
         snapshot?.code === 'environment_repair_failed' ||
         snapshot?.code === 'environment_undo_failed'
       "
-      @click="exportLogs"
+      :loading="exportingLogs"
+      @click="packageLogs"
     >
-      {{ t('bootstrap.desktopSession.exportLogs') }}
+      {{ t('bootstrap.logs.package') }}
     </a-button>
     <template v-if="!checking">
       <a-flex v-for="group in diagnosticGroups" :key="group.title" vertical gap="small">

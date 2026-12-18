@@ -9,6 +9,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict, replace
 from itertools import count
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 if TYPE_CHECKING:
     from app.models.config import ScriptEntry, UserEntry
@@ -21,7 +22,12 @@ if TYPE_CHECKING:
         UserNotificationConfig,
     )
     from app.models.notification.report import TaskResultReport
-    from app.models.schema import DownloadRequest, DownloadSnapshot, HistoryWrite
+    from app.models.schema import (
+        DownloadRequest,
+        DownloadSnapshot,
+        HistoryRecord,
+        HistoryWrite,
+    )
     from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
 
 from .errors import SessionUnavailable, SessionUnsupported
@@ -391,6 +397,7 @@ class Accounts:
     @asynccontextmanager
     async def game(self, user: TaskUserItem) -> AsyncIterator[None]:
         from app.config import config_manager
+        from app.config.task_fields import _temporary_binding
 
         from .games import mount_client
 
@@ -410,10 +417,12 @@ class Accounts:
             ):
                 # 逐号拿票前设备不一定已挂载，快照激活时引用可能回落为未绑定。
                 # 只用本次已授权的目标补齐分身内存配置，不回写宿主或提前占用设备。
-                async with config_manager.transaction():
-                    entry.game.game_id = game["uid"]
-                    entry.game.device_id = game["device_id"]
-                    await entry.commit()
+                with _temporary_binding(entry):
+                    async with config_manager.transaction():
+                        entry.game.game_id = game["uid"]
+                        entry.game.device_id = game["device_id"]
+                        entry.game.unavailable_reason = ""
+                        await entry.commit()
             yield
         finally:
             await self.bridge.call("release_user_game", uid=uid)
@@ -433,13 +442,16 @@ class Accounts:
         mounted = False
         try:
             from app.config.core.collection import CollectionOrderItem
+            from app.models.notification.report_view import mount_task_policy
 
             await mount_plans(result["plans"], self.plan_type)
             if result["statistics"]:
                 self.bridge.statistics.add(user.info.user_id)
             entry = self.user_type.build(
                 uid=user.info.user_id,
-                payload=result["snapshot"],
+                payload=mount_task_policy(
+                    result["snapshot"], result.get("report_policy")
+                ),
                 parent=users,
             )
             await entry.activate()
@@ -452,7 +464,7 @@ class Accounts:
                 mounted = True
             from .changes import RuntimeChanges
 
-            changes = RuntimeChanges(entry, uid, self.bridge)
+            changes = RuntimeChanges(entry, uid, self.bridge, result["snapshot"])
             self._mounted_users[uid] = entry
             yield entry
             if changes.failure:
@@ -513,6 +525,29 @@ class Maintenance:
 class HistorySession:
     def __init__(self, bridge: Bridge):
         self.bridge = bridge
+
+    async def record(self, record: HistoryWrite) -> HistoryRecord:
+        """仅传输本次账号的历史数据，禁止跨桌面归档本地路径。"""
+        from app.core.history import HistorySaveError
+        from app.models.schema import HistoryRecord, HistoryStorageIssue
+
+        from .services import history_user_uid
+
+        uid = history_user_uid.get()
+        if uid is None:
+            raise SessionUnavailable("当前执行范围没有账号租约")
+        result = await self.bridge.call(
+            "record_history",
+            uid=uid,
+            record=record.model_dump(mode="json", exclude={"attachments"}),
+        )
+        if error := result.get("save_error"):
+            raise HistorySaveError(
+                record_id=UUID(error["record_id"]) if error["record_id"] else None,
+                record_saved=error["record_saved"],
+                errors=[HistoryStorageIssue.model_validate(e) for e in error["errors"]],
+            )
+        return HistoryRecord.model_validate(result)
 
     def begin_user_history_capture(
         self, script: TaskScriptItem, user: TaskUserItem, *, failed: bool

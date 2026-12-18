@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { BrowserWindow } from 'electron'
+import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import { beforeEach, expect, it, vi } from 'vite-plus/test'
 import type { DesktopSessionControlMode } from '../services/desktopSessionProtocol'
 import { registerDesktopSession } from './desktopSessionHandlers'
@@ -153,6 +153,27 @@ function openPreview(preferences = { minimizeToTray: false }, refresh = vi.fn(()
   invoke(main, 'open', { queueIds: [], resolution: 'primary' })
   return { bridge, main, window: preview! }
 }
+
+it('只允许已登记分身预览的当前顶层诊断页作为日志保存对话框的父窗口', () => {
+  const bridge = registerDesktopSession(
+    () => null,
+    '',
+    () => 'en-US'
+  )
+  bridge.showPreview()
+  const current = preview!
+  const eventFor = (win: TestWindow, frame = win.webContents.mainFrame) =>
+    ({ sender: win.webContents, senderFrame: frame }) as unknown as IpcMainInvokeEvent
+  const frame = current.webContents.mainFrame
+
+  expect(bridge.getPreviewOwner(eventFor(current))).toBe(current)
+  expect(bridge.getPreviewOwner(eventFor(new TestWindow()))).toBeNull()
+  expect(bridge.getPreviewOwner(eventFor(current, { url: frame.url }))).toBeNull()
+  frame.url = pathToFileURL(resolve('test-app/dist/index.html')).href + '#/settings'
+  expect(bridge.getPreviewOwner(eventFor(current))).toBeNull()
+  current.destroy()
+  expect(bridge.getPreviewOwner(eventFor(current))).toBeNull()
+})
 
 it.runIf(process.platform === 'win32' && process.arch === 'x64').each([false, true])(
   '未连接的预览直接关闭 (crashed=%s)',
