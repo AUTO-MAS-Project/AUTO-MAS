@@ -6,12 +6,17 @@ import type { AppUpdateCheck, AppUpdateSettings, UpgradePolicy } from '../servic
 import { FullUpgrade } from '../services/fullUpgrade'
 import { hasStartupOperation } from '../services/startupOperation'
 import type { DesktopUpdateTarget } from '../services/instanceConfig'
+import { PluginBatchService } from '../services/pluginBatchService'
 import { PluginPreviewService } from '../services/pluginPreviewService'
 import { createCommandId, resolveRuntimeLaunchConfig } from '../services/runtime'
-import type { PluginPreviewTarget } from '../services/runtime/pluginConflictReport'
+import type {
+  PluginBatchSelection,
+  PluginPreviewTarget,
+} from '../services/runtime/pluginConflictReport'
 
 let updateService: AppUpdateService | null = null
 let pluginPreview: PluginPreviewService | null = null
+let pluginBatch: PluginBatchService | null = null
 const DEVELOPER_BACKEND_UPDATE_MESSAGE = '请退出开发后端模式，再正常启动 AUTO-MAS 更新'
 const SOURCE_LAUNCH_UPDATE_MESSAGE = '源码启动时不支持安装应用更新，请在安装版中更新'
 const UNSUPPORTED_PLATFORM_UPDATE_MESSAGE = '当前系统不支持应用内更新，请下载安装包手动更新'
@@ -24,6 +29,7 @@ function updateDisabledMessage(target: DesktopUpdateTarget): string {
 }
 
 export async function stopAppUpdateForShutdown(exiting = false): Promise<void> {
+  await pluginBatch?.shutdown()
   await pluginPreview?.cancel()
   // 退出清场先停止前端下载并释放引用，再由既有流程停止后端。
   await updateService?.shutdown(exiting)
@@ -38,6 +44,7 @@ export function registerAppUpdateHandlers(options: {
   backend: () => BackendService
   ownsBackend: () => boolean
   quit: () => Promise<void>
+  runEnvironmentOperation?: (operation: () => Promise<void>) => Promise<void>
 }): void {
   // 注册应用更新 IPC，绑定主窗口、后端归属与更新服务，并限制请求必须来自应用页面。
   const resolveLaunch = () => resolveRuntimeLaunchConfig(options.installRoot)
@@ -138,6 +145,39 @@ export function registerAppUpdateHandlers(options: {
     requireOwnedUpdate()
     return service.cancelPreview(operationId)
   })
+  const batch = new PluginBatchService(
+    resolveLaunch,
+    options.backend,
+    () => app.getVersion(),
+    state => {
+      const window = options.window()
+      if (window && !window.isDestroyed()) window.webContents.send('plugin-batch:event', state)
+    }
+  )
+  pluginBatch = batch
+  const batchAvailable = () => {
+    const config = resolveLaunch()
+    return options.ownsBackend() && config.mode === 'managed' && hasStartupOperation(config.appRoot)
+  }
+  const requireBatch = () => {
+    if (!batchAvailable()) throw new Error('当前应用不支持受管的插件批次')
+  }
+  register('plugin-batch:status', () => ({
+    available: batchAvailable(),
+    snapshot: batchAvailable() ? batch.status() : batch.snapshot,
+  }))
+  register('plugin-batch:preview', (selection: PluginBatchSelection, id?: string) => {
+    requireBatch()
+    return batch.preview(selection, id)
+  })
+  register('plugin-batch:confirm', (id: string, lock: string, policy: UpgradePolicy) => {
+    requireBatch()
+    const execute = async () => {
+      await batch.confirm(id, lock, policy)
+    }
+    return options.runEnvironmentOperation ? options.runEnvironmentOperation(execute) : execute()
+  })
+  register('plugin-batch:cancel', (id?: string) => batch.cancel(id))
   register('plugin-preview:open', (target: PluginPreviewTarget) => {
     if (!options.ownsBackend())
       return { operationId: createCommandId(), choices: [], availability: 'runtime_unsupported' }

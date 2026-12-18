@@ -7,6 +7,7 @@ import { ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { AppPage, PageHeader, PageSurface } from '@/components/ui'
 import ApiRetryAlert from '@/components/ui/internal/ApiRetryAlert.vue'
 import AppModal from '@/components/ui/AppModal.vue'
+import PluginBatchDialog from './components/PluginBatchDialog.vue'
 import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
 import { apiErrorMessage } from '@/utils/apiResult'
 import { isRemoteWeb } from '@/utils/environment'
@@ -52,6 +53,7 @@ const center = providePluginCenter()
 const {
   data,
   lock,
+  batch,
   installedQuery,
   installedCategory,
   installedStatus,
@@ -197,6 +199,22 @@ watch(
     <PageHeader :title="t('core.plugins.title')">
       <template #actions>
         <a-button
+          v-if="
+            batch.available.value &&
+            (batch.count.value ||
+              batch.running.value ||
+              ['done', 'rolled_back'].includes(batch.state.value.phase))
+          "
+          type="primary"
+          @click="batch.open.value = true"
+        >
+          {{
+            batch.count.value
+              ? t('bootstrap.pluginBatch.selected', { count: batch.count.value })
+              : t('bootstrap.pluginBatch.recent')
+          }}
+        </a-button>
+        <a-button
           :loading="data.catalogRefreshing.value || loading"
           :disabled="lock.busy.value"
           @click="refresh"
@@ -295,6 +313,7 @@ watch(
         <UpdatesPane v-else @check-updates="refresh" />
       </div>
     </PageSurface>
+    <PluginBatchDialog :batch="batch" />
     <AppModal
       :open="Boolean(conflictFailure)"
       :title="t('core.plugins.actionFailed')"

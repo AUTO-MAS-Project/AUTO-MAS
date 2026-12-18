@@ -15,17 +15,22 @@ from typing import Any
 
 from packaging.utils import canonicalize_name
 
+from app.config import UiVisibility
 from app.core import Config
 from app.plugin.runtime.solver_input import (
     CatalogDisplayRecord,
     InstalledPluginRecord,
+    SolverInputError,
     SolverInputRequest,
     build_solver_input,
 )
+from app.plugin.types import PluginCodeDrift
 
 
 async def build_online_solver_input(request: SolverInputRequest) -> dict[str, Any]:
     """在事件循环内原子快照内存状态，并调用共用只读构造内核生成求解输入。"""
+    if request.onlineBatchApply:
+        _check_batch_selection(request)
     installed_records = [
         InstalledPluginRecord(
             plugin_name=rec.info.plugin_name,
@@ -79,8 +84,79 @@ async def build_online_solver_input(request: SolverInputRequest) -> dict[str, An
         host_site_dirs=host_sites,
         preferred_mirror=preferred_mirror,
     )
+    if request.onlineBatchApply:
+        for plugin in result.get("plugins", ()):
+            if plugin.get("action") == "uninstall" and any(
+                plugin["affectedData"].get(key, 0)
+                for key in ("scripts", "plans", "games")
+            ):
+                raise SolverInputError(
+                    "UNINSTALL_CONFIG_IN_USE",
+                    f"{plugin['displayName']} 仍被现有托管、计划或游戏使用，不能只移除插件包",
+                )
     try:
         result["baselineSdkVersion"] = version("auto-mas-core")
     except PackageNotFoundError:
         result["baselineSdkVersion"] = None
     return result
+
+
+def _check_batch_selection(request: SolverInputRequest) -> None:
+    from app.core.config.upgrade import configured_tool_plugins
+    from app.models.config.plugin import RESTRICTED_PLUGIN_NAMES
+    from app.mystery.gate import is_unlocked
+
+    if request.operationKind != "online_plugin_batch":
+        raise SolverInputError("INVALID_REQUEST", "仅在线插件批次可使用市场选择")
+    for change in request.requestedInstalls:
+        entry = next(
+            (
+                meta
+                for meta in Config.plugin_catalog.values()
+                if str(meta.uid) == change.catalogUid
+            ),
+            None,
+        )
+        if (
+            entry is None
+            or entry.info.plugin_name != change.pluginName
+            or canonicalize_name(entry.info.package_name)
+            != canonicalize_name(change.packageName)
+            or entry.info.version != change.version
+            or entry._vis_install() != UiVisibility.SHOW
+            or (entry.info.plugin_name in RESTRICTED_PLUGIN_NAMES and not is_unlocked())
+        ):
+            raise SolverInputError(
+                "CATALOG_SELECTION_CHANGED",
+                "市场条目已变化或当前不可安装，请刷新后重选",
+            )
+        change.requiresDist = list(entry.info.requires_dist)
+    if not request.confirmedUninstalls:
+        return
+    configured_tools = configured_tool_plugins(Config.config_path)
+    for name in request.confirmedUninstalls:
+        record = Config.plugin_registry.by_name(name)
+        if (
+            record is None
+            or record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
+            or record._vis_uninstall() != UiVisibility.SHOW
+        ):
+            raise SolverInputError(
+                "UNINSTALL_SELECTION_CHANGED", f"{name} 当前不可卸载，请重选"
+            )
+        kinds = record.info.config_types
+        collections = (
+            ("script", Config.ScriptConfig),
+            ("plan", Config.PlanConfig),
+            ("game", Config.GameConfig),
+            ("tool", Config.ToolConfig),
+        )
+        if name in configured_tools or any(
+            kinds.get(kind) == type(item).__name__
+            for kind, collection in collections
+            for item in collection.values()
+        ):
+            raise SolverInputError(
+                "UNINSTALL_CONFIG_IN_USE",
+                f"{name} 仍被现有配置引用。请先通过停用或配置页处理相关配置，再重新预览",
+            )

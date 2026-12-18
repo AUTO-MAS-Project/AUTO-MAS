@@ -1,0 +1,535 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { BackendService } from './backendService'
+import type { UpgradePolicy } from './appUpdateTypes'
+import { preflightFailure } from './fullUpgrade'
+import { getLogger } from './logger'
+import { drainStatus, resume } from './onlineChangeGate'
+import {
+  activeManifest,
+  onlineBackup,
+  OperationFailure,
+  OperationHandoff,
+} from './operationHandoffService'
+import { createRuntimeClient, type RuntimeLaunchConfig } from './runtime'
+import {
+  canonicalPackage,
+  type PluginBatchSelection,
+  type PluginBatchSnapshot,
+  type StartupPlan,
+} from './runtime/pluginConflictReport'
+import { planCandidate, queryStartupRelease, startupSource } from './startupCandidate'
+import { StartupHandoff } from './startupHandoff'
+import {
+  archive,
+  checkpoint,
+  digest,
+  newOperation,
+  operationPattern,
+  readJson,
+  readOperation,
+  tag,
+  type StartupConfig,
+} from './startupOperation'
+import { readStartupConflictReport } from './startupRecovery'
+import { processStart } from './updateStaging'
+
+const logger = getLogger('在线插件变更')
+
+type Backend = Pick<
+  BackendService,
+  | 'requestHandoffControl'
+  | 'upgradeBackendPid'
+  | 'stopForUpgrade'
+  | 'getRuntimeApiEndpoints'
+  | 'startForHandoff'
+  | 'activateAfterHandoff'
+  | 'stopForHandoff'
+  | 'getStatus'
+>
+
+type Batch = {
+  selection: PluginBatchSelection
+  controller: AbortController
+  approve?: (policy: UpgradePolicy) => void
+  task?: Promise<void>
+  started: boolean
+  closing: boolean
+}
+
+function selectionOf(input: PluginBatchSelection): PluginBatchSelection {
+  const name = /^[a-z\d][a-z\d_.-]{0,199}$/i
+  const version = /^[a-z\d][a-z\d_.!+-]{0,99}$/i
+  if (
+    !Array.isArray(input?.installs) ||
+    !Array.isArray(input?.uninstalls) ||
+    (!input.installs.length && !input.uninstalls.length) ||
+    input.installs.some(
+      p =>
+        !p ||
+        typeof p.uid !== 'string' ||
+        !p.uid ||
+        p.uid.length > 200 ||
+        typeof p.pluginName !== 'string' ||
+        !name.test(p.pluginName) ||
+        typeof p.packageName !== 'string' ||
+        !name.test(p.packageName) ||
+        typeof p.version !== 'string' ||
+        !version.test(p.version)
+    ) ||
+    input.uninstalls.some(p => typeof p !== 'string' || !name.test(p))
+  )
+    throw new Error('无效的插件变更选择')
+  const installs = new Map<string, PluginBatchSelection['installs'][number]>()
+  const uninstalls = [...new Set(input.uninstalls)]
+  for (const item of input.installs) {
+    const key = canonicalPackage(item.packageName)
+    const prior = installs.get(key)
+    if (prior && (item.version !== prior.version || item.uid !== prior.uid))
+      throw new Error('同一插件不能选择多个发行版本')
+    installs.set(key, item)
+  }
+  return { installs: [...installs.values()], uninstalls }
+}
+
+export class PluginBatchService {
+  snapshot: PluginBatchSnapshot = { phase: 'idle' }
+  private current?: Batch
+  private excludedVersions: Record<string, string[]> = {}
+
+  constructor(
+    private readonly launch: () => RuntimeLaunchConfig,
+    private readonly backend: () => Backend,
+    private readonly version: () => string,
+    private readonly publish: (state: PluginBatchSnapshot) => void
+  ) {}
+
+  private set(state: PluginBatchSnapshot) {
+    this.snapshot = state
+    this.publish(state)
+  }
+
+  status(): PluginBatchSnapshot {
+    const { appRoot, dataRoot } = this.launch()
+    if (this.snapshot.phase === 'repair' && !this.current && this.backend().getStatus().isRunning) {
+      const active = readOperation(readJson(activeManifest(appRoot)))
+      if (!active || active.stage === 'completed') this.snapshot = { phase: 'idle' }
+    }
+    if (this.snapshot.phase !== 'idle') return this.snapshot
+    const saved = readJson<StartupConfig>(join(dataRoot, 'config/frontend_config.json'))
+    const pointer = saved?.lastOnlinePluginBatch
+    if (!pointer || !operationPattern.test(pointer.operationId)) return this.snapshot
+    const active = readOperation(readJson(activeManifest(appRoot)))
+    const op =
+      active?.operationId === pointer.operationId
+        ? active
+        : readOperation(
+            readJson(
+              join(appRoot, 'runtime-state/operations/history', pointer.operationId + '.json')
+            )
+          )
+    if (!op?.pluginBatch) return this.snapshot
+    if (pointer.repreview)
+      return {
+        phase: 'failed',
+        operationId: op.operationId,
+        selection: op.pluginBatch.selection,
+        message: '原环境已重新核验，之前的插件方案未应用；请重新预览并确认',
+      }
+    if (op.stage !== 'completed' || !['ready', 'rolled_back'].includes(op.status))
+      return this.snapshot
+    return {
+      phase: op.status === 'rolled_back' ? 'rolled_back' : 'done',
+      operationId: op.operationId,
+      items:
+        op.status === 'ready'
+          ? (op.pluginBatch.items ??
+            op.pluginBatch.targets.map(item => ({
+              pluginName: item.pluginName,
+              status: 'unverified',
+            })))
+          : undefined,
+    }
+  }
+
+  async preview(input: PluginBatchSelection, operationId?: string) {
+    const selection = selectionOf(input)
+    if (this.current?.started || this.snapshot.phase === 'repair')
+      throw new Error('上一次插件操作尚未结束')
+    if (operationId && operationId !== this.status().operationId)
+      throw new Error('插件预览已经变化，请重新选择')
+    await this.cancel()
+    if (this.current) throw new Error('正在准备另一批插件变更')
+    if (!operationId) this.excludedVersions = {}
+    const batch: Batch = {
+      selection,
+      controller: new AbortController(),
+      started: false,
+      closing: false,
+    }
+    this.current = batch
+    let show!: (view: PluginBatchSnapshot) => void
+    const displayed = new Promise<PluginBatchSnapshot>(resolve => {
+      show = resolve
+    })
+    this.set({ operationId, selection, phase: 'planning', message: '正在生成本批插件预览' })
+    batch.task = this.run(batch, operationId, show)
+      .catch(error => {
+        logger.warn('插件变更准备失败', error)
+        this.set({
+          ...this.snapshot,
+          phase: batch.controller.signal.aborted ? 'cancelled' : 'failed',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      })
+      .finally(() => {
+        if (this.current === batch) this.current = undefined
+        show(this.snapshot)
+      })
+    return displayed
+  }
+
+  confirm(operationId: string, lockSha256: string, policy: UpgradePolicy) {
+    const batch = this.current
+    if (
+      !batch?.approve ||
+      batch.started ||
+      (policy !== 'wait' && policy !== 'stop') ||
+      this.snapshot.phase !== 'confirm' ||
+      this.snapshot.operationId !== operationId ||
+      this.snapshot.plan?.changes.lockSha256 !== lockSha256
+    )
+      throw new Error('插件预览已变化，请重新确认')
+    batch.started = true
+    const approve = batch.approve
+    batch.approve = undefined
+    this.set({ ...this.snapshot, phase: 'applying', message: '正在确认现役环境未变化' })
+    approve(policy)
+    return batch.task
+  }
+
+  async cancel(operationId?: string) {
+    const batch = this.current
+    if (!batch) return
+    if (operationId && operationId !== this.snapshot.operationId)
+      throw new Error('插件操作已经变化')
+    if (batch.closing) return
+    batch.controller.abort()
+    await batch.task
+  }
+
+  async shutdown() {
+    await this.cancel()
+    await this.current?.task
+  }
+
+  private async run(
+    batch: Batch,
+    existingId: string | undefined,
+    show: (s: PluginBatchSnapshot) => void
+  ) {
+    const config = this.launch()
+    const backend = this.backend()
+    const version = this.version()
+    const { appRoot, dataRoot, runtimePath } = config
+    if (config.mode !== 'managed' || !runtimePath)
+      throw new Error('当前 Runtime 不支持在线插件变更')
+    const runtime = { appRoot, dataRoot, runtimePath }
+    const saved = readJson<StartupConfig>(join(dataRoot, 'config/frontend_config.json'))
+    if (!saved?.initializedVersion || tag(saved.initializedVersion) !== tag(version))
+      throw new Error('请先完成当前版本初始化')
+    const url = backend.getRuntimeApiEndpoints()?.local
+    if (!url) throw new Error('本机后端未就绪')
+    const pid = backend.upgradeBackendPid
+    const startedAt = await processStart(pid)
+    if (!startedAt) throw new Error('无法核对旧后端进程')
+    const client = createRuntimeClient(runtime)
+    const startup = new StartupHandoff(config, backend, async () => false)
+    const branchAbort = new AbortController()
+    const signal = AbortSignal.any([batch.controller.signal, branchAbort.signal])
+    const stop = () => {
+      if (client.hasActiveSessions)
+        void client.stop().catch(error => logger.warn('停止当前候选失败', error))
+    }
+    let lost = false
+    const capabilities = await client.run(['version'])
+    if (
+      !capabilities.success ||
+      !['candidate.solve.v1', 'operation.handoff.v1'].every(capability =>
+        capabilities.hello.capabilities.some(value => value === capability)
+      )
+    )
+      throw new Error('当前 Runtime 不支持插件批次交接，未改动原环境')
+    signal.throwIfAborted()
+    const unlock = await client.acquireOperationLock(() => {
+      lost = true
+      startup.cancel()
+      branchAbort.abort(new Error('本批操作锁已释放'))
+    })
+    signal.addEventListener('abort', stop)
+    const op = newOperation(version, saved.initializedVersion, undefined, false, {
+      ...saved.initializedEnvironment?.excludedVersions,
+      ...this.excludedVersions,
+    })
+    op.kind = 'online_plugin_batch'
+    if (existingId) op.operationId = existingId
+    const id = op.operationId
+    const ownerId = 'operation:' + id
+    const handoff = new OperationHandoff(client, dataRoot, id)
+    const progress = (message: string) => this.set({ ...this.snapshot, operationId: id, message })
+    let instanceId: string | undefined
+    let leaseId: string | undefined
+    let policy: UpgradePolicy | undefined
+    let revalidate: (() => Promise<void>) | undefined
+    let began = false
+    let recorded = false
+    const inspect = async () => {
+      const state = await drainStatus(backend, 'change-drain', undefined, signal)
+      return checked(state)
+    }
+    const checked = (state: Awaited<ReturnType<typeof drainStatus>>) => {
+      if (
+        state.instanceId !== instanceId ||
+        state.ownerId !== ownerId ||
+        state.policy !== policy ||
+        !state.active ||
+        state.leaseId !== leaseId ||
+        state.stopError ||
+        backend.upgradeBackendPid !== pid
+      )
+        throw new Error(state.stopError || '后端收尾失败，或者已换成另一实例')
+      return state
+    }
+    const wait = async () => {
+      while (!(await inspect()).isDrained) await delay(500, undefined, { signal })
+    }
+    const confirm = async (plan: StartupPlan) => {
+      op.pluginBatch = {
+        selection: batch.selection,
+        targets: [
+          ...batch.selection.installs.map(item => ({
+            pluginName: item.pluginName,
+            packageName: item.packageName,
+            version: item.version,
+            expectedEnabled: plan.choices.find(p => p.pluginName === item.pluginName)?.enabled,
+          })),
+          ...plan.choices
+            .filter(p => p.action === 'uninstall')
+            .map(p => ({
+              pluginName: p.pluginName,
+              packageName: p.packageName,
+            })),
+        ],
+      }
+      const state = await drainStatus(backend, 'change-drain', undefined, signal)
+      if (state.active || backend.upgradeBackendPid !== pid)
+        throw new Error('后端正在处理其他环境变更')
+      instanceId = state.instanceId
+      const counts = [state.creatingCount, state.runningCount, state.finishingCount]
+      const taskCount = counts.every(n => Number.isSafeInteger(n) && n >= 0)
+        ? counts.reduce((sum, n) => sum + n, 0)
+        : null
+      policy = await new Promise<UpgradePolicy>((resolve, reject) => {
+        signal.throwIfAborted()
+        const abort = () => reject(signal.reason)
+        signal.addEventListener('abort', abort, { once: true })
+        batch.approve = value => {
+          signal.removeEventListener('abort', abort)
+          resolve(value)
+        }
+        this.set({
+          phase: 'confirm',
+          selection: batch.selection,
+          operationId: id,
+          plan,
+          taskCount,
+          hasBackgroundWork:
+            state.activeTriggerCount > 0 ||
+            state.activeCommunitySignCount > 0 ||
+            (taskCount === 0 && !state.isDrained),
+        })
+        show(this.snapshot)
+      })
+      op.userDecisions.inFlightTaskPolicy = policy
+      return true
+    }
+    try {
+      signal.throwIfAborted()
+      if (existsSync(activeManifest(appRoot))) throw new Error('已有未结案的操作，请先恢复')
+      this.set({ ...this.snapshot, operationId: id })
+      op.userDecisions.confirmedUninstalls = [...batch.selection.uninstalls]
+      const prepare = await planCandidate(
+        config,
+        client,
+        op,
+        undefined,
+        saved.initializedEnvironment,
+        signal,
+        progress,
+        confirm,
+        {
+          baseUrl: url,
+          requestedInstalls: batch.selection.installs,
+          revalidate: check => {
+            revalidate = check
+          },
+        }
+      )
+      if (!prepare || !instanceId || !policy || !revalidate || backend.upgradeBackendPid !== pid)
+        throw new Error('插件预览或旧后端实例已变化，请重试')
+      signal.throwIfAborted()
+      op.processHandoff.oldBackend = { pid, startedAt, exitReason: 'update_restart' }
+      began = true
+      // 不在请求中途取消 begin。必须等服务端回执，再用本批身份撤销。
+      const state = await drainStatus(backend, 'change-drain/begin', {
+        ownerId,
+        policy,
+        instanceId,
+      })
+      leaseId = state.leaseId
+      checked(state)
+      op.processHandoff.changeGateOwnerId = ownerId
+      op.processHandoff.oldBackend = {
+        pid,
+        startedAt,
+        exitReason: 'update_restart',
+        timedResumeFrom: state.timedResumeFrom ?? undefined,
+      }
+      checkpoint(appRoot, op, 'draining_and_preparing')
+      recorded = true
+      signal.throwIfAborted()
+      const tasks = [prepare(), wait()]
+      await Promise.all(tasks).catch(async error => {
+        branchAbort.abort(error)
+        await Promise.allSettled(tasks)
+        throw error
+      })
+      signal.throwIfAborted()
+      if (!op.candidate || !op.lock) throw new Error('未取得已核验的候选环境')
+      await revalidate()
+      const ready = await inspect()
+      if (!ready.isDrained || !leaseId) throw new Error('尚有未完成的收尾任务')
+      op.processHandoff.oldBackend = {
+        pid,
+        startedAt,
+        exitReason: 'update_restart',
+        timedResumeFrom: ready.timedResumeFrom ?? undefined,
+      }
+      signal.throwIfAborted()
+      // 在线备份会先刷盘。未知结果、flush 失败都不能由普通取消解封。
+      batch.closing = true
+      this.set({ ...this.snapshot, phase: 'handoff', message: '正在刷盘并保存本批数据备份' })
+      checkpoint(appRoot, op, 'backing_up')
+      op.backup = await onlineBackup({ operationId: id, ownerId, instanceId }, (endpoint, body) =>
+        backend.requestHandoffControl(endpoint, body)
+      )
+      signal.throwIfAborted()
+      checkpoint(appRoot, op, 'handoff_pending', 'waiting_handoff')
+      progress('正在受控停止旧后端')
+      await backend.stopForUpgrade(pid, leaseId)
+      signal.throwIfAborted()
+      await handoff.verifyTakeover()
+      op.processHandoff.oldBackend.exitedAt = new Date().toISOString()
+      checkpoint(appRoot, op, 'backing_up')
+      progress('正在核对关停前的最后写入与备份')
+      op.backup = await handoff.quiescentBackup(op.kind)
+      // 检查停机期间已确认撤回的候选版本；Runtime 会在换入时核对磁盘与快照。
+      const earlierExclusions = digest(op.failureEvidence.excludedVersions)
+      await queryStartupRelease(startupSource(config, id), op, signal)
+      if (op.candidate.pluginPins?.length)
+        await queryStartupRelease(
+          startupSource(config, id),
+          op,
+          signal,
+          undefined,
+          op.candidate.pluginPins
+        )
+      if (earlierExclusions !== digest(op.failureEvidence.excludedVersions))
+        throw new OperationFailure(
+          'VERSION_REVOKED',
+          'yanks',
+          true,
+          '插件撤回状态已变化，请重新核对后再换入'
+        )
+      signal.throwIfAborted()
+      checkpoint(appRoot, op, 'swapping')
+      const result = await startup.completeOnline(op, client, version, progress)
+      this.set({
+        operationId: id,
+        phase: result.restored ? 'rolled_back' : 'done',
+        message: result.restored ? result.recoveryMessage : undefined,
+        items: result.restored ? undefined : op.pluginBatch?.items,
+      })
+    } catch (error) {
+      let issues = error
+      let repair =
+        lost || (batch.closing && !(error instanceof OperationFailure && error.canSafelyResume))
+      if (began && !repair && instanceId) {
+        try {
+          await resume(backend, ownerId, instanceId, leaseId)
+        } catch {
+          issues = new OperationFailure(
+            'RESUME_UNCONFIRMED',
+            'change-drain/abort',
+            false,
+            '未确认旧后端恢复接单，需重新核对'
+          )
+          repair = true
+        }
+      }
+      if (began && !lost && op.stage !== 'completed' && (recorded || repair)) {
+        const failure = issues instanceof OperationFailure ? issues : undefined
+        op.failureEvidence.code ??= failure?.code ?? 'STARTUP_HANDOFF_FAILED'
+        op.failureEvidence.failedStage ??= failure?.failedStage ?? op.stage
+        if (op.failureEvidence.outcome === 'none')
+          op.failureEvidence.outcome =
+            !repair && batch.controller.signal.aborted ? 'cancelled' : 'prepare_failed'
+        // Runtime 只允许清除 needs_repair 的换入前候选；等旧实例解封后再原子归档。
+        checkpoint(appRoot, op, op.stage, 'needs_repair')
+        if (!repair) {
+          if (existsSync(join(appRoot, 'runtime/candidates', id))) {
+            const cleanup = createRuntimeClient(runtime)
+            await new OperationHandoff(cleanup, dataRoot, id)
+              .discardCandidate()
+              .catch(error => logger.warn('未应用候选待清理', error))
+              .finally(() => cleanup.stop())
+          }
+          if (!lost) {
+            checkpoint(appRoot, op, op.stage, 'cancelled')
+            archive(appRoot, op)
+          }
+        }
+      }
+      const report = repair
+        ? await readStartupConflictReport(appRoot)
+        : issues instanceof OperationFailure && !batch.controller.signal.aborted
+          ? {
+              ...preflightFailure(op, issues).report,
+              choices:
+                op.failureEvidence.outcome === 'unsolvable'
+                  ? op.failureEvidence.choices?.filter(
+                      candidate =>
+                        !batch.selection.installs.some(
+                          item => item.pluginName === candidate.pluginName
+                        )
+                    )
+                  : undefined,
+            }
+          : undefined
+      this.set({
+        ...this.snapshot,
+        operationId: id,
+        phase: repair ? 'repair' : batch.controller.signal.aborted ? 'cancelled' : 'failed',
+        canEnterRepair:
+          repair && !!op.processHandoff.oldBackend?.exitedAt && !backend.getStatus().isRunning,
+        message: issues instanceof Error ? issues.message : String(issues),
+        report,
+      })
+    } finally {
+      this.excludedVersions = op.failureEvidence.excludedVersions
+      signal.removeEventListener('abort', stop)
+      await client.stop().finally(unlock)
+    }
+  }
+}

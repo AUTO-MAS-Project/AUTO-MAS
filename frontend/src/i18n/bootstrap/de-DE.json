@@ -1,4 +1,33 @@
 {
+  "pluginBatch": {
+    "openRepair": "Startreparatur öffnen",
+    "removedKept": "Paket entfernt, Einstellungen beibehalten",
+    "recent": "Ergebnis ansehen",
+    "title": "Plugin-Änderungen",
+    "selected": "Plugin-Änderungen prüfen ({count})",
+    "added": "Zur Auswahl hinzugefügt",
+    "remove": "Entfernen",
+    "preview": "Gemeinsam prüfen",
+    "preserveData": "Nur das Paket wird entfernt. Einstellungen und Daten bleiben erhalten.",
+    "taskCount": "Laufende Aufgaben: {count}",
+    "background": "Hintergrundvorgänge müssen noch beendet werden.",
+    "wait": "Auf Abschluss warten",
+    "stop": "Laufende Aufgaben stoppen",
+    "edit": "Zurück zur Auswahl",
+    "apply": "Bestätigen und anwenden",
+    "partial": "Umgebung angewendet; einige Plugins sind fehlgeschlagen oder ungeprüft",
+    "done": "Plugin-Änderungen angewendet",
+    "rolledBack": "Die neue Umgebung konnte nicht starten. Die vorherige wurde wiederhergestellt.",
+    "repair": "Übergabe unvollständig. Vor der Wiederherstellung die Details prüfen.",
+    "operation": "Vorgangs-ID: {id}",
+    "item": {
+      "active": "Aktiviert",
+      "disabled": "Installiert, deaktiviert",
+      "removed": "Entfernt",
+      "failed": "Ladefehler oder unerwarteter Zustand",
+      "unverified": "Nicht geprüft"
+    }
+  },
   "pluginConflict": {
     "revokedVersions": "Zurückgezogene Versionen",
     "startup": {

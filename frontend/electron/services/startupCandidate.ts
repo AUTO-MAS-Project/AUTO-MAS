@@ -21,6 +21,7 @@ import {
   uninstallConflictReport,
   type ConflictPlugin,
   type StartupPlan,
+  type PluginPreviewTarget,
 } from './runtime/pluginConflictReport'
 import {
   checkpoint,
@@ -398,11 +399,13 @@ function verifySourceCapabilities(source: Source) {
     )
 }
 
-interface OnlineUpgrade {
-  baseUrl: string
-  pyprojectToml: string
-  uvLock: string
-}
+type OnlinePlan = { baseUrl: string } & (
+  | { pyprojectToml: string; uvLock: string }
+  | {
+      requestedInstalls: readonly (PluginPreviewTarget & { uid: string })[]
+      revalidate: (check: () => Promise<void>) => void
+    }
+)
 
 async function inspectStartupSource(
   config: RuntimeLaunchConfig,
@@ -412,7 +415,7 @@ async function inspectStartupSource(
   signal: AbortSignal,
   progress: (message: string) => void,
   workspace: Promise<WorkspaceDetails | undefined>,
-  online?: OnlineUpgrade
+  online?: OnlinePlan
 ) {
   const { target, kind, operationId } = op
   const { first, upgrade, includePresets, catalogTarget } = startupReleasePlan(kind, target)
@@ -452,9 +455,10 @@ async function inspectStartupSource(
   if (op.previousParked) source.hostSite = parkedSite(config.appRoot, operationId)
   const metadata = await queryStartupRelease(source, op, signal, catalogTarget)
   // 取消修复会清理暂存 repo。重试时只读目标提交的宿主声明，确认前不重新暂存。
-  let host: Record<string, unknown> | undefined = online
-    ? { pyprojectToml: online.pyprojectToml, uvLock: online.uvLock }
-    : preflight?.host
+  let host: Record<string, unknown> | undefined =
+    online && 'pyprojectToml' in online
+      ? { pyprojectToml: online.pyprojectToml, uvLock: online.uvLock }
+      : preflight?.host
   if (hot && !source.stagedSourceRoot) {
     const settings = readBackendDocument(config.dataRoot, 'setting.yaml', 'Config.json') as
       | { Update?: { Source?: string; ProxyAddress?: string } }
@@ -539,11 +543,12 @@ export async function planCandidate(
   signal: AbortSignal,
   progress: StartupProgress,
   confirm: ConfirmPlan,
-  online?: OnlineUpgrade
+  online?: OnlinePlan
 ) {
   const { appRoot } = config
   const { target, kind, userDecisions, failureEvidence } = op
   let { operationId } = op
+  const batch = online && 'requestedInstalls' in online ? online : undefined
   // 摘要失败时中止并行的只读预检和撤包查询，等它们退出后再向上报告原始故障。
   const abortSource = new AbortController()
   const sourceSignal = AbortSignal.any([signal, abortSource.signal])
@@ -586,6 +591,7 @@ export async function planCandidate(
   op.catalogDigest = catalogDigest
   const matchesBaseline =
     !first &&
+    !batch &&
     !op.previousParked &&
     !upgrade &&
     !userDecisions.confirmedUninstalls.length &&
@@ -618,28 +624,33 @@ export async function planCandidate(
     checkpoint(appRoot, op)
     operationId = op.operationId
   }
-  const preview = await readSolverInputPreview(
-    online ? { kind: 'online', baseUrl: online.baseUrl } : source,
-    {
-      operationId,
-      operationKind: kind,
-      includePresets,
-      ...inspection.value.host,
-      target: {
-        appVersion: target.appVersion,
-        originAppVersion: target.originAppVersion ?? target.lastSuccessfulAppVersion,
-        sdkVersion: target.sdkVersion || undefined,
-        platform: target.platform,
-        pythonVersion: target.pythonVersion || undefined,
-        targetSourceCommit: target.targetSourceCommit,
-        sourceChannel: target.sourceChannel,
-      },
-      catalog: metadata.catalog,
-      excludedVersions: metadata.excludedVersions,
-      confirmedUninstalls: userDecisions.confirmedUninstalls,
+  const inputSource = online ? { kind: 'online' as const, baseUrl: online.baseUrl } : source
+  const request = {
+    operationId,
+    operationKind: kind,
+    includePresets,
+    ...inspection.value.host,
+    target: {
+      appVersion: target.appVersion,
+      originAppVersion: target.originAppVersion ?? target.lastSuccessfulAppVersion,
+      sdkVersion: target.sdkVersion || undefined,
+      platform: target.platform,
+      pythonVersion: target.pythonVersion || undefined,
+      targetSourceCommit: target.targetSourceCommit,
+      sourceChannel: target.sourceChannel,
     },
-    signal
-  )
+    catalog: metadata.catalog,
+    excludedVersions: metadata.excludedVersions,
+    confirmedUninstalls: userDecisions.confirmedUninstalls,
+    ...(batch && {
+      requestedInstalls: batch.requestedInstalls.map(({ uid, ...item }) => ({
+        ...item,
+        catalogUid: uid,
+      })),
+      onlineBatchApply: true,
+    }),
+  }
+  const preview = await readSolverInputPreview(inputSource, request, signal)
   if (preview.status === 'error') {
     if (preview.queryIncomplete) failureEvidence.outcome = 'query_incomplete'
     throw new OperationFailure(preview.code, 'candidate.input', true, preview.message)
@@ -662,7 +673,7 @@ export async function planCandidate(
     solverInput.target.platform !== target.platform ||
     (target.pythonVersion && solverInput.target.pythonVersion !== target.pythonVersion) ||
     (target.sdkVersion && solverInput.target.sdkVersion !== target.sdkVersion) ||
-    (hot && solverInput.target.sdkVersion !== preview.baselineSdkVersion)
+    ((hot || batch) && solverInput.target.sdkVersion !== preview.baselineSdkVersion)
   )
     throw new Error('目标源码或 SDK 与交接不匹配，请使用完整安装包')
   Object.assign(target, solverInput.target)
@@ -789,6 +800,40 @@ export async function planCandidate(
     if (!online) checkpoint(appRoot, op)
     if (previousExclusions === baseline.revocationSnapshotDigest)
       throw new OperationFailure('VERSION_REVOKED', 'yanks', true, '求解仍选中了已撤回版本')
+  }
+  if (batch) {
+    // 本轮输入和实际锁一起签在确认上。重复读取不改环境，也不创建第二份锁。
+    const fingerprint = (value: typeof preview) => {
+      const { excludedVersions: _excluded, ...input } = value.solverInput
+      return semanticDigest([input, value.plugins, value.uninstallConflicts])
+    }
+    const snapshot = fingerprint(preview)
+    const wrongBaseline = () =>
+      new OperationFailure(
+        'BASELINE_CHANGED',
+        'candidate.confirm',
+        true,
+        '插件或配置已变化，请重新预览'
+      )
+    batch.revalidate(async () => {
+      signal.throwIfAborted()
+      const latest = await readSolverInputPreview(inputSource, request, signal)
+      if (latest.status === 'error') {
+        if (latest.queryIncomplete) failureEvidence.outcome = 'query_incomplete'
+        throw new OperationFailure(latest.code, 'candidate.input', true, latest.message)
+      }
+      if (
+        !latest.readyToSolve ||
+        fingerprint(latest) !== snapshot ||
+        (await environmentDigest(client)) !== currentDigest ||
+        (await sha256(join(appRoot, op.lock!.path))) !== op.lock!.sha256
+      )
+        throw wrongBaseline()
+      await queryStartupRelease(source, op, signal)
+      if (pins.length) await queryStartupRelease(source, op, signal, undefined, pins)
+      if (digest(op.failureEvidence.excludedVersions) !== baseline.revocationSnapshotDigest)
+        throw wrongBaseline()
+    })
   }
   delete userDecisions.confirmedPlan
   userDecisions.confirmedAt = null

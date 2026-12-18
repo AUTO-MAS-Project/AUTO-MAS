@@ -11,16 +11,20 @@ import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from packaging.requirements import Requirement
 from packaging.version import Version
 
 from app.api.plugin import router as plugin_router
-from app.core import Config
+from app.config import ConfigCollection
+from app.core import Config, Plugin
 from app.models.config import PluginMeta, PluginRecord
+from app.models.config.plugin import PluginRegistryCollection
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.runtime.core_version import source_core_version
 from app.plugin.runtime.solver_input import (
@@ -1208,6 +1212,158 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
         )
         assert uninstall_core.status_code == 422
         assert uninstall_core.json()["detail"]["code"] == "CANNOT_UNINSTALL_CORE"
+
+
+@pytest.mark.asyncio
+async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monkeypatch):
+    root, _ = _build_fixture_data_root(tmp_path)
+    registry = PluginRegistryCollection.build([PluginRecord])
+    catalog = ConfigCollection[PluginMeta].build([PluginMeta])
+    await registry.activate()
+    await catalog.activate()
+    registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "package_name": "t15-fixture-tool",
+                "plugin_name": "fixture_tool",
+                "version": "1.0",
+                "state": "disabled",
+                "source": "installed",
+                "config_types": {"tool": "FixtureTool"},
+            }
+        },
+    )
+    await registry.commit()
+    uid = catalog.add(
+        PluginMeta,
+        payload={
+            "info": {
+                "package_name": "auto-mas-whimbox-adapter",
+                "plugin_name": "whimbox_adapter",
+                "version": "1.5",
+            }
+        },
+    )
+    await catalog.commit()
+    monkeypatch.setattr(Config, "plugin_registry", registry)
+    monkeypatch.setattr(Config, "plugin_catalog", catalog)
+    monkeypatch.setattr(Config, "source_path", ROOT)
+    monkeypatch.setattr(Config, "config_path", root / "config")
+    monkeypatch.setattr(Config, "plugins_path", root / "plugins")
+    monkeypatch.setattr(Config, "ToolConfig", {1: type("FixtureTool", (), {})()})
+    monkeypatch.setattr(
+        Config, "setting", SimpleNamespace(uv=SimpleNamespace(preferred_mirror=""))
+    )
+    op_id = "01K9T1S000B2C3D4E5F6G7H8J9"
+    change = {
+        "catalogUid": str(uid),
+        "pluginName": "whimbox_adapter",
+        "packageName": "auto-mas-whimbox-adapter",
+        "version": "1.5",
+    }
+    payload = {
+        "operationId": op_id,
+        "operationKind": "online_plugin_batch",
+        "onlineBatchApply": True,
+        "includePresets": False,
+        "requestedInstalls": [change],
+    }
+    app = FastAPI()
+    app.include_router(plugin_router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
+        base_url="http://127.0.0.1:36164",
+    ) as client:
+        path = "/api/plugin/solver-input"
+        reply = await client.post(path, json=payload)
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["solverInput"]["operationId"] == op_id
+        requirements = map(Requirement, reply.json()["solverInput"]["requirements"])
+        requirement = next(
+            r for r in requirements if r.name == "auto-mas-whimbox-adapter"
+        )
+        assert "1.5" in requirement.specifier
+        assert "1.4" not in requirement.specifier
+        assert "1.6" not in requirement.specifier
+
+        invalid = await client.post(
+            path, json={**payload, "requestedInstalls": [{**change, "version": "0.1"}]}
+        )
+        assert invalid.status_code == 422
+        assert invalid.json()["detail"]["code"] == "CATALOG_SELECTION_CHANGED"
+
+        in_use = await client.post(
+            path, json={**payload, "confirmedUninstalls": ["fixture_tool"]}
+        )
+        assert in_use.status_code == 422
+        assert in_use.json()["detail"]["code"] == "UNINSTALL_CONFIG_IN_USE"
+
+
+@pytest.mark.asyncio
+async def test_t15_result_does_not_confuse_installed_and_loaded(tmp_path, monkeypatch):
+    site_root = tmp_path / "site-packages"
+    monkeypatch.syspath_prepend(str(site_root))
+    _write_dist(site_root, package_name="t15-fixture-failed", version="2.0")
+    _write_dist(site_root, package_name="t15-fixture-disabled", version="1.1")
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    uid = registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "package_name": "t15-fixture-disabled",
+                "plugin_name": "fixture_disabled",
+                "version": "1.1",
+                "source": "installed",
+                "state": "disabled",
+            }
+        },
+    )
+    await registry.commit()
+    registry[uid]._plugin_cls = BasePlugin
+    monkeypatch.setattr(Config, "plugin_registry", registry)
+    monkeypatch.setattr(Plugin, "startup_errors", {"fixture_failed": "ImportError"})
+    op_id = "01K9T1S000B2C3D4E5F6G7H8J9"
+    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", op_id)
+    payload = {
+        "operationId": op_id,
+        "targets": [
+            {
+                "pluginName": "fixture_failed",
+                "packageName": "t15-fixture-failed",
+                "version": "2.0",
+            },
+            {
+                "pluginName": "fixture_disabled",
+                "packageName": "t15-fixture-disabled",
+                "version": "1.1",
+                "expectedEnabled": False,
+            },
+            {"pluginName": "fixture_removed", "packageName": "t15-fixture-removed"},
+        ],
+    }
+    app = FastAPI()
+    app.include_router(plugin_router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
+        base_url="http://127.0.0.1:36164",
+    ) as client:
+        path = "/api/plugin/batch-result"
+        reply = await client.post(path, json=payload)
+        assert reply.status_code == 200, reply.text
+        assert reply.json() == [
+            {
+                "pluginName": "fixture_failed",
+                "status": "failed",
+                "detail": "ImportError",
+            },
+            {"pluginName": "fixture_disabled", "status": "disabled"},
+            {"pluginName": "fixture_removed", "status": "removed"},
+        ]
+        assert (
+            await client.post(path, json={**payload, "operationId": "another"})
+        ).status_code == 409
 
 
 def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Path):

@@ -1,4 +1,33 @@
 {
+  "pluginBatch": {
+    "openRepair": "打开启动修复",
+    "removedKept": "包已移除，配置保留",
+    "recent": "查看插件变更结果",
+    "title": "批量变更插件",
+    "selected": "预览插件变更（{count} 项）",
+    "added": "已加入插件变更",
+    "remove": "撤掉",
+    "preview": "联合预览",
+    "preserveData": "仅卸载发行包，保留现有配置和数据。",
+    "taskCount": "在途任务：{count}",
+    "background": "还有后台操作需要收尾。",
+    "wait": "等任务结束",
+    "stop": "停止在途任务",
+    "edit": "返回修改",
+    "apply": "确认并应用",
+    "partial": "环境已应用，有插件失败或未核实",
+    "done": "插件变更已应用",
+    "rolledBack": "新环境启动失败，已恢复旧环境",
+    "repair": "未能完成交接，恢复前请查看下方信息。",
+    "operation": "操作编号：{id}",
+    "item": {
+      "active": "已启用",
+      "disabled": "已安装，未启用",
+      "removed": "已移除",
+      "failed": "加载失败或状态不符",
+      "unverified": "未核实"
+    }
+  },
   "pluginConflict": {
     "revokedVersions": "已撤回版本",
     "startup": {

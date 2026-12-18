@@ -1,4 +1,33 @@
 {
+  "pluginBatch": {
+    "openRepair": "Open startup recovery",
+    "removedKept": "Package removed, configuration kept",
+    "recent": "View plugin changes",
+    "title": "Plugin changes",
+    "selected": "Preview plugin changes ({count})",
+    "added": "Added to plugin changes",
+    "remove": "Remove",
+    "preview": "Preview together",
+    "preserveData": "Removes the package only. Existing configuration and data are kept.",
+    "taskCount": "Tasks in progress: {count}",
+    "background": "Background work still needs to finish.",
+    "wait": "Wait for tasks to finish",
+    "stop": "Stop running tasks",
+    "edit": "Back to selections",
+    "apply": "Confirm and apply",
+    "partial": "Environment applied; some plugins failed or were not verified",
+    "done": "Plugin changes applied",
+    "rolledBack": "The new environment failed to start. The previous one was restored.",
+    "repair": "The handoff did not finish. Review the details before recovering.",
+    "operation": "Operation ID: {id}",
+    "item": {
+      "active": "Enabled",
+      "disabled": "Installed, disabled",
+      "removed": "Removed",
+      "failed": "Failed to load or unexpected state",
+      "unverified": "Not verified"
+    }
+  },
   "pluginConflict": {
     "revokedVersions": "Withdrawn versions",
     "startup": {

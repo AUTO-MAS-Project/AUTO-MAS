@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
 import type { RendererAnalyticsEvent } from '../src/types/analytics'
 import type { FrontendCloseRequest } from '../src/types/appLifecycle'
@@ -326,6 +326,25 @@ const electronAPI = {
     ),
   appUpdateStatus: () =>
     /* 向主进程读取当前应用更新快照，用于恢复界面状态。 */ ipcRenderer.invoke('app-update:status'),
+  pluginBatchStatus: () => ipcRenderer.invoke('plugin-batch:status'),
+  pluginBatchPreview: (
+    selection: import('./services/runtime/pluginConflictReport').PluginBatchSelection,
+    operationId?: string
+  ) => ipcRenderer.invoke('plugin-batch:preview', selection, operationId),
+  pluginBatchConfirm: (operationId: string, lockSha256: string, policy: 'wait' | 'stop') =>
+    ipcRenderer.invoke('plugin-batch:confirm', operationId, lockSha256, policy),
+  pluginBatchCancel: (operationId?: string) =>
+    ipcRenderer.invoke('plugin-batch:cancel', operationId),
+  onPluginBatch: (
+    callback: (state: import('./services/runtime/pluginConflictReport').PluginBatchSnapshot) => void
+  ) => {
+    const listener = (
+      _event: IpcRendererEvent,
+      state: import('./services/runtime/pluginConflictReport').PluginBatchSnapshot
+    ) => callback(state)
+    ipcRenderer.on('plugin-batch:event', listener)
+    return () => ipcRenderer.removeListener('plugin-batch:event', listener)
+  },
   pluginPreviewOpen: (
     target: import('./services/runtime/pluginConflictReport').PluginPreviewTarget
   ) => ipcRenderer.invoke('plugin-preview:open', target),

@@ -91,6 +91,10 @@ function getInitService(): InitializationService {
   return initService
 }
 
+export function runDesktopEnvironmentOperation<T>(task: () => Promise<T>): Promise<T> {
+  return getInitService().runEnvironmentOperation(task)
+}
+
 /**
  * 获取唯一的后端服务实例（初始化、重启和退出共用）
  */
@@ -379,6 +383,8 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     })
 
     const init = getInitService()
+    if (init.isEnvironmentBusy)
+      return { success: false, error: '运行环境操作尚未结束，请稍后再试。' }
     if (init.managedHandoff && !backend.getStatus().isRunning) return init.retryDesktopStartup()
     const result = await init.runEnvironmentOperation(() =>
       backend.restartBackend(
