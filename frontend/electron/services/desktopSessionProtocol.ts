@@ -70,12 +70,10 @@ export type DesktopSessionPendingRequest = DesktopSessionRequest & {
 export type DesktopSessionStartRequest = DesktopSessionRequest & { taskConnectId?: number }
 
 export type DesktopSessionControlMode = 'mas' | 'manual'
-export type DesktopSessionIdlePolicy = 'logoff' | 'disconnect' | 'keep'
 
 export interface DesktopSessionStatus {
   sessionId: number | null
   controlMode: DesktopSessionControlMode | null
-  idleClosePolicy: DesktopSessionIdlePolicy
   activeTasks: boolean
 }
 
@@ -87,7 +85,6 @@ export interface DesktopSessionSnapshot {
   pendingReboot?: DesktopSessionPendingReboot
   sessionId?: number
   controlMode?: DesktopSessionControlMode
-  idleClosePolicy?: DesktopSessionIdlePolicy
   size?: [number, number]
   code?: string
   credentialWarning?: 'credential_save_failed'
@@ -116,15 +113,11 @@ export interface DesktopSessionCloseRisk {
   unmanagedProcesses?: string[]
   adopted?: boolean
   controlMode: DesktopSessionControlMode | null
-  idleClosePolicy: DesktopSessionIdlePolicy
 }
 
 export function desktopSessionDetachLabel(risk: DesktopSessionCloseRisk) {
-  if (risk.activeTasks) return 'closePreviewRunning'
   if (risk.controlMode !== 'mas') return 'closePreviewKeep'
-  if (risk.idleClosePolicy === 'logoff') return 'closePreviewAutoLogoff'
-  if (risk.idleClosePolicy === 'disconnect') return 'closePreviewAutoDisconnect'
-  return 'closePreviewKeep'
+  return risk.activeTasks ? 'closePreviewRunning' : 'closePreviewAutoLogoff'
 }
 
 export type DesktopSessionPromptContent =

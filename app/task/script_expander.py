@@ -14,6 +14,7 @@ from app.core import ChangeGate, Config, Notify, Publisher
 from app.core.background_tasks import wait_until_settled
 from app.core.ws import protocol
 from app.execution_session import WorkerLaunchSpec, run_remote_script, sessions
+from app.execution_session.errors import SessionCleanupUnconfirmed
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
 from app.models.script_access import script_users
@@ -38,6 +39,8 @@ from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
 from app.utils.contracts.power import PowerSignal
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.core.community.scheduling import CommunityTriggerSource
     from app.core.notify.coordinator import TaskReportCoordinator
     from app.core.task_manager import _TaskManager
@@ -73,9 +76,23 @@ class ScriptExpander(TaskBase):
         self.report_coordinator: TaskReportCoordinator | None = None
         self._callback_failed = False
         self._queue_accounts_unavailable = False
+        self._release_session_work: Callable[[], None] | None = None
         from app.task.prefetch import PrefetchSession
 
         self._prefetch = PrefetchSession(info, dispatcher.manager_factories)
+
+    def reserve_session_work(self) -> None:
+        self._release_session_work = sessions.reserve_work(
+            script.info.execution_session
+            for script in self.task_info.script_list
+            if self.task_info.scheduled_this_run(script)
+            and not (script._missing_queue_users and not script.users)
+        )
+
+    def release_session_work(self) -> None:
+        if self._release_session_work is not None:
+            self._release_session_work()
+            self._release_session_work = None
 
     async def stop(self) -> None:
         """先确认插件更新停写及原生配置保存，再取消任务并等待级联收尾。"""
@@ -629,11 +646,12 @@ class ScriptExpander(TaskBase):
         await self._recovery.publish_recovery_summary()
         if self.report_coordinator is not None:
             self.report_coordinator.finish()
+        self.release_session_work()
         if (
             not self.cancelled
             and self.error is None
             and info.mode == TaskMode.AUTO_PROXY
-            and not ChangeGate.active
+            and ChangeGate.accepting
             and info.execution.after_accomplish != PowerSignal.NO_ACTION
         ):
             if self._queue_accounts_unavailable:
@@ -649,12 +667,26 @@ class ScriptExpander(TaskBase):
                 from app.core import Power
 
                 # 封口时丢弃本轮电源意图，撤销变更后也不应补发。
-                await sessions.settle_idle()
-                await Power.set_signal(
-                    info.execution.after_accomplish,
-                    overwrite=False,
-                    delay=info.execution.after_accomplish_delay * 60,
-                )
+                try:
+                    await sessions.settle_idle()
+                except SessionCleanupUnconfirmed as error:
+                    # 不能跳过 TASK_COMPLETED 和运行耗时登记；仅阻止电源动作。
+                    self.error = error
+                    await info.set_state(status="error")
+                    await Publisher.send(
+                        id=info.task_id,
+                        type=protocol.TASK_NOTICE,
+                        data=WSTaskNoticeData(
+                            level="error",
+                            message="未能确认桌面分身已注销，已跳过任务完成后的电源操作。",
+                        ),
+                    )
+                else:
+                    await Power.set_signal(
+                        info.execution.after_accomplish,
+                        overwrite=False,
+                        delay=info.execution.after_accomplish_delay * 60,
+                    )
 
         await Publisher.send(
             id=info.task_id,

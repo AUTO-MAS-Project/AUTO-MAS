@@ -284,7 +284,7 @@ jobs:
 
       - name: 构建未签名安装程序
         id: setup
-        uses: AUTO-MAS-Project/AUTO-MAS-Setup@b9eff7b7cbbaa4af39f09478c944b3523fae0cec
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@822de462a17d35a4bb5385a609f129c91ccb02c6
         with:
           version-tag: ${{ steps.metadata.outputs.version_tag }}
           source-dir: frontend/dist/win-unpacked

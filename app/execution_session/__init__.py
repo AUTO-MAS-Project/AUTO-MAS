@@ -18,14 +18,7 @@ from .types import (
     WorkerLaunchSpec,
 )
 
-
-def _idle_policy():
-    from app.core import Config
-
-    return Config.setting.DesktopSession.IdleClosePolicy
-
-
-sessions = ExecutionSessionManager(policy=_idle_policy)
+sessions = ExecutionSessionManager()
 
 child_provider = ChildSessionProvider()
 if sys.platform == "win32":

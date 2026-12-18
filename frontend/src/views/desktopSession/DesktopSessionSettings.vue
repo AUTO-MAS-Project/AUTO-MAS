@@ -6,7 +6,6 @@ import { useI18n } from 'vue-i18n'
 import type { GlobalConfig } from '@/api'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
-import { openConfirm } from '@/composables/useConfirm'
 import { getConfig, saveConfig } from '@/utils/config'
 import type { SettingGroupChangeHandler } from '@/views/setting/settingTypes'
 import { useDesktopSessionTargets } from './useDesktopSessionTargets'
@@ -59,33 +58,6 @@ const rows = computed(() =>
     issueText: row.issue ? text(row.issue).replace(/[。.]$/, '') : undefined,
   }))
 )
-
-const desktop = computed(() => props.settings.DesktopSession)
-const policy = computed(() => desktop.value?.IdleClosePolicy ?? 'logoff')
-function saveDesktop(patch: NonNullable<GlobalConfig['DesktopSession']>) {
-  return props.handleSettingGroupChange('DesktopSession', patch)
-}
-const confirmingPolicy = ref(false)
-async function changePolicy(value: unknown) {
-  if (value !== 'keep' && value !== 'disconnect' && value !== 'logoff') return
-  if (value === policy.value || confirmingPolicy.value) return
-  if (policy.value === 'logoff') {
-    confirmingPolicy.value = true
-    try {
-      const confirmed = await openConfirm({
-        tone: 'warning',
-        title: text('idleConfirmTitle'),
-        description: text('idleWarning'),
-        okText: text('idleConfirmContinue'),
-        cancelText: text('cancel'),
-      })
-      if (!confirmed) return
-    } finally {
-      confirmingPolicy.value = false
-    }
-  }
-  void saveDesktop({ IdleClosePolicy: value })
-}
 
 const loggingOut = ref(false)
 async function logout() {
@@ -262,19 +234,6 @@ onMounted(async () => {
         </a-list>
       </div>
     </SettingRow>
-
-    <SettingRow :label="text('idlePolicy')">
-      <a-select
-        class="row-select"
-        :value="policy"
-        :aria-label="text('idlePolicy')"
-        :options="
-          ['logoff', 'disconnect', 'keep'].map(value => ({ value, label: text('idle_' + value) }))
-        "
-        @change="changePolicy"
-      />
-    </SettingRow>
-    <a-alert v-if="policy !== 'logoff'" type="warning" show-icon :message="text('idleWarning')" />
 
     <template #footer>
       <div class="footer-actions">
