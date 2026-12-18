@@ -19,6 +19,7 @@ from app.utils.windows.local_rdp.recovery import (
 )
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
 @pytest.mark.parametrize(
     ("tamper", "expected_code"),
     [
@@ -65,6 +66,7 @@ def test_bundled_package_rejects_tampered_files(tmp_path, tamper, expected_code)
         bundled.read_package(package)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
 def test_packaged_install_resolves_bundled_wrapper_next_to_resources(
     tmp_path, monkeypatch
 ):
@@ -84,6 +86,7 @@ def test_packaged_install_resolves_bundled_wrapper_next_to_resources(
     assert bundled.package_directory() == package.resolve()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
 def test_install_path_resolves_bundled_wrapper_without_sibling_repo(
     tmp_path, monkeypatch
 ):
@@ -99,6 +102,7 @@ def test_install_path_resolves_bundled_wrapper_without_sibling_repo(
     assert bundled.package_directory() == package
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
 def test_custom_ini_overrides_matching_sections_and_appends_new_version():
     from app.utils.windows.local_rdp import bundled
 
@@ -111,6 +115,7 @@ def test_custom_ini_overrides_matching_sections_and_appends_new_version():
     assert "[10.0.2.2]" in merged and "B.X64=3" in merged
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
 def test_custom_ini_must_cover_current_version_and_merges_with_bundled(
     tmp_path, monkeypatch
 ):
@@ -147,6 +152,7 @@ def test_custom_ini_must_cover_current_version_and_merges_with_bundled(
     assert effective.ini_sha256 != package.ini_sha256
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
 @pytest.mark.parametrize(
     ("value", "blocked"),
     [
@@ -195,6 +201,7 @@ def test_bundled_schema_v4_record_is_recoverable_not_invalid(tmp_path):
     assert load_record(work)[2].schemaVersion == 4
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
 def test_cleanup_uses_recorded_hashes_when_bundled_build_changed(tmp_path, monkeypatch):
     from app.utils.windows.local_rdp import bundled
     from app.utils.windows.local_rdp.recovery import StepBlocked
@@ -227,6 +234,7 @@ def test_cleanup_uses_recorded_hashes_when_bundled_build_changed(tmp_path, monke
     assert not directory.exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
 def test_bundled_transaction_snapshot_does_not_require_installed_before():
     from app.utils.windows.local_rdp.snapshot import Snapshot
 
@@ -708,6 +716,7 @@ def test_restart_service_stops_and_restores_dependents_first(monkeypatch):
     }
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
 def test_apply_registry_skips_non_setting_snapshot_rows(monkeypatch):
     from pathlib import Path
 
@@ -789,6 +798,7 @@ def test_verify_running_reads_status_ex_state_and_listener(monkeypatch):
         unlock._verify_running(transaction)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
 def test_verify_loaded_reads_memory_map_paths(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

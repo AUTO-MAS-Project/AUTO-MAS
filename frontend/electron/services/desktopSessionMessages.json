@@ -8,7 +8,11 @@
         "external": "通过（由其他应用接管）",
         "unknown": "未确认 RDP 归属"
       },
-      "service": { "running": "服务正在运行", "stopped": "服务未运行", "unknown": "服务状态未知" },
+      "service": {
+        "running": "服务正在运行",
+        "stopped": "服务未运行",
+        "unknown": "服务状态未知"
+      },
       "listener": {
         "listening": "正在监听",
         "not-listening": "未检测到监听",
@@ -800,6 +804,32 @@
     }
   },
   "zh-TW": {
+    "rdpStatus": {
+      "title": "本機 RDP 狀態",
+      "description": "唯讀檢查 Windows 的 RDP 登錄、服務與接聽，不偵測版本相容性或連線能力。",
+      "owner": {
+        "windows": "Windows 原生登錄",
+        "external": "通過（由其他應用程式接管）",
+        "unknown": "未確認 RDP 歸屬"
+      },
+      "service": {
+        "running": "服務正在執行",
+        "stopped": "服務未執行",
+        "unknown": "服務狀態未知"
+      },
+      "listener": {
+        "listening": "正在接聽",
+        "not-listening": "未偵測到接聽",
+        "unknown": "接聽狀態未知"
+      },
+      "check": "重新偵測",
+      "restore": "還原 RDP",
+      "managedElsewhere": "RDP 由其他軟體接管，AUTO-MAS 無法代為還原。",
+      "checkRequired": "未取得偵測結果，無法判斷 RDP 歸屬。",
+      "ownershipUnverified": "無法確認 RDP 目前歸屬，暫不可還原。",
+      "readOnly": "目前版本僅提供狀態偵測，不修改或還原 Windows RDP 設定。",
+      "failed": "未能取得 RDP 狀態，請重新偵測。"
+    },
     "credssp": "使用 Windows 工作階段認證",
     "passwordlessWarning": "不使用密碼連線時，無法在分身內手動開啟需要系統管理員權限的應用程式。強烈建議設定密碼。",
     "confirmContinue": "繼續",
@@ -1042,6 +1072,32 @@
     }
   },
   "de-DE": {
+    "rdpStatus": {
+      "title": "Lokaler RDP-Status",
+      "description": "Liest die Windows-RDP-Registrierung, den Dienst und den Listener schreibgeschützt aus. Kompatibilität oder Verbindungsfähigkeit werden nicht geprüft.",
+      "owner": {
+        "windows": "Windows-Registrierung",
+        "external": "Bestanden (von anderer App verwaltet)",
+        "unknown": "RDP-Zuordnung unbekannt"
+      },
+      "service": {
+        "running": "Dienst läuft",
+        "stopped": "Dienst gestoppt",
+        "unknown": "Dienststatus unbekannt"
+      },
+      "listener": {
+        "listening": "Lauscht",
+        "not-listening": "Kein Listener erkannt",
+        "unknown": "Listener-Status unbekannt"
+      },
+      "check": "Erneut prüfen",
+      "restore": "RDP wiederherstellen",
+      "managedElsewhere": "RDP wird von einer anderen Anwendung verwaltet. AUTO-MAS kann die Einstellungen nicht wiederherstellen.",
+      "checkRequired": "Ohne Prüfergebnis lässt sich die RDP-Zuordnung nicht bestimmen.",
+      "ownershipUnverified": "Die aktuelle RDP-Zuordnung konnte nicht bestätigt werden. Wiederherstellung nicht verfügbar.",
+      "readOnly": "Diese Version zeigt nur den Status an. Windows-RDP-Einstellungen werden nicht geändert oder wiederhergestellt.",
+      "failed": "RDP-Status konnte nicht gelesen werden. Bitte erneut prüfen."
+    },
     "credssp": "Windows-Sitzungsanmeldedaten verwenden",
     "passwordlessWarning": "Bei einer Verbindung ohne Passwort können Sie in der Sitzung keine Anwendungen manuell starten, die Administratorrechte erfordern. Es wird dringend empfohlen, ein Passwort festzulegen.",
     "confirmContinue": "Fortfahren",
@@ -1284,6 +1340,32 @@
     }
   },
   "sv-SE": {
+    "rdpStatus": {
+      "title": "Lokal RDP-status",
+      "description": "Läser Windows RDP-registrering, tjänst och lyssnare skrivskyddat. Kompatibilitet eller anslutningsförmåga kontrolleras inte.",
+      "owner": {
+        "windows": "Windows-registrering",
+        "external": "Godkänd (hanteras av annan app)",
+        "unknown": "RDP-ägare okänd"
+      },
+      "service": {
+        "running": "Tjänsten körs",
+        "stopped": "Tjänsten är stoppad",
+        "unknown": "Tjänstens status okänd"
+      },
+      "listener": {
+        "listening": "Lyssnar",
+        "not-listening": "Ingen lyssnare hittades",
+        "unknown": "Lyssnarens status okänd"
+      },
+      "check": "Kontrollera igen",
+      "restore": "Återställ RDP",
+      "managedElsewhere": "RDP hanteras av en annan app. AUTO-MAS kan inte återställa inställningarna.",
+      "checkRequired": "Utan kontrollresultat kan RDP-ägaren inte fastställas.",
+      "ownershipUnverified": "Nuvarande RDP-ägare kunde inte bekräftas. Återställning är inte tillgänglig.",
+      "readOnly": "Den här versionen visar bara status. Den ändrar eller återställer inte Windows RDP-inställningar.",
+      "failed": "Kunde inte läsa RDP-status. Kontrollera igen."
+    },
     "credssp": "Använd autentiseringsuppgifterna för Windows-sessionen",
     "passwordlessWarning": "Vid anslutning utan lösenord kan du inte öppna appar som kräver administratörsbehörighet manuellt i sessionen. Vi rekommenderar starkt att du ställer in ett lösenord.",
     "confirmContinue": "Fortsätt",

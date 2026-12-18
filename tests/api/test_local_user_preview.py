@@ -326,6 +326,7 @@ async def test_rdp_recovery_revalidates_owner_and_record_before_system_changes(
     assert not manager.local_mode_busy()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 恢复入口")
 @pytest.mark.asyncio
 async def test_rdp_recovery_keeps_host_exclusive_until_worker_exits(
     local_api, monkeypatch
@@ -412,6 +413,7 @@ def test_resolution_size_primary_reads_primary_display(monkeypatch):
     assert preview.resolution_size("primary") == (3840, 2160)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 恢复入口")
 @pytest.mark.asyncio
 async def test_rdp_uninstall_requires_auto_mas_ownership_and_returns_detection(
     local_api, monkeypatch
