@@ -23,7 +23,6 @@ from app.models.schema import (
     ConfigSnapshotOut,
     ConfigUpdateOut,
     DeclarativeConfigGetOut,
-    FrontendSurfaceMount,
 )
 from app.plugin.errors import PluginBusyError
 
@@ -31,10 +30,9 @@ router = APIRouter(prefix="/api/tool_config", tags=["工具插件"])
 
 
 class ToolItem(BaseModel):
-    configUid: UUID | None = None
+    configUid: UUID
     pluginId: UUID
-    toolType: str | None = None
-    legacyPanel: FrontendSurfaceMount | None = None
+    toolType: str
     title: str
     tag: TagItem | None = None
 
@@ -98,24 +96,6 @@ async def list_tool_configs() -> ToolListOut:
                 tag=entry.ui.tag,
             )
         )
-    # 旧版纯面板与配置工具共用一次目录快照，避免禁用时把旧挂载误判为纯面板。
-    for record in Plugin.list_plugins():
-        if record.uid in Plugin.tool_types:
-            continue
-        frontend = Plugin.mounted_frontend(record)
-        if frontend is None:
-            continue
-        for binding in frontend.bindings:
-            if binding.surface == "tools":
-                items.append(
-                    ToolItem(
-                        pluginId=record.uid,
-                        title=record.compute_display_name() or record.info.plugin_name,
-                        legacyPanel=frontend.surface_mount(
-                            name=record.info.plugin_name, page=binding.page
-                        ),
-                    )
-                )
     return ToolListOut(data=items, uiSources=sources)
 
 

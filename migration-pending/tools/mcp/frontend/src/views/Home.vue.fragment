@@ -1,9 +1,0 @@
-import { scheduleMcpAfterPaint } from '@/composables/useMcpApi'
-
-watch(
-  layoutReady,
-  ready => {
-    if (ready) scheduleMcpAfterPaint()
-  },
-  { flush: 'post' }
-)
