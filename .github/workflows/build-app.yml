@@ -250,7 +250,7 @@ jobs:
         shell: pwsh
 
       - name: 构建安装包
-        uses: ./.github/actions/build-windows-installer
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@822de462a17d35a4bb5385a609f129c91ccb02c6
         with:
           version-tag: ${{ steps.generate_version_info.outputs.version_tag }}
           source-dir: frontend/dist/win-unpacked
