@@ -322,6 +322,7 @@ it('T15 同锁重验不比较市场文案，但仍比较版本、SDK、配置影
   } as const
   const op = newOperation(version, version, undefined, false, {})
   op.kind = 'online_plugin_batch'
+  op.target.platform = identity.platform
   const realInput = boundary.input.getMockImplementation()!
   let customize = (value: Awaited<ReturnType<typeof realInput>>) => value
   boundary.input.mockImplementation(async (...args) => customize(await realInput(...args)))
