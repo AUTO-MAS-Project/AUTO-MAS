@@ -81,9 +81,12 @@ from .tools.backup_archive import (
 )
 from .tools.launcher_start import (
     AUTOPLAY_ARG,
+    LAUNCHER_EXES,
+    LAUNCHER_PROFILES,
     async_start_game_via_launcher,
     async_wait_autoplay_game,
     detect_game_maintenance_text,
+    is_launcher_shell,
     launcher_process_paths,
 )
 from .tools.runtime import OkNteProcessManager, runtime_dir
@@ -92,11 +95,6 @@ logger = get_logger("OK-NTE 自动代理")
 
 # 异环 PC 客户端进程名固定，MAS 接管启动前据此避免重复拉起
 _NTE_CLIENT_PROCESS = "HTGame.exe"
-# 异环必须经启动器拉起（直启 HTGame.exe 会卡界面）：启动器相对目录与候选 exe
-# （国服/国际/台服，对齐 ok-nte 上游）
-_NTE_LAUNCHER_DIR = Path("Neverness To Everness/NTELauncher")
-_NTE_LAUNCHER_EXES = ("NTEGame.exe", "NTEGlobalGame.exe", "NTETWGame.exe")
-_NTE_LAUNCHER_EXES_CASEFOLD = {exe.casefold() for exe in _NTE_LAUNCHER_EXES}
 
 # 启动方式（Game.LaunchMode）在调度台摘要里的展示文案；未知值按默认的 Autoplay 显示
 _LAUNCH_MODE_LABELS = {
@@ -123,16 +121,13 @@ def _load_nte_launcher_path(config_path: Path) -> Path | None:
     launcher_path = Path(str(config.get("Launcher Path") or "").strip())
     if not launcher_path.is_absolute():
         return None
-    expected_dirs = tuple(part.casefold() for part in _NTE_LAUNCHER_DIR.parts)
-    actual_dirs = tuple(
-        part.casefold() for part in launcher_path.parts[-len(expected_dirs) - 1 : -1]
-    )
-    if (
-        actual_dirs != expected_dirs
-        or launcher_path.name.casefold() not in _NTE_LAUNCHER_EXES_CASEFOLD
+    if is_launcher_shell(launcher_path) or any(
+        launcher_path.parent.name.casefold() in (subdir.casefold(), "ntelauncher")
+        and launcher_path.name.casefold() == window.casefold()
+        for _, subdir, window in LAUNCHER_PROFILES
     ):
-        return None
-    return launcher_path
+        return launcher_path
+    return None
 
 
 def _yes_no(value: bool) -> str:
@@ -711,7 +706,7 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
         """解析异环启动器路径（异环直启 HTGame.exe 会卡界面，必须经启动器）。
 
         Game.Path 优先：新语义直接选启动器 exe；旧值是 HTGame.exe 时按
-        <安装根>\\Client\\... 反推 <安装根>\\NTELauncher\\<启动器>。都没有时
+        Client 或 hd\\Client 布局查找各区服启动器。都没有时
         回退 ok-nte 自己的 LauncherTask.json（其注册表回退由 ok-nte 维护）。
         """
         game_path = self.script_config.Game.Path
@@ -721,15 +716,23 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 and game_path.name.casefold() != "htgame.exe"
             ):
                 return game_path
-            for ancestor in game_path.parents:
-                if ancestor.name.casefold() == "client":
-                    global_launcher = ancestor.parent / "NTEGlobalLauncher.exe"
-                    if global_launcher.is_file():
-                        return global_launcher
-                    for exe in _NTE_LAUNCHER_EXES:
-                        candidate = ancestor.parent / "NTELauncher" / exe
-                        if candidate.is_file():
-                            return candidate
+            if game_path.name.casefold() == "htgame.exe":
+                for ancestor in game_path.parents:
+                    if ancestor.name.casefold() != "client":
+                        continue
+                    for root in ancestor.parents[:2]:
+                        for _, subdir, window in LAUNCHER_PROFILES:
+                            candidate = root / subdir / window
+                            if candidate.is_file():
+                                return candidate
+                        for window in LAUNCHER_EXES:
+                            candidate = root / "NTELauncher" / window
+                            if candidate.is_file():
+                                return candidate
+                        for shell, _, _ in LAUNCHER_PROFILES:
+                            candidate = root / shell
+                            if candidate.is_file():
+                                return candidate
                     break
         if use_script_fallback:
             return _load_nte_launcher_path(self.script_config_path)
@@ -1447,12 +1450,13 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 use_script_fallback=use_script_fallback
             )
             if launcher_path is not None:
-                await process.kill_process(launcher_path, kill_tree=False)
-                if launcher_path.name.casefold() == "ntegloballauncher.exe":
-                    # 国际服入口会退出，实际窗口由安装目录中的独立进程承载。
-                    window_process = launcher_process_paths(launcher_path)[1]
-                    # 不结束子进程：游戏由游戏关闭策略单独处理。
-                    await process.kill_process(window_process, kill_tree=False)
+                paths = (
+                    launcher_process_paths(launcher_path)
+                    if is_launcher_shell(launcher_path)
+                    else (launcher_path,)
+                )
+                for path in paths:
+                    await process.kill_process(path, kill_tree=False)
         except Exception as e:
             logger.opt(exception=True).warning(f"中止异环启动器进程失败: {e}")
 
