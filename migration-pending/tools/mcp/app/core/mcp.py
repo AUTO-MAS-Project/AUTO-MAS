@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 
 logger = get_logger("MCP 服务")
 T = TypeVar("T")
+MCP_SESSION_START_TIMEOUT = 5.0
 
 # 操作与标签过滤在 fastapi-mcp 0.4.0 中取并集，因此只用操作白名单。
 # 保留既有工具名；删除、清理、发布、登录和应用更新接口不自动暴露。
@@ -510,6 +511,8 @@ class McpService:
                 self._routes = [
                     route for route in app.routes if id(route) not in previous
                 ]
+            await self._ensure_session_ready()
+            self._check_open()
             from starlette.responses import JSONResponse
 
             # 已匹配但尚未进入端点的请求也要检查关闭标记，防止收尾后重建会话管理器。
@@ -519,6 +522,16 @@ class McpService:
                 async def available(scope, receive, send, endpoint=original):
                     if not self._closing and scope["method"] == "POST":
                         await self._refresh_plugin_tools(app)
+                    if not self._closing and not self._session_running():
+                        try:
+                            await self._ensure_session_ready()
+                        except Exception:
+                            logger.exception("MCP 会话管理器启动失败")
+                            await JSONResponse(
+                                {"detail": "MCP session manager unavailable"},
+                                status_code=503,
+                            )(scope, receive, send)
+                            return
                     if self._closing:
                         await JSONResponse(
                             {"detail": "MCP service is closing"}, status_code=503
@@ -558,6 +571,44 @@ class McpService:
                     self._status.revision += 1
                     logger.exception("MCP 资源清理失败，已禁止再次加载")
             await self._publish()
+
+    def _session_running(self) -> bool:
+        instance = self._instance
+        transport = instance._http_transport if instance is not None else None
+        if transport is None:
+            return False
+        manager, task = transport._session_manager, transport._manager_task
+        return (
+            manager is not None
+            and manager._task_group is not None
+            and task is not None
+            and not task.done()
+        )
+
+    async def _ensure_session_ready(self) -> None:
+        """启动会话管理器并等到任务组就绪；fastapi-mcp 只等待固定 0.1 秒。"""
+        instance = self._instance
+        assert instance is not None
+        transport = instance._http_transport
+        assert transport is not None
+        async with transport._startup_lock:
+            task = transport._manager_task
+            if transport._manager_started and task is not None and task.done():
+                # 已退出的管理器无法复用，复位后由下方重新启动。
+                await transport.shutdown()
+        if self._closing:
+            return
+        await transport._ensure_session_manager_started()
+        async with asyncio.timeout(MCP_SESSION_START_TIMEOUT):
+            while not self._closing:
+                task = transport._manager_task
+                if task is not None and task.done():
+                    exc = None if task.cancelled() else task.exception()
+                    raise RuntimeError("MCP 会话管理器启动后立即退出") from exc
+                manager = transport._session_manager
+                if manager is not None and manager._task_group is not None:
+                    return
+                await asyncio.sleep(0.01)
 
     async def _refresh_plugin_tools(self, app: FastAPI) -> None:
         """插件启停后刷新工具定义，沿用当前连接和请求转发客户端。"""
