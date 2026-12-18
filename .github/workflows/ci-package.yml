@@ -283,7 +283,8 @@ jobs:
           )
 
       - name: 构建未签名安装程序
-        uses: ./.github/actions/build-windows-installer
+        id: setup
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@b9eff7b7cbbaa4af39f09478c944b3523fae0cec
         with:
           version-tag: ${{ steps.metadata.outputs.version_tag }}
           source-dir: frontend/dist/win-unpacked
@@ -293,6 +294,9 @@ jobs:
 
       - name: 验证安装程序静默安装、覆盖更新与卸载
         shell: pwsh
+        env:
+          MAS_PACKER: ${{ steps.setup.outputs.packer }}
+          MAS_SETUP_STUB: ${{ steps.setup.outputs.stub }}
         run: |
           $ErrorActionPreference = 'Stop'
           $smokeDir = Join-Path $env:RUNNER_TEMP 'mas-installer-smoke'
@@ -300,8 +304,8 @@ jobs:
 
           # 1. 使用同一份未签名载荷另打低版测试包，真正执行低版到本次目标的覆盖。
           $oldSetup = Join-Path $env:RUNNER_TEMP 'mas-smoke-previous.exe'
-          & installer/target/release/mas-pack.exe `
-            --stub installer/target/release/auto-mas-setup.exe `
+          & $env:MAS_PACKER `
+            --stub $env:MAS_SETUP_STUB `
             --source frontend/dist/win-unpacked --output $oldSetup `
             --version v0.0.1 --mode full --zstd-level 1
           if ($LASTEXITCODE -ne 0) { throw '旧版测试包生成失败' }
