@@ -223,7 +223,7 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 - **独立全屏子页**：在 `bindings` 中声明 `surface: "extra"`，宿主经 `ConfigEditorContext.extraPages` 下发并通过通用路由按需加载挂载（不阻塞主编辑页首屏）：
   - 托管子页：`/scripts/:scriptId/edit/plugin/:scriptType/page/:pageId`
   - 账号子页：`/scripts/:scriptId/users/:userId/edit/plugin/:scriptType/page/:pageId`
-- **工具页插件**：声明 `{"surface": "tools", "page": "overview"}`，可通过 `panel.requestLocal("POST", "/frame", body)` 请求本机工具端点，并支持 `showDesktopSession` / `onDesktopSessionChange`。
+- **工具页插件**：仅 `ToolPlugin` 可绑定工具页。纯自定义面板可直接使用 `ToolDecl(tool_class=ToolEntry)`。在清单中声明 `{"surface": "tools", "page": "overview"}`，可通过 `panel.requestLocal("POST", "/frame", body)` 请求本机工具端点，并支持 `showDesktopSession` / `onDesktopSessionChange`。
 - **多客户端演进（如 Qt Quick / QML）**：`pages.<pageId>` 按客户端键分发（`app/plugin/frontend.py` 已校验 `"qt-quick": ".qml"`）。未提供对应客户端入口的插件在对应客户端自动整页降级为声明式表单，支持双端长期共存、逐个插件平滑迁移。
 
 ---

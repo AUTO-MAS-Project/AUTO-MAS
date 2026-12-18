@@ -85,13 +85,12 @@ REMOTE_API_GROUPS = {
     "res",
     "tools",
 }
-# 放行分组里仍需拒绝远程访问的接口（按前缀匹配规范化后的路径）：操作主机桌面与
-# 显示设备、整包导出含明文凭据的数据备份、仅供本机诊断与升级流程使用的接口，以及
+# 放行分组里仍需拒绝远程访问的接口（按前缀匹配规范化后的路径）：
+# 整包导出含明文凭据的数据备份、仅供本机诊断与升级流程使用的接口，以及
 # 改变插件环境的入口（目录项写安装触发器、安装后的重启交接）。网页端插件环境只读：
 # 已装插件与市场目录照常查询，各插件自己的路由与面板资源照常转发；安装、升级、
 # 卸载命令另由触发器入口按目标拒绝（见 remote_origin.remote_plugin_change_denied）。
 REMOTE_BLOCKED_PREFIXES = (
-    "/api/setting/virtual-display/",
     "/api/setting/backup",
     "/api/plugin/issue-report-",
     "/api/plugin/installation/restart",
@@ -111,10 +110,7 @@ def remote_api_allowed(path: str) -> bool:
         return True
     if parts[2] not in REMOTE_API_GROUPS:
         return False
-    return not any(
-        normalized == prefix.rstrip("/") or normalized.startswith(prefix)
-        for prefix in REMOTE_BLOCKED_PREFIXES
-    )
+    return not normalized.startswith(REMOTE_BLOCKED_PREFIXES)
 
 
 # 登录失败退避：网关多经隧道或反向代理访问，看不到真实来源，因此全局计数
