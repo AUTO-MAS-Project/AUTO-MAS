@@ -180,6 +180,8 @@ export function registerDesktopSession(
   })
   const service = new DesktopSessionService(
     snapshot => {
+      if (snapshot.pendingReboot && autoConnect?.phase === 'waiting-preview')
+        finishAutoConnect('failed')
       const sid = snapshot.state === 'connected' ? (snapshot.sessionId ?? null) : null
       if (connectedId !== sid) {
         connectedId = sid
@@ -202,10 +204,14 @@ export function registerDesktopSession(
     )
   }
 
+  function getPreviewOwner(event: IpcMainInvokeEvent): BrowserWindow | null {
+    return fromPreview(event) ? preview : null
+  }
+
   function promptOwner(event: IpcMainInvokeEvent): BrowserWindow | null {
     const main = getMainWindow()
     if (isApplicationWindowSender(event, main, { allowDevelopment: true })) return main
-    return fromPreview(event) ? preview : null
+    return getPreviewOwner(event)
   }
 
   function setRendererResponsive(window: BrowserWindow, responsive: boolean) {
@@ -614,6 +620,7 @@ export function registerDesktopSession(
       const request = taskConnectRequest()
       if (closeFlight) return Promise.resolve('cancelled')
       if (autoConnect) return autoConnect.result
+      if (service.snapshot.pendingReboot) return Promise.resolve('failed')
       if (preview && unresponsive.has(preview)) return Promise.resolve('preview_unavailable')
       let finish: (result: DesktopSessionConnectResult) => void = () => undefined
       const result = new Promise<DesktopSessionConnectResult>(resolve => {
@@ -643,9 +650,17 @@ export function registerDesktopSession(
     if (fromPreview(event) && autoConnect && autoConnect.id === id) finishAutoConnect('cancelled')
   })
   ipcMain.handle('desktop-session:check', event => (fromPreview(event) ? service.check() : null))
-  ipcMain.handle('desktop-session:repair', (event, approved: unknown) =>
-    fromPreview(event) ? service.repair(approved) : 'invalid_request'
+  ipcMain.handle(
+    'desktop-session:repair',
+    (event, approved: unknown, allowPreservePendingReboot: unknown) => {
+      if (!fromPreview(event)) return 'invalid_request'
+      return closeFlight ? 'busy' : service.repair(approved, allowPreservePendingReboot)
+    }
   )
+  ipcMain.handle('desktop-session:undo-repair', (event, recordId: unknown) => {
+    if (!fromPreview(event)) return 'invalid_request'
+    return closeFlight ? 'busy' : service.undoRepair(recordId)
+  })
   ipcMain.handle('desktop-session:pending', event => {
     if (!fromPreview(event)) return null
     const request = pending.shift()
@@ -769,6 +784,7 @@ export function registerDesktopSession(
       return labels().showPreview
     },
     showPreview,
+    getPreviewOwner,
     refreshMinimizePreference() {
       if (!preview || preview.isDestroyed()) return
       if (trayHidden && getConnectionPreferences().minimizeToTray !== true) {
