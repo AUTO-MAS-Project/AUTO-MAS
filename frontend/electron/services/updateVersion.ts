@@ -1,3 +1,7 @@
+/** 已校验的应用发行 tag 对应的 Python SDK 版本（如 v5.10.0-beta.2 → 5.10.0b2）。 */
+export const sdkVersionFromTag = (version: string) =>
+  version.slice(1).replace(/-beta\.(\d+)$/, 'b$1')
+
 interface ParsedVersion {
   release: number[]
   /** 无预发布段时为 null；正式版排在同号预发布版之前 */

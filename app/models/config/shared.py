@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 from pydantic import BeforeValidator, Field, TypeAdapter
 
 from app.config import ConfigGroup, Virtual, encrypted, tz, ui
+from app.config.task_fields import _TaskField
 from app.config.types import FilePath, WindowsNameString
 
 if TYPE_CHECKING:
@@ -75,17 +76,21 @@ ProxyStatus = Literal["未知", "成功", "失败", "维护中", "运行中"]
 class AccountNameFields(ConfigGroup):
     """账号名称与启用状态、剩余天数、备注、标签。全部专项都有。"""
 
-    Name: WindowsNameString = Field(
+    Name: Annotated[WindowsNameString, _TaskField.INPUT] = Field(
         default_factory=lambda: "新账号", description="账号名称"
     )
 
-    Notes: str = Field(default_factory=lambda: "无", description="备注")
-
-    RemainedDay: Annotated[int, Field(ge=-1, le=9999), none_as(-1)] = Field(
-        default_factory=lambda: -1, description="剩余天数"
+    Notes: Annotated[str, _TaskField.INPUT] = Field(
+        default_factory=lambda: "无", description="备注"
     )
 
-    Status: bool = Field(default_factory=lambda: True, description="是否启用")
+    RemainedDay: Annotated[
+        int, Field(ge=-1, le=9999), none_as(-1), _TaskField.RESULT
+    ] = Field(default_factory=lambda: -1, description="剩余天数")
+
+    Status: Annotated[bool, _TaskField.INPUT] = Field(
+        default_factory=lambda: True, description="是否启用"
+    )
 
     Tag: Virtual[str] = Field(default_factory=lambda: None, description="账号标签信息")
 
@@ -105,19 +110,19 @@ class AccountCredentialFields(ConfigGroup):
 class AccountScriptHookFields(ConfigGroup):
     """任务前后执行脚本。BAAH 无此项。"""
 
-    IfScriptAfterTask: bool = Field(
+    IfScriptAfterTask: Annotated[bool, _TaskField.INPUT] = Field(
         default_factory=lambda: False, description="是否在任务后执行脚本"
     )
 
-    IfScriptBeforeTask: bool = Field(
+    IfScriptBeforeTask: Annotated[bool, _TaskField.INPUT] = Field(
         default_factory=lambda: False, description="是否在任务前执行脚本"
     )
 
-    ScriptAfterTask: FilePath = Field(
+    ScriptAfterTask: Annotated[FilePath, _TaskField.INPUT] = Field(
         default_factory=lambda: None, description="任务后脚本路径"
     )
 
-    ScriptBeforeTask: FilePath = Field(
+    ScriptBeforeTask: Annotated[FilePath, _TaskField.INPUT] = Field(
         default_factory=lambda: None, description="任务前脚本路径"
     )
 
@@ -125,12 +130,14 @@ class AccountScriptHookFields(ConfigGroup):
 class AccountRunFields(ConfigGroup):
     """上次代理日期与代理次数。全部专项都有。"""
 
-    LastProxyDate: Annotated[datetime, tz(UTC4), ui(format="date")] = Field(
+    LastProxyDate: Annotated[
+        datetime, tz(UTC4), ui(format="date"), _TaskField.RESULT
+    ] = Field(
         default_factory=lambda: datetime(2000, 1, 1, tzinfo=UTC4),
         description="上次代理日期",
     )
 
-    ProxyTimes: Annotated[int, Field(ge=0, le=9999)] = Field(
+    ProxyTimes: Annotated[int, Field(ge=0, le=9999), _TaskField.RESULT] = Field(
         default_factory=lambda: 0, description="代理次数"
     )
 
@@ -138,7 +145,7 @@ class AccountRunFields(ConfigGroup):
 class AccountRunStatusFields(ConfigGroup):
     """上次运行结果。没有「上次状态」概念的专项（General、BAAH、HSR、Src）不继承。"""
 
-    LastProxyStatus: ProxyStatus = Field(
+    LastProxyStatus: Annotated[ProxyStatus, _TaskField.RESULT] = Field(
         default_factory=lambda: "未知", description="上次代理状态"
     )
 
@@ -153,21 +160,29 @@ AccountDataFields = (AccountRunFields, AccountRunStatusFields)
 class AccountNotifyFields(ConfigGroup):
     """账号通知：全部专项都有，服务端推送与邮件收件人。"""
 
-    Enabled: bool = Field(default_factory=lambda: False, description="是否启用通知")
+    Enabled: Annotated[bool, _TaskField.HOST] = Field(
+        default_factory=lambda: False, description="是否启用通知"
+    )
 
-    IfSendMail: bool = Field(default_factory=lambda: False, description="是否发送邮件")
+    IfSendMail: Annotated[bool, _TaskField.HOST] = Field(
+        default_factory=lambda: False, description="是否发送邮件"
+    )
 
-    IfSendStatistic: bool = Field(
+    IfSendStatistic: Annotated[bool, _TaskField.HOST] = Field(
         default_factory=lambda: False, description="是否发送统计信息"
     )
 
-    IfServerChan: bool = Field(
+    IfServerChan: Annotated[bool, _TaskField.HOST] = Field(
         default_factory=lambda: False, description="是否启用 Server 酱"
     )
 
-    ServerChanKey: str = Field(default_factory=lambda: "", description="Server 酱密钥")
+    ServerChanKey: Annotated[str, _TaskField.HOST] = Field(
+        default_factory=lambda: "", description="Server 酱密钥"
+    )
 
-    ToAddress: str = Field(default_factory=lambda: "", description="收件地址")
+    ToAddress: Annotated[str, _TaskField.HOST] = Field(
+        default_factory=lambda: "", description="收件地址"
+    )
 
 
 def local_timezone(_model: object = None) -> timezone:

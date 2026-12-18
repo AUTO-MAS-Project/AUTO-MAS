@@ -1,8 +1,10 @@
-import { ipcMain, type BrowserWindow } from 'electron'
+import { app, ipcMain, type BrowserWindow } from 'electron'
 import { isApplicationWindowSender } from './analyticsHandlers'
 import { AppUpdateService, checkAppUpdate } from '../services/appUpdateService'
 import type { BackendService } from '../services/backendService'
-import type { AppUpdateCheck, AppUpdateSettings } from '../services/appUpdateTypes'
+import type { AppUpdateCheck, AppUpdateSettings, UpgradePolicy } from '../services/appUpdateTypes'
+import { FullUpgrade } from '../services/fullUpgrade'
+import { hasStartupOperation } from '../services/startupOperation'
 import type { DesktopUpdateTarget } from '../services/instanceConfig'
 import { PluginPreviewService } from '../services/pluginPreviewService'
 import { createCommandId, resolveRuntimeLaunchConfig } from '../services/runtime'
@@ -48,7 +50,17 @@ export function registerAppUpdateHandlers(options: {
       const window = options.window()
       if (window && !window.isDestroyed()) window.webContents.send('app-update:event', event)
     },
-    upgradePreview
+    upgradePreview,
+    {
+      version: () => app.getVersion(),
+      upgrade: (version, input) => {
+        const config = resolveLaunch()
+        // 与启动接管使用同一分界。已托管组合缺发行预置时必须阻断，不能回落到旧下载器。
+        if (config.mode === 'managed' && hasStartupOperation(config.appRoot))
+          return new FullUpgrade(version, input, config, options.backend())
+      },
+      quit: options.quit,
+    }
   )
   updateService = service
   const preview = new PluginPreviewService(resolveLaunch, options.backendUrl)
@@ -79,7 +91,7 @@ export function registerAppUpdateHandlers(options: {
         update_info: {},
       }
     }
-    return checkAppUpdate(input)
+    return checkAppUpdate({ ...input, currentVersion: app.getVersion() })
   })
   register(
     'app-update:status',
@@ -106,6 +118,10 @@ export function registerAppUpdateHandlers(options: {
     requireOwnedUpdate()
     await service.switchToCnb()
     return { code: 200 }
+  })
+  register('app-update:confirm', (operationId: string, policy: UpgradePolicy) => {
+    requireOwnedUpdate()
+    service.confirmUpgrade(operationId, policy)
   })
   register('app-update:install', async () => {
     // 确认后端归属后执行已准备更新包的安装，并退出当前应用。

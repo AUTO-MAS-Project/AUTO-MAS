@@ -33,6 +33,7 @@ from ..fields import (
 )
 from ..fields.hints import UI_MASKED_VALUE, UiVisibility
 from ..fields.ref import validate_trigger_command
+from ..task_fields import _under_task_writes
 from ..types import TzMarker
 from .node import ExportContext, NodeState
 from .staging import StagedOp
@@ -127,6 +128,8 @@ class ConfigGroup(BaseModel):
         workspace = entry.effective
         if workspace is not entry and workspace.__dict__.get(group) is self:
             entry._require_write_access()
+            if _under_task_writes(entry):
+                raise ValueError("自动任务须在原配置对象上赋值并提交")
             # 父层引用也只能写本边界，不能绕过局部回退直接修改父壳。
             entry._build_workspace()
             target = entry.effective.__dict__[group]

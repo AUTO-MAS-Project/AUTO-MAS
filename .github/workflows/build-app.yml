@@ -294,11 +294,26 @@ jobs:
         run: Compress-Archive -Path .\Setup\AUTO-MAS-Setup.exe -DestinationPath AUTO-MAS-Setup-${{ steps.generate_version_info.outputs.version_tag }}-x64.zip -Force
         shell: pwsh
 
+      - name: 将已核验的发行预置绑定到最终安装包
+        if: inputs.include_verified_preset
+        shell: pwsh
+        env:
+          VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
+        run: |
+          $zip = "AUTO-MAS-Setup-$env:VERSION_TAG-x64.zip"
+          $release = Get-Content frontend/dist/win-unpacked/resources/preset/release.json -Raw | ConvertFrom-Json
+          if ($release.appVersion -cne $env:VERSION_TAG) { throw '预置与发行标签不匹配' }
+          $release | Select-Object schemaVersion,appVersion,platform,sdkVersion,pythonVersion,sourceCommit,
+            @{ n='archive'; e={ $zip } }, @{ n='archiveSha256'; e={ (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() } } |
+            ConvertTo-Json -Compress | Set-Content "$zip.json" -Encoding utf8
+
       - name: 上传构建产物
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: build-artifacts
-          path: AUTO-MAS-*-x64.zip
+          path: |
+            AUTO-MAS-*-x64.zip
+            AUTO-MAS-Setup-*-x64.zip.json
           retention-days: 30
 
   release:
@@ -385,6 +400,13 @@ jobs:
             [已有 Mirror酱 CDK ？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=AUTO_MAS&source=auto-mas-release)
           files: artifacts/*
           prerelease: ${{ needs.build.outputs.is_prerelease }}
+
+      - name: 通知 dev 上的 SDK 机器人补齐发行标签
+        # 已发布的软件包不因通知失败重发。后续 dev 构建或手动同步可补齐。
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run ci-package.yml --ref dev -F sync_sdk_tags=true
 
       - name: 更新公告被熔断时开 issue 告知
         # 同一版重跑不重复开 issue：按标题找到已开的就追加评论。

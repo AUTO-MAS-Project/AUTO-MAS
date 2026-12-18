@@ -1,9 +1,0 @@
-  virtual_display_action_finished: finished({ action: ['check', 'remove'] as const }),
-
-  virtual_display_prompt_answered: finished({ choice: ['remove', 'cancel', 'keep'] as const }),
-
-      'virtual_display',
-
-      'virtual_display_mode',
-
-  'virtual_display_prompt_answered',

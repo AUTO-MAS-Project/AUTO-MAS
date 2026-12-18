@@ -86,6 +86,10 @@ vi.mock('@/views/pluginCenter/usePluginCenter', () => ({
     },
   }),
 }))
+vi.mock('@/composables/useAppLifecycle', () => ({
+  beginIntentionalBackendRestart: vi.fn(),
+  endIntentionalBackendRestart: vi.fn(),
+}))
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm: vi.fn() }) }))
 vi.mock('@/composables/useUpdateDownload', () => ({
   useUpdateDownload: () => ({

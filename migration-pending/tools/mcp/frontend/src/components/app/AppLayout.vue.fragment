@@ -1,9 +1,0 @@
-import { cancelMcpPaint, scheduleMcpAfterPaint } from '@/composables/useMcpApi'
-
-// 首页等布局就绪；若用户提前切页，由当前业务页的首帧接续启动放行。
-
-  if (route.name !== 'Home') scheduleMcpAfterPaint()
-
-watch(() => route.path, cancelMcpPaint, { flush: 'pre' })
-
-onUnmounted(cancelMcpPaint)

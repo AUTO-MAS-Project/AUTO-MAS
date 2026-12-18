@@ -1,9 +1,0 @@
-    ensure = AsyncMock()
-    monkeypatch.setattr(desktop_guard, "ensure_desktop_available", ensure)
-
-        assert desktop_guard._task_running() is True
-
-        assert desktop_guard._task_running() is False
-
-    assert desktop_guard._task_running() is False
-    assert ensure.await_count == int(extra is not None)
