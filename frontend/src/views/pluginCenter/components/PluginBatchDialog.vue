@@ -12,6 +12,10 @@ const { t } = useI18n()
 const policy = ref<'wait' | 'stop'>('wait')
 const editable = computed(() => ['idle', 'cancelled', 'failed'].includes(batch.state.value.phase))
 const canCancel = computed(() => ['applying', 'planning'].includes(batch.state.value.phase))
+function showInstalled() {
+  batch.edit()
+  emit('showInstalled')
+}
 function openRepair() {
   if (batch.state.value.canEnterRepair) void navigateTo('/initialization')
   else void window.electronAPI.appRestart()
@@ -91,13 +95,7 @@ function openRepair() {
     </template>
     <template v-else-if="batch.state.value.phase === 'done'">
       <a-alert type="success" :message="t('bootstrap.pluginBatch.done')" />
-      <a-button
-        @click="
-          batch.edit()
-          emit('showInstalled')
-        "
-        >{{ t('core.plugins.tab.installed') }}</a-button
-      >
+      <a-button @click="showInstalled">{{ t('core.plugins.tab.installed') }}</a-button>
     </template>
     <template v-else-if="batch.state.value.phase === 'rolled_back'">
       <a-alert
