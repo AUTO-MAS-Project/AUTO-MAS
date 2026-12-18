@@ -65,19 +65,23 @@ export function selectedScopeUsers(entry: TaskScopeEntry): string[] {
     .map(user => user.uid)
 }
 
+/** 队列 / 托管的默认范围没有临时子项选择或参数；整轮参数单独生效。 */
+export function usesDefaultScopeEntries(draft: TaskScopeDraft): boolean {
+  return (
+    draft.selection === 'all' &&
+    draft.entries.every(
+      entry =>
+        entry.selection === 'all' &&
+        !Object.keys(entry.params).length &&
+        !entry.users.some(user => user.params && Object.keys(user.params).length)
+    )
+  )
+}
+
 /** 显式全选仍保留具体用户；只在选择语义为 all 时使用空子树。 */
 export function scopeRequest(draft: TaskScopeDraft, mode = TaskMode.AUTO_PROXY): TaskCreateIn {
   if (mode !== TaskMode.AUTO_PROXY) throw new Error(t('core.scheduler.scope.targetMissing'))
-  const overrides = draft.entries.some(
-    entry =>
-      Object.keys(entry.params).length ||
-      entry.users.some(user => user.params && Object.keys(user.params).length)
-  )
-  if (
-    draft.selection === 'all' &&
-    !overrides &&
-    draft.entries.every(entry => entry.selection === 'all')
-  ) {
+  if (usesDefaultScopeEntries(draft)) {
     const request = targetRequest({ value: draft.uid, kind: draft.kind }, mode)
     if (Object.keys(draft.params).length) request.tasks['0'].params = draft.params
     return request

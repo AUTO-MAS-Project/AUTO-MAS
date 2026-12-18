@@ -60,3 +60,77 @@ test('@scheduler an automatic run restores its selected queue after reconnect', 
     await page.request.post(`${backend}/api/queue/delete`, { data: { queueId } })
   }
 })
+
+test('@scheduler recurring successes keep the inspected console and the latest run', async ({
+  app,
+  page,
+}) => {
+  // 隔离测试只提供候选队列与运行事件，不提交真正的定时任务。
+  await page.route('**/api/queue/get', route =>
+    route.fulfill({
+      json: {
+        code: 200,
+        index: [{ uid: 'test-queue' }],
+        data: { 'test-queue': { Info: { Name: 'Test timed queue' } } },
+      },
+    })
+  )
+  await page.route('**/api/queue/item/get', route =>
+    route.fulfill({ json: { code: 200, index: [], data: {} } })
+  )
+  await app.goto('/scheduler')
+  const tabs = page.locator('.scheduler-tabs .ant-tabs-nav [role="tab"]')
+  const active = page.locator('.scheduler-tabs .ant-tabs-nav [role="tab"][aria-selected="true"]')
+  const log = page.locator('.log-panel:visible .monaco-editor .view-lines')
+  await expect(tabs).toHaveCount(1)
+
+  const run = (ids: number[]) =>
+    page.evaluate(async ids => {
+      const module = '/src/services/websocket/subscriptions.ts'
+      const { dispatchMessage } = await import(module)
+      for (const id of ids) {
+        const taskId = `test-timed-${id}`
+        const info = {
+          mode: 'AutoProxy',
+          trigger: 'timed',
+          name: 'Test timed queue',
+          status: 'success',
+        }
+        dispatchMessage({
+          id: 'TaskManager',
+          type: 'task.created',
+          data: {
+            taskId,
+            targetId: 'test-queue',
+            mode: info.mode,
+            trigger: info.trigger,
+            taskName: info.name,
+            scripts: [],
+          },
+        })
+        dispatchMessage({
+          id: taskId,
+          type: 'task.log.updated',
+          data: { log: `Result of run #${id}.`, seq: 1, firstLine: 1, append: false },
+        })
+        dispatchMessage({
+          id: taskId,
+          type: 'task.completed',
+          data: { outcome: 'success', result: `Result of run #${id}.`, task: { info } },
+        })
+      }
+    }, ids)
+
+  await run([1])
+  await expect(tabs).toHaveCount(2)
+  const inspected = await active.getAttribute('aria-controls')
+  expect(inspected).toBeTruthy()
+  await expect(log).toContainText('Result of run #1.')
+  await run(Array.from({ length: 25 }, (_, i) => i + 2))
+  await expect(tabs).toHaveCount(3)
+  await expect(active).toHaveAttribute('aria-controls', inspected!)
+  await expect(log).toContainText('Result of run #1.')
+  await tabs.last().click()
+  await expect(log).toContainText('Result of run #26.')
+  await expect(log).not.toContainText('Result of run #1.')
+})
