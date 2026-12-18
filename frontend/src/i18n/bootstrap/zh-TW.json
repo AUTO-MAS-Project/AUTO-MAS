@@ -15,18 +15,10 @@
     "stop": "停止執行中的工作",
     "edit": "返回修改",
     "apply": "確認並套用",
-    "partial": "環境已套用，有外掛發生錯誤或尚未驗證",
-    "done": "外掛變更已套用",
+    "done": "後端已就緒，批次已結束。",
     "rolledBack": "新環境啟動失敗，已還原舊環境",
     "repair": "交接未完成，還原前請查看下方資訊。",
-    "operation": "操作編號：{id}",
-    "item": {
-      "active": "已啟用",
-      "disabled": "已安裝，未啟用",
-      "removed": "已移除",
-      "failed": "載入失敗或狀態不符",
-      "unverified": "未驗證"
-    }
+    "operation": "操作編號：{id}"
   },
   "pluginConflict": {
     "revokedVersions": "已撤回版本",

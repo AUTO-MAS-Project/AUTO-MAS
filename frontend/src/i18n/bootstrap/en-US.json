@@ -15,18 +15,10 @@
     "stop": "Stop running tasks",
     "edit": "Back to selections",
     "apply": "Confirm and apply",
-    "partial": "Environment applied; some plugins failed or were not verified",
-    "done": "Plugin changes applied",
+    "done": "The backend is ready and the batch has finished.",
     "rolledBack": "The new environment failed to start. The previous one was restored.",
     "repair": "The handoff did not finish. Review the details before recovering.",
-    "operation": "Operation ID: {id}",
-    "item": {
-      "active": "Enabled",
-      "disabled": "Installed, disabled",
-      "removed": "Removed",
-      "failed": "Failed to load or unexpected state",
-      "unverified": "Not verified"
-    }
+    "operation": "Operation ID: {id}"
   },
   "pluginConflict": {
     "revokedVersions": "Withdrawn versions",

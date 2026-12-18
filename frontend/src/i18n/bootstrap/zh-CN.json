@@ -15,18 +15,10 @@
     "stop": "停止在途任务",
     "edit": "返回修改",
     "apply": "确认并应用",
-    "partial": "环境已应用，有插件失败或未核实",
-    "done": "插件变更已应用",
+    "done": "后端已就绪，批次已结束。",
     "rolledBack": "新环境启动失败，已恢复旧环境",
     "repair": "未能完成交接，恢复前请查看下方信息。",
-    "operation": "操作编号：{id}",
-    "item": {
-      "active": "已启用",
-      "disabled": "已安装，未启用",
-      "removed": "已移除",
-      "failed": "加载失败或状态不符",
-      "unverified": "未核实"
-    }
+    "operation": "操作编号：{id}"
   },
   "pluginConflict": {
     "revokedVersions": "已撤回版本",

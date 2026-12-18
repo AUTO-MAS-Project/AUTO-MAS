@@ -1432,7 +1432,7 @@ it.each(['before-backup', 'replan', 'marked-before-checkpoint'] as const)(
       ],
       uninstalls: [],
     }
-    op.pluginBatch = { selection, targets: [] }
+    op.pluginBatch = { selection }
     op.stage = 'backing_up'
     op.status = 'needs_repair'
     if (kind !== 'before-backup') {

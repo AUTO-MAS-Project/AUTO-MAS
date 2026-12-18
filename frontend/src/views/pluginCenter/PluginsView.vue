@@ -313,7 +313,7 @@ watch(
         <UpdatesPane v-else @check-updates="refresh" />
       </div>
     </PageSurface>
-    <PluginBatchDialog :batch="batch" />
+    <PluginBatchDialog :batch="batch" @show-installed="selectTab('installed')" />
     <AppModal
       :open="Boolean(conflictFailure)"
       :title="t('core.plugins.actionFailed')"

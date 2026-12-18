@@ -8,7 +8,6 @@ export interface StartupRetry {
 
 export interface ConflictPlugin {
   action?: string
-  enabled?: boolean
   pluginName: string
   packageName: string
   displayName: string
@@ -75,19 +74,6 @@ export interface PluginBatchSelection {
   uninstalls: readonly string[]
 }
 
-export interface PluginBatchTarget {
-  pluginName: string
-  packageName: string
-  version?: string
-  expectedEnabled?: boolean
-}
-
-export interface PluginBatchItemResult {
-  pluginName: string
-  status: 'active' | 'disabled' | 'removed' | 'failed' | 'unverified'
-  detail?: string
-}
-
 export interface PluginBatchSnapshot {
   operationId?: string
   selection?: PluginBatchSelection
@@ -108,7 +94,6 @@ export interface PluginBatchSnapshot {
   taskCount?: number | null
   hasBackgroundWork?: boolean
   canEnterRepair?: boolean
-  items?: PluginBatchItemResult[]
 }
 
 export type OnlinePluginPreview =

@@ -3,12 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import { activeManifest } from './operationHandoffService'
 import { createCommandId, type RuntimeSolverInput } from './runtime'
-import type {
-  PluginBatchItemResult,
-  PluginBatchSelection,
-  PluginBatchTarget,
-  PluginConflictReport,
-} from './runtime/pluginConflictReport'
+import type { PluginBatchSelection, PluginConflictReport } from './runtime/pluginConflictReport'
 import type { InstalledRelease } from './installedRelease'
 
 export const tag = (s: string) => 'v' + s.replace(/^v/i, '')
@@ -101,11 +96,7 @@ export interface StartupOperation {
     pluginPins?: { packageName: string; version: string }[]
   } | null
   catalogDigest?: string
-  pluginBatch?: {
-    selection: PluginBatchSelection
-    targets: PluginBatchTarget[]
-    items?: PluginBatchItemResult[]
-  }
+  pluginBatch?: { selection: PluginBatchSelection }
   replacedRevoked?: boolean
   previousParked?: boolean
   retainedOperations?: string[]

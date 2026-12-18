@@ -149,8 +149,7 @@ function rememberFailure(op: StartupOperation, error: unknown) {
 type Backend = Pick<
   BackendService,
   'startForHandoff' | 'activateAfterHandoff' | 'stopForHandoff' | 'getStatus'
-> &
-  Partial<Pick<BackendService, 'getRuntimeApiEndpoints'>>
+>
 
 /** 整个启动尝试只持有一份 active.json。Runtime 独占候选、备份和目录换入。 */
 export class StartupHandoff {
@@ -383,8 +382,6 @@ export class StartupHandoff {
       if (op.stage !== 'verifying_boot') checkpoint(appRoot, op, 'verifying_boot')
       try {
         await this.boot(op, progress)
-        if (op.kind === 'online_plugin_batch' && op.pluginBatch)
-          await this.capturePluginBatchResult(op)
       } catch (error) {
         rememberFailure(op, error)
         if (signal.aborted || !op.preservedPrevious || !(await this.recover(op, handoff, progress)))
@@ -395,26 +392,6 @@ export class StartupHandoff {
     }
     signal.throwIfAborted()
     return { restored, recoveryMessage, verifiedDigest }
-  }
-
-  private async capturePluginBatchResult(op: StartupOperation) {
-    const batch = op.pluginBatch
-    if (!batch) return
-    batch.items = batch.targets.map(p => ({ pluginName: p.pluginName, status: 'unverified' }))
-    try {
-      const url = this.backend.getRuntimeApiEndpoints?.()?.local
-      if (!url) return
-      const response = await fetch(new URL('/api/plugin/batch-result', url), {
-        method: 'POST',
-        redirect: 'error',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ operationId: op.operationId, targets: batch.targets }),
-        signal: AbortSignal.timeout(8_000),
-      })
-      if (response.ok) batch.items = await response.json()
-    } catch (error) {
-      getLogger('启动接管').warn('未读到插件批次运行结果', error)
-    }
   }
 
   private async recordHandoffFailure(
@@ -490,7 +467,6 @@ export class StartupHandoff {
     try {
       const result = await this.applyAndBoot(op, handoff, progress)
       await this.settle(op, handoff, client, version, result.restored, result.verifiedDigest)
-      return result
     } catch (error) {
       if (this.backend.getStatus().isRunning) await this.backend.stopForHandoff()
       if (this.controller.signal.aborted || op.stage === 'completed') throw error

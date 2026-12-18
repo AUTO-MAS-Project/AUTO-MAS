@@ -7,13 +7,11 @@ import { navigateTo } from '@/router'
 import type { PluginBatchController } from '../usePluginBatch'
 
 const { batch } = defineProps<{ batch: PluginBatchController }>()
+const emit = defineEmits<{ showInstalled: [] }>()
 const { t } = useI18n()
 const policy = ref<'wait' | 'stop'>('wait')
 const editable = computed(() => ['idle', 'cancelled', 'failed'].includes(batch.state.value.phase))
 const canCancel = computed(() => ['applying', 'planning'].includes(batch.state.value.phase))
-const hasUnverified = computed(() =>
-  batch.state.value.items?.some(item => item.status === 'failed' || item.status === 'unverified')
-)
 function openRepair() {
   if (batch.state.value.canEnterRepair) void navigateTo('/initialization')
   else void window.electronAPI.appRestart()
@@ -92,17 +90,14 @@ function openRepair() {
       </div>
     </template>
     <template v-else-if="batch.state.value.phase === 'done'">
-      <a-alert
-        :type="hasUnverified ? 'warning' : 'success'"
-        :message="t(hasUnverified ? 'bootstrap.pluginBatch.partial' : 'bootstrap.pluginBatch.done')"
-      />
-      <ul>
-        <li v-for="item in batch.state.value.items" :key="item.pluginName">
-          {{ item.pluginName }} · {{ t(`bootstrap.pluginBatch.item.${item.status}`) }}
-          <small v-if="item.detail">{{ item.detail }}</small>
-        </li>
-      </ul>
-      <a-button @click="batch.edit">{{ t('bootstrap.comp.close') }}</a-button>
+      <a-alert type="success" :message="t('bootstrap.pluginBatch.done')" />
+      <a-button
+        @click="
+          batch.edit()
+          emit('showInstalled')
+        "
+        >{{ t('core.plugins.tab.installed') }}</a-button
+      >
     </template>
     <template v-else-if="batch.state.value.phase === 'rolled_back'">
       <a-alert

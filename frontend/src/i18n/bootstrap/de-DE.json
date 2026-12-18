@@ -15,18 +15,10 @@
     "stop": "Laufende Aufgaben stoppen",
     "edit": "Zurück zur Auswahl",
     "apply": "Bestätigen und anwenden",
-    "partial": "Umgebung angewendet; einige Plugins sind fehlgeschlagen oder ungeprüft",
-    "done": "Plugin-Änderungen angewendet",
+    "done": "Das Backend ist bereit, der Vorgang ist abgeschlossen.",
     "rolledBack": "Die neue Umgebung konnte nicht starten. Die vorherige wurde wiederhergestellt.",
     "repair": "Übergabe unvollständig. Vor der Wiederherstellung die Details prüfen.",
-    "operation": "Vorgangs-ID: {id}",
-    "item": {
-      "active": "Aktiviert",
-      "disabled": "Installiert, deaktiviert",
-      "removed": "Entfernt",
-      "failed": "Ladefehler oder unerwarteter Zustand",
-      "unverified": "Nicht geprüft"
-    }
+    "operation": "Vorgangs-ID: {id}"
   },
   "pluginConflict": {
     "revokedVersions": "Zurückgezogene Versionen",

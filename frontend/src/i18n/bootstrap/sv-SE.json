@@ -15,18 +15,10 @@
     "stop": "Stoppa pågående uppgifter",
     "edit": "Tillbaka till urval",
     "apply": "Bekräfta och tillämpa",
-    "partial": "Miljön har tillämpats, men vissa tillägg misslyckades eller har inte verifierats",
-    "done": "Tilläggsändringarna har tillämpats",
+    "done": "Serverdelen är redo och batchen är avslutad.",
     "rolledBack": "Den nya miljön kunde inte starta. Den tidigare återställdes.",
     "repair": "Överlämningen slutfördes inte. Kontrollera detaljerna före återställning.",
-    "operation": "Åtgärds-ID: {id}",
-    "item": {
-      "active": "Aktiverat",
-      "disabled": "Installerat, inaktiverat",
-      "removed": "Borttaget",
-      "failed": "Kunde inte laddas eller hade oväntad status",
-      "unverified": "Inte verifierat"
-    }
+    "operation": "Åtgärds-ID: {id}"
   },
   "pluginConflict": {
     "revokedVersions": "Uttagna versioner",

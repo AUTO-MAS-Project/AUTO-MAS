@@ -54,7 +54,7 @@ export function registerAppUpdateHandlers(options: {
   backend: () => BackendService
   ownsBackend: () => boolean
   quit: () => Promise<void>
-  runEnvironmentOperation?: (operation: () => Promise<void>) => Promise<void>
+  runEnvironmentOperation: (operation: () => Promise<void>) => Promise<void>
 }): void {
   // 注册应用更新 IPC，绑定主窗口、后端归属与更新服务，并限制请求必须来自应用页面。
   const resolveLaunch = () => resolveRuntimeLaunchConfig(options.installRoot)
@@ -172,20 +172,19 @@ export function registerAppUpdateHandlers(options: {
   const requireBatch = () => {
     if (!batchAvailable()) throw new Error('当前应用不支持受管的插件批次')
   }
-  register('plugin-batch:status', () => ({
-    available: batchAvailable(),
-    snapshot: batchAvailable() ? batch.status() : batch.snapshot,
-  }))
+  register('plugin-batch:status', () => {
+    const available = batchAvailable()
+    return { available, snapshot: available ? batch.status() : batch.snapshot }
+  })
   register('plugin-batch:preview', (selection: PluginBatchSelection, id?: string) => {
     requireBatch()
     return batch.preview(selection, id)
   })
   register('plugin-batch:confirm', (id: string, lock: string, policy: UpgradePolicy) => {
     requireBatch()
-    const execute = async () => {
+    return options.runEnvironmentOperation(async () => {
       await batch.confirm(id, lock, policy)
-    }
-    return options.runEnvironmentOperation ? options.runEnvironmentOperation(execute) : execute()
+    })
   })
   register('plugin-batch:cancel', (id?: string) => batch.cancel(id))
   register('plugin-preview:open', (target: PluginPreviewTarget) => {

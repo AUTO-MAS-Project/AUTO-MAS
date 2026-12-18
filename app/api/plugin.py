@@ -33,9 +33,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-import os
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as installed_version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional
 from uuid import UUID
@@ -747,67 +744,6 @@ async def build_online_solver_input(
             detail=exc.detail(),
         ) from exc
     return JSONResponse(content=result)
-
-
-class PluginBatchResultTarget(BaseModel):
-    pluginName: str
-    packageName: str
-    version: str | None = None
-    expectedEnabled: bool | None = None
-
-
-class PluginBatchResultIn(BaseModel):
-    operationId: str
-    targets: list[PluginBatchResultTarget]
-
-
-@_runtime.post(
-    "/batch-result",
-    dependencies=[Depends(require_local_change_client)],
-    include_in_schema=False,
-)
-async def online_batch_result(body: PluginBatchResultIn) -> list[dict[str, str]]:
-    """观察本次已就绪后端的包与插件事实；不决定宿主就绪，也不读求解输入。"""
-    if body.operationId != os.getenv("AUTO_MAS_OPERATION_ID"):
-        raise HTTPException(409, detail="当前后端不属于这批插件变更")
-    results: list[dict[str, str]] = []
-    for target in body.targets:
-        name = target.pluginName
-        result = {"pluginName": name, "status": "unverified"}
-        results.append(result)
-        try:
-            actual = installed_version(target.packageName)
-        except PackageNotFoundError:
-            actual = None
-        if target.version is None:
-            result["status"] = "removed" if actual is None else "failed"
-            if actual is not None:
-                result["detail"] = "卸载的发行包仍在当前环境"
-            continue
-        record = Config.plugin_registry.by_name(name)
-        start_error = Plugin.startup_errors.get(name)
-        if actual is None or Version(actual) != Version(target.version):
-            result.update(status="failed", detail="实际安装的版本与已确认版本不符")
-        elif (
-            start_error
-            or record is None
-            or record._plugin_cls is None
-            or canonicalize_name(record.info.package_name)
-            != canonicalize_name(target.packageName)
-        ):
-            result.update(status="failed", detail=start_error or "插件未能加载")
-        elif record.info.state == PluginState.ENABLED:
-            result["status"] = "active"
-            if target.expectedEnabled is False:
-                result.update(status="failed", detail="原先停用的插件作为依赖被启用了")
-        elif (
-            record.info.state == PluginState.DISABLED
-            and target.expectedEnabled is not True
-        ):
-            result["status"] = "disabled"
-        else:
-            result.update(status="failed", detail="插件未达到预期的加载或启用状态")
-    return results
 
 
 @_runtime.post(

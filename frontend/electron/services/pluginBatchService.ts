@@ -115,13 +115,7 @@ function settledBatch(op: StartupOperation): PluginBatchSnapshot {
       message: `${stage}${diagnostic}${affected}；${data}。`,
     }
   }
-  return {
-    phase: 'done',
-    operationId: op.operationId,
-    items:
-      op.pluginBatch?.items ??
-      op.pluginBatch?.targets.map(item => ({ pluginName: item.pluginName, status: 'unverified' })),
-  }
+  return { phase: 'done', operationId: op.operationId }
 }
 
 export class PluginBatchService {
@@ -372,27 +366,7 @@ export class PluginBatchService {
     const inspect = async () =>
       checked(await drainStatus(backend, 'change-drain', undefined, signal))
     const confirm = async (plan: StartupPlan) => {
-      op.pluginBatch = {
-        selection: batch.selection,
-        targets: [
-          ...batch.selection.installs.map(item => ({
-            pluginName: item.pluginName,
-            packageName: item.packageName,
-            version: item.version,
-            expectedEnabled: plan.choices.find(
-              p =>
-                p.installedVersion &&
-                canonicalPackage(p.packageName) === canonicalPackage(item.packageName)
-            )?.enabled,
-          })),
-          ...plan.choices
-            .filter(p => p.action === 'uninstall')
-            .map(p => ({
-              pluginName: p.pluginName,
-              packageName: p.packageName,
-            })),
-        ],
-      }
+      op.pluginBatch = { selection: batch.selection }
       const state = await drainStatus(backend, 'change-drain', undefined, signal)
       if (state.active || backend.upgradeBackendPid !== pid)
         throw new Error('后端正在处理其他环境变更')

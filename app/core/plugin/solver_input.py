@@ -113,16 +113,12 @@ def _check_batch_selection(request: SolverInputRequest) -> None:
     if request.operationKind != "online_plugin_batch":
         raise SolverInputError("INVALID_REQUEST", "仅在线插件批次可使用市场选择")
     for change in request.requestedInstalls:
-        entry = next(
-            (
-                meta
-                for meta in Config.plugin_catalog.values()
-                if str(meta.uid) == change.catalogUid
-            ),
-            None,
+        entry = (
+            Config.plugin_catalog.get(change.catalogUid) if change.catalogUid else None
         )
         if (
             entry is None
+            or str(entry.uid) != change.catalogUid
             or entry.info.plugin_name != change.pluginName
             or canonicalize_name(entry.info.package_name)
             != canonicalize_name(change.packageName)

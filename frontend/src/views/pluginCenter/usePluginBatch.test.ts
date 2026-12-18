@@ -3,11 +3,13 @@ import { afterEach, expect, it, vi } from 'vite-plus/test'
 import type { PluginCatalogDocument } from '@/api'
 import { usePluginBatch } from './usePluginBatch'
 
+const connected = vi.hoisted(() => vi.fn((_callback: () => void) => () => {}))
+
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('ant-design-vue', () => ({ message: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/services/websocket/connection', () => ({
   connectionState: () => ({ value: 'closed' }),
-  onConnected: () => () => {},
+  onConnected: connected,
 }))
 afterEach(() => vi.unstubAllGlobals())
 
@@ -45,6 +47,31 @@ it('一个预览发送普通 IPC 值，包含市场安装、全部更新以及�
       ],
       uninstalls: ['uninstall'],
     })
+  } finally {
+    scope.stop()
+  }
+})
+
+it('同号结案后复用新后端连接刷新已安装列表，不依赖逐包结果', async () => {
+  const onBatch = vi.fn(
+    (_update: (state: { phase: 'done'; operationId: string }) => void) => () => {}
+  )
+  const reload = vi.fn(async () => {})
+  vi.stubGlobal('window', {
+    electronAPI: {
+      pluginBatchStatus: async () => ({ available: true, snapshot: { phase: 'idle' } }),
+      onPluginBatch: onBatch,
+    },
+  })
+  const scope = effectScope()
+  try {
+    const batch = scope.run(() => usePluginBatch(reload))!
+    await batch.enabled()
+    onBatch.mock.calls[0][0]({ phase: 'done', operationId: 'same-batch' })
+    expect(batch.state.value).toEqual({ phase: 'done', operationId: 'same-batch' })
+    expect(reload).not.toHaveBeenCalled()
+    connected.mock.calls.at(-1)![0]()
+    expect(reload).toHaveBeenCalledOnce()
   } finally {
     scope.stop()
   }

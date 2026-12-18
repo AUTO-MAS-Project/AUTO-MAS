@@ -80,10 +80,11 @@ let backend: ReturnType<typeof makeBackend>
 let work: (() => Promise<void>) | undefined
 let recoverBoot: boolean
 let failCommand: 'swap' | 'recover' | undefined
-let observedTargets: unknown
 const validate = vi.fn()
 const prepare = vi.fn()
 const environmentOperation = vi.fn((action: () => Promise<void>) => action())
+const ownsBackend = vi.fn(() => true)
+const useHttp = vi.fn()
 const invoke = (channel: string, ...args: unknown[]) =>
   io.commands.get('plugin-batch:' + channel)!({}, ...args)
 const current = () => (invoke('status') as { snapshot: PluginBatchSnapshot }).snapshot
@@ -185,7 +186,7 @@ beforeEach(() => {
   drained = true
   recoverBoot = false
   failCommand = undefined
-  observedTargets = undefined
+  ownsBackend.mockReturnValue(true)
   work = undefined
   trace = []
   states = []
@@ -326,18 +327,7 @@ beforeEach(() => {
       }
     }
   )
-  vi.stubGlobal('fetch', async (url: URL, options: RequestInit) => {
-    expect(url.href).toBe(local + '/api/plugin/batch-result')
-    const body = JSON.parse(String(options.body))
-    expect(body.operationId).toBe(opfile()!.operationId)
-    observedTargets = body.targets
-    trace.push('item-result')
-    return Response.json([
-      { pluginName: 'alpha', status: 'failed' },
-      { pluginName: 'beta', status: 'disabled' },
-      { pluginName: 'gamma', status: 'removed' },
-    ])
-  })
+  vi.stubGlobal('fetch', useHttp)
   registerAppUpdateHandlers({
     installRoot: root,
     updatesEnabled: true,
@@ -353,7 +343,7 @@ beforeEach(() => {
       }) as never,
     backendUrl: () => local,
     backend: () => backend as never,
-    ownsBackend: () => true,
+    ownsBackend,
     quit: async () => {
       throw new Error('插件批次不能退出桌面')
     },
@@ -376,11 +366,8 @@ async function preview() {
 it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳、换入与业务放行', async () => {
   const id = await preview()
   await invoke('confirm', id, hash, 'wait')
-  expect(current()).toMatchObject({
-    phase: 'done',
-    operationId: id,
-    items: [{ status: 'failed' }, { status: 'disabled' }, { status: 'removed' }],
-  })
+  expect(current()).toEqual({ phase: 'done', operationId: id })
+  expect(environmentOperation).toHaveBeenCalledOnce()
   expect(trace.filter(stage => stage !== 'change-drain')).toEqual([
     'change-drain/begin',
     'revalidate',
@@ -392,16 +379,11 @@ it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳�
     'backup-quiescent',
     'swap',
     'boot:new',
-    'item-result',
     'settle',
     'activate',
     'unlock',
   ])
-  expect(observedTargets).toEqual([
-    { pluginName: 'alpha', packageName: 'alpha-pkg', version: '1.0' },
-    { pluginName: 'beta', packageName: 'beta-pkg', version: '2.0', expectedEnabled: false },
-    { pluginName: 'gamma', packageName: 'gamma-pkg' },
-  ])
+  expect(useHttp).not.toHaveBeenCalled()
   expect(opfile()).toBeUndefined()
   expect(
     readJson<StartupOperation>(join(root, 'runtime-state/operations/history', id + '.json'))
@@ -418,6 +400,37 @@ it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳�
     () => {}
   )
   expect(afterRestart.status()).toEqual(current())
+  const history = join(root, 'runtime-state/operations/history', id + '.json')
+  const saved = readJson<StartupOperation>(history)!
+  expect(saved.pluginBatch).toEqual({ selection })
+  const legacy = {
+    ...saved,
+    pluginBatch: { selection, targets: [{ pluginName: 'alpha' }], items: [{ status: 'failed' }] },
+  }
+  writeJson(history, legacy)
+  expect(afterRestart.status()).toEqual({ phase: 'done', operationId: id })
+  expect(readJson(history)).toEqual(legacy)
+})
+
+it('每次读取只求一次批次能力；非托管确认不进入协调锁', async () => {
+  expect(invoke('status')).toEqual({ available: true, snapshot: { phase: 'idle' } })
+  expect(ownsBackend).toHaveBeenCalledOnce()
+  ownsBackend.mockClear()
+  ownsBackend.mockReturnValue(false)
+  expect(invoke('status')).toEqual({ available: false, snapshot: { phase: 'idle' } })
+  expect(ownsBackend).toHaveBeenCalledOnce()
+  expect(() => invoke('confirm', 'unknown', hash, 'wait')).toThrow('当前应用不支持受管的插件批次')
+  expect(environmentOperation).not.toHaveBeenCalled()
+})
+
+it('协调器没拿到锁时，确认不会直接触发排空或候选准备', async () => {
+  const id = await preview()
+  environmentOperation.mockRejectedValueOnce(new Error('另有环境变更进行中'))
+  await expect(invoke('confirm', id, hash, 'stop')).rejects.toThrow('另有环境变更进行中')
+  expect(trace).not.toContain('change-drain/begin')
+  expect(prepare).not.toHaveBeenCalled()
+  expect(current()).toMatchObject({ phase: 'confirm', operationId: id })
+  await invoke('cancel', id)
 })
 
 it('业务启动失败时先停新实例，成套恢复后才启动旧实例', async () => {
@@ -639,7 +652,7 @@ it('只在原号重新预览并确认后撤掉旧重预览标记，不会由归�
   const op = newOperation(version, version, undefined, false, {})
   op.kind = 'online_plugin_batch'
   op.status = 'needs_repair'
-  op.pluginBatch = { selection, targets: [] }
+  op.pluginBatch = { selection }
   const file = join(root, 'config/frontend_config.json')
   writeJson(join(root, 'runtime-state/operations/history', op.operationId + '.json'), op)
   writeJson(file, {
