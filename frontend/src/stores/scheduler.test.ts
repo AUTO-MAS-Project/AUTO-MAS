@@ -160,12 +160,9 @@ it('只收起相同队列的定时成功，不收起待运行、运行中、手�
   ])
 })
 
-it('重连补回旧记录时只合并这批成功，不用晚到的快照替换已看到的运行', async () => {
-  start('live')
-  finish('live')
-  store.activeTab = 'main'
-  getFinishedTasks.mockResolvedValue({
-    tasks: ['old-1', 'old-2', 'live'].map(taskId => ({
+function finishedSnapshot(taskIds: string[]) {
+  return {
+    tasks: taskIds.map(taskId => ({
       taskId,
       targetId: 'queue-a',
       mode: TaskMode.AUTO_PROXY,
@@ -174,11 +171,93 @@ it('重连补回旧记录时只合并这批成功，不用晚到的快照替换�
       outcome: 'success',
       log: taskId,
     })),
+  }
+}
+
+it('连续重连每次补一条成功，只保留正在看的旧结果和最新结果', async () => {
+  const finished: string[] = []
+  for (let i = 1; i <= 23; i++) {
+    finished.push(`offline-${i}`)
+    getFinishedTasks.mockResolvedValue(finishedSnapshot(finished.slice(-10)))
+    await runtime.refreshTaskRuntimeSnapshot()
+  }
+  expect(runIds()).toEqual(['offline-1', 'offline-23'])
+  const inspected = store.tabs.find(tab => tab.key === store.activeTab)
+  expect(inspected?.taskId).toBe('offline-1')
+  expect(runtime.getTaskRuntimeState('offline-1')?.log).toBe('offline-1')
+  expect(runtime.getTaskRuntimeState('offline-23')?.log).toBe('offline-23')
+})
+
+it('重连补回更早的运行时，不另开已被本地成功结果取代的旧标签', async () => {
+  start('live')
+  finish('live')
+  store.activeTab = 'main'
+  getFinishedTasks.mockResolvedValue(finishedSnapshot(['old-1', 'old-2', 'live']))
+
+  await runtime.refreshTaskRuntimeSnapshot()
+  expect(runIds()).toEqual(['live'])
+  expect(store.activeTab).toBe('main')
+  await runtime.refreshTaskRuntimeSnapshot()
+  expect(runIds()).toEqual(['live'])
+})
+
+it('已有运行不在快照中时无法比较先后，不收起本地已有的标签', async () => {
+  start('local')
+  finish('local')
+  store.activeTab = 'main'
+  getFinishedTasks.mockResolvedValue(finishedSnapshot(['offline-1', 'offline-2']))
+
+  await runtime.refreshTaskRuntimeSnapshot()
+  expect(runIds()).toEqual(['local', 'offline-2'])
+})
+
+it('已打开的运行断线期间成功时，也按服务端顺序收起旧成功', async () => {
+  start('prior-success')
+  finish('prior-success')
+  start('running-when-disconnected')
+  store.activeTab = 'main'
+  getFinishedTasks.mockResolvedValue(
+    finishedSnapshot(['prior-success', 'running-when-disconnected'])
+  )
+
+  await runtime.refreshTaskRuntimeSnapshot()
+  expect(runIds()).toEqual(['running-when-disconnected'])
+  expect(runtime.getTaskRuntimeState('running-when-disconnected')?.log).toBe(
+    'running-when-disconnected'
+  )
+})
+
+it('重连收起旧成功时保留草稿、手工、异常及运行中标签', async () => {
+  start('draft')
+  finish('draft')
+  const draft = store.tabs.find(tab => tab.taskId === 'draft')!
+  draft.scope = { uid: 'queue-a', kind: 'queue', selection: 'none', params: {}, entries: [] }
+  start('failed')
+  finish('failed', 'error')
+  start('manual', 'queue-a', TaskTriggerReason.MANUAL)
+  finish('manual')
+  start('partial')
+  finish('partial', 'success', true)
+  start('running')
+  store.activeTab = 'main'
+  getRuntimeTasks.mockResolvedValue({
+    tasks: [
+      {
+        taskId: 'running',
+        mode: TaskMode.AUTO_PROXY,
+        trigger: TaskTriggerReason.TIMED,
+        targetId: 'queue-a',
+        task: {},
+      },
+    ],
   })
+  getFinishedTasks.mockResolvedValue(
+    finishedSnapshot(['draft', 'failed', 'manual', 'partial', 'old-offline', 'latest'])
+  )
+
   await runtime.refreshTaskRuntimeSnapshot()
-  expect(runIds()).toEqual(['live', 'old-2'])
-  await runtime.refreshTaskRuntimeSnapshot()
-  expect(runIds()).toEqual(['live', 'old-2'])
+  expect(runIds()).toEqual(['draft', 'failed', 'manual', 'partial', 'running', 'latest'])
+  expect(runtime.getTaskRuntimeState('running')?.phase).toBe('active')
 })
 
 it('仍遵守既有的二十个自动结束标签上限', () => {

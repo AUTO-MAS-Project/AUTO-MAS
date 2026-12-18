@@ -233,24 +233,44 @@ export const useSchedulerStore = defineStore('scheduler', () => {
     bindRun(tab, state.taskId, !keepFocus)
   }
   const focusedTab = () => tabs.value.find(tab => tab.key === activeTab.value)
-  function pruneAutomaticTabs(finished: TaskRuntimeState[] = [], restoredOnly = false) {
+  function restoreFinishedTabs(
+    restored: TaskRuntimeState[],
+    finishedTaskIds: readonly string[],
+    focused: SchedulerTab | undefined
+  ) {
+    const positions = new Map(finishedTaskIds.map((id, index) => [id, index]))
+    // 只以已有或将要补回的标签作为最新结果，别用已关闭的标签清掉当前结果。
+    const candidates = new Set([
+      ...tabs.value.map(tab => tab.taskId),
+      ...restored.map(state => state.taskId),
+    ])
+    const latest = new Map<string, number>()
+    for (const [id, index] of positions) {
+      if (!candidates.has(id)) continue
+      const queue = successfulTimedQueue(getTaskRuntimeState(id))
+      if (queue) latest.set(queue, index)
+    }
+    const isSuperseded = (taskId: string, queueId: string) => {
+      const older = positions.get(taskId)
+      const newer = latest.get(queueId)
+      return older !== undefined && newer !== undefined && older < newer
+    }
+    for (const state of restored) {
+      const queue = successfulTimedQueue(state)
+      // 两个 UUID 都出现在同一次快照时才有先后证据；不拿补回的时间猜本地顺序。
+      if (!queue || !isSuperseded(state.taskId, queue)) ensureRun(state, focused)
+    }
+    return isSuperseded
+  }
+  function pruneAutomaticTabs(
+    isSuperseded?: (taskId: string, queueId: string) => boolean,
+    focusedKey = activeTab.value
+  ) {
     const completed = tabs.value.filter(
       tab => tab.automatic && tab.closable && !tab.starting && runFor(tab)?.phase === 'completed'
     )
-    // 快照里补回的运行按结束顺序排列，但可能比本机已有的结果更旧；只在这批内收起重复项。
-    const restored = restoredOnly ? new Set(finished.map(state => state.taskId)) : null
-    const latest = new Map<string, string>()
-    for (const state of finished) {
-      const queue = successfulTimedQueue(state)
-      if (queue) latest.set(queue, state.taskId)
-    }
     const remaining = completed.filter(tab => {
-      if (
-        !latest.size ||
-        !tab.taskId ||
-        tab.key === activeTab.value ||
-        (restored && !restored.has(tab.taskId))
-      )
+      if (!isSuperseded || !tab.taskId || tab.key === focusedKey || tab.key === activeTab.value)
         return true
       const queue = successfulTimedQueue(runFor(tab))
       // 用户改选的队列、临时选择或参数属于草稿，不当成重复结果。
@@ -259,8 +279,7 @@ export const useSchedulerStore = defineStore('scheduler', () => {
         tab.selectedTaskId !== queue ||
         (tab.scope &&
           (!usesDefaultScopeEntries(tab.scope) || Object.keys(tab.scope.params).length > 0)) ||
-        !latest.has(queue) ||
-        latest.get(queue) === tab.taskId
+        !isSuperseded(tab.taskId, queue)
       )
         return true
       removeTab(tab.key)
@@ -286,11 +305,18 @@ export const useSchedulerStore = defineStore('scheduler', () => {
         ensureRun(event.state, focusedTab())
         pruneAutomaticTabs()
       }
-      if (event.type === 'completed') pruneAutomaticTabs([event.state])
+      if (event.type === 'completed') {
+        const queue = successfulTimedQueue(event.state)
+        pruneAutomaticTabs((taskId, queueId) => queue === queueId && taskId !== event.state.taskId)
+      }
       if (event.type === 'snapshot') {
         const focused = focusedTab()
         event.states.forEach(state => ensureRun(state, focused))
-        event.restored?.forEach(state => ensureRun(state, focused))
+        const isSuperseded = restoreFinishedTabs(
+          event.restored ?? [],
+          event.finishedTaskIds,
+          focused
+        )
         tabs.value.forEach(tab => {
           if (
             tab.taskId &&
@@ -299,7 +325,7 @@ export const useSchedulerStore = defineStore('scheduler', () => {
           )
             tab.taskId = null
         })
-        pruneAutomaticTabs(event.restored, true)
+        pruneAutomaticTabs(isSuperseded, focused?.key)
       }
     })
   }

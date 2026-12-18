@@ -68,6 +68,8 @@ export type TaskRuntimeEvent =
       type: 'snapshot'
       states: TaskRuntimeState[]
       activeTaskIds: ReadonlySet<string>
+      /** 服务端最近结束的运行 UUID，按结束先后排列，含已见过的运行。 */
+      finishedTaskIds: readonly string[]
       /** 远程网页连接或重连时补回的、此前未见过的已结束运行，按结束先后排列。 */
       restored?: TaskRuntimeState[]
     }
@@ -328,7 +330,8 @@ const loadTaskRuntimeSnapshot = async (
 
     // 两份快照都有的运行在两次请求之间已经结束（taskId 是单次运行的身份），以后取到的
     // 结束状态为准；否则首次打开时还没订阅它的完成消息，会一直显示在跑
-    const finishedIds = new Set((finished?.tasks ?? []).map(item => item.taskId))
+    const finishedTaskIds = (finished?.tasks ?? []).map(item => item.taskId)
+    const finishedIds = new Set(finishedTaskIds)
     const running = (snapshot.tasks ?? []).filter(item => !finishedIds.has(item.taskId))
     const activeTaskIds = new Set(running.map(item => item.taskId))
     const next = new Map(taskStates.value)
@@ -383,7 +386,13 @@ const loadTaskRuntimeSnapshot = async (
     })
 
     taskStates.value = next
-    emitRuntimeEvent({ type: 'snapshot', states: activeStates, activeTaskIds, restored })
+    emitRuntimeEvent({
+      type: 'snapshot',
+      states: activeStates,
+      activeTaskIds,
+      finishedTaskIds,
+      restored,
+    })
     removedTaskIds.forEach(taskId => emitRuntimeEvent({ type: 'removed', taskId }))
     // 事务过程态可能已推送、尚未提交；复用已有重试以取得可追加的日志基线。
     if (

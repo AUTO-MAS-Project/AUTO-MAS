@@ -336,7 +336,7 @@ describe('远程网页补看已结束运行', () => {
     events.length = 0
     await mod.refreshTaskRuntimeSnapshot()
     const again = events.find(event => event.type === 'snapshot')
-    expect(again?.type === 'snapshot' && again.restored).toEqual([])
+    expect(again).toMatchObject({ restored: [], finishedTaskIds: ['finished-1'] })
   })
 
   it('重连后补齐断线期间结束的运行，并补回离线时新跑完的运行', async () => {
