@@ -187,27 +187,7 @@ class GlobalConfig(DomainEntry):
         default_factory=DataFields
     )
 
-    class DisplayFields(ConfigGroup):
-        IfEnableVirtualDisplay: bool = Field(
-            default_factory=lambda: False,
-            description="无人值守时是否允许 MAS 挂载虚拟显示器。 所有真实显示输出都断开后 Windows 只保留一块占位的幻影屏，它照旧上报正常的 分辨率但背后没有输出；冷启动时更会起在很小的分辨率上，把被托管的 PC 端游戏 窗口压小并被游戏写进自己的配置，之后每轮都在同一处失败。挂一块真实的虚拟屏 可从源头断掉。 需要用户自行安装 Parsec 虚拟显示驱动，MAS 不分发驱动。",
-        )
-
-        VirtualDisplayMode: Literal["1920x1080@60", "1920x1080@30"] = Field(
-            default_factory=lambda: "1920x1080@60",
-            description="虚拟显示器的刷新率（分辨率固定 1920x1080）。 分辨率固定是因为只有它 Windows 给 100% 缩放，再高会被自动上缩放，游戏窗口 又要面对 DPI 虚拟化。取值必须在驱动 advertise 的模式表里，否则会被 BADMODE 拒绝。",
-        )
-
-    # 保留旧档的虚拟显示器设置，供工具迁移读取。
-    Display: Annotated[DisplayFields, ui(visibility=UiVisibility.HIDE)] = Field(
-        default_factory=DisplayFields
-    )
-
     class DesktopSessionFields(ConfigGroup):
-        IdleClosePolicy: Literal["logoff", "disconnect", "keep"] = Field(
-            default="logoff", description="任务创建的分身空闲后的收尾方式"
-        )
-
         Targets: Annotated[
             list[DesktopSessionTargetId], ui(visibility=UiVisibility.HIDE)
         ] = Field(
@@ -257,11 +237,6 @@ class GlobalConfig(DomainEntry):
 
         IfBlockAd: bool = Field(
             default_factory=lambda: False, description="是否屏蔽模拟器广告"
-        )
-
-        IfEnableMCP: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
-            default_factory=lambda: False,
-            description="旧档 MCP 启动偏好，仅供迁移",
         )
 
         IfEnableTelemetry: bool = Field(

@@ -11,6 +11,26 @@ use auto_mas_installer::windows_ops;
 
 fn main() -> ExitCode {
     let cli = CliOptions::parse(std::env::args().skip(1));
+    let resolve_install_dir = || {
+        cli.dir
+            .clone()
+            .unwrap_or_else(windows_ops::default_install_dir)
+    };
+    let uninstall_dir = if cli.uninstall {
+        // The later elevation check can write a probe file. Reject an unsafe
+        // uninstall root read-only before the probe or any installer locks.
+        match engine::validate_safe_uninstall_dir(&resolve_install_dir()) {
+            Ok(dir) => Some(dir),
+            Err(err) => {
+                if !cli.very_silent {
+                    windows_ops::show_message_box("AUTO-MAS Setup", &err, true);
+                }
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        None
+    };
     let mut mutex_guard = match windows_ops::acquire_single_instance_mutex() {
         Ok(guard) => Some(guard),
         Err(err) => {
@@ -31,13 +51,18 @@ fn main() -> ExitCode {
         }
     };
 
-    let install_dir = cli
-        .dir
-        .clone()
-        .unwrap_or_else(windows_ops::default_install_dir);
+    let install_dir = uninstall_dir.unwrap_or_else(resolve_install_dir);
 
-    if cli.uninstall && windows_ops::needs_elevation(&install_dir) {
-        return elevate(&cli, &install_dir, &mut mutex_guard);
+    if cli.uninstall {
+        if let Err(err) = engine::validate_safe_uninstall_dir(&install_dir) {
+            if !cli.very_silent {
+                windows_ops::show_message_box("AUTO-MAS Setup", &err, true);
+            }
+            return ExitCode::from(1);
+        }
+        if windows_ops::needs_elevation(&install_dir) {
+            return elevate(&cli, &install_dir, &mut mutex_guard);
+        }
     }
 
     // Headless /VERYSILENT uninstall path

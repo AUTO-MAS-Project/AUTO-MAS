@@ -1,9 +1,0 @@
-    from .contracts.vdd import VddAPI
-
-    vdd: VddAPI
-
-    "vdd": ".unsupported.vdd",
-
-        "vdd": ".windows.vdd",
-
-    "vdd",

@@ -91,7 +91,7 @@ const ownsBackend = vi.fn(() => true)
 const useHttp = vi.fn()
 const invoke = (channel: string, ...args: unknown[]) =>
   io.commands.get('plugin-batch:' + channel)!({}, ...args)
-const current = () => (invoke('status') as { snapshot: PluginBatchSnapshot }).snapshot
+const current = async () => ((await invoke('status')) as { snapshot: PluginBatchSnapshot }).snapshot
 const opfile = () => readJson<StartupOperation>(activeManifest(root))
 const receipt = () => ({
   instanceId: 'same-backend',
@@ -375,7 +375,7 @@ async function preview() {
 it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳、换入与业务放行', async () => {
   const id = await preview()
   await invoke('confirm', id, hash, 'wait')
-  expect(current()).toEqual({ phase: 'done', operationId: id })
+  expect(await current()).toEqual({ phase: 'done', operationId: id })
   expect(environmentOperation).toHaveBeenCalledOnce()
   expect(trace.filter(stage => stage !== 'change-drain')).toEqual([
     'change-drain/begin',
@@ -408,7 +408,7 @@ it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳�
     () => version,
     () => {}
   )
-  expect(afterRestart.status()).toEqual(current())
+  expect(afterRestart.status()).toEqual(await current())
   const history = join(root, 'runtime-state/operations/history', id + '.json')
   const saved = readJson<StartupOperation>(history)!
   expect(saved.pluginBatch).toEqual({ selection })
@@ -422,13 +422,15 @@ it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳�
 })
 
 it('每次读取只求一次批次能力；非托管确认不进入协调锁', async () => {
-  expect(invoke('status')).toEqual({ available: true, snapshot: { phase: 'idle' } })
+  expect(await invoke('status')).toEqual({ available: true, snapshot: { phase: 'idle' } })
   expect(ownsBackend).toHaveBeenCalledOnce()
   ownsBackend.mockClear()
   ownsBackend.mockReturnValue(false)
-  expect(invoke('status')).toEqual({ available: false, snapshot: { phase: 'idle' } })
+  expect(await invoke('status')).toEqual({ available: false, snapshot: { phase: 'idle' } })
   expect(ownsBackend).toHaveBeenCalledOnce()
-  expect(() => invoke('confirm', 'unknown', hash, 'wait')).toThrow('当前应用不支持受管的插件批次')
+  await expect(invoke('confirm', 'unknown', hash, 'wait')).rejects.toThrow(
+    '当前应用不支持受管的插件批次'
+  )
   expect(environmentOperation).not.toHaveBeenCalled()
 })
 
@@ -438,7 +440,7 @@ it('协调器没拿到锁时，确认不会直接触发排空或候选准备', a
   await expect(invoke('confirm', id, hash, 'stop')).rejects.toThrow('另有环境变更进行中')
   expect(trace).not.toContain('change-drain/begin')
   expect(prepare).not.toHaveBeenCalled()
-  expect(current()).toMatchObject({ phase: 'confirm', operationId: id })
+  expect(await current()).toMatchObject({ phase: 'confirm', operationId: id })
   await invoke('cancel', id)
 })
 
@@ -446,7 +448,7 @@ it('业务启动失败时先停新实例，成套恢复后才启动旧实例', a
   recoverBoot = true
   const id = await preview()
   await invoke('confirm', id, hash, 'wait')
-  expect(current()).toMatchObject({
+  expect(await current()).toMatchObject({
     phase: 'rolled_back',
     operationId: id,
     message:
@@ -471,7 +473,7 @@ it('业务启动失败时先停新实例，成套恢复后才启动旧实例', a
     () => version,
     () => {}
   )
-  expect(reopened.status()).toEqual(current())
+  expect(reopened.status()).toEqual(await current())
 })
 
 it.each([false, true])(
@@ -498,7 +500,7 @@ it.each([false, true])(
     expect(trace).not.toContain('swap')
     expect(trace.includes('settle')).toBe(!fail)
     expect(existsSync(join(root, 'runtime/candidates', id))).toBe(fail)
-    expect(current().phase).toBe(fail ? 'repair' : 'cancelled')
+    expect((await current()).phase).toBe(fail ? 'repair' : 'cancelled')
     expect(opfile()?.status).toBe(fail ? 'needs_repair' : undefined)
   }
 )
@@ -514,7 +516,7 @@ it('取消清理遇占用时保留终态，下次预览先结清原批且不重�
   await invoke('confirm', id, hash, 'wait')
   expect(opfile()).toMatchObject({ operationId: id, stage: 'completed', status: 'cancelled' })
   expect(existsSync(candidate)).toBe(true)
-  expect(current().phase).toBe('failed')
+  expect((await current()).phase).toBe('failed')
 
   expect(await invoke('preview', selection, id)).toMatchObject({ phase: 'failed' })
   expect(opfile()?.operationId).toBe(id)
@@ -537,7 +539,7 @@ it('旧预览选择立即停止也不停止任务：只封口、验出基线变�
   })
   const id = await preview()
   await invoke('confirm', id, hash, 'stop')
-  expect(current()).toMatchObject({
+  expect(await current()).toMatchObject({
     phase: 'failed',
     operationId: id,
     report: { code: 'BASELINE_CHANGED' },
@@ -594,7 +596,7 @@ it.each(['confirmation', 'prepared', 'stopped'] as const)(
     const id = await preview()
     await invoke('confirm', id, hash, 'wait')
     expect(trace).not.toContain('swap')
-    expect(current()).toMatchObject({
+    expect(await current()).toMatchObject({
       phase: stage === 'stopped' ? 'repair' : 'failed',
       report: { code: 'YANK_QUERY_INCOMPLETE' },
     })
@@ -610,14 +612,14 @@ it('运行时回退失败仍记录需修复，随后同号启动修复只发布�
   recoverBoot = true
   failCommand = 'recover'
   await invoke('confirm', id, hash, 'wait')
-  expect(current()).toMatchObject({ phase: 'repair', operationId: id, canEnterRepair: true })
+  expect(await current()).toMatchObject({ phase: 'repair', operationId: id, canEnterRepair: true })
   expect(opfile()).toMatchObject({
     stage: 'rolling_back',
     status: 'needs_repair',
     failureEvidence: { recoveryResult: 'repair_required' },
   })
   await reportPluginBatchRepair(async () => ({ success: false }))
-  expect(current().phase).toBe('repair')
+  expect((await current()).phase).toBe('repair')
   const count = states.length
   await reportPluginBatchRepair(async () => {
     supervisorRunning = true
@@ -635,7 +637,7 @@ it('运行时回退失败仍记录需修复，随后同号启动修复只发布�
   expect(states.slice(count)).toEqual([
     expect.objectContaining({ phase: 'rolled_back', operationId: id }),
   ])
-  expect(current()).toEqual(states.at(-1))
+  expect(await current()).toEqual(states.at(-1))
   expect(backend.startForHandoff).toHaveBeenCalledOnce()
 })
 
@@ -657,7 +659,7 @@ it('在线新旧均撤回时用已隔离目录刷新修复选项，不读无关�
     expect.objectContaining({ operationId: id, previousParked: true }),
     expect.anything()
   )
-  expect(current()).toMatchObject({
+  expect(await current()).toMatchObject({
     phase: 'repair',
     report: { operationId: id, choices: [{ pluginName: 'only-live' }] },
   })
@@ -675,7 +677,7 @@ it('在线换入未完成时写出 T10 目录证据，不能当成无状态修�
     failureEvidence: { swapState: expect.stringContaining('旧目录已移出') },
   })
   expect(trace.slice(trace.indexOf('swap'))).toEqual(['swap', 'verify-takeover', 'unlock'])
-  expect(current()).toMatchObject({ phase: 'repair', report: { retryOnly: true } })
+  expect(await current()).toMatchObject({ phase: 'repair', report: { retryOnly: true } })
 })
 
 it('旧批次已归档、第一次修复失败，同窗口下一轮只发布原号的重预览', async () => {
@@ -696,7 +698,7 @@ it('旧批次已归档、第一次修复失败，同窗口下一轮只发布原�
     return { success: false }
   })
   expect(states).toHaveLength(before)
-  expect(current()).toMatchObject({ phase: 'repair', operationId: id })
+  expect(await current()).toMatchObject({ phase: 'repair', operationId: id })
 
   await reportPluginBatchRepair(async () => {
     repair.stage = 'completed'
@@ -723,7 +725,7 @@ it('只在原号重新预览并确认后撤掉旧重预览标记，不会由归�
     initializedVersion: version,
     lastOnlinePluginBatch: { operationId: op.operationId, repreview: true },
   })
-  expect(current()).toMatchObject({ phase: 'failed', operationId: op.operationId, selection })
+  expect(await current()).toMatchObject({ phase: 'failed', operationId: op.operationId, selection })
   expect(trace).toEqual([])
   const next = await invoke('preview', selection, op.operationId)
   expect(next).toMatchObject({ phase: 'confirm', operationId: op.operationId })
@@ -732,14 +734,39 @@ it('只在原号重新预览并确认后撤掉旧重预览标记，不会由归�
     expect(readJson(file)).not.toHaveProperty('lastOnlinePluginBatch')
   }
   await invoke('confirm', op.operationId, hash, 'wait')
-  expect(current()).toMatchObject({ phase: 'done', operationId: op.operationId })
+  expect(await current()).toMatchObject({ phase: 'done', operationId: op.operationId })
+})
+
+it('在线结算写配置失败，受管后端拒绝退出仍保留本批写盘错误', async () => {
+  const id = await preview()
+  const storage = await import('./startupOperation')
+  const save = storage.writeJson
+  const config = join(root, 'config/frontend_config.json')
+  const write = vi.spyOn(storage, 'writeJson').mockImplementation((file, value) => {
+    if (file === config) throw Object.assign(new Error('test write failed'), { code: 'ENOSPC' })
+    return save(file, value)
+  })
+  backend.stopForHandoff.mockRejectedValueOnce(new Error('quit_not_prepared'))
+  try {
+    await invoke('confirm', id, hash, 'wait')
+    expect(await current()).toMatchObject({ phase: 'repair', operationId: id })
+    expect(opfile()).toMatchObject({
+      operationId: id,
+      status: 'needs_repair',
+      failureEvidence: { code: 'ENOSPC', failedStage: 'verifying_boot' },
+    })
+    expect(backend.activateAfterHandoff).not.toHaveBeenCalled()
+    expect(backend.stopForHandoff).toHaveBeenCalledOnce()
+  } finally {
+    write.mockRestore()
+  }
 })
 
 it('结案已归档但放行失败，重启修复后也从本批同号记录发终态', async () => {
   const id = await preview()
   backend.activateAfterHandoff.mockRejectedValueOnce(new Error('fixture activation failed'))
   await invoke('confirm', id, hash, 'wait')
-  expect(current()).toMatchObject({ phase: 'repair', operationId: id })
+  expect(await current()).toMatchObject({ phase: 'repair', operationId: id })
   expect(opfile()).toBeUndefined()
   await reportPluginBatchRepair(async () => {
     supervisorRunning = true

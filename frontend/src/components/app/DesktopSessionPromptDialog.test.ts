@@ -20,22 +20,17 @@ vi.mock('@/components/ui/AppModal.vue', async () => {
 })
 
 it.each([
-  ['mas', 'logoff', false, 'closePreviewAutoLogoff'],
-  ['mas', 'disconnect', false, 'closePreviewAutoDisconnect'],
-  ['manual', 'keep', false, 'closePreviewKeep'],
-  ['mas', 'logoff', true, 'closePreviewRunning'],
-] satisfies [
-  DesktopSessionCloseRisk['controlMode'],
-  DesktopSessionCloseRisk['idleClosePolicy'],
-  boolean,
-  string,
-][])(
-  '关窗文案匹配 %s/%s，任务运行=%s',
-  async (controlMode, idleClosePolicy, activeTasks, label) => {
+  ['mas', false, 'closePreviewAutoLogoff'],
+  ['manual', false, 'closePreviewKeep'],
+  ['mas', true, 'closePreviewRunning'],
+  ['manual', true, 'closePreviewKeep'],
+] satisfies [DesktopSessionCloseRisk['controlMode'], boolean, string][])(
+  '关窗文案匹配 %s，任务运行=%s',
+  async (controlMode, activeTasks, label) => {
     const selected: DesktopSessionPrompt = {
       id: 1,
       kind: activeTasks ? 'close-running' : 'close-idle',
-      risk: { controlMode, idleClosePolicy, activeTasks, unmanagedPrograms: false },
+      risk: { controlMode, activeTasks, unmanagedPrograms: false },
     }
     const respond = vi.fn()
     vi.stubGlobal('window', {

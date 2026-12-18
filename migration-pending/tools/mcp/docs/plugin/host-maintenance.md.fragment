@@ -1,1 +1,0 @@
-- `/mcp` 由 `app/core/mcp.py::{MCP_INCLUDED_OPERATIONS,_tool_schema_app,_build_mcp}` 白名单筛选暴露，不会把所有动态路由自动暴露成 MCP 工具。

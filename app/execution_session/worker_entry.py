@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from contextlib import ExitStack
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -123,8 +124,10 @@ async def execute(
     from app.models.config import GlobalConfig, ScriptEntry
     from app.models.config.game import GameEntry
     from app.models.config.plan import PlanEntry
+    from app.models.notification.report_view import mount_task_policy
     from app.plugin.services import ServiceRegistry
     from app.task.game import acquire_configured_device
+    from app.task.user_expander import _automatic_task_config
     from app.utils.common.process.scope import TaskProcessScope, current_process_scope
 
     from . import mirror
@@ -180,6 +183,7 @@ async def execute(
     scope = TaskProcessScope()
     token = current_process_scope.set(scope)
     ticket = None
+    config_scope = ExitStack()
     try:
         for item in service_specs:
             if item.get("phase", "before") != "before":
@@ -223,7 +227,7 @@ async def execute(
         await config.ScriptConfig.commit()
         entry = decl.script_type.build(
             uid=tree["info"]["script_id"],
-            payload=request["config"],
+            payload=mount_task_policy(request["config"], request.get("report_policy")),
             parent=config.ScriptConfig,
         )
         await entry.activate()
@@ -234,8 +238,11 @@ async def execute(
         )
         from .changes import RuntimeChanges
 
-        script_changes = RuntimeChanges(entry, tree["script"], bridge)
+        script_changes = RuntimeChanges(
+            entry, tree["script"], bridge, request["config"]
+        )
         _task, script = await mirror.restore(tree)
+        config_scope.enter_context(_automatic_task_config(entry, _task.mode))
         from pydantic import TypeAdapter
 
         from app.services.common.update.prefetch import (
@@ -309,17 +316,20 @@ async def execute(
                 current_process_scope.reset(token)
                 await scope.force_close()
             finally:
-                service_registry.seal()
-                for name, instance, bg_group in reversed(assembled_plugins):
-                    try:
-                        await instance.on_teardown()
-                    except Exception:
-                        pass
-                    service_registry.unregister_owner(name)
-                    try:
-                        await BackgroundTaskManager.unregister_group(bg_group)
-                    except Exception:
-                        pass
+                try:
+                    service_registry.seal()
+                    for name, instance, bg_group in reversed(assembled_plugins):
+                        try:
+                            await instance.on_teardown()
+                        except Exception:
+                            pass
+                        service_registry.unregister_owner(name)
+                        try:
+                            await BackgroundTaskManager.unregister_group(bg_group)
+                        except Exception:
+                            pass
+                finally:
+                    config_scope.close()
     if expander.error:
         raise expander.error
     if expander.cancelled:

@@ -337,7 +337,13 @@ async def abort_change(body: ChangeAbortIn) -> dict[str, object]:
 )
 async def prepare_update_exit(body: UpdateExitIn) -> OutBase:
     with _change_conflicts():
-        ChangeGate.prepare_update_exit(body.leaseId)
+        if ShutdownCoordinator.owner_handoff:
+            # 同一活动租约下先完成分身收尾；受管 Runtime 的无请求体 /close
+            # 之后直接采用已预检的 update_restart 意图，不再另存一份状态。
+            ChangeGate.check_update_exit(body.leaseId)
+            await ShutdownCoordinator.prepare_quit("update_restart")
+        else:
+            ChangeGate.prepare_update_exit(body.leaseId)
     return OutBase()
 
 
@@ -402,10 +408,20 @@ class CloseIn(BaseModel):
 
 @Commands.register("core.close")
 async def _request_close(reason: ExitReason = "normal") -> OutBase:
-    with _change_conflicts():
-        accepted = ShutdownCoordinator.request_close(
-            reason, preserve_backend=should_preserve_backend()
-        )
+    try:
+        return await _close_response(reason)
+    except ChangeConflict as error:
+        return OutBase(code=409, status="error", message=str(error))
+
+
+async def _close_response(
+    reason: ExitReason, *, runtime_loopback: bool = False
+) -> OutBase:
+    accepted = await ShutdownCoordinator.request_close(
+        reason,
+        preserve_backend=should_preserve_backend(),
+        runtime_loopback=runtime_loopback,
+    )
     return OutBase() if accepted else OutBase(message="关闭流程已在进行中")
 
 
@@ -416,6 +432,9 @@ async def _request_close(reason: ExitReason = "normal") -> OutBase:
     status_code=200,
 )
 async def close(request: Request, body: CloseIn | None = None) -> OutBase:
+    runtime_loopback = ShutdownCoordinator.owner_handoff
+    if runtime_loopback:
+        await require_local_change_client(request)
     if body is not None and body.reason in ("restart", "update_restart"):
         await require_local_change_client(request)
         await _require_change_control_token(request)
@@ -445,7 +464,9 @@ async def close(request: Request, body: CloseIn | None = None) -> OutBase:
                     "message": "仍有任务正在执行或收尾，请等待排空后再更新重启。",
                 },
             )
+    reason = body.reason if body else "normal"
     if body is None and ChangeGate.active and ChangeGate.active.update_exit_prepared:
-        # Runtime 已接到 stdin.shutdown，随后才发这个无请求体的关闭命令。
-        return await _request_close("update_restart")
-    return await _request_close(body.reason if body else "normal")
+        # 旧 Runtime 的 stdin.shutdown 随后会发送无请求体的关闭请求。
+        reason = "update_restart"
+    with _change_conflicts():
+        return await _close_response(reason, runtime_loopback=runtime_loopback)

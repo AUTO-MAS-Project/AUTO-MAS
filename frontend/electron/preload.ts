@@ -114,6 +114,7 @@ const electronAPI = {
   powerWarningStart: () => ipcRenderer.invoke('power-warning:start'),
   powerWarningEnd: () => ipcRenderer.invoke('power-warning:end'),
   appQuit: () => ipcRenderer.invoke('app-quit'),
+  appStopBackendForQuit: () => ipcRenderer.invoke('app-stop-backend-for-quit'),
   appObserveBackendClose: (request?: FrontendCloseRequest) =>
     ipcRenderer.send('app-backend-close-observed', request),
   appWaitForQuitConfirmation: () => ipcRenderer.invoke('app-wait-for-quit-confirmation'),
@@ -419,8 +420,11 @@ const electronAPI = {
     return () => ipcRenderer.removeListener('desktop-session:prompt', listener)
   },
   desktopSessionRepair: (
-    plan: import('./services/desktopSessionProtocol').DesktopSessionRepair[]
-  ) => ipcRenderer.invoke('desktop-session:repair', plan),
+    plan: import('./services/desktopSessionProtocol').DesktopSessionRepair[],
+    allowPreservePendingReboot = false
+  ) => ipcRenderer.invoke('desktop-session:repair', plan, allowPreservePendingReboot),
+  desktopSessionUndoRepair: (recordId: string) =>
+    ipcRenderer.invoke('desktop-session:undo-repair', recordId),
   desktopSessionPending: () => ipcRenderer.invoke('desktop-session:pending'),
   desktopSessionStart: (
     input: import('./services/desktopSessionProtocol').DesktopSessionStartRequest

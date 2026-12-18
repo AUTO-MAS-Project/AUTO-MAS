@@ -145,14 +145,13 @@ def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
     assert not any(event == "state" for event, _ in reports)
 
 
-@windows
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [TimeoutError, SessionUnavailable, OSError])
 @pytest.mark.parametrize("outcome", ["gone", "logoff", "remains", "disconnect"])
 async def test_failed_close_command_stops_host_and_confirms_logoff(
     monkeypatch, failure, outcome
 ):
-    from app.execution_session.child_session import native, preview
+    from app.execution_session.child_session import preview, session_identity
 
     provider = ChildSessionProvider()
     provider.session = ready
@@ -167,10 +166,17 @@ async def test_failed_close_command_stops_host_and_confirms_logoff(
         calls.append("shutdown")
         provider.session = None
 
-    def child_session():
+    def read_login(session):
         assert calls[0] == "shutdown"
         calls.append("query")
-        return current
+        return (
+            None if current is None else session_identity._Login(session, "test", 42, 4)
+        )
+
+    def read_session_info(session):
+        assert calls[-1] == "logoff"
+        calls.append("confirm")
+        return None if current is None else (session, 42, 4)
 
     def logoff(session_id):
         nonlocal current
@@ -180,40 +186,47 @@ async def test_failed_close_command_stops_host_and_confirms_logoff(
             current = None
 
     provider._shutdown = AsyncMock(side_effect=shutdown)
-    monkeypatch.setattr(native, "child_session", child_session)
-    monkeypatch.setattr(native, "logoff_child", logoff)
+    monkeypatch.setattr(session_identity, "_context", lambda: (1, current, "test"))
+    monkeypatch.setattr(session_identity, "_read_login", read_login)
+    monkeypatch.setattr(session_identity, "_logoff", logoff)
+    monkeypatch.setattr(session_identity, "_read_session_info", read_session_info)
+    monkeypatch.setattr(session_identity, "_LOGOFF_CONFIRM_SECONDS", 0)
     result = await provider.request_close(
-        7, mode="disconnect" if outcome == "disconnect" else "logoff"
+        ready, mode="disconnect" if outcome == "disconnect" else "logoff"
     )
     provider._shutdown.assert_awaited_once()
     assert result == (
-        CloseResult(False, "logoff_failed")
+        CloseResult(False, "logoff_unconfirmed")
         if outcome == "remains"
         else CloseResult(True)
     )
-    assert ("logoff" in calls) is (outcome in ("logoff", "remains"))
     if outcome == "disconnect":
         assert calls == ["shutdown"]
     else:
         provider.unmanaged.assert_awaited_once()
+        assert calls == ["shutdown", "query"] + (
+            ["logoff", "confirm"] if outcome in ("logoff", "remains") else []
+        )
 
 
-def registered(policy="logoff", adopted=False):
+def registered(adopted=False):
     provider = ChildSessionProvider()
     provider.ensure_ready = AsyncMock(return_value=replace(ready, adopted=adopted))
     provider.request_close = AsyncMock(return_value=CloseResult(True))
     provider.probe_environment = lambda: EnvironmentProbeResult(True)
-    manager = ExecutionSessionManager(grace=0.01, policy=lambda: policy)
+    manager = ExecutionSessionManager(grace=0.01)
     manager.register(provider)
     return manager, provider
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("policy", ["logoff", "disconnect", "keep"])
-async def test_idle_close_after_queue_reuse_with_readonly_preview(policy):
-    manager, provider = registered(policy)
+async def test_no_logoff_while_admitted_queue_has_more_desktop_work():
+    manager, provider = registered()
+    release_queue = manager.reserve_work([child, child])
     first = await manager.acquire_session_lease(child)
     first.release()
+    await manager.settle_idle()
+    provider.request_close.assert_not_awaited()
     second = await manager.acquire_session_lease(child)
     assert first.generation == second.generation
     await asyncio.sleep(0.03)
@@ -223,11 +236,61 @@ async def test_idle_close_after_queue_reuse_with_readonly_preview(policy):
     second.release()
     assert not manager.in_use(child)
     await manager.settle_idle()
-    if policy == "keep":
+    provider.request_close.assert_not_awaited()
+    release_queue()
+    await manager.settle_idle()
+    provider.request_close.assert_awaited_once_with(ready, mode="logoff", force=True)
+
+
+@pytest.mark.asyncio
+async def test_admitted_successor_can_claim_session_before_idle_close_starts():
+    manager, provider = registered()
+    first = await manager.acquire_session_lease(child)
+    first.release()
+    # 已排定收尾但平台尚未行动，新一轮可继续复用同一登录。
+    release_next = manager.reserve_work([child])
+    second = await manager.acquire_session_lease(child)
+    assert second.generation == first.generation
+    provider.request_close.assert_not_awaited()
+    second.release()
+    release_next()
+    await manager.settle_idle()
+    provider.request_close.assert_awaited_once_with(ready, mode="logoff", force=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [False, True])
+async def test_cancelled_reuse_does_not_close_existing_session_or_queued_work(manual):
+    manager, provider = registered()
+    view = await manager.acquire_session_lease(child, preview=True, for_task=not manual)
+    manager.preview(child, True)
+    view.release()
+    manager.preview(child, False)
+    release_queued_work = manager.reserve_work([child])
+
+    waiting = asyncio.create_task(manager.acquire_session_lease(child))
+    await asyncio.sleep(0)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    await manager.settle_idle()
+    provider.request_close.assert_not_awaited()
+
+    task = await manager.acquire_session_lease(child)
+    assert task.generation == view.generation
+    task.release()
+    release_queued_work()
+    await manager.settle_idle()
+    if manual:
         provider.request_close.assert_not_awaited()
         await manager.shutdown()
+        provider.request_close.assert_awaited_once_with(
+            ready, mode="disconnect", force=True
+        )
     else:
-        provider.request_close.assert_awaited_once_with(7, mode=policy, force=False)
+        provider.request_close.assert_awaited_once_with(
+            ready, mode="logoff", force=True
+        )
 
 
 @pytest.mark.asyncio
@@ -243,14 +306,16 @@ async def test_pinned_and_adopted_survive_idle(manual, adopted, mode):
     await asyncio.sleep(0.03)
     provider.request_close.assert_not_awaited()
     await manager.shutdown()
-    provider.request_close.assert_awaited_once_with(7, mode=mode, force=True)
+    provider.request_close.assert_awaited_once_with(
+        replace(ready, adopted=adopted), mode=mode, force=True
+    )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("manual", [False, True])
 @pytest.mark.parametrize("adopted", [False, True])
 async def test_shutdown_waits_for_ready_and_preserves_session_origin(manual, adopted):
-    manager, provider = registered(policy="keep")
+    manager, provider = registered()
     started, stopping, complete = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def connect(target, *, cancel_event, control_mode):
@@ -277,13 +342,19 @@ async def test_shutdown_waits_for_ready_and_preserves_session_origin(manual, ado
         lease.release()
         await closing
     provider.request_close.assert_awaited_once_with(
-        7, mode="disconnect" if manual or adopted else "logoff", force=True
+        replace(ready, adopted=adopted),
+        mode="disconnect" if manual or adopted else "logoff",
+        force=True,
     )
     assert not manager.active
 
 
 @pytest.mark.asyncio
 async def test_explicit_logoff_and_command_isolation(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.execution_session.child_session import provider as provider_module
+
     provider = ChildSessionProvider()
     provider.session = replace(ready, adopted=True)
     provider.adopted = True
@@ -306,24 +377,27 @@ async def test_explicit_logoff_and_command_isolation(monkeypatch):
 
     monkeypatch.setattr(provider, "send", send)
     monkeypatch.setattr(provider, "is_active", lambda: True)
-    await asyncio.gather(
+    logoff = Mock(return_value=CloseResult(True))
+    monkeypatch.setattr(provider_module, "logoff_ready_session", logoff)
+    _, _, result = await asyncio.gather(
         provider.preview_command("attach"),
         provider.preview_command("detach"),
-        provider.request_close(7, mode="logoff", force=True),
+        provider.request_close(provider.session, mode="logoff", force=True),
     )
+    assert result.closed
     assert [a for a, _ in sent] == ["attach", "detach", "close"]
-    assert sent[-1][1]["logoff"] is True
+    assert "logoff" not in sent[-1][1]
+    logoff.assert_called_once_with(replace(ready, adopted=True))
     assert provider.events.empty()
 
 
-@windows
 @pytest.mark.asyncio
 async def test_logoff_failed_event_recovers_without_disconnected_invalidation(
     monkeypatch,
 ):
     from unittest.mock import Mock
 
-    from app.execution_session.child_session import native
+    from app.execution_session.child_session import provider as provider_module
 
     provider = ChildSessionProvider()
     provider.session = ready
@@ -351,14 +425,13 @@ async def test_logoff_failed_event_recovers_without_disconnected_invalidation(
 
     monkeypatch.setattr(provider, "send", send)
     monkeypatch.setattr(provider, "is_active", lambda: True)
-    monkeypatch.setattr(native, "child_session", lambda: 7)
-    logoff = Mock()
-    monkeypatch.setattr(native, "logoff_child", logoff)
-    result = await provider.request_close(7, mode="logoff", force=True)
-    assert result == CloseResult(False, "logoff_failed")
+    logoff = Mock(return_value=CloseResult(False, "logoff_unconfirmed"))
+    monkeypatch.setattr(provider_module, "logoff_ready_session", logoff)
+    result = await provider.request_close(ready, mode="logoff", force=True)
+    assert result == CloseResult(False, "logoff_unconfirmed")
     assert not lost
     assert provider.session is None
-    logoff.assert_called_once_with(7)
+    logoff.assert_called_once_with(ready)
 
 
 @pytest.mark.asyncio
@@ -513,20 +586,59 @@ async def test_seal_stops_whole_mixed_queue_before_first_script(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_unmanaged_apps_prevent_automatic_logoff(monkeypatch):
+async def test_mas_logs_off_after_last_task_even_with_unmanaged_apps(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.execution_session.child_session import provider as provider_module
+
+    provider = ChildSessionProvider()
+    provider.session = ready
+    monkeypatch.setattr(
+        provider, "probe_environment", lambda: EnvironmentProbeResult(True)
+    )
+    monkeypatch.setattr(provider, "ensure_ready", AsyncMock(return_value=ready))
+    monkeypatch.setattr(provider, "unmanaged", AsyncMock(return_value=("editor.exe",)))
+    monkeypatch.setattr(provider, "is_active", lambda: True)
+    close = AsyncMock(return_value={"state": "idle"})
+    monkeypatch.setattr(provider, "_command", close)
+    monkeypatch.setattr(provider, "_shutdown", AsyncMock())
+    logoff = Mock(return_value=CloseResult(True))
+    monkeypatch.setattr(provider_module, "logoff_ready_session", logoff)
+    manager = ExecutionSessionManager()
+    manager.register(provider)
+
+    async with await manager.acquire_session_lease(child):
+        async with await manager.acquire_session_lease(child):
+            assert manager.control_mode(child) == "mas"
+        await manager.settle_idle()
+        close.assert_not_awaited()
+
+    await manager.settle_idle()
+    close.assert_awaited_once_with("close", "state")
+    logoff.assert_called_once_with(ready)
+    provider.unmanaged.assert_not_awaited()
+    assert not manager.active
+
+
+@pytest.mark.asyncio
+async def test_unmanaged_apps_prevent_non_forced_logoff(monkeypatch):
     provider = ChildSessionProvider()
     provider.session = ready
     monkeypatch.setattr(provider, "unmanaged", AsyncMock(return_value=("editor.exe",)))
-    result = await provider.request_close(7)
+    result = await provider.request_close(ready)
     assert result == CloseResult(False, "close_blocked", ("editor.exe",))
     assert provider.session is ready
 
 
 @pytest.mark.asyncio
 async def test_explicit_logoff_requires_force_for_unmanaged_apps(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.execution_session.child_session import provider as provider_module
+
     provider = ChildSessionProvider()
     provider.session = ready
-    manager = ExecutionSessionManager(policy=lambda: "keep")
+    manager = ExecutionSessionManager()
     manager.register(provider)
     monkeypatch.setattr(
         provider, "probe_environment", lambda: EnvironmentProbeResult(True)
@@ -537,6 +649,8 @@ async def test_explicit_logoff_requires_force_for_unmanaged_apps(monkeypatch):
     close = AsyncMock(return_value={"state": "idle"})
     monkeypatch.setattr(provider, "_command", close)
     monkeypatch.setattr(provider, "_shutdown", AsyncMock())
+    logoff = Mock(return_value=CloseResult(True))
+    monkeypatch.setattr(provider_module, "logoff_ready_session", logoff)
     async with await manager.acquire_session_lease(child, preview=True):
         pass
     assert await manager.request_close(
@@ -545,7 +659,8 @@ async def test_explicit_logoff_requires_force_for_unmanaged_apps(monkeypatch):
     close.assert_not_awaited()
     assert manager.active
     assert (await manager.request_close(child, mode="logoff", force=True)).closed
-    close.assert_awaited_once_with("close", "state", logoff=True)
+    close.assert_awaited_once_with("close", "state")
+    logoff.assert_called_once_with(ready)
     assert not manager.active
 
 
@@ -587,20 +702,22 @@ def test_attach_restores_owner_on_failure():
 
 
 @windows
-def test_host_abort_logs_off_in_flight_owned_session_but_keeps_adopted(monkeypatch):
+def test_host_abort_requires_a_verified_owned_login(monkeypatch):
     from unittest.mock import Mock
 
     from app.execution_session.child_session import host as host_mod
 
-    logged_off = []
     monkeypatch.setattr(host_mod, "child_session", lambda: 9)
-    monkeypatch.setattr(host_mod, "logoff_child", lambda sid: logged_off.append(sid))
+    logoff = Mock(return_value=CloseResult(True))
+    monkeypatch.setattr(host_mod, "logoff_ready_session", logoff)
 
-    def run_abort(adopt_session_id):
+    def run_abort(adopt_session_id, owned_login=None):
         h = host_mod.Host.__new__(host_mod.Host)
         h.startup_guard = None
         h.session_id = None
         h.rdp_logon = None
+        h._owned_login = owned_login
+        h._unverified_login = False
         h.log = Mock()
         h.report = Mock()
         h.viewer = SimpleNamespace(
@@ -609,15 +726,41 @@ def test_host_abort_logs_off_in_flight_owned_session_but_keeps_adopted(monkeypat
             connect_started=True,
             close=Mock(),
         )
-        logged_off.clear()
-        # 模拟注销成功后 child_session() 返回 None。
-        calls = iter([9, 9, None])
-        monkeypatch.setattr(host_mod, "child_session", lambda: next(calls, None))
-        h.command({"action": "abort"})
-        return list(logged_off)
+        h.command({"action": "abort", "logoff": True})
 
-    assert run_abort(None) == [9]
-    assert run_abort(9) == []
+    with pytest.raises(SessionUnavailable, match="close_unverified"):
+        run_abort(None)
+    run_abort(9)
+    logoff.assert_not_called()
+    run_abort(None, ready)
+    logoff.assert_called_once_with(ready)
+
+
+@windows
+def test_host_eof_releases_viewer_without_logging_off(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.execution_session.child_session import host as host_mod
+
+    instance = host_mod.Host.__new__(host_mod.Host)
+    viewer = SimpleNamespace(close=Mock(), pump_until=Mock())
+    instance.viewer = viewer
+    instance.session_id = ready.session_id
+    instance._owned_login = ready
+    instance.dead = False
+    instance.log = Mock()
+    instance.report = Mock()
+    instance.tick = lambda: instance.command({"action": "eof"})
+    logoff = Mock()
+    monkeypatch.setattr(host_mod, "logoff_ready_session", logoff)
+    monkeypatch.setattr(host_mod, "threading", SimpleNamespace(Thread=Mock()))
+
+    instance.run()
+
+    viewer.close.assert_called_once()
+    logoff.assert_not_called()
+    assert instance.viewer is None and instance.session_id is None
+    instance.report.assert_called_with("state", state="idle")
 
 
 @windows

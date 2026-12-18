@@ -28,7 +28,6 @@ import SettingsDirtyBar from '../pluginCenter/settings/SettingsDirtyBar.vue'
 const props = defineProps<{
   pluginId: string
   configUid: string
-  legacy?: WheelMount
   refresh: () => Promise<boolean>
 }>()
 const { t, locale } = useI18n()
@@ -45,9 +44,7 @@ const context = computed(() => query.data.value?.editor)
 const ui = computed<ToolEntry_ui | undefined>(() => query.data.value?.data.ui)
 const locked = computed(() => !context.value || !!context.value.locked)
 const groups = computed(() => visibleGroups(declarativeGroups(ui.value), draft.values))
-const mount = computed(
-  () => props.legacy ?? compatibleWheel(context.value?.frontendSurfaces?.tools)
-)
+const mount = computed(() => compatibleWheel(context.value?.frontendSurfaces?.tools))
 const { activeFields, runningKey, runAction } = useDeclarativeActions(
   computed(() => props.configUid),
   saving,
@@ -70,7 +67,6 @@ watch(
 
 async function refreshPanel() {
   if (!(await props.refresh())) return false
-  if (props.legacy) return true
   const result = await query.refetch()
   return result.isSuccess && !!mount.value
 }
@@ -162,8 +158,8 @@ watch(
 
 <template>
   <StateView
-    :loading="!legacy && query.isPending.value"
-    :empty="!legacy && !query.data.value"
+    :loading="query.isPending.value"
+    :empty="!query.data.value"
     :error="query.error.value?.message"
     @retry="query.refetch()"
   >
@@ -216,7 +212,7 @@ watch(
       :target="{
         kind: 'tools',
         pluginId,
-        configUid: configUid || pluginId,
+        configUid,
         scriptId: null,
         userId: null,
         planId: null,

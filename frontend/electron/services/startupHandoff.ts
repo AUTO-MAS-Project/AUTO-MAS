@@ -320,11 +320,24 @@ export class StartupHandoff {
           : op.baseline.installedPluginsDigest,
         excludedVersions: op.failureEvidence.excludedVersions,
       }
-      op.target.lastSuccessfulAppVersion = current
     }
     const onlineBatch = op.kind === 'online_plugin_batch' && op.pluginBatch
     if (onlineBatch) latest.lastOnlinePluginBatch = { operationId: op.operationId }
-    if (!restored || onlineBatch) writeJson(configFile, latest)
+    if (!restored || onlineBatch) {
+      try {
+        writeJson(configFile, latest)
+      } catch (error) {
+        if (error instanceof Error) {
+          const code = (error as NodeJS.ErrnoException).code
+          // 只向持久化记录保留系统错误码，不写入可能含本机路径的原始报错。
+          if (typeof code === 'string' && /^E[A-Z0-9]{1,31}$/.test(code)) {
+            throw new OperationFailure(code, op.stage, true, error.message)
+          }
+        }
+        throw error
+      }
+    }
+    if (!restored) op.target.lastSuccessfulAppVersion = current
     checkpoint(appRoot, op, 'completed', restored ? 'rolled_back' : 'ready')
     try {
       if (!(await outsideStartupOperation(() => handoff.settle()))) archive(appRoot, op)
@@ -392,6 +405,14 @@ export class StartupHandoff {
     }
     signal.throwIfAborted()
     return { restored, recoveryMessage, verifiedDigest }
+  }
+
+  private async stopAfterHandoffFailure() {
+    try {
+      if (this.backend.getStatus().isRunning) await this.backend.stopForHandoff()
+    } catch (cleanupError) {
+      getLogger('启动接管').warn('启动失败后未能确认后端已停止，保留原始失败记录', cleanupError)
+    }
   }
 
   private async recordHandoffFailure(
@@ -499,7 +520,7 @@ export class StartupHandoff {
       const result = await this.applyAndBoot(op, handoff, progress)
       await this.settle(op, handoff, client, version, result.restored, result.verifiedDigest)
     } catch (error) {
-      if (this.backend.getStatus().isRunning) await this.backend.stopForHandoff()
+      await this.stopAfterHandoffFailure()
       if (this.controller.signal.aborted || op.stage === 'completed') throw error
       await this.recordHandoffFailure(op, handoff, error)
       throw error
@@ -825,7 +846,7 @@ export class StartupHandoff {
           }
           return await success()
         } catch (error) {
-          if (this.backend.getStatus().isRunning) await this.backend.stopForHandoff()
+          await this.stopAfterHandoffFailure()
           if (lostLock || op.stage === 'completed') throw error
           await this.recordHandoffFailure(op, handoff(), error)
           if (beforeSwap(op) && existsSync(join(appRoot, 'runtime/candidates', op.operationId)))

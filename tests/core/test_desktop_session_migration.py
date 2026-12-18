@@ -95,7 +95,6 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
     assert _desktop_session(config) == {
         "Targets": [],
         "StartOnOpen": [],
-        "IdleClosePolicy": "logoff",
         "LegacyMigrated": True,
         "QueueSessionsMigrated": True,
     }
@@ -106,7 +105,6 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
     assert _desktop_session(config) == {
         "Targets": [],
         "StartOnOpen": [],
-        "IdleClosePolicy": "logoff",
         "LegacyMigrated": True,
         "QueueSessionsMigrated": True,
     }
@@ -125,7 +123,6 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
     assert _desktop_session(config) == {
         "Targets": [],
         "StartOnOpen": [],
-        "IdleClosePolicy": "logoff",
         "LegacyMigrated": True,
         "QueueSessionsMigrated": True,
     }
@@ -142,7 +139,6 @@ def test_upgrade_preserves_missing_packages_at_legacy_limit(tmp_path):
     assert _desktop_session(config) == {
         "Targets": existing,
         "StartOnOpen": [],
-        "IdleClosePolicy": "logoff",
         "LegacyMigrated": True,
         "QueueSessionsMigrated": True,
     }
