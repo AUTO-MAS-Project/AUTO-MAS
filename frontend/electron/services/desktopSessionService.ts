@@ -1,14 +1,17 @@
 import { getLocalApiEndpoint } from '../ipc/initializationHandlers'
 import { beginMainFeature } from './featureAnalytics'
 import { desktopSessionControlToken } from './desktopSessionControl'
-import type {
-  DesktopQueueResult,
-  DesktopSessionCloseRisk,
-  DesktopSessionControlMode,
-  DesktopSessionStatus,
-  DesktopSessionRequest,
-  DesktopSessionSnapshot,
-  DesktopSessionStartResult,
+import {
+  desktopSessionRebootCode,
+  type DesktopQueueResult,
+  type DesktopSessionCloseRisk,
+  type DesktopSessionControlMode,
+  type DesktopSessionPendingReboot,
+  type DesktopSessionRepair,
+  type DesktopSessionStatus,
+  type DesktopSessionRequest,
+  type DesktopSessionSnapshot,
+  type DesktopSessionStartResult,
 } from './desktopSessionProtocol'
 
 export type DesktopSessionCloseOutcome = 'closed' | 'blocked' | 'unverified'
@@ -25,6 +28,10 @@ type Candidate = {
   reason?: DesktopQueueResult['reason']
 }
 type Plan = DesktopQueueResult & { items?: Candidate[] }
+type EnvironmentChange =
+  | { repairs: DesktopSessionRepair[]; allowPreservePendingReboot: boolean }
+  | { undoRepair: string }
+type EnvironmentResult = { code?: string; pendingReboot?: DesktopSessionPendingReboot }
 
 async function command<T>(action: string, body: object = {}, abort?: AbortSignal): Promise<T> {
   const timeout = AbortSignal.timeout(135000)
@@ -55,6 +62,8 @@ export class DesktopSessionService {
   private startAbort?: AbortController
   private statusTimer?: NodeJS.Timeout
   private statusRevision = 0
+  private diagnosticsRevision = 0
+  private changingEnvironment = false
   constructor(
     private readonly changed: (snapshot: DesktopSessionSnapshot) => void,
     private readonly tasksStarted: (tasks: DesktopQueueResult[]) => void
@@ -134,46 +143,102 @@ export class DesktopSessionService {
   }
 
   async check() {
+    return this.changingEnvironment ? this.snapshot : this.refreshDiagnostics()
+  }
+
+  private async refreshDiagnostics() {
+    const revision = ++this.diagnosticsRevision
     try {
       const data = await command<
-        Pick<DesktopSessionSnapshot, 'checks' | 'repairPlan'> & { logFolder: string }
+        Pick<DesktopSessionSnapshot, 'checks' | 'repairPlan' | 'pendingReboot' | 'code'> & {
+          logFolder: string
+        }
       >('diagnostics')
+      if (revision !== this.diagnosticsRevision) return this.snapshot
       this.logFolder = data.logFolder
-      const blocked = data.checks.some(c => c.required && !c.ok)
+      // A failed record lookup isn't evidence that Windows has rebooted or that
+      // the record was cleared. Only a successful check can clear a known record.
+      const pendingReboot =
+        data.pendingReboot ?? (data.code ? this.snapshot.pendingReboot : undefined)
+      const blocked = data.code || pendingReboot || data.checks.some(c => c.required && !c.ok)
       this.patch({
         checks: data.checks,
-        repairPlan: data.repairPlan,
-        state: blocked ? 'blocked' : this.active ? 'connected' : 'idle',
-        code: undefined,
+        repairPlan: data.code || pendingReboot ? [] : data.repairPlan,
+        pendingReboot,
+        state: this.snapshot.sessionId ? 'connected' : blocked ? 'blocked' : 'idle',
+        code: data.code,
       })
     } catch {
-      this.patch({ state: 'blocked', code: 'host_unavailable' })
+      if (revision === this.diagnosticsRevision)
+        this.patch({ state: 'blocked', code: 'host_unavailable' })
     }
     return this.snapshot
   }
 
-  async repair(approved: unknown) {
-    const plan = this.snapshot.repairPlan
+  async repair(approved: unknown, allowPreservePendingReboot: unknown = false) {
+    const { repairPlan: plan, pendingReboot } = this.snapshot
     if (
       this.active ||
+      pendingReboot ||
       !plan?.length ||
       !Array.isArray(approved) ||
       approved.length !== plan.length ||
-      !plan.every(item => approved.includes(item))
+      !plan.every(item => approved.includes(item)) ||
+      typeof allowPreservePendingReboot !== 'boolean'
     )
       return 'environment_changed'
-    const operation = beginMainFeature('desktop_session_environment_repair_finished')
+    return this.changeEnvironment({ repairs: plan, allowPreservePendingReboot })
+  }
+
+  async undoRepair(recordId: unknown) {
+    const pending = this.snapshot.pendingReboot
+    if (
+      this.active ||
+      !pending?.canUndo ||
+      typeof recordId !== 'string' ||
+      pending.recordId !== recordId
+    )
+      return 'environment_changed'
+    return this.changeEnvironment({ undoRepair: recordId })
+  }
+
+  private async changeEnvironment(body: EnvironmentChange) {
+    const operation =
+      'repairs' in body
+        ? beginMainFeature('desktop_session_environment_repair_finished')
+        : undefined
+    this.changingEnvironment = true
+    // A check that started before this mutation cannot supersede its result.
+    this.diagnosticsRevision++
     this.patch({ busy: true })
     try {
-      const result = await command<{ code?: string }>('diagnostics', { repairs: plan })
-      operation.finish({ outcome: result.code ? 'failure' : 'success' })
+      const result = await command<EnvironmentResult>('diagnostics', body)
+      operation?.finish({
+        outcome:
+          result.code === 'environment_repair_cancelled'
+            ? 'cancelled'
+            : result.code
+              ? 'failure'
+              : result.pendingReboot
+                ? 'partial'
+                : 'success',
+      })
+      if (result.pendingReboot) {
+        this.patch({ pendingReboot: result.pendingReboot, repairPlan: [], state: 'blocked' })
+      } else if ('undoRepair' in body && !result.code) {
+        this.patch({ pendingReboot: undefined })
+      }
       return result.code
     } catch {
-      operation.finish({ outcome: 'failure' })
+      operation?.finish({ outcome: 'failure' })
       return 'host_unavailable'
     } finally {
-      this.patch({ busy: false })
-      await this.check()
+      try {
+        await this.refreshDiagnostics()
+      } finally {
+        this.changingEnvironment = false
+        this.patch({ busy: false })
+      }
     }
   }
 
@@ -184,7 +249,13 @@ export class DesktopSessionService {
     prompts?: StartPrompts,
     forTask = false
   ): Promise<DesktopSessionStartResult> {
-    if (this.starting) return Promise.resolve({ code: 'busy', queues: [] })
+    if (this.snapshot.busy) return Promise.resolve({ code: 'busy', queues: [] })
+    if (this.snapshot.pendingReboot && !this.snapshot.sessionId) {
+      return Promise.resolve({
+        code: desktopSessionRebootCode(this.snapshot.pendingReboot.status),
+        queues: [],
+      })
+    }
     this.patch({ busy: true, code: undefined })
     const controller = new AbortController()
     this.startAbort = controller
@@ -318,11 +389,18 @@ export class DesktopSessionService {
           ? error.message
           : 'desktop_session_failed'
       if (connecting && !attached) {
+        const needsRecheck =
+          code === 'environment_reboot_required' ||
+          code === 'environment_reboot_recheck_failed' ||
+          code === 'environment_repair_interrupted'
         operation?.finish({
           outcome: signal.aborted ? 'cancelled' : 'failure',
-          reason_kind: signal.aborted ? 'none' : 'connection',
+          reason_kind: signal.aborted ? 'none' : needsRecheck ? 'environment' : 'connection',
         })
-        if (!this.snapshot.sessionId) this.patch({ state: 'disconnected', code })
+        if (!this.snapshot.sessionId) {
+          if (needsRecheck) await this.check()
+          if (!this.snapshot.pendingReboot) this.patch({ state: 'disconnected', code })
+        }
       }
       return { code, queues: [] }
     }

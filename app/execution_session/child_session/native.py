@@ -33,6 +33,15 @@ def checked(result, name):
     return result
 
 
+def precise_utc_us() -> int:
+    """High-resolution UTC in Unix epoch microseconds, like process creation time."""
+    fn = bind(kernel32, "GetSystemTimePreciseAsFileTime", None, C.POINTER(W.FILETIME))
+    stamp = W.FILETIME()
+    fn(C.byref(stamp))
+    ticks = (stamp.dwHighDateTime << 32) | stamp.dwLowDateTime
+    return ticks // 10 - 11_644_473_600_000_000
+
+
 def set_dpi_awareness():
     set_context = bind(user32, "SetProcessDpiAwarenessContext", W.BOOL, W.HANDLE)
     checked(set_context(-4), "SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)")

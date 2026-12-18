@@ -162,3 +162,42 @@ it.each(['cancel', 'main-only', 'split'] as const)(
     }
   }
 )
+
+it.each(['pending_reboot', 'reboot_recheck_failed'] as const)(
+  '%s 阻止当前预览自动启动，即使单项检测都通过',
+  async status => {
+    const start = vi.fn()
+    const state: DesktopSessionSnapshot = {
+      state: 'idle',
+      windowState: 'visible',
+      checks: [{ code: 'ready', required: true, ok: true, value: null }],
+      busy: false,
+      executing: false,
+      pendingReboot: {
+        status,
+        recordId: 'repair',
+        reason: 'lsm_access_denied',
+        changes: ['rdp_local_disabled'],
+        canUndo: true,
+        createdAt: '2026-12-15T07:00:00Z',
+      },
+    }
+    vi.stubGlobal('window', {
+      electronAPI: { desktopSessionCheck: async () => state, desktopSessionStart: start },
+    })
+    const view = mountWindow()
+    try {
+      const title = status === 'pending_reboot' ? 'waitingTitle' : 'failedTitle'
+      await vi.waitFor(() =>
+        expect(view.find('badge')?.props.text).toBe(
+          'bootstrap.desktopSession.pendingReboot.' + title
+        )
+      )
+      expect(view.find('button', 'bootstrap.desktopSession.start')).toBeUndefined()
+      expect(start).not.toHaveBeenCalled()
+    } finally {
+      view.app.unmount()
+      vi.unstubAllGlobals()
+    }
+  }
+)

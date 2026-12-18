@@ -1,8 +1,11 @@
 """分身连接取消或写入失败时恢复已更改的 Windows 设置。"""
 
+import json
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
+from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -15,6 +18,8 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 
     ("result", "disabled", "home"),
     [
         ("cancel", True, True),
+        ("concurrent", True, True),
+        ("cancel_during_write", True, True),
         ("failure", True, False),
         ("commit", True, False),
         ("commit", False, False),
@@ -36,10 +41,14 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
     service_start_type = original_start_type
     service_state = service.SERVICE_STOPPED
     change_log = []
+    opened = []
+    closed = []
 
     def write_rdp(_key, value_name, _reserved, kind, value):
         rdp[value_name] = value, kind
         change_log.append(("rdp", value))
+        if value == 0 and result == "cancel_during_write":
+            events.SetEvent(cancel)
 
     def set_child(*, enabled):
         nonlocal child_enabled
@@ -88,16 +97,39 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
         {"code": "rdp_listener", "ok": False, "required": not home}
     ]
     monkeypatch.setattr(repair, "IS_ELEVATED", True)
-    monkeypatch.setattr(repair, "probe", lambda **_: (checks, 3389))
-    monkeypatch.setattr(service, "OpenSCManager", lambda *_: 1)
-    monkeypatch.setattr(service, "OpenService", lambda *_: 2)
-    monkeypatch.setattr(service, "CloseServiceHandle", lambda *_: None)
+    monkeypatch.setattr(
+        repair,
+        "probe",
+        lambda **_: (
+            [
+                {**row, "ok": True}
+                if service_state == service.SERVICE_RUNNING
+                and child_enabled
+                and listener_ready
+                else row
+                for row in checks
+            ],
+            3389,
+        ),
+    )
+    monkeypatch.setattr(repair.pending_reboot, "load_record", lambda: None)
+    monkeypatch.setattr(service, "OpenSCManager", lambda *_: opened.append(1) or 1)
+    monkeypatch.setattr(service, "OpenService", lambda *_: opened.append(2) or 2)
+    monkeypatch.setattr(service, "CloseServiceHandle", closed.append)
     monkeypatch.setattr(
         service, "QueryServiceConfig", lambda _: (0, service_start_type)
     )
     monkeypatch.setattr(service, "QueryServiceStatus", lambda _: (0, service_state))
     monkeypatch.setattr(service, "ChangeServiceConfig", set_start_type)
     monkeypatch.setattr(service, "StartService", start_service)
+    # 此用例只关心配置/取消；单独的跨平台事务用例验证服务实例取证。
+    identity = {"servicePid": 10, "serviceCreatedUs": 20}
+    monkeypatch.setattr(
+        repair,
+        "_ServiceStart",
+        lambda *_: SimpleNamespace(instance=identity, observe=lambda: None),
+    )
+    monkeypatch.setattr(repair, "_service_instance", lambda _: identity)
     monkeypatch.setattr(service, "ControlService", stop_service)
     monkeypatch.setattr(repair, "_rdp_listening", listening)
     monkeypatch.setattr(repair.winreg, "OpenKey", lambda *_: nullcontext(rdp))
@@ -113,6 +145,9 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
 
     def respond(handles, wait_all, timeout):
         if timeout == repair.DECISION_TIMEOUT_MS:
+            if result == "concurrent":
+                # 用户在本次写入后改了类型与值；保留它，同时继续恢复另两项。
+                rdp[repair.RDP_DENY] = ("changed elsewhere", repair.winreg.REG_SZ)
             events.SetEvent(commit if result == "commit" else cancel)
         return wait(handles, wait_all, timeout)
 
@@ -126,7 +161,10 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
             )
             for suffix in ("-ready", "-commit", "-cancel")
         )
-        if result == "failure":
+        if result == "concurrent":
+            with pytest.raises(repair.RepairError, match="environment_restore_failed"):
+                repair._run(os.getpid(), name, changes)
+        elif result in {"failure", "cancel_during_write"}:
             assert repair._run(os.getpid(), name, changes) == repair.ROLLED_BACK
         else:
             assert repair._run(os.getpid(), name, changes) == (
@@ -134,14 +172,22 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
             )
             assert events.WaitForSingleObject(ready, 0) == events.WAIT_OBJECT_0
 
+    assert sorted(opened) == sorted(closed) and closed
+    if result == "cancel_during_write":
+        assert change_log == [("rdp", 0), ("rdp", 1)]
+        assert service_start_type == original_start_type
+        assert service_state == service.SERVICE_STOPPED and not child_enabled
+        return
+
     # 服务启动前就已允许连接。
     assert change_log[:2] == [("rdp", 0), ("start",)]
     # 复检前等到端口真正监听，家庭版也一样等。
     assert set(listener_probes) == (set() if result == "failure" else {3389})
     assert listener_ready is (result != "failure")
     assert rdp[repair.RDP_DENY] == (
-        0 if result == "commit" else 1,
-        repair.winreg.REG_DWORD,
+        ("changed elsewhere", repair.winreg.REG_SZ)
+        if result == "concurrent"
+        else (0 if result == "commit" else 1, repair.winreg.REG_DWORD)
     )
     assert child_enabled is (result == "commit")
     assert service_start_type == (
@@ -248,9 +294,13 @@ def test_environment_repair_finishes_before_connection(
         return SimpleNamespace(parent_session=1, open=open_viewer, close=lambda: None)
 
     monkeypatch.setattr(host, "probe", probe)
+    monkeypatch.setattr(host, "pending_status", lambda *_: None)
+    monkeypatch.setattr(host, "accepted_reboot_record", lambda _: None)
     monkeypatch.setattr(host, "child_session", lambda: None)
     monkeypatch.setattr(
-        host, "EnvironmentRepair", lambda: SimpleNamespace(start=apply, finish=finish)
+        host,
+        "EnvironmentRepair",
+        lambda *_: SimpleNamespace(start=apply, finish=finish),
     )
     monkeypatch.setattr(
         host.credentials, "current_identity", lambda: ("account", "sid")
@@ -294,6 +344,129 @@ def test_environment_repair_finishes_before_connection(
             instance.command({"action": "repair", "approvedRepairs": ["child_enabled"]})
     instance.command({"action": "close"})
     assert applied is passes_recheck
+
+
+@pytest.mark.parametrize("passes_recheck", [True, False])
+def test_repair_command_decides_while_probe_log_is_blocked(
+    tmp_path, monkeypatch, passes_recheck
+):
+    from app.execution_session.child_session import host
+
+    entered, release = Event(), Event()
+    decision = []
+
+    def sink(event, **_):
+        if event == "repair_probe_finished":
+            entered.set()
+            release.wait()
+
+    def probe(*, include_account=True):
+        return (
+            [
+                {
+                    "code": "child_enabled",
+                    "required": True,
+                    "ok": not include_account and passes_recheck,
+                }
+            ],
+            3389,
+        )
+
+    monkeypatch.setattr(host, "DesktopLog", lambda *_, **__: sink)
+    monkeypatch.setattr(host, "probe", probe)
+    monkeypatch.setattr(host, "pending_status", lambda *_: None)
+    monkeypatch.setattr(host, "accepted_reboot_record", lambda _: None)
+    monkeypatch.setattr(
+        host,
+        "EnvironmentRepair",
+        lambda _: SimpleNamespace(
+            start=lambda _: None, finish=lambda *, commit: decision.append(commit)
+        ),
+    )
+    instance = host.Host(tmp_path)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(
+            instance.command, {"action": "repair", "approvedRepairs": ["child_enabled"]}
+        )
+        try:
+            assert entered.wait(3)
+            if passes_recheck:
+                assert result.result(timeout=3) is None
+            else:
+                with pytest.raises(
+                    host.RepairError, match="environment_recheck_failed"
+                ):
+                    result.result(timeout=3)
+            assert decision == [passes_recheck]
+        finally:
+            release.set()
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        ("pending_reboot", "environment_reboot_required"),
+        ("reboot_recheck_failed", "environment_reboot_recheck_failed"),
+        ("repair_interrupted", "environment_repair_interrupted"),
+    ],
+)
+def test_waiting_windows_reboot_blocks_retry_and_connect(
+    tmp_path, monkeypatch, status, code
+):
+    from app.execution_session.child_session import host
+
+    reports = []
+    checks = [{"code": "rdp_listener", "required": True, "ok": False}]
+    pending = {"status": status, "recordId": "sample"}
+    instance = host.Host(tmp_path)
+    instance.report_environment = lambda _: None
+    instance.report = lambda event, **fields: reports.append((event, fields))
+    monkeypatch.setattr(host, "probe", lambda **_: (checks, 3389))
+    monkeypatch.setattr(host, "pending_status", lambda *_: pending)
+    instance.command({"action": "check"})
+    assert reports[-1] == (
+        "diagnostics",
+        {"checks": checks, "repairs": [], "pendingReboot": pending},
+    )
+    instance.command({"action": "repair", "approvedRepairs": ["rdp_local_disabled"]})
+    assert reports[-1] == ("repair_finished", {"code": code, "pendingReboot": pending})
+    instance.command({"action": "connect"})
+    assert reports[-1] == ("state", {"state": "idle", "code": code})
+
+
+def test_retired_record_does_not_allow_connection_but_can_start_a_new_repair(
+    tmp_path, monkeypatch
+):
+    from app.execution_session.child_session import host
+
+    reports = []
+    repair_calls = []
+    initial = [{"code": "rdp_local_disabled", "required": True, "ok": False}]
+    refreshed = [{"code": "rdp_policy", "required": True, "ok": True}]
+    record_id = "b" * 32
+    instance = host.Host(tmp_path)
+    instance.report_environment = lambda _: None
+    instance.report = lambda event, **fields: reports.append((event, fields))
+    monkeypatch.setattr(host, "pending_status", lambda *_: None)
+    monkeypatch.setattr(host, "accepted_reboot_record", lambda _: record_id)
+    monkeypatch.setattr(
+        host, "probe", lambda **_: (refreshed if repair_calls else initial, 3389)
+    )
+    monkeypatch.setattr(
+        host,
+        "EnvironmentRepair",
+        lambda *_: SimpleNamespace(
+            start=lambda changes, **options: repair_calls.append((changes, options)),
+            finish=lambda **_: "committed",
+        ),
+    )
+    instance.command({"action": "connect"})
+    assert reports[-1] == ("state", {"state": "idle", "code": "environment_blocked"})
+    instance.command({"action": "repair", "approvedRepairs": ["rdp_local_disabled"]})
+    assert reports[-1] == ("repair_finished", {})
+    assert repair_calls == [
+        ({"rdp_local_disabled"}, {"allow_preserve": False, "resolved_id": record_id})
+    ]
 
 
 @pytest.mark.parametrize("password_valid", [True, False])
@@ -538,3 +711,26 @@ async def test_duplex_worker_pipe_handles_large_frames_in_both_directions():
             )
             assert one["data"] == "乙" * 180000 and two["data"] == "甲" * 180000
             assert await receive(left) == await receive(right) == {"type": "done"}
+
+
+def test_repair_result_logs_information_without_undo_record_id(tmp_path, capsys):
+    from app.execution_session.child_session import host
+
+    instance = host.Host(tmp_path)
+    pending = {
+        "recordId": uuid4().hex,
+        "status": "pending_reboot",
+        "reason": "lsm_access_denied",
+        "changes": ["rdp_local_disabled"],
+    }
+    instance.report("repair_finished", pendingReboot=pending)
+    assert json.loads(capsys.readouterr().out)["pendingReboot"] == pending
+    line = (
+        (tmp_path / "debug" / "desktop-session" / "host.log")
+        .read_text()
+        .splitlines()[-1]
+    )
+    assert pending["recordId"] not in line
+    assert json.loads(line.split(" ", 2)[-1])["pendingReboot"] == {
+        key: pending[key] for key in ("status", "reason", "changes")
+    }
