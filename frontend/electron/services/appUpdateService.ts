@@ -758,13 +758,20 @@ export class AppUpdateService {
       const { installer } = await this.extractInstaller(file, material)
       if (this.closing) throw new Error('应用正在退出，已停止安装准备')
       await material.setPhase('handoff')
-      const stopped = await backend.stopBackend()
+      // 安装程序负责重启应用；这里不是仍持有环境变更租约的后端更新。
+      const stopped = await backend.stopBackendForApplicationExit('normal')
       if (!stopped.success) throw new Error(stopped.error || '后端未能停止')
+      let installerLaunched = false
       try {
         if (this.closing) throw new Error('应用正在退出，已停止安装准备')
-        await this.launchInstaller(installer, material)
+        await this.launchInstaller(installer, material, undefined, () => {
+          installerLaunched = true
+        })
       } catch (error) {
-        if (!this.closing) await backend.startBackend()
+        if (!installerLaunched) {
+          backend.resumeAfterApplicationExit()
+          if (!this.closing) await backend.startBackend()
+        }
         throw error
       }
     } catch (error) {
@@ -799,7 +806,12 @@ export class AppUpdateService {
     return { installer, hash: createHash('sha256').update(executable).digest('hex') }
   }
 
-  private async launchInstaller(installer: string, material: UpdateMaterial, operationId?: string) {
+  private async launchInstaller(
+    installer: string,
+    material: UpdateMaterial,
+    operationId?: string,
+    onLaunched?: () => void
+  ) {
     const child = spawn(
       installer,
       [
@@ -820,6 +832,7 @@ export class AppUpdateService {
       child.once('spawn', resolve)
       child.once('error', reject)
     })
+    onLaunched?.()
     child.unref()
     await material.recordInstaller(child.pid!)
     // 交接记录写完后才允许清理，避免安装器很快退出时与身份落盘竞争。

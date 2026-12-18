@@ -423,6 +423,7 @@ class _TaskManager:
                 run.target_id = str(queue.uid)
             elif len(info.scripts) == 1:
                 run.target_id = info.script_id
+            run.reserve_session_work()
             self._running[info.uid] = run
             await Publisher.send(
                 id=protocol.ID_TASK_MANAGER,
@@ -453,6 +454,7 @@ class _TaskManager:
                 try:
                     await run.stop()
                 finally:
+                    run.release_session_work()
                     self._running.pop(info.uid, None)
                     info.clear_log_cursor()
             raise
@@ -504,18 +506,19 @@ class _TaskManager:
             raise ValueError("原生配置操作需要指定单个任务")
         await asyncio.shield(self.begin_stop_all())
 
-    def begin_stop_all(self) -> asyncio.Task[None]:
+    def begin_stop_all(self, *, keep_power: bool = False) -> asyncio.Task[None]:
         """先同步占住受理屏障，避免封口立即撤销后旧停止流程误杀新任务。"""
         if self._stop_task is None or self._stop_task.done():
             self._stopping_all = True
-            self._stop_task = asyncio.create_task(self._stop_all())
+            self._stop_task = asyncio.create_task(self._stop_all(keep_power=keep_power))
         return self._stop_task
 
-    async def _stop_all(self) -> None:
+    async def _stop_all(self, *, keep_power: bool) -> None:
         from app.core import Power
 
         try:
-            await Power.cancel_power_task()
+            if not keep_power:
+                await Power.cancel_power_task()
             await self._creation_idle.wait()
             running = list(self._running.items())
             results = await asyncio.gather(
@@ -818,6 +821,7 @@ class _TaskManager:
             return
         self._finishing.add(info.uid)
         try:
+            run.release_session_work()
             self._running.pop(info.uid, None)
             finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             try:

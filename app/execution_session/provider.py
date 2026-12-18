@@ -50,5 +50,5 @@ class ExecutionSessionProvider(Protocol):
         self, session: ReadySession, *, worker_spec: WorkerLaunchSpec
     ) -> WorkerHandle: ...
     async def request_close(
-        self, session_id: int, *, mode: CloseMode = "logoff", force: bool = False
+        self, session: ReadySession, *, mode: CloseMode = "logoff", force: bool = False
     ) -> CloseResult: ...

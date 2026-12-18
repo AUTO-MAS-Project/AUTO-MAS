@@ -20,6 +20,7 @@ from app.core.change_drain import ChangeConflict, TaskAdmissionClosed
 from app.core.lifecycle import _ShutdownCoordinator
 from app.core.startup import StartupActivation
 from app.core.ws import protocol
+from app.execution_session import sessions
 from app.models.task import TaskMode, TaskTriggerReason
 from tests.support.queue import make_queue
 from tests.support.scheduler import Builtin
@@ -38,6 +39,8 @@ def environment(monkeypatch):
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(ChangeGate, "_active", None)
+    monkeypatch.setattr(ChangeGate, "_quitting", False)
+    monkeypatch.setattr(sessions, "_quitting", False)
     monkeypatch.setattr(config_manager, "_change_pending", False)
 
 
@@ -105,7 +108,7 @@ async def test_exit_reasons_notices_and_first_reason_lock(
     ChangeGate.begin("owner", "wait")
     async with _local_client(app, desktop_control_headers) as client:
         if internal:
-            assert coordinator.request_exit(reason=reason)
+            assert await coordinator.request_exit(reason=reason)
         else:
             assert (
                 await client.post("/api/core/close", json={"reason": reason})
@@ -234,9 +237,9 @@ async def test_development_close_preserves_backend_and_lease(
         core.TaskManager, "stop_task", AsyncMock(side_effect=stop_tasks)
     )
     monkeypatch.setattr(core.Power, "cancel_power_task", AsyncMock())
-    assert coordinator.request_close("normal", preserve_backend=True)
+    assert await coordinator.request_close("normal", preserve_backend=True)
     with pytest.raises(ChangeConflict, match="正在清理"):
-        coordinator.request_close("update_restart", preserve_backend=False)
+        await coordinator.request_close("update_restart", preserve_backend=False)
     await coordinator._exit_task
     assert coordinator.exit_reason is None and not server.should_exit
     teardown.assert_not_awaited()
@@ -541,11 +544,15 @@ async def test_update_close_checks_same_lease_after_last_snapshot(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("supervised", [False, True])
 async def test_supervised_upgrade_starts_teardown_only_on_runtime_close(
-    scheduler, monkeypatch, desktop_control_headers
+    scheduler, monkeypatch, desktop_control_headers, supervised
 ):
     coordinator, server, send, teardown, app = _setup_coordinator(monkeypatch)
     monkeypatch.setattr(core, "TaskManager", scheduler[0])
+    monkeypatch.setattr("app.core.lifecycle.is_supervised", lambda: supervised)
+    close_sessions = AsyncMock()
+    monkeypatch.setattr(sessions, "shutdown", close_sessions)
     async with _local_client(app, desktop_control_headers) as client:
         base = "/api/core/change-drain"
         owner = {"ownerId": "operation:test"}
@@ -558,6 +565,7 @@ async def test_supervised_upgrade_starts_teardown_only_on_runtime_close(
         assert (
             await client.post(base + "/prepare-update-exit", json={"leaseId": lease})
         ).status_code == 200
+        assert close_sessions.await_count == int(supervised)
         assert coordinator.exit_reason is None and not server.should_exit
         teardown.assert_not_awaited()
         denied = await client.post(
