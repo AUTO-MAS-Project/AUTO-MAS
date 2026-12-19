@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from base64 import b64decode, b64encode
 from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from dataclasses import asdict, replace
 from itertools import count
 from typing import TYPE_CHECKING, Any
@@ -408,9 +408,10 @@ class Accounts:
         result = await self.bridge.call("acquire_user_game", uid=uid)
         if "unsupported" in result:
             raise SessionUnsupported(result["unsupported"])
+        scope = ExitStack()
         try:
             game = result["game"]
-            await mount_client(game)
+            await mount_client(game, scope=scope)
             if game is not None and (
                 str(entry.game.game_id) != game["uid"]
                 or str(entry.game.device_id) != game["device_id"]
@@ -425,6 +426,7 @@ class Accounts:
                         await entry.commit()
             yield
         finally:
+            scope.close()
             await self.bridge.call("release_user_game", uid=uid)
 
     @asynccontextmanager

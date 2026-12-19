@@ -1690,6 +1690,7 @@ class DemoExpander(UserExpander):
         assert "demo.script.v1.contract" in plugin_services.list_services()
         assert Plugin.script_decl(self.script_config) is DemoScriptPlugin.decl
         for forbidden in (
+            "game_types",
             "install",
             "enable",
             "disable",

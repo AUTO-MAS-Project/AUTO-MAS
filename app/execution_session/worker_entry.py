@@ -170,7 +170,6 @@ async def execute(
     for model in (decl.script_type, decl.user_type):
         model.related_config = dict(refs)
     await mount_plans(request["plans"], decl.plan_type)
-    await mount_client(request["game"])
 
     assembled_plugins: list[tuple[str, object, object]] = []
     max_ops = max(1, int(config.setting.plugin.max_operations))
@@ -185,6 +184,7 @@ async def execute(
     ticket = None
     config_scope = ExitStack()
     try:
+        await mount_client(request["game"], scope=config_scope)
         for item in service_specs:
             if item.get("phase", "before") != "before":
                 continue

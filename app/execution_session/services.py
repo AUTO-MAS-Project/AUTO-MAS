@@ -8,6 +8,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
+    from contextlib import ExitStack
+
+    from app.models.config.game import GameEntry
     from app.plugin.services import ServiceRegistry
 
 
@@ -53,6 +56,7 @@ class WorkerPlugin:
     def __init__(self, registry: ServiceRegistry | None = None) -> None:
         self.services = _WorkerServiceView(registry)
         self._script_decls: dict[type, Any] = {}
+        self._game_leases: dict[object, tuple[GameEntry, str | None]] = {}
 
     def bind_registry(self, registry: ServiceRegistry) -> None:
         self.services._registry = registry
@@ -62,6 +66,20 @@ class WorkerPlugin:
 
     def script_decl(self, config: object) -> Any:
         return self._script_decls.get(type(config))
+
+    def _bind_game(
+        self, entry: GameEntry, type_key: str | None, *, scope: ExitStack
+    ) -> None:
+        # 托管与账号可能同时持有同一游戏的不同设备，按每次授权独立撤销。
+        lease = object()
+        self._game_leases[lease] = entry, type_key
+        scope.callback(self._game_leases.pop, lease)
+
+    def game_type_key(self, entry: GameEntry) -> str | None:
+        """只匹配仍在授权期的配置实例，同类型或已释放的快照不继承授权。"""
+        return next(
+            (key for game, key in self._game_leases.values() if game is entry), None
+        )
 
     def __getattr__(self, name: str) -> Any:
         from .errors import SessionUnsupported

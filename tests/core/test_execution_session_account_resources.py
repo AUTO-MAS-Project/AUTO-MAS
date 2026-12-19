@@ -1,6 +1,6 @@
 """远端账号配置和逐人设备票的生命周期。"""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal
@@ -15,6 +15,7 @@ from app.config import (
     ConfigAggregateError,
     ConfigCollection,
     ConfigGroup,
+    DualKeyCollection,
     UiVisibility,
     collection,
     config_manager,
@@ -22,17 +23,25 @@ from app.config import (
     ui_visibility,
 )
 from app.core.game_manager import _GameManager
+from app.core.plugin.extensions import GameAdapterRuntime
 from app.execution_session.errors import SessionUnavailable, SessionUnsupported
 from app.execution_session.games import mount_client
 from app.execution_session.remote_runner import RemoteL3Runner
 from app.execution_session.rpc_bridge import Accounts
+from app.execution_session.services import WorkerPlugin
 from app.execution_session.types import WorkerLaunchSpec
 from app.models.config import ScriptEntry, UserEntry
 from app.models.config.game import GameDeviceEntry, GameEntry
 from app.models.config.game_binding import GameBinding
+from app.models.config.plugin import PluginRecord, PluginRegistryCollection
 from app.models.config.queue import Webhook
 from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
-from app.plugin.base.game import DeviceSubscribeError, GameControl
+from app.plugin.base.game import (
+    DeviceSubscribeError,
+    GameAdapterPlugin,
+    GameControl,
+    GameTypeDecl,
+)
 from app.task.game import acquire_configured_device
 from app.task.user_expander import UserExpander, _run_with_task_config
 from tests.support.history import store as store
@@ -59,6 +68,16 @@ class HiddenGameScript(LeaseScript):
     )
 
 
+class ClientDevice(GameDeviceEntry):
+    pass
+
+
+class LeaseClient(GameEntry):
+    devices: DualKeyCollection[ClientDevice] = collection(
+        ClientDevice, collection_type=DualKeyCollection
+    )
+
+
 class ClientBoundary(GameControl):
     """保留真实设备订阅和锁；不触发厂商进程。"""
 
@@ -71,6 +90,25 @@ class ClientBoundary(GameControl):
     close = show = hide = minimize = maximize = open
 
 
+async def register_client(monkeypatch):
+    async def search():
+        return []
+
+    class ClientAdapter(GameAdapterPlugin):
+        game_type_key = "lease_client"
+        decl = GameTypeDecl(LeaseClient, ClientDevice, ClientBoundary, search)
+
+    registry = PluginRegistryCollection.build()
+    await registry.activate()
+    uid = registry.add(PluginRecord, payload={"info": {"plugin_name": "lease_client"}})
+    await registry.commit()
+    record = registry[uid]
+    record._plugin_cls = ClientAdapter
+    monkeypatch.setattr(core.Config, "plugin_registry", registry)
+    monkeypatch.setattr(core.Plugin, "game_types", {})
+    await GameAdapterRuntime(ClientAdapter(record=record)).system_enable()
+
+
 def install_games(monkeypatch, games, manager):
     monkeypatch.setitem(config_manager._collections, "games", games)
     monkeypatch.setattr(core.Config, "GameConfig", games)
@@ -79,11 +117,12 @@ def install_games(monkeypatch, games, manager):
 
 async def add_game(games, *, kind="client"):
     key = games.add(
-        GameEntry, payload={"info": {"type": kind, "concurrent_execution": True}}
+        LeaseClient if kind == "client" else GameEntry,
+        payload={"info": {"type": kind, "concurrent_execution": True}},
     )
     await games.commit()
     game = games[key]
-    device = game.devices.add(GameDeviceEntry)
+    device = game.devices.add(ClientDevice if kind == "client" else GameDeviceEntry)
     await game.devices.commit()
     _GameManager.create_control(config=game, control_class=ClientBoundary)
     return game, device
@@ -174,14 +213,17 @@ async def test_worker_dispatch_passes_leased_client_device(
     await child_games.activate()
     host_manager, child_manager = _GameManager(), _GameManager()
     install_games(monkeypatch, host_games, host_manager)
+    await register_client(monkeypatch)
     monkeypatch.setattr(core.Config, "ScriptConfig", {})
     task, entry, script, runner = await make_runner()
     users = tuple(script.users.values())[: len(bindings)]
     client, client_device = await add_game(host_games)
+    type_key = host_manager.game_type_key(client)
+    assert type_key == "lease_client"
     resolved_device = client_device
     if different_device:
         resolved_device = client.devices.add(
-            GameDeviceEntry, payload={"info": {"index": "alternate"}}
+            ClientDevice, payload={"info": {"index": "alternate"}}
         )
         await client.devices.commit()
         reserve = runner.games.reserve
@@ -218,11 +260,14 @@ async def test_worker_dispatch_passes_leased_client_device(
         await account.commit()
     before = entry.model_dump(context={"audience": "export"})
     calls = []
+    # 回环共用一个解释器，只有主机处理 RPC 时可访问完整插件注册表。
+    host_plugin = core.Plugin
 
     @contextmanager
     def host_context():
         with monkeypatch.context() as patch:
             install_games(patch, host_games, host_manager)
+            patch.setattr(core, "Plugin", host_plugin)
             yield
 
     class GameLoopback(Loopback):
@@ -234,7 +279,9 @@ async def test_worker_dispatch_passes_leased_client_device(
                 return await super().call(method, **data)
 
     install_games(monkeypatch, child_games, child_manager)
-    await mount_client(parent_frame)
+    monkeypatch.setattr(core, "Plugin", WorkerPlugin())
+    scope = ExitStack()
+    await mount_client(parent_frame, scope=scope)
     worker_entry = LeaseScript.build(uid=entry.uid, payload={"game": before["game"]})
     await worker_entry.activate()
     parent_ticket, inherited = await acquire_configured_device(
@@ -258,6 +305,8 @@ async def test_worker_dispatch_passes_leased_client_device(
             assert entry.users[user.info.user_id].is_locked
             binding = by_user[user.uid]
             assert binding != "disabled"
+            if device is not None:
+                assert child_manager.game_type_key(device.control.config) == type_key
             if binding == "@parent":
                 assert inherited is not None and device is inherited
             elif binding == "hidden":
@@ -299,16 +348,21 @@ async def test_worker_dispatch_passes_leased_client_device(
             assert not client.is_locked
             if "client" in bindings:
                 assert not child_games[client.uid].is_locked
+                assert child_manager.game_type_key(child_games[client.uid]) is None
             else:
                 assert client.uid not in child_games
             if grouped:
+                assert child_manager.game_type_key(child_games[parent.uid]) == type_key
                 assert all(account.is_locked for account in entry.users.values())
     finally:
         if parent_ticket is not None:
             await child_manager.unsubscribe(parent_ticket)
+        scope.close()
         with host_context():
             await runner.games.release("script")
 
+    if grouped:
+        assert child_manager.game_type_key(child_games[parent.uid]) is None
     lease_methods = ("acquire_user_game", "release_user_game")
     assert [call for call in calls if call[0] in lease_methods] == [
         (method, str(user.uid))
@@ -325,6 +379,8 @@ async def test_worker_dispatch_passes_leased_client_device(
         row["info"]["proxy_status"] = "完成"
     assert entry.model_dump(context={"audience": "export"}) == before
     assert not any(account.is_locked for account in entry.users.values())
+    assert not any(game.is_locked for game in host_games.values())
+    assert not any(game.is_locked for game in child_games.values())
     assert not worker_entry.users and not runner.games.tickets
 
 

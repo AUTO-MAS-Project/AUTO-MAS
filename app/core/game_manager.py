@@ -182,16 +182,10 @@ class _GameManager:
 
     @staticmethod
     def game_type_key(entry: GameEntry) -> str | None:
-        """从拥有该配置类型的插件登记读取唯一类型键，不重复维护控制器品牌。"""
-        from app.core import Config, Plugin
+        """主机按插件登记查询，分身只读本轮授权的游戏类型键。"""
+        from app.core import Plugin
 
-        for owner, declaration in Plugin.game_types.items():
-            if type(entry) is not declaration.game_class:
-                continue
-            record = Config.plugin_registry.get(owner)
-            if record is not None and record._plugin_cls is not None:
-                return cast(type[GameAdapterPlugin], record._plugin_cls).game_type_key
-        return None
+        return Plugin.game_type_key(entry)
 
     @staticmethod
     def existing_installation(

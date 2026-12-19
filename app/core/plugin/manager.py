@@ -21,7 +21,7 @@ from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID, uuid4
 
 import httpx
@@ -2111,6 +2111,18 @@ class _PluginManager:
             if type(config) is decl.script_type:
                 return decl, self._calls.get(uid)
         return None, None
+
+    def game_type_key(self, entry: GameEntry) -> str | None:
+        """从拥有该配置类型的插件登记读取唯一类型键。"""
+        from app.core import Config
+
+        for owner, declaration in self.game_types.items():
+            if type(entry) is not declaration.game_class:
+                continue
+            record = Config.plugin_registry.get(owner)
+            if record is not None and record._plugin_cls is not None:
+                return cast(type[GameAdapterPlugin], record._plugin_cls).game_type_key
+        return None
 
     @contextlib.contextmanager
     def observe_game_adapter(self, entry):
