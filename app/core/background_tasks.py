@@ -91,6 +91,7 @@ class PublicTaskResult:
 
 
 type ErrorSummary = Callable[[BaseException], tuple[str | None, dict[str, Any] | None]]
+type ProgressSummary = Callable[[], str | None]
 
 
 class BackgroundTaskHandle[T]:
@@ -159,6 +160,7 @@ class BackgroundTaskGroup:
         result_ttl: float,
         public_capacity: int = 0,
         describe_error: ErrorSummary | None = None,
+        describe_progress: ProgressSummary | None = None,
     ) -> None:
         if max_running < 1 or max_retained < max_running:
             raise ValueError("任务组容量必须为正数，记录容量不能小于并发容量")
@@ -170,6 +172,7 @@ class BackgroundTaskGroup:
             raise ValueError("公开摘要容量不能为负数")
         self._public_capacity = public_capacity
         self._describe_error = describe_error
+        self._describe_progress = describe_progress
         self._results: OrderedDict[UUID, PublicTaskResult] = OrderedDict()
         self.name = name
         self.max_running = max_running
@@ -309,10 +312,18 @@ class BackgroundTaskGroup:
         if not self._public_capacity:
             return None
         if (task := self._running.get(uid)) is not None:
+            message = None
+            if self._describe_progress is not None:
+                try:
+                    message = self._describe_progress()
+                except Exception:
+                    # 进度摘要只做展示，读取失败不能影响任务状态查询。
+                    logger.warning(f"背景任务组 {self.name} 无法生成进度摘要")
             return PublicTaskResult(
                 BackgroundTaskState.CANCELLING
                 if task.cancelling()
-                else BackgroundTaskState.RUNNING
+                else BackgroundTaskState.RUNNING,
+                message=message,
             )
         return self._results.get(uid)
 
@@ -419,6 +430,7 @@ class BackgroundTaskRegistry:
         result_ttl: float = 300,
         public_capacity: int = 0,
         describe_error: ErrorSummary | None = None,
+        describe_progress: ProgressSummary | None = None,
     ) -> BackgroundTaskGroup:
         """名称在当前管理器内唯一；关闭开始后拒绝申请。"""
         if self._closing:
@@ -434,6 +446,7 @@ class BackgroundTaskRegistry:
             result_ttl=result_ttl,
             public_capacity=public_capacity,
             describe_error=describe_error,
+            describe_progress=describe_progress,
         )
         self._groups[name] = group
         return group

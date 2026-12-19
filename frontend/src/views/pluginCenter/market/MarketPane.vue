@@ -126,9 +126,10 @@ const install = (entry: MarketEntryView) => {
           :key="entry.uid"
           :entry="entry"
           :task="installation.taskOf(entry.uid)"
-          :busy="lock.busy.value"
+          :busy="installation.installBlocked.value"
           @details="detailUid = entry.uid"
           @install="install(entry)"
+          @cancel="installation.cancel(entry.uid)"
         />
       </template>
     </div>

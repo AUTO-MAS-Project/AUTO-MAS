@@ -209,12 +209,21 @@ def _trigger_error_text(error: BaseException | None) -> str:
     return text
 
 
+def _running_progress() -> str | None:
+    """当前运行中配置触发器的步骤说明（目前仅插件安装会写入）。"""
+    from app.plugin.uv.progress import current
+
+    return current()
+
+
 @dataclass
 class _RunningTrigger:
     handle: BackgroundTaskHandle[None]
     entry: ConfigEntry
     owner: UUID | None
     finish_on_cancel: bool
+    group: str
+    field: str
     handler_task: asyncio.Task | None = None
 
 
@@ -329,6 +338,7 @@ class ConfigManager:
             max_retained=max_running,
             public_capacity=200,
             describe_error=_reportable,
+            describe_progress=_running_progress,
             execution_timeout=execution_timeout,
         )
         self._trigger_background = background
@@ -381,6 +391,13 @@ class ConfigManager:
     def trigger_cancelling(self, uid: UUID) -> bool:
         current = self._triggers.get(uid)
         return current is not None and current.handle.cancelling()
+
+    def active_triggers(self) -> list[tuple[UUID, str, str, UUID, bool]]:
+        """当前占用中的配置触发器字段：配置 UID、分组、字段、任务 UID、是否正在取消。"""
+        return [
+            (item.entry.uid, item.group, item.field, uid, item.handle.cancelling())
+            for uid, item in self._triggers.items()
+        ]
 
     def apply_trigger_field(
         self, entry: ConfigEntry, group: str, field: str, value: bool | None
@@ -512,7 +529,9 @@ class ConfigManager:
                 )
 
         with self.runtime_transaction(entry):
-            self._triggers[uid] = _RunningTrigger(task, entry, owner, finish_on_cancel)
+            self._triggers[uid] = _RunningTrigger(
+                task, entry, owner, finish_on_cancel, group, field
+            )
             target._trigger_uids[field] = uid
             task.add_done_callback(finished)
         return uid

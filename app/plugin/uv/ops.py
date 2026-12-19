@@ -35,6 +35,7 @@ from app.utils.common.update_files import (
 from ..errors import PluginError, PluginPrecheckError
 from ..package_indexes import DEFAULT_MIRRORS
 from ..package_indexes import OFFICIAL_MIRROR as _OFFICIAL_MIRROR
+from . import progress as install_progress
 from .environment import (
     active_plugin_discovery_mode,
     effective_core_version,
@@ -390,6 +391,7 @@ async def install(
     )
 
     environment.ensure_writable()
+    install_progress.note("正在检查插件环境…")
     replacing = Requirement(package_spec).name
     pinned = plugin_targets(Config.plugin_registry.values(), replacing=replacing)
     # 宿主内置托管要的库不在注册表里，不带上的话重建环境会把它移走。
@@ -410,6 +412,7 @@ async def install(
         prefix=".install-", dir=target.parent, ignore_cleanup_errors=True
     ) as temporary:
         prepared = Path(temporary) / "site-packages"
+        install_progress.note("正在解析插件依赖…")
         result = await resolve_environment(
             targets=targets,
             core_version=core_version,
@@ -479,6 +482,7 @@ async def install(
             )
         if dry_run:
             return False
+        install_progress.note("正在校验安装文件…")
         if any(
             not Path(path).is_file()
             or Path(path).read_text(encoding="utf-8") != declaration
@@ -591,11 +595,13 @@ async def install(
             staged_packages={name: dist.version for name, dist in installed.items()},
         )
         if restart_required:
+            install_progress.note("依赖已准备，正在等待重启后端…")
             pending = target.with_suffix(".pending")
             remove_tree(pending, missing_ok=True)
             replace_path(prepared, pending)
             environment.write_installation(record)
             return True
+        install_progress.note("依赖已准备，正在发布插件文件…")
         environment.write_installation(record)
         try:
             environment.publish_hot(

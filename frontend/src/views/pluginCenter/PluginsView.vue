@@ -96,6 +96,9 @@ const selectTab = (value: string | number) => {
   const next = ROUTE_BY_TAB[value as PluginCenterTab]
   if (next && next !== route.name) void router.push({ name: next })
 }
+const activeTabIndex = computed(() =>
+  tabOptions.value.findIndex(option => option.value === tab.value)
+)
 
 const query = computed({
   get: () => (tab.value === 'market' ? marketQuery.value : installedQuery.value),
@@ -210,20 +213,35 @@ watch(
     <PageSurface>
       <div class="plugin-center">
         <div class="plugin-center-header">
+          <!-- 自绘胶囊页签：选中态由路由决定，蓝色胶囊滑块带切换动画；不走分段控件内部动画，避免选中态空窗闪烁。 -->
           <div class="plugin-center-tabs-row">
-            <a-segmented :value="tab" :options="tabOptions" @change="selectTab">
-              <template #label="{ value, payload }">
+            <div class="plugin-center-tabs" role="tablist" aria-label="plugin center tabs">
+              <span
+                class="plugin-center-tabs-thumb"
+                :style="{ transform: `translateX(${activeTabIndex * 100}%)` }"
+                aria-hidden="true"
+              />
+              <button
+                v-for="option in tabOptions"
+                :key="option.value"
+                type="button"
+                role="tab"
+                class="plugin-center-tab-button"
+                :class="{ 'is-active': tab === option.value }"
+                :aria-selected="tab === option.value"
+                @click="selectTab(option.value)"
+              >
                 <span class="plugin-center-tab">
-                  <span>{{ t(`core.plugins.tab.${value}`) }}</span>
+                  <span>{{ t(`core.plugins.tab.${option.value}`) }}</span>
                   <span
-                    v-if="payload?.count !== null && payload?.count !== undefined"
+                    v-if="option.payload.count !== null && option.payload.count !== undefined"
                     class="plugin-center-tab-badge"
-                    :class="{ 'is-accent': payload?.accent }"
-                    >{{ payload.count }}</span
+                    :class="{ 'is-accent': option.payload.accent }"
+                    >{{ option.payload.count }}</span
                   >
                 </span>
-              </template>
-            </a-segmented>
+              </button>
+            </div>
           </div>
 
           <div v-if="tab !== 'updates'" class="plugin-center-toolbar">
@@ -352,6 +370,12 @@ watch(
   margin-top: 16px;
 }
 
+/* 直角全宽布局：去掉页面外壳圆角，始终预留滚动条槽位，切换列表时宽度不跳动。 */
+.plugins-page :deep(.page-surface) {
+  border-radius: 0;
+  scrollbar-gutter: stable;
+}
+
 .plugin-center {
   display: flex;
   min-width: 0;
@@ -359,10 +383,20 @@ watch(
   gap: 16px;
 }
 
+/* 无光影磨砂顶栏：52% 背景遮罩 + 24px 模糊，直角贴边铺满；下层内容从栏下穿过。 */
 .plugin-center-header {
+  position: sticky;
+  top: -16px;
+  z-index: 20;
   display: flex;
+  margin: -16px -16px 0;
+  padding: 12px 16px 10px;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  border-bottom: 1px solid var(--ant-color-border-secondary);
+  background: color-mix(in srgb, var(--ant-color-bg-container) 52%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(1.1);
+  backdrop-filter: blur(24px) saturate(1.1);
 }
 
 .plugin-center-tabs-row {
@@ -371,6 +405,61 @@ watch(
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
+}
+
+/* 胶囊页签：三等分按钮 + 蓝色滑块跟随选中项平移。 */
+.plugin-center-tabs {
+  position: relative;
+  display: grid;
+  width: 300px;
+  max-width: 100%;
+  padding: 4px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-radius: 999px;
+  background: var(--ant-color-fill-tertiary);
+}
+
+.plugin-center-tabs-thumb {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px) / 3);
+  border-radius: 999px;
+  background: var(--ant-color-primary);
+  transition: transform 0.28s cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
+}
+
+.plugin-center-tab-button {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  padding: 5px 10px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--ant-color-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  cursor: pointer;
+  transition: color 0.2s;
+}
+
+.plugin-center-tab-button:hover {
+  color: var(--ant-color-text);
+}
+
+.plugin-center-tab-button.is-active {
+  color: #fff;
+}
+
+.plugin-center-tab-button:focus-visible {
+  border-radius: 999px;
+  outline: 2px solid var(--ant-color-primary-border);
+  outline-offset: 2px;
 }
 
 .plugin-center-tab {
@@ -394,19 +483,19 @@ watch(
   line-height: 1;
 }
 
-.plugin-center-tab-badge.is-accent {
-  background: var(--ant-color-primary);
+.plugin-center-tab-button.is-active .plugin-center-tab-badge {
+  background: rgb(255 255 255 / 22%);
   color: #fff;
 }
 
 .plugin-center-toolbar {
   display: flex;
-  padding-top: 12px;
+  padding-top: 10px;
   border-top: 1px solid var(--ant-color-border-secondary);
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 10px;
 }
 
 .plugin-center-filters {
@@ -430,9 +519,9 @@ watch(
   line-height: 20px;
   cursor: pointer;
   transition:
-    background-color 0.15s,
-    color 0.15s,
-    border-color 0.15s;
+    background-color 0.18s,
+    color 0.18s,
+    border-color 0.18s;
 }
 
 .plugin-filter-pill-count {
@@ -447,9 +536,13 @@ watch(
 }
 
 .plugin-filter-pill.is-active {
-  border-color: var(--ant-color-primary-border);
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-primary);
+  border-color: var(--ant-color-primary);
+  background: var(--ant-color-primary);
+  color: #fff;
+}
+
+.plugin-filter-pill.is-active .plugin-filter-pill-count {
+  opacity: 0.86;
 }
 
 .plugin-center-controls {
@@ -468,13 +561,26 @@ watch(
   min-width: 160px;
 }
 
+.plugin-status-select :deep(.ant-select-selector),
+.plugin-tag-select :deep(.ant-select-selector) {
+  border-radius: 999px !important;
+}
+
 .plugin-hide-installed {
   white-space: nowrap;
 }
 
-.plugin-center-search {
+/* 搜索框胶囊化。 */
+.plugin-center-search.ant-input-affix-wrapper,
+.plugin-center-search :deep(.ant-input-affix-wrapper) {
   width: 260px;
   max-width: 100%;
+  padding-inline: 12px;
+  border-radius: 999px;
+}
+
+.plugin-center-search.ant-input-affix-wrapper {
+  border-radius: 999px;
 }
 
 @media (max-width: 640px) {
@@ -483,7 +589,8 @@ watch(
     margin-left: 0;
   }
 
-  .plugin-center-search {
+  .plugin-center-search.ant-input-affix-wrapper,
+  .plugin-center-search :deep(.ant-input-affix-wrapper) {
     flex: 1 1 180px;
     width: auto;
   }

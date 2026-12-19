@@ -976,6 +976,7 @@ export type InstallPhase =
   | 'recovering'
   | 'succeeded'
   | 'failed'
+  | 'cancelled'
 
 export const isInstallPhaseActive = (phase: InstallPhase | null | undefined) =>
   phase === 'queued' ||

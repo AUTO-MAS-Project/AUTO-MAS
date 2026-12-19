@@ -9,25 +9,37 @@ import { installPhaseLabelKey, type InstallPhase } from '../pluginCenterModel'
  * 没有任务或已完成时保留高度、不显示内容（完成后由卡片的「已安装」标识说明结果）。
  */
 const props = defineProps<{ task: InstallTask | null }>()
-const { t } = useI18n()
+const { t, te } = useI18n()
 
-/** 进度条只表示走到第几个阶段，后端不报告字节进度。 */
+/** 重启阶段才有确定百分比；安装运行中后端不报字节进度，用不定进度动画配实时步骤文案。 */
 const STAGE_PERCENT: Partial<Record<InstallPhase, number>> = {
-  running: 33,
   restarting: 67,
   recovering: 67,
 }
 
 const phase = computed(() => props.task?.phase ?? null)
-const label = computed(() =>
-  props.task ? t(installPhaseLabelKey(props.task.phase, props.task.upgrade)) : ''
-)
+const label = computed(() => {
+  if (!props.task) return ''
+  if (props.task.cancelling)
+    return te('core.plugins.installCancelling')
+      ? t('core.plugins.installCancelling')
+      : t('core.plugins.actionCancelled')
+  const detail = props.task.phase === 'running' ? props.task.detail : null
+  if (detail) return detail
+  const key = installPhaseLabelKey(props.task.phase, props.task.upgrade)
+  if (te(key)) return t(key)
+  return props.task.phase === 'cancelled' ? t('core.plugins.actionCancelled') : t(key)
+})
 const percent = computed(() => (phase.value ? STAGE_PERCENT[phase.value] : undefined))
 </script>
 
 <template>
   <div class="market-install-status">
-    <div v-if="percent !== undefined" role="status" class="market-install-progress">
+    <div v-if="phase === 'running'" role="status" class="market-install-progress">
+      <div class="market-install-indeterminate" aria-hidden="true"><span /></div>
+      <div class="market-install-text" :title="label">{{ label }}</div>
+    </div>
+    <div v-else-if="percent !== undefined" role="status" class="market-install-progress">
       <a-progress
         :percent="percent"
         :show-info="false"
@@ -45,20 +57,57 @@ const percent = computed(() => (phase.value ? STAGE_PERCENT[phase.value] : undef
     <div v-else-if="phase === 'failed'" class="market-install-text market-install-text--error">
       {{ label }}
     </div>
+    <div v-else-if="phase === 'cancelled'" role="status" class="market-install-text">
+      {{ label }}
+    </div>
   </div>
 </template>
 
 <style scoped>
 .market-install-status {
   display: flex;
-  min-height: 40px;
   flex-direction: column;
   justify-content: center;
+}
+
+.market-install-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .market-install-progress :deep(.ant-progress) {
   margin: 0;
   line-height: 1;
+}
+
+.market-install-indeterminate {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 100px;
+  background: var(--ant-color-fill-secondary);
+}
+
+.market-install-indeterminate span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -40%;
+  width: 40%;
+  border-radius: 100px;
+  background: var(--ant-color-primary);
+  animation: market-install-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes market-install-indeterminate {
+  0% {
+    left: -40%;
+  }
+
+  100% {
+    left: 100%;
+  }
 }
 
 .market-install-text {

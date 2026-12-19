@@ -21,7 +21,7 @@ from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Coroutine, Literal
 from uuid import UUID, uuid4
 
 import httpx
@@ -34,6 +34,7 @@ from app.core.ws import Publisher
 from app.core.ws.protocol import ID_PLUGIN, PLUGIN_CAPABILITIES_UPDATED
 from app.mystery.gate import is_unlocked
 from app.plugin import uv as uv_tool
+from app.plugin.uv import progress as install_progress
 from app.plugin.base.extension import ExtensionPlugin
 from app.plugin.base.game import GameAdapterPlugin, GameTypeDecl
 from app.plugin.base.plugin import BasePlugin
@@ -113,6 +114,22 @@ _RETIRED_SCRIPT_CONFIG_HOOKS = (
     "on_user_added",
     "prepare_user_update",
 )
+
+
+async def _uninterruptibly[T](awaitable: Coroutine[Any, Any, T]) -> T:
+    """已过取消点的收尾任务：忽略取消请求，等它真正结束后按实际结果返回。
+
+    依赖下载阶段取消是安全的（uv 目标目录是临时目录，未写入插件登记）；
+    一旦依赖就绪并开始发布插件文件，就不能停在半路，否则插件登记、文件与环境会不一致。
+    """
+    worker = asyncio.create_task(awaitable)
+    while True:
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            if worker.done():
+                return worker.result()
+            continue
 
 
 def _has_retired_config_hook(plugin_cls: type | None) -> bool:
@@ -1719,97 +1736,106 @@ class _PluginManager:
                     # 重建环境时留住宿主内置托管要的库（例如 MaaEnd 用的 MFW 解析库）。
                     options["libraries"] = libraries
                 await LogFlowSession.retry_unconfirmed_workers()
-                restart_required = await uv_tool.install(
-                    requirement,
-                    plugin_name=plugin_id,
-                    meta_id=meta.uid,
-                    has_shared_environment_readers=LogFlowSession.has_shared_environment_readers,
-                    **options,
-                )
+                install_progress.begin("正在准备安装插件…")
+                try:
+                    restart_required = await uv_tool.install(
+                        requirement,
+                        plugin_name=plugin_id,
+                        meta_id=meta.uid,
+                        has_shared_environment_readers=LogFlowSession.has_shared_environment_readers,
+                        **options,
+                    )
+                finally:
+                    install_progress.end()
                 if restart_required:
                     return {"restart_required": True}
-                try:
-                    distribution = importlib_metadata.distribution(package)
-                    installed_version = validate_install_metadata(
-                        distribution.metadata,
-                        package_name=package,
-                        plugin_name=plugin_id,
-                        version=version,
-                    )
-                    await discover.refresh()
-                    record = self._record_by_plugin_id(plugin_id)
-                    if (
-                        record is None
-                        or record.info.source != "installed"
-                        or canonicalize_name(record.info.package_name)
-                        != canonicalize_name(package)
-                        or Version(record.info.version) != Version(installed_version)
-                        or record._project_dir is None
-                        or record._project_dir.resolve()
-                        != Path(str(distribution.locate_file(""))).resolve()
-                    ):
-                        raise PluginPrecheckError(
-                            "发现的插件与已验证的安装发行包不一致"
-                        )
-                    # 先加载本次新出现的依赖插件（只加载不启用），目标启用时才找得到上游提供者；
-                    # 否则装完直接启用会报「所需服务无提供者」，要重启后端才行。
-                    created = [
-                        r
-                        for r in Config.plugin_registry.values()
-                        if r.info.plugin_name not in before
-                        and r.uid != record.uid
-                        and r._project_dir is not None
-                        and r._plugin_cls is None
-                    ]
-                    for dep in sorted(created, key=lambda r: r.info.plugin_name):
-                        await self.load(dep, held=True)
-                    # 早已登记、这次随装包换了一份的依赖插件（来源丢失后重装、从本地源码换成
-                    # 发行包）也停在未加载：只要它是本插件发行包依赖链上的包，同启动时一样
-                    # 加载；单个失败只记日志，目标启用时缺哪个上游会按「所需服务无提供者」报出来。
-                    required = _requirement_closure(package)
-                    for other in sorted(
-                        Config.plugin_registry.values(),
-                        key=lambda r: r.info.plugin_name or "",
-                    ):
-                        if (
-                            other.uid == record.uid
-                            or other._plugin_cls is not None
-                            or other.info.source != "installed"
-                            or other._project_dir is None
-                            or canonicalize_name(other.info.package_name or "")
-                            not in required
-                        ):
-                            continue
-                        try:
-                            await self.load(other, held=True)
-                        except Exception:
-                            logger.exception(
-                                f"加载随安装带入的插件失败: {other.info.plugin_name}"
-                            )
-                    if record._plugin_cls is not None:
-                        result = await self.reload(record, held=True)
-                    else:
-                        result = await self.load(record, held=True)
-                        # 登记里留着启用意图（重装、换来源）：同启动时一样按意图启用，
-                        # 否则安装确认会把「意图启用、实际停用」判成失败，下次启动回滚。
-                        if record.info.enabled:
-                            await self.enable(record, held=True)
-                    finish_installation(held_back=self._held_back)
-                except BaseException:
-                    from app.plugin.uv.environment import write_installation
 
-                    installation = read_installation()
-                    if (
-                        installation is not None
-                        and installation.progress.state == "applying"
-                    ):
-                        installation.progress.state = "failed"
-                        installation.progress.message = (
-                            "插件安装验证或加载失败，重启后将恢复原环境"
+                async def _complete_install() -> dict[str, Any]:
+                    """依赖就绪后的验证、加载与登记收尾不可被取消打断。"""
+                    try:
+                        distribution = importlib_metadata.distribution(package)
+                        installed_version = validate_install_metadata(
+                            distribution.metadata,
+                            package_name=package,
+                            plugin_name=plugin_id,
+                            version=version,
                         )
-                        write_installation(installation)
-                    raise
-                return result
+                        await discover.refresh()
+                        record = self._record_by_plugin_id(plugin_id)
+                        if (
+                            record is None
+                            or record.info.source != "installed"
+                            or canonicalize_name(record.info.package_name)
+                            != canonicalize_name(package)
+                            or Version(record.info.version)
+                            != Version(installed_version)
+                            or record._project_dir is None
+                            or record._project_dir.resolve()
+                            != Path(str(distribution.locate_file(""))).resolve()
+                        ):
+                            raise PluginPrecheckError(
+                                "发现的插件与已验证的安装发行包不一致"
+                            )
+                        # 先加载本次新出现的依赖插件（只加载不启用），目标启用时才找得到上游提供者；
+                        # 否则装完直接启用会报「所需服务无提供者」，要重启后端才行。
+                        created = [
+                            r
+                            for r in Config.plugin_registry.values()
+                            if r.info.plugin_name not in before
+                            and r.uid != record.uid
+                            and r._project_dir is not None
+                            and r._plugin_cls is None
+                        ]
+                        for dep in sorted(created, key=lambda r: r.info.plugin_name):
+                            await self.load(dep, held=True)
+                        # 早已登记、这次随装包换了一份的依赖插件（来源丢失后重装、从本地源码换成
+                        # 发行包）也停在未加载：只要它是本插件发行包依赖链上的包，同启动时一样
+                        # 加载；单个失败只记日志，目标启用时缺哪个上游会按「所需服务无提供者」报出来。
+                        required = _requirement_closure(package)
+                        for other in sorted(
+                            Config.plugin_registry.values(),
+                            key=lambda r: r.info.plugin_name or "",
+                        ):
+                            if (
+                                other.uid == record.uid
+                                or other._plugin_cls is not None
+                                or other.info.source != "installed"
+                                or other._project_dir is None
+                                or canonicalize_name(other.info.package_name or "")
+                                not in required
+                            ):
+                                continue
+                            try:
+                                await self.load(other, held=True)
+                            except Exception:
+                                logger.exception(
+                                    f"加载随安装带入的插件失败: {other.info.plugin_name}"
+                                )
+                        if record._plugin_cls is not None:
+                            result = await self.reload(record, held=True)
+                        else:
+                            result = await self.load(record, held=True)
+                            # 登记里留着启用意图（重装、换来源）：同启动时一样按意图启用，
+                            # 否则安装确认会把「意图启用、实际停用」判成失败，下次启动回滚。
+                            if record.info.enabled:
+                                await self.enable(record, held=True)
+                        finish_installation(held_back=self._held_back)
+                    except BaseException:
+                        from app.plugin.uv.environment import write_installation
+
+                        installation = read_installation()
+                        if (
+                            installation is not None
+                            and installation.progress.state == "applying"
+                        ):
+                            installation.progress.state = "failed"
+                            installation.progress.message = (
+                                "插件安装验证或加载失败，重启后将恢复原环境"
+                            )
+                            write_installation(installation)
+                        raise
+
+                return await _uninterruptibly(_complete_install())
 
     async def uninstall(self, record: PluginRecord) -> dict[str, Any]:
         """取得互斥并等待完整下游后卸包；外部删除失败时保留登记和故障状态供重试。"""

@@ -27,6 +27,7 @@ const ROW_PHASE: Record<InstallPhase, Pick<PluginStatus, 'labelKey' | 'tone'> | 
   // 已完成不挂标签，见 updatePhaseStatus。
   succeeded: null,
   failed: { labelKey: 'core.plugins.installPhase.failed', tone: 'error' },
+  cancelled: { labelKey: 'core.plugins.installPhase.cancelled', tone: 'default' },
 }
 
 /** 行内阶段标签；没有任务时返回 null，不显示。 */

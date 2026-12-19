@@ -534,7 +534,7 @@ class PluginMeta(ConfigEntry):
             else UiVisibility.DISABLE
         )
 
-    @trigger_field("info.install", finish_on_cancel=True)
+    @trigger_field("info.install")
     async def on_install(self) -> None:
         """执行前复查市场条目的安装权限，再复用预检、安装及升级加载流程。"""
         from app.core.plugin import Plugin

@@ -21,7 +21,7 @@ const props = defineProps<{
   task: InstallTask | null
   busy: boolean
 }>()
-const emit = defineEmits<{ update: [] }>()
+const emit = defineEmits<{ update: []; cancel: [] }>()
 
 const { t } = useI18n()
 
@@ -31,6 +31,10 @@ const markdown = new MarkdownIt({ html: false }).disable(['image', 'link', 'auto
 const phase = computed(() => updatePhaseStatus(props.task))
 const showButton = computed(() => showsUpdateButton(props.item.entry, props.task))
 const updating = computed(() => isInstallPhaseActive(props.task?.phase))
+const cancelable = computed(
+  () =>
+    props.task?.phase === 'running' || (props.task?.phase === 'queued' && props.task.batch !== true)
+)
 const buttonText = computed(() => {
   const label = updateActionLabel(props.item.toVersion)
   return t(label.key, label.params)
@@ -56,9 +60,23 @@ const buttonText = computed(() => {
       </div>
 
       <div class="updates-detail-actions">
+        <span
+          v-if="task?.detail || task?.cancelling"
+          class="updates-detail-step"
+          :title="task?.detail ?? undefined"
+          >{{ task?.cancelling ? t('core.plugins.installCancelling') : task?.detail }}</span
+        >
         <PluginStatusTag v-if="phase" :status="phase" />
         <a-button
-          v-if="showButton"
+          v-if="cancelable"
+          danger
+          :loading="task?.cancelling === true"
+          :disabled="task?.cancelling === true"
+          @click="emit('cancel')"
+          >{{ t('core.common.cancel') }}</a-button
+        >
+        <a-button
+          v-else-if="showButton"
           type="primary"
           :loading="updating"
           :disabled="busy || !actionEditable(item.entry, 'install')"
@@ -155,6 +173,16 @@ const buttonText = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.updates-detail-step {
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .updates-detail-body {

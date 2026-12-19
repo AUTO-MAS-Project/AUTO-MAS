@@ -81,6 +81,11 @@ const installTask = computed(() =>
   marketEntry.value ? installation.taskOf(marketEntry.value.uid) : null
 )
 const installing = computed(() => isInstallPhaseActive(installTask.value?.phase))
+const cancelable = computed(
+  () =>
+    installTask.value?.phase === 'running' ||
+    (installTask.value?.phase === 'queued' && installTask.value.batch !== true)
+)
 
 const toggle = computed(() => (installedView.value ? toggleState(installedView.value) : null))
 const switchDisabled = computed(() => {
@@ -166,8 +171,18 @@ const handleUninstall = () => {
 }
 
 const handleInstall = () => {
-  if (!marketEntry.value || busy.value || !actionEditable(marketEntry.value, 'install')) return
+  if (
+    !marketEntry.value ||
+    installation.installBlocked.value ||
+    !actionEditable(marketEntry.value, 'install')
+  )
+    return
   emit('install', marketEntry.value)
+}
+
+const handleCancel = () => {
+  if (!marketEntry.value) return
+  void installation.cancel(marketEntry.value.uid)
 }
 </script>
 
@@ -269,10 +284,20 @@ const handleInstall = () => {
 
         <div class="drawer-footer-right">
           <a-button
-            v-if="canUpgrade"
+            v-if="cancelable"
+            danger
+            :loading="installTask?.cancelling === true"
+            :disabled="installTask?.cancelling === true"
+            @click="handleCancel"
+            >{{ t('core.common.cancel') }}</a-button
+          >
+          <a-button
+            v-else-if="canUpgrade"
             type="primary"
             :loading="installing"
-            :disabled="busy || !actionEditable(marketEntry!, 'install')"
+            :disabled="
+              installation.installBlocked.value || !actionEditable(marketEntry!, 'install')
+            "
             @click="handleInstall"
             >{{ upgradeLabel }}</a-button
           >
@@ -280,7 +305,9 @@ const handleInstall = () => {
             v-else-if="canInstall"
             type="primary"
             :loading="installing"
-            :disabled="busy || !actionEditable(marketEntry!, 'install')"
+            :disabled="
+              installation.installBlocked.value || !actionEditable(marketEntry!, 'install')
+            "
             @click="handleInstall"
             >{{ t('core.plugins.install') }}</a-button
           >

@@ -36,6 +36,7 @@ from ..types import (
     CORE_PLUGIN_NAME,
     PluginCodeDrift,
 )
+from . import progress as install_progress
 from .ops import candidates, ensure, mark_ok
 
 logger = get_logger("插件依赖预检")
@@ -278,6 +279,7 @@ async def _install_resolved(
     requirements = _write_install_requirements(resolved)
     shutil.rmtree(destination, ignore_errors=True)
     destination.mkdir(parents=True, exist_ok=True)
+    install_progress.note("正在下载并安装插件依赖…")
     try:
         result = await ProcessRunner.run_process(
             ensure(),
@@ -297,6 +299,9 @@ async def _install_resolved(
             "allow",
             timeout=600,
             kill_tree_on_cancel=True,
+            on_output=lambda stream, text: install_progress.on_uv_line(text)
+            if stream == "stderr"
+            else None,
         )
     except TimeoutError:
         logger.warning("插件依赖安装超时（{}），换下一个镜像", mirror)
@@ -869,6 +874,7 @@ async def resolve_environment(
                 logger.info("插件依赖解析命中缓存")
                 return CoreCompat(ok=True, resolved=())
             installed = False
+            install_progress.note("命中依赖解析缓存，正在安装插件依赖…")
             # 同一锁定方案最多快速重试一次；缓存版本若已撤回或缺文件，
             # 仍失败就删掉该条缓存，继续用原始输入重新解析。
             for mirror in list(candidates())[:2]:
@@ -883,6 +889,7 @@ async def resolve_environment(
             logger.warning("缓存的依赖解析结果安装失败，重新解析依赖")
             shutil.rmtree(destination, ignore_errors=True)
             _drop_resolution_cache(cache_key)
+            install_progress.note("缓存的依赖安装失败，正在重新解析插件依赖…")
         excluded = [
             CORE_DISTRIBUTION_NAME,
             *(Requirement(dep).name for dep in constraints),
@@ -962,6 +969,10 @@ async def resolve_environment(
 
         # 插件安装在当前宿主，交给 uv 读取实际平台及系统版本。
         for index, mirror in enumerate(mirrors):
+            if index > 0:
+                install_progress.note("当前镜像不可用，正在切换镜像重试…")
+            else:
+                install_progress.note("正在解析插件依赖…")
             # 每次求解都使用新的输出文件，避免 uv 把旧锁定结果当作版本偏好。
             resolved = root / f"requirements-{index + 1}.txt"
             args = [

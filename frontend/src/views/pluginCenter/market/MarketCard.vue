@@ -20,12 +20,17 @@ import {
  * 底部栏左侧显示作者，右侧显示安装/更新/已安装按钮。
  */
 const props = defineProps<{ entry: MarketEntryView; task: InstallTask | null; busy: boolean }>()
-const emit = defineEmits<{ details: []; install: [] }>()
+const emit = defineEmits<{ details: []; install: []; cancel: [] }>()
 const { t } = useI18n()
 const nameId = useId()
 
 const action = computed(() => marketAction(props.entry))
 const installing = computed(() => isInstallPhaseActive(props.task?.phase))
+/** 运行中可取消下载；本页点选排队的条目也可取消（「全部更新」批处理项由其统一管理）。 */
+const cancelable = computed(
+  () =>
+    props.task?.phase === 'running' || (props.task?.phase === 'queued' && props.task.batch !== true)
+)
 const showButton = computed(
   () => action.value !== 'installed' && !installing.value && actionVisible(props.entry, 'install')
 )
@@ -75,7 +80,7 @@ const versionText = computed(() =>
       </div>
     </div>
 
-    <MarketInstallStatus :task="task" />
+    <MarketInstallStatus v-if="task && task.phase !== 'succeeded'" :task="task" />
 
     <div class="market-card-footer">
       <span class="market-card-author" :title="entry.author ?? undefined">{{
@@ -83,11 +88,20 @@ const versionText = computed(() =>
       }}</span>
       <div class="market-card-actions">
         <a-button
-          v-if="action === 'installed'"
+          v-if="action === 'installed' && !cancelable"
           size="small"
           class="market-installed-btn"
           @click="emit('details')"
           >{{ t('core.plugins.alreadyInstalled') }}</a-button
+        >
+        <a-button
+          v-else-if="cancelable"
+          size="small"
+          danger
+          :loading="task?.cancelling === true"
+          :disabled="task?.cancelling === true"
+          @click="emit('cancel')"
+          >{{ t('core.common.cancel') }}</a-button
         >
         <a-button
           v-else-if="showButton"
@@ -112,16 +126,13 @@ const versionText = computed(() =>
   gap: 10px;
   padding: 16px;
   border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 12px;
+  border-radius: 16px;
   background: var(--ant-color-bg-container);
-  transition:
-    border-color 0.15s,
-    box-shadow 0.15s;
+  transition: border-color 0.18s;
 }
 
 .market-card:hover {
   border-color: var(--ant-color-primary-border);
-  box-shadow: var(--ant-box-shadow-tertiary);
 }
 
 .market-card-body {
@@ -181,7 +192,7 @@ const versionText = computed(() =>
 
 .market-card-description {
   display: -webkit-box;
-  min-height: 40px;
+  min-height: 60px;
   margin: 0;
   overflow: hidden;
   color: var(--ant-color-text-secondary);
@@ -189,7 +200,7 @@ const versionText = computed(() =>
   line-height: 20px;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
 }
 
 /* 标签只占一行：放不下的整枚折到被裁掉的第二行，不出现半截标签。 */

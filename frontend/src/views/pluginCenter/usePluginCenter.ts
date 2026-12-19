@@ -77,6 +77,17 @@ export function providePluginCenter(): PluginCenterContext {
         trigger.action === 'install' ? [trigger.uid] : []
       ),
     latest: uid => data.market.value.find(entry => entry.uid === uid)?.document,
+    meta: uid => {
+      const entry = data.market.value.find(item => item.uid === uid)
+      return entry
+        ? {
+            name: entry.name,
+            icon: entry.icon,
+            version: entry.version,
+            installedVersion: entry.installedVersion,
+          }
+        : null
+    },
   })
 
   const runLifecycle = async (view: InstalledPluginView, action: LifecycleAction) => {

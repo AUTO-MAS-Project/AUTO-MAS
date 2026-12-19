@@ -21,7 +21,8 @@ import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
 import type { PluginConflictReport } from '../../electron/services/runtime/pluginConflictReport'
 
 type Action = 'enable' | 'disable' | 'reload' | 'uninstall' | 'install' | 'refresh' | 'config'
-export type InstallationStage = 'waiting' | 'restarting' | 'recovering'
+export type InstallationStage = 'running' | 'cancelling' | 'waiting' | 'restarting' | 'recovering'
+export type InstallationProgressHandler = (stage: InstallationStage, detail?: string | null) => void
 
 let catalogRefreshRequest: Promise<OutBase> | undefined
 
@@ -96,7 +97,7 @@ export function usePluginApi() {
   }
   const finishInstallation = async (
     metaId: string,
-    onProgress?: (stage: InstallationStage) => void,
+    onProgress?: InstallationProgressHandler,
     prepared?: PluginInstallation
   ) => {
     // 下载与候选准备结束后，继续确认跨进程安装；准备受理不计为安装成功。
@@ -174,12 +175,21 @@ export function usePluginApi() {
   const submitTrigger = async (
     action: Action,
     key: string,
-    submit: () => Promise<ConfigUpdateOut>
+    submit: () => Promise<ConfigUpdateOut>,
+    onProgress?: InstallationProgressHandler
   ) => {
     const accepted = await requestApi(submit, t('core.plugins.actionFailed'))
     const taskId = accepted.triggerTasks?.[key]
     if (!taskId) throw new OperationResultError('unknown')
-    const result = await waitForBackgroundTask(taskId, () => disposed)
+    const result = await waitForBackgroundTask(
+      taskId,
+      () => disposed,
+      data => {
+        if (action !== 'install') return
+        if (data.state === 'running') onProgress?.('running', data.message ?? null)
+        else if (data.state === 'cancelling') onProgress?.('cancelling')
+      }
+    )
     if (!result) throw new OperationResultError('unknown')
     if (result.state === 'succeeded') return accepted
     if (result.state === 'failed' || result.state === 'timed_out') {
@@ -213,7 +223,7 @@ export function usePluginApi() {
   const runCommand = (
     action: Exclude<Action, 'config' | 'refresh'>,
     uid: string,
-    onProgress?: (stage: InstallationStage) => void
+    onProgress?: InstallationProgressHandler
   ) =>
     perform(action, async (): Promise<ConfigUpdateOut> => {
       if (action === 'install') {
@@ -227,26 +237,40 @@ export function usePluginApi() {
           return { code: 200, status: 'success' }
         }
       }
-      const result = await submitTrigger(action, `info.${action}`, () =>
-        action === 'install'
-          ? Service.updatePluginCatalogApiPluginCatalogUpdatePost(
-              { metaId: uid, data: { info: { install: true } } },
-              locale()
-            )
-          : Service.updatePluginRegistryApiPluginRegistryUpdatePost(
-              { recordId: uid, data: { info: { [action]: true } } },
-              locale()
-            )
+      const result = await submitTrigger(
+        action,
+        `info.${action}`,
+        () =>
+          action === 'install'
+            ? Service.updatePluginCatalogApiPluginCatalogUpdatePost(
+                { metaId: uid, data: { info: { install: true } } },
+                locale()
+              )
+            : Service.updatePluginRegistryApiPluginRegistryUpdatePost(
+                { recordId: uid, data: { info: { [action]: true } } },
+                locale()
+              ),
+        onProgress
       )
       if (action === 'install') await finishInstallation(uid, onProgress)
       return result
     })
+  const cancelInstall = (uid: string) =>
+    /* 写入 False 取消该市场条目在途的安装触发器。 */ requestApi(
+      () =>
+        Service.updatePluginCatalogApiPluginCatalogUpdatePost(
+          { metaId: uid, data: { info: { install: false } } },
+          locale()
+        ),
+      t('core.plugins.actionFailed')
+    )
   const writeConfig = (body: PluginConfigUpdateIn, activation?: PluginUiActivation) =>
     activation
       ? pluginUiPost<ConfigUpdateOut>('/api/plugin_config/update', body, activation)
       : Service.updatePluginConfigApiPluginConfigUpdatePost(body, locale())
   return {
     runCommand,
+    cancelInstall,
     writeConfig,
     runConfigAction: (key: string, submit: () => Promise<ConfigUpdateOut>) =>
       perform('config', () => submitTrigger('config', key, submit)),

@@ -518,3 +518,39 @@ async def test_trigger_receipt_reuse_cancel_and_nested_rollback(monkeypatch):
     finally:
         config._release.set()
         await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_active_triggers_and_install_progress_message():
+    """运行中的配置触发器可列出分组/字段，背景任务状态带出安装步骤文本。"""
+    from app.plugin.uv import progress
+
+    background = BackgroundTaskRegistry()
+    config = CommandConfig.build()
+    await config.activate()
+    dispatcher = ConfigManager()
+    dispatcher.initialize_triggers(background, max_running=1)
+    try:
+        uid = dispatcher.submit_trigger(config, group="action", field="run", value=True)
+        await asyncio.wait_for(config._started.wait(), 2)
+        assert dispatcher.active_triggers() == [
+            (config.uid, "action", "run", uid, False)
+        ]
+        progress.begin("正在准备安装插件…")
+        assert background.public_result(uid).message == "正在准备安装插件…"
+        progress.note("正在下载 foo（1 MB）…")
+        assert background.public_result(uid).message == "正在下载 foo（1 MB）…"
+        progress.on_uv_line(
+            "Downloading bar (2MiB)\nInstalled 2 packages in 1ms\n + a==1\n + b==2\n"
+        )
+        assert background.public_result(uid).message == "正在写入依赖（2/2）：b==2"
+        progress.end()
+        assert background.public_result(uid).message is None
+        config._release.set()
+        assert await background.get_group("config-triggers").drain(2)
+        assert background.public_result(uid).state == "succeeded"
+        assert dispatcher.active_triggers() == []
+    finally:
+        progress.end()
+        config._release.set()
+        await dispatcher.shutdown_triggers()

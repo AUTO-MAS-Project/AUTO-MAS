@@ -58,6 +58,12 @@ const licenseSummary = computed(() => {
 })
 
 const fields = computed(() => detailFieldKeys(props.view))
+const descriptionLines = computed(() =>
+  (props.view.description ?? '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+)
 const textOf = (key: DetailFieldKey): string => {
   const view = props.view
   if (key === 'author') return view.author ?? ''
@@ -75,7 +81,21 @@ const textOf = (key: DetailFieldKey): string => {
 
 <template>
   <div class="plugin-metadata">
-    <p v-if="view.description" class="plugin-metadata-description">{{ view.description }}</p>
+    <p
+      v-if="descriptionLines.length"
+      class="plugin-metadata-description"
+      :class="{ 'plugin-metadata-description--lines': descriptionLines.length > 1 }"
+    >
+      <template v-if="descriptionLines.length > 1">
+        <span
+          v-for="(line, index) in descriptionLines"
+          :key="`${index}-${line}`"
+          class="plugin-metadata-description-line"
+          >{{ line }}</span
+        >
+      </template>
+      <template v-else>{{ descriptionLines[0] }}</template>
+    </p>
     <dl
       v-if="fields.length"
       class="plugin-metadata-fields"
@@ -146,6 +166,25 @@ const textOf = (key: DetailFieldKey): string => {
 
 .plugin-metadata-description {
   margin: 0;
+}
+
+.plugin-metadata-description--lines {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.plugin-metadata-description-line {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 2px 10px;
+  border-radius: 8px;
+  background: var(--ant-color-fill-tertiary);
+  line-height: 20px;
+  overflow-wrap: anywhere;
 }
 
 .plugin-metadata-fields {

@@ -18,7 +18,8 @@ class BackgroundTaskResult(BaseModel):
     state: BackgroundTaskState
     errorCode: str | None = None
     message: str | None = Field(
-        default=None, description="失败原因，仅可展示的异常（如插件错误）填写"
+        default=None,
+        description="失败原因（仅可展示的异常，如插件错误）或运行中的当前步骤说明",
     )
     detail: dict[str, Any] | None = Field(
         default=None, description="失败原因的结构化附加信息"

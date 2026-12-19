@@ -2,22 +2,37 @@ import { effectScope } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { PluginCatalogDocument } from '@/api'
 
-const boundary = vi.hoisted(() => ({ runCommand: vi.fn(), success: vi.fn(), error: vi.fn() }))
+const boundary = vi.hoisted(() => ({
+  runCommand: vi.fn(),
+  cancelInstall: vi.fn(),
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}))
 vi.mock('@/composables/usePluginApi', () => ({
   OperationResultError: class extends Error {
+    readonly outcome: string
     constructor(
-      _outcome: string,
+      outcome: string,
       reason: string,
       readonly conflictReport?: unknown
     ) {
       super(reason)
+      this.outcome = outcome
     }
   },
-  usePluginApi: () => ({ runCommand: boundary.runCommand }),
+  usePluginApi: () => ({
+    runCommand: boundary.runCommand,
+    cancelInstall: boundary.cancelInstall,
+  }),
 }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, te: () => false }) }))
 vi.mock('ant-design-vue', () => ({
-  message: { success: boundary.success, error: boundary.error },
+  message: {
+    success: boundary.success,
+    error: boundary.error,
+    info: boundary.info,
+  },
 }))
 
 import { createPluginOperationLock } from './pluginOperationLock'
@@ -34,8 +49,10 @@ const row = (uid: string, editable = true): PluginCatalogDocument =>
 describe('插件安装排队', () => {
   beforeEach(() => {
     boundary.runCommand.mockReset()
+    boundary.cancelInstall.mockReset()
     boundary.success.mockReset()
     boundary.error.mockReset()
+    boundary.info.mockReset()
   })
 
   it('旧版没有预览时允许显式重试安装', async () => {
@@ -264,5 +281,81 @@ describe('插件安装排队', () => {
     expect(await installation.install(row('a', false))).toBe(false)
     expect(boundary.runCommand).not.toHaveBeenCalled()
     expect(installation.tasks.value).toEqual({})
+  })
+
+  it('连续点击多个插件时后续项排队，当前项完成后自动接续并展示真实步骤', async () => {
+    const lock = createPluginOperationLock()
+    const installation = usePluginInstallation(lock)
+    let finishFirst: (value: object) => void = () => {}
+    const firstRun = new Promise<object>(resolve => (finishFirst = resolve))
+    boundary.runCommand
+      .mockImplementationOnce(async (_kind: string, _uid: string, onProgress) => {
+        onProgress?.('running', '正在下载 foo（1 MB）…')
+        return firstRun
+      })
+      .mockResolvedValueOnce({})
+
+    const first = installation.install(row('a'))
+    const second = installation.install(row('b'))
+
+    expect(boundary.runCommand).toHaveBeenCalledTimes(1)
+    expect(boundary.runCommand.mock.calls[0]?.[1]).toBe('a')
+    expect(installation.taskOf('a')).toMatchObject({
+      phase: 'running',
+      detail: '正在下载 foo（1 MB）…',
+    })
+    expect(installation.taskOf('b')?.phase).toBe('queued')
+    expect(lock.busy.value).toBe(true)
+    expect(installation.installBlocked.value).toBe(false)
+
+    finishFirst({})
+    expect(await first).toBe(true)
+    expect(await second).toBe(true)
+    expect(boundary.runCommand.mock.calls.map(call => call[1])).toEqual(['a', 'b'])
+    expect(installation.taskOf('a')?.phase).toBe('succeeded')
+    expect(installation.taskOf('b')?.phase).toBe('succeeded')
+    expect(lock.busy.value).toBe(false)
+  })
+
+  it('取消运行中的安装会通知后端并把任务标为取消中，最终落到已取消', async () => {
+    const installation = usePluginInstallation(createPluginOperationLock())
+    let rejectRun = (error: unknown) => {}
+    const run = new Promise<object>((_resolve, reject) => (rejectRun = reject))
+    boundary.runCommand.mockImplementationOnce(async (_kind: string, _uid: string, onProgress) => {
+      onProgress?.('running', '正在解析插件依赖…')
+      return run
+    })
+    boundary.cancelInstall.mockResolvedValue(undefined)
+
+    const pending = installation.install(row('a'))
+    expect(await installation.cancel('a')).toBe(true)
+    expect(boundary.cancelInstall).toHaveBeenCalledExactlyOnceWith('a')
+    expect(installation.taskOf('a')).toMatchObject({ phase: 'running', cancelling: true })
+    expect(installation.taskOf('a')?.detail).toBe('正在解析插件依赖…')
+
+    rejectRun(new OperationResultError('cancelled', 'cancelled'))
+    expect(await pending).toBe(false)
+    expect(installation.taskOf('a')?.phase).toBe('cancelled')
+    expect(installation.taskOf('a')?.cancelling).toBe(false)
+    expect(boundary.info).toHaveBeenCalledTimes(1)
+  })
+
+  it('取消排队中的插件会直接移出队列且不调用后端', async () => {
+    const installation = usePluginInstallation(createPluginOperationLock())
+    let finishFirst: (value: object) => void = () => {}
+    const firstRun = new Promise<object>(resolve => (finishFirst = resolve))
+    boundary.runCommand.mockImplementationOnce(() => firstRun)
+
+    const first = installation.install(row('a'))
+    const second = installation.install(row('b'))
+    expect(await installation.cancel('b')).toBe(true)
+    expect(boundary.cancelInstall).not.toHaveBeenCalled()
+    expect(installation.taskOf('b')?.phase).toBe('cancelled')
+
+    finishFirst({})
+    expect(await first).toBe(true)
+    expect(await second).toBe(false)
+    expect(boundary.runCommand).toHaveBeenCalledTimes(1)
+    expect(installation.taskOf('b')?.phase).toBe('cancelled')
   })
 })

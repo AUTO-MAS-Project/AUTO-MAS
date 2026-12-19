@@ -212,8 +212,9 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
       <UpdateDetailPanel
         :item="selectedItem"
         :task="installation.taskOf(selectedItem.entry.uid)"
-        :busy="lock.busy.value"
+        :busy="installation.installBlocked.value"
         @update="installation.install(selectedItem.entry.document)"
+        @cancel="installation.cancel(selectedItem.entry.uid)"
       />
     </div>
 

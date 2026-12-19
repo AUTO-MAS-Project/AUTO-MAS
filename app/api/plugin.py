@@ -962,6 +962,39 @@ async def _locale_scope(locale: AppLocale = Query("zh-CN")):
 _installation = APIRouter(prefix="/api/plugin/installation", tags=["插件安装"])
 
 
+class ActivePluginInstallation(BaseModel):
+    """正在执行的市场安装触发器及其当前步骤说明。"""
+
+    configUid: UUID
+    message: str | None = None
+    cancelling: bool = False
+
+
+class ActivePluginInstallationsOut(OutBase):
+    data: list[ActivePluginInstallation] = Field(default_factory=list)
+
+
+@_installation.post(
+    "/active", response_model=ActivePluginInstallationsOut, tags=["Get"]
+)
+async def get_active_plugin_installations() -> ActivePluginInstallationsOut:
+    """读取当前在途的市场安装任务，供全局下载入口在离开插件中心后展示。"""
+    from app.plugin.uv.progress import current as install_progress
+
+    message = install_progress()
+    return ActivePluginInstallationsOut(
+        data=[
+            ActivePluginInstallation(
+                configUid=config_uid,
+                message=message,
+                cancelling=cancelling,
+            )
+            for config_uid, group, field, _uid, cancelling in config_manager.active_triggers()
+            if group == "info" and field == "install"
+        ]
+    )
+
+
 @_installation.post("/get", response_model=PluginInstallationOut, tags=["Get"])
 async def get_plugin_installation(
     body: PluginInstallationGetIn,
