@@ -2573,7 +2573,51 @@ def package_takeover_dirs(
             continue
         if any(rel.startswith(prefix) for rel in folded_files):
             present.add(directory.as_posix())
+    present.update(abandoned_interpreter_dirs(rules, files, overlaps))
     return frozenset(present)
+
+
+def abandoned_interpreter_dirs(
+    rules: ProjectionRules,
+    package_files: Iterable[str],
+    overlaps: Callable[[Path], bool] = lambda _target: False,
+) -> set[str]:
+    """agent 声明的自带解释器所在目录、新的全量包里一个文件都没有的（项目相对 posix 路径）。
+
+    这些目录也按「整体接管」处理（:func:`package_takeover_dirs`）：里面导入来的旧文件新包里
+    都没有，一起清掉。MAA_bbb v1.13.10 的发行包带 ``python/``，之后的版本不带了；从那时的
+    本地目录导入的副本一直留着那份解释器，它不会再随项目更新，binding 与依赖都停在导入那天
+    （v1.13.26 的 agent 要 Pillow 而它没有；原生库升到 6.0.0 后 binding 仍是 5.14.3）。清掉后
+    新版本按 requirements 建隔离环境，与全新导入这个版本一致；更新预检在 staging 上真建一次
+    运行环境，建不出来整次更新回滚。
+
+    只认 ``agent[].child_exec`` 指向的解释器（原样带走的运行时目标），投影保守模式不认；与资源
+    目录、agent 代码目录重叠的不算（``child_exec: ./agent/python.exe`` 时那是项目代码）。
+    ``origin=package`` 的旧文件本来就按「不在包里就删」清，这里只是让导入来的也一起走。
+    """
+
+    if rules.conservative:
+        return set()
+    base = rules.base_relative
+    folded_files = {str(rel).replace("\\", "/").casefold() for rel in package_files}
+    interpreters = [
+        required.path
+        for required in rules.required
+        if required.python_interpreter and required.label.endswith(".child_exec")
+    ]
+    abandoned: set[str] = set()
+    for target, mode in rules.targets.items():
+        if not mode.verbatim_runtime or target in (ROOT, base):
+            continue
+        if not any(_is_relative_to(path, target) for path in interpreters):
+            continue
+        if overlaps(target):
+            continue
+        prefix = f"{target.as_posix().casefold()}/"
+        if any(rel.startswith(prefix) for rel in folded_files):
+            continue
+        abandoned.add(target.as_posix())
+    return abandoned
 
 
 def takeover_orphans(
