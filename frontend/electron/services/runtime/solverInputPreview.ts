@@ -191,6 +191,14 @@ export interface ReleaseMetadata {
   yanksStatus?: 'ok' | 'yanked' | 'incomplete'
 }
 
+export function mergeExcludedVersions(
+  target: Record<string, string[]>,
+  confirmed: [string, string[]][]
+) {
+  for (const [name, versions] of confirmed)
+    target[name] = [...new Set([...(target[name] ?? []), ...versions])]
+}
+
 function releaseQuery(
   source: ReturnType<typeof resolveSolverPython> & { preflight?: boolean },
   args: string[],
@@ -341,10 +349,7 @@ export async function readReleaseMetadata(
         (entry): entry is [string, string[]] =>
           Array.isArray(entry[1]) && entry[1].every(version => typeof version === 'string')
       )
-      for (const [name, versions] of confirmed)
-        state.excludedVersions[name] = [
-          ...new Set([...(state.excludedVersions[name] ?? []), ...versions]),
-        ]
+      mergeExcludedVersions(state.excludedVersions, confirmed)
     }
     if (
       (yanks?.status !== 'ok' && yanks?.status !== 'yanked') ||

@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { BackendService } from './backendService'
 import type { UpgradePolicy } from './appUpdateTypes'
 import { checkedDrain, drainStatus, preflightFailure, resume, waitForDrain } from './fullUpgrade'
@@ -17,6 +18,7 @@ import {
   type PluginBatchSnapshot,
   type StartupPlan,
 } from './runtime/pluginConflictReport'
+import { mergeExcludedVersions } from './runtime/solverInputPreview'
 import { planCandidate, queryOnlineBatchYanks, startupSource } from './startupCandidate'
 import { StartupHandoff } from './startupHandoff'
 import {
@@ -91,6 +93,10 @@ function selectionOf(input: PluginBatchSelection): PluginBatchSelection {
     installs.set(key, item)
   }
   return { installs: [...installs.values()], uninstalls }
+}
+
+function archivedBatch(root: string, id: string) {
+  return readOperation(readJson(join(root, 'runtime-state/operations/history', id + '.json')))
 }
 
 function settledBatch(op: StartupOperation): PluginBatchSnapshot {
@@ -206,11 +212,7 @@ export class PluginBatchService {
     const op =
       active?.operationId === pointer.operationId
         ? active
-        : readOperation(
-            readJson(
-              join(appRoot, 'runtime-state/operations/history', pointer.operationId + '.json')
-            )
-          )
+        : archivedBatch(appRoot, pointer.operationId)
     if (!op?.pluginBatch || op.operationId !== pointer.operationId || op.status === 'cancelled')
       return
     if (pointer.repreview)
@@ -341,13 +343,12 @@ export class PluginBatchService {
     signal.addEventListener('abort', stop)
     const op = newOperation(version, saved.initializedVersion, undefined, false, {
       ...saved.initializedEnvironment?.excludedVersions,
-      ...this.excludedVersions,
     })
     op.kind = 'online_plugin_batch'
-    if (existingId) op.operationId = existingId
-    const id = op.operationId
-    const ownerId = 'operation:' + id
-    const handoff = new OperationHandoff(client, dataRoot, id)
+    const newId = op.operationId
+    let id = existingId ?? newId
+    op.operationId = id
+    let ownerId!: string
     const progress = (message: string) => this.set({ ...this.snapshot, operationId: id, message })
     let instanceId: string | undefined
     let leaseId: string | undefined
@@ -414,6 +415,34 @@ export class PluginBatchService {
         archive(appRoot, pending)
       }
       if (existsSync(activeManifest(appRoot))) throw new Error('已有未结案的操作，请先恢复')
+      const archived = existingId ? archivedBatch(appRoot, existingId) : undefined
+      const prior = archived?.pluginBatch?.selection
+      // 原批清理归档后改选是新批次；未改选择的重试及修复重预览仍使用原号。
+      if (
+        prior &&
+        (!isDeepStrictEqual(new Set(prior.installs), new Set(batch.selection.installs)) ||
+          !isDeepStrictEqual(new Set(prior.uninstalls), new Set(batch.selection.uninstalls)))
+      )
+        id = newId
+      if (existingId)
+        mergeExcludedVersions(
+          op.failureEvidence.excludedVersions,
+          Object.entries(this.excludedVersions)
+        )
+      const repreview = saved.lastOnlinePluginBatch
+      if (
+        repreview?.repreview &&
+        archived &&
+        repreview.operationId === existingId &&
+        archived.operationId === existingId
+      )
+        mergeExcludedVersions(
+          op.failureEvidence.excludedVersions,
+          Object.entries(archived.failureEvidence.excludedVersions)
+        )
+      op.operationId = id
+      ownerId = 'operation:' + id
+      const handoff = new OperationHandoff(client, dataRoot, id)
       this.set({ ...this.snapshot, operationId: id })
       op.userDecisions.confirmedUninstalls = [...batch.selection.uninstalls]
       const prepare = await planCandidate(
@@ -460,12 +489,12 @@ export class PluginBatchService {
       // 先只关准入，不能在用户确认的预览失效时停掉其原有任务或执行会话。
       await revalidate()
       signal.throwIfAborted()
-      if (existingId) {
+      if (repreview?.repreview) {
         const file = join(dataRoot, 'config/frontend_config.json')
         const latest = readJson<StartupConfig>(file)
         if (
           latest?.lastOnlinePluginBatch?.repreview &&
-          latest.lastOnlinePluginBatch.operationId === id
+          latest.lastOnlinePluginBatch.operationId === repreview.operationId
         ) {
           delete latest.lastOnlinePluginBatch
           writeJson(file, latest)
@@ -597,7 +626,7 @@ export class PluginBatchService {
         report,
       })
     } finally {
-      this.excludedVersions = op.failureEvidence.excludedVersions
+      if (ownerId) this.excludedVersions = op.failureEvidence.excludedVersions
       signal.removeEventListener('abort', stop)
       await client.stop().finally(unlock)
     }

@@ -83,7 +83,7 @@ let states: PluginBatchSnapshot[]
 let backend: ReturnType<typeof makeBackend>
 let work: (() => Promise<void>) | undefined
 let recoverBoot: boolean
-let failCommand: 'swap' | 'recover' | undefined
+let failCommand: 'swap' | 'recover' | 'settle' | undefined
 const validate = vi.fn()
 const prepare = vi.fn()
 const environmentOperation = vi.fn((action: () => Promise<void>) => action())
@@ -518,8 +518,14 @@ it('取消清理遇占用时保留终态，下次预览先结清原批且不重�
   expect(existsSync(candidate)).toBe(true)
   expect((await current()).phase).toBe('failed')
 
-  expect(await invoke('preview', selection, id)).toMatchObject({ phase: 'failed' })
+  failCommand = 'settle'
+  expect(await invoke('preview', selection, id)).toMatchObject({
+    phase: 'failed',
+    operationId: id,
+    report: { operationId: id, code: 'RUNTIME_TEST_FAILURE' },
+  })
   expect(opfile()?.operationId).toBe(id)
+  failCommand = undefined
   cleanupBlocked = false
   expect(await invoke('preview', selection, id)).toMatchObject({ phase: 'confirm' })
   expect(opfile()).toBeUndefined()
@@ -531,6 +537,44 @@ it('取消清理遇占用时保留终态，下次预览先结清原批且不重�
   expect(trace).not.toContain('boot:new')
   await invoke('cancel', id)
 })
+
+it.each([false, true])(
+  '已确认批次结案后改选沿用页面，但不覆盖旧历史（清理延迟=%s）',
+  async blocked => {
+    const id = await preview()
+    cleanupBlocked = blocked
+    prepare.mockRejectedValueOnce(new Error('候选准备失败'))
+    await invoke('confirm', id, hash, 'wait')
+    const history = join(root, 'runtime-state/operations/history', id + '.json')
+    const original = blocked ? opfile() : readJson(history)
+    expect(original).toMatchObject({
+      operationId: id,
+      status: 'cancelled',
+      pluginBatch: { selection },
+    })
+    const edited = { ...selection, uninstalls: ['delta'] }
+    if (blocked) {
+      expect(await invoke('preview', edited, id)).toMatchObject({
+        phase: 'failed',
+        operationId: id,
+      })
+      expect(opfile()).toEqual(original)
+      cleanupBlocked = false
+    }
+    const next = (await invoke('preview', edited, id)) as PluginBatchSnapshot
+    expect(next.phase).toBe('confirm')
+    expect(next.operationId).not.toBe(id)
+    await invoke('confirm', next.operationId, hash, 'wait')
+    expect(await current()).toMatchObject({ phase: 'done', operationId: next.operationId })
+    expect(readJson(history)).toEqual(original)
+    expect(
+      readJson(join(root, 'runtime-state/operations/history', next.operationId + '.json'))
+    ).toMatchObject({
+      status: 'ready',
+      pluginBatch: { selection: edited },
+    })
+  }
+)
 
 it('旧预览选择立即停止也不停止任务：只封口、验出基线变化、按原租约解封', async () => {
   validate.mockImplementationOnce(async () => {
@@ -714,7 +758,44 @@ it('旧批次已归档、第一次修复失败，同窗口下一轮只发布原�
   expect(backend.startForHandoff).not.toHaveBeenCalled()
 })
 
-it('只在原号重新预览并确认后撤掉旧重预览标记，不会由归档自动继续', async () => {
+it.each([false, true])('修复后重预览合并已确认撤包版本（改选=%s）', async changed => {
+  io.query.mockImplementationOnce(async (_source, op: StartupOperation) => {
+    op.failureEvidence.excludedVersions = { pkg: ['1', '2'], cached: ['1'] }
+    throw new OperationFailure('VERSION_REVOKED', 'yanks', true, '重新核验')
+  })
+  const id = await preview()
+  await invoke('confirm', id, hash, 'wait')
+  expect(await current()).toMatchObject({ phase: 'repair', operationId: id })
+  await reportPluginBatchRepair(async () => {
+    const original = opfile()!
+    original.failureEvidence.excludedVersions.pkg.push('4')
+    writeJson(activeManifest(root), original)
+    archive(root, original)
+    writeJson(join(root, 'config/frontend_config.json'), {
+      initializedVersion: version,
+      initializedEnvironment: { excludedVersions: { pkg: ['2', '3'], disk: ['1'] } },
+      lastOnlinePluginBatch: { operationId: id, repreview: true },
+    })
+    gateOwner = null
+    gatePolicy = null
+    supervisorRunning = true
+    return { success: true }
+  })
+  const choice = changed ? { ...selection, uninstalls: ['delta'] } : selection
+  const next = (await invoke('preview', choice, id)) as PluginBatchSnapshot
+  expect(next.phase).toBe('confirm')
+  expect(next.operationId === id).toBe(!changed)
+  const retry = io.plan.mock.calls.at(-1)![2] as StartupOperation
+  expect(retry.failureEvidence.excludedVersions).toEqual({
+    pkg: ['2', '3', '1', '4'],
+    disk: ['1'],
+    cached: ['1'],
+  })
+  await invoke('confirm', next.operationId, hash, 'wait')
+  expect(await current()).toMatchObject({ phase: 'done', operationId: next.operationId })
+})
+
+it.each([false, true])('修复结案后只在重新确认时撤掉旧预览标记（改选=%s）', async changed => {
   const op = newOperation(version, version, undefined, false, {})
   op.kind = 'online_plugin_batch'
   op.status = 'needs_repair'
@@ -727,14 +808,27 @@ it('只在原号重新预览并确认后撤掉旧重预览标记，不会由归�
   })
   expect(await current()).toMatchObject({ phase: 'failed', operationId: op.operationId, selection })
   expect(trace).toEqual([])
-  const next = await invoke('preview', selection, op.operationId)
-  expect(next).toMatchObject({ phase: 'confirm', operationId: op.operationId })
+  const choice = changed ? { ...selection, uninstalls: ['delta'] } : selection
+  const next = (await invoke('preview', choice, op.operationId)) as PluginBatchSnapshot
+  expect(next.phase).toBe('confirm')
+  expect(next.operationId === op.operationId).toBe(!changed)
+  if (changed) {
+    await invoke('cancel', next.operationId)
+    expect(await invoke('preview', choice, next.operationId)).toMatchObject({
+      phase: 'confirm',
+      operationId: next.operationId,
+    })
+  }
   expect(readJson(file)).toHaveProperty('lastOnlinePluginBatch.repreview', true)
   work = async () => {
     expect(readJson(file)).not.toHaveProperty('lastOnlinePluginBatch')
   }
-  await invoke('confirm', op.operationId, hash, 'wait')
-  expect(await current()).toMatchObject({ phase: 'done', operationId: op.operationId })
+  await invoke('confirm', next.operationId, hash, 'wait')
+  expect(await current()).toMatchObject({ phase: 'done', operationId: next.operationId })
+  if (changed)
+    expect(
+      readJson(join(root, 'runtime-state/operations/history', op.operationId + '.json'))
+    ).toEqual(op)
 })
 
 it('在线结算写配置失败，受管后端拒绝退出仍保留本批写盘错误', async () => {
