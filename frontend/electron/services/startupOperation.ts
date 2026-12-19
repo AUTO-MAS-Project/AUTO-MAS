@@ -210,6 +210,20 @@ export function readJson<T>(file: string): T | undefined {
   }
 }
 
+function skippedCommitsFile(appRoot: string) {
+  return join(dirname(activeManifest(appRoot)), 'skipped-commits.json')
+}
+
+/** 热更换入后启动失败并已回退的目标提交，不再自动准备。 */
+export function readSkippedCommits(appRoot: string): string[] {
+  const value = readJson<unknown>(skippedCommitsFile(appRoot))
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+}
+
+export function addSkippedCommit(appRoot: string, commit: string) {
+  writeJson(skippedCommitsFile(appRoot), [...new Set([...readSkippedCommits(appRoot), commit])])
+}
+
 export interface StartupConfig {
   initializedVersion?: string
   initializedEnvironment?: Baseline & {

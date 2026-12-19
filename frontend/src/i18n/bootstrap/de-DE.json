@@ -73,9 +73,7 @@
     "languageSaveFailed": "Die Spracheinstellung konnte nicht gespeichert werden; auf die vorherige zurückgeführt."
   },
   "comp": {
-    "backendAboutUpdateWhich": "Das Backend ist dabei zu aktualisieren, welches es neu startet und unterbricht was auch immer läuft. Weiter?",
     "backendStarting": "Start des Backends",
-    "backendUpdateAvailableClick": "Ein Backend-Update steht zur Verfügung — Klicken Sie zum Aktualisieren",
     "backendUpdateCancelAction": "Das Update abbrechen",
     "backendUpdateCancelled": "Das Update wurde abgebrochen; das Backend ist unverändert",
     "backendUpdateContactSupport": "Retrying wird dies nicht beheben; bitte melden Sie das Problem zusammen mit der Protokolldatei oben",
@@ -88,6 +86,10 @@
     "backendUpdateLogPath": "Protokolldatei",
     "backendUpdateReady": "Backend-Update ist fertig und wird beim nächsten Start wirksam",
     "backendUpdateReadyConfirm": "Das Backend-Update wurde heruntergeladen und wird beim nächsten Start angewendet. Jetzt neu starten?",
+    "backendUpdateConfirmAtStartupNote": "Dieses Update ändert Plugin- oder Abhängigkeitsversionen. Beim Neustart werden Sie gebeten, die Änderungen zu bestätigen.",
+    "backendUpdateNeedsFullUpgrade": "Backend-Update erfordert das vollständige Installationspaket, klicken für Details",
+    "backendUpdateBlocked": "Backend-Update nicht verfügbar, klicken für den Grund",
+    "backendUpdateCheckAgain": "Erneut prüfen",
     "backendUpdateRestartBackend": "Starten Sie das Backend erneut",
     "backendUpdateRetryBootstrap": "Das Update erneut starten",
     "backendUpdateRetryDependenciesRebuild": "Wiederaufbau der Abhängigkeitsumgebung",

@@ -1,6 +1,8 @@
 import { beginMainFeature } from './featureAnalytics'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
-import { precheckAppVersion } from './appUpdateService'
+import { prepareOnlineHotUpdate, type OnlineHotUpdateResult } from './onlineHotUpdate'
+import { processStart } from './updateStaging'
+import type { PluginConflictReport } from './runtime/pluginConflictReport'
 import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './scheduledWakeup'
 /**
  * 后端服务管理
@@ -157,6 +159,12 @@ export interface BackendStopResult {
 interface RuntimeBackendUpdateCheck {
   updateAvailable: boolean
   precheckError?: string
+  /** 目标提交改变了 SDK，只能整包升级。 */
+  requiresFullUpgrade?: boolean
+  /** 候选已备好；包版本有变化，下次启动换入前需用户确认方案。 */
+  confirmAtStartup?: boolean
+  /** 热更求解无解或查询未完成时的结构化冲突明细。 */
+  conflictReport?: PluginConflictReport
   staged?: boolean
   currentCommit?: string
   remoteCommit?: string
@@ -218,6 +226,7 @@ export class BackendService {
   private runtimeUpdateAbort: AbortController | null = null
   private runtimeUpdateFlight: Promise<RuntimeBackendUpdateCheck> | null = null
   private runtimeUpdateReady: RuntimeBackendUpdateCheck | null = null
+  private runtimeUpdateRejected: RuntimeBackendUpdateCheck | null = null
   private readonly runtimeClients = new Set<RuntimeClient>()
   private readonly runtimeLifecycle: RuntimeLifecycleLog
 
@@ -1803,16 +1812,22 @@ export class BackendService {
   /** 检查 managed 受管仓库的同分支远端 Commit，并在后台准备可供下次启动启用的更新。 */
   checkRuntimeBackendUpdate(): Promise<RuntimeBackendUpdateCheck> {
     if (this.runtimeStopping || this.startFlight) return Promise.resolve({ updateAvailable: false })
-    if (this.runtimeUpdateReady) return Promise.resolve(this.runtimeUpdateReady)
+    // 已准备好也继续查远端，以刷新旧后端身份；已备好的提交保留到下次启动换入，不重复下载。
     if (this.runtimeUpdateFlight) return this.runtimeUpdateFlight
+    // 有任务运行时暂不检查；带上原因，避免前端把已备好的更新当作已作废。
     if ([...this.runtimeClients].some(client => client.hasActiveSessions))
-      return Promise.resolve({ updateAvailable: false })
+      return Promise.resolve({
+        updateAvailable: false,
+        error: 'Runtime 正在执行任务，稍后再检查后端更新',
+      })
     const cancellation = new AbortController()
     this.runtimeUpdateAbort = cancellation
     const operation = this.prepareRuntimeBackendUpdate(cancellation.signal)
       .then(result => {
         if (cancellation.signal.aborted) return { updateAvailable: false }
         if (result.staged) this.runtimeUpdateReady = result
+        // 不可热更或已无待换入的提交时，作废此前的就绪结论；瞬时失败保留。
+        else if (!result.error || result.precheckError) this.runtimeUpdateReady = null
         if (result.error) logger.debug(`后台后端更新未完成: ${result.error}`)
         return result
       })
@@ -1830,8 +1845,7 @@ export class BackendService {
     signal: AbortSignal
   ): Promise<RuntimeBackendUpdateCheck> {
     const config = resolveRuntimeLaunchConfig(this.appRoot)
-    const baseUrl = this.runtimeBaseUrl
-    if (config.mode !== 'managed' || !config.runtimePath || !baseUrl)
+    if (config.mode !== 'managed' || !config.runtimePath || !this.runtimeBaseUrl)
       return { updateAvailable: false }
     try {
       const client = createRuntimeClient({
@@ -1859,53 +1873,90 @@ export class BackendService {
           }
         }
         const remoteCommit = typeof details.remoteCommit === 'string' ? details.remoteCommit : ''
-        try {
-          // 按候选提交读取真实依赖；不兼容或无法完成预检时，保留当前后端且不发起暂存。
-          if (!/^[a-f0-9]{40}$/i.test(remoteCommit))
-            throw new Error('Runtime 未返回有效的更新提交，无法检查插件兼容性')
-          await precheckAppVersion(baseUrl, version, remoteCommit, signal)
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error)
+        const currentCommit = typeof details.commit === 'string' ? details.commit : undefined
+        // alpha 跟随 dev，SDK 契约变化频繁且合入到版本回写之间存在同号窗口，不做同 SDK 热更。
+        if (details.branch === 'dev')
+          return { updateAvailable: false, staged: false, currentCommit, remoteCommit }
+        // 同一提交的 SDK 不会再变，只记住这一种拒绝，避免每轮检查重新下载。
+        // 求解无解可能因用户调整插件或上游补包而解开，每次检查都重新求解。
+        const rejected = this.runtimeUpdateRejected
+        if (rejected?.remoteCommit === remoteCommit) return rejected
+        // 下次启动由 Runtime 核对旧后端已退出：记录受监督的 Python 进程及其系统创建时间。
+        const supervisedPid = () => {
+          try {
+            return this.upgradeBackendPid
+          } catch {
+            return undefined
+          }
+        }
+        const pid = supervisedPid()
+        const startedAt = pid ? await processStart(pid) : undefined
+        // 读取创建时间期间后端可能已重启，PID 变了就不能作为交接依据。
+        if (!pid || !startedAt || supervisedPid() !== pid)
           return {
             updateAvailable: true,
             staged: false,
-            currentCommit: typeof details.commit === 'string' ? details.commit : undefined,
+            currentCommit,
             remoteCommit,
-            precheckError: reason,
-            error: reason,
+            error: '后端尚未就绪，暂不准备后端更新',
           }
-        }
-        // TODO(plugin-migration): Runtime 支持指定期望提交后，将暂存绑定到预检提交；本轮不修改 Runtime。
+        // 同 SDK 热更按远端检查的提交暂存并核对 SDK，交接记录由下次启动接管换入。
+        // 退出时由本轮检查的取消信号中止准备。
         signal.throwIfAborted()
-        const stageOutcome = await this.runRuntimePreparation(client, [
-          'workspace',
-          'stage',
-          '--version',
-          version,
-        ])
-        if (!stageOutcome.success) {
+        this.runtimeClients.add(client)
+        let hot: OnlineHotUpdateResult
+        try {
+          hot = await prepareOnlineHotUpdate(config, client, {
+            appVersion: app.getVersion(),
+            releaseVersion: version,
+            remoteCommit,
+            oldBackend: { pid, startedAt },
+            signal,
+          })
+        } finally {
+          if (!client.hasActiveSessions) this.runtimeClients.delete(client)
+        }
+        if (hot.status === 'ready')
+          return {
+            updateAvailable: true,
+            staged: true,
+            currentCommit,
+            // 远端已前进时，待换入的仍是先备好的提交。
+            remoteCommit: hot.remoteCommit,
+            confirmAtStartup: hot.confirmAtStartup || undefined,
+            // 复用已落盘记录时没有新的暂存回执，沿用上次拿到的提交说明。
+            commitMessage:
+              hot.commitMessage ??
+              (this.runtimeUpdateReady?.remoteCommit === hot.remoteCommit
+                ? this.runtimeUpdateReady.commitMessage
+                : undefined),
+          }
+        if (hot.status === 'skipped')
+          // 该提交热更失败后已回退，等待远端出现新提交。
+          return { updateAvailable: false, staged: false, currentCommit, remoteCommit }
+        if (hot.status === 'busy')
           return {
             updateAvailable: true,
             staged: false,
-            currentCommit: typeof details.commit === 'string' ? details.commit : undefined,
-            remoteCommit:
-              typeof details.remoteCommit === 'string' ? details.remoteCommit : undefined,
-            error: `${stageOutcome.code}: ${stageOutcome.result.message}`,
+            currentCommit,
+            remoteCommit,
+            error: hot.message,
           }
+        const reason = hot.requiresFullUpgrade
+          ? '此后端更新改变了插件 SDK，无法热更，请下载完整安装包升级'
+          : hot.message
+        const failure: RuntimeBackendUpdateCheck = {
+          updateAvailable: true,
+          staged: false,
+          currentCommit,
+          remoteCommit,
+          precheckError: reason,
+          requiresFullUpgrade: hot.requiresFullUpgrade || undefined,
+          conflictReport: hot.conflictReport,
+          error: reason,
         }
-        return {
-          updateAvailable,
-          staged: stageOutcome.result.details.staged === true,
-          currentCommit: typeof details.commit === 'string' ? details.commit : undefined,
-          remoteCommit:
-            typeof stageOutcome.result.details.commit === 'string'
-              ? stageOutcome.result.details.commit
-              : undefined,
-          commitMessage:
-            typeof stageOutcome.result.details.commitMessage === 'string'
-              ? stageOutcome.result.details.commitMessage
-              : undefined,
-        }
+        if (hot.requiresFullUpgrade) this.runtimeUpdateRejected = failure
+        return failure
       }
       return {
         updateAvailable,

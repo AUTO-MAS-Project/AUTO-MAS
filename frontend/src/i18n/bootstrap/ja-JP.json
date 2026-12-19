@@ -73,9 +73,7 @@
     "languageSaveFailed": "言語設定の保存に失敗しました。元の言語に戻しました。"
   },
   "comp": {
-    "backendAboutUpdateWhich": "バックエンドを更新します。更新にはバックエンドの再起動が必要で、実行中のタスクは中断されます。続行しますか？",
     "backendStarting": "バックエンドを起動しています",
-    "backendUpdateAvailableClick": "バックエンドの更新があります。クリックして更新してください",
     "backendUpdateCancelAction": "更新をキャンセル",
     "backendUpdateCancelled": "更新をキャンセルしました。バックエンドは元のままです",
     "backendUpdateContactSupport": "この問題は再試行では解決できません。上記のログファイルを添えて報告してください",
@@ -88,6 +86,10 @@
     "backendUpdateLogPath": "ログファイル",
     "backendUpdateReady": "バックエンドの更新の準備ができました。次回起動時に適用されます",
     "backendUpdateReadyConfirm": "バックエンドの更新をダウンロードしました。次回起動時に適用されます。今すぐソフトを再起動しますか？",
+    "backendUpdateConfirmAtStartupNote": "この更新ではプラグインまたは依存関係のバージョンが変わります。再起動時に変更内容の確認を求めます。",
+    "backendUpdateNeedsFullUpgrade": "バックエンドの更新には完全なインストーラーが必要です。クリックで詳細",
+    "backendUpdateBlocked": "バックエンドの更新を利用できません。クリックで理由を表示",
+    "backendUpdateCheckAgain": "再確認",
     "backendUpdateRestartBackend": "バックエンドを起動し直す",
     "backendUpdateRetryBootstrap": "更新をやり直す",
     "backendUpdateRetryDependenciesRebuild": "依存環境を再構築",

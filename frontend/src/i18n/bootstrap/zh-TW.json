@@ -73,9 +73,7 @@
     "languageSaveFailed": "語言設定儲存失敗，已恢復原語言"
   },
   "comp": {
-    "backendAboutUpdateWhich": "即將更新後端，這需要重啟後端程式，你當前正在執行的任務將會被中斷。確認繼續？",
     "backendStarting": "正在啟動後端",
-    "backendUpdateAvailableClick": "檢測到後端更新，點選以更新後端",
     "backendUpdateCancelAction": "取消更新",
     "backendUpdateCancelled": "更新已取消，後端保持原版本",
     "backendUpdateContactSupport": "此問題無法透過重試解決，請攜帶上述日誌檔案反饋",
@@ -88,6 +86,10 @@
     "backendUpdateLogPath": "日誌檔案",
     "backendUpdateReady": "後端更新已就緒，下次啟動生效",
     "backendUpdateReadyConfirm": "後端更新已下載，將在下次啟動時應用。現在重啟軟體？",
+    "backendUpdateConfirmAtStartupNote": "此次更新會調整外掛或相依套件版本，重啟時會先請你確認變更。",
+    "backendUpdateNeedsFullUpgrade": "後端更新需要完整安裝包，點擊查看",
+    "backendUpdateBlocked": "後端更新暫不可用，點擊查看原因",
+    "backendUpdateCheckAgain": "重新檢查",
     "backendUpdateRestartBackend": "重新啟動後端",
     "backendUpdateRetryBootstrap": "重新開始更新",
     "backendUpdateRetryDependenciesRebuild": "重建依賴環境",
