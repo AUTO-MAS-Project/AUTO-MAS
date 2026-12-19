@@ -960,6 +960,7 @@
   "core.games.options.memoryMb": "Speicher (MB)",
   "core.games.options.renderer": "Renderer",
   "core.games.options.softwareRenderer": "Software-Rendering",
+  "core.games.orderStorageFailed": "Die Reihenfolge der Spielziele konnte nicht gelesen oder gespeichert werden",
   "core.games.otherTargetOperating": "{name} beschäftigt",
   "core.games.partialSettings": "{failed} von {total} Instanzen fehlgeschlagen. Erneuern und wiederholen fehlgeschlagene Instanzen.",
   "core.games.pathCopied": "Pfad kopiert",

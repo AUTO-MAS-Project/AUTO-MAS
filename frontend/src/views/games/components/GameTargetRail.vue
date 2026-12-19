@@ -37,58 +37,72 @@
       </a-input>
     </div>
 
-    <div class="rail-list" role="tablist" :aria-label="t('core.games.target')">
-      <button
-        v-for="row in filteredRows"
-        :key="row.uid"
-        type="button"
-        role="tab"
-        :aria-selected="row.uid === activeKey"
-        class="rail-item"
-        :class="{ 'rail-item--active': row.uid === activeKey }"
-        @click="emit('select', row.uid)"
-      >
-        <div class="rail-item-top">
-          <span class="rail-item-icon" aria-hidden="true">
-            <MobileOutlined v-if="row.type.kind === 'emulator'" />
-            <DesktopOutlined v-else />
-          </span>
-          <span class="rail-item-name" :title="targetName(row)">{{ targetName(row) }}</span>
-          <span
-            class="rail-online-count"
-            :class="{ 'rail-online-count--active': countOnlineDevices(row) > 0 }"
-          >
-            <span class="online-dot" aria-hidden="true" />
-            {{ countOnlineDevices(row) }}/{{ countActiveDevices(row) }}
-          </span>
-        </div>
+    <Draggable
+      :model-value="filteredRows"
+      item-key="uid"
+      class="rail-list"
+      role="tablist"
+      :aria-label="t('core.games.target')"
+      :disabled="!canReorder"
+      :animation="150"
+      direction="vertical"
+      @update:model-value="saveOrder"
+    >
+      <template #item="{ element: row }">
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="row.uid === activeKey"
+          :aria-keyshortcuts="canReorder ? 'Alt+ArrowUp Alt+ArrowDown' : undefined"
+          class="rail-item"
+          :class="{ 'rail-item--active': row.uid === activeKey }"
+          @click="emit('select', row.uid)"
+          @keydown.alt.up="moveTarget($event, row.uid, -1)"
+          @keydown.alt.down="moveTarget($event, row.uid, 1)"
+        >
+          <div class="rail-item-top">
+            <span class="rail-item-icon" aria-hidden="true">
+              <MobileOutlined v-if="row.type.kind === 'emulator'" />
+              <DesktopOutlined v-else />
+            </span>
+            <span class="rail-item-name" :title="targetName(row)">{{ targetName(row) }}</span>
+            <span
+              class="rail-online-count"
+              :class="{ 'rail-online-count--active': countOnlineDevices(row) > 0 }"
+            >
+              <span class="online-dot" aria-hidden="true" />
+              {{ countOnlineDevices(row) }}/{{ countActiveDevices(row) }}
+            </span>
+          </div>
 
-        <div class="rail-item-meta">
-          <span class="rail-adapter">{{ row.type.name }}</span>
-          <span
-            v-if="badgeFor(row)"
-            class="rail-single-badge"
-            :class="`rail-single-badge--${badgeFor(row)!.tone}`"
-          >
-            <LoadingOutlined v-if="badgeFor(row)!.spinning" />
-            {{ t(badgeFor(row)!.labelKey) }}
-          </span>
-          <a-tag
-            v-else-if="row.document.ui?.tag?.text.trim()"
-            class="rail-plugin-tag"
-            :title="tagText(row)"
-            :color="row.document.ui.tag.color"
-          >
-            {{ tagText(row) }}
-          </a-tag>
-        </div>
-      </button>
-    </div>
+          <div class="rail-item-meta">
+            <span class="rail-adapter">{{ row.type.name }}</span>
+            <span
+              v-if="badgeFor(row)"
+              class="rail-single-badge"
+              :class="`rail-single-badge--${badgeFor(row)!.tone}`"
+            >
+              <LoadingOutlined v-if="badgeFor(row)!.spinning" />
+              {{ t(badgeFor(row)!.labelKey) }}
+            </span>
+            <a-tag
+              v-else-if="row.document.ui?.tag?.text.trim()"
+              class="rail-plugin-tag"
+              :title="tagText(row)"
+              :color="row.document.ui.tag.color"
+            >
+              {{ tagText(row) }}
+            </a-tag>
+          </div>
+        </button>
+      </template>
+    </Draggable>
   </aside>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import Draggable from 'vuedraggable'
 import { useI18n } from 'vue-i18n'
 import {
   DesktopOutlined,
@@ -115,7 +129,7 @@ const props = defineProps<{
   narrow: boolean
 }>()
 
-const emit = defineEmits<{ select: [uid: string] }>()
+const emit = defineEmits<{ select: [uid: string]; reorder: [uids: string[]] }>()
 
 const { t, te } = useI18n()
 function tagText(row: GameRow) {
@@ -131,8 +145,11 @@ watch(showSearch, visible => {
   if (!visible && keyword.value) keyword.value = ''
 })
 
-const filteredRows = computed(() =>
-  filterGameTargetRows(props.rows, keyword.value, showSearch.value)
+const filteredRows = computed(() => [
+  ...filterGameTargetRows(props.rows, keyword.value, showSearch.value),
+])
+const canReorder = computed(
+  () => props.rows.length > 1 && (!showSearch.value || !keyword.value.trim())
 )
 
 const otherOperatingTarget = computed(() =>
@@ -143,6 +160,28 @@ const otherOperatingTarget = computed(() =>
 
 function handleSelectChange(value: SelectValue): void {
   if (typeof value === 'string') emit('select', value)
+}
+
+function saveOrder(rows: GameRow[]): void {
+  if (!canReorder.value || rows.length !== props.rows.length) return
+  const ids = rows.map(row => row.uid)
+  const movedUids = new Set(ids)
+  if (movedUids.size !== ids.length || !props.rows.every(row => movedUids.has(row.uid))) return
+  emit('reorder', ids)
+}
+
+function moveTarget(event: KeyboardEvent, uid: string, offset: number): void {
+  if (!canReorder.value) return
+  event.preventDefault()
+  const rows = [...props.rows]
+  const from = rows.findIndex(row => row.uid === uid)
+  const to = from + offset
+  if (from < 0 || to < 0 || to >= rows.length) return
+  const [row] = rows.splice(from, 1)
+  rows.splice(to, 0, row)
+  saveOrder(rows)
+  const tab = event.currentTarget
+  if (tab instanceof HTMLButtonElement) void nextTick(() => tab.focus())
 }
 
 function targetName(row: GameRow): string {

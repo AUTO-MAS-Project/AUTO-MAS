@@ -960,6 +960,7 @@
   "core.games.options.memoryMb": "記憶體（MB）",
   "core.games.options.renderer": "渲染器",
   "core.games.options.softwareRenderer": "軟體渲染",
+  "core.games.orderStorageFailed": "無法讀取或儲存遊戲目標順序",
   "core.games.otherTargetOperating": "{name} 操作中",
   "core.games.partialSettings": "{total} 個例項中有 {failed} 個未成功，請重新整理並重試失敗項",
   "core.games.pathCopied": "已複製路徑",
