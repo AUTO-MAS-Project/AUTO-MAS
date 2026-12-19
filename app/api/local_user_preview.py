@@ -362,7 +362,7 @@ async def close(view: PreviewClose) -> dict[str, Any]:
                 await service.detach(view.id, view.requestId)
             else:
                 # Preempting managed work must never happen from a view dialog.
-                if sessions.in_use(preview.target):
+                if sessions.has_work(preview.target):
                     return {"code": "session_in_use"}
                 await service.close(view.id, view.requestId, "logoff")
         return _snapshot()

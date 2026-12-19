@@ -126,13 +126,15 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
     async def test_reserved_without_login_blocks_mode_and_worker_is_reused(self):
         release = self.manager.reserve_work([self.a])
         self.assertEqual(self.history, [])
-        self.assertTrue(self.manager.in_use(self.a))
+        self.assertFalse(self.manager.in_use(self.a))
+        self.assertTrue(self.manager.has_work(self.a))
         with self.assertRaises(SessionConflict):
             self.manager.set_local_mode("desktop-session")
         for _ in range(3):
             async with await self.manager.acquire_session_lease(
                 self.a, for_task=True
             ) as lease:
+                self.assertTrue(self.manager.in_use(self.a))
                 self.assertEqual(await lease.spawn_worker(self.spec), 7)
         await self.manager.settle_idle()
         self.assertEqual(
@@ -141,6 +143,7 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
         release()
         await self.manager.settle_idle()
         self.assertEqual(self.history[-1], ("close", self.a.ref, "logoff"))
+        self.assertFalse(self.manager.has_work(self.a))
 
     async def test_local_channels_are_distinct_and_preview_does_not_reclaim_worker(
         self,

@@ -3,6 +3,8 @@
 import asyncio
 import json
 import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -220,6 +222,48 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
             attaching.cancel()
             await asyncio.gather(attaching, return_exceptions=True)
             await asyncio.wait_for(manager.shutdown(), 3)
+
+
+@pytest.mark.asyncio
+async def test_local_preview_cannot_log_off_a_channel_with_reserved_work(
+    local_api, monkeypatch
+):
+    app, manager, service = local_api
+    target = ExecutionSessionSpec.resolve("local_user:one")
+    request_id = uuid4()
+    close = AsyncMock()
+    monkeypatch.setattr(
+        LocalUserSessionProvider,
+        "list_targets",
+        lambda _self: [SimpleNamespace(value=target.ref)],
+    )
+    monkeypatch.setattr(
+        service,
+        "get",
+        lambda channel, view: (
+            SimpleNamespace(target=target)
+            if (channel, view) == ("one", request_id)
+            else None
+        ),
+    )
+    monkeypatch.setattr(service, "close", close)
+
+    release = manager.reserve_work([target])
+    try:
+        assert not manager.in_use(target)
+        async with AsyncClient(
+            transport=ASGITransport(app, client=("127.0.0.1", 0)),
+            base_url="http://test",
+            headers={desktop_session.CONTROL_HEADER: "test"},
+        ) as client:
+            result = await client.post(
+                "/internal/execution-session/local-preview/close",
+                json={"id": "one", "requestId": str(request_id), "mode": "logoff"},
+            )
+        assert result.json() == {"code": "session_in_use"}
+        close.assert_not_awaited()
+    finally:
+        release()
 
 
 @pytest.mark.asyncio

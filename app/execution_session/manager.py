@@ -158,7 +158,11 @@ class ExecutionSessionManager:
 
     def in_use(self, target: ExecutionSessionTarget) -> bool:
         slot = self._slots.get(target)
-        return bool(self._planned[target] or (slot and slot.task_holders))
+        return bool(slot and slot.task_holders)
+
+    def has_work(self, target: ExecutionSessionTarget) -> bool:
+        """Whether this target has admitted work, including work still queued."""
+        return bool(self._planned[target]) or self.in_use(target)
 
     def reserve_work(
         self, targets: Iterable[ExecutionSessionTarget]
