@@ -1820,6 +1820,7 @@ class _PluginManager:
                             if record.info.enabled:
                                 await self.enable(record, held=True)
                         finish_installation(held_back=self._held_back)
+                        return result
                     except BaseException:
                         from app.plugin.uv.environment import write_installation
 

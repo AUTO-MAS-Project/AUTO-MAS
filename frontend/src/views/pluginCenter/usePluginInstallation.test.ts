@@ -340,6 +340,32 @@ describe('插件安装排队', () => {
     expect(boundary.info).toHaveBeenCalledTimes(1)
   })
 
+  it('已提交但尚未收到受理回执时取消：把取消意图交给安装命令并请求后端取消', async () => {
+    const installation = usePluginInstallation(createPluginOperationLock())
+    let observedCancel = false
+    boundary.runCommand.mockImplementationOnce(
+      async (
+        _kind: string,
+        _uid: string,
+        _onProgress,
+        options?: { cancelRequested?: () => boolean }
+      ) => {
+        await vi.waitFor(() => expect(installation.taskOf('a')?.cancelling).toBe(true))
+        observedCancel = options?.cancelRequested?.() === true
+        throw new OperationResultError('cancelled', 'cancelled')
+      }
+    )
+    boundary.cancelInstall.mockResolvedValue(undefined)
+
+    const pending = installation.install(row('a'))
+    await vi.waitFor(() => expect(boundary.runCommand).toHaveBeenCalledTimes(1))
+    expect(await installation.cancel('a')).toBe(true)
+    expect(boundary.cancelInstall).toHaveBeenCalledExactlyOnceWith('a')
+    expect(await pending).toBe(false)
+    expect(observedCancel).toBe(true)
+    expect(installation.taskOf('a')?.phase).toBe('cancelled')
+  })
+
   it('取消排队中的插件会直接移出队列且不调用后端', async () => {
     const installation = usePluginInstallation(createPluginOperationLock())
     let finishFirst: (value: object) => void = () => {}

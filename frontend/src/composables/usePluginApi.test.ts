@@ -84,6 +84,71 @@ describe('插件安装的热加载与重启交接', () => {
     }
   })
 
+  it('状态查询期间取消安装：查询返回后不再提交安装命令', async () => {
+    let resolvePending: (value: unknown) => void = () => {}
+    const pendingInstallation = new Promise(resolve => (resolvePending = resolve))
+    boundary.installation.mockImplementationOnce(() => pendingInstallation)
+    const scope = effectScope()
+    try {
+      const api = scope.run(usePluginApi)!
+      let cancelRequested = false
+      const settled = api
+        .runCommand('install', metaId, undefined, {
+          cancelRequested: () => cancelRequested,
+        })
+        .then(
+          () => 'success',
+          error => error
+        )
+      await vi.advanceTimersByTimeAsync(0)
+      expect(boundary.installation).toHaveBeenCalledTimes(1)
+      cancelRequested = true
+      resolvePending(progress('succeeded'))
+      expect(await settled).toMatchObject({ outcome: 'cancelled' })
+      expect(boundary.start).not.toHaveBeenCalled()
+      expect(boundary.finish).toHaveBeenCalledWith({ action: 'install', outcome: 'cancelled' })
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('安装请求已发出但回执未到时取消：收到任务句柄后立即写入取消', async () => {
+    let resolveSubmit: (value: unknown) => void = () => {}
+    const pendingSubmit = new Promise(resolve => (resolveSubmit = resolve))
+    boundary.start.mockImplementationOnce(() => pendingSubmit)
+    boundary.get.mockResolvedValue({ code: 200, data: { state: 'cancelled' } })
+    const scope = effectScope()
+    try {
+      const api = scope.run(usePluginApi)!
+      let cancelRequested = false
+      const settled = api
+        .runCommand('install', metaId, undefined, {
+          cancelRequested: () => cancelRequested,
+        })
+        .then(
+          () => 'success',
+          error => error
+        )
+      await vi.advanceTimersByTimeAsync(0)
+      expect(boundary.start).toHaveBeenCalledTimes(1)
+      cancelRequested = true
+      resolveSubmit({ code: 200, triggerTasks: { 'info.install': 'task' } })
+      expect(await settled).toMatchObject({ outcome: 'cancelled' })
+      expect(boundary.start).toHaveBeenCalledTimes(2)
+      expect(boundary.start).toHaveBeenNthCalledWith(
+        2,
+        { metaId, data: { info: { install: false } } },
+        'en-US'
+      )
+      expect(boundary.finish).toHaveBeenCalledExactlyOnceWith({
+        action: 'install',
+        outcome: 'cancelled',
+      })
+    } finally {
+      scope.stop()
+    }
+  })
+
   it.each(['unsolvable', 'query_incomplete'] as const)(
     '安装预检失败时保留 %s 的结构化结果',
     async outcome => {

@@ -1679,6 +1679,8 @@
   "core.plugins.downloadCenter": "ダウンロードと更新",
   "core.plugins.downloadCenterActive": "{count} 件進行中",
   "core.plugins.downloadCenterOpen": "プラグインセンターを開く",
+  "core.plugins.downloadCenterContinue": "インストールを続行",
+  "core.plugins.downloadCenterContinuing": "インストールを再開しています…",
   "core.plugins.drift.needs_reload": "ソースが変更されました。実行中は古いコードです",
   "core.plugins.drift.package_removed": "ソースが削除されたため有効にできません",
   "core.plugins.empty": "読み込み済みのプラグインはありません",

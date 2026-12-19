@@ -1679,6 +1679,8 @@
   "core.plugins.downloadCenter": "下載與更新",
   "core.plugins.downloadCenterActive": "{count} 項進行中",
   "core.plugins.downloadCenterOpen": "前往外掛中心",
+  "core.plugins.downloadCenterContinue": "繼續安裝",
+  "core.plugins.downloadCenterContinuing": "正在繼續安裝…",
   "core.plugins.drift.needs_reload": "原始碼已改動，執行的仍是舊程式碼",
   "core.plugins.drift.package_removed": "來源已移除，無法啟用",
   "core.plugins.empty": "當前沒有已載入的外掛",

@@ -1679,6 +1679,8 @@
   "core.plugins.downloadCenter": "下载与更新",
   "core.plugins.downloadCenterActive": "{count} 项进行中",
   "core.plugins.downloadCenterOpen": "前往插件中心",
+  "core.plugins.downloadCenterContinue": "继续安装",
+  "core.plugins.downloadCenterContinuing": "正在继续安装…",
   "core.plugins.drift.needs_reload": "源码已改动，运行的仍是旧代码",
   "core.plugins.drift.package_removed": "来源已移除，无法启用",
   "core.plugins.empty": "当前没有已加载的插件",

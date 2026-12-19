@@ -963,11 +963,13 @@ _installation = APIRouter(prefix="/api/plugin/installation", tags=["插件安装
 
 
 class ActivePluginInstallation(BaseModel):
-    """正在执行的市场安装触发器及其当前步骤说明。"""
+    """正在执行的市场安装触发器，或已写入待重启记录的安装。"""
 
     configUid: UUID
     message: str | None = None
     cancelling: bool = False
+    state: Literal["running", "waiting_restart"] = "running"
+    installationId: UUID | None = None
 
 
 class ActivePluginInstallationsOut(OutBase):
@@ -978,21 +980,36 @@ class ActivePluginInstallationsOut(OutBase):
     "/active", response_model=ActivePluginInstallationsOut, tags=["Get"]
 )
 async def get_active_plugin_installations() -> ActivePluginInstallationsOut:
-    """读取当前在途的市场安装任务，供全局下载入口在离开插件中心后展示。"""
+    """读取当前在途的市场安装任务及待重启安装，供全局下载入口在离开插件中心后展示。"""
+    from app.plugin.uv.environment import read_installation
     from app.plugin.uv.progress import current as install_progress
 
     message = install_progress()
-    return ActivePluginInstallationsOut(
-        data=[
+    data = [
+        ActivePluginInstallation(
+            configUid=config_uid,
+            message=message,
+            cancelling=cancelling,
+        )
+        for config_uid, group, field, _uid, cancelling in config_manager.active_triggers()
+        if group == "info" and field == "install"
+    ]
+    # 下载完成但仍需重启才能生效的安装也要保留入口，否则离开页面后下载中心会消失。
+    record = read_installation()
+    if (
+        record is not None
+        and record.progress.state == "waiting_restart"
+        and not any(item.configUid == record.progress.metaId for item in data)
+    ):
+        data.append(
             ActivePluginInstallation(
-                configUid=config_uid,
-                message=message,
-                cancelling=cancelling,
+                configUid=record.progress.metaId,
+                message=record.progress.message,
+                state="waiting_restart",
+                installationId=record.progress.installationId,
             )
-            for config_uid, group, field, _uid, cancelling in config_manager.active_triggers()
-            if group == "info" and field == "install"
-        ]
-    )
+        )
+    return ActivePluginInstallationsOut(data=data)
 
 
 @_installation.post("/get", response_model=PluginInstallationOut, tags=["Get"])

@@ -1679,6 +1679,8 @@
   "core.plugins.downloadCenter": "Nedladdningar och uppdateringar",
   "core.plugins.downloadCenterActive": "{count} pågår",
   "core.plugins.downloadCenterOpen": "Öppna plugincentret",
+  "core.plugins.downloadCenterContinue": "Fortsätt installation",
+  "core.plugins.downloadCenterContinuing": "Fortsätter installationen…",
   "core.plugins.drift.needs_reload": "Källan ändrades; den gamla koden körs fortfarande",
   "core.plugins.drift.package_removed": "Källan borttagen; kan inte aktiveras",
   "core.plugins.empty": "Inga plugins laddas för närvarande",

@@ -23,6 +23,10 @@ import type { PluginConflictReport } from '../../electron/services/runtime/plugi
 type Action = 'enable' | 'disable' | 'reload' | 'uninstall' | 'install' | 'refresh' | 'config'
 export type InstallationStage = 'running' | 'cancelling' | 'waiting' | 'restarting' | 'recovering'
 export type InstallationProgressHandler = (stage: InstallationStage, detail?: string | null) => void
+export interface RunCommandOptions {
+  /** 安装流程在取得后台任务句柄前收到用户取消请求时返回 true。 */
+  cancelRequested?: () => boolean
+}
 
 let catalogRefreshRequest: Promise<OutBase> | undefined
 
@@ -172,15 +176,31 @@ export function usePluginApi() {
       }
     }
   }
+  const cancelInstall = (uid: string) =>
+    /* 写入 False 取消该市场条目在途的安装触发器。 */ requestApi(
+      () =>
+        Service.updatePluginCatalogApiPluginCatalogUpdatePost(
+          { metaId: uid, data: { info: { install: false } } },
+          locale()
+        ),
+      t('core.plugins.actionFailed')
+    )
   const submitTrigger = async (
     action: Action,
     key: string,
     submit: () => Promise<ConfigUpdateOut>,
-    onProgress?: InstallationProgressHandler
+    onProgress?: InstallationProgressHandler,
+    options?: RunCommandOptions & { cancelAfterSubmit?: () => Promise<unknown> }
   ) => {
     const accepted = await requestApi(submit, t('core.plugins.actionFailed'))
     const taskId = accepted.triggerTasks?.[key]
     if (!taskId) throw new OperationResultError('unknown')
+    // 安装请求已发出但回执尚未到达时取消：任务句柄随回执返回后立即写入 False 定向取消，
+    // 避免取消请求先到、后端还没有触发器可取消而让安装照常开始。
+    if (action === 'install' && options?.cancelRequested?.()) {
+      onProgress?.('cancelling')
+      await options.cancelAfterSubmit?.()
+    }
     const result = await waitForBackgroundTask(
       taskId,
       () => disposed,
@@ -223,7 +243,8 @@ export function usePluginApi() {
   const runCommand = (
     action: Exclude<Action, 'config' | 'refresh'>,
     uid: string,
-    onProgress?: InstallationProgressHandler
+    onProgress?: InstallationProgressHandler,
+    options?: RunCommandOptions
   ) =>
     perform(action, async (): Promise<ConfigUpdateOut> => {
       if (action === 'install') {
@@ -232,6 +253,8 @@ export function usePluginApi() {
           () => Service.getPluginInstallationApiPluginInstallationGetPost({ metaId: uid }),
           t('core.plugins.actionFailed')
         )
+        // 状态查询期间用户点了取消：查询回来后在提交前收口，不创建安装任务。
+        if (options?.cancelRequested?.()) throw new OperationResultError('cancelled')
         if (pending.data?.state === PluginInstallation.state.WAITING_RESTART) {
           await finishInstallation(uid, onProgress, pending.data)
           return { code: 200, status: 'success' }
@@ -250,20 +273,14 @@ export function usePluginApi() {
                 { recordId: uid, data: { info: { [action]: true } } },
                 locale()
               ),
-        onProgress
+        onProgress,
+        action === 'install'
+          ? { ...options, cancelAfterSubmit: () => cancelInstall(uid) }
+          : undefined
       )
       if (action === 'install') await finishInstallation(uid, onProgress)
       return result
     })
-  const cancelInstall = (uid: string) =>
-    /* 写入 False 取消该市场条目在途的安装触发器。 */ requestApi(
-      () =>
-        Service.updatePluginCatalogApiPluginCatalogUpdatePost(
-          { metaId: uid, data: { info: { install: false } } },
-          locale()
-        ),
-      t('core.plugins.actionFailed')
-    )
   const writeConfig = (body: PluginConfigUpdateIn, activation?: PluginUiActivation) =>
     activation
       ? pluginUiPost<ConfigUpdateOut>('/api/plugin_config/update', body, activation)

@@ -1679,6 +1679,8 @@
   "core.plugins.downloadCenter": "Downloads & updates",
   "core.plugins.downloadCenterActive": "{count} in progress",
   "core.plugins.downloadCenterOpen": "Open plugin center",
+  "core.plugins.downloadCenterContinue": "Continue install",
+  "core.plugins.downloadCenterContinuing": "Continuing installation…",
   "core.plugins.drift.needs_reload": "Source changed; the old code is still running",
   "core.plugins.drift.package_removed": "Source removed; cannot be enabled",
   "core.plugins.empty": "No plugins are currently loaded",

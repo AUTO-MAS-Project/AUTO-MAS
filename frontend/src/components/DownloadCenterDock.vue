@@ -30,6 +30,8 @@ defineOptions({ name: 'DownloadCenterDock' })
 interface DockTask extends PluginDownloadTask {
   /** 本地任务来自插件中心安装队列；trigger 为后台仍在执行、本地已离页的任务。 */
   source: 'local' | 'trigger'
+  /** 依赖已下载完成、等待重启后端才能生效的安装记录。 */
+  waitingRestart?: boolean
 }
 
 const STAGE_PERCENT: Partial<Record<InstallPhase, number>> = {
@@ -50,6 +52,11 @@ const root = ref<HTMLElement | null>(null)
 const open = ref(false)
 const cancellingUid = ref<string | null>(null)
 const cancellingTriggerUids = ref<Set<string>>(new Set())
+const continuing = ref<{
+  uid: string
+  stage: 'running' | 'cancelling' | 'waiting' | 'restarting' | 'recovering'
+  detail: string | null
+} | null>(null)
 
 const activeInstallByUid = computed(
   () => new Map(activeInstalls.value.map(install => [install.configUid, install]))
@@ -96,6 +103,7 @@ const triggerTask = (uid: string, install: ActivePluginInstall): DockTask => {
     appIcon: '',
     imageSrc: marketPluginIconSrc(info?.icon_png),
   })
+  const waitingRestart = install.state === 'waiting_restart'
   return {
     uid,
     pluginId,
@@ -104,13 +112,14 @@ const triggerTask = (uid: string, install: ActivePluginInstall): DockTask => {
     upgrade: info?.update_available === true,
     version: info?.version ?? null,
     installedVersion: info?.installed_version ?? null,
-    phase: 'running',
+    phase: waitingRestart ? 'waiting' : 'running',
     detail: install.message,
-    cancelling: install.cancelling,
+    cancelling: waitingRestart ? false : install.cancelling,
     batch: false,
     startedAt: 0,
     updatedAt: 0,
     source: 'trigger',
+    waitingRestart,
   }
 }
 
@@ -138,13 +147,39 @@ const countText = computed(() =>
 const openCenterText = computed(() => safeText('core.plugins.downloadCenterOpen', '前往插件中心'))
 
 const cancelText = computed(() => safeText('core.common.cancel', '取消'))
+const continueText = computed(() => safeText('core.plugins.downloadCenterContinue', '继续安装'))
+const continuingText = computed(() =>
+  safeText('core.plugins.downloadCenterContinuing', '正在继续…')
+)
 const isCancelling = (task: DockTask): boolean =>
   task.cancelling || cancellingTriggerUids.value.has(task.uid)
 const phaseLabel = (task: DockTask): string => {
   if (isCancelling(task)) {
     return safeText('core.plugins.installCancelling', '正在取消安装…')
   }
-  const detail = task.phase === 'running' ? task.detail : null
+  const ongoing = continuing.value?.uid === task.uid ? continuing.value : null
+  if (ongoing) {
+    if (ongoing.stage === 'restarting')
+      return safeText(
+        'core.plugins.installProgress.restarting',
+        '正在重启后端，加载并确认插件安装结果'
+      )
+    if (ongoing.stage === 'recovering')
+      return safeText(
+        'core.plugins.installProgress.recovering',
+        '新环境启动失败，正在恢复原插件环境'
+      )
+    if (ongoing.stage === 'cancelling')
+      return safeText('core.plugins.installCancelling', '正在取消安装…')
+    return (
+      ongoing.detail ??
+      safeText(
+        'core.plugins.installProgress.waiting',
+        '依赖已准备，正在等待当前任务结束，随后重启后端完成插件安装'
+      )
+    )
+  }
+  const detail = task.phase === 'running' || task.waitingRestart ? task.detail : null
   if (detail) return detail
   const key = installPhaseLabelKey(task.phase, task.upgrade)
   return te(key) ? t(key) : task.upgrade ? '更新中' : '安装中'
@@ -164,6 +199,7 @@ const versionText = (task: DockTask): string => {
 }
 const percent = (task: DockTask): number | undefined => STAGE_PERCENT[task.phase]
 const cancelable = (task: DockTask): boolean => {
+  if (task.waitingRestart) return false
   if (task.source === 'trigger') return task.phase === 'running'
   return !!task.cancel && (task.phase === 'running' || (task.phase === 'queued' && !task.batch))
 }
@@ -201,6 +237,23 @@ const cancelTask = async (task: DockTask) => {
     }
   } finally {
     if (cancellingUid.value === task.uid) cancellingUid.value = null
+  }
+}
+const continueTask = async (task: DockTask) => {
+  if (continuing.value) return
+  continuing.value = { uid: task.uid, stage: 'waiting', detail: null }
+  try {
+    // 复用原安装命令：它先读取待完成记录，再走重启交接，不重新下载插件。
+    await api.runCommand('install', task.uid, (stage, detail) => {
+      if (continuing.value?.uid !== task.uid) return
+      continuing.value = { uid: task.uid, stage, detail: detail ?? null }
+    })
+    void refetchActiveInstalls()
+  } catch (error) {
+    message.error(apiErrorMessage(error, t('core.plugins.actionFailed')))
+    void refetchActiveInstalls()
+  } finally {
+    if (continuing.value?.uid === task.uid) continuing.value = null
   }
 }
 const openPluginCenter = () => {
@@ -321,6 +374,15 @@ onBeforeUnmount(() => {
               @click="cancelTask(task)"
             >
               <CloseOutlined />
+            </button>
+            <button
+              v-else-if="task.waitingRestart"
+              type="button"
+              class="download-row-continue"
+              :disabled="continuing?.uid === task.uid"
+              @click="continueTask(task)"
+            >
+              {{ continuing?.uid === task.uid ? continuingText : continueText }}
             </button>
           </article>
         </div>
@@ -678,6 +740,35 @@ onBeforeUnmount(() => {
 
 .download-row-cancel:disabled {
   opacity: 0.4;
+  cursor: default;
+}
+
+.download-row-continue {
+  display: inline-flex;
+  height: 24px;
+  flex: none;
+  align-self: center;
+  align-items: center;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--ant-color-primary);
+  background: var(--ant-color-primary-bg);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.download-row-continue:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ant-color-primary) 16%, transparent);
+}
+
+.download-row-continue:disabled {
+  opacity: 0.55;
   cursor: default;
 }
 

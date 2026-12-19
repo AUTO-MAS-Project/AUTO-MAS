@@ -554,3 +554,42 @@ async def test_active_triggers_and_install_progress_message():
         progress.end()
         config._release.set()
         await dispatcher.shutdown_triggers()
+
+
+@pytest.mark.asyncio
+async def test_active_plugin_installations_keep_waiting_restart_record(monkeypatch):
+    """下载已结束但等待重启的安装记录仍要出现在全局下载入口。"""
+    from app.api import plugin as plugin_api
+    from app.plugin.uv import environment
+
+    meta_id, installation_id = uuid4(), uuid4()
+    record = SimpleNamespace(
+        progress=SimpleNamespace(
+            state="waiting_restart",
+            metaId=meta_id,
+            message="插件依赖已准备，需要重启后端完成安装",
+            installationId=installation_id,
+        )
+    )
+    monkeypatch.setattr(plugin_api.config_manager, "active_triggers", lambda: [])
+    monkeypatch.setattr(environment, "read_installation", lambda: record)
+
+    result = await plugin_api.get_active_plugin_installations()
+
+    assert len(result.data) == 1
+    assert result.data[0].configUid == meta_id
+    assert result.data[0].message == "插件依赖已准备，需要重启后端完成安装"
+    assert result.data[0].state == "waiting_restart"
+    assert result.data[0].installationId == installation_id
+    assert result.data[0].cancelling is False
+
+    # 同一条目仍在运行触发器时以运行态为准，不重复返回待重启记录。
+    monkeypatch.setattr(
+        plugin_api.config_manager,
+        "active_triggers",
+        lambda: [(meta_id, "info", "install", uuid4(), False)],
+    )
+    running = await plugin_api.get_active_plugin_installations()
+    assert [(item.configUid, item.state) for item in running.data] == [
+        (meta_id, "running")
+    ]

@@ -258,22 +258,28 @@ export function usePluginInstallation(
       }
       submitted.add(row.uid)
       try {
-        await api.runCommand('install', row.uid, (stage, detail) => {
-          const current = snapshot()
-          if (stage === 'cancelling') {
-            update({ ...current, cancelling: true })
-            return
-          }
-          update({
-            ...current,
-            phase: stage,
-            detail: stage === 'running' ? (detail ?? null) : null,
-            cancelling: stage === 'running' ? current.cancelling : false,
-          })
-        })
+        await api.runCommand(
+          'install',
+          row.uid,
+          (stage, detail) => {
+            const current = snapshot()
+            if (stage === 'cancelling') {
+              update({ ...current, cancelling: true })
+              return
+            }
+            update({
+              ...current,
+              phase: stage,
+              detail: stage === 'running' ? (detail ?? null) : null,
+              cancelling: stage === 'running' ? current.cancelling : false,
+            })
+          },
+          { cancelRequested: () => cancelRequested.has(row.uid) }
+        )
       } finally {
         submitted.delete(row.uid)
       }
+      cancelRequested.delete(row.uid)
       update({ ...snapshot(), phase: 'succeeded', detail: null, cancelling: false })
       if (!disposed)
         message.success(t(task.upgrade ? 'core.plugins.upgraded' : 'core.plugins.installed'))
@@ -338,12 +344,15 @@ export function usePluginInstallation(
         return false
       }
     }
-    // 先切到取消中，避免重复点击，也让轮询到达前界面就有反馈。
+    // 先切到取消中，避免重复点击，也让轮询到达前界面就有反馈；同时记下取消意图，
+    // 供仍在查询待完成记录或等待安装受理回执的流程在提交前后检查并收口。
+    cancelRequested.add(uid)
     update({ ...current, cancelling: true })
     try {
       await api.cancelInstall(uid)
       return true
     } catch (error) {
+      cancelRequested.delete(uid)
       const latest = tasks.value[uid] ?? current
       if (latest.phase === 'running' && latest.cancelling) update({ ...latest, cancelling: false })
       if (!disposed) message.error(apiErrorMessage(error, t('core.plugins.actionFailed')))
