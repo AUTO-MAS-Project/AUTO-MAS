@@ -1,14 +1,11 @@
 // 脚本类型定义
 import type {
-  MaaConfig,
   GeneralConfig,
-  ScriptCreateIn,
   PluginProvidedScriptType,
   ScriptGetOut,
   ScriptIndexItem as ApiScriptIndexItem,
 } from '@/api'
 
-export type BuiltinScriptType = `${ScriptCreateIn['type']}`
 export type ScriptType = PluginProvidedScriptType['scriptKey']
 
 export const PLUGIN_EDITOR_SCRIPT_TYPES = [
@@ -25,23 +22,13 @@ export const PLUGIN_EDITOR_SCRIPT_TYPES = [
   'BAAH',
   'Okww',
   'HSR',
-] as const satisfies readonly BuiltinScriptType[]
+] as const satisfies readonly ScriptType[]
 export type PluginEditorScriptType = (typeof PLUGIN_EDITOR_SCRIPT_TYPES)[number]
+export type BuiltinScriptType = 'General' | PluginEditorScriptType
 
 // 草稿由显式默认值初始化；路径保留 null，其余可编辑字段要求有值。
 type DraftGroup<T, Nullable extends keyof T = never> = {
   [K in keyof T]-?: K extends Nullable ? Exclude<T[K], undefined> : NonNullable<T[K]>
-}
-
-export interface MAAScriptConfig {
-  Info: DraftGroup<NonNullable<MaaConfig['Info']>, 'Path'>
-  Run: DraftGroup<NonNullable<MaaConfig['Run']>>
-  Update: DraftGroup<
-    Pick<
-      NonNullable<MaaConfig['Update']>,
-      'TakeoverEnabled' | 'MirrorChyanCDK' | 'Channel' | 'PackageMode'
-    >
-  >
 }
 
 export interface GeneralScriptConfig {

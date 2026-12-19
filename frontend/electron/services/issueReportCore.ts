@@ -143,6 +143,119 @@ function sanitizeText(text: string): string {
   return sanitized
 }
 
+/** 浏览器/Electron 生成的文字及结构化日志都使用同一份敏感字段和 URL 规则。 */
+const MAS_LOG_SECRET_KEY =
+  /(?:password|passwd|pwd|token|cookie|secret|authorization|credential|api[_-]?key|serverchan|cdk|path|account(?:[_-]?name)?|user[_-]?name|phone|useridentity|login[_-]?ticket)/i
+const MAS_LOG_ASSIGNMENT = /(?<![\w.-])(["']?)([\w.-]+)\1\s*([:=])\s*/g
+const MAS_LOG_HEADER = /^(?:authorization|(?:set-)?cookie)$/i
+const STRUCTURED_LOG_LINE =
+  /^((?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} )?)(\{[^\r\n]*\})(\r?)$/gm
+
+function maskLogAssignments(text: string): string {
+  const matches = new RegExp(MAS_LOG_ASSIGNMENT)
+  const output: string[] = []
+  let cursor = 0
+  for (let match = matches.exec(text); match; match = matches.exec(text)) {
+    const key = match[2]!
+    if (!MAS_LOG_SECRET_KEY.test(key)) continue
+    const start = matches.lastIndex
+    if (key === 'pathSet' && /^(?:true|false)(?=$|[\s,;}])/i.test(text.slice(start, start + 6))) {
+      continue
+    }
+    const quote = text[start]
+    let end = start
+    let replacement = '***'
+    if (!match[1] && MAS_LOG_HEADER.test(key) && match[3] === ':') {
+      // 单行 Cookie/Authorization 可包含分号、空格及多份凭据；遮蔽整个值和折行。
+      end = text.indexOf('\n', start)
+      while (end >= 0 && /[ \t]/.test(text.charAt(end + 1))) {
+        end = text.indexOf('\n', end + 1)
+      }
+      end = end < 0 ? text.length : end
+      if (text[end - 1] === '\r') end--
+    } else if (quote === '"' || quote === "'") {
+      end++
+      while (end < text.length) {
+        if (text[end] === '\\') {
+          end = Math.min(text.length, end + 2)
+        } else if (text[end++] === quote) {
+          break
+        }
+      }
+      replacement = quote + replacement + quote
+    } else {
+      const scheme = /^(?:Bearer|Basic)[ \t]+/i.exec(text.slice(start, start + 16))
+      if (scheme) end += scheme[0].length
+      while (end < text.length && !/["'\s,;&}\]]/.test(text[end]!)) end++
+    }
+    if (end === start) continue
+    output.push(text.slice(cursor, start), replacement)
+    cursor = end
+    matches.lastIndex = end
+  }
+  if (!output.length) return text
+  output.push(text.slice(cursor))
+  return output.join('')
+}
+
+function sanitizeLogValue(value: unknown, home: string): unknown {
+  if (typeof value === 'string') return sanitizeLogPlain(value, home)
+  if (Array.isArray(value)) return value.map(item => sanitizeLogValue(item, home))
+  if (!isRecord(value)) return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      MAS_LOG_SECRET_KEY.test(key) && !(key === 'pathSet' && typeof item === 'boolean')
+        ? '***'
+        : sanitizeLogValue(item, home),
+    ])
+  )
+}
+
+const maskLogUrls = (text: string) =>
+  maskUrlSecrets(text).replace(/(\bhttps?:\/\/)[^@/?#\s"'<>]+@/gi, '$1***@')
+
+function sanitizeLogPlain(text: string, home: string): string {
+  return maskJsonStringLiterals(
+    maskLogAssignments(maskLogUrls(text)),
+    value => maskHomeInValue(maskLogAssignments(maskLogUrls(value)), home),
+    raw => maskHomeInRawText(maskLogUrls(raw), home)
+  )
+}
+
+export function sanitizeLogText(text: string): string {
+  const home = os.homedir()
+  const parts: string[] = []
+  let cursor = 0
+  for (const row of text.matchAll(STRUCTURED_LOG_LINE)) {
+    let value: unknown
+    try {
+      value = JSON.parse(row[2]!)
+    } catch {
+      continue // 不是完整 JSON 记录，仍必须执行文本脱敏。
+    }
+    parts.push(
+      sanitizeLogPlain(text.slice(cursor, row.index), home),
+      row[1]! + JSON.stringify(sanitizeLogValue(value, home)) + row[3]!
+    )
+    cursor = row.index + row[0].length
+  }
+  if (!parts.length) return sanitizeLogPlain(text, home)
+  parts.push(sanitizeLogPlain(text.slice(cursor), home))
+  return parts.join('')
+}
+
+/** Runtime 大文件按 NDJSON 的完整记录流式脱敏；不从无有效边界的格式猜测记录。 */
+export function sanitizeRuntimeLogText(text: string): string {
+  const home = os.homedir()
+  return text.replace(/[^\r\n]+/g, row => {
+    if (!row.trim()) return row
+    const value: unknown = JSON.parse(row)
+    if (!isRecord(value)) throw new SyntaxError('invalid_runtime_log_record')
+    return JSON.stringify(sanitizeLogValue(value, home))
+  })
+}
+
 function sanitizeJsonValue(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(item => sanitizeJsonValue(item))

@@ -38,6 +38,7 @@ from app.config import (
     collection,
     config_manager,
     ref,
+    select,
     trigger_field,
     tz,
     ui,
@@ -49,6 +50,7 @@ from app.config.types import (
     UrlString,
 )
 from app.config.wire import reject_bool_as_int
+from app.execution_session import QueueSessionRef
 from app.utils.contracts.power import PowerSignal
 
 from .base import DomainEntry
@@ -104,10 +106,17 @@ class QueueItem(DomainEntry):
     related_config: ClassVar[dict[str, object]] = {}
 
     class InfoFields(ConfigGroup):
+        ExecutionSession: Annotated[
+            QueueSessionRef,
+            select(endpoint="/api/execution-session/options?scope=queue_item"),
+        ] = Field(default="inherit", description="执行会话")
         ScriptId: Annotated[
             UUID | str,
             ref("ScriptConfig", default="-", allow_values=("-",)),
         ] = Field(default_factory=lambda: "-", description="托管 ID")
+        UserIds: Annotated[list[UUID], Field(min_length=1)] | None = Field(
+            default=None, description="指定账号 ID，空值表示全部账号"
+        )
 
     Info: InfoFields = Field(default_factory=InfoFields)
 
@@ -208,9 +217,9 @@ class QueueConfig(DomainEntry):
             description="是否启用队列循环触发，可与定时和软件启动触发同时启用",
         )
 
-        ExecutionSession: Literal["main", "desktop"] = Field(
-            default="main", description="调度此队列时的启动位置"
-        )
+        ExecutionSession: Annotated[
+            Literal["main", "desktop"], ui(visibility=UiVisibility.HIDE)
+        ] = Field(default="main", description="仅用于迁移旧版队列项的启动位置")
 
         IfScriptAfterTask: bool = Field(
             default_factory=lambda: False,

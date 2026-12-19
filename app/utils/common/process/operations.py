@@ -11,7 +11,12 @@ import psutil
 
 from app.utils import IS_WINDOWS, get_logger, process_platform
 
-from .session import matches_session, process_in_scope, restricted_session
+from .session import (
+    matches_session,
+    process_in_scope,
+    process_session,
+    restricted_session,
+)
 
 logger = get_logger("进程操作")
 
@@ -58,8 +63,6 @@ def processes_in_scope(
     """在同一轮枚举内使用一致的会话范围。"""
     session_id = restricted_session()
     if session_id is None and current_session_only and IS_WINDOWS:
-        from app.utils.windows.desktop_session.native import process_session
-
         session_id = process_session(os.getpid())
     return (
         process for process in processes if matches_session(process.pid, session_id)

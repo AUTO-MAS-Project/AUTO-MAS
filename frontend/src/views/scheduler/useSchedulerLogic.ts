@@ -99,7 +99,9 @@ export function useSchedulerLogic() {
         source: 'scheduler',
         target_kind: target.kind,
       })
+      if (target.kind === 'queue') tab.scope = undefined
       store.bindRun(tab, response.taskId)
+      if (target.kind === 'queue') void loadTaskScope(tab)
       await useAudioPlayer().playSound('task_started')
       message.success(t('core.scheduler.toast.taskStarted'))
     } catch (error) {

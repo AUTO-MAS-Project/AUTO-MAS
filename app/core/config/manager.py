@@ -49,8 +49,10 @@ if TYPE_CHECKING:
 from app.config import (
     ConfigCollection,
     ConfigEntry,
+    UiVisibility,
     config_manager,
 )
+from app.core.business_readiness import business_stage
 from app.core.config.upgrade import (
     adapter_package,
     install_adapter_plugin,
@@ -77,6 +79,7 @@ from app.models.config import (
     UserEntry,
     Webhook,
 )
+from app.models.config.game_binding import AccountGameBinding, GameBindingOwner
 from app.models.schema import PlanComboxConsumer, ScriptStatusOverviewItem
 from app.models.script_access import entry_name, script_users
 from app.models.script_contracts import ScriptConfigHandler
@@ -178,15 +181,36 @@ def _script_config_access(entry_type: type):
     return nullcontext()
 
 
+def _should_inherit_parent_game(
+    script_config: ConfigEntry, user_config: ConfigEntry
+) -> bool:
+    if not (
+        isinstance(script_config, GameBindingOwner)
+        and isinstance(user_config, GameBindingOwner)
+        and isinstance(user_config.game, AccountGameBinding)
+        and script_config.game.game_id != "-"
+        and user_config.game.game_id == "-"
+        and script_config._ui_visibility("game", "game_id") != UiVisibility.HIDE
+        and user_config._ui_visibility("game", "game_id") != UiVisibility.HIDE
+    ):
+        return False
+    ref_spec = type(user_config)._cfg_ref_specs.get(("game", "game_id"))
+    return ref_spec is not None and "@parent" in ref_spec.allow_values
+
+
 async def _update_config_entry(entry: ConfigEntry, data: dict[str, Any]) -> None:
     """按目标类型解析更新输入，任一字段热校验失败时撤回整次编辑。"""
-    updated = type(entry).model_validate(data)
-    if isinstance(entry, UserEntry) and type(entry).update is not UserEntry.update:
+    if (
+        isinstance(entry, UserEntry)
+        and type(entry).update is not UserEntry.update
+        and not config_manager.in_transaction
+    ):
         # 覆写账号更新的专项自行包裹提交，文件读取等异步准备可在事务外执行。
-        await entry.update(cast(UserEntry, updated))
+        await entry.update(entry.validate_update(data))
         return
-    async with config_manager.transaction():
-        await entry.update(updated)
+    # 调用方可能捕获校验错误后继续提交其余工作，编辑失败必须独立回滚。
+    async with config_manager.transaction(new_boundary=True):
+        await entry.update(entry.validate_update(data))
 
 
 class QueueNotFoundError(LookupError):
@@ -251,6 +275,7 @@ class AppConfig:
             PluginMeta,
             PluginRecord,
             PluginRegistryCollection,
+            ToolEntry,
         )
 
         self.plugin_registry = PluginRegistryCollection.build(
@@ -262,6 +287,9 @@ class AppConfig:
             [PluginMeta],
             name="plugin_catalog",
             file=self.config_path / "plugin_catalog.yaml",
+        )
+        self.ToolConfig = ConfigCollection[ToolEntry].build(
+            [], name="ToolConfig", file=self.config_path / "plugin_tools.yaml"
         )
         self.GameConfig = ConfigCollection[GameEntry].build(
             [GameEntry],
@@ -389,12 +417,19 @@ class AppConfig:
         """初始化配置管理"""
 
         # check_data 创建数据版本库，后续启动沿用该库，不再尝试安装默认插件。
+        # 受管环境的预置插件由 Runtime 批次换入：这里只加载并启用已装好的预置插件，
+        # 缺的不在进程内下载（install_adapter_plugin 的受管分支），按警告跳过。
         first_start = (
             prepare_plugins is not None
             and not self.database_path.exists()
             and not any(self.config_path.iterdir())
         )
-        with startup_stage("后端/配置/数据检查与加载"):
+        # 插件准备在 check_data 内层记为 plugin_load；数据版本、迁移、激活与落盘归
+        # config_migration。之后的自启、防休眠等系统设置失败归 business_start。
+        with (
+            startup_stage("后端/配置/数据检查与加载"),
+            business_stage("config_migration"),
+        ):
             await self.check_data(prepare_plugins=prepare_plugins)
         if first_start:
             from app.core.config.upgrade import default_game_plugins
@@ -489,7 +524,7 @@ class AppConfig:
         self.setting.connect(
             on_video_limit,
             phase="runtime",
-            group="Replay",
+            group="History",
             field="VideoStorageLimitMiB",
         )
 
@@ -690,7 +725,7 @@ class AppConfig:
                 # 没有数据目录时集合不会登记落盘回调。
                 await config_manager.flush()
             confirmed = True
-            await self._remove_desktop_session_target(uid)
+            await self._remove_start_on_open(uid)
 
         with _script_config_access(type(script)):
             async with config_manager.transaction():
@@ -705,9 +740,11 @@ class AppConfig:
                 staged = ScriptConfigCollection.removal_pending(self.data_path, uid)
                 config_manager.on_commit(finish_deletion)
 
-        # 嵌套删除由最外层事务决定提交或回退，不能在这里提前确认。
+        # 嵌套删除由最外层事务决定提交或回退。
         if not config_manager.in_transaction and not confirmed:
-            raise OSError("托管删除尚未完成，请检查磁盘写入及目录占用，重启后将按已保存的配置恢复或清理")
+            raise OSError(
+                "托管删除尚未完成，请检查磁盘写入及目录占用，重启后将按已保存的配置恢复或清理"
+            )
 
     async def reorder_script(self, index_list: list[str]) -> None:
         """重新排序托管"""
@@ -802,9 +839,15 @@ class AppConfig:
 
                 if native_defaults and payload is None:
                     payload = self._native_user_defaults(script_config)
+                explicit_game = isinstance(payload, dict) and "game" in payload
                 uid = users.add(user_class, payload=payload)
                 await users.commit()
                 config = users[uid]
+                if not explicit_game and _should_inherit_parent_game(
+                    script_config, config
+                ):
+                    config.game.game_id = "@parent"
+                    await config.commit()
         return uid, config
 
     async def flush(self) -> None:
@@ -1027,18 +1070,14 @@ class AppConfig:
         handler = self._get_script_config_handler(script)
         return handler is not None and handler.supports_mod_avd
 
-    async def _remove_desktop_session_target(self, uid: uuid.UUID) -> None:
-        """删除托管或队列后尽力从两份桌面分身清单移除；失败只记日志，不影响删除。"""
+    async def _remove_start_on_open(self, uid: uuid.UUID) -> None:
+        """删除托管或队列后尽力从分身临时启动清单移除；失败只记日志，不影响删除。"""
         try:
             key = str(uid)
             group = self.setting.DesktopSession
-            changes = {
-                name: [t for t in getattr(group, name) if t != key]
-                for name in ("Targets", "StartOnOpen")
-                if key in getattr(group, name)
-            }
-            if not changes:
+            if key not in group.StartOnOpen:
                 return
+            changes = {"StartOnOpen": [t for t in group.StartOnOpen if t != key]}
             await self.setting.update(
                 GlobalConfig.model_validate({"DesktopSession": changes}),
                 check_visibility=False,
@@ -1071,6 +1110,8 @@ class AppConfig:
 
         script_uid = uuid.UUID(script_id)
         user_uid = uuid.UUID(user_id)
+        if isinstance(self.ScriptConfig, ScriptConfigCollection):
+            self.ScriptConfig.require_script_data(script_uid)
         script_config = self.ScriptConfig[script_uid]
         if user_uid not in script_users(script_config):
             raise ValueError("账号不存在")
@@ -1398,7 +1439,7 @@ class AppConfig:
 
         self.QueueConfig.remove(queue_uid)
         await self.QueueConfig.commit()
-        await self._remove_desktop_session_target(queue_uid)
+        await self._remove_start_on_open(queue_uid)
 
     async def get_time_set(
         self, queue_id: str, time_set_id: Optional[str]
@@ -1521,7 +1562,12 @@ class AppConfig:
         return uid, config
 
     async def update_queue_item(
-        self, queue_id: str, queue_item_id: str, data: Dict[str, Dict[str, Any]]
+        self,
+        queue_id: str,
+        queue_item_id: str,
+        data: Dict[str, Dict[str, Any]],
+        *,
+        expected_script_id: str | None = None,
     ) -> None:
         """更新队列项配置"""
 
@@ -1529,15 +1575,34 @@ class AppConfig:
 
         queue_uid = uuid.UUID(queue_id)
         queue_item_uid = uuid.UUID(queue_item_id)
-        await (
-            self.QueueConfig[queue_uid]
-            .QueueItem[queue_item_uid]
-            .update(
-                type(
-                    self.QueueConfig[queue_uid].QueueItem[queue_item_uid]
-                ).model_validate(data)
+        async with config_manager.transaction():
+            item = self.QueueConfig[queue_uid].QueueItem[queue_item_uid]
+            if (
+                expected_script_id is not None
+                and str(item.Info.ScriptId) != expected_script_id
+            ):
+                raise ValueError("托管已变更，请刷新后重新选择账号")
+            patch = type(item).model_validate(data)
+            info = data.get("Info", {})
+            script_id = (
+                patch.Info.ScriptId if "ScriptId" in info else item.Info.ScriptId
             )
-        )
+            if (
+                str(script_id) != str(item.Info.ScriptId)
+                and item.Info.UserIds is not None
+                and "UserIds" not in info
+            ):
+                raise ValueError("更换托管时请选择新托管的账号范围")
+            if "UserIds" in info and patch.Info.UserIds is not None:
+                script = self.ScriptConfig.get(script_id) if script_id != "-" else None
+                users = patch.Info.UserIds
+                if script is None or any(
+                    uid not in script_users(script) for uid in users
+                ):
+                    raise ValueError("指定账号必须属于当前托管，请刷新后重新选择账号")
+                if len(set(users)) != len(users):
+                    raise ValueError("指定账号不能重复")
+            await item.update(patch)
 
     async def del_queue_item(self, queue_id: str, queue_item_id: str) -> None:
         """删除队列项配置"""
@@ -1756,15 +1821,6 @@ class AppConfig:
         self.ToolsConfig.GameSign_Accounts.set_order([uuid.UUID(_) for _ in order])
         await self.ToolsConfig.GameSign_Accounts.commit()
 
-    def obs_replay_options(self):
-        """读取 OBS 连接与保留策略，服务层不依赖全局配置。"""
-        from app.services import obs_replay as _service_obs_replay
-
-        return _service_obs_replay.ObsReplayOptions(
-            port=self.setting.Replay.Port,
-            password=self.setting.Replay.Password,
-        )
-
     async def get_setting(self) -> Dict[str, Any]:
         """获取全局设置"""
 
@@ -1778,17 +1834,21 @@ class AppConfig:
 
         logger.info("更新全局设置")
 
-        replay = data.get("Replay")
-        if replay is not None:
-            replay = {
-                key: value
-                for key, value in replay.items()
-                if value is not None and key != "PasswordConfigured"
-            }
-            data = {**data, "Replay": replay}
         await self.setting.update(type(self.setting).model_validate(data))
 
         logger.success("全局设置更新成功")
+
+    def _webhook_collection(
+        self, script_id: str | None, user_id: str | None
+    ) -> ConfigCollection[Webhook]:
+        """定位全局或账号的 Webhook 集合，不依赖专项字段大小写。"""
+        if script_id is None and user_id is None:
+            return self.setting.Notify_CustomWebhooks
+        user = script_users(self.ScriptConfig[uuid.UUID(script_id)])[uuid.UUID(user_id)]
+        # 即将移除：尚未迁移的存量专项仍以旧集合名保存通知配置。
+        if "Notify_CustomWebhooks" in type(user).model_fields:
+            return user.Notify_CustomWebhooks
+        return user.custom_webhooks
 
     async def get_webhook(
         self,
@@ -1798,38 +1858,16 @@ class AppConfig:
     ) -> tuple[list, dict]:
         """获取webhook配置"""
 
-        if script_id is None and user_id is None:
-            logger.info(f"获取全局webhook设置: {webhook_id}")
-
-            if webhook_id is None:
-                data = self.setting.Notify_CustomWebhooks.model_dump(
-                    context={"audience": "api"}
-                )
-            else:
-                entry = self.setting.Notify_CustomWebhooks[uuid.UUID(webhook_id)]
-                return (
-                    [{"uid": str(entry.uid), "type": type(entry).__name__}],
-                    {str(entry.uid): entry.model_dump(context={"audience": "api"})},
-                )
-
+        logger.info(f"获取 webhook 设置: {script_id} - {user_id} - {webhook_id}")
+        collection = self._webhook_collection(script_id, user_id)
+        if webhook_id is None:
+            data = collection.model_dump(context={"audience": "api"})
         else:
-            logger.info(f"获取webhook设置: {script_id} - {user_id} - {webhook_id}")
-
-            script_uid = uuid.UUID(script_id)
-            user_uid = uuid.UUID(user_id)
-
-            if webhook_id is None:
-                data = script_users(self.ScriptConfig[script_uid])[
-                    user_uid
-                ].Notify_CustomWebhooks.model_dump(context={"audience": "api"})
-            else:
-                entry = script_users(self.ScriptConfig[script_uid])[
-                    user_uid
-                ].Notify_CustomWebhooks[uuid.UUID(webhook_id)]
-                return (
-                    [{"uid": str(entry.uid), "type": type(entry).__name__}],
-                    {str(entry.uid): entry.model_dump(context={"audience": "api"})},
-                )
+            entry = collection[uuid.UUID(webhook_id)]
+            return (
+                [{"uid": str(entry.uid), "type": type(entry).__name__}],
+                {str(entry.uid): entry.model_dump(context={"audience": "api"})},
+            )
 
         index = data["order"]
         return list(index), data["data"]
@@ -1839,30 +1877,11 @@ class AppConfig:
     ) -> tuple[uuid.UUID, Webhook]:
         """添加webhook配置"""
 
-        if script_id is None and user_id is None:
-            logger.info("添加全局webhook配置")
-
-            uid = self.setting.Notify_CustomWebhooks.add(Webhook)
-            await self.setting.Notify_CustomWebhooks.commit()
-            config = self.setting.Notify_CustomWebhooks[uid]
-            return uid, config
-
-        else:
-            logger.info(f"添加webhook配置: {script_id} - {user_id}")
-
-            script_uid = uuid.UUID(script_id)
-            user_uid = uuid.UUID(user_id)
-
-            uid = script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks.add(Webhook)
-            await script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks.commit()
-            config = script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks[uid]
-            return uid, config
+        logger.info(f"添加 webhook 配置: {script_id} - {user_id}")
+        collection = self._webhook_collection(script_id, user_id)
+        uid = collection.add(Webhook)
+        await collection.commit()
+        return uid, collection[uid]
 
     async def update_webhook(
         self,
@@ -1880,38 +1899,14 @@ class AppConfig:
 
         webhook_uid = uuid.UUID(webhook_id)
 
-        if script_id is None and user_id is None:
-            logger.info(f"更新 webhook 全局配置: {webhook_id}")
-
-            for group, items in data.items():
-                for name, value in items.items():
-                    await self.setting.Notify_CustomWebhooks[webhook_uid].update(
-                        type(
-                            self.setting.Notify_CustomWebhooks[webhook_uid]
-                        ).model_validate({group: {name: value}}),
-                        check_visibility=False,
-                    )
-
-        else:
-            logger.info(f"更新 webhook 配置: {script_id} - {user_id} - {webhook_id}")
-
-            script_uid = uuid.UUID(script_id)
-            user_uid = uuid.UUID(user_id)
-
-            for group, items in data.items():
-                for name, value in items.items():
-                    await (
-                        script_users(self.ScriptConfig[script_uid])[user_uid]
-                        .Notify_CustomWebhooks[webhook_uid]
-                        .update(
-                            type(
-                                script_users(self.ScriptConfig[script_uid])[
-                                    user_uid
-                                ].Notify_CustomWebhooks[webhook_uid]
-                            ).model_validate({group: {name: value}}),
-                            check_visibility=False,
-                        )
-                    )
+        logger.info(f"更新 webhook 配置: {script_id} - {user_id} - {webhook_id}")
+        entry = self._webhook_collection(script_id, user_id)[webhook_uid]
+        for group, items in data.items():
+            for name, value in items.items():
+                await entry.update(
+                    type(entry).model_validate({group: {name: value}}),
+                    check_visibility=False,
+                )
 
     async def del_webhook(
         self, script_id: Optional[str], user_id: Optional[str], webhook_id: str
@@ -1920,24 +1915,10 @@ class AppConfig:
 
         webhook_uid = uuid.UUID(webhook_id)
 
-        if script_id is None and user_id is None:
-            logger.info(f"删除全局 webhook 配置: {webhook_id}")
-
-            self.setting.Notify_CustomWebhooks.remove(webhook_uid)
-            await self.setting.Notify_CustomWebhooks.commit()
-
-        else:
-            logger.info(f"删除 webhook 配置: {script_id} - {user_id} - {webhook_id}")
-
-            script_uid = uuid.UUID(script_id)
-            user_uid = uuid.UUID(user_id)
-
-            script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks.remove(webhook_uid)
-            await script_users(self.ScriptConfig[script_uid])[
-                user_uid
-            ].Notify_CustomWebhooks.commit()
+        logger.info(f"删除 webhook 配置: {script_id} - {user_id} - {webhook_id}")
+        collection = self._webhook_collection(script_id, user_id)
+        collection.remove(webhook_uid)
+        await collection.commit()
 
     @property
     def proxy(self) -> Optional[httpx.Proxy]:

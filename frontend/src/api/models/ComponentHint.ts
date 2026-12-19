@@ -16,6 +16,7 @@ export type ComponentHint = {
     secret?: boolean;
     editable?: boolean;
     state?: TriggerUiState;
+    cancellable?: boolean;
     masked?: boolean;
     format?: (string | null);
     path_kind?: (PathKind | null);
@@ -24,6 +25,7 @@ export type ComponentHint = {
     min?: (number | null);
     max?: (number | null);
     precision?: number;
+    span?: number;
     step?: number;
     options?: (Array<OptionHint> | null);
     multiple?: boolean;

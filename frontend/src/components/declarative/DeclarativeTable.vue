@@ -14,6 +14,7 @@ const props = withDefaults(
     namespace: string
     scope: DeclarativeI18nScope
     title: string
+    variant: 'plain' | 'card'
     collapsible?: boolean
     columnTypes?: Record<string, string>
   }>(),
@@ -59,7 +60,7 @@ const records = computed(() =>
 <template>
   <SectionCard
     v-model:collapsed="collapsed"
-    variant="card"
+    :variant="variant"
     :title="title"
     :collapsible="collapsible"
   >

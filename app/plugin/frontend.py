@@ -69,6 +69,8 @@ class MountedFrontend:
         plan_type: str | None,
         gate: CallGate,
         block_pages: Collection[str] = (),
+        game: bool = False,
+        tool: bool = False,
     ) -> MountedFrontend | None:
         root = package / "ui"
         manifest = root / "manifest.json"
@@ -91,7 +93,9 @@ class MountedFrontend:
                 raise ValueError("不支持的 manifestVersion")
             self._read_assets(root)
             self._read_pages(data.get("pages"))
-            self._read_bindings(data.get("bindings"), name, script_key, plan_type)
+            self._read_bindings(
+                data.get("bindings"), name, script_key, plan_type, game, tool
+            )
         except (OSError, ValueError, RecursionError) as error:
             self.diagnostics.append(f"manifest.json: {error}")
 
@@ -166,16 +170,25 @@ class MountedFrontend:
                 self.pages.setdefault(page, {})[client] = artifact
 
     def _read_bindings(
-        self, bindings: object, name: str, script_key: str | None, plan_type: str | None
+        self,
+        bindings: object,
+        name: str,
+        script_key: str | None,
+        plan_type: str | None,
+        game: bool,
+        tool: bool,
     ) -> None:
         if not isinstance(bindings, list):
             raise ValueError("bindings 必须是数组")
         targets = {
             "settings": [{}],
-            "tools": [{}],
             "extra": [{}],
             "notification": [{"channel": name}],
         }
+        if game:
+            targets["game"] = [{}]
+        if tool:
+            targets["tools"] = [{}]
         if script_key is not None:
             script = {"scriptType": script_key}
             for surface in ("script", "setup", "user"):

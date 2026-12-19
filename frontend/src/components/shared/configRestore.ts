@@ -1,8 +1,10 @@
 export interface ConfigRestoreProps {
   /** 备份详情声明原生查看目标后，恢复完成再打开同一安装的只读会话。 */
   onNativeView?: (owner: 'script' | 'user') => Promise<boolean>
-  /** 弹窗开关（v-model） */
+  /** 弹窗或账号页内嵌分组的展开状态（v-model） */
   open: boolean
+  /** 配置页末尾直接显示恢复管理分组；旧入口默认仍为弹窗。 */
+  embedded?: boolean
   /** 配置写入锁定（任务运行中禁用恢复与查看详细） */
   disabled?: boolean
   scriptId?: string
@@ -47,7 +49,7 @@ export interface ConfigRestoreProps {
     ) => Promise<{
       code?: number
       message?: string
-    }>
+    } | undefined>
     /** 只读读取备份内文本文件（预览「备份文件」点击查看；未提供时点击提示） */
     readFile?: (
       target: string,

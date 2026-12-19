@@ -1,4 +1,74 @@
 {
+  "pluginConflict": {
+    "revokedVersions": "取り下げられたバージョン",
+    "startup": {
+      "unsolvable": "ホストと残すプラグインの要件を同時に満たすバージョンがありません。",
+      "query_incomplete": "リリース情報の確認が完了しませんでした。再試行できます。",
+      "prepare_failed": "候補環境を準備できませんでした。",
+      "swap_failed": "候補環境への切り替えに失敗しました。",
+      "startup_failed": "候補環境でバックエンドを起動できませんでした。不足しているパッケージがあれば下に表示されます。"
+    },
+    "source": "対象コミット",
+    "restoreBackup": "バックアップを復元（{time}）",
+    "reviewPlan": "最終プランを確認",
+    "restoreConfirm": "設定、データ、履歴をこのバックアップで上書きして起動を再確認しますか？",
+    "recovery": {
+      "retained_current": "現在の環境を保持しました。修復後に再試行してください。",
+      "restored_previous": "以前の環境とデータを復元しました。",
+      "retained_new_sdk_restored_data": "新しい SDK を維持し、以前のデータを復元しました。",
+      "repair_required": "自動復元が完了しませんでした。環境の修復が必要です。"
+    },
+    "uninstallPreview": "アンインストール予定",
+    "retryQuery": "事前確認を再試行",
+    "retryFailed": "起動修復の事前確認が完了しませんでした。再試行してください。",
+    "unsolvable": "プラグインの依存関係が競合しています",
+    "query_incomplete": "プラグインの事前確認が完了していません",
+    "uninstall_blocked": "選択したプラグインは削除できません",
+    "failed": "プラグイン環境の変更に失敗しました",
+    "stage": "失敗した段階  {stage}",
+    "problem": "原因",
+    "missingVersion": "条件を満たすバージョンがありません",
+    "installed": "インストール済みのバージョン",
+    "proposed": "対象バージョン",
+    "requirements": "バージョンの条件",
+    "dependents": "依存元",
+    "affected": "影響を受けるデータ",
+    "affectedCounts": "管理設定 {scripts} 件、プラン {plans} 件、ゲーム設定 {games} 件",
+    "chooseUninstalls": "アンインストールするプラグインを選択",
+    "previewAgain": "事前確認をやり直す",
+    "retryOriginalPreview": "前回の選択で事前確認をやり直す",
+    "retryInstall": "インストールを再試行",
+    "previewReady": "パッケージの変更と影響を受けるデータを確認してください",
+    "runtimeUnsupported": "現在の Runtime ではアンインストール対象を変更して事前確認をやり直せません。",
+    "dependencyChanges": "依存パッケージの変更（{count}）",
+    "resolvedPackages": "最終的なパッケージ変更",
+    "exitRepair": "修復を終了",
+    "stages": {
+      "draining_and_preparing": "タスクの終了待ちと候補環境の準備",
+      "handoff_pending": "引き継ぎ待ち",
+      "swapping": "候補環境への切り替え",
+      "rolling_back": "環境とデータの復元",
+      "verify_takeover": "バックエンドの終了確認",
+      "backend_shutdown": "旧バックエンドの停止",
+      "backing_up": "ユーザーデータのバックアップ",
+      "swap": "候補環境への切り替え",
+      "recover": "環境とデータの復元",
+      "settle": "操作ファイルのクリーンアップ",
+      "verifying_boot": "バックエンドの起動確認",
+      "change_drain_backup": "ユーザーデータのバックアップ",
+      "backup_quiescent": "ユーザーデータのバックアップ",
+      "preparing": "事前確認データの読み込み",
+      "candidate_input": "事前確認データの読み込み",
+      "candidate_solve": "依存関係の解決",
+      "candidate_prepare": "候補環境の準備",
+      "candidate_verify": "候補環境の検証"
+    },
+    "recovered": {
+      "hot": "更新に失敗したため元に戻し、このコミットをスキップしました（{reason}）",
+      "plugins": "プラグインの変更に失敗し、以前の環境に戻しました（{reason}）",
+      "install": "前回のインストールはバージョンの確認に失敗したため、元のバージョンを起動しました。"
+    }
+  },
   "common": {
     "languageSaveFailed": "言語設定の保存に失敗しました。元の言語に戻しました。"
   },
@@ -52,6 +122,14 @@
     "updateAvailableHint": "アップデート {version} があります。できるだけ早く更新してください。",
     "confirmExit": "終了の確認",
     "queueStillRunningClose": "キューが実行中です。AUTO-MAS を終了しますか？",
+    "upgradeConfirmation": "アップデートを確認",
+    "upgradeChecking": "アップデートを確認中",
+    "upgradeCancelling": "アップデートをキャンセル中",
+    "upgradePreflightFailed": "アップデートの事前確認に失敗しました",
+    "upgradeBackgroundWork": "バックグラウンド処理が残っています。確認後は新規タスクを停止し、準備と処理の完了後に {version} を自動でインストールします。",
+    "upgradeTasks": "プレビュー時の実行中タスク：{count} 件。確認後は新規タスクを停止し、準備とタスク終了後に {version} を自動でインストールします。",
+    "upgradeStop": "タスクを停止して更新",
+    "upgradeWait": "タスク終了後に更新",
     "downloadReady": "ダウンロード完了。クリックしてインストール",
     "downloadSwitching": "CNB に切り替えています",
     "downloadCancelling": "ダウンロードをキャンセルしています",
@@ -78,7 +156,7 @@
       "doctorEmpty": "確認できた項目がありません",
       "doctorFailed": "実行環境の確認に失敗しました: {error}",
       "doctorRunning": "実行環境を確認しています...",
-      "exportLogsHint": "解決しない場合は、debug フォルダーを ZIP にまとめて QQ グループで共有し、調査を依頼できます。",
+      "exportLogsHint": "解決しない場合は、下のボタンで機密情報を伏せたログを書き出してから QQ グループで共有してください。",
       "internalErrorNotice": "これはプログラム内部の問題で、再試行しても解決しません。ログを添えて報告してください",
       "joinGroup": "QQ グループで相談",
       "openLogFailed": "ログを開けませんでした: {error}",
@@ -158,7 +236,10 @@
   "locale": {
     "en-US": "English",
     "ja-JP": "日本語",
-    "zh-CN": "简体中文"
+    "zh-CN": "简体中文",
+    "zh-TW": "繁體中文",
+    "de-DE": "Deutsch",
+    "sv-SE": "Svenska"
   },
   "logs": {
     "autoUpdate": "自動更新",
@@ -228,6 +309,7 @@
   },
   "apiErrors": {
     "settingsLoadFailed": "設定の取得に失敗しました",
-    "pluginPanelFallback": "プラグインのパネルを開けないため、標準エディターを表示しています。"
+    "pluginPanelUnavailable": "プラグインの画面を表示できません。",
+    "pluginPanelFallback": "プラグインの画面を表示できないため、標準画面に切り替えました。"
   }
 }

@@ -3,10 +3,12 @@ import { useQueryClient } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import { Service, type GameCreateIn, type GameUpdateIn, type GameDeviceUpdateIn } from '@/api'
 import type { GameRow } from '@/types/games'
+import { featureAnalyticsSchemas } from '../../electron/services/analyticsFeaturePolicy'
 import type { AnalyticsEventProps } from '@/types/analytics'
 import { observeFeature, apiOutcome } from '@/utils/featureAnalytics'
 import { queryRequest } from '@/utils/queryRequest'
 import { useConfigQuery } from '@/services/configUiSync'
+import { displayGameRow, runGameOperation } from '@/services/gameOperations'
 
 export const GAMES_QUERY_KEY = ['games'] as const
 export function useGameBindingQuery(
@@ -43,16 +45,7 @@ export function checkedGameResponse<T extends { code?: number; message?: string 
   return response
 }
 export function gameAdapter(value: string): AnalyticsEventProps['game_target_changed']['adapter'] {
-  switch (value) {
-    case 'mumu':
-    case 'ldplayer':
-    case 'avd':
-    case 'general_emulator':
-    case 'win_process':
-      return value
-    default:
-      return 'unknown'
-  }
+  return featureAnalyticsSchemas.game_target_changed.adapter.find(key => key === value) ?? 'unknown'
 }
 
 export function useGamesApi() {
@@ -70,8 +63,7 @@ export function useGamesApi() {
   })
   const types = computed(() =>
     (typesQuery.data.value?.data ?? []).map(type => {
-      const plugin = type.type === 'avd' ? 'mod_avd' : type.type
-      const key = `plugins.${plugin}_adapter.display_name`
+      const key = `plugins.${type.pluginName}.display_name`
       return { ...type, name: te(key) ? t(key) : type.name }
     })
   )
@@ -79,19 +71,19 @@ export function useGamesApi() {
     (query.data.value?.order ?? []).flatMap(item => {
       const document = query.data.value?.data?.[item.uid]
       const type = types.value.find(type => type.configType === item.type)
-      return document && type ? [{ uid: item.uid, document, type }] : []
+      return document && type ? [displayGameRow({ uid: item.uid, document, type })] : []
     })
   )
   const refresh = () => client.invalidateQueries({ queryKey: GAMES_QUERY_KEY })
   async function change<T extends { code?: number; message?: string }>(
-    type: string,
+    target: GameRow | string,
     action: AnalyticsEventProps['game_target_changed']['action'],
     run: () => Promise<T>
   ): Promise<T> {
     const response = await observeFeature(
       'game_target_changed',
-      { adapter: gameAdapter(type), action },
-      run,
+      { adapter: gameAdapter(typeof target === 'string' ? target : target.type.type), action },
+      () => runGameOperation(typeof target === 'string' ? undefined : target.uid, run),
       result => {
         const outcome = apiOutcome(result)
         if (
@@ -131,17 +123,13 @@ export function useGamesApi() {
     create: (body: GameCreateIn) =>
       change(body.type, 'create', () => Service.createGameApiGamesCreatePost(body)),
     update: (row: GameRow, data: GameUpdateIn['data']) =>
-      change(row.type.type, 'update', () =>
-        Service.updateGameApiGamesUpdatePost({ gameId: row.uid, data })
-      ),
+      change(row, 'update', () => Service.updateGameApiGamesUpdatePost({ gameId: row.uid, data })),
     updateDevice: (row: GameRow, deviceId: string, data: GameDeviceUpdateIn['data']) =>
-      change(row.type.type, 'update', () =>
+      change(row, 'update', () =>
         Service.updateGameDeviceApiGamesDeviceUpdatePost({ gameId: row.uid, deviceId, data })
       ),
     remove: (row: GameRow) =>
-      change(row.type.type, 'delete', () =>
-        Service.deleteGameApiGamesDeletePost({ gameId: row.uid })
-      ),
+      change(row, 'delete', () => Service.deleteGameApiGamesDeletePost({ gameId: row.uid })),
     search: () => change('unknown', 'search', () => Service.searchGamesApiGamesSearchPost()),
     importFound: (uid: string) =>
       change('unknown', 'import', () => Service.importGameApiGamesImportPost({ gameId: uid })),

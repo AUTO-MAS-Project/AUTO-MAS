@@ -314,6 +314,49 @@ def test_first_revision_already_in_pr_keeps_allocation_receipt(
     assert git(root, "diff", "--cached", "--name-only") == "local-only"
 
 
+def test_sdk_tags_follow_receipts_and_published_releases(sdk, tmp_path, monkeypatch):
+    tags = importlib.import_module("sdk_tags")
+    root = tmp_path / "source"
+    init_repo(root)
+    write_sdk(root, sdk, "5.10.0b2", static=False)
+    release = commit(root, "Release v5.10.0-beta.2")
+    git(root, "-c", "tag.gpgSign=false", "tag", "v5.10.0-beta.2")
+    write_sdk(root, sdk, "5.10.0b3.dev1")
+    commit(root, "PR 声明开发版本")
+    monkeypatch.setenv(
+        "GIT_COMMITTER_EMAIL", "auto-mas-sdk-bot[bot]@users.noreply.github.com"
+    )
+    git(
+        root,
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "ci(sdk): assign 5.10.0b3.dev1\n\nSDK-Version-Checkpoint: 5.10.0b3.dev1",
+    )
+    receipt = git(root, "rev-parse", "HEAD")
+    remote = tmp_path / "origin.git"
+    git(tmp_path, "init", "--bare", "-q", str(remote))
+    git(root, "remote", "add", "origin", str(remote))
+    targets = tags.sdk_targets(root, "dev", ["v5.10.0-beta.2", "v5.9.0"])
+    expected = {
+        "refs/tags/sdk/v5.10.0b2": release,
+        "refs/tags/sdk/v5.10.0b3.dev1": receipt,
+    }
+    assert targets == expected
+    tags.sync_tags(root, targets, push=False)
+    assert not git(remote, "tag", "--list")
+    tags.sync_tags(root, targets, push=True)
+    tags.sync_tags(root, targets, push=True)
+    for ref, sha in expected.items():
+        assert git(remote, "rev-parse", ref) == sha
+    with pytest.raises(ValueError, match="已指向"):
+        tags.sync_tags(root, {"refs/tags/sdk/v5.10.0b2": receipt}, push=True)
+    assert git(remote, "rev-parse", "refs/tags/sdk/v5.10.0b2") == release
+    git(root, "-c", "tag.gpgSign=false", "tag", "v5.10.0-beta.3")
+    with pytest.raises(ValueError, match="声明与 SDK"):
+        tags.sdk_targets(root, "dev", ["v5.10.0-beta.3"])
+
+
 def test_release_stops_unwritten_sdk_allocations(sdk, tmp_path, monkeypatch):
     root = tmp_path / "source"
     init_repo(root)

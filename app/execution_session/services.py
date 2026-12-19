@@ -1,0 +1,144 @@
+"""进程级服务装配。子执行器在导入宿主服务及插件前一次性提供代理。"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal, cast
+
+if TYPE_CHECKING:
+    from app.plugin.services import ServiceRegistry
+
+
+class _WorkerServiceView:
+    """子执行器只读服务视图：仅开放查询接口，拒绝注册、注销与密封。"""
+
+    def __init__(self, registry: ServiceRegistry | None = None) -> None:
+        self._registry = registry
+
+    def _require_registry(self) -> ServiceRegistry:
+        if self._registry is None:
+            from .errors import SessionUnsupported
+
+            raise SessionUnsupported("执行器插件服务尚未装配")
+        return self._registry
+
+    @property
+    def accepting(self) -> bool:
+        return self._registry is not None and self._registry.accepting
+
+    def get(self, name: str, default: Any = None) -> Any:
+        if self._registry is None:
+            return default
+        return self._registry.get(name, default)
+
+    def require(self, name: str) -> Any:
+        return self._require_registry().require(name)
+
+    def list_services(self) -> dict[str, str]:
+        if self._registry is None:
+            return {}
+        return self._registry.list_services()
+
+    def __getattr__(self, name: str) -> Any:
+        from .errors import SessionUnsupported
+
+        raise SessionUnsupported(f"执行器不支持插件服务管理操作 Plugin.services.{name}")
+
+
+class WorkerPlugin:
+    """子执行器最小只读 Plugin 代理；宿主的安装、启停、重载与卸载操作一律拒绝。"""
+
+    def __init__(self, registry: ServiceRegistry | None = None) -> None:
+        self.services = _WorkerServiceView(registry)
+        self._script_decls: dict[type, Any] = {}
+
+    def bind_registry(self, registry: ServiceRegistry) -> None:
+        self.services._registry = registry
+
+    def register_script_decl(self, decl: Any) -> None:
+        self._script_decls[decl.script_type] = decl
+
+    def script_decl(self, config: object) -> Any:
+        return self._script_decls.get(type(config))
+
+    def __getattr__(self, name: str) -> Any:
+        from .errors import SessionUnsupported
+
+        raise SessionUnsupported(f"执行器不支持插件宿主操作 Plugin.{name}")
+
+
+@dataclass(frozen=True)
+class WorkerServices:
+    config: object
+    publisher: object
+    history: object
+    notify: object
+    game_manager: object
+    game_maintenance: object
+    downloads: object
+    plugin: object = None
+
+
+_worker: WorkerServices | None = None
+
+
+def install_worker_services(services: WorkerServices) -> None:
+    global _worker
+    if _worker is not None:
+        raise RuntimeError("子执行器已完成服务装配")
+    _worker = services
+
+
+def service[T](
+    name: Literal[
+        "config",
+        "publisher",
+        "history",
+        "notify",
+        "game_manager",
+        "game_maintenance",
+        "downloads",
+        "plugin",
+    ],
+    local: Callable[[], T],
+) -> T:
+    """主进程按原时机创建本地服务，子执行器使用同一份预装配服务。"""
+    if _worker is None or (name == "game_manager" and _worker.game_manager is None):
+        return local()
+    value = getattr(_worker, name)
+    if name == "plugin" and value is None:
+        from .errors import SessionUnsupported
+
+        raise SessionUnsupported("执行器不能访问宿主服务 Plugin")
+    return cast(T, value)
+
+
+def require_service(name: str) -> None:
+    if _worker is None:
+        return
+    allowed = {
+        "Config",
+        "Publisher",
+        "History",
+        "Notify",
+        "GameManager",
+        "GameMaintenance",
+        "Downloads",
+        "BackgroundTaskManager",
+    }
+    if _worker.plugin is not None:
+        allowed.add("Plugin")
+    if name not in allowed:
+        from .errors import SessionUnsupported
+
+        raise SessionUnsupported(f"执行器不能访问宿主服务 {name}")
+
+
+def is_worker() -> bool:
+    return _worker is not None
+
+
+# 绑定 L4 的运行节点，子任务继承此上下文。主进程仍对每次写入复核租约。
+history_user_uid: ContextVar[str | None] = ContextVar("history_user_uid", default=None)

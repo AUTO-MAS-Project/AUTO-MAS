@@ -63,11 +63,11 @@ from app.models.config import (
     PlanEntry,
     PluginConfig,
     ScriptEntry,
+    ToolEntry,
     UserConfigMode,
     UserEntry,
 )
 from app.models.config.game_binding import AccountGameBinding, GameBinding
-from app.models.config.script import DesktopSessionRunFields
 from app.models.config.tag import TagItem
 from app.models.schema import (
     DownloadRequest,
@@ -97,10 +97,12 @@ from app.plugin.base import (
     ManagedEmulatorControl,
     ScriptAdapterPlugin,
     ScriptTypeDecl,
+    ToolDecl,
+    ToolPlugin,
 )
 from app.plugin.base.client import ClientControl
-from app.plugin.base.extension import AdapterRuntime
-from app.plugin.base.script import DesktopSessionCheckReason, FirstAccountMode
+from app.plugin.base.extension import ExtensionRuntime
+from app.plugin.base.script import ExecutionSessionCheckReason, FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginError, PluginPrecheckError
 from app.plugin.http import plugin_route
 from app.plugin.services import ServiceResolver
@@ -146,6 +148,7 @@ if TYPE_CHECKING:
 
 # 发现入口：核心插件类（非 Manager）
 PLUGIN = CorePlugin
+AdapterRuntime = ExtensionRuntime  # 兼容已发布插件的旧导入名。
 
 _LAZY = {
     "Config": ("app.core.config", "Config"),
@@ -153,7 +156,7 @@ _LAZY = {
     "Publisher": ("app.core.ws", "Publisher"),
     "protocol": ("app.core.ws", "protocol"),
     "WSTaskNoticeData": ("app.models.schema", "WSTaskNoticeData"),
-    "History": ("app.core.history", "History"),
+    "History": ("app.core", "History"),
 }
 
 
@@ -175,8 +178,7 @@ if not TYPE_CHECKING:
 __all__ = [
     "CollectionAddArguments",
     "CollectionChangeEvent",
-    "DesktopSessionCheckReason",
-    "DesktopSessionRunFields",
+    "ExecutionSessionCheckReason",
     "BackgroundTaskGroup",
     "BackgroundTaskHandle",
     "DownloadRequest",
@@ -186,6 +188,7 @@ __all__ = [
     "ModeWorker",
     "ScriptConfigWorker",
     "ScriptViewWorker",
+    "ExtensionRuntime",
     "AdapterRuntime",
     "ServiceResolver",
     "TRIGGER_TICKET",
@@ -253,6 +256,9 @@ __all__ = [
     "PluginWsRelay",
     "ScriptEntry",
     "TagItem",
+    "ToolDecl",
+    "ToolEntry",
+    "ToolPlugin",
     "TaskMode",
     "TaskScriptItem",
     "TaskUserItem",

@@ -3,10 +3,11 @@ import { computed, nextTick, onMounted, onScopeDispose, shallowRef, watch } from
 import { useI18n } from 'vue-i18n'
 import { ExclamationCircleOutlined, WarningOutlined } from '@ant-design/icons-vue'
 import AppModal, { type AppModalSize } from '@/components/ui/AppModal.vue'
-import type {
-  DesktopSessionPrompt,
-  DesktopSessionPromptAction,
-  DesktopSessionPromptTarget,
+import {
+  desktopSessionDetachLabel,
+  type DesktopSessionPrompt,
+  type DesktopSessionPromptAction,
+  type DesktopSessionPromptTarget,
 } from '../../../electron/services/desktopSessionProtocol'
 
 const { t } = useI18n()
@@ -25,6 +26,8 @@ const copy = {
   dispatch: ['mainFallbackTitle', 'mainFallbackConfirm'],
   takeover: ['takeoverTitle', 'takeoverConfirm'],
   close: ['closeTitle', 'closeQuestion'],
+  'close-running': ['closeTitle', 'closeRunningQuestion'],
+  'close-idle': ['closeTitle', 'closeQuestion'],
   'close-adopted': ['closeTitle', 'closeAdoptedQuestion'],
   quit: ['quitWithDesktopTitle', 'quitWithDesktopQuestion'],
   'close-failed': ['closeFailedTitle', 'closeFailed'],
@@ -34,6 +37,8 @@ const look = {
   dispatch: { size: 'md', icon: WarningOutlined },
   takeover: { size: 'sm', icon: WarningOutlined },
   close: { size: 'sm', icon: ExclamationCircleOutlined },
+  'close-running': { size: 'md', icon: ExclamationCircleOutlined },
+  'close-idle': { size: 'md', icon: ExclamationCircleOutlined },
   'close-adopted': { size: 'md', icon: ExclamationCircleOutlined },
   quit: { size: 'sm', icon: ExclamationCircleOutlined },
   'close-failed': { size: 'sm', icon: ExclamationCircleOutlined },
@@ -41,13 +46,19 @@ const look = {
 const size = computed<AppModalSize>(() => (prompt.value ? look[prompt.value.kind].size : 'sm'))
 const icon = computed(() => (prompt.value ? look[prompt.value.kind].icon : undefined))
 const title = computed(() => (prompt.value ? text(copy[prompt.value.kind][0]) : ''))
-const description = computed(() => (prompt.value ? text(copy[prompt.value.kind][1]) : ''))
+const description = computed(() =>
+  prompt.value
+    ? text(
+        prompt.value.kind === 'quit' && prompt.value.risk.controlMode !== 'mas'
+          ? 'quitAdoptedQuestion'
+          : copy[prompt.value.kind][1]
+      )
+    : ''
+)
 const notice = computed(() => prompt.value?.kind === 'close-failed')
 const closePrompt = computed(() => {
   const current = prompt.value
-  return current?.kind === 'close' || current?.kind === 'close-adopted' || current?.kind === 'quit'
-    ? current
-    : undefined
+  return current && 'risk' in current ? current : undefined
 })
 
 // 注销类与 useConfirm 的 danger 一致，默认聚焦取消；先于弹窗自身的聚焦落到按钮上，弹窗就不再抢焦点。
@@ -125,6 +136,9 @@ onScopeDispose(() => {
         </a-flex>
         <a-flex v-if="closePrompt.risk.unmanagedPrograms === true" vertical>
           <a-typography-text strong>{{ text('closeUnmanagedPrograms') }}</a-typography-text>
+          <a-typography-text>{{
+            closePrompt.risk.unmanagedProcesses?.join(', ')
+          }}</a-typography-text>
           <a-typography-text type="secondary">{{
             text('closeUnmanagedProgramsHint')
           }}</a-typography-text>
@@ -163,8 +177,29 @@ onScopeDispose(() => {
         <a-button v-if="prompt.kind === 'close-adopted'" @click="respond('disconnect')">
           {{ text('disconnectOnly') }}
         </a-button>
-        <a-button v-if="closePrompt" type="primary" danger @click="respond('logoff')">
-          {{ text(closePrompt.kind === 'quit' ? 'quitWithDesktopContinue' : 'closeLogoff') }}
+        <a-button v-if="prompt.kind === 'close-idle'" @click="respond('detach')">
+          {{ text(desktopSessionDetachLabel(prompt.risk)) }}
+        </a-button>
+        <a-button
+          v-if="closePrompt"
+          :type="closePrompt.kind === 'close-running' ? 'default' : 'primary'"
+          danger
+          @click="respond('logoff')"
+        >
+          {{
+            text(
+              closePrompt.kind === 'quit'
+                ? closePrompt.risk.controlMode !== 'mas'
+                  ? 'quitAdoptedContinue'
+                  : 'quitWithDesktopContinue'
+                : closePrompt.kind === 'close-running'
+                  ? 'stopTasksLogoff'
+                  : 'closeLogoff'
+            )
+          }}
+        </a-button>
+        <a-button v-if="prompt.kind === 'close-running'" type="primary" @click="respond('detach')">
+          {{ text(desktopSessionDetachLabel(prompt.risk)) }}
         </a-button>
         <a-button v-if="notice" type="primary" @click="respond('acknowledge')">
           {{ text('acknowledge') }}

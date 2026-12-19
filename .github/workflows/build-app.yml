@@ -24,6 +24,10 @@ name: 构建并发布应用程序
 on:
   workflow_dispatch:
     inputs:
+      include_verified_preset:
+        description: 用随包 Runtime 求解并验收目标 SDK 的预置插件锁（需支持 candidate）
+        type: boolean
+        default: false
       datacenter_upload_mode:
         description: 自建源上传方式
         type: choice
@@ -227,8 +231,26 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: 'frontend\dist\win-unpacked'
 
+      - name: 准备发行预置锁工具
+        if: inputs.include_verified_preset
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.13.13"
+          python-version: "3.12"
+
+      - name: 用随包 Runtime 验证预置 wheel 并写入发行锁
+        if: inputs.include_verified_preset
+        env:
+          VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
+        run: |
+          uv sync --locked --no-dev
+          if ($LASTEXITCODE -ne 0) { throw "准备发行查询环境失败" }
+          uv run --no-sync --with pyinstaller==6.16.0 python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $env:VERSION_TAG
+          if ($LASTEXITCODE -ne 0) { throw "预置锁核验失败，停止打包" }
+        shell: pwsh
+
       - name: 构建安装包
-        uses: ./.github/actions/build-windows-installer
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@822de462a17d35a4bb5385a609f129c91ccb02c6
         with:
           version-tag: ${{ steps.generate_version_info.outputs.version_tag }}
           source-dir: frontend/dist/win-unpacked
@@ -272,11 +294,26 @@ jobs:
         run: Compress-Archive -Path .\Setup\AUTO-MAS-Setup.exe -DestinationPath AUTO-MAS-Setup-${{ steps.generate_version_info.outputs.version_tag }}-x64.zip -Force
         shell: pwsh
 
+      - name: 将已核验的发行预置绑定到最终安装包
+        if: inputs.include_verified_preset
+        shell: pwsh
+        env:
+          VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
+        run: |
+          $zip = "AUTO-MAS-Setup-$env:VERSION_TAG-x64.zip"
+          $release = Get-Content frontend/dist/win-unpacked/resources/preset/release.json -Raw | ConvertFrom-Json
+          if ($release.appVersion -cne $env:VERSION_TAG) { throw '预置与发行标签不匹配' }
+          $release | Select-Object schemaVersion,appVersion,platform,sdkVersion,pythonVersion,sourceCommit,
+            @{ n='archive'; e={ $zip } }, @{ n='archiveSha256'; e={ (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() } } |
+            ConvertTo-Json -Compress | Set-Content "$zip.json" -Encoding utf8
+
       - name: 上传构建产物
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: build-artifacts
-          path: AUTO-MAS-*-x64.zip
+          path: |
+            AUTO-MAS-*-x64.zip
+            AUTO-MAS-Setup-*-x64.zip.json
           retention-days: 30
 
   release:
@@ -363,6 +400,13 @@ jobs:
             [已有 Mirror酱 CDK ？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=AUTO_MAS&source=auto-mas-release)
           files: artifacts/*
           prerelease: ${{ needs.build.outputs.is_prerelease }}
+
+      - name: 通知 dev 上的 SDK 机器人补齐发行标签
+        # 已发布的软件包不因通知失败重发。后续 dev 构建或手动同步可补齐。
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run ci-package.yml --ref dev -F sync_sdk_tags=true
 
       - name: 更新公告被熔断时开 issue 告知
         # 同一版重跑不重复开 issue：按标题找到已开的就追加评论。

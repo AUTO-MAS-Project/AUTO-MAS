@@ -1,7 +1,17 @@
 import type { ComponentHint, GameBindingOption, GameGetOut, GameTypeItem } from '@/api'
 
-export type GameDocument = NonNullable<GameGetOut['data']>[string]
+export type GameDocument = NonNullable<GameGetOut['data']>[string] & {
+  creation?: Record<string, unknown>
+}
 export type GameDevice = NonNullable<NonNullable<GameDocument['devices']>['data']>[string]
+export interface GameOperation {
+  gameId: string
+  configUid: string
+  group: string
+  field: string
+  cancelling: boolean
+  cancellable: boolean
+}
 export interface GameRow {
   uid: string
   document: GameDocument
@@ -15,6 +25,12 @@ export type GameBindingValue = {
   game_id: string
   device_id: string
   unavailable_reason?: string | null
+}
+
+/** 游戏及设备的扩展字段由运行时插件提供，只读取编辑器能处理的值。 */
+export function gameInfoText(info: Record<string, unknown> | null | undefined, key: string) {
+  const value = info?.[key]
+  return typeof value === 'string' ? value : ''
 }
 
 /** 按宿主快照中的顺序读取可用设备。 */
@@ -98,5 +114,16 @@ export function gameActionHint(
   field: string
 ): ComponentHint | undefined {
   const node = uid === row.uid ? row.document : row.document.devices?.data?.[uid]
-  return node?.ui?.hints?.action?.find(hint => hint.field === field)
+  const hints = node?.ui?.hints
+  const action = hints?.action?.find(hint => hint.field === field)
+  if (!action || field !== 'install_app') return action
+
+  // 模拟器安装 APK 要先写入设备的 installation.path，初始值可以为空。
+  if (row.type.kind !== 'emulator' || !node?.action || !(field in node.action)) return undefined
+  if (!('installation' in node)) return undefined
+  const { installation } = node
+  const path = hints?.installation?.find(hint => hint.field === 'path')
+  if (!path || !installation || typeof installation !== 'object' || !('path' in installation))
+    return undefined
+  return path.editable === true ? action : { ...action, editable: false }
 }

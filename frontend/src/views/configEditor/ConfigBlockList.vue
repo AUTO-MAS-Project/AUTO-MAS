@@ -5,24 +5,23 @@ import { useI18n } from 'vue-i18n'
 import { DeclarativeForm } from '@/components/declarative'
 import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
 import PluginUiMount from '@/host/PluginUiMount.vue'
-import NativeConfigButtons from './NativeConfigButtons.vue'
+
 import ScriptHooksFields from '@/components/blocks/internal/ScriptHooksFields.vue'
 import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import { compatibleWheel } from '@/utils/pluginScriptTypes'
 import type { useDeclarativeConfigEditor } from './useDeclarativeConfigEditor'
 
 const SCRIPT_HOOK_FIELDS = new Set([
-  'IfScriptBeforeTask',
-  'ScriptBeforeTask',
-  'IfScriptAfterTask',
-  'ScriptAfterTask',
+  'if_script_before_task',
+  'script_before_task',
+  'if_script_after_task',
+  'script_after_task',
 ])
-const USER_INFO_FIELD_ORDER = ['Name', 'Status', 'RemainedDay', 'Id', 'Password', 'Notes']
+const USER_INFO_FIELD_ORDER = ['name', 'enabled', 'remained_day', 'id', 'password', 'notes']
 
 const props = defineProps<{
   editor: ReturnType<typeof useDeclarativeConfigEditor>
   mode: 'script' | 'user' | 'plan'
-  scriptType: string
   scriptId: string
   userId: string
   locked: boolean
@@ -34,21 +33,16 @@ const {
   activeFields,
   blockOptions,
   busy,
-  canSave,
   canSubmit,
-  commitField,
   configUid,
   creatingUser,
   draft,
   groups,
   hasWebhooks,
   loading,
-  nativeActions,
   refreshWheel,
-  reload,
   runAction,
   runningKey,
-  save,
   saving,
   tables,
   ui,
@@ -58,7 +52,7 @@ const {
 } = props.editor
 
 function normalizeUserInfoGroup(group: (typeof groups.value)[number]) {
-  if (props.mode !== 'user' || group.name !== 'Info') return group
+  if (props.mode !== 'user' || group.name !== 'info') return group
   const hints = group.hints
     .filter(hint => !hint.field || !SCRIPT_HOOK_FIELDS.has(hint.field))
     .slice()
@@ -75,7 +69,7 @@ function normalizeUserInfoGroup(group: (typeof groups.value)[number]) {
 
 const hasUserScriptHooks = computed(() => {
   if (props.mode !== 'user') return false
-  const infoGroup = groups.value.find(group => group.name === 'Info')
+  const infoGroup = groups.value.find(group => group.name === 'info')
   return Boolean(infoGroup?.hints.some(hint => hint.field && SCRIPT_HOOK_FIELDS.has(hint.field)))
 })
 
@@ -97,7 +91,6 @@ type RenderedBlock =
       fallbackGroups: typeof groups.value
     }
   | { kind: 'user_script_hooks' }
-  | { kind: 'native_actions' }
 
 const blocks = computed<RenderedBlock[]>(() => {
   const list: RenderedBlock[] = []
@@ -112,10 +105,7 @@ const blocks = computed<RenderedBlock[]>(() => {
         fallbackGroups: groupsFor(block.fallbackGroups, true),
       })
     } else if (block.kind === 'declarative') {
-      if (block.groups.includes('action') && nativeActions.value.length) {
-        list.push({ kind: 'native_actions' })
-      }
-      if (hasUserScriptHooks.value && !hooksInserted && block.groups.includes('Notify')) {
+      if (hasUserScriptHooks.value && !hooksInserted && block.groups.includes('notify')) {
         list.push({ kind: 'user_script_hooks' })
         hooksInserted = true
       }
@@ -160,13 +150,12 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
       v-if="notice"
       type="info"
       show-icon
-      :message="
-        t('bootstrap.apiErrors.pluginPanelFallback', '插件界面不可用，已切换到内置编辑器。')
-      "
+      :message="t('bootstrap.apiErrors.pluginPanelFallback', '插件界面不可用，已切换到预设界面。')"
     />
     <DeclarativeForm
       v-if="formGroups.length"
       block-mode
+      :user-info-preset="mode === 'user'"
       :groups="formGroups"
       :options="blockOptions"
       :tables="tables"
@@ -180,11 +169,19 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
       :active-fields="activeFields"
       :running-key="runningKey"
       @update:value="draft.update"
-      @commit="commitField"
+      @commit="editor.commitAccountField"
       @action="runAction"
-    />
+    >
+      <template v-if="mode !== 'plan'" #group-game>
+        <GameBindingFields
+          variant="section"
+          :script-id="scriptId"
+          :namespace="context?.i18nNamespace ?? undefined"
+        />
+      </template>
+    </DeclarativeForm>
   </DefineForm>
-  <a-flex class="config-block-list" vertical :gap="24">
+  <a-flex class="config-block-list" vertical :gap="32">
     <template
       v-for="(block, index) in blocks"
       :key="block.kind === 'plugin' ? block.pageId : `${block.kind}-${index}`"
@@ -194,6 +191,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
           v-if="block.name === 'game_binding' && scriptId"
           variant="section"
           :script-id="scriptId"
+          :namespace="context?.i18nNamespace ?? undefined"
         />
         <WebhookManager
           v-else-if="block.name === 'webhooks' && mode === 'user' && hasWebhooks"
@@ -203,19 +201,14 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
           :user-id="userId"
         />
       </template>
-      <NativeConfigButtons
-        v-else-if="block.kind === 'native_actions'"
-        :editor="editor"
-        :script-type="scriptType"
-        :locked="locked"
-      />
       <ScriptHooksFields
         v-else-if="block.kind === 'user_script_hooks'"
-        :values="draft.values.Info ?? {}"
+        :values="draft.values.info ?? {}"
+        :namespace="context?.i18nNamespace ?? undefined"
+        :hints="groups.find(group => group.name === 'info')?.hints"
         :errors="draft.errors.value"
         :disabled="locked || busy || loading"
         @update:value="draft.update"
-        @commit="commitField"
       />
       <BlockForm v-else-if="block.kind === 'declarative'" :form-groups="block.visibleGroups" />
       <template v-else-if="block.kind === 'plugin'">
@@ -233,36 +226,21 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
         <BlockForm v-else :form-groups="block.fallbackGroups" :notice="true" />
       </template>
     </template>
-    <a-flex
-      v-if="!context?.autoSave || setupMode || draft.dirtyCount.value"
-      justify="end"
-      align="center"
-      gap="small"
-    >
-      <span v-if="draft.dirtyCount.value" class="unsaved-count">{{
-        t('core.plugins.unsavedCount', { count: draft.dirtyCount.value })
-      }}</span>
-      <a-button :loading="loading" :disabled="locked || busy || loading" @click="reload">
-        {{ t('core.plugins.reload') }}
-      </a-button>
+    <a-flex v-if="setupMode" justify="end" align="center" gap="small">
       <a-button
         type="primary"
         :loading="saving || creatingUser"
-        :disabled="locked || (setupMode ? !canSubmit : !canSave)"
-        @click="setupMode ? emit('finish') : save()"
+        :disabled="locked || !canSubmit"
+        @click="emit('finish')"
       >
-        {{ setupMode ? t('core.taskboard.complete') : t('core.plugins.save') }}
+        {{ t('core.taskboard.complete') }}
       </a-button>
     </a-flex>
   </a-flex>
 </template>
 
 <style scoped>
-.config-block-list > :deep(:is(.game-binding-card, .webhook-manager)) {
+.config-block-list > :deep(:is(.game-binding-card, .webhook-manager, .config-script-hooks)) {
   margin-block: 0;
-}
-
-.unsaved-count {
-  margin-inline-end: auto;
 }
 </style>

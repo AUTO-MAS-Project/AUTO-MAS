@@ -31,7 +31,6 @@ class TaskProcessScope:
         self._base_flags = process_platform.platform_process.creation_flags
         self._breakaway_flags = process_platform.platform_process.breakaway_flags
         self.checks: list[StopCheck] = []
-        self._desktop_stoppers: list[Callable[[], Awaitable[None]]] = []
         self.requested = False
         self.closed = False
         self.cleanup_failed = False
@@ -54,26 +53,6 @@ class TaskProcessScope:
         if timeout <= 0:
             raise ValueError("停止检查超时必须大于 0")
         self.checks.append(StopCheck(name, run, timeout))
-
-    def retain_desktop_process(self, stop: Callable[[], Awaitable[None]]) -> None:
-        self._desktop_stoppers.append(stop)
-        self.add_check("desktop process", stop, timeout=12)
-
-    async def close_desktop_processes(self) -> None:
-        from app.utils import get_logger
-
-        stoppers, self._desktop_stoppers = self._desktop_stoppers, []
-        outcomes = await asyncio.gather(
-            *(stop() for stop in stoppers), return_exceptions=True
-        )
-        failures = [
-            outcome for outcome in outcomes if isinstance(outcome, BaseException)
-        ]
-        if failures:
-            logger = get_logger("进程管理")
-            for error in failures[1:]:
-                logger.opt(exception=error).error("关闭桌面进程时另有进程失败")
-            raise failures[0]
 
     def retain_worker(self, task: asyncio.Task) -> None:
         """保留反映底层真实完成的句柄，不让统一取消制造假完成。"""
@@ -281,7 +260,7 @@ class TaskProcessScope:
             known is not None
             and known.pid == pid
             and known.create_time() == process.create_time()
-            for _, known in self._processes.values()
+            for _, known in tuple(self._processes.values())
         )
         self._processes[id(handle)] = (handle, process)
         if writer:
@@ -307,6 +286,21 @@ class TaskProcessScope:
                 f"任务进程归属登记失败（pid {pid}），保留资源占用: {error}"
             )
             raise
+
+    def release_exited(
+        self, handle: subprocess.Popen | asyncio.subprocess.Process
+    ) -> None:
+        """仅在 Job 已接管后代且根进程确认退出后释放句柄。"""
+        if handle.returncode is None or id(handle) in self._external_processes:
+            return
+        # 包装进程退出后，后代仍可能占用管道，保留到任务收尾才能强制关闭。
+        if isinstance(handle, asyncio.subprocess.Process) and any(
+            (pipe := handle._transport.get_pipe_transport(fd)) is not None
+            and not pipe.is_closing()
+            for fd in (0, 1, 2)
+        ):
+            return
+        self.forget(handle)
 
     def forget(self, handle: Any) -> None:
         self._processes.pop(id(handle), None)

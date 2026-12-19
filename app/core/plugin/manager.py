@@ -17,10 +17,9 @@ import importlib.metadata as importlib_metadata
 import re
 import sys
 import weakref
-from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
+from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
@@ -35,13 +34,14 @@ from app.core.ws import Publisher
 from app.core.ws.protocol import ID_PLUGIN, PLUGIN_CAPABILITIES_UPDATED
 from app.mystery.gate import is_unlocked
 from app.plugin import uv as uv_tool
+from app.plugin.base.extension import ExtensionPlugin
 from app.plugin.base.game import GameAdapterPlugin, GameTypeDecl
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.base.script import (
-    DesktopSessionReason,
     ScriptAdapterPlugin,
     ScriptTypeDecl,
 )
+from app.plugin.base.tool import ToolPlugin
 from app.plugin.calls import CallGate, call_context
 from app.plugin.errors import (
     PluginBusyError,
@@ -81,6 +81,13 @@ from app.utils import get_logger
 from app.utils.common.environment import is_development_environment
 from app.utils.common.log_flow.session import LogFlowSession
 from app.utils.common.tools import to_pep440
+
+from .extensions import (
+    GameAdapterRuntime,
+    ScriptAdapterRuntime,
+    ToolPluginRuntime,
+    ToolRegistration,
+)
 
 if TYPE_CHECKING:
     from app.config import ConfigEntry, ConfigNode
@@ -206,6 +213,7 @@ class _PluginManager:
         self.http = HttpRegistry()
         # 已启用适配：注册项 uid → 类型声明（脚本 decl 含 expander_class）
         self.script_types: dict[UUID, ScriptTypeDecl] = {}
+        self.tool_types: dict[UUID, ToolRegistration] = {}
         self.game_types: dict[UUID, GameTypeDecl] = {}
         self._busy = asyncio.Lock()
         self._initialized = False
@@ -218,9 +226,11 @@ class _PluginManager:
         self._entries_sealed = False
         # 本次启动因版本低于存量配置要求而不启用的插件（插件 ID）。
         self._held_back: frozenset[str] = frozenset()
+        # 启动时单个插件加载或启用失败的摘要（插件 ID → 异常），供业务就绪核对必需插件。
+        self.startup_errors: dict[str, str] = {}
 
     def trigger_owner(self, entry: ConfigEntry) -> UUID | None:
-        """从插件记录、专属配置及游戏或脚本声明中确定配置节点所属插件，未归属插件时返回 None。"""
+        """从插件记录、专属配置及游戏、工具或脚本声明中确定配置节点所属插件，未归属插件时返回 None。"""
         from app.models.config import PluginRecord
 
         if isinstance(entry, PluginRecord):
@@ -230,8 +240,11 @@ class _PluginManager:
                 return record.uid
         node: ConfigNode | None = entry
         while node is not None:
-            for uid, decl in self.game_types.items():
-                if isinstance(node, (decl.game_class, decl.device_class)):
+            for tool_uid, tool in self.tool_types.items():
+                if type(node) is tool.tool_class:
+                    return tool_uid
+            for uid, game in self.game_types.items():
+                if isinstance(node, (game.game_class, game.device_class)):
                     return uid
             for uid, decl in self.script_types.items():
                 # 账号可复用同一类型，由其所属托管确定插件。
@@ -419,6 +432,8 @@ class _PluginManager:
                 else None
             )
             # 现有配置仍依赖旧声明时，须在导入前确认升级就绪；否则中止并保留原配置。
+            # 低于下限的专项连同其他缺包一并列进缺包清单，修复页一次拿到全部插件。
+            below: list[tuple[PluginRecord, PluginPrecheckError]] = []
             for name in minimums:
                 record = self._record_by_plugin_id(name)
                 if (
@@ -426,7 +441,33 @@ class _PluginManager:
                     and record.info.source == "installed"
                     and record._project_dir is not None
                 ):
-                    self._check_config_signal_adapter_version(name, record.info.version)
+                    try:
+                        self._check_config_signal_adapter_version(
+                            name, record.info.version
+                        )
+                    except PluginPrecheckError as error:
+                        below.append((record, error))
+            if below:
+                from app.core.plugin.required import (
+                    build_missing_plugin,
+                    missing_plugins_error,
+                    preload_missing_plugins,
+                )
+
+                missing = preload_missing_plugins(
+                    Config.config_path, Config.plugin_registry.values()
+                )
+                seen = {item.plugin_name for item in missing}
+                for record, _ in below:
+                    name = record.info.plugin_name
+                    if name and name not in seen:
+                        seen.add(name)
+                        missing.append(
+                            build_missing_plugin(
+                                name, None, "version_mismatch", record=record
+                            )
+                        )
+                raise missing_plugins_error(missing) from below[0][1]
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
@@ -445,8 +486,9 @@ class _PluginManager:
                     await self.load(
                         record, held=True, _installed_context=installed_context
                     )
-                except Exception:
+                except Exception as error:
                     logger.exception(f"启动时加载插件失败: {record.info.plugin_name}")
+                    self._remember_startup_error(record, error)
                     continue
 
             await self.enable(core_record, held=True)
@@ -469,8 +511,9 @@ class _PluginManager:
                     continue
                 try:
                     await self.enable(record, held=True)
-                except Exception:
+                except Exception as error:
                     logger.exception(f"启动时启用插件失败: {name}")
+                    self._remember_startup_error(record, error)
                     continue
 
             from app.plugin.uv.environment import finish_installation
@@ -484,6 +527,12 @@ class _PluginManager:
             self._source_worker_task = asyncio.create_task(self._source_worker())
             self._watcher = SourceWatcher(plugins_dir=Config.plugins_path)
             self._watcher.start()
+
+    def _remember_startup_error(self, record: PluginRecord, error: Exception) -> None:
+        """只留异常类型名：初始化失败时健康接口仍开放，异常正文可能含本地路径或配置值，
+        只进日志。"""
+        if name := record.info.plugin_name:
+            self.startup_errors[name] = type(error).__name__
 
     def seal_entries(self) -> None:
         """退出开始只封外部入口：插件 HTTP 网关和新的生命周期操作。
@@ -871,13 +920,11 @@ class _PluginManager:
                 )
             )
             if isinstance(plugin, GameAdapterPlugin):
-                from app.core.plugin.adapters import GameAdapterRuntime
-
                 plugin.bind_runtime(GameAdapterRuntime(plugin))
             elif isinstance(plugin, ScriptAdapterPlugin):
-                from app.core.plugin.adapters import ScriptAdapterRuntime
-
                 plugin.bind_runtime(ScriptAdapterRuntime(plugin))
+            elif isinstance(plugin, ToolPlugin):
+                plugin.bind_runtime(ToolPluginRuntime(plugin))
             plugin.bind_services(self._service_resolver)
             plugin.bind_ws_relay(
                 PluginWsRelay(
@@ -939,7 +986,7 @@ class _PluginManager:
                 replace(route, handler=gate.wrap(route.handler))
                 for route in collect_route_decls(plugin)
             ]
-            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin)):
+            if isinstance(plugin, ExtensionPlugin):
                 await plugin.system_enable()
             from app.core.i18n import PluginResources
 
@@ -963,6 +1010,8 @@ class _PluginManager:
                 plan_type=decl.plan_type.__name__ if decl and decl.plan_type else None,
                 gate=gate,
                 block_pages=block_pages,
+                game=record.uid in self.game_types,
+                tool=record.uid in self.tool_types,
             )
             if routes or plugin.api_router is not None or frontend is not None:
                 self.http.mount(
@@ -976,7 +1025,14 @@ class _PluginManager:
                     "script": plugin.script_type.__name__,
                     **({"plan": plugin.plan_type.__name__} if plugin.plan_type else {}),
                 }
+            elif isinstance(plugin, GameAdapterPlugin):
+                record.info.config_types = {"game": plugin.game_class.__name__}
+            elif isinstance(plugin, ToolPlugin):
+                record.info.config_types = {
+                    "tool": self.tool_types[record.uid].tool_class.__name__
+                }
             record.info.enabled = True
+            record.info.auto_registered = False
             record.info.last_error = ""
             if ctx in {LifecycleContext.NORMAL, LifecycleContext.RELOAD_CASCADE}:
                 record.info.state = PluginState.ENABLED
@@ -1077,13 +1133,17 @@ class _PluginManager:
             PluginState.FAULT_RUNTIME,
             PluginState.UNLOADED,
         }:
-            if record.info.enabled:
+            # 自动登记、还没接手成功的记录被用户点了停用，也要记下这份明确的停用意图。
+            if record.info.auto_registered or record.info.enabled:
+                was_enabled = record.info.enabled
+                record.info.auto_registered = False
                 record.info.enabled = False
                 await record.commit()
-                capabilities_changed.send(self, name=name, enabled=False)
-                await Publisher.send(
-                    id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
-                )
+                if was_enabled:
+                    capabilities_changed.send(self, name=name, enabled=False)
+                    await Publisher.send(
+                        id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
+                    )
             return {}
         if record._plugin_cls is None:
             raise PluginNotFoundError(f"插件不在列表中: {name}", payload={"name": name})
@@ -1100,10 +1160,8 @@ class _PluginManager:
 
         plugin = record._plugin
         # 撤类型路径须先过锁预检（reload/cascade 不撤表，见设计 §7.2/§7.5）
-        if (
-            ctx in {LifecycleContext.NORMAL, LifecycleContext.UNLOAD}
-            and plugin is not None
-            and isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin))
+        if ctx in {LifecycleContext.NORMAL, LifecycleContext.UNLOAD} and isinstance(
+            plugin, ExtensionPlugin
         ):
             plugin.precheck_locks()
 
@@ -1129,7 +1187,7 @@ class _PluginManager:
                 )
 
             # ── 系统清理 → 插件收尾 ──
-            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin)):
+            if isinstance(plugin, ExtensionPlugin):
                 # 集合 remove 的提交回调仍需要本实例及其上游资源服务。
                 await plugin.system_disable()
             if plugin is not None:
@@ -1149,6 +1207,7 @@ class _PluginManager:
             # 已经停稳的下层不在父层那份名单里，事后没处补，写掉就再也起不来。
             if ctx == LifecycleContext.NORMAL:
                 record.info.enabled = False
+                record.info.auto_registered = False
             await record.commit()
             capabilities_changed.send(self, name=name, enabled=False)
             await Publisher.send(
@@ -1255,6 +1314,7 @@ class _PluginManager:
             record.info.state = PluginState.UNLOADED
             record.info.lifecycle_context = LifecycleContext.IDLE
             record.info.enabled = False
+            record.info.auto_registered = False
             record.info.last_error = ""
             await record.commit()
             from app.core.config import Config
@@ -1360,12 +1420,21 @@ class _PluginManager:
         was_running = record.info.state == PluginState.ENABLED
         want_enabled = was_running or record.info.enabled
         downs = self._downstream(record)
+        # 临时停用会摘掉实例。保留本次参与重载的插件，便于清理和报告未恢复的下游。
+        previous_plugins = [
+            item._plugin
+            for item in self._teardown_tree(record, enabled_only=True)
+            if item._plugin is not None
+        ]
 
         # 先写语境；拆下游时本项仍保持原稳态以便随后 disable
         record.info.lifecycle_context = LifecycleContext.RELOAD
         await record.commit()
         deps: dict[str, Any] = {}
         tear: dict[str, Any] = {}
+        failures: dict[str, str] = {}
+        cleanup_errors: list[str] = []
+        root_error: Exception | None = None
 
         try:
             # ── 拆下游 ──
@@ -1402,6 +1471,10 @@ class _PluginManager:
             loader.clear(record)
             cls = loader.load(record)
             record._plugin_cls = cls
+            if not was_running:
+                # 故障重试走启用流程，由扩展核对集合中实际保留的登记。
+                record.info.state = PluginState.DISABLED
+                record.info.lifecycle_context = LifecycleContext.IDLE
             # 新类的 requires / wants 写在暂存区；先提交，启用时的上游求解才看得到新版本的依赖。
             await record.commit()
             if want_enabled:
@@ -1409,7 +1482,9 @@ class _PluginManager:
                     record,
                     held=True,
                     dep_path=path_list,
-                    ctx=LifecycleContext.RELOAD,
+                    ctx=LifecycleContext.RELOAD
+                    if was_running
+                    else LifecycleContext.NORMAL,
                 )
 
             # ── 沿实际拆卸树恢复；enable 自身的上游求解不能代替下游树遍历 ──
@@ -1419,6 +1494,7 @@ class _PluginManager:
                 for dep_id, children in tree.items():
                     restored_record = self._record_by_plugin_id(dep_id)
                     if restored_record is None or restored_record._plugin_cls is None:
+                        failures[dep_id] = "插件未加载"
                         continue
                     try:
                         await self.enable(
@@ -1429,6 +1505,7 @@ class _PluginManager:
                         )
                     except Exception as exc:
                         logger.exception(f"重载后恢复下游失败: {dep_id}")
+                        failures[dep_id] = str(exc) or type(exc).__name__
                         restored_record.info.state = PluginState.FAULT_RUNTIME
                         restored_record.info.last_error = str(exc)
                         await restored_record.commit()
@@ -1450,15 +1527,16 @@ class _PluginManager:
             record.info.last_error = ""
             record.info.code_drift = PluginCodeDrift.NORMAL
             await record.commit()
-            if want_enabled:
+            if was_running:
                 capabilities_changed.send(
                     self, name=record.info.plugin_name, enabled=True
                 )
                 await Publisher.send(
                     id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
                 )
-            return deps
         except Exception as exc:
+            root_error = exc
+            failures[name] = str(exc) or type(exc).__name__
             await self._fail_branch(
                 record,
                 fault=PluginState.FAULT_RUNTIME,
@@ -1466,7 +1544,32 @@ class _PluginManager:
                 exc=exc,
                 plugin=record._plugin,
             )
-            raise PluginOperationError(str(exc), payload={"name": name}) from exc
+        finally:
+            for previous in reversed(previous_plugins):
+                if previous.record._plugin is not None:
+                    continue
+                owner = previous.plugin_name
+                failures.setdefault(owner, "上游未恢复，已跳过")
+                if isinstance(previous, ExtensionPlugin):
+                    try:
+                        await previous.system_disable()
+                    except Exception as exc:
+                        logger.exception(f"重载后清理扩展配置失败: {owner}")
+                        reason = (
+                            "请检查目录权限和文件占用"
+                            if isinstance(exc, OSError)
+                            else type(exc).__name__
+                        )
+                        cleanup_errors.append(f"{owner} 配置清理失败：{reason}")
+
+        # 汇总错误不能再进入根插件的失败回滚，否则会拆掉已恢复的分支。
+        if failures:
+            reasons = [f"{owner}：{reason}" for owner, reason in failures.items()]
+            raise PluginOperationError(
+                "重载未全部完成，未恢复的插件：" + "；".join(reasons + cleanup_errors),
+                payload={"name": name, **deps},
+            ) from root_error
+        return deps
 
     async def install(
         self, meta: PluginMeta, *, minimum_version: Version | None = None
@@ -1560,6 +1663,7 @@ class _PluginManager:
                                 plugin_name=plugin_id,
                                 version=version,
                             )
+                            await uv_tool.mark_ok(source)
                             break
                     else:
                         # 源码包也可安装；Simple 没有 wheel 时从官方精确版本 JSON 核验声明。
@@ -1778,6 +1882,29 @@ class _PluginManager:
             return mount.frontend
         return None
 
+    def panel_event_activation(
+        self, name: str, relay: PluginWsRelay, target: ConfigEntry | None
+    ) -> str | None:
+        """同名插件重载后，旧实例的中继不能借用新面板的启用标识。"""
+        from app.core.config import Config
+
+        record = Config.plugin_registry.by_name(name)
+        if (
+            record is None
+            or record._plugin is None
+            or record._plugin.ws_relay is not relay
+        ):
+            return None
+        frontend = self.mounted_frontend(record)
+        if frontend is None:
+            return None
+        if target is not None and (
+            self.trigger_owner(target) != record.uid
+            or config_manager.trigger_target(target.uid) is not target
+        ):
+            raise ValueError("事件目标不属于当前插件或配置已失效")
+        return frontend.activation_id
+
     def _frontend_target(
         self, entry: ConfigEntry
     ) -> tuple[str, MountedFrontend, tuple[str, ...]] | None:
@@ -1792,8 +1919,23 @@ class _PluginManager:
             return None
         decl = self.script_types.get(owner)
         parent = entry.parent
+        surfaces: tuple[str, ...]
         if entry is record._config:
             surfaces = ("settings", "notification")
+        elif (
+            parent is Config.GameConfig
+            and (game := self.game_types.get(owner)) is not None
+            and type(entry) is game.game_class
+            and Config.GameConfig.get(entry.uid) is entry
+        ):
+            surfaces = ("game",)
+        elif (
+            (tool := self.tool_types.get(owner)) is not None
+            and type(entry) is tool.tool_class
+            and parent is Config.ToolConfig
+            and Config.ToolConfig.get(entry.uid) is entry
+        ):
+            surfaces = ("tools",)
         elif decl is None:
             return None
         elif parent is Config.PlanConfig and type(entry) is decl.plan_type:
@@ -1891,41 +2033,21 @@ class _PluginManager:
             None,
         )
 
-    def desktop_session_reason(
-        self, config, elevated: bool, *, defer_io: bool = False
-    ) -> DesktopSessionReason | Callable[[], DesktopSessionReason | None] | None:
-        """用当前实例的调用门保护能力判断与随后可能执行的资源读取。"""
+    @contextlib.contextmanager
+    def execution_adapter(self, config):
+        """只允许已启用的托管适配器进入子执行器，保持插件调用门至收尾结束。"""
         for record in self.list_plugins():
-            decl = self.script_types.get(record.uid)
-            if decl is None or type(config) is not decl.script_type:
+            registration = self.registered_script(record)
+            if registration is None or registration[1].script_type is not type(config):
                 continue
             gate = self._calls.get(record.uid)
-            if (
-                record.info.state != PluginState.ENABLED
-                or gate is None
-                or not gate.accepting
-            ):
+            cls = record._plugin_cls
+            if gate is None or not gate.accepting or cls is None:
                 break
-
-            def check[Result](
-                probe: Callable[[], Result],
-            ) -> Result | Literal["plugin_unavailable"]:
-                try:
-                    with gate.active_call():
-                        return probe()
-                except Exception as error:
-                    logger.opt(exception=True).warning(
-                        f"无法检查插件桌面分身能力: {error}"
-                    )
-                    return "plugin_unavailable"
-
-            reason = check(
-                partial(
-                    decl.desktop_session_reason, config, elevated, defer_io=defer_io
-                )
-            )
-            return partial(check, reason) if callable(reason) else reason
-        return "plugin_unavailable"
+            with gate.active_call():
+                yield registration[1], f"{cls.__module__}:{cls.__name__}"
+            return
+        raise PluginPrecheckError("托管所属插件当前不可用")
 
     def registered_script(
         self, record: PluginRecord
@@ -1964,6 +2086,19 @@ class _PluginManager:
                     return []
                 return await self._calls[record.uid].wrap(decl.prefetch_check)(config)
         raise PluginPrecheckError("托管所属插件当前不可用")
+
+    def registered_tool(self, record: PluginRecord) -> ToolRegistration | None:
+        if record.info.state != PluginState.ENABLED:
+            return None
+        return self.tool_types.get(record.uid)
+
+    @contextlib.contextmanager
+    def use_tool(self, record: PluginRecord):
+        gate = self._calls.get(record.uid)
+        if self.registered_tool(record) is None or gate is None or not gate.accepting:
+            raise PluginBusyError("工具暂不可用")
+        with gate.active_call():
+            yield
 
     def _script_decl_gate(self, config):
         """按托管配置找声明及其插件的调用门；声明在、门不在时门为 ``None``。"""
@@ -2053,7 +2188,7 @@ class _PluginManager:
         if inst is not None:
             await self._close_instance_work(inst)
         if user_cleanup and inst is not None:
-            if isinstance(inst, (ScriptAdapterPlugin, GameAdapterPlugin)):
+            if isinstance(inst, ExtensionPlugin):
                 try:
                     await inst.system_rollback(during, life_ctx, exc)
                 except Exception:
@@ -2126,7 +2261,7 @@ class _PluginManager:
 
     @staticmethod
     def _startup_minimums() -> dict[str, Version]:
-        """存量配置要的专项插件里带版本下限的那些；读不了配置时按没有处理。"""
+        """存量配置要求的插件版本下限，读不了配置时按没有处理。"""
         from app.core.config import Config
         from app.core.config.upgrade import required_minimum_versions
 
@@ -2273,7 +2408,7 @@ class _PluginManager:
             if plugin is None:
                 continue
             name = record.info.plugin_name
-            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin)):
+            if isinstance(plugin, ExtensionPlugin):
                 try:
                     plugin.precheck_locks()
                 except PluginPrecheckError as exc:
@@ -2377,9 +2512,9 @@ class _PluginManager:
 
     def disable_impact(
         self, record: PluginRecord
-    ) -> list[Literal["scripts", "games", "plans"]]:
+    ) -> list[Literal["scripts", "games", "plans", "tools"]]:
         """汇总停用本插件及级联下游时会删除的配置领域，供前端确认。"""
-        impact: set[Literal["scripts", "games", "plans"]] = set()
+        impact: set[Literal["scripts", "games", "plans", "tools"]] = set()
         visited: set[UUID] = set()
         pending = [record]
         while pending:
@@ -2397,6 +2532,8 @@ class _PluginManager:
                         impact.add("plans")
                 if issubclass(cls, GameAdapterPlugin):
                     impact.add("games")
+                if issubclass(cls, ToolPlugin):
+                    impact.add("tools")
             pending.extend(self._downstream(current))
         return sorted(impact)
 
@@ -2498,3 +2635,8 @@ class _PluginManager:
     def initialized(self) -> bool:
         """返回插件管理器是否已经完成宿主初始化。"""
         return self._initialized
+
+    @property
+    def held_back(self) -> frozenset[str]:
+        """本次启动因版本低于存量配置要求而不启用的插件（插件 ID）。"""
+        return self._held_back

@@ -1,4 +1,74 @@
 {
+  "pluginConflict": {
+    "revokedVersions": "Withdrawn versions",
+    "startup": {
+      "unsolvable": "No versions satisfy both the host and the plugins being kept.",
+      "query_incomplete": "The release check did not finish. You can retry it.",
+      "prepare_failed": "The candidate environment could not be prepared.",
+      "swap_failed": "The candidate environment could not be activated.",
+      "startup_failed": "The backend failed to start with the candidate environment. Missing packages are listed below when available."
+    },
+    "source": "Source commit",
+    "restoreBackup": "Restore backup ({time})",
+    "reviewPlan": "Review final plan",
+    "restoreConfirm": "Replace configuration, data and history with this backup and check startup again?",
+    "recovery": {
+      "retained_current": "Current environment retained. Repair it before retrying.",
+      "restored_previous": "The previous environment and data were restored.",
+      "retained_new_sdk_restored_data": "The new SDK was kept and the previous data restored.",
+      "repair_required": "Automatic recovery did not finish. The environment still needs repair."
+    },
+    "uninstallPreview": "To be uninstalled",
+    "retryQuery": "Retry precheck",
+    "retryFailed": "The startup repair precheck could not finish. Try again.",
+    "unsolvable": "Plugin dependency conflict",
+    "query_incomplete": "Plugin precheck incomplete",
+    "uninstall_blocked": "Selected plugins cannot be removed",
+    "failed": "Plugin environment change failed",
+    "stage": "Failed at {stage}",
+    "problem": "Cause",
+    "missingVersion": "No matching version found",
+    "installed": "Installed version",
+    "proposed": "Target version",
+    "requirements": "Version constraints",
+    "dependents": "Required by",
+    "affected": "Affected data",
+    "affectedCounts": "Managed configs: {scripts}, plans: {plans}, game configs: {games}",
+    "chooseUninstalls": "Select plugins to uninstall",
+    "previewAgain": "Run precheck again",
+    "retryOriginalPreview": "Retry precheck with previous selection",
+    "retryInstall": "Retry installation",
+    "previewReady": "Review the package changes and affected data",
+    "runtimeUnsupported": "This version of Runtime cannot rerun the precheck with uninstall selections.",
+    "dependencyChanges": "Dependency changes ({count})",
+    "resolvedPackages": "Final package changes",
+    "exitRepair": "Exit repair",
+    "stages": {
+      "draining_and_preparing": "Draining tasks and preparing the candidate",
+      "handoff_pending": "Waiting for handoff",
+      "swapping": "Switching to the candidate environment",
+      "rolling_back": "Restoring environment and data",
+      "verify_takeover": "Confirming backend exit",
+      "backend_shutdown": "Stopping the previous backend",
+      "backing_up": "Backing up user data",
+      "swap": "Switching to the candidate environment",
+      "recover": "Restoring environment and data",
+      "settle": "Cleaning up operation files",
+      "verifying_boot": "Verifying backend startup",
+      "change_drain_backup": "Backing up user data",
+      "backup_quiescent": "Backing up user data",
+      "preparing": "Reading precheck data",
+      "candidate_input": "Reading precheck data",
+      "candidate_solve": "Resolving dependencies",
+      "candidate_prepare": "Preparing the candidate environment",
+      "candidate_verify": "Verifying the candidate environment"
+    },
+    "recovered": {
+      "hot": "Update rolled back. This commit will be skipped ({reason}).",
+      "plugins": "Plugin changes failed. The previous environment was restored ({reason}).",
+      "install": "The last installer failed its version check. The existing version has started."
+    }
+  },
   "common": {
     "languageSaveFailed": "Failed to save the language setting; reverted to the previous one."
   },
@@ -52,6 +122,14 @@
     "updateAvailableHint": "Update {version} is available. Please update as soon as possible.",
     "confirmExit": "Confirm exit",
     "queueStillRunningClose": "A queue is still running. Close AUTO-MAS anyway?",
+    "upgradeConfirmation": "Confirm app upgrade",
+    "upgradeChecking": "Checking the upgrade",
+    "upgradeCancelling": "Cancelling the upgrade",
+    "upgradePreflightFailed": "Upgrade preflight failed",
+    "upgradeBackgroundWork": "Background work is still in progress. Confirming pauses new tasks. When preparation and background work finish, {version} installs automatically.",
+    "upgradeTasks": "Active tasks at preview: {count}. Confirmation pauses new tasks. Once ready and tasks have ended, {version} installs automatically.",
+    "upgradeStop": "Stop tasks and upgrade",
+    "upgradeWait": "Wait for tasks and upgrade",
     "downloadReady": "Download complete. Click to install",
     "downloadSwitching": "Switching to the CNB source",
     "downloadCancelling": "Cancelling download",
@@ -78,7 +156,7 @@
       "doctorEmpty": "Nothing was checked",
       "doctorFailed": "The environment check failed: {error}",
       "doctorRunning": "Checking the environment...",
-      "exportLogsHint": "Still stuck? Package the debug folder as a ZIP and share it in the QQ group for help.",
+      "exportLogsHint": "Still stuck? Use the button below to export redacted logs before sharing them in the QQ group.",
       "internalErrorNotice": "This is an internal problem; retrying will not help. Please report it with the log.",
       "joinGroup": "Join the QQ group for help",
       "openLogFailed": "Could not open the log: {error}",
@@ -158,7 +236,10 @@
   "locale": {
     "en-US": "English",
     "ja-JP": "日本語",
-    "zh-CN": "简体中文"
+    "zh-CN": "简体中文",
+    "zh-TW": "繁體中文",
+    "de-DE": "Deutsch",
+    "sv-SE": "Svenska"
   },
   "logs": {
     "autoUpdate": "Auto update",
@@ -228,6 +309,7 @@
   },
   "apiErrors": {
     "settingsLoadFailed": "Failed to load settings",
-    "pluginPanelFallback": "The plugin panel is unavailable. Using the built-in editor."
+    "pluginPanelUnavailable": "The plugin interface is unavailable.",
+    "pluginPanelFallback": "The plugin interface is unavailable. Switched to the default interface."
   }
 }

@@ -9,7 +9,7 @@ import pytest
 
 @pytest.mark.skipif(os.name != "nt", reason="桌面分身仅在 Windows 使用 Win32 窗口")
 def test_logon_cleanup_only_closes_known_dialog_in_current_session(monkeypatch):
-    from app.utils.windows.desktop_session import logon_dialog as dialogs
+    from app.execution_session.child_session import logon_dialog as dialogs
 
     windows = Path(os.environ["SystemRoot"])
     shell = windows / "System32" / "sihost.exe"

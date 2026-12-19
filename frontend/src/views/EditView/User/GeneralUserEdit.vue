@@ -18,18 +18,12 @@
 
     <template #default>
       <ConfigLockPanel :script-id="scriptId" content-class="user-edit-content">
-        <a-form
-          ref="formRef"
-          :model="formData"
-          :rules="rules"
-          layout="vertical"
-          class="config-form"
-        >
-          <!-- 基本信息 -->
-          <UserAccountHeading
-            :user-name="formData.userName"
-            :options="{ isEdit, logoSrc: accountIcon }"
-          />
+        <UserAccountHeading
+          :class="{ 'pinned-heading': isEdit }"
+          :user-name="formData.userName"
+          :options="{ isEdit, logoSrc: accountIcon }"
+        />
+        <a-form :model="formData" :rules="rules" layout="vertical" class="config-form">
           <SectionCard variant="plain" :title="t('core.edit.basicInfo')">
             <template #actions>
               <a-button size="small" @click="openRestoreModal">
@@ -157,7 +151,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { EyeOutlined, HistoryOutlined, SettingOutlined } from '@ant-design/icons-vue'
-import type { FormInstance, Rule } from 'ant-design-vue/es/form'
+import type { Rule } from 'ant-design-vue/es/form'
 import { useUserApi } from '@/composables/useUserApi.ts'
 import { buildFieldPatch } from '@/utils/fieldPatch'
 import { useScriptApi } from '@/composables/useScriptApi.ts'
@@ -187,7 +181,6 @@ const { addUser, updateUser, getUsers, loading: userLoading, error: userApiError
 const { getScript, error: scriptApiError } = useScriptApi()
 const { subscribe, unsubscribe } = useWebSocket()
 
-const formRef = ref<FormInstance>()
 const loading = computed(() => userLoading.value)
 const isInitializing = ref(true)
 const scriptId = route.params.scriptId as string
@@ -741,6 +734,13 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.pinned-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ant-color-bg-container);
+}
+
 /* 通用/MAA 配置遮罩样式（用于全局覆盖） */
 .maa-config-mask {
   position: fixed;

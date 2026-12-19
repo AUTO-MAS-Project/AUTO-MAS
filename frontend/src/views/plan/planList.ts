@@ -2,6 +2,7 @@ import type { PlanGetOut } from '@/api'
 import { generateUniquePlanName } from '@/utils/planNameUtils'
 import { getPlanTypeOption, type PlanConfigData } from '@/utils/planTypeRegistry'
 import type { PluginScriptTypes } from '@/utils/pluginScriptTypes'
+import type { PlanMode } from '@/utils/planDays'
 
 export interface PlanListItem {
   id: string
@@ -10,11 +11,20 @@ export interface PlanListItem {
   typeLabel: string
 }
 
-/** SDK 计划的名称在 info.name，已有专项沿用 Info.Name。 */
+/** 新计划统一使用 info.name；尚未迁移的存量计划入口即将移除。 */
 export function nameField(data: PlanConfigData) {
-  return data.Info?.Name === undefined && 'info' in data && data.info
-    ? { path: 'info.name', value: data.info.name }
-    : { path: 'Info.Name', value: data.Info?.Name }
+  return 'Info' in data
+    ? { path: 'Info.Name', value: data.Info?.Name }
+    : { path: 'info.name', value: 'info' in data ? data.info?.name : undefined }
+}
+
+type PlanSchedule = { mode?: PlanMode | null; rotate_days?: number | null; legacy?: boolean }
+
+export function scheduleFields(data: PlanConfigData | null): PlanSchedule {
+  // 即将移除：只为尚未迁移的存量计划保留旧字段入口。
+  if (data && 'Info' in data)
+    return { mode: data.Info?.Mode, rotate_days: data.Info?.RotateDays, legacy: true }
+  return data && 'info' in data ? ((data.info ?? {}) as PlanSchedule) : {}
 }
 
 export function projectPlanList(

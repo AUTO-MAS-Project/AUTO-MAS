@@ -16,7 +16,11 @@ const { settings, handleSettingChange } = defineProps<{
 
 const { t } = useI18n()
 
-type StartKey = 'IfSelfStart' | 'IfScheduledWakeUp' | 'IfMinimizeDirectly'
+type StartKey =
+  | 'IfSelfStart'
+  | 'IfScheduledWakeUp'
+  | 'IfMinimizeDirectly'
+  | 'IfMuteOnStart'
 
 const startValue = (key: StartKey) => settings.Start?.[key] === true
 const setStart = (key: StartKey, value: boolean) => handleSettingChange('Start', key, value)
@@ -67,6 +71,17 @@ const silentAvailable = computed(
           :checked="startValue('IfScheduledWakeUp')"
           :aria-label="t('core.setting.func.scheduledWakeup')"
           @change="setStart('IfScheduledWakeUp', $event === true)"
+        />
+      </SettingRow>
+
+      <SettingRow
+        :label="t('core.setting.func.muteOnStart')"
+        :hint="t('core.setting.func.muteOnStartTip')"
+      >
+        <a-switch
+          :checked="startValue('IfMuteOnStart')"
+          :aria-label="t('core.setting.func.muteOnStart')"
+          @change="setStart('IfMuteOnStart', $event === true)"
         />
       </SettingRow>
     </section>

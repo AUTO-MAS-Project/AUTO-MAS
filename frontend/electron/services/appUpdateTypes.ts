@@ -1,3 +1,9 @@
+import type {
+  OnlinePluginPreview,
+  PluginConflictReport,
+  StartupPlan,
+} from './runtime/pluginConflictReport'
+
 type ChangelogData = Record<string, Record<string, string[]>>
 
 export interface AppUpdateCheck {
@@ -17,8 +23,23 @@ export interface AppUpdateSettings {
     ProxyAddress?: string | null
   }
 }
+export type UpgradePolicy = 'wait' | 'stop'
+export type UpgradePlan = StartupPlan & { taskCount: number | null; hasBackgroundWork?: boolean }
+
 export interface AppUpdateSnapshot {
-  status: 'idle' | 'downloading' | 'switchingSource' | 'completed' | 'failed' | 'cancelled'
+  status:
+    | 'idle'
+    | 'downloading'
+    | 'switchingSource'
+    | 'completed'
+    | 'failed'
+    | 'cancelled'
+    | 'confirming'
+    | 'preparing'
+    | 'installing'
+  plan?: UpgradePlan
+  restartRequired?: boolean
+  preflightFailed?: boolean
   version: string | null
   source: string | null
   downloaded_size: number
@@ -26,8 +47,10 @@ export interface AppUpdateSnapshot {
   speed: number
   file: string | null
   message: string | null
+  conflictReport?: PluginConflictReport
+  conflictPreview?: OnlinePluginPreview
 }
 export interface AppUpdateEvent {
-  type: 'progress' | 'completed' | 'failed' | 'cancelled'
+  type: 'progress' | 'downloaded' | 'completed' | 'failed' | 'cancelled'
   snapshot: AppUpdateSnapshot
 }

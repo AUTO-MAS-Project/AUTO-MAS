@@ -2,10 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import { EyeOutlined, EyeInvisibleOutlined } from '@ant-design/icons-vue'
-import DesktopSessionPasswordDialog from './components/DesktopSessionPasswordDialog.vue'
 import {
   DESKTOP_SESSION_CREDENTIAL_ERRORS,
+  desktopSessionRebootCode,
+  type DesktopSessionControlMode,
   type DesktopSessionPendingRequest,
   type DesktopSessionRequest,
   type DesktopSessionSnapshot,
@@ -20,20 +20,25 @@ const snapshot = shallowRef<DesktopSessionSnapshot | null>(null)
 const pending = shallowRef<DesktopSessionPendingRequest | null>(null)
 const readingPending = ref(false)
 const results = shallowRef<DesktopQueueResult[]>([])
-const mode = ref<DesktopSessionRequest['mode']>('proxy')
 const resolution = ref<DesktopSessionRequest['resolution']>('1080p')
-const passwordDialog = ref(false)
 const confirmingRepair = ref(false)
 const repairing = ref(false)
 const starting = ref(false)
 const checking = ref(true)
 const volume = ref(0)
+const changingControl = ref(false)
 const disposers: (() => void)[] = []
 const api = window.electronAPI
 
 const statusText = computed(() => {
   if (snapshot.value?.closing) return t('bootstrap.desktopSession.closing')
   if (checking.value) return t('bootstrap.desktopSession.checking')
+  if (snapshot.value?.pendingReboot?.status === 'pending_reboot')
+    return t('bootstrap.desktopSession.pendingReboot.waitingTitle')
+  if (snapshot.value?.pendingReboot?.status === 'reboot_recheck_failed')
+    return t('bootstrap.desktopSession.pendingReboot.failedTitle')
+  if (snapshot.value?.pendingReboot?.status === 'repair_interrupted')
+    return t('bootstrap.desktopSession.pendingReboot.interruptedTitle')
   if (blocked.value) return t('bootstrap.desktopSession.blocked')
   if (starting.value || snapshot.value?.state === 'connecting')
     return t('bootstrap.desktopSession.starting')
@@ -46,6 +51,7 @@ const statusText = computed(() => {
 const running = computed(() => snapshot.value?.state === 'connected')
 const blocked = computed(
   () =>
+    !!snapshot.value?.pendingReboot ||
     snapshot.value?.state === 'blocked' ||
     !snapshot.value?.checks.length ||
     snapshot.value.checks.some(item => item.required && !item.ok)
@@ -56,7 +62,6 @@ const canStart = computed(
     !blocked.value &&
     !starting.value &&
     !readingPending.value &&
-    !passwordDialog.value &&
     !confirmingRepair.value &&
     !repairing.value &&
     !snapshot.value?.busy &&
@@ -64,6 +69,8 @@ const canStart = computed(
 )
 const errorText = computed(() => {
   const code = snapshot.value?.code
+  const pending = snapshot.value?.pendingReboot
+  if (pending && code === desktopSessionRebootCode(pending.status)) return ''
   return code
     ? te(`bootstrap.desktopSession.errors.${code}`)
       ? t(`bootstrap.desktopSession.errors.${code}`)
@@ -127,16 +134,20 @@ async function check() {
   } finally {
     checking.value = false
   }
-  await readPending()
-  if (!pending.value && !running.value) void start()
+  const handledPending = await readPending()
+  if (!handledPending && !pending.value && !running.value) void start()
+}
+
+function showEnvironmentResult(code: string | undefined) {
+  if (code && snapshot.value) snapshot.value = { ...snapshot.value, code }
 }
 
 function onRepairFinished(code: string | undefined) {
-  if (code && snapshot.value) snapshot.value = { ...snapshot.value, code }
+  showEnvironmentResult(code)
   if (!blocked.value && !snapshot.value?.code && !running.value) void start()
 }
 
-async function start(secret?: string) {
+async function start() {
   if (!canStart.value) return
   const request = pending.value
   starting.value = true
@@ -145,16 +156,12 @@ async function start(secret?: string) {
   try {
     const response = await api?.desktopSessionStart?.({
       queueIds: request?.queueIds ?? [],
-      mode: mode.value,
       resolution: resolution.value,
-      password: secret,
       taskConnectId: request?.taskConnectId,
     })
     if (!response) return
     results.value = response.queues
-    if (response.code && DESKTOP_SESSION_CREDENTIAL_ERRORS.has(response.code)) {
-      passwordDialog.value = true
-    } else {
+    {
       if (!response.code || request?.forTask) pending.value = null
       if (response.code && snapshot.value)
         snapshot.value = { ...snapshot.value, code: response.code }
@@ -167,6 +174,23 @@ async function start(secret?: string) {
   }
 }
 
+async function changeControlMode(mode: DesktopSessionControlMode) {
+  if (changingControl.value || snapshot.value?.controlMode === mode) return
+  changingControl.value = true
+  try {
+    const result = await api?.desktopSessionSetControlMode?.(mode)
+    if (!result || result.code || result.controlMode !== mode) {
+      message.error(t('bootstrap.desktopSession.controlFailed'))
+    } else if (mode === 'mas') {
+      message.info(t('bootstrap.desktopSession.controlMasHintLogoff'))
+    }
+  } catch {
+    message.error(t('bootstrap.desktopSession.controlFailed'))
+  } finally {
+    changingControl.value = false
+  }
+}
+
 async function cancelTaskConnect() {
   const request = pending.value
   if (request?.taskConnectId === undefined) return
@@ -175,32 +199,29 @@ async function cancelTaskConnect() {
   await readPending()
 }
 
-function submitPassword(input: string) {
-  passwordDialog.value = false
-  void start(input)
-}
-
 async function readPending() {
-  if (readingPending.value || checking.value || starting.value || pending.value) return
+  if (readingPending.value || checking.value || starting.value || pending.value) return true
   readingPending.value = true
   try {
     const request = await api?.desktopSessionPending?.()
-    if (!request) return
+    if (!request || (request.forTask && snapshot.value?.pendingReboot)) return false
     pending.value = request
     if (!running.value) {
-      mode.value = request.mode
       resolution.value = request.resolution
     }
   } finally {
     readingPending.value = false
   }
   if (canStart.value) void start()
+  return true
 }
 
 let observer: ResizeObserver | undefined
 onMounted(async () => {
   const state = api?.onDesktopSessionState?.(value => {
     snapshot.value = value
+    // The main process has already failed the automatic task connection.
+    if (value.pendingReboot && pending.value?.forTask) pending.value = null
   })
   const incoming = api?.onDesktopSessionPending?.(() => void readPending())
   if (state) disposers.push(state)
@@ -226,25 +247,53 @@ onBeforeUnmount(() => {
           :status="
             snapshot?.closing || checking || starting
               ? 'processing'
-              : blocked
-                ? 'error'
-                : running
-                  ? 'success'
-                  : 'default'
+              : snapshot?.pendingReboot?.status === 'pending_reboot'
+                ? 'warning'
+                : blocked
+                  ? 'error'
+                  : running
+                    ? 'success'
+                    : 'default'
           "
           :text="statusText"
         />
         <a-typography-text v-if="running && snapshot?.size" type="secondary">
           {{ snapshot.size?.join(' × ') }}
         </a-typography-text>
-        <a-tag v-if="running && snapshot?.windowState === 'hidden'">
-          {{ t('bootstrap.desktopSession.hidden') }}</a-tag
-        >
         <a-tag v-if="snapshot?.executing && !snapshot?.closing" color="processing">
           {{ t('bootstrap.desktopSession.running') }}</a-tag
         >
       </a-flex>
       <a-space wrap>
+        <a-space-compact v-if="running && snapshot?.controlMode">
+          <a-button
+            size="small"
+            :type="snapshot.controlMode === 'mas' ? 'primary' : 'default'"
+            :aria-pressed="snapshot.controlMode === 'mas'"
+            :disabled="changingControl || snapshot.closing"
+            :title="t('bootstrap.desktopSession.controlMasHintLogoff')"
+            @click="changeControlMode('mas')"
+            >{{ t('bootstrap.desktopSession.controlMas') }}</a-button
+          >
+          <a-button
+            size="small"
+            :type="snapshot.controlMode === 'manual' ? 'primary' : 'default'"
+            :aria-pressed="snapshot.controlMode === 'manual'"
+            :disabled="changingControl || snapshot.closing"
+            :title="t('bootstrap.desktopSession.controlManualHint')"
+            @click="changeControlMode('manual')"
+            >{{ t('bootstrap.desktopSession.controlManual') }}</a-button
+          >
+        </a-space-compact>
+        <a-space v-if="running">
+          <label for="desktop-volume">{{ t('bootstrap.desktopSession.volume') }}</label>
+          <a-slider
+            id="desktop-volume"
+            v-model:value="volume"
+            class="volume"
+            @change="(value: number) => api?.desktopSessionVolume?.(value)"
+          />
+        </a-space>
         <a-button
           v-if="(!running || pending) && !blocked"
           :disabled="!canStart"
@@ -258,33 +307,14 @@ onBeforeUnmount(() => {
               : t('bootstrap.desktopSession.start')
           }}
         </a-button>
-        <a-button
-          v-if="running && snapshot?.windowState !== 'visible'"
-          @click="api?.desktopSessionWindow?.('show')"
-        >
-          <template #icon><EyeOutlined /></template>
-          {{ t('bootstrap.desktopSession.show') }}
-        </a-button>
-        <a-button v-else-if="running" @click="api?.desktopSessionWindow?.('hide')">
-          <template #icon><EyeInvisibleOutlined /></template>
-          {{ t('bootstrap.desktopSession.hide') }}
-        </a-button>
+        <a-button v-if="running" danger @click="api?.desktopSessionLogout?.()">{{
+          t('bootstrap.desktopSession.closeLogoff')
+        }}</a-button>
         <a-button @click="api?.desktopSessionLogs?.()">
           {{ t('bootstrap.desktopSession.viewLogs') }}</a-button
         >
       </a-space>
     </header>
-    <div v-if="running" class="desktop-options">
-      <a-space wrap>
-        <label for="desktop-volume">{{ t('bootstrap.desktopSession.volume') }}</label>
-        <a-slider
-          id="desktop-volume"
-          v-model:value="volume"
-          class="volume"
-          @change="(value: number) => api?.desktopSessionVolume?.(value)"
-        />
-      </a-space>
-    </div>
     <a-alert
       v-if="snapshot?.closing"
       type="info"
@@ -305,18 +335,10 @@ onBeforeUnmount(() => {
       :message="t('bootstrap.desktopSession.errors.credential_save_failed')"
     />
     <div ref="preview" class="desktop-viewport">
-      <a-flex
-        v-if="!running || snapshot?.windowState !== 'visible'"
-        vertical
-        gap="middle"
-        class="empty"
-      >
+      <a-flex v-if="!running || snapshot?.closing" vertical gap="middle" class="empty">
         <template v-if="snapshot?.closing">
           <a-spin />
         </template>
-        <a-typography-text v-else-if="running" type="secondary">
-          {{ t('bootstrap.desktopSession.hiddenHint') }}</a-typography-text
-        >
         <DesktopSessionDiagnostics
           v-if="!running"
           v-model:repairing="repairing"
@@ -328,10 +350,11 @@ onBeforeUnmount(() => {
           @check="check"
           @repair-finished="onRepairFinished"
           @repair-cancelled="cancelTaskConnect"
+          @undo-finished="showEnvironmentResult"
         />
       </a-flex>
     </div>
-    <a-typography-paragraph v-if="authenticationDetail && !passwordDialog" type="secondary">
+    <a-typography-paragraph v-if="authenticationDetail" type="secondary">
       {{ authenticationDetail }}
     </a-typography-paragraph>
     <a-flex v-if="results.length" vertical class="dispatch-results">
@@ -343,21 +366,6 @@ onBeforeUnmount(() => {
         {{ result.label }} · {{ queueResultText(result) }}
       </a-typography-text>
     </a-flex>
-    <DesktopSessionPasswordDialog
-      v-model:open="passwordDialog"
-      @submit="submitPassword"
-      @cancel="cancelTaskConnect"
-    >
-      <a-alert
-        v-if="snapshot?.code && snapshot.code !== 'password_required' && errorText"
-        type="error"
-        show-icon
-        :message="errorText"
-      />
-      <a-typography-paragraph v-if="authenticationDetail" type="secondary">
-        {{ authenticationDetail }}
-      </a-typography-paragraph>
-    </DesktopSessionPasswordDialog>
   </main>
 </template>
 
@@ -377,10 +385,6 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 12px;
 }
-.desktop-options {
-  display: flex;
-  padding-block: 4px;
-}
 .desktop-viewport {
   display: grid;
   min-height: 180px;
@@ -389,7 +393,7 @@ onBeforeUnmount(() => {
   background: var(--app-color-bg-container, var(--ant-color-bg-container));
 }
 .volume {
-  min-width: 108px;
+  min-width: 96px;
 }
 .empty {
   align-self: center;

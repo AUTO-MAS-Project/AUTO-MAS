@@ -137,10 +137,10 @@ describe('settings persistence contract', () => {
     expect(persistence.loading.value).toBe(false)
   })
 
-  it('preserves saved values on failure, allows retry and keeps replay rejection semantics', async () => {
+  it('preserves saved values on failure, allows retry and rejects unsaved video quotas', async () => {
     const settings = reactive<GlobalConfig>({
       Function: { IfSilence: false },
-      Replay: { Port: 4455 },
+      History: { VideoStorageLimitMiB: 4455 },
     })
     const rejected: OutBase = { code: 500, status: 'error', message: 'setting rejected' }
     const write = vi
@@ -162,15 +162,15 @@ describe('settings persistence contract', () => {
 
     await expect(persistence.handleSettingChange('Function', 'IfSilence', true)).resolves.toBe(true)
     expect(settings.Function?.IfSilence).toBe(true)
-    await expect(persistence.handleSettingChange('Replay', 'Port', 4456)).rejects.toThrow(
-      'core.setting.toast.saveFailed'
-    )
-    expect(settings.Replay?.Port).toBe(4455)
+    await expect(
+      persistence.handleSettingChange('History', 'VideoStorageLimitMiB', 4456)
+    ).resolves.toBe(false)
+    expect(settings.History?.VideoStorageLimitMiB).toBe(4455)
     expect(write).toHaveBeenCalledTimes(3)
     expect(write.mock.calls.map(([request]) => request.data)).toEqual([
       { Function: { IfSilence: true } },
       { Function: { IfSilence: true } },
-      { Replay: { Port: 4456 } },
+      { History: { VideoStorageLimitMiB: 4456 } },
     ])
     expect(read).not.toHaveBeenCalled()
     expect(message.error).toHaveBeenCalledTimes(2)
@@ -179,7 +179,7 @@ describe('settings persistence contract', () => {
 
   it('saves several fields of one group in a single request and applies none of them on failure', async () => {
     const settings = reactive<GlobalConfig>({
-      DesktopSession: { Targets: [], StartOnOpen: ['a'] },
+      Function: { IfSilence: false, IfAllowSleep: false },
     })
     const rejected: OutBase = { code: 500, status: 'error', message: 'setting rejected' }
     const write = vi
@@ -187,16 +187,16 @@ describe('settings persistence contract', () => {
       .mockImplementationOnce(() => reply(rejected))
       .mockImplementationOnce(() => reply(success))
     const persistence = createPersistence(settings)
-    const swap = { Targets: ['a'], StartOnOpen: [] }
+    const swap = { IfSilence: true, IfAllowSleep: true }
 
-    await expect(persistence.handleSettingGroupChange('DesktopSession', swap)).resolves.toBe(false)
-    expect(settings.DesktopSession).toEqual({ Targets: [], StartOnOpen: ['a'] })
+    await expect(persistence.handleSettingGroupChange('Function', swap)).resolves.toBe(false)
+    expect(settings.Function).toEqual({ IfSilence: false, IfAllowSleep: false })
 
-    await expect(persistence.handleSettingGroupChange('DesktopSession', swap)).resolves.toBe(true)
-    expect(settings.DesktopSession).toEqual(swap)
+    await expect(persistence.handleSettingGroupChange('Function', swap)).resolves.toBe(true)
+    expect(settings.Function).toEqual(swap)
     expect(write.mock.calls.map(([request]) => request.data)).toEqual([
-      { DesktopSession: swap },
-      { DesktopSession: swap },
+      { Function: swap },
+      { Function: swap },
     ])
   })
 

@@ -1,16 +1,21 @@
 """托管集合信号与磁盘目录共享配置事务边界。"""
 
+import asyncio
 import json
 from pathlib import Path
+from typing import Annotated
 from uuid import uuid4
 
 import pytest
-from pydantic import Field
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from app.config import (
     ConfigCollection,
     ConfigGroup,
+    UiVisibility,
     config_manager,
+    ui,
+    ui_visibility,
 )
 from app.config.errors import ConfigAggregateError
 from app.core import Config
@@ -24,8 +29,50 @@ from app.models.config import (
     UserEntry,
 )
 from app.models.config import script as script_models
+from app.models.config.game_binding import AccountGameBinding
+from app.models.schema import ConfigUpdateOut
+from app.utils import io as config_io
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize(
+    "script_type,user_type",
+    [(ScriptEntry, UserEntry), (GeneralConfig, GeneralUserConfig)],
+)
+async def test_account_webhooks_roundtrip_current_and_legacy_collections(
+    monkeypatch, tmp_path, script_type, user_type
+):
+    from app.models.script_access import script_users
+
+    path = tmp_path / "scripts.yaml"
+    scripts = ConfigCollection.build([script_type], file=path)
+    await scripts.activate()
+    script_uid = scripts.add(script_type)
+    await scripts.commit()
+    users = script_users(scripts[script_uid])
+    user_uid = users.add(user_type)
+    await users.commit()
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    ids = (str(script_uid), str(user_uid))
+    hook_uid, _ = await Config.add_webhook(*ids)
+    await Config.update_webhook(*ids, str(hook_uid), {"Info": {"Name": "账号通知"}})
+    index, values = await Config.get_webhook(*ids, str(hook_uid))
+    assert index[0]["uid"] == str(hook_uid)
+    assert values[str(hook_uid)]["Info"]["Name"] == "账号通知"
+    await config_manager.flush()
+    saved = config_io.read_dict_file(path)["data"][str(script_uid)]
+    user_data = saved["users" if script_type is ScriptEntry else "UserData"]["data"][
+        str(user_uid)
+    ]
+    collection_name = (
+        "custom_webhooks" if user_type is UserEntry else "Notify_CustomWebhooks"
+    )
+    assert (
+        user_data[collection_name]["data"][str(hook_uid)]["Info"]["Name"] == "账号通知"
+    )
+    await Config.del_webhook(*ids, str(hook_uid))
+    assert await Config.get_webhook(*ids, None) == ([], {})
 
 
 async def test_account_mode_roundtrips_existing_values():
@@ -33,6 +80,274 @@ async def test_account_mode_roundtrips_existing_values():
         info = UserEntry.Info.model_validate({"mode": mode.value})
         assert info.mode is mode
         assert info.model_dump(mode="json")["mode"] == mode.value
+    for legacy_value, mode in (
+        ("脚本", "shared"),
+        ("用户", "independent"),
+        ("直控", "native"),
+    ):
+        assert (
+            UserEntry.Info.model_validate({"mode": legacy_value}).model_dump(
+                mode="json"
+            )["mode"]
+            == mode
+        )
+
+
+class ScheduledAccount(UserEntry):
+    class Schedule(ConfigGroup):
+        start: int = 8
+        end: int = 12
+
+        @model_validator(mode="after")
+        def check_interval(self):
+            if self.start >= self.end:
+                raise ValueError("开始时间必须早于结束时间")
+            return self
+
+    schedule: Schedule = Field(default_factory=Schedule)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_editor_validates_complete_schedule_and_reopens_it(tmp_path, reverse):
+    class Account(ScheduledAccount):
+        pass
+
+    observed = []
+
+    @Account.connect(kind="set", group="schedule", field="start")
+    def record_interval(sender, _event):
+        observed.append((sender.schedule.start, sender.schedule.end))
+
+    path = tmp_path / "account.yaml"
+    account = Account.build(file=path)
+    await account.activate()
+    times = {"end": 18, "start": 14} if reverse else {"start": 14, "end": 18}
+    await _update_config_entry(account, {"schedule": times})
+    assert observed == [(14, 18)]
+    await config_manager.flush()
+    reopened = Account.build(payload=config_io.read_dict_file(path))
+    await reopened.activate(fast_init=reverse)
+    assert (reopened.schedule.start, reopened.schedule.end) == (14, 18)
+    await _update_config_entry(reopened, {"schedule": {"start": 15}})
+    assert (reopened.schedule.start, reopened.schedule.end) == (15, 18)
+    with pytest.raises(ValidationError, match="开始时间"):
+        await _update_config_entry(reopened, {"schedule": {"end": 13}})
+    assert (reopened.schedule.start, reopened.schedule.end) == (15, 18)
+
+
+class LimitedAccount(UserEntry):
+    class Limits(ConfigGroup):
+        minimum: int = 8
+        maximum: int = 12
+
+        @field_validator("maximum")
+        @classmethod
+        def enforce_minimum(cls, value, info):
+            if value < info.data["minimum"]:
+                raise ValueError("最大值不能小于最小值")
+            return value
+
+    limits: Limits = Field(default_factory=Limits)
+
+
+@pytest.mark.parametrize("blocked", [UiVisibility.DISABLE, UiVisibility.HIDE])
+async def test_batch_visibility_uses_only_permitted_changes(tmp_path, blocked):
+    class Account(UserEntry):
+        class Options(ConfigGroup):
+            path: str = "old"
+            enabled: bool = False
+            restricted: bool = False
+
+        options: Options = Field(default_factory=Options)
+
+        @ui_visibility("options.path")
+        def path_visibility(self):
+            return UiVisibility.SHOW if self.options.enabled else blocked
+
+        @ui_visibility("options.restricted")
+        def restricted_visibility(self):
+            return UiVisibility.SHOW if self.options.restricted else blocked
+
+    account = Account.build(file=tmp_path / "account.yaml")
+    await account.activate()
+    # 声明顺序和补丁顺序中，依赖项都排在开关前面。
+    await _update_config_entry(account, {"options": {"path": "new", "enabled": True}})
+    assert account.options.path == "new"
+    assert account.options.enabled
+
+    with pytest.raises(ConfigAggregateError) as caught:
+        await _update_config_entry(
+            account, {"options": {"path": "lost", "restricted": True}}
+        )
+    result = ConfigUpdateOut.from_validation_error(caught.value, code=422)
+    assert set(result.fieldErrors) == {"options.restricted"}
+    assert not account.options.restricted
+    assert account.options.path == "new"
+
+    # 回传未变化的只读字段不应阻塞其它编辑。
+    await _update_config_entry(
+        account, {"options": {"path": "updated", "restricted": False}}
+    )
+    assert account.options.path == "updated"
+
+
+async def test_direct_update_rejects_changes_to_hidden_account_binding():
+    class Account(UserEntry):
+        game: Annotated[AccountGameBinding, ui(visibility=UiVisibility.HIDE)] = Field(
+            default_factory=AccountGameBinding
+        )
+
+    account = Account.build()
+    await account.activate()
+    original = account.info.name
+    patch = Account.model_validate(
+        {"info": {"name": "new"}, "game": {"game_id": str(uuid4())}}
+    )
+    with pytest.raises(ConfigAggregateError) as caught:
+        await account.update(patch)
+    result = ConfigUpdateOut.from_validation_error(caught.value, code=422)
+    assert set(result.fieldErrors) == {"game.game_id"}
+    assert account.info.name == original
+    assert account.game.game_id == "-"
+
+
+async def test_disabled_bound_cannot_validate_a_different_patch(tmp_path):
+    class Account(LimitedAccount):
+        @ui_visibility("limits.maximum")
+        def lock_upper(self):
+            return UiVisibility.DISABLE
+
+    path = tmp_path / "account.yaml"
+    account = Account.build(file=path)
+    await account.activate()
+    await _update_config_entry(account, {"limits": {"minimum": 7}})
+    await config_manager.flush()
+    before = path.read_bytes()
+    with pytest.raises((ConfigAggregateError, ValidationError)):
+        await _update_config_entry(account, {"limits": {"minimum": 14, "maximum": 18}})
+    await config_manager.flush()
+    assert (account.limits.minimum, account.limits.maximum) == (7, 12)
+    assert path.read_bytes() == before
+
+
+async def test_recheck_dependent_fields_in_groups_touched_by_signal():
+    class Account(LimitedAccount):
+        class Options(ConfigGroup):
+            enabled: bool = False
+
+        options: Options = Field(default_factory=Options)
+
+    @Account.connect(kind="set", group="options", field="enabled")
+    async def raise_minimum(sender, _event):
+        sender.limits.minimum = 15
+        await sender.commit()
+
+    account = Account.build()
+    await account.activate()
+    with pytest.raises((ConfigAggregateError, ValidationError), match="最大值"):
+        await _update_config_entry(account, {"options": {"enabled": True}})
+    assert not account.options.enabled
+    assert (account.limits.minimum, account.limits.maximum) == (8, 12)
+
+
+async def test_omitted_group_keeps_current_bounds_without_submitting_them():
+    account = LimitedAccount.build(limits={"minimum": 7})
+    await account.activate()
+    patch = account.validate_update({"info": {"name": "new"}})
+    assert patch.limits.minimum == 7
+    assert not patch.limits.model_fields_set
+    assert account.limits.model_fields_set == {"minimum"}
+
+
+async def test_recheck_latest_bounds_after_async_preparation():
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    class Account(LimitedAccount):
+        async def update(self, other, *, check_visibility=True):
+            if "minimum" in other.limits.model_fields_set:
+                started.set()
+                await resume.wait()
+            async with config_manager.transaction():
+                await super().update(other, check_visibility=check_visibility)
+
+    account = Account.build()
+    await account.activate()
+    pending = asyncio.create_task(
+        _update_config_entry(account, {"limits": {"minimum": 10}})
+    )
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        await _update_config_entry(account, {"limits": {"maximum": 9}})
+    finally:
+        resume.set()
+    with pytest.raises((ConfigAggregateError, ValidationError), match="最大值"):
+        await pending
+    assert (account.limits.minimum, account.limits.maximum) == (8, 9)
+
+
+async def test_partial_edit_revalidates_dependent_field_against_current_values():
+    class Account(LimitedAccount):
+        pass
+
+    account = Account.build()
+    await account.activate()
+    await _update_config_entry(account, {"limits": {"minimum": 2, "maximum": 5}})
+    await _update_config_entry(account, {"limits": {"maximum": 6}})
+    with pytest.raises(ValidationError, match="最大值不能小于最小值"):
+        await _update_config_entry(account, {"limits": {"minimum": 7}})
+    assert (account.limits.minimum, account.limits.maximum) == (2, 6)
+
+
+async def test_editor_validates_against_saved_values_across_groups():
+    class Account(ScheduledAccount):
+        class Limits(ConfigGroup):
+            latest: int = 12
+
+        limits: Limits = Field(default_factory=Limits)
+
+        @model_validator(mode="after")
+        def enforce_limit(self):
+            if self.schedule.end > self.limits.latest:
+                raise ValueError("时间超出上限")
+            return self
+
+    account = Account.build()
+    await account.activate()
+    await _update_config_entry(account, {"limits": {"latest": 20}})
+    await _update_config_entry(account, {"schedule": {"start": 14, "end": 18}})
+    with pytest.raises(ValidationError, match="时间超出上限"):
+        await _update_config_entry(account, {"limits": {"latest": 16}})
+    assert account.limits.latest == 20
+    assert account.schedule.end == 18
+
+
+async def test_overridden_update_prepares_only_patch_then_commits_together(tmp_path):
+    prepared = []
+
+    class Account(ScheduledAccount):
+        async def update(self, other, *, check_visibility=True):
+            assert not config_manager.in_transaction
+            prepared.append(set(other.schedule.model_fields_set))
+            async with config_manager.transaction():
+                await super().update(other, check_visibility=check_visibility)
+
+    @Account.connect(kind="set", group="schedule", field="end")
+    def reject_end(sender, _event):
+        if sender.schedule.end == 20:
+            raise ValueError("拒绝第二个字段")
+
+    path = tmp_path / "account.yaml"
+    account = Account.build(file=path)
+    await account.activate()
+    await _update_config_entry(account, {"schedule": {"start": 14, "end": 18}})
+    await _update_config_entry(account, {"schedule": {"start": 15}})
+    assert prepared == [{"start", "end"}, {"start"}]
+    await config_manager.flush()
+    with pytest.raises(ConfigAggregateError, match="拒绝第二个字段"):
+        await _update_config_entry(account, {"schedule": {"start": 19, "end": 20}})
+    assert (account.schedule.start, account.schedule.end) == (15, 18)
+    await config_manager.flush()
+    assert config_io.read_dict_file(path)["schedule"] == {"start": 15, "end": 18}
 
 
 async def test_user_update_rollback_is_owned_by_the_editing_entry_point():
@@ -59,6 +374,12 @@ async def test_user_update_rollback_is_owned_by_the_editing_entry_point():
 
     with pytest.raises(ConfigAggregateError):
         await _update_config_entry(edited, payload)
+    assert (edited.preferences.first, edited.preferences.second) == ("old", "old")
+
+    # 调用方捕获编辑错误后继续使用外层事务，也不能发布半笔修改。
+    async with config_manager.transaction():
+        with pytest.raises(ConfigAggregateError):
+            await _update_config_entry(edited, payload)
     assert (edited.preferences.first, edited.preferences.second) == ("old", "old")
 
 
@@ -286,7 +607,9 @@ async def test_restart_preserves_staged_files_when_script_index_is_incomplete(
 async def test_failed_restore_only_blocks_affected_script_until_restart(
     tmp_path, monkeypatch
 ):
-    blocked, healthy = uuid4(), uuid4()
+    from app.api.scripts.users import UserConfigDirIn, get_user_config_dir
+
+    blocked, healthy, account = uuid4(), uuid4(), uuid4()
     store = tmp_path / "scripts.yaml"
     store.write_text(
         json.dumps(
@@ -295,7 +618,17 @@ async def test_failed_restore_only_blocks_affected_script_until_restart(
                     {"uid": str(uid), "type": "GeneralConfig"}
                     for uid in (blocked, healthy)
                 ],
-                "data": {str(blocked): {}, str(healthy): {}},
+                "data": {
+                    str(blocked): {
+                        "UserData": {
+                            "order": [
+                                {"uid": str(account), "type": "GeneralUserConfig"}
+                            ],
+                            "data": {str(account): {}},
+                        }
+                    },
+                    str(healthy): {},
+                },
             }
         ),
         encoding="utf-8",
@@ -324,8 +657,14 @@ async def test_failed_restore_only_blocks_affected_script_until_restart(
     assert (tmp_path / str(healthy) / "save.txt").is_file()
     assert not scripts[healthy].is_locked
     assert scripts[blocked].is_locked
-    with pytest.raises(RuntimeError, match="尚未恢复"):
-        scripts.require_script_data(blocked)
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setitem(Config._script_config_handlers, GeneralConfig, None)
+    assert account in scripts[blocked].UserData
+    request = UserConfigDirIn(scriptId=str(blocked), userId=str(account))
+    result = await get_user_config_dir(request)
+    assert result.status == "error"
+    assert "尚未恢复" in result.message
+    assert result.path == ""
     assert str(blocked) in Config.startup_notices[-1]["lines"]
     assert not (tmp_path / str(blocked)).exists()
     assert (staging / str(blocked) / "save.txt").is_file()
@@ -335,6 +674,10 @@ async def test_failed_restore_only_blocks_affected_script_until_restart(
     restarted = ScriptConfigCollection.build(GeneralConfig, file=store)
     await restarted.activate()
     assert not restarted[blocked].is_locked
+    monkeypatch.setattr(Config, "ScriptConfig", restarted)
+    result = await get_user_config_dir(request)
+    assert result.status == "success"
+    assert Path(result.path) == tmp_path / str(blocked) / str(account)
     assert (tmp_path / str(blocked) / "save.txt").read_text(encoding="utf-8") == "saved"
     assert not staging.exists()
 
@@ -346,7 +689,6 @@ async def test_delete_reports_pending_data_and_retries_from_persisted_state(
     from app.api.scripts.management import delete_script
     from app.models.config import QueueConfig
     from app.models.schema import ScriptDeleteIn
-    from app.utils import io as config_io
 
     store = Config.config_path / "scripts.yaml"
     scripts = ScriptConfigCollection.build(GeneralConfig, file=store)

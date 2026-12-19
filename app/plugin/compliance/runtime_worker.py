@@ -39,6 +39,7 @@ from app.plugin.base.emulator import EmulatorControl
 from app.plugin.base.game import DeviceSubscribeError, GameAdapterPlugin, GameControl
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.base.script import ScriptAdapterPlugin
+from app.plugin.base.tool import ToolPlugin
 from app.plugin.calls import CallGate
 from app.plugin.errors import PluginBusyError
 from app.plugin.frontend import MountedFrontend
@@ -295,13 +296,17 @@ async def _verify_plugin(
 
         # 与宿主启用入口一致，适配插件的生命周期可以访问所属配置实例。
         if isinstance(instance, GameAdapterPlugin):
-            from app.core.plugin.adapters import GameAdapterRuntime
+            from app.core.plugin.extensions import GameAdapterRuntime
 
             instance.bind_runtime(GameAdapterRuntime(instance))
         elif isinstance(instance, ScriptAdapterPlugin):
-            from app.core.plugin.adapters import ScriptAdapterRuntime
+            from app.core.plugin.extensions import ScriptAdapterRuntime
 
             instance.bind_runtime(ScriptAdapterRuntime(instance))
+        elif isinstance(instance, ToolPlugin):
+            from app.core.plugin.extensions import ToolPluginRuntime
+
+            instance.bind_runtime(ToolPluginRuntime(instance))
         instance.bind_services(registry)
         instance.bind_ws_relay(
             PluginWsRelay(plugin_id=plugin_id, default_project_name=plugin_id)
@@ -573,6 +578,8 @@ async def _verify_plugin(
                     plan_type=plan_type,
                     gate=gate,
                     block_pages=block_pages,
+                    game=isinstance(instance, GameAdapterPlugin),
+                    tool=isinstance(instance, ToolPlugin),
                 )
                 if mounted_frontend is not None and mounted_frontend.diagnostics:
                     ui_ok = False

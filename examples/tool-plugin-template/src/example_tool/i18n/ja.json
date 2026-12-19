@@ -1,0 +1,5 @@
+{
+  "plugins.example_tool.tools.config.counter.label": "カウンター",
+  "plugins.example_tool.tools.config.counter.count.label": "カウント",
+  "plugins.example_tool.tools.config.counter.reset.label": "リセット"
+}

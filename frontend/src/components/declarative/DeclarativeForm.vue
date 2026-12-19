@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import { triggerBusy } from '@/services/backgroundTasks'
 import { computed, useId, watch } from 'vue'
+import './declarativeTypography.css'
+import './declarativeGrid.css'
 import { useI18n } from 'vue-i18n'
 import type { UiSection, UiStep } from '@/api'
 import {
@@ -8,10 +11,20 @@ import {
   type DeclarativeOptions,
 } from '@/composables/useDeclarativeOptions'
 import DeclarativeTable, { type DeclarativeTableHint } from './DeclarativeTable.vue'
-import { declarativeLayout, isWideField, useDeclarativeSteps } from './declarativeLayout'
+import {
+  declarativeLayout,
+  configurationFieldSpan,
+  groupEnable,
+  groupFieldRows,
+  useDeclarativeSteps,
+} from './declarativeLayout'
 import { SectionCard } from '@/components/ui'
 import type { SettingsChange } from '@/composables/usePluginSettingsDraft'
 import DeclarativeField from './DeclarativeField.vue'
+import AccountConfigSource from './AccountConfigSource.vue'
+import AccountInfoFields from './AccountInfoFields.vue'
+import DocLink from '@/components/DocLink.vue'
+import ScriptHooksFields from '@/components/blocks/internal/ScriptHooksFields.vue'
 import { createDeclarativeI18n, type DeclarativeI18nScope } from './declarativeI18n'
 
 const props = withDefaults(
@@ -23,6 +36,8 @@ const props = withDefaults(
     pluginName?: string | null
     options?: DeclarativeOptions
     blockMode?: boolean
+    hideGroupTitle?: boolean
+    userInfoPreset?: boolean
     setupMode?: boolean
     submitDisabled?: boolean
     submitting?: boolean
@@ -55,7 +70,7 @@ const emit = defineEmits<{
   'update:value': [group: string, field: string, value: unknown]
   'update:optionsInvalid': [invalid: boolean]
   commit: [group: string, field: string]
-  action: [group: string, hint: DeclarativeHint, value: unknown, owner?: SettingsChange]
+  action: [group: string, hint: DeclarativeHint, owner?: SettingsChange]
   finish: []
 }>()
 // 动态选项按当前插件配置、字段声明和依赖值查询。
@@ -92,6 +107,12 @@ const stepItems = computed(() =>
 )
 const wizard = computed(() => !props.blockMode && (props.setupMode || stepItems.value.length > 1))
 
+// 托管、账号和工具页已有整页容器，分组共用通栏样式，保留独立的向导流程。
+const sectionVariant = computed(() =>
+  props.blockMode || props.scope === 'script' || props.scope === 'user' || props.scope === 'tools'
+    ? 'plain'
+    : 'card'
+)
 const formId = useId()
 function sectionTitle(name: string) {
   return i18n.value.config(`${name}.label`) ?? name
@@ -108,10 +129,28 @@ const cards = computed(() =>
     }
   )
 )
+const scriptHookHints = computed(() =>
+  props.userInfoPreset
+    ? (props.groups
+        .find(group => group.name === 'info')
+        ?.hints.filter(hint =>
+          [
+            'if_script_before_task',
+            'script_before_task',
+            'if_script_after_task',
+            'script_after_task',
+          ].includes(hint.field ?? '')
+        ) ?? [])
+    : []
+)
+const scriptHooksIndex = computed(() => {
+  const notify = cards.value.findIndex(card => 'group' in card && card.group.name === 'notify')
+  return notify < 0 ? cards.value.length : notify
+})
 
 function actionBusy(group: string, hint: DeclarativeHint) {
   const key = `${group}.${hint.field}`
-  return hint.state === 'busy' || props.activeFields.includes(key) || props.runningKey === key
+  return triggerBusy(hint) || props.activeFields.includes(key) || props.runningKey === key
 }
 
 function fieldBindings(group: string, hint: DeclarativeHint) {
@@ -127,18 +166,16 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
     value: props.values[group]?.[field],
     options: translatedOptions(group, hint),
     disabled: props.disabled,
-    disabledReason: hint.editable === false ? t('core.plugins.readOnly') : undefined,
     loading: actionBusy(group, hint) || state?.loading.value,
     error: props.errors[key] || validationErrors.value[key] || state?.error.value || undefined,
     retry: state?.error.value ? state.execute : undefined,
     onCommit: () => emit('commit', group, field),
     onBlur: () => emit('commit', group, field),
-    onAction: (value: unknown) => emit('action', group, hint, value),
+    onAction: () => emit('action', group, hint),
     inlineAction: action && {
       ...action,
-      options: translatedOptions(action.group, action.hint),
       loading: actionBusy(action.group, action.hint),
-      run: (value: unknown) => emit('action', action.group, action.hint, value, { group, field }),
+      run: () => emit('action', action.group, action.hint, { group, field }),
     },
   }
 }
@@ -153,47 +190,122 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
         :items="stepItems"
         size="small"
       />
-      <template v-for="section in cards" :key="section.key">
-        <DeclarativeTable
-          v-if="'table' in section"
-          v-model:collapsed="collapsed[section.key]"
-          :collapsible="section.collapsible"
-          :id="section.id"
-          :table="section.table"
-          :column-types="section.columnTypes"
-          :title="section.title"
+      <template v-for="(section, index) in cards" :key="section.key">
+        <ScriptHooksFields
+          v-if="scriptHookHints.length && index === scriptHooksIndex"
+          :values="values.info ?? {}"
+          :hints="scriptHookHints"
           :namespace="namespace"
-          :scope="scope"
+          :errors="errors"
+          :disabled="disabled"
           @update:value="(group, field, value) => emit('update:value', group, field, value)"
+          @commit="(group, field) => emit('commit', group, field)"
+        />
+        <slot
+          :name="'group' in section ? `group-${section.group.name}` : `table-${section.table.key}`"
         >
-          <template #cell="{ group, field, update }">
-            <DeclarativeField
-              v-if="layout.hintFor(group, field)"
-              v-bind="fieldBindings(group, layout.hintFor(group, field)!)"
-              table-cell
-              @update:value="update"
-            />
-          </template>
-        </DeclarativeTable>
-        <SectionCard
-          v-else
-          :id="section.id"
-          v-model:collapsed="collapsed[section.key]"
-          :variant="blockMode ? 'plain' : 'card'"
-          :title="section.title"
-          :collapsible="section.collapsible"
-        >
-          <div class="declarative-field-grid">
-            <DeclarativeField
-              v-for="hint in section.group.hints"
-              :key="hint.field"
-              v-bind="fieldBindings(section.group.name, hint)"
-              :class="{ wide: isWideField(hint) }"
-              @update:value="emit('update:value', section.group.name, hint.field ?? '', $event)"
-            />
-          </div>
-        </SectionCard>
+          <DeclarativeTable
+            v-if="'table' in section"
+            v-model:collapsed="collapsed[section.key]"
+            :collapsible="section.collapsible"
+            :id="section.id"
+            :table="section.table"
+            :variant="sectionVariant"
+            :column-types="section.columnTypes"
+            :title="section.title"
+            :namespace="namespace"
+            :scope="scope"
+            @update:value="(group, field, value) => emit('update:value', group, field, value)"
+          >
+            <template #cell="{ group, field, update }">
+              <DeclarativeField
+                v-if="layout.hintFor(group, field)"
+                v-bind="fieldBindings(group, layout.hintFor(group, field)!)"
+                table-cell
+                @update:value="update"
+              />
+            </template>
+          </DeclarativeTable>
+          <SectionCard
+            v-else
+            :id="section.id"
+            v-model:collapsed="collapsed[section.key]"
+            :variant="sectionVariant"
+            :title="hideGroupTitle ? undefined : section.title"
+            :collapsible="section.collapsible"
+          >
+            <template
+              v-if="groupEnable(section.group) || i18n.config(`${section.group.name}.doc`)"
+              #actions
+            >
+              <DocLink
+                v-if="i18n.config(`${section.group.name}.doc`)"
+                :url="i18n.config(`${section.group.name}.doc`)!"
+                entry-source="script"
+              />
+              <DeclarativeField
+                v-if="groupEnable(section.group)"
+                hide-label
+                v-bind="fieldBindings(section.group.name, groupEnable(section.group)!)"
+                @update:value="emit('update:value', section.group.name, 'enabled', $event)"
+              />
+            </template>
+            <AccountInfoFields
+              v-if="userInfoPreset && section.group.name === 'info'"
+              :hints="section.group.hints.filter(hint => hint !== groupEnable(section.group))"
+            >
+              <template #field="{ hint }">
+                <DeclarativeField
+                  v-bind="fieldBindings('info', hint)"
+                  @update:value="emit('update:value', 'info', hint.field ?? '', $event)"
+                />
+              </template>
+            </AccountInfoFields>
+            <div v-else class="declarative-group-fields">
+              <div
+                v-for="(row, rowIndex) in groupFieldRows(section.group)"
+                :key="rowIndex"
+                class="config-field-grid"
+              >
+                <DeclarativeField
+                  v-for="hint in row"
+                  :key="hint.field"
+                  v-bind="fieldBindings(section.group.name, hint)"
+                  class="config-field-grid-item"
+                  :style="{ '--config-field-span': configurationFieldSpan(hint) }"
+                  @update:value="emit('update:value', section.group.name, hint.field ?? '', $event)"
+                />
+              </div>
+            </div>
+          </SectionCard>
+          <AccountConfigSource
+            v-if="'group' in section && userInfoPreset && section.group.name === 'info'"
+            :variant="sectionVariant"
+            :hints="section.group.hints"
+            :values="values.info ?? {}"
+            :options-for="hint => translatedOptions('info', hint)"
+            :state-for="stateFor"
+            :disabled="disabled"
+            :errors="{ ...validationErrors, ...errors }"
+            @change="
+              (field, value) => {
+                emit('update:value', 'info', field, value)
+                emit('commit', 'info', field)
+              }
+            "
+          />
+        </slot>
       </template>
+      <ScriptHooksFields
+        v-if="scriptHookHints.length && scriptHooksIndex === cards.length"
+        :values="values.info ?? {}"
+        :hints="scriptHookHints"
+        :namespace="namespace"
+        :errors="errors"
+        :disabled="disabled"
+        @update:value="(group, field, value) => emit('update:value', group, field, value)"
+        @commit="(group, field) => emit('commit', group, field)"
+      />
       <a-flex
         v-if="!blockMode && (wizard || $slots.actions)"
         justify="end"
@@ -237,29 +349,18 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
 .plugin-form {
   width: 100%;
 }
+.declarative-group-fields {
+  display: grid;
+  gap: 24px;
+}
+
 .section-list {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 32px;
   min-width: 0;
 }
 .section-list > :deep(.ui-section-card) {
   margin-bottom: 0;
-}
-.declarative-field-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  column-gap: 32px;
-  row-gap: 20px;
-  padding: 4px 0 12px;
-}
-.declarative-field-grid .wide {
-  grid-column: 1 / -1;
-}
-@container (max-width: 640px) {
-  .declarative-field-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 </style>
