@@ -14,6 +14,7 @@ import {
   addDiagnosticFile,
   CollectorState,
   maskVerbatimJsonText,
+  writeIssueReportZip,
 } from './issueReportCore'
 
 vi.mock('fs', { spy: true })
@@ -70,6 +71,82 @@ function frameworkTarget(scriptId: string) {
     new Set(['MaaFWConfig', 'M9AConfig', 'MSSConfig'])
   )
 }
+
+describe('专项问题包保存位置', () => {
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'export-issue-report-'))
+  })
+
+  afterEach(() => {
+    vi.mocked(fs.mkdirSync).mockRestore()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    '无权写入已有目录时报告系统写入错误，不生成 ZIP',
+    async () => {
+      const output = path.join(root, 'denied.zip')
+      fs.chmodSync(root, 0o555)
+      try {
+        await expect(writeIssueReportZip(new AdmZip(), output)).rejects.toMatchObject({
+          code: 'EACCES',
+        })
+        expect(fs.existsSync(output)).toBe(false)
+      } finally {
+        fs.chmodSync(root, 0o700)
+      }
+    }
+  )
+
+  it.each(['installation', 'framework'] as const)('%s: 能直接保存到已有盘根', async kind => {
+    const uid = '00000000000100000000000000000000'
+    const type = kind === 'framework' ? 'MaaFWConfig' : 'MaaConfig'
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: [{ uid, type }],
+        data: { [uid]: { Info: { Name: '测试', Path: path.join(root, 'installation') } } },
+      })
+    )
+    write('installation/debug/gui.log', 'fixture')
+    const save =
+      kind === 'framework'
+        ? frameworkTarget(uid)!.save
+        : (zipPath: string) =>
+            createInstallationIssueReport(
+              root,
+              zipPath,
+              installationRule('maa_adapter', type, 'maa', {
+                installationPathField: 'Path',
+                installationFiles: ['debug/gui.log'],
+              })
+            )
+
+    const nativeFs = await vi.importActual<typeof fs>('fs')
+    vi.mocked(fs.mkdirSync).mockImplementation((...args) => {
+      // Windows can refuse mkdir on a drive root even if files can be written there.
+      if (args[0] === root)
+        throw Object.assign(new Error('EPERM: mkdir drive root'), { code: 'EPERM' })
+      return Reflect.apply(nativeFs.mkdirSync, nativeFs, args)
+    })
+
+    for (const output of [path.join(root, 'report.zip'), path.join(root, 'new', 'report.zip')]) {
+      expect(await save(output)).toMatchObject({ success: true, zipPath: output })
+      expect(new AdmZip(output).getEntries().length).toBeGreaterThan(0)
+    }
+    const invalidTarget = path.join(root, 'installation')
+    if (kind === 'framework') {
+      expect(await save(invalidTarget)).toMatchObject({
+        success: false,
+        error: expect.stringMatching(/EISDIR|EPERM|EACCES/),
+      })
+    } else {
+      await expect(save(invalidTarget)).rejects.toMatchObject({
+        code: expect.stringMatching(/EISDIR|EPERM|EACCES/),
+      })
+    }
+  })
+})
 
 describe('MAA 静态问题包规则', () => {
   beforeEach(() => {
