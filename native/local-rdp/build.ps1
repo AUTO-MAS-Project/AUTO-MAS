@@ -1,7 +1,10 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string]$OutputDirectory,
-    [string]$WorkDirectory = (Join-Path ([IO.Path]::GetTempPath()) 'auto-mas-local-rdp')
+    [string]$WorkDirectory = (Join-Path ([IO.Path]::GetTempPath()) 'auto-mas-local-rdp'),
+    [string]$RdpRuntimeBundle = '',
+    [string]$RdpRuntimeSha256 = '',
+    [string]$RdpRuntimeTool = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +41,50 @@ if ($LASTEXITCODE -ne 0 -or -not ($cmakeHelp -match [regex]::Escape($generator))
 }
 Write-Host "CMake 生成器：$generator"
 New-Item -ItemType Directory -Force -Path $work, $out | Out-Null
+
+# Experimental consumer: reuse the x64 C ABI, not Yomori's C# or its RDP server.
+# No switches supplied still builds the original vendored copy.
+if ($RdpRuntimeBundle -or $RdpRuntimeSha256 -or $RdpRuntimeTool) {
+    if (-not $RdpRuntimeBundle -or -not $RdpRuntimeSha256 -or -not $RdpRuntimeTool) {
+        throw '实验运行时要求完整的 ZIP、SHA256 和包装工具'
+    }
+    if ($env:GITHUB_ACTIONS -ne 'true') { throw '共享运行时实验只在 GitHub Actions CI 构建' }
+    if ((Get-Item -LiteralPath $out).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw '不允许向链接目录写入实验产物'
+    }
+    if (Get-ChildItem -LiteralPath $out -Force | Select-Object -First 1) { throw '实验输出必须为空' }
+    $isolated = Join-Path $work ('shared-' + [guid]::NewGuid().ToString('N'))
+    $bundle = Join-Path $isolated 'package'
+    $hostBuild = Join-Path $isolated 'host'
+    $product = Join-Path $isolated 'product'
+    Invoke-NativeCommand $python @(
+        '-B', $RdpRuntimeTool, 'stage', '--bundle', $RdpRuntimeBundle, '--sha256', $RdpRuntimeSha256,
+        '--layout', 'sdk', '--out', $bundle
+    )
+    Invoke-NativeCommand cmake @(
+        '-S', $source, '-B', $hostBuild, '-G', $generator, '-A', 'x64',
+        "-DRDP_RUNTIME_SDK=$(Join-Path $bundle 'sdk')",
+        "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=$product"
+    )
+    Invoke-NativeCommand cmake @('--build', $hostBuild, '--config', 'Release', '--parallel')
+    if (-not (Test-Path -LiteralPath (Join-Path $product 'auto-mas-local-rdp.exe') -PathType Leaf)) {
+        throw '共享运行时宿主未生成'
+    }
+    $runtime = Join-Path $bundle 'runtime'
+    Copy-Item -Path (Join-Path $runtime '*.dll') -Destination $product
+    Copy-Item -LiteralPath (Join-Path $runtime 'ycn_rdp.capabilities.json') -Destination $product
+    Copy-Item -LiteralPath (Join-Path $bundle 'native-deps.lock.json'), (Join-Path $bundle 'build-origin.json') -Destination $product
+    Copy-Item -LiteralPath (Join-Path $bundle 'licenses') -Destination $product -Recurse
+    @"
+# 共享 RDP 原生运行时（试验）
+原生桥接来自 https://github.com/AITNR/Yomori/tree/f25b29810bbb0a1f63aba0550e485e8d408ffe1e ，保留 GPL-3.0。
+FreeRDP / WinPR、FFmpeg、OpenSSL、cJSON 和 zlib 的许可与来源见 licenses/、build-origin.json 和 native-deps.lock.json。
+这不是 AUTO-MAS 历史 vendored 快照；AUTO-MAS 宿主仍保留 AGPL-3.0。
+"@ | Set-Content -LiteralPath (Join-Path $product 'THIRD-PARTY.md') -Encoding UTF8
+    if (Get-ChildItem -LiteralPath $out -Force | Select-Object -First 1) { throw '实验输出发生并发写入' }
+    Copy-Item -Path (Join-Path $product '*') -Destination $out -Recurse
+    return
+}
 
 if (-not (Test-Path -LiteralPath (Join-Path $vcpkgRoot '.git'))) {
     Invoke-NativeCommand git @('init', $vcpkgRoot)
