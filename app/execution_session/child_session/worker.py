@@ -1,9 +1,7 @@
 """复用 Windows 同账户分身启动器，派发前后核对登录代次。"""
 
 import asyncio
-import ctypes as C
 import threading
-from ctypes import wintypes as W
 from dataclasses import replace
 from typing import Any
 from uuid import uuid4
@@ -25,77 +23,13 @@ from app.execution_session.child_session.launcher import (
     create_executor_pipe,
     run_executor,
 )
-from app.execution_session.child_session.native import (
-    bind,
-    checked,
-    child_session,
-    process_session,
-    wtsapi32,
-)
+from app.execution_session.child_session.native import process_session
 
-from ..errors import SessionUnavailable
-from ..types import ExecutionSessionTarget, ReadySession, WorkerLaunchSpec
+from ..errors import SessionCleanupUnconfirmed, SessionUnavailable
+from ..types import ReadySession, WorkerLaunchSpec
+from .session_identity import identity
 from .stream import PipeStream
 from .worker_diagnostics import QueuedWorkerLog
-
-
-class _WTSInfo(C.Structure):
-    # WTSINFOW，WTSQuerySessionInformation 的 WTSSessionInfo 信息类。
-    _fields_ = [
-        ("state", W.DWORD),
-        ("session", W.DWORD),
-        ("counters", W.DWORD * 6),
-        ("station", W.WCHAR * 32),
-        ("domain", W.WCHAR * 17),
-        ("user", W.WCHAR * 21),
-        ("connect", C.c_int64),
-        ("disconnect", C.c_int64),
-        ("last_input", C.c_int64),
-        ("logon", C.c_int64),
-        ("now", C.c_int64),
-    ]
-
-
-def session_times(session_id: int) -> tuple[int, int, int]:
-    """同一次 WTS 查询返回会话状态、连接时间及登录时间。"""
-    query = bind(
-        wtsapi32,
-        "WTSQuerySessionInformationW",
-        W.BOOL,
-        W.HANDLE,
-        W.DWORD,
-        C.c_int,
-        C.POINTER(C.c_void_p),
-        C.POINTER(W.DWORD),
-    )
-    ptr = C.c_void_p()
-    size = W.DWORD()
-    checked(query(None, session_id, 24, C.byref(ptr), C.byref(size)), "WTSSessionInfo")
-    try:
-        if not ptr or size.value < C.sizeof(_WTSInfo):
-            raise SessionUnavailable("无法读取 Windows 会话登录时间")
-        info = C.cast(ptr, C.POINTER(_WTSInfo)).contents
-        if info.session != session_id:
-            raise SessionUnavailable("Windows 会话未就绪")
-        return info.state, info.connect, info.logon
-    finally:
-        bind(wtsapi32, "WTSFreeMemory", None, C.c_void_p)(ptr)
-
-
-def session_logon_time(session_id: int) -> int:
-    state, _, logon = session_times(session_id)
-    if state != 0 or not logon:
-        raise SessionUnavailable("Windows 会话未就绪")
-    return logon
-
-
-def identity(target: ExecutionSessionTarget, session_id: int) -> ReadySession:
-    if child_session() != session_id:
-        raise SessionUnavailable("桌面分身已变化")
-    return ReadySession(
-        target, session_id, current_identity()[1], session_logon_time(session_id)
-    )
-
 
 _workers_lock = threading.Lock()
 _workers: set["Worker"] = set()
@@ -243,7 +177,22 @@ class Worker:
                 pass
 
 
-async def spawn(session: ReadySession, spec: WorkerLaunchSpec) -> Worker:
+async def spawn(
+    session: ReadySession,
+    spec: WorkerLaunchSpec,
+    *,
+    local_worker_sid: str | None = None,
+) -> Worker:
+    def verify_identity() -> None:
+        if local_worker_sid is not None:
+            from ..windows_session import verify_local_login
+
+            verify_local_login(session, local_worker_sid)
+        elif identity(session.target, session.session_id) != replace(
+            session, adopted=False
+        ):
+            raise SessionUnavailable("桌面分身登录已变化")
+
     # 每次启动使用独立的本地标识，不记录任务、账号或管道名。
     correlation = uuid4().hex
     launcher_log = DesktopLog(
@@ -257,24 +206,32 @@ async def spawn(session: ReadySession, spec: WorkerLaunchSpec) -> Worker:
     pipe = None
     log("worker_launch_requested")
     try:
-        if identity(session.target, session.session_id) != replace(
-            session, adopted=False
-        ):
-            raise SessionUnavailable("桌面分身登录已变化")
+        verify_identity()
         stage = "pipe_create"
-        name, pipe = create_executor_pipe()
+        name, pipe = (
+            create_executor_pipe()
+            if local_worker_sid is None
+            else create_executor_pipe(local_worker_sid)
+        )
         stage = "task_scheduler"
         pythoncom.CoInitialize()
+        running: list[Any] = []
+        handed_off = False
         try:
             folder, registration = run_executor(
                 session.session_id,
                 source=spec.source_root,
                 root=spec.work_path,
-                account=current_identity()[0],
+                account=local_worker_sid or current_identity()[0],
                 pipe_name=name,
                 worker_module="app.execution_session.worker_entry",
                 log=launcher_log,
                 correlation=correlation,
+                **(
+                    {"local_session": session, "record_running": running.append}
+                    if local_worker_sid is not None
+                    else {}
+                ),
             )
             try:
                 stage = "wait_for_pipe"
@@ -290,24 +247,57 @@ async def spawn(session: ReadySession, spec: WorkerLaunchSpec) -> Worker:
                                 raise
                             await asyncio.sleep(0.05)
                 stage = "verify_pipe_peer"
-                pid = client_pid(pipe, session.session_id)
-                if identity(session.target, session.session_id) != replace(
-                    session, adopted=False
-                ):
-                    _terminate_pid(pid)
-                    raise SessionUnavailable("启动执行器期间登录已变化")
+                pid = (
+                    client_pid(pipe, session.session_id)
+                    if local_worker_sid is None
+                    else client_pid(pipe, session.session_id, local_worker_sid)
+                )
+                try:
+                    verify_identity()
+                except SessionUnavailable:
+                    # Do not kill a PID of a changed local login. Closing its verified pipe
+                    # aborts worker startup before sending task data.
+                    if local_worker_sid is None:
+                        _terminate_pid(pid)
+                    raise
                 log("worker_pipe_verified", workerPid=pid)
+                if local_worker_sid is not None:
+                    stage = "attach_job"
+                    worker = Worker(session, pid, pipe, log=log)
+                    handed_off = True
                 stage = "scheduler_cleanup"
             finally:
                 try:
-                    folder.DeleteTask(registration, 0)
+                    try:
+                        if running and not handed_off:
+                            try:
+                                running[0].Stop()
+                                async with asyncio.timeout(5):
+                                    while running[0].State in (
+                                        2,
+                                        4,
+                                    ):  # queued or running
+                                        await asyncio.sleep(0.05)
+                            except (pywintypes.error, TimeoutError) as error:
+                                raise SessionCleanupUnconfirmed(
+                                    "local_worker_start_cleanup_unverified"
+                                ) from error
+                    finally:
+                        folder.DeleteTask(registration, 0)
                 finally:
                     # 计划任务的 COM 引用必须在当前线程退出 COM 前释放。
                     del folder
+        except BaseException:
+            if handed_off:
+                await worker.terminate()
+                await worker.wait()
+            raise
         finally:
+            running.clear()
             pythoncom.CoUninitialize()
-        stage = "attach_job"
-        worker = Worker(session, pid, pipe, log=log)
+        if not handed_off:
+            stage = "attach_job"
+            worker = Worker(session, pid, pipe, log=log)
         log("worker_job_attached", workerPid=pid)
         return worker
     except BaseException as error:

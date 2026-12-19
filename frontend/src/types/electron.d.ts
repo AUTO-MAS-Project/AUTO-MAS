@@ -244,6 +244,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     uninstalls?: readonly string[]
   ): Promise<import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview>
   pluginPreviewCancel(): Promise<void>
+  appUpdateConfirm(operationId: string, policy: 'wait' | 'stop'): Promise<void>
   appUpdateStart(
     version: string,
     input: import('../../electron/services/appUpdateTypes').AppUpdateSettings,
@@ -304,7 +305,8 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   powerWarningStart?: () => Promise<void>
   /** 倒计时结束或取消：撤回置顶 */
   powerWarningEnd?: () => Promise<void>
-  appQuit: () => Promise<void>
+  appQuit: () => Promise<boolean>
+  appStopBackendForQuit?: () => Promise<{ success: boolean; error?: string }>
   appObserveBackendClose?: (request?: FrontendCloseRequest) => void
   /** 等待用户确认期间暂停退出兜底，保留关闭请求锁。 */
   appWaitForQuitConfirmation?: () => Promise<boolean>
@@ -510,7 +512,11 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   desktopSessionGetPrompt?: () => Promise<DesktopSessionPrompt | null>
   desktopSessionRespondToPrompt?: (id: number, action: DesktopSessionPromptAction) => Promise<void>
   onDesktopSessionPrompt?: (callback: () => void) => () => void
-  desktopSessionRepair?: (plan: DesktopSessionRepair[]) => Promise<string | undefined>
+  desktopSessionRepair?: (
+    plan: DesktopSessionRepair[],
+    allowPreservePendingReboot?: boolean
+  ) => Promise<string | undefined>
+  desktopSessionUndoRepair?: (recordId: string) => Promise<string | undefined>
   desktopSessionPending?: () => Promise<DesktopSessionPendingRequest | null>
   desktopSessionStart?: (request: DesktopSessionStartRequest) => Promise<DesktopSessionStartResult>
   desktopSessionSetControlMode?: (

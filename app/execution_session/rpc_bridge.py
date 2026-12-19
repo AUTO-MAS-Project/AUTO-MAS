@@ -397,6 +397,7 @@ class Accounts:
     @asynccontextmanager
     async def game(self, user: TaskUserItem) -> AsyncIterator[None]:
         from app.config import config_manager
+        from app.config.task_fields import _temporary_binding
 
         from .games import mount_client
 
@@ -416,10 +417,12 @@ class Accounts:
             ):
                 # 逐号拿票前设备不一定已挂载，快照激活时引用可能回落为未绑定。
                 # 只用本次已授权的目标补齐分身内存配置，不回写宿主或提前占用设备。
-                async with config_manager.transaction():
-                    entry.game.game_id = game["uid"]
-                    entry.game.device_id = game["device_id"]
-                    await entry.commit()
+                with _temporary_binding(entry):
+                    async with config_manager.transaction():
+                        entry.game.game_id = game["uid"]
+                        entry.game.device_id = game["device_id"]
+                        entry.game.unavailable_reason = ""
+                        await entry.commit()
             yield
         finally:
             await self.bridge.call("release_user_game", uid=uid)

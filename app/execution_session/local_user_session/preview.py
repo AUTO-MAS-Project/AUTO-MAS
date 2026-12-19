@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
-from ..errors import SessionConflict, SessionUnavailable
+from ..errors import SessionCleanupUnconfirmed, SessionConflict, SessionUnavailable
 from ..manager import ExecutionSessionManager
 from ..types import (
     CloseMode,
@@ -28,7 +28,7 @@ RESOLUTION_SIZES = {"1080p": (1920, 1080), "1440p": (2560, 1440)}
 
 
 def _primary_size() -> tuple[int, int]:
-    from ..child_session.native import primary_size
+    from ..windows_session import primary_size
 
     return primary_size()
 
@@ -61,7 +61,7 @@ def _account_sessions(username: str) -> dict[int, AccountSession]:
     import win32api
     import win32ts
 
-    from ..child_session.worker import session_times
+    from ..windows_session import session_times
 
     server = win32ts.WTS_CURRENT_SERVER_HANDLE
     machine = win32api.GetComputerName().casefold()
@@ -96,23 +96,25 @@ def _account_sessions(username: str) -> dict[int, AccountSession]:
 
 
 def _parameters(
-    channel: LocalChannel, window: PreviewWindow
+    channel: LocalChannel, window: PreviewWindow | None
 ) -> tuple[bytes, dict[int, AccountSession]]:
     from app.utils.windows.local_rdp.accounts import credential
 
-    from ..child_session.native import process_session
+    from ..windows_session import process_session
 
-    if process_session(window.parent_pid) != process_session(os.getpid()):
+    if window is not None and process_session(window.parent_pid) != process_session(
+        os.getpid()
+    ):
         raise SessionUnavailable("local_preview_window_invalid")
     saved = credential({"username": channel.username, "sid": channel.sid})
     payload = json.dumps(
         {
             **saved,
             "host": "127.0.0.2",
-            "hwnd": window.hwnd,
-            "parentPid": window.parent_pid,
-            "width": window.width,
-            "height": window.height,
+            "hwnd": window.hwnd if window else "0",
+            "parentPid": window.parent_pid if window else 0,
+            "width": window.width if window else 1920,
+            "height": window.height if window else 1080,
         },
         ensure_ascii=False,
     ).encode("utf-8")
@@ -148,7 +150,7 @@ class LocalPreview:
     def __init__(
         self,
         channel: LocalChannel,
-        window: PreviewWindow,
+        window: PreviewWindow | None,
         request_id: UUID,
         executable: Path,
         stopped: Callable[["LocalPreview"], None],
@@ -170,6 +172,12 @@ class LocalPreview:
             asyncio.get_running_loop().create_future()
         )
         self._control: asyncio.Future[str] | None = None
+        self._view: asyncio.Future[str] | None = None
+        self._write_lock = asyncio.Lock()
+
+    @property
+    def is_live(self) -> bool:
+        return self._process is not None and self._process.returncode is None
 
     def probe_environment(self) -> EnvironmentProbeResult:
         return EnvironmentProbeResult(
@@ -216,11 +224,21 @@ class LocalPreview:
                 raise SessionUnavailable("local_preview_connect_timeout")
             if error := self._ready.result():
                 raise SessionUnavailable(error)
-            return await self._confirm_session(target, previous, stop, self._reader)
+            ready = await self._confirm_session(target, previous, stop, self._reader)
+            from ..windows_session import verify_local_login
+
+            await asyncio.to_thread(verify_local_login, ready, self.channel.sid)
+            if control_mode == "mas" and not ready.adopted:
+                await self.set_control_mode("mas")
+            return ready
         except BaseException:
-            if not await self._disconnect() and self._reader is not None:
-                # 进程仍未确认退出，由宿主持有占用直到管道和进程收尾。
-                await asyncio.shield(self._reader)
+            if not await self._disconnect():
+                raise SessionCleanupUnconfirmed(
+                    "local_preview_close_unverified",
+                    is_gone=lambda: (
+                        self._process is None or self._process.returncode is not None
+                    ),
+                )
             raise
         finally:
             stop.cancel()
@@ -284,6 +302,8 @@ class LocalPreview:
                         self._ready.set_result(None)
                     case "control" if self._control and not self._control.done():
                         self._control.set_result(event.get("detail", ""))
+                    case "view" if self._view and not self._view.done():
+                        self._view.set_result(event.get("detail", ""))
                     case "diagnostics" if isinstance(event.get("detail"), str):
                         self.diagnostics = event["detail"][:8192]
                     case "error":
@@ -308,9 +328,15 @@ class LocalPreview:
                 self._ready.set_result(self.error or "local_preview_disconnected")
             if self._control and not self._control.done():
                 self._control.set_result("")
+            if self._view and not self._view.done():
+                self._view.set_result("")
             self._stopped(self)
 
     async def set_control_mode(self, mode: SessionControlMode) -> None:
+        async with self._write_lock:
+            await self._set_control_mode(mode)
+
+    async def _set_control_mode(self, mode: SessionControlMode) -> None:
         if self._process is None or self._process.stdin is None or self.stop.is_set():
             raise SessionUnavailable("local_preview_disconnected")
         self._control = asyncio.get_running_loop().create_future()
@@ -329,6 +355,33 @@ class LocalPreview:
             raise
         finally:
             self._control = None
+
+    async def set_view(self, window: PreviewWindow | None) -> None:
+        from ..windows_session import process_session
+
+        if window and process_session(window.parent_pid) != process_session(
+            os.getpid()
+        ):
+            raise SessionUnavailable("local_preview_window_invalid")
+        async with self._write_lock:
+            if (
+                self._process is None
+                or self._process.stdin is None
+                or self.stop.is_set()
+            ):
+                raise SessionUnavailable("local_preview_disconnected")
+            code = f"A{window.hwnd},{window.parent_pid}\n" if window else "D"
+            expected = "attached" if window else "detached"
+            self._view = asyncio.get_running_loop().create_future()
+            try:
+                self._process.stdin.write(code.encode("ascii"))
+                await self._process.stdin.drain()
+                if await asyncio.wait_for(self._view, 4) != expected:
+                    raise SessionUnavailable("local_preview_view_unconfirmed")
+            except (OSError, TimeoutError) as error:
+                raise SessionUnavailable("local_preview_view_unconfirmed") from error
+            finally:
+                self._view = None
 
     async def _disconnect(self) -> bool:
         process, reader = self._process, self._reader
@@ -360,22 +413,30 @@ class LocalPreview:
 
 
 class LocalPreviewService:
+    """Owns channels and view attachments; manager owns readiness and lifetime."""
+
     def __init__(
         self, sessions: ExecutionSessionManager, executable: Callable[[], Path]
     ):
         self.sessions = sessions
         self.executable = executable
         self.connections: dict[str, LocalPreview] = {}
+        self._views: dict[str, UUID] = {}
+        self._opening: dict[str, tuple[UUID, asyncio.Event, asyncio.Event]] = {}
 
-    def _stopped(self, preview: LocalPreview) -> None:
-        if self.connections.get(preview.channel.id) is preview:
-            if preview.attached:
-                self.sessions.invalidate(preview.target)
-            self.connections.pop(preview.channel.id)
+    def stopped(self, preview: LocalPreview) -> None:
+        channel_id = preview.channel.id
+        if self.connections.get(channel_id) is preview:
+            self.connections.pop(channel_id)
+            self._views.pop(channel_id, None)
+            self.sessions.invalidate(preview.target)
 
     def get(self, channel_id: str, request_id: UUID) -> LocalPreview | None:
-        preview = self.connections.get(channel_id)
-        return preview if preview and preview.request_id == request_id else None
+        return (
+            self.connections.get(channel_id)
+            if self._views.get(channel_id) == request_id
+            else None
+        )
 
     async def attach(
         self,
@@ -384,45 +445,63 @@ class LocalPreviewService:
         window: PreviewWindow,
         stop: asyncio.Event,
     ) -> None:
-        if channel_id in self.connections:
+        target = ExecutionSessionTarget(kind="local_user", channel_id=channel_id)
+        if channel_id in self._views:
             raise SessionConflict("session_in_use")
-        channel = next(
-            (
-                item
-                for item in self.sessions.local_settings().channels
-                if item.id == channel_id
-            ),
-            None,
-        )
-        if channel is None:
-            raise SessionUnavailable("local_channel_missing")
-        preview = LocalPreview(
-            channel, window, request_id, self.executable(), self._stopped, stop
-        )
-        self.connections[channel_id] = preview
+        self._views[channel_id] = request_id
+        finished = asyncio.Event()
+        self._opening[channel_id] = (request_id, stop, finished)
+        attached = False
         try:
-            lease = await self.sessions.acquire_local_preview(
-                channel_id, preview, cancel_event=preview.stop
+            lease = await self.sessions.acquire_session_lease(
+                target, preview=True, cancel_event=stop
             )
             try:
-                if preview.stop.is_set() or self.get(channel_id, request_id) is None:
-                    raise SessionUnavailable(
-                        preview.error or "local_preview_disconnected"
-                    )
-                self.sessions.preview(preview.target, True)
-                preview.attached = True
+                host = self.get(channel_id, request_id)
+                if host is None or stop.is_set():
+                    raise SessionUnavailable("local_preview_cancelled")
+                await host.set_view(window)
+                if stop.is_set():
+                    await host.set_view(None)
+                    raise SessionUnavailable("local_preview_cancelled")
+                host.attached = True
+                self.sessions.preview(target, True)
+                attached = True
             finally:
-                lease.release(abandoned=not preview.attached)
-        except BaseException:
-            if self.get(channel_id, request_id) is preview:
-                self.connections.pop(channel_id)
-            raise
+                lease.release(abandoned=not attached)
+        finally:
+            if not attached and self._views.get(channel_id) == request_id:
+                self._views.pop(channel_id, None)
+            self._opening.pop(channel_id, None)
+            finished.set()
 
     async def detach(self, channel_id: str, request_id: UUID) -> None:
-        if preview := self.get(channel_id, request_id):
-            preview.stop.set()
-            result = await self.sessions.request_close(
-                preview.target, mode="disconnect", expected_provider=preview
-            )
-            if not result.closed:
-                raise SessionUnavailable(result.reason)
+        if opening := self._opening.get(channel_id):
+            if opening[0] == request_id:
+                opening[1].set()
+                await opening[2].wait()
+            else:
+                return
+        preview = self.get(channel_id, request_id)
+        if preview is None:
+            return
+        await preview.set_view(None)
+        if self.get(channel_id, request_id) is preview:
+            preview.attached = False
+            self._views.pop(channel_id, None)
+            self.sessions.preview(preview.target, False)
+
+    async def close(self, channel_id: str, request_id: UUID, mode: CloseMode) -> None:
+        preview = self.get(channel_id, request_id)
+        if preview is None:
+            raise SessionUnavailable("session_changed")
+        # Read and compare in the same loop turn; do not close a replacement slot.
+        reserved = self.sessions.close_token(preview.target)
+        if reserved is None:
+            raise SessionUnavailable("session_changed")
+        with self.sessions.seal(preview.target):
+            if self.sessions.close_token(preview.target) != reserved:
+                raise SessionUnavailable("session_changed")
+            result = await self.sessions.request_close(preview.target, mode=mode)
+        if not result.closed:
+            raise SessionUnavailable(result.reason)

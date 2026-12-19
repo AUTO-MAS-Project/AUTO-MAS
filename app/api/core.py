@@ -250,6 +250,16 @@ class ChangeOwnerIn(BaseModel):
 
 class ChangeBeginIn(ChangeOwnerIn):
     policy: ChangePolicy
+    instanceId: str | None = None
+
+
+class ChangeAbortIn(ChangeOwnerIn):
+    leaseId: str | None = None
+    instanceId: str | None = None
+
+
+class UpdateExitIn(BaseModel):
+    leaseId: str = Field(min_length=1)
 
 
 @contextmanager
@@ -282,6 +292,8 @@ async def change_snapshot() -> dict[str, object]:
 @change_router.post("/begin", dependencies=[Depends(_require_change_control_token)])
 async def begin_change(body: ChangeBeginIn) -> dict[str, object]:
     with _change_conflicts():
+        if body.instanceId is not None and body.instanceId != ChangeGate.instance_id:
+            raise ChangeConflict("instance_changed", "后端已重新启动，请重新预检")
         ChangeGate.begin(body.ownerId, body.policy)
     return ChangeGate.snapshot()
 
@@ -294,10 +306,38 @@ async def stop_change(body: ChangeOwnerIn) -> dict[str, object]:
 
 
 @change_router.post("/abort", dependencies=[Depends(_require_change_control_token)])
-async def abort_change(body: ChangeOwnerIn) -> dict[str, object]:
+async def abort_change(body: ChangeAbortIn) -> dict[str, object]:
     with _change_conflicts():
-        ChangeGate.abort(body.ownerId)
+        if body.instanceId is not None:
+            if body.instanceId != ChangeGate.instance_id:
+                raise ChangeConflict("instance_changed", "后端已重新启动")
+            # begin 回执可能丢失。只撤销这次封口，不查询会推进分身关闭的排空快照。
+            current = ChangeGate.active
+            if (
+                current
+                and current.source == "change"
+                and current.owner_id == body.ownerId
+                and (body.leaseId is None or body.leaseId == current.lease_id)
+            ):
+                await ChangeGate.abort_online(body.ownerId, body.leaseId)
+            return {"instanceId": body.instanceId, "releasedOwnerId": body.ownerId}
+        await ChangeGate.abort_online(body.ownerId, body.leaseId)
     return ChangeGate.snapshot()
+
+
+@change_router.post(
+    "/prepare-update-exit", dependencies=[Depends(_require_change_control_token)]
+)
+async def prepare_update_exit(body: UpdateExitIn) -> OutBase:
+    with _change_conflicts():
+        if ShutdownCoordinator.owner_handoff:
+            # 同一活动租约下先完成分身收尾；受管 Runtime 的无请求体 /close
+            # 之后直接采用已预检的 update_restart 意图，不再另存一份状态。
+            ChangeGate.check_update_exit(body.leaseId)
+            await ShutdownCoordinator.prepare_quit("update_restart")
+        else:
+            ChangeGate.prepare_update_exit(body.leaseId)
+    return OutBase()
 
 
 @contextmanager
@@ -361,10 +401,20 @@ class CloseIn(BaseModel):
 
 @Commands.register("core.close")
 async def _request_close(reason: ExitReason = "normal") -> OutBase:
-    with _change_conflicts():
-        accepted = ShutdownCoordinator.request_close(
-            reason, preserve_backend=should_preserve_backend()
-        )
+    try:
+        return await _close_response(reason)
+    except ChangeConflict as error:
+        return OutBase(code=409, status="error", message=str(error))
+
+
+async def _close_response(
+    reason: ExitReason, *, runtime_loopback: bool = False
+) -> OutBase:
+    accepted = await ShutdownCoordinator.request_close(
+        reason,
+        preserve_backend=should_preserve_backend(),
+        runtime_loopback=runtime_loopback,
+    )
     return OutBase() if accepted else OutBase(message="关闭流程已在进行中")
 
 
@@ -375,9 +425,17 @@ async def _request_close(reason: ExitReason = "normal") -> OutBase:
     status_code=200,
 )
 async def close(request: Request, body: CloseIn | None = None) -> OutBase:
+    runtime_loopback = ShutdownCoordinator.owner_handoff
+    if runtime_loopback:
+        await require_local_change_client(request)
     if body is not None and body.reason in ("restart", "update_restart"):
         await require_local_change_client(request)
         await _require_change_control_token(request)
+        # 桌面整包升级沿用 close，不改变普通关闭与既有调用方的请求模型。
+        lease_id = request.headers.get("X-Mas-Change-Lease")
+        if body.reason == "update_restart" and lease_id is not None:
+            with _change_conflicts():
+                ChangeGate.check_update_exit(lease_id)
     if (
         body is not None
         and body.reason == "update_restart"
@@ -399,4 +457,9 @@ async def close(request: Request, body: CloseIn | None = None) -> OutBase:
                     "message": "仍有任务正在执行或收尾，请等待排空后再更新重启。",
                 },
             )
-    return await _request_close(body.reason if body else "normal")
+    reason = body.reason if body else "normal"
+    if body is None and ChangeGate.active and ChangeGate.active.update_exit_prepared:
+        # 旧 Runtime 的 stdin.shutdown 随后会发送无请求体的关闭请求。
+        reason = "update_restart"
+    with _change_conflicts():
+        return await _close_response(reason, runtime_loopback=runtime_loopback)

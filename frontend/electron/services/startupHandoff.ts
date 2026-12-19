@@ -26,7 +26,7 @@ import {
   readRepairChoices,
   environmentDigest,
   pluginsDigest,
-  prepareStartupCandidate,
+  planCandidate,
   queryStartupRelease,
 } from './startupCandidate'
 import { getLogger } from './logger'
@@ -318,7 +318,18 @@ export class StartupHandoff {
           : op.baseline.installedPluginsDigest,
         excludedVersions: op.failureEvidence.excludedVersions,
       }
-      writeJson(configFile, latest)
+      try {
+        writeJson(configFile, latest)
+      } catch (error) {
+        if (error instanceof Error) {
+          const code = (error as NodeJS.ErrnoException).code
+          // 只向持久化记录保留系统错误码，不写入可能含本机路径的原始报错。
+          if (typeof code === 'string' && /^E[A-Z0-9]{1,31}$/.test(code)) {
+            throw new OperationFailure(code, op.stage, true, error.message)
+          }
+        }
+        throw error
+      }
       op.target.lastSuccessfulAppVersion = current
     }
     checkpoint(appRoot, op, 'completed', restored ? 'rolled_back' : 'ready')
@@ -595,7 +606,7 @@ export class StartupHandoff {
               await resumeCandidate(this.config, client, op, signal, progress)
             } else {
               if (!probe) checkpoint(appRoot, op, 'preparing')
-              swap = await prepareStartupCandidate(
+              const prepare = await planCandidate(
                 this.config,
                 client,
                 op,
@@ -605,6 +616,7 @@ export class StartupHandoff {
                 progress,
                 this.confirm
               )
+              swap = prepare ? await prepare() : false
             }
             signal.throwIfAborted()
             if (!swap && !op.operationId) {
@@ -684,7 +696,14 @@ export class StartupHandoff {
           }
           return await success()
         } catch (error) {
-          if (this.backend.getStatus().isRunning) await this.backend.stopForHandoff()
+          try {
+            if (this.backend.getStatus().isRunning) await this.backend.stopForHandoff()
+          } catch (cleanupError) {
+            getLogger('启动接管').warn(
+              '启动失败后未能确认后端已停止，保留原始失败记录',
+              cleanupError
+            )
+          }
           if (lostLock || op.stage === 'completed') throw error
           if (
             op.stage === 'rolling_back' &&

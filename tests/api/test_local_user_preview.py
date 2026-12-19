@@ -12,7 +12,9 @@ from httpx import ASGITransport, AsyncClient
 from app.api import desktop_session, local_user_preview
 from app.execution_session import ExecutionSessionManager, ExecutionSessionSpec
 from app.execution_session.errors import SessionConflict
+from app.execution_session import windows_session
 from app.execution_session.local_user_session import preview
+from app.execution_session.local_user_session.provider import LocalUserSessionProvider
 from app.execution_session.local_user_session.settings import LocalSessionConfig
 
 
@@ -30,6 +32,10 @@ class PreviewProcess:
             self.stdout.feed_data(b'{"state":"control","detail":"mas"}\n')
         elif data == b"M":
             self.stdout.feed_data(b'{"state":"control","detail":"manual"}\n')
+        elif data.startswith(b"A"):
+            self.stdout.feed_data(b'{"state":"view","detail":"attached"}\n')
+        elif data == b"D":
+            self.stdout.feed_data(b'{"state":"view","detail":"detached"}\n')
 
     async def drain(self) -> None:
         pass
@@ -68,6 +74,15 @@ def local_api(tmp_path, monkeypatch):
     executable = tmp_path / "preview.exe"
     executable.touch()
     service = preview.LocalPreviewService(manager, lambda: executable)
+    provider = LocalUserSessionProvider(service)
+    monkeypatch.setattr(
+        LocalUserSessionProvider,
+        "probe_environment",
+        lambda _: preview.EnvironmentProbeResult(True),
+    )
+    manager.register(provider)
+    monkeypatch.setattr(windows_session, "verify_local_login", lambda *args: None)
+    monkeypatch.setattr(windows_session, "process_session", lambda _: 1)
     monkeypatch.setattr(local_user_preview, "SUPPORTED", True)
     monkeypatch.setattr(local_user_preview, "sessions", manager)
     monkeypatch.setattr(local_user_preview, "service", service)
@@ -160,12 +175,16 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
             if finish == "cancel_confirmation":
                 await asyncio.wait_for(queried.wait(), 3)
             if finish in {"cancel", "cancel_confirmation"}:
-                detached = await client.post(url + "/detach", json=current)
-                assert detached.json()["channels"][0]["phase"] == "idle"
+                await client.post(url + "/detach", json=current)
                 assert (await asyncio.wait_for(attaching, 3)).json() == {
                     "code": "local_preview_cancelled"
                 }
-                assert process.exited.is_set() and not manager.active
+                async with asyncio.timeout(3):
+                    while not process.exited.is_set() or manager.active:
+                        await asyncio.sleep(0.01)
+                assert (await client.get(url + "/state")).json()["channels"][0][
+                    "phase"
+                ] == "idle"
                 return
             attached = (await asyncio.wait_for(attaching, 3)).json()
             if finish in {"stale_session", "ambiguous_session"}:
@@ -176,8 +195,8 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
             changed = await client.post(
                 url + "/control-mode", json={**current, "mode": "mas"}
             )
-            assert changed.json()["channels"][0]["controlMode"] == "mas"
-            assert process.input == [b"test\n", b"R"]
+            assert changed.json() == {"code": "local_session_not_owned"}
+            assert process.input == [b"test\n", b"A42,9\n"]
             if finish == "disconnect":
                 process.close()
                 async with asyncio.timeout(3):
@@ -192,9 +211,10 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
             )
             assert not process.exited.is_set()
             detached = await client.post(url + "/detach", json=current)
-            assert detached.json()["channels"][0]["phase"] == "idle"
-            assert process.exited.is_set()
-            assert not manager.active and not service.connections
+            assert detached.json()["channels"][0]["phase"] == "connected"
+            assert process.input[-1] == b"D"
+            assert not process.exited.is_set()
+            assert manager.active and service.connections
         finally:
             process.close()
             attaching.cancel()

@@ -2,15 +2,17 @@ import { EventEmitter } from 'node:events'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { registerLocalRdp } from './localRdpHandlers'
 
-const { handle, authorize, windows } = vi.hoisted(() => ({
+const { handle, authorize, windows, showMessageBox } = vi.hoisted(() => ({
   handle: vi.fn(),
   authorize: vi.fn(() => true),
+  showMessageBox: vi.fn(async () => ({ response: 0 })),
   windows: [] as { show: ReturnType<typeof vi.fn>; isDestroyed: () => boolean }[],
 }))
 
 vi.mock('electron', () => ({
   app: { on: vi.fn() },
   ipcMain: { handle },
+  dialog: { showMessageBox },
   BrowserWindow: class extends EventEmitter {
     private destroyed = false
     show = vi.fn()
@@ -48,6 +50,8 @@ afterEach(() => {
   handle.mockClear()
   authorize.mockReset().mockReturnValue(true)
   windows.splice(0)
+  showMessageBox.mockReset()
+  showMessageBox.mockResolvedValue({ response: 0 })
 })
 
 it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
@@ -195,7 +199,9 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
     const closeEvent = { defaultPrevented: false, preventDefault: vi.fn() }
     windows[0].emit('close', closeEvent)
     expect(closeEvent.preventDefault).toHaveBeenCalled()
-    expect(windows[0].hide).toHaveBeenCalledOnce()
+    expect(showMessageBox).toHaveBeenCalledOnce()
+    await Promise.resolve()
+    expect(windows[0].isDestroyed()).toBe(false)
     expect(calls.some(call => call.path.endsWith('/detach'))).toBe(false)
 
     await invoke({}, 'show', { id: 'one' })

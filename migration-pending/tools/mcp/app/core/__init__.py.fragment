@@ -1,5 +1,0 @@
-    from .mcp import MCP as MCP
-
-    "MCP": (".mcp", "MCP"),
-
-    "MCP",

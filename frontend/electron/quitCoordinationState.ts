@@ -8,6 +8,13 @@ export function canRequestRendererClose(state: QuitCoordinationState): boolean {
   return !state.coordinatedQuit && !state.forceQuitInProgress && !state.quitRequestInFlight
 }
 
+/** 不能让迟到的重启请求改写已经开始或完成预检的退出原因。 */
+export function canRequestApplicationRestart(
+  state: QuitCoordinationState & { backendStopInFlight: boolean; backendStopped: boolean }
+): boolean {
+  return canRequestRendererClose(state) && !state.backendStopInFlight && !state.backendStopped
+}
+
 /** 只有 renderer 已完成协调关闭后，Electron 才能真正退出。 */
 export function canElectronExitImmediately(state: QuitCoordinationState): boolean {
   return state.coordinatedQuit

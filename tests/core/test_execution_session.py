@@ -1,7 +1,6 @@
 """执行会话公共契约，不依赖 Windows 登录环境。"""
 
 import asyncio
-import json
 from typing import ClassVar
 
 import pytest
@@ -15,14 +14,11 @@ from app.execution_session.errors import (
     SessionConflict,
     SessionReadyTimeout,
     SessionUnavailable,
-    SessionUnsupported,
 )
-from app.execution_session.local_user_session.settings import LocalSessionConfig
 from app.execution_session.types import (
     CloseResult,
     EnvironmentProbeResult,
     ReadySession,
-    WorkerLaunchSpec,
 )
 from app.models.config import ScriptEntry
 from app.models.config.queue import QueueItem
@@ -63,7 +59,7 @@ class Child:
             raise asyncio.CancelledError
         return ReadySession(target, 2, "test", self.calls, adopted=self.adopted)
 
-    async def request_close(self, session_id, *, mode="logoff", force=False):
+    async def request_close(self, session, *, mode="logoff", force=False):
         self.stopped.set()
         return CloseResult(True)
 
@@ -116,205 +112,12 @@ async def test_preview_preferences_preserve_shutdown_ownership(origin):
     lease.release()
     await asyncio.wait_for(closing, 3)
     provider.request_close.assert_awaited_once_with(
-        2, mode="logoff" if origin == "task" else "disconnect", force=True
+        lease.session, mode="logoff" if origin == "task" else "disconnect", force=True
     )
     assert not manager.active
 
 
 child = ExecutionSessionSpec.resolve("child_session")
-
-
-@pytest.fixture
-def local_sessions(tmp_path):
-    path = tmp_path / "local-rdp.json"
-    config = LocalSessionConfig(lambda: path)
-    manager = ExecutionSessionManager(local_config=config)
-    assert manager.local_mode() == "desktop-session"
-    path.write_text(
-        json.dumps(
-            {
-                "mode": "desktop-session",
-                "channels": [{"id": "one", "username": "Test", "sid": "S-1-5-21"}],
-            }
-        ),
-        encoding="utf-8",
-    )
-    return manager, path
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("first", ["desktop", "local"])
-async def test_local_mode_changes_and_session_reservations_are_serialized(
-    local_sessions, first
-):
-    manager, _ = local_sessions
-    desktop, local = Child(), Local()
-    manager.register(desktop)
-    if first == "desktop":
-        provider = desktop
-        acquiring = asyncio.create_task(manager.acquire_session_lease(child))
-    else:
-        manager.set_local_mode("local-rdp")
-        provider = local
-        acquiring = asyncio.create_task(manager.acquire_local_preview("one", local))
-    try:
-        await asyncio.wait_for(provider.started.wait(), 3)
-        other_mode = "local-rdp" if first == "desktop" else "desktop-session"
-        with pytest.raises(SessionConflict, match="local_session_mode_busy"):
-            manager.set_local_mode(other_mode)
-        if first == "desktop":
-            with pytest.raises(SessionConflict, match="desktop_session_mode_active"):
-                await manager.acquire_local_preview("one", local)
-        else:
-            with pytest.raises(SessionConflict, match="无法启动桌面分身"):
-                await manager.acquire_session_lease(child)
-        assert (local if first == "desktop" else desktop).calls == 0
-    finally:
-        acquiring.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await acquiring
-        await asyncio.wait_for(manager.shutdown(), 3)
-    manager.set_local_mode(other_mode)
-    assert manager.local_mode() == other_mode
-    manager.set_local_mode("desktop-session" if first == "desktop" else "local-rdp")
-    provider.ready.set()
-    if first == "desktop":
-        lease = await manager.acquire_session_lease(child)
-    else:
-        lease = await manager.acquire_local_preview("one", local)
-    lease.release()
-    assert (await manager.request_close(lease.session.target)).closed
-
-
-@pytest.mark.asyncio
-async def test_detaching_desktop_preview_preserves_mode_lock_until_task_and_close_finish(
-    local_sessions,
-):
-    manager, _ = local_sessions
-    provider = Child()
-    provider.ready.set()
-    manager.register(provider)
-    async with await manager.acquire_session_lease(child):
-        manager.preview(child, True)
-        manager.preview(child, False)
-        assert manager.in_use(child)
-        with pytest.raises(SessionConflict, match="local_session_mode_busy"):
-            manager.set_local_mode("local-rdp")
-    assert not manager.in_use(child)
-    closing = asyncio.Event()
-    closed = asyncio.Event()
-
-    async def disconnect(*args, **kwargs):
-        closing.set()
-        await closed.wait()
-        return CloseResult(True)
-
-    provider.request_close = disconnect
-    stopping = asyncio.create_task(manager.request_close(child))
-    try:
-        await asyncio.wait_for(closing.wait(), 3)
-        with pytest.raises(SessionConflict, match="local_session_mode_busy"):
-            manager.set_local_mode("local-rdp")
-    finally:
-        closed.set()
-        assert (await asyncio.wait_for(stopping, 3)).closed
-    manager.set_local_mode("local-rdp")
-
-
-@pytest.mark.asyncio
-async def test_local_preview_keeps_occupancy_until_disconnect_is_confirmed(
-    local_sessions,
-):
-    from unittest.mock import AsyncMock
-
-    manager, path = local_sessions
-    manager.set_local_mode("local-rdp")
-    local = Local(adopted=True)
-    local.ready.set()
-    local.set_control_mode = AsyncMock()
-    local.request_close = AsyncMock(
-        side_effect=[CloseResult(False, "close_unverified"), CloseResult(True)]
-    )
-    async with await manager.acquire_local_preview("one", local) as lease:
-        target = lease.session.target
-        assert manager.control_mode(target) == "manual"
-        assert not manager.in_use(target)
-        assert all(
-            "local_user:" not in row.value for row in manager.options(queue_item=True)
-        )
-        with pytest.raises(SessionUnsupported):
-            await manager.acquire_session_lease(target)
-        with pytest.raises(SessionUnavailable):
-            root = path.parent
-            await lease.spawn_worker(WorkerLaunchSpec(root, root, root, root, root))
-        await manager.set_control_mode(target, "mas")
-        local.set_control_mode.assert_awaited_once_with("mas")
-        assert manager.control_mode(target) == "mas"
-    with pytest.raises(SessionUnavailable, match="close_unverified"):
-        await manager.shutdown()
-    with pytest.raises(SessionConflict, match="local_session_mode_busy"):
-        manager.set_local_mode("desktop-session")
-    await manager.shutdown()
-    local.request_close.assert_awaited_with(2, mode="disconnect", force=True)
-    manager.set_local_mode("desktop-session")
-
-
-@pytest.mark.asyncio
-async def test_invalid_local_config_blocks_both_paths(local_sessions):
-    manager, path = local_sessions
-    manager.register(Child())
-    path.write_text('{"mode":"unknown","channels":[]}', encoding="utf-8")
-    with pytest.raises(SessionUnavailable, match="local_session_config_invalid"):
-        await manager.acquire_session_lease(child)
-    with pytest.raises(SessionUnavailable, match="local_session_config_invalid"):
-        await manager.acquire_local_preview("one", Local())
-    with pytest.raises(SessionUnavailable, match="local_session_config_invalid"):
-        manager.set_local_mode("local-rdp")
-    assert not manager.active
-    assert json.loads(path.read_text(encoding="utf-8"))["mode"] == "unknown"
-
-
-@pytest.mark.asyncio
-async def test_local_mode_api_requires_local_token_and_preserves_config_on_write_failure(
-    local_sessions, monkeypatch
-):
-    from httpx import ASGITransport, AsyncClient
-
-    from app.api import desktop_session
-    from app.utils.common import io
-
-    manager, path = local_sessions
-    monkeypatch.setattr(desktop_session, "sessions", manager)
-    monkeypatch.setattr(desktop_session, "authenticated", lambda token: token == "test")
-    app = FastAPI()
-    desktop_session.install_control(app)
-    url = "/internal/execution-session/local-mode"
-    headers = {desktop_session.CONTROL_HEADER: "test"}
-
-    def cannot_save(*args):
-        raise OSError("disk failure")
-
-    async with AsyncClient(
-        transport=ASGITransport(app, client=("127.0.0.1", 0)), base_url="http://test"
-    ) as client:
-        payload = {"mode": "local-rdp"}
-        assert (await client.post(url, json=payload)).status_code == 403
-        before = path.read_bytes()
-        with monkeypatch.context() as patch:
-            patch.setattr(io, "atomic_write", cannot_save)
-            failure = await client.post(url, json=payload, headers=headers)
-        assert failure.json() == {"code": "local_session_config_write_failed"}
-        assert path.read_bytes() == before
-        assert (await client.get(url, headers=headers)).json() == {
-            "mode": "desktop-session",
-            "busy": False,
-        }
-        result = await client.post(url, json=payload, headers=headers)
-        assert result.json() == {"mode": "local-rdp", "busy": False}
-        assert (
-            json.loads(path.read_bytes())["channels"] == json.loads(before)["channels"]
-        )
-    assert url not in app.openapi()["paths"]
 
 
 def test_inheritance_and_explicit_main():
@@ -651,28 +454,34 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "Power"):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["script", "user", "local_conflict"])
-async def test_real_l3_replays_validation_failure(
-    scheduler, tmp_path, monkeypatch, local_sessions, stage
+@pytest.mark.parametrize("stage", ["script", "user", "derived", "host_derived"])
+async def test_real_l3_replays_validation_and_derived_result(
+    scheduler, tmp_path, monkeypatch, stage
 ):
     import importlib
     import os
     import sys
-    from contextlib import nullcontext
+    from contextlib import ExitStack, nullcontext
     from dataclasses import replace
     from unittest.mock import AsyncMock, Mock
     from uuid import uuid4
 
+    from app.config import config_manager
     from app.core import Config, Notify, Plugin
     from app.core.task_manager import _TaskManager
     from app.models.task import TaskItem, TaskUserItem
     from app.task import script_expander
+    from app.utils.common.io import read_dict_file
 
     module_name = f"synthetic_l3_adapter_{uuid4().hex}"
     (tmp_path / f"{module_name}.py").write_text(
-        """from pathlib import Path
-from pydantic import Field
-from app.config import ConfigCollection, ConfigGroup, collection
+        """import asyncio
+from pathlib import Path
+from typing import Annotated
+from pydantic import Field, model_validator
+from app.config import ConfigAggregateError, ConfigCollection, ConfigGroup, collection
+from app.config.task_fields import _TaskField
+from app.execution_session.services import is_worker
 from app.models.config import ScriptEntry, UserEntry
 from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
 from app.task.mode_worker import AutoProxyWorker
@@ -683,8 +492,33 @@ class Reports(UserEntry.Notify):
     if_send_six_star: bool = False
 
 
+class Runtime(ConfigGroup):
+    checkpoint: int = 0
+    derived_result: int = 0
+    derive_on_host: Annotated[bool, _TaskField.INPUT] = False
+    host_multiplier: Annotated[int, _TaskField.HOST] = 0
+
+    @model_validator(mode="after")
+    def derive_result(self, info):
+        if (info.context or {}).get("entry") is None:
+            return self
+        if self.__dict__["derive_on_host"]:
+            # 这项宿主配置不下发，分身无结果差量，宿主却会另行算出一个值。
+            multiplier = self.__dict__["host_multiplier"]
+        elif is_worker():
+            # 模拟只存在于分身的本轮读数，宿主不能靠重跑校验补回漏传。
+            multiplier = 3
+        else:
+            return self
+        object.__setattr__(
+            self, "derived_result", self.__dict__["checkpoint"] * multiplier
+        )
+        return self
+
+
 class SyntheticUserConfig(UserEntry):
     notify: Reports = Field(default_factory=Reports)
+    result: Runtime = Field(default_factory=Runtime)
 
 
 class SyntheticScriptConfig(ScriptEntry):
@@ -706,11 +540,30 @@ class SyntheticWorker(AutoProxyWorker):
         return None
 
     async def main_logic(self) -> None:
+        result = self.user_config.result
+        assert result.host_multiplier == 0
+        result.checkpoint = 7
+        await self.user_config.commit()
+        assert result.derived_result == (0 if result.derive_on_host else 21)
         await self.user_info.set_state(status="完成")
 
 
 class SyntheticExpander(UserExpander):
+    def __init__(self, script, config, *, device=None):
+        super().__init__(script, config, device=device)
+        self.constructor_check = asyncio.create_task(self._probe_constructor_scope())
+
+    async def _probe_constructor_scope(self):
+        self.script_config.info.name = "构造器后台写设置"
+        try:
+            await self.script_config.commit()
+        except ConfigAggregateError as error:
+            assert "不是自动任务结果" in str(error)
+        else:
+            raise AssertionError("构造器子任务不能绕过任务配置规则")
+
     async def check(self) -> str | None:
+        await self.constructor_check
         assert self.script_config.notify.if_send_six_star
         assert self.script_config.notify.to_address == ""
         if not self.script_config.Info.RootPath:
@@ -784,8 +637,9 @@ class PLUGIN(ScriptAdapterPlugin):
             process.session = session
             return process
 
+    persistence = ExitStack()
     try:
-        manager, _ = local_sessions
+        manager = ExecutionSessionManager()
         provider = LocalWorker()
         provider.ready.set()
         manager.register(provider)
@@ -800,8 +654,11 @@ class PLUGIN(ScriptAdapterPlugin):
         monkeypatch.setattr(Plugin, "check_prefetch", decl.prefetch_check)
         (tmp_path / "work").mkdir()
         (tmp_path / "game").mkdir()
+        if stage in {"derived", "host_derived"}:
+            # 存在性检查的占位文件，测试不会启动它。
+            (tmp_path / "game" / "synthetic_app.exe").touch()
         payload = (
-            {"Info": {"RootPath": str(tmp_path / "game")}} if stage == "user" else {}
+            {"Info": {"RootPath": str(tmp_path / "game")}} if stage != "script" else {}
         )
         policy_source = {
             "if_send_six_star": True,
@@ -825,13 +682,19 @@ class PLUGIN(ScriptAdapterPlugin):
         )
         await task.scripts.commit()
         script = task.scripts[sid]
-        account = entry.users.add(
-            PLUGIN.decl.user_type, payload={"notify": policy_source}
-        )
+        account_payload = {"notify": policy_source}
+        if stage == "host_derived":
+            persisted_path = tmp_path / "managed.yaml"
+            config_manager.register_root(entry, persisted_path)
+            persistence.callback(config_manager.unregister_root, entry)
+            account_payload["result"] = {"derive_on_host": True, "host_multiplier": 3}
+        account = entry.users.add(PLUGIN.decl.user_type, payload=account_payload)
         disabled = entry.users.add(
             PLUGIN.decl.user_type, payload={"info": {"enabled": False}}
         )
         await entry.users.commit()
+        if stage == "host_derived":
+            await config_manager.flush()
         uid = script.users.add(
             TaskUserItem, payload={"info": {"user_id": str(account)}}
         )
@@ -846,23 +709,10 @@ class PLUGIN(ScriptAdapterPlugin):
         expander = script_expander.ScriptExpander(
             task, _TaskManager(plugin_expander=Mock(side_effect=AssertionError))
         )
-        if stage == "local_conflict":
-            manager.set_local_mode("local-rdp")
-            local = Local()
-            local.ready.set()
-            async with await manager.acquire_local_preview("one", local):
-                await asyncio.wait_for(expander._run_script(script), 30)
-                assert script.status == "异常"
-                assert script.users[uid].status == "异常"
-                assert "无法启动桌面分身" in script.current.log
-                assert provider.calls == 0
-                assert not entry.is_locked
-            await manager.shutdown()
-            return
         await asyncio.wait_for(expander._run_script(script), 30)
         assert not entry.is_locked
         assert (await manager.request_close(child)).closed
-        if stage == "user":
+        if stage in {"user", "derived"}:
             assert script.users[skip].status == "跳过", (
                 script.status,
                 script.current.log,
@@ -870,14 +720,34 @@ class PLUGIN(ScriptAdapterPlugin):
                 report.await_count,
                 provider.calls,
             )
+        if stage != "script":
             assert not entry.users[account].is_locked
             assert not entry.users[disabled].is_locked
-        assert script.status == "异常"
-        assert script.users[uid].status == "异常"
-        reason = script.users[uid].iter_history_logs()[0][1].status
-        assert ("安装目录" if stage == "script" else "synthetic_app.exe") in reason
+        if stage == "derived":
+            assert script.status == script.users[uid].status == "完成"
+            persisted = entry.users[account].result
+            assert (persisted.checkpoint, persisted.derived_result) == (7, 21)
+        elif stage == "host_derived":
+            assert script.status == "异常"
+            assert "主进程处理执行器请求失败" in script.current.log
+            result = entry.users[account].result
+            assert (result.checkpoint, result.derived_result) == (0, 0)
+            await config_manager.flush()
+            stored = read_dict_file(persisted_path)["users"]["data"][str(account)]
+            assert stored["result"] == {
+                "checkpoint": 0,
+                "derived_result": 0,
+                "derive_on_host": True,
+                "host_multiplier": 3,
+            }
+        else:
+            assert script.status == "异常"
+            assert script.users[uid].status == "异常"
+            reason = script.users[uid].iter_history_logs()[0][1].status
+            assert ("安装目录" if stage == "script" else "synthetic_app.exe") in reason
         assert report.await_args.kwargs["task_info"] is task
     finally:
+        persistence.close()
         sys.modules.pop(module_name, None)
 
 

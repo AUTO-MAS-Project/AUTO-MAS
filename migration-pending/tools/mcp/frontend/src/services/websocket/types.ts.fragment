@@ -1,6 +1,0 @@
-import type { McpStatusData } from '../../api'
-
-export const WS_ID_MCP = 'MCP'
-export const WS_MCP_STATUS_UPDATED = 'mcp.status.updated'
-
-  [WS_MCP_STATUS_UPDATED]: McpStatusData

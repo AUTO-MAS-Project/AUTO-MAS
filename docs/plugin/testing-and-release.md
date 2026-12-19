@@ -100,7 +100,7 @@ SDK 契约变更合入 `dev` 并完成分号后，按宿主实际 SDK 版本验�
 
 准备发版时，按与主程序版本对应的发行 SDK 重新验证配套包。覆盖预置和迁移插件及旧档，在实际宿主检查面板保存回读、配置升级、任务和排序、账号引用与宿主消息。
 
-将通过验收的宿主、Runtime、安装程序和 wheel 列入支持表，附平台、版本、提交及各阶段制品摘要。用这组发行件执行[四条路径和故障恢复验收](environment-changes.md#发行验收)后再启用新入口。
+将通过验收的宿主、Runtime、安装程序和 wheel 列入[支持表](acceptance/support-table.md)，附平台、版本、提交及各阶段制品摘要。阶段命令与状态口径见[发行件验收](acceptance/README.md)：`scripts/plugin_release_acceptance.py` 从 Simple 发行源核对精确 SDK、T04 `provenance` 摘要与已装版本升级，缺包归「待验收」。用这组发行件执行[四条路径和故障恢复验收](environment-changes.md#发行验收)后再启用新入口。
 
 ## 3. 打包与发布
 

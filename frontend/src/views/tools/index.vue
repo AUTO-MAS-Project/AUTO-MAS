@@ -6,7 +6,6 @@ import { AppPage, PageHeader, PageSurface, StateView } from '@/components/ui'
 import { onConnected } from '@/services/websocket/connection'
 import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
 import { WS_ID_PLUGIN, WS_PLUGIN_CAPABILITIES_UPDATED } from '@/services/websocket/types'
-import { compatibleWheel } from '@/utils/pluginScriptTypes'
 import { useToolList } from '@/composables/useToolConfig'
 import ToolPanel from './ToolPanel.vue'
 
@@ -14,12 +13,7 @@ const { t } = useI18n()
 const list = useToolList()
 const activeTab = ref('')
 const panel = ref<InstanceType<typeof ToolPanel>>()
-const tools = computed(() =>
-  (list.data.value?.data ?? []).flatMap(item => {
-    const mount = compatibleWheel(item.legacyPanel)
-    return item.configUid || mount ? [{ ...item, configUid: item.configUid ?? '', mount }] : []
-  })
-)
+const tools = computed(() => list.data.value?.data ?? [])
 const active = computed(() => tools.value.find(tool => tool.pluginId === activeTab.value))
 watch(
   tools,
@@ -83,11 +77,10 @@ onBeforeRouteLeave(() => panel.value?.canLeave() ?? true)
             </template>
             <div v-if="activeTab === tool.pluginId" class="tools-panel">
               <ToolPanel
-                :key="tool.configUid || tool.pluginId"
+                :key="tool.configUid"
                 :ref="instance => (panel = instance as InstanceType<typeof ToolPanel> | undefined)"
                 :plugin-id="tool.pluginId"
                 :config-uid="tool.configUid"
-                :legacy="tool.mount"
                 :refresh="refresh"
               />
             </div>

@@ -94,17 +94,6 @@ def without_sources(snapshot: dict) -> dict:
     return {key: value for key, value in snapshot.items() if key not in SOURCE_GROUPS}
 
 
-def export_snapshot(entry: "ConfigEntry", snapshot: dict[str, Any]) -> dict[str, Any]:
-    """宿主序列化完成后清理：去掉通知来源及自定义导出器改名产生的副本。"""
-    cleaned = without_sources(snapshot)
-    declared = set(getattr(entry, "_cfg_group_fields", ())) | set(
-        getattr(entry, "_cfg_collection_fields", ())
-    )
-    if declared:
-        cleaned = {key: value for key, value in cleaned.items() if key in declared}
-    return cleaned
-
-
 def global_view(setting: "GlobalConfig") -> dict:
     return {"Notify": _read(setting, "Notify", _GLOBAL) or {}}
 

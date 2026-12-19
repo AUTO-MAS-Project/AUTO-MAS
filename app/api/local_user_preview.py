@@ -1,10 +1,8 @@
 """本地用户预览的 Electron 内部 API，挂载于已鉴权的执行会话路由。"""
 
 import asyncio
-import os
 import platform
 import sys
-from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
@@ -12,10 +10,9 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from app.core.change_drain import ChangeGate, TaskAdmissionClosed
-from app.execution_session import sessions
+from app.execution_session import local_preview_service as service, sessions
 from app.execution_session.errors import SessionUnavailable
 from app.execution_session.local_user_session.preview import (
-    LocalPreviewService,
     PreviewWindow,
     resolution_size,
 )
@@ -27,19 +24,6 @@ SUPPORTED = sys.platform == "win32" and platform.machine().lower() in {
     "amd64",
     "x86_64",
 }
-
-
-def _executable() -> Path:
-    from app.core import Config
-
-    root = Path(os.getenv("AUTO_MAS_APP_ROOT") or Config.install_path)
-    bundled = root / "resources" / "local-rdp" / "auto-mas-local-rdp.exe"
-    if bundled.is_file() or os.getenv("AUTO_MAS_ENV") == "production":
-        return bundled
-    return Config.source_path / "frontend" / "build-native" / "local-rdp" / bundled.name
-
-
-service = LocalPreviewService(sessions, _executable)
 
 
 def _snapshot() -> dict[str, Any]:
@@ -54,7 +38,7 @@ def _snapshot() -> dict[str, Any]:
                 phase="disconnecting"
                 if preview.stop.is_set()
                 else "connected"
-                if preview.attached
+                if preview.attached or service.sessions.close_token(preview.target)
                 else "connecting",
                 controlMode=sessions.control_mode(preview.target),
             )
@@ -363,6 +347,29 @@ async def detach(view: PreviewRequest) -> dict[str, Any]:
         return _code(error)
 
 
+class PreviewClose(PreviewRequest):
+    mode: Literal["disconnect", "logoff"]
+
+
+@router.post("/close")
+async def close(view: PreviewClose) -> dict[str, Any]:
+    try:
+        async with ChangeGate.session_operation():
+            preview = service.get(view.id, view.requestId)
+            if preview is None:
+                return {"code": "session_changed"}
+            if view.mode == "disconnect":
+                await service.detach(view.id, view.requestId)
+            else:
+                # Preempting managed work must never happen from a view dialog.
+                if sessions.in_use(preview.target):
+                    return {"code": "session_in_use"}
+                await service.close(view.id, view.requestId, "logoff")
+        return _snapshot()
+    except (SessionUnavailable, TaskAdmissionClosed) as error:
+        return _code(error)
+
+
 class PreviewControl(PreviewRequest):
     mode: SessionControlMode
 
@@ -374,9 +381,7 @@ async def set_control_mode(view: PreviewControl) -> dict[str, Any]:
             preview = service.get(view.id, view.requestId)
             if not preview or not preview.attached or preview.stop.is_set():
                 return {"code": "session_changed"}
-            await sessions.set_control_mode(
-                preview.target, view.mode, expected_provider=preview
-            )
+            await sessions.set_control_mode(preview.target, view.mode)
         return _snapshot()
     except (SessionUnavailable, TaskAdmissionClosed) as error:
         return _code(error)

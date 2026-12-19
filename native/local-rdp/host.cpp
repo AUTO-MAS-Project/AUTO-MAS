@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <cjson/cJSON.h>
@@ -57,6 +58,8 @@ bool set_protocol_output() {
 
 struct Host {
     HWND owner = nullptr;
+    DWORD host_session = 0;
+    std::string view_command;
     HWND window = nullptr;
     int session = 0;
     bool connected = false;
@@ -216,6 +219,73 @@ struct Host {
         fit();
     }
 
+    bool move_view(HWND next, DWORD expected_pid) {
+        if (next) {
+            DWORD actual_pid = 0;
+            DWORD next_session = 0;
+            GetWindowThreadProcessId(next, &actual_pid);
+            if (!actual_pid || actual_pid != expected_pid ||
+                !ProcessIdToSessionId(actual_pid, &next_session) ||
+                next_session != host_session) return false;
+        }
+        ShowWindow(window, SW_HIDE);
+        const auto old = GetWindowLongPtrW(window, GWL_STYLE);
+        auto style = old & ~(WS_CHILD | WS_POPUP);
+        style |= next ? WS_CHILD : WS_POPUP;
+        SetLastError(0);
+        if (!SetWindowLongPtrW(window, GWL_STYLE, style) && GetLastError()) return false;
+        SetLastError(0);
+        if (!SetParent(window, next) && GetLastError()) {
+            SetWindowLongPtrW(window, GWL_STYLE, old);
+            return false;
+        }
+        owner = next;
+        client_width = 0;
+        client_height = 0;
+        if (next) {
+            resize();
+            ShowWindow(window, SW_SHOWNA);
+        }
+        return true;
+    }
+
+    bool consume(char byte) {
+        if (!view_command.empty()) {
+            if (byte != '\n') {
+                if (view_command.size() >= 40) return false;
+                view_command.push_back(byte);
+                return true;
+            }
+            auto command = std::move(view_command);
+            view_command.clear();
+            const auto delimiter = command.find(',');
+            if (delimiter == std::string::npos || delimiter < 2 ||
+                command.find_first_not_of("0123456789", 1) != delimiter ||
+                command.find_first_not_of("0123456789", delimiter + 1) != std::string::npos ||
+                delimiter + 1 == command.size()) return false;
+            char* end = nullptr;
+            const auto hwnd = std::strtoull(command.c_str() + 1, &end, 10);
+            const auto pid = std::strtoull(command.c_str() + delimiter + 1, &end, 10);
+            const bool moved = hwnd && pid && pid <= 0xffffffffULL &&
+                move_view(reinterpret_cast<HWND>(hwnd), static_cast<DWORD>(pid));
+            emit("view", moved ? "attached" : "error");
+            return true;
+        }
+        if (byte == 'A') {
+            view_command = "A";
+            return true;
+        }
+        if (byte == 'D') {
+            emit("view", move_view(nullptr, 0) ? "detached" : "error");
+            return true;
+        }
+        if (byte != 'M' && byte != 'R') return false;
+        manual_input = byte == 'M';
+        EnableWindow(window, manual_input);
+        emit("control", manual_input ? "manual" : "mas");
+        return true;
+    }
+
     void pointer(UINT message, WPARAM keys, LPARAM position) const {
         if (!connected || !width || !height || !client_width || !client_height) return;
         POINT point{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
@@ -276,22 +346,20 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     switch (message) {
         case WM_TIMER: {
             DWORD available = 0;
-            if (!IsWindow(host->owner) || !PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0,
-                                                        nullptr, &available, nullptr)) {
+            if ((host->owner && !IsWindow(host->owner)) ||
+                !PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0,
+                               nullptr, &available, nullptr)) {
                 PostQuitMessage(0);
                 break;
             }
-            if (available) {
-                char command = 0;
+            for (DWORD i = 0; i < std::min<DWORD>(available, 64); ++i) {
+                char byte = 0;
                 DWORD read = 0;
-                if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), &command, 1, &read, nullptr) ||
-                    read != 1 || (command != 'M' && command != 'R')) {
+                if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), &byte, 1, &read, nullptr) ||
+                    read != 1 || !host->consume(byte)) {
                     PostQuitMessage(0);
                     break;
                 }
-                host->manual_input = command == 'M';
-                EnableWindow(window, host->manual_input);
-                emit("control", host->manual_input ? "manual" : "mas");
             }
             host->resize();
             if (!host->connected) break;
@@ -377,8 +445,14 @@ int run() {
     char* end = nullptr;
     host.owner = hwnd ? reinterpret_cast<HWND>(std::strtoull(hwnd, &end, 10)) : nullptr;
     DWORD owner_pid = 0;
-    GetWindowThreadProcessId(host.owner, &owner_pid);
-    if (!host.owner || !end || *end || !owner_pid || owner_pid != parent_pid ||
+    DWORD owner_session = 0;
+    if (host.owner) GetWindowThreadProcessId(host.owner, &owner_pid);
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &host.host_session) ||
+        !hwnd || !end || *end ||
+        (host.owner
+            ? !owner_pid || owner_pid != parent_pid ||
+              !ProcessIdToSessionId(owner_pid, &owner_session) || owner_session != host.host_session
+            : std::string(hwnd) != "0" || parent_pid != 0) ||
         !host_name || std::string(host_name) != "127.0.0.2" || !account || !*account ||
         !password || !*password || port <= 0 || port > 65535) {
         emit("error", "本地 FreeRDP 连接参数无效");
@@ -393,7 +467,8 @@ int run() {
     klass.hInstance = instance;
     klass.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClassW(&klass);
-    host.window = CreateWindowExW(0, klass.lpszClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+    const DWORD style = host.owner ? WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS : WS_POPUP;
+    host.window = CreateWindowExW(0, klass.lpszClassName, L"", style,
                                  0, 0, 1, 1, host.owner, nullptr, instance, &host);
     if (!host.window) {
         emit("error", "无法创建 FreeRDP 内嵌窗口");

@@ -42,7 +42,7 @@ class PreviewSessionProvider(Protocol):
     async def set_control_mode(self, mode: SessionControlMode) -> None: ...
 
     async def request_close(
-        self, session_id: int, *, mode: CloseMode = "logoff", force: bool = False
+        self, session: ReadySession, *, mode: CloseMode = "logoff", force: bool = False
     ) -> CloseResult: ...
 
 

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { getLocalApiEndpoint } from './initializationHandlers'
 import { isApplicationWindowSender } from './analyticsHandlers'
@@ -43,6 +43,7 @@ async function host<T extends object>(
 export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
   readonly pendingSystemOperations: boolean
   waitForSystemOperations: () => Promise<void>
+  finalizePreviewForQuit: () => void
 } {
   const supported = process.platform === 'win32' && process.arch === 'x64'
   const previews = new Map<string, Preview>()
@@ -90,6 +91,14 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
       }
     }, 1500)
     statusTimer.unref()
+  }
+
+  function finalizePreviewForQuit(): void {
+    appQuitting = true
+    if (statusTimer) clearTimeout(statusTimer)
+    statusTimer = undefined
+    // The backend has already finished its session policy. Never ask it again.
+    for (const [id, preview] of previews) releaseWindow(id, preview)
   }
 
   function releaseWindow(id: string, preview: Preview): void {
@@ -182,10 +191,34 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
     previews.set(id, preview)
     window.on('close', event => {
       if (preview.closing || appQuitting) return
-      // 关闭画面窗口只隐藏预览，保持已建立的 RDP 连接。
       event.preventDefault()
-      window.hide()
-      preview.shown = false
+      if (!preview.connected) {
+        void detach(id, preview).then(() => releaseWindow(id, preview)).catch(() => undefined)
+        return
+      }
+      preview.closing = true
+      void dialog.showMessageBox(window, {
+        type: 'question',
+        title: '本地多用户预览',
+        message: '仅断开预览会保留后台会话；注销会结束该会话中的程序。',
+        buttons: ['取消', '仅断开预览', '注销会话'],
+        cancelId: 0,
+        defaultId: 0,
+      }).then(async ({ response }) => {
+        if (response === 0 || appQuitting || previews.get(id) !== preview) return
+        if (response === 1) await detach(id, preview)
+        else await host('local-preview/close', { id, requestId: preview.requestId, mode: 'logoff' })
+        releaseWindow(id, preview)
+      }).catch(async () => {
+        if (!window.isDestroyed()) {
+          await dialog.showMessageBox(window, {
+            type: 'warning',
+            message: '未能确认本地会话已收尾；预览保留，请确认没有运行或排队任务后重试。',
+          })
+        }
+      }).finally(() => {
+        if (!preview.released) preview.closing = false
+      })
     })
     window.on('closed', () => {
       if (previews.get(id) === preview) previews.delete(id)
@@ -227,7 +260,14 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
 
   async function show(id: string): Promise<LocalRdpState> {
     const preview = previews.get(id)
-    if (!preview || preview.window.isDestroyed()) return state()
+    if (!preview || preview.window.isDestroyed()) {
+      const snapshot = await host<LocalRdpState>('local-preview/state')
+      const owner = mainWindow()
+      if (owner && snapshot.channels.some(channel => channel.id === id && channel.phase === 'connected')) {
+        return connect(id, owner, '1080p')
+      }
+      return snapshot
+    }
     const snapshot = await host<LocalRdpState>('local-preview/state')
     const active = snapshot.channels.some(channel => channel.id === id && channel.phase !== 'idle')
     if (!active) {
@@ -325,5 +365,6 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
       return pendingSystem.size > 0
     },
     waitForSystemOperations,
+    finalizePreviewForQuit,
   }
 }

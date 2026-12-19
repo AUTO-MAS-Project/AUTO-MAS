@@ -100,3 +100,28 @@ def test_retry_rebuilds_only_preset_output(preset, tmp_path):
     assert (out / "solver-input.json").read_bytes() == b"new"
     assert (out / table.name).read_bytes() == b"catalog"
     assert binary.read_bytes() == b"runtime"
+
+
+def test_cnb_upload_includes_only_manifests_paired_with_setup_zip(
+    tmp_path, monkeypatch
+):
+    monkeypatch.syspath_prepend(str(ROOT / ".github/workflows"))
+    release_assets = importlib.import_module("release_assets").release_assets
+    setup = "AUTO-MAS-Setup-v5.10.0-x64.zip"
+    portable = "AUTO-MAS-Portable-v5.10.0-x64.zip"
+    legacy = "AUTO-MAS-Setup-v5.9.0-x64.zip"
+    for name in (
+        setup,
+        setup + ".json",
+        portable,
+        portable + ".json",
+        legacy,
+        "AUTO-MAS-Setup-v5.8.0-x64.zip.json",
+    ):
+        (tmp_path / name).touch()
+    assert {asset.name for asset in release_assets(tmp_path)} == {
+        setup,
+        setup + ".json",
+        portable,
+        legacy,
+    }

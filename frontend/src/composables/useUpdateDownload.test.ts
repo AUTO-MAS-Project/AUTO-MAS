@@ -3,6 +3,8 @@ import type { AppUpdateEvent } from '../../electron/services/appUpdateTypes'
 
 const boundary = vi.hoisted(() => ({
   start: vi.fn(),
+  confirm: vi.fn(),
+  status: vi.fn(),
   switchToCnb: vi.fn(),
   cancel: vi.fn(),
   cancelPreview: vi.fn(async () => {}),
@@ -115,6 +117,7 @@ it('换源途中允许用户取消，并由取消事件结束同一次下载', a
     return { code: 200 }
   })
   await flow.start('v5.9.0', {})
+  receive({ type: 'progress', snapshot: snapshot('downloading') })
   const switching = flow.switchToCnb()
   receive({ type: 'progress', snapshot: snapshot('switchingSource') })
   await flow.cancel()
@@ -123,6 +126,17 @@ it('换源途中允许用户取消，并由取消事件结束同一次下载', a
   expect(flow.status.value).toBe('idle')
   expect(flow.modalVisible.value).toBe(false)
   expect(boundary.finishDownload).toHaveBeenCalledExactlyOnceWith('GitHub', 'cancelled')
+})
+
+it('慢速提示被晚点时，仅提示换源被拒，不把正在准备的升级改成失败', async () => {
+  await flow.start('v5.9.0', {})
+  receive({ type: 'progress', snapshot: snapshot('downloading') })
+  boundary.switchToCnb.mockRejectedValueOnce(new Error('没有可切换的更新下载'))
+  boundary.status.mockResolvedValueOnce({ ...snapshot('preparing'), message: '正在准备候选' })
+  await flow.switchToCnb()
+  expect(flow.status.value).toBe('preparing')
+  expect(flow.failureReason.value).not.toContain('没有可切换')
+  expect(boundary.finishDownload).not.toHaveBeenCalled()
 })
 
 it('关闭失败窗口取消同一次升级重算，丢弃晚到的结果', async () => {
@@ -179,4 +193,97 @@ it('更新预检报告经 IPC 进入失败窗口，新下载清除旧报告', as
   expect(flow.conflictReport.value).toEqual(conflictReport)
   await flow.start('v5.9.1', {})
   expect(flow.conflictReport.value).toBeUndefined()
+})
+
+it.each(['wait', 'stop'] as const)('确认前不下载，%s 只发送所显示的操作编号一次', async policy => {
+  let finish!: () => void
+  boundary.start.mockReturnValueOnce(
+    new Promise(resolve => {
+      finish = () => resolve({ code: 200 })
+    })
+  )
+  const started = flow.start('v5.9.0', {})
+  receive({ type: 'progress', snapshot: snapshot('preparing') })
+  const plan = {
+    operationId: 'visible-id',
+    choices: [],
+    changes: { uninstalls: [], resolved: [] },
+    taskCount: null,
+  }
+  receive({ type: 'progress', snapshot: { ...snapshot('confirming'), plan } })
+  expect(flow.upgradePlan.value).toEqual(plan)
+  expect(flow.modalVisible.value).toBe(true)
+  expect(boundary.confirm).not.toHaveBeenCalled()
+  expect(boundary.started).not.toHaveBeenCalled()
+  await Promise.all([flow.confirmUpgrade(policy), flow.confirmUpgrade('stop')])
+  expect(boundary.confirm).toHaveBeenCalledExactlyOnceWith(plan.operationId, policy)
+  receive({ type: 'progress', snapshot: snapshot('preparing') })
+  expect(flow.upgradePlan.value).toBeUndefined()
+  receive({ type: 'progress', snapshot: snapshot('downloading') })
+  receive({ type: 'downloaded', snapshot: snapshot('downloading') })
+  receive({ type: 'progress', snapshot: snapshot('preparing') })
+  receive({ type: 'progress', snapshot: snapshot('installing') })
+  finish()
+  await started
+  expect(flow.status.value).toBe('installing')
+  expect(boundary.finishDownload).toHaveBeenCalledExactlyOnceWith('GitHub', 'completed')
+})
+it('预览时取消不产生下载结果或安装请求', async () => {
+  let finish!: () => void
+  boundary.start.mockReturnValueOnce(
+    new Promise(resolve => {
+      finish = () => resolve({ code: 200 })
+    })
+  )
+  const started = flow.start('v5.9.0', {})
+  receive({ type: 'progress', snapshot: snapshot('confirming') })
+  boundary.cancel.mockResolvedValueOnce({ code: 200 })
+  await flow.cancel()
+  finish()
+  await started
+  expect(flow.status.value).toBe('idle')
+  expect(boundary.confirm).not.toHaveBeenCalled()
+  expect(boundary.finishDownload).not.toHaveBeenCalled()
+})
+
+it('读取设置失败与第一帧之前取消不虚报；零字节下载请求真正失败仍统计', async () => {
+  boundary.start.mockRejectedValueOnce(new Error('读取更新设置失败'))
+  await flow.start('v5.9.0', {})
+  expect(flow.preflightFailed.value).toBe(true)
+  expect(flow.failureReason.value).toBe('读取更新设置失败')
+  expect(boundary.started).not.toHaveBeenCalled()
+  expect(boundary.finishDownload).not.toHaveBeenCalled()
+
+  let finishRequest!: (value: { code: number }) => void
+  boundary.start.mockReturnValueOnce(
+    new Promise(resolve => {
+      finishRequest = resolve
+    })
+  )
+  const started = flow.start('v5.9.0', {})
+  expect(flow.status.value).toBe('requesting')
+  await flow.cancel()
+  expect(boundary.cancel).not.toHaveBeenCalled()
+  receive({ type: 'progress', snapshot: snapshot('preparing') })
+  let finishCancel!: (value: { code: number }) => void
+  boundary.cancel.mockReturnValueOnce(
+    new Promise(resolve => {
+      finishCancel = resolve
+    })
+  )
+  const cancelling = flow.cancel()
+  expect(flow.status.value).toBe('cancellingPreparation')
+  finishCancel({ code: 200 })
+  await cancelling
+  finishRequest({ code: 200 })
+  await started
+  expect(boundary.started).not.toHaveBeenCalled()
+  expect(boundary.finishDownload).not.toHaveBeenCalled()
+
+  await flow.start('v5.9.0', {})
+  receive({ type: 'progress', snapshot: snapshot('downloading') })
+  receive({ type: 'failed', snapshot: { ...snapshot('failed'), message: '连接被拒绝' } })
+  expect(flow.preflightFailed.value).toBe(false)
+  expect(boundary.started).toHaveBeenCalledExactlyOnceWith('GitHub')
+  expect(boundary.finishDownload).toHaveBeenCalledExactlyOnceWith('GitHub', 'failed')
 })

@@ -12,6 +12,7 @@ from pydantic import Field, SecretStr, model_serializer
 
 import app.core as core
 from app.config import (
+    ConfigAggregateError,
     ConfigCollection,
     ConfigGroup,
     UiVisibility,
@@ -33,7 +34,7 @@ from app.models.config.queue import Webhook
 from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
 from app.plugin.base.game import DeviceSubscribeError, GameControl
 from app.task.game import acquire_configured_device
-from app.task.user_expander import UserExpander
+from app.task.user_expander import UserExpander, _run_with_task_config
 from tests.support.history import store as store
 
 
@@ -150,17 +151,22 @@ async def test_script_runner_ignores_hidden_game_binding(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("grouped", "bindings", "write_status"),
+    ("grouped", "bindings", "write_status", "different_device"),
     [
-        pytest.param(False, ("client",), False, id="single-no-parent-device"),
-        pytest.param(True, ("client", "client"), False, id="serial-same-client"),
-        pytest.param(True, ("@parent", "client"), False, id="parent-inheritance"),
-        pytest.param(True, ("hidden", "disabled"), False, id="hidden-and-disabled"),
-        pytest.param(False, ("client",), True, id="status-after-rebinding"),
+        pytest.param(False, ("client",), False, False, id="single-no-parent-device"),
+        pytest.param(True, ("client", "client"), False, False, id="serial-same-client"),
+        pytest.param(
+            True, ("@parent", "client"), False, False, id="parent-inheritance"
+        ),
+        pytest.param(
+            True, ("hidden", "disabled"), False, False, id="hidden-and-disabled"
+        ),
+        pytest.param(False, ("client",), True, False, id="status-after-rebinding"),
+        pytest.param(False, ("client",), True, True, id="resolved-device-stays-local"),
     ],
 )
 async def test_worker_dispatch_passes_leased_client_device(
-    monkeypatch, grouped, bindings, write_status
+    monkeypatch, grouped, bindings, write_status, different_device
 ):
     host_games = ConfigCollection.build([GameEntry])
     child_games = ConfigCollection.build([GameEntry])
@@ -172,6 +178,25 @@ async def test_worker_dispatch_passes_leased_client_device(
     task, entry, script, runner = await make_runner()
     users = tuple(script.users.values())[: len(bindings)]
     client, client_device = await add_game(host_games)
+    resolved_device = client_device
+    if different_device:
+        resolved_device = client.devices.add(
+            GameDeviceEntry, payload={"info": {"index": "alternate"}}
+        )
+        await client.devices.commit()
+        reserve = runner.games.reserve
+
+        async def reserve_current(key, owner, *, subscriber, usage):
+            # 模拟已有解析方给出的本轮不同设备；继续用实际设备租约，不改账号快照。
+            resolved_owner = SimpleNamespace(
+                game=SimpleNamespace(game_id=client.uid, device_id=resolved_device),
+                _ui_visibility=owner._ui_visibility,
+            )
+            return await reserve(
+                key, resolved_owner, subscriber=subscriber, usage=usage
+            )
+
+        monkeypatch.setattr(runner.games, "reserve", reserve_current)
     parent_frame = None
     if grouped:
         parent, parent_device = await add_game(host_games)
@@ -218,6 +243,16 @@ async def test_worker_dispatch_passes_leased_client_device(
     accounts = Accounts(GameLoopback(runner), LeaseUser, script_entry=worker_entry)
     by_user = dict(zip((user.uid for user in users), bindings, strict=True))
 
+    overlay_callbacks = []
+
+    @LeaseUser.connect(phase="runtime", group="game", field="device_id")
+    async def local_binding_effect(sender, event):
+        if different_device and sender.parent and sender.parent.parent is worker_entry:
+            overlay_callbacks.append(event.field)
+            # 与下方真正 L4 写入相同：如果补绑先写了这个结果，后续就会被当作无变化。
+            sender.info.proxy_status = "完成"
+            await sender.commit()
+
     class GroupExpander(UserExpander):
         def build_worker(self, user, config, *, device=None):
             assert entry.users[user.info.user_id].is_locked
@@ -228,13 +263,21 @@ async def test_worker_dispatch_passes_leased_client_device(
             elif binding == "hidden":
                 assert device is None and not client.is_locked
             else:
-                assert device is not None and device.device_uid == client_device
+                assert device is not None and device.device_uid == resolved_device
+                assert config.game.device_id == resolved_device
                 assert device.control.config is child_games[client.uid]
                 assert config.game.game_id == client.uid
                 assert client.is_locked
             return SimpleNamespace(expander=self, user_info=user, user_config=config)
 
         async def spawn(self, worker):
+            if different_device:
+                # 仅装配设备，不运行可能污染结果基线的配置回调。
+                assert not overlay_callbacks
+                assert worker.user_config.info.proxy_status == ""
+                assert (
+                    entry.users[worker.user_info.info.user_id].info.proxy_status == ""
+                )
             if write_status:
                 worker.user_config.info.proxy_status = "完成"
                 await worker.user_config.commit()
@@ -247,7 +290,9 @@ async def test_worker_dispatch_passes_leased_client_device(
         async with accounts.group(users) if grouped else nullcontext({}) as snapshots:
             assert not client.is_locked and client.uid not in child_games
             expander.group_entries = snapshots
-            await expander.dispatch_users(users)
+            await _run_with_task_config(
+                expander, lambda: expander.dispatch_users(users)
+            )
             assert [user.status for user in users] == [
                 "跳过" if b == "disabled" else "完成" for b in bindings
             ]
@@ -302,7 +347,7 @@ async def test_first_resource_failure_persists_once_before_release(
 
     monkeypatch.setattr(history_core.History, "record", record)
 
-    async def plans(config):
+    async def plans(config, snapshot):
         if stage == "plan" and str(config.uid) == first.info.user_id:
             raise SessionUnsupported("引用的计划已删除")
         return {}
@@ -368,8 +413,10 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
         @model_serializer(mode="wrap")
         def _serialize(self, handler, info):
             raw = super()._serialize(handler, info)
-            if "notify" in raw:
-                raw["delivery_copy"] = raw["notify"]
+            # 已有专项在自定义导出中无条件弹出并改名；仍须看见原完整结构。
+            raw["Notify_CustomWebhooks"] = raw.pop("custom_webhooks")
+            raw["delivery_copy"] = raw["notify"]
+            raw["info"]["delivery_copy"] = raw["notify"]
             return raw
 
     class ReportScript(ScriptEntry):
@@ -416,6 +463,8 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
                 assert report_view.SOURCE_GROUPS.isdisjoint(row["snapshot"])
                 assert row["report_policy"] == expected
                 assert "channel-private" not in json.dumps(row)
+                assert "delivery_copy" not in row["snapshot"]
+                assert "delivery_copy" not in row["snapshot"]["info"]
             return result
 
     config = project_worker_script(entry)
@@ -437,64 +486,6 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
                 },
             )
     assert account.notify.if_send_inventory
-
-
-@pytest.mark.asyncio
-async def test_account_snapshot_supports_custom_exporter_renaming_webhooks():
-    """配套导出器会改名 custom_webhooks；宿主先保住序列化契约再清理来源。"""
-    import json
-
-    from pydantic import model_serializer
-
-    from app.config.core.node import ExportContext, NodeState
-
-    class HsrLikeUser(UserEntry):
-        @model_serializer(mode="wrap")
-        def _serialize(self, handler, info):
-            document = super()._serialize(handler, info)
-            if (
-                info.mode == "json"
-                and self.activation_state == NodeState.ACTIVE
-                and ExportContext.from_dump(info.context).audience
-                in ("persist", "export")
-            ):
-                document["Notify_CustomWebhooks"] = document.pop("custom_webhooks")
-            return document
-
-    class HsrLikeScript(ScriptEntry):
-        users: ConfigCollection[HsrLikeUser] = collection(HsrLikeUser)
-
-    _, entry, script, runner = await make_runner(HsrLikeScript, HsrLikeUser)
-    first = next(iter(script.users.values()))
-    account = entry.users[first.info.user_id]
-    account.notify.to_address = "private@example.invalid"
-    account.notify.server_chan_key = "channel-private-key"
-    await account.commit()
-    account.custom_webhooks.add(
-        Webhook,
-        payload={"Data": {"Url": "https://example.invalid/hook-private"}},
-    )
-    await account.custom_webhooks.commit()
-
-    captured = []
-
-    class SnapshotBridge(Loopback):
-        async def call(self, method, **data):
-            result = await super().call(method, **data)
-            if method == "try_user":
-                captured.append(result)
-            return result
-
-    async with Accounts(SnapshotBridge(runner), HsrLikeUser).open(first) as mounted:
-        assert mounted is not None
-        assert mounted.notify.enabled is False
-    snapshot = captured[0]
-    text = json.dumps(snapshot)
-    assert "custom_webhooks" not in snapshot["snapshot"]
-    assert "Notify_CustomWebhooks" not in snapshot["snapshot"]
-    assert "private@example.invalid" not in text
-    assert "channel-private-key" not in text
-    assert "hook-private" not in text
 
 
 class ProjectionScript(LeaseScript):
@@ -600,6 +591,7 @@ async def test_worker_commits_only_projected_changes_on_the_original_lease(
     monkeypatch, tmp_path
 ):
     import asyncio
+    from decimal import Decimal
     from io import BytesIO
     from pathlib import Path
 
@@ -624,6 +616,8 @@ async def test_worker_commits_only_projected_changes_on_the_original_lease(
         limit: int = 1
         cursor: Annotated[int, ui(visibility=UiVisibility.HIDE)] = 0
         records: list[Record] = Field(default_factory=list)
+        mixed_scalar: Decimal | str = "plain"
+        measurement: float = 0
         private: PrivateRecord = Field(default_factory=PrivateRecord)
         attachment: Attachment = Field(default_factory=Attachment)
         mixed: dict[str | int, int] = Field(default_factory=dict)
@@ -703,8 +697,6 @@ async def test_worker_commits_only_projected_changes_on_the_original_lease(
                     raise RuntimeError("只撤销内层")
             local.progress.records = [Record(count=2)]
             local.progress.credential = "local-only"
-            local.progress.attachment = Attachment(count=2)
-            local.progress.mixed = {"1": 4}
             await local.commit()
             assert not patches and locked.progress.cursor == 0
         assert patches == [{"progress": {"cursor": 4, "records": [{"count": 2}]}}]
@@ -724,6 +716,7 @@ async def test_worker_commits_only_projected_changes_on_the_original_lease(
             {"progress": {"opaque": True}},
             {"progress": {"action": True}},
             {"progress": {"records": [{}]}},
+            {"progress": {"records": [{"count": 2, "discarded": False}]}},
             {"progress": {"records": [], "cursor": 8}},
             {"game": {"device_id": "-"}},
             {"info": {"name": "替换"}},
@@ -733,6 +726,32 @@ async def test_worker_commits_only_projected_changes_on_the_original_lease(
         assert original.cursor == 4 and original.records == [Record(count=2)]
         assert original.attachment == Attachment(count=1, blob=b"original")
         assert original.mixed == {1: 2, "1": 3}
+
+        for field, value in (
+            ("attachment", Attachment(count=2)),
+            ("mixed", {"1": 4}),
+            ("measurement", float("inf")),
+        ):
+            with pytest.raises(ConfigAggregateError, match="无法保存|无法无损同步"):
+                setattr(local.progress, field, value)
+                await local.commit()
+        assert not patches
+        assert (
+            local.progress.mixed_scalar == "plain" and local.progress.measurement == 0
+        )
+
+        # JSON 字符串经严格解析可恢复 Decimal。宿主不能再把它当普通 str。
+        local.progress.mixed_scalar = Decimal("1.25")
+        await local.commit()
+        assert patches == [{"progress": {"mixed_scalar": "1.25"}}]
+        assert type(original.mixed_scalar) is Decimal
+        assert original.mixed_scalar == Decimal("1.25")
+        patches.clear()
+        # 相同线值不能表达另一个联合分支时，明确回退，不发送歧义数据。
+        with pytest.raises(ConfigAggregateError, match="无法无损同步"):
+            local.progress.mixed_scalar = "1.25"
+            await local.commit()
+        assert not patches
 
         # 普通提交释放入口前有三次独立发布，不能提前把最后一个值送到第一笔。
         async def advance():
@@ -795,14 +814,21 @@ async def test_worker_commits_only_projected_changes_on_the_original_lease(
 
 
 @pytest.mark.asyncio
-async def test_host_rejection_rolls_back_entire_patch_and_fails_account_scope():
+@pytest.mark.parametrize("normalize", [False, True])
+async def test_host_rejection_rolls_back_entire_patch_and_fails_account_scope(
+    normalize,
+):
     task, entry, script, runner = await make_runner()
     user = next(iter(script.users.values()))
     host = entry.users[user.info.user_id]
 
     @host.connect(phase="runtime", group="info", field="proxy_status")
     async def refuse(sender, event):
-        raise ValueError("宿主拒绝本次提交")
+        if not normalize:
+            raise ValueError("宿主拒绝本次提交")
+        if event.value == "已提交":
+            sender.info.proxy_status = "宿主变换"
+            await sender.commit()
 
     with pytest.raises(SessionUnavailable):
         async with Accounts(Loopback(runner), LeaseUser).open(user) as local:
@@ -818,6 +844,7 @@ async def test_host_rejection_rolls_back_entire_patch_and_fails_account_scope():
 @pytest.mark.asyncio
 async def test_shared_runtime_fields_and_private_editor_documents_keep_their_owners():
     from app.config import JsonDictString, Virtual, virtual_field
+    from app.config.task_fields import _TaskField
     from app.models.config.shared import (
         AccountNameFields,
         AccountRunFields,
@@ -831,7 +858,9 @@ async def test_shared_runtime_fields_and_private_editor_documents_keep_their_own
         events: JsonDictString = "{}"
 
     class Options(ConfigGroup):
-        document: JsonDictString = "{}"
+        document: Annotated[JsonDictString, _TaskField.PREPARED] = "{}"
+        unmigrated_editor_document: JsonDictString = "{}"
+        recent_results: Annotated[JsonDictString, _TaskField.RESULT] = "{}"
 
     class SharedUser(UserEntry):
         class Metadata(UserEntry.Info):
@@ -869,14 +898,18 @@ async def test_shared_runtime_fields_and_private_editor_documents_keep_their_own
         local.Info.RemainedDay -= 1
         local.Data.events = '{"finished":true}'
         local.options.document = '{"editor":"private"}'
+        local.options.recent_results = '{"actual": 2}'
+        local.options.unmigrated_editor_document = '{"also":"private"}'
         await local.commit()
         assert host.Info.RemainedDay == 2
         assert host.Data.events == '{"finished":true}'
+        assert host.options.recent_results == '{"actual": 2}'
         for patch in (
             {"Info": {"Name": "替换"}},
             {"Info": {"Status": False}},
             {"Info": {"IfScriptAfterTask": True}},
             {"options": {"document": '{"editor":"bypassed"}'}},
+            {"options": {"unmigrated_editor_document": '{"editor":"bypassed"}'}},
         ):
             with pytest.raises(SessionUnavailable):
                 await runner.dispatch(
@@ -884,7 +917,377 @@ async def test_shared_runtime_fields_and_private_editor_documents_keep_their_own
                 )
     assert script.task_info is task
     assert host.info.name == name and host.info.enabled
-    assert host.options.document == "{}"
+    assert host.options.document == host.options.unmigrated_editor_document == "{}"
+
+
+@pytest.mark.asyncio
+async def test_real_l3_shares_task_results_without_using_editor_rules(tmp_path):
+    import asyncio
+    from contextvars import Context
+
+    from pydantic import BaseModel
+
+    from app.config import ConfigEntry, JsonDictString, legacy
+    from app.config.task_fields import _TaskField
+    from app.core.task_manager import _TaskManager
+    from app.execution_session.remote_runner import project_worker_script
+    from app.models.task import TaskMode
+    from app.task.mode_worker import AutoProxyWorker
+    from app.task.script_expander import ScriptExpander
+    from app.utils import io as config_io
+
+    class InternalRecord(BaseModel):
+        counters: int = 0
+        vault: Annotated[str, _TaskField.HOST] = ""
+
+    class Parameters(ConfigGroup):
+        limit: Annotated[int, _TaskField.INPUT] = 10
+        checkpoint: int = 0
+        tri_state: int | bool = 0
+        observations: list[int | bool] = Field(default_factory=lambda: [0])
+        input_types: Annotated[list[int | bool], _TaskField.INPUT] = Field(
+            default_factory=lambda: [0]
+        )
+        backup: InternalRecord = Field(default_factory=InternalRecord)
+        prepared: Annotated[JsonDictString, _TaskField.PREPARED] = "{}"
+        archive: Annotated[
+            str, _TaskField.HOST, legacy(group="old_box", name="vault")
+        ] = ""
+
+    class OldBox(ConfigGroup):
+        vault: str = ""
+
+    class PrivateSection(ConfigGroup):
+        token: str = ""
+
+    class NestedRecord(ConfigEntry):
+        class Attributes(ConfigGroup):
+            count: int = 0
+            vault: Annotated[str, _TaskField.HOST] = ""
+
+        attributes: Attributes = Field(default_factory=Attributes)
+
+    class OwnerUser(UserEntry):
+        guarded: PrivateSection = Field(default_factory=PrivateSection, exclude=True)
+
+    class TaskUser(OwnerUser):
+        class Metadata(UserEntry.Info):
+            name: str = "旧名"
+            # 重声明成普通字符串也不能接管上界已声明的引用用途。
+            plan_id: str = "-"
+
+        guarded: PrivateSection = Field(default_factory=PrivateSection)
+        info: Metadata = Field(default_factory=Metadata)
+        recipe: Parameters = Field(default_factory=Parameters)
+        old_box: OldBox = Field(default_factory=OldBox)
+        records: ConfigCollection[NestedRecord] = collection(NestedRecord)
+
+    class TaskScript(ScriptEntry):
+        recipe: Parameters = Field(default_factory=Parameters)
+        users: ConfigCollection[TaskUser] = collection(TaskUser)
+
+    task, entry, script, runner = await make_runner(TaskScript, TaskUser)
+    user = next(iter(script.users.values()))
+    account = entry.users[user.info.user_id]
+    path = tmp_path / "managed.yaml"
+    config_manager.register_root(entry, path)
+    try:
+        entry.recipe.archive = "script-private"
+        account.recipe.archive = "user-private"
+        account.old_box.vault = "old-private"
+        account.recipe.backup = InternalRecord(counters=7, vault="nested-private")
+        account.guarded.token = "group-private"
+        await entry.commit()
+        await account.commit()
+        record_id = account.records.add(
+            NestedRecord,
+            payload={"attributes": {"count": 7, "vault": "member-private"}},
+        )
+        await account.records.commit()
+        hook_id = account.custom_webhooks.add(
+            Webhook, payload={"Data": {"Template": "original"}}
+        )
+        await account.custom_webhooks.commit()
+
+        def stored():
+            return config_io.read_dict_file(path)["users"]["data"][user.info.user_id]
+
+        class ProbeWorker(AutoProxyWorker):
+            async def main_logic(self):
+                config = self.user_config
+                assert config is not None and config.is_locked
+                assert config.recipe.checkpoint == self.expander.expected
+                assert config.recipe.limit == 10
+                record = config.records[record_id]
+                assert record.attributes.count == 7
+                if self.expander.remote:
+                    assert config.recipe.archive == config.old_box.vault == ""
+                    assert config.recipe.backup == InternalRecord()
+                    assert config.guarded.token == record.attributes.vault == ""
+                    assert not config.custom_webhooks
+                if self.expander.expected == 5:
+                    assert config.recipe.tri_state is False
+                    assert config.recipe.observations[0] is False
+                with pytest.raises(ConfigAggregateError, match="不能修改嵌套配置"):
+                    record.attributes.count = 100
+                    await record.commit()
+                with pytest.raises(ConfigAggregateError, match="不能修改配置集合"):
+                    config.records.add(NestedRecord)
+                    await config.records.commit()
+                if not self.expander.remote:
+                    hook = config.custom_webhooks[hook_id]
+                    with pytest.raises(ConfigAggregateError, match="不能修改嵌套配置"):
+                        hook.Data.Template = "modified"
+                        await hook.commit()
+                    with pytest.raises(ConfigAggregateError, match="不能修改配置集合"):
+                        config.custom_webhooks.add(Webhook)
+                        await config.custom_webhooks.commit()
+
+                async def settings_editor():
+                    with pytest.raises(ConfigAggregateError, match="配置已锁定"):
+                        await account.update(
+                            account.validate_update({"recipe": {"limit": 70}})
+                        )
+
+                await asyncio.create_task(settings_editor(), context=Context())
+                if self.expander.change:
+                    async with config_manager.transaction():
+                        config.recipe.checkpoint = self.expander.change
+                        if self.expander.remote:
+                            config.recipe.tri_state = False
+                            config.recipe.observations = [False]
+                        await config.commit()
+                        # 捕获失败也不能把该错误的输入改动夹带进父事务。
+                        with pytest.raises(
+                            ConfigAggregateError, match="不是自动任务结果"
+                        ):
+                            config.recipe.limit = 11
+                            await config.commit()
+                        assert config.recipe.limit == 10
+                        with pytest.raises(
+                            ConfigAggregateError, match="不是自动任务结果"
+                        ):
+                            config.recipe.input_types = [False]
+                            await config.commit()
+                        assert type(config.recipe.input_types[0]) is int
+
+                async def forbidden_inputs():
+                    for group, field, value in (
+                        (config.info, "name", "改名"),
+                        (config.info, "plan_id", "接管引用"),
+                        (config.guarded, "token", "改受限分组"),
+                        (config.recipe, "prepared", '{"private":true}'),
+                        (config.recipe, "archive", "泄漏"),
+                        (config.old_box, "vault", "旧别名"),
+                    ):
+                        with pytest.raises(
+                            ConfigAggregateError, match="不是自动任务结果"
+                        ):
+                            setattr(group, field, value)
+                            await config.commit()
+
+                await asyncio.create_task(forbidden_inputs())
+                await self.user_info.set_state(status="完成")
+
+        class ProbeExpander(UserExpander):
+            def __init__(self, config, expected, change=0, *, remote=False):
+                super().__init__(script, config)
+                self.expected = expected
+                self.change = change
+                self.remote = remote
+
+            async def main_task(self):
+                await self.dispatch_users((user,))
+
+            def build_worker(self, user, config, *, device=None):
+                return ProbeWorker(self, user, config, device=device)
+
+        l2 = ScriptExpander(task, _TaskManager())
+
+        async def main(expected, change=0):
+            probe = ProbeExpander(entry, expected, change)
+            ticket = await entry.lock_x(cascade=False)
+            try:
+                await l2._run_plugin(probe)
+                assert probe.error is None and user.status == "完成"
+            finally:
+                await entry.unlock(ticket)
+
+        await main(0, 3)
+        await config_manager.flush()
+        assert stored()["recipe"]["checkpoint"] == 3
+
+        snapshot = project_worker_script(entry)
+        assert {"archive", "backup"}.isdisjoint(snapshot["recipe"])
+        local = TaskScript.build(uid=entry.uid, payload=snapshot)
+        await local.activate()
+        accounts = Accounts(Loopback(runner), TaskUser, script_entry=local)
+        probe = ProbeExpander(local, 3, 5, remote=True)
+        probe.account_scope = accounts.open
+        await _run_with_task_config(probe, probe.run)
+        assert probe.error is None and user.status == "完成"
+        assert not account.is_locked and not local.users
+        await config_manager.flush()
+        assert stored()["recipe"] == {
+            "limit": 10,
+            "checkpoint": 5,
+            "tri_state": False,
+            "observations": [False],
+            "input_types": [0],
+            "prepared": "{}",
+            "archive": "user-private",
+            "backup": {"counters": 7, "vault": "nested-private"},
+        }
+        assert stored()["recipe"]["tri_state"] is False
+        assert stored()["recipe"]["observations"][0] is False
+        assert type(stored()["recipe"]["input_types"][0]) is int
+        assert stored()["old_box"]["vault"] == "old-private"
+        assert len(account.records) == len(account.custom_webhooks) == 1
+        assert account.records[record_id].attributes.vault == "member-private"
+        assert account.custom_webhooks[hook_id].Data.Template == "original"
+
+        await main(5)
+
+        class Editor(ProbeExpander):
+            async def main_task(self):
+                ticket = await account.lock_x()
+                try:
+                    await account.update(
+                        account.validate_update(
+                            {"recipe": {"limit": 12, "prepared": '{"ok":true}'}}
+                        )
+                    )
+                finally:
+                    await account.unlock(ticket)
+
+        task.info.mode = TaskMode.SCRIPT_CONFIG
+        await task.commit()
+        editor = Editor(entry, 5)
+        await l2._run_plugin(editor)
+        assert editor.error is None and account.recipe.prepared == '{"ok":true}'
+        # 普通设置保存仍走原入口。
+        await account.update(account.validate_update({"recipe": {"limit": 14}}))
+        await config_manager.flush()
+        assert stored()["recipe"]["limit"] == 14
+    finally:
+        config_manager.unregister_root(entry)
+
+
+@pytest.mark.asyncio
+async def test_plan_lease_follows_only_readable_references(monkeypatch):
+    from uuid import UUID
+
+    from app.config import ref
+    from app.config.task_fields import _TaskField
+    from app.models.config.plan import PlanEntry
+
+    class Inputs(ConfigGroup):
+        marker: str = ""
+        private: Annotated[str, _TaskField.HOST] = ""
+
+    class Plan(PlanEntry):
+        inputs: Inputs = Field(default_factory=Inputs)
+
+    class PlanRefs(ConfigGroup):
+        primary: Annotated[
+            UUID | Literal["-"], ref("PlanConfig", default="-", entry_types=(Plan,))
+        ] = "-"
+        archive: Annotated[
+            UUID | Literal["-"],
+            ref("PlanConfig", default="-", entry_types=(Plan,)),
+            _TaskField.HOST,
+        ] = "-"
+        masked: Annotated[
+            UUID | Literal["-"],
+            ref("PlanConfig", default="-", entry_types=(Plan,)),
+            ui(visibility=UiVisibility.MASKED),
+        ] = "-"
+        credential: Annotated[
+            UUID | Literal["-"],
+            ref("PlanConfig", default="-", entry_types=(Plan,)),
+            ui(secret=True),
+        ] = "-"
+        excluded: Annotated[
+            UUID | Literal["-"],
+            ref("PlanConfig", default="-", entry_types=(Plan,)),
+        ] = Field(default="-", exclude=True)
+        omitted: Annotated[
+            UUID | Literal["-"],
+            ref("PlanConfig", default="-", entry_types=(Plan,)),
+        ] = "-"
+
+    class PlanUser(UserEntry):
+        choices: PlanRefs = Field(default_factory=PlanRefs)
+
+        @model_serializer(mode="wrap")
+        def _serialize(self, handler, info):
+            raw = super()._serialize(handler, info)
+            raw["choices"].pop("omitted", None)
+            return raw
+
+    class PlanScript(ScriptEntry):
+        users: ConfigCollection[PlanUser] = collection(PlanUser)
+
+    plans = ConfigCollection.build([Plan])
+    await plans.activate()
+    monkeypatch.setitem(config_manager._collections, "PlanConfig", plans)
+    monkeypatch.setattr(core.Config, "PlanConfig", plans)
+    public = plans.add(
+        Plan, payload={"inputs": {"marker": "usable", "private": "plan-private"}}
+    )
+    hidden = plans.add(Plan, payload={"inputs": {"marker": "host-archive"}})
+    await plans.commit()
+
+    _, entry, script, runner = await make_runner(PlanScript, PlanUser)
+    first = next(iter(script.users.values()))
+    account = entry.users[first.info.user_id]
+    account.choices.primary = public
+    account.choices.archive = hidden
+    account.choices.masked = hidden
+    account.choices.credential = hidden
+    account.choices.excluded = hidden
+    account.choices.omitted = hidden
+    await account.commit()
+    uid = str(first.uid)
+    try:
+        row = await runner.dispatch("try_user", {"uid": uid})
+        assert row["snapshot"]["choices"] == {"primary": str(public)}
+        assert set(row["plans"]) == {str(public)}
+        assert row["plans"][str(public)]["inputs"] == {"marker": "usable"}
+        assert plans[public].is_locked and not plans[hidden].is_locked
+    finally:
+        if account.is_locked:
+            await runner.dispatch("release_user", {"uid": uid})
+        await runner._cleanup.aclose()
+    assert not plans[public].is_locked
+
+
+@pytest.mark.asyncio
+async def test_account_patch_signal_does_not_shadow_parent_task_settings():
+    from app.config.task_fields import _task_writes
+
+    _, entry, script, runner = await make_runner()
+    user = next(iter(script.users.values()))
+    host = entry.users[user.info.user_id]
+    old_name = entry.info.name
+
+    @host.connect(phase="runtime", group="info", field="proxy_status")
+    async def derived_config_write(sender, event):
+        assert entry.is_locked and sender.is_locked
+        entry.info.name = "不应趁账号回执改托管设置"
+        await entry.commit()
+
+    ticket = await entry.lock_x(cascade=False)
+    try:
+        with _task_writes(entry, accounts=entry.users):
+            with pytest.raises(SessionUnavailable):
+                async with Accounts(Loopback(runner), LeaseUser).open(user) as child:
+                    child.info.proxy_status = "已完成"
+                    await child.commit()
+        assert entry.info.name == old_name
+        assert host.info.proxy_status == "" and not host.is_locked
+    finally:
+        await entry.unlock(ticket)
 
 
 @pytest.mark.asyncio

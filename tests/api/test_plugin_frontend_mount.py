@@ -44,6 +44,7 @@ from app.models.config import (
     ToolEntry,
     UserEntry,
 )
+from app.plugin.base.tool import ToolDecl, ToolPlugin
 from app.plugin.errors import PluginOperationError, PluginPrecheckError
 from app.plugin.http import HttpRegistry
 from app.plugin.runtime import discover
@@ -151,19 +152,24 @@ async def test_local_tool_requires_proof_for_current_page(
 
     from app.core import local_control_auth
     from app.plugin.http import plugin_route
+    from app.utils.remote_origin import REMOTE_CLIENT_HOST
 
     record, ui = demo_package
     manifest = ui / "manifest.json"
     data = json.loads(manifest.read_bytes())
-    data["bindings"].append({"surface": "tools", "page": "plan"})
+    data["bindings"] = [{"surface": "tools", "page": "plan"}]
     manifest.write_text(json.dumps(data), encoding="utf8")
     monkeypatch.setattr(local_control_auth, "_control_token", "test-secret")
-    monkeypatch.setattr(
-        record._plugin_cls,
-        "read_local",
-        plugin_route("/local", local_tool=True)(lambda self: True),
-        raising=False,
-    )
+
+    class LocalTool(ToolPlugin):
+        tool_type_key = "local"
+        decl = ToolDecl(tool_class=ToolEntry)
+
+        @plugin_route("/local", local_tool=True)
+        def read_local(self):
+            return True
+
+    monkeypatch.setattr(record, "_plugin_cls", LocalTool)
     await Plugin.enable(record)
     activation = (await registry_document(host, record))["frontend"]["activationId"]
     issued = str(int(time()))
@@ -177,6 +183,11 @@ async def test_local_tool_requires_proof_for_current_page(
     assert (
         await host.get(url, headers={**headers, "x-plugin-ui-page": "other"})
     ).status_code == 403
+    remote = FastAPI()
+    remote.include_router(plugin_router)
+    transport = ASGITransport(app=remote, client=(REMOTE_CLIENT_HOST, 0))
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        assert (await client.get(url, headers=headers)).status_code == 403
     allowed = await host.get(url, headers=headers)
     assert allowed.json() is True
     assert allowed.headers["cache-control"] == "no-store"
@@ -786,15 +797,11 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
     await Plugin.load(record)
     await Plugin.enable(record)
     frontend = (await registry_document(host, record))["frontend"]
-    assert [binding["surface"] for binding in frontend["bindings"]] == [
-        "settings",
-        "tools",
-    ]
+    assert [binding["surface"] for binding in frontend["bindings"]] == ["settings"]
     catalog = (await host.get("/api/tool_config/list")).json()["data"]
-    legacy = next(item for item in catalog if item["pluginId"] == str(record.uid))
-    assert legacy["configUid"] is None
-    assert legacy["legacyPanel"]["pageId"] == "settings"
-    assert any("bindings[1]" in message for message in frontend["diagnostics"])
+    assert all(item["pluginId"] != str(record.uid) for item in catalog)
+    for index in (1, 2):
+        assert any(f"bindings[{index}]" in msg for msg in frontend["diagnostics"])
     plan_id, plan_entry = await Config.add_plan("Demo15PlanConfig")
     plan = cast("Demo15PlanConfig", plan_entry)
     response = await host.post(
@@ -903,7 +910,6 @@ async def test_tool_tab_owns_configuration_and_revokes_writes(
 ):
     from app.models.config import PluginConfig
     from app.models.config.tag import TagItem
-    from app.plugin.base.tool import ToolDecl, ToolPlugin
 
     class Options(ConfigGroup):
         enabled: bool = False
@@ -931,7 +937,8 @@ async def test_tool_tab_owns_configuration_and_revokes_writes(
     assert Plugin.disable_impact(record) == ["tools"]
     url = "/api/tool_config"
     (item,) = (await host.get(url + "/list")).json()["data"]
-    assert item["legacyPanel"] is None
+    assert item["toolType"] == Sample.tool_type_key
+    assert item["configUid"] == str(next(tools.keys()))
     assert item["tag"] is None
     target = {"configUid": item["configUid"]}
     assert record._config is not None and str(record._config.uid) != target["configUid"]
@@ -985,8 +992,6 @@ async def test_tool_tab_owns_configuration_and_revokes_writes(
 
 
 async def test_failed_tool_mount_rolls_back_tool_entry(host, demo_package, monkeypatch):
-    from app.plugin.base.tool import ToolDecl, ToolPlugin
-
     class BrokenTool(ToolPlugin):
         tool_type_key = "broken"
         decl = ToolDecl(tool_class=ToolEntry)

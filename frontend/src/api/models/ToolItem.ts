@@ -2,13 +2,11 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { FrontendSurfaceMount } from './FrontendSurfaceMount';
 import type { TagItem } from './TagItem';
 export type ToolItem = {
-    configUid?: (string | null);
+    configUid: string;
     pluginId: string;
-    toolType?: (string | null);
-    legacyPanel?: (FrontendSurfaceMount | null);
+    toolType: string;
     title: string;
     tag?: (TagItem | null);
 };

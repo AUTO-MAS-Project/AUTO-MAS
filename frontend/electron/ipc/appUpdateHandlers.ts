@@ -1,8 +1,10 @@
-import { ipcMain, type BrowserWindow } from 'electron'
+import { app, ipcMain, type BrowserWindow } from 'electron'
 import { isApplicationWindowSender } from './analyticsHandlers'
 import { AppUpdateService, checkAppUpdate } from '../services/appUpdateService'
 import type { BackendService } from '../services/backendService'
-import type { AppUpdateCheck, AppUpdateSettings } from '../services/appUpdateTypes'
+import type { AppUpdateCheck, AppUpdateSettings, UpgradePolicy } from '../services/appUpdateTypes'
+import { FullUpgrade } from '../services/fullUpgrade'
+import { hasStartupOperation } from '../services/startupOperation'
 import type { DesktopUpdateTarget } from '../services/instanceConfig'
 import { PluginPreviewService } from '../services/pluginPreviewService'
 import { createCommandId, resolveRuntimeLaunchConfig } from '../services/runtime'
@@ -10,6 +12,16 @@ import type { PluginPreviewTarget } from '../services/runtime/pluginConflictRepo
 
 let updateService: AppUpdateService | null = null
 let pluginPreview: PluginPreviewService | null = null
+let runningUpdateRequests = 0
+let localWindowExitReserved = false
+
+export function canReserveLocalWindowExit(): boolean {
+  return !localWindowExitReserved && runningUpdateRequests === 0
+}
+
+export function reserveLocalWindowUpdateAdmission(): void {
+  localWindowExitReserved = true
+}
 const DEVELOPER_BACKEND_UPDATE_MESSAGE = '请退出开发后端模式，再正常启动 AUTO-MAS 更新'
 const SOURCE_LAUNCH_UPDATE_MESSAGE = '源码启动时不支持安装应用更新，请在安装版中更新'
 const UNSUPPORTED_PLATFORM_UPDATE_MESSAGE = '当前系统不支持应用内更新，请下载安装包手动更新'
@@ -48,7 +60,17 @@ export function registerAppUpdateHandlers(options: {
       const window = options.window()
       if (window && !window.isDestroyed()) window.webContents.send('app-update:event', event)
     },
-    upgradePreview
+    upgradePreview,
+    {
+      version: () => app.getVersion(),
+      upgrade: (version, input) => {
+        const config = resolveLaunch()
+        // 与启动接管使用同一分界。已托管组合缺发行预置时必须阻断，不能回落到旧下载器。
+        if (config.mode === 'managed' && hasStartupOperation(config.appRoot))
+          return new FullUpgrade(version, input, config, options.backend())
+      },
+      quit: options.quit,
+    }
   )
   updateService = service
   const preview = new PluginPreviewService(resolveLaunch, options.backendUrl)
@@ -57,11 +79,17 @@ export function registerAppUpdateHandlers(options: {
   const register = <T extends unknown[]>(name: string, action: (...args: T) => unknown) =>
     /* 为更新操作创建统一的 IPC 注册入口，在调用业务前校验消息发送方。 */ ipcMain.handle(
       name,
-      (event, ...args: unknown[]) => {
+      async (event, ...args: unknown[]) => {
         // 确认请求来自允许的应用窗口，再把原始参数交给对应更新动作。
         if (!isApplicationWindowSender(event, options.window(), { allowDevelopment: true }))
           throw new Error('不允许此页面执行更新操作')
-        return action(...(args as T))
+        if (localWindowExitReserved) throw new Error('应用正在退出')
+        runningUpdateRequests++
+        try {
+          return await action(...(args as T))
+        } finally {
+          runningUpdateRequests--
+        }
       }
     )
   const requireOwnedUpdate = () => {
@@ -79,7 +107,7 @@ export function registerAppUpdateHandlers(options: {
         update_info: {},
       }
     }
-    return checkAppUpdate(input)
+    return checkAppUpdate({ ...input, currentVersion: app.getVersion() })
   })
   register(
     'app-update:status',
@@ -106,6 +134,10 @@ export function registerAppUpdateHandlers(options: {
     requireOwnedUpdate()
     await service.switchToCnb()
     return { code: 200 }
+  })
+  register('app-update:confirm', (operationId: string, policy: UpgradePolicy) => {
+    requireOwnedUpdate()
+    service.confirmUpgrade(operationId, policy)
   })
   register('app-update:install', async () => {
     // 确认后端归属后执行已准备更新包的安装，并退出当前应用。

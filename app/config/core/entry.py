@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from typing import (
+    Annotated,
     Any,
     ClassVar,
     Iterator,
@@ -69,6 +70,15 @@ from ..fields.hints import (
 from ..fields.ref import validate_trigger_command
 from ..shortcuts import virtual_field
 from ..signals import FieldChangeEvent
+from ..task_fields import (
+    _capture_task_values,
+    _checked_task_changes,
+    _in_temporary_binding,
+    _require_task_result_entry,
+    _same_task_value,
+    _TaskField,
+    _under_task_writes,
+)
 from .collection import ConfigCollection
 from .group import ConfigGroup, ConfigTableColumn
 from .manager import TransactionContext, config_manager
@@ -150,6 +160,7 @@ class ConfigEntry(ConfigNode):
     ui_sections: ClassVar[dict[str, UiSection]] = {}
     ui_blocks: ClassVar[tuple[UiBlock, ...] | None] = None
     _cfg_group_fields: ClassVar[tuple[str, ...]] = ()
+    _task_host_private_groups: ClassVar[frozenset[str]] = frozenset()
     _cfg_collection_fields: ClassVar[tuple[str, ...]] = ()
     _cfg_virtual_specs: ClassVar[dict[tuple[str, str], str]] = {}
     _cfg_trigger_specs: ClassVar[dict[tuple[str, str], str]] = {}
@@ -173,7 +184,7 @@ class ConfigEntry(ConfigNode):
         steps: Virtual[list[UiStep]] = None
         sections: Virtual[dict[str, UiSection]] = None
 
-    ui: Ui = Field(default_factory=Ui)
+    ui: Annotated[Ui, _TaskField.HOST] = Field(default_factory=Ui)
 
     # activate 后钉住的 ref 接收者；wrapped 由 receiver.__signal_wrappers__ 挂住
     _ref_receivers: list[object] = PrivateAttr(default_factory=list)
@@ -622,6 +633,10 @@ class ConfigEntry(ConfigNode):
             if col.parent is None:
                 col._parent_ref = weakref.ref(self)
 
+    def _legacy_task_json_result(self, model: type[ConfigGroup]) -> bool:
+        """默认不把未说明用途的字符串化文档作为任务结果。"""
+        return False
+
     async def _commit_op(self, op: StagedOp) -> None:
         if op.kind == StageKind.FIELD_SET:
             assert op.group is not None and op.field is not None
@@ -632,8 +647,13 @@ class ConfigEntry(ConfigNode):
         else:
             raise TypeError(f"Entry 不支持: {op.kind.value}")
         use_init = self.activation_state == NodeState.INITIALIZING
-        async with config_manager.transaction():
+        task_write = not use_init and _under_task_writes(self)
+        if task_write:
+            _require_task_result_entry(self)
+        # 捕获拒绝后，父事务也不能意外发布已经修改的工作副本。
+        async with config_manager.transaction(new_boundary=task_write):
             self._build_workspace()
+            before = _capture_task_values(self) if task_write else None
             changes = []
             # 编辑器补丁已冷校验。先在私有工作区铺齐候选值，避免热校验和
             # 信号读到新开始时间与旧结束时间的组合。普通单字段赋值仍直接校验。
@@ -662,9 +682,20 @@ class ConfigEntry(ConfigNode):
                 # 实际写入范围已按权限过滤，异步准备期间关联值也可能已变化。
                 # 在当前事务的工作副本上校验最终组合，校验失败不得发出联动信号。
                 self.validate_update({name: {} for name in patch})
-            for group_name, field_name, old, _ in changes:
+            if before is None:
+                signals = [(group, name, old) for group, name, old, _ in changes]
+            else:
+                actual = _checked_task_changes(self, before)
+                if _in_temporary_binding():
+                    # 设备仅装配本次内存视图。保留校验但不触发可写结果的业务信号。
+                    return
+                # 先保持显式操作的顺序，再报告热校验推导出的其它结果。
+                order = dict.fromkeys((group, name) for group, name, _, _ in changes)
+                order.update(dict.fromkeys(actual))
+                signals = [(g, n, actual[g, n]) for g, n in order if (g, n) in actual]
+            for group_name, field_name, old in signals:
                 new = self.effective.__dict__[group_name].__dict__.get(field_name)
-                changed = old != new
+                changed = not _same_task_value(old, new) if task_write else old != new
                 if changed:
                     config_manager.mark_ui_changed(self)
                 if use_init or changed:
@@ -1081,23 +1112,24 @@ class ConfigEntry(ConfigNode):
         _ = handler
         groups = self._cfg_group_fields
         collections = self._cfg_collection_fields
-        # 这里自行构建文档，不调用 handler(self)。先响应整组 exclude，防止包裹
-        # 本序列化器的专项在改名或复制一组时把调用者已排除的组重新带入输出。
+        # 自行构建文档的序列化器先应用整组及组内字段排除项，再交给包装方。
         excluded = info.exclude
-        if isinstance(excluded, dict):
-            excluded = {
-                key for key, value in excluded.items() if value is True or value is ...
-            }
-        if excluded:
-            groups = tuple(name for name in groups if name not in excluded)
-            collections = tuple(name for name in collections if name not in excluded)
+        nested = excluded if isinstance(excluded, dict) else {}
+        whole = (
+            {key for key, value in nested.items() if value is True or value is ...}
+            if isinstance(excluded, dict)
+            else excluded
+        )
+        if whole:
+            groups = tuple(name for name in groups if name not in whole)
+            collections = tuple(name for name in collections if name not in whole)
         dump_mode = info.mode if info.mode in ("json", "python") else "json"
         if dump_mode == "python":
             # 内部代理：各组 / 嵌套 Collection 原样 python dump，不套 audience
             out_py: dict[str, Any] = {}
             for gname in groups:
                 out_py[gname] = cast(ConfigGroup, self.__dict__[gname]).model_dump(
-                    mode="python"
+                    mode="python", exclude=nested.get(gname)
                 )
             for cname in collections:
                 out_py[cname] = cast(
@@ -1115,7 +1147,7 @@ class ConfigEntry(ConfigNode):
             ):
                 continue
             values = cast(ConfigGroup, self.__dict__[gname]).model_dump(
-                mode=dump_mode, context=ctx
+                mode=dump_mode, context=ctx, exclude=nested.get(gname)
             )
             if ctx.audience != "api" or values:
                 out[gname] = values

@@ -31,21 +31,34 @@ from app.execution_session.child_session.native import (
     SYSTEM32,
     bind,
     child_session,
-    logoff_child,
     primary_size,
     process_session,
     set_dpi_awareness,
     user32,
 )
+from app.execution_session.child_session.pending_reboot import failed_required
 from app.execution_session.child_session.repair import (
     CREDSSP_CHANGES,
     EnvironmentRepair,
     RepairError,
+    RepairLog,
+    accepted_reboot_record,
+    pending_status,
+)
+from app.execution_session.child_session.session_identity import (
+    identity,
+    logoff_ready_session,
 )
 from app.execution_session.child_session.system_diagnostics import SystemDiagnostics
 from app.execution_session.child_session.target import DesktopProcessTarget
 from app.execution_session.child_session.viewer import RdpViewer
-from app.execution_session.types import AuthMode
+from app.execution_session.errors import SessionUnavailable
+from app.execution_session.lifecycle_log import (
+    LifecycleFile,
+    post_lifecycle_log,
+    start_lifecycle_logging,
+)
+from app.execution_session.types import AuthMode, ExecutionSessionSpec, ReadySession
 from app.utils.windows.host import IS_ELEVATED
 
 
@@ -136,6 +149,8 @@ class Host:
         self.commands: queue.SimpleQueue[dict] = queue.SimpleQueue()
         self.viewer: RdpViewer | None = None
         self.session_id: int | None = None
+        self._owned_login: ReadySession | None = None
+        self._unverified_login = False
         self.next_sample = 0.0
         self.next_audio = 0.0
         self.volume = 0
@@ -150,6 +165,14 @@ class Host:
         path = root / "debug" / "desktop-session" / "host.log"
         path.parent.mkdir(parents=True, exist_ok=True)
         self.log = DesktopLog(path, correlation=self.correlation, role="host")
+        self.lifecycle_log = LifecycleFile(
+            path.with_name("host-lifecycle.log"),
+            correlation=self.correlation,
+            role="host",
+            hostPid=os.getpid(),
+        )
+        start_lifecycle_logging()
+        self._repair_log = RepairLog(self.log)
         self.system = SystemDiagnostics(self.log)
         self.next_diagnostics = 0.0
 
@@ -162,7 +185,22 @@ class Host:
             "correlation": self.correlation,
             **fields,
         }
-        self.log(event, **fields)
+        logged = fields
+        if isinstance(pending := fields.get("pendingReboot"), dict):
+            # The undo record ID is needed over IPC, not in the exportable log.
+            logged = {
+                **fields,
+                "pendingReboot": {
+                    key: pending[key]
+                    for key in ("status", "reason", "changes", "undoNeedsServiceStop")
+                    if key in pending
+                },
+            }
+        if event == "repair_recheck_failed":
+            # 诊断仍走原 IPC；提权进程等确认时不得同步写 host.log。
+            self._repair_log(event, **logged)
+        else:
+            self.log(event, **logged)
         try:
             print(json.dumps(row), flush=True)
         except OSError:
@@ -206,7 +244,11 @@ class Host:
         if self.viewer is not None:
             raise RuntimeError("already_started")
         checks, port = probe()
-        self.report_diagnostics(checks)
+        pending = pending_status(self.root, checks, self._repair_log)
+        self.report_diagnostics(checks, pending)
+        if pending is not None:
+            self.report("state", state="idle", code=self.pending_code(pending))
+            return
         if self.environment_blocked(checks):
             self.report("state", state="idle", code="environment_blocked")
             return
@@ -226,15 +268,32 @@ class Host:
             self.connect(command, password, port, auth_mode=auth_mode)
         except BaseException:
             if self.viewer is not None:
-                self.close_session(None)
+                self.close_session()
             raise
 
     @staticmethod
     def environment_blocked(checks: list[dict[str, object]]) -> bool:
         return any(row["required"] and not row["ok"] for row in checks)
 
-    def report_diagnostics(self, checks: list[dict[str, object]]) -> None:
-        self.report("diagnostics", checks=checks, repairs=sorted(repair_plan(checks)))
+    @staticmethod
+    def pending_code(pending: dict) -> str:
+        if pending["status"] == "repair_interrupted":
+            return "environment_repair_interrupted"
+        return (
+            "environment_reboot_required"
+            if pending["status"] == "pending_reboot"
+            else "environment_reboot_recheck_failed"
+        )
+
+    def report_diagnostics(
+        self, checks: list[dict[str, object]], pending: dict | None = None
+    ) -> None:
+        self.report(
+            "diagnostics",
+            checks=checks,
+            repairs=[] if pending is not None else sorted(repair_plan(checks)),
+            **({"pendingReboot": pending} if pending is not None else {}),
+        )
 
     def report_viewer(self, event: str, **fields) -> None:
         if event in {
@@ -287,34 +346,68 @@ class Host:
         self.report(event, **fields)
 
     def repair_environment(
-        self, checks: list[dict[str, object]], changes: frozenset[str]
-    ) -> None:
-        repair = EnvironmentRepair()
-        self.log("repair_start", changes=sorted(changes))
-        repair.start(changes)
-        self.log("repair_recheck")
+        self,
+        checks: list[dict[str, object]],
+        changes: frozenset[str],
+        *,
+        allow_preserve: bool = False,
+    ) -> dict | None:
+        repair = EnvironmentRepair(self._repair_log)
+        self._repair_log(
+            "repair_start",
+            changes=sorted(changes),
+            failedRequired=sorted(str(code) for code in failed_required(checks)),
+            allowPreserve=allow_preserve,
+        )
+        resolved_id = accepted_reboot_record(self.root)
+        if resolved_id is not None:
+            repair.start(
+                changes, allow_preserve=allow_preserve, resolved_id=resolved_id
+            )
+        elif allow_preserve:
+            repair.start(changes, allow_preserve=True)
+        else:
+            repair.start(changes)
+        self._repair_log("repair_recheck")
         try:
-            refreshed, _ = probe(include_account=False)
+            refreshed = self._repair_probe("after_apply")
         except BaseException:
-            self.log("repair_rollback", reason="probe_error")
+            self._repair_log("repair_rollback_requested", reason="probe_error")
             repair.finish(commit=False)
             raise
         if self.environment_blocked(refreshed):
             self.report("repair_recheck_failed", checks=refreshed)
-            self.log("repair_rollback", reason="blocked")
+            outcome = None
             try:
-                repair.finish(commit=False)
+                if allow_preserve:
+                    outcome = repair.finish(commit=False, preserve=True)
+                else:
+                    self._repair_log("repair_rollback_requested", reason="blocked")
+                    repair.finish(commit=False)
             finally:
-                failures = [row for row in refreshed if not row["ok"]]
-                failed_codes = {row["code"] for row in failures}
-                visible_checks = failures + [
-                    row for row in checks if row["code"] not in failed_codes
-                ]
-                self.report("diagnostics", checks=visible_checks, repairs=[])
-            raise RepairError("environment_recheck_failed")
-
-        repair.finish(commit=True)
-        self.log("repair_committed")
+                if outcome not in {"preserved", "committed"}:
+                    failures = [row for row in refreshed if not row["ok"]]
+                    failed_codes = {row["code"] for row in failures}
+                    visible_checks = failures + [
+                        row for row in checks if row["code"] not in failed_codes
+                    ]
+                    self.report("diagnostics", checks=visible_checks, repairs=[])
+            if outcome == "preserved":
+                pending = pending_status(self.root, refreshed, self._repair_log)
+                if pending is None:
+                    raise RepairError("environment_restore_failed")
+                self._repair_log("repair_preserved", reason=pending["reason"])
+                self.report_diagnostics(refreshed, pending)
+                return pending
+            if outcome != "committed":
+                raise RepairError("environment_recheck_failed")
+            # The elevated helper's second probe can finish after the listener comes up.
+            refreshed = self._repair_probe("after_late_commit")
+            if self.environment_blocked(refreshed):
+                raise RepairError("environment_changed")
+        else:
+            repair.finish(commit=True)
+        self._repair_log("repair_committed")
         self.report_diagnostics(
             refreshed
             + [
@@ -326,16 +419,61 @@ class Host:
                 or row["code"] in {"hello_only", "credssp_ready"}
             ]
         )
+        return None
 
-    def repair(self, approved: frozenset[str]) -> None:
+    def _repair_probe(self, stage: str) -> list[dict[str, object]]:
+        started = time.monotonic()
+        try:
+            checks, _ = probe(include_account=False)
+        except Exception as exc:
+            self._repair_log(
+                "repair_probe_finished",
+                stage=stage,
+                outcome="error",
+                durationMs=round((time.monotonic() - started) * 1000),
+                **error_fields(exc),
+            )
+            raise
+        failures = sorted(str(code) for code in failed_required(checks))
+        self._repair_log(
+            "repair_probe_finished",
+            stage=stage,
+            outcome="blocked" if failures else "passed",
+            failedRequired=failures,
+            durationMs=round((time.monotonic() - started) * 1000),
+        )
+        return checks
+
+    def repair(self, approved: frozenset[str], *, allow_preserve: bool = False) -> None:
         checks, _ = probe()
+        if (pending := pending_status(self.root, checks, self._repair_log)) is not None:
+            self.report_diagnostics(checks, pending)
+            self.report(
+                "repair_finished",
+                code=self.pending_code(pending),
+                pendingReboot=pending,
+            )
+            return
         changes = repair_plan(checks)
         if not changes or changes != approved:
             self.report_diagnostics(checks)
             self.report("repair_finished", code="environment_changed")
             return
-        self.repair_environment(checks, changes)
-        self.report("repair_finished")
+        pending = self.repair_environment(
+            checks, changes, allow_preserve=allow_preserve
+        )
+        self.report(
+            "repair_finished",
+            **({"pendingReboot": pending} if pending is not None else {}),
+        )
+
+    def undo_repair(self, record_id: str) -> None:
+        checks = self._repair_probe("before_undo")
+        pending = pending_status(self.root, checks, self._repair_log)
+        if pending is None or pending["recordId"] != record_id:
+            raise RepairError("environment_changed")
+        EnvironmentRepair(self._repair_log).undo(record_id)
+        self.report("undo_repair_finished")
 
     def connect(
         self,
@@ -423,6 +561,14 @@ class Host:
                 save_choice()
             assert self.viewer is not None
             self.session_id = self.viewer.session_id
+            if approved is None and self.session_id is not None:
+                try:
+                    self._owned_login = identity(
+                        ExecutionSessionSpec(kind="child_session"), self.session_id
+                    )
+                except (OSError, SessionUnavailable):
+                    # 父端仍独立核对此次登录；取消时不能仅凭会话号注销。
+                    self.log("logon_identity_unverified")
 
         self.log("viewer_create", useCredential=credential is not None, port=port)
         sizes = {"1080p": (1920, 1080), "1440p": (2560, 1440)}
@@ -475,87 +621,68 @@ class Host:
         except Exception as exc:
             self.log("cross_device_logon_dialog_failed", **error_fields(exc))
 
-    def close(
-        self, orphaned_session: int | None = None, *, logoff: bool = False
-    ) -> None:
-        self.close_session(orphaned_session, logoff=logoff)
+    def close(self) -> None:
+        self.close_session()
+        self._owned_login = None
+        self._unverified_login = False
         self.report("state", state="idle")
 
-    def close_session(
-        self,
-        orphaned_session: int | None,
-        *,
-        logoff: bool = False,
-        recover_owned: bool = False,
-    ) -> None:
+    def close_session(self) -> None:
         if self.startup_guard:
             self.startup_guard.restore_pending()
             self.startup_guard = None
-        session = self.session_id if orphaned_session is None else orphaned_session
-        self.log("session_close", sessionId=session, logoff=logoff)
+        self.log("session_close", sessionId=self.session_id)
         viewer = self.viewer
         if viewer is not None:
-            # 先断开 ActiveX，避免正在登录的连接在注销检查后又创建分身。
             try:
                 viewer.close()
             except comtypes.COMError as exc:
                 self.report("viewer_close_error", nativeCode=exc.hresult)
-        # 只注销本次登录成功后登记的会话，或取消时已开始新建的本次分身会话。
         self.viewer = None
         self.rdp_logon = None
-        if session is None and recover_owned and logoff:
-            session = child_session()
-        if session is not None and logoff and child_session() == session:
-            self.session_id = session
-            start = time.monotonic()
-            self.log("logoff_start", sessionId=session)
-            logoff_child(session)
-            if child_session() == session:
-                raise RuntimeError("logoff_unconfirmed")
-            self.report(
-                "logoff",
-                sessionId=session,
-                durationMs=round((time.monotonic() - start) * 1000),
-            )
         self.session_id = None
+
+    def abort(self, *, logoff: bool) -> None:
+        viewer = self.viewer
+        if viewer is not None and viewer.adopt_session_id is None:
+            self._unverified_login |= bool(viewer.connect_started)
+        self.close_session()
+        if logoff:
+            if self._owned_login is not None:
+                result = logoff_ready_session(self._owned_login)
+                if not result.closed:
+                    raise SessionUnavailable(result.reason)
+            elif self._unverified_login and child_session() is not None:
+                # 登录尚未核对便中止，不能把随后看到的另一会话认作本次创建。
+                raise SessionUnavailable("close_unverified")
+        self._owned_login = None
+        self._unverified_login = False
+        self.report("state", state="idle")
 
     def command(self, command: dict) -> None:
         action = command["action"]
         if action == "check":
             self.report_environment("check")
             checks, _ = probe()
-            self.report_diagnostics(checks)
+            try:
+                pending = pending_status(self.root, checks, self._repair_log)
+            except RepairError as exc:
+                self.report("diagnostics", checks=checks, repairs=[], code=str(exc))
+            else:
+                self.report_diagnostics(checks, pending)
         elif action == "connect":
             self.start(command)
         elif action == "repair":
-            self.repair(frozenset(command["approvedRepairs"]))
+            self.repair(
+                frozenset(command["approvedRepairs"]),
+                allow_preserve=command.get("allowPreservePendingReboot") is True,
+            )
+        elif action == "undo_repair":
+            self.undo_repair(command["recordId"])
         elif action == "abort":
-            # 取消可能与登录回调同帧到达，只收回这次新建的会话。
-            viewer = self.viewer
-            owned = viewer is not None and viewer.adopt_session_id is None
-            recover_owned = owned and (viewer.login_complete or viewer.connect_started)
-            self.close_session(
-                self.session_id, logoff=owned, recover_owned=recover_owned
-            )
-            self.report("state", state="idle")
+            self.abort(logoff=command.get("logoff") is True)
         elif action == "close":
-            orphaned = command.get("orphanedSessionId")
-            only_if_idle = command.get("onlyIfIdle") is True
-            if only_if_idle:
-                from app.execution_session.child_session.inventory import (
-                    has_unmanaged_processes,
-                )
-
-                session = self.session_id if orphaned is None else orphaned
-                if session is not None:
-                    unmanaged = has_unmanaged_processes(session)
-                    if unmanaged is not False:
-                        code = "close_blocked" if unmanaged else "close_unverified"
-                        self.report("command_error", action="close", code=code)
-                        return
-            self.close(
-                orphaned, logoff=command.get("logoff") is True and not only_if_idle
-            )
+            self.close()
         elif action == "park_for_prompt":
             if self.viewer is not None:
                 self.viewer.set_window_state("hidden")
@@ -598,9 +725,23 @@ class Host:
             command = self.commands.get_nowait()
             self._request_id = command.get("requestId")
             action = command.get("action")
-            trace = action in ("check", "connect", "repair", "close")
-            if trace:
-                self.log("command_start", action=action)
+            snapshot = action in ("check", "connect", "repair", "undo_repair", "close")
+            supplemental_trace = action in ("abort", "detach")
+            fields = {}
+            request_id = self._request_id
+            if (
+                action in ("abort", "close", "detach")
+                and isinstance(request_id, str)
+                and len(request_id) == 32
+                and all(c in "0123456789abcdef" for c in request_id)
+            ):
+                fields["requestId"] = request_id
+            if snapshot:
+                self.log("command_start", action=action, **fields)
+            elif supplemental_trace:
+                post_lifecycle_log(
+                    self.lifecycle_log, "command_start", action=action, **fields
+                )
             try:
                 self.command(command)
             except credentials.CredentialError as exc:
@@ -611,6 +752,8 @@ class Host:
                 self.report("repair_error", code=str(exc))
                 if action == "repair":
                     self.report("repair_finished", code=str(exc))
+                elif action == "undo_repair":
+                    self.report("undo_repair_finished", code=str(exc))
                 elif action != "connect":
                     self.report("command_error", action=action, code=str(exc))
                 else:
@@ -645,9 +788,13 @@ class Host:
                     self.report("state", state="disconnected", code="logoff_failed")
             finally:
                 self._request_id = None
-                if trace:
-                    self.log("command_end", action=action)
+                if snapshot:
+                    self.log("command_end", action=action, **fields)
                     self.system.request(action, self.session_id)
+                elif supplemental_trace:
+                    post_lifecycle_log(
+                        self.lifecycle_log, "command_end", action=action, **fields
+                    )
         if self.startup_guard:
             self.startup_guard.tick()
         if self.dead:
@@ -686,7 +833,7 @@ class Host:
                 continue
             viewer.pump_until(lambda: self.viewer is not viewer)
         if self.viewer is not None or self.session_id is not None:
-            self.close(logoff=False)
+            self.close()
 
 
 def main() -> None:

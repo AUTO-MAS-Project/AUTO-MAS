@@ -217,7 +217,7 @@ async def main() -> None:
                                 HistoryAttachmentInput(
                                     path=staged,
                                     kind="video",
-                                    role="obs_replay",
+                                    role="failure_replay",
                                     display_name=staged.name,
                                 )
                             )

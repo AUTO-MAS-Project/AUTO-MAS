@@ -13,6 +13,8 @@ from uuid import UUID
 import psutil
 
 from app.config.fields.exposure import is_secret_field
+from app.config.task_fields import _private_task_inputs
+from app.config.task_projection import _export_task_input, _has_projected_reference
 from app.models.notification import report_view
 
 from . import mirror
@@ -53,10 +55,8 @@ def sanitize_proxy_address(raw: str | None) -> str | None:
 
 def sanitize_config_entry(entry: "ConfigEntry") -> Frame:
     """导出只读配置快照并剥离所有加密、密钥、掩码及通知凭据字段。"""
-    # 先保留完整公开序列化契约，让插件自定义导出器正常取用原分组，再统一
-    # 清理通知来源及其改名副本，不能把 exclude 提前交给自定义序列化器。
-    payload = report_view.export_snapshot(
-        entry, entry.model_dump(mode="json", context={"audience": "persist"})
+    payload = _export_task_input(
+        entry, audience="persist", extra_groups=report_view.SOURCE_GROUPS
     )
     for field_name, field_info in type(entry).model_fields.items():
         if is_secret_field(field_info):
@@ -200,12 +200,11 @@ def project_worker_script(entry: "ScriptEntry") -> Frame:
     from app.config import ConfigGroup
 
     values = object.__getattribute__(entry, "__dict__")
+    excluded = _private_task_inputs(entry, masked=True)
     return {
-        name: worker_fields(values[name])
+        name: worker_fields(values[name], excluded=excluded.get(name, ()))
         for name in type(entry)._cfg_group_fields
-        if name != "ui"
-        and name not in report_view.SOURCE_GROUPS
-        and isinstance(values.get(name), ConfigGroup)
+        if excluded.get(name) is not True and isinstance(values.get(name), ConfigGroup)
     }
 
 
@@ -226,7 +225,9 @@ class RemoteL3Runner:
         self._game_leases: set[str] = set()
         self._failed_game_leases: set[str] = set()
 
-    async def _referenced_plans(self, entry: "ScriptEntry | UserEntry") -> Frame:
+    async def _referenced_plans(
+        self, entry: "ScriptEntry | UserEntry", snapshot: Frame
+    ) -> Frame:
         from app.core import Config
 
         snapshots = {}
@@ -234,7 +235,9 @@ class RemoteL3Runner:
             if ref.target != "PlanConfig":
                 continue
             key = getattr(getattr(entry, group), name)
-            if not isinstance(key, UUID):
+            if not isinstance(key, UUID) or not _has_projected_reference(
+                entry, snapshot, group, name, key
+            ):
                 continue
             if key in self._plans:
                 snapshots[str(key)] = self._plans[key]
@@ -244,9 +247,7 @@ class RemoteL3Runner:
                 raise SessionUnsupported("引用的计划已删除")
             ticket = await plan.lock_s()
             self._cleanup.push_async_callback(plan.unlock, ticket)
-            snapshots[str(key)] = self._plans[key] = plan.model_dump(
-                mode="json", context={"audience": "export"}
-            )
+            snapshots[str(key)] = self._plans[key] = _export_task_input(plan)
         return snapshots
 
     async def _release(self, uid: str) -> None:
@@ -289,13 +290,11 @@ class RemoteL3Runner:
         from app.core import Notify
 
         entry, _ = self._held[uid]
+        payload = _export_task_input(entry)
         try:
-            plans = await self._referenced_plans(entry)
+            plans = await self._referenced_plans(entry, payload)
         except SessionUnsupported as error:
             return await self._failed_user_resource(uid, error)
-        payload = report_view.export_snapshot(
-            entry, entry.model_dump(mode="json", context={"audience": "export"})
-        )
         self._user_paths[uid] = runtime_paths(entry, payload)
         return {
             "plans": plans,
@@ -744,11 +743,12 @@ class RemoteL3Runner:
             if hasattr(Config, "setting")
             else None
         )
+        config_snapshot = project_worker_script(self.entry)
         request: Frame = {
             "game": game,
             "global_statistics": report_view.global_statistics_enabled(Config.setting),
             "type": "run",
-            "plans": await self._referenced_plans(self.entry),
+            "plans": await self._referenced_plans(self.entry, config_snapshot),
             "module": module,
             "plugin_name": plugin_name,
             "service_plugins": service_plugins,
@@ -770,7 +770,7 @@ class RemoteL3Runner:
                     getattr(Config, "resource_path", spec.source_root / "res")
                 ),
             },
-            "config": project_worker_script(self.entry),
+            "config": config_snapshot,
             "report_policy": report_view.task_policy(self.entry),
         }
         self._script_paths = runtime_paths(self.entry, request["config"])
