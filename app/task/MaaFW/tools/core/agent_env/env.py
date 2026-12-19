@@ -605,7 +605,8 @@ def _repin_project_python_binding(
     原生库，与已装版本无关）。换版本时视图不带 site-packages 里的 binding（见
     ``embedded_project._is_maafw_binding_path``），而「首次启动自己装依赖」的项目常有自己的
     「已装过」标记（MaaTOT 的 ``config/pip_config.json``），不会再装，agent 一 import maa 就退出。
-    只由健康检查报缺模块的那条路传：健康时 maa 导得进来，没有 dist-info 也不去动它。
+    只由健康检查报缺模块的那条路传。健康时没有 dist-info、maa/bin 里的原生库版本又与项目原生库
+    不同，同样钉回（MAA_bbb 的用户副本自带解释器里只有 maa/）；补装时不看 maa/bin，照旧当没装补。
 
     返回装完之后 binding 是否与原生库同版本（没动手、动手失败都是 False）。
     """
@@ -619,7 +620,7 @@ def _repin_project_python_binding(
     # maafw-*.dist-info）：按 maa/bin 里那份原生库读版本，不当成「没装」放过去——放过去的话
     # runner 用项目新原生库、agent 用 maa/bin 旧库，协议对不上，钉回又一声不吭地跳过。
     unrecorded = False
-    if not installed:
+    if not installed and not install_missing:
         installed = _unrecorded_project_python_binding_version(python_exe)
         unrecorded = installed is not None
     native = probe_bundled_maafw_version(project_path)
