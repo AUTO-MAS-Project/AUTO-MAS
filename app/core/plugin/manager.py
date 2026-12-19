@@ -1855,6 +1855,11 @@ class _PluginManager:
         """全量刷新市场目录（写 ``Config.plugin_catalog``）。"""
         await plugin_market.refresh()
 
+    @property
+    def core_sdk_version(self) -> str | None:
+        """当前进程实际初始化的宿主 SDK 版本（受管源码不生成 dist-info）。"""
+        return self._core_pep440
+
     def list_plugins(self) -> list[PluginRecord]:
         """返回已加载的 PluginRecord 列表（``_plugin_cls is not None``），按 plugin_name 排序。"""
         from app.core.config import Config

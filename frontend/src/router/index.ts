@@ -264,7 +264,7 @@ router.beforeEach(async (to, from, next) => {
   }
 
   if (to.path === '/initialization') {
-    if (!isInitialized.value && !isBootstrapping.value) {
+    if (!to.query.pluginBatchRepair && !isInitialized.value && !isBootstrapping.value) {
       const decision = await measureStartup('初始化决策', getInitializationDecision)
       if (decision.mode === 'skip-home') {
         needInitLanding = false

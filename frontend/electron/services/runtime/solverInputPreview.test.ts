@@ -11,6 +11,39 @@ const response = (payload: unknown) =>
   exec.mockImplementationOnce((_exe, _argv, _options, reply) =>
     reply({ code: 1 }, JSON.stringify(payload))
   )
+
+it.each([{ pins: [] }, { pins: [{ packageName: 'chosen', version: '2.0' }] }])(
+  '一次 T15 进程同时查询现役注册表和锁定版本，空锁仍核查注册表',
+  async ({ pins }) => {
+    exec.mockClear()
+    response({ status: 'yanked', excludedVersions: { installed: ['1.0'] }, packages: [] })
+    const state = { excludedVersions: { old: ['0.9'] } }
+    await expect(
+      readReleaseMetadata(
+        source,
+        state,
+        { checkYanks: true, requestedInstalls: pins, pinsOnly: false },
+        new AbortController().signal
+      )
+    ).resolves.toBeUndefined()
+    expect(state).toMatchObject({
+      yanksStatus: 'yanked',
+      excludedVersions: { installed: ['1.0'], old: ['0.9'] },
+    })
+    expect(exec).toHaveBeenCalledOnce()
+    expect(exec.mock.calls[0][1]).toEqual([
+      '-B',
+      '-m',
+      'app.plugin.release_query',
+      'yanks',
+      '--excluded',
+      '{"old":["0.9"]}',
+      '--registry',
+      expect.stringMatching(/plugin_registry\.yaml$/),
+      ...pins.flatMap(pin => ['--package', `${pin.packageName}==${pin.version}`]),
+    ])
+  }
+)
 it.each([
   ['timeout', '超时'],
   ['not_found', '404'],

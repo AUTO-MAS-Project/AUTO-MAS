@@ -209,6 +209,7 @@ class RequestedPluginChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     pluginName: str | None = None
+    catalogUid: str | None = None
     packageName: str
     specifier: str = ""
     version: str | None = None
@@ -247,6 +248,7 @@ class SolverInputRequest(BaseModel):
 
     operationKind: OperationKind = "online_plugin_batch"
     operationId: str | None = None
+    onlineBatchApply: bool = False
     target: SolverTargetInput = Field(default_factory=SolverTargetInput)
     sources: list[str | SolverSource] | None = None
     catalog: CatalogInput | None = None

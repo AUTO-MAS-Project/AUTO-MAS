@@ -39,6 +39,7 @@ import { getAppRoot } from './services/environmentService'
 import {
   registerInitializationHandlers,
   getBackendService,
+  runDesktopEnvironmentOperation,
   localWindowExitProof,
   reserveLocalWindowExit,
   startDesktopStartup,
@@ -2500,6 +2501,7 @@ app.whenReady().then(async () => {
       /* 向更新服务报告当前应用是否拥有后端进程，以限制需要停机的更新操作。 */ getBackendOwnership() ===
       'owned',
     quit: finishCoordinatedQuit,
+    runEnvironmentOperation: runDesktopEnvironmentOperation,
   })
   analyticsService.recordAppStarted({
     launch_kind: isScheduledWakeup ? 'scheduled_wakeup' : isAutoStart ? 'auto_start' : 'manual',

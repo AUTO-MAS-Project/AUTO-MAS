@@ -30,11 +30,11 @@ let receive: (payload: Payload) => void
 let flow: ReturnType<typeof useInitializationFlow>
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 
-async function initialize() {
+async function initialize(pluginBatchRepair?: string) {
   const app = createSSRApp(
     defineComponent({
       setup() {
-        flow = useInitializationFlow()
+        flow = useInitializationFlow(pluginBatchRepair)
         return () => null
       },
     })
@@ -110,6 +110,43 @@ describe('managed recovery routing', () => {
     expect(window.electronAPI.respondStartupPlan).toHaveBeenCalledWith(plan.operationId, true)
     expect(flow.startupPlan.value).toBeUndefined()
   })
+
+  it.each([true, false])(
+    '进入在线修复只展示本批报告，显式重试才启动 (autoUpdate=%s)',
+    async autoUpdate => {
+      const api = window.electronAPI
+      const id = 'same-batch'
+      const report = {
+        operationId: id,
+        stage: 'rolling_back',
+        code: 'BUSINESS_START_FAILED',
+        outcome: 'failed',
+        startupOutcome: 'startup_failed',
+        recovery: 'restored_previous',
+        retryable: true,
+        message: '旧环境已恢复但未通过启动验证',
+        conflicts: [],
+      }
+      api.pluginBatchStatus = vi.fn().mockResolvedValue({
+        available: true,
+        snapshot: { phase: 'repair', operationId: id, canEnterRepair: true, report },
+      })
+      api.loadConfig = vi.fn().mockResolvedValue({ Update: { IfAutoUpdate: autoUpdate } })
+      api.backendStart = vi.fn().mockResolvedValue({ success: true })
+      api.initialize = vi.fn()
+      await initialize(id)
+      await vi.runAllTimersAsync()
+      expect(flow.failureProps.value).toMatchObject({
+        startupBlocked: true,
+        conflictReport: report,
+      })
+      expect(flow.hasFailed.value).toBe(true)
+      expect(api.backendStart).not.toHaveBeenCalled()
+      expect(api.initialize).not.toHaveBeenCalled()
+      await flow.handleFailureAction('retry')
+      expect(api.backendStart).toHaveBeenCalledExactlyOnceWith(true, undefined)
+    }
+  )
 
   it('离线修复重试把预览选择交还主进程，失败时仍停在修复页', async () => {
     const api = window.electronAPI

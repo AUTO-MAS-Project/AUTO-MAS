@@ -295,6 +295,8 @@ const KNOWN_TRANSITIONS = new Set(['loading', 'enabling', 'reloading', 'disablin
 /** 状态不认识时显示原值、用中性颜色；缺失按未加载。 */
 export function pluginStatus(state: unknown, drift: PluginCodeDriftState = null): PluginStatus {
   const raw = firstText(state) ?? 'unloaded'
+  if (drift === 'package_removed')
+    return { labelKey: 'bootstrap.pluginBatch.removedKept', raw, tone: 'default' }
   if (raw === 'fault_load' || raw === 'fault_runtime')
     return { labelKey: 'core.plugins.status.fault', raw, tone: 'error' }
   if (KNOWN_TRANSITIONS.has(raw))

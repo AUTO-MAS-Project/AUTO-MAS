@@ -11,16 +11,20 @@ import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from packaging.requirements import Requirement
 from packaging.version import Version
 
 from app.api.plugin import router as plugin_router
-from app.core import Config
+from app.config import ConfigCollection, UiVisibility
+from app.core import Config, Plugin
 from app.models.config import PluginMeta, PluginRecord
+from app.models.config.plugin import PluginRegistryCollection
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.runtime.core_version import source_core_version
 from app.plugin.runtime.solver_input import (
@@ -1208,6 +1212,123 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
         )
         assert uninstall_core.status_code == 422
         assert uninstall_core.json()["detail"]["code"] == "CANNOT_UNINSTALL_CORE"
+
+
+@pytest.mark.asyncio
+async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monkeypatch):
+    root, _ = _build_fixture_data_root(tmp_path)
+    # 受管启动从已核验的源码加载 Core，不需要一个合成发行包或 dist-info。
+    initialized_sdk = str(source_core_version(ROOT))
+    monkeypatch.setattr(Plugin, "_core_pep440", initialized_sdk)
+
+    def missing_distribution(name: str) -> str:
+        assert name == "auto-mas-core"
+        raise metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr("app.core.plugin.solver_input.version", missing_distribution)
+    registry = PluginRegistryCollection.build([PluginRecord])
+    catalog = ConfigCollection[PluginMeta].build([PluginMeta])
+    await registry.activate()
+    await catalog.activate()
+    registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "package_name": "t15-fixture-tool",
+                "plugin_name": "fixture_tool",
+                "version": "1.0",
+                "state": "disabled",
+                "source": "installed",
+                "config_types": {"tool": "FixtureTool"},
+            }
+        },
+    )
+    await registry.commit()
+    uid = catalog.add(
+        PluginMeta,
+        payload={
+            "info": {
+                "package_name": "auto-mas-whimbox-adapter",
+                "plugin_name": "whimbox_adapter",
+                "version": "1.5",
+            }
+        },
+    )
+    await catalog.commit()
+    monkeypatch.setattr(Config, "plugin_registry", registry)
+    monkeypatch.setattr(Config, "plugin_catalog", catalog)
+    monkeypatch.setattr(Config, "source_path", ROOT)
+    monkeypatch.setattr(Config, "config_path", root / "config")
+    monkeypatch.setattr(Config, "plugins_path", root / "plugins")
+    monkeypatch.setattr(Config, "ToolConfig", {1: type("FixtureTool", (), {})()})
+    monkeypatch.setattr(
+        Config, "setting", SimpleNamespace(uv=SimpleNamespace(preferred_mirror=""))
+    )
+    op_id = "01K9T1S000B2C3D4E5F6G7H8J9"
+    change = {
+        "catalogUid": str(uid),
+        "pluginName": "whimbox_adapter",
+        "packageName": "auto-mas-whimbox-adapter",
+        "version": "1.5",
+    }
+    payload = {
+        "operationId": op_id,
+        "operationKind": "online_plugin_batch",
+        "onlineBatchApply": True,
+        "includePresets": False,
+        "requestedInstalls": [change],
+    }
+    app = FastAPI()
+    app.include_router(plugin_router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
+        base_url="http://127.0.0.1:36164",
+    ) as client:
+        path = "/api/plugin/solver-input"
+        reply = await client.post(path, json=payload)
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["solverInput"]["operationId"] == op_id
+        assert reply.json()["baselineSdkVersion"] == initialized_sdk
+        requirements = map(Requirement, reply.json()["solverInput"]["requirements"])
+        requirement = next(
+            r for r in requirements if r.name == "auto-mas-whimbox-adapter"
+        )
+        assert "1.5" in requirement.specifier
+        assert "1.4" not in requirement.specifier
+        assert "1.6" not in requirement.specifier
+
+        old_preview = await client.post(
+            path, json={**payload, "onlineBatchApply": False}
+        )
+        assert old_preview.status_code == 200
+        assert old_preview.json()["baselineSdkVersion"] is None
+
+        for wrong in (
+            {"version": "0.1"},
+            {"catalogUid": None},
+            {"catalogUid": "invalid-uuid"},
+            {"catalogUid": "00000000-0000-0000-0000-000000000000"},
+            {"catalogUid": uid.hex},
+        ):
+            invalid = await client.post(
+                path, json={**payload, "requestedInstalls": [{**change, **wrong}]}
+            )
+            assert invalid.status_code == 422
+            assert invalid.json()["detail"]["code"] == "CATALOG_SELECTION_CHANGED"
+
+        with monkeypatch.context() as visibility:
+            visibility.setattr(
+                PluginMeta, "_vis_install", lambda _: UiVisibility.DISABLE
+            )
+            blocked = await client.post(path, json=payload)
+            assert blocked.status_code == 422
+            assert blocked.json()["detail"]["code"] == "CATALOG_SELECTION_CHANGED"
+
+        in_use = await client.post(
+            path, json={**payload, "confirmedUninstalls": ["fixture_tool"]}
+        )
+        assert in_use.status_code == 422
+        assert in_use.json()["detail"]["code"] == "UNINSTALL_CONFIG_IN_USE"
 
 
 def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Path):

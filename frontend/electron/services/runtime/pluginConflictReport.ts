@@ -11,6 +11,9 @@ export interface ConflictPlugin {
   pluginName: string
   packageName: string
   displayName: string
+  displayNameI18n?: Record<string, string>
+  descriptionI18n?: Record<string, string>
+  tagsI18n?: Record<string, readonly string[]>
   installedVersion: string | null
   effectiveSpecifier: string | null
   requiresDist: readonly string[]
@@ -64,6 +67,33 @@ export interface PluginPreviewTarget {
   pluginName: string
   packageName: string
   version: string
+}
+
+export interface PluginBatchSelection {
+  installs: readonly (PluginPreviewTarget & { uid: string })[]
+  uninstalls: readonly string[]
+}
+
+export interface PluginBatchSnapshot {
+  operationId?: string
+  selection?: PluginBatchSelection
+  phase:
+    | 'idle'
+    | 'planning'
+    | 'confirm'
+    | 'applying'
+    | 'handoff'
+    | 'done'
+    | 'rolled_back'
+    | 'cancelled'
+    | 'failed'
+    | 'repair'
+  message?: string
+  plan?: StartupPlan
+  report?: PluginConflictReport
+  taskCount?: number | null
+  hasBackgroundWork?: boolean
+  canEnterRepair?: boolean
 }
 
 export type OnlinePluginPreview =

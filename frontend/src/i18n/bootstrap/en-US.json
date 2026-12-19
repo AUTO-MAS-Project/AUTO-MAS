@@ -1,4 +1,25 @@
 {
+  "pluginBatch": {
+    "openRepair": "Open startup recovery",
+    "removedKept": "Package removed, configuration kept",
+    "recent": "View plugin changes",
+    "title": "Plugin changes",
+    "selected": "Preview plugin changes ({count})",
+    "added": "Added to plugin changes",
+    "remove": "Remove",
+    "preview": "Preview together",
+    "preserveData": "Removes the package only. Existing configuration and data are kept.",
+    "taskCount": "Tasks in progress: {count}",
+    "background": "Background work still needs to finish.",
+    "wait": "Wait for tasks to finish",
+    "stop": "Stop running tasks",
+    "edit": "Back to selections",
+    "apply": "Confirm and apply",
+    "done": "The backend is ready and the batch has finished.",
+    "rolledBack": "The new environment failed to start. The previous one was restored.",
+    "repair": "The handoff did not finish. Review the details before recovering.",
+    "operation": "Operation ID: {id}"
+  },
   "pluginConflict": {
     "revokedVersions": "Withdrawn versions",
     "startup": {

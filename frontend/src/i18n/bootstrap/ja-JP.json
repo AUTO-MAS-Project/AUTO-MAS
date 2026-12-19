@@ -1,4 +1,25 @@
 {
+  "pluginBatch": {
+    "openRepair": "起動修復を開く",
+    "removedKept": "パッケージ削除済み、設定は保持",
+    "recent": "変更結果を確認",
+    "title": "プラグインの一括変更",
+    "selected": "変更をプレビュー（{count} 件）",
+    "added": "変更に追加しました",
+    "remove": "取り消す",
+    "preview": "一括プレビュー",
+    "preserveData": "パッケージのみ削除します。既存の設定とデータは保持します。",
+    "taskCount": "処理中のタスク：{count}",
+    "background": "バックグラウンド処理の完了も必要です。",
+    "wait": "タスクの完了を待つ",
+    "stop": "処理中のタスクを停止",
+    "edit": "選択に戻る",
+    "apply": "確認して適用",
+    "done": "バックエンドの準備が整い、バッチ処理が終了しました。",
+    "rolledBack": "新しい環境の起動に失敗し、以前の環境に戻しました。",
+    "repair": "引き継ぎが完了していません。復旧の前に詳細を確認してください。",
+    "operation": "操作 ID：{id}"
+  },
   "pluginConflict": {
     "revokedVersions": "取り下げられたバージョン",
     "startup": {
