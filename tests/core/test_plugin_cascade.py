@@ -314,7 +314,7 @@ async def test_log_flow_report_retry_depends_on_notify_acceptance(monkeypatch):
     monkeypatch.setattr(
         Notify,
         "read_task_report_policy",
-        lambda: TaskReportPolicy("任何时刻", community_enabled=False, wait_seconds=0),
+        lambda: TaskReportPolicy("任何时刻", wait_seconds=0),
     )
     monkeypatch.setattr(Notify, "global_target", fail_before_acceptance)
     monkeypatch.setattr(
@@ -366,7 +366,7 @@ async def test_explicit_log_flow_delivers_one_task_report_via_notify(
     monkeypatch.setattr(
         Notify,
         "read_task_report_policy",
-        lambda: TaskReportPolicy("任何时刻", community_enabled=False, wait_seconds=0),
+        lambda: TaskReportPolicy("任何时刻", wait_seconds=0),
     )
     monkeypatch.setattr(
         Notify,

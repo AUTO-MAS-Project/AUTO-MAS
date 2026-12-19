@@ -42,14 +42,11 @@
       :activity-modules="homeActivityModules"
       :scroll-hint-hidden="scrollHintHidden"
       :carousel-autoplay="carouselAutoplay"
-      :activity-notes-visible="activityNotesVisible"
-      :hidden-activity-notes="hiddenActivityNotes"
       @reorder="reorderHomeModules"
       @reorder-activities="reorderActivityModules"
       @visibility-change="setHomeModuleShown"
       @scroll-hint-change="setScrollHintHidden"
       @autoplay-change="setCarouselAutoplay"
-      @activity-note-visibility-change="setActivityNoteShown"
     />
 
     <div v-if="layoutReady" class="home-content">
@@ -103,15 +100,7 @@
             @select="activities.select"
             @action="activities.action"
             @dismiss="clearOverviewError"
-          >
-            <template #community="{ moduleKey: gameKey }">
-              <!-- 社区信息紧跟游戏切换条，两者都不吸顶，跟着页面一起滚 -->
-              <HomeActivityNotes
-                v-if="activityNotesVisible && isActivityNoteVisible(gameKey)"
-                :active-key="gameKey"
-              />
-            </template>
-          </HomeActivityCarousel>
+          />
         </section>
       </template>
     </div>
@@ -133,7 +122,6 @@ import { useAppInitialization } from '@/composables/useAppInitialization'
 import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import HomeActivityCarousel from '@/views/home/components/HomeActivityCarousel.vue'
 import HomeBackToTop from '@/views/home/components/HomeBackToTop.vue'
-import HomeActivityNotes from '@/views/home/components/HomeActivityNotes.vue'
 import HomeCommandCard from '@/views/home/components/HomeCommandCard.vue'
 import HomeLayoutDrawer from '@/views/home/components/HomeLayoutDrawer.vue'
 import HomeProxyCard from '@/views/home/components/HomeProxyCard.vue'
@@ -177,8 +165,6 @@ const {
   visibleActivityKeys,
   scrollHintHidden,
   carouselAutoplay,
-  activityNotesVisible,
-  hiddenActivityNotes,
   loadHomeLayout,
   loadManagedActivityModules,
   reorderHomeModules,
@@ -186,8 +172,6 @@ const {
   setHomeModuleShown,
   setScrollHintHidden,
   setCarouselAutoplay,
-  setActivityNoteShown,
-  isActivityNoteVisible,
   isHomeModuleVisible,
 } = useHomeLayout()
 const { noticeVisible, noticeData, noticeLoading, fetchNoticeData, onNoticeConfirmed, showNotice } =

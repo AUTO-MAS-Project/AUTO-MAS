@@ -46,8 +46,8 @@ class _ChangeGate:
         self._active: ActiveChange | None = None
         self._stop_task: asyncio.Task[None] | None = None
         self._stop_error: str | None = None
-        self._manual_community_sign_count = 0
         self._session_operations = 0
+        self._plugin_operations = 0
         self._draining_sessions: asyncio.Task[None] | None = None
         self._quitting = False
         self.backup_in_progress = False
@@ -99,19 +99,14 @@ class _ChangeGate:
             self._session_operations -= 1
 
     @asynccontextmanager
-    async def manual_community_sign(self) -> AsyncIterator[None]:
+    async def plugin_operation(self) -> AsyncIterator[None]:
+        """登记插件正在执行的一轮真实业务；常驻循环和等待下一轮不计数。"""
         self.check_accepting()
-        self._manual_community_sign_count += 1
+        self._plugin_operations += 1
         try:
             yield
         finally:
-            self._manual_community_sign_count -= 1
-
-    @property
-    def active_community_sign_count(self) -> int:
-        from app.core import MainTimer
-
-        return self._manual_community_sign_count + int(MainTimer.community_sign_active)
+            self._plugin_operations -= 1
 
     @property
     def _work_drained(self) -> bool:
@@ -120,9 +115,9 @@ class _ChangeGate:
         return (
             TaskManager.idle
             and not self._session_operations
+            and not self._plugin_operations
             and not TaskManager.finishing_count
             and not config_manager.active_trigger_count
-            and not self.active_community_sign_count
         )
 
     @property
@@ -168,7 +163,6 @@ class _ChangeGate:
             "runningCount": TaskManager.running_count,
             "finishingCount": TaskManager.finishing_count,
             "activeTriggerCount": config_manager.active_trigger_count,
-            "activeCommunitySignCount": self.active_community_sign_count,
             "stoppingAll": TaskManager.stopping_all,
             "stopError": self._stop_error,
             "exitReason": ShutdownCoordinator.exit_reason,

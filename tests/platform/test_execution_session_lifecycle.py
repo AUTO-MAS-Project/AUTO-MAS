@@ -444,9 +444,6 @@ async def test_change_gate_waits_for_session_shutdown(monkeypatch):
     gate = change_drain._ChangeGate()
     gate._active = change_drain.ActiveChange("test", "wait")
     monkeypatch.setattr(type(TaskManager), "idle", property(lambda self: True))
-    monkeypatch.setattr(
-        type(gate), "active_community_sign_count", property(lambda self: 0)
-    )
     async with await manager.acquire_session_lease(child, preview=True):
         pass
     assert not gate.is_drained

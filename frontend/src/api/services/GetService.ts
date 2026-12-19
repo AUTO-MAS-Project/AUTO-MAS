@@ -84,7 +84,6 @@ import type { TimeSetGetOut } from '../models/TimeSetGetOut';
 import type { ToolGetIn } from '../models/ToolGetIn';
 import type { ToolGetOut } from '../models/ToolGetOut';
 import type { ToolListOut } from '../models/ToolListOut';
-import type { ToolsGetOut } from '../models/ToolsGetOut';
 import type { UniversalPlanStateIn } from '../models/UniversalPlanStateIn';
 import type { UniversalPlanStateOut } from '../models/UniversalPlanStateOut';
 import type { UserConfigDirIn } from '../models/UserConfigDirIn';
@@ -282,18 +281,6 @@ export class GetService {
             errors: {
                 422: `Validation Error`,
             },
-        });
-    }
-    /**
-     * 查询工具配置
-     * 获取工具设置
-     * @returns ToolsGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getToolsApiToolsGetPost(): CancelablePromise<ToolsGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/get',
         });
     }
     /**
