@@ -1,0 +1,503 @@
+.timeline-grid {
+  --label-width: 200px;
+  /* 窄屏下网格横向滚动，不让外层纵向弹性布局把它压扁。 */
+  flex-shrink: 0;
+  --ok: #52c41a;
+  --fail: #ff4d4f;
+  --run: #1677ff;
+  --warn: #fa8c16;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: var(--ant-border-radius);
+  background: var(--ant-color-bg-container);
+  padding: 8px 14px 10px;
+}
+
+.grid-inner {
+  min-width: 0;
+}
+
+/* 窄屏横向滚动：24 小时挤在手机宽度里分不清时刻 */
+@media (max-width: 760px) {
+  .timeline-grid {
+    --label-width: 96px;
+    overflow-x: auto;
+  }
+
+  .grid-inner {
+    min-width: 760px;
+  }
+
+  /* 加上父级提高优先级，压过后面 .row-avatar 的 display */
+  .timeline-grid .row-avatar {
+    display: none;
+  }
+
+  /* 手机宽度只标双数小时，单数小时只留浅色刻度线 */
+  .timeline-axis span.minor {
+    display: none;
+  }
+}
+
+.timeline-axis,
+.grid-footer {
+  position: relative;
+  margin-left: var(--label-width);
+  font-size: 11px;
+  color: var(--ant-color-text-secondary);
+}
+
+/* 显示时段：滑条与下方轨道同宽，0–24 点与整天刻度对齐 */
+.hours-row {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  margin-bottom: 4px;
+  border-bottom: 1px dashed var(--ant-color-border-secondary);
+}
+
+.hours-head {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 var(--label-width);
+  gap: 2px;
+  padding-right: 10px;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+
+.hours-track {
+  flex: 1;
+  min-width: 0;
+}
+
+.hours-track :deep(.ant-slider) {
+  margin: 8px 0;
+}
+
+/* 标签列太窄：时段说明单独占一行，滑条仍与轨道对齐（写在基础样式之后才能覆盖） */
+@media (max-width: 760px) {
+  .hours-row {
+    flex-wrap: wrap;
+  }
+
+  .hours-head {
+    flex: 1 1 100%;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    padding: 4px 0 0;
+  }
+
+  .hours-track {
+    margin-left: var(--label-width);
+  }
+}
+
+.timeline-axis {
+  height: 22px;
+  font-size: 12px;
+}
+
+.timeline-axis span.minor {
+  font-size: 10px;
+  color: var(--ant-color-text-quaternary);
+}
+
+.timeline-axis span,
+.grid-footer span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.grid-footer {
+  height: 22px;
+}
+
+.timeline-row {
+  display: flex;
+  border-top: 1px solid var(--ant-color-border-secondary);
+}
+
+.timeline-row.is-today {
+  background: color-mix(in srgb, var(--ant-color-primary) 6%, transparent);
+}
+
+.row-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  width: var(--label-width);
+  padding-right: 10px;
+  min-width: 0;
+}
+
+.row-avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.row-text {
+  min-width: 0;
+}
+
+.row-title {
+  font-weight: 600;
+  color: var(--ant-color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-link {
+  display: block;
+}
+
+.row-link:hover {
+  color: var(--ant-color-primary);
+  text-decoration: underline;
+}
+
+.timeline-row.is-focus {
+  background: color-mix(in srgb, var(--ant-color-primary) 9%, transparent);
+  box-shadow: inset 3px 0 0 var(--ant-color-primary);
+}
+
+.row-subtitle {
+  font-size: 11px;
+  color: var(--ant-color-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-track {
+  position: relative;
+  flex: 1;
+  height: 76px;
+}
+
+/* 只看部分时段时，跨出时段边界的块和尾巴裁在轨道内 */
+.zoomed .row-track {
+  overflow: hidden;
+}
+
+.two-lanes .row-track {
+  height: 90px;
+}
+
+.mode-next7 .row-track,
+.mode-past7 .row-track {
+  height: 58px;
+}
+
+.track-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--ant-color-border-secondary);
+}
+
+.track-line.minor {
+  opacity: 0.45;
+}
+
+.reset-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed var(--fail);
+  opacity: 0.7;
+}
+
+.now-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--run);
+  z-index: 3;
+}
+
+.reset-label {
+  color: var(--fail);
+  transform: none !important;
+  padding-left: 4px;
+}
+
+.reset-label.flip {
+  transform: translateX(-100%) !important;
+  padding: 0 4px 0 0;
+}
+
+.now-label {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--run);
+  color: #fff;
+  z-index: 3;
+}
+
+.timeline-block {
+  --block-color: var(--ant-color-primary);
+  position: absolute;
+  top: 6px;
+  height: 46px;
+  min-width: 12px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: default;
+  z-index: 2;
+  overflow: visible;
+}
+
+.timeline-block.kind-plan {
+  border: 1px dashed var(--block-color);
+  background: color-mix(in srgb, var(--block-color) 10%, transparent);
+}
+
+.timeline-block.cell {
+  top: 4px;
+  height: 50px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--block-color) 14%, transparent);
+}
+
+.conflict-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--warn) 22%, transparent),
+    color-mix(in srgb, var(--warn) 22%, transparent) 4px,
+    transparent 4px,
+    transparent 8px
+  );
+  border-inline: 1px solid color-mix(in srgb, var(--warn) 60%, transparent);
+  pointer-events: none;
+}
+
+/* 已过去却没跑的计划：空心红框；后端没在线的用灰色，开始记录前、按现在配置推算的保持原样淡显 */
+.timeline-block.miss {
+  border: 1.5px dashed var(--fail);
+  background: color-mix(in srgb, var(--fail) 6%, transparent);
+}
+
+.timeline-block.miss-offline {
+  border-color: var(--ant-color-text-quaternary, #bfbfbf);
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--ant-color-text-quaternary, #bfbfbf) 25%, transparent),
+    color-mix(in srgb, var(--ant-color-text-quaternary, #bfbfbf) 25%, transparent) 3px,
+    transparent 3px,
+    transparent 6px
+  );
+}
+
+.timeline-block.miss-beforeRecording,
+.timeline-block.miss-unscheduled {
+  opacity: 0.35;
+  border: 1px dashed var(--block-color);
+  background: color-mix(in srgb, var(--block-color) 14%, transparent);
+}
+
+.timeline-block.miss .block-tick {
+  background: var(--fail);
+}
+
+.timeline-block.miss-offline .block-tick,
+.timeline-block.miss-beforeRecording .block-tick,
+.timeline-block.miss-unscheduled .block-tick {
+  background: var(--block-color);
+}
+
+.block-reset {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  background: var(--fail);
+  box-shadow: 0 0 0 1px var(--ant-color-bg-container);
+}
+
+.block-tick {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--block-color);
+}
+
+.timeline-block.kind-plan.past {
+  opacity: 0.35;
+}
+
+/* 计入没运行的计划不随「过去的计划」变淡；只作参考的仍然淡显 */
+.timeline-block.kind-plan.past.miss:not(.miss-beforeRecording, .miss-unscheduled) {
+  opacity: 1;
+}
+
+.timeline-block.kind-plan.estimated {
+  border-style: dotted;
+}
+
+.timeline-block.kind-run {
+  background: var(--ok);
+}
+
+.timeline-block.status-partial {
+  background: #faad14;
+}
+
+.timeline-block.status-failed {
+  background: var(--fail);
+}
+
+.timeline-block.status-running {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--run),
+    var(--run) 6px,
+    color-mix(in srgb, var(--run) 70%, #fff) 6px,
+    color-mix(in srgb, var(--run) 70%, #fff) 12px
+  );
+}
+
+.timeline-block.status-cancelled,
+.timeline-block.status-interrupted,
+.timeline-block.status-other {
+  background: var(--ant-color-text-quaternary, #bfbfbf);
+}
+
+.timeline-block.clickable {
+  cursor: pointer;
+}
+
+.timeline-block.selected {
+  outline: 2px solid var(--run);
+  outline-offset: 2px;
+}
+
+.timeline-block:focus-visible {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: 2px;
+}
+
+/* 晚开始：从计划时刻到实际开始的等待段，长度就是延迟 */
+.block-wait {
+  position: absolute;
+  top: 6px;
+  height: 46px;
+  min-width: 4px;
+  z-index: 1;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--warn) 70%, transparent);
+  border-right: none;
+  border-radius: 4px 0 0 4px;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--warn) 55%, transparent),
+    color-mix(in srgb, var(--warn) 55%, transparent) 3px,
+    color-mix(in srgb, var(--warn) 12%, transparent) 3px,
+    color-mix(in srgb, var(--warn) 12%, transparent) 7px
+  );
+}
+
+/* 计入没运行的缘由图标，放在块内顶部居中（窄块也不会伸出去） */
+.block-miss {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 16px;
+  height: 16px;
+  padding: 0 2px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  color: #fff;
+  background: var(--fail);
+  box-shadow: 0 0 0 1px var(--ant-color-bg-container);
+  pointer-events: none;
+}
+
+.timeline-block.miss-offline .block-miss {
+  background: #8c8c8c;
+}
+
+.block-skip {
+  position: absolute;
+  top: -14px;
+  left: 0;
+  font-size: 10px;
+  line-height: 12px;
+  color: var(--ant-color-text-secondary);
+  white-space: nowrap;
+}
+
+.block-caption {
+  position: absolute;
+  top: 56px;
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+  color: var(--ant-color-text-secondary);
+  pointer-events: none;
+  /* 盖在「现在」线上，文字不被切开 */
+  z-index: 4;
+  padding: 0 2px;
+  border-radius: 2px;
+  background: var(--ant-color-bg-container);
+}
+
+.block-caption.kind-plan:not(.past) {
+  color: var(--run);
+}
+
+.block-caption.status-failed,
+.block-caption.miss:not(.miss-offline):not(.miss-beforeRecording):not(.miss-unscheduled) {
+  color: var(--fail);
+}
+
+.block-caption.flip {
+  transform: translateX(-100%);
+}
+
+.marker-tip div {
+  margin-top: 2px;
+}
+
+.startup-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--ant-color-border-secondary);
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+
+.marker-tip .tip-action {
+  margin-top: 4px;
+  opacity: 0.75;
+}

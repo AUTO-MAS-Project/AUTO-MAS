@@ -10,6 +10,12 @@
     <PageHeader :title="t('core.queue.title')">
       <template #actions>
         <a-space size="middle">
+          <a-button v-if="queueList.length > 0" size="large" @click="openTimeline">
+            <template #icon>
+              <FieldTimeOutlined />
+            </template>
+            {{ t('core.scheduler.timeline.openTimeline') }}
+          </a-button>
           <a-button type="primary" size="large" @click="handleAddQueue">
             <template #icon>
               <PlusOutlined />
@@ -157,6 +163,7 @@ import type { QueueConfig_Info } from '@/api'
 import { useQueueTimeSets } from './useQueueTimeSets'
 import { useQueueItems } from './useQueueItems'
 import { nextQueuePageInstance } from './useQueueScopedList'
+import { useQueueRouteFocus } from './useQueueRouteFocus'
 import { queueApi } from '@/composables/useQueueApi'
 import QueueItemManager from '@/views/queue/components/QueueItemManager.vue'
 import QueueDeleteButton from './components/QueueDeleteButton.vue'
@@ -165,7 +172,7 @@ import QueueCycleSettings from './components/QueueCycleSettings.vue'
 import TimeSetManager from '@/views/queue/components/TimeSetManager.vue'
 import ExtraScriptSection from '@/components/ExtraScriptSection.vue'
 import { PageHeader, SectionCard } from '@/components/ui'
-import { EditOutlined, PlusOutlined } from '@ant-design/icons-vue'
+import { EditOutlined, FieldTimeOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 
@@ -261,12 +268,18 @@ const fetchQueues = useConfigLoader(['config', 'queues', pageInstance], async re
         }))
 
         if (!queueList.value.some(queue => queue.id === activeQueueId.value)) {
-          selectQueue(queueList.value[0].id)
-          nextTick(() =>
-            loadQueueData(activeQueueId.value, response.data).catch(error =>
-              logger.error(`加载队列数据失败: ${String(error)}`)
-            )
-          )
+          // 从时间轴跳来时地址里带着队列，优先选中它
+          selectQueue(preferredQueueId() ?? queueList.value[0].id)
+          logger.debug(`Selected queue ID: ${activeQueueId.value}`) // 调试日志
+          // 首屏直接复用这次拉回来的数据，不再为同一份内容再请求一次
+          nextTick(() => {
+            loadQueueData(activeQueueId.value, response.data)
+              .then(applyFocus)
+              .catch(error => {
+                const errorMsg = error instanceof Error ? error.message : String(error)
+                logger.error(`加载队列数据失败: ${errorMsg}`)
+              })
+          })
         } else {
           currentQueueData.value = response.data
         }
@@ -491,6 +504,12 @@ const onQueueChange = async (queueId: string) => {
   }
 }
 
+const { preferredQueueId, applyFocus, openTimeline } = useQueueRouteFocus({
+  queueIds: () => queueList.value.map(queue => queue.id),
+  activeQueueId,
+  switchQueue: onQueueChange,
+})
+
 // 刷新当前队列配置 - 保存成功后调用
 const refreshQueueConfig = async (queueId = activeQueueId.value) => {
   if (!queueId) return
@@ -583,103 +602,4 @@ onUnmounted(() => {
 })
 </script>
 
-<style scoped>
-.loading-container {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  min-height: 400px;
-}
-
-.queue-main {
-  margin: 0 auto;
-}
-
-/* 空状态 */
-.empty-state {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  min-height: 500px;
-  padding: 60px 20px;
-  background: var(--ant-color-fill-quaternary);
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 12px;
-  margin: 20px 0;
-}
-
-/* 队列内容 */
-.queue-content {
-  display: flex;
-  flex-direction: column;
-  gap: var(--app-page-content-gap);
-}
-
-.queue-content > .ui-section-card {
-  margin-bottom: 0;
-}
-
-/* 队列按钮组 */
-.queue-buttons-container {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.queue-button {
-  flex: 1 1 120px;
-  border-radius: 8px;
-  transition: all 0.2s ease;
-}
-
-/* 队列配置卡片 */
-.queue-config-card {
-  min-height: 600px;
-}
-
-/* 队列名称编辑 */
-.queue-title-display {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.queue-title-text {
-  color: var(--ant-color-text);
-}
-
-.queue-edit-btn {
-  color: var(--ant-color-primary);
-  padding: 0;
-}
-
-/* 队列名称输入框 */
-.queue-title-input {
-  flex: 1;
-  max-width: 400px;
-  border-radius: 8px;
-  transition: all 0.2s ease;
-}
-
-.queue-extra-settings :deep(.form-section) {
-  margin-bottom: 0;
-}
-
-/* 响应式设计 */
-@media (max-width: 768px) {
-  .queue-title-input {
-    max-width: 100%;
-  }
-}
-
-.empty-title {
-  color: var(--ant-color-text);
-  font-size: 18px;
-  font-weight: 500;
-  margin-bottom: 8px;
-}
-.empty-description {
-  color: var(--ant-color-text-secondary);
-}
-</style>
+<style scoped src="./queuePage.css"></style>
