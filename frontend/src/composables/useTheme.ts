@@ -6,7 +6,11 @@ import { getConfig, saveConfig, type FrontendConfig } from '@/utils/config'
 import { createAppearanceCursorApplier, normalizeCursorSize } from '@/components/appearanceCursor'
 import { createAppearanceBackgroundApplier } from './appearanceBackground'
 import { createAppearanceSurfaceColor, getAppearanceSurfaceOpacity } from './appearanceSurfaces'
-import type { InstalledAppearance, OnlineAppearanceInstallResult } from '@/types/appearance'
+import {
+  supportsBothModes,
+  type InstalledAppearance,
+  type OnlineAppearanceInstallResult,
+} from '@/types/appearance'
 import {
   clampCustomSurfaceOpacity,
   createCustomBackgroundDataUrl,
@@ -40,8 +44,27 @@ const persistedAppearance = ref<InstalledAppearance | null>(null)
 // 试穿沙盒纯内存态：绝不写入配置或磁盘，重启/崩溃自动回到 persistedAppearance。
 const tryOnAppearance = ref<InstalledAppearance | null>(null)
 const tryOnComparing = ref(false)
-const activeAppearance = computed<InstalledAppearance | null>(() =>
-  tryOnAppearance.value && !tryOnComparing.value ? tryOnAppearance.value : persistedAppearance.value
+const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
+const systemDark = ref(mediaQuery.matches)
+const preferredMode = computed(() =>
+  themeMode.value === 'system' ? (systemDark.value ? 'dark' : 'light') : themeMode.value
+)
+
+function resolveAppearance(pack: InstalledAppearance | null): InstalledAppearance | null {
+  if (!pack?.variants) return pack
+  const mode = preferredMode.value
+  const variant = pack.variants[mode]
+  if (!variant || mode === pack.mode) return pack
+  // 从目标模式独立构建，避免沿用另一模式的背景、图标或光标。
+  const { id, name, description, formatVersion, preview, previewUrl, variants } = pack
+  return { ...variant, id, name, description, formatVersion, preview, previewUrl, variants, mode }
+}
+
+const selectedAppearance = computed(() => resolveAppearance(persistedAppearance.value))
+const activeAppearance = computed(() =>
+  tryOnAppearance.value && !tryOnComparing.value
+    ? resolveAppearance(tryOnAppearance.value)
+    : selectedAppearance.value
 )
 const cursorSizePx = ref<number | null>(null)
 let savedCursorSizePx: number | null = null
@@ -135,22 +158,9 @@ const themeColors: Record<ThemeColor, string> = {
   gold: '#faad14',
 }
 
-// 检测系统主题
-const getSystemTheme = () => {
-  return window.matchMedia('(prefers-color-scheme: dark)').matches
-}
-
 // 更新主题
 const updateTheme = () => {
-  let shouldBeDark: boolean
-
-  if (activeAppearance.value) {
-    shouldBeDark = activeAppearance.value.mode === 'dark'
-  } else if (themeMode.value === 'system') {
-    shouldBeDark = getSystemTheme()
-  } else {
-    shouldBeDark = themeMode.value === 'dark'
-  }
+  const shouldBeDark = (activeAppearance.value?.mode ?? preferredMode.value) === 'dark'
 
   // 首次挂载前只恢复主题；后续明暗切换才启用颜色过渡。
   if (resolvedAntTokens.value && isDark.value !== shouldBeDark) {
@@ -536,9 +546,12 @@ const pickAccessibleColor = (c1: string, c2: string, bg: string, minRatio = 4.5)
 }
 
 // 监听系统主题变化
-const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
 const handleSystemThemeChange = () => {
-  if (themeMode.value === 'system' && !activeAppearance.value) updateTheme()
+  systemDark.value = mediaQuery.matches
+  if (themeMode.value === 'system') {
+    updateTheme()
+    void loadCustomBackgroundIfNeeded()
+  }
 }
 mediaQuery.addEventListener('change', handleSystemThemeChange)
 
@@ -737,19 +750,18 @@ export function useTheme() {
       queueThemeChange(async () => {
         const revision = ++themeRevision
         const savedConfigRevision = configRevision
+        const pack = persistedAppearance.value
+        if (pack && !supportsBothModes(pack)) return
         themeMode.value = mode
-        persistedAppearance.value = null
-        appearanceId.value = null
         clearTryOnState()
         updateTheme()
         await loadCustomBackgroundIfNeeded()
         try {
-          await saveConfig({ themeMode: mode, appearanceId: null })
+          await saveConfig({ themeMode: mode })
           if (configRevision === savedConfigRevision) {
             setPersistedThemeSnapshot({
               ...persistedThemeSnapshot,
               themeMode: mode,
-              appearanceId: null,
             })
           }
         } catch (error) {
@@ -1103,7 +1115,7 @@ export function useTheme() {
       }
       persistedAppearance.value = cached
       updateTheme()
-      if (!cached?.backgroundUrl) {
+      if (!activeAppearance.value?.backgroundUrl) {
         void loadCustomBackgroundIfNeeded()
       }
     })
@@ -1171,7 +1183,7 @@ export function useTheme() {
     appearances: computed(() => appearances.value),
     appearanceId: computed(() => appearanceId.value),
     activeAppearance: computed(() => activeAppearance.value),
-    persistedAppearance: computed(() => persistedAppearance.value),
+    persistedAppearance: selectedAppearance,
     tryOnAppearance: computed(() => tryOnAppearance.value),
     tryOnComparing: computed(() => tryOnComparing.value),
     startAppearanceTryOn,

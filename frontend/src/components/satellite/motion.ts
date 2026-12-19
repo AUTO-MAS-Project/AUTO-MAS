@@ -1,5 +1,5 @@
 import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
-import { ORBIT_RINGS, SATELLITE_COLORS, SATELLITE_CONFIG as C, type OrbitRing } from './config'
+import { SATELLITE_COLORS, SATELLITE_CONFIG as C, type OrbitRing } from './config'
 
 // ==================== 轨道 ====================
 
@@ -44,36 +44,18 @@ export function getRingBasis(ring: OrbitRing): RingBasis {
   }
 }
 
-export function getRingPoint(basis: RingBasis, radius: number, angle: number): Point3 {
+export function getRingPoint(
+  basis: RingBasis,
+  radius: number,
+  angle: number,
+  target: Point3 = { x: 0, y: 0, z: 0 }
+): Point3 {
   const cos = Math.cos(angle)
   const sin = Math.sin(angle)
-  return {
-    x: radius * (cos * basis.u.x + sin * basis.v.x),
-    y: radius * (cos * basis.u.y + sin * basis.v.y),
-    z: radius * (cos * basis.u.z + sin * basis.v.z),
-  }
-}
-
-/** 内圈转得快：角速度和半径的 -1.5 次方成正比，以主轨道为 1 */
-export function getRingSpeed(ring: OrbitRing): number {
-  return Math.pow(ORBIT_RINGS[0].radius / ring.radius, 1.5)
-}
-
-export interface SatelliteSlot {
-  ring: number
-  baseAngle: number
-}
-
-/** 卫星按序号轮流分到各条轨道，同一条轨道上的均分一圈，各条轨道再错开一点相位 */
-export function getSatelliteSlot(index: number, count: number): SatelliteSlot {
-  const ringCount = Math.min(ORBIT_RINGS.length, count)
-  const ring = index % ringCount
-  const onRing = Math.floor((count - 1 - ring) / ringCount) + 1
-  const order = Math.floor(index / ringCount)
-  return {
-    ring,
-    baseAngle: (order / onRing) * Math.PI * 2 + ring * 1.1,
-  }
+  target.x = radius * (cos * basis.u.x + sin * basis.v.x)
+  target.y = radius * (cos * basis.u.y + sin * basis.v.y)
+  target.z = radius * (cos * basis.u.z + sin * basis.v.z)
+  return target
 }
 
 export function getSatelliteFloat(index: number, count: number, time: number): number {
@@ -124,38 +106,22 @@ export interface GlowAppearance {
   size: number
 }
 
-const SATELLITE_GLOW_SIZE = C.satelliteSize * C.glowSizeMultiplier
-
-/** 已安排时常亮；最近失败时使用失败光晕。 */
-export function getActivityGlow(status: SatelliteModuleStatus): GlowAppearance | null {
-  if (status.lastFailed || !status.scheduled) return null
-  return { color: SATELLITE_COLORS.active, opacity: 0.62, size: SATELLITE_GLOW_SIZE }
-}
-
-/** 最近持久化记录失败时显示红色光晕。 */
-export function getErrorGlow(status: SatelliteModuleStatus, time: number): GlowAppearance | null {
-  if (!status.lastFailed) return null
-  const size = SATELLITE_GLOW_SIZE * 1.08
-  const pulse = 0.5 + 0.5 * Math.sin(time * 0.0016)
-  return { color: SATELLITE_COLORS.failed, opacity: 0.42, size: size * (1 + pulse * 0.04) }
-}
-
 /** 卫星配置与历史的三种展示状态。 */
 export type StatusKind = 'idle' | 'scheduled' | 'failed'
 
-export function getStatusKind(status: SatelliteModuleStatus): StatusKind {
-  if (status.lastFailed) return 'failed'
-  return status.scheduled ? 'scheduled' : 'idle'
+export function getStatusKind(status?: SatelliteModuleStatus): StatusKind {
+  if (status?.lastFailed) return 'failed'
+  return status?.scheduled ? 'scheduled' : 'idle'
 }
 
 /** 最近失败用红色，已安排用绿色，其余使用主题色。 */
-export function getTrailStatusColor(status: SatelliteModuleStatus): number | null {
-  if (status.lastFailed) return SATELLITE_COLORS.failed
-  return status.scheduled ? SATELLITE_COLORS.active : null
+export function getTrailStatusColor(kind: StatusKind): number | null {
+  if (kind === 'failed') return SATELLITE_COLORS.failed
+  return kind === 'scheduled' ? SATELLITE_COLORS.active : null
 }
 
-/** 中心光晕：有新版本时彩虹闪烁，平时绿色常亮 */
-export type CenterGlowMode = 'rainbow' | 'green'
+/** 中心光晕：有新版本时彩虹闪烁，平时使用主题色 */
+export type CenterGlowMode = 'rainbow' | number
 
 export function getCenterGlow(mode: CenterGlowMode, time: number): GlowAppearance {
   if (mode === 'rainbow') {
@@ -168,7 +134,7 @@ export function getCenterGlow(mode: CenterGlowMode, time: number): GlowAppearanc
   }
 
   return {
-    color: SATELLITE_COLORS.active,
+    color: mode,
     opacity: 0.7,
     size: C.centerCardSize * C.glowSizeMultiplier * 0.85,
   }

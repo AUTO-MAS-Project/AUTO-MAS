@@ -4,6 +4,7 @@ import { appearanceCategory } from '@/utils/preferenceAnalytics'
 import { computed, ref, shallowRef } from 'vue'
 import { message } from 'ant-design-vue'
 import type { AppearanceCategory, AppearanceFilter } from '@/types/mascotPack'
+import { supportsBothModes } from '@/types/appearance'
 import { useTheme } from '@/composables/useTheme'
 import { useAppearanceTryOnStore } from '@/stores/appearanceTryOn'
 
@@ -54,6 +55,15 @@ export function getOnlineAppearanceStatus(item: OnlineAppearanceItem): OnlineApp
     return 'outdated'
   }
   return 'installed'
+}
+
+export function formatAppearanceModes(appearance: OnlineAppearancePreview): string {
+  if (supportsBothModes(appearance.tryOnAppearance)) {
+    return [t('core.setting.themeMode.light'), t('core.setting.themeMode.dark')].join(' / ')
+  }
+  const mode = appearance.mode ?? appearance.tryOnAppearance?.mode
+  if (!mode) return ''
+  return mode === 'dark' ? t('core.setting.themeMode.dark') : t('core.setting.themeMode.light')
 }
 
 export function formatAppearanceFileSize(bytes: number): string {
@@ -616,7 +626,9 @@ export function useOnlineAppearance(options: {
           coverUrl: coverUrl ?? local.previewUrl,
           fileKey: item.fileKey,
           installedId: local.id,
-          hasBundledMascot: Boolean(local.mascot),
+          hasBundledMascot: Boolean(
+            local.mascot || local.variants?.light?.mascot || local.variants?.dark?.mascot
+          ),
           appearance: local,
         })
         return

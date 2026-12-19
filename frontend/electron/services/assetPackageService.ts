@@ -230,8 +230,8 @@ function assertNoReparsePoint(base: string, target: string): void {
   }
 }
 
-export interface PackageManifest {
-  formatVersion: 1
+export interface PackageManifest<Version extends 1 | 2 = 1> {
+  formatVersion: Version
   id: string
   name: string
   description?: string
@@ -282,7 +282,7 @@ export function normalizePackageInfo(value: unknown, manifestName: string): Pack
 }
 
 /** 外观与桌宠共用 ZIP 校验和原子安装，清单与资源语义由各自模块负责。 */
-export class AssetPackageStore<T extends PackageManifest> {
+export class AssetPackageStore<T extends PackageManifest<1 | 2>> {
   constructor(private readonly format: AssetPackageFormat<T>) {}
 
   private get limits() {

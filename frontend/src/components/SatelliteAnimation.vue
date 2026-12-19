@@ -30,6 +30,7 @@
 </template>
 
 <script setup lang="ts">
+import { Color } from 'three'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useTheme } from '@/composables/useTheme'
 import { useScriptApi } from '@/composables/useScriptApi'
@@ -47,6 +48,7 @@ import { usePerformanceStore } from '@/stores/performance'
 import { connectionState, onConnected } from '@/services/websocket/connection'
 import { consumeFirstVisit } from './satellite/eggs'
 import type { FloatTextVariant } from './satellite/floatText'
+import { useSatelliteViewport } from './satellite/useSatelliteViewport'
 import { createAnimationFrameScheduler } from './satellite/frameScheduler'
 import type { CenterGlowMode } from './satellite/motion'
 import SatelliteEggStage from './satellite/SatelliteEggStage.vue'
@@ -58,11 +60,8 @@ import { useSatellitePointer } from './satellite/useSatellitePointer'
 import { useSatelliteStill } from './satellite/useSatelliteStill'
 import SatelliteEffectsPausedChip from './satellite/SatelliteEffectsPausedChip.vue'
 
-/** 前台按此间隔刷新配置与持久化历史，后台暂停。 */
-const STATUS_POLL_INTERVAL = 10000
-
 const logger = window.electronAPI.getLogger('卫星动画')
-const { isDark } = useTheme()
+const { isDark, antdTheme } = useTheme()
 const { getScripts } = useScriptApi()
 const performanceStore = usePerformanceStore()
 // 卫星提示来自配置与持久化历史查询，由组件已有轮询刷新
@@ -89,11 +88,18 @@ let scene: SatelliteScene | null = null
 let liveLoading = false
 /** 上轨道的卫星：挂载时按插件声明的游戏构建。 */
 let visibleModules: OrbitModule[] | null = null
-let centerGlowMode: CenterGlowMode = 'green'
+const updateAvailable = ref(false)
+const centerGlowMode = computed<CenterGlowMode>(() =>
+  updateAvailable.value ? 'rainbow' : new Color(antdTheme.value.token.colorPrimary).getHex()
+)
 let isUnmounted = false
-let statusPollTimer: ReturnType<typeof setInterval> | null = null
 let disposeBackendReadyListener: (() => void) | null = null
 let lastFrameAt: number | null = null
+const { suspended, observe, startStatusPolling, stopStatusPolling } = useSatelliteViewport(
+  container,
+  handleResize,
+  refreshSatelliteStatuses
+)
 const frameScheduler = createAnimationFrameScheduler(requestAnimationFrame, cancelAnimationFrame)
 /** 低性能模式下只放这张静态图，没有实时场景 */
 const {
@@ -105,9 +111,9 @@ const {
   getContainer: () => container.value,
   getModules: () => visibleModules,
   getStatuses: () => satelliteStatuses.value,
-  getCenterGlowMode: () => centerGlowMode,
+  getCenterGlowMode: () => centerGlowMode.value,
   isDark: () => isDark.value,
-  isWanted: () => !isUnmounted && performanceStore.lowPerformanceMode,
+  isWanted: () => !isUnmounted && !suspended.value && performanceStore.lowPerformanceMode,
 })
 const eggs = useSatelliteEggs({
   getScene: () => scene,
@@ -133,7 +139,7 @@ const {
 } = useSatellitePointer({
   getScene: () => scene,
   getContainer: () => container.value,
-  isBackgrounded: () => performanceStore.isBackgrounded,
+  isBackgrounded: () => suspended.value,
   setHovered,
   spawnText,
   requestRender,
@@ -152,6 +158,12 @@ const effectsPaused = computed(
 )
 
 // ==================== 监听 ====================
+
+watch(centerGlowMode, mode => {
+  scene?.setCenterGlowMode(mode)
+  requestRender()
+  scheduleStill()
+})
 
 watch(isDark, dark => {
   scene?.setDark(dark)
@@ -172,42 +184,44 @@ watch(
   () => void applyMode()
 )
 
-watch(
-  () => performanceStore.isBackgrounded,
-  async isBackgrounded => {
-    if (isBackgrounded) {
-      frameScheduler.cancel()
-      stopStatusPolling()
-      cancelPress()
-      scene?.clearExplosions()
-      scene?.clearEffects()
-      return
-    }
-
-    await nextTick()
-    if (isUnmounted) return
-
-    if (scene) {
-      scene.resize()
-      scene.skipAppear()
-      scene.setStatuses(satelliteStatuses.value)
-    }
-    lastFrameAt = null
-    requestRender()
-    void waitBackendReady().then(() => {
-      if (isUnmounted || performanceStore.isBackgrounded) return
-      void refreshSatelliteStatuses()
-      startStatusPolling()
-    })
+watch(suspended, async inactive => {
+  if (inactive) {
+    frameScheduler.cancel()
+    stopStatusPolling()
+    cancelPress()
+    setHovered(null)
+    scene?.pauseOrbit()
+    scene?.clearEffects()
+    return
   }
-)
+
+  await nextTick()
+  if (isUnmounted || suspended.value) return
+  if (performanceStore.lowPerformanceMode && !staticImage.value) void renderStill()
+  else scheduleStill()
+
+  if (scene) {
+    scene.resize()
+    scene.skipAppear()
+    scene.setStatuses(satelliteStatuses.value)
+  }
+  lastFrameAt = null
+  requestRender()
+  void waitBackendReady().then(() => {
+    if (isUnmounted || suspended.value) return
+    startStatusPolling()
+  })
+})
 
 // 脚本运行暂停不用硬停：帧循环画完闲置帧后在 drawFrame 里自然停；
 // 暂停时关掉背景流星（不然每次补帧都撞上过期的 nextMeteorAt，卫星冻着流星照飞）；
 // 恢复（任务清零或点了继续）时补一帧重新拉起循环
 watch(effectsPaused, paused => {
   scene?.setMeteorsEnabled(!paused)
-  if (paused) return
+  if (paused) {
+    scene?.pauseOrbit()
+    return
+  }
   lastFrameAt = null
   requestRender()
 })
@@ -228,30 +242,25 @@ onMounted(async () => {
   }
   if (isUnmounted) return
 
-  window.addEventListener('resize', handleResize)
+  observe()
   window.addEventListener('keydown', eggs.handleKeydown)
 
-  void refreshSatelliteStatuses()
   startStatusPolling()
 
   // 有新版本时中心光晕换成彩虹
   try {
     const updateRes = await requestUpdateCheck(false)
     if (updateRes.code === 200 && updateRes.if_need_update && !isUnmounted) {
-      centerGlowMode = 'rainbow'
-      scene?.setCenterGlowMode('rainbow')
-      requestRender()
-      scheduleStill()
+      updateAvailable.value = true
     }
   } catch {
-    // 静默失败，保持绿色
+    // 静默失败，保持主题色
   }
 })
 
 onUnmounted(() => {
   isUnmounted = true
   disposeBackendReadyListener?.()
-  window.removeEventListener('resize', handleResize)
   window.removeEventListener('keydown', eggs.handleKeydown)
   stopStatusPolling()
   clearStill()
@@ -332,13 +341,13 @@ async function startLive(): Promise<void> {
   // 加载图片期间主题、状态可能已经变了，watcher 那时还够不着场景
   scene.setDark(isDark.value)
   scene.setStatuses(satelliteStatuses.value)
-  scene.setCenterGlowMode(centerGlowMode)
+  scene.setCenterGlowMode(centerGlowMode.value)
   // 挂载时已在暂停中就别放背景流星（watcher 只在变化时触发，这里补初始状态）
   scene.setMeteorsEnabled(!effectsPaused.value)
   // 记下此刻已经在跑的脚本：之后看着它开跑才喊「启动」
 
   const now = Date.now()
-  if (performanceStore.isBackgrounded || effectsPaused.value) {
+  if (suspended.value || effectsPaused.value) {
     scene.skipAppear()
   } else if (consumeFirstVisit()) {
     // 本次启动应用后第一次进主页：曲速跃迁进场，星核点燃时卫星再甩出来
@@ -364,7 +373,7 @@ function teardownLive(): void {
 
 /** 实时场景逐帧连续画；脚本运行暂停期间只把在飞的动效放完，闲置就停，查询结果变化时补一帧 */
 function drawFrame(): void {
-  if (isUnmounted || !scene || performanceStore.isBackgrounded) return
+  if (isUnmounted || !scene || suspended.value) return
 
   const now = Date.now()
   // 系统时间被往回调时帧间隔会是负的，按 0 算
@@ -373,7 +382,7 @@ function drawFrame(): void {
   updateCoreCharge()
   eggs.checkDizzy(dt, now)
 
-  const busy = scene.renderFrame(now)
+  const busy = scene.renderFrame(now, effectsPaused.value)
   updateLabelPosition()
   if (!effectsPaused.value || busy) {
     frameScheduler.request(drawFrame)
@@ -381,29 +390,15 @@ function drawFrame(): void {
 }
 
 function requestRender(): void {
-  if (isUnmounted || !scene || performanceStore.isBackgrounded) return
+  if (isUnmounted || !scene || suspended.value) return
   frameScheduler.request(drawFrame)
 }
 
 function handleResize(): void {
+  if (suspended.value) return
   scene?.resize()
   requestRender()
   scheduleStill()
-}
-
-function stopStatusPolling(): void {
-  if (statusPollTimer === null) return
-  clearInterval(statusPollTimer)
-  statusPollTimer = null
-}
-
-function startStatusPolling(): void {
-  if (performanceStore.isBackgrounded || statusPollTimer !== null) {
-    return
-  }
-
-  // 配置与历史不由 task.* 推送，WS 连通时也正常刷新。
-  statusPollTimer = setInterval(() => void refreshSatelliteStatuses(), STATUS_POLL_INTERVAL)
 }
 
 // ==================== 悬停标签 ====================
@@ -411,16 +406,25 @@ function startStatusPolling(): void {
 function setHovered(index: number | null): void {
   if (hoveredSatellite.value === index) return
   hoveredSatellite.value = index
-  hoveredModule.value = index === null ? null : (visibleModules?.[index] ?? null)
   pointingSatellite.value = index !== null
   scene?.setHovered(index)
-  eggs.onHoverChange(index)
+  syncHoveredModule(index)
   requestRender()
+}
+
+/** 交接中点切换标签、状态和悬停彩蛋，避免继续使用原位置上的游戏。 */
+function syncHoveredModule(index: number | null): void {
+  const iconIndex = index === null ? null : scene?.moduleIndex(index)
+  const module = iconIndex == null ? null : (visibleModules?.[iconIndex] ?? null)
+  if (hoveredModule.value === module) return
+  hoveredModule.value = module
+  eggs.onHoverChange(index)
 }
 
 function updateLabelPosition(): void {
   const index = hoveredSatellite.value
   if (index === null || !scene) return
+  syncHoveredModule(index)
   const point = scene.projectSatellite(index)
   if (point) hoverLabel.value?.moveTo(point)
 }
@@ -429,9 +433,7 @@ function updateLabelPosition(): void {
 
 function handleSatelliteTap(index: number, now: number): void {
   if (!scene) return
-  if (!scene.explode(index, now)) {
-    scene.ping(index, now)
-  }
+  scene.pulse(index, now)
   eggs.pokeSatellite(index)
 }
 
