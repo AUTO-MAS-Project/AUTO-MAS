@@ -104,7 +104,7 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
-          python scripts/ci_checks.py run CHANGELOG -- \
+          python scripts/changelog.py check \
             --pr-base "origin/${BASE_REF}" \
             --pr-kind "${{ steps.kind.outputs.kind }}" \
             ${{ steps.kind.outputs.flags }}
