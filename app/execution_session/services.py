@@ -75,6 +75,9 @@ class WorkerPlugin:
         self._game_leases[lease] = entry, type_key
         scope.callback(self._game_leases.pop, lease)
 
+    def _has_game_lease(self, entry: GameEntry) -> bool:
+        return any(game is entry for game, _ in self._game_leases.values())
+
     def game_type_key(self, entry: GameEntry) -> str | None:
         """只匹配仍在授权期的配置实例，同类型或已释放的快照不继承授权。"""
         return next(

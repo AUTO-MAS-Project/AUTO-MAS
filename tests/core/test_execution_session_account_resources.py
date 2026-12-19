@@ -73,6 +73,10 @@ class ClientDevice(GameDeviceEntry):
 
 
 class LeaseClient(GameEntry):
+    class Info(GameEntry.Info):
+        arguments: list[str] = Field(default_factory=list)
+
+    info: Info = Field(default_factory=Info)
     devices: DualKeyCollection[ClientDevice] = collection(
         ClientDevice, collection_type=DualKeyCollection
     )
@@ -260,6 +264,7 @@ async def test_worker_dispatch_passes_leased_client_device(
         await account.commit()
     before = entry.model_dump(context={"audience": "export"})
     calls = []
+    launch_arguments = []
     # 回环共用一个解释器，只有主机处理 RPC 时可访问完整插件注册表。
     host_plugin = core.Plugin
 
@@ -276,6 +281,12 @@ async def test_worker_dispatch_passes_leased_client_device(
             if method == "patch_user":
                 assert data["patch"] == {"info": {"proxy_status": "完成"}}
             with host_context():
+                if method == "acquire_user_game" and bindings == ("client", "client"):
+                    # 每次预约前保存启动参数，第二次保存要求前一账号已释放客户端。
+                    argument = "first" if data["uid"] == str(users[0].uid) else "second"
+                    await host_manager.update(
+                        client.uid, {"info": {"arguments": [argument]}}
+                    )
                 return await super().call(method, **data)
 
     install_games(monkeypatch, child_games, child_manager)
@@ -315,6 +326,7 @@ async def test_worker_dispatch_passes_leased_client_device(
                 assert device is not None and device.device_uid == resolved_device
                 assert config.game.device_id == resolved_device
                 assert device.control.config is child_games[client.uid]
+                launch_arguments.append(device.control.config.info.arguments)
                 assert config.game.game_id == client.uid
                 assert client.is_locked
             return SimpleNamespace(expander=self, user_info=user, user_config=config)
@@ -363,6 +375,8 @@ async def test_worker_dispatch_passes_leased_client_device(
 
     if grouped:
         assert child_manager.game_type_key(child_games[parent.uid]) is None
+    if bindings == ("client", "client"):
+        assert launch_arguments == [["first"], ["second"]]
     lease_methods = ("acquire_user_game", "release_user_game")
     assert [call for call in calls if call[0] in lease_methods] == [
         (method, str(user.uid))

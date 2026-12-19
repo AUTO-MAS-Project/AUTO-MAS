@@ -71,14 +71,16 @@ class GameReservations:
 
 
 async def mount_client(data: Frame | None, *, scope: ExitStack) -> None:
-    """复用已挂载的配置与控制器，类型键只在当前授权范围内可查。"""
+    """首次挂载客户端，后续只在没有其他租约时同步宿主配置。"""
     if data is None:
         return
     from app.core import Config, GameManager, Plugin
 
     games = Config.GameConfig
+    worker = cast(WorkerPlugin, Plugin)
     uid = data["uid"]
-    if uid not in games:
+    entry = games.get(uid)
+    if entry is None:
         module, name = data["config"]
         entry_type = getattr(import_module(module), name)
         module, name = data["control"]
@@ -87,6 +89,10 @@ async def mount_client(data: Frame | None, *, scope: ExitStack) -> None:
         await games.commit()
         games.add(entry_type, uid=uid, payload=data["snapshot"])
         await games.commit()
-        GameManager.create_control(config=games[uid], control_class=control)
-    worker = cast(WorkerPlugin, Plugin)
-    worker._bind_game(games[uid], data["game_type_key"], scope=scope)
+        entry = games[uid]
+        GameManager.create_control(config=entry, control_class=control)
+    elif not worker._has_game_lease(entry):
+        # 两次预约之间宿主可能修改启动参数。原地更新，保留控制器跟踪的进程。
+        snapshot = type(entry).model_validate(data["snapshot"])
+        await entry.update(snapshot, check_visibility=False)
+    worker._bind_game(entry, data["game_type_key"], scope=scope)
