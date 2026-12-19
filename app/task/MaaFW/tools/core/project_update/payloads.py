@@ -798,7 +798,34 @@ def build_from_package(
         # 一直是 origin=import，上面第一条永远清不到它们，所以这里在第一次全量包就清；用户手装
         # 进自带解释器的包也在其中，MAS 不负责重装（看项目自己的部署脚本）。
         taken = takeover_orphans(import_files, plan.files, plan.takeover_dirs) - stale
-        if taken and send_log is not None:
+        # 新包里一个文件都没有的接管目录：agent 声明的自带解释器，新版本不再带了
+        # （projection.abandoned_interpreter_dirs），导入时带来的那份整个去掉，改用隔离环境。
+        package_folded = [rel.casefold() for rel in plan.files]
+        dropped_interpreters = sorted(
+            directory
+            for directory in plan.takeover_dirs
+            if not any(
+                rel.startswith(f"{directory.casefold().rstrip('/')}/")
+                for rel in package_folded
+            )
+        )
+        dropped_prefixes = tuple(
+            f"{item.casefold().rstrip('/')}/" for item in dropped_interpreters
+        )
+        reported = (
+            {rel for rel in taken if rel.casefold().startswith(dropped_prefixes)}
+            if dropped_prefixes
+            else set()
+        )
+        # 只在真有导入来的旧解释器被清时说；package 来源的那份由上面「不在包里就删」清。
+        if reported and send_log is not None:
+            send_log(
+                "新版本不再自带 Python 解释器，去掉导入时带来的旧解释器："
+                + "、".join(f"{item}/" for item in dropped_interpreters)
+                + f"（{len(reported)} 个文件）；Agent 改用按 requirements 准备的隔离运行环境"
+            )
+        remaining = taken - reported
+        if remaining and send_log is not None:
             dirs = sorted(
                 {
                     next(
@@ -806,13 +833,13 @@ def build_from_package(
                         for directory in plan.takeover_dirs
                         if rel.casefold().startswith(f"{directory.casefold()}/")
                     )
-                    for rel in taken
+                    for rel in remaining
                 }
             )
             send_log(
                 "清掉新包整体接管的目录里导入时带来、新版本已没有的旧文件："
                 + "、".join(f"{item}/" for item in dirs)
-                + f"，共 {len(taken)} 个文件"
+                + f"，共 {len(remaining)} 个文件"
             )
         stale |= taken
     else:

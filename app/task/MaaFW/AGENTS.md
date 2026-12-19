@@ -782,7 +782,12 @@ MFW 不使用原生编辑器会话或 base 三态选择运行配置；已有配�
   `MaaFramework.dll`，不算）；随附的 `MaaAgentBinary/`；项目自带解释器所在目录（目录名是
   `EMBEDDED_PYTHON_DIR_NAMES` 之一或新包里结构上确是解释器目录，投影保守模式下不认）。与声明的资源目录、
   agent 代码目录（`child_args` / `pretask` 参数所在目录）相等、包含或落在其内的一律不算——
-  `child_exec: ./agent/python.exe` 时解释器目录就是 `agent/`。不清的话新旧两版混在一起（M9A v4.11.0 导入
+  `child_exec: ./agent/python.exe` 时解释器目录就是 `agent/`。**例外**（`projection.abandoned_interpreter_dirs`）：
+  agent `child_exec` 写成 `…/python/python.exe`、新包里该目录一个文件都没有（新版本不再自带解释器，MAA_bbb
+  v1.13.10 之后的包），也算接管——导入来的旧解释器整个清掉，新版本按 requirements 建隔离环境（与全新导入
+  同一版本一致，预检在 staging 上真建一次，建不出来整次更新回滚）。只认这一种写法，是因为 planner 只对它在
+  解释器不在时回落隔离环境（`planner._is_bundled_python_pattern`），别的写法清了会报「Agent 程序不存在」、
+  更新永远换不上来。差量包只按删除表删，不触发这条。不清的话新旧两版混在一起（M9A v4.11.0 导入
   → v4.11.1 后自带解释器里两份 `maafw-*.dist-info`、两份 `charset_normalizer`），导入后直跳与链式更新
   得到的载荷也不一样。于是自带解释器里 `site-packages/maa/bin` 在新包不带时也会被清（M9A v4.9.0 →
   v4.11.x 清 16 个 DLL）：与全新安装新版本的结果相同，健康检查照常把 `MAAFW_BINARY_PATH` 指到项目

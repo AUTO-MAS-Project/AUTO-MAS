@@ -661,3 +661,36 @@ def test_native_agent_on_plain_layout_not_blocked(
 
     plan = _agent_plan(project, "project_binary")
     MaaFWRunner._check_native_agent_runtime(_fake_runner(project, plan), plan)
+
+
+def test_project_python_binding_without_dist_info_is_repinned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_pool_runtime: None
+) -> None:
+    """MAA_bbb v1.13.25 起自带解释器里只有 ``maa/``（``maa/bin`` 是 5.14.3），没有
+    ``maafw-*.dist-info``，项目原生库 ``runtimes/win-x64`` 却已升到 6.0.0。按「没装」放过
+    就不钉回，agent 与 runner 协议 8 对 9，每次运行都失败；必须按 ``maa/bin`` 读出版本并钉回。"""
+
+    from app.task.MaaFW.tools.core.agent_env import env as agent_env
+
+    project = tmp_path / "proj"
+    site = project / "python" / "Lib" / "site-packages"
+    _native(site / "maa" / "bin", "5.14.3")
+    (site / "maa" / "__init__.py").write_text("", encoding="utf-8")
+    _native(project / "runtimes" / "win-x64", "6.0.0")
+    python_exe = project / "python" / "python.exe"
+    python_exe.write_bytes(b"")
+    monkeypatch.setattr(agent_env, "_is_embedded_copy", lambda _path: True)
+
+    installs: list[list[str]] = []
+
+    def fake_pip(_python: str, packages: list[str], **_kwargs: object):
+        installs.append(packages)
+        (site / "maafw-6.0.0.dist-info").mkdir()
+        return True, ""
+
+    monkeypatch.setattr(agent_env, "_pip_install", fake_pip)
+
+    assert agent_env._repin_project_python_binding(
+        str(python_exe), project, {}, lambda _message: None
+    )
+    assert installs == [["maafw==6.0.0"]]
