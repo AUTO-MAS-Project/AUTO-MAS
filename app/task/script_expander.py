@@ -15,7 +15,7 @@ from app.core.background_tasks import wait_until_settled
 from app.core.ws import protocol
 from app.execution_session import WorkerLaunchSpec, run_remote_script, sessions
 from app.execution_session.errors import SessionCleanupUnconfirmed
-from app.models.config import ScriptEntry
+from app.models.config import ScriptConfigCollection, ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
 from app.models.script_access import script_users
 from app.models.task import (
@@ -281,6 +281,9 @@ class ScriptExpander(TaskBase):
                 script._config_ref is not None and script._config_ref() is not candidate
             ):
                 raise ValueError("托管配置已删除或替换")
+            # 恢复失败的托管在本次进程内只读，不能进入无限等锁循环。
+            if isinstance(Config.ScriptConfig, ScriptConfigCollection):
+                Config.ScriptConfig.require_script_data(candidate.uid)
             entry = candidate
             await script.set_current_index(-1)
             await script.set_state(status="等待")
