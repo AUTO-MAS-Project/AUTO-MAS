@@ -44,13 +44,20 @@ jobs:
           if [ -z "$changed" ]; then
             echo "run_frontend=true" >> "$GITHUB_OUTPUT"
             echo "run_vue_typecheck=true" >> "$GITHUB_OUTPUT"
+            echo "run_python=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           run_frontend="false"
           run_vue_typecheck="false"
+          run_python="false"
           while IFS= read -r file; do
             case "$file" in
-              frontend/*|res/*|scripts/prepare_test_plugins.py|tests/requirements-plugins.txt|tests/plugin-i18n/**|.github/workflows/format-check.yml)
+              *.py|pyproject.toml|uv.lock|.github/workflows/format-check.yml)
+                run_python="true"
+                ;;
+            esac
+            case "$file" in
+              frontend/*|res/*|.github/workflows/format-check.yml)
                 run_frontend="true"
                 ;;
             esac
@@ -64,16 +71,23 @@ jobs:
           done <<< "$changed"
           echo "run_frontend=$run_frontend" >> "$GITHUB_OUTPUT"
           echo "run_vue_typecheck=$run_vue_typecheck" >> "$GITHUB_OUTPUT"
-          echo "scope: run_frontend=$run_frontend run_vue_typecheck=$run_vue_typecheck"
+          echo "run_python=$run_python" >> "$GITHUB_OUTPUT"
+          echo "scope: run_frontend=$run_frontend run_vue_typecheck=$run_vue_typecheck run_python=$run_python"
 
       - name: 设置 uv
-        if: steps.scope.outputs.run_frontend == 'true'
+        if: steps.scope.outputs.run_frontend == 'true' || steps.scope.outputs.run_python == 'true'
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.12.3"
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
+
+      - name: 检查 Python 未定义名称
+        if: steps.scope.outputs.run_python == 'true'
+        run: |
+          uv sync --locked --only-group dev
+          uv run --no-sync ruff check --select F821 .
 
       - name: 设置 Node.js 环境
         if: steps.scope.outputs.run_frontend == 'true'
@@ -119,19 +133,18 @@ jobs:
         working-directory: frontend
         run: yarn test
 
-      - name: 准备后端测试环境与插件发行包
-        if: steps.scope.outputs.run_frontend == 'true'
-        run: |
-          uv sync --locked
-          uv run --no-sync python scripts/prepare_test_plugins.py
-
       # 缺译、占位符差异、未知 key 与模板硬编码中文会破坏切换语言。未引用词条只报告数量。
       - name: 检查词表完整性
         if: steps.scope.outputs.run_frontend == 'true'
         working-directory: frontend
         run: yarn audit:i18n --check
 
-      # E2E 浏览器流程在本地运行；此处验证数据根隔离、发行插件及历史种子和启动参数。
+      # 历史种子通过 uv run --no-sync 调用宿主存储，需要运行依赖。
+      - name: 准备 E2E 宿主环境
+        if: steps.scope.outputs.run_frontend == 'true'
+        run: uv sync --locked
+
+      # 框架门禁仅验证隔离、历史存储和启动/停止契约；真实配套包由合并后的插件验收执行。
       - name: 检查 E2E 基础设施契约
         if: steps.scope.outputs.run_frontend == 'true'
         working-directory: frontend
