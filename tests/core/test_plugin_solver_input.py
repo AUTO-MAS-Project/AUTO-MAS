@@ -1352,12 +1352,6 @@ def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Pa
         build_offline_solver_input(request, data_root=data_root, repo_root=ROOT)
     assert missing.value.code == "TARGET_HOST_METADATA_MISSING"
 
-    with pytest.raises(SolverInputError) as wrong_checkout:
-        build_offline_solver_input(
-            request, data_root=data_root, repo_root=ROOT, staged_source_root=ROOT
-        )
-    assert wrong_checkout.value.code == "STAGED_SOURCE_MISMATCH"
-
     hot = build_offline_solver_input(
         request.model_copy(
             update={
@@ -2347,6 +2341,36 @@ def test_baseline_sdk_uses_explicit_installation(tmp_path, monkeypatch):
     assert cli._baseline_sdk_version([site], tmp_path) == "5.10.0b1"
     assert cli._baseline_sdk_version([], tmp_path) == "5.10.0b2"
     assert cli._baseline_sdk_version(None, None) == "5.10.0b3"
+
+
+def test_staged_source_is_read_without_system_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Runtime 暂存目录已核验提交；宿主按工作树读取，未安装 Git 时也能构造输入。"""
+    data_root, _ = _build_fixture_data_root(tmp_path)
+    staged = tmp_path / "staged"
+    _write_minimal_repo(staged, sdk_version="5.10.0b1.dev3")
+    assert not (staged / ".git").exists()
+
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    monkeypatch.setattr(subprocess, "check_output", no_git)
+    request = SolverInputRequest(
+        operationKind="same_sdk_hot_update",
+        target={
+            "appVersion": "v5.10.0-beta.1",
+            "targetSourceCommit": "a" * 40,
+            "platform": "win32-x64",
+        },
+    )
+    result = build_offline_solver_input(
+        request, data_root=data_root, staged_source_root=staged
+    )
+    assert result["status"] == "ok"
+    assert result["solverInput"]["target"]["targetSourceCommit"] == "a" * 40
+    assert result["solverInput"]["target"]["sdkVersion"] == "5.10.0b1.dev3"
 
 
 def test_all_interval_nodes_are_required_even_without_references(tmp_path):
