@@ -1,5 +1,7 @@
 """游戏升级在真实隔离文件上保留设备身份、账号覆盖及代理计次。"""
 
+import subprocess
+import sys
 from copy import deepcopy
 from uuid import uuid4
 
@@ -233,3 +235,40 @@ def test_shared_client_with_different_launch_settings_migrates_separately(
     assert first_info["launch_with_launcher"] is True
     assert first_info["launch_path"] == str(launcher)
     assert games[second_id]["info"][target_field] == expected
+
+
+def test_oknte_launcher_directory_link_survives_upgrade(tmp_path):
+    """启动器目录单独链接时，从真实安装根找客户端，保留原启动路径。"""
+    install = tmp_path / "NTE"
+    launcher_dir = install / "NTELauncher"
+    launcher_dir.mkdir(parents=True)
+    (launcher_dir / "launcher.exe").touch()
+    client = install / "Client" / "Binaries" / "HTGame.exe"
+    client.parent.mkdir(parents=True)
+    client.touch()
+    link = tmp_path / "current"
+    if sys.platform == "win32":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(launcher_dir)],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        link.symlink_to(launcher_dir, target_is_directory=True)
+    launcher = link / "launcher.exe"
+    sid = str(uuid4())
+    scripts = tmp_path / "scripts.yaml"
+    io.write_file(
+        scripts, collection((sid, "OkNteConfig", {"Game": {"Path": str(launcher)}}))
+    )
+
+    migrate_game_documents(tmp_path)
+
+    binding = io.read_dict_file(scripts)["data"][sid]["game"]
+    assert binding["game_id"] != "-"
+    assert binding["device_id"] != "-"
+    info = io.read_dict_file(tmp_path / "games.yaml")["data"][binding["game_id"]][
+        "info"
+    ]
+    assert info["path"] == str(client.resolve())
+    assert info["launch_path"] == str(launcher)
