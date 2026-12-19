@@ -633,24 +633,36 @@ async def test_changelog_range_and_fallback_on_same_install_target(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("host", "published", "expected"),
+    ("host", "package", "plugin", "published", "expected"),
     [
-        ("v5.10.0-beta.1", "0.2.0", "0.1.4"),
-        ("v5.10.0-beta.1", "0.2.1", "0.2.1"),
-        ("v5.10.0-beta.2", "0.2.0", "0.2.0"),
+        ("v5.10.0-beta.1", "auto-mas-mumu-adapter", "mumu_adapter", "0.2.0", "0.1.4"),
+        (
+            "v5.10.0-beta.1",
+            "auto-mas-mod-avd-adapter",
+            "mod_avd_adapter",
+            "0.2.1",
+            "0.1.3",
+        ),
+        (
+            "v5.10.0-beta.2",
+            "auto-mas-mod-avd-adapter",
+            "mod_avd_adapter",
+            "0.2.1",
+            "0.2.1",
+        ),
     ],
 )
 async def test_market_install_target_for_b1(
-    catalog, monkeypatch, host, published, expected
+    catalog, monkeypatch, host, package, plugin, published, expected
 ):
-    """兼容覆盖只匹配指定宿主与发行版本，刷新后目录仍指向对应安装包。"""
+    """市场发布新版后，beta.1 仍使用兼容包及其依赖，其他宿主跟随市场。"""
     monkeypatch.setattr(market.Config, "VERSION", host)
     monkeypatch.setenv("AUTO_MAS_PLUGIN_INDEX_URL", "https://catalog.test/plugins.json")
     document = published_catalog()
     entry = document["plugins"][0]
     entry.update(
-        package_name="auto-mas-mumu-adapter",
-        plugin_name="mumu_adapter",
+        package_name=package,
+        plugin_name=plugin,
         version=published,
         requires_dist=["auto-mas-core<6,>=5.10.0b2", "pillow"],
         changelog=[],
@@ -660,8 +672,10 @@ async def test_market_install_target_for_b1(
     await market.refresh()
     (item,) = catalog.values()
     assert item.info.version == expected
-    if expected == "0.1.4":
+    if host == "v5.10.0-beta.1":
         assert item.info.requires_dist == ["auto-mas-core<5.10.0b2,>=5.9.0b1", "pillow"]
+    else:
+        assert item.info.requires_dist == entry["requires_dist"]
 
 
 @pytest.mark.asyncio

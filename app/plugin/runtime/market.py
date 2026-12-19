@@ -63,7 +63,7 @@ async def refresh() -> None:
     await _refresh_pypi()
 
 
-# 仅覆盖已确认无法用于 5.10 beta.1 的发行版本；后续发行包重新使用市场元数据。
+# beta.1 固定使用已验证兼容的游戏适配器版本，避免市场更新后引入更高的 SDK 要求。
 _B1_ADAPTER_PINS = {
     "auto-mas-general-emulator-adapter": "0.1.1",
     "auto-mas-ldplayer-adapter": "0.1.2",
@@ -91,7 +91,7 @@ def _b1_catalog(drafts: list[PluginMeta]) -> list[PluginMeta]:
         package = package_key(info.package_name)
         if package not in _B1_PACKAGES:
             continue
-        if info.version == "0.2.0" and package in _B1_ADAPTER_PINS:
+        if package in _B1_ADAPTER_PINS:
             # 从对应 wheel 的 METADATA 核对，三个读取模拟器截图的适配器依赖 Pillow。
             requires = ["auto-mas-core<5.10.0b2,>=5.9.0b1"]
             if package in {
