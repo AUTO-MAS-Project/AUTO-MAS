@@ -2303,7 +2303,7 @@
   "core.setting.func.silentTip": "Håller manusfönster i bakgrunden för att minska avbrott. Stäng av detta när du rapporterar ett problem eller felsökning så att fönstren kan inspekteras.",
   "core.setting.func.startupGroup": "Programstart",
   "core.setting.func.telemetry": "Anonym telemetri",
-  "core.setting.func.telemetryTip": "När det är aktiverat, skickar redigerade felrapporter, prestandadata och anonym användningsstatistik för att hjälpa felsökningsproblem och förbättra appen, utan konton, vägar, konfigs eller enhetsinformation. Slutar ladda upp omedelbart när du stängs av.",
+  "core.setting.func.telemetryTip": "Skickar avidentifierade felrapporter, prestandadata och anonym användningsstatistik. Även när appen ligger i meddelandefältet registreras det dagligen om den körs. Konton, sökvägar, inställningar och enhets-ID:n ingår inte. Överföringen upphör direkt när funktionen stängs av.",
   "core.setting.func.voiceEnable": "Aktivera röstmeddelanden",
   "core.setting.func.voiceSection": "Röst",
   "core.setting.func.voiceType": "Röststil",

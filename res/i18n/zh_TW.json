@@ -2303,7 +2303,7 @@
   "core.setting.func.silentTip": "啟用後將各代理視窗置於後臺執行，減少對前臺的干擾。反饋問題、故障排查時，請關閉此功能以便檢查相關視窗情況。",
   "core.setting.func.startupGroup": "啟動",
   "core.setting.func.telemetry": "匿名遙測",
-  "core.setting.func.telemetryTip": "開啟後會上報脫敏的報錯、效能和匿名使用統計，幫助排查問題和改進體驗，不含帳號、路徑、配置或裝置資訊；關閉後立即停止上傳。",
+  "core.setting.func.telemetryTip": "開啟後會傳送已去識別化的錯誤、效能與匿名使用統計，包括常駐系統匣時的每日執行情況。不含帳號、路徑、設定或裝置識別碼，關閉後立即停止上傳。",
   "core.setting.func.voiceEnable": "啟用語音提示",
   "core.setting.func.voiceSection": "語音配置",
   "core.setting.func.voiceType": "語音型別",

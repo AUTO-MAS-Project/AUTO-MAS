@@ -64,8 +64,9 @@ import {
 } from './ipc/analyticsHandlers'
 import {
   analyticsService,
+  checkDailyActivity,
   disposeAnalytics,
-  refreshAnalyticsPreference,
+  startAnalytics,
   syncAnalyticsPreference,
 } from './services/analyticsService'
 import { registerAppearanceHandlers } from './ipc/appearanceHandlers'
@@ -2449,7 +2450,7 @@ app.whenReady().then(async () => {
   const desktopUpdateTarget = resolveDesktopUpdateTarget()
   const desktopUpdatesEnabled = process.platform !== 'darwin' && desktopUpdateTarget === 'install'
   const updateRoot = path.dirname(app.getPath('exe'))
-  refreshAnalyticsPreference()
+  startAnalytics()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
   if (getBackendOwnership() === 'owned') {
     getBackendService().setAutomaticExitObserver(finishAutomaticApplicationExit)
@@ -2535,6 +2536,7 @@ app.whenReady().then(async () => {
   }
 
   powerMonitor.on('resume', () => {
+    checkDailyActivity()
     prepareSystemResumeRecovery()
     logger.info('主进程检测到系统恢复，通知 renderer 检查后端连接')
     if (mainWindow && !mainWindow.isDestroyed()) {
