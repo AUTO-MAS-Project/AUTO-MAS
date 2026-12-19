@@ -503,6 +503,34 @@ def project_python_maafw_version(python_exe: str | Path) -> str | None:
     return None
 
 
+def _unrecorded_project_python_binding_version(python_exe: str | Path) -> str | None:
+    """自带解释器里没有 ``maafw-*.dist-info``、``maa/bin`` 却带着原生库时，那份库的版本。
+
+    有安装记录时不看这里（:func:`project_python_maafw_version` 读记录）；读不出版本、
+    没有 ``maa/bin`` 都返回 None，调用方照旧按「没装」处理。
+    """
+
+    from app.task.MaaFW.tools.core.runner.environment import (
+        _read_runtime_maafw_version,
+    )
+
+    if any(True for _ in _iter_maafw_dist_info_groups(python_exe)):
+        return None
+    root = Path(python_exe).parent
+    for site in (
+        root / "Lib" / "site-packages",
+        *sorted(root.glob("lib/python*/site-packages")),
+    ):
+        bin_dir = site / "maa" / "bin"
+        try:
+            if not bin_dir.is_dir():
+                continue
+        except OSError:
+            continue
+        return _read_runtime_maafw_version(bin_dir)
+    return None
+
+
 def _iter_maafw_dist_info_groups(python_exe: str | Path):
     """按查找顺序逐个 site-packages 给出其中的 ``maafw-*.dist-info``（排好序；空的跳过）。"""
 
@@ -587,6 +615,13 @@ def _repin_project_python_binding(
     )
 
     installed = project_python_maafw_version(python_exe)
+    # 没有安装记录、maa/ 却在的 binding（MAA_bbb v1.13.25 起自带解释器里只有 maa/，没有
+    # maafw-*.dist-info）：按 maa/bin 里那份原生库读版本，不当成「没装」放过去——放过去的话
+    # runner 用项目新原生库、agent 用 maa/bin 旧库，协议对不上，钉回又一声不吭地跳过。
+    unrecorded = False
+    if not installed:
+        installed = _unrecorded_project_python_binding_version(python_exe)
+        unrecorded = installed is not None
     native = probe_bundled_maafw_version(project_path)
     if not native or (not installed and not install_missing):
         return False
@@ -597,8 +632,9 @@ def _repin_project_python_binding(
             same = installed == native
         if same:
             return False
+        source = "（没有安装记录，按 maa/bin 里的原生库读出）" if unrecorded else ""
         mismatch = (
-            f"项目自带 Python 里的 maafw 是 {installed}，"
+            f"项目自带 Python 里的 maafw 是 {installed}{source}，"
             f"项目自带的 MaaFramework 原生库是 {native}"
         )
         action = f"把副本里的 binding 钉回 {native}"
