@@ -809,20 +809,21 @@ def build_from_package(
                 for rel in package_folded
             )
         )
-        if dropped_interpreters and send_log is not None:
+        dropped_prefixes = tuple(
+            f"{item.casefold().rstrip('/')}/" for item in dropped_interpreters
+        )
+        reported = (
+            {rel for rel in taken if rel.casefold().startswith(dropped_prefixes)}
+            if dropped_prefixes
+            else set()
+        )
+        # 只在真有导入来的旧解释器被清时说；package 来源的那份由上面「不在包里就删」清。
+        if reported and send_log is not None:
             send_log(
                 "新版本不再自带 Python 解释器，去掉导入时带来的旧解释器："
                 + "、".join(f"{item}/" for item in dropped_interpreters)
-                + "；Agent 改用按 requirements 准备的隔离运行环境"
+                + f"（{len(reported)} 个文件）；Agent 改用按 requirements 准备的隔离运行环境"
             )
-            dropped_prefixes = tuple(
-                f"{item.casefold().rstrip('/')}/" for item in dropped_interpreters
-            )
-            reported = {
-                rel for rel in taken if rel.casefold().startswith(dropped_prefixes)
-            }
-        else:
-            reported = set()
         remaining = taken - reported
         if remaining and send_log is not None:
             dirs = sorted(

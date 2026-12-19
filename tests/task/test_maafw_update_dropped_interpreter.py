@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from app.task.MaaFW.tools.core.project_update.projection import (
     package_projection_rules,
     package_takeover_dirs,
@@ -83,6 +85,17 @@ def test_interpreter_kept_when_package_still_ships_it(tmp_path: Path) -> None:
     )
 
     assert not any(rel.startswith("python/") for rel in orphans)
+
+
+@pytest.mark.parametrize("child_exec", ["./runtime/python.exe", "./python.exe"])
+def test_only_bundled_python_layout_is_dropped(tmp_path: Path, child_exec: str) -> None:
+    """planner 只对 ``…/python/python.exe`` 在解释器不在时回落隔离环境；别的写法清掉后
+    「Agent 程序不存在」、更新永远换不上来，所以不清（包根 ``python.exe`` 也不当目录）。"""
+
+    dirs, orphans = _takeover(tmp_path, child_exec=child_exec, package_has_python=False)
+
+    assert "runtime" not in dirs and "python.exe" not in dirs
+    assert not any(rel.startswith(("runtime/", "python.exe")) for rel in orphans)
 
 
 def test_interpreter_inside_agent_code_dir_is_never_dropped(tmp_path: Path) -> None:
