@@ -17,6 +17,12 @@ from .errors import (
     SessionUnsupported,
 )
 from .lifecycle_log import close_reason, lifecycle_event, lifecycle_scope
+from .local_user_session.settings import (
+    LocalChannel,
+    LocalSessionConfig,
+    LocalSessionMode,
+    LocalSessionSettings,
+)
 from .provider import ExecutionSessionProvider, WorkerHandle
 from .types import (
     CloseMode,
@@ -89,14 +95,21 @@ class SessionLease:
             self._released
             or slot is not self._slot
             or slot.generation != self.generation
+            or slot.unavailable
+            or slot.closing
+            or self._manager._quitting
         ):
             raise SessionUnavailable("执行会话租约已失效")
         return await slot.provider.spawn_worker(self.session, worker_spec=spec)
 
 
 class ExecutionSessionManager:
-    def __init__(self, *, grace: float = 60) -> None:
+    def __init__(
+        self, *, grace: float = 60, local_config: LocalSessionConfig | None = None
+    ) -> None:
         self._grace = grace
+        self._local_config = local_config
+        self._rdp_environment_busy = False
         self._sealed: set[ExecutionSessionTarget] = set()
         self._providers: dict[str, ExecutionSessionProvider] = {}
         self._slots: dict[ExecutionSessionTarget, _Slot] = {}
@@ -114,18 +127,60 @@ class ExecutionSessionManager:
         if queue_item:
             options.insert(0, ExecutionSessionOption("inherit", "跟随托管设置"))
         for provider in self._providers.values():
-            options.extend(provider.list_targets())
+            if self._available_kind(provider.kind):
+                options.extend(provider.list_targets())
         return options
+
+    def _available_kind(self, kind: str) -> bool:
+        if self._quitting or self._rdp_environment_busy:
+            return False
+        if self._local_config is None:
+            return True
+        mode = self.local_mode()
+        if kind == "child_session":
+            return mode == "desktop-session" and not self._kind_occupied("local_user")
+        if kind == "local_user":
+            return mode == "local-rdp" and not self._kind_occupied("child_session")
+        return True
+
+    def _require_kind(self, target: ExecutionSessionTarget) -> None:
+        if target.kind == "main":
+            return
+        if target in self._sealed:
+            raise SessionConflict("session_closing")
+        if not self._available_kind(target.kind):
+            raise SessionConflict("local_session_mode_busy")
+        if target.kind == "local_user" and self._local_config is not None:
+            if not any(
+                row.id == target.channel_id for row in self.local_settings().channels
+            ):
+                raise SessionUnavailable("local_channel_missing")
 
     def in_use(self, target: ExecutionSessionTarget) -> bool:
         slot = self._slots.get(target)
         return bool(slot and slot.task_holders)
+
+    def has_work(self, target: ExecutionSessionTarget) -> bool:
+        """Whether this target has admitted work, including work still queued."""
+        return bool(self._planned[target]) or self.in_use(target)
 
     def reserve_work(
         self, targets: Iterable[ExecutionSessionTarget]
     ) -> Callable[[], None]:
         """已受理但尚未轮到的任务沿用会话；登记本身不启动分身。"""
         pending = {target for target in targets if target.kind != "main"}
+        for target in pending:
+            self._require_kind(target)
+            if target.kind == "local_user" and self._local_config is not None:
+                provider = self._providers.get(target.kind)
+                if provider is None or not any(
+                    option.value == target.ref for option in provider.list_targets()
+                ):
+                    raise SessionUnsupported(
+                        "local_session_interactive_launcher_unavailable"
+                    )
+        if len({target.kind for target in pending}) > 1:
+            raise SessionConflict("local_session_modes_conflict")
         self._planned.update(pending)
         for target in pending:
             if (slot := self._slots.get(target)) and slot.idle:
@@ -144,6 +199,67 @@ class ExecutionSessionManager:
 
         return release
 
+    def _kind_occupied(self, kind: str) -> bool:
+        provider = self._providers.get(kind)
+        return (
+            any(target.kind == kind for target in self._slots)
+            or any(target.kind == kind for target in self._sealed)
+            or any(target.kind == kind for target in self._planned)
+            or (provider is not None and provider.is_active())
+        )
+
+    def local_mode(self) -> LocalSessionMode:
+        return self.local_settings().mode
+
+    def local_settings(self) -> LocalSessionSettings:
+        if self._local_config:
+            return self._local_config.read()
+        return LocalSessionSettings(mode="desktop-session", channels=[])
+
+    def local_mode_busy(self) -> bool:
+        return (
+            self._rdp_environment_busy
+            or self._quitting
+            or self._kind_occupied("child_session")
+            or self._kind_occupied("local_user")
+        )
+
+    @contextmanager
+    def rdp_environment_operation(self) -> Iterator[None]:
+        if self.local_mode_busy():
+            raise SessionConflict("local_session_mode_busy")
+        self._rdp_environment_busy = True
+        try:
+            yield
+        finally:
+            self._rdp_environment_busy = False
+
+    def set_local_mode(self, mode: LocalSessionMode) -> None:
+        if self._local_config is None:
+            raise SessionUnsupported("local_preview_unavailable")
+        settings = self._local_config.read()
+        if settings.mode == mode:
+            return
+        if self.local_mode_busy():
+            raise SessionConflict("local_session_mode_busy")
+        settings.mode = mode
+        self._local_config.write(settings)
+
+    def bind_local_channel(
+        self, bind: Callable[[list[LocalChannel]], LocalChannel]
+    ) -> None:
+        if self._local_config is None:
+            raise SessionUnsupported("local_preview_unavailable")
+        settings = self._local_config.read()
+        if settings.mode != "local-rdp" or self.local_mode_busy():
+            raise SessionConflict("local_session_mode_busy")
+        channel = bind(settings.channels)
+        settings.channels = [
+            item for item in settings.channels if item.id != channel.id
+        ]
+        settings.channels.append(channel)
+        self._local_config.write(settings)
+
     @property
     def active(self) -> bool:
         return bool(self._slots)
@@ -154,6 +270,8 @@ class ExecutionSessionManager:
 
     @contextmanager
     def seal(self, target: ExecutionSessionTarget) -> Iterator[None]:
+        if self._rdp_environment_busy:
+            raise SessionConflict("local_session_mode_busy")
         if target in self._sealed:
             raise SessionConflict("session_closing")
         self._sealed.add(target)
@@ -227,10 +345,11 @@ class ExecutionSessionManager:
                 self._begin_close(target, slot, True, None)
 
     def _reserve(self, target: ExecutionSessionTarget, origin: SessionOrigin) -> _Slot:
+        self._require_kind(target)
         if self._quitting or target in self._sealed:
             raise SessionConflict("session_closing")
         if slot := self._slots.get(target):
-            if slot.closing:
+            if slot.closing or slot.cancel.is_set():
                 raise SessionConflict("执行会话正在关闭")
             if slot.unavailable:
                 raise SessionUnavailable("session_closed")
@@ -246,8 +365,13 @@ class ExecutionSessionManager:
                 other.kind in provider.conflicts_with()
                 or provider.kind in other.conflicts_with()
             ):
-                if any(t.kind == other.kind for t in self._slots) or other.is_active():
+                if self._kind_occupied(other.kind):
                     raise SessionConflict(f"与 {other.kind} 会话冲突")
+        # A catalog may bind one equivalent provider adapter to each channel.
+        # The slot then never applies another channel's control or close action.
+        bind = getattr(provider, "bind_target", None)
+        if bind is not None:
+            provider = bind(target)
         cancel = asyncio.Event()
         mode: SessionControlMode = "mas" if origin == "task_created" else "manual"
         slot = _Slot(

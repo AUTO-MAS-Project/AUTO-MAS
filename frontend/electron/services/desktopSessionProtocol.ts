@@ -5,6 +5,12 @@ export interface DesktopSessionCheck {
   value: string | number | boolean | null
 }
 
+export interface DesktopRdpStatus {
+  ownership: 'windows' | 'external' | 'unknown'
+  service: 'running' | 'stopped' | 'unknown'
+  listener: 'listening' | 'not-listening' | 'unknown'
+}
+
 export const MAX_DESKTOP_SESSION_TARGETS = 100
 
 export const DESKTOP_SESSION_CREDENTIAL_ERRORS: ReadonlySet<string> = new Set([

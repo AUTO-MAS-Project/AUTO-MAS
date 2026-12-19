@@ -305,3 +305,9 @@ def logoff_ready_session(session: ReadySession) -> CloseResult:
     except (OSError, RuntimeError) as error:
         logoff_error = error
     return _wait_for_logoff(session, logoff_error)
+
+
+# Shared WTS primitives, not child-session ownership decisions.
+read_session_login = _read_login
+issue_logoff = _logoff
+confirm_logoff = _wait_for_logoff

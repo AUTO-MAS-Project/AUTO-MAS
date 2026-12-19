@@ -82,6 +82,7 @@ import { getAppearance } from './services/appearanceService'
 import { getMascot } from './services/mascotPackageService'
 import { registerMysteryHandlers } from './ipc/mysteryHandlers'
 import { registerDesktopSession } from './ipc/desktopSessionHandlers'
+import { registerLocalRdp } from './ipc/localRdpHandlers'
 import {
   canElectronExitImmediately,
   canRequestApplicationRestart,
@@ -677,6 +678,7 @@ function finalizeElectronWindows(): void {
     saveWindowStateTimeout = null
   }
   desktopSession?.finalizePreviewForQuit()
+  localRdp?.finalizePreviewForQuit()
   destroyTray()
   app.quit()
 }
@@ -879,6 +881,7 @@ function updateTrayVisibility(config: AppConfig) {
 
 let mainWindow: Electron.BrowserWindow | null = null
 let desktopSession: ReturnType<typeof registerDesktopSession> | undefined
+let localRdp: ReturnType<typeof registerLocalRdp> | undefined
 const mainWindowIcon = path.join(__dirname, '../public/AUTO-MAS.ico')
 let logWindow: Electron.BrowserWindow | null = null
 const saveMascotPreferences = (patch: Partial<DesktopMascotHostPreferences>): void => {
@@ -1927,6 +1930,8 @@ ipcMain.handle('app-prepare-quit', async event => {
     return null
   }
   clearQuitFallback()
+  await localRdp?.waitForSystemOperations()
+  if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
   if (!quitPreviewConsent && desktopSession && !(await desktopSession.confirmAppQuit())) return null
   if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
   quitPreviewConsent = true
@@ -2415,6 +2420,7 @@ if (process.platform === 'win32') {
 
 app.whenReady().then(async () => {
   // 在 Electron 就绪后启动桌面运行能力、注册各业务 IPC 与更新服务，并创建应用窗口。
+  localRdp = registerLocalRdp(() => mainWindow)
   desktopSession = registerDesktopSession(
     () => mainWindow,
     mainWindowIcon,

@@ -433,6 +433,7 @@ class _ShutdownCoordinator:
         from app.core.ws import protocol
 
         if reason is None:
+            await ChangeGate.wait_session_operations()
             await TaskManager.stop_task("ALL")
             with suppress(RuntimeError):
                 await Power.cancel_power_task()
@@ -485,6 +486,8 @@ class _ShutdownCoordinator:
         async with self._lock:
             if self._done:
                 return
+            # 后端主动退出、重启或进程收尾都要先等已受理的本地会话操作结算。
+            await ChangeGate.wait_session_operations()
             if self._teardown is None:
                 logger.warning("未注册 teardown，跳过后端清理")
                 self._done = True

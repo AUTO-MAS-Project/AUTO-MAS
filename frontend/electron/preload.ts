@@ -382,7 +382,15 @@ const electronAPI = {
 
   // API 端点获取
   getApiEndpoint: (key: string) => ipcRenderer.invoke('get-api-endpoint', key),
+  localRdp: ((action, ...input) =>
+    ipcRenderer.invoke(
+      'local-rdp:invoke',
+      action,
+      input[0]
+    )) as import('./services/localRdpProtocol').LocalRdpInvoke,
+  localRdpWaitIdle: () => ipcRenderer.invoke('local-rdp:wait-idle'),
   desktopSessionSupported: () => ipcRenderer.invoke('desktop-session:supported'),
+  desktopReadRdpStatus: () => ipcRenderer.invoke('desktop-session:rdp-status'),
   desktopSessionOpen: (input: import('./services/desktopSessionProtocol').DesktopSessionRequest) =>
     ipcRenderer.invoke('desktop-session:open', input),
   desktopSessionLogout: () => ipcRenderer.invoke('desktop-session:logout'),

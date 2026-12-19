@@ -405,6 +405,7 @@ class _TaskManager:
                     info.execution.after_accomplish_delay = (
                         queue.Info.AfterAccomplishDelay
                     )
+                run.reserve_session_work()
                 await info.commit()
                 # 时间表示成功受理，不等执行开始或完成；与完整建树共用原子边界。
                 now = datetime.now().astimezone()
@@ -423,7 +424,6 @@ class _TaskManager:
                 run.target_id = str(queue.uid)
             elif len(info.scripts) == 1:
                 run.target_id = info.script_id
-            run.reserve_session_work()
             self._running[info.uid] = run
             await Publisher.send(
                 id=protocol.ID_TASK_MANAGER,
@@ -450,13 +450,15 @@ class _TaskManager:
             if info.info.status == "cancelled":
                 await run.stop()
         except BaseException:
-            if self._running.get(info.uid) is run:
-                try:
-                    await run.stop()
-                finally:
-                    run.release_session_work()
-                    self._running.pop(info.uid, None)
-                    info.clear_log_cursor()
+            try:
+                if self._running.get(info.uid) is run:
+                    try:
+                        await run.stop()
+                    finally:
+                        self._running.pop(info.uid, None)
+                        info.clear_log_cursor()
+            finally:
+                run.release_session_work()
             raise
         finally:
             self._creation_settled()

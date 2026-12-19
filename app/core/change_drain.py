@@ -91,12 +91,21 @@ class _ChangeGate:
     @asynccontextmanager
     async def session_operation(self) -> AsyncIterator[None]:
         """独立诊断和手动预览不计入队列，排空时仍需等当前操作结束。"""
+        from app.core import ShutdownCoordinator
+
+        if ShutdownCoordinator.exit_reason is not None:
+            raise TaskAdmissionClosed()
         self.check_accepting()
         self._session_operations += 1
         try:
             yield
         finally:
             self._session_operations -= 1
+
+    async def wait_session_operations(self) -> None:
+        """已受理的会话/系统操作结算后再继续退出或清理。"""
+        while self._session_operations:
+            await asyncio.sleep(0.02)
 
     @asynccontextmanager
     async def manual_community_sign(self) -> AsyncIterator[None]:

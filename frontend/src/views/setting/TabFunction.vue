@@ -10,6 +10,8 @@ import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import VoiceSettings from './components/VoiceSettings.vue'
 import DesktopSessionSettings from '../desktopSession/DesktopSessionSettings.vue'
+import RdpStatusSettings from '../desktopSession/RdpStatusSettings.vue'
+import LocalRdpSettings from '../localRdp/LocalRdpSettings.vue'
 
 const { t } = useI18n()
 
@@ -174,6 +176,7 @@ const handleHistoryOrderChange = (value: unknown) => {
           "
         />
       </SettingRow>
+      <RdpStatusSettings v-if="!isRemoteWeb" :active="active" />
     </SectionCard>
 
     <!-- 双列时卡片按序号轮流放左右列：分身排第二张独占右列（清单会变长），功能与语音提示在左列 -->
@@ -184,6 +187,7 @@ const handleHistoryOrderChange = (value: unknown) => {
     />
 
     <VoiceSettings :settings="settings.Voice" :handle-setting-change="handleSettingChange" />
+    <LocalRdpSettings v-if="!isRemoteWeb" :active="active" />
 
     <!-- 个人版编排的「并非神秘入口」已移入神秘入口，这里只留群友的「神秘入口」一个入口 -->
     <!-- 神秘入口读取本机设备指纹，远程网关不转发 /api/mystery -->

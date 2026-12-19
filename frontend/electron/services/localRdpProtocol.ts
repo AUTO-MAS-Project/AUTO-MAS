@@ -1,0 +1,104 @@
+export type LocalRdpMode = 'desktop-session' | 'local-rdp'
+export type LocalRdpControlMode = 'manual' | 'mas'
+export type LocalRdpResolution = '1080p' | '1440p' | 'primary'
+
+export interface LocalRdpAccount {
+  username: string
+  sid: string
+  enabled: boolean
+  current: boolean
+  usable: boolean
+  rdpAllowed: boolean
+  reason?: string
+}
+
+export interface LocalRdpChannel {
+  id: string
+  username: string
+  sid: string
+  phase: 'idle' | 'connecting' | 'connected' | 'disconnecting' | 'error'
+  detail?: string
+  controlMode?: LocalRdpControlMode
+}
+
+export interface LocalRdpState {
+  supported: boolean
+  mode: LocalRdpMode
+  channels: LocalRdpChannel[]
+  busy: boolean
+}
+
+export interface LocalRdpCheck {
+  key: string
+  status: 'ok' | 'warning' | 'error' | 'delegated'
+  detail: string
+}
+
+export interface LocalRdpDetection {
+  checks: LocalRdpCheck[]
+  // 仅表示诊断展示归属，不是连接或授权的依据。
+  externallyManaged?: boolean
+  recoveryOwnership?: 'auto-mas' | 'windows' | 'external' | 'unknown'
+  deployedTransactionId?: string | null
+  versionUncovered?: boolean
+  pendingRecovery?: LocalRdpRecovery | null
+}
+
+export type LocalRdpRecovery =
+  | { state: 'manual_review'; reason: string; count?: number }
+  | {
+      state: 'applying' | 'rolling_back' | 'recovery_required'
+      transactionId: string
+      steps: Record<
+        string,
+        { status: 'ok' | 'failed' | 'blocked'; attempts: number; error?: string }
+      >
+    }
+
+export interface LocalRdpAccountInput {
+  username: string
+  password: string
+  create: boolean
+  grantAccess: boolean
+}
+
+export interface LocalRdpRequest {
+  state: [undefined, LocalRdpState]
+  mode: [{ mode: LocalRdpMode }, LocalRdpState]
+  detect: [undefined, LocalRdpDetection]
+  saveIni: [{ content: string }, LocalRdpDetection]
+  unlock: [
+    undefined,
+    {
+      state: 'completed' | 'rolled_back' | 'recovery_required'
+      transactionId?: string
+      error?: string
+      detection: LocalRdpDetection
+    },
+  ]
+  recover: [
+    { transactionId: string },
+    { state: 'rolled_back' | 'recovery_required'; detection: LocalRdpDetection },
+  ]
+  uninstall: [
+    undefined,
+    {
+      state: 'rolled_back' | 'recovery_required'
+      transactionId?: string
+      detection: LocalRdpDetection
+    },
+  ]
+  scan: [undefined, { accounts: LocalRdpAccount[] }]
+  add: [LocalRdpAccountInput, LocalRdpState]
+  connect: [{ id: string; resolution: LocalRdpResolution }, LocalRdpState]
+  disconnect: [{ id: string }, LocalRdpState]
+  show: [{ id: string }, LocalRdpState]
+  control: [{ id: string; mode: LocalRdpControlMode }, LocalRdpState]
+}
+
+export type LocalRdpAction = keyof LocalRdpRequest
+
+export type LocalRdpInvoke = <A extends LocalRdpAction>(
+  action: A,
+  ...input: LocalRdpRequest[A][0] extends undefined ? [] : [LocalRdpRequest[A][0]]
+) => Promise<LocalRdpRequest[A][1]>

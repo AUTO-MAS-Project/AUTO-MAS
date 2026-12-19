@@ -17,6 +17,7 @@ import {
 import {
   MAX_DESKTOP_SESSION_TARGETS,
   desktopSessionDetachLabel,
+  type DesktopRdpStatus,
   type DesktopSessionCloseRisk,
   type DesktopSessionConnectResult,
   type DesktopQueueResult,
@@ -650,6 +651,31 @@ export function registerDesktopSession(
       isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true }) &&
       supportsDesktopSession()
   )
+  ipcMain.handle('desktop-session:rdp-status', async event => {
+    if (
+      !isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true }) ||
+      !supportsDesktopSession()
+    ) {
+      throw new Error('entry_unavailable')
+    }
+    const response = await fetch(getLocalApiEndpoint() + '/internal/execution-session/rdp-status', {
+      headers: { 'x-mas-desktop-session': desktopSessionControlToken },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok) throw new Error('rdp_status_unavailable')
+    const status = (await response.json()) as DesktopRdpStatus | null
+    if (
+      !status ||
+      !['windows', 'external', 'unknown'].includes(status.ownership) ||
+      !['running', 'stopped', 'unknown'].includes(status.service) ||
+      !['listening', 'not-listening', 'unknown'].includes(status.listener)
+    ) {
+      throw new Error('rdp_status_unavailable')
+    }
+    const { ownership, service, listener } = status
+    return { ownership, service, listener }
+  })
   ipcMain.handle('desktop-session:logout', event =>
     fromPreview(event) ||
     isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true })
