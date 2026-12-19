@@ -418,7 +418,8 @@ export class StartupHandoff {
   private async recordHandoffFailure(
     op: StartupOperation,
     handoff: OperationHandoff,
-    error: unknown
+    error: unknown,
+    rememberExitCleanup?: () => void
   ) {
     const { appRoot } = this.config
     const { signal } = this.controller
@@ -472,6 +473,7 @@ export class StartupHandoff {
       }
       checkpoint(appRoot, op, op.stage, 'needs_repair')
     }
+    rememberExitCleanup?.()
     if (op.stage === 'verifying_boot' && !op.preservedPrevious && !signal.aborted) {
       try {
         op.failureEvidence.backup = await handoff.latestBackup()
@@ -848,9 +850,15 @@ export class StartupHandoff {
         } catch (error) {
           await this.stopAfterHandoffFailure()
           if (lostLock || op.stage === 'completed') throw error
-          await this.recordHandoffFailure(op, handoff(), error)
-          if (beforeSwap(op) && existsSync(join(appRoot, 'runtime/candidates', op.operationId)))
-            this.pendingDiscard = op.operationId
+          await this.recordHandoffFailure(op, handoff(), error, () => {
+            // 补读修复选项可以被用户退出打断，先为已保留的候选登记清理。
+            if (
+              !lostLock &&
+              beforeSwap(op) &&
+              existsSync(join(appRoot, 'runtime/candidates', op.operationId))
+            )
+              this.pendingDiscard = op.operationId
+          })
           const report = await readStartupConflictReport(appRoot)
           const message = [
             error instanceof Error ? error.message : String(error),

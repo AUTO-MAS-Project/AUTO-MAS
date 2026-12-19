@@ -1643,6 +1643,61 @@ it('在线批次查询抖动保留原候选，退出才清理，已确认原锁�
   expect(active().lock).not.toBeNull()
   expect(actions.filter(item => item === 'discard-candidate')).toHaveLength(1)
 })
+it('整包读取修复选项时退出，仍按原号清理未应用候选', async () => {
+  const op = await pendingUpgrade()
+  const create = boundary.create.getMockImplementation()!
+  const leaseSteps: string[] = []
+  boundary.create.mockImplementation(options => ({
+    ...create(options),
+    acquireOperationLock: async () => {
+      leaseSteps.push('acquire')
+      return async () => {
+        leaseSteps.push('release')
+      }
+    },
+    operation: async (action: string, id: string) => {
+      if (action === 'swap')
+        return result(id, { oldBackendExited: true, nextStage: 'preparing', previousParked: true })
+      if (action === 'discard-candidate') {
+        expect(id).toBe(op.operationId)
+        leaseSteps.push(action)
+      }
+      return operation(action, id)
+    },
+  }))
+  const reading = Promise.withResolvers<void>()
+  const leave = Promise.withResolvers<void>()
+  const readInput = boundary.input.getMockImplementation()!
+  boundary.input.mockImplementation(async (...args) => {
+    if (args[1].operationKind === 'existing_install_repair') {
+      reading.resolve()
+      await leave.promise
+    }
+    return readInput(...args)
+  })
+  const running = service.run(version, origin, vi.fn())
+  await reading.promise
+  expect(active()).toMatchObject({
+    operationId: op.operationId,
+    stage: 'preparing',
+    status: 'needs_repair',
+  })
+  service.cancel()
+  leave.resolve()
+  await Promise.allSettled([running])
+  expect(leaseSteps).toEqual(['acquire', 'release', 'acquire', 'discard-candidate', 'release'])
+  await service.discardOnExit()
+  expect(actions.filter(item => item === 'discard-candidate')).toHaveLength(1)
+  expect(active()).toMatchObject({
+    operationId: op.operationId,
+    stage: 'preparing',
+    status: 'needs_repair',
+    failureEvidence: { code: 'VERSION_REVOKED' },
+  })
+  expect(readJson(config)).toEqual({ initializedVersion: origin })
+  expect(backend.startForHandoff).not.toHaveBeenCalled()
+})
+
 it('双向撤包时脱离 swapping，修复页可重新选择插件', async () => {
   await pendingUpgrade()
   const base = boundary.create.getMockImplementation()!

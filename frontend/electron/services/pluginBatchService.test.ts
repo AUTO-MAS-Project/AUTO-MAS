@@ -79,6 +79,7 @@ let cleanupBlocked: boolean
 let failAbort: boolean
 let drained: boolean
 let trace: string[]
+let settleIds: string[]
 let states: PluginBatchSnapshot[]
 let backend: ReturnType<typeof makeBackend>
 let work: (() => Promise<void>) | undefined
@@ -195,6 +196,7 @@ beforeEach(() => {
   ownsBackend.mockReturnValue(true)
   work = undefined
   trace = []
+  settleIds = []
   states = []
   root = mkdtempSync(join(tmpdir(), 'auto-mas-t15-test-'))
   writeJson(join(root, 'config/frontend_config.json'), { initializedVersion: version })
@@ -218,6 +220,7 @@ beforeEach(() => {
     stop: async () => {},
     operation: async (command: string, id: string) => {
       trace.push(command)
+      if (command === 'settle') settleIds.push(id)
       if (command === failCommand)
         throw new OperationFailure('RUNTIME_TEST_FAILURE', command, true, 'fixture runtime failure')
       if (command === 'settle' && opfile()?.status === 'cancelled') {
@@ -371,6 +374,84 @@ async function preview() {
   expect(trace).not.toContain('change-drain/begin')
   return result.operationId!
 }
+
+it.each([false, true])('确认前返回重新预览，只有改选才分新号（改选=%s）', async changed => {
+  const originalId = await preview()
+  await invoke('cancel', originalId)
+  expect(await current()).toMatchObject({ phase: 'cancelled', operationId: originalId })
+  const choice: PluginBatchSelection = changed
+    ? {
+        ...selection,
+        installs: [
+          { ...selection.installs[0], uid: 'market-alpha-v2', version: '2.0' },
+          selection.installs[1],
+        ],
+      }
+    : { installs: [...selection.installs].reverse(), uninstalls: ['gamma', 'gamma'] }
+  const next = (await invoke('preview', choice, originalId)) as PluginBatchSnapshot
+  expect(next.phase).toBe('confirm')
+  expect(next.operationId === originalId).toBe(!changed)
+  const [, , op, , , , , , online] = io.plan.mock.calls.at(-1)!
+  expect(op).toMatchObject({
+    operationId: next.operationId,
+    userDecisions: { confirmedUninstalls: ['gamma'] },
+  })
+  expect(online.requestedInstalls).toEqual(choice.installs)
+  if (changed)
+    await expect(invoke('confirm', originalId, hash, 'wait')).rejects.toThrow('插件预览已变化')
+  expect(opfile()).toBeUndefined()
+  expect(prepare).not.toHaveBeenCalled()
+  expect(trace).not.toContain('change-drain/begin')
+  await invoke('confirm', next.operationId, hash, 'wait')
+  expect(await current()).toMatchObject({ phase: 'done', operationId: next.operationId })
+})
+
+it('改选的预览在取锁前取消，重试仍不能占用旧清单的编号', async () => {
+  const originalId = await preview()
+  await invoke('cancel', originalId)
+  const changed = { ...selection, uninstalls: ['delta'] }
+  const runtime = io.runtime.getMockImplementation()!
+  const waiting = vi.fn()
+  let grant!: () => void
+  io.runtime.mockImplementationOnce(() => ({
+    ...runtime(),
+    acquireOperationLock: async () => {
+      waiting()
+      await new Promise<void>(resolve => {
+        grant = resolve
+      })
+      return async () => {}
+    },
+  }))
+  const planning = invoke('preview', changed, originalId)
+  await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce())
+  const cancelled = invoke('cancel', originalId)
+  grant()
+  await Promise.all([planning, cancelled])
+  expect(await current()).toMatchObject({ phase: 'cancelled', operationId: originalId })
+  const next = (await invoke('preview', changed, originalId)) as PluginBatchSnapshot
+  expect(next).toMatchObject({ phase: 'confirm', selection: changed })
+  expect(next.operationId).not.toBe(originalId)
+  expect(trace).not.toContain('change-drain/begin')
+  expect(opfile()).toBeUndefined()
+  await invoke('cancel', next.operationId)
+})
+
+it('无解报告中调整选择会重新编排新批次', async () => {
+  io.plan.mockImplementationOnce(async (_config, _client, op: StartupOperation) => {
+    op.failureEvidence.outcome = 'unsolvable'
+    throw new OperationFailure('UNSOLVABLE', 'candidate.solve', true, '该清单没有可用解')
+  })
+  const first = (await invoke('preview', selection)) as PluginBatchSnapshot
+  expect(first).toMatchObject({ phase: 'failed', report: { outcome: 'unsolvable' } })
+  const changed = { ...selection, uninstalls: ['gamma', 'delta'] }
+  const next = (await invoke('preview', changed, first.operationId)) as PluginBatchSnapshot
+  expect(next).toMatchObject({ phase: 'confirm', selection: changed })
+  expect(next.operationId).not.toBe(first.operationId)
+  expect(opfile()).toBeUndefined()
+  expect(trace).not.toContain('change-drain/begin')
+  await invoke('cancel', next.operationId)
+})
 
 it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳、换入与业务放行', async () => {
   const id = await preview()
@@ -573,6 +654,68 @@ it.each([false, true])(
       status: 'ready',
       pluginBatch: { selection: edited },
     })
+  }
+)
+
+it.each(['ready', 'rolled_back'] as const)(
+  '上批 %s 后清理未完，下次预览仅结清原号',
+  async status => {
+    cleanupBlocked = true
+    recoverBoot = status === 'rolled_back'
+    const id = await preview()
+    await invoke('confirm', id, hash, 'wait')
+    const original = opfile()!
+    expect(original).toMatchObject({ operationId: id, stage: 'completed', status })
+    expect(await current()).toMatchObject({ phase: status === 'ready' ? 'done' : 'rolled_back' })
+    // 新启动的后端拥有新的准入状态。
+    gateOwner = null
+    gatePolicy = null
+    const before = trace.length
+    const history = join(root, 'runtime-state/operations/history', id + '.json')
+    const blocked = (await invoke('preview', selection)) as PluginBatchSnapshot
+    expect(blocked).toMatchObject({
+      phase: 'failed',
+      message: expect.stringContaining('尚未清理完'),
+    })
+    expect(settleIds).toEqual([id, id])
+    expect(opfile()).toEqual(original)
+    expect(readJson(history)).toBeUndefined()
+    cleanupBlocked = false
+    const next = (await invoke('preview', selection, blocked.operationId)) as PluginBatchSnapshot
+    expect(next.phase).toBe('confirm')
+    expect(next.operationId).not.toBe(id)
+    expect(settleIds).toEqual([id, id, id])
+    expect(opfile()).toBeUndefined()
+    expect(readJson(history)).toEqual(original)
+    expect(
+      trace
+        .slice(before)
+        .filter(action => /^(change-drain\/begin|stop:|boot:|prepare|swap)/.test(action))
+    ).toEqual([])
+    expect(backend.stopForUpgrade).toHaveBeenCalledOnce()
+    expect(backend.startForHandoff).toHaveBeenCalledTimes(status === 'ready' ? 1 : 2)
+    await invoke('cancel', next.operationId)
+  }
+)
+
+it.each([
+  ['existing_install_repair', 'completed', 'ready', true],
+  ['full_upgrade', 'completed', 'ready', true],
+  ['same_sdk_hot_update', 'completed', 'rolled_back', true],
+  ['online_plugin_batch', 'completed', 'ready', false],
+  ['online_plugin_batch', 'backing_up', 'needs_repair', true],
+] as const)(
+  '预览不清理其他流程或未结案的记录（%s/%s/%s/T15=%s）',
+  async (kind, stage, status, batch) => {
+    const op = newOperation(version, version, undefined, false, {})
+    Object.assign(op, { kind, stage, status, ...(batch ? { pluginBatch: { selection } } : {}) })
+    writeJson(activeManifest(root), op)
+    expect(await invoke('preview', selection)).toMatchObject({
+      phase: 'failed',
+      message: expect.stringContaining('已有未结案的操作'),
+    })
+    expect(settleIds).toEqual([])
+    expect(opfile()).toEqual(op)
   }
 )
 

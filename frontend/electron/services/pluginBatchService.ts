@@ -127,6 +127,7 @@ function settledBatch(op: StartupOperation): PluginBatchSnapshot {
 export class PluginBatchService {
   snapshot: PluginBatchSnapshot = { phase: 'idle' }
   private current?: Batch
+  private lastPreview?: { operationId: string; selection: PluginBatchSelection }
   private excludedVersions: Record<string, string[]> = {}
 
   constructor(
@@ -406,18 +407,22 @@ export class PluginBatchService {
       if (
         pending?.kind === 'online_plugin_batch' &&
         pending.stage === 'completed' &&
-        pending.status === 'cancelled'
+        (pending.status === 'cancelled' ||
+          (pending.pluginBatch && (pending.status === 'ready' || pending.status === 'rolled_back')))
       ) {
-        // 上次取消已经解封，仅重试清理原批次，不能重放方案或再停旧后端。
+        // 只结清已结束的原批次，不重放方案或再停后端。
         const cleanup = new OperationHandoff(client, dataRoot, pending.operationId)
-        if (await cleanup.settle()) throw new Error('上次插件操作的候选仍被占用，请稍后重试')
+        if (await cleanup.settle()) throw new Error('上次插件操作尚未清理完，请稍后重试')
         signal.throwIfAborted()
         archive(appRoot, pending)
       }
       if (existsSync(activeManifest(appRoot))) throw new Error('已有未结案的操作，请先恢复')
       const archived = existingId ? archivedBatch(appRoot, existingId) : undefined
-      const prior = archived?.pluginBatch?.selection
-      // 原批清理归档后改选是新批次；未改选择的重试及修复重预览仍使用原号。
+      const last = this.lastPreview
+      const prior =
+        archived?.pluginBatch?.selection ??
+        (last && last.operationId === existingId ? last.selection : undefined)
+      // 改选重算是新批次；未改选择的重试仍使用原号。
       if (
         prior &&
         (!isDeepStrictEqual(new Set(prior.installs), new Set(batch.selection.installs)) ||
@@ -443,6 +448,8 @@ export class PluginBatchService {
       op.operationId = id
       ownerId = 'operation:' + id
       const handoff = new OperationHandoff(client, dataRoot, id)
+      // 等锁时展示的是新草稿，只有确定编号后才让它成为这一号的选择。
+      this.lastPreview = { operationId: id, selection: batch.selection }
       this.set({ ...this.snapshot, operationId: id })
       op.userDecisions.confirmedUninstalls = [...batch.selection.uninstalls]
       const prepare = await planCandidate(

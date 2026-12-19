@@ -115,7 +115,7 @@ export function usePluginBatch(reload: () => Promise<unknown>) {
   }
 
   function edit() {
-    // 取消预览并释放操作租约；草稿与编号在同一页面保留，下一次重新预览。
+    // 保留草稿和上一轮编号；主进程根据选择是否变化决定是否换号。
     const cancelling = state.value.phase === 'confirm' || state.value.phase === 'planning'
     open.value = false
     if (cancelling)
