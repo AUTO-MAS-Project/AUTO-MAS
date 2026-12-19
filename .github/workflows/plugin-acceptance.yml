@@ -157,6 +157,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: 检出验收工具
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.workflow_sha }}
+          path: acceptance-tool
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: 确认宿主已经合入受维护分支
         run: |
           $branches = git for-each-ref --contains HEAD --format='%(refname)' refs/remotes/origin/dev refs/remotes/origin/main refs/remotes/origin/release/
@@ -294,7 +303,7 @@ jobs:
           UPGRADE_BASELINE: ${{ inputs.upgrade_baseline }}
         run: |
           $cliArgs = @(
-            'scripts/plugin_release_acceptance.py',
+            'acceptance-tool/scripts/plugin_release_acceptance.py',
             '--host-root', '.',
             '--host-sha', $env:HOST_SHA,
             '--sdk', $env:HOST_SDK,

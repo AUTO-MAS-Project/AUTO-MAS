@@ -2467,6 +2467,30 @@ def test_workflow_maps_artifact_globs_and_keeps_default_token():
     assert "else { $env:GH_TOKEN }" not in script
 
 
+def test_workflow_checks_out_acceptance_tool_outside_host_tree():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/plugin-acceptance.yml").read_text(encoding="utf-8")
+    )
+    steps = {
+        step.get("id") or step["name"]: step
+        for step in workflow["jobs"]["accept"]["steps"]
+    }
+    host_checkout = steps["检出固定宿主"]
+    tool_checkout = steps["检出验收工具"]
+    assert "path" not in host_checkout["with"]
+    assert host_checkout["with"]["ref"] == "${{ inputs.host_sha }}"
+    assert tool_checkout["with"]["path"] == "acceptance-tool"
+    assert tool_checkout["with"]["ref"] == "${{ github.workflow_sha }}"
+    assert tool_checkout["with"]["repository"] == "${{ github.repository }}"
+    release = steps["release"]
+    # 历史宿主提交没有验收脚本；发行源验收改从独立检出的工具树运行并指向宿主目录。
+    assert "'acceptance-tool/scripts/plugin_release_acceptance.py'" in release["run"]
+    assert "'--host-root', '.'" in release["run"]
+    assert "'scripts/plugin_release_acceptance.py'" not in release["run"]
+
+
 def test_import_name_ignores_dependency_dist_infos(tmp_path):
     from plugin_acceptance.batch import _import_name
 
