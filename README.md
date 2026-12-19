@@ -79,7 +79,7 @@ To better serve you, AUTO-MAS will automatically collect the following informati
 - Software version number
 - Runtime error information
 - Performance tracing information
-- Usage statistics: run counts and results per script type, which public MaaFramework project is run (only projects listed in the MaaFramework README; any other project is reported as "other"), and one daily-active count per day (no device identifier)
+- Usage statistics include run counts and results per script type, the public MaaFramework project used (projects outside its README are grouped as "other"), and daily activity counts without device identifiers. If no event has been acknowledged that UTC day, the desktop app can report that it is still running, even while idle in the system tray.
 - Startup hardware profile, sent only as bands: CPU and GPU model classes, core and memory/GPU capacity bands, working-drive type and bus, used and free space bands, and CPU, GPU load and disk read/write latency bands. Raw readings, device identifiers and absolute paths stay on this device.
 
 AUTO-MAS respects and protects user privacy. Error and performance information is redacted on the client and sent to Sentry SaaS (US region); feature usage statistics are sent to our self-hosted telemetry.auto-mas.top service, and the backend reports run counts, daily actives and upgrade-backup outcomes as Sentry counters. User identity, cookies, request headers, request bodies, URL query parameters, local variables, and absolute local paths are not sent. Anonymous telemetry is enabled by default and can be disabled under **Settings → Function Settings**; once disabled, neither the frontend nor backend sends telemetry data.

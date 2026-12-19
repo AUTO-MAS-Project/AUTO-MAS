@@ -2303,7 +2303,7 @@
   "core.setting.func.silentTip": "Hält Skriptfenster im Hintergrund, um Unterbrechungen zu reduzieren. Schalten Sie dies aus, wenn Sie ein Problem melden oder Fehlerbehebungen durchführen, damit die Fenster überprüft werden können.",
   "core.setting.func.startupGroup": "Programmstart",
   "core.setting.func.telemetry": "Anonyme Telemetrie",
-  "core.setting.func.telemetryTip": "Wenn aktiviert, sendet redacted Fehlerberichte, Leistungsdaten und anonyme Nutzungsstatistiken, um Probleme zu beheben und die App zu verbessern, ohne Konten, Pfade, Konfigurationen oder Geräteinformationen. Stoppt das Hochladen sofort, wenn ausgeschaltet.",
+  "core.setting.func.telemetryTip": "Sendet bereinigte Fehlerberichte, Leistungsdaten und anonyme Nutzungsstatistiken. Auch im Infobereich wird täglich erfasst, ob die App läuft. Konten, Pfade, Einstellungen und Gerätekennungen sind ausgeschlossen. Beim Deaktivieren endet die Übertragung sofort.",
   "core.setting.func.voiceEnable": "Sprachaufforderung aktivieren",
   "core.setting.func.voiceSection": "Stimme",
   "core.setting.func.voiceType": "Sprachstil",

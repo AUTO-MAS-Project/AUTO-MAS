@@ -2303,7 +2303,7 @@
   "core.setting.func.silentTip": "启用后将各代理窗口置于后台运行，减少对前台的干扰。反馈问题、故障排查时，请关闭此功能以便检查相关窗口情况。",
   "core.setting.func.startupGroup": "启动",
   "core.setting.func.telemetry": "匿名遥测",
-  "core.setting.func.telemetryTip": "开启后会上报脱敏的报错、性能和匿名使用统计，帮助排查问题和改进体验，不含账号、路径、配置或设备信息；关闭后立即停止上传。",
+  "core.setting.func.telemetryTip": "开启后会发送脱敏的错误、性能和匿名使用统计，包括常驻托盘时的每日运行情况。不含账号、路径、配置或设备标识，关闭后立即停止上传。",
   "core.setting.func.voiceEnable": "启用语音提示",
   "core.setting.func.voiceSection": "语音配置",
   "core.setting.func.voiceType": "语音类型",
