@@ -1,9 +1,11 @@
 // @vitest-environment vue-client
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, ref } from 'vue'
+import { message as feedback } from 'ant-design-vue'
 import { createI18n } from 'vue-i18n'
-import { fire, testView } from '../../../../tests/vueRenderer'
+import { deferred, fire, testView } from '../../../../tests/vueRenderer'
 import zhCN from '@/i18n/bootstrap/zh-CN.json'
+import desktopSessionMessages from '../../../../electron/services/desktopSessionMessages.json'
 import type { PluginConflictReport } from '../../../../electron/services/runtime/pluginConflictReport'
 import LaunchFailure from './LaunchFailure.vue'
 
@@ -21,7 +23,7 @@ vi.mock('../useRuntimeBinaryUpdate', () => ({
 afterEach(() => vi.unstubAllGlobals())
 
 const confirm = vi.hoisted(() => vi.fn())
-vi.mock('ant-design-vue', () => ({ Modal: { confirm }, message: {} }))
+vi.mock('ant-design-vue', () => ({ Modal: { confirm }, message: { warning: vi.fn() } }))
 
 it('查询不完整时直接回到主循环，不启动独立求解', async () => {
   const { view, action } = mountRepair({
@@ -132,16 +134,12 @@ it('取消全部卸载可普通重试，选中后只向启动主流程提交一�
   }
 })
 
-it('降级等不可重试的阻断没有冲突报告也可以退出修复', async () => {
+it.each([true, false])('降级等启动阻断仍要先通过退出预检（%s）', async success => {
   const appQuit = vi.fn()
-  let finishCleanup!: () => void
-  const cancelDesktopStartup = vi.fn(
-    () =>
-      new Promise<void>(resolve => {
-        finishCleanup = resolve
-      })
-  )
-  vi.stubGlobal('window', { electronAPI: { appQuit, cancelDesktopStartup } })
+  const preflight = deferred<{ success: boolean }>()
+  const appStopBackendForQuit = vi.fn(() => preflight.promise)
+  const warning = vi.spyOn(feedback, 'warning').mockImplementation(vi.fn())
+  vi.stubGlobal('window', { electronAPI: { appQuit, appStopBackendForQuit } })
   const view = testView(
     defineComponent(
       () => () => h(LaunchFailure, { title: '启动', message: '当前版本过低', startupBlocked: true })
@@ -149,17 +147,26 @@ it('降级等不可重试的阻断没有冲突报告也可以退出修复', asyn
   )
   view.stub({ AAlert: 'div', AButton: 'button', AProgress: 'progress', ASpace: 'aside' })
   view.app.use(
-    createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
+    createI18n({
+      legacy: false,
+      locale: 'zh-CN',
+      messages: {
+        'zh-CN': { bootstrap: { ...zhCN, desktopSession: desktopSessionMessages['zh-CN'] } },
+      },
+    })
   )
   view.mount()
   try {
     expect(view.find('button', '重试')).toBeUndefined()
     await fire(view.find('button', '退出修复')!, 'onClick')
-    expect(cancelDesktopStartup).toHaveBeenCalledOnce()
+    expect(appStopBackendForQuit).toHaveBeenCalledOnce()
     expect(appQuit).not.toHaveBeenCalled()
-    finishCleanup()
-    await vi.waitFor(() => expect(appQuit).toHaveBeenCalledOnce())
+    preflight.resolve({ success })
+    await vi.waitFor(() => expect(success ? appQuit : warning).toHaveBeenCalledOnce())
+    expect(appQuit).toHaveBeenCalledTimes(success ? 1 : 0)
+    if (!success) expect(warning).toHaveBeenCalledWith(desktopSessionMessages['zh-CN'].closeFailed)
   } finally {
+    warning.mockRestore()
     view.app.unmount()
   }
 })

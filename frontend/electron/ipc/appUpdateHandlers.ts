@@ -12,6 +12,16 @@ import type { PluginPreviewTarget } from '../services/runtime/pluginConflictRepo
 
 let updateService: AppUpdateService | null = null
 let pluginPreview: PluginPreviewService | null = null
+let runningUpdateRequests = 0
+let localWindowExitReserved = false
+
+export function canReserveLocalWindowExit(): boolean {
+  return !localWindowExitReserved && runningUpdateRequests === 0
+}
+
+export function reserveLocalWindowUpdateAdmission(): void {
+  localWindowExitReserved = true
+}
 const DEVELOPER_BACKEND_UPDATE_MESSAGE = '请退出开发后端模式，再正常启动 AUTO-MAS 更新'
 const SOURCE_LAUNCH_UPDATE_MESSAGE = '源码启动时不支持安装应用更新，请在安装版中更新'
 const UNSUPPORTED_PLATFORM_UPDATE_MESSAGE = '当前系统不支持应用内更新，请下载安装包手动更新'
@@ -69,11 +79,17 @@ export function registerAppUpdateHandlers(options: {
   const register = <T extends unknown[]>(name: string, action: (...args: T) => unknown) =>
     /* 为更新操作创建统一的 IPC 注册入口，在调用业务前校验消息发送方。 */ ipcMain.handle(
       name,
-      (event, ...args: unknown[]) => {
+      async (event, ...args: unknown[]) => {
         // 确认请求来自允许的应用窗口，再把原始参数交给对应更新动作。
         if (!isApplicationWindowSender(event, options.window(), { allowDevelopment: true }))
           throw new Error('不允许此页面执行更新操作')
-        return action(...(args as T))
+        if (localWindowExitReserved) throw new Error('应用正在退出')
+        runningUpdateRequests++
+        try {
+          return await action(...(args as T))
+        } finally {
+          runningUpdateRequests--
+        }
       }
     )
   const requireOwnedUpdate = () => {

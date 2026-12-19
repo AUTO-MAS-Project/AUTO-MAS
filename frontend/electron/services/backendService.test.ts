@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { BackendService } from './backendService'
+import type { OwnedAutomaticApplicationExit } from './applicationExit'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { InitializationService } from './initializationService'
 import { activeManifest } from './operationHandoffService'
@@ -46,6 +47,32 @@ const appState = vi.hoisted(() => ({ isPackaged: false, appPath: '', userData: '
 const metadataNetwork = vi.hoisted(() => ({ fetch: vi.fn(), setProxy: vi.fn() }))
 const ipcHandlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>())
 const logWarning = vi.hoisted(() => vi.fn())
+const lifecycleAppend = vi.hoisted(() => vi.fn<(path: string, rows: string) => Promise<void>>())
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    mkdir: (...args: Parameters<typeof fs.mkdir>) => {
+      const [path] = args
+      // Keep the diagnostic-only fixture virtual: a queued mkdir must not race rmSync below.
+      return typeof path === 'string' && /[/\\]auto-mas-backend-[^/\\]+[/\\]debug$/.test(path)
+        ? Promise.resolve(undefined)
+        : fs.mkdir(...args)
+    },
+    lstat: (...args: Parameters<typeof fs.lstat>) => {
+      const [path] = args
+      return typeof path === 'string' && path.endsWith('frontend-lifecycle.log')
+        ? Promise.reject(Object.assign(new Error('virtual lifecycle log'), { code: 'ENOENT' }))
+        : fs.lstat(...args)
+    },
+    appendFile: (...args: Parameters<typeof fs.appendFile>) => {
+      const [path, rows] = args
+      return typeof path === 'string' && path.endsWith('frontend-lifecycle.log')
+        ? lifecycleAppend(path, String(rows))
+        : fs.appendFile(...args)
+    },
+  }
+})
 vi.mock('electron', () => ({
   session: { fromPartition: () => metadataNetwork },
   ipcMain: {
@@ -278,6 +305,13 @@ async function passManagedPreparation(offset = 0, installedVersion?: string): Pr
 
 const fetchMock = vi.fn()
 
+function lifecycleRows() {
+  const filename = join(appRoot, 'debug', 'frontend-lifecycle.log')
+  return lifecycleAppend.mock.calls
+    .filter(([path]) => path === filename)
+    .flatMap(([, rows]) => rows.trimEnd().split('\n'))
+}
+
 beforeEach(() => {
   appState.isPackaged = false
   appRoot = mkdtempSync(join(tmpdir(), 'auto-mas-backend-'))
@@ -291,11 +325,15 @@ beforeEach(() => {
   vi.stubEnv('AUTO_MAS_HTTP_PORT', undefined)
   fetchMock.mockReset()
   logWarning.mockClear()
+  lifecycleAppend.mockReset().mockResolvedValue(undefined)
   // 各用例显式构造宿主环境，验证应用环境不会被继承值覆盖。
   delete process.env.AUTO_MAS_ENV
   // 就绪时的后端版本由健康接口给出。
   // health 默认带 version 且与前端 mock 版本（5.5.0-beta.3 归一化后）一致。
   fetchMock.mockImplementation(async (url: unknown) => {
+    if (String(url).endsWith('/quit/prepare')) {
+      return Response.json({ prepared: true, instanceId: 'instance', preparationId: 'prepare' })
+    }
     if (String(url).includes('/api/core/health')) {
       return {
         ok: true,
@@ -325,6 +363,631 @@ describe('Runtime 启动与退出', () => {
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
   })
 
+  it.each([
+    ['normal', true],
+    ['restart', true],
+    ['normal', false],
+  ] as const)('没有 renderer 时主进程接手本代自动退出 %s（认领=%s）', async (reason, claimed) => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine + runningStateLine.replace(':36163', ':49821'))
+    expect(await startup).toEqual({ success: true })
+    const receipt = { reason, instanceId: 'current', preparationId: 'automatic' }
+    const done = Promise.withResolvers<{ success: boolean }>()
+    const requestClaim = Promise.withResolvers<Response>()
+    fetchMock.mockClear()
+    fetchMock.mockImplementation(async (url: URL, options: RequestInit) => {
+      expect(url.port).toBe('49821')
+      const route = url.pathname.split('/').at(-1)
+      expect(options.method).toBe('POST')
+      expect(options.redirect).toBe('error')
+      expect(options.headers).toMatchObject({ 'x-mas-desktop-session': expect.any(String) })
+      if (route === 'pending') {
+        expect(JSON.parse(String(options.body))).toEqual({})
+        return Response.json({ pending: true, ...receipt })
+      }
+      if (route === 'claim') {
+        expect(JSON.parse(String(options.body))).toEqual(receipt)
+        return requestClaim.promise
+      }
+      throw new Error(`Unexpected route ${route}`)
+    })
+    vi.useFakeTimers()
+    try {
+      const observed = vi.fn(async (request: OwnedAutomaticApplicationExit) => {
+        expect(request.receipt).toEqual(receipt)
+        done.resolve(await service.stopBackendForApplicationExit(request.receipt.reason, request))
+        return true
+      })
+      service.setAutomaticExitObserver(observed)
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(observed).toHaveBeenCalledOnce()
+      expect(child.stdin.chunks).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(7000)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      requestClaim.resolve(Response.json({ claimed }))
+      if (claimed) {
+        await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+        expect(JSON.parse(child.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+        child.stdout.feed(stoppedResultLine)
+        child.close(0)
+      }
+      await expect(done.promise).resolves.toMatchObject({ success: claimed })
+      expect(child.stdin.chunks).toHaveLength(claimed ? 1 : 0)
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(observed).toHaveBeenCalledOnce()
+      expect(fetchMock).toHaveBeenCalledTimes(claimed ? 2 : 3)
+    } finally {
+      requestClaim.resolve(Response.json({ claimed: false }))
+      if (child.exitCode === null) child.close(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it('认领响应一时丢失时重试同一凭证，只提交一次 Runtime 退出', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    const receipt = { reason: 'restart', instanceId: 'current', preparationId: 'same' }
+    let claims = 0
+    fetchMock.mockImplementation(async (url: URL, options: RequestInit) => {
+      if (url.pathname.endsWith('/pending')) return Response.json({ pending: true, ...receipt })
+      expect(url.pathname.endsWith('/claim')).toBe(true)
+      expect(JSON.parse(String(options.body))).toEqual(receipt)
+      claims++
+      if (claims === 1) throw new Error('claim reply lost')
+      return Response.json({ claimed: true })
+    })
+    vi.useFakeTimers()
+    try {
+      const results: boolean[] = []
+      const observed = vi.fn(async (request: OwnedAutomaticApplicationExit) => {
+        const result = await service.stopBackendForApplicationExit(request.receipt.reason, request)
+        results.push(result.success)
+        return result.success
+      })
+      service.setAutomaticExitObserver(observed)
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(results).toEqual([false])
+      expect(child.stdin.chunks).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(claims).toBe(2)
+      expect(child.stdin.chunks).toHaveLength(1)
+      expect(JSON.parse(child.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+      child.stdout.feed(stoppedResultLine)
+      child.close(0)
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(results).toEqual([false, true])
+      expect(observed).toHaveBeenCalledTimes(2)
+      expect(child.stdin.chunks).toHaveLength(1)
+    } finally {
+      if (child.exitCode === null) child.close(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    'proof',
+    'unknown',
+    'wrong-pid',
+    'wrong-version',
+    'replacement',
+    'developer-managed',
+    'same-handle-B',
+    'stale-A-terminal',
+    'replacement-PID-missing',
+  ] as const)('仅安装版且有本代后端退出凭证才允许只关本地窗口（%s）', async scenario => {
+    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
+    appState.isPackaged = scenario !== 'developer-managed'
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    mockSpawn()
+    const service = createService()
+    const startup = service.startBackend()
+    const child = await passManagedPreparation()
+    const version = scenario === 'wrong-version' ? 'v0.1.30' : 'v0.1.31'
+    child.stdout.feed(helloLine.replace('"dev"', JSON.stringify(version)) + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    expect(spawnedArgs(2)).toEqual(expect.arrayContaining(['--mode', 'managed']))
+
+    if (
+      scenario === 'same-handle-B' ||
+      scenario === 'stale-A-terminal' ||
+      scenario === 'replacement-PID-missing'
+    ) {
+      child.stdout.feed(
+        line({
+          ...base,
+          type: 'state',
+          sequence: 6,
+          stage: 'backend.restart',
+          status: 'restarting',
+          message: 'Fixture: relaunch inside this Runtime',
+          details: {},
+        }) +
+          line({
+            ...base,
+            type: 'state',
+            sequence: 7,
+            stage: 'backend.run',
+            status: 'running',
+            message: 'Fixture: replacement ready',
+            details: {
+              baseUrl: 'http://127.0.0.1:36163',
+              ...(scenario === 'replacement-PID-missing' ? {} : { pid: 9002 }),
+            },
+          }) +
+          line({
+            ...base,
+            type: 'state',
+            sequence: 8,
+            stage: 'backend.run',
+            status: 'running',
+            message: 'Fixture: old status snapshot',
+            details: { baseUrl: 'http://127.0.0.1:36163', pid: 9001, commandId: operationId },
+          })
+      )
+    }
+
+    if (scenario !== 'unknown') {
+      child.stdout.feed(
+        line({
+          ...base,
+          type: 'result',
+          sequence: 9,
+          success: false,
+          code: 'BACKEND_EXITED_UNEXPECTEDLY',
+          stage: 'backend.run',
+          status: 'failed',
+          message: 'Fixture: exact backend exited',
+          retryable: false,
+          remediation: [],
+          details: {
+            pid: scenario === 'wrong-pid' ? 7777 : scenario === 'same-handle-B' ? 9002 : 9001,
+            exitCode: 1,
+          },
+        })
+      )
+      expect(service.localWindowExitProof()).toBeUndefined()
+    }
+    child.close(50)
+    if (scenario === 'proof' || scenario === 'replacement' || scenario === 'same-handle-B') {
+      await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
+    } else {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(service.localWindowExitProof()).toBeUndefined()
+      return
+    }
+    const proof = service.localWindowExitProof()!
+    if (scenario === 'replacement') {
+      const next = service.startBackend()
+      expect(service.reserveLocalWindowExit(proof)).toBe(false)
+      const newer = await passManagedPreparation(3)
+      newer.stdout.feed(helloLine + runningStateLine.replace(':36163', ':49821'))
+      expect(await next).toEqual({ success: true })
+      expect(service.reserveLocalWindowExit(proof)).toBe(false)
+      expect(newer.stdin.chunks).toHaveLength(0)
+      newer.close(0)
+    } else {
+      fetchMock.mockClear()
+      expect(service.reserveLocalWindowExit(proof)).toBe(true)
+      expect(service.reserveLocalWindowExit(proof)).toBe(false)
+      await expect(service.startBackend()).resolves.toMatchObject({ success: false })
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(child.stdin.chunks).toHaveLength(0)
+      expect(spawnMock).toHaveBeenCalledTimes(3)
+    }
+  })
+
+  it.each([
+    'verified-preflight',
+    'generic-failure',
+    'other-pid',
+    'missing-exit-code',
+    'status-snapshot',
+    'unexpected-restart-pid',
+    'replacement-running',
+    'replacement-spawn-status',
+    'mixed-child-diagnostics',
+    'wrong-supervisor-exit-code',
+    'interrupted-supervisor',
+    'wrong-running-operation',
+    'wrong-restart-operation',
+    'wrong-result-operation',
+    'missing-result-operation',
+    'correlated-result',
+    'wrong-terminal-status',
+  ] as const)('同一 Runtime 重启前检失败只接受可验证的旧进程退出事实（%s）', async scenario => {
+    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
+    appState.isPackaged = true
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    mockSpawn()
+    const service = createService()
+    const startup = service.startBackend()
+    const runtime = await passManagedPreparation()
+    const foreignOperation = operationId.replace(/N$/, 'P')
+    const firstRunning =
+      scenario === 'wrong-running-operation'
+        ? runningStateLine.replace(operationId, foreignOperation)
+        : runningStateLine
+    runtime.stdout.feed(helloLine.replace('"dev"', '"v0.1.31"') + firstRunning)
+    expect(await startup).toEqual({ success: true })
+
+    runtime.stdout.feed(
+      line({
+        ...base,
+        type: 'state',
+        sequence: 5,
+        operationId: scenario === 'wrong-restart-operation' ? foreignOperation : operationId,
+        stage: 'backend.restart',
+        status: 'restarting',
+        message: 'Fixture: backing process reaped before restart',
+        details:
+          scenario === 'status-snapshot'
+            ? { controlCommandId: operationId, pid: 9001 }
+            : scenario === 'unexpected-restart-pid'
+              ? { pid: 9001 }
+              : {},
+      })
+    )
+    if (scenario === 'replacement-running') {
+      runtime.stdout.feed(
+        line({
+          ...base,
+          type: 'state',
+          sequence: 6,
+          stage: 'backend.run',
+          status: 'running',
+          message: 'Fixture: replacement already running',
+          details: { pid: 9002, baseUrl: 'http://127.0.0.1:36163' },
+        })
+      )
+    }
+    if (scenario === 'verified-preflight' || scenario === 'replacement-spawn-status') {
+      runtime.stdout.feed(
+        line({
+          ...base,
+          type: 'state',
+          sequence: 7,
+          stage: 'backend.restart',
+          status: 'restarting',
+          message: 'Fixture: correlated status while restarting',
+          details: {
+            controlCommandId: operationId,
+            ...(scenario === 'replacement-spawn-status' ? { pid: 9002 } : {}),
+          },
+        })
+      )
+    }
+    runtime.stdout.feed(
+      line({
+        ...base,
+        type: 'result',
+        sequence: 9,
+        operationId:
+          scenario === 'missing-result-operation'
+            ? undefined
+            : scenario === 'wrong-result-operation'
+              ? foreignOperation
+              : operationId,
+        success: false,
+        code: 'BACKEND_RESTART_FAILED',
+        stage: 'backend.restart',
+        status: scenario === 'wrong-terminal-status' ? 'failed' : 'backend_failed',
+        message: 'Fixture: restart aborted',
+        retryable: true,
+        remediation: [],
+        details: {
+          pid: scenario === 'other-pid' ? 7777 : 9001,
+          ...(scenario === 'missing-exit-code' ? {} : { exitCode: 1 }),
+          ...(scenario === 'generic-failure'
+            ? {}
+            : { field: 'environment', reason: 'read_failed' }),
+          ...(scenario === 'mixed-child-diagnostics' ? { previousPid: 9001 } : {}),
+          ...(scenario === 'correlated-result' ? { controlCommandId: '' } : {}),
+        },
+      })
+    )
+    expect(service.localWindowExitProof()).toBeUndefined()
+    if (scenario === 'interrupted-supervisor') runtime.close(null, 'SIGTERM')
+    else runtime.close(scenario === 'wrong-supervisor-exit-code' ? 50 : 60)
+    if (scenario === 'verified-preflight') {
+      await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
+      await vi.waitFor(() => expect(lifecycleRows().join('\n')).toContain('backend_exit_verified'))
+      const line = lifecycleRows().find(message => message.includes('backend_exit_verified'))
+      expect(line).toContain('"outcome":"restart_failed_before_spawn"')
+      expect(line).toContain('"managedRootPid":9001')
+      expect(line).toContain('"managedRootExitCode":1')
+      expect(line).not.toContain(operationId)
+      fetchMock.mockClear()
+      expect(service.reserveLocalWindowExit(service.localWindowExitProof()!)).toBe(true)
+      expect(fetchMock).not.toHaveBeenCalled()
+    } else {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(service.localWindowExitProof()).toBeUndefined()
+      expect(lifecycleRows().join('\n')).not.toContain('backend_exit_verified')
+    }
+    expect(runtime.stdin.chunks).toHaveLength(0)
+    expect(spawnMock).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([
+    'before-spawn',
+    'runtime-not-found',
+    'ambiguous-spawn',
+    'contradictory-preflight',
+    'unknown-supervisor',
+  ] as const)('仅有可核实的未启动事实才保留前次退出凭证（%s）', async scenario => {
+    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
+    appState.isPackaged = true
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    const pinnedHello = helloLine.replace('"dev"', '"v0.1.31"')
+    mockSpawn()
+    const service = createService()
+    const startup = service.startBackend()
+    const old = await passManagedPreparation()
+    old.stdout.feed(pinnedHello + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    old.stdout.feed(
+      line({
+        ...base,
+        type: 'result',
+        sequence: 9,
+        success: false,
+        code: 'BACKEND_EXITED_UNEXPECTEDLY',
+        stage: 'backend.run',
+        status: 'failed',
+        message: 'Fixture: original backend exited',
+        retryable: false,
+        remediation: [],
+        details: { pid: 9001, exitCode: 1 },
+      })
+    )
+    old.close(50)
+    await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
+    const previous = service.localWindowExitProof()!
+
+    const recovery = service.startBackend()
+    expect(service.reserveLocalWindowExit(previous)).toBe(false)
+    const newer = await passManagedPreparation(3)
+    expect(service.localWindowExitProof()).toBeUndefined()
+    if (scenario === 'runtime-not-found') {
+      newer.emit(
+        'error',
+        Object.assign(new Error('fixture: supervisor executable missing'), { code: 'ENOENT' })
+      )
+    } else {
+      newer.stdout.feed(pinnedHello)
+    }
+    if (scenario === 'contradictory-preflight') {
+      newer.stdout.feed(
+        line({
+          ...base,
+          type: 'state',
+          sequence: 3,
+          stage: 'backend.spawn',
+          status: 'starting_backend',
+          message: 'Fixture: a child has already been started',
+          details: {},
+        })
+      )
+    }
+    if (scenario !== 'unknown-supervisor' && scenario !== 'runtime-not-found') {
+      const ambiguous = scenario === 'ambiguous-spawn'
+      newer.stdout.feed(
+        line({
+          ...base,
+          type: 'result',
+          sequence: 9,
+          success: false,
+          code: ambiguous ? 'BACKEND_SPAWN_FAILED' : 'UNSUPPORTED_MODE',
+          stage: 'backend.spawn',
+          status: 'failed',
+          message: 'Fixture: failed Runtime launch',
+          retryable: false,
+          remediation: [],
+          details: ambiguous ? {} : { reason: 'deferred_start_unsupported' },
+        })
+      )
+    }
+    newer.close(50)
+    await expect(recovery).resolves.toMatchObject({ success: false })
+
+    if (scenario === 'before-spawn' || scenario === 'runtime-not-found') {
+      expect(service.localWindowExitProof()).toBe(previous)
+      expect(service.reserveLocalWindowExit(previous)).toBe(true)
+    } else {
+      expect(service.localWindowExitProof()).toBeUndefined()
+      expect(service.reserveLocalWindowExit(previous)).toBe(false)
+    }
+    expect(newer.stdin.chunks).toHaveLength(0)
+  })
+
+  it('旧前端轮询凭证不能关掉替换后的 Runtime', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const old = await passEnvironmentEnsure()
+    old.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    const first = Promise.withResolvers<OwnedAutomaticApplicationExit>()
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ pending: true, reason: 'restart', instanceId: 'old', preparationId: 'stale' })
+    )
+    vi.useFakeTimers()
+    try {
+      service.setAutomaticExitObserver(async request => {
+        first.resolve(request)
+        return true
+      })
+      await vi.advanceTimersByTimeAsync(3500)
+      const oldRequest = await first.promise
+      old.stdout.feed(stoppedResultLine)
+      old.close(0)
+      await vi.advanceTimersByTimeAsync(0)
+      const next = service.startBackend()
+      const current = await passEnvironmentEnsure(2)
+      try {
+        current.stdout.feed(helloLine + runningStateLine.replace(':36163', ':49821'))
+        expect(await next).toEqual({ success: true })
+        fetchMock.mockClear()
+        await expect(
+          service.stopBackendForApplicationExit('restart', oldRequest)
+        ).resolves.toMatchObject({
+          success: false,
+        })
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(current.stdin.chunks).toHaveLength(0)
+        expect(service.getRuntimeApiEndpoints()?.local).toBe('http://127.0.0.1:49821')
+      } finally {
+        current.close(0)
+      }
+    } finally {
+      if (old.exitCode === null) old.close(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it('验证退出凭证后才发 Runtime shutdown；预检失败可重试，同原因只预检一次', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine + runningStateLine.replace(':36163', ':49821'))
+    expect(await startup).toEqual({ success: true })
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ prepared: false, code: 'session_close_unverified' })
+    )
+
+    await expect(service.stopBackendForApplicationExit('normal')).resolves.toMatchObject({
+      success: false,
+    })
+    expect(child.stdin.chunks).toHaveLength(0)
+    expect(child.killed).toBe(false)
+    expect(service.getRuntimeApiEndpoints()?.local).toBe('http://127.0.0.1:49821')
+
+    const prepared = Promise.withResolvers<Response>()
+    fetchMock.mockReturnValueOnce(prepared.promise)
+    const closing = service.stopBackendForApplicationExit('restart')
+    expect(service.stopBackendForApplicationExit('restart')).toBe(closing)
+    await expect(service.stopBackendForApplicationExit('normal')).resolves.toMatchObject({
+      success: false,
+    })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(String(fetchMock.mock.calls[1][0])).toBe(
+      'http://127.0.0.1:49821/internal/execution-session/quit/prepare'
+    )
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'x-mas-desktop-session': expect.any(String) },
+      body: JSON.stringify({ reason: 'restart' }),
+    })
+    expect(child.stdin.chunks).toHaveLength(0)
+    prepared.resolve(Response.json({ prepared: true, instanceId: 'i', preparationId: 'p' }))
+    await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(child.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    child.stdout.feed(stoppedResultLine)
+    child.close(0)
+    await expect(closing).resolves.toEqual({ success: true })
+    // 安装器交接一次仍在进行时，不允许迟到的 WebSocket 恢复重新拉起后端。
+    await expect(service.restartBackend()).resolves.toMatchObject({ success: false })
+    await expect(service.startBackend()).resolves.toMatchObject({ success: false })
+    expect(spawnMock).toHaveBeenCalledTimes(2)
+    expect(killAllMock).not.toHaveBeenCalled()
+  })
+
+  it('退出预检已确认时日志写入挂起也不耽误 Runtime shutdown', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    const file = Promise.withResolvers<void>()
+    lifecycleAppend.mockImplementation(async (_, rows) => {
+      if (rows.includes('"event":"exit_preflight_requested"')) await file.promise
+    })
+    const receipt = Promise.withResolvers<Response>()
+    fetchMock.mockReturnValueOnce(receipt.promise)
+    try {
+      const quitting = service.stopBackendForApplicationExit('normal')
+      await vi.waitFor(() =>
+        expect(lifecycleRows().join('\n')).toContain('exit_preflight_requested')
+      )
+      expect(child.stdin.chunks).toHaveLength(0)
+      receipt.resolve(
+        Response.json({
+          prepared: true,
+          instanceId: 'private-instance',
+          preparationId: 'private-receipt',
+        })
+      )
+      await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+      expect(JSON.parse(child.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+      child.stdout.feed(stoppedResultLine)
+      child.close(0)
+      await expect(quitting).resolves.toEqual({ success: true })
+      expect(lifecycleRows().join('\n')).not.toContain('prepared_exit_stopped')
+    } finally {
+      file.resolve()
+      receipt.resolve(Response.json({ prepared: false }))
+      if (child.exitCode === null) child.close(0)
+    }
+    await vi.waitFor(() => expect(lifecycleRows().join('\n')).toContain('prepared_exit_stopped'))
+    expect(lifecycleRows().join('\n')).not.toMatch(/private-(instance|receipt)/)
+  })
+
+  it.each([true, false])(
+    '上一代已预检停止不能掩盖新 Runtime 未结束（可验证=%s）',
+    async newerStops => {
+      const service = createService()
+      mockSpawn()
+      const initial = service.startBackend()
+      const old = await passEnvironmentEnsure()
+      old.stdout.feed(helloLine + runningStateLine)
+      expect(await initial).toEqual({ success: true })
+      const first = service.stopBackend()
+      await vi.waitFor(() => expect(old.stdin.chunks).toHaveLength(1))
+      old.stdout.feed(stoppedResultLine)
+      old.close(0)
+      expect(await first).toEqual({ success: true })
+
+      const starting = service.startBackend()
+      const newer = await passEnvironmentEnsure(2)
+      newer.stdout.feed(helloLine)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      vi.useFakeTimers()
+      try {
+        if (!newerStops) vi.spyOn(newer, 'kill').mockReturnValue(false)
+        const second = service.stopBackendForApplicationExit('normal')
+        let finished = false
+        void second.then(() => {
+          finished = true
+        })
+        await vi.waitFor(() => expect(newer.stdin.chunks).toHaveLength(1))
+        expect(finished).toBe(false)
+        if (newerStops) {
+          newer.stdout.feed(stoppedResultLine)
+          newer.close(0)
+        } else {
+          await vi.advanceTimersByTimeAsync(60000)
+        }
+        await expect(second).resolves.toMatchObject({ success: newerStops })
+      } finally {
+        if (newer.exitCode === null) newer.close(0)
+        vi.useRealTimers()
+        await starting
+      }
+    }
+  )
+
   it('leaves active operation records for the caller that owns startup handoff', async () => {
     const active = join(runtimeRoot, 'runtime-state', 'operations', 'active.json')
     mkdirSync(dirname(active), { recursive: true })
@@ -338,6 +1001,80 @@ describe('Runtime 启动与退出', () => {
     expect(readFileSync(active, 'utf8')).toBe('pending handoff')
     backend.stdout.feed(stoppedResultLine)
     backend.close(0)
+  })
+
+  it('停下待结算的候选需先预检，预检失败不发送 shutdown，确认后仍可同一操作重启', async () => {
+    const service = createService()
+    mockSpawn()
+    fetchMock.mockImplementation(async () =>
+      Response.json({
+        version: 'v5.5.0-beta.3',
+        backgroundStatus: 'ready',
+        businessStatus: 'ready',
+      })
+    )
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, true)
+    const child = await waitForSpawn()
+    const deferredState =
+      helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+      line({
+        ...base,
+        type: 'state',
+        sequence: 3,
+        stage: 'backend.run',
+        status: 'running',
+        message: 'core ready',
+        details: { baseUrl: 'http://127.0.0.1:49821', startupActivation: 'pending' },
+      })
+    child.stdout.feed(deferredState)
+    expect(await startup).toEqual({ success: true })
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce(Response.json({ prepared: false }))
+    const blocked = service.stopForHandoff().catch((error: unknown) => error)
+    const confirmed = Promise.withResolvers<Response>()
+    const receipt = Response.json({
+      prepared: true,
+      instanceId: 'instance',
+      preparationId: 'prepare',
+    })
+    let stopped: Promise<unknown> | undefined
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          href: 'http://127.0.0.1:49821/internal/execution-session/quit/prepare',
+        }),
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'normal' }) })
+      )
+      await expect(blocked).resolves.toMatchObject({ message: '无法确认桌面分身已安全收尾' })
+      expect(child.stdin.chunks).toHaveLength(0)
+      expect(service.getStatus().isRunning).toBe(true)
+
+      fetchMock.mockReturnValueOnce(confirmed.promise)
+      const quit = service.stopForHandoff()
+      stopped = quit.catch((error: unknown) => error)
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+      expect(child.stdin.chunks).toHaveLength(0)
+      confirmed.resolve(receipt)
+      await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+      expect(JSON.parse(child.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+      child.stdout.feed(stoppedResultLine)
+      child.close(0)
+      await expect(quit).resolves.toEqual({ success: true })
+
+      const retry = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, true)
+      const next = await waitForSpawn(1)
+      next.stdout.feed(deferredState)
+      expect(await retry).toEqual({ success: true })
+      expect(next.stdin.chunks).toHaveLength(0)
+      next.stdout.feed(stoppedResultLine)
+      next.close(0)
+    } finally {
+      confirmed.resolve(receipt)
+      if (child.exitCode === null) child.close(0)
+      await blocked
+      await stopped
+    }
   })
 
   it('整包升级绑定同一监督句柄最后一次 running 的 Python PID，先锁存更新原因再请求正常退出', async () => {
@@ -1049,6 +1786,9 @@ describe('Runtime 启动与退出', () => {
       expect(killAllMock).not.toHaveBeenCalled()
       const fetchedUrls = fetchMock.mock.calls.map(([url]) => String(url))
       expect(fetchedUrls.some(url => url.includes('/api/core/close'))).toBe(false)
+      expect(fetchedUrls.some(url => url.endsWith('/quit/prepare'))).toBe(
+        phase === 'shutdown-timeout'
+      )
       expect(child.killed).toBe(phase === 'shutdown-timeout')
       expect(service.getRuntimeApiEndpoints()).toBeNull()
       expect(service.getStatus().isRunning).toBe(false)
@@ -1298,6 +2038,11 @@ describe('关闭时收口仍在运行的 Runtime 命令', () => {
           )
           await vi.advanceTimersByTimeAsync(10_000)
           expect(await work).toMatchObject({ success: false, code: 'BACKEND_ACTIVATION_UNKNOWN' })
+          await vi.waitFor(() => expect(lifecycleRows().join('\n')).toContain('activation_result'))
+          const entry = lifecycleRows().find(message => message.includes('activation_result'))
+          expect(entry).toContain('"command":"activate","outcome":"timeout"')
+          expect(entry).not.toContain('127.0.0.1')
+          expect(entry).not.toContain(operationId)
           const retry = service.getBackendService().startBackend()
           await vi.advanceTimersByTimeAsync(5_000)
           expect(await retry).toMatchObject({ success: false, code: 'BACKEND_ACTIVATION_UNKNOWN' })
@@ -1637,7 +2382,7 @@ it.each(['ready', 'failed'] as const)('插件与业务初始化 %s 后才决定�
   backend.close(0)
 })
 
-it.each(['compatible', 'conflict', 'network'] as const)(
+it.each(['compatible', 'conflict', 'network', 'quit-stage', 'quit-precheck'] as const)(
   '%s：只有依赖预检通过才暂存，失败保留正在运行的后端',
   async outcome => {
     process.env[RUNTIME_MODE_ENV] = 'managed'
@@ -1650,6 +2395,8 @@ it.each(['compatible', 'conflict', 'network'] as const)(
     expect(await startup).toEqual({ success: true })
     const commit = 'b'.repeat(40)
     let checked = false
+    let preparations = 0
+    const latePrecheck = Promise.withResolvers<Response>()
     metadataNetwork.fetch.mockImplementation(async (url: string) => {
       // 使用候选提交的真实依赖输入，执行实际前端解析与后端预检请求。
       expect(url).toContain(`/${commit}/`)
@@ -1658,14 +2405,19 @@ it.each(['compatible', 'conflict', 'network'] as const)(
       return new Response('[project]\nversion="5.5.0b3"\ndependencies=["pydantic>=2"]\n')
     })
     fetchMock.mockImplementation(async (url: URL) => {
+      if (url.pathname.endsWith('/quit/prepare')) {
+        preparations += 1
+        return Response.json({ prepared: false, code: 'session_close_unverified' })
+      }
       if (url.pathname === '/api/setting/get')
         return Response.json({ code: 200, data: { Update: {} } })
       if (url.pathname === '/api/update/precheck') {
         checked = true
         if (outcome === 'network') throw new Error('precheck connection failed')
+        if (outcome === 'quit-precheck') return latePrecheck.promise
         return Response.json({
           code: 200,
-          compatible: outcome === 'compatible',
+          compatible: outcome === 'compatible' || outcome === 'quit-stage',
           conflicts: outcome === 'conflict' ? [{ message: 'adapter requires dependency<2' }] : [],
         })
       }
@@ -1709,7 +2461,61 @@ it.each(['compatible', 'conflict', 'network'] as const)(
       )
     )
     check.close(0)
-    if (outcome === 'compatible') {
+    if (outcome === 'quit-stage' || outcome === 'quit-precheck') {
+      await vi.waitFor(() => expect(checked).toBe(true))
+      const stage = outcome === 'quit-stage' ? await waitForSpawn(4) : null
+      if (stage) {
+        stage.stdout.feed(
+          line({
+            ...base,
+            type: 'hello',
+            sequence: 1,
+            runtimeVersion: 'dev',
+            command: 'workspace stage',
+            capabilities: ['stdin.cancel'],
+          })
+        )
+      }
+      const exiting = service.stopBackendForApplicationExit('normal')
+      if (stage) {
+        await vi.waitFor(() => expect(stage.stdin.chunks).toHaveLength(1))
+        expect(JSON.parse(stage.stdin.chunks[0])).toMatchObject({ command: 'cancel' })
+        expect(preparations).toBe(0)
+        expect(backend.stdin.chunks).toHaveLength(0)
+        stage.stdout.feed(
+          line({
+            ...base,
+            type: 'result',
+            sequence: 2,
+            success: false,
+            code: 'OPERATION_CANCELLED',
+            stage: 'workspace.verify',
+            status: 'cancelled',
+            message: '已取消',
+            retryable: true,
+            remediation: ['retry'],
+            details: {},
+          })
+        )
+        stage.close(10)
+      }
+      try {
+        await expect(exiting).resolves.toMatchObject({ success: false })
+        expect(preparations).toBe(1)
+        expect(backend.stdin.chunks).toHaveLength(0)
+      } finally {
+        latePrecheck.resolve(Response.json({ code: 200, compatible: true }))
+      }
+      expect(await pending).toEqual({ updateAvailable: false })
+      const next = stage ? 5 : 4
+      expect(spawnMock).toHaveBeenCalledTimes(next)
+      // 预检失败后可重新检查，但旧网络结果不得再开启 workspace stage。
+      const retry = service.checkRuntimeBackendUpdate()
+      const fresh = await waitForSpawn(next)
+      fresh.stdout.feed(reply('workspace check', { updateAvailable: false }, 'workspace.check'))
+      fresh.close(0)
+      expect(await retry).toMatchObject({ updateAvailable: false })
+    } else if (outcome === 'compatible') {
       const stage = await waitForSpawn(4)
       expect(checked).toBe(true)
       stage.stdout.feed(reply('workspace stage', { staged: true, commit }, 'workspace.verify'))
@@ -1744,9 +2550,11 @@ it('只有明确强退且进程已退出才允许放弃等待正常停机', asyn
       error: '未正常退出',
     })
     await expect(init.stopDesktopStartup()).rejects.toThrow('未正常退出')
-    await expect(init.stopDesktopStartup(true, true)).resolves.toBeUndefined()
+    await expect(init.stopDesktopStartup(true, undefined, undefined, true)).resolves.toBeUndefined()
     stop.mockResolvedValue({ success: false, termination: 'unknown', error: '进程状态未知' })
-    await expect(init.stopDesktopStartup(true, true)).rejects.toThrow('进程状态未知')
+    await expect(init.stopDesktopStartup(true, undefined, undefined, true)).rejects.toThrow(
+      '进程状态未知'
+    )
   } finally {
     stop.mockRestore()
   }

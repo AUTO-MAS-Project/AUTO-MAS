@@ -49,13 +49,6 @@ const statusText = computed(() => {
       : t('bootstrap.desktopSession.idle')
 })
 const running = computed(() => snapshot.value?.state === 'connected')
-const masHint = computed(() =>
-  t(
-    snapshot.value?.idleClosePolicy === 'logoff'
-      ? 'bootstrap.desktopSession.controlMasHintLogoff'
-      : 'bootstrap.desktopSession.controlMasHint'
-  )
-)
 const blocked = computed(
   () =>
     !!snapshot.value?.pendingReboot ||
@@ -189,7 +182,7 @@ async function changeControlMode(mode: DesktopSessionControlMode) {
     if (!result || result.code || result.controlMode !== mode) {
       message.error(t('bootstrap.desktopSession.controlFailed'))
     } else if (mode === 'mas') {
-      message.info(t('bootstrap.desktopSession.controlMasIdle'))
+      message.info(t('bootstrap.desktopSession.controlMasHintLogoff'))
     }
   } catch {
     message.error(t('bootstrap.desktopSession.controlFailed'))
@@ -278,7 +271,7 @@ onBeforeUnmount(() => {
             :type="snapshot.controlMode === 'mas' ? 'primary' : 'default'"
             :aria-pressed="snapshot.controlMode === 'mas'"
             :disabled="changingControl || snapshot.closing"
-            :title="masHint"
+            :title="t('bootstrap.desktopSession.controlMasHintLogoff')"
             @click="changeControlMode('mas')"
             >{{ t('bootstrap.desktopSession.controlMas') }}</a-button
           >

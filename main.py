@@ -689,10 +689,12 @@ def main():
                         await StartupMute.restore()
             from app.execution_session import sessions
 
+            session_error: Exception | None = None
             try:
                 await sessions.shutdown()
-            except Exception:
-                # 单个执行会话收尾失败不能跳过插件、下载停写和配置落盘。
+            except Exception as error:
+                # 单个执行会话收尾失败不能跳过显示守卫、插件、下载停写和配置落盘。
+                session_error = error
                 logger.exception("关闭执行会话失败，继续完成其余服务收尾")
             # 任务 final_task 可能在收尾时重新安排电源操作，停止后再次兜底取消。
             with suppress(RuntimeError):
@@ -716,6 +718,8 @@ def main():
                 raise FluxdownCancelUnconfirmed(
                     "下载尚未确认停写，不能宣告退出清理完成"
                 )
+            if session_error is not None:
+                raise session_error
             logger.info("AUTO-MAS 后端服务清理完成")
 
         from app.core import ShutdownCoordinator
@@ -776,10 +780,9 @@ def main():
         Plugin.http.bind_app(app)
         bind_openapi(app)
 
-        if IS_WINDOWS:
-            from app.api.desktop_session import install_control
+        from app.api.desktop_session import install_control
 
-            install_control(app)
+        install_control(app, include_preview=IS_WINDOWS)
 
         app.add_middleware(
             CORSMiddleware,
@@ -800,6 +803,10 @@ def main():
             ) != "ready" and request.url.path not in (
                 "/api/core/health",
                 "/api/core/close",
+                "/internal/execution-session/quit/prepare",
+                "/internal/execution-session/quit/abort",
+                "/internal/execution-session/quit/pending",
+                "/internal/execution-session/quit/claim",
                 "/api/core/startup/activate",
                 "/api/plugin/installation/get",
                 "/openapi.json",

@@ -24,7 +24,6 @@ it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
         return Response.json({
           sessionId: 7,
           controlMode: 'manual',
-          idleClosePolicy: 'keep',
           size: [1920, 1080],
         })
       if (path.endsWith('/view')) return Response.json({})
@@ -121,13 +120,13 @@ it('同步宿主控制方式，并在宿主自动注销后清除预览状态', a
     const route = new URL(url).pathname.split('/').at(-1)!
     calls.push({ route, body: JSON.parse(String(options.body)) })
     if (route === 'attach') {
-      return Response.json({ ...connected, controlMode: 'manual', idleClosePolicy: 'keep' })
+      return Response.json({ ...connected, controlMode: 'manual' })
     }
     if (route === 'control-mode') {
-      return Response.json({ ...connected, controlMode: 'mas', idleClosePolicy: 'logoff' })
+      return Response.json({ ...connected, controlMode: 'mas' })
     }
     if (route === 'status') {
-      return Response.json({ sessionId: null, controlMode: null, idleClosePolicy: 'keep' })
+      return Response.json({ sessionId: null, controlMode: null })
     }
     throw new Error(route)
   })
@@ -243,6 +242,39 @@ it('取消预览请求时，不弹出迟到的确认框', async () => {
   expect(fetch).toHaveBeenCalledOnce()
   expect(confirmTaskDispatch).not.toHaveBeenCalled()
   expect(begin).not.toHaveBeenCalled()
+})
+
+it('预览窗手动注销只提交展示的会话令牌，目标变更时保留本地状态', async () => {
+  const fetch = vi.fn(async (url: string) => {
+    const target = new URL(url)
+    expect(target.pathname).toBe('/internal/execution-session/shutdown')
+    expect(Object.fromEntries(target.searchParams)).toEqual({
+      logoff: 'true',
+      source: 'window',
+      sessionToken: 'original/opaque+token',
+    })
+    return Response.json({ closed: false, reason: 'session_changed' })
+  })
+  vi.stubGlobal('fetch', fetch)
+  const changed = vi.fn()
+  const service = new DesktopSessionService(changed, vi.fn())
+  service.snapshot = {
+    ...service.snapshot,
+    state: 'connected',
+    sessionId: 7,
+    controlMode: 'manual',
+  }
+
+  await expect(
+    service.close({ logoff: true, source: 'window', sessionToken: 'original/opaque+token' })
+  ).rejects.toThrow('close_failed')
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(changed).not.toHaveBeenCalled()
+  expect(service.snapshot).toMatchObject({
+    state: 'connected',
+    sessionId: 7,
+    controlMode: 'manual',
+  })
 })
 
 const repairPlan = ['rdp_local_disabled'] as const
