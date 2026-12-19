@@ -92,7 +92,7 @@ async function confirmDirectoryChange() {
 <template>
   <SettingRow
     :label="t('core.update.backupSettings.enabled')"
-    :description="t('core.update.backupSettings.enabledDescription')"
+    :hint="t('core.update.backupSettings.enabledDescription')"
   >
     <a-switch
       :checked="enabled"
@@ -104,10 +104,10 @@ async function confirmDirectoryChange() {
   </SettingRow>
   <SettingRow
     :label="t('core.update.backupSettings.directory')"
-    :description="t('core.update.backupSettings.directoryDescription')"
+    :hint="t('core.update.backupSettings.directoryDescription')"
     :disabled="!enabled"
   >
-    <a-flex :gap="4" style="width: 100%">
+    <a-flex :gap="4" wrap="wrap" style="width: 100%">
       <a-input
         readonly
         :disabled="!available || !enabled"

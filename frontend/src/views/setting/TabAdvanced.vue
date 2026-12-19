@@ -53,25 +53,24 @@ const exportDataBackup = async () => {
     >
       <!-- 升级备份与整包数据备份由桌面端写入主机磁盘，且备份含明文凭据，远程网页不提供 -->
       <UpgradeBackupSettings v-if="!isRemoteWeb" />
-      <div v-if="!isRemoteWeb" class="export-row">
-        <div class="export-row-text">
-          <span class="export-row-title">{{ t('core.setting.advanced.exportBackup') }}</span>
-          <span class="export-row-desc">{{ t('core.setting.advanced.backupDesc') }}</span>
-        </div>
+      <SettingRow
+        v-if="!isRemoteWeb"
+        :label="t('core.setting.advanced.exportBackup')"
+        :hint="t('core.setting.advanced.backupDesc')"
+      >
         <a-button type="primary" :loading="exportingDataBackup" @click="exportDataBackup">
           {{ t('core.setting.advanced.exportAction') }}
         </a-button>
-      </div>
+      </SettingRow>
 
-      <div class="export-row">
-        <div class="export-row-text">
-          <span class="export-row-title">{{ t('core.setting.advanced.exportLog') }}</span>
-          <span class="export-row-desc">{{ t('core.setting.advanced.exportLogDesc') }}</span>
-        </div>
+      <SettingRow
+        :label="t('core.setting.advanced.exportLog')"
+        :hint="t('core.setting.advanced.exportLogDesc')"
+      >
         <a-button :loading="exportingLogs" @click="exportLogsZip">
           {{ t('core.setting.advanced.exportAction') }}
         </a-button>
-      </div>
+      </SettingRow>
     </SectionCard>
 
     <SectionCard :title="t('core.setting.advanced.runtimeDebugSection')" :icon="CodeOutlined">
@@ -81,41 +80,3 @@ const exportDataBackup = async () => {
     </SectionCard>
   </div>
 </template>
-
-<style scoped>
-/* 备份与导出：左说明右按钮，两条行分隔线与卡片内其它行一致 */
-.export-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 48px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--ant-color-border-secondary);
-}
-
-.export-row:last-child {
-  padding-bottom: 0;
-  border-bottom: 0;
-}
-
-.export-row-text {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.export-row-title {
-  color: var(--ant-color-text);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 22px;
-}
-
-.export-row-desc {
-  color: var(--ant-color-text-tertiary);
-  font-size: 12px;
-  line-height: 18px;
-}
-</style>
