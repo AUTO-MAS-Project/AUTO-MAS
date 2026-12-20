@@ -22,6 +22,10 @@ on:
         description: 已核验的宿主 40 位提交 SHA
         required: true
         type: string
+      report_per_host:
+        description: 多宿主矩阵按提交区分报告，避免同平台产物重名
+        default: false
+        type: boolean
       single_windows:
         description: PR 只显示一条 Windows 合规作业；双平台验收仍可用默认值
         default: false
@@ -83,7 +87,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
         with:
-          version: "0.12.3"
+          version: "0.13.13"
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: host/uv.lock
@@ -199,6 +203,6 @@ jobs:
         if: ${{ !cancelled() && steps.check.outputs.report_ready == 'true' && hashFiles('plugin-compliance.json') != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: plugin-compliance-${{ matrix.os }}-${{ github.run_attempt }}
+          name: plugin-compliance-${{ inputs.report_per_host && format('{0}-', inputs.host_sha) || '' }}${{ matrix.os }}-${{ github.run_attempt }}
           path: plugin-compliance.json
           if-no-files-found: error
