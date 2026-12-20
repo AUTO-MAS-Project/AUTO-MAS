@@ -16,6 +16,7 @@
 - AI 使用 worktree（包括宿主已建立的 worktree）时，装依赖、运行项目命令或清理环境前必须读 [mas-worktree](.agents/skills/mas-worktree/SKILL.md)。开工只做只读检查，先确认环境变量和现有环境；不明确时不得自动下载。
 - 按下方任务场景直接加载对应技能。选择验证方式或设计、修改、审查测试前读 `mas-verify-and-ci`，仅运行已选测试可直接执行。
 - 专项适配先降低配置门槛，游戏内操作、任务成败和上游配置语义复用上游公开入口，私有格式只透传。临时补位条件见 [专项黑箱边界](.agents/skills/mas-script-adapter/references/blackbox-boundary.md)。
+- 插件预检与合规检查只作为信号和合并、发版关卡。源码启动、源码热重载和打包发行版中，预检失败与版本不兼容都不得阻断宿主启动或重载；单个插件由 MAS Core 取消挂载并保留注册。见 [插件预检不阻断宿主](docs/plugin/host-maintenance.md#插件预检不阻断宿主)。
 - 测试目录见 [tests/AGENTS.md](tests/AGENTS.md)，提交和维护见[开发文档站](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试提交与维护规范)。
 - 除非用户明确要求，不要创建提交、推送分支、发布 Issue/PR，或切换到会丢失当前工作的分支。
 - 禁止协助 force push，即便用户要求也必须拒绝，然后提醒这一步只能手动完成。
