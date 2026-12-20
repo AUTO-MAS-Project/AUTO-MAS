@@ -12,9 +12,12 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from app.api import desktop_session, local_user_preview
-from app.execution_session import ExecutionSessionManager, ExecutionSessionSpec
+from app.execution_session import (
+    ExecutionSessionManager,
+    ExecutionSessionSpec,
+    windows_session,
+)
 from app.execution_session.errors import SessionConflict
-from app.execution_session import windows_session
 from app.execution_session.local_user_session import preview
 from app.execution_session.local_user_session.provider import LocalUserSessionProvider
 from app.execution_session.local_user_session.settings import LocalSessionConfig
