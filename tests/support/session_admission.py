@@ -8,8 +8,8 @@ from app.execution_session import ExecutionSessionManager
 from app.execution_session.types import ExecutionSessionOption
 
 
-def mock_session_catalog(monkeypatch):
-    catalog = ExecutionSessionManager()
+def mock_session_catalog(monkeypatch, *, local_config=None):
+    catalog = ExecutionSessionManager(local_config=local_config)
     for kind, ref in (
         ("child_session", "child_session"),
         ("local_user", "local_user:a"),

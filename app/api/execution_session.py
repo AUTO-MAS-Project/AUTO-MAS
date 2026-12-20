@@ -1,5 +1,6 @@
 """执行会话配置选项。"""
 
+from dataclasses import replace
 from typing import Literal
 from uuid import UUID
 
@@ -9,8 +10,9 @@ from pydantic import BaseModel, SecretStr
 from app.execution_session import ExecutionSessionSpec, child_provider, sessions
 from app.execution_session.child_session.provider import LoginReply
 from app.execution_session.errors import SessionUnavailable
-from app.execution_session.types import AuthMode
-from app.models.schema import ComboBoxItem, ComboBoxOut, OutBase
+from app.execution_session.types import AuthMode, ExecutionSessionOption
+from app.models.config import ScriptEntry
+from app.models.schema import OutBase
 from app.models.task import TaskMode
 from app.utils.remote_origin import is_remote_request
 
@@ -18,46 +20,52 @@ from app.utils.remote_origin import is_remote_request
 router = APIRouter(prefix="/api/execution-session", tags=["ExecutionSession"])
 
 
-@router.get("/options", response_model=ComboBoxOut)
+class SessionOptionsOut(OutBase):
+    data: list[ExecutionSessionOption]
+
+
+@router.get("/options", response_model=SessionOptionsOut)
 async def execution_session_options(
     scope: Literal["script", "queue_item"],
     scriptId: UUID | None = None,
     mode: TaskMode | None = None,
-) -> ComboBoxOut:
-    """按所选托管的能力过滤已注册通道；不连接、也不修改配置。"""
+) -> SessionOptionsOut:
+    """列出稳定的会话目录并标注所选托管当前可选的通道；不连接、也不修改配置。"""
     from app.core import Config
     from app.execution_session.temporary import query_task_reason
 
     # 旧原生配置／查看没有宿主持久化契约，始终仅在主桌面打开。
     if scope == "script" and mode in (TaskMode.SCRIPT_CONFIG, TaskMode.SCRIPT_VIEW):
-        return ComboBoxOut(data=[ComboBoxItem(label="主桌面", value="main")])
+        return SessionOptionsOut(data=[ExecutionSessionOption("main", "主桌面")])
 
     entry = Config.ScriptConfig.get(scriptId) if scriptId is not None else None
     options = sessions.options(queue_item=scope == "queue_item")
-    allowed = {"main"}
-    if entry is not None:
-        for option in options:
-            if (
-                option.value not in ("inherit", "main")
-                and await query_task_reason(
+    remote: dict[str, bool] = {}
+    for option in options:
+        if option.value in ("main", "inherit"):
+            continue
+        remote[option.value] = (
+            option.disabled
+            or entry is None
+            or (
+                await query_task_reason(
                     entry, ExecutionSessionSpec.resolve(option.value)
                 )
-                is None
-            ):
-                allowed.add(option.value)
-    if scope == "queue_item":
-        from app.models.config import ScriptEntry
-
-        if (
-            not isinstance(entry, ScriptEntry)
-            or entry.execution_session.target in allowed
-        ):
-            allowed.add("inherit")
-    return ComboBoxOut(
+                is not None
+            )
+        )
+    disabled = dict(remote)
+    if scope == "queue_item" and isinstance(entry, ScriptEntry):
+        saved = ExecutionSessionSpec.resolve(entry.execution_session.target)
+        if saved.kind != "main":
+            settings = sessions.configured_settings()
+            disabled["inherit"] = not (
+                settings is not None and settings.mode_stale(saved)
+            ) and remote.get(saved.ref, True)
+    return SessionOptionsOut(
         data=[
-            ComboBoxItem(label=option.label, value=option.value)
+            replace(option, disabled=disabled.get(option.value, False))
             for option in options
-            if option.value in allowed
         ]
     )
 

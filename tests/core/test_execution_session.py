@@ -75,6 +75,93 @@ class Local(Child):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "default", "override", "expected", "requested"),
+    [
+        ("desktop-session", "local_user:a", "inherit", "main", "local_user:a"),
+        ("local-rdp", "main", "child_session", "main", "child_session"),
+        ("local-rdp", "child_session", "main", "main", None),
+        ("local-rdp", "child_session", "local_user:a", "local_user:a", None),
+    ],
+)
+async def test_queue_snapshot_falls_back_only_for_persisted_other_mode(
+    scheduler, monkeypatch, tmp_path, mode, default, override, expected, requested
+):
+    from unittest.mock import AsyncMock
+
+    from app.config import ConfigCollection, config_manager
+    from app.core import Config
+    from app.execution_session.local_user_session.settings import LocalSessionConfig
+    from app.models.config import QueueConfig
+    from app.models.task import TaskMode
+    from app.task.script_expander import ScriptExpander
+    from tests.support.session_admission import (
+        mock_adapter_capability,
+        mock_session_catalog,
+    )
+
+    path = tmp_path / "channels.json"
+    path.write_text(
+        '{"mode":"'
+        + mode
+        + '","channels":[{"id":"a","username":"user1","sid":"S-1-5-21-7","extra":"never export"}]}'
+    )
+    mock_session_catalog(monkeypatch, local_config=LocalSessionConfig(lambda: path))
+    mock_adapter_capability(monkeypatch)
+    monkeypatch.setattr(ScriptExpander, "_run_script", AsyncMock())
+    manager, _, queues, _ = scheduler
+    scripts = ConfigCollection.build([ScriptEntry])
+    monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    await scripts.activate()
+    sid = scripts.add(ScriptEntry, payload={"execution_session": {"target": default}})
+    await scripts.commit()
+    qid = queues.add(QueueConfig)
+    await queues.commit()
+    items = queues[qid].QueueItem
+    iid = items.add(
+        QueueItem,
+        payload={"Info": {"ScriptId": str(sid), "ExecutionSession": override}},
+    )
+    await items.commit()
+
+    app = FastAPI()
+    app.include_router(router)
+    result = TestClient(app).get(
+        "/api/execution-session/options",
+        params={"scope": "queue_item", "scriptId": str(sid)},
+    )
+    assert result.status_code == 200
+    assert "never export" not in result.text and "S-1-5-21" not in result.text
+    assert {x["value"]: (x["label"], x["disabled"]) for x in result.json()["data"]} == {
+        "inherit": ("跟随托管设置", False),
+        "main": ("主桌面", False),
+        "child_session": ("桌面分身", mode != "desktop-session"),
+        "local_user:a": ("user1 会话", mode != "local-rdp"),
+    }
+    selection = {0: {"uid": str(qid)}}
+    uid = await manager.start(TaskMode.AUTO_PROXY, selection)
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 3)
+    (script,) = run.task_info.script_list
+    assert script.info.execution_session.ref == expected
+    fallback = script.info.execution_session_fallback
+    assert (fallback.requested.ref if fallback else None) == requested
+    if requested:
+        assert fallback.reason == "mode_changed"
+        with pytest.raises(SessionUnavailable):
+            await manager.start(
+                TaskMode.AUTO_PROXY,
+                selection,
+                temporary_sessions={
+                    iid: (sid, ExecutionSessionSpec.resolve(requested))
+                },
+            )
+    assert scripts[sid].execution_session.target == default
+    assert items[iid].Info.ExecutionSession == override
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("origin", ["task", "manual", "adopted", "connecting_adopted"])
 async def test_preview_preferences_preserve_shutdown_ownership(origin):
     from unittest.mock import AsyncMock
@@ -164,15 +251,21 @@ async def test_options_scope(scheduler, monkeypatch):
     catalog = mock_session_catalog(monkeypatch)
     capability = mock_adapter_capability(monkeypatch)
 
-    def options(scope, **params):
+    def options(scope, *, enabled_only=False, **params):
         result = client.get(
             "/api/execution-session/options", params={"scope": scope, **params}
         )
         assert result.status_code == 200
-        return [option["value"] for option in result.json()["data"]]
+        return [
+            option["value"]
+            for option in result.json()["data"]
+            if not enabled_only or not option["disabled"]
+        ]
 
-    assert options("script") == ["main"]
-    assert options("queue_item") == ["inherit", "main"]
+    assert options("script") == ["main", "child_session", "local_user:a"]
+    assert options("script", enabled_only=True) == ["main"]
+    assert options("queue_item") == ["inherit", "main", "child_session", "local_user:a"]
+    assert options("queue_item", enabled_only=True) == ["inherit", "main"]
     assert client.get("/api/execution-session/options?scope=x").status_code == 422
 
     manager = scheduler[0]
@@ -187,7 +280,9 @@ async def test_options_scope(scheduler, monkeypatch):
         )
         await scripts.commit()
         selection = {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
-        assert options("script", scriptId=str(sid), mode="AutoProxy") == [
+        assert options(
+            "script", scriptId=str(sid), mode="AutoProxy", enabled_only=True
+        ) == [
             "main",
             "child_session",
             "local_user:a",
@@ -200,7 +295,9 @@ async def test_options_scope(scheduler, monkeypatch):
                 )
         if target != "main":
             capability.return_value = "unsupported_config"
-            assert options("queue_item", scriptId=str(sid)) == ["main"]
+            assert options("queue_item", scriptId=str(sid), enabled_only=True) == [
+                "main"
+            ]
             with pytest.raises(ValueError, match="unsupported_config"):
                 await manager.start(TaskMode.AUTO_PROXY, selection)
             assert not catalog.has_work(child)

@@ -31,7 +31,7 @@ const options = computed(() =>
           : option.value === 'inherit'
             ? t('bootstrap.desktopSession.inherit')
             : option.label
-    return { value: option.value, label }
+    return { value: option.value, label, disabled: option.disabled }
   })
 )
 </script>

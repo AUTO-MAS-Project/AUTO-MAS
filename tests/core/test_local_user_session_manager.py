@@ -248,8 +248,23 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(SessionConflict):
                 self.manager.reserve_work([self.a])
             self.assertEqual(
-                [opt.value for opt in self.manager.options(queue_item=False)], ["main"]
+                {
+                    opt.value: opt.disabled
+                    for opt in self.manager.options(queue_item=False)
+                },
+                {
+                    "main": False,
+                    "child_session": True,
+                    "local_user:a": True,
+                    "local_user:b": True,
+                },
             )
+            self.assertFalse(self.settings.read().mode_stale(self.a))
+        self.assertFalse(
+            self.settings.read().mode_stale(
+                ExecutionSessionTarget.resolve("local_user:missing")
+            )
+        )
         self.assertEqual(self.history, [])
 
     async def test_cancel_before_readiness_reclaims_only_its_own_slot(self):

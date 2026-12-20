@@ -2,11 +2,14 @@
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from ..errors import SessionUnavailable
+
+if TYPE_CHECKING:
+    from ..types import ExecutionSessionSpec
 
 LocalSessionMode = Literal["desktop-session", "local-rdp"]
 
@@ -20,6 +23,14 @@ class LocalChannel(BaseModel, extra="allow"):
 class LocalSessionSettings(BaseModel, extra="allow"):
     mode: LocalSessionMode
     channels: list[LocalChannel]
+
+    def mode_stale(self, target: "ExecutionSessionSpec") -> bool:
+        """只有仍存在、但属于另一模式的保存目标才能回退；丢失的通道必须报错。"""
+        return (target.kind == "child_session" and self.mode == "local-rdp") or (
+            target.kind == "local_user"
+            and self.mode == "desktop-session"
+            and any(channel.id == target.channel_id for channel in self.channels)
+        )
 
     @model_validator(mode="after")
     def check_unique_channels(self):

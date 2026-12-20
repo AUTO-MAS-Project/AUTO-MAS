@@ -10,6 +10,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import UUID
@@ -23,6 +24,7 @@ from app.core import Config, Publisher
 from app.core.change_drain import ChangeGate
 from app.core.ws import protocol
 from app.execution_session import ExecutionSessionSpec, sessions
+from app.execution_session.types import ExecutionSessionFallback
 from app.models.config import ScriptEntry, UserEntry
 from app.models.schema import (
     TaskFinishedSnapshot,
@@ -289,6 +291,7 @@ class _TaskManager:
                     )
                 )
                 script_classes = Config.script_classes
+                saved_settings = cache(sessions.configured_settings)
                 for selected in selections:
                     item = queue.QueueItem[UUID(selected.uid)] if queue else None
                     script_id = item.Info.ScriptId if item else str(UUID(selected.uid))
@@ -306,6 +309,7 @@ class _TaskManager:
                             item.Info.ExecutionSession if item else "inherit",
                         )
                     )
+                    fallback = None
                     if temporary_sessions is not None:
                         override = temporary_sessions.get(UUID(selected.uid))
                         if not override or override[0] != entry.uid:
@@ -313,11 +317,20 @@ class _TaskManager:
                         target = override[1]
                     if target in sealed_at_start or target in sessions.sealed:
                         raise ValueError("执行会话正在关闭")
+                    if (
+                        temporary_sessions is None
+                        and target.kind != "main"
+                        and (settings := saved_settings()) is not None
+                        and settings.mode_stale(target)
+                    ):
+                        fallback = ExecutionSessionFallback(requested=target)
+                        target = ExecutionSessionSpec()
                     sid = info.scripts.add(
                         TaskScriptItem,
                         payload={
                             "info": {
                                 "execution_session": target,
+                                "execution_session_fallback": fallback,
                                 "script_id": str(entry.uid),
                                 "script_type": next(
                                     (

@@ -127,18 +127,31 @@ class ExecutionSessionManager:
         options = [ExecutionSessionOption("main", "主桌面")]
         if queue_item:
             options.insert(0, ExecutionSessionOption("inherit", "跟随托管设置"))
+        # 列表是配置目录，不是准入凭证。忙、模式不符或本次不可用时不隐藏已保存目标。
+        settings = self.configured_settings()
+        catalog = {"child_session": "桌面分身"}
+        if settings is not None:
+            catalog.update(
+                (f"local_user:{channel.id}", f"{channel.username} 会话")
+                for channel in settings.channels
+            )
+        listed: set[str] = set()
         for provider in self._providers.values():
-            if not self._available_kind(provider.kind):
-                continue
-            for option in provider.list_targets():
+            if self._available_kind(provider.kind):
+                for option in provider.list_targets():
+                    if settings is None:
+                        catalog.setdefault(option.value, option.label)
+                    listed.add(option.value)
+        for value, label in catalog.items():
+            disabled = value not in listed
+            if not disabled:
                 try:
                     self._admission_provider(
-                        ExecutionSessionTarget.resolve(option.value),
-                        allow_idle_wait=True,
+                        ExecutionSessionTarget.resolve(value), allow_idle_wait=True
                     )
                 except SessionUnavailable:
-                    continue
-                options.append(option)
+                    disabled = True
+            options.append(ExecutionSessionOption(value, label, disabled))
         return options
 
     def _available_kind(self, kind: str) -> bool:
@@ -213,10 +226,14 @@ class ExecutionSessionManager:
     def local_mode(self) -> LocalSessionMode:
         return self.local_settings().mode
 
+    def configured_settings(self) -> LocalSessionSettings | None:
+        """未启用模式配置的平台不把运行错误解释为用户已切换模式。"""
+        return self._local_config.read() if self._local_config is not None else None
+
     def local_settings(self) -> LocalSessionSettings:
-        if self._local_config:
-            return self._local_config.read()
-        return LocalSessionSettings(mode="desktop-session", channels=[])
+        return self.configured_settings() or LocalSessionSettings(
+            mode="desktop-session", channels=[]
+        )
 
     def local_mode_busy(self) -> bool:
         return (
