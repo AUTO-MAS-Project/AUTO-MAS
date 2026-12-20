@@ -15,7 +15,7 @@ from app.core.local_control_auth import CONTROL_HEADER, authenticated
 from app.execution_session import child_provider as provider
 from app.execution_session import sessions
 from app.execution_session.child_session.provider import ChildSessionProvider
-from app.execution_session.errors import SessionUnavailable
+from app.execution_session.errors import SessionConflict, SessionUnavailable
 from app.execution_session.lifecycle_log import lifecycle_scope
 from app.execution_session.local_user_session.settings import LocalSessionMode
 from app.execution_session.temporary import CHILD, launch, preview
@@ -432,8 +432,25 @@ class Diagnostics(BaseModel):
 async def diagnostics(request: Diagnostics) -> dict[str, Any]:
     from app.core import Config
 
-    async with ChangeGate.session_operation():
-        return await _inspect(request, ChildSessionProvider(), Config.work_path)
+    try:
+        if request.repairs is not None or request.undoRepair is not None:
+            # 请求断开不能在现有操作收尾前释放会话模式占位。
+            return await asyncio.shield(_change_desktop_environment(request))
+        async with ChangeGate.session_operation():
+            return await _inspect(request, ChildSessionProvider(), Config.work_path)
+    except TaskAdmissionClosed:
+        return {"code": "session_app_transition"}
+
+
+async def _change_desktop_environment(request: Diagnostics) -> dict[str, Any]:
+    from app.core import Config
+
+    try:
+        async with ChangeGate.session_operation():
+            with sessions.rdp_environment_operation(expected_mode="desktop-session"):
+                return await _inspect(request, ChildSessionProvider(), Config.work_path)
+    except SessionConflict:
+        return {"code": "session_mode_unavailable"}
 
 
 async def _inspect(

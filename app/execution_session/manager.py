@@ -244,8 +244,12 @@ class ExecutionSessionManager:
         )
 
     @contextmanager
-    def rdp_environment_operation(self) -> Iterator[None]:
+    def rdp_environment_operation(
+        self, *, expected_mode: LocalSessionMode | None = None
+    ) -> Iterator[None]:
         if self.local_mode_busy():
+            raise SessionConflict("local_session_mode_busy")
+        if expected_mode is not None and self.local_mode() != expected_mode:
             raise SessionConflict("local_session_mode_busy")
         self._rdp_environment_busy = True
         try:
