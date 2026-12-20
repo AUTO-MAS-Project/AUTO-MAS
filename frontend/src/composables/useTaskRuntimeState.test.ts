@@ -300,6 +300,61 @@ describe('远程网页补看已结束运行', () => {
     vi.unstubAllGlobals()
   })
 
+  it('只跳过配置页的原生窗口，实时、首连和补回的调度任务仍照常建页签', async () => {
+    const runtime = await loadRuntimeState()
+    const { createPinia, setActivePinia } = await import('pinia')
+    vi.doMock('@/i18n', () => ({ translate: (key: string) => key }))
+    vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {} })
+    const { useSchedulerStore } = await import('@/stores/scheduler')
+    setActivePinia(createPinia())
+    const scheduler = useSchedulerStore()
+    const session = (taskId: string, mode: TaskMode, trigger: string) => ({
+      taskId,
+      mode,
+      trigger,
+      scripts: [],
+      task: { info: { mode } },
+    })
+    try {
+      const edit = session('edit', TaskMode.SCRIPT_CONFIG, 'config_editor')
+      const preview = session('preview', TaskMode.SCRIPT_VIEW, 'config_editor')
+      const manual = session('manual', TaskMode.SCRIPT_CONFIG, 'manual')
+      const scheduled = session('scheduled', TaskMode.AUTO_PROXY, 'timed')
+      getRuntimeTasks.mockResolvedValue({ tasks: [edit] })
+      getFinishedTasks.mockResolvedValue(EMPTY_SNAPSHOT)
+      await runtime.refreshTaskRuntimeSnapshot()
+      scheduler.bootstrap()
+      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null])
+      const created = subscriptionHandlers.get('TaskManager:task.created')!
+      // 原生窗口的受理响应和创建推送都可能先到。
+      runtime.registerAcceptedTask('preview', TaskMode.SCRIPT_VIEW, TaskTriggerReason.CONFIG_EDITOR)
+      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null])
+      for (const data of [preview, manual])
+        created({ id: 'TaskManager', type: 'task.created', data })
+      runtime.registerAcceptedTask('manual', TaskMode.SCRIPT_CONFIG)
+      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'manual'])
+      getRuntimeTasks.mockResolvedValue({ tasks: [edit, manual, scheduled] })
+      getFinishedTasks.mockResolvedValue({
+        tasks: [
+          {
+            ...preview,
+            taskId: 'finished-offline',
+            outcome: 'cancelled',
+            result: '',
+            finishedAt: '2026-12-01 10:00:00',
+          },
+        ],
+      })
+      await runtime.refreshTaskRuntimeSnapshot()
+      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'manual', 'scheduled'])
+      expect(runtime.getTaskRuntimeState('finished-offline')?.phase).toBe('completed')
+    } finally {
+      scheduler.$dispose()
+      runtime.disposeTaskRuntimeState()
+      vi.doUnmock('@/i18n')
+    }
+  })
+
   it('首次快照补回运行结束后才连上时错过的最终日志，再次快照不重复补回', async () => {
     getRuntimeTasks.mockResolvedValue(EMPTY_SNAPSHOT)
     getFinishedTasks.mockResolvedValue({

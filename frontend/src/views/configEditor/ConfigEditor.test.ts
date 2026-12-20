@@ -2772,6 +2772,7 @@ describe('Demo15 配置编辑器', () => {
         await vi.waitFor(() =>
           expect(start).toHaveBeenCalledWith({
             mode: TaskMode.SCRIPT_VIEW,
+            fromConfigEditor: true,
             tasks: { 0: { uid: 's', children: { 0: { uid: owner } } } },
           })
         )
@@ -2817,6 +2818,7 @@ describe('Demo15 配置编辑器', () => {
         await vi.waitFor(() =>
           expect(start).toHaveBeenCalledWith({
             mode: nativeMode,
+            fromConfigEditor: true,
             tasks: { 0: { uid: 's', children: { 0: { uid: owner } } } },
           })
         )
@@ -2999,6 +3001,7 @@ describe('Demo15 配置编辑器', () => {
       await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2))
       expect(start).toHaveBeenLastCalledWith({
         mode: TaskMode.SCRIPT_CONFIG,
+        fromConfigEditor: true,
         tasks: { 0: { uid: user ? 's' : 't', children: { 0: { uid: user ? 'v' : 'default' } } } },
       })
       await vi.waitFor(() =>
@@ -3050,6 +3053,7 @@ describe('Demo15 配置编辑器', () => {
       await vi.advanceTimersByTimeAsync(10000)
       expect(start).toHaveBeenCalledExactlyOnceWith({
         mode: TaskMode.SCRIPT_CONFIG,
+        fromConfigEditor: true,
         tasks: { 0: { uid: 's', children: { 0: { uid: 'u' } } } },
       })
       expect(cancelStop).toHaveBeenCalledTimes(1)

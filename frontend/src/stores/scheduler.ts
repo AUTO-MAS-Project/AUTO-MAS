@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { TaskMode } from '@/api'
+import { TaskMode, TaskTriggerReason } from '@/api'
 import { translate as t } from '@/i18n'
 import { persistScope } from '@/composables/taskSelection'
 import {
@@ -200,6 +200,8 @@ export const useSchedulerStore = defineStore('scheduler', () => {
     return tab
   }
   function ensureRun(state: TaskRuntimeState) {
+    // 原生编辑和预览的结果在配置页处理，同一执行模式的其他任务仍显示在调度台。
+    if (state.trigger === TaskTriggerReason.CONFIG_EDITOR) return
     const targetId = state.mode === TaskMode.AUTO_PROXY ? state.targetId : null
     const existing = tabs.value.find(tab => tab.taskId === state.taskId)
     if (existing) {

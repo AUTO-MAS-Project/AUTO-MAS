@@ -26,6 +26,39 @@ from tests.support.scheduler import scheduler as scheduler
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [TaskMode.SCRIPT_CONFIG, TaskMode.SCRIPT_VIEW])
+async def test_config_editor_origin_survives_create_and_reconnect(
+    scheduler, monkeypatch, mode
+):
+    from app.api import dispatch
+
+    manager, _, _, sid = scheduler
+    monkeypatch.setattr(dispatch, "TaskManager", manager)
+    request = {
+        "mode": mode,
+        "tasks": {0: {"uid": str(sid), "children": {0: {"uid": "default"}}}},
+    }
+    for extra, expected in [
+        ({"fromConfigEditor": True}, "config_editor"),
+        ({}, "manual"),
+    ]:
+        response = await dispatch.add_task(
+            dispatch.TaskCreateIn.model_validate(request | extra)
+        )
+        assert response.code == 200, response.message
+        active = manager.get_runtime_snapshot().tasks[0]
+        created = next(
+            call.kwargs["data"]
+            for call in Publisher.send.await_args_list
+            if call.kwargs.get("type") == protocol.TASK_CREATED
+            and call.kwargs["data"].taskId == response.taskId
+        )
+        assert created.trigger == active.trigger == expected
+        await manager.stop(response.taskId)
+        assert manager.get_finished_snapshot().tasks[-1].trigger == expected
+
+
+@pytest.mark.asyncio
 async def test_repeated_queue_items_run_in_order_with_independent_identity(
     scheduler, monkeypatch
 ):

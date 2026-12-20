@@ -212,6 +212,7 @@ export function useNativeGuiSession(options: {
           requestTaskStart(
             {
               mode: viewOnly ? TaskMode.SCRIPT_VIEW : TaskMode.SCRIPT_CONFIG,
+              fromConfigEditor: true,
               tasks: { 0: { uid: scriptId, children: { 0: { uid: userId } } } },
             },
             { source: 'script_config', target_kind: userId === 'default' ? 'script' : 'user' }
