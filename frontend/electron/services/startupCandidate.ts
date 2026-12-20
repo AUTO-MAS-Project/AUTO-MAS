@@ -63,7 +63,11 @@ export function startupSource(config: RuntimeLaunchConfig, operationId: string):
 }
 
 // 只取消正在执行的源码命令，交接锁和后续修复仍由启动流程持有。
-async function runSourceCommand(client: RuntimeClient, args: string[], signal?: AbortSignal) {
+export async function runSourceCommand(
+  client: RuntimeClient,
+  args: string[],
+  signal?: AbortSignal
+) {
   signal?.throwIfAborted()
   let cancel: (() => void) | undefined
   try {
@@ -664,7 +668,9 @@ export async function planCandidate(
   const preview = await readSolverInputPreview(inputSource, request, signal)
   if (preview.status === 'error') {
     if (preview.queryIncomplete) failureEvidence.outcome = 'query_incomplete'
-    throw new OperationFailure(preview.code, 'candidate.input', true, preview.message)
+    // T06 发现热更目标的 SDK 与现役不同时，重试同一提交也不会改变结论。
+    const settled = hot && preview.code === 'SDK_VERSION_MISMATCH'
+    throw new OperationFailure(preview.code, 'candidate.input', !settled, preview.message)
   }
   const { solverInput, plugins } = preview
   failureEvidence.choices = plugins.filter(item => item.installedVersion != null)
@@ -681,10 +687,23 @@ export async function planCandidate(
     solverInput.operationId !== operationId ||
     solverInput.target.appVersion !== target.appVersion ||
     solverInput.target.targetSourceCommit !== target.targetSourceCommit ||
-    solverInput.target.platform !== target.platform ||
-    (target.pythonVersion && solverInput.target.pythonVersion !== target.pythonVersion) ||
-    (target.sdkVersion && solverInput.target.sdkVersion !== target.sdkVersion) ||
+    solverInput.target.platform !== target.platform
+  )
+    throw new Error('目标源码或 SDK 与交接不匹配，请使用完整安装包')
+  const sdkChanged =
+    (!!target.sdkVersion && solverInput.target.sdkVersion !== target.sdkVersion) ||
     ((hot || batch) && solverInput.target.sdkVersion !== preview.baselineSdkVersion)
+  // 按版本规则，SDK 契约变更必然递增 SDK 版本（含 .devM 开发修订），热更只接受与现役完全相同的版本。
+  if (hot && sdkChanged)
+    throw new OperationFailure(
+      'SDK_VERSION_MISMATCH',
+      'candidate.input',
+      false,
+      '目标后端的插件 SDK 已变化，无法热更，请使用完整安装包升级'
+    )
+  if (
+    sdkChanged ||
+    (target.pythonVersion && solverInput.target.pythonVersion !== target.pythonVersion)
   )
     throw new Error('目标源码或 SDK 与交接不匹配，请使用完整安装包')
   Object.assign(target, solverInput.target)
