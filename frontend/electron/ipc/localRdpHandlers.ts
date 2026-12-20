@@ -324,6 +324,11 @@ export function registerLocalRdp(
       throw new Error('local_preview_unavailable')
     }
     if (action === 'state') return state()
+    if (action === 'modeState') {
+      if (!supported) return { supported: false, mode: 'desktop-session' }
+      const { mode } = await host<Pick<LocalRdpState, 'mode'>>('local-mode')
+      return { supported: true, mode }
+    }
     if (!supported) throw new Error('local_preview_unavailable')
     const input = payload && typeof payload === 'object' ? payload : {}
     if (action === 'detect') return host('local-preview/detect')
@@ -350,9 +355,18 @@ export function registerLocalRdp(
     }
     if (action === 'scan') return host('local-preview/accounts')
     if (action === 'add') return host('local-preview/accounts', input)
-    if (action === 'mode' && 'mode' in input) {
-      await host('local-mode', { mode: input.mode })
-      return state()
+    if (
+      action === 'mode' &&
+      'mode' in input &&
+      'expectedMode' in input &&
+      'checkOnly' in input &&
+      typeof input.checkOnly === 'boolean'
+    ) {
+      return host('local-mode', {
+        mode: input.mode,
+        expectedMode: input.expectedMode,
+        checkOnly: input.checkOnly,
+      })
     }
     if ('id' in input && typeof input.id === 'string' && input.id.length <= 128) {
       const id = input.id

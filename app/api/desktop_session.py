@@ -128,6 +128,23 @@ async def rdp_status() -> RdpStatus:
 
 class LocalModeUpdate(BaseModel):
     mode: LocalSessionMode
+    expectedMode: LocalSessionMode
+    checkOnly: bool = False
+
+
+def _mode_feature_enabled(mode: LocalSessionMode) -> bool | None:
+    """只读确认旧模式已停用；不安装、恢复或修改系统设置。"""
+    if mode == "desktop-session":
+        from app.execution_session.child_session.native import child_sessions_enabled
+
+        return child_sessions_enabled()
+    from app.utils.windows.local_rdp.recovery import pending_recovery
+    from app.utils.windows.local_rdp.system import transaction_root
+
+    if pending_recovery(transaction_root()) is not None:
+        return None
+    owner = read_rdp_status().ownership
+    return None if owner == "unknown" else owner == "external"
 
 
 @router.get("/local-mode")
@@ -142,7 +159,12 @@ async def local_mode() -> dict[str, Any]:
 async def set_local_mode(update: LocalModeUpdate) -> dict[str, Any]:
     try:
         async with ChangeGate.session_operation():
-            sessions.set_local_mode(update.mode)
+            await sessions.set_local_mode(
+                update.mode,
+                expected=update.expectedMode,
+                feature_enabled=_mode_feature_enabled,
+                check_only=update.checkOnly,
+            )
     except TaskAdmissionClosed:
         return {"code": "busy"}
     except SessionUnavailable as error:

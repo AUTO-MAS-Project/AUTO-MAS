@@ -123,13 +123,74 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
         self.manager.register(Catalog("child_session", self.history))
         self.spec = WorkerLaunchSpec(*([Path(".")] * 5))
 
+    async def test_mode_switch_never_reuses_preflight_result(self):
+        params = {"expected": "local-rdp", "feature_enabled": lambda _: False}
+        await self.manager.set_local_mode("desktop-session", check_only=True, **params)
+        self.assertEqual(self.settings.mode, "local-rdp")
+        for state, code in [
+            (True, "session_mode_enabled"),
+            (None, "session_mode_unknown"),
+        ]:
+            with (
+                self.subTest(state=state),
+                self.assertRaisesRegex(SessionConflict, code),
+            ):
+                await self.manager.set_local_mode(
+                    "desktop-session",
+                    expected="local-rdp",
+                    feature_enabled=lambda _: state,
+                )
+            self.assertEqual(self.settings.mode, "local-rdp")
+            self.assertFalse(self.manager.local_mode_busy())
+        await self.manager.set_local_mode("desktop-session", **params)
+        self.assertEqual(self.settings.mode, "desktop-session")
+        with self.assertRaisesRegex(SessionConflict, "session_mode_changed"):
+            await self.manager.set_local_mode("desktop-session", **params)
+
+    async def test_failed_mode_probe_releases_guard_and_cannot_write(self):
+        def probe(_):
+            raise OSError("unreadable")
+
+        with self.assertRaisesRegex(SessionConflict, "session_mode_unknown"):
+            await self.manager.set_local_mode(
+                "desktop-session", expected="local-rdp", feature_enabled=probe
+            )
+        self.assertEqual(self.settings.mode, "local-rdp")
+        self.assertFalse(self.manager.local_mode_busy())
+
+    async def test_other_work_cannot_start_during_mode_switch(self):
+        from threading import Event
+
+        entered, finish = asyncio.Event(), Event()
+        loop = asyncio.get_running_loop()
+
+        def probe(_):
+            loop.call_soon_threadsafe(entered.set)
+            return not finish.wait(5)
+
+        switching = asyncio.create_task(
+            self.manager.set_local_mode(
+                "desktop-session", expected="local-rdp", feature_enabled=probe
+            )
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            with self.assertRaisesRegex(SessionConflict, "local_session_mode_busy"):
+                self.manager.reserve_work([self.a])
+        finally:
+            finish.set()
+            await switching
+        self.assertEqual(self.settings.mode, "desktop-session")
+
     async def test_reserved_without_login_blocks_mode_and_worker_is_reused(self):
         release = self.manager.reserve_work([self.a])
         self.assertEqual(self.history, [])
         self.assertFalse(self.manager.in_use(self.a))
         self.assertTrue(self.manager.has_work(self.a))
         with self.assertRaises(SessionConflict):
-            self.manager.set_local_mode("desktop-session")
+            await self.manager.set_local_mode(
+                "desktop-session", expected="local-rdp", feature_enabled=lambda _: False
+            )
         for _ in range(3):
             async with await self.manager.acquire_session_lease(
                 self.a, for_task=True

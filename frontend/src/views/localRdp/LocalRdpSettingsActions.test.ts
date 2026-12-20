@@ -337,3 +337,68 @@ it('会话收尾未确认时不提供无效的连接或断开入口', async () =
     vi.unstubAllGlobals()
   }
 })
+
+it('列表与现有账户选项均隐藏内置身份，不依据名称、禁用状态或当前登录隐藏普通账户', async () => {
+  const accounts = [
+    {
+      username: 'RenamedAdmin',
+      sid: 'S-1-5-21-5-500',
+      builtIn: true,
+      usable: false,
+      enabled: true,
+      current: false,
+    },
+    {
+      username: 'defaultuser0',
+      sid: 'S-1-5-21-5-1001',
+      builtIn: false,
+      usable: false,
+      enabled: false,
+      current: false,
+    },
+    {
+      username: 'Primary',
+      sid: 'S-1-5-21-5-1002',
+      builtIn: false,
+      usable: false,
+      enabled: true,
+      current: true,
+    },
+    {
+      username: 'Ordinary',
+      sid: 'S-1-5-21-5-1003',
+      builtIn: false,
+      usable: true,
+      enabled: true,
+      current: false,
+    },
+  ]
+  const invoke = vi.fn(async (action: string) =>
+    action === 'state'
+      ? { supported: true, mode: 'local-rdp', busy: false, channels: [] }
+      : action === 'scan'
+        ? { accounts }
+        : { checks: [] }
+  )
+  const view = mountSettings(invoke)
+  try {
+    await vi.waitFor(() => expect(view.find('button', '扫描本机账户')?.props.disabled).toBe(false))
+    await fire(view.find('button', '扫描本机账户')!, 'onClick')
+    await vi.waitFor(() => expect(view.text()).toContain('Ordinary'))
+    expect(view.text()).not.toContain('RenamedAdmin')
+    expect(view.text()).toContain('defaultuser0')
+    expect(view.text()).toContain('Primary')
+    await fire(view.find('button', '添加通道用户')!, 'onClick')
+    await vi.waitFor(() => expect(view.find('modal')).toBeDefined())
+    const options = view.all().find(el => el.tag === 'select' && el.props.placeholder)
+      ?.props.options
+    expect(options).toEqual(
+      accounts
+        .slice(1)
+        .map(user => expect.objectContaining({ value: user.sid, disabled: !user.usable }))
+    )
+  } finally {
+    view.app.unmount()
+    vi.unstubAllGlobals()
+  }
+})

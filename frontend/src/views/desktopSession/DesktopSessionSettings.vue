@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { BlockOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import type { GlobalConfig } from '@/api'
-import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import { getConfig, saveConfig } from '@/utils/config'
 import type { SettingGroupChangeHandler } from '@/views/setting/settingTypes'
@@ -144,7 +142,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <SectionCard :title="text('title')" :icon="BlockOutlined">
+  <div>
     <a-alert type="warning" show-icon class="card-alert" :message="text('experimental')" />
     <a-alert
       v-if="supported === false"
@@ -267,7 +265,7 @@ onMounted(async () => {
         </a-button>
       </div>
     </template>
-  </SectionCard>
+  </div>
 </template>
 
 <style scoped>

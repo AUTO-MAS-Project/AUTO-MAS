@@ -169,7 +169,8 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
                     ExecutionSessionSpec.resolve("child_session")
                 )
             denied = await client.post(
-                base + "/local-mode", json={"mode": "desktop-session"}
+                base + "/local-mode",
+                json={"mode": "desktop-session", "expectedMode": "local-rdp"},
             )
             assert denied.json() == {"code": "local_session_mode_busy"}
             if finish != "cancel":
@@ -440,7 +441,8 @@ async def test_rdp_recovery_keeps_host_exclusive_until_worker_exits(
             await asyncio.wait_for(entered.wait(), 3)
             assert (await client.get(base + "/local-preview/state")).json()["busy"]
             rejected = await client.post(
-                base + "/local-mode", json={"mode": "desktop-session"}
+                base + "/local-mode",
+                json={"mode": "desktop-session", "expectedMode": "local-rdp"},
             )
             assert rejected.json() == {"code": "local_session_mode_busy"}
             assert (await client.post(url, json=body)).json() == {

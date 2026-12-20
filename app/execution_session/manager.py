@@ -236,16 +236,40 @@ class ExecutionSessionManager:
         finally:
             self._rdp_environment_busy = False
 
-    def set_local_mode(self, mode: LocalSessionMode) -> None:
+    async def set_local_mode(
+        self,
+        mode: LocalSessionMode,
+        *,
+        expected: LocalSessionMode,
+        feature_enabled: Callable[[LocalSessionMode], bool | None],
+        check_only: bool = False,
+    ) -> None:
         if self._local_config is None:
             raise SessionUnsupported("local_preview_unavailable")
-        settings = self._local_config.read()
-        if settings.mode == mode:
+        if self.local_mode() != expected:
+            raise SessionConflict("session_mode_changed")
+        if expected == mode:
             return
-        if self.local_mode_busy():
-            raise SessionConflict("local_session_mode_busy")
-        settings.mode = mode
-        self._local_config.write(settings)
+        # 与新任务、预览和其他环境操作共用占位；预检与提交各自重新查询，不缓存许可。
+        with self.rdp_environment_operation():
+            try:
+                enabled = await asyncio.to_thread(feature_enabled, expected)
+            except Exception as error:
+                raise SessionConflict("session_mode_unknown") from error
+            if enabled is None:
+                raise SessionConflict("session_mode_unknown")
+            if enabled:
+                raise SessionConflict("session_mode_enabled")
+            if self._quitting or any(
+                self._kind_occupied(kind) for kind in ("child_session", "local_user")
+            ):
+                raise SessionConflict("local_session_mode_busy")
+            settings = self._local_config.read()
+            if settings.mode != expected:
+                raise SessionConflict("session_mode_changed")
+            if not check_only:
+                settings.mode = mode
+                self._local_config.write(settings)
 
     def bind_local_channel(
         self, bind: Callable[[list[LocalChannel]], LocalChannel]

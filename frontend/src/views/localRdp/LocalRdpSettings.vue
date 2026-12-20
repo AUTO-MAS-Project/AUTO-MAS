@@ -5,14 +5,13 @@ import { useI18n } from 'vue-i18n'
 import {
   AimOutlined,
   DeleteOutlined,
-  DesktopOutlined,
   FileTextOutlined,
   LinkOutlined,
   ScanOutlined,
   UnlockOutlined,
   UserAddOutlined,
 } from '@ant-design/icons-vue'
-import { AppModal, SectionCard, SettingRow } from '@/components/ui'
+import { AppModal, SettingRow } from '@/components/ui'
 import { getConfig, saveConfig } from '@/utils/config'
 import { openExternalUrl } from '@/utils/openExternal'
 import LocalRdpRecovery from './LocalRdpRecovery.vue'
@@ -48,7 +47,6 @@ const iniContent = ref('')
 const savingIni = ref(false)
 const iniError = ref('')
 const scanning = ref(false)
-const switching = ref(false)
 const acting = ref(new Set<string>())
 // 新增账户的草稿；提交失败时保留全部输入。
 const account = ref({
@@ -99,14 +97,10 @@ const canUninstall = computed(
 )
 const needsIni = computed(() => localMode.value && detection.value?.versionUncovered === true)
 const addLocked = computed(() => !supported.value || !localMode.value || state.value?.busy === true)
-const availableAccounts = computed(() => accounts.value ?? [])
+const availableAccounts = computed(() => (accounts.value ?? []).filter(item => !item.builtIn))
 const selectedAccount = computed(() =>
   availableAccounts.value.find(item => item.sid === account.value.sid)
 )
-const modeOptions = computed(() => [
-  { value: 'desktop-session', label: text('desktopSession') },
-  { value: 'local-rdp', label: text('localRdp') },
-])
 const resolutionOptions = computed(() => [
   { value: '1080p', label: '1920 × 1080' },
   { value: '1440p', label: '2560 × 1440' },
@@ -159,20 +153,6 @@ async function refreshState(showError = true) {
     if (before === state.value) applyState(next)
   } catch (error) {
     if (showError && !disposed) message.error(errorText(error, text('loadFailed')))
-  }
-}
-async function changeMode(value: unknown) {
-  const invoke = window.electronAPI?.localRdp
-  if (value !== 'desktop-session' && value !== 'local-rdp') return
-  if (!invoke || value === mode.value || switching.value || state.value?.busy) return
-  switching.value = true
-  try {
-    applyState(await invoke('mode', { mode: value }))
-  } catch (error) {
-    message.error(errorText(error, text('switchFailed')))
-    await refreshState(false)
-  } finally {
-    switching.value = false
   }
 }
 async function runAction(kind: 'detect' | 'scan') {
@@ -391,7 +371,7 @@ watch(
     void runAction('detect')
     void loadResolution()
     const timer = setInterval(() => {
-      if (!switching.value && !adding.value) void refreshState(false)
+      if (!adding.value) void refreshState(false)
     }, 1500)
     onCleanup(() => clearInterval(timer))
   },
@@ -408,7 +388,7 @@ watch(
 )
 </script>
 <template>
-  <SectionCard :title="text('title')" :icon="DesktopOutlined">
+  <div>
     <a-alert
       v-if="!apiAvailable || state?.supported === false"
       type="info"
@@ -423,16 +403,6 @@ watch(
       class="card-alert"
       :message="text('busy')"
     />
-
-    <SettingRow :label="text('mode')" :hint="text('modeHint')">
-      <a-segmented
-        :value="mode"
-        :options="modeOptions"
-        :disabled="!supported || !state || state.busy || switching"
-        :aria-label="text('mode')"
-        @change="changeMode"
-      />
-    </SettingRow>
 
     <SettingRow :label="text('resolution')" :hint="text('resolutionHint')">
       <a-select
@@ -549,8 +519,8 @@ watch(
 
     <SettingRow stacked :label="text('scanTitle')">
       <p v-if="accounts === null" class="tool-hint">{{ text('addHint') }}</p>
-      <div v-else-if="!accounts.length" class="empty-hint">{{ text('noAccounts') }}</div>
-      <a-list v-else size="small" bordered :data-source="accounts" class="result-list">
+      <div v-else-if="!availableAccounts.length" class="empty-hint">{{ text('noAccounts') }}</div>
+      <a-list v-else size="small" bordered :data-source="availableAccounts" class="result-list">
         <template #renderItem="{ item }">
           <a-list-item>
             <div class="item-main">
@@ -583,9 +553,7 @@ watch(
               <LocalRdpTaskActions
                 :key="item.id"
                 :channel="item"
-                :available="
-                  active && supported && localMode && !switching && !unlocking && !uninstalling
-                "
+                :available="active && supported && localMode && !unlocking && !uninstalling"
                 :acting="acting.has(item.id)"
                 :system-busy="systemBusy"
                 @preview="showPreview(item)"
@@ -678,6 +646,6 @@ watch(
         <a-alert v-if="formError" type="error" show-icon :message="formError" />
       </a-form>
     </AppModal>
-  </SectionCard>
+  </div>
 </template>
 <style scoped src="./localRdpSettings.css"></style>

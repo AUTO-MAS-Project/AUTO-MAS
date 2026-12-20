@@ -144,7 +144,10 @@
       "rdp_uninstall_state_invalid": "当前 RDP 事务不是已启用状态，无法卸载。",
       "rdp_uninstall_failed": "卸载 RDP 失败。",
       "rdp_recovery_admin_required": "请以管理员身份启动 AUTO-MAS。",
-      "wrapper_tool_running": "RDP 安装或卸载程序仍在运行，请等待它退出。"
+      "wrapper_tool_running": "RDP 安装或卸载程序仍在运行，请等待它退出。",
+      "session_mode_enabled": "当前模式仍已启用。请先关闭该功能或卸载对应补丁，再切换。",
+      "session_mode_unknown": "无法确认当前模式已关闭。请检查状态后重试。",
+      "session_mode_changed": "会话模式已被其他操作修改，请关闭此对话框并重新选择。"
     },
     "unlockSucceeded": "RDP 已启用，请重新检测后连接通道用户。",
     "unlockTitle": "启用本地多用户 RDP",
@@ -160,7 +163,12 @@
     "uninstalling": "正在卸载",
     "uninstallSucceeded": "RDP 已卸载并还原系统设置。",
     "uninstallFailed": "卸载 RDP 失败。",
-    "uninstallNeedsRecovery": "卸载未完成，仍有设置待恢复。"
+    "uninstallNeedsRecovery": "卸载未完成，仍有设置待恢复。",
+    "sessionSettings": "执行会话",
+    "switchTitle": "切换会话模式",
+    "switchNotice": "桌面分身和本地多用户互斥。切换后可能需要重新配置托管任务和队列项的执行会话；原目标不再可用时，本次执行快照将回退到主桌面。",
+    "switchStateUnknown": "无法确认当前会话模式。",
+    "retryRead": "重新读取"
   },
   "en-US": {
     "recovery": {
@@ -307,7 +315,10 @@
       "rdp_uninstall_state_invalid": "The current RDP transaction is not in an enabled state and cannot be uninstalled.",
       "rdp_uninstall_failed": "Could not uninstall RDP.",
       "rdp_recovery_admin_required": "Restart AUTO-MAS as administrator.",
-      "wrapper_tool_running": "An RDP installer or uninstaller is still running. Wait for it to exit."
+      "wrapper_tool_running": "An RDP installer or uninstaller is still running. Wait for it to exit.",
+      "session_mode_enabled": "The current mode is still enabled. Turn it off or remove its patch before switching.",
+      "session_mode_unknown": "Unable to confirm that the current mode is off. Check its status and try again.",
+      "session_mode_changed": "The mode has changed. Close this dialog and select it again."
     },
     "unlockSucceeded": "RDP is enabled. Check the environment again and connect a channel user.",
     "unlockTitle": "Enable local multi-user RDP",
@@ -323,7 +334,12 @@
     "uninstalling": "Uninstalling",
     "uninstallSucceeded": "RDP was uninstalled and system settings were restored.",
     "uninstallFailed": "Could not uninstall RDP.",
-    "uninstallNeedsRecovery": "Uninstall did not complete. Some settings still need recovery."
+    "uninstallNeedsRecovery": "Uninstall did not complete. Some settings still need recovery.",
+    "sessionSettings": "Execution sessions",
+    "switchTitle": "Switch session mode",
+    "switchNotice": "Desktop clone and local multi-user mode are mutually exclusive. You may need to reconfigure execution sessions for managed tasks and queue items. If a previous target is unavailable, the run snapshot falls back to the main desktop.",
+    "switchStateUnknown": "The current session mode could not be confirmed.",
+    "retryRead": "Retry"
   },
   "ja-JP": {
     "recovery": {
@@ -485,7 +501,15 @@
       "rdp_uninstall_state_invalid": "現在の RDP トランザクションは有効化完了状態ではないため、アンインストールできません。",
       "rdp_uninstall_failed": "RDP のアンインストールに失敗しました。",
       "rdp_recovery_admin_required": "AUTO-MAS を管理者として起動してください。",
-      "wrapper_tool_running": "RDP のインストーラーまたはアンインストーラーが実行中です。終了を待ってください。"
-    }
+      "wrapper_tool_running": "RDP のインストーラーまたはアンインストーラーが実行中です。終了を待ってください。",
+      "session_mode_enabled": "現在のモードがまだ有効です。対応する機能を無効にするかパッチを削除してから切り替えてください。",
+      "session_mode_unknown": "現在のモードが無効であることを確認できません。状態を確認して再試行してください。",
+      "session_mode_changed": "モードが変更されました。ダイアログを閉じてもう一度選択してください。"
+    },
+    "sessionSettings": "実行セッション",
+    "switchTitle": "セッションモードの切り替え",
+    "switchNotice": "デスクトップ分身とローカルマルチユーザーは併用できません。切り替えた後、管理タスクやキュー項目の実行セッションを再設定する必要があります。以前の対象を利用できない場合、実行時のスナップショットはメインデスクトップを使用します。",
+    "switchStateUnknown": "現在のセッションモードを確認できません。",
+    "retryRead": "再読み込み"
   }
 }

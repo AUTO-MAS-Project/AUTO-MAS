@@ -8,6 +8,7 @@ export interface LocalRdpAccount {
   username: string
   sid: string
   enabled: boolean
+  builtIn: boolean
   current: boolean
   usable: boolean
   rdpAllowed: boolean
@@ -75,7 +76,11 @@ export interface LocalRdpAccountInput {
 
 export interface LocalRdpRequest {
   state: [undefined, LocalRdpState]
-  mode: [{ mode: LocalRdpMode }, LocalRdpState]
+  modeState: [undefined, { mode: LocalRdpMode; supported: boolean }]
+  mode: [
+    { mode: LocalRdpMode; expectedMode: LocalRdpMode; checkOnly: boolean },
+    { mode: LocalRdpMode },
+  ]
   detect: [undefined, LocalRdpDetection]
   saveIni: [{ content: string }, LocalRdpDetection]
   unlock: [

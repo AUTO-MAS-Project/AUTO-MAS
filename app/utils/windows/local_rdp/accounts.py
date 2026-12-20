@@ -62,6 +62,7 @@ def _account(user: dict, current_sid: str, rdp_groups: set[str]) -> dict:
     result = {
         "username": name,
         "sid": sid,
+        "builtIn": built_in,
         "enabled": enabled,
         "current": current,
         "usable": enabled and not current and not built_in,
