@@ -1,0 +1,14 @@
+{
+  "plugins.azurpilot_adapter.config.info.name": "AzurPilot",
+  "plugins.azurpilot_adapter.config.Runtime": "Runtime",
+  "plugins.azurpilot_adapter.config.Run": "Execution",
+  "plugins.azurpilot_adapter.config.Runtime.RootPath": "AzurPilot path",
+  "plugins.azurpilot_adapter.config.Runtime.Host": "WebUI host",
+  "plugins.azurpilot_adapter.config.Runtime.Port": "WebUI port",
+  "plugins.azurpilot_adapter.config.Runtime.Key": "WebUI key",
+  "plugins.azurpilot_adapter.config.Runtime.LaunchOnDemand": "Launch when unavailable",
+  "plugins.azurpilot_adapter.config.Run.Task": "Default task",
+  "plugins.azurpilot_adapter.config.Run.StopAfterRun": "Stop after run",
+  "plugins.azurpilot_adapter.config.users.info.instance": "AP instance",
+  "plugins.azurpilot_adapter.config.users.info.task": "Instance task"
+}

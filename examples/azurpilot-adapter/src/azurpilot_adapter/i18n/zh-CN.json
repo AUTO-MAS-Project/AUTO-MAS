@@ -1,0 +1,14 @@
+{
+  "plugins.azurpilot_adapter.config.info.name": "AzurPilot",
+  "plugins.azurpilot_adapter.config.Runtime": "运行时",
+  "plugins.azurpilot_adapter.config.Run": "执行",
+  "plugins.azurpilot_adapter.config.Runtime.RootPath": "AzurPilot 路径",
+  "plugins.azurpilot_adapter.config.Runtime.Host": "WebUI 主机",
+  "plugins.azurpilot_adapter.config.Runtime.Port": "WebUI 端口",
+  "plugins.azurpilot_adapter.config.Runtime.Key": "WebUI 密钥",
+  "plugins.azurpilot_adapter.config.Runtime.LaunchOnDemand": "不可用时自动启动",
+  "plugins.azurpilot_adapter.config.Run.Task": "默认任务",
+  "plugins.azurpilot_adapter.config.Run.StopAfterRun": "任务结束后停止",
+  "plugins.azurpilot_adapter.config.users.info.instance": "AP 实例",
+  "plugins.azurpilot_adapter.config.users.info.task": "实例任务"
+}

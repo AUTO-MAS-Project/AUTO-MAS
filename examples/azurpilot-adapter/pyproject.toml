@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "auto-mas-azurpilot-adapter"
+version = "0.1.0"
+description = "AUTO-MAS script adapter for AzurPilot via its WebUI WebSocket API"
+readme = "README.md"
+requires-python = ">=3.12"
+keywords = ["auto-mas-plugin", "auto-mas-id:azurpilot_adapter"]
+dependencies = ["auto-mas-core>=5.10.0b1,<6", "websockets>=15.0.1,<16"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+azurpilot_adapter = ["i18n/*.json"]

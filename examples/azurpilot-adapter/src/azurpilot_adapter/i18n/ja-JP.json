@@ -1,0 +1,14 @@
+{
+  "plugins.azurpilot_adapter.config.info.name": "AzurPilot",
+  "plugins.azurpilot_adapter.config.Runtime": "実行環境",
+  "plugins.azurpilot_adapter.config.Run": "実行",
+  "plugins.azurpilot_adapter.config.Runtime.RootPath": "AzurPilot パス",
+  "plugins.azurpilot_adapter.config.Runtime.Host": "WebUI ホスト",
+  "plugins.azurpilot_adapter.config.Runtime.Port": "WebUI ポート",
+  "plugins.azurpilot_adapter.config.Runtime.Key": "WebUI キー",
+  "plugins.azurpilot_adapter.config.Runtime.LaunchOnDemand": "利用できない場合に起動",
+  "plugins.azurpilot_adapter.config.Run.Task": "既定のタスク",
+  "plugins.azurpilot_adapter.config.Run.StopAfterRun": "実行後に停止",
+  "plugins.azurpilot_adapter.config.users.info.instance": "AP インスタンス",
+  "plugins.azurpilot_adapter.config.users.info.task": "インスタンスのタスク"
+}
