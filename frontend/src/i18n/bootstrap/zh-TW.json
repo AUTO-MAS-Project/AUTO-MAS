@@ -1,4 +1,25 @@
 {
+  "pluginBatch": {
+    "openRepair": "開啟啟動修復",
+    "removedKept": "套件已移除，設定保留",
+    "recent": "查看外掛變更結果",
+    "title": "批次變更外掛",
+    "selected": "預覽外掛變更（{count} 項）",
+    "added": "已加入外掛變更",
+    "remove": "撤掉",
+    "preview": "聯合預覽",
+    "preserveData": "只解除安裝發行套件，保留現有設定與資料。",
+    "taskCount": "執行中的工作：{count}",
+    "background": "還有背景操作需要收尾。",
+    "wait": "等待工作結束",
+    "stop": "停止執行中的工作",
+    "edit": "返回修改",
+    "apply": "確認並套用",
+    "done": "後端已就緒，批次已結束。",
+    "rolledBack": "新環境啟動失敗，已還原舊環境",
+    "repair": "交接未完成，還原前請查看下方資訊。",
+    "operation": "操作編號：{id}"
+  },
   "pluginConflict": {
     "revokedVersions": "已撤回版本",
     "startup": {

@@ -28,9 +28,9 @@ const LOCALE_CATALOGS = {
   'zh-CN': { runtime: 'zh_CN' },
   'en-US': { runtime: 'en' },
   'ja-JP': { runtime: 'ja' },
-  'zh-TW': { runtime: 'zh_TW', optionalPlugin: true },
-  'de-DE': { runtime: 'de_DE', optionalPlugin: true, legacyPlugin: 'de' },
-  'sv-SE': { runtime: 'sv_SE', optionalPlugin: true, legacyPlugin: 'sv' },
+  'zh-TW': { runtime: 'zh_TW', optionalPlugin: true, localRdp: 'zh-CN' },
+  'de-DE': { runtime: 'de_DE', optionalPlugin: true, legacyPlugin: 'de', localRdp: 'en-US' },
+  'sv-SE': { runtime: 'sv_SE', optionalPlugin: true, legacyPlugin: 'sv', localRdp: 'en-US' },
 }
 const BACKEND_DIR = join(FRONTEND, '..', 'app')
 const args = process.argv.slice(2)
@@ -150,6 +150,10 @@ const numberArg = (name, fallback) => {
   return hit ? Number(hit.slice(name.length + 3)) : fallback
 }
 
+const localRdpMessages = JSON.parse(
+  readFileSync(join(SRC_DIR, '../electron/services/localRdpMessages.json'), 'utf8')
+)
+
 const loadLocale = async locale => {
   const desktopSession = JSON.parse(
     readFileSync(join(SRC_DIR, '../electron/services/desktopSessionMessages.json'), 'utf8')
@@ -158,6 +162,8 @@ const loadLocale = async locale => {
     bootstrap: {
       ...JSON.parse(readFileSync(join(BOOTSTRAP_DIR, locale + '.json'), 'utf8')),
       desktopSession,
+      // 与 src/i18n/index.ts 一致：本地多用户词表独立维护，繁中回退简中，德语和瑞典语回退英文。
+      localRdp: localRdpMessages[LOCALE_CATALOGS[locale].localRdp ?? locale],
     },
     core: {},
   }

@@ -1,15 +1,17 @@
 """执行会话配置选项。"""
 
 from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, SecretStr
 
-from app.execution_session import child_provider, sessions
+from app.execution_session import ExecutionSessionSpec, child_provider, sessions
 from app.execution_session.child_session.provider import LoginReply
 from app.execution_session.errors import SessionUnavailable
 from app.execution_session.types import AuthMode
 from app.models.schema import ComboBoxItem, ComboBoxOut, OutBase
+from app.models.task import TaskMode
 from app.utils.remote_origin import is_remote_request
 
 # TODO(#2550)：远程 Web 的操作权限待定，暂不加入远程网关白名单。
@@ -19,12 +21,43 @@ router = APIRouter(prefix="/api/execution-session", tags=["ExecutionSession"])
 @router.get("/options", response_model=ComboBoxOut)
 async def execution_session_options(
     scope: Literal["script", "queue_item"],
+    scriptId: UUID | None = None,
+    mode: TaskMode | None = None,
 ) -> ComboBoxOut:
-    """只枚举已注册的通道，不触发连接。"""
+    """按所选托管的能力过滤已注册通道；不连接、也不修改配置。"""
+    from app.core import Config
+    from app.execution_session.temporary import query_task_reason
+
+    # 旧原生配置／查看没有宿主持久化契约，始终仅在主桌面打开。
+    if scope == "script" and mode in (TaskMode.SCRIPT_CONFIG, TaskMode.SCRIPT_VIEW):
+        return ComboBoxOut(data=[ComboBoxItem(label="主桌面", value="main")])
+
+    entry = Config.ScriptConfig.get(scriptId) if scriptId is not None else None
+    options = sessions.options(queue_item=scope == "queue_item")
+    allowed = {"main"}
+    if entry is not None:
+        for option in options:
+            if (
+                option.value not in ("inherit", "main")
+                and await query_task_reason(
+                    entry, ExecutionSessionSpec.resolve(option.value)
+                )
+                is None
+            ):
+                allowed.add(option.value)
+    if scope == "queue_item":
+        from app.models.config import ScriptEntry
+
+        if (
+            not isinstance(entry, ScriptEntry)
+            or entry.execution_session.target in allowed
+        ):
+            allowed.add("inherit")
     return ComboBoxOut(
         data=[
             ComboBoxItem(label=option.label, value=option.value)
-            for option in sessions.options(queue_item=scope == "queue_item")
+            for option in options
+            if option.value in allowed
         ]
     )
 

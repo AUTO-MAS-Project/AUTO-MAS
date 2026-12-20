@@ -6,7 +6,11 @@ const { handle, authorize, windows, showMessageBox } = vi.hoisted(() => ({
   handle: vi.fn(),
   authorize: vi.fn(() => true),
   showMessageBox: vi.fn(async () => ({ response: 0 })),
-  windows: [] as { show: ReturnType<typeof vi.fn>; isDestroyed: () => boolean }[],
+  windows: [] as (EventEmitter & {
+    show: ReturnType<typeof vi.fn>
+    focus: ReturnType<typeof vi.fn>
+    isDestroyed: () => boolean
+  })[],
 }))
 
 vi.mock('electron', () => ({
@@ -276,3 +280,105 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
     await service.waitForSystemOperations()
   }
 )
+
+it.each(['cancel', 'app-quit', 'detach'] as const)(
+  'repeated close stays intercepted until the preview owner settles (%s)',
+  async outcome => {
+    vi.stubGlobal(
+      'process',
+      Object.create(process, {
+        platform: { value: 'win32' },
+        arch: { value: 'x64' },
+      })
+    )
+    const fetch = vi.fn(async () =>
+      Response.json({
+        channels: [{ id: 'one', username: 'Test', phase: 'connected' }],
+      })
+    )
+    vi.stubGlobal('fetch', fetch)
+    let quitting = false
+    const service = registerLocalRdp(
+      () => ({}) as Electron.BrowserWindow,
+      () => quitting
+    )
+    try {
+      await handle.mock.calls[0][1]({}, 'connect', { id: 'one' })
+      let answer!: (result: { response: number }) => void
+      showMessageBox.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            answer = resolve
+          })
+      )
+      for (let i = 0; i < 2; ++i) {
+        const event = { preventDefault: vi.fn() }
+        windows[0].emit('close', event)
+        expect(event.preventDefault).toHaveBeenCalledOnce()
+      }
+      expect(showMessageBox).toHaveBeenCalledOnce()
+      expect(fetch).toHaveBeenCalledTimes(1)
+      quitting = outcome === 'app-quit'
+      answer({ response: outcome === 'cancel' ? 0 : quitting ? 2 : 1 })
+      // Wait one event-loop turn for the native response and host ACK.
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(windows[0].isDestroyed()).toBe(outcome === 'detach')
+      expect(fetch).toHaveBeenCalledTimes(outcome === 'detach' ? 2 : 1)
+      if (outcome === 'detach') {
+        expect(fetch).toHaveBeenLastCalledWith(
+          expect.stringContaining('/detach'),
+          expect.anything()
+        )
+      }
+    } finally {
+      service.finalizePreviewForQuit()
+    }
+  }
+)
+
+it('区分已有会话、挂载于当前 Electron 的窗口和分离后的后台会话', async () => {
+  // 此用例只运行本文件模拟的 BrowserWindow/fetch，不依赖 Windows 会话。
+  const snapshot = {
+    supported: true,
+    mode: 'local-rdp',
+    busy: true,
+    channels: [
+      {
+        id: 'one',
+        username: 'Test',
+        phase: 'connected',
+        controlMode: 'mas',
+        previewState: 'attached',
+      },
+    ],
+  }
+  const fetch = vi.fn(async () => Response.json(snapshot))
+  vi.stubGlobal('fetch', fetch)
+  const currentProcess = process
+  const pretendWindows = Object.create(currentProcess)
+  Object.defineProperties(pretendWindows, {
+    platform: { value: 'win32' },
+    arch: { value: 'x64' },
+  })
+  vi.stubGlobal('process', pretendWindows)
+  const service = registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+  vi.stubGlobal('process', currentProcess)
+  const invoke = handle.mock.calls[0][1]
+  try {
+    await expect(invoke({}, 'state')).resolves.toMatchObject({
+      channels: [{ phase: 'connected', previewState: 'none' }],
+    })
+    await expect(invoke({}, 'show', { id: 'one' })).resolves.toMatchObject({
+      channels: [{ phase: 'connected', previewState: 'attached' }],
+    })
+    await expect(invoke({}, 'control', { id: 'one', mode: 'manual' })).resolves.toMatchObject({
+      channels: [{ phase: 'connected', previewState: 'attached' }],
+    })
+    await expect(invoke({}, 'disconnect', { id: 'one' })).resolves.toMatchObject({
+      channels: [{ phase: 'connected', previewState: 'none' }],
+    })
+    expect(windows[0].isDestroyed()).toBe(true)
+  } finally {
+    service.finalizePreviewForQuit()
+  }
+})

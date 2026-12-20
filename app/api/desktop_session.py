@@ -16,10 +16,14 @@ from app.execution_session import child_provider as provider
 from app.execution_session import sessions
 from app.execution_session.child_session.provider import ChildSessionProvider
 from app.execution_session.errors import SessionUnavailable
-from app.execution_session.local_user_session.settings import LocalSessionMode
 from app.execution_session.lifecycle_log import lifecycle_scope
+from app.execution_session.local_user_session.settings import LocalSessionMode
 from app.execution_session.temporary import CHILD, launch, preview
-from app.execution_session.types import CloseResult, SessionControlMode
+from app.execution_session.types import (
+    CloseResult,
+    ExecutionSessionSpec,
+    SessionControlMode,
+)
 from app.utils.windows.rdp_status import RdpStatus, read_rdp_status
 
 from .local_user_preview import router as local_preview_router
@@ -148,6 +152,7 @@ async def set_local_mode(update: LocalModeUpdate) -> dict[str, Any]:
 
 class TemporaryStart(BaseModel):
     targets: list[UUID] = Field(min_length=1, max_length=100)
+    channelId: str | None = Field(default=None, min_length=1, pattern=r"^[^:\s]+$")
     preview: bool = False
     confirmedMain: set[tuple[UUID, UUID]] = Field(default_factory=set)
     mainOnly: bool = False
@@ -158,6 +163,16 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
     from app.core import Config
     from app.core.task_manager import script_config_name
 
+    session = (
+        ExecutionSessionSpec(kind="local_user", channel_id=selection.channelId)
+        if selection.channelId is not None
+        else CHILD
+    )
+    if selection.channelId is not None:
+        try:
+            sessions.check_work_admission(session, require_listed=True)
+        except SessionUnavailable:
+            return {"code": "local_channel_unavailable"}
     results = []
     for uid in dict.fromkeys(selection.targets):
         queue = Config.QueueConfig.get(uid)
@@ -192,12 +207,15 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
                         else item.label,
                         reason=item.reason,
                     )
-                    for item in await preview(uid)
+                    for item in await preview(uid, session)
                 ]
             else:
                 ChangeGate.check_accepting()
                 task = await launch(
-                    uid, selection.confirmedMain, main_only=selection.mainOnly
+                    uid,
+                    selection.confirmedMain,
+                    session=session,
+                    main_only=selection.mainOnly,
                 )
                 if task is None:
                     row["code"] = "unsupported_target"
@@ -209,6 +227,8 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
             row.update(code="dispatch_failed", reason=e.reason)
         except (ValueError, RuntimeError):
             row["code"] = "dispatch_failed"
+    if selection.channelId is not None:
+        return {"channelId": selection.channelId, "results": results}
     return {"results": results}
 
 
@@ -423,9 +443,21 @@ async def _inspect(
 
 
 @router.post("/risk")
-async def risk() -> dict[str, Any]:
+async def risk(scope: Literal["preview", "app"] = "preview") -> dict[str, Any]:
     from app.core import TaskManager
 
+    if scope == "app":
+        occupied, active_tasks = sessions.quit_activity("local_user")
+        if occupied:
+            # Local-user mode and desktop clone are mutually exclusive. Keep the
+            # native app prompt independent of the clone's per-window close token.
+            return {
+                "active": True,
+                "activeTasks": active_tasks,
+                "localSessionsActive": True,
+                "controlMode": None,
+                "unmanagedPrograms": None,
+            }
     token = sessions.close_token(CHILD)
     names = await provider.unmanaged()
     if token != sessions.close_token(CHILD):

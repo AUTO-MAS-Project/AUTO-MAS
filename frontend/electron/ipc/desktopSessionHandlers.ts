@@ -35,6 +35,7 @@ import { isApplicationWindowSender } from './analyticsHandlers'
 import { createHmac } from 'node:crypto'
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
 import { getLocalApiEndpoint } from './initializationHandlers'
+import { guardSessionPreviewClose } from '../services/sessionPreviewClose'
 import { normalizeLocale } from '../utils/appLocale'
 import desktopSessionMessages from '../services/desktopSessionMessages.json'
 
@@ -420,9 +421,23 @@ export function registerDesktopSession(
     if (preview) prompts.get(preview)?.finish('cancel')
     quitConsent = (async () => {
       try {
-        const risk = await service.closeRisk()
+        const risk = await service.closeRisk('app')
         if (previewFinalized || (!risk.active && !service.active)) return true
         revealPromptOwner(owner)
+        if (risk.localSessionsActive) {
+          // Consent only: the backend owns the current login, task and quit policy.
+          const text = labels()
+          const decision = await showNativePrompt(owner, {
+            type: 'warning',
+            title: 'AUTO-MAS',
+            message: text.quitWithLocalSessionsQuestion,
+            buttons: [text.cancel, text.confirmContinue],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          }).catch(() => null)
+          return !previewFinalized && decision?.response === 1
+        }
         return (await askToClose(owner, 'app', risk)) === 'logoff'
       } catch {
         // 无活跃预览且后端正在启动时，交给权威退出预检判定。
@@ -586,11 +601,7 @@ export function registerDesktopSession(
     window.webContents.on('will-navigate', event => event.preventDefault())
     window.on('page-title-updated', event => event.preventDefault())
     window.on('ready-to-show', () => window.show())
-    window.on('close', event => {
-      if (previewFinalized) return
-      event.preventDefault()
-      void confirmClose()
-    })
+    guardSessionPreviewClose(window, () => previewFinalized, () => confirmClose())
     window.webContents.on('render-process-gone', () => {
       if (preview === window) finishAutoConnect('failed')
     })

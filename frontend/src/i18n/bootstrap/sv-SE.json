@@ -1,4 +1,25 @@
 {
+  "pluginBatch": {
+    "openRepair": "Öppna startåterställning",
+    "removedKept": "Paket borttaget, inställningar behållna",
+    "recent": "Visa tilläggsändringar",
+    "title": "Ändra flera tillägg",
+    "selected": "Förhandsvisa tilläggsändringar ({count})",
+    "added": "Tillagt i urvalet",
+    "remove": "Ta bort",
+    "preview": "Förhandsvisa tillsammans",
+    "preserveData": "Endast paketet avinstalleras. Befintliga inställningar och data behålls.",
+    "taskCount": "Pågående uppgifter: {count}",
+    "background": "Bakgrundsarbete behöver också avslutas.",
+    "wait": "Vänta tills uppgifterna är klara",
+    "stop": "Stoppa pågående uppgifter",
+    "edit": "Tillbaka till urval",
+    "apply": "Bekräfta och tillämpa",
+    "done": "Serverdelen är redo och batchen är avslutad.",
+    "rolledBack": "Den nya miljön kunde inte starta. Den tidigare återställdes.",
+    "repair": "Överlämningen slutfördes inte. Kontrollera detaljerna före återställning.",
+    "operation": "Åtgärds-ID: {id}"
+  },
   "pluginConflict": {
     "revokedVersions": "Uttagna versioner",
     "startup": {

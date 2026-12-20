@@ -355,6 +355,7 @@ beforeEach(async () => {
     backend: () => backend as never,
     backendUrl: () => local,
     ownsBackend: () => true,
+    runEnvironmentOperation: operation => operation(),
     quit,
   })
 })

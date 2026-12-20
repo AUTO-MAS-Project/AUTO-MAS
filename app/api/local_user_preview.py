@@ -17,7 +17,7 @@ from app.execution_session.local_user_session.preview import (
     resolution_size,
 )
 from app.execution_session.local_user_session.settings import LocalChannel
-from app.execution_session.types import SessionControlMode
+from app.execution_session.types import ExecutionSessionTarget, SessionControlMode
 
 router = APIRouter(prefix="/local-preview")
 SUPPORTED = sys.platform == "win32" and platform.machine().lower() in {
@@ -33,7 +33,11 @@ def _snapshot() -> dict[str, Any]:
         preview = service.connections.get(channel.id)
         # 只回传公开字段，兼容配置中可能存在的其它字段。
         row = channel.model_dump(include={"id", "username", "sid"})
-        if preview:
+        target = ExecutionSessionTarget(kind="local_user", channel_id=channel.id)
+        if sessions.cleanup_pending(target):
+            # A stopped preview process is not proof that Windows ended the login.
+            row.update(phase="disconnecting", controlMode=sessions.control_mode(target))
+        elif preview:
             row.update(
                 phase="disconnecting"
                 if preview.stop.is_set()

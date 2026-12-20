@@ -1,3 +1,5 @@
+import type { DesktopQueueResult } from './desktopSessionProtocol'
+
 export type LocalRdpMode = 'desktop-session' | 'local-rdp'
 export type LocalRdpControlMode = 'manual' | 'mas'
 export type LocalRdpResolution = '1080p' | '1440p' | 'primary'
@@ -18,7 +20,16 @@ export interface LocalRdpChannel {
   sid: string
   phase: 'idle' | 'connecting' | 'connected' | 'disconnecting' | 'error'
   detail?: string
+  /** 仅由 Electron 补充：会话就绪不代表这扇预览已经附加。 */
+  previewState?: 'none' | 'opening' | 'attached' | 'closing'
   controlMode?: LocalRdpControlMode
+}
+
+export function localRdpConnectionAction(channel: LocalRdpChannel) {
+  if (channel.phase === 'disconnecting' || channel.previewState === 'closing') return
+  if (channel.previewState === 'opening') return 'cancel'
+  if (channel.phase === 'connected' && channel.previewState === 'attached') return 'disconnect'
+  if (channel.phase === 'idle' || channel.phase === 'error') return 'connect'
 }
 
 export interface LocalRdpState {
@@ -91,6 +102,7 @@ export interface LocalRdpRequest {
   scan: [undefined, { accounts: LocalRdpAccount[] }]
   add: [LocalRdpAccountInput, LocalRdpState]
   connect: [{ id: string; resolution: LocalRdpResolution }, LocalRdpState]
+  startTask: [{ id: string; target: string }, DesktopQueueResult]
   disconnect: [{ id: string }, LocalRdpState]
   show: [{ id: string }, LocalRdpState]
   control: [{ id: string; mode: LocalRdpControlMode }, LocalRdpState]

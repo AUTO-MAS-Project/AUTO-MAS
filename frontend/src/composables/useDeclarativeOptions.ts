@@ -36,15 +36,17 @@ const missing = (value: unknown) => value == null
 /** 查询按配置、来源和草稿依赖隔离，旧请求只能更新自己的缓存。 */
 export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
   const { t, locale } = useI18n()
-  function hostOptions(hint: DeclarativeHint, gameId: unknown) {
+  function hostOptions(hint: DeclarativeHint, gameId: unknown, scriptId?: string) {
     switch (hint.endpoint) {
       case '/api/execution-session/options?scope=script':
         return ExecutionSessionService.executionSessionOptionsApiExecutionSessionOptionsGet(
-          'script'
+          'script',
+          scriptId
         )
       case '/api/execution-session/options?scope=queue_item':
         return ExecutionSessionService.executionSessionOptionsApiExecutionSessionOptionsGet(
-          'queue_item'
+          'queue_item',
+          scriptId
         )
       case '/api/plugin/options/games':
         return Service.pluginGameOptionsApiPluginOptionsGamesPost()
@@ -74,6 +76,12 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
       ])
     )
     const deps = (hint.deps ?? []).map(path => dependency(target.value, path))
+    const scriptId =
+      hint.endpoint === '/api/execution-session/options?scope=script'
+        ? uid
+        : hint.endpoint === '/api/execution-session/options?scope=queue_item'
+          ? (target.value.Info as { ScriptId?: string } | undefined)?.ScriptId
+          : undefined
     const language = locale.value
     const ready = source
       ? !!pluginName && !Object.values(params).some(missing)
@@ -85,7 +93,7 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
       uid,
       ...(source
         ? [pluginName, source, params, language]
-        : [hint.endpoint, deps, ...(hint.plan_type ? [hint.plan_type] : [])]),
+        : [hint.endpoint, deps, scriptId, ...(hint.plan_type ? [hint.plan_type] : [])]),
     ]
     async function load(): Promise<Required<DeclarativeOption>[]> {
       // 插件网关不在 OpenAPI 中，沿用生成客户端的地址、鉴权和查询参数编码。
@@ -97,7 +105,7 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
                 url: `/api/plugin/${encodeURIComponent(pluginName!)}/options/${encodeURIComponent(source)}`,
                 query: { ...params, locale: language },
               })
-            : hostOptions(hint, deps[0]),
+            : hostOptions(hint, deps[0], scriptId === '-' ? undefined : scriptId),
         t('core.scripts.optionsLoadFailed')
       )
       return (response.data ?? []).flatMap(({ value, label }) =>
@@ -143,7 +151,8 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
     )
   }
   function optionsFor(group: string, hint: DeclarativeHint): Required<DeclarativeOption>[] {
-    if (hint.option_source) return queryFor(group, hint)?.data ?? []
+    if (hint.option_source || hint.endpoint?.startsWith('/api/execution-session/options?'))
+      return queryFor(group, hint)?.data ?? []
     if (hint.endpoint)
       return [
         { value: '-', label: t('core.scripts.noAssociation') },

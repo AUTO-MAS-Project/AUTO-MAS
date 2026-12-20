@@ -4,13 +4,21 @@ import { useQuery } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import { ExecutionSessionService } from '@/api/services/ExecutionSessionService'
 
-const props = defineProps<{ scope: 'script' | 'queue_item'; value: string; disabled?: boolean }>()
+const props = defineProps<{
+  scope: 'script' | 'queue_item'
+  value: string
+  scriptId?: string | null
+  disabled?: boolean
+}>()
 defineEmits<{ change: [value: string] }>()
 const { t } = useI18n()
 const query = useQuery({
-  queryKey: computed(() => ['execution-session', props.scope]),
+  queryKey: computed(() => ['execution-session', props.scope, props.scriptId]),
   queryFn: () =>
-    ExecutionSessionService.executionSessionOptionsApiExecutionSessionOptionsGet(props.scope),
+    ExecutionSessionService.executionSessionOptionsApiExecutionSessionOptionsGet(
+      props.scope,
+      props.scriptId && props.scriptId !== '-' ? props.scriptId : undefined
+    ),
 })
 const label = computed(() => t('bootstrap.desktopSession.executionSession'))
 const options = computed(() =>

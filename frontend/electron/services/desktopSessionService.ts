@@ -1,5 +1,6 @@
 import { getLocalApiEndpoint } from '../ipc/initializationHandlers'
 import { beginMainFeature } from './featureAnalytics'
+import { previewTargets, dispatchTargets, type TemporaryPlan } from './temporarySessionTasks'
 import { desktopSessionControlToken } from './desktopSessionControl'
 import {
   desktopSessionRebootCode,
@@ -21,13 +22,6 @@ type StartPrompts = {
     main: DesktopQueueResult[]
   }) => Promise<'split' | 'desktop' | 'cancel' | null>
 }
-type Candidate = {
-  itemId: string
-  scriptId: string
-  label: string
-  reason?: DesktopQueueResult['reason']
-}
-type Plan = DesktopQueueResult & { items?: Candidate[] }
 type EnvironmentChange =
   | { repairs: DesktopSessionRepair[]; allowPreservePendingReboot: boolean }
   | { undoRepair: string }
@@ -285,21 +279,13 @@ export class DesktopSessionService {
     let attached = false
     try {
       const { queueIds, ...options } = input
-      let results: Plan[] = []
-      let targets: Plan[] = []
+      let results: TemporaryPlan[] = []
+      let targets: TemporaryPlan[] = []
       let confirmedMain: [string, string][] = []
       if (signal.aborted) return { queues: [] }
       if (queueIds.length) {
         // 预览派发只读取配置。确认后才连接，避免闲置计时器在用户选择时开始。
-        const plan = await command<{ results: Plan[] }>(
-          'temporary',
-          {
-            targets: queueIds,
-            preview: true,
-          },
-          signal
-        )
-        results = plan.results
+        results = await previewTargets(command, queueIds, { signal })
         if (signal.aborted) return { queues: [] }
         const desktop: DesktopQueueResult[] = []
         const main: DesktopQueueResult[] = []
@@ -357,30 +343,7 @@ export class DesktopSessionService {
       }
       if (!queueIds.length) return { queues: [] }
       if (signal.aborted) return { queues: [] }
-      const operations = targets.map(() => beginMainFeature('task_start_result'))
-      let queues: DesktopQueueResult[] = []
-      try {
-        queues = (
-          await command<{ results: DesktopQueueResult[] }>(
-            'temporary',
-            {
-              targets: targets.map(row => row.queueId),
-              confirmedMain,
-              ...(mainOnly ? { mainOnly } : {}),
-            },
-            signal
-          )
-        ).results
-      } finally {
-        targets.forEach((row, i) =>
-          operations[i].finish({
-            source: 'desktop_session',
-            mode: 'AutoProxy',
-            target_kind: row.targetKind,
-            outcome: queues[i]?.taskId ? 'accepted' : 'failure',
-          })
-        )
-      }
+      const queues = await dispatchTargets(command, targets, confirmedMain, { mainOnly, signal })
       const accepted = queues.filter(row => row.taskId)
       if (accepted.length && !this.applicationExiting) this.tasksStarted(accepted)
       return { queues: [...queues, ...results.filter(row => row.code)] }
@@ -426,10 +389,14 @@ export class DesktopSessionService {
   async waitForStart() {
     await this.starting
   }
-  async closeRisk() {
-    return command<DesktopSessionCloseRisk & { active: boolean; sessionToken?: string | null }>(
-      'risk'
-    )
+  async closeRisk(scope: 'preview' | 'app' = 'preview') {
+    return command<
+      DesktopSessionCloseRisk & {
+        active: boolean
+        sessionToken?: string | null
+        localSessionsActive?: boolean
+      }
+    >(scope === 'app' ? 'risk?scope=app' : 'risk')
   }
   private view(body: object) {
     const result = this.views.then(() => {

@@ -18,7 +18,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: 构建本地多用户 RDP 原生运行时
+    - name: 准备验证包原有的独立资源
       uses: ./.github/actions/build-local-rdp
 
     - name: 设置 Node.js 环境
@@ -97,11 +97,6 @@ runs:
         if (-not (Test-Path -LiteralPath 'dist/win-unpacked/AUTO-MAS.exe' -PathType Leaf)) {
           throw 'Electron 构建未生成 AUTO-MAS.exe'
         }
-        $nativeDestination = 'dist/win-unpacked/resources/local-rdp'
-        Copy-Item -LiteralPath 'build-native/local-rdp' -Destination $nativeDestination -Recurse -ErrorAction Stop
-        if (-not (Test-Path -LiteralPath (Join-Path $nativeDestination 'auto-mas-local-rdp.exe') -PathType Leaf)) {
-          throw 'Windows 验证包缺少本地多用户 RDP 预览宿主'
-        }
         $wrapperDestination = 'dist/win-unpacked/resources/rdp-wrapper'
         Copy-Item -LiteralPath 'build-native/rdp-wrapper' -Destination $wrapperDestination -Recurse -ErrorAction Stop
         foreach ($name in @('rdpwrap.dll', 'rdpwrap.ini', 'LICENSE.txt', 'manifest.json')) {
@@ -109,3 +104,6 @@ runs:
             throw "Windows 验证包缺少随包 RDP Wrapper：$name"
           }
         }
+
+    - name: 放入本地 RDP 预览客户端
+      uses: ./.github/actions/stage-local-rdp-client

@@ -10,7 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
-from ..errors import SessionCleanupUnconfirmed, SessionConflict, SessionUnavailable
+from ..errors import (
+    SessionCleanupUnconfirmed,
+    SessionConflict,
+    SessionOpeningCleanupRequired,
+    SessionUnavailable,
+)
 from ..manager import ExecutionSessionManager
 from ..types import (
     CloseMode,
@@ -24,7 +29,8 @@ from .settings import LocalChannel
 
 SESSION_CONFIRM_TIMEOUT = 6.0
 SESSION_POLL_INTERVAL = 0.2
-RESOLUTION_SIZES = {"1080p": (1920, 1080), "1440p": (2560, 1440)}
+DEFAULT_SIZE = (1920, 1080)
+RESOLUTION_SIZES = {"1080p": DEFAULT_SIZE, "1440p": (2560, 1440)}
 
 
 def _primary_size() -> tuple[int, int]:
@@ -49,6 +55,14 @@ class PreviewWindow:
 
 
 @dataclass(frozen=True)
+class _OpeningPreview:
+    request_id: UUID
+    stop: asyncio.Event
+    finished: asyncio.Event
+    size: tuple[int, int]
+
+
+@dataclass(frozen=True)
 class AccountSession:
     active: bool
     rdp: bool
@@ -56,7 +70,9 @@ class AccountSession:
     logged_on_at: int
 
 
-def _account_sessions(username: str) -> dict[int, AccountSession]:
+def _account_sessions(
+    username: str, *, include_inactive: bool = False
+) -> dict[int, AccountSession]:
     import pywintypes
     import win32api
     import win32ts
@@ -70,7 +86,11 @@ def _account_sessions(username: str) -> dict[int, AccountSession]:
     try:
         for row in win32ts.WTSEnumerateSessions(server, 1, 0):
             session_id = row["SessionId"]
-            if not session_id or row["State"] not in states:
+            if (
+                not session_id
+                or row["State"] == win32ts.WTSListen
+                or (not include_inactive and row["State"] not in states)
+            ):
                 continue
             name = win32ts.WTSQuerySessionInformation(
                 server, session_id, win32ts.WTSUserName
@@ -86,7 +106,9 @@ def _account_sessions(username: str) -> dict[int, AccountSession]:
                 server, session_id, win32ts.WTSClientProtocolType
             )
             state, connected, logged_on = session_times(session_id)
-            if logged_on and state in states:
+            if include_inactive and not logged_on:
+                raise SessionUnavailable("local_session_identity_unverified")
+            if logged_on and (include_inactive or state in states):
                 found[session_id] = AccountSession(
                     state == win32ts.WTSActive, protocol == 2, connected, logged_on
                 )
@@ -96,7 +118,7 @@ def _account_sessions(username: str) -> dict[int, AccountSession]:
 
 
 def _parameters(
-    channel: LocalChannel, window: PreviewWindow | None
+    channel: LocalChannel, window: PreviewWindow | None, startup_size: tuple[int, int]
 ) -> tuple[bytes, dict[int, AccountSession]]:
     from app.utils.windows.local_rdp.accounts import credential
 
@@ -113,12 +135,14 @@ def _parameters(
             "host": "127.0.0.2",
             "hwnd": window.hwnd if window else "0",
             "parentPid": window.parent_pid if window else 0,
-            "width": window.width if window else 1920,
-            "height": window.height if window else 1080,
+            "width": window.width if window else startup_size[0],
+            "height": window.height if window else startup_size[1],
         },
         ensure_ascii=False,
     ).encode("utf-8")
-    return payload + b"\n", _account_sessions(channel.username)
+    # A transitional pre-existing login remains adopted, even if its connection
+    # only becomes active after the preview handshake.
+    return payload + b"\n", _account_sessions(channel.username, include_inactive=True)
 
 
 def _identify(
@@ -155,7 +179,10 @@ class LocalPreview:
         executable: Path,
         stopped: Callable[["LocalPreview"], None],
         stop: asyncio.Event,
+        *,
+        startup_size: tuple[int, int] = DEFAULT_SIZE,
     ):
+        self._startup_size = startup_size
         self.channel = channel
         self.window = window
         self.request_id = request_id
@@ -192,10 +219,13 @@ class LocalPreview:
         control_mode: SessionControlMode = "manual",
         cancel_event: asyncio.Event | None = None,
     ) -> ReadySession:
+        previous: dict[int, AccountSession] = {}
+        verified: ReadySession | None = None
+        submitted = False
         stop = asyncio.create_task((cancel_event or self.stop).wait())
         try:
             payload, previous = await asyncio.to_thread(
-                _parameters, self.channel, self.window
+                _parameters, self.channel, self.window, self._startup_size
             )
             if stop.done() or self.stop.is_set():
                 raise asyncio.CancelledError
@@ -211,6 +241,7 @@ class LocalPreview:
             pipe = self._process.stdin
             assert pipe is not None
             pipe.write(payload)
+            submitted = True
             del payload
             await pipe.drain()
             done, _ = await asyncio.wait(
@@ -228,17 +259,43 @@ class LocalPreview:
             from ..windows_session import verify_local_login
 
             await asyncio.to_thread(verify_local_login, ready, self.channel.sid)
+            verified = ready
             if control_mode == "mas" and not ready.adopted:
                 await self.set_control_mode("mas")
             return ready
-        except BaseException:
-            if not await self._disconnect():
+        except BaseException as opening_error:
+
+            def opening_gone() -> bool:
+                if self.is_live:
+                    return False
+                if not submitted or control_mode != "mas":
+                    return True
+                # 没有确认身份时绝不操作登录。仅以 Windows 报告的登录代次作
+                # 消极核对；看不清或出现新代次时，保留宿主占位等待下次复核。
+                try:
+                    current = _account_sessions(
+                        self.channel.username, include_inactive=True
+                    )
+                    return all(
+                        number in previous
+                        and previous[number].logged_on_at == login.logged_on_at
+                        for number, login in current.items()
+                    )
+                except (OSError, SessionUnavailable):
+                    return False
+
+            try:
+                closed = await self._disconnect()
+            except (OSError, RuntimeError, asyncio.CancelledError):
+                closed = False
+            if verified and control_mode == "mas" and not verified.adopted:
+                raise SessionOpeningCleanupRequired(
+                    "local_preview_control_unconfirmed", verified
+                ) from opening_error
+            if not closed or not await asyncio.to_thread(opening_gone):
                 raise SessionCleanupUnconfirmed(
-                    "local_preview_close_unverified",
-                    is_gone=lambda: (
-                        self._process is None or self._process.returncode is not None
-                    ),
-                )
+                    "local_preview_close_unverified", is_gone=opening_gone
+                ) from opening_error
             raise
         finally:
             stop.cancel()
@@ -422,7 +479,11 @@ class LocalPreviewService:
         self.executable = executable
         self.connections: dict[str, LocalPreview] = {}
         self._views: dict[str, UUID] = {}
-        self._opening: dict[str, tuple[UUID, asyncio.Event, asyncio.Event]] = {}
+        self._opening: dict[str, _OpeningPreview] = {}
+
+    def startup_size(self, channel_id: str) -> tuple[int, int]:
+        opening = self._opening.get(channel_id)
+        return opening.size if opening and not opening.stop.is_set() else DEFAULT_SIZE
 
     def stopped(self, preview: LocalPreview) -> None:
         channel_id = preview.channel.id
@@ -450,7 +511,9 @@ class LocalPreviewService:
             raise SessionConflict("session_in_use")
         self._views[channel_id] = request_id
         finished = asyncio.Event()
-        self._opening[channel_id] = (request_id, stop, finished)
+        self._opening[channel_id] = _OpeningPreview(
+            request_id, stop, finished, (window.width, window.height)
+        )
         attached = False
         try:
             lease = await self.sessions.acquire_session_lease(
@@ -477,9 +540,9 @@ class LocalPreviewService:
 
     async def detach(self, channel_id: str, request_id: UUID) -> None:
         if opening := self._opening.get(channel_id):
-            if opening[0] == request_id:
-                opening[1].set()
-                await opening[2].wait()
+            if opening.request_id == request_id:
+                opening.stop.set()
+                await opening.finished.wait()
             else:
                 return
         preview = self.get(channel_id, request_id)

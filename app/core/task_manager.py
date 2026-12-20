@@ -246,6 +246,8 @@ class _TaskManager:
                     TaskMode.SCRIPT_CONFIG,
                     TaskMode.SCRIPT_VIEW,
                 )
+                if session and temporary_sessions is not None:
+                    raise ValueError("原生配置和查看仅支持主桌面，不接受临时执行会话")
                 if session and len(node.children) != 1:
                     raise ValueError(
                         "配置和查看会话必须指定一个托管及一个用户或 default"
@@ -293,24 +295,22 @@ class _TaskManager:
                     entry = Config.ScriptConfig.get(script_id)
                     if entry is None:
                         raise ValueError(f"托管不存在：{script_id}")
-                    target = ExecutionSessionSpec()
-                    if temporary_sessions is not None:
-                        override = temporary_sessions.get(UUID(selected.uid))
-                        if (
-                            info.info.mode != TaskMode.AUTO_PROXY
-                            or not override
-                            or override[0] != entry.uid
-                        ):
-                            raise ValueError("临时分身启动项已变化，请重新确认")
-                        target = override[1]
-                    elif (
-                        isinstance(entry, ScriptEntry)
-                        and info.info.mode == TaskMode.AUTO_PROXY
-                    ):
-                        target = ExecutionSessionSpec.resolve(
-                            entry.execution_session.target,
+                    # 托管默认位置只用于正常运行，不决定原生编辑器的位置。
+                    target = (
+                        ExecutionSessionSpec()
+                        if session
+                        else ExecutionSessionSpec.resolve(
+                            entry.execution_session.target
+                            if isinstance(entry, ScriptEntry)
+                            else "main",
                             item.Info.ExecutionSession if item else "inherit",
                         )
+                    )
+                    if temporary_sessions is not None:
+                        override = temporary_sessions.get(UUID(selected.uid))
+                        if not override or override[0] != entry.uid:
+                            raise ValueError("临时分身启动项已变化，请重新确认")
+                        target = override[1]
                     if target in sealed_at_start or target in sessions.sealed:
                         raise ValueError("执行会话正在关闭")
                     sid = info.scripts.add(
@@ -405,6 +405,17 @@ class _TaskManager:
                     info.execution.after_accomplish_delay = (
                         queue.Info.AfterAccomplishDelay
                     )
+                # 仅复核本轮要运行的项；过期名单或今天不运行的项不能挡住其他托管。
+                from app.execution_session.temporary import query_task_reason
+
+                for scheduled in run.session_scripts():
+                    target = scheduled.info.execution_session
+                    if target.kind != "main" and (
+                        reason := await query_task_reason(
+                            Config.ScriptConfig.get(scheduled.script_id), target
+                        )
+                    ):
+                        raise ValueError(f"当前配置不支持目标执行会话（{reason}）")
                 run.reserve_session_work()
                 await info.commit()
                 # 时间表示成功受理，不等执行开始或完成；与完整建树共用原子边界。

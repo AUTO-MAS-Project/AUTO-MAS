@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { activeManifest } from './operationHandoffService'
 import { StartupHandoff } from './startupHandoff'
+import { planCandidate } from './startupCandidate'
+import { PluginBatchService } from './pluginBatchService'
 import type { InitializationProgress } from './initializationService'
 import {
   digest,
@@ -317,6 +319,80 @@ beforeEach(async () => {
   service = new StartupHandoff(launch, backend, boundary.confirm)
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+it('T15 同锁重验不比较市场文案，但仍比较版本、SDK、配置影响和真实锁字节', async () => {
+  current = { version, commit }
+  const launch = {
+    mode: 'managed',
+    appRoot: root,
+    dataRoot: root,
+    runtimePath: 'runtime.exe',
+  } as const
+  const op = newOperation(version, version, undefined, false, {})
+  op.kind = 'online_plugin_batch'
+  op.target.platform = identity.platform
+  const realInput = boundary.input.getMockImplementation()!
+  let customize = (value: Awaited<ReturnType<typeof realInput>>) => value
+  boundary.input.mockImplementation(async (...args) => customize(await realInput(...args)))
+  let revalidate!: () => Promise<void>
+  await planCandidate(
+    launch,
+    boundary.create(launch),
+    op,
+    undefined,
+    undefined,
+    new AbortController().signal,
+    vi.fn(),
+    async () => true,
+    {
+      baseUrl: 'http://127.0.0.1:8240',
+      requestedInstalls: [
+        { uid: 'market', packageName: 'auto-mas-test', pluginName: 'test', version: '2.0' },
+      ],
+      revalidate: validate => {
+        revalidate = validate
+      },
+    }
+  )
+
+  customize = input => ({
+    ...input,
+    plugins: [
+      {
+        ...input.plugins[0],
+        displayName: '另一个名字',
+        displayNameI18n: { 'zh-CN': '新名字' },
+        descriptionI18n: { 'zh-CN': '新介绍' },
+        tagsI18n: { 'zh-CN': ['新标签'] },
+      },
+    ],
+  })
+  boundary.query.mockClear()
+  await expect(revalidate()).resolves.toBeUndefined()
+  expect(boundary.query).toHaveBeenCalledOnce()
+  expect(boundary.query.mock.calls[0][2]).toMatchObject({
+    pinsOnly: false,
+    requestedInstalls: [{ packageName: 'auto-mas-test', version: '2.0' }],
+  })
+  customize = input => ({ ...input, baselineSdkVersion: '6.0' })
+  await expect(revalidate()).rejects.toMatchObject({ code: 'BASELINE_CHANGED' })
+  customize = input => ({ ...input, installedPackages: { 'auto-mas-test': '1.9' } })
+  await expect(revalidate()).rejects.toMatchObject({ code: 'BASELINE_CHANGED' })
+  customize = input => ({
+    ...input,
+    plugins: [{ ...input.plugins[0], affectedData: { scripts: 2, plans: 2, games: 0 } }],
+  })
+  await expect(revalidate()).rejects.toMatchObject({ code: 'BASELINE_CHANGED' })
+  customize = input => input
+  const lookup = boundary.query.getMockImplementation()!
+  boundary.query.mockImplementationOnce(async (...args) => {
+    await lookup(...args)
+    args[1].excludedVersions['auto-mas-test'] = ['2.0']
+  })
+  await expect(revalidate()).rejects.toMatchObject({ code: 'BASELINE_CHANGED' })
+  writeFileSync(path(op.lock!.path), 'modified')
+  await expect(revalidate()).rejects.toMatchObject({ code: 'BASELINE_CHANGED' })
+})
 
 it('优先阻断降级，即使记录无法解析也显示两个版本且不改现场', async () => {
   writeFileSync(path('runtime-state/operations/active.json'), '{')
@@ -685,6 +761,7 @@ it.each([false, true])(
         operationId: lastId,
         stage: 'verifying_boot',
         status: 'needs_repair',
+        target: { lastSuccessfulAppVersion: null },
         failureEvidence: { code: configError.code, failedStage: 'verifying_boot' },
       })
       expect(JSON.stringify(op.failureEvidence)).not.toContain('无法写入')
@@ -1450,6 +1527,83 @@ it('交接输入仅缺少暂存目录时保留同锁候选，不再准备或确�
   expect(actions).not.toContain('prepare')
   expect(boundary.confirm).not.toHaveBeenCalled()
 })
+it.each(['before-backup', 'replan', 'marked-before-checkpoint'] as const)(
+  'T15 中断转修复后首轮校验失败，下一次就绪仍可找回原号原选择 (%s)',
+  async kind => {
+    const op = await pendingOnline()
+    const selection = {
+      installs: [
+        { uid: 'market', pluginName: 'test', packageName: 'auto-mas-test', version: '2.0' },
+      ],
+      uninstalls: [],
+    }
+    op.pluginBatch = { selection }
+    op.stage = 'backing_up'
+    op.status = 'needs_repair'
+    if (kind !== 'before-backup') {
+      op.backup = { executor: 'python_online' }
+      op.failureEvidence.code = 'VERSION_REVOKED'
+    }
+    if (kind === 'marked-before-checkpoint')
+      writeJson(config, {
+        initializedVersion: version,
+        lastOnlinePluginBatch: { operationId: op.operationId, repreview: true },
+      })
+    writeJson(file, op)
+    const history = join(root, 'runtime-state/operations/history', op.operationId + '.json')
+    const launch = {
+      mode: 'managed',
+      appRoot: root,
+      dataRoot: root,
+      runtimePath: 'runtime.exe',
+    } as const
+    const reopen = () =>
+      new PluginBatchService(
+        () => launch,
+        () => backend as never,
+        () => version,
+        vi.fn()
+      )
+    boundary.query.mockResolvedValueOnce({ code: 'YANK_QUERY_INCOMPLETE', message: '暂未查明' })
+    expect(await service.run(version, version, vi.fn())).toMatchObject({ success: false })
+    expect(readJson(config)).toMatchObject({
+      lastOnlinePluginBatch: { operationId: op.operationId, repreview: true },
+    })
+    const original = kind !== 'replan' ? readJson(history) : undefined
+    if (kind !== 'replan') {
+      expect(original).toMatchObject({ operationId: op.operationId, pluginBatch: { selection } })
+      expect(active().operationId).not.toBe(op.operationId)
+    } else
+      expect(active()).toMatchObject({
+        operationId: op.operationId,
+        kind: 'existing_install_repair',
+      })
+    expect(reopen().status()).toEqual({ phase: 'idle' })
+    expect(actions).not.toContain('swap')
+    expect(backend.startForHandoff).not.toHaveBeenCalled()
+
+    const retry = active()
+    retry.processHandoff.owner.pid = 2147483647
+    writeJson(file, retry)
+    const read = boundary.input.getMockImplementation()!
+    boundary.input.mockImplementation(async (source, request) => {
+      expect(request.operationKind).toBe('existing_install_repair')
+      return read(source, request)
+    })
+    expect(
+      (await new StartupHandoff(launch, backend, boundary.confirm).run(version, version, vi.fn()))
+        .success
+    ).toBe(true)
+    backend.getStatus.mockReturnValue({ isRunning: true })
+    expect(reopen().status()).toMatchObject({
+      phase: 'failed',
+      operationId: op.operationId,
+      selection,
+    })
+    if (original) expect(readJson(history)).toEqual(original)
+  }
+)
+
 async function pendingOnline() {
   const op = await pendingUpgrade()
   current = { version, commit }
@@ -1489,6 +1643,61 @@ it('在线批次查询抖动保留原候选，退出才清理，已确认原锁�
   expect(active().lock).not.toBeNull()
   expect(actions.filter(item => item === 'discard-candidate')).toHaveLength(1)
 })
+it('整包读取修复选项时退出，仍按原号清理未应用候选', async () => {
+  const op = await pendingUpgrade()
+  const create = boundary.create.getMockImplementation()!
+  const leaseSteps: string[] = []
+  boundary.create.mockImplementation(options => ({
+    ...create(options),
+    acquireOperationLock: async () => {
+      leaseSteps.push('acquire')
+      return async () => {
+        leaseSteps.push('release')
+      }
+    },
+    operation: async (action: string, id: string) => {
+      if (action === 'swap')
+        return result(id, { oldBackendExited: true, nextStage: 'preparing', previousParked: true })
+      if (action === 'discard-candidate') {
+        expect(id).toBe(op.operationId)
+        leaseSteps.push(action)
+      }
+      return operation(action, id)
+    },
+  }))
+  const reading = Promise.withResolvers<void>()
+  const leave = Promise.withResolvers<void>()
+  const readInput = boundary.input.getMockImplementation()!
+  boundary.input.mockImplementation(async (...args) => {
+    if (args[1].operationKind === 'existing_install_repair') {
+      reading.resolve()
+      await leave.promise
+    }
+    return readInput(...args)
+  })
+  const running = service.run(version, origin, vi.fn())
+  await reading.promise
+  expect(active()).toMatchObject({
+    operationId: op.operationId,
+    stage: 'preparing',
+    status: 'needs_repair',
+  })
+  service.cancel()
+  leave.resolve()
+  await Promise.allSettled([running])
+  expect(leaseSteps).toEqual(['acquire', 'release', 'acquire', 'discard-candidate', 'release'])
+  await service.discardOnExit()
+  expect(actions.filter(item => item === 'discard-candidate')).toHaveLength(1)
+  expect(active()).toMatchObject({
+    operationId: op.operationId,
+    stage: 'preparing',
+    status: 'needs_repair',
+    failureEvidence: { code: 'VERSION_REVOKED' },
+  })
+  expect(readJson(config)).toEqual({ initializedVersion: origin })
+  expect(backend.startForHandoff).not.toHaveBeenCalled()
+})
+
 it('双向撤包时脱离 swapping，修复页可重新选择插件', async () => {
   await pendingUpgrade()
   const base = boundary.create.getMockImplementation()!

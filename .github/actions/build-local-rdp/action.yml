@@ -1,54 +1,13 @@
-name: 构建本地多用户 RDP 原生运行时
-description: 构建并校验 Windows x64 FreeRDP 预览宿主和配套 DLL。
+name: 构建现有的 RDP Wrapper 资源
+description: 保留验证包原有的独立资源步骤，不负责预览客户端。
 
 runs:
   using: composite
   steps:
-    - name: Set up Python for the shared FreeRDP release tooling
+    - name: 设置 Python
       uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
       with:
         python-version: '3.12'
-
-    - name: Build the FreeRDP preview host against the pinned release
-      shell: pwsh
-      run: |
-        $ErrorActionPreference = 'Stop'
-        $workspace = $env:GITHUB_WORKSPACE
-        $lock = Get-Content -Raw -LiteralPath (Join-Path $workspace 'native/local-rdp/rdp-runtime.lock.json') | ConvertFrom-Json
-        $staging = Join-Path $env:RUNNER_TEMP "auto-mas-shared-rdp-$($lock.version)"
-        New-Item -ItemType Directory -Force -Path $staging | Out-Null
-
-        function Get-VerifiedFile($Spec, [string]$Destination) {
-          if ($Spec.sha256 -notmatch '^[0-9a-f]{64}$' -or ([uri]$Spec.url).Scheme -ne 'https') {
-            throw 'Invalid shared FreeRDP lock metadata.'
-          }
-          Invoke-WebRequest -Uri $Spec.url -OutFile $Destination -MaximumRetryCount 3 -TimeoutSec 90
-          if ((Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash -ine $Spec.sha256) {
-            throw "Shared FreeRDP hash mismatch: $Destination"
-          }
-        }
-
-        $bundle = Join-Path $staging 'rdp-runtime-win-x64.zip'
-        $tool = Join-Path $staging 'runtime.py'
-        Get-VerifiedFile $lock.bundle $bundle
-        Get-VerifiedFile $lock.tool $tool
-        $abiLock = Join-Path $staging 'abi-lock.json'
-        Get-VerifiedFile $lock.abiLock $abiLock
-        # The official Windows-built ZIP stores CRLF; runtime.py checks exact ABI-lock bytes.
-        $abiText = ([IO.File]::ReadAllText($abiLock)) -replace '\r?\n', [Environment]::NewLine
-        [IO.File]::WriteAllText($abiLock, $abiText)
-        if ((Get-FileHash -LiteralPath $abiLock -Algorithm SHA256).Hash -ine $lock.abiLock.releaseSha256) {
-          throw 'Shared FreeRDP ABI lock differs from the Windows release bytes.'
-        }
-
-        $nativeOutput = Join-Path $workspace 'frontend/build-native/local-rdp'
-        & (Join-Path $workspace 'native/local-rdp/build.ps1') -OutputDirectory $nativeOutput -WorkDirectory (Join-Path $staging 'work') -RdpRuntimeBundle $bundle -RdpRuntimeSha256 $lock.bundle.sha256 -RdpRuntimeTool $tool
-        if (-not (Test-Path -LiteralPath (Join-Path $nativeOutput 'auto-mas-local-rdp.exe') -PathType Leaf)) {
-          throw 'Shared FreeRDP preview host is missing.'
-        }
-        python -B $tool verify-stage --bundle $bundle --sha256 $lock.bundle.sha256 --layout app --out $nativeOutput
-        if ($LASTEXITCODE -ne 0) { throw 'The preview host output differs from the locked FreeRDP release.' }
-
 
     - name: 构建并打包随包 RDP Wrapper
       shell: pwsh

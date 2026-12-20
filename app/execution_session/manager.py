@@ -12,6 +12,7 @@ from uuid import uuid4
 from .errors import (
     SessionCleanupUnconfirmed,
     SessionConflict,
+    SessionOpeningCleanupRequired,
     SessionReadyTimeout,
     SessionUnavailable,
     SessionUnsupported,
@@ -127,8 +128,17 @@ class ExecutionSessionManager:
         if queue_item:
             options.insert(0, ExecutionSessionOption("inherit", "跟随托管设置"))
         for provider in self._providers.values():
-            if self._available_kind(provider.kind):
-                options.extend(provider.list_targets())
+            if not self._available_kind(provider.kind):
+                continue
+            for option in provider.list_targets():
+                try:
+                    self._admission_provider(
+                        ExecutionSessionTarget.resolve(option.value),
+                        allow_idle_wait=True,
+                    )
+                except SessionUnavailable:
+                    continue
+                options.append(option)
         return options
 
     def _available_kind(self, kind: str) -> bool:
@@ -170,15 +180,7 @@ class ExecutionSessionManager:
         """已受理但尚未轮到的任务沿用会话；登记本身不启动分身。"""
         pending = {target for target in targets if target.kind != "main"}
         for target in pending:
-            self._require_kind(target)
-            if target.kind == "local_user" and self._local_config is not None:
-                provider = self._providers.get(target.kind)
-                if provider is None or not any(
-                    option.value == target.ref for option in provider.list_targets()
-                ):
-                    raise SessionUnsupported(
-                        "local_session_interactive_launcher_unavailable"
-                    )
+            self.check_work_admission(target)
         if len({target.kind for target in pending}) > 1:
             raise SessionConflict("local_session_modes_conflict")
         self._planned.update(pending)
@@ -260,6 +262,14 @@ class ExecutionSessionManager:
         settings.channels.append(channel)
         self._local_config.write(settings)
 
+    def quit_activity(self, kind: str) -> tuple[bool, bool]:
+        """Report provider occupancy and admitted tasks; do not change either."""
+        active_tasks = any(target.kind == kind for target in self._planned) or any(
+            target.kind == kind and slot.task_holders
+            for target, slot in self._slots.items()
+        )
+        return self._kind_occupied(kind), active_tasks
+
     @property
     def active(self) -> bool:
         return bool(self._slots)
@@ -287,6 +297,10 @@ class ExecutionSessionManager:
     def control_mode(self, target: ExecutionSessionTarget) -> SessionControlMode | None:
         slot = self._slots.get(target)
         return slot.control_mode if slot else None
+
+    def cleanup_pending(self, target: ExecutionSessionTarget) -> bool:
+        slot = self._slots.get(target)
+        return slot is not None and (slot.unavailable or slot.closing is not None)
 
     def close_token(self, target: ExecutionSessionTarget) -> str | None:
         slot = self._slots.get(target)
@@ -344,22 +358,26 @@ class ExecutionSessionManager:
             if not slot.closing:
                 self._begin_close(target, slot, True, None)
 
-    def _reserve(self, target: ExecutionSessionTarget, origin: SessionOrigin) -> _Slot:
+    def _admission_provider(
+        self, target: ExecutionSessionTarget, *, allow_idle_wait: bool
+    ) -> ExecutionSessionProvider:
         self._require_kind(target)
-        if self._quitting or target in self._sealed:
-            raise SessionConflict("session_closing")
-        if slot := self._slots.get(target):
-            if slot.closing or slot.cancel.is_set():
-                raise SessionConflict("执行会话正在关闭")
-            if slot.unavailable:
-                raise SessionUnavailable("session_closed")
-            if slot.idle:
-                slot.idle.cancel()
-                slot.idle = None
-            return slot
         provider = self._providers.get(target.kind)
         if provider is None:
             raise SessionUnsupported(f"未注册执行会话：{target.kind}")
+        if slot := self._slots.get(target):
+            if slot.unavailable or (
+                slot.ready.done()
+                and (slot.ready.cancelled() or slot.ready.exception() is not None)
+            ):
+                raise SessionUnavailable("session_closed")
+            # 正常闲置回收可以排队等下一代次；用户显式关闭或失败收尾不能接单。
+            if slot.cancel.is_set() or (
+                slot.closing is not None
+                and not (allow_idle_wait and slot.closing_for_idle)
+            ):
+                raise SessionConflict("session_closing")
+            return provider
         for other in self._providers.values():
             if (
                 other.kind in provider.conflicts_with()
@@ -367,6 +385,28 @@ class ExecutionSessionManager:
             ):
                 if self._kind_occupied(other.kind):
                     raise SessionConflict(f"与 {other.kind} 会话冲突")
+        return provider
+
+    def check_work_admission(
+        self, target: ExecutionSessionTarget, *, require_listed: bool = False
+    ) -> None:
+        """只检查是否能接单；不占位，不启动或重开 Windows 会话。"""
+        if target.kind == "main":
+            return
+        provider = self._admission_provider(target, allow_idle_wait=True)
+        if (
+            require_listed
+            or (target.kind == "local_user" and self._local_config is not None)
+        ) and not any(option.value == target.ref for option in provider.list_targets()):
+            raise SessionUnsupported("local_session_interactive_launcher_unavailable")
+
+    def _reserve(self, target: ExecutionSessionTarget, origin: SessionOrigin) -> _Slot:
+        provider = self._admission_provider(target, allow_idle_wait=False)
+        if slot := self._slots.get(target):
+            if slot.idle:
+                slot.idle.cancel()
+                slot.idle = None
+            return slot
         # A catalog may bind one equivalent provider adapter to each channel.
         # The slot then never applies another channel's control or close action.
         bind = getattr(provider, "bind_target", None)
@@ -444,6 +484,7 @@ class ExecutionSessionManager:
                 not self._quitting
                 and target not in self._sealed
                 and (previous := self._slots.get(target)) is not None
+                and not previous.unavailable
                 and previous.closing_for_idle
                 and previous.closing is not None
             ):
@@ -643,6 +684,19 @@ class ExecutionSessionManager:
             phase = "resolve_session"
             try:
                 session = await slot.ready
+            except SessionOpeningCleanupRequired as error:
+                # 拉起没有交付租约，但已确认是本次 MAS 新建的登录。复用正常的
+                # provider 身份核对、注销及重试，不把预览进程退出当成登录已结束。
+                slot.unavailable = True
+                session = error.session
+                if (
+                    session.target != target
+                    or session.adopted
+                    or slot.origin != "task_created"
+                    or slot.control_mode != "mas"
+                ):
+                    return CloseResult(False, "close_unverified")
+                force, mode = True, "logoff"
             except SessionCleanupUnconfirmed as error:
                 slot.unavailable = True
                 if error.is_gone and await asyncio.to_thread(error.is_gone):

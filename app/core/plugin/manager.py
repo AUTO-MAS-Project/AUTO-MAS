@@ -21,7 +21,7 @@ from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID, uuid4
 
 import httpx
@@ -1855,6 +1855,11 @@ class _PluginManager:
         """全量刷新市场目录（写 ``Config.plugin_catalog``）。"""
         await plugin_market.refresh()
 
+    @property
+    def core_sdk_version(self) -> str | None:
+        """当前进程实际初始化的宿主 SDK 版本（受管源码不生成 dist-info）。"""
+        return self._core_pep440
+
     def list_plugins(self) -> list[PluginRecord]:
         """返回已加载的 PluginRecord 列表（``_plugin_cls is not None``），按 plugin_name 排序。"""
         from app.core.config import Config
@@ -2106,6 +2111,18 @@ class _PluginManager:
             if type(config) is decl.script_type:
                 return decl, self._calls.get(uid)
         return None, None
+
+    def game_type_key(self, entry: GameEntry) -> str | None:
+        """从拥有该配置类型的插件登记读取唯一类型键。"""
+        from app.core import Config
+
+        for owner, declaration in self.game_types.items():
+            if type(entry) is not declaration.game_class:
+                continue
+            record = Config.plugin_registry.get(owner)
+            if record is not None and record._plugin_cls is not None:
+                return cast(type[GameAdapterPlugin], record._plugin_cls).game_type_key
+        return None
 
     @contextlib.contextmanager
     def observe_game_adapter(self, entry):

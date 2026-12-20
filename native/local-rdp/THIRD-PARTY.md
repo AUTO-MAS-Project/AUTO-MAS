@@ -1,5 +1,7 @@
-# 本地多用户 RDP 原生来源
+# 本地 RDP 预览客户端来源
 
-`yomori/` 来自 [AITNR/Yomori](https://github.com/AITNR/Yomori/tree/3692b91e7c11bbd820f4e37271714eeea76f6f43/winui3) 的提交 `3692b91e7c11bbd820f4e37271714eeea76f6f43`。该目录包含 `Yomori.RdpNative`、FreeRDP overlay 及其补丁、vcpkg 锁和运行时校验脚本。保留源文件声明。Yomori 代码采用 GPL-3.0，AUTO-MAS 的组合代码采用 AGPL-3.0，按各自条款提供对应源码。
+AUTO-MAS 自有预览宿主 `host.cpp` 按本仓库的 AGPL-3.0 许可发布。Windows x64 客户端使用 [Yomori-core/rdp-runtime 的固定发行包及对应源码](https://github.com/Yomori-core/rdp-runtime/releases/tag/v0.1.0-rc.2)；构建时只编译宿主，不再从本仓库编译 FreeRDP 或 Yomori 原生桥接。发行包、校验工具和 ABI 锁均由 `native/local-rdp/rdp-runtime.lock.json` 固定。
 
-运行时包含 FreeRDP 和 WinPR（Apache-2.0）、FFmpeg、cJSON、OpenSSL、zlib。配套版本见 `native-deps.lock.json` 与生成的 `ycn_rdp.capabilities.json`。第三方许可文本见 `licenses/`。本阶段只读检查已配置的远程桌面环境。RDP Wrapper 的许可及源码见 [sebaxakerhtc/rdpwrap](https://github.com/sebaxakerhtc/rdpwrap)。
+桥接代码对应 [AITNR/Yomori f25b298](https://github.com/AITNR/Yomori/tree/f25b29810bbb0a1f63aba0550e485e8d408ffe1e)，沿用 GPL-3.0。分发目录保留原包中的 `licenses/`（含 Yomori、FreeRDP/WinPR、FFmpeg、cJSON、OpenSSL、zlib 许可）、`build-origin.json`、`native-deps.lock.json` 以及 `ycn_rdp.capabilities.json`。开发头文件和导入库仅用于链接客户端。
+
+RDP Wrapper 的许可及源码见 [sebaxakerhtc/rdpwrap](https://github.com/sebaxakerhtc/rdpwrap)，不在上述客户端发行包内。

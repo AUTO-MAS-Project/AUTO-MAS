@@ -2,8 +2,15 @@ import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { getLocalApiEndpoint } from './initializationHandlers'
 import { isApplicationWindowSender } from './analyticsHandlers'
+import { guardSessionPreviewClose } from '../services/sessionPreviewClose'
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
-import type { LocalRdpResolution, LocalRdpState } from '../services/localRdpProtocol'
+import { startTemporaryChannelTask } from '../services/temporarySessionTasks'
+import { getBackendOwnership } from '../services/instanceConfig'
+import type {
+  LocalRdpChannel,
+  LocalRdpResolution,
+  LocalRdpState,
+} from '../services/localRdpProtocol'
 
 type Preview = {
   window: BrowserWindow
@@ -11,7 +18,6 @@ type Preview = {
   abort: AbortController
   shown: boolean
   connected: boolean
-  closing: boolean
   released: boolean
   detaching?: Promise<void>
 }
@@ -40,7 +46,10 @@ async function host<T extends object>(
   return result
 }
 
-export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
+export function registerLocalRdp(
+  mainWindow: () => BrowserWindow | null,
+  quitPending: () => boolean = () => false
+): {
   readonly pendingSystemOperations: boolean
   waitForSystemOperations: () => Promise<void>
   finalizePreviewForQuit: () => void
@@ -50,6 +59,7 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
   const pendingSystem = new Set<Promise<void>>()
   let statusTimer: NodeJS.Timeout | undefined
   let appQuitting = false
+  const nativePromptAbort = new AbortController()
 
   // 系统设置类操作已受理后必须结算，关闭/重启应用不能提前强杀宿主或释放互斥占用。
   function trackSystem<T>(task: Promise<T>): Promise<T> {
@@ -95,6 +105,7 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
 
   function finalizePreviewForQuit(): void {
     appQuitting = true
+    nativePromptAbort.abort()
     if (statusTimer) clearTimeout(statusTimer)
     statusTimer = undefined
     // The backend has already finished its session policy. Never ask it again.
@@ -103,10 +114,23 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
 
   function releaseWindow(id: string, preview: Preview): void {
     preview.released = true
-    preview.closing = true
     preview.abort.abort()
     if (previews.get(id) === preview) previews.delete(id)
     if (!preview.window.isDestroyed()) preview.window.destroy()
+  }
+
+  function withPreviewState(snapshot: LocalRdpState): LocalRdpState {
+    return {
+      ...snapshot,
+      channels: snapshot.channels.map(channel => {
+        const preview = previews.get(channel.id)
+        let previewState: LocalRdpChannel['previewState'] = 'none'
+        if (preview && !preview.released && !preview.window.isDestroyed()) {
+          previewState = preview.detaching ? 'closing' : preview.connected ? 'attached' : 'opening'
+        }
+        return { ...channel, previewState }
+      }),
+    }
   }
 
   async function state(): Promise<LocalRdpState> {
@@ -124,7 +148,7 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
         releaseWindow(id, preview)
       }
     }
-    return snapshot
+    return withPreviewState(snapshot)
   }
 
   function detach(id: string, preview: Preview): Promise<void> {
@@ -162,7 +186,7 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
             existing.window.focus()
             watchWindows()
           }
-          return snapshot
+          return withPreviewState(snapshot)
         }
         releaseWindow(id, existing)
       } else {
@@ -185,41 +209,50 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
       abort: new AbortController(),
       shown: false,
       connected: false,
-      closing: false,
       released: false,
     }
     previews.set(id, preview)
-    window.on('close', event => {
-      if (preview.closing || appQuitting) return
-      event.preventDefault()
-      if (!preview.connected) {
-        void detach(id, preview).then(() => releaseWindow(id, preview)).catch(() => undefined)
-        return
-      }
-      preview.closing = true
-      void dialog.showMessageBox(window, {
-        type: 'question',
-        title: '本地多用户预览',
-        message: '仅断开预览会保留后台会话；注销会结束该会话中的程序。',
-        buttons: ['取消', '仅断开预览', '注销会话'],
-        cancelId: 0,
-        defaultId: 0,
-      }).then(async ({ response }) => {
-        if (response === 0 || appQuitting || previews.get(id) !== preview) return
-        if (response === 1) await detach(id, preview)
-        else await host('local-preview/close', { id, requestId: preview.requestId, mode: 'logoff' })
-        releaseWindow(id, preview)
-      }).catch(async () => {
-        if (!window.isDestroyed()) {
-          await dialog.showMessageBox(window, {
-            type: 'warning',
-            message: '未能确认本地会话已收尾；预览保留，请确认没有运行或排队任务后重试。',
-          })
+    guardSessionPreviewClose(
+      window,
+      () => preview.released || appQuitting,
+      async () => {
+        if (quitPending()) return
+        if (!preview.connected) {
+          await detach(id, preview)
+            .then(() => releaseWindow(id, preview))
+            .catch(() => undefined)
+          return
         }
-      }).finally(() => {
-        if (!preview.released) preview.closing = false
-      })
-    })
+        try {
+          const { response } = await dialog.showMessageBox(window, {
+            type: 'question',
+            title: '本地多用户预览',
+            message:
+              '手动接管时仅断开预览会保留会话；MAS 接管仍按任务与空闲规则收尾。注销会结束该会话中的程序。',
+            buttons: ['取消', '仅断开预览', '注销会话'],
+            cancelId: 0,
+            defaultId: 0,
+            signal: nativePromptAbort.signal,
+          })
+          if (appQuitting || quitPending() || previews.get(id) !== preview) return
+          if (response === 1) await detach(id, preview)
+          else if (response === 2) {
+            await host('local-preview/close', { id, requestId: preview.requestId, mode: 'logoff' })
+          } else return
+          releaseWindow(id, preview)
+        } catch {
+          if (!appQuitting && !quitPending() && !window.isDestroyed()) {
+            await dialog
+              .showMessageBox(window, {
+                type: 'warning',
+                message: '未能确认本地会话已收尾；预览保留，请确认没有运行或排队任务后重试。',
+                signal: nativePromptAbort.signal,
+              })
+              .catch(() => undefined)
+          }
+        }
+      }
+    )
     window.on('closed', () => {
       if (previews.get(id) === preview) previews.delete(id)
       if (!preview.released && !preview.detaching && !appQuitting) {
@@ -246,11 +279,10 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
       preview.shown = true
       window.show()
       watchWindows()
-      return snapshot
+      return withPreviewState(snapshot)
     } catch (error) {
       const cancelled = preview.abort.signal.aborted
       preview.released = true
-      preview.closing = true
       if (previews.get(id) === preview) previews.delete(id)
       if (!window.isDestroyed()) window.destroy()
       if (cancelled) return state()
@@ -263,16 +295,19 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
     if (!preview || preview.window.isDestroyed()) {
       const snapshot = await host<LocalRdpState>('local-preview/state')
       const owner = mainWindow()
-      if (owner && snapshot.channels.some(channel => channel.id === id && channel.phase === 'connected')) {
+      if (
+        owner &&
+        snapshot.channels.some(channel => channel.id === id && channel.phase === 'connected')
+      ) {
         return connect(id, owner, '1080p')
       }
-      return snapshot
+      return withPreviewState(snapshot)
     }
     const snapshot = await host<LocalRdpState>('local-preview/state')
     const active = snapshot.channels.some(channel => channel.id === id && channel.phase !== 'idle')
     if (!active) {
       releaseWindow(id, preview)
-      return snapshot
+      return withPreviewState(snapshot)
     }
     if (preview.connected) {
       preview.shown = true
@@ -280,7 +315,7 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
       preview.window.focus()
       watchWindows()
     }
-    return snapshot
+    return withPreviewState(snapshot)
   }
 
   ipcMain.handle('local-rdp:invoke', async (event, action: unknown, payload: unknown) => {
@@ -321,6 +356,33 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
     }
     if ('id' in input && typeof input.id === 'string' && input.id.length <= 128) {
       const id = input.id
+      if (action === 'startTask') {
+        if (
+          !id ||
+          !('target' in input) ||
+          typeof input.target !== 'string' ||
+          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.target)
+        ) {
+          throw new Error('local_preview_input_invalid')
+        }
+        const stillAllowed = () =>
+          !appQuitting &&
+          !quitPending() &&
+          !owner.isDestroyed() &&
+          mainWindow() === owner &&
+          isApplicationWindowSender(event, owner, { allowDevelopment: true }) &&
+          getBackendOwnership() === 'owned'
+        if (!stillAllowed()) throw new Error('local_channel_unavailable')
+        const task = await startTemporaryChannelTask(
+          host,
+          id,
+          input.target.toLowerCase(),
+          stillAllowed
+        )
+        if (stillAllowed() && !owner.webContents.isDestroyed())
+          owner.webContents.send('desktop-session:tasks-started', [task])
+        return task
+      }
       if (action === 'connect') {
         const resolution = 'resolution' in input ? input.resolution : '1080p'
         if (!RESOLUTIONS.includes(resolution as LocalRdpResolution)) {
@@ -334,7 +396,6 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
           await detach(id, preview)
           if (!preview.window.isDestroyed()) {
             preview.released = true
-            preview.closing = true
             preview.window.destroy()
           }
         }
@@ -342,11 +403,13 @@ export function registerLocalRdp(mainWindow: () => BrowserWindow | null): {
       }
       if (action === 'show') return show(id)
       if (action === 'control' && preview && 'mode' in input) {
-        return host('local-preview/control-mode', {
-          id,
-          requestId: preview.requestId,
-          mode: input.mode,
-        })
+        return withPreviewState(
+          await host<LocalRdpState>('local-preview/control-mode', {
+            id,
+            requestId: preview.requestId,
+            mode: input.mode,
+          })
+        )
       }
     }
     throw new Error('local_preview_input_invalid')

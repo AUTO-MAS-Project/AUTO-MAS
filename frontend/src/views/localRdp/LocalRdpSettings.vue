@@ -16,7 +16,9 @@ import { AppModal, SectionCard, SettingRow } from '@/components/ui'
 import { getConfig, saveConfig } from '@/utils/config'
 import { openExternalUrl } from '@/utils/openExternal'
 import LocalRdpRecovery from './LocalRdpRecovery.vue'
+import LocalRdpTaskActions from './LocalRdpTaskActions.vue'
 import { localRdpCheckStyle } from './localRdpCheckPresentation'
+import { localRdpConnectionAction } from '../../../electron/services/localRdpProtocol'
 import type {
   LocalRdpAccount,
   LocalRdpCheck,
@@ -139,8 +141,6 @@ const phaseStyle = {
   error: ['channelError', 'error'],
 } as const
 const channelStyle = (channel: LocalRdpState['channels'][number]) => phaseStyle[channel.phase]
-const connectable = (channel: LocalRdpState['channels'][number]) =>
-  channel.phase === 'connected' || channel.phase === 'connecting' ? 'disconnect' : 'connect'
 
 function applyState(next: LocalRdpState) {
   if (disposed) return
@@ -334,20 +334,14 @@ async function submitAccount() {
     adding.value = false
   }
 }
-function connectionCanToggle(channel: LocalRdpState['channels'][number]) {
-  if (!supported.value || !localMode.value) return false
-  if (channel.phase === 'connecting') return true
-  if (channel.phase === 'disconnecting') return !acting.value.has(channel.id)
-  return (
-    !acting.value.has(channel.id) && (connectable(channel) === 'disconnect' || !systemBusy.value)
-  )
-}
 async function toggleConnection(channel: LocalRdpState['channels'][number]) {
   const invoke = window.electronAPI?.localRdp
-  if (!invoke || !connectionCanToggle(channel)) return
+  const action = localRdpConnectionAction(channel)
+  if (!invoke || !supported.value || !localMode.value || !action) return
+  if (action === 'connect' && systemBusy.value) return
+  if (action !== 'cancel' && acting.value.has(channel.id)) return
   acting.value.add(channel.id)
   try {
-    const action = channel.phase === 'disconnecting' ? 'disconnect' : connectable(channel)
     if (action === 'connect') {
       applyState(await invoke('connect', { id: channel.id, resolution: resolution.value }))
     } else {
@@ -375,7 +369,13 @@ async function showPreview(channel: LocalRdpState['channels'][number]) {
 }
 async function toggleControl(channel: LocalRdpState['channels'][number]) {
   const invoke = window.electronAPI?.localRdp
-  if (!invoke || channel.phase !== 'connected' || acting.value.has(channel.id)) return
+  if (
+    !invoke ||
+    channel.phase !== 'connected' ||
+    channel.previewState !== 'attached' ||
+    acting.value.has(channel.id)
+  )
+    return
   const mode: LocalRdpControlMode = channel.controlMode === 'mas' ? 'manual' : 'mas'
   acting.value.add(channel.id)
   try {
@@ -584,36 +584,18 @@ watch(
         <template #renderItem="{ item }">
           <a-list-item>
             <template #actions>
-              <a-button
-                v-if="item.phase === 'connected'"
-                type="link"
-                size="small"
-                :disabled="acting.has(item.id)"
-                @click="toggleControl(item)"
-              >
-                {{ text(item.controlMode === 'mas' ? 'switchToManual' : 'switchToMas') }}
-              </a-button>
-              <a-button
-                v-if="item.phase === 'connected'"
-                type="link"
-                size="small"
-                :disabled="acting.has(item.id)"
-                @click="showPreview(item)"
-              >
-                {{ text('showPreview') }}
-              </a-button>
-              <a-button
-                type="link"
-                size="small"
-                :disabled="!connectionCanToggle(item)"
-                @click="toggleConnection(item)"
-              >
-                {{
-                  connectable(item) === 'disconnect' || item.phase === 'disconnecting'
-                    ? text('disconnect')
-                    : text('connect')
-                }}
-              </a-button>
+              <LocalRdpTaskActions
+                :key="item.id"
+                :channel="item"
+                :available="
+                  active && supported && localMode && !switching && !unlocking && !uninstalling
+                "
+                :acting="acting.has(item.id)"
+                :system-busy="systemBusy"
+                @preview="showPreview(item)"
+                @control="toggleControl(item)"
+                @connection="toggleConnection(item)"
+              />
             </template>
             <div class="item-main">
               <div class="item-heading">
@@ -621,10 +603,20 @@ watch(
                 <a-tag :color="channelStyle(item)[1]">
                   {{ text(channelStyle(item)[0]) }}
                 </a-tag>
-                <a-tag v-if="item.phase === 'connected'">
+                <a-tag v-if="item.phase === 'connected' && item.controlMode">
                   {{ text(item.controlMode === 'mas' ? 'controlMas' : 'controlManual') }}
                 </a-tag>
               </div>
+              <span v-if="item.phase === 'disconnecting'" class="list-detail">{{
+                text('cleanupPending')
+              }}</span>
+              <span
+                v-else-if="
+                  item.phase === 'connected' && (!item.previewState || item.previewState === 'none')
+                "
+                class="list-detail"
+                >{{ text('previewRequired') }}</span
+              >
               <span v-if="item.detail" class="list-detail">{{ item.detail }}</span>
             </div>
           </a-list-item>

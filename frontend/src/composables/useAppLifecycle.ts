@@ -112,6 +112,7 @@ let closeDisconnectModal: (() => void) | null = null
 
 // 有意重启后端状态：标题栏「更新后端」先关后端，再由初始化流程重新拉起
 let intentionalRestartActive = false
+let pluginBatchHandoff: string | undefined
 let intentionalRestartTimer: number | undefined
 
 // HTTP 快照与同时到达的 WS 事件使用单调序号协调：HTTP 是连接建立时的初始权威状态，
@@ -133,7 +134,7 @@ const delay = (ms: number): Promise<void> => new Promise(resolve => window.setTi
 const isClosing = (): boolean => backendClosing
 
 // 计划内的后端重启窗口期：断开是预期的，既不提示也不自行恢复
-const isIntentionalRestart = (): boolean => intentionalRestartActive
+const isIntentionalRestart = (): boolean => intentionalRestartActive || !!pluginBatchHandoff
 
 // ==================== 常驻订阅 ====================
 
@@ -821,6 +822,34 @@ export function initializeAppLifecycle(): void {
       void handleReconnectCycleFailed()
     }),
   ]
+
+  const observePluginBatch = (state: { phase: string; operationId?: string }) => {
+    if (!state.operationId) return
+    if (state.phase === 'handoff' || state.phase === 'repair') {
+      pluginBatchHandoff = state.operationId
+      return
+    }
+    if (pluginBatchHandoff !== state.operationId) return
+    pluginBatchHandoff = undefined
+    if (!isClosing() && connectionState().value !== 'open') void reconnectNow('插件变更交接结束')
+  }
+  let receivedPluginBatchEvent = false
+  const disposePluginBatch = window.electronAPI?.onPluginBatch?.(state => {
+    receivedPluginBatchEvent = true
+    observePluginBatch(state)
+  })
+  if (disposePluginBatch) {
+    void window.electronAPI
+      ?.pluginBatchStatus?.()
+      .then(result => {
+        if (!receivedPluginBatchEvent) observePluginBatch(result.snapshot)
+      })
+      .catch(() => {})
+    lifecycleDisposers.push(() => {
+      disposePluginBatch()
+      pluginBatchHandoff = undefined
+    })
+  }
 
   const disposeSystemResume = window.electronAPI?.onSystemResume?.(() => {
     void handleSystemResume()

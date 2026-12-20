@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
     sessionToken: null as string | null,
     unmanagedProcesses: [] as string[],
     active: false,
+    ...({} as { localSessionsActive?: boolean }),
     activeTasks: false,
     unmanagedPrograms: false,
   })),
@@ -128,6 +129,7 @@ beforeEach(() => {
   serviceState.active = true
   serviceState.adopted = true
   mocks.closeRisk.mockResolvedValue({
+    localSessionsActive: false,
     adopted: false,
     controlMode: 'mas',
     sessionToken: null,
@@ -716,3 +718,50 @@ it('应用退出正在确认时拒绝环境修复与撤销，取消后恢复准�
     vi.unstubAllGlobals()
   }
 })
+
+it.each(['cancel', 'accept', 'unavailable'])(
+  'requires quit consent for local sessions (%s)',
+  async decision => {
+    vi.stubGlobal(
+      'process',
+      Object.create(process, { platform: { value: 'win32' }, arch: { value: 'x64' } })
+    )
+    try {
+      const main = new TestWindow()
+      const bridge = registerDesktopSession(
+        () => main as unknown as BrowserWindow,
+        '',
+        () => 'en-US'
+      )
+      serviceState.active = false
+      mocks.closeRisk.mockResolvedValueOnce({
+        active: true,
+        activeTasks: false,
+        adopted: false,
+        controlMode: 'mas',
+        sessionToken: null,
+        unmanagedProcesses: [],
+        unmanagedPrograms: false,
+        localSessionsActive: true,
+      })
+      if (decision === 'unavailable') {
+        mocks.messageBox.mockRejectedValueOnce(new Error('native dialog unavailable'))
+      } else {
+        mocks.messageBox.mockResolvedValueOnce({ response: decision === 'accept' ? 1 : 0 })
+      }
+      await expect(bridge.confirmAppQuit()).resolves.toBe(decision === 'accept')
+      expect(mocks.closeRisk).toHaveBeenCalledWith('app')
+      expect(mocks.messageBox).toHaveBeenCalledWith(
+        main,
+        expect.objectContaining({
+          cancelId: 0,
+          defaultId: 0,
+          message: expect.stringContaining('MAS-managed sessions will sign out'),
+        })
+      )
+      expect(mocks.close).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+)

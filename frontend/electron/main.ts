@@ -39,6 +39,7 @@ import { getAppRoot } from './services/environmentService'
 import {
   registerInitializationHandlers,
   getBackendService,
+  runDesktopEnvironmentOperation,
   localWindowExitProof,
   reserveLocalWindowExit,
   startDesktopStartup,
@@ -2420,7 +2421,10 @@ if (process.platform === 'win32') {
 
 app.whenReady().then(async () => {
   // 在 Electron 就绪后启动桌面运行能力、注册各业务 IPC 与更新服务，并创建应用窗口。
-  localRdp = registerLocalRdp(() => mainWindow)
+  localRdp = registerLocalRdp(
+    () => mainWindow,
+    () => coordinatedQuit || forceQuitInProgress || quitRequestInFlight
+  )
   desktopSession = registerDesktopSession(
     () => mainWindow,
     mainWindowIcon,
@@ -2506,6 +2510,7 @@ app.whenReady().then(async () => {
       /* 向更新服务报告当前应用是否拥有后端进程，以限制需要停机的更新操作。 */ getBackendOwnership() ===
       'owned',
     quit: finishCoordinatedQuit,
+    runEnvironmentOperation: runDesktopEnvironmentOperation,
   })
   analyticsService.recordAppStarted({
     launch_kind: isScheduledWakeup ? 'scheduled_wakeup' : isAutoStart ? 'auto_start' : 'manual',

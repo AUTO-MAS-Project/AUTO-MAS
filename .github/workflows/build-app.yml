@@ -205,6 +205,9 @@ jobs:
           Move-Item -Path "dist\win-unpacked\AUTO-MAS.exe" -Destination "..\AUTO-MAS.exe"
         shell: pwsh
 
+      - name: 放入本地 RDP 预览客户端
+        uses: ./.github/actions/stage-local-rdp-client
+
       - name: 放入 Runtime 可执行文件
         run: |
           $target = 'frontend\dist\win-unpacked\resources'

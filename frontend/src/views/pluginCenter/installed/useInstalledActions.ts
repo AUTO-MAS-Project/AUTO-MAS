@@ -38,7 +38,7 @@ const isBlocked = (decision: LifecycleDecision) =>
  */
 export function useInstalledActions() {
   const { t } = useI18n()
-  const { data, installation, lock, runLifecycle } = usePluginCenter()
+  const { data, installation, lock, runLifecycle, batch } = usePluginCenter()
   const guard = ref<LifecycleGuard | null>(null)
 
   /** 本插件及连带范围里各专项的用量一起判断。 */
@@ -107,6 +107,10 @@ export function useInstalledActions() {
       guard.value = { uid: view.uid, action }
       return false
     }
+    if (action === 'uninstall' && (await batch.enabled()))
+      return view.pluginId && view.drift !== 'package_removed'
+        ? batch.queueUninstall(view.pluginId)
+        : false
     if (decision.kind === 'confirm' && !(await confirm(view, action, decision.scopes))) return false
     return runLifecycle(view, action)
   }

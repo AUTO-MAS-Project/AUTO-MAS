@@ -5,7 +5,12 @@ import sys
 from typing import ClassVar
 from uuid import uuid4
 
-from ..errors import SessionCleanupUnconfirmed, SessionConflict, SessionUnavailable
+from ..errors import (
+    SessionCleanupUnconfirmed,
+    SessionConflict,
+    SessionOpeningCleanupRequired,
+    SessionUnavailable,
+)
 from ..provider import WorkerHandle
 from ..types import (
     CloseMode,
@@ -85,7 +90,13 @@ class LocalUserSessionProvider:
             raise SessionConflict("desktop_session_mode_active")
         for channel in settings.channels:
             if channel.id == target.channel_id:
-                return LocalUserConnection(self._previews, channel, target)
+                # 在新槽绑定时捕获本轮预览尺寸；后续显示旧会话不会重设连接配置。
+                return LocalUserConnection(
+                    self._previews,
+                    channel,
+                    target,
+                    self._previews.startup_size(channel.id),
+                )
         raise SessionUnavailable("local_channel_missing")
 
 
@@ -95,8 +106,10 @@ class LocalUserConnection(LocalUserSessionProvider):
         previews: LocalPreviewService,
         channel: LocalChannel,
         target: ExecutionSessionTarget,
+        startup_size: tuple[int, int],
     ):
         super().__init__(previews)
+        self._startup_size = startup_size
         self._channel = channel
         self._target = target
         self._host: LocalPreview | None = None
@@ -127,6 +140,7 @@ class LocalUserConnection(LocalUserSessionProvider):
             self._previews.executable(),
             self._previews.stopped,
             asyncio.Event(),
+            startup_size=self._startup_size,
         )
         self._host = host
         self._previews.connections[self._channel.id] = host
@@ -138,6 +152,10 @@ class LocalUserConnection(LocalUserSessionProvider):
                 cancel_event=cancel_event,
             )
             return self._ready
+        except SessionOpeningCleanupRequired as error:
+            # Only available to request_close; the manager never issues a lease on failure.
+            self._ready = error.session
+            raise
         except BaseException:
             # Retain occupancy if stopping the newly started origin was not confirmed.
             if host._process is None or host._process.returncode is not None:
