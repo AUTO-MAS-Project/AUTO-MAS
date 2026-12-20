@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       wheel_source:
-        description: artifact：测试构建上传的整组 wheel；release：从实际发行源验收配套 wheel
+        description: artifact：测试构建上传的整组 wheel；release：从实际发行源验收配套 wheel（需从包含验收工具的分支触发，如 dev）
         required: false
         default: artifact
         type: choice
@@ -165,6 +165,14 @@ jobs:
           path: acceptance-tool
           fetch-depth: 1
           persist-credentials: false
+
+      - name: 检查验收工具入口
+        if: ${{ inputs.wheel_source == 'release' }}
+        run: |
+          $entry = 'acceptance-tool/scripts/plugin_release_acceptance.py'
+          if (!(Test-Path -LiteralPath $entry -PathType Leaf)) {
+            throw "当前工作流分支（${{ github.workflow_sha }}）不包含验收工具 $entry；wheel_source=release 请选择包含 scripts/plugin_release_acceptance.py 的分支（如 dev）触发，host_sha 指向 dev 不能替代运行分支"
+          }
 
       - name: 确认宿主已经合入受维护分支
         run: |
