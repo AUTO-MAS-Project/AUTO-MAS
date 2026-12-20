@@ -53,11 +53,15 @@ class ExecutionSessionFallback(BaseModel, frozen=True, extra="forbid"):
 ExecutionSessionTarget = ExecutionSessionSpec
 
 
+ExecutionSessionDisabledReason = Literal["mode_mismatch", "unsupported", "unavailable"]
+
+
 @dataclass(frozen=True)
 class ExecutionSessionOption:
     value: str
     label: str
     disabled: bool = False
+    disabled_reason: ExecutionSessionDisabledReason | None = None
 
 
 @dataclass(frozen=True)

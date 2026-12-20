@@ -259,6 +259,18 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
                     "local_user:b": True,
                 },
             )
+            self.assertEqual(
+                {
+                    opt.value: opt.disabled_reason
+                    for opt in self.manager.options(queue_item=False)
+                },
+                {
+                    "main": None,
+                    "child_session": "mode_mismatch",
+                    "local_user:a": "unavailable",
+                    "local_user:b": "unavailable",
+                },
+            )
             self.assertFalse(self.settings.read().mode_stale(self.a))
         self.assertFalse(
             self.settings.read().mode_stale(

@@ -1,5 +1,10 @@
 {
   "zh-CN": {
+    "optionDisabledReason": {
+      "mode_mismatch": "当前会话模式不匹配",
+      "unsupported": "当前平台或托管配置不支持",
+      "unavailable": "目标暂不可用"
+    },
     "rdpStatus": {
       "title": "本地 RDP 状态",
       "description": "只读检查 Windows 的 RDP 登记、服务和监听，不检测版本兼容性或连接能力。",
@@ -284,6 +289,11 @@
     }
   },
   "en-US": {
+    "optionDisabledReason": {
+      "mode_mismatch": "Not in the current session mode",
+      "unsupported": "Not supported by this platform or script setup",
+      "unavailable": "Temporarily unavailable"
+    },
     "rdpStatus": {
       "title": "Local RDP status",
       "description": "Reads the Windows RDP registration, service, and listener. This does not verify compatibility or connectivity.",
@@ -568,6 +578,11 @@
     }
   },
   "ja-JP": {
+    "optionDisabledReason": {
+      "mode_mismatch": "現在のセッションモードでは選択できません",
+      "unsupported": "このプラットフォームまたはスクリプト設定には対応していません",
+      "unavailable": "一時的に利用できません"
+    },
     "rdpStatus": {
       "title": "ローカル RDP の状態",
       "description": "Windows の RDP 登録、サービス、リスナーを読み取ります。互換性や接続可否は確認しません。",
@@ -852,6 +867,11 @@
     }
   },
   "zh-TW": {
+    "optionDisabledReason": {
+      "mode_mismatch": "目前會話模式不符",
+      "unsupported": "目前平台或代管設定不支援",
+      "unavailable": "目標暫時無法使用"
+    },
     "rdpStatus": {
       "title": "本機 RDP 狀態",
       "description": "唯讀檢查 Windows 的 RDP 登錄、服務與接聽，不偵測版本相容性或連線能力。",
@@ -1136,6 +1156,11 @@
     }
   },
   "de-DE": {
+    "optionDisabledReason": {
+      "mode_mismatch": "Nicht im aktuellen Sitzungsmodus verfügbar",
+      "unsupported": "Von dieser Plattform oder Skriptkonfiguration nicht unterstützt",
+      "unavailable": "Vorübergehend nicht verfügbar"
+    },
     "rdpStatus": {
       "title": "Lokaler RDP-Status",
       "description": "Liest die Windows-RDP-Registrierung, den Dienst und den Listener schreibgeschützt aus. Kompatibilität oder Verbindungsfähigkeit werden nicht geprüft.",
@@ -1420,6 +1445,11 @@
     }
   },
   "sv-SE": {
+    "optionDisabledReason": {
+      "mode_mismatch": "Inte tillgänglig i det aktuella sessionsläget",
+      "unsupported": "Stöds inte av plattformen eller skriptinställningarna",
+      "unavailable": "Tillfälligt otillgänglig"
+    },
     "rdpStatus": {
       "title": "Lokal RDP-status",
       "description": "Läser Windows RDP-registrering, tjänst och lyssnare skrivskyddat. Kompatibilitet eller anslutningsförmåga kontrolleras inte.",

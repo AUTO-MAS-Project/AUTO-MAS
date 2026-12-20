@@ -10,7 +10,11 @@ from pydantic import BaseModel, SecretStr
 from app.execution_session import ExecutionSessionSpec, child_provider, sessions
 from app.execution_session.child_session.provider import LoginReply
 from app.execution_session.errors import SessionUnavailable
-from app.execution_session.types import AuthMode, ExecutionSessionOption
+from app.execution_session.types import (
+    AuthMode,
+    ExecutionSessionDisabledReason,
+    ExecutionSessionOption,
+)
 from app.models.config import ScriptEntry
 from app.models.schema import OutBase
 from app.models.task import TaskMode
@@ -40,31 +44,36 @@ async def execution_session_options(
 
     entry = Config.ScriptConfig.get(scriptId) if scriptId is not None else None
     options = sessions.options(queue_item=scope == "queue_item")
-    remote: dict[str, bool] = {}
+    reasons: dict[str, ExecutionSessionDisabledReason | None] = {}
     for option in options:
         if option.value in ("main", "inherit"):
             continue
-        remote[option.value] = (
-            option.disabled
-            or entry is None
-            or (
-                await query_task_reason(
+        reason = option.disabled_reason
+        if reason is None:
+            if entry is None:
+                reason = "unavailable"
+            else:
+                capability = await query_task_reason(
                     entry, ExecutionSessionSpec.resolve(option.value)
                 )
-                is not None
-            )
-        )
-    disabled = dict(remote)
+                if capability == "unsupported_config":
+                    reason = "unsupported"
+                elif capability is not None:
+                    reason = "unavailable"
+        reasons[option.value] = reason
     if scope == "queue_item" and isinstance(entry, ScriptEntry):
         saved = ExecutionSessionSpec.resolve(entry.execution_session.target)
         if saved.kind != "main":
             settings = sessions.configured_settings()
-            disabled["inherit"] = not (
-                settings is not None and settings.mode_stale(saved)
-            ) and remote.get(saved.ref, True)
+            if settings is None or not settings.mode_stale(saved):
+                reasons["inherit"] = reasons.get(saved.ref, "unavailable")
     return SessionOptionsOut(
         data=[
-            replace(option, disabled=disabled.get(option.value, False))
+            replace(
+                option,
+                disabled=reasons.get(option.value) is not None,
+                disabled_reason=reasons.get(option.value),
+            )
             for option in options
         ]
     )

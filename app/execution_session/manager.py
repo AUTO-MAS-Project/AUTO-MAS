@@ -28,6 +28,7 @@ from .provider import ExecutionSessionProvider, WorkerHandle
 from .types import (
     CloseMode,
     CloseResult,
+    ExecutionSessionDisabledReason,
     ExecutionSessionOption,
     ExecutionSessionTarget,
     ReadySession,
@@ -143,15 +144,22 @@ class ExecutionSessionManager:
                         catalog.setdefault(option.value, option.label)
                     listed.add(option.value)
         for value, label in catalog.items():
-            disabled = value not in listed
-            if not disabled:
+            target = ExecutionSessionTarget.resolve(value)
+            reason: ExecutionSessionDisabledReason | None = None
+            if settings is not None and settings.mode_stale(target):
+                reason = "mode_mismatch"
+            elif target.kind not in self._providers:
+                reason = "unsupported"
+            elif value not in listed:
+                reason = "unavailable"
+            else:
                 try:
-                    self._admission_provider(
-                        ExecutionSessionTarget.resolve(value), allow_idle_wait=True
-                    )
+                    self._admission_provider(target, allow_idle_wait=True)
                 except SessionUnavailable:
-                    disabled = True
-            options.append(ExecutionSessionOption(value, label, disabled))
+                    reason = "unavailable"
+            options.append(
+                ExecutionSessionOption(value, label, reason is not None, reason)
+            )
         return options
 
     def _available_kind(self, kind: str) -> bool:

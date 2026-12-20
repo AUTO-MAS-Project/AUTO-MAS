@@ -139,6 +139,14 @@ async def test_queue_snapshot_falls_back_only_for_persisted_other_mode(
         "child_session": ("桌面分身", mode != "desktop-session"),
         "local_user:a": ("user1 会话", mode != "local-rdp"),
     }
+    assert {
+        option["value"]: option["disabled_reason"] for option in result.json()["data"]
+    } == {
+        "inherit": None,
+        "main": None,
+        "child_session": "mode_mismatch" if mode != "desktop-session" else None,
+        "local_user:a": "mode_mismatch" if mode != "local-rdp" else None,
+    }
     selection = {0: {"uid": str(qid)}}
     uid = await manager.start(TaskMode.AUTO_PROXY, selection)
     run = manager.task_handler[uid]
@@ -251,11 +259,16 @@ async def test_options_scope(scheduler, monkeypatch):
     catalog = mock_session_catalog(monkeypatch)
     capability = mock_adapter_capability(monkeypatch)
 
-    def options(scope, *, enabled_only=False, **params):
+    def options(scope, *, enabled_only=False, with_reasons=False, **params):
         result = client.get(
             "/api/execution-session/options", params={"scope": scope, **params}
         )
         assert result.status_code == 200
+        if with_reasons:
+            return {
+                option["value"]: option["disabled_reason"]
+                for option in result.json()["data"]
+            }
         return [
             option["value"]
             for option in result.json()["data"]
@@ -264,6 +277,11 @@ async def test_options_scope(scheduler, monkeypatch):
 
     assert options("script") == ["main", "child_session", "local_user:a"]
     assert options("script", enabled_only=True) == ["main"]
+    assert options("script", with_reasons=True) == {
+        "main": None,
+        "child_session": "unavailable",
+        "local_user:a": "unavailable",
+    }
     assert options("queue_item") == ["inherit", "main", "child_session", "local_user:a"]
     assert options("queue_item", enabled_only=True) == ["inherit", "main"]
     assert client.get("/api/execution-session/options?scope=x").status_code == 422
@@ -298,6 +316,12 @@ async def test_options_scope(scheduler, monkeypatch):
             assert options("queue_item", scriptId=str(sid), enabled_only=True) == [
                 "main"
             ]
+            assert options("queue_item", scriptId=str(sid), with_reasons=True) == {
+                "inherit": "unsupported",
+                "main": None,
+                "child_session": "unsupported",
+                "local_user:a": "unsupported",
+            }
             with pytest.raises(ValueError, match="unsupported_config"):
                 await manager.start(TaskMode.AUTO_PROXY, selection)
             assert not catalog.has_work(child)

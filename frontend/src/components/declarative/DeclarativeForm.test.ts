@@ -744,7 +744,12 @@ describe('插件声明式表格与字段反馈', () => {
       code: 200,
       data: [
         { value: 'main', label: 'Main' },
-        { value: selected, label: 'User session', disabled },
+        {
+          value: selected,
+          label: 'User session',
+          disabled,
+          disabled_reason: disabled ? ('mode_mismatch' as const) : null,
+        },
       ],
     })
     request.mockResolvedValueOnce(data(true)).mockResolvedValueOnce(data(false))
@@ -776,7 +781,7 @@ describe('插件声明式表格与字段反馈', () => {
       await vi.waitFor(() =>
         expect(view.find('select')!.props.options).toContainEqual({
           value: selected,
-          label: 'User session',
+          label: 'User session · bootstrap.desktopSession.optionDisabledReason.mode_mismatch',
           disabled: true,
         })
       )

@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import { ExecutionSessionService } from '@/api/services/ExecutionSessionService'
+import { executionSessionOptionLabel } from '@/utils/executionSessionOptions'
 
 const props = defineProps<{
   scope: 'script' | 'queue_item'
@@ -31,7 +32,11 @@ const options = computed(() =>
           : option.value === 'inherit'
             ? t('bootstrap.desktopSession.inherit')
             : option.label
-    return { value: option.value, label, disabled: option.disabled }
+    return {
+      value: option.value,
+      label: executionSessionOptionLabel(label, option.disabled_reason, t),
+      disabled: option.disabled,
+    }
   })
 )
 </script>
