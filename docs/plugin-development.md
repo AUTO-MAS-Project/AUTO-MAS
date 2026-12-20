@@ -75,7 +75,7 @@ PLUGIN = Plugin
 - **[插件前端架构](plugin/frontend-architecture.md)**（**唯一规范**；与 `ui.md` 冲突时以本文为准）：核心原则「宿主产生页面，专项写出页面」、两层零件、`usePanel` / `useSaveQueue` 纪律、命名与目录、词表与工程红线。
 - **[界面与前端面板契约](plugin/ui.md)**：`panelApi: 2` 原生 Vue 整页挂载、`ui/manifest.json`、`extraPages` 独立子页路由、`PluginPanelContext`、`@auto-mas/host` 的 `usePanel`、标准 `build.mjs` 与工程红线。
 - **[宿主组件契约](plugin/component-contracts.md)**：`@auto-mas/ui` / `@auto-mas/blocks` 每个公开导出的 props、事件与双向绑定签名；`createCustomControl` 作为可选接口的接管边界与错误码。
-- **[宿主维护指南](plugin/host-maintenance.md)**：宿主插件生命周期、动态 CRUD 与实时 OpenAPI、宿主前端路由与注册表中的 manifest 入口和插件图标、通用编辑器与存量内置兼容。插件预检不得阻断宿主启动，见 [插件预检不阻断宿主](plugin/host-maintenance.md#插件预检不阻断宿主)。
+- **[宿主维护指南](plugin/host-maintenance.md)**：宿主插件生命周期、动态 CRUD 与实时 OpenAPI、宿主前端路由与注册表中的 manifest 入口和插件图标、通用编辑器与存量内置兼容。
 - **[本地联调、验证与发布](plugin/testing-and-release.md)**：本地源码覆盖、宿主回归与合并后配套 wheel 验收、`maa_adapter`（Vite+Vue 黄金样板）与 `src_adapter`（零构建）双下游基线联调、隔离 E2E 与 PyPI 发布。
 - **[LogFlow 接入与迁移](../.agents/skills/mas-script-adapter/references/logflow-api.md)**：在 L4 接入日志节点分析，并验证账号运行树和通知。
 
