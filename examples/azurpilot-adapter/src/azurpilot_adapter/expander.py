@@ -118,7 +118,14 @@ class _AzurPilotWorkerMixin:
                         key=self.expander.script_config.Runtime.Key,
                     )
                 )
-                await client.stop(self._ap_instance)
+                # AP naturally returns to ``stopped`` after a task finishes;
+                # only issue scheduler.stop while it is still alive.  Calling
+                # stop on an already-finished process is reported as
+                # STOP_FAILED by AP and would incorrectly fail this task's
+                # otherwise successful finalization.
+                overview = await client.overview(self._ap_instance)
+                if overview.get("status") in {"running", "updating"}:
+                    await client.stop(self._ap_instance)
         finally:
             if self._ap_process is not None:
                 await self._ap_process.kill()
