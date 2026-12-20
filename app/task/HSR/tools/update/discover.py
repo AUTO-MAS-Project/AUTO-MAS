@@ -49,6 +49,7 @@ class _LatestVersion:
     download_url: str = ""
     sha256: str = ""
     blocked_reason: str | None = None
+    incremental: bool = False
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,7 @@ class UpdateCandidate:
     download_url: str
     sha256: str = ""
     release_note: str = ""
+    incremental: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,7 +150,7 @@ async def discover(
                     "请检查 CDK 是否填写且仍然有效"
                 ),
             )
-        # Mirror 酱只发全量包，它给的是一次性直链，资产名由服务端决定。
+        # Mirror 酱返回 ZIP，它给的是一次性直链，资产名由服务端决定。
         return DiscoveryResult(
             **base,
             candidate=UpdateCandidate(
@@ -159,6 +161,7 @@ async def discover(
                 asset_kind="zip",
                 download_url=latest.download_url,
                 sha256=latest.sha256,
+                incremental=latest.incremental,
                 release_note=latest.release_note,
             ),
         )
@@ -267,11 +270,9 @@ async def _query_mirrorchyan(
     proxy: httpx.Proxy | None,
 ) -> _LatestVersion:
     params: dict[str, str] = {"user_agent": _USER_AGENT, "channel": channel or "stable"}
-    # 故意不带 current_version：带上后 Mirror 酱返回增量包（顶层多一个
-    # changes.json，程序在 March7thAssistant_full/ 下且只含变动文件），安装
-    # 逻辑按全量包处理，会把整个目录装成子目录或拒装。不带时返回的全量包与
-    # GitHub 发布附件逐字节一致。是否有新版由本地比较版本号决定，不依赖此参数。
     if cdk:
+        if spec.engine == "M7A" and current_version:
+            params["current_version"] = current_version
         params["cdk"] = cdk
     # 两个 rid 都是单平台：带 os/arch 会 404，实测确认，别加。
 
@@ -288,11 +289,19 @@ async def _query_mirrorchyan(
     if not version:
         raise HSRUpdateError("Mirror 酱未返回版本号")
 
+    incremental = data.get("update_type") == "incremental"
+    if incremental and cdk:
+        if "current_version" not in params:
+            raise HSRUpdateError("Mirror 酱返回了不适用于当前安装的增量包")
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", str(data.get("sha256") or "")):
+            raise HSRUpdateError("Mirror 酱增量包缺少有效的 SHA-256 校验值")
+
     return _LatestVersion(
         version=version,
         release_note=str(data.get("release_note") or ""),
         download_url=str(data.get("url") or ""),
         sha256=str(data.get("sha256") or ""),
+        incremental=incremental,
     )
 
 

@@ -139,6 +139,8 @@ def _cache_package_path(
     identity = "\0".join(
         (candidate.source, candidate.download_url, downloader, candidate.asset_kind)
     )
+    if candidate.incremental:
+        identity += f"\0incremental\0{candidate.current_version}"
     stamp = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
     name = f"{spec.mirrorchyan_rid}-{version}-{downloader}-{stamp}{_suffix(candidate)}"
     return download_dir / name
@@ -305,6 +307,7 @@ async def update_engine_if_needed(
             from_version=candidate.current_version,
             to_version=candidate.latest_version,
             seven_zip=find_seven_zip(install_root),
+            incremental=candidate.incremental,
         )
 
     try:

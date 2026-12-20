@@ -84,6 +84,7 @@ def apply_package(
     from_version: str | None,
     to_version: str,
     seven_zip: Path | None,
+    incremental: bool = False,
 ) -> ApplyResult:
     """解包并就地更新。抛 :class:`HSRUpdateApplyError` 时已尽力回滚。"""
 
@@ -118,12 +119,26 @@ def apply_package(
     try:
         _extract(package, stage, seven_zip=seven_zip)
         spec = get_spec(engine)
-        source_root = _strip_single_root(stage, spec.executable, engine=engine)
+        before: list[tuple[str, str]] = []
+        after: list[tuple[str, str]] = []
+        if incremental:
+            if (
+                engine != "M7A"
+                or package.suffix.lower() != ".zip"
+                or not from_version
+                or read_installed_version(spec, install_root) != from_version
+            ):
+                raise HSRUpdateError("增量包与当前安装版本不匹配，请重新检查更新")
+            source_root, before, after = _mirror_delta(
+                stage, install_root, spec.executable
+            )
+        else:
+            source_root = _strip_single_root(stage, spec.executable, engine=engine)
         if engine == "M7A":
             # M7A 的发布包必须有可识别的安装根。单层目录之外
             # 混入附加文件时，旧算法会把整个同名文件夹复制进安装目录。
             # 先拒绝不明确的布局，绝不执行深一层的误安装。
-            if not (source_root / spec.executable).is_file():
+            if not incremental and not (source_root / spec.executable).is_file():
                 raise HSRUpdateError(
                     "三月七更新包的安装根目录不明确（未找到顶层可执行文件），"
                     "已拒绝将嵌套目录写入现有安装位置"
@@ -131,7 +146,8 @@ def apply_package(
             # 完整 ZIP 应具备 CLI 与桌面入口。update.7z 为增量发布，
             # 不要求增量包列出完整安装所需的全部文件。
             if (
-                package.suffix.casefold() == ".zip"
+                not incremental
+                and package.suffix.casefold() == ".zip"
                 and not (source_root / "m7a.exe").is_file()
             ):
                 raise HSRUpdateError(
@@ -145,7 +161,7 @@ def apply_package(
                     f"三月七更新包版本标记不匹配：期望 {to_version}，"
                     f"实际 {packaged_version or '缺失'}"
                 )
-        plan = _build_plan(source_root, install_root)
+        plan = before + _build_plan(source_root, install_root) + after
     except HSRUpdateError:
         _cleanup(work)
         raise
@@ -286,6 +302,9 @@ def rollback(install_root: Path) -> bool:
         if not isinstance(entry, dict) or entry.get("action") not in (
             "create",
             "replace",
+            "delete",
+            "mkdir",
+            "rmdir",
         ):
             return False
         rel = entry.get("rel")
@@ -313,12 +332,17 @@ def rollback(install_root: Path) -> bool:
         )
 
     failures: list[str] = []
-    for target, saved, action in checked:
+    # 按提交的逆序先恢复已移除的目录，再恢复文件，最后清理新增空目录。
+    for target, saved, action in reversed(checked):
         rel = str(target.relative_to(install_root))
         try:
             saved_native = update_files.native_path(saved, force=True)
             target_native = update_files.native_path(target, force=True)
-            if os.path.lexists(saved_native):
+            if action == "mkdir":
+                _remove_empty(target)
+            elif action == "rmdir":
+                target.mkdir(parents=True, exist_ok=True)
+            elif os.path.lexists(saved_native):
                 update_files.replace_file(saved, target, clear_readonly=True)
             elif action == "create" and os.path.lexists(target_native):
                 _unlink_with_readonly(target)
@@ -363,10 +387,94 @@ def _commit(
     for rel, action in plan:
         target = install_root / rel
         staged = source_root / rel
-        if action == "replace":
+        if action == "mkdir":
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        if action == "rmdir":
+            _remove_empty(target)
+            continue
+        if action in ("replace", "delete"):
             saved = backup / rel
             update_files.replace_file(target, saved, clear_readonly=True)
-        update_files.replace_file(staged, target, clear_readonly=True)
+        if action != "delete":
+            update_files.replace_file(staged, target, clear_readonly=True)
+
+
+def _remove_empty(path: Path) -> None:
+    # 目录中可能留有用户配置，绝不递归删除。
+    if path.is_dir() and not any(path.iterdir()):
+        path.rmdir()
+
+
+def _mirror_delta(
+    stage: Path, root: Path, executable: str
+) -> tuple[Path, list[tuple[str, str]], list[tuple[str, str]]]:
+    folder = "March7thAssistant_full"
+    source = stage / folder
+    if {p.name for p in stage.iterdir()} != {
+        folder,
+        "changes.json",
+    } or not source.is_dir():
+        raise HSRUpdateError("三月七增量包目录结构不正确")
+    changes = stage / "changes.json"
+    if changes.stat().st_size > 32 * 1024 * 1024:
+        raise HSRUpdateError("三月七增量清单过大")
+    manifest = json.loads(changes.read_text(encoding="utf-8-sig"))
+    if not isinstance(manifest, dict):
+        raise HSRUpdateError("三月七增量清单格式错误")
+    paths: dict[str, set[str]] = {}
+    seen: set[str] = set()
+    for kind in ("added", "modified", "deleted", "added_dir", "deleted_dir"):
+        items = manifest.get(kind, [])
+        if not isinstance(items, list):
+            raise HSRUpdateError("三月七增量清单字段格式错误")
+        paths[kind] = set()
+        if len(seen) + len(items) > _MAX_ENTRIES:
+            raise HSRUpdateError("三月七增量清单条目过多，无法保证回滚")
+        for item in items:
+            if not isinstance(item, str) or not item.startswith(folder + "/"):
+                raise HSRUpdateError("三月七增量清单路径错误")
+            rel = item[len(folder) + 1 :]
+            if kind.endswith("_dir"):
+                rel = rel.removesuffix("/")
+            parts = tuple(rel.split("/"))
+            if (
+                any(
+                    not p or p.endswith((" ", ".")) or ":" in p or "\\" in p
+                    for p in parts
+                )
+                or parts[0].casefold() in {_WORK_DIRNAME, folder.casefold()}
+                or rel.casefold() in seen
+            ):
+                raise HSRUpdateError("三月七增量清单路径不安全或重复")
+            update_files.resolve_within(root, rel, reject_links=True)
+            _reject_managed_links(root, parts)
+            seen.add(rel.casefold())
+            paths[kind].add(rel)
+
+    actual = {
+        p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()
+    }
+    if actual != paths["added"] | paths["modified"]:
+        raise HSRUpdateError("三月七增量包文件与清单不一致")
+    for name in (executable, "m7a.exe"):
+        _reject_managed_links(root, (name,))
+        if name.casefold() in {p.casefold() for p in paths["deleted"]} or not (
+            (source / name).is_file() or (root / name).is_file()
+        ):
+            raise HSRUpdateError("三月七增量更新缺少必要启动文件")
+    before = []
+    after = []
+    for rel in sorted(paths["added_dir"], key=lambda p: p.count("/")):
+        if not (root / rel).exists():
+            before.append((rel, "mkdir"))
+    for rel in sorted(paths["deleted"]):
+        if (root / rel).is_file():
+            before.append((rel, "delete"))
+    for rel in sorted(paths["deleted_dir"], key=lambda p: -p.count("/")):
+        if (root / rel).is_dir():
+            after.append((rel, "rmdir"))
+    return source, before, after
 
 
 def _build_plan(source_root: Path, install_root: Path) -> list[tuple[str, str]]:
