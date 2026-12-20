@@ -166,7 +166,7 @@
     "uninstallNeedsRecovery": "卸载未完成，仍有设置待恢复。",
     "sessionSettings": "执行会话",
     "switchTitle": "切换会话模式",
-    "switchNotice": "桌面分身和本地多用户互斥。切换后可能需要重新配置托管任务和队列项的执行会话；原目标不再可用时，本次执行快照将回退到主桌面。",
+    "switchNotice": "桌面分身和本地多用户互斥。切换后可能需要重新配置托管任务和队列项的执行会话；只有已保存的目标与当前会话模式不匹配时，本次执行才回退到主桌面，不改原配置。",
     "switchStateUnknown": "无法确认当前会话模式。",
     "retryRead": "重新读取"
   },
@@ -337,7 +337,7 @@
     "uninstallNeedsRecovery": "Uninstall did not complete. Some settings still need recovery.",
     "sessionSettings": "Execution sessions",
     "switchTitle": "Switch session mode",
-    "switchNotice": "Desktop clone and local multi-user mode are mutually exclusive. You may need to reconfigure execution sessions for managed tasks and queue items. If a previous target is unavailable, the run snapshot falls back to the main desktop.",
+    "switchNotice": "Desktop clone and local multi-user mode are mutually exclusive. You may need to reconfigure execution sessions for managed tasks and queue items. A run falls back to the main desktop only if its saved target belongs to the other session mode. The saved configuration is not changed.",
     "switchStateUnknown": "The current session mode could not be confirmed.",
     "retryRead": "Retry"
   },
@@ -508,7 +508,7 @@
     },
     "sessionSettings": "実行セッション",
     "switchTitle": "セッションモードの切り替え",
-    "switchNotice": "デスクトップ分身とローカルマルチユーザーは併用できません。切り替えた後、管理タスクやキュー項目の実行セッションを再設定する必要があります。以前の対象を利用できない場合、実行時のスナップショットはメインデスクトップを使用します。",
+    "switchNotice": "デスクトップ分身とローカルマルチユーザーは併用できません。切り替えた後、管理タスクやキュー項目の実行セッションを再設定する必要があります。保存済みの実行先が現在と異なるセッションモードに属する場合のみ、その実行はメインデスクトップに切り替わります。保存済みの設定は変更されません。",
     "switchStateUnknown": "現在のセッションモードを確認できません。",
     "retryRead": "再読み込み"
   }
