@@ -934,6 +934,9 @@ class AppConfig:
         （各专项任务流程调用专项归档函数，不经本方法）。
         """
 
+        # 自动归档可能重建正式目录，阻断待恢复的暂存数据。
+        if isinstance(self.ScriptConfig, ScriptConfigCollection):
+            self.ScriptConfig.require_script_data(uuid.UUID(script_id))
         with self._using_restore_service(script_id, user_id, target) as service:
             return await service.ensure(target)
 
