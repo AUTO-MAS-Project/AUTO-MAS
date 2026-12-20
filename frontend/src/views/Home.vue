@@ -40,14 +40,12 @@
       v-model:open="layoutDrawerOpen"
       :modules="homeModules"
       :activity-modules="homeActivityModules"
-      :scroll-hint-hidden="scrollHintHidden"
       :carousel-autoplay="carouselAutoplay"
       :activity-notes-visible="activityNotesVisible"
       :hidden-activity-notes="hiddenActivityNotes"
       @reorder="reorderHomeModules"
       @reorder-activities="reorderActivityModules"
       @visibility-change="setHomeModuleShown"
-      @scroll-hint-change="setScrollHintHidden"
       @autoplay-change="setCarouselAutoplay"
       @activity-note-visibility-change="setActivityNoteShown"
     />
@@ -116,7 +114,6 @@
       </template>
     </div>
 
-    <HomeScrollHint v-if="!scrollHintHidden" />
     <HomeBackToTop />
   </div>
 </template>
@@ -138,7 +135,6 @@ import HomeCommandCard from '@/views/home/components/HomeCommandCard.vue'
 import HomeLayoutDrawer from '@/views/home/components/HomeLayoutDrawer.vue'
 import HomeProxyCard from '@/views/home/components/HomeProxyCard.vue'
 import HomeQuickActionsCard from '@/views/home/components/HomeQuickActionsCard.vue'
-import HomeScrollHint from '@/views/home/components/HomeScrollHint.vue'
 import { useHomeActivities } from '@/views/home/useHomeActivities'
 import { useHomeLayout } from '@/views/home/useHomeLayout'
 import { useHomeNotice } from '@/views/home/useHomeNotice'
@@ -175,7 +171,6 @@ const {
   homeModules,
   homeActivityModules,
   visibleActivityKeys,
-  scrollHintHidden,
   carouselAutoplay,
   activityNotesVisible,
   hiddenActivityNotes,
@@ -184,7 +179,6 @@ const {
   reorderHomeModules,
   reorderActivityModules,
   setHomeModuleShown,
-  setScrollHintHidden,
   setCarouselAutoplay,
   setActivityNoteShown,
   isActivityNoteVisible,

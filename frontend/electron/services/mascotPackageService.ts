@@ -106,13 +106,17 @@ export async function importMascotPackage(
       const source = await readAppearancePackage(zipPath)
       directory = source.directory
       const { manifest: theme, files } = source
-      if (!theme.mascot) fail('主题包没有附带桌宠')
+      const mascot =
+        theme.formatVersion === 1
+          ? theme.mascot
+          : (theme.variants.light?.mascot ?? theme.variants.dark?.mascot)
+      if (!mascot) fail('主题包没有附带桌宠')
       const manifest: MascotManifest = {
         formatVersion: 1,
         id: theme.id,
         name: theme.name,
         ...(theme.description ? { description: theme.description } : {}),
-        mascot: theme.mascot,
+        mascot,
       }
       const expectedPaths = new Set(
         mascotAssetPaths(manifest.mascot).map(item => item.toLowerCase())

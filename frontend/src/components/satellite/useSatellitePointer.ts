@@ -7,6 +7,7 @@ import type { SatellitePick, SatelliteScene, ScreenPoint } from './satelliteScen
 interface PressState {
   pointerId: number
   target: SatellitePick
+  moduleIndex: number | null
   startX: number
   startY: number
   lastX: number
@@ -80,6 +81,7 @@ export function useSatellitePointer(options: SatellitePointerOptions) {
     press = {
       pointerId: event.pointerId,
       target,
+      moduleIndex: typeof target === 'number' ? scene.moduleIndex(target) : null,
       startX: event.clientX,
       startY: event.clientY,
       lastX: event.clientX,
@@ -169,7 +171,11 @@ export function useSatellitePointer(options: SatellitePointerOptions) {
       } else if (held < CORE_CHARGE.chargeStart) {
         options.onCenterTap()
       }
-    } else if (typeof finished.target === 'number') {
+    } else if (
+      typeof finished.target === 'number' &&
+      scene.moduleIndex(finished.target) === finished.moduleIndex
+    ) {
+      // 按住期间若槽位已经换成下一款游戏，取消这次点击。
       options.onSatelliteTap(finished.target, now)
     }
     requestRender()

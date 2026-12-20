@@ -26,7 +26,6 @@ export interface HomeLayoutConfig {
   hiddenModules: HomeModuleKey[]
   /** 手动开启的游戏活动；其余未隐藏的游戏默认随托管脚本显示 */
   shownActivityModules?: HomeModuleKey[]
-  hideScrollHint?: boolean
   /** 活动轮播是否自动播放；未设置按开启处理 */
   carouselAutoplay?: boolean
   /** 首页轮播下方是否显示当前游戏的日常便笺；由游戏社区设置里的总开关控制，默认关闭 */

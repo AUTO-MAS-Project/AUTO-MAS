@@ -900,12 +900,24 @@ const desktopMascot = createDesktopMascotHost({
   readPreferences: loadConfig,
   savePreferences: saveMascotPreferences,
   getMainWindow: () => mainWindow,
-  resolveAssets: ({ desktopMascotId, appearanceId }) =>
-    desktopMascotId
-      ? getMascot(app.getPath('userData'), desktopMascotId)
-      : appearanceId
-        ? getAppearance(app.getPath('userData'), appearanceId)
-        : null,
+  resolveAssets: ({ desktopMascotId, appearanceId, themeMode }) => {
+    if (desktopMascotId) return getMascot(app.getPath('userData'), desktopMascotId)
+    if (!appearanceId) return null
+    const pack = getAppearance(app.getPath('userData'), appearanceId)
+    if (!pack?.variants) return pack
+    const mode =
+      themeMode === 'dark' || themeMode === 'light'
+        ? themeMode
+        : nativeTheme.shouldUseDarkColors
+          ? 'dark'
+          : 'light'
+    return pack.variants[mode] ?? pack
+  },
+})
+nativeTheme.on('updated', () => {
+  const { appearanceId, desktopMascotId, themeMode } = loadConfig()
+  if (appearanceId && !desktopMascotId && (!themeMode || themeMode === 'system'))
+    desktopMascot.sync()
 })
 /** 日志窗打开时选中的那一份：后端的 app.log 或主进程的 frontend.log。 */
 type LogWindowFile = 'app' | 'frontend'
