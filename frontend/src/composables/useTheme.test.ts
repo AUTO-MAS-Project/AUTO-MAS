@@ -18,11 +18,18 @@ it('明暗切换保留外观，系统变化不改配置，单模式和试穿不�
     variants: { light, dark },
   }
   const fixed = { id: 'legacy', name: 'Old', formatVersion: 1, mode: 'light', ...light } as const
+  const packs = [pack, fixed]
+  const getAppearance = vi.fn(async (id: string) => packs.find(item => item.id === id) ?? null)
+  let configChanged!: (config: { appearanceId: string | null }) => void
   vi.stubGlobal('window', {
     matchMedia: () => media,
     electronAPI: {
       getLogger: () => ({ warn: vi.fn(), error: vi.fn() }),
-      listAppearances: async () => [pack, fixed],
+      listAppearances: async () => packs.map(({ id, name }) => ({ id, name })),
+      getAppearance,
+      onThemeConfigChanged: (listener: typeof configChanged) => {
+        configChanged = listener
+      },
     },
   })
   vi.stubGlobal('document', {
@@ -39,7 +46,11 @@ it('明暗切换保留外观，系统变化不改配置，单模式和试穿不�
     const { saveConfig } = await import('@/utils/config')
     const { useTheme } = await import('./useTheme')
     const theme = useTheme()
+    await theme.initTheme({ themeMode: 'system' })
+    expect(theme.appearances.value).toHaveLength(2)
+    expect(getAppearance).not.toHaveBeenCalled()
     await theme.initTheme({ themeMode: 'system', appearanceId: 'sample' })
+    expect(getAppearance.mock.calls).toEqual([['sample']])
     expect(theme.activeAppearance.value?.backgroundUrl).toBe('light.webp')
     media.matches = true
     media.dispatchEvent(new Event('change'))
@@ -59,10 +70,32 @@ it('明暗切换保留外观，系统变化不改配置，单模式和试穿不�
     await expect(theme.setThemeMode('dark')).rejects.toThrow('disk full')
     expect(theme.activeAppearance.value?.mode).toBe('light')
     await theme.setThemeMode('system')
+    expect(getAppearance).toHaveBeenCalledTimes(1)
+    vi.mocked(saveConfig).mockRejectedValueOnce(new Error('disk full'))
+    await expect(theme.setAppearance('legacy')).rejects.toThrow('disk full')
+    expect(theme.activeAppearance.value?.tokens.colorPrimary).toBe('#654321')
     await theme.setAppearance('legacy')
+    expect(getAppearance.mock.calls).toEqual([['sample'], ['legacy']])
     expect(theme.isDark.value).toBe(false)
     await theme.setAppearance(null)
     expect(theme.isDark.value).toBe(true)
+    expect(theme.activeAppearance.value).toBeNull()
+    configChanged({ appearanceId: 'sample' })
+    expect(theme.activeAppearance.value?.mode).toBe('dark')
+    expect(getAppearance).toHaveBeenCalledTimes(2)
+    const updated = {
+      ...pack,
+      variants: { light, dark: { ...dark, backgroundUrl: 'updated.webp' } },
+    }
+    getAppearance.mockResolvedValueOnce(updated)
+    await theme.loadAppearances()
+    expect(theme.activeAppearance.value?.backgroundUrl).toBe('updated.webp')
+    // 正在读取旧选择时，其他窗口切回默认，迟到的结果不能覆盖新选择。
+    getAppearance.mockImplementationOnce(async () => {
+      configChanged({ appearanceId: null })
+      return pack
+    })
+    await theme.loadAppearances()
     expect(theme.activeAppearance.value).toBeNull()
   } finally {
     vi.unstubAllGlobals()

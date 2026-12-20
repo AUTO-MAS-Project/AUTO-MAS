@@ -67,7 +67,9 @@ describe('外观包 V2', () => {
   it('内置包和同名本地包独立，试穿与重载均保留两套资源，缺失夜间素材不能覆盖旧包', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mas-appearance-'))
     try {
-      const preset = listAppearances(root).find(item => item.id === 'builtin:ptilopsis')
+      const summary = { id: 'builtin:ptilopsis', name: '官方外观（白面鸮）' }
+      expect(listAppearances(root)).toContainEqual(summary)
+      const preset = getAppearance(root, summary.id)
       expect(preset?.variants?.light?.backgroundUrl).toMatch(/^data:image\/webp;/)
       expect(preset?.variants?.dark?.backgroundUrl).toMatch(/^data:image\/webp;/)
       expect(removeAppearance(root, 'builtin:ptilopsis').success).toBe(false)
@@ -82,6 +84,7 @@ describe('外观包 V2', () => {
         /^data:image\/png;/
       )
       expect((await importAppearancePackage(root, file)).success).toBe(true)
+      expect(listAppearances(root)).toEqual([summary, { ...summary, id: 'ptilopsis' }])
       zip.deleteFile('assets/dark/landscape.webp')
       zip.writeZip(file)
       expect(await importAppearancePackage(root, file, true)).toMatchObject({

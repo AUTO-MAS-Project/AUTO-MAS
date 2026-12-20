@@ -595,7 +595,10 @@ export class AssetPackageStore<T extends PackageManifest<1 | 2>> {
     }
   }
 
-  list(userDataPath: string, assetMode: 'all' | 'preview' = 'all'): LoadedAssetPackage<T>[] {
+  list(
+    userDataPath: string,
+    assetMode: 'all' | 'preview' | 'manifest' = 'all'
+  ): LoadedAssetPackage<T>[] {
     let root: string
     try {
       root = this.root(userDataPath)
@@ -614,7 +617,11 @@ export class AssetPackageStore<T extends PackageManifest<1 | 2>> {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue
       try {
         const directory = this.directory(userDataPath, entry.name)
-        const item = this.loadDirectory(directory, assetMode)
+        // 摘要列表仅读取并规范化清单。完整目录、文件头和资源校验仍在 get 和安装时执行。
+        const item =
+          assetMode === 'manifest'
+            ? { manifest: this.readManifest(directory), assets: {} }
+            : this.loadDirectory(directory, assetMode)
         const manifest = item.manifest
         if (manifest.id !== entry.name) continue
         results.push(item)
@@ -629,7 +636,8 @@ export class AssetPackageStore<T extends PackageManifest<1 | 2>> {
     try {
       const directory = this.directory(userDataPath, id)
       if (!fs.existsSync(directory)) return null
-      return this.loadDirectory(directory)
+      const item = this.loadDirectory(directory)
+      return item.manifest.id === id ? item : null
     } catch {
       return null
     }

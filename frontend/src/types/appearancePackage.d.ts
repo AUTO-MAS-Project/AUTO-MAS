@@ -63,6 +63,9 @@ interface AppearanceInfo {
   preview?: string
 }
 
+/** 列表只用于选择外观，图片和明暗资源在启用或试穿时按 ID 读取。 */
+export type AppearanceSummary = Pick<AppearanceInfo, 'id' | 'name'>
+
 export interface AppearanceVariant {
   name?: string
   tokens: AppearanceTokens

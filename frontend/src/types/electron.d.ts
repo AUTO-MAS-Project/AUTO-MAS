@@ -23,6 +23,7 @@ import type {
 } from '@/types/desktopMascot'
 import type {
   AppearanceCleanupResult,
+  AppearanceSummary,
   AppearanceImportResult,
   InstalledAppearance,
   LocalAppearanceInspectResult,
@@ -449,7 +450,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   verifyMysteryAccessCode: (accessCode: string, context: MysteryAccessContext) => Promise<boolean>
 
   // 自定义外观包
-  listAppearances?: () => Promise<InstalledAppearance[]>
+  listAppearances?: () => Promise<AppearanceSummary[]>
   getAppearance?: (id: string) => Promise<InstalledAppearance | null>
   importAppearance?: (zipPath: string, replace?: boolean) => Promise<AppearanceImportResult>
   removeAppearance?: (id: string) => Promise<{ success: boolean; error?: string }>

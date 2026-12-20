@@ -2,6 +2,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import type {
   AppearanceMode,
+  AppearanceSummary,
   AppearanceManifest,
   AppearanceVariant,
   AppearanceBackground,
@@ -469,6 +470,7 @@ export async function importAppearancePackage(
 }
 
 // 只从随应用发布的只读目录加载。冒号不属于 ZIP 合法 ID，导入包不能冒充内置主题。
+const builtinRoot = path.resolve(__dirname, '../../public')
 const builtinIds = ['ptilopsis']
 const builtins = new Map<string, InstalledAppearance>()
 function getBuiltin(id: string): InstalledAppearance | null {
@@ -476,8 +478,8 @@ function getBuiltin(id: string): InstalledAppearance | null {
   if (cached) return cached
   const key = builtinIds.find(name => id === 'builtin:' + name)
   if (!key) return null
-  const item = store.get(path.resolve(__dirname, '../../public'), key)
-  if (!item || item.manifest.id !== key) {
+  const item = store.get(builtinRoot, key)
+  if (!item) {
     logger.warn('内置外观缺失或损坏: ' + key)
     return null
   }
@@ -486,9 +488,15 @@ function getBuiltin(id: string): InstalledAppearance | null {
   return appearance
 }
 
-export function listAppearances(userDataPath: string): InstalledAppearance[] {
-  const presets = builtinIds.map(id => getBuiltin('builtin:' + id)).filter(item => item !== null)
-  return [...presets, ...store.list(userDataPath).map(serializeAppearance)]
+export function listAppearances(userDataPath: string): AppearanceSummary[] {
+  const presets = store
+    .list(builtinRoot, 'manifest')
+    .filter(({ manifest }) => builtinIds.includes(manifest.id))
+    .map(({ manifest: { id, name } }) => ({ id: 'builtin:' + id, name }))
+  const local = store
+    .list(userDataPath, 'manifest')
+    .map(({ manifest: { id, name } }) => ({ id, name }))
+  return [...presets, ...local]
 }
 export function getAppearance(userDataPath: string, id: string): InstalledAppearance | null {
   if (id.startsWith('builtin:')) return getBuiltin(id)
