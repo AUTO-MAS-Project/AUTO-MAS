@@ -283,7 +283,7 @@ async def attach(view: View, request: Request) -> dict[str, Any]:
     except TimeoutError:
         return {"code": "connect_timeout"}
     except TaskAdmissionClosed:
-        return {"code": "busy"}
+        return {"code": "session_app_transition"}
     except OSError:
         return {"code": "host_unavailable"}
     except SessionUnavailable as error:
@@ -292,7 +292,13 @@ async def attach(view: View, request: Request) -> dict[str, Any]:
         if isinstance(error, SessionReadyTimeout):
             return {"code": "connect_timeout"}
         if isinstance(error, SessionConflict):
-            return {"code": "busy"}
+            # Preserve the fixed admission reason; arbitrary provider messages stay private.
+            return {
+                "code": {
+                    "session_closing": "session_preview_closing",
+                    "local_session_mode_busy": "session_mode_unavailable",
+                }.get(str(error), "busy")
+            }
         code = str(error)
         return {
             "code": code

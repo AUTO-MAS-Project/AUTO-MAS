@@ -17,6 +17,7 @@ import { getConfig, saveConfig } from '@/utils/config'
 import { openExternalUrl } from '@/utils/openExternal'
 import LocalRdpRecovery from './LocalRdpRecovery.vue'
 import LocalRdpTaskActions from './LocalRdpTaskActions.vue'
+import { localRdpErrorText } from './localRdpErrorText'
 import { localRdpCheckStyle } from './localRdpCheckPresentation'
 import { localRdpConnectionAction } from '../../../electron/services/localRdpProtocol'
 import type {
@@ -147,12 +148,7 @@ function applyState(next: LocalRdpState) {
   state.value = next
 }
 function errorText(error: unknown, fallback: string) {
-  const raw = error instanceof Error ? error.message : String(error)
-  const detail = raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '').trim()
-  const key = `bootstrap.localRdp.errors.${detail}`
-  const translated = t(key)
-  if (translated !== key) return translated
-  return /^[a-z][a-z0-9_]+$/.test(detail) ? fallback : detail || fallback
+  return localRdpErrorText(error, fallback, t)
 }
 async function refreshState(showError = true) {
   const invoke = window.electronAPI?.localRdp
@@ -617,7 +613,9 @@ watch(
                 class="list-detail"
                 >{{ text('previewRequired') }}</span
               >
-              <span v-if="item.detail" class="list-detail">{{ item.detail }}</span>
+              <span v-if="item.detail" class="list-detail">{{
+                errorText(item.detail, item.detail)
+              }}</span>
             </div>
           </a-list-item>
         </template>

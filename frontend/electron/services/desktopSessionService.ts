@@ -1,3 +1,4 @@
+import { desktopSessionBlock } from './desktopSessionBlock'
 import { getLocalApiEndpoint } from '../ipc/initializationHandlers'
 import { beginMainFeature } from './featureAnalytics'
 import { previewTargets, dispatchTargets, type TemporaryPlan } from './temporarySessionTasks'
@@ -243,8 +244,16 @@ export class DesktopSessionService {
     prompts?: StartPrompts,
     forTask = false
   ): Promise<DesktopSessionStartResult> {
-    if (this.applicationExiting || this.starting || this.snapshot.busy)
-      return Promise.resolve({ code: 'busy', queues: [] })
+    if (this.applicationExiting || this.starting || this.snapshot.busy) {
+      const reason = this.applicationExiting
+        ? 'quit'
+        : this.starting
+          ? 'start'
+          : this.changingEnvironment
+            ? 'environment'
+            : 'unknown'
+      return Promise.resolve({ code: desktopSessionBlock('service', reason), queues: [] })
+    }
     if (this.snapshot.pendingReboot && !this.snapshot.sessionId) {
       return Promise.resolve({
         code: desktopSessionRebootCode(this.snapshot.pendingReboot.status),
@@ -330,7 +339,18 @@ export class DesktopSessionService {
             await this.view({ action: 'detach' })
           throw signal.reason
         }
-        if (view.code) throw new Error(view.code)
+        if (view.code) {
+          // Only these fixed host admission codes are logged. Never log provider details.
+          const hostBlocks = {
+            session_app_transition: 'admission',
+            session_preview_closing: 'close',
+            session_mode_unavailable: 'mode',
+            busy: 'unknown',
+          } as const
+          const entry = Object.entries(hostBlocks).find(([code]) => code === view.code)
+          if (entry) desktopSessionBlock('host', entry[1])
+          throw new Error(view.code)
+        }
         attached = true
         this.patch({
           state: 'connected',

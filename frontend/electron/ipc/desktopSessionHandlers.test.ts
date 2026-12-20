@@ -6,12 +6,15 @@ import { beforeEach, expect, it, vi } from 'vite-plus/test'
 import type { DesktopSessionControlMode } from '../services/desktopSessionProtocol'
 import { registerDesktopSession } from './desktopSessionHandlers'
 
+vi.mock('../services/logger', () => ({ getLogger: () => ({ info: vi.fn() }) }))
 vi.mock('./initializationHandlers', () => ({ getLocalApiEndpoint: () => 'http://127.0.0.1:1' }))
 
 const mocks = vi.hoisted(() => ({
   handle: vi.fn(),
   on: vi.fn(),
   start: vi.fn(),
+  waitForStart: vi.fn(async () => {}),
+  cancelStart: vi.fn(),
   repair: vi.fn(),
   undoRepair: vi.fn(),
   close: vi.fn(async () => {}),
@@ -112,8 +115,8 @@ vi.mock('../services/desktopSessionService', () => ({
     start = mocks.start
     repair = mocks.repair
     undoRepair = mocks.undoRepair
-    waitForStart = async () => {}
-    cancelPreviewStart = vi.fn()
+    waitForStart = mocks.waitForStart
+    cancelPreviewStart = mocks.cancelStart
     close = mocks.close
     detach = mocks.detach
     finalizeForApplicationExit = mocks.finalize
@@ -765,3 +768,39 @@ it.each(['cancel', 'accept', 'unavailable'])(
     }
   }
 )
+
+it('只在旧预览取消启动并完成收尾后允许新预览启动', async () => {
+  const main = new TestWindow()
+  const bridge = registerDesktopSession(
+    () => main as unknown as BrowserWindow,
+    '',
+    () => 'en-US'
+  )
+  // Open only a mocked renderer. No native session, platform override or network.
+  bridge.showPreview()
+  const before = preview!
+  const settle = Promise.withResolvers<void>()
+  mocks.waitForStart.mockReturnValueOnce(settle.promise)
+  before.emit('close', { preventDefault() {} })
+  const request = { queueIds: [], resolution: 'primary' }
+  expect(mocks.cancelStart).toHaveBeenCalledOnce()
+  expect(before.destroyed).toBe(false)
+  await expect(invoke(before, 'start', request)).resolves.toMatchObject({
+    code: 'session_preview_closing',
+  })
+  expect(mocks.start).not.toHaveBeenCalled()
+
+  settle.resolve()
+  await vi.waitFor(() => expect(before.destroyed).toBe(true))
+  bridge.showPreview()
+  const after = preview!
+  const [, bounds] = mocks.on.mock.calls.find(([name]) => name === 'desktop-session:bounds')!
+  bounds(
+    { sender: after.webContents, senderFrame: after.webContents.mainFrame },
+    { x: 0, y: 0, width: 500, height: 300 }
+  )
+  mocks.start.mockResolvedValueOnce({ queues: [] })
+  await expect(invoke(after, 'start', request)).resolves.toEqual({ queues: [] })
+  expect(mocks.start).toHaveBeenCalledOnce()
+  expect(mocks.close).not.toHaveBeenCalled()
+})

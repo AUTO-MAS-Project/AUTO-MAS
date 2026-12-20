@@ -116,6 +116,7 @@
     "showPreview": "画面",
     "showFailed": "打开画面失败。",
     "errors": {
+      "local_preview_logon_failed": "未能登录 Windows 会话（FreeRDP 0x00020014）。此错误码未说明具体原因。",
       "close_unverified": "尚未确认预览已断开，请重试",
       "local_preview_host_missing": "当前版本缺少 FreeRDP 预览组件",
       "local_preview_session_unverified": "无法确认本次 RDP 登录对应的 Windows 会话",
@@ -278,6 +279,7 @@
     "showPreview": "View",
     "showFailed": "Could not open the preview window.",
     "errors": {
+      "local_preview_logon_failed": "Windows session logon failed (FreeRDP 0x00020014). This code does not identify the specific cause.",
       "close_unverified": "Disconnection could not be confirmed. Try again.",
       "local_preview_host_missing": "This build is missing the FreeRDP preview component.",
       "local_preview_session_unverified": "Could not verify the Windows session for this RDP connection.",
@@ -455,6 +457,7 @@
     "uninstallFailed": "RDP のアンインストールに失敗しました。",
     "uninstallNeedsRecovery": "アンインストールが完了せず、復元が必要な設定が残っています。",
     "errors": {
+      "local_preview_logon_failed": "Windows セッションへのログオンに失敗しました（FreeRDP 0x00020014）。このコードだけでは原因を特定できません。",
       "close_unverified": "切断を確認できませんでした。再試行してください。",
       "local_preview_host_missing": "このビルドには FreeRDP プレビューコンポーネントが含まれていません。",
       "local_preview_session_unverified": "この RDP 接続の Windows セッションを確認できませんでした。",

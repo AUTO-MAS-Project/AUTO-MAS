@@ -1,3 +1,4 @@
+import { desktopSessionBlock } from '../services/desktopSessionBlock'
 import {
   app,
   BrowserWindow,
@@ -481,6 +482,9 @@ export function registerDesktopSession(
       try {
         if (source === 'window' && service.snapshot.state !== 'connected') {
           service.cancelPreviewStart()
+          // Keep this window's close flight until its outstanding start has unwound.
+          // Otherwise the next preview receives the previous preview's busy flag.
+          await service.waitForStart()
           if (window && !window.isDestroyed()) window.destroy()
           return 'closed'
         }
@@ -601,7 +605,11 @@ export function registerDesktopSession(
     window.webContents.on('will-navigate', event => event.preventDefault())
     window.on('page-title-updated', event => event.preventDefault())
     window.on('ready-to-show', () => window.show())
-    guardSessionPreviewClose(window, () => previewFinalized, () => confirmClose())
+    guardSessionPreviewClose(
+      window,
+      () => previewFinalized,
+      () => confirmClose()
+    )
     window.webContents.on('render-process-gone', () => {
       if (preview === window) finishAutoConnect('failed')
     })
@@ -785,7 +793,10 @@ export function registerDesktopSession(
         finishAutoConnect('cancelled')
         return { queues: [] }
       }
-      return { code: 'busy', queues: [] }
+      return {
+        code: desktopSessionBlock('preview', quitConsent || previewFinalized ? 'quit' : 'close'),
+        queues: [],
+      }
     }
     const window = preview
     const request = normalizeRequest(input)
