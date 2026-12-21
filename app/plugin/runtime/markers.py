@@ -8,8 +8,11 @@ from email import message_from_string
 from pathlib import Path
 from typing import Literal
 
-from .dev_selection import iter_local_project_dirs
+from app.utils import get_logger
+
 from .metadata import parse_plugin_keywords
+
+logger = get_logger("插件标记")
 
 
 @dataclass(frozen=True)
@@ -22,13 +25,13 @@ class PluginMarker:
 
 
 def _source_marker(project_dir: Path) -> PluginMarker | None:
-    if not (project_dir / "pyproject.toml").is_file():
+    pyproject = project_dir / "pyproject.toml"
+    if not pyproject.is_file():
         return None
     try:
-        data = tomllib.loads(
-            (project_dir / "pyproject.toml").read_text(encoding="utf-8")
-        )
-    except ValueError:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        logger.warning(f"本地插件标记解析失败，已跳过 {pyproject}: {exc}")
         return None
     project = data.get("project")
     if not isinstance(project, dict):
@@ -38,7 +41,8 @@ def _source_marker(project_dir: Path) -> PluginMarker | None:
         return None
     try:
         plugin_id = parse_plugin_keywords(project.get("keywords"), package_name=name)
-    except ValueError:
+    except ValueError as exc:
+        logger.warning(f"本地插件 keywords 无效，已跳过 {project_dir}: {exc}")
         return None
     if plugin_id is None:
         return None
@@ -48,18 +52,21 @@ def _source_marker(project_dir: Path) -> PluginMarker | None:
 def _installed_marker(dist_info: Path) -> PluginMarker | None:
     if dist_info.suffix != ".dist-info" or not dist_info.is_dir():
         return None
+    metadata_path = dist_info / "METADATA"
+    if not metadata_path.is_file():
+        return None
     try:
-        metadata = message_from_string(
-            (dist_info / "METADATA").read_text(encoding="utf-8")
-        )
-    except (OSError, UnicodeError):
+        metadata = message_from_string(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as exc:
+        logger.warning(f"已安装插件标记读取失败，已跳过 {metadata_path}: {exc}")
         return None
     name = str(metadata.get("Name") or "")
     if not name:
         return None
     try:
         plugin_id = parse_plugin_keywords(metadata.get("Keywords"), package_name=name)
-    except ValueError:
+    except ValueError as exc:
+        logger.warning(f"已安装插件 keywords 无效，已跳过 {dist_info}: {exc}")
         return None
     if plugin_id is None:
         return None
@@ -75,19 +82,3 @@ def detect_plugin_marker(path: Path) -> PluginMarker | None:
     if path.name.endswith(".dist-info"):
         return _installed_marker(path)
     return None
-
-
-def scan_plugin_markers(root: Path) -> list[PluginMarker]:
-    """扫描插件根目录：本地源码工程（含 packages/* 子包）与已安装插件 dist-info。"""
-    if not root.is_dir():
-        return []
-    markers: list[PluginMarker] = []
-    for project in sorted(iter_local_project_dirs([root])):
-        marker = _source_marker(project)
-        if marker is not None:
-            markers.append(marker)
-    for dist_info in sorted(root.glob("*.dist-info")):
-        marker = _installed_marker(dist_info)
-        if marker is not None:
-            markers.append(marker)
-    return markers

@@ -90,21 +90,3 @@ def test_non_plugin_dist_info_ignored(tmp_path):
     missing = tmp_path / "bare-1.0.dist-info"
     missing.mkdir()
     assert markers.detect_plugin_marker(missing) is None
-
-
-def test_scan_plugin_markers_covers_source_monorepo_and_installed(tmp_path):
-    root = tmp_path / "plugins"
-    source = write_source(root / "single", "single_adapter")
-    member = write_source(root / "monorepo" / "packages" / "member", "member_adapter")
-    info = write_dist_info(root, "installed_adapter", name="installed-adapter")
-    (root / "installed_adapter").mkdir()
-    write_source(root / "not_plugin", keywords=["auto-mas-library"])
-    markers_found = markers.scan_plugin_markers(root)
-    assert {
-        (item.source, item.path.resolve(), item.plugin_id) for item in markers_found
-    } == {
-        ("local", source.resolve(), "single_adapter"),
-        ("local", member.resolve(), "member_adapter"),
-        ("installed", info.resolve(), "installed_adapter"),
-    }
-    assert markers.scan_plugin_markers(tmp_path / "missing") == []
