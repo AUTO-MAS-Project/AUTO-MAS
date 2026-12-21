@@ -12,7 +12,7 @@ export function analyticsUpdateSource(source: string): AnalyticsUpdateSource {
   return Object.prototype.hasOwnProperty.call(sources, source) ? sources[source] : 'unknown'
 }
 
-/** 开始与终态共享操作前代次；来源只取首帧或请求返回时已知的内置类别。 */
+/** 开始与终态共享下载代次；来源取主进程开始请求安装包时的内置类别。 */
 export function beginDownloadAnalytics(version: string) {
   const context = captureAnalyticsContext()
   const startedOperation = beginAnalyticsOperation('update_download_started', context)

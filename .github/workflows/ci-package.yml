@@ -11,6 +11,10 @@ on:
         description: 仅补办 dev 上缺失的 SDK 版本分配，不构建软件包
         type: boolean
         default: false
+      sync_sdk_tags:
+        description: 仅补齐已确认的 sdk/v* 标签，不分配版本或构建软件包
+        type: boolean
+        default: false
   push:
     branches:
       - dev
@@ -20,9 +24,30 @@ on:
       - 'docs/**'
   pull_request:
     types: [opened, synchronize, reopened]
+    # 仅忽略不会影响 Windows 安装包产物的路径；push.paths-ignore 仍与 scripts/sdk_version.py 保持一致。
     paths-ignore:
       - '**.md'
       - 'docs/**'
+      - 'tests/**'
+      - 'changelog.d/**'
+      - '.agents/**'
+      - '.githooks/**'
+      - '.vscode/**'
+      - '.github/ci-checks.toml'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/workflows/check-changelog.yml'
+      - '.github/workflows/check-reverts.yml'
+      - '.github/workflows/check-sdk.yml'
+      - '.github/workflows/check-uv-lock.yml'
+      - '.github/workflows/format-check.yml'
+      - '.github/workflows/issue-*.yml'
+      - '.github/workflows/python-tests.yml'
+      - '.github/workflows/sync-*.yml'
+      - '.github/workflows/weekly-format.yml'
+      - 'scripts/ci_checks.py'
+      - 'scripts/pr_check.py'
+      - 'scripts/changelog.py'
+      - 'scripts/dev_doctor.py'
 
 permissions:
   contents: read
@@ -30,11 +55,11 @@ permissions:
 
 jobs:
   sdk-version:
-    name: 分配唯一 SDK devN
+    name: 分配 SDK 开发修订并同步版本标签
     runs-on: ubuntu-latest
     if: >-
       github.ref == 'refs/heads/dev' && github.repository == 'AUTO-MAS-Project/AUTO-MAS' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.repair_sdk) ||
+      ((github.event_name == 'workflow_dispatch' && (inputs.repair_sdk || inputs.sync_sdk_tags)) ||
        (github.event_name == 'push' && !(github.event.sender.type == 'Bot' && github.event.sender.login == github.event.head_commit.committer.name &&
         startsWith(github.event.head_commit.message, 'ci(sdk): assign ') && contains(github.event.head_commit.message, 'SDK-Version-Checkpoint:'))))
     concurrency:
@@ -71,6 +96,7 @@ jobs:
 
       - name: 分配并推送 SDK 开发修订
         id: assign
+        if: ${{ !inputs.sync_sdk_tags }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           SDK_VERSION_BOT_NAME: ${{ steps.app-token.outputs.app-slug }}[bot]
@@ -83,6 +109,13 @@ jobs:
             python scripts/sdk_version.py assign --repo "$GITHUB_REPOSITORY" --event "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"
           fi
 
+      - name: 补齐开发回执与已发布版本的 SDK 标签
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags origin dev
+          python scripts/sdk_tags.py --push
+
   package:
     name: 构建未签名 Windows 验证包
     runs-on: windows-latest
@@ -91,6 +124,7 @@ jobs:
     if: >-
       !cancelled() &&
       !inputs.repair_sdk &&
+      !inputs.sync_sdk_tags &&
       ((needs.sdk-version.result == 'success' && needs.sdk-version.outputs.commit != '') ||
        (needs.sdk-version.result == 'skipped' && !(github.event_name == 'push' &&
         github.ref == 'refs/heads/dev' && github.repository == 'AUTO-MAS-Project/AUTO-MAS')))
@@ -248,7 +282,8 @@ jobs:
           )
 
       - name: 构建未签名安装程序
-        uses: ./.github/actions/build-windows-installer
+        id: setup
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@822de462a17d35a4bb5385a609f129c91ccb02c6
         with:
           version-tag: ${{ steps.metadata.outputs.version_tag }}
           source-dir: frontend/dist/win-unpacked
@@ -258,6 +293,9 @@ jobs:
 
       - name: 验证安装程序静默安装、覆盖更新与卸载
         shell: pwsh
+        env:
+          MAS_PACKER: ${{ steps.setup.outputs.packer }}
+          MAS_SETUP_STUB: ${{ steps.setup.outputs.stub }}
         run: |
           $ErrorActionPreference = 'Stop'
           $smokeDir = Join-Path $env:RUNNER_TEMP 'mas-installer-smoke'
@@ -265,8 +303,8 @@ jobs:
 
           # 1. 使用同一份未签名载荷另打低版测试包，真正执行低版到本次目标的覆盖。
           $oldSetup = Join-Path $env:RUNNER_TEMP 'mas-smoke-previous.exe'
-          & installer/target/release/mas-pack.exe `
-            --stub installer/target/release/auto-mas-setup.exe `
+          & $env:MAS_PACKER `
+            --stub $env:MAS_SETUP_STUB `
             --source frontend/dist/win-unpacked --output $oldSetup `
             --version v0.0.1 --mode full --zstd-level 1
           if ($LASTEXITCODE -ne 0) { throw '旧版测试包生成失败' }

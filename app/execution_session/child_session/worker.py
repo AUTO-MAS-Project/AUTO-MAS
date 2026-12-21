@@ -1,11 +1,10 @@
 """复用 Windows 同账户分身启动器，派发前后核对登录代次。"""
 
 import asyncio
-import ctypes as C
 import threading
-from ctypes import wintypes as W
 from dataclasses import replace
 from typing import Any
+from uuid import uuid4
 
 import psutil
 import pythoncom
@@ -18,68 +17,19 @@ import win32pipe
 import win32process
 
 from app.execution_session.child_session.credentials import current_identity
-from app.execution_session.child_session.diagnostics import DesktopLog
+from app.execution_session.child_session.diagnostics import DesktopLog, error_fields
 from app.execution_session.child_session.launcher import (
     client_pid,
     create_executor_pipe,
     run_executor,
 )
-from app.execution_session.child_session.native import (
-    bind,
-    checked,
-    child_session,
-    process_session,
-    wtsapi32,
-)
+from app.execution_session.child_session.native import process_session
 
 from ..errors import SessionUnavailable
-from ..types import ExecutionSessionTarget, ReadySession, WorkerLaunchSpec
+from ..types import ReadySession, WorkerLaunchSpec
+from .session_identity import identity
 from .stream import PipeStream
-
-
-class _WTSInfo(C.Structure):
-    # WTSINFOW，WTSQuerySessionInformation 的 WTSSessionInfo 信息类。
-    _fields_ = [
-        ("state", W.DWORD),
-        ("session", W.DWORD),
-        ("counters", W.DWORD * 6),
-        ("station", W.WCHAR * 32),
-        ("domain", W.WCHAR * 17),
-        ("user", W.WCHAR * 21),
-        ("connect", C.c_int64),
-        ("disconnect", C.c_int64),
-        ("last_input", C.c_int64),
-        ("logon", C.c_int64),
-        ("now", C.c_int64),
-    ]
-
-
-def identity(target: ExecutionSessionTarget, session_id: int) -> ReadySession:
-    query = bind(
-        wtsapi32,
-        "WTSQuerySessionInformationW",
-        W.BOOL,
-        W.HANDLE,
-        W.DWORD,
-        C.c_int,
-        C.POINTER(C.c_void_p),
-        C.POINTER(W.DWORD),
-    )
-    ptr = C.c_void_p()
-    size = W.DWORD()
-    if child_session() != session_id:
-        raise SessionUnavailable("桌面分身已变化")
-    checked(query(None, session_id, 24, C.byref(ptr), C.byref(size)), "WTSSessionInfo")
-    try:
-        if not ptr or size.value < C.sizeof(_WTSInfo):
-            raise SessionUnavailable("无法读取桌面分身登录时间")
-        info = C.cast(ptr, C.POINTER(_WTSInfo)).contents
-        if info.state != 0 or info.session != session_id or not info.logon:
-            raise SessionUnavailable("桌面分身未就绪")
-        return ReadySession(target, session_id, current_identity()[1], info.logon)
-    finally:
-        bind(wtsapi32, "WTSFreeMemory", None, C.c_void_p)(ptr)
-
+from .worker_diagnostics import QueuedWorkerLog
 
 _workers_lock = threading.Lock()
 _workers: set["Worker"] = set()
@@ -133,9 +83,16 @@ def supervised_workers(session_id: int) -> set[int]:
 
 
 class Worker:
-    def __init__(self, session: ReadySession, pid: int, pipe: Any):
+    def __init__(
+        self,
+        session: ReadySession,
+        pid: int,
+        pipe: Any,
+        log: QueuedWorkerLog | None = None,
+    ):
         self.session = session
         self.pid = pid
+        self.log = log
         self.stdin = self.stdout = PipeStream(pipe)
         self.handle = win32api.OpenProcess(
             win32con.SYNCHRONIZE
@@ -206,6 +163,8 @@ class Worker:
                     break
             await asyncio.sleep(0.05)
         self._close_handles()
+        if self.log is not None:
+            self.log("worker_process_exited", workerPid=self.pid, exitCode=code)
         return code
 
     async def terminate(self) -> None:
@@ -219,13 +178,26 @@ class Worker:
 
 
 async def spawn(session: ReadySession, spec: WorkerLaunchSpec) -> Worker:
-    if identity(session.target, session.session_id) != replace(session, adopted=False):
-        raise SessionUnavailable("桌面分身登录已变化")
-    log = DesktopLog(
-        spec.work_path / "debug" / "desktop-session" / "executor-start.log"
+    # 每次启动使用独立的本地标识，不记录任务、账号或管道名。
+    correlation = uuid4().hex
+    launcher_log = DesktopLog(
+        spec.work_path / "debug" / "desktop-session" / "executor-start.log",
+        role="business-launcher",
+        correlation=correlation,
+        sessionId=session.session_id,
     )
-    name, pipe = create_executor_pipe()
+    log = QueuedWorkerLog(launcher_log)
+    stage = "session_identity"
+    pipe = None
+    log("worker_launch_requested")
     try:
+        if identity(session.target, session.session_id) != replace(
+            session, adopted=False
+        ):
+            raise SessionUnavailable("桌面分身登录已变化")
+        stage = "pipe_create"
+        name, pipe = create_executor_pipe()
+        stage = "task_scheduler"
         pythoncom.CoInitialize()
         try:
             folder, registration = run_executor(
@@ -235,9 +207,11 @@ async def spawn(session: ReadySession, spec: WorkerLaunchSpec) -> Worker:
                 account=current_identity()[0],
                 pipe_name=name,
                 worker_module="app.execution_session.worker_entry",
-                log=log,
+                log=launcher_log,
+                correlation=correlation,
             )
             try:
+                stage = "wait_for_pipe"
                 async with asyncio.timeout(30):
                     while True:
                         try:
@@ -249,12 +223,15 @@ async def spawn(session: ReadySession, spec: WorkerLaunchSpec) -> Worker:
                             if exc.winerror not in (231, 536):
                                 raise
                             await asyncio.sleep(0.05)
+                stage = "verify_pipe_peer"
                 pid = client_pid(pipe, session.session_id)
                 if identity(session.target, session.session_id) != replace(
                     session, adopted=False
                 ):
                     _terminate_pid(pid)
                     raise SessionUnavailable("启动执行器期间登录已变化")
+                log("worker_pipe_verified", workerPid=pid)
+                stage = "scheduler_cleanup"
             finally:
                 try:
                     folder.DeleteTask(registration, 0)
@@ -263,7 +240,12 @@ async def spawn(session: ReadySession, spec: WorkerLaunchSpec) -> Worker:
                     del folder
         finally:
             pythoncom.CoUninitialize()
-        return Worker(session, pid, pipe)
-    except BaseException:
-        pipe.Close()
+        stage = "attach_job"
+        worker = Worker(session, pid, pipe, log=log)
+        log("worker_job_attached", workerPid=pid)
+        return worker
+    except BaseException as error:
+        log("worker_launch_failed", stage=stage, **error_fields(error))
+        if pipe is not None:
+            pipe.Close()
         raise

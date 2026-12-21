@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Literal
 from PIL import Image
 from pydantic import JsonValue
 
-from app.core import Config
+from app.core.config import Config
 from app.utils import get_logger
 
 if TYPE_CHECKING:
@@ -99,6 +99,7 @@ class PluginResourceManager:
         gate: CallGate,
         block_pages: set[str],
         game: bool = False,
+        tool: bool = False,
     ) -> MountedFrontend | None:
         """从同一已登记包读取本次启用的 UI 快照，由 HTTP 挂载持有到停用。"""
         from app.plugin.frontend import MountedFrontend
@@ -114,6 +115,7 @@ class PluginResourceManager:
             gate=gate,
             block_pages=block_pages,
             game=game,
+            tool=tool,
         )
 
     def set_plugin_sources(self, sources: dict[str, Path]) -> None:
@@ -128,6 +130,31 @@ class PluginResourceManager:
     async def get_locales(self) -> tuple[list[AppLocale], str]:
         snapshot = await self._get_snapshot()
         return list(snapshot.catalogs), snapshot.revision
+
+    def plugin_text(self, name: str, key: str) -> str:
+        """从已发布快照读取当前请求语言的插件文案，供同步虚拟字段与命令使用。"""
+        from app.plugin.types import plugin_locale
+
+        snapshot = self._snapshot
+        requested = plugin_locale.get()
+        if snapshot is not None:
+            locale: AppLocale = next(
+                (loc for loc in LOCALE_FILES if loc == requested), "en-US"
+            )
+            # 与前端一致，繁中优先回退到简中，其他语言回退到英文。
+            locales: tuple[AppLocale, ...] = (
+                (locale, "zh-CN", "en-US") if locale == "zh-TW" else (locale, "en-US")
+            )
+            for candidate in dict.fromkeys(locales):
+                node: object = snapshot.catalogs.get(candidate)
+                for part in ("plugins", name, *key.split(".")):
+                    if not isinstance(node, dict):
+                        break
+                    node = node.get(part)
+                else:
+                    if isinstance(node, str) and node:
+                        return node
+        return f"plugins.{name}.{key}"
 
     async def get_messages(self, locale: AppLocale) -> tuple[dict[str, JsonValue], str]:
         snapshot = await self._get_snapshot()
@@ -166,7 +193,7 @@ class PluginResourceManager:
             if locale in _OPTIONAL_LOCALES and not path.exists():
                 continue
             files.append((locale, "core", path))
-        aliases = {
+        aliases: dict[AppLocale, tuple[str, ...]] = {
             "zh-CN": ("zh-CN.json", "zh_CN.json"),
             "zh-TW": ("zh-TW.json", "zh_TW.json"),
             "en-US": ("en-US.json", "en.json"),
@@ -176,7 +203,7 @@ class PluginResourceManager:
         }
         for name, directory in sorted(sources.items()):
             for locale, names in aliases.items():
-                path = next(
+                plugin_file = next(
                     (
                         directory / filename
                         for filename in names
@@ -184,8 +211,8 @@ class PluginResourceManager:
                     ),
                     None,
                 )
-                if path is not None:
-                    files.append((locale, f"plugins.{name}", path))
+                if plugin_file is not None:
+                    files.append((locale, f"plugins.{name}", plugin_file))
         return files
 
     @staticmethod
@@ -228,8 +255,9 @@ class PluginResourceManager:
                 catalog.update(messages)
             else:
                 plugins = catalog.setdefault("plugins", {})
-                assert isinstance(plugins, dict)
-                plugins.update(messages["plugins"])
+                namespace = messages["plugins"]
+                assert isinstance(plugins, dict) and isinstance(namespace, dict)
+                plugins.update(namespace)
 
         # 编辑期间跨文件读取不能形成看似有效的混合快照，下次请求可以重试。
         if (

@@ -657,4 +657,4 @@ def test_desktop_host_disconnects_without_logging_off_on_eof(monkeypatch):
     close = Mock()
     monkeypatch.setattr(host, "close", close)
     host.run()
-    close.assert_called_once_with(logoff=False)
+    close.assert_called_once_with()

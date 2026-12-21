@@ -5,6 +5,7 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import psutil
 import pytest
@@ -25,7 +26,7 @@ from app.models.config import (
 from app.models.notification.channel import ChannelTarget, DeliveryChannel, NotifyTarget
 from app.models.notification.report import TaskReportPolicy, TaskResultReport
 from app.models.task import TaskUserItem
-from app.plugin.errors import PluginBusyError, PluginOperationError
+from app.plugin.errors import PluginBusyError, PluginOperationError, PluginPrecheckError
 from app.plugin.runtime import discover, loader
 from app.plugin.types import PluginState
 from app.utils.common.log_flow.analysis import analyze_logs
@@ -170,6 +171,34 @@ async def test_logflow_retry_replaces_previous_account_snapshot():
         await flow.run()
         assert [node.text for node in account.log_analysis.nodes] == [text]
         assert account.log_analysis.close_reason == "complete"
+
+
+@pytest.mark.asyncio
+async def test_reload_rejects_incompatible_sdk_before_teardown(
+    cascade_plugins, tmp_path, monkeypatch
+):
+    manager, records = await cascade_plugins(
+        {"cascade_a": (), "cascade_b": ("cascade_a",)}
+    )
+    provider, downstream = records["cascade_a"], records["cascade_b"]
+    await manager.enable(downstream)
+    previous = provider._plugin, downstream._plugin
+    pre_reload = AsyncMock()
+    monkeypatch.setattr(provider._plugin, "pre_reload", pre_reload)
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["auto-mas-core>=99.0"]', encoding="utf-8"
+    )
+    (tmp_path / "cascade_a" / "__init__.py").write_text(
+        "from auto_mas_core import FutureSDKOnly\n", encoding="utf-8"
+    )
+
+    with pytest.raises(PluginPrecheckError, match="99.0"):
+        await manager.reload(provider)
+
+    pre_reload.assert_not_called()
+    for record, instance in zip((provider, downstream), previous, strict=True):
+        assert record.info.state == PluginState.ENABLED
+        assert record._plugin is instance
 
 
 @pytest.mark.asyncio
@@ -479,7 +508,13 @@ async def test_reload_restore_failure_skips_branch_and_continues_other_branches(
     await manager.enable(records["cascade_c"])
     await manager.enable(records["cascade_d"])
     records["cascade_b"]._plugin_cls.fail_enable = True
-    result = await manager.reload(records["cascade_a"])
+    with pytest.raises(
+        PluginOperationError, match="cascade_b.*plugin enable failed"
+    ) as error:
+        await manager.reload(records["cascade_a"])
+    assert "cascade_c" in error.value.message
+    assert "cascade_d" not in error.value.message
+    result = error.value.payload
     assert result["tear"] == {"cascade_b": {"cascade_c": {}}, "cascade_d": {}}
     assert result["restore"] == {"cascade_d": {}}
     assert records["cascade_a"].info.state == PluginState.ENABLED
@@ -640,7 +675,9 @@ async def test_reload_restore_failure_keeps_enable_intent_for_restricted_plugin(
 
     # 依赖重载会先拆下游再恢复，这次让恢复失败：只有走真实这段代码才盖得住。
     record._plugin_cls.fail_enable = True
-    result = await manager.reload(records["cascade_a"])
+    with pytest.raises(PluginOperationError, match="signflow_token") as error:
+        await manager.reload(records["cascade_a"])
+    result = error.value.payload
     assert result["tear"] == {"signflow_token": {}}
     assert result["restore"] == {}
     assert record.info.state == PluginState.FAULT_RUNTIME
@@ -896,11 +933,12 @@ async def cascaded_adapter(cascade_plugins, isolated_app_paths, monkeypatch):
     from app.config import ConfigCollection
     from app.core import plugin
     from app.models.config import PlanEntry, ScriptEntry
+    from app.models.config.script import ScriptConfigCollection
 
     class ProbePlan(PlanEntry):
         pass
 
-    scripts = ConfigCollection[ScriptEntry].build([ScriptEntry])
+    scripts = ScriptConfigCollection.build([ScriptEntry])
     plans = ConfigCollection[PlanEntry].build([PlanEntry, ProbePlan])
     await scripts.activate()
     await plans.activate()
@@ -918,6 +956,130 @@ async def cascaded_adapter(cascade_plugins, isolated_app_paths, monkeypatch):
         plans=plans,
         plan_type=ProbePlan,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["upstream", "restore", "reload"])
+async def test_failed_reload_removes_unrestored_script_configs(
+    cascaded_adapter, tmp_path, failure
+):
+    """重载失败只清理这次已拆卸且未恢复的扩展，修复后可以再次启用。"""
+    env = cascaded_adapter
+    record = env.records["cascade_c"]
+    script_type = record._plugin.script_type
+    uid = env.scripts.add(script_type)
+    await env.scripts.commit()
+    if failure == "restore":
+        from app.config.core.manager import ConfigManager
+
+        record._plugin_cls.fail_enable = True
+        manager = ConfigManager()
+        background = BackgroundTaskRegistry()
+        manager.initialize_triggers(background, max_running=1)
+        try:
+            task = manager.submit_trigger(
+                env.records["cascade_a"], group="info", field="reload", value=True
+            )
+            assert await background.get_group("config-triggers").drain(5)
+            result = background.public_result(task)
+            assert result.state == "failed"
+            assert "cascade_c" in result.message
+        finally:
+            await manager.shutdown_triggers()
+        assert env.records["cascade_a"].info.state == PluginState.ENABLED
+    else:
+        target = "cascade_a" if failure == "upstream" else "cascade_c"
+        path = tmp_path / target / "__init__.py"
+        source = path.read_bytes()
+        path.write_text("raise RuntimeError('reload failed')\n", encoding="utf-8")
+        with pytest.raises(PluginOperationError, match=target):
+            await env.manager.reload(env.records[target])
+        path.write_bytes(source)
+
+    assert record.info.enabled and record._plugin is None
+    assert (
+        uid not in env.scripts and script_type.__name__ not in env.scripts.entry_types
+    )
+    assert record.uid not in env.manager.script_types
+    if failure == "reload":
+        await env.manager.reload(record)
+        assert record.info.state == PluginState.ENABLED
+        assert script_type.__name__ in env.scripts.entry_types
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "retry"), [("enable", "reload"), ("frontend", "enable")]
+)
+async def test_reload_after_script_cleanup_rollback_preserves_uid_and_directory(
+    cascaded_adapter, isolated_app_paths, monkeypatch, tmp_path, failure, retry
+):
+    """换类前后任一阶段出错且托管目录被占用时，重试能接回原配置。"""
+    from app.core.i18n import PluginResources
+
+    env = cascaded_adapter
+    record = env.records["cascade_c"]
+    old_type = record._plugin.script_type
+    uid = env.scripts.add(old_type)
+    await env.scripts.commit()
+    directory = isolated_app_paths.data_path / str(uid)
+    directory.mkdir()
+    data = directory / "data.txt"
+    data.write_text("original", encoding="utf-8")
+    entry = tmp_path / "cascade_c" / "__init__.py"
+    source = entry.read_text(encoding="utf-8")
+    rename = Path.rename
+
+    def fail_mount(*args, **kwargs):
+        assert type(env.scripts[uid]) is not old_type
+        raise RuntimeError("frontend failed")
+
+    def deny_rename(path, target):
+        if path == directory:
+            raise PermissionError("托管目录被占用")
+        return rename(path, target)
+
+    with monkeypatch.context() as patch:
+        if failure == "enable":
+            entry.write_text(
+                source.replace("fail_enable = False", "fail_enable = True"),
+                encoding="utf-8",
+            )
+        else:
+            patch.setattr(PluginResources, "load_frontend", fail_mount)
+        patch.setattr(Path, "rename", deny_rename)
+        with pytest.raises(PluginOperationError) as error:
+            await record.on_reload()
+    assert f"{failure} failed" in error.value.message
+    assert "cascade_c 配置清理失败" in error.value.message
+    assert type(env.scripts[uid]) is old_type
+    assert str(directory) not in error.value.message
+    if retry == "reload":
+        entry.write_text(source, encoding="utf-8")
+        await record.on_reload()
+    else:
+        await env.manager.enable(record)
+    assert record.info.state == PluginState.ENABLED
+    assert type(env.scripts[uid]) is record._plugin.script_type is not old_type
+    assert data.read_text(encoding="utf-8") == "original"
+
+
+@pytest.mark.asyncio
+async def test_reload_refuses_to_replace_foreign_script_type(cascaded_adapter):
+    """同名登记已经不属于当前插件时，重载和失败清理都不能接管它。"""
+    env = cascaded_adapter
+    record = env.records["cascade_c"]
+    cls = record._plugin.script_type
+    foreign = type(cls.__name__, (cls,), {})
+    env.scripts.reload_type(foreign)
+    await env.scripts.commit()
+    uid = env.scripts.add(foreign)
+    await env.scripts.commit()
+
+    with pytest.raises(PluginOperationError, match="类型名冲突"):
+        await record.on_reload()
+    assert env.scripts.entry_types[cls.__name__] is foreign
+    assert type(env.scripts[uid]) is foreign
 
 
 @pytest.mark.asyncio

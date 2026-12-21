@@ -37,6 +37,7 @@ class ActiveChange:
     policy: ChangePolicy
     source: ChangeSource = "change"
     lease_id: str = field(default_factory=lambda: str(uuid4()))
+    update_exit_prepared: bool = False
 
 
 class _ChangeGate:
@@ -48,6 +49,7 @@ class _ChangeGate:
         self._manual_community_sign_count = 0
         self._session_operations = 0
         self._draining_sessions: asyncio.Task[None] | None = None
+        self._quitting = False
         self.backup_in_progress = False
 
     @property
@@ -58,9 +60,33 @@ class _ChangeGate:
     def active(self) -> ActiveChange | None:
         return self._active
 
+    @property
+    def accepting(self) -> bool:
+        return self.active is None and not self._quitting
+
     def check_accepting(self) -> None:
-        if self.active is not None:
+        if not self.accepting:
             raise TaskAdmissionClosed()
+
+    def begin_quit(self) -> None:
+        from app.execution_session import sessions
+
+        if self.backup_in_progress:
+            raise ChangeConflict("backup_in_progress", "正在备份操作数据")
+        self._quitting = True
+        sessions.prepare_quit()
+        config_manager.set_change_pending(True)
+
+    def abort_quit(self) -> None:
+        from app.execution_session import sessions
+
+        self._quitting = False
+        sessions.abort_quit()
+        config_manager.set_change_pending(self.active is not None)
+
+    @property
+    def quit_work_drained(self) -> bool:
+        return self._work_drained and self._draining_sessions is None
 
     @asynccontextmanager
     async def session_operation(self) -> AsyncIterator[None]:
@@ -101,13 +127,21 @@ class _ChangeGate:
 
     @property
     def is_drained(self) -> bool:
+        return self._drained(close_sessions=True)
+
+    def _drained(self, *, close_sessions: bool) -> bool:
         from app.execution_session import sessions
 
         if not self._work_drained or self._draining_sessions:
             return False
         if not sessions.active:
             return True
-        if self.active and not self._stop_error:
+        if (
+            close_sessions
+            and self.active
+            and not self._stop_error
+            and not self._quitting
+        ):
             self._draining_sessions = asyncio.create_task(
                 self._close_sessions(self.active)
             )
@@ -126,7 +160,7 @@ class _ChangeGate:
         finally:
             self._draining_sessions = None
 
-    def snapshot(self) -> dict[str, object]:
+    def snapshot(self, *, close_sessions: bool = True) -> dict[str, object]:
         from app.core import MainTimer, ShutdownCoordinator, TaskManager
 
         active = self.active
@@ -135,8 +169,9 @@ class _ChangeGate:
             "instanceId": self.instance_id,
             "active": active is not None,
             "ownerId": active.owner_id if active else None,
+            "leaseId": active.lease_id if active else None,
             "policy": active.policy if active else None,
-            "isDrained": self.is_drained,
+            "isDrained": self._drained(close_sessions=close_sessions),
             "creatingCount": TaskManager.creating_count,
             "runningCount": TaskManager.running_count,
             "finishingCount": TaskManager.finishing_count,
@@ -150,11 +185,14 @@ class _ChangeGate:
             else None,
         }
 
-    @staticmethod
-    def _check_exit() -> None:
+    def _check_exit(self) -> None:
         from app.core import ShutdownCoordinator
 
-        if ShutdownCoordinator.exit_reason is not None:
+        if (
+            self._quitting
+            or ShutdownCoordinator.exit_reason is not None
+            or (self.active and self.active.update_exit_prepared)
+        ):
             raise ChangeConflict("exit_pending", "后端已开始退出")
 
     def _owned(self, owner_id: str, source: ChangeSource) -> ActiveChange:
@@ -255,6 +293,43 @@ class _ChangeGate:
             yield
         finally:
             self.backup_in_progress = False
+
+    def check_update_exit(self, lease_id: str) -> None:
+        """同名操作重新封口也会更换租约；校验后立即锁存退出原因。"""
+        self._check_exit()
+        current = self.active
+        if (
+            current is None
+            or current.lease_id != lease_id
+            or current.source != "change"
+        ):
+            raise ChangeConflict("change_in_progress", "本轮升级的封口已失效")
+        if self._stop_task is not None or self._stop_error is not None:
+            raise ChangeConflict("change_not_drained", "停止在途任务尚未成功")
+
+    def prepare_update_exit(self, lease_id: str) -> None:
+        """只预留已排空租约的退出原因；启动 teardown 的仍是 Runtime 的 /close。"""
+        self.check_update_exit(lease_id)
+        if not self.is_drained:
+            raise ChangeConflict("change_not_drained", "仍有任务正在执行或收尾")
+        assert self.active is not None
+        self._active = replace(self.active, update_exit_prepared=True)
+
+    async def abort_online(self, owner_id: str, lease_id: str | None) -> None:
+        """先等已经发出的停止和会话关闭请求收尾，不能带着旧关闭请求重新接单。"""
+        self._check_exit()
+        current = self._owned(owner_id, "change")
+        if lease_id is not None and current.lease_id != lease_id:
+            raise ChangeConflict("change_in_progress", "本轮升级的封口已失效")
+        while pending := [
+            task
+            for task in (self._stop_task, self._draining_sessions)
+            if task is not None and not task.done()
+        ]:
+            await asyncio.wait(pending)
+            if self.active is not current:
+                raise ChangeConflict("change_in_progress", "排空期间封口已变化")
+        self.abort(owner_id, lease_id=current.lease_id)
 
     def abort(
         self,

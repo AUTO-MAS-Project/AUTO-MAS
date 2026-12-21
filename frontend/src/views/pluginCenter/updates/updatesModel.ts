@@ -112,3 +112,8 @@ export function upToDateEntries(
     ]
   })
 }
+
+/** 市场里已安装且后端判为无更新的条目数；拿不到就是 0，由调用方不显示。 */
+export function upToDateCount(market: readonly MarketEntryView[]): number {
+  return market.filter(entry => entry.installed && !entry.updateAvailable).length
+}

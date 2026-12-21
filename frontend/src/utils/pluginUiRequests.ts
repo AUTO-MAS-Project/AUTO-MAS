@@ -9,12 +9,14 @@ export type PluginUiActivation = Pick<
 export function pluginUiPost<T>(
   url: string,
   body: object,
-  { pluginName, activationId, pageId }: PluginUiActivation
+  { pluginName, activationId, pageId }: PluginUiActivation,
+  locale?: string
 ) {
   return request<T>(OpenAPI, {
     method: 'POST',
     url,
     body,
+    query: locale ? { locale } : undefined,
     mediaType: 'application/json',
     headers: {
       'X-Plugin-Ui-Provider': pluginName,

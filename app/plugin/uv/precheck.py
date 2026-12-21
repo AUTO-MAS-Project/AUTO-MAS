@@ -560,29 +560,53 @@ def plugin_targets(
         ):
             continue
         if record.info.source == "local":
-            path = record._project_dir
-            if path is not None and not (path / "pyproject.toml").is_file():
-                path = path.parent
+            from app.plugin.runtime.dev_selection import (
+                local_source_project_root,
+                local_source_sdk_mismatch,
+            )
+
+            # 源码移除后只保留展示记录，不能将未发布的本地工程转成远端发行包。
+            if (
+                record._project_dir is None
+                and record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
+            ):
+                continue
             try:
+                if record._project_dir is None:
+                    raise PluginError("插件缺少本地源码")
+                path = local_source_project_root(record._project_dir)
                 if path is None:
-                    if record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED:
-                        continue
-                    raise ValueError("缺少本地源码")
-                project = tomllib.loads(
-                    (path / "pyproject.toml").read_text(encoding="utf-8")
-                )["project"]
-                if not isinstance(project, dict) or not isinstance(
-                    project.get("name"), str
+                    raise PluginError("插件缺少发行元数据 pyproject.toml")
+                with (path / "pyproject.toml").open("rb") as file:
+                    project = tomllib.load(file).get("project")
+                dependencies = (
+                    project.get("dependencies") if isinstance(project, dict) else None
+                )
+                if not isinstance(dependencies, list) or not all(
+                    isinstance(dep, str) for dep in dependencies
                 ):
-                    raise ValueError("project.name 缺失或不是字符串")
-            except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+                    raise PluginError("插件缺少有效的 project.dependencies")
+                requirements = [Requirement(dep) for dep in dependencies]
+                sdk = canonicalize_name(CORE_DISTRIBUTION_NAME)
+                if not any(
+                    canonicalize_name(req.name) == sdk
+                    and (req.marker is None or req.marker.evaluate())
+                    for req in requirements
+                ):
+                    raise PluginError("插件未声明 SDK 依赖")
+                mismatch = local_source_sdk_mismatch(path)
+                if mismatch is not None:
+                    raise PluginError(mismatch)
+            except (OSError, ValueError, PluginError) as exc:
+                if not is_development_environment():
+                    raise PluginError(f"{record.info.plugin_name}：{exc}") from exc
                 logger.warning(
-                    "本地插件 {} 无法参与依赖求解，已隔离本候选：{}",
+                    "本地开发插件 {} 已从本轮依赖求解中隔离：{}",
                     record.info.plugin_name,
                     exc,
                 )
                 continue
-            targets.append(str(path.resolve()))
+            targets.append(str(path))
         elif package:
             canon_pkg = canonicalize_name(package)
             if retry_specs and (spec := retry_specs.get(canon_pkg)):
@@ -649,7 +673,7 @@ def plugin_targets(
     return targets
 
 
-def _write_core_metadata(
+def write_core_metadata(
     directory: Path, version: str, dependencies: Sequence[str]
 ) -> Path:
     """生成仅携带目标 core 版本和依赖声明的临时 wheel，供解析器联合求解而不安装实际程序。"""
@@ -679,7 +703,7 @@ def _write_core_metadata(
     return path
 
 
-def _write_raw_metadata_wheel(
+def write_raw_metadata_wheel(
     directory: Path, name: str, version: str, raw_meta: str
 ) -> Path:
     """将已验证的包元数据写成纯元数据 wheel，供 uv 按目标版本参与求解。"""
@@ -704,7 +728,7 @@ def _write_distribution_metadata(
     raw_meta = distribution.read_text("METADATA")
     if not raw_meta:
         raw_meta = str(distribution.metadata)
-    return _write_raw_metadata_wheel(directory, name, distribution.version, raw_meta)
+    return write_raw_metadata_wheel(directory, name, distribution.version, raw_meta)
 
 
 def locked_host_metadata(
@@ -802,7 +826,7 @@ async def resolve_environment(
         root = Path(temporary)
         links = root / "links"
         links.mkdir()
-        sdk = _write_core_metadata(links, version, dependencies)
+        sdk = write_core_metadata(links, version, dependencies)
         requirements = root / "requirements.in"
         checked_targets = []
         for target in targets:
@@ -872,7 +896,7 @@ async def resolve_environment(
                 if canon in written_links:
                     continue
                 try:
-                    _write_raw_metadata_wheel(links, canon, pkg_ver, raw_meta)
+                    write_raw_metadata_wheel(links, canon, pkg_ver, raw_meta)
                     written_links.add(canon)
                 except (OSError, InvalidVersion):
                     continue

@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { parseConfigTime, serializeConfigTime } from './configDateTime'
 import { formatBackendDateTime, formatHistoryDateTime } from './dateDisplay'
-import { hostZoneLabel, setHostUtcOffset } from './hostTime'
+import {
+  hostZoneLabel,
+  setHostUtcOffset,
+} from './hostTime'
 
 vi.mock('@/i18n', () => ({
   translate: (_key: string, p: Record<string, string>) => `${p.y}-${p.mo}-${p.d} ${p.h}:${p.mi}`,

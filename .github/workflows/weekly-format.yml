@@ -1,0 +1,98 @@
+#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+name: Scheduled formatting
+
+on:
+  schedule:
+    # GitHub Actions 使用 UTC，此处对应北京时间每周一 03:00。
+    # 避开 0 点的 github runner 高峰时段。
+    - cron: '0 19 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-format-dev
+  cancel-in-progress: false
+
+jobs:
+  format:
+    name: 格式化代码
+    if: >-
+      github.repository == 'AUTO-MAS-Project/AUTO-MAS' &&
+      (github.event_name == 'schedule' || github.ref == 'refs/heads/dev')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出 dev
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+          persist-credentials: false
+
+      - name: 设置 uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.12.3"
+          python-version: "3.12"
+
+      - name: 使用 Ruff 格式化
+        run: |
+          uv sync --locked
+          uv run --no-sync ruff format .
+
+      - name: 设置 Node.js 环境
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+
+      - name: 设置 Yarn
+        run: |
+          corepack enable
+          corepack prepare yarn@4.18.1 --activate
+
+      - name: 安装前端依赖
+        working-directory: frontend
+        run: yarn install --immutable --mode=skip-build
+
+      - name: 修复前端 Lint
+        working-directory: frontend
+        run: yarn lint:fix
+
+      - name: 格式化前端代码
+        working-directory: frontend
+        run: yarn format
+
+      - name: 修复前端 Markdown Lint
+        working-directory: frontend
+        run: yarn lint:md:fix
+
+      # dev 要求 PR 和合并队列。仅导出已跟踪文件的差异，不直接写入分支。
+      - name: 生成格式化补丁
+        id: patch
+        run: |
+          patch="$RUNNER_TEMP/weekly-format.patch"
+          git diff --binary --no-color --no-ext-diff --no-textconv HEAD -- > "$patch"
+          if [ ! -s "$patch" ]; then
+            echo "没有需要提交的格式化变更。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git apply --check --cached "$patch"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "格式化基线：dev $(git rev-parse HEAD)"
+            echo
+            echo '下载并解压补丁，在对应基线的新分支上运行 `git apply --check weekly-format.patch`，再运行 `git apply weekly-format.patch`。检查差异后通过 PR 进入合并队列。'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传格式化补丁
+        if: steps.patch.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: weekly-format-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/weekly-format.patch
+          if-no-files-found: error
+          retention-days: 7

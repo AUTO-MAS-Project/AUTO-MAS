@@ -14,6 +14,6 @@
 
 技能正文放在 `SKILL.md`，Codex 界面元数据放在 `agents/openai.yaml`。较深的项目契约按需放在 `references/`。未自动发现技能的客户端可直接读取对应入口。
 
-社区业务 PR 无需修改技能目录。
+维护技能时从主仓根目录运行 `uv run --no-sync python scripts/check_skills.py`。这是独立本地检查。社区业务 PR 无需修改技能目录。
 
 本目录按 [AGPL-3.0](LICENSE) 分发。

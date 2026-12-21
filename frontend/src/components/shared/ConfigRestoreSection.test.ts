@@ -5,7 +5,7 @@ import { createI18n } from 'vue-i18n'
 import { Service, type ConfigBackupPreviewOut, type ConfigBackupRestoreOut } from '@/api'
 import { useConfigBackupApi } from '@/composables/useConfigBackupApi'
 import type { ConfirmOptions } from '@/composables/useConfirm'
-import LegacyRestore from '@/views/editView/user/components/ConfigRestoreSection.vue'
+import LegacyRestore from '@/views/EditView/User/components/ConfigRestoreSection.vue'
 import { deferred, testView } from '../../../tests/vueRenderer'
 import SharedRestore from './ConfigRestoreSection.vue'
 

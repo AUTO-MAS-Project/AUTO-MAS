@@ -10,7 +10,7 @@ import pytest
 
 
 def test_prepare_backend_copies_active_database_without_sharing_data(tmp_path):
-    entry = Path(__file__).parents[2] / "scripts/prepare_developer_backend.py"
+    entry = Path(__file__).parents[2] / "scripts/prepare-developer-backend.py"
     spec = importlib.util.spec_from_file_location("prepare_developer_backend", entry)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

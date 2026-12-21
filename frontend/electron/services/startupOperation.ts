@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import { activeManifest } from './operationHandoffService'
 import { createCommandId, type RuntimeSolverInput } from './runtime'
-import type { PluginConflictReport } from './runtime/pluginConflictReport'
+import type { PluginBatchSelection, PluginConflictReport } from './runtime/pluginConflictReport'
 import type { InstalledRelease } from './installedRelease'
 
 export const tag = (s: string) => 'v' + s.replace(/^v/i, '')
@@ -89,11 +89,14 @@ export interface StartupOperation {
   candidate: {
     venvDir: string | null
     stagedSourceDir?: string | null
+    installerPath?: string
+    installerSha256?: string
     candidateDigest: string
     verifiedAt: string
     pluginPins?: { packageName: string; version: string }[]
   } | null
   catalogDigest?: string
+  pluginBatch?: { selection: PluginBatchSelection }
   replacedRevoked?: boolean
   previousParked?: boolean
   retainedOperations?: string[]
@@ -108,6 +111,7 @@ export interface StartupOperation {
       startedAt: string
       timedResumeFrom?: string
       exitReason?: string
+      exitedAt?: string
     } | null
     changeGateOwnerId: string | null
   }
@@ -207,8 +211,23 @@ export function readJson<T>(file: string): T | undefined {
   }
 }
 
+function skippedCommitsFile(appRoot: string) {
+  return join(dirname(activeManifest(appRoot)), 'skipped-commits.json')
+}
+
+/** 热更换入后启动失败并已回退的目标提交，不再自动准备。 */
+export function readSkippedCommits(appRoot: string): string[] {
+  const value = readJson<unknown>(skippedCommitsFile(appRoot))
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+}
+
+export function addSkippedCommit(appRoot: string, commit: string) {
+  writeJson(skippedCommitsFile(appRoot), [...new Set([...readSkippedCommits(appRoot), commit])])
+}
+
 export interface StartupConfig {
   initializedVersion?: string
+  lastOnlinePluginBatch?: { operationId: string; repreview?: true }
   initializedEnvironment?: Baseline & {
     operationId?: string
     catalogDigest?: string

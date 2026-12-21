@@ -11,6 +11,7 @@ import httpx
 import pytest
 from packaging.version import Version
 
+from app.plugin.release_query import main as release_query
 from app.plugin.runtime.version_plugins import MANIFEST, query_version_plugins
 from app.plugin.runtime.yank_query import query_package_yanks, query_yanks
 
@@ -99,14 +100,93 @@ async def test_yank_http_failure_contract(code, reason, expected_calls):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
         result = await query_package_yanks(
-            client, {("probe", Version("1"))}, {"old": ["2"]}
+            client, {("Probe", Version("1")), ("probe", Version("2"))}, {"old": ["2"]}
         )
     assert len(calls) == expected_calls
     assert result["reason"] == reason and result["status"] == "incomplete"
     assert result["excludedVersions"] == {"old": ["2"]}
-    assert result["packages"][0]["attempts"] == [
-        {"source": "https://pypi.org/simple/", "reason": reason, "httpStatus": code}
+    assert [row["version"] for row in result["packages"]] == ["1", "2"]
+    for row in result["packages"]:
+        assert row["status"] == "incomplete"
+        assert row["attempts"] == [
+            {"source": "https://pypi.org/simple/", "reason": reason, "httpStatus": code}
+        ]
+
+
+@pytest.mark.asyncio
+async def test_yank_cli_shares_index_within_round_and_refetches_next_round(
+    tmp_path, monkeypatch, capsys
+):
+    registry = tmp_path / "plugin_registry.yaml"
+    registry.write_text(
+        json.dumps(
+            {
+                "order": [{"uid": "probe", "type": "PluginRecord"}],
+                "data": {
+                    "probe": {
+                        "info": {
+                            "plugin_name": "probe",
+                            "package_name": "Probe_Pkg",
+                            "source": "installed",
+                            "version": "1",
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls = []
+    pages = iter(
+        [
+            '<a href="probe_pkg-1.tar.gz" data-yanked>old</a>'
+            '<a href="probe_pkg-2-py3-none-any.whl">new</a>',
+            '<a href="probe_pkg-1.tar.gz">old</a>',
+        ]
+    )
+
+    def serve(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, text=next(pages))
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: client(transport=httpx.MockTransport(serve), **kwargs),
+    )
+    args = [
+        "release_query",
+        "yanks",
+        "--registry",
+        str(registry),
+        "--package",
+        "probe.pkg==2",
     ]
+    monkeypatch.setattr(sys, "argv", args)
+    assert await release_query() == 1
+    first = json.loads(capsys.readouterr().out)
+    assert first["status"] == "yanked"
+    assert [(row["version"], row["status"]) for row in first["packages"]] == [
+        ("1", "yanked"),
+        ("2", "ok"),
+    ]
+    assert first["excludedVersions"] == {"probe-pkg": ["1"]}
+    assert calls == ["https://pypi.org/simple/probe-pkg/"]
+
+    monkeypatch.setattr(
+        sys, "argv", [*args, "--excluded", json.dumps(first["excludedVersions"])]
+    )
+    assert await release_query() == 1
+    second = json.loads(capsys.readouterr().out)
+    assert second["status"] == "incomplete"
+    assert second["reason"] == "version_missing"
+    assert [(row["version"], row["status"]) for row in second["packages"]] == [
+        ("1", "ok"),
+        ("2", "incomplete"),
+    ]
+    assert second["excludedVersions"] == first["excludedVersions"]
+    assert calls == ["https://pypi.org/simple/probe-pkg/"] * 2
 
 
 @pytest.mark.asyncio
@@ -266,20 +346,28 @@ async def test_yanks_includes_requested_installs_and_filters_deleted_registry_en
         ),
         encoding="utf-8",
     )
-    calls = set()
+    calls = []
 
     def serve(request):
         package = request.url.path.split("/")[-2]
-        calls.add(package)
+        calls.append(package)
         version = "1.1" if package == "active" else "2.0"
+        yanked = ' data-yanked="fixture"' if package == "active" else ""
         return httpx.Response(
-            200, text=f'<a href="{package}-{version}-py3-none-any.whl">wheel</a>'
+            200,
+            text=f'<a href="{package}-{version}-py3-none-any.whl"{yanked}>wheel</a>',
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
-        result = await query_yanks(client, registry, {}, {("new", Version("2.0"))})
-    assert calls == {"active", "new"}
-    assert result["status"] == "ok"
+        result = await query_yanks(
+            client,
+            registry,
+            {},
+            {("ACTIVE", Version("1.1")), ("new", Version("2.0"))},
+        )
+    assert sorted(calls) == ["active", "new"]
+    assert result["status"] == "yanked"
+    assert result["excludedVersions"] == {"active": ["1.1"]}
 
 
 @pytest.mark.asyncio

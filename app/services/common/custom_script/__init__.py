@@ -226,7 +226,8 @@ def _runner_accepts_on_output(run_process: ScriptProcessRunner) -> bool:
     except (TypeError, ValueError):
         return False
     return "on_output" in sig.parameters or any(
-        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+        param.kind == inspect.Parameter.VAR_KEYWORD
+        for param in sig.parameters.values()
     )
 
 
@@ -247,9 +248,7 @@ class CustomScriptExecutor:
     async def execute(self, script_path: Path | None, task_name: str) -> bool:
         """执行脚本并等待结束；普通失败返回 False，取消继续上抛。"""
         task = current_task_info.get()
-        label = (
-            _format_dispatch_label(task, task_name) if task is not None else task_name
-        )
+        label = _format_dispatch_label(task, task_name) if task is not None else task_name
         buffer = _ScriptStreamBuffer()
         session_id = task.begin_custom_script_log() if task is not None else None
 
@@ -360,7 +359,9 @@ class CustomScriptExecutor:
                     f"[{label}] 执行成功（返回码: 0，用时 {elapsed:.1f} 秒）"
                 )
                 await push_log()
-                await _send_task_notice(task, level="info", message=f"{label}执行成功")
+                await _send_task_notice(
+                    task, level="info", message=f"{label}执行成功"
+                )
                 return True
 
             logger.warning(f"{task_name}执行失败({result.returncode}):")
@@ -380,7 +381,9 @@ class CustomScriptExecutor:
         except asyncio.CancelledError as cancelled:
             buffer.flush_active()
             unconfirmed = is_process_cleanup_unconfirmed(cancelled)
-            status_text = "已取消（进程未确认停止）" if unconfirmed else "已取消"
+            status_text = (
+                "已取消（进程未确认停止）" if unconfirmed else "已取消"
+            )
             buffer.append_line(f"[{label}] {status_text}")
             await push_log()
             await _send_task_notice(

@@ -12,7 +12,7 @@ from app.config import ConfigCollection, config_manager
 from app.core import Config, Plugin
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.game_manager import GameManager
-from app.core.plugin.adapters import GameAdapterRuntime
+from app.core.plugin.extensions import GameAdapterRuntime
 from app.models.config.plugin import PluginRecord
 from app.models.emulator import DeviceStatus
 from app.plugin.types import LifecycleContext, PluginState

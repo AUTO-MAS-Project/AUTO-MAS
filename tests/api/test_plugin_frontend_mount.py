@@ -33,6 +33,7 @@ from app.config import (
     collection,
     config_manager,
     ui,
+    virtual_field,
 )
 from app.core import Config, Plugin
 from app.core.i18n import I18n
@@ -40,9 +41,11 @@ from app.models.config import (
     GeneralConfig,
     PluginRegistryCollection,
     ScriptEntry,
+    ToolEntry,
     UserEntry,
 )
-from app.plugin.errors import PluginOperationError
+from app.plugin.base.tool import ToolDecl, ToolPlugin
+from app.plugin.errors import PluginOperationError, PluginPrecheckError
 from app.plugin.http import HttpRegistry
 from app.plugin.runtime import discover
 from app.plugin.types import PluginState
@@ -65,6 +68,11 @@ async def host(monkeypatch, isolated_app_paths):
         file=Config.config_path / "scripts.yaml",
     )
     plans = ConfigCollection.build()
+    tools = ConfigCollection[ToolEntry].build(
+        [], file=Config.config_path / "plugin_tools.yaml"
+    )
+    monkeypatch.setattr(Config, "ToolConfig", tools)
+    monkeypatch.setattr(Plugin, "tool_types", {})
     registry = PluginRegistryCollection.build()
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     monkeypatch.setattr(Config, "PlanConfig", plans)
@@ -72,7 +80,7 @@ async def host(monkeypatch, isolated_app_paths):
     monkeypatch.setitem(config_manager._collections, "PlanConfig", plans)
     monkeypatch.setattr(Plugin, "script_types", {})
     monkeypatch.setattr(Plugin, "http", HttpRegistry())
-    for root in (scripts, plans, registry):
+    for root in (scripts, plans, registry, tools):
         await root.activate()
     app = FastAPI()
     for router in (
@@ -144,19 +152,24 @@ async def test_local_tool_requires_proof_for_current_page(
 
     from app.core import local_control_auth
     from app.plugin.http import plugin_route
+    from app.utils.remote_origin import REMOTE_CLIENT_HOST
 
     record, ui = demo_package
     manifest = ui / "manifest.json"
     data = json.loads(manifest.read_bytes())
-    data["bindings"].append({"surface": "tools", "page": "plan"})
+    data["bindings"] = [{"surface": "tools", "page": "plan"}]
     manifest.write_text(json.dumps(data), encoding="utf8")
     monkeypatch.setattr(local_control_auth, "_control_token", "test-secret")
-    monkeypatch.setattr(
-        record._plugin_cls,
-        "read_local",
-        plugin_route("/local", local_tool=True)(lambda self: True),
-        raising=False,
-    )
+
+    class LocalTool(ToolPlugin):
+        tool_type_key = "local"
+        decl = ToolDecl(tool_class=ToolEntry)
+
+        @plugin_route("/local", local_tool=True)
+        def read_local(self):
+            return True
+
+    monkeypatch.setattr(record, "_plugin_cls", LocalTool)
     await Plugin.enable(record)
     activation = (await registry_document(host, record))["frontend"]["activationId"]
     issued = str(int(time()))
@@ -170,6 +183,11 @@ async def test_local_tool_requires_proof_for_current_page(
     assert (
         await host.get(url, headers={**headers, "x-plugin-ui-page": "other"})
     ).status_code == 403
+    remote = FastAPI()
+    remote.include_router(plugin_router)
+    transport = ASGITransport(app=remote, client=(REMOTE_CLIENT_HOST, 0))
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        assert (await client.get(url, headers=headers)).status_code == 403
     allowed = await host.get(url, headers=headers)
     assert allowed.json() is True
     assert allowed.headers["cache-control"] == "no-store"
@@ -779,11 +797,11 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
     await Plugin.load(record)
     await Plugin.enable(record)
     frontend = (await registry_document(host, record))["frontend"]
-    assert [binding["surface"] for binding in frontend["bindings"]] == [
-        "settings",
-        "tools",
-    ]
-    assert any("bindings[1]" in message for message in frontend["diagnostics"])
+    assert [binding["surface"] for binding in frontend["bindings"]] == ["settings"]
+    catalog = (await host.get("/api/tool_config/list")).json()["data"]
+    assert all(item["pluginId"] != str(record.uid) for item in catalog)
+    for index in (1, 2):
+        assert any(f"bindings[{index}]" in msg for msg in frontend["diagnostics"])
     plan_id, plan_entry = await Config.add_plan("Demo15PlanConfig")
     plan = cast("Demo15PlanConfig", plan_entry)
     response = await host.post(
@@ -885,3 +903,106 @@ async def test_notification_panel_may_only_write_its_channel(
     await Plugin.disable(record)
     assert (await post(patch, headers)).status_code == 409
     write.assert_awaited_once()
+
+
+async def test_tool_tab_owns_configuration_and_revokes_writes(
+    host, demo_package, monkeypatch
+):
+    from app.models.config import PluginConfig
+    from app.models.config.tag import TagItem
+
+    class Options(ConfigGroup):
+        enabled: bool = False
+
+    class SampleTool(ToolEntry):
+        options: Options = Field(default_factory=Options)
+
+        @virtual_field("ui.tag")
+        def compute_tag(self):
+            return TagItem(text="ON", color="green") if self.options.enabled else None
+
+    class Sample(ToolPlugin):
+        tool_type_key = "sample"
+        decl = ToolDecl(tool_class=SampleTool)
+        config_class = PluginConfig
+
+    record, ui = demo_package
+    manifest = ui / "manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf8"))
+    data["bindings"] = [{"surface": "tools", "page": "plan"}]
+    manifest.write_text(json.dumps(data), encoding="utf8")
+    tools = Config.ToolConfig
+    monkeypatch.setattr(record, "_plugin_cls", Sample)
+    await Plugin.enable(record)
+    assert Plugin.disable_impact(record) == ["tools"]
+    url = "/api/tool_config"
+    (item,) = (await host.get(url + "/list")).json()["data"]
+    assert item["toolType"] == Sample.tool_type_key
+    assert item["configUid"] == str(next(tools.keys()))
+    assert item["tag"] is None
+    target = {"configUid": item["configUid"]}
+    assert record._config is not None and str(record._config.uid) != target["configUid"]
+    detail = (await host.post(url + "/get", json=target)).json()
+    assert detail["data"]["options"] == {"enabled": False}
+    assert target["configUid"] in detail["uiSources"]
+    mount = detail["editor"]["frontendSurfaces"]["tools"]
+    headers = {
+        "x-plugin-ui-provider": mount["pluginName"],
+        "x-plugin-ui-activation": mount["activationId"],
+        "x-plugin-ui-page": mount["pageId"],
+    }
+    patch = {**target, "data": {"options": {"enabled": True}}}
+    wrong = {**headers, "x-plugin-ui-page": "unbound"}
+    assert (
+        await host.post(url + "/update", json=patch, headers=wrong)
+    ).status_code == 403
+    assert (
+        await host.post(url + "/update", json={**target, "data": {"ui": {"tag": None}}})
+    ).json()["code"] == 422
+    response = await host.post(url + "/update", json=patch, headers=headers)
+    assert response.json().get("code") == 200, response.text
+    assert (await host.get(url + "/list")).json()["data"][0]["tag"]["text"] == "ON"
+    assert "options" not in record._config.model_dump()
+    await config_manager.flush()
+    assert str(item["configUid"]) in (
+        Config.config_path / "plugin_tools.yaml"
+    ).read_text(encoding="utf8")
+    (entry,) = tools.values()
+    ticket = await entry.lock_s()
+    try:
+        with pytest.raises(PluginPrecheckError, match="工具配置"):
+            await Plugin.disable(record)
+        (retained,) = (await host.get(url + "/list")).json()["data"]
+        assert retained["configUid"] == item["configUid"]
+        assert retained["tag"]["text"] == "ON"
+    finally:
+        await entry.unlock(ticket)
+    await Plugin.disable(record)
+    assert not list(tools.values())
+    assert (await host.get(url + "/list")).json()["data"] == []
+    assert (await host.post(url + "/update", json=patch)).status_code == 404
+    await Plugin.enable(record)
+    (replacement,) = (await host.get(url + "/list")).json()["data"]
+    assert replacement["tag"] is None
+    assert replacement["configUid"] != item["configUid"]
+    patch["configUid"] = replacement["configUid"]
+    assert (
+        await host.post(url + "/update", json=patch, headers=headers)
+    ).status_code == 409
+
+
+async def test_failed_tool_mount_rolls_back_tool_entry(host, demo_package, monkeypatch):
+    class BrokenTool(ToolPlugin):
+        tool_type_key = "broken"
+        decl = ToolDecl(tool_class=ToolEntry)
+        api_router = APIRouter(prefix="/api/plugin/demo15")
+
+    # HTTP 挂载晚于工具类型注册。保留路径冲突时，不应留下无主的配置和工具标签。
+    BrokenTool.api_router.add_api_route("/ui/{revision}/plan.js", lambda: {})
+    record, _ = demo_package
+    monkeypatch.setattr(record, "_plugin_cls", BrokenTool)
+    with pytest.raises(PluginOperationError, match="/ui 路径保留"):
+        await Plugin.enable(record)
+    assert not list(Config.ToolConfig.values())
+    assert record.uid not in Plugin.tool_types
+    assert (await host.get("/api/tool_config/list")).json()["data"] == []

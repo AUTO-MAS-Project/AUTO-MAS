@@ -44,36 +44,50 @@ jobs:
           if [ -z "$changed" ]; then
             echo "run_frontend=true" >> "$GITHUB_OUTPUT"
             echo "run_vue_typecheck=true" >> "$GITHUB_OUTPUT"
+            echo "run_python=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           run_frontend="false"
           run_vue_typecheck="false"
+          run_python="false"
           while IFS= read -r file; do
             case "$file" in
-              frontend/*|res/*|.github/workflows/format-check.yml)
+              *.py|pyproject.toml|uv.lock|.github/workflows/format-check.yml|.github/ci-checks.toml|scripts/ci_checks.py)
+                run_python="true"
+                ;;
+            esac
+            case "$file" in
+              frontend/*|res/*|.github/workflows/format-check.yml|.github/ci-checks.toml|scripts/ci_checks.py)
                 run_frontend="true"
                 ;;
             esac
             case "$file" in
               frontend/src/*.test.ts|frontend/src/*.test.tsx|frontend/src/*.test.vue|frontend/src/*.spec.ts|frontend/src/*.spec.tsx|frontend/src/*.spec.vue)
                 ;;
-              frontend/src/*.ts|frontend/src/*.tsx|frontend/src/*.vue|frontend/vite.config.ts|frontend/tsconfig.app.json|frontend/package.json|frontend/yarn.lock|frontend/.yarnrc.yml|.github/workflows/format-check.yml)
+              frontend/src/*.ts|frontend/src/*.tsx|frontend/src/*.vue|frontend/vite.config.ts|frontend/tsconfig.app.json|frontend/package.json|frontend/yarn.lock|frontend/.yarnrc.yml|.github/workflows/format-check.yml|.github/ci-checks.toml|scripts/ci_checks.py)
                 run_vue_typecheck="true"
                 ;;
             esac
           done <<< "$changed"
           echo "run_frontend=$run_frontend" >> "$GITHUB_OUTPUT"
           echo "run_vue_typecheck=$run_vue_typecheck" >> "$GITHUB_OUTPUT"
-          echo "scope: run_frontend=$run_frontend run_vue_typecheck=$run_vue_typecheck"
+          echo "run_python=$run_python" >> "$GITHUB_OUTPUT"
+          echo "scope: run_frontend=$run_frontend run_vue_typecheck=$run_vue_typecheck run_python=$run_python"
 
       - name: 设置 uv
-        if: steps.scope.outputs.run_frontend == 'true'
+        if: steps.scope.outputs.run_frontend == 'true' || steps.scope.outputs.run_python == 'true'
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
-          version: "0.13.13"
+          version: "0.12.3"
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
+
+      - name: 检查 Python 未定义名称
+        if: steps.scope.outputs.run_python == 'true'
+        run: |
+          uv sync --locked --only-group dev
+          uv run --no-sync python scripts/ci_checks.py run RUFF-F821
 
       - name: 设置 Node.js 环境
         if: steps.scope.outputs.run_frontend == 'true'
@@ -106,24 +120,20 @@ jobs:
 
       - name: 检查 Electron 主进程类型
         if: steps.scope.outputs.run_frontend == 'true'
-        working-directory: frontend
-        run: yarn build:main
+        run: python3 scripts/ci_checks.py run ELECTRON-BUILD-MAIN
 
       - name: 检查 Vue 应用与生成 API 的类型
         if: steps.scope.outputs.run_vue_typecheck == 'true'
-        working-directory: frontend
-        run: yarn typecheck
+        run: python3 scripts/ci_checks.py run VUE-TYPECHECK
 
       - name: 运行前端单元测试
         if: steps.scope.outputs.run_frontend == 'true'
-        working-directory: frontend
-        run: yarn test
+        run: python3 scripts/ci_checks.py run FRONTEND-TEST
 
       # 缺译、占位符差异、未知 key 与模板硬编码中文会破坏切换语言。未引用词条只报告数量。
       - name: 检查词表完整性
         if: steps.scope.outputs.run_frontend == 'true'
-        working-directory: frontend
-        run: yarn audit:i18n --check
+        run: python3 scripts/ci_checks.py run I18N-AUDIT
 
       # 历史种子通过 uv run --no-sync 调用宿主存储，需要运行依赖。
       - name: 准备 E2E 宿主环境
@@ -133,5 +143,4 @@ jobs:
       # 框架门禁仅验证隔离、历史存储和启动/停止契约；真实配套包由合并后的插件验收执行。
       - name: 检查 E2E 基础设施契约
         if: steps.scope.outputs.run_frontend == 'true'
-        working-directory: frontend
-        run: node --test e2e/harness.check.mjs
+        run: python3 scripts/ci_checks.py run E2E-HARNESS

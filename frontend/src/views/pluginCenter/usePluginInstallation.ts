@@ -39,6 +39,7 @@ export function usePluginInstallation(
   lock: PluginOperationLock,
   options: {
     onInstalled?: () => Promise<unknown>
+    queueBatch?: (rows: readonly PluginCatalogDocument[]) => Promise<boolean>
     /** 后端仍在执行的安装，离页后重新打开插件中心时也会显示。 */
     activeInstalls?: () => readonly string[]
     /**
@@ -159,7 +160,9 @@ export function usePluginInstallation(
 
   const install = async (row: PluginCatalogDocument): Promise<boolean> => {
     // 与其他插件操作互斥；按钮可点与否只看后端界面提示。
-    if (!installable(row) || !lock.acquire({ uid: row.uid, action: 'install' })) return false
+    if (!installable(row) || lock.busy.value) return false
+    if (await options.queueBatch?.([row])) return false
+    if (!lock.acquire({ uid: row.uid, action: 'install' })) return false
     try {
       const succeeded = await runOne(row)
       if (succeeded) await options.onInstalled?.()
@@ -176,8 +179,9 @@ export function usePluginInstallation(
     // 前一项升级（可能跨重启）并回读后目录会变，每项执行前按最新条目重新判断。
     const result: InstallSequenceResult = { succeeded: [], failed: [], skipped: [] }
     const candidates = rows.filter(installable)
-    if (!candidates.length || !lock.acquire({ uid: candidates[0].uid, action: 'install' }))
-      return result
+    if (!candidates.length || lock.busy.value) return result
+    if (await options.queueBatch?.(candidates)) return result
+    if (!lock.acquire({ uid: candidates[0].uid, action: 'install' })) return result
     for (const row of candidates)
       update({
         uid: row.uid,

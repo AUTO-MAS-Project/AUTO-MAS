@@ -1,5 +1,6 @@
 const HEALTH_RETRY_BUDGET_MS = 60_000
-const HEALTH_REQUEST_TIMEOUT_MS = 5_000
+// 冷启动时后端可能仍在加载配置，给单次慢响应留出时间，同时为重试保留余量。
+const HEALTH_REQUEST_TIMEOUT_MS = 30_000
 export const HEALTH_POLL_INTERVAL_MS = 500
 
 export interface StartupHealth {

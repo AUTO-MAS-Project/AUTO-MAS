@@ -27,7 +27,9 @@ interface ContractAccountInfo {
 }
 
 const readAccountInfo = (config: unknown) => {
-  const declared = config as { Info?: ContractAccountInfo; info?: ContractAccountInfo } | undefined
+  const declared = config as
+    | { Info?: ContractAccountInfo; info?: ContractAccountInfo }
+    | undefined
   const info = declared?.Info ?? declared?.info ?? {}
   return {
     name: info.Name ?? info.name ?? '',

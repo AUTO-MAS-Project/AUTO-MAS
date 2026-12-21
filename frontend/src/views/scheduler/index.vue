@@ -266,7 +266,7 @@ onMounted(() => {
   void initialize() // 初始化TaskManager订阅（内部会先加载任务选项）
 
   if (import.meta.env.DEV && isDev) {
-    import('@/utils/schedulerDebug').then(() => {
+    import('@/utils/scheduler-debug').then(() => {
       logger.info('调度中心调试工具已加载，使用 debugScheduler() 进行调试')
     })
   }

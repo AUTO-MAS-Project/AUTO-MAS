@@ -29,18 +29,17 @@ import {
   buildOrbitModules,
   centerIconUrl,
   orbitKeysByScriptId,
-} from '@/composables/satelliteConfig'
+} from '@/composables/satellite-config'
 import { useSatelliteStatus } from '@/composables/useSatelliteStatus'
 import { requestUpdateCheck } from '@/composables/useUpdateChecker'
 import { usePerformanceStore } from '@/stores/performance'
 import { connectionState, onConnected } from '@/services/websocket/connection'
 import { createCenterPokeCounter } from './satellite/centerPoke'
+import { useSatelliteViewport } from './satellite/useSatelliteViewport'
 import { createAnimationFrameScheduler } from './satellite/frameScheduler'
-import { SatelliteScene, type SatellitePick } from './satelliteClassic/satelliteScene'
+import { SatelliteScene, type SatellitePick } from './satellite-classic/satelliteScene'
 import SatelliteEffectsPausedChip from './satellite/SatelliteEffectsPausedChip.vue'
 
-/** 前台按此间隔刷新配置与持久化历史，后台暂停。 */
-const STATUS_POLL_INTERVAL = 10000
 /** 同时在飞的浮字上限；快速连点时先到的先让位，免得 DOM 和合成层无限堆 */
 const MAX_STAR_BURSTS = 12
 
@@ -67,8 +66,12 @@ const effectsPaused = computed(
 
 let scene: SatelliteScene | null = null
 let isUnmounted = false
-let statusPollTimer: ReturnType<typeof setInterval> | null = null
 let disposeBackendReadyListener: (() => void) | null = null
+const { suspended, observe, startStatusPolling, stopStatusPolling } = useSatelliteViewport(
+  container,
+  handleResize,
+  refreshSatelliteStatuses
+)
 const frameScheduler = createAnimationFrameScheduler(requestAnimationFrame, cancelAnimationFrame)
 const centerPoke = createCenterPokeCounter()
 const activeStarBursts: HTMLSpanElement[] = []
@@ -102,38 +105,35 @@ watch(
   }
 )
 
-watch(
-  () => performanceStore.isBackgrounded,
-  async isBackgrounded => {
-    if (isBackgrounded) {
-      frameScheduler.cancel()
-      stopStatusPolling()
-      scene?.clearExplosions()
-      return
-    }
-
-    await nextTick()
-    if (isUnmounted) return
-
-    if (scene) {
-      scene.resize()
-      scene.skipAppear()
-      scene.setStatuses(satelliteStatuses.value)
-    }
-    requestRender()
-    void waitBackendReady().then(() => {
-      if (isUnmounted || performanceStore.isBackgrounded) return
-      void refreshSatelliteStatuses()
-      startStatusPolling()
-    })
+watch(suspended, async inactive => {
+  if (inactive) {
+    frameScheduler.cancel()
+    stopStatusPolling()
+    scene?.pauseOrbit()
+    scene?.clearPulses()
+    return
   }
-)
+
+  await nextTick()
+  if (isUnmounted || suspended.value) return
+
+  if (scene) {
+    scene.resize()
+    scene.skipAppear()
+    scene.setStatuses(satelliteStatuses.value)
+  }
+  requestRender()
+  void waitBackendReady().then(() => {
+    if (isUnmounted || suspended.value) return
+    startStatusPolling()
+  })
+})
 
 // 脚本运行暂停不用硬停：帧循环画完闲置帧后在 drawFrame 里自然停；
 // 恢复（任务清零或点了继续）时补一帧重新拉起循环
 watch(effectsPaused, paused => {
-  if (paused) return
-  requestRender()
+  if (paused) scene?.pauseOrbit()
+  else requestRender()
 })
 
 // ==================== 生命周期 ====================
@@ -152,9 +152,8 @@ onMounted(async () => {
   if (isUnmounted || !scene || !container.value) return
 
   requestRender()
-  window.addEventListener('resize', handleResize)
+  observe()
 
-  void refreshSatelliteStatuses()
   startStatusPolling()
 
   // 有新版本时中心光晕换成彩虹
@@ -162,6 +161,7 @@ onMounted(async () => {
     const updateRes = await requestUpdateCheck(false)
     if (updateRes.code === 200 && updateRes.if_need_update && !isUnmounted) {
       scene?.setCenterGlowMode('rainbow')
+      requestRender()
     }
   } catch {
     // 静默失败，保持绿色
@@ -171,7 +171,6 @@ onMounted(async () => {
 onUnmounted(() => {
   isUnmounted = true
   disposeBackendReadyListener?.()
-  window.removeEventListener('resize', handleResize)
   frameScheduler.cancel()
   stopStatusPolling()
   disposeStarBursts()
@@ -231,49 +230,38 @@ async function initScene(): Promise<void> {
   if (performanceStore.isLowPower || effectsPaused.value) {
     scene.skipAppear()
   } else {
-    scene.startAppear(Date.now())
+    scene.startAppear(performance.now())
   }
 }
 
-/** 画一帧。平时逐帧连续画；低性能模式与脚本运行暂停只在有变化时补一帧，碎裂特效放完之前例外 */
-function drawFrame(): void {
-  if (isUnmounted || !scene || performanceStore.isBackgrounded) return
+/** 画一帧。平时逐帧连续画；低性能模式与脚本运行暂停只在有变化时补一帧，点击光流放完之前例外 */
+function drawFrame(timestamp: number): void {
+  if (isUnmounted || !scene || suspended.value) return
 
-  const exploding = scene.renderFrame(Date.now())
-  if ((!performanceStore.isLowPower && !effectsPaused.value) || exploding) {
+  const animating = scene.renderFrame(timestamp, effectsPaused.value)
+  if (
+    animating ||
+    (scene.hasContinuousMotion && !performanceStore.isLowPower && !effectsPaused.value)
+  ) {
     frameScheduler.request(drawFrame)
   }
 }
 
 function requestRender(): void {
-  if (isUnmounted || !scene || performanceStore.isBackgrounded) return
+  if (isUnmounted || !scene || suspended.value) return
   frameScheduler.request(drawFrame)
 }
 
 function handleResize(): void {
+  if (suspended.value) return
   scene?.resize()
   requestRender()
-}
-
-function stopStatusPolling(): void {
-  if (statusPollTimer === null) return
-  clearInterval(statusPollTimer)
-  statusPollTimer = null
-}
-
-function startStatusPolling(): void {
-  if (performanceStore.isBackgrounded || statusPollTimer !== null) {
-    return
-  }
-
-  // 配置与历史不由 task.* 推送，WS 连通时也正常刷新。
-  statusPollTimer = setInterval(() => void refreshSatelliteStatuses(), STATUS_POLL_INTERVAL)
 }
 
 // ==================== 交互 ====================
 
 function pickAt(event: MouseEvent): SatellitePick {
-  if (!scene || performanceStore.isBackgrounded) return null
+  if (!scene || suspended.value) return null
   return scene.pick(event.clientX, event.clientY)
 }
 
@@ -291,12 +279,12 @@ function handlePointerDown(event: PointerEvent): void {
   // 低性能模式下动画循环是停的，按压形变和浮字都不会动，这俩干脆别做；
   // 只认主键，右键 / 中键不会产生 click，冒了字也不算连点
   if (event.button !== 0 || performanceStore.isLowPower || pickAt(event) !== 'center') return
-  scene?.setCenterPressed(true)
+  if (scene?.setCenterPressed(true)) requestRender()
   spawnStarBurst(event.clientX, event.clientY)
 }
 
 function releaseCenter(): void {
-  scene?.setCenterPressed(false)
+  if (scene?.setCenterPressed(false)) requestRender()
 }
 
 function handleClick(event: MouseEvent): void {
@@ -306,7 +294,7 @@ function handleClick(event: MouseEvent): void {
     return
   }
   if (target !== null && scene) {
-    scene.explode(target, Date.now())
+    scene.pulse(target, performance.now())
     requestRender()
   }
 }
@@ -318,6 +306,7 @@ function registerCenterPoke(): void {
   const hit = centerPoke.poke(performance.now(), scene.isCenterRainbow)
   if (!hit) return
   scene.setCenterRainbow(true)
+  requestRender()
   logger.info(hit === 'guarantee' ? '中心图标彩蛋触发：连点保底' : '中心图标彩蛋触发：炫彩图标')
 }
 

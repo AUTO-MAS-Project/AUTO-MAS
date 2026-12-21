@@ -1000,7 +1000,8 @@ class ConfigCenterClient:
                     raise invalid(f"{manifest_name} 不是有效的 JSON") from e
                 if not isinstance(manifest, dict):
                     raise invalid(f"{manifest_name} 不是有效的资源描述")
-                if manifest.get("formatVersion") != 1:
+                version = manifest.get("formatVersion")
+                if version != 1 and not (category_key == "theme" and version == 2):
                     raise invalid("不支持的外观包格式版本")
                 appearance_id = manifest.get("id")
                 if not isinstance(
@@ -1012,9 +1013,21 @@ class ConfigCenterClient:
                 ):
                     raise invalid("桌宠包缺少桌宠图片配置")
                 if category_key == "theme":
-                    cls._validate_default_menu_icon(
-                        archive, manifest.get("menuIcons", {})
+                    variants = (
+                        manifest.get("variants")
+                        if version == 2
+                        else {"single": manifest}
                     )
+                    if not isinstance(variants, dict) or not variants:
+                        raise invalid("主题包至少需要一个明暗模式")
+                    for mode, variant in variants.items():
+                        if version == 2 and mode not in ("light", "dark"):
+                            raise invalid("主题包包含未知明暗模式")
+                        if not isinstance(variant, dict):
+                            raise invalid("主题包的模式配置必须是对象")
+                        cls._validate_default_menu_icon(
+                            archive, variant.get("menuIcons", {})
+                        )
 
                 # 没指定封面时用包里 preview 指向的图；Electron 导入时路径不区分大小写，这里一致
                 preview_data: Optional[bytes] = None

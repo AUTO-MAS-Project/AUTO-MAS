@@ -130,6 +130,7 @@ describe('插件中心缺声明回落', () => {
     )
     expect(installed.map(entry => entry.publisher)).toEqual([null, 'thirdParty', null])
   })
+
 })
 
 describe('插件中心用量与拦截', () => {
@@ -301,6 +302,7 @@ describe('插件中心用量与拦截', () => {
       pluginUsage(view, { state: 'ready', scripts: scripts(['MaaFW']), planCounts: {} })
     expect(lifecycleCascadeUsage('disable', views[1], views, usageOf)).toEqual([])
   })
+
 })
 
 describe('插件中心版本与更新', () => {
@@ -391,4 +393,5 @@ describe('插件中心按钮只读界面提示', () => {
     expect(toggleState(busy)).toMatchObject({ visible: true, checked: true, editable: false })
     expect(actionVisible(busy, 'uninstall')).toBe(false)
   })
+
 })

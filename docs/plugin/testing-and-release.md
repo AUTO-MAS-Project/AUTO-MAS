@@ -1,23 +1,18 @@
 # 插件本地联调、验证与发布
 
-插件前端的唯一规范见 [frontend-architecture.md](frontend-architecture.md)，与其冲突时以架构文为准。
+插件前端的唯一规范见 [frontend-architecture.md](frontend-architecture.md)；与本文或 `ui.md` 冲突时以架构文为准。
 
 ## 1. 本地源码联调
 
 1. **统一放在主仓 `plugins/` 下**（不配置外部多路径）：单包插件仓库直接克隆或复制到 `plugins/<插件目录>`（例如 `plugins/maa_adapter`、`plugins/src_adapter`）；多包仓库（Monorepo，如 `AUTO-MAS-HSR-Adapter`、`AUTO-MAS-MaaFW`、`AUTO-MAS-SignFlow`）直接整仓克隆或复制到 `plugins/<仓库目录>`，宿主发现与源码监视会自动展开 `plugins/<仓库目录>/packages/<子包>`，无需为子包逐个建目录联接。新建专项也可直接复制模板 `examples/script-adapter-template/` 到 `plugins/example_adapter/`。
-2. 同 ID 本地源码包自动优先覆盖 `plugins/pypi/` 中已安装的发行包；启动宿主后在插件中心启用即可。
-3. **实际 SDK 版本**：源码宿主读取 `plugins/auto_mas_core/pyproject.toml` 的 `[project].version`，wheel 使用发行元数据。开发契约修订采用 `.devN`；不再从主程序版本推算，也不读取 `AUTO_MAS_DEV_CORE_VERSION`。登记、求解与环境记录使用同一实际身份。合并修订分配与发行同步分别由 T20 #2520、T21 #2521 跟进，见[插件环境变更](environment-changes.md)。
+2. 同 ID 本地源码包自动优先覆盖 `plugins/pypi/` 中已安装的发行包；启动宿主后在插件中心启用即可。需要只启用部分本地源码时，可通过 `AUTO_MAS_DEV_PLUGINS` 或 `.automas-dev-plugins.toml` 的 `plugins = [...]` 按子包目录名、`auto-mas-id` 或多包仓库目录名筛选（核心 SDK `auto_mas_core` 始终保留）。
+3. **实际 SDK 版本**：源码宿主读取 `plugins/auto_mas_core/pyproject.toml` 的 `[project].version`，wheel 使用发行元数据。开发契约修订采用 `.devN`；不再从主程序版本推算，也不读取 `AUTO_MAS_DEV_CORE_VERSION`。登记、求解和环境记录使用同一实际身份。合并修订分配与发行同步分别由 T20 #2520、T21 #2521 跟进，见[插件环境变更](environment-changes.md)。
 4. 修改插件前端后只需在插件 `frontend/` 运行 `node build.mjs` 生成 `src/<pkg>/ui/*.{js,css}` 并重启开发后端即可生效，**开发期无需打包 Python wheel 或推送 PyPI**。
 5. 未发布的共用库同样直接放在 `plugins/<库目录>` 或多包仓库的 `plugins/<仓库目录>/packages/<库目录>`（`pyproject.toml` 的 `keywords` 含 `auto-mas-library`）；需先卸载共享环境里的同名发行包，修改后重启后端生效。
 
-### 校验边界
+### 开发期容错
 
-校验可以报错、留诊断、拦截合并或拒绝操作，但不阻断宿主启动：
-
-1. **失败只约束被校验对象**：插件版本不匹配、平台声明不适用、自身有错或候选冲突，只让该插件不可挂载并保留可见诊断；其他插件和宿主照常启动。开发环境与发行版相同。
-2. **阶段决定处置方式**：开发联调期只报错并尽量继续；PR/CI 拒绝合并；安装/发行拒绝这次安装或发布。拒绝的是对象或操作，不是宿主启动。
-3. **只有宿主自身的问题才阻断启动**：核心插件、配置存储、Runtime 制品与受管环境完整性。
-4. **规则只写一处**：校验逻辑跟随插件发现、加载、安装入口，不按环境散落开关，也不为同一规则在加载、求解、CI 各写一套。
+开发宿主启动时，若本地插件缺少源码或 SDK 声明、项目元数据无法读取或 SDK 版本不兼容，宿主会记录警告，只跳过该插件的依赖求解。热重载前若发现源码无法编译或 SDK 版本明确不兼容，宿主会保留原实例及已启用的下游插件。发行版和 Runtime 仍执行严格检查。
 
 ## 2. 按契约分层验证
 
@@ -85,19 +80,23 @@ uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
 
 ### 2.4 本地 PR 预检
 
-提交前按 [scripts/README.md](../../scripts/README.md) 运行 `scripts/pr_check.py`；纯文档 / Skill / 测试 / CI 改动加 `--skip-changelog`。
+在主仓提交前运行：
+
+```powershell
+uv run --no-sync python scripts/pr_check.py
+# 纯文档 / Skill / 测试 / CI 改动使用：
+uv run --no-sync python scripts/pr_check.py --skip-changelog
+```
 
 ### 2.5 发行件与旧档验收
 
-环境变更方案尚在 [#2435](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435) 分阶段实施。发行件验收从实际发行源取得官方、第三方及旧档迁移样本，核对 wheel 的 `Requires-Dist` 是否支持实际目标 Core，固定宿主与发行 SDK 提交，并记录构建、检查、发布及候选复核的同一制品摘要。快速迭代期对维护范围内的配套 wheel，另按发版要求核对 `auto-mas-core==<已验SDK>`。Windows、Linux 使用各自实际适配的制品，通用 wheel 可共用。源码联调、锁定旧 wheel 回归、候选通过和正式发行验收分别记录。
-
-发版前核对 wheel 元数据：平台、文件名与 SHA-256 摘要须与固定宿主提交的实际发行件一致，`Requires-Dist` 声明的目标 Core 须与实际发行源一致。未发布的平台变体连同原因单独记录。
+环境变更方案尚在 [#2435](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435) 分阶段实施。发行件验收从实际发行源取得官方、第三方及旧档迁移样本，核对 wheel 的 `Requires-Dist` 是否支持实际目标 Core，固定宿主提交，并记录构建、检查、发布及候选复核的同一制品摘要。快速迭代期对维护范围内的配套 wheel，另按发版要求核对 `auto-mas-core==<已验SDK>`。Windows、Linux 使用各自实际适配的制品，通用 wheel 可共用。源码联调、锁定旧 wheel 回归、候选通过和正式发行验收分别记录。发行客户端继续校验版本、依赖、环境完整性、撤包和交接。
 
 SDK 契约变更合入 `dev` 并完成分号后，按宿主实际 SDK 版本验证并发布配套预发布包，再从发行源确认可下载、可从已装版本升级。旧 SDK 仍受支持时，新目标的插件主版本须提升，旧线继续维护。撤回旧包前核实每条受支持 SDK 线都有替代包。
 
 准备发版时，按与主程序版本对应的发行 SDK 重新验证配套包。覆盖预置和迁移插件及旧档，在实际宿主检查面板保存回读、配置升级、任务和排序、账号引用与宿主消息。
 
-将通过验收的宿主、Runtime、安装程序和 wheel 列入支持表，附平台、版本、提交及各阶段制品摘要。用这组发行件执行[四条路径和故障恢复验收](environment-changes.md#发行验收)后再启用新入口。
+将通过验收的宿主、Runtime、安装程序和 wheel 列入[支持表](acceptance/support-table.md)，附平台、版本、提交及各阶段制品摘要。阶段命令与状态口径见[发行件验收](acceptance/README.md)：`scripts/plugin_release_acceptance.py` 从 Simple 发行源核对精确 SDK、T04 `provenance` 摘要与已装版本升级，缺包归「待验收」。用这组发行件执行[四条路径和故障恢复验收](environment-changes.md#发行验收)后再启用新入口。
 
 ## 3. 打包与发布
 

@@ -38,18 +38,24 @@
    | 后端配置模型 | `app/models/config/setting.py` | `ConfigEntry`/`ConfigGroup` 单点声明，经 `app/config/wire.py` 派生 API 契约 |
    | WebSocket 通信 | [docs/websocket-architecture.md](docs/websocket-architecture.md) | 前后端共用唯一主连接 `/api/core/ws`，统一 `WSEnvelope` 信封 |
    | 前端页面 / 弹窗 | `frontend/src/views/setting/`、`frontend/src/components/ui/` | 单个 `.vue` ≤ 500 行；六语词表（`zh-CN`/`en-US`/`ja-JP`/`zh-TW`/`de-DE`/`sv-SE`）同步更新；暗色只用 `--ant-*` / `html.dark` |
-   | 插件前端 | [docs/plugin-development.md](docs/plugin-development.md)、[docs/plugin/frontend-architecture.md](docs/plugin/frontend-architecture.md) | 架构文是插件前端唯一规范；不要另建计划文件 |
+   | 插件前端 | [docs/plugin-development.md](docs/plugin-development.md)、[docs/plugin/frontend-architecture.md](docs/plugin/frontend-architecture.md) | 架构文是插件前端唯一规范，与 `ui.md` 冲突时以架构文为准；不要另建计划文件 |
    | 回归测试 | `tests/scripts/test_pr_check.py`、`frontend/src/composables/useSaveQueue.test.ts` | 后端 `uv run --no-sync python -m pytest <路径> -q`；前端 Node-only（无 `jsdom`） |
 
-   不知道新文件放哪时，可先看 [代码布局样板](docs/code-layout.md)（目录地图和就近示例，不是硬性命名门禁）。
-
-4. **提 PR 前跑代码规范检查与本地一键预检**：用户可见改动先加 1 条更新日志碎片（不超过 50 字）：
+4. **提 PR 前跑 1 条本地一键预检**（自动按改动路径运行对应 CI 门禁，失败会直接给出修复命令）：
 
    ```powershell
+   # 用户可见改动先加 1 条更新日志碎片（不超过 50 字）：
    uv run --no-sync python scripts/changelog.py add <fix|feat|change> <项目键> "<一句话说明>"
+
+   # 一键跑完本地全部相关 CI 门禁（纯文档/测试/CI 改动加 --skip-changelog）：
+   uv run --no-sync python scripts/pr_check.py
    ```
 
-   随后按 [scripts/README.md](scripts/README.md) 运行代码规范检查和 `uv run --no-sync python scripts/pr_check.py`（纯文档/测试/CI 改动加 `--skip-changelog`）。可选 `pre-push` 钩子也见该文档。
+   可选开启本地 `pre-push` 温和提示钩子（默认只提醒不阻断推送，并兼容已有的 `.git/hooks/`）：
+
+   ```powershell
+   git config core.hooksPath .githooks
+   ```
 
    全绿后推送分支并向 `AUTO-MAS-Project/AUTO-MAS:dev` 提 PR（纯文档/测试/CI PR 加上 `skip-changelog` 标签）。
 

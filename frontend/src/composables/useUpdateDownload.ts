@@ -17,16 +17,18 @@ const logger = window.electronAPI.getLogger('更新下载状态')
 const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 60 * 1000
 
 export type UpdateDownloadStatus =
-  | 'idle'
-  | 'downloading'
+  | Exclude<UpdateDownloadSnapshot['status'], 'cancelled'>
   | 'cancelling'
-  | 'switchingSource'
-  | 'completed'
-  | 'failed'
+  | 'requesting'
+  | 'cancellingPreparation'
 
 type UpdateDownloadProgress = WSUpdateProgressData
 
 const status = ref<UpdateDownloadStatus>('idle')
+const upgradePlan = ref<UpdateDownloadSnapshot['plan']>()
+const upgradeMessage = ref('')
+const restartRequired = ref(false)
+const preflightFailed = ref(false)
 const modalVisible = ref(false)
 const installing = ref(false)
 const source = ref('')
@@ -73,10 +75,19 @@ const sourceLabel = computed(() => {
 })
 
 const downloadHint = computed(() => {
+  if (status.value === 'requesting') return t('bootstrap.comp.upgradeChecking')
+  if (status.value === 'cancellingPreparation') return t('bootstrap.comp.upgradeCancelling')
+  if (status.value === 'confirming') return t('bootstrap.comp.upgradeConfirmation')
+  if (status.value === 'preparing' || status.value === 'installing') return upgradeMessage.value
   if (status.value === 'completed') return t('bootstrap.comp.downloadReady')
   if (status.value === 'switchingSource') return t('bootstrap.comp.downloadSwitching')
   if (status.value === 'cancelling') return t('bootstrap.comp.downloadCancelling')
-  if (status.value === 'failed') return t('bootstrap.comp.downloadFailed')
+  if (status.value === 'failed')
+    return t(
+      preflightFailed.value
+        ? 'bootstrap.comp.upgradePreflightFailed'
+        : 'bootstrap.comp.downloadFailed'
+    )
   if (status.value === 'downloading') {
     const source = sourceLabel.value
       ? t('bootstrap.comp.downloadSource', { source: sourceLabel.value })
@@ -119,16 +130,26 @@ const ensureSubscription = () => {
     // 把主进程更新快照分派到完成、取消、失败或进度处理，并同步实际下载来源。
     const snapshot = event.snapshot
     source.value = snapshot.source ?? ''
-    if (event.type === 'completed') receiveCompleted()
+    if (event.type === 'downloaded') finishDownloadAnalytics('completed')
+    else if (event.type === 'completed') receiveCompleted()
     else if (event.type === 'cancelled') receiveCancelled()
     else if (event.type === 'failed')
       receiveFailed(
         snapshot.message || '下载失败',
         'failed',
         snapshot.conflictReport,
-        snapshot.conflictPreview
+        snapshot.conflictPreview,
+        snapshot.restartRequired,
+        snapshot.preflightFailed
       )
-    else if (snapshot.status === 'switchingSource') {
+    else if (
+      snapshot.status === 'confirming' ||
+      snapshot.status === 'preparing' ||
+      snapshot.status === 'installing'
+    ) {
+      invalidateSnapshot()
+      applyDownloadSnapshot(snapshot)
+    } else if (snapshot.status === 'switchingSource') {
       invalidateSnapshot()
       status.value = 'switchingSource'
       speed.value = 0
@@ -171,6 +192,10 @@ const resetState = () => {
   downloadAnalytics = null
   stopRuntimeMonitoring()
   status.value = 'idle'
+  upgradePlan.value = undefined
+  upgradeMessage.value = ''
+  restartRequired.value = false
+  preflightFailed.value = false
   source.value = ''
   downloadedSize.value = 0
   fileSize.value = 0
@@ -206,7 +231,16 @@ const getActionErrorMessage = (error: unknown, fallback: string): string => {
 const receiveProgress = (data: UpdateDownloadProgress) => {
   invalidateSnapshot()
   // WS progress 是较 HTTP action response 更新的权威状态；它也会令在途 action token 失效。
+  if (
+    status.value === 'requesting' ||
+    status.value === 'preparing' ||
+    status.value === 'confirming'
+  ) {
+    downloadAnalytics = beginDownloadAnalytics(latestVersion.value)
+    startRuntimeMonitoring()
+  }
   status.value = 'downloading'
+  upgradePlan.value = undefined
   downloadedSize.value = data.downloaded_size || 0
   fileSize.value = data.file_size || 0
   speed.value = data.speed || 0
@@ -250,7 +284,9 @@ const receiveFailed = (
   reason: string,
   outcome: 'failed' | 'observation_unknown' = 'failed',
   report?: UpdateDownloadSnapshot['conflictReport'],
-  preview?: UpdateDownloadSnapshot['conflictPreview']
+  preview?: UpdateDownloadSnapshot['conflictPreview'],
+  needsRestart = false,
+  preflight = status.value === 'requesting'
 ) => {
   finishDownloadAnalytics(outcome)
   invalidateSnapshot()
@@ -261,8 +297,15 @@ const receiveFailed = (
     !modalVisible.value &&
     (status.value === 'downloading' ||
       status.value === 'cancelling' ||
+      status.value === 'cancellingPreparation' ||
+      status.value === 'preparing' ||
+      status.value === 'installing' ||
       status.value === 'switchingSource')
   status.value = 'failed'
+  previewBusy.value = false
+  restartRequired.value = needsRestart
+  preflightFailed.value = preflight
+  upgradePlan.value = undefined
   failureReason.value = reason
   conflictReport.value = report
   conflictPreview.value = preview
@@ -273,6 +316,11 @@ const receiveFailed = (
 const applyDownloadSnapshot = (snapshot: UpdateDownloadSnapshot): void => {
   // 快照用于对账，终态快照也不伪造成新收到的完成事件。
   if (!['downloading', 'switchingSource'].includes(snapshot.status)) downloadAnalytics = null
+  upgradePlan.value = snapshot.plan
+  upgradeMessage.value = snapshot.message ?? ''
+  restartRequired.value = snapshot.restartRequired === true
+  preflightFailed.value = snapshot.preflightFailed === true
+  previewBusy.value = false
   source.value = snapshot.source ?? ''
   downloadedSize.value = snapshot.downloaded_size ?? 0
   fileSize.value = snapshot.file_size ?? 0
@@ -283,6 +331,14 @@ const applyDownloadSnapshot = (snapshot: UpdateDownloadSnapshot): void => {
   conflictPreview.value = snapshot.status === 'failed' ? snapshot.conflictPreview : undefined
 
   switch (snapshot.status) {
+    case 'confirming':
+    case 'preparing':
+    case 'installing':
+      stopRuntimeMonitoring()
+      status.value = snapshot.status
+      if (snapshot.status === 'confirming' || snapshot.status === 'installing')
+        modalVisible.value = true
+      break
     case 'downloading':
       status.value = 'downloading'
       modalVisible.value = true
@@ -347,31 +403,44 @@ export function disposeUpdateDownloadSubscriptions(): void {
 }
 
 const start = async (version: string, data: ChangelogData, downloader?: 'builtin' | 'fluxdown') => {
+  // 更新提示可能在后台准备期间再次打开，不能用新请求覆盖待确认的方案。
+  if (
+    restartRequired.value ||
+    [
+      'preparing',
+      'confirming',
+      'installing',
+      'downloading',
+      'cancelling',
+      'requesting',
+      'cancellingPreparation',
+      'switchingSource',
+    ].includes(status.value)
+  ) {
+    modalVisible.value = true
+    return
+  }
   // 初始化本次版本下载的界面和观测状态，订阅主进程事件后提交下载，并隔离过期响应。
   logger.info(`开始下载: ${version}${downloader ? ` (指定下载器: ${downloader})` : ''}`)
   const operationGeneration = invalidateSnapshot()
   resetState()
-  const attempt = beginDownloadAnalytics(version)
-  downloadAnalytics = attempt
   latestVersion.value = version
   updateData.value = data
 
   ensureSubscription()
-  status.value = 'downloading'
+  // 设置读取完成、主进程真正接手前，不展示下载进度或提供无效的取消。
+  status.value = 'requesting'
   modalVisible.value = true
-  startRuntimeMonitoring()
 
   try {
     const response = await updateDownloadApi.start(version, downloader)
-    if (downloadAnalytics === attempt) attempt.started(source.value)
     if (!isCurrentOperation(operationGeneration)) return
     if (response.code !== 200) {
-      receiveFailed(response.message || '下载请求失败')
+      receiveFailed(response.message || '更新请求失败')
       return
     }
     invalidateSnapshot()
   } catch (error) {
-    if (downloadAnalytics === attempt) attempt.started(source.value)
     if (!isCurrentOperation(operationGeneration)) return
     const errorMessage = getActionErrorMessage(error, '网络请求失败，请检查网络连接')
     logger.error(`启动下载失败: ${errorMessage}`)
@@ -379,18 +448,21 @@ const start = async (version: string, data: ChangelogData, downloader?: 'builtin
   }
 }
 // 取消失败时后端不一定还在下载（可能已广播失败/完成，或压根没有活动任务），
-// 不再臆测回「下载中」，而是以 HTTP 快照为准；快照也读不到时才退回下载中。
-const settleCancelFailure = async (): Promise<void> => {
+// 先读主进程快照；读不到才回到发起取消时的状态。
+const settleCancelFailure = async (previous: UpdateDownloadStatus): Promise<void> => {
   invalidateSnapshot()
   await refreshUpdateDownloadSnapshot()
-  if (status.value === 'cancelling') status.value = 'downloading'
+  if (status.value === 'cancelling' || status.value === 'cancellingPreparation')
+    status.value = previous
 }
 
 const cancel = async () => {
-  if (status.value !== 'downloading' && status.value !== 'switchingSource') return
+  if (!['downloading', 'switchingSource', 'preparing', 'confirming'].includes(status.value)) return
 
   const operationGeneration = invalidateSnapshot()
-  status.value = 'cancelling'
+  const previous = status.value
+  status.value =
+    previous === 'preparing' || previous === 'confirming' ? 'cancellingPreparation' : 'cancelling'
   try {
     const response = await updateDownloadApi.cancel()
     if (!isCurrentOperation(operationGeneration)) return
@@ -399,14 +471,14 @@ const cancel = async () => {
       receiveCancelled()
     } else {
       message.error(response.message || '取消下载失败')
-      await settleCancelFailure()
+      await settleCancelFailure(previous)
     }
   } catch (error) {
     if (!isCurrentOperation(operationGeneration)) return
     const errorMessage = getActionErrorMessage(error, '取消下载失败')
     logger.error(`取消下载失败: ${errorMessage}`)
     message.error(errorMessage)
-    await settleCancelFailure()
+    await settleCancelFailure(previous)
   }
 }
 
@@ -433,29 +505,23 @@ const switchDownloadSource = async (trigger_kind: 'manual' | 'low_speed') => {
 
   const operationGeneration = invalidateSnapshot()
   status.value = 'switchingSource'
+  let errorMessage: string
   try {
     const response = await updateDownloadApi.switchToCnb()
     operation.finish({ ...dimensions, outcome: response.code === 200 ? 'success' : 'failure' })
-    if (!isCurrentOperation(operationGeneration)) return
-    if (response.code === 200) {
-      invalidateSnapshot()
-      source.value = 'CNB'
-      status.value = 'downloading'
-      lowSpeedDetector.reset()
-      startRuntimeMonitoring()
-    } else {
-      const failureMessage = response.message || '切换下载源失败'
-      message.error(failureMessage)
-      receiveFailed(failureMessage, 'observation_unknown')
-    }
+    // 已保存新源；实际下载阶段由主进程事件更新。
+    if (response.code === 200) return
+    errorMessage = response.message || '切换下载源失败'
   } catch (error) {
     operation.finish({ ...dimensions, outcome: 'unknown' })
-    if (!isCurrentOperation(operationGeneration)) return
-    const errorMessage = getActionErrorMessage(error, '切换下载源失败')
-    logger.error(`切换下载源失败: ${errorMessage}`)
-    message.error(errorMessage)
-    receiveFailed(errorMessage, 'observation_unknown')
+    errorMessage = getActionErrorMessage(error, '切换下载源失败')
   }
+  if (!isCurrentOperation(operationGeneration)) return
+  logger.error(`切换下载源失败: ${errorMessage}`)
+  message.error(errorMessage)
+  // 切换被拒绝不等于原下载失败（可能已经下载完并开始解压）。
+  status.value = 'downloading'
+  await refreshUpdateDownloadSnapshot()
 }
 
 const retry = async () => {
@@ -481,6 +547,23 @@ const previewUninstalls = async (uninstalls?: string[]) => {
 /** 多次失败后在失败弹窗里给用户的显式选择：改用内置 httpx 重新下载 */
 const retryWithBuiltin = async () => {
   await start(latestVersion.value, updateData.value, 'builtin')
+}
+
+const confirmUpgrade = async (policy: 'wait' | 'stop') => {
+  const plan = upgradePlan.value
+  if (!plan || status.value !== 'confirming' || previewBusy.value) return
+  previewBusy.value = true
+  const operation = beginAnalyticsOperation('update_install_requested')
+  try {
+    await updateDownloadApi.confirm(plan.operationId, policy)
+    operation.finish({ choice: 'install_now', request_outcome: 'accepted' })
+  } catch (error) {
+    operation.finish({ choice: 'install_now', request_outcome: 'unknown' })
+    message.error(getActionErrorMessage(error, t('bootstrap.pluginConflict.retryFailed')))
+    await refreshUpdateDownloadSnapshot()
+  } finally {
+    previewBusy.value = false
+  }
 }
 
 const install = async () => {
@@ -535,6 +618,11 @@ const reset = () => {
 export function useUpdateDownload() {
   return {
     status,
+    upgradeMessage,
+    restartRequired,
+    preflightFailed,
+    upgradePlan,
+    confirmUpgrade,
     modalVisible,
     installing,
     source,

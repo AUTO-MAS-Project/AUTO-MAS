@@ -112,7 +112,8 @@
     "pinyin-pro": "^3.29.5",
     "smol-toml": "^1.9.1",
     "yaml": "2.8.1",
-    "yauzl": "^3.4.0"
+    "yauzl": "^3.4.0",
+    "yazl": "3.3.1"
   },
   "devDependencies": {
     "@ant-design/icons-vue": "^7.0.1",
@@ -127,15 +128,18 @@
     "@types/qrcode": "1.5.5",
     "@types/three": "^0",
     "@types/yauzl": "^3.4.0",
+    "@types/yazl": "3.3.1",
     "@vitejs/plugin-vue": "^6.0.1",
     "@vue/devtools-core": "8.2.1",
     "@vue/tsconfig": "^0.7.0",
     "@vueuse/core": "^13.9.0",
     "ant-design-vue": "4.x",
+    "concurrently": "^9.2.0",
     "cross-env": "^10.0.0",
     "dayjs": "^1.11.13",
     "electron": "43.8.2",
     "electron-builder": "26.8.1",
+    "electron-builder-squirrel-windows": "26.15.3",
     "jscpd": "5.4.1",
     "knip": "6.41.0",
     "markdown-it": "^14.1.1",

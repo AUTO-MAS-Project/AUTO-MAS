@@ -10,9 +10,7 @@ async def test_mirror_version_query_never_sends_cdk(monkeypatch):
     request = AsyncMock(return_value={"data": {"version_name": "0.68.0-alpha.1"}})
     monkeypatch.setattr(transport, "request_mirror_resource", request)
     params = {"channel": "alpha"}
-    assert (
-        await transport.query_mirror_version("BGI", params=params) == "0.68.0-alpha.1"
-    )
+    assert await transport.query_mirror_version("BGI", params=params) == "0.68.0-alpha.1"
     assert request.await_args.kwargs["params"] == {"channel": "alpha"}
     assert params == {"channel": "alpha"}
 

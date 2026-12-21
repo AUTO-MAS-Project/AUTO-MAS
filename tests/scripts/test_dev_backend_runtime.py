@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-entry = Path(__file__).resolve().parents[2] / "scripts/verify_dev_backend.py"
+entry = Path(__file__).resolve().parents[2] / "scripts/verify-dev-backend.py"
 spec = importlib.util.spec_from_file_location("verify_dev_backend", entry)
 assert spec and spec.loader
 verify_dev_backend = importlib.util.module_from_spec(spec)

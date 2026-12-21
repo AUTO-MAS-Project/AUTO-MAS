@@ -43,20 +43,19 @@ from pydantic import (
 from starlette.background import BackgroundTask
 
 import app.core.notify.bootstrap as notify_channels
+import app.core.notify.localization as notify_text
 import app.models.config as _config_models
 from app.api._config_editors import FrontendSession, frontend_session
 from app.api._error_codes import config_error_code
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config, Notify, StartupMute
 from app.core.config.upgrade_backup import UpgradeBackup
+from app.core.notify.notification_text import DEFAULT_TEXT
 from app.models.config import Webhook as WebhookConfig
 from app.models.notification import NotifyPayload, WebhookTargetSnapshot
 from app.models.schema import (
     ConfigSnapshotOut,
-    ObsReplayCheckOut,
     OutBase,
-    VirtualDisplayCheckOut,
-    VirtualDisplayCheckResultItem,
     WebhookDeleteIn,
     WebhookGetIn,
     WebhookInBase,
@@ -82,12 +81,6 @@ WebhookInput = ConfigInput[_config_models.Webhook]
 WebhookGetOut = SharedWebhookGetOut[Webhook]
 WebhookCreateOut = SharedWebhookCreateOut[Webhook]
 WebhookUpdateIn = SharedWebhookUpdateIn[WebhookInput]
-
-
-class VirtualDisplayDetachOut(OutBase):
-    detached: bool = Field(
-        default=False, description="有没有真的拆掉一块屏；没挂着时为 False"
-    )
 
 
 class PushLogPattern(BaseModel):
@@ -172,10 +165,6 @@ class NotifyChannelsOut(OutBase):
     """通知渠道描述表。"""
 
     channels: List[NotifyChannelOut] = Field(default=[], description="渠道描述列表")
-
-
-class ObsReplaySaveOut(OutBase):
-    capture_path: str | None = None
 
 
 class WebhookTestIn(WebhookInBase):
@@ -338,46 +327,6 @@ async def query_setting_mirror_cdk(request: SettingMirrorCdkIn) -> SettingMirror
     )
 
 
-@router.post(
-    "/obs/check",
-    tags=["Get"],
-    response_model=ObsReplayCheckOut,
-    operation_id="check_obs_replay_api_setting_obs_check_post",
-    summary="检查 OBS 回放缓冲",
-)
-async def check_obs_replay() -> ObsReplayCheckOut:
-    from app.services import obs_replay as _service_obs_replay
-
-    try:
-        return await _service_obs_replay.ObsReplay.check(Config.obs_replay_options())
-    except Exception as error:
-        return ObsReplayCheckOut(
-            code=500,
-            status="error",
-            message=str(error),
-            directory=str(_service_obs_replay.ObsReplay.directory),
-        )
-
-
-@router.post(
-    "/obs/save",
-    tags=["Action"],
-    response_model=ObsReplaySaveOut,
-    operation_id="save_obs_replay_api_setting_obs_save_post",
-    summary="试存 OBS 回放",
-)
-async def save_obs_replay() -> ObsReplaySaveOut:
-    from app.services import obs_replay as _service_obs_replay
-
-    try:
-        path = await _service_obs_replay.ObsReplay.capture(
-            Config.obs_replay_options(), temporary_copy=False
-        )
-        return ObsReplaySaveOut(capture_path=str(path))
-    except Exception as error:
-        return ObsReplaySaveOut(code=500, status="error", message=str(error))
-
-
 @router.get(
     "/backup",
     tags=["Get"],
@@ -513,26 +462,33 @@ async def update_script(
 async def test_notify() -> OutBase:
     """测试通知"""
 
+    text = await asyncio.to_thread(notify_text.read_notification_text)
     try:
-        result = await Notify.send_test_notification()
+        result = await Notify.send_test_notification(text=text)
     except Exception as e:
         logger.opt(exception=True).warning(f"test_notify失败: {type(e).__name__}: {e}")
         return OutBase(
-            code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
+            code=500,
+            status="error",
+            message=f"{type(e).__name__}: {str(e)}"
+            if text is DEFAULT_TEXT
+            else text.operation_failed,
         )
     if result.failed:
         return OutBase(
             code=500,
             status="error",
-            message=f"部分通知发送失败: {'、'.join(result.failed)}",
+            message=text.test_failed.format(
+                channels=notify_text.channel_names(result.failed, text)
+            ),
         )
     if result.attempted == 0:
-        return OutBase(
-            code=400,
-            status="error",
-            message="没有已启用的通知渠道，请先完成绑定并开启通知",
+        return OutBase(code=400, status="error", message=text.test_no_target)
+    return OutBase(
+        message=text.test_accepted.format(
+            channels=notify_text.channel_names(result.succeeded, text)
         )
-    return OutBase(message=f"测试通知已提交至：{'、'.join(result.succeeded)}")
+    )
 
 
 @router.get(
@@ -747,6 +703,7 @@ def _webhook_test_snapshot(webhook: WebhookConfig) -> WebhookTargetSnapshot:
 async def test_webhook(webhook: WebhookTestIn = Body(...)) -> OutBase:
     """测试自定义Webhook"""
 
+    text = await asyncio.to_thread(notify_text.read_notification_text)
     try:
         webhook_config = WebhookConfig.build(
             payload=webhook.data.model_dump(exclude_unset=True)
@@ -754,112 +711,15 @@ async def test_webhook(webhook: WebhookTestIn = Body(...)) -> OutBase:
         await webhook_config.activate()
         await Notify.test_webhook(
             NotifyPayload(
-                title="AUTO-MAS Webhook测试",
-                text="这是一条测试消息，如果您收到此消息，说明Webhook配置正确！",
+                title=text.webhook_title,
+                text=text.webhook_body,
                 append_signature=False,
             ),
             _webhook_test_snapshot(webhook_config),
         )
     except Exception as e:
         logger.opt(exception=True).warning(f"test_webhook失败: {type(e).__name__}: {e}")
-        return OutBase(code=500, status="error", message=f"Webhook测试失败: {str(e)}")
-    return OutBase()
-
-
-@router.post(
-    "/virtual-display/check",
-    tags=["Get"],
-    summary="检测虚拟显示驱动",
-    response_model=VirtualDisplayCheckOut,
-    status_code=200,
-)
-async def check_virtual_display() -> VirtualDisplayCheckOut:
-    """三段式检测虚拟显示驱动。
-
-    前两段验「能不能调用」，第三段真插一块屏再拆掉，验「有没有效果」——只做前两段
-    会出现「设置页显示检测通过、无人值守时照样失败」的假信号。第三段会真的改变桌面
-    拓扑，所以只挂在用户手动触发的按钮上，不在任务流程里自动跑。
-    """
-
-    from app.core.desktop_guard import check_virtual_display_driver
-
-    try:
-        return await check_virtual_display_driver()
-    except Exception as e:
-        logger.opt(exception=True).warning(
-            f"check_virtual_display失败: {type(e).__name__}: {e}"
+        return OutBase(
+            code=500, status="error", message=notify_text.webhook_error(e, text)
         )
-        return VirtualDisplayCheckOut(
-            code=500,
-            status="error",
-            message=f"{type(e).__name__}: {str(e)}",
-            results=[
-                VirtualDisplayCheckResultItem(
-                    stage="installed", passed=False, message="检测过程异常"
-                )
-            ],
-        )
-
-
-@router.post(
-    "/virtual-display/detach",
-    tags=["Action"],
-    summary="立即拆除虚拟显示器",
-    response_model=VirtualDisplayDetachOut,
-    status_code=200,
-)
-async def detach_virtual_display() -> VirtualDisplayDetachOut:
-    """用户明示要拆：真实显示器回来时的询问弹窗和设置页的「立即拆除」都走这里。
-
-    任务在不在跑都照办。拆完守卫的巡检照常：桌面上还有真实输出就什么都不做，一块都没有
-    的话下一轮会重新挂上——要彻底停用得关开关。
-    """
-
-    from app.core import DesktopGuard
-
-    try:
-        detached = await DesktopGuard.detach_now("用户手动拆除")
-    except Exception as e:
-        logger.opt(exception=True).warning(
-            f"detach_virtual_display失败: {type(e).__name__}: {e}"
-        )
-        return VirtualDisplayDetachOut(
-            code=500, status="error", message=f"拆除失败: {str(e)}"
-        )
-    if not detached:
-        return VirtualDisplayDetachOut(message="当前没有挂载虚拟显示器")
-    return VirtualDisplayDetachOut(detached=True, message="已拆除虚拟显示器")
-
-
-@router.post(
-    "/virtual-display/status",
-    tags=["Get"],
-    summary="查询虚拟显示驱动状态",
-    response_model=VirtualDisplayCheckOut,
-    status_code=200,
-)
-async def virtual_display_status() -> VirtualDisplayCheckOut:
-    """只查驱动装没装、能不能调，不改变桌面拓扑。
-
-    设置页打开时自动调用，用来决定开关能不能打开。不做缓存也不持久化：一次 0.2ms，
-    而存下来的状态只会变陈旧。
-    """
-
-    from app.core.desktop_guard import probe_virtual_display_driver
-
-    try:
-        return await probe_virtual_display_driver()
-    except Exception as e:
-        logger.opt(exception=True).warning(
-            f"virtual_display_status失败: {type(e).__name__}: {e}"
-        )
-        return VirtualDisplayCheckOut(
-            code=500,
-            status="error",
-            message=f"{type(e).__name__}: {str(e)}",
-            results=[
-                VirtualDisplayCheckResultItem(
-                    stage="installed", passed=False, message="探测过程异常"
-                )
-            ],
-        )
+    return OutBase(message=text.webhook_success)

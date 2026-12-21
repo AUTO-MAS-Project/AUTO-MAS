@@ -46,7 +46,9 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    if: github.repository_owner == 'AUTO-MAS-Project' && github.ref != 'refs/ci/sdk-scan/dev'
+    if: >-
+      github.repository_owner == 'AUTO-MAS-Project' && github.ref != 'refs/ci/sdk-scan/dev' &&
+      !startsWith(github.ref, 'refs/tags/sdk/')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

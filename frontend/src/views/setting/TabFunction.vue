@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { isRemoteWeb } from '@/utils/environment'
 import { useI18n } from 'vue-i18n'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ControlOutlined } from '@ant-design/icons-vue'
 import type { GlobalConfig } from '@/api'
 import type { SettingChangeHandler, SettingGroupChangeHandler } from './settingTypes'
@@ -39,6 +39,28 @@ const handleHistoryRetentionChange = (value: unknown) => {
   if (option) void handleSettingChange('Function', 'HistoryRetentionTime', option.value)
 }
 
+const limit = ref<number | null>(null)
+const savedLimit = computed(() => settings.History?.VideoStorageLimitMiB ?? 1024)
+watch(
+  savedLimit,
+  value => {
+    limit.value = value
+  },
+  { immediate: true }
+)
+const canSaveLimit = computed(
+  () =>
+    limit.value !== null &&
+    Number.isInteger(limit.value) &&
+    limit.value >= 1 &&
+    limit.value <= 1048576 &&
+    limit.value !== savedLimit.value
+)
+const saveLimit = async () => {
+  if (canSaveLimit.value && limit.value !== null)
+    await handleSettingChange('History', 'VideoStorageLimitMiB', limit.value)
+}
+
 type HistoryOrder = NonNullable<NonNullable<GlobalConfig['Function']>['HistoryOrder']>
 const historyOrderOptions = computed<{ label: string; value: HistoryOrder }[]>(() => [
   { label: t('core.setting.func.historyOrderDesc'), value: 'desc' },
@@ -65,6 +87,26 @@ const handleHistoryOrderChange = (value: unknown) => {
           :aria-label="t('core.setting.func.retention')"
           @change="handleHistoryRetentionChange"
         />
+      </SettingRow>
+
+      <SettingRow
+        :label="t('core.setting.func.videoLimit')"
+        :hint="t('core.setting.func.videoLimitTip')"
+      >
+        <a-space wrap>
+          <a-input-number
+            v-model:value="limit"
+            :min="1"
+            :max="1048576"
+            :precision="0"
+            :aria-label="t('core.setting.func.videoLimit')"
+            addon-after="MiB"
+            @press-enter="saveLimit"
+          />
+          <a-button :disabled="!canSaveLimit" @click="saveLimit">{{
+            t('core.setting.tray.save')
+          }}</a-button>
+        </a-space>
       </SettingRow>
 
       <SettingRow

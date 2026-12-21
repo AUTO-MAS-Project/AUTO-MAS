@@ -30,7 +30,6 @@ if TYPE_CHECKING:
     from .change_drain import TaskAdmissionClosed as TaskAdmissionClosed
     from .community import Community as Community
     from .config import Config as Config
-    from .desktop_guard import DesktopGuard as DesktopGuard
     from .downloads import Downloads as Downloads
     from .game_calendar import GameCalendar as GameCalendar
     from .game_maintenance import GameMaintenance as GameMaintenance
@@ -39,7 +38,6 @@ if TYPE_CHECKING:
     from .i18n import I18n as I18n
     from .lifecycle import ShutdownCoordinator as ShutdownCoordinator
     from .maa_manager import MaaFWManager as MaaFWManager
-    from .mcp import MCP as MCP
     from .notify import Notify as Notify
     from .plugin import Plugin as Plugin
     from .power import Power as Power
@@ -63,13 +61,11 @@ _LAZY_EXPORTS = {
     "Config": (".config", "Config"),
     "Notify": (".notify", "Notify"),
     "BackgroundTaskManager": (".background_tasks", "BackgroundTaskManager"),
-    "MCP": (".mcp", "MCP"),
     "TaskManager": (".task_manager", "TaskManager"),
     "MainTimer": (".timer", "MainTimer"),
     "Startup": (".startup", "Startup"),
     "StartupMute": (".startup_mute", "StartupMute"),
     "MaaFWManager": (".maa_manager", "MaaFWManager"),
-    "DesktopGuard": (".desktop_guard", "DesktopGuard"),
     "GameCalendar": (".game_calendar", "GameCalendar"),
     "GameMaintenance": (".game_maintenance", "GameMaintenance"),
     "History": (".history", "History"),
@@ -106,13 +102,11 @@ __all__ = [
     "Config",
     "Notify",
     "BackgroundTaskManager",
-    "MCP",
     "TaskManager",
     "MainTimer",
     "Startup",
     "StartupMute",
     "MaaFWManager",
-    "DesktopGuard",
     "GameCalendar",
     "GameMaintenance",
     "History",

@@ -506,6 +506,11 @@ export async function seedBrowserProfile(dataRoot, { real, inPlace }) {
       recursive: true,
     }
   )
+  await cp(
+    path.join(repositoryRoot, 'examples', 'tool-plugin-template'),
+    path.join(dataRoot, 'plugins', 'tool-plugin-template'),
+    { recursive: true }
+  )
   return pluginEnv
 }
 

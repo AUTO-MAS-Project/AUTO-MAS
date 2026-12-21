@@ -139,7 +139,7 @@ if ($test) {
 }
 
 $python = Get-VenvPython $venv
-  $verifier = Join-Path $PSScriptRoot 'verify_dev_backend.py'
+$verifier = Join-Path $PSScriptRoot 'verify-dev-backend.py'
 $arguments = @('-I', '-B', '-X', 'utf8', $verifier, '--repo', $repo, '--venv', $venv,
     '--uv', $uv.Source, '--platform', $platform, '--architecture', $architecture, '--version', $version)
 if ($test) {

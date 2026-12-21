@@ -59,7 +59,7 @@ class Child:
             raise asyncio.CancelledError
         return ReadySession(target, 2, "test", self.calls, adopted=self.adopted)
 
-    async def request_close(self, session_id, *, mode="logoff", force=False):
+    async def request_close(self, session, *, mode="logoff", force=False):
         self.stopped.set()
         return CloseResult(True)
 
@@ -112,7 +112,7 @@ async def test_preview_preferences_preserve_shutdown_ownership(origin):
     lease.release()
     await asyncio.wait_for(closing, 3)
     provider.request_close.assert_awaited_once_with(
-        2, mode="logoff" if origin == "task" else "disconnect", force=True
+        lease.session, mode="logoff" if origin == "task" else "disconnect", force=True
     )
     assert not manager.active
 
@@ -436,7 +436,7 @@ assert app.core.GameManager is services.game_manager
 assert app.core.Downloads is services.downloads
 assert app.core.GameMaintenance is services.game_maintenance
 from app.execution_session.errors import SessionUnsupported
-for name in ("MainTimer", "TaskManager", "ChangeGate", "MCP", "Power"):
+for name in ("MainTimer", "TaskManager", "ChangeGate", "Power"):
     try:
         getattr(app.core, name)
     except SessionUnsupported:
@@ -454,36 +454,71 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "MCP", "Power"):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["script", "user"])
-async def test_real_l3_replays_validation_failure(
+@pytest.mark.parametrize("stage", ["script", "user", "derived", "host_derived"])
+async def test_real_l3_replays_validation_and_derived_result(
     scheduler, tmp_path, monkeypatch, stage
 ):
     import importlib
     import os
     import sys
-    from contextlib import nullcontext
+    from contextlib import ExitStack, nullcontext
     from dataclasses import replace
     from unittest.mock import AsyncMock, Mock
     from uuid import uuid4
 
+    from app.config import config_manager
     from app.core import Config, Notify, Plugin
     from app.core.task_manager import _TaskManager
     from app.models.task import TaskItem, TaskUserItem
     from app.task import script_expander
+    from app.utils.common.io import read_dict_file
 
     module_name = f"synthetic_l3_adapter_{uuid4().hex}"
     (tmp_path / f"{module_name}.py").write_text(
-        """from pathlib import Path
-from pydantic import Field
-from app.config import ConfigCollection, ConfigGroup, collection
+        """import asyncio
+from pathlib import Path
+from typing import Annotated
+from pydantic import Field, model_validator
+from app.config import ConfigAggregateError, ConfigCollection, ConfigGroup, collection
+from app.config.task_fields import _TaskField
+from app.execution_session.services import is_worker
 from app.models.config import ScriptEntry, UserEntry
 from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
 from app.task.mode_worker import AutoProxyWorker
 from app.task.user_expander import UserExpander
 
 
+class Reports(UserEntry.Notify):
+    if_send_six_star: bool = False
+
+
+class Runtime(ConfigGroup):
+    checkpoint: int = 0
+    derived_result: int = 0
+    derive_on_host: Annotated[bool, _TaskField.INPUT] = False
+    host_multiplier: Annotated[int, _TaskField.HOST] = 0
+
+    @model_validator(mode="after")
+    def derive_result(self, info):
+        if (info.context or {}).get("entry") is None:
+            return self
+        if self.__dict__["derive_on_host"]:
+            # 这项宿主配置不下发，分身无结果差量，宿主却会另行算出一个值。
+            multiplier = self.__dict__["host_multiplier"]
+        elif is_worker():
+            # 模拟只存在于分身的本轮读数，宿主不能靠重跑校验补回漏传。
+            multiplier = 3
+        else:
+            return self
+        object.__setattr__(
+            self, "derived_result", self.__dict__["checkpoint"] * multiplier
+        )
+        return self
+
+
 class SyntheticUserConfig(UserEntry):
-    pass
+    notify: Reports = Field(default_factory=Reports)
+    result: Runtime = Field(default_factory=Runtime)
 
 
 class SyntheticScriptConfig(ScriptEntry):
@@ -491,22 +526,46 @@ class SyntheticScriptConfig(ScriptEntry):
         RootPath: str = ""
 
     Info: ExtraInfo = Field(default_factory=ExtraInfo)
+    notify: Reports = Field(default_factory=Reports)
     users: ConfigCollection[SyntheticUserConfig] = collection(SyntheticUserConfig)
 
 
 class SyntheticWorker(AutoProxyWorker):
     async def check(self) -> str | None:
+        assert self.user_config.notify.if_send_six_star
+        assert self.user_config.notify.to_address == ""
         exe = Path(self.expander.script_config.Info.RootPath) / "synthetic_app.exe"
         if not exe.exists():
             return f"缺少可执行文件：{exe.name}"
         return None
 
     async def main_logic(self) -> None:
+        result = self.user_config.result
+        assert result.host_multiplier == 0
+        result.checkpoint = 7
+        await self.user_config.commit()
+        assert result.derived_result == (0 if result.derive_on_host else 21)
         await self.user_info.set_state(status="完成")
 
 
 class SyntheticExpander(UserExpander):
+    def __init__(self, script, config, *, device=None):
+        super().__init__(script, config, device=device)
+        self.constructor_check = asyncio.create_task(self._probe_constructor_scope())
+
+    async def _probe_constructor_scope(self):
+        self.script_config.info.name = "构造器后台写设置"
+        try:
+            await self.script_config.commit()
+        except ConfigAggregateError as error:
+            assert "不是自动任务结果" in str(error)
+        else:
+            raise AssertionError("构造器子任务不能绕过任务配置规则")
+
     async def check(self) -> str | None:
+        await self.constructor_check
+        assert self.script_config.notify.if_send_six_star
+        assert self.script_config.notify.to_address == ""
         if not self.script_config.Info.RootPath:
             return "未配置安装目录"
         return None
@@ -578,6 +637,7 @@ class PLUGIN(ScriptAdapterPlugin):
             process.session = session
             return process
 
+    persistence = ExitStack()
     try:
         manager = ExecutionSessionManager()
         provider = LocalWorker()
@@ -594,9 +654,17 @@ class PLUGIN(ScriptAdapterPlugin):
         monkeypatch.setattr(Plugin, "check_prefetch", decl.prefetch_check)
         (tmp_path / "work").mkdir()
         (tmp_path / "game").mkdir()
+        if stage in {"derived", "host_derived"}:
+            # 存在性检查的占位文件，测试不会启动它。
+            (tmp_path / "game" / "synthetic_app.exe").touch()
         payload = (
-            {"Info": {"RootPath": str(tmp_path / "game")}} if stage == "user" else {}
+            {"Info": {"RootPath": str(tmp_path / "game")}} if stage != "script" else {}
         )
+        policy_source = {
+            "if_send_six_star": True,
+            "to_address": "channel@example.invalid",
+        }
+        payload["notify"] = policy_source
         entry = PLUGIN.decl.script_type.build(uid=uuid4(), payload=payload)
         await entry.activate()
         monkeypatch.setattr(Config, "ScriptConfig", {str(entry.uid): entry})
@@ -614,11 +682,19 @@ class PLUGIN(ScriptAdapterPlugin):
         )
         await task.scripts.commit()
         script = task.scripts[sid]
-        account = entry.users.add(PLUGIN.decl.user_type)
+        account_payload = {"notify": policy_source}
+        if stage == "host_derived":
+            persisted_path = tmp_path / "managed.yaml"
+            config_manager.register_root(entry, persisted_path)
+            persistence.callback(config_manager.unregister_root, entry)
+            account_payload["result"] = {"derive_on_host": True, "host_multiplier": 3}
+        account = entry.users.add(PLUGIN.decl.user_type, payload=account_payload)
         disabled = entry.users.add(
             PLUGIN.decl.user_type, payload={"info": {"enabled": False}}
         )
         await entry.users.commit()
+        if stage == "host_derived":
+            await config_manager.flush()
         uid = script.users.add(
             TaskUserItem, payload={"info": {"user_id": str(account)}}
         )
@@ -636,7 +712,7 @@ class PLUGIN(ScriptAdapterPlugin):
         await asyncio.wait_for(expander._run_script(script), 30)
         assert not entry.is_locked
         assert (await manager.request_close(child)).closed
-        if stage == "user":
+        if stage in {"user", "derived"}:
             assert script.users[skip].status == "跳过", (
                 script.status,
                 script.current.log,
@@ -644,46 +720,78 @@ class PLUGIN(ScriptAdapterPlugin):
                 report.await_count,
                 provider.calls,
             )
+        if stage != "script":
             assert not entry.users[account].is_locked
             assert not entry.users[disabled].is_locked
-        assert script.status == "异常"
-        assert script.users[uid].status == "异常"
-        reason = script.users[uid].iter_history_logs()[0][1].status
-        assert ("安装目录" if stage == "script" else "synthetic_app.exe") in reason
+        if stage == "derived":
+            assert script.status == script.users[uid].status == "完成"
+            persisted = entry.users[account].result
+            assert (persisted.checkpoint, persisted.derived_result) == (7, 21)
+        elif stage == "host_derived":
+            assert script.status == "异常"
+            assert "主进程处理执行器请求失败" in script.current.log
+            result = entry.users[account].result
+            assert (result.checkpoint, result.derived_result) == (0, 0)
+            await config_manager.flush()
+            stored = read_dict_file(persisted_path)["users"]["data"][str(account)]
+            assert stored["result"] == {
+                "checkpoint": 0,
+                "derived_result": 0,
+                "derive_on_host": True,
+                "host_multiplier": 3,
+            }
+        else:
+            assert script.status == "异常"
+            assert script.users[uid].status == "异常"
+            reason = script.users[uid].iter_history_logs()[0][1].status
+            assert ("安装目录" if stage == "script" else "synthetic_app.exe") in reason
         assert report.await_args.kwargs["task_info"] is task
     finally:
+        persistence.close()
         sys.modules.pop(module_name, None)
 
 
 @pytest.mark.asyncio
 async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write():
+    from typing import Annotated
     from uuid import uuid4
 
     from pydantic import Field
 
-    from app.config import ConfigCollection, ConfigGroup, collection, config_manager
+    from app.config import (
+        ConfigCollection,
+        ConfigGroup,
+        collection,
+        config_manager,
+        legacy,
+    )
     from app.execution_session.remote_runner import RemoteL3Runner
     from app.execution_session.rpc_bridge import Accounts
     from app.models.config import UserEntry
     from app.models.task import TaskUserItem
 
     class PatchUserConfig(UserEntry):
-        class ExtraInfo(ConfigGroup):
-            Name: str = ""
+        class CurrentInfo(UserEntry.Info):
+            remained_day: Annotated[int, legacy(group="Info", name="RemainedDay")] = 1
+
+        class OldInfo(ConfigGroup):
             RemainedDay: int = 1
+            Checkpoint: int = 0
 
         class ExtraData(ConfigGroup):
             ProxyTimes: int = 0
 
-        Info: ExtraInfo = Field(default_factory=ExtraInfo)
+        info: CurrentInfo = Field(default_factory=CurrentInfo)
+        Info: OldInfo = Field(default_factory=OldInfo)
         Data: ExtraData = Field(default_factory=ExtraData)
+        data: ExtraData = Field(default_factory=ExtraData)
 
     class PatchScriptConfig(ScriptEntry):
         users: ConfigCollection[PatchUserConfig] = collection(PatchUserConfig)
 
     entry = PatchScriptConfig.build(uid=uuid4())
     await entry.activate()
-    account = entry.users.add(PatchUserConfig, payload={"Info": {"RemainedDay": 1}})
+    account = entry.users.add(PatchUserConfig)
     await entry.users.commit()
     script = TaskScriptItem.build()
     await script.activate()
@@ -710,21 +818,45 @@ async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write()
         ) as user:
             assert entry.users[account].is_locked
             async with config_manager.transaction():
-                user.Info.RemainedDay = 0
+                user.info.remained_day = 0
+                user.info.proxy_status = "完成"
+                user.Info.RemainedDay = 9
+                user.Info.Checkpoint = 4
                 user.Data.ProxyTimes = 2
+                user.data.ProxyTimes = 3
                 await user.commit()
-                assert entry.users[account].Info.RemainedDay == 1
-            assert entry.users[account].Info.RemainedDay == 0
-            assert entry.users[account].Data.ProxyTimes == 2
-            with pytest.raises(SessionUnavailable):
-                await runner.dispatch(
-                    "patch_user",
-                    {"uid": str(uid), "patch": {"Info": {"Name": "other"}}},
-                )
+                assert entry.users[account].info.remained_day == 1
+            host = entry.users[account]
+            assert host.info.remained_day == 0
+            assert host.info.proxy_status == "完成"
+            assert host.Info.RemainedDay == 1
+            assert host.Info.Checkpoint == 4
+            assert host.Data.ProxyTimes == 2
+            assert host.data.ProxyTimes == 3
+            for patch in (
+                {"Info": {"RemainedDay": 9}},
+                {"Info": {"SlotIdx": 2}},
+                {"info": {"name": "other", "remained_day": 7}},
+                {"info": {"remained_day": True}},
+                {"info": {"slot_idx": 1001}},  # 当前账号模型未声明
+                {"info": {"plan_id": "-"}},
+                {"info": {"enabled": False}},
+                {"info": {"tags": []}},
+                {"custom_webhooks": {"data": {}}},
+                {"notify": {"enabled": True}},
+            ):
+                with pytest.raises(SessionUnavailable):
+                    await runner.dispatch(
+                        "patch_user", {"uid": str(uid), "patch": patch}
+                    )
+            assert host.info.remained_day == 0
+            user.info.remained_day = -1
+            await user.commit()
+            assert host.info.remained_day == -1
     assert not entry.users[account].is_locked
     with pytest.raises(SessionUnavailable):
         await runner.dispatch(
-            "patch_user", {"uid": str(uid), "patch": {"Data": {"ProxyTimes": 0}}}
+            "patch_user", {"uid": str(uid), "patch": {"info": {"remained_day": 1}}}
         )
 
 
@@ -860,7 +992,7 @@ async def test_disconnect_during_account_cleanup_does_not_wait_for_reply(monkeyp
         await running.wait()
         raise EOFError
 
-    async def execute(request, connection):
+    async def execute(request, connection, *, log=None):
         running.set()
         try:
             await connection.call("acquire")
@@ -873,6 +1005,87 @@ async def test_disconnect_during_account_cleanup_does_not_wait_for_reply(monkeyp
     monkeypatch.setattr(bridge, "read", eof)
     await asyncio.wait_for(worker_entry.serve({}, bridge), 3)
     assert cleaned.is_set()
+
+
+@pytest.mark.asyncio
+async def test_worker_diagnostics_does_not_wait_for_a_stalled_disk_sink():
+    from threading import Event
+
+    from app.execution_session.child_session.worker_diagnostics import (
+        WorkerDiagnosticWriter,
+    )
+
+    writing = Event()
+    release = Event()
+
+    def disk(event, **fields):
+        writing.set()
+        release.wait(10)
+
+    observer = WorkerDiagnosticWriter(capacity=2)
+    observer.start()
+    try:
+        assert observer.enqueue(disk, "blocked", {})
+        assert await asyncio.to_thread(writing.wait, 2)
+        accepted = await asyncio.wait_for(
+            asyncio.to_thread(
+                lambda: [observer.enqueue(disk, "next", {}) for _ in range(3)]
+            ),
+            2,
+        )
+        assert accepted == [True, True, False]
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_worker_diagnostics_distinguish_ready_run_and_business_failure(
+    monkeypatch,
+):
+    from io import BytesIO
+
+    from app.execution_session import worker_entry
+    from app.execution_session.protocol import VERSION, encode, read_frame
+
+    marker = "synthetic value must not enter local diagnostics"
+    reader = asyncio.StreamReader()
+    reader.feed_data(encode({"type": "hello", "version": VERSION, "token": marker}))
+    reader.feed_data(encode({"type": "run", "private": marker}))
+
+    class Writer(BytesIO):
+        async def drain(self):
+            pass
+
+    async def fail(request, bridge, *, log):
+        assert request["private"] == marker
+        raise ModuleNotFoundError(marker)
+
+    observed = []
+
+    def record(event, **fields):
+        observed.append((event, fields))
+
+    monkeypatch.setattr(worker_entry, "execute", fail)
+    wire = Writer()
+    await asyncio.wait_for(worker_entry.start(reader, wire, log=record), 3)
+    wire.seek(0)
+    assert read_frame(wire)["type"] == "ready"
+    assert read_frame(wire)["code"] == "error"
+    assert observed == [
+        ("worker_waiting_for_hello", {}),
+        ("worker_ready_sent", {}),
+        ("worker_run_received", {}),
+        ("worker_business_started", {}),
+        (
+            "worker_business_finished",
+            {
+                "code": "error",
+                "errorType": "ModuleNotFoundError",
+                "parentDisconnected": False,
+            },
+        ),
+    ]
+    assert marker not in repr(observed)
 
 
 @pytest.mark.asyncio
@@ -1273,7 +1486,7 @@ async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
 
     sanitized = sanitize_global_setting(setting)
     assert "MirrorChyanCDK" not in sanitized["Update"]
-    assert "Password" not in sanitized["Replay"]
+    assert "Replay" not in sanitized
     serialized = json.dumps(sanitized, ensure_ascii=False)
     for secret in (
         "cdk-top-secret-value",
@@ -1352,7 +1565,7 @@ async def check():
     assert Config.setting.Function.IfSilence is True
     assert Config.setting.Update.MirrorChyanCDK == ""
     assert Config.setting.Notify.ServerChanKey == ""
-    assert Config.setting.Replay.Password == ""
+    assert not hasattr(Config.setting, "Replay")
     assert len(Config.setting.Notify_CustomWebhooks) == 0
     try:
         Config.setting.Function.IfSilence = False
@@ -1396,7 +1609,7 @@ from pydantic import Field
 from auto_mas_core import (
     ConfigCollection,
     ConfigGroup,
-    ExtensionPlugin,
+    ExtensionPlugin, ToolDecl, ToolEntry, ToolPlugin,
     Plugin,
     PluginConfig,
     ScriptAdapterPlugin,
@@ -1434,6 +1647,17 @@ class UpstreamPlugin(ExtensionPlugin):
         TEARDOWN_LOG.append("upstream")
 
 
+class OptionalTool(ToolPlugin):
+    tool_type_key = "demo_optional"
+    decl = ToolDecl(tool_class=ToolEntry)
+    provides_services = {"demo.tool.capture": "capture"}
+
+    async def capture(self):
+        from auto_mas_core.execution_session import is_worker
+        assert is_worker()
+        return None
+
+
 class DownstreamEnginePlugin(ExtensionPlugin):
     requires = ("demo.script.v1.contract",)
     provides_services = {"demo.engine.v1.run": "run_engine"}
@@ -1456,6 +1680,8 @@ class DemoScript(ScriptEntry):
 class DemoExpander(UserExpander):
     async def main_task(self):
         assert SLOT["resolver"] is not None
+        assert Plugin.services.get("demo.missing") is None
+        assert await Plugin.services.get("demo.tool.capture")() is None
         assert SLOT["resolver"].require("demo.upstream.v1.ping")() == (
             "https://service.example",
             "",
@@ -1464,6 +1690,7 @@ class DemoExpander(UserExpander):
         assert "demo.script.v1.contract" in plugin_services.list_services()
         assert Plugin.script_decl(self.script_config) is DemoScriptPlugin.decl
         for forbidden in (
+            "game_types",
             "install",
             "enable",
             "disable",
@@ -1494,6 +1721,7 @@ class DemoExpander(UserExpander):
 class DemoScriptPlugin(ScriptAdapterPlugin):
     script_type_key = "DemoServiceScript"
     requires = ("demo.upstream.v1.ping",)
+    wants = ("demo.tool.capture","demo.missing")
     provides_services = {"demo.script.v1.contract": "contract"}
     decl = ScriptTypeDecl(
         script_type=DemoScript,
@@ -1549,11 +1777,21 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
                     "plugin_name": "demo_script",
                     "state": PluginState.ENABLED,
                     "requires": ["demo.upstream.v1.ping"],
+                    "wants": ["demo.tool.capture", "demo.missing"],
                 }
             },
         )
         await script_rec.activate()
         script_rec._plugin_cls = demo.DemoScriptPlugin
+
+        tool_rec = PluginRecord.build(
+            uid=uuid4(),
+            payload={
+                "info": {"plugin_name": "demo_optional", "state": PluginState.ENABLED}
+            },
+        )
+        await tool_rec.activate()
+        tool_rec._plugin_cls = demo.OptionalTool
 
         engine_rec = PluginRecord.build(
             uid=uuid4(),
@@ -1571,7 +1809,7 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
         monkeypatch.setattr(
             Plugin,
             "list_plugins",
-            lambda: [upstream_rec, script_rec, engine_rec],
+            lambda: [upstream_rec, script_rec, tool_rec, engine_rec],
         )
         monkeypatch.setattr(
             Plugin,
@@ -1589,6 +1827,7 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
         assert plugin_name == "demo_script"
         assert [(item["name"], item["phase"]) for item in specs] == [
             ("demo_upstream", "before"),
+            ("demo_optional", "before"),
             ("demo_engine", "after"),
         ]
         assert specs[0]["config"]["info"]["endpoint"] == "https://service.example"
@@ -1663,25 +1902,24 @@ asyncio.run(run())
 
 
 @pytest.mark.asyncio
-async def test_slot_idx_patch_allows_non_negative_int_and_rejects_invalid():
+async def test_slot_idx_patch_follows_declared_range_and_strict_wire_type():
     from typing import Annotated
     from uuid import uuid4
 
     from pydantic import Field
 
-    from app.config import ConfigCollection, ConfigGroup, collection, config_manager
-    from app.execution_session.changes import apply_patch
+    from app.config import ConfigCollection, collection, config_manager
     from app.execution_session.remote_runner import RemoteL3Runner
     from app.execution_session.rpc_bridge import Accounts
     from app.models.config import UserEntry
     from app.models.task import TaskUserItem
 
     class SlotUser(UserEntry):
-        class InfoFields(ConfigGroup):
-            Name: str = Field(default="原名")
-            SlotIdx: Annotated[int, Field(ge=-1, le=9999)] = Field(default=-1)
+        class InfoFields(UserEntry.Info):
+            name: str = Field(default="原名")
+            slot_idx: Annotated[int, Field(ge=-1, le=9999)] = Field(default=-1)
 
-        Info: InfoFields = Field(default_factory=InfoFields)
+        info: InfoFields = Field(default_factory=InfoFields)
 
     class SlotScript(ScriptEntry):
         users: ConfigCollection[SlotUser] = collection(SlotUser)
@@ -1719,32 +1957,33 @@ async def test_slot_idx_patch_allows_non_negative_int_and_rejects_invalid():
     ) as user:
         assert user is not None
         async with config_manager.transaction():
-            user.Info.SlotIdx = 1001
+            user.info.slot_idx = 1001
             await user.commit()
-        assert host_script.users[account].Info.SlotIdx == 1001
+        assert host_script.users[account].info.slot_idx == 1001
 
-        await loopback.call("patch_user", uid=str(uid), patch={"Info": {"SlotIdx": 0}})
-        assert host_script.users[account].Info.SlotIdx == 0
+        await loopback.call("patch_user", uid=str(uid), patch={"info": {"slot_idx": 0}})
+        assert host_script.users[account].info.slot_idx == 0
 
-        for bad_value in (True, False, -1, -5, "1001", 1.5, None, 10000):
+        for bad_value in (True, False, -5, "1001", 1.5, None, 10000):
             with pytest.raises(SessionUnavailable):
                 await loopback.call(
                     "patch_user",
                     uid=str(uid),
-                    patch={"Info": {"SlotIdx": bad_value}},
+                    patch={"info": {"slot_idx": bad_value}},
                 )
         with pytest.raises(SessionUnavailable):
             await loopback.call(
                 "patch_user",
                 uid=str(uid),
-                patch={"Info": {"Name": "越权修改"}},
+                patch={"info": {"name": "越权修改"}},
             )
-        assert host_script.users[account].Info.Name == "原名"
+        assert host_script.users[account].info.name == "原名"
+        assert host_script.users[account].info.slot_idx == 0
 
-    plain_user = UserEntry.build(uid=uuid4())
-    await plain_user.activate()
-    with pytest.raises(SessionUnavailable):
-        await apply_patch(plain_user, {"Info": {"SlotIdx": 1001}})
+        # 模型允许回到「未分配」，分身和主桌面对同一操作使用同一约束。
+        user.info.slot_idx = -1
+        await user.commit()
+        assert host_script.users[account].info.slot_idx == -1
 
 
 @pytest.mark.asyncio

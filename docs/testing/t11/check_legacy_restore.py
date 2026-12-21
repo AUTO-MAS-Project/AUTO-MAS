@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, patch
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-FIXTURE = REPO / "docs/testing/t11/legacy-maaend"
+FIXTURE = REPO / "docs/testing/t05/legacy-maaend"
 NAMES = ("scripts.yaml", "plans.yaml", "queues.yaml")
 OPERATION_ID = "01K9T1M000C3D4E5F6G7H8J9K0"
 
@@ -67,7 +67,7 @@ def child(root: Path, managed: bool, out: Path) -> None:
     for key in list(os.environ):
         if key.startswith("AUTO_MAS_") and key != "AUTO_MAS_UV_EXE":
             del os.environ[key]
-    os.environ.update(AUTO_MAS_ENV="development")
+    os.environ.update(AUTO_MAS_ENV="development", AUTO_MAS_DEV_PLUGINS="auto_mas_core")
     if managed:
         # Runtime 批次把插件装进受管 venv；受管启动只发现这个目录。
         import site

@@ -153,7 +153,7 @@ test.describe('@settings user preferences', () => {
         set: (base: ElectronAPI) => {
           bridge = {
             ...base,
-            listAppearances: async () => appearances,
+            listAppearances: async () => appearances.map(({ id, name }) => ({ id, name })),
             getAppearance: async id => appearances.find(appearance => appearance.id === id) ?? null,
           }
         },

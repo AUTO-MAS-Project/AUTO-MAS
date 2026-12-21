@@ -24,6 +24,7 @@ from typing import BinaryIO
 from app.core import Config
 from app.utils import update_files
 
+
 InstallerProgress = Callable[[str], Awaitable[None]]
 
 

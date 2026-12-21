@@ -62,8 +62,10 @@ vi.mock('@/components/ui/AppModal.vue', async () => {
 vi.mock('@/views/pluginCenter/installed/InstalledPane.vue', () => ({ default: {} }))
 vi.mock('@/views/pluginCenter/market/MarketPane.vue', () => ({ default: {} }))
 vi.mock('@/views/pluginCenter/updates/UpdatesPane.vue', () => ({ default: {} }))
+vi.mock('@/views/pluginCenter/components/PluginBatchDialog.vue', () => ({ default: {} }))
 vi.mock('@/views/pluginCenter/usePluginCenter', () => ({
   providePluginCenter: () => ({
+    batch: { available: ref(false) },
     data: {
       registry: { loaded: ref(true) },
       installed: ref([]),
@@ -85,6 +87,10 @@ vi.mock('@/views/pluginCenter/usePluginCenter', () => ({
       previewUninstalls: (uninstalls: string[]) => submit(uninstalls),
     },
   }),
+}))
+vi.mock('@/composables/useAppLifecycle', () => ({
+  beginIntentionalBackendRestart: vi.fn(),
+  endIntentionalBackendRestart: vi.fn(),
 }))
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm: vi.fn() }) }))
 vi.mock('@/composables/useUpdateDownload', () => ({

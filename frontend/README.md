@@ -120,9 +120,7 @@ yarn dev:frontend
 yarn build         # 构建桌面端产物
 yarn lint          # Oxlint 静态检查
 yarn lint:fix      # 自动修复 lint 问题
-yarn lint:md       # Markdown 格式检查
 yarn format        # Oxfmt 格式化
-yarn format:check  # 仅检查 Oxfmt 格式
 yarn typecheck     # Vue 渲染层类型检查
 yarn test          # 运行 Vitest 单元测试
 ```

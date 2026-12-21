@@ -1,6 +1,7 @@
+import { sdkVersionFromTag } from './updateVersion'
 import { readUpdateTargetDependencies } from './appUpdateService'
 import { readBackendDocument } from './backendConfig'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { sha256, type InstalledRelease } from './installedRelease'
 import { OperationFailure } from './operationHandoffService'
@@ -20,6 +21,7 @@ import {
   uninstallConflictReport,
   type ConflictPlugin,
   type StartupPlan,
+  type PluginPreviewTarget,
 } from './runtime/pluginConflictReport'
 import {
   checkpoint,
@@ -61,7 +63,11 @@ export function startupSource(config: RuntimeLaunchConfig, operationId: string):
 }
 
 // 只取消正在执行的源码命令，交接锁和后续修复仍由启动流程持有。
-async function runSourceCommand(client: RuntimeClient, args: string[], signal?: AbortSignal) {
+export async function runSourceCommand(
+  client: RuntimeClient,
+  args: string[],
+  signal?: AbortSignal
+) {
   signal?.throwIfAborted()
   let cancel: (() => void) | undefined
   try {
@@ -141,14 +147,15 @@ export async function queryStartupRelease(
   op: StartupOperation,
   signal: AbortSignal,
   catalogTarget?: Parameters<typeof readReleaseMetadata>[2]['catalogTarget'],
-  requestedInstalls?: Pins
+  requestedInstalls?: Pins,
+  pinsOnly = !!requestedInstalls?.length
 ) {
   const evidence = op.failureEvidence
   const release: ReleaseMetadata = { excludedVersions: evidence.excludedVersions }
   const error = await readReleaseMetadata(
     source,
     release,
-    { catalogTarget, requestedInstalls, checkYanks: true, pinsOnly: !!requestedInstalls?.length },
+    { catalogTarget, requestedInstalls, checkYanks: true, pinsOnly },
     signal
   )
   evidence.t02YanksStatus = release.yanksStatus ?? 'incomplete'
@@ -185,7 +192,17 @@ export async function queryStartupRelease(
   return release
 }
 
-function pluginPins(wheels: unknown, plugins: readonly ConflictPlugin[]): Pins {
+/** T15 的三个检查点使用同一现役注册表，T02 可在一次 yanks 调用取注册表和锁定版本的并集。 */
+export function queryOnlineBatchYanks(
+  source: Source,
+  op: StartupOperation,
+  signal: AbortSignal,
+  pins: Pins = []
+) {
+  return queryStartupRelease(source, op, signal, undefined, pins, false)
+}
+
+function wheelVersions(wheels: unknown) {
   if (!Array.isArray(wheels)) throw new Error('候选缺少发行包清单')
   const resolved = new Map<string, string>()
   for (const wheel of wheels) {
@@ -193,6 +210,13 @@ function pluginPins(wheels: unknown, plugins: readonly ConflictPlugin[]): Pins {
       throw new Error('候选发行包信息无效')
     resolved.set(canonicalPackage(wheel.package), wheel.version)
   }
+  return resolved
+}
+
+function pluginPins(
+  resolved: ReadonlyMap<string, string>,
+  plugins: readonly ConflictPlugin[]
+): Pins {
   return plugins
     .filter(p => p.action !== 'uninstall')
     .map(p => {
@@ -390,6 +414,14 @@ function verifySourceCapabilities(source: Source) {
     )
 }
 
+type OnlinePlan = { baseUrl: string } & (
+  | { pyprojectToml: string; uvLock: string }
+  | {
+      requestedInstalls: readonly (PluginPreviewTarget & { uid: string })[]
+      revalidate: (check: () => Promise<void>) => void
+    }
+)
+
 async function inspectStartupSource(
   config: RuntimeLaunchConfig,
   client: RuntimeClient,
@@ -397,7 +429,8 @@ async function inspectStartupSource(
   release: InstalledRelease | undefined,
   signal: AbortSignal,
   progress: (message: string) => void,
-  workspace: Promise<WorkspaceDetails | undefined>
+  workspace: Promise<WorkspaceDetails | undefined>,
+  online?: OnlinePlan
 ) {
   const { target, kind, operationId } = op
   const { first, upgrade, includePresets, catalogTarget } = startupReleasePlan(kind, target)
@@ -437,7 +470,10 @@ async function inspectStartupSource(
   if (op.previousParked) source.hostSite = parkedSite(config.appRoot, operationId)
   const metadata = await queryStartupRelease(source, op, signal, catalogTarget)
   // 取消修复会清理暂存 repo。重试时只读目标提交的宿主声明，确认前不重新暂存。
-  let host: Record<string, unknown> | undefined = preflight?.host
+  let host: Record<string, unknown> | undefined =
+    online && 'pyprojectToml' in online
+      ? { pyprojectToml: online.pyprojectToml, uvLock: online.uvLock }
+      : preflight?.host
   if (hot && !source.stagedSourceRoot) {
     const settings = readBackendDocument(config.dataRoot, 'setting.yaml', 'Config.json') as
       | { Update?: { Source?: string; ProxyAddress?: string } }
@@ -445,7 +481,7 @@ async function inspectStartupSource(
     try {
       const info = await readUpdateTargetDependencies(
         target.targetSourceCommit,
-        target.appVersion.slice(1).replace(/-beta\.(\d+)$/, 'b$1'),
+        sdkVersionFromTag(target.appVersion),
         settings?.Update ?? {},
         signal
       )
@@ -512,7 +548,8 @@ function parkedSite(appRoot: string, id: string) {
   )
 }
 
-export async function prepareStartupCandidate(
+/** 同一份求解、预览及候选核验。启动时直接执行，在线升级必须等安装包验证通过。 */
+export async function planCandidate(
   config: RuntimeLaunchConfig,
   client: RuntimeClient,
   op: StartupOperation,
@@ -520,11 +557,13 @@ export async function prepareStartupCandidate(
   saved: StartupConfig['initializedEnvironment'],
   signal: AbortSignal,
   progress: StartupProgress,
-  confirm: ConfirmPlan
+  confirm: ConfirmPlan,
+  online?: OnlinePlan
 ) {
   const { appRoot } = config
   const { target, kind, userDecisions, failureEvidence } = op
   let { operationId } = op
+  const batch = online && 'requestedInstalls' in online ? online : undefined
   // 摘要失败时中止并行的只读预检和撤包查询，等它们退出后再向上报告原始故障。
   const abortSource = new AbortController()
   const sourceSignal = AbortSignal.any([signal, abortSource.signal])
@@ -547,7 +586,7 @@ export async function prepareStartupCandidate(
     }
   }
   const [inspection, environment] = await Promise.allSettled([
-    inspectStartupSource(config, client, op, release, sourceSignal, progress, workspace),
+    inspectStartupSource(config, client, op, release, sourceSignal, progress, workspace, online),
     baselineCheck(),
   ])
   if (environment.status === 'rejected') throw environment.reason
@@ -567,6 +606,7 @@ export async function prepareStartupCandidate(
   op.catalogDigest = catalogDigest
   const matchesBaseline =
     !first &&
+    !batch &&
     !op.previousParked &&
     !upgrade &&
     !userDecisions.confirmedUninstalls.length &&
@@ -599,31 +639,38 @@ export async function prepareStartupCandidate(
     checkpoint(appRoot, op)
     operationId = op.operationId
   }
-  const preview = await readSolverInputPreview(
-    source,
-    {
-      operationId,
-      operationKind: kind,
-      includePresets,
-      ...inspection.value.host,
-      target: {
-        appVersion: target.appVersion,
-        originAppVersion: target.originAppVersion ?? target.lastSuccessfulAppVersion,
-        sdkVersion: target.sdkVersion || undefined,
-        platform: target.platform,
-        pythonVersion: target.pythonVersion || undefined,
-        targetSourceCommit: target.targetSourceCommit,
-        sourceChannel: target.sourceChannel,
-      },
-      catalog: metadata.catalog,
-      excludedVersions: metadata.excludedVersions,
-      confirmedUninstalls: userDecisions.confirmedUninstalls,
+  const inputSource = online ? { kind: 'online' as const, baseUrl: online.baseUrl } : source
+  const request = {
+    operationId,
+    operationKind: kind,
+    includePresets,
+    ...inspection.value.host,
+    target: {
+      appVersion: target.appVersion,
+      originAppVersion: target.originAppVersion ?? target.lastSuccessfulAppVersion,
+      sdkVersion: target.sdkVersion || undefined,
+      platform: target.platform,
+      pythonVersion: target.pythonVersion || undefined,
+      targetSourceCommit: target.targetSourceCommit,
+      sourceChannel: target.sourceChannel,
     },
-    signal
-  )
+    catalog: metadata.catalog,
+    excludedVersions: metadata.excludedVersions,
+    confirmedUninstalls: userDecisions.confirmedUninstalls,
+    ...(batch && {
+      requestedInstalls: batch.requestedInstalls.map(({ uid, ...item }) => ({
+        ...item,
+        catalogUid: uid,
+      })),
+      onlineBatchApply: true,
+    }),
+  }
+  const preview = await readSolverInputPreview(inputSource, request, signal)
   if (preview.status === 'error') {
     if (preview.queryIncomplete) failureEvidence.outcome = 'query_incomplete'
-    throw new OperationFailure(preview.code, 'candidate.input', true, preview.message)
+    // T06 发现热更目标的 SDK 与现役不同时，重试同一提交也不会改变结论。
+    const settled = hot && preview.code === 'SDK_VERSION_MISMATCH'
+    throw new OperationFailure(preview.code, 'candidate.input', !settled, preview.message)
   }
   const { solverInput, plugins } = preview
   failureEvidence.choices = plugins.filter(item => item.installedVersion != null)
@@ -636,22 +683,48 @@ export async function prepareStartupCandidate(
         metadata.excludedVersions[canonicalPackage(p.packageName)]?.includes(p.installedVersion)
     )
   if (
+    (online && !preview.baselineSdkVersion) ||
     solverInput.operationId !== operationId ||
     solverInput.target.appVersion !== target.appVersion ||
     solverInput.target.targetSourceCommit !== target.targetSourceCommit ||
-    solverInput.target.platform !== target.platform ||
-    (target.pythonVersion && solverInput.target.pythonVersion !== target.pythonVersion) ||
-    (target.sdkVersion && solverInput.target.sdkVersion !== target.sdkVersion) ||
-    (hot && solverInput.target.sdkVersion !== preview.baselineSdkVersion)
+    solverInput.target.platform !== target.platform
+  )
+    throw new Error('目标源码或 SDK 与交接不匹配，请使用完整安装包')
+  const sdkChanged =
+    (!!target.sdkVersion && solverInput.target.sdkVersion !== target.sdkVersion) ||
+    ((hot || batch) && solverInput.target.sdkVersion !== preview.baselineSdkVersion)
+  // 按版本规则，SDK 契约变更必然递增 SDK 版本（含 .devM 开发修订），热更只接受与现役完全相同的版本。
+  if (hot && sdkChanged)
+    throw new OperationFailure(
+      'SDK_VERSION_MISMATCH',
+      'candidate.input',
+      false,
+      '目标后端的插件 SDK 已变化，无法热更，请使用完整安装包升级'
+    )
+  if (
+    sdkChanged ||
+    (target.pythonVersion && solverInput.target.pythonVersion !== target.pythonVersion)
   )
     throw new Error('目标源码或 SDK 与交接不匹配，请使用完整安装包')
   Object.assign(target, solverInput.target)
-  if (!preview.readyToSolve || preview.uninstallConflicts.length) {
-    const report = uninstallConflictReport(operationId, preview.uninstallConflicts, plugins)
+  const rejectUninstalls = (
+    conflicts: typeof preview.uninstallConflicts,
+    stage: 'candidate.input' | 'candidate.solve'
+  ) => {
+    const report = uninstallConflictReport(operationId, conflicts, plugins)
     failureEvidence.outcome = 'unsolvable'
     failureEvidence.conflicts = report.conflicts
-    throw new OperationFailure('UNINSTALL_BLOCKED', report.stage, false, report.message)
+    throw new OperationFailure(
+      'UNINSTALL_BLOCKED',
+      stage,
+      false,
+      stage === 'candidate.solve'
+        ? '联合求解的锁仍包含选中的卸载项，请调整后重新预览'
+        : report.message
+    )
   }
+  if (!preview.readyToSolve || preview.uninstallConflicts.length)
+    rejectUninstalls(preview.uninstallConflicts, 'candidate.input')
   if (
     userDecisions.confirmedUninstalls.some(
       name => !plugins.some(p => p.pluginName === name && p.action === 'uninstall')
@@ -723,6 +796,7 @@ export async function prepareStartupCandidate(
       typeof solved.lockSha256 !== 'string' ||
       solved.lockSha256 !== (await sha256(join(appRoot, path))) ||
       typeof solved.lockSizeBytes !== 'number' ||
+      solved.lockSizeBytes !== statSync(join(appRoot, path)).size ||
       typeof solved.uvVersion !== 'string'
     )
       throw new Error('联合求解未返回有效的原生锁')
@@ -734,25 +808,76 @@ export async function prepareStartupCandidate(
       preservedVerbatim: true as const,
       generatedAt: new Date().toISOString(),
     }
-    pins = pluginPins(solved.wheels, plugins)
+    const versions = wheelVersions(solved.wheels)
+    // 移除根要求不保证包消失：目标宿主或新版本插件仍可能把它拉回原生锁。
+    const stillRequired = plugins
+      .filter(p => p.action === 'uninstall' && versions.has(canonicalPackage(p.packageName)))
+      .map(p => ({ pluginName: p.pluginName, packageName: p.packageName, dependents: [] }))
+    if (stillRequired.length) rejectUninstalls(stillRequired, 'candidate.solve')
+    pins = pluginPins(versions, plugins)
     const checkedPins = pins.length
       ? await queryStartupRelease(source, op, signal, undefined, pins)
       : metadata
     if (!pins.some(p => checkedPins.excludedVersions[p.packageName]?.includes(p.version))) {
       op.lock = lock
-      resolved = (solved.wheels as { package: string; version: string }[]).map(w => ({
-        packageName: canonicalPackage(w.package),
-        version: w.version,
-      }))
+      resolved = Array.from(versions, ([packageName, version]) => ({ packageName, version }))
       break
     }
     input.excludedVersions = checkedPins.excludedVersions
     op.baseline.revocationSnapshotDigest = baseline.revocationSnapshotDigest = digest(
       input.excludedVersions
     )
-    checkpoint(appRoot, op)
+    if (!online) checkpoint(appRoot, op)
     if (previousExclusions === baseline.revocationSnapshotDigest)
       throw new OperationFailure('VERSION_REVOKED', 'yanks', true, '求解仍选中了已撤回版本')
+  }
+  if (batch) {
+    // 本轮输入和实际锁一起签在确认上。重复读取不改环境，也不创建第二份锁。
+    const fingerprint = (value: typeof preview) => {
+      const { excludedVersions: _excluded, ...input } = value.solverInput
+      const plugins = value.plugins.map(
+        ({
+          displayName: _name,
+          displayNameI18n: _names,
+          descriptionI18n: _desc,
+          tagsI18n: _tags,
+          ...facts
+        }) => facts
+      )
+      return semanticDigest([
+        input,
+        plugins,
+        value.uninstallConflicts,
+        value.baselineSdkVersion,
+        value.installedPackages,
+      ])
+    }
+    const snapshot = fingerprint(preview)
+    const wrongBaseline = () =>
+      new OperationFailure(
+        'BASELINE_CHANGED',
+        'candidate.confirm',
+        true,
+        '插件或配置已变化，请重新预览'
+      )
+    batch.revalidate(async () => {
+      signal.throwIfAborted()
+      const latest = await readSolverInputPreview(inputSource, request, signal)
+      if (latest.status === 'error') {
+        if (latest.queryIncomplete) failureEvidence.outcome = 'query_incomplete'
+        throw new OperationFailure(latest.code, 'candidate.input', true, latest.message)
+      }
+      if (
+        !latest.readyToSolve ||
+        fingerprint(latest) !== snapshot ||
+        (await environmentDigest(client)) !== currentDigest ||
+        (await sha256(join(appRoot, op.lock!.path))) !== op.lock!.sha256
+      )
+        throw wrongBaseline()
+      await queryOnlineBatchYanks(source, op, signal, pins)
+      if (digest(op.failureEvidence.excludedVersions) !== baseline.revocationSnapshotDigest)
+        throw wrongBaseline()
+    })
   }
   delete userDecisions.confirmedPlan
   userDecisions.confirmedAt = null
@@ -768,50 +893,55 @@ export async function prepareStartupCandidate(
   )
   signal.throwIfAborted()
   userDecisions.confirmedAt = new Date().toISOString()
-  checkpoint(appRoot, op)
-  const staging = join(appRoot, 'runtime/candidates', operationId)
-  if (staged && !existsSync(join(staging, 'repo'))) {
+  if (!online) checkpoint(appRoot, op)
+  return async () => {
     signal.throwIfAborted()
-    if (!target.targetSourceCommit) throw new Error('目标源码提交缺失')
-    progress('正在准备目标版本源码')
-    const actual = checked(
-      await runSourceCommand(
-        client,
-        [
-          'workspace',
-          'stage',
-          '--operation-id',
-          operationId,
-          '--version',
-          target.appVersion,
-          '--release-commit',
-          target.targetSourceCommit,
-        ],
-        signal
-      ),
-      'workspace.stage'
-    )
-    if (actual.commit !== target.targetSourceCommit || actual.staged !== true)
-      throw new Error('下载的源码提交与发行清单不一致')
-  }
-  if (staged) verifySourceCapabilities(startupSource(config, operationId))
-  if (reusable && reusable.sha === op.lock.sha256) {
-    op.candidate = { ...reusable.candidate, stagedSourceDir: staged ?? null }
-    progress('正在复核本轮同锁的交接候选')
-    const actual = pluginPins(await verify(client, op, staged), plugins)
-    if (pluginsDigest(actual) !== pluginsDigest(pins))
-      throw new OperationFailure(
-        'CANDIDATE_INVALID',
-        'candidate.verify',
-        true,
-        '交接候选与本轮锁定插件不一致'
+    const staging = join(appRoot, 'runtime/candidates', operationId)
+    if (staged && !existsSync(join(staging, 'repo'))) {
+      signal.throwIfAborted()
+      if (!target.targetSourceCommit) throw new Error('目标源码提交缺失')
+      progress('正在准备目标版本源码')
+      const actual = checked(
+        await runSourceCommand(
+          client,
+          [
+            'workspace',
+            'stage',
+            '--operation-id',
+            operationId,
+            '--version',
+            target.appVersion,
+            '--release-commit',
+            target.targetSourceCommit,
+          ],
+          signal
+        ),
+        'workspace.stage'
       )
-    op.candidate.pluginPins = pins
+      if (actual.commit !== target.targetSourceCommit || actual.staged !== true)
+        throw new Error('下载的源码提交与发行清单不一致')
+    }
+    if (staged) verifySourceCapabilities(startupSource(config, operationId))
+    if (reusable && reusable.sha === op.lock?.sha256) {
+      op.candidate = { ...reusable.candidate, stagedSourceDir: staged ?? null }
+      progress('正在复核本轮同锁的交接候选')
+      const actual = pluginPins(wheelVersions(await verify(client, op, staged)), plugins)
+      if (pluginsDigest(actual) !== pluginsDigest(pins))
+        throw new OperationFailure(
+          'CANDIDATE_INVALID',
+          'candidate.verify',
+          true,
+          '交接候选与本轮锁定插件不一致'
+        )
+      op.candidate.pluginPins = pins
+      return true
+    }
+    progress('正在准备并核验候选环境')
+    const wheels = await prepareConfirmed(client, op, progress, staged, pins)
+    if (online && pluginsDigest(pluginPins(wheelVersions(wheels), plugins)) !== pluginsDigest(pins))
+      throw new Error('准备的候选与已确认的插件版本不一致')
     return true
   }
-  progress('正在准备并核验候选环境')
-  await prepareConfirmed(client, op, progress, staged, pins)
-  return true
 }
 
 async function prepareConfirmed(

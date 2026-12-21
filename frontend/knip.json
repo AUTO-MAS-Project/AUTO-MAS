@@ -4,24 +4,22 @@
     "src/main.ts",
     "src/desktopMascot.ts",
     "src/desktopMascotMenu.ts",
-    "src/remoteEntry.ts",
     "electron/main.ts",
     "electron/*Preload.ts",
     "electron/preload.ts",
-    "electron/services/assetPackageWorker.ts",
     "scripts/*.mjs",
     "e2e/run.mjs",
     "e2e/real-batch.mjs",
     "e2e/*.pw.ts",
     "e2e/*.check.mjs",
     "src/**/*.test.ts",
-    "electron/**/*.test.ts"
+    "electron/**/*.test.ts",
+    "src/**/*.typecheck.ts"
   ],
   "project": ["src/**/*.{ts,vue}", "electron/**/*.ts", "scripts/**/*.mjs", "e2e/**/*.{ts,mjs}"],
   "ignore": ["src/api/**", "src/auto-imports.d.ts", "src/components.d.ts", "src/vite-env.d.ts"],
   "paths": { "@/*": ["src/*"] },
   "ignoreExportsUsedInFile": true,
-  "ignoreDependencies": ["vue-client", "@vue/server-renderer", "vitest"],
-  "ignoreBinaries": ["pwsh", "uv"],
+  "ignoreBinaries": ["pwsh", "tasklist"],
   "playwright": false
 }

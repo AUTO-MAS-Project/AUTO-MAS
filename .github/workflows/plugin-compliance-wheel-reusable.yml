@@ -10,6 +10,7 @@ on:
       wheel_artifact_pattern: {description: "多包矩阵的 artifact 匹配规则（兼容保留，已忽略）", default: "", type: string}
       expected_wheels: {description: "大于 0 时校验下载后的 wheel 文件总数（兼容保留，已忽略）", default: 0, type: number}
       host_sha: {description: "已核验的宿主 40 位提交 SHA（兼容保留，已忽略）", required: true, type: string}
+      report_per_host: {description: "按宿主提交区分报告（兼容保留，已忽略）", default: false, type: boolean}
       single_windows: {description: "PR 只显示一条 Windows 合规作业（兼容保留，已忽略）", default: false, type: boolean}
       enforcement: {description: "shadow | enforce-new | enforce-strict（兼容保留，已忽略）", default: shadow, type: string}
       release_mode: {description: "使用实际宿主版本而非开发版本（兼容保留，已忽略）", default: true, type: boolean}

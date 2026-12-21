@@ -83,20 +83,26 @@ export async function isOperationOwnerAlive(owner: { pid: number; startedAt: str
     if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error
   }
   // 仅在旧 PID 仍存在时核对创建时间，排除 PID 复用。
-  return new Promise<boolean>(resolve =>
+  const started = await processStart(owner.pid)
+  return started === undefined || Date.parse(started) <= Date.parse(owner.startedAt)
+}
+
+/** 与 Runtime 的 PID 复用检查使用同一精度的系统创建时间，不拿进程就绪时间代替。 */
+export async function processStart(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return
+  return new Promise<string | undefined>(resolve =>
     execFile(
       'powershell.exe',
       [
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        `(Get-Process -Id ${owner.pid} -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().ToString('o')`,
+        `(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().ToString('o')`,
       ],
       { windowsHide: true, timeout: 5000, encoding: 'utf8' },
       (err, data) => {
-        if (err) return resolve(true)
-        const time = Date.parse(data.trim())
-        resolve(!Number.isFinite(time) || time <= Date.parse(owner.startedAt))
+        const time = err ? NaN : Date.parse(data.trim())
+        resolve(Number.isFinite(time) ? new Date(time).toISOString() : undefined)
       }
     )
   )

@@ -12,6 +12,7 @@ PLUGIN_BASES = {
     "ExtensionPlugin",
     "GameAdapterPlugin",
     "ScriptAdapterPlugin",
+    "ToolPlugin",
 }
 
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)

@@ -285,7 +285,7 @@ class _MainTimer:
         return task is not None and not task.done()
 
     def _dispatch_pending_startup_sign(self) -> None:
-        if not self._startup_sign_pending or ChangeGate.active is not None:
+        if not self._startup_sign_pending or not ChangeGate.accepting:
             return
         self._startup_sign_pending = False
         self.schedule_community_for_startup()
@@ -419,7 +419,7 @@ class _MainTimer:
     async def schedule_calendar_notifications(self) -> None:
         """按已登记日程到点派发推送，不阻塞队列的定时启动。"""
 
-        if ChangeGate.active is not None:
+        if not ChangeGate.accepting:
             return
         if self.calendar_send_task is not None and not self.calendar_send_task.done():
             return
@@ -492,7 +492,7 @@ class _MainTimer:
         self._startup_scan_pending |= (
             startup and Startup.start_reason != "update_restart"
         )
-        if ChangeGate.active or TaskManager.stopping_all:
+        if not ChangeGate.accepting or TaskManager.stopping_all:
             return
 
         # 已触发记录只需覆盖秋季回拨的重复钟点，保留前一天即可
@@ -503,7 +503,7 @@ class _MainTimer:
         }
 
         for uid, queue in list(Config.QueueConfig.items()):
-            if ChangeGate.active or TaskManager.stopping_all:
+            if not ChangeGate.accepting or TaskManager.stopping_all:
                 return
             try:
                 due = self._due_timed_slots(
@@ -534,7 +534,7 @@ class _MainTimer:
                 ):
                     if not matched:
                         continue
-                    if ChangeGate.active or TaskManager.stopping_all:
+                    if not ChangeGate.accepting or TaskManager.stopping_all:
                         return
                     try:
                         await TaskManager.start(
@@ -564,7 +564,7 @@ class _MainTimer:
             except Exception as error:
                 logger.opt(exception=error).error(f"队列触发失败：{uid}")
 
-        if ChangeGate.active or TaskManager.stopping_all:
+        if not ChangeGate.accepting or TaskManager.stopping_all:
             return
         self._timed_cursor = now
         self._startup_scan_pending = False
@@ -618,7 +618,7 @@ class _MainTimer:
     def schedule_community_for_startup(self) -> None:
         """Schedule one background community sign-in after application startup."""
 
-        if ChangeGate.active is not None:
+        if not ChangeGate.accepting:
             logger.info("环境变更准备中，跳过启动游戏社区签到")
             return
 
@@ -660,7 +660,7 @@ class _MainTimer:
     ) -> None:
         """与脚本并行签到，通过完成回调交付结果，复用现有后台任务所有权。"""
 
-        if ChangeGate.active is not None:
+        if not ChangeGate.accepting:
             logger.info("环境变更准备中，跳过本次游戏社区签到触发")
             on_completed([])
             return

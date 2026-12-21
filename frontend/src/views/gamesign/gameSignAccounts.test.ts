@@ -31,6 +31,7 @@ describe('toAccountForm', () => {
     expect(Object.keys(form)).not.toContain('MiyousheDeviceId')
     expect(Object.keys(form)).not.toContain('MiyousheDeviceFp')
   })
+
 })
 
 describe('diffAccountForm', () => {
@@ -45,4 +46,5 @@ describe('diffAccountForm', () => {
 
     expect(diffAccountForm(baseForm, next)).toEqual({ TaygedoToken: '' })
   })
+
 })

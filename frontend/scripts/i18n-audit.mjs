@@ -113,7 +113,7 @@ const TEXT_ATTRIBUTES = new Set([
 ])
 
 // 只在开发环境暴露的页面，里面的中文不进用户可见口径
-const DEV_ONLY = /(^|\/)devtools(\/|\.|$)/i
+const DEV_ONLY = /(^|\/)(devtools|OCRdev|TestRouter|UpdateDownloadDev|OverlayMaskDev)(\/|\.|$)/i
 
 // 按规则豁免的硬编码中文：游戏内容名称没有官方外文译名，翻错比不翻更糟
 const HARDCODED_ALLOWLIST = []

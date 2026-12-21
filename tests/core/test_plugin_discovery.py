@@ -1,4 +1,4 @@
-"""发现冲突只隔离受影响插件，保留旧注册记录、运行实例和来源优先级。"""
+"""发现冲突在修改注册表和运行实现之前拒绝，源码覆盖遵守唯一来源规则。"""
 
 import asyncio
 import importlib.metadata
@@ -164,10 +164,10 @@ async def test_user_plugin_survives_source_tree_replacement(discovery):
 @pytest.mark.parametrize(
     "collision", ["local", "identity", "import", "installed", "package"]
 )
-async def test_conflict_isolated_and_preserves_registry_and_loaded_implementation(
+async def test_conflict_preserves_registry_config_and_loaded_implementation(
     discovery, collision
 ):
-    """冲突候选只影响自身：已生效项不动，同次发现的其他有效插件照常登记。"""
+    """重复候选不能覆盖已生效项，也不能提前写入同次扫描中的其他有效插件。"""
     state = discovery
     local = state.source / "original"
     if collision in ("identity", "installed", "package"):
@@ -185,6 +185,8 @@ async def test_conflict_isolated_and_preserves_registry_and_loaded_implementatio
     before = record.info.model_dump()
     before_path = record._project_dir
     await config_manager.flush()
+    registry_file = state.config.config_path / "discovery-registry.yaml"
+    original_registry = registry_file.read_bytes()
     saved = state.config.config_path / "discovery-owned.yaml"
     saved.write_bytes(b"value: preserved\n")
     write_plugin(
@@ -207,88 +209,33 @@ async def test_conflict_isolated_and_preserves_registry_and_loaded_implementatio
         write_plugin(state.site, version="2.0", installed=True)
     else:
         write_plugin(local, identity="different_identity", module="different_module")
-    await discover.refresh()
+    with pytest.raises(PluginPrecheckError):
+        await discover.refresh()
     await config_manager.flush()
+    assert list(state.registry.values()) == [record]
     assert record.info.model_dump() == before
     assert record._project_dir == before_path
     assert record._plugin_cls is BasePlugin and record._plugin is implementation
-    assert state.registry.by_name("unrelated_probe") is not None
-    assert state.registry.by_name("different_identity") is None
+    assert registry_file.read_bytes() == original_registry
     assert saved.read_bytes() == b"value: preserved\n"
     assert "discovery_probe" not in sys.modules
 
 
 @pytest.mark.asyncio
-async def test_incremental_refresh_isolates_conflict_with_unchanged_plugin(discovery):
-    """监视刷新遇到冲突也只隔离冲突候选，不改变未变更插件，也不影响其他插件。"""
+async def test_incremental_refresh_rejects_conflict_with_unchanged_plugin(discovery):
+    """监视刷新同样检查未变更的插件，不能只在变化目录内确认导入名唯一。"""
     state = discovery
     write_plugin(state.source / "original")
     await discover.refresh()
     before = await state.registry.to_dict()
-    write_plugin(
+    changed = write_plugin(
         state.config.plugins_path / "new", package="new-probe", identity="new_probe"
     )
-    await discover.refresh(
-        scope=discover.RefreshScope(
-            changes=(SourceChange(str(state.config.plugins_path / "new")),)
+    with pytest.raises(PluginPrecheckError):
+        await discover.refresh(
+            scope=discover.RefreshScope(changes=(SourceChange(str(changed)),))
         )
-    )
     assert await state.registry.to_dict() == before
-
-
-@pytest.mark.asyncio
-async def test_unreadable_local_project_is_isolated(discovery, monkeypatch):
-    """单个本地工程读取失败只跳过它，其他插件照常发现。"""
-    write_plugin(
-        discovery.source / "healthy",
-        package="healthy-probe",
-        identity="healthy_probe",
-        module="healthy_probe",
-    )
-    bad = write_plugin(
-        discovery.source / "bad",
-        package="bad-probe",
-        identity="bad_probe",
-        module="bad_probe",
-    )
-    original = discover.read_file
-
-    def fail_bad(path):
-        if Path(path) == bad / "pyproject.toml":
-            raise PermissionError("locked")
-        return original(path)
-
-    monkeypatch.setattr(discover, "read_file", fail_bad)
-    await discover.refresh()
-    assert discovery.registry.by_name("healthy_probe") is not None
-    assert discovery.registry.by_name("bad_probe") is None
-
-
-@pytest.mark.asyncio
-async def test_new_conflicting_plugins_keep_first_and_discover_others(discovery):
-    """两个新候选抢占同一导入名时保留先发现者，其他插件照常登记。"""
-    write_plugin(
-        discovery.source / "a",
-        package="a-probe",
-        identity="a_probe",
-        module="shared_module",
-    )
-    write_plugin(
-        discovery.source / "b",
-        package="b-probe",
-        identity="b_probe",
-        module="shared_module",
-    )
-    write_plugin(
-        discovery.source / "c",
-        package="c-probe",
-        identity="c_probe",
-        module="c_probe",
-    )
-    await discover.refresh()
-    assert discovery.registry.by_name("a_probe") is not None
-    assert discovery.registry.by_name("b_probe") is None
-    assert discovery.registry.by_name("c_probe") is not None
 
 
 @pytest.mark.asyncio
@@ -381,7 +328,8 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
         package="new-package",
         identity="new_identity",
     )
-    await discover.refresh()
+    with pytest.raises(PluginPrecheckError):
+        await discover.refresh()
     assert await state.registry.to_dict() == before
     loader.clear(record)
     assert "discovery_probe" not in sys.modules

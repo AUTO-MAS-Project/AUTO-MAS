@@ -36,19 +36,19 @@ const devRoutes =
         {
           path: '/TestRouter',
           name: 'TestRouter',
-          component: () => import('../views/devtools/TestRouter.vue'),
+          component: () => import('../views/TestRouter.vue'),
           meta: { title: '测试路由' },
         },
         {
           path: '/OCRdev',
           name: 'OCRdev',
-          component: () => import('../views/devtools/OCRdev.vue'),
+          component: () => import('../views/OCRdev.vue'),
           meta: { title: 'OCR测试' },
         },
         {
           path: '/OverlayMaskDev',
           name: 'OverlayMaskDev',
-          component: () => import('../views/devtools/OverlayMaskDev.vue'),
+          component: () => import('../views/OverlayMaskDev.vue'),
           meta: { title: '遮罩彩蛋测试' },
         },
       ]
@@ -104,19 +104,19 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/initialization',
     name: 'Initialization',
-    component: () => import('../views/initialization/index.vue'),
+    component: () => import('../views/Initialization/index.vue'),
     meta: { title: 'AUTO-MAS 初始化' },
   },
   {
     path: '/home',
     name: 'Home',
-    component: () => measureStartup('首页模块加载', () => import('../views/home/index.vue')),
+    component: () => measureStartup('首页模块加载', () => import('../views/Home.vue')),
     meta: { title: '主页' },
   },
   {
     path: '/scripts',
     name: 'Scripts',
-    component: () => import('../views/scripts/index.vue'),
+    component: () => import('../views/Scripts.vue'),
     meta: { title: '脚本管理' },
   },
   ...buildScriptEditorRoutes(),
@@ -234,13 +234,6 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '日志查看', skipGuard: true },
   },
   {
-    // 主进程另开的小窗口：真实显示器回来了但有任务在跑，问用户要不要拆虚拟屏
-    path: '/vdd-prompt',
-    name: 'VirtualDisplayPrompt',
-    component: () => import('../views/VirtualDisplayPrompt.vue'),
-    meta: { title: '虚拟显示器', skipGuard: true },
-  },
-  {
     path: '/desktop-session',
     name: 'DesktopSession',
     component: () => import('../views/desktopSession/DesktopSessionWindow.vue'),
@@ -271,7 +264,7 @@ router.beforeEach(async (to, from, next) => {
   }
 
   if (to.path === '/initialization') {
-    if (!isInitialized.value && !isBootstrapping.value) {
+    if (!to.query.pluginBatchRepair && !isInitialized.value && !isBootstrapping.value) {
       const decision = await measureStartup('初始化决策', getInitializationDecision)
       if (decision.mode === 'skip-home') {
         needInitLanding = false
