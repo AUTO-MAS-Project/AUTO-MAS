@@ -239,6 +239,54 @@ async def test_incremental_refresh_rejects_conflict_with_unchanged_plugin(discov
 
 
 @pytest.mark.asyncio
+async def test_unreadable_local_project_aborts_refresh(discovery, monkeypatch):
+    """读不到工程标记时不能用不完整的候选更新注册表。"""
+    write_plugin(
+        discovery.source / "healthy",
+        package="healthy-probe",
+        identity="healthy_probe",
+        module="healthy_probe",
+    )
+    bad = write_plugin(
+        discovery.source / "bad",
+        package="bad-probe",
+        identity="bad_probe",
+        module="bad_probe",
+    )
+    original = Path.read_text
+
+    def fail_bad(path, *args, **kwargs):
+        if path == bad / "pyproject.toml":
+            raise PermissionError("locked")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_bad)
+    with pytest.raises(PluginPrecheckError, match="无法读取本地插件工程.*locked"):
+        await discover.refresh()
+    assert not list(discovery.registry.values())
+
+
+@pytest.mark.asyncio
+async def test_new_conflicting_plugins_abort_refresh(discovery):
+    """新候选使用相同导入名时整批拒绝，不按扫描顺序选取。"""
+    write_plugin(
+        discovery.source / "a",
+        package="a-probe",
+        identity="a_probe",
+        module="shared_module",
+    )
+    write_plugin(
+        discovery.source / "b",
+        package="b-probe",
+        identity="b_probe",
+        module="shared_module",
+    )
+    with pytest.raises(PluginPrecheckError, match="相同的导入名 `shared_module`"):
+        await discover.refresh()
+    assert not list(discovery.registry.values())
+
+
+@pytest.mark.asyncio
 async def test_unique_local_override_and_removal_preserve_identity_and_intent(
     discovery,
 ):
@@ -441,3 +489,19 @@ async def test_watcher_maps_monorepo_member_under_plugins(tmp_path, monkeypatch)
     finally:
         watch.sources_changed.disconnect(collect, sender=watcher)
         await watcher.stop()
+
+
+def test_local_libraries_skips_ignored_dirs(discovery):
+    plugins = discovery.config.plugins_path
+    good = plugins / "good_lib"
+    for project in (good, plugins / "node_modules" / "fake_lib"):
+        package = project / "src" / project.name
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        (project / "pyproject.toml").write_text(
+            tomli_w.dumps(
+                {"project": {"name": project.name, "keywords": ["auto-mas-library"]}}
+            ),
+            encoding="utf-8",
+        )
+    assert discover.local_libraries() == [good.resolve()]

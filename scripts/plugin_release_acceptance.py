@@ -66,7 +66,21 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_utf8_stdio() -> None:
+    """非交互输出统一用 UTF-8，避免英文 Windows runner 的 cp1252 管道编码中文时报错。"""
+    for stream in (sys.stdout, sys.stderr):
+        if stream.isatty():
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="backslashreplace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     args = _parser().parse_args(argv)
     try:
         ctx = load_context(args)

@@ -2,7 +2,7 @@
 """AUTO-MAS 插件强制合规检查统一入口（PR CI 与开发端运行前环境校验共用）。
 
 用法示例：
-  开发端预检（零执行静态检查，与宿主共用 AUTO_MAS_DEV_PLUGINS 白名单）：
+  开发端预检（零执行静态检查，扫描 plugins 下全部本地插件）：
     python scripts/plugin_compliance_check.py --dev --mode dev-preflight
   PR CI 检查（静态零执行 → 构建实际 wheel → 完整依赖 → 子进程隔离动态契约）：
     python scripts/plugin_compliance_check.py path/to/plugin --mode pr-ci --build-wheels --candidate-origin official --runtime --require-non-empty
@@ -42,29 +42,19 @@ from app.plugin.compliance.static_packaging import (  # noqa: E402
     TARGET_PLATFORM_SPECS,
     current_runner_platform,
 )
-from app.plugin.runtime.dev_selection import (  # noqa: E402
-    is_local_source_selected,
-    iter_local_project_dirs,
-    selected_dev_plugins,
-)
+from app.plugin.runtime.dev_selection import iter_local_project_dirs  # noqa: E402
 from app.plugin.types import CORE_PLUGIN_NAME  # noqa: E402
 
 DEFAULT_EXCEPTIONS = ROOT / "app" / "plugin" / "compliance" / "legacy_exceptions.toml"
 ENFORCEMENT_MODES = ("shadow", "enforce-new", "enforce-strict")
 
 
-def _discover_dev_projects(repo_root: Path) -> tuple[list[Path], list[str]]:
-    selected = selected_dev_plugins(repo_root)
-    included: list[Path] = []
-    excluded: list[str] = []
-    for folder in sorted(iter_local_project_dirs([repo_root / "plugins"])):
-        if folder.name == CORE_PLUGIN_NAME:
-            continue
-        if not is_local_source_selected(folder, selected):
-            excluded.append(folder.name)
-            continue
-        included.append(folder)
-    return included, excluded
+def _discover_dev_projects(repo_root: Path) -> list[Path]:
+    return [
+        folder
+        for folder in sorted(iter_local_project_dirs([repo_root / "plugins"]))
+        if folder.name != CORE_PLUGIN_NAME
+    ]
 
 
 def _wheel_sha256(path: Path) -> str:
@@ -78,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         "artifacts", nargs="*", type=Path, help="候选插件源码目录或 .whl 文件"
     )
     parser.add_argument(
-        "--dev", action="store_true", help="扫描当前工作树 plugins/ 下选中的本地插件"
+        "--dev", action="store_true", help="扫描当前工作树 plugins/ 下的本地插件"
     )
     parser.add_argument(
         "--mode",
@@ -221,12 +211,10 @@ def main(argv: list[str] | None = None) -> int:
     enforcement = cast(EnforcementMode, mode)
 
     projects = list(args.artifacts)
-    excluded: list[str] = []
     input_errors: list[str] = list(args.input_error)
     try:
         if args.dev:
-            dev_projects, excluded = _discover_dev_projects(ROOT)
-            projects.extend(dev_projects)
+            projects.extend(_discover_dev_projects(ROOT))
         resolved: set[Path] = set()
         for path in projects:
             key = path.resolve()
@@ -327,7 +315,6 @@ def main(argv: list[str] | None = None) -> int:
                 find_links=args.find_links or None,
                 no_index=args.no_index,
                 exceptions_file=args.exceptions,
-                excluded_local_sources=excluded,
                 repo_root=ROOT,
                 target_core_site=args.target_core_site,
                 allowed_artifacts=allowed_artifacts,
@@ -365,7 +352,6 @@ def main(argv: list[str] | None = None) -> int:
             candidate_origin=origin,
             enforcement_mode=enforcement,
             host_commit=detect_host_commit(ROOT),
-            excluded_local_sources=excluded,
         )
 
     if args.install_deps:
@@ -452,10 +438,6 @@ def main(argv: list[str] | None = None) -> int:
     else:
         for finding in report.findings:
             print(finding)
-        if report.excluded_local_sources:
-            print(
-                f"开发隔离：已排除未选中的本地源码 {', '.join(report.excluded_local_sources)}"
-            )
         for item in skipped:
             print(f"平台筛选：{item['path']}：{item['reason']}")
         if report.runtime_note:
