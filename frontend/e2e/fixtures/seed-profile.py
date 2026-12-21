@@ -32,9 +32,6 @@ BROWSER_ADAPTERS = (
     "bettergi_adapter",
     "whimbox_adapter",
     "okww_adapter",
-    "hsr_adapter",
-    "hsr_m7a",
-    "hsr_sra",
 )
 GAME_ADAPTERS = (
     "mumu_adapter",
