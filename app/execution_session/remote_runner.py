@@ -91,33 +91,81 @@ def sanitize_global_setting(setting: "GlobalConfig") -> Frame:
     return payload
 
 
-def collect_worker_local_plugins(plugin_names: Iterable[str]) -> list[Frame]:
+def collect_worker_game_modules(
+    entry: "ScriptEntry",
+    script: "TaskScriptItem",
+    reserved_game: Frame | None = None,
+) -> set[str]:
+    """收集本次任务（托管及本次账号）实际绑定的客户端游戏适配器顶层模块名。"""
+    from app.config import UiVisibility
+    from app.core import Config
+
+    modules: set[str] = set()
+    if reserved_game is not None:
+        for key in ("config", "control"):
+            pair = reserved_game.get(key)
+            if isinstance(pair, (list, tuple)) and pair and pair[0]:
+                modules.add(str(pair[0]).split(".", 1)[0])
+
+    # 独立账号可能在运行期通过 acquire_user_game 绑定不同的客户端游戏适配器。
+    game_config = getattr(Config, "GameConfig", None)
+    if game_config is None:
+        return modules
+    for user in script.users.values():
+        owner = entry.users.get(user.info.user_id)
+        if (
+            owner is None
+            or owner._ui_visibility("game", "game_id") == UiVisibility.HIDE
+        ):
+            continue
+        binding = getattr(owner, "game", None)
+        if binding is None or binding.game_id in ("-", "@parent"):
+            continue
+        game = game_config.get(binding.game_id)
+        if game is None or game.info.type != "client":
+            continue
+        modules.add(type(game).__module__.split(".", 1)[0])
+        control = getattr(game, "_control", None)
+        if control is not None:
+            modules.add(type(control).__module__.split(".", 1)[0])
+    return modules
+
+
+def collect_worker_local_plugins(
+    plugin_names: Iterable[str],
+    import_names: Iterable[str] = (),
+) -> list[Frame]:
     """核对并收集本次子执行器实际用到的本地源码插件入口。
 
-    仅检查本次任务依赖的插件；若其中有本地插件源码已修改但尚未重载，
-    先阻止启动分身并提示重载，避免宿主与分身运行不同版本的代码。
+    仅检查本次任务依赖的插件（专项、依赖服务及实际绑定的游戏适配器）；
+    先检查待重载状态再判断来源，避免移走本地覆盖或修改源码后，
+    宿主与分身运行不同版本的插件。
     """
     from app.core import Plugin
     from app.plugin.types import PluginCodeDrift, PluginState
 
-    wanted = {name for name in plugin_names if name}
-    if not wanted:
+    wanted_names = {name for name in plugin_names if name}
+    wanted_imports = {name for name in import_names if name}
+    if not wanted_names and not wanted_imports:
         return []
     entries: list[Frame] = []
     seen: set[tuple[str, str]] = set()
     for record in Plugin.list_plugins():
-        if (
-            record.info.state != PluginState.ENABLED
-            or record.info.is_core
-            or record.info.source != "local"
-            or record.info.plugin_name not in wanted
+        if record.info.state != PluginState.ENABLED or record.info.is_core:
+            continue
+        import_name = str(record.info.import_name or "").strip()
+        if record.info.plugin_name not in wanted_names and (
+            not import_name or import_name not in wanted_imports
         ):
             continue
+        # 必须在过滤 source == "local" 之前检查：移走本地覆盖目录后，
+        # 发现流程会把来源切回安装包并标为 NEEDS_RELOAD，此时宿主仍跑旧代码。
         if record.info.code_drift == PluginCodeDrift.NEEDS_RELOAD:
             raise SessionUnavailable(
-                f"本地插件 `{record.info.plugin_name}` 源码已修改但尚未重载，请先重载插件后再使用桌面分身"
+                f"插件 `{record.info.plugin_name}` 已变动但尚未重载，请先重载插件后再使用桌面分身"
             )
-        import_name = str(record.info.import_name or "").strip()
+        if record.info.source != "local":
+            continue
         if not import_name or record._project_dir is None:
             continue
         project_dir = record._project_dir.resolve()
@@ -800,7 +848,8 @@ class RemoteL3Runner:
             for name in (plugin_name, *(item["name"] for item in service_plugins))
             if name
         ]
-        local_plugins = collect_worker_local_plugins(used_plugins)
+        game_modules = collect_worker_game_modules(self.entry, self.script, game)
+        local_plugins = collect_worker_local_plugins(used_plugins, game_modules)
         setting_snapshot = (
             sanitize_global_setting(Config.setting)
             if hasattr(Config, "setting")

@@ -2152,6 +2152,83 @@ def test_collect_worker_local_plugins_scopes_to_used_plugins_and_blocks_needs_re
     with pytest.raises(SessionUnavailable, match="svc-plugin.*重载"):
         collect_worker_local_plugins(["script-plugin", "svc-plugin"])
 
+    # 移走本地覆盖目录后，发现阶段会把 source 切回安装包并标为 NEEDS_RELOAD；
+    # 分身必须先检查待重载状态，不能抢先切回安装版。
+    records[1].info.code_drift = PluginCodeDrift.NORMAL
+    records[4].info.code_drift = PluginCodeDrift.NEEDS_RELOAD
+    with pytest.raises(SessionUnavailable, match="wheel-plugin.*重载"):
+        collect_worker_local_plugins(["script-plugin", "wheel-plugin"])
+    # 无关的已安装待重载插件仍不拦截。
+    assert collect_worker_local_plugins(["script-plugin"]) == [
+        {"name": "script_pkg", "import_root": str(script_src.resolve())}
+    ]
+
+
+def test_collect_worker_game_modules_includes_script_and_account_bindings(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.config import UiVisibility
+    from app.core import Config, Plugin
+    from app.execution_session.remote_runner import (
+        collect_worker_game_modules,
+        collect_worker_local_plugins,
+    )
+    from app.plugin.types import PluginCodeDrift, PluginState
+
+    game_src = tmp_path / "game_adapter" / "src"
+    game_src.mkdir(parents=True)
+    user_id = uuid4()
+    game_id = uuid4()
+
+    class AccountGameConfig:
+        __module__ = "acct_game_pkg.config"
+
+    class AccountGameControl:
+        __module__ = "acct_game_pkg.control"
+
+    acct_game = AccountGameConfig()
+    acct_game.info = SimpleNamespace(type="client")
+    acct_game._control = AccountGameControl()
+
+    owner = SimpleNamespace(
+        game=SimpleNamespace(game_id=game_id),
+        _ui_visibility=lambda group, field: UiVisibility.SHOW,
+    )
+    entry = SimpleNamespace(users={user_id: owner})
+    script = SimpleNamespace(
+        users={"u1": SimpleNamespace(info=SimpleNamespace(user_id=user_id))}
+    )
+    reserved_game = {
+        "config": ["script_game_pkg.config", "ScriptGame"],
+        "control": ["script_game_pkg.control", "ScriptGameControl"],
+    }
+    monkeypatch.setattr(Config, "GameConfig", {game_id: acct_game}, raising=False)
+
+    modules = collect_worker_game_modules(entry, script, reserved_game)
+    assert modules == {"script_game_pkg", "acct_game_pkg"}
+
+    record = SimpleNamespace(
+        info=SimpleNamespace(
+            plugin_name="acct-game",
+            import_name="acct_game_pkg",
+            state=PluginState.ENABLED,
+            source="local",
+            is_core=False,
+            code_drift=PluginCodeDrift.NORMAL,
+        ),
+        _project_dir=game_src,
+    )
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    assert collect_worker_local_plugins([], modules) == [
+        {"name": "acct_game_pkg", "import_root": str(game_src.resolve())}
+    ]
+    record.info.code_drift = PluginCodeDrift.NEEDS_RELOAD
+    with pytest.raises(SessionUnavailable, match="acct-game.*重载"):
+        collect_worker_local_plugins([], modules)
+
 
 def test_local_plugin_source_import_bypasses_stale_bytecode_after_reload(
     monkeypatch, tmp_path
