@@ -18,6 +18,7 @@
   "core.apiErrors.userLoadRetry": "Kunde inte ladda konton: {reason}",
   "core.apiErrors.userOrderFailed": "Det gick inte att ändra ordningen på kontona.",
   "core.apiErrors.userSaveFailed": "Misslyckades med att spara kontot",
+  "core.app.startupDuration": "Starten tog {seconds} s",
   "core.common.cancel": "Avbryt",
   "core.common.close": "Stäng",
   "core.common.confirm": "OK",

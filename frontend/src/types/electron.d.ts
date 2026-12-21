@@ -308,6 +308,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   windowClose: () => Promise<void>
   windowHideToTray: () => Promise<boolean>
   notifyRendererReady?: () => void
+  desktopStartupDuration?: (visible: boolean) => Promise<string | null>
   notifyNativeCloseHandlerReady?: () => void
   appRestart: () => Promise<void>
   /** 只标记「这次退出后重新拉起」，退出本身仍走 appQuit；后端请求的重启用它 */

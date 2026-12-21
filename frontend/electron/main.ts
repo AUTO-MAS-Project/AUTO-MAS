@@ -128,7 +128,11 @@ import type { OwnedAutomaticApplicationExit } from './services/applicationExit'
 import { setupStartupHardware, localStartupAttempt } from './services/startupHardware/monitor'
 import { startupProbeConfig, flushStartupHardwareLog } from './services/startupHardware/config'
 import { migrateUserData, selectUserDataLock } from './services/userDataMigration'
-import { recordDesktopStartup } from './services/startupTiming'
+import {
+  beginDesktopLaunchTiming,
+  isDesktopLaunchLocalUrl,
+  recordDesktopStartup,
+} from './services/startupTiming'
 
 // 开发版目录必须在 app ready 之前确定。
 const hasExplicitDeveloperHome = applyInstanceIdentity()
@@ -158,6 +162,8 @@ if (!gotTheLock) {
   app.quit()
   process.exit(0)
 }
+// 重复打开只转交给已有窗口，不是一次新的桌面启动。
+const desktopLaunchTiming = beginDesktopLaunchTiming()
 
 const userDataMigration = migrateUserData(legacyUserDataPath, targetUserDataPath, lockPath)
 if (userDataMigration.path !== app.getPath('userData')) {
@@ -168,6 +174,7 @@ app.setPath('sessionData', userDataMigration.path)
 if (userDataMigration.error) {
   logger.warn(`用户数据迁移失败: ${userDataMigration.error}`)
   if (lockPath === targetUserDataPath) {
+    desktopLaunchTiming.finishStartup({ success: false, error: userDataMigration.error }, false)
     app.quit()
     process.exit(1)
   }
@@ -1786,6 +1793,20 @@ ipcMain.on('renderer-ready', event => {
   if (event.senderFrame) mainRendererRecovery?.rendererReady(event.senderFrame)
 })
 
+ipcMain.handle('desktop-startup-duration', (event, visible: boolean) => {
+  const fromMainWindow = () =>
+    isDesktopLaunchLocalUrl(event.senderFrame?.url) &&
+    isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })
+  if (!fromMainWindow()) return null
+  desktopLaunchTiming.markWindowUsable()
+  // 在托盘启动时仍按实际就绪时间结算，等第一次显示主窗口再交付。
+  return visible
+    ? desktopLaunchTiming.takeForWindow(
+        () => fromMainWindow() && !!mainWindow?.isVisible() && !mainWindow.isMinimized()
+      )
+    : null
+})
+
 ipcMain.on('native-window-close-handler-ready', event => {
   if (mainWindow && event.sender === mainWindow.webContents) {
     nativeCloseHandlerReady = true
@@ -2403,6 +2424,7 @@ app.on('child-process-gone', (_event, details) => {
 })
 
 app.on('will-quit', () => {
+  desktopLaunchTiming.cancelIfPending()
   finishScheduledWakeupQuit({ restart: relaunchAfterQuit })
   disposeAnalytics()
   desktopMascot.dispose()
@@ -2465,7 +2487,8 @@ app.whenReady().then(async () => {
   const updateRoot = path.dirname(app.getPath('exe'))
   startAnalytics()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  if (getBackendOwnership() === 'owned') {
+  const ownsStartupBackend = getBackendOwnership() === 'owned'
+  if (ownsStartupBackend) {
     getBackendService().setAutomaticExitObserver(finishAutomaticApplicationExit)
   }
   void startDesktopStartup(
@@ -2483,6 +2506,8 @@ app.whenReady().then(async () => {
       showMainWindow()
     }
   ).then(result => {
+    // 自动重试和窗口接入都复用同一次启动；只在进程拥有的首条启动链结案时写总计。
+    desktopLaunchTiming.finishStartup(result, ownsStartupBackend)
     if (result.success && desktopUpdatesEnabled) void recoverUpdateMaterials(updateRoot)
     if (!result.success) {
       const attempt = localStartupAttempt()
@@ -2492,7 +2517,6 @@ app.whenReady().then(async () => {
         result.code?.match(/^[A-Z_]{1,64}$/) ? result.code : 'unknown'
       )
       attempt?.stop()
-      logger.warn(`桌面启动未完成: ${result.error ?? result.code}`)
     }
   })
   const handlersStartedAt = performance.now()

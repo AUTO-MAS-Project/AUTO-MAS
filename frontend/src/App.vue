@@ -10,12 +10,14 @@ import { useUpdateModal } from './composables/useUpdateChecker.ts'
 import { useAppClosing } from './composables/useAppClosing.ts'
 import { useAudioPlayer } from './composables/useAudioPlayer.ts'
 import { useAppInitialization } from './composables/useAppInitialization.ts'
+import { useDesktopStartupDuration } from './composables/useDesktopStartupDuration'
 import AppLayout from './components/app/AppLayout.vue'
 import TitleBar from './components/app/TitleBar.vue'
 import UpdateModal from './components/app/UpdateModal.vue'
 import GlobalPowerCountdown from './components/app/GlobalPowerCountdown.vue'
 import AppClosingOverlay from './components/app/AppClosingOverlay.vue'
 import BackendStartupOverlay from './components/app/BackendStartupOverlay.vue'
+import DesktopStartupToast from './components/app/DesktopStartupToast.vue'
 import CursorEffectLayer from './components/app/CursorEffectLayer.vue'
 import AppearanceDecoration from './components/app/AppearanceDecoration.vue'
 import AppearanceTryOnDock from './components/app/AppearanceTryOnDock.vue'
@@ -31,7 +33,7 @@ import { useTrayTaskActions } from './composables/useTrayTaskActions'
 import { isBackendRuntimeUpdating } from './composables/useBackendRuntimeUpdate'
 import { useSchedulerStore } from '@/stores/scheduler'
 import { type TaskCreateIn } from './api'
-import { isDevelopmentEnvironment as isDev } from '@/utils/environment'
+import { isDevelopmentEnvironment as isDev, isRemoteWeb } from '@/utils/environment'
 import { useBackendI18nStore } from '@/stores/backendI18n'
 import I18nResourceGate from '@/components/app/I18nResourceGate.vue'
 import { navigateTo } from '@/router'
@@ -64,6 +66,19 @@ const isInitializationPage = computed(() => route.name === 'Initialization')
 
 // 判断是否为独立页面（不需要 AppLayout 的页面：日志窗口、桌面分身）
 const isStandalonePage = computed(() => route.name === 'Logs' || route.name === 'DesktopSession')
+
+const mainWindowUsable = computed(
+  () =>
+    !isRemoteWeb &&
+    isInitialized.value &&
+    pageReady.value &&
+    languageResources.ready &&
+    performanceStore.initialized &&
+    !isInitializationPage.value &&
+    !isStandalonePage.value &&
+    !isClosing.value
+)
+const launchSeconds = useDesktopStartupDuration(mainWindowUsable)
 
 const { trackStartedTask } = useSchedulerStore()
 const desktopSessionTasks = window.electronAPI?.onDesktopSessionTasksStarted?.(tasks => {
@@ -195,6 +210,7 @@ onMounted(async () => {
     <!-- 应用关闭遮罩 - 始终可用 -->
     <AppClosingOverlay :visible="isClosing" />
     <BackendStartupOverlay :visible="isBootstrapping && !languageResources.requested" />
+    <DesktopStartupToast v-if="!isRemoteWeb" :seconds="launchSeconds" />
     <CursorEffectLayer v-if="isAppReady && performanceStore.initialized" />
     <NewYearCelebration
       v-if="
