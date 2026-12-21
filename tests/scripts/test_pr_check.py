@@ -154,8 +154,8 @@ def test_pr_workflows_do_not_bypass_ci_checks_manifest() -> None:
                 )
 
 
-def test_pr_check_triggers_tiers_and_flags(tmp_path: Path) -> None:
-    """ci_checks.plan_gates 按检查表触发规则精确选择门禁、支持 --fast 分档并透传开关。"""
+def test_pr_check_triggers_and_flags(tmp_path: Path) -> None:
+    """ci_checks.plan_gates 按检查表触发规则精确选择门禁并透传开关。"""
     test_only_frontend = {
         gate.id
         for gate in pr_check.plan_gates(
@@ -195,25 +195,13 @@ def test_pr_check_triggers_tiers_and_flags(tmp_path: Path) -> None:
     assert "--skip-changelog" in flagged["CHANGELOG"]
     assert "--sdk-change" in flagged["SDK-CONTRACT"]
 
-    fast_ids = {
+    frontend_doc = {
         gate.id
-        for gate in ci_checks.plan_gates(
-            ["app/main.py", "frontend/src/App.vue"],
-            fast_only=True,
-            repo_root=tmp_path,
-        )
+        for gate in pr_check.plan_gates(["frontend/AUDITING.md"], repo_root=tmp_path)
     }
-    assert {
-        "GIT-DIFF",
-        "RUFF-F821",
-        "VUE-TYPECHECK",
-        "I18N-AUDIT",
-        "MYPY-WIN32",
-        "CHANGELOG",
-    }.issubset(fast_ids)
     assert not (
-        fast_ids
-        & {"BACKEND-TEST", "FRONTEND-TEST", "ELECTRON-BUILD-MAIN", "E2E-HARNESS"}
+        frontend_doc
+        & {"ELECTRON-BUILD-MAIN", "FRONTEND-TEST", "I18N-AUDIT", "E2E-HARNESS"}
     )
 
 

@@ -71,8 +71,6 @@ try {
 
 两个兼容工作树可复用上面同一解释器，`Test` 仍在当前工作树内运行；专项需要的插件 wheel 按 [测试文档](../tests/AGENTS.md) 使用该共享解释器准备，各工作树的 `.test-plugins` 不共用。锁文件变化后使用新的池路径，不迁移、不自动删除旧环境。不要把 `uv sync` 放进 worktree 初始化脚本。
 
-已设置共享池时，可直接用 `python scripts/dev_doctor.py` 诊断；`python scripts/dev_doctor.py --init-vscode` 将同一预检确认的共享解释器写入调试配置。不兼容时不改配置、不建 `.venv`。该配置只启动独立开发后端；要用专用桌面测试包请走上面的 `Start`。
-
 ## 可选前端工具包
 
 Developer Pro 前端工具包仅包含前端源码、Node、Yarn 与前端依赖，直接连接上述源码后端，不复制 Python 环境也不修改后端代码。

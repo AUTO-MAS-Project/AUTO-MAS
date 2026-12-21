@@ -3,7 +3,7 @@
 
 仅使用 Python 3.11+ 标准库，同时服务两条链路：
 - GitHub Actions：`python scripts/ci_checks.py run <ID>` / `run --suite <suite>`
-- 本地检查与 pre-push：`python scripts/ci_checks.py check [--fast] [--all]`
+- 本地检查与 pre-push：`python scripts/ci_checks.py check [--all]`
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_PATH = REPO_ROOT / ".github" / "ci-checks.toml"
 
 VALID_ENVS = frozenset({"git", "stdlib", "uv", "python", "frontend", "frontend+python"})
-VALID_TIERS = frozenset({"fast", "full"})
 
 
 @dataclass(frozen=True)
@@ -35,7 +34,6 @@ class CheckSpec:
     cwd: str
     command: tuple[str, ...]
     env: str
-    tier: str = "full"
     workflow: str | None = None
     suite: str | None = None
     local: bool = True
@@ -59,7 +57,6 @@ class Gate:
     forbid: str
     fix: str
     env: str = "stdlib"
-    tier: str = "full"
 
 
 @dataclass(frozen=True)
@@ -126,7 +123,6 @@ def load_manifest(manifest_path: Path = MANIFEST_PATH) -> Manifest:
         title = entry.get("title")
         cwd = entry.get("cwd", ".")
         env = entry.get("env")
-        tier = entry.get("tier", "full")
         command = _as_str_tuple(
             entry.get("command"), field="command", check_id=check_id
         )
@@ -138,8 +134,6 @@ def load_manifest(manifest_path: Path = MANIFEST_PATH) -> Manifest:
             raise ValueError(f"{check_id} 缺少有效 command")
         if not isinstance(env, str) or env not in VALID_ENVS:
             raise ValueError(f"{check_id}.env 非法：{env!r}")
-        if not isinstance(tier, str) or tier not in VALID_TIERS:
-            raise ValueError(f"{check_id}.tier 非法：{tier!r}")
 
         workflow = entry.get("workflow")
         if workflow is not None and not isinstance(workflow, str):
@@ -155,7 +149,6 @@ def load_manifest(manifest_path: Path = MANIFEST_PATH) -> Manifest:
                 cwd=cwd,
                 command=command,
                 env=env,
-                tier=tier,
                 workflow=workflow,
                 suite=suite,
                 local=bool(entry.get("local", True)),
@@ -342,7 +335,6 @@ def plan_gates(
     *,
     base_ref: str = "origin/dev",
     run_all: bool = False,
-    fast_only: bool = False,
     skip_changelog: bool = False,
     sdk_change: bool = False,
     repo_root: Path = REPO_ROOT,
@@ -354,8 +346,6 @@ def plan_gates(
 
     for check in manifest.checks:
         if not check.local:
-            continue
-        if fast_only and check.tier != "fast":
             continue
 
         cmd = [*check.command, *_expand_local_args(check.local_args, base_ref=base_ref)]
@@ -393,7 +383,6 @@ def plan_gates(
                 forbid=check.forbid,
                 fix=check.fix,
                 env=check.env,
-                tier=check.tier,
             )
         )
 
@@ -504,9 +493,7 @@ def run_gates(
     if dry_run:
         print(f"将执行 {len(gates)} 项本地预检门禁（dry-run）：")
         for gate in gates:
-            print(
-                f"  - [{gate.id}][{gate.tier}] {gate.title}: {' '.join(gate.command)}"
-            )
+            print(f"  - [{gate.id}] {gate.title}: {' '.join(gate.command)}")
         return 0
 
     failures: list[str] = []
@@ -559,12 +546,6 @@ def _add_check_arguments(parser: argparse.ArgumentParser) -> None:
         help="对比基线分支（默认 origin/dev）",
     )
     parser.add_argument(
-        "--fast",
-        action="store_true",
-        dest="fast_only",
-        help="仅执行 tier = fast 的秒级检查（供 pre-push 或快速复核使用）",
-    )
-    parser.add_argument(
         "--all",
         action="store_true",
         dest="run_all",
@@ -609,14 +590,12 @@ def _execute_check_args(args: argparse.Namespace) -> int:
 
     changed = [] if args.run_all else collect_changed_files(args.base)
     if not args.run_all:
-        mode = "fast" if args.fast_only else "full"
-        print(f"检测到 {len(changed)} 个改动文件（基线：{args.base}，档位：{mode}）。")
+        print(f"检测到 {len(changed)} 个改动文件（基线：{args.base}）。")
 
     gates = plan_gates(
         changed,
         base_ref=args.base,
         run_all=args.run_all,
-        fast_only=args.fast_only,
         skip_changelog=skip_changelog,
         sdk_change=sdk_change,
     )
@@ -677,7 +656,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "list":
         for check in manifest.checks:
             wf = check.workflow or "local-only"
-            print(f"{check.id:20s} [{check.tier:4s}] [{wf}] {' '.join(check.command)}")
+            print(f"{check.id:20s} [{wf}] {' '.join(check.command)}")
         return 0
 
     extra = list(args.extra_args or [])

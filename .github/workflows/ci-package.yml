@@ -48,7 +48,6 @@ on:
       - 'scripts/ci_checks.py'
       - 'scripts/pr_check.py'
       - 'scripts/changelog.py'
-      - 'scripts/dev_doctor.py'
 
 permissions:
   contents: read
