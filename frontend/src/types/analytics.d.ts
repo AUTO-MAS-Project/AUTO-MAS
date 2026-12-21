@@ -107,6 +107,7 @@ export type AnalyticsScreen =
   | 'plugin_market'
   | 'plugin_settings'
 export interface AnalyticsEventProps extends FeatureAnalyticsEventProps {
+  app_running_daily: Record<string, never>
   app_started: {
     launch_kind: 'manual' | 'auto_start' | 'scheduled_wakeup' | 'unknown'
     runtime_mode: AnalyticsRuntimeMode
@@ -355,6 +356,7 @@ export type AnalyticsEventName = keyof AnalyticsEventProps
 export type RendererAnalyticsEventName = Exclude<
   AnalyticsEventName,
   | 'app_started'
+  | 'app_running_daily'
   | 'backend_start_finished'
   | 'initialization_stage_finished_v2'
   | (typeof mainOnlyFeatureEvents)[number]

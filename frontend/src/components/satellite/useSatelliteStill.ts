@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import { centerIconUrl } from '@/composables/satellite-config'
 import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
-import type { CenterGlowMode } from './motion'
+import { getStatusKind, type CenterGlowMode } from './motion'
 import { SatelliteScene, type SatelliteSceneModule } from './satelliteScene'
 
 /** 状态、主题、尺寸变化后隔这么久重拍；连着变只拍最后一次 */
@@ -27,6 +27,8 @@ export function useSatelliteStill(options: SatelliteStillOptions) {
   const logger = window.electronAPI.getLogger('卫星动画')
   const image = ref<string | null>(null)
   let token = 0
+  let renderedKey = ''
+  let pendingKey = ''
   let timer: number | null = null
 
   function cancelScheduled(): void {
@@ -38,27 +40,46 @@ export function useSatelliteStill(options: SatelliteStillOptions) {
   /** 拍一张；新的一次开始时，还没拍完的旧一次作废 */
   async function render(): Promise<void> {
     cancelScheduled()
-    const current = ++token
     const container = options.getContainer()
     const modules = options.getModules()
-    if (!container || !modules) return
-
-    const still = new SatelliteScene(container, { isDark: options.isDark() })
+    if (!container || !modules || !options.isWanted()) return
+    const { clientWidth, clientHeight } = container
+    if (!clientWidth || !clientHeight) return
+    const dark = options.isDark()
+    const glow = options.getCenterGlowMode()
+    const statuses = options.getStatuses()
+    // 静态图只跟实际可见内容有关。恢复窗口、重复的尺寸通知和无关脚本状态无需重建 WebGL。
+    const key = JSON.stringify([
+      clientWidth,
+      clientHeight,
+      window.devicePixelRatio,
+      dark,
+      glow,
+      modules.map(m => [m.iconUrl, m.fallbackIconUrl, getStatusKind(statuses.get(m.key))]),
+    ])
+    if (pendingKey === key) return
+    const current = ++token
+    pendingKey = renderedKey === key ? '' : key
+    if (!pendingKey) return
+    const cancelled = () => current !== token || !options.isWanted()
+    let still: SatelliteScene | undefined
     try {
-      const loaded = await still.load(
-        centerIconUrl,
-        modules,
-        () => current !== token || !options.isWanted()
-      )
-      if (!loaded) return
-      still.setStatuses(options.getStatuses())
-      still.setCenterGlowMode(options.getCenterGlowMode())
+      still = new SatelliteScene(container, { isDark: dark })
+      if (!(await still.load(centerIconUrl, modules, cancelled))) return
+      still.setStatuses(statuses)
+      still.setCenterGlowMode(glow)
       still.skipAppear()
-      image.value = still.renderStill(STILL_TIME)
+      const blob = await still.renderStill(STILL_TIME)
+      if (cancelled()) return
+      const previous = image.value
+      image.value = URL.createObjectURL(blob)
+      if (previous) URL.revokeObjectURL(previous)
+      renderedKey = key
     } catch (err) {
       logger.warn(`生成卫星静态图失败: ${String(err)}`)
     } finally {
-      still.dispose()
+      still?.dispose()
+      if (current === token) pendingKey = ''
     }
   }
 
@@ -76,6 +97,9 @@ export function useSatelliteStill(options: SatelliteStillOptions) {
   function clear(): void {
     cancelScheduled()
     token += 1
+    renderedKey = ''
+    pendingKey = ''
+    if (image.value) URL.revokeObjectURL(image.value)
     image.value = null
   }
 

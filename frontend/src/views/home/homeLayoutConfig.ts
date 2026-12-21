@@ -106,7 +106,6 @@ export const normalizeHomeLayoutConfig = (value: unknown): HomeLayoutConfig => {
     shownActivityModules: normalizeModuleKeys(config.shownActivityModules).filter(
       isHomeActivityModuleKey
     ),
-    hideScrollHint: config.hideScrollHint === true,
     // 新装及缺少该字段的旧配置统一默认关闭，避免阅读时自动切换；保留显式开启的选择。
     carouselAutoplay: config.carouselAutoplay === true,
     // 首页便笺默认不展示：新装与旧配置都保持关闭，用户在游戏社区设置里打开总开关。

@@ -94,9 +94,7 @@
     "languageSaveFailed": "Misslyckades med att spara språkinställningen; återgick till den tidigare."
   },
   "comp": {
-    "backendAboutUpdateWhich": "Backend är på väg att uppdatera, som startar om det och avbryter vad som helst som körs. Fortsätt?",
     "backendStarting": "Starta backend",
-    "backendUpdateAvailableClick": "En backend-uppdatering är tillgänglig - klicka för att uppdatera",
     "backendUpdateCancelAction": "Annullera uppdateringen",
     "backendUpdateCancelled": "Uppdateringen avbröts; backenden är oförändrad",
     "backendUpdateContactSupport": "Retrying kommer inte att åtgärda detta; vänligen rapportera problemet tillsammans med loggfilen ovan",
@@ -109,6 +107,10 @@
     "backendUpdateLogPath": "Loggfil",
     "backendUpdateReady": "Backend-uppdateringen är klar och träder i kraft nästa lansering",
     "backendUpdateReadyConfirm": "Backend-uppdateringen har laddats ner och kommer att tillämpas på nästa lansering. Restart nu?",
+    "backendUpdateConfirmAtStartupNote": "Den här uppdateringen ändrar versioner av plugins eller beroenden. Du ombeds bekräfta ändringarna vid omstart.",
+    "backendUpdateNeedsFullUpgrade": "Backend-uppdateringen kräver det fullständiga installationspaketet, klicka för detaljer",
+    "backendUpdateBlocked": "Backend-uppdatering ej tillgänglig, klicka för orsak",
+    "backendUpdateCheckAgain": "Kontrollera igen",
     "backendUpdateRestartBackend": "Starta backend igen",
     "backendUpdateRetryBootstrap": "Starta uppdateringen igen",
     "backendUpdateRetryDependenciesRebuild": "Ombygga beroendemiljön",

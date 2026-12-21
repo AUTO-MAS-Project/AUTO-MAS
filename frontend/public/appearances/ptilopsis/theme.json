@@ -1,0 +1,79 @@
+{
+  "formatVersion": 2,
+  "id": "ptilopsis",
+  "name": "官方外观（白面鸮）",
+  "variants": {
+    "light": {
+      "name": "晓岚",
+      "tokens": {
+        "colorPrimary": "#62618f",
+        "colorSecondary": "#373b56",
+        "colorPageTitle": "#373b56",
+        "colorBgLayout": "#ececf5",
+        "colorBgContainer": "#faf9fd",
+        "colorBgElevated": "#fffefe",
+        "colorText": "#27283e",
+        "colorTextSecondary": "#53556e",
+        "colorBorder": "#b3b3cc",
+        "colorBorderSecondary": "#dcdce9",
+        "borderRadius": 10
+      },
+      "background": {
+        "path": "assets/light/landscape.webp",
+        "opacity": 1,
+        "surfaceOpacity": 0.77,
+        "position": "right bottom",
+        "size": "cover"
+      },
+      "menuIcons": {
+        "home": "assets/light/nav-home.png",
+        "scripts": "assets/light/nav-scripts.png",
+        "plans": "assets/light/nav-plans.png",
+        "emulators": "assets/light/nav-emulators.png",
+        "queue": "assets/light/nav-queue.png",
+        "scheduler": "assets/light/nav-scheduler.png",
+        "tools": "assets/light/nav-tools.png",
+        "history": "assets/light/nav-history.png",
+        "themeStore": "assets/light/nav-themestore.png",
+        "plugins": "assets/light/nav-plugins.png",
+        "settings": "assets/light/nav-settings.png"
+      }
+    },
+    "dark": {
+      "name": "夜澜",
+      "tokens": {
+        "colorPrimary": "#7a80be",
+        "colorSecondary": "#f1d3a1",
+        "colorPageTitle": "#f1d3a1",
+        "colorBgLayout": "#131629",
+        "colorBgContainer": "#1c2034",
+        "colorBgElevated": "#232941",
+        "colorText": "#f6f5ff",
+        "colorTextSecondary": "#c4c7dd",
+        "colorBorder": "#63698b",
+        "colorBorderSecondary": "#41465f",
+        "borderRadius": 10
+      },
+      "background": {
+        "path": "assets/dark/landscape.webp",
+        "opacity": 1,
+        "surfaceOpacity": 0.83,
+        "position": "right bottom",
+        "size": "cover"
+      },
+      "menuIcons": {
+        "home": "assets/dark/nav-home.png",
+        "scripts": "assets/dark/nav-scripts.png",
+        "plans": "assets/dark/nav-plans.png",
+        "emulators": "assets/dark/nav-emulators.png",
+        "queue": "assets/dark/nav-queue.png",
+        "scheduler": "assets/dark/nav-scheduler.png",
+        "tools": "assets/dark/nav-tools.png",
+        "history": "assets/dark/nav-history.png",
+        "themeStore": "assets/dark/nav-themestore.png",
+        "plugins": "assets/dark/nav-plugins.png",
+        "settings": "assets/dark/nav-settings.png"
+      }
+    }
+  }
+}

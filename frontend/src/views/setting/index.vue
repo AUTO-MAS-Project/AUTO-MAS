@@ -14,6 +14,7 @@ import { usePerformanceStore } from '@/stores/performance'
 import { useHomeSatelliteStore } from '@/stores/homeSatellite'
 import type { HomeSatelliteStyle } from '@/types/homeSatellite'
 import { Service, type VersionOut } from '@/api'
+import { supportsBothModes } from '@/types/appearance'
 import { useAppearanceSettings } from './useAppearanceSettings'
 import { useSettingPersistence } from './useSettingPersistence'
 import { useNotificationTest } from './useNotificationTest'
@@ -34,8 +35,6 @@ const { t } = useI18n()
 const {
   themeMode,
   themeColor,
-  appearances,
-  appearanceId,
   activeAppearance,
   modalContextHolder,
   appearanceBusy,
@@ -227,6 +226,7 @@ onMounted(() => {
         <TabBasic
           :settings="settings"
           :theme-mode="themeMode"
+          :fixed-mode="supportsBothModes(activeAppearance) ? undefined : activeAppearance?.mode"
           :appearance-value="appearanceValue"
           :appearance-options="appearanceOptions"
           :theme-color="themeColor"

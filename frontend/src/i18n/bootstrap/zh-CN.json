@@ -94,9 +94,7 @@
     "languageSaveFailed": "语言设置保存失败，已恢复原语言"
   },
   "comp": {
-    "backendAboutUpdateWhich": "即将更新后端，这需要重启后端程序，你当前正在运行的任务将会被中断。确认继续？",
     "backendStarting": "正在启动后端",
-    "backendUpdateAvailableClick": "检测到后端更新，点击以更新后端",
     "backendUpdateCancelAction": "取消更新",
     "backendUpdateCancelled": "更新已取消，后端保持原版本",
     "backendUpdateContactSupport": "此问题无法通过重试解决，请携带上述日志文件反馈",
@@ -109,6 +107,10 @@
     "backendUpdateLogPath": "日志文件",
     "backendUpdateReady": "后端更新已就绪，下次启动生效",
     "backendUpdateReadyConfirm": "后端更新已下载，将在下次启动时应用。现在重启软件？",
+    "backendUpdateConfirmAtStartupNote": "此次更新会调整插件或依赖版本，重启时会先请你确认变更。",
+    "backendUpdateNeedsFullUpgrade": "后端更新需要完整安装包，点击查看",
+    "backendUpdateBlocked": "后端更新暂不可用，点击查看原因",
+    "backendUpdateCheckAgain": "重新检查",
     "backendUpdateRestartBackend": "重新启动后端",
     "backendUpdateRetryBootstrap": "重新开始更新",
     "backendUpdateRetryDependenciesRebuild": "重建依赖环境",

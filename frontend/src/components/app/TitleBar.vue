@@ -38,20 +38,26 @@
             {{ t('bootstrap.comp.backendUpdateDevUnsupported') }}
           </span>
           <span
-            v-else-if="
-              isRuntimeManaged &&
-              (runtimeBackendUpdateAvailable || backendUpdateInfo?.if_need_update)
-            "
+            v-else-if="isRuntimeManaged && runtimeBackendUpdateBlocked"
             class="update-hint clickable"
-            @click="handleBackendUpdateClick"
+            :title="runtimeBackendUpdateBlocked.reason"
+            @click="handleBlockedBackendUpdateClick"
           >
             {{
               t(
-                runtimeBackendUpdateAvailable
-                  ? 'bootstrap.comp.backendUpdateReady'
-                  : 'bootstrap.comp.backendUpdateAvailableClick'
+                runtimeBackendUpdateBlocked.requiresFullUpgrade
+                  ? 'bootstrap.comp.backendUpdateNeedsFullUpgrade'
+                  : 'bootstrap.comp.backendUpdateBlocked'
               )
             }}
+          </span>
+          <!-- 受管模式的后端更新只走同 SDK 热更；旧接口的「有新提交」不再提供绕过热更保护的入口。 -->
+          <span
+            v-else-if="isRuntimeManaged && runtimeBackendUpdateAvailable"
+            class="update-hint clickable"
+            @click="handleBackendUpdateClick"
+          >
+            {{ t('bootstrap.comp.backendUpdateReady') }}
           </span>
         </span>
       </div>
@@ -139,6 +145,9 @@ import {
   backendUpdateInfo,
   runtimeBackendUpdateAvailable,
   runtimeBackendUpdateCommitMessage,
+  runtimeBackendUpdateConfirmAtStartup,
+  runtimeBackendUpdateBlocked,
+  recheckBlockedBackendUpdate,
 } from '@/composables/useVersionService'
 import { useUpdateModal } from '@/composables/useUpdateChecker'
 import { useAppInitialization } from '@/composables/useAppInitialization'
@@ -153,6 +162,7 @@ import { LoadingOutlined } from '@ant-design/icons-vue'
 import { computed, h, onBeforeUnmount, onMounted } from 'vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import WindowControls from '@/components/app/TitleBarControls.vue'
+import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
 import { useConfirm } from '@/composables/useConfirm'
 
 import type { RuntimeUpdateRetryAction } from '@/types/electron'
@@ -180,7 +190,6 @@ const {
   currentMessage: updateCurrentMessage,
   overallPercent: updateOverallPercent,
   outcome: updateOutcome,
-  start: startRuntimeUpdate,
   retry: retryUpdate,
   cancel: cancelUpdate,
   restartBackend: restartBackendAfterUpdate,
@@ -237,54 +246,69 @@ const handleAppUpdateClick = () => {
   showUpdateModal(updateInfo.value.update_info || {}, updateInfo.value.latest_version || '')
 }
 
-/**
- * Runtime 链路的目标版本。
- *
- * `/api/update/check` 返回的 `latest_version` 就是发布标签；还没查到时退回应用自身版本，
- * 主进程会再做一次规范化与合法性校验。
- */
-const resolveRuntimeUpdateVersion = (): string => updateInfo.value?.latest_version || version.value
+// 同 SDK 热更被拒绝：说明原因。SDK 变化只能整包升级，不能退回旧的后端更新入口。
+const handleBlockedBackendUpdateClick = () => {
+  const blocked = runtimeBackendUpdateBlocked.value
+  if (!blocked) return
+  const fullUpgrade = blocked.requiresFullUpgrade && !!updateInfo.value?.if_need_update
+  void confirm({
+    title: t(
+      blocked.requiresFullUpgrade
+        ? 'bootstrap.comp.backendUpdateNeedsFullUpgrade'
+        : 'bootstrap.comp.backendUpdateBlocked'
+    ),
+    description: blocked.conflictReport
+      ? h('div', [
+          h('p', blocked.reason),
+          h(PluginConflictPanel, { report: blocked.conflictReport }),
+        ])
+      : blocked.reason,
+    okText: fullUpgrade
+      ? t('bootstrap.comp.updateAvailableHint', { version: updateInfo.value?.latest_version })
+      : t('bootstrap.comp.backendUpdateCheckAgain'),
+    cancelText: t('bootstrap.comp.cancel'),
+    onOk: async () => {
+      if (fullUpgrade) handleAppUpdateClick()
+      else await recheckBlockedBackendUpdate()
+    },
+  })
+}
 
 // 处理后端更新点击
 const handleBackendUpdateClick = () => {
+  const readyConfirm = () =>
+    runtimeBackendUpdateConfirmAtStartup.value
+      ? [
+          h('p', t('bootstrap.comp.backendUpdateReadyConfirm')),
+          h('p', t('bootstrap.comp.backendUpdateConfirmAtStartupNote')),
+        ]
+      : [h('p', t('bootstrap.comp.backendUpdateReadyConfirm'))]
   void confirm({
     title: t('bootstrap.comp.restartBackendUpdate'),
-    description:
-      runtimeBackendUpdateAvailable.value && runtimeBackendUpdateCommitMessage.value
-        ? h('div', [
-            h('p', t('bootstrap.comp.backendUpdateReadyConfirm')),
-            h('strong', t('bootstrap.comp.backendUpdateLatestCommit')),
-            h(
-              'div',
-              {
-                style: {
-                  whiteSpace: 'pre-wrap',
-                  overflowWrap: 'anywhere',
-                  maxHeight: '200px',
-                  overflowY: 'auto',
-                },
+    description: runtimeBackendUpdateCommitMessage.value
+      ? h('div', [
+          ...readyConfirm(),
+          h('strong', t('bootstrap.comp.backendUpdateLatestCommit')),
+          h(
+            'div',
+            {
+              style: {
+                whiteSpace: 'pre-wrap',
+                overflowWrap: 'anywhere',
+                maxHeight: '200px',
+                overflowY: 'auto',
               },
-              runtimeBackendUpdateCommitMessage.value
-            ),
-          ])
-        : t(
-            runtimeBackendUpdateAvailable.value
-              ? 'bootstrap.comp.backendUpdateReadyConfirm'
-              : 'bootstrap.comp.backendAboutUpdateWhich'
+            },
+            runtimeBackendUpdateCommitMessage.value
           ),
+        ])
+      : h('div', readyConfirm()),
     okText: t('bootstrap.comp.confirm'),
     cancelText: t('bootstrap.comp.cancel'),
     onOk: async () => {
-      // 同一 release 分支有新 Commit 时，重启应用让启动 bootstrap 在停机窗口完成同步。
-      if (isRuntimeManaged.value && runtimeBackendUpdateAvailable.value) {
+      // 热更候选已备好：重启应用，由下次启动接管换入。
+      if (isRuntimeManaged.value && runtimeBackendUpdateAvailable.value)
         await window.electronAPI.appRestart()
-        return
-      }
-      // 跨版本更新仍走完整的 Runtime 更新编排。
-      if (isRuntimeManaged.value) {
-        await startRuntimeUpdate(resolveRuntimeUpdateVersion())
-        return
-      }
     },
   })
 }
