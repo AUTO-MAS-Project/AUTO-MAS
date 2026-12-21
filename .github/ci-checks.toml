@@ -2,7 +2,7 @@
 #
 # - GitHub Actions 工作流通过 `scripts/ci_checks.py run <ID>` 执行本表中的检查项。
 # - 本地检查通过 `scripts/ci_checks.py check`（或兼容入口 `scripts/pr_check.py`）读取本表。
-# - `.githooks/pre-push` 默认执行 `scripts/ci_checks.py check --fast`（仅跑 tier = "fast" 的秒级检查，失败阻断推送）。
+# - `.githooks/pre-push` 默认执行 `scripts/ci_checks.py check --detect-pr-labels`（按改动路径在本地跑全对应检查，含重型测试，失败阻断推送）。
 # - `tests/scripts/test_pr_check.py` 校验本表与 `.github/workflows/*.yml` 的双向一致性：
 #   新增或修改 PR 检查时，先更新本表，再在对应工作流中调用 `scripts/ci_checks.py run <ID>`。
 
@@ -26,7 +26,6 @@ title = "Git 空白与冲突标记检查"
 cwd = "."
 command = ["git", "diff", "--check"]
 env = "git"
-tier = "fast"
 local = true
 always = true
 forbid = "禁止带着冲突标记或异常尾随空白提交 PR。"
@@ -40,7 +39,6 @@ suite = "format-python"
 cwd = "."
 command = ["uv", "run", "--no-sync", "ruff", "check", "--select", "F821", "."]
 env = "python"
-tier = "fast"
 globs = [
   "**/*.py",
   "pyproject.toml",
@@ -56,7 +54,6 @@ title = "Python 格式检查"
 cwd = "."
 command = ["uv", "run", "--no-sync", "ruff", "format", "--check", "--"]
 env = "python"
-tier = "fast"
 local = true
 pass_changed_files = true
 globs = [
@@ -73,7 +70,6 @@ suite = "uv-lock"
 cwd = "."
 command = ["uv", "lock", "--check"]
 env = "uv"
-tier = "fast"
 globs = [
   "pyproject.toml",
   "uv.lock",
@@ -91,11 +87,13 @@ suite = "frontend"
 cwd = "frontend"
 command = ["yarn", "build:main"]
 env = "frontend"
-tier = "full"
 globs = [
   "frontend/**",
   "res/**",
   ".github/workflows/format-check.yml",
+]
+exclude_globs = [
+  "frontend/**/*.md",
 ]
 forbid = "yarn typecheck 不覆盖 frontend/electron/，禁止跳过主进程类型与构建检查。"
 fix = "修复 frontend/electron/ 类型或构建错误后在 frontend/ 下重跑 yarn build:main。"
@@ -108,7 +106,6 @@ suite = "frontend"
 cwd = "frontend"
 command = ["yarn", "typecheck"]
 env = "frontend"
-tier = "fast"
 globs = [
   "frontend/src/**/*.ts",
   "frontend/src/**/*.tsx",
@@ -139,11 +136,13 @@ suite = "frontend"
 cwd = "frontend"
 command = ["yarn", "test"]
 env = "frontend"
-tier = "full"
 globs = [
   "frontend/**",
   "res/**",
   ".github/workflows/format-check.yml",
+]
+exclude_globs = [
+  "frontend/**/*.md",
 ]
 forbid = "禁止为了通过测试删掉断言或跳过用例；失败先确认是本次改动引入还是既有偶发。"
 fix = "按失败用例修复实现或补正期望值后在 frontend/ 下重跑 yarn test；既有偶发单跑该文件复核。"
@@ -156,11 +155,13 @@ suite = "frontend"
 cwd = "frontend"
 command = ["yarn", "audit:i18n", "--check"]
 env = "frontend"
-tier = "fast"
 globs = [
   "frontend/**",
   "res/**",
   ".github/workflows/format-check.yml",
+]
+exclude_globs = [
+  "frontend/**/*.md",
 ]
 forbid = "禁止只改中文漏翻其他语言，也禁止翻译驱动逻辑的中文字面量（如 '运行'）。"
 fix = "同步补齐词条后，在 frontend/ 下重跑 yarn audit:i18n --check。"
@@ -173,11 +174,13 @@ suite = "frontend"
 cwd = "frontend"
 command = ["node", "--test", "e2e/harness.check.mjs"]
 env = "frontend+python"
-tier = "full"
 globs = [
   "frontend/**",
   "res/**",
   ".github/workflows/format-check.yml",
+]
+exclude_globs = [
+  "frontend/**/*.md",
 ]
 forbid = "禁止绕过 frontend/e2e/run.mjs 或破坏数据根隔离与真实运行锁。"
 fix = "按失败输出修复 frontend/e2e/ 契约后在 frontend/ 下重跑 yarn e2e:check。"
@@ -204,7 +207,6 @@ command = [
   "-q",
 ]
 env = "python"
-tier = "full"
 globs = [
   "app/**",
   "tests/**",
@@ -230,7 +232,6 @@ suite = "backend"
 cwd = "."
 command = ["uv", "run", "--no-sync", "mypy", "--config-file", "mypy-platform.ini", "--platform", "win32"]
 env = "python"
-tier = "fast"
 globs = [
   "app/**",
   "tests/platform/**",
@@ -250,7 +251,6 @@ suite = "backend"
 cwd = "."
 command = ["uv", "run", "--no-sync", "mypy", "--config-file", "mypy-platform.ini", "--platform", "linux"]
 env = "python"
-tier = "fast"
 globs = [
   "app/**",
   "tests/platform/**",
@@ -270,7 +270,6 @@ suite = "backend"
 cwd = "."
 command = ["uv", "run", "--no-sync", "mypy", "--config-file", "mypy-platform.ini", "--platform", "darwin"]
 env = "python"
-tier = "fast"
 globs = [
   "app/**",
   "tests/platform/**",
@@ -291,7 +290,6 @@ cwd = "."
 command = ["python", "scripts/sdk_version.py", "check-pr"]
 local_args = ["--base", "{base_ref}", "--head", "HEAD"]
 env = "stdlib"
-tier = "fast"
 globs = [
   "plugins/auto_mas_core/**",
   "CHANGELOG.md",
@@ -310,7 +308,6 @@ cwd = "."
 command = ["python", "scripts/changelog.py", "check"]
 local_args = ["--pr-base", "{base_ref}", "--pr-kind", "normal"]
 env = "stdlib"
-tier = "fast"
 globs = [
   "app/**",
   "frontend/src/**",
