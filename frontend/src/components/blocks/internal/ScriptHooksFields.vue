@@ -45,8 +45,9 @@ function commit(hint: DeclarativeHint) {
 async function pickPath(hint: DeclarativeHint) {
   if (!hint.field || readonly(hint)) return
   try {
-    const filters = hint.path_extensions?.length
-      ? [{ name: label(hint), extensions: hint.path_extensions }]
+    const extensions = hint.path_extensions
+    const filters = extensions?.length
+      ? [{ name: label(hint), extensions: [...extensions] }]
       : undefined
     const selected =
       hint.path_kind === 'folder'
