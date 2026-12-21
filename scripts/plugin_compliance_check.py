@@ -42,22 +42,19 @@ from app.plugin.compliance.static_packaging import (  # noqa: E402
     TARGET_PLATFORM_SPECS,
     current_runner_platform,
 )
-from app.plugin.runtime.dev_selection import (  # noqa: E402
-    iter_local_project_dirs,
-)
+from app.plugin.runtime.dev_selection import iter_local_project_dirs  # noqa: E402
 from app.plugin.types import CORE_PLUGIN_NAME  # noqa: E402
 
 DEFAULT_EXCEPTIONS = ROOT / "app" / "plugin" / "compliance" / "legacy_exceptions.toml"
 ENFORCEMENT_MODES = ("shadow", "enforce-new", "enforce-strict")
 
 
-def _discover_dev_projects(repo_root: Path) -> tuple[list[Path], list[str]]:
-    included = [
+def _discover_dev_projects(repo_root: Path) -> list[Path]:
+    return [
         folder
         for folder in sorted(iter_local_project_dirs([repo_root / "plugins"]))
         if folder.name != CORE_PLUGIN_NAME
     ]
-    return included, []
 
 
 def _wheel_sha256(path: Path) -> str:
@@ -71,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         "artifacts", nargs="*", type=Path, help="候选插件源码目录或 .whl 文件"
     )
     parser.add_argument(
-        "--dev", action="store_true", help="扫描当前工作树 plugins/ 下选中的本地插件"
+        "--dev", action="store_true", help="扫描当前工作树 plugins/ 下的本地插件"
     )
     parser.add_argument(
         "--mode",
@@ -214,12 +211,10 @@ def main(argv: list[str] | None = None) -> int:
     enforcement = cast(EnforcementMode, mode)
 
     projects = list(args.artifacts)
-    excluded: list[str] = []
     input_errors: list[str] = list(args.input_error)
     try:
         if args.dev:
-            dev_projects, excluded = _discover_dev_projects(ROOT)
-            projects.extend(dev_projects)
+            projects.extend(_discover_dev_projects(ROOT))
         resolved: set[Path] = set()
         for path in projects:
             key = path.resolve()
@@ -320,7 +315,6 @@ def main(argv: list[str] | None = None) -> int:
                 find_links=args.find_links or None,
                 no_index=args.no_index,
                 exceptions_file=args.exceptions,
-                excluded_local_sources=excluded,
                 repo_root=ROOT,
                 target_core_site=args.target_core_site,
                 allowed_artifacts=allowed_artifacts,
@@ -358,7 +352,6 @@ def main(argv: list[str] | None = None) -> int:
             candidate_origin=origin,
             enforcement_mode=enforcement,
             host_commit=detect_host_commit(ROOT),
-            excluded_local_sources=excluded,
         )
 
     if args.install_deps:
@@ -445,10 +438,6 @@ def main(argv: list[str] | None = None) -> int:
     else:
         for finding in report.findings:
             print(finding)
-        if report.excluded_local_sources:
-            print(
-                f"开发隔离：已排除未选中的本地源码 {', '.join(report.excluded_local_sources)}"
-            )
         for item in skipped:
             print(f"平台筛选：{item['path']}：{item['reason']}")
         if report.runtime_note:

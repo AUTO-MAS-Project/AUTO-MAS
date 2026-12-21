@@ -1,28 +1,41 @@
 # 脚本与本地验证工具
 
+## 本地开发环境诊断与辅助（`dev_doctor.py`）
+
+检查依赖就绪状态、开发端口（默认 `36164`；不探测正式版 `36163`）和当前仓库残留的开发后端进程，支持按需清理开发后端或生成可选的 `.vscode/launch.json` 模板：
+
+```powershell
+python scripts/dev_doctor.py                # 诊断依赖、端口与当前仓库开发后端
+python scripts/dev_doctor.py --kill-dev     # 仅清理当前仓库的 main.py 开发后端（绝不触碰正式版）
+python scripts/dev_doctor.py --init-vscode  # 按需生成极简 .vscode/launch.json（不覆盖已有文件）
+```
+
+设置 `AUTO_MAS_DEV_ENV_ROOT` 后，诊断与 VS Code 配置共用 [worktree 预检](../docs/developer-backend.md#精简-worktree可选)。只有通过预检的共享解释器才会写入 `launch.json`；该模板只提供后端断点入口，不使用可能创建工作树 `.venv` 的 `yarn dev`。未使用共享池时保持独立开发模板。
+
 ## CI 检查真源与本地 PR 预检（`.github/ci-checks.toml` / `ci_checks.py`）
 
 所有 PR 检查项统一声明在 [`.github/ci-checks.toml`](../.github/ci-checks.toml) 中，由单一脚本 [`scripts/ci_checks.py`](ci_checks.py) 执行（`scripts/pr_check.py` 保留为兼容转发入口）：
 
 - GitHub Actions 各独立工作流通过 `scripts/ci_checks.py run <ID>` 执行表内检查；
-- 本地通过 `scripts/ci_checks.py check`（或 `scripts/pr_check.py`）按当前改动路径自动串联对应门禁（含单测与构建，避免反复等 CI 返工）；
+- 本地通过 `scripts/ci_checks.py check`（或 `scripts/pr_check.py`）按当前改动路径自动串联对应门禁；检查项分为 `fast`（秒级静态/规范/元数据）与 `full`（含完整单测与构建）两档；
 - `tests/scripts/test_pr_check.py` 校验检查表与 `.github/workflows/*.yml` 的双向一致性，防止两边漂移。
 
 ```powershell
-python scripts/ci_checks.py list                                   # 列出全部 CI 检查项
+python scripts/ci_checks.py list                                   # 列出全部 CI 检查项与档位
 python scripts/ci_checks.py run RUFF-F821                          # 按 ID 运行单条 CI 检查
-python scripts/ci_checks.py check                                  # 按 diff 跑完整对应门禁（等同 pr_check.py）
+python scripts/ci_checks.py check --fast                           # 仅跑秒级检查
+python scripts/ci_checks.py check                                  # 按 diff 跑完整门禁（等同 pr_check.py）
 python scripts/ci_checks.py check --skip-changelog                 # 纯文档/测试/CI 改动
 python scripts/ci_checks.py check --all --dry-run                  # 查看全部本地门禁
 ```
 
-如需在每次 `git push` 时自动把关，可自愿启用仓库内置钩子（按改动路径执行对应检查并在失败时拦截推送，自动串联本机既有的 `.git/hooks/`、跳过纯删分支推送，且在精简 worktree 中复用已有环境而不自动建出空 `.venv`）：
+如需在每次 `git push` 时自动做快速把关，可自愿启用仓库内置钩子（默认执行 `--fast` 并在失败时拦截推送，自动串联本机既有的 `.git/hooks/`、跳过纯删分支推送，且在精简 worktree 中复用已有环境而不自动建出空 `.venv`）：
 
 ```powershell
 git config core.hooksPath .githooks
 ```
 
-紧急放行可设环境变量 `MAS_SKIP_PR_CHECK=1` 仅跳过本次预检（仍保留本机 `git-guard`）。
+紧急放行可设环境变量 `MAS_SKIP_PR_CHECK=1` 仅跳过本次预检（仍保留本机 `git-guard`）；需要跑全量门禁时手动执行 `python scripts/ci_checks.py check`。
 
 ## 本地打包与 Runtime 验证
 

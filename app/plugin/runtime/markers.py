@@ -28,7 +28,7 @@ def _source_marker(project_dir: Path) -> PluginMarker | None:
         data = tomllib.loads(
             (project_dir / "pyproject.toml").read_text(encoding="utf-8")
         )
-    except (OSError, ValueError):
+    except ValueError:
         return None
     project = data.get("project")
     if not isinstance(project, dict):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from app.config.errors import ReportableError
@@ -43,3 +43,53 @@ class VersionConflict:
     required: str
     proposed: str
     message: str
+
+
+@dataclass
+class DisableCheckFailure:
+    plugin_name: str
+    message: str
+
+
+@dataclass
+class PlanDiff:
+    target_plugin: str
+    target_distribution: str
+    changes: list[tuple[str, str | None, str]]
+    plugin_packages_touched: list[str]
+    effect: str  # reload_one | reload_all_touched
+
+
+@dataclass
+class PrecheckOk:
+    plan: PlanDiff
+
+
+@dataclass
+class PluginOpResult:
+    """单个插件在一次生命周期/级联动作中的结果。"""
+
+    plugin_name: str
+    status: str  # succeeded | failed | skipped
+    operation: str
+    error: str | None = None
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class CascadeResult:
+    operation: str
+    results: list[PluginOpResult] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        """判断级联操作中的所有插件是否均已成功完成。"""
+        return all(r.status == "succeeded" for r in self.results)
+
+    @property
+    def partial(self) -> bool:
+        """判断级联操作是否既有成功项，又存在失败或跳过项。"""
+        statuses = {r.status for r in self.results}
+        return "succeeded" in statuses and (
+            "failed" in statuses or "skipped" in statuses
+        )

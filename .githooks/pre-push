@@ -1,6 +1,6 @@
 #!/bin/sh
 # AUTO-MAS opt-in pre-push hook（通过 git config core.hooksPath .githooks 启用）
-# 按 .github/ci-checks.toml 自动执行与改动路径对应的全部检查（含重型测试），失败即阻断推送。
+# 按 .github/ci-checks.toml 自动执行秒级快速检查（--fast），失败即阻断推送。
 # 若本机 .git/hooks/pre-push 存在（如本地 git-guard），会先串联执行。
 # 环境变量：
 #   MAS_SKIP_PR_CHECK=1   仅跳过本次预检（仍保留本机 git-guard）
@@ -76,12 +76,12 @@ pick_python() {
 
 py_bin=$(pick_python 2>/dev/null || true)
 if [ -z "$py_bin" ]; then
-  echo "[pre-push] 未检测到可用的 Python 3.11+，已跳过预检（手动运行：python scripts/ci_checks.py check）" >&2
+  echo "[pre-push] 未检测到可用的 Python 3.11+，已跳过预检（手动运行：python scripts/ci_checks.py check --fast）" >&2
   exit 0
 fi
 
-echo "[pre-push] 正在按 .github/ci-checks.toml 运行本地预检..." >&2
-(cd "$repo_root" && "$py_bin" scripts/ci_checks.py check --detect-pr-labels)
+echo "[pre-push] 正在按 .github/ci-checks.toml 运行快速预检（--fast）..." >&2
+(cd "$repo_root" && "$py_bin" scripts/ci_checks.py check --fast --detect-pr-labels)
 check_status=$?
 
 if [ "$check_status" -eq 0 ]; then

@@ -310,7 +310,7 @@ def parse_to_plugin_record(
     *,
     import_name: str,
     marker: PluginMarker,
-) -> PluginRecord | None:
+) -> PluginRecord:
     """按最新目录标记 → 未激活记录，并保留可用的 README 展示声明。"""
     from app.models.config import PluginRecord
 

@@ -1087,6 +1087,7 @@ async def test_startup_preserves_environment_if_solver_fails_with_corrupt_quaran
     from app.core.i18n import I18n
     from app.core.plugin.manager import _PluginManager
     from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.errors import PluginError
     from app.plugin.runtime import discover
     from app.plugin.types import PluginState
     from app.plugin.uv import environment, ops, precheck
@@ -1178,11 +1179,11 @@ async def test_startup_preserves_environment_if_solver_fails_with_corrupt_quaran
         rec.info.enabled = True
         await rec.commit()
 
-    # 第 1 次启动无解，但不得阻断宿主启动或把不兼容插件导入执行；旧目录与损坏记录原样保留。
+    # 第 1 次启动无解，不能当作包已隔离并继续加载。
     mgr1 = _PluginManager()
     try:
-        await mgr1.initialize()
-        assert mgr1.initialized
+        with pytest.raises(PluginError, match="自动升级失败"):
+            await mgr1.initialize()
         assert not b_executed.exists(), "不兼容旧插件 B 绝不能被导入执行"
         assert "incompat_b" not in sys.modules
         assert registry.by_name("incompat_b").info.enabled is True
@@ -2402,6 +2403,7 @@ async def test_corrupt_local_source_fallback_wheel_cancels_rebuild_and_enables_s
         pkg_name="fb_local_a",
         init_code=src_a_code,
     )
+
     reg = PluginRegistryCollection.build([PluginRecord])
     await reg.activate()
     monkeypatch.setattr(config, "plugin_registry", reg)

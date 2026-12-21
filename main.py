@@ -883,7 +883,8 @@ def main():
         ):
             logger.error(
                 f"开发后端端口 {http_port} 已被占用，取消启动。"
-                "可通过 AUTO_MAS_HTTP_PORT 指定其他端口。"
+                "可运行 `uv run --no-sync python scripts/dev_doctor.py` 查看占用情况，"
+                "加 `--kill-dev` 清理当前仓库残留后端，或通过 AUTO_MAS_HTTP_PORT 指定其他端口。"
             )
             sys.exit(1)
         logger.info(f"后端监听端口: {http_port}")
