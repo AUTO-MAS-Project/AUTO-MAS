@@ -283,6 +283,25 @@ forbid = "禁止用 type: ignore 掩盖跨平台契约类型不兼容。"
 fix = "修复报错处的平台类型声明后重跑 uv run --no-sync mypy --config-file mypy-platform.ini --platform darwin。"
 
 [[checks]]
+id = "DEAD-TESTED-FUNCS"
+title = "禁止测试调用 0 生产引用的 app/ 死函数"
+workflow = "python-tests.yml"
+suite = "backend"
+cwd = "."
+command = ["python", "scripts/check_test_dead_symbols.py"]
+local_args = ["--base", "{base_ref}"]
+env = "stdlib"
+tier = "fast"
+globs = [
+  "app/**",
+  "tests/**",
+  "scripts/check_test_dead_symbols.py",
+  ".github/workflows/python-tests.yml",
+]
+forbid = "禁止只为无生产调用的死函数保留或新增测试。"
+fix = "删除该死函数及其测试，或确认生产入口已正确调用后重跑 python scripts/check_test_dead_symbols.py --base origin/dev。"
+
+[[checks]]
 id = "SDK-CONTRACT"
 title = "SDK 版本变更声明检查"
 workflow = "check-sdk.yml"

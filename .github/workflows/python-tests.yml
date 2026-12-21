@@ -101,3 +101,9 @@ jobs:
           uv run --no-sync python scripts/ci_checks.py run MYPY-WIN32
           uv run --no-sync python scripts/ci_checks.py run MYPY-LINUX
           uv run --no-sync python scripts/ci_checks.py run MYPY-DARWIN
+
+      - name: Check for tests calling dead app functions
+        if: steps.scope.outputs.run_python == 'true' && matrix.os == 'ubuntu-latest'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: uv run --no-sync python scripts/ci_checks.py run DEAD-TESTED-FUNCS -- --base "$BASE_SHA"
