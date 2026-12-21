@@ -90,41 +90,6 @@ def sanitize_global_setting(setting: "GlobalConfig") -> Frame:
     return payload
 
 
-def collect_worker_import_roots() -> list[str]:
-    """收集子执行器导入根目录，将已启用的本地源码插件置于 sys.path 之前。"""
-    from app.core import Plugin
-    from app.plugin.types import PluginState
-
-    roots: list[str] = []
-    seen: set[str] = set()
-
-    def add(raw: str) -> None:
-        if not raw:
-            return
-        resolved = os.path.abspath(raw)
-        key = os.path.normcase(resolved)
-        if key not in seen:
-            seen.add(key)
-            roots.append(resolved)
-
-    # 本地源码插件在宿主侧仅靠临时 SourceFinder 导入，不会写入 sys.path；
-    # 涵盖脚本、服务与游戏适配插件，确保子执行器优先导入与宿主一致的本地源码。
-    for record in Plugin.list_plugins():
-        if (
-            record.info.state != PluginState.ENABLED
-            or record.info.is_core
-            or record.info.source != "local"
-            or record._project_dir is None
-        ):
-            continue
-        project_dir = record._project_dir.resolve()
-        if project_dir.is_dir():
-            add(str(project_dir))
-    for path in sys.path:
-        add(path)
-    return roots
-
-
 def collect_service_plugins(entry: "ScriptEntry") -> tuple[str | None, list[Frame]]:
     """收集当前托管适配器在子执行器内所需的已启用依赖服务/引擎插件（含脱敏只读配置）。"""
     from app.core import Plugin
@@ -790,8 +755,8 @@ class RemoteL3Runner:
             "version": getattr(Config, "VERSION", ""),
             "proxy": proxy,
             "setting": setting_snapshot,
-            # 任务计划程序启动的解释器不会继承宿主挂载的 SDK、插件库与本地源码插件目录。
-            "import_roots": collect_worker_import_roots(),
+            # 任务计划程序启动的解释器不会继承宿主挂载的 SDK 与插件库。
+            "import_roots": [os.path.abspath(path) for path in sys.path if path],
             "tree": mirror.snapshot(self.script),
             "paths": {
                 **{
