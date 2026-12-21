@@ -22,8 +22,6 @@ const screens: Record<string, AnalyticsScreen> = {
   Queue: 'queue',
   Scheduler: 'scheduler',
   History: 'history',
-  CommunityToolSign: 'community_sign',
-  CommunityToolActivity: 'community_activity',
   ThemeStore: 'theme_store',
   Settings: 'settings',
   Taskboard: 'taskboard',

@@ -68,12 +68,12 @@ from app.plugin.types import (
     MARKET_GATE_TAG,
     PLUGIN_ID_PATTERN,
     PLUGIN_ID_TAG_PREFIX,
-    RESTRICTED_PLUGIN_NAMES,
     LifecycleContext,
     PluginCodeDrift,
     PluginState,
     SourceChange,
     SourcesChangedPayload,
+    restricted_plugin_names,
 )
 from app.plugin.uv.precheck import host_dependencies
 from app.plugin.ws_relay import PluginWsRelay
@@ -823,7 +823,7 @@ class _PluginManager:
         # 它的启用请求走上面的早退，重载时拆下游再恢复的那一段由内部语境放行，
         # 因此跨日失效或手动锁定都不会让在用的插件掉线。
         if (
-            name in RESTRICTED_PLUGIN_NAMES
+            name in restricted_plugin_names()
             and ctx != LifecycleContext.RELOAD_CASCADE
             and not record.info.enabled
             and not is_unlocked()
