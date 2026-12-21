@@ -9,6 +9,7 @@ from app.config import ConfigCollection, ConfigEntry, ConfigGroup
 from app.core.config.upgrade import (
     CONFIG_FILES,
     MIGRATION_RECORD,
+    _document,
     convert_legacy,
     retire_baah_plans,
     upgrade_json_configs,
@@ -261,3 +262,31 @@ asyncio.run(run())
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("content", [b"", b"\xef\xbb\xbf \r\n"])
+def test_blank_legacy_json_migrates_with_defaults(tmp_path, content):
+    nodes = {key: _Profile.build() for _, _, key in CONFIG_FILES}
+    for old, _, _ in CONFIG_FILES:
+        config_io.write_file(tmp_path / old, {"Values": {"Revision": 3}})
+    (tmp_path / "EmulatorConfig.json").write_bytes(content)
+
+    upgrade_json_configs(tmp_path, nodes)
+
+    assert config_io.read_dict_file(tmp_path / "emulators.yaml") == {
+        "Values": {"Revision": 1}
+    }
+    assert config_io.read_dict_file(tmp_path / "scripts.yaml") == {
+        "Values": {"Revision": 3}
+    }
+    assert not (tmp_path / "EmulatorConfig.json").exists()
+    assert (tmp_path / "legacy-json" / "EmulatorConfig.json").read_bytes() == content
+
+
+def test_blank_legacy_json_document_reads_as_empty(tmp_path):
+    (tmp_path / "EmulatorConfig.json").write_bytes(b"")
+
+    assert _document(tmp_path, "emulators", "EmulatorConfig") == {
+        "order": [],
+        "data": {},
+    }
