@@ -61,7 +61,10 @@ from app.plugin.runtime.legacy_game_config import (
     legacy_users as _users,
 )
 from app.plugin.runtime.registry_read import game_config_owners, registry_infos
-from app.plugin.runtime.version_plugins import bundled_plugins
+from app.plugin.runtime.version_plugins import (
+    bundled_plugins,
+    config_signal_adapter_minimum,
+)
 from app.plugin.types import PluginCodeDrift, PluginState
 from app.utils import UTC4, get_logger, io, looks_like_dpapi_blob
 from app.utils import constants as _utils_constants
@@ -133,7 +136,8 @@ async def upgrade_data(
     required = (
         required_adapter_plugins(config.config_path) if needs_plugin_upgrade else {}
     )
-    if "hsr_adapter" in required and version == "v2.2":
+    # 旧 HSR 托管不再触发补装，仍按原索引保留接手前的配置备份。
+    if version == "v2.2":
         await asyncio.to_thread(
             backup_legacy_hsr, config.config_path, config.database_path
         )
@@ -1418,23 +1422,6 @@ MAAFW_FAMILY_PLUGINS = frozenset({"maafw_adapter", "m9a_adapter", "mss_adapter"}
 # 准备装进插件环境；只写下限，和依赖同一个库的插件按各自范围共存。
 _HOST_LIBRARIES: dict[str, str] = {}
 
-# 按 HSR 托管里填的路径推断的引擎插件：不接手托管类型，缺了不妨碍配置激活。
-HSR_ENGINE_PLUGINS = frozenset({"hsr_m7a", "hsr_sra"})
-# [迁移期，后续移除] 旧配置钩子切换为模型信号期间的额外版本下限。
-# 配套插件迁移及支持基线切换完成后，与专用查询、检查及下限合并逻辑一起移除。
-_CONFIG_SIGNAL_ADAPTER_VERSIONS = {
-    "maa_adapter": Version("0.1.10"),
-    "whimbox_adapter": Version("0.1.3"),
-    "bettergi_adapter": Version("0.1.2"),
-    MAAEND_ADAPTER_NAME: Version("0.1.2"),
-    "okww_adapter": Version("0.1.2"),
-    OKNTE_ADAPTER_NAME: Version("0.1.1"),
-    "maafw_adapter": Version("0.3.5"),
-    "m9a_adapter": Version("0.3.4"),
-    "mss_adapter": Version("0.3.4"),
-    "zzzod_adapter": Version("0.1.2"),
-}
-
 
 def _minimum_version(name: str) -> Version | None:
     # MFW 0.2.x 直接导入同族插件的模块，与 0.3 的服务接口不能混装。
@@ -1442,14 +1429,9 @@ def _minimum_version(name: str) -> Version | None:
     for entry in (*table.adapters, *table.presets, *table.companions):
         if entry.pluginName == name and entry.minVersion is not None:
             minimum = Version(entry.minVersion)
-            signal_minimum = _CONFIG_SIGNAL_ADAPTER_VERSIONS.get(name)
+            signal_minimum = config_signal_adapter_minimum(name)
             return max(minimum, signal_minimum) if signal_minimum else minimum
-    return _CONFIG_SIGNAL_ADAPTER_VERSIONS.get(name)
-
-
-def config_signal_adapter_minimum(name: str) -> Version | None:
-    """[迁移期，后续移除] 查询配置钩子迁移要求的专项版本。"""
-    return _CONFIG_SIGNAL_ADAPTER_VERSIONS.get(name)
+    return config_signal_adapter_minimum(name)
 
 
 def adapter_package(config_type: str) -> str | None:
@@ -1468,7 +1450,7 @@ def automatic_plugin_packages(
     required: dict[str, str], registry: PluginRegistryCollection, uninstalled: list[str]
 ) -> dict[str, str]:
     """已升级的数据只补装首次接手或仍希望启用的插件；发现新包前读取持久意图。"""
-    packages = {
+    return {
         name: package
         for name, package in required.items()
         if (
@@ -1477,11 +1459,6 @@ def automatic_plugin_packages(
             else name not in uninstalled
         )
     }
-    # 引擎依赖 HSR 托管的服务；用户停用托管后不能经引擎依赖把它重新启用。
-    if "hsr_adapter" in required and "hsr_adapter" not in packages:
-        packages.pop("hsr_m7a", None)
-        packages.pop("hsr_sra", None)
-    return packages
 
 
 def adapter_plugin_types(name: str) -> set[str]:
@@ -1494,19 +1471,15 @@ def adapter_plugin_types(name: str) -> set[str]:
     }
 
 
-def _indexed_entries(config_path: Path) -> Iterator[tuple[str, Any]]:
-    """只遍历活动集合索引。HSR 的引擎路径从同一索引对应的托管读取。"""
+def _indexed_types(config_path: Path) -> Iterator[str]:
+    """只按活动集合的登记类型匹配，不从旧版托管的路径推断插件。"""
     for name in ("ScriptConfig.json", "PlanConfig.json", "scripts.yaml", "plans.yaml"):
         path = config_path / name
         if not path.is_file() or is_blank_file(path):
             continue
         document = _utils_io.read_dict_file(path, allow_empty=True)
-        entries = document.get("data", document)
         for item in document.get("order", document.get("instances", [])):
-            yield (
-                item["type"],
-                entries.get(item.get("uid")) if isinstance(entries, dict) else None,
-            )
+            yield item["type"]
 
 
 def required_adapter_plugins(config_path: Path) -> dict[str, str]:
@@ -1514,18 +1487,9 @@ def required_adapter_plugins(config_path: Path) -> dict[str, str]:
     table = bundled_plugins()
     by_type = {kind: p for p in table.adapters for kind in p.configTypes}
     required = {}
-    for kind, entry in _indexed_entries(config_path):
+    for kind in _indexed_types(config_path):
         if target := by_type.get(kind):
             required[target.pluginName] = target.packageName
-        if kind == "HSRConfig" and isinstance(entry, dict):
-            info = entry.get("Info", {})
-            if isinstance(info, dict):
-                for engine in ("M7A", "SRA"):
-                    path = info.get(f"{engine}Path")
-                    if isinstance(path, str) and path.strip():
-                        required[f"hsr_{engine.lower()}"] = (
-                            f"auto-mas-hsr-{engine.lower()}"
-                        )
     # v1.8 之前仍按目录保存专项，尚无聚合集合索引。
     if any(config_path.glob("MaaConfig/*/config.json")) or any(
         config_path.glob("MaaPlanConfig/*/config.json")
@@ -1558,7 +1522,7 @@ def required_minimum_versions(config_path: Path) -> dict[str, Version]:
 
 def required_host_libraries(config_path: Path) -> list[str]:
     """配置里的宿主内置托管要装进插件环境的库（需求串）；没有这类托管时为空。"""
-    types = {kind for kind, _ in _indexed_entries(config_path)}
+    types = set(_indexed_types(config_path))
     return sorted(
         {requirement for kind, requirement in _HOST_LIBRARIES.items() if kind in types}
     )
@@ -1581,18 +1545,14 @@ class RequiredPluginUnavailable(Exception):
 async def install_adapter_plugins(required: dict[str, str]) -> None:
     """在领域集合激活前复用插件安装及启用入口，失败时中止配置升级。
 
-    受管启动不在进程内装包：缺的插件全部列出后按插件加载阶段一次失败；按托管路径推断
-    的 HSR 引擎不算必需插件，缺了只记警告。
+    受管启动不在进程内装包，缺的插件全部列出后按插件加载阶段一次失败。
     已装好的插件加载或启用失败时，按插件 ID 记为 load_failed / not_enabled（errorType
     只带异常类型名），汇总后一次失败，修复页能拿到具体插件。
     普通启动仍在进程内补装：装包失败、专项旧版本装好但要重启（BELOW_MINIMUM_*）或装后
     仍未登记时，同样按插件记为 not_installed / version_mismatch 并入同一份清单，不丢掉
     已核对出的其他插件。
     """
-    from app.core.plugin.required import (
-        managed_plugin_environment,
-        missing_plugins_error,
-    )
+    from app.core.plugin.required import missing_plugins_error
 
     missing = []
     cause: BaseException | None = None
@@ -1601,10 +1561,6 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
         try:
             await install_adapter_plugin(name, package)
         except RequiredPluginUnavailable as error:
-            if name in HSR_ENGINE_PLUGINS and managed_plugin_environment():
-                # 受管启动不补装引擎；它不接手托管类型，与必需插件核对一致，不拦启动。
-                logger.warning(f"HSR 引擎插件 {package} 未就绪，可在插件中心补装")
-                continue
             if error.__cause__ is not None:
                 logger.opt(exception=error.__cause__).warning(
                     f"补装必需插件 {package} 未就绪：{error.missing.reason}"
@@ -1774,7 +1730,7 @@ def backup_legacy_baah(config_path: Path, database_path: Path) -> None:
 
 
 def backup_legacy_hsr(config_path: Path, database_path: Path) -> None:
-    """首次由 HSR 插件接管时保存原托管、账号和同一时点的数据库。"""
+    """升级旧 HSR 托管时保存原托管、账号和同一时点的数据库。"""
     _backup_legacy_adapter(
         config_path,
         database_path,

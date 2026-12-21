@@ -119,10 +119,20 @@ export async function readStartupConflictReport(appRoot: string) {
     }
   }
   const recovery = evidence.recoveryResult
+  const initial = evidence.initialFailure as { stage?: unknown; code?: unknown } | undefined
   const report: PluginConflictReport = {
+    initialFailure:
+      typeof initial?.stage === 'string' &&
+      typeof initial.code === 'string' &&
+      (initial.stage !== evidence.failedStage || initial.code !== evidence.code)
+        ? { stage: initial.stage, code: initial.code }
+        : undefined,
     operationId: manifest.operationId,
     retryOnly: manifest.stage === 'swapping',
     stage: evidence.failedStage,
+    dataRestored: typeof evidence.dataRestored === 'boolean' ? evidence.dataRestored : undefined,
+    lastSuccessfulStage:
+      typeof evidence.lastSuccessfulStage === 'string' ? evidence.lastSuccessfulStage : undefined,
     code: evidence.code,
     startupOutcome: outcome,
     recovery:
@@ -153,25 +163,24 @@ export async function readStartupConflictReport(appRoot: string) {
         ![item.pluginName, item.packageName, item.displayName, item.installedVersion].every(
           v => typeof v === 'string'
         ) ||
-        !['scripts', 'plans', 'games'].every(
-          k => Number.isSafeInteger(item.affectedData?.[k]) && item.affectedData[k] >= 0
-        )
+        (item.affectedData !== null &&
+          !['scripts', 'plans', 'games'].every(
+            k => Number.isSafeInteger(item.affectedData?.[k]) && item.affectedData[k] >= 0
+          ))
       )
         return []
-      const {
-        pluginName,
-        packageName,
-        displayName,
-        installedVersion,
-        affectedData: { scripts, plans, games },
-      } = item
+      const { pluginName, packageName, displayName, installedVersion, affectedData } = item
       return [
         {
           pluginName,
           packageName,
           displayName,
           installedVersion,
-          affectedData: { scripts, plans, games },
+          affectedData: affectedData && {
+            scripts: affectedData.scripts,
+            plans: affectedData.plans,
+            games: affectedData.games,
+          },
           requiresDist: [],
           dependents: [],
           effectiveSpecifier: null,

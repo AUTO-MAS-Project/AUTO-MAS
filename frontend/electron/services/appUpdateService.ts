@@ -277,6 +277,43 @@ const initial = (): AppUpdateSnapshot => /* 创建独立的空更新快照，作
   file: null,
   message: null,
 })
+// 受管升级独立取得并核验发行包，旧后端只负责排空业务。取消时先关闭写入再切换下载源。
+async function downloadInstaller(
+  url: string,
+  destination: string,
+  expectedHash: string,
+  signal: AbortSignal,
+  progress: (downloaded: number, total: number, speed: number) => void
+) {
+  if (new URL(url).protocol !== 'https:') throw new Error('安装包地址无效')
+  const network = session.fromPartition('app-installer:' + randomUUID())
+  const response = await network.fetch(url, { signal, credentials: 'omit', cache: 'no-store' })
+  if (!response.ok || !response.body)
+    throw new Error('下载安装包失败（HTTP ' + response.status + '）')
+  const file = await fs.open(destination, 'wx')
+  const hash = createHash('sha256')
+  const started = performance.now()
+  const total = Number(response.headers.get('content-length')) || 0
+  let size = 0
+  const reader = response.body.getReader()
+  try {
+    for (;;) {
+      signal.throwIfAborted()
+      const { done, value } = await reader.read()
+      if (done) break
+      await file.writeFile(value)
+      hash.update(value)
+      size += value.byteLength
+      progress(size, total, Math.round((size * 1000) / Math.max(1, performance.now() - started)))
+    }
+    signal.throwIfAborted()
+    if (hash.digest('hex') !== expectedHash) throw new Error('安装包摘要不匹配，请重新下载')
+  } finally {
+    await reader.cancel().catch(() => {})
+    await file.close()
+  }
+}
+
 export class AppUpdateService {
   snapshot = initial()
   private abort: AbortController | null = null
@@ -470,8 +507,14 @@ export class AppUpdateService {
             preflight = false
             return this.confirm(plan, control)
           },
-          download: async (hash, control) => {
-            const { file, material } = await this.download(version, input, control, hash)
+          download: async (hash, control, ownerStartedAt) => {
+            const { file, material } = await this.download(
+              version,
+              input,
+              control,
+              hash,
+              ownerStartedAt
+            )
             control.throwIfAborted()
             const installer = await this.extractInstaller(file, material, hash)
             control.throwIfAborted()
@@ -539,7 +582,8 @@ export class AppUpdateService {
     version: string,
     input: AppUpdateSettings,
     signal: AbortSignal,
-    expectedHash?: string
+    expectedHash?: string,
+    ownerStartedAt?: string
   ) {
     // 同一次更新持有整体取消信号；换源只中断当前下载，收尾后在原流程内继续。
     let current = input
@@ -592,7 +636,7 @@ export class AppUpdateService {
               throw new Error('所选更新版本已变化，请重新检查更新')
             if (typeof release.url === 'string' && release.url) url = release.url
           }
-          material = await UpdateMaterial.create(this.root, 'package', version)
+          material = await UpdateMaterial.create(this.root, 'package', version, ownerStartedAt)
           this.material = material
           const file = path.join(material.directory, asset)
           currentSignal.throwIfAborted()
@@ -603,28 +647,39 @@ export class AppUpdateService {
             message: null,
           }
           this.emit('progress')
-          await downloadAndCopy(
-            this.backendUrl(),
-            {
+          if (expectedHash) {
+            await downloadInstaller(
               url,
-              rid: version,
-              downloader: this.downloader,
-              ...(expectedHash && { content_hash: expectedHash }),
-            },
-            `${file}.part`,
-            {
-              signal: currentSignal,
-              progress: value => {
-                // 将后端下载字节、总量和速度写入前端更新快照并发布进度事件。
-                Object.assign(this.snapshot, {
-                  downloaded_size: value.downloaded ?? 0,
-                  file_size: value.total ?? 0,
-                  speed: value.speed ?? 0,
-                })
+              file + '.part',
+              expectedHash,
+              currentSignal,
+              (downloaded_size, file_size, speed) => {
+                Object.assign(this.snapshot, { downloaded_size, file_size, speed })
                 this.emit('progress')
+              }
+            )
+          } else
+            await downloadAndCopy(
+              this.backendUrl(),
+              {
+                url,
+                rid: version,
+                downloader: this.downloader,
               },
-            }
-          )
+              `${file}.part`,
+              {
+                signal: currentSignal,
+                progress: value => {
+                  // 将后端下载字节、总量和速度写入前端更新快照并发布进度事件。
+                  Object.assign(this.snapshot, {
+                    downloaded_size: value.downloaded ?? 0,
+                    file_size: value.total ?? 0,
+                    speed: value.speed ?? 0,
+                  })
+                  this.emit('progress')
+                },
+              }
+            )
           currentSignal.throwIfAborted()
           await fs.rename(`${file}.part`, file)
           await material.setPhase('ready')

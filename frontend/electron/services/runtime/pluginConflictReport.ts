@@ -8,6 +8,7 @@ export interface StartupRetry {
 
 export interface ConflictPlugin {
   action?: string
+  enabled?: boolean
   pluginName: string
   packageName: string
   displayName: string
@@ -18,7 +19,8 @@ export interface ConflictPlugin {
   effectiveSpecifier: string | null
   requiresDist: readonly string[]
   dependents: readonly string[]
-  affectedData: { scripts: number; plans: number; games: number }
+  /** 未提供配置快照时保留未知状态。 */
+  affectedData: { scripts: number; plans: number; games: number } | null
 }
 
 export interface PluginConflictRow {
@@ -43,6 +45,9 @@ export interface PluginConflictReport {
   choices?: readonly ConflictPlugin[]
   confirmedUninstalls?: readonly string[]
   backup?: { id: string; completedAt: string }
+  dataRestored?: boolean
+  lastSuccessfulStage?: string
+  initialFailure?: { stage: string; code: string }
   recovery?:
     | 'not_needed'
     | 'restored_previous'
@@ -155,6 +160,9 @@ export function uninstallConflictReport(
       : '选中的卸载项仍被保留插件依赖，请调整卸载项后重新预览',
     conflicts: uninstallConflicts.map(conflict => {
       const plugin = pluginsByName.get(conflict.pluginName)
+      const dependents = conflict.dependents.length
+        ? conflict.dependents.map(dep => dep.pluginName)
+        : (plugin?.dependents ?? []).filter(name => pluginsByName.get(name)?.action !== 'uninstall')
       return {
         pluginName: conflict.pluginName,
         packageName: conflict.packageName,
@@ -162,7 +170,7 @@ export function uninstallConflictReport(
         installedVersion: plugin?.installedVersion,
         message: conflict.reason === 'required_by_release' ? '本次发行必装插件' : undefined,
         requirements: [...new Set(conflict.dependents.flatMap(dep => dep.requirement || []))],
-        dependents: [...new Set(conflict.dependents.map(dep => displayName(dep.pluginName)))],
+        dependents: [...new Set(dependents.map(displayName))],
         dependencyPaths: conflict.dependents.map(dep => dep.path.map(displayName)),
         affectedData: plugin?.affectedData,
         reason:
@@ -227,7 +235,7 @@ export const canonicalPackage = (name: string) =>
     .replace(/[-_.]+$/, '')
     .replace(/[-_.]+/g, '-')
 const PACKAGE_TOKEN = /[a-zA-Z0-9][a-zA-Z0-9_.-]*/g
-const REQUIREMENT_PACKAGE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*/
+export const REQUIREMENT_PACKAGE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*/
 const NO_PACKAGE =
   /(?:there (?:is no version|are no versions) of|no versions? of) ([a-zA-Z0-9][a-zA-Z0-9_.-]*)|([a-zA-Z0-9][a-zA-Z0-9_.-]*) was not found in the package registry/gi
 

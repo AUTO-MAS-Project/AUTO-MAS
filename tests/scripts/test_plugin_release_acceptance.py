@@ -1,4 +1,4 @@
-"""发行源配套验收：精确 SDK、证据摘要、升级替换与批次状态口径。"""
+"""发行源配套验收：SDK 兼容范围、证据摘要、升级替换与批次状态口径。"""
 
 from __future__ import annotations
 
@@ -221,14 +221,19 @@ def _args(host: Path, manifest: Path, source: str, *extra: str) -> list[str]:
     ]
 
 
-def test_inspect_wheel_requires_exact_sdk_for_plugins_only(tmp_path):
+def test_inspect_wheel_checks_sdk_compatibility(tmp_path):
     exact = _wheel(tmp_path, version="2.0.0", core="==5.10.0b2.dev5")
     assert (
         inspect_wheel(exact, sdk_version="5.10.0b2.dev5").plugin_id == "sample_plugin"
     )
     ranged = _wheel(tmp_path / "r", version="2.0.0", core=">=5.9,<6")
+    assert (
+        inspect_wheel(ranged, sdk_version="5.10.0b2.dev5").plugin_id == "sample_plugin"
+    )
     with pytest.raises(SdkVersionMismatch):
-        inspect_wheel(ranged, sdk_version="5.10.0b2.dev5")
+        inspect_wheel(ranged, sdk_version="6.0")
+    with pytest.raises(SdkVersionMismatch):
+        inspect_wheel(exact, sdk_version="5.10.0b2.dev6")
     helper = _wheel(tmp_path / "h", package="helper", plugin_id=None, core=">=1.0")
     assert inspect_wheel(helper, sdk_version="5.10.0b2.dev5").plugin_id is None
 

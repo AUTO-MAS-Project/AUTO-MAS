@@ -52,6 +52,7 @@
     "requirements": "版本約束",
     "dependents": "依賴者",
     "affected": "受影響資料",
+    "affectedUnknown": "無法確認受影響的設定和計劃數量",
     "affectedCounts": "{scripts} 個託管配置、{plans} 個計劃、{games} 個遊戲配置",
     "chooseUninstalls": "選擇要解除安裝的外掛",
     "previewAgain": "重新預檢",
@@ -65,6 +66,10 @@
     "resolvedPackages": "最終套件變更",
     "exitRepair": "退出修復",
     "stages": {
+      "environment_ready": "環境已就緒",
+      "plugin_load": "載入外掛",
+      "config_migration": "升級設定",
+      "business_start": "啟動業務",
       "draining_and_preparing": "排空任務並準備候選環境",
       "handoff_pending": "等待交接",
       "swapping": "換入候選環境",
@@ -84,7 +89,12 @@
       "candidate_prepare": "準備候選環境",
       "candidate_verify": "校驗候選環境"
     },
+    "lastSuccessful": "最後成功階段  {stage}",
+    "dataRestored": "已還原設定、資料和歷程記錄。",
+    "dataUnchanged": "備份後資料未變動，無需還原。",
+    "dataUnknown": "尚未確認資料還原結果。",
     "recovered": {
+      "launch": "已完成安裝，上次自動啟動失敗。本次已正常啟動。",
       "hot": "熱更新失敗，已回復並略過該提交（{reason}）",
       "plugins": "外掛變更失敗，已還原舊環境（{reason}）",
       "install": "上次安裝未通過版本檢查，已啟動原有版本。"

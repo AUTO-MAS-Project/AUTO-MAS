@@ -101,7 +101,9 @@ function archivedBatch(root: string, id: string) {
 
 function settledBatch(op: StartupOperation): PluginBatchSnapshot {
   if (op.status === 'rolled_back') {
-    const { code, failedStage, dataRestored, missingPackages } = op.failureEvidence
+    const { initialFailure, dataRestored, missingPackages } = op.failureEvidence
+    const code = initialFailure?.code ?? op.failureEvidence.code
+    const failedStage = initialFailure?.stage ?? op.failureEvidence.failedStage
     const stage =
       failedStage === 'plugin_load'
         ? '插件加载未完成'
@@ -157,7 +159,13 @@ export class PluginBatchService {
 
   startupRepairOperation() {
     const { phase, operationId } = this.snapshot
-    if (phase !== 'repair' || !operationId || this.current || this.backend().getStatus().isRunning)
+    if (
+      phase !== 'repair' ||
+      !operationId ||
+      !this.snapshot.canEnterRepair ||
+      this.current ||
+      this.backend().getStatus().isRunning
+    )
       return
     const active = this.activeOperation()
     if (active?.operationId === operationId) return { operationId, repairOperationId: operationId }
@@ -216,6 +224,12 @@ export class PluginBatchService {
         : archivedBatch(appRoot, pointer.operationId)
     if (!op?.pluginBatch || op.operationId !== pointer.operationId || op.status === 'cancelled')
       return
+    if (op.activationPending)
+      return {
+        phase: 'repair',
+        operationId: op.operationId,
+        message: '环境已提交，自动业务尚未确认放行，请重新启动。',
+      }
     if (pointer.repreview)
       return {
         phase: 'failed',
@@ -316,9 +330,9 @@ export class PluginBatchService {
     const url = backend.getRuntimeApiEndpoints()?.local
     if (!url) throw new Error('本机后端未就绪')
     const pid = backend.upgradeBackendPid
-    const startedAt = await processStart(pid)
-    if (!startedAt) throw new Error('无法核对旧后端进程')
     const client = createRuntimeClient(runtime)
+    const startedAt = await processStart(pid, client)
+    if (!startedAt) throw new Error('无法核对旧后端进程')
     const startup = new StartupHandoff(config, backend, async () => false)
     const branchAbort = new AbortController()
     const signal = AbortSignal.any([batch.controller.signal, branchAbort.signal])
@@ -541,19 +555,23 @@ export class PluginBatchService {
       batch.closing = true
       this.set({ ...this.snapshot, phase: 'handoff', message: '正在刷盘并保存本批数据备份' })
       checkpoint(appRoot, op, 'backing_up')
+      op.failureEvidence.lastSuccessfulStage = 'candidate_verify'
       op.backup = await onlineBackup({ operationId: id, ownerId, instanceId }, (endpoint, body) =>
         backend.requestHandoffControl(endpoint, body)
       )
       signal.throwIfAborted()
       checkpoint(appRoot, op, 'handoff_pending', 'waiting_handoff')
       progress('正在受控停止旧后端')
+      op.failureEvidence.lastSuccessfulStage = 'change_drain_backup'
       await backend.stopForUpgrade(pid, leaseId)
       signal.throwIfAborted()
       await handoff.verifyTakeover()
       op.processHandoff.oldBackend.exitedAt = new Date().toISOString()
       checkpoint(appRoot, op, 'backing_up')
       progress('正在核对关停前的最后写入与备份')
+      op.failureEvidence.lastSuccessfulStage = 'verify_takeover'
       op.backup = await handoff.quiescentBackup(op.kind)
+      op.failureEvidence.lastSuccessfulStage = 'backup_quiescent'
       // 检查停机期间已确认撤回的候选版本；Runtime 会在换入时核对磁盘与快照。
       const earlierExclusions = digest(op.failureEvidence.excludedVersions)
       await queryOnlineBatchYanks(startupSource(config, id), op, signal, op.candidate.pluginPins)

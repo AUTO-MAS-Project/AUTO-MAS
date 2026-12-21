@@ -73,7 +73,9 @@ def test_account_webhook_upgrade_only_removes_empty_shadow(tmp_path, kind):
         ("BetterGIConfig", "bettergi_adapter", "auto-mas-bettergi-adapter"),
         ("SrcConfig", "src_adapter", "auto-mas-src-adapter"),
         ("BAAHConfig", "baah_adapter", "auto-mas-baah-adapter"),
-        ("HSRConfig", "hsr_adapter", "auto-mas-hsr-adapter"),
+        ("SRAConfig", "sra_adapter", "auto-mas-sra-adapter"),
+        ("M7AConfig", "m7a_adapter", "auto-mas-m7a-adapter"),
+        ("OkApConfig", "okap_adapter", "auto-mas-okap-adapter"),
         ("OkwwConfig", "okww_adapter", "auto-mas-okww-adapter"),
         ("OkwwPlanConfig", "okww_adapter", "auto-mas-okww-adapter"),
         ("ZzzOdConfig", "zzzod_adapter", "auto-mas-zzzod-adapter"),
@@ -100,35 +102,22 @@ def test_upgrade_detects_only_collection_types(tmp_path, config_type, name, pack
     assert required_adapter_plugins(tmp_path) == {}
 
 
-def test_hsr_upgrade_installs_only_engines_used_by_managed_scripts(tmp_path):
-    """按真实 HSR 索引取托管路径的并集，其他类型和未索引正文不触发安装。"""
-    first, second, general, extra = map(str, (uuid4() for _ in range(4)))
-    order = [
-        {"uid": first, "type": "HSRConfig"},
-        {"uid": second, "type": "HSRConfig"},
-        {"uid": general, "type": "GeneralConfig"},
-    ]
-    entries = {
-        first: {"Info": {"M7APath": "M7A"}},
-        second: {"Info": {"SRAPath": ""}},
-        general: {"Info": {"SRAPath": "other"}},
-        extra: {"Info": {"SRAPath": "orphan"}},
+def test_legacy_hsr_paths_do_not_request_retired_engines(tmp_path):
+    """旧托管保留原件，路径不能作为新适配器的配置或触发旧包补装。"""
+    first, second = str(uuid4()), str(uuid4())
+    path = tmp_path / "ScriptConfig.json"
+    document = {
+        "instances": [
+            {"uid": first, "type": "HSRConfig"},
+            {"uid": second, "type": "M7AConfig"},
+        ],
+        first: {"Info": {"M7APath": "M7A", "SRAPath": "SRA"}},
+        second: {},
     }
-
-    def save():
-        config_io.write_file(
-            tmp_path / "ScriptConfig.json", {"instances": order, **entries}
-        )
-
-    save()
-    expected = {"hsr_adapter": "auto-mas-hsr-adapter", "hsr_m7a": "auto-mas-hsr-m7a"}
-    assert required_adapter_plugins(tmp_path) == expected
-    entries[second]["Info"]["SRAPath"] = "SRA"
-    save()
-    assert required_adapter_plugins(tmp_path) == {
-        **expected,
-        "hsr_sra": "auto-mas-hsr-sra",
-    }
+    config_io.write_file(path, document)
+    before = path.read_bytes()
+    assert required_adapter_plugins(tmp_path) == {"m7a_adapter": "auto-mas-m7a-adapter"}
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize(

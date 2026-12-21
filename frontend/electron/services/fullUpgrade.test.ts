@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import AdmZip from 'adm-zip'
@@ -155,25 +155,19 @@ beforeEach(async () => {
         archive,
         archiveSha256: hash,
       })
+    if (url.endsWith(archive)) {
+      expect(gate.active).toBe(true)
+      expect(url).toContain('cnb.cool/')
+      trace.push('download')
+      return new Response(new Uint8Array(readFileSync(shared)))
+    }
     expect(url).toContain('/' + sourceCommit + '/')
     if (url.endsWith('uv.lock')) return new Response('version=1')
     if (url.endsWith('.python-version')) return new Response(target.pythonVersion)
     return new Response('[project]\nversion="5.10.0b2"\ndependencies=["pydantic>=2"]')
   })
-  vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
-    if (url.pathname === '/api/download/request') {
-      expect(gate.active).toBe(true)
-      expect(JSON.parse(String(init.body)).request).toMatchObject({
-        content_hash: hash,
-        url: expect.stringContaining('cnb.cool/'),
-      })
-      trace.push('download')
-      return Response.json({ code: 200, accepted: true })
-    }
-    if (url.pathname === '/api/download/query')
-      return Response.json({ code: 200, data: { state: 'succeeded', path: shared } })
-    if (url.pathname === '/api/download/release') return Response.json({ code: 200 })
-    throw new Error('意外请求：' + url.pathname)
+  vi.stubGlobal('fetch', async (url: URL) => {
+    throw new Error('安装包不应通过业务后端下载：' + url.pathname)
   })
   io.query.mockImplementation(async (_, state, opts) => {
     if (opts.catalogTarget)
@@ -241,6 +235,8 @@ beforeEach(async () => {
   takeover.mockImplementation(async (action, id) => {
     trace.push(action)
     expect(active()?.operationId).toBe(id)
+    if (action === 'settle' && active()?.stage === 'completed' && active()?.status === 'cancelled')
+      rmSync(join(root, 'runtime/candidates', id), { recursive: true, force: true })
     if (action === 'backup-quiescent')
       return result(id, {
         oldBackendExited: true,
@@ -290,7 +286,18 @@ beforeEach(async () => {
       })
     },
     run: async (argv: string[]) => {
-      if (argv[0] === 'environment') return result('', {})
+      if (argv[1] === 'identity')
+        return result('', { pid: Number(argv[3]), startedAt: '2026-01-02T00:00:00.000Z' })
+      if (argv[0] === 'environment') {
+        if (!trace.includes('stop'))
+          throw new OperationFailure(
+            'BACKEND_STILL_RUNNING',
+            'environment.ensure',
+            true,
+            '后端持锁'
+          )
+        return result('', {})
+      }
       expect(argv.slice(0, 2)).toEqual(['workspace', 'stage'])
       expect(argv.at(-1)).toBe(sourceCommit)
       writeJson(
@@ -327,7 +334,11 @@ beforeEach(async () => {
         trace.push('abort')
         gate.active = false
       }
-      return Response.json({ instanceId: gate.instanceId, releasedOwnerId: body.ownerId })
+      return Response.json({
+        instanceId: gate.instanceId,
+        releasedOwnerId: body.ownerId,
+        accepting: !gate.active,
+      })
     }
     return Response.json(gate)
   })
@@ -564,26 +575,24 @@ it.each([true, false])('队列为零时用真实排空状态提示后台工作�
 
 it('GitHub 换 CNB 的 IPC 不等排空，两次下载校验同一摘要，仍可按原资格取消', async () => {
   const entered = Promise.withResolvers<void>()
-  const http = globalThis.fetch
-  const hashes: string[] = []
+  const original = io.fetch.getMockImplementation()!
+  const urls: string[] = []
+  io.fetch.mockImplementation(async (url: string, init: RequestInit) => {
+    if (url.endsWith(archive)) {
+      urls.push(url)
+      if (url.includes('github.com')) {
+        entered.resolve()
+        return new Promise<Response>((_, reject) =>
+          init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true })
+        )
+      }
+    }
+    return original(url, init)
+  })
   vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
-    const body = JSON.parse(String(init.body))
-    if (url.pathname === '/api/setting/update') {
-      expect(body.data.Update.Source).toBe('CNB')
-      return Response.json({ code: 200 })
-    }
-    if (url.pathname === '/api/download/request') {
-      hashes.push(body.request.content_hash)
-      if (body.request.url.includes('github.com'))
-        return Response.json({ code: 200, accepted: true })
-    }
-    if (url.pathname === '/api/download/query' && body.url.includes('github.com')) {
-      entered.resolve()
-      return new Promise<Response>((_, reject) =>
-        init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true })
-      )
-    }
-    return http(url, init)
+    expect(url.pathname).toBe('/api/setting/update')
+    expect(JSON.parse(String(init.body)).data.Update.Source).toBe('CNB')
+    return Response.json({ code: 200 })
   })
   const done = invoke('start', version, {
     currentVersion: origin,
@@ -598,7 +607,11 @@ it('GitHub 换 CNB 的 IPC 不等排空，两次下载校验同一摘要，仍�
   try {
     await vi.waitFor(() => expect(active()?.stage).toBe('handoff_pending'))
     expect(acknowledged).toBe(true)
-    expect(hashes).toEqual([hash, hash])
+    expect(urls).toEqual([
+      expect.stringContaining('github.com/'),
+      expect.stringContaining('cnb.cool/'),
+    ])
+    expect(active()?.candidate?.installerSha256).toMatch(/^sha256:/)
     expect(gate).toMatchObject({
       ownerId: 'operation:' + id,
       leaseId: 'new-lease',
@@ -681,7 +694,8 @@ it.each(['取消', '锁变更', '安装程序变更', '候选丢失', '归属变
     expect((await status()).status).toBe(mode === '取消' ? 'cancelled' : 'failed')
     if (mode === '归属变化' || mode === '同名重封') expect(trace).not.toContain('abort')
     else if (mode !== '恢复失败') expect(gate.active).toBe(false)
-    if (mode === '恢复失败') {
+    if (mode === '恢复失败' || mode === '归属变化' || mode === '同名重封') {
+      expect((await status()).restartRequired).toBe(true)
       expect(active()).toMatchObject({
         operationId: id,
         status: 'needs_repair',
@@ -692,7 +706,10 @@ it.each(['取消', '锁变更', '安装程序变更', '候选丢失', '归属变
         },
       })
       expect(history(id)).toBeUndefined()
-    } else expect(active()).toBeUndefined()
+    } else {
+      expect(active()).toBeUndefined()
+      if (mode === '取消') expect(existsSync(join(root, 'runtime/candidates', id))).toBe(false)
+    }
     expect(backend.stopForUpgrade).not.toHaveBeenCalled()
     expect(io.spawn).not.toHaveBeenCalled()
   }
@@ -739,11 +756,7 @@ it('新版本启动重读同一区间、重算且只复核同锁候选，保留�
   expect(await done).toEqual({ code: 200 })
   // 用独立文件夹模拟 T12 完成的文件替换，不运行安装器。
   const hashes: Record<string, string> = {}
-  for (const asset of [
-    'startup_preflight/startup_preflight.exe',
-    'version-plugins.json',
-    'solver-input.json',
-  ]) {
+  for (const asset of ['version-plugins.json', 'solver-input.json']) {
     const name = 'resources/preset/' + asset
     writeJson(join(root, name), {
       target: { ...target, targetSourceCommit: sourceCommit },
@@ -976,7 +989,7 @@ it.each([
   await invoke('cancel')
   await done
 })
-it('取消时直接按原租约撤销；收到回执之前不清掉操作记录', async () => {
+it.each([false, true])('取消后先确认解封，清理被占用时保留结案记录 %s', async pending => {
   const { id, done } = await preview()
   await invoke('confirm', id, 'wait')
   await vi.waitFor(() => expect(active()?.candidate).toBeTruthy())
@@ -995,9 +1008,13 @@ it('取消时直接按原租约撤销；收到回执之前不清掉操作记录'
   await vi.waitFor(() => expect(requests).toEqual(['change-drain/abort']))
   expect(active()?.operationId).toBe(id)
   expect(gate.active).toBe(true)
+  if (pending) takeover.mockResolvedValueOnce(result(id, { cleanupPending: true }))
   finish()
   await cancelling
   await done
-  expect(active()).toBeUndefined()
+  if (pending) {
+    expect(active()).toMatchObject({ operationId: id, stage: 'completed', status: 'cancelled' })
+    expect(history(id)).toBeUndefined()
+  } else expect(active()).toBeUndefined()
   expect((await status()).status).toBe('cancelled')
 })

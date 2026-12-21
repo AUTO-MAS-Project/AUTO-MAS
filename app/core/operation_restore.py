@@ -127,6 +127,20 @@ def _managed_record(data_root: Path) -> dict | None:
     return record
 
 
+def verifying_plugin_batch(data_root: Path) -> dict | None:
+    """只读取当前进程接管的在线批次，回退旧环境时不再验证新候选。"""
+    if not os.getenv("AUTO_MAS_OPERATION_ID"):
+        return None
+    record = _managed_record(data_root)
+    if (
+        record is not None
+        and record.get("kind") == "online_plugin_batch"
+        and record.get("stage") == "verifying_boot"
+    ):
+        return record
+    return None
+
+
 def managed_startup(data_root: Path) -> bool:
     return _managed_record(data_root) is not None
 

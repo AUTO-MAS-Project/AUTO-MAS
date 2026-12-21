@@ -54,6 +54,7 @@
     "requirements": "バージョンの条件",
     "dependents": "依存元",
     "affected": "影響を受けるデータ",
+    "affectedUnknown": "影響を受ける設定とプランの件数を確認できません。",
     "affectedCounts": "管理設定 {scripts} 件、プラン {plans} 件、ゲーム設定 {games} 件",
     "chooseUninstalls": "アンインストールするプラグインを選択",
     "previewAgain": "事前確認をやり直す",
@@ -65,6 +66,10 @@
     "resolvedPackages": "最終的なパッケージ変更",
     "exitRepair": "修復を終了",
     "stages": {
+      "environment_ready": "環境の準備完了",
+      "plugin_load": "プラグインの読み込み",
+      "config_migration": "設定の移行",
+      "business_start": "サービスの起動",
       "draining_and_preparing": "タスクの終了待ちと候補環境の準備",
       "handoff_pending": "引き継ぎ待ち",
       "swapping": "候補環境への切り替え",
@@ -84,7 +89,12 @@
       "candidate_prepare": "候補環境の準備",
       "candidate_verify": "候補環境の検証"
     },
+    "lastSuccessful": "最後に完了した処理  {stage}",
+    "dataRestored": "設定、データ、履歴を復元しました。",
+    "dataUnchanged": "バックアップ後の変更がないため復元は不要です。",
+    "dataUnknown": "復元結果を確認できません。",
     "recovered": {
+      "launch": "インストール後の自動起動に失敗しましたが、今回は正常に起動しました。",
       "hot": "更新に失敗したため元に戻し、このコミットをスキップしました（{reason}）",
       "plugins": "プラグインの変更に失敗し、以前の環境に戻しました（{reason}）",
       "install": "前回のインストールはバージョンの確認に失敗したため、元のバージョンを起動しました。"

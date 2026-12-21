@@ -538,12 +538,13 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         "hostConstraints": si["hostConstraints"],
         "requirements": [
             "auto-mas-baah-adapter>=0.1.0",
-            "auto-mas-maa-adapter>=0.1.4",
-            "auto-mas-maafw-adapter>=0.3.0",
+            "auto-mas-maa-adapter>=0.1.10",
+            "auto-mas-maafw-adapter>=0.3.5",
             "auto-mas-mumu-adapter>=0.1.3",
             "auto-mas-src-adapter>=0.2.0",
-            "auto-mas-whimbox-adapter>=0.4.0",
+            "auto-mas-whimbox-adapter>=0.1.3,>=0.4.0",
         ],
+        "allowSdkRanges": True,
         "sdkPinnedPackages": [
             "auto-mas-baah-adapter",
             "auto-mas-maa-adapter",
@@ -671,7 +672,7 @@ def test_sdk_pep440_matching_and_dev_vs_release_distinction(tmp_path: Path):
         is True
     )
 
-    # 正式发行区间 >=5.10.0,<6.0 匹配 5.10.0，但不匹配开发修订 5.10.1.dev1
+    # 对已固定的目标版本按范围判断，预发布版也参与比较。
     final_sdk = SdkIdentity(version=Version("5.10.0"), source="explicit")
     next_dev_sdk = SdkIdentity(version=Version("5.10.1.dev1"), source="explicit")
     assert (
@@ -684,9 +685,17 @@ def test_sdk_pep440_matching_and_dev_vs_release_distinction(tmp_path: Path):
         match_sdk_requirement(
             ["auto-mas-core>=5.10.0,<6.0"], next_dev_sdk, marker_env=env
         )["matchesTarget"]
-        is False
+        is True
     )
-    # 精确核验名单内的包必须声明 ==5.10.0，范围声明不算配套。
+    for invalid in (
+        ["auto-mas-core"],
+        ["auto-mas-core>=5.9", "auto-mas-core<5.10"],
+        ['auto-mas-core>=5.9; extra == ""'],
+    ):
+        assert not match_sdk_requirement(invalid, final_sdk, marker_env=env)[
+            "matchesTarget"
+        ]
+    # 兼容范围与精确绑定是独立的判据。
     assert (
         match_sdk_requirement(["auto-mas-core==5.10.0"], final_sdk, marker_env=env)[
             "exactMatch"
@@ -726,6 +735,32 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
     assert {"pywin32", "comtypes", "pycaw", "windows-toasts"} <= win_pins
     assert not ({"pywin32", "comtypes", "pycaw", "windows-toasts"} & linux_pins)
     assert "fastapi" in win_pins and "fastapi" in linux_pins
+
+    solver = win_res["solverInput"]
+    constraints = solver["hostConstraints"]
+    floors = {"auto-mas-maa-adapter>=0.1.10"}
+
+    def replay(pins):
+        return build_offline_solver_input(
+            SolverInputRequest(
+                target={"pythonVersion": "3.12.13", "platform": "win32-x64"},
+                hostDependencies=solver["hostDependencies"],
+                hostConstraints=pins,
+            ),
+            data_root=data_root,
+            repo_root=ROOT,
+        )["solverInput"]["hostConstraints"]
+
+    for expected in (constraints, sorted(set(constraints) | floors)):
+        assert replay(list(reversed(expected))) == expected
+    for changed in (
+        constraints[1:],
+        constraints + ["unknown-dependency==2"],
+        constraints + ["auto-mas-maa-adapter>=0.1.9"],
+    ):
+        with pytest.raises(SolverInputError) as error:
+            replay(changed)
+        assert error.value.code == "TARGET_HOST_METADATA_MISMATCH"
 
 
 def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
@@ -989,9 +1024,9 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         )
         for r in si["requirements"]
     )
-    # 改选后继续保留 SDK、补装（maa_adapter>=0.1.4）、其余保留插件与全部撤包约束
+    # 改选后继续保留 SDK、补装（maa_adapter>=0.1.10）、其余保留插件与全部撤包约束
     assert si["target"]["sdkVersion"] == str(source_core_version(ROOT))
-    assert "auto-mas-maa-adapter>=0.1.4" in si["requirements"]
+    assert "auto-mas-maa-adapter>=0.1.10" in si["requirements"]
     assert "auto-mas-hsr-adapter>=0.1.0" in si["requirements"]
     assert "auto-mas-hsr-m7a>=0.1.0" in si["requirements"]
     assert si["excludedVersions"] == {
@@ -1294,14 +1329,25 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
             r for r in requirements if r.name == "auto-mas-whimbox-adapter"
         )
         assert "1.5" in requirement.specifier
-        assert "1.4" not in requirement.specifier
-        assert "1.6" not in requirement.specifier
+        # 目录版本用于核对用户选择。最新版本不兼容时允许联合求解回选。
+        assert "1.4" in requirement.specifier
+        assert "1.6" in requirement.specifier
+        assert "0.1.2" not in requirement.specifier
+        assert reply.json()["solverInput"]["allowSdkRanges"] is True
 
         old_preview = await client.post(
             path, json={**payload, "onlineBatchApply": False}
         )
         assert old_preview.status_code == 200
         assert old_preview.json()["baselineSdkVersion"] is None
+        explicit = next(
+            req
+            for req in map(
+                Requirement, old_preview.json()["solverInput"]["requirements"]
+            )
+            if req.name == "auto-mas-whimbox-adapter"
+        )
+        assert "1.4" not in explicit.specifier
 
         for wrong in (
             {"version": "0.1"},
@@ -1889,19 +1935,35 @@ def test_not_downloaded_target_can_preflight_with_release_source_host_lock(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("baseline_sdk", ["5.10.0b1", None])
+@pytest.mark.parametrize(
+    ("kind", "loaded_sdk", "baseline_sdk"),
+    [
+        ("full_upgrade", None, "5.10.0b1"),
+        ("full_upgrade", None, None),
+        ("full_upgrade", "5.10.0b1", None),
+        ("full_upgrade", "5.10.0b1", "5.9.0"),
+        ("same_sdk_hot_update", "5.10.0b2", None),
+    ],
+)
 async def test_online_upgrade_preflight_keeps_actual_baseline_with_remote_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, baseline_sdk: str | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    loaded_sdk: str | None,
+    baseline_sdk: str | None,
 ):
     """目标未下载时在线预检仍可用，且现役 SDK 不会被远端目标 SDK 代替。"""
     from app.core.plugin import solver_input as online
 
     old_repo = tmp_path / "old"
+    hot = kind == "same_sdk_hot_update"
+    origin = "v5.10.0-beta.2" if hot else "v5.10.0-beta.1"
+    source_sdk = "5.10.0b2" if hot else "5.10.0b1"
     _write_minimal_repo(
         old_repo,
-        app_version="v5.10.0-beta.1",
-        sdk_version="5.10.0b1",
-        project_version="5.10.0b1",
+        app_version=origin,
+        sdk_version=source_sdk,
+        project_version=source_sdk,
     )
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -1919,19 +1981,21 @@ async def test_online_upgrade_preflight_keeps_actual_baseline_with_remote_target
         return baseline_sdk
 
     monkeypatch.setattr(online, "version", installed_version)
+    monkeypatch.setattr(Plugin, "_core_pep440", loaded_sdk)
     target_project, target_lock = _release_host_files(app_version="5.10.0b2")
     app = FastAPI()
     app.include_router(plugin_router)
     request = {
-        "operationKind": "full_upgrade",
+        "operationKind": kind,
         "target": {
-            "originAppVersion": "v5.10.0-beta.1",
+            "originAppVersion": origin,
             "appVersion": "v5.10.0-beta.2",
+            "targetSourceCommit": "a" * 40,
             "sdkVersion": "5.10.0b2",
         },
         "catalog": {
             "status": "ok",
-            "originVersion": "v5.10.0-beta.1",
+            "originVersion": origin,
             "targetVersion": "v5.10.0-beta.2",
             "presets": [
                 {"pluginName": "mumu_adapter", "packageName": "auto-mas-mumu-adapter"}
@@ -1951,7 +2015,7 @@ async def test_online_upgrade_preflight_keeps_actual_baseline_with_remote_target
         response = await client.post("/api/plugin/solver-input", json=request)
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert payload["baselineSdkVersion"] == baseline_sdk
+    assert payload["baselineSdkVersion"] == (loaded_sdk or baseline_sdk)
     assert payload["sdk"]["version"] == "5.10.0b2"
     assert payload["solverInput"]["hostConstraints"] == ["b-lib==1.0.0"]
 

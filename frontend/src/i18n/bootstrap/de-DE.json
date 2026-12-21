@@ -54,6 +54,7 @@
     "requirements": "Einschränkungen der Version",
     "dependents": "Erforderlich durch",
     "affected": "Betroffene Daten",
+    "affectedUnknown": "Die Anzahl der betroffenen Konfigurationen und Pläne ist unbekannt.",
     "affectedCounts": "verwaltete Konfigurationen: {scripts}, Pläne: {plans}, Spielkonfigurationen: {games}",
     "chooseUninstalls": "Plugins zum Deinstallieren auswählen",
     "previewAgain": "Vorabüberprüfung erneut ausführen",
@@ -65,6 +66,10 @@
     "resolvedPackages": "Endgültige Paketänderungen",
     "exitRepair": "Reparatur der Ausfahrt",
     "stages": {
+      "environment_ready": "Umgebung bereit",
+      "plugin_load": "Plugins laden",
+      "config_migration": "Einstellungen migrieren",
+      "business_start": "Dienste starten",
       "draining_and_preparing": "Aufgaben erledigen und den Kandidaten vorbereiten",
       "handoff_pending": "Warten auf Übergabe",
       "swapping": "Umstellung auf die Kandidatenumgebung",
@@ -84,7 +89,12 @@
       "candidate_prepare": "Vorbereitung der Bewerberumgebung",
       "candidate_verify": "Überprüfung der Bewerberumgebung"
     },
+    "lastSuccessful": "Zuletzt abgeschlossen  {stage}",
+    "dataRestored": "Einstellungen, Daten und Verlauf wurden wiederhergestellt.",
+    "dataUnchanged": "Seit der Sicherung gab es keine Änderungen.",
+    "dataUnknown": "Die Wiederherstellung ist noch nicht bestätigt.",
     "recovered": {
+      "launch": "Der automatische Start nach der Installation ist fehlgeschlagen. Die App wurde jetzt gestartet.",
       "hot": "Update zurückgesetzt. Dieser Commit wird übersprungen ({reason}).",
       "plugins": "Plugin-Änderung fehlgeschlagen. Vorherige Umgebung wiederhergestellt ({reason}).",
       "install": "Die letzte Installation scheiterte an der Versionsprüfung. Die bisherige Version wurde gestartet."

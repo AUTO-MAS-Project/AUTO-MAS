@@ -1050,6 +1050,11 @@ async def test_confirm_can_seal_without_closing_sessions_then_stop_with_same_lea
             assert wrong.status_code == 409
             assert ChangeGate.active.policy == "wait"
             if reject:
+                for wrong_owner in ({"leaseId": "old-lease"}, {"ownerId": "other"}):
+                    stale = await client.post(path + "/abort", json=owner | wrong_owner)
+                    assert stale.status_code == 409
+                    assert ChangeGate.active.lease_id == lease
+                    assert not ChangeGate.accepting
                 abort = await client.post(
                     path + "/abort", json=owner | {"leaseId": lease}
                 )
@@ -1137,7 +1142,10 @@ async def test_cancel_does_not_start_session_shutdown(
         assert response.json() == {
             "instanceId": ChangeGate.instance_id,
             "releasedOwnerId": owner["ownerId"],
+            "accepting": True,
         }
+        replay = await client.post("/api/core/change-drain/abort", json=owner)
+        assert replay.json() == response.json()
     await asyncio.sleep(0)
     sessions.shutdown.assert_not_awaited()
     ChangeGate.check_accepting()

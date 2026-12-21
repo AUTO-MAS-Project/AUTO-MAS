@@ -140,7 +140,11 @@ function makeBackend() {
           if (failAbort) throw new Error('recovery receipt missing')
           gateOwner = null
           gatePolicy = null
-          return Response.json({ instanceId: 'same-backend', releasedOwnerId: body!.ownerId })
+          return Response.json({
+            instanceId: 'same-backend',
+            releasedOwnerId: body!.ownerId,
+            accepting: true,
+          })
         }
         if (action === 'change-drain/backup')
           return Response.json({ backup: backup(body!.operationId) })
@@ -999,13 +1003,19 @@ it('在线结算写配置失败，受管后端拒绝退出仍保留本批写盘�
   }
 })
 
-it('结案已归档但放行失败，重启修复后也从本批同号记录发终态', async () => {
+it('结案后放行失败保留待确认状态，重启放行后才从同号记录发终态', async () => {
   const id = await preview()
   backend.activateAfterHandoff.mockRejectedValueOnce(new Error('fixture activation failed'))
   await invoke('confirm', id, hash, 'wait')
   expect(await current()).toMatchObject({ phase: 'repair', operationId: id })
-  expect(opfile()).toBeUndefined()
+  expect(opfile()).toMatchObject({ operationId: id, stage: 'completed', activationPending: true })
+  await reportPluginBatchRepair(async () => ({ success: false }))
+  expect(await current()).toMatchObject({ phase: 'repair', operationId: id })
   await reportPluginBatchRepair(async () => {
+    const settled = opfile()!
+    delete settled.activationPending
+    writeJson(activeManifest(root), settled)
+    archive(root, settled)
     supervisorRunning = true
     return { success: true }
   })

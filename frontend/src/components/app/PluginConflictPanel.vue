@@ -8,9 +8,31 @@
     />
     <template v-else-if="report">
       <a-alert type="warning" show-icon :message="title" :description="description" />
+      <p v-if="report.initialFailure">
+        {{ t('bootstrap.pluginConflict.stage', { stage: stageName(report.initialFailure.stage) }) }}
+        <code>{{ report.initialFailure.code }}</code>
+      </p>
       <p class="failure-stage">{{ t('bootstrap.pluginConflict.stage', { stage }) }}</p>
+      <p v-if="report.lastSuccessfulStage">
+        {{
+          t('bootstrap.pluginConflict.lastSuccessful', {
+            stage: stageName(report.lastSuccessfulStage),
+          })
+        }}
+      </p>
       <p v-if="report.recovery && report.recovery !== 'not_needed'">
         {{ t(`bootstrap.pluginConflict.recovery.${report.recovery}`) }}
+      </p>
+      <p v-if="report.recovery === 'retained_current' || report.recovery === 'repair_required'">
+        {{
+          t(
+            report.dataRestored === true
+              ? 'bootstrap.pluginConflict.dataRestored'
+              : report.dataRestored === false
+                ? 'bootstrap.pluginConflict.dataUnchanged'
+                : 'bootstrap.pluginConflict.dataUnknown'
+          )
+        }}
       </p>
     </template>
 
@@ -29,7 +51,7 @@
         <strong>{{ choice.displayName }}</strong>
         <span>
           {{ t('bootstrap.pluginConflict.uninstallPreview') }} ·
-          {{ t('bootstrap.pluginConflict.affectedCounts', choice.affectedData) }}
+          {{ affectedCounts(choice) }}
         </span>
       </li>
       <li v-for="item in pluginChanges" :key="item.packageName">
@@ -38,7 +60,7 @@
             >{{ item.installedVersion ?? item.choice.installedVersion }} → </template
           >{{ item.packageName }}=={{ item.version }}</code
         >
-        <span>{{ t('bootstrap.pluginConflict.affectedCounts', item.choice.affectedData) }}</span>
+        <span>{{ affectedCounts(item.choice) }}</span>
       </li>
       <li v-if="dependencyCount">
         <details>
@@ -123,7 +145,7 @@
         />
         <span>
           <strong>{{ choice.displayName }}</strong> <code>{{ choice.installedVersion }}</code>
-          <small>{{ t('bootstrap.pluginConflict.affectedCounts', choice.affectedData) }}</small>
+          <small>{{ affectedCounts(choice) }}</small>
         </span>
       </label>
       <a-button
@@ -177,6 +199,11 @@ const emit = defineEmits<{
   'update:selectedUninstalls': [names: string[]]
 }>()
 const { t, te } = useI18n()
+function affectedCounts(choice: ConflictPlugin) {
+  return choice.affectedData
+    ? t('bootstrap.pluginConflict.affectedCounts', choice.affectedData)
+    : t('bootstrap.pluginConflict.affectedUnknown')
+}
 const localSelection = ref<string[]>([])
 const selected = computed(() => props.selectedUninstalls ?? localSelection.value)
 const selectionEdited = ref(false)
@@ -261,11 +288,11 @@ const description = computed(
       ? t(`bootstrap.pluginConflict.startup.${props.report.startupOutcome}`)
       : props.report?.code)
 )
-const stage = computed(() => {
-  if (!props.report) return ''
-  const key = `bootstrap.pluginConflict.stages.${props.report.stage.replace(/[^a-z0-9_]/gi, '_')}`
-  return te(key) ? t(key) : props.report.stage
-})
+function stageName(value: string) {
+  const key = `bootstrap.pluginConflict.stages.${value.replace(/[^a-z0-9_]/gi, '_')}`
+  return te(key) ? t(key) : value
+}
+const stage = computed(() => (props.report ? stageName(props.report.stage) : ''))
 </script>
 
 <style scoped>

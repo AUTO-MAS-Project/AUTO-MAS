@@ -236,7 +236,9 @@ async def test_target_table_status(response, status):
         result = await query_version_plugins(client, "v5.10.0-beta.2", "v5.9.0")
     reason = {404: "not_found", 429: "http_error", 200: "invalid_manifest"}[response]
     attempts = result.pop("attempts")
-    assert len({a["source"] for a in attempts}) == 2
+    assert len(attempts) == 1 and attempts[0]["source"].startswith(
+        "https://data.auto-mas.top/"
+    )
     assert all(a["reason"] == reason for a in attempts)
     assert result == {
         "reason": reason,
@@ -257,29 +259,46 @@ def test_release_rejects_unknown_pending_id(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_catalog_uses_valid_mirror_while_primary_is_waiting():
+async def test_rolling_catalog_ignores_unreleased_and_future_nodes():
     table = json.loads(MANIFEST.read_bytes())
-    target = "v9.0.0"
-    table.update(targetVersion=target, pending=[])
-    table["presets"].append(
-        dict(table["presets"][0], pluginName="new_plugin", packageName="new-plugin")
+    table.update(
+        targetVersion=None,
+        pending=["maafw_adapter"],
+        migrations={
+            "v5.10.0-beta.1": ["maa_adapter"],
+            "v5.10.0-beta.10": ["src_adapter"],
+            "v5.10.0": ["maafw_adapter"],
+        },
     )
-    waiting = asyncio.Event()
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json=table))
+    ) as client:
+        result = await query_version_plugins(
+            client, "v5.10.0-beta.10", "v5.10.0-beta.2"
+        )
+    assert result["migrations"] == {"v5.10.0-beta.10": ["src_adapter"]}
 
-    async def serve(request):
-        if request.url.host == "cnb.cool":
-            return httpx.Response(
-                302, headers={"Location": "https://example.org/table"}
-            )
-        if request.url.host == "example.org":
-            await waiting.wait()
-            return httpx.Response(200, json=table)
-        waiting.set()
-        await asyncio.Future()
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
-        result = await asyncio.wait_for(query_version_plugins(client, target), 2)
-    assert result["status"] == "ok" and len(result["presets"]) == 5
+@pytest.mark.asyncio
+async def test_offline_dictionary_uses_matching_bundle_only(tmp_path):
+    table = json.loads(MANIFEST.read_bytes())
+    target = "v5.10.0-beta.10"
+    table.update(targetVersion=target, pending=[], migrations={target: ["maa_adapter"]})
+    local = tmp_path / "version-plugins.json"
+    local.write_text(json.dumps(table), encoding="utf8")
+
+    def offline(request):
+        raise httpx.ConnectError("offline")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(offline)) as client:
+        result = await query_version_plugins(
+            client, target, "v5.9.0", manifest=local, fallback=True
+        )
+        missing = await query_version_plugins(
+            client, "v6.0.0", manifest=local, fallback=True
+        )
+    assert result["migrations"] == {target: ["maa_adapter"]}
+    assert missing["status"] == "incomplete"
 
 
 @pytest.mark.asyncio
@@ -314,7 +333,7 @@ async def test_refresh_bypasses_valid_local_catalog(tmp_path, online):
         assert result["presets"][0]["minVersion"] == "9.9.9"
     else:
         assert result["status"] == "missing"
-    assert calls == ["cnb.cool", "raw.githubusercontent.com"]
+    assert calls == ["data.auto-mas.top"]
 
 
 @pytest.mark.asyncio
@@ -574,7 +593,7 @@ async def test_snapshot_starts_catalog_and_yanks_together(
         sys,
         "argv",
         [
-            "startup_preflight",
+            "app.plugin.release_query",
             "snapshot",
             "--target",
             "v5.10.0",

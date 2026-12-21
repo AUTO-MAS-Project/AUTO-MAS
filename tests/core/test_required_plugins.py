@@ -70,6 +70,64 @@ def _core() -> SimpleNamespace:
     return _record(CORE_PLUGIN_NAME, "auto-mas-core", source="local")
 
 
+def test_online_batch_checks_selected_wheel_before_ready(tmp_path, monkeypatch):
+    """已启用目标必须恢复启用，新装允许正常停用，回退不再要求目标版本。"""
+    from app.core import Config, Plugin
+
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path))
+    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OPERATION_ID)
+    active = tmp_path / "runtime-state/operations/active.json"
+    active.parent.mkdir(parents=True)
+    name, package = "mod_avd_adapter", "auto-mas-mod-avd-adapter"
+    selection = {"pluginName": name, "packageName": package, "version": "0.2.1"}
+    batch = {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "writer": "electron",
+        "operationId": OPERATION_ID,
+        "stage": "verifying_boot",
+        "status": "in_progress",
+        "kind": "online_plugin_batch",
+        "pluginBatch": {"selection": {"installs": [selection], "uninstalls": []}},
+        "candidate": {"pluginPins": [{"packageName": package, "version": "1.0.0b5"}]},
+        "failureEvidence": {"choices": [{"pluginName": name, "enabled": True}]},
+    }
+    active.write_text(json.dumps(batch))
+    target = _record(
+        name, package, "1.0.0b5", loaded=False, state=PluginState.FAULT_LOAD
+    )
+    records = [_core(), target, _record("unrelated", "other", loaded=False)]
+    monkeypatch.setattr(Plugin, "_initialized", True)
+    monkeypatch.setattr(Plugin, "startup_errors", {name: "ImportError"})
+    monkeypatch.setattr(
+        type(Config.plugin_registry), "values", lambda self: iter(records)
+    )
+    with pytest.raises(BusinessStartupError) as failure:
+        ensure_required_plugins(config)
+    assert [(m.plugin_name, m.reason) for m in failure.value.missing] == [
+        (name, "load_failed")
+    ]
+
+    target._plugin_cls = object
+    target.info.state = PluginState.DISABLED
+    target.info.enabled = False
+    monkeypatch.setattr(Plugin, "startup_errors", {})
+    with pytest.raises(BusinessStartupError):
+        ensure_required_plugins(config)
+    batch["failureEvidence"]["choices"] = []
+    active.write_text(json.dumps(batch))
+    ensure_required_plugins(config)
+    target.info.version = "0.2.1"
+    with pytest.raises(BusinessStartupError) as failure:
+        ensure_required_plugins(config)
+    assert failure.value.missing[0].reason == "version_mismatch"
+    batch["stage"] = "rolling_back"
+    active.write_text(json.dumps(batch))
+    ensure_required_plugins(config)
+
+
 def test_collects_core_and_config_requirements(tmp_path):
     config_path = tmp_path / "config"
     config_path.mkdir()
@@ -261,8 +319,8 @@ def test_core_that_is_not_enabled_is_missing():
     ]
 
 
-def test_engines_inferred_from_paths_are_not_required(tmp_path):
-    """HSR 引擎按托管里填的路径推断、不接手托管类型，停用或卸载都不拦启动。"""
+def test_legacy_hsr_paths_do_not_require_retired_plugins(tmp_path):
+    """旧 HSR 托管保留路径，不要求安装已下架的适配器或引擎。"""
     config_path = tmp_path / "config"
     config_path.mkdir()
     uid = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a101"
@@ -273,13 +331,7 @@ def test_engines_inferred_from_paths_are_not_required(tmp_path):
             "data": {uid: {"Info": {"M7APath": "D:/M7A"}}},
         },
     )
-    records = [
-        _core(),
-        _record("hsr_adapter", "auto-mas-hsr-adapter"),
-        _record(
-            "hsr_m7a", "auto-mas-hsr-m7a", enabled=False, state=PluginState.DISABLED
-        ),
-    ]
+    records = [_core()]
     required = collect_required_plugins(config_path)
     assert evaluate_required_plugins(required, records, load_errors={}) == []
 
@@ -350,10 +402,13 @@ async def test_managed_startup_never_installs_in_process(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_managed_startup_does_not_require_inferred_hsr_engines(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    ("kind", "plugin"), [("SRAConfig", "sra_adapter"), ("M7AConfig", "m7a_adapter")]
+)
+async def test_managed_startup_requires_only_referenced_star_rail_adapter(
+    tmp_path, monkeypatch, kind, plugin
 ):
-    """受管 v2.2 接手 HSR：按托管路径推断的引擎缺失只记警告，托管插件仍按必需核对。"""
+    """两种新托管独立接手，缺包只报告对应适配器。"""
     from app.core import Config, Plugin
     from app.core.config import upgrade
 
@@ -364,12 +419,12 @@ async def test_managed_startup_does_not_require_inferred_hsr_engines(
     io.write_file(
         tmp_path / "scripts.yaml",
         {
-            "order": [{"uid": uid, "type": "HSRConfig"}],
-            "data": {uid: {"Info": {"M7APath": "D:/M7A", "SRAPath": "D:/SRA"}}},
+            "order": [{"uid": uid, "type": kind}],
+            "data": {uid: {}},
         },
     )
     required = upgrade.required_adapter_plugins(tmp_path)
-    assert upgrade.HSR_ENGINE_PLUGINS <= required.keys(), required
+    assert set(required) == {plugin}
 
     monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OPERATION_ID)
     monkeypatch.setattr(Plugin, "install", forbidden_install)
@@ -379,12 +434,8 @@ async def test_managed_startup_does_not_require_inferred_hsr_engines(
     with pytest.raises(BusinessStartupError) as raised:
         await upgrade.install_adapter_plugins(required)
     assert [(item.plugin_name, item.reason) for item in raised.value.missing] == [
-        ("hsr_adapter", "not_installed")
+        (plugin, "not_installed")
     ]
-    # 只缺引擎时不拦启动。
-    await upgrade.install_adapter_plugins(
-        {name: required[name] for name in upgrade.HSR_ENGINE_PLUGINS}
-    )
 
 
 @pytest.mark.parametrize(

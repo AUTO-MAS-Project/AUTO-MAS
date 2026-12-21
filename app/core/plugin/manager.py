@@ -2267,7 +2267,7 @@ class _PluginManager:
     def _check_config_signal_adapter_version(name: str, version: str) -> None:
         """[迁移期，后续移除] 拦截尚未迁入配置信号的专项版本。"""
         # 与所有调用点、专项迁移下限表一起移除，不影响通用插件依赖及版本校验。
-        from app.core.config.upgrade import config_signal_adapter_minimum
+        from app.plugin.runtime.version_plugins import config_signal_adapter_minimum
 
         minimum = config_signal_adapter_minimum(name)
         if minimum is not None and (not version or Version(version) < minimum):

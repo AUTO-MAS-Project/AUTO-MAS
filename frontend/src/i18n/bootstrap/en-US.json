@@ -54,6 +54,7 @@
     "requirements": "Version constraints",
     "dependents": "Required by",
     "affected": "Affected data",
+    "affectedUnknown": "The number of affected configurations and plans is unknown.",
     "affectedCounts": "Managed configs: {scripts}, plans: {plans}, game configs: {games}",
     "chooseUninstalls": "Select plugins to uninstall",
     "previewAgain": "Run precheck again",
@@ -65,6 +66,10 @@
     "resolvedPackages": "Final package changes",
     "exitRepair": "Exit repair",
     "stages": {
+      "environment_ready": "Environment ready",
+      "plugin_load": "Loading plugins",
+      "config_migration": "Migrating settings",
+      "business_start": "Starting services",
       "draining_and_preparing": "Draining tasks and preparing the candidate",
       "handoff_pending": "Waiting for handoff",
       "swapping": "Switching to the candidate environment",
@@ -84,7 +89,12 @@
       "candidate_prepare": "Preparing the candidate environment",
       "candidate_verify": "Verifying the candidate environment"
     },
+    "lastSuccessful": "Last completed step  {stage}",
+    "dataRestored": "Settings, data and history were restored.",
+    "dataUnchanged": "Data has not changed since backup. No restore was needed.",
+    "dataUnknown": "Data recovery has not been confirmed.",
     "recovered": {
+      "launch": "Installation finished. Automatic launch failed last time. The app has now started.",
       "hot": "Update rolled back. This commit will be skipped ({reason}).",
       "plugins": "Plugin changes failed. The previous environment was restored ({reason}).",
       "install": "The last installer failed its version check. The existing version has started."

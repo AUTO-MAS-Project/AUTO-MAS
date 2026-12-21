@@ -1,4 +1,4 @@
-"""从实际发行源验收配套 wheel：精确 SDK、同一制品摘要与已装版本升级。"""
+"""从实际发行源验收配套 wheel：SDK 兼容性、同一制品摘要与已装版本升级。"""
 
 from __future__ import annotations
 

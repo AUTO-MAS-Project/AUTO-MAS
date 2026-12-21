@@ -43,6 +43,7 @@ from app.config import (
 )
 from app.config.shortcuts import ui_visibility
 from app.plugin.base.plugin import BasePlugin
+from app.plugin.runtime.version_plugins import config_signal_adapter_minimum
 from app.plugin.types import (
     RESTRICTED_PLUGIN_NAMES,
     LifecycleContext,
@@ -516,7 +517,11 @@ class PluginMeta(ConfigEntry):
         if installed is None:
             return False
         try:
-            return Version(self.effective.info.version) > installed
+            info = self.effective.info
+            minimum = config_signal_adapter_minimum(info.plugin_name)
+            return Version(info.version) > installed or (
+                minimum is not None and installed < minimum
+            )
         except InvalidVersion:
             return False
 

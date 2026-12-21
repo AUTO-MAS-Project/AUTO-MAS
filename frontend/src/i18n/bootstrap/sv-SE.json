@@ -54,6 +54,7 @@
     "requirements": "Versionsbegränsningar",
     "dependents": "Krävs av",
     "affected": "Berörda data",
+    "affectedUnknown": "Antalet berörda konfigurationer och planer är okänt.",
     "affectedCounts": "Managed configs: {scripts}, planer: {plans}, spelkonfigs : {games}",
     "chooseUninstalls": "Välj plugins för att avinstallera",
     "previewAgain": "Kör precheck igen",
@@ -65,6 +66,10 @@
     "resolvedPackages": "Slutliga paketändringar",
     "exitRepair": "Exit reparation",
     "stages": {
+      "environment_ready": "Miljön är redo",
+      "plugin_load": "Läser in insticksprogram",
+      "config_migration": "Migrerar inställningar",
+      "business_start": "Startar tjänster",
       "draining_and_preparing": "dränera uppgifter och förbereda kandidaten",
       "handoff_pending": "Väntar på handoff",
       "swapping": "Växla till kandidatmiljön",
@@ -84,7 +89,12 @@
       "candidate_prepare": "Förbereda kandidatmiljö",
       "candidate_verify": "Verifiera kandidatmiljön"
     },
+    "lastSuccessful": "Senast slutfört  {stage}",
+    "dataRestored": "Inställningar, data och historik har återställts.",
+    "dataUnchanged": "Inga ändringar sedan säkerhetskopieringen. Ingen återställning behövdes.",
+    "dataUnknown": "Återställningen har inte bekräftats.",
     "recovered": {
+      "launch": "Automatisk start efter installationen misslyckades. Appen har nu startat.",
       "hot": "Uppdateringen återställdes. Denna commit hoppas över ({reason}).",
       "plugins": "Ändringen av tillägg misslyckades. Föregående miljö har återställts ({reason}).",
       "install": "Versionskontrollen misslyckades vid senaste installationen. Den befintliga versionen har startats."

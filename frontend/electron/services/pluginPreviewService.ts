@@ -4,7 +4,7 @@ import {
   createRuntimeClient,
   readSolverInputPreview,
   readReleaseMetadata,
-  resolveSolverPython,
+  localReleaseSource,
   solvePluginPreview,
   type ReleaseMetadata,
   type RuntimeLaunchConfig,
@@ -185,7 +185,7 @@ export class PluginPreviewService {
       if (!session.supportsSolve) return unsupported()
 
       const metadataError = await readReleaseMetadata(
-        resolveSolverPython(config),
+        localReleaseSource(config),
         session.release,
         {
           catalogTarget: request.target,

@@ -83,7 +83,7 @@ export function registerAppUpdateHandlers(options: {
       upgrade: (version, input) => {
         const config = resolveLaunch()
         // 与启动接管使用同一分界。已托管组合缺发行预置时必须阻断，不能回落到旧下载器。
-        if (config.mode === 'managed' && hasStartupOperation(config.appRoot))
+        if (config.mode === 'managed' && hasStartupOperation(config.appRoot, app.isPackaged))
           return new FullUpgrade(version, input, config, options.backend())
       },
       quit: options.quit,
@@ -183,7 +183,11 @@ export function registerAppUpdateHandlers(options: {
   pluginBatch = batch
   const batchAvailable = () => {
     const config = resolveLaunch()
-    return options.ownsBackend() && config.mode === 'managed' && hasStartupOperation(config.appRoot)
+    return (
+      options.ownsBackend() &&
+      config.mode === 'managed' &&
+      hasStartupOperation(config.appRoot, app.isPackaged)
+    )
   }
   const requireBatch = () => {
     if (!batchAvailable()) throw new Error('当前应用不支持受管的插件批次')

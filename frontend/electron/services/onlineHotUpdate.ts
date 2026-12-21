@@ -3,7 +3,7 @@ import { getLogger } from './logger'
 import { activeManifest, OperationFailure, OperationHandoff } from './operationHandoffService'
 import type { RuntimeClient, RuntimeLaunchConfig } from './runtime'
 import type { PluginConflictReport } from './runtime/pluginConflictReport'
-import { checked, planCandidate, runSourceCommand } from './startupCandidate'
+import { checked, checkHotStage, planCandidate, runSourceCommand } from './startupCandidate'
 import {
   archive,
   checkpoint,
@@ -48,6 +48,7 @@ export type OnlineHotUpdateResult =
     }
 
 export interface OnlineHotUpdateRequest {
+  baseUrl: string
   /** 当前主程序版本。热更不改变主程序版本。 */
   appVersion: string
   /** Runtime 远端检查返回的发布分支版本，用于暂存。 */
@@ -200,7 +201,7 @@ export async function prepareOnlineHotUpdate(
       const recorded = existing.processHandoff.oldBackend
       if (recorded?.pid !== oldBackend.pid || recorded.startedAt !== oldBackend.startedAt) {
         existing.processHandoff.oldBackend = { ...oldBackend }
-        checkpoint(appRoot, existing)
+        checkpoint(appRoot, existing, existing.stage, existing.status)
       }
       return ready(existing)
     }
@@ -217,8 +218,8 @@ export async function prepareOnlineHotUpdate(
     op.kind = 'same_sdk_hot_update'
     op.target.originAppVersion = version
     op.target.targetSourceCommit = remoteCommit
-    op.target.sdkVersion = op.baseline.sdkVersion = saved.initializedEnvironment?.sdkVersion ?? ''
-    // 退出原因等实际为更新重启时才确定；后台准备后用户也可能正常关机再开机。
+    op.baseline.sdkVersion = saved.initializedEnvironment?.sdkVersion ?? ''
+    // 下次接管时由实际启动来源确定退出原因，后台准备时用户尚未决定是否重启。
     op.processHandoff.oldBackend = { ...oldBackend }
     // 先落盘再暂存，中途退出时启动接管能认领或清理候选目录。
     checkpoint(appRoot, op, 'preparing', 'waiting_handoff')
@@ -240,13 +241,8 @@ export async function prepareOnlineHotUpdate(
         ),
         'workspace.stage'
       )
-      if (staged.commit !== remoteCommit || staged.staged !== true)
-        throw new OperationFailure(
-          'STAGED_SOURCE_MISMATCH',
-          'workspace.stage',
-          true,
-          '暂存的源码提交与远端检查不一致'
-        )
+      const hostDependencies = checkHotStage(staged, op)
+      checkpoint(appRoot, op, 'preparing', 'waiting_handoff')
       let confirmAtStartup = false
       const prepare = await planCandidate(
         config,
@@ -263,7 +259,8 @@ export async function prepareOnlineHotUpdate(
             changes.resolved.length > 0 ||
             (changes.removed?.length ?? 0) > 0
           return true
-        }
+        },
+        { baseUrl: request.baseUrl, hostDependencies }
       )
       if (!prepare || !(await prepare()))
         throw new OperationFailure(

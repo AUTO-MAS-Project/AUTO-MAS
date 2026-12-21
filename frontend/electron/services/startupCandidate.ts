@@ -1,6 +1,8 @@
-import { sdkVersionFromTag } from './updateVersion'
-import { readUpdateTargetDependencies } from './appUpdateService'
-import { readBackendDocument } from './backendConfig'
+import { readFile } from 'node:fs/promises'
+import { parse } from 'smol-toml'
+import { readReleaseRegistry } from './runtime/releaseRegistry'
+import { localPluginEntries } from './runtime/releaseCatalog'
+import { hostInputDigest, readLocalPackages } from './runtime/startupPreview'
 import { existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { sha256, type InstalledRelease } from './installedRelease'
@@ -8,7 +10,8 @@ import { OperationFailure } from './operationHandoffService'
 import {
   readReleaseMetadata,
   readSolverInputPreview,
-  resolveSolverPython,
+  localReleaseSource,
+  type LocalSource as Source,
   type RuntimeClient,
   type RuntimeProgressEvent,
   type RuntimeLaunchConfig,
@@ -33,32 +36,13 @@ import {
   type StartupOperation,
 } from './startupOperation'
 
-type Source = ReturnType<typeof resolveSolverPython> & {
-  stagedSourceRoot?: string
-  hostSite?: string
-  preflight?: boolean
-}
 export type ConfirmPlan = (plan: StartupPlan, signal: AbortSignal) => Promise<boolean>
 
-/** 常规启动和热更使用现役解释器。目录移动中断时按实际位置读取，发行预检另走随包入口。 */
+/** 预检只读目录。启动、接管和失败恢复都不执行任何一套待检查的 Python。 */
 export function startupSource(config: RuntimeLaunchConfig, operationId: string): Source {
-  const source: Source = resolveSolverPython(config)
-  if (!operationId) return source
-  const candidate = join(config.appRoot, 'runtime/candidates', operationId)
-  const previous = join(config.appRoot, 'runtime/previous', operationId)
-  const staged = join(candidate, 'repo')
-  const python = process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'
-  if (existsSync(staged)) source.stagedSourceRoot = staged
-  if (!existsSync(source.python) && existsSync(join(previous, 'venv', python)))
-    source.python = join(previous, 'venv', python)
-  if (!existsSync(source.repoRoot) && existsSync(join(previous, 'repo')))
-    source.repoRoot = join(previous, 'repo')
-  if (
-    !existsSync(source.python) &&
-    !source.stagedSourceRoot &&
-    existsSync(join(candidate, 'venv', python))
-  )
-    source.python = join(candidate, 'venv', python)
+  const source: Source = localReleaseSource(config)
+  const staged = join(config.appRoot, 'runtime/candidates', operationId, 'repo')
+  if (operationId && existsSync(staged)) source.stagedSourceRoot = staged
   return source
 }
 
@@ -148,18 +132,19 @@ export async function queryStartupRelease(
   signal: AbortSignal,
   catalogTarget?: Parameters<typeof readReleaseMetadata>[2]['catalogTarget'],
   requestedInstalls?: Pins,
-  pinsOnly = !!requestedInstalls?.length
+  pinsOnly = !!requestedInstalls?.length,
+  checkYanks = true
 ) {
   const evidence = op.failureEvidence
   const release: ReleaseMetadata = { excludedVersions: evidence.excludedVersions }
   const error = await readReleaseMetadata(
     source,
     release,
-    { catalogTarget, requestedInstalls, checkYanks: true, pinsOnly },
+    { catalogTarget, requestedInstalls, checkYanks, pinsOnly },
     signal
   )
-  evidence.t02YanksStatus = release.yanksStatus ?? 'incomplete'
-  if (error || !release.yanksChecked) {
+  if (checkYanks) evidence.t02YanksStatus = release.yanksStatus ?? 'incomplete'
+  if (error || (checkYanks && !release.yanksChecked)) {
     evidence.outcome = 'query_incomplete'
     throw new OperationFailure(
       error?.code ?? 'YANK_QUERY_INCOMPLETE',
@@ -283,7 +268,21 @@ async function confirmChanges(
   const plan = semanticDigest({
     baseline,
     target: op.target,
-    plugins,
+    // 目录文案、类型归属或已被有效约束覆盖的下限变化，不应重复询问同一个方案。
+    plugins: plugins.map(p => ({
+      pluginName: p.pluginName,
+      packageName: p.packageName,
+      action: p.action,
+      installedVersion: p.installedVersion,
+      enabled: p.enabled,
+      effectiveSpecifier: p.effectiveSpecifier,
+      dependents: p.dependents,
+      affectedData: p.affectedData && {
+        scripts: p.affectedData.scripts,
+        plans: p.affectedData.plans,
+        games: p.affectedData.games,
+      },
+    })),
     changes,
     excluded: op.failureEvidence.excludedVersions,
   })
@@ -353,13 +352,12 @@ export function startupReleasePlan(
   const upgrade =
     kind === 'full_upgrade' || (!!originAppVersion && originAppVersion !== target.appVersion)
   const includePresets = first || !originAppVersion
-  const catalogTarget =
-    includePresets || upgrade ? { appVersion: target.appVersion, originAppVersion } : undefined
+  const catalogTarget = { appVersion: target.appVersion, originAppVersion }
   return { first, upgrade, includePresets, catalogTarget }
 }
 
 // 随包求解输入只提供目标宿主元数据。本轮仍按最新目录、安装状态和排除集合重解。
-export function releasePreflight(
+export function releaseMaterials(
   config: RuntimeLaunchConfig,
   target: Pick<StartupOperation['target'], 'targetSourceCommit' | 'appVersion' | 'sdkVersion'>
 ) {
@@ -379,31 +377,21 @@ export function releasePreflight(
       true,
       '随包宿主约束与目标发行版本不一致'
     )
-  const hostSite = join(
-    config.appRoot,
-    'runtime/environment/venv',
-    process.platform === 'win32' ? 'Lib/site-packages' : 'lib/python3.12/site-packages'
-  )
-  const source: Source = {
-    ...resolveSolverPython(config),
-    python: join(dir, 'startup_preflight', 'startup_preflight.exe'),
-    repoRoot: dir,
-    preflight: true,
-    hostSite,
-  }
+  const source: Source = { ...localReleaseSource(config), releaseInput: input }
   return {
     source,
+    input,
     host: { hostDependencies: input.hostDependencies, hostConstraints: input.hostConstraints },
   }
 }
 
-function verifySourceCapabilities(source: Source) {
+function verifySourceCapabilities(source: Source, online = false) {
   const caps = readJson<Record<string, number>>(
     join(source.stagedSourceRoot ?? source.repoRoot, 'res/runtime-capabilities.json')
   )
   if (
-    caps?.solverInput !== 1 ||
-    caps.businessReadinessStages !== 1 ||
+    (online && caps?.solverInput !== 1) ||
+    caps?.businessReadinessStages !== 1 ||
     caps.deferredBusinessStart !== 1
   )
     throw new OperationFailure(
@@ -414,8 +402,47 @@ function verifySourceCapabilities(source: Source) {
     )
 }
 
+// workspace.stage 钉住提交并读取实际 SDK。在查撤包、读取业务状态或求解之前完成分流。
+export function checkHotStage(staged: Record<string, unknown>, op: StartupOperation) {
+  if (staged.staged !== true || staged.commit !== op.target.targetSourceCommit)
+    throw new OperationFailure(
+      'STAGED_SOURCE_MISMATCH',
+      'workspace.stage',
+      true,
+      '暂存的源码提交与远端检查不一致'
+    )
+  if (typeof staged.sdkVersion !== 'string' || !staged.sdkVersion || !op.baseline.sdkVersion)
+    throw new OperationFailure(
+      'SDK_VERSION_UNKNOWN',
+      'workspace.stage',
+      true,
+      '无法确认现役或暂存 SDK，请重新检查安装'
+    )
+  if (staged.sdkVersion !== op.baseline.sdkVersion)
+    throw new OperationFailure(
+      'SDK_VERSION_MISMATCH',
+      'workspace.stage',
+      false,
+      '目标后端的插件 SDK 已变化，请使用完整安装包升级'
+    )
+  if (
+    !Array.isArray(staged.hostDependencies) ||
+    !staged.hostDependencies.length ||
+    !staged.hostDependencies.every(dep => typeof dep === 'string' && dep.trim())
+  )
+    throw new OperationFailure(
+      'TARGET_HOST_METADATA_MISSING',
+      'workspace.stage',
+      true,
+      '暂存回执缺少宿主依赖声明'
+    )
+  op.target.sdkVersion = staged.sdkVersion
+  return staged.hostDependencies as string[]
+}
+
 type OnlinePlan = { baseUrl: string } & (
   | { pyprojectToml: string; uvLock: string }
+  | { hostDependencies: string[] }
   | {
       requestedInstalls: readonly (PluginPreviewTarget & { uid: string })[]
       revalidate: (check: () => Promise<void>) => void
@@ -438,6 +465,26 @@ async function inspectStartupSource(
   const dir = 'runtime/candidates/' + operationId
   let current = await workspace
   signal.throwIfAborted()
+  // 仅丢失依赖环境时复用已核实的发行源码。没有旧环境可回退，不覆盖其他提交。
+  if (first && op.rebuildFromRegistry && existsSync(join(config.appRoot, 'repo'))) {
+    const workspaceResult = await client.run(['workspace', 'check'])
+    const info = workspaceResult.result.details
+    if (
+      !workspaceResult.success ||
+      workspaceResult.exitCode !== 0 ||
+      workspaceResult.protocolErrors.length ||
+      !info.healthy ||
+      info.version !== target.appVersion ||
+      info.commit !== target.targetSourceCommit
+    )
+      throw new OperationFailure(
+        'SOURCE_MISMATCH',
+        'workspace.check',
+        true,
+        '保留的源码与发行版本不一致，请从备份恢复原安装目录后重试'
+      )
+    current = info
+  }
   if (!first && current === undefined)
     current = checked(await client.run(['workspace', 'check']), 'workspace.check')
   signal.throwIfAborted()
@@ -455,87 +502,95 @@ async function inspectStartupSource(
       '当前源码与启动版本不匹配'
     )
   if (!first && !upgrade && !hot) target.targetSourceCommit = String(current?.commit)
-  const staged = current?.commit !== target.targetSourceCommit || first ? dir + '/repo' : undefined
+  const staged = current?.commit !== target.targetSourceCommit ? dir + '/repo' : undefined
   if (
     !target.targetSourceCommit ||
     !commitPattern.test(target.targetSourceCommit) ||
     (hot && !staged)
   )
     throw new Error('无法确认目标源码提交')
-  const preflight =
-    staged && (first || upgrade) && release ? releasePreflight(config, target) : undefined
-  const source = preflight?.source ?? startupSource(config, operationId)
-  if (!preflight && (!hot || source.stagedSourceRoot)) verifySourceCapabilities(source)
-  progress('正在核对发行清单和插件撤包状态')
-  if (op.previousParked) source.hostSite = parkedSite(config.appRoot, operationId)
-  const metadata = await queryStartupRelease(source, op, signal, catalogTarget)
-  // 取消修复会清理暂存 repo。重试时只读目标提交的宿主声明，确认前不重新暂存。
+  const materials = (first || upgrade) && release ? releaseMaterials(config, target) : undefined
+  const source = materials?.source ?? startupSource(config, operationId)
+  if (first && materials) {
+    source.retained = []
+    if (op.rebuildFromRegistry) {
+      source.retained = await readReleaseRegistry(config.dataRoot)
+      if (!source.retained || pluginsDigest(source.retained) !== op.rebuildFromRegistry)
+        throw new Error('原插件登记已变化，请核对安装备份后重试')
+    }
+  }
   let host: Record<string, unknown> | undefined =
     online && 'pyprojectToml' in online
       ? { pyprojectToml: online.pyprojectToml, uvLock: online.uvLock }
-      : preflight?.host
-  if (hot && !source.stagedSourceRoot) {
-    const settings = readBackendDocument(config.dataRoot, 'setting.yaml', 'Config.json') as
-      | { Update?: { Source?: string; ProxyAddress?: string } }
-      | undefined
-    try {
-      const info = await readUpdateTargetDependencies(
-        target.targetSourceCommit,
-        sdkVersionFromTag(target.appVersion),
-        settings?.Update ?? {},
-        signal
+      : materials?.host
+  if (hot) {
+    let dependencies = online && 'hostDependencies' in online ? online.hostDependencies : undefined
+    if (!dependencies) {
+      const result = checked(
+        await runSourceCommand(
+          client,
+          [
+            'workspace',
+            'stage',
+            ...(source.stagedSourceRoot ? ['--verify-existing'] : []),
+            '--operation-id',
+            operationId,
+            '--version',
+            target.appVersion,
+            '--release-commit',
+            target.targetSourceCommit,
+          ],
+          signal
+        ),
+        'workspace.stage'
       )
-      host = { pyprojectToml: info.project, uvLock: info.lockfile }
-    } catch {
-      signal.throwIfAborted()
-      op.failureEvidence.outcome = 'query_incomplete'
-      throw new OperationFailure(
-        'TARGET_HOST_METADATA_MISSING',
-        'catalog',
-        true,
-        '未能取得目标提交的宿主依赖，请重试'
+      dependencies = checkHotStage(result, op)
+      source.stagedSourceRoot = join(config.appRoot, dir, 'repo')
+    }
+    if (dependencies) {
+      const [project, lock] = await Promise.all(
+        ['pyproject.toml', 'uv.lock'].map(name =>
+          readFile(join(source.stagedSourceRoot!, name), 'utf8')
+        )
       )
+      const declared = (parse(project).project as { dependencies?: unknown })?.dependencies
+      if (!lock.trim() || digest(declared ?? null) !== digest(dependencies))
+        throw new OperationFailure(
+          'TARGET_HOST_METADATA_MISMATCH',
+          'workspace.stage',
+          true,
+          '暂存源码与宿主依赖声明不一致'
+        )
+      host = { hostDependencies: dependencies, pyprojectToml: project, uvLock: lock }
     }
   }
+  if (!materials || !staged) verifySourceCapabilities(source, !!online)
+  if (op.previousParked) source.hostSite = parkedSite(config.appRoot, operationId)
+  // 在线预览和启动接管共用相同目录。在线撤包检查要等后端提供本轮真实安装快照。
+  progress(online ? '正在核对发行清单' : '正在核对发行清单和插件撤包状态')
+  const metadata = await queryStartupRelease(
+    source,
+    op,
+    signal,
+    catalogTarget,
+    undefined,
+    false,
+    !online
+  )
   return { source, current, staged, metadata, includePresets, first, upgrade, hot, host }
 }
 
-// 换入或恢复后，注册表和磁盘安装版本可能来自不同时间点。只读取 T06 本地快照，
+// 换入或恢复后，注册表和磁盘安装版本可能来自不同时间点。只读取本地快照，
 // 不重新查发行清单、不求解，也不采用上次候选目录里的插件作为当前选项。
 export async function readRepairChoices(
   config: RuntimeLaunchConfig,
   op: StartupOperation,
   signal: AbortSignal
 ) {
-  const { operationId, target, previousParked } = op
-  // 整包失败时使用随包预检工具读取现役 site-packages，避免再依赖启动失败的解释器。
-  const preflight = op.kind === 'full_upgrade' ? releasePreflight(config, target) : undefined
-  const source: Source =
-    preflight?.source ??
-    (previousParked ? startupSource(config, operationId) : resolveSolverPython(config))
-  delete source.stagedSourceRoot
-  if (previousParked) source.hostSite = parkedSite(config.appRoot, operationId)
-  const preview = await readSolverInputPreview(
-    source,
-    {
-      operationId,
-      operationKind: 'existing_install_repair',
-      includePresets: false,
-      ...preflight?.host,
-      target: {
-        appVersion: previousParked && !preflight ? op.baseline.appVersion : target.appVersion,
-        platform: target.platform,
-        ...(preflight && {
-          sdkVersion: target.sdkVersion,
-          pythonVersion: target.pythonVersion,
-          targetSourceCommit: target.targetSourceCommit,
-        }),
-      },
-    },
-    signal
-  )
-  if (preview.status === 'error') throw new Error(preview.code)
-  return preview.plugins.filter(item => item.installedVersion != null)
+  const source = startupSource(config, op.operationId)
+  if (op.previousParked) source.hostSite = parkedSite(config.appRoot, op.operationId)
+  const { installed } = await readLocalPackages(source, signal)
+  return localPluginEntries(installed, config.dataRoot).plugins
 }
 
 function parkedSite(appRoot: string, id: string) {
@@ -599,7 +654,17 @@ export async function planCandidate(
   )
     throw new Error('未找到已隔离的原环境，不能重新求解')
   const currentDigest = environment.value
-  // 同版没有跨版本区间，不因数据站缺少静态标签阻塞暖启动。撤包仍每轮重查。
+  // 仅在当前节点新增要求时补装。成功后才记账，用户随后主动卸载的插件不会被重复装回。
+  const catalog = metadata.catalog
+  const applied = saved?.appVersion === target.appVersion ? (saved.appliedNode ?? []) : []
+  const node = (catalog?.currentNode as string[] | undefined) ?? []
+  op.appliedNode = [...new Set([...applied, ...node])]
+  const additions = node.filter(name => !applied.includes(name))
+  if (catalog) {
+    delete catalog.currentNode
+    if ((!first || op.rebuildFromRegistry) && !upgrade && additions.length)
+      catalog.migrations = { [target.appVersion]: additions }
+  }
   const catalogDigest = metadata.catalog
     ? digest([metadata.catalog?.presets, metadata.catalog?.adapters, metadata.catalog?.companions])
     : saved?.catalogDigest
@@ -611,6 +676,7 @@ export async function planCandidate(
     !upgrade &&
     !userDecisions.confirmedUninstalls.length &&
     saved &&
+    !additions.length &&
     saved.catalogDigest === catalogDigest &&
     saved.appVersion === target.appVersion &&
     saved.sourceCommit === current?.commit &&
@@ -639,11 +705,26 @@ export async function planCandidate(
     checkpoint(appRoot, op)
     operationId = op.operationId
   }
+  if (!online) {
+    source.baselineSdkVersion = op.baseline.sdkVersion || saved?.sdkVersion
+    source.hostOperationId = hot ? operationId : (saved?.hostOperationId ?? saved?.operationId)
+    source.hostDigest = hot ? op.hostDigest : saved?.hostDigest
+    if (hot && !op.hostDigest && op.lock) {
+      // 旧交接记录没有独立宿主摘要。让 Runtime 先用求解证据核对原输入和原生锁。
+      const original = readJson<RuntimeSolverInput>(
+        join(appRoot, 'runtime-state/operations', operationId, 'solver-input.json')
+      )
+      if (original?.operationId === operationId) {
+        await verifyRecordedLock(client, op)
+        source.hostDigest = hostInputDigest(original)
+      }
+    }
+  }
   const inputSource = online ? { kind: 'online' as const, baseUrl: online.baseUrl } : source
   const request = {
     operationId,
     operationKind: kind,
-    includePresets,
+    includePresets: op.rebuildFromRegistry ? !target.lastSuccessfulAppVersion : includePresets,
     ...inspection.value.host,
     target: {
       appVersion: target.appVersion,
@@ -668,11 +749,22 @@ export async function planCandidate(
   const preview = await readSolverInputPreview(inputSource, request, signal)
   if (preview.status === 'error') {
     if (preview.queryIncomplete) failureEvidence.outcome = 'query_incomplete'
-    // T06 发现热更目标的 SDK 与现役不同时，重试同一提交也不会改变结论。
+    // 热更目标的 SDK 与现役不同时，重试同一提交也不会改变结论。
     const settled = hot && preview.code === 'SDK_VERSION_MISMATCH'
     throw new OperationFailure(preview.code, 'candidate.input', !settled, preview.message)
   }
   const { solverInput, plugins } = preview
+  const installedPlugins = plugins.flatMap(p =>
+    p.installedVersion ? [{ packageName: p.packageName, version: p.installedVersion }] : []
+  )
+  if (online) {
+    progress('正在核对已装插件的撤包状态')
+    source.onlinePlugins = installedPlugins
+    const checked = await queryStartupRelease(source, op, signal)
+    metadata.yanksStatus = checked.yanksStatus
+    if (Object.keys(checked.excludedVersions).length)
+      solverInput.excludedVersions = checked.excludedVersions
+  }
   failureEvidence.choices = plugins.filter(item => item.installedVersion != null)
   op.replacedRevoked =
     !!op.previousParked ||
@@ -736,11 +828,7 @@ export async function planCandidate(
     sdkVersion: preview.baselineSdkVersion ?? target.sdkVersion,
     sourceCommit: current?.commit as string | undefined,
     environmentDigest: currentDigest,
-    installedPluginsDigest: pluginsDigest(
-      plugins.flatMap(p =>
-        p.installedVersion ? [{ packageName: p.packageName, version: p.installedVersion }] : []
-      )
-    ),
+    installedPluginsDigest: pluginsDigest(installedPlugins),
     revocationSnapshotDigest: digest(metadata.excludedVersions),
   }
   const input: RuntimeSolverInput = { ...solverInput, baseline, stagedSourceDir: staged }
@@ -748,6 +836,7 @@ export async function planCandidate(
     ([key, value]) => op.baseline[key as keyof typeof baseline] === value
   )
   op.baseline = { ...baseline, capturedAt: new Date().toISOString() }
+  op.hostDigest = hostInputDigest(input)
   const previous =
     op.candidate &&
     readJson<RuntimeSolverInput>(
@@ -760,7 +849,8 @@ export async function planCandidate(
   const prior = userDecisions.confirmedAt ? userDecisions.confirmedPlan : undefined
   // 查询或求解的瞬时失败不作废已确认材料，待取到新锁后才比较和替换。
   progress('正在联合检查插件依赖')
-  if (source.preflight) await ensureReleaseSolver(client, signal)
+  // 在线预检时旧后端仍持锁，候选命令会自行核对 uv，不能修改现役环境。
+  if (!online && (first || upgrade)) await ensureReleaseSolver(client, signal)
   let pins: Pins
   let resolved: Pins
   for (;;) {
@@ -827,7 +917,7 @@ export async function planCandidate(
     op.baseline.revocationSnapshotDigest = baseline.revocationSnapshotDigest = digest(
       input.excludedVersions
     )
-    if (!online) checkpoint(appRoot, op)
+    if (!online || hot) checkpoint(appRoot, op)
     if (previousExclusions === baseline.revocationSnapshotDigest)
       throw new OperationFailure('VERSION_REVOKED', 'yanks', true, '求解仍选中了已撤回版本')
   }
@@ -893,7 +983,7 @@ export async function planCandidate(
   )
   signal.throwIfAborted()
   userDecisions.confirmedAt = new Date().toISOString()
-  if (!online) checkpoint(appRoot, op)
+  if (!online || hot) checkpoint(appRoot, op)
   return async () => {
     signal.throwIfAborted()
     const staging = join(appRoot, 'runtime/candidates', operationId)
@@ -918,10 +1008,22 @@ export async function planCandidate(
         ),
         'workspace.stage'
       )
+      if (hot) {
+        checkHotStage(actual, op)
+        // 已确认后源码消失，不能拿新的暂存回执替代原来的求解输入。
+        delete op.userDecisions.confirmedPlan
+        op.userDecisions.confirmedAt = null
+        throw new OperationFailure(
+          'STAGED_SOURCE_CHANGED',
+          'workspace.stage',
+          true,
+          '暂存源码已重新获取，请重新核对变更方案'
+        )
+      }
       if (actual.commit !== target.targetSourceCommit || actual.staged !== true)
         throw new Error('下载的源码提交与发行清单不一致')
     }
-    if (staged) verifySourceCapabilities(startupSource(config, operationId))
+    if (staged) verifySourceCapabilities(startupSource(config, operationId), !!online)
     if (reusable && reusable.sha === op.lock?.sha256) {
       op.candidate = { ...reusable.candidate, stagedSourceDir: staged ?? null }
       progress('正在复核本轮同锁的交接候选')
@@ -983,6 +1085,23 @@ async function prepareConfirmed(
   return prepared.wheels
 }
 
+async function verifyRecordedLock(client: RuntimeClient, op: StartupOperation) {
+  const { operationId } = op
+  const lock = checked(
+    await client.verifyCandidate({ operationId, lockOnly: true }),
+    'candidate.verify',
+    operationId
+  )
+  if (!op.lock || lock.lockVerified !== true || lock.lockSha256 !== op.lock.sha256)
+    throw new OperationFailure(
+      'CANDIDATE_INVALID',
+      'candidate.verify',
+      true,
+      '原生锁与已确认操作不一致'
+    )
+  return lock
+}
+
 // 在线交接可只有原生锁和求解输入。只查询其中的插件根依赖，不将宿主的全部间接依赖提交给 T02。
 export async function resumeCandidate(
   config: RuntimeLaunchConfig,
@@ -1014,18 +1133,7 @@ export async function resumeCandidate(
     wheels = await verify(client, op, op.candidate.stagedSourceDir ?? undefined)
   } else {
     // 在线批次在排空阶段中断时只有锁。先由 Runtime 按求解证据核验锁，再检查锁定版本。
-    const lock = checked(
-      await client.verifyCandidate({ operationId, lockOnly: true }),
-      'candidate.verify',
-      operationId
-    )
-    if (!op.lock || lock.lockVerified !== true || lock.lockSha256 !== op.lock.sha256)
-      throw new OperationFailure(
-        'CANDIDATE_INVALID',
-        'candidate.verify',
-        true,
-        '原生锁与已确认批次不一致'
-      )
+    const lock = await verifyRecordedLock(client, op)
     wheels = lock.wheels
   }
   const input = readJson<RuntimeSolverInput>(

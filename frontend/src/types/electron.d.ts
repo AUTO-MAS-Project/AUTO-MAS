@@ -171,6 +171,7 @@ export interface RuntimeDoctorCheck {
 export interface RuntimeFailureFields {
   recoveryKind?: 'hot' | 'plugins'
   installCheckFailed?: boolean
+  installLaunchFailed?: boolean
   recoveryMessage?: string
   runtimeFailure?: {
     conflictReport?: import('../../electron/services/runtime/pluginConflictReport').PluginConflictReport
@@ -212,6 +213,7 @@ export interface LogIncrement {
 
 /** 与主进程 electron/services/backendService.ts 的 BackendStatus 一致 */
 export interface BackendStatus {
+  currentCommit?: string
   isRunning: boolean
   pid?: number
   startTime?: Date

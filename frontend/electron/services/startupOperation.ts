@@ -96,7 +96,11 @@ export interface StartupOperation {
     pluginPins?: { packageName: string; version: string }[]
   } | null
   catalogDigest?: string
+  hostDigest?: string
+  appliedNode?: string[]
+  rebuildFromRegistry?: string
   pluginBatch?: { selection: PluginBatchSelection }
+  activationPending?: boolean
   replacedRevoked?: boolean
   previousParked?: boolean
   retainedOperations?: string[]
@@ -129,6 +133,8 @@ export interface StartupOperation {
     backup?: { id: string; completedAt: string; sha256: string }
     t02YanksStatus?: string
     recoveryResult?: PluginConflictReport['recovery']
+    lastSuccessfulStage?: string
+    initialFailure?: { stage: string; code: string }
     failedStage?: string
     code?: string
     retryable?: boolean
@@ -178,7 +184,9 @@ export function digest(value: unknown) {
   return 'sha256:' + createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
 
-export function hasStartupOperation(root: string) {
+export function hasStartupOperation(root: string, packaged = false) {
+  // 新版托管包必须进入统一接管。缺失或损坏的预置只能由接管流程报告，不能回落旧 bootstrap。
+  if (packaged) return true
   if (
     existsSync(activeManifest(root)) ||
     existsSync(join(root, 'runtime/environment/venv/auto-mas-managed-plugins.marker'))
@@ -230,7 +238,10 @@ export interface StartupConfig {
   lastOnlinePluginBatch?: { operationId: string; repreview?: true }
   initializedEnvironment?: Baseline & {
     operationId?: string
+    hostOperationId?: string
     catalogDigest?: string
+    hostDigest?: string
+    appliedNode?: string[]
     excludedVersions: Record<string, string[]>
   }
 }

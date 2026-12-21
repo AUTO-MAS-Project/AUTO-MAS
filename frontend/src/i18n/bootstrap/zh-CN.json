@@ -52,6 +52,7 @@
     "requirements": "版本约束",
     "dependents": "依赖者",
     "affected": "受影响数据",
+    "affectedUnknown": "无法确认受影响的配置和计划数量",
     "affectedCounts": "{scripts} 个托管配置、{plans} 个计划、{games} 个游戏配置",
     "chooseUninstalls": "选择要卸载的插件",
     "previewAgain": "重新预检",
@@ -65,6 +66,10 @@
     "resolvedPackages": "最终包变更",
     "exitRepair": "退出修复",
     "stages": {
+      "environment_ready": "环境已就绪",
+      "plugin_load": "加载插件",
+      "config_migration": "升级配置",
+      "business_start": "启动业务",
       "draining_and_preparing": "排空任务并准备候选环境",
       "handoff_pending": "等待交接",
       "swapping": "换入候选环境",
@@ -84,7 +89,12 @@
       "candidate_prepare": "准备候选环境",
       "candidate_verify": "校验候选环境"
     },
+    "lastSuccessful": "最后成功阶段  {stage}",
+    "dataRestored": "已还原配置、数据和历史记录。",
+    "dataUnchanged": "备份后数据未变化，无需还原。",
+    "dataUnknown": "尚未确认数据恢复结果。",
     "recovered": {
+      "launch": "已完成安装，上次自动启动未成功。本次已正常启动。",
       "hot": "热更失败，已回退并跳过该提交（{reason}）",
       "plugins": "插件变更失败，已恢复旧环境（{reason}）",
       "install": "上次安装未通过版本检查，已启动原有版本。"

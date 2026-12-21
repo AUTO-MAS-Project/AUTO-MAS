@@ -64,6 +64,7 @@ async def test_handler_error_is_never_retried(monkeypatch, asynchronous, excepti
     [
         (None, "1.0", False, True),
         ({"version": "0.1.9"}, "0.1.10", True, True),
+        ({"version": "0.1.9"}, "0.1.9", True, True),
         ({"version": "1.0"}, "1.0.0", False, False),
         ({"version": "2.0"}, "1.0", False, False),
         ({"version": "1.0", "source": "local", "is_local": True}, "2.0", False, False),
@@ -89,7 +90,7 @@ async def test_catalog_reports_upgrade_and_field_permission(
     await catalog.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
     monkeypatch.setattr(config, "plugin_catalog", catalog)
-    identity = {"plugin_name": "example", "package_name": "auto-mas-example"}
+    identity = {"plugin_name": "maa_adapter", "package_name": "auto-mas-maa-adapter"}
     if installed is not None:
         registry.add(
             PluginRecord,

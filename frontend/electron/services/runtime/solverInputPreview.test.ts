@@ -1,22 +1,36 @@
-import { expect, it, vi } from 'vite-plus/test'
+import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { readReleaseMetadata } from './solverInputPreview'
 
 const exec = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({ execFile: exec }))
-vi.mock('../backendConfig', () => ({ readBackendDocument: () => ({}) }))
 vi.mock('../logger', () => ({ getLogger: () => ({}) }))
-vi.mock('./runtimeEnv', () => ({ buildRuntimeEnv: () => ({}) }))
-const source = { kind: 'offline' as const, python: 'python', repoRoot: 'repo', dataRoot: 'data' }
-const response = (payload: unknown) =>
-  exec.mockImplementationOnce((_exe, _argv, _options, reply) =>
-    reply({ code: 1 }, JSON.stringify(payload))
-  )
+const source = {
+  kind: 'offline' as const,
+  appRoot: 'app',
+  repoRoot: 'repo',
+  dataRoot: 'data',
+  retained: [
+    {
+      pluginName: 'test',
+      packageName: 'installed',
+      version: '1.0',
+      requiresDist: [],
+      enabled: false,
+    },
+  ],
+}
+afterEach(() => vi.unstubAllGlobals())
+
+function revoked(url: string) {
+  const [, name, version] = url.split('/').slice(-4)
+  return Response.json({ info: { name, version }, urls: [{ yanked: true }] })
+}
 
 it.each([{ pins: [] }, { pins: [{ packageName: 'chosen', version: '2.0' }] }])(
-  '一次 T15 进程同时查询现役注册表和锁定版本，空锁仍核查注册表',
+  '启动撤包查询覆盖停用的已装插件和锁定版本，不运行后端',
   async ({ pins }) => {
-    exec.mockClear()
-    response({ status: 'yanked', excludedVersions: { installed: ['1.0'] }, packages: [] })
+    const fetch = vi.fn(async (url: string) => revoked(url))
+    vi.stubGlobal('fetch', fetch)
     const state = { excludedVersions: { old: ['0.9'] } }
     await expect(
       readReleaseMetadata(
@@ -28,65 +42,26 @@ it.each([{ pins: [] }, { pins: [{ packageName: 'chosen', version: '2.0' }] }])(
     ).resolves.toBeUndefined()
     expect(state).toMatchObject({
       yanksStatus: 'yanked',
-      excludedVersions: { installed: ['1.0'], old: ['0.9'] },
+      excludedVersions: {
+        installed: ['1.0'],
+        old: ['0.9'],
+        ...(pins.length ? { chosen: ['2.0'] } : {}),
+      },
     })
-    expect(exec).toHaveBeenCalledOnce()
-    expect(exec.mock.calls[0][1]).toEqual([
-      '-B',
-      '-m',
-      'app.plugin.release_query',
-      'yanks',
-      '--excluded',
-      '{"old":["0.9"]}',
-      '--registry',
-      expect.stringMatching(/plugin_registry\.yaml$/),
-      ...pins.flatMap(pin => ['--package', `${pin.packageName}==${pin.version}`]),
-    ])
+    expect(fetch).toHaveBeenCalledTimes(1 + pins.length)
+    expect(exec).not.toHaveBeenCalled()
   }
 )
-it.each([
-  ['timeout', '超时'],
-  ['not_found', '404'],
-  ['invalid_manifest', '清单格式无效'],
-])('发行清单查询失败展示脱敏的 %s 原因', async (reason, expected) => {
-  response({
-    status: 'incomplete',
-    attempts: [{ reason, source: 'https://invalid/?token=secret' }],
-  })
-  response({ status: 'ok', packages: [] })
-  const error = await readReleaseMetadata(
-    source,
-    { excludedVersions: {} },
-    { checkYanks: true, catalogTarget: { appVersion: 'v9.0.0', originAppVersion: 'v8.0.0' } },
-    new AbortController().signal
-  )
-  expect(error).toMatchObject({
-    code: 'RELEASE_CATALOG_UNAVAILABLE',
-    queryIncomplete: true,
-    retryable: true,
-    message: expect.stringContaining(expected),
-  })
-  expect(error?.message).not.toMatch(/secret|https/)
-  expect(exec.mock.calls.at(-1)?.[1]).not.toContain('--manifest')
-})
+
 it('部分撤包失败保留已确认的排除项和受影响包名，隐藏地址与原始错误', async () => {
-  response({
-    status: 'incomplete',
-    excludedVersions: { old: ['1.0'] },
-    packages: [
-      {
-        packageName: 'plugin-x',
-        status: 'incomplete',
-        attempts: [{ reason: 'http_error', httpStatus: 503, source: 'secret' }],
-      },
-      { packageName: 'x/secret', status: 'incomplete' },
-    ],
-  })
-  const state = { excludedVersions: { old: ['0.9'] } }
+  vi.stubGlobal('fetch', async (url: string) =>
+    url.includes('plugin-x') ? new Response('secret', { status: 503 }) : revoked(url)
+  )
+  const state = { excludedVersions: { installed: ['0.9'] } }
   const error = await readReleaseMetadata(
     source,
     state,
-    { checkYanks: true },
+    { checkYanks: true, requestedInstalls: [{ packageName: 'plugin-x', version: '2.0' }] },
     new AbortController().signal
   )
   expect(error).toMatchObject({
@@ -97,27 +72,56 @@ it('部分撤包失败保留已确认的排除项和受影响包名，隐藏地�
   })
   expect(error?.message).not.toContain('secret')
   expect(state).toMatchObject({
-    excludedVersions: { old: ['0.9', '1.0'] },
+    excludedVersions: { installed: ['0.9', '1.0'] },
     yanksStatus: 'incomplete',
   })
 })
 
 it('发行预检一次并发查询，清单失败仍保留已知撤包', async () => {
-  exec.mockClear()
-  response({
-    status: 'incomplete',
-    catalog: { status: 'incomplete', attempts: [{ reason: 'timeout' }] },
-    yanks: { status: 'yanked', excludedVersions: { test: ['1.0'] } },
-  })
+  vi.stubGlobal('fetch', async (url: string) =>
+    url.includes('pypi.org') ? revoked(url) : Response.json({})
+  )
   const state = { excludedVersions: {} }
   const error = await readReleaseMetadata(
-    { ...source, preflight: true },
+    source,
     state,
     { checkYanks: true, catalogTarget: { appVersion: 'v9.0.0' } },
     new AbortController().signal
   )
   expect(error?.code).toBe('RELEASE_CATALOG_UNAVAILABLE')
-  expect(exec).toHaveBeenCalledOnce()
-  expect(exec.mock.calls[0][1][0]).toBe('snapshot')
-  expect(state.excludedVersions).toEqual({ test: ['1.0'] })
+  expect(exec).not.toHaveBeenCalled()
+  expect(state.excludedVersions).toEqual({ installed: ['1.0'] })
+})
+
+it('运行中按业务快照和新锁的不同版本同时查撤包，不另起后端', async () => {
+  exec.mockClear()
+  try {
+    const fetch = vi.fn(async (url: string) =>
+      Response.json({
+        info: { name: 'auto-mas-test', version: url.split('/').at(-2) },
+        urls: [{ yanked: true }],
+      })
+    )
+    vi.stubGlobal('fetch', fetch)
+    const state = { excludedVersions: {} }
+    const onlinePlugins = [{ packageName: 'auto_mas_test', version: '1.0' }]
+    const error = await readReleaseMetadata(
+      { ...source, onlinePlugins },
+      state,
+      {
+        checkYanks: true,
+        requestedInstalls: [{ packageName: 'auto-mas-test', version: '2.0' }],
+      },
+      new AbortController().signal
+    )
+    expect(error).toBeUndefined()
+    expect(exec).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(state).toMatchObject({
+      yanksStatus: 'yanked',
+      excludedVersions: { 'auto-mas-test': expect.arrayContaining(['1.0', '2.0']) },
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

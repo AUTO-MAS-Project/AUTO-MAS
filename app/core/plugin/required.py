@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from app.core.business_readiness import (
@@ -54,6 +55,39 @@ class RequiredPlugin:
     plugin_name: str
     package_name: str | None
     specifier: SpecifierSet | None
+    batch_version: Version | None = None
+    require_enabled: bool = True
+
+
+def _selected_plugins(config_path: Path) -> list[RequiredPlugin]:
+    """本次明确安装或升级的插件须按目标锁加载，市场展示版本仅标识原选择。"""
+    from app.core.operation_restore import verifying_plugin_batch
+
+    operation = verifying_plugin_batch(config_path.parent)
+    if not operation or not operation.get("pluginBatch"):
+        return []
+    selected = operation["pluginBatch"]["selection"]["installs"]
+    if not selected:
+        return []
+    pins = {
+        canonicalize_name(pin["packageName"]): Version(pin["version"])
+        for pin in operation["candidate"]["pluginPins"]
+    }
+    enabled = {
+        item["pluginName"]
+        for item in operation["failureEvidence"]["choices"]
+        if item.get("enabled")
+    }
+    return [
+        RequiredPlugin(
+            item["pluginName"],
+            item["packageName"],
+            None,
+            batch_version=pins[canonicalize_name(item["packageName"])],
+            require_enabled=item["pluginName"] in enabled,
+        )
+        for item in selected
+    ]
 
 
 def managed_plugin_environment() -> bool:
@@ -99,7 +133,7 @@ def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
         referenced = {}
     for name, package in referenced.items():
         if not adapter_plugin_types(name):
-            # HSR 引擎按托管里填的路径推断，不接手托管类型，缺了也不妨碍配置激活。
+            # 只有接手配置类型的插件才是激活该配置的前置条件。
             continue
         add(name, package)
 
@@ -197,8 +231,22 @@ def _check(
         return build_missing_plugin(
             item.plugin_name, item.package_name, "version_mismatch", record=record
         )
+    if item.batch_version is not None:
+        try:
+            current = Version(info.version or "")
+        except InvalidVersion:
+            current = None
+        if (
+            info.source != "installed"
+            or canonicalize_name(info.package_name or "")
+            != canonicalize_name(item.package_name or "")
+            or current != item.batch_version
+        ):
+            return build_missing_plugin(
+                name, item.package_name, "version_mismatch", record=record
+            )
     error_type = load_errors.get(name)
-    if record._plugin_cls is None:
+    if record._plugin_cls is None or (item.batch_version is not None and error_type):
         return build_missing_plugin(
             item.plugin_name,
             item.package_name,
@@ -206,6 +254,12 @@ def _check(
             record=record,
             error_type=error_type,
         )
+    if (
+        not item.require_enabled
+        and not info.enabled
+        and info.state == PluginState.DISABLED
+    ):
+        return None
     if info.state != PluginState.ENABLED:
         # 自动登记且尚未接手成功的记录没有用户停用意图，启用失败归 not_enabled；
         # 只有用户明确停用的记录才报 disabled。
@@ -346,7 +400,7 @@ def ensure_required_plugins(config_path: Path) -> None:
         # 调用方注入的运行时准备没有初始化插件管理器（初始化失败会先抛出），无从核对。
         return
     missing = evaluate_required_plugins(
-        collect_required_plugins(config_path),
+        [*collect_required_plugins(config_path), *_selected_plugins(config_path)],
         Config.plugin_registry.values(),
         load_errors=Plugin.startup_errors,
     )

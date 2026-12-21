@@ -95,8 +95,12 @@ async def build_online_solver_input(request: SolverInputRequest) -> dict[str, An
                     "UNINSTALL_CONFIG_IN_USE",
                     f"{plugin['displayName']} 仍被现有托管、计划或游戏使用，不能只移除插件包",
                 )
-    if request.onlineBatchApply:
-        result["baselineSdkVersion"] = Plugin.core_sdk_version
+    # 受管环境直接加载源码里的 Core，热更和整包升级也可能没有 dist-info。
+    loaded_sdk = Plugin.core_sdk_version
+    if request.onlineBatchApply or (
+        request.operationKind in ("same_sdk_hot_update", "full_upgrade") and loaded_sdk
+    ):
+        result["baselineSdkVersion"] = loaded_sdk
     else:
         try:
             result["baselineSdkVersion"] = version("auto-mas-core")

@@ -159,17 +159,23 @@ async def get_health(request: Request) -> BackendHealthOut:
     status = getattr(request.app.state, "background_status", "starting")
     # deferred 模式先确认核心接口身份，再由桌面等待业务准备并放行；下载插件不占
     # Runtime 的核心健康期限，业务状态单独报告，不能据此提前启动任务。
-    core_ready = Startup.status == "pending" and status in ("starting", "running")
+    failure = getattr(request.app.state, "business_failure", None)
+    # 业务可能早于首次探活失败。此时核心接口仍可用，桌面需读到失败阶段和缺包清单。
+    core_ready = Startup.status == "pending" and (
+        status in ("starting", "running")
+        or (status == "failed" and failure is not None)
+    )
     return BackendHealthOut(
         ready=True,
         backgroundStatus="ready" if core_ready else status,
         businessStatus=status,
         businessMessage=getattr(request.app.state, "business_message", None),
-        backgroundError=getattr(request.app.state, "background_error", None),
+        backgroundError=(
+            None if core_ready else getattr(request.app.state, "background_error", None)
+        ),
         businessFailure=(
             BusinessFailureOut.model_validate(failure.to_health())
-            if (failure := getattr(request.app.state, "business_failure", None))
-            is not None
+            if failure is not None
             else None
         ),
         backgroundWarnings=list(
@@ -319,15 +325,16 @@ async def abort_change(body: ChangeAbortIn) -> dict[str, object]:
             if body.instanceId != ChangeGate.instance_id:
                 raise ChangeConflict("instance_changed", "后端已重新启动")
             # begin 回执可能丢失。只撤销这次封口，不查询会推进分身关闭的排空快照。
-            current = ChangeGate.active
-            if (
-                current
-                and current.source == "change"
-                and current.owner_id == body.ownerId
-                and (body.leaseId is None or body.leaseId == current.lease_id)
-            ):
+            if ChangeGate.active is not None:
+                # 由持有者和租约校验拒绝过期取消。无活动租约时允许重放已成功的取消。
                 await ChangeGate.abort_online(body.ownerId, body.leaseId)
-            return {"instanceId": body.instanceId, "releasedOwnerId": body.ownerId}
+            if not ChangeGate.accepting:
+                raise ChangeConflict("admission_closed", "后端尚未恢复接单")
+            return {
+                "instanceId": body.instanceId,
+                "releasedOwnerId": body.ownerId,
+                "accepting": True,
+            }
         await ChangeGate.abort_online(body.ownerId, body.leaseId)
     return ChangeGate.snapshot()
 

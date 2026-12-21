@@ -190,7 +190,7 @@ MAA 和 SRC 专项在各自的账号模型中为 `custom_webhooks` 声明 `legac
 配套插件完成新契约迁移、宿主支持的发布基线已排除旧实现后，整组移除以下代码：
 
 - `app/core/plugin/manager.py` 的 `_RETIRED_SCRIPT_CONFIG_HOOKS`、`_has_retired_config_hook()`、启用时的旧钩子拒绝分支，以及 `_check_config_signal_adapter_version()` 和它在启动、加载、启用、指定版本安装中的调用。
-- `app/core/config/upgrade.py` 的 `_CONFIG_SIGNAL_ADAPTER_VERSIONS`、`config_signal_adapter_minimum()`，以及 `_minimum_version()` 中合并这份额外下限的逻辑。
+- `pyproject.toml` 中的 `[tool.auto-mas.config-signal-minimums]`，`app/plugin/runtime/version_plugins.py` 中读取与展开下限的函数，以及求解、加载、配置升级和市场提示中使用这份下限的逻辑。升级预检和热更读取目标提交的声明，宿主加载插件时读取自身声明。整包接管尚未取得目标源码时，使用目标发行预置内的下限。
 
 通用插件依赖、SDK 兼容和发行清单的版本约束继续保留，不属于上述临时代码的移除范围。
 

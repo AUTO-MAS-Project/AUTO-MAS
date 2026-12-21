@@ -112,7 +112,11 @@ interface UpgradeActions {
   signal: AbortSignal
   progress: (message: string) => void
   confirm: (plan: UpgradePlan, signal: AbortSignal) => Promise<UpgradePolicy>
-  download: (sha256: string, signal: AbortSignal) => Promise<{ installer: string; hash: string }>
+  download: (
+    sha256: string,
+    signal: AbortSignal,
+    ownerStartedAt: string
+  ) => Promise<{ installer: string; hash: string }>
   closing: () => void
   launch: (installer: string, operationId: string) => Promise<void>
 }
@@ -190,7 +194,12 @@ export async function resume(
     leaseId,
   })
   const receipt = await response.json()
-  if (!response.ok || receipt?.instanceId !== instanceId || receipt.releasedOwnerId !== ownerId)
+  if (
+    !response.ok ||
+    receipt?.instanceId !== instanceId ||
+    receipt.releasedOwnerId !== ownerId ||
+    receipt.accepting !== true
+  )
     throw new Error('未确认本次封口已解除')
 }
 
@@ -290,7 +299,7 @@ export class FullUpgrade {
       op.userDecisions.confirmedUninstalls = selected
       this.op = op
       const pid = backend.upgradeBackendPid
-      const startedAt = await processStart(pid)
+      const startedAt = await processStart(pid, client)
       if (!startedAt) throw new Error('无法确认后端进程启动时间，请重试')
       let instanceId: string | undefined
       const prepare = await planCandidate(
@@ -349,7 +358,13 @@ export class FullUpgrade {
       }
       let materialStage = 'installer.prepare'
       const stage = async () => {
-        const { installer, hash } = await actions.download(release.archiveSha256, signal)
+        const ownerStartedAt = await processStart(process.pid, client)
+        if (!ownerStartedAt) throw new Error('无法核实当前更新进程身份')
+        const { installer, hash } = await actions.download(
+          release.archiveSha256,
+          signal,
+          ownerStartedAt
+        )
         signal.throwIfAborted()
         materialStage = 'candidate.prepare'
         await prepare()
@@ -374,7 +389,7 @@ export class FullUpgrade {
           code: known?.code ?? 'STARTUP_HANDOFF_FAILED',
           retryable: known?.retryable ?? true,
         })
-        checkpoint(appRoot, op, op.stage, status)
+        checkpoint(appRoot, op, status === 'cancelled' ? 'completed' : op.stage, status)
       }
       try {
         // begin 不被取消信号截断，避免取消与服务器稍后才收到的封口请求交错。
@@ -463,18 +478,16 @@ export class FullUpgrade {
           readJson<StartupOperation>(activeManifest(appRoot))?.operationId === op.operationId
         ) {
           saveFailure(error, 'cancelled')
-          if (existsSync(join(appRoot, 'runtime/candidates', op.operationId))) {
-            // 撤销会停止准备命令使用的客户端，不能再用它清理。租约保持到收尾完成。
-            const cleanup = new OperationHandoff(
-              createRuntimeClient(runtime),
-              dataRoot,
-              op.operationId
-            )
-            await cleanup
-              .discardCandidate()
-              .catch(reason => logger.warn('未应用候选待清理', reason))
+          // 旧后端已恢复接单。用独立客户端和暂存锁结案，清理未完成时保留记录供启动重试。
+          const cleanup = createRuntimeClient(runtime)
+          try {
+            const pending = await new OperationHandoff(cleanup, dataRoot, op.operationId).settle()
+            if (!pending && !leaseLost) archive(appRoot, op)
+          } catch (reason) {
+            logger.warn('未应用候选待清理', reason)
+          } finally {
+            await cleanup.stop()
           }
-          if (!leaseLost) archive(appRoot, op)
         }
         throw error
       }
