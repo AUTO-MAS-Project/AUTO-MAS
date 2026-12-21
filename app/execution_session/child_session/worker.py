@@ -210,6 +210,7 @@ async def spawn(session: ReadySession, spec: WorkerLaunchSpec) -> Worker:
                 log=launcher_log,
                 correlation=correlation,
             )
+            launch_error: BaseException | None = None
             try:
                 stage = "wait_for_pipe"
                 async with asyncio.timeout(30):
@@ -231,13 +232,28 @@ async def spawn(session: ReadySession, spec: WorkerLaunchSpec) -> Worker:
                     _terminate_pid(pid)
                     raise SessionUnavailable("启动执行器期间登录已变化")
                 log("worker_pipe_verified", workerPid=pid)
-                stage = "scheduler_cleanup"
+            except BaseException as error:
+                launch_error = error
+                raise
             finally:
+                cleanup_stage = stage
+                stage = "scheduler_cleanup"
                 try:
                     folder.DeleteTask(registration, 0)
+                except Exception as cleanup_error:
+                    log(
+                        "scheduler_cleanup_failed",
+                        stage="scheduler_cleanup",
+                        launchStage=cleanup_stage if launch_error is not None else None,
+                        **error_fields(cleanup_error),
+                    )
+                    if launch_error is None:
+                        raise
                 finally:
                     # 计划任务的 COM 引用必须在当前线程退出 COM 前释放。
                     del folder
+                if launch_error is not None:
+                    stage = cleanup_stage
         finally:
             pythoncom.CoUninitialize()
         stage = "attach_job"

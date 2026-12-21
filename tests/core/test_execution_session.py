@@ -2066,3 +2066,202 @@ async def test_record_resource_failure_uses_user_history_rpc_in_worker(monkeypat
         history=session,
     )
     assert len(recorded) == 2
+
+
+def test_collect_worker_local_plugins_scopes_to_used_plugins_and_blocks_needs_reload(
+    monkeypatch, tmp_path
+):
+    import sys
+    from types import SimpleNamespace
+
+    from app.core import Plugin
+    from app.execution_session.remote_runner import (
+        collect_worker_import_roots,
+        collect_worker_local_plugins,
+    )
+    from app.plugin.types import PluginCodeDrift, PluginState
+
+    script_src = tmp_path / "script" / "src"
+    svc_src = tmp_path / "svc" / "src"
+    unrelated_src = tmp_path / "unrelated" / "src"
+    wheel_src = tmp_path / "wheel" / "src"
+    core_src = tmp_path / "core" / "src"
+    missing_src = tmp_path / "missing" / "src"
+    for directory in (script_src, svc_src, unrelated_src, wheel_src, core_src):
+        directory.mkdir(parents=True)
+
+    def make_record(
+        name,
+        import_name,
+        *,
+        state=PluginState.ENABLED,
+        source="local",
+        is_core=False,
+        code_drift=PluginCodeDrift.NORMAL,
+        project_dir=None,
+    ):
+        return SimpleNamespace(
+            info=SimpleNamespace(
+                plugin_name=name,
+                import_name=import_name,
+                state=state,
+                source=source,
+                is_core=is_core,
+                code_drift=code_drift,
+            ),
+            _project_dir=project_dir,
+        )
+
+    records = [
+        make_record("script-plugin", "script_pkg", project_dir=script_src),
+        make_record("svc-plugin", "svc_pkg", project_dir=svc_src),
+        make_record("script-plugin", "script_pkg", project_dir=script_src),
+        make_record(
+            "unrelated-dirty",
+            "dirty_pkg",
+            code_drift=PluginCodeDrift.NEEDS_RELOAD,
+            project_dir=unrelated_src,
+        ),
+        make_record("wheel-plugin", "wheel_pkg", source="pypi", project_dir=wheel_src),
+        make_record("core-plugin", "core_pkg", is_core=True, project_dir=core_src),
+        make_record("missing-plugin", "missing_pkg", project_dir=missing_src),
+    ]
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: records)
+    monkeypatch.setattr(
+        sys,
+        "path",
+        [str(tmp_path / "host_lib"), str(script_src), ""],
+    )
+
+    # 无关插件即使处于待重载也不拦截，且不进入 local_plugins 或 import_roots。
+    local_plugins = collect_worker_local_plugins(
+        ["script-plugin", "svc-plugin", "wheel-plugin", "core-plugin"]
+    )
+    assert local_plugins == [
+        {"name": "script_pkg", "import_root": str(script_src.resolve())},
+        {"name": "svc_pkg", "import_root": str(svc_src.resolve())},
+    ]
+    assert collect_worker_import_roots(local_plugins) == [
+        str(script_src.resolve()),
+        str(svc_src.resolve()),
+        str((tmp_path / "host_lib").resolve()),
+    ]
+
+    # 本次实际用到的本地插件已编辑未重载时，必须拒绝启动分身并提示重载。
+    records[1].info.code_drift = PluginCodeDrift.NEEDS_RELOAD
+    with pytest.raises(SessionUnavailable, match="svc-plugin.*重载"):
+        collect_worker_local_plugins(["script-plugin", "svc-plugin"])
+
+    # 移走本地覆盖目录后，发现阶段会把 source 切回安装包并标为 NEEDS_RELOAD；
+    # 分身必须先检查待重载状态，不能抢先切回安装版。
+    records[1].info.code_drift = PluginCodeDrift.NORMAL
+    records[4].info.code_drift = PluginCodeDrift.NEEDS_RELOAD
+    with pytest.raises(SessionUnavailable, match="wheel-plugin.*重载"):
+        collect_worker_local_plugins(["script-plugin", "wheel-plugin"])
+    # 无关的已安装待重载插件仍不拦截。
+    assert collect_worker_local_plugins(["script-plugin"]) == [
+        {"name": "script_pkg", "import_root": str(script_src.resolve())}
+    ]
+
+
+def test_collect_worker_game_modules_includes_script_and_account_bindings(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.config import UiVisibility
+    from app.core import Config, Plugin
+    from app.execution_session.remote_runner import (
+        collect_worker_game_modules,
+        collect_worker_local_plugins,
+    )
+    from app.plugin.types import PluginCodeDrift, PluginState
+
+    game_src = tmp_path / "game_adapter" / "src"
+    game_src.mkdir(parents=True)
+    user_id = uuid4()
+    game_id = uuid4()
+
+    class AccountGameConfig:
+        __module__ = "acct_game_pkg.config"
+
+    class AccountGameControl:
+        __module__ = "acct_game_pkg.control"
+
+    acct_game = AccountGameConfig()
+    acct_game.info = SimpleNamespace(type="client")
+    acct_game._control = AccountGameControl()
+
+    owner = SimpleNamespace(
+        game=SimpleNamespace(game_id=game_id),
+        _ui_visibility=lambda group, field: UiVisibility.SHOW,
+    )
+    entry = SimpleNamespace(users={user_id: owner})
+    script = SimpleNamespace(
+        users={"u1": SimpleNamespace(info=SimpleNamespace(user_id=user_id))}
+    )
+    reserved_game = {
+        "config": ["script_game_pkg.config", "ScriptGame"],
+        "control": ["script_game_pkg.control", "ScriptGameControl"],
+    }
+    monkeypatch.setattr(Config, "GameConfig", {game_id: acct_game}, raising=False)
+
+    modules = collect_worker_game_modules(entry, script, reserved_game)
+    assert modules == {"script_game_pkg", "acct_game_pkg"}
+
+    record = SimpleNamespace(
+        info=SimpleNamespace(
+            plugin_name="acct-game",
+            import_name="acct_game_pkg",
+            state=PluginState.ENABLED,
+            source="local",
+            is_core=False,
+            code_drift=PluginCodeDrift.NORMAL,
+        ),
+        _project_dir=game_src,
+    )
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    assert collect_worker_local_plugins([], modules) == [
+        {"name": "acct_game_pkg", "import_root": str(game_src.resolve())}
+    ]
+    record.info.code_drift = PluginCodeDrift.NEEDS_RELOAD
+    with pytest.raises(SessionUnavailable, match="acct-game.*重载"):
+        collect_worker_local_plugins([], modules)
+
+
+def test_local_plugin_source_import_bypasses_stale_bytecode_after_reload(
+    monkeypatch, tmp_path
+):
+    import importlib
+    import os
+    import py_compile
+    import sys
+    import time
+
+    from app.utils.common.source_import import prefer_package_source
+
+    pkg_name = "mas_test_reload_sync_pkg"
+    import_root = tmp_path / "src"
+    pkg_dir = import_root / pkg_name
+    pkg_dir.mkdir(parents=True)
+    init_file = pkg_dir / "__init__.py"
+    init_file.write_text('VERSION = "v1"\n', encoding="utf-8")
+    py_compile.compile(str(init_file), doraise=True)
+
+    # 覆盖源码为 v2，但把源码 mtime 拨早以保留陈旧的 v1 .pyc。
+    pyc_file = next((pkg_dir / "__pycache__").glob("__init__.*.pyc"))
+    init_file.write_text('VERSION = "v2"\n', encoding="utf-8")
+    older = time.time() - 60
+    os.utime(init_file, (older, older))
+    os.utime(pyc_file, (older + 30, older + 30))
+
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+    monkeypatch.setattr(sys, "path", [str(import_root), *sys.path])
+    sys.modules.pop(pkg_name, None)
+    try:
+        prefer_package_source(pkg_name, import_root)
+        module = importlib.import_module(pkg_name)
+        assert module.VERSION == "v2"
+    finally:
+        sys.modules.pop(pkg_name, None)

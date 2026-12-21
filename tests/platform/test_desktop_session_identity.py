@@ -379,3 +379,58 @@ def test_platform_inspection_error_is_not_a_successful_logoff(monkeypatch):
         False, "close_unverified"
     )
     logoff.assert_not_called()
+
+
+def test_wts_down_extends_acknowledged_logoff_confirmation(
+    monkeypatch, confirmation_clock, close_diagnostics
+):
+    logoff = Mock()
+    # 前 25 次（约 2.5s）仍处于 WTSDown(8)，随后会话彻底消失。
+    samples = [(7, 42, 8)] * 25 + [_WinError(7022)]
+    query = Mock(side_effect=samples)
+    monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "test-owner"))
+    monkeypatch.setattr(session_identity, "_read_login", Mock(return_value=_LOGIN))
+    monkeypatch.setattr(session_identity, "_logoff", logoff)
+    monkeypatch.setattr(session_identity, "_query", query)
+    with lifecycle_scope("test"):
+        assert session_identity.logoff_ready_session(_READY) == CloseResult(True)
+    logoff.assert_called_once_with(_READY.session_id)
+    assert confirmation_clock() > session_identity._LOGOFF_CONFIRM_SECONDS
+    assert query.call_count == len(samples)
+
+
+def test_wts_down_still_times_out_at_extended_deadline(
+    monkeypatch, confirmation_clock, close_diagnostics
+):
+    logoff = Mock()
+    query = Mock(return_value=(7, 42, 8))
+    monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "test-owner"))
+    monkeypatch.setattr(session_identity, "_read_login", Mock(return_value=_LOGIN))
+    monkeypatch.setattr(session_identity, "_logoff", logoff)
+    monkeypatch.setattr(session_identity, "_query", query)
+    with lifecycle_scope("test"):
+        assert session_identity.logoff_ready_session(_READY) == CloseResult(
+            False, "logoff_unconfirmed"
+        )
+    logoff.assert_called_once_with(_READY.session_id)
+    assert confirmation_clock() == pytest.approx(
+        session_identity._LOGOFF_DOWN_CONFIRM_SECONDS
+    )
+
+
+def test_wts_down_does_not_extend_deadline_when_logoff_rejected(
+    monkeypatch, confirmation_clock
+):
+    logoff = Mock(side_effect=_WinError(5))
+    query = Mock(return_value=(7, 42, 8))
+    monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "test-owner"))
+    monkeypatch.setattr(session_identity, "_read_login", Mock(return_value=_LOGIN))
+    monkeypatch.setattr(session_identity, "_logoff", logoff)
+    monkeypatch.setattr(session_identity, "_query", query)
+    assert session_identity.logoff_ready_session(_READY) == CloseResult(
+        False, "close_unverified"
+    )
+    logoff.assert_called_once_with(_READY.session_id)
+    assert confirmation_clock() == pytest.approx(
+        session_identity._LOGOFF_CONFIRM_SECONDS
+    )
