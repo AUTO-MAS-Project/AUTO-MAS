@@ -35,7 +35,8 @@ const docUrl = computed(() =>
       <h1>{{ title }}</h1>
       <a-tag color="blue" class="editor-hero-tag">{{ scriptType }}</a-tag>
     </div>
-    <DocLink v-if="docUrl" class="editor-hero-doc" :url="docUrl" icon-only entry-source="script" />
+    <DocLink v-if="docUrl" :url="docUrl" entry-source="script" />
+    <slot />
   </div>
 </template>
 
@@ -77,15 +78,5 @@ const docUrl = computed(() =>
   padding-inline: 6px;
   font-size: 11px;
   line-height: 16px;
-}
-
-.editor-hero-doc {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  font-size: 24px;
 }
 </style>

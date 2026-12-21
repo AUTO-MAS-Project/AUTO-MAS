@@ -83,7 +83,6 @@ USER_DIR_PATTERN = re.compile(
 _sentry_release: str | None = None
 _sentry_dist: str | None = None
 _sentry_started = False
-_mcp_loaded = False
 
 NOISY_TRANSACTIONS = {
     "/api/core/health",
@@ -332,7 +331,6 @@ def _start_sentry(release: str, dist: str | None = None) -> None:
     from sentry_sdk.integrations.httpx import HttpxIntegration
     from sentry_sdk.integrations.starlette import StarletteIntegration
 
-    # 保留现有 Web 与日志采集，避免自动探测在监听前导入可选 MCP 服务。
     integrations: list[Integration] = [
         LoggingIntegration(level=None, event_level=None, sentry_logs_level=None),
         LoguruIntegration(level=None, event_level=30, sentry_logs_level=None),
@@ -340,10 +338,6 @@ def _start_sentry(release: str, dist: str | None = None) -> None:
         StarletteIntegration(),
         HttpxIntegration(),
     ]
-    if _mcp_loaded:
-        from sentry_sdk.integrations.mcp import MCPIntegration
-
-        integrations.append(MCPIntegration())
 
     sentry_sdk.init(
         dsn=SENTRY_DSN,
@@ -363,25 +357,6 @@ def _start_sentry(release: str, dist: str | None = None) -> None:
         before_send_transaction=cast("TransactionProcessor", sanitize_event),
     )
     _sentry_started = True
-
-
-def enable_mcp_integration() -> None:
-    """MCP 实际加载后安装诊断集成，遥测关闭时只记住已加载状态。"""
-    global _mcp_loaded
-
-    _mcp_loaded = True
-    if not _sentry_started:
-        return
-
-    from sentry_sdk.integrations import setup_integrations
-    from sentry_sdk.integrations.mcp import MCPIntegration
-
-    client = sentry_sdk.get_client()
-    client.integrations.update(
-        setup_integrations(
-            [MCPIntegration()], with_defaults=False, options=client.options
-        )
-    )
 
 
 def _resolve_transaction_path(

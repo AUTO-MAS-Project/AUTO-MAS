@@ -254,4 +254,3 @@ async def test_manager_account_loop_preserves_explicit_device_ownership(
         await config.unlock(script_ticket)
         await game_manager.unsubscribe(ticket)
         await manager.callbacks.close()
-        await manager.history.close()

@@ -1,4 +1,25 @@
 {
+  "pluginBatch": {
+    "openRepair": "Startreparatur öffnen",
+    "removedKept": "Paket entfernt, Einstellungen beibehalten",
+    "recent": "Ergebnis ansehen",
+    "title": "Plugin-Änderungen",
+    "selected": "Plugin-Änderungen prüfen ({count})",
+    "added": "Zur Auswahl hinzugefügt",
+    "remove": "Entfernen",
+    "preview": "Gemeinsam prüfen",
+    "preserveData": "Nur das Paket wird entfernt. Einstellungen und Daten bleiben erhalten.",
+    "taskCount": "Laufende Aufgaben: {count}",
+    "background": "Hintergrundvorgänge müssen noch beendet werden.",
+    "wait": "Auf Abschluss warten",
+    "stop": "Laufende Aufgaben stoppen",
+    "edit": "Zurück zur Auswahl",
+    "apply": "Bestätigen und anwenden",
+    "done": "Das Backend ist bereit, der Vorgang ist abgeschlossen.",
+    "rolledBack": "Die neue Umgebung konnte nicht starten. Die vorherige wurde wiederhergestellt.",
+    "repair": "Übergabe unvollständig. Vor der Wiederherstellung die Details prüfen.",
+    "operation": "Vorgangs-ID: {id}"
+  },
   "pluginConflict": {
     "revokedVersions": "Zurückgezogene Versionen",
     "startup": {
@@ -8,7 +29,12 @@
       "swap_failed": "Die Kandidatenumgebung konnte nicht aktiviert werden.",
       "startup_failed": "Das Backend konnte nicht mit der Kandidatenumgebung beginnen. Fehlende Pakete werden unten aufgeführt, wenn verfügbar."
     },
+    "source": "Ziel-Commit",
+    "restoreBackup": "Sicherung wiederherstellen ({time})",
+    "reviewPlan": "Endgültigen Plan prüfen",
+    "restoreConfirm": "Konfiguration, Daten und Verlauf aus dieser Sicherung ersetzen und den Start erneut prüfen?",
     "recovery": {
+      "retained_current": "Aktuelle Umgebung beibehalten. Bitte zuerst reparieren.",
       "restored_previous": "Die bisherige Umgebung und Daten wurden wiederhergestellt.",
       "retained_new_sdk_restored_data": "Der neue SDK wurde beibehalten und die bisherigen Daten wiederhergestellt.",
       "repair_required": "Automatische Wiederherstellung nicht beendet. Die Umgebung muss noch repariert werden."
@@ -18,7 +44,7 @@
     "retryFailed": "Die Start-Reparatur Precheck konnte nicht beendet. Versuchen Sie es erneut.",
     "unsolvable": "Plugin Abhängigkeitskonflikt",
     "query_incomplete": "Plugin-Vorabprüfung unvollständig",
-    "uninstall_blocked": "Andere Plugins hängen immer noch von den ausgewählten Plugins ab",
+    "uninstall_blocked": "Ausgewählte Plugins können nicht entfernt werden",
     "failed": "Modul-Umgebungsänderung fehlgeschlagen",
     "stage": "Fehler bei {stage}",
     "problem": "Ursache",
@@ -33,9 +59,10 @@
     "previewAgain": "Vorabüberprüfung erneut ausführen",
     "retryOriginalPreview": "Vorabprüfung mit vorheriger Auswahl wiederholen",
     "retryInstall": "Installation erneut testen",
-    "previewReady": "Die Plugin-Umgebung hat sich nicht verändert.",
+    "previewReady": "Paketänderungen und betroffene Daten prüfen",
     "runtimeUnsupported": "Diese Version von Runtime kann den Precheck nicht mit der Deinstallationsauswahl erneut ausführen.",
-    "resolvedPackages": "Plugin-Versionen für die Installation geplant",
+    "dependencyChanges": "Geänderte Abhängigkeiten ({count})",
+    "resolvedPackages": "Endgültige Paketänderungen",
     "exitRepair": "Reparatur der Ausfahrt",
     "stages": {
       "draining_and_preparing": "Aufgaben erledigen und den Kandidaten vorbereiten",
@@ -56,15 +83,18 @@
       "candidate_solve": "Auflösung von Abhängigkeiten",
       "candidate_prepare": "Vorbereitung der Bewerberumgebung",
       "candidate_verify": "Überprüfung der Bewerberumgebung"
+    },
+    "recovered": {
+      "hot": "Update zurückgesetzt. Dieser Commit wird übersprungen ({reason}).",
+      "plugins": "Plugin-Änderung fehlgeschlagen. Vorherige Umgebung wiederhergestellt ({reason}).",
+      "install": "Die letzte Installation scheiterte an der Versionsprüfung. Die bisherige Version wurde gestartet."
     }
   },
   "common": {
     "languageSaveFailed": "Die Spracheinstellung konnte nicht gespeichert werden; auf die vorherige zurückgeführt."
   },
   "comp": {
-    "backendAboutUpdateWhich": "Das Backend ist dabei zu aktualisieren, welches es neu startet und unterbricht was auch immer läuft. Weiter?",
     "backendStarting": "Start des Backends",
-    "backendUpdateAvailableClick": "Ein Backend-Update steht zur Verfügung — Klicken Sie zum Aktualisieren",
     "backendUpdateCancelAction": "Das Update abbrechen",
     "backendUpdateCancelled": "Das Update wurde abgebrochen; das Backend ist unverändert",
     "backendUpdateContactSupport": "Retrying wird dies nicht beheben; bitte melden Sie das Problem zusammen mit der Protokolldatei oben",
@@ -77,6 +107,10 @@
     "backendUpdateLogPath": "Protokolldatei",
     "backendUpdateReady": "Backend-Update ist fertig und wird beim nächsten Start wirksam",
     "backendUpdateReadyConfirm": "Das Backend-Update wurde heruntergeladen und wird beim nächsten Start angewendet. Jetzt neu starten?",
+    "backendUpdateConfirmAtStartupNote": "Dieses Update ändert Plugin- oder Abhängigkeitsversionen. Beim Neustart werden Sie gebeten, die Änderungen zu bestätigen.",
+    "backendUpdateNeedsFullUpgrade": "Backend-Update erfordert das vollständige Installationspaket, klicken für Details",
+    "backendUpdateBlocked": "Backend-Update nicht verfügbar, klicken für den Grund",
+    "backendUpdateCheckAgain": "Erneut prüfen",
     "backendUpdateRestartBackend": "Starten Sie das Backend erneut",
     "backendUpdateRetryBootstrap": "Das Update erneut starten",
     "backendUpdateRetryDependenciesRebuild": "Wiederaufbau der Abhängigkeitsumgebung",
@@ -111,6 +145,14 @@
     "updateAvailableHint": "Update {version} ist verfügbar. Bitte aktualisieren Sie so schnell wie möglich.",
     "confirmExit": "Bestätigen der Ausfahrt",
     "queueStillRunningClose": "Eine Warteschlange läuft noch. AUTO-MAS trotzdem schließen?",
+    "upgradeConfirmation": "Upgrade bestätigen",
+    "upgradeChecking": "Upgrade wird geprüft",
+    "upgradeCancelling": "Upgrade wird abgebrochen",
+    "upgradePreflightFailed": "Upgrade-Vorprüfung fehlgeschlagen",
+    "upgradeBackgroundWork": "Hintergrundvorgänge sind noch nicht abgeschlossen. Nach der Bestätigung werden keine neuen Aufgaben angenommen. Sobald alles bereit und beendet ist, wird {version} automatisch installiert.",
+    "upgradeTasks": "Laufende Aufgaben bei der Vorschau: {count}. Nach der Bestätigung werden keine neuen Aufgaben angenommen. Sobald die Vorbereitung und alle Aufgaben abgeschlossen sind, wird {version} automatisch installiert.",
+    "upgradeStop": "Aufgaben stoppen und aktualisieren",
+    "upgradeWait": "Abwarten und aktualisieren",
     "downloadReady": "Download komplett. Klicken Sie, um zu installieren",
     "downloadSwitching": "Umschalten auf die CNB Quelle",
     "downloadCancelling": "Abbrechen Download",
@@ -137,7 +179,7 @@
       "doctorEmpty": "Nichts wurde überprüft",
       "doctorFailed": "Die Überprüfung der Umgebung ist fehlgeschlagen: {error}",
       "doctorRunning": "Ich überprüfe die Umgebung...",
-      "exportLogsHint": "Noch stecken? Paketieren Sie den Debug-Ordner als ZIP und teilen Sie ihn in der QQ Gruppe für Hilfe.",
+      "exportLogsHint": "Noch nicht gelöst? Exportieren Sie unten bereinigte Protokolle und teilen Sie sie in der QQ-Gruppe.",
       "internalErrorNotice": "Dies ist ein internes Problem; Retrying hilft nicht. Bitte melden Sie es mit dem Protokoll.",
       "joinGroup": "Treten Sie der QQ Gruppe für Hilfe bei",
       "openLogFailed": "Das Protokoll konnte nicht geöffnet werden: {error}",

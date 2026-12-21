@@ -471,6 +471,31 @@ def test_dot_negative_case_core_version_mismatch_and_reserved_id(
     assert ("BASE-S03", "CORE_VERSION_MISMATCH") in cats
 
 
+def test_type_only_imports_are_exempt_from_base_s05(tmp_path: Path) -> None:
+    """TYPE_CHECKING 分支的导入不进入运行期，不触发 app.* / 跨插件导入拦截。"""
+    peer = _write_plugin(
+        tmp_path, plugin_id="peer_type_only", pkg_name="peer_type_only"
+    )
+    proj = _write_plugin(
+        tmp_path,
+        plugin_id="type_only_imports",
+        pkg_name="type_only_imports",
+        init_code=(
+            "from typing import TYPE_CHECKING\n"
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n\n"
+            "if TYPE_CHECKING:\n"
+            "    from app.core import config\n"
+            "    import peer_type_only\n\n"
+            "class TypeOnlyPlugin(BasePlugin):\n"
+            "    pass\n\n"
+            "PLUGIN = TypeOnlyPlugin\n"
+            'PLUGIN_API_VERSION = "6"\n'
+        ),
+    )
+    findings = run_compliance_check([peer, proj]).findings
+    assert not [f for f in findings if f.rule == "BASE-S05"]
+
+
 def test_base_and_game_static_boundaries(tmp_path: Path) -> None:
     """验证 app.* 导入、跨插件导入、钩子/路由违约及游戏票据/进程红线。"""
     peer = _write_plugin(tmp_path, plugin_id="peer_a", pkg_name="peer_a")

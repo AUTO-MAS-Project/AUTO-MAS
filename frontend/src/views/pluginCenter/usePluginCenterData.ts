@@ -234,6 +234,10 @@ export function usePluginCenterData() {
   return {
     installed,
     market,
+    operationDocuments: computed(() => [
+      ...Object.values(registry.data.value?.data ?? {}),
+      ...Object.values(catalog.data.value?.data ?? {}),
+    ]),
     updates,
     usageSource,
     usageOf,

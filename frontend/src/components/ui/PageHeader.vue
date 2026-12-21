@@ -30,12 +30,12 @@ withDefaults(
           <div v-if="$slots.meta" class="page-header-meta">
             <slot name="meta" />
           </div>
-          <div v-if="$slots.search" class="page-header-search">
-            <slot name="search" />
-          </div>
         </div>
         <p v-if="subtitle" class="page-header-subtitle">{{ subtitle }}</p>
       </div>
+    </div>
+    <div v-if="$slots.search" class="page-header-search">
+      <slot name="search" />
     </div>
     <div v-if="$slots.actions" class="page-header-actions">
       <slot name="actions" />
@@ -55,7 +55,12 @@ withDefaults(
 
 .page-header-main {
   gap: 8px;
-  flex: 1;
+  max-width: 100%;
+}
+
+/* 先按标题宽度排布，副标题只在分配到的剩余空间内折行。 */
+.page-header-main:has(.page-header-subtitle) {
+  flex-grow: 1;
 }
 
 .page-header-heading {
@@ -70,15 +75,22 @@ withDefaults(
   gap: 12px;
 }
 
+.page-header-title-row:has(.doc-link) {
+  column-gap: 8px;
+}
+
 .page-header-meta {
   gap: 8px;
 }
 
 .page-header-search {
+  flex: 1 1 160px;
   min-width: 0;
 }
 
 .page-header-subtitle {
+  contain: inline-size;
+  overflow-wrap: anywhere;
   margin: 4px 0 0;
   color: var(--ant-color-text-secondary);
   font-size: 13px;
@@ -86,14 +98,14 @@ withDefaults(
 }
 
 .page-header-actions {
-  flex-shrink: 0;
+  margin-inline-start: auto;
   gap: 8px;
 }
 
-@media (max-width: 768px) {
-  .page-header-actions {
-    justify-content: flex-end;
-    flex-wrap: wrap;
-  }
+.page-header-actions,
+.page-header-actions > :slotted(.ant-space) {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 </style>

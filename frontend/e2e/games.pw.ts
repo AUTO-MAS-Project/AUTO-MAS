@@ -18,20 +18,39 @@ test.describe('@games game targets', () => {
       return fields.map(field => ({
         field,
         editable: active === undefined,
+        cancellable: false,
         state: running === field ? 'busy' : 'idle',
       }))
     }
+    await page.route('**/api/games/types', route =>
+      route.fulfill({
+        json: {
+          code: 200,
+          data: [
+            {
+              type: 'test_emulator',
+              name: 'Test Emulator Adapter',
+              configType: 'TestGame',
+              kind: 'emulator',
+              pluginName: 'test_emulator_adapter',
+              defaults: {},
+              hints: [],
+            },
+          ],
+        },
+      })
+    )
     await page.route('**/api/games/get', route =>
       route.fulfill({
         json: {
           code: 200,
-          order: [{ uid: gameId, type: 'GeneralGame' }],
+          order: [{ uid: gameId, type: 'TestGame' }],
           data: {
             [gameId]: {
               info: { name: 'Device action fixture' },
-              ui: { hints: { action: hints(['refresh', 'create_instance']) } },
+              ui: { hints: { action: hints(['create_instance']) } },
               devices: {
-                order: [deviceId, otherId].map(uid => ({ uid, type: 'GeneralDevice' })),
+                order: [deviceId, otherId].map(uid => ({ uid, type: 'TestDevice' })),
                 data: {
                   [deviceId]: {
                     info: { name: 'First device', status: 0 },
@@ -48,25 +67,23 @@ test.describe('@games game targets', () => {
         },
       })
     )
-    await page.route('**/api/config/triggers/write', route => {
+    await page.route('**/api/games/device/update', route => {
       const command = route.request().postDataJSON()
-      expect(command.configUid).toBe(deviceId)
-      expect(command.group).toBe('action')
-      expect(command.value).toBe(true)
-      expect(['show', 'hide']).toContain(command.field)
-      active = command.field
-      return route.fulfill({ json: { code: 200, data: taskId } })
+      expect(command.gameId).toBe(gameId)
+      expect(command.deviceId).toBe(deviceId)
+      const [field] = Object.keys(command.data.action)
+      expect(command.data).toEqual({ action: { [field]: true } })
+      expect(['show', 'hide']).toContain(field)
+      active = field as 'show' | 'hide'
+      return route.fulfill({ json: { code: 200, triggerTasks: { [`action.${field}`]: taskId } } })
     })
-    await page.route('**/api/config/triggers/active', route =>
-      route.fulfill({ json: { code: 200, data: [] } })
-    )
-    await page.route('**/api/config/triggers/result', route =>
+    await page.route('**/api/background_tasks/get', route =>
       route.fulfill({ json: { code: 200, data: { state: active ? 'running' : 'succeeded' } } })
     )
 
     await app.goto('/games')
     const row = page.getByRole('row').filter({ hasText: 'First device' })
-    const show = row.getByRole('button', { name: 'Show', exact: true })
+    const more = row.getByRole('button', { name: 'More', exact: true })
     const close = row.getByRole('button', { name: 'Stop', exact: true })
     const open = page
       .getByRole('row')
@@ -74,14 +91,16 @@ test.describe('@games game targets', () => {
       .getByRole('button', {
         name: /Start|Open/,
       })
-    const refresh = page.getByRole('button', { name: /Refresh/ })
-    await show.click()
-    await expect(show).toHaveClass(/ant-btn-loading/)
+    await expect(row.getByRole('button', { name: 'Show', exact: true })).toHaveCount(0)
+    await more.click()
+    await page.getByRole('menuitem', { name: 'Show', exact: true }).click()
+    await expect(more).toHaveAttribute('aria-busy', 'true')
+    await expect(more).toHaveAttribute('title', 'Show')
+    await expect(page.getByRole('button', { name: 'Cancel operation', exact: true })).toHaveCount(0)
     await expect(close).toBeDisabled()
     await expect(open).toBeDisabled()
-    await expect(refresh).toBeDisabled()
-    await expect(page.getByRole('button', { name: /Add device connection/i })).toBeDisabled()
-    await row.getByRole('button', { name: /More/ }).hover()
+    await expect(page.getByRole('button', { name: /Create instance$/ })).toBeDisabled()
+    await more.click()
     const hide = page.getByRole('menuitem', { name: 'Hide', exact: true })
     await expect(hide).toHaveAttribute('aria-disabled', 'true')
     await expect(page.getByRole('menuitem', { name: 'Minimize', exact: true })).toHaveAttribute(
@@ -93,10 +112,12 @@ test.describe('@games game targets', () => {
     await expect(close).toBeEnabled()
     await expect(hide).not.toHaveAttribute('aria-disabled', 'true')
     await hide.click()
-    await expect(row.getByRole('button', { name: /\bHide\b/ })).toHaveClass(/ant-btn-loading/)
+    await expect(more).toHaveAttribute('aria-busy', 'true')
+    await expect(more).toHaveAttribute('title', 'Hide')
     await expect(close).toBeDisabled()
     active = undefined
     await expect(open).toBeEnabled()
+    await expect(more).toHaveAttribute('aria-busy', 'false')
   })
 
   test('creates and edits a generic emulator target through the public UI', async ({
@@ -107,7 +128,7 @@ test.describe('@games game targets', () => {
     await expect(page.getByRole('heading', { name: 'Game management' })).toBeVisible()
     await page
       .locator('header')
-      .getByRole('button', { name: /Add game target/ })
+      .getByRole('button', { name: /Add game$/ })
       .click()
     const dialog = page.getByRole('dialog')
     await dialog.locator('.ant-select').first().click()
@@ -115,7 +136,10 @@ test.describe('@games game targets', () => {
       .locator('.ant-select-dropdown:visible')
       .getByText('General Emulator Adapter', { exact: true })
       .click()
-    await dialog.getByLabel('Name', { exact: true }).fill('Isolated generic emulator')
+    await dialog
+      .getByLabel('Name', { exact: true })
+      .getByRole('textbox')
+      .fill('Isolated generic emulator')
     await dialog.getByRole('button', { name: 'OK', exact: true }).click()
     await expect(dialog).not.toBeVisible()
     const tab = page.getByRole('tab', { name: /^Isolated generic emulator\b/ })
@@ -123,7 +147,7 @@ test.describe('@games game targets', () => {
     await page.reload()
     await expect(tab).toBeVisible()
     const panel = page.locator('.target-workspace')
-    await expect(panel.getByRole('heading', { name: 'Devices', exact: true })).toBeVisible()
+    await expect(panel.getByRole('region', { name: 'Devices', exact: true })).toBeVisible()
     const game = await page.request.post(
       `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? '36174'}/api/games/get`,
       { data: {} }
@@ -131,18 +155,7 @@ test.describe('@games game targets', () => {
     const configUid = (await game.json()).order[0].uid
     const taskId = '47b17e9c-e285-4ef7-9002-676643210883'
     let busy = true
-    const listOperations = '**/api/config/triggers/active'
     const listGames = '**/api/games/get'
-    await page.route(listOperations, route =>
-      route.fulfill({
-        json: {
-          code: 200,
-          data: busy
-            ? [{ taskId, configUid, group: 'action', field: 'refresh', cancelling: false }]
-            : [],
-        },
-      })
-    )
     await page.route(listGames, async route => {
       const response = await route.fetch()
       const payload: GameGetOut = await response.json()
@@ -151,6 +164,7 @@ test.describe('@games game targets', () => {
       )
       expect(hint).toBeDefined()
       if (hint && busy) {
+        hint.cancellable = true
         hint.state = TriggerUiState.BUSY
         hint.editable = false
       }
@@ -159,28 +173,29 @@ test.describe('@games game targets', () => {
     await app.goto('/settings')
     await app.goto('/games')
     await page.reload()
-    const refresh = panel.getByRole('button', { name: /Refresh/i })
-    await expect(refresh).toHaveClass(/ant-btn-loading/)
-    await page.route('**/api/config/triggers/write', route => {
-      expect(route.request().postDataJSON()).toEqual({
-        configUid,
-        group: 'action',
-        field: 'refresh',
-        value: false,
-      })
-      busy = false
-      return route.fulfill({ json: { code: 200, data: taskId } })
-    })
-    await panel
-      .getByRole('alert')
-      .getByRole('button', { name: /Cancel/ })
-      .click()
-    await expect(refresh).not.toHaveClass(/ant-btn-loading/)
-    await page.unroute('**/api/config/triggers/write')
-    await page.unroute(listOperations)
+    const cancel = panel.getByRole('button', { name: 'Cancel operation', exact: true })
+    await expect(cancel).toBeVisible()
+    await expect(panel.getByRole('button', { name: 'Refresh devices' })).toHaveCount(0)
+    await page.route(
+      '**/api/games/update',
+      route => {
+        expect(route.request().postDataJSON()).toEqual({
+          gameId: configUid,
+          data: { action: { refresh: false } },
+        })
+        busy = false
+        return route.fulfill({ json: { code: 200, triggerTasks: { 'action.refresh': taskId } } })
+      },
+      { times: 1 }
+    )
+    await cancel.click()
+    await expect(cancel).not.toBeVisible()
     await page.unroute(listGames)
-    await panel.getByRole('button', { name: 'Edit', exact: true }).click()
-    await panel.getByLabel('Name', { exact: true }).fill('Updated generic emulator')
+    await panel.getByRole('button', { name: /Game configuration/ }).click()
+    await panel
+      .getByLabel('Name', { exact: true })
+      .getByRole('textbox')
+      .fill('Updated generic emulator')
     await panel.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(page.getByRole('tab', { name: /^Updated generic emulator\b/ })).toBeVisible()
     const changedOutsidePage = await page.request.post(
@@ -206,18 +221,19 @@ test.describe('@games game targets', () => {
       data: { info: { name: 'Account override target' } },
     })
     const overrideId = second.order[0].uid
-    const script = await post('/api/scripts/add', { type: 'SRC' })
+    // SRC 只绑定托管级模拟器。用支持账号独立绑定的通用脚本验证覆盖关系。
+    const script = await post('/api/scripts/add', { type: 'General' })
     const account = await post('/api/scripts/user/add', { scriptId: script.scriptId })
     await post('/api/scripts/update', {
       scriptId: script.scriptId,
-      data: { game: { game_id: defaultId, device_id: '-' } },
+      data: { Game: { Enabled: true }, game: { game_id: defaultId, device_id: '-' } },
     })
     await post('/api/scripts/user/update', {
       scriptId: script.scriptId,
       userId: account.userId,
       data: { game: { game_id: overrideId, device_id: '-' } },
     })
-    await app.goto(`/scripts/${script.scriptId}/users/${account.userId}/edit/src`)
+    await app.goto(`/scripts/${script.scriptId}/users/${account.userId}/edit/general`)
     await expect(page.locator('.game-binding-card')).toContainText('Account override target')
     await app.evidence('games-account-override-dark')
     await post('/api/games/delete', { gameId: defaultId })
@@ -238,7 +254,9 @@ test.describe('@games game targets', () => {
     await app.goto('/games')
     await page.getByRole('tab', { name: /^Offline Windows target\b/ }).click()
     await expect(panel.getByRole('row').filter({ hasText: 'Offline Windows target' })).toBeVisible()
-    await expect(panel.getByRole('button', { name: /add connection/i })).toHaveCount(0)
+    await expect(
+      panel.getByRole('button', { name: /add device connection|create instance/i })
+    ).toHaveCount(0)
     await app.evidence('games-windows-tab-dark')
     await post('/api/scripts/delete', { scriptId: script.scriptId })
     await post('/api/games/delete', { gameId: overrideId })

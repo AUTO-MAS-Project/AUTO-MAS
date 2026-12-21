@@ -182,16 +182,10 @@ class _GameManager:
 
     @staticmethod
     def game_type_key(entry: GameEntry) -> str | None:
-        """从拥有该配置类型的插件登记读取唯一类型键，不重复维护控制器品牌。"""
-        from app.core import Config, Plugin
+        """主机按插件登记查询，分身只读本轮授权的游戏类型键。"""
+        from app.core import Plugin
 
-        for owner, declaration in Plugin.game_types.items():
-            if type(entry) is not declaration.game_class:
-                continue
-            record = Config.plugin_registry.get(owner)
-            if record is not None and record._plugin_cls is not None:
-                return cast(type[GameAdapterPlugin], record._plugin_cls).game_type_key
-        return None
+        return Plugin.game_type_key(entry)
 
     @staticmethod
     def existing_installation(
@@ -258,6 +252,15 @@ class _GameManager:
             .model_dump(exclude_unset=True)
         )
         candidate = type(entry).model_validate(payload)
+        # 纯触发器命令须允许复用或取消正在执行的任务，普通配置仍走安装写锁。
+        if payload and all(
+            isinstance(values, dict)
+            and values
+            and all((group, field) in entry._cfg_trigger_specs for field in values)
+            for group, values in payload.items()
+        ):
+            await entry.update(candidate)
+            return
         if (
             data.get("info", {}).get("path")
             and getattr(candidate.info, "path", None) is None
@@ -342,7 +345,7 @@ class _GameManager:
                 await entry.unlock(ticket)
         return replacement
 
-    async def close_devices(self, *, game_type_key: str | None = None) -> None:
+    async def close_devices(self) -> None:
         from app.core import Config
 
         async def close_installation(control: EmulatorControl) -> None:
@@ -370,9 +373,6 @@ class _GameManager:
                 close_installation(entry._control)
                 for entry in Config.GameConfig.values()
                 if isinstance(entry._control, EmulatorControl)
-                and (
-                    game_type_key is None or self.game_type_key(entry) == game_type_key
-                )
             )
         )
 

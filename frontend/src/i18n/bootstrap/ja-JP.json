@@ -1,4 +1,25 @@
 {
+  "pluginBatch": {
+    "openRepair": "起動修復を開く",
+    "removedKept": "パッケージ削除済み、設定は保持",
+    "recent": "変更結果を確認",
+    "title": "プラグインの一括変更",
+    "selected": "変更をプレビュー（{count} 件）",
+    "added": "変更に追加しました",
+    "remove": "取り消す",
+    "preview": "一括プレビュー",
+    "preserveData": "パッケージのみ削除します。既存の設定とデータは保持します。",
+    "taskCount": "処理中のタスク：{count}",
+    "background": "バックグラウンド処理の完了も必要です。",
+    "wait": "タスクの完了を待つ",
+    "stop": "処理中のタスクを停止",
+    "edit": "選択に戻る",
+    "apply": "確認して適用",
+    "done": "バックエンドの準備が整い、バッチ処理が終了しました。",
+    "rolledBack": "新しい環境の起動に失敗し、以前の環境に戻しました。",
+    "repair": "引き継ぎが完了していません。復旧の前に詳細を確認してください。",
+    "operation": "操作 ID：{id}"
+  },
   "pluginConflict": {
     "revokedVersions": "取り下げられたバージョン",
     "startup": {
@@ -8,7 +29,12 @@
       "swap_failed": "候補環境への切り替えに失敗しました。",
       "startup_failed": "候補環境でバックエンドを起動できませんでした。不足しているパッケージがあれば下に表示されます。"
     },
+    "source": "対象コミット",
+    "restoreBackup": "バックアップを復元（{time}）",
+    "reviewPlan": "最終プランを確認",
+    "restoreConfirm": "設定、データ、履歴をこのバックアップで上書きして起動を再確認しますか？",
     "recovery": {
+      "retained_current": "現在の環境を保持しました。修復後に再試行してください。",
       "restored_previous": "以前の環境とデータを復元しました。",
       "retained_new_sdk_restored_data": "新しい SDK を維持し、以前のデータを復元しました。",
       "repair_required": "自動復元が完了しませんでした。環境の修復が必要です。"
@@ -18,7 +44,7 @@
     "retryFailed": "起動修復の事前確認が完了しませんでした。再試行してください。",
     "unsolvable": "プラグインの依存関係が競合しています",
     "query_incomplete": "プラグインの事前確認が完了していません",
-    "uninstall_blocked": "選択したプラグインは他のプラグインから参照されています",
+    "uninstall_blocked": "選択したプラグインは削除できません",
     "failed": "プラグイン環境の変更に失敗しました",
     "stage": "失敗した段階  {stage}",
     "problem": "原因",
@@ -33,9 +59,10 @@
     "previewAgain": "事前確認をやり直す",
     "retryOriginalPreview": "前回の選択で事前確認をやり直す",
     "retryInstall": "インストールを再試行",
-    "previewReady": "事前確認が完了しました。プラグイン環境は変更されていません。",
+    "previewReady": "パッケージの変更と影響を受けるデータを確認してください",
     "runtimeUnsupported": "現在の Runtime ではアンインストール対象を変更して事前確認をやり直せません。",
-    "resolvedPackages": "インストール予定のプラグインバージョン",
+    "dependencyChanges": "依存パッケージの変更（{count}）",
+    "resolvedPackages": "最終的なパッケージ変更",
     "exitRepair": "修復を終了",
     "stages": {
       "draining_and_preparing": "タスクの終了待ちと候補環境の準備",
@@ -56,15 +83,18 @@
       "candidate_solve": "依存関係の解決",
       "candidate_prepare": "候補環境の準備",
       "candidate_verify": "候補環境の検証"
+    },
+    "recovered": {
+      "hot": "更新に失敗したため元に戻し、このコミットをスキップしました（{reason}）",
+      "plugins": "プラグインの変更に失敗し、以前の環境に戻しました（{reason}）",
+      "install": "前回のインストールはバージョンの確認に失敗したため、元のバージョンを起動しました。"
     }
   },
   "common": {
     "languageSaveFailed": "言語設定の保存に失敗しました。元の言語に戻しました。"
   },
   "comp": {
-    "backendAboutUpdateWhich": "バックエンドを更新します。更新にはバックエンドの再起動が必要で、実行中のタスクは中断されます。続行しますか？",
     "backendStarting": "バックエンドを起動しています",
-    "backendUpdateAvailableClick": "バックエンドの更新があります。クリックして更新してください",
     "backendUpdateCancelAction": "更新をキャンセル",
     "backendUpdateCancelled": "更新をキャンセルしました。バックエンドは元のままです",
     "backendUpdateContactSupport": "この問題は再試行では解決できません。上記のログファイルを添えて報告してください",
@@ -77,6 +107,10 @@
     "backendUpdateLogPath": "ログファイル",
     "backendUpdateReady": "バックエンドの更新の準備ができました。次回起動時に適用されます",
     "backendUpdateReadyConfirm": "バックエンドの更新をダウンロードしました。次回起動時に適用されます。今すぐソフトを再起動しますか？",
+    "backendUpdateConfirmAtStartupNote": "この更新ではプラグインまたは依存関係のバージョンが変わります。再起動時に変更内容の確認を求めます。",
+    "backendUpdateNeedsFullUpgrade": "バックエンドの更新には完全なインストーラーが必要です。クリックで詳細",
+    "backendUpdateBlocked": "バックエンドの更新を利用できません。クリックで理由を表示",
+    "backendUpdateCheckAgain": "再確認",
     "backendUpdateRestartBackend": "バックエンドを起動し直す",
     "backendUpdateRetryBootstrap": "更新をやり直す",
     "backendUpdateRetryDependenciesRebuild": "依存環境を再構築",
@@ -111,6 +145,14 @@
     "updateAvailableHint": "アップデート {version} があります。できるだけ早く更新してください。",
     "confirmExit": "終了の確認",
     "queueStillRunningClose": "キューが実行中です。AUTO-MAS を終了しますか？",
+    "upgradeConfirmation": "アップデートを確認",
+    "upgradeChecking": "アップデートを確認中",
+    "upgradeCancelling": "アップデートをキャンセル中",
+    "upgradePreflightFailed": "アップデートの事前確認に失敗しました",
+    "upgradeBackgroundWork": "バックグラウンド処理が残っています。確認後は新規タスクを停止し、準備と処理の完了後に {version} を自動でインストールします。",
+    "upgradeTasks": "プレビュー時の実行中タスク：{count} 件。確認後は新規タスクを停止し、準備とタスク終了後に {version} を自動でインストールします。",
+    "upgradeStop": "タスクを停止して更新",
+    "upgradeWait": "タスク終了後に更新",
     "downloadReady": "ダウンロード完了。クリックしてインストール",
     "downloadSwitching": "CNB に切り替えています",
     "downloadCancelling": "ダウンロードをキャンセルしています",
@@ -137,7 +179,7 @@
       "doctorEmpty": "確認できた項目がありません",
       "doctorFailed": "実行環境の確認に失敗しました: {error}",
       "doctorRunning": "実行環境を確認しています...",
-      "exportLogsHint": "解決しない場合は、debug フォルダーを ZIP にまとめて QQ グループで共有し、調査を依頼できます。",
+      "exportLogsHint": "解決しない場合は、下のボタンで機密情報を伏せたログを書き出してから QQ グループで共有してください。",
       "internalErrorNotice": "これはプログラム内部の問題で、再試行しても解決しません。ログを添えて報告してください",
       "joinGroup": "QQ グループで相談",
       "openLogFailed": "ログを開けませんでした: {error}",

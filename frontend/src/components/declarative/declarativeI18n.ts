@@ -1,8 +1,29 @@
 import { fallbackLocales, normalizeLocale } from '@/i18n'
 
-export type DeclarativeI18nScope = 'script' | 'user' | 'plan' | 'settings' | 'tools'
+export type DeclarativeI18nScope =
+  | 'script'
+  | 'user'
+  | 'game'
+  | 'device'
+  | 'plan'
+  | 'settings'
+  | 'tools'
 
 const hostKeys: Partial<Record<DeclarativeI18nScope, Record<string, string>>> = {
+  device: {
+    'info.adb_address.label': 'core.games.adbAddress',
+  },
+  game: {
+    'creation.name.label': 'core.games.name',
+    'info.name.label': 'core.games.name',
+    'info.concurrent_execution.label': 'core.games.concurrent',
+    'info.path.label': 'core.games.executable',
+    'info.max_wait_time.label': 'core.games.waitTime',
+    'info.stable_mode.label': 'core.games.stableMode',
+    'info.config_guard.label': 'core.games.configGuard',
+    'info.force_kill_before_launch.label': 'core.games.forceBeforeLaunch',
+    'info.force_kill_on_close.label': 'core.games.forceClose',
+  },
   script: {
     'info.label': 'core.edit.basicInfo',
     'info.name.label': 'core.edit.scriptName',

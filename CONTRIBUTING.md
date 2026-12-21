@@ -39,19 +39,15 @@
    | WebSocket 通信 | [docs/websocket-architecture.md](docs/websocket-architecture.md) | 前后端共用唯一主连接 `/api/core/ws`，统一 `WSEnvelope` 信封 |
    | 前端页面 / 弹窗 | `frontend/src/views/setting/`、`frontend/src/components/ui/` | 单个 `.vue` ≤ 500 行；六语词表（`zh-CN`/`en-US`/`ja-JP`/`zh-TW`/`de-DE`/`sv-SE`）同步更新；暗色只用 `--ant-*` / `html.dark` |
    | 插件前端 | [docs/plugin-development.md](docs/plugin-development.md)、[docs/plugin/frontend-architecture.md](docs/plugin/frontend-architecture.md) | 架构文是插件前端唯一规范，与 `ui.md` 冲突时以架构文为准；不要另建计划文件 |
-   | 回归测试 | `tests/scripts/test_verify.py`、`frontend/src/composables/useSaveQueue.test.ts` | 后端 `uv run --no-sync python -m pytest <路径> -q`；前端 Node-only（无 `jsdom`） |
+   | 回归测试 | `frontend/src/composables/useSaveQueue.test.ts` | 后端 `uv run --no-sync python -m pytest <路径> -q`；前端 Node-only（无 `jsdom`） |
 
-4. **提 PR 前跑 1 条本地一键预检**（自动按改动路径运行对应 CI 门禁，失败会直接给出修复命令）：
+4. **提 PR 前准备更新日志碎片**（用户可见改动加 1 条，不超过 50 字）：
 
    ```powershell
-   # 用户可见改动先加 1 条更新日志碎片（不超过 50 字）：
    uv run --no-sync python scripts/changelog.py add <fix|feat|change> <项目键> "<一句话说明>"
-
-   # 一键跑完本地全部相关 CI 门禁（纯文档/测试/CI 改动加 --skip-changelog）：
-   uv run --no-sync python scripts/verify.py
    ```
 
-   可选开启本地 `pre-push` 温和提示钩子（默认只提醒不阻断推送，并兼容已有的 `.git/hooks/`）：
+   可选开启本地 `pre-push` 钩子（默认兼容已有的 `.git/hooks/`）：
 
    ```powershell
    git config core.hooksPath .githooks
@@ -65,7 +61,7 @@ Welcome to contribute to AUTO-MAS! Please read the **[Developer Documentation](h
 
 1. Branch off latest `origin/dev`: `git fetch origin dev && git switch --no-track -c feat/<name> origin/dev`
 2. Sync locked deps: `uv sync --locked --group dev` (backend) and `cd frontend && yarn install --immutable` (frontend). Keep `requirements.txt` and `uv.lock` (`uv lock`) in sync whenever changing `pyproject.toml`.
-3. Add a changelog fragment for user-visible changes (`uv run --no-sync python scripts/changelog.py add <type> <project> "<summary>"`), then run `uv run --no-sync python scripts/verify.py` (pass `--skip-changelog` for docs/tests/CI-only PRs) before opening a PR to `dev`.
+3. Add a changelog fragment for user-visible changes (`uv run --no-sync python scripts/changelog.py add <type> <project> "<summary>"`) before opening a PR to `dev`.
 
 # 重要事项 / Important Terms
 

@@ -6,9 +6,8 @@
 
 - 从最新 `origin/dev` 拉分支；未明确要求不提交、不推送、不创建 Issue/PR；禁止 force push，用户要求也拒绝并提示只能手动操作。
 - 使用 worktree 时先读 [mas-worktree](.agents/skills/mas-worktree/SKILL.md)。
-- 本地开发端默认 `36164`，生产端 `36163` 禁止触碰；验证走 `scripts/verify.py`、单测或隔离 `yarn e2e`，不要后台拉起常驻开发后端。
+- 本地开发端默认 `36164`，生产端 `36163` 禁止触碰；不要后台拉起常驻开发后端。
 - 应用不读 `.env`：源码 Electron 与独立后端默认开发环境，验证生产行为需显式设置 `AUTO_MAS_ENV=production`。
-- 提交或发 PR 前运行 `uv run --no-sync python scripts/verify.py`（纯文档/测试/CI 改动可加 `--skip-changelog`）。
 - 后端 schema 变更用生成器更新前端 API，不手改 OpenAPI 生成文件。
 - 用户可见改动在 `changelog.d/` 放一个碎片，规则见 [changelog.d/README.md](changelog.d/README.md)；不要修改 `CHANGELOG.md`、`res/version.json` 或版本号。
 - 第三方仓库 Action 固定完整提交 SHA，容器引用固定镜像 digest。

@@ -18,7 +18,7 @@ description: "Use when selecting verification, modifying or reviewing tests, rep
 
 ## CI 与本地预检
 
-- `uv run --no-sync python scripts/verify.py --dry-run` 列本地命令，CI 实际步骤以 [工作流](../../../.github/workflows/) 与日志为准。核对 Electron CI 的 `yarn build:main`（本地为 `tsc --noEmit`）、前端单测、E2E harness 自检、插件 wheel 与三平台 mypy 检查。
+- CI 实际步骤以 [工作流](../../../.github/workflows/) 与日志为准。核对 Electron CI 的 `yarn build:main`（本地为 `tsc --noEmit`）、前端单测、E2E harness 自检、插件 wheel 与三平台 mypy 检查。
 - 宿主全量测试执行 `uv run --no-sync python -m pytest tests -q`。真实配套插件按[验收说明](../../../docs/plugin/testing-and-release.md)另行准备同一批 wheel，显式运行 `tests/plugin_acceptance`、联合词表审计和插件 E2E。
 - 第三方仓库 Action 固定完整 40 位提交 SHA，`docker://` 与容器镜像固定 `@sha256:` digest，本地相对引用无需外部 pin。
 - 更新日志遵循[碎片规则](../../../changelog.d/README.md)。

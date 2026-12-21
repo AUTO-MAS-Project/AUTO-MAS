@@ -209,4 +209,33 @@ describe('ConfigSourceBlock 绑定驱动的字段读写', () => {
     expect(view.all().find(el => el.props.class === 'mode-selector-stub')).toBeUndefined()
     expect(saveConfig).not.toHaveBeenCalled()
   })
+
+  it('即时切换来源失败时显示返回的原因', async () => {
+    const { panel, saveConfig } = createMockPanel({
+      values: { info: { mode: 'shared' } },
+      groups: [
+        {
+          name: 'info',
+          hints: [
+            {
+              field: 'mode',
+              component: 'select',
+              options: [{ value: 'shared' }, { value: 'independent' }],
+            },
+          ],
+        },
+      ],
+    })
+    saveConfig.mockResolvedValueOnce({ ok: false, code: 'stale_config', message: '配置已刷新' })
+    const view = mountBlock({ panel, baseBinding: { group: 'info', field: 'mode' } })
+    try {
+      await fire(
+        selector(view).children.find(child => child.props.class === 'emit-change')!,
+        'onClick'
+      )
+      expect(panel.notify).toHaveBeenCalledExactlyOnceWith('error', '配置已刷新')
+    } finally {
+      view.app.unmount()
+    }
+  })
 })

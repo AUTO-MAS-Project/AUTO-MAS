@@ -1,6 +1,6 @@
 ---
 name: mas-host-config-api
-description: "Use when changing host config fields, persistence, migrations, HTTP, WebSocket, MCP, or general backend module ownership. Don't use for adapter-private declarations, dispatch semantics, or community protocols."
+description: "Use when changing host config fields, persistence, migrations, HTTP, WebSocket, tool plugins, or general backend module ownership. Don't use for adapter-private declarations, dispatch semantics, or community protocols."
 ---
 
 # 宿主配置与 API
@@ -17,11 +17,12 @@ description: "Use when changing host config fields, persistence, migrations, HTT
 - 在线和无业务后端的启动修复须构造等价求解输入，包含实际目标 SDK、已装插件（含停用项）、预置补装、撤包排除和用户明确卸载项；查询未完成不能当作无解。见 [职责与操作记录](../../../docs/plugin/environment-changes.md#职责与操作记录)。
 - 在线批次由旧后端排空写入并刷盘，完成 `config`、`data`、`history` 同批备份后交 Runtime 停稳；须核验末次写入已覆盖，否则停稳后重新备份。普通批次恢复须在 Python 读取配置前还原同批数据；必需插件加载、配置迁移和业务启动均成功后才报告业务就绪。见 [在线插件批次](../../../docs/plugin/environment-changes.md#在线插件批次) 和 [恢复与业务就绪](../../../docs/plugin/environment-changes.md#恢复与业务就绪)。
 
-## HTTP、WebSocket 与 MCP
+## HTTP、WebSocket 与工具插件
 
 - `app/api/` 放薄路由、端点私有模型和异常转换。共享契约放 `app/models/schema.py`。保留响应模型和信封，WebSocket 使用 `id` / `type` / `data`。对外错误过滤敏感值和堆栈。
 - 通过 `app/config/wire.py` 的 `ConfigInput[T]`、`StrictConfigInput[T]`、`ConfigPayload[T]` 或 `config_contract()` 派生配置契约。局部更新用 `model_dump(exclude_unset=True)`，区分省略、显式 null 与脱敏占位，保留可见性和业务锁。
-- `app/core/mcp.py` 的 `included_operations()` 合并 `MCP_INCLUDED_OPERATIONS` 与已挂载、进入 schema 且标记 `x-auto-mas-mcp` 的插件路由。启动读取 `Config.setting.Function.IfEnableMCP`，`/mcp` 使用 Streamable HTTP。核对对外的 operation ID、参数与响应，破坏性路由保留 `Delete` 标签并排除出工具集。
+- 仅 `ToolPlugin` 可绑定 `tools` 页面。工具页用 `ToolDecl` 独立声明 `ToolEntry`，按 `Config.ToolConfig[uid]` 或 `self.instances()` 访问。`config_class` 只管插件设置。`ui.tag` 读取缓存，通过现有配置 WS 刷新。工具实例的启停、回滚、锁与重载须同时覆盖声明式和自定义页面。
+- 只迁移 `Replay.VideoStorageLimitMiB` 到 `History.VideoStorageLimitMiB`。录制连接、认证和保留原件由工具插件管理，不读取旧凭据。插件对外部本机程序的根路径连接可用 `auto_mas_core.local_socket.connect_local`，与前端通信走 `ws_relay`。
 - `@plugin_route` 网关隐藏于 OpenAPI。已启用插件的 `BasePlugin.api_router` 动态挂到 FastAPI，允许进入 schema 的路由及已启用插件配置声明可出现在实时 OpenAPI。
 - 宿主契约变更时在 `frontend/` 执行 `yarn openapi`。生成器从当前源码离线导出宿主路由和配置基类，使用现有后端开发环境，无需启动服务。实时 `/openapi.json` 包含已启用插件的契约，仅供运行时使用。插件私有 HTTP 契约随插件交付。
 

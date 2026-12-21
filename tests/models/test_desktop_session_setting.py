@@ -39,7 +39,6 @@ async def test_targets_round_trip_through_setting_api(monkeypatch, tmp_path):
     await activate_config(setting, path)
     assert config_io.read_dict_file(path)["DesktopSession"] == {
         "Targets": [],
-        "IdleClosePolicy": "logoff",
         "StartOnOpen": [queue, script],
         "QueueSessionsMigrated": False,
         "LegacyMigrated": False,
@@ -48,7 +47,6 @@ async def test_targets_round_trip_through_setting_api(monkeypatch, tmp_path):
     got = await get_scripts()
     assert got.data.model_dump(exclude_unset=True)["DesktopSession"] == {
         "StartOnOpen": [queue, script],
-        "IdleClosePolicy": "logoff",
     }
 
 

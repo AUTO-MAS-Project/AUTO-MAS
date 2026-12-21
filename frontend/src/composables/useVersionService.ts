@@ -9,6 +9,7 @@ import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { translate as t } from '@/i18n'
 import type { AppUpdateCheck } from '../../electron/services/appUpdateTypes'
+import type { PluginConflictReport } from '../../electron/services/runtime/pluginConflictReport'
 import { Service, type VersionOut } from '@/api'
 import { readUpdatePauseState, requestUpdateCheck } from './useUpdateChecker'
 const logger = window.electronAPI.getLogger('版本服务')
@@ -18,6 +19,14 @@ export const updateInfo = ref<AppUpdateCheck | null>(null)
 export const backendUpdateInfo = ref<VersionOut | null>(null)
 export const runtimeBackendUpdateAvailable = ref(false)
 export const runtimeBackendUpdateCommitMessage = ref('')
+/** 已备好的热更在下次启动换入前需要确认包变化。 */
+export const runtimeBackendUpdateConfirmAtStartup = ref(false)
+/** 同 SDK 热更被拒绝：requiresFullUpgrade 时只能整包升级，不能走旧的后端更新入口。 */
+export const runtimeBackendUpdateBlocked = ref<{
+  reason: string
+  requiresFullUpgrade: boolean
+  conflictReport?: PluginConflictReport
+} | null>(null)
 
 const TITLEBAR_POLL_MS = 10 * 60 * 1000 // 10 分钟
 let lastPrecheckFailure: string | null = null
@@ -51,11 +60,18 @@ export const getBackendVersion = async () => {
   }
 }
 
+const clearRuntimeBackendUpdate = () => {
+  runtimeBackendUpdateAvailable.value = false
+  runtimeBackendUpdateCommitMessage.value = ''
+  runtimeBackendUpdateConfirmAtStartup.value = false
+  runtimeBackendUpdateBlocked.value = null
+}
+
 export const checkRuntimeBackendUpdate = async () => {
   try {
     const result = await window.electronAPI.checkRuntimeBackendUpdate?.()
     if (result?.precheckError) {
-      // 同一候选和原因连续失败只提醒一次；失败不会抹掉此前已确认的更新就绪状态。
+      // 同一候选和原因连续失败只提醒一次。
       const failure = JSON.stringify([result.remoteCommit, result.precheckError])
       if (failure !== lastPrecheckFailure) {
         lastPrecheckFailure = failure
@@ -71,9 +87,18 @@ export const checkRuntimeBackendUpdate = async () => {
     if (result?.staged === true) {
       runtimeBackendUpdateAvailable.value = true
       runtimeBackendUpdateCommitMessage.value = result.commitMessage ?? ''
+      runtimeBackendUpdateConfirmAtStartup.value = result.confirmAtStartup === true
+      runtimeBackendUpdateBlocked.value = null
+    } else if (result?.precheckError) {
+      // 被拒绝时没有待换入的候选，作废此前的就绪提示，改为说明原因。
+      clearRuntimeBackendUpdate()
+      runtimeBackendUpdateBlocked.value = {
+        reason: result.precheckError,
+        requiresFullUpgrade: result.requiresFullUpgrade === true,
+        conflictReport: result.conflictReport,
+      }
     } else if (result && !result.error) {
-      runtimeBackendUpdateAvailable.value = false
-      runtimeBackendUpdateCommitMessage.value = ''
+      clearRuntimeBackendUpdate()
     }
     return result
   } catch (error) {
@@ -82,6 +107,14 @@ export const checkRuntimeBackendUpdate = async () => {
     )
     return null
   }
+}
+
+/**
+ * 热更被拒绝后的手动重检。SDK 变化只能整包升级，同时刷新整包版本，拿到新版即可引导升级。
+ */
+export const recheckBlockedBackendUpdate = async () => {
+  const fullUpgrade = runtimeBackendUpdateBlocked.value?.requiresFullUpgrade === true
+  await Promise.allSettled([...(fullUpgrade ? [getAppVersion()] : []), checkRuntimeBackendUpdate()])
 }
 
 /**
@@ -100,8 +133,7 @@ const pollTitlebarVersionOnce = async () => {
       if (pauseState === true) {
         updateInfo.value = null
         backendUpdateInfo.value = null
-        runtimeBackendUpdateAvailable.value = false
-        runtimeBackendUpdateCommitMessage.value = ''
+        clearRuntimeBackendUpdate()
       }
       return
     }

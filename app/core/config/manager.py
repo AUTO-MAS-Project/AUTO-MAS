@@ -201,13 +201,17 @@ def _should_inherit_parent_game(
 
 async def _update_config_entry(entry: ConfigEntry, data: dict[str, Any]) -> None:
     """按目标类型解析更新输入，任一字段热校验失败时撤回整次编辑。"""
-    updated = type(entry).model_validate(data)
-    if isinstance(entry, UserEntry) and type(entry).update is not UserEntry.update:
+    if (
+        isinstance(entry, UserEntry)
+        and type(entry).update is not UserEntry.update
+        and not config_manager.in_transaction
+    ):
         # 覆写账号更新的专项自行包裹提交，文件读取等异步准备可在事务外执行。
-        await entry.update(cast(UserEntry, updated))
+        await entry.update(entry.validate_update(data))
         return
-    async with config_manager.transaction():
-        await entry.update(updated)
+    # 调用方可能捕获校验错误后继续提交其余工作，编辑失败必须独立回滚。
+    async with config_manager.transaction(new_boundary=True):
+        await entry.update(entry.validate_update(data))
 
 
 class QueueNotFoundError(LookupError):
@@ -272,6 +276,7 @@ class AppConfig:
             PluginMeta,
             PluginRecord,
             PluginRegistryCollection,
+            ToolEntry,
         )
 
         self.plugin_registry = PluginRegistryCollection.build(
@@ -283,6 +288,9 @@ class AppConfig:
             [PluginMeta],
             name="plugin_catalog",
             file=self.config_path / "plugin_catalog.yaml",
+        )
+        self.ToolConfig = ConfigCollection[ToolEntry].build(
+            [], name="ToolConfig", file=self.config_path / "plugin_tools.yaml"
         )
         self.GameConfig = ConfigCollection[GameEntry].build(
             [GameEntry],
@@ -517,7 +525,7 @@ class AppConfig:
         self.setting.connect(
             on_video_limit,
             phase="runtime",
-            group="Replay",
+            group="History",
             field="VideoStorageLimitMiB",
         )
 
@@ -1792,15 +1800,6 @@ class AppConfig:
         self.ToolsConfig.GameSign_Accounts.set_order([uuid.UUID(_) for _ in order])
         await self.ToolsConfig.GameSign_Accounts.commit()
 
-    def obs_replay_options(self):
-        """读取 OBS 连接与保留策略，服务层不依赖全局配置。"""
-        from app.services import obs_replay as _service_obs_replay
-
-        return _service_obs_replay.ObsReplayOptions(
-            port=self.setting.Replay.Port,
-            password=self.setting.Replay.Password,
-        )
-
     async def get_setting(self) -> Dict[str, Any]:
         """获取全局设置"""
 
@@ -1814,14 +1813,6 @@ class AppConfig:
 
         logger.info("更新全局设置")
 
-        replay = data.get("Replay")
-        if replay is not None:
-            replay = {
-                key: value
-                for key, value in replay.items()
-                if value is not None and key != "PasswordConfigured"
-            }
-            data = {**data, "Replay": replay}
         await self.setting.update(type(self.setting).model_validate(data))
 
         logger.success("全局设置更新成功")

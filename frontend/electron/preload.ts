@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
 import type { RendererAnalyticsEvent } from '../src/types/analytics'
 import type { FrontendCloseRequest } from '../src/types/appLifecycle'
@@ -114,6 +114,7 @@ const electronAPI = {
   powerWarningStart: () => ipcRenderer.invoke('power-warning:start'),
   powerWarningEnd: () => ipcRenderer.invoke('power-warning:end'),
   appQuit: () => ipcRenderer.invoke('app-quit'),
+  appStopBackendForQuit: () => ipcRenderer.invoke('app-stop-backend-for-quit'),
   appObserveBackendClose: (request?: FrontendCloseRequest) =>
     ipcRenderer.send('app-backend-close-observed', request),
   appWaitForQuitConfirmation: () => ipcRenderer.invoke('app-wait-for-quit-confirmation'),
@@ -158,6 +159,8 @@ const electronAPI = {
 
   waitDesktopStartup: () => ipcRenderer.invoke('desktop-startup-wait'),
   desktopStartupStatus: () => ipcRenderer.invoke('desktop-startup-status'),
+  respondStartupPlan: (id: string, accepted: boolean) =>
+    ipcRenderer.invoke('desktop-startup-confirm', id, accepted),
   cancelDesktopStartup: () => ipcRenderer.invoke('desktop-startup-cancel'),
 
   // 后端管理
@@ -229,18 +232,6 @@ const electronAPI = {
   getLogs: (lines?: number, fileName?: string, fromOffset?: number) =>
     ipcRenderer.invoke('log:getContent', lines, fileName, fromOffset),
   openLogWindow: (file?: 'app' | 'frontend') => ipcRenderer.invoke('log:openWindow', file),
-
-  // 虚拟显示器询问弹窗：主窗口把后端消息转给主进程开窗；弹窗页面自己取数据、自己关
-  showVirtualDisplayPrompt: (payload: unknown) => ipcRenderer.invoke('vdd-prompt:show', payload),
-  observeVirtualDisplayPrompt: () => ipcRenderer.send('vdd-prompt:observe', 'keep'),
-  detachVirtualDisplayFromPrompt: () => ipcRenderer.invoke('vdd-prompt:detach'),
-  closeVirtualDisplayPrompt: () => ipcRenderer.invoke('vdd-prompt:close'),
-  getVirtualDisplayPrompt: () => ipcRenderer.invoke('vdd-prompt:get'),
-  onVirtualDisplayPromptData: (callback: (payload: unknown) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload)
-    ipcRenderer.on('vdd-prompt:data', listener)
-    return () => ipcRenderer.removeListener('vdd-prompt:data', listener)
-  },
 
   // 日志窗已经开着时主进程不会重新载入，改由主进程推送要看的那一份
   onLogSelectFile: (callback: (file: 'app' | 'frontend') => void) => {
@@ -336,15 +327,31 @@ const electronAPI = {
     ),
   appUpdateStatus: () =>
     /* 向主进程读取当前应用更新快照，用于恢复界面状态。 */ ipcRenderer.invoke('app-update:status'),
+  pluginBatchStatus: () => ipcRenderer.invoke('plugin-batch:status'),
+  pluginBatchPreview: (
+    selection: import('./services/runtime/pluginConflictReport').PluginBatchSelection,
+    operationId?: string
+  ) => ipcRenderer.invoke('plugin-batch:preview', selection, operationId),
+  pluginBatchConfirm: (operationId: string, lockSha256: string, policy: 'wait' | 'stop') =>
+    ipcRenderer.invoke('plugin-batch:confirm', operationId, lockSha256, policy),
+  pluginBatchCancel: (operationId?: string) =>
+    ipcRenderer.invoke('plugin-batch:cancel', operationId),
+  onPluginBatch: (
+    callback: (state: import('./services/runtime/pluginConflictReport').PluginBatchSnapshot) => void
+  ) => {
+    const listener = (
+      _event: IpcRendererEvent,
+      state: import('./services/runtime/pluginConflictReport').PluginBatchSnapshot
+    ) => callback(state)
+    ipcRenderer.on('plugin-batch:event', listener)
+    return () => ipcRenderer.removeListener('plugin-batch:event', listener)
+  },
   pluginPreviewOpen: (
     target: import('./services/runtime/pluginConflictReport').PluginPreviewTarget
   ) => ipcRenderer.invoke('plugin-preview:open', target),
   pluginPreviewSolve: (operationId: string, uninstalls?: readonly string[]) =>
     ipcRenderer.invoke('plugin-preview:solve', operationId, uninstalls),
   pluginPreviewCancel: () => ipcRenderer.invoke('plugin-preview:cancel'),
-  pluginStartupPreview: (operationId?: string, uninstalls?: readonly string[]) =>
-    ipcRenderer.invoke('plugin-preview:startup-preview', operationId, uninstalls),
-  pluginStartupPreviewCancel: () => ipcRenderer.invoke('plugin-preview:startup-cancel'),
   appUpdateCancelPreview: (operationId: string) =>
     ipcRenderer.invoke('app-update:cancel-preview', operationId),
   appUpdateRecalculate: (operationId: string, uninstalls?: readonly string[]) =>
@@ -360,6 +367,10 @@ const electronAPI = {
       input,
       downloader
     ),
+  appUpdateConfirm: (
+    operationId: string,
+    policy: import('./services/appUpdateTypes').UpgradePolicy
+  ) => ipcRenderer.invoke('app-update:confirm', operationId, policy),
   appUpdateCancel: () =>
     /* 请求主进程取消当前应用更新下载并等待收尾。 */ ipcRenderer.invoke('app-update:cancel'),
   appUpdateSwitch: () =>
@@ -409,9 +420,11 @@ const electronAPI = {
     return () => ipcRenderer.removeListener('desktop-session:prompt', listener)
   },
   desktopSessionRepair: (
-    plan: import('./services/desktopSessionProtocol').DesktopSessionRepair[]
-  ) => ipcRenderer.invoke('desktop-session:repair', plan),
-  desktopSessionExportLogs: () => ipcRenderer.invoke('desktop-session:export-logs'),
+    plan: import('./services/desktopSessionProtocol').DesktopSessionRepair[],
+    allowPreservePendingReboot = false
+  ) => ipcRenderer.invoke('desktop-session:repair', plan, allowPreservePendingReboot),
+  desktopSessionUndoRepair: (recordId: string) =>
+    ipcRenderer.invoke('desktop-session:undo-repair', recordId),
   desktopSessionPending: () => ipcRenderer.invoke('desktop-session:pending'),
   desktopSessionStart: (
     input: import('./services/desktopSessionProtocol').DesktopSessionStartRequest
@@ -459,7 +472,10 @@ const electronAPI = {
     ipcRenderer.invoke('initialize', targetBranch, startBackend),
 
   // 后端服务管理（startBackend/stopBackend 与 backendStart 两套命名都有渲染进程在用，先都保留）
-  backendStart: (retry?: boolean) => ipcRenderer.invoke('backend-start', retry),
+  backendStart: (
+    retry?: boolean,
+    repair?: import('./services/runtime/pluginConflictReport').StartupRetry
+  ) => ipcRenderer.invoke('backend-start', retry, repair),
   backendRestart: (reason?: 'manual' | 'recovery' | 'update') =>
     ipcRenderer.invoke('backend-restart', reason),
   backendStatus: () => ipcRenderer.invoke('backend-status'),

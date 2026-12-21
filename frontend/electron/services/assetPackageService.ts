@@ -230,8 +230,8 @@ function assertNoReparsePoint(base: string, target: string): void {
   }
 }
 
-export interface PackageManifest {
-  formatVersion: 1
+export interface PackageManifest<Version extends 1 | 2 = 1> {
+  formatVersion: Version
   id: string
   name: string
   description?: string
@@ -282,7 +282,7 @@ export function normalizePackageInfo(value: unknown, manifestName: string): Pack
 }
 
 /** 外观与桌宠共用 ZIP 校验和原子安装，清单与资源语义由各自模块负责。 */
-export class AssetPackageStore<T extends PackageManifest> {
+export class AssetPackageStore<T extends PackageManifest<1 | 2>> {
   constructor(private readonly format: AssetPackageFormat<T>) {}
 
   private get limits() {
@@ -595,7 +595,10 @@ export class AssetPackageStore<T extends PackageManifest> {
     }
   }
 
-  list(userDataPath: string, assetMode: 'all' | 'preview' = 'all'): LoadedAssetPackage<T>[] {
+  list(
+    userDataPath: string,
+    assetMode: 'all' | 'preview' | 'manifest' = 'all'
+  ): LoadedAssetPackage<T>[] {
     let root: string
     try {
       root = this.root(userDataPath)
@@ -614,7 +617,11 @@ export class AssetPackageStore<T extends PackageManifest> {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue
       try {
         const directory = this.directory(userDataPath, entry.name)
-        const item = this.loadDirectory(directory, assetMode)
+        // 摘要列表仅读取并规范化清单。完整目录、文件头和资源校验仍在 get 和安装时执行。
+        const item =
+          assetMode === 'manifest'
+            ? { manifest: this.readManifest(directory), assets: {} }
+            : this.loadDirectory(directory, assetMode)
         const manifest = item.manifest
         if (manifest.id !== entry.name) continue
         results.push(item)
@@ -629,7 +636,8 @@ export class AssetPackageStore<T extends PackageManifest> {
     try {
       const directory = this.directory(userDataPath, id)
       if (!fs.existsSync(directory)) return null
-      return this.loadDirectory(directory)
+      const item = this.loadDirectory(directory)
+      return item.manifest.id === id ? item : null
     } catch {
       return null
     }

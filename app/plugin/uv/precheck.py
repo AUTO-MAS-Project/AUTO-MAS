@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.metadata as importlib_metadata
+import json
 import platform
 import re
 import shutil
 import site
 import sys
 import tempfile
+import time
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -55,6 +58,275 @@ class CoreCompat:
 
 _MAX_CONFLICTS = 8
 _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_RESOLUTION_CACHE_VERSION = 1
+_RESOLUTION_CACHE_TTL = 24 * 60 * 60
+_RESOLUTION_CACHE_MAX_ENTRIES = 64
+_RESOLUTION_CACHE_FILE = "plugin-dependencies-cache.json"
+
+
+def _resolution_cache_enabled() -> bool:
+    """配置尚未加载或单独跑解析函数时保持关闭，不影响无配置的测试与调用。"""
+    try:
+        from app.core import Config
+
+        uv = getattr(getattr(Config, "setting", None), "uv", None)
+        if uv is None:
+            return False
+        return bool(getattr(uv, "resolution_cache", True))
+    except Exception:
+        return False
+
+
+def _resolution_cache_path() -> Path:
+    from app.core import Config
+
+    return Config.data_path / _RESOLUTION_CACHE_FILE
+
+
+def _read_resolution_cache(key: str) -> str | None:
+    """读取未过期的成功解析结果；关闭缓存或文件损坏时按未命中处理。"""
+    if not _resolution_cache_enabled():
+        return None
+    path = _resolution_cache_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("version") != _RESOLUTION_CACHE_VERSION:
+        return None
+    entries = raw.get("entries")
+    if not isinstance(entries, dict):
+        return None
+    entry = entries.get(key)
+    if not isinstance(entry, dict):
+        return None
+    try:
+        created = float(entry.get("created", 0))
+    except (TypeError, ValueError):
+        return None
+    if time.time() - created > _RESOLUTION_CACHE_TTL:
+        return None
+    requirements = entry.get("requirements")
+    if not isinstance(requirements, str):
+        return None
+    return requirements
+
+
+def _store_resolution_cache(key: str, requirements: str) -> None:
+    """记录成功的解析结果，清理过期条目并限制总条数。"""
+    if not _resolution_cache_enabled():
+        return
+    path = _resolution_cache_path()
+    now = time.time()
+    entries: dict[str, dict] = {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            isinstance(raw, dict)
+            and raw.get("version") == _RESOLUTION_CACHE_VERSION
+            and isinstance(raw.get("entries"), dict)
+        ):
+            entries = raw["entries"]
+    except (OSError, ValueError):
+        pass
+    fresh: dict[str, dict] = {}
+    for old_key, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            if now - float(entry.get("created", 0)) <= _RESOLUTION_CACHE_TTL:
+                fresh[old_key] = entry
+        except (TypeError, ValueError):
+            continue
+    fresh[key] = {"created": now, "requirements": requirements}
+    if len(fresh) > _RESOLUTION_CACHE_MAX_ENTRIES:
+        fresh = dict(
+            sorted(
+                fresh.items(),
+                key=lambda item: float(item[1].get("created", 0)),
+                reverse=True,
+            )[:_RESOLUTION_CACHE_MAX_ENTRIES]
+        )
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pending = path.with_suffix(path.suffix + ".tmp")
+        pending.write_text(
+            json.dumps(
+                {"version": _RESOLUTION_CACHE_VERSION, "entries": fresh},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            encoding="utf-8",
+        )
+        pending.replace(path)
+    except OSError as error:
+        logger.warning("写入依赖解析缓存失败：{}", error)
+
+
+def _drop_resolution_cache(key: str) -> None:
+    if not _resolution_cache_enabled():
+        return
+    path = _resolution_cache_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or raw.get("version") != _RESOLUTION_CACHE_VERSION:
+            return
+        entries = raw.get("entries")
+        if not isinstance(entries, dict) or key not in entries:
+            return
+        entries.pop(key, None)
+        pending = path.with_suffix(path.suffix + ".tmp")
+        pending.write_text(
+            json.dumps(raw, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        pending.replace(path)
+    except (OSError, ValueError):
+        return
+
+
+def _resolution_cache_key(
+    *,
+    version: str,
+    targets: Sequence[str],
+    dependencies: Sequence[str],
+    constraints: Sequence[str],
+    python_version: str | None,
+    preserved_dists: Mapping[str, importlib_metadata.Distribution] | None,
+    host_metadata: Mapping[str, tuple[str, str]] | None,
+    only_binary: bool,
+) -> str:
+    """缓存键覆盖所有会影响解析结果的条件；本地工程包含 pyproject 内容摘要。"""
+    normalized_targets = []
+    for target in targets:
+        path = Path(target)
+        project = path / "pyproject.toml"
+        if path.is_dir() and project.is_file():
+            try:
+                digest = hashlib.sha256(project.read_bytes()).hexdigest()
+            except OSError:
+                digest = ""
+            normalized_targets.append(
+                {"kind": "local", "path": str(path.resolve()), "pyproject": digest}
+            )
+        else:
+            normalized_targets.append({"kind": "requirement", "value": str(target)})
+    preserved = sorted(
+        (canonicalize_name(name), str(dist.version))
+        for name, dist in (preserved_dists or {}).items()
+    )
+    host_digest = None
+    if host_metadata:
+        host_digest = hashlib.sha256(
+            json.dumps(
+                [
+                    [canonicalize_name(name), ver, raw]
+                    for name, (ver, raw) in sorted(host_metadata.items())
+                ],
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+    payload = {
+        "schema": 1,
+        "core": version,
+        "python": python_version or platform.python_version(),
+        "platform": sys.platform,
+        "machine": platform.machine(),
+        "only_binary": only_binary,
+        "dependencies": list(dependencies),
+        "constraints": list(constraints),
+        "preserved": preserved,
+        "host_metadata": host_digest,
+        "targets": normalized_targets,
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _write_install_requirements(resolved: Path) -> Path:
+    """把锁定行改写为等值范围，避免 uv 把精确 pin 当作已撤回版本的豁免。
+
+    缓存命中会跳过 ``uv pip compile``；安装阶段仍需由 uv 按当前索引重新核对
+    版本可用性，因此统一把 ``==`` 改成等值的 ``>=,<=`` 再交给 ``pip install``。
+    """
+    lines: list[str] = []
+    for line in resolved.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "-")):
+            lines.append(line)
+            continue
+        try:
+            requirement = Requirement(stripped)
+        except InvalidRequirement:
+            lines.append(line)
+            continue
+        requirement.specifier = without_yanked_pin_exemption(requirement.specifier)
+        lines.append(str(requirement))
+    install_file = resolved.with_name(f"{resolved.stem}.install.txt")
+    install_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return install_file
+
+
+async def _install_resolved(
+    resolved: Path,
+    destination: Path,
+    *,
+    mirror: str,
+    only_binary: bool,
+) -> tuple[bool, bool]:
+    """用指定镜像把已求出的锁定依赖安装到目标目录，返回 (成功, 是否超时)。"""
+    requirements = _write_install_requirements(resolved)
+    shutil.rmtree(destination, ignore_errors=True)
+    destination.mkdir(parents=True, exist_ok=True)
+    try:
+        result = await ProcessRunner.run_process(
+            ensure(),
+            "pip",
+            "install",
+            "--python",
+            sys.executable,
+            "--target",
+            str(destination),
+            "--no-deps",
+            *(("--only-binary", ":all:") if only_binary else ()),
+            "--requirements",
+            str(requirements),
+            "--index-url",
+            mirror,
+            "--prerelease",
+            "allow",
+            timeout=600,
+            kill_tree_on_cancel=True,
+        )
+    except TimeoutError:
+        logger.warning("插件依赖安装超时（{}），换下一个镜像", mirror)
+        shutil.rmtree(destination, ignore_errors=True)
+        return False, True
+    if result.returncode != 0:
+        logger.warning(
+            "插件依赖安装失败（{}）：{}",
+            mirror,
+            str(result.stderr or result.stdout or "")[-2000:],
+        )
+        return False, False
+    installed = {
+        name: dist.version
+        for dist in importlib_metadata.distributions(path=[str(destination)])
+        if (name := _distribution_name(dist)) is not None
+    }
+    for line in resolved.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        requirement = Requirement(line)
+        if requirement.marker and not requirement.marker.evaluate():
+            continue
+        actual = installed.get(canonicalize_name(requirement.name))
+        if actual is None or not requirement.specifier.contains(
+            actual, prereleases=True
+        ):
+            raise PluginError(f"插件安装结果与求解版本不一致：{requirement}")
+    await mark_ok(mirror)
+    return True, False
 
 
 def _requirement_name(item: str) -> str | None:
@@ -387,7 +659,7 @@ def plugin_targets(
     return targets
 
 
-def _write_core_metadata(
+def write_core_metadata(
     directory: Path, version: str, dependencies: Sequence[str]
 ) -> Path:
     """生成仅携带目标 core 版本和依赖声明的临时 wheel，供解析器联合求解而不安装实际程序。"""
@@ -417,7 +689,7 @@ def _write_core_metadata(
     return path
 
 
-def _write_raw_metadata_wheel(
+def write_raw_metadata_wheel(
     directory: Path, name: str, version: str, raw_meta: str
 ) -> Path:
     """将已验证的包元数据写成纯元数据 wheel，供 uv 按目标版本参与求解。"""
@@ -442,7 +714,7 @@ def _write_distribution_metadata(
     raw_meta = distribution.read_text("METADATA")
     if not raw_meta:
         raw_meta = str(distribution.metadata)
-    return _write_raw_metadata_wheel(directory, name, distribution.version, raw_meta)
+    return write_raw_metadata_wheel(directory, name, distribution.version, raw_meta)
 
 
 def locked_host_metadata(
@@ -540,7 +812,7 @@ async def resolve_environment(
         root = Path(temporary)
         links = root / "links"
         links.mkdir()
-        sdk = _write_core_metadata(links, version, dependencies)
+        sdk = write_core_metadata(links, version, dependencies)
         requirements = root / "requirements.in"
         checked_targets = []
         for target in targets:
@@ -560,7 +832,43 @@ async def resolve_environment(
             ),
             encoding="utf-8",
         )
-        resolved = root / "requirements.txt"
+        cache_key = _resolution_cache_key(
+            version=version,
+            targets=checked_targets,
+            dependencies=dependencies,
+            constraints=constraints,
+            python_version=python_version,
+            preserved_dists=preserved_dists,
+            host_metadata=host_metadata,
+            only_binary=only_binary,
+        )
+        cached_requirements = _read_resolution_cache(cache_key)
+        if cached_requirements is not None:
+            cached = root / "cached-requirements.txt"
+            cached.write_text(cached_requirements, encoding="utf-8")
+            cached_names = _resolved_names(cached)
+            if destination is None:
+                logger.info("插件依赖解析命中缓存")
+                return CoreCompat(ok=True, resolved=cached_names)
+            destination.mkdir(parents=True, exist_ok=True)
+            if not cached_names:
+                logger.info("插件依赖解析命中缓存")
+                return CoreCompat(ok=True, resolved=())
+            installed = False
+            # 同一锁定方案最多快速重试一次；缓存版本若已撤回或缺文件，
+            # 仍失败就删掉该条缓存，继续用原始输入重新解析。
+            for mirror in list(candidates())[:2]:
+                installed, _ = await _install_resolved(
+                    cached, destination, mirror=mirror, only_binary=only_binary
+                )
+                if installed:
+                    break
+            if installed:
+                logger.info("插件依赖解析命中缓存")
+                return CoreCompat(ok=True, resolved=cached_names)
+            logger.warning("缓存的依赖解析结果安装失败，重新解析依赖")
+            shutil.rmtree(destination, ignore_errors=True)
+            _drop_resolution_cache(cache_key)
         excluded = [
             CORE_DISTRIBUTION_NAME,
             *(Requirement(dep).name for dep in constraints),
@@ -574,7 +882,7 @@ async def resolve_environment(
                 if canon in written_links:
                     continue
                 try:
-                    _write_raw_metadata_wheel(links, canon, pkg_ver, raw_meta)
+                    write_raw_metadata_wheel(links, canon, pkg_ver, raw_meta)
                     written_links.add(canon)
                 except (OSError, InvalidVersion):
                     continue
@@ -632,8 +940,16 @@ async def resolve_environment(
         unsolvable = ""
         # 超时没给出结论的镜像，全部镜像都没结论时写进提示。
         timed_out: list[str] = []
+        mirrors = list(candidates())
+
+        def record_timeout(mirror: str) -> None:
+            if mirror not in timed_out:
+                timed_out.append(mirror)
+
         # 插件安装在当前宿主，交给 uv 读取实际平台及系统版本。
-        for mirror in candidates():
+        for index, mirror in enumerate(mirrors):
+            # 每次求解都使用新的输出文件，避免 uv 把旧锁定结果当作版本偏好。
+            resolved = root / f"requirements-{index + 1}.txt"
             args = [
                 ensure(),
                 "pip",
@@ -668,7 +984,7 @@ async def resolve_environment(
                 # 单个镜像卡住只算它没给出结论，换下一个镜像。
                 logger.warning("插件依赖解析超时（{}），换下一个镜像", mirror)
                 incomplete = True
-                timed_out.append(mirror)
+                record_timeout(mirror)
                 continue
             if result.returncode != 0:
                 # 镜像未收录目标版本时继续尝试，不能提前判定永久冲突。
@@ -690,67 +1006,49 @@ async def resolve_environment(
                     incomplete = True
                 continue
             resolved_names = _resolved_names(resolved)
+            resolved_text = (
+                resolved.read_text(encoding="utf-8") if resolved.is_file() else ""
+            )
             if destination is None:
                 await mark_ok(mirror)
+                _store_resolution_cache(cache_key, resolved_text)
                 return CoreCompat(ok=True, resolved=resolved_names)
 
             destination.mkdir(parents=True, exist_ok=True)
             if not resolved_names:
                 await mark_ok(mirror)
+                _store_resolution_cache(cache_key, resolved_text)
                 return CoreCompat(ok=True, resolved=())
-            try:
-                result = await ProcessRunner.run_process(
-                    ensure(),
-                    "pip",
-                    "install",
-                    "--python",
-                    sys.executable,
-                    "--target",
-                    str(destination),
-                    "--no-deps",
-                    *(("--only-binary", ":all:") if only_binary else ()),
-                    "--requirements",
-                    str(resolved),
-                    "--index-url",
-                    mirror,
-                    "--prerelease",
-                    "allow",
-                    timeout=600,
-                    kill_tree_on_cancel=True,
+
+            installed_ok, install_timed_out = await _install_resolved(
+                resolved,
+                destination,
+                mirror=mirror,
+                only_binary=only_binary,
+            )
+            if install_timed_out:
+                record_timeout(mirror)
+            if installed_ok:
+                _store_resolution_cache(cache_key, resolved_text)
+                return CoreCompat(ok=True, resolved=resolved_names)
+            # 同一锁定方案可换下一个源快速重试一次下载；仍失败就继续用其余源重新求解。
+            if index + 1 < len(mirrors):
+                retry_mirror = mirrors[index + 1]
+                logger.info(
+                    "插件依赖安装失败，尝试用 {} 重试同一锁定方案", retry_mirror
                 )
-            except TimeoutError:
-                # 装到一半被停下的文件不留给下一个镜像。
-                logger.warning("插件依赖安装超时（{}），换下一个镜像", mirror)
-                shutil.rmtree(destination, ignore_errors=True)
-                incomplete = True
-                timed_out.append(mirror)
-                continue
-            if result.returncode != 0:
-                incomplete = True
-                logger.warning(
-                    "插件依赖安装失败（{}）：{}",
-                    mirror,
-                    str(result.stderr or result.stdout or "")[-2000:],
+                retry_ok, retry_timed_out = await _install_resolved(
+                    resolved,
+                    destination,
+                    mirror=retry_mirror,
+                    only_binary=only_binary,
                 )
-                continue
-            installed = {
-                name: dist.version
-                for dist in importlib_metadata.distributions(path=[str(destination)])
-                if (name := _distribution_name(dist)) is not None
-            }
-            for line in resolved.read_text(encoding="utf-8").splitlines():
-                if not line.strip() or line.startswith("#"):
-                    continue
-                requirement = Requirement(line)
-                if requirement.marker and not requirement.marker.evaluate():
-                    continue
-                actual = installed.get(canonicalize_name(requirement.name))
-                if actual is None or not requirement.specifier.contains(
-                    actual, prereleases=True
-                ):
-                    raise PluginError(f"插件安装结果与求解版本不一致：{requirement}")
-            await mark_ok(mirror)
-            return CoreCompat(ok=True, resolved=_resolved_names(resolved))
+                if retry_timed_out:
+                    record_timeout(retry_mirror)
+                if retry_ok:
+                    _store_resolution_cache(cache_key, resolved_text)
+                    return CoreCompat(ok=True, resolved=resolved_names)
+            incomplete = True
         if incomplete and not unsolvable:
             if timed_out:
                 raise PluginPrecheckError(

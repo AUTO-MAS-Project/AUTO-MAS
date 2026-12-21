@@ -61,7 +61,6 @@ export const useHomeLayout = () => {
   const { getScripts, error: scriptsError } = useScriptApi()
   let managedActivityRetryTimer: number | undefined
   let disposed = false
-  const scrollHintHidden = ref(false)
   const carouselAutoplay = ref(false)
   // 首页便笺：总开关默认关（在游戏社区设置里打开），每游戏单独开关默认全开
   const activityNotesVisible = ref(false)
@@ -75,7 +74,6 @@ export const useHomeLayout = () => {
     moduleOrder: [...homeModuleOrder.value],
     hiddenModules: [...hiddenHomeModules.value],
     shownActivityModules: [...shownActivityModules.value],
-    hideScrollHint: scrollHintHidden.value,
     carouselAutoplay: carouselAutoplay.value,
     activityNotesVisible: activityNotesVisible.value,
     hiddenActivityNotes: [...hiddenActivityNotes.value],
@@ -87,7 +85,6 @@ export const useHomeLayout = () => {
     homeActivityOrder.value = split.activities
     hiddenHomeModules.value = [...layout.hiddenModules]
     shownActivityModules.value = [...(layout.shownActivityModules ?? [])]
-    scrollHintHidden.value = layout.hideScrollHint === true
     carouselAutoplay.value = layout.carouselAutoplay === true
     activityNotesVisible.value = layout.activityNotesVisible === true
     hiddenActivityNotes.value = [...(layout.hiddenActivityNotes ?? [])]
@@ -107,7 +104,6 @@ export const useHomeLayout = () => {
       moduleOrder: [...layout.moduleOrder],
       hiddenModules: [...layout.hiddenModules],
       shownActivityModules: [...(layout.shownActivityModules ?? [])],
-      hideScrollHint: layout.hideScrollHint === true,
       carouselAutoplay: layout.carouselAutoplay === true,
       activityNotesVisible: layout.activityNotesVisible === true,
       hiddenActivityNotes: [...(layout.hiddenActivityNotes ?? [])],
@@ -236,11 +232,6 @@ export const useHomeLayout = () => {
     return queueLayoutSave(currentLayout(), 'visibility')
   }
 
-  const setScrollHintHidden = (hidden: boolean) => {
-    scrollHintHidden.value = hidden
-    return queueLayoutSave(currentLayout(), 'save')
-  }
-
   const setCarouselAutoplay = (autoplay: boolean) => {
     carouselAutoplay.value = autoplay
     return queueLayoutSave(currentLayout(), 'save')
@@ -292,7 +283,6 @@ export const useHomeLayout = () => {
     homeTopLevelOrder,
     homeActivityOrder,
     hiddenHomeModules,
-    scrollHintHidden,
     carouselAutoplay,
     activityNotesVisible,
     hiddenActivityNotes,
@@ -304,7 +294,6 @@ export const useHomeLayout = () => {
     reorderHomeModules,
     reorderActivityModules,
     setHomeModuleShown,
-    setScrollHintHidden,
     setCarouselAutoplay,
     setActivityNotesVisible,
     setActivityNoteShown,

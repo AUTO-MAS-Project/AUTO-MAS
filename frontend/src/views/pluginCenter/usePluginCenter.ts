@@ -1,7 +1,7 @@
 import { computed, inject, provide, ref, watch, type InjectionKey, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import { useActiveTriggers } from '@/composables/useActiveTriggers'
+import { activeActions } from '@/services/backgroundTasks'
 import { usePluginApi } from '@/composables/usePluginApi'
 import { apiErrorMessage } from '@/utils/apiResult'
 import {
@@ -19,6 +19,7 @@ import {
   type PluginOperationLock,
 } from './pluginOperationLock'
 import { usePluginCenterData, type PluginCenterData } from './usePluginCenterData'
+import { usePluginBatch, type PluginBatchController } from './usePluginBatch'
 import { usePluginInstallation, type PluginInstallationController } from './usePluginInstallation'
 
 export type PluginCenterTab = 'installed' | 'market' | 'updates'
@@ -27,6 +28,7 @@ export interface PluginCenterContext {
   data: PluginCenterData
   installation: PluginInstallationController
   lock: PluginOperationLock
+  batch: PluginBatchController
   /** 外壳工具条的搜索与筛选，按页签分开保存。 */
   installedQuery: Ref<string>
   installedFilter: Ref<InstalledFilter>
@@ -53,21 +55,31 @@ export function providePluginCenter(): PluginCenterContext {
   const { t } = useI18n()
   const api = usePluginApi()
   const data = usePluginCenterData()
-  const { data: activeTriggers } = useActiveTriggers()
   const activePluginTriggers = computed(() =>
-    activeTriggers.value.flatMap(trigger =>
-      trigger.group === 'info' && isPluginAction(trigger.field)
-        ? [{ uid: trigger.configUid, action: trigger.field, taskId: trigger.taskId }]
-        : []
+    data.operationDocuments.value.flatMap(document =>
+      activeActions(document.ui?.hints).flatMap(({ group, field }) =>
+        group === 'info' && isPluginAction(field) ? [{ uid: document.uid, action: field }] : []
+      )
     )
   )
-  const lock = createPluginOperationLock(() => activePluginTriggers.value[0] ?? null)
+  const batch = usePluginBatch(data.reload)
+  const lock = createPluginOperationLock(() =>
+    batch.running.value || batch.state.value.phase === 'confirm'
+      ? { uid: batch.draft.value.installs[0]?.uid ?? '', action: 'install' }
+      : (activePluginTriggers.value[0] ?? null)
+  )
   watch(activePluginTriggers, (next, previous) => {
-    if (previous.some(trigger => !next.some(current => current.taskId === trigger.taskId)))
+    if (
+      previous.some(
+        trigger =>
+          !next.some(current => current.uid === trigger.uid && current.action === trigger.action)
+      )
+    )
       void data.reload()
   })
   const installation = usePluginInstallation(lock, {
     onInstalled: data.reload,
+    queueBatch: batch.queueInstalls,
     activeInstalls: () =>
       activePluginTriggers.value.flatMap(trigger =>
         trigger.action === 'install' ? [trigger.uid] : []
@@ -78,12 +90,7 @@ export function providePluginCenter(): PluginCenterContext {
   const runLifecycle = async (view: InstalledPluginView, action: LifecycleAction) => {
     if (!actionEditable(view, action) || !lock.acquire({ uid: view.uid, action })) return false
     try {
-      const result = await api.runCommand(action, {
-        configUid: view.uid,
-        group: 'info',
-        field: action,
-        value: true,
-      })
+      const result = await api.runCommand(action, view.uid)
       message.success(result.message || t('core.plugins.actionComplete'))
       await data.reload()
       return true
@@ -99,6 +106,7 @@ export function providePluginCenter(): PluginCenterContext {
     data,
     installation,
     lock,
+    batch,
     installedQuery: ref(''),
     installedFilter: ref<InstalledFilter>('all'),
     installedCategory: ref<InstalledCategoryFilter>('all'),

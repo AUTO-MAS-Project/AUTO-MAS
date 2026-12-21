@@ -65,6 +65,7 @@ import requests
 
 # 导入 CNBReleaseUploader
 from cnb_release import CNBReleaseUploader
+from release_assets import release_assets
 from tqdm import tqdm
 
 DEFAULT_OWNER = "AUTO-MAS-Project"
@@ -72,7 +73,6 @@ DEFAULT_REPO = "AUTO-MAS"
 DEFAULT_WORKFLOW_FILE = "build-app.yml"
 DEFAULT_PROJECT_PATH = "AUTO-MAS-Project/AUTO-MAS"
 DEFAULT_ARTIFACT_NAMES = ["build-artifacts"]
-DEFAULT_ASSET_GLOB = "AUTO-MAS-*-x64.zip"
 DEFAULT_TARGET_COMMITISH = "main"
 
 
@@ -426,7 +426,7 @@ def main():
                 continue
 
             # build-app.yml 的 build-artifacts 产物内是 AUTO-MAS-*-x64.zip
-            for file_path in artifact_extract_dir.rglob(DEFAULT_ASSET_GLOB):
+            for file_path in release_assets(artifact_extract_dir):
                 existing_files.append(str(file_path))
 
         if existing_files:
@@ -492,7 +492,7 @@ def main():
             )
 
             # 按本项目构筑产物格式筛选上传文件
-            for file_path in (Path(artifact_extract_dir)).rglob(DEFAULT_ASSET_GLOB):
+            for file_path in release_assets(artifact_extract_dir):
                 all_files.append(str(file_path))
 
     if not all_files:

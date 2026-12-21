@@ -7,11 +7,8 @@
   <!-- 主要内容 -->
   <div v-else class="queue-main">
     <!-- 页面头部 -->
-    <div class="queue-header app-page-header">
-      <div class="header-left">
-        <h1 class="page-title app-page-title">{{ t('core.queue.title') }}</h1>
-      </div>
-      <div class="header-actions">
+    <PageHeader :title="t('core.queue.title')">
+      <template #actions>
         <a-space size="middle">
           <a-button type="primary" size="large" @click="handleAddQueue">
             <template #icon>
@@ -29,8 +26,8 @@
             :confirm="() => handleRemoveQueue(activeQueueId)"
           />
         </a-space>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- 空状态 -->
     <div v-if="!queueList.length || !currentQueueData" class="empty-state">
@@ -124,6 +121,7 @@
           :key="`cycle-${activeQueueId}`"
           :queue-id="activeQueueId"
           :cycle="currentQueueData?.[activeQueueId]?.Cycle"
+          :hints="currentQueueData?.[activeQueueId]?.ui?.hints?.Cycle"
           @refresh="refreshQueueConfig()"
         />
         <QueueItemManager
@@ -166,7 +164,7 @@ import QueueTriggerSettings from './components/QueueTriggerSettings.vue'
 import QueueCycleSettings from './components/QueueCycleSettings.vue'
 import TimeSetManager from '@/views/queue/components/TimeSetManager.vue'
 import ExtraScriptSection from '@/components/ExtraScriptSection.vue'
-import { SectionCard } from '@/components/ui'
+import { PageHeader, SectionCard } from '@/components/ui'
 import { EditOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
@@ -262,17 +260,15 @@ const fetchQueues = useConfigLoader(['config', 'queues', pageInstance], async re
           name: response.data[item.uid]?.Info?.Name || t('core.queue.newQueueName'),
         }))
 
-        // 如果有队列且没有选中的队列，默认选中第一个
         if (!queueList.value.some(queue => queue.id === activeQueueId.value)) {
           selectQueue(queueList.value[0].id)
-          logger.debug(`Selected queue ID: ${activeQueueId.value}`) // 调试日志
-          // 首屏直接复用这次拉回来的数据，不再为同一份内容再请求一次
-          nextTick(() => {
-            loadQueueData(activeQueueId.value, response.data).catch(error => {
-              const errorMsg = error instanceof Error ? error.message : String(error)
-              logger.error(`加载队列数据失败: ${errorMsg}`)
-            })
-          })
+          nextTick(() =>
+            loadQueueData(activeQueueId.value, response.data).catch(error =>
+              logger.error(`加载队列数据失败: ${String(error)}`)
+            )
+          )
+        } else {
+          currentQueueData.value = response.data
         }
       } else {
         logger.debug('队列列表为空') // 调试日志
@@ -599,14 +595,6 @@ onUnmounted(() => {
   margin: 0 auto;
 }
 
-.header-left {
-  flex: 1;
-}
-
-.header-actions {
-  flex-shrink: 0;
-}
-
 /* 空状态 */
 .empty-state {
   display: flex;
@@ -682,12 +670,6 @@ onUnmounted(() => {
 @media (max-width: 768px) {
   .queue-title-input {
     max-width: 100%;
-  }
-
-  .header-actions {
-    width: 100%;
-    display: flex;
-    justify-content: center;
   }
 }
 

@@ -9,11 +9,16 @@ import { getAppRoot } from '../services/environmentService'
 import { InitializationService } from '../services'
 import { getDefaultApiEndpoints } from '../services/instanceConfig'
 import type { BackendService } from '../services/backendService'
+import type {
+  ApplicationExitReason,
+  OwnedAutomaticApplicationExit,
+} from '../services/applicationExit'
 import { getLogger } from '../services/logger'
 import { prepareCoreUpgrade } from '../services/runtimeUpgradePreparation'
-import { stopAppUpdateForShutdown } from './appUpdateHandlers'
+import { reportPluginBatchRepair, stopAppUpdateForShutdown } from './appUpdateHandlers'
 import type { RuntimeBinaryAlignResult } from '../services/runtimeBinaryService'
 import type { RuntimeLaunchMode } from '../services/runtime'
+import type { StartupRetry } from '../services/runtime/pluginConflictReport'
 import { resolveRuntimeLaunchConfig, resolveRuntimeLaunchMode } from '../services/runtime'
 import type {
   CriticalFilesCheck,
@@ -90,6 +95,10 @@ function getInitService(): InitializationService {
   return initService
 }
 
+export function runDesktopEnvironmentOperation<T>(task: () => Promise<T>): Promise<T> {
+  return getInitService().runEnvironmentOperation(task)
+}
+
 /**
  * 获取唯一的后端服务实例（初始化、重启和退出共用）
  */
@@ -98,24 +107,50 @@ export function getBackendService(): BackendService {
 }
 
 /** Electron ready 时发起，窗口只接入结果。 */
-export function startDesktopStartup(preferences: {
-  version: string
-  initializedVersion?: string
-  autoUpdate: boolean
-}) {
-  return getInitService().startDesktopStartup(preferences, progress => {
-    const sender = initializationWindow?.webContents
-    if (sender && !sender.isDestroyed()) sender.send('initialization-progress', progress)
-  })
+export function startDesktopStartup(
+  preferences: {
+    version: string
+    initializedVersion?: string
+    autoUpdate: boolean
+  },
+  onPlan?: () => void
+) {
+  return reportPluginBatchRepair(() =>
+    getInitService().startDesktopStartup(preferences, progress => {
+      if (progress.startupPlan) onPlan?.()
+      const sender = initializationWindow?.webContents
+      if (sender && !sender.isDestroyed()) sender.send('initialization-progress', progress)
+    })
+  )
 }
 
-export async function stopDesktopStartup(shutdown = false) {
+export function localWindowExitProof(): symbol | undefined {
+  return runtimeBinaryUpdating ? undefined : getInitService().localWindowExitProof()
+}
+
+export function reserveLocalWindowExit(proof: symbol): boolean {
+  return !runtimeBinaryUpdating && getInitService().reserveLocalWindowExit(proof)
+}
+
+export async function stopDesktopStartup(
+  shutdown = false,
+  reason?: ApplicationExitReason,
+  automatic?: OwnedAutomaticApplicationExit,
+  allowUncleanExit = false
+) {
   // 下载释放依赖仍存活的后端，必须在启动和后端清场之前完成。
-  await stopAppUpdateForShutdown(shutdown)
-  await Promise.all([
-    abortRuntimeUpdateForShutdown(),
-    getInitService().stopDesktopStartup(shutdown),
-  ])
+  // 退出未获确认时不能把更新服务永久停在 exiting；最后退出再关闭它。
+  await stopAppUpdateForShutdown(reason ? false : shutdown)
+  if (reason) {
+    // 先阻止进行中的后端更新在退出收尾期间再拉起一个新监督进程。
+    await abortRuntimeUpdateForShutdown()
+    await getInitService().stopDesktopStartup(shutdown, reason, automatic)
+  } else {
+    await Promise.all([
+      abortRuntimeUpdateForShutdown(),
+      getInitService().stopDesktopStartup(shutdown, undefined, undefined, allowUncleanExit),
+    ])
+  }
 }
 
 /**
@@ -230,6 +265,14 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
 
       const initService = getInitService()
 
+      // 修复 Runtime 后仍须重新接管，不能通过旧的分段初始化覆盖待换入的环境。
+      if (initService.managedHandoff)
+        return reportPluginBatchRepair(() =>
+          initService.retryDesktopStartup(undefined, progress =>
+            sendToSender(event, 'initialization-progress', progress)
+          )
+        )
+
       const result = await initService.runEnvironmentOperation(() =>
         initService.initialize(progress => {
           sendToSender(event, 'initialization-progress', progress)
@@ -304,9 +347,13 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
 
   ipcMain.handle('desktop-startup-wait', () => getInitService().waitForDesktopStartup())
   ipcMain.handle('desktop-startup-status', () => getInitService().getDesktopStartupSnapshot())
+  ipcMain.handle('desktop-startup-confirm', (event, id: string, accepted: boolean) => {
+    if (event.sender !== initializationWindow?.webContents) throw new Error('启动确认窗口不匹配')
+    getInitService().respondStartupPlan(id, accepted)
+  })
   ipcMain.handle('desktop-startup-cancel', () => stopDesktopStartup())
 
-  ipcMain.handle('backend-start', async (event, retry = false) => {
+  ipcMain.handle('backend-start', async (event, retry = false, repair?: StartupRetry) => {
     logger.info('启动后端服务')
 
     const backend = getBackendService()
@@ -317,6 +364,12 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     })
 
     const init = getInitService()
+    if (init.managedHandoff && (retry || !init.waitForDesktopStartup()))
+      return reportPluginBatchRepair(() =>
+        init.retryDesktopStartup(repair, progress =>
+          sendToSender(event, 'initialization-progress', progress)
+        )
+      )
     if (retry) init.resetDesktopStartup()
     const startup = await init.waitForDesktopStartup()
     if (startup && !startup.success) return startup
@@ -359,7 +412,12 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
       sendToSender(event, 'backend-status', status)
     })
 
-    const result = await getInitService().runEnvironmentOperation(() =>
+    const init = getInitService()
+    if (init.isEnvironmentBusy)
+      return { success: false, error: '运行环境操作尚未结束，请稍后再试。' }
+    if (init.managedHandoff && !backend.getStatus().isRunning)
+      return reportPluginBatchRepair(() => init.retryDesktopStartup())
+    const result = await init.runEnvironmentOperation(() =>
       backend.restartBackend(
         undefined,
         reason === 'recovery' ? 'recovery' : reason === 'update' ? 'update' : 'manual'

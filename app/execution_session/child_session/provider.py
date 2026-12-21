@@ -5,13 +5,14 @@ import json
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any, ClassVar, Literal, TypedDict
 from uuid import uuid4
 
-from ..errors import SessionUnavailable
+from ..errors import SessionCleanupUnconfirmed, SessionUnavailable
+from ..lifecycle_log import lifecycle_event, lifecycle_scope
 from ..provider import WorkerHandle
 from ..types import (
     AuthMode,
@@ -24,6 +25,7 @@ from ..types import (
     SessionControlMode,
     WorkerLaunchSpec,
 )
+from .session_identity import identity, logoff_ready_session, no_child_session
 
 
 class LoginReply(TypedDict):
@@ -46,6 +48,7 @@ _AUTH_RETRY_CODES = frozenset(
         "credssp_login_failed",
     }
 )
+_CLOSE_COMMANDS = frozenset({"abort", "close", "detach"})
 
 
 class ChildSessionProvider:
@@ -67,6 +70,7 @@ class ChildSessionProvider:
         self.prompt: dict[str, Any] | None = None
         self._answer: asyncio.Future[LoginReply | str | None] | None = None
         self._auth_details: dict[str, str | bool] = {}
+        self._may_have_new_login = False
 
     def list_targets(self) -> list[ExecutionSessionOption]:
         return [ExecutionSessionOption(self.kind, "桌面分身")]
@@ -109,11 +113,33 @@ class ChildSessionProvider:
             asyncio.get_running_loop().create_future()
         )
         self._pending[request_id] = (event, future)
-        try:
-            await self.send(action, requestId=request_id, **options)
-            return await future
-        finally:
-            self._pending.pop(request_id, None)
+        with (
+            lifecycle_scope("preview_host")
+            if action in _CLOSE_COMMANDS
+            else nullcontext()
+        ) as trace:
+            if trace:
+                trace.emit(
+                    "host_close_command_begin",
+                    action=action,
+                    requestId=request_id,
+                    hostPid=getattr(self.host, "pid", None),
+                )
+            replied = False
+            try:
+                await self.send(action, requestId=request_id, **options)
+                response = await future
+                replied = True
+                return response
+            finally:
+                self._pending.pop(request_id, None)
+                if trace:
+                    trace.emit(
+                        "host_close_command_end",
+                        action=action,
+                        requestId=request_id,
+                        outcome="reply_received" if replied else "no_expected_reply",
+                    )
 
     def _fail_pending(self, code: str = "host_unavailable") -> None:
         pending = list(self._pending.values())
@@ -270,8 +296,16 @@ class ChildSessionProvider:
             async with asyncio.timeout(8):
                 await host.wait()
         except TimeoutError:
+            lifecycle_event(
+                "preview_host_wait_timeout", hostPid=getattr(host, "pid", None)
+            )
             host.kill()
             await host.wait()
+        lifecycle_event(
+            "preview_host_ended",
+            hostPid=getattr(host, "pid", None),
+            exitCode=getattr(host, "returncode", None),
+        )
         if self.reader:
             await asyncio.gather(self.reader, return_exceptions=True)
         self.reader = None
@@ -347,7 +381,6 @@ class ChildSessionProvider:
         self, target: ExecutionSessionTarget, deadline: float, mode: SessionControlMode
     ) -> ReadySession:
         from .inventory import login_baseline
-        from .worker import identity
 
         preview = self._preview.get()
         self._preview.set({})
@@ -360,6 +393,7 @@ class ChildSessionProvider:
             **preview,
         }
         while True:
+            self._may_have_new_login = "adoptSessionId" not in command
             await self.send("connect", **command)
             event = await self._event("state")
             code = event.get("code", "")
@@ -367,7 +401,7 @@ class ChildSessionProvider:
                 self.size = tuple(event["size"])
                 self.adopted = bool(event.get("adopted"))
                 self.control_mode = "manual" if self.adopted else mode
-                ready = identity(target, event["sessionId"])
+                ready = await asyncio.to_thread(identity, target, event["sessionId"])
                 self.baseline = (
                     {}
                     if self.adopted
@@ -381,7 +415,9 @@ class ChildSessionProvider:
                 return self.session
             if event["state"] == "disconnected" or event.get("viewerStarted") is True:
                 # 登录失败也可能留下本次新建的分身，重试前回收它。
-                await self._command("abort", "state")
+                await self._abort_opening(mode)
+            else:
+                self._may_have_new_login = False
             if code == "existing_child_session":
                 await self._ask("waiting_takeover", deadline, code)
                 command["adoptSessionId"] = event["existingSessionId"]
@@ -392,6 +428,12 @@ class ChildSessionProvider:
             else:
                 raise SessionUnavailable(code or "connection_failed")
 
+    async def _abort_opening(self, mode: SessionControlMode) -> None:
+        event = await self._command("abort", "state", logoff=mode == "mas")
+        if event["state"] != "idle":
+            raise SessionUnavailable("close_unverified")
+        self._may_have_new_login = False
+
     async def ensure_ready(
         self,
         target: ExecutionSessionTarget,
@@ -401,6 +443,7 @@ class ChildSessionProvider:
         cancel_event: asyncio.Event | None = None,
     ) -> ReadySession:
         seconds = 120 if timeout is None else timeout
+        self._may_have_new_login = False
         opening = asyncio.create_task(
             self._connect(target, time.time() + seconds, control_mode)
         )
@@ -414,19 +457,40 @@ class ChildSessionProvider:
                     if stop in done:
                         raise asyncio.CancelledError
                 return await opening
-        except BaseException:
+        except BaseException as opening_error:
             opening.cancel()
             await asyncio.gather(opening, return_exceptions=True)
             try:
                 if self.is_active():
                     async with asyncio.timeout(45):
-                        await self._command("abort", "state")
+                        await self._abort_opening(control_mode)
             except (TimeoutError, OSError, SessionUnavailable):
                 from app.utils import get_logger
 
                 get_logger("桌面分身").warning("连接取消后未能确认分身清理结果")
             finally:
-                await self._shutdown()
+                try:
+                    await self._shutdown()
+                except (TimeoutError, OSError, RuntimeError) as shutdown_error:
+
+                    def opening_gone() -> bool:
+                        return not self.is_active() and (
+                            control_mode == "manual"
+                            or not self._may_have_new_login
+                            or no_child_session()
+                        )
+
+                    raise SessionCleanupUnconfirmed(
+                        "close_unverified", is_gone=opening_gone
+                    ) from shutdown_error
+            if (
+                control_mode == "mas"
+                and self._may_have_new_login
+                and not await asyncio.to_thread(no_child_session)
+            ):
+                raise SessionCleanupUnconfirmed(
+                    "close_unverified", is_gone=no_child_session
+                ) from opening_error
             raise
         finally:
             if stop:
@@ -457,12 +521,12 @@ class ChildSessionProvider:
         return names
 
     async def request_close(
-        self, session_id: int, *, mode: CloseMode = "logoff", force: bool = False
+        self, session: ReadySession, *, mode: CloseMode = "logoff", force: bool = False
     ) -> CloseResult:
         from .preview import stop_previews
 
         async with self._view_lock:
-            if self.session and self.session.session_id != session_id:
+            if self.session is not None and self.session != session:
                 return CloseResult(False, "session_changed")
             if mode == "logoff" and not force:
                 names = await self.unmanaged()
@@ -477,43 +541,25 @@ class ChildSessionProvider:
             if self.is_active():
                 try:
                     async with asyncio.timeout(45):
-                        event = await self._command(
-                            "close", "state", logoff=mode == "logoff"
-                        )
+                        event = await self._command("close", "state")
                         if event["state"] != "idle":
-                            return CloseResult(
-                                False, event.get("code", "logoff_failed")
+                            raise SessionUnavailable(
+                                event.get("code", "host_unavailable")
                             )
+                        lifecycle_event("host_preview_release", confirmed=True)
                 except (TimeoutError, SessionUnavailable, OSError) as error:
                     from app.utils import get_logger
 
-                    logger = get_logger("桌面分身")
-                    logger.warning(
-                        "关闭分身命令未完成，终止宿主后确认会话回收：{}",
+                    lifecycle_event("host_preview_release", confirmed=False)
+                    get_logger("桌面分身").warning(
+                        "分身宿主未确认断开，释放受本进程托管的预览：{}",
                         type(error).__name__,
                     )
-                    await self._shutdown()
-                    if mode == "logoff":
-                        from .native import child_session, logoff_child
-
-                        def logoff_remaining() -> bool:
-                            if child_session() == session_id:
-                                logoff_child(session_id)
-                            return child_session() != session_id
-
-                        try:
-                            closed = await asyncio.to_thread(logoff_remaining)
-                        except (OSError, RuntimeError) as failure:
-                            logger.warning(
-                                "分身兜底注销未能确认：{}", type(failure).__name__
-                            )
-                            closed = False
-                        return (
-                            CloseResult(True)
-                            if closed
-                            else CloseResult(False, "logoff_failed")
-                        )
-                    return CloseResult(True)
             await self._shutdown()
-            self.baseline = {}
+            # 仅释放预览不等于注销，包括宿主已死、客户端断开、没有窗口等路径。
+            if mode == "logoff":
+                return await asyncio.to_thread(logoff_ready_session, session)
+            lifecycle_event(
+                "session_logoff_not_requested", sessionId=session.session_id
+            )
             return CloseResult(True)

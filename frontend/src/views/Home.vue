@@ -1,9 +1,10 @@
 <template>
   <div class="home-page">
-    <div class="home-header app-page-header">
-      <h1 class="home-title app-page-title">{{ greeting }}</h1>
-
-      <div class="header-actions">
+    <PageHeader>
+      <template #title>
+        <h1 class="home-title app-page-title">{{ greeting }}</h1>
+      </template>
+      <template #actions>
         <a-button
           :type="layoutDrawerOpen ? 'primary' : 'default'"
           class="layout-edit-button"
@@ -26,8 +27,8 @@
           </template>
           {{ t('core.home.viewNotice') }}
         </a-button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <NoticeModal
       v-model:visible="noticeVisible"
@@ -39,14 +40,12 @@
       v-model:open="layoutDrawerOpen"
       :modules="homeModules"
       :activity-modules="homeActivityModules"
-      :scroll-hint-hidden="scrollHintHidden"
       :carousel-autoplay="carouselAutoplay"
       :activity-notes-visible="activityNotesVisible"
       :hidden-activity-notes="hiddenActivityNotes"
       @reorder="reorderHomeModules"
       @reorder-activities="reorderActivityModules"
       @visibility-change="setHomeModuleShown"
-      @scroll-hint-change="setScrollHintHidden"
       @autoplay-change="setCarouselAutoplay"
       @activity-note-visibility-change="setActivityNoteShown"
     />
@@ -115,7 +114,6 @@
       </template>
     </div>
 
-    <HomeScrollHint v-if="!scrollHintHidden" />
     <HomeBackToTop />
   </div>
 </template>
@@ -124,6 +122,7 @@
 import { useI18n } from 'vue-i18n'
 import { computed, onMounted, watch } from 'vue'
 import { BellOutlined, EditOutlined } from '@ant-design/icons-vue'
+import { PageHeader } from '@/components/ui'
 import NoticeModal from '@/components/NoticeModal.vue'
 import SatelliteAnimation from '@/components/SatelliteAnimation.vue'
 import SatelliteClassic from '@/components/SatelliteClassic.vue'
@@ -136,7 +135,6 @@ import HomeCommandCard from '@/views/home/components/HomeCommandCard.vue'
 import HomeLayoutDrawer from '@/views/home/components/HomeLayoutDrawer.vue'
 import HomeProxyCard from '@/views/home/components/HomeProxyCard.vue'
 import HomeQuickActionsCard from '@/views/home/components/HomeQuickActionsCard.vue'
-import HomeScrollHint from '@/views/home/components/HomeScrollHint.vue'
 import { useHomeActivities } from '@/views/home/useHomeActivities'
 import { useHomeLayout } from '@/views/home/useHomeLayout'
 import { useHomeNotice } from '@/views/home/useHomeNotice'
@@ -144,7 +142,6 @@ import { useHomeOverview } from '@/views/home/useHomeOverview'
 import { useHomeQuickStart } from '@/views/home/useHomeQuickStart'
 import { usePerformanceStore } from '@/stores/performance'
 import { useHomeSatelliteStore } from '@/stores/homeSatellite'
-import { scheduleMcpAfterPaint } from '@/composables/useMcpApi'
 
 defineOptions({
   name: 'HomeView',
@@ -174,7 +171,6 @@ const {
   homeModules,
   homeActivityModules,
   visibleActivityKeys,
-  scrollHintHidden,
   carouselAutoplay,
   activityNotesVisible,
   hiddenActivityNotes,
@@ -183,7 +179,6 @@ const {
   reorderHomeModules,
   reorderActivityModules,
   setHomeModuleShown,
-  setScrollHintHidden,
   setCarouselAutoplay,
   setActivityNoteShown,
   isActivityNoteVisible,
@@ -218,14 +213,6 @@ const {
 } = useHomeOverview()
 
 const { t } = useI18n()
-
-watch(
-  layoutReady,
-  ready => {
-    if (ready) scheduleMcpAfterPaint()
-  },
-  { flush: 'post' }
-)
 
 const activities = useHomeActivities({
   visibleKeys: visibleActivityKeys,
@@ -291,14 +278,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
 .layout-edit-button {
   min-width: 104px;
 }
@@ -322,16 +301,5 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-@media (max-width: 800px) {
-  .home-header {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .header-actions {
-    justify-content: flex-start;
-  }
 }
 </style>

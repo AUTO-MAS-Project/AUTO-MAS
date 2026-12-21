@@ -106,8 +106,8 @@ async function render(
         { field: 'device', component: 'select', endpoint: '/api/plugin/options/games' },
         {
           field: 'refresh',
-          component: 'dropdown-button',
-          options: [{ value: 'refresh', label: 'Refresh now' }],
+          component: 'button',
+          description: 'Refresh now',
         },
       ],
     },
@@ -167,27 +167,12 @@ async function render(
       },
     })
   )
-  app.component(
-    'ADropdown',
-    defineComponent({
-      setup(_, { slots }) {
-        return () => slots.overlay?.()
-      },
-    })
-  )
-  app.component(
-    'AMenuItem',
-    defineComponent({
-      setup(_, { emit, slots }) {
-        selectAction.set(String(slots.default?.()[0]?.children), () => emit('click'))
-        return () => h('span', slots.default?.())
-      },
-    })
-  )
   let numeric: Record<string, unknown> = {}
   let columns: Array<{ key: string; width?: number; align?: string }> = []
   app.mixin({
     created() {
+      if (this.$options.__name === 'DeclarativeControl' && this.$props.component === 'button')
+        selectAction.set(String(this.$props.label), () => this.$emit('update:modelValue', true))
       if (this.$options.name === 'AButton' && this.$attrs['aria-label'])
         pick.set(String(this.$attrs['aria-label']), () => this.$emit('click'))
       if (this.$options.name === 'AInputNumber') numeric = this.$props
@@ -748,13 +733,12 @@ describe('插件声明式表格与字段反馈', () => {
     }
   })
 
-  it('下拉动作携带分组和字段声明，走独立动作入口', async () => {
+  it('按钮动作按分组和字段名提交启动命令', async () => {
     const { action, selectAction, update } = await render(false)
-    selectAction.get('Refresh now')!()
+    selectAction.get('refresh')!()
     expect(action).toHaveBeenCalledWith(
       'other',
-      expect.objectContaining({ field: 'refresh', component: 'dropdown-button' }),
-      'refresh'
+      expect.objectContaining({ field: 'refresh', component: 'button' })
     )
     expect(update).not.toHaveBeenCalled()
   })

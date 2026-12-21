@@ -80,7 +80,7 @@ it('uses actual data root and separates backup from swap until caller persists t
     .fn()
     .mockResolvedValueOnce(success({ oldBackendExited: true, backup: fixture.backup }))
     .mockResolvedValueOnce(success({ oldBackendExited: true, nextStage: 'verifying_boot' }))
-  const handoff = new OperationHandoff({ operation }, '/app', '/user', id)
+  const handoff = new OperationHandoff({ operation }, '/user', id)
   await expect(handoff.quiescentBackup('online_plugin_batch')).resolves.toEqual(fixture.backup)
   expect(operation.mock.calls).toEqual([['backup-quiescent', id, '/user']])
   await expect(handoff.swap()).resolves.toMatchObject({ nextStage: 'verifying_boot' })
@@ -95,7 +95,7 @@ it('rejects an unrelated Runtime result and preserves retryable Runtime errors',
     .fn()
     .mockResolvedValueOnce(unrelated)
     .mockResolvedValueOnce({ ...failure, success: false })
-  const handoff = new OperationHandoff({ operation }, '/app', '/user', id)
+  const handoff = new OperationHandoff({ operation }, '/user', id)
   await expect(handoff.swap()).rejects.toMatchObject({ code: 'HANDOFF_INVALID_RESULT' })
   await expect(handoff.swap()).rejects.toMatchObject({
     code: 'UV_EXEC_FAILED',
@@ -141,8 +141,19 @@ it('reads a repair report with the frozen handoff fixtures and no backend', asyn
       dependents: ['托管插件'],
       affectedData: { scripts: 2, plans: 1, games: 0 },
     })
+    enriched.userDecisions.confirmedUninstalls = ['mumu', 'removed']
+    enriched.failureEvidence.choices = [
+      {
+        pluginName: 'mumu',
+        packageName: 'auto-mas-plugin-mumu',
+        displayName: 'MuMu',
+        installedVersion: '0.1.3',
+        affectedData: { scripts: 2, plans: 1, games: 0 },
+      },
+    ]
     fs.writeFileSync(manifest, JSON.stringify(enriched))
     await expect(readStartupConflictReport(root)).resolves.toMatchObject({
+      confirmedUninstalls: ['mumu'],
       conflicts: [
         {
           displayName: 'MuMu',
@@ -177,7 +188,7 @@ it('reads a repair report with the frozen handoff fixtures and no backend', asyn
   }
 })
 
-it('checks the recovery manifest and leaves cleanup decisions to the caller', async () => {
+it('requires a verified data restore before starting the previous environment', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-'))
   const manifest = activeManifest(root)
   try {
@@ -185,12 +196,12 @@ it('checks the recovery manifest and leaves cleanup decisions to the caller', as
     fs.writeFileSync(manifest, '{}')
     const operation = vi
       .fn()
-      .mockResolvedValueOnce(
-        success({ recoveryResult: 'restored_previous', restoreManifest: manifest })
-      )
+      .mockResolvedValueOnce(success({ recoveryResult: 'restored_previous', dataRestored: false }))
+      .mockResolvedValueOnce(success({ recoveryResult: 'restored_previous', dataRestored: true }))
       .mockResolvedValueOnce(success({ cleanupPending: true }))
-    const handoff = new OperationHandoff({ operation }, root, root, id)
-    await expect(handoff.recover()).resolves.toMatchObject({ restoreManifest: manifest })
+    const handoff = new OperationHandoff({ operation }, root, id)
+    await expect(handoff.recover()).rejects.toThrow('Runtime 未确认同批数据已还原')
+    await expect(handoff.recover()).resolves.toMatchObject({ dataRestored: true })
     await expect(handoff.settle()).resolves.toBe(true)
     expect(fs.readFileSync(manifest, 'utf8')).toBe('{}')
   } finally {

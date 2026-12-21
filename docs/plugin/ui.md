@@ -79,11 +79,33 @@ const panel = usePanel(props.panel)
 账号和密码继续使用可展开、可复制的标签。
 `info.tags` 的 `TagItem.color="default"` 表示跟随主题的默认标签底色，与固定的白色、灰色色值不同；备注和无期限等中性标签应保留 `default`。
 
-动态 UI 统一即时保存：输入框结束编辑或选项变更后，通过宿主保存队列提交字段并回读联动结果，不显示手动保存／重载按钮。首次创建向导中的字段同样自动保存，「完成」继续负责完成创建流程。自定义页面自行决定何时调用 `panel.saveConfig`；`draft` 仅暂存，`commit` 提交后回读。
+宿主声明式编辑器在输入时更新草稿。点击保存、按 Ctrl+S、切换编辑页、执行依赖当前配置的动作或结束会话时，宿主通过保存队列一次提交相对上次成功基线的全部变更。没有变更就跳过写入。首次创建向导的「完成」会先保存再继续创建。
+
+同一配置内进入子页、返回主编辑页或在子页之间切换时，宿主先执行面板守卫并保存。守卫拒绝或保存失败时停留在原页，保留草稿和错误提示。用户可以修改后重试，也可以在保存栏放弃修改。切页前已保存的修改不会随新页面的草稿一起撤销。离开整个配置编辑器或正常关窗时，若仍有未保存的修改，宿主会询问是否放弃。
+
+自定义页面按页启用 Checkpoint。已确认的输入写入宿主草稿，未确认的预览留在面板内。下面的两个函数分别由输入事件和业务按钮调用。
+
+```ts
+const panel = usePanel(props.panel, { checkpoint: true })
+
+async function changeName(name: string) {
+  const result = await panel.saveConfig([{ group: 'info', field: 'name', value: name }], panel.editPhase)
+  if (!result.ok) panel.notify('error', result.message)
+}
+
+async function importFromGame() {
+  if (panel.checkpoint && !(await panel.checkpoint())) return
+  await panel.request('POST', '/import')
+}
+```
+
+启用后，`panel.editPhase` 为 `'draft'`，传给宿主表单区块时也使用该阶段。显式传入 `'commit'` 或省略阶段时，宿主先把本次变更写入草稿，再立即执行一次整页 Checkpoint。宿主等待已开始的异步编辑完成，将本页所有改动作为一笔提交并回读。任一字段校验失败，整笔不生效，页面保留草稿和错误。未启用 Checkpoint 的面板仍只提交指定字段。旧宿主没有 `editPhase`，沿用即时提交。
+
+业务按钮调用 `panel.checkpoint()` 必须在写队列之外，等成功后再发起依赖新配置的请求。宿主提供的 `runAction` 和原生配置入口已包含该检查。若后一步必须读取前一步已保存的结果，保留两次提交。例如 MAA 先确认角色换绑已保存，再用 `commit` 开启干员托管。守卫内只写草稿，避免等待自身。
 
 `ConfigEntry.ui_auto_save` 和编辑上下文 `autoSave` 已弃用、待移除，均不再控制保存行为。前者仅兼容旧专项声明；后者为旧前端固定返回 `true`。
 
-保存后的后台回读保留页面标题、表单与插件挂载，仅将控件置灰并禁止编辑；不覆盖加载遮罩或切换为重新加载文案。首次进入且尚无配置快照时才使用页面加载态。
+Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队列。提交时宿主暂停用户交互，收齐异步编辑后冻结差量，保留表单和插件挂载。超过 200 ms 才显示保存提示。校验失败可继续编辑，写入成功但回读失败时只重试读取。后台刷新不会锁住表单。已过期的旧编辑以后台结果为准；读取期间产生的同字段新输入保留，核对前暂停提交。首次进入且尚无配置快照时才使用页面加载态。
 
 动态表单的数字控件从字段的 `unit` 词条读取单位，从 `valueLabels.<数值>` 读取特定数值的替代文案。插件可以按字段声明下列词条。
 
@@ -97,6 +119,8 @@ const panel = usePanel(props.panel)
 未聚焦时，`-1` 显示为「无限」，`0` 显示为「0 天」。聚焦后可以直接编辑原始数字。替代文案不附加单位，也不改变字段的值、范围、步长或精度。旧词条 `zeroLabel` 即将移除，暂时作为 `valueLabels.0` 的兼容回退。
 
 宿主仅为配置基类已声明的通用字段提供语义兜底。专项扩展字段的名称、提示、选项译文、单位和特殊数值说明由插件后端 i18n 提供；控件类型、约束、显隐、可编辑性及路径类型由配置字段的 UI 声明提供。前端不因 `proxy_times_limit`、`server`、`password`、`notes` 等同名字段推断业务语义；已约定的账号布局槽位与前后置脚本分组只决定位置，不补造字段、控件类型或限制。
+
+声明式编辑页和已启用 Checkpoint 的面板把游戏与设备作为一组草稿。切换游戏时清空旧设备，从继承托管改为独立目标时可在同一次保存中选择设备。放弃修改会同时恢复两项。未迁移面板和控制页仍即时保存绑定。
 
 游戏绑定公共区块沿用配置 i18n：`game.label` 为分组标题，`game.game_id.label` 为目标名称，`game.device_id.label` 和 `game.device_id.placeholder` 为设备名称与未选择文案；缺失时使用宿主通用词条。目标范围由配置字段的 `ref(entry_types=...)` 声明，前端不按专项类型特判。 托管与账号共用同一分组样式；账号的未选择、`@parent` 继承和独立目标均在目标选择框内表达，不添加独立开关。动态页面在 `game` 分组的位置渲染绑定区块，整页插件通过 `GameBindingBlock` 自行编排，宿主不在页首或页尾追加。
 
@@ -199,7 +223,7 @@ const panel = usePanel(props.panel)
 - **独立全屏子页**：在 `bindings` 中声明 `surface: "extra"`，宿主经 `ConfigEditorContext.extraPages` 下发并通过通用路由按需加载挂载（不阻塞主编辑页首屏）：
   - 托管子页：`/scripts/:scriptId/edit/plugin/:scriptType/page/:pageId`
   - 账号子页：`/scripts/:scriptId/users/:userId/edit/plugin/:scriptType/page/:pageId`
-- **工具页插件**：声明 `{"surface": "tools", "page": "overview"}`，可通过 `panel.requestLocal("POST", "/frame", body)` 请求本机工具端点，并支持 `showDesktopSession` / `onDesktopSessionChange`。
+- **工具页插件**：仅 `ToolPlugin` 可绑定工具页。纯自定义面板可直接使用 `ToolDecl(tool_class=ToolEntry)`。在清单中声明 `{"surface": "tools", "page": "overview"}`，可通过 `panel.requestLocal("POST", "/frame", body)` 请求本机工具端点，并支持 `showDesktopSession` / `onDesktopSessionChange`。
 - **多客户端演进（如 Qt Quick / QML）**：`pages.<pageId>` 按客户端键分发（`app/plugin/frontend.py` 已校验 `"qt-quick": ".qml"`）。未提供对应客户端入口的插件在对应客户端自动整页降级为声明式表单，支持双端长期共存、逐个插件平滑迁移。
 
 ---
@@ -239,12 +263,13 @@ globalThis.__AUTO_MAS_HOST__ = {
 | `locked` / `busy` / `locale` / `target` / `mount` | 锁定态、忙碌态、当前语言、目标 ID 与挂载元信息 |
 | `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading` | 宿主壳上下文与原生会话状态 |
 | `t(key, params?)` / `translate(keys)` | 读取插件包内 `i18n/` 多语词条 |
-| `saveConfig(changes, phase = 'commit')` | 写入并保存指定字段补丁（`phase='draft'` 暂存草稿，`'commit'` 立即提交回读） |
+| `saveConfig(changes, phase = 'commit')` | `draft` 暂存草稿。启用 Checkpoint 后，`commit` 立即保存整页差量，其他面板仍只提交指定字段 |
+| `registerBeforeLeave?.(guard, { checkpoint: true })` | 等待会影响草稿的异步编辑完成，例如自动选关。手动保存和业务动作前也会执行。回调只更新草稿，不能再次发起 Checkpoint |
 | `registerBeforeLeave?.(guard)` | 在切换账号、离开配置编辑页或正常关闭应用前执行，返回 `false` 拦截，返回 `true` 放行 |
-| `runAction(group, field, value?)` | 触发后端配置动作 |
+| `runAction(group, field)` | 触发后端配置动作 |
 | `request(method, path, body?)` | 调用当前插件 `/api/plugin/<id><path>` 私有接口 |
 | `pickPath(options)` / `confirm(options)` / `notify(severity, message)` | 调用宿主原生路径选择器、统一确认弹窗、全局提示消息 |
-| `openPage(pageId, query?)` / `back()` | 打开当前托管/账号的独立全屏子页或返回主编辑页 |
+| `openPage(pageId, query?)` / `back()` | 宿主检查并保存当前草稿后，打开托管或账号的独立全屏子页或返回主编辑页 |
 | `openExternal(url)` | 用系统默认应用打开 `http://`、`https://` 或 `mailto:` 链接 |
 | `openScriptSettings()` / `startNativeSession(operation)` / `openRestoreModal()` | 跳托管设置、启动原生配置会话、定位页末恢复分组（插件子页沿用恢复弹窗） |
 | `onConfigReloaded(fn)` | 订阅宿主回读最新配置事件 |
@@ -255,9 +280,9 @@ globalThis.__AUTO_MAS_HOST__ = {
 - `saveConfig` 返回值：SDK 是 `{ ok: boolean; code?: string; message?: string }`，运行时是判别联合——成功为 `{ ok: true; readbackRevision?: number }`，失败为 `{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }`。
 - `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading`：SDK 为可选，运行时为必填 `ComputedRef`。
 
-`registerBeforeLeave` 返回手动注销函数，面板卸载、重载或降级时宿主也会自动清理；守卫回调会收到本次执行专属的 `{ signal, confirm }`，守卫内确认请使用 `context.confirm` 并配合 `context.signal`（不要在迟到的守卫回调里调用面板级 `panel.confirm`）。单次离页或关窗中所有插件守卫共用 10 秒总超时预算：单个守卫抛错时，宿主记录错误、关闭其守卫弹窗并继续执行后续守卫；总预算耗尽时，宿主记录错误、关闭本次插件守卫弹窗并跳过剩余插件守卫，宿主自身的保存队列、未保存草稿确认与原生会话停止仍照常保护（仍建议以冲刷在途写入与快速校验为主，避免放置长耗时交互确认）。旧宿主和未接入离页守卫的容器中该方法为 `undefined`，插件应使用可选链或 `typeof panel.registerBeforeLeave === 'function'` 检测，且 `saveConfig` 沿用原有契约。
+`registerBeforeLeave` 返回手动注销函数，面板卸载、重载或降级时宿主也会自动清理；守卫回调会收到本次执行专属的 `{ signal, confirm }`，守卫内确认请使用 `context.confirm` 并配合 `context.signal`（不要在迟到的守卫回调里调用面板级 `panel.confirm`）。单次离页或关窗中所有插件守卫共用 10 秒。守卫抛错或超时时，宿主中止本次离开，关闭守卫弹窗并保留草稿。旧宿主和未接入离页守卫的容器中该方法为 `undefined`，插件应使用可选链或 `typeof panel.registerBeforeLeave === 'function'` 检测，且 `saveConfig` 沿用原有契约。
 
-`panel.values` 是原地变更，浅层 `watch` 不触发，必须兼听 `panel.configRevision`。写配置必须进入唯一队列 `useSaveQueue`，禁止 `if (working) return` 这种会吞保存的锁。
+`panel.values` 是原地变更，浅层 `watch` 不触发，必须兼听 `panel.configRevision`。正式提交必须进入唯一队列 `useSaveQueue`，禁止 `if (working) return` 这种会吞保存的锁。
 
 带 `frontend/` 构建链的插件页统一使用宿主提供的 `usePanel`：
 
@@ -266,7 +291,7 @@ import { usePanel } from '@auto-mas/host'
 const panel = usePanel(props.panel)
 ```
 
-签名为 `export function usePanel(panel: PluginPanelContext): PluginPanelContext`。同一写入口仍是 `saveConfig`，写操作在内部进 `useSaveQueue`。宿主注入的 `panel.saveConfig` 本身不能成为绕过队列的第二条路。禁止再包一层，禁止自己实现一份 `usePanel`。零构建插件可直接调用宿主注入的 `props.panel.saveConfig`。
+签名为 `export function usePanel(panel: PluginPanelContext, options?: { checkpoint?: boolean }): PluginPanelContext`。同一写入口仍是 `saveConfig`，正式提交在内部进 `useSaveQueue`。宿主注入的 `panel.saveConfig` 本身不能成为绕过队列的第二条路。禁止再包一层，禁止自己实现一份 `usePanel`。零构建插件可直接调用宿主注入的 `props.panel.saveConfig`。
 
 ---
 
@@ -297,12 +322,14 @@ const globals = {
 3. **禁止在账号页重复挂载 `<WebhooksBlock>`**：当 `context.blocks == null`（整页模式）且账号含 Webhook 时，宿主 [ConfigEditor.vue](../../frontend/src/views/configEditor/ConfigEditor.vue) 已在底部统一渲染 `WebhookManager`，避免页面出现两份 Webhook。
 4. **禁止在 `src/<package>/ui/` 残留旧版文件**：严禁保留 `.html`、`panel-sdk.js`、`panel-base.css` 或未引用的旧 bundle。
 5. **严禁样式污染主文档**：插件样式文件严禁出现 `:root`、`html`、`body`、`*`、裸元素选择器（`button`、`input`、`h2`、`fieldset` 等）以及未限定作用域的 `.ant-*` 覆盖；所有非 SFC scoped 样式必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 或插件唯一根类名内。
-6. **保持单文件与功能域清晰**：单页不要堆砌超过 500 行的超级 composable；按业务域拆分 `features/<domain>/`，让 `UserPage` 与 `extra` 子页只加载各自需要的状态与接口。配置只从宿主注入的 `props.panel` 读（`values` + `configRevision`），带构建链的插件经 `usePanel(props.panel)` 取得同一份配置，零构建插件可直连 `props.panel`；写入共用 `panel.saveConfig`，由宿主送入 `useSaveQueue`，避免在每个插件重复手写状态同步胶水或自建 `submitted` 链。
+6. **保持单文件与功能域清晰**：单页不要堆砌超过 500 行的超级 composable；按业务域拆分 `features/<domain>/`，让 `UserPage` 与 `extra` 子页只加载各自需要的状态与接口。配置只从宿主注入的 `props.panel` 读（`values` + `configRevision`），带构建链的插件经 `usePanel(props.panel)` 取得同一份配置，零构建插件可直连 `props.panel`；写入共用 `panel.saveConfig`，正式提交由宿主送入 `useSaveQueue`，避免在每个插件重复手写状态同步胶水或自建 `submitted` 链。
 7. **Wheel 打包与三零验收**：`pyproject.toml` 必须将 `ui/*.json`、`ui/*.js`、`ui/*.css` 与 `i18n/*.json` 打入 wheel；每个页面上线前须验证 **0 控制台报错、0 兜底回退横幅、0 裸 i18n key**。
 
 
 ### 分组总开关与通知布局
 
 动态分组将布尔字段 `enabled` 放在标题行最右侧，分组文档按钮紧邻其左侧，正文不重复显示。账号基本信息同样遵循此规则。其余字段是否可编辑仍由后端 `ui(visibility=...)` 声明，前端不根据总开关补造禁用逻辑。
+
+在宿主声明式账号页和启用 Checkpoint 的 `NotifyBlock` 中，切换 `notify.enabled` 立即保存整页，回读后更新通知渠道的可编辑状态。账号名和渠道地址等未保存的修改随开关一起提交。任一修改校验失败，开关也不会生效。
 
 `ui(span=1..24)` 可指定动态字段在 24 格布局中的列宽；未指定时沿用控件默认宽度。通知分组末尾固定排列通用渠道：`if_send_mail` 与 `to_address` 一行，`if_server_chan` 与 `server_chan_key` 一行；基类分别声明 6／18 列。专项扩展的报告选项排在这两行之前，统计与六星通知均不由账号基类提供，专项按自身能力声明字段、可编辑性与 i18n。

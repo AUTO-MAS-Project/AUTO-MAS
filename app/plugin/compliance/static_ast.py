@@ -22,6 +22,7 @@ PLUGIN_BASES = {
     "ExtensionPlugin",
     "GameAdapterPlugin",
     "ScriptAdapterPlugin",
+    "ToolPlugin",
 }
 GAME_PLUGIN_BASES = {"GameAdapterPlugin"}
 GAME_CONTROL_BASES = {"GameControl", "EmulatorControl", "ClientControl"}
@@ -334,6 +335,11 @@ class BoundaryVisitor(ast.NodeVisitor):
 
     def _check_module_import(self, node: ast.AST, module: str) -> None:
         top = module.split(".", 1)[0]
+        # `if TYPE_CHECKING:` 分支在运行期不会执行：
+        # 其中的导入只服务于类型检查器的静态解析，既拿不到宿主内部对象，也不会在运行期加载其他插件的实现。
+        # 因此导入边界（BASE-S05）只约束运行期可达的导入；类型期导入全部放行，由开发者自行承担类型耦合与版本漂移。
+        if self.type_only:
+            return
         if top == "app":
             self.issue(
                 node,

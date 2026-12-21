@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from loguru import logger
 
 from app import core
-from app.api import config_triggers, desktop_session, dispatch, games, plugin
+from app.api import _config_editors, desktop_session, dispatch, games, plugin
 from app.api import core as core_api
 from app.api.community import accounts as community_accounts
 from app.config import ConfigCollection, config_manager
@@ -468,7 +468,7 @@ async def test_admitted_trigger_can_finish_plugin_operation(
         assert await background.get_group("config-triggers").drain(2)
         if policy == "stop":
             await core.TaskManager.stop("ALL")
-        assert dispatcher.trigger_result(uid).state == "succeeded"
+        assert background.public_result(uid).state == "succeeded"
         assert entry._calls == 1 and ChangeGate.is_drained
     finally:
         entry._release.set()
@@ -517,6 +517,9 @@ async def test_game_update_with_trigger_rejects_before_saving(
         "code": 409,
         "status": "error",
         "message": "正在准备环境变更，暂不接受新的配置操作。",
+        "triggerTasks": {},
+        "fieldErrors": {},
+        "reason": "environment_change_pending",
     }
 
 
@@ -526,28 +529,26 @@ async def test_trigger_admission_and_stop_cancellation(monkeypatch):
     background = BackgroundTaskRegistry()
     dispatcher.initialize_triggers(background, max_running=3)
     monkeypatch.setattr(change_drain, "config_manager", dispatcher)
-    monkeypatch.setattr(config_triggers, "config_manager", dispatcher)
+    monkeypatch.setattr(_config_editors, "config_manager", dispatcher)
+    monkeypatch.setattr("app.config.core.entry.config_manager", dispatcher)
     entry = CommandConfig.build()
     await entry.activate()
-    monkeypatch.setattr(dispatcher, "trigger_target", lambda uid: entry)
 
     async def write(field, value):
-        return await config_triggers.write_config_trigger(
-            config_triggers.TriggerWriteIn(
-                configUid=entry.uid, group="action", field=field, value=value
-            ),
-            guard=None,
+        patch = CommandConfig.model_validate({"action": {field: value}})
+        return await _config_editors.config_update_result(
+            entry, entry.update(patch), _config_editors.ConfigUpdateOut()
         )
 
     try:
-        fixed = (await write("fixed", True)).data
+        fixed = (await write("fixed", True)).triggerTasks["action.fixed"]
         await entry._started.wait()
         ChangeGate.begin("update", "wait")
         assert (
             ChangeGate.snapshot()["activeTriggerCount"] == 1
             and not ChangeGate.is_drained
         )
-        assert (await write("fixed", True)).data == fixed
+        assert (await write("fixed", True)).triggerTasks["action.fixed"] == fixed
         assert (await write("run", None)).code == 200
         refused = await write("run", True)
         assert (refused.code, refused.reason) == (409, "environment_change_pending")
@@ -555,16 +556,16 @@ async def test_trigger_admission_and_stop_cancellation(monkeypatch):
         entry._release.set()
         assert await background.get_group("config-triggers").drain(2)
         assert (
-            dispatcher.trigger_result(fixed).state == "succeeded"
+            background.public_result(fixed).state == "succeeded"
             and ChangeGate.is_drained
         )
 
         ChangeGate.abort("update")
-        running = (await write("run", True)).data
+        running = (await write("run", True)).triggerTasks["action.run"]
         ChangeGate.begin("update", "stop")
         assert await background.get_group("config-triggers").drain(2)
         await core.TaskManager.stop("ALL")
-        assert dispatcher.trigger_result(running).state == "cancelled"
+        assert background.public_result(running).state == "cancelled"
     finally:
         entry._release.set()
         await dispatcher.shutdown_triggers()
@@ -1012,3 +1013,131 @@ async def test_calendar_notifications_paused_during_change(monkeypatch):
     assert clock.calendar_send_task is not None
     await clock.calendar_send_task
     send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_confirm_can_seal_without_closing_sessions_then_stop_with_same_lease(
+    scheduler, change_client, monkeypatch
+):
+    from app import execution_session
+
+    manager = scheduler[0]
+    monkeypatch.setattr(core, "TaskManager", manager)
+    closed = AsyncMock()
+    sessions = SimpleNamespace(active=True, shutdown=closed)
+    monkeypatch.setattr(execution_session, "sessions", sessions)
+    app = FastAPI()
+    app.include_router(core_api.router)
+    path = "/api/core/change-drain"
+    owner = {"ownerId": "operation:plugin", "instanceId": ChangeGate.instance_id}
+    async with change_client(app) as client:
+        for reject in (True, False):
+            start = await client.post(
+                path + "/begin",
+                json=owner | {"policy": "wait", "deferSessionClose": True},
+            )
+            assert start.status_code == 200
+            lease = start.json()["leaseId"]
+            assert start.json()["isDrained"] is False
+            assert ChangeGate._stop_task is None
+            assert ChangeGate._draining_sessions is None
+            with pytest.raises(TaskAdmissionClosed):
+                ChangeGate.check_accepting()
+
+            wrong = await client.post(
+                path + "/begin", json=owner | {"policy": "stop", "leaseId": "old-lease"}
+            )
+            assert wrong.status_code == 409
+            assert ChangeGate.active.policy == "wait"
+            if reject:
+                abort = await client.post(
+                    path + "/abort", json=owner | {"leaseId": lease}
+                )
+                assert abort.json()["releasedOwnerId"] == owner["ownerId"]
+                ChangeGate.check_accepting()
+                closed.assert_not_awaited()
+                continue
+
+            stop = await client.post(
+                path + "/begin", json=owner | {"policy": "stop", "leaseId": lease}
+            )
+            assert stop.status_code == 200
+            assert stop.json()["leaseId"] == lease
+            assert stop.json()["policy"] == "stop"
+            with pytest.raises(TaskAdmissionClosed):
+                ChangeGate.check_accepting()
+            stopping = ChangeGate._stop_task
+            assert stopping is not None
+            await stopping
+            assert (await client.get(path)).status_code == 200
+            await client.post(path + "/abort", json=owner | {"leaseId": lease})
+    closed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_abort_waits_for_session_shutdown_before_accepting(
+    scheduler, change_client, monkeypatch
+):
+    from app import execution_session
+
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def shutdown():
+        started.set()
+        await finish.wait()
+        sessions.active = False
+
+    sessions = SimpleNamespace(active=True, shutdown=shutdown)
+    monkeypatch.setattr(execution_session, "sessions", sessions)
+    monkeypatch.setattr(core, "TaskManager", scheduler[0])
+    app = FastAPI()
+    app.include_router(core_api.router)
+    path = "/api/core/change-drain"
+    owner = {"ownerId": "operation:upgrade"}
+    async with change_client(app) as client, asyncio.timeout(4):
+        opened = await client.post(path + "/begin", json=owner | {"policy": "wait"})
+        await started.wait()
+        try:
+            pending = asyncio.create_task(
+                client.post(
+                    path + "/abort", json=owner | {"leaseId": opened.json()["leaseId"]}
+                )
+            )
+            await asyncio.sleep(0)
+            assert not pending.done()
+            with pytest.raises(TaskAdmissionClosed):
+                ChangeGate.check_accepting()
+        finally:
+            finish.set()
+        assert not (await pending).json()["active"]
+        ChangeGate.check_accepting()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_receipt", [False, True])
+async def test_cancel_does_not_start_session_shutdown(
+    scheduler, change_client, monkeypatch, with_receipt
+):
+    from app import execution_session
+
+    manager = scheduler[0]
+    monkeypatch.setattr(core, "TaskManager", manager)
+    owner = {"ownerId": "operation:cancel", "instanceId": ChangeGate.instance_id}
+    sessions = SimpleNamespace(active=True, shutdown=AsyncMock())
+    monkeypatch.setattr(execution_session, "sessions", sessions)
+    # 最后一个任务刚结束，尚未再读排空快照，此刻按取消。
+    change = ChangeGate.begin(owner["ownerId"], "wait")
+    app = FastAPI()
+    app.include_router(core_api.router)
+    async with change_client(app) as client:
+        response = await client.post(
+            "/api/core/change-drain/abort",
+            json=owner | ({"leaseId": change.lease_id} if with_receipt else {}),
+        )
+        assert response.json() == {
+            "instanceId": ChangeGate.instance_id,
+            "releasedOwnerId": owner["ownerId"],
+        }
+    await asyncio.sleep(0)
+    sessions.shutdown.assert_not_awaited()
+    ChangeGate.check_accepting()

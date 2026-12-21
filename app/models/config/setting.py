@@ -36,13 +36,11 @@ from app.config import (
     ConfigCollection,
     ConfigGroup,
     UiVisibility,
-    Virtual,
     collection,
     encrypted,
     legacy,
     tz,
     ui,
-    virtual_field,
 )
 from app.config.types import (
     JsonDictString,
@@ -120,6 +118,10 @@ class GlobalConfig(DomainEntry):
         preferred_mirror: Annotated[str, ui(visibility=UiVisibility.HIDE)] = Field(
             default="", description="插件安装最近成功的 PyPI 镜像"
         )
+        resolution_cache: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
+            default=True,
+            description="缓存插件依赖解析结果，关闭后每次安装都会重新解析",
+        )
 
     plugin: PluginHostFields = Field(
         default_factory=PluginHostFields, description="插件宿主"
@@ -185,24 +187,7 @@ class GlobalConfig(DomainEntry):
         default_factory=DataFields
     )
 
-    class DisplayFields(ConfigGroup):
-        IfEnableVirtualDisplay: bool = Field(
-            default_factory=lambda: False,
-            description="无人值守时是否允许 MAS 挂载虚拟显示器。 所有真实显示输出都断开后 Windows 只保留一块占位的幻影屏，它照旧上报正常的 分辨率但背后没有输出；冷启动时更会起在很小的分辨率上，把被托管的 PC 端游戏 窗口压小并被游戏写进自己的配置，之后每轮都在同一处失败。挂一块真实的虚拟屏 可从源头断掉。 需要用户自行安装 Parsec 虚拟显示驱动，MAS 不分发驱动。",
-        )
-
-        VirtualDisplayMode: Literal["1920x1080@60", "1920x1080@30"] = Field(
-            default_factory=lambda: "1920x1080@60",
-            description="虚拟显示器的刷新率（分辨率固定 1920x1080）。 分辨率固定是因为只有它 Windows 给 100% 缩放，再高会被自动上缩放，游戏窗口 又要面对 DPI 虚拟化。取值必须在驱动 advertise 的模式表里，否则会被 BADMODE 拒绝。",
-        )
-
-    Display: DisplayFields = Field(default_factory=DisplayFields)
-
     class DesktopSessionFields(ConfigGroup):
-        IdleClosePolicy: Literal["logoff", "disconnect", "keep"] = Field(
-            default="logoff", description="任务创建的分身空闲后的收尾方式"
-        )
-
         Targets: Annotated[
             list[DesktopSessionTargetId], ui(visibility=UiVisibility.HIDE)
         ] = Field(
@@ -252,11 +237,6 @@ class GlobalConfig(DomainEntry):
 
         IfBlockAd: bool = Field(
             default_factory=lambda: False, description="是否屏蔽模拟器广告"
-        )
-
-        IfEnableMCP: bool = Field(
-            default_factory=lambda: True,
-            description="启动时是否启用 MCP 服务，重启后生效",
         )
 
         IfEnableTelemetry: bool = Field(
@@ -376,37 +356,17 @@ class GlobalConfig(DomainEntry):
 
     Notify: NotifyFields = Field(default_factory=NotifyFields)
 
-    class ReplayFields(ConfigGroup):
-        Enabled: bool = Field(
-            default_factory=lambda: False,
-            description="连接已运行的 OBS，在自动代理最终失败时保存回放。",
-        )
-
-        VideoStorageLimitMiB: Annotated[int, Field(ge=1, le=1048576)] = Field(
+    class HistoryFields(ConfigGroup):
+        VideoStorageLimitMiB: Annotated[
+            int,
+            Field(ge=1, le=1048576),
+            legacy(group="Replay", name="VideoStorageLimitMiB"),
+        ] = Field(
             default_factory=lambda: 1024,
-            description="历史视频容量上限（MiB），仅回收历史视频，不清理 OBS 原文件。",
+            description="历史视频容量上限（MiB），仅回收已归档的历史视频。",
         )
 
-        Password: Annotated[str, encrypted(), ui(visibility=UiVisibility.MASKED)] = (
-            Field(
-                default_factory=lambda: "",
-                description="OBS 认证密码按现有敏感配置规则加密落盘。",
-            )
-        )
-        Port: Annotated[int, Field(ge=1, le=65535)] = Field(
-            default_factory=lambda: 4455,
-            description="OBS WebSocket 仅连接本机。",
-        )
-
-        PasswordConfigured: Virtual[bool] = Field(
-            default=None, description="OBS 密码是否已配置，只读"
-        )
-
-    Replay: ReplayFields = Field(default_factory=ReplayFields)
-
-    @virtual_field("Replay.PasswordConfigured")
-    def replay_password_configured(self):
-        return bool(self.Replay.Password)
+    History: HistoryFields = Field(default_factory=HistoryFields)
 
     class StartFields(ConfigGroup):
         IfScheduledWakeUp: bool = Field(
@@ -417,6 +377,11 @@ class GlobalConfig(DomainEntry):
         IfMinimizeDirectly: bool = Field(
             default_factory=lambda: False,
             description="是否在开机自启或定时唤醒启动时静默进入托盘",
+        )
+
+        IfMuteOnStart: bool = Field(
+            default_factory=lambda: False,
+            description="是否在软件启动时将系统默认输出静音，任务结束后恢复原状态",
         )
 
         IfSelfStart: bool = Field(

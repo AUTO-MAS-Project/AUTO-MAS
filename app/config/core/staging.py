@@ -16,6 +16,7 @@ class StageKind(str, Enum):
     """暂存写操作种类（Entry 字段 / Collection 结构）。"""
 
     FIELD_SET = "field_set"
+    FIELD_PATCH = "field_patch"
     COLLECTION_ADD = "collection_add"
     COLLECTION_REMOVE = "collection_remove"
     COLLECTION_SET_ORDER = "collection_set_order"

@@ -38,6 +38,7 @@ from pydantic import (
 )
 
 from app.plugin.compliance.service_declarations import scan_static_plugin_services
+from app.plugin.package_indexes import DEFAULT_MIRRORS
 from app.plugin.requirements import without_yanked_pin_exemption
 from app.plugin.runtime.core_version import (
     CoreMetadataError,
@@ -58,7 +59,11 @@ from app.plugin.runtime.legacy_game_config import (
     legacy_users,
 )
 from app.plugin.runtime.metadata import distribution_import_name, read_plugin_metadata
-from app.plugin.runtime.registry_read import installed_release, registry_infos
+from app.plugin.runtime.registry_read import (
+    game_config_owners,
+    installed_release,
+    registry_infos,
+)
 from app.plugin.runtime.version_plugins import (
     VersionPlugins,
     release_version,
@@ -105,15 +110,6 @@ def new_operation_id() -> str:
         chars[idx] = _ULID_ALPHABET[value & 0x1F]
         value >>= 5
     return "".join(chars)
-
-
-# 与 app/plugin/uv/ops.py 保持同一镜像优先级顺序。
-DEFAULT_MIRRORS = {
-    "https://mirrors.aliyun.com/pypi/simple/": "aliyun",
-    "https://pypi.tuna.tsinghua.edu.cn/simple/": "tsinghua",
-    "https://pypi.mirrors.ustc.edu.cn/simple/": "ustc",
-    "https://pypi.org/simple/": "pypi",
-}
 
 
 # 平台归一化及确定性 PEP 508 marker 环境映射（与 T01 平台标识对齐）。
@@ -213,6 +209,7 @@ class RequestedPluginChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     pluginName: str | None = None
+    catalogUid: str | None = None
     packageName: str
     specifier: str = ""
     version: str | None = None
@@ -251,11 +248,11 @@ class SolverInputRequest(BaseModel):
 
     operationKind: OperationKind = "online_plugin_batch"
     operationId: str | None = None
+    onlineBatchApply: bool = False
     target: SolverTargetInput = Field(default_factory=SolverTargetInput)
     sources: list[str | SolverSource] | None = None
     catalog: CatalogInput | None = None
     includePresets: bool | None = None
-    migrationSelection: Literal["referenced", "all"] = "referenced"
     excludedVersions: dict[str, list[str]] = Field(default_factory=dict)
     requestedInstalls: list[RequestedPluginChange] = Field(default_factory=list)
     confirmedUninstalls: list[str] = Field(default_factory=list)
@@ -282,7 +279,14 @@ class InstalledPluginRecord:
     display_name_i18n: Mapping[str, str] = ()  # type: ignore[assignment]
     description_i18n: Mapping[str, str] = ()  # type: ignore[assignment]
     tags_i18n: Mapping[str, tuple[str, ...]] = ()  # type: ignore[assignment]
-    config_types: tuple[str, ...] = ()
+    # 保留集合名，游戏和托管可在各自的集合内使用同名配置类。旧注册表只存类型列表。
+    config_types: Mapping[str, str] | tuple[str, ...] = ()
+
+    @property
+    def config_type_names(self) -> Iterable[str]:
+        if isinstance(self.config_types, Mapping):
+            return (name for name in self.config_types.values() if name)
+        return self.config_types
 
 
 @dataclass(frozen=True)
@@ -414,22 +418,6 @@ def _git_commit_exists(repo_root: Path, commit: str) -> bool:
         return False
 
 
-def _verify_staged_commit(root: Path, commit: str) -> None:
-    try:
-        checkout, head = subprocess.check_output(
-            ["git", "-C", str(root), "rev-parse", "--show-toplevel", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            encoding="utf-8",
-        ).splitlines()
-        if Path(checkout).resolve() == root.resolve() and head == commit:
-            return
-    except (OSError, ValueError, subprocess.CalledProcessError):
-        pass
-    raise SolverInputError(
-        "STAGED_SOURCE_MISMATCH", "暂存源码的实际 Git 提交与目标提交不一致"
-    )
-
-
 def resolve_target_sdk(
     *,
     explicit_sdk_version: str | None = None,
@@ -482,10 +470,8 @@ def resolve_target_sdk(
     source_root_for_target: Path | None = None
     commit_for_source: str | None = None
     if staged_source_root is not None:
+        # Runtime 暂存时已核对提交与工作树，直接读取暂存目录，宿主不依赖系统 Git。
         source_root_for_target = staged_source_root
-        if target_source_commit is not None:
-            _verify_staged_commit(staged_source_root, target_source_commit)
-            commit_for_source = target_source_commit
     elif target_source_commit is not None:
         if repo_root is not None and _git_commit_exists(
             repo_root, target_source_commit
@@ -655,11 +641,14 @@ def resolve_sources(
 ) -> list[dict[str, str]]:
     """保留尝试顺序，旧 URL 使用 Runtime 的镜像键或按地址生成稳定键。"""
     if explicit_sources is None:
-        explicit_sources = (
-            [preferred_mirror, *DEFAULT_MIRRORS]
-            if preferred_mirror and preferred_mirror.strip()
-            else list(DEFAULT_MIRRORS)
-        )
+        if not preferred_mirror or not preferred_mirror.strip():
+            # 未指定源时由 Runtime 按本机测速结果排序。
+            return []
+        # 旧插件安装器自动记住上次成功源，不代表用户要求固定候选源顺序。
+        preferred = _normalize_source_url(preferred_mirror)
+        if preferred in DEFAULT_MIRRORS:
+            return []
+        explicit_sources = [preferred]
     if not explicit_sources:
         raise SolverInputError("INVALID_SOURCE", "发行源列表不能为空")
 
@@ -1322,12 +1311,10 @@ def read_registry_records_from_file(registry_path: Path) -> list[InstalledPlugin
     for info in infos:
         raw_package = info.get("package_name") or ""
         raw_cfg_types = info.get("config_types")
-        if isinstance(raw_cfg_types, dict):
-            raw_cfg_types = list(raw_cfg_types.values())
         cfg_types = (
-            tuple(sorted(_config_strings(raw_cfg_types)))
+            _config_strings(raw_cfg_types)
             if isinstance(raw_cfg_types, list)
-            else ()
+            else _config_text_map(raw_cfg_types)
         )
 
         records.append(
@@ -1414,6 +1401,7 @@ def _scan_config_references(
     config_dir: Path | None,
     *,
     type_to_plugin: Mapping[str, str],
+    game_type_to_plugin: Mapping[str, str],
 ) -> dict[str, dict[str, Any]]:
     """只读扫描存量配置文件中的托管/计划/游戏引用（不迁移、不写盘、不导入 Config）。"""
     counts: dict[str, dict[str, Any]] = {}
@@ -1470,7 +1458,6 @@ def _scan_config_references(
             _bump(plugin_name, bucket, label)
 
     # 2) 游戏与旧模拟器
-    game_type_to_plugin = {tag: pname for pname, _, tag, _ in GAME_PLUGINS.values()}
     for kind, _ in _iter_collection_items(_read_dict_doc(config_dir, "games.yaml")):
         if owner := game_type_to_plugin.get(kind):
             _bump(owner, "games", kind)
@@ -1647,11 +1634,9 @@ def _resolve_solver_target(
 
     source_root_for_host = staged_source_root or repo_root
     effective_host_commit = None
-    if source_sha is not None:
-        if staged_source_root is not None:
-            _verify_staged_commit(staged_source_root, source_sha)
-            effective_host_commit = source_sha
-        elif repo_root is not None and _git_commit_exists(repo_root, source_sha):
+    # 暂存目录由 Runtime 钉住并核验提交，按工作树读取；只有本仓源码才按提交读取。
+    if source_sha is not None and staged_source_root is None:
+        if repo_root is not None and _git_commit_exists(repo_root, source_sha):
             effective_host_commit = source_sha
         else:
             source_root_for_host = None
@@ -1792,10 +1777,12 @@ def _resolve_solver_target(
         or (
             request.operationKind == "existing_install_repair"
             and target.originAppVersion is not None
+            and target.originAppVersion != target.appVersion
         )
     )
     if (
         catalog is None
+        and not needs_release_catalog
         and source_root_for_host is not None
         and bundled_table is not None
         and target.appVersion == bundled_table.targetVersion
@@ -1864,7 +1851,9 @@ def _index_catalog(
 
     # 也把注册表中已记录的 config_types 及随仓 version-plugins.json 的适配器类型归属纳入只读配置引用统计
     for rec in installed_records:
-        for cfg_type in rec.config_types:
+        if isinstance(rec.config_types, Mapping) and rec.config_types.get("game"):
+            continue
+        for cfg_type in rec.config_type_names:
             type_to_plugin.setdefault(cfg_type, rec.plugin_name)
     if bundled_table is not None:
         for adapter_entry in bundled_table.adapters:
@@ -1872,7 +1861,11 @@ def _index_catalog(
                 type_to_plugin.setdefault(cfg_type, adapter_entry.pluginName)
 
     affected_by_plugin = _scan_config_references(
-        config_dir, type_to_plugin=type_to_plugin
+        config_dir,
+        type_to_plugin=type_to_plugin,
+        game_type_to_plugin=game_config_owners(
+            (rec.plugin_name, rec.config_types) for rec in installed_records
+        ),
     )
     return catalog_by_id, catalog_by_pkg, affected_by_plugin
 
@@ -1993,7 +1986,7 @@ def _merge_plugin_nodes(
         node["enabled"] = rec.enabled
         node["installedVersion"] = actual_ver
         node["origins"].add("installed")
-        node["configTypes"].update(rec.config_types)
+        node["configTypes"].update(rec.config_type_names)
 
         # 依赖声明：site-packages METADATA 优先，回退注册表持久化记录
         if site_info is not None and site_info["requires_dist"]:
@@ -2076,16 +2069,10 @@ def _merge_plugin_nodes(
                     "INVALID_CATALOG", f"补装节点引用了未知插件：{plugin_id}"
                 )
             canon_pkg = canonicalize_name(cat_entry.packageName, validate=True)
-            already_installed = canon_pkg in nodes and nodes[canon_pkg]["installed"]
-            referenced_in_config = plugin_id in affected_by_plugin
-            if (
-                request.migrationSelection == "all"
-                or referenced_in_config
-                or already_installed
-            ):
-                node = _ensure_node(plugin_name=plugin_id, package_name=canon_pkg)
-                node["origins"].add("migration")
-                apply_catalog_floor(node, cat_entry)
+            # T02 已按升级区间切片，只有明确列入 migrations 的专项才是必装项。
+            node = _ensure_node(plugin_name=plugin_id, package_name=canon_pkg)
+            node["origins"].add("migration")
+            apply_catalog_floor(node, cat_entry)
 
     # 同时对已装且在 catalog 中声明了 minVersion 的插件继承版本下限
     if catalog is not None:
@@ -2297,7 +2284,13 @@ def _uninstall_conflicts(
                     seen_for_root.add(dep_pkg)
                     bfs_queue.append(new_path)
 
-    blocked_uninstalls = set(paths_from_retained)
+    # 区间内补装节点和本轮预置是独立根约束；可选专项仅出现在目录中时不受保护。
+    required = {
+        pkg
+        for pkg in confirmed_uninstall_pkgs
+        if nodes[pkg]["origins"] & {"migration", "preset"}
+    }
+    blocked_uninstalls = set(paths_from_retained) | required
     effective_uninstalls: set[str] = confirmed_uninstall_pkgs - blocked_uninstalls
 
     if effective_uninstalls:
@@ -2318,7 +2311,7 @@ def _uninstall_conflicts(
         target_node = nodes[target_pkg]
         dep_entries: list[dict[str, Any]] = []
         seen_dependents: set[tuple[str, str]] = set()
-        for path, last_edge in paths_from_retained[target_pkg]:
+        for path, last_edge in paths_from_retained.get(target_pkg, []):
             root_dep_pkg = path[0]
             root_dep_node = nodes[root_dep_pkg]
             dedup_key = (root_dep_pkg, last_edge["relation"])
@@ -2343,7 +2336,11 @@ def _uninstall_conflicts(
             {
                 "pluginName": target_node["pluginName"],
                 "packageName": target_pkg,
-                "reason": "uninstall_still_referenced",
+                "reason": (
+                    "required_by_release"
+                    if target_pkg in required and not dep_entries
+                    else "uninstall_still_referenced"
+                ),
                 "dependents": dep_entries,
             }
         )
@@ -2396,7 +2393,8 @@ def _format_plugins(
         else:
             if out_pkg in blocked_uninstalls:
                 action = "uninstall_blocked"
-                node["origins"].add("dependency_of_retained")
+                if reverse_dependents[out_pkg]:
+                    node["origins"].add("dependency_of_retained")
             elif not node["installed"]:
                 action = "install"
             elif (
@@ -2580,7 +2578,7 @@ def build_solver_input(
     solver_payload: dict[str, Any] = {
         "schemaVersion": 1,
         "target": runtime_target,
-        "sources": resolved.sources,
+        **({"sources": resolved.sources} if resolved.sources else {}),
         "hostDependencies": resolved.host_deps,
         "hostConstraints": resolved.host_constraints,
         "requirements": sorted(requirements),
@@ -2602,6 +2600,10 @@ def build_solver_input(
         "originAppVersion": target.originAppVersion,
         "confirmedUninstalls": sorted(confirmed_uninstall_ids),
         "plugins": plugins_out,
+        # 与插件扫描共享只读元数据，不导入安装包或把本机清单混入目标约束。
+        "installedPackages": {
+            name: str(Version(dist.version)) for name, dist in all_site_dists.items()
+        },
         "uninstallConflicts": uninstall_conflicts,
     }
 

@@ -60,6 +60,7 @@ from app.plugin.runtime.legacy_game_config import (
 from app.plugin.runtime.legacy_game_config import (
     legacy_users as _users,
 )
+from app.plugin.runtime.registry_read import game_config_owners, registry_infos
 from app.plugin.runtime.version_plugins import bundled_plugins
 from app.plugin.types import PluginCodeDrift, PluginState
 from app.utils import UTC4, get_logger, io, looks_like_dpapi_blob
@@ -350,6 +351,14 @@ async def upgrade_data(
     config.GameConfig.connect(GameManager.on_add, phase="both", kind="add")
     if config.GameConfig.activation_state == NodeState.INACTIVE:
         await activate_root(config.GameConfig)
+    if config.ToolConfig.activation_state == NodeState.INACTIVE:
+        from app.core.plugin import Plugin
+        from app.core.plugin.extensions import ensure_tool_entry
+
+        async with config_manager.transaction():
+            await config.ToolConfig.activate(fast_init=True)
+            for tool in Plugin.tool_types.values():
+                await ensure_tool_entry(config.ToolConfig, tool.tool_class)
     for _old, _new, key in CONFIG_FILES:
         if key == "EmulatorConfig":
             continue
@@ -1227,6 +1236,7 @@ def preserve_pre_upgrade(
         *(old for old, _new, _key in CONFIG_FILES),
         *(new for _old, new, _key in CONFIG_FILES),
         "games.yaml",
+        "plugin_tools.yaml",
         "plugins/*.yaml",
         "plugin_registry.yaml",
         "plugin_catalog.yaml",
@@ -1529,7 +1539,7 @@ def required_adapter_plugins(config_path: Path) -> dict[str, str]:
 
 
 def required_minimum_versions(config_path: Path) -> dict[str, Version]:
-    """存量配置要的专项与游戏适配插件里带版本下限的那些：插件 ID → 下限。
+    """存量配置要求的专项、游戏和工具插件中带版本下限的那些：插件 ID → 下限。
 
     启动前的共享环境准备按它把低于下限的已装插件（连同同族）升上来；仍没达标的，
     插件管理器这一轮不启用它，免得旧类接手配置。
@@ -1537,6 +1547,7 @@ def required_minimum_versions(config_path: Path) -> dict[str, Version]:
     names = {
         *required_adapter_plugins(config_path),
         *configured_game_plugins(config_path),
+        *configured_tool_plugins(config_path),
     }
     return {
         name: minimum
@@ -2074,7 +2085,11 @@ def required_game_plugins(root: Path) -> dict[str, str]:
     )
     for _, _, raw in _entries(legacy_devices):
         kinds.update(legacy_emulator_kinds(raw))
-    plugins = configured_game_plugins(root)
+    # 旧档升级只补装已知的官方包。注册表可用于报缺包，不直接作为安装来源。
+    configured = configured_game_plugins(root)
+    plugins = {
+        name: package for name, package, _, _ in PLUGINS.values() if name in configured
+    }
     # 客户端对象来自 MAS 自己保存的配置；不扫描系统进程或任意硬盘目录。
     for _, kind, script in _entries(
         {"order": [], "data": {}}
@@ -2089,17 +2104,38 @@ def required_game_plugins(root: Path) -> dict[str, str]:
     return {**plugins, **{PLUGINS[k][0]: PLUGINS[k][1] for k in kinds}}
 
 
-def configured_game_plugins(root: Path) -> dict[str, str]:
-    """游戏集合里已配置的游戏由哪些官方适配器提供：插件 ID → 发行包名。
+def configured_game_plugins(root: Path) -> dict[str, str | None]:
+    """按存量游戏的配置类名核对必需插件，停用或缺包时仍保留登记的归属。"""
+    kinds = [kind for _, kind, _ in _entries(_document(root, "games", "games"))]
+    if not kinds:
+        return {}
+    records = list(registry_infos(root / "plugin_registry.yaml"))
+    owners = game_config_owners(
+        (info["plugin_name"], info.get("config_types")) for info in records
+    )
+    packages = {name: package for name, package, _, _ in PLUGINS.values()}
+    packages.update(
+        (info["plugin_name"], info["package_name"])
+        for info in records
+        if info.get("package_name")
+    )
+    return {owner: packages.get(owner) for kind in kinds if (owner := owners.get(kind))}
 
-    只按游戏类型查官方映射；不认识的类型（第三方游戏插件）不在此列。
-    """
-    return {
-        values[0]: values[1]
-        for _, name, _ in _entries(_document(root, "games", "games"))
-        for values in PLUGINS.values()
-        if values[2] == name
-    }
+
+def configured_tool_plugins(root: Path) -> dict[str, str | None]:
+    """只核对仍有配置的工具。正常停用后注册表仍保留上次启用的类型。"""
+    path = root / "plugin_tools.yaml"
+    if not path.is_file():
+        return {}
+    kinds = {kind for _, kind, _ in _entries(io.read_dict_file(path, allow_empty=True))}
+    if not kinds:
+        return {}
+    required: dict[str, str | None] = {}
+    for info in registry_infos(root / "plugin_registry.yaml"):
+        kind = info.get("config_types", {}).get("tool")
+        if kind in kinds and info.get("plugin_name"):
+            required[info["plugin_name"]] = info.get("package_name") or None
+    return required
 
 
 def _client_info(kind, script, path):

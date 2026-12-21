@@ -74,6 +74,40 @@ async function listProcesses(): Promise<UpdateProcess[]> {
   return records
 }
 
+export async function isOperationOwnerAlive(owner: { pid: number; startedAt: string }) {
+  if (owner.pid === process.pid || process.platform !== 'win32') return false
+  try {
+    process.kill(owner.pid, 0)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+  }
+  // 仅在旧 PID 仍存在时核对创建时间，排除 PID 复用。
+  const started = await processStart(owner.pid)
+  return started === undefined || Date.parse(started) <= Date.parse(owner.startedAt)
+}
+
+/** 与 Runtime 的 PID 复用检查使用同一精度的系统创建时间，不拿进程就绪时间代替。 */
+export async function processStart(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return
+  return new Promise<string | undefined>(resolve =>
+    execFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().ToString('o')`,
+      ],
+      { windowsHide: true, timeout: 5000, encoding: 'utf8' },
+      (err, data) => {
+        const time = err ? NaN : Date.parse(data.trim())
+        resolve(Number.isFinite(time) ? new Date(time).toISOString() : undefined)
+      }
+    )
+  )
+}
+
 function validIdentity(value: unknown): value is ProcessIdentity {
   // 校验落盘的进程身份；缺失启动时间意味着身份未确认，恢复时采取保留策略。
   if (!value || typeof value !== 'object') return false

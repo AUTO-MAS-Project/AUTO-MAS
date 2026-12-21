@@ -1,4 +1,25 @@
 {
+  "pluginBatch": {
+    "openRepair": "開啟啟動修復",
+    "removedKept": "套件已移除，設定保留",
+    "recent": "查看外掛變更結果",
+    "title": "批次變更外掛",
+    "selected": "預覽外掛變更（{count} 項）",
+    "added": "已加入外掛變更",
+    "remove": "撤掉",
+    "preview": "聯合預覽",
+    "preserveData": "只解除安裝發行套件，保留現有設定與資料。",
+    "taskCount": "執行中的工作：{count}",
+    "background": "還有背景操作需要收尾。",
+    "wait": "等待工作結束",
+    "stop": "停止執行中的工作",
+    "edit": "返回修改",
+    "apply": "確認並套用",
+    "done": "後端已就緒，批次已結束。",
+    "rolledBack": "新環境啟動失敗，已還原舊環境",
+    "repair": "交接未完成，還原前請查看下方資訊。",
+    "operation": "操作編號：{id}"
+  },
   "pluginConflict": {
     "revokedVersions": "已撤回版本",
     "startup": {
@@ -8,7 +29,12 @@
       "swap_failed": "候選環境未能換入。",
       "startup_failed": "後端未能使用候選環境啟動。"
     },
+    "source": "目標原始碼",
+    "restoreBackup": "還原備份（{time}）",
+    "reviewPlan": "檢視最終方案",
+    "restoreConfirm": "將以備份覆蓋目前設定、資料和歷程，再重新檢查啟動環境。確定還原？",
     "recovery": {
+      "retained_current": "已保留目前環境，請修復後重試。",
       "restored_previous": "已恢復原環境和資料。",
       "retained_new_sdk_restored_data": "已保留新 SDK，並恢復原資料。",
       "repair_required": "自動恢復未完成，當前環境仍需要修復。"
@@ -16,7 +42,7 @@
     "uninstallPreview": "待解除安裝",
     "unsolvable": "外掛依賴衝突",
     "query_incomplete": "外掛預檢未完成",
-    "uninstall_blocked": "所選解除安裝項仍被依賴",
+    "uninstall_blocked": "無法解除安裝所選外掛",
     "failed": "外掛環境變更失敗",
     "stage": "失敗階段  {stage}",
     "problem": "原因",
@@ -33,9 +59,10 @@
     "retryInstall": "重試安裝",
     "retryQuery": "重試預檢",
     "retryFailed": "未能完成啟動修復預檢，請重試。",
-    "previewReady": "預檢透過，尚未變更外掛環境",
+    "previewReady": "請核對以下套件變更和受影響的資料",
     "runtimeUnsupported": "當前 Runtime 版本暫不支援調整解除安裝項後重新預檢",
-    "resolvedPackages": "計劃安裝的外掛版本",
+    "dependencyChanges": "相依套件變更（{count}）",
+    "resolvedPackages": "最終套件變更",
     "exitRepair": "退出修復",
     "stages": {
       "draining_and_preparing": "排空任務並準備候選環境",
@@ -56,15 +83,18 @@
       "candidate_solve": "聯合求解",
       "candidate_prepare": "準備候選環境",
       "candidate_verify": "校驗候選環境"
+    },
+    "recovered": {
+      "hot": "熱更新失敗，已回復並略過該提交（{reason}）",
+      "plugins": "外掛變更失敗，已還原舊環境（{reason}）",
+      "install": "上次安裝未通過版本檢查，已啟動原有版本。"
     }
   },
   "common": {
     "languageSaveFailed": "語言設定儲存失敗，已恢復原語言"
   },
   "comp": {
-    "backendAboutUpdateWhich": "即將更新後端，這需要重啟後端程式，你當前正在執行的任務將會被中斷。確認繼續？",
     "backendStarting": "正在啟動後端",
-    "backendUpdateAvailableClick": "檢測到後端更新，點選以更新後端",
     "backendUpdateCancelAction": "取消更新",
     "backendUpdateCancelled": "更新已取消，後端保持原版本",
     "backendUpdateContactSupport": "此問題無法透過重試解決，請攜帶上述日誌檔案反饋",
@@ -77,6 +107,10 @@
     "backendUpdateLogPath": "日誌檔案",
     "backendUpdateReady": "後端更新已就緒，下次啟動生效",
     "backendUpdateReadyConfirm": "後端更新已下載，將在下次啟動時應用。現在重啟軟體？",
+    "backendUpdateConfirmAtStartupNote": "此次更新會調整外掛或相依套件版本，重啟時會先請你確認變更。",
+    "backendUpdateNeedsFullUpgrade": "後端更新需要完整安裝包，點擊查看",
+    "backendUpdateBlocked": "後端更新暫不可用，點擊查看原因",
+    "backendUpdateCheckAgain": "重新檢查",
     "backendUpdateRestartBackend": "重新啟動後端",
     "backendUpdateRetryBootstrap": "重新開始更新",
     "backendUpdateRetryDependenciesRebuild": "重建依賴環境",
@@ -111,6 +145,14 @@
     "updateAvailableHint": "檢測到更新 {version} 請儘快更新",
     "confirmExit": "確認關閉",
     "queueStillRunningClose": "佇列正在執行中，確認關閉AUTO-MAS嗎？",
+    "upgradeConfirmation": "確認完整升級",
+    "upgradeChecking": "正在檢查升級",
+    "upgradeCancelling": "正在取消升級",
+    "upgradePreflightFailed": "升級預檢失敗",
+    "upgradeBackgroundWork": "仍有背景工作待完成。確認後暫停接單，待準備與背景工作完成後自動安裝 {version}。",
+    "upgradeTasks": "預覽時有 {count} 項任務進行中。確認後暫停接單，準備完成且任務結束後自動安裝 {version}。",
+    "upgradeStop": "停止任務並升級",
+    "upgradeWait": "等待任務結束後升級",
     "downloadReady": "下載完成，點選安裝",
     "downloadSwitching": "正在切換至 CNB 源",
     "downloadCancelling": "正在取消下載",
@@ -137,7 +179,7 @@
       "doctorEmpty": "沒有檢查到任何專案",
       "doctorFailed": "檢查執行環境失敗：{error}",
       "doctorRunning": "正在檢查執行環境...",
-      "exportLogsHint": "仍然無法解決？可將 debug 資料夾打包為 ZIP，發到 QQ 群幫助排查。",
+      "exportLogsHint": "仍然無法解決？請用下方按鈕匯出去除敏感資料的日誌，再傳到 QQ 群協助排查。",
       "internalErrorNotice": "這是程式內部的問題，重試也不會有幫助，請帶上日誌反饋給開發者",
       "joinGroup": "加群尋求幫助",
       "openLogFailed": "開啟日誌失敗：{error}",

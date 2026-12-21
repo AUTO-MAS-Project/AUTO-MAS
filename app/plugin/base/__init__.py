@@ -50,8 +50,12 @@ if TYPE_CHECKING:
     from .plugin import BasePlugin as BasePlugin
     from .script import ScriptAdapterPlugin as ScriptAdapterPlugin
     from .script import ScriptTypeDecl as ScriptTypeDecl
+    from .tool import ToolDecl as ToolDecl
+    from .tool import ToolPlugin as ToolPlugin
 
 _EXPORTS = {
+    "ToolDecl": (".tool", "ToolDecl"),
+    "ToolPlugin": (".tool", "ToolPlugin"),
     "BasePlugin": (".plugin", "BasePlugin"),
     "ExtensionPlugin": (".extension", "ExtensionPlugin"),
     "GameAdapterPlugin": (".game", "GameAdapterPlugin"),
@@ -89,6 +93,8 @@ def __getattr__(name: str):
 __all__ = [
     "BasePlugin",
     "ExtensionPlugin",
+    "ToolDecl",
+    "ToolPlugin",
     "GameAdapterPlugin",
     "GameControl",
     "GameTypeDecl",

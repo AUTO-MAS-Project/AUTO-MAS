@@ -310,6 +310,7 @@ async def test_i18n_sources_keep_disabled_resources_and_remove_full_namespace(tm
     import json
 
     from app.core.i18n import LOCALE_FILES, I18nManager
+    from app.plugin.types import plugin_locale
 
     core = tmp_path / "core"
     plugin = tmp_path / "plugin"
@@ -328,12 +329,18 @@ async def test_i18n_sources_keep_disabled_resources_and_remove_full_namespace(tm
         cast(dict[str, dict[str, str]], first["plugins"])["example"]["title"]
         == "Plugin"
     )
+    token = plugin_locale.set("ja-JP")
+    try:
+        assert manager.plugin_text("example", "title") == "Plugin"
+    finally:
+        plugin_locale.reset(token)
     # 禁用不移除可读来源；卸载或代码来源移除才改变 source 集合。
     assert (await manager.get_messages("en-US"))[1] == revision
     manager.set_plugin_sources({})
     removed, second_revision = await manager.get_messages("en-US")
     assert second_revision != revision
     assert "plugins" not in removed
+    assert manager.plugin_text("example", "title") == "plugins.example.title"
     assert cast(dict[str, str], removed["core"])["label"] == "Host"
 
 
@@ -344,7 +351,8 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
     from app.config import DualKeyCollection, collection
     from app.core import Config
     from app.core.game_manager import GameManager
-    from app.core.plugin.adapters import GameAdapterRuntime
+    from app.core.plugin import Plugin
+    from app.core.plugin.extensions import GameAdapterRuntime
     from app.models.config import GameDeviceEntry, GameEntry, ScriptEntry
     from app.plugin.base.game import GameControl, GameTypeDecl
     from app.plugin.types import LifecycleContext
@@ -418,6 +426,9 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
 
     plugin = Adapter(record=record)
     monkeypatch.setattr(Config, "GameConfig", games)
+    monkeypatch.setitem(
+        Plugin.game_types, record.uid, GameTypeDecl(Game, Device, Control, search)
+    )
     received = []
 
     async def removed(sender, event):
@@ -443,9 +454,6 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
         assert received == [device_uid]
     finally:
         type(old.devices).disconnect(removed, kind="remove")
-        from app.core.plugin import Plugin
-
-        Plugin.game_types.pop(record.uid, None)
 
 
 @pytest.mark.asyncio

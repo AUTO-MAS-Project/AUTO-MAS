@@ -1,22 +1,29 @@
 # 脚本与本地验证工具
 
-## 本地验证（`verify.py`）
+## CI 检查真源与本地 PR 预检（`.github/ci-checks.toml` / `ci_checks.py`）
 
-提 PR 前在仓库根目录执行，按当前改动路径自动运行对应的 CI 门禁（`git diff --check`、`ruff format --check`、`uv lock --check`、Vue 500 行门禁、前端 lint / typecheck / format / i18n、E2E 契约与 `changelog.py check`），失败时直接输出禁止绕过项与精确修复命令：
+所有 PR 检查项统一声明在 [`.github/ci-checks.toml`](../.github/ci-checks.toml) 中，由单一脚本 [`scripts/ci_checks.py`](ci_checks.py) 执行（`scripts/pr_check.py` 保留为兼容转发入口）：
+
+- GitHub Actions 各独立工作流通过 `scripts/ci_checks.py run <ID>` 执行表内检查；
+- 本地通过 `scripts/ci_checks.py check`（或 `scripts/pr_check.py`）按当前改动路径自动串联对应门禁；检查项分为 `fast`（秒级静态/规范/元数据）与 `full`（含完整单测与构建）两档；
+- `tests/scripts/test_pr_check.py` 校验检查表与 `.github/workflows/*.yml` 的双向一致性，防止两边漂移。
 
 ```powershell
-uv run --no-sync python scripts/verify.py                   # 按 diff 自动选门禁
-uv run --no-sync python scripts/verify.py --skip-changelog  # 纯文档/测试/CI 改动
-uv run --no-sync python scripts/verify.py --all             # 运行全部本地门禁
-uv run --no-sync python scripts/verify.py --dry-run         # 仅查看将执行的门禁
+python scripts/ci_checks.py list                                   # 列出全部 CI 检查项与档位
+python scripts/ci_checks.py run RUFF-F821                          # 按 ID 运行单条 CI 检查
+python scripts/ci_checks.py check --fast                           # 仅跑秒级检查
+python scripts/ci_checks.py check                                  # 按 diff 跑完整门禁（等同 pr_check.py）
+python scripts/ci_checks.py check --skip-changelog                 # 纯文档/测试/CI 改动
+python scripts/ci_checks.py check --all --dry-run                  # 查看全部本地门禁
 ```
 
-如需在 `git push` 时提醒提交 PR 前跑一次本地验证，可启用仓库内置钩子：
+如需在每次 `git push` 时自动做快速把关，可自愿启用仓库内置钩子（默认执行 `--fast` 并在失败时拦截推送，自动串联本机既有的 `.git/hooks/`、跳过纯删分支推送，且在精简 worktree 中复用已有环境而不自动建出空 `.venv`）：
 
 ```powershell
 git config core.hooksPath .githooks
 ```
 
+紧急放行可设环境变量 `MAS_SKIP_PR_CHECK=1` 仅跳过本次预检（仍保留本机 `git-guard`）；需要跑全量门禁时手动执行 `python scripts/ci_checks.py check`。
 
 ## 本地打包与 Runtime 验证
 

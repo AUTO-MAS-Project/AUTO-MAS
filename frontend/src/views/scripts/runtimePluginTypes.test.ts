@@ -218,7 +218,10 @@ describe('运行时专项', () => {
   ] as const)('$mode 编辑在 dirty=$dirty 时仅在向导完成后创建首账号', async ({ mode, dirty }) => {
     vi.spyOn(message, 'success').mockImplementation(vi.fn())
     vi.spyOn(message, 'error').mockImplementation(vi.fn())
-    vi.stubGlobal('window', { electronAPI: { getLogger: () => ({ error: vi.fn() }) } })
+    vi.stubGlobal(
+      'window',
+      Object.assign(new EventTarget(), { electronAPI: { getLogger: () => ({ error: vi.fn() }) } })
+    )
     const settings: Record<string, Record<string, unknown>> = { Setup: { name: 'initial' } }
     const state = {
       code: 200,
@@ -245,10 +248,6 @@ describe('运行时专项', () => {
       code: 200,
       index: [],
       data: { first: {} },
-    })
-    vi.spyOn(Service, 'getActiveConfigTriggersApiConfigTriggersActiveGet').mockResolvedValue({
-      code: 200,
-      data: [],
     })
     const write = vi
       .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
@@ -288,10 +287,12 @@ describe('运行时专项', () => {
       expect(view.find('button', 'core.taskboard.complete')!.props.disabled).toBe(false)
       await view.click('core.taskboard.complete')
       if (dirty)
-        expect(write).toHaveBeenLastCalledWith({
-          scriptId: 's',
-          data: { Setup: { name: 'valid' } },
-        })
+        await vi.waitFor(() =>
+          expect(write).toHaveBeenLastCalledWith({
+            scriptId: 's',
+            data: { Setup: { name: 'valid' } },
+          })
+        )
       else expect(write).not.toHaveBeenCalled()
       if (mode === 'script') {
         await vi.waitFor(() =>

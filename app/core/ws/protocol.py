@@ -45,14 +45,13 @@ CONFIG_UI_CHANGED = "config.ui.changed"
 ID_PLUGIN = "Plugin"
 PLUGIN_CAPABILITIES_UPDATED = "plugin.capabilities.updated"
 PLUGIN_MESSAGE = "plugin.message"
+PLUGIN_EVENT = "plugin.event"
 ID_I18N = "I18n"
 I18N_UPDATED = "i18n.updated"
 ID_TASK_MANAGER = "TaskManager"
 ID_UPDATE = "Update"
 ID_GAME_SIGN = "GameSign"
 ID_EMULATOR_MANAGER = "EmulatorManager"
-ID_MCP = "MCP"
-MCP_STATUS_UPDATED = "mcp.status.updated"
 
 
 # ==================== 消息类别（后端 → 前端） ====================
@@ -103,13 +102,6 @@ EMULATOR_NOTICE = "emulator.notice"
 
 # 模拟器启动 / 关闭 / 显示 / 隐藏这类后台操作结束（id=EmulatorManager）
 EMULATOR_OPERATION_FINISHED = "emulator.operation.finished"
-
-# ModAVD 更新（下载 / 解包 / 核对 / 换上）的进度（id=EmulatorManager，data 里带根目录）
-AVD_UPDATE_PROGRESS = "emulator2.avd-update.progress"
-
-# 虚拟显示器（id=Main）：真实显示器回来了但有任务在跑，问用户要不要拆；以及提示已作废
-DISPLAY_DETACH_PROMPT = "display.detach.prompt"
-DISPLAY_DETACH_PROMPT_CLOSED = "display.detach.prompt.closed"
 
 
 # ==================== 主连接关闭码（后端 → 前端） ====================
