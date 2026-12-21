@@ -561,52 +561,52 @@ def plugin_targets(
             continue
         if record.info.source == "local":
             from app.plugin.runtime.dev_selection import (
-                check_local_source_compliance,
-                dev_compliance_enabled,
+                local_source_project_root,
+                local_source_sdk_mismatch,
             )
 
             # 源码移除后只保留展示记录，不能将未发布的本地工程转成远端发行包。
-            if record._project_dir is None:
-                if record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED:
-                    continue
-                if dev_compliance_enabled():
-                    logger.warning(
-                        "本地开发插件 {} 缺少源码路径，已从本轮依赖求解中隔离",
-                        record.info.plugin_name,
-                    )
-                    continue
-                raise PluginError(f"插件缺少本地源码：{record.info.plugin_name}")
-            path = record._project_dir
-            if not (path / "pyproject.toml").is_file():
-                path = path.parent
-            if not (path / "pyproject.toml").is_file():
-                if dev_compliance_enabled():
-                    logger.warning(
-                        "本地开发插件 {} 缺少 pyproject.toml，已从本轮依赖求解中隔离",
-                        record.info.plugin_name,
-                    )
-                    continue
-                raise PluginError(f"插件缺少发行元数据：{record.info.plugin_name}")
-            if dev_compliance_enabled():
-                violations = check_local_source_compliance(path)
-                if violations:
-                    logger.warning(
-                        "本地开发插件 {} 未通过求解前静态合规检查，已暂停并隔离本候选（不影响其他插件）：{}",
-                        record.info.plugin_name,
-                        "；".join(str(v) for v in violations[:3]),
-                    )
-                    continue
-            project = tomllib.loads(
-                (path / "pyproject.toml").read_text(encoding="utf-8")
-            )["project"]
-            requirements = project.get("dependencies", [])
-            if not any(
-                canonicalize_name(Requirement(dep).name)
-                == canonicalize_name(CORE_DISTRIBUTION_NAME)
-                for dep in requirements
+            if (
+                record._project_dir is None
+                and record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
             ):
-                raise PluginError(f"插件未声明 SDK 依赖：{record.info.plugin_name}")
-            targets.append(str(path.resolve()))
+                continue
+            try:
+                if record._project_dir is None:
+                    raise PluginError("插件缺少本地源码")
+                path = local_source_project_root(record._project_dir)
+                if path is None:
+                    raise PluginError("插件缺少发行元数据 pyproject.toml")
+                with (path / "pyproject.toml").open("rb") as file:
+                    project = tomllib.load(file).get("project")
+                dependencies = (
+                    project.get("dependencies") if isinstance(project, dict) else None
+                )
+                if not isinstance(dependencies, list) or not all(
+                    isinstance(dep, str) for dep in dependencies
+                ):
+                    raise PluginError("插件缺少有效的 project.dependencies")
+                requirements = [Requirement(dep) for dep in dependencies]
+                sdk = canonicalize_name(CORE_DISTRIBUTION_NAME)
+                if not any(
+                    canonicalize_name(req.name) == sdk
+                    and (req.marker is None or req.marker.evaluate())
+                    for req in requirements
+                ):
+                    raise PluginError("插件未声明 SDK 依赖")
+                mismatch = local_source_sdk_mismatch(path)
+                if mismatch is not None:
+                    raise PluginError(mismatch)
+            except (OSError, ValueError, PluginError) as exc:
+                if not is_development_environment():
+                    raise PluginError(f"{record.info.plugin_name}：{exc}") from exc
+                logger.warning(
+                    "本地开发插件 {} 已从本轮依赖求解中隔离：{}",
+                    record.info.plugin_name,
+                    exc,
+                )
+                continue
+            targets.append(str(path))
         elif package:
             canon_pkg = canonicalize_name(package)
             if retry_specs and (spec := retry_specs.get(canon_pkg)):

@@ -41,7 +41,6 @@ on:
       - '.github/workflows/check-uv-lock.yml'
       - '.github/workflows/format-check.yml'
       - '.github/workflows/issue-*.yml'
-      - '.github/workflows/plugin-framework-review.yml'
       - '.github/workflows/python-tests.yml'
       - '.github/workflows/sync-*.yml'
       - '.github/workflows/weekly-format.yml'

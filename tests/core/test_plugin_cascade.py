@@ -5,6 +5,7 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import psutil
 import pytest
@@ -25,7 +26,7 @@ from app.models.config import (
 from app.models.notification.channel import ChannelTarget, DeliveryChannel, NotifyTarget
 from app.models.notification.report import TaskReportPolicy, TaskResultReport
 from app.models.task import TaskUserItem
-from app.plugin.errors import PluginBusyError, PluginOperationError
+from app.plugin.errors import PluginBusyError, PluginOperationError, PluginPrecheckError
 from app.plugin.runtime import discover, loader
 from app.plugin.types import PluginState
 from app.utils.common.log_flow.analysis import analyze_logs
@@ -170,6 +171,34 @@ async def test_logflow_retry_replaces_previous_account_snapshot():
         await flow.run()
         assert [node.text for node in account.log_analysis.nodes] == [text]
         assert account.log_analysis.close_reason == "complete"
+
+
+@pytest.mark.asyncio
+async def test_reload_rejects_incompatible_sdk_before_teardown(
+    cascade_plugins, tmp_path, monkeypatch
+):
+    manager, records = await cascade_plugins(
+        {"cascade_a": (), "cascade_b": ("cascade_a",)}
+    )
+    provider, downstream = records["cascade_a"], records["cascade_b"]
+    await manager.enable(downstream)
+    previous = provider._plugin, downstream._plugin
+    pre_reload = AsyncMock()
+    monkeypatch.setattr(provider._plugin, "pre_reload", pre_reload)
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["auto-mas-core>=99.0"]', encoding="utf-8"
+    )
+    (tmp_path / "cascade_a" / "__init__.py").write_text(
+        "from auto_mas_core import FutureSDKOnly\n", encoding="utf-8"
+    )
+
+    with pytest.raises(PluginPrecheckError, match="99.0"):
+        await manager.reload(provider)
+
+    pre_reload.assert_not_called()
+    for record, instance in zip((provider, downstream), previous, strict=True):
+        assert record.info.state == PluginState.ENABLED
+        assert record._plugin is instance
 
 
 @pytest.mark.asyncio

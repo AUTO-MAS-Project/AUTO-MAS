@@ -20,13 +20,9 @@ python scripts/plugin_contracts.py generate .
 
 # CI：只检查生成物是否与实现同步，不写盘
 python scripts/plugin_contracts.py check .
-
-# 合规入口也提供这两个开关
-python scripts/plugin_compliance_check.py path/to/plugin --emit-types
-python scripts/plugin_compliance_check.py path/to/plugin --check-types
 ```
 
-`check` 对漂移返回非零；`--check-types` 在合规报告里记为 `SERVICE_CONTRACTS` 警告。provider 发布物应包含生成的 `api.pyi`；未注解类型的 provider 的消费方仍可运行，但类型退化为 `Any`。
+`check` 对漂移返回非零。provider 发布物应包含生成的 `api.pyi`；未注解类型的 provider 的消费方仍可运行，但类型退化为 `Any`。
 
 ## provider 声明
 

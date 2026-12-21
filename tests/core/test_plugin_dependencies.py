@@ -539,6 +539,35 @@ async def test_cached_yanked_release_is_rejected_and_reparsed_with_real_uv(
         thread.join()
 
 
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        '[project]\ndependencies = ["auto-mas-core>=1", "Auto_Mas_Core>=99.0"]',
+        "[project",
+        '[project]\ndependencies = ["other"]',
+    ],
+)
+def test_dev_targets_isolate_invalid_local_plugin(tmp_path, monkeypatch, manifest):
+    monkeypatch.setattr(precheck, "is_development_environment", lambda: True)
+    records = []
+    for name, content in (
+        ("broken", manifest),
+        (
+            "healthy",
+            """[project]
+dependencies = ["auto-mas-core>=1", "auto-mas-core>=99; python_version < '3'"]
+""",
+        ),
+    ):
+        root = tmp_path / name
+        (root / "src").mkdir(parents=True)
+        (root / "pyproject.toml").write_text(content, encoding="utf-8")
+        info = SimpleNamespace(plugin_name=name, package_name=name, source="local")
+        records.append(SimpleNamespace(info=info, _project_dir=root / "src"))
+
+    assert precheck.plugin_targets(records) == [str((tmp_path / "healthy").resolve())]
+
+
 @pytest.mark.asyncio
 async def test_removed_local_plugin_stays_visible_without_becoming_remote_dependency(
     isolated_app_paths, monkeypatch, tmp_path

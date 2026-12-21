@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -13,11 +15,6 @@ from urllib.parse import urlparse
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 
-from app.plugin.compliance.models import (
-    RUNTIME_RULES,
-    detect_host_commit,
-    platform_tag,
-)
 from app.plugin.runtime.core_version import CoreMetadataError, source_core_version
 from app.utils.common.tools import to_pep440
 from plugin_acceptance.wheel_manifest import (
@@ -33,6 +30,38 @@ ALLOWED_RUNTIME_STATUS = frozenset(
 ALLOWED_STATIC_COVERAGE = frozenset(
     {"PASS", "NOT_APPLICABLE", "NOT_RUN", "SKIPPED_DEFERRED_PHASE"}
 )
+RUNTIME_RULES = (
+    *(f"BASE-R{i:02}" for i in range(1, 12)),
+    *(f"GAME-R{i:02}" for i in range(1, 14)),
+    "UI-R01",
+)
+
+
+def platform_tag() -> str:
+    """当前解释器与运行平台的规范标签。"""
+    return (
+        f"{platform.python_version()}-{platform.system().lower()}-"
+        f"{platform.machine().lower()}"
+    )
+
+
+def detect_host_commit(repo_root: Path) -> str:
+    """只读读取当前宿主的完整提交 SHA。"""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    sha = proc.stdout.strip()
+    return (
+        sha
+        if proc.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha)
+        else "unknown"
+    )
 
 
 class InputError(ValueError):
