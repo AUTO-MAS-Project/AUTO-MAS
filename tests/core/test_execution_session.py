@@ -2066,3 +2066,62 @@ async def test_record_resource_failure_uses_user_history_rpc_in_worker(monkeypat
         history=session,
     )
     assert len(recorded) == 2
+
+
+def test_collect_worker_import_roots_prepends_enabled_local_plugins(
+    monkeypatch, tmp_path
+):
+    import sys
+    from types import SimpleNamespace
+
+    from app.core import Plugin
+    from app.execution_session.remote_runner import collect_worker_import_roots
+    from app.plugin.types import PluginState
+
+    script_src = tmp_path / "script" / "src"
+    game_src = tmp_path / "game" / "src"
+    disabled_src = tmp_path / "disabled" / "src"
+    wheel_src = tmp_path / "wheel" / "src"
+    core_src = tmp_path / "core" / "src"
+    missing_src = tmp_path / "missing" / "src"
+    for directory in (script_src, game_src, disabled_src, wheel_src, core_src):
+        directory.mkdir(parents=True)
+
+    def make_record(
+        *,
+        state=PluginState.ENABLED,
+        source="local",
+        is_core=False,
+        project_dir=None,
+    ):
+        return SimpleNamespace(
+            info=SimpleNamespace(state=state, source=source, is_core=is_core),
+            _project_dir=project_dir,
+        )
+
+    monkeypatch.setattr(
+        Plugin,
+        "list_plugins",
+        lambda: [
+            make_record(project_dir=script_src),
+            make_record(project_dir=game_src),
+            make_record(project_dir=script_src),
+            make_record(state=PluginState.DISABLED, project_dir=disabled_src),
+            make_record(source="pypi", project_dir=wheel_src),
+            make_record(is_core=True, project_dir=core_src),
+            make_record(project_dir=missing_src),
+            make_record(project_dir=None),
+        ],
+    )
+    monkeypatch.setattr(
+        sys,
+        "path",
+        [str(tmp_path / "host_lib"), str(script_src), ""],
+    )
+
+    roots = collect_worker_import_roots()
+    assert roots == [
+        str(script_src.resolve()),
+        str(game_src.resolve()),
+        str((tmp_path / "host_lib").resolve()),
+    ]

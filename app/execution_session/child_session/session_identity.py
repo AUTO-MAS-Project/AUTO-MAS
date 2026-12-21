@@ -13,7 +13,9 @@ from ..types import CloseResult, ExecutionSessionTarget, ReadySession
 
 _NOT_FOUND = frozenset({2, 1168, 7022})
 _LOGOFF_CONFIRM_SECONDS = 2.0
+_LOGOFF_DOWN_CONFIRM_SECONDS = 10.0
 _LOGOFF_POLL_SECONDS = 0.1
+_WTS_DOWN_STATE = 8
 
 
 class _WTSInfo(C.Structure):
@@ -182,7 +184,9 @@ def _wait_for_logoff(
     session: ReadySession, logoff_error: Exception | None
 ) -> CloseResult:
     """只复查原登录，不重新发注销，也不依赖注销中的用户名、域或 SID。"""
-    deadline = time.monotonic() + _LOGOFF_CONFIRM_SECONDS
+    started = time.monotonic()
+    deadline = started + _LOGOFF_CONFIRM_SECONDS
+    down_deadline = started + _LOGOFF_DOWN_CONFIRM_SECONDS
     lifecycle_event(
         "wts_logoff_reply",
         sessionId=session.session_id,
@@ -221,6 +225,9 @@ def _wait_for_logoff(
                 observation = "same_login"
                 if logoff_error is None:
                     reason = "logoff_unconfirmed"
+                    # WTSDown(8) 表示 Windows 正在销毁原登录，允许有界等待其完成收尾。
+                    if state == _WTS_DOWN_STATE:
+                        deadline = max(deadline, down_deadline)
             else:
                 observation = "identity_incomplete"
         except (OSError, RuntimeError) as error:
