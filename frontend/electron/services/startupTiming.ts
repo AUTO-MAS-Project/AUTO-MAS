@@ -25,7 +25,26 @@ export function isDesktopLaunchLocalUrl(value?: string): boolean {
 
 type LaunchResult = { success: boolean; code?: string; error?: string }
 
-/** 只由拥有单实例锁的主进程创建一次；行首已有本地时间，PID 用于配对。 */
+/** 标记损坏属于启动失败；完成单实例转交则不算新启动。 */
+export function beginDesktopLaunch(
+  selectLockPath: () => string,
+  requestLock: (path: string) => boolean
+) {
+  let lockPath: string
+  try {
+    lockPath = selectLockPath()
+  } catch (error) {
+    beginDesktopLaunchTiming().finishStartup(
+      { success: false, code: 'USER_DATA_LOCK_MARKER_ERROR' },
+      false
+    )
+    return { kind: 'lock-selection-failed' as const, error }
+  }
+  if (!requestLock(lockPath)) return { kind: 'duplicate' as const }
+  return { kind: 'started' as const, lockPath, timing: beginDesktopLaunchTiming() }
+}
+
+/** 单实例启动或确定无法安全选锁时创建；行首已有本地时间，PID 用于配对。 */
 export function beginDesktopLaunchTiming() {
   const logger = getLogger('启动计时')
   const identity = `PID ${process.pid}`
@@ -84,6 +103,11 @@ export function beginDesktopLaunchTiming() {
       if (seconds === null || presented || !isCurrentVisibleWindow()) return null
       presented = true
       return seconds
+    },
+    rendererRecoveryGaveUp() {
+      if (!finished && !windowUsable) {
+        settle({ success: false, code: 'RENDERER_RECOVERY_GAVE_UP' })
+      }
     },
     cancelIfPending() {
       if (!finished) settle({ success: false, code: 'OPERATION_CANCELLED' })

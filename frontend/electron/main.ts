@@ -129,7 +129,7 @@ import { setupStartupHardware, localStartupAttempt } from './services/startupHar
 import { startupProbeConfig, flushStartupHardwareLog } from './services/startupHardware/config'
 import { migrateUserData, selectUserDataLock } from './services/userDataMigration'
 import {
-  beginDesktopLaunchTiming,
+  beginDesktopLaunch,
   isDesktopLaunchLocalUrl,
   recordDesktopStartup,
 } from './services/startupTiming'
@@ -147,23 +147,24 @@ const targetUserDataPath = app.getPath('userData')
 const legacyUserDataPath = hasExplicitDeveloperHome
   ? undefined
   : path.join(app.getPath('appData'), isDevelopmentEnvironment() ? 'frontend-dev' : 'frontend')
-let lockPath: string
-try {
-  lockPath = selectUserDataLock(legacyUserDataPath, targetUserDataPath)
-} catch (error) {
+const desktopLaunch = beginDesktopLaunch(
+  () => selectUserDataLock(legacyUserDataPath, targetUserDataPath),
+  pathToLock => {
+    if (pathToLock !== targetUserDataPath) app.setPath('userData', pathToLock)
+    return app.requestSingleInstanceLock()
+  }
+)
+if (desktopLaunch.kind === 'lock-selection-failed') {
   // 标记不可读时无法确定另一实例持有哪把锁，停止启动以免并发写入。
-  logger.error('读取用户数据迁移标记失败', error)
+  logger.error('读取用户数据迁移标记失败', desktopLaunch.error)
   app.quit()
   process.exit(1)
 }
-if (lockPath !== targetUserDataPath) app.setPath('userData', lockPath)
-const gotTheLock = app.requestSingleInstanceLock()
-if (!gotTheLock) {
+if (desktopLaunch.kind === 'duplicate') {
   app.quit()
   process.exit(0)
 }
-// 重复打开只转交给已有窗口，不是一次新的桌面启动。
-const desktopLaunchTiming = beginDesktopLaunchTiming()
+const { lockPath, timing: desktopLaunchTiming } = desktopLaunch
 
 const userDataMigration = migrateUserData(legacyUserDataPath, targetUserDataPath, lockPath)
 if (userDataMigration.path !== app.getPath('userData')) {
@@ -1123,6 +1124,9 @@ function createWindow() {
     onReload: () => {
       // 首次加载失败仍按启动偏好恢复；加载后进入托盘的窗口继续保持隐藏。
       keepHiddenAfterRecovery = hasLoadedMainWindow && !win.isVisible()
+    },
+    onGiveUp: () => {
+      if (mainWindow === win) desktopLaunchTiming.rendererRecoveryGaveUp()
     },
   })
 

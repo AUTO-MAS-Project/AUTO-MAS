@@ -1,6 +1,14 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { beginDesktopLaunchTiming, isDesktopLaunchLocalUrl } from './startupTiming'
+import {
+  beginDesktopLaunch,
+  beginDesktopLaunchTiming,
+  isDesktopLaunchLocalUrl,
+} from './startupTiming'
+import { selectUserDataLock } from './userDataMigration'
 
 const { info, warn } = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }))
 vi.mock('./logger', () => ({ getLogger: () => ({ info, warn }) }))
@@ -11,6 +19,39 @@ describe('桌面启动总计', () => {
   })
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it.each(['invalid', 'unreadable', 'duplicate'])('选锁 %s 的启动日志', scenario => {
+    const root = mkdtempSync(join(tmpdir(), 'mas-startup-lock-'))
+    try {
+      const marker = join(root, '.auto-mas-user-data')
+      if (scenario === 'unreadable') mkdirSync(marker)
+      else writeFileSync(marker, scenario === 'duplicate' ? 'current' : 'not-a-lock-kind')
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(300)
+      const requestLock = vi.fn(() => false)
+      const launch = beginDesktopLaunch(() => {
+        clock.mockReturnValue(2251)
+        return selectUserDataLock(join(root, 'legacy'), root)
+      }, requestLock)
+
+      if (scenario === 'duplicate') {
+        expect(launch.kind).toBe('duplicate')
+        expect(requestLock).toHaveBeenCalledExactlyOnceWith(root)
+        expect(info).not.toHaveBeenCalled()
+        expect(warn).not.toHaveBeenCalled()
+      } else {
+        expect(launch).toEqual({ kind: 'lock-selection-failed', error: expect.any(Error) })
+        expect(requestLock).not.toHaveBeenCalled()
+        expect(info).toHaveBeenCalledExactlyOnceWith(
+          `[启动计时] 桌面/本次启动开始，PID ${process.pid}`
+        )
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          `[启动计时] 桌面/本次启动失败，PID ${process.pid}，耗时 2.3 秒：USER_DATA_LOCK_MARKER_ERROR`
+        )
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('先等后端再等主界面，首次显示与日志用同一个时间', async () => {
