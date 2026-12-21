@@ -6,7 +6,7 @@
 
 宿主 `app/plugin/runtime/discover.py` 扫描 `Config.plugins_path`、`Config.source_path / "plugins"` 以及已安装发行包；同 ID 的本地源码包优先覆盖发行包。
 
-`app/plugin/runtime/metadata.py::parse_to_plugin_record` 强制校验 `pyproject.toml`：
+`app/plugin/runtime/markers.py::detect_plugin_marker` 与 `app/plugin/runtime/metadata.py::parse_plugin_keywords` 校验插件标记，并由 `app/plugin/runtime/discover.py` 要求：
 
 - `keywords` 必须包含 `auto-mas-plugin` 和唯一合法的 `auto-mas-id:<plugin_id>`（共用库使用 `auto-mas-library`）。
 - 声明对 `auto-mas-core` 的依赖。

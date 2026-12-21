@@ -319,7 +319,6 @@ def run_compliance_check(
     find_links: list[Path] | None = None,
     no_index: bool = False,
     exceptions_file: Path | None = None,
-    excluded_local_sources: list[str] | None = None,
     repo_root: Path = ROOT,
     target_core_site: Path | None = None,
     allowed_artifacts: Mapping[str, str] | None = None,
@@ -575,6 +574,5 @@ def run_compliance_check(
         host_commit=detect_host_commit(repo_root),
         host_core_version=sdk_manifest.host_core_version,
         deferred_slots=deferred_slot_statuses(),
-        excluded_local_sources=list(excluded_local_sources or []),
         runtime_note=runtime_note,
     )

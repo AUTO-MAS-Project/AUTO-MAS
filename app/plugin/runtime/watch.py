@@ -21,18 +21,10 @@ from app.utils import get_logger
 
 from ..signals import sources_changed
 from ..types import SourceChange, SourcesChangedPayload
+from .dev_selection import is_ignored_plugin_dir
 
 logger = get_logger("插件源码监视")
 
-_IGNORED_DIRS = {
-    ".git",
-    "__pycache__",
-    "build",
-    "dist",
-    "node_modules",
-    "pypi",
-    "site-packages",
-}
 _IGNORED_SUFFIXES = (".egg-info", ".dist-info", ".data")
 _CODE_SUFFIXES = {".py", ".pyi"}
 _METADATA_SUFFIXES = {".toml", ".json"}
@@ -163,7 +155,7 @@ class SourceWatcher:
         ignored_parts = parts if is_directory else parts[:-1]
         for part in ignored_parts:
             low = part.lower()
-            if low in _IGNORED_DIRS or low.endswith(_IGNORED_SUFFIXES):
+            if is_ignored_plugin_dir(part) or low.endswith(_IGNORED_SUFFIXES):
                 return None
         if is_directory:
             return self._resolve_project_dir(parts)
