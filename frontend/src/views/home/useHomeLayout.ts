@@ -20,7 +20,6 @@ const MANAGED_ACTIVITY_RETRY_DELAY_MS = 30_000
 export {
   HOME_ACTIVITY_CAROUSEL_KEY,
   HOME_ACTIVITY_MODULE_KEYS,
-  HOME_ACTIVITY_NOTE_KEYS,
   defaultHomeModuleOrder,
   isHomeActivityModuleKey,
   normalizeHomeLayoutConfig,
@@ -62,9 +61,6 @@ export const useHomeLayout = () => {
   let managedActivityRetryTimer: number | undefined
   let disposed = false
   const carouselAutoplay = ref(false)
-  // 首页便笺：总开关默认关（在游戏社区设置里打开），每游戏单独开关默认全开
-  const activityNotesVisible = ref(false)
-  const hiddenActivityNotes = ref<HomeModuleKey[]>([])
 
   const homeModuleOrder = computed(() =>
     composeModuleOrder(homeTopLevelOrder.value, homeActivityOrder.value)
@@ -75,8 +71,6 @@ export const useHomeLayout = () => {
     hiddenModules: [...hiddenHomeModules.value],
     shownActivityModules: [...shownActivityModules.value],
     carouselAutoplay: carouselAutoplay.value,
-    activityNotesVisible: activityNotesVisible.value,
-    hiddenActivityNotes: [...hiddenActivityNotes.value],
   })
 
   const applyLayout = (layout: HomeLayoutConfig) => {
@@ -86,8 +80,6 @@ export const useHomeLayout = () => {
     hiddenHomeModules.value = [...layout.hiddenModules]
     shownActivityModules.value = [...(layout.shownActivityModules ?? [])]
     carouselAutoplay.value = layout.carouselAutoplay === true
-    activityNotesVisible.value = layout.activityNotesVisible === true
-    hiddenActivityNotes.value = [...(layout.hiddenActivityNotes ?? [])]
   }
 
   const logWarning = (message: string, error: unknown) => {
@@ -105,8 +97,6 @@ export const useHomeLayout = () => {
       hiddenModules: [...layout.hiddenModules],
       shownActivityModules: [...(layout.shownActivityModules ?? [])],
       carouselAutoplay: layout.carouselAutoplay === true,
-      activityNotesVisible: layout.activityNotesVisible === true,
-      hiddenActivityNotes: [...(layout.hiddenActivityNotes ?? [])],
     }
     const saveTask = saveConfig({ homeLayout: snapshot })
     void saveTask.then(
@@ -237,23 +227,6 @@ export const useHomeLayout = () => {
     return queueLayoutSave(currentLayout(), 'save')
   }
 
-  /** 首页便笺总开关；由游戏社区设置页的「首页显示日常便笺」控制 */
-  const setActivityNotesVisible = (visible: boolean) => {
-    activityNotesVisible.value = visible
-    return queueLayoutSave(currentLayout(), 'visibility')
-  }
-
-  /** 首页便笺的每游戏单独开关：关掉后轮播切到该游戏也不再显示便笺 */
-  const setActivityNoteShown = (key: HomeModuleKey, shown: boolean) => {
-    hiddenActivityNotes.value = shown
-      ? hiddenActivityNotes.value.filter(hiddenKey => hiddenKey !== key)
-      : [...hiddenActivityNotes.value.filter(hiddenKey => hiddenKey !== key), key]
-    return queueLayoutSave(currentLayout(), 'visibility')
-  }
-
-  const isActivityNoteVisible = (key: HomeModuleKey | null) =>
-    key !== null && !hiddenActivityNotes.value.includes(key)
-
   const { t } = useI18n()
 
   const toDescriptors = (keys: HomeModuleKey[], titleKey: (key: HomeModuleKey) => string) =>
@@ -284,8 +257,6 @@ export const useHomeLayout = () => {
     homeActivityOrder,
     hiddenHomeModules,
     carouselAutoplay,
-    activityNotesVisible,
-    hiddenActivityNotes,
     homeModules,
     homeActivityModules,
     visibleActivityKeys,
@@ -295,9 +266,6 @@ export const useHomeLayout = () => {
     reorderActivityModules,
     setHomeModuleShown,
     setCarouselAutoplay,
-    setActivityNotesVisible,
-    setActivityNoteShown,
-    isActivityNoteVisible,
     isHomeModuleShown,
     isHomeModuleVisible,
   }

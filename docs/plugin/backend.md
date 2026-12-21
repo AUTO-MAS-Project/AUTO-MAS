@@ -115,6 +115,8 @@ L2 持有托管资源至 L3 完整结束，L3 持有独立账号资源至 L4 必
 
 > **安全红线**：`usePluginUiRuntime.ts` 转发 `panel.request` 时携带 `X-Plugin-Ui-Provider`、`X-Plugin-Ui-Activation`、`X-Plugin-Ui-Page`，且在锁定态仍允许转发 `GET` 和 `POST`。因此**插件自有写端点必须自行校验授权、目标资源归属与配置锁**，不得假设宿主运行时已经拦住所有写请求。
 
+**本机工具端点**：工具页面板通过 `panel.requestLocal(method, path, body?)` 调用声明为 `@plugin_route(..., local_tool=True)` 的接口。宿主只接受本机来源、当前工具页绑定激活的调用，并校验 Electron 签发的短期签名证明（`X-MAS-Local-Tool`，绑定插件名、激活 ID、页面 ID，10 秒内有效），响应带 `Cache-Control: no-store`；远程网页与普通面板都拿不到证明。该证明只说明请求来自本机工具面板，**不代表配置处于可写状态**：锁定态下宿主仍会转发这类请求，因此写端点必须自行校验配置锁与业务状态，按 409（配置锁定或状态冲突）或 403（无权限）语义拒绝。
+
 ## 7. 包内国际化（i18n）
 
 插件文案统一放在包内 `i18n/{zh-CN,en-US,ja-JP}.json`；有译文时同目录可加 `zh-TW.json`、`de-DE.json`、`sv-SE.json`（宿主 `I18nManager` 即 `app/core/i18n.py::PluginResourceManager` 在发现阶段自动登记包根，并暴露 `/api/i18n/{locales,messages}`）：

@@ -45,11 +45,11 @@ from app.config.shortcuts import ui_visibility
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.runtime.version_plugins import config_signal_adapter_minimum
 from app.plugin.types import (
-    RESTRICTED_PLUGIN_NAMES,
     LifecycleContext,
     PluginCodeDrift,
     PluginState,
     plugin_locale,
+    restricted_plugin_names,
 )
 
 
@@ -549,7 +549,7 @@ class PluginMeta(ConfigEntry):
         if self._vis_install() != UiVisibility.SHOW:
             raise PluginPrecheckError("当前插件不可安装或升级，请刷新市场后重试")
         # 受控插件与市场可见性同源，绕过市场的直接安装请求同样被拒。
-        if self.effective.info.plugin_name in RESTRICTED_PLUGIN_NAMES:
+        if self.effective.info.plugin_name in restricted_plugin_names():
             if not is_unlocked():
                 raise PluginPrecheckError("该插件需要先在神秘入口解锁后才能安装")
         await Plugin.install(self)
