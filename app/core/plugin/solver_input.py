@@ -128,7 +128,10 @@ def _check_batch_selection(request: SolverInputRequest) -> None:
             != canonicalize_name(change.packageName)
             or entry.info.version != change.version
             or entry._vis_install() != UiVisibility.SHOW
-            or (entry.info.plugin_name in restricted_plugin_names() and not is_unlocked())
+            or (
+                entry.info.plugin_name in restricted_plugin_names()
+                and not is_unlocked()
+            )
         ):
             raise SolverInputError(
                 "CATALOG_SELECTION_CHANGED",
