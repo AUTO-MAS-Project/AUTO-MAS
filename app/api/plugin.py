@@ -101,9 +101,9 @@ from app.plugin.runtime.solver_input import (
     SolverInputRequest,
 )
 from app.plugin.types import (
-    RESTRICTED_PLUGIN_NAMES,
     PluginState,
     plugin_locale,
+    restricted_plugin_names,
 )
 from app.services.maaend_issue_report import (
     parse_segmented_issue_report_rule,
@@ -447,7 +447,7 @@ async def update_plugin_registry(
 def _market_visible(meta: PluginMeta) -> bool:
     """受控插件仅在神秘入口当日已解锁时进入市场，其余插件始终可见。"""
     info = meta.effective.info
-    if info.plugin_name not in RESTRICTED_PLUGIN_NAMES:
+    if info.plugin_name not in restricted_plugin_names():
         return True
     return is_unlocked()
 

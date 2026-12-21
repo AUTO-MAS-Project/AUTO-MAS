@@ -34,7 +34,6 @@ export const WS_ID_I18N = 'I18n'
 export const WS_I18N_UPDATED = 'i18n.updated'
 export const WS_ID_TASK_MANAGER = 'TaskManager'
 export const WS_ID_UPDATE = 'Update'
-export const WS_ID_GAME_SIGN = 'GameSign'
 export const WS_ID_EMULATOR_MANAGER = 'EmulatorManager'
 
 // ==================== 消息类别 ====================
@@ -72,9 +71,6 @@ export const WS_UPDATE_CANCELLED = 'update.cancelled'
 // MFW 运行环境准备（id=<scriptId>）
 export const WS_MAAFW_ENV_PREPARE_PROGRESS = 'maafw.env-prepare.progress'
 // MFW 项目手动更新过程：检查 / 下载 / 覆盖 / 校验与逐行日志（id=<scriptId>）
-
-// 游戏签到结果（id=GameSign）
-export const WS_GAMESIGN_RESULT_UPDATED = 'gamesign.result.updated'
 
 // 通用错误提示（id=EmulatorManager）
 export const WS_EMULATOR_NOTICE = 'emulator.notice'
@@ -234,12 +230,6 @@ interface WSUpdateFailedData {
   message: string
 }
 
-/** 游戏签到结果广播数据 (id=GameSign, type=gamesign.result.updated) */
-export interface WSGameSignResultData {
-  /** JSON 序列化的签到结果数据，与 GET 快照接口返回一致 */
-  result: string
-}
-
 /**
  * 模拟器操作结束 (type=emulator.operation.finished)
  *
@@ -315,7 +305,6 @@ interface WSMessageDataMap {
   [WS_UPDATE_FAILED]: WSUpdateFailedData
   [WS_UPDATE_CANCELLED]: WSEmptyData
   [WS_MAAFW_ENV_PREPARE_PROGRESS]: WSMaaFWEnvPrepareProgressData
-  [WS_GAMESIGN_RESULT_UPDATED]: WSGameSignResultData
   [WS_EMULATOR_NOTICE]: WSTaskNoticeData
   [WS_EMULATOR_OPERATION_FINISHED]: WSEmulatorOperationData
   [WS_SYSTEM_NOTICE]: WSSystemNoticeData

@@ -55,10 +55,6 @@
 | T047 | 模拟器实例增删与设置 | 增删复用 `game_operation_result` 和 `game_operation_observed_finished`，单台与批量设置复用 `game_target_changed`。不采集分辨率档位。 |
 | T048 | `emulator_guard_changed`：稳定模式与配置守卫 | 已接入 |
 | T049 | 自定义模拟器安装目录导入 | 复用 `game_target_changed`。手动添加记为 `create`，导入搜索结果记为 `import`，后者不区分适配器。 |
-| T050 | `game_sign_requested`：手动签到与被占用拒绝 | 已接入 |
-| T051 | `community_account_manage_finished`：社区账号增删与启停 | 已接入 |
-| T052 | `community_login_finished`：社区扫码登录终态 | 已接入 |
-| T053 | `community_activity_requested`：社区活动工具调用 | 已接入 |
 | T054 | `notification_test_finished`：通知总体测试 | 已接入 |
 | T055 | `notification_channel_changed`：内置通知渠道启停 | 已接入 |
 | T056 | `notification_binding_finished`：QQ 扫码、手动绑定与解绑 | 已接入 |
@@ -90,7 +86,6 @@
 - **插件管理**：`usePluginApi` 唯一记录 `plugin_action_finished`（覆盖安装、启停、配置保存与市场手动刷新）；需重启换版依赖时复用 `backend_restart_finished`。
 - **工具箱**：页面访问归入 `screen_view/tools`。
 - **任务台**：`taskboard_marking_finished` 记录每周任务选择/打卡与版本主线标记保存（区分 `weekly_task` / `version` 与 `select` / `mark` / `unmark`）。
-- **附属插件（SignFlow）**：`signflow_requested` 唯二记录抽卡记录的查询与读取、社区凭据的自动刷新（区分 `gacha_query` / `gacha_fetch` / `token_refresh`）；插件未启用记为 `unsupported`、切换帐号或翻页导致的旧响应记为 `cancelled`，都不计入失败率。库街区短信登录与塔吉多账密登录复用 `community_login_finished`（`provider=kuro|taygedo`，`stage=sms|password`）。
 
 ## 复用与归因边界
 

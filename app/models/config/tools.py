@@ -5,13 +5,13 @@
 
 #   AUTO-MAS is free software: you can redistribute it and/or modify
 #   it under the terms of the GNU Affero General Public License as
-#   published by the Free Software Foundation, either version 3 of
-#   the License, or (at your option) any later version.
+#   published by the Free Software Foundation, either version 3 of the
+#   License, or (at your option) any later version.
 
 #   AUTO-MAS is distributed in the hope that it will be useful,
-#   but WITHOUT ANY WARRANTY; without even the implied warranty
-#   of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
-#   the GNU Affero General Public License for more details.
+#   but WITHOUT ANY WARRANTY; without even the implied warranty of
+#   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+#   GNU Affero General Public License for more details.
 
 #   You should have received a copy of the GNU Affero General Public License
 #   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
@@ -21,29 +21,31 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
-from pydantic import Field, PrivateAttr
+from pydantic import Field, PrivateAttr, model_validator
 
 from app.config import (
     ConfigCollection,
     ConfigGroup,
-    Virtual,
+    UiVisibility,
     encrypted,
+    legacy,
     tz,
     ui,
-    virtual_field,
 )
 from app.utils import UTC8
 
-from ..schema import TagItem
 from .base import DomainEntry
 
 
+def _legacy_game_sign_present(_value: Any) -> bool:
+    return True
+
+
 class GameSignAccountGroup(DomainEntry):
-    "游戏社区账号组配置"
+    "游戏社区账号组配置（仅保留给 SignFlow 首次迁移）"
 
     class GameSignAccountFields(ConfigGroup):
         CloudGenshinToken: Annotated[str, encrypted()] = Field(
@@ -98,41 +100,78 @@ class ToolsConfig(DomainEntry):
     "工具配置"
 
     class GameSignFields(ConfigGroup):
-        ActivityEnabled: bool = Field(
-            default_factory=lambda: True, description="GameSign - 启用日常便笺"
-        )
+        LegacyPresent: Annotated[
+            bool,
+            legacy(
+                group="GameSign",
+                name="ActivityEnabled",
+                convert=_legacy_game_sign_present,
+            ),
+            legacy(
+                group="GameSign", name="AutoStart", convert=_legacy_game_sign_present
+            ),
+            legacy(group="GameSign", name="Enabled", convert=_legacy_game_sign_present),
+            legacy(
+                group="GameSign", name="LastSignDate", convert=_legacy_game_sign_present
+            ),
+            legacy(
+                group="GameSign",
+                name="NotifyEnabled",
+                convert=_legacy_game_sign_present,
+            ),
+            legacy(
+                group="GameSign", name="RunOnStartup", convert=_legacy_game_sign_present
+            ),
+        ] = Field(default=False, description="旧版工具配置曾保存过 GameSign 分组")
+        ActivityEnabled: Annotated[
+            bool, legacy(group="GameSign", name="ActivityEnabled")
+        ] = Field(default_factory=lambda: True, description="GameSign - 启用日常便笺")
 
-        AutoStart: bool = Field(
+        AutoStart: Annotated[bool, legacy(group="GameSign", name="AutoStart")] = Field(
             default_factory=lambda: False, description="GameSign - 是否立即开始"
         )
 
-        Enabled: bool = Field(
+        Enabled: Annotated[bool, legacy(group="GameSign", name="Enabled")] = Field(
             default_factory=lambda: False, description="GameSign - 启用签到"
         )
 
-        LastSignDate: Annotated[datetime, tz(UTC8), ui(format="date")] = Field(
+        LastSignDate: Annotated[
+            datetime,
+            tz(UTC8),
+            ui(format="date"),
+            legacy(group="GameSign", name="LastSignDate"),
+        ] = Field(
             default_factory=lambda: datetime(2000, 1, 1, tzinfo=UTC8),
             description="GameSign - 上次签到日期 (防止重复触发)",
         )
 
-        NotifyEnabled: bool = Field(
+        NotifyEnabled: Annotated[
+            bool, legacy(group="GameSign", name="NotifyEnabled")
+        ] = Field(
             default_factory=lambda: False, description="GameSign - 签到后发送通知"
         )
 
-        Result: Virtual[str] = Field(
-            default_factory=lambda: None,
-            description="GameSign - 签到结果详情 (虚拟字段)",
-        )
-        RunOnStartup: bool = Field(
-            default_factory=lambda: False, description="GameSign - 启动时运行"
+        RunOnStartup: Annotated[bool, legacy(group="GameSign", name="RunOnStartup")] = (
+            Field(default_factory=lambda: False, description="GameSign - 启动时运行")
         )
 
-        Status: Virtual[str] = Field(
-            default_factory=lambda: None,
-            description="GameSign - 签到状态标签 (虚拟字段)",
-        )
+    # 宿主不再调度旧签到；保留发布版旧配置的原始开关供 SignFlow 首次启用继承。
+    LegacyGameSign: Annotated[GameSignFields, ui(visibility=UiVisibility.HIDE)] = Field(
+        default_factory=GameSignFields
+    )
 
-    GameSign: GameSignFields = Field(default_factory=GameSignFields)
+    @model_validator(mode="before")
+    @classmethod
+    def _preserve_legacy_game_sign(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or "GameSign" not in value:
+            return value
+        data = dict(value)
+        legacy = data.pop("GameSign")
+        if isinstance(legacy, dict):
+            legacy = {**legacy, "LegacyPresent": True}
+        data["LegacyGameSign"] = legacy
+        return data
+
     _game_sign_accounts: ConfigCollection[GameSignAccountGroup] = PrivateAttr(
         default_factory=lambda: ConfigCollection[GameSignAccountGroup].build(
             [GameSignAccountGroup]
@@ -140,34 +179,12 @@ class ToolsConfig(DomainEntry):
     )
 
     @property
+    def GameSign(self) -> GameSignFields | None:
+        return self.LegacyGameSign if self.LegacyGameSign.LegacyPresent else None
+
+    @property
     def GameSign_Accounts(self) -> ConfigCollection[GameSignAccountGroup]:
         return self._game_sign_accounts
-
-    _game_sign_result_data: dict = PrivateAttr(default_factory=dict)
-
-    def game_sign_status(self) -> str:
-        """游戏社区状态标签"""
-        if not self.GameSign.Enabled:
-            return TagItem(text="未启用", color="gray").model_dump_json()
-        return TagItem(text="已启用", color="green").model_dump_json()
-
-    def game_sign_result(self) -> str:
-        """游戏社区结果 JSON"""
-        return json.dumps(self._game_sign_result_data, ensure_ascii=False)
-
-    @virtual_field("GameSign.Result")
-    def compute_GameSign_Result(self):
-        try:
-            return self.game_sign_result()
-        except Exception as exc:
-            return str(exc)
-
-    @virtual_field("GameSign.Status")
-    def compute_GameSign_Status(self):
-        try:
-            return self.game_sign_status()
-        except Exception as exc:
-            return str(exc)
 
 
 __all__ = ["GameSignAccountGroup", "ToolsConfig"]
