@@ -6,7 +6,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -383,8 +383,6 @@ async def test_update_restart_skips_startup_and_dedups_due_slots(
 
     monkeypatch.setattr(core.TaskManager, "start", record)
     clock = timer._MainTimer()
-    sign = Mock()
-    monkeypatch.setattr(clock, "schedule_community_for_startup", sign)
     for name in ("second_task", "wakeup_task", "hour_task", "calendar_task"):
         monkeypatch.setattr(clock, name, AsyncMock())
     first = asyncio.create_task(clock._start_automatic_work())
@@ -399,7 +397,6 @@ async def test_update_restart_skips_startup_and_dedups_due_slots(
     assert seen == [(uid, TaskTriggerReason.TIMED) for uid in due_ids] + [
         (str(cycle_id), TaskTriggerReason.CYCLE)
     ]
-    sign.assert_not_called()
 
 
 @pytest.mark.asyncio

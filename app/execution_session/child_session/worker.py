@@ -233,6 +233,7 @@ async def spawn(
                     else {}
                 ),
             )
+            launch_error: BaseException | None = None
             try:
                 stage = "wait_for_pipe"
                 async with asyncio.timeout(30):
@@ -265,8 +266,12 @@ async def spawn(
                     stage = "attach_job"
                     worker = Worker(session, pid, pipe, log=log)
                     handed_off = True
-                stage = "scheduler_cleanup"
+            except BaseException as error:
+                launch_error = error
+                raise
             finally:
+                cleanup_stage = stage
+                stage = "scheduler_cleanup"
                 try:
                     try:
                         if running and not handed_off:
@@ -283,10 +288,24 @@ async def spawn(
                                     "local_worker_start_cleanup_unverified"
                                 ) from error
                     finally:
-                        folder.DeleteTask(registration, 0)
+                        try:
+                            folder.DeleteTask(registration, 0)
+                        except Exception as cleanup_error:
+                            log(
+                                "scheduler_cleanup_failed",
+                                stage="scheduler_cleanup",
+                                launchStage=cleanup_stage
+                                if launch_error is not None
+                                else None,
+                                **error_fields(cleanup_error),
+                            )
+                            if launch_error is None:
+                                raise
                 finally:
                     # 计划任务的 COM 引用必须在当前线程退出 COM 前释放。
                     del folder
+                if launch_error is not None:
+                    stage = cleanup_stage
         except BaseException:
             if handed_off:
                 await worker.terminate()

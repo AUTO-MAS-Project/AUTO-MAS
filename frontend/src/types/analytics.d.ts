@@ -97,9 +97,6 @@ export type AnalyticsScreen =
   | 'queue'
   | 'scheduler'
   | 'history'
-  | 'gamesign'
-  | 'community_sign'
-  | 'community_activity'
   | 'theme_store'
   | 'settings'
   | 'taskboard'
@@ -295,20 +292,6 @@ export interface AnalyticsEventProps extends FeatureAnalyticsEventProps {
     target_kind: 'mas' | 'native' | 'unknown'
     forced: 'yes' | 'no'
     outcome: 'success' | 'failure' | 'confirmation_required'
-    duration_bucket: AnalyticsDurationBucket
-  }
-  community_login_finished: {
-    provider: 'miyoushe' | 'skland' | 'kuro' | 'taygedo'
-    stage: 'create' | 'scan' | 'save' | 'sms' | 'password'
-    outcome:
-      | 'saved'
-      | 'confirmed_unsaved'
-      | 'failure'
-      | 'expired'
-      | 'cancelled'
-      | 'replaced'
-      | 'unmounted'
-      | 'unsupported'
     duration_bucket: AnalyticsDurationBucket
   }
   notification_test_finished: {

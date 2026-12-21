@@ -22,7 +22,6 @@ from app.models.task import (
     TaskItem,
     TaskMode,
     TaskScriptItem,
-    TaskTriggerReason,
     current_task_info,
 )
 from app.plugin.base.game import DeviceHandle
@@ -41,7 +40,6 @@ from app.utils.contracts.power import PowerSignal
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from app.core.community.scheduling import CommunityTriggerSource
     from app.core.notify.coordinator import TaskReportCoordinator
     from app.core.task_manager import _TaskManager
     from app.models.config import ScriptConfigType
@@ -161,25 +159,9 @@ class ScriptExpander(TaskBase):
                         message="队列前后脚本仍在主桌面运行，请确认设置。",
                     ),
                 )
-            from app.core.notify.task_report import receive_task_community_results
-            from app.core.timer import MainTimer
 
             coordinator = Notify.create_task_report_coordinator(info)
             self.report_coordinator = coordinator
-            community_source: CommunityTriggerSource = (
-                "task_scheduled"
-                if info.info.trigger
-                in (TaskTriggerReason.TIMED, TaskTriggerReason.CYCLE)
-                else "task_startup"
-                if info.info.trigger == TaskTriggerReason.STARTUP
-                else "task_manual"
-            )
-            MainTimer.schedule_community_for_task(
-                source=community_source,
-                on_completed=lambda results: receive_task_community_results(
-                    coordinator, results
-                ),
-            )
         await self._run_extra_script(info.execution.script_before, "队列运行前脚本")
         await self._prefetch.start()
         skipped_invalid_scope = False

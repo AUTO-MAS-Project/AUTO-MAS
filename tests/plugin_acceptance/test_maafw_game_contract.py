@@ -4,7 +4,7 @@ import asyncio
 import importlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 
@@ -12,10 +12,7 @@ from app.config import ConfigCollection, config_manager
 from app.core import Config, History
 from app.core.game_manager import _GameManager
 from app.models.config.game import GameDeviceEntry, GameEntry
-from app.models.config.plugin_emulator import EmulatorDeviceEntry, EmulatorEntry
-from app.models.emulator import DeviceInfo, DeviceRef, DeviceStatus
 from app.models.task import TaskExecuteBase, TaskItem, TaskScriptItem
-from app.plugin.base.emulator import EmulatorControl
 from app.plugin.base.game import GameControl
 from app.task.history_core import TaskHistorySession
 
@@ -28,86 +25,6 @@ class DeviceBoundary(GameControl):
         self.check_subscription(uid, ticket)
 
     close = show = hide = minimize = maximize = open
-
-
-@pytest.mark.asyncio
-async def test_runner_device_services_use_explicit_account_handle(
-    isolated_app_paths, monkeypatch, tmp_path
-):
-    from maafw_adapter_kit.services import (
-        RUNNER_DEVICE_ADB_CONFIG,
-        RUNNER_DEVICE_ADB_PATH,
-        ServiceClient,
-    )
-    from maafw_runner.host.services import RunnerServices
-
-    from app.plugin.services import ServiceRegistry
-
-    manager_path = tmp_path / "ldconsole.exe"
-    adb_path = tmp_path / "adb.exe"
-    manager_path.touch()
-    adb_path.touch()
-
-    class EmulatorQueries(EmulatorControl):
-        async def refresh(self):
-            pass
-
-        async def open(self, *args, **kwargs):
-            raise AssertionError("设备配置查询不应操作设备")
-
-        close = show = hide = minimize = maximize = open
-        launch_app = open_store = create_instance = delete_instance = install_app = open
-
-        def resolve_device(self, uid):
-            return DeviceRef("ldplayer", str(self.config.info.path), "7")
-
-        def get_adb_path(self):
-            return adb_path
-
-        async def device_info(self, uid):
-            return DeviceInfo(
-                "账号设备", DeviceStatus.ONLINE, "localhost:5555", process_id=321
-            )
-
-    games = ConfigCollection.build(EmulatorEntry)
-    monkeypatch.setattr(Config, "GameConfig", games)
-    await games.activate()
-    uid = games.add(
-        EmulatorEntry,
-        payload={"info": {"path": str(manager_path), "max_wait_time": 73}},
-    )
-    await games.commit()
-    game = games[uid]
-    game.devices.add(EmulatorDeviceEntry)
-    await game.devices.commit()
-    control = _GameManager.create_control(config=game, control_class=EmulatorQueries)
-    manager = _GameManager()
-    _, ticket = await manager.subscribe(game.uid, subscriber_id=uuid4())
-    device_uid = next(iter(game.devices.keys()))
-    device = await control.subscribe_device(ticket, device_uid, "账号设备")
-    registry = ServiceRegistry()
-    service = RunnerServices()
-    registry.register(RUNNER_DEVICE_ADB_PATH, service.device_adb_path, owner="runner")
-    registry.register(
-        RUNNER_DEVICE_ADB_CONFIG, service.device_adb_config, owner="runner"
-    )
-    client = ServiceClient(registry)
-    request = {
-        "emulator_id": str(game.uid),
-        "target_id": str(game.uid),
-        "device_uid": str(device_uid),
-        "address": "localhost:5555",
-    }
-    try:
-        paths = await client.call(RUNNER_DEVICE_ADB_PATH, request, device=device)
-        assert paths["adb_path"] == str(adb_path)
-        configured = await client.call(RUNNER_DEVICE_ADB_CONFIG, request, device=device)
-        assert configured["profile"]["emulator_type"] == "ldplayer"
-        assert configured["device_config"]["adbReadyTimeout"] == 73
-        assert configured["device_config"]["config"]["command"]["InputText"][3] == "7"
-        assert control.device_usage(device_uid) == "账号设备"
-    finally:
-        await manager.unsubscribe(ticket)
 
 
 @pytest.mark.asyncio

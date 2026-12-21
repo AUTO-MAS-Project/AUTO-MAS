@@ -1,22 +1,34 @@
-"""开发态本地插件白名单：供宿主 discover/求解/热重载 与开发预检脚本共用同一候选集。"""
+"""开发态本地插件辅助：合规检查、重载编译检查与目录枚举。"""
 
 from __future__ import annotations
 
 import ast
 import os
-import tomllib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app.plugin.types import CORE_PLUGIN_NAME, PLUGIN_ID_TAG_PREFIX
-from app.utils import get_logger
 from app.utils.common.environment import is_development_environment
 
 if TYPE_CHECKING:
     from app.plugin.compliance.models import Finding
 
-logger = get_logger("开发插件选择")
+_IGNORED_PLUGIN_DIRS = frozenset(
+    {
+        ".git",
+        "__pycache__",
+        "build",
+        "dist",
+        "node_modules",
+        "pypi",
+        "site-packages",
+    }
+)
+
+
+def is_ignored_plugin_dir(name: str) -> bool:
+    """插件扫描黑名单：隐藏目录与依赖/构建产物目录不参与发现和监视。"""
+    return name.startswith(".") or name.lower() in _IGNORED_PLUGIN_DIRS
 
 
 def dev_compliance_enabled() -> bool:
@@ -74,14 +86,12 @@ def iter_local_project_dirs(scan_dirs: Iterable[Path]) -> list[Path]:
         if not root.is_dir():
             continue
         for child in sorted(root.iterdir()):
-            if child.name.startswith(".") or child.name == "pypi" or not child.is_dir():
+            if not child.is_dir() or is_ignored_plugin_dir(child.name):
                 continue
             members = [
                 meta.parent
                 for meta in sorted((child / "packages").glob("*/pyproject.toml"))
-                if not meta.parent.name.startswith(".")
-                and meta.parent.name != "pypi"
-                and meta.is_file()
+                if not is_ignored_plugin_dir(meta.parent.name) and meta.is_file()
             ]
             # 有子包的仓库允许顶层 pyproject.toml 仅声明 workspace。
             if (child / "pyproject.toml").is_file() and (
@@ -91,82 +101,3 @@ def iter_local_project_dirs(scan_dirs: Iterable[Path]) -> list[Path]:
             for project in members:
                 projects.setdefault(project.resolve(), project)
     return list(projects.values())
-
-
-def selected_dev_plugins(repo_root: Path | None = None) -> set[str] | None:
-    """读取显式选中的开发本地插件集合；未配置时返回 None（保持默认全量扫描）。
-
-    支持两种来源（环境变量优先）：
-    1. `AUTO_MAS_DEV_PLUGINS=id1,id2`（逗号分隔目录名或 plugin_id）
-    2. `<repo_root>/.automas-dev-plugins.toml` 中的 `plugins = ["id1", "id2"]`
-    """
-    raw_env = os.environ.get("AUTO_MAS_DEV_PLUGINS", "").strip()
-    if raw_env:
-        selected = {item.strip() for item in raw_env.split(",") if item.strip()}
-        selected.add(CORE_PLUGIN_NAME)
-        return selected
-
-    if repo_root is not None:
-        selection_file = repo_root / ".automas-dev-plugins.toml"
-        if selection_file.is_file():
-            try:
-                data = tomllib.loads(selection_file.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                logger.warning(
-                    "开发插件白名单 {} 解析失败，已仅保留核心插件（不再回退全量扫描）：{}",
-                    selection_file,
-                    exc,
-                )
-                return {CORE_PLUGIN_NAME}
-            raw_list = data.get("plugins")
-            if not isinstance(raw_list, list) or not all(
-                isinstance(item, str) for item in raw_list
-            ):
-                logger.warning(
-                    "开发插件白名单 {} 的 plugins 必须是字符串列表，已仅保留核心插件（不再回退全量扫描）",
-                    selection_file,
-                )
-                return {CORE_PLUGIN_NAME}
-            return {
-                CORE_PLUGIN_NAME,
-                *(item.strip() for item in raw_list if item.strip()),
-            }
-    return None
-
-
-def _declared_plugin_id(project_dir: Path) -> str | None:
-    pyproject = project_dir / "pyproject.toml"
-    if not pyproject.is_file():
-        return None
-    try:
-        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    project = data.get("project")
-    if not isinstance(project, dict):
-        return None
-    keywords = project.get("keywords")
-    if not isinstance(keywords, list):
-        return None
-    ids = [
-        k.removeprefix(PLUGIN_ID_TAG_PREFIX)
-        for k in keywords
-        if isinstance(k, str) and k.startswith(PLUGIN_ID_TAG_PREFIX)
-    ]
-    return ids[0] if len(ids) == 1 else None
-
-
-def is_local_source_selected(
-    project_dir: Path,
-    selected: set[str] | None,
-) -> bool:
-    """判断单个本地源码目录是否属于当前开发白名单（支持 monorepo 仓库名整组匹配）。"""
-    if selected is None or project_dir.name == CORE_PLUGIN_NAME:
-        return True
-    if project_dir.name in selected:
-        return True
-    parent = project_dir.parent
-    if parent.name == "packages" and parent.parent.name in selected:
-        return True
-    declared_id = _declared_plugin_id(project_dir)
-    return declared_id is not None and declared_id in selected

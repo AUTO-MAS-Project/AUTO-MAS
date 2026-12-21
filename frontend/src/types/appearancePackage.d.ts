@@ -9,7 +9,6 @@ export type AppearanceMenuIconKey =
   | 'emulators'
   | 'queue'
   | 'scheduler'
-  | 'gameSign'
   | 'history'
   | 'tools'
   | 'themeStore'
