@@ -1,20 +1,90 @@
 # 插件本地联调、验证与发布
 
-插件前端规范见 [frontend-architecture.md](frontend-architecture.md)。
+插件前端的唯一规范见 [frontend-architecture.md](frontend-architecture.md)；与本文或 `ui.md` 冲突时以架构文为准。
 
-## 本地联调
+## 1. 本地源码联调
 
-- 插件源码直接放在主仓 `plugins/` 下：单包插件一个目录，多包仓库整仓放进去（发现时会展开 `packages/*`）。本地源码优先于已安装发行包，启动后在插件中心启用。
-- 改插件前端后在插件 `frontend/` 运行 `node build.mjs`，重启后台生效，不需要打 wheel 或推 PyPI。
-- 共用库也放 `plugins/` 下，`pyproject.toml` 的 `keywords` 含 `auto-mas-library`。
-- SDK 版本读 `plugins/auto_mas_core/pyproject.toml` 的 `[project].version`，wheel 用发行元数据；开发期用 `.devN`。详见[插件环境变更](environment-changes.md)。
+1. **统一放在主仓 `plugins/` 下**（不配置外部多路径）：单包插件仓库直接克隆或复制到 `plugins/<插件目录>`（例如 `plugins/maa_adapter`、`plugins/src_adapter`）；多包仓库（Monorepo，如 `AUTO-MAS-HSR-Adapter`、`AUTO-MAS-MaaFW`、`AUTO-MAS-SignFlow`）直接整仓克隆或复制到 `plugins/<仓库目录>`，宿主发现、源码监视与 `plugin_compliance_check.py --dev` 预检会自动展开 `plugins/<仓库目录>/packages/<子包>`，无需为子包逐个建目录联接。新建专项也可直接复制模板 `examples/script-adapter-template/` 到 `plugins/example_adapter/`。
+2. 同 ID 本地源码包自动优先覆盖 `plugins/pypi/` 中已安装的发行包；启动宿主后在插件中心启用即可。
+3. **实际 SDK 版本**：源码宿主读取 `plugins/auto_mas_core/pyproject.toml` 的 `[project].version`，wheel 使用发行元数据。开发契约修订采用 `.devN`；不再从主程序版本推算，也不读取 `AUTO_MAS_DEV_CORE_VERSION`。登记、求解、环境记录和合规检查使用同一实际身份。合并修订分配与发行同步分别由 T20 #2520、T21 #2521 跟进，见[插件环境变更](environment-changes.md)。
+4. 修改插件前端后只需在插件 `frontend/` 运行 `node build.mjs` 生成 `src/<pkg>/ui/*.{js,css}` 并重启开发后端即可生效，**开发期无需打包 Python wheel 或推送 PyPI**。
+5. 未发布的共用库同样直接放在 `plugins/<库目录>` 或多包仓库的 `plugins/<仓库目录>/packages/<库目录>`（`pyproject.toml` 的 `keywords` 含 `auto-mas-library`）；需先卸载共享环境里的同名发行包，修改后重启后端生效。
 
-## 校验边界
+## 2. 按契约分层验证
 
-1. 插件版本兼不兼容主程序，都不阻断宿主启动：不兼容或失败的插件只不挂载，宿主照常启动。
-2. 不兼容一律由下游插件适配上游：不由宿主侧对下游做特殊兼容；修复宿主侧问题时要考虑对全部插件产生的影响。
+### 2.1 宿主检查与合并后配套验收
 
-## 发行件与旧档验收
+PR 和合并队列只使用本次宿主源码及测试自建的插件，保留配置、依赖求解、加载、合规与 E2E 基础设施检查。默认 pytest 不收集 `tests/plugin_acceptance/`，宿主词表审计不读取本地插件源码或 `.test-plugins`。普通 PR 和修改 SDK 的 PR 使用相同的检查。
+
+```powershell
+uv run --no-sync python -m pytest tests -q
+Set-Location frontend
+yarn audit:i18n --check
+yarn e2e:check
+```
+
+宿主合并并完成 SDK 分号后，使用[配套验收工作流](../testing/e2e.md)固定宿主提交和同一批 wheel。[验收清单](../../tests/plugin_acceptance/packages.toml) 将插件发行名映射到预期插件 ID，另列只需安装的共享库。实际版本和摘要从本批文件读取。插件须声明与清单一致的 ID，并精确依赖宿主 SDK。准备脚本离线安装，不会拉取历史源码、改写依赖或从索引补包。若工作树有旧版脚本留下的 `.test-plugins`，先移走旧目录。
+
+从仓库根目录执行以下命令可复核配套验收。Linux 和 Windows 均运行 pytest，Windows 还检查真实词表和插件初始化。
+
+```powershell
+uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir acceptance-wheels
+uv run --no-sync python -m pytest tests/plugin_acceptance -q
+$env:AUTO_MAS_E2E_REQUIRE_ALL_PLUGINS = '1'
+$env:AUTO_MAS_E2E_EXTRA_WHEELS = (Get-ChildItem acceptance-wheels -Recurse -File -Filter '*.whl').FullName -join [IO.Path]::PathSeparator
+Set-Location frontend
+yarn audit:i18n:plugins --check
+yarn e2e:plugins:check
+```
+
+### 2.2 双下游真实联调（防漂移门禁）
+
+修改宿主插件协议、原生挂载运行时（`src/host/`）、`@auto-mas/ui`、`@auto-mas/blocks`、声明式表单或 `plugins/auto_mas_core/` 时，**不能只跑主仓 mock 或旧 wheel**，必须用本地最新下游源码跑通双基线：
+
+- **Vite + Vue 整页组合黄金基线（`maa_adapter`，含托管 / 账号 / `extra` 全屏子页 / 计划表）**：
+
+```powershell
+Set-Location plugins/maa_adapter/frontend
+npx vue-tsc --noEmit
+node build.mjs
+
+Set-Location ../../..
+$env:AUTO_MAS_HOST_SOURCE = (Get-Location).Path
+$env:PYTHONPATH = "$((Get-Location).Path)\plugins\maa_adapter\src"
+uv run --no-sync python -m pytest plugins/maa_adapter/tests/ -q
+```
+
+- **零构建原生面板基线（`src_adapter`）**：
+
+```powershell
+$env:AUTO_MAS_HOST_SOURCE = (Get-Location).Path
+$env:PYTHONPATH = "$((Get-Location).Path)\plugins\src_adapter\src"
+uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
+```
+
+- **界面三零实测门禁**：启动开发端并用 Playwright 或 Electron 打开插件各页面（托管 / 账号 / 独立子页 / 计划表），确认 **0 控制台报错、0 兜底回退横幅（`插件界面不可用`）、0 裸 i18n key**。
+
+提交验证记录时，需同时注明：宿主 commit SHA、下游插件 commit SHA，以及本次测试跑的是本地源码还是本批 wheel。
+
+### 2.3 宿主面板与保存队列回归
+
+在 `frontend/` 运行 `yarn test src/host src/composables/useSaveQueue.test.ts`。`src/host/PluginUiMount.test.ts` 覆盖以下契约：
+
+- 安装宿主运行时后，`globalThis.__AUTO_MAS_HOST__.host.usePanel` 可调用，原有注入键仍可用。
+- 宿主注入的 `panel.saveConfig` 与 `usePanel(panel).saveConfig` 都经过同一条 `useSaveQueue`。
+- 两个入口的并发保存按入队顺序执行，前一笔保存期间到达的写入也会执行。
+
+### 2.4 本地 PR 预检
+
+在主仓提交前运行：
+
+```powershell
+uv run --no-sync python scripts/pr_check.py
+# 纯文档 / Skill / 测试 / CI 改动使用：
+uv run --no-sync python scripts/pr_check.py --skip-changelog
+```
+
+### 2.5 发行件与旧档验收
 
 环境变更方案尚在 [#2435](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435) 分阶段实施。发行件验收从实际发行源取得官方、第三方及旧档迁移样本，核对 wheel 的 `Requires-Dist` 是否支持实际目标 Core，固定宿主和合规规则提交，并记录构建、检查、发布及候选复核的同一制品摘要。快速迭代期对维护范围内的配套 wheel，另按发版要求核对 `auto-mas-core==<已验SDK>`。Windows、Linux 使用各自实际适配的制品，通用 wheel 可共用。源码联调、锁定旧 wheel 回归、候选通过和正式发行验收分别记录。影子检查（shadow check）与显式严格检查分别记录未运行、通过或失败。
 
@@ -32,11 +102,15 @@ SDK 契约变更合入 `dev` 并完成分号后，按宿主实际 SDK 版本验�
 
 将通过验收的宿主、Runtime、安装程序和 wheel 列入[支持表](acceptance/support-table.md)，附平台、版本、提交及各阶段制品摘要。阶段命令与状态口径见[发行件验收](acceptance/README.md)：`scripts/plugin_release_acceptance.py` 从 Simple 发行源核对精确 SDK、T04 `provenance` 摘要与已装版本升级，缺包归「待验收」。用这组发行件执行[四条路径和故障恢复验收](environment-changes.md#发行验收)后再启用新入口。
 
-## 打包与发布
+## 3. 打包与发布
 
-1. 构建后检查 wheel 内容：
-   - `i18n/{zh-CN,en-US,ja-JP}.json`（旧名 `zh_CN.json` / `en.json` / `ja.json` 仍兼容）
-   - `ui/manifest.json` 及 `*.js` / `*.css` 产物，无 `.html`
-   - `Keywords` 含 `auto-mas-plugin` 与 `auto-mas-id:<id>`
-2. 插件仓维护 `CHANGELOG.md`，在 `pyproject.toml` 配置 `Changelog` 链接；打 tag 后 CI 构建 wheel 并发布到 PyPI，市场索引自动同步。
-3. 测试与发布完整步骤见[插件发布指南](https://doc.auto-mas.top/plugin/start/publish.html)，主仓验证命令见 [scripts/README.md](../../scripts/README.md)。
+1. **构建前检查 wheel 内容**：运行 `python -m build` 后检查 `.whl` 归档，确认包含：
+   - `i18n/{zh-CN,en-US,ja-JP}.json`（推荐名）。后端同时接受兼容名 `zh_CN.json` / `en.json` / `ja.json`
+   - `ui/manifest.json` 及全部 `*.js` / `*.css` 产物（无 `.html` 残留）
+   - 元数据中 `Keywords` 含 `auto-mas-plugin` 与 `auto-mas-id:<id>`
+2. **发布到 PyPI**：插件仓维护 `CHANGELOG.md`（标题格式 `## [版本] - 日期`），在 `pyproject.toml` 配置公开 `Changelog` 链接；按插件仓库现有发版流打 tag 后 CI 自动构建 wheel 并发布到 PyPI，市场索引自动同步。
+3. **主仓前端测试包（按需）**：
+   ```powershell
+   gh workflow run ci-package.yml --repo AUTO-MAS-Project/AUTO-MAS --ref dev -f alpha=true
+   ```
+4. 完整发版步骤见[插件发布指南](https://doc.auto-mas.top/plugin/start/publish.html)。
