@@ -56,6 +56,13 @@ _POLICY_FIELDS: Mapping[str, tuple[NotifyChannelField, ...]] = {
         ),
         NotifyChannelField(
             group="Notify",
+            name="IfSendTaskRetry",
+            label_key="core.setting.notify.taskRetry",
+            control="bool",
+            tip_key="core.setting.notify.taskRetryTip",
+        ),
+        NotifyChannelField(
+            group="Notify",
             name="IfSendStatistic",
             label_key="core.setting.notify.statistics",
             control="bool",

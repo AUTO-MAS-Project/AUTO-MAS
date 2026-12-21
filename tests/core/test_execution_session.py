@@ -23,6 +23,8 @@ from app.execution_session.types import (
 from app.models.config import ScriptEntry
 from app.models.config.queue import QueueItem
 from app.models.task import TaskScriptItem
+from tests.support.retry_notifications import notification as notification
+from tests.support.retry_notifications import set_enabled
 from tests.support.scheduler import scheduler as scheduler
 
 
@@ -454,9 +456,20 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "Power"):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["script", "user", "derived", "host_derived"])
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "script",
+        "user",
+        "derived",
+        "derived_notify_failure",
+        "host_derived",
+        "retry_enabled_after_snapshot",
+        "retry_disabled_after_snapshot",
+    ],
+)
 async def test_real_l3_replays_validation_and_derived_result(
-    scheduler, tmp_path, monkeypatch, stage
+    scheduler, tmp_path, monkeypatch, stage, notification
 ):
     import importlib
     import os
@@ -485,6 +498,7 @@ from app.execution_session.services import is_worker
 from app.models.config import ScriptEntry, UserEntry
 from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
 from app.task.mode_worker import AutoProxyWorker
+from app.task.run_flow import begin_attempt
 from app.task.user_expander import UserExpander
 
 
@@ -540,6 +554,9 @@ class SyntheticWorker(AutoProxyWorker):
         return None
 
     async def main_logic(self) -> None:
+        begin_attempt(self, 1, phase="work", limit=3)
+        begin_attempt(self, 2, phase="work", limit=3)
+        begin_attempt(self, 3, phase="work", limit=3)
         result = self.user_config.result
         assert result.host_multiplier == 0
         result.checkpoint = 7
@@ -607,6 +624,9 @@ class PLUGIN(ScriptAdapterPlugin):
 
     class LocalWorker(Child):
         async def spawn_worker(self, session, *, worker_spec):
+            # The host built the worker configuration snapshot before spawn.
+            if switch_retry:
+                await set_enabled(client, stage == "retry_enabled_after_snapshot")
             env = os.environ.copy()
             root = worker_spec.source_root
             env["PYTHONPATH"] = os.pathsep.join(
@@ -654,7 +674,15 @@ class PLUGIN(ScriptAdapterPlugin):
         monkeypatch.setattr(Plugin, "check_prefetch", decl.prefetch_check)
         (tmp_path / "work").mkdir()
         (tmp_path / "game").mkdir()
-        if stage in {"derived", "host_derived"}:
+        switch_retry = stage in {
+            "retry_enabled_after_snapshot",
+            "retry_disabled_after_snapshot",
+        }
+        if switch_retry or stage in {
+            "derived",
+            "derived_notify_failure",
+            "host_derived",
+        }:
             # 存在性检查的占位文件，测试不会启动它。
             (tmp_path / "game" / "synthetic_app.exe").touch()
         payload = (
@@ -706,13 +734,41 @@ class PLUGIN(ScriptAdapterPlugin):
 
         report = AsyncMock(return_value=DispatchResult(queued=True))
         monkeypatch.setattr(Notify, "push_proxy_result", report)
+        client, relay = notification
+        initial_retry = stage in {
+            "derived",
+            "derived_notify_failure",
+            "retry_disabled_after_snapshot",
+        }
+        send_retry = not initial_retry if switch_retry else initial_retry
+        await set_enabled(client, initial_retry)
+        if stage == "derived_notify_failure":
+            relay.status_code = 503
+            relay.gate = asyncio.Event()
         expander = script_expander.ScriptExpander(
             task, _TaskManager(plugin_expander=Mock(side_effect=AssertionError))
         )
-        await asyncio.wait_for(expander._run_script(script), 30)
+        try:
+            with Notify.task_notification_batch(task_id=task.task_id):
+                await asyncio.wait_for(expander._run_script(script), 30)
+            if relay.gate is not None:
+                await asyncio.wait_for(relay.started.wait(), 2)
+                assert script.status == script.users[uid].status == "完成"
+        finally:
+            if relay.gate is not None:
+                relay.gate.set()
+        assert await Notify.tasks.drain_notifications(2)
+        if send_retry:
+            assert len(relay.sent) == 2
+            assert sorted(
+                item["message"].split("第 ")[1].split()[0] for item in relay.sent
+            ) == ["2/3", "3/3"]
+            assert all(item["title"] == "任务重试" for item in relay.sent)
+        else:
+            assert relay.sent == []
         assert not entry.is_locked
         assert (await manager.request_close(child)).closed
-        if stage in {"user", "derived"}:
+        if switch_retry or stage in {"user", "derived", "derived_notify_failure"}:
             assert script.users[skip].status == "跳过", (
                 script.status,
                 script.current.log,
@@ -723,7 +779,7 @@ class PLUGIN(ScriptAdapterPlugin):
         if stage != "script":
             assert not entry.users[account].is_locked
             assert not entry.users[disabled].is_locked
-        if stage == "derived":
+        if switch_retry or send_retry:
             assert script.status == script.users[uid].status == "完成"
             persisted = entry.users[account].result
             assert (persisted.checkpoint, persisted.derived_result) == (7, 21)
@@ -992,7 +1048,7 @@ async def test_disconnect_during_account_cleanup_does_not_wait_for_reply(monkeyp
         await running.wait()
         raise EOFError
 
-    async def execute(request, connection, *, log=None):
+    async def execute(request, connection, *, log=None, retry_jobs=None):
         running.set()
         try:
             await connection.call("acquire")
@@ -1056,7 +1112,7 @@ async def test_worker_diagnostics_distinguish_ready_run_and_business_failure(
         async def drain(self):
             pass
 
-    async def fail(request, bridge, *, log):
+    async def fail(request, bridge, *, log, retry_jobs=None):
         assert request["private"] == marker
         raise ModuleNotFoundError(marker)
 

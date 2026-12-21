@@ -435,11 +435,12 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         logger.info(f"开始代理账号: {self.cur_user_uid}")
         await self.cur_user_item.set_state(status="运行")
 
-        for i in range(self.script_config.Run.RunTimesLimit):
+        attempt_limit = self.script_config.Run.RunTimesLimit
+        for i in range(attempt_limit):
             if self.run_complete:
                 break
             self._attempt_started = False
-            begin_attempt(self, i + 1)
+            begin_attempt(self, i + 1, limit=attempt_limit)
             logger.info(
                 f"账号 {self.cur_user_item.name} - 尝试次数: {i + 1}/{self.script_config.Run.RunTimesLimit}"
             )

@@ -2163,6 +2163,8 @@
   "core.setting.notify.recruit": "Skicka toppnivårekryteringsvarningar",
   "core.setting.notify.recruitTip": "Tryck på en varning när rekrytering visar Senior Operator-taggen",
   "core.setting.notify.resultTime": "Skicka aktivitetsresultat",
+  "core.setting.notify.taskRetry": "Nytt försök",
+  "core.setting.notify.taskRetryTip": "Avisera via aktiva globala kanaler när en automatisk uppgift faktiskt gör ett nytt försök.",
   "core.setting.notify.resultTimeTip": "Tryck på resultatet av en aktivitet som körs vid det valda ögonblicket",
   "core.setting.notify.retryLoad": "Försök igen",
   "core.setting.notify.sendTest": "Skicka ett testmeddelande",

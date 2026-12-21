@@ -283,6 +283,11 @@ class GlobalConfig(DomainEntry):
             default_factory=lambda: False, description="是否发送六星通知"
         )
 
+        IfSendTaskRetry: bool = Field(
+            default_factory=lambda: False,
+            description="是否在自动代理实际重试时推送通知",
+        )
+
         IfSendStatistic: bool = Field(
             default_factory=lambda: False, description="是否发送统计信息"
         )

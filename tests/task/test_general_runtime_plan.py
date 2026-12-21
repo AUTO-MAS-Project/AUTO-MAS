@@ -13,6 +13,8 @@ from app.models.task import TaskMode
 from app.task.general import AutoProxy
 from app.task.general.manager import GeneralManager
 from app.utils import UTC4
+from tests.support.retry_notifications import notification as notification
+from tests.support.retry_notifications import set_enabled
 from tests.support.scheduler import create_runtime_tree
 from tests.support.scheduler import scheduler as scheduler
 
@@ -57,6 +59,7 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     monkeypatch,
     mode,
     outcome,
+    notification,
 ):
     manager, scripts, _, sid = scheduler
     # 为按账号嵌套的计划运行副本预留 Windows 路径长度。
@@ -140,6 +143,14 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     sleep = asyncio.sleep
     monkeypatch.setattr(asyncio, "sleep", lambda delay: sleep(min(delay, 0.01)))
     monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: GeneralManager})
+    client, relay = notification
+    send_retry = mode == "File" and outcome == "success"
+    if send_retry:
+        from app.core import Notify
+        from app.task import script_expander
+
+        await set_enabled(client, True)
+        monkeypatch.setattr(script_expander, "Notify", Notify)
     start_day = datetime.now(UTC4).date()
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
@@ -149,6 +160,14 @@ async def test_plan_retry_and_next_account_read_their_own_config(
         await asyncio.wait_for(replay_started.wait(), timeout=10)
         await asyncio.wait_for(manager.stop(uid), timeout=5)
     await asyncio.wait_for(run.accomplish.wait(), timeout=10)
+    if send_retry:
+        assert await Notify.tasks.drain_notifications(2)
+        assert len(relay.sent) == 1
+        assert relay.sent[0]["title"] == "任务重试"
+        assert "script · first" in relay.sent[0]["message"]
+        assert "第 2/2 次尝试" in relay.sent[0]["message"]
+    else:
+        assert relay.sent == []
 
     if outcome != "success":
         assert events.count("replay") == 1

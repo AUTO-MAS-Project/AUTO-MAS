@@ -2163,6 +2163,8 @@
   "core.setting.notify.recruit": "公開求人の高レア通知",
   "core.setting.notify.recruitTip": "公開求人に『上級エリート』のタグが出たときに通知します",
   "core.setting.notify.resultTime": "タスク結果の通知タイミング",
+  "core.setting.notify.taskRetry": "タスク再試行",
+  "core.setting.notify.taskRetryTip": "自動実行が実際に再試行を始めたとき、有効な全体通知先に通知します。",
   "core.setting.notify.resultTimeTip": "選んだタイミングでタスクの実行結果を送信します",
   "core.setting.notify.retryLoad": "再試行",
   "core.setting.notify.sendTest": "テスト通知を送信",

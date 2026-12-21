@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import datetime
 
+from app.core.notify.task_retry import observe_task_retries
 from app.models.config import (
     GeneralConfig,
     UserConfigType,
@@ -278,7 +279,14 @@ class ScriptAutoProxyBase[S: ProxyScriptConfigType, U: UserConfigType](TaskExecu
         timeout = asyncio.timeout(self.run_timeout_seconds)
         try:
             async with timeout:
-                await self.main_task()
+                with observe_task_retries(
+                    self,
+                    self.task_info,
+                    self.script_info.name,
+                    self.cur_user_item.name,
+                    is_cancelled=lambda: self.stopped_manually,
+                ):
+                    await self.main_task()
         except TimeoutError:
             # 脚本内部的 TimeoutError 仍交给原异常流程处理。
             if not timeout.expired():

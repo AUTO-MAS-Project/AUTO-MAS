@@ -243,6 +243,26 @@ class NotificationManager:
             task_info=task_info,
         )
 
+    def submit_task_retry(
+        self, payload: NotifyPayload, *, task_info: TaskItem
+    ) -> DispatchResult:
+        """按宿主当前设置即时入队；拒绝入队时也不让专项等待发信。"""
+        if not Config.setting.Notify.IfSendTaskRetry:
+            return DispatchResult()
+        target = self.global_target(include_system=True, empty_policy="skip")
+        if not target.channels:
+            return DispatchResult()
+        task_id = task_info.task_id
+
+        async def deliver() -> DispatchResult:
+            result = await self.dispatch(payload, [target])
+            self.tasks.consume_notification_result(result, task_id=task_id)
+            return result
+
+        return DispatchResult(
+            queued=self.tasks.submit_task_notification(deliver, immediate=True)
+        )
+
     def task_notification_batch(
         self, *, task_id: str | None, coordinator: TaskReportCoordinator | None = None
     ) -> AbstractContextManager[None]:
