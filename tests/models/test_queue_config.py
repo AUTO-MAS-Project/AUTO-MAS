@@ -31,6 +31,22 @@ class QueueConfigStartupModeMigrationTest(unittest.IsolatedAsyncioTestCase):
     def read_config(self) -> dict:
         return _utils_io.read_dict_file(self.config_path)
 
+    async def test_startup_boundary_persists_without_rewriting_last_run(self) -> None:
+        last = datetime.fromisoformat("2026-12-19T03:58:00+08:00")
+        self.write_config(
+            {
+                "Info": {"StartUpMode": "DailyFirst"},
+                "Data": {"LastStartupTime": last.isoformat()},
+            }
+        )
+        queue = await activate_config(QueueConfig(), self.config_path)
+        self.assertEqual(queue.Info.StartUpDayBoundary, "00:00")
+        queue.Info.StartUpDayBoundary = "04:00"
+        await queue.commit()
+        fresh = await activate_config(QueueConfig(), self.config_path)
+        self.assertEqual(fresh.Info.StartUpDayBoundary, "04:00")
+        self.assertEqual(fresh.Data.LastStartupTime, last)
+
     async def test_legacy_queue_profile_migrates_once_without_losing_items_or_clocks(
         self,
     ) -> None:

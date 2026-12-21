@@ -1638,6 +1638,8 @@
   "core.queue.runScriptBefore": "队列运行前执行脚本",
   "core.queue.scheduled": "定时运行",
   "core.queue.selectLabel": "队列选择",
+  "core.queue.startupDayBoundary": "每日分界时间",
+  "core.queue.startupDayBoundaryHint": "本机时间；到点不会自动运行。",
   "core.queue.time.Friday": "周五",
   "core.queue.time.Monday": "周一",
   "core.queue.time.Saturday": "周六",

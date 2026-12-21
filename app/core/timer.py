@@ -52,6 +52,21 @@ def _local_now() -> datetime:
     return datetime.now().astimezone()
 
 
+def _startup_day(instant: datetime, boundary: time) -> date:
+    """每日首次启动的本地业务日；用该瞬间自己的本地偏移，不借用今天的偏移。"""
+    wall = instant.astimezone().replace(tzinfo=None)
+    reset = datetime.combine(wall.date(), boundary)
+    # 春季跳过的钟点在跳表时算跨日；秋季重复的钟点只在第一次到达时跨日。
+    if wall >= reset or instant.timestamp() >= reset.timestamp():
+        return wall.date()
+    return wall.date() - timedelta(days=1)
+
+
+def _daily_start_due(last: datetime, now: datetime, boundary: str) -> bool:
+    reset = time.fromisoformat(boundary)
+    return _startup_day(last, reset) != _startup_day(now, reset)
+
+
 def _timed_slots_in_window(
     prev_wall: datetime, now_wall: datetime, time_str: str | time | datetime
 ) -> list[datetime]:
@@ -491,8 +506,11 @@ class _MainTimer:
                         queue.Info.StartUpMode == "Always"
                         or (
                             queue.Info.StartUpMode == "DailyFirst"
-                            and queue.Data.LastStartupTime.astimezone(now.tzinfo).date()
-                            != now.date()
+                            and _daily_start_due(
+                                queue.Data.LastStartupTime,
+                                now,
+                                queue.Info.StartUpDayBoundary,
+                            )
                         )
                     )
                 )

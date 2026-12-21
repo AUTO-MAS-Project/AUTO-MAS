@@ -1638,6 +1638,8 @@
   "core.queue.runScriptBefore": "キューの実行前にスクリプトを実行",
   "core.queue.scheduled": "定時実行",
   "core.queue.selectLabel": "キュー選択",
+  "core.queue.startupDayBoundary": "日付の切り替え時刻",
+  "core.queue.startupDayBoundaryHint": "ホストの現地時刻です。この時刻に自動実行はしません。",
   "core.queue.time.Friday": "金",
   "core.queue.time.Monday": "月",
   "core.queue.time.Saturday": "土",

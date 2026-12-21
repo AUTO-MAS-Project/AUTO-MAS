@@ -1638,6 +1638,8 @@
   "core.queue.runScriptBefore": "Kör ett manus före köen",
   "core.queue.scheduled": "Kör på schemat",
   "core.queue.selectLabel": "Kö",
+  "core.queue.startupDayBoundary": "Dygnsgräns",
+  "core.queue.startupDayBoundaryHint": "Lokal tid på värddatorn. En körning startas inte vid den tiden.",
   "core.queue.time.Friday": "fre",
   "core.queue.time.Monday": "mån",
   "core.queue.time.Saturday": "lör",

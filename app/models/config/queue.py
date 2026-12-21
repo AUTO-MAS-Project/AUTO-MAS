@@ -241,6 +241,12 @@ class QueueConfig(DomainEntry):
             default_factory=lambda: None, description="队列运行前脚本路径"
         )
 
+        StartUpDayBoundary: str = Field(
+            default="00:00",
+            pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+            description="每日首次启动的本地分界时间（HH:mm）",
+        )
+
         StartUpMode: Literal["Never", "Always", "DailyFirst"] = Field(
             default_factory=lambda: "Never", description="是否在启动时自动运行"
         )
