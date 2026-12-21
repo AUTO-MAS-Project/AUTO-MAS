@@ -21,6 +21,10 @@ const query = useQuery({
       props.scriptId && props.scriptId !== '-' ? props.scriptId : undefined
     ),
 })
+function refreshOnOpen(open: boolean) {
+  // 配置页保存路径或控制器后不触发全局查询失效，展开下拉框时重新核对当前托管能力。
+  if (open && !query.isFetching.value) void query.refetch()
+}
 const label = computed(() => t('bootstrap.desktopSession.executionSession'))
 const options = computed(() =>
   (query.data.value?.data ?? []).map(option => {
@@ -51,6 +55,7 @@ const options = computed(() =>
     :status="query.isError.value ? 'error' : undefined"
     :size="scope === 'queue_item' ? 'small' : 'large'"
     style="width: 100%"
+    @dropdown-visible-change="refreshOnOpen"
     @change="(next: string) => $emit('change', next)"
   />
 </template>
