@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import time
 import winreg
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import psutil
 import pywintypes
 import win32file
 import win32security
@@ -14,6 +17,7 @@ import win32service as scm
 import win32ts
 from win32com.shell import shell
 
+from app.execution_session.child_session import pending_reboot
 from app.utils.common.io import atomic_write
 
 from . import bundled, system
@@ -102,7 +106,7 @@ def _prepare() -> tuple[UUID, dict, Path, bundled.WrapperPackage]:
         return transaction, raw, work, package
 
 
-def _verify_running(transaction: UUID) -> None:
+def _verify_running(transaction: UUID, *, attempts: int = 1) -> None:
     deployed = bundled.deployed_dll(transaction)
     if system._dll_path() != deployed:
         raise StepBlocked("service_dll_readback_mismatch")
@@ -112,12 +116,46 @@ def _verify_running(transaction: UUID) -> None:
             raise StepBlocked("term_service_not_running")
         pid = status["ProcessId"]
     bundled.verify_loaded(pid, deployed)
-    if not any(
-        entry["WinStationName"].casefold() == "rdp-tcp"
-        and entry["State"] == win32ts.WTSListen
-        for entry in system._sessions()
+    # 服务已运行时监听器仍可能正在初始化，先短暂复查，避免误报重启或回退。
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(0.5)
+        if any(
+            entry["WinStationName"].casefold() == "rdp-tcp"
+            and entry["State"] == win32ts.WTSListen
+            for entry in system._sessions()
+        ):
+            return
+    raise StepBlocked("rdp_listener_missing")
+
+
+def _listener_reboot_reason(
+    raw: dict, baseline: int | None, started: datetime
+) -> str | None:
+    # 仅在服务和随包 DLL 已验证、仅监听未就绪时，沿用桌面分身的证据。
+    if _policy_restricts_rdp():
+        return None
+    expected = dict(inventory.SETTINGS)
+    if raw["policySingleSessionPresent"]:
+        expected[inventory.POLICY, "fSingleSessionPerUser"] = 1
+    for (key, name), value in expected.items():
+        if system._registry(key, name) != (value, winreg.REG_DWORD):
+            return None
+    enabled_here = any(
+        key == system.TERM_SERVER
+        and name == "fDenyTSConnections"
+        and original
+        and tuple(original) == (1, winreg.REG_DWORD)
+        for key, name, original in raw["registry"]
+    )
+    if (
+        enabled_here
+        and pending_reboot.recent_lsm_access_denied(baseline, started) is not None
     ):
-        raise StepBlocked("rdp_listener_missing")
+        return "lsm_access_denied"
+    if pending_reboot.windows_update_pending():
+        return "windows_pending_reboot"
+    return None
 
 
 def unlock() -> dict:
@@ -126,13 +164,28 @@ def unlock() -> dict:
         raw["state"] = "applying"
         _save(work, raw)
         bundled.stage(transaction, package)
+        baseline = pending_reboot.lsm_baseline()
+        started = datetime.now(UTC)
         bundled.restart_service(
             lambda: bundled.apply_registry(transaction, raw), start_after=True
         )
-        _verify_running(transaction)
+        try:
+            _verify_running(transaction, attempts=5)
+        except StepBlocked as blocked:
+            if str(blocked) != "rdp_listener_missing":
+                raise
+            reason = _listener_reboot_reason(raw, baseline, started)
+            if not reason:
+                raise
+            # 部署完成仍允许卸载。等待重启不当作连接就绪，也不占用分身的修复记录。
+            raw["rebootReason"] = reason
+            raw["rebootBootTime"] = psutil.boot_time()
         raw["state"] = "completed"
         _save(work, raw)
-        return {"state": "completed", "transactionId": str(transaction)}
+        return {
+            "state": "pending_reboot" if "rebootReason" in raw else "completed",
+            "transactionId": str(transaction),
+        }
     except Exception as error:
         from app.utils import get_logger
 
@@ -153,9 +206,14 @@ def unlock() -> dict:
                 _save(work, raw)
             except Exception:
                 pass
-            recovered = {"state": "recovery_required", "transactionId": str(transaction)}
+            recovered = {
+                "state": "recovery_required",
+                "transactionId": str(transaction),
+            }
         return {
             "state": recovered.get("state", "recovery_required"),
             "transactionId": str(transaction),
-            "error": getattr(error, "args", [type(error).__name__])[0],
+            "error": str(error)
+            if isinstance(error, StepBlocked)
+            else "rdp_unlock_failed",
         }

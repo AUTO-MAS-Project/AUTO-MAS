@@ -1,11 +1,23 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import type { AppConfirmation } from '../services/desktopSessionProtocol'
+import messages from '../services/localRdpMessages.json'
+import { previewSurface } from '../services/localPreviewSurface'
 import { randomUUID } from 'node:crypto'
 import { getLocalApiEndpoint } from './initializationHandlers'
 import { isApplicationWindowSender } from './analyticsHandlers'
+import { createSessionPreviewWindow } from '../services/sessionPreviewWindow'
 import { guardSessionPreviewClose } from '../services/sessionPreviewClose'
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
 import { startTemporaryChannelTask } from '../services/temporarySessionTasks'
-import { getBackendOwnership } from '../services/instanceConfig'
+import { getBackendOwnership, getDevelopmentServerUrl } from '../services/instanceConfig'
+import type {
+  PreviewPrompt,
+  PreviewAnswer,
+  LocalRdpPreviewPreferences,
+  LocalRdpPreviewState,
+} from '../services/localRdpPreviewProtocol'
 import type {
   LocalRdpChannel,
   LocalRdpResolution,
@@ -17,6 +29,13 @@ type Preview = {
   requestId: string
   abort: AbortController
   shown: boolean
+  surface: ReturnType<typeof previewSurface>
+  size?: [number, number]
+  mode?: LocalRdpChannel['controlMode']
+  toolbarBusy?: boolean
+  rendererReady?: boolean
+  prompt?: PreviewPrompt & { resolve: (choice: PreviewAnswer) => void }
+  finishPicker?: () => void
   connected: boolean
   released: boolean
   detaching?: Promise<void>
@@ -48,7 +67,10 @@ async function host<T extends object>(
 
 export function registerLocalRdp(
   mainWindow: () => BrowserWindow | null,
-  quitPending: () => boolean = () => false
+  quitPending: () => boolean = () => false,
+  preferences: () => LocalRdpPreviewPreferences = () => ({}),
+  icon?: string,
+  confirmInApp?: (owner: BrowserWindow, copy: AppConfirmation) => Promise<boolean | null>
 ): {
   readonly pendingSystemOperations: boolean
   waitForSystemOperations: () => Promise<void>
@@ -124,6 +146,7 @@ export function registerLocalRdp(
       ...snapshot,
       channels: snapshot.channels.map(channel => {
         const preview = previews.get(channel.id)
+        if (preview) preview.mode = channel.phase === 'connected' ? channel.controlMode : undefined
         let previewState: LocalRdpChannel['previewState'] = 'none'
         if (preview && !preview.released && !preview.window.isDestroyed()) {
           previewState = preview.detaching ? 'closing' : preview.connected ? 'attached' : 'opening'
@@ -167,11 +190,47 @@ export function registerLocalRdp(
     return operation
   }
 
-  async function connect(
-    id: string,
-    owner: BrowserWindow,
-    resolution: LocalRdpResolution
-  ): Promise<LocalRdpState> {
+  const toolbarPath = join(__dirname, '../../dist/local-rdp-preview.html')
+  const devServer = getDevelopmentServerUrl()
+  const toolbarUrl = devServer
+    ? new URL('local-rdp-preview.html', devServer).href
+    : pathToFileURL(toolbarPath).href
+
+  function previewLocale(language: unknown) {
+    const locale =
+      typeof language === 'string' && language !== 'system' ? language : app.getLocale()
+    const keys = Object.keys(messages) as (keyof typeof messages)[]
+    return (
+      keys.find(k => k === locale) ??
+      keys.find(k => k.split('-')[0] === locale.split('-')[0]) ??
+      'en-US'
+    )
+  }
+
+  function askPreview(p: Preview, kind: PreviewPrompt['kind']): Promise<PreviewAnswer> {
+    if (p.prompt || !p.rendererReady || p.window.isDestroyed()) return Promise.resolve('cancel')
+    const id = randomUUID()
+    return new Promise(resolve => {
+      p.prompt = { id, kind, resolve }
+      p.window.webContents.send('local-rdp:prompt', { id, kind })
+    })
+  }
+
+  function cancelPrompt(p: Preview) {
+    p.rendererReady = false
+    p.prompt?.resolve('cancel')
+    p.prompt = undefined
+  }
+
+  function reveal(preview: Preview) {
+    preview.shown = true
+    if (preview.window.isMinimized()) preview.window.restore()
+    preview.window.show()
+    preview.window.focus()
+    watchWindows()
+  }
+
+  async function connect(id: string, resolution: LocalRdpResolution): Promise<LocalRdpState> {
     const existing = previews.get(id)
     if (existing) {
       if (!existing.window.isDestroyed()) {
@@ -180,12 +239,7 @@ export function registerLocalRdp(
           channel => channel.id === id && channel.phase !== 'idle'
         )
         if (active) {
-          if (existing.connected) {
-            existing.shown = true
-            existing.window.show()
-            existing.window.focus()
-            watchWindows()
-          }
+          if (existing.connected) reveal(existing)
           return withPreviewState(snapshot)
         }
         releaseWindow(id, existing)
@@ -193,17 +247,20 @@ export function registerLocalRdp(
         previews.delete(id)
       }
     }
-    const window = new BrowserWindow({
-      parent: owner,
-      title: 'AUTO-MAS · RDP',
-      width: 1080,
-      height: 700,
-      minWidth: 480,
-      minHeight: 300,
-      show: false,
-      webPreferences: { sandbox: true, contextIsolation: true },
+    const window = createSessionPreviewWindow('AUTO-MAS · RDP', icon, {
+      sandbox: true,
+      preload: join(__dirname, '../localRdpPreviewPreload.js'),
     })
+    window.setMenu(null)
+    let surface: Preview['surface']
+    try {
+      surface = previewSurface(window)
+    } catch (error) {
+      window.destroy()
+      throw new Error('local_preview_window_invalid', { cause: error })
+    }
     const preview: Preview = {
+      surface,
       window,
       requestId: randomUUID(),
       abort: new AbortController(),
@@ -212,6 +269,9 @@ export function registerLocalRdp(
       released: false,
     }
     previews.set(id, preview)
+    window.webContents.on('render-process-gone', () => cancelPrompt(preview))
+    window.webContents.on('did-start-loading', () => cancelPrompt(preview))
+    window.once('closed', () => cancelPrompt(preview))
     guardSessionPreviewClose(
       window,
       () => preview.released || appQuitting,
@@ -223,33 +283,46 @@ export function registerLocalRdp(
             .catch(() => undefined)
           return
         }
+        if (preview.prompt || preview.toolbarBusy) return
+        const restore = surface.park()
         try {
-          const { response } = await dialog.showMessageBox(window, {
-            type: 'question',
-            title: '本地多用户预览',
-            message:
-              '手动接管时仅断开预览会保留会话；MAS 接管仍按任务与空闲规则收尾。注销会结束该会话中的程序。',
-            buttons: ['取消', '仅断开预览', '注销会话'],
-            cancelId: 0,
-            defaultId: 0,
-            signal: nativePromptAbort.signal,
-          })
+          // Only use a native prompt if the sandboxed preview has not initialized or crashed.
+          const choice = preview.rendererReady
+            ? await askPreview(preview, 'close')
+            : (['cancel', 'detach', 'logoff'] as const)[
+                (
+                  await dialog.showMessageBox(window, {
+                    type: 'question',
+                    title: '本地多用户预览',
+                    message:
+                      '手动接管时仅断开预览会保留会话；MAS 接管仍按任务与空闲规则收尾。注销会结束该会话中的程序。',
+                    buttons: ['取消', '仅断开预览', '注销会话'],
+                    cancelId: 0,
+                    defaultId: 0,
+                    signal: nativePromptAbort.signal,
+                  })
+                ).response
+              ]
           if (appQuitting || quitPending() || previews.get(id) !== preview) return
-          if (response === 1) await detach(id, preview)
-          else if (response === 2) {
+          if (choice === 'detach') await detach(id, preview)
+          else if (choice === 'logoff') {
             await host('local-preview/close', { id, requestId: preview.requestId, mode: 'logoff' })
           } else return
           releaseWindow(id, preview)
         } catch {
           if (!appQuitting && !quitPending() && !window.isDestroyed()) {
-            await dialog
-              .showMessageBox(window, {
-                type: 'warning',
-                message: '未能确认本地会话已收尾；预览保留，请确认没有运行或排队任务后重试。',
-                signal: nativePromptAbort.signal,
-              })
-              .catch(() => undefined)
+            if (preview.rendererReady) await askPreview(preview, 'failure')
+            else
+              await dialog
+                .showMessageBox(window, {
+                  type: 'warning',
+                  message: '未能确认本地会话已收尾；预览保留，请确认没有运行或排队任务后重试。',
+                  signal: nativePromptAbort.signal,
+                })
+                .catch(() => undefined)
           }
+        } finally {
+          restore()
         }
       }
     )
@@ -260,28 +333,45 @@ export function registerLocalRdp(
       }
     })
     try {
-      const snapshot = await host<LocalRdpState>(
+      if (devServer) await window.loadURL(toolbarUrl)
+      else await window.loadFile(toolbarPath)
+      if (
+        previews.get(id) !== preview ||
+        preview.abort.signal.aborted ||
+        appQuitting ||
+        quitPending()
+      )
+        throw new Error('session_app_transition')
+      const snapshot = await host<LocalRdpState & { size?: [number, number] }>(
         'local-preview/attach',
         {
           id,
           requestId: preview.requestId,
-          hwnd: window.getNativeWindowHandle().readBigUInt64LE().toString(),
+          hwnd: surface.handle.toString(),
           parentPid: process.pid,
           resolution,
         },
         preview.abort.signal
       )
-      if (window.isDestroyed()) return state()
+      // Detach can own the window even while its acknowledgement is in flight.
+      if (window.isDestroyed() || preview.abort.signal.aborted || previews.get(id) !== preview)
+        return state()
       const channel = snapshot.channels.find(item => item.id === id && item.phase === 'connected')
       if (!channel) throw new Error('local_preview_disconnected')
-      window.setTitle(`RDP · ${channel.username}`)
+      window.setTitle(
+        `${messages[previewLocale(preferences().language)].title} · ${channel.username} - AUTO-MAS`
+      )
+      preview.size = snapshot.size
+      preview.mode = channel.controlMode
       preview.connected = true
       preview.shown = true
       window.show()
+      surface.show()
       watchWindows()
       return withPreviewState(snapshot)
     } catch (error) {
       const cancelled = preview.abort.signal.aborted
+      preview.abort.abort()
       preview.released = true
       if (previews.get(id) === preview) previews.delete(id)
       if (!window.isDestroyed()) window.destroy()
@@ -299,7 +389,7 @@ export function registerLocalRdp(
         owner &&
         snapshot.channels.some(channel => channel.id === id && channel.phase === 'connected')
       ) {
-        return connect(id, owner, '1080p')
+        return connect(id, '1080p')
       }
       return withPreviewState(snapshot)
     }
@@ -309,12 +399,7 @@ export function registerLocalRdp(
       releaseWindow(id, preview)
       return withPreviewState(snapshot)
     }
-    if (preview.connected) {
-      preview.shown = true
-      preview.window.show()
-      preview.window.focus()
-      watchWindows()
-    }
+    if (preview.connected) reveal(preview)
     return withPreviewState(snapshot)
   }
 
@@ -331,6 +416,37 @@ export function registerLocalRdp(
     }
     if (!supported) throw new Error('local_preview_unavailable')
     const input = payload && typeof payload === 'object' ? payload : {}
+    if (action === 'childState') {
+      if (getBackendOwnership() !== 'owned') throw new Error('host_unavailable')
+      const result = await host<{ enabled?: boolean }>('local-mode/child')
+      if (typeof result.enabled !== 'boolean') throw new Error('session_mode_unknown')
+      return { enabled: result.enabled }
+    }
+    if (action === 'disableChildForSwitch' || action === 'enableChild') {
+      if (!('expectedMode' in input) || input.expectedMode !== 'desktop-session') {
+        throw new Error('local_preview_input_invalid')
+      }
+      if (appQuitting || quitPending()) throw new Error('session_app_transition')
+      if (getBackendOwnership() !== 'owned') throw new Error('host_unavailable')
+      if (action === 'enableChild') {
+        return trackSystem(
+          host<{ enabled?: boolean }>('local-mode/enable-child', {
+            expectedMode: input.expectedMode,
+          }).then(result => {
+            if (result.enabled !== true) throw new Error('child_session_enable_failed')
+            return { enabled: true }
+          })
+        )
+      }
+      return trackSystem(
+        host<{ disabled?: boolean }>('local-mode/disable-child', {
+          expectedMode: input.expectedMode,
+        }).then(result => {
+          if (result.disabled !== true) throw new Error('child_session_disable_failed')
+          return { disabled: true }
+        })
+      )
+    }
     if (action === 'detect') return host('local-preview/detect')
     if (action === 'saveIni' && 'content' in input && typeof input.content === 'string') {
       return trackSystem(host('local-preview/ini', { content: input.content }, undefined, 120000))
@@ -370,6 +486,56 @@ export function registerLocalRdp(
     }
     if ('id' in input && typeof input.id === 'string' && input.id.length <= 128) {
       const id = input.id
+      if (action === 'logoff') {
+        const allowed = () =>
+          !appQuitting &&
+          !quitPending() &&
+          !owner.isDestroyed() &&
+          mainWindow() === owner &&
+          isApplicationWindowSender(event, owner, { allowDevelopment: true }) &&
+          getBackendOwnership() === 'owned'
+        if (!id || !allowed()) throw new Error('local_channel_unavailable')
+        // Keep the session token in the main process, including for detached channels.
+        const { username, sessionToken } = await host<{ username: string; sessionToken: string }>(
+          'local-preview/logoff-target',
+          { id }
+        )
+        if (!allowed() || !username || !/^[0-9a-f]{32}$/.test(sessionToken))
+          throw new Error('session_changed')
+        const labels = messages[previewLocale(preferences().language)]
+        const copy = {
+          title: labels.logoffChannel,
+          message: labels.logoffQuestion.replace('{name}', () => username),
+          detail: labels.logoffWarning,
+          cancel: labels.cancel,
+          confirm: labels.logoffChannel,
+          danger: true,
+        }
+        let approved = await confirmInApp?.(owner, copy)
+        if (!allowed()) throw new Error('local_channel_unavailable')
+        if (approved == null) {
+          const { response } = await dialog.showMessageBox(owner, {
+            type: 'warning',
+            title: copy.title,
+            message: copy.message,
+            detail: copy.detail,
+            buttons: [copy.cancel, copy.confirm],
+            cancelId: 0,
+            defaultId: 0,
+            noLink: true,
+            signal: nativePromptAbort.signal,
+          })
+          approved = response === 1
+        }
+        if (!allowed()) throw new Error('local_channel_unavailable')
+        if (!approved) return state()
+        const current = previews.get(id)
+        const snapshot = await trackSystem(
+          host<LocalRdpState>('local-preview/logoff', { id, sessionToken })
+        )
+        if (current && previews.get(id) === current) releaseWindow(id, current)
+        return withPreviewState(snapshot)
+      }
       if (action === 'startTask') {
         if (
           !id ||
@@ -402,7 +568,7 @@ export function registerLocalRdp(
         if (!RESOLUTIONS.includes(resolution as LocalRdpResolution)) {
           throw new Error('local_preview_input_invalid')
         }
-        return connect(id, owner, resolution as LocalRdpResolution)
+        return connect(id, resolution as LocalRdpResolution)
       }
       const preview = previews.get(id)
       if (action === 'disconnect') {
@@ -435,6 +601,180 @@ export function registerLocalRdp(
       throw new Error('local_preview_unavailable')
     }
     await waitForSystemOperations()
+  })
+
+  ipcMain.handle('local-rdp:toolbar', async (event, action: unknown, value?: unknown) => {
+    const owner = mainWindow()
+    const bound = [...previews].find(([, p]) => p.window.webContents === event.sender)
+    if (!bound || !owner || owner.isDestroyed()) throw new Error('local_preview_unavailable')
+    const [id, p] = bound
+    const allowed = () =>
+      previews.get(id) === p &&
+      !p.released &&
+      !p.detaching &&
+      !p.window.isDestroyed() &&
+      !p.window.webContents.isDestroyed() &&
+      event.senderFrame === p.window.webContents.mainFrame &&
+      event.senderFrame?.url === toolbarUrl &&
+      mainWindow() === owner &&
+      !owner.isDestroyed() &&
+      !appQuitting &&
+      (action === 'answer' || !quitPending()) &&
+      getBackendOwnership() === 'owned'
+    if (!allowed()) throw new Error('local_preview_unavailable')
+    if (action === 'state') {
+      p.rendererReady = true
+      const { language, themeMode, themeColor } = preferences()
+      const key = previewLocale(language)
+      const {
+        previewMas,
+        controlManual,
+        switchToMas,
+        switchToManual,
+        runOnce,
+        disconnect,
+        chooseTask,
+        cancel,
+        taskFailed,
+        previewConnected,
+        channelIdle,
+        detecting,
+      } = messages[key]
+      return {
+        size: p.size,
+        mode: p.connected ? p.mode : undefined,
+        locale: key,
+        themeMode: themeMode === 'light' || themeMode === 'dark' ? themeMode : 'system',
+        themeColor: typeof themeColor === 'string' ? themeColor : 'blue',
+        labels: {
+          dialog: messages[key].previewDialog,
+          controlFailed: messages[key].controlFailed,
+          logoffWarning: messages[key].logoffWarning,
+          logoffChannel: messages[key].logoffChannel,
+          controlMas: previewMas,
+          controlManual,
+          switchToMas,
+          switchToManual,
+          runOnce,
+          disconnect,
+          chooseTask,
+          cancel,
+          taskFailed,
+          channelConnected: previewConnected,
+          channelIdle,
+          detecting,
+        },
+      } satisfies LocalRdpPreviewState
+    }
+    if (action === 'bounds') {
+      if (!p.surface.setViewport(value)) throw new Error('local_preview_input_invalid')
+      return
+    }
+    if (action === 'answer') {
+      const prompt = p.prompt
+      if (
+        !prompt ||
+        !value ||
+        typeof value !== 'object' ||
+        !('id' in value) ||
+        value.id !== prompt.id ||
+        !('choice' in value)
+      )
+        throw new Error('local_preview_input_invalid')
+      const choice = value.choice
+      if (
+        !(
+          choice === 'cancel' ||
+          (prompt.kind === 'close' && (choice === 'detach' || choice === 'logoff')) ||
+          (prompt.kind === 'takeover' && choice === 'takeover')
+        )
+      )
+        throw new Error('local_preview_input_invalid')
+      p.prompt = undefined
+      prompt.resolve(quitPending() ? 'cancel' : choice)
+      return
+    }
+    if (!p.connected || p.toolbarBusy || (p.prompt && action !== 'cancel'))
+      throw new Error('local_channel_unavailable')
+    p.toolbarBusy = true
+    try {
+      if (action === 'cancel') {
+        p.finishPicker?.()
+        p.finishPicker = undefined
+        return
+      }
+      if (action === 'tasks') {
+        if (!p.finishPicker) p.finishPicker = p.surface.park()
+        try {
+          const { targets } = await host<{ targets: { value: string; label: string }[] }>(
+            'local-preview/task-options'
+          )
+          if (!allowed()) throw new Error('local_channel_unavailable')
+          return targets
+        } catch (error) {
+          p.finishPicker?.()
+          p.finishPicker = undefined
+          throw error
+        }
+      }
+      if (
+        action === 'run' &&
+        p.finishPicker &&
+        typeof value === 'string' &&
+        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+      ) {
+        const task = await startTemporaryChannelTask(host, id, value.toLowerCase(), allowed)
+        if (allowed() && !owner.webContents.isDestroyed())
+          owner.webContents.send('desktop-session:tasks-started', [task])
+        return
+      }
+      if (action === 'control' && (value === 'mas' || value === 'manual') && p.mode) {
+        const change = (confirmAdopted = false) =>
+          host<LocalRdpState>('local-preview/control-mode', {
+            id,
+            requestId: p.requestId,
+            mode: value,
+            ...(confirmAdopted ? { confirmAdopted: true } : {}),
+          })
+        let snapshot: LocalRdpState
+        try {
+          snapshot = await change()
+        } catch (error) {
+          if (
+            value !== 'mas' ||
+            !(error instanceof Error) ||
+            error.message !== 'local_session_not_owned' ||
+            !allowed()
+          )
+            throw error
+          const restore = p.surface.park()
+          try {
+            if ((await askPreview(p, 'takeover')) !== 'takeover' || !allowed()) return
+            snapshot = await change(true)
+          } finally {
+            restore()
+          }
+        }
+        if (!allowed()) throw new Error('local_preview_unavailable')
+        withPreviewState(snapshot)
+        if (
+          !snapshot.channels.some(
+            channel =>
+              channel.id === id && channel.phase === 'connected' && channel.controlMode === value
+          )
+        )
+          throw new Error('local_preview_control_unconfirmed')
+        return p.mode
+      }
+      if (action === 'detach') {
+        await detach(id, p)
+        releaseWindow(id, p)
+        return
+      }
+      throw new Error('local_preview_input_invalid')
+    } finally {
+      p.toolbarBusy = false
+    }
   })
 
   return {

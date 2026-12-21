@@ -191,7 +191,9 @@ class LocalPreview:
         self.stop = stop
         self.attached = False
         self.error: str | None = None
-        self.diagnostics: str | None = None
+        from .preview_diagnostics import PreviewDiagnostics
+
+        self._diagnostics = PreviewDiagnostics()
         self._stopped = stopped
         self._process: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task[None] | None = None
@@ -362,7 +364,7 @@ class LocalPreview:
                     case "view" if self._view and not self._view.done():
                         self._view.set_result(event.get("detail", ""))
                     case "diagnostics" if isinstance(event.get("detail"), str):
-                        self.diagnostics = event["detail"][:8192]
+                        self._diagnostics.observe(event["detail"])
                     case "error":
                         detail = event.get("detail")
                         code = (
@@ -381,6 +383,7 @@ class LocalPreview:
                 process.stdin.close()
         finally:
             await process.wait()
+            self._diagnostics.finish()
             if not self._ready.done():
                 self._ready.set_result(self.error or "local_preview_disconnected")
             if self._control and not self._control.done():

@@ -62,3 +62,37 @@ it.each([
     }
   }
 )
+
+it.each([true, false])('主窗通用确认使用业务按钮并回传当前弹窗编号，危险操作=%s', async danger => {
+  const respond = vi.fn()
+  const selected: DesktopSessionPrompt = {
+    id: 81,
+    kind: 'confirmation',
+    title: '操作',
+    message: '确认操作？',
+    cancel: '保留现状',
+    confirm: '继续操作',
+    danger,
+  }
+  vi.stubGlobal('window', {
+    electronAPI: {
+      getLogger: () => ({ warn: vi.fn() }),
+      desktopSessionGetPrompt: vi.fn().mockResolvedValueOnce(selected).mockResolvedValue(null),
+      desktopSessionRespondToPrompt: respond,
+    },
+  })
+  vi.stubGlobal('requestAnimationFrame', () => 0)
+  const view = testView(DesktopSessionPromptDialog)
+  view.stub({ 'a-space': 'space', 'a-button': 'button' })
+  view.mount()
+  try {
+    await vi.waitFor(() => expect(view.find('button', '继续操作')).toBeDefined())
+    expect(view.find('button', '继续操作')?.props.danger).toBe(danger)
+    expect(view.find('button', '保留现状')).toBeDefined()
+    await fire(view.find('button', '继续操作')!, 'onClick')
+    expect(respond).toHaveBeenCalledWith(81, 'confirm')
+  } finally {
+    view.app.unmount()
+    vi.unstubAllGlobals()
+  }
+})

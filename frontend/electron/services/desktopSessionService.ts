@@ -467,9 +467,16 @@ export class DesktopSessionService {
     this.patch({ windowState: state })
     void this.view({ action: 'window', state })
   }
-  async parkForPrompt(_id: number) {
+  async parkForPrompt(kind: 'dispatch' | 'confirmation') {
+    const start = this.startAbort
+    const sessionId = this.snapshot.sessionId
+    // Starting may still attach a native child, even with no current session to park.
+    // Dispatch is the start's own pre-attach choice; it must not wait on itself.
+    if (this.applicationExiting || (start && kind !== 'dispatch')) return false
     try {
-      if (this.snapshot.sessionId) await this.view({ action: 'window', state: 'hidden' })
+      if (sessionId) await this.view({ action: 'window', state: 'hidden' })
+      if (this.applicationExiting || start !== this.startAbort || sessionId !== this.snapshot.sessionId)
+        return false
       this.patch({ windowState: 'hidden' })
       return true
     } catch {

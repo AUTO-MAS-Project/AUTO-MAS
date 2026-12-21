@@ -4,7 +4,11 @@ import { defineComponent, h } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../../../electron/services/localRdpMessages.json'
 import desktopMessages from '../../../electron/services/desktopSessionMessages.json'
-import type { LocalRdpDetection, LocalRdpState } from '../../../electron/services/localRdpProtocol'
+import type {
+  LocalRdpAccount,
+  LocalRdpDetection,
+  LocalRdpState,
+} from '../../../electron/services/localRdpProtocol'
 import { fire, testView } from '../../../tests/vueRenderer'
 import LocalRdpSettings from './LocalRdpSettings.vue'
 
@@ -48,6 +52,7 @@ vi.mock('@/components/ui', () => {
               h(
                 'button',
                 {
+                  disabled: props.okDisabled,
                   onClick: () => {
                     if (!props.okDisabled && !props.submitting) emit('ok')
                   },
@@ -82,6 +87,11 @@ function mountSettings(invoke: ReturnType<typeof vi.fn>) {
     'a-tag': 'tag',
     'a-alert': 'alert',
     'a-textarea': 'textarea',
+    'a-form': 'form',
+    'a-form-item': 'field',
+    'a-input': 'input',
+    'a-input-password': 'password',
+    'a-checkbox': 'checkbox',
   })
   view.app.component(
     'AList',
@@ -110,7 +120,97 @@ function mountSettings(invoke: ReturnType<typeof vi.fn>) {
   return view
 }
 
-it('连接分辨率可选并随连接发送，连接后提供画面与仅断开预览按钮', async () => {
+it('只隐藏明确的沙箱账号和内置账号，普通账号照常出现在列表与下拉框', async () => {
+  const row = (username: string, overrides: Partial<LocalRdpAccount> = {}): LocalRdpAccount => ({
+    username,
+    sid: username,
+    enabled: true,
+    builtIn: false,
+    current: false,
+    usable: true,
+    rdpAllowed: false,
+    ...overrides,
+  })
+  const accounts = [
+    row('CodexSandboxOffline'),
+    row('cOdExSaNdBoXoNliNe', { rdpAllowed: true }),
+    row('GuestBuiltIn', { builtIn: true }),
+    row('CodexSandboxOnlineLab'),
+    row('TeamSandboxOffline'),
+    row('OrdinaryNoRdp'),
+    row('OrdinaryDisabled', { enabled: false, usable: false }),
+  ]
+  const invoke = vi.fn(async (action: string) => {
+    if (action === 'scan') return { accounts }
+    if (action === 'detect') return { checks: [] }
+    return { supported: true, mode: 'local-rdp', busy: false, channels: [] }
+  })
+  const view = mountSettings(invoke)
+  try {
+    const add = () => view.find('button', messages['zh-CN'].addAccount)!
+    await vi.waitFor(() => expect(add()?.props.disabled).toBe(false))
+    await fire(add(), 'onClick')
+    await vi.waitFor(() => expect(view.find('modal')).toBeDefined())
+    const names = accounts.slice(3).map(account => account.username)
+    const listRows = view.all().filter(element => element.tag === 'item')
+    expect(listRows).toHaveLength(names.length)
+    for (const name of names) expect(listRows.some(row => view.text(row).includes(name))).toBe(true)
+    const selector = view.all(view.find('modal')!).find(node => node.tag === 'select')
+    const options = selector?.props.options as { value: string; disabled: boolean }[]
+    expect(options.map(option => option.value)).toEqual(names)
+    expect(options.at(-1)?.disabled).toBe(true)
+  } finally {
+    view.app.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it.each(['existing', 'create'])(
+  '添加通道用户不显示授权选项并固定申请远程桌面登录权限（%s）',
+  async kind => {
+    const state = { supported: true, mode: 'local-rdp', busy: false, channels: [] }
+    const invoke = vi.fn(async (action: string, _payload?: unknown) => {
+      if (action === 'scan')
+        return { accounts: [{ sid: 'one', username: 'Test', usable: true, rdpAllowed: true }] }
+      if (action === 'detect') return { checks: [] }
+      return state
+    })
+    const view = mountSettings(invoke)
+    try {
+      const add = () => view.find('button', messages['zh-CN'].addAccount)!
+      await vi.waitFor(() => expect(add()?.props.disabled).toBe(false))
+      await fire(add(), 'onClick')
+      await vi.waitFor(() => expect(view.find('password')).toBeDefined())
+      if (kind === 'create') {
+        await fire(view.find('segmented')!, 'onChange', 'create')
+        await fire(view.find('input')!, 'onUpdate:value', 'Test')
+      } else {
+        await fire(
+          view.all(view.find('modal')!).find(node => node.tag === 'select')!,
+          'onChange',
+          'one'
+        )
+      }
+      expect(view.find('checkbox')).toBeUndefined()
+      const submit = () => view.all(view.find('modal')!).find(node => node.tag === 'button')!
+      expect(submit().props.disabled).toBe(true)
+      await fire(submit(), 'onClick')
+      expect(invoke).not.toHaveBeenCalledWith('add', expect.anything())
+      await fire(view.find('password')!, 'onUpdate:value', 'fixture')
+      expect(submit().props.disabled).toBe(false)
+      await fire(submit(), 'onClick')
+      expect(invoke).toHaveBeenCalledWith(
+        'add',
+        expect.objectContaining({ grantAccess: true, create: kind === 'create' })
+      )
+    } finally {
+      view.app.unmount()
+      vi.unstubAllGlobals()
+    }
+  }
+)
+
+it('连接分辨率可选并随连接发送，连接后提供画面与注销通道按钮', async () => {
   mocks.getConfig.mockResolvedValue({ localRdpResolution: '1440p' })
   mocks.saveConfig.mockClear()
   let state: LocalRdpState = {
@@ -146,7 +246,7 @@ it('连接分辨率可选并随连接发送，连接后提供画面与仅断开�
       expect(payload).toEqual({ id: 'one' })
       return state
     }
-    if (action === 'disconnect') {
+    if (action === 'logoff') {
       expect(payload).toEqual({ id: 'one' })
       state = {
         ...state,
@@ -168,19 +268,21 @@ it('连接分辨率可选并随连接发送，连接后提供画面与仅断开�
     expect(mocks.saveConfig).toHaveBeenCalledWith({ localRdpResolution: 'primary' })
 
     await fire(view.find('button', '连接')!, 'onClick')
-    await vi.waitFor(() => expect(view.find('button', '仅断开预览')).toBeDefined())
+    await vi.waitFor(() => expect(view.find('button', '画面')).toBeDefined())
     const labels = view
       .all()
       .filter(el => el.tag === 'button')
       .map(el => view.text(el).trim())
     expect(labels.indexOf('画面')).toBeGreaterThanOrEqual(0)
-    expect(labels.indexOf('画面')).toBeLessThan(labels.indexOf('仅断开预览'))
+    expect(labels.indexOf('注销通道')).toBeGreaterThan(labels.indexOf('画面'))
+    expect(labels).not.toContain('仅断开预览')
+    expect(labels).not.toContain('运行任务')
 
     await fire(view.find('button', '画面')!, 'onClick')
     expect(invoke).toHaveBeenCalledWith('show', { id: 'one' })
-    await fire(view.find('button', '仅断开预览')!, 'onClick')
-    expect(invoke).toHaveBeenCalledWith('disconnect', { id: 'one' })
-    await vi.waitFor(() => expect(view.find('button', '连接')).toBeDefined())
+    await fire(view.find('button', '注销通道')!, 'onClick')
+    expect(invoke).toHaveBeenCalledWith('logoff', { id: 'one' })
+    expect(invoke).not.toHaveBeenCalledWith('disconnect', { id: 'one' })
   } finally {
     view.app.unmount()
     vi.unstubAllGlobals()
@@ -251,8 +353,8 @@ it('不连接预览，用户确认后才将所选任务一次性发到该通道'
   })
   const view = mountSettings(invoke)
   try {
-    await vi.waitFor(() => expect(view.find('button', '启动一次')?.props.disabled).toBe(false))
-    await fire(view.find('button', '启动一次')!, 'onClick')
+    await vi.waitFor(() => expect(view.find('button', '运行任务')?.props.disabled).toBe(false))
+    await fire(view.find('button', '运行任务')!, 'onClick')
     const select = () => view.all().find(el => el.props['aria-label'] === '选择队列或托管任务')
     await vi.waitFor(() => expect(select()?.props.options).toHaveLength(1))
     await fire(select()!, 'onUpdate:value', 'selected-script')
@@ -301,8 +403,8 @@ it('后台会话打开画面后才提供切换接管与断开预览', async () =
     expect(view.find('button', '仅断开预览')).toBeUndefined()
     await fire(view.find('button', '画面')!, 'onClick')
     expect(invoke).toHaveBeenCalledWith('show', { id: 'channel' })
-    expect(view.find('button', '切换到手动管理')?.props.disabled).toBe(false)
-    expect(view.find('button', '仅断开预览')?.props.disabled).toBe(false)
+    expect(view.find('button', '切换到手动管理')).toBeUndefined()
+    expect(view.find('button', '仅断开预览')).toBeUndefined()
   } finally {
     view.app.unmount()
     vi.unstubAllGlobals()
@@ -331,7 +433,7 @@ it('会话收尾未确认时不提供无效的连接或断开入口', async () =
     for (const label of ['画面', '连接', '仅断开预览', '切换到手动管理']) {
       expect(view.find('button', label)).toBeUndefined()
     }
-    expect(view.find('button', '启动一次')?.props.disabled).toBe(true)
+    expect(view.find('button', '运行任务')?.props.disabled).toBe(true)
   } finally {
     view.app.unmount()
     vi.unstubAllGlobals()
@@ -397,6 +499,53 @@ it('列表与现有账户选项均隐藏内置身份，不依据名称、禁用�
         .slice(1)
         .map(user => expect.objectContaining({ value: user.sid, disabled: !user.usable }))
     )
+  } finally {
+    view.app.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('需重启时保留卸载入口，复查失败不反复要求重启，复查通过后清除提示', async () => {
+  const state = { supported: true, mode: 'local-rdp', channels: [], busy: false }
+  let detection: LocalRdpDetection = {
+    checks: [{ key: 'wrapper', status: 'warning', detail: '未部署' }],
+  }
+  const invoke = vi.fn(async (action: string) => {
+    if (action === 'state') return state
+    if (action === 'detect') return detection
+    if (action === 'unlock') {
+      detection = {
+        checks: [],
+        rebootStatus: 'pending_reboot',
+        recoveryOwnership: 'auto-mas',
+        deployedTransactionId: '12345678-1234-1234-1234-123456789abc',
+      }
+      return { state: 'pending_reboot', detection }
+    }
+    throw new Error(action)
+  })
+  const view = mountSettings(invoke)
+  const alerts = () =>
+    view
+      .all()
+      .filter(n => n.tag === 'alert')
+      .map(n => n.props.message)
+  try {
+    await vi.waitFor(() => expect(view.find('button', '启用 RDP')?.props.disabled).toBe(false))
+    await fire(view.find('button', '启用 RDP')!, 'onClick')
+    await fire(
+      view.all(view.find('modal')!).find(n => n.tag === 'button')!,
+      'onClick'
+    )
+    await vi.waitFor(() => expect(alerts()).toContain(messages['zh-CN'].restartRequired))
+    expect(view.find('button', '卸载 RDP')?.props.disabled).toBe(false)
+    detection = { ...detection, rebootStatus: 'reboot_recheck_failed' }
+    await fire(view.find('button', '重新检测')!, 'onClick')
+    await vi.waitFor(() => expect(alerts()).toContain(messages['zh-CN'].restartFailed))
+    detection = { ...detection, rebootStatus: undefined }
+    await fire(view.find('button', '重新检测')!, 'onClick')
+    await vi.waitFor(() => expect(alerts()).not.toContain(messages['zh-CN'].restartFailed))
+    expect(alerts()).not.toContain(messages['zh-CN'].restartRequired)
   } finally {
     view.app.unmount()
     vi.unstubAllGlobals()

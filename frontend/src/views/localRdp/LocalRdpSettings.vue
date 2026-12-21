@@ -22,7 +22,6 @@ import { localRdpConnectionAction } from '../../../electron/services/localRdpPro
 import type {
   LocalRdpAccount,
   LocalRdpCheck,
-  LocalRdpControlMode,
   LocalRdpDetection,
   LocalRdpMode,
   LocalRdpResolution,
@@ -41,6 +40,8 @@ const unlocking = ref(false)
 const unlockOpen = ref(false)
 const uninstalling = ref(false)
 const uninstallOpen = ref(false)
+const forModeSwitch = ref(false)
+let finishUninstall: ((removed: boolean) => void) | undefined
 const resolution = ref<LocalRdpResolution>('1080p')
 const iniOpen = ref(false)
 const iniContent = ref('')
@@ -55,7 +56,6 @@ const account = ref({
   sid: '',
   username: '',
   password: '',
-  grant: false,
 })
 const adding = ref(false)
 const formError = ref('')
@@ -95,9 +95,26 @@ const canUninstall = computed(
     detection.value?.recoveryOwnership === 'auto-mas' &&
     Boolean(detection.value?.deployedTransactionId)
 )
+const restartNotice = computed(() => {
+  switch (detection.value?.rebootStatus) {
+    case 'pending_reboot':
+      return text('restartRequired')
+    case 'reboot_recheck_failed':
+      return text('restartFailed')
+    case 'recovery_restart':
+      return text('restartRecovery')
+    default:
+      return ''
+  }
+})
 const needsIni = computed(() => localMode.value && detection.value?.versionUncovered === true)
 const addLocked = computed(() => !supported.value || !localMode.value || state.value?.busy === true)
-const availableAccounts = computed(() => (accounts.value ?? []).filter(item => !item.builtIn))
+const sandboxAccountNames = new Set(['codexsandboxoffline', 'codexsandboxonline'])
+const availableAccounts = computed(() =>
+  (accounts.value ?? []).filter(
+    item => !item.builtIn && !sandboxAccountNames.has(item.username.toLowerCase())
+  )
+)
 const selectedAccount = computed(() =>
   availableAccounts.value.find(item => item.sid === account.value.sid)
 )
@@ -217,7 +234,8 @@ async function unlock() {
   try {
     const outcome = await invoke('unlock')
     detection.value = outcome.detection
-    if (outcome.state === 'completed') message.success(text('unlockSucceeded'))
+    if (outcome.state === 'pending_reboot') message.warning(text('restartRequired'))
+    else if (outcome.state === 'completed') message.success(text('unlockSucceeded'))
     else if (outcome.state === 'rolled_back') message.warning(text('unlockRolledBack'))
     else message.warning(text('unlockNeedsRecovery'))
   } catch (error) {
@@ -228,6 +246,36 @@ async function unlock() {
     unlockOpen.value = false
   }
 }
+// 两个入口共用同一个卸载确认框、归属检查和卸载动作。
+function openSwitchUninstall(): Promise<boolean> {
+  if (!props.active || !canUninstall.value || uninstallOpen.value) return Promise.resolve(false)
+  forModeSwitch.value = true
+  uninstallOpen.value = true
+  return new Promise(resolve => {
+    finishUninstall = resolve
+  })
+}
+function finishSwitchUninstall(removed = false) {
+  const resolve = finishUninstall
+  finishUninstall = undefined
+  forModeSwitch.value = false
+  resolve?.(removed)
+}
+watch(
+  uninstallOpen,
+  open => {
+    if (!open) finishSwitchUninstall()
+  },
+  { flush: 'sync' }
+)
+watch(
+  () => props.active,
+  active => {
+    if (!active && forModeSwitch.value && !uninstalling.value) uninstallOpen.value = false
+  }
+)
+defineExpose({ canUninstall, openSwitchUninstall })
+
 async function uninstallRdp() {
   const invoke = window.electronAPI?.localRdp
   if (!invoke || !canUninstall.value || uninstalling.value) return
@@ -235,8 +283,10 @@ async function uninstallRdp() {
   try {
     const outcome = await invoke('uninstall')
     detection.value = outcome.detection
-    if (outcome.state === 'rolled_back') message.success(text('uninstallSucceeded'))
-    else message.warning(text('uninstallNeedsRecovery'))
+    if (outcome.state === 'rolled_back' && !outcome.detection.pendingRecovery) {
+      message.success(text('uninstallSucceeded'))
+      finishSwitchUninstall(true)
+    } else message.warning(text('uninstallNeedsRecovery'))
   } catch (error) {
     message.error(errorText(error, text('uninstallFailed')))
     await runAction('detect')
@@ -271,7 +321,6 @@ async function openAccountDialog() {
     sid: usable?.sid ?? '',
     username: '',
     password: '',
-    grant: !usable?.rdpAllowed,
   }
   formError.value = ''
 }
@@ -279,18 +328,16 @@ function changeAccountKind(value: unknown) {
   if (value !== 'existing' && value !== 'create') return
   account.value.kind = value
   if (value === 'create') account.value.sid = ''
-  account.value.grant = selectedAccount.value?.rdpAllowed === false || value === 'create'
   formError.value = ''
 }
 function selectAccount(sid: unknown) {
   if (typeof sid !== 'string') return
   account.value.sid = sid
-  account.value.grant = selectedAccount.value?.rdpAllowed === false
 }
 async function submitAccount() {
   const invoke = window.electronAPI?.localRdp
   const accountName = submittedUsername()
-  if (!invoke || !accountName || !account.value.password || adding.value) return
+  if (!invoke || !accountName || !canSubmitAccount.value) return
   adding.value = true
   formError.value = ''
   try {
@@ -299,7 +346,7 @@ async function submitAccount() {
         username: accountName,
         password: account.value.password,
         create: account.value.kind === 'create',
-        grantAccess: account.value.grant,
+        grantAccess: true,
       })
     )
     account.value.open = false
@@ -314,7 +361,7 @@ async function toggleConnection(channel: LocalRdpState['channels'][number]) {
   const invoke = window.electronAPI?.localRdp
   const action = localRdpConnectionAction(channel)
   if (!invoke || !supported.value || !localMode.value || !action) return
-  if (action === 'connect' && systemBusy.value) return
+  if (action === 'connect' && (systemBusy.value || detection.value?.rebootStatus)) return
   if (action !== 'cancel' && acting.value.has(channel.id)) return
   acting.value.add(channel.id)
   try {
@@ -330,34 +377,17 @@ async function toggleConnection(channel: LocalRdpState['channels'][number]) {
     acting.value.delete(channel.id)
   }
 }
-async function showPreview(channel: LocalRdpState['channels'][number]) {
+async function channelAction(
+  channel: LocalRdpState['channels'][number],
+  action: 'show' | 'logoff'
+) {
   const invoke = window.electronAPI?.localRdp
   if (!invoke || channel.phase !== 'connected' || acting.value.has(channel.id)) return
   acting.value.add(channel.id)
   try {
-    applyState(await invoke('show', { id: channel.id }))
+    applyState(await invoke(action, { id: channel.id }))
   } catch (error) {
-    message.error(errorText(error, text('showFailed')))
-    await refreshState(false)
-  } finally {
-    acting.value.delete(channel.id)
-  }
-}
-async function toggleControl(channel: LocalRdpState['channels'][number]) {
-  const invoke = window.electronAPI?.localRdp
-  if (
-    !invoke ||
-    channel.phase !== 'connected' ||
-    channel.previewState !== 'attached' ||
-    acting.value.has(channel.id)
-  )
-    return
-  const mode: LocalRdpControlMode = channel.controlMode === 'mas' ? 'manual' : 'mas'
-  acting.value.add(channel.id)
-  try {
-    applyState(await invoke('control', { id: channel.id, mode }))
-  } catch (error) {
-    message.error(errorText(error, text('controlFailed')))
+    message.error(errorText(error, text(action === 'logoff' ? 'logoffFailed' : 'showFailed')))
     await refreshState(false)
   } finally {
     acting.value.delete(channel.id)
@@ -379,6 +409,7 @@ watch(
 )
 onBeforeUnmount(() => {
   disposed = true
+  finishSwitchUninstall()
 })
 watch(
   () => account.value.open,
@@ -455,8 +486,9 @@ watch(
           </a-list-item>
         </template>
       </a-list>
+      <a-alert v-if="restartNotice" type="warning" show-icon :message="restartNotice" />
       <LocalRdpRecovery
-        v-if="apiAvailable"
+        v-if="apiAvailable && detection?.pendingRecovery"
         :detection="detection"
         :disabled="!supported || !state || state.busy"
         @updated="detection = $event"
@@ -478,6 +510,7 @@ watch(
     <AppModal
       v-model:open="uninstallOpen"
       :title="text('uninstallTitle')"
+      :layer="forModeSwitch ? 'nested' : 'default'"
       :ok-text="uninstalling ? text('uninstalling') : text('uninstall')"
       :submitting="uninstalling"
       :ok-disabled="!canUninstall"
@@ -485,6 +518,7 @@ watch(
       @ok="uninstallRdp"
     >
       <p>{{ text('uninstallConfirm') }}</p>
+      <p v-if="forModeSwitch">{{ text('switchNotice') }}</p>
     </AppModal>
 
     <AppModal
@@ -517,9 +551,8 @@ watch(
       <a-alert v-if="iniError" type="error" show-icon class="ini-alert" :message="iniError" />
     </AppModal>
 
-    <SettingRow stacked :label="text('scanTitle')">
-      <p v-if="accounts === null" class="tool-hint">{{ text('addHint') }}</p>
-      <div v-else-if="!availableAccounts.length" class="empty-hint">{{ text('noAccounts') }}</div>
+    <SettingRow v-if="accounts !== null" stacked :label="text('scanTitle')">
+      <div v-if="!availableAccounts.length" class="empty-hint">{{ text('noAccounts') }}</div>
       <a-list v-else size="small" bordered :data-source="availableAccounts" class="result-list">
         <template #renderItem="{ item }">
           <a-list-item>
@@ -555,9 +588,9 @@ watch(
                 :channel="item"
                 :available="active && supported && localMode && !unlocking && !uninstalling"
                 :acting="acting.has(item.id)"
-                :system-busy="systemBusy"
-                @preview="showPreview(item)"
-                @control="toggleControl(item)"
+                :system-busy="systemBusy || !!detection?.rebootStatus"
+                @preview="channelAction(item, 'show')"
+                @logoff="channelAction(item, 'logoff')"
                 @connection="toggleConnection(item)"
               />
             </template>
@@ -581,7 +614,7 @@ watch(
                 class="list-detail"
                 >{{ text('previewRequired') }}</span
               >
-              <span v-if="item.detail" class="list-detail">{{
+              <span v-if="item.phase === 'error' && item.detail" class="list-detail">{{
                 errorText(item.detail, item.detail)
               }}</span>
             </div>
@@ -635,13 +668,6 @@ watch(
             :disabled="adding"
             autocomplete="new-password"
           />
-          <p class="form-detail">{{ text('addHint') }}</p>
-        </a-form-item>
-        <a-form-item>
-          <a-checkbox v-model:checked="account.grant" :disabled="adding">
-            {{ text('grantAccess') }}
-          </a-checkbox>
-          <p class="form-detail">{{ text('grantAccessHint') }}</p>
         </a-form-item>
         <a-alert v-if="formError" type="error" show-icon :message="formError" />
       </a-form>

@@ -2,7 +2,8 @@ import { EventEmitter } from 'node:events'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { registerLocalRdp } from './localRdpHandlers'
 
-const { handle, authorize, windows, showMessageBox } = vi.hoisted(() => ({
+const { handle, authorize, windows, showMessageBox, electronApp } = vi.hoisted(() => ({
+  electronApp: { on: vi.fn(), getLocale: () => 'zh-CN', isPackaged: false },
   handle: vi.fn(),
   authorize: vi.fn(() => true),
   showMessageBox: vi.fn(async () => ({ response: 0 })),
@@ -13,8 +14,12 @@ const { handle, authorize, windows, showMessageBox } = vi.hoisted(() => ({
   })[],
 }))
 
+vi.mock('../services/previewChild', () => ({
+  loadPreviewChild: () => ({ create: () => 99n, layout: vi.fn() }),
+}))
+
 vi.mock('electron', () => ({
-  app: { on: vi.fn() },
+  app: electronApp,
   ipcMain: { handle },
   dialog: { showMessageBox },
   BrowserWindow: class extends EventEmitter {
@@ -23,6 +28,22 @@ vi.mock('electron', () => ({
     hide = vi.fn()
     focus = vi.fn()
     setTitle = vi.fn()
+    setMenu = vi.fn()
+    webContents = Object.assign(new EventEmitter(), {
+      send: vi.fn(),
+      setWindowOpenHandler: vi.fn(),
+      mainFrame: { url: '' },
+      isDestroyed: () => false,
+    })
+    loadFile = vi.fn(async (file: string) => {
+      this.webContents.mainFrame.url = (await import('node:url')).pathToFileURL(file).href
+    })
+    isVisible() {
+      return true
+    }
+    isMinimized() {
+      return false
+    }
     constructor() {
       super()
       windows.push(this)
@@ -49,6 +70,7 @@ vi.mock('./initializationHandlers', () => ({ getLocalApiEndpoint: () => 'http://
 vi.mock('../services/desktopSessionControl', () => ({ desktopSessionControlToken: 'test' }))
 
 afterEach(() => {
+  electronApp.isPackaged = false
   vi.useRealTimers()
   vi.unstubAllGlobals()
   handle.mockClear()
@@ -154,7 +176,7 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
     const invoke = handle.mock.calls[0][1]
     const connecting = invoke({}, 'connect', { id: 'one' })
     expect(windows[0].show).not.toHaveBeenCalled()
-    expect(calls[0].body).toMatchObject({ id: 'one', hwnd: '42' })
+    await vi.waitFor(() => expect(calls[0]?.body).toMatchObject({ id: 'one', hwnd: '99' }))
     approve(Response.json(state('connected')))
     await connecting
     expect(windows[0].show).toHaveBeenCalledOnce()
@@ -178,7 +200,7 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
       if (path.endsWith('/attach')) {
         expect(JSON.parse(String(request.body))).toMatchObject({
           id: 'one',
-          hwnd: '42',
+          hwnd: '99',
           resolution: '1440p',
         })
         phase = 'connected'
@@ -377,6 +399,248 @@ it('区分已有会话、挂载于当前 Electron 的窗口和分离后的后台
     await expect(invoke({}, 'disconnect', { id: 'one' })).resolves.toMatchObject({
       channels: [{ phase: 'connected', previewState: 'none' }],
     })
+    expect(windows[0].isDestroyed()).toBe(true)
+  } finally {
+    service.finalizePreviewForQuit()
+  }
+})
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  '切换只允许主窗口关闭 Windows 子会话，并要求后端确认关闭',
+  async () => {
+    let quitting = false
+    const fetch = vi.fn(async () => Response.json({ disabled: true }))
+    vi.stubGlobal('fetch', fetch)
+    registerLocalRdp(
+      () => ({}) as Electron.BrowserWindow,
+      () => quitting
+    )
+    const invoke = handle.mock.calls[0][1]
+    const disable = (expectedMode = 'desktop-session') =>
+      invoke({}, 'disableChildForSwitch', { expectedMode })
+    authorize.mockReturnValue(false)
+    await expect(disable()).rejects.toThrow('local_preview_unavailable')
+    authorize.mockReturnValue(true)
+    await expect(disable('local-rdp')).rejects.toThrow('local_preview_input_invalid')
+    quitting = true
+    await expect(disable()).rejects.toThrow('session_app_transition')
+    quitting = false
+    expect(fetch).not.toHaveBeenCalled()
+    await expect(disable()).resolves.toEqual({ disabled: true })
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:36164/internal/execution-session/local-mode/disable-child',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ expectedMode: 'desktop-session' }),
+      })
+    )
+    fetch.mockResolvedValueOnce(Response.json({ disabled: false }))
+    await expect(disable()).rejects.toThrow('child_session_disable_failed')
+  }
+)
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  '桌面分身开关只允许主窗口读写，保留未启用状态并验证启用结果',
+  async () => {
+    const fetch = vi.fn(async () => Response.json({ enabled: false }))
+    vi.stubGlobal('fetch', fetch)
+    let quitting = false
+    registerLocalRdp(
+      () => ({}) as Electron.BrowserWindow,
+      () => quitting
+    )
+    const invoke = handle.mock.calls[0][1]
+    const enable = () => invoke({}, 'enableChild', { expectedMode: 'desktop-session' })
+    authorize.mockReturnValue(false)
+    await expect(invoke({}, 'childState')).rejects.toThrow('local_preview_unavailable')
+    await expect(enable()).rejects.toThrow('local_preview_unavailable')
+    authorize.mockReturnValue(true)
+    quitting = true
+    await expect(enable()).rejects.toThrow('session_app_transition')
+    quitting = false
+    expect(fetch).not.toHaveBeenCalled()
+    await expect(invoke({}, 'childState')).resolves.toEqual({ enabled: false })
+    expect(fetch).toHaveBeenLastCalledWith(
+      expect.stringMatching(/local-mode\/child$/),
+      expect.objectContaining({ method: 'GET' })
+    )
+    fetch.mockResolvedValueOnce(Response.json({}))
+    await expect(invoke({}, 'childState')).rejects.toThrow('session_mode_unknown')
+    await expect(enable()).rejects.toThrow('child_session_enable_failed')
+    fetch.mockResolvedValueOnce(Response.json({ enabled: true }))
+    await expect(enable()).resolves.toEqual({ enabled: true })
+    expect(fetch).toHaveBeenLastCalledWith(
+      expect.stringMatching(/local-mode\/enable-child$/),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ expectedMode: 'desktop-session' }),
+      })
+    )
+  }
+)
+
+it.each([false, true])(
+  'binds toolbar to the correct top frame when packaged=%s; never logs off on detach',
+  async isPackaged => {
+    electronApp.isPackaged = isPackaged
+    const urls: { path: string; body?: Record<string, unknown> }[] = []
+    const row = { id: 'A', username: 'Test', sid: 'S-a', phase: 'connected', controlMode: 'manual' }
+    const snapshot = { mode: 'local-rdp', supported: true, busy: false, channels: [row] }
+    vi.stubGlobal('fetch', async (url: string, opts: RequestInit) => {
+      const path = new URL(url).pathname
+      const body = opts.body ? JSON.parse(String(opts.body)) : undefined
+      urls.push({ path, body })
+      if (path.endsWith('/task-options')) return Response.json({ targets: [] })
+      return Response.json(snapshot)
+    })
+    const owner = {
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, send: vi.fn() },
+    } as unknown as Electron.BrowserWindow
+    let quitting = false
+    const service = registerLocalRdp(
+      () => owner,
+      () => quitting
+    )
+    try {
+      const invoke = handle.mock.calls.find(r => r[0] === 'local-rdp:invoke')![1]
+      const toolbar = handle.mock.calls.find(r => r[0] === 'local-rdp:toolbar')![1]
+      await invoke({}, 'connect', { id: 'A' })
+      const win = windows[0] as unknown as Electron.BrowserWindow
+      const sender = win.webContents
+      const url = new URL(sender.mainFrame.url)
+      expect(url.protocol).toBe('file:')
+      expect(url.pathname.endsWith('/dist/local-rdp-preview.html')).toBe(true)
+      const event = { sender, senderFrame: sender.mainFrame }
+      await expect(
+        toolbar({ sender: owner.webContents, senderFrame: sender.mainFrame }, 'detach')
+      ).rejects.toThrow()
+      await expect(
+        toolbar({ sender, senderFrame: { url: sender.mainFrame.url } }, 'control', 'mas')
+      ).rejects.toThrow()
+      expect((await toolbar(event, 'state')).mode).toBe('manual')
+      win.emit('close', { preventDefault: vi.fn() } as unknown as Electron.Event)
+      const prompt = vi.mocked(sender.send).mock.calls.at(-1)?.[1]
+      expect(prompt).toMatchObject({ kind: 'close' })
+      expect(showMessageBox).not.toHaveBeenCalled()
+      await expect(toolbar(event, 'answer', { id: 'old', choice: 'logoff' })).rejects.toThrow()
+      await expect(
+        toolbar(event, 'answer', { id: prompt.id, choice: 'takeover' })
+      ).rejects.toThrow()
+      await toolbar(event, 'answer', { id: prompt.id, choice: 'cancel' })
+      await expect(toolbar(event, 'answer', { id: prompt.id, choice: 'logoff' })).rejects.toThrow()
+      expect(win.isDestroyed()).toBe(false)
+      const viewport = {
+        x: 12,
+        y: 52,
+        width: 776,
+        height: 536,
+        clientWidth: 800,
+        clientHeight: 600,
+      }
+      await expect(toolbar(event, 'bounds', { ...viewport, y: -1 })).rejects.toThrow(
+        'local_preview_input_invalid'
+      )
+      await expect(
+        toolbar({ sender, senderFrame: { url: sender.mainFrame.url } }, 'bounds', viewport)
+      ).rejects.toThrow('local_preview_unavailable')
+      await toolbar(event, 'bounds', viewport)
+      await expect(toolbar(event, 'run', '00000000-0000-4000-8000-000000000000')).rejects.toThrow()
+      await toolbar(event, 'tasks')
+      await toolbar(event, 'cancel')
+      await expect(toolbar(event, 'control', 'mas')).rejects.toThrow(
+        'local_preview_control_unconfirmed'
+      )
+      row.controlMode = 'mas'
+      await expect(toolbar(event, 'control', 'mas')).resolves.toBe('mas')
+      expect(urls.find(r => r.path.endsWith('/control-mode'))?.body).toMatchObject({
+        id: 'A',
+        mode: 'mas',
+      })
+      quitting = true
+      await expect(toolbar(event, 'detach')).rejects.toThrow()
+      quitting = false
+      await toolbar(event, 'detach', { id: 'B' })
+      expect(urls.filter(r => r.path.endsWith('/detach')).map(r => r.body?.id)).toEqual(['A'])
+      expect(urls.some(r => r.path.endsWith('/close'))).toBe(false)
+      await expect(toolbar(event, 'state')).rejects.toThrow()
+    } finally {
+      service.finalizePreviewForQuit()
+    }
+  }
+)
+
+it.each([
+  [0, false],
+  [1, false],
+  [0, true],
+  [1, true],
+] as const)('confirms detached logoff (response %i, fallback %s)', async (response, fallback) => {
+  const sessionToken = 'a'.repeat(32)
+  const calls: { path: string; body: unknown }[] = []
+  vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+    const path = new URL(url).pathname
+    calls.push({ path, body: options.body && JSON.parse(String(options.body)) })
+    if (path.endsWith('/logoff-target')) return Response.json({ username: 'Test', sessionToken })
+    return Response.json({ channels: [] })
+  })
+  showMessageBox.mockResolvedValueOnce({ response })
+  const owner = { isDestroyed: () => false } as Electron.BrowserWindow
+  const confirm = vi.fn(async (_owner: Electron.BrowserWindow, _copy: unknown) =>
+    fallback ? null : response === 1
+  )
+  registerLocalRdp(() => owner, undefined, undefined, undefined, confirm)
+  const invoke = handle.mock.calls[0][1]
+  const result = await invoke({}, 'logoff', { id: 'one', sessionToken: 'untrusted' })
+  expect(confirm).toHaveBeenCalledWith(
+    owner,
+    expect.objectContaining({
+      danger: true,
+      message: expect.stringContaining('Test'),
+      confirm: '注销通道',
+    })
+  )
+  expect(confirm.mock.calls[0]?.[1]).not.toHaveProperty('sessionToken')
+  expect(showMessageBox).toHaveBeenCalledTimes(fallback ? 1 : 0)
+  if (fallback)
+    expect(showMessageBox).toHaveBeenCalledWith(
+      owner,
+      expect.objectContaining({
+        message: expect.stringContaining('Test'),
+        defaultId: 0,
+        cancelId: 0,
+      })
+    )
+  expect(calls.filter(call => call.path.endsWith('/logoff')).map(call => call.body)).toEqual(
+    response === 1 ? [{ id: 'one', sessionToken }] : []
+  )
+  expect(result).not.toHaveProperty('sessionToken')
+  expect(windows).toHaveLength(0)
+})
+
+it('does not reveal a preview when its attach reply arrives during detach', async () => {
+  let attachReply!: (response: Response) => void
+  let detachReply!: (response: Response) => void
+  const connection = { id: 'one', username: 'Test', phase: 'connected', controlMode: 'manual' }
+  const status = { channels: [connection] }
+  const fetched = vi.fn(async (url: string) => {
+    if (url.endsWith('/attach')) return new Promise<Response>(resolve => (attachReply = resolve))
+    if (url.endsWith('/detach')) return new Promise<Response>(resolve => (detachReply = resolve))
+    return Response.json(status)
+  })
+  vi.stubGlobal('fetch', fetched)
+  const service = registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+  try {
+    const invoke = handle.mock.calls[0][1]
+    const attached = invoke({}, 'connect', { id: 'one' })
+    await vi.waitFor(() => expect(attachReply).toBeTypeOf('function'))
+    const detached = invoke({}, 'disconnect', { id: 'one' })
+    await vi.waitFor(() => expect(detachReply).toBeTypeOf('function'))
+    attachReply(Response.json(status))
+    await attached
+    expect(windows[0].show).not.toHaveBeenCalled()
+    detachReply(Response.json({ channels: [] }))
+    await detached
     expect(windows[0].isDestroyed()).toBe(true)
   } finally {
     service.finalizePreviewForQuit()

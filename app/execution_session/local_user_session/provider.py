@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+from contextvars import ContextVar
 from typing import ClassVar
 from uuid import uuid4
 
@@ -24,6 +25,11 @@ from ..types import (
 )
 from .preview import LocalPreview, LocalPreviewService
 from .settings import LocalChannel
+
+# Only the confirmed preview request may transfer an existing Windows login.
+confirmed_takeover: ContextVar[LocalPreview | None] = ContextVar(
+    "confirmed_takeover", default=None
+)
 
 
 class LocalUserSessionProvider:
@@ -115,6 +121,7 @@ class LocalUserConnection(LocalUserSessionProvider):
         self._host: LocalPreview | None = None
         self._ready: ReadySession | None = None
         self._cleanup_unconfirmed = False
+        self._managed_adopted = False
 
     async def ensure_ready(
         self,
@@ -165,9 +172,13 @@ class LocalUserConnection(LocalUserSessionProvider):
     async def set_control_mode(self, mode: SessionControlMode) -> None:
         if self._ready is None or self._host is None:
             raise SessionUnavailable("session_closed")
-        if mode == "mas" and self._ready.adopted:
+        if mode == "manual":
+            self._managed_adopted = False
+        elif self._ready.adopted and confirmed_takeover.get() is not self._host:
             raise SessionUnavailable("local_session_not_owned")
         await self._host.set_control_mode(mode)
+        # Grant only after the native client has confirmed read-only input.
+        self._managed_adopted = mode == "mas" and self._ready.adopted
 
     async def spawn_worker(
         self, session: ReadySession, *, worker_spec: WorkerLaunchSpec
@@ -200,7 +211,10 @@ class LocalUserConnection(LocalUserSessionProvider):
             return CloseResult(False, "local_worker_start_cleanup_unverified")
         if mode == "logoff":
             result = await asyncio.to_thread(
-                logoff_local_login, session, self._channel.sid, explicit=not force
+                logoff_local_login,
+                session,
+                self._channel.sid,
+                explicit=not force or self._managed_adopted,
             )
             if not result.closed:
                 return result

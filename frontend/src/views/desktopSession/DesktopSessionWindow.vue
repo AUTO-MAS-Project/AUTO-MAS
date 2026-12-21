@@ -13,9 +13,11 @@ import {
 } from '../../../electron/services/desktopSessionProtocol'
 
 import DesktopSessionDiagnostics from './DesktopSessionDiagnostics.vue'
+import SessionPreviewFrame from './SessionPreviewFrame.vue'
+import SessionPreviewControl from './SessionPreviewControl.vue'
 
 const { t, te } = useI18n()
-const preview = ref<HTMLElement | null>(null)
+const preview = ref<InstanceType<typeof SessionPreviewFrame>>()
 const snapshot = shallowRef<DesktopSessionSnapshot | null>(null)
 const pending = shallowRef<DesktopSessionPendingRequest | null>(null)
 const readingPending = ref(false)
@@ -115,8 +117,8 @@ function queueResultText(result: DesktopQueueResult) {
 }
 
 function reportBounds() {
-  if (!preview.value) return
-  const { x, y, width, height } = preview.value.getBoundingClientRect()
+  if (!preview.value?.viewport) return
+  const { x, y, width, height } = preview.value.viewport.getBoundingClientRect()
   if (width >= 1 && height >= 1) {
     api?.desktopSessionBounds?.({
       x: Math.round(x),
@@ -216,7 +218,6 @@ async function readPending() {
   return true
 }
 
-let observer: ResizeObserver | undefined
 onMounted(async () => {
   const state = api?.onDesktopSessionState?.(value => {
     snapshot.value = value
@@ -226,172 +227,131 @@ onMounted(async () => {
   const incoming = api?.onDesktopSessionPending?.(() => void readPending())
   if (state) disposers.push(state)
   if (incoming) disposers.push(incoming)
-  if (preview.value) {
-    observer = new ResizeObserver(reportBounds)
-    observer.observe(preview.value)
-  }
   reportBounds()
   await check()
 })
 onBeforeUnmount(() => {
-  observer?.disconnect()
   disposers.forEach(dispose => dispose())
 })
 </script>
 
 <template>
-  <main class="desktop-window">
-    <header class="desktop-bar">
-      <a-flex align="center" wrap="wrap" gap="small">
-        <a-badge
-          :status="
-            snapshot?.closing || checking || starting
-              ? 'processing'
-              : snapshot?.pendingReboot?.status === 'pending_reboot'
-                ? 'warning'
-                : blocked
-                  ? 'error'
-                  : running
-                    ? 'success'
-                    : 'default'
-          "
-          :text="statusText"
-        />
-        <a-typography-text v-if="running && snapshot?.size" type="secondary">
-          {{ snapshot.size?.join(' × ') }}
-        </a-typography-text>
-        <a-tag v-if="snapshot?.executing && !snapshot?.closing" color="processing">
-          {{ t('bootstrap.desktopSession.running') }}</a-tag
-        >
-      </a-flex>
-      <a-space wrap>
-        <a-space-compact v-if="running && snapshot?.controlMode">
-          <a-button
-            size="small"
-            :type="snapshot.controlMode === 'mas' ? 'primary' : 'default'"
-            :aria-pressed="snapshot.controlMode === 'mas'"
-            :disabled="changingControl || snapshot.closing"
-            :title="t('bootstrap.desktopSession.controlMasHintLogoff')"
-            @click="changeControlMode('mas')"
-            >{{ t('bootstrap.desktopSession.controlMas') }}</a-button
-          >
-          <a-button
-            size="small"
-            :type="snapshot.controlMode === 'manual' ? 'primary' : 'default'"
-            :aria-pressed="snapshot.controlMode === 'manual'"
-            :disabled="changingControl || snapshot.closing"
-            :title="t('bootstrap.desktopSession.controlManualHint')"
-            @click="changeControlMode('manual')"
-            >{{ t('bootstrap.desktopSession.controlManual') }}</a-button
-          >
-        </a-space-compact>
-        <a-space v-if="running">
-          <label for="desktop-volume">{{ t('bootstrap.desktopSession.volume') }}</label>
-          <a-slider
-            id="desktop-volume"
-            v-model:value="volume"
-            class="volume"
-            @change="(value: number) => api?.desktopSessionVolume?.(value)"
-          />
-        </a-space>
-        <a-button
-          v-if="(!running || pending) && !blocked"
-          :disabled="!canStart"
-          :loading="starting"
-          type="primary"
-          @click="start()"
-        >
-          {{
-            pending?.queueIds.length
-              ? t('bootstrap.desktopSession.startSelected')
-              : t('bootstrap.desktopSession.start')
-          }}
-        </a-button>
-        <a-button v-if="running" danger @click="api?.desktopSessionLogout?.()">{{
-          t('bootstrap.desktopSession.closeLogoff')
-        }}</a-button>
-        <a-button @click="api?.desktopSessionLogs?.()">
-          {{ t('bootstrap.desktopSession.viewLogs') }}</a-button
-        >
-      </a-space>
-    </header>
-    <a-alert
-      v-if="snapshot?.closing"
-      type="info"
-      show-icon
-      :message="t('bootstrap.desktopSession.closingHint')"
-    />
-    <a-alert
-      v-else-if="errorText"
-      type="warning"
-      show-icon
-      :message="errorSection ?? errorText"
-      :description="errorSection ? errorText : undefined"
-    />
-    <a-alert
-      v-if="snapshot?.credentialWarning"
-      type="warning"
-      show-icon
-      :message="t('bootstrap.desktopSession.errors.credential_save_failed')"
-    />
-    <div ref="preview" class="desktop-viewport">
-      <a-flex v-if="!running || snapshot?.closing" vertical gap="middle" class="empty">
-        <template v-if="snapshot?.closing">
-          <a-spin />
-        </template>
-        <DesktopSessionDiagnostics
-          v-if="!running"
-          v-model:repairing="repairing"
-          v-model:confirming="confirmingRepair"
-          :snapshot="snapshot"
-          :blocked="blocked"
-          :checking="checking"
-          :starting="starting"
-          @check="check"
-          @repair-finished="onRepairFinished"
-          @repair-cancelled="cancelTaskConnect"
-          @undo-finished="showEnvironmentResult"
-        />
-      </a-flex>
-    </div>
-    <a-typography-paragraph v-if="authenticationDetail" type="secondary">
-      {{ authenticationDetail }}
-    </a-typography-paragraph>
-    <a-flex v-if="results.length" vertical class="dispatch-results">
-      <a-typography-text
-        v-for="result in results"
-        :key="result.queueId"
-        :type="result.taskId ? 'success' : 'danger'"
+  <SessionPreviewFrame
+    ref="preview"
+    @resize="reportBounds"
+    :status="
+      snapshot?.closing || checking || starting
+        ? 'processing'
+        : snapshot?.pendingReboot?.status === 'pending_reboot'
+          ? 'warning'
+          : blocked
+            ? 'error'
+            : running
+              ? 'success'
+              : 'default'
+    "
+    :text="statusText"
+    :size="running ? snapshot?.size : undefined"
+  >
+    <template #status>
+      <a-tag v-if="snapshot?.executing && !snapshot?.closing" color="processing">
+        {{ t('bootstrap.desktopSession.running') }}</a-tag
       >
-        {{ result.label }} · {{ queueResultText(result) }}
-      </a-typography-text>
+    </template>
+    <template #actions>
+      <SessionPreviewControl
+        v-if="running && snapshot?.controlMode"
+        :mode="snapshot.controlMode"
+        :mas-label="t('bootstrap.desktopSession.controlMas')"
+        :manual-label="t('bootstrap.desktopSession.controlManual')"
+        :mas-hint="t('bootstrap.desktopSession.controlMasHintLogoff')"
+        :manual-hint="t('bootstrap.desktopSession.controlManualHint')"
+        :disabled="changingControl || !!snapshot.closing"
+        @change="changeControlMode"
+      />
+      <a-space v-if="running">
+        <label for="desktop-volume">{{ t('bootstrap.desktopSession.volume') }}</label>
+        <a-slider
+          id="desktop-volume"
+          v-model:value="volume"
+          class="volume"
+          @change="(value: number) => api?.desktopSessionVolume?.(value)"
+        />
+      </a-space>
+      <a-button
+        v-if="(!running || pending) && !blocked"
+        :disabled="!canStart"
+        :loading="starting"
+        type="primary"
+        @click="start()"
+      >
+        {{
+          pending?.queueIds.length
+            ? t('bootstrap.desktopSession.startSelected')
+            : t('bootstrap.desktopSession.start')
+        }}
+      </a-button>
+      <a-button @click="api?.desktopSessionLogs?.()">
+        {{ t('bootstrap.desktopSession.viewLogs') }}</a-button
+      >
+    </template>
+    <template #alerts>
+      <a-alert
+        v-if="snapshot?.closing"
+        type="info"
+        show-icon
+        :message="t('bootstrap.desktopSession.closingHint')"
+      />
+      <a-alert
+        v-else-if="errorText"
+        type="warning"
+        show-icon
+        :message="errorSection ?? errorText"
+        :description="errorSection ? errorText : undefined"
+      />
+      <a-alert
+        v-if="snapshot?.credentialWarning"
+        type="warning"
+        show-icon
+        :message="t('bootstrap.desktopSession.errors.credential_save_failed')"
+      />
+    </template>
+    <a-flex v-if="!running || snapshot?.closing" vertical gap="middle" class="empty">
+      <template v-if="snapshot?.closing">
+        <a-spin />
+      </template>
+      <DesktopSessionDiagnostics
+        v-if="!running"
+        v-model:repairing="repairing"
+        v-model:confirming="confirmingRepair"
+        :snapshot="snapshot"
+        :blocked="blocked"
+        :checking="checking"
+        :starting="starting"
+        @check="check"
+        @repair-finished="onRepairFinished"
+        @repair-cancelled="cancelTaskConnect"
+        @undo-finished="showEnvironmentResult"
+      />
     </a-flex>
-  </main>
+    <template #footer>
+      <a-typography-paragraph v-if="authenticationDetail" type="secondary">
+        {{ authenticationDetail }}
+      </a-typography-paragraph>
+      <a-flex v-if="results.length" vertical class="dispatch-results">
+        <a-typography-text
+          v-for="result in results"
+          :key="result.queueId"
+          :type="result.taskId ? 'success' : 'danger'"
+        >
+          {{ result.label }} · {{ queueResultText(result) }}
+        </a-typography-text>
+      </a-flex>
+    </template>
+  </SessionPreviewFrame>
 </template>
 
 <style scoped>
-.desktop-window {
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  padding: 12px;
-  gap: 8px;
-  box-sizing: border-box;
-}
-.desktop-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.desktop-viewport {
-  display: grid;
-  min-height: 180px;
-  flex: 1;
-  overflow: auto;
-  background: var(--app-color-bg-container, var(--ant-color-bg-container));
-}
 .volume {
   min-width: 96px;
 }

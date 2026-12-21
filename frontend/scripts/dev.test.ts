@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -8,7 +8,8 @@ import { expect, test, vi } from 'vite-plus/test'
 
 const require = createRequire(import.meta.url)
 const launcher = fileURLToPath(new URL('./dev.cjs', import.meta.url))
-const { ensureDevelopmentRuntime } = require(launcher) as {
+const { ensureDevelopmentRuntime, ensureDevelopmentRdp } = require(launcher) as {
+  ensureDevelopmentRdp: (root: string, env: NodeJS.ProcessEnv, platform: string) => Promise<void>
   ensureDevelopmentRuntime: (
     root: string,
     env: NodeJS.ProcessEnv,
@@ -89,5 +90,44 @@ test('a Runtime with an incorrect checksum is not cached', async () => {
   } finally {
     vi.unstubAllGlobals()
     rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('Windows development fills missing RDP directories without replacing local builds', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'auto-mas-dev-rdp-'))
+  const resources = path.join(root, 'portable package', 'resources')
+  const env = { AUTO_MAS_RDP_RESOURCES: resources }
+  const output = path.join(root, 'build-native')
+  const wrapper = path.join(output, 'rdp-wrapper', 'rdpwrap.ini')
+  const client = path.join(output, 'local-rdp', 'licenses', 'notice')
+  try {
+    for (const file of [
+      'rdp-wrapper/manifest.json',
+      'rdp-wrapper/rdpwrap.dll',
+      'rdp-wrapper/rdpwrap.ini',
+      'rdp-wrapper/LICENSE.txt',
+      'local-rdp/auto-mas-local-rdp.exe',
+      'local-rdp/ycn_rdp.dll',
+      'local-rdp/licenses/notice',
+    ]) {
+      const source = path.join(resources, file)
+      mkdirSync(path.dirname(source), { recursive: true })
+      writeFileSync(source, 'package')
+    }
+    await ensureDevelopmentRdp(root, env, 'darwin')
+    expect(existsSync(output)).toBe(false)
+    await ensureDevelopmentRdp(root, env, 'win32')
+    expect(readFileSync(wrapper, 'utf8')).toBe('package')
+    expect(readFileSync(client, 'utf8')).toBe('package')
+    writeFileSync(wrapper, 'custom')
+    rmSync(path.join(output, 'local-rdp'), { recursive: true })
+    await ensureDevelopmentRdp(root, env, 'win32')
+    expect(readFileSync(client, 'utf8')).toBe('package')
+    writeFileSync(client, 'local')
+    await ensureDevelopmentRdp(root, env, 'win32')
+    expect(readFileSync(client, 'utf8')).toBe('local')
+    expect(readFileSync(wrapper, 'utf8')).toBe('custom')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })

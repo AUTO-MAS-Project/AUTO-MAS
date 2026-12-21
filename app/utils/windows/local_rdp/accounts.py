@@ -1,15 +1,17 @@
-"""本机通道账户与 Windows 凭据管理器。"""
+"""本机通道账户与 Windows 加密凭据。"""
+
+from pathlib import Path
 
 import pywintypes
 import win32api
 import win32con
-import win32cred
 import win32net
 import win32netcon
 import win32security
 from win32com.shell import shell
 
-from . import CREDENTIAL_PREFIX
+from app.execution_session.child_session import credentials
+
 from .system import connection_port
 
 RDP_GROUP = "S-1-5-32-555"
@@ -88,7 +90,12 @@ def scan() -> dict:
         page, _, cursor = win32net.NetUserEnum(
             None, 1, win32netcon.FILTER_NORMAL_ACCOUNT, cursor
         )
-        accounts.extend(_account(user, current_sid, groups) for user in page)
+        # Windows 初始化时的临时账户可能仍在列表中，跳过它的 SID 和组查询。
+        accounts.extend(
+            _account(user, current_sid, groups)
+            for user in page
+            if user["name"].casefold() != "defaultuser0"
+        )
         if not cursor:
             break
     return {
@@ -126,7 +133,7 @@ def add(request: dict) -> dict:
         raise RuntimeError("请输入有效的 Windows 登录密码")
     if not isinstance(create, bool) or not isinstance(grant, bool):
         raise RuntimeError("无效的账户操作")
-    if (create or grant) and not shell.IsUserAnAdmin():
+    if create and not shell.IsUserAnAdmin():
         raise RuntimeError("新建账户或授权需要以管理员身份运行 AUTO-MAS")
     if create:
         if (
@@ -150,6 +157,8 @@ def add(request: dict) -> dict:
         if not account["usable"]:
             raise RuntimeError(account["reason"])
         if grant and not account["rdpAllowed"]:
+            if not shell.IsUserAnAdmin():
+                raise RuntimeError("新建账户或授权需要以管理员身份运行 AUTO-MAS")
             sid = win32security.ConvertStringSidToSid(account["sid"])
             try:
                 win32net.NetLocalGroupAddMembers(
@@ -158,17 +167,7 @@ def add(request: dict) -> dict:
             except pywintypes.error as exc:
                 if exc.winerror != 1378:
                     raise
-        win32cred.CredWrite(
-            {
-                "Type": win32cred.CRED_TYPE_GENERIC,
-                "TargetName": CREDENTIAL_PREFIX + account["sid"],
-                "UserName": account["username"],
-                # PyWin32 encodes the string as UTF-16LE and returns bytes from CredRead.
-                "CredentialBlob": password,
-                "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
-            },
-            0,
-        )
+        _save_password(account["sid"], password)
     except (RuntimeError, pywintypes.error) as exc:
         if create:
             raise RuntimeError(
@@ -178,20 +177,49 @@ def add(request: dict) -> dict:
     return {"username": account["username"], "sid": account["sid"]}
 
 
+def _credential_store(target_sid: str) -> tuple[Path, str]:
+    from app.core import Config
+
+    # Share protection, not the desktop-clone file or its account namespace.
+    return Config.config_path / "local-rdp" / "credentials.json", (
+        f"{_current_sid()}/{target_sid}"
+    )
+
+
+def _save_password(target_sid: str, password: str) -> None:
+    try:
+        path, key = _credential_store(target_sid)
+        credentials.save(
+            path, key, credentials.LoginChoice("password", f"{key}\0{password}")
+        )
+    except (credentials.CredentialError, OSError, ValueError):
+        raise RuntimeError("无法保存 Windows 登录凭据，请重试") from None
+
+
+def _load_password(target_sid: str) -> str:
+    path, key = _credential_store(target_sid)
+    try:
+        choice = credentials.load(path, key)
+    except credentials.CredentialError as exc:
+        if exc.code == "password_required":
+            raise RuntimeError("通道缺少 Windows 登录凭据，请重新绑定账户") from None
+        raise RuntimeError("无法读取 Windows 登录凭据，请重新绑定账户") from None
+    except OSError:
+        raise RuntimeError("无法读取 Windows 登录凭据，请重新绑定账户") from None
+
+    if choice.mode == "password" and choice.password:
+        identity, _, password = choice.password.partition("\0")
+        if identity == key and password:
+            return password
+    raise RuntimeError("无法读取 Windows 登录凭据，请重新绑定账户")
+
+
 def credential(request: dict) -> dict:
     user = _load_account(_username(request.get("username")))
     if not user["usable"] or user["sid"] != request.get("sid"):
         raise RuntimeError("通道账户已变更或不可用，请重新扫描")
-    try:
-        saved = win32cred.CredRead(
-            CREDENTIAL_PREFIX + user["sid"], win32cred.CRED_TYPE_GENERIC, 0
-        )
-    except pywintypes.error as exc:
-        if exc.winerror == 1168:
-            raise RuntimeError("通道缺少 Windows 登录凭据") from exc
-        raise
     return {
         "username": user["username"],
-        "password": saved["CredentialBlob"].decode("utf-16-le"),
+        "password": _load_password(user["sid"]),
         "port": connection_port(),
     }

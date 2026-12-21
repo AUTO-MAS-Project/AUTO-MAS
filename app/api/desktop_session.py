@@ -7,7 +7,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from pydantic import BaseModel, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from app.core.change_drain import ChangeConflict, ChangeGate, TaskAdmissionClosed
 from app.core.lifecycle import ExitReason
@@ -170,6 +170,103 @@ async def set_local_mode(update: LocalModeUpdate) -> dict[str, Any]:
     except SessionUnavailable as error:
         return {"code": str(error)}
     return await local_mode()
+
+
+@router.get("/local-mode/child")
+async def child_session_state() -> dict[str, bool | str]:
+    """仅查询 Windows 子会话开关，不能从 RDP 服务或监听状态推断。"""
+    if sys.platform != "win32":
+        return {"code": "unsupported_environment"}
+    try:
+        enabled = await asyncio.to_thread(_mode_feature_enabled, "desktop-session")
+    except (ImportError, AttributeError, OSError, RuntimeError):
+        return {"code": "session_mode_unknown"}
+    if not isinstance(enabled, bool):
+        return {"code": "session_mode_unknown"}
+    return {"enabled": enabled}
+
+
+class ChildSessionMode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expectedMode: Literal["desktop-session"]
+
+
+def _set_child_sessions(*, target: bool) -> dict[str, bool | str]:
+    """只切换 Windows 子会话，不更改 RDP 服务、修复计划或会话模式。"""
+    if sys.platform != "win32":
+        return {"code": "unsupported_environment"}
+
+    try:
+        from app.execution_session.child_session import native
+
+        # An externally opened child session is not necessarily in the MAS manager.
+        if native.child_session() is not None:
+            return {"code": "local_session_mode_busy"}
+        enabled = native.child_sessions_enabled()
+    except (ImportError, AttributeError, OSError, RuntimeError):
+        return {"code": "session_mode_unknown"}
+    result: dict[str, bool | str] = {"enabled" if target else "disabled": True}
+    if enabled is target:
+        return result
+    if not isinstance(enabled, bool):
+        return {"code": "session_mode_unknown"}
+    operation = "enable" if target else "disable"
+    try:
+        native.set_child_sessions_enabled(enabled=target)
+    except OSError as error:
+        if isinstance(error, PermissionError) or getattr(error, "winerror", None) in (
+            5,
+            1314,
+        ):
+            return {"code": f"child_session_{operation}_denied"}
+        return {"code": f"child_session_{operation}_failed"}
+    except (AttributeError, RuntimeError):
+        return {"code": f"child_session_{operation}_failed"}
+    try:
+        actual = native.child_sessions_enabled()
+    except (AttributeError, OSError, RuntimeError):
+        return {"code": "session_mode_unknown"}
+    if actual is target:
+        return result
+    return {
+        "code": f"child_session_{operation}_failed"
+        if isinstance(actual, bool)
+        else "session_mode_unknown"
+    }
+
+
+@router.post("/local-mode/disable-child")
+async def disable_child_for_switch(request: ChildSessionMode) -> dict[str, bool | str]:
+    return await _change_child_sessions(request, target=False)
+
+
+@router.post("/local-mode/enable-child")
+async def enable_child(request: ChildSessionMode) -> dict[str, bool | str]:
+    return await _change_child_sessions(request, target=True)
+
+
+async def _change_child_sessions(
+    request: ChildSessionMode, *, target: bool
+) -> dict[str, bool | str]:
+    async def guarded() -> dict[str, bool | str]:
+        try:
+            async with ChangeGate.session_operation():
+                settings = sessions.configured_settings()
+                if settings is None:
+                    return {"code": "unsupported_environment"}
+                if settings.mode != request.expectedMode:
+                    return {"code": "session_mode_changed"}
+                with sessions.rdp_environment_operation(
+                    expected_mode=request.expectedMode
+                ):
+                    return await asyncio.to_thread(_set_child_sessions, target=target)
+        except TaskAdmissionClosed:
+            return {"code": "session_app_transition"}
+        except SessionUnavailable:
+            return {"code": "local_session_mode_busy"}
+
+    # A disconnected renderer cannot release admission while the OS write is outstanding.
+    return await asyncio.shield(guarded())
 
 
 class TemporaryStart(BaseModel):

@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { AppModal } from '@/components/ui'
 import type { LocalRdpDetection } from '../../../electron/services/localRdpProtocol'
 
-const props = defineProps<{ detection?: LocalRdpDetection; disabled: boolean }>()
+const props = defineProps<{ detection: LocalRdpDetection; disabled: boolean }>()
 const emit = defineEmits<{ updated: [LocalRdpDetection]; refresh: [] }>()
 const { t } = useI18n()
 const key = 'bootstrap.localRdp.recovery'
@@ -16,9 +16,7 @@ const external = computed(
 )
 const unavailable = computed(() => {
   if (external.value) return 'external'
-  if (!props.detection) return 'checkRequired'
   if (recovery.value?.state === 'manual_review') return 'manual'
-  if (!pending.value) return 'noRecord'
   if (!['auto-mas', 'windows'].includes(props.detection.recoveryOwnership ?? ''))
     return 'ownershipUnverified'
   if (props.disabled) return 'busy'
@@ -66,12 +64,7 @@ async function recover() {
 </script>
 
 <template>
-  <a-alert
-    :type="recovery ? 'warning' : 'info'"
-    show-icon
-    class="card-alert"
-    :message="t(`${key}.${recovery ? 'title' : 'restoreTitle'}`)"
-  >
+  <a-alert type="warning" show-icon class="card-alert" :message="t(`${key}.title`)">
     <template #description>
       <template v-if="pending">
         <p>{{ t(`${key}.transaction`, { id: pending.transactionId }) }}</p>
@@ -82,8 +75,13 @@ async function recover() {
         </ul>
       </template>
       <p v-if="unavailable">{{ t(`${key}.${unavailable}`) }}</p>
-      <a-button :disabled="!eligible" :loading="busy" @click="requestRecovery">
-        {{ t(`${key}.${pending && !external ? 'action' : 'restoreAction'}`) }}
+      <a-button
+        v-if="pending && !external"
+        :disabled="!eligible"
+        :loading="busy"
+        @click="requestRecovery"
+      >
+        {{ t(`${key}.action`) }}
       </a-button>
     </template>
   </a-alert>

@@ -10,12 +10,14 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from app.core.change_drain import ChangeGate, TaskAdmissionClosed
-from app.execution_session import local_preview_service as service, sessions
+from app.execution_session import local_preview_service as service
+from app.execution_session import sessions
 from app.execution_session.errors import SessionUnavailable
 from app.execution_session.local_user_session.preview import (
     PreviewWindow,
     resolution_size,
 )
+from app.execution_session.local_user_session.provider import confirmed_takeover
 from app.execution_session.local_user_session.settings import LocalChannel
 from app.execution_session.types import ExecutionSessionTarget, SessionControlMode
 
@@ -46,8 +48,6 @@ def _snapshot() -> dict[str, Any]:
                 else "connecting",
                 controlMode=sessions.control_mode(preview.target),
             )
-            if preview.diagnostics:
-                row["detail"] = preview.diagnostics
         else:
             row["phase"] = "idle"
         channels.append(row)
@@ -78,6 +78,24 @@ async def state() -> dict[str, Any]:
         return _snapshot()
     except SessionUnavailable as error:
         return _code(error)
+
+
+@router.get("/task-options")
+async def task_options() -> dict[str, list[dict[str, str]]]:
+    """Only IDs and display names; a click still uses ordinary temporary dispatch admission."""
+    from app.core import Config
+    from app.core.task_manager import script_config_name
+
+    return {
+        "targets": [
+            {"value": str(uid), "label": queue.Info.Name or str(uid)}
+            for uid, queue in Config.QueueConfig.items()
+        ]
+        + [
+            {"value": str(uid), "label": script_config_name(script) or str(uid)}
+            for uid, script in Config.ScriptConfig.items()
+        ]
+    }
 
 
 @router.get("/detect")
@@ -274,6 +292,8 @@ async def bind_account(request: Request) -> dict[str, Any]:
                 return {"code": "local_account_input_invalid"}
             body.extend(chunk)
         input = BindAccount.model_validate_json(body)
+        if not input.grantAccess:
+            return {"code": "local_account_input_invalid"}
     except ValidationError:
         return {"code": "local_account_input_invalid"}
 
@@ -330,7 +350,7 @@ async def attach(view: AttachPreview, request: Request) -> dict[str, Any]:
                 PreviewWindow(view.hwnd, view.parentPid, width, height),
                 stop,
             )
-        return _snapshot()
+        return {**_snapshot(), "size": [width, height]}
     except asyncio.CancelledError:
         if not stop.is_set():
             raise
@@ -374,8 +394,52 @@ async def close(view: PreviewClose) -> dict[str, Any]:
         return _code(error)
 
 
+class ChannelLogoffTarget(BaseModel, extra="forbid"):
+    id: Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class ChannelLogoff(ChannelLogoffTarget):
+    sessionToken: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+
+
+@router.post("/logoff-target")
+async def logoff_target(view: ChannelLogoffTarget) -> dict[str, str]:
+    # 预览分离后通道仍可在线，确认目标绑定到会话本身。
+    preview = service.connections.get(view.id)
+    if not preview or preview.stop.is_set():
+        return {"code": "session_changed"}
+    token = sessions.close_token(preview.target)
+    if not token:
+        return {"code": "session_changed"}
+    if sessions.has_work(preview.target):
+        return {"code": "session_in_use"}
+    return {"username": preview.channel.username, "sessionToken": token}
+
+
+@router.post("/logoff")
+async def logoff_channel(view: ChannelLogoff) -> dict[str, Any]:
+    try:
+        async with ChangeGate.session_operation():
+            preview = service.connections.get(view.id)
+            if not preview or preview.stop.is_set():
+                return {"code": "session_changed"}
+            target = preview.target
+            with sessions.seal(target):
+                if sessions.close_token(target) != view.sessionToken:
+                    return {"code": "session_changed"}
+                if sessions.has_work(target):
+                    return {"code": "session_in_use"}
+                result = await sessions.request_close(target, mode="logoff")
+                if not result.closed:
+                    return {"code": result.reason or "close_unverified"}
+        return _snapshot()
+    except (SessionUnavailable, TaskAdmissionClosed) as error:
+        return _code(error)
+
+
 class PreviewControl(PreviewRequest):
     mode: SessionControlMode
+    confirmAdopted: bool = Field(default=False, strict=True)
 
 
 @router.post("/control-mode")
@@ -385,7 +449,13 @@ async def set_control_mode(view: PreviewControl) -> dict[str, Any]:
             preview = service.get(view.id, view.requestId)
             if not preview or not preview.attached or preview.stop.is_set():
                 return {"code": "session_changed"}
-            await sessions.set_control_mode(preview.target, view.mode)
+            token = confirmed_takeover.set(
+                preview if view.confirmAdopted and view.mode == "mas" else None
+            )
+            try:
+                await sessions.set_control_mode(preview.target, view.mode)
+            finally:
+                confirmed_takeover.reset(token)
         return _snapshot()
     except (SessionUnavailable, TaskAdmissionClosed) as error:
         return _code(error)

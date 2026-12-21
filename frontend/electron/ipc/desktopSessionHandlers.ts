@@ -22,6 +22,7 @@ import {
   type DesktopSessionCloseRisk,
   type DesktopSessionConnectResult,
   type DesktopQueueResult,
+  type AppConfirmation,
   type DesktopSessionPrompt,
   type DesktopSessionPromptAction,
   type DesktopSessionPromptContent,
@@ -36,6 +37,7 @@ import { isApplicationWindowSender } from './analyticsHandlers'
 import { createHmac } from 'node:crypto'
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
 import { getLocalApiEndpoint } from './initializationHandlers'
+import { createSessionPreviewWindow } from '../services/sessionPreviewWindow'
 import { guardSessionPreviewClose } from '../services/sessionPreviewClose'
 import { normalizeLocale } from '../utils/appLocale'
 import desktopSessionMessages from '../services/desktopSessionMessages.json'
@@ -51,6 +53,7 @@ function promptTarget({ label, targetKind, reason }: DesktopQueueResult) {
 }
 
 const promptActions: Record<DesktopSessionPrompt['kind'], readonly DesktopSessionPromptAction[]> = {
+  confirmation: ['confirm', 'cancel'],
   dispatch: ['split', 'desktop', 'cancel'],
   takeover: ['takeover', 'cancel'],
   close: ['logoff', 'cancel'],
@@ -66,6 +69,7 @@ type CloseOutcome = DesktopSessionCloseOutcome | 'cancelled' | 'idle'
 interface PendingPrompt {
   data: DesktopSessionPrompt
   ready: boolean
+  deliveryTimer?: ReturnType<typeof setTimeout>
   finish: (action: DesktopSessionPromptAction | null) => void
 }
 
@@ -158,6 +162,7 @@ export function registerDesktopSession(
   const nativePromptAbort = new AbortController()
   let promptId = 0
   const prompts = new Map<BrowserWindow, PendingPrompt>()
+  let nativePromptCount = 0
   const unresponsive = new WeakSet<BrowserWindow>()
 
   let connectedId: number | null = null
@@ -196,6 +201,9 @@ export function registerDesktopSession(
         tray.refresh()
       }
       if (hasRenderer(preview)) preview.webContents.send('desktop-session:state', snapshot)
+      // An in-flight attach can finish after a confirmation was opened.
+      if (sid !== null && snapshot.windowState === 'visible' && shouldParkPreview())
+        updateWindowState()
     },
     tasks => {
       const main = getMainWindow()
@@ -245,6 +253,8 @@ export function registerDesktopSession(
       const cancel = () => finish('cancel')
       const fallback = () => finish(null)
       const finish = (action: DesktopSessionPromptAction | null) => {
+        if (prompts.get(window) !== prompt) return
+        clearTimeout(prompt.deliveryTimer)
         prompts.delete(window)
         window.removeListener('closed', cancel)
         window.removeListener('unresponsive', fallback)
@@ -253,20 +263,29 @@ export function registerDesktopSession(
         updateWindowState()
       }
 
-      const prompt = { data: { ...content, id: ++promptId }, ready: false, finish }
+      const prompt: PendingPrompt = { data: { ...content, id: ++promptId }, ready: false, finish }
       prompts.set(window, prompt)
       window.once('closed', cancel)
       window.once('unresponsive', fallback)
       contents.once('render-process-gone', fallback)
       const present = async () => {
-        const parked = window !== preview || (await service.parkForPrompt(prompt.data.id))
-        if (prompts.get(window) !== prompt) return
+        const parked =
+          !preview ||
+          (await service.parkForPrompt(content.kind === 'dispatch' ? 'dispatch' : 'confirmation'))
+        if (prompts.get(window) !== prompt) {
+          // A late acknowledgement must not strand a cancelled prompt's preview off-screen.
+          updateWindowState()
+          return
+        }
         if (!parked) {
           finish(null)
           return
         }
         try {
           prompt.ready = true
+          // Early startup can finish loading HTML before the Vue shell is usable.
+          // Limit delivery time only. Once read, the user can take as long as needed.
+          if (content.kind === 'confirmation') prompt.deliveryTimer = setTimeout(fallback, 5000)
           contents.send('desktop-session:prompt')
         } catch {
           finish(null)
@@ -279,7 +298,9 @@ export function registerDesktopSession(
   ipcMain.handle('desktop-session:prompt:get', event => {
     const owner = promptOwner(event)
     const prompt = owner && prompts.get(owner)
-    return prompt?.ready ? prompt.data : null
+    if (!prompt?.ready) return null
+    clearTimeout(prompt.deliveryTimer)
+    return prompt.data
   })
   ipcMain.handle('desktop-session:prompt:respond', (event, id: unknown, action: unknown) => {
     const owner = promptOwner(event)
@@ -288,6 +309,12 @@ export function registerDesktopSession(
     const allowed = promptActions[prompt.data.kind].find(candidate => candidate === action)
     if (allowed) prompt.finish(allowed)
   })
+
+  // null means the renderer was unavailable. A dismissal must never trigger a second dialog.
+  async function confirmInApp(owner: BrowserWindow | null, copy: AppConfirmation) {
+    const result = await showPrompt(owner, { kind: 'confirmation', ...copy })
+    return result === null ? null : result === 'confirm'
+  }
 
   function physicalBounds(): [number, number, number, number] {
     if (!preview || !viewport) throw new Error('preview_unavailable')
@@ -305,18 +332,30 @@ export function registerDesktopSession(
     if (preview && viewport) service.position(physicalBounds())
   }
 
+  function shouldParkPreview() {
+    return !!(closeFlight || quitConsent || prompts.size || nativePromptCount || trayHidden)
+  }
+
   function updateWindowState() {
     if (previewFinalized || !preview || preview.isDestroyed()) return
     // ActiveX 画面在 Web 内容上方，弹窗期间始终移出预览区域。
-    if (closeFlight || prompts.has(preview) || trayHidden) service.changeWindow('hidden')
+    if (shouldParkPreview()) service.changeWindow('hidden')
     else service.changeWindow(preview.isMinimized() ? 'minimized' : 'visible')
   }
 
-  function showNativePrompt(window: BrowserWindow | null, options: MessageBoxOptions) {
+  async function showNativePrompt(window: BrowserWindow | null, options: MessageBoxOptions) {
     const cancellable = { ...options, signal: nativePromptAbort.signal }
-    return window && !window.isDestroyed()
-      ? dialog.showMessageBox(window, cancellable)
-      : dialog.showMessageBox(cancellable)
+    ++nativePromptCount
+    try {
+      // The owned OS dialog remains usable even when the preview cannot acknowledge parking.
+      updateWindowState()
+      return await (window && !window.isDestroyed()
+        ? dialog.showMessageBox(window, cancellable)
+        : dialog.showMessageBox(cancellable))
+    } finally {
+      --nativePromptCount
+      updateWindowState()
+    }
   }
 
   async function askToClose(
@@ -428,6 +467,15 @@ export function registerDesktopSession(
         if (risk.localSessionsActive) {
           // Consent only: the backend owns the current login, task and quit policy.
           const text = labels()
+          const consent = await confirmInApp(owner, {
+            title: text.quitLocalTitle,
+            message: text.quitLocalMessage,
+            detail: text.quitLocalDetail,
+            cancel: text.cancel,
+            confirm: text.quitLocalTitle,
+            danger: true,
+          })
+          if (consent !== null || previewFinalized) return !previewFinalized && consent === true
           const decision = await showNativePrompt(owner, {
             type: 'warning',
             title: 'AUTO-MAS',
@@ -448,6 +496,7 @@ export function registerDesktopSession(
       }
     })().finally(() => {
       quitConsent = null
+      updateWindowState()
       resumeAutoConnect()
     })
     return quitConsent
@@ -568,7 +617,9 @@ export function registerDesktopSession(
   }
 
   function showPreview() {
-    if (previewFinalized) return
+    const main = getMainWindow()
+    // A tray request must not raise the preview in front of another window's pending dialog.
+    if (previewFinalized || nativePromptCount || (main && prompts.has(main))) return
     if (preview && !preview.isDestroyed()) {
       trayHidden = false
       preview.setSkipTaskbar(false)
@@ -584,27 +635,26 @@ export function registerDesktopSession(
     }
     viewport = null
     trayHidden = false
-    const window = new BrowserWindow({
-      title: `${labels().title} - AUTO-MAS`,
-      width: 1100,
-      height: 735,
-      minWidth: 720,
-      minHeight: 470,
-      icon,
-      show: false,
-      autoHideMenuBar: true,
-      webPreferences: {
-        preload: join(__dirname, '..', 'preload.js'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        additionalArguments: getRendererEnvironmentArguments(),
-      },
+    const window = createSessionPreviewWindow(`${labels().title} - AUTO-MAS`, icon, {
+      preload: join(__dirname, '..', 'preload.js'),
+      additionalArguments: getRendererEnvironmentArguments(),
     })
     preview = window
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    window.webContents.on('will-navigate', event => event.preventDefault())
-    window.on('page-title-updated', event => event.preventDefault())
-    window.on('ready-to-show', () => window.show())
+    window.on('ready-to-show', () => {
+      const pendingQuit = quitConsent
+      const main = getMainWindow()
+      if (!pendingQuit || !main || main.isDestroyed()) {
+        window.show()
+        return
+      }
+      // Do not raise a newly ready preview over quit consent owned by the main window.
+      void pendingQuit.then(
+        confirmed => {
+          if (!confirmed && !quitConsent && !previewFinalized && preview === window) window.show()
+        },
+        () => {}
+      )
+    })
     guardSessionPreviewClose(
       window,
       () => previewFinalized,
@@ -911,6 +961,7 @@ export function registerDesktopSession(
         minimizePreview()
       }
     },
+    confirmInApp,
     confirmAppQuit,
     confirmLocalWindowExit,
     finalizePreviewForQuit,

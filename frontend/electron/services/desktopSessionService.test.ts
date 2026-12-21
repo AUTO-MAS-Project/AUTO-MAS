@@ -13,6 +13,33 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('does not acknowledge parking while an attach can still make its native preview visible', async () => {
+  const attach = Promise.withResolvers<Response>()
+  const park = Promise.withResolvers<Response>()
+  const fetch = vi.fn((url: string) =>
+    url.endsWith('/attach') ? attach.promise : park.promise
+  )
+  vi.stubGlobal('fetch', fetch)
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const starting = service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
+  try {
+    expect(service.snapshot.sessionId).toBeUndefined()
+    await expect(service.parkForPrompt('confirmation')).resolves.toBe(false)
+    expect(fetch).toHaveBeenCalledOnce()
+
+    attach.resolve(Response.json({ sessionId: 7, controlMode: 'manual', size: [960, 540] }))
+    await starting
+    const parked = service.parkForPrompt('confirmation')
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    expect(service.snapshot.windowState).toBe('visible')
+    park.resolve(Response.json({}))
+    await expect(parked).resolves.toBe(true)
+    expect(service.snapshot.windowState).toBe('hidden')
+  } finally {
+    service.finalizeForApplicationExit()
+  }
+})
+
 it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
   '按托管确认混合队列，预览关闭只分离 %s',
   async choice => {
@@ -74,6 +101,7 @@ it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
     ])
     expect(begin).not.toHaveBeenCalled()
     expect(accepted).not.toHaveBeenCalled()
+    if (!keepConnected) await expect(service.parkForPrompt('dispatch')).resolves.toBe(true)
     expect(confirmTaskDispatch).toHaveBeenCalledWith({
       desktop: [
         expect.objectContaining({ label: 'supported' }),

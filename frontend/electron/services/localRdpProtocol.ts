@@ -53,6 +53,7 @@ export interface LocalRdpDetection {
   recoveryOwnership?: 'auto-mas' | 'windows' | 'external' | 'unknown'
   deployedTransactionId?: string | null
   versionUncovered?: boolean
+  rebootStatus?: 'pending_reboot' | 'reboot_recheck_failed' | 'recovery_restart'
   pendingRecovery?: LocalRdpRecovery | null
 }
 
@@ -81,12 +82,15 @@ export interface LocalRdpRequest {
     { mode: LocalRdpMode; expectedMode: LocalRdpMode; checkOnly: boolean },
     { mode: LocalRdpMode },
   ]
+  childState: [undefined, { enabled: boolean }]
+  enableChild: [{ expectedMode: 'desktop-session' }, { enabled: boolean }]
+  disableChildForSwitch: [{ expectedMode: 'desktop-session' }, { disabled: boolean }]
   detect: [undefined, LocalRdpDetection]
   saveIni: [{ content: string }, LocalRdpDetection]
   unlock: [
     undefined,
     {
-      state: 'completed' | 'rolled_back' | 'recovery_required'
+      state: 'completed' | 'pending_reboot' | 'rolled_back' | 'recovery_required'
       transactionId?: string
       error?: string
       detection: LocalRdpDetection
@@ -109,6 +113,7 @@ export interface LocalRdpRequest {
   connect: [{ id: string; resolution: LocalRdpResolution }, LocalRdpState]
   startTask: [{ id: string; target: string }, DesktopQueueResult]
   disconnect: [{ id: string }, LocalRdpState]
+  logoff: [{ id: string }, LocalRdpState]
   show: [{ id: string }, LocalRdpState]
   control: [{ id: string; mode: LocalRdpControlMode }, LocalRdpState]
 }

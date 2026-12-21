@@ -1,28 +1,31 @@
 // @vitest-environment vue-client
-import { expect, it, vi } from 'vite-plus/test'
+import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h } from 'vue'
+import { message } from 'ant-design-vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../../../electron/services/desktopSessionMessages.json'
 import { fire, testView } from '../../../tests/vueRenderer'
 import RdpStatusSettings from './RdpStatusSettings.vue'
 
+vi.mock('ant-design-vue', () => ({ message: { error: vi.fn() } }))
 vi.mock('@/components/ui/SettingRow.vue', () => ({
-  default: defineComponent(
-    (_, { slots }) =>
+  default: defineComponent({
+    props: { label: { type: String, required: true } },
+    setup:
+      (props, { slots }) =>
       () =>
-        h('section', slots.default?.())
-  ),
+        h('section', [props.label, slots.default?.()]),
+  }),
 }))
 
-it('外部归属通过，但不提供可触发的还原动作或掩盖监听结果', async () => {
-  const read = vi.fn().mockResolvedValue({
-    ownership: 'external',
-    service: 'running',
-    listener: 'not-listening',
-  })
-  vi.stubGlobal('window', {
-    electronAPI: { desktopSessionSupported: async () => true, desktopReadRdpStatus: read },
-  })
+function mountSettings(invoke: ReturnType<typeof vi.fn>, supported = true) {
+  const target = new EventTarget()
+  vi.stubGlobal(
+    'window',
+    Object.assign(target, {
+      electronAPI: { desktopSessionSupported: async () => supported, localRdp: invoke },
+    })
+  )
   const view = testView(defineComponent(() => () => h(RdpStatusSettings, { active: true })))
   view.app.use(
     createI18n({
@@ -31,35 +34,94 @@ it('外部归属通过，但不提供可触发的还原动作或掩盖监听结�
       messages: { 'zh-CN': { bootstrap: { desktopSession: messages['zh-CN'] } } },
     })
   )
-  view.stub({ 'a-space': 'space', 'a-tag': 'tag', 'a-button': 'button' })
+  view.stub({ 'a-button': 'button' })
   view.mount()
+  return view
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+
+it('只显示子会话状态和一个按钮，启用和禁用都不切换模式', async () => {
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce({ enabled: false })
+    .mockResolvedValueOnce({ enabled: true })
+    .mockResolvedValueOnce({ disabled: true })
+  const view = mountSettings(invoke)
   try {
-    await vi.waitFor(() => expect(view.find('tag', '通过（由其他应用接管）')).toBeDefined())
-    expect(view.find('button', '还原 RDP')?.props.disabled).toBe(true)
-    expect(view.text()).toContain('未检测到监听')
-    expect(view.text()).toContain('AUTO-MAS 无法替它还原')
-
-    read.mockResolvedValueOnce({ ownership: 'unknown', service: 'unknown', listener: 'unknown' })
-    await fire(view.find('button', '重新检测')!, 'onClick')
-    await vi.waitFor(() => expect(view.text()).toContain('无法确认 RDP 当前归属，暂不可恢复。'))
-    expect(view.find('tag', '通过（由其他应用接管）')).toBeUndefined()
-    expect(view.find('button', '还原 RDP')?.props.disabled).toBe(true)
-    expect(view.text()).not.toContain('AUTO-MAS 无法替它还原')
-
-    read.mockResolvedValueOnce({ ownership: 'windows', service: 'running', listener: 'listening' })
-    await fire(view.find('button', '重新检测')!, 'onClick')
-    await vi.waitFor(() => expect(view.text()).toContain('当前版本只提供状态检测'))
-    expect(view.text()).not.toContain('无法确认 RDP 当前归属')
-    expect(view.find('button', '还原 RDP')?.props.disabled).toBe(true)
-
-    read.mockRejectedValueOnce(new Error('offline'))
-    await fire(view.find('button', '重新检测')!, 'onClick')
-    await vi.waitFor(() => expect(view.text()).toContain('未能获取 RDP 状态'))
-    expect(view.text()).toContain('未取得检测结果，无法判断 RDP 归属。')
-    expect(view.find('tag', '通过（由其他应用接管）')).toBeUndefined()
-    expect(view.find('button', '还原 RDP')?.props.disabled).toBe(true)
+    await vi.waitFor(() => expect(view.text()).toContain('桌面分身状态：未启用'))
+    expect(view.all().filter(el => el.tag === 'button')).toHaveLength(1)
+    await fire(view.find('button', '一键启用')!, 'onClick')
+    await vi.waitFor(() => expect(view.text()).toContain('桌面分身状态：已启用'))
+    await fire(view.find('button', '一键禁用')!, 'onClick')
+    await vi.waitFor(() => expect(view.text()).toContain('桌面分身状态：未启用'))
+    expect(invoke.mock.calls).toEqual([
+      ['childState'],
+      ['enableChild', { expectedMode: 'desktop-session' }],
+      ['disableChildForSwitch', { expectedMode: 'desktop-session' }],
+    ])
   } finally {
     view.app.unmount()
-    vi.unstubAllGlobals()
+  }
+})
+
+it('状态未知时只能重试读取；从预览返回时同步外部更改', async () => {
+  const invoke = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('session_mode_unknown'))
+    .mockResolvedValueOnce({ enabled: true })
+    .mockResolvedValueOnce({ enabled: false })
+  const view = mountSettings(invoke)
+  try {
+    await vi.waitFor(() => expect(view.text()).toContain('桌面分身状态：未知'))
+    await fire(view.find('button', '重试')!, 'onClick')
+    await vi.waitFor(() => expect(view.find('button', '一键禁用')).toBeDefined())
+    window.dispatchEvent(new Event('focus'))
+    await vi.waitFor(() => expect(view.find('button', '一键启用')).toBeDefined())
+    expect(invoke.mock.calls).toEqual([['childState'], ['childState'], ['childState']])
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('禁用期间不重复提交，后端拒绝时按重新读取的状态显示', async () => {
+  let reject!: (error: Error) => void
+  const pending = new Promise<never>((_, fail) => {
+    reject = fail
+  })
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce({ enabled: true })
+    .mockReturnValueOnce(pending)
+    .mockResolvedValueOnce({ enabled: true })
+  const view = mountSettings(invoke)
+  try {
+    const button = () => view.find('button', '一键禁用')!
+    await vi.waitFor(() => expect(button()).toBeDefined())
+    await fire(button(), 'onClick')
+    expect(button().props.disabled).toBe(true)
+    await fire(button(), 'onClick')
+    reject(new Error('local_session_mode_busy'))
+    await vi.waitFor(() => expect(button()?.props.disabled).toBe(false))
+    expect(view.text()).toContain('桌面分身状态：已启用')
+    expect(invoke).toHaveBeenCalledTimes(3)
+    expect(message.error).toHaveBeenCalledWith(messages['zh-CN'].errors.busy)
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('不支持桌面分身时不读取 Windows 开关', async () => {
+  const invoke = vi.fn()
+  const view = mountSettings(invoke, false)
+  try {
+    await Promise.resolve()
+    expect(view.find('button')).toBeUndefined()
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    view.app.unmount()
   }
 })

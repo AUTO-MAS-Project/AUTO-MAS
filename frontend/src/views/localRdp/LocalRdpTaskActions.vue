@@ -15,7 +15,7 @@ const props = defineProps<{
   acting: boolean
   systemBusy: boolean
 }>()
-defineEmits<{ preview: []; control: []; connection: [] }>()
+defineEmits<{ preview: []; logoff: []; connection: [] }>()
 const { t } = useI18n()
 const text = (key: string) => t(`bootstrap.localRdp.${key}`)
 const open = ref(false)
@@ -104,15 +104,12 @@ async function start() {
 
 <template>
   <a-button
-    v-if="show && channel.previewState === 'attached' && channel.controlMode"
+    v-if="channel.previewState !== 'attached'"
     type="link"
     size="small"
-    :disabled="!props.available || acting"
-    @click="$emit('control')"
+    :disabled="!available || starting"
+    @click="open = true"
   >
-    {{ text(channel.controlMode === 'mas' ? 'switchToManual' : 'switchToMas') }}
-  </a-button>
-  <a-button type="link" size="small" :disabled="!available || starting" @click="open = true">
     {{ text('runOnce') }}
   </a-button>
   <a-button
@@ -125,7 +122,17 @@ async function start() {
     {{ text('showPreview') }}
   </a-button>
   <a-button
-    v-if="connectionAction"
+    v-if="show"
+    type="link"
+    size="small"
+    danger
+    :disabled="!available || starting"
+    @click="$emit('logoff')"
+  >
+    {{ text('logoffChannel') }}
+  </a-button>
+  <a-button
+    v-if="connectionAction && connectionAction !== 'disconnect'"
     type="link"
     size="small"
     :disabled="

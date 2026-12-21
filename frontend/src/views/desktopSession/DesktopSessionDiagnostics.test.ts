@@ -81,27 +81,19 @@ afterEach(() => {
   exportLogs.mockReset()
 })
 
-it('每次打开修复确认框都默认不保留，只有本次勾选才发送 true', async () => {
+it('修复确认框不再提供保留选项，取消不执行，确认后允许保留符合条件的设置', async () => {
   const view = mountDiagnostics()
   const tryRepair = () => fire(view.find('button', label('tryRepair'))!, 'onClick')
-  const checkbox = () => view.find('checkbox', label('pendingReboot.allowPreserve'))!
   try {
     await tryRepair()
-    expect(checkbox().props.checked).toBe(false)
-    await fire(checkbox(), 'onUpdate:checked', true)
-    expect(checkbox().props.checked).toBe(true)
+    expect(view.find('checkbox')).toBeUndefined()
+    expect(view.find('alert')?.props.message).toBe(label('repairConfirm'))
     await fire(view.find('modal')!, 'onCancel')
     expect(repair).not.toHaveBeenCalled()
 
     await tryRepair()
-    expect(checkbox().props.checked).toBe(false)
     await fire(view.find('modal')!, 'onOk')
-    expect(repair).toHaveBeenCalledExactlyOnceWith(snapshot.repairPlan, false)
-
-    await tryRepair()
-    await fire(checkbox(), 'onUpdate:checked', true)
-    await fire(view.find('modal')!, 'onOk')
-    expect(repair).toHaveBeenLastCalledWith(snapshot.repairPlan, true)
+    expect(repair).toHaveBeenCalledExactlyOnceWith(snapshot.repairPlan, true)
   } finally {
     view.app.unmount()
   }

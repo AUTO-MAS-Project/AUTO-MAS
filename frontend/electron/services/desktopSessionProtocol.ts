@@ -126,7 +126,17 @@ export function desktopSessionDetachLabel(risk: DesktopSessionCloseRisk) {
   return risk.activeTasks ? 'closePreviewRunning' : 'closePreviewAutoLogoff'
 }
 
+export interface AppConfirmation {
+  title: string
+  message: string
+  detail?: string
+  cancel: string
+  confirm: string
+  danger: boolean
+}
+
 export type DesktopSessionPromptContent =
+  | ({ kind: 'confirmation' } & AppConfirmation)
   | { kind: 'dispatch'; main: DesktopSessionPromptTarget[]; desktop: DesktopSessionPromptTarget[] }
   | {
       kind: 'close' | 'close-running' | 'close-idle' | 'close-adopted' | 'quit'
@@ -137,6 +147,7 @@ export type DesktopSessionPromptContent =
 export type DesktopSessionPrompt = DesktopSessionPromptContent & { id: number }
 
 export type DesktopSessionPromptAction =
+  | 'confirm'
   | 'cancel'
   | 'acknowledge'
   | 'split'

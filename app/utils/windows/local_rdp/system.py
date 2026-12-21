@@ -5,13 +5,14 @@ import winreg
 from contextlib import contextmanager
 from pathlib import Path
 
+import psutil
 import pywintypes
 import win32api
 import win32service
 import win32ts
 from win32com.shell import shell, shellcon
 
-from .recovery import pending_recovery
+from .recovery import DIRECTORY_PREFIX, load_record, pending_recovery
 
 TERM_SERVER = r"SYSTEM\CurrentControlSet\Control\Terminal Server"
 SERVICE_PARAMETERS = r"SYSTEM\CurrentControlSet\Services\TermService\Parameters"
@@ -117,6 +118,34 @@ def connection_port() -> int:
     return port
 
 
+def _reboot_status(transaction: str, checks: list[dict[str, str]]) -> str | None:
+    # 只读复查，不能因打开设置页而修改系统或重复执行启用。
+    try:
+        _, raw, record = load_record(
+            transaction_root() / (DIRECTORY_PREFIX + transaction)
+        )
+    except (OSError, ValueError, pywintypes.error):
+        # 缺失的部署记录不能作为需要重启的证据，损坏记录由 pending_recovery 处理。
+        return None
+    if record.state != "completed" or not raw.get("rebootReason"):
+        return None
+    try:
+        if abs(psutil.boot_time() - raw["rebootBootTime"]) < 2 and any(
+            row["key"] == "listener" and row["status"] != "ok" for row in checks
+        ):
+            return "pending_reboot"
+        if any(row["status"] != "ok" for row in checks):
+            return "reboot_recheck_failed"
+        from uuid import UUID
+
+        from .unlock import _verify_running
+
+        _verify_running(UUID(transaction))
+    except (OSError, ValueError, TypeError, RuntimeError, KeyError, pywintypes.error):
+        return "reboot_recheck_failed"
+    return None
+
+
 def detect() -> dict:
     from uuid import UUID
 
@@ -155,12 +184,11 @@ def detect() -> dict:
         add("wrapper", False, "无法确认 RDP Wrapper 状态：缺少读取权限")
     except (OSError, pywintypes.error):
         add("wrapper", False, "无法读取 RDP Wrapper 状态")
+    service_state = None
     try:
         with _service(win32service.SERVICE_QUERY_STATUS) as service:
-            running = (
-                win32service.QueryServiceStatus(service)[1]
-                == win32service.SERVICE_RUNNING
-            )
+            service_state = win32service.QueryServiceStatus(service)[1]
+            running = service_state == win32service.SERVICE_RUNNING
         add(
             "term_service",
             running,
@@ -211,7 +239,24 @@ def detect() -> dict:
         recovery = pending_recovery(transaction_root())
     except (OSError, pywintypes.error):
         recovery = {"state": "manual_review", "reason": "transaction_root_unreadable"}
+    reboot = None
+    # 仅在回退已超时且服务仍卡在切换中时建议重启，不能把它判成部署成功。
+    if (
+        recovery
+        and recovery.get("state") == "recovery_required"
+        and recovery_ownership in {"windows", "auto-mas"}
+        and service_state
+        in {win32service.SERVICE_START_PENDING, win32service.SERVICE_STOP_PENDING}
+        and any(
+            recovery.get("steps", {}).get(step, {}).get("error") == "TimeoutError"
+            for step in ("service_stopped", "service_state")
+        )
+    ):
+        reboot = "recovery_restart"
+    if deployed_transaction and not recovery:
+        reboot = _reboot_status(deployed_transaction, checks)
     return {
+        **({"rebootStatus": reboot} if reboot else {}),
         "checks": checks,
         "externallyManaged": recovery_ownership == "external",
         "recoveryOwnership": recovery_ownership,

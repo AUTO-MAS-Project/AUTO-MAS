@@ -1252,7 +1252,7 @@ function createWindow() {
   win.webContents.once('did-finish-load', () => {
     recordDesktopStartup('页面加载完成', pageLoadStartedAt)
     const checkPageZoom = () => {
-      void promptLowPageZoom(win, config.language).catch(error =>
+      void promptLowPageZoom(win, config.language, desktopSession?.confirmInApp).catch(error =>
         logger.warn('检查或恢复界面缩放失败', error)
       )
     }
@@ -2423,7 +2423,13 @@ app.whenReady().then(async () => {
   // 在 Electron 就绪后启动桌面运行能力、注册各业务 IPC 与更新服务，并创建应用窗口。
   localRdp = registerLocalRdp(
     () => mainWindow,
-    () => coordinatedQuit || forceQuitInProgress || quitRequestInFlight
+    () => coordinatedQuit || forceQuitInProgress || quitRequestInFlight,
+    () => {
+      const { language, themeMode, themeColor } = loadConfig()
+      return { language, themeMode, themeColor }
+    },
+    mainWindowIcon,
+    (owner, copy) => desktopSession?.confirmInApp(owner, copy) ?? Promise.resolve(null)
   )
   desktopSession = registerDesktopSession(
     () => mainWindow,
