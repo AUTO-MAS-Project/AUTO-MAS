@@ -60,20 +60,27 @@ async def test_handler_error_is_never_retried(monkeypatch, asynchronous, excepti
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "installed,version,available,editable",
+    "installed,version,minimum,available,editable",
     [
-        (None, "1.0", False, True),
-        ({"version": "0.1.9"}, "0.1.10", True, True),
-        ({"version": "0.1.9"}, "0.1.9", True, True),
-        ({"version": "1.0"}, "1.0.0", False, False),
-        ({"version": "2.0"}, "1.0", False, False),
-        ({"version": "1.0", "source": "local", "is_local": True}, "2.0", False, False),
-        ({"version": "1.0", "state": "reloading"}, "2.0", True, False),
-        ({"version": "1.0", "code_drift": "package_removed"}, "1.0", False, True),
+        (None, "1.0", None, False, True),
+        ({"version": "0.1.9"}, "0.1.10", None, True, True),
+        ({"version": "0.1.9"}, "0.1.9", None, False, False),
+        ({"version": "0.1.9"}, "0.1.9", "0.1.10", True, True),
+        ({"version": "1.0"}, "1.0.0", None, False, False),
+        ({"version": "2.0"}, "1.0", None, False, False),
+        (
+            {"version": "1.0", "source": "local", "is_local": True},
+            "2.0",
+            None,
+            False,
+            False,
+        ),
+        ({"version": "1.0", "state": "reloading"}, "2.0", None, True, False),
+        ({"version": "1.0", "code_drift": "package_removed"}, "1.0", None, False, True),
     ],
 )
 async def test_catalog_reports_upgrade_and_field_permission(
-    isolated_app_paths, monkeypatch, installed, version, available, editable
+    isolated_app_paths, monkeypatch, installed, version, minimum, available, editable
 ):
     """公共目录投影按发行版本与实现归属开放安装，防止页面错判版本或覆盖本地源码。"""
     from fastapi import FastAPI
@@ -82,6 +89,15 @@ async def test_catalog_reports_upgrade_and_field_permission(
     from app.api.plugin import router
     from app.config import ConfigCollection
     from app.models.config import PluginMeta, PluginRecord, PluginRegistryCollection
+    from app.plugin.runtime import version_plugins
+
+    if minimum:
+        project = f'[tool.auto-mas.config-signal-minimums]\nmaa_adapter = "{minimum}"\n'
+        monkeypatch.setattr(
+            version_plugins,
+            "_active_minimums",
+            lambda: version_plugins.config_signal_minimums(project),
+        )
 
     config = isolated_app_paths
     registry = PluginRegistryCollection.build([PluginRecord])

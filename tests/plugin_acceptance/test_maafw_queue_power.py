@@ -1,7 +1,6 @@
 """MaaFW 自行派发时的宿主队列电源结算回归。"""
 
 import asyncio
-from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -9,7 +8,7 @@ import pytest
 
 from app.core import Plugin
 from app.models.config import PluginRecord, QueueConfig, QueueItem
-from app.models.task import LogRecord, TaskMode, TaskTriggerReason
+from app.models.task import TaskMode, TaskTriggerReason
 from app.plugin.base.script import ScriptTypeDecl
 from app.utils.contracts.power import PowerSignal
 from tests.support.scheduler import scheduler as scheduler
@@ -31,6 +30,7 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
     scheduler, tmp_path, isolated_app_paths, monkeypatch, scenario
 ):
     from maafw_adapter import manager as maafw
+    from maafw_adapter.account_run import MaaFWPluginAutoProxyTask
     from maafw_adapter.config import MaaFWConfig, MaaFWUserConfig
     from maafw_adapter.expander import MaaFWExpander
 
@@ -56,84 +56,42 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
     monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
     monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
 
-    # 替换外部运行边界，保留实际管理器的筛号及收尾。
-    async def open_project(client, request, *, inside, after, on_event):
-        opened = SimpleNamespace(
-            kind="opened",
-            record_update=None,
-            env_confirm_needed=False,
-            lease={"view_path": str(tmp_path)},
-        )
-        problem = await inside(SimpleNamespace(stopping=False), opened)
-        return problem or await after()
-
-    async def call_service(op, request=None):
-        reply = {"auto_update_mode": "Off", "root": str(tmp_path), "pool_id": "test"}
-        return maafw.Reply(ok=True, data=reply)
-
-    async def inline_to_thread(function, *args):
-        return function(*args)
-
-    class FailedAccount:
-        def __init__(self, user):
-            self.user = user
-
-        async def main_task(self):
-            raise RuntimeError("MaaFW 账号运行失败")
-
-        async def on_crash(self, error):
-            await self.user.add_log_record(
-                datetime.now().astimezone(), LogRecord(content=[str(error)])
-            )
-            await self.user.set_state(status="异常")
-
-        async def _run_final_task(self):
-            pass
-
+    # 保留 L2 订阅、L3 筛号和 L4 异常结算，仅隔离项目、游戏和通知。
     embedded_manager = maafw.MaaFWEmbeddedManager
+    monkeypatch.setattr(embedded_manager, "_check", AsyncMock(return_value="Pass"))
 
-    async def fail_device_selection(manager, config):
-        assert manager.runnable_user_uids == [selected]
-        raise RuntimeError("MaaFW 设备准备失败")
+    async def prepare_project(expander):
+        expander._runtime = SimpleNamespace(root=tmp_path, pool_id="test")
 
+    monkeypatch.setattr(embedded_manager, "before_run", prepare_project)
+    monkeypatch.setattr(embedded_manager, "archive_user", lambda *args: None)
+    monkeypatch.setattr(embedded_manager, "_post_run_view_maintenance", AsyncMock())
+    monkeypatch.setattr(embedded_manager, "_push_proxy_report", AsyncMock())
     if scenario == "device_failed":
-        select_device = AsyncMock(side_effect=fail_device_selection)
+        select_device = AsyncMock(side_effect=RuntimeError("MaaFW 设备准备失败"))
         monkeypatch.setattr(
-            embedded_manager,
-            "_resolve_emulator_manager",
-            lambda self, config: select_device(self, config),
+            "app.task.user_expander.acquire_configured_device", select_device
         )
     if scenario in {"host_device_expired", "host_device_valid"}:
         subscribe_device = AsyncMock(side_effect=RuntimeError("模拟器已被占用"))
         monkeypatch.setattr(
             "app.task.script_expander.acquire_configured_device", subscribe_device
         )
-    monkeypatch.setattr(maafw, "open_project", open_project)
-    monkeypatch.setattr(maafw, "describe_unsupported_host", lambda: None)
-    monkeypatch.setattr(
-        maafw,
-        "asyncio",
-        SimpleNamespace(
-            to_thread=inline_to_thread, CancelledError=asyncio.CancelledError
-        ),
-    )
-    monkeypatch.setattr(maafw, "_fill_default_snapshots", AsyncMock())
-    monkeypatch.setattr(maafw.config_manager, "flush", AsyncMock())
-    monkeypatch.setattr(
-        maafw, "service_client", lambda label: SimpleNamespace(call=call_service)
-    )
-    monkeypatch.setattr(maafw, "archive_native_backup", lambda *args: None)
-    monkeypatch.setattr(
-        maafw, "archive_mas_runtime_backup", lambda *args, **kwargs: None
-    )
-    monkeypatch.setattr(embedded_manager, "_record_project_run", AsyncMock())
-    monkeypatch.setattr(embedded_manager, "_post_run_view_maintenance", AsyncMock())
-    monkeypatch.setattr(embedded_manager, "_push_proxy_report", AsyncMock())
-    monkeypatch.setattr(
-        embedded_manager,
-        "_build_inner_task",
-        lambda self, route: FailedAccount(self.script_info.user_list[0]),
-    )
+    if scenario == "failed":
+        monkeypatch.setattr(
+            MaaFWPluginAutoProxyTask, "check_account", AsyncMock(return_value="Pass")
+        )
+        monkeypatch.setattr(MaaFWPluginAutoProxyTask, "_mark_run_started", AsyncMock())
+        monkeypatch.setattr(
+            MaaFWPluginAutoProxyTask,
+            "run_account",
+            AsyncMock(side_effect=RuntimeError("MaaFW 账号运行失败")),
+        )
+        monkeypatch.setattr(MaaFWPluginAutoProxyTask, "_finalize_user", AsyncMock())
+        monkeypatch.setattr(MaaFWPluginAutoProxyTask, "_save_user_history", AsyncMock())
+        monkeypatch.setattr(
+            MaaFWPluginAutoProxyTask, "_release_project_path", AsyncMock()
+        )
 
     pre_script = tmp_path / "before.py"
     pre_script.touch()
@@ -173,7 +131,7 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
     (script_run,) = run.task_info.script_list
     (user_run,) = script_run.user_list
     assert user_run.user_id == str(selected)
-    assert user_run.status == "异常"
+    assert user_run.status == ("跳过" if scenario == "expired" else "异常")
     if scenario in {"host_device_expired", "host_device_valid"}:
         subscribe_device.assert_awaited_once()
         assert "模拟器已被占用" in script_run.log
@@ -185,7 +143,7 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
             )
     elif scenario == "failed":
         assert any(
-            "MaaFW 账号运行失败" in record.content
+            "MaaFW 账号运行失败" in record.status
             for _, record in user_run.iter_history_logs()
         )
         set_signal.assert_awaited_once_with(
@@ -193,9 +151,11 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
         )
     elif scenario == "device_failed":
         select_device.assert_awaited_once()
+        assert select_device.await_args.args[0].uid == selected
         set_signal.assert_awaited_once_with(
             PowerSignal.SHUTDOWN, overwrite=False, delay=60
         )
     else:
-        assert "没有可运行的账号" in script_run.log
+        assert script_run.status == ("跳过" if scenario == "expired" else "异常")
+        assert script_run._plugin_has_admitted_user is False
         set_signal.assert_not_awaited()

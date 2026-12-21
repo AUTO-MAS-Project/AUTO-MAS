@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import {
   validPackage as packageName,
   validVersion,
+  versionFloor,
   validPlugin,
   retainedImpact,
   type InstalledReleasePlugin,
@@ -152,23 +153,6 @@ export async function fetchCatalog(
   } catch {
     return { status: 'incomplete', reason: 'invalid_manifest' }
   }
-}
-
-// 普通发行版下限只保留较高者。含预发布、epoch 等 PEP 440 语法时保留交集，由 Runtime 裁定。
-function versionFloor(versions: (string | null | undefined)[]) {
-  const floors = [...new Set(versions.flatMap(v => (v ? [v.trim().split('+')[0]] : [])))]
-  if (!floors.length) return ''
-  if (!floors.every(v => /^\d+(?:\.\d+)*$/.test(v))) return floors.map(v => '>=' + v).join(',')
-  const highest = floors.reduce((a, b) => {
-    const left = a.split('.'),
-      right = b.split('.')
-    for (let i = 0; i < Math.max(left.length, right.length); i++) {
-      const delta = BigInt(left[i] ?? 0) - BigInt(right[i] ?? 0)
-      if (delta) return delta > 0n ? a : b
-    }
-    return a
-  })
-  return '>=' + highest
 }
 
 // 启动和修复共用只读插件条目。缺少求解目标时只展示现状，不要求先取得目标锁。

@@ -7,10 +7,81 @@ import { canonicalPackage } from './pluginConflictReport'
 export const validPackage = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i
 // 与 packaging.version.Version 的公开版本、预发布、修订、开发及本地后缀保持同一语法。
 const version =
-  /^\s*v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:[-_.]?(?:alpha|a|beta|b|preview|pre|c|rc)[-_.]?[0-9]*)?(?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?(?:[-_.]?dev[-_.]?[0-9]*)?(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?\s*$/i
+  /^\s*v?(?:(\d+)!)?(\d+(?:\.\d+)*)(?:[-_.]?(alpha|a|beta|b|preview|pre|c|rc)[-_.]?(\d*))?(?:-(\d+)|[-_.]?(?:post|rev|r)[-_.]?(\d*))?(?:[-_.]?dev[-_.]?(\d*))?(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?\s*$/i
 export function validVersion(value: unknown): value is string {
   return typeof value === 'string' && version.test(value)
 }
+
+// 与在线预览的 Version.public 一致。范围下限不含本地构建号，原始已装版本仍参与撤包检查。
+function publicVersion(value: string) {
+  const match = version.exec(value.toLowerCase())
+  if (!match) throw new Error('插件版本下限无效')
+  const [, epochText, releaseText, pre, preNumber, revision, postText, devText] = match
+  const epoch = BigInt(epochText ?? 0)
+  const release = releaseText.split('.').map(BigInt)
+  const label = !pre ? '' : pre.startsWith('a') ? 'a' : pre.startsWith('b') ? 'b' : 'rc'
+  const post = revision ?? postText
+  const text =
+    (epoch ? epoch + '!' : '') +
+    release.join('.') +
+    (label ? label + BigInt(preNumber) : '') +
+    (post === undefined ? '' : '.post' + BigInt(post)) +
+    (devText === undefined ? '' : '.dev' + BigInt(devText))
+  // 纯 dev 早于 alpha。相同预发布或修订版本中，有 dev 后缀的版本排在无后缀版本之前。
+  const phase =
+    !label && post === undefined && devText !== undefined ? -1 : ['a', 'b', 'rc', ''].indexOf(label)
+  const suffix = [
+    BigInt(phase),
+    BigInt(preNumber ?? 0),
+    BigInt(post ?? -1),
+    devText === undefined ? 1n : 0n,
+    BigInt(devText ?? 0),
+  ]
+  const local = value.trim().toLowerCase().split('+')[1]?.split(/[-_.]/) ?? []
+  return { epoch, release, suffix, local, text }
+}
+
+// 公开版本相等时，先按本地构建号选出原版本，再去掉构建号，保留其发行段精度。
+function compareLocal(left: string[], right: string[]) {
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    const a = left[i],
+      b = right[i]
+    if (a === b) continue
+    const numericA = /^\d+$/.test(a),
+      numericB = /^\d+$/.test(b)
+    if (numericA !== numericB) return numericA ? 1n : -1n
+    if (!numericA) return a > b ? 1n : -1n
+    const delta = BigInt(a) - BigInt(b)
+    if (delta) return delta
+  }
+  return BigInt(left.length - right.length)
+}
+
+function compareParts(left: bigint[], right: bigint[]) {
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const delta = (left[i] ?? 0n) - (right[i] ?? 0n)
+    if (delta) return delta
+  }
+  return 0n
+}
+
+export function versionFloor(versions: (string | null | undefined)[]) {
+  let highest: ReturnType<typeof publicVersion> | undefined
+  for (const value of versions) {
+    if (!value) continue
+    const next = publicVersion(value)
+    if (
+      !highest ||
+      (next.epoch - highest.epoch ||
+        compareParts(next.release, highest.release) ||
+        compareParts(next.suffix, highest.suffix) ||
+        compareLocal(next.local, highest.local)) > 0n
+    )
+      highest = next
+  }
+  return highest ? '>=' + highest.text : ''
+}
+
 export function validPlugin(value: unknown): value is string {
   return (
     typeof value === 'string' &&

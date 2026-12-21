@@ -538,11 +538,11 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         "hostConstraints": si["hostConstraints"],
         "requirements": [
             "auto-mas-baah-adapter>=0.1.0",
-            "auto-mas-maa-adapter>=0.1.10",
-            "auto-mas-maafw-adapter>=0.3.5",
+            "auto-mas-maa-adapter>=0.1.4",
+            "auto-mas-maafw-adapter>=0.3.0",
             "auto-mas-mumu-adapter>=0.1.3",
             "auto-mas-src-adapter>=0.2.0",
-            "auto-mas-whimbox-adapter>=0.1.3,>=0.4.0",
+            "auto-mas-whimbox-adapter>=0.4.0",
         ],
         "allowSdkRanges": True,
         "sdkPinnedPackages": [
@@ -738,7 +738,6 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
 
     solver = win_res["solverInput"]
     constraints = solver["hostConstraints"]
-    floors = {"auto-mas-maa-adapter>=0.1.10"}
 
     def replay(pins):
         return build_offline_solver_input(
@@ -751,11 +750,12 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
             repo_root=ROOT,
         )["solverInput"]["hostConstraints"]
 
-    for expected in (constraints, sorted(set(constraints) | floors)):
-        assert replay(list(reversed(expected))) == expected
+    assert replay(list(reversed(constraints))) == constraints
+    # 当前提交未声明迁移下限，回放时也不能夹带旧宿主的插件约束。
     for changed in (
         constraints[1:],
         constraints + ["unknown-dependency==2"],
+        constraints + ["auto-mas-maa-adapter>=0.1.10"],
         constraints + ["auto-mas-maa-adapter>=0.1.9"],
     ):
         with pytest.raises(SolverInputError) as error:
@@ -1024,9 +1024,9 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         )
         for r in si["requirements"]
     )
-    # 改选后继续保留 SDK、补装（maa_adapter>=0.1.10）、其余保留插件与全部撤包约束
+    # 改选后继续保留 SDK、字典补装下限、其余保留插件与全部撤包约束
     assert si["target"]["sdkVersion"] == str(source_core_version(ROOT))
-    assert "auto-mas-maa-adapter>=0.1.10" in si["requirements"]
+    assert "auto-mas-maa-adapter>=0.1.4" in si["requirements"]
     assert "auto-mas-hsr-adapter>=0.1.0" in si["requirements"]
     assert "auto-mas-hsr-m7a>=0.1.0" in si["requirements"]
     assert si["excludedVersions"] == {
@@ -1332,7 +1332,8 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
         # 目录版本用于核对用户选择。最新版本不兼容时允许联合求解回选。
         assert "1.4" in requirement.specifier
         assert "1.6" in requirement.specifier
-        assert "0.1.2" not in requirement.specifier
+        # 首次安装没有已装版本或补装下限，允许 Runtime 在 SDK 兼容范围内回选。
+        assert not requirement.specifier
         assert reply.json()["solverInput"]["allowSdkRanges"] is True
 
         old_preview = await client.post(

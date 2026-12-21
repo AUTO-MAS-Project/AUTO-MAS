@@ -288,13 +288,15 @@ beforeEach(async () => {
       const dir = 'runtime-state/operations/' + id
       writeJson(path(dir + '/solver-input.json'), solverInput)
       const lockPath = dir + '/native.uv.lock'
-      writeFileSync(path(lockPath), 'lock')
+      // uv 将选中的索引写入原生锁，换源时即使包版本不变也会得到另一份锁。
+      const lock = solverInput.sources?.[0]?.simpleUrl ?? 'lock'
+      writeFileSync(path(lockPath), lock)
       return result(id, {
         wheels,
         lockPath,
         lockSha256: await sha256(path(lockPath)),
         outcome: 'solved',
-        lockSizeBytes: 4,
+        lockSizeBytes: Buffer.byteLength(lock),
         uvVersion: '0.12.3',
       })
     },
@@ -1477,7 +1479,8 @@ describe('运行中准备同 SDK 热更（T14）', () => {
       const query = boundary.query.getMockImplementation()!
       boundary.query.mockImplementation(async (source, state, options) => {
         await query(source, state, options)
-        if (state.catalog) state.catalog.presets[0].pluginName = 'test'
+        if (state.catalog)
+          Object.assign(state.catalog.presets[0], { pluginName: 'test', minVersion: '0.1.1b2' })
       })
       wheels = [{ package: 'auto-mas-test', version: '1.0' }]
       sources({ constraint: 'dep==2' })
@@ -2176,6 +2179,58 @@ it('换入时目录仍被占用则仅报告能观察到的位置，不清理或�
   expect(actions).not.toContain('discard-candidate')
   expect(actions).not.toContain('boot')
 })
+
+it.each(['auto', 'custom', 'digest-mismatch', 'changed-index'] as const)(
+  '整包接管只复用已核验的在线选源，实际锁变化仍要重新确认（%s）',
+  async mode => {
+    const op = await pendingUpgrade()
+    const sources =
+      mode === 'auto'
+        ? undefined
+        : [
+            { key: 'user', simpleUrl: 'https://mirror.example/simple/' },
+            { key: 'fallback', simpleUrl: 'https://backup.example/simple/' },
+          ]
+    const preset =
+      mode === 'changed-index'
+        ? [{ key: 'new', simpleUrl: 'https://new.example/simple/' }]
+        : [{ key: 'pypi', simpleUrl: 'https://pypi.org/simple/' }]
+    const reuse = mode === 'auto' || mode === 'custom'
+    const original = boundary.input.getMockImplementation()!
+    boundary.input.mockImplementation(async (...args) => {
+      const result = await original(...args)
+      result.solverInput.sources = sources
+      result.plugins[0].action = 'upgrade'
+      return result
+    })
+    await service.run(version, origin, vi.fn())
+    const saved = readJson<StartupOperation>(
+      join(dirname(file), 'history', op.operationId + '.json')
+    )!
+    saved.target.lastSuccessfulAppVersion = origin
+    saved.stage = 'handoff_pending'
+    saved.status = 'waiting_handoff'
+    saved.preservedPrevious = null
+    if (mode === 'digest-mismatch') saved.hostDigest = digest('unrelated')
+    writeJson(config, { initializedVersion: origin })
+    writeJson(file, saved)
+    actions = []
+    boundary.confirm.mockClear()
+    boundary.input.mockImplementation(async (...args) => {
+      const result = await original(...args)
+      result.solverInput.sources = preset
+      return result
+    })
+    expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: true })
+    const input = join(dirname(file), op.operationId, 'solver-input.json')
+    expect(readJson<{ sources?: unknown }>(input)?.sources).toEqual(reuse ? sources : preset)
+    expect(actions).toContain('solve')
+    expect(actions.includes('verify')).toBe(reuse)
+    expect(actions.includes('prepare')).toBe(!reuse)
+    expect(boundary.confirm).toHaveBeenCalledTimes(reuse ? 0 : 1)
+    if (!reuse) expect(boundary.confirm.mock.calls[0][0].choices[0].action).toBe('upgrade')
+  }
+)
 
 it('交接输入仅缺少暂存目录时保留同锁候选，不再准备或确认', async () => {
   const op = await pendingUpgrade()

@@ -1602,6 +1602,7 @@ def test_uv_failure_storage_priority_plugin_id_and_bad_pyproject() -> None:
 
 def test_target_platform_validates_tags_and_conditional_markers(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """显式 target_platform 统一对齐选包、标签、条件依赖、离线 uv 求解与安装。"""
 
@@ -1846,6 +1847,29 @@ def test_target_platform_validates_tags_and_conditional_markers(
         )
         assert rep_miss_v2.blocked is True and rep_miss_v2.tool_error is False
         assert any(f.rule == "BASE-S03" for f in rep_miss_v2.findings)
+
+    # 在非 Windows 运行器上检查 Windows x64 时，不能依赖本机解释器的架构标记。
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "app.plugin.compliance.static_packaging.current_runner_platform",
+            lambda: "linux_x86_64",
+        )
+        for links, blocked in ((only_v1_links, False), (only_v2_links, True)):
+            for check in ("verify_index_with_uv", "install_deps"):
+                report = run_compliance_check(
+                    [win_mutex_whl],
+                    find_links=[links],
+                    no_index=True,
+                    target_python_version="3.12",
+                    target_platform="win_amd64",
+                    enforcement="enforce-strict",
+                    **{check: True},
+                )
+                assert report.blocked is blocked and not report.tool_error, (
+                    check,
+                    links,
+                    report.findings,
+                )
 
     # 5. select_platform_wheels 指定 target_platform 时必须按目标平台（与 uv glibc 2.28 同基线）挑包
     multi_win = build_whl("multi-demo", "multi_demo", wheel_tag="cp312-cp312-win_amd64")

@@ -320,7 +320,7 @@ def test_core_that_is_not_enabled_is_missing():
 
 
 def test_legacy_hsr_paths_do_not_require_retired_plugins(tmp_path):
-    """旧 HSR 托管保留路径，不要求安装已下架的适配器或引擎。"""
+    """空 HSR 托管须由两个独立插件接手，不再要求旧插件。"""
     config_path = tmp_path / "config"
     config_path.mkdir()
     uid = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a101"
@@ -333,7 +333,10 @@ def test_legacy_hsr_paths_do_not_require_retired_plugins(tmp_path):
     )
     records = [_core()]
     required = collect_required_plugins(config_path)
-    assert evaluate_required_plugins(required, records, load_errors={}) == []
+    assert {
+        item.plugin_name
+        for item in evaluate_required_plugins(required, records, load_errors={})
+    } == {"sra_adapter", "m7a_adapter"}
 
 
 def test_preload_missing_plugins_merges_all_missing_kinds(tmp_path):
@@ -522,6 +525,36 @@ async def test_takeover_load_or_enable_failure_lists_plugin(
     else:
         # 没有原异常时不写 from None，免得把可能的异常上下文一并压掉。
         assert error.__cause__ is None and not error.__suppress_context__
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "package"),
+    [
+        ("hypergryph_launcher", "auto-mas-hypergryph-launcher"),
+        ("win_process_adapter", "auto-mas-win-process-adapter"),
+        ("maa_adapter", "auto-mas-maa-adapter"),
+        ("mumu_adapter", "auto-mas-mumu-adapter"),
+        ("ldplayer_adapter", "auto-mas-ldplayer-adapter"),
+        ("general_emulator_adapter", "auto-mas-general-emulator-adapter"),
+        ("mod_avd_adapter", "auto-mas-mod-avd-adapter"),
+    ],
+)
+async def test_upgrade_respects_explicit_disable(monkeypatch, name, package):
+    """主动停用的适配器不能被迁移重新启用，缺失原因供启动修复页展示。"""
+    from app.core import Config
+    from app.core.config.upgrade import install_adapter_plugins
+
+    record = _record(name, package, enabled=False, state=PluginState.DISABLED)
+    monkeypatch.setattr(
+        type(Config.plugin_registry), "by_name", lambda self, plugin_name: record
+    )
+    with pytest.raises(BusinessStartupError) as raised:
+        await install_adapter_plugins({name: package})
+    assert [(item.plugin_name, item.reason) for item in raised.value.missing] == [
+        (name, "disabled")
+    ]
+    assert not record.info.enabled
 
 
 @pytest.mark.asyncio

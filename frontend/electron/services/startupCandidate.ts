@@ -249,7 +249,15 @@ async function confirmChanges(
   const versions = new Map(Object.entries(installed))
   for (const p of plugins)
     if (p.installedVersion) versions.set(canonicalPackage(p.packageName), p.installedVersion)
-  const targetPackages = new Set(resolved.map(p => p.packageName))
+  const targetPackages = new Map(resolved.map(p => [p.packageName, p.version]))
+  // 在线预览可按 SDK 或最低版本预判升级，启动预览只知道是否保留。
+  // 求解后按实际锁定版本说明已装插件的变更，确认摘要与用户看到的方案一致。
+  const choices = plugins.map(p => {
+    if (!p.installedVersion || (p.action !== 'keep' && p.action !== 'upgrade')) return p
+    const version = targetPackages.get(canonicalPackage(p.packageName))
+    if (!version) return p
+    return { ...p, action: version === p.installedVersion ? 'keep' : 'upgrade' }
+  })
   const uninstallPackages = new Set(
     plugins.filter(p => p.action === 'uninstall').map(p => canonicalPackage(p.packageName))
   )
@@ -269,7 +277,7 @@ async function confirmChanges(
     baseline,
     target: op.target,
     // 目录文案、类型归属或已被有效约束覆盖的下限变化，不应重复询问同一个方案。
-    plugins: plugins.map(p => ({
+    plugins: choices.map(p => ({
       pluginName: p.pluginName,
       packageName: p.packageName,
       action: p.action,
@@ -287,7 +295,7 @@ async function confirmChanges(
     excluded: op.failureEvidence.excludedVersions,
   })
   if (prior === plan) return plan
-  const accepted = await confirm({ operationId: op.operationId, choices: plugins, changes }, signal)
+  const accepted = await confirm({ operationId: op.operationId, choices, changes }, signal)
   signal.throwIfAborted()
   if (!accepted)
     throw new OperationFailure(
@@ -836,12 +844,25 @@ export async function planCandidate(
     ([key, value]) => op.baseline[key as keyof typeof baseline] === value
   )
   op.baseline = { ...baseline, capturedAt: new Date().toISOString() }
-  op.hostDigest = hostInputDigest(input)
   const previous =
     op.candidate &&
     readJson<RuntimeSolverInput>(
       join(appRoot, 'runtime-state/operations', operationId, 'solver-input.json')
     )
+  // 随包的默认 PyPI 是构建预置锁时的源。整包接管沿用本轮已核验的在线选源，
+  // 包括留空让 Runtime 自动测速。宿主约束、插件和撤包结论仍以本轮重读为准。
+  if (
+    !online &&
+    kind === 'full_upgrade' &&
+    input.sources?.length === 1 &&
+    input.sources[0].key === 'pypi' &&
+    input.sources[0].simpleUrl === 'https://pypi.org/simple/' &&
+    previous?.operationId === operationId &&
+    previous.target?.targetSourceCommit === target.targetSourceCommit &&
+    op.hostDigest === hostInputDigest(previous)
+  )
+    input.sources = previous.sources
+  op.hostDigest = hostInputDigest(input)
   const reusable =
     unchanged && op.candidate && previous && inputFingerprint(previous) === inputFingerprint(input)
       ? { candidate: op.candidate, sha: op.lock?.sha256 }

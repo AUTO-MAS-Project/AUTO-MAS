@@ -120,6 +120,31 @@ it('首装候选中部分撤包查询失败时保留已查明的排除项', asyn
   ).toMatchObject({ status: 'incomplete', excludedVersions: { test: ['1.0'] } })
 })
 
+it.each([
+  ['1.0.0b4', '0.1.1', '1.0.0b4'],
+  ['1.0b4', '1.0beta10', '1.0b10'],
+  ['1.0rc1.dev2', '1.0rc1', '1.0rc1'],
+  ['1.0.dev3', '1.0a1', '1.0a1'],
+  ['1.0rc9', '1.0+win', '1.0'],
+  ['1.0', '1.0.0+win', '1.0.0'],
+  ['1.0+win.5', '1.0.0+win.10', '1.0.0'],
+  ['1.0', '1.0-2', '1.0.post2'],
+  ['1!1.0.dev2', '9.0', '1!1.0.dev2'],
+])('已装 %s 与目录下限 %s 合并为在线预览相同的公开版本 %s', (version, minVersion, floor) => {
+  const catalog = sliceCatalog({ ...table, presets: [{ ...table.presets[0], minVersion }] }, target)
+  const preview = releasePreview(
+    { target, hostDependencies: [], hostConstraints: [] } as unknown as RuntimeSolverInput,
+    { operationId: 'handoff', catalog },
+    [{ pluginName: 'test', packageName: 'auto-mas-test', version, requiresDist: [] }]
+  )
+  expect(preview).toMatchObject({
+    solverInput: { requirements: ['auto-mas-new', 'auto-mas-test>=' + floor] },
+    plugins: expect.arrayContaining([
+      expect.objectContaining({ effectiveSpecifier: 'auto-mas-test>=' + floor }),
+    ]),
+  })
+})
+
 it('保留登记重建沿用已装下限和跨版新增要求，必装插件不能卸载', () => {
   const catalog = sliceCatalog(table, target)
   const request = { operationId: 'rebuild', includePresets: false, catalog, excludedVersions: {} }

@@ -374,12 +374,17 @@ export function discoverInstallations(
       }
 
       const scriptConfig = records.data?.[instance.uid]
-      const info =
-        isRecord(scriptConfig) && isRecord(scriptConfig.Info) ? scriptConfig.Info : undefined
-      const rootPath =
-        info && typeof info[options.pathField] === 'string'
-          ? (info[options.pathField] as string).trim()
-          : ''
+      if (!isRecord(scriptConfig)) continue
+      const info = isRecord(scriptConfig.info) ? scriptConfig.info : undefined
+      const legacy = isRecord(scriptConfig.Info) ? scriptConfig.Info : undefined
+      const field = {
+        Path: 'path',
+        RootPath: 'root_path',
+        M7APath: 'm7a_path',
+        SRAPath: 'sra_path',
+      }[options.pathField]
+      const value = info && Object.hasOwn(info, field) ? info[field] : legacy?.[options.pathField]
+      const rootPath = typeof value === 'string' ? value.trim() : ''
       if (!path.isAbsolute(rootPath)) {
         continue
       }

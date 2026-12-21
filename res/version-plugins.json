@@ -144,6 +144,11 @@
   ],
   "companions": [
     {
+      "pluginName": "maafw_project_update",
+      "packageName": "auto-mas-maafw-project-update",
+      "minVersion": "0.5.0"
+    },
+    {
       "pluginName": "mod_avd_adapter",
       "packageName": "auto-mas-mod-avd-adapter"
     },
@@ -168,16 +173,8 @@
       "packageName": "signflow"
     },
     {
-      "pluginName": "signflow_token",
-      "packageName": "signflow-token"
-    },
-    {
       "pluginName": "signflow_notes",
       "packageName": "signflow-notes"
-    },
-    {
-      "pluginName": "signflow_gacha",
-      "packageName": "signflow-gacha"
     }
   ],
   "migrations": {
@@ -197,6 +194,7 @@
     "okww_adapter",
     "baah_adapter",
     "zzzod_adapter",
+    "maafw_project_update",
     "maafw_adapter",
     "m9a_adapter",
     "mss_adapter",
@@ -204,14 +202,11 @@
     "oknte_adapter",
     "sra_adapter",
     "m7a_adapter",
-    "okap_adapter",
     "hypergryph_launcher",
     "running_overview",
     "virtual_display",
     "obs_replay",
     "signflow",
-    "signflow_token",
-    "signflow_notes",
-    "signflow_gacha"
+    "signflow_notes"
   ]
 }

@@ -161,6 +161,18 @@ class Notifications:
     def user_target(self, user_config: UserEntry) -> Frame:
         return {"scope": "user", "uid": str(user_config.uid)}
 
+    def failure_targets(self) -> list[Frame]:
+        from app.core import Config
+
+        if Config.setting.Notify.SendTaskResultTime == "不推送":
+            return []
+        return [{"scope": "failure"}]
+
+    def user_statistic_targets(self, user_config: UserEntry | None) -> list[Frame]:
+        if user_config is None or str(user_config.uid) not in self.bridge.statistics:
+            return []
+        return [{"scope": "user_statistic", "uid": str(user_config.uid)}]
+
     def statistic_targets(
         self,
         user_config: UserEntry | None,
@@ -173,8 +185,7 @@ class Notifications:
             if self.global_statistics
             else []
         )
-        if user_config is not None and str(user_config.uid) in self.bridge.statistics:
-            targets.append(self.user_target(user_config))
+        targets.extend(self.user_statistic_targets(user_config))
         return targets
 
     async def send_notice(self, notice: LocalNotice) -> None:

@@ -25,10 +25,9 @@ def test_release_input_from_target_commit(preset, tmp_path, monkeypatch, local_c
     tag = "v5.10.0-beta.2"
     for name in (".python-version", "uv.lock", "pyproject.toml"):
         shutil.copyfile(ROOT / name, repo / name)
-    # 让真实目标和运行预检的宿主使用不同下限，覆盖旧宿主尚未取到目标提交的交接。
+    # 仅目标提交声明迁移下限，覆盖旧宿主尚未取到目标提交的交接。
     host = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf8"))
     current = host["project"]["version"]
-    minimum = host["tool"]["auto-mas"]["config-signal-minimums"]["maa_adapter"]
     for filename in ("pyproject.toml", "uv.lock"):
         path = repo / filename
         text = path.read_text(encoding="utf8").replace(
@@ -36,7 +35,7 @@ def test_release_input_from_target_commit(preset, tmp_path, monkeypatch, local_c
             'name = "auto-mas"\nversion = "5.10.0b2"',
         )
         if filename == "pyproject.toml":
-            text = text.replace(f'maa_adapter = "{minimum}"', 'maa_adapter = "0.1.20"')
+            text += '\n[tool.auto-mas.config-signal-minimums]\nmaa_adapter = "0.1.20"\n'
         path.write_text(text, encoding="utf8")
     core = repo / "plugins/auto_mas_core/pyproject.toml"
     core.parent.mkdir(parents=True)

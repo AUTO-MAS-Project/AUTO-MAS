@@ -1,8 +1,6 @@
 # 共享库只参与安装。插件按发行包名核对 ID，并在宿主中实际启用。
 libraries = [
-    "auto-mas-maafw-adapter-kit",
     "auto-mas-maafw-interface",
-    "auto-mas-maafw-native",
 ]
 
 [plugins]
@@ -16,9 +14,7 @@ auto-mas-m9a-adapter = "m9a_adapter"
 auto-mas-maa-adapter = "maa_adapter"
 auto-mas-maaend-adapter = "maaend_adapter"
 auto-mas-maafw-adapter = "maafw_adapter"
-auto-mas-maafw-agent-env = "maafw_agent_env"
 auto-mas-maafw-project-update = "maafw_project_update"
-auto-mas-maafw-runner = "maafw_runner"
 auto-mas-mod-avd-adapter = "mod_avd_adapter"
 auto-mas-mss-adapter = "mss_adapter"
 auto-mas-mumu-adapter = "mumu_adapter"

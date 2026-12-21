@@ -273,3 +273,38 @@ async def run():
 asyncio.run(run())
 """
     _run_config_script(tmp_path, script)
+
+
+def test_community_handoff_only_enables_requested_features():
+    from types import SimpleNamespace
+
+    from app.core.config.upgrade import _legacy_community_plugins
+
+    old = SimpleNamespace(Enabled=False, ActivityEnabled=True)
+    account = SimpleNamespace(Enabled=True, MiyousheToken="", SklandToken="")
+    disabled = {}
+    config = SimpleNamespace(
+        ToolsConfig=SimpleNamespace(
+            GameSign=old,
+            GameSign_Accounts={"one": SimpleNamespace(GameSignAccount=account)},
+        ),
+        plugin_registry=SimpleNamespace(by_name=disabled.get),
+    )
+    assert _legacy_community_plugins(config) == {}
+    account.SklandToken = "fixture"
+    assert _legacy_community_plugins(config) == {
+        "signflow": "signflow",
+        "signflow_notes": "signflow-notes",
+    }
+    account.Enabled = False
+    assert _legacy_community_plugins(config) == {}
+    old.Enabled = True
+    assert _legacy_community_plugins(config) == {"signflow": "signflow"}
+    account.Enabled = True
+    opted_out = SimpleNamespace(
+        info=SimpleNamespace(enabled=False, auto_registered=False)
+    )
+    disabled["signflow_notes"] = opted_out
+    assert _legacy_community_plugins(config) == {"signflow": "signflow"}
+    disabled["signflow"] = opted_out
+    assert _legacy_community_plugins(config) == {}

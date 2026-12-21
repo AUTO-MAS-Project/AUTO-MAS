@@ -27,7 +27,7 @@ def test_release_and_resume_across_versions(tmp_path):
     table.update(
         targetVersion="v5.10.0-beta.1",
         migrations={"v5.10.0-beta.1": ["maa_adapter"]},
-        pending=["maafw_adapter"],
+        pending=["maafw_project_update", "maafw_adapter", "m9a_adapter", "mss_adapter"],
     )
     manifest.write_text(json.dumps(table), encoding="utf-8")
     manifest.write_text(release(manifest, "v5.10.0-beta.2"), encoding="utf-8")
@@ -59,7 +59,12 @@ def test_release_and_resume_across_versions(tmp_path):
     assert plan["targetVersion"] == target
     assert list(plan["migrations"]) == ["v5.10.0-beta.1", "v5.10.0-beta.2"]
     assert "maa_adapter" in plan["migrations"]["v5.10.0-beta.1"]
-    assert "maafw_adapter" in plan["migrations"]["v5.10.0-beta.2"]
+    assert {
+        "maafw_adapter",
+        "maafw_project_update",
+        "m9a_adapter",
+        "mss_adapter",
+    } <= set(plan["migrations"]["v5.10.0-beta.2"])
     assert "maa_adapter" not in plan["migrations"]["v5.10.0-beta.2"]
     assert {p["pluginName"] for p in plan["presets"]} == {
         "mumu_adapter",
