@@ -482,6 +482,13 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
 it.each([false, true])(
   'binds toolbar to the correct top frame when packaged=%s; never logs off on detach',
   async isPackaged => {
+    vi.stubGlobal(
+      'process',
+      Object.create(process, {
+        platform: { value: 'win32' },
+        arch: { value: 'x64' },
+      })
+    )
     electronApp.isPackaged = isPackaged
     const urls: { path: string; body?: Record<string, unknown> }[] = []
     const row = { id: 'A', username: 'Test', sid: 'S-a', phase: 'connected', controlMode: 'manual' }
@@ -576,6 +583,13 @@ it.each([
   [0, true],
   [1, true],
 ] as const)('confirms detached logoff (response %i, fallback %s)', async (response, fallback) => {
+  vi.stubGlobal(
+    'process',
+    Object.create(process, {
+      platform: { value: 'win32' },
+      arch: { value: 'x64' },
+    })
+  )
   const sessionToken = 'a'.repeat(32)
   const calls: { path: string; body: unknown }[] = []
   vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
@@ -619,6 +633,13 @@ it.each([
 })
 
 it('does not reveal a preview when its attach reply arrives during detach', async () => {
+  vi.stubGlobal(
+    'process',
+    Object.create(process, {
+      platform: { value: 'win32' },
+      arch: { value: 'x64' },
+    })
+  )
   let attachReply!: (response: Response) => void
   let detachReply!: (response: Response) => void
   const connection = { id: 'one', username: 'Test', phase: 'connected', controlMode: 'manual' }

@@ -296,10 +296,12 @@ async def test_account_validation_and_binding_keep_secrets_out_of_state(
             "username": "Updated",
             "password": uuid4().hex,
             "create": False,
-            "grantAccess": False,
+            "grantAccess": True,
         }
         failure = await client.post(url, json={**payload, "create": "false"})
         assert failure.json() == {"code": "local_account_input_invalid"}
+        denied = await client.post(url, json={**payload, "grantAccess": False})
+        assert denied.json() == {"code": "local_account_input_invalid"}
         assert not calls
         bound = await client.post(url, json=payload)
         assert bound.json()["channels"] == [
