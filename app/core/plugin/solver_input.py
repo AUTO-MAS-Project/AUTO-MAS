@@ -107,7 +107,7 @@ async def build_online_solver_input(request: SolverInputRequest) -> dict[str, An
 
 def _check_batch_selection(request: SolverInputRequest) -> None:
     from app.core.config.upgrade import configured_tool_plugins
-    from app.models.config.plugin import RESTRICTED_PLUGIN_NAMES
+    from app.models.config.plugin import restricted_plugin_names
     from app.mystery.gate import is_unlocked
 
     if request.operationKind != "online_plugin_batch":
@@ -124,7 +124,7 @@ def _check_batch_selection(request: SolverInputRequest) -> None:
             != canonicalize_name(change.packageName)
             or entry.info.version != change.version
             or entry._vis_install() != UiVisibility.SHOW
-            or (entry.info.plugin_name in RESTRICTED_PLUGIN_NAMES and not is_unlocked())
+            or (entry.info.plugin_name in restricted_plugin_names() and not is_unlocked())
         ):
             raise SolverInputError(
                 "CATALOG_SELECTION_CHANGED",
