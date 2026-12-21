@@ -17,7 +17,7 @@ import win32file
 import win32pipe
 import win32security
 
-from .diagnostics import DesktopLog
+from .diagnostics import DesktopLog, error_fields
 from .native import (
     bind,
     checked,
@@ -175,7 +175,15 @@ def run_executor(
         registration.RunEx(None, 4 | 8, session_id, current_identity()[1])
         log("scheduled_task_started")
     except BaseException:
-        folder.DeleteTask(name, 0)
+        try:
+            folder.DeleteTask(name, 0)
+        except Exception as cleanup_error:
+            log(
+                "scheduler_cleanup_failed",
+                stage="scheduler_cleanup",
+                launchStage="task_scheduler",
+                **error_fields(cleanup_error),
+            )
         raise
     return folder, name
 

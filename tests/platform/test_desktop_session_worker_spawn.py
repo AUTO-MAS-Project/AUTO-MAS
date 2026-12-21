@@ -163,3 +163,105 @@ async def test_spawn_reports_scheduler_cleanup_stage_when_delete_task_fails_afte
     assert by_event["scheduler_cleanup_failed"]["launchStage"] is None
     assert by_event["worker_launch_failed"]["stage"] == "scheduler_cleanup"
     assert by_event["worker_launch_failed"]["error"] == "FakeComError"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 子执行器模块")
+def test_run_executor_preserves_launch_error_when_delete_task_fails(
+    monkeypatch, tmp_path
+):
+    import sys
+
+    from app.execution_session.child_session import launcher as launcher_mod
+
+    events: list[tuple[str, dict]] = []
+
+    class FakeRunError(RuntimeError):
+        pass
+
+    class FakeCleanupError(RuntimeError):
+        pass
+
+    class FakeAction:
+        Path = ""
+        WorkingDirectory = ""
+        Arguments = ""
+
+    class FakeActions:
+        def Create(self, kind):
+            return FakeAction()
+
+    class FakeTask:
+        RegistrationInfo = SimpleNamespace(Description="")
+        Settings = SimpleNamespace(
+            Hidden=False,
+            AllowDemandStart=False,
+            DisallowStartIfOnBatteries=False,
+            StopIfGoingOnBatteries=False,
+            ExecutionTimeLimit="",
+            MultipleInstances=0,
+        )
+        Principal = SimpleNamespace(UserId="", LogonType=0, RunLevel=0)
+        Actions = FakeActions()
+
+    class FakeRegistration:
+        def RunEx(self, *args):
+            raise FakeRunError("run_ex failed")
+
+    class FakeFolder:
+        def __init__(self):
+            self.deleted = []
+
+        def RegisterTaskDefinition(self, *args):
+            return FakeRegistration()
+
+        def DeleteTask(self, name, flags):
+            self.deleted.append((name, flags))
+            raise FakeCleanupError("delete failed")
+
+    folder = FakeFolder()
+
+    class FakeService:
+        def Connect(self):
+            pass
+
+        def GetFolder(self, path):
+            return folder
+
+        def NewTask(self, flags):
+            return FakeTask()
+
+    fake_pythoncom = SimpleNamespace(Empty=None)
+    fake_win32com_client = SimpleNamespace(Dispatch=lambda prog_id: FakeService())
+    monkeypatch.setitem(sys.modules, "pythoncom", fake_pythoncom)
+    monkeypatch.setitem(
+        sys.modules, "win32com", SimpleNamespace(client=fake_win32com_client)
+    )
+    monkeypatch.setitem(sys.modules, "win32com.client", fake_win32com_client)
+    monkeypatch.setattr(launcher_mod, "process_session", lambda pid: 1)
+    monkeypatch.setattr(launcher_mod, "child_session", lambda: 7)
+    monkeypatch.setattr(launcher_mod, "session_state", lambda session_id: 0)
+    monkeypatch.setattr(
+        "app.execution_session.child_session.credentials.current_identity",
+        lambda: ("user", "test-owner"),
+    )
+    monkeypatch.setattr(launcher_mod, "IS_ELEVATED", False, raising=False)
+
+    with pytest.raises(FakeRunError, match="run_ex failed"):
+        launcher_mod.run_executor(
+            7,
+            source=tmp_path,
+            root=tmp_path,
+            account="user",
+            pipe_name=r"\\.\pipe\test",
+            worker_module="app.execution_session.worker_entry",
+            log=lambda event, **fields: events.append((event, fields)),
+            correlation="corr-1",
+        )
+
+    assert len(folder.deleted) == 1
+    assert folder.deleted[0][1] == 0
+    by_event = {name: fields for name, fields in events}
+    assert by_event["scheduled_task_registered"] == {}
+    assert by_event["scheduler_cleanup_failed"]["stage"] == "scheduler_cleanup"
+    assert by_event["scheduler_cleanup_failed"]["launchStage"] == "task_scheduler"
+    assert by_event["scheduler_cleanup_failed"]["error"] == "FakeCleanupError"

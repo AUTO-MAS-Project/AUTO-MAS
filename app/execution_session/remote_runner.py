@@ -4,6 +4,7 @@ import asyncio
 import os
 import secrets
 import sys
+from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from dataclasses import asdict
 from typing import TYPE_CHECKING
@@ -90,11 +91,48 @@ def sanitize_global_setting(setting: "GlobalConfig") -> Frame:
     return payload
 
 
-def collect_worker_import_roots() -> list[str]:
-    """收集子执行器导入根目录，将已启用的本地源码插件置于 sys.path 之前。"""
-    from app.core import Plugin
-    from app.plugin.types import PluginState
+def collect_worker_local_plugins(plugin_names: Iterable[str]) -> list[Frame]:
+    """核对并收集本次子执行器实际用到的本地源码插件入口。
 
+    仅检查本次任务依赖的插件；若其中有本地插件源码已修改但尚未重载，
+    先阻止启动分身并提示重载，避免宿主与分身运行不同版本的代码。
+    """
+    from app.core import Plugin
+    from app.plugin.types import PluginCodeDrift, PluginState
+
+    wanted = {name for name in plugin_names if name}
+    if not wanted:
+        return []
+    entries: list[Frame] = []
+    seen: set[tuple[str, str]] = set()
+    for record in Plugin.list_plugins():
+        if (
+            record.info.state != PluginState.ENABLED
+            or record.info.is_core
+            or record.info.source != "local"
+            or record.info.plugin_name not in wanted
+        ):
+            continue
+        if record.info.code_drift == PluginCodeDrift.NEEDS_RELOAD:
+            raise SessionUnavailable(
+                f"本地插件 `{record.info.plugin_name}` 源码已修改但尚未重载，请先重载插件后再使用桌面分身"
+            )
+        import_name = str(record.info.import_name or "").strip()
+        if not import_name or record._project_dir is None:
+            continue
+        project_dir = record._project_dir.resolve()
+        if not project_dir.is_dir():
+            continue
+        key = (import_name, os.path.normcase(str(project_dir)))
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append({"name": import_name, "import_root": str(project_dir)})
+    return entries
+
+
+def collect_worker_import_roots(local_plugins: Iterable[Frame] = ()) -> list[str]:
+    """收集子执行器导入根目录，仅前置本次实际用到的本地源码插件目录。"""
     roots: list[str] = []
     seen: set[str] = set()
 
@@ -107,19 +145,8 @@ def collect_worker_import_roots() -> list[str]:
             seen.add(key)
             roots.append(resolved)
 
-    # 本地源码插件在宿主侧仅靠临时 SourceFinder 导入，不会写入 sys.path；
-    # 涵盖脚本、服务与游戏适配插件，确保子执行器优先导入与宿主一致的本地源码。
-    for record in Plugin.list_plugins():
-        if (
-            record.info.state != PluginState.ENABLED
-            or record.info.is_core
-            or record.info.source != "local"
-            or record._project_dir is None
-        ):
-            continue
-        project_dir = record._project_dir.resolve()
-        if project_dir.is_dir():
-            add(str(project_dir))
+    for item in local_plugins:
+        add(str(item["import_root"]))
     for path in sys.path:
         add(path)
     return roots
@@ -768,6 +795,12 @@ class RemoteL3Runner:
         from app.core import Config
 
         plugin_name, service_plugins = collect_service_plugins(self.entry)
+        used_plugins = [
+            name
+            for name in (plugin_name, *(item["name"] for item in service_plugins))
+            if name
+        ]
+        local_plugins = collect_worker_local_plugins(used_plugins)
         setting_snapshot = (
             sanitize_global_setting(Config.setting)
             if hasattr(Config, "setting")
@@ -790,8 +823,9 @@ class RemoteL3Runner:
             "version": getattr(Config, "VERSION", ""),
             "proxy": proxy,
             "setting": setting_snapshot,
+            "local_plugins": local_plugins,
             # 任务计划程序启动的解释器不会继承宿主挂载的 SDK、插件库与本地源码插件目录。
-            "import_roots": collect_worker_import_roots(),
+            "import_roots": collect_worker_import_roots(local_plugins),
             "tree": mirror.snapshot(self.script),
             "paths": {
                 **{
