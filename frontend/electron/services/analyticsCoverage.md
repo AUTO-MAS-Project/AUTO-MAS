@@ -78,6 +78,8 @@
 
 ## 扩展场景（T084 之外）
 
+- **桌面端每日运行**由 Electron 主进程每小时及系统唤醒时检查。当日已有事件收到成功响应时复用该事件，否则在联网且无在途请求时记录 `app_running_daily`。按 UTC 日统计，独立于后端 Sentry 日活和脚本运行次数。
+
 - **桌面分身**：`DesktopSessionService` 记录 `desktop_session_connection_finished` 与 `desktop_session_environment_repair_finished`；保留设置等待重启仅记一次 `partial`，检查、重启后复查和撤销不重复记录修复完成，不上报记录编号或重启证据。实际派发沿用 `task_start_result`（`source=desktop_session`）。
 - **游戏管理**由 `useGamesApi` 记录 `game_target_changed`。`useGameTriggers` 分别用 `game_operation_result` 和 `game_operation_observed_finished` 记录手动操作的受理结果和终态。自动刷新和面板进度事件不采集，页面访问归入 `screen_view/games`。
 - **工具页插件**：自定义面板挂载或声明式表单首次加载成功时记录 `tool_panel_opened`。

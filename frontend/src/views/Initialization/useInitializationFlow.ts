@@ -41,7 +41,7 @@ import type {
   NetworkDetailLabels,
 } from './networkActivity'
 
-export function useInitializationFlow() {
+export function useInitializationFlow(pluginBatchRepair?: string) {
   const { t } = useI18n()
   const logger = window.electronAPI.getLogger('初始化流程')
 
@@ -855,6 +855,22 @@ export function useInitializationFlow() {
       showRecovery(result)
       markStepsBefore(steps.length - 1)
       currentStepIndex.value = steps.length - 1
+      return
+    }
+
+    if (pluginBatchRepair) {
+      // 在线失败后的“进入修复”只展示原操作的报告，不能挂载会自动启动后端的面板。
+      const batch = (await api.pluginBatchStatus()).snapshot
+      const current =
+        batch.phase === 'repair' && batch.operationId === pluginBatchRepair && batch.canEnterRepair
+      flowKind.value = 'startup'
+      currentStepIndex.value = steps.length - 1
+      markStepFailed('backend', (current && batch.message) || t('bootstrap.init.msg.initFailed'), {
+        code: 'STARTUP_BLOCKED',
+        retryable: !!current,
+        remediation: current ? ['retry', 'open-log'] : ['open-log'],
+        runtimeFailure: { conflictReport: current ? batch.report : undefined },
+      })
       return
     }
 

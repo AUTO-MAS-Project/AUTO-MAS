@@ -80,7 +80,7 @@
               </template>
             </draggable>
 
-            <div class="home-layout-extra is-sub">
+            <div class="home-layout-extra">
               <span class="home-layout-title">{{ t('core.home.layout.carouselAutoplay') }}</span>
               <a-switch
                 size="small"
@@ -93,18 +93,6 @@
         </div>
       </template>
     </draggable>
-
-    <a-divider style="margin: 16px 0" />
-
-    <div class="home-layout-extra">
-      <span class="home-layout-title">{{ t('core.home.layout.scrollHint') }}</span>
-      <a-switch
-        size="small"
-        :checked="!scrollHintHidden"
-        :aria-label="t('core.home.layout.scrollHintVisibility')"
-        @change="emit('scroll-hint-change', !$event)"
-      />
-    </div>
   </a-drawer>
 </template>
 
@@ -124,7 +112,6 @@ interface Props {
   open: boolean
   modules: HomeModuleDescriptor[]
   activityModules: HomeModuleDescriptor[]
-  scrollHintHidden: boolean
   carouselAutoplay: boolean
 }
 
@@ -142,7 +129,6 @@ const emit = defineEmits<{
   reorder: [order: HomeModuleKey[]]
   'reorder-activities': [order: HomeModuleKey[]]
   'visibility-change': [key: HomeModuleKey, visible: boolean]
-  'scroll-hint-change': [hidden: boolean]
   'autoplay-change': [autoplay: boolean]
 }>()
 
@@ -269,15 +255,10 @@ const onVisibilityChange = (key: HomeModuleKey, value: boolean | string | number
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
+  padding: 4px 10px;
   color: var(--ant-color-text);
-  background: var(--ant-color-fill-quaternary);
+  background: var(--ant-color-bg-container);
   border: 1px solid var(--ant-color-border-secondary);
   border-radius: 8px;
-}
-
-.home-layout-extra.is-sub {
-  padding: 4px 10px;
-  background: var(--ant-color-bg-container);
 }
 </style>

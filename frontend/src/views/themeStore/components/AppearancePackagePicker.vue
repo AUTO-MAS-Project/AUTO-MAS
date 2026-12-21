@@ -2,7 +2,7 @@
 import { FileZipOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import type { OnlineAppearancePreview } from '@/types/appearance'
-import { formatAppearanceFileSize } from '../useOnlineAppearance'
+import { formatAppearanceModes, formatAppearanceFileSize } from '../useOnlineAppearance'
 
 defineProps<{
   inspecting: boolean
@@ -33,11 +33,7 @@ const { t } = useI18n()
     <div v-if="packageInfo" class="package-info package-row">
       <span class="package-id">ID {{ packageInfo.appearance.id }}</span>
       <span v-if="packageInfo.appearance.mode">
-        {{
-          packageInfo.appearance.mode === 'dark'
-            ? t('core.setting.themeMode.dark')
-            : t('core.setting.themeMode.light')
-        }}
+        {{ formatAppearanceModes(packageInfo.appearance) }}
       </span>
     </div>
   </section>

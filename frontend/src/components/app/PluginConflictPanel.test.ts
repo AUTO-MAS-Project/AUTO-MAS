@@ -1,6 +1,6 @@
 // @vitest-environment vue-client
 import { expect, it, vi } from 'vite-plus/test'
-import { defineComponent, h, nextTick } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { fire, testView } from '../../../tests/vueRenderer'
 import zhCN from '@/i18n/bootstrap/zh-CN.json'
@@ -66,6 +66,60 @@ it('显示约束和受影响数据，重新预检只传用户勾选的卸载项'
     expect(preview.props.disabled).toBe(false)
     await fire(preview, 'onClick')
     expect(requestPreview).toHaveBeenLastCalledWith([])
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('批次冲突卸载跟随同一份草稿，撤掉不带回，新勾选不丢失', async () => {
+  const draft = ref<string[]>(['a'])
+  const preview = vi.fn()
+  const choices = ['a', 'b'].map(pluginName => ({
+    pluginName,
+    packageName: pluginName,
+    displayName: pluginName,
+    installedVersion: '1',
+    effectiveSpecifier: null,
+    requiresDist: [],
+    dependents: [],
+    affectedData: { scripts: 0, plans: 0, games: 0 },
+  }))
+  const view = testView(
+    defineComponent(
+      () => () =>
+        h(PluginConflictPanel, {
+          report: {
+            outcome: 'unsolvable',
+            confirmedUninstalls: ['a'],
+            stage: 'solve',
+            retryable: true,
+            message: '冲突',
+            conflicts: [],
+          },
+          selectedUninstalls: draft.value,
+          'onUpdate:selectedUninstalls': (names: string[]) => {
+            draft.value = names
+          },
+          uninstallChoices: choices,
+          requestPreview: preview,
+        })
+    )
+  )
+  view.stub({ AAlert: 'div', AButton: 'button' })
+  view.app.use(
+    createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
+  )
+  view.mount()
+  try {
+    draft.value = []
+    await nextTick()
+    expect(view.find('input')?.props.checked).toBe(false)
+    const second = view.all().filter(el => el.tag === 'input')[1]!
+    await fire(second, 'onChange', { target: { checked: true } })
+    await nextTick()
+    expect(draft.value).toEqual(['b'])
+    await fire(view.find('button', '重新预检')!, 'onClick')
+    expect(preview).toHaveBeenCalledExactlyOnceWith(['b'])
   } finally {
     view.app.unmount()
   }

@@ -39,6 +39,7 @@ import { getAppRoot } from './services/environmentService'
 import {
   registerInitializationHandlers,
   getBackendService,
+  runDesktopEnvironmentOperation,
   localWindowExitProof,
   reserveLocalWindowExit,
   startDesktopStartup,
@@ -64,8 +65,9 @@ import {
 } from './ipc/analyticsHandlers'
 import {
   analyticsService,
+  checkDailyActivity,
   disposeAnalytics,
-  refreshAnalyticsPreference,
+  startAnalytics,
   syncAnalyticsPreference,
 } from './services/analyticsService'
 import { registerAppearanceHandlers } from './ipc/appearanceHandlers'
@@ -899,12 +901,24 @@ const desktopMascot = createDesktopMascotHost({
   readPreferences: loadConfig,
   savePreferences: saveMascotPreferences,
   getMainWindow: () => mainWindow,
-  resolveAssets: ({ desktopMascotId, appearanceId }) =>
-    desktopMascotId
-      ? getMascot(app.getPath('userData'), desktopMascotId)
-      : appearanceId
-        ? getAppearance(app.getPath('userData'), appearanceId)
-        : null,
+  resolveAssets: ({ desktopMascotId, appearanceId, themeMode }) => {
+    if (desktopMascotId) return getMascot(app.getPath('userData'), desktopMascotId)
+    if (!appearanceId) return null
+    const pack = getAppearance(app.getPath('userData'), appearanceId)
+    if (!pack?.variants) return pack
+    const mode =
+      themeMode === 'dark' || themeMode === 'light'
+        ? themeMode
+        : nativeTheme.shouldUseDarkColors
+          ? 'dark'
+          : 'light'
+    return pack.variants[mode] ?? pack
+  },
+})
+nativeTheme.on('updated', () => {
+  const { appearanceId, desktopMascotId, themeMode } = loadConfig()
+  if (appearanceId && !desktopMascotId && (!themeMode || themeMode === 'system'))
+    desktopMascot.sync()
 })
 /** 日志窗打开时选中的那一份：后端的 app.log 或主进程的 frontend.log。 */
 type LogWindowFile = 'app' | 'frontend'
@@ -2449,7 +2463,7 @@ app.whenReady().then(async () => {
   const desktopUpdateTarget = resolveDesktopUpdateTarget()
   const desktopUpdatesEnabled = process.platform !== 'darwin' && desktopUpdateTarget === 'install'
   const updateRoot = path.dirname(app.getPath('exe'))
-  refreshAnalyticsPreference()
+  startAnalytics()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
   if (getBackendOwnership() === 'owned') {
     getBackendService().setAutomaticExitObserver(finishAutomaticApplicationExit)
@@ -2500,6 +2514,7 @@ app.whenReady().then(async () => {
       /* 向更新服务报告当前应用是否拥有后端进程，以限制需要停机的更新操作。 */ getBackendOwnership() ===
       'owned',
     quit: finishCoordinatedQuit,
+    runEnvironmentOperation: runDesktopEnvironmentOperation,
   })
   analyticsService.recordAppStarted({
     launch_kind: isScheduledWakeup ? 'scheduled_wakeup' : isAutoStart ? 'auto_start' : 'manual',
@@ -2535,6 +2550,7 @@ app.whenReady().then(async () => {
   }
 
   powerMonitor.on('resume', () => {
+    checkDailyActivity()
     prepareSystemResumeRecovery()
     logger.info('主进程检测到系统恢复，通知 renderer 检查后端连接')
     if (mainWindow && !mainWindow.isDestroyed()) {

@@ -890,6 +890,65 @@ async def test_calendar_notifications_paused_during_change(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_confirm_can_seal_without_closing_sessions_then_stop_with_same_lease(
+    scheduler, change_client, monkeypatch
+):
+    from app import execution_session
+
+    manager = scheduler[0]
+    monkeypatch.setattr(core, "TaskManager", manager)
+    closed = AsyncMock()
+    sessions = SimpleNamespace(active=True, shutdown=closed)
+    monkeypatch.setattr(execution_session, "sessions", sessions)
+    app = FastAPI()
+    app.include_router(core_api.router)
+    path = "/api/core/change-drain"
+    owner = {"ownerId": "operation:plugin", "instanceId": ChangeGate.instance_id}
+    async with change_client(app) as client:
+        for reject in (True, False):
+            start = await client.post(
+                path + "/begin",
+                json=owner | {"policy": "wait", "deferSessionClose": True},
+            )
+            assert start.status_code == 200
+            lease = start.json()["leaseId"]
+            assert start.json()["isDrained"] is False
+            assert ChangeGate._stop_task is None
+            assert ChangeGate._draining_sessions is None
+            with pytest.raises(TaskAdmissionClosed):
+                ChangeGate.check_accepting()
+
+            wrong = await client.post(
+                path + "/begin", json=owner | {"policy": "stop", "leaseId": "old-lease"}
+            )
+            assert wrong.status_code == 409
+            assert ChangeGate.active.policy == "wait"
+            if reject:
+                abort = await client.post(
+                    path + "/abort", json=owner | {"leaseId": lease}
+                )
+                assert abort.json()["releasedOwnerId"] == owner["ownerId"]
+                ChangeGate.check_accepting()
+                closed.assert_not_awaited()
+                continue
+
+            stop = await client.post(
+                path + "/begin", json=owner | {"policy": "stop", "leaseId": lease}
+            )
+            assert stop.status_code == 200
+            assert stop.json()["leaseId"] == lease
+            assert stop.json()["policy"] == "stop"
+            with pytest.raises(TaskAdmissionClosed):
+                ChangeGate.check_accepting()
+            stopping = ChangeGate._stop_task
+            assert stopping is not None
+            await stopping
+            assert (await client.get(path)).status_code == 200
+            await client.post(path + "/abort", json=owner | {"leaseId": lease})
+    closed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_abort_waits_for_session_shutdown_before_accepting(
     scheduler, change_client, monkeypatch
 ):

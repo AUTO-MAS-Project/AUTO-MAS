@@ -1,5 +1,4 @@
 import * as THREE from 'three'
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
 
 import { createRainbowIcon, type RainbowIcon } from './centerRainbow'
@@ -10,29 +9,28 @@ import {
   SATELLITE_COLORS,
   SATELLITE_CONFIG as C,
 } from './config'
+import { getOrbitIcon, getGalaxyLayout, ORBIT_PERIOD_MS, type OrbitSlot } from './orbitLayout'
+import { createHologram, createHologramIcon, createHologramGeometry } from './hologram'
+import { StatusGlows } from './statusGlows'
 import { isAprilFools } from './eggs'
-import { SatelliteExplosion } from './explosionEffect'
+import { OrbitPulses } from './orbitPulses'
 import { FxDirector } from './fxDirector'
 import {
   easeOutBack,
   easeOutCubic,
-  getActivityGlow,
   getAppearDuration,
   getAppearProgress,
   getCenterFloat,
   getCenterGlow,
-  getErrorGlow,
   getKnockback,
   KNOCKBACK_MS,
   getRingBasis,
   getRingPoint,
-  getRingSpeed,
   getSatelliteFloat,
-  getSatelliteSlot,
   getStatusKind,
+  type StatusKind,
   getTrailStatusColor,
   type CenterGlowMode,
-  type SatelliteSlot,
 } from './motion'
 import {
   applyGlow,
@@ -43,21 +41,14 @@ import {
   createGyroRing,
   createOrbitLine,
   createPointCloud,
-  createSatelliteTile,
-  createStarfield,
   disposeObject,
-  loadImageToCanvas,
+  loadSceneImages,
+  resizeRenderer,
   RENDER_ORDER,
   type PointCloud,
-  type SatelliteTile,
 } from './sceneParts'
-import { createBadgeTextures, SatelliteDecor, type StatusTextures } from './statusDecor'
-import {
-  createGlowTexture,
-  createNebulaTexture,
-  createRaysTexture,
-  createShockwaveTexture,
-} from './textures'
+import { createStatusBadge, SatelliteBadges } from './statusDecor'
+import { createGlowTexture, createRaysTexture, createShockwaveTexture } from './textures'
 import { createZhougeFaceCanvas } from './zhougeFace'
 import { ZhougeReveal } from './zhougeReveal'
 
@@ -65,21 +56,12 @@ import { ZhougeReveal } from './zhougeReveal'
 
 type IconMesh = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
 
-interface Satellite extends SatelliteTile {
-  /** 卫星键，运行状态按它取 */
-  key: string
-  type: string
-  label: string
-  iconCanvas: HTMLCanvasElement
-  slot: SatelliteSlot
-  activityGlow: THREE.Sprite
-  errorGlow: THREE.Sprite
-  /** 点一下冒的青色闪光 */
-  pingGlow: THREE.Sprite
-  /** 光芒、进度弧、警示环、徽标 */
-  decor: SatelliteDecor
-  status: SatelliteModuleStatus
-  explosion: SatelliteExplosion | null
+interface Satellite extends ReturnType<typeof createHologram> {
+  iconIndex: number
+  slot: OrbitSlot
+  /** 金色流星命中时的闪光 */
+  pingGlow?: THREE.Sprite
+  badge?: THREE.Sprite
   /** 本帧在轨道上的角度和半径，彗尾沿着它往回画 */
   angle: number
   radius: number
@@ -107,8 +89,6 @@ export interface ScreenPoint {
   x: number
   y: number
 }
-
-const IDLE_STATUS: SatelliteModuleStatus = { scheduled: false, lastFailed: false }
 
 const OVERCLOCK_MS = 10000
 const DIZZY_MS = 4200
@@ -144,51 +124,56 @@ function envelope(elapsed: number, duration: number, rampIn: number, rampOut: nu
 // ==================== 场景 ====================
 
 /**
- * 主页卫星的 three.js 场景：中心是 AUTO-MAS 图标和一颗全息星核，脚本卫星沿三条倾斜的轨道
- * 绕着它转，拖着彗尾。轨道线不写深度、排在卫星之前画，所以永远压在卫星下面。
+ * 主页卫星的 three.js 场景：中心是 AUTO-MAS 图标和一颗全息星核，脚本卫星沿倾斜的轨道
+ * 绕着它转，超频时拖出彗尾。轨道线不写深度、排在卫星之前画，所以永远压在卫星下面。
  */
 export class SatelliteScene {
   private readonly host: HTMLElement
   private isDark: boolean
   private renderer: THREE.WebGLRenderer
-  private environment: THREE.WebGLRenderTarget | null = null
   private readonly scene = new THREE.Scene()
   private readonly camera: THREE.PerspectiveCamera
+  private drawWidth = 0
+  private drawHeight = 0
   private cameraDistance: number = C.cameraDistance
   /** 本帧镜头到星核的实际距离：入场推镜头时比 cameraDistance 远 */
   private viewDistance: number = C.cameraDistance
   private readonly raycaster = new THREE.Raycaster()
+  private readonly pickPlane = new THREE.Plane()
   private readonly pointer = new THREE.Vector2()
   private readonly glowTexture = createGlowTexture()
+  private readonly glows = new StatusGlows(
+    this.scene,
+    this.glowTexture,
+    C.satelliteSize * C.glowSizeMultiplier
+  )
   private readonly raysTexture = createRaysTexture()
-  private readonly statusTextures: StatusTextures = {
-    rays: this.raysTexture,
-    glow: this.glowTexture,
-    badges: createBadgeTextures(),
-  }
+  private readonly badges = new SatelliteBadges()
   private readonly fx: FxDirector
 
-  private readonly stars = createStarfield()
   /** 星核背后一圈慢慢转的光芒 */
   private readonly coreRays: THREE.Sprite
-  /** 深色主题下远处的几团星云 */
-  private readonly nebula: THREE.Sprite[]
   private readonly swirl = createCoreSwirl()
   private readonly shell = createCoreShell()
   private readonly gyroRings = [createGyroRing(104, 0.9), createGyroRing(122, 0.6)]
   private readonly orbitLines = ORBIT_RINGS.map(createOrbitLine)
   private readonly ringBases = ORBIT_RINGS.map(getRingBasis)
-  private readonly ringSpeeds = ORBIT_RINGS.map(getRingSpeed)
+  private icons: {
+    module: SatelliteSceneModule
+    kind: StatusKind
+    image: ReturnType<typeof createHologramIcon>
+  }[] = []
   private readonly coreGlow: THREE.Sprite
   private shockwaveRing: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null
   private trails: PointCloud | null = null
+  private pulses: OrbitPulses | null = null
 
   private satellites: Satellite[] = []
   private centerCard: IconMesh | null = null
   /** 中心图标原图；炫彩版以它为底，关掉炫彩时也从它还原，不用重新加载 */
   private centerIconCanvas: HTMLCanvasElement | null = null
   private centerRainbow: RainbowIcon | null = null
-  private centerGlowMode: CenterGlowMode = 'green'
+  private centerGlowMode: CenterGlowMode = SATELLITE_COLORS.gyroLight
   private centerPressed = false
   private centerScaleX = 1
   private centerScaleY = 1
@@ -196,8 +181,12 @@ export class SatelliteScene {
   private appearStartedAt: number | null = null
 
   private lastTime: number | null = null
+  private wasPaused = false
   /** 轨道相位累加值：超频时转得快，不能直接用时间乘角速度 */
-  private orbitPhase = 0
+  private orbitElapsed = 0
+  private readonly blendState = { primary: 0, secondary: 0, weight: 0 }
+  /** 着色器用相对毫秒，避免绝对时间转成单精度后丢掉帧间差值。 */
+  private animationTime = 0
   private azimuth = 0
   private elevation: number = C.cameraElevation
   /** 拖动松手后的方位角速度，弧度/毫秒 */
@@ -219,7 +208,7 @@ export class SatelliteScene {
   private dizzyAt = -Infinity
   private charge = 0
   private shockwaveAt = -Infinity
-  private shockwaveColor: number = SATELLITE_COLORS.explosionFlash
+  private shockwaveColor: number = SATELLITE_COLORS.flash
   private coreFlashAt = -Infinity
   private readonly coreFlashColor = new THREE.Color()
   private introAt = -Infinity
@@ -242,32 +231,15 @@ export class SatelliteScene {
 
     this.camera = new THREE.PerspectiveCamera(C.cameraFov, 1, 1, 6000)
     this.renderer = this.createRenderer()
-    this.applyEnvironment()
 
     this.coreGlow = createGlowSprite(this.glowTexture, RENDER_ORDER.coreGlow)
     this.coreRays = createGlowSprite(this.raysTexture, RENDER_ORDER.coreGlow)
     this.coreRays.scale.setScalar(560)
-    this.nebula = [200, 265, 300, 175, 325].map((hue, index) => {
-      const cloud = createGlowSprite(createNebulaTexture(hue), RENDER_ORDER.stars)
-      const angle = (index / 5) * Math.PI * 2 + 0.4
-      cloud.position.set(
-        Math.cos(angle) * 1500,
-        (Math.random() - 0.5) * 900,
-        -1700 - Math.random() * 600
-      )
-      cloud.scale.setScalar(1300 + Math.random() * 800)
-      cloud.material.rotation = Math.random() * Math.PI * 2
-      // 只当远景的一点颜色，浓了会抢卫星的戏
-      cloud.material.opacity = 0.3
-      return cloud
-    })
     this.gyroRings[0].rotation.set(1.2, 0.3, 0)
     this.gyroRings[1].rotation.set(0.4, -0.9, 0.5)
     // 镜头也挂进场景：曲速线、雨幕、流星是镜头空间里的东西，要跟着镜头走
     this.scene.add(
       this.camera,
-      this.stars.points,
-      ...this.nebula,
       this.swirl.points,
       this.shell,
       this.coreRays,
@@ -290,10 +262,7 @@ export class SatelliteScene {
     modules: readonly SatelliteSceneModule[],
     isCancelled: () => boolean
   ): Promise<boolean> {
-    const [centerCanvas, ...iconCanvases] = await Promise.all([
-      loadImageToCanvas(centerIconUrl),
-      ...modules.map(module => loadImageToCanvas(module.iconUrl, module.fallbackIconUrl)),
-    ])
+    const [centerCanvas, ...iconCanvases] = await loadSceneImages(centerIconUrl, modules, 256)
     if (isCancelled()) {
       return false
     }
@@ -315,22 +284,22 @@ export class SatelliteScene {
     this.centerIconCanvas = centerCanvas
     this.scene.add(center)
 
-    this.satellites = iconCanvases.map((iconCanvas, index) => {
-      const tile = createSatelliteTile(iconCanvas)
-      tile.body.material.color.setHex(this.tileColor)
+    const { ringCount, slots } = getGalaxyLayout(modules.length)
+    this.orbitLines.forEach((line, i) => {
+      // 没有第二组卫星时只显示第一条轨道。
+      line.visible = i < ringCount
+    })
+    this.icons = iconCanvases.map((canvas, i) => ({
+      module: modules[i],
+      kind: 'idle',
+      image: createHologramIcon(canvas),
+    }))
+    const geometry = createHologramGeometry()
+    this.satellites = slots.map((slot, index) => {
       const satellite: Satellite = {
-        ...tile,
-        key: modules[index].key,
-        type: modules[index].game,
-        label: modules[index].label,
-        iconCanvas,
-        slot: getSatelliteSlot(index, modules.length),
-        activityGlow: createGlowSprite(this.glowTexture, RENDER_ORDER.satelliteGlow),
-        errorGlow: createGlowSprite(this.glowTexture, RENDER_ORDER.satelliteGlow),
-        pingGlow: createGlowSprite(this.glowTexture, RENDER_ORDER.effect),
-        decor: new SatelliteDecor(this.scene, this.statusTextures),
-        status: IDLE_STATUS,
-        explosion: null,
+        ...createHologram(this.icons[index].image, geometry),
+        iconIndex: index,
+        slot,
         angle: 0,
         radius: 0,
         fade: 0,
@@ -338,16 +307,10 @@ export class SatelliteScene {
         punchAt: -Infinity,
         pingAt: -Infinity,
       }
-      satellite.pingGlow.material.color.setHex(SATELLITE_COLORS.explosionFlash)
-      this.scene.add(tile.root, satellite.activityGlow, satellite.errorGlow, satellite.pingGlow)
+      this.scene.add(satellite.root)
       return satellite
     })
 
-    if (this.satellites.length > 0) {
-      this.trails = createPointCloud(this.satellites.length * C.trailLength, RENDER_ORDER.trail)
-      this.scene.add(this.trails.points)
-    }
-    this.syncPixelRatio()
     return true
   }
 
@@ -355,32 +318,26 @@ export class SatelliteScene {
 
   setDark(isDark: boolean): void {
     this.isDark = isDark
-    // 主页卫星区域保持透明，不叠加星空或星云背景
-    this.stars.points.visible = false
-    for (const cloud of this.nebula) {
-      cloud.visible = false
-    }
     const orbitColor = isDark ? SATELLITE_COLORS.orbitDark : SATELLITE_COLORS.orbitLight
     for (const line of this.orbitLines) {
       line.material.uniforms.uColor.value.setHex(orbitColor)
       line.material.uniforms.uOpacity.value = isDark ? 1 : 0.85
     }
-    for (const ring of this.gyroRings) {
-      ring.material.color.setHex(isDark ? SATELLITE_COLORS.gyroDark : SATELLITE_COLORS.gyroLight)
-    }
-    for (const satellite of this.satellites) {
-      satellite.body.material.color.setHex(this.tileColor)
-    }
   }
 
   setStatuses(statuses: ReadonlyMap<string, SatelliteModuleStatus>): void {
-    for (const satellite of this.satellites) {
-      satellite.status = statuses.get(satellite.key) ?? IDLE_STATUS
-    }
+    for (const icon of this.icons) icon.kind = getStatusKind(statuses.get(icon.module.key))
   }
 
   setCenterGlowMode(mode: CenterGlowMode): void {
     this.centerGlowMode = mode
+    if (mode === 'rainbow') return
+    // 主题切换时才重染尘埃和星核环，不在公转时反复上传颜色。
+    const tint = new THREE.Color(mode)
+    for (const ring of this.gyroRings) ring.material.color.copy(tint)
+    tint.lerp(new THREE.Color(0xffffff), 0.2)
+    for (let i = 0; i < C.swirlCount; i++) tint.toArray(this.swirl.colors, i * 3)
+    this.swirl.points.geometry.getAttribute('aColor').needsUpdate = true
   }
 
   setCenterPressed(pressed: boolean): void {
@@ -434,7 +391,7 @@ export class SatelliteScene {
     this.appearStartedAt = time
   }
 
-  /** 入场到此为止，所有卡片直接显示完整 */
+  /** 入场到此为止，所有图标直接显示完整 */
   skipAppear(): void {
     this.appearStartedAt = null
     if (this.centerCard) {
@@ -450,20 +407,36 @@ export class SatelliteScene {
       return null
     }
 
-    const bodies = this.satellites.map(satellite => satellite.body)
-    const targets: THREE.Object3D[] = this.centerCard ? [this.centerCard, ...bodies] : bodies
-    // 取最近的命中：卫星从星核前面经过时点的是卫星
-    const hit = this.raycaster.intersectObjects(targets, false)[0]
-    if (!hit) {
-      return null
+    // 卫星经过星核前方时，取离镜头最近的图标。
+    let nearest = this.centerCard ? this.hitDistance(this.centerCard, C.centerCardSize) : Infinity
+    let target: SatellitePick = nearest < Infinity ? 'center' : null
+    for (let index = 0; index < this.satellites.length; index++) {
+      const distance = this.hitDistance(this.satellites[index].root, C.satelliteSize)
+      if (distance < nearest) {
+        nearest = distance
+        target = index
+      }
     }
-    if (hit.object === this.centerCard) {
-      return 'center'
-    }
+    return target
+  }
 
-    const index = bodies.indexOf(hit.object as SatelliteTile['body'])
-    // 入场还没长出来的卫星不算点中；炸开期间照样能点，方便连点计数
-    return this.satellites[index].root.scale.x > 0.05 ? index : null
+  /** 直接命中图标平面，排除光晕留白，避免两三角形的公共边漏判。 */
+  private hitDistance(mesh: THREE.Mesh, size: number): number {
+    // 忽略入场前和消失中的图标。
+    if (mesh.scale.x <= 0.05 || mesh.scale.y <= 0.05) return Infinity
+    const { ray } = this.raycaster
+    const normal = this.tmpVector.set(0, 0, 1).applyQuaternion(mesh.quaternion)
+    this.pickPlane.setFromNormalAndCoplanarPoint(normal, mesh.position)
+    const distance = ray.distanceToPlane(this.pickPlane)
+    if (distance === null) return Infinity
+    const local = ray
+      .at(distance, this.tmpVector)
+      .sub(mesh.position)
+      .applyQuaternion(this.tmpQuaternion.copy(mesh.quaternion).invert())
+    const half = size / 2
+    return Math.abs(local.x) <= half * mesh.scale.x && Math.abs(local.y) <= half * mesh.scale.y
+      ? distance
+      : Infinity
   }
 
   setHovered(index: number | null): void {
@@ -500,7 +473,7 @@ export class SatelliteScene {
 
   endDrag(): void {
     this.dragging = false
-    this.lastDragAt = this.lastTime ?? 0
+    this.lastDragAt = Date.now()
     // 拖到一半停住再松手不该甩出去：离最后一次挪动隔久了就当没有惯性
     if (performance.now() - this.lastDragMoveAt > FLING_WINDOW) {
       this.spinVelocity = 0
@@ -512,37 +485,16 @@ export class SatelliteScene {
     return this.azimuthRate
   }
 
-  /** 炸开一颗卫星；正在炸的不重复炸，返回这次有没有炸 */
-  explode(index: number, time: number): boolean {
-    const satellite = this.satellites[index]
-    if (!satellite || satellite.explosion) {
-      return false
-    }
-
-    satellite.explosion = new SatelliteExplosion({
-      card: satellite.root,
-      source: satellite.iconCanvas,
-      seed: index + 17,
-      glowTexture: this.glowTexture,
-      scene: this.scene,
-      startTime: time,
-    })
-    this.setSatelliteVisible(satellite, false)
-    return true
-  }
-
-  /** 点一下的小闪光；卫星没炸开时再顺带弹一下、翻个面 */
-  ping(index: number, time: number): void {
+  /** 只触发轨道光流，不打断公转、连点计数和当前状态标识。 */
+  pulse(index: number, time: number): void {
     const satellite = this.satellites[index]
     if (!satellite) return
-    satellite.pingAt = time
-    if (!satellite.explosion) {
-      satellite.punchAt = time
-    }
-  }
-
-  clearExplosions(): void {
-    this.satellites.forEach(satellite => this.finishExplosion(satellite))
+    this.pulses ??= new OrbitPulses(this.scene, this.camera, this.renderer)
+    const { angle, slot } = satellite
+    const basis = this.ringBases[slot.ring]
+    this.pulses.trigger(index, satellite.iconIndex, time, (point, offset) =>
+      getRingPoint(basis, satellite.radius, angle + offset, point)
+    )
   }
 
   /** 长按星核的蓄力程度（0~1） */
@@ -551,7 +503,7 @@ export class SatelliteScene {
   }
 
   /** 星核放冲击波：卫星被震开再弹回轨道，顺便都翻个面；color 是光环颜色 */
-  shockwave(time: number, color: number = SATELLITE_COLORS.explosionFlash): void {
+  shockwave(time: number, color: number = SATELLITE_COLORS.flash): void {
     this.shockwaveAt = time
     this.shockwaveColor = color
     this.charge = 0
@@ -562,6 +514,7 @@ export class SatelliteScene {
 
   /** 收掉所有在放的特效和流星（切后台时） */
   clearEffects(): void {
+    this.pulses?.clear()
     this.fx.clear()
     this.stormAt = -Infinity
     this.vanishAt = -Infinity
@@ -575,7 +528,7 @@ export class SatelliteScene {
     this.introAt = time
     this.fx.warp(time)
     this.shockwave(time + INTRO_IGNITE_MS)
-    this.flashCore(time + INTRO_IGNITE_MS, SATELLITE_COLORS.explosionFlash)
+    this.flashCore(time + INTRO_IGNITE_MS, SATELLITE_COLORS.flash)
   }
 
   /** 攒满保底：金色流星砸中第 index 颗卫星，冲击波、金粉、星核一起亮 */
@@ -591,6 +544,11 @@ export class SatelliteScene {
       onImpact: impactAt => {
         this.shockwave(impactAt, color)
         this.flashCore(impactAt, color)
+        if (!satellite.pingGlow) {
+          satellite.pingGlow = createGlowSprite(this.glowTexture, RENDER_ORDER.effect)
+          satellite.pingGlow.material.color.setHex(SATELLITE_COLORS.flash)
+          this.scene.add(satellite.pingGlow)
+        }
         satellite.pingAt = impactAt
       },
     })
@@ -637,9 +595,14 @@ export class SatelliteScene {
    * 低性能模式用的静态图：按 time 摆好画一帧，导出成透明底的图片。调用方拿到图就把整个
    * 场景销毁，页面上只留这张图——不跑动画、不占着 WebGL。
    */
-  renderStill(time: number): string {
+  renderStill(time: number): Promise<Blob> {
     this.renderFrame(time)
-    return this.renderer.domElement.toDataURL('image/png')
+    return new Promise((resolve, reject) => {
+      this.renderer.domElement.toBlob(blob => {
+        if (blob) resolve(blob)
+        else reject(new Error('静态图编码失败'))
+      })
+    })
   }
 
   /**
@@ -693,17 +656,23 @@ export class SatelliteScene {
     this.reveal?.effect.dismiss(time)
   }
 
+  moduleIndex(index: number): number | null {
+    return this.satellites[index]?.iconIndex ?? null
+  }
+
   satelliteGame(index: number): string | null {
-    return this.satellites[index]?.type ?? null
+    return this.icons[this.satellites[index]?.iconIndex]?.module.game ?? null
   }
 
   satelliteLabel(index: number): string | null {
-    return this.satellites[index]?.label ?? null
+    return this.icons[this.satellites[index]?.iconIndex]?.module.label ?? null
   }
 
   /** 这个卫星键的卫星是第几颗；没上轨道返回 null */
   findSatellite(key: string): number | null {
-    const index = this.satellites.findIndex(satellite => satellite.key === key)
+    const index = this.satellites.findIndex(
+      satellite => this.icons[satellite.iconIndex].module.key === key
+    )
     return index < 0 ? null : index
   }
 
@@ -718,10 +687,14 @@ export class SatelliteScene {
 
   // ==================== 渲染 ====================
 
-  /** 推进到 time 时刻并画一帧；返回是否还有动效在飞，暂停帧循环时据此续帧 */
-  renderFrame(time: number): boolean {
+  /** 离开视口时丢弃前一帧时间，避免恢复时推进隐藏期间的公转。 */
+  pauseOrbit(): void {
+    this.lastTime = null
+  }
+
+  /** 返回是否还有动效在飞，暂停公转时据此续帧。 */
+  renderFrame(time: number, paused = false): boolean {
     const dt = this.lastTime === null ? 16 : Math.min(50, Math.max(0, time - this.lastTime))
-    this.lastTime = time
 
     const overclock = envelope(time - this.overclockAt, OVERCLOCK_MS, 500, 1500)
     const dizzy = envelope(time - this.dizzyAt, DIZZY_MS, 300, 1500)
@@ -729,8 +702,13 @@ export class SatelliteScene {
     // 暴雨里时间倒流：轨道慢慢停下、再倒着转
     const storm = envelope(time - this.stormAt, STORM_MS, 900, 1400)
     const direction = (this.reversed ? -1 : 1) * (1 - 2.6 * storm)
-    this.orbitPhase += dt * C.orbitSpeed * (1 + 5 * overclock) * direction
+    if (!paused && this.lastTime !== null && !this.wasPaused) {
+      this.animationTime += dt
+      this.orbitElapsed += dt * (1 + 5 * overclock) * (1 - 2.6 * storm)
+    }
 
+    this.lastTime = time
+    this.wasPaused = paused
     this.updateCamera(time, dt, overclock)
     this.azimuthRate = dt > 0 ? (Math.abs(this.azimuth - this.previousAzimuth) / dt) * 1000 : 0
     this.previousAzimuth = this.azimuth
@@ -742,30 +720,22 @@ export class SatelliteScene {
       appearElapsed = null
     }
 
-    this.satellites.forEach((satellite, index) =>
-      this.updateSatellite(satellite, index, time, dt, appearElapsed, knock, dizzy)
-    )
+    this.pulses?.update(time, this.isDark, this.centerCard?.position)
+    this.glows.begin(time)
+    const phase = ((this.orbitElapsed % ORBIT_PERIOD_MS) * 2 * Math.PI) / ORBIT_PERIOD_MS
+    for (let i = 0; i < count; i++)
+      this.updateSatellite(this.satellites[i], i, time, dt, appearElapsed, phase, knock, dizzy)
+    this.glows.end()
     const centerY = this.updateCore(time, dt, appearElapsed, overclock)
     this.updateTrails(time, overclock, direction)
 
-    for (const cloud of this.nebula) {
-      cloud.material.rotation += dt * 0.000012
-    }
-
     for (const line of this.orbitLines) {
       const { uniforms } = line.material
-      uniforms.uTime.value = time
+      uniforms.uTime.value = this.animationTime
       uniforms.uCenterDepth.value = -this.viewDistance
       uniforms.uFlow.value = 1 + 6 * overclock
     }
-    this.stars.points.material.uniforms.uTime.value = time
-    this.stars.points.rotation.y += dt * 0.000006
 
-    for (const satellite of this.satellites) {
-      if (satellite.explosion?.update(time)) {
-        this.finishExplosion(satellite)
-      }
-    }
     this.updateShockwave(time, centerY)
     this.updateReveal(time)
     // 流星只在深色主题、不在入场时出；脚本运行暂停期间完全关掉
@@ -792,12 +762,9 @@ export class SatelliteScene {
     if (time - this.hoverChangedAt < HOVER_EASE_MS) return true
     if (time - this.shockwaveAt < KNOCKBACK_MS) return true
     if (overclock > 0 || dizzy > 0 || storm > 0) return true
-    if (this.fx.busy) return true
+    if (this.fx.busy || this.pulses?.busy) return true
     return this.satellites.some(
-      satellite =>
-        satellite.explosion !== null ||
-        time - satellite.punchAt < PUNCH_MS ||
-        time - satellite.pingAt < PING_MS
+      satellite => time - satellite.punchAt < PUNCH_MS || time - satellite.pingAt < PING_MS
     )
   }
 
@@ -814,12 +781,19 @@ export class SatelliteScene {
   }
 
   resize(): void {
-    const width = this.host.clientWidth
-    if (width <= 0) {
-      return
-    }
+    const width = Math.max(1, this.host.clientWidth)
 
-    const aspect = width / this.height
+    const height = this.height
+    const ratio = this.pixelRatio
+    if (
+      this.drawWidth === width &&
+      this.drawHeight === height &&
+      this.renderer.getPixelRatio() === ratio
+    )
+      return
+    this.drawWidth = width
+    this.drawHeight = height
+    const aspect = width / height
     const halfFov = Math.tan(THREE.MathUtils.degToRad(C.cameraFov / 2))
     // 主轨道左右两端加一颗卫星的余量都要在画面里，窄容器就把镜头拉远
     this.cameraDistance = Math.max(
@@ -828,22 +802,25 @@ export class SatelliteScene {
     )
     this.camera.aspect = aspect
     this.camera.updateProjectionMatrix()
-    this.renderer.setPixelRatio(this.pixelRatio)
-    this.renderer.setSize(width, this.height)
+    resizeRenderer(this.renderer, width, height, ratio)
     this.syncPixelRatio()
   }
 
   dispose(): void {
     this.disposed = true
-    this.clearExplosions()
+    this.pulses = null
     this.fx.clear()
     this.reveal?.effect.dispose()
     this.reveal = null
-    disposeObject(this.scene)
+    // 轮换贴图统一释放，包含当前不在轨道上的图标。
+    for (const { image } of this.icons) {
+      image.textureMap.dispose()
+      image.contour.dispose()
+    }
+    this.icons = []
+    disposeObject(this.scene, this.badges.textures.values())
+    this.badges.textures.clear()
     this.scene.clear()
-    this.glowTexture.dispose()
-    this.environment?.dispose()
-    this.environment = null
     this.disposeRenderer()
     this.satellites = []
     this.centerCard = null
@@ -869,7 +846,7 @@ export class SatelliteScene {
     }
     this.parallax.lerp(this.parallaxTarget, 1 - Math.exp(-dt / 220))
 
-    const sway = Math.sin(time * 0.00011) * 0.05
+    const sway = Math.sin(this.animationTime * 0.00011) * 0.05
     const yaw = this.azimuth + this.parallax.x * C.parallaxYaw + sway
     const pitch = THREE.MathUtils.clamp(
       this.elevation + this.parallax.y * C.parallaxPitch,
@@ -899,6 +876,35 @@ export class SatelliteScene {
     }
     this.camera.lookAt(0, C.cameraTargetY, 0)
     this.camera.updateMatrixWorld()
+    this.fitOrbitHeight()
+  }
+
+  /** 拖动时按整条轨道为全息轮廓留出空间，避免镜头随单颗卫星的远近反复伸缩。 */
+  private fitOrbitHeight(): void {
+    if (!this.satellites.length) return
+    const m = this.camera.matrixWorldInverse.elements
+    const focal = this.camera.projectionMatrix.elements[5]
+    const margin = C.satelliteSize * 0.64 + C.satelliteFloatAmplitude
+    let retreat = 0
+    // 相机空间中，上下边界分别满足 z ± y * focal = 0。将圆轨道的两条基向量
+    // 投影到该方向，得到一整圈的最大越界距离。
+    for (let sign = -1; sign <= 1; sign += 2) {
+      const x = m[2] + sign * focal * m[1]
+      const y = m[6] + sign * focal * m[5]
+      const z = m[10] + sign * focal * m[9]
+      const center = m[14] + sign * focal * m[13] + focal * margin
+      for (let i = 0; i < this.ringBases.length; i++) {
+        if (!this.orbitLines[i].visible) continue
+        const { u, v } = this.ringBases[i]
+        const extent = Math.hypot(x * u.x + y * u.y + z * u.z, x * v.x + y * v.y + z * v.z)
+        retreat = Math.max(retreat, center + ORBIT_RINGS[i].radius * extent)
+      }
+    }
+    if (retreat > 0) {
+      this.camera.translateZ(retreat)
+      this.camera.updateMatrixWorld()
+      this.viewDistance += retreat
+    }
   }
 
   private updateSatellite(
@@ -907,50 +913,74 @@ export class SatelliteScene {
     time: number,
     dt: number,
     appearElapsed: number | null,
+    phase: number,
     knock: number,
     dizzy: number
   ): void {
     const { root, slot } = satellite
     const appear = appearElapsed === null ? 1 : getAppearProgress(appearElapsed, index + 1)
-    // 入场时从星核里甩出来：半径带一点回弹
-    satellite.angle = slot.baseAngle + this.orbitPhase * this.ringSpeeds[slot.ring]
+    // 3D 的正 Z 端朝向镜头。倒转彩蛋只镜像轨道，不反转图标队列。
+    const angle = slot.baseAngle + phase
+    satellite.angle = this.reversed ? -angle : Math.PI + angle
+    // 入场时从星核里甩出来，半径带一点回弹。
     satellite.radius = ORBIT_RINGS[slot.ring].radius * easeOutBack(appear) * (1 + knock)
-    const point = getRingPoint(this.ringBases[slot.ring], satellite.radius, satellite.angle)
-    root.position.set(
-      point.x,
-      point.y + getSatelliteFloat(index, this.satellites.length, time),
-      point.z
-    )
+    const basis = this.ringBases[slot.ring]
+    getRingPoint(basis, satellite.radius, satellite.angle, root.position)
+    root.position.y += getSatelliteFloat(index, this.satellites.length, this.animationTime)
     if (dizzy > 0) {
       root.position.x += Math.sin(time * 0.013 + index * 2.1) * 16 * dizzy
       root.position.y += Math.cos(time * 0.017 + index * 1.3) * 12 * dizzy
     }
-    const kind = getStatusKind(satellite.status)
+    let secondaryIndex = satellite.iconIndex
+    const { uniforms } = satellite
+    if (this.icons.length > this.satellites.length) {
+      const { primary, secondary, weight } = getOrbitIcon(
+        index,
+        slot.baseAngle,
+        this.icons.length,
+        this.orbitElapsed,
+        this.blendState
+      )
+      if (weight || uniforms.weight.value || primary !== satellite.iconIndex) {
+        satellite.iconIndex = primary
+        uniforms.primary.value = this.icons[primary].image
+        uniforms.secondary.value = this.icons[weight ? secondary : primary].image
+        uniforms.weight.value = weight
+      }
+      secondaryIndex = weight ? secondary : primary
+    }
+    const kind = this.icons[satellite.iconIndex].kind
+    // 状态不同的图标在交叉淡化中点交换徽标，避免光芒突然换色。
+    const blendWeight = uniforms.weight.value
+    const other = this.icons[secondaryIndex].kind
+    const sameKind = other === kind
+    const badgeFade = sameKind ? 1 : 1 - 2 * blendWeight
     // 上次失败的卫星隔一阵哆嗦一下
     if (kind === 'failed' && (time + index * 700) % 2600 < 220) {
-      root.position.x += Math.sin(time * 0.09) * 3
+      root.position.x += Math.sin(time * 0.09) * 3 * badgeFade
     }
 
-    // 朝向：先正对镜头，再叠摆动、翻面、转晕和愚人节倒置
-    const phase = index * 1.7
+    // 普通公转始终朝向相机，只有彩蛋叠加翻面。
+    root.quaternion.copy(this.camera.quaternion)
     const punch = time - satellite.punchAt
     const flip = punch >= 0 && punch < PUNCH_MS ? Math.PI * 2 * easeOutCubic(punch / PUNCH_MS) : 0
-    this.tmpEuler.set(
-      Math.sin(time * 0.0009 + phase) * C.satelliteWobble * 0.45 +
+    if (dizzy > 0 || flip !== 0 || this.reversed) {
+      const phase = index * 1.7
+      this.tmpEuler.set(
         dizzy * Math.sin(time * 0.021 + phase) * 0.9,
-      Math.sin(time * 0.0011 + phase) * C.satelliteWobble + flip,
-      (this.reversed ? Math.PI : 0) + dizzy * Math.sin(time * 0.015 + phase) * 1.2
-    )
-    root.quaternion
-      .copy(this.camera.quaternion)
-      .multiply(this.tmpQuaternion.setFromEuler(this.tmpEuler))
+        flip,
+        (this.reversed ? Math.PI : 0) + dizzy * Math.sin(time * 0.015 + phase) * 1.2
+      )
+      root.quaternion.multiply(this.tmpQuaternion.setFromEuler(this.tmpEuler))
+    }
 
     satellite.hover +=
       ((this.hovered === index ? 1 : 0) - satellite.hover) * (1 - Math.exp(-dt / 90))
+    const appearScale = easeOutCubic(appear)
     const pulse = punch >= 0 && punch < 300 ? 1 + 0.22 * Math.sin((Math.PI * punch) / 300) : 1
     const vanish = this.getVanishScale(time, index)
     root.scale.setScalar(
-      Math.max(0.001, easeOutCubic(appear) * (1 + 0.18 * satellite.hover) * pulse * vanish)
+      Math.max(0.001, appearScale * (1 + 0.18 * satellite.hover) * pulse * vanish)
     )
 
     // 远处的暗一些：按到镜头的深度换算
@@ -958,42 +988,45 @@ export class SatelliteScene {
     const front = clamp01(
       ((this.tmpVector.z + this.viewDistance) / ORBIT_RINGS[0].radius) * 0.5 + 0.5
     )
-    satellite.fade = (0.45 + 0.55 * front) * easeOutCubic(appear) * Math.min(1, vanish)
-    satellite.body.material.opacity = 0.94 * satellite.fade
-    satellite.iconMaterial.opacity = Math.min(1, satellite.fade * 1.1)
+    satellite.fade = (0.69 + 0.31 * front) * appearScale * Math.min(1, vanish)
+    uniforms.dark.value = this.isDark ? 1 : 0
+    uniforms.clock.value = this.animationTime
+    uniforms.opacity.value = Math.min(1, satellite.fade * 1.05)
 
-    applyGlow(
-      satellite.activityGlow,
-      getActivityGlow(satellite.status),
-      root.position,
-      satellite.fade
-    )
-    applyGlow(
-      satellite.errorGlow,
-      getErrorGlow(satellite.status, time),
-      root.position,
-      satellite.fade
-    )
+    uniforms.pulse.value = this.pulses?.busy
+      ? this.pulses.light(index, satellite.iconIndex, blendWeight)
+      : 0
 
-    const ping = time - satellite.pingAt
-    if (ping >= 0 && ping < PING_MS) {
-      const progress = ping / PING_MS
-      satellite.pingGlow.position.copy(root.position)
-      satellite.pingGlow.material.opacity = 0.9 * (1 - progress)
-      satellite.pingGlow.scale.setScalar(C.satelliteSize * (1.4 + progress * 1.6))
-    } else {
-      satellite.pingGlow.material.opacity = 0
+    this.glows.draw(root.position, kind, other, blendWeight, satellite.fade)
+
+    const { pingGlow } = satellite
+    if (pingGlow) {
+      const ping = time - satellite.pingAt
+      pingGlow.visible = ping >= 0 && ping < PING_MS
+      if (pingGlow.visible) {
+        const progress = ping / PING_MS
+        pingGlow.position.copy(root.position)
+        pingGlow.material.opacity = 0.9 * (1 - progress)
+        pingGlow.scale.setScalar(C.satelliteSize * (1.4 + progress * 1.6))
+      }
     }
 
-    satellite.decor.update(kind, {
-      time,
-      dt,
-      anchor: root.position,
+    if (kind === 'idle') {
+      if (satellite.badge) satellite.badge.visible = false
+      return
+    }
+    if (!satellite.badge) {
+      satellite.badge = createStatusBadge()
+      this.scene.add(satellite.badge)
+    }
+    this.badges.update(satellite.badge, kind, {
+      root,
       camera: this.camera,
-      fade: satellite.fade,
-      scale: root.scale.x,
-      visible: root.visible,
-      isDark: this.isDark,
+      dark: this.isDark,
+      fade: satellite.fade * badgeFade,
+      primary: uniforms.primary.value.badgeOffsets,
+      secondary: uniforms.secondary.value.badgeOffsets,
+      weight: sameKind ? blendWeight : 0,
     })
   }
 
@@ -1021,7 +1054,8 @@ export class SatelliteScene {
     appearElapsed: number | null,
     overclock: number
   ): number {
-    const centerY = getCenterFloat(time)
+    const centerY = getCenterFloat(this.animationTime)
+    const impact = this.pulses?.impact ?? 0
     const center = this.centerCard
     if (center) {
       center.quaternion.copy(this.camera.quaternion)
@@ -1044,6 +1078,7 @@ export class SatelliteScene {
         this.centerScaleX += (targetX - this.centerScaleX) * 0.35
         this.centerScaleY += (targetY - this.centerScaleY) * 0.35
         center.scale.set(this.centerScaleX, this.centerScaleY, 1)
+        if (impact > 0) center.scale.multiplyScalar(1 + 0.11 * impact)
       }
 
       if (this.centerRainbow?.paint(performance.now()) && center.material.map) {
@@ -1056,12 +1091,12 @@ export class SatelliteScene {
     const glow = getCenterGlow(this.centerGlowMode, time)
     applyGlow(
       this.coreGlow,
-      { ...glow, size: glow.size * (1 + 0.7 * this.charge) },
+      { ...glow, size: glow.size * (1 + 0.7 * this.charge + 0.24 * impact) },
       this.tmpVector.set(0, centerY, 0),
       coreAppear
     )
 
-    // 外壳颜色跟中心光晕走：平时绿色，有新版本时彩虹；出金、点燃时被闪光色盖过去
+    // 外壳颜色跟中心光晕走：平时主题色，有新版本时彩虹；出金、点燃时被闪光色盖过去
     const shellUniforms = this.shell.material.uniforms
     const shellColor: THREE.Color = shellUniforms.uColor.value
     if (typeof glow.color === 'number') {
@@ -1075,7 +1110,8 @@ export class SatelliteScene {
     const sinceShock = time - this.shockwaveAt
     const flash = sinceShock < 0 ? 0 : Math.max(0, 1 - sinceShock / 400)
     shellUniforms.uIntensity.value =
-      (0.85 + 0.7 * overclock + 1.5 * this.charge + 1.6 * flash + 2 * coreFlash) * coreAppear
+      (0.85 + 0.65 * impact + 0.7 * overclock + 1.5 * this.charge + 1.6 * flash + 2 * coreFlash) *
+      coreAppear
 
     // 星核背后的光芒：跟外壳同色，蓄力、超频、闪光时更亮更大、转得更快
     const raysBoost = 1 + 1.4 * this.charge + 0.8 * overclock + 2.2 * coreFlash
@@ -1085,7 +1121,7 @@ export class SatelliteScene {
     this.coreRays.material.opacity =
       Math.min(1, (this.isDark ? 0.3 : 0.18) * raysBoost) * coreAppear
     this.coreRays.scale.setScalar(560 * (0.9 + 0.1 * raysBoost) * Math.max(0.001, coreAppear))
-    shellUniforms.uTime.value = time
+    shellUniforms.uTime.value = this.animationTime
     this.shell.position.y = centerY
     this.shell.scale.setScalar(Math.max(0.001, coreAppear * (1 + 0.08 * this.charge)))
 
@@ -1097,20 +1133,29 @@ export class SatelliteScene {
     for (const ring of this.gyroRings) {
       ring.position.y = centerY
       ring.scale.setScalar(Math.max(0.001, coreAppear))
-      ring.material.opacity = (this.isDark ? 0.5 : 0.65) * coreAppear
+      ring.material.opacity = (this.isDark ? 0.36 : 0.32) * coreAppear
     }
 
     this.swirl.points.position.y = centerY
     this.swirl.points.rotation.y += dt * 0.00022 * spin
     this.swirl.points.scale.setScalar(Math.max(0.001, coreAppear))
-    this.swirl.points.material.uniforms.uTime.value = time
+    this.swirl.points.material.uniforms.uTime.value = this.animationTime
     return centerY
   }
 
   /** 彗尾：沿轨道往回取一串点，越往后越淡越小；超频时变彩虹，倒着转时拖在另一侧 */
   private updateTrails(time: number, overclock: number, motion: number): void {
+    if (!this.satellites.length || overclock <= 0) {
+      if (this.trails) this.trails.points.visible = false
+      return
+    }
+    if (!this.trails) {
+      this.trails = createPointCloud(this.satellites.length * C.trailLength, RENDER_ORDER.trail)
+      this.scene.add(this.trails.points)
+      this.syncPixelRatio()
+    }
     const trails = this.trails
-    if (!trails) return
+    trails.points.visible = true
 
     const length = C.trailLength
     const direction = motion < 0 ? -1 : 1
@@ -1120,9 +1165,9 @@ export class SatelliteScene {
 
     this.satellites.forEach((satellite, index) => {
       const basis = this.ringBases[satellite.slot.ring]
-      const head = getRingPoint(basis, satellite.radius, satellite.angle)
+      const head = getRingPoint(basis, satellite.radius, satellite.angle, this.tmpVector)
       const floatOffset = satellite.root.position.y - head.y
-      const statusColor = getTrailStatusColor(satellite.status)
+      const statusColor = getTrailStatusColor(this.icons[satellite.iconIndex].kind)
       const strength = satellite.fade * (satellite.root.visible ? 1 : 0.45)
 
       for (let k = 0; k < length; k++) {
@@ -1131,7 +1176,8 @@ export class SatelliteScene {
         const point = getRingPoint(
           basis,
           satellite.radius,
-          satellite.angle - direction * (k + 1) * spacing
+          satellite.angle - direction * (k + 1) * spacing,
+          this.tmpVector
         )
         trails.positions[i * 3] = point.x
         trails.positions[i * 3 + 1] = point.y + floatOffset
@@ -1145,7 +1191,7 @@ export class SatelliteScene {
         trails.colors[i * 3] = color.r
         trails.colors[i * 3 + 1] = color.g
         trails.colors[i * 3 + 2] = color.b
-        trails.alphas[i] = Math.pow(1 - along, 1.4) * 0.85 * strength
+        trails.alphas[i] = Math.pow(1 - along, 1.4) * 0.85 * strength * overclock
         trails.sizes[i] = (22 - 17 * along) * (statusColor === null ? 1 : 1.2)
       }
     })
@@ -1205,10 +1251,6 @@ export class SatelliteScene {
 
   // ==================== 内部 ====================
 
-  private get tileColor(): number {
-    return this.isDark ? SATELLITE_COLORS.tileDark : SATELLITE_COLORS.tileLight
-  }
-
   /** 卫星区域的高度跟着窗口宽度走（见组件样式），每次都读容器的实际高度 */
   private get height(): number {
     return Math.max(1, this.host.clientHeight)
@@ -1221,7 +1263,7 @@ export class SatelliteScene {
   /** 粒子的像素大小要乘设备像素比，否则高分屏上一半大 */
   private syncPixelRatio(): void {
     const ratio = this.renderer.getPixelRatio()
-    for (const cloud of [this.stars, this.swirl, this.trails]) {
+    for (const cloud of [this.swirl, this.trails]) {
       if (cloud) cloud.points.material.uniforms.uPixelRatio.value = ratio
     }
   }
@@ -1240,23 +1282,20 @@ export class SatelliteScene {
   }
 
   private project(position: THREE.Vector3): ScreenPoint {
-    const projected = position.clone().project(this.camera)
+    const projected = this.tmpVector.copy(position).project(this.camera)
     return {
-      x: ((projected.x + 1) / 2) * this.host.clientWidth,
-      y: ((1 - projected.y) / 2) * this.height,
+      x: ((projected.x + 1) / 2) * this.drawWidth,
+      y: ((1 - projected.y) / 2) * this.drawHeight,
     }
   }
 
   private createRenderer(): THREE.WebGLRenderer {
-    // 低性能模式下主页根本不挂卫星，这里不用为它降配
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: true,
-      powerPreference: 'high-performance',
+      powerPreference: 'low-power',
     })
     renderer.setClearColor(0x000000, 0)
-    renderer.setPixelRatio(this.pixelRatio)
-    renderer.setSize(Math.max(1, this.host.clientWidth), this.height)
 
     const canvas = renderer.domElement
     canvas.setAttribute('aria-label', '脚本卫星互动区域')
@@ -1269,35 +1308,9 @@ export class SatelliteScene {
     return renderer
   }
 
-  /** 金属边的反光要一张环境贴图；它绑在渲染器上，重建渲染器时一起重建 */
-  private applyEnvironment(): void {
-    this.environment?.dispose()
-    const generator = new THREE.PMREMGenerator(this.renderer)
-    const room = new RoomEnvironment()
-    this.environment = generator.fromScene(room, 0.04)
-    this.scene.environment = this.environment.texture
-    room.dispose()
-    generator.dispose()
-  }
-
   private disposeRenderer(): void {
     this.renderer.domElement.remove()
     this.renderer.dispose()
-  }
-
-  private setSatelliteVisible(satellite: Satellite, visible: boolean): void {
-    satellite.root.visible = visible
-    satellite.activityGlow.visible = visible
-    satellite.errorGlow.visible = visible
-  }
-
-  private finishExplosion(satellite: Satellite): void {
-    if (!satellite.explosion) {
-      return
-    }
-
-    satellite.explosion.dispose()
-    satellite.explosion = null
-    this.setSatelliteVisible(satellite, true)
+    this.renderer.forceContextLoss()
   }
 }

@@ -209,6 +209,7 @@ class RequestedPluginChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     pluginName: str | None = None
+    catalogUid: str | None = None
     packageName: str
     specifier: str = ""
     version: str | None = None
@@ -247,6 +248,7 @@ class SolverInputRequest(BaseModel):
 
     operationKind: OperationKind = "online_plugin_batch"
     operationId: str | None = None
+    onlineBatchApply: bool = False
     target: SolverTargetInput = Field(default_factory=SolverTargetInput)
     sources: list[str | SolverSource] | None = None
     catalog: CatalogInput | None = None
@@ -416,22 +418,6 @@ def _git_commit_exists(repo_root: Path, commit: str) -> bool:
         return False
 
 
-def _verify_staged_commit(root: Path, commit: str) -> None:
-    try:
-        checkout, head = subprocess.check_output(
-            ["git", "-C", str(root), "rev-parse", "--show-toplevel", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            encoding="utf-8",
-        ).splitlines()
-        if Path(checkout).resolve() == root.resolve() and head == commit:
-            return
-    except (OSError, ValueError, subprocess.CalledProcessError):
-        pass
-    raise SolverInputError(
-        "STAGED_SOURCE_MISMATCH", "暂存源码的实际 Git 提交与目标提交不一致"
-    )
-
-
 def resolve_target_sdk(
     *,
     explicit_sdk_version: str | None = None,
@@ -484,10 +470,8 @@ def resolve_target_sdk(
     source_root_for_target: Path | None = None
     commit_for_source: str | None = None
     if staged_source_root is not None:
+        # Runtime 暂存时已核对提交与工作树，直接读取暂存目录，宿主不依赖系统 Git。
         source_root_for_target = staged_source_root
-        if target_source_commit is not None:
-            _verify_staged_commit(staged_source_root, target_source_commit)
-            commit_for_source = target_source_commit
     elif target_source_commit is not None:
         if repo_root is not None and _git_commit_exists(
             repo_root, target_source_commit
@@ -1650,11 +1634,9 @@ def _resolve_solver_target(
 
     source_root_for_host = staged_source_root or repo_root
     effective_host_commit = None
-    if source_sha is not None:
-        if staged_source_root is not None:
-            _verify_staged_commit(staged_source_root, source_sha)
-            effective_host_commit = source_sha
-        elif repo_root is not None and _git_commit_exists(repo_root, source_sha):
+    # 暂存目录由 Runtime 钉住并核验提交，按工作树读取；只有本仓源码才按提交读取。
+    if source_sha is not None and staged_source_root is None:
+        if repo_root is not None and _git_commit_exists(repo_root, source_sha):
             effective_host_commit = source_sha
         else:
             source_root_for_host = None

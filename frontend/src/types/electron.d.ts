@@ -23,6 +23,7 @@ import type {
 } from '@/types/desktopMascot'
 import type {
   AppearanceCleanupResult,
+  AppearanceSummary,
   AppearanceImportResult,
   InstalledAppearance,
   LocalAppearanceInspectResult,
@@ -235,6 +236,21 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     operationId: string,
     uninstalls?: readonly string[]
   ): Promise<import('../../electron/services/appUpdateTypes').AppUpdateSnapshot>
+  pluginBatchStatus(): Promise<{
+    available: boolean
+    snapshot: import('../../electron/services/runtime/pluginConflictReport').PluginBatchSnapshot
+  }>
+  pluginBatchPreview(
+    selection: import('../../electron/services/runtime/pluginConflictReport').PluginBatchSelection,
+    operationId?: string
+  ): Promise<import('../../electron/services/runtime/pluginConflictReport').PluginBatchSnapshot>
+  pluginBatchConfirm(id: string, lockSha256: string, policy: 'wait' | 'stop'): Promise<void>
+  pluginBatchCancel(id?: string): Promise<void>
+  onPluginBatch(
+    callback: (
+      state: import('../../electron/services/runtime/pluginConflictReport').PluginBatchSnapshot
+    ) => void
+  ): () => void
   pluginPreviewOpen(
     target: import('../../electron/services/runtime/pluginConflictReport').PluginPreviewTarget
   ): Promise<import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview>
@@ -434,7 +450,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   verifyMysteryAccessCode: (accessCode: string, context: MysteryAccessContext) => Promise<boolean>
 
   // 自定义外观包
-  listAppearances?: () => Promise<InstalledAppearance[]>
+  listAppearances?: () => Promise<AppearanceSummary[]>
   getAppearance?: (id: string) => Promise<InstalledAppearance | null>
   importAppearance?: (zipPath: string, replace?: boolean) => Promise<AppearanceImportResult>
   removeAppearance?: (id: string) => Promise<{ success: boolean; error?: string }>
@@ -575,6 +591,12 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   checkRuntimeBackendUpdate: () => Promise<{
     updateAvailable: boolean
     precheckError?: string
+    /** 目标后端改变了插件 SDK，不能热更，只能下载完整安装包。 */
+    requiresFullUpgrade?: boolean
+    /** 候选已备好，但包版本有变化，下次启动换入前需确认方案。 */
+    confirmAtStartup?: boolean
+    /** 热更求解无解或查询未完成时的结构化冲突明细。 */
+    conflictReport?: import('../../electron/services/runtime/pluginConflictReport').PluginConflictReport
     staged?: boolean
     currentCommit?: string
     remoteCommit?: string

@@ -1,49 +1,26 @@
-import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
+import { getOrbitSlots } from '../satellite/orbitLayout'
+import type { GlowAppearance } from '../satellite/motion'
 import { SATELLITE_COLORS, SATELLITE_CONFIG as C } from './config'
 
-// ==================== 轨道与浮动 ====================
-
-export interface Point3 {
-  x: number
-  y: number
-  z: number
-}
+// ==================== 轨道与投影 ====================
 
 export function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - t, 3)
 }
 
-/** 第 index 颗卫星的初始相位：所有卫星沿轨道均分 */
-export function getSatelliteBaseAngle(index: number, count: number): number {
-  return (index / count) * Math.PI * 2
+/** 透视强度是轨道半径与相机距离的比值。相机只沿 Z 轴观察，图标始终与屏幕平行。 */
+export const CAMERA_DISTANCE = C.orbitRadius / C.perspective
+
+export function getOrbitLayout(total: number) {
+  const { ringCount, slots } = getOrbitSlots(total, [75, 17, 33])
+  const rolls = ringCount === 2 ? [-C.doubleRoll, C.doubleRoll] : [C.singleRoll]
+  return { rolls, slots }
 }
 
-/**
- * 卫星在 time 时刻的位置：沿绕 x 轴倾斜的椭圆走，再叠一个上下浮动。
- * 倾斜方式和轨道线的 `rotation.x = orbitTilt` 一致，所以不浮动时卫星正好压在线上。
- */
-export function getSatellitePosition(
-  baseAngle: number,
-  index: number,
-  count: number,
-  time: number
-): Point3 {
-  const angle = baseAngle + time * C.satelliteOrbitSpeed
-  const x = Math.cos(angle) * C.orbitRadiusX
-  const y = Math.sin(angle) * C.orbitRadiusY
-  const floatOffset =
-    Math.sin(time * C.satelliteFloatSpeed * 0.001 + index * ((Math.PI * 2) / count)) *
-    C.satelliteFloatAmplitude
-
-  return {
-    x,
-    y: y * Math.cos(C.orbitTilt) + floatOffset,
-    z: y * Math.sin(C.orbitTilt),
-  }
-}
-
-export function getCenterFloat(time: number): number {
-  return Math.sin(time * C.centerFloatSpeed * 0.001) * C.centerFloatAmplitude
+export function getCameraFov(aspect: number): number {
+  const halfWidth = C.orbitRadius / Math.sqrt(1 - C.perspective ** 2) + C.satelliteCardSize
+  const halfHeight = Math.max(C.containerHeight / 2, halfWidth / aspect)
+  return (2 * Math.atan(halfHeight / CAMERA_DISTANCE) * 180) / Math.PI
 }
 
 // ==================== 入场 ====================
@@ -63,32 +40,6 @@ export function getAppearProgress(elapsed: number, order: number): number {
 }
 
 // ==================== 状态光晕 ====================
-
-/** 光晕颜色：十六进制，或者 [色相, 饱和度, 亮度]（各 0~1） */
-export type GlowColor = number | readonly [number, number, number]
-
-export interface GlowAppearance {
-  color: GlowColor
-  opacity: number
-  /** 光晕贴图的边长（世界单位） */
-  size: number
-}
-
-const SATELLITE_GLOW_SIZE = C.satelliteCardSize * C.glowSizeMultiplier
-
-/** 已安排时常亮；最近失败时使用失败光晕。 */
-export function getActivityGlow(status: SatelliteModuleStatus): GlowAppearance | null {
-  if (status.lastFailed || !status.scheduled) return null
-  return { color: SATELLITE_COLORS.active, opacity: 0.62, size: SATELLITE_GLOW_SIZE }
-}
-
-/** 最近持久化记录失败时显示红色光晕。 */
-export function getErrorGlow(status: SatelliteModuleStatus, time: number): GlowAppearance | null {
-  if (!status.lastFailed) return null
-  const size = SATELLITE_GLOW_SIZE * 1.08
-  const pulse = 0.5 + 0.5 * Math.sin(time * 0.0016)
-  return { color: SATELLITE_COLORS.failed, opacity: 0.42, size: size * (1 + pulse * 0.04) }
-}
 
 /** 中心光晕：有新版本时彩虹闪烁，平时绿色常亮 */
 export type CenterGlowMode = 'rainbow' | 'green'

@@ -48,6 +48,7 @@ const screens = [
 ]
 const schemas: Record<AnalyticsEventName, Record<string, readonly string[]>> = {
   ...featureAnalyticsSchemas,
+  app_running_daily: {},
   app_started: {
     launch_kind: ['manual', 'auto_start', 'scheduled_wakeup', 'unknown'],
     runtime_mode: runtime,
@@ -346,6 +347,7 @@ export function validateAnalyticsEvent(value: unknown, renderer: boolean): Analy
     renderer &&
     [
       'app_started',
+      'app_running_daily',
       'backend_start_finished',
       'initialization_stage_finished_v2',
       ...mainOnlyFeatureEvents,

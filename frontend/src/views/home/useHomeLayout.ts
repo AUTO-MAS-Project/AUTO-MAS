@@ -60,7 +60,6 @@ export const useHomeLayout = () => {
   const { getScripts, error: scriptsError } = useScriptApi()
   let managedActivityRetryTimer: number | undefined
   let disposed = false
-  const scrollHintHidden = ref(false)
   const carouselAutoplay = ref(false)
 
   const homeModuleOrder = computed(() =>
@@ -71,7 +70,6 @@ export const useHomeLayout = () => {
     moduleOrder: [...homeModuleOrder.value],
     hiddenModules: [...hiddenHomeModules.value],
     shownActivityModules: [...shownActivityModules.value],
-    hideScrollHint: scrollHintHidden.value,
     carouselAutoplay: carouselAutoplay.value,
   })
 
@@ -81,7 +79,6 @@ export const useHomeLayout = () => {
     homeActivityOrder.value = split.activities
     hiddenHomeModules.value = [...layout.hiddenModules]
     shownActivityModules.value = [...(layout.shownActivityModules ?? [])]
-    scrollHintHidden.value = layout.hideScrollHint === true
     carouselAutoplay.value = layout.carouselAutoplay === true
   }
 
@@ -99,7 +96,6 @@ export const useHomeLayout = () => {
       moduleOrder: [...layout.moduleOrder],
       hiddenModules: [...layout.hiddenModules],
       shownActivityModules: [...(layout.shownActivityModules ?? [])],
-      hideScrollHint: layout.hideScrollHint === true,
       carouselAutoplay: layout.carouselAutoplay === true,
     }
     const saveTask = saveConfig({ homeLayout: snapshot })
@@ -226,11 +222,6 @@ export const useHomeLayout = () => {
     return queueLayoutSave(currentLayout(), 'visibility')
   }
 
-  const setScrollHintHidden = (hidden: boolean) => {
-    scrollHintHidden.value = hidden
-    return queueLayoutSave(currentLayout(), 'save')
-  }
-
   const setCarouselAutoplay = (autoplay: boolean) => {
     carouselAutoplay.value = autoplay
     return queueLayoutSave(currentLayout(), 'save')
@@ -265,7 +256,6 @@ export const useHomeLayout = () => {
     homeTopLevelOrder,
     homeActivityOrder,
     hiddenHomeModules,
-    scrollHintHidden,
     carouselAutoplay,
     homeModules,
     homeActivityModules,
@@ -275,7 +265,6 @@ export const useHomeLayout = () => {
     reorderHomeModules,
     reorderActivityModules,
     setHomeModuleShown,
-    setScrollHintHidden,
     setCarouselAutoplay,
     isHomeModuleShown,
     isHomeModuleVisible,

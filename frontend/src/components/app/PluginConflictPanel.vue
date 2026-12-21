@@ -154,6 +154,7 @@ const props = withDefaults(
   defineProps<{
     report?: PluginConflictReport
     uninstallChoices?: readonly ConflictPlugin[]
+    selectedUninstalls?: readonly string[]
     requestPreview?: (uninstalls: string[]) => void
     busy?: boolean
     allowEmptyRetry?: boolean
@@ -163,6 +164,7 @@ const props = withDefaults(
   {
     report: undefined,
     uninstallChoices: () => [],
+    selectedUninstalls: undefined,
     requestPreview: undefined,
     busy: false,
     changes: undefined,
@@ -170,9 +172,13 @@ const props = withDefaults(
 )
 
 export type UninstallSelection = 'empty' | 'pending' | 'matched'
-const emit = defineEmits<{ 'selection-change': [selection: UninstallSelection] }>()
+const emit = defineEmits<{
+  'selection-change': [selection: UninstallSelection]
+  'update:selectedUninstalls': [names: string[]]
+}>()
 const { t, te } = useI18n()
-const selected = ref<string[]>([])
+const localSelection = ref<string[]>([])
+const selected = computed(() => props.selectedUninstalls ?? localSelection.value)
 const selectionEdited = ref(false)
 const currentChanges = computed(() => {
   const changes = props.changes
@@ -193,14 +199,16 @@ const pendingUninstalls = computed(() =>
 )
 function selectUninstall(pluginName: string, checked: boolean) {
   selectionEdited.value = true
-  selected.value = checked
+  const names = checked
     ? [...selected.value, pluginName]
     : selected.value.filter(name => name !== pluginName)
+  if (props.selectedUninstalls !== undefined) emit('update:selectedUninstalls', names)
+  else localSelection.value = names
 }
 watch(
   [() => props.report?.operationId, () => props.report?.confirmedUninstalls],
   () => {
-    selected.value = props.uninstallChoices
+    localSelection.value = props.uninstallChoices
       .filter(choice => props.report?.confirmedUninstalls?.includes(choice.pluginName))
       .map(choice => choice.pluginName)
     selectionEdited.value = false
@@ -211,14 +219,14 @@ watch(
   () => props.uninstallChoices,
   choices => {
     const available = new Set(choices.map(choice => choice.pluginName))
-    selected.value = selected.value.filter(name => available.has(name))
+    localSelection.value = localSelection.value.filter(name => available.has(name))
   }
 )
 watch(
   () => props.changes,
   changes => {
     if (!changes) return
-    selected.value = [...changes.uninstalls]
+    localSelection.value = [...changes.uninstalls]
     selectionEdited.value = changes.uninstalls.length > 0
   },
   { immediate: true }

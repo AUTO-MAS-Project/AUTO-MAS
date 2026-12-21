@@ -122,13 +122,21 @@ class _ChangeGate:
 
     @property
     def is_drained(self) -> bool:
+        return self._drained(close_sessions=True)
+
+    def _drained(self, *, close_sessions: bool) -> bool:
         from app.execution_session import sessions
 
         if not self._work_drained or self._draining_sessions:
             return False
         if not sessions.active:
             return True
-        if self.active and not self._stop_error and not self._quitting:
+        if (
+            close_sessions
+            and self.active
+            and not self._stop_error
+            and not self._quitting
+        ):
             self._draining_sessions = asyncio.create_task(
                 self._close_sessions(self.active)
             )
@@ -147,7 +155,7 @@ class _ChangeGate:
         finally:
             self._draining_sessions = None
 
-    def snapshot(self) -> dict[str, object]:
+    def snapshot(self, *, close_sessions: bool = True) -> dict[str, object]:
         from app.core import MainTimer, ShutdownCoordinator, TaskManager
 
         active = self.active
@@ -158,7 +166,7 @@ class _ChangeGate:
             "ownerId": active.owner_id if active else None,
             "leaseId": active.lease_id if active else None,
             "policy": active.policy if active else None,
-            "isDrained": self.is_drained,
+            "isDrained": self._drained(close_sessions=close_sessions),
             "creatingCount": TaskManager.creating_count,
             "runningCount": TaskManager.running_count,
             "finishingCount": TaskManager.finishing_count,
