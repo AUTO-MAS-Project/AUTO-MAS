@@ -22,6 +22,9 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
+  merge_group:
+    types: [checks_requested]
+    branches: [dev]
 
 permissions:
   contents: read
