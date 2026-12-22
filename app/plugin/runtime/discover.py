@@ -7,7 +7,6 @@ import importlib
 import importlib.metadata as importlib_metadata
 import pkgutil
 import site
-import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,7 +24,6 @@ from ..errors import PluginPrecheckError
 from ..types import (
     CORE_DISTRIBUTION_NAME,
     LOCAL_LIBRARY_TAG,
-    MAC_BUNDLED_ADAPTERS,
     MARKET_GATE_TAG,
     PluginCodeDrift,
     SourceChange,
@@ -114,16 +112,12 @@ async def _parse_source_package(path: Path, marker: PluginMarker) -> PluginRecor
 
 
 def _source_projects() -> set[Path]:
-    bundled = Config.source_path / "plugins"
-    projects = {
+    return {
         project.resolve()
-        for project in iter_local_project_dirs((Config.plugins_path, bundled))
-    }
-    if sys.platform != "darwin":
-        projects.difference_update(
-            (bundled / name).resolve() for name in MAC_BUNDLED_ADAPTERS
+        for project in iter_local_project_dirs(
+            (Config.plugins_path, Config.source_path / "plugins")
         )
-    return projects
+    }
 
 
 def local_libraries() -> list[Path]:
@@ -186,12 +180,6 @@ async def refresh(
                     continue  # Load the host SDK plugin from the source project.
                 dist_path = getattr(dist, "_path", None)
                 if dist_path is None:
-                    continue
-                # 开发环境只写入 SDK 的合成元数据，实际代码来自源码工程。
-                if (
-                    canonicalize_name(dist.name or "") == CORE_DISTRIBUTION_NAME
-                    and (Path(dist_path) / "AUTO_MAS_SYNTHETIC").is_file()
-                ):
                     continue
                 marker = detect_plugin_marker(Path(dist_path))
                 if marker is None or marker.source != "installed":

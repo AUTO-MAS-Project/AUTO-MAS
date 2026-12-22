@@ -12,10 +12,10 @@ import VoiceSettings from './components/VoiceSettings.vue'
 import ExecutionSessionSettings from './components/ExecutionSessionSettings.vue'
 
 const { t } = useI18n()
+const taskPreventsIdleSleep = window.electronAPI?.isMacOS === true
 
 const { settings, handleSettingChange, handleSettingGroupChange } = defineProps<{
   active: boolean
-  taskPreventsIdleSleep?: boolean
   settings: GlobalConfig
   handleSettingChange: SettingChangeHandler
   handleSettingGroupChange: SettingGroupChangeHandler

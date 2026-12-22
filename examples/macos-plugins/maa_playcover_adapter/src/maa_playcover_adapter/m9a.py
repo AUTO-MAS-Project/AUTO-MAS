@@ -1,10 +1,8 @@
 """使用发行包自己的 PiCLI 和 Agent，根据本轮 MaaFramework 事件返回运行结果。"""
 
 import asyncio
-import gzip
 import json
 import os
-import re
 import shutil
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
@@ -13,24 +11,7 @@ from pathlib import Path
 from auto_mas_core.host.utils_common_process_runner import ProcessRunner
 
 from .agents import agent_environment, check_agent_paths
-from .runtime_io import run_workspace_io, save_failure
-
-_event = re.compile(r"\[msg=Tasker\.Task\.(\w+)\].*?\[details=(\{.*\})\]")
-_native_errors = {
-    "failed to start agent process": "Agent 进程启动失败",
-    "failed to connect agent": "Agent 连接失败",
-    "failed to connect controller": "PlayCover 控制器连接失败",
-    "failed to create controller": "PlayCover 控制器创建失败",
-    "failed to load resource": "原生资源加载失败",
-    "failed to post task": "原生任务提交失败",
-}
-
-
-def _diagnostic(output: str) -> str:
-    lowered = output.lower()
-    return next(
-        (label for phrase, label in _native_errors.items() if phrase in lowered), ""
-    )
+from .runtime_io import _diagnostic, failure_message, receipts, run_workspace_io
 
 
 def _read(path: Path) -> dict:
@@ -199,58 +180,11 @@ def _workspace(root: Path, state: Path, config: dict, version: str) -> Iterator[
             _remove_staging(state, staging)
 
 
-def _log_order(path: Path) -> tuple[int, int, str]:
-    # 日期备份按名称从旧到新；数字轮转里 .10 比 .2 旧。当前日志最后处理。
-    if path.name == "maafw.log":
-        return (2, 0, "")
-    number = re.fullmatch(r"maafw\.log\.(\d+)(?:\.gz)?", path.name)
-    if number:
-        return (1, -int(number[1]), "")
-    return (0, 0, path.name)
-
-
 def _outcome(run: Path, entries: list[str], diagnostic: str = "") -> None:
-    debug = run / "debug"
-    files = sorted(debug.glob("maafw*.log*"), key=_log_order)
-    outcomes: list[str] = []
-    done: dict[int, str] = {}
-    started: set[int] = set()
-    for logfile in files:
-        if not logfile.is_file():
-            continue
-        reader = gzip.open if logfile.suffix == ".gz" else open
-        with reader(logfile, "rt", encoding="utf-8", errors="replace") as lines:
-            for line in lines:
-                if "[msg=Tasker.Task." not in line or not (
-                    match := _event.search(line)
-                ):
-                    if "[ERR]" in line:
-                        diagnostic = _diagnostic(line) or diagnostic
-                    continue
-                details = json.loads(match[2])
-                task_id = details.get("task_id")
-                if match[1] == "Starting":
-                    if task_id is not None:
-                        started.add(task_id)
-                    continue
-                entry = details["entry"]
-                # Older runtimes omit reason; newer ones can report Succeeded on cancellation.
-                reason = details.get("reason", "completed")
-                if match[1] != "Succeeded" or reason != "completed":
-                    raise RuntimeError(
-                        f"M9A 任务未完成：{entry}（{details.get('reason') or match[1]}）"
-                    )
-                if task_id is not None:
-                    if task_id in done:
-                        if done[task_id] != entry:
-                            raise RuntimeError(
-                                f"M9A 同一任务编号返回了不同入口：{task_id}"
-                            )
-                        continue
-                    done[task_id] = entry
-                outcomes.append(entry)
-    if started - done.keys():
-        raise RuntimeError("M9A 有已开始但未收到完成回执的任务。")
+    try:
+        outcomes, diagnostic = receipts(run / "debug", "M9A", diagnostic)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
     if outcomes != entries:
         detail = "；" + diagnostic if diagnostic else ""
         raise RuntimeError(
@@ -319,13 +253,9 @@ async def execute(
                 if isinstance(error, TimeoutError)
                 else str(error).rstrip("。")
             )
-            try:
-                report = await run_workspace_io(
-                    save_failure, state, run / "debug", stdout, stderr
-                )
-            except OSError:
-                raise RuntimeError(f"{message}；无法保存本次运行日志。") from error
-            raise RuntimeError(f"{message}；本次运行日志：{report}") from error
+            raise RuntimeError(
+                await failure_message(state, run / "debug", message, stdout, stderr)
+            ) from error
     finally:
         await run_workspace_io(stack.close)
     return f"M9A 已完成：{summary}"

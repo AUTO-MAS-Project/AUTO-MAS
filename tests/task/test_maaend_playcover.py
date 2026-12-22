@@ -23,7 +23,13 @@ def anyio_backend():
 @pytest.fixture
 def mxu(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[2]
-    monkeypatch.syspath_prepend(str(root / "plugins/maa_playcover_adapter/src"))
+    monkeypatch.syspath_prepend(
+        Path(__file__).resolve().parents[2]
+        / "examples/macos-plugins/maa_mac_common/src"
+    )
+    monkeypatch.syspath_prepend(
+        str(root / "examples/macos-plugins/maa_playcover_adapter/src")
+    )
     from maa_playcover_adapter import maaend
 
     case = tmp_path / "MaaEnd.app/Contents/MacOS"
@@ -110,7 +116,8 @@ def event(kind="Succeeded", entry="Daily", task_id=1, reason="completed"):
 async def test_open_native_configuration_folder(mxu, tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
 
-    from maa_playcover_adapter.config import PlayCoverConfig, ProcessRunner
+    from maa_mac_common import ProcessRunner
+    from maa_playcover_adapter.config import PlayCoverConfig
 
     runtime, root, _ = mxu
     monkeypatch.setenv("HOME", str(tmp_path / "user"))
@@ -134,6 +141,7 @@ async def test_open_native_configuration_folder(mxu, tmp_path, monkeypatch):
     assert opened.await_count == 2
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="使用 macOS 原生 MXU 进程及权限")
 async def test_saved_playcover_dry_run_and_exact_mxu_command(mxu, tmp_path):
     runtime, root, _ = mxu
     assert runtime.choices(root) == ["测试实例"]
@@ -152,6 +160,7 @@ async def test_saved_playcover_dry_run_and_exact_mxu_command(mxu, tmp_path):
     assert (root / "pid").is_file()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="使用 macOS 原生 MXU 进程及权限")
 async def test_existing_mxu_and_unsafe_selections(mxu, tmp_path, monkeypatch):
     runtime, root, config_path = mxu
     config = json.loads(config_path.read_text())
@@ -164,7 +173,14 @@ async def test_existing_mxu_and_unsafe_selections(mxu, tmp_path, monkeypatch):
     monkeypatch.setattr(
         runtime.psutil,
         "process_iter",
-        lambda attrs: [SimpleNamespace(info={"name": "MaaEnd"})],
+        lambda attrs: [
+            SimpleNamespace(
+                info={
+                    "uids": SimpleNamespace(real=os.getuid()),
+                    "exe": str(root / "MaaEnd"),
+                }
+            )
+        ],
     )
     with pytest.raises(RuntimeError, match="正在运行"):
         await runtime.execute(root, "@saved", False, 2, state=tmp_path / "account")
@@ -178,14 +194,18 @@ async def test_existing_mxu_and_unsafe_selections(mxu, tmp_path, monkeypatch):
         event("Failed", reason="Cancelled"),
         event(reason="cancelled"),
         event(entry="unrelated"),
+        event(task_id=None),
+        event().replace('"task_id": 1, ', ""),
+        event() + event(entry="Another"),
+        event().replace(', "reason": "completed"', ""),
         event() + event("Starting", task_id=2),
     ],
 )
 async def test_missing_failed_and_incomplete_tasks(mxu, receipt, tmp_path):
-    runtime, root, _ = mxu
-    (root / "receipt").write_text(receipt)
+    runtime, _, _ = mxu
+    (tmp_path / "maafw.log").write_text(receipt)
     with pytest.raises(ValueError):
-        await runtime.execute(root, "@saved", False, 10, state=tmp_path / "account")
+        runtime._confirmed(tmp_path, [("日常", "Daily")])
 
 
 def test_rotated_framework_and_pretask_receipts(mxu, tmp_path):
@@ -215,6 +235,7 @@ def test_native_launch_pretask_resolves_user_game_before_home_isolation(
 ):
     runtime, root, config_path = mxu
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     bundle = (
         tmp_path
         / "Library/Containers/io.playcover.PlayCover/Applications/com.hypergryph.endfield.app"
@@ -274,6 +295,7 @@ def test_explicit_launch_path_is_forwarded_and_nullable_mxu_fields(mxu, tmp_path
     )
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="使用 macOS 原生 MXU 进程及权限")
 async def test_native_failure_and_timeout_leave_local_diagnostic(mxu, tmp_path):
     runtime, root, _ = mxu
     state = tmp_path / "account"
@@ -292,6 +314,7 @@ async def test_native_failure_and_timeout_leave_local_diagnostic(mxu, tmp_path):
     assert "native failure detail" not in log.read_text()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="使用 macOS 原生 MXU 进程及权限")
 async def test_only_this_mxu_process_is_cancelled(mxu, tmp_path):
     runtime, root, _ = mxu
     (root / "sleep").touch()
@@ -304,6 +327,9 @@ async def test_only_this_mxu_process_is_cancelled(mxu, tmp_path):
     try:
         async with asyncio.timeout(5):
             while not (root / "pid").exists():
+                if job.done():
+                    await job
+                    pytest.fail("MXU 在写入 pid 前退出")
                 await asyncio.sleep(0.01)
         pid = int((root / "pid").read_text())
         job.cancel()

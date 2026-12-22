@@ -16,6 +16,7 @@ from auto_mas_core import (
     UserExpander,
 )
 from auto_mas_core.host.utils_common_process_runner import ProcessRunner
+from maa_mac_common import record_results
 
 from .config import MaaCliConfig, MaaCliUserConfig, config_name
 
@@ -119,7 +120,7 @@ class MaaCliWorker(AutoProxyWorker):
 
 class MaaCliExpander(UserExpander[MaaCliConfig]):
     async def finish(self) -> None:
-        await self.history.save_account_results(self.script_info)
+        await record_results(self.script_info)
 
     def build_worker(
         self,

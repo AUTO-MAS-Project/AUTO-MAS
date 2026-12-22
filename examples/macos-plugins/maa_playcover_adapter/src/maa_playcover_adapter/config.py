@@ -1,6 +1,5 @@
 import os
 import shutil
-import sys
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -17,7 +16,7 @@ from auto_mas_core import (
     trigger_field,
     ui,
 )
-from auto_mas_core.host.utils_common_process_runner import ProcessRunner
+from maa_mac_common import open_directory
 from pydantic import Field
 
 
@@ -53,21 +52,13 @@ class PlayCoverConfig(ScriptEntry):
 
     @trigger_field("project.open_directory")
     async def open_directory(self) -> None:
-        if sys.platform != "darwin":
-            raise ValueError("在访达中打开配置目录需要 macOS。")
         if self.project.game == "MaaEnd":
             from .maaend import saved_config_path
 
             directory = saved_config_path().parent
         else:
             directory = self.runtime_directory() / "config"
-        if not directory.is_dir():
-            raise ValueError(f"请先在 {self.project.game} 中保存原生配置。")
-        result = await ProcessRunner.run_process(
-            "/usr/bin/open", "-a", "Finder", str(directory), timeout=10
-        )
-        if result.returncode:
-            raise ValueError("访达未能打开原生配置目录。")
+        await open_directory(directory, f"请先在 {self.project.game} 中保存原生配置。")
 
     def runtime_directory(self) -> Path:
         choice = self.project.game

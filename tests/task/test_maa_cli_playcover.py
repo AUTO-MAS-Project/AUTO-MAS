@@ -28,7 +28,10 @@ async def test_dispatch_native_maa_and_stop(
     manager.plugin_expander = Plugin.resolve_script_expander
     monkeypatch.setattr("app.core.TaskManager", manager)
     monkeypatch.setattr(dispatch, "TaskManager", manager)
-    monkeypatch.setattr("app.task.history_core.History", store)
+    monkeypatch.syspath_prepend(
+        Config.source_path / "examples/macos-plugins/maa_mac_common/src"
+    )
+    monkeypatch.setattr("maa_mac_common.History", store)
     monkeypatch.setattr(Plugin, "script_types", {})
     registry = PluginRegistryCollection.build()
     await registry.activate()
@@ -36,7 +39,7 @@ async def test_dispatch_native_maa_and_stop(
     # Installed .app ships sources in Resources/backend; cwd is writable user data.
     bundle = tmp_path_factory.mktemp("backend")
     shutil.copytree(
-        Config.source_path / "plugins/maa_cli_adapter",
+        Config.source_path / "examples/macos-plugins/maa_cli_adapter",
         bundle / "plugins/maa_cli_adapter",
     )
     monkeypatch.setattr(Config, "source_path", bundle)

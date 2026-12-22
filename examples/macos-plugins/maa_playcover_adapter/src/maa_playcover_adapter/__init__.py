@@ -2,7 +2,6 @@
 
 import asyncio
 import sys
-from uuid import UUID
 
 from auto_mas_core import (
     AutoProxyWorker,
@@ -18,7 +17,8 @@ from auto_mas_core import (
     plugin_route,
 )
 from auto_mas_core.host.models_schema import ComboBoxItem, ComboBoxOut
-from fastapi import HTTPException, Request
+from fastapi import Request
+from maa_mac_common import account_choices, record_results
 
 from . import m9a, maaend
 from .config import PlayCoverConfig, PlayCoverUserConfig
@@ -61,7 +61,7 @@ class PlayCoverWorker(AutoProxyWorker):
 
 class PlayCoverExpander(UserExpander[PlayCoverConfig]):
     async def finish(self) -> None:
-        await self.history.save_account_results(self.script_info)
+        await record_results(self.script_info)
 
     def build_worker(
         self,
@@ -84,37 +84,24 @@ class PlayCoverPlugin(ScriptAdapterPlugin):
 
     @plugin_route("/options/tasks")
     async def available_tasks(self, request: Request) -> ComboBoxOut:
-        try:
-            account = UUID(request.query_params.get("configUid", ""))
-        except ValueError:
-            raise HTTPException(400, "请选择有效的 PlayCover 托管账号。") from None
-        for script in Config.ScriptConfig.values():
-            if (
-                isinstance(script, PlayCoverConfig)
-                and script.users.get(account) is not None
-            ):
-                try:
-                    choices = await asyncio.to_thread(
-                        _runtime(script).choices,
-                        script.runtime_directory(),
-                        include_saved=True,
-                    )
-                except ValueError as exc:
-                    raise HTTPException(400, str(exc)) from exc
-                locale = request.query_params.get("locale", "")
-                default = {
-                    "en-US": "Use saved selection",
-                    "ja-JP": "保存済みの設定を使用",
-                }.get(locale, "使用已保存的配置")
-                return ComboBoxOut(
-                    data=[
-                        ComboBoxItem(
-                            value=name, label=default if name == "@saved" else name
-                        )
-                        for name in choices
-                    ]
-                )
-        raise HTTPException(400, "所选账号不属于 PlayCover 托管。")
+        choices = await account_choices(
+            request,
+            PlayCoverConfig,
+            "PlayCover",
+            lambda script: _runtime(script).choices(
+                script.runtime_directory(), include_saved=True
+            ),
+        )
+        locale = request.query_params.get("locale", "")
+        default = {"en-US": "Use saved selection", "ja-JP": "保存済みの設定を使用"}.get(
+            locale, "使用已保存的配置"
+        )
+        return ComboBoxOut(
+            data=[
+                ComboBoxItem(value=name, label=default if name == "@saved" else name)
+                for name in choices
+            ]
+        )
 
 
 PLUGIN_API_VERSION = "6"

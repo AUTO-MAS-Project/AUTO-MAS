@@ -7,6 +7,7 @@
     :closable="false"
     :keyboard="false"
     :mask-closable="false"
+    :mask="{ blur: true }"
     wrap-class-name="power-countdown-modal"
   >
     <div class="countdown-content">

@@ -17,8 +17,8 @@ from tests.config_support import activate_config
 async def test_native_option_routes_return_actionable_configuration_errors(
     tmp_path, monkeypatch
 ):
-    sources = Path(__file__).resolve().parents[2] / "plugins"
-    for name in ("maa_cli_adapter", "maa_playcover_adapter"):
+    sources = Path(__file__).resolve().parents[2] / "examples/macos-plugins"
+    for name in ("maa_mac_common", "maa_cli_adapter", "maa_playcover_adapter"):
         monkeypatch.syspath_prepend(sources / name / "src")
     from maa_cli_adapter import MaaCliConfig, MaaCliPlugin, MaaCliUserConfig
     from maa_playcover_adapter import (

@@ -2,53 +2,30 @@
 import { computed } from 'vue'
 import { DesktopOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import type { GlobalConfig, SettingGetOut } from '@/api'
+import type { GlobalConfig } from '@/api'
 import type { SettingChangeHandler } from '../settingTypes'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import CloseConfirmationSettings from './CloseConfirmationSettings.vue'
 import TrayMenuEditor from './TrayMenuEditor.vue'
 
-const {
-  settings,
-  handleSettingChange,
-  macosLoginItemStatus = null,
-  scheduledWakeupSupported = true,
-} = defineProps<{
+const { settings, handleSettingChange } = defineProps<{
   settings: GlobalConfig
   handleSettingChange: SettingChangeHandler
-  macosLoginItemStatus?: SettingGetOut['macosLoginItemStatus']
-  scheduledWakeupSupported?: boolean
 }>()
 
 const { t } = useI18n()
+const isMac = window.electronAPI?.isMacOS === true
 
-type StartKey =
-  | 'IfSelfStart'
-  | 'IfScheduledWakeUp'
-  | 'IfMinimizeDirectly'
-  | 'IfMuteOnStart'
+type StartKey = 'IfSelfStart' | 'IfScheduledWakeUp' | 'IfMinimizeDirectly' | 'IfMuteOnStart'
 
 const startValue = (key: StartKey) => settings.Start?.[key] === true
 const setStart = (key: StartKey, value: boolean) => handleSettingChange('Start', key, value)
-const isMac = computed(() => macosLoginItemStatus != null || window.electronAPI?.isMacOS === true)
-const loginItemLabel = computed(() =>
-  t(isMac.value ? 'core.setting.func.loginItem' : 'core.setting.func.autoStart')
-)
-const loginItemDescription = computed(() => {
-  if (macosLoginItemStatus === 'requires-approval') return t('core.setting.func.loginItemPending')
-  if (isMac.value && (!macosLoginItemStatus || macosLoginItemStatus === 'unavailable'))
-    return t('core.setting.func.loginItemUnavailable')
-  if (macosLoginItemStatus === 'not-found') return t('core.setting.func.loginItemNotFound')
-  return undefined
-})
 
 // 静默启动只在自启或定时唤醒拉起时生效（main.ts：isAutoStart && IfMinimizeDirectly）。
 // 两个入口都关着时它不会起作用，禁用而不是让用户拨一个没有效果的开关。
-const silentAvailable = computed(() =>
-  isMac.value
-    ? macosLoginItemStatus === 'enabled'
-    : settings.Start?.IfSelfStart === true || settings.Start?.IfScheduledWakeUp === true
+const silentAvailable = computed(
+  () => settings.Start?.IfSelfStart === true || settings.Start?.IfScheduledWakeUp === true
 )
 </script>
 
@@ -61,22 +38,10 @@ const silentAvailable = computed(() =>
     <section class="setting-group">
       <h4 class="setting-group-title">{{ t('core.setting.func.startupGroup') }}</h4>
 
-      <SettingRow :label="loginItemLabel" :description="loginItemDescription">
-        <a-button
-          v-if="macosLoginItemStatus === 'requires-approval'"
-          size="small"
-          @click="setStart('IfSelfStart', false)"
-          >{{ t('core.setting.func.cancelLoginItem') }}</a-button
-        >
+      <SettingRow v-if="!isMac" :label="t('core.setting.func.autoStart')">
         <a-switch
-          :checked="isMac ? macosLoginItemStatus === 'enabled' : startValue('IfSelfStart')"
-          :disabled="
-            isMac &&
-            (!macosLoginItemStatus ||
-              macosLoginItemStatus === 'unavailable' ||
-              macosLoginItemStatus === 'requires-approval')
-          "
-          :aria-label="loginItemLabel"
+          :checked="startValue('IfSelfStart')"
+          :aria-label="t('core.setting.func.autoStart')"
           @change="setStart('IfSelfStart', $event === true)"
         />
       </SettingRow>
@@ -84,10 +49,9 @@ const silentAvailable = computed(() =>
       <SettingRow
         child
         :disabled="!silentAvailable"
+        v-if="!isMac"
         :label="t('core.setting.func.silentStart')"
-        :description="
-          t(isMac ? 'core.setting.func.loginItemSilentTip' : 'core.setting.func.silentStartTip')
-        "
+        :description="t('core.setting.func.silentStartTip')"
       >
         <a-switch
           :checked="startValue('IfMinimizeDirectly')"
@@ -98,7 +62,7 @@ const silentAvailable = computed(() =>
       </SettingRow>
 
       <SettingRow
-        v-if="!isMac && scheduledWakeupSupported"
+        v-if="!isMac"
         :label="t('core.setting.func.scheduledWakeup')"
         :hint="t('core.setting.func.scheduledWakeupTip')"
       >

@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Schedule M9A and MaaEnd through their native macOS runtimes"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["auto-mas-core>=5.10.0b1,<6", "psutil>=7,<8"]
+dependencies = ["auto-mas-maa-mac-common==0.1.0", "auto-mas-core==5.10.0b2.dev6", "psutil>=7,<8"]
 keywords = ["auto-mas-plugin", "auto-mas-id:maa_playcover_adapter"]
 
 [tool.setuptools.packages.find]

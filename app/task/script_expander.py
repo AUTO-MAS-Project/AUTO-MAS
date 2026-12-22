@@ -39,6 +39,7 @@ from app.task.lifecycle import TaskBase
 from app.task.script_update import ScriptRecoverySession
 from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+from app.utils.common.power import task_idle_hold
 from app.utils.contracts.power import PowerSignal
 
 if TYPE_CHECKING:
@@ -102,10 +103,8 @@ class ScriptExpander(TaskBase):
             self._release_session_work = None
 
     async def run(self) -> None:
-        if sys.platform == "darwin" and self.task_info.info.mode == TaskMode.AUTO_PROXY:
-            from app.utils.macos.power import prevent_idle_sleep
-
-            with prevent_idle_sleep():
+        if self.task_info.info.mode == TaskMode.AUTO_PROXY:
+            with task_idle_hold():
                 await super().run()
         else:
             await super().run()

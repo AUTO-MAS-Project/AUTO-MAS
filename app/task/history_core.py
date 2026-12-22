@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 from app.core import History, Publisher
 from app.core.ws import protocol
 from app.models.schema import (
-    HistoryStatus,
     HistoryWrite,
     WSTaskNoticeData,
 )
@@ -61,41 +60,6 @@ class TaskHistorySession:
         self, script: ScriptItem, user: UserItem, *, failed: bool
     ) -> None:
         """已弃用。兼容旧专项调用，宿主不再自动采集附件。"""
-
-    async def save_account_results(self, script: ScriptItem) -> None:
-        """为使用标准账号终态的专项归档本轮结果，未开始的账号没有历史。"""
-        states: dict[str, HistoryStatus] = {
-            "完成": "success",
-            "异常": "error",
-            "已取消": "cancelled",
-            "跳过": "skipped",
-        }
-        for user in script.users.values():
-            status = states.get(user.info.status)
-            if status is None:
-                continue
-            logs = [item.info for item in user.logs.values()]
-            # 取消可发生在子任务写日志之后，必须保留最终取消状态。
-            message = (
-                logs[-1].status if logs and status != "cancelled" else user.info.status
-            )
-            await self.save_user_history(
-                [
-                    HistoryWrite(
-                        time=logs[-1].start_time
-                        if logs
-                        else datetime.now().astimezone(),
-                        username=user.info.name,
-                        script_name=script.info.name,
-                        status=status,
-                        message=message,
-                        logs="".join(line for log in logs for line in log.content)
-                        or message,
-                    )
-                ],
-                script=script,
-                user=user,
-            )
 
     async def save_user_history(
         self,

@@ -37,8 +37,10 @@ function startWorktreeBackend(repo, python, port) {
     env: {
       ...process.env,
       AUTO_MAS_ENV: 'development',
-      AUTO_MAS_SUPERVISED: '1',
-      AUTO_MAS_SUPERVISED_PORT: String(port),
+      AUTO_MAS_SUPERVISED: undefined,
+      AUTO_MAS_SUPERVISED_PORT: undefined,
+      AUTO_MAS_DEFER_BUSINESS_START: undefined,
+      AUTO_MAS_APP_ROOT: undefined,
       AUTO_MAS_HTTP_PORT: String(port),
     },
   })
@@ -61,4 +63,25 @@ async function waitWorktreeBackend(child, port, signal) {
     await new Promise(resolve => setTimeout(resolve, 200))
   }
 }
-module.exports = { worktreePython, startWorktreeBackend, waitWorktreeBackend }
+// 保持 stdin 打开直到后端落盘退出。只有超时才关闭管道，让看门狗回收进程组。
+async function stopWorktreeBackend(child, timeout = 30000) {
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return
+  await new Promise(resolve => {
+    const timer = setTimeout(() => {
+      console.warn('[dev] 后端退出超时，回收工作树进程组')
+      child.stdin.destroy()
+      try {
+        process.kill(-child.pid, 'SIGKILL')
+      } catch (error) {
+        if (error.code !== 'ESRCH') console.error(error)
+      }
+    }, timeout)
+    child.once('exit', () => {
+      clearTimeout(timer)
+      resolve()
+    })
+    child.kill('SIGTERM')
+  })
+}
+
+module.exports = { stopWorktreeBackend, worktreePython, startWorktreeBackend, waitWorktreeBackend }

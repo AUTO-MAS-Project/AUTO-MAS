@@ -120,12 +120,6 @@ _PLATFORM_SPECS: dict[str, dict[str, str]] = {
         "platform_system": "Windows",
         "platform_machine": "AMD64",
     },
-    "darwin-arm64": {
-        "os_name": "posix",
-        "sys_platform": "darwin",
-        "platform_system": "Darwin",
-        "platform_machine": "arm64",
-    },
     "linux-x64": {
         "os_name": "posix",
         "sys_platform": "linux",

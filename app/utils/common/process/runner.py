@@ -1,6 +1,5 @@
 import asyncio
 import locale
-import os
 import subprocess
 import sys
 import time
@@ -323,15 +322,6 @@ async def create_subprocess(
         # Only clients explicitly owned outside the task may outlive Electron's process group.
         if breakaway and not owned and not kwargs.get("start_new_session"):
             kwargs.setdefault("process_group", 0)
-        if sys.flags.isolated and os.fspath(program) == sys.executable:
-            # A user script selected the bundled interpreter. Leave its import paths and
-            # user-site policy alone; pin this interpreter's prefix and protect the signed bundle.
-            env = kwargs.get("env")
-            env = dict(os.environ if env is None else env)
-            for key in ("PYTHONHOME", "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"):
-                env.pop(key, None)
-            env["PYTHONDONTWRITEBYTECODE"] = "1"
-            kwargs["env"] = env
 
     # 仅由明确的收尾命令使用；不加入已关闭的业务任务 Job。
     scope = None if cleanup else current_process_scope.get()

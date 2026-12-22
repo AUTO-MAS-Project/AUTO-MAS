@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pathFilters } from '@/utils/scriptFileFilters'
 import { computed } from 'vue'
 import '@/components/declarative/declarativeTypography.css'
 import { useI18n } from 'vue-i18n'
@@ -45,10 +46,7 @@ function commit(hint: DeclarativeHint) {
 async function pickPath(hint: DeclarativeHint) {
   if (!hint.field || readonly(hint)) return
   try {
-    const filters =
-      !window.electronAPI?.isMacOS && hint.path_extensions?.length
-        ? [{ name: label(hint), extensions: hint.path_extensions }]
-        : undefined
+    const filters = pathFilters(label(hint), hint.path_extensions)
     const selected =
       hint.path_kind === 'folder'
         ? await window.electronAPI.selectFolder()

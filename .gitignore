@@ -67,10 +67,6 @@ list/
 /plugins/*
 !/plugins/auto_mas_core/
 !/plugins/auto_mas_core/**
-!/plugins/maa_cli_adapter/
-!/plugins/maa_cli_adapter/**
-!/plugins/maa_playcover_adapter/
-!/plugins/maa_playcover_adapter/**
 /plugins/**/__pycache__/
 /plugins/**/*.py[oc]
 /plugins/**/*.egg-info/

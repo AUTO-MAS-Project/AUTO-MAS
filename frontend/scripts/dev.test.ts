@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -152,3 +154,36 @@ test('Mac 工作树复用现有 Python，显式 Runtime 和本地实体环境优
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test.skipIf(process.platform === 'win32')(
+  '工作树关闭保留控制管道直到后端异步落盘退出',
+  async () => {
+    const { stopWorktreeBackend } = require('./mac-worktree.cjs')
+    const root = mkdtempSync(path.join(tmpdir(), 'mac-worktree-stop-'))
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        `
+    process.stdin.resume()
+    process.stdin.on('end', () => process.exit(2))
+    process.on('SIGTERM', () => setTimeout(() => {
+      require('node:fs').writeFileSync('saved', 'ok')
+      process.exit(0)
+    }, 80))
+    console.log('ready')
+  `,
+      ],
+      { cwd: root, detached: true }
+    )
+    try {
+      await once(child.stdout, 'data')
+      await stopWorktreeBackend(child, 3000)
+      expect(child.exitCode).toBe(0)
+      expect(readFileSync(path.join(root, 'saved'), 'utf8')).toBe('ok')
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+)

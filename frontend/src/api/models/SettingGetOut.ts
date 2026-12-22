@@ -21,12 +21,4 @@ export type SettingGetOut = {
      * 全局设置数据
      */
     data: GlobalConfig;
-    /**
-     * macOS 桌面登录项的系统状态；其他平台为空
-     */
-    macosLoginItemStatus?: ('enabled' | 'not-registered' | 'requires-approval' | 'not-found' | 'unavailable' | null);
-    /**
-     * 当前平台支持注册定时唤醒
-     */
-    scheduledWakeupSupported?: boolean;
 };

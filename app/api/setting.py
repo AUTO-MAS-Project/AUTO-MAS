@@ -24,7 +24,6 @@
 import asyncio
 import os
 import secrets
-import sys
 import zipfile
 from datetime import datetime
 from typing import (
@@ -73,8 +72,7 @@ from app.models.schema import (
 )
 from app.services.common import telemetry
 from app.services.common.update import transport as _service_update_transport
-from app.utils import debug_pattern, get_logger, startup
-from app.utils.macos.login_item import LoginItemStatus
+from app.utils import debug_pattern, get_logger
 
 GlobalConfig = ConfigPayload[_config_models.GlobalConfig]
 GlobalConfigInput = ConfigInput[_config_models.GlobalConfig]
@@ -175,13 +173,6 @@ class WebhookTestIn(WebhookInBase):
 
 class SettingGetOut(ConfigSnapshotOut):
     data: GlobalConfig = Field(..., description="全局设置数据")
-    macosLoginItemStatus: LoginItemStatus | None = Field(
-        default=None, description="macOS 桌面登录项的系统状态；其他平台为空"
-    )
-    scheduledWakeupSupported: bool = Field(
-        default_factory=lambda: startup.supported,
-        description="当前平台支持注册定时唤醒",
-    )
 
 
 class SettingUpdateIn(BaseModel):
@@ -387,15 +378,6 @@ async def get_scripts() -> SettingGetOut:
 
     try:
         data = await Config.get_setting()
-        mac_status = None
-        if sys.platform == "darwin":
-            from app.utils.macos import login_item
-
-            mac_status = await login_item.status()
-            data["Start"].update(
-                IfSelfStart=mac_status == "enabled", IfScheduledWakeUp=False
-            )
-            data["Function"]["IfAllowSleep"] = False
     except Exception as e:
         logger.opt(exception=True).warning(f"get_scripts失败: {type(e).__name__}: {e}")
         return SettingGetOut(
@@ -404,11 +386,7 @@ async def get_scripts() -> SettingGetOut:
             message=f"{type(e).__name__}: {str(e)}",
             data=GlobalConfig(**{}),
         )
-    return SettingGetOut(
-        data=GlobalConfig(**data),
-        uiSources=[Config.setting.uid],
-        macosLoginItemStatus=mac_status,
-    )
+    return SettingGetOut(data=GlobalConfig(**data), uiSources=[Config.setting.uid])
 
 
 @router.post(

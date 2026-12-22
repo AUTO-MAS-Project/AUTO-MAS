@@ -1,7 +1,6 @@
 """使用 MaaEnd/MXU 的命令行和本轮 MaaFramework 终态运行 PlayCover 实例。"""
 
 import asyncio
-import gzip
 import ipaddress
 import json
 import os
@@ -15,14 +14,13 @@ import psutil
 from auto_mas_core.host.utils_common_process_runner import ProcessRunner
 
 from .agents import agent_environment, check_agent_paths
-from .runtime_io import run_workspace_io, save_failure
+from .runtime_io import failure_message, receipts, run_workspace_io
 
 _MXU_DATA = Path("Library/Application Support/MXU")
 _CONFIG = Path("config/mxu-MaaEnd.json")
 _JSON_STRING = r'("(?:\\.|[^"\\])*")'
 _COMMENTS = re.compile(_JSON_STRING + r"|//[^\r\n]*|/\*[\s\S]*?\*/")
 _TRAILING_COMMA = re.compile(_JSON_STRING + r"|,(?=\s*[}\]])")
-_EVENT = re.compile(r"\[msg=Tasker\.Task\.(\w+)\] \[details=(\{.*\})\]")
 _PRETASK = re.compile(r"\[MAA\] 预任务执行完成, 退出码: (-?\d+)$")
 
 
@@ -194,40 +192,21 @@ def _tasks(root: Path, instance: dict) -> list[tuple[str, str]]:
 def _confirmed(debug: Path, tasks: list[tuple[str, str]]) -> str:
     # 当前 MXU 与它的 Agent 都可能记录同一回调，按 task_id 去重。
     # 日志属于这次独占的临时资料目录，即使 PID 被系统复用也不会引用旧任务。
-    done: dict[int, str] = {}
-    started = set()
-    for path in sorted(debug.glob("maafw*.log*")):
-        reader = gzip.open if path.suffix == ".gz" else open
-        with reader(path, "rt", encoding="utf-8", errors="replace") as lines:
-            for line in lines:
-                if "[msg=Tasker.Task." not in line or not (
-                    match := _EVENT.search(line)
-                ):
-                    continue
-                details = json.loads(match[2])
-                if match[1] == "Starting":
-                    started.add(details["task_id"])
-                    continue
-                entry = details["entry"]
-                if match[1] != "Succeeded" or details.get("reason") != "completed":
-                    raise ValueError(
-                        f"MaaEnd 任务未完成：{entry}（{details.get('reason') or match[1]}）"
-                    )
-                done[details["task_id"]] = entry
-    if started - done.keys():
-        raise ValueError("MaaEnd 有已开始但未收到完成回执的任务。")
+    outcomes, _ = receipts(debug, "MaaEnd")
     expected = Counter(
         entry for _, entry in tasks if not entry.startswith("__MXU_PRETASK__")
     )
-    pending = expected - Counter(done.values())
+    pending = expected - Counter(outcomes)
     if pending:
         raise ValueError("MaaEnd 缺少任务完成回执：" + "、".join(pending.elements()))
-    if Counter(done.values()) != expected:
+    if Counter(outcomes) != expected:
         raise ValueError("MaaEnd 完成记录与所选任务不一致。")
     pretask_count = len(tasks) - expected.total()
     if pretask_count:
         codes = []
         for path in debug.glob("????-??-??-*.log"):
+            if not path.is_file() or path.is_symlink():
+                continue
             with path.open(encoding="utf-8", errors="replace") as lines:
                 codes.extend(
                     int(match[1]) for line in lines if (match := _PRETASK.search(line))
@@ -250,7 +229,13 @@ async def execute(
         return f"MaaEnd · {instance['name']} · 已校验 {len(tasks)} 项：" + "、".join(
             name for name, _ in tasks
         )
-    if any(proc.info["name"] == "MaaEnd" for proc in psutil.process_iter(["name"])):
+    if any(
+        proc.info.get("uids") is not None
+        and proc.info["uids"].real == os.getuid()
+        and proc.info.get("exe")
+        and Path(proc.info["exe"]).resolve() == program.resolve()
+        for proc in psutil.process_iter(["uids", "exe"])
+    ):
         raise RuntimeError("MaaEnd 正在运行，请先结束当前 MaaEnd 会话。")
     # MXU 的 CLI 依赖当前活动页的设备参数，且实例名称找不到时会回退。
     # 每次给子进程独立的用户目录：保留任务选项，仅提供选中的实例并关闭额外定时触发。
@@ -296,20 +281,16 @@ async def execute(
                     f"MaaEnd 退出码 {result.returncode}，本次任务未完成。"
                 )
             return await run_workspace_io(_confirmed, debug, tasks)
-        except (OSError, RuntimeError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError, EOFError) as exc:
             reason = (
                 "MaaEnd 超过运行时限。" if isinstance(exc, TimeoutError) else str(exc)
             )
-            try:
-                log = await run_workspace_io(
-                    save_failure,
-                    state,
-                    debug,
-                    result.stdout if result else "",
-                    result.stderr if result else "",
-                )
-                detail = f"本地诊断日志：{log}"
-            except OSError as error:
-                detail = f"无法保存本地诊断日志：{error}"
+            message = await failure_message(
+                state,
+                debug,
+                reason,
+                result.stdout if result else "",
+                result.stderr if result else "",
+            )
             error_type = ValueError if isinstance(exc, ValueError) else RuntimeError
-            raise error_type(f"{reason} {detail}") from exc
+            raise error_type(message) from exc

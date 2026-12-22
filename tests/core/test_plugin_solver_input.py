@@ -1821,7 +1821,9 @@ def test_flat_legacy_users_do_not_block_preflight(tmp_path):
     assert result["readyToSolve"] is True
 
 
-@pytest.mark.parametrize("platform", ["win32-arm64", "win32-x86", "darwin-x64"])
+@pytest.mark.parametrize(
+    "platform", ["win32-arm64", "win32-x86", "darwin-x64", "darwin-arm64"]
+)
 def test_solver_rejects_platforms_unsupported_by_t07(tmp_path, platform):
     with pytest.raises(SolverInputError) as error:
         build_offline_solver_input(
@@ -1830,17 +1832,6 @@ def test_solver_rejects_platforms_unsupported_by_t07(tmp_path, platform):
             repo_root=ROOT,
         )
     assert error.value.code == "INVALID_PLATFORM"
-
-
-def test_apple_silicon_host_constraints(tmp_path):
-    result = build_offline_solver_input(
-        SolverInputRequest(target={"platform": "darwin-arm64"}),
-        data_root=tmp_path,
-        repo_root=ROOT,
-    )["solverInput"]
-    assert result["target"]["platform"] == "darwin-arm64"
-    assert any(pin.startswith("fastapi==") for pin in result["hostConstraints"])
-    assert not any(pin.startswith("pywin32==") for pin in result["hostConstraints"])
 
 
 def test_equivalent_target_release_label_can_use_current_host_lock(tmp_path):

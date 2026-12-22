@@ -13,7 +13,12 @@ import pytest
 @pytest.fixture
 def picli(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(
-        Path(__file__).resolve().parents[2] / "plugins/maa_playcover_adapter/src"
+        Path(__file__).resolve().parents[2]
+        / "examples/macos-plugins/maa_mac_common/src"
+    )
+    monkeypatch.syspath_prepend(
+        Path(__file__).resolve().parents[2]
+        / "examples/macos-plugins/maa_playcover_adapter/src"
     )
     from maa_playcover_adapter import m9a
 

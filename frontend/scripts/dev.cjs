@@ -251,7 +251,7 @@ if (process.versions.electron && process.type === 'browser') {
     }
     if (resourcesClosed) return
     resourcesClosed = true
-    backend?.kill()
+    if (backend) await require('./mac-worktree.cjs').stopWorktreeBackend(backend)
     await serverStart?.catch(() => {})
     await Promise.allSettled([server?.close(), watcher?.close()])
   }

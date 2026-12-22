@@ -1,3 +1,18 @@
+export function pathFilters(name: string, extensions?: string[] | null) {
+  if (!extensions?.length) return undefined
+  // macOS 原生程序可以没有扩展名。配置文件等选择器仍遵循面板声明。
+  if (window.electronAPI?.isMacOS && extensions.some(ext => /^(exe|bat|cmd)$/i.test(ext)))
+    return undefined
+  return [{ name, extensions }]
+}
+
+export function executableFilters(t: (key: string) => string, extensions: string[]) {
+  return [
+    ...(pathFilters(t('core.edit.executables'), extensions) ?? []),
+    { name: t('core.edit.allFiles'), extensions: ['*'] },
+  ]
+}
+
 export function scriptFileFilters(t: (key: string) => string) {
   const allFiles = { name: t('core.comp.allFiles'), extensions: ['*'] }
   if (window.electronAPI?.isMacOS) {

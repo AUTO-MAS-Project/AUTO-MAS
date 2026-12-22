@@ -1,18 +1,16 @@
 """明日方舟 macOS 原生执行器。"""
 
-import asyncio
 from typing import Literal
-from uuid import UUID
 
 from auto_mas_core import (
-    Config,
     ScriptAdapterPlugin,
     ScriptTypeDecl,
     TaskMode,
     plugin_route,
 )
 from auto_mas_core.host.models_schema import ComboBoxItem, ComboBoxOut
-from fastapi import HTTPException, Request
+from fastapi import Request
+from maa_mac_common import account_choices
 
 from .config import MaaCliConfig, MaaCliUserConfig
 from .worker import MaaCliExpander
@@ -30,23 +28,12 @@ class MaaCliPlugin(ScriptAdapterPlugin):
     async def _options(
         self, request: Request, group: Literal["tasks", "profiles"]
     ) -> ComboBoxOut:
-        try:
-            account = UUID(request.query_params.get("configUid", ""))
-        except ValueError:
-            raise HTTPException(400, "请选择有效的 maa-cli 托管账号。") from None
-        for script in Config.ScriptConfig.values():
-            if (
-                isinstance(script, MaaCliConfig)
-                and script.users.get(account) is not None
-            ):
-                try:
-                    names = await asyncio.to_thread(script.choices, group)
-                except ValueError as exc:
-                    raise HTTPException(400, str(exc)) from exc
-                return ComboBoxOut(
-                    data=[ComboBoxItem(value=name, label=name) for name in names]
-                )
-        raise HTTPException(400, "所选账号不属于 maa-cli 托管。")
+        names = await account_choices(
+            request, MaaCliConfig, "maa-cli", lambda script: script.choices(group)
+        )
+        return ComboBoxOut(
+            data=[ComboBoxItem(value=name, label=name) for name in names]
+        )
 
     @plugin_route("/options/tasks")
     async def tasks(self, request: Request) -> ComboBoxOut:
