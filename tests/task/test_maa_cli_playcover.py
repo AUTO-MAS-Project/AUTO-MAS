@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sys
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -13,12 +14,32 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api import dispatch, plugin, scripts
 from app.core import Config, Plugin
+from app.core.plugin.manager import _mount_local_libraries
 from app.models.config import PluginRegistryCollection
 from app.plugin.runtime import discover
 from tests.support.history import store as store
 from tests.support.scheduler import scheduler as scheduler
 
 
+@pytest.fixture
+def isolated_example_imports(monkeypatch):
+    # 其他测试可能已从示例目录导入适配器，连同它绑定的共享库一起隔离。
+    def loaded():
+        return [
+            name
+            for name in sys.modules.copy()
+            if name.partition(".")[0] in {"maa_cli_adapter", "maa_mac_common"}
+        ]
+
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    for name in loaded():
+        monkeypatch.delitem(sys.modules, name)
+    yield
+    for name in loaded():
+        sys.modules.pop(name, None)
+
+
+@pytest.mark.usefixtures("isolated_example_imports")
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS PlayCover 专项")
 @pytest.mark.asyncio
 async def test_dispatch_native_maa_and_stop(
@@ -28,23 +49,26 @@ async def test_dispatch_native_maa_and_stop(
     manager.plugin_expander = Plugin.resolve_script_expander
     monkeypatch.setattr("app.core.TaskManager", manager)
     monkeypatch.setattr(dispatch, "TaskManager", manager)
-    monkeypatch.syspath_prepend(
-        Config.source_path / "examples/macos-plugins/maa_mac_common/src"
-    )
-    monkeypatch.setattr("maa_mac_common.History", store)
     monkeypatch.setattr(Plugin, "script_types", {})
     registry = PluginRegistryCollection.build()
     await registry.activate()
     monkeypatch.setattr(Config, "plugin_registry", registry)
-    # Installed .app ships sources in Resources/backend; cwd is writable user data.
     bundle = tmp_path_factory.mktemp("backend")
-    shutil.copytree(
-        Config.source_path / "examples/macos-plugins/maa_cli_adapter",
-        bundle / "plugins/maa_cli_adapter",
-    )
+    for name in ("maa_cli_adapter", "maa_mac_common"):
+        shutil.copytree(
+            Config.source_path / "examples/macos-plugins" / name,
+            bundle / "plugins" / name,
+        )
     monkeypatch.setattr(Config, "source_path", bundle)
     monkeypatch.chdir(Config.work_path)
     await discover.refresh()
+    library = (bundle / "plugins/maa_mac_common").resolve()
+    assert library in discover.local_libraries()
+    _mount_local_libraries()
+    import maa_mac_common
+
+    assert Path(maa_mac_common.__file__).resolve().is_relative_to(library / "src")
+    monkeypatch.setattr(maa_mac_common, "History", store)
     record = registry.by_name("maa_cli_adapter")
     assert record is not None
     await Plugin.load(record)

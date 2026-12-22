@@ -22,9 +22,14 @@ function worktreePython(repo, env) {
   return python
 }
 
-function startWorktreeBackend(repo, python, port) {
+function validateWorktreePort(port) {
   if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 36163)
     throw new Error('开发后端端口无效或为生产端口')
+  return port
+}
+
+function startWorktreeBackend(repo, python, port) {
+  validateWorktreePort(port)
   const check = spawnSync(python, ['-s', 'scripts/mac_worktree.py', '--check'], {
     cwd: repo,
     stdio: 'inherit',
@@ -84,4 +89,10 @@ async function stopWorktreeBackend(child, timeout = 30000) {
   })
 }
 
-module.exports = { stopWorktreeBackend, worktreePython, startWorktreeBackend, waitWorktreeBackend }
+module.exports = {
+  validateWorktreePort,
+  stopWorktreeBackend,
+  worktreePython,
+  startWorktreeBackend,
+  waitWorktreeBackend,
+}

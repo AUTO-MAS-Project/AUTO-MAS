@@ -109,6 +109,24 @@ def test_explicit_null_in_saved_device_has_setup_guidance(picli, field, guidance
         m9a.choices(root)
 
 
+@pytest.mark.parametrize(
+    ("details", "message"),
+    [
+        ('{"entry":"First","task_id":1}', "未完成"),
+        ('{"entry":"First","task_id":null,"reason":"completed"}', "task_id"),
+        ('{"entry":"First",}', "回执 JSON 格式错误"),
+    ],
+)
+def test_incomplete_or_malformed_receipts_fail_closed(
+    picli, tmp_path, details, message
+):
+    debug = tmp_path / "debug"
+    debug.mkdir()
+    (debug / "maafw.log").write_text(f"[msg=Tasker.Task.Succeeded][details={details}]")
+    with pytest.raises(RuntimeError, match=message):
+        picli[0]._outcome(tmp_path, ["First"])
+
+
 def test_numeric_log_rotation_preserves_task_order(picli, tmp_path):
     m9a = picli[0]
     debug = tmp_path / "debug"

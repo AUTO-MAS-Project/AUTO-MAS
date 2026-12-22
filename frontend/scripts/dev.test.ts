@@ -134,6 +134,14 @@ test('Windows development fills missing RDP directories without replacing local 
   }
 })
 
+test('工作树探测端口前拒绝随机、非法和生产端口', () => {
+  const { validateWorktreePort } = require('./mac-worktree.cjs')
+  for (const port of [Number('abc'), 0, 1023, 1234.5, 36163, 65536]) {
+    expect(() => validateWorktreePort(port)).toThrow('端口')
+  }
+  expect(validateWorktreePort(36164)).toBe(36164)
+})
+
 test('Mac 工作树复用现有 Python，显式 Runtime 和本地实体环境优先', () => {
   const { worktreePython, startWorktreeBackend } = require('./mac-worktree.cjs')
   const root = mkdtempSync(path.join(tmpdir(), 'mac-worktree-'))

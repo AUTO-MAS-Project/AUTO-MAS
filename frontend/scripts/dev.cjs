@@ -382,15 +382,15 @@ if (process.versions.electron && process.type === 'browser') {
       })
     }
     if (sharedPython) {
-      const port = Number(process.env.AUTO_MAS_HTTP_PORT || 36164)
+      const worktree = require('./mac-worktree.cjs')
+      const port = worktree.validateWorktreePort(Number(process.env.AUTO_MAS_HTTP_PORT || 36164))
       const probe = require('node:net').createServer()
-      if (port === 36163) throw new Error('不能使用生产端口')
       await new Promise((resolve, reject) => {
         probe.once('error', reject)
         probe.listen(port, '127.0.0.1', () => probe.close(resolve))
       })
       if (closing) return
-      backend = require('./mac-worktree.cjs').startWorktreeBackend(repo, sharedPython, port)
+      backend = worktree.startWorktreeBackend(repo, sharedPython, port)
       backend.once('error', error => {
         console.error(error)
         void close(1)
@@ -398,7 +398,7 @@ if (process.versions.electron && process.type === 'browser') {
       backend.once('exit', () => {
         if (!closing) void close(1)
       })
-      await require('./mac-worktree.cjs').waitWorktreeBackend(backend, port, runtimeDownload.signal)
+      await worktree.waitWorktreeBackend(backend, port, runtimeDownload.signal)
       if (closing) return
     }
     launchDesktop()

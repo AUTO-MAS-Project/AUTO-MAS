@@ -109,7 +109,6 @@ def _log_order(path: Path) -> tuple[int, int, str]:
 
 def receipts(debug: Path, project: str, diagnostic: str = "") -> tuple[list[str], str]:
     """按轮转顺序读取本轮回执。只有旧 PiCLI 会省略任务编号和完成原因。"""
-    legacy = project == "M9A"
     outcomes: list[str] = []
     started: set[int] = set()
     done: set[int] = set()
@@ -127,13 +126,20 @@ def receipts(debug: Path, project: str, diagnostic: str = "") -> tuple[list[str]
                 match = _event.search(line)
                 if not match:
                     raise ValueError(f"{project} 任务回执格式错误。")
-                details = json.loads(match[2])
+                try:
+                    details = json.loads(match[2])
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"{project} 任务回执 JSON 格式错误。") from exc
                 if not isinstance(details, dict):
                     raise ValueError(f"{project} 任务详情格式错误。")
                 task_id = details.get("task_id")
-                if type(task_id) is not int and not (
-                    legacy and "task_id" not in details
-                ):
+                # 旧 PiCLI 成功事件只含 entry 和可选 reason。带编号的回执必须明确完成原因。
+                legacy = (
+                    project == "M9A"
+                    and match[1] == "Succeeded"
+                    and details.keys() <= {"entry", "reason"}
+                )
+                if type(task_id) is not int and not legacy:
                     raise ValueError(f"{project} 任务回执缺少有效 task_id。")
                 entry = details.get("entry")
                 if entry is not None and (not isinstance(entry, str) or not entry):

@@ -3,7 +3,8 @@ export function pathFilters(name: string, extensions?: string[] | null) {
   // macOS 原生程序可以没有扩展名。配置文件等选择器仍遵循面板声明。
   if (window.electronAPI?.isMacOS && extensions.some(ext => /^(exe|bat|cmd)$/i.test(ext)))
     return undefined
-  return [{ name, extensions }]
+  // Vue 响应式数组不能直接通过 Electron IPC 的结构化克隆。
+  return [{ name, extensions: [...extensions] }]
 }
 
 export function executableFilters(t: (key: string) => string, extensions: string[]) {

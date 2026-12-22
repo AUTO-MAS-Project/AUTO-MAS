@@ -11,6 +11,7 @@ import zhCN from '../../../../res/i18n/zh_CN.json'
 import { ExecutionSessionService, PathKind, Service, TriggerUiState } from '@/api'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
 import { usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
+import { pathFilters } from '@/utils/scriptFileFilters'
 import { requestApi } from '@/utils/apiResult'
 import { declarativeTables, declarativeGroups, visibleGroups } from './declarativeLayout'
 import DeclarativeForm from './DeclarativeForm.vue'
@@ -415,6 +416,11 @@ describe('插件声明式表格与字段反馈', () => {
       view.app.unmount()
       client.clear()
     }
+  })
+
+  it('响应式扩展名生成的文件筛选器可通过 Electron IPC 结构化克隆', () => {
+    const filters = pathFilters('配置', reactive(['json', 'toml']))
+    expect(structuredClone(filters)).toEqual([{ name: '配置', extensions: ['json', 'toml'] }])
   })
 
   it('系统目录和文件选择保留筛选器，取消后保留草稿', async () => {
