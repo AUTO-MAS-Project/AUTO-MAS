@@ -128,6 +128,7 @@ it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
       ])
       expect(calls[1].body).toEqual({ targets: ['q'], preview: true })
       expect(calls[2].body.owner).toBe('42')
+      expect(calls[2].body.expectedRevisions).toEqual({ q: 'rev-q' })
       expect(calls[3].body).toEqual({
         targets: ['q'],
         expectedRevisions: { q: 'rev-q' },
@@ -567,6 +568,46 @@ it.each([
     expect(confirmTaskDispatch).not.toHaveBeenCalled()
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(tasksStarted).not.toHaveBeenCalled()
+  } finally {
+    service.finalizeForApplicationExit()
+  }
+})
+
+it('无需确认时也携带预览版本，连接前计划过期则不提交', async () => {
+  const calls: string[] = []
+  vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+    const action = new URL(url).pathname.split('/').at(-1)!
+    calls.push(action)
+    if (action === 'attach') {
+      expect(JSON.parse(String(options.body)).expectedRevisions).toEqual({ q: 'first' })
+      return Response.json({ code: 'temporary_plan_changed' })
+    }
+    return Response.json({
+      results: [
+        {
+          queueId: 'q',
+          code: '',
+          taskId: '',
+          planRevision: 'first',
+          items: [{ itemId: 'a', scriptId: 's', label: 'Script' }],
+        },
+      ],
+    })
+  })
+  const accepted = vi.fn()
+  const service = new DesktopSessionService(vi.fn(), accepted)
+  try {
+    const result = await service.start(
+      { queueIds: ['q'], resolution: '1080p' },
+      42n,
+      [0, 0, 960, 540]
+    )
+    expect(result.queues).toEqual([
+      expect.objectContaining({ queueId: 'q', code: 'temporary_plan_changed', taskId: '' }),
+    ])
+    expect(calls).toEqual(['temporary', 'attach'])
+    expect(accepted).not.toHaveBeenCalled()
+    expect(service.snapshot.state).toBe('idle')
   } finally {
     service.finalizeForApplicationExit()
   }

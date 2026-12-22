@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import contextmanager
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -10,6 +11,7 @@ import pytest
 from app.config import ConfigCollection, config_manager
 from app.core import Config, Plugin
 from app.execution_session import ExecutionSessionSpec
+from app.execution_session.admission import query_task_reason
 from app.models.config import ScriptEntry, UserEntry
 from app.plugin.base.script import ScriptTypeDecl
 from app.plugin.calls import CallGate
@@ -17,6 +19,42 @@ from app.task.script_expander import ScriptExpander
 from app.task.user_expander import UserExpander
 from tests.support.scheduler import create_runtime_tree
 from tests.support.scheduler import scheduler as scheduler
+
+
+@pytest.mark.asyncio
+async def test_cancelled_thread_probe_holds_adapter_until_exit(scheduler, monkeypatch):
+    gate = CallGate()
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = Event()
+
+    def probe():
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+
+    declaration = ScriptTypeDecl(
+        ScriptEntry, UserEntry, UserExpander, execution_session_check=lambda *_: probe
+    )
+
+    @contextmanager
+    def active(entry):
+        with gate.active_call():
+            yield declaration, "test"
+
+    monkeypatch.setattr(Plugin, "execution_adapter", active)
+    check = asyncio.create_task(query_task_reason(ScriptEntry.build()))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        gate.accepting = False
+        check.cancel()
+        drain = asyncio.create_task(gate.drain())
+        await asyncio.sleep(0)
+        assert not drain.done() and not check.done()
+    finally:
+        release.set()
+        await asyncio.gather(check, return_exceptions=True)
+    assert check.cancelled()
+    await asyncio.wait_for(drain, 2)
 
 
 @pytest.mark.asyncio

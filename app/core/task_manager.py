@@ -248,7 +248,7 @@ class _TaskManager:
                 # 空选择原本表示全选；临时请求在正式受理前重新核对已选范围，
                 # 不能生成空运行或默默运行队列的一部分。普通定时/循环队列语义不变。
                 day = original_day or current_schedule_day()
-                confirmed_from: ExecutionSessionSpec | None = None
+                prepared = None
                 if temporary_sessions is not None:
                     from app.execution_session.temporary import (
                         PreparedTemporarySessions,
@@ -259,7 +259,7 @@ class _TaskManager:
                     if isinstance(temporary_sessions, PreparedTemporarySessions):
                         # 事务内只复核预览范围；能力复查仍只针对实际选中项。
                         temporary_sessions.validate(day=day)
-                        confirmed_from = temporary_sessions.session
+                        prepared = temporary_sessions
                     elif queue is not None:
                         expected = {
                             uid: sid for uid, (sid, _) in temporary_sessions.items()
@@ -449,6 +449,7 @@ class _TaskManager:
                     reason_message,
                 )
 
+                confirmed_from = prepared.session if prepared is not None else None
                 for scheduled in run.session_scripts():
                     target = scheduled.info.execution_session
                     fallback = scheduled.info.execution_session_fallback
@@ -476,6 +477,10 @@ class _TaskManager:
 
                             raise TemporaryPlanChanged()
                         raise ValueError(reason_message(reason))
+                # 插件探测期间模式可独立切换。纯主桌面确认不占用分身，
+                # 也要在最后一次等待后确认仍是同一份计划。
+                if prepared is not None:
+                    prepared.validate(day=day)
                 run.reserve_session_work()
                 await info.commit()
                 # 时间表示成功受理，不等执行开始或完成；与完整建树共用原子边界。

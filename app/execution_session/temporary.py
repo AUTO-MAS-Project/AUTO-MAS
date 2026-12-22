@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from uuid import UUID
 
-from app.execution_session import ExecutionSessionSpec
+from app.execution_session import ExecutionSessionSpec, sessions
 from app.execution_session.admission import CHILD as CHILD
 from app.execution_session.admission import query_task_reason
 from app.models.config import QueueItem, ScriptConfigType, UserConfigType, UserEntry
@@ -17,6 +17,7 @@ from app.models.script_access import script_users
 from app.models.task import TaskMode
 from app.plugin.base.script import ExecutionSessionReason
 from app.task.selection import current_schedule_day, effective_queue_entries
+from app.utils.contracts.power import PowerSignal
 
 type Structure = tuple[tuple[UUID, UUID, str], ...]
 
@@ -71,12 +72,48 @@ def plan_revision(
     target: UUID, session: ExecutionSessionSpec, rows: list[Candidate]
 ) -> str:
     """短期计划版本，不授予运行权限；只随有效项、目标或准入结果变化。"""
+    structure = tuple((r.item_id, r.script_id, r.scope) for r in rows)
+    # 连接前只同步复核结构，正式提交仍须匹配完整版本及插件结果。
+    return (
+        _structure_revision(target, session, structure)
+        + "."
+        + _revision([r.reason for r in rows])
+    )
+
+
+def _structure_revision(
+    target: UUID, session: ExecutionSessionSpec, structure: Structure
+) -> str:
     return _revision(
         (
             str(target),
             session.ref,
-            [(str(r.item_id), str(r.script_id), r.scope, r.reason) for r in rows],
+            [(str(i), str(s), scope) for i, s, scope in structure],
         )
+    )
+
+
+def _current_structure(target: UUID, day: str) -> Structure:
+    try:
+        return tuple(
+            (uid, entry.uid, scope) for uid, entry, scope in _candidates(target, day)
+        )
+    except ValueError as error:
+        # 先前已经解析过的目标或托管在等待期间消失。
+        raise TemporaryPlanChanged() from error
+
+
+def structure_matches(
+    target: UUID, session: ExecutionSessionSpec, revision: str
+) -> bool:
+    """批量预览和申请连接之间不持锁，也不重复执行插件探测。"""
+    try:
+        current = _current_structure(target, current_schedule_day())
+    except TemporaryPlanChanged:
+        return False
+    return (
+        bool(current)
+        and _structure_revision(target, session, current) == revision.partition(".")[0]
     )
 
 
@@ -85,15 +122,34 @@ def _candidates(target: UUID, day: str) -> Iterator[tuple[UUID, ScriptConfigType
     from app.core import Config
 
     queue = Config.QueueConfig.get(target)
+    mode = sessions.local_mode()
     if queue is None:
         entry = Config.ScriptConfig.get(target)
         if entry is None:
             raise ValueError(f"托管不存在：{target}")
-        yield target, entry, candidate_scope(None, entry, None)
+        yield target, entry, _revision((mode, candidate_scope(None, entry, None)))
         return
+    # 与 L1 快照一致。未启用的脚本和无电源操作时的倒计时不影响本轮授权。
+    info = queue.Info
+    context = _revision(
+        (
+            mode,
+            id(queue),
+            str(info.ScriptBeforeTask) if info.IfScriptBeforeTask else None,
+            str(info.ScriptAfterTask) if info.IfScriptAfterTask else None,
+            info.AfterAccomplish,
+            info.AfterAccomplishDelay
+            if info.AfterAccomplish != PowerSignal.NO_ACTION
+            else None,
+        )
+    )
     for uid, entry in effective_queue_entries(queue, Config.ScriptConfig, day):
         item = queue.QueueItem[uid]
-        yield uid, entry, candidate_scope(item, entry, item.Info.UserIds)
+        yield (
+            uid,
+            entry,
+            _revision((context, candidate_scope(item, entry, item.Info.UserIds))),
+        )
 
 
 async def preview(
@@ -127,11 +183,7 @@ class PreparedTemporarySessions(dict[UUID, tuple[UUID, ExecutionSessionSpec]]):
         self._structure = structure
 
     def validate(self, *, day: str) -> None:
-        current = tuple(
-            (uid, entry.uid, scope)
-            for uid, entry, scope in _candidates(self.target, day)
-        )
-        if current != self._structure:
+        if _current_structure(self.target, day) != self._structure:
             raise TemporaryPlanChanged()
 
 
@@ -178,6 +230,8 @@ async def launch(
     # 空子树是全选，绝不能提交过滤后的空集合。
     if not children:
         return None
+    # 本次提交本身也可能等待延迟探测，已知失效时不进入正式任务启动。
+    overrides.validate(day=current_schedule_day())
     node = TaskSelectionNode(uid=str(target) if is_queue else "-", children=children)
     return await TaskManager.start(
         TaskMode.AUTO_PROXY, {0: node}, temporary_sessions=overrides

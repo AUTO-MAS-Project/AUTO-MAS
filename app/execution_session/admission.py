@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
+from app.core.background_tasks import wait_until_settled
 from app.execution_session.types import ExecutionSessionSpec
 from app.models.config import ScriptEntry
 from app.models.task import TaskMode
@@ -25,8 +27,14 @@ async def check_declared_reason(
     """调用方持有适配器调用门；只在回调期间覆盖配置写入策略，不包裹准备或执行。"""
     with _automatic_task_config(entry, TaskMode.AUTO_PROXY, read_only=True):
         try:
-            return await decl.execution_session_reason(
-                entry, ExecutionSessionCheckContext(session)
+            # SDK 可能在线程中读取项目文件。等待者取消后仍须守住调用门和
+            # 只读作用域，直到底层探测实际退出，再向上层传播取消。
+            return await wait_until_settled(
+                asyncio.create_task(
+                    decl.execution_session_reason(
+                        entry, ExecutionSessionCheckContext(session)
+                    )
+                )
             )
         except Exception as error:
             # SDK 校验不合法的返回值、执行延迟探测；异常不等于主动声明不兼容。

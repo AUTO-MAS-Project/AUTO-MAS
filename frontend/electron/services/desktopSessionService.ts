@@ -359,8 +359,8 @@ export class DesktopSessionService {
           )
       }
 
-      const mainOnly =
-        queueIds.length > 0 && !targets.some(row => row.items?.some(item => !item.reason))
+      const desktopTargets = targets.filter(row => row.items?.some(item => !item.reason))
+      const mainOnly = queueIds.length > 0 && !desktopTargets.length
       if (!mainOnly) {
         const previousSession = this.snapshot.sessionId
         connecting = true
@@ -370,11 +370,35 @@ export class DesktopSessionService {
           size: [number, number]
           controlMode: DesktopSessionControlMode
           code?: string
-        }>('attach', { ...options, owner: owner.toString(), bounds, forTask }, signal)
+        }>(
+          'attach',
+          {
+            ...options,
+            owner: owner.toString(),
+            bounds,
+            forTask,
+            ...(desktopTargets.length
+              ? {
+                  expectedRevisions: Object.fromEntries(
+                    desktopTargets.map(row => [row.queueId, row.planRevision])
+                  ),
+                }
+              : {}),
+          },
+          signal
+        )
         if (signal.aborted) {
           if (!this.applicationExiting && !view.code && view.sessionId !== previousSession)
             await this.view({ action: 'detach' })
           throw signal.reason
+        }
+        if (view.code === 'temporary_plan_changed') {
+          operation?.finish({ outcome: 'failure', reason_kind: 'connection' })
+          return {
+            queues: results.map(row =>
+              row.code ? row : { ...row, code: 'temporary_plan_changed' }
+            ),
+          }
         }
         if (view.code) {
           // Only these fixed host admission codes are logged. Never log provider details.

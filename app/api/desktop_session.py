@@ -24,6 +24,7 @@ from app.execution_session.temporary import (
     launch,
     plan_revision,
     preview,
+    structure_matches,
 )
 from app.execution_session.types import (
     CloseResult,
@@ -364,6 +365,20 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
             row.update(code="dispatch_failed", reason=e.reason)
         except (ValueError, RuntimeError):
             row["code"] = "dispatch_failed"
+    if selection.preview:
+        # 后一个目标探测期间，先前的候选也可能已被删除或跨过执行日。
+        for row in results:
+            if row["code"]:
+                continue
+            try:
+                if not structure_matches(
+                    UUID(row["queueId"]), session, row["planRevision"]
+                ):
+                    row.update(code="temporary_plan_changed", items=[])
+                    row.pop("planRevision")
+            except SessionUnavailable:
+                row.update(code="dispatch_failed", items=[])
+                row.pop("planRevision")
     if selection.channelId is not None:
         return {"channelId": selection.channelId, "results": results}
     return {"results": results}
@@ -374,6 +389,7 @@ class View(BaseModel):
     bounds: tuple[int, int, int, int]
     resolution: Literal["primary", "1080p", "1440p"]
     forTask: bool = False
+    expectedRevisions: dict[UUID, str] | None = Field(default=None, max_length=100)
 
 
 async def _watch_preview_disconnect(request: Request, stop: asyncio.Event) -> None:
@@ -388,6 +404,12 @@ async def attach(view: View, request: Request) -> dict[str, Any]:
     watcher = asyncio.create_task(_watch_preview_disconnect(request, stop))
     try:
         async with ChangeGate.session_operation():
+            # 仅临时任务传入版本。手动预览和已受理任务的自动连接不走此分支。
+            if view.expectedRevisions is not None and not any(
+                structure_matches(uid, CHILD, version)
+                for uid, version in view.expectedRevisions.items()
+            ):
+                return {"code": "temporary_plan_changed"}
             created = not sessions.active
             with provider.prepare_preview(view.resolution):
                 lease = await sessions.acquire_session_lease(

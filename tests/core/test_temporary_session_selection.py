@@ -1,12 +1,15 @@
 """临时派发只接受当前可执行且已经预览的任务范围。"""
 
+import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
-from app.api.desktop_session import TemporaryStart, temporary_start
+from app.api.desktop_session import TemporaryStart, View, attach, temporary_start
 from app.models.config import GeneralConfig, QueueConfig, QueueItem
+from app.utils.contracts.power import PowerSignal
 from tests.support.scheduler import scheduler as scheduler
 from tests.support.session_admission import mock_session_catalog
 
@@ -104,10 +107,14 @@ async def test_filtered_empty_preview_never_becomes_run_all(scheduler, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_main_confirmation_expires_when_item_account_scope_changes(
-    scheduler, monkeypatch
+@pytest.mark.parametrize(
+    "change", ["account", "power", "delay", "before", "after", "mode"]
+)
+async def test_main_confirmation_expires_when_plan_changes(
+    scheduler, monkeypatch, change, tmp_path
 ):
     manager, scripts, queues, sid = scheduler
+    catalog = mock_session_catalog(monkeypatch)
     monkeypatch.setattr("app.core.TaskManager", manager)
     start = AsyncMock()
     monkeypatch.setattr(manager, "start", start)
@@ -117,13 +124,34 @@ async def test_main_confirmation_expires_when_item_account_scope_changes(
     items = queues[qid].QueueItem
     item = items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [u1]}})
     await items.commit()
+    queue = queues[qid]
+    if change == "delay":
+        queue.Info.AfterAccomplish = PowerSignal.SHUTDOWN
+        await queue.commit()
     # GeneralConfig 是既有、不声明分身能力的托管，触发真实的明确主桌面确认。
     plan = (await temporary_start(TemporaryStart(targets=[qid], preview=True)))[
         "results"
     ][0]
     assert plan["items"][0]["reason"] == "unsupported_config"
-    items[item].Info.UserIds = [u2]
-    await items[item].commit()
+    if change == "account":
+        items[item].Info.UserIds = [u2]
+        await items[item].commit()
+    elif change == "mode":
+        monkeypatch.setattr(catalog, "local_mode", lambda: "local-rdp")
+    else:
+        path = tmp_path / "hook.bat"
+        path.touch()
+        if change == "power":
+            queue.Info.AfterAccomplish = PowerSignal.SHUTDOWN
+        elif change == "delay":
+            queue.Info.AfterAccomplishDelay = 5
+        elif change == "before":
+            queue.Info.ScriptBeforeTask = path
+            queue.Info.IfScriptBeforeTask = True
+        else:
+            queue.Info.ScriptAfterTask = path
+            queue.Info.IfScriptAfterTask = True
+        await queue.commit()
     row = (
         await temporary_start(
             TemporaryStart(
@@ -136,6 +164,110 @@ async def test_main_confirmation_expires_when_item_account_scope_changes(
     )["results"][0]
     assert row["code"] == "temporary_plan_changed" and not row["taskId"]
     start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_main_only_mode_change_during_l1_does_not_register(
+    scheduler, monkeypatch
+):
+    manager, _, _, sid = scheduler
+    catalog = mock_session_catalog(monkeypatch)
+    monkeypatch.setattr("app.core.TaskManager", manager)
+    row = (await temporary_start(TemporaryStart(targets=[sid], preview=True)))[
+        "results"
+    ][0]
+
+    async def switch_during_check(*args):
+        # 模拟 L1 最后一项复核仍然不兼容，但等待期间用户切换了会话模式。
+        monkeypatch.setattr(catalog, "local_mode", lambda: "local-rdp")
+        return "unsupported_config"
+
+    monkeypatch.setattr(
+        "app.execution_session.admission.query_task_reason", switch_during_check
+    )
+    result = await temporary_start(
+        TemporaryStart(
+            targets=[sid],
+            confirmedMain={(sid, sid)},
+            mainOnly=True,
+            expectedRevisions={sid: row["planRevision"]},
+        )
+    )
+    assert result["results"][0]["code"] == "temporary_plan_changed"
+    assert manager.idle and not manager.task_handler and not manager.task_info
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later_target", [False, True])
+async def test_preview_discards_candidates_lost_during_probe(
+    scheduler, monkeypatch, later_target
+):
+    _, _, queues, sid = scheduler
+    qid = queues.add(QueueConfig)
+    await queues.commit()
+    items = queues[qid].QueueItem
+    uid = items.add(QueueItem, payload={"Info": {"ScriptId": sid}})
+    await items.commit()
+    probing, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def check(*args):
+        nonlocal calls
+        calls += 1
+        if calls == (2 if later_target else 1):
+            probing.set()
+            await release.wait()
+
+    monkeypatch.setattr("app.execution_session.temporary.query_task_reason", check)
+    targets = [qid, sid] if later_target else [qid]
+    task = asyncio.create_task(
+        temporary_start(TemporaryStart(targets=targets, preview=True))
+    )
+    try:
+        await asyncio.wait_for(probing.wait(), 2)
+        items[uid].Schedule.Days = []
+        await items[uid].commit()
+    finally:
+        release.set()
+    rows = (await task)["results"]
+    assert rows[0]["code"] == "temporary_plan_changed"
+    assert not rows[0]["items"] and "planRevision" not in rows[0]
+    if later_target:
+        assert not rows[1]["code"] and rows[1]["planRevision"]
+
+
+@pytest.mark.asyncio
+async def test_empty_after_preview_does_not_acquire_session(scheduler, monkeypatch):
+    _, _, queues, sid = scheduler
+    catalog = mock_session_catalog(monkeypatch)
+    acquire = AsyncMock(side_effect=AssertionError("must not connect"))
+    monkeypatch.setattr(catalog, "acquire_session_lease", acquire)
+    monkeypatch.setattr(
+        "app.execution_session.temporary.query_task_reason",
+        AsyncMock(return_value=None),
+    )
+    qid = queues.add(QueueConfig)
+    await queues.commit()
+    items = queues[qid].QueueItem
+    uid = items.add(QueueItem, payload={"Info": {"ScriptId": sid}})
+    await items.commit()
+    row = (await temporary_start(TemporaryStart(targets=[qid], preview=True)))[
+        "results"
+    ][0]
+    items[uid].Schedule.Days = []
+    await items[uid].commit()
+    view = View(
+        owner=1,
+        bounds=(0, 0, 100, 100),
+        resolution="primary",
+        forTask=True,
+        expectedRevisions={qid: row["planRevision"]},
+    )
+    request = SimpleNamespace(
+        receive=AsyncMock(return_value={"type": "http.disconnect"})
+    )
+    assert await attach(view, request) == {"code": "temporary_plan_changed"}
+    acquire.assert_not_awaited()
 
 
 @pytest.mark.asyncio
