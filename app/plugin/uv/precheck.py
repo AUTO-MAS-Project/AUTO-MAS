@@ -26,6 +26,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from app.plugin.requirements import without_yanked_pin_exemption
+from app.update_proxy_env import update_dependency_environment
 from app.utils import ProcessRunner, get_logger
 from app.utils.common.environment import is_development_environment
 from app.utils.common.tools import to_pep440
@@ -296,6 +297,7 @@ async def _install_resolved(
             "--prerelease",
             "allow",
             timeout=600,
+            env=update_dependency_environment(),
             kill_tree_on_cancel=True,
         )
     except TimeoutError:
@@ -992,7 +994,10 @@ async def resolve_environment(
                 args.extend(["--no-emit-package", package])
             try:
                 result = await ProcessRunner.run_process(
-                    *args, timeout=600, kill_tree_on_cancel=True
+                    *args,
+                    timeout=600,
+                    env=update_dependency_environment(),
+                    kill_tree_on_cancel=True,
                 )
             except TimeoutError:
                 # 单个镜像卡住只算它没给出结论，换下一个镜像。

@@ -50,6 +50,11 @@ if __name__ == "__main__" and os.getenv("AUTO_MAS_SUPERVISED") != "1":
     # app.utils.common.log.logger 会在导入时以 Path.cwd() 建 debug/ 目录，导入必须留在 chdir 之后）
     os.chdir(current_dir)
 
+from app.update_proxy_env import isolate_runtime_update_proxy  # noqa: E402
+
+if __name__ == "__main__":
+    isolate_runtime_update_proxy()
+
 from app.utils.common.startup_timing import (  # noqa: E402
     startup_mark,
     startup_stage,
