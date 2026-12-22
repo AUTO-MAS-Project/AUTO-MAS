@@ -895,7 +895,7 @@
   "core.games.adbPath": "ADB executable",
   "core.games.add": "Add game",
   "core.games.autoFindPath": "Find automatically",
-  "core.games.selectPath": "Select a detected path",
+  "core.games.selectDiscoveredPath": "Select a detected path",
   "core.games.noPathFound": "No installation found. Select a path manually.",
   "core.games.pathDiscoveryFailed": "Search failed. Try again or select a path manually.",
   "core.games.applyAll": "Apply these changes to all instances in this installation",

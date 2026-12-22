@@ -88,8 +88,8 @@
     <a-select
       v-if="pathOptions.length > 1"
       class="discovered-paths"
-      :aria-label="t('core.games.selectPath')"
-      :placeholder="t('core.games.selectPath')"
+      :aria-label="t('core.games.selectDiscoveredPath')"
+      :placeholder="t('core.games.selectDiscoveredPath')"
       :options="pathOptions.map(path => ({ value: path, label: path }))"
       :disabled="saving"
       @update:value="choosePath"

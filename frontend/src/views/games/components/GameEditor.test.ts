@@ -364,7 +364,7 @@ it('新建模拟器只在点击后查找路径，选择后仍需确认保存', a
   const multi = () =>
     view
       .all()
-      .find(node => node.tag === 'select' && node.props['aria-label'] === 'core.games.selectPath')
+      .find(node => node.tag === 'select' && node.props['aria-label'] === 'core.games.selectDiscoveredPath')
   try {
     expect(searchPaths).not.toHaveBeenCalled()
     expect(view.find('button', 'core.comp.pickFile')).toBeTruthy()

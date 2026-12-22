@@ -895,7 +895,7 @@
   "core.games.adbPath": "Ausführbare Datei ADB",
   "core.games.add": "Spiel hinzufügen",
   "core.games.autoFindPath": "Automatisch suchen",
-  "core.games.selectPath": "Gefundenen Pfad auswählen",
+  "core.games.selectDiscoveredPath": "Gefundenen Pfad auswählen",
   "core.games.noPathFound": "Keine Installation gefunden. Wählen Sie einen Pfad manuell aus.",
   "core.games.pathDiscoveryFailed": "Suche fehlgeschlagen. Versuchen Sie es erneut oder wählen Sie einen Pfad manuell aus.",
   "core.games.applyAll": "Wenden Sie diese Änderungen auf alle Instanzen dieser Installation an",

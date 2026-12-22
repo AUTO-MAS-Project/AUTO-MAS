@@ -895,7 +895,7 @@
   "core.games.adbPath": "ADB 程式",
   "core.games.add": "新增遊戲",
   "core.games.autoFindPath": "自動尋找",
-  "core.games.selectPath": "選擇找到的路徑",
+  "core.games.selectDiscoveredPath": "選擇找到的路徑",
   "core.games.noPathFound": "找不到安裝路徑，可手動選擇",
   "core.games.pathDiscoveryFailed": "自動尋找失敗，可重試或手動選擇路徑",
   "core.games.applyAll": "將本次修改應用到此安裝的全部例項",

@@ -895,7 +895,7 @@
   "core.games.adbPath": "ADB körbar",
   "core.games.add": "Lägg till spel",
   "core.games.autoFindPath": "Sök automatiskt",
-  "core.games.selectPath": "Välj en hittad sökväg",
+  "core.games.selectDiscoveredPath": "Välj en hittad sökväg",
   "core.games.noPathFound": "Ingen installation hittades. Välj en sökväg manuellt.",
   "core.games.pathDiscoveryFailed": "Sökningen misslyckades. Försök igen eller välj en sökväg manuellt.",
   "core.games.applyAll": "Applicera dessa ändringar på alla instanser i denna installation",
