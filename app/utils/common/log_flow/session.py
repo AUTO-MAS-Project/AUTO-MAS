@@ -158,16 +158,22 @@ class LogFlowSession:
         if len(payload) > MAX_FRAME_BYTES:
             raise SessionOpenError("采集会话配置超过启动消息容量")
         creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        python_path = os.environ.get("PYTHONPATH")
-        worker_env = {
-            **os.environ,
-            "AUTO_MAS_LOGFLOW_WORKER": "1",
-            "PYTHONPATH": os.pathsep.join(
-                (str(_SOURCE_ROOT), python_path)
-                if python_path
-                else (str(_SOURCE_ROOT),)
-            ),
-        }
+        worker_env = os.environ.copy()
+        if sys.platform == "darwin" and sys.flags.isolated:
+            # The packaged host uses -I; the worker needs exactly its own source root on PYTHONPATH.
+            worker_env = {
+                key: value
+                for key, value in worker_env.items()
+                if not key.startswith("PYTHON") and key != "__PYVENV_LAUNCHER__"
+            }
+            worker_env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
+        python_path = worker_env.get("PYTHONPATH")
+        worker_env["AUTO_MAS_LOGFLOW_WORKER"] = "1"
+        worker_env["PYTHONPATH"] = (
+            os.pathsep.join((str(_SOURCE_ROOT), python_path))
+            if python_path
+            else str(_SOURCE_ROOT)
+        )
         reads_shared_environment = config.plugin_package is not None
         if reads_shared_environment:
             if cls._shared_environment_write_depth:

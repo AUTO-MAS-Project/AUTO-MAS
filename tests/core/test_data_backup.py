@@ -1,5 +1,6 @@
 """备份压缩与实时配置保存之间的文件句柄隔离。"""
 
+import os
 import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,12 @@ def test_backup_allows_live_saves_and_preserves_export_priority(
     config = root / "config"
     config.mkdir(parents=True)
     (config / "schedule.json").write_bytes(b"complete")
+    if os.name == "posix":
+        external = tmp_path / "outside"
+        external.mkdir()
+        (external / "content").write_text("outside backup scope")
+        (config / "linked-dir").symlink_to(external, target_is_directory=True)
+        (config / "linked-file").symlink_to(external / "content")
     (config / "schedule.json.tmp").write_bytes(b"persistent content")
     calendar = config / "GameCalendarSchedule.json"
     calendar.write_bytes(b'{"old": true}')
@@ -71,6 +78,9 @@ def test_backup_allows_live_saves_and_preserves_export_priority(
             assert archive.read("config/GameCalendarSchedule.json") == b'{"old": true}'
             assert archive.read("config/settings.yaml") == b"memory version"
             assert not any("maafw_agent_venvs" in name for name in archive.namelist())
+            assert not any(
+                name.startswith("config/linked-") for name in archive.namelist()
+            )
         assert calendar.read_bytes() == b'{"new": true}'
     finally:
         if archive_path is not None:

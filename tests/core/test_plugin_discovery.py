@@ -98,6 +98,22 @@ async def discovery(isolated_app_paths, monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+async def test_mac_preview_plugins_follow_host_platform(
+    discovery, monkeypatch, platform
+):
+    monkeypatch.setattr(discover, "sys", SimpleNamespace(platform=platform))
+    adapters = ("maa_cli_adapter", "maa_playcover_adapter")
+    for name in adapters:
+        write_plugin(discovery.source / name, package=name, identity=name, module=name)
+    write_plugin(discovery.config.plugins_path / "user_plugin")
+    await discover.refresh()
+    assert discovery.registry.by_name("discovery_probe") is not None
+    for name in adapters:
+        assert (discovery.registry.by_name(name) is not None) == (platform == "darwin")
+
+
+@pytest.mark.asyncio
 async def test_refresh_updates_readme_metadata_on_existing_plugin(discovery):
     project = write_plugin(discovery.source / "local")
     await discover.refresh()

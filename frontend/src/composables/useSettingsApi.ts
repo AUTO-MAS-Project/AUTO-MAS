@@ -1,9 +1,8 @@
-import type { ConfigSnapshot } from '@/services/configUiSync'
 import { beginSettingsChanges } from '@/utils/settingsAnalytics'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { translate as t } from '@/i18n'
 import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
-import type { OutBase } from '@/api'
+import type { OutBase, SettingGetOut } from '@/api'
 import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { GetService, UpdateService, type GlobalConfig, type SettingMirrorCdkData } from '@/api'
@@ -26,7 +25,7 @@ export function useSettingsApi() {
 
   // 获取设置
   const getSettings = async (
-    read?: (snapshot: ConfigSnapshot) => void
+    read?: (snapshot: SettingGetOut) => void
   ): Promise<GlobalConfig | null> => {
     loading.value = true
     error.value = null

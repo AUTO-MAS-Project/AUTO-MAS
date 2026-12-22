@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 def __getattr__(name: str):
     if name != "prepare_sender":
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    backend = ".windows" if sys.platform == "win32" else ".common"
+    backend = {"win32": ".windows", "darwin": ".macos"}.get(sys.platform, ".common")
     value = import_module(backend, __name__).prepare_sender
     globals()[name] = value
     return value

@@ -63,6 +63,32 @@ afterEach(() => {
 })
 
 describe('settings persistence contract', () => {
+  it('refreshes macOS login item approval after a rejected enable request', async () => {
+    const settings = reactive<GlobalConfig>({})
+    let status: SettingGetOut['macosLoginItemStatus'] = 'not-registered'
+    vi.spyOn(GetService, 'getScriptsApiSettingGetPost').mockImplementation(() =>
+      reply<SettingGetOut>({
+        code: 200,
+        data: { Start: { IfSelfStart: status === 'enabled' } },
+        macosLoginItemStatus: status,
+        scheduledWakeupSupported: false,
+      })
+    )
+    vi.spyOn(UpdateService, 'updateScriptApiSettingUpdatePost').mockImplementation(() => {
+      status = 'requires-approval'
+      return reply<OutBase>({ code: 400, message: 'requires approval' })
+    })
+    const persistence = createPersistence(settings)
+    await persistence.refreshSettings()
+    expect(persistence.scheduledWakeupSupported.value).toBe(false)
+    expect(await persistence.handleSettingChange('Start', 'IfSelfStart', true)).toBe(false)
+    expect(persistence.macosLoginItemStatus.value).toBe('requires-approval')
+    expect(settings.Start?.IfSelfStart).toBe(false)
+    status = 'enabled'
+    await persistence.refreshSettings()
+    expect(settings.Start?.IfSelfStart).toBe(true)
+  })
+
   it('applies only the confirmed field and sends cloneable desktop configuration', async () => {
     const settings = reactive<GlobalConfig>({
       Function: { IfSilence: false, IfAllowSleep: true },

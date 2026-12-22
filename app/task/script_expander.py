@@ -101,6 +101,15 @@ class ScriptExpander(TaskBase):
             self._release_session_work()
             self._release_session_work = None
 
+    async def run(self) -> None:
+        if sys.platform == "darwin" and self.task_info.info.mode == TaskMode.AUTO_PROXY:
+            from app.utils.macos.power import prevent_idle_sleep
+
+            with prevent_idle_sleep():
+                await super().run()
+        else:
+            await super().run()
+
     async def stop(self) -> None:
         """先确认插件更新停写及原生配置保存，再取消任务并等待级联收尾。"""
         self.stop_requested = True

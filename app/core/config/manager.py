@@ -1578,7 +1578,29 @@ class AppConfig:
 
         logger.info("更新全局设置")
 
-        await self.setting.update(type(self.setting).model_validate(data))
+        patch = type(self.setting).model_validate(data)
+        if sys.platform == "darwin":
+            from app.utils.macos import login_item
+
+            start = patch.Start
+            enabled = (
+                start.IfSelfStart if "IfSelfStart" in start.model_fields_set else None
+            )
+            if start.IfScheduledWakeUp:
+                raise ValueError("macOS 不支持设置 AUTO-MAS 定时系统唤醒。")
+            if patch.Function.IfAllowSleep:
+                raise ValueError("macOS 在任务执行期间自动防止空闲睡眠。")
+            # 这些开关的实际状态由系统和任务决定，不写入设置文件。
+            start.model_fields_set.difference_update(
+                ("IfSelfStart", "IfScheduledWakeUp")
+            )
+            patch.Function.model_fields_set.discard("IfAllowSleep")
+            async with config_manager.transaction():
+                await self.setting.update(patch)
+                if enabled is not None:
+                    await login_item.set_enabled(enabled)
+        else:
+            await self.setting.update(patch)
 
         logger.success("全局设置更新成功")
 

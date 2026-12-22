@@ -1130,6 +1130,13 @@ const selectRootPath = async () => {
   }
 }
 
+const executableFilters = (windowsExtensions: string[]) => {
+  const allFiles = { name: t('core.edit.allFiles'), extensions: ['*'] }
+  return window.electronAPI?.isMacOS
+    ? [allFiles]
+    : [{ name: t('core.edit.executables'), extensions: windowsExtensions }, allFiles]
+}
+
 const selectGamePath = async () => {
   try {
     if (!window.electronAPI) {
@@ -1137,10 +1144,7 @@ const selectGamePath = async () => {
       return
     }
 
-    const paths = await window.electronAPI.selectFile([
-      { name: t('core.edit.executables'), extensions: ['exe'] },
-      { name: t('core.edit.allFiles'), extensions: ['*'] },
-    ])
+    const paths = await window.electronAPI.selectFile(executableFilters(['exe']))
     if (paths && paths.length > 0) {
       generalConfig.Game.Path = paths[0]
       // 保存游戏路径
@@ -1161,10 +1165,7 @@ const selectScriptPath = async () => {
       return
     }
 
-    const paths = await window.electronAPI.selectFile([
-      { name: t('core.edit.executables'), extensions: ['exe', 'bat'] },
-      { name: t('core.edit.allFiles'), extensions: ['*'] },
-    ])
+    const paths = await window.electronAPI.selectFile(executableFilters(['exe', 'bat']))
     if (paths && paths.length > 0) {
       const path = paths[0]
       // 验证路径是否在根目录下
@@ -1192,10 +1193,7 @@ const selectTrackProcessExe = async () => {
       return
     }
 
-    const paths = await window.electronAPI.selectFile([
-      { name: t('core.edit.executables'), extensions: ['exe'] },
-      { name: t('core.edit.allFiles'), extensions: ['*'] },
-    ])
+    const paths = await window.electronAPI.selectFile(executableFilters(['exe']))
     if (paths && paths.length > 0) {
       const path = paths[0]
       // 验证路径是否在根目录下（可选）

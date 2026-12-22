@@ -22,9 +22,11 @@
 
 
 import asyncio
+import re
 import sqlite3
 import tempfile
 import zipfile
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 from time import monotonic
@@ -49,6 +51,11 @@ _EXCLUDED_DIRS = {
 }
 # MFW 每次运行另存的原生日志与项目 agent 日志（本次新增部分，每次最多 8 MB）
 _EXCLUDED_SUFFIXES = (".maafw.log", ".project.log")
+
+# PlayCover 的 M9A 工作根按托管和账号 UUID 私有化。下次运行会重建程序、
+# 热更新资源和临时挂载；config/ 中包含仓库快照、兑换码等真实账号状态。
+_UID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+_M9A_WORK_FILE = re.compile(rf"^data/{_UID}/{_UID}/m9a/(?!config(?:/|$))[^/]")
 
 _DATABASE_FILES = {
     "data/data.db",
@@ -82,7 +89,28 @@ def backup_includes(relative: str) -> bool:
             for directory in _EXCLUDED_DIRS
         )
         and not relative.endswith(_EXCLUDED_SUFFIXES)
+        and not _M9A_WORK_FILE.match(relative)
     )
+
+
+def _backup_paths(root: Path, source: Path) -> Iterator[Path]:
+    # 在遍历时剪枝，避免扫描正在运行的专项、临时快照及硬链接库目录。
+    for parent, directories, files in source.walk():
+        directories[:] = [
+            name
+            for name in directories
+            if backup_includes((parent / name).relative_to(root).as_posix())
+            and not (parent / name).is_symlink()
+            and not (parent / name).is_junction()
+        ]
+        for name in directories:
+            yield parent / name
+        for name in files:
+            path = parent / name
+            if not path.is_symlink() and backup_includes(
+                path.relative_to(root).as_posix()
+            ):
+                yield path
 
 
 def backup_database(
@@ -173,14 +201,12 @@ def _create_data_backup(
                     if not source_directory.is_dir():
                         continue
 
-                    for path in source_directory.rglob("*"):
+                    for path in _backup_paths(root, source_directory):
                         archive_name = path.relative_to(root).as_posix()
                         if directory_name == "config" and (
                             path.relative_to(source_directory).as_posix()
                             in exported_files
                         ):
-                            continue
-                        if path.is_symlink() or not backup_includes(archive_name):
                             continue
                         if path.is_dir():
                             archive.writestr(f"{archive_name}/", b"")

@@ -233,6 +233,7 @@ if (process.versions.electron && process.type === 'browser') {
   let server
   let watcher
   let desktop
+  let backend
   let typechecker
   let closing = false
   let resourcesClosed = false
@@ -250,6 +251,7 @@ if (process.versions.electron && process.type === 'browser') {
     }
     if (resourcesClosed) return
     resourcesClosed = true
+    backend?.kill()
     await serverStart?.catch(() => {})
     await Promise.allSettled([server?.close(), watcher?.close()])
   }
@@ -259,7 +261,14 @@ if (process.versions.electron && process.type === 'browser') {
 
   async function main() {
     await ensureDevelopmentRdp(root)
-    if (!process.argv.includes('--connect-existing-backend')) {
+    const repo = path.dirname(root)
+    const sharedPython =
+      process.platform === 'darwin' && !process.argv.includes('--connect-existing-backend')
+        ? require('./mac-worktree.cjs').worktreePython(repo, process.env)
+        : undefined
+    if (sharedPython) {
+      process.argv.push('--connect-existing-backend')
+    } else if (!process.argv.includes('--connect-existing-backend')) {
       try {
         await ensureDevelopmentRuntime(root, process.env, process.platform, runtimeDownload.signal)
       } catch (error) {
@@ -304,7 +313,7 @@ if (process.versions.electron && process.type === 'browser') {
           },
         },
       ],
-      external: id => !id.startsWith('.') && !path.isAbsolute(id),
+      external: id => id.endsWith('.node') || (!id.startsWith('.') && !path.isAbsolute(id)),
       platform: 'node',
       treeshake: false,
       preserveEntrySignatures: 'strict',
@@ -371,6 +380,26 @@ if (process.versions.electron && process.type === 'browser') {
           child.send('auto-mas-dev-relaunch-accepted')
         }
       })
+    }
+    if (sharedPython) {
+      const port = Number(process.env.AUTO_MAS_HTTP_PORT || 36164)
+      const probe = require('node:net').createServer()
+      if (port === 36163) throw new Error('不能使用生产端口')
+      await new Promise((resolve, reject) => {
+        probe.once('error', reject)
+        probe.listen(port, '127.0.0.1', () => probe.close(resolve))
+      })
+      if (closing) return
+      backend = require('./mac-worktree.cjs').startWorktreeBackend(repo, sharedPython, port)
+      backend.once('error', error => {
+        console.error(error)
+        void close(1)
+      })
+      backend.once('exit', () => {
+        if (!closing) void close(1)
+      })
+      await require('./mac-worktree.cjs').waitWorktreeBackend(backend, port, runtimeDownload.signal)
+      if (closing) return
     }
     launchDesktop()
     serverStart = import('vite')

@@ -21,6 +21,7 @@
 
 import asyncio
 import os
+import sys
 import time as monotonic_time
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import date, datetime, time, timedelta, timezone
@@ -163,7 +164,7 @@ class _MainTimer:
 
     def _pending_wakeup_slots(self, at: datetime) -> Iterator[datetime]:
         """枚举补跑窗口及未来一周内尚未派发的有效定时。"""
-        if not Config.setting.Start.IfScheduledWakeUp:
+        if sys.platform == "darwin" or not Config.setting.Start.IfScheduledWakeUp:
             return
         now_wall = at.replace(tzinfo=None)
         for queue in Config.QueueConfig.values():

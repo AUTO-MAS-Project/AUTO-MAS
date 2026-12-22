@@ -631,6 +631,12 @@ describe('插件声明式表格与字段反馈', () => {
       const failed = pending.get('C')
       await fire(view.find('button', 'core.common.retry')!, 'onClick')
       await vi.waitFor(() => expect(pending.get('C')).not.toBe(failed))
+      const configurationError = pending.get('C')!
+      const detail = 'Save a PlayCover instance in MaaEnd first.'
+      configurationError.resolve({ status: 400, data: { detail } } as AxiosResponse)
+      await vi.waitFor(() => expect(view.find('p', detail)?.props.role).toBe('alert'))
+      await fire(view.find('button', 'core.common.retry')!, 'onClick')
+      await vi.waitFor(() => expect(pending.get('C')).not.toBe(configurationError))
       complete('C', [true])
       await vi.waitFor(() => expect(submit().props.disabled).toBe(false))
     } finally {

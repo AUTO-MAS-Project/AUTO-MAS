@@ -2019,7 +2019,10 @@ ipcMain.handle('window-is-maximized', () => {
 ipcMain.handle('select-folder', async (_event, options = {}) => {
   if (!mainWindow) return null
   const result = await dialog.showOpenDialog(mainWindow, {
-    properties: ['openDirectory'],
+    properties:
+      process.platform === 'darwin'
+        ? ['openDirectory', 'treatPackageAsDirectory']
+        : ['openDirectory'],
     title: options.title ?? '选择文件夹',
     defaultPath: options.defaultPath,
   })
@@ -2029,7 +2032,8 @@ ipcMain.handle('select-folder', async (_event, options = {}) => {
 ipcMain.handle('select-file', async (_event, filters = [], options = {}) => {
   if (!mainWindow) return []
   const result = await dialog.showOpenDialog(mainWindow, {
-    properties: ['openFile'],
+    properties:
+      process.platform === 'darwin' ? ['openFile', 'treatPackageAsDirectory'] : ['openFile'],
     title: options.title ?? '选择文件',
     defaultPath: options.defaultPath,
     filters: filters.length > 0 ? filters : [{ name: '所有文件', extensions: ['*'] }],

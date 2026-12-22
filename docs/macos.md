@@ -1,0 +1,23 @@
+# Apple Silicon 源码运行
+
+在已准备好前端依赖的检出中执行以下命令。
+
+```sh
+cd frontend
+node scripts/dev.cjs
+```
+
+开发前端使用 5173，后端默认使用 36164。关闭应用或在启动终端按 Ctrl+C 会一起退出。开发数据写入当前工作树。请勿将开发端口指向正式版的 36163。
+
+- 主检出有实体 `.venv` 时沿用 Runtime。显式指定 `AUTO_MAS_RUNTIME_EXE` 或 `AUTO_MAS_BACKEND_REPO` 同样沿用原有入口。
+- 链接工作树没有实体 `.venv` 时，启动器校验并复用主检出的 Python 3.12 解释器，也可用 `UV_PROJECT_ENVIRONMENT` 指定已准备好的环境目录。启动器不会同步共享环境。此路径使用开发后端直连，不用于验证发行包更新、安装器或回滚。
+- macOS 系统通知使用系统的 osascript，是否显示取决于系统通知权限和专注模式。源码模式不注册登录项，不负责定时唤醒。自动托管期间阻止空闲睡眠。
+
+## PlayCover
+
+在 PlayCover 对应游戏设置启用 MaaTools，核对端口。在插件中心手动启用所需插件，再创建托管和账号，先使用「仅校验配置」检查路径。插件不会代装游戏或运行器。
+
+- [MaaCli](../plugins/maa_cli_adapter/README.md) 调用 maa-cli 运行明日方舟任务。
+- [MaaPlayCover](../plugins/maa_playcover_adapter/README.md) 使用 M9A 或 MaaEnd 原生运行器。
+
+通用脚本支持 Python、Shell、Zsh 及具备执行权限的程序。选择可执行脚本时保留其声明的解释器。应用退出不会按共享解释器路径批量终止其他程序。

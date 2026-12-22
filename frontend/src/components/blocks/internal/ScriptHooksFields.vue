@@ -45,9 +45,10 @@ function commit(hint: DeclarativeHint) {
 async function pickPath(hint: DeclarativeHint) {
   if (!hint.field || readonly(hint)) return
   try {
-    const filters = hint.path_extensions?.length
-      ? [{ name: label(hint), extensions: hint.path_extensions }]
-      : undefined
+    const filters =
+      !window.electronAPI?.isMacOS && hint.path_extensions?.length
+        ? [{ name: label(hint), extensions: hint.path_extensions }]
+        : undefined
     const selected =
       hint.path_kind === 'folder'
         ? await window.electronAPI.selectFolder()

@@ -131,3 +131,24 @@ test('Windows development fills missing RDP directories without replacing local 
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('Mac 工作树复用现有 Python，显式 Runtime 和本地实体环境优先', () => {
+  const { worktreePython, startWorktreeBackend } = require('./mac-worktree.cjs')
+  const root = mkdtempSync(path.join(tmpdir(), 'mac-worktree-'))
+  try {
+    const shared = path.join(root, 'shared')
+    const python = path.join(shared, 'bin/python')
+    mkdirSync(path.dirname(python), { recursive: true })
+    writeFileSync(python, '', { mode: 0o755 })
+    const env = { UV_PROJECT_ENVIRONMENT: shared }
+    expect(worktreePython(root, env)).toBeUndefined()
+    writeFileSync(path.join(root, '.git'), 'gitdir: test')
+    expect(worktreePython(root, env)).toBe(python)
+    expect(worktreePython(root, { ...env, AUTO_MAS_RUNTIME_EXE: 'runtime' })).toBeUndefined()
+    expect(() => startWorktreeBackend(root, python, 36163)).toThrow('生产端口')
+    mkdirSync(path.join(root, '.venv'))
+    expect(worktreePython(root, env)).toBeUndefined()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
