@@ -51,12 +51,6 @@
    uv run --no-sync python scripts/pr_check.py
    ```
 
-   可选开启本地 `pre-push` 温和提示钩子（默认只提醒不阻断推送，并兼容已有的 `.git/hooks/`）：
-
-   ```powershell
-   git config core.hooksPath .githooks
-   ```
-
    全绿后推送分支并向 `AUTO-MAS-Project/AUTO-MAS:dev` 提 PR（纯文档/测试/CI PR 加上 `skip-changelog` 标签）。
 
 ---
