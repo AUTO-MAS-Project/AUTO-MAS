@@ -1,4 +1,4 @@
 interface:
   display_name: "MAS Community"
-  short_description: "Maintain game sign-in and daily activity"
+  short_description: "Check legacy sign-in migration to SignFlow"
   default_prompt: "Use $mas-community for this AUTO-MAS task."

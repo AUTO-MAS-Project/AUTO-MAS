@@ -1,6 +1,6 @@
 ---
 name: mas-host-config-api
-description: "Use when changing host config fields, persistence, migrations, HTTP, WebSocket, tool plugins, or general backend module ownership. Don't use for adapter-private declarations, dispatch semantics, or community protocols."
+description: "Use for changes to host configuration schemas, persistence or migrations, shared HTTP/WebSocket contracts, or MCP tool registration. Skip ordinary backend logic, calls to existing APIs, adapter-private declarations, dispatch semantics, and community protocols."
 ---
 
 # 宿主配置与 API
