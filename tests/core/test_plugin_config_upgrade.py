@@ -234,12 +234,9 @@ from unittest.mock import patch
 
 from app.core import Config
 from app.core.business_readiness import BusinessStartupError
-from app.models.config import GeneralConfig
 from app.plugin.errors import PluginPrecheckError
-from app.task.general.registration import build_config_handler
 from app.utils import io
 
-Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 sid, uid = str(uuid4()), str(uuid4())
 general = str(uuid4())
 queue, queued = str(uuid4()), str(uuid4())
@@ -463,11 +460,8 @@ from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
 from app.plugin import uv
 from app.plugin.runtime import discover
-from app.models.config import GeneralConfig
-from app.task.general.registration import build_config_handler
 from app.utils import io
 
-Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 version = "v2.2"
 script = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a101"
 plan = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a102"

@@ -49,6 +49,7 @@ from app.config import (
     ui,
     virtual_field,
 )
+from app.config.fields.hints import migrate_legacy_collections
 from app.config.task_fields import _TaskField
 from app.config.types import (
     STANDARD_BLOCKED_DIRS,
@@ -89,6 +90,7 @@ from .shared import (
     none_as,
     normalize_maaend_plan_key,
 )
+from .tag import TagItem
 
 
 class DomainEntry(_DomainEntry, GameBindingOwner):
@@ -686,17 +688,6 @@ class MaaEndConfig(DomainEntry):
         return data
 
 
-def _move_collection(
-    payload: dict[str, Any], previous: str, current: str
-) -> dict[str, Any]:
-    """只迁移集合键，保留顺序、节点 UUID 和未知条目。拒绝混合文档以免覆盖。"""
-    if previous in payload:
-        if current in payload:
-            raise ValueError(f"配置同时包含 {previous} 和 {current}")
-        payload[current] = payload.pop(previous)
-    return payload
-
-
 class GeneralUserConfig(_DomainEntry, UserEntry):
     "通用脚本账号配置"
 
@@ -707,7 +698,7 @@ class GeneralUserConfig(_DomainEntry, UserEntry):
         mode: Virtual[str] = None
         plan_id: Virtual[UUID | str] = None
         supported_modes: Virtual[list[str]] = None
-        tags: Virtual[list[dict[str, Any]]] = None
+        tags: Virtual[list[TagItem]] = None
 
     info: AccountInfo = Field(default_factory=AccountInfo)
     # 通知渠道按实际的 Notify 组读取，禁止继承的 notify 重复消费同一组旧字段。
@@ -733,14 +724,19 @@ class GeneralUserConfig(_DomainEntry, UserEntry):
     def compute_tags(self):
         return [_tag_proxy(self, "任务"), _tag_remained_days(self), _tag_notes(self)]
 
+    custom_webhooks: Annotated[
+        ConfigCollection[Webhook], legacy(group="", name="Notify_CustomWebhooks")
+    ] = collection(Webhook)
+
+    # TargetConfigView 仍按旧 Notify 分组读渠道；渠道改用 custom_webhooks 后移除。
     @property
     def Notify_CustomWebhooks(self):
         return self.custom_webhooks
 
     @classmethod
     def normalize_payload(cls, data):
-        return _move_collection(
-            super().normalize_payload(data), "Notify_CustomWebhooks", "custom_webhooks"
+        return migrate_legacy_collections(
+            cls, super().normalize_payload(data), strict=True
         )
 
     def _game_visibility(self) -> UiVisibility:
@@ -1024,10 +1020,6 @@ class GeneralConfig(_DomainEntry, ScriptEntry):
     def _script_name(self):
         return self.Info.Name
 
-    @property
-    def UserData(self):
-        return self.users
-
     game: Annotated[
         GameBinding, ui(visibility=lambda entry: entry._game_visibility())
     ] = Field(default_factory=GameBinding, description="游戏与设备")
@@ -1084,9 +1076,11 @@ class GeneralConfig(_DomainEntry, ScriptEntry):
     Info: Annotated[InfoFields, _TaskField.INPUT] = Field(default_factory=InfoFields)
 
     class RunFields(ConfigGroup):
-        # 仅供旧版执行会话迁移读取，新设置由 execution_session 承载。
+        # 仅供 _absorb_legacy_execution_session 读取，停止支持迁移前版本时移除。
         ExecutionSession: Annotated[
-            Literal["main", "desktop"], ui(visibility=UiVisibility.HIDE)
+            Literal["main", "desktop"],
+            _TaskField.HOST,
+            ui(visibility=UiVisibility.HIDE),
         ] = "main"
 
         HardTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
@@ -1208,12 +1202,15 @@ class GeneralConfig(_DomainEntry, ScriptEntry):
     Script: Annotated[ScriptFields, _TaskField.INPUT] = Field(
         default_factory=ScriptFields
     )
-    users: ConfigCollection[GeneralUserConfig] = collection(GeneralUserConfig)
+    users: Annotated[
+        ConfigCollection[GeneralUserConfig], legacy(group="", name="UserData")
+    ] = collection(GeneralUserConfig)
 
     @classmethod
     def normalize_payload(cls, data: dict[str, Any]) -> dict[str, Any]:
-        data = super().normalize_payload(data)
-        _move_collection(data, "UserData", "users")
+        data = migrate_legacy_collections(
+            cls, super().normalize_payload(data), strict=True
+        )
         script = data.get("Script")
         if isinstance(script, dict):
             # 保留旧文件选择器文案的变体兼容，无关未知值仍交给字段校验拒绝。
@@ -1665,12 +1662,11 @@ async def _copy_script_data(
     entry = cast(ScriptConfigType, event.entry)
     # MaaEnd 等插件运行时使用 users，持久化副本仍可能沿用 UserData。
     # 按复制快照取原账号顺序，不能用另一份集合掩盖损坏或歧义。
-    if "users" in args.payload and "UserData" in args.payload:
+    snapshot = migrate_legacy_collections(type(entry), args.payload, strict=True)
+    if "users" in snapshot and "UserData" in snapshot:
         raise ValueError("复制托管时账号集合同时包含 users 和 UserData")
-    collection_key = "users" if "users" in args.payload else "UserData"
-    old_users = [
-        UUID(str(item["uid"])) for item in args.payload[collection_key]["order"]
-    ]
+    collection_key = "users" if "users" in snapshot else "UserData"
+    old_users = [UUID(str(item["uid"])) for item in snapshot[collection_key]["order"]]
     user_uids = tuple(zip(old_users, script_users(entry).keys(), strict=True))
     target = data_path / str(event.uid)
     target.mkdir()

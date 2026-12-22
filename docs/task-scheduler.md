@@ -31,6 +31,10 @@ L1  TaskManager.start(mode, tasks, trigger=...)
 
 首次加载旧通用托管前，宿主在 `config/legacy-general-plugin/` 保留原托管索引。账号与 Webhook 集合分别从 `UserData`、`Notify_CustomWebhooks` 迁到 `users`、`custom_webhooks`，账号顺序、标识和计划引用保持不变。回退旧版前先保留当前配置，再按需从备份恢复原索引。
 
+已经由 #2588 迁移到主桌面的队列项会保留现值。如需改用分身，请重新选择执行会话。原生配置、只读查看和使用模拟器的任务只在主桌面执行。设备订阅仍在 L2，早于 L3 的脚本路径校验。
+
+General 随宿主发布，无需启用或卸载。后续若改由独立发行包提供，需移除内置类型映射与 `_builtin_adapter`，由插件注册记录和调用门接管。旧 `TaskExecuteBase` 仍供通知生命周期与游戏更新使用。
+
 ## 关键模块归属
 
 | 模块 | 职责 |

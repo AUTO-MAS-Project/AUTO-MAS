@@ -25,7 +25,7 @@ async def plan(scheduler, isolated_app_paths, monkeypatch):
     monkeypatch.setitem(config_manager._collections, "PlanConfig", plans)
     monkeypatch.setattr(isolated_app_paths, "PlanConfig", plans)
     pid, plan = await isolated_app_paths.add_plan("UniversalPlan", script_id=str(sid))
-    first = next(iter(scripts[sid].UserData.values()))
+    first = next(iter(scripts[sid].users.values()))
     first.Info.PlanMode = pid
     first.Info.Base = "native"
     await first.commit()
@@ -84,7 +84,7 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     await script.commit()
 
     data = isolated_app_paths.data_path / str(sid)
-    first, second = script.UserData.keys()
+    first, second = script.users.keys()
     fixed = data / str(first) / "ConfigFile" / native.name
     fixed.parent.mkdir(parents=True)
     fixed.write_text("first fixed")
@@ -183,7 +183,7 @@ async def test_missing_plan_day_explains_skip_in_account_report(
 ):
     _, scripts, _, sid = scheduler
     script = scripts[sid]
-    first = next(iter(script.UserData.values()))
+    first = next(iter(script.users.values()))
     script.Script.ConfigPath = tmp_path / "settings.ini"
     await script.commit()
     root, info, user = await create_runtime_tree(
@@ -204,16 +204,29 @@ async def test_missing_plan_day_explains_skip_in_account_report(
         (TaskMode.SCRIPT_CONFIG, "close", "account"),
         (TaskMode.SCRIPT_CONFIG, "timeout", "account"),
         (TaskMode.SCRIPT_VIEW, "save", "account"),
+        (TaskMode.SCRIPT_VIEW, "close", "account"),
+        (TaskMode.SCRIPT_VIEW, "timeout", "account"),
     ],
 )
+@pytest.mark.parametrize("base", ["native", "independent"])
 async def test_general_native_session_restores_external_config(
-    scheduler, isolated_app_paths, tmp_path_factory, monkeypatch, mode, action, expected
+    scheduler,
+    isolated_app_paths,
+    tmp_path_factory,
+    monkeypatch,
+    mode,
+    action,
+    expected,
+    base,
 ):
     from app.core import Plugin
 
     manager, scripts, _, sid = scheduler
     script = scripts[sid]
     uid = next(iter(script.users.keys()))
+    script.users[uid].Info.Base = base
+    await script.users[uid].commit()
+    native_source = base == "native" and mode == TaskMode.SCRIPT_CONFIG
     monkeypatch.chdir(isolated_app_paths.work_path)
     external = tmp_path_factory.mktemp("external")
     exe = external / "settings.exe"
@@ -232,7 +245,7 @@ async def test_general_native_session_restores_external_config(
     launched = asyncio.Event()
 
     async def launch(*args, **kwargs):
-        assert native.read_text() == "account"
+        assert native.read_text() == ("original" if native_source else "account")
         native.write_text("edited")
         launched.set()
 
@@ -243,8 +256,190 @@ async def test_general_native_session_restores_external_config(
     task = await manager.start(
         mode, {0: {"uid": str(sid), "children": {0: {"uid": str(uid)}}}}
     )
+    run = manager.task_handler[task]
     await asyncio.wait_for(launched.wait(), 4)
     await asyncio.wait_for(manager.stop(task, native_config_action=action), 4)
-    assert native.read_text() == "original"
-    assert saved.read_text() == expected
+    assert native.read_text() == (
+        "edited" if native_source and action == "save" else "original"
+    )
+    assert saved.read_text() == ("account" if native_source else expected)
+    assert run.task_info.script_list[0].user_list[0].status == (
+        "已取消" if action == "timeout" else "完成"
+    )
     assert not script.is_locked and not script.users[uid].is_locked
+
+
+@pytest.mark.asyncio
+async def test_general_child_session_data_paths(
+    scheduler, plan, isolated_app_paths, tmp_path_factory, monkeypatch
+):
+    """真实 L2、RPC、子执行器和账号租约，Windows 登录由本地 stdio 进程替代。"""
+    import os
+    import sys
+    from types import SimpleNamespace
+
+    from app.core import Plugin
+    from app.execution_session import ExecutionSessionSpec
+    from app.models.task import TaskUserItem
+    from app.task.script_expander import ScriptExpander
+
+    manager, scripts, _, sid = scheduler
+    script = scripts[sid]
+    first, second = script.users.keys()
+    monkeypatch.setattr(
+        isolated_app_paths, "data_path", tmp_path_factory.mktemp("data")
+    )
+    plan.Info.Mode = "ALL"
+    await plan.commit()
+    external = tmp_path_factory.mktemp("remote")
+    exe = external / "script.exe"
+    exe.touch()
+    native = external / "settings.ini"
+    native.write_text("original")
+    script.Script.ScriptPath = exe
+    script.Script.ConfigPath = native
+    script.Script.LogPath = external / "run.log"
+    script.Script.LogPathFormat = ""
+    script.Script.LogTimeFormat = "%Y-%m-%d %H:%M:%S.%f"
+    script.Script.LogTimeEnd = 26
+    script.Script.SuccessLog = "DONE"
+    script.Script.UpdateConfigMode = "Always"
+    script.Run.RunTimesLimit = 1
+    await script.commit()
+    data = isolated_app_paths.data_path / str(sid)
+    template = data / "Plans" / str(plan.uid) / "ALL" / "ConfigFile" / native.name
+    fixed = data / str(second) / "ConfigFile" / native.name
+    for file, value in ((template, "daily"), (fixed, "fixed")):
+        file.parent.mkdir(parents=True)
+        file.write_text(value)
+    root, row, _ = await create_runtime_tree(script_id=str(sid), user_id=str(first))
+    row.info.script_type = "General"
+    row.info.execution_session = ExecutionSessionSpec(kind="child_session")
+    await row.commit()
+    row.users.add(
+        TaskUserItem, payload={"info": {"user_id": str(second), "name": "second"}}
+    )
+    await row.users.commit()
+    session = SimpleNamespace(target=row.info.execution_session)
+
+    async def spawn(spec):
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "tests.support.general_worker",
+            "--execution-worker",
+            cwd=spec.cwd,
+            env={
+                **os.environ,
+                "PYTHONPATH": os.pathsep.join(
+                    os.path.abspath(p) for p in sys.path if p
+                ),
+            },
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        return SimpleNamespace(
+            pid=proc.pid,
+            stdin=proc.stdin,
+            stdout=proc.stdout,
+            session=session,
+            wait=proc.wait,
+            terminate=AsyncMock(side_effect=proc.kill),
+        )
+
+    lease = SimpleNamespace(session=session, spawn_worker=spawn, release=Mock())
+    monkeypatch.setattr(
+        "app.task.script_expander.sessions.acquire_session_lease",
+        AsyncMock(return_value=lease),
+    )
+    monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
+    monkeypatch.setattr("app.core.History", AutoProxy.History)
+    from app.models.notification.channel import DispatchResult
+
+    notify = AsyncMock()
+    notify.push_proxy_result.return_value = DispatchResult()
+    notify.push_statistics_report.return_value = DispatchResult()
+    monkeypatch.setattr("app.core.Notify", notify)
+    run = ScriptExpander(root, manager)
+    try:
+        await asyncio.wait_for(run._run_script(row), 40)
+    finally:
+        await run._prefetch.close()
+    assert [u.status for u in row.user_list] == ["完成", "完成"], (
+        row.log,
+        [u.result for u in row.user_list],
+    )
+    assert (external / "observed").read_text().splitlines() == ["daily", "fixed"]
+    assert fixed.read_text() == "fixed edited"
+    assert template.read_text() == "daily"
+    assert (
+        template.parent.parent / "Users" / str(first) / "ConfigFile" / native.name
+    ).read_text() == "daily"
+    assert native.read_text() == "original"
+    assert not (data / str(sid)).exists()
+    assert (data / "GeneralBackups").is_dir()
+    assert not (isolated_app_paths.work_path / "data" / str(sid)).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [TaskMode.AUTO_PROXY, TaskMode.SCRIPT_CONFIG])
+@pytest.mark.parametrize("failure", ["error", "cancel", "restore_failed"])
+async def test_interrupted_native_account_keeps_original_config(
+    scheduler, isolated_app_paths, tmp_path_factory, monkeypatch, mode, failure
+):
+    from app.task.general.ScriptConfig import ScriptConfigTask
+
+    _, scripts, _, sid = scheduler
+    script = scripts[sid]
+    account = next(iter(script.users.values()))
+    account.Info.Base = "native"
+    await account.commit()
+    native = tmp_path_factory.mktemp("native") / "original.ini"
+    native.write_text("original")
+    script.Script.ConfigPath = native
+    script.Script.ScriptPath = native
+    await script.commit()
+    root, row, user = await create_runtime_tree(
+        script_id=str(sid), user_id=str(account.uid)
+    )
+    root.info.mode = mode
+    await root.commit()
+    expander = GeneralExpander(row, script)
+    await expander.prepare()
+    snapshot = expander.temp_path / "config.temp"
+    assert snapshot.read_text() == "original"
+    worker = expander.build_worker(user, account, device=None)
+
+    async def interrupt():
+        native.write_text("partial")
+        if failure == "cancel":
+            raise asyncio.CancelledError
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(
+        worker,
+        "prepare" if isinstance(worker, ScriptConfigTask) else "main_logic",
+        interrupt,
+    )
+    monkeypatch.setattr("app.task.general.manager.Notify", AsyncMock())
+    if failure == "restore_failed":
+        monkeypatch.setattr(
+            expander, "_restore_external_config", Mock(side_effect=OSError("busy"))
+        )
+        with pytest.raises(RuntimeError, match="interrupted") as caught:
+            await expander.spawn(worker)
+        assert isinstance(caught.value.__cause__, OSError)
+    elif failure == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await expander.spawn(worker)
+    else:
+        await expander.spawn(worker)
+    assert snapshot.read_text() == "original"
+    if failure != "cancel":
+        assert str(worker.error) == "interrupted"
+    await expander.finish()
+    if failure == "restore_failed":
+        assert expander.restore_pending and snapshot.read_text() == "original"
+    else:
+        assert native.read_text() == "original"
+        assert not snapshot.exists()

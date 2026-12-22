@@ -16,7 +16,6 @@
 import shutil
 from contextlib import suppress
 from datetime import datetime
-from pathlib import Path
 
 import app.core.notify.report as _node_report
 from app.config import config_manager
@@ -34,6 +33,7 @@ from app.utils import io as _utils_io
 
 from .AutoProxy import AutoProxyTask
 from .ScriptConfig import ScriptConfigTask, ScriptViewTask
+from .tools.backup_archive import data_root
 
 logger = get_logger("通用调度器")
 
@@ -195,7 +195,7 @@ class GeneralExpander(UserExpander[GeneralConfig]):
         if script_config_path is None:
             raise ValueError("ConfigPath未配置，请检查路径设置")
         self.script_config_path = script_config_path
-        self.temp_path = Path.cwd() / f"data/{self.script_info.script_id}/Temp"
+        self.temp_path = data_root() / self.script_info.script_id / "Temp"
 
         logger.info(f"记录脚本原生来源配置: {self.script_config_path}")
         self._recover_previous_run()
@@ -223,22 +223,36 @@ class GeneralExpander(UserExpander[GeneralConfig]):
         )
         return worker(self, user, config, device=device)
 
+    def _settle_native_config(self, child):
+        # 保存也通过 stop 触发。只有明确保存或代理正常完成，才接受原生配置改动。
+        self.restore_pending = True
+        if (
+            not child.use_mas_config
+            and child.error is None
+            and child.keep_native_changes
+        ):
+            self._snapshot_external_config()
+        else:
+            self._restore_external_config()
+        self.restore_pending = False
+
     async def spawn(self, child):
-        # L3 已锁定当前账号，分身也已取回账号及关联计划的快照。
-        # 在下发下一份账号配置前恢复现场，不能让没有配置的账号继承上一个账号的改动。
         try:
             await super().spawn(child)
-        finally:
-            if (
-                not child.use_mas_config
-                and not self.task_info.view_only
-                and self.task_info.native_config_action not in ("close", "timeout")
-            ):
-                self._snapshot_external_config()
-            else:
-                self.restore_pending = True
-                self._restore_external_config()
-                self.restore_pending = False
+        except BaseException:
+            # 中断沿调用链传播，恢复失败保留快照，不能覆盖原始中断。
+            try:
+                self._settle_native_config(child)
+            except Exception:
+                logger.exception("中断后处理原生配置失败，保留快照")
+            raise
+        try:
+            self._settle_native_config(child)
+        except Exception as recovery_error:
+            # L4 已记录的业务异常与恢复异常都应可追溯，并阻止下一个账号接手残留现场。
+            if child.error is not None:
+                raise child.error from recovery_error
+            raise
 
     async def finish(self):
         if not self.external_config_snapshot_ready:

@@ -63,11 +63,11 @@ async def scheduler(monkeypatch):
     sid = scripts.add(GeneralConfig, payload={"Info": {"Name": "script"}})
     await scripts.commit()
     for name in ("first", "second"):
-        scripts[sid].UserData.add(
+        scripts[sid].users.add(
             GeneralUserConfig,
             payload={"Info": {"Name": name, "Status": True, "RemainedDay": -1}},
         )
-    await scripts[sid].UserData.commit()
+    await scripts[sid].users.commit()
     manager = _TaskManager()
     manager.plugin_expander = Builtin
     notify = MagicMock()

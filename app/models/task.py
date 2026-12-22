@@ -640,17 +640,6 @@ class TaskItem(RuntimeEntry):
             raise ValueError("instance_idx 必须为非负整数")
         return value
 
-    def is_target_user(self, user_id):
-        """[兼容旧专项] 按原有接口查询用户是否被选中；新 L3 直接派发 L1 已选定的用户运行节点。"""
-        return (
-            self.mode != TaskMode.AUTO_PROXY
-            or self.current_index < 0
-            or any(
-                u.user_id == user_id
-                for u in self.script_list[self.current_index].users.values()
-            )
-        )
-
     @virtual_field("info.result")
     def compute_result(self) -> str:
         if not self.scripts:

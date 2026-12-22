@@ -35,6 +35,17 @@ logger = get_logger("通用脚本设置")
 class ScriptConfigTask(ScriptConfigWorker):
     """脚本设置模式"""
 
+    # 正常保存和关闭同样通过 stop 发起，由本层区分正常结束、超时和中断。
+    mark_user_cancelled = False
+
+    @property
+    def keep_native_changes(self):
+        return (
+            self._launched
+            and not self.task_info.view_only
+            and self.task_info.native_config_action == "save"
+        )
+
     def __init__(self, expander, user, config, *, device=None):
         super().__init__(expander, user, config, device=device)
         self.script_config = expander.script_config
@@ -162,23 +173,22 @@ class ScriptConfigTask(ScriptConfigWorker):
         )
 
     async def finish(self):
-        if not self._launched:
+        if self._launched:
+            await self.general_process_manager.kill()
+            await process.kill_process(self.script_set_exe_path)
+        if self.error is not None:
             return
-
-        await self.general_process_manager.kill()
-        await process.kill_process(self.script_set_exe_path)
-        del self.general_process_manager
+        if not self._launched or self.task_info.native_config_action not in (
+            "save",
+            "close",
+        ):
+            await self.cur_user_item.set_state(status="已取消")
+            return
+        if self.keep_native_changes:
+            self._save_config()
         await self.cur_user_item.set_state(status="完成")
 
-        # 查看会话：只读预览，不把 GUI 内的改动回写 MAS 配置副本（原生配置
-        # 现场由 L3 的任务前快照还原）
-        if self.task_info.view_only:
-            logger.success("通用脚本查看结束（只读，不回写配置）")
-            return
-
-        # 老入口未附带操作时沿用原有保存行为。
-        if self.task_info.native_config_action in ("close", "timeout"):
-            return
+    def _save_config(self):
         if not self.use_mas_config:
             logger.info("脚本原生来源配置：跳过回写独立配置")
             return

@@ -18,6 +18,14 @@ def check_session(config: GeneralConfig, context: ExecutionSessionCheckContext):
         script.ScriptPath and script.ConfigPath and script.LogPath
     ):
         return "unsupported_config"
+    # 分身只挂载客户端游戏，不能把缺失的模拟器句柄解释为无需启动游戏。
+    if config.Game.Enabled:
+        if config.Game.Type == "Emulator":
+            return "unsupported_config"
+        if config.Game.Type == "Client" and (
+            config.game.game_id == "-" or config.game.device_id == "-"
+        ):
+            return "unsupported_config"
     return None
 
 

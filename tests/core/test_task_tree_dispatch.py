@@ -69,7 +69,7 @@ async def test_queue_account_scope_keeps_valid_accounts_and_accepts_manual_overr
     monkeypatch,
 ):
     manager, scripts, queues, sid = scheduler
-    first, second = scripts[sid].UserData.keys()
+    first, second = scripts[sid].users.keys()
     deleted = uuid4()
     qid = queues.add(
         QueueConfig, payload={"Info": {"AfterAccomplish": PowerSignal.SHUTDOWN}}
@@ -121,7 +121,7 @@ async def test_queue_account_scope_keeps_valid_accounts_and_accepts_manual_overr
 @pytest.mark.asyncio
 async def test_queue_with_only_deleted_selected_accounts_skips_shutdown(scheduler):
     manager, scripts, queues, sid = scheduler
-    first, _ = scripts[sid].UserData.keys()
+    first, _ = scripts[sid].users.keys()
     qid = queues.add(
         QueueConfig, payload={"Info": {"AfterAccomplish": PowerSignal.SHUTDOWN}}
     )
@@ -129,8 +129,8 @@ async def test_queue_with_only_deleted_selected_accounts_skips_shutdown(schedule
     items = queues[qid].QueueItem
     items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [first]}})
     await items.commit()
-    scripts[sid].UserData.remove(first)
-    await scripts[sid].UserData.commit()
+    scripts[sid].users.remove(first)
+    await scripts[sid].users.commit()
 
     with patch("app.core.Power.set_signal", AsyncMock()) as set_signal:
         task_id = await manager.start(
@@ -159,7 +159,7 @@ async def test_queue_power_after_selected_account_deleted_during_pre_script(
 ):
     manager, scripts, queues, sid = scheduler
     script = scripts[sid]
-    first, second = script.UserData.keys()
+    first, second = script.users.keys()
     pre_script = tmp_path / "before.py"
     pre_script.touch()
     executable = tmp_path / "script.exe"
@@ -214,8 +214,8 @@ async def test_queue_power_after_selected_account_deleted_during_pre_script(
         assert [u.user_id for u in run.task_info.script_list[0].user_list] == [
             str(first)
         ]
-        script.UserData.remove(first)
-        await script.UserData.commit()
+        script.users.remove(first)
+        await script.users.commit()
         before_finished.set()
         await asyncio.wait_for(run.accomplish.wait(), 4)
 
@@ -248,7 +248,7 @@ async def test_general_queue_power_when_preparation_fails(
 ):
     manager, scripts, queues, sid = scheduler
     script = scripts[sid]
-    first, _ = script.UserData.keys()
+    first, _ = script.users.keys()
     executable = tmp_path / "script.exe"
     executable.touch()
     script.Script.ScriptPath = executable
@@ -258,8 +258,8 @@ async def test_general_queue_power_when_preparation_fails(
         script.Script.LogPath = tmp_path / "script.log"
     await script.commit()
     if expired:
-        script.UserData[first].Info.RemainedDay = 0
-        await script.UserData[first].commit()
+        script.users[first].Info.RemainedDay = 0
+        await script.users[first].commit()
 
     qid = queues.add(
         QueueConfig, payload={"Info": {"AfterAccomplish": PowerSignal.SHUTDOWN}}
@@ -398,7 +398,7 @@ async def test_queue_item_account_update_preserves_scope_on_unrelated_patches(
     from app.api.queue import QueueItemUpdateIn, update_item
 
     _, scripts, queues, sid = scheduler
-    first = next(iter(scripts[sid].UserData.keys()))
+    first = next(iter(scripts[sid].users.keys()))
     qid = queues.add(QueueConfig)
     await queues.commit()
     items = queues[qid].QueueItem

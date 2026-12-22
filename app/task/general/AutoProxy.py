@@ -72,9 +72,9 @@ from app.utils.common.process.manager import (
     has_process_window,
     wait_process_window_ready,
 )
-from app.utils.common.process.scope import current_process_scope
 
 from .log_protocol import parse_marker
+from .tools.backup_archive import data_root, mas_config_dir
 
 logger = get_logger("通用脚本自动代理")
 
@@ -183,6 +183,8 @@ class AutoProxyTask(AutoProxyWorker):
                 self.game_manager = await GameManager.get_emulator_instance(
                     game_target_id(self.script_config), device=self.device
                 )
+                if self.game_manager is None:
+                    raise ValueError("未取得模拟器设备，请检查游戏与设备绑定")
             else:
                 self.game_manager = ClientProcess(self.device)
         script_config_path = self.script_config.Script.ConfigPath
@@ -194,9 +196,7 @@ class AutoProxyTask(AutoProxyWorker):
         plan_id = self.cur_user_config.Info.PlanMode
         self.plan_template_dir: Path | None = None
         if plan_id == "Fixed":
-            self.mas_config_dir = (
-                Config.data_path / script_id / str(self.cur_user_uid) / "ConfigFile"
-            )
+            self.mas_config_dir = mas_config_dir(script_id, str(self.cur_user_uid))
         else:
             plan = Config.PlanConfig[plan_id]
             self._plan = plan
@@ -204,11 +204,11 @@ class AutoProxyTask(AutoProxyWorker):
             if Config.PlanConfig.get(plan_id) is not plan or plan.deleted:
                 raise ValueError("通用计划已删除或替换")
             self.plan_template_dir = plan_directory(
-                data_path=Config.data_path, plan=plan, script_id=script_id
+                data_path=data_root(), plan=plan, script_id=script_id
             )
             # 重试跨过换日时间也要使用本账号开始时选中的模板与副本。
             self.mas_config_dir = plan_directory(
-                data_path=Config.data_path,
+                data_path=data_root(),
                 plan=plan,
                 script_id=script_id,
                 day=self.plan_template_dir.parent.name,
@@ -822,7 +822,7 @@ class AutoProxyTask(AutoProxyWorker):
                 self.script_config_path,
             )
             _utils_io.mark_native_config_injected(
-                Path.cwd() / f"data/{self.script_info.script_id}/Temp",
+                self.expander.temp_path,
                 self.script_config_path,
                 script_id=self.script_info.script_id,
             )
@@ -957,12 +957,6 @@ class AutoProxyTask(AutoProxyWorker):
         """正常失败在关进程前采集，异常中止在收尾补发。"""
         if self._attempt_started and self._replay is None and not self.stopped_manually:
             self._replay = tasks.create_task(_failure_replay())
-            if scope := current_process_scope.get():
-
-                async def cancel_replay():
-                    self._replay.cancel()
-
-                scope.add_check("通用脚本失败回放", cancel_replay, timeout=1)
             await asyncio.sleep(0)
 
     async def _save_result(self):
@@ -1004,8 +998,6 @@ class AutoProxyTask(AutoProxyWorker):
         else:
             logger.warning(f"账号 {self.cur_user_uid} 的自动代理任务未完成")
             await self.cur_user_item.set_state(status="异常")
-
-        await self.run_user_scripts_after()
 
         history_records = []
         for t, log_item in self.cur_user_item.iter_history_logs():
@@ -1140,6 +1132,10 @@ class AutoProxyTask(AutoProxyWorker):
             type=protocol.TASK_NOTICE,
             data=WSTaskNoticeData(level="error", message=f"自动代理任务出现异常: {e}"),
         )
+
+    @property
+    def keep_native_changes(self):
+        return self.run_complete and not self.stopped_manually
 
     @property
     def stopped_manually(self):

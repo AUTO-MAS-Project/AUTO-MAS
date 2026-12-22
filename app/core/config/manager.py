@@ -21,8 +21,8 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -83,7 +83,6 @@ from app.models.config import (
 from app.models.config.game_binding import AccountGameBinding, GameBindingOwner
 from app.models.schema import PlanComboxConsumer, ScriptStatusOverviewItem
 from app.models.script_access import entry_name, script_users
-from app.models.script_contracts import ScriptConfigHandler
 from app.utils import constants as _utils_constants
 from app.utils import get_logger, is_supervised
 from app.utils import io as _utils_io
@@ -205,14 +204,6 @@ class AppConfig:
             else self.work_path
         )
 
-        # [兼容旧专项] 存量配置回调索引；专项插件化后由配置自身处理，随旧入口一并移除。
-        self._script_config_handlers: dict[
-            type[ConfigEntry], ScriptConfigHandler | None
-        ] = {}
-        self._restore_pool_resolver: (
-            Callable[["ConfigEntry"], list["_utils_config_restore.ConfigRestorePool"]]
-            | None
-        ) = None
         # 不同托管也可能指向同一脚本目录，失败回滚不能覆盖另一份已恢复的文件。
         self._backup_restore_lock = asyncio.Lock()
 
@@ -747,17 +738,8 @@ class AppConfig:
                 if first_only and (existing := next(users.items(), None)) is not None:
                     return existing
 
-                if isinstance(script_config, ScriptEntry):
-                    # 插件用户集合在类型声明时已收窄，不再通过另一份处理器登记账号类。
-                    user_class = next(iter(script_config.users.entry_types.values()))
-                else:
-                    handler = self._get_script_config_handler(script_config)
-                    user_class = (
-                        handler.user_config_class if handler is not None else None
-                    )
-                if user_class is None:
-                    raise TypeError(f"不支持的托管配置类型: {type(script_config)}")
-
+                # 由托管声明的集合决定账号类型。
+                (user_class,) = users.entry_types.values()
                 if native_defaults and payload is None:
                     payload = self._native_user_defaults(script_config)
                 explicit_game = isinstance(payload, dict) and "game" in payload
@@ -775,23 +757,13 @@ class AppConfig:
         """等待已提交配置落盘，供注入的专项服务使用。"""
         await config_manager.flush()
 
-    # ════════════ 配置恢复（宿主注入池解析，门面绑定上下文） ════════════
-
-    def set_restore_pool_resolver(
-        self,
-        resolver: Callable[
-            ["ConfigEntry"], list["_utils_config_restore.ConfigRestorePool"]
-        ],
-    ) -> None:
-        """[兼容旧专项] 装配旧专项恢复池解析函数；插件自行提供恢复接口。"""
-
-        self._restore_pool_resolver = resolver
+    # ════════════ 配置恢复（适配器声明恢复池，宿主绑定上下文） ════════════
 
     @contextmanager
     def _using_restore_service(
         self, script_id: str, user_id: str | None, target: str, *, force: bool = False
     ) -> Iterator["_utils_config_restore.ConfigRestoreService"]:
-        """[兼容旧专项] 通过原有解析函数取得恢复池并构建运行时服务。
+        """在适配器调用期间取得恢复池并构建运行时服务。
 
         专项只声明池表（普通函数，显式收 :class:`RestoreContext`），由宿主
         负责选择。``force`` 随上下文下发，供专项池的恢复函数读取
@@ -801,16 +773,9 @@ class AppConfig:
         from app.utils.common.config import restore as _utils_config_restore
 
         script_config = self.ScriptConfig[uuid.UUID(script_id)]
-        scope: AbstractContextManager[Sequence[_utils_config_restore.ConfigRestorePool]]
-        if isinstance(script_config, ScriptEntry):
-            from app.core import Plugin
+        from app.core import Plugin
 
-            scope = Plugin.use_script_restore_pools(script_config)
-        else:
-            if self._restore_pool_resolver is None:
-                raise RuntimeError("配置恢复未初始化：请先由宿主装配恢复池解析函数")
-            scope = nullcontext(self._restore_pool_resolver(script_config))
-        with scope as pools:
+        with Plugin.use_script_restore_pools(script_config) as pools:
             pool = next((pool for pool in pools if pool.key == target), None)
             if pool is None:
                 raise ValueError(f"不支持的恢复目标: {target}")
@@ -959,38 +924,11 @@ class AppConfig:
                 await _update_config_entry(user_config, data)
         return True
 
-    def bind_script_config_handler(
-        self, entry_type: type[ConfigEntry], handler: ScriptConfigHandler | None
-    ) -> None:
-        """[兼容旧专项] 绑定存量配置回调，待插件配置能力接管后移除。
-
-        新插件通过配置类型、信号及自身任务实现业务，不新增此兼容绑定。
-        """
-        if entry_type in self._script_config_handlers:
-            raise ValueError(f"重复的配置处理器登记: {entry_type.__name__}")
-        self._script_config_handlers[entry_type] = handler
-
-    def _get_script_config_handler(
-        self, script: ConfigEntry
-    ) -> ScriptConfigHandler | None:
-        """查找旧专项登记的配置回调。"""
-        if isinstance(script, ScriptEntry):
-            return None
-        # 按确切类型查：子类不因父类登记过就拿到父类的回调（M9A、MSS 各自登记）。
-        entry_type = type(script)
-        if entry_type in self._script_config_handlers:
-            return self._script_config_handlers[entry_type]
-        raise RuntimeError(f"专项配置处理器未登记: {type(script).__name__}")
-
     def script_supports_mod_avd(self, script: ConfigEntry) -> bool:
-        """[兼容旧专项] 读取旧设备表单的能力标记；插件由自身配置和任务校验设备。"""
-        if isinstance(script, ScriptEntry):
-            from app.core import Plugin
+        from app.core import Plugin
 
-            decl = Plugin.script_decl(script)
-            return decl is not None and decl.supports_mod_avd
-        handler = self._get_script_config_handler(script)
-        return handler is not None and handler.supports_mod_avd
+        decl = Plugin.script_decl(script)
+        return decl is not None and decl.supports_mod_avd
 
     async def _remove_start_on_open(self, uid: uuid.UUID) -> None:
         """删除托管或队列后尽力从分身临时启动清单移除；失败只记日志，不影响删除。"""
@@ -1037,19 +975,12 @@ class AppConfig:
             raise ValueError("账号不存在")
 
         user_config_dir = self.data_path / f"{script_id}/{user_id}"
-        handler = self._get_script_config_handler(script_config)
         user = script_users(script_config)[user_uid]
         if isinstance(user, UserEntry) and not isinstance(user, GeneralUserConfig):
             directory = user.info.config_path
             if not directory:
                 raise ValueError("账号尚未提供可用的配置目录")
             user_config_dir = Path(directory)
-        elif handler is not None and handler.user_config_directory is not None:
-            user_config_dir = handler.user_config_directory(
-                script_config,
-                script_users(script_config)[user_uid],
-                data_path=self.data_path,
-            )
         user_config_dir.mkdir(parents=True, exist_ok=True)
 
         return user_config_dir

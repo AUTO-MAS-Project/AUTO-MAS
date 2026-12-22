@@ -2654,3 +2654,40 @@ async def test_general_adapter_can_be_loaded_by_child_session(scheduler, tmp_pat
             session=ExecutionSessionSpec.resolve("child_session")
         )
         assert await decl.execution_session_reason(script, ctx) is None
+        script.Game.Enabled = True
+        script.Game.Type = "Emulator"
+        await script.commit()
+        assert await decl.execution_session_reason(script, ctx) == "unsupported_config"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["ScriptConfig", "ScriptView"])
+async def test_native_editor_never_acquires_child_session(scheduler, monkeypatch, mode):
+    from unittest.mock import AsyncMock
+
+    from app.models.task import TaskMode
+    from app.task.script_expander import ScriptExpander
+    from tests.support.scheduler import create_runtime_tree
+
+    manager, scripts, _, sid = scheduler
+    root, row, _ = await create_runtime_tree(
+        script_id=str(sid), user_id=str(next(iter(scripts[sid].users.keys())))
+    )
+    root.info.mode = TaskMode(mode)
+    await root.commit()
+    row.info.execution_session = ExecutionSessionSpec(kind="child_session")
+    await row.commit()
+    acquire = AsyncMock()
+    monkeypatch.setattr(
+        "app.task.script_expander.sessions.acquire_session_lease", acquire
+    )
+    probe = AsyncMock(return_value=None)
+    monkeypatch.setattr("app.task.script_expander.query_task_reason", probe)
+    run = ScriptExpander(root, manager)
+    try:
+        await run._run_script(row)
+    finally:
+        await run._prefetch.close()
+    acquire.assert_not_awaited()
+    probe.assert_not_awaited()
+    assert row.status == "异常" and "仅支持主桌面" in row.log

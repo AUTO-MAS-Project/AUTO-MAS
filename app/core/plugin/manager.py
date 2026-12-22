@@ -2094,11 +2094,10 @@ class _PluginManager:
                 classes[key] = decl.script_type
         return classes
 
-    async def check_prefetch(self, config):
-        """只读取当前声明，公开调用门防止与插件卸载并发。"""
+    def active_script(self, config):
+        """内置适配器没有卸载生命周期，外置适配器必须处于启用状态。"""
         if builtin := self._builtin_adapter(config):
-            check = builtin.decl.prefetch_check
-            return await check(config) if check else []
+            return builtin.decl, None
         for record in self.list_plugins():
             decl = self.script_types.get(record.uid)
             if (
@@ -2106,10 +2105,20 @@ class _PluginManager:
                 and decl is not None
                 and type(config) is decl.script_type
             ):
-                if decl.prefetch_check is None:
-                    return []
-                return await self._calls[record.uid].wrap(decl.prefetch_check)(config)
-        raise PluginPrecheckError("托管所属插件当前不可用")
+                return decl, record
+        return None, None
+
+    async def check_prefetch(self, config):
+        """只读取当前声明，公开调用门防止与插件卸载并发。"""
+        decl, record = self.active_script(config)
+        if decl is None:
+            raise PluginPrecheckError("托管所属插件当前不可用")
+        if decl.prefetch_check is None:
+            return []
+        check = decl.prefetch_check
+        if record is not None:
+            check = self._calls[record.uid].wrap(check)
+        return await check(config)
 
     def registered_tool(self, record: PluginRecord) -> ToolRegistration | None:
         if record.info.state != PluginState.ENABLED:
@@ -2186,21 +2195,12 @@ class _PluginManager:
 
     def resolve_script_expander(self, script, config, *, device=None):
         """托管锁内按内置或已启用的插件声明分派。"""
-        if builtin := self._builtin_adapter(config):
-            return builtin.decl.expander_class(script, config, device=device)
-        from app.models.config import ScriptEntry
-
-        if not isinstance(config, ScriptEntry):
-            return None
-        for record in self.list_plugins():
-            decl = self.script_types.get(record.uid)
-            if record.info.state != PluginState.ENABLED or decl is None:
-                continue
-            if type(config) is decl.script_type:
-                if script.task_info.info.mode not in decl.supported_modes:
-                    raise PluginPrecheckError("该插件不支持当前执行模式")
-                return decl.expander_class(script, config, device=device)
-        raise PluginPrecheckError("托管所属插件当前不可用")
+        decl, _ = self.active_script(config)
+        if decl is None:
+            raise PluginPrecheckError("托管所属插件当前不可用")
+        if script.task_info.info.mode not in decl.supported_modes:
+            raise PluginPrecheckError("该插件不支持当前执行模式")
+        return decl.expander_class(script, config, device=device)
 
     # ==================== 失败分支 ====================
 

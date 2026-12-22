@@ -573,7 +573,7 @@ async def test_cross_base_restore_keeps_original_files_on_failure(
     await Config.ScriptConfig.commit()
     script = Config.ScriptConfig[script_uid]
     assert isinstance(script, GeneralConfig)
-    users = script.UserData
+    users = script.users
     user_uid = users.add(GeneralUserConfig, payload={"Info": {"Base": "independent"}})
     await users.commit()
     user = users[user_uid]

@@ -1816,6 +1816,17 @@ def _backup_legacy_adapter(
             return
 
 
+def _has_legacy_users(script: dict) -> bool:
+    if "UserData" in script or "users" not in script:
+        return True
+    # 手工迁移的档案可能仅改过外层集合，账号通知仍使用旧键。
+    return any(
+        "Notify_CustomWebhooks" in user
+        for user in script["users"].get("data", {}).values()
+        if isinstance(user, dict)
+    )
+
+
 def backup_legacy_adapter_users(
     config_path: Path, adapter: str, config_type: str, *, legacy_only: bool = False
 ) -> None:
@@ -1830,7 +1841,7 @@ def backup_legacy_adapter_users(
         entries = document.get("data", document)
         if any(
             item["type"] == config_type
-            and (not legacy_only or "users" not in entries.get(item["uid"], {}))
+            and (not legacy_only or _has_legacy_users(entries.get(item["uid"], {})))
             for item in index
         ):
             backup.parent.mkdir(parents=True, exist_ok=True)
@@ -1857,21 +1868,7 @@ def backup_legacy_maafw_documents(config_path: Path) -> None:
 
 def backup_legacy_zzzod_users(config_path: Path) -> None:
     """在插件接手旧结构前保留索引原件，供回退旧版宿主时还原。"""
-    for name in ("scripts.yaml", "ScriptConfig.json"):
-        path = config_path / name
-        backup = config_path / "legacy-zzzod-plugin" / name
-        if backup.exists() or not path.is_file() or is_blank_file(path):
-            continue
-        document = _utils_io.read_dict_file(path)
-        index = document.get("order", document.get("instances", []))
-        entries = document.get("data", document)
-        if any(
-            item["type"] == "ZzzOdConfig"
-            and "users" not in entries.get(item["uid"], {})
-            for item in index
-        ):
-            backup.parent.mkdir(parents=True, exist_ok=True)
-            _utils_io.atomic_write(backup, path.read_bytes())
+    backup_legacy_adapter_users(config_path, "zzzod", "ZzzOdConfig", legacy_only=True)
 
 
 def backup_legacy_maaend_documents(config_path: Path) -> None:

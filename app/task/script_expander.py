@@ -280,7 +280,8 @@ class ScriptExpander(TaskBase):
                 if target.kind != "main":
                     pre_dispatch_failed = True
                     if (
-                        not isinstance(entry, ScriptEntry)
+                        self.task_info.mode != TaskMode.AUTO_PROXY
+                        or not isinstance(entry, ScriptEntry)
                         or self.dispatcher.plugin_expander is None
                     ):
                         raise ValueError("该托管仅支持主桌面")
