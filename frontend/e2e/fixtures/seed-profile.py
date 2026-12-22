@@ -59,9 +59,8 @@ def copy_source_projects(projects_root: Path, repo_plugins: Path) -> None:
     ]
     if not projects:
         raise RuntimeError(f"未找到插件源码工程：{projects_root}")
-    repo_projects = {project.resolve() for project in repo_plugins.iterdir()}
     for project in projects:
-        if project.name == "auto_mas_core" or project.resolve() in repo_projects:
+        if project.name == "auto_mas_core":
             continue
         shutil.copytree(
             project,
@@ -139,7 +138,7 @@ async def main() -> None:
     plugins_only = "--plugins-only" in sys.argv
     if source_projects := os.environ.get("AUTO_MAS_E2E_PLUGIN_PROJECTS"):
         copy_source_projects(Path(source_projects), repo_plugins)
-    local = source_adapter_names(repo_plugins, Config.plugins_path)
+    local = source_adapter_names(Config.plugins_path)
     names = [name for name in GAME_ADAPTERS if name in local]
     names.extend(
         name

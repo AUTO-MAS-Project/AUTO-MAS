@@ -14,12 +14,11 @@ from .ops import (
     site_dir,
     uninstall,
 )
-from .precheck import CoreCompat, check_core, precheck_core_bump
+from .precheck import CoreCompat, precheck_core_bump
 
 __all__ = [
     "CoreCompat",
     "candidates",
-    "check_core",
     "ensure",
     "install",
     "mark_ok",

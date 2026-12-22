@@ -26,6 +26,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from blinker import Namespace
+from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
@@ -101,32 +102,6 @@ logger = get_logger("插件管理")
 # 停用、重载、卸载时等待在途调用收尾的上限（秒）。到时仍有调用没结束就拒绝本次操作、恢复准入，
 # 不让一次生命周期操作无限期挡住正在运行的托管。
 _PAUSE_DRAIN_TIMEOUT = 15.0
-# [迁移期，后续移除] 防止旧插件的配置钩子被新宿主静默跳过。
-# 配套插件完成新契约迁移、支持基线排除旧实现后，连同检测函数及启用检查移除。
-# 移除范围见 docs/plugin/backend.md「迁移期检查」。
-_RETIRED_SCRIPT_CONFIG_HOOKS = (
-    "initialize",
-    "validate_update",
-    "on_script_cloned",
-    "on_script_removed",
-    "prepare_user_read",
-    "on_user_added",
-    "prepare_user_update",
-)
-
-
-def _has_retired_config_hook(plugin_cls: type | None) -> bool:
-    """迁移期识别旧配置钩子，随旧插件支持窗口结束移除。"""
-    return (
-        plugin_cls is not None
-        and issubclass(plugin_cls, ScriptAdapterPlugin)
-        and any(
-            callable(getattr(plugin_cls, hook, None))
-            for hook in _RETIRED_SCRIPT_CONFIG_HOOKS
-        )
-    )
-
-
 _BUSY_MESSAGE = "插件系统忙，请稍后重试"
 
 
@@ -431,43 +406,6 @@ class _PluginManager:
                 if not managed and not is_development_environment()
                 else None
             )
-            # 现有配置仍依赖旧声明时，须在导入前确认升级就绪；否则中止并保留原配置。
-            # 低于下限的专项连同其他缺包一并列进缺包清单，修复页一次拿到全部插件。
-            below: list[tuple[PluginRecord, PluginPrecheckError]] = []
-            for name in minimums:
-                record = self._record_by_plugin_id(name)
-                if (
-                    record is not None
-                    and record.info.source == "installed"
-                    and record._project_dir is not None
-                ):
-                    try:
-                        self._check_config_signal_adapter_version(
-                            name, record.info.version
-                        )
-                    except PluginPrecheckError as error:
-                        below.append((record, error))
-            if below:
-                from app.core.plugin.required import (
-                    build_missing_plugin,
-                    missing_plugins_error,
-                    preload_missing_plugins,
-                )
-
-                missing = preload_missing_plugins(
-                    Config.config_path, Config.plugin_registry.values()
-                )
-                seen = {item.plugin_name for item in missing}
-                for record, _ in below:
-                    name = record.info.plugin_name
-                    if name and name not in seen:
-                        seen.add(name)
-                        missing.append(
-                            build_missing_plugin(
-                                name, None, "version_mismatch", record=record
-                            )
-                        )
-                raise missing_plugins_error(missing) from below[0][1]
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
@@ -486,6 +424,16 @@ class _PluginManager:
                     await self.load(
                         record, held=True, _installed_context=installed_context
                     )
+                except PluginPrecheckError as error:
+                    # 不兼容当前宿主的插件不挂载，明确停在 UNLOADED，启用按钮天然不可用。
+                    logger.warning(
+                        "启动时未挂载插件 {}: {}", record.info.plugin_name, error
+                    )
+                    if record.info.state != PluginState.UNLOADED:
+                        record.info.state = PluginState.UNLOADED
+                        await record.commit()
+                    self._remember_startup_error(record, error)
+                    continue
                 except Exception as error:
                     logger.exception(f"启动时加载插件失败: {record.info.plugin_name}")
                     self._remember_startup_error(record, error)
@@ -682,6 +630,86 @@ class _PluginManager:
         if ChangeGate.active is not None and ChangeGate.active.owner_id == owner:
             ChangeGate.abort(owner, source="legacy_plugin")
 
+    def _mount_denial(
+        self, record: PluginRecord, records: Sequence[PluginRecord]
+    ) -> str | None:
+        """递归判定插件能否挂载：宿主与每个已登记上游插件都允许且版本匹配才放行。"""
+        by_package = {
+            canonicalize_name(item.info.package_name): item
+            for item in records
+            if item.info.package_name
+        }
+        core_canon = canonicalize_name(CORE_DISTRIBUTION_NAME)
+        cache: dict[str, str | None] = {}
+        visiting: set[str] = set()
+
+        def check(current: PluginRecord) -> str | None:
+            if current.info.is_core:
+                return None
+            name = current.info.plugin_name
+            if name in cache:
+                return cache[name]
+            if name in visiting:
+                return "存在循环依赖，无法挂载"
+            visiting.add(name)
+            try:
+                for raw in current.info.requires_dist:
+                    try:
+                        requirement = Requirement(raw)
+                    except InvalidRequirement:
+                        continue
+                    if (
+                        requirement.marker is not None
+                        and not requirement.marker.evaluate()
+                    ):
+                        continue
+                    dep_pkg = canonicalize_name(requirement.name)
+                    if dep_pkg == core_canon:
+                        if self._core_pep440 and not requirement.specifier.contains(
+                            self._core_pep440, prereleases=True
+                        ):
+                            reason = (
+                                f"与当前主程序版本不兼容（要求 {requirement.specifier}，"
+                                f"当前 {self._core_pep440}），请更新插件"
+                            )
+                            cache[name] = reason
+                            return reason
+                        continue
+                    upstream = by_package.get(dep_pkg)
+                    if upstream is None or upstream is current:
+                        continue
+                    upstream_reason = check(upstream)
+                    if upstream_reason is not None:
+                        reason = (
+                            f"上游插件 {upstream.info.plugin_name} 不可挂载："
+                            f"{upstream_reason}"
+                        )
+                        cache[name] = reason
+                        return reason
+                    if requirement.specifier:
+                        upstream_ver = upstream.info.version
+                        try:
+                            matched = bool(
+                                upstream_ver
+                            ) and requirement.specifier.contains(
+                                Version(upstream_ver), prereleases=True
+                            )
+                        except InvalidVersion:
+                            matched = False
+                        if not matched:
+                            reason = (
+                                f"上游插件 {upstream.info.plugin_name} 版本不兼容"
+                                f"（要求 {requirement.specifier}，当前 {upstream_ver or '未知'}）"
+                            )
+                            cache[name] = reason
+                            return reason
+                cache[name] = None
+                return None
+            finally:
+                visiting.discard(name)
+
+        return check(record)
+
     def _verify_installed_environment(
         self, record: PluginRecord, context: _InstalledLoadContext | None = None
     ) -> None:
@@ -743,8 +771,11 @@ class _PluginManager:
         if not record.info.import_name:
             await discover.refresh()
         try:
-            if record.info.source == "installed":
-                self._check_config_signal_adapter_version(name, record.info.version)
+            from app.core.config import Config
+
+            denial = self._mount_denial(record, list(Config.plugin_registry.values()))
+            if denial is not None:
+                raise PluginPrecheckError(f"插件 {record.info.plugin_name} {denial}")
             self._verify_installed_environment(record, _installed_context)
         except PluginPrecheckError as exc:
             record.info.last_error = str(exc)
@@ -812,13 +843,6 @@ class _PluginManager:
         self._assert_allowed(record, "enable")
         if self._is_enabled(record, ctx=ctx):
             return {}
-        if _has_retired_config_hook(record._plugin_cls):
-            raise PluginPrecheckError(
-                f"插件 `{name}` 仍使用已停用的托管配置钩子，请更新插件后重试",
-                payload={"name": name},
-            )
-        if record.info.source == "installed":
-            self._check_config_signal_adapter_version(name, record.info.version)
         # 受控插件：未通过神秘入口校验时不可启用。已安装并启用的存量不受影响——
         # 它的启用请求走上面的早退，重载时拆下游再恢复的那一段由内部语境放行，
         # 因此跨日失效或手动锁定都不会让在用的插件掉线。
@@ -1365,6 +1389,11 @@ class _PluginManager:
         path_list = list(dep_path or [])
         name = record.info.plugin_name
         uid_s = str(record.uid)
+        from app.core.config import Config
+
+        denial = self._mount_denial(record, list(Config.plugin_registry.values()))
+        if denial is not None:
+            raise PluginPrecheckError(f"插件 {name} {denial}")
         self._verify_installed_environment(record)
         if record._plugin_cls is None:
             raise PluginNotFoundError(f"插件不在列表中: {name}", payload={"name": name})
@@ -1374,19 +1403,14 @@ class _PluginManager:
             )
         self._assert_allowed(record, "reload")
 
-        # 触碰旧运行实例（pre_reload）及拆卸下游之前，先对新源码执行零执行编译与静态合规预检：
-        # 无法编译或合规违约时立即拒绝，不调用旧实例任何钩子，完整保留旧实例与下游照常运行。
+        # 触碰旧运行实例（pre_reload）及拆卸下游之前，先对新源码执行零执行编译检查：
+        # 无法编译时立即拒绝，不调用旧实例任何钩子，完整保留旧实例与下游照常运行。
         if (
             record.info.source == "local"
             and record._project_dir is not None
             and record.info.import_name
         ):
-            from app.plugin.runtime.dev_selection import (
-                check_local_source_compliance,
-                check_local_source_syntax,
-                dev_compliance_enabled,
-                local_source_project_root,
-            )
+            from app.plugin.runtime.local_projects import check_local_source_syntax
 
             syntax_error = check_local_source_syntax(
                 record._project_dir, record.info.import_name
@@ -1396,19 +1420,6 @@ class _PluginManager:
                     f"插件 `{name}` 新源码无法编译或入口缺失，已取消重载并保留旧运行实例：{syntax_error}",
                     payload={"name": name, "error": syntax_error},
                 )
-            if dev_compliance_enabled():
-                project_root = local_source_project_root(record._project_dir)
-                if project_root is not None:
-                    violations = check_local_source_compliance(project_root)
-                    if violations:
-                        summary = "；".join(str(v) for v in violations[:3])
-                        raise PluginPrecheckError(
-                            f"本地插件 `{name}` 新源码未通过重载前静态合规检查，已取消重载并保留旧运行实例：{summary}",
-                            payload={
-                                "name": name,
-                                "findings": [str(v) for v in violations],
-                            },
-                        )
 
         # 钩子只打挂载单例；未挂载则跳过，禁止为钩子静默 new
         hung = record._plugin
@@ -1638,7 +1649,6 @@ class _PluginManager:
                     )
             if version:
                 version = str(Version(version))
-                self._check_config_signal_adapter_version(plugin_id, version)
                 # 市场安装固定条目版本；镜像未同步时只换源，不放宽版本或插件身份。
                 last_error: Exception | None = None
                 async with httpx.AsyncClient(
@@ -2262,19 +2272,6 @@ class _PluginManager:
         record._config = None
 
     # ==================== record / 状态回写 ====================
-
-    @staticmethod
-    def _check_config_signal_adapter_version(name: str, version: str) -> None:
-        """[迁移期，后续移除] 拦截尚未迁入配置信号的专项版本。"""
-        # 与所有调用点、专项迁移下限表一起移除，不影响通用插件依赖及版本校验。
-        from app.core.config.upgrade import config_signal_adapter_minimum
-
-        minimum = config_signal_adapter_minimum(name)
-        if minimum is not None and (not version or Version(version) < minimum):
-            raise PluginPrecheckError(
-                f"当前宿主要求插件 `{name}` 至少为 {minimum}，请更新插件后重试",
-                payload={"name": name, "version": version, "minimum": str(minimum)},
-            )
 
     @staticmethod
     def _startup_minimums() -> dict[str, Version]:

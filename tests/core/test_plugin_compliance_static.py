@@ -860,46 +860,6 @@ def test_dev_and_release_checks_use_actual_sdk_without_environment_override(
     assert prod_report.host_core_version == actual
 
 
-def test_loader_dev_quarantine_blocks_bad_candidate_without_executing(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """单候选违约仅拦自己不拖死健康插件，且不执行其顶层代码。"""
-    # 验证 loader 开发期合规门禁仅拦截单个坏候选，不执行其顶层代码
-    marker = tmp_path / "bad_executed.txt"
-    bad = _write_plugin(
-        tmp_path,
-        plugin_id="bad_isolated",
-        pkg_name="bad_isolated",
-        init_code=(
-            "from pathlib import Path\n"
-            f"Path({str(marker)!r}).write_text('RAN')\n"
-            "from app.core import Config\n"
-            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
-            "class B(BasePlugin): pass\n"
-            "PLUGIN = B\n"
-        ),
-    )
-    from app.models.config import PluginRecord
-    from app.plugin.errors import PluginPrecheckError
-    from app.plugin.runtime import loader
-
-    monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "1")
-    rec = PluginRecord()
-    rec.info.plugin_name = "bad_isolated"
-    rec.info.import_name = "bad_isolated"
-    rec.info.source = "local"
-    rec._project_dir = (bad / "src").resolve()
-
-    raised = False
-    try:
-        loader.load(rec)
-    except PluginPrecheckError as exc:
-        raised = True
-        assert "静态合规检查" in str(exc)
-    assert raised is True
-    assert not marker.exists(), "坏候选在合规拦截前不得执行任何顶层代码"
-
-
 def test_blocker_2_uninstallable_wheel_rejected_and_exact_sha_uv_install_passes(
     tmp_path: Path,
 ) -> None:

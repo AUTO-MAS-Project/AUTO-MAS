@@ -22,10 +22,3 @@ python docs/testing/t11/check_legacy_restore.py $dir/auto_mas_maaend_adapter-0.1
 | 撤包并从注册表删掉记录后补包 | 就绪，按存量配置要求启用 | 同左 |
 
 每次失败后三份配置都与失败前逐字节相同，数据版本不变。
-
-## CI 覆盖
-
-不需要 wheel 的部分由下列用例覆盖，子进程启动桩统一在 [`tests/support/business_startup.py`](../../../tests/support/business_startup.py)：
-
-- [`test_business_readiness_startup.py`](../../../tests/core/test_business_readiness_startup.py)：T05 缺包旧档按插件加载失败（普通、受管），撤包与注册表无记录补包，已配置游戏缺适配器，受管首次启动启用预置插件，用户停用的必需插件照报 `disabled`，低于迁移期下限报 `version_mismatch`，先补到低于下限的旧包失败、正常退出后换合规包重启照常接手，用户对自动登记记录点过停用时照报 `disabled`（宿主用例使用临时目录里的合成插件，不依赖 `.test-plugins`）；
-- [`test_business_readiness_lifespan.py`](../../../tests/core/test_business_readiness_lifespan.py)：经真实 `main.main()` 与健康接口结算三个阶段，发行态就绪冒烟；普通批次的候选配置引用了环境里没有的专项、验证启动失败后，模拟 Runtime 换回同批数据后的盘面，移走归档再启动，验证后端直接使用已还原的数据。

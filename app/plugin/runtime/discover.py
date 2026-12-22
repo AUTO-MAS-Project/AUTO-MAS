@@ -28,7 +28,7 @@ from ..types import (
     PluginCodeDrift,
     SourceChange,
 )
-from .dev_selection import is_ignored_plugin_dir, iter_local_project_dirs
+from .local_projects import is_ignored_plugin_dir, iter_local_project_dirs
 from .markers import PluginMarker, detect_plugin_marker
 from .metadata import distribution_import_name, parse_to_plugin_record
 
@@ -112,12 +112,13 @@ async def _parse_source_package(path: Path, marker: PluginMarker) -> PluginRecor
 
 
 def _source_projects() -> set[Path]:
-    return {
-        project.resolve()
-        for project in iter_local_project_dirs(
-            (Config.plugins_path, Config.source_path / "plugins")
-        )
+    projects = {
+        project.resolve() for project in iter_local_project_dirs((Config.plugins_path,))
     }
+    core_project = Config.source_path / "plugins" / "auto_mas_core"
+    if core_project.is_dir():
+        projects.add(core_project.resolve())
+    return projects
 
 
 def local_libraries() -> list[Path]:

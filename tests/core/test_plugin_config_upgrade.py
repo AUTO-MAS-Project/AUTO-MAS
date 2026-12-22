@@ -376,13 +376,6 @@ kind = sys.argv[1]
 ghost = "0b7d1b71-6f2f-4c22-9c1e-5f43f4b7a101"
 game = "0b7d1b71-6f2f-4c22-9c1e-5f43f4b7a103"
 
-# 发行包安装测试不应命中开发者源码目录中的同名插件。
-source_projects = discover._source_projects
-checkout_plugins = (Config.source_path / "plugins").resolve()
-discover._source_projects = lambda: {
-    project for project in source_projects()
-    if project.parent != checkout_plugins or project.name == "auto_mas_core"
-}
 scripts = {"order": [], "data": {}}
 if kind == "unknown_type":
     scripts["order"].append({"uid": ghost, "type": "GhostConfig"})
@@ -477,14 +470,6 @@ queue = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a105"
 first = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a106"
 second = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a107"
 
-# 只隔离装包传输，实际使用宿主启动、迁移、激活和落盘入口。
-source_projects = discover._source_projects
-checkout_plugins = (Config.source_path / "plugins").resolve()
-discover._source_projects = lambda: {
-    project for project in source_projects()
-    if project.parent != checkout_plugins or project.name == "auto_mas_core"
-}
-
 def indexed(*entries):
     index = [{"uid": uid, "type": kind} for uid, kind, _ in entries]
     data = {uid: value for uid, _, value in entries}
@@ -537,7 +522,7 @@ async def run():
                 assert version == "v2.3"
             else:
                 raise AssertionError("缺少配置依赖却完成了启动")
-        assert attempted == ([] if version == "v2.3" else ["auto-mas-maaend-adapter>=0.1.2"])
+        assert attempted == ([] if version == "v2.3" else ["auto-mas-maaend-adapter"])
         assert not Config.managed_configs_loaded()
     finally:
         await Plugin.shutdown()

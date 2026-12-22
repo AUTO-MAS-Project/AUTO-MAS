@@ -560,52 +560,36 @@ def plugin_targets(
         ):
             continue
         if record.info.source == "local":
-            from app.plugin.runtime.dev_selection import (
-                check_local_source_compliance,
-                dev_compliance_enabled,
-            )
-
             # 源码移除后只保留展示记录，不能将未发布的本地工程转成远端发行包。
-            if record._project_dir is None:
+            path = record._project_dir
+            if path is not None and not (path / "pyproject.toml").is_file():
+                path = path.parent
+            if path is None or not (path / "pyproject.toml").is_file():
                 if record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED:
                     continue
-                if dev_compliance_enabled():
-                    logger.warning(
-                        "本地开发插件 {} 缺少源码路径，已从本轮依赖求解中隔离",
-                        record.info.plugin_name,
-                    )
-                    continue
-                raise PluginError(f"插件缺少本地源码：{record.info.plugin_name}")
-            path = record._project_dir
-            if not (path / "pyproject.toml").is_file():
-                path = path.parent
-            if not (path / "pyproject.toml").is_file():
-                if dev_compliance_enabled():
-                    logger.warning(
-                        "本地开发插件 {} 缺少 pyproject.toml，已从本轮依赖求解中隔离",
-                        record.info.plugin_name,
-                    )
-                    continue
-                raise PluginError(f"插件缺少发行元数据：{record.info.plugin_name}")
-            if dev_compliance_enabled():
-                violations = check_local_source_compliance(path)
-                if violations:
-                    logger.warning(
-                        "本地开发插件 {} 未通过求解前静态合规检查，已暂停并隔离本候选（不影响其他插件）：{}",
-                        record.info.plugin_name,
-                        "；".join(str(v) for v in violations[:3]),
-                    )
-                    continue
-            project = tomllib.loads(
-                (path / "pyproject.toml").read_text(encoding="utf-8")
-            )["project"]
-            requirements = project.get("dependencies", [])
-            if not any(
-                canonicalize_name(Requirement(dep).name)
-                == canonicalize_name(CORE_DISTRIBUTION_NAME)
-                for dep in requirements
-            ):
-                raise PluginError(f"插件未声明 SDK 依赖：{record.info.plugin_name}")
+                logger.warning(
+                    "本地插件 {} 缺少源码或 pyproject.toml，已跳过依赖求解",
+                    record.info.plugin_name,
+                )
+                continue
+            try:
+                project = tomllib.loads(
+                    (path / "pyproject.toml").read_text(encoding="utf-8")
+                )["project"]
+                requirements = project.get("dependencies", [])
+                if not any(
+                    canonicalize_name(Requirement(dep).name)
+                    == canonicalize_name(CORE_DISTRIBUTION_NAME)
+                    for dep in requirements
+                ):
+                    raise ValueError("插件未声明 SDK 依赖")
+            except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+                logger.warning(
+                    "本地插件 {} 无法参与依赖求解，已跳过：{}",
+                    record.info.plugin_name,
+                    exc,
+                )
+                continue
             targets.append(str(path.resolve()))
         elif package:
             canon_pkg = canonicalize_name(package)
@@ -1563,24 +1547,6 @@ async def startup_conflicts(
     if already_ok and challengers:
         return StartupConflictDiagnosis(conflicts=frozenset(challengers))
     return StartupConflictDiagnosis(conflicts=frozenset(conflict_members))
-
-
-async def check_core(
-    *,
-    package=None,
-    version=None,
-    path=None,
-    core_version: str,
-    dependencies: Sequence[str] | None = None,
-) -> CoreCompat:
-    """将指定包版本或本地源码与目标 core 依赖一起解析，返回安装或升级的兼容性结论。"""
-    target = str(path.resolve()) if path is not None else f"{package}=={version}"
-    return await resolve_environment(
-        targets=[target],
-        core_version=core_version,
-        dependencies=dependencies if dependencies is not None else host_dependencies(),
-        constraints=host_constraints(),
-    )
 
 
 async def precheck_core_bump(

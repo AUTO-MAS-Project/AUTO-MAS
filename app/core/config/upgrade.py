@@ -1428,20 +1428,6 @@ _HOST_LIBRARIES: dict[str, str] = {}
 
 # 按 HSR 托管里填的路径推断的引擎插件：不接手托管类型，缺了不妨碍配置激活。
 HSR_ENGINE_PLUGINS = frozenset({"hsr_m7a", "hsr_sra"})
-# [迁移期，后续移除] 旧配置钩子切换为模型信号期间的额外版本下限。
-# 配套插件迁移及支持基线切换完成后，与专用查询、检查及下限合并逻辑一起移除。
-_CONFIG_SIGNAL_ADAPTER_VERSIONS = {
-    "maa_adapter": Version("0.1.10"),
-    "whimbox_adapter": Version("0.1.3"),
-    "bettergi_adapter": Version("0.1.2"),
-    MAAEND_ADAPTER_NAME: Version("0.1.2"),
-    "okww_adapter": Version("0.1.2"),
-    OKNTE_ADAPTER_NAME: Version("0.1.1"),
-    "maafw_adapter": Version("0.3.5"),
-    "m9a_adapter": Version("0.3.4"),
-    "mss_adapter": Version("0.3.4"),
-    "zzzod_adapter": Version("0.1.2"),
-}
 
 
 def _minimum_version(name: str) -> Version | None:
@@ -1449,15 +1435,8 @@ def _minimum_version(name: str) -> Version | None:
     table = bundled_plugins()
     for entry in (*table.adapters, *table.presets, *table.companions):
         if entry.pluginName == name and entry.minVersion is not None:
-            minimum = Version(entry.minVersion)
-            signal_minimum = _CONFIG_SIGNAL_ADAPTER_VERSIONS.get(name)
-            return max(minimum, signal_minimum) if signal_minimum else minimum
-    return _CONFIG_SIGNAL_ADAPTER_VERSIONS.get(name)
-
-
-def config_signal_adapter_minimum(name: str) -> Version | None:
-    """[迁移期，后续移除] 查询配置钩子迁移要求的专项版本。"""
-    return _CONFIG_SIGNAL_ADAPTER_VERSIONS.get(name)
+            return Version(entry.minVersion)
+    return None
 
 
 def adapter_package(config_type: str) -> str | None:

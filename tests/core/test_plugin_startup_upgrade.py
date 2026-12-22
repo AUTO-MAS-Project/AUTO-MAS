@@ -275,10 +275,11 @@ async def test_host_upgrade_refreshes_yanks_before_retaining_installed_version(
             await ops.prepare_environment()
             assert _installed_versions(site) == {"yank-probe": "2.0"}
             assert (site / "yank_probe/__init__.py").read_text() == "VERSION = '2.0'\n"
-            rejected = await precheck.check_core(
-                package="yank-probe",
-                version="1.0",
+            rejected = await precheck.resolve_environment(
+                targets=["yank-probe==1.0"],
                 core_version=environment.effective_core_version(),
+                dependencies=precheck.host_dependencies(),
+                constraints=precheck.host_constraints(),
             )
             assert not rejected.ok
         else:
@@ -692,7 +693,7 @@ async def test_cold_upgrade_preserves_host_and_config_and_enables_without_restar
     await registry.commit()
     registry[uid]._project_dir = target
     if local:
-        project = source / "plugins/local"
+        project = config.plugins_path / "local"
         module = project / "src/startup_probe"
         module.mkdir(parents=True)
         (project / "pyproject.toml").write_text(

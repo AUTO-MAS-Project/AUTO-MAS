@@ -47,14 +47,6 @@ from app.plugin.runtime import discover
 from app.plugin.types import PluginState
 from app.utils import io
 
-# 发行包安装测试不应命中开发者源码目录中的同名插件。
-source_projects = discover._source_projects
-checkout_plugins = (source / "plugins").resolve()
-discover._source_projects = lambda: {
-    project for project in source_projects()
-    if project.parent != checkout_plugins or project.name == "auto_mas_core"
-}
-
 sid = "e1821d2b-bbb8-4ac5-ad7c-e445c8324aa0"
 uid = "0896c0be-e2a8-4c38-bb3b-10eca7768405"
 pid = "5924194a-fcc0-49b6-8a2b-f1d1875def93"
@@ -108,7 +100,7 @@ distribution = next(
 )
 
 async def install(spec, *, plugin_name, meta_id, dry_run=False, minimum=None, has_shared_environment_readers=None):
-    assert spec == "auto-mas-maa-adapter>=0.1.10"
+    assert spec == "auto-mas-maa-adapter>=0.1.4"
     installs.append(spec)
     if failure == "install":
         raise OSError("installation unavailable")
@@ -158,7 +150,7 @@ async def run():
                 assert (backup / "scripts.yaml").is_file()
                 with sqlite3.connect(backup / Config.database_path.name) as db:
                     assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.1"
-            assert installs == ([] if installed_before else ["auto-mas-maa-adapter>=0.1.10"])
+            assert installs == ([] if installed_before else ["auto-mas-maa-adapter>=0.1.4"])
             script = Config.ScriptConfig[sid]
             assert script.info.name == "原托管"
             assert list(map(str, script.users.keys())) == [uid]
@@ -289,7 +281,7 @@ async def recover():
     calls = []
 
     async def install(spec, *, plugin_name, **kwargs):
-        assert (spec, plugin_name) == ("auto-mas-oknte-adapter>=0.1.1", "oknte_adapter")
+        assert (spec, plugin_name) == ("auto-mas-oknte-adapter", "oknte_adapter")
         calls.append(spec)
         site = uv.site_dir()
         for name in (
@@ -306,7 +298,7 @@ async def recover():
     ):
         try:
             await Config.check_data(prepare_plugins=Plugin.initialize)
-            assert calls == ["auto-mas-oknte-adapter>=0.1.1"]
+            assert calls == ["auto-mas-oknte-adapter"]
             record = Config.plugin_registry.by_name("oknte_adapter")
             assert record.info.version == distribution.version
             assert Config.ScriptConfig[general].Info.Name == "原通用托管"
@@ -327,13 +319,6 @@ async def recover():
         finally:
             await Plugin.shutdown()
 
-
-source_projects = discover._source_projects
-checkout_plugins = (Config.source_path / "plugins").resolve()
-discover._source_projects = lambda: {
-    project for project in source_projects()
-    if project.parent != checkout_plugins or project.name == "auto_mas_core"
-}
 
 if sys.argv[2] == "recover":
     asyncio.run(recover())
@@ -396,7 +381,7 @@ async def run():
     except BusinessStartupError as error:
         # 补装失败并入缺包清单，原异常留在原因链里。
         assert "installation unavailable" in str(error.__cause__), repr(error.__cause__)
-        assert attempted == ["auto-mas-oknte-adapter>=0.1.1"]
+        assert attempted == ["auto-mas-oknte-adapter"]
         assert {name: (Config.config_path / name).read_bytes() for name in originals} == originals
         with sqlite3.connect(Config.database_path) as db:
             assert db.execute("SELECT v FROM version").fetchone()[0] == version

@@ -21,7 +21,7 @@ from app.utils import get_logger
 
 from ..signals import sources_changed
 from ..types import SourceChange, SourcesChangedPayload
-from .dev_selection import is_ignored_plugin_dir
+from .local_projects import is_ignored_plugin_dir
 
 logger = get_logger("插件源码监视")
 

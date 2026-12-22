@@ -577,9 +577,8 @@ async def test_blocker_3_dev_pre_solve_quarantine_and_reload_preserves_old_insta
     registry = PluginRegistryCollection.build([PluginRecord])
     await registry.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
-    monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "1")
 
-    # 1. 求解前隔离：缺 SDK 依赖的坏本地插件不阻断健康本地插件进入 plugin_targets
+    # 1. 求解跳过：缺 SDK 依赖的坏本地插件不阻断健康本地插件进入 plugin_targets
     good_dir = _make_plugin(tmp_path, plugin_id="good_dev_a", pkg_name="good_dev_a")
     bad_dir = tmp_path / "bad_no_sdk_b"
     (bad_dir / "src" / "bad_no_sdk_b").mkdir(parents=True)
@@ -705,43 +704,6 @@ async def test_blocker_3_dev_pre_solve_quarantine_and_reload_preserves_old_insta
         assert getattr(prov_cls, "pre_reload_calls") == 0
         assert r_prov.info.state == PluginState.ENABLED
         assert r_cons.info.state == PluginState.ENABLED
-        assert mgr.services.require("demo.reload.v1")() == "v1-alive"
-
-        # 2b. 写入越界新代码：同样在 pre_reload 之前拦截，不拆卸旧实例与下游
-        (prov_dir / "src" / "reload_prov" / "__init__.py").write_text(
-            "from app.core import Config\n"
-            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
-            "class Prov(BasePlugin): pass\nPLUGIN = Prov\n",
-            encoding="utf-8",
-        )
-        with pytest.raises(PluginPrecheckError, match="取消重载并保留旧运行实例"):
-            await mgr.reload(r_prov)
-        assert getattr(prov_cls, "pre_reload_calls") == 0
-        assert r_prov.info.state == PluginState.ENABLED
-        assert r_cons.info.state == PluginState.ENABLED
-        assert mgr.services.require("demo.reload.v1")() == "v1-alive"
-
-        # 2c. 坏候选加载失败仅令该候选落 FAULT_LOAD，不影响已运行的健康插件
-        u_bad = registry.add(
-            PluginRecord,
-            payload={
-                "info": {
-                    "plugin_name": "bad_no_sdk_b",
-                    "package_name": "bad-no-sdk-b",
-                    "import_name": "bad_no_sdk_b",
-                    "version": "0.1.0",
-                    "source": "local",
-                    "is_local": True,
-                }
-            },
-        )
-        await registry.commit()
-        r_bad = registry[u_bad]
-        r_bad._project_dir = bad_dir / "src"
-        with pytest.raises(PluginPrecheckError):
-            await mgr.load(r_bad)
-        assert r_bad.info.state == PluginState.FAULT_LOAD
-        assert r_prov.info.state == PluginState.ENABLED
         assert mgr.services.require("demo.reload.v1")() == "v1-alive"
     finally:
         await mgr.shutdown()
@@ -2582,72 +2544,6 @@ async def test_startup_respects_local_source_library_version_and_priority(
             await mgr.shutdown()
             for mod in ("lib_consumer", "local_shared_iface"):
                 sys.modules.pop(mod, None)
-
-
-@pytest.mark.parametrize(
-    ("env", "switch", "should_block"),
-    [
-        ("development", None, True),
-        ("development", "1", True),
-        ("development", "0", False),
-        ("development", "false", False),
-        ("development", "off", False),
-        ("development", "no", False),
-        ("production", None, False),
-        ("production", "1", False),
-    ],
-)
-def test_local_source_compliance_is_development_only(
-    tmp_path, monkeypatch, env, switch, should_block
-):
-    from app.models.config import PluginRecord
-    from app.plugin.errors import PluginPrecheckError
-    from app.plugin.runtime import loader
-
-    name = "preload_bad"
-    _write_preload_wheel(tmp_path, name, forbidden_import=True)
-    monkeypatch.setenv("AUTO_MAS_ENV", env)
-    if switch is None:
-        monkeypatch.delenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", raising=False)
-    else:
-        monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", switch)
-    record = PluginRecord()
-    record.info.plugin_name = record.info.import_name = name
-    record.info.package_name = "automas-preload-bad"
-    record.info.source = "local"
-    record._project_dir = tmp_path / name / "src"
-    try:
-        if should_block:
-            with pytest.raises(PluginPrecheckError, match="BASE-S05"):
-                loader.load(record)
-        else:
-            assert loader.load(record).__name__ == "Demo"
-    finally:
-        loader.clear(record)
-
-
-def test_local_source_compliance_aligns_with_current_core_version(
-    tmp_path, monkeypatch
-):
-    from app.plugin.runtime import core_version
-    from app.plugin.runtime.dev_selection import check_local_source_compliance
-
-    proj = _make_plugin(tmp_path, plugin_id="sdk_ver_probe", pkg_name="sdk_ver_probe")
-    pyproject = proj / "pyproject.toml"
-    pyproject.write_text(
-        pyproject.read_text(encoding="utf-8").replace(
-            'dependencies = ["auto-mas-core>=0.1.0"]',
-            'dependencies = ["auto-mas-core>=5.10.0b2,<6"]',
-        ),
-        encoding="utf-8",
-    )
-
-    monkeypatch.setattr(core_version, "current_core_version", lambda: "5.10.0b2.dev1")
-    dev_findings = check_local_source_compliance(proj)
-    assert any(item.rule == "BASE-S03" for item in dev_findings)
-
-    monkeypatch.setattr(core_version, "current_core_version", lambda: "5.10.0b2")
-    assert check_local_source_compliance(proj) == []
 
 
 @pytest.mark.asyncio

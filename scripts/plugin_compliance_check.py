@@ -42,7 +42,7 @@ from app.plugin.compliance.static_packaging import (  # noqa: E402
     TARGET_PLATFORM_SPECS,
     current_runner_platform,
 )
-from app.plugin.runtime.dev_selection import iter_local_project_dirs  # noqa: E402
+from app.plugin.runtime.local_projects import iter_local_project_dirs  # noqa: E402
 from app.plugin.types import CORE_PLUGIN_NAME  # noqa: E402
 
 DEFAULT_EXCEPTIONS = ROOT / "app" / "plugin" / "compliance" / "legacy_exceptions.toml"

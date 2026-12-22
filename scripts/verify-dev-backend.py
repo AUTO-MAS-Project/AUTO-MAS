@@ -231,8 +231,7 @@ def main() -> int:
                     raise ValueError(f"测试包的程序路径或架构不匹配：{path}")
         check_requirements(repo, venv, args.uv, args.test)
         if not args.test and not args.prepare_runtime:
-            # 开发启动前运行零执行静态预检：输出明确诊断但不中断整套开发环境启动；
-            # 开启 AUTO_MAS_PLUGIN_DEV_COMPLIANCE=1 时宿主 loader 仅隔离拦截单个坏候选。
+            # 开发启动前运行零执行静态预检：仅输出诊断，不中断开发环境启动。
             subprocess.run(
                 [
                     sys.executable,

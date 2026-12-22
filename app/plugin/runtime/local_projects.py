@@ -1,17 +1,10 @@
-"""开发态本地插件辅助：合规检查、重载编译检查与目录枚举。"""
+"""开发态本地插件辅助：重载编译检查与目录枚举。"""
 
 from __future__ import annotations
 
 import ast
-import os
 from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-from app.utils.common.environment import is_development_environment
-
-if TYPE_CHECKING:
-    from app.plugin.compliance.models import Finding
 
 _IGNORED_PLUGIN_DIRS = frozenset(
     {
@@ -29,38 +22,6 @@ _IGNORED_PLUGIN_DIRS = frozenset(
 def is_ignored_plugin_dir(name: str) -> bool:
     """插件扫描黑名单：隐藏目录与依赖/构建产物目录不参与发现和监视。"""
     return name.startswith(".") or name.lower() in _IGNORED_PLUGIN_DIRS
-
-
-def dev_compliance_enabled() -> bool:
-    """是否启用开发态本地插件单候选合规隔离门禁（开发态默认开启，可设 0/false/off/no 临时关闭）。"""
-    value = os.environ.get("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "").strip().lower()
-    return is_development_environment() and value not in {"0", "false", "off", "no"}
-
-
-def local_source_project_root(project_dir: Path | None) -> Path | None:
-    """从插件 _project_dir（通常为 src/）解析包含 pyproject.toml 的工程根目录。"""
-    if project_dir is None:
-        return None
-    resolved = project_dir.resolve()
-    if (resolved / "pyproject.toml").is_file():
-        return resolved
-    if resolved.name == "src" and (resolved.parent / "pyproject.toml").is_file():
-        return resolved.parent
-    return None
-
-
-def check_local_source_compliance(project_root: Path) -> list[Finding]:
-    """零执行静态校验单个本地开发插件工程，返回阻断级（BLOCKER/ERROR）诊断列表。"""
-    from app.plugin.compliance import inspect_artifact
-    from app.plugin.compliance.sdk_manifest import load_sdk_manifest
-    from app.plugin.runtime.core_version import current_core_version
-
-    manifest = load_sdk_manifest(core_version=current_core_version())
-    return [
-        finding
-        for finding in inspect_artifact(project_root, manifest=manifest)
-        if finding.severity in {"BLOCKER", "ERROR"}
-    ]
 
 
 def check_local_source_syntax(project_dir: Path, import_name: str) -> str | None:
