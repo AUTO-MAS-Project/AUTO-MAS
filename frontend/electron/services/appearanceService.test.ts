@@ -92,8 +92,9 @@ describe('外观包 V2', () => {
         code: 'INVALID_PACKAGE',
       })
       const local = getAppearance(root, 'ptilopsis')
-      expect(local?.variants?.light?.tokens.colorPrimary).toBe('#62618f')
-      expect(local?.variants?.dark?.tokens.colorPrimary).toBe('#7a80be')
+      const { variants } = JSON.parse(zip.readAsText('theme.json'))
+      expect(local?.variants?.light?.tokens.colorPrimary).toBe(variants.light.tokens.colorPrimary)
+      expect(local?.variants?.dark?.tokens.colorPrimary).toBe(variants.dark.tokens.colorPrimary)
       expect(removeAppearance(root, 'ptilopsis').success).toBe(true)
       expect(listAppearances(root).map(item => item.id)).toContain('builtin:ptilopsis')
     } finally {
