@@ -2,8 +2,6 @@
 # AUTO-MAS opt-in pre-push hook（通过 git config core.hooksPath .githooks 启用）
 # 按 .github/ci-checks.toml 自动执行与改动路径对应的全部检查（含重型测试），失败即阻断推送。
 # 若本机 .git/hooks/pre-push 存在（如本地 git-guard），会先串联执行。
-# 环境变量：
-#   MAS_SKIP_PR_CHECK=1   仅跳过本次预检（仍保留本机 git-guard）
 set -u
 
 push_input=$(cat)
@@ -41,18 +39,12 @@ EOF
   fi
 fi
 
-# 3. 紧急逃生开关（保留上方本地 guard）
-if [ "${MAS_SKIP_PR_CHECK:-0}" = "1" ]; then
-  echo "[pre-push] MAS_SKIP_PR_CHECK=1，已跳过预检" >&2
-  exit 0
-fi
-
 repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 if [ ! -f "$repo_root/scripts/ci_checks.py" ]; then
   exit 0
 fi
 
-# 4. 优先复用已有 Python 3.11+（含 tomllib），避免在无 .venv 的 worktree 中触发 uv 新建空 .venv
+# 3. 优先复用已有 Python 3.11+（含 tomllib），避免在无 .venv 的 worktree 中触发 uv 新建空 .venv
 pick_python() {
   for candidate in \
     "$repo_root/.venv/Scripts/python.exe" \
@@ -81,7 +73,16 @@ if [ -z "$py_bin" ]; then
 fi
 
 echo "[pre-push] 正在按 .github/ci-checks.toml 运行本地预检..." >&2
-(cd "$repo_root" && "$py_bin" scripts/ci_checks.py check --detect-pr-labels)
+# 清理 Git 注入 hook 的仓库定位变量（如 GIT_DIR），避免预检里的 git 与临时仓库测试误改真实仓库配置。
+(
+  cd "$repo_root" || exit 1
+  local_vars=$(git rev-parse --local-env-vars 2>/dev/null || true)
+  if [ -n "$local_vars" ]; then
+    # shellcheck disable=SC2086
+    unset $local_vars
+  fi
+  "$py_bin" scripts/ci_checks.py check --detect-pr-labels
+)
 check_status=$?
 
 if [ "$check_status" -eq 0 ]; then
@@ -90,5 +91,5 @@ if [ "$check_status" -eq 0 ]; then
 fi
 
 echo "" >&2
-echo "[pre-push] 已拦截本次推送，请按上方「修复：」处理后重试；确需紧急放行可设 MAS_SKIP_PR_CHECK=1。" >&2
+echo "[pre-push] 已拦截本次推送，请按上方「修复：」处理后重试。" >&2
 exit "$check_status"

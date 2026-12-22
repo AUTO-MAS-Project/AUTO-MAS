@@ -92,9 +92,6 @@ globs = [
   "res/**",
   ".github/workflows/format-check.yml",
 ]
-exclude_globs = [
-  "frontend/**/*.md",
-]
 forbid = "yarn typecheck 不覆盖 frontend/electron/，禁止跳过主进程类型与构建检查。"
 fix = "修复 frontend/electron/ 类型或构建错误后在 frontend/ 下重跑 yarn build:main。"
 
@@ -141,9 +138,6 @@ globs = [
   "res/**",
   ".github/workflows/format-check.yml",
 ]
-exclude_globs = [
-  "frontend/**/*.md",
-]
 forbid = "禁止为了通过测试删掉断言或跳过用例；失败先确认是本次改动引入还是既有偶发。"
 fix = "按失败用例修复实现或补正期望值后在 frontend/ 下重跑 yarn test；既有偶发单跑该文件复核。"
 
@@ -160,9 +154,6 @@ globs = [
   "res/**",
   ".github/workflows/format-check.yml",
 ]
-exclude_globs = [
-  "frontend/**/*.md",
-]
 forbid = "禁止只改中文漏翻其他语言，也禁止翻译驱动逻辑的中文字面量（如 '运行'）。"
 fix = "同步补齐词条后，在 frontend/ 下重跑 yarn audit:i18n --check。"
 
@@ -178,9 +169,6 @@ globs = [
   "frontend/**",
   "res/**",
   ".github/workflows/format-check.yml",
-]
-exclude_globs = [
-  "frontend/**/*.md",
 ]
 forbid = "禁止绕过 frontend/e2e/run.mjs 或破坏数据根隔离与真实运行锁。"
 fix = "按失败输出修复 frontend/e2e/ 契约后在 frontend/ 下重跑 yarn e2e:check。"

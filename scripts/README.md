@@ -22,8 +22,6 @@ python scripts/ci_checks.py check --all --dry-run                  # 查看全�
 git config core.hooksPath .githooks
 ```
 
-紧急放行可设环境变量 `MAS_SKIP_PR_CHECK=1` 仅跳过本次预检（仍保留本机 `git-guard`）。
-
 ## 本地打包与 Runtime 验证
 
 在仓库根目录使用 PowerShell 7 运行：

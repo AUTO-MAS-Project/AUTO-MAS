@@ -195,15 +195,6 @@ def test_pr_check_triggers_and_flags(tmp_path: Path) -> None:
     assert "--skip-changelog" in flagged["CHANGELOG"]
     assert "--sdk-change" in flagged["SDK-CONTRACT"]
 
-    frontend_doc = {
-        gate.id
-        for gate in pr_check.plan_gates(["frontend/AUDITING.md"], repo_root=tmp_path)
-    }
-    assert not (
-        frontend_doc
-        & {"ELECTRON-BUILD-MAIN", "FRONTEND-TEST", "I18N-AUDIT", "E2E-HARNESS"}
-    )
-
 
 def test_pr_check_reuses_common_venv_without_creating_worktree_venv(
     tmp_path: Path, monkeypatch
