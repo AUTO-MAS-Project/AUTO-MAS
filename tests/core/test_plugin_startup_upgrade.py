@@ -281,8 +281,7 @@ async def test_host_upgrade_refreshes_yanks_before_retaining_installed_version(
             )
             assert not rejected.ok
         else:
-            with pytest.raises(PluginError, match="自动升级失败"):
-                await ops.prepare_environment()
+            await ops.prepare_environment()
             assert _installed_versions(site) == {"yank-probe": "1.0"}
             assert (site / "yank_probe/__init__.py").read_bytes() == original
         assert saved.read_bytes() == b"account: keep\n"
@@ -747,8 +746,7 @@ async def test_cold_upgrade_preserves_host_and_config_and_enables_without_restar
         )
         assert bool(conflicts) is not compatible
         if not compatible:
-            with pytest.raises(PluginError):
-                await ops.prepare_environment()
+            await ops.prepare_environment()
             assert (target / "startup_probe" / "__init__.py").read_bytes() == before
         else:
             await ops.prepare_environment()

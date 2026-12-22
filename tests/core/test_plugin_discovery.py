@@ -620,9 +620,6 @@ async def test_incompatible_plugin_stays_unloaded_without_blocking_startup(
     )
     monkeypatch.setattr("app.plugin.uv.environment.read_installation", lambda: None)
     monkeypatch.setattr(
-        "app.plugin.uv.environment.read_quarantine", lambda _site: set()
-    )
-    monkeypatch.setattr(
         "app.plugin.uv.environment.finish_installation", lambda **_kwargs: None
     )
 

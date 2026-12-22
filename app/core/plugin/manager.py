@@ -320,7 +320,6 @@ class _PluginManager:
                 active_plugin_discovery_mode,
                 apply_pending,
                 read_installation,
-                read_quarantine,
             )
 
             managed = active_plugin_discovery_mode() == "managed_venv"
@@ -392,7 +391,7 @@ class _PluginManager:
                     payload={"pep": pep, "site": str(site)},
                 )
 
-            quarantined = set() if managed else read_quarantine(site) or set()
+            incompatible: set[str] = set()
             installed_context = (
                 _InstalledLoadContext.scan(site)
                 if not managed and not is_development_environment()
@@ -402,14 +401,11 @@ class _PluginManager:
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
             ):
-                # 来源缺失的已禁用或隔离插件只保留登记，隔离不改变用户的启用意图。
+                # 来源缺失的已禁用插件只保留登记。
                 if (
                     record._project_dir is None
                     and record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
-                    and (
-                        not record.info.enabled
-                        or canonicalize_name(record.info.package_name) in quarantined
-                    )
+                    and not record.info.enabled
                 ):
                     continue
                 try:
@@ -424,6 +420,8 @@ class _PluginManager:
                     if record.info.state != PluginState.UNLOADED:
                         record.info.state = PluginState.UNLOADED
                         await record.commit()
+                    if not record.info.is_core and record.info.plugin_name:
+                        incompatible.add(record.info.plugin_name)
                     self._remember_startup_error(record, error)
                     continue
                 except Exception as error:
@@ -458,7 +456,7 @@ class _PluginManager:
 
             from app.plugin.uv.environment import finish_installation
 
-            finish_installation(held_back=self._held_back)
+            finish_installation(held_back=self._held_back | incompatible)
             self._initialized = True
 
             # ── 源码监视：plugins/*/ 代码变更 → sources_changed → 增量 refresh ──
@@ -668,7 +666,7 @@ class _PluginManager:
                             return reason
                         continue
                     upstream = by_package.get(dep_pkg)
-                    if upstream is None or upstream is current:
+                    if upstream is None:
                         continue
                     upstream_reason = check(upstream)
                     if upstream_reason is not None:
@@ -1785,6 +1783,30 @@ class _PluginManager:
                             logger.exception(
                                 f"加载随安装带入的插件失败: {other.info.plugin_name}"
                             )
+                    # 升级上游后不再兼容的旧下游只卸载运行实例，保留文件、配置和启用意图，
+                    # 不作为发布锁触发回滚。
+                    all_records = list(Config.plugin_registry.values())
+                    denied_items: list[tuple[PluginRecord, str, bool]] = []
+                    for other in all_records:
+                        if other.uid == record.uid or other.info.is_core:
+                            continue
+                        denial = self._mount_denial(other, all_records)
+                        if denial is not None:
+                            denied_items.append((other, denial, other.info.enabled))
+                    incompatible: set[str] = set()
+                    for other, denial, saved_enabled in denied_items:
+                        if other.info.state == PluginState.ENABLED:
+                            await self.disable(
+                                other, held=True, ctx=LifecycleContext.RELOAD_CASCADE
+                            )
+                        other._plugin = None
+                        other._plugin_cls = None
+                        other.info.state = PluginState.UNLOADED
+                        other.info.enabled = saved_enabled
+                        other.info.last_error = denial
+                        await other.commit()
+                        if other.info.plugin_name:
+                            incompatible.add(other.info.plugin_name)
                     if record._plugin_cls is not None:
                         result = await self.reload(record, held=True)
                     else:
@@ -1793,7 +1815,7 @@ class _PluginManager:
                         # 否则安装确认会把「意图启用、实际停用」判成失败，下次启动回滚。
                         if record.info.enabled:
                             await self.enable(record, held=True)
-                    finish_installation(held_back=self._held_back)
+                    finish_installation(held_back=self._held_back | incompatible)
                 except BaseException:
                     from app.plugin.uv.environment import write_installation
 

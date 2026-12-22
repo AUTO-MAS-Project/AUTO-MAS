@@ -374,7 +374,6 @@ def plugin_targets(
     replacing: str | None = None,
     upgrade: bool = False,
     installed_path: Path | None = None,
-    retry_specs: Mapping[str, str] | None = None,
 ) -> list[str]:
     """禁用插件仍保留安装，和启用插件同样参与共享依赖解析。"""
     from .environment import scan_distributions
@@ -429,9 +428,6 @@ def plugin_targets(
             targets.append(str(path.resolve()))
         elif package:
             canon_pkg = canonicalize_name(package)
-            if retry_specs and (spec := retry_specs.get(canon_pkg)):
-                targets.append(spec)
-                continue
             if canon_pkg in unreadable_installed:
                 logger.warning(
                     "跳过元数据损坏或版本非法的已装插件，不纳入本轮依赖约束：{}（{}）",
@@ -626,7 +622,6 @@ async def resolve_environment(
     dependencies: Sequence[str],
     destination: Path | None = None,
     constraints: Sequence[str] = (),
-    preserved_dists: Mapping[str, importlib_metadata.Distribution] | None = None,
     host_metadata: Mapping[str, tuple[str, str]] | None = None,
     python_version: str | None = None,
     partial: bool = False,
@@ -711,20 +706,6 @@ async def resolve_environment(
                     written_links.add(canon)
                 except (OSError, UnicodeError, InvalidVersion):
                     continue
-        preserved_constraint_file: Path | None = None
-        if preserved_dists:
-            preserved_lines: list[str] = []
-            for pkg_name, dist in sorted(preserved_dists.items()):
-                canon = canonicalize_name(pkg_name)
-                if canon not in written_links:
-                    _write_distribution_metadata(links, canon, dist)
-                    written_links.add(canon)
-                preserved_lines.append(f"{canon}=={Version(dist.version)}")
-                excluded.append(canon)
-            preserved_constraint_file = root / "preserved-constraints.txt"
-            preserved_constraint_file.write_text(
-                "\n".join(preserved_lines) + "\n", encoding="utf-8"
-            )
         for target in targets:
             project = Path(target) / "pyproject.toml"
             if project.is_file():
@@ -769,8 +750,6 @@ async def resolve_environment(
                 "--prerelease",
                 "allow",
             ]
-            if preserved_constraint_file is not None:
-                args.extend(["--constraint", str(preserved_constraint_file)])
             for package in excluded:
                 args.extend(["--no-emit-package", package])
             try:
@@ -855,14 +834,6 @@ async def resolve_environment(
             # 镜像可能只是还没同步；只有全部镜像都判定无解才算确定无解。
             raise PluginPrecheckError(incomplete_message(result))
         return result
-
-
-@dataclass(frozen=True)
-class StartupConflictDiagnosis:
-    """启动联合求解失败的归因结果。"""
-
-    conflicts: frozenset[str] = frozenset()
-    unreinstallable: frozenset[str] = frozenset()
 
 
 def active_requirements(
@@ -1168,155 +1139,6 @@ def audit_installed_package(
             for req_extra in req.extras:
                 pending.append((dep, canonicalize_name(req_extra)))
     return InstalledPackageAudit(status="compatible", closure=closure)
-
-
-def installed_package_closure(
-    package: str,
-    installed_target: Mapping[str, importlib_metadata.Distribution],
-    *,
-    core_version: str,
-    constraints: Sequence[str],
-) -> set[str] | None:
-    """核对在线目录中已安装版本及其完整依赖闭包（含显式请求的 extras）是否仍兼容当前宿主。
-
-    验证通过时返回属于 ``installed_target`` 的完整闭包包名集合；任意环节缺失、
-    文件清单不可读或版本不兼容时返回 ``None``。
-    """
-    return audit_installed_package(
-        package,
-        installed_target,
-        core_version=core_version,
-        constraints=constraints,
-    ).closure
-
-
-def installed_package_compatible(
-    package: str,
-    installed_target: Mapping[str, importlib_metadata.Distribution],
-    *,
-    core_version: str,
-    constraints: Sequence[str],
-) -> bool:
-    """核对在线目录中已安装版本及其完整依赖闭包是否仍兼容当前宿主。"""
-    return (
-        audit_installed_package(
-            package,
-            installed_target,
-            core_version=core_version,
-            constraints=constraints,
-        ).status
-        == "compatible"
-    )
-
-
-async def startup_conflicts(
-    result: CoreCompat,
-    targets: Sequence[str],
-    packages: set[str],
-    *,
-    installed_target: Mapping[str, importlib_metadata.Distribution],
-    retrying: set[str],
-    core_version: str,
-    constraints: Sequence[str],
-    preserved_dists: Mapping[str, importlib_metadata.Distribution] | None = None,
-) -> StartupConflictDiagnosis:
-    """归因启动联合求解失败：区分单包不兼容、已装健康包源缺失与多包互冲。"""
-    if result.incomplete:
-        return StartupConflictDiagnosis()
-
-    specs = {
-        name: item
-        for item in targets
-        if not Path(item).is_dir()
-        and (name := _requirement_name(item)) is not None
-        and name in packages
-    }
-    other_targets = [
-        item
-        for item in targets
-        if Path(item).is_dir()
-        or (name := _requirement_name(item)) is None
-        or name not in specs
-    ]
-    hinted = [name for name in result.conflicts if name in specs]
-
-    def _is_protected_installed(name: str) -> bool:
-        return name not in retrying and installed_package_compatible(
-            name,
-            installed_target,
-            core_version=core_version,
-            constraints=constraints,
-        )
-
-    # 快路径：uv 明确只指向单个非宿主插件且未涉及其他插件。
-    if len(hinted) == 1 and set(result.conflicts) <= {*hinted, *result.host_conflicts}:
-        only = hinted[0]
-        if _is_protected_installed(only):
-            return StartupConflictDiagnosis(unreinstallable=frozenset({only}))
-        return StartupConflictDiagnosis(conflicts=frozenset({only}))
-
-    from app.plugin.runtime.discover import local_libraries
-
-    libraries = [str(path) for path in local_libraries()]
-
-    async def _probe(probe_targets: Sequence[str], note: str) -> CoreCompat | None:
-        try:
-            return await resolve_environment(
-                targets=list(dict.fromkeys([*probe_targets, *libraries])),
-                core_version=core_version,
-                dependencies=host_dependencies(),
-                constraints=constraints,
-                preserved_dists=preserved_dists,
-                destination=None,
-                partial=True,
-                retry_note=note,
-            )
-        except PluginPrecheckError:
-            return None
-
-    # 阶段 1：单包探测，同时收齐「真正不兼容」与「在线已兼容但仓库暂缺 wheel」。
-    solo_conflicts: set[str] = set()
-    unreinstallable: set[str] = set()
-    for name in dict.fromkeys([*hinted, *specs]):
-        probe = await _probe([specs[name]], "正在定位启动时无法单独满足依赖的插件")
-        if probe is not None and not probe.ok and not probe.incomplete:
-            if _is_protected_installed(name):
-                unreinstallable.add(name)
-            else:
-                solo_conflicts.add(name)
-
-    if solo_conflicts or unreinstallable:
-        return StartupConflictDiagnosis(
-            conflicts=frozenset(solo_conflicts),
-            unreinstallable=frozenset(unreinstallable),
-        )
-
-    # 阶段 2：所有候选单独均可解但联合无解 → 定位互冲冲突组（不牵连无关插件）。
-    if len(specs) < 2:
-        return StartupConflictDiagnosis()
-
-    pool = hinted if len(hinted) >= 2 else list(specs)
-    conflict_members: set[str] = set()
-    for name in pool:
-        without = [specs[other] for other in specs if other != name]
-        probe = await _probe(
-            [*without, *other_targets], "正在定位启动时相互冲突的插件组"
-        )
-        if probe is not None and probe.ok:
-            conflict_members.add(name)
-
-    if not conflict_members and len(hinted) >= 2:
-        conflict_members = set(hinted)
-
-    if not conflict_members:
-        return StartupConflictDiagnosis()
-
-    # 优先保留已验证兼容的在线组合；无法安全选边时仅暂停冲突组，放行其余无关插件。
-    already_ok = {name for name in conflict_members if _is_protected_installed(name)}
-    challengers = conflict_members - already_ok
-    if already_ok and challengers:
-        return StartupConflictDiagnosis(conflicts=frozenset(challengers))
-    return StartupConflictDiagnosis(conflicts=frozenset(conflict_members))
 
 
 async def precheck_core_bump(
