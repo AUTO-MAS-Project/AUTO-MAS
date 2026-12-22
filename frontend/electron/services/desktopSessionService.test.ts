@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { DesktopSessionService } from './desktopSessionService'
 
+vi.mock('./logger', () => ({ getLogger: () => ({ info: vi.fn() }) }))
 vi.mock('../ipc/initializationHandlers', () => ({
   getLocalApiEndpoint: () => 'http://127.0.0.1:36164',
 }))
@@ -10,6 +11,33 @@ vi.mock('./featureAnalytics', () => ({ beginMainFeature: begin }))
 afterEach(() => {
   begin.mockClear()
   vi.unstubAllGlobals()
+})
+
+it('does not acknowledge parking while an attach can still make its native preview visible', async () => {
+  const attach = Promise.withResolvers<Response>()
+  const park = Promise.withResolvers<Response>()
+  const fetch = vi.fn((url: string) =>
+    url.endsWith('/attach') ? attach.promise : park.promise
+  )
+  vi.stubGlobal('fetch', fetch)
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const starting = service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
+  try {
+    expect(service.snapshot.sessionId).toBeUndefined()
+    await expect(service.parkForPrompt('confirmation')).resolves.toBe(false)
+    expect(fetch).toHaveBeenCalledOnce()
+
+    attach.resolve(Response.json({ sessionId: 7, controlMode: 'manual', size: [960, 540] }))
+    await starting
+    const parked = service.parkForPrompt('confirmation')
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    expect(service.snapshot.windowState).toBe('visible')
+    park.resolve(Response.json({}))
+    await expect(parked).resolves.toBe(true)
+    expect(service.snapshot.windowState).toBe('hidden')
+  } finally {
+    service.finalizeForApplicationExit()
+  }
 })
 
 it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
@@ -73,6 +101,7 @@ it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
     ])
     expect(begin).not.toHaveBeenCalled()
     expect(accepted).not.toHaveBeenCalled()
+    if (!keepConnected) await expect(service.parkForPrompt('dispatch')).resolves.toBe(true)
     expect(confirmTaskDispatch).toHaveBeenCalledWith({
       desktop: [
         expect.objectContaining({ label: 'supported' }),
@@ -481,4 +510,22 @@ it('旧记录无法读取时保持阻断和错误提示，不因一般检查通�
     code: 'environment_restore_failed',
     pendingReboot: rebootRecord,
   })
+})
+
+it('已受理连接、宿主拒绝和应用退出有不同原因；失败收尾后不遗留 busy', async () => {
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const pending = Promise.withResolvers<Response>()
+  const fetch = vi.fn().mockReturnValueOnce(pending.promise)
+  vi.stubGlobal('fetch', fetch)
+  const start = () => service.start({ queueIds: [], resolution: 'primary' }, 1n, [0, 0, 100, 100])
+  const first = start()
+  expect((await start()).code).toBe('session_start_pending')
+  pending.resolve(Response.json({ code: 'session_mode_unavailable' }))
+  expect((await first).code).toBe('session_mode_unavailable')
+  expect(service.snapshot.busy).toBe(false)
+  fetch.mockResolvedValueOnce(Response.json({ code: 'session_preview_closing' }))
+  expect((await start()).code).toBe('session_preview_closing')
+  service.finalizeForApplicationExit()
+  expect((await start()).code).toBe('session_app_transition')
+  expect(fetch).toHaveBeenCalledTimes(2)
 })

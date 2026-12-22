@@ -25,7 +25,12 @@ from ..types import (
     SessionControlMode,
     WorkerLaunchSpec,
 )
-from .session_identity import identity, logoff_ready_session, no_child_session
+from .session_identity import (
+    identity,
+    login_ended,
+    logoff_ready_session,
+    no_child_session,
+)
 
 
 class LoginReply(TypedDict):
@@ -519,6 +524,13 @@ class ChildSessionProvider:
 
             get_logger("桌面分身").warning("分身中存在未托管程序：{}", "、".join(names))
         return names
+
+    async def verify_closed(self, session: ReadySession) -> bool:
+        if self.session is not None and self.session != session:
+            return False
+        if self.is_active():
+            return False
+        return await asyncio.to_thread(login_ended, session)
 
     async def request_close(
         self, session: ReadySession, *, mode: CloseMode = "logoff", force: bool = False

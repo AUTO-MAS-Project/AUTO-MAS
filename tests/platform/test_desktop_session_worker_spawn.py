@@ -265,3 +265,88 @@ def test_run_executor_preserves_launch_error_when_delete_task_fails(
     assert by_event["scheduler_cleanup_failed"]["stage"] == "scheduler_cleanup"
     assert by_event["scheduler_cleanup_failed"]["launchStage"] == "task_scheduler"
     assert by_event["scheduler_cleanup_failed"]["error"] == "FakeCleanupError"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 启动器模块")
+@pytest.mark.parametrize("is_admin,expected_run_level", [(True, 1), (False, 0)])
+def test_run_executor_local_session_uses_admin_run_level_when_account_is_admin(
+    monkeypatch, tmp_path, is_admin, expected_run_level
+):
+    import sys
+
+    from app.execution_session import windows_session
+    from app.execution_session.child_session import launcher as launcher_mod
+
+    captured_tasks = []
+
+    class FakeAction:
+        Path = ""
+        WorkingDirectory = ""
+        Arguments = ""
+
+    class FakeActions:
+        def Create(self, kind):
+            return FakeAction()
+
+    class FakeTask:
+        def __init__(self):
+            self.RegistrationInfo = SimpleNamespace(Description="")
+            self.Settings = SimpleNamespace(
+                Hidden=False,
+                AllowDemandStart=False,
+                DisallowStartIfOnBatteries=False,
+                StopIfGoingOnBatteries=False,
+                ExecutionTimeLimit="",
+                MultipleInstances=0,
+            )
+            self.Principal = SimpleNamespace(UserId="", LogonType=0, RunLevel=0)
+            self.Actions = FakeActions()
+            captured_tasks.append(self)
+
+    class FakeRegistration:
+        def RunEx(self, *args):
+            return SimpleNamespace(State=4)
+
+    class FakeFolder:
+        def RegisterTaskDefinition(self, *args):
+            return FakeRegistration()
+
+    class FakeService:
+        def Connect(self):
+            pass
+
+        def GetFolder(self, path):
+            return FakeFolder()
+
+        def NewTask(self, flags):
+            return FakeTask()
+
+    fake_pythoncom = SimpleNamespace(Empty=None)
+    fake_win32com_client = SimpleNamespace(Dispatch=lambda prog_id: FakeService())
+    monkeypatch.setitem(sys.modules, "pythoncom", fake_pythoncom)
+    monkeypatch.setitem(
+        sys.modules, "win32com", SimpleNamespace(client=fake_win32com_client)
+    )
+    monkeypatch.setitem(sys.modules, "win32com.client", fake_win32com_client)
+    monkeypatch.setattr("app.utils.windows.host.IS_ELEVATED", True)
+    monkeypatch.setattr(windows_session, "verify_local_login", lambda *args: None)
+    monkeypatch.setattr(launcher_mod, "_is_local_admin_sid", lambda sid: is_admin)
+
+    local_ready = ReadySession(
+        ExecutionSessionSpec.resolve("local_user:user3"),
+        9,
+        "S-1-5-21-1-2-3-1010",
+        9001,
+    )
+    launcher_mod.run_executor(
+        9,
+        source=tmp_path,
+        root=tmp_path,
+        account="S-1-5-21-1-2-3-1010",
+        pipe_name=r"\\.\pipe\test",
+        worker_module="app.execution_session.worker_entry",
+        log=lambda event, **fields: None,
+        local_session=local_ready,
+    )
+    assert len(captured_tasks) == 1
+    assert captured_tasks[0].Principal.RunLevel == expected_run_level

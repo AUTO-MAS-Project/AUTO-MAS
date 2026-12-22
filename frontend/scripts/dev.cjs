@@ -1,8 +1,72 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
-const { spawn } = require('node:child_process')
+const { spawn, spawnSync } = require('node:child_process')
 const DEV_SERVER_URL = 'http://127.0.0.1:5173/'
+
+// 仅复用开发者指定的便携包，不扫描下载目录，也不覆盖本地原生构建。
+async function ensureDevelopmentRdp(root, env = process.env, platform = process.platform) {
+  if (platform !== 'win32') return
+  const output = path.join(root, 'build-native')
+  const missing = ['rdp-wrapper', 'local-rdp'].filter(
+    name => !fs.statSync(path.join(output, name), { throwIfNoEntry: false })?.isDirectory()
+  )
+  if (!missing.length) return
+
+  const resources =
+    env.AUTO_MAS_RDP_RESOURCES?.trim() ||
+    spawnSync('git', ['config', '--local', '--get', 'automas.rdpResources'], {
+      cwd: root,
+      encoding: 'utf8',
+      windowsHide: true,
+    }).stdout?.trim()
+  if (!resources || !path.isAbsolute(resources)) {
+    console.warn(
+      '[dev] 缺少 ' +
+        missing.join(', ') +
+        '，可用 git config --local automas.rdpResources 指定便携包 resources 绝对路径'
+    )
+    return
+  }
+
+  for (const name of missing) {
+    const source = path.join(resources, name)
+    const target = path.join(output, name)
+    const staging = path.join(output, '.' + name + '-' + randomUUID())
+    try {
+      const files =
+        name === 'rdp-wrapper'
+          ? ['manifest.json', 'rdpwrap.dll', 'rdpwrap.ini', 'LICENSE.txt']
+          : ['auto-mas-local-rdp.exe', 'ycn_rdp.dll']
+      for (const file of files) {
+        if (!fs.statSync(path.join(source, file)).isFile()) throw new Error('无效文件：' + file)
+      }
+      // 整份复制成功后才发布，避免中断后留下半个目录，导致下次启动跳过。
+      fs.mkdirSync(output, { recursive: true })
+      fs.cpSync(source, staging, { recursive: true, force: false, errorOnExist: true })
+      // Windows 刚复制的 DLL 可能短暂被占用，等文件释放后再重命名。
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await fs.promises.rename(staging, target)
+          break
+        } catch (error) {
+          if (
+            fs.existsSync(target) ||
+            attempt >= 4 ||
+            !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)
+          )
+            throw error
+          await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)))
+        }
+      }
+      console.log('[dev] 已复制 ' + source + ' 到 ' + target)
+    } catch (error) {
+      console.warn('[dev] 无法准备 ' + name + '：', error.message)
+    } finally {
+      await fs.promises.rm(staging, { recursive: true, force: true, maxRetries: 3 })
+    }
+  }
+}
 
 async function ensureDevelopmentRuntime(
   root,
@@ -95,7 +159,7 @@ function buildDesktopEnvironment(baseEnv = process.env, preloadFile = __filename
 }
 
 if (typeof module !== 'undefined')
-  module.exports = { ensureDevelopmentRuntime, buildDesktopEnvironment }
+  module.exports = { ensureDevelopmentRdp, ensureDevelopmentRuntime, buildDesktopEnvironment }
 
 if (process.versions.electron && process.type === 'browser') {
   let electron
@@ -194,6 +258,7 @@ if (process.versions.electron && process.type === 'browser') {
   process.on('SIGTERM', () => void close())
 
   async function main() {
+    await ensureDevelopmentRdp(root)
     if (!process.argv.includes('--connect-existing-backend')) {
       try {
         await ensureDevelopmentRuntime(root, process.env, process.platform, runtimeDownload.signal)

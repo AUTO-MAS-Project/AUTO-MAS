@@ -34,6 +34,7 @@ from app.config import (
 )
 from app.config.signals import ConfigEvent, FieldChangeEvent
 from app.execution_session import ExecutionSessionSpec
+from app.execution_session.types import ExecutionSessionFallback
 from app.models.notification.report import TaskNotificationState
 from app.utils.common.log_flow.observation import (
     CloseReason,
@@ -311,6 +312,7 @@ class TaskScriptItem(RuntimeEntry):
         execution_session: ExecutionSessionSpec = Field(
             default_factory=ExecutionSessionSpec
         )
+        execution_session_fallback: ExecutionSessionFallback | None = None
         script_id: str = ""
         script_type: str = ""
         name: str = ""

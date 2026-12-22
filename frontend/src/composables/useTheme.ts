@@ -2,6 +2,7 @@ import { observePreference } from '@/utils/preferenceAnalytics'
 import { observeFeature } from '@/utils/featureAnalytics'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { theme } from 'ant-design-vue'
+import { themeColors, type ThemeColor } from './themeColors'
 import { getConfig, saveConfig, type FrontendConfig } from '@/utils/config'
 import { createAppearanceCursorApplier, normalizeCursorSize } from '@/components/appearanceCursor'
 import { createAppearanceBackgroundApplier } from './appearanceBackground'
@@ -23,20 +24,7 @@ type AntTokens = ReturnType<typeof theme.useToken>['token']['value']
 const resolvedAntTokens = shallowRef<AntTokens>()
 
 export type ThemeMode = 'system' | 'light' | 'dark'
-export type ThemeColor =
-  | 'blue'
-  | 'purple'
-  | 'cyan'
-  | 'green'
-  | 'magenta'
-  | 'pink'
-  | 'red'
-  | 'orange'
-  | 'yellow'
-  | 'volcano'
-  | 'geekblue'
-  | 'lime'
-  | 'gold'
+export type { ThemeColor } from './themeColors'
 
 const themeMode = ref<ThemeMode>('system')
 const themeColor = ref<ThemeColor>('blue')
@@ -153,23 +141,6 @@ let persistedThemeSnapshot: ThemeSnapshot = {
   themeMode: 'system',
   themeColor: 'blue',
   appearanceId: null,
-}
-
-// 预设主题色
-const themeColors: Record<ThemeColor, string> = {
-  blue: '#1677ff',
-  purple: '#722ed1',
-  cyan: '#13c2c2',
-  green: '#52c41a',
-  magenta: '#eb2f96',
-  pink: '#eb2f96',
-  red: '#ff4d4f',
-  orange: '#fa8c16',
-  yellow: '#fadb14',
-  volcano: '#fa541c',
-  geekblue: '#2f54eb',
-  lime: '#a0d911',
-  gold: '#faad14',
 }
 
 // 更新主题

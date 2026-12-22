@@ -5,9 +5,10 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from ctypes import wintypes as W
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pywintypes
@@ -17,6 +18,7 @@ import win32file
 import win32pipe
 import win32security
 
+from ..types import ReadySession
 from .diagnostics import DesktopLog, error_fields
 from .native import (
     bind,
@@ -98,6 +100,12 @@ def connect_executor_pipe(name: str, parent_pid: int):
     return pipe
 
 
+def _is_local_admin_sid(sid: str) -> bool:
+    from app.utils.windows.local_rdp.accounts import is_admin_sid
+
+    return is_admin_sid(sid)
+
+
 def run_executor(
     session_id: int,
     *,
@@ -108,6 +116,8 @@ def run_executor(
     worker_module: str,
     log: DesktopLog,
     correlation: str | None = None,
+    local_session: ReadySession | None = None,
+    record_running: Callable[[Any], None] | None = None,
 ):
     import pythoncom
     import win32com.client
@@ -116,12 +126,26 @@ def run_executor(
 
     from .credentials import current_identity
 
-    if (
-        session_id in (0, process_session(os.getpid()))
-        or child_session() != session_id
-        or session_state(session_id) != 0
-    ):
-        raise RuntimeError("session_changed")
+    if local_session is None:
+        if (
+            session_id in (0, process_session(os.getpid()))
+            or child_session() != session_id
+            or session_state(session_id) != 0
+        ):
+            raise RuntimeError("session_changed")
+        worker_sid = current_identity()[1]
+    else:
+        from ..windows_session import verify_local_login
+
+        if (
+            not IS_ELEVATED
+            or account != local_session.user_sid
+            or session_id != local_session.session_id
+            or worker_module != "app.execution_session.worker_entry"
+        ):
+            raise RuntimeError("local_executor_account_unavailable")
+        worker_sid = local_session.user_sid
+        verify_local_login(local_session, worker_sid)
     log("target_session_verified", elevated=IS_ELEVATED)
     scheduler = win32com.client.Dispatch("Schedule.Service")
     scheduler.Connect()
@@ -130,8 +154,11 @@ def run_executor(
     task = scheduler.NewTask(0)
     task.Principal.UserId = account
     task.Principal.LogonType = 3  # TASK_LOGON_INTERACTIVE_TOKEN
-    # 控制端需要持有执行器的等待和终止句柄，双方使用同级权限。
-    task.Principal.RunLevel = int(IS_ELEVATED)
+    # 控制端已提权时，同用户分身与具备管理员权限的本地通道用户默认以最高权限启动执行器，
+    # 避免被调起的脚本自行提权后无法 OpenProcess 或终止；标准用户仍以普通权限运行。
+    task.Principal.RunLevel = int(
+        IS_ELEVATED and (local_session is None or _is_local_admin_sid(worker_sid))
+    )
     task.Settings.AllowDemandStart = True
     task.Settings.DisallowStartIfOnBatteries = False
     task.Settings.StopIfGoingOnBatteries = False
@@ -172,7 +199,11 @@ def run_executor(
     try:
         log("scheduled_task_registered")
         # TASK_RUN_USE_SESSION_ID | TASK_RUN_USER_SID
-        registration.RunEx(None, 4 | 8, session_id, current_identity()[1])
+        if local_session is not None:
+            verify_local_login(local_session, worker_sid)
+        running = registration.RunEx(None, 4 | 8, session_id, worker_sid)
+        if record_running is not None:
+            record_running(running)
         log("scheduled_task_started")
     except BaseException:
         try:
@@ -188,14 +219,22 @@ def run_executor(
     return folder, name
 
 
-def create_executor_pipe():
+def create_executor_pipe(worker_sid: str | None = None):
     from .credentials import current_identity
 
     _, sid = current_identity()
+    if worker_sid is not None:
+        # Canonicalize via Windows before assembling a descriptor, never trust raw settings.
+        worker_sid = win32security.ConvertSidToStringSid(
+            win32security.ConvertStringSidToSid(worker_sid)
+        )
+    acl = f"D:P(A;;GA;;;{sid})"
+    if worker_sid is not None and worker_sid != sid:
+        acl += f"(A;;GRGW;;;{worker_sid})"
     attributes = pywintypes.SECURITY_ATTRIBUTES()
     attributes.SECURITY_DESCRIPTOR = (
         win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-            f"D:P(A;;GA;;;{sid})",
+            acl,
             1,
         )
     )
@@ -216,7 +255,7 @@ def create_executor_pipe():
     return name, pipe
 
 
-def client_pid(pipe, expected_session: int) -> int:
+def client_pid(pipe, expected_session: int, worker_sid: str | None = None) -> int:
     from .credentials import current_identity
 
     get_pid = bind(
@@ -231,6 +270,8 @@ def client_pid(pipe, expected_session: int) -> int:
             win32security.OpenProcessToken(process, win32con.TOKEN_QUERY)
         ) as token:
             sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
-            if win32security.ConvertSidToStringSid(sid) != current_identity()[1]:
+            if win32security.ConvertSidToStringSid(sid) != (
+                worker_sid or current_identity()[1]
+            ):
                 raise RuntimeError("executor_account_mismatch")
     return pid.value

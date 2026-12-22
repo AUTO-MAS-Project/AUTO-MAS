@@ -75,6 +75,101 @@ class Local(Child):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "default", "override", "expected", "requested"),
+    [
+        ("desktop-session", "local_user:a", "inherit", "main", "local_user:a"),
+        ("local-rdp", "main", "child_session", "main", "child_session"),
+        ("local-rdp", "child_session", "main", "main", None),
+        ("local-rdp", "child_session", "local_user:a", "local_user:a", None),
+    ],
+)
+async def test_queue_snapshot_falls_back_only_for_persisted_other_mode(
+    scheduler, monkeypatch, tmp_path, mode, default, override, expected, requested
+):
+    from unittest.mock import AsyncMock
+
+    from app.config import ConfigCollection, config_manager
+    from app.core import Config
+    from app.execution_session.local_user_session.settings import LocalSessionConfig
+    from app.models.config import QueueConfig
+    from app.models.task import TaskMode
+    from app.task.script_expander import ScriptExpander
+    from tests.support.session_admission import (
+        mock_adapter_capability,
+        mock_session_catalog,
+    )
+
+    path = tmp_path / "channels.json"
+    path.write_text(
+        '{"mode":"'
+        + mode
+        + '","channels":[{"id":"a","username":"user1","sid":"S-1-5-21-7","extra":"never export"}]}'
+    )
+    mock_session_catalog(monkeypatch, local_config=LocalSessionConfig(lambda: path))
+    mock_adapter_capability(monkeypatch)
+    monkeypatch.setattr(ScriptExpander, "_run_script", AsyncMock())
+    manager, _, queues, _ = scheduler
+    scripts = ConfigCollection.build([ScriptEntry])
+    monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    await scripts.activate()
+    sid = scripts.add(ScriptEntry, payload={"execution_session": {"target": default}})
+    await scripts.commit()
+    qid = queues.add(QueueConfig)
+    await queues.commit()
+    items = queues[qid].QueueItem
+    iid = items.add(
+        QueueItem,
+        payload={"Info": {"ScriptId": str(sid), "ExecutionSession": override}},
+    )
+    await items.commit()
+
+    app = FastAPI()
+    app.include_router(router)
+    result = TestClient(app).get(
+        "/api/execution-session/options",
+        params={"scope": "queue_item", "scriptId": str(sid)},
+    )
+    assert result.status_code == 200
+    assert "never export" not in result.text and "S-1-5-21" not in result.text
+    assert {x["value"]: (x["label"], x["disabled"]) for x in result.json()["data"]} == {
+        "inherit": ("跟随托管设置", False),
+        "main": ("主桌面", False),
+        "child_session": ("桌面分身", mode != "desktop-session"),
+        "local_user:a": ("user1 会话", mode != "local-rdp"),
+    }
+    assert {
+        option["value"]: option["disabled_reason"] for option in result.json()["data"]
+    } == {
+        "inherit": None,
+        "main": None,
+        "child_session": "mode_mismatch" if mode != "desktop-session" else None,
+        "local_user:a": "mode_mismatch" if mode != "local-rdp" else None,
+    }
+    selection = {0: {"uid": str(qid)}}
+    uid = await manager.start(TaskMode.AUTO_PROXY, selection)
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 3)
+    (script,) = run.task_info.script_list
+    assert script.info.execution_session.ref == expected
+    fallback = script.info.execution_session_fallback
+    assert (fallback.requested.ref if fallback else None) == requested
+    if requested:
+        assert fallback.reason == "mode_changed"
+        with pytest.raises(SessionUnavailable):
+            await manager.start(
+                TaskMode.AUTO_PROXY,
+                selection,
+                temporary_sessions={
+                    iid: (sid, ExecutionSessionSpec.resolve(requested))
+                },
+            )
+    assert scripts[sid].execution_session.target == default
+    assert items[iid].Info.ExecutionSession == override
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("origin", ["task", "manual", "adopted", "connecting_adopted"])
 async def test_preview_preferences_preserve_shutdown_ownership(origin):
     from unittest.mock import AsyncMock
@@ -156,12 +251,39 @@ async def test_options_scope(scheduler, monkeypatch):
     app = FastAPI()
     app.include_router(router)
     client = TestClient(app)
-    import sys
+    from tests.support.session_admission import (
+        mock_adapter_capability,
+        mock_session_catalog,
+    )
 
-    options = ["main", "child_session"] if sys.platform == "win32" else ["main"]
-    for scope, expected in (("script", options), ("queue_item", ["inherit", *options])):
-        result = client.get("/api/execution-session/options", params={"scope": scope})
-        assert [option["value"] for option in result.json()["data"]] == expected
+    catalog = mock_session_catalog(monkeypatch)
+    capability = mock_adapter_capability(monkeypatch)
+
+    def options(scope, *, enabled_only=False, with_reasons=False, **params):
+        result = client.get(
+            "/api/execution-session/options", params={"scope": scope, **params}
+        )
+        assert result.status_code == 200
+        if with_reasons:
+            return {
+                option["value"]: option["disabled_reason"]
+                for option in result.json()["data"]
+            }
+        return [
+            option["value"]
+            for option in result.json()["data"]
+            if not enabled_only or not option["disabled"]
+        ]
+
+    assert options("script") == ["main", "child_session", "local_user:a"]
+    assert options("script", enabled_only=True) == ["main"]
+    assert options("script", with_reasons=True) == {
+        "main": None,
+        "child_session": "unavailable",
+        "local_user:a": "unavailable",
+    }
+    assert options("queue_item") == ["inherit", "main", "child_session", "local_user:a"]
+    assert options("queue_item", enabled_only=True) == ["inherit", "main"]
     assert client.get("/api/execution-session/options?scope=x").status_code == 422
 
     manager = scheduler[0]
@@ -175,13 +297,79 @@ async def test_options_scope(scheduler, monkeypatch):
             ScriptEntry, payload={"execution_session": {"target": target}}
         )
         await scripts.commit()
-        uid = await manager.start(
-            TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
-        )
+        selection = {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+        assert options(
+            "script", scriptId=str(sid), mode="AutoProxy", enabled_only=True
+        ) == [
+            "main",
+            "child_session",
+            "local_user:a",
+        ]
+        for mode in (TaskMode.SCRIPT_CONFIG, TaskMode.SCRIPT_VIEW):
+            assert options("script", scriptId=str(sid), mode=mode) == ["main"]
+            with pytest.raises(ValueError, match="仅支持主桌面"):
+                await manager.start(
+                    mode, selection, temporary_sessions={sid: (sid, child)}
+                )
+        if target != "main":
+            capability.return_value = "unsupported_config"
+            assert options("queue_item", scriptId=str(sid), enabled_only=True) == [
+                "main"
+            ]
+            assert options("queue_item", scriptId=str(sid), with_reasons=True) == {
+                "inherit": "unsupported",
+                "main": None,
+                "child_session": "unsupported",
+                "local_user:a": "unsupported",
+            }
+            with pytest.raises(ValueError, match="unsupported_config"):
+                await manager.start(TaskMode.AUTO_PROXY, selection)
+            assert not catalog.has_work(child)
+            capability.return_value = None
+        uid = await manager.start(TaskMode.AUTO_PROXY, selection)
         run = manager.task_handler[uid]
         await asyncio.wait_for(run.accomplish.wait(), 3)
         (script,) = run.task_info.script_list
         assert script.info.execution_session == ExecutionSessionSpec.resolve(target)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["created", "adopted", "manual", "other_target"])
+async def test_failed_opening_only_retires_its_verified_task_session(origin):
+    from unittest.mock import AsyncMock
+
+    from app.execution_session.errors import SessionOpeningCleanupRequired
+
+    manager = ExecutionSessionManager()
+    provider = Child()
+    ready = ReadySession(
+        ExecutionSessionSpec.resolve("local_user:a")
+        if origin == "other_target"
+        else child,
+        7,
+        "fake",
+        101,
+        adopted=origin == "adopted",
+    )
+    provider.ensure_ready = AsyncMock(
+        side_effect=SessionOpeningCleanupRequired("lost_ack", ready)
+    )
+    provider.request_close = AsyncMock(return_value=CloseResult(True))
+    manager.register(provider)
+    with pytest.raises(SessionOpeningCleanupRequired, match="lost_ack"):
+        await manager.acquire_session_lease(child, preview=origin == "manual")
+    result = await asyncio.wait_for(manager.request_close(child, force=False), 2)
+    assert result.closed == (origin == "created")
+    if origin == "created":
+        provider.request_close.assert_awaited_once_with(
+            ready, mode="logoff", force=True
+        )
+        assert not manager.active
+    else:
+        provider.request_close.assert_not_awaited()
+        assert manager.cleanup_pending(child)
+        with pytest.raises(SessionUnavailable):
+            manager.check_work_admission(child)
 
 
 @pytest.mark.asyncio
@@ -1105,7 +1293,9 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
     from app.models.config import GeneralConfig, QueueConfig
     from app.models.task import TaskMode
     from app.task.script_expander import ScriptExpander
+    from tests.support.session_admission import mock_session_catalog
 
+    mock_session_catalog(monkeypatch)
     manager, _, queues, _ = scheduler
     monkeypatch.setattr("app.core.TaskManager", manager)
     scripts = ConfigCollection.build([ScriptEntry, GeneralConfig])
@@ -1149,6 +1339,14 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
         "child_session",
     ]
     assert await sessions_for(await launch(supported, set())) == ["child_session"]
+    local = ExecutionSessionSpec.resolve("local_user:a")
+    assert await sessions_for(await launch(supported, set(), session=local)) == [
+        "local_user"
+    ]
+    result = await temporary_start(
+        TemporaryStart(targets=[qid], channelId="not-listed")
+    )
+    assert result == {"code": "local_channel_unavailable"}
 
     # 主桌面专用派发只运行确认过的项目，不会附带当前可在分身执行的项目。
     batch = await temporary_start(
@@ -2265,3 +2463,153 @@ def test_local_plugin_source_import_bypasses_stale_bytecode_after_reload(
         assert module.VERSION == "v2"
     finally:
         sys.modules.pop(pkg_name, None)
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_logoff_background_recheck_clears_slot_once_login_ends():
+    from unittest.mock import AsyncMock
+
+    from app.execution_session.errors import SessionCleanupUnconfirmed
+
+    manager = ExecutionSessionManager(
+        grace=0, recheck_interval=0.01, recheck_timeout=1.0
+    )
+    provider = Child()
+    provider.ready.set()
+    provider.request_close = AsyncMock(
+        return_value=CloseResult(False, "logoff_unconfirmed")
+    )
+    checks = iter([False, True])
+    verify_calls = 0
+
+    async def verify_closed(_session):
+        nonlocal verify_calls
+        verify_calls += 1
+        return next(checks, True)
+
+    provider.verify_closed = verify_closed
+    manager.register(provider)
+
+    lease = await manager.acquire_session_lease(child)
+    lease.release()
+    with pytest.raises(SessionCleanupUnconfirmed, match="logoff_unconfirmed"):
+        await manager.settle_idle()
+    assert manager.cleanup_pending(child)
+
+    for _ in range(50):
+        if not manager.active:
+            break
+        await asyncio.sleep(0.01)
+    assert not manager.active
+    assert not manager.cleanup_pending(child)
+    assert verify_calls == 2
+    provider.request_close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_worker_spawn_retries_when_task_exits_before_pipe(monkeypatch, tmp_path):
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("需要 pywintypes / Windows 执行器模块")
+
+    import pywintypes
+
+    from app.execution_session import windows_session
+    from app.execution_session.child_session import worker as worker_mod
+    from app.execution_session.types import WorkerLaunchSpec
+
+    class FakePipe:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def Close(self) -> None:
+            self.closed = True
+
+    class FakeRunningTask:
+        def __init__(self, state: int) -> None:
+            self.State = state
+            self.stopped = False
+
+        def Refresh(self) -> None:
+            pass
+
+        def Stop(self) -> None:
+            self.stopped = True
+
+    class FakeFolder:
+        def __init__(self, delete_error: Exception | None = None) -> None:
+            self.delete_error = delete_error
+            self.deleted: list[str] = []
+
+        def DeleteTask(self, name: str, flags: int) -> None:
+            self.deleted.append(name)
+            if self.delete_error is not None:
+                raise self.delete_error
+
+    pipes: list[FakePipe] = []
+    attempts = 0
+    gone_com_error = pywintypes.com_error(
+        -2147352567,
+        "发生意外。",
+        (0, None, None, None, 0, -2147024894),
+        None,
+    )
+
+    def fake_create_pipe(_sid=None):
+        p = FakePipe()
+        pipes.append(p)
+        return rf"\\.\pipe\test-{len(pipes)}", p
+
+    def fake_run_executor(*args, record_running=None, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        task = FakeRunningTask(state=3 if attempts == 1 else 4)
+        if record_running is not None:
+            record_running(task)
+        return (
+            FakeFolder(delete_error=gone_com_error if attempts == 1 else None),
+            f"t{attempts}",
+        )
+
+    def fake_connect_pipe(_pipe, _overlapped):
+        if attempts == 1:
+            raise pywintypes.error(536, "ConnectNamedPipe", "pipe listening")
+        return 0
+
+    class FakeWorker:
+        def __init__(self, session, pid, pipe, log=None) -> None:
+            self.session = session
+            self.pid = pid
+            self.pipe = pipe
+
+    monkeypatch.setattr(worker_mod, "_COLD_RETRY_DELAY_SECONDS", 0.01)
+    monkeypatch.setattr(worker_mod, "_PIPE_WAIT_SECONDS", 5.0)
+    monkeypatch.setattr(worker_mod, "create_executor_pipe", fake_create_pipe)
+    monkeypatch.setattr(worker_mod, "run_executor", fake_run_executor)
+    monkeypatch.setattr(worker_mod.win32pipe, "ConnectNamedPipe", fake_connect_pipe)
+    monkeypatch.setattr(worker_mod, "client_pid", lambda *_args: 43210)
+    monkeypatch.setattr(worker_mod, "Worker", FakeWorker)
+    monkeypatch.setattr(worker_mod.pythoncom, "CoInitialize", lambda: None)
+    monkeypatch.setattr(worker_mod.pythoncom, "CoUninitialize", lambda: None)
+    monkeypatch.setattr(windows_session, "verify_local_login", lambda *_args: None)
+
+    ready = ReadySession(
+        ExecutionSessionSpec.resolve("local_user:user3"),
+        9,
+        "S-1-5-21-1-2-3-1010",
+        9001,
+    )
+    spec = WorkerLaunchSpec(
+        python=tmp_path / "python.exe",
+        source_root=tmp_path,
+        work_path=tmp_path,
+        data_path=tmp_path,
+        cwd=tmp_path,
+    )
+    result = await worker_mod.spawn(ready, spec, local_worker_sid="S-1-5-21-1-2-3-1010")
+    assert isinstance(result, FakeWorker)
+    assert result.pid == 43210
+    assert attempts == 2
+    assert pipes[0].closed is True
+    assert pipes[1].closed is False

@@ -1,30 +1,80 @@
 """执行会话配置选项。"""
 
+from dataclasses import replace
 from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, SecretStr
 
-from app.execution_session import child_provider, sessions
+from app.execution_session import ExecutionSessionSpec, child_provider, sessions
 from app.execution_session.child_session.provider import LoginReply
 from app.execution_session.errors import SessionUnavailable
-from app.execution_session.types import AuthMode
-from app.models.schema import ComboBoxItem, ComboBoxOut, OutBase
+from app.execution_session.types import (
+    AuthMode,
+    ExecutionSessionDisabledReason,
+    ExecutionSessionOption,
+)
+from app.models.config import ScriptEntry
+from app.models.schema import OutBase
+from app.models.task import TaskMode
 from app.utils.remote_origin import is_remote_request
 
 # TODO(#2550)：远程 Web 的操作权限待定，暂不加入远程网关白名单。
 router = APIRouter(prefix="/api/execution-session", tags=["ExecutionSession"])
 
 
-@router.get("/options", response_model=ComboBoxOut)
+class SessionOptionsOut(OutBase):
+    data: list[ExecutionSessionOption]
+
+
+@router.get("/options", response_model=SessionOptionsOut)
 async def execution_session_options(
     scope: Literal["script", "queue_item"],
-) -> ComboBoxOut:
-    """只枚举已注册的通道，不触发连接。"""
-    return ComboBoxOut(
+    scriptId: UUID | None = None,
+    mode: TaskMode | None = None,
+) -> SessionOptionsOut:
+    """列出稳定的会话目录并标注所选托管当前可选的通道；不连接、也不修改配置。"""
+    from app.core import Config
+    from app.execution_session.temporary import query_task_reason
+
+    # 旧原生配置／查看没有宿主持久化契约，始终仅在主桌面打开。
+    if scope == "script" and mode in (TaskMode.SCRIPT_CONFIG, TaskMode.SCRIPT_VIEW):
+        return SessionOptionsOut(data=[ExecutionSessionOption("main", "主桌面")])
+
+    entry = Config.ScriptConfig.get(scriptId) if scriptId is not None else None
+    options = sessions.options(queue_item=scope == "queue_item")
+    reasons: dict[str, ExecutionSessionDisabledReason | None] = {}
+    for option in options:
+        if option.value in ("main", "inherit"):
+            continue
+        reason = option.disabled_reason
+        if reason is None:
+            if entry is None:
+                reason = "unavailable"
+            else:
+                capability = await query_task_reason(
+                    entry, ExecutionSessionSpec.resolve(option.value)
+                )
+                if capability == "unsupported_config":
+                    reason = "unsupported"
+                elif capability is not None:
+                    reason = "unavailable"
+        reasons[option.value] = reason
+    if scope == "queue_item" and isinstance(entry, ScriptEntry):
+        saved = ExecutionSessionSpec.resolve(entry.execution_session.target)
+        if saved.kind != "main":
+            settings = sessions.configured_settings()
+            if settings is None or not settings.mode_stale(saved):
+                reasons["inherit"] = reasons.get(saved.ref, "unavailable")
+    return SessionOptionsOut(
         data=[
-            ComboBoxItem(label=option.label, value=option.value)
-            for option in sessions.options(queue_item=scope == "queue_item")
+            replace(
+                option,
+                disabled=reasons.get(option.value) is not None,
+                disabled_reason=reasons.get(option.value),
+            )
+            for option in options
         ]
     )
 

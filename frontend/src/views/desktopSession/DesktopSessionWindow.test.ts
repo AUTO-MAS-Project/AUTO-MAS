@@ -39,7 +39,7 @@ function mountWindow() {
   return view
 }
 
-it('分身连接后可在工具栏切换控制方式，保留音量与注销按钮', async () => {
+it('分身连接后可在工具栏切换控制方式，保留音量并通过关闭窗口注销', async () => {
   const changeVolume = vi.fn()
   let listener: ((value: DesktopSessionSnapshot) => void) | undefined
   const snapshot: DesktopSessionSnapshot = {
@@ -72,7 +72,8 @@ it('分身连接后可在工具栏切换控制方式，保留音量与注销按�
     expect(view.all(header)).toContain(view.find('slider'))
     expect(view.text(header)).toContain('bootstrap.desktopSession.volume')
     expect(view.text(header)).not.toMatch(/desktopSession\.(show|hide)\b/)
-    expect(view.find('button', 'bootstrap.desktopSession.closeLogoff')).toBeDefined()
+    expect(view.find('button', 'bootstrap.desktopSession.closeLogoff')).toBeUndefined()
+    expect(view.find('button', 'bootstrap.desktopSession.viewLogs')).toBeDefined()
     const sliderChange = view.find('slider')?.props.onChange as (volume: number) => void
     sliderChange(30)
     expect(changeVolume).toHaveBeenCalledWith(30)
@@ -152,7 +153,8 @@ it.each(['cancel', 'main-only', 'split'] as const)(
         expect(connect.props.loading).toBe(false)
         expect(connect.props.disabled).toBe(false)
       } else {
-        expect(view.find('button', 'bootstrap.desktopSession.closeLogoff')).toBeDefined()
+        expect(view.find('button', 'bootstrap.desktopSession.closeLogoff')).toBeUndefined()
+        expect(view.find('button', 'bootstrap.desktopSession.viewLogs')).toBeDefined()
       }
       if (variant !== 'cancel') expect(view.text(view.find('main')!)).toContain('selected queue')
     } finally {

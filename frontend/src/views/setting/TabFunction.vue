@@ -9,7 +9,7 @@ import { navigateTo } from '@/router'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import VoiceSettings from './components/VoiceSettings.vue'
-import DesktopSessionSettings from '../desktopSession/DesktopSessionSettings.vue'
+import ExecutionSessionSettings from './components/ExecutionSessionSettings.vue'
 
 const { t } = useI18n()
 
@@ -176,8 +176,7 @@ const handleHistoryOrderChange = (value: unknown) => {
       </SettingRow>
     </SectionCard>
 
-    <!-- 双列时卡片按序号轮流放左右列：分身排第二张独占右列（清单会变长），功能与语音提示在左列 -->
-    <DesktopSessionSettings
+    <ExecutionSessionSettings
       :active="active"
       :settings="settings"
       :handle-setting-group-change="handleSettingGroupChange"

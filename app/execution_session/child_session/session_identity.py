@@ -180,6 +180,18 @@ def _winerror(error: BaseException | None) -> int | None:
     return native if isinstance(native, int) else None
 
 
+def login_ended(session: ReadySession) -> bool:
+    """只读核查原登录代次是否已结束；不发注销，查询失败时返回 False。"""
+    try:
+        info = _read_session_info(session.session_id)
+    except (OSError, RuntimeError):
+        return False
+    if info is None:
+        return True
+    number, logon, _ = info
+    return number == session.session_id and logon > 0 and logon != session.logon_id
+
+
 def _wait_for_logoff(
     session: ReadySession, logoff_error: Exception | None
 ) -> CloseResult:
@@ -307,8 +319,17 @@ def logoff_ready_session(session: ReadySession) -> CloseResult:
         return CloseResult(False, "close_unverified")
 
     logoff_error = None
+    if current is not None and current.state == _WTS_DOWN_STATE:
+        # Windows 已在销毁该会话，不重复下发 WTSLogoffSession，只等待原登录消失。
+        return _wait_for_logoff(session, None)
     try:
         _logoff(number)
     except (OSError, RuntimeError) as error:
         logoff_error = error
     return _wait_for_logoff(session, logoff_error)
+
+
+# Shared WTS primitives, not child-session ownership decisions.
+read_session_login = _read_login
+issue_logoff = _logoff
+confirm_logoff = _wait_for_logoff

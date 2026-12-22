@@ -3,6 +3,7 @@ import type { AnalyticsContext, RendererAnalyticsEvent } from '@/types/analytics
 import type { FrontendCloseRequest } from '@/types/appLifecycle'
 import type { UpgradeBackupDirectory, UpgradeBackupSelection } from '@/types/upgradeBackup'
 import type {
+  DesktopRdpStatus,
   DesktopSessionPendingRequest,
   DesktopSessionPrompt,
   DesktopSessionPromptAction,
@@ -515,8 +516,13 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
 
   // API 端点获取
   getApiEndpoint: (key: ElectronApiEndpointKey) => Promise<string>
+  localRdp?: import('../../electron/services/localRdpProtocol').LocalRdpInvoke
+  localRdpWaitIdle?: () => Promise<void>
+  localRdpOpenForTask?: (channelId: string, options?: { silent?: boolean }) => Promise<void>
   desktopSessionSupported?: () => Promise<boolean>
+  desktopReadRdpStatus?: () => Promise<DesktopRdpStatus>
   desktopSessionOpen?: (input: DesktopSessionRequest) => Promise<void>
+  desktopSessionAttachForTask?: (options?: { silent?: boolean }) => Promise<void>
   desktopSessionLogout?: () => Promise<string>
   desktopSessionConnectForTask?: () => Promise<DesktopSessionConnectResult>
   desktopSessionCancelTaskConnect?: (id: number) => Promise<void>

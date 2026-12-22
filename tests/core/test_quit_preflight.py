@@ -178,17 +178,18 @@ async def test_quit_waits_for_existing_desktop_operation_and_blocks_new_mutation
             while s.gate.accepting:
                 await asyncio.sleep(0)
             assert not prepare.done() and s.shutdown.exit_reason is None
-            for path, data in (
+            for path, data, expected in (
                 (
                     "attach",
                     {"owner": 1, "bounds": [0, 0, 1, 1], "resolution": "primary"},
+                    "session_app_transition",
                 ),
-                ("control-mode", {"sessionId": 1, "mode": "mas"}),
+                ("control-mode", {"sessionId": 1, "mode": "mas"}, "busy"),
             ):
                 denied = await client.post(
                     f"/internal/execution-session/{path}", json=data, headers=_AUTH
                 )
-                assert denied.json() == {"code": "busy"}
+                assert denied.json() == {"code": expected}
             denied = await client.post(
                 "/internal/execution-session/shutdown?logoff=true", headers=_AUTH
             )

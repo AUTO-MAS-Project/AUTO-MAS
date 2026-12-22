@@ -58,6 +58,7 @@
         <div class="row-cell session-cell">
           <ExecutionSessionSelect
             scope="queue_item"
+            :script-id="record.script"
             :value="record.session"
             :disabled="looksDisabled || loading"
             @change="value => updateSession(record, value)"

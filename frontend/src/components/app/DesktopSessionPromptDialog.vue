@@ -34,6 +34,7 @@ const copy = {
 } as const
 // 尺寸档位与图标对齐 useConfirm：带列表或三个按钮的用 md，其余 sm；注销类按危险操作处理。
 const look = {
+  confirmation: { size: 'sm', icon: ExclamationCircleOutlined },
   dispatch: { size: 'md', icon: WarningOutlined },
   takeover: { size: 'sm', icon: WarningOutlined },
   close: { size: 'sm', icon: ExclamationCircleOutlined },
@@ -45,15 +46,22 @@ const look = {
 } as const satisfies Record<DesktopSessionPrompt['kind'], { size: AppModalSize; icon: unknown }>
 const size = computed<AppModalSize>(() => (prompt.value ? look[prompt.value.kind].size : 'sm'))
 const icon = computed(() => (prompt.value ? look[prompt.value.kind].icon : undefined))
-const title = computed(() => (prompt.value ? text(copy[prompt.value.kind][0]) : ''))
+const confirmation = computed(() => (prompt.value?.kind === 'confirmation' ? prompt.value : null))
+const title = computed(() => {
+  const current = prompt.value
+  if (!current) return ''
+  return current.kind === 'confirmation' ? current.title : text(copy[current.kind][0])
+})
 const description = computed(() =>
-  prompt.value
-    ? text(
-        prompt.value.kind === 'quit' && prompt.value.risk.controlMode !== 'mas'
-          ? 'quitAdoptedQuestion'
-          : copy[prompt.value.kind][1]
-      )
-    : ''
+  prompt.value?.kind === 'confirmation'
+    ? prompt.value.message
+    : prompt.value
+      ? text(
+          prompt.value.kind === 'quit' && prompt.value.risk.controlMode !== 'mas'
+            ? 'quitAdoptedQuestion'
+            : copy[prompt.value.kind][1]
+        )
+      : ''
 )
 const notice = computed(() => prompt.value?.kind === 'close-failed')
 const closePrompt = computed(() => {
@@ -64,13 +72,13 @@ const closePrompt = computed(() => {
 // 注销类与 useConfirm 的 danger 一致，默认聚焦取消；先于弹窗自身的聚焦落到按钮上，弹窗就不再抢焦点。
 const cancelButton = shallowRef<{ $el?: HTMLElement } | null>(null)
 watch(
-  () => closePrompt.value?.id,
+  () => (confirmation.value ?? closePrompt.value)?.id,
   async id => {
     if (id === undefined) return
     await nextTick()
     // 弹窗首次打开时内容在下一帧才挂上，等一帧再聚焦。
     requestAnimationFrame(() => {
-      if (closePrompt.value?.id === id) cancelButton.value?.$el?.focus?.()
+      if ((confirmation.value ?? closePrompt.value)?.id === id) cancelButton.value?.$el?.focus?.()
     })
   },
   { flush: 'post' }
@@ -120,6 +128,7 @@ onScopeDispose(() => {
     v-model:open="modalOpen"
     :title="title"
     :size="size"
+    :layer="confirmation ? 'nested' : 'default'"
     :icon="icon"
     footer="custom"
     :closable="false"
@@ -129,6 +138,9 @@ onScopeDispose(() => {
   >
     <a-flex v-if="prompt" vertical gap="middle">
       <a-typography-text>{{ description }}</a-typography-text>
+      <a-typography-text v-if="confirmation?.detail" type="secondary">{{
+        confirmation.detail
+      }}</a-typography-text>
       <template v-if="closePrompt">
         <a-flex v-if="closePrompt.risk.activeTasks" vertical>
           <a-typography-text strong>{{ text('closeActiveTasks') }}</a-typography-text>
@@ -163,8 +175,16 @@ onScopeDispose(() => {
     <template #footer>
       <a-space v-if="prompt" wrap>
         <a-button v-if="!notice" ref="cancelButton" @click="respond('cancel')">{{
-          text('cancel')
+          confirmation?.cancel ?? text('cancel')
         }}</a-button>
+        <a-button
+          v-if="confirmation"
+          type="primary"
+          :danger="confirmation.danger"
+          @click="respond('confirm')"
+        >
+          {{ confirmation.confirm }}
+        </a-button>
         <template v-if="prompt.kind === 'dispatch'">
           <a-button @click="respond('desktop')">{{ text('mainFallbackDesktopOnly') }}</a-button>
           <a-button type="primary" @click="respond('split')">{{

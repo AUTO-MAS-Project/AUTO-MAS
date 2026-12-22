@@ -1,5 +1,20 @@
 {
   "zh-CN": {
+    "optionDisabledReason": {
+      "mode_mismatch": "当前会话模式不匹配",
+      "unsupported": "当前平台或托管配置不支持",
+      "unavailable": "目标暂不可用"
+    },
+    "childSwitch": {
+      "enabled": "桌面分身状态：已启用",
+      "disabled": "桌面分身状态：未启用",
+      "unknown": "桌面分身状态：未知",
+      "enable": "一键启用",
+      "disable": "一键禁用",
+      "retry": "重试",
+      "denied": "Windows 拒绝更改子会话设置，请以管理员身份运行 AUTO-MAS 后重试。",
+      "failed": "未能确认桌面分身开关已更改，请重试。"
+    },
     "firstLoginHint": "请选择桌面分身的登录方式。",
     "loginRejected": "登录失败，请检查 Windows 账户密码或切换登录方式。",
     "credssp": "本机凭证登录",
@@ -51,11 +66,10 @@
     "executionSession": "执行会话",
     "secondsLeft": "剩余 {seconds} 秒",
     "inherit": "跟随托管设置",
-    "defaultSessionHint": "直接运行或队列项跟随设置时使用。",
+    "defaultSessionHint": "用于直接运行托管或跟随此设置的队列项；原生配置和查看仍在主桌面打开。",
     "passwordless": "无密码连接",
     "loginStateSaveFailed": "已连接，但未能保存登录状态，请重试。",
     "queueAutoConnectHint": "自动触发前，请先连接桌面分身。",
-    "experimental": "风险提示：该功能为实验功能",
     "unsupported": "请在 Windows x64 桌面版中打开此功能。",
     "selectTasks": "选择要在桌面分身运行的队列或托管任务",
     "powerAction": "请将完成后操作设为无操作",
@@ -107,6 +121,10 @@
     "quitWithDesktopContinue": "注销分身并退出",
     "quitAdoptedQuestion": "断开手动管理的分身并退出 AUTO-MAS 吗？分身中的程序会继续运行。",
     "quitAdoptedContinue": "断开并退出",
+    "quitWithLocalSessionsQuestion": "退出 AUTO-MAS？本地多用户任务将停止。MAS 接管的会话会注销，手动接管的会话只断开，程序会继续运行。",
+    "quitLocalTitle": "退出 AUTO-MAS",
+    "quitLocalMessage": "退出后，本地多用户任务将停止。",
+    "quitLocalDetail": "MAS 管理的会话会注销，手动管理的会话只断开，程序会继续运行。",
     "takeoverTitle": "接管桌面分身",
     "takeoverConfirm": "检测到一个不由 MAS 管理的桌面分身，可能是其他应用（如 BGI）启动的。要接管这个分身吗？",
     "takeoverContinue": "确认接管",
@@ -128,6 +146,11 @@
     "dispatchFailed": "任务派发失败，请查看分身日志。",
     "targetMissing": "队列或托管任务不存在。",
     "errors": {
+      "session_app_transition": "应用暂不接受新的会话请求，请在当前操作结束后重试。",
+      "session_preview_closing": "桌面分身正在关闭，请在关闭完成后重试。",
+      "session_start_pending": "桌面分身连接已在进行中，请等待本次连接结束。",
+      "session_environment_pending": "桌面分身环境设置正在更新，完成后再试。",
+      "session_mode_unavailable": "当前会话模式或其占用状态不允许打开桌面分身，请在功能设置中确认所选模式及其状态。",
       "setup_required": "请在设置 → 功能 → 桌面分身中完成首次登录。",
       "password_required": "请输入当前 Windows 账户的密码。",
       "password_invalid": "Windows 密码验证失败，请重新输入账户密码。可查看 Windows 安全日志中的事件 4625。",
@@ -218,7 +241,7 @@
       "rdp_home_listener": "未检测到普通 RDP 监听。Windows 家庭版仍可尝试原生子会话连接。"
     },
     "repairTitle": "修复桌面分身环境",
-    "repairConfirm": "需要管理员权限修改以下设置。复查通过后会保留修复结果。启用远程桌面后，现有防火墙和网络配置可能允许入站 RDP。继续吗？",
+    "repairConfirm": "修改以下设置需要管理员权限。复查通过后会保留更改。若检测到需要重启，符合条件的更改会保留，等你手动重启 Windows 后复查。启用远程桌面后，现有防火墙和网络配置可能允许入站 RDP 连接。继续吗？",
     "repairContinue": "确认修复",
     "repairs": {
       "child_enabled": "启用 Windows 子会话",
@@ -243,7 +266,6 @@
       "waitingHelp": "请在方便时从 Windows 选择「重启」，然后重新检测环境。仅重开 MAS 不算重启。",
       "failedTitle": "Windows 重启后复查未通过",
       "failedHelp": "请查看下方未通过的检测项。你可以导出日志或撤销本轮修复。",
-      "allowPreserve": "符合条件时保留设置，等我手动重启",
       "undo": "撤销本轮修复",
       "undoTitle": "撤销桌面分身环境修复",
       "interruptedTitle": "上次修复或撤销未完成",
@@ -252,6 +274,21 @@
     }
   },
   "en-US": {
+    "optionDisabledReason": {
+      "mode_mismatch": "Not in the current session mode",
+      "unsupported": "Not supported by this platform or script setup",
+      "unavailable": "Temporarily unavailable"
+    },
+    "childSwitch": {
+      "enabled": "Desktop session: Enabled",
+      "disabled": "Desktop session: Disabled",
+      "unknown": "Desktop session: Unknown",
+      "enable": "Enable",
+      "disable": "Disable",
+      "retry": "Retry",
+      "denied": "Windows denied the change. Run AUTO-MAS as administrator and try again.",
+      "failed": "Could not verify the desktop session change. Try again."
+    },
     "firstLoginHint": "Choose how to sign in to the desktop session.",
     "loginRejected": "Sign-in failed. Check your Windows account password or choose another sign-in method.",
     "credssp": "Use Windows session credentials",
@@ -303,11 +340,10 @@
     "executionSession": "Execution session",
     "secondsLeft": "{seconds} seconds left",
     "inherit": "Use script default",
-    "defaultSessionHint": "Used for direct runs and queue items that follow this setting.",
+    "defaultSessionHint": "Used for direct runs and queue items that follow this setting. Native configuration and viewing open on the main desktop.",
     "passwordless": "Connect without a password",
     "loginStateSaveFailed": "Connected, but the sign-in status could not be saved. Please retry.",
     "queueAutoConnectHint": "Connect the desktop session before an automatic trigger runs.",
-    "experimental": "This feature is experimental.",
     "unsupported": "Use this feature in the Windows x64 desktop app.",
     "selectTasks": "Select queues or managed tasks to run in the desktop session",
     "powerAction": "Set the post-completion action to Do nothing",
@@ -359,6 +395,10 @@
     "quitWithDesktopContinue": "Sign out and exit",
     "quitAdoptedQuestion": "Disconnect the manually managed session and exit AUTO-MAS? Its applications will keep running.",
     "quitAdoptedContinue": "Disconnect and exit",
+    "quitWithLocalSessionsQuestion": "Exit AUTO-MAS? Local multi-user tasks will stop. MAS-managed sessions will sign out. Manually managed sessions will only disconnect, and their apps will keep running.",
+    "quitLocalTitle": "Exit AUTO-MAS",
+    "quitLocalMessage": "Local multi-user tasks will stop.",
+    "quitLocalDetail": "MAS-managed sessions will sign out. Manually managed sessions will only disconnect, and their apps will keep running.",
     "takeoverTitle": "Take over Desktop Session",
     "takeoverConfirm": "A desktop session not managed by MAS already exists. It may have been started by another app, such as BGI. Do you want to take it over?",
     "takeoverContinue": "Take over",
@@ -380,6 +420,11 @@
     "dispatchFailed": "Could not dispatch the task. Check the session logs.",
     "targetMissing": "The queue or managed task no longer exists.",
     "errors": {
+      "session_app_transition": "The app is not accepting new sessions right now. Retry after the current operation finishes.",
+      "session_preview_closing": "The desktop session is closing. Wait until it closes before retrying.",
+      "session_start_pending": "A desktop session connection is already in progress. Wait for it to finish.",
+      "session_environment_pending": "The desktop session environment is being updated. Retry when it finishes.",
+      "session_mode_unavailable": "The current mode or its occupancy prevents starting a desktop session. Check the selected mode and its status in Feature Settings.",
       "setup_required": "Complete the first sign-in under Settings → Features → Desktop Session.",
       "password_required": "Enter the current Windows account password.",
       "password_invalid": "Windows password verification failed. Re-enter your account password or check event 4625 in the Windows Security log.",
@@ -470,7 +515,7 @@
       "rdp_home_listener": "No standard RDP listener was detected. Windows Home can still attempt a native child session connection."
     },
     "repairTitle": "Repair desktop session environment",
-    "repairConfirm": "The following changes require administrator permission and will be kept if the recheck passes. Enabling Remote Desktop may allow inbound RDP under your current firewall and network settings. Continue?",
+    "repairConfirm": "These changes require administrator permission. Changes that pass verification are kept. If a restart is needed, eligible changes are kept for verification after you manually restart Windows. Enabling Remote Desktop may allow inbound RDP connections under your current firewall and network settings. Continue?",
     "repairContinue": "Confirm repair",
     "repairs": {
       "child_enabled": "Enable Windows child sessions",
@@ -495,7 +540,6 @@
       "waitingHelp": "When convenient, choose Restart in Windows, then check the environment again. Reopening MAS does not restart Windows.",
       "failedTitle": "Checks still failed after restarting Windows",
       "failedHelp": "Review the failed checks below. You can export the logs or undo the repair.",
-      "allowPreserve": "If eligible, keep the settings until I restart Windows",
       "undo": "Undo this repair",
       "undoTitle": "Undo the desktop session repair",
       "interruptedTitle": "Repair or undo incomplete",
@@ -504,6 +548,21 @@
     }
   },
   "ja-JP": {
+    "optionDisabledReason": {
+      "mode_mismatch": "現在のセッションモードでは選択できません",
+      "unsupported": "このプラットフォームまたはスクリプト設定には対応していません",
+      "unavailable": "一時的に利用できません"
+    },
+    "childSwitch": {
+      "enabled": "デスクトップ分身の状態：有効",
+      "disabled": "デスクトップ分身の状態：無効",
+      "unknown": "デスクトップ分身の状態：不明",
+      "enable": "有効にする",
+      "disable": "無効にする",
+      "retry": "再試行",
+      "denied": "Windows に変更を拒否されました。管理者として AUTO-MAS を起動し、再試行してください。",
+      "failed": "デスクトップ分身の設定変更を確認できませんでした。再試行してください。"
+    },
     "firstLoginHint": "デスクトップセッションへのサインイン方法を選択してください。",
     "loginRejected": "サインインに失敗しました。Windows アカウントのパスワードを確認するか、別の方法を選択してください。",
     "credssp": "Windows セッションの資格情報で接続",
@@ -555,11 +614,10 @@
     "executionSession": "実行セッション",
     "secondsLeft": "残り {seconds} 秒",
     "inherit": "スクリプトの設定に従う",
-    "defaultSessionHint": "直接実行するときと、キュー項目がこの設定に従うときに使用します。",
+    "defaultSessionHint": "直接実行やこの設定に従うキュー項目に適用されます。ネイティブ設定と表示はメインデスクトップで開きます。",
     "passwordless": "パスワードなしで接続",
     "loginStateSaveFailed": "接続しましたが、ログイン状態を保存できませんでした。もう一度お試しください。",
     "queueAutoConnectHint": "自動実行の前にデスクトップセッションに接続してください。",
-    "experimental": "この機能は試験的です。",
     "unsupported": "Windows x64 版のデスクトップアプリで利用してください。",
     "selectTasks": "セッションで実行するキューまたは管理タスクを選択",
     "powerAction": "完了後の操作を「何もしない」に設定してください",
@@ -611,6 +669,10 @@
     "quitWithDesktopContinue": "サインアウトして終了",
     "quitAdoptedQuestion": "手動管理中のセッションを切断して AUTO-MAS を終了しますか？アプリは実行を続けます。",
     "quitAdoptedContinue": "切断して終了",
+    "quitWithLocalSessionsQuestion": "AUTO-MAS を終了しますか？ローカルマルチユーザーのタスクは停止します。MAS 管理中のセッションはサインアウトし、手動管理中のセッションは切断のみでアプリは実行を続けます。",
+    "quitLocalTitle": "AUTO-MAS を終了",
+    "quitLocalMessage": "ローカルマルチユーザーのタスクが停止します。",
+    "quitLocalDetail": "MAS 管理のセッションはサインアウトします。手動管理のセッションは切断のみで、アプリは実行を続けます。",
     "takeoverTitle": "デスクトップ分身を引き継ぐ",
     "takeoverConfirm": "MAS が管理していないデスクトップ分身がすでに存在します。BGI などの別のアプリが起動した可能性があります。このセッションを引き継ぎますか？",
     "takeoverContinue": "引き継ぐ",
@@ -632,6 +694,11 @@
     "dispatchFailed": "タスクを開始できませんでした。セッションログを確認してください。",
     "targetMissing": "キューまたは管理タスクが存在しません。",
     "errors": {
+      "session_app_transition": "現在、新しいセッションを受け付けていません。処理が終わってから再試行してください。",
+      "session_preview_closing": "デスクトップ分身を終了中です。終了後に再試行してください。",
+      "session_start_pending": "デスクトップ分身への接続中です。完了するまでお待ちください。",
+      "session_environment_pending": "デスクトップ分身の環境設定を更新中です。完了後に再試行してください。",
+      "session_mode_unavailable": "現在のモードまたはその使用状況では分身を開けません。機能設定でモードと状態を確認してください。",
       "setup_required": "設定 → 機能 → デスクトップセッションで初回ログインを完了してください。",
       "password_required": "現在の Windows アカウントのパスワードを入力してください。",
       "password_invalid": "Windows パスワード認証に失敗しました。パスワードを再入力するか、Windows セキュリティログのイベント 4625 を確認してください。",
@@ -722,7 +789,7 @@
       "rdp_home_listener": "通常の RDP リスナーが見つかりません。Windows Home でもネイティブの子セッション接続を試行できます。"
     },
     "repairTitle": "デスクトップセッション環境の修復",
-    "repairConfirm": "次の変更には管理者権限が必要です。再チェックに成功すると変更は保持されます。リモートデスクトップを有効にすると、現在のファイアウォールとネットワークの設定によっては外部からの RDP 接続が許可されます。続行しますか？",
+    "repairConfirm": "以下の設定の変更には管理者権限が必要です。確認に成功した変更は保持されます。再起動が必要な場合は、条件を満たす変更を保持し、手動で Windows を再起動した後に再確認します。リモートデスクトップを有効にすると、現在のファイアウォールとネットワークの設定によっては外部からの RDP 接続が許可されます。続行しますか？",
     "repairContinue": "修復する",
     "repairs": {
       "child_enabled": "Windows 子セッションを有効にする",
@@ -747,7 +814,6 @@
       "waitingHelp": "都合のよいときに Windows の「再起動」を選び、その後に環境を再チェックしてください。MAS を開き直すだけでは再起動になりません。",
       "failedTitle": "Windows の再起動後もチェックに失敗しました",
       "failedHelp": "下に表示された失敗項目を確認してください。ログをエクスポートするか、今回の修復を元に戻せます。",
-      "allowPreserve": "条件を満たす場合は設定を保持し、手動で Windows を再起動する",
       "undo": "今回の修復を元に戻す",
       "undoTitle": "デスクトップ分身の環境修復を元に戻す",
       "interruptedTitle": "前回の修復または取り消しが未完了です",
@@ -756,6 +822,21 @@
     }
   },
   "zh-TW": {
+    "optionDisabledReason": {
+      "mode_mismatch": "目前會話模式不符",
+      "unsupported": "目前平台或代管設定不支援",
+      "unavailable": "目標暫時無法使用"
+    },
+    "childSwitch": {
+      "enabled": "桌面分身狀態：已啟用",
+      "disabled": "桌面分身狀態：未啟用",
+      "unknown": "桌面分身狀態：未知",
+      "enable": "一鍵啟用",
+      "disable": "一鍵停用",
+      "retry": "重試",
+      "denied": "Windows 拒絕變更子工作階段設定，請以系統管理員身分執行 AUTO-MAS 後重試。",
+      "failed": "無法確認桌面分身設定是否已變更，請重試。"
+    },
     "credssp": "使用 Windows 工作階段認證",
     "passwordlessWarning": "不使用密碼連線時，無法在分身內手動開啟需要系統管理員權限的應用程式。強烈建議設定密碼。",
     "confirmContinue": "繼續",
@@ -806,12 +887,11 @@
     "executionSession": "執行工作階段",
     "secondsLeft": "剩餘 {seconds} 秒",
     "inherit": "使用託管預設值",
-    "defaultSessionHint": "適用於直接執行，以及沿用此設定的佇列項目。",
+    "defaultSessionHint": "適用於直接執行，以及沿用此設定的佇列項目。原生設定和檢視仍在主桌面開啟。",
     "passwordless": "無密碼連線",
     "loginRejected": "登入失敗，請檢查賬戶密碼或無密碼連線選項。",
     "loginStateSaveFailed": "已連線，但未能儲存登入狀態，請重試。",
     "queueAutoConnectHint": "自動觸發前，請先連線桌面分身。",
-    "experimental": "風險提示：該功能為實驗功能",
     "unsupported": "請在 Windows x64 桌面版中開啟此功能。",
     "selectTasks": "選擇要在桌面分身執行的佇列或託管任務",
     "powerAction": "請將完成後操作設為無操作",
@@ -863,6 +943,10 @@
     "quitWithDesktopContinue": "登出分身並退出",
     "quitAdoptedQuestion": "要中斷手動管理的桌面分身連線並結束 AUTO-MAS 嗎？分身內的應用程式會繼續執行。",
     "quitAdoptedContinue": "中斷連線並結束",
+    "quitWithLocalSessionsQuestion": "退出 AUTO-MAS？本機多使用者工作會停止。MAS 接管的工作階段會登出，手動接管的工作階段只會中斷連線，程式會繼續執行。",
+    "quitLocalTitle": "退出 AUTO-MAS",
+    "quitLocalMessage": "本機多使用者工作將停止。",
+    "quitLocalDetail": "MAS 管理的工作階段會登出，手動管理的工作階段只會中斷連線，程式會繼續執行。",
     "takeoverTitle": "接管桌面分身",
     "takeoverConfirm": "偵測到一個不由 MAS 管理的桌面分身，可能是其他應用程式（例如 BGI）啟動的。要接管這個分身嗎？",
     "takeoverContinue": "確認接管",
@@ -884,6 +968,11 @@
     "dispatchFailed": "任務派發失敗，請檢視分身日誌。",
     "targetMissing": "佇列或託管任務不存在。",
     "errors": {
+      "session_app_transition": "應用程式暫不接受新的工作階段，請在目前操作完成後重試。",
+      "session_preview_closing": "桌面分身正在關閉，請在關閉完成後重試。",
+      "session_start_pending": "桌面分身正在連線，請等待本次連線完成。",
+      "session_environment_pending": "桌面分身環境設定正在更新，請在完成後重試。",
+      "session_mode_unavailable": "目前的模式或使用狀態不允許開啟桌面分身，請到功能設定確認模式與狀態。",
       "setup_required": "請在設定 → 功能 → 桌面分身中完成首次登入。",
       "password_required": "請輸入當前 Windows 賬戶的密碼。",
       "password_invalid": "Windows 密碼驗證失敗，請重新輸入賬戶密碼。可檢視 Windows 安全日誌中的事件 4625。",
@@ -974,7 +1063,7 @@
       "rdp_home_listener": "未檢測到普通 RDP 監聽。Windows 家庭版仍可嘗試原生子會話連線。"
     },
     "repairTitle": "修復桌面分身環境",
-    "repairConfirm": "需要管理員許可權修改以下設定。複查透過後會保留修復結果。啟用遠端桌面後，現有防火牆和網路配置可能允許入站 RDP。繼續嗎？",
+    "repairConfirm": "修改以下設定需要系統管理員權限。通過檢查的變更會保留。若需要重新啟動，符合條件的變更會保留，等你手動重新啟動 Windows 後再檢查。啟用遠端桌面後，現有的防火牆和網路設定可能允許傳入的 RDP 連線。要繼續嗎？",
     "repairContinue": "確認修復",
     "repairs": {
       "child_enabled": "啟用 Windows 子會話",
@@ -999,7 +1088,6 @@
       "waitingHelp": "請在方便時從 Windows 選擇「重新啟動」，再檢查環境。只重新開啟 MAS 不算重新啟動。",
       "failedTitle": "Windows 重新啟動後仍未通過檢查",
       "failedHelp": "請查看下方未通過的檢查項目。你可以匯出記錄或復原本次修復。",
-      "allowPreserve": "符合條件時保留設定，等我手動重新啟動 Windows",
       "undo": "復原本次修復",
       "undoTitle": "復原桌面分身環境修復",
       "interruptedTitle": "上次修復或復原尚未完成",
@@ -1008,6 +1096,21 @@
     }
   },
   "de-DE": {
+    "optionDisabledReason": {
+      "mode_mismatch": "Nicht im aktuellen Sitzungsmodus verfügbar",
+      "unsupported": "Von dieser Plattform oder Skriptkonfiguration nicht unterstützt",
+      "unavailable": "Vorübergehend nicht verfügbar"
+    },
+    "childSwitch": {
+      "enabled": "Desktopsitzung: aktiviert",
+      "disabled": "Desktopsitzung: deaktiviert",
+      "unknown": "Desktopsitzung: Status unbekannt",
+      "enable": "Aktivieren",
+      "disable": "Deaktivieren",
+      "retry": "Erneut versuchen",
+      "denied": "Windows hat die Änderung abgelehnt. Starten Sie AUTO-MAS als Administrator und versuchen Sie es erneut.",
+      "failed": "Die Änderung der Desktopsitzung konnte nicht bestätigt werden. Versuchen Sie es erneut."
+    },
     "credssp": "Windows-Sitzungsanmeldedaten verwenden",
     "passwordlessWarning": "Bei einer Verbindung ohne Passwort können Sie in der Sitzung keine Anwendungen manuell starten, die Administratorrechte erfordern. Es wird dringend empfohlen, ein Passwort festzulegen.",
     "confirmContinue": "Fortfahren",
@@ -1058,12 +1161,11 @@
     "executionSession": "Ausführungssitzung",
     "secondsLeft": "Noch {seconds} Sek.",
     "inherit": "Standard des Skripts verwenden",
-    "defaultSessionHint": "Gilt für direkte Ausführungen und für Warteschlangeneinträge, die diese Einstellung übernehmen.",
+    "defaultSessionHint": "Gilt für direkte Ausführungen und für Warteschlangeneinträge mit dieser Einstellung. Native Konfiguration und Ansicht öffnen sich auf dem Hauptdesktop.",
     "passwordless": "Ohne Kennwort verbinden",
     "loginRejected": "Anmelden fehlgeschlagen. Überprüfen Sie Ihr Windows-Passwort oder die passwortlose Option.",
     "loginStateSaveFailed": "Vernetzt, aber der Anmeldestatus konnte nicht gespeichert werden. Bitte versuchen Sie es erneut.",
     "queueAutoConnectHint": "Verbinden Sie die Desktop-Sitzung, bevor ein automatischer Trigger ausgeführt wird.",
-    "experimental": "Diese Funktion ist experimentell.",
     "unsupported": "Verwenden Sie diese Funktion in der Desktop-App für Windows x64.",
     "selectTasks": "Wählen Sie Warteschlangen oder verwaltete Aufgaben, die in der Desktop-Sitzung ausgeführt werden sollen",
     "powerAction": "Stellen Sie die Post-Completion-Aktion auf nichts tun",
@@ -1115,6 +1217,10 @@
     "quitWithDesktopContinue": "Abmelden und beenden",
     "quitAdoptedQuestion": "Verbindung zur manuell gesteuerten Sitzung trennen und AUTO-MAS beenden? Die Anwendungen in der Sitzung laufen weiter.",
     "quitAdoptedContinue": "Verbindung trennen und beenden",
+    "quitWithLocalSessionsQuestion": "AUTO-MAS beenden? Lokale Mehrbenutzeraufgaben werden gestoppt. MAS-verwaltete Sitzungen werden abgemeldet. Manuell verwaltete Sitzungen werden nur getrennt; ihre Apps laufen weiter.",
+    "quitLocalTitle": "AUTO-MAS beenden",
+    "quitLocalMessage": "Lokale Mehrbenutzeraufgaben werden gestoppt.",
+    "quitLocalDetail": "MAS-verwaltete Sitzungen werden abgemeldet. Manuell verwaltete Sitzungen werden nur getrennt. Ihre Programme laufen weiter.",
     "takeoverTitle": "Übernehmen Sie Desktop-Sitzung",
     "takeoverConfirm": "Eine Desktop-Sitzung, die nicht von MAS verwaltet wird, existiert bereits. Sie kann von einer anderen App wie BGI gestartet worden sein. Möchten Sie sie übernehmen?",
     "takeoverContinue": "Übernehmen",
@@ -1136,6 +1242,11 @@
     "dispatchFailed": "Die Aufgabe kann nicht verschickt werden. Überprüfen Sie die Sitzungsprotokolle.",
     "targetMissing": "Die Warteschlange oder verwaltete Aufgabe existiert nicht mehr.",
     "errors": {
+      "session_app_transition": "Die App nimmt derzeit keine neuen Sitzungen an. Versuchen Sie es nach dem laufenden Vorgang erneut.",
+      "session_preview_closing": "Die Desktopsitzung wird geschlossen. Versuchen Sie es danach erneut.",
+      "session_start_pending": "Eine Desktopverbindung wird bereits aufgebaut. Bitte warten.",
+      "session_environment_pending": "Die Desktopumgebung wird aktualisiert. Versuchen Sie es danach erneut.",
+      "session_mode_unavailable": "Der aktuelle Modus oder seine Belegung verhindert den Start. Prüfen Sie Modus und Status in den Funktionseinstellungen.",
       "setup_required": "Füllen Sie das erste Anmelden unter Einstellungen → Funktionen → Desktop-Sitzung.",
       "password_required": "Geben Sie das aktuelle Passwort des Windows-Kontos ein.",
       "password_invalid": "Windows-Passwort-Verifizierung fehlgeschlagen. Geben Sie Ihr Konto-Passwort erneut ein oder überprüfen Sie Ereignis 4625 im Windows-Sicherheitsprotokoll.",
@@ -1226,7 +1337,7 @@
       "rdp_home_listener": "Es wurde kein Standard-RDP-Hörer erkannt. Windows Home kann immer noch eine native Kind-Sitzungsverbindung versuchen."
     },
     "repairTitle": "Desktop-Sitzungsumgebung reparieren",
-    "repairConfirm": "Die folgenden Änderungen erfordern Administrator-Zulassung und werden beibehalten, wenn die Überprüfung vorüber ist. Das Aktivieren von Remote Desktop kann RDP unter Ihrer aktuellen Firewall- und Netzwerkeinstellungen erlauben. Weiter?",
+    "repairConfirm": "Diese Änderungen erfordern Administratorrechte und bleiben nach erfolgreicher Prüfung erhalten. Ist ein Neustart nötig, bleiben geeignete Änderungen bis zur Prüfung nach dem manuellen Neustart von Windows erhalten. Wenn Sie Remotedesktop aktivieren, können Ihre Firewall- und Netzwerkeinstellungen eingehende RDP-Verbindungen zulassen. Fortfahren?",
     "repairContinue": "Reparatur bestätigen",
     "repairs": {
       "child_enabled": "Windows-Kindersitzungen aktivieren",
@@ -1251,7 +1362,6 @@
       "waitingHelp": "Wählen Sie bei Gelegenheit in Windows „Neu starten“ und prüfen Sie danach die Umgebung erneut. MAS erneut zu öffnen reicht nicht.",
       "failedTitle": "Prüfungen auch nach dem Windows-Neustart fehlgeschlagen",
       "failedHelp": "Sehen Sie sich unten die fehlgeschlagenen Prüfungen an. Sie können die Protokolle exportieren oder die Reparatur rückgängig machen.",
-      "allowPreserve": "Wenn möglich, Einstellungen bis zu meinem manuellen Windows-Neustart beibehalten",
       "undo": "Diese Reparatur rückgängig machen",
       "undoTitle": "Reparatur der Desktop-Sitzung rückgängig machen",
       "interruptedTitle": "Reparatur oder Wiederherstellung nicht abgeschlossen",
@@ -1260,6 +1370,21 @@
     }
   },
   "sv-SE": {
+    "optionDisabledReason": {
+      "mode_mismatch": "Inte tillgänglig i det aktuella sessionsläget",
+      "unsupported": "Stöds inte av plattformen eller skriptinställningarna",
+      "unavailable": "Tillfälligt otillgänglig"
+    },
+    "childSwitch": {
+      "enabled": "Skrivbordssession: aktiverad",
+      "disabled": "Skrivbordssession: inaktiverad",
+      "unknown": "Skrivbordssession: okänd status",
+      "enable": "Aktivera",
+      "disable": "Inaktivera",
+      "retry": "Försök igen",
+      "denied": "Windows nekade ändringen. Starta AUTO-MAS som administratör och försök igen.",
+      "failed": "Det gick inte att bekräfta ändringen av skrivbordssessionen. Försök igen."
+    },
     "credssp": "Använd autentiseringsuppgifterna för Windows-sessionen",
     "passwordlessWarning": "Vid anslutning utan lösenord kan du inte öppna appar som kräver administratörsbehörighet manuellt i sessionen. Vi rekommenderar starkt att du ställer in ett lösenord.",
     "confirmContinue": "Fortsätt",
@@ -1310,12 +1435,11 @@
     "executionSession": "Körsession",
     "secondsLeft": "{seconds} sekunder kvar",
     "inherit": "Använd skriptets standardinställning",
-    "defaultSessionHint": "Används vid direkta körningar och för köposter som följer den här inställningen.",
+    "defaultSessionHint": "Används vid direkta körningar och för köposter som följer inställningen. Inbyggd konfiguration och visning öppnas på huvudskrivbordet.",
     "passwordless": "Anslut utan lösenord",
     "loginRejected": "Logga in misslyckades. Kontrollera ditt Windows-lösenord eller det lösenordslösa alternativet.",
     "loginStateSaveFailed": "Ansluten, men inloggningsstatusen kunde inte sparas. Försök igen.",
     "queueAutoConnectHint": "Anslut skrivbordssessionen innan en automatisk trigger körs.",
-    "experimental": "Det här är en experimentell funktion.",
     "unsupported": "Använd den här funktionen i skrivbordsappen för Windows x64.",
     "selectTasks": "Välj köer eller hanterade uppgifter att köra i skrivbordssessionen",
     "powerAction": "Ställ in efter avslutad åtgärd för att göra ingenting",
@@ -1367,6 +1491,10 @@
     "quitWithDesktopContinue": "Logga ut och avsluta",
     "quitAdoptedQuestion": "Vill du koppla från den manuellt styrda sessionen och avsluta AUTO-MAS? Apparna i sessionen fortsätter att köras.",
     "quitAdoptedContinue": "Koppla från och avsluta",
+    "quitWithLocalSessionsQuestion": "Avsluta AUTO-MAS? Lokala fleranvändaruppgifter stoppas. MAS-hanterade sessioner loggas ut. Manuellt hanterade sessioner kopplas bara från och apparna fortsätter att köras.",
+    "quitLocalTitle": "Avsluta AUTO-MAS",
+    "quitLocalMessage": "Lokala fleranvändaruppgifter stoppas.",
+    "quitLocalDetail": "MAS-hanterade sessioner loggas ut. Manuellt hanterade sessioner kopplas bara från och apparna fortsätter att köras.",
     "takeoverTitle": "Ta över Desktop Session",
     "takeoverConfirm": "En skrivbordssession som inte hanteras av MAS finns redan. Det kan ha startats av en annan app, till exempel BGI. Vill du ta över den?",
     "takeoverContinue": "Ta över",
@@ -1388,6 +1516,11 @@
     "dispatchFailed": "Kunde inte skicka uppgiften. Kontrollera sessionsloggarna.",
     "targetMissing": "Kö eller hanterad uppgift existerar inte längre.",
     "errors": {
+      "session_app_transition": "Appen tar inte emot nya sessioner just nu. Försök igen när åtgärden är klar.",
+      "session_preview_closing": "Skrivbordssessionen stängs. Försök igen när den har stängts.",
+      "session_start_pending": "En skrivbordsanslutning pågår redan. Vänta tills den är klar.",
+      "session_environment_pending": "Skrivbordsmiljön uppdateras. Försök igen när uppdateringen är klar.",
+      "session_mode_unavailable": "Det aktuella läget eller dess användning hindrar en skrivbordssession. Kontrollera valt läge och status i funktionsinställningarna.",
       "setup_required": "Slutföra den första inloggningen under Inställningar → Funktioner → Desktop Session.",
       "password_required": "Ange det aktuella Windows-kontot lösenordet.",
       "password_invalid": "Windows lösenordsverifiering misslyckades. Ange ditt kontolösenord eller kontrollera händelse 4625 i Windows Security-loggen.",
@@ -1478,7 +1611,7 @@
       "rdp_home_listener": "Ingen vanlig RDP-lyssnare upptäcktes. Windows Home kan fortfarande försöka en infödd barnsessionsanslutning."
     },
     "repairTitle": "Reparera skrivbordssessionens miljö",
-    "repairConfirm": "Följande ändringar kräver administratörstillstånd och kommer att hållas om rechecken passerar. Att möjliggöra fjärrskrivbord kan tillåta inkommande RDP under din nuvarande brandvägg och nätverksinställningar. Fortsätt?",
+    "repairConfirm": "Ändringarna kräver administratörsbehörighet och behålls om kontrollen lyckas. Om en omstart krävs behålls de ändringar som uppfyller villkoren för en ny kontroll när du har startat om Windows manuellt. Om du aktiverar Fjärrskrivbord kan dina brandväggs- och nätverksinställningar tillåta inkommande RDP-anslutningar. Vill du fortsätta?",
     "repairContinue": "Bekräfta reparation",
     "repairs": {
       "child_enabled": "Aktivera Windows-barnsessioner",
@@ -1503,7 +1636,6 @@
       "waitingHelp": "Välj Starta om i Windows när det passar och kontrollera sedan miljön igen. Det räcker inte att öppna MAS på nytt.",
       "failedTitle": "Kontroller misslyckades även efter omstart av Windows",
       "failedHelp": "Granska de misslyckade kontrollerna nedan. Du kan exportera loggarna eller ångra reparationen.",
-      "allowPreserve": "Behåll inställningarna om villkoren är uppfyllda tills jag startar om Windows manuellt",
       "undo": "Ångra den här reparationen",
       "undoTitle": "Ångra reparationen av skrivbordssessionen",
       "interruptedTitle": "Reparationen eller återställningen slutfördes inte",

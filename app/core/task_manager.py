@@ -10,6 +10,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import UUID
@@ -23,6 +24,7 @@ from app.core import Config, Publisher
 from app.core.change_drain import ChangeGate
 from app.core.ws import protocol
 from app.execution_session import ExecutionSessionSpec, sessions
+from app.execution_session.types import ExecutionSessionFallback
 from app.models.config import ScriptEntry, UserEntry
 from app.models.schema import (
     TaskFinishedSnapshot,
@@ -246,6 +248,8 @@ class _TaskManager:
                     TaskMode.SCRIPT_CONFIG,
                     TaskMode.SCRIPT_VIEW,
                 )
+                if session and temporary_sessions is not None:
+                    raise ValueError("原生配置和查看仅支持主桌面，不接受临时执行会话")
                 if session and len(node.children) != 1:
                     raise ValueError(
                         "配置和查看会话必须指定一个托管及一个用户或 default"
@@ -287,37 +291,46 @@ class _TaskManager:
                     )
                 )
                 script_classes = Config.script_classes
+                saved_settings = cache(sessions.configured_settings)
                 for selected in selections:
                     item = queue.QueueItem[UUID(selected.uid)] if queue else None
                     script_id = item.Info.ScriptId if item else str(UUID(selected.uid))
                     entry = Config.ScriptConfig.get(script_id)
                     if entry is None:
                         raise ValueError(f"托管不存在：{script_id}")
-                    target = ExecutionSessionSpec()
-                    if temporary_sessions is not None:
-                        override = temporary_sessions.get(UUID(selected.uid))
-                        if (
-                            info.info.mode != TaskMode.AUTO_PROXY
-                            or not override
-                            or override[0] != entry.uid
-                        ):
-                            raise ValueError("临时分身启动项已变化，请重新确认")
-                        target = override[1]
-                    elif (
-                        isinstance(entry, ScriptEntry)
-                        and info.info.mode == TaskMode.AUTO_PROXY
-                    ):
-                        target = ExecutionSessionSpec.resolve(
-                            entry.execution_session.target,
+                    # 托管默认位置只用于正常运行，不决定原生编辑器的位置。
+                    target = (
+                        ExecutionSessionSpec()
+                        if session
+                        else ExecutionSessionSpec.resolve(
+                            entry.execution_session.target
+                            if isinstance(entry, ScriptEntry)
+                            else "main",
                             item.Info.ExecutionSession if item else "inherit",
                         )
+                    )
+                    fallback = None
+                    if temporary_sessions is not None:
+                        override = temporary_sessions.get(UUID(selected.uid))
+                        if not override or override[0] != entry.uid:
+                            raise ValueError("临时分身启动项已变化，请重新确认")
+                        target = override[1]
                     if target in sealed_at_start or target in sessions.sealed:
                         raise ValueError("执行会话正在关闭")
+                    if (
+                        temporary_sessions is None
+                        and target.kind != "main"
+                        and (settings := saved_settings()) is not None
+                        and settings.mode_stale(target)
+                    ):
+                        fallback = ExecutionSessionFallback(requested=target)
+                        target = ExecutionSessionSpec()
                     sid = info.scripts.add(
                         TaskScriptItem,
                         payload={
                             "info": {
                                 "execution_session": target,
+                                "execution_session_fallback": fallback,
                                 "script_id": str(entry.uid),
                                 "script_type": next(
                                     (
@@ -405,6 +418,18 @@ class _TaskManager:
                     info.execution.after_accomplish_delay = (
                         queue.Info.AfterAccomplishDelay
                     )
+                # 仅复核本轮要运行的项；过期名单或今天不运行的项不能挡住其他托管。
+                from app.execution_session.temporary import query_task_reason
+
+                for scheduled in run.session_scripts():
+                    target = scheduled.info.execution_session
+                    if target.kind != "main" and (
+                        reason := await query_task_reason(
+                            Config.ScriptConfig.get(scheduled.script_id), target
+                        )
+                    ):
+                        raise ValueError(f"当前配置不支持目标执行会话（{reason}）")
+                run.reserve_session_work()
                 await info.commit()
                 # 时间表示成功受理，不等执行开始或完成；与完整建树共用原子边界。
                 now = datetime.now().astimezone()
@@ -423,7 +448,6 @@ class _TaskManager:
                 run.target_id = str(queue.uid)
             elif len(info.scripts) == 1:
                 run.target_id = info.script_id
-            run.reserve_session_work()
             self._running[info.uid] = run
             await Publisher.send(
                 id=protocol.ID_TASK_MANAGER,
@@ -450,13 +474,15 @@ class _TaskManager:
             if info.info.status == "cancelled":
                 await run.stop()
         except BaseException:
-            if self._running.get(info.uid) is run:
-                try:
-                    await run.stop()
-                finally:
-                    run.release_session_work()
-                    self._running.pop(info.uid, None)
-                    info.clear_log_cursor()
+            try:
+                if self._running.get(info.uid) is run:
+                    try:
+                        await run.stop()
+                    finally:
+                        self._running.pop(info.uid, None)
+                        info.clear_log_cursor()
+            finally:
+                run.release_session_work()
             raise
         finally:
             self._creation_settled()
