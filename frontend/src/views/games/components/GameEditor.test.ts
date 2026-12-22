@@ -3,8 +3,8 @@ import { expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick, shallowRef, type Slots } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import { fire, testView } from '../../../../tests/vueRenderer'
-import { TriggerUiState } from '@/api'
+import { deferred, fire, testView } from '../../../../tests/vueRenderer'
+import { TriggerUiState, type GameTypeItem } from '@/api'
 import type { GameDeviceRow, GameRow } from '@/types/games'
 import CreateInstance from './CreateInstance.vue'
 import DeviceSettings from './DeviceSettings.vue'
@@ -12,13 +12,22 @@ import GameEditor from './GameEditor.vue'
 
 const update = vi.fn()
 const create = vi.fn()
+const searchPaths = vi.fn()
 const updateDevice = vi.fn()
 const run = vi.fn()
 vi.mock('@/composables/useGameTriggers', () => ({
   useGameTriggers: () => ({ run }),
 }))
 vi.mock('@/composables/useGamesApi', () => ({
-  useGamesApi: () => ({ update, create, updateDevice }),
+  useGamesApi: () => ({ update, create, updateDevice, searchPaths }),
+}))
+vi.mock('ant-design-vue', async importOriginal => ({
+  ...(await importOriginal<typeof import('ant-design-vue')>()),
+  message: { info: vi.fn(), error: vi.fn(), warning: vi.fn() },
+}))
+vi.mock('@/utils/environment', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/utils/environment')>()),
+  isBrowserDevelopment: () => false,
 }))
 vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/components/ui/AppModal.vue', () => ({
@@ -33,6 +42,14 @@ vi.mock('@/components/ui/AppModal.vue', () => ({
 function mountEditor(view: ReturnType<typeof testView>) {
   view.stub({
     ASpace: 'div',
+    ASpaceCompact: 'div',
+    ASteps: 'div',
+    AFlex: 'div',
+    AInputPassword: 'input',
+    AInputNumber: 'input',
+    ADatePicker: 'input',
+    ATimePicker: 'input',
+    ASegmented: 'div',
     ASpin: 'div',
     AButton: 'button',
     AInput: 'input',
@@ -323,6 +340,70 @@ it('连接表单保留回读期间的草稿，保存时只提交最新声明仍�
     expect(view.find('input')?.props.value).toBe(' new ')
     await fire(view.find('modal')!, 'onOk')
     expect(updateDevice).toHaveBeenCalledWith(game(), 'device', { info: { adb_address: 'new' } })
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('新建模拟器只在点击后查找路径，选择后仍需确认保存', async () => {
+  create.mockReset().mockResolvedValue({ order: [{ uid: 'created' }] })
+  searchPaths.mockReset()
+  const types: GameTypeItem[] = ['mumu', 'ldplayer', 'avd', 'general_emulator'].map(type => ({
+    type,
+    name: type,
+    configType: type,
+    kind: 'emulator',
+    pluginName: type,
+    defaults: { path: null },
+    hints: [{ field: 'path', component: 'path', editable: true, span: 24 }],
+  }))
+  const view = testView(defineComponent(() => () => h(GameEditor, { open: true, types })))
+  mountEditor(view)
+  const clickSearch = () => fire(view.find('button', 'core.games.autoFindPath')!, 'onClick')
+  const path = () => view.find('input')
+  const multi = () =>
+    view
+      .all()
+      .find(node => node.tag === 'select' && node.props['aria-label'] === 'core.games.selectPath')
+  try {
+    expect(searchPaths).not.toHaveBeenCalled()
+    expect(view.find('button', 'core.comp.pickFile')).toBeTruthy()
+    const stale = deferred<{ data: string[] }>()
+    searchPaths.mockReturnValueOnce(stale.promise)
+    await clickSearch()
+    const signal = searchPaths.mock.calls[0]?.[1] as AbortSignal
+    expect(searchPaths).toHaveBeenLastCalledWith('mumu', signal)
+    await fire(view.find('select')!, 'onUpdate:value', 'ldplayer')
+    expect(signal.aborted).toBe(true)
+    stale.resolve({ data: ['D:/mumu.exe'] })
+    await nextTick()
+    expect(path()?.props.value ?? '').toBe('')
+
+    searchPaths.mockResolvedValueOnce({ data: ['D:/ldconsole.exe'] })
+    await clickSearch()
+    await vi.waitFor(() => expect(path()?.props.value).toBe('D:/ldconsole.exe'))
+    searchPaths.mockResolvedValueOnce({ data: [] })
+    await clickSearch()
+    expect(path()?.props.value).toBe('D:/ldconsole.exe')
+    searchPaths.mockRejectedValueOnce(new Error('lookup unavailable'))
+    await clickSearch()
+    expect(path()?.props.value).toBe('D:/ldconsole.exe')
+
+    await fire(view.find('select')!, 'onUpdate:value', 'avd')
+    searchPaths.mockResolvedValueOnce({ data: ['D:/modavd', 'E:/modavd'] })
+    await clickSearch()
+    await vi.waitFor(() => expect(multi()).toBeDefined())
+    expect(path()?.props.value ?? '').toBe('')
+    await fire(multi()!, 'onUpdate:value', 'E:/modavd')
+    expect(path()?.props.value).toBe('E:/modavd')
+    expect(create).not.toHaveBeenCalled()
+    await fire(view.find('modal')!, 'onOk')
+    expect(create).toHaveBeenCalledExactlyOnceWith({
+      type: 'avd',
+      data: { info: { path: 'E:/modavd' } },
+    })
+    await fire(view.find('select')!, 'onUpdate:value', 'general_emulator')
+    expect(view.find('button', 'core.games.autoFindPath')).toBeUndefined()
   } finally {
     view.app.unmount()
   }

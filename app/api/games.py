@@ -68,6 +68,14 @@ class GameSearchOut(OutBase):
     data: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
+class GamePathSearchIn(BaseModel):
+    type: str = Field(pattern=r"^(mumu|ldplayer|avd)$")
+
+
+class GamePathSearchOut(OutBase):
+    data: list[str] = Field(default_factory=list)
+
+
 class GameDeviceIn(BaseModel):
     gameId: UUID
     deviceId: UUID
@@ -296,6 +304,11 @@ async def delete_game(body: GameIdIn) -> OutBase:
 @router.post("/search", tags=["Action"], response_model=GameSearchOut)
 async def search_games() -> GameSearchOut:
     return GameSearchOut(data=await GameManager.search())
+
+
+@router.post("/search/paths", tags=["Get"], response_model=GamePathSearchOut)
+async def search_game_paths(body: GamePathSearchIn) -> GamePathSearchOut:
+    return GamePathSearchOut(data=await GameManager.search_paths(body.type))
 
 
 @router.post("/import", tags=["Action"], response_model=GameGetOut)

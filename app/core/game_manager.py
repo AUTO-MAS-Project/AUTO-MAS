@@ -800,6 +800,34 @@ class _GameManager:
                     self._release_resource(gate)
                 await self.repair_dangling_bindings()
 
+    async def search_paths(self, type_key: str) -> list[str]:
+        """只预览所选适配器的路径，不改通用搜索结果或已登记配置。"""
+        from app.core import Plugin
+
+        for record in Plugin.list_plugins():
+            declaration = Plugin.game_types.get(record.uid)
+            plugin_class = record._plugin_cls
+            if (
+                declaration is None
+                or plugin_class is None
+                or not issubclass(plugin_class, GameAdapterPlugin)
+                or plugin_class.game_type_key != type_key
+            ):
+                continue
+            paths: dict[str, str] = {}
+            for entry in await Plugin.search_game_adapter(record.uid, declaration):
+                if type(entry) is not declaration.game_class:
+                    continue
+                path = (
+                    entry.model_dump(mode="json", context={"audience": "api"})
+                    .get("info", {})
+                    .get("path")
+                )
+                if isinstance(path, str) and path:
+                    paths.setdefault(os.path.normcase(os.path.normpath(path)), path)
+            return list(paths.values())
+        return []
+
     async def search(self) -> dict[str, dict[str, Any]]:
         """逐一调用已启用插件声明的 search，暂存未激活实例并返回目录。"""
         from app.core.plugin import Plugin

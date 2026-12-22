@@ -99,7 +99,7 @@ const pick = async () => {
     :title="tableCell ? tip || undefined : undefined"
   >
     <FieldLabelWithHint v-if="!tableCell && !hideLabel" :text="label" :hint="tip" variant="form" />
-    <div class="declarative-field-body" :class="{ 'with-action': inlineAction }">
+    <div class="declarative-field-body" :class="{ 'with-action': inlineAction || $slots.append }">
       <DeclarativeControl
         :compact="tableCell"
         :component="hint.component"
@@ -136,6 +136,7 @@ const pick = async () => {
         :disabled="disabled || inlineAction.loading || inlineAction.hint.editable !== true"
         @update:model-value="inlineAction.run"
       />
+      <slot name="append" />
     </div>
     <p v-if="error" class="field-error" role="alert">{{ error }}</p>
     <p v-else-if="warning" class="field-error">{{ warning }}</p>
@@ -161,7 +162,9 @@ const pick = async () => {
   justify-self: start;
 }
 .declarative-field-body.with-action {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: auto;
   align-items: center;
 }
 .field-error {
