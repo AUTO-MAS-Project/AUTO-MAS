@@ -2,7 +2,6 @@
 #
 # - GitHub Actions 工作流通过 `scripts/ci_checks.py run <ID>` 执行本表中的检查项。
 # - 本地检查通过 `scripts/ci_checks.py check`（或兼容入口 `scripts/pr_check.py`）读取本表。
-# - `.githooks/pre-push` 默认执行 `scripts/ci_checks.py check --detect-pr-labels`（按改动路径在本地跑全对应检查，含重型测试，失败阻断推送）。
 # - `tests/scripts/test_pr_check.py` 校验本表与 `.github/workflows/*.yml` 的双向一致性：
 #   新增或修改 PR 检查时，先更新本表，再在对应工作流中调用 `scripts/ci_checks.py run <ID>`。
 

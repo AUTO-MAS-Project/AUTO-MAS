@@ -47,12 +47,6 @@
    uv run --no-sync python scripts/changelog.py add <fix|feat|change> <项目键> "<一句话说明>"
    ```
 
-   可选开启本地 `pre-push` 钩子（默认兼容已有的 `.git/hooks/`）：
-
-   ```powershell
-   git config core.hooksPath .githooks
-   ```
-
    全绿后推送分支并向 `AUTO-MAS-Project/AUTO-MAS:dev` 提 PR（纯文档/测试/CI PR 加上 `skip-changelog` 标签）。
 
 ---

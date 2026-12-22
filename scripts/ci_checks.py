@@ -3,7 +3,7 @@
 
 仅使用 Python 3.11+ 标准库，同时服务两条链路：
 - GitHub Actions：`python scripts/ci_checks.py run <ID>` / `run --suite <suite>`
-- 本地检查与 pre-push：`python scripts/ci_checks.py check [--all]`
+- 本地检查：`python scripts/ci_checks.py check [--all]`
 """
 
 from __future__ import annotations
