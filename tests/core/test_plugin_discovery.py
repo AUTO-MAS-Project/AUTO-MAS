@@ -92,7 +92,7 @@ async def discovery(isolated_app_paths, monkeypatch, tmp_path):
 
     previous = dict(I18n._plugin_sources)
     yield SimpleNamespace(
-        config=config, source=source / "plugins", site=site, registry=registry
+        config=config, source=config.plugins_path, site=site, registry=registry
     )
     I18n.set_plugin_sources(previous)
 
@@ -505,3 +505,145 @@ def test_local_libraries_skips_ignored_dirs(discovery):
             encoding="utf-8",
         )
     assert discover.local_libraries() == [good.resolve()]
+
+
+@pytest.mark.asyncio
+async def test_incompatible_plugin_stays_unloaded_without_blocking_startup(
+    discovery, monkeypatch
+):
+    """宿主或任一上游不允许/版本不匹配时，插件在加载前停在 UNLOADED 且禁用启用按钮，不影响健康插件。"""
+    from app.config.fields.hints import UiVisibility
+    from app.core.plugin import manager as manager_module
+    from app.plugin.runtime import discover as discover_module
+
+    registry = discovery.registry
+    registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "auto_mas_core",
+                "package_name": "auto-mas-core",
+                "import_name": "auto_mas_core",
+                "is_core": True,
+                "enabled": True,
+                "state": PluginState.UNLOADED,
+            }
+        },
+    )
+    registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "old_incompatible",
+                "package_name": "old-incompatible",
+                "import_name": "old_incompatible",
+                "version": "1.0.0",
+                "source": "installed",
+                "enabled": True,
+                "state": PluginState.ENABLED,
+                "requires_dist": ["auto-mas-core>=99.0,<100"],
+            }
+        },
+    )
+    registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "child_of_incompatible",
+                "package_name": "child-of-incompatible",
+                "import_name": "child_of_incompatible",
+                "version": "1.0.0",
+                "source": "installed",
+                "enabled": True,
+                "state": PluginState.ENABLED,
+                "requires_dist": ["auto-mas-core>=5,<6", "old-incompatible>=1.0.0"],
+            }
+        },
+    )
+    registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "child_wrong_upstream_ver",
+                "package_name": "child-wrong-upstream-ver",
+                "import_name": "child_wrong_upstream_ver",
+                "version": "1.0.0",
+                "source": "installed",
+                "enabled": True,
+                "state": PluginState.ENABLED,
+                "requires_dist": ["auto-mas-core>=5,<6", "healthy-plugin>=9.0.0"],
+            }
+        },
+    )
+    registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "healthy_plugin",
+                "package_name": "healthy-plugin",
+                "import_name": "healthy_plugin",
+                "version": "1.0.0",
+                "source": "installed",
+                "enabled": True,
+                "state": PluginState.UNLOADED,
+                "requires_dist": ["auto-mas-core>=5,<6"],
+            }
+        },
+    )
+    await registry.commit()
+    old_record = registry.by_name("old_incompatible")
+    child_record = registry.by_name("child_of_incompatible")
+    mismatch_record = registry.by_name("child_wrong_upstream_ver")
+    healthy_record = registry.by_name("healthy_plugin")
+    assert (
+        old_record is not None
+        and child_record is not None
+        and mismatch_record is not None
+        and healthy_record is not None
+    )
+
+    (discovery.config.source_path / "plugins" / "auto_mas_core" / "src").mkdir(
+        parents=True
+    )
+    monkeypatch.setattr(manager_module, "host_dependencies", lambda: [])
+    monkeypatch.setattr(discover_module, "refresh", AsyncMock())
+    monkeypatch.setattr(manager_module.uv_tool, "ensure", lambda: None)
+    monkeypatch.setattr(manager_module.uv_tool, "prepare_environment", AsyncMock())
+    monkeypatch.setattr(manager_module, "_mount_local_libraries", lambda: None)
+    monkeypatch.setattr(
+        manager_module,
+        "SourceWatcher",
+        lambda **kwargs: SimpleNamespace(start=lambda: None, stop=AsyncMock()),
+    )
+    monkeypatch.setattr(
+        "app.plugin.uv.environment.effective_core_version", lambda: "5.10.0b1"
+    )
+    monkeypatch.setattr("app.plugin.uv.environment.read_installation", lambda: None)
+    monkeypatch.setattr(
+        "app.plugin.uv.environment.finish_installation", lambda **_kwargs: None
+    )
+
+    loaded: list[str] = []
+
+    def fake_loader(record):
+        loaded.append(record.info.plugin_name)
+        return type("DummyPlugin", (BasePlugin,), {})
+
+    monkeypatch.setattr(loader, "load", fake_loader)
+    manager = manager_module._PluginManager()
+    monkeypatch.setattr(manager, "_startup_minimums", lambda: {})
+    monkeypatch.setattr(manager, "enable", AsyncMock())
+    try:
+        await manager.initialize()
+        assert loaded == ["auto_mas_core", "healthy_plugin"]
+        for blocked, expected_text in (
+            (old_record, "不兼容"),
+            (child_record, "old_incompatible"),
+            (mismatch_record, "healthy_plugin"),
+        ):
+            assert blocked.info.state == PluginState.UNLOADED
+            assert blocked._vis_enable() == UiVisibility.DISABLE
+            assert expected_text in blocked.info.last_error
+        assert healthy_record.info.state == PluginState.DISABLED
+    finally:
+        await manager.shutdown()

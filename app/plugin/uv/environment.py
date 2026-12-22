@@ -338,57 +338,6 @@ def write_environment_fingerprint(target: Path, fingerprint: dict[str, Any]) -> 
     pending.replace(marker)
 
 
-def read_quarantine(target: Path) -> set[str] | None:
-    """读取等待重试的已隔离发行包；文件损坏时记录告警、保留原文件并返回 None。"""
-    marker = target.parent / "quarantined.json"
-    if not marker.is_file():
-        return set()
-    try:
-        packages = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        logger.warning(
-            "插件隔离记录 {} 损坏（{}），已保留原文件供排查并暂停本轮自动恢复",
-            marker,
-            error,
-        )
-        return None
-    if not isinstance(packages, list) or not all(
-        isinstance(package, str) for package in packages
-    ):
-        logger.warning(
-            "插件隔离记录 {} 格式无效，已保留原文件供排查并暂停本轮自动恢复",
-            marker,
-        )
-        return None
-    return {canonicalize_name(package) for package in packages}
-
-
-def preserve_corrupt_quarantine(target: Path) -> Path | None:
-    """将损坏的 quarantined.json 另存备份供排查，绝不覆盖已有备份。"""
-    marker = target.parent / "quarantined.json"
-    if not marker.is_file():
-        return None
-    backup = target.parent / "quarantined.corrupt.json"
-    index = 1
-    while backup.exists():
-        backup = target.parent / f"quarantined.corrupt.{index}.json"
-        index += 1
-    marker.replace(backup)
-    logger.warning("已将损坏的插件隔离记录另存为 {}", backup)
-    return backup
-
-
-def write_quarantine(target: Path, packages: set[str]) -> None:
-    """原子保存隔离记录，全部恢复或卸载后清理记录。"""
-    marker = target.parent / "quarantined.json"
-    if not packages:
-        marker.unlink(missing_ok=True)
-        return
-    pending = marker.with_suffix(".tmp")
-    pending.write_text(json.dumps(sorted(packages)), encoding="utf-8")
-    pending.replace(marker)
-
-
 def distribution_name(dist: metadata.Distribution) -> str | None:
     """规范化的发行名；缺或损坏 METADATA 的 dist-info 记一条警告后跳过。"""
     try:
