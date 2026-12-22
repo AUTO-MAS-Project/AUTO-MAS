@@ -30,7 +30,6 @@ const { exportingLogs, packageLogs } = useLogExport()
 const api = window.electronAPI
 const repairConfirmation = shallowRef<DesktopSessionRepair[]>([])
 const undoConfirmation = shallowRef<DesktopSessionPendingReboot | null>(null)
-const allowPreservePendingReboot = shallowRef(false)
 const pendingReboot = computed(() => snapshot?.pendingReboot)
 const waitingForReboot = computed(() => pendingReboot.value?.status === 'pending_reboot')
 const interrupted = computed(() => pendingReboot.value?.status === 'repair_interrupted')
@@ -42,7 +41,6 @@ function requestRepair() {
   if (pendingReboot.value || !snapshot?.repairPlan?.length) return
   undoConfirmation.value = null
   repairConfirmation.value = [...snapshot.repairPlan]
-  allowPreservePendingReboot.value = false
   confirming.value = true
 }
 
@@ -81,7 +79,6 @@ function closeConfirmation() {
   confirming.value = false
   undoConfirmation.value = null
   repairConfirmation.value = []
-  allowPreservePendingReboot.value = false
 }
 
 function cancelRepair() {
@@ -93,7 +90,6 @@ function cancelRepair() {
 async function changeEnvironment() {
   const plan = repairConfirmation.value
   const undo = undoConfirmation.value
-  const allowPreserve = allowPreservePendingReboot.value
   if (repairing.value || (!undo && !plan.length)) return
   let code: string | undefined
   repairing.value = true
@@ -105,7 +101,7 @@ async function changeEnvironment() {
         : 'host_unavailable'
     } else {
       code = api?.desktopSessionRepair
-        ? await api.desktopSessionRepair(plan, allowPreserve)
+        ? await api.desktopSessionRepair(plan, true)
         : 'host_unavailable'
     }
   } catch {
@@ -262,8 +258,5 @@ async function changeEnvironment() {
         {{ t(`bootstrap.desktopSession.repairs.${item}`) }}
       </li>
     </ul>
-    <a-checkbox v-if="repairConfirmation.length" v-model:checked="allowPreservePendingReboot">
-      {{ t('bootstrap.desktopSession.pendingReboot.allowPreserve') }}
-    </a-checkbox>
   </AppModal>
 </template>

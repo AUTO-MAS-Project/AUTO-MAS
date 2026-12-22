@@ -10,6 +10,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import UUID
@@ -23,6 +24,7 @@ from app.core import Config, Publisher
 from app.core.change_drain import ChangeGate
 from app.core.ws import protocol
 from app.execution_session import ExecutionSessionSpec, sessions
+from app.execution_session.types import ExecutionSessionFallback
 from app.models.config import ScriptEntry, UserEntry
 from app.models.schema import (
     TaskFinishedSnapshot,
@@ -47,6 +49,11 @@ from app.models.task import (
 )
 from app.task.registration import ManagerFactory
 from app.task.script_expander import ScriptExpander
+from app.task.selection import (
+    current_schedule_day,
+    effective_queue_entries,
+    resolve_saved_queue_users,
+)
 from app.utils import get_logger
 from app.utils.contracts.power import PowerSignal
 from app.utils.remote_origin import (
@@ -182,37 +189,20 @@ class _TaskManager:
         background_task_id: UUID | None = None,
         temporary_sessions: TemporarySessions | None = None,
     ) -> UUID:
-        """按模式、单入口要求树和触发原因创建普通任务，返回运行 UUID。
+        """L1：在配置事务内校验单入口要求、固定本轮清单并提交触发时间。
 
-        构造任务根及 L2 后交给 _launch；只等待受理完成，实际执行在后台继续。
+        仅成功受理后登记任务、发送通知并启动 L2；事务失败不记时。创建计数覆盖
+        等待和登记过程，成功、异常和取消都会结清停止全部的屏障。
         """
         self._check_accepting()
-        info = TaskItem.build(
-            payload={
-                "info": {"mode": TaskMode(mode), "trigger": TaskTriggerReason(trigger)}
-            }
-        )
-        info._background_task_id = background_task_id
-        return await self._launch(ScriptExpander(info, self), tasks, temporary_sessions)
-
-    async def _launch(
-        self,
-        run: ScriptExpander,
-        tasks: TaskRequirements,
-        temporary_sessions: TemporarySessions | None = None,
-    ) -> UUID:
-        """L1：完整校验单入口要求树、建树和记时，随后登记、通知并启动 L2。
-
-        短配置事务内解析队列项到托管、按序展开用户、提交唯一队列的触发时间。
-        事务成功后才登记和发布创建通知；此后的失败清理执行器，已提交时间保留。
-        创建计数覆盖登记与启动过程，成功、异常和取消都会结清停止全部的屏障。
-        """
+        mode, trigger = TaskMode(mode), TaskTriggerReason(trigger)
         raw = {key: value for key, value in tasks.items()}
         TaskSelectionNode.validate_indices(raw)
         if len(raw) != 1:
             raise ValueError("一次任务必须且只能指定一个顶层入口")
         node = _selection.validate_python(raw)[0]
-        info = run.task_info
+        original_day = current_schedule_day() if temporary_sessions is None else None
+        run: ScriptExpander | None = None
         queue: QueueConfig | None = None
 
         def select(
@@ -241,11 +231,12 @@ class _TaskManager:
         try:
             # 校验与建树在同一短事务完成；不再维护另一套中间规格。
             async with config_manager.transaction():
-                await info.activate()
-                session = info.info.mode in (
+                session = mode in (
                     TaskMode.SCRIPT_CONFIG,
                     TaskMode.SCRIPT_VIEW,
                 )
+                if session and temporary_sessions is not None:
+                    raise ValueError("原生配置和查看仅支持主桌面，不接受临时执行会话")
                 if session and len(node.children) != 1:
                     raise ValueError(
                         "配置和查看会话必须指定一个托管及一个用户或 default"
@@ -254,6 +245,48 @@ class _TaskManager:
                 queue = Config.QueueConfig.get(queue_id) if queue_id else None
                 if queue_id and queue is None:
                     raise ValueError(f"队列不存在：{queue_id}")
+                # 空选择原本表示全选；临时请求在正式受理前重新核对已选范围，
+                # 不能生成空运行或默默运行队列的一部分。普通定时/循环队列语义不变。
+                day = original_day or current_schedule_day()
+                prepared = None
+                if temporary_sessions is not None:
+                    from app.execution_session.temporary import (
+                        PreparedTemporarySessions,
+                    )
+
+                    if not temporary_sessions:
+                        raise ValueError("临时启动没有本轮可执行的托管")
+                    if isinstance(temporary_sessions, PreparedTemporarySessions):
+                        # 事务内只复核预览范围；能力复查仍只针对实际选中项。
+                        temporary_sessions.validate(day=day)
+                        prepared = temporary_sessions
+                    elif queue is not None:
+                        expected = {
+                            uid: sid for uid, (sid, _) in temporary_sessions.items()
+                        }
+                        # 本地多用户总是整队；分身允许用户仅确认其中几项。
+                        whole_queue = any(
+                            target.kind == "local_user"
+                            for _, target in temporary_sessions.values()
+                        )
+                        current = {
+                            uid: entry.uid
+                            for uid, entry in effective_queue_entries(
+                                queue,
+                                Config.ScriptConfig,
+                                day,
+                                only=None if whole_queue else expected.keys(),
+                            )
+                        }
+                        if current != expected:
+                            raise ValueError("临时启动的本轮队列项已变化，请重新确认")
+                info = TaskItem.build(
+                    payload={"info": {"mode": mode, "trigger": trigger}}
+                )
+                info._schedule_day = day
+                info._background_task_id = background_task_id
+                await info.activate()
+                run = ScriptExpander(info, self)
                 if queue is not None and info.info.trigger == TaskTriggerReason.CYCLE:
                     # 扫描到受理之间用户可能已把本次运行改到未来：与配置写入共用
                     # 执行入口，在受理事务内复核仍到期，不派发旧判定、也不清掉新时间。
@@ -287,37 +320,44 @@ class _TaskManager:
                     )
                 )
                 script_classes = Config.script_classes
+                saved_settings = cache(sessions.configured_settings)
                 for selected in selections:
                     item = queue.QueueItem[UUID(selected.uid)] if queue else None
                     script_id = item.Info.ScriptId if item else str(UUID(selected.uid))
                     entry = Config.ScriptConfig.get(script_id)
                     if entry is None:
                         raise ValueError(f"托管不存在：{script_id}")
-                    target = ExecutionSessionSpec()
-                    if temporary_sessions is not None:
-                        override = temporary_sessions.get(UUID(selected.uid))
-                        if (
-                            info.info.mode != TaskMode.AUTO_PROXY
-                            or not override
-                            or override[0] != entry.uid
-                        ):
-                            raise ValueError("临时分身启动项已变化，请重新确认")
-                        target = override[1]
-                    elif (
-                        isinstance(entry, ScriptEntry)
-                        and info.info.mode == TaskMode.AUTO_PROXY
-                    ):
-                        target = ExecutionSessionSpec.resolve(
-                            entry.execution_session.target,
+                    # 托管默认位置只用于正常运行，不决定原生编辑器的位置。
+                    target = (
+                        ExecutionSessionSpec()
+                        if session
+                        else ExecutionSessionSpec.resolve(
+                            entry.execution_session.target
+                            if isinstance(entry, ScriptEntry)
+                            else "main",
                             item.Info.ExecutionSession if item else "inherit",
                         )
-                    if target in sealed_at_start or target in sessions.sealed:
-                        raise ValueError("执行会话正在关闭")
+                    )
+                    fallback = None
+                    if temporary_sessions is not None:
+                        override = temporary_sessions.get(UUID(selected.uid))
+                        if not override or override[0] != entry.uid:
+                            raise ValueError("临时分身启动项已变化，请重新确认")
+                        target = override[1]
+                    if (
+                        temporary_sessions is None
+                        and target.kind != "main"
+                        and (settings := saved_settings()) is not None
+                        and settings.mode_stale(target)
+                    ):
+                        fallback = ExecutionSessionFallback(requested=target)
+                        target = ExecutionSessionSpec()
                     sid = info.scripts.add(
                         TaskScriptItem,
                         payload={
                             "info": {
                                 "execution_session": target,
+                                "execution_session_fallback": fallback,
                                 "script_id": str(entry.uid),
                                 "script_type": next(
                                     (
@@ -345,11 +385,9 @@ class _TaskManager:
                     if session:
                         users = selected.children.values()
                     elif saved_users is not None and not selected.children:
-                        saved_ids = set(saved_users)
-                        available = [
-                            uid for uid in user_configs.keys() if uid in saved_ids
-                        ]
-                        script._missing_queue_users = len(saved_ids) - len(available)
+                        available, script._missing_queue_users = (
+                            resolve_saved_queue_users(saved_users, user_configs.keys())
+                        )
                         # 指定名单全部失效时只展开空集合，避免回落到托管的全部账号。
                         users = select({}, available)
                     else:
@@ -405,6 +443,45 @@ class _TaskManager:
                     info.execution.after_accomplish_delay = (
                         queue.Info.AfterAccomplishDelay
                     )
+                # 仅复核本轮要运行的项；过期名单或今天不运行的项不能挡住其他托管。
+                from app.execution_session.admission import (
+                    query_task_reason,
+                    reason_message,
+                )
+
+                confirmed_from = prepared.session if prepared is not None else None
+                for scheduled in run.session_scripts():
+                    target = scheduled.info.execution_session
+                    fallback = scheduled.info.execution_session_fallback
+                    requested = fallback.requested if fallback else target
+                    if requested in sealed_at_start or requested in sessions.sealed:
+                        raise ValueError("执行会话正在关闭")
+                    if target.kind == "main" and confirmed_from is None:
+                        continue
+                    entry = Config.ScriptConfig.get(scheduled.script_id)
+                    if target.kind == "main" and confirmed_from is not None:
+                        # 明确授权只允许将当时不兼容的项发到主桌面。能力恢复、
+                        # 插件卸载或检查异常都不能沿用这个授权。
+                        reason = await query_task_reason(entry, confirmed_from)
+                        if reason != "unsupported_config":
+                            from app.execution_session.temporary import (
+                                TemporaryPlanChanged,
+                            )
+
+                            raise TemporaryPlanChanged()
+                    elif reason := await query_task_reason(entry, target):
+                        if confirmed_from is not None:
+                            from app.execution_session.temporary import (
+                                TemporaryPlanChanged,
+                            )
+
+                            raise TemporaryPlanChanged()
+                        raise ValueError(reason_message(reason))
+                # 插件探测期间模式可独立切换。纯主桌面确认不占用分身，
+                # 也要在最后一次等待后确认仍是同一份计划。
+                if prepared is not None:
+                    prepared.validate(day=day)
+                run.reserve_session_work()
                 await info.commit()
                 # 时间表示成功受理，不等执行开始或完成；与完整建树共用原子边界。
                 now = datetime.now().astimezone()
@@ -423,7 +500,6 @@ class _TaskManager:
                 run.target_id = str(queue.uid)
             elif len(info.scripts) == 1:
                 run.target_id = info.script_id
-            run.reserve_session_work()
             self._running[info.uid] = run
             await Publisher.send(
                 id=protocol.ID_TASK_MANAGER,
@@ -450,13 +526,16 @@ class _TaskManager:
             if info.info.status == "cancelled":
                 await run.stop()
         except BaseException:
-            if self._running.get(info.uid) is run:
-                try:
-                    await run.stop()
-                finally:
+            try:
+                if run is not None and self._running.get(run.task_info.uid) is run:
+                    try:
+                        await run.stop()
+                    finally:
+                        self._running.pop(info.uid, None)
+                        info.clear_log_cursor()
+            finally:
+                if run is not None:
                     run.release_session_work()
-                    self._running.pop(info.uid, None)
-                    info.clear_log_cursor()
             raise
         finally:
             self._creation_settled()

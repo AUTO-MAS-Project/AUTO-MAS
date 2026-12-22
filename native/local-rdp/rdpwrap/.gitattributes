@@ -1,0 +1,6 @@
+# Preserve the upstream source encoding, line endings and recorded file hashes.
+*.cpp -text
+*.h -text
+Export.def -text
+LICENSE -text
+rdpwrap.ini -text

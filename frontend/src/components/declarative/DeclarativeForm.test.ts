@@ -8,7 +8,7 @@ import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import Antd, { InputNumber } from 'ant-design-vue'
 import zhCN from '../../../../res/i18n/zh_CN.json'
-import { PathKind, Service, TriggerUiState } from '@/api'
+import { ExecutionSessionService, PathKind, Service, TriggerUiState } from '@/api'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
 import { usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
 import { requestApi } from '@/utils/apiResult'
@@ -728,6 +728,90 @@ describe('插件声明式表格与字段反馈', () => {
         undefined,
       ])
     } finally {
+      request.mockRestore()
+      client.clear()
+    }
+  })
+
+  it('队列托管改变时重新读取会话目录，不隐藏或改写当前不可用的保存选择', async () => {
+    const script = ref('first')
+    const selected = 'local_user:persisted-channel'
+    const request = vi.spyOn(
+      ExecutionSessionService,
+      'executionSessionOptionsApiExecutionSessionOptionsGet'
+    )
+    const data = (disabled: boolean) => ({
+      code: 200,
+      data: [
+        { value: 'main', label: 'Main' },
+        {
+          value: selected,
+          label: 'User session',
+          disabled,
+          disabled_reason: disabled ? ('mode_mismatch' as const) : null,
+        },
+      ],
+    })
+    request
+      .mockResolvedValueOnce(data(true))
+      .mockResolvedValueOnce(data(false))
+      .mockResolvedValueOnce(data(true))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const update = vi.fn()
+    const view = mountForm(
+      () => ({
+        uid: 'same-queue-item',
+        scope: 'script',
+        namespace: 'demo',
+        groups: [
+          {
+            name: 'Info',
+            hints: [
+              {
+                field: 'ExecutionSession',
+                component: 'select',
+                endpoint: '/api/execution-session/options?scope=queue_item',
+              },
+            ],
+          },
+        ],
+        values: { Info: { ScriptId: script.value, ExecutionSession: selected } },
+        'onUpdate:value': update,
+      }),
+      client
+    )
+    try {
+      await vi.waitFor(() =>
+        expect(view.find('select')!.props.options).toContainEqual({
+          value: selected,
+          label: 'User session · bootstrap.desktopSession.optionDisabledReason.mode_mismatch',
+          disabled: true,
+        })
+      )
+      script.value = 'second'
+      await vi.waitFor(() =>
+        expect(view.find('select')!.props.options).toContainEqual({
+          value: selected,
+          label: 'User session · bootstrap.desktopSession.runtimeCheckHint',
+        })
+      )
+      // The binding/controller can change without changing the script ID.
+      await fire(view.find('select')!, 'onDropdownVisibleChange', true)
+      await vi.waitFor(() =>
+        expect(view.find('select')!.props.options).toContainEqual({
+          value: selected,
+          label: 'User session · bootstrap.desktopSession.optionDisabledReason.mode_mismatch',
+          disabled: true,
+        })
+      )
+      expect(request.mock.calls).toEqual([
+        ['queue_item', 'first'],
+        ['queue_item', 'second'],
+        ['queue_item', 'second'],
+      ])
+      expect(update).not.toHaveBeenCalled()
+    } finally {
+      view.app.unmount()
       request.mockRestore()
       client.clear()
     }

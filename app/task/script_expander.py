@@ -14,6 +14,11 @@ from app.core import ChangeGate, Config, Notify, Publisher
 from app.core.background_tasks import wait_until_settled
 from app.core.ws import protocol
 from app.execution_session import WorkerLaunchSpec, run_remote_script, sessions
+from app.execution_session.admission import (
+    check_declared_reason,
+    query_task_reason,
+    reason_message,
+)
 from app.execution_session.errors import SessionCleanupUnconfirmed
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
@@ -25,7 +30,6 @@ from app.models.task import (
     current_task_info,
 )
 from app.plugin.base.game import DeviceHandle
-from app.plugin.base.script import ExecutionSessionCheckContext
 from app.services import execute_script_task
 from app.services.common.custom_script import custom_script_scope
 from app.task.context import TaskContext
@@ -38,7 +42,7 @@ from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
 from app.utils.contracts.power import PowerSignal
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from app.core.notify.coordinator import TaskReportCoordinator
     from app.core.task_manager import _TaskManager
@@ -79,12 +83,17 @@ class ScriptExpander(TaskBase):
 
         self._prefetch = PrefetchSession(info, dispatcher.manager_factories)
 
-    def reserve_session_work(self) -> None:
-        self._release_session_work = sessions.reserve_work(
-            script.info.execution_session
+    def session_scripts(self) -> Iterator[TaskScriptItem]:
+        return (
+            script
             for script in self.task_info.script_list
             if self.task_info.scheduled_this_run(script)
             and not (script._missing_queue_users and not script.users)
+        )
+
+    def reserve_session_work(self) -> None:
+        self._release_session_work = sessions.reserve_work(
+            script.info.execution_session for script in self.session_scripts()
         )
 
     def release_session_work(self) -> None:
@@ -277,25 +286,14 @@ class ScriptExpander(TaskBase):
                 plugin = None
                 target = script.info.execution_session
                 if target.kind != "main":
-                    from app.core import Plugin
-
                     pre_dispatch_failed = True
                     if (
                         not isinstance(entry, ScriptEntry)
                         or self.dispatcher.plugin_expander is None
                     ):
                         raise ValueError("该托管仅支持主桌面")
-                    check = ExecutionSessionCheckContext(target)
-                    with _automatic_task_config(
-                        entry, self.task_info.mode, read_only=True
-                    ):
-                        with Plugin.execution_adapter(entry) as (decl, _):
-                            if reason := await decl.execution_session_reason(
-                                entry, check
-                            ):
-                                raise ValueError(
-                                    f"当前配置不支持目标执行会话（{reason}）"
-                                )
+                    if reason := await query_task_reason(entry, target):
+                        raise ValueError(reason_message(reason))
                     # 会话登录可能需人工确认，等待期间不持托管 X 锁。
                     lease = await sessions.acquire_session_lease(target)
                 if self.dispatcher.plugin_expander is not None:
@@ -341,12 +339,10 @@ class ScriptExpander(TaskBase):
 
                     if lease is not None:
                         with Plugin.execution_adapter(entry) as (decl, module):
-                            if reason := await decl.execution_session_reason(
-                                entry, check
+                            if reason := await check_declared_reason(
+                                entry, target, decl
                             ):
-                                raise ValueError(
-                                    f"当前配置不支持目标执行会话（{reason}）"
-                                )
+                                raise ValueError(reason_message(reason))
                             paths = await self._prefetch.prepare(script, entry)
                             spec = WorkerLaunchSpec(
                                 python=Path(sys.executable),

@@ -3,7 +3,7 @@
 
 仅使用 Python 3.11+ 标准库，同时服务两条链路：
 - GitHub Actions：`python scripts/ci_checks.py run <ID>` / `run --suite <suite>`
-- 本地检查与 pre-push：`python scripts/ci_checks.py check [--fast] [--all]`
+- 本地检查：`python scripts/ci_checks.py check [--fast] [--all]`
 """
 
 from __future__ import annotations
@@ -562,7 +562,7 @@ def _add_check_arguments(parser: argparse.ArgumentParser) -> None:
         "--fast",
         action="store_true",
         dest="fast_only",
-        help="仅执行 tier = fast 的秒级检查（供 pre-push 或快速复核使用）",
+        help="仅执行 tier = fast 的秒级检查（用于快速复核）",
     )
     parser.add_argument(
         "--all",

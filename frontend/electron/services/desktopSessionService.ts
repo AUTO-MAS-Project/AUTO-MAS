@@ -1,5 +1,7 @@
+import { desktopSessionBlock } from './desktopSessionBlock'
 import { getLocalApiEndpoint } from '../ipc/initializationHandlers'
 import { beginMainFeature } from './featureAnalytics'
+import { previewTargets, dispatchTargets, type TemporaryPlan } from './temporarySessionTasks'
 import { desktopSessionControlToken } from './desktopSessionControl'
 import {
   desktopSessionRebootCode,
@@ -21,13 +23,6 @@ type StartPrompts = {
     main: DesktopQueueResult[]
   }) => Promise<'split' | 'desktop' | 'cancel' | null>
 }
-type Candidate = {
-  itemId: string
-  scriptId: string
-  label: string
-  reason?: DesktopQueueResult['reason']
-}
-type Plan = DesktopQueueResult & { items?: Candidate[] }
 type EnvironmentChange =
   | { repairs: DesktopSessionRepair[]; allowPreservePendingReboot: boolean }
   | { undoRepair: string }
@@ -249,8 +244,16 @@ export class DesktopSessionService {
     prompts?: StartPrompts,
     forTask = false
   ): Promise<DesktopSessionStartResult> {
-    if (this.applicationExiting || this.starting || this.snapshot.busy)
-      return Promise.resolve({ code: 'busy', queues: [] })
+    if (this.applicationExiting || this.starting || this.snapshot.busy) {
+      const reason = this.applicationExiting
+        ? 'quit'
+        : this.starting
+          ? 'start'
+          : this.changingEnvironment
+            ? 'environment'
+            : 'unknown'
+      return Promise.resolve({ code: desktopSessionBlock('service', reason), queues: [] })
+    }
     if (this.snapshot.pendingReboot && !this.snapshot.sessionId) {
       return Promise.resolve({
         code: desktopSessionRebootCode(this.snapshot.pendingReboot.status),
@@ -285,26 +288,18 @@ export class DesktopSessionService {
     let attached = false
     try {
       const { queueIds, ...options } = input
-      let results: Plan[] = []
-      let targets: Plan[] = []
+      let results: TemporaryPlan[] = []
+      let targets: TemporaryPlan[] = []
       let confirmedMain: [string, string][] = []
       if (signal.aborted) return { queues: [] }
       if (queueIds.length) {
         // 预览派发只读取配置。确认后才连接，避免闲置计时器在用户选择时开始。
-        const plan = await command<{ results: Plan[] }>(
-          'temporary',
-          {
-            targets: queueIds,
-            preview: true,
-          },
-          signal
-        )
-        results = plan.results
+        results = await previewTargets(command, queueIds, { signal })
         if (signal.aborted) return { queues: [] }
         const desktop: DesktopQueueResult[] = []
         const main: DesktopQueueResult[] = []
-        const approvals: [string, string][] = []
         for (const row of results) {
+          if (row.code) continue
           for (const item of row.items ?? []) {
             const list = item.reason ? main : desktop
             list.push({
@@ -315,20 +310,57 @@ export class DesktopSessionService {
               code: item.reason ? 'unsupported_target' : '',
               taskId: '',
             })
-            if (item.reason) approvals.push([item.itemId, item.scriptId])
           }
         }
         const choice = main.length
           ? await prompts?.confirmTaskDispatch({ desktop, main })
           : 'desktop'
         if (!choice || choice === 'cancel' || signal.aborted) return { queues: [] }
-        targets = results.filter(row => row.items?.some(item => !item.reason || choice === 'split'))
+        targets = results.filter(
+          row => !row.code && row.items?.some(item => !item.reason || choice === 'split')
+        )
         if (!targets.length) return { queues: results.filter(row => row.code) }
-        if (choice === 'split') confirmedMain = approvals
+        if (
+          main.length &&
+          !this.snapshot.sessionId &&
+          targets.some(row => row.items?.some(item => !item.reason))
+        ) {
+          // A confirmation may stay open while the schedule/config changes. Do not open a
+          // new Windows session solely for a plan that is already stale. Final admission is
+          // still the backend's job; a change during login must be detected there as well.
+          const current = new Map(
+            (
+              await previewTargets(
+                command,
+                targets.map(row => row.queueId),
+                { signal }
+              )
+            ).map(row => [row.queueId, row])
+          )
+          if (signal.aborted) return { queues: [] }
+          const rejected = new Map<string, TemporaryPlan>()
+          targets = targets.filter(row => {
+            const next = current.get(row.queueId)
+            if (next && !next.code && next.planRevision === row.planRevision) return true
+            rejected.set(
+              row.queueId,
+              next?.code ? next : { ...row, code: 'temporary_plan_changed' }
+            )
+            return false
+          })
+          results = results.map(row => rejected.get(row.queueId) ?? row)
+          if (!targets.length) return { queues: results.filter(row => row.code) }
+        }
+        if (choice === 'split')
+          confirmedMain = targets.flatMap(row =>
+            (row.items ?? []).flatMap(item =>
+              item.reason ? [[item.itemId, item.scriptId] as [string, string]] : []
+            )
+          )
       }
 
-      const mainOnly =
-        queueIds.length > 0 && !targets.some(row => row.items?.some(item => !item.reason))
+      const desktopTargets = targets.filter(row => row.items?.some(item => !item.reason))
+      const mainOnly = queueIds.length > 0 && !desktopTargets.length
       if (!mainOnly) {
         const previousSession = this.snapshot.sessionId
         connecting = true
@@ -338,13 +370,48 @@ export class DesktopSessionService {
           size: [number, number]
           controlMode: DesktopSessionControlMode
           code?: string
-        }>('attach', { ...options, owner: owner.toString(), bounds, forTask }, signal)
+        }>(
+          'attach',
+          {
+            ...options,
+            owner: owner.toString(),
+            bounds,
+            forTask,
+            ...(desktopTargets.length
+              ? {
+                  expectedRevisions: Object.fromEntries(
+                    desktopTargets.map(row => [row.queueId, row.planRevision])
+                  ),
+                }
+              : {}),
+          },
+          signal
+        )
         if (signal.aborted) {
           if (!this.applicationExiting && !view.code && view.sessionId !== previousSession)
             await this.view({ action: 'detach' })
           throw signal.reason
         }
-        if (view.code) throw new Error(view.code)
+        if (view.code === 'temporary_plan_changed') {
+          operation?.finish({ outcome: 'failure', reason_kind: 'connection' })
+          return {
+            queues: results.map(row =>
+              row.code ? row : { ...row, code: 'temporary_plan_changed' }
+            ),
+          }
+        }
+        if (view.code) {
+          // Only these fixed host admission codes are logged. Never log provider details.
+          const hostBlocks = {
+            session_app_transition: 'admission',
+            session_preview_closing: 'close',
+            session_mode_unavailable: 'mode',
+            busy: 'unknown',
+          } as const
+          const entry = Object.entries(hostBlocks).find(([code]) => code === view.code)
+          if (entry) desktopSessionBlock('host', entry[1])
+          throw new Error(view.code)
+        }
         attached = true
         this.patch({
           state: 'connected',
@@ -357,30 +424,7 @@ export class DesktopSessionService {
       }
       if (!queueIds.length) return { queues: [] }
       if (signal.aborted) return { queues: [] }
-      const operations = targets.map(() => beginMainFeature('task_start_result'))
-      let queues: DesktopQueueResult[] = []
-      try {
-        queues = (
-          await command<{ results: DesktopQueueResult[] }>(
-            'temporary',
-            {
-              targets: targets.map(row => row.queueId),
-              confirmedMain,
-              ...(mainOnly ? { mainOnly } : {}),
-            },
-            signal
-          )
-        ).results
-      } finally {
-        targets.forEach((row, i) =>
-          operations[i].finish({
-            source: 'desktop_session',
-            mode: 'AutoProxy',
-            target_kind: row.targetKind,
-            outcome: queues[i]?.taskId ? 'accepted' : 'failure',
-          })
-        )
-      }
+      const queues = await dispatchTargets(command, targets, confirmedMain, { mainOnly, signal })
       const accepted = queues.filter(row => row.taskId)
       if (accepted.length && !this.applicationExiting) this.tasksStarted(accepted)
       return { queues: [...queues, ...results.filter(row => row.code)] }
@@ -426,10 +470,14 @@ export class DesktopSessionService {
   async waitForStart() {
     await this.starting
   }
-  async closeRisk() {
-    return command<DesktopSessionCloseRisk & { active: boolean; sessionToken?: string | null }>(
-      'risk'
-    )
+  async closeRisk(scope: 'preview' | 'app' = 'preview') {
+    return command<
+      DesktopSessionCloseRisk & {
+        active: boolean
+        sessionToken?: string | null
+        localSessionsActive?: boolean
+      }
+    >(scope === 'app' ? 'risk?scope=app' : 'risk')
   }
   private view(body: object) {
     const result = this.views.then(() => {
@@ -480,9 +528,20 @@ export class DesktopSessionService {
     this.patch({ windowState: state })
     void this.view({ action: 'window', state })
   }
-  async parkForPrompt(_id: number) {
+  async parkForPrompt(kind: 'dispatch' | 'confirmation') {
+    const start = this.startAbort
+    const sessionId = this.snapshot.sessionId
+    // Starting may still attach a native child, even with no current session to park.
+    // Dispatch is the start's own pre-attach choice; it must not wait on itself.
+    if (this.applicationExiting || (start && kind !== 'dispatch')) return false
     try {
-      if (this.snapshot.sessionId) await this.view({ action: 'window', state: 'hidden' })
+      if (sessionId) await this.view({ action: 'window', state: 'hidden' })
+      if (
+        this.applicationExiting ||
+        start !== this.startAbort ||
+        sessionId !== this.snapshot.sessionId
+      )
+        return false
       this.patch({ windowState: 'hidden' })
       return true
     } catch {

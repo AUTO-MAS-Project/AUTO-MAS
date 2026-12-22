@@ -33,6 +33,7 @@ const props = withDefaults(
 )
 const emit = defineEmits<{
   'update:value': [value: unknown]
+  optionsOpen: []
   action: []
   blur: []
   commit: []
@@ -74,7 +75,9 @@ const pick = async () => {
   // 按路径类型打开文件或目录选择器，将选中路径提交给表单，并展示选择失败原因。
   try {
     const extensions = props.hint.path_extensions
-    const filters = extensions?.length ? [{ name: label.value, extensions }] : undefined
+    const filters = extensions?.length
+      ? [{ name: label.value, extensions: [...extensions] }]
+      : undefined
     const selected =
       props.hint.path_kind === 'folder'
         ? await window.electronAPI.selectFolder()
@@ -119,6 +122,7 @@ const pick = async () => {
         :multiple="hint.multiple"
         :options="options"
         @update:model-value="update"
+        @options-open="emit('optionsOpen')"
         @pick="pick"
         @blur="emit('blur')"
         @commit="emit('commit')"

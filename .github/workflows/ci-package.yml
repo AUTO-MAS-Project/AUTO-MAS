@@ -31,7 +31,6 @@ on:
       - 'tests/**'
       - 'changelog.d/**'
       - '.agents/**'
-      - '.githooks/**'
       - '.vscode/**'
       - '.github/ci-checks.toml'
       - '.github/ISSUE_TEMPLATE/**'

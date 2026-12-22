@@ -22,6 +22,8 @@ export interface FrontendConfig {
   desktopSessionStartOnOpenMigrated?: boolean
   /** 桌面分身的分辨率；单独启动托管时自动连接也沿用它。 */
   desktopSessionResolution?: '1080p' | '1440p' | 'primary'
+  /** 本地多用户 RDP 连接分辨率。 */
+  localRdpResolution?: '1080p' | '1440p' | 'primary'
   /** 桌面分身预览最小化时隐藏到托盘。 */
   desktopSessionMinimizeToTray?: boolean
 
@@ -86,6 +88,7 @@ const DEFAULT_CONFIG: FrontendConfig = {
   settingsShowNavigation: true,
   desktopSessionQueueIds: [],
   desktopSessionResolution: '1080p',
+  localRdpResolution: '1080p',
   desktopSessionMinimizeToTray: false,
   desktopMascotFps: null,
   cursorEffect: 'none',

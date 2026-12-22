@@ -1,0 +1,26 @@
+name: 构建现有的 RDP Wrapper 资源
+description: 保留验证包原有的独立资源步骤，不负责预览客户端。
+
+runs:
+  using: composite
+  steps:
+    - name: 设置 Python
+      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      with:
+        python-version: '3.12'
+
+    - name: 构建并打包随包 RDP Wrapper
+      shell: pwsh
+      run: |
+        $wrapperBuild = Join-Path $env:RUNNER_TEMP 'rdp-wrapper-build'
+        $wrapperOutput = Join-Path $env:GITHUB_WORKSPACE 'frontend/build-native/rdp-wrapper'
+        if (Test-Path -LiteralPath $wrapperBuild) { Remove-Item -LiteralPath $wrapperBuild -Recurse -Force }
+        if (Test-Path -LiteralPath $wrapperOutput) { Remove-Item -LiteralPath $wrapperOutput -Recurse -Force }
+        cmake -S native/local-rdp/rdpwrap -B $wrapperBuild -A x64
+        if ($LASTEXITCODE -ne 0) { throw 'RDP Wrapper CMake 配置失败' }
+        cmake --build $wrapperBuild --config Release --parallel
+        if ($LASTEXITCODE -ne 0) { throw 'RDP Wrapper 构建失败' }
+        $dll = Get-ChildItem -LiteralPath $wrapperBuild -Filter rdpwrap.dll -Recurse | Select-Object -First 1
+        if (-not $dll) { throw '未找到构建出的 rdpwrap.dll' }
+        python native/local-rdp/package-rdp-wrapper.py $dll.FullName native/local-rdp/rdpwrap $wrapperOutput $env:GITHUB_SHA $env:GITHUB_RUN_ID
+        if ($LASTEXITCODE -ne 0) { throw 'RDP Wrapper 打包校验失败' }
