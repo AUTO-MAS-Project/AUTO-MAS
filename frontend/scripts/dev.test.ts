@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -64,6 +66,63 @@ test('development Runtime is verified on first download and reused offline', asy
     expect(fetchMock).toHaveBeenCalledTimes(2)
   } finally {
     vi.unstubAllGlobals()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test.each([
+  ['checksum', false],
+  ['body', false],
+  ['checksum', true],
+] as const)('Runtime connection reset (%s, persistent=%s)', async (stage, persistent) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'auto-mas-dev-reset-'))
+  const root = path.join(directory, 'frontend')
+  const binary = Buffer.from('verified runtime fixture')
+  const asset = 'auto-mas-runtime-v1.2.3.exe'
+  const checksum = createHash('sha256').update(binary).digest('hex')
+  const hits: string[] = []
+  const target = stage === 'body' ? asset : 'SHA256SUMS.txt'
+  const server = createServer((req, res) => {
+    const name = req.url!.slice(1)
+    hits.push(name)
+    if (name === target && (persistent || hits.filter(item => item === target).length === 1)) {
+      if (stage === 'body') {
+        res.writeHead(200, { 'Content-Length': binary.length })
+        res.write(binary.subarray(0, 4), () => res.destroy())
+      } else {
+        res.destroy()
+      }
+      return
+    }
+    res.end(name === asset ? binary : `${checksum}  ${asset}\n`)
+  })
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const fetchNetwork = globalThis.fetch
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) =>
+      fetchNetwork(origin + '/' + path.basename(new URL(url).pathname), init)
+    )
+    mkdirSync(path.join(directory, 'res'))
+    writeFileSync(path.join(directory, 'res/runtime-version.txt'), 'v1.2.3\n')
+    const env: NodeJS.ProcessEnv = {}
+    const run = ensureDevelopmentRuntime(root, env, 'win32')
+    if (persistent) {
+      await expect(run).rejects.toThrow()
+      expect(env.AUTO_MAS_RUNTIME_EXE).toBeUndefined()
+      expect(existsSync(path.join(root, 'node_modules'))).toBe(false)
+      expect(hits).toEqual([target, target])
+    } else {
+      await run
+      expect(readFileSync(env.AUTO_MAS_RUNTIME_EXE!)).toEqual(binary)
+      expect(hits).toEqual(
+        stage === 'body' ? ['SHA256SUMS.txt', asset, asset] : [target, target, asset]
+      )
+    }
+  } finally {
+    vi.unstubAllGlobals()
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
     rmSync(directory, { recursive: true, force: true })
   }
 })
