@@ -22,6 +22,9 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [dev]
   merge_group:
     types: [checks_requested]
     branches: [dev]
@@ -98,8 +101,10 @@ jobs:
     runs-on: windows-latest
     needs: [sdk-version]
     # 官方 dev push 只构建分配器选定的提交；机器人回写和已被补办的 SDK 变更不再打包。
+    # PR 仅上报 SKIPPED 占位以兼容 dev 必需检查，真正打包在合并队列、push 和手动触发时执行。
     if: >-
       !cancelled() &&
+      github.event_name != 'pull_request' &&
       !inputs.repair_sdk &&
       !inputs.sync_sdk_tags &&
       ((needs.sdk-version.result == 'success' && needs.sdk-version.outputs.commit != '') ||
