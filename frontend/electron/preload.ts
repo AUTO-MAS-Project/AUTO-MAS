@@ -408,10 +408,14 @@ const electronAPI = {
       input[0]
     )) as import('./services/localRdpProtocol').LocalRdpInvoke,
   localRdpWaitIdle: () => ipcRenderer.invoke('local-rdp:wait-idle'),
+  localRdpOpenForTask: (channelId: string, options?: { silent?: boolean }) =>
+    ipcRenderer.invoke('local-rdp:open-for-task', channelId, options),
   desktopSessionSupported: () => ipcRenderer.invoke('desktop-session:supported'),
   desktopReadRdpStatus: () => ipcRenderer.invoke('desktop-session:rdp-status'),
   desktopSessionOpen: (input: import('./services/desktopSessionProtocol').DesktopSessionRequest) =>
     ipcRenderer.invoke('desktop-session:open', input),
+  desktopSessionAttachForTask: (options?: { silent?: boolean }) =>
+    ipcRenderer.invoke('desktop-session:attach-for-task', options),
   desktopSessionLogout: () => ipcRenderer.invoke('desktop-session:logout'),
   desktopSessionConnectForTask: () => ipcRenderer.invoke('desktop-session:connect-for-task'),
   desktopSessionCancelTaskConnect: (id: number) =>

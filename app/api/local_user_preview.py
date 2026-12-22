@@ -276,6 +276,7 @@ class BindAccount(BaseModel, extra="forbid", strict=True):
     password: SecretStr = Field(min_length=1, max_length=512)
     create: bool
     grantAccess: bool
+    grantAdmin: bool = False
 
 
 @router.post("/accounts")

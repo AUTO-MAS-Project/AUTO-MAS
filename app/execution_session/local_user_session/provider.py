@@ -200,6 +200,18 @@ class LocalUserConnection(LocalUserSessionProvider):
             self._cleanup_unconfirmed = True
             raise
 
+    async def verify_closed(self, session: ReadySession) -> bool:
+        from ..child_session.session_identity import login_ended
+
+        if session != self._ready or self._host is None or self._cleanup_unconfirmed:
+            return False
+        if not await asyncio.to_thread(login_ended, session):
+            return False
+        result = await self._host.request_close(
+            session.session_id, mode="disconnect", force=True
+        )
+        return result.closed
+
     async def request_close(
         self, session: ReadySession, *, mode: CloseMode = "logoff", force: bool = False
     ) -> CloseResult:

@@ -44,6 +44,29 @@ def _group_name(identity: str) -> str:
     return group
 
 
+def _account_groups(username: str) -> set[str]:
+    return {
+        group.casefold()
+        for group in win32net.NetUserGetLocalGroups(
+            None, username, win32netcon.LG_INCLUDE_INDIRECT
+        )
+    }
+
+
+def is_admin_sid(sid_str: str) -> bool:
+    """判断本机 SID 是否直接或间接属于 Administrators 组。"""
+    try:
+        sid = win32security.ConvertStringSidToSid(sid_str)
+        name, domain, kind = win32security.LookupAccountSid(None, sid)
+        machine = win32api.GetComputerName()
+        if domain.casefold() != machine.casefold() or kind != win32security.SidTypeUser:
+            return False
+        admin_group = _group_name(ADMIN_GROUP).casefold()
+        return admin_group in _account_groups(name)
+    except (pywintypes.error, OSError):
+        return False
+
+
 def _rdp_groups() -> set[str]:
     return {_group_name(RDP_GROUP).casefold(), _group_name(ADMIN_GROUP).casefold()}
 
@@ -54,13 +77,9 @@ def _account(user: dict, current_sid: str, rdp_groups: set[str]) -> dict:
     enabled = not bool(user["flags"] & win32netcon.UF_ACCOUNTDISABLE)
     current = sid == current_sid
     built_in = int(sid.rsplit("-", 1)[-1]) < 1000
-    groups = {
-        group.casefold()
-        for group in win32net.NetUserGetLocalGroups(
-            None, name, win32netcon.LG_INCLUDE_INDIRECT
-        )
-    }
+    groups = _account_groups(name)
     allowed = bool(groups & rdp_groups)
+    is_admin = _group_name(ADMIN_GROUP).casefold() in groups
     result = {
         "username": name,
         "sid": sid,
@@ -69,6 +88,7 @@ def _account(user: dict, current_sid: str, rdp_groups: set[str]) -> dict:
         "current": current,
         "usable": enabled and not current and not built_in,
         "rdpAllowed": allowed,
+        "isAdmin": is_admin,
     }
     if current:
         result["reason"] = "当前主控账户"
@@ -124,6 +144,7 @@ def add(request: dict) -> dict:
     username = _username(request.get("username"))
     password = request.get("password")
     create, grant = request.get("create"), request.get("grantAccess")
+    grant_admin = request.get("grantAdmin", False)
     if (
         not isinstance(password, str)
         or not password
@@ -131,7 +152,11 @@ def add(request: dict) -> dict:
         or len(password) > 512
     ):
         raise RuntimeError("请输入有效的 Windows 登录密码")
-    if not isinstance(create, bool) or not isinstance(grant, bool):
+    if (
+        not isinstance(create, bool)
+        or not isinstance(grant, bool)
+        or not isinstance(grant_admin, bool)
+    ):
         raise RuntimeError("无效的账户操作")
     if create and not shell.IsUserAnAdmin():
         raise RuntimeError("新建账户或授权需要以管理员身份运行 AUTO-MAS")
@@ -163,6 +188,17 @@ def add(request: dict) -> dict:
             try:
                 win32net.NetLocalGroupAddMembers(
                     None, _group_name(RDP_GROUP), 0, [{"sid": sid}]
+                )
+            except pywintypes.error as exc:
+                if exc.winerror != 1378:
+                    raise
+        if grant_admin and not account["isAdmin"]:
+            if not shell.IsUserAnAdmin():
+                raise RuntimeError("新建账户或授权需要以管理员身份运行 AUTO-MAS")
+            sid = win32security.ConvertStringSidToSid(account["sid"])
+            try:
+                win32net.NetLocalGroupAddMembers(
+                    None, _group_name(ADMIN_GROUP), 0, [{"sid": sid}]
                 )
             except pywintypes.error as exc:
                 if exc.winerror != 1378:

@@ -13,6 +13,7 @@ export interface LocalRdpPreviewPreferences {
   language?: unknown
   themeMode?: unknown
   themeColor?: unknown
+  resolution?: unknown
 }
 
 export type PreviewPrompt = { id: string; kind: 'close' | 'takeover' | 'failure' }

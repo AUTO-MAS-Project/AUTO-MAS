@@ -42,13 +42,15 @@ class WrapperPackage:
 
     @property
     def ini_bytes(self) -> bytes:
-        return self.ini_override if self.ini_override is not None else self.ini.read_bytes()
+        return (
+            self.ini_override
+            if self.ini_override is not None
+            else self.ini.read_bytes()
+        )
 
 
 def root_directory() -> Path:
-    return (
-        Path(os.environ.get("ProgramW6432", r"C:\Program Files")) / ROOT_NAME
-    )
+    return Path(os.environ.get("ProgramW6432", r"C:\Program Files")) / ROOT_NAME
 
 
 def package_directory() -> Path:
@@ -63,7 +65,10 @@ def package_directory() -> Path:
     candidates.append(Path(__file__).resolve().parents[5] / "resources" / "rdp-wrapper")
     # 源码运行时原生组件由 CI/本地构建输出到 frontend/build-native。
     candidates.append(
-        Path(__file__).resolve().parents[4] / "frontend" / "build-native" / "rdp-wrapper"
+        Path(__file__).resolve().parents[4]
+        / "frontend"
+        / "build-native"
+        / "rdp-wrapper"
     )
     for candidate in candidates:
         if (candidate / "manifest.json").is_file():
@@ -193,8 +198,7 @@ def read_package(directory: Path | None = None) -> WrapperPackage:
         raise StepBlocked("rdp_wrapper_manifest_invalid") from None
     if (
         manifest.get("architecture") != "x64"
-        or manifest.get("upstream_sha")
-        != "a5c64a43319e4e375b391ad42c41504bcb349b4a"
+        or manifest.get("upstream_sha") != "a5c64a43319e4e375b391ad42c41504bcb349b4a"
     ):
         raise StepBlocked("rdp_wrapper_manifest_invalid")
     dll = directory / "rdpwrap.dll"
@@ -457,7 +461,11 @@ def cleanup(
     ):
         path = directory / name
         if path.exists():
-            if path.is_symlink() or not path.is_file() or _hash(path) != expected.casefold():
+            if (
+                path.is_symlink()
+                or not path.is_file()
+                or _hash(path) != expected.casefold()
+            ):
                 raise StepBlocked("deployment_cleanup_hash_mismatch")
             path.unlink()
     if any(directory.iterdir()):

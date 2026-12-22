@@ -100,6 +100,12 @@ def connect_executor_pipe(name: str, parent_pid: int):
     return pipe
 
 
+def _is_local_admin_sid(sid: str) -> bool:
+    from app.utils.windows.local_rdp.accounts import is_admin_sid
+
+    return is_admin_sid(sid)
+
+
 def run_executor(
     session_id: int,
     *,
@@ -148,8 +154,11 @@ def run_executor(
     task = scheduler.NewTask(0)
     task.Principal.UserId = account
     task.Principal.LogonType = 3  # TASK_LOGON_INTERACTIVE_TOKEN
-    # 控制端需要持有执行器的等待和终止句柄，双方使用同级权限。
-    task.Principal.RunLevel = int(IS_ELEVATED and local_session is None)
+    # 控制端已提权时，同用户分身与具备管理员权限的本地通道用户默认以最高权限启动执行器，
+    # 避免被调起的脚本自行提权后无法 OpenProcess 或终止；标准用户仍以普通权限运行。
+    task.Principal.RunLevel = int(
+        IS_ELEVATED and (local_session is None or _is_local_admin_sid(worker_sid))
+    )
     task.Settings.AllowDemandStart = True
     task.Settings.DisallowStartIfOnBatteries = False
     task.Settings.StopIfGoingOnBatteries = False

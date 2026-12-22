@@ -14,6 +14,7 @@ import {
 import { AppModal, SettingRow } from '@/components/ui'
 import { getConfig, saveConfig } from '@/utils/config'
 import { openExternalUrl } from '@/utils/openExternal'
+import LocalRdpAccountModal from './LocalRdpAccountModal.vue'
 import LocalRdpRecovery from './LocalRdpRecovery.vue'
 import LocalRdpTaskActions from './LocalRdpTaskActions.vue'
 import { localRdpErrorText } from './localRdpErrorText'
@@ -49,14 +50,7 @@ const savingIni = ref(false)
 const iniError = ref('')
 const scanning = ref(false)
 const acting = ref(new Set<string>())
-// 新增账户的草稿；提交失败时保留全部输入。
-const account = ref({
-  open: false,
-  kind: 'existing' as 'existing' | 'create',
-  sid: '',
-  username: '',
-  password: '',
-})
+const accountModalOpen = ref(false)
 const adding = ref(false)
 const formError = ref('')
 let disposed = false
@@ -115,36 +109,11 @@ const availableAccounts = computed(() =>
     item => !item.builtIn && !sandboxAccountNames.has(item.username.toLowerCase())
   )
 )
-const selectedAccount = computed(() =>
-  availableAccounts.value.find(item => item.sid === account.value.sid)
-)
 const resolutionOptions = computed(() => [
   { value: '1080p', label: '1920 × 1080' },
   { value: '1440p', label: '2560 × 1440' },
   { value: 'primary', label: text('primaryResolution') },
 ])
-const accountKindOptions = computed(() => [
-  { value: 'existing', label: text('existingAccount') },
-  { value: 'create', label: text('newAccount') },
-])
-const accountOptions = computed(() =>
-  availableAccounts.value.map(account => ({
-    value: account.sid,
-    label: accountLabel(account),
-    disabled: !account.usable,
-  }))
-)
-function submittedUsername() {
-  return (
-    account.value.kind === 'existing' ? selectedAccount.value?.username : account.value.username
-  )?.trim()
-}
-const canSubmitAccount = computed(
-  () =>
-    !adding.value &&
-    Boolean(account.value.password && submittedUsername()) &&
-    (account.value.kind === 'create' || Boolean(selectedAccount.value?.usable))
-)
 const phaseStyle = {
   idle: ['channelIdle', 'default'],
   connecting: ['channelConnecting', 'processing'],
@@ -303,6 +272,7 @@ function accountTags(item: LocalRdpAccount) {
     item.current ? ['accountCurrent', 'processing'] : null,
     !item.enabled ? ['accountDisabled', 'error'] : null,
     !item.rdpAllowed ? ['accountNoRdp', 'warning'] : null,
+    item.isAdmin === false ? ['accountNoAdmin', 'warning'] : null,
     !item.usable ? ['accountUnusable', 'error'] : null,
   ].filter(tag => tag !== null)
   return tags.length ? tags : [['accountReady', 'success']]
@@ -314,42 +284,23 @@ async function openAccountDialog() {
   if (addLocked.value) return
   if (accounts.value === null) await runAction('scan')
   if (addLocked.value) return
-  const usable = availableAccounts.value.find(item => item.usable)
-  account.value = {
-    open: true,
-    kind: usable ? 'existing' : 'create',
-    sid: usable?.sid ?? '',
-    username: '',
-    password: '',
-  }
   formError.value = ''
+  accountModalOpen.value = true
 }
-function changeAccountKind(value: unknown) {
-  if (value !== 'existing' && value !== 'create') return
-  account.value.kind = value
-  if (value === 'create') account.value.sid = ''
-  formError.value = ''
-}
-function selectAccount(sid: unknown) {
-  if (typeof sid !== 'string') return
-  account.value.sid = sid
-}
-async function submitAccount() {
+async function submitAccount(payload: {
+  username: string
+  password: string
+  create: boolean
+  grantAccess: boolean
+  grantAdmin: boolean
+}) {
   const invoke = window.electronAPI?.localRdp
-  const accountName = submittedUsername()
-  if (!invoke || !accountName || !canSubmitAccount.value) return
+  if (!invoke || adding.value) return
   adding.value = true
   formError.value = ''
   try {
-    applyState(
-      await invoke('add', {
-        username: accountName,
-        password: account.value.password,
-        create: account.value.kind === 'create',
-        grantAccess: true,
-      })
-    )
-    account.value.open = false
+    applyState(await invoke('add', payload))
+    accountModalOpen.value = false
     message.success(text('addSucceeded'))
   } catch (error) {
     formError.value = errorText(error, text('addFailed'))
@@ -411,12 +362,6 @@ onBeforeUnmount(() => {
   disposed = true
   finishSwitchUninstall()
 })
-watch(
-  () => account.value.open,
-  open => {
-    if (!open) account.value.password = ''
-  }
-)
 </script>
 <template>
   <div>
@@ -623,55 +568,14 @@ watch(
       </a-list>
     </SettingRow>
 
-    <AppModal
-      v-model:open="account.open"
-      size="sm"
-      :title="account.kind === 'create' ? text('addTitleCreate') : text('addTitleExisting')"
-      :ok-text="adding ? text('adding') : text('addAccount')"
-      :submitting="adding"
-      :ok-disabled="!canSubmitAccount"
-      @ok="submitAccount"
-    >
-      <a-form layout="vertical" class="account-form">
-        <a-form-item>
-          <a-segmented
-            :value="account.kind"
-            :options="accountKindOptions"
-            :disabled="adding"
-            @change="changeAccountKind"
-          />
-        </a-form-item>
-        <a-form-item v-if="account.kind === 'existing'" :label="text('selectAccount')">
-          <a-select
-            :value="account.sid"
-            :options="accountOptions"
-            :disabled="adding || !accountOptions.length"
-            :placeholder="text('selectAccount')"
-            @change="selectAccount"
-          />
-          <p v-if="selectedAccount?.reason" class="form-detail">
-            {{ selectedAccount.reason }}
-          </p>
-        </a-form-item>
-        <a-form-item v-else :label="text('username')">
-          <a-input
-            v-model:value="account.username"
-            :maxlength="256"
-            :disabled="adding"
-            autocomplete="off"
-          />
-        </a-form-item>
-        <a-form-item :label="text('password')">
-          <a-input-password
-            v-model:value="account.password"
-            :maxlength="512"
-            :disabled="adding"
-            autocomplete="new-password"
-          />
-        </a-form-item>
-        <a-alert v-if="formError" type="error" show-icon :message="formError" />
-      </a-form>
-    </AppModal>
+    <LocalRdpAccountModal
+      v-model:open="accountModalOpen"
+      :accounts="availableAccounts"
+      :adding="adding"
+      :error="formError"
+      :account-label="accountLabel"
+      @submit="submitAccount"
+    />
   </div>
 </template>
 <style scoped src="./localRdpSettings.css"></style>

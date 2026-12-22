@@ -156,6 +156,7 @@ export function registerDesktopSession(
     finish: (result: DesktopSessionConnectResult) => void
   } | null = null
   let trayHidden = false
+  let silentHidden = false
   let closeFlight: Promise<CloseOutcome> | null = null
   let quitConsent: Promise<boolean> | null = null
   let previewFinalized = false
@@ -616,12 +617,51 @@ export function registerDesktopSession(
     })
   }
 
-  function showPreview() {
+  function hidePreviewToTray(window: BrowserWindow, { fromSilent = false } = {}) {
+    if (window.isDestroyed()) return
+    if (fromSilent) silentHidden = true
+    trayHidden = true
+    try {
+      if (tray.refresh(true)) {
+        window.setSkipTaskbar(true)
+        window.hide()
+        updateWindowState()
+        return
+      }
+    } catch {
+      // 托盘暂不可用时：静默模式仍不留在任务栏，普通最小化沿用系统最小化。
+    }
+    if (fromSilent) {
+      window.setSkipTaskbar(true)
+      window.hide()
+      updateWindowState()
+      return
+    }
+    window.setSkipTaskbar(false)
+    if (!window.isMinimized()) {
+      window.show()
+      window.minimize()
+    }
+    trayHidden = false
+    silentHidden = false
+    tray.refresh()
+  }
+
+  function openPreview(options?: { silent?: boolean }) {
+    const silent = options?.silent === true
     const main = getMainWindow()
     // A tray request must not raise the preview in front of another window's pending dialog.
-    if (previewFinalized || nativePromptCount || (main && prompts.has(main))) return
+    if (!silent && (previewFinalized || nativePromptCount || (main && prompts.has(main)))) return
+    if (previewFinalized) return
     if (preview && !preview.isDestroyed()) {
+      if (silent) {
+        hidePreviewToTray(preview, { fromSilent: true })
+        if (previewLoadFailed || !hasRenderer(preview)) loadPreview(preview)
+        else if (pending.length) preview.webContents.send('desktop-session:pending')
+        return
+      }
       trayHidden = false
+      silentHidden = false
       preview.setSkipTaskbar(false)
       if (preview.isMinimized()) preview.restore()
       preview.show()
@@ -634,13 +674,23 @@ export function registerDesktopSession(
       return
     }
     viewport = null
-    trayHidden = false
+    trayHidden = silent
+    silentHidden = silent
     const window = createSessionPreviewWindow(`${labels().title} - AUTO-MAS`, icon, {
       preload: join(__dirname, '..', 'preload.js'),
       additionalArguments: getRendererEnvironmentArguments(),
     })
     preview = window
+    if (silent) {
+      window.setSkipTaskbar(true)
+      try {
+        tray.refresh(true)
+      } catch {
+        // 托盘刷新失败不阻断静默隐藏。
+      }
+    }
     window.on('ready-to-show', () => {
+      if (trayHidden) return
       const pendingQuit = quitConsent
       const main = getMainWindow()
       if (!pendingQuit || !main || main.isDestroyed()) {
@@ -650,7 +700,8 @@ export function registerDesktopSession(
       // Do not raise a newly ready preview over quit consent owned by the main window.
       void pendingQuit.then(
         confirmed => {
-          if (!confirmed && !quitConsent && !previewFinalized && preview === window) window.show()
+          if (!confirmed && !quitConsent && !previewFinalized && preview === window && !trayHidden)
+            window.show()
         },
         () => {}
       )
@@ -667,6 +718,7 @@ export function registerDesktopSession(
       if (preview === window) {
         preview = null
         trayHidden = false
+        silentHidden = false
         tray.refresh()
         pending.length = 0
         finishAutoConnect('cancelled')
@@ -684,27 +736,16 @@ export function registerDesktopSession(
     loadPreview(window)
   }
 
+  function showPreview() {
+    openPreview()
+  }
+
   function minimizePreview() {
     const window = preview
     if (!window || window.isDestroyed()) return
     updateWindowState()
     if (trayHidden || getConnectionPreferences().minimizeToTray !== true) return
-    trayHidden = true
-    try {
-      if (tray.refresh(true)) {
-        window.setSkipTaskbar(true)
-        window.hide()
-        return
-      }
-    } catch {
-      window.setSkipTaskbar(false)
-      if (!window.isMinimized()) {
-        window.show()
-        window.minimize()
-      }
-    }
-    trayHidden = false
-    tray.refresh()
+    hidePreviewToTray(window)
   }
 
   ipcMain.handle('desktop-session:clear-credentials', event =>
@@ -751,6 +792,34 @@ export function registerDesktopSession(
       ? confirmClose('manual')
       : 'cancelled'
   )
+  function attachForTask(options?: { silent?: boolean }) {
+    const silent = options?.silent === true
+    if (closeFlight || quitConsent || previewFinalized) return
+    if (silent) {
+      const main = getMainWindow()
+      if (main && !main.isDestroyed() && main.isVisible() && !main.isMinimized()) {
+        main.minimize()
+      }
+    }
+    if ((!preview || service.snapshot.state !== 'connected') && !autoConnect) {
+      pending.push(taskConnectRequest())
+    }
+    openPreview({ silent })
+  }
+
+  ipcMain.handle('desktop-session:attach-for-task', (event, options: unknown) => {
+    if (
+      !isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true }) ||
+      !supportsDesktopSession()
+    ) {
+      return
+    }
+    const silent = Boolean(
+      options && typeof options === 'object' && (options as { silent?: unknown }).silent === true
+    )
+    attachForTask({ silent })
+  })
+
   ipcMain.handle('desktop-session:open', (event, input: unknown) => {
     if (!isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true })) {
       throw new Error('entry_unavailable')
@@ -947,10 +1016,11 @@ export function registerDesktopSession(
       return labels().showPreview
     },
     showPreview,
+    attachForTask,
     getPreviewOwner,
     refreshMinimizePreference() {
       if (!preview || preview.isDestroyed()) return
-      if (trayHidden && getConnectionPreferences().minimizeToTray !== true) {
+      if (trayHidden && !silentHidden && getConnectionPreferences().minimizeToTray !== true) {
         preview.setSkipTaskbar(false)
         preview.show()
         preview.minimize()

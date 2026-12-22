@@ -81,6 +81,13 @@ export const WS_EMULATOR_OPERATION_FINISHED = 'emulator.operation.finished'
 // 系统通知（id=Main）：后端启动期攒下的通知（如 M9A 配置迁移结果），主连接建立后发一次
 export const WS_SYSTEM_NOTICE = 'system.notice'
 export const WS_EXECUTION_SESSION_PROMPT = 'execution_session.prompt'
+export const WS_EXECUTION_SESSION_PREVIEW = 'execution_session.preview'
+export interface SessionPreviewEvent {
+  target: string
+  kind: 'child_session' | 'local_user'
+  channelId?: string
+  silent: boolean
+}
 export type SessionAccountSource =
   | 'local'
   | 'microsoft'
@@ -309,6 +316,7 @@ interface WSMessageDataMap {
   [WS_EMULATOR_OPERATION_FINISHED]: WSEmulatorOperationData
   [WS_SYSTEM_NOTICE]: WSSystemNoticeData
   [WS_EXECUTION_SESSION_PROMPT]: SessionPrompt | { state: 'idle' }
+  [WS_EXECUTION_SESSION_PREVIEW]: SessionPreviewEvent
 }
 
 type WSKnownMessageType = keyof WSMessageDataMap

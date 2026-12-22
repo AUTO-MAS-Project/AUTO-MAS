@@ -2463,3 +2463,153 @@ def test_local_plugin_source_import_bypasses_stale_bytecode_after_reload(
         assert module.VERSION == "v2"
     finally:
         sys.modules.pop(pkg_name, None)
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_logoff_background_recheck_clears_slot_once_login_ends():
+    from unittest.mock import AsyncMock
+
+    from app.execution_session.errors import SessionCleanupUnconfirmed
+
+    manager = ExecutionSessionManager(
+        grace=0, recheck_interval=0.01, recheck_timeout=1.0
+    )
+    provider = Child()
+    provider.ready.set()
+    provider.request_close = AsyncMock(
+        return_value=CloseResult(False, "logoff_unconfirmed")
+    )
+    checks = iter([False, True])
+    verify_calls = 0
+
+    async def verify_closed(_session):
+        nonlocal verify_calls
+        verify_calls += 1
+        return next(checks, True)
+
+    provider.verify_closed = verify_closed
+    manager.register(provider)
+
+    lease = await manager.acquire_session_lease(child)
+    lease.release()
+    with pytest.raises(SessionCleanupUnconfirmed, match="logoff_unconfirmed"):
+        await manager.settle_idle()
+    assert manager.cleanup_pending(child)
+
+    for _ in range(50):
+        if not manager.active:
+            break
+        await asyncio.sleep(0.01)
+    assert not manager.active
+    assert not manager.cleanup_pending(child)
+    assert verify_calls == 2
+    provider.request_close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_worker_spawn_retries_when_task_exits_before_pipe(monkeypatch, tmp_path):
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("需要 pywintypes / Windows 执行器模块")
+
+    import pywintypes
+
+    from app.execution_session import windows_session
+    from app.execution_session.child_session import worker as worker_mod
+    from app.execution_session.types import WorkerLaunchSpec
+
+    class FakePipe:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def Close(self) -> None:
+            self.closed = True
+
+    class FakeRunningTask:
+        def __init__(self, state: int) -> None:
+            self.State = state
+            self.stopped = False
+
+        def Refresh(self) -> None:
+            pass
+
+        def Stop(self) -> None:
+            self.stopped = True
+
+    class FakeFolder:
+        def __init__(self, delete_error: Exception | None = None) -> None:
+            self.delete_error = delete_error
+            self.deleted: list[str] = []
+
+        def DeleteTask(self, name: str, flags: int) -> None:
+            self.deleted.append(name)
+            if self.delete_error is not None:
+                raise self.delete_error
+
+    pipes: list[FakePipe] = []
+    attempts = 0
+    gone_com_error = pywintypes.com_error(
+        -2147352567,
+        "发生意外。",
+        (0, None, None, None, 0, -2147024894),
+        None,
+    )
+
+    def fake_create_pipe(_sid=None):
+        p = FakePipe()
+        pipes.append(p)
+        return rf"\\.\pipe\test-{len(pipes)}", p
+
+    def fake_run_executor(*args, record_running=None, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        task = FakeRunningTask(state=3 if attempts == 1 else 4)
+        if record_running is not None:
+            record_running(task)
+        return (
+            FakeFolder(delete_error=gone_com_error if attempts == 1 else None),
+            f"t{attempts}",
+        )
+
+    def fake_connect_pipe(_pipe, _overlapped):
+        if attempts == 1:
+            raise pywintypes.error(536, "ConnectNamedPipe", "pipe listening")
+        return 0
+
+    class FakeWorker:
+        def __init__(self, session, pid, pipe, log=None) -> None:
+            self.session = session
+            self.pid = pid
+            self.pipe = pipe
+
+    monkeypatch.setattr(worker_mod, "_COLD_RETRY_DELAY_SECONDS", 0.01)
+    monkeypatch.setattr(worker_mod, "_PIPE_WAIT_SECONDS", 5.0)
+    monkeypatch.setattr(worker_mod, "create_executor_pipe", fake_create_pipe)
+    monkeypatch.setattr(worker_mod, "run_executor", fake_run_executor)
+    monkeypatch.setattr(worker_mod.win32pipe, "ConnectNamedPipe", fake_connect_pipe)
+    monkeypatch.setattr(worker_mod, "client_pid", lambda *_args: 43210)
+    monkeypatch.setattr(worker_mod, "Worker", FakeWorker)
+    monkeypatch.setattr(worker_mod.pythoncom, "CoInitialize", lambda: None)
+    monkeypatch.setattr(worker_mod.pythoncom, "CoUninitialize", lambda: None)
+    monkeypatch.setattr(windows_session, "verify_local_login", lambda *_args: None)
+
+    ready = ReadySession(
+        ExecutionSessionSpec.resolve("local_user:user3"),
+        9,
+        "S-1-5-21-1-2-3-1010",
+        9001,
+    )
+    spec = WorkerLaunchSpec(
+        python=tmp_path / "python.exe",
+        source_root=tmp_path,
+        work_path=tmp_path,
+        data_path=tmp_path,
+        cwd=tmp_path,
+    )
+    result = await worker_mod.spawn(ready, spec, local_worker_sid="S-1-5-21-1-2-3-1010")
+    assert isinstance(result, FakeWorker)
+    assert result.pid == 43210
+    assert attempts == 2
+    assert pipes[0].closed is True
+    assert pipes[1].closed is False

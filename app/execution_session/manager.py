@@ -58,6 +58,7 @@ class _Slot:
     idle: asyncio.TimerHandle | None = None
     closing: asyncio.Task[CloseResult] | None = None
     closing_for_idle: bool = False
+    recheck: asyncio.Task[None] | None = None
 
 
 class SessionLease:
@@ -107,10 +108,19 @@ class SessionLease:
 
 class ExecutionSessionManager:
     def __init__(
-        self, *, grace: float = 60, local_config: LocalSessionConfig | None = None
+        self,
+        *,
+        grace: float = 60,
+        local_config: LocalSessionConfig | None = None,
+        recheck_interval: float = 1.0,
+        recheck_timeout: float = 60.0,
+        on_task_session_ready: Callable[[ReadySession], None] | None = None,
     ) -> None:
         self._grace = grace
         self._local_config = local_config
+        self._recheck_interval = recheck_interval
+        self._recheck_timeout = recheck_timeout
+        self._on_task_session_ready = on_task_session_ready
         self._rdp_environment_busy = False
         self._sealed: set[ExecutionSessionTarget] = set()
         self._providers: dict[str, ExecutionSessionProvider] = {}
@@ -554,6 +564,17 @@ class ExecutionSessionManager:
             await wait_for(slot.ready)
             session = slot.ready.result()
             slot.lease_issued = True
+            if (
+                not preview
+                and session.target.kind != "main"
+                and self._on_task_session_ready is not None
+            ):
+                try:
+                    self._on_task_session_ready(session)
+                except Exception:
+                    from app.utils import get_logger
+
+                    get_logger("执行会话").exception("通知前端同步会话画面失败")
             return SessionLease(self, slot, session, preview)
         except BaseException:
             if slot is not None:
@@ -672,9 +693,82 @@ class ExecutionSessionManager:
             if not slot.ready.done():
                 slot.cancel.set()
 
+    def _cancel_recheck(self, slot: _Slot) -> None:
+        task = slot.recheck
+        if task is not None:
+            slot.recheck = None
+            if task is not asyncio.current_task() and not task.done():
+                task.cancel()
+
+    def _start_recheck(
+        self,
+        target: ExecutionSessionTarget,
+        slot: _Slot,
+        session: ReadySession,
+    ) -> None:
+        verify = getattr(slot.provider, "verify_closed", None)
+        if not callable(verify) or self._recheck_timeout <= 0:
+            return
+        self._cancel_recheck(slot)
+        slot.recheck = asyncio.create_task(
+            self._recheck_closed(target, slot, session, verify)
+        )
+
+    async def _recheck_closed(
+        self,
+        target: ExecutionSessionTarget,
+        slot: _Slot,
+        session: ReadySession,
+        verify: Callable[[ReadySession], object],
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._recheck_timeout
+        try:
+            while (
+                self._slots.get(target) is slot
+                and slot.unavailable
+                and slot.closing is None
+                and not self._quitting
+            ):
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return
+                await asyncio.sleep(min(self._recheck_interval, remaining))
+                if (
+                    self._slots.get(target) is not slot
+                    or not slot.unavailable
+                    or slot.closing is not None
+                    or self._quitting
+                ):
+                    return
+                try:
+                    closed = bool(await verify(session))  # type: ignore[misc]
+                except Exception:
+                    closed = False
+                if closed:
+                    if self._slots.get(target) is slot and slot.closing is None:
+                        del self._slots[target]
+                        with lifecycle_scope("close_recheck"):
+                            lifecycle_event(
+                                "session_close_result",
+                                generation=slot.generation,
+                                sessionId=session.session_id,
+                                mode="logoff",
+                                outcome="closed",
+                                reason="",
+                            )
+                    return
+        except asyncio.CancelledError:
+            return
+        finally:
+            if slot.recheck is asyncio.current_task():
+                slot.recheck = None
+
     def prepare_quit(self) -> None:
         self._quitting = True
         self.cancel_openings()
+        for slot in self._slots.values():
+            self._cancel_recheck(slot)
 
     def abort_quit(self) -> None:
         self._quitting = False
@@ -723,6 +817,7 @@ class ExecutionSessionManager:
         from app.utils import get_logger
 
         phase = "wait_for_idle"
+        recheck_session: ReadySession | None = None
         try:
             lifecycle_event(
                 "session_close_begin",
@@ -733,6 +828,7 @@ class ExecutionSessionManager:
             if slot.idle:
                 slot.idle.cancel()
                 slot.idle = None
+            self._cancel_recheck(slot)
             await slot.drained.wait()
             phase = "resolve_session"
             try:
@@ -785,6 +881,8 @@ class ExecutionSessionManager:
                 # 保留此登录以便退出时重新核对；不把新任务派回收尾失败的会话。
                 slot.unavailable = True
                 get_logger("执行会话").warning("执行会话注销未确认：{}", result.reason)
+                if result.reason == "logoff_unconfirmed" and not self._quitting:
+                    recheck_session = session
             lifecycle_event(
                 "session_close_result",
                 generation=slot.generation,
@@ -802,3 +900,5 @@ class ExecutionSessionManager:
         finally:
             slot.closing = None
             slot.closing_for_idle = False
+            if recheck_session is not None and not self._quitting:
+                self._start_recheck(target, slot, recheck_session)

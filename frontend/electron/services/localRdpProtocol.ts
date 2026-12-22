@@ -12,6 +12,7 @@ export interface LocalRdpAccount {
   current: boolean
   usable: boolean
   rdpAllowed: boolean
+  isAdmin?: boolean
   reason?: string
 }
 
@@ -73,6 +74,7 @@ export interface LocalRdpAccountInput {
   password: string
   create: boolean
   grantAccess: boolean
+  grantAdmin?: boolean
 }
 
 export interface LocalRdpRequest {

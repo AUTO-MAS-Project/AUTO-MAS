@@ -989,3 +989,30 @@ it.each(['confirm', 'cancel', 'threshold', 'unresponsive', 'undelivered'])(
     }
   }
 )
+
+it('静默模式启动桌面分身任务时最小化主窗口并隐藏至托盘不占任务栏', async () => {
+  const main = new TestWindow()
+  const refresh = vi.fn(() => true)
+  const bridge = registerDesktopSession(
+    () => main as unknown as BrowserWindow,
+    '',
+    () => 'zh-CN',
+    () => ({ minimizeToTray: false, resolution: '1080p' }),
+    { refresh }
+  )
+  bridge.attachForTask({ silent: true })
+  expect(main.isMinimized()).toBe(true)
+  expect(preview).toBeDefined()
+  expect(preview!.setSkipTaskbar).toHaveBeenCalledWith(true)
+  expect(refresh).toHaveBeenCalledWith(true)
+  preview!.emit('ready-to-show')
+  expect(preview!.show).not.toHaveBeenCalled()
+  expect(bridge.hiddenToTray).toBe(true)
+  expect(bridge.canShowPreview).toBe(true)
+
+  // 非静默模式再次触发时恢复显示预览窗口并取消隐藏任务栏。
+  bridge.attachForTask({ silent: false })
+  expect(preview!.setSkipTaskbar).toHaveBeenCalledWith(false)
+  expect(preview!.show).toHaveBeenCalled()
+  expect(bridge.hiddenToTray).toBe(false)
+})

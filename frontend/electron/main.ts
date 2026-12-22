@@ -2438,8 +2438,8 @@ app.whenReady().then(async () => {
     () => mainWindow,
     () => coordinatedQuit || forceQuitInProgress || quitRequestInFlight,
     () => {
-      const { language, themeMode, themeColor } = loadConfig()
-      return { language, themeMode, themeColor }
+      const { language, themeMode, themeColor, localRdpResolution } = loadConfig()
+      return { language, themeMode, themeColor, resolution: localRdpResolution }
     },
     mainWindowIcon,
     (owner, copy) => desktopSession?.confirmInApp(owner, copy) ?? Promise.resolve(null)

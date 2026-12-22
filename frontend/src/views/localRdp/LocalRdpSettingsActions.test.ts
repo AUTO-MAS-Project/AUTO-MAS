@@ -41,6 +41,7 @@ vi.mock('@/components/ui', () => {
       okText: String,
       okDisabled: Boolean,
       submitting: Boolean,
+      footer: String,
     },
     emits: ['ok', 'cancel'],
     setup(props, { slots, emit }) {
@@ -49,16 +50,18 @@ vi.mock('@/components/ui', () => {
           ? h('modal', [
               h('modal-header', slots.header?.()),
               h('modal-body', slots.default?.()),
-              h(
-                'button',
-                {
-                  disabled: props.okDisabled,
-                  onClick: () => {
-                    if (!props.okDisabled && !props.submitting) emit('ok')
-                  },
-                },
-                props.okText
-              ),
+              props.footer === 'custom'
+                ? h('modal-footer', slots.footer?.())
+                : h(
+                    'button',
+                    {
+                      disabled: props.okDisabled,
+                      onClick: () => {
+                        if (!props.okDisabled && !props.submitting) emit('ok')
+                      },
+                    },
+                    props.okText
+                  ),
             ])
           : null
     },
@@ -92,6 +95,8 @@ function mountSettings(invoke: ReturnType<typeof vi.fn>) {
     'a-input': 'input',
     'a-input-password': 'password',
     'a-checkbox': 'checkbox',
+    'a-space': 'space',
+    'a-typography-text': 'text',
   })
   view.app.component(
     'AList',
@@ -199,10 +204,21 @@ it.each(['existing', 'create'])(
       await fire(view.find('password')!, 'onUpdate:value', 'fixture')
       expect(submit().props.disabled).toBe(false)
       await fire(submit(), 'onClick')
-      expect(invoke).toHaveBeenCalledWith(
-        'add',
-        expect.objectContaining({ grantAccess: true, create: kind === 'create' })
-      )
+      if (kind === 'create') {
+        await vi.waitFor(() => expect(view.text()).toContain(messages['zh-CN'].adminWarningMessage))
+        expect(invoke).not.toHaveBeenCalledWith('add', expect.anything())
+        const grantBtn = view.find('button', messages['zh-CN'].grantAdminAndAdd)!
+        await fire(grantBtn, 'onClick')
+        expect(invoke).toHaveBeenCalledWith(
+          'add',
+          expect.objectContaining({ grantAccess: true, grantAdmin: true, create: true })
+        )
+      } else {
+        expect(invoke).toHaveBeenCalledWith(
+          'add',
+          expect.objectContaining({ grantAccess: true, grantAdmin: false, create: false })
+        )
+      }
     } finally {
       view.app.unmount()
       vi.unstubAllGlobals()
@@ -546,6 +562,56 @@ it('需重启时保留卸载入口，复查失败不反复要求重启，复查�
     await fire(view.find('button', '重新检测')!, 'onClick')
     await vi.waitFor(() => expect(alerts()).not.toContain(messages['zh-CN'].restartFailed))
     expect(alerts()).not.toContain(messages['zh-CN'].restartRequired)
+  } finally {
+    view.app.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('绑定非管理员账户时弹出三个选项：取消、无管理员权限添加（不推荐）、授予管理员权限并添加', async () => {
+  const invoke = vi.fn(async (action: string, _payload?: unknown) => {
+    if (action === 'scan')
+      return {
+        accounts: [
+          { sid: 'std', username: 'StdUser', usable: true, rdpAllowed: true, isAdmin: false },
+        ],
+      }
+    if (action === 'detect') return { checks: [] }
+    return { supported: true, mode: 'local-rdp', busy: false, channels: [] }
+  })
+  const view = mountSettings(invoke)
+  try {
+    await vi.waitFor(() =>
+      expect(view.find('button', messages['zh-CN'].addAccount)?.props.disabled).toBe(false)
+    )
+    await fire(view.find('button', messages['zh-CN'].addAccount)!, 'onClick')
+    await vi.waitFor(() => expect(view.find('password')).toBeDefined())
+    await fire(view.find('password')!, 'onUpdate:value', 'pw')
+    const submitBtn = view.all(view.find('modal')!).find(node => node.tag === 'button')!
+    await fire(submitBtn, 'onClick')
+
+    await vi.waitFor(() => expect(view.text()).toContain(messages['zh-CN'].adminWarningMessage))
+    expect(view.find('button', messages['zh-CN'].cancel)).toBeDefined()
+    expect(view.find('button', messages['zh-CN'].addWithoutAdmin)).toBeDefined()
+    expect(view.find('button', messages['zh-CN'].grantAdminAndAdd)).toBeDefined()
+
+    // 取消：不发起 add，保持主弹窗打开
+    await fire(view.find('button', messages['zh-CN'].cancel)!, 'onClick')
+    expect(invoke).not.toHaveBeenCalledWith('add', expect.anything())
+    expect(view.find('modal')).toBeDefined()
+
+    // 无管理员权限添加（不推荐）
+    await fire(submitBtn, 'onClick')
+    await vi.waitFor(() =>
+      expect(view.find('button', messages['zh-CN'].addWithoutAdmin)).toBeDefined()
+    )
+    await fire(view.find('button', messages['zh-CN'].addWithoutAdmin)!, 'onClick')
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        'add',
+        expect.objectContaining({ username: 'StdUser', grantAccess: true, grantAdmin: false })
+      )
+    )
   } finally {
     view.app.unmount()
     vi.unstubAllGlobals()

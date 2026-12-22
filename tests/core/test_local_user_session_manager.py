@@ -240,6 +240,49 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.shutdown()
         self.assertEqual(self.history[-1], ("close", self.a.ref, "disconnect"))
 
+    async def test_task_session_ready_callback_fires_only_for_non_preview_leases(self):
+        notified = []
+        self.manager._on_task_session_ready = lambda session: notified.append(
+            session.target.ref
+        )
+        preview = await self.manager.acquire_session_lease(self.a, preview=True)
+        self.assertEqual(notified, [])
+        preview.release()
+        lease = await self.manager.acquire_session_lease(self.a, for_task=True)
+        self.assertEqual(notified, [self.a.ref])
+        lease.release()
+        await self.manager.shutdown()
+
+    async def test_notify_task_session_ready_reads_config_setting_if_silence(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        import app.core
+        import app.execution_session as exec_session
+        from app.core.ws import protocol
+
+        fake_config = SimpleNamespace(
+            setting=SimpleNamespace(Function=SimpleNamespace(IfSilence=True))
+        )
+        send = AsyncMock()
+        ready = ReadySession(self.a, 12, "S-1-5-21-12", 100)
+        with (
+            patch.object(app.core, "Config", fake_config),
+            patch.object(app.core, "Publisher", SimpleNamespace(send=send)),
+        ):
+            exec_session._notify_task_session_ready(ready)
+            await asyncio.sleep(0)
+        send.assert_awaited_once_with(
+            id="local_user",
+            type=protocol.EXECUTION_SESSION_PREVIEW,
+            data={
+                "target": self.a.ref,
+                "kind": "local_user",
+                "channelId": self.a.channel_id,
+                "silent": True,
+            },
+        )
+
     async def test_sealed_or_environment_busy_target_is_not_admitted(self):
         with self.manager.seal(self.a):
             with self.assertRaises(SessionConflict):

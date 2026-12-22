@@ -4,13 +4,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from app.execution_session import windows_session
 from app.execution_session.child_session import session_identity
 from app.execution_session.types import (
     CloseResult,
     ExecutionSessionTarget,
     ReadySession,
 )
-from app.execution_session import windows_session
 
 
 class LocalIdentityTests(unittest.TestCase):
@@ -68,3 +68,10 @@ class LocalIdentityTests(unittest.TestCase):
         result = windows_session.logoff_local_login(self.session, self.sid)
         self.confirm_logoff.assert_called_once_with(self.session, error)
         self.assertFalse(result.closed)
+
+    def test_wts_down_skips_issue_logoff_and_waits_for_confirmation(self):
+        self.read_session_login.return_value.state = 8
+        result = windows_session.logoff_local_login(self.session, self.sid)
+        self.issue_logoff.assert_not_called()
+        self.confirm_logoff.assert_called_once_with(self.session, None)
+        self.assertTrue(result.closed)

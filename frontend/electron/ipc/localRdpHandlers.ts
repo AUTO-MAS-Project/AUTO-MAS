@@ -380,6 +380,12 @@ export function registerLocalRdp(
     }
   }
 
+  function resolveResolution(value: unknown): LocalRdpResolution {
+    return RESOLUTIONS.includes(value as LocalRdpResolution)
+      ? (value as LocalRdpResolution)
+      : '1080p'
+  }
+
   async function show(id: string): Promise<LocalRdpState> {
     const preview = previews.get(id)
     if (!preview || preview.window.isDestroyed()) {
@@ -389,7 +395,7 @@ export function registerLocalRdp(
         owner &&
         snapshot.channels.some(channel => channel.id === id && channel.phase === 'connected')
       ) {
-        return connect(id, '1080p')
+        return connect(id, resolveResolution(preferences().resolution))
       }
       return withPreviewState(snapshot)
     }
@@ -601,6 +607,32 @@ export function registerLocalRdp(
       throw new Error('local_preview_unavailable')
     }
     await waitForSystemOperations()
+  })
+
+  ipcMain.handle('local-rdp:open-for-task', async (event, id: unknown, options: unknown) => {
+    const owner = mainWindow()
+    if (
+      !owner ||
+      !isApplicationWindowSender(event, owner, { allowDevelopment: true }) ||
+      !supported ||
+      typeof id !== 'string' ||
+      !id ||
+      id.length > 128 ||
+      appQuitting ||
+      quitPending()
+    ) {
+      return
+    }
+    const silent = Boolean(
+      options && typeof options === 'object' && (options as { silent?: unknown }).silent === true
+    )
+    if (silent) {
+      if (!owner.isDestroyed() && owner.isVisible() && !owner.isMinimized()) {
+        owner.minimize()
+      }
+      return
+    }
+    await show(id)
   })
 
   ipcMain.handle('local-rdp:toolbar', async (event, action: unknown, value?: unknown) => {

@@ -307,7 +307,12 @@ async def test_account_validation_and_binding_keep_secrets_out_of_state(
         assert bound.json()["channels"] == [
             {"id": "one", "username": "Updated", "sid": "S-1-5-21", "phase": "idle"}
         ]
-        assert calls == [payload]
+        assert calls == [{**payload, "grantAdmin": False}]
+        granted = await client.post(url, json={**payload, "grantAdmin": True})
+        assert granted.json()["channels"] == [
+            {"id": "one", "username": "Updated", "sid": "S-1-5-21", "phase": "idle"}
+        ]
+        assert calls[-1] == {**payload, "grantAdmin": True}
         assert payload["password"] not in manager.local_settings().model_dump_json()
 
 

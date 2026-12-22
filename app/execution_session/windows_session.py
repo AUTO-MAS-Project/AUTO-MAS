@@ -113,10 +113,12 @@ def logoff_local_login(
         if current.logon != session.logon_id:
             # The original generation is gone. Never send logoff to its successor.
             return CloseResult(True)
-        if current.sid.casefold() != allowed_sid.casefold() or current.state not in (
-            0,
-            4,
-        ):
+        if current.sid.casefold() != allowed_sid.casefold():
+            return CloseResult(False, "close_unverified")
+        if current.state == 8:
+            # WTSDown(8) 表示会话已进入注销销毁阶段，不重复发注销，只做只读收尾确认。
+            return confirm_logoff(session, None)
+        if current.state not in (0, 4):
             return CloseResult(False, "close_unverified")
     except (OSError, RuntimeError):
         return CloseResult(False, "close_unverified")

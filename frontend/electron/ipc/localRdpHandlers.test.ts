@@ -667,3 +667,50 @@ it('does not reveal a preview when its attach reply arrives during detach', asyn
     service.finalizePreviewForQuit()
   }
 })
+
+it('local-rdp:open-for-task respects silent mode and saved resolution', async () => {
+  vi.stubGlobal(
+    'process',
+    Object.create(process, {
+      platform: { value: 'win32' },
+      arch: { value: 'x64' },
+    })
+  )
+  const main = {
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    minimize: vi.fn(),
+  }
+  const calls: { url: string; body?: unknown }[] = []
+  const connection = { id: 'one', username: 'Test', phase: 'connected', controlMode: 'mas' }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+      return Response.json({ channels: [connection] })
+    })
+  )
+  const service = registerLocalRdp(
+    () => main as unknown as Electron.BrowserWindow,
+    () => false,
+    () => ({ resolution: '1440p' })
+  )
+  try {
+    const openForTask = handle.mock.calls.find(call => call[0] === 'local-rdp:open-for-task')?.[1]
+    expect(openForTask).toBeTypeOf('function')
+    await openForTask({}, 'one', { silent: true })
+    expect(main.minimize).toHaveBeenCalledOnce()
+    expect(windows).toHaveLength(0)
+
+    await openForTask({}, 'one', { silent: false })
+    expect(windows).toHaveLength(1)
+    expect(windows[0].show).toHaveBeenCalledOnce()
+    expect(calls.find(c => c.url.endsWith('/attach'))?.body).toMatchObject({
+      id: 'one',
+      resolution: '1440p',
+    })
+  } finally {
+    service.finalizePreviewForQuit()
+  }
+})
