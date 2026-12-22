@@ -1593,7 +1593,11 @@ async def _copy_script_data(
         return
 
     entry = cast(ScriptConfigType, event.entry)
-    collection_key = "users" if isinstance(entry, ScriptEntry) else "UserData"
+    # MaaEnd 等插件运行时使用 users，持久化副本仍可能沿用 UserData。
+    # 按复制快照取原账号顺序，不能用另一份集合掩盖损坏或歧义。
+    if "users" in args.payload and "UserData" in args.payload:
+        raise ValueError("复制托管时账号集合同时包含 users 和 UserData")
+    collection_key = "users" if "users" in args.payload else "UserData"
     old_users = [
         UUID(str(item["uid"])) for item in args.payload[collection_key]["order"]
     ]
