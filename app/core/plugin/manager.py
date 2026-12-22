@@ -54,6 +54,7 @@ from app.plugin.errors import (
 from app.plugin.http import HttpRegistry, collect_route_decls
 from app.plugin.runtime import discover, loader, market_index
 from app.plugin.runtime import market as plugin_market
+from app.plugin.runtime.dev_selection import LocalComplianceBatch
 from app.plugin.runtime.metadata import validate_install_metadata
 from app.plugin.runtime.watch import SourceWatcher
 from app.plugin.services import ServiceRegistry
@@ -468,6 +469,7 @@ class _PluginManager:
                             )
                         )
                 raise missing_plugins_error(missing) from below[0][1]
+            local_batch = LocalComplianceBatch()
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
@@ -484,7 +486,10 @@ class _PluginManager:
                     continue
                 try:
                     await self.load(
-                        record, held=True, _installed_context=installed_context
+                        record,
+                        held=True,
+                        _installed_context=installed_context,
+                        _local_batch=local_batch,
                     )
                 except Exception as error:
                     logger.exception(f"启动时加载插件失败: {record.info.plugin_name}")
@@ -518,7 +523,7 @@ class _PluginManager:
 
             from app.plugin.uv.environment import finish_installation
 
-            finish_installation(held_back=self._held_back)
+            await finish_installation(held_back=self._held_back)
             self._initialized = True
 
             # ── 源码监视：plugins/*/ 代码变更 → sources_changed → 增量 refresh ──
@@ -724,6 +729,7 @@ class _PluginManager:
         *,
         held: bool = False,
         _installed_context: _InstalledLoadContext | None = None,
+        _local_batch: LocalComplianceBatch | None = None,
     ) -> dict[str, Any]:
         """加载 → 禁用；返回依赖字典（恒空）。"""
         if not held:
@@ -753,7 +759,7 @@ class _PluginManager:
         if not record.info.import_name:
             raise PluginPrecheckError(f"未发现插件: {name}", payload={"name": name})
         try:
-            cls = loader.load(record)
+            cls = await loader.load(record, batch=_local_batch)
         except Exception as exc:
             record.info.state = PluginState.FAULT_LOAD
             record.info.last_error = str(exc)
@@ -1388,8 +1394,8 @@ class _PluginManager:
                 local_source_project_root,
             )
 
-            syntax_error = check_local_source_syntax(
-                record._project_dir, record.info.import_name
+            syntax_error = await asyncio.to_thread(
+                check_local_source_syntax, record._project_dir, record.info.import_name
             )
             if syntax_error is not None:
                 raise PluginPrecheckError(
@@ -1399,7 +1405,9 @@ class _PluginManager:
             if dev_compliance_enabled():
                 project_root = local_source_project_root(record._project_dir)
                 if project_root is not None:
-                    violations = check_local_source_compliance(project_root)
+                    violations = await asyncio.to_thread(
+                        check_local_source_compliance, project_root
+                    )
                     if violations:
                         summary = "；".join(str(v) for v in violations[:3])
                         raise PluginPrecheckError(
@@ -1469,7 +1477,7 @@ class _PluginManager:
             if not record.info.import_name:
                 raise PluginPrecheckError(f"未发现插件: {name}", payload={"name": name})
             loader.clear(record)
-            cls = loader.load(record)
+            cls = await loader.load(record)
             record._plugin_cls = cls
             if not was_running:
                 # 故障重试走启用流程，由扩展核对集合中实际保留的登记。
@@ -1794,7 +1802,7 @@ class _PluginManager:
                         # 否则安装确认会把「意图启用、实际停用」判成失败，下次启动回滚。
                         if record.info.enabled:
                             await self.enable(record, held=True)
-                    finish_installation(held_back=self._held_back)
+                    await finish_installation(held_back=self._held_back)
                 except BaseException:
                     from app.plugin.uv.environment import write_installation
 

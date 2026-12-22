@@ -233,6 +233,26 @@ def inspect_artifact(
     """对单个插件源码目录或 .whl 执行 Stage 1 静态零执行检查。"""
     sdk_manifest = manifest or load_sdk_manifest(ROOT, production=release_mode)
     extracted = extract_artifact(project, release_mode=release_mode)
+    return inspect_extracted(
+        extracted,
+        sdk_manifest,
+        peers=peers,
+        verify_index_with_uv=verify_index_with_uv,
+        target_python_version=target_python_version,
+        target_platform=target_platform,
+    )
+
+
+def inspect_extracted(
+    extracted: ExtractedArtifact,
+    sdk_manifest: SdkManifest,
+    *,
+    peers: set[str] | None = None,
+    verify_index_with_uv: bool = False,
+    target_python_version: str | None = None,
+    target_platform: str | None = None,
+) -> list[Finding]:
+    """在同一个已读取的制品快照上完成检查，不因缓存判定再读一次文件。"""
     findings = list(extracted.findings)
     findings.extend(
         check_dependencies(

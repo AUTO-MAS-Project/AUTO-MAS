@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import os
 from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
+from functools import cached_property, lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING
 
 from app.utils.common.environment import is_development_environment
 
 if TYPE_CHECKING:
     from app.plugin.compliance.models import Finding
+    from app.plugin.compliance.sdk_manifest import SdkManifest
 
 _IGNORED_PLUGIN_DIRS = frozenset(
     {
@@ -49,18 +54,75 @@ def local_source_project_root(project_dir: Path | None) -> Path | None:
     return None
 
 
-def check_local_source_compliance(project_root: Path) -> list[Finding]:
-    """零执行静态校验单个本地开发插件工程，返回阻断级（BLOCKER/ERROR）诊断列表。"""
-    from app.plugin.compliance import inspect_artifact
+@dataclass
+class _LocalScan:
+    lock: Lock = field(default_factory=Lock)
+    inputs: object | None = None
+    violations: tuple[Finding, ...] = ()
+
+
+@lru_cache(maxsize=128)
+def _local_scan(project_root: Path) -> _LocalScan:
+    # 每个工程只保留最后一次的摘要和诊断，不常驻源文件、UI 产物或 AST。
+    return _LocalScan()
+
+
+def local_sdk_manifest() -> SdkManifest:
     from app.plugin.compliance.sdk_manifest import load_sdk_manifest
     from app.plugin.runtime.core_version import current_core_version
 
-    manifest = load_sdk_manifest(core_version=current_core_version())
-    return [
-        finding
-        for finding in inspect_artifact(project_root, manifest=manifest)
-        if finding.severity in {"BLOCKER", "ERROR"}
-    ]
+    return load_sdk_manifest(core_version=current_core_version())
+
+
+class LocalComplianceBatch:
+    """同一批串行加载或求解共用 SDK 快照；下一个批次重新读取，不跨批次沿用宿主契约。"""
+
+    @cached_property
+    def _manifest(self) -> SdkManifest:
+        return local_sdk_manifest()
+
+    def check(self, root: Path) -> list[Finding]:
+        return check_local_source_compliance(root, manifest=self._manifest)
+
+
+def check_local_source_compliance(
+    project_root: Path,
+    *,
+    manifest: SdkManifest | None = None,
+) -> list[Finding]:
+    """求解、加载与重载共用开发态进程内缓存；变更任一检查输入即重新判定。"""
+    from app.plugin.compliance import inspect_extracted
+    from app.plugin.compliance.static_packaging import extract_artifact
+
+    project_root = project_root.resolve()
+    slot = _local_scan(project_root)
+    with slot.lock:
+        sdk = manifest or local_sdk_manifest()
+        artifact = extract_artifact(project_root)
+        # 使用提取器的真实输入而不是另维护一份扩展名清单。布局/链接及 README
+        # 的诊断在 findings 里；摘要和分析消费同一份字节，保留时间戳的编辑也会失效。
+        inputs = (
+            sdk.root_exports,
+            frozenset(sdk.submodule_exports.items()),
+            sdk.known_submodules,
+            {k: str(v) for k, v in sdk.host_pins.items()},
+            sdk.host_core_version,
+            replace(artifact, readme_text=None, files={}),
+            {
+                name: hashlib.sha256(content).digest()
+                for name, content in artifact.files.items()
+            },
+        )
+        if inputs == slot.inputs:
+            return list(slot.violations)
+        violations = [
+            finding
+            for finding in inspect_extracted(artifact, sdk)
+            if finding.severity in {"BLOCKER", "ERROR"}
+        ]
+        if not any(finding.tool_error for finding in violations):
+            slot.inputs, slot.violations = inputs, tuple(violations)
+        return violations
 
 
 def check_local_source_syntax(project_dir: Path, import_name: str) -> str | None:

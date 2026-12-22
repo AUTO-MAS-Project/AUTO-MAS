@@ -860,7 +860,8 @@ def test_dev_and_release_checks_use_actual_sdk_without_environment_override(
     assert prod_report.host_core_version == actual
 
 
-def test_loader_dev_quarantine_blocks_bad_candidate_without_executing(
+@pytest.mark.asyncio
+async def test_loader_dev_quarantine_blocks_bad_candidate_without_executing(
     tmp_path: Path, monkeypatch
 ) -> None:
     """单候选违约仅拦自己不拖死健康插件，且不执行其顶层代码。"""
@@ -892,7 +893,7 @@ def test_loader_dev_quarantine_blocks_bad_candidate_without_executing(
 
     raised = False
     try:
-        loader.load(rec)
+        await loader.load(rec)
     except PluginPrecheckError as exc:
         raised = True
         assert "静态合规检查" in str(exc)
@@ -1853,3 +1854,27 @@ def test_target_platform_validates_tags_and_conditional_markers(
     )
     assert rep_glibc_231.blocked is True
     assert any(f.category == "WHEEL_TAG_INCOMPATIBLE" for f in rep_glibc_231.findings)
+
+
+@pytest.mark.parametrize(
+    ("source", "line", "actual"),
+    [
+        ("plain();\n\n \r\n\t export const x=1;", 2, "export const"),
+        ("let a=1;\n\timport x from 'x';", 2, "import x"),
+        ("\u2003\r\nexport\nfunction f() {}", 1, "export\nfunction"),
+        ("import('x');\nvoid 0;", None, None),
+        ("const x = 'export const';\nfunction f(){\nexport const x=1;\n}", None, None),
+        ("\n \r\n" * 10_000 + "globalThis.x = 1;", None, None),
+    ],
+)
+def test_panel_esm_scan_preserves_top_level_offsets(source, line, actual):
+    from app.plugin.compliance.static_ui import _audit_panel_js
+
+    findings = [
+        finding
+        for finding in _audit_panel_js("panel.js", source.encode(), plugin_id="sample")
+        if "顶层 ESM" in finding.error
+    ]
+    assert [(f.line, f.actual) for f in findings] == (
+        [] if line is None else [(line, actual)]
+    )

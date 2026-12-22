@@ -7,6 +7,7 @@ uv 安装由 Runtime 负责；后端只查找并用 ``ProcessRunner`` 调用。
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import importlib.metadata as importlib_metadata
 import json
@@ -391,7 +392,9 @@ async def install(
 
     environment.ensure_writable()
     replacing = Requirement(package_spec).name
-    pinned = plugin_targets(Config.plugin_registry.values(), replacing=replacing)
+    pinned = await asyncio.to_thread(
+        plugin_targets, tuple(Config.plugin_registry.values()), replacing=replacing
+    )
     # 宿主内置托管要的库不在注册表里，不带上的话重建环境会把它移走。
     targets = [*pinned, *libraries, package_spec]
     sources = {
@@ -895,8 +898,9 @@ async def _add_libraries(
         # 本地源码工程以目录参与求解；它们的发行副本不钉版本，免得和源码自相冲突。
         local = [
             item
-            for item in plugin_targets(
-                Config.plugin_registry.values(),
+            for item in await asyncio.to_thread(
+                plugin_targets,
+                tuple(Config.plugin_registry.values()),
                 replacing=replacing,
                 installed_path=target,
             )
@@ -1028,7 +1032,7 @@ async def prepare_environment(
     retrying = set() if saved_quarantine is None else (saved_quarantine & registered)
     if saved_quarantine is not None and retrying != saved_quarantine:
         environment.write_quarantine(target, retrying)
-    targets = plugin_targets(records, installed_path=target)
+    targets = await asyncio.to_thread(plugin_targets, records, installed_path=target)
     _, unreadable_target = environment.scan_distributions(target)
     fingerprint = environment.environment_fingerprint(
         target, targets=targets, pins=pins
@@ -1084,8 +1088,8 @@ async def prepare_environment(
         )
     # 隔离记录可能先于目录切换落盘；在线包仍存在时也要按恢复目标重新校验。
     if retry_specs:
-        targets = plugin_targets(
-            records, installed_path=target, retry_specs=retry_specs
+        targets = await asyncio.to_thread(
+            plugin_targets, records, installed_path=target, retry_specs=retry_specs
         )
 
     logger.info("正在检查并准备插件依赖环境，完成后加载插件")
@@ -1161,8 +1165,12 @@ async def prepare_environment(
                     dropped = kept
         if not result.ok and not stable:
             # 保留当前版本无解时，才允许联合升级；禁用包仍参与，不降级、不转远端源码包。
-            targets = plugin_targets(
-                records, upgrade=True, installed_path=target, retry_specs=retry_specs
+            targets = await asyncio.to_thread(
+                plugin_targets,
+                records,
+                upgrade=True,
+                installed_path=target,
+                retry_specs=retry_specs,
             )
             kept_upgrade = _kept_libraries(libraries, existing, upgrade=True)
             result = None
@@ -1308,7 +1316,8 @@ async def prepare_environment(
                 if canonicalize_name(record.info.package_name) not in preserved
             ]
             # 每轮必须减少实际交给 uv 求解的根目标，避免依赖重新带回已隔离/保留的包。
-            new_targets = plugin_targets(
+            new_targets = await asyncio.to_thread(
+                plugin_targets,
                 uv_records,
                 upgrade=not result.ok and not stable,
                 installed_path=prepared if result.ok else target,
@@ -1417,6 +1426,16 @@ async def prepare_environment(
                         raise PluginError(
                             f"插件升级后仍不兼容主程序：{record.info.plugin_name}"
                         )
+        fingerprint["plugins"] = await asyncio.to_thread(
+            plugin_targets,
+            [
+                r
+                for r in records
+                if not r.info.package_name
+                or canonicalize_name(r.info.package_name) not in unreadable_target
+            ],
+            installed_path=prepared,
+        )
         remove_tree(previous, missing_ok=True)
         # Distribution 保存暂存路径，改名后不能再从该对象读取元数据。
         fingerprint["installed"] = {
@@ -1447,15 +1466,6 @@ async def prepare_environment(
             raise
         importlib.invalidate_caches()
         importlib_metadata.MetadataPathFinder.invalidate_caches()
-        fingerprint["plugins"] = plugin_targets(
-            [
-                r
-                for r in records
-                if not r.info.package_name
-                or canonicalize_name(r.info.package_name) not in unreadable_target
-            ],
-            installed_path=target,
-        )
         environment.write_environment_fingerprint(target, fingerprint)
         if not quarantine_corrupted and retrying - quarantined:
             environment.write_quarantine(target, quarantined)

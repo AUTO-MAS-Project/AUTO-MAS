@@ -162,7 +162,7 @@ async def test_production_installs_and_loads_without_market_check(
         assert record is not None
         await manager.load(record)
         await manager.enable(record)
-        environment.finish_installation()
+        await environment.finish_installation()
         assert environment.read_installation().progress.state == "succeeded"
     finally:
         await manager.shutdown()
@@ -2597,7 +2597,8 @@ async def test_startup_respects_local_source_library_version_and_priority(
         ("production", "1", False),
     ],
 )
-def test_local_source_compliance_is_development_only(
+@pytest.mark.asyncio
+async def test_local_source_compliance_is_development_only(
     tmp_path, monkeypatch, env, switch, should_block
 ):
     from app.models.config import PluginRecord
@@ -2619,9 +2620,9 @@ def test_local_source_compliance_is_development_only(
     try:
         if should_block:
             with pytest.raises(PluginPrecheckError, match="BASE-S05"):
-                loader.load(record)
+                await loader.load(record)
         else:
-            assert loader.load(record).__name__ == "Demo"
+            assert (await loader.load(record)).__name__ == "Demo"
     finally:
         loader.clear(record)
 
@@ -2939,3 +2940,216 @@ def test_independent_staged_check_reports_tool_error(tmp_path, monkeypatch):
     )
     assert blocked_strict is True
     assert blocked_shadow is False
+
+
+def test_dev_scan_cache_reuses_snapshot_and_invalidates_real_inputs(
+    tmp_path, monkeypatch
+):
+    """同一工程并发读只分析一次；保留时间戳的编辑、增删资源及 SDK 变化不能复用旧结论。"""
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+
+    from app.plugin import compliance
+    from app.plugin.runtime.dev_selection import (
+        check_local_source_compliance,
+        local_sdk_manifest,
+    )
+
+    name = "scan_cache_probe"
+    project = _make_plugin(tmp_path, plugin_id=name, pkg_name=name)
+    package = project / "src" / name
+    probe = package / "extra.py"
+    benign = b"#rom app.core import Config\n"
+    probe.write_bytes(benign)
+    times = probe.stat()
+    manifest = local_sdk_manifest()
+    original = compliance.check_python_file
+    visits = []
+
+    def count(path, *args, **kwargs):
+        visits.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(compliance, "check_python_file", count)
+
+    def scan():
+        return check_local_source_compliance(project, manifest=manifest)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(lambda _: scan(), range(4))) == [[], [], [], []]
+    assert len(visits) == 2
+
+    probe.write_bytes(b"from app.core import Config\n")
+    os.utime(probe, ns=(times.st_atime_ns, times.st_mtime_ns))
+    blocked = scan()
+    assert any(f.rule == "BASE-S05" for f in blocked)
+    blocked.clear()  # 调用方不能修改缓存的阻断结论
+    assert scan()
+    assert len(visits) == 4
+    probe.unlink()
+    assert scan() == []
+
+    icon = package / "auto_mas_icon.png"
+    icon.write_bytes(b"not a PNG")
+    assert any(f.rule == "BASE-S02" for f in scan())
+    icon.unlink()
+    assert scan() == []
+    meta = project / "pyproject.toml"
+    saved = meta.read_text(encoding="utf-8")
+    meta.write_text(
+        saved.replace("auto-mas-core>=0.1.0", "auto-mas-core<0.1.0"), encoding="utf-8"
+    )
+    assert any(f.category == "CORE_VERSION_MISMATCH" for f in scan())
+    meta.write_text(saved, encoding="utf-8")
+    assert scan() == []
+    assert any(
+        f.category == "CORE_VERSION_MISMATCH"
+        for f in check_local_source_compliance(
+            project, manifest=replace(manifest, host_core_version="0.0.1")
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_restart_remains_pollable_during_cold_plugin_scan(
+    isolated_app_paths, tmp_path, monkeypatch
+):
+    """真实 prepare_environment 扫描未结束时，可轮询真实健康接口，但不会提前激活。"""
+    import asyncio
+    import threading
+
+    import httpx
+    from fastapi import FastAPI
+
+    import app.api.core as core_api
+    from app.core.startup import StartupActivation
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin import compliance
+    from app.plugin.runtime import loader
+    from app.plugin.uv import environment, ops, precheck
+
+    name = "restart_scan_probe"
+    project = _make_plugin(tmp_path, plugin_id=name, pkg_name=name)
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    uid = registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": name,
+                "package_name": name,
+                "import_name": name,
+                "source": "local",
+                "is_local": True,
+            }
+        },
+    )
+    await registry.commit()
+    record = registry[uid]
+    record._project_dir = project / "src"
+    monkeypatch.setattr(isolated_app_paths, "plugin_registry", registry)
+    monkeypatch.setenv("AUTO_MAS_ENV", "development")
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "1")
+    site = tmp_path / "site"
+    site.mkdir()
+    monkeypatch.setattr(ops, "site_dir", lambda **_: site)
+    environment.write_environment_fingerprint(
+        site,
+        environment.environment_fingerprint(
+            site,
+            targets=[str(project.resolve())],
+            pins=precheck.host_constraints(),
+        ),
+    )
+    entered, release = threading.Event(), threading.Event()
+    original = compliance.check_python_file
+    visits = []
+
+    def cold_scan(path, *args, **kwargs):
+        visits.append(path)
+        entered.set()
+        assert release.wait(timeout=5), "扫描期间事件循环无法响应 /health"
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(compliance, "check_python_file", cold_scan)
+    app = FastAPI()
+    app.include_router(core_api.router)
+    app.state.background_status = "running"
+    startup = StartupActivation(deferred=True)
+    startup.prepare(deferred=True, start_reason="restart")
+    monkeypatch.setattr(core_api, "Startup", startup)
+    pending = asyncio.create_task(ops.prepare_environment())
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            try:
+                assert await asyncio.to_thread(entered.wait, 5)
+                health = await client.get("/api/core/health")
+                assert health.status_code == 200
+                assert health.json()["backgroundStatus"] == "ready"
+                assert health.json()["businessStatus"] == "running"
+                assert health.json()["startupActivation"] == "pending"
+                assert (
+                    await client.post("/api/core/startup/activate")
+                ).status_code == 409
+            finally:
+                release.set()
+                await pending
+            assert (await loader.load(record)).__name__ == "Demo"
+            assert len(visits) == 1  # 同一源码的加载门禁复用求解前的检查
+            app.state.background_status = "ready"
+            assert (await client.get("/api/core/health")).json()[
+                "backgroundStatus"
+            ] == "ready"
+            activated = await client.post("/api/core/startup/activate")
+            assert activated.status_code == 200
+            assert activated.json()["startupActivation"] == "active"
+    finally:
+        loader.clear(record)
+
+
+@pytest.mark.asyncio
+async def test_local_source_batch_reads_sdk_once_per_solve_and_load(
+    tmp_path, monkeypatch
+):
+    from dataclasses import replace
+
+    from app.models.config import PluginRecord
+    from app.plugin.errors import PluginPrecheckError
+    from app.plugin.runtime import dev_selection, loader
+    from app.plugin.uv.precheck import plugin_targets
+
+    monkeypatch.setenv("AUTO_MAS_ENV", "development")
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "1")
+    real = dev_selection.local_sdk_manifest()
+    reads = []
+
+    def manifest():
+        reads.append(None)
+        return real
+
+    monkeypatch.setattr(dev_selection, "local_sdk_manifest", manifest)
+    records = []
+    for name in ("batch_one", "batch_two"):
+        path = _make_plugin(tmp_path, plugin_id=name, pkg_name=name)
+        record = PluginRecord()
+        record.info.plugin_name = record.info.import_name = name
+        record.info.package_name = f"automas-{name}"
+        record.info.source = "local"
+        record._project_dir = path / "src"
+        records.append(record)
+    try:
+        assert len(plugin_targets(records)) == 2 and len(reads) == 1
+        batch = dev_selection.LocalComplianceBatch()
+        for record in records:
+            assert (await loader.load(record, batch=batch)).__name__ == "Demo"
+        assert len(reads) == 2
+        real = replace(real, host_core_version="0.0.1")
+        with pytest.raises(PluginPrecheckError, match="BASE-S03"):
+            await loader.load(records[0], batch=dev_selection.LocalComplianceBatch())
+        assert len(reads) == 3
+    finally:
+        for record in records:
+            loader.clear(record)

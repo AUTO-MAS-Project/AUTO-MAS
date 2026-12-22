@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from packaging.requirements import InvalidRequirement, Requirement
@@ -62,11 +63,28 @@ class SdkManifest:
     host_core_version: str | None
 
 
-def _parse_all_list(path: Path) -> frozenset[str] | None:
+@lru_cache(maxsize=256)
+def _source_exports(source: bytes) -> tuple[frozenset[str] | None, frozenset[str]]:
+    """缓存纯 AST 结果而非文件名/时间戳；磁盘读取失败不作为有效清单缓存。"""
     try:
-        tree = ast.parse(path.read_bytes(), filename=str(path))
-    except (OSError, SyntaxError, ValueError):
-        return None
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None, frozenset()
+    public: set[str] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ImportFrom):
+            public.update(
+                name
+                for alias in stmt.names
+                if (name := alias.asname or alias.name) != "*"
+                and not name.startswith("_")
+            )
+        elif isinstance(stmt, ast.Assign):
+            public.update(
+                target.id
+                for target in stmt.targets
+                if isinstance(target, ast.Name) and not target.id.startswith("_")
+            )
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
             isinstance(target, ast.Name) and target.id == "__all__"
@@ -75,12 +93,19 @@ def _parse_all_list(path: Path) -> frozenset[str] | None:
             try:
                 value = ast.literal_eval(node.value)
             except (SyntaxError, ValueError):
-                return None
+                break
             if isinstance(value, (list, tuple, set, frozenset)) and all(
                 isinstance(item, str) for item in value
             ):
-                return frozenset(value)
-    return None
+                return frozenset(value), frozenset(public)
+    return None, frozenset(public)
+
+
+def _read_exports(path: Path) -> tuple[frozenset[str] | None, frozenset[str]]:
+    try:
+        return _source_exports(path.read_bytes())
+    except OSError:
+        return None, frozenset()
 
 
 def _read_host_pins(path: Path = HOST_DEPENDENCIES_FILE) -> dict[str, Requirement]:
@@ -120,7 +145,7 @@ def load_sdk_manifest(
     """静态扫描受信 SDK 源码，构建公开符号、子模块和宿主锁定约束表。"""
     sdk_root = repo_root / SDK_SOURCE
     root_init = sdk_root / "__init__.py"
-    root_exports = _parse_all_list(root_init)
+    root_exports = _read_exports(root_init)[0]
     if root_exports is None:
         raise RuntimeError(f"{root_init}: SDK 缺少公开导出清单 __all__")
 
@@ -137,7 +162,7 @@ def load_sdk_manifest(
         else:
             mod_name = "auto_mas_core." + ".".join(rel.with_suffix("").parts)
         known_submodules.add(mod_name)
-        exports = _parse_all_list(py_file)
+        exports = _read_exports(py_file)[0]
         if exports is not None:
             submodule_exports[mod_name] = exports
 
@@ -147,24 +172,9 @@ def load_sdk_manifest(
         extra_utils: set[str] = set(submodule_exports.get("auto_mas_core.utils", ()))
         host_utils_init = host_utils_dir / "__init__.py"
         if host_utils_init.is_file():
-            extra_utils.update(_parse_all_list(host_utils_init) or ())
-            try:
-                tree = ast.parse(
-                    host_utils_init.read_bytes(), filename=str(host_utils_init)
-                )
-            except (OSError, SyntaxError, ValueError):
-                tree = None
-            if tree is not None:
-                for stmt in tree.body:
-                    if isinstance(stmt, ast.ImportFrom):
-                        for alias in stmt.names:
-                            sym = alias.asname or alias.name
-                            if sym != "*" and not sym.startswith("_"):
-                                extra_utils.add(sym)
-                    elif isinstance(stmt, ast.Assign):
-                        for tgt in stmt.targets:
-                            if isinstance(tgt, ast.Name) and not tgt.id.startswith("_"):
-                                extra_utils.add(tgt.id)
+            explicit, public = _read_exports(host_utils_init)
+            extra_utils.update(explicit or ())
+            extra_utils.update(public)
         for child in host_utils_dir.iterdir():
             if child.name.startswith("_") or child.name == "__pycache__":
                 continue
@@ -175,7 +185,7 @@ def load_sdk_manifest(
         for common_mod in ("io.py", "security.py", "tools.py"):
             common_file = host_utils_dir / "common" / common_mod
             if common_file.is_file():
-                extra_utils.update(_parse_all_list(common_file) or ())
+                extra_utils.update(_read_exports(common_file)[0] or ())
         submodule_exports["auto_mas_core.utils"] = frozenset(extra_utils)
 
     host_core_version: str | None

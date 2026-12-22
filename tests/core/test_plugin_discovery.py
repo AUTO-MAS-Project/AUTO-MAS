@@ -144,7 +144,7 @@ async def test_user_plugin_survives_source_tree_replacement(discovery):
     await discover.refresh()
     record = state.registry.by_name("discovery_probe")
     uid = record.uid
-    assert loader.load(record)().value() == 42
+    assert (await loader.load(record))().value() == 42
     loader.clear(record)
     old_source = state.config.source_path
     retired = old_source.with_name("retired-source")
@@ -156,7 +156,7 @@ async def test_user_plugin_survives_source_tree_replacement(discovery):
     assert record.uid == uid and record.info.source == "local"
     assert record._project_dir == project / "src"
     assert marker.read_text(encoding="utf-8") == "independent plugin repository"
-    assert loader.load(record)().value() == 42
+    assert (await loader.load(record))().value() == 42
     loader.clear(record)
 
 
@@ -365,7 +365,7 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
     )
     await discover.refresh()
     record = state.registry.by_name("discovery_probe")
-    record._plugin_cls = loader.load(record)
+    record._plugin_cls = await loader.load(record)
     local.resolve().relative_to(state.source.resolve())
     shutil.rmtree(local)
     await discover.refresh()
@@ -423,7 +423,7 @@ async def test_reloading_local_override_replaces_installed_submodules(discovery)
     )
     await discover.refresh()
     record = state.registry.by_name("discovery_probe")
-    record._plugin_cls = loader.load(record)
+    record._plugin_cls = await loader.load(record)
     try:
         assert record._plugin_cls.marker == "installed"
         local = write_plugin(state.config.plugins_path / "local", version="2.0")
@@ -435,7 +435,7 @@ async def test_reloading_local_override_replaces_installed_submodules(discovery)
             scope=discover.RefreshScope(changes=(SourceChange(str(local)),))
         )
         loader.clear(record)
-        implementation = loader.load(record)
+        implementation = await loader.load(record)
         assert implementation.marker == "local"
         record._plugin_cls = implementation
     finally:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import importlib
 import importlib.metadata as metadata
@@ -784,8 +785,9 @@ async def apply_pending() -> bool:
     actual = {name: dist.version for name, dist in distributions(target).items()}
     current_sources = {
         str(project.resolve()): project.read_text(encoding="utf-8")
-        for item in plugin_targets(
-            Config.plugin_registry.values(),
+        for item in await asyncio.to_thread(
+            plugin_targets,
+            tuple(Config.plugin_registry.values()),
             replacing=record.progress.packageName,
             installed_path=target,
         )
@@ -869,7 +871,7 @@ async def apply_pending() -> bool:
     return True
 
 
-def finish_installation(held_back: Collection[str] = ()) -> None:
+async def finish_installation(held_back: Collection[str] = ()) -> None:
     """在插件完成加载和启用后确认安装；故障保留旧环境供下次启动恢复。
 
     ``held_back``：版本低于存量配置要求、这一轮有意不启用的插件，不按启用意图判断。
@@ -901,8 +903,10 @@ def finish_installation(held_back: Collection[str] = ()) -> None:
     target = site_dir(activate=False)
     if effective_core_version() == record.core_version:
         try:
-            targets = plugin_targets(
-                Config.plugin_registry.values(), installed_path=target
+            targets = await asyncio.to_thread(
+                plugin_targets,
+                tuple(Config.plugin_registry.values()),
+                installed_path=target,
             )
             fingerprint = environment_fingerprint(
                 target, targets=targets, pins=record.host_constraints

@@ -73,7 +73,7 @@ async def test_managed_environment_keeps_previous_and_pending(operation, monkeyp
         (sibling / "old").touch()
     assert not await environment.apply_pending()
     await ops.prepare_environment()
-    environment.finish_installation()
+    await environment.finish_installation()
     assert not (ops.site_dir(activate=False) / "old").exists()
     assert all(
         (base / f"site-packages{s}" / "old").exists() for s in (".pending", ".previous")

@@ -93,11 +93,11 @@ async def test_installation_confirmation_preserves_backup_on_pre_enable_failure(
     )
     if enabled:
         with pytest.raises(PluginError):
-            environment.finish_installation()
+            await environment.finish_installation()
         assert environment.read_installation().progress.state == "failed"
         assert previous.is_dir() and backup.is_dir()
     else:
-        environment.finish_installation()
+        await environment.finish_installation()
         assert environment.read_installation().progress.state == "succeeded"
         assert not previous.exists() and not backup.exists()
     await manager.unload(record)
@@ -556,7 +556,7 @@ async def test_runtime_install_keeps_loaded_dependencies_until_new_process(
                     "state": "fault_load" if sys.argv[3] == "failed_start" else "disabled",
                 }})
                 await registry.commit()
-                environment.finish_installation()
+                await environment.finish_installation()
                 assert environment.read_installation().progress.state == "succeeded"
                 assert not ops.site_dir().with_suffix(".previous").exists()
             asyncio.run(verify())
@@ -782,7 +782,7 @@ async def test_cold_upgrade_preserves_host_and_config_and_enables_without_restar
                 if local:
                     from app.plugin.runtime import loader
 
-                    plugin = loader.load(registry[uid])()
+                    plugin = (await loader.load(registry[uid]))()
                 else:
                     plugin = importlib.import_module("startup_probe").PLUGIN()
                 await plugin.on_enable()

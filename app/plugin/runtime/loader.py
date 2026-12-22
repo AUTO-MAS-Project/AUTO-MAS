@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import importlib.abc
 import importlib.machinery
@@ -19,6 +20,7 @@ from app.utils.common.source_import import SourceFinder, SourceLoader
 
 if TYPE_CHECKING:
     from app.models.config import PluginRecord
+    from app.plugin.runtime.dev_selection import LocalComplianceBatch
 
 
 def clear(record: PluginRecord) -> None:
@@ -76,7 +78,9 @@ def clear(record: PluginRecord) -> None:
             del sys.modules[name]
 
 
-def load(record: PluginRecord) -> type[BasePlugin]:
+async def load(
+    record: PluginRecord, *, batch: LocalComplianceBatch | None = None
+) -> type[BasePlugin]:
     """Load the plugin entry class from the source root in the record."""
     import_name = str(record.info.import_name or "").strip()
     if not import_name:
@@ -96,6 +100,32 @@ def load(record: PluginRecord) -> type[BasePlugin]:
             f"插件包目录不存在: {package_dir}",
             payload={"name": record.info.plugin_name},
         )
+
+    if record.info.source == "local" and record.info.plugin_name != "auto_mas_core":
+        from .dev_selection import (
+            check_local_source_compliance,
+            dev_compliance_enabled,
+            local_source_project_root,
+        )
+
+        if dev_compliance_enabled():
+            project_root = local_source_project_root(load_search_root)
+            if project_root is not None:
+                violations = await asyncio.to_thread(
+                    batch.check if batch is not None else check_local_source_compliance,
+                    project_root,
+                )
+                if violations:
+                    clear(record)
+                    summary = "；".join(str(v) for v in violations[:3])
+                    raise PluginPrecheckError(
+                        f"本地插件 {record.info.plugin_name or import_name} 未通过加载前静态合规检查（仅拦截本候选，不影响其他插件）：{summary}",
+                        payload={
+                            "name": record.info.plugin_name,
+                            "import_name": import_name,
+                            "findings": [str(v) for v in violations],
+                        },
+                    )
 
     importlib.invalidate_caches()
     clear(record)
@@ -120,29 +150,6 @@ def load(record: PluginRecord) -> type[BasePlugin]:
             f"插件 {import_name} 的入口不在 {package_dir} 内",
             payload={"name": record.info.plugin_name, "import_name": import_name},
         ) from exc
-
-    if record.info.source == "local" and record.info.plugin_name != "auto_mas_core":
-        from .dev_selection import (
-            check_local_source_compliance,
-            dev_compliance_enabled,
-            local_source_project_root,
-        )
-
-        if dev_compliance_enabled():
-            project_root = local_source_project_root(load_search_root)
-            if project_root is not None:
-                violations = check_local_source_compliance(project_root)
-                if violations:
-                    clear(record)
-                    summary = "；".join(str(v) for v in violations[:3])
-                    raise PluginPrecheckError(
-                        f"本地插件 {record.info.plugin_name or import_name} 未通过加载前静态合规检查（仅拦截本候选，不影响其他插件）：{summary}",
-                        payload={
-                            "name": record.info.plugin_name,
-                            "import_name": import_name,
-                            "findings": [str(v) for v in violations],
-                        },
-                    )
 
     finder: SourceFinder | None = None
     if record.info.source == "local":

@@ -22,7 +22,7 @@ _LEGACY_IFRAME_JS_RE = re.compile(
     r"|_host/panel-sdk\.js|_host/panel-base\.css"
 )
 _ESM_TOP_LEVEL_RE = re.compile(
-    r"^\s*(?:import\s+[^(\n]|export\s+(?:default|const|let|var|function|class|\{|\*))",
+    r"^\s*(?P<esm>import\s+[^(\n]|export\s+(?:default|const|let|var|function|class|\{|\*))?",
     re.MULTILINE,
 )
 _MODULE_GLOBAL_NAME = "__AUTO_MAS_PLUGIN_MODULE__"
@@ -696,7 +696,10 @@ def _audit_panel_js(
 
     code_view, top_level_view = _extract_js_scan_views(text)
 
-    esm_match = _ESM_TOP_LEVEL_RE.search(top_level_view)
+    # 嵌套 JS 被遮成只留换行的空白。一次跨过整段；若无关键字，也不从每个换行重新扫到段尾。
+    esm_match = next(
+        (m for m in _ESM_TOP_LEVEL_RE.finditer(top_level_view) if m["esm"]), None
+    )
     if esm_match:
         findings.append(
             Finding(

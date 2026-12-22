@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import importlib.metadata as importlib_metadata
 import json
@@ -541,6 +542,8 @@ def plugin_targets(
     retry_specs: Mapping[str, str] | None = None,
 ) -> list[str]:
     """禁用插件仍保留安装，和启用插件同样参与共享依赖解析。"""
+    from app.plugin.runtime.dev_selection import LocalComplianceBatch
+
     from .environment import scan_distributions
 
     valid_installed: dict[str, importlib_metadata.Distribution] | None = None
@@ -549,6 +552,7 @@ def plugin_targets(
         valid_installed, unreadable_installed = scan_distributions(installed_path)
 
     targets = []
+    batch = LocalComplianceBatch()
     for record in plugins:
         if record.info.plugin_name == CORE_PLUGIN_NAME:
             continue
@@ -561,7 +565,6 @@ def plugin_targets(
             continue
         if record.info.source == "local":
             from app.plugin.runtime.dev_selection import (
-                check_local_source_compliance,
                 dev_compliance_enabled,
             )
 
@@ -588,7 +591,7 @@ def plugin_targets(
                     continue
                 raise PluginError(f"插件缺少发行元数据：{record.info.plugin_name}")
             if dev_compliance_enabled():
-                violations = check_local_source_compliance(path)
+                violations = batch.check(path)
                 if violations:
                     logger.warning(
                         "本地开发插件 {} 未通过求解前静态合规检查，已暂停并隔离本候选（不影响其他插件）：{}",
@@ -1592,7 +1595,7 @@ async def precheck_core_bump(
     lockfile: str | None = None,
 ) -> list[VersionConflict]:
     """联合解析目标 core 与插件，只将确定无解转换为冲突列表，检查故障交由调用方报告。"""
-    targets = plugin_targets(plugins, upgrade=True)
+    targets = await asyncio.to_thread(plugin_targets, tuple(plugins), upgrade=True)
     if not targets and lockfile is None:
         return []
     host_meta = (
