@@ -2038,6 +2038,8 @@
   "core.setting.cursor.none": "关闭",
   "core.setting.cursor.sleekLine": "流线光标",
   "core.setting.func.autoStart": "开机自启",
+  "core.setting.func.taskIdleSleep": "任务期间防止空闲睡眠",
+  "core.setting.func.taskIdleSleepTip": "运行自动托管任务时保持 Mac 唤醒，屏幕仍可熄灭。全部任务结束后恢复系统睡眠设置。",
   "core.setting.func.biliGame": "《哔哩哔哩游戏中心用户协议》",
   "core.setting.func.biliIntro": "开启本项即代表你已完整阅读并同意以下协议，并授权本程序在其认定需要时以其认定合适的方法替你处理相关弹窗：",
   "core.setting.func.biliPolicy": "托管Bilibili游戏隐私政策",

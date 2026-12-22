@@ -2037,6 +2037,8 @@
   "core.setting.cursor.fluid": "流體游標（炫酷RGB！）",
   "core.setting.cursor.none": "關閉",
   "core.setting.cursor.sleekLine": "流線游標",
+  "core.setting.func.taskIdleSleep": "執行任務時防止閒置睡眠",
+  "core.setting.func.taskIdleSleepTip": "執行自動託管時讓 Mac 保持喚醒，螢幕仍可關閉。所有任務結束後恢復系統睡眠設定。",
   "core.setting.func.autoStart": "開機自啟",
   "core.setting.func.biliGame": "《嗶哩嗶哩遊戲中心使用者協議》",
   "core.setting.func.biliIntro": "開啟本項即代表你已完整閱讀並同意以下協議，並授權本程式在其認定需要時以其認定合適的方法替你處理相關彈窗：",

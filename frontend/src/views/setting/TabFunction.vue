@@ -12,6 +12,7 @@ import VoiceSettings from './components/VoiceSettings.vue'
 import ExecutionSessionSettings from './components/ExecutionSessionSettings.vue'
 
 const { t } = useI18n()
+const taskPreventsIdleSleep = window.electronAPI?.isMacOS === true
 
 const { settings, handleSettingChange, handleSettingGroupChange } = defineProps<{
   active: boolean
@@ -134,6 +135,12 @@ const handleHistoryOrderChange = (value: unknown) => {
       </SettingRow>
 
       <SettingRow
+        v-if="taskPreventsIdleSleep"
+        :label="t('core.setting.func.taskIdleSleep')"
+        :description="t('core.setting.func.taskIdleSleepTip')"
+      />
+      <SettingRow
+        v-else
         :label="t('core.setting.func.preventSleep')"
         :hint="t('core.setting.func.preventSleepTip')"
       >

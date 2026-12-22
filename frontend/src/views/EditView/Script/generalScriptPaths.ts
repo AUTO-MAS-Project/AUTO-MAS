@@ -17,15 +17,23 @@ export const pathUtils = {
 
     // 规范化路径分隔符为 /
     const normalizePath = (p: string) => p.replace(/\\/g, '/')
-    const fromNorm = normalizePath(from)
-    const toNorm = normalizePath(to)
+    const posix = from.startsWith('/')
+    if (posix !== to.startsWith('/')) return to
+    const fromNorm = posix ? from : normalizePath(from)
+    const toNorm = posix ? to : normalizePath(to)
 
     // 分割路径
     const fromParts = fromNorm.split('/').filter(Boolean)
     const toParts = toNorm.split('/').filter(Boolean)
 
     // Windows 驱动器字母处理
-    if (fromParts[0] && fromParts[0].includes(':') && toParts[0] && toParts[0].includes(':')) {
+    if (
+      !posix &&
+      fromParts[0] &&
+      fromParts[0].includes(':') &&
+      toParts[0] &&
+      toParts[0].includes(':')
+    ) {
       if (fromParts[0].toLowerCase() !== toParts[0].toLowerCase()) {
         // 不同驱动器，返回绝对路径
         return to
@@ -36,7 +44,11 @@ export const pathUtils = {
     let commonLength = 0
     const minLength = Math.min(fromParts.length, toParts.length)
     for (let i = 0; i < minLength; i++) {
-      if (fromParts[i].toLowerCase() === toParts[i].toLowerCase()) {
+      if (
+        posix
+          ? fromParts[i] === toParts[i]
+          : fromParts[i].toLowerCase() === toParts[i].toLowerCase()
+      ) {
         commonLength++
       } else {
         break
@@ -69,8 +81,9 @@ export const pathUtils = {
 
     // 规范化路径分隔符
     const normalizePath = (p: string) => p.replace(/\\/g, '/')
-    const baseNorm = normalizePath(basePath)
-    const relativeNorm = normalizePath(relativePath)
+    const posix = basePath.startsWith('/')
+    const baseNorm = posix ? basePath : normalizePath(basePath)
+    const relativeNorm = posix ? relativePath : normalizePath(relativePath)
 
     // 分割路径
     const baseParts = baseNorm.split('/').filter(Boolean)
@@ -79,7 +92,11 @@ export const pathUtils = {
     // 处理相对路径
     for (const part of relativeParts) {
       if (part === '..') {
-        if (baseParts.length > 1 || (baseParts.length === 1 && !baseParts[0].includes(':'))) {
+        if (
+          posix ||
+          baseParts.length > 1 ||
+          (baseParts.length === 1 && !baseParts[0].includes(':'))
+        ) {
           baseParts.pop()
         }
       } else if (part !== '.') {
@@ -88,6 +105,7 @@ export const pathUtils = {
     }
 
     // 重新组合路径
+    if (posix) return '/' + baseParts.join('/')
     let result = baseParts.join('/')
 
     // 对于 Windows 路径，确保驱动器字母格式正确
@@ -117,8 +135,10 @@ export const pathUtils = {
     if (!this.isAbsolute(rootPath) || !this.isAbsolute(targetPath)) return false
 
     const normalizePath = (p: string) => p.replace(/\\/g, '/').toLowerCase()
-    const rootNorm = normalizePath(rootPath)
-    const targetNorm = normalizePath(targetPath)
+    const posix = rootPath.startsWith('/')
+    if (posix !== targetPath.startsWith('/')) return false
+    const rootNorm = posix ? rootPath : normalizePath(rootPath)
+    const targetNorm = posix ? targetPath : normalizePath(targetPath)
 
     // 确保路径以 / 结尾以进行精确匹配
     const rootWithSlash = rootNorm.endsWith('/') ? rootNorm : rootNorm + '/'
@@ -130,6 +150,8 @@ export const pathUtils = {
   // 将 Windows 路径转换为标准格式
   normalizePath(pathStr: string): string {
     if (!pathStr || pathStr === '.') return pathStr
+
+    if (pathStr.startsWith('/')) return pathStr.replace(/\/+/g, '/').replace(/(.+)\/$/, '$1')
 
     // 替换反斜杠为正斜杠
     let normalized = pathStr.replace(/\\/g, '/')

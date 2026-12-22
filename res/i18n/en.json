@@ -2038,6 +2038,8 @@
   "core.setting.cursor.none": "Off",
   "core.setting.cursor.sleekLine": "Sleek line",
   "core.setting.func.autoStart": "Start with the system",
+  "core.setting.func.taskIdleSleep": "Prevent idle sleep during tasks",
+  "core.setting.func.taskIdleSleepTip": "Mac stays awake while automated tasks run. The display can turn off. Normal sleep resumes when all tasks finish.",
   "core.setting.func.biliGame": "Bilibili Game Center Terms",
   "core.setting.func.biliIntro": "Turning this on means you have read and accepted the agreements below, and authorize the app to handle the related prompts for you in whatever way it deems appropriate:",
   "core.setting.func.biliPolicy": "Handle Bilibili game privacy prompts",

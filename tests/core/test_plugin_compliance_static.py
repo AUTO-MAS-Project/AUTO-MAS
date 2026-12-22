@@ -968,6 +968,8 @@ def test_blocker_2_uninstallable_wheel_rejected_and_exact_sha_uv_install_passes(
     )
     rep_plat = run_compliance_check(
         [wrong_plat],
+        # 固定目标，避免在 Apple Silicon 本机将兼容的 wheel 判作反例。
+        target_platform="win_amd64",
         install_deps=True,
         no_index=True,
         enforcement="enforce-strict",

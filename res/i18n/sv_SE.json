@@ -2037,6 +2037,8 @@
   "core.setting.cursor.fluid": "Fluid (flashig RGB!)",
   "core.setting.cursor.none": "Av",
   "core.setting.cursor.sleekLine": "Sleek linje",
+  "core.setting.func.taskIdleSleep": "Förhindra vila under pågående uppgifter",
+  "core.setting.func.taskIdleSleepTip": "Mac-datorn hålls vaken under automatiserade uppgifter. Skärmen kan släckas. När alla uppgifter är klara gäller de vanliga viloinställningarna igen.",
   "core.setting.func.autoStart": "Börja med systemet",
   "core.setting.func.biliGame": "Bilibili Game Center Villkor",
   "core.setting.func.biliIntro": "Om du vill ha detta på innebär att du har läst och accepterat avtalen nedan, och godkänna appen för att hantera de relaterade prompterna för dig på vilket sätt det anser lämpligt:",

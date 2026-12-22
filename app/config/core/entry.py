@@ -404,7 +404,8 @@ class ConfigEntry(ConfigNode):
         for group, hints in cls._cfg_ui_hints.items():
             for hint in hints:
                 for path in hint.get("depends_on", {}).values():
-                    declared_field(path)
+                    if path != "$uid":
+                        declared_field(path)
                 for path in hint.get("show_when", {}):
                     declared_field(path)
                 action = hint.get("action_ref")

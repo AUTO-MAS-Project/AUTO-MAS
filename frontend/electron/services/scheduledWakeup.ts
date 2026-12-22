@@ -66,7 +66,7 @@ export function finishScheduledWakeupQuit({ restart }: { restart: boolean }): vo
 }
 
 export function isScheduledWakeupLaunch(argv: readonly string[]): boolean {
-  return argv.includes(WAKEUP_ARGUMENT)
+  return process.platform !== 'darwin' && argv.includes(WAKEUP_ARGUMENT)
 }
 
 export function isRestartLaunch(argv: readonly string[]): boolean {
