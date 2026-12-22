@@ -33,6 +33,14 @@
 
 ## 分支与 PR
 
+### 分支与 PR 命名
+
+- 新建开发分支用 `feat/`、`fix/`、`docs/`、`refactor/`、`test/`、`chore/`、`ci/` 等语义化前缀，禁止使用 `codex/`。后接简短的英文描述，单词以连字符分隔，例如 `fix/task-cancellation`。
+- 普通 PR 标题采用 `<type>(<scope>): <subject>`，类型和范围遵循[项目 Git 提交信息规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#git-提交信息)。摘要默认用中文写明具体改动，专业术语、产品名、模块名、API 名称和缩写可保留原文。例如 `fix(task): 修复任务取消后状态未更新的问题`，避免只写“修复问题”或“优化一下”。
+- 创建和更新 PR 时按[仓库模板](.github/pull_request_template.md)填写正文，核对标题、正文与实际改动是否一致。发版 PR 保留 `Release vX.Y.Z`，其他自动化 PR 沿用对应工作流的命名规则。
+
+### 分支用途与发版
+
 - `main`：禁止协助 push / force push；禁止以 `main` 为 base 创建 PR。仅维护者将 `dev` 合入 `main` 用于发布。`.github`文件夹，从`dev`合并到`main`是允许的。
 - `dev`：上游社区贡献的合并目标。外部贡献者应在自己的 fork 中从上游 `dev` 拉出开发分支，再向 `AUTO-MAS-Project/AUTO-MAS:dev` 提 PR。维护者直推 `dev` 的小修复同样适用碎片规则：用户可见的改动带一个 `changelog.d/` 碎片（格式同下），且不改 `CHANGELOG.md` 与版本号；碎片保留在分支上，由「准备发版」统一编译进新版本段并删除，不再定时入账。
 - `tests/`：先按 `.agents/skills/mas-verify-and-ci/SKILL.md` 判断长期收益，通过该判断的确定、可重复行为或公共契约测试随实现进入同一 PR，并长期维护；真实账号、游戏或模拟器流程按 `docs/testing/e2e.md` 在作者环境验证并提供脱敏证据。具体分类、删除和 PR 验证要求见开发文档站「测试提交与维护规范」及 `tests/AGENTS.md`。
