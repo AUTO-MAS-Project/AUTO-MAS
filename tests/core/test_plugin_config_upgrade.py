@@ -349,14 +349,14 @@ def test_plugin_upgrade_preserves_documents_and_backup(tmp_path, legacy):
 
 
 @pytest.mark.parametrize(
-    ("kind", "expected", "quiet"),
+    ("kind", "expected"),
     [
-        ("unknown_type", "GhostConfig", True),
-        ("game_plugin", "installation unavailable", False),
+        ("unknown_type", "GhostConfig"),
+        ("game_plugin", "缺少必需插件"),
     ],
 )
 def test_cold_start_rejects_unavailable_plugins_and_unknown_types(
-    tmp_path, kind, expected, quiet
+    tmp_path, kind, expected
 ):
     """未知配置类型或其他必需插件不可用时中止启动。"""
     source_root = Path(__file__).resolve().parents[2]
@@ -364,11 +364,9 @@ def test_cold_start_rejects_unavailable_plugins_and_unknown_types(
 import asyncio
 import sqlite3
 import sys
-from unittest.mock import AsyncMock, patch
 
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
-from app.plugin import uv
 from app.plugin.runtime import discover
 from app.utils import io
 
@@ -376,7 +374,7 @@ kind = sys.argv[1]
 ghost = "0b7d1b71-6f2f-4c22-9c1e-5f43f4b7a101"
 game = "0b7d1b71-6f2f-4c22-9c1e-5f43f4b7a103"
 
-# 发行包安装测试不应命中开发者源码目录中的同名插件。
+# 缺包测试不应命中开发者源码目录中的同名插件。
 source_projects = discover._source_projects
 checkout_plugins = (Config.source_path / "plugins").resolve()
 discover._source_projects = lambda: {
@@ -397,41 +395,28 @@ with sqlite3.connect(Config.database_path) as db:
     db.execute("CREATE TABLE version(v text)")
     db.execute("INSERT INTO version VALUES (?)", ("v2.1",))
 
-installed = []
-
-async def install(spec, **kwargs):
-    installed.append(spec)
-    raise OSError("installation unavailable")
-
 async def prepare():
     await Plugin.initialize()
 
 async def run():
-    with (
-        patch.object(uv, "install", install),
-        patch.object(uv, "prepare_environment", AsyncMock()),
-    ):
-        try:
-            await Config.check_data(prepare_plugins=prepare)
-        except BusinessStartupError as error:
-            # 补装失败并入缺包清单，原异常留在原因链里。
-            assert kind == "game_plugin", error
-            assert str(error.__cause__) == "installation unavailable"
-        except Exception as error:
-            assert kind == "unknown_type", error
-            assert __EXPECTED__ in str(error), str(error)
-        else:
-            raise AssertionError("没装上的插件被放行了")
-        finally:
-            with sqlite3.connect(Config.database_path) as db:
-                # 拒绝推进时停在升级前版本，下次启动重跑这一段。
-                assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.1"
-            if __QUIET__:
-                assert installed == [], installed
-            await Plugin.shutdown()
+    try:
+        await Config.check_data(prepare_plugins=prepare)
+    except BusinessStartupError as error:
+        assert kind == "game_plugin", error
+        assert __EXPECTED__ in str(error), str(error)
+    except Exception as error:
+        assert kind == "unknown_type", error
+        assert __EXPECTED__ in str(error), str(error)
+    else:
+        raise AssertionError("没装上的插件被放行了")
+    finally:
+        with sqlite3.connect(Config.database_path) as db:
+            # 拒绝推进时停在升级前版本，下次启动重跑这一段。
+            assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.1"
+        await Plugin.shutdown()
 
 asyncio.run(run())
-""".replace("__EXPECTED__", repr(expected)).replace("__QUIET__", repr(quiet))
+""".replace("__EXPECTED__", repr(expected))
     result = subprocess.run(
         [sys.executable, "-c", code, kind],
         cwd=tmp_path,
@@ -455,13 +440,10 @@ def test_cold_start_rejects_legacy_maaend_without_plugin(tmp_path):
     code = r"""
 import asyncio
 import sqlite3
-from unittest.mock import AsyncMock, patch
-
 from app.config import config_manager
 from app.config.errors import ConfigAggregateError
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
-from app.plugin import uv
 from app.plugin.runtime import discover
 from app.models.config import GeneralConfig
 from app.task.general.registration import build_config_handler
@@ -516,28 +498,17 @@ with sqlite3.connect(Config.database_path) as db:
     db.execute("CREATE TABLE version(v text)")
     db.execute("INSERT INTO version VALUES (?)", (version,))
 db.close()
-attempted = []
-async def install(spec, **kwargs):
-    attempted.append(spec)
-    raise OSError("installation unavailable")
-
 async def run():
     try:
-        with (
-            patch.object(uv, "install", install),
-            patch.object(uv, "prepare_environment", AsyncMock()),
-        ):
-            try:
-                await Config.check_data(prepare_plugins=Plugin.initialize)
-            except BusinessStartupError as error:
-                # 补装失败并入缺包清单，原异常留在原因链里。
-                assert version != "v2.3", error
-                assert str(error.__cause__) == "installation unavailable"
-            except ConfigAggregateError:
-                assert version == "v2.3"
-            else:
-                raise AssertionError("缺少配置依赖却完成了启动")
-        assert attempted == ([] if version == "v2.3" else ["auto-mas-maaend-adapter>=0.1.2"])
+        try:
+            await Config.check_data(prepare_plugins=Plugin.initialize)
+        except BusinessStartupError as error:
+            assert version != "v2.3", error
+            assert "maaend_adapter" in str(error), str(error)
+        except ConfigAggregateError:
+            assert version == "v2.3"
+        else:
+            raise AssertionError("缺少配置依赖却完成了启动")
         assert not Config.managed_configs_loaded()
     finally:
         await Plugin.shutdown()

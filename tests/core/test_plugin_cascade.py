@@ -2,11 +2,9 @@
 
 import asyncio
 import sys
-from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-import psutil
 import pytest
 import pytest_asyncio
 from auto_mas_core.log_flow import LogMonitor
@@ -18,7 +16,6 @@ from app.core.notify.rendering import AsyncNotificationRenderer
 from app.core.plugin.manager import _PluginManager
 from app.models.config import (
     GlobalConfig,
-    PluginMeta,
     PluginRecord,
     PluginRegistryCollection,
 )
@@ -26,13 +23,11 @@ from app.models.notification.channel import ChannelTarget, DeliveryChannel, Noti
 from app.models.notification.report import TaskReportPolicy, TaskResultReport
 from app.models.task import TaskUserItem
 from app.plugin.errors import PluginBusyError, PluginOperationError
-from app.plugin.runtime import discover, loader
+from app.plugin.runtime import loader
 from app.plugin.types import PluginState
 from app.utils.common.log_flow.analysis import analyze_logs
-from app.utils.common.log_flow.contracts import PipelineSpec, WorkerPluginPackage
 from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
 from app.utils.common.log_flow.push import SubmitResult
-from app.utils.common.log_flow.session import LogFlowSession
 from tests.support.scheduler import create_runtime_tree
 
 
@@ -503,130 +498,6 @@ async def test_reload_restore_failure_skips_branch_and_continues_other_branches(
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(sys.platform != "win32", reason="使用真实的 Windows Job")
-async def test_shared_environment_kept_until_log_flow_worker_exit_is_confirmed(
-    cascade_plugins, monkeypatch
-):
-    from app.plugin import uv
-
-    manager, records = await cascade_plugins({"worker_reader": ()}, source="installed")
-    record = records["worker_reader"]
-    await manager.enable(record)
-    session = await LogFlowSession.open(
-        PipelineSpec(
-            accept_push=True,
-            plugin_package=WorkerPluginPackage(
-                name="worker_reader",
-                import_root=str(record._project_dir),
-                dependency_root=str(uv.site_dir(activate=False)),
-                sdk_root=str(Path("plugins/auto_mas_core/src").resolve()),
-            ),
-        )
-    )
-    process = psutil.Process(session.pid)
-    job = session._job
-    assert job is not None
-    removed = []
-
-    async def remove(package):
-        removed.append(package)
-
-    async def prepare_install(_package, *, has_shared_environment_readers, **_kwargs):
-        assert has_shared_environment_readers()
-        return True
-
-    async def keep_fixture_registry():
-        pass
-
-    def denied():
-        raise PermissionError("无法结束启动器")
-
-    def cannot_confirm():
-        raise TimeoutError("无法确认采集进程退出")
-
-    monkeypatch.setattr(uv, "uninstall", remove)
-    monkeypatch.setattr(uv, "install", prepare_install)
-    monkeypatch.setattr(discover, "refresh", keep_fixture_registry)
-    try:
-        process.suspend()
-        with monkeypatch.context() as blocked:
-            blocked.setattr(session._process, "kill", denied)
-            blocked.setattr(job, "kill", cannot_confirm)
-            summary = await session.close(timeout=0)
-            assert summary.reason == "timeout" and "退出未确认" in summary.detail
-            meta = PluginMeta.build(
-                info={
-                    "package_name": "auto-mas-worker-replacement",
-                    "plugin_name": "worker_replacement",
-                }
-            )
-            assert await manager.install(meta) == {"restart_required": True}
-            with pytest.raises(PluginBusyError):
-                await manager.uninstall(record)
-            assert not removed and record.info.state == PluginState.ENABLED
-        await manager.uninstall(record)
-        assert removed == ["worker_reader"]
-        # Windows 的已终止进程对象可能仍可查询；检查退出句柄，不以 PID 可见性代替退出确认。
-        await asyncio.to_thread(process.wait, timeout=0)
-    finally:
-        await LogFlowSession.retry_unconfirmed_workers()
-        with suppress(psutil.NoSuchProcess):
-            process.kill()
-            await asyncio.to_thread(process.wait, timeout=2)
-
-
-@pytest.mark.asyncio
-async def test_uninstall_blocks_new_shared_environment_readers(
-    cascade_plugins, monkeypatch
-):
-    from app.plugin import uv
-
-    manager, records = await cascade_plugins(
-        {"being_removed": (), "separate_reader": ()}, source="installed"
-    )
-    await manager.enable(records["being_removed"])
-    await manager.enable(records["separate_reader"])
-    uninstalling = asyncio.Event()
-    finish_uninstall = asyncio.Event()
-
-    async def remove(_package):
-        uninstalling.set()
-        await finish_uninstall.wait()
-
-    monkeypatch.setattr(uv, "uninstall", remove)
-    removal = asyncio.create_task(manager.uninstall(records["being_removed"]))
-    package = WorkerPluginPackage(
-        name="separate_reader",
-        import_root=str(records["separate_reader"]._project_dir),
-        dependency_root=str(uv.site_dir(activate=False)),
-        sdk_root=str(Path("plugins/auto_mas_core/src").resolve()),
-    )
-    try:
-        await asyncio.wait_for(uninstalling.wait(), timeout=5)
-        async with analyze_logs(
-            SimpleFlowDeclaration(), accept_push=True, plugin_package=package
-        ) as blocked:
-            assert blocked.reporter is not None
-            assert blocked.reporter.text("line") is SubmitResult.CLOSED
-        assert blocked.result is not None and blocked.result.reason == "worker_error"
-
-        async with analyze_logs(SimpleFlowDeclaration(), accept_push=True) as built_in:
-            assert built_in.reporter is not None
-            assert built_in.reporter.text("line") is SubmitResult.ACCEPTED
-        assert built_in.result is not None and built_in.result.complete
-    finally:
-        finish_uninstall.set()
-        await asyncio.wait_for(removal, timeout=5)
-
-    async with analyze_logs(
-        SimpleFlowDeclaration(), accept_push=True, plugin_package=package
-    ) as resumed:
-        assert resumed.reporter is not None
-        assert resumed.reporter.text("line") is SubmitResult.ACCEPTED
-    assert resumed.result is not None and resumed.result.complete
-
-
-@pytest.mark.asyncio
 async def test_reload_restore_failure_keeps_enable_intent_for_restricted_plugin(
     cascade_plugins, monkeypatch
 ):
@@ -739,55 +610,6 @@ async def test_reload_teardown_failure_keeps_enable_intent_of_already_stopped_br
     monkeypatch.setattr(plugin_manager, "is_unlocked", lambda: False)
     await manager.enable(records["signflow_token"])
     assert records["signflow_token"].info.state == PluginState.ENABLED
-
-
-@pytest.mark.asyncio
-async def test_uninstall_waits_for_indirect_downstream_call_before_releasing_resources(
-    cascade_plugins, monkeypatch, isolated_app_paths
-):
-    """卸载 A 时先停止 A→B→C 全部准入，C 的旧调用结束后才释放级联资源并卸包。"""
-    from app.plugin.uv import ops
-
-    manager, records = await cascade_plugins(
-        {"cascade_a": (), "cascade_b": ("cascade_a",), "cascade_c": ("cascade_b",)},
-        source="installed",
-    )
-    await manager.enable(records["cascade_c"])
-    events = {name: record._plugin.events for name, record in records.items()}
-    instance = records["cascade_c"]._plugin
-    service = manager.services.require("cascade_c")
-    started, release = asyncio.Event(), asyncio.Event()
-    commands = []
-
-    async def execute(*args, **kwargs):
-        """隔离 uv 子进程，记录卸包请求而不修改真实安装环境。"""
-        commands.append(args)
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(ops, "ensure", lambda: "uv")
-    monkeypatch.setattr(ops.ProcessRunner, "run_process", execute)
-    call = asyncio.create_task(service(started=started, release=release))
-    await started.wait()
-    uninstall = asyncio.create_task(manager.uninstall(records["cascade_a"]))
-    try:
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(asyncio.shield(uninstall), timeout=0.1)
-        assert not commands
-        assert all(history == ["enable"] for history in events.values())
-        assert all(record._plugin is not None for record in records.values())
-        with pytest.raises(PluginBusyError):
-            await service()
-
-        release.set()
-        assert await call is instance
-        assert await uninstall == {"cascade_b": {"cascade_c": {}}}
-        assert events["cascade_c"] == ["enable", "call-finished", "disable"]
-        assert all(record._plugin is None for record in records.values())
-        assert not list(isolated_app_paths.plugin_registry.values())
-        assert len(commands) == 1 and commands[0][3] == "cascade_a"
-    finally:
-        release.set()
-        await asyncio.gather(call, uninstall, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -1079,7 +901,7 @@ async def test_direct_disable_removes_adapter_configs(cascaded_adapter, tmp_path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["disable", "uninstall"])
+@pytest.mark.parametrize("action", ["disable"])
 async def test_teardown_refuses_when_cascaded_adapter_still_has_scripts(
     cascaded_adapter, action
 ):

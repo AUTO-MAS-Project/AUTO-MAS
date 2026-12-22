@@ -67,6 +67,6 @@ uv run --no-sync python -m pytest tests/plugin_acceptance -q
 
 - 样本覆盖官方插件、第三方插件和存在旧档迁移的插件。旧档沿用 [T05 旧档](../../testing/t05/README.md) 与 [T11 缺包旧档](../../testing/t11/README.md)。
 - 每个受维护插件为每个受支持的开发修订和发行 SDK 分别验证并发布配套包；清单见 [packages.toml](../../../tests/plugin_acceptance/packages.toml)。
-- C1 发行宿主需人工复核：启动、预置插件与迁移插件启用（来源 `installed`）、旧配置升级后 UID/账号/计划引用与队列顺序、面板保存回读与过期保存 `stale_config`、任务与排序、账号引用、宿主消息在线投递与离线失败。现有对应入口：`scripts/prepare_test_plugins.py`、`tests/plugin_acceptance`、`yarn e2e:plugins:check`、`docs/testing/t11/check_legacy_restore.py`、`tests/plugin_acceptance/test_adapter_upgrade.py`、`frontend/src/host/PluginUiMount.test.ts`、`tests/core/test_plugin_ws_relay.py`。
+- C1 发行宿主需人工复核：启动、预置插件与迁移插件启用（来源 `installed`）、旧配置升级后 UID/账号/计划引用与队列顺序、面板保存回读与过期保存 `stale_config`、任务与排序、账号引用、宿主消息在线投递与离线失败。现有对应入口：`scripts/prepare_test_plugins.py`、`tests/plugin_acceptance`、`yarn e2e:plugins:check`、`docs/testing/t11/check_legacy_restore.py`、`frontend/src/host/PluginUiMount.test.ts`、`tests/core/test_plugin_ws_relay.py`。
 
 实测结果见 [support-table.md](support-table.md)。未执行或配套包尚未发布时保留「待验收」，发布后用同一入口重跑并更新。

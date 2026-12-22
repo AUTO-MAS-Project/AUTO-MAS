@@ -16,8 +16,8 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from app.plugin.errors import PluginError
+from app.plugin.runtime import host_metadata as precheck
 from app.plugin.types import CORE_DISTRIBUTION_NAME
-from app.plugin.uv import precheck
 from app.utils import ProcessRunner
 from plugin_acceptance.inputs import Context, ToolError, filename_safe, tag_rank
 from plugin_acceptance.source import SimpleWheelLink, download

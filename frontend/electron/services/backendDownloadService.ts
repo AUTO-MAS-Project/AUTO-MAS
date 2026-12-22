@@ -26,16 +26,6 @@ interface DownloadAcquireOut extends OutBase {
 interface DownloadOut extends OutBase {
   data: DownloadSnapshot
 }
-export interface CoreUpgradePrecheckOut extends OutBase {
-  compatible: boolean | null
-  conflicts?: {
-    plugin_name: string
-    distribution: string
-    required: string
-    proposed: string
-    message: string
-  }[]
-}
 
 export class DownloadWriterUnconfirmed extends Error {}
 

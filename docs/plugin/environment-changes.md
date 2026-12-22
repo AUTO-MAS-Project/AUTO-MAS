@@ -1,6 +1,6 @@
 # 插件环境变更、启动与恢复
 
-本设计覆盖生产桌面端的首次及已有安装启动、插件批量装卸、整包升级和同 SDK 热更。各路径按发行组合验收后启用。当前 Python 后端已有[联合预检](../../app/plugin/uv/precheck.py)、[候选接管](../../app/plugin/uv/environment.py)和[导入前检查](../../app/core/plugin/manager.py)，Electron 已有[后端监督与业务就绪检查](../../frontend/electron/services/backendService.ts)。下文规定跨进程交接和失败恢复的目标行为。源码开发继续使用现有热重载。实现进度、直接前置和分项验收见[父任务 #2435](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435)。
+本设计覆盖生产桌面端的首次及已有安装启动、插件批量装卸、整包升级和同 SDK 热更。各路径按发行组合验收后启用。当前 Python 后端已有[插件管理入口](../../app/core/plugin/manager.py)，Electron 已有[后端监督与业务就绪检查](../../frontend/electron/services/backendService.ts)。下文规定跨进程交接和失败恢复的目标行为。源码开发继续使用现有热重载。实现进度、直接前置和分项验收见[父任务 #2435](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435)。
 
 ## 职责与操作记录
 

@@ -58,8 +58,6 @@ def remote(tmp_path):
         "/api/setting/backup/directory",
         "/api/plugin/issue-report-rules",
         "/api/download/request",
-        "/api/plugin/installation/restart",
-        "/api/plugin/installation/resume",
         "/api/plugin_catalog/update",
     ):
         backend.add_api_route(
@@ -72,7 +70,6 @@ def remote(tmp_path):
     for path in (
         "/api/plugin/schedule_planner/apply",
         "/api/plugin/schedule_planner/ui/planner.js",
-        "/api/plugin/installation/get",
         "/api/plugin_catalog/get",
         "/api/plugin_catalog/refresh",
         "/api/plugin_registry/get",
@@ -112,11 +109,8 @@ def sign_in(client, key):
         "/api/./ocr/screenshot/adb",
         # 通用下载由下载器直接出站，远程网页不需要也不放行
         "/api/download/request",
-        # 插件环境只读：安装后的重启交接与目录项写安装触发器不转发
-        "/api/plugin/installation/restart",
-        "/api/plugin/installation/resume",
+        # 插件环境只读：目录项写安装触发器不转发
         "/api/plugin_catalog/update",
-        "/api/plugin/installation/../installation/restart",
     ],
 )
 def test_desktop_only_and_sensitive_endpoints_are_not_forwarded(remote, path):
@@ -286,7 +280,6 @@ async def test_remote_outbound_keeps_lan_targets():
     [
         "/api/plugin/schedule_planner/apply",
         "/api/plugin/schedule_planner/ui/planner.js",
-        "/api/plugin/installation/get",
         "/api/plugin_catalog/get",
         "/api/plugin_catalog/refresh",
         "/api/plugin_registry/get",

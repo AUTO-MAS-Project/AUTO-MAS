@@ -13,7 +13,6 @@ import type {
   UpgradePlan,
   UpgradePolicy,
 } from './appUpdateTypes'
-import type { CoreUpgradePrecheckOut } from './backendDownloadService'
 import { compareVersions, sdkVersionFromTag } from './updateVersion'
 import {
   backendRequest,
@@ -189,17 +188,14 @@ async function checkTargetDependencies(
       if ('report' in result && result.report) throw new PluginConflictError(result.report, result)
       return
     }
-  }
-  const result = await backendRequest<CoreUpgradePrecheckOut>(
-    baseUrl,
-    '/api/update/precheck',
-    { version, ...target },
-    signal
-  )
-  if (result.compatible !== true)
     throw new PluginConflictError(
-      upgradeConflictReport(result.compatible, result.message, result.conflicts)
+      upgradeConflictReport(null, '当前 Runtime 不支持应用升级依赖预检，请先升级 Runtime'),
+      result
     )
+  }
+  throw new PluginConflictError(
+    upgradeConflictReport(null, '当前运行环境不支持应用升级依赖预检，请先升级 Runtime')
+  )
 }
 
 /** 镜像只提供下载；依赖与发版元数据始终从两个官方源取。 */

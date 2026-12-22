@@ -59,27 +59,6 @@ def test_managed_start_skips_legacy_upgrade_backup(operation, monkeypatch):
     assert not managed_startup(root)
 
 
-@pytest.mark.asyncio
-async def test_managed_environment_keeps_previous_and_pending(operation, monkeypatch):
-    root, _ = operation
-    from app.core import Config
-    from app.plugin.uv import environment, ops
-
-    monkeypatch.setattr(Config, "plugins_path", root / "plugins")
-    base = Config.plugins_path / "pypi"
-    for suffix in (".pending", ".previous"):
-        sibling = base / ("site-packages" + suffix)
-        sibling.mkdir(parents=True)
-        (sibling / "old").touch()
-    assert not await environment.apply_pending()
-    await ops.prepare_environment()
-    environment.finish_installation()
-    assert not (ops.site_dir(activate=False) / "old").exists()
-    assert all(
-        (base / f"site-packages{s}" / "old").exists() for s in (".pending", ".previous")
-    )
-
-
 def test_online_backup_contains_committed_wal_and_attachments(operation):
     root, manifest = operation
     (root / "history/empty").mkdir()
@@ -182,7 +161,7 @@ async def test_managed_venv_discovery_ignores_legacy_site_after_archive(
     from app.models.config import PluginRecord
     from app.models.config.plugin import PluginRegistryCollection
     from app.plugin.runtime import discover
-    from app.plugin.uv.environment import active_plugin_discovery_mode
+    from app.plugin.runtime.host_metadata import active_plugin_discovery_mode
 
     app_root = tmp_path / "app"
     venv_dir = app_root / "runtime" / "environment" / "venv"
@@ -241,7 +220,7 @@ async def test_first_migration_rollback_keeps_legacy_site_discovery(
     from app.models.config import PluginRecord
     from app.models.config.plugin import PluginRegistryCollection
     from app.plugin.runtime import discover
-    from app.plugin.uv.environment import active_plugin_discovery_mode
+    from app.plugin.runtime.host_metadata import active_plugin_discovery_mode
 
     app_root = tmp_path / "app"
     venv_dir = app_root / "runtime" / "environment" / "venv"
@@ -303,11 +282,10 @@ def test_plugin_discovery_mode_matrix(
     tmp_path, monkeypatch, operation, restoring, marked, mode
 ):
     from app.core.config import Config
-    from app.plugin.uv.environment import (
+    from app.plugin.runtime.host_metadata import (
         active_plugin_discovery_mode,
         in_managed_operation,
     )
-    from app.plugin.uv.ops import site_dir
 
     app_root = tmp_path / "app"
     prefix = app_root / "runtime" / "environment" / "venv"
@@ -327,21 +305,9 @@ def test_plugin_discovery_mode_matrix(
     env_state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
     plugins = tmp_path / "user" / "plugins"
     monkeypatch.setattr(Config, "plugins_path", plugins)
-    legacy = plugins / "pypi" / "site-packages"
-    previous = legacy.with_suffix(".previous")
-    previous.mkdir(parents=True)
-    (previous / "marker").touch()
 
     assert in_managed_operation() is operation
     assert active_plugin_discovery_mode() == mode
-    if mode == "managed_venv":
-        assert site_dir() != legacy
-    else:
-        assert site_dir() == legacy
-    assert (str(legacy.resolve()) in sys.path) is (mode == "legacy_site")
-    legacy_recovered = mode == "legacy_site" and not operation
-    assert (legacy / "marker").exists() is legacy_recovered
-    assert (previous / "marker").exists() is not legacy_recovered
 
 
 @pytest.mark.asyncio
@@ -349,7 +315,6 @@ def test_plugin_discovery_mode_matrix(
     ("marked", "expected_version"),
     [
         pytest.param(True, "managed-2", id="managed"),
-        pytest.param(False, "legacy-1", id="legacy"),
     ],
 )
 async def test_log_flow_worker_resolves_dependencies_from_active_layout(

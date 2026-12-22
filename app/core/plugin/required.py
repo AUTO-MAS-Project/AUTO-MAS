@@ -58,7 +58,7 @@ class RequiredPlugin:
 
 def managed_plugin_environment() -> bool:
     """受管操作或受管 venv：插件集合由 Runtime 批次决定，业务进程不得自行装包。"""
-    from app.plugin.uv.environment import (
+    from app.plugin.runtime.host_metadata import (
         active_plugin_discovery_mode,
         in_managed_operation,
     )
