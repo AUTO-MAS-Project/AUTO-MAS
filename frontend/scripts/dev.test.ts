@@ -94,7 +94,7 @@ test.each([
       }
       return
     }
-    res.end(name === asset ? binary : `${checksum}  ${asset}\n`)
+    res.end(name === asset ? binary : `\uFEFF${checksum}  ${asset}\n`)
   })
   try {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))

@@ -111,14 +111,14 @@ async function ensureDevelopmentRuntime(
 
   const asset = `auto-mas-runtime-${version}.exe`
   const release = `https://github.com/AUTO-MAS-Project/AUTO-MAS-Runtime/releases/download/${version}`
-  async function download(name) {
+  async function download(name, readBody) {
     const timeout = AbortSignal.timeout(60_000)
     const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
     for (let attempt = 0; ; attempt++) {
       try {
         const response = await fetch(`${release}/${name}`, { signal: requestSignal })
         if (!response.ok) throw new Error(`下载 ${name} 失败：HTTP ${response.status}`)
-        return Buffer.from(await response.arrayBuffer())
+        return await readBody(response)
       } catch (error) {
         // Node fetch 读取响应正文时也可能遇到连接重置。
         if (
@@ -133,14 +133,14 @@ async function ensureDevelopmentRuntime(
   }
 
   console.log(`[dev] 正在下载 Runtime ${version}…`)
-  const sums = (await download('SHA256SUMS.txt')).toString('utf8')
+  const sums = await download('SHA256SUMS.txt', response => response.text())
   const checksum = sums
     .split(/\r?\n/)
     .map(line => line.match(/^([\da-fA-F]{64})\s+\*?(.+?)\s*$/))
     .find(match => match?.[2] === asset)?.[1]
     .toLowerCase()
   if (!checksum) throw new Error(`SHA256SUMS.txt 中找不到 ${asset}`)
-  const binary = await download(asset)
+  const binary = Buffer.from(await download(asset, response => response.arrayBuffer()))
   if (createHash('sha256').update(binary).digest('hex') !== checksum) {
     throw new Error(`Runtime SHA-256 校验失败：${asset}`)
   }
