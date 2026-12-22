@@ -9,11 +9,27 @@
 | 宿主前端、通用面板桥、匿名遥测 | [mas-host-frontend](mas-host-frontend/SKILL.md) |
 | 专项插件、适配器面板、计划声明、归档恢复 | [mas-script-adapter](mas-script-adapter/SKILL.md) |
 | 任务树、队列触发、持锁、取消与分身派发 | [mas-task-dispatch](mas-task-dispatch/SKILL.md) |
-| 社区签到、便笺、凭据与通知 | [mas-community](mas-community/SKILL.md) |
-| 选测、CI 复现、E2E、教程截图 | [mas-verify-and-ci](mas-verify-and-ci/SKILL.md) |
+| SignFlow 首次迁移与旧签到配置兼容 | [mas-community](mas-community/SKILL.md) |
+| 测试设计与维护、CI 排障、E2E、发行验收、教程截图 | [mas-verify-and-ci](mas-verify-and-ci/SKILL.md) |
 
 技能正文放在 `SKILL.md`，Codex 界面元数据放在 `agents/openai.yaml`。较深的项目契约按需放在 `references/`。未自动发现技能的客户端可直接读取对应入口。
 
 维护技能时从主仓根目录运行 `uv run --no-sync python scripts/check_skills.py`。这是独立本地检查。社区业务 PR 无需修改技能目录。
+
+## 触发回归示例
+
+在仓库根目录分别新建会话，不点名技能，核对实际读取的 `SKILL.md`。以下假定环境已确认，且没有额外任务。技能出现在可用列表中不算读取正文。
+
+| 请求 | 预期加载 |
+|---|---|
+| 解释工作树里这个函数如何调用现有 HTTP 接口 | 无 |
+| 跑已有单测、lint、类型检查和常规 PR 预检 | 无 |
+| 修复普通异步函数的空值处理，不改调度逻辑 | 无 |
+| 新建工作树并复用已有 Python 环境 | `mas-worktree` |
+| 给宿主新增持久化设置项和对应 Vue 控件 | `mas-host-config-api`、`mas-host-frontend` |
+| 只改专项插件的私有面板 | `mas-script-adapter` |
+| 修复任务取消后运行树未收尾的问题 | `mas-task-dispatch` |
+| 排查 SignFlow 首次迁移后丢失旧签到开关的问题 | `mas-community` |
+| 排查 CI 中失败的测试并补回归用例 | `mas-verify-and-ci` |
 
 本目录按 [AGPL-3.0](LICENSE) 分发。
