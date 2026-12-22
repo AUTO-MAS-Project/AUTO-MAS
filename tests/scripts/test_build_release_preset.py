@@ -105,7 +105,7 @@ def test_retry_rebuilds_only_preset_output(preset, tmp_path):
 def test_cnb_upload_includes_only_manifests_paired_with_setup_zip(
     tmp_path, monkeypatch
 ):
-    monkeypatch.syspath_prepend(str(ROOT / ".github/workflows"))
+    monkeypatch.syspath_prepend(str(ROOT / ".github/scripts/release"))
     release_assets = importlib.import_module("release_assets").release_assets
     setup = "AUTO-MAS-Setup-v5.10.0-x64.zip"
     portable = "AUTO-MAS-Portable-v5.10.0-x64.zip"

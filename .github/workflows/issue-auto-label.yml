@@ -23,4 +23,4 @@ jobs:
       - name: 新议题打标或预览存量议题
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/issue_auto_label.py
+        run: python3 .github/scripts/ops/issue_auto_label.py

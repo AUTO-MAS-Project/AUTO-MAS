@@ -88,7 +88,7 @@ runs:
 
           if ($electronDownloadFailed -and -not $verifiedElectronDist) {
             $verifiedElectronDist = Join-Path $env:RUNNER_TEMP 'verified-electron'
-            & (Join-Path $env:GITHUB_WORKSPACE '.github/scripts/prepare-ci-electron.ps1') -PackageJson (Join-Path (Get-Location).Path 'package.json') -OutputDirectory $verifiedElectronDist
+            & (Join-Path $env:GITHUB_WORKSPACE '.github/scripts/ci/prepare-ci-electron.ps1') -PackageJson (Join-Path (Get-Location).Path 'package.json') -OutputDirectory $verifiedElectronDist
           }
           $delaySeconds = 20 * $attempt
           Write-Warning "Electron GitHub 依赖下载暂时失败，$delaySeconds 秒后重试"

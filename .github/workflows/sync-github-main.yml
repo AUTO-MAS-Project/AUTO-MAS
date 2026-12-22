@@ -45,7 +45,7 @@ jobs:
         run: |
           # 只运行 main 快照的脚本，待同步的 dev 内容仅作为数据。
           $script = Join-Path $env:RUNNER_TEMP 'sync_github_main.py'
-          Copy-Item .github/scripts/sync_github_main.py $script
+          Copy-Item .github/scripts/ops/sync_github_main.py $script
           gh auth setup-git --hostname github.com
           if ($LASTEXITCODE -ne 0) { throw '配置 Git 凭据助手失败' }
           git config user.name 'github-actions[bot]'

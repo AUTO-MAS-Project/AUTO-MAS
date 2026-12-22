@@ -36,7 +36,7 @@ main:
       stages:
         - name: 下载构建物并上传
           script: |
-              cd .github/workflows
+              cd .github/scripts/release
               pip install -r requirements.txt
               python github_download_and_cnb_upload.py --cnb-token $CNB_TOKEN --github-token $GITHUB_TOKEN --version-tag "$VERSION_TAG" --is-prerelease "$IS_PRERELEASE" --target-commitish main --release-body "$RELEASE_BODY"
               echo done!
@@ -51,7 +51,7 @@ main:
         - name: API触发上传
           script: |
               echo run id: $RUN_ID
-              cd .github/workflows
+              cd .github/scripts/release
               pip install -r requirements.txt
               python github_download_and_cnb_upload.py --cnb-token $CNB_TOKEN --github-token $GITHUB_TOKEN --run-id $RUN_ID --version-tag "$VERSION_TAG" --is-prerelease "$IS_PRERELEASE" --target-commitish main --release-body "$RELEASE_BODY"
               echo api done!
@@ -68,7 +68,7 @@ dev:
       stages:
         - name: 下载构建物并上传
           script: |
-              cd .github/workflows
+              cd .github/scripts/release
               pip install -r requirements.txt
               python github_download_and_cnb_upload.py --cnb-token $CNB_TOKEN --github-token $GITHUB_TOKEN --version-tag "$VERSION_TAG" --is-prerelease "$IS_PRERELEASE" --target-commitish dev --release-body "$RELEASE_BODY"
               echo done!
@@ -83,7 +83,7 @@ dev:
         - name: API触发上传
           script: |
               echo run id: $RUN_ID
-              cd .github/workflows
+              cd .github/scripts/release
               pip install -r requirements.txt
               python github_download_and_cnb_upload.py --cnb-token $CNB_TOKEN --github-token $GITHUB_TOKEN --run-id $RUN_ID --version-tag "$VERSION_TAG" --is-prerelease "$IS_PRERELEASE" --target-commitish dev --release-body "$RELEASE_BODY"
               echo api done!
@@ -101,6 +101,6 @@ dev:
         - name: API触发上传
           script: |
               echo run id: $RUN_ID
-              cd .github/workflows
+              cd .github/scripts/release
               pip install -r requirements.txt
               python github_download_and_cnb_upload.py --cnb-token "$CNB_TOKEN" --github-token "$GITHUB_TOKEN" --run-id "$RUN_ID" --version-tag "$VERSION_TAG" --is-prerelease "$IS_PRERELEASE" --target-commitish "release/$VERSION_TAG" --release-body "$RELEASE_BODY"
