@@ -22,33 +22,6 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
-  pull_request:
-    types: [opened, synchronize, reopened]
-    # 仅忽略不会影响 Windows 安装包产物的路径；push.paths-ignore 仍与 scripts/sdk_version.py 保持一致。
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'tests/**'
-      - 'changelog.d/**'
-      - '.agents/**'
-      - '.githooks/**'
-      - '.vscode/**'
-      - '.github/ci-checks.toml'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/workflows/check-changelog.yml'
-      - '.github/workflows/check-reverts.yml'
-      - '.github/workflows/check-sdk.yml'
-      - '.github/workflows/check-uv-lock.yml'
-      - '.github/workflows/format-check.yml'
-      - '.github/workflows/issue-*.yml'
-      - '.github/workflows/plugin-framework-review.yml'
-      - '.github/workflows/python-tests.yml'
-      - '.github/workflows/sync-*.yml'
-      - '.github/workflows/weekly-format.yml'
-      - 'scripts/ci_checks.py'
-      - 'scripts/pr_check.py'
-      - 'scripts/changelog.py'
-      - 'scripts/dev_doctor.py'
 
 permissions:
   contents: read
@@ -130,7 +103,7 @@ jobs:
        (needs.sdk-version.result == 'skipped' && !(github.event_name == 'push' &&
         github.ref == 'refs/heads/dev' && github.repository == 'AUTO-MAS-Project/AUTO-MAS')))
     concurrency:
-      group: ci-package-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+      group: ci-package-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
       cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
     permissions:
       contents: read
