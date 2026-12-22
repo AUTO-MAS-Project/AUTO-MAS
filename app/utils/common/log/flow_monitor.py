@@ -175,7 +175,7 @@ class LogFlowMonitor(LogMonitor):
                         if_log_start,
                         log_start_time,
                         expected_id=expected_id,
-                        allow_partial=final_poll,
+                        allow_partial=True,
                     )
                 if expected_id is not None and isinstance(
                     drain_error, (FileNotFoundError, _LogIdentityChanged)
@@ -208,6 +208,7 @@ class LogFlowMonitor(LogMonitor):
                 # 排空所得必须立刻同步并回调：新文件可能尚未创建，下方
                 # 「文件不存在」分支会 continue，绕过循环底部的同步，让刚
                 # 读到的完成或失败标志永远到不了回调。
+                self.finalize_latest_timestamp()
                 await self._sync_and_callback(log_contents)
 
                 logger.info(
@@ -270,6 +271,7 @@ class LogFlowMonitor(LogMonitor):
                         logger.warning(f"轮转旧日志读取失败: {recovery_error}")
                         incomplete = True
                     # 新文件可能没有新行，先交付刚补读的旧文件尾部。
+                    self.finalize_latest_timestamp()
                     await self._sync_and_callback(log_contents)
                     offset = 0
                     # 与上面路径切换分支同理：排空可能一行未得（旧文件在轮转
@@ -286,11 +288,17 @@ class LogFlowMonitor(LogMonitor):
                     logger.info(
                         f"日志文件已被替换或截断（{log_stat.st_size} < {offset}），从头重读"
                     )
+                    self.finalize_latest_timestamp()
+                    await self._sync_and_callback(log_contents)
                     offset = 0
                     if not final_poll:
                         continue
 
                 if log_stat.st_size <= offset:
+                    if final_poll:
+                        self.finalize_latest_timestamp()
+                        await self._sync_and_callback(log_contents)
+                        continue
                     # 日志无变化超时调用回调
                     if time.monotonic() - self.last_callback_at > 60:
                         await self.do_callback()
@@ -308,11 +316,38 @@ class LogFlowMonitor(LogMonitor):
                     allow_partial=final_poll,
                 )
                 if read_error is not None:
+                    if final_poll:
+                        if isinstance(
+                            read_error, (FileNotFoundError, _LogIdentityChanged)
+                        ):
+                            (
+                                _,
+                                if_log_start,
+                                recovery_error,
+                            ) = await self._read_rotated_tail(
+                                current_path,
+                                current_id,
+                                offset,
+                                log_contents,
+                                if_log_start,
+                                log_start_time,
+                                missing_is_error=True,
+                            )
+                            self.finalize_latest_timestamp()
+                            await self._sync_and_callback(log_contents)
+                            if isinstance(read_error, FileNotFoundError):
+                                return recovery_error is None and not incomplete
+                            logger.warning(f"文件访问错误: {read_error}")
+                            return False
+                        self.finalize_latest_timestamp()
+                        await self._sync_and_callback(log_contents)
+                        logger.warning(f"文件访问错误: {read_error}")
+                        return False
                     # 已读到的行必须先同步，否则重试期间回调看不到它们
                     await self._sync_and_callback(log_contents)
                     logger.warning(f"文件访问错误: {read_error}")
-                    if final_poll:
-                        return False
+                    if time.monotonic() - self.last_callback_at > 60:
+                        await self.do_callback()
                     await pause(1 if isinstance(read_error, _LogIdentityChanged) else 5)
                     continue
 
@@ -320,8 +355,12 @@ class LogFlowMonitor(LogMonitor):
                 logger.warning(f"文件访问错误: {e}")
                 if final_poll:
                     if not isinstance(e, FileNotFoundError):
+                        self.finalize_latest_timestamp()
+                        await self._sync_and_callback(log_contents)
                         return False
                     if log_stat is None:
+                        self.finalize_latest_timestamp()
+                        await self._sync_and_callback(log_contents)
                         return not incomplete
                     _, _, error = await self._read_rotated_tail(
                         current_path,
@@ -332,6 +371,7 @@ class LogFlowMonitor(LogMonitor):
                         log_start_time,
                         missing_is_error=True,
                     )
+                    self.finalize_latest_timestamp()
                     await self._sync_and_callback(log_contents)
                     return error is None and not incomplete
                 # 日志尚未创建或被短暂锁定时也要推进回调；否则调用方的
@@ -341,6 +381,8 @@ class LogFlowMonitor(LogMonitor):
                 continue
 
             # 日志变化调用回调
+            if final_poll:
+                self.finalize_latest_timestamp()
             await self._sync_and_callback(log_contents)
             # 读到未闭合行时偏移可能不动，仍需给执行侧机会检查停滞。
             if not final_poll and time.monotonic() - self.last_callback_at > 60:
@@ -416,6 +458,7 @@ class LogFlowMonitor(LogMonitor):
 
             if process_stream.at_eof():
                 logger.info("监控的流已结束")
+                self.finalize_latest_timestamp()
                 await self.do_callback()
                 break
 
@@ -474,7 +517,6 @@ class LogFlowMonitor(LogMonitor):
                     ):
                         # 流式订阅只接收完整行。保留偏移，下轮从该行开头续读。
                         break
-                    offset = await f.tell()
                     line = decode_bytes(bline)
                     if not if_log_start:
                         with suppress(IndexError, ValueError):
@@ -491,10 +533,19 @@ class LogFlowMonitor(LogMonitor):
                             )
                             if entry_time > comparison_start:
                                 if_log_start = True
+                        if not if_log_start:
+                            if not allow_partial and not bline.endswith(b"\n"):
+                                # 首条日志时间戳可能跨块写入，暂不推进偏移待下一轮补全
+                                break
+                            offset = await f.tell()
+                            continue
+                    offset = await f.tell()
                     if if_log_start:
                         self._publish_raw_line(line)
                         self.append_line(log_contents, line)
-                        await self.update_latest_timestamp(line)
+                        await self._feed_timestamp_bytes(
+                            bline, allow_partial=allow_partial
+                        )
         except (FileNotFoundError, PermissionError, _LogIdentityChanged) as e:
             return offset, if_log_start, e
         return offset, if_log_start, None
@@ -650,14 +701,16 @@ class LogFlowMonitor(LogMonitor):
                 task.add_done_callback(self._report_cancelled_monitor_failure)
 
     async def stop(self):
-        """停止监控；有原始行订阅时，在同一期限内排空文件或进程管道。"""
+        """停止监控；文件监控或存在原始行订阅时，在限定时间内排空并结算。"""
 
         logger.info("请求取消日志监控任务")
 
         task = self.task
         file_stop = self._file_stop
         try:
-            if task is not None and self.on_raw_line is not None:
+            if task is not None and (
+                self.on_raw_line is not None or file_stop is not None
+            ):
                 on_incomplete = self.on_raw_incomplete
                 if file_stop is not None:
                     file_stop.set()

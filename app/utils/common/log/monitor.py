@@ -20,18 +20,22 @@
 
 
 import asyncio
+import hashlib
+import os
 import time
 from contextlib import suppress
 from copy import copy
 from datetime import date, datetime
 from pathlib import Path
-from typing import Awaitable, Callable, Literal, Protocol
+from typing import Any, Awaitable, Callable, Literal, Protocol
 
 import aiofiles
 
 from app.utils.common.constants import ANSI_ESCAPE_RE, TIME_FIELDS
 from app.utils.common.log.logger import get_logger
 from app.utils.common.tools import decode_bytes
+
+from .flow_file import file_identity
 
 
 class _ProcessOutput(Protocol):
@@ -49,6 +53,111 @@ logger = get_logger("日志监控器")
 
 # 排空旧日志失败时的最大重试轮次，超过后放弃旧文件剩余内容继续切换
 _DRAIN_RETRY_LIMIT = 5
+# 停止文件监控时等待末次排空完成的期限（秒）
+_STOP_DRAIN_SECONDS = 1.0
+# 未闭合半行原始字节缓冲上限（与 asyncio.StreamReader 默认 64 KiB 限制对齐），
+# 仅在普通轮询遇到跨块未换行末行时暂存，防止无换行流无限占内存
+_MAX_PENDING_RAW_BYTES = 64 * 1024
+# 多行正文指纹前缀上限：前 64 行保留逐行 128-bit 摘要以支持即时差异检测，
+# 超出部分转为流式摘要，保证任意长度无时间戳输出的内存占用恒为 O(1)
+_BODY_PREFIX_DIGEST_LIMIT = 64
+_BLANK_LINE_DIGEST = b""
+
+
+def _digest_body_line(line: str) -> bytes:
+    """计算单行正文的 128-bit 摘要，避免在去重状态中保留原始日志文本。"""
+    return hashlib.blake2b(line.encode("utf-8"), digest_size=16).digest()
+
+
+class _BodyFingerprint:
+    """单条日志正文的紧凑指纹，兼顾有界内存、前缀即时比对与超长尾部差异检测。"""
+
+    def __init__(self) -> None:
+        self.prefix: list[bytes] = []
+        self.total_lines = 0
+        self._overflow_hasher: Any = None
+        self._overflow_digest: bytes | None = None
+        self._pending_blanks = 0
+
+    @property
+    def has_content(self) -> bool:
+        return self.total_lines > 0
+
+    def _push_digest(self, digest: bytes) -> int:
+        index = self.total_lines
+        if index < _BODY_PREFIX_DIGEST_LIMIT:
+            self.prefix.append(digest)
+        else:
+            if self._overflow_hasher is None:
+                self._overflow_hasher = hashlib.blake2b(digest_size=16)
+            # 长度前缀区分空行标记 (0) 与 16 字节正文摘要 (16)
+            self._overflow_hasher.update(len(digest).to_bytes(1, "big"))
+            self._overflow_hasher.update(digest)
+            self._overflow_digest = None
+        self.total_lines += 1
+        return index
+
+    def _matches_at(
+        self, baseline: "_BodyFingerprint", index: int, digest: bytes
+    ) -> bool:
+        if index >= baseline.total_lines:
+            return False
+        if index < _BODY_PREFIX_DIGEST_LIMIT:
+            return baseline.prefix[index] == digest
+        if (
+            self.total_lines == baseline.total_lines
+            and self._overflow_hasher is not None
+        ):
+            return self._overflow_hasher.copy().digest() == baseline._overflow_digest
+        # 超出前缀上限且行数尚未达到基线总行数时，留待后续行或条目结束结算
+        return True
+
+    def add_blank(self, baseline: "_BodyFingerprint | None") -> bool:
+        """记录正文之后的空行；若基线同位置原本是非空行，立即判定正文不同。"""
+        if not self.has_content:
+            return False
+        effective_index = self.total_lines + self._pending_blanks
+        self._pending_blanks += 1
+        if baseline is None:
+            return False
+        if (
+            effective_index < baseline.total_lines
+            and effective_index < _BODY_PREFIX_DIGEST_LIMIT
+        ):
+            return baseline.prefix[effective_index] != _BLANK_LINE_DIGEST
+        return False
+
+    def add_line(self, line: str, baseline: "_BodyFingerprint | None") -> bool:
+        """追加非空正文行；若可立即确认与基线不同则返回 True。"""
+        differed = False
+        while self._pending_blanks > 0:
+            self._pending_blanks -= 1
+            blank_index = self._push_digest(_BLANK_LINE_DIGEST)
+            if baseline is not None and not self._matches_at(
+                baseline, blank_index, _BLANK_LINE_DIGEST
+            ):
+                differed = True
+
+        digest = _digest_body_line(line)
+        index = self._push_digest(digest)
+        if baseline is not None and not self._matches_at(baseline, index, digest):
+            differed = True
+        return differed
+
+    def finalize(self) -> "_BodyFingerprint":
+        """丢弃尾部多余空行并冻结超长流式摘要，供后续条目作为基线比较。"""
+        self._pending_blanks = 0
+        if self._overflow_hasher is not None and self._overflow_digest is None:
+            self._overflow_digest = self._overflow_hasher.digest()
+            self._overflow_hasher = None
+        return self
+
+    def equals(self, other: "_BodyFingerprint") -> bool:
+        if self.total_lines != other.total_lines or self.prefix != other.prefix:
+            return False
+        if self.total_lines <= _BODY_PREFIX_DIGEST_LIMIT:
+            return True
+        return self._overflow_digest == other._overflow_digest
 
 
 def strptime(date_string: str, format: str, default_date: datetime) -> datetime:
@@ -93,13 +202,32 @@ class LogMonitor:
         self.last_callback_at = time.monotonic()
         self.log_contents: list[str] = []
         self.latest_time = datetime.now()
+        self._last_reported_time = self.latest_time
+        self._reset_timestamp_state()
+        self._file_stop: asyncio.Event | None = None
         self.task: asyncio.Task | None = None
+
+    def _reset_timestamp_state(self, initial_header: str = "") -> None:
+        # 多行日志（如 BetterGI 的 Serilog 双行格式：首行含时间戳+模块名、次行才是正文）
+        # 连续输出同一模块的不同正文时，单靠剥去时间戳的头行会误判为重复。
+        # 这里用有界正文指纹跟踪上一条与当前条的续行，在同头不同正文时推进
+        # latest_time，同时保持同头同正文（含重复堆栈）不推进。
+        self.last_log = initial_header.rstrip("\r\n")
+        self._has_header = False
+        self._entry_open = False
+        self._last_body = _BodyFingerprint()
+        self._current_body = _BodyFingerprint()
+        self._pending_time: datetime | None = None
+        self._current_entry_had_ignored_body = False
+        self._pending_raw_bytes = bytearray()
 
     async def monitor_file(
         self,
         log_file_path_resolver: Callable[[], Path],
         log_start_time: datetime,
         initial_offset: int | None = None,
+        *,
+        stop_event: asyncio.Event | None = None,
     ):
         """监控日志文件
 
@@ -122,13 +250,22 @@ class LogMonitor:
         warned_mtime_date: date | None = None
         if_log_start = False
         offset = initial_offset if initial_offset is not None else 0
+        log_stat: os.stat_result | None = None
         log_contents = []
         # 按路径记忆读取偏移：时钟回拨可能让解析出的路径倒退回昨天，
         # 若一律从 0 重读会把整份旧日志重复摄入。
         read_offsets: dict[Path, int] = {current_path: offset}
         drain_failures = 0
+        stop_requested = stop_event if stop_event is not None else asyncio.Event()
 
-        while True:
+        async def pause(seconds: float) -> None:
+            with suppress(TimeoutError):
+                async with asyncio.timeout(seconds):
+                    await stop_requested.wait()
+
+        final_poll = False
+        while not final_poll:
+            final_poll = stop_requested.is_set()
             # 日志按日期滚动（如 M9A 的 log-YYYYMMDD.log）时切换到新文件。
             try:
                 resolved = log_file_path_resolver()
@@ -148,13 +285,18 @@ class LogMonitor:
                         log_contents,
                         if_log_start,
                         log_start_time,
+                        allow_partial=True,
                     )
-                if drain_error is not None and drain_failures < _DRAIN_RETRY_LIMIT:
+                if (
+                    drain_error is not None
+                    and not final_poll
+                    and drain_failures < _DRAIN_RETRY_LIMIT
+                ):
                     drain_failures += 1
                     logger.warning(
                         f"排空旧日志失败（第 {drain_failures} 次），本轮不切换: {drain_error}"
                     )
-                    await asyncio.sleep(1)
+                    await pause(1)
                     continue
                 if drain_error is not None:
                     logger.warning(f"排空旧日志连续失败，放弃其剩余内容: {drain_error}")
@@ -163,6 +305,7 @@ class LogMonitor:
                 # 排空所得必须立刻同步并回调：新文件可能尚未创建，下方
                 # 「文件不存在」分支会 continue，绕过循环底部的同步，让刚
                 # 读到的完成或失败标志永远到不了回调。
+                self.finalize_latest_timestamp()
                 await self._sync_and_callback(log_contents)
 
                 logger.info(
@@ -189,23 +332,25 @@ class LogMonitor:
                         log_stat = current_path.stat()
                         if_mtime_checked = True
                     else:
+                        if final_poll:
+                            self.finalize_latest_timestamp()
+                            await self._sync_and_callback(log_contents)
+                            return
                         if warned_mtime_date != file_mtime_date:
                             logger.warning(f"日志文件今天未被修改: {file_mtime_date}")
                             warned_mtime_date = file_mtime_date
                         await self.do_callback()
-                        await asyncio.sleep(1)
+                        await pause(1)
                         continue
 
                 # 轮转或文件被替换（同一路径上换了文件身份）：滚动前后属于
                 # 同一次运行，log_contents 与 if_log_start 保留不清空，否则
                 # 落库历史只剩轮转后内容（跨零点实测）；被重命名的旧文件按
-                # inode 在同目录找回，把未读尾部接回来。身份比对用
-                # (st_ino, st_ctime_ns) 双信号（与 log_box 的 LogSource 一致）：
-                # Windows 下 ctime 是创建时间，同文件追加不变、被替换才变化，
-                # 补上无 inode 文件系统上新文件长过旧 offset 时漏检替换的缺口
+                # inode 在同目录找回，把未读尾部接回来。文件身份与 LogFlowMonitor
+                # 共用跨平台实现，避免 POSIX 上普通追加改变 ctime 触发误轮转。
                 current_stat = current_path.stat()
-                previous_id = (log_stat.st_ino, log_stat.st_ctime_ns)
-                current_id = (current_stat.st_ino, current_stat.st_ctime_ns)
+                previous_id = file_identity(log_stat)
+                current_id = file_identity(current_stat)
                 if previous_id != current_id or log_stat.st_size > current_stat.st_size:
                     if_log_start = await self._recover_rotated_tail(
                         current_path,
@@ -215,6 +360,9 @@ class LogMonitor:
                         if_log_start,
                         log_start_time,
                     )
+                    # 无论是否找回旧文件或旧文件截断，确认切到新文件时均先结算并同步旧条目
+                    self.finalize_latest_timestamp()
+                    await self._sync_and_callback(log_contents)
                     offset = 0
                     # 与上面路径切换分支同理：排空可能一行未得（旧文件在轮转
                     # 前一轮已读空），无行触发回调时 last_callback_time 仍停在
@@ -234,39 +382,87 @@ class LogMonitor:
                     logger.info(
                         f"日志文件已被替换或截断（{log_stat.st_size} < {offset}），从头重读"
                     )
+                    self.finalize_latest_timestamp()
+                    await self._sync_and_callback(log_contents)
                     offset = 0
-                    continue
+                    if not final_poll:
+                        continue
 
                 if log_stat.st_size <= offset:
+                    if final_poll:
+                        self.finalize_latest_timestamp()
+                        await self._sync_and_callback(log_contents)
+                        continue
                     # 日志无变化超时调用回调
                     if time.monotonic() - self.last_callback_at > 60:
                         await self.do_callback()
 
-                    await asyncio.sleep(1)
+                    await pause(1)
                     continue
 
                 offset, if_log_start, read_error = await self._consume_new_lines(
-                    current_path, offset, log_contents, if_log_start, log_start_time
+                    current_path,
+                    offset,
+                    log_contents,
+                    if_log_start,
+                    log_start_time,
+                    allow_partial=final_poll,
                 )
                 if read_error is not None:
+                    if final_poll:
+                        if (
+                            isinstance(read_error, FileNotFoundError)
+                            and log_stat is not None
+                        ):
+                            if_log_start = await self._recover_rotated_tail(
+                                current_path,
+                                log_stat.st_ino,
+                                offset,
+                                log_contents,
+                                if_log_start,
+                                log_start_time,
+                            )
+                        self.finalize_latest_timestamp()
                     # 已读到的行必须先同步，否则重试期间回调看不到它们
                     await self._sync_and_callback(log_contents)
                     logger.warning(f"文件访问错误: {read_error}")
-                    await asyncio.sleep(5)
+                    if final_poll:
+                        return
+                    if time.monotonic() - self.last_callback_at > 60:
+                        await self.do_callback()
+                    await pause(5)
                     continue
 
             except (FileNotFoundError, PermissionError) as e:
                 logger.warning(f"文件访问错误: {e}")
+                if final_poll:
+                    if isinstance(e, FileNotFoundError) and log_stat is not None:
+                        if_log_start = await self._recover_rotated_tail(
+                            current_path,
+                            log_stat.st_ino,
+                            offset,
+                            log_contents,
+                            if_log_start,
+                            log_start_time,
+                        )
+                    self.finalize_latest_timestamp()
+                    await self._sync_and_callback(log_contents)
+                    return
                 # 日志尚未创建或被短暂锁定时也要推进回调；否则调用方的
                 # 停滞超时永远没有机会判定，任务会无限等待。
                 await self.do_callback()
-                await asyncio.sleep(5)
+                await pause(5)
                 continue
 
             # 日志变化调用回调
+            if final_poll:
+                self.finalize_latest_timestamp()
             await self._sync_and_callback(log_contents)
+            # 读到未闭合行时偏移或内容可能未触发推进，仍需给执行侧机会检查停滞。
+            if not final_poll and time.monotonic() - self.last_callback_at > 60:
+                await self.do_callback()
 
-            await asyncio.sleep(1)
+            await pause(1)
 
     async def monitor_process(
         self,
@@ -309,6 +505,7 @@ class LogMonitor:
 
             if process_stream.at_eof():
                 logger.info("监控的流已结束")
+                self.finalize_latest_timestamp()
                 await self.do_callback()
                 break
 
@@ -319,6 +516,7 @@ class LogMonitor:
         """安全调用回调函数"""
         self.last_callback_time = datetime.now()
         self.last_callback_at = time.monotonic()
+        self._last_reported_time = self.latest_time
         try:
             if self.parse_log is None:
                 await self.callback(self.log_contents, self.latest_time)
@@ -352,25 +550,129 @@ class LogMonitor:
         if hooked is not None:
             log_contents.append(hooked)
 
-    async def update_latest_timestamp(self, log: str, if_init: bool = False) -> None:
-
-        if if_init:
-            self.last_log = log
-            self.latest_time = datetime.now()
-            return
-
-        if log == "" or any(_ in log for _ in self.except_logs):
-            return
-
+    def _parse_line_timestamp(self, log: str) -> datetime | None:
+        """尝试按配置范围与格式解析行内时间戳；非时间戳行返回 None。"""
         with suppress(IndexError, ValueError):
-            log_text = log[: self.time_start] + log[self.time_end :]
-            if log_text != self.last_log:
-                self.latest_time = strptime(
-                    log[self.time_start : self.time_end],
-                    self.time_format,
-                    self.last_callback_time,
-                )
+            return strptime(
+                log[self.time_start : self.time_end],
+                self.time_format,
+                self.last_callback_time,
+            )
+        return None
+
+    def _flush_pending_raw_bytes(self) -> None:
+        if not self._pending_raw_bytes:
+            return
+        line = decode_bytes(bytes(self._pending_raw_bytes))
+        self._pending_raw_bytes.clear()
+        self._process_timestamp_line(line)
+
+    async def _feed_timestamp_bytes(
+        self, bline: bytes, *, allow_partial: bool = False
+    ) -> None:
+        """按完整物理行向活跃度跟踪器投递原始字节。
+
+        普通轮询中未以换行符结尾的末行先缓冲原始字节，待补全换行后再统一解码
+        与比对，避免分块写入或跨块 UTF-8 字符误判进展或污染去重基线；完整行直通，
+        文件正文仍及时入队，不影响未换行成功/失败标志的实时匹配。
+        """
+        if not bline:
+            return
+        if not allow_partial and not bline.endswith(b"\n"):
+            remaining = _MAX_PENDING_RAW_BYTES - len(self._pending_raw_bytes)
+            if remaining > 0:
+                self._pending_raw_bytes.extend(bline[:remaining])
+            return
+        if self._pending_raw_bytes:
+            remaining = _MAX_PENDING_RAW_BYTES - len(self._pending_raw_bytes)
+            if remaining > 0:
+                self._pending_raw_bytes.extend(bline[:remaining])
+            self._flush_pending_raw_bytes()
+            return
+        self._process_timestamp_line(decode_bytes(bline))
+
+    def _process_timestamp_line(self, log: str) -> None:
+        if log == "":
+            return
+
+        if log.strip() == "":
+            if not self._entry_open:
+                return
+            baseline = self._last_body if self._pending_time is not None else None
+            if (
+                self._current_body.add_blank(baseline)
+                and self._pending_time is not None
+            ):
+                self.latest_time = self._pending_time
+                self._pending_time = None
+            return
+
+        entry_time = self._parse_line_timestamp(log)
+        is_excluded = any(_ in log for _ in self.except_logs)
+
+        if entry_time is not None:
+            self.finalize_latest_timestamp()
+            if is_excluded:
+                return
+
+            self._entry_open = True
+            self._current_body = _BodyFingerprint()
+            self._current_entry_had_ignored_body = False
+
+            log_text = (log[: self.time_start] + log[self.time_end :]).rstrip("\r\n")
+            is_first_header = not self._has_header and self.last_log == ""
+            self._has_header = True
+            if is_first_header or log_text != self.last_log:
+                self.latest_time = entry_time
                 self.last_log = log_text
+                self._last_body = _BodyFingerprint()
+                self._pending_time = None
+            else:
+                self._pending_time = entry_time
+            return
+
+        if not self._entry_open:
+            return
+        if is_excluded:
+            self._current_entry_had_ignored_body = True
+            return
+
+        body_line = log.rstrip("\r\n")
+        baseline = self._last_body if self._pending_time is not None else None
+        if (
+            self._current_body.add_line(body_line, baseline)
+            and self._pending_time is not None
+        ):
+            self.latest_time = self._pending_time
+            self._pending_time = None
+
+    def finalize_latest_timestamp(self) -> None:
+        """结算未闭合半行与当前尚未结束的多行日志条目（幂等）。"""
+        self._flush_pending_raw_bytes()
+        if not self._entry_open:
+            return
+        self._entry_open = False
+        if self._current_entry_had_ignored_body and not self._current_body.has_content:
+            # 同头条目的正文全部命中 except_logs 时，不推进时间戳，也不覆盖上一条有效正文基线。
+            self._pending_time = None
+            self._current_entry_had_ignored_body = False
+            return
+        finalized = self._current_body.finalize()
+        if self._pending_time is not None and not finalized.equals(self._last_body):
+            self.latest_time = self._pending_time
+        self._last_body = finalized
+        self._current_body = _BodyFingerprint()
+        self._pending_time = None
+        self._current_entry_had_ignored_body = False
+
+    async def update_latest_timestamp(self, log: str, if_init: bool = False) -> None:
+        if if_init:
+            self.latest_time = datetime.now()
+            self._last_reported_time = self.latest_time
+            self._reset_timestamp_state(log)
+            return
+
+        self._process_timestamp_line(log)
 
     async def _consume_new_lines(
         self,
@@ -379,6 +681,8 @@ class LogMonitor:
         log_contents: list[str],
         if_log_start: bool,
         log_start_time: datetime,
+        *,
+        allow_partial: bool = False,
     ) -> tuple[int, bool, Exception | None]:
         """读取文件自 offset 起的新增行并追加到 log_contents。
 
@@ -388,6 +692,7 @@ class LogMonitor:
             log_contents (list[str]): 日志内容列表，原地追加。
             if_log_start (bool): 是否已越过本次运行的起始时刻。
             log_start_time (datetime): 本次运行的起始时刻。
+            allow_partial (bool): 是否允许活跃度跟踪直接消费未换行末行（仅轮转、排空或停止时开启）。
 
         Returns:
             tuple[int, bool, Exception | None]: 新的字节偏移、if_log_start，以及
@@ -400,7 +705,6 @@ class LogMonitor:
             async with aiofiles.open(path, "rb") as f:
                 await f.seek(offset)
                 async for bline in f:
-                    offset = await f.tell()
                     line = decode_bytes(bline)
                     if not if_log_start:
                         with suppress(IndexError, ValueError):
@@ -417,11 +721,15 @@ class LogMonitor:
                             )
                             if entry_time > comparison_start:
                                 if_log_start = True
-                                self.append_line(log_contents, line)
-                                await self.update_latest_timestamp(line)
-                    else:
-                        self.append_line(log_contents, line)
-                        await self.update_latest_timestamp(line)
+                        if not if_log_start:
+                            if not allow_partial and not bline.endswith(b"\n"):
+                                # 首条日志时间戳可能跨块写入，暂不推进偏移待下一轮补全
+                                break
+                            offset = await f.tell()
+                            continue
+                    offset = await f.tell()
+                    self.append_line(log_contents, line)
+                    await self._feed_timestamp_bytes(bline, allow_partial=allow_partial)
         except (FileNotFoundError, PermissionError) as e:
             return offset, if_log_start, e
         return offset, if_log_start, None
@@ -478,24 +786,29 @@ class LogMonitor:
         if rotated is None:
             return if_log_start
         offset, if_log_start, error = await self._consume_new_lines(
-            rotated, offset, log_contents, if_log_start, log_start_time
+            rotated,
+            offset,
+            log_contents,
+            if_log_start,
+            log_start_time,
+            allow_partial=True,
         )
         if error is not None:
             logger.warning(f"轮转旧日志读取失败: {error}")
             return if_log_start
-        # 找回的行立刻同步一次：新文件可能还没有新行，等空闲节流回调会让
-        # 刚接回的完成/失败标志迟到一整个空闲周期
-        await self._sync_and_callback(log_contents)
         return if_log_start
 
     async def _sync_and_callback(self, log_contents: list[str]) -> None:
-        """日志内容有变化时同步到实例缓冲区并触发回调。
+        """日志内容或活跃时间有变化时同步到实例缓冲区并触发回调。
 
         Args:
             log_contents (list[str]): 当前轮询累积的日志内容。
         """
 
-        if len(log_contents) != len(self.log_contents):
+        if (
+            len(log_contents) != len(self.log_contents)
+            or self.latest_time != self._last_reported_time
+        ):
             self.log_contents = copy(log_contents)
             await self.do_callback()
 
@@ -524,8 +837,14 @@ class LogMonitor:
         if self.task is not None and not self.task.done():
             await self.stop()
 
+        self._file_stop = asyncio.Event()
         self.task = asyncio.create_task(
-            self.monitor_file(log_file_path_resolver, start_time, initial_offset)
+            self.monitor_file(
+                log_file_path_resolver,
+                start_time,
+                initial_offset,
+                stop_event=self._file_stop,
+            )
         )
         logger.info(f"日志文件监控已启动: {probe_path}")
 
@@ -545,21 +864,38 @@ class LogMonitor:
         if self.task is not None and not self.task.done():
             await self.stop()
 
+        self._file_stop = None
         self.task = asyncio.create_task(self.monitor_process(process, stream))
         logger.info(f"进程日志监控已启动: {process.pid}")
 
     async def stop(self):
-        """停止监控"""
+        """停止监控；文件监控先在限定时间内完成末次排空与活跃时间结算。"""
 
         logger.info("请求取消日志监控任务")
 
-        if self.task is not None and not self.task.done():
-            self.task.cancel()
-
-            try:
-                await self.task
-            except asyncio.CancelledError:
-                logger.info("日志监控任务已中止")
+        task = self.task
+        file_stop = self._file_stop
+        if task is not None and not task.done():
+            if file_stop is not None:
+                file_stop.set()
+                done, _ = await asyncio.wait((task,), timeout=_STOP_DRAIN_SECONDS)
+                if done:
+                    if not task.cancelled() and (err := task.exception()) is not None:
+                        logger.warning(f"日志监控末次读取失败: {err}")
+                else:
+                    logger.warning("日志监控未能完成末次读取")
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        logger.info("日志监控任务已中止")
+            else:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    logger.info("日志监控任务已中止")
 
         logger.success("日志监控任务已停止")
         self.task = None
+        self._file_stop = None
