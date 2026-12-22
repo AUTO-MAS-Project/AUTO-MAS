@@ -304,7 +304,7 @@ if (process.versions.electron && process.type === 'browser') {
           },
         },
       ],
-      external: id => !id.startsWith('.') && !path.isAbsolute(id),
+      external: id => id.endsWith('.node') || (!id.startsWith('.') && !path.isAbsolute(id)),
       platform: 'node',
       treeshake: false,
       preserveEntrySignatures: 'strict',
