@@ -345,7 +345,6 @@ class _PluginManager:
                 active_plugin_discovery_mode,
                 apply_pending,
                 read_installation,
-                read_quarantine,
             )
 
             managed = active_plugin_discovery_mode() == "managed_venv"
@@ -425,7 +424,6 @@ class _PluginManager:
                     payload={"pep": pep, "site": str(site)},
                 )
 
-            quarantined = set() if managed else read_quarantine(site) or set()
             installed_context = (
                 _InstalledLoadContext.scan(site)
                 if not managed and not is_development_environment()
@@ -476,10 +474,7 @@ class _PluginManager:
                 if (
                     record._project_dir is None
                     and record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
-                    and (
-                        not record.info.enabled
-                        or canonicalize_name(record.info.package_name) in quarantined
-                    )
+                    and not record.info.enabled
                 ):
                     continue
                 try:

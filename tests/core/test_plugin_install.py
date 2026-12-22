@@ -101,7 +101,7 @@ async def test_install_preserves_packages_read_by_logflow_worker(
                 report_code(dependency_version),
             )
             write_distribution(destination, "install_probe", "1.0", "")
-            return SimpleNamespace(ok=True)
+            return SimpleNamespace(ok=True, resolved=("install-probe",))
 
         monkeypatch.setattr(precheck, "resolve_environment", resolve_environment)
         assert not LogFlowSession.has_shared_environment_readers()

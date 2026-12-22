@@ -26,7 +26,8 @@ async def test_upgrade_precheck_keeps_import_failed_plugin_constraints(
     metadata = tmp_path / "broken_plugin-1.0.dist-info"
     metadata.mkdir()
     (metadata / "METADATA").write_text(
-        "Name: broken-plugin\nVersion: 1.0\n", encoding="utf-8"
+        "Name: broken-plugin\nVersion: 1.0\nRequires-Dist: shared-lib<2\n",
+        encoding="utf-8",
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     registry = PluginRegistryCollection.build([PluginRecord])
@@ -48,26 +49,16 @@ async def test_upgrade_precheck_keeps_import_failed_plugin_constraints(
     await registry.commit()
     monkeypatch.setattr(isolated_app_paths, "plugin_registry", registry)
 
+    calls = []
+
     async def execute(*args, **kwargs):
-        """在 uv 边界模拟故障插件的真实依赖冲突，遗漏该发行包时解析会错误成功。"""
-        if args[1] == "export":
-            return SimpleNamespace(returncode=0, stderr="", stdout="shared-lib==2\n")
-        conflict = "broken-plugin>=1.0" in precheck.Path(args[3]).read_text(
-            encoding="utf-8"
-        )
-        return SimpleNamespace(
-            returncode=1 if conflict else 0,
-            stderr="No solution found: broken-plugin requires shared-lib<2"
-            if conflict
-            else "",
-            stdout="",
-        )
+        """仅替换 locked_dependencies 的 uv export；预检本身零联网、零 uv 求解。"""
+        calls.append(args[1])
+        assert args[1] == "export"
+        return SimpleNamespace(returncode=0, stderr="", stdout="shared-lib==2\n")
 
     monkeypatch.setattr(precheck.ProcessRunner, "run_process", execute)
     monkeypatch.setattr(precheck, "ensure", lambda: "uv")
-    monkeypatch.setattr(precheck, "candidates", lambda: ["https://index.test/simple"])
-    # 不读写镜像偏好；待测逻辑仍运行真实目标构建、联合解析及 API 结果组装。
-    monkeypatch.setattr(precheck, "mark_ok", AsyncMock())
     result = await precheck_core_upgrade(
         CoreUpgradePrecheckIn(
             version="v5.9.0-beta.1",
@@ -77,56 +68,62 @@ async def test_upgrade_precheck_keeps_import_failed_plugin_constraints(
         ),
         Request({"type": "http"}),
     )
+    assert calls == ["export"]
     assert not result.compatible
     assert result.code == 200 and result.conflicts
+    assert "shared-lib" in result.conflicts[0].message
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "outcomes,invalid_target,expected",
+    "requires_dist,invalid_target,expected",
     [
-        ([(2, "error: connection refused")], False, None),
-        ([(1, "No solution found: incompatible dependencies")], False, False),
-        (
-            [
-                (2, "error: connection refused"),
-                (1, "No solution found: missing version"),
-            ],
-            False,
-            None,
-        ),
-        ([(2, "error: connection refused"), (0, "")], False, True),
-        ([], True, None),
+        ("Requires-Dist: shared-lib<2\n", False, False),
+        ("Requires-Dist: shared-lib>=2\n", False, True),
+        ("Requires-Dist: shared-lib<2\n", True, None),
     ],
 )
 async def test_precheck_distinguishes_incomplete_from_incompatible(
-    isolated_app_paths, monkeypatch, outcomes, invalid_target, expected
+    isolated_app_paths, monkeypatch, tmp_path, requires_dist, invalid_target, expected
 ):
-    """网络或目标信息失败不冒充版本冲突，已有来源成功时仍可升级，诊断细节只留在日志。"""
+    """纯本地版本预检直接区分兼容、需要升级与目标信息无效（503），不调用 uv 求解。"""
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
     from app.api.update import router
 
+    metadata = tmp_path / "sample_plugin-1.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text(
+        f"Name: sample-plugin\nVersion: 1.0\n{requires_dist}",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
     registry = PluginRegistryCollection.build([PluginRecord])
     await registry.activate()
+    registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "sample",
+                "package_name": "sample-plugin",
+                "version": "1.0",
+                "source": "installed",
+                "state": PluginState.ENABLED,
+            }
+        },
+    )
+    await registry.commit()
     monkeypatch.setattr(isolated_app_paths, "plugin_registry", registry)
-    attempted = []
-    secret = "https://private-index.test/token C:\\private\\config"
+    calls = []
 
     async def execute(*args, **kwargs):
-        """只替换外部 uv 进程，目标依赖导出、分类、锁和 HTTP 响应均运行真实实现。"""
-        if args[1] == "export":
-            return SimpleNamespace(returncode=0, stdout="shared-lib==2\n", stderr="")
-        code, detail = outcomes[len(attempted)]
-        attempted.append(args[args.index("--index-url") + 1])
-        return SimpleNamespace(returncode=code, stderr=f"{detail}\n{secret}", stdout="")
+        calls.append(args[1])
+        assert args[1] == "export"
+        return SimpleNamespace(returncode=0, stdout="shared-lib==2\n", stderr="")
 
     monkeypatch.setattr(precheck.ProcessRunner, "run_process", execute)
     monkeypatch.setattr(precheck, "ensure", lambda: "uv")
-    monkeypatch.setattr(
-        precheck, "candidates", lambda: [f"mirror-{i}" for i in range(len(outcomes))]
-    )
     monkeypatch.setattr(precheck, "mark_ok", AsyncMock())
     body = {
         "version": "v5.9.0",
@@ -148,8 +145,7 @@ async def test_precheck_distinguishes_incomplete_from_incompatible(
     assert payload["code"] == (503 if expected is None else 200)
     assert payload["status"] == ("error" if expected is None else "success")
     assert bool(payload["conflicts"]) is (expected is False)
-    assert "private-index" not in response.text and "private" not in response.text
-    assert len(attempted) == len(outcomes)
+    assert "compile" not in calls
 
 
 @pytest.mark.asyncio

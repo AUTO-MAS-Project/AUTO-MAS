@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib.metadata as importlib_metadata
-import json
 import platform
 import re
 import shutil
 import site
 import sys
 import tempfile
-import time
 import tomllib
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,196 +56,12 @@ class CoreCompat:
 
 _MAX_CONFLICTS = 8
 _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-_RESOLUTION_CACHE_VERSION = 1
-_RESOLUTION_CACHE_TTL = 24 * 60 * 60
-_RESOLUTION_CACHE_MAX_ENTRIES = 64
-_RESOLUTION_CACHE_FILE = "plugin-dependencies-cache.json"
-
-
-def _resolution_cache_enabled() -> bool:
-    """配置尚未加载或单独跑解析函数时保持关闭，不影响无配置的测试与调用。"""
-    try:
-        from app.core import Config
-
-        uv = getattr(getattr(Config, "setting", None), "uv", None)
-        if uv is None:
-            return False
-        return bool(getattr(uv, "resolution_cache", True))
-    except Exception:
-        return False
-
-
-def _resolution_cache_path() -> Path:
-    from app.core import Config
-
-    return Config.data_path / _RESOLUTION_CACHE_FILE
-
-
-def _read_resolution_cache(key: str) -> str | None:
-    """读取未过期的成功解析结果；关闭缓存或文件损坏时按未命中处理。"""
-    if not _resolution_cache_enabled():
-        return None
-    path = _resolution_cache_path()
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(raw, dict) or raw.get("version") != _RESOLUTION_CACHE_VERSION:
-        return None
-    entries = raw.get("entries")
-    if not isinstance(entries, dict):
-        return None
-    entry = entries.get(key)
-    if not isinstance(entry, dict):
-        return None
-    try:
-        created = float(entry.get("created", 0))
-    except (TypeError, ValueError):
-        return None
-    if time.time() - created > _RESOLUTION_CACHE_TTL:
-        return None
-    requirements = entry.get("requirements")
-    if not isinstance(requirements, str):
-        return None
-    return requirements
-
-
-def _store_resolution_cache(key: str, requirements: str) -> None:
-    """记录成功的解析结果，清理过期条目并限制总条数。"""
-    if not _resolution_cache_enabled():
-        return
-    path = _resolution_cache_path()
-    now = time.time()
-    entries: dict[str, dict] = {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if (
-            isinstance(raw, dict)
-            and raw.get("version") == _RESOLUTION_CACHE_VERSION
-            and isinstance(raw.get("entries"), dict)
-        ):
-            entries = raw["entries"]
-    except (OSError, ValueError):
-        pass
-    fresh: dict[str, dict] = {}
-    for old_key, entry in entries.items():
-        if not isinstance(entry, dict):
-            continue
-        try:
-            if now - float(entry.get("created", 0)) <= _RESOLUTION_CACHE_TTL:
-                fresh[old_key] = entry
-        except (TypeError, ValueError):
-            continue
-    fresh[key] = {"created": now, "requirements": requirements}
-    if len(fresh) > _RESOLUTION_CACHE_MAX_ENTRIES:
-        fresh = dict(
-            sorted(
-                fresh.items(),
-                key=lambda item: float(item[1].get("created", 0)),
-                reverse=True,
-            )[:_RESOLUTION_CACHE_MAX_ENTRIES]
-        )
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        pending = path.with_suffix(path.suffix + ".tmp")
-        pending.write_text(
-            json.dumps(
-                {"version": _RESOLUTION_CACHE_VERSION, "entries": fresh},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ),
-            encoding="utf-8",
-        )
-        pending.replace(path)
-    except OSError as error:
-        logger.warning("写入依赖解析缓存失败：{}", error)
-
-
-def _drop_resolution_cache(key: str) -> None:
-    if not _resolution_cache_enabled():
-        return
-    path = _resolution_cache_path()
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict) or raw.get("version") != _RESOLUTION_CACHE_VERSION:
-            return
-        entries = raw.get("entries")
-        if not isinstance(entries, dict) or key not in entries:
-            return
-        entries.pop(key, None)
-        pending = path.with_suffix(path.suffix + ".tmp")
-        pending.write_text(
-            json.dumps(raw, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        pending.replace(path)
-    except (OSError, ValueError):
-        return
-
-
-def _resolution_cache_key(
-    *,
-    version: str,
-    targets: Sequence[str],
-    dependencies: Sequence[str],
-    constraints: Sequence[str],
-    python_version: str | None,
-    preserved_dists: Mapping[str, importlib_metadata.Distribution] | None,
-    host_metadata: Mapping[str, tuple[str, str]] | None,
-    only_binary: bool,
-) -> str:
-    """缓存键覆盖所有会影响解析结果的条件；本地工程包含 pyproject 内容摘要。"""
-    normalized_targets = []
-    for target in targets:
-        path = Path(target)
-        project = path / "pyproject.toml"
-        if path.is_dir() and project.is_file():
-            try:
-                digest = hashlib.sha256(project.read_bytes()).hexdigest()
-            except OSError:
-                digest = ""
-            normalized_targets.append(
-                {"kind": "local", "path": str(path.resolve()), "pyproject": digest}
-            )
-        else:
-            normalized_targets.append({"kind": "requirement", "value": str(target)})
-    preserved = sorted(
-        (canonicalize_name(name), str(dist.version))
-        for name, dist in (preserved_dists or {}).items()
-    )
-    host_digest = None
-    if host_metadata:
-        host_digest = hashlib.sha256(
-            json.dumps(
-                [
-                    [canonicalize_name(name), ver, raw]
-                    for name, (ver, raw) in sorted(host_metadata.items())
-                ],
-                ensure_ascii=False,
-            ).encode("utf-8")
-        ).hexdigest()
-    payload = {
-        "schema": 1,
-        "core": version,
-        "python": python_version or platform.python_version(),
-        "platform": sys.platform,
-        "machine": platform.machine(),
-        "only_binary": only_binary,
-        "dependencies": list(dependencies),
-        "constraints": list(constraints),
-        "preserved": preserved,
-        "host_metadata": host_digest,
-        "targets": normalized_targets,
-    }
-    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def _write_install_requirements(resolved: Path) -> Path:
     """把锁定行改写为等值范围，避免 uv 把精确 pin 当作已撤回版本的豁免。
 
-    缓存命中会跳过 ``uv pip compile``；安装阶段仍需由 uv 按当前索引重新核对
-    版本可用性，因此统一把 ``==`` 改成等值的 ``>=,<=`` 再交给 ``pip install``。
+    安装时按当前索引重新核对版本可用性，统一把 ``==`` 改成等值的 ``>=,<=``。
     """
     lines: list[str] = []
     for line in resolved.read_text(encoding="utf-8").splitlines():
@@ -538,7 +352,6 @@ def plugin_targets(
     replacing: str | None = None,
     upgrade: bool = False,
     installed_path: Path | None = None,
-    retry_specs: Mapping[str, str] | None = None,
 ) -> list[str]:
     """禁用插件仍保留安装，和启用插件同样参与共享依赖解析。"""
     from .environment import scan_distributions
@@ -609,9 +422,6 @@ def plugin_targets(
             targets.append(str(path.resolve()))
         elif package:
             canon_pkg = canonicalize_name(package)
-            if retry_specs and (spec := retry_specs.get(canon_pkg)):
-                targets.append(spec)
-                continue
             if canon_pkg in unreadable_installed:
                 logger.warning(
                     "跳过元数据损坏或版本非法的已装插件，不纳入本轮依赖约束：{}（{}）",
@@ -799,6 +609,150 @@ def locked_host_metadata(
     return metadata_map
 
 
+def _stage_constraints(
+    root: Path,
+    *,
+    core_version: str,
+    dependencies: Sequence[str],
+    constraints: Sequence[str],
+    host_metadata: Mapping[str, tuple[str, str]] | None,
+    preserved_dists: Mapping[str, importlib_metadata.Distribution] | None,
+    python_version: str | None,
+    targets: Sequence[str],
+) -> tuple[Path, Path, Path, list[str]]:
+    """准备伪元数据 links、只读约束 constraints.txt 与目标清单 requirements.in。
+
+    宿主依赖与已保留发行包统一放进 constraints.txt（只读不装），requirements.in
+    只列 core 伪包与真正的插件目标，避免同一套约束重复表达。
+    """
+    links = root / "links"
+    links.mkdir()
+    sdk = write_core_metadata(links, to_pep440(core_version), dependencies)
+    checked_targets = []
+    for target in targets:
+        if Path(target).is_dir():
+            checked_targets.append(target)
+            continue
+        requirement = Requirement(target)
+        requirement.specifier = without_yanked_pin_exemption(requirement.specifier)
+        checked_targets.append(str(requirement))
+    requirements = root / "requirements.in"
+    requirements.write_text(
+        "\n".join([f"{CORE_DISTRIBUTION_NAME} @ {sdk.as_uri()}", *checked_targets]),
+        encoding="utf-8",
+    )
+
+    constraint_lines: list[str] = list(constraints)
+    excluded = [
+        CORE_DISTRIBUTION_NAME,
+        *(Requirement(dep).name for dep in constraints),
+    ]
+    # 优先使用目标发行物（uv.lock）的受信宿主依赖元数据，否则在当前 Runtime 版本一致时
+    # 复用 Runtime 已安装并验证过的宿主依赖，避免 PyAutoGUI 等仅发 sdist 的宿主依赖卡死求解。
+    written_links: set[str] = {canonicalize_name(CORE_DISTRIBUTION_NAME)}
+    if host_metadata:
+        for pkg_name, (pkg_ver, raw_meta) in sorted(host_metadata.items()):
+            canon = canonicalize_name(pkg_name)
+            if canon in written_links:
+                continue
+            try:
+                write_raw_metadata_wheel(links, canon, pkg_ver, raw_meta)
+                written_links.add(canon)
+            except (OSError, InvalidVersion):
+                continue
+    elif constraints and (
+        python_version is None or python_version == platform.python_version()
+    ):
+        runtime_dists: dict[str, importlib_metadata.Distribution] = {}
+        for dist in importlib_metadata.distributions(path=site.getsitepackages()):
+            name = _distribution_name(dist)
+            if name is not None:
+                runtime_dists[name] = dist
+        for raw_pin in constraints:
+            try:
+                req = Requirement(raw_pin)
+            except InvalidRequirement:
+                continue
+            canon = canonicalize_name(req.name)
+            if canon in written_links:
+                continue
+            dist = runtime_dists.get(canon)
+            if dist is None:
+                continue
+            try:
+                if req.specifier and not req.specifier.contains(
+                    dist.version, prereleases=True
+                ):
+                    continue
+                _write_distribution_metadata(links, canon, dist)
+                written_links.add(canon)
+            except (OSError, UnicodeError, InvalidVersion):
+                continue
+
+    if preserved_dists:
+        for pkg_name, dist in sorted(preserved_dists.items()):
+            canon = canonicalize_name(pkg_name)
+            if canon not in written_links:
+                _write_distribution_metadata(links, canon, dist)
+                written_links.add(canon)
+            constraint_lines.append(f"{canon}=={Version(dist.version)}")
+            excluded.append(canon)
+
+    for target in targets:
+        project = Path(target) / "pyproject.toml"
+        if project.is_file():
+            excluded.append(
+                tomllib.loads(project.read_text(encoding="utf-8"))["project"]["name"]
+            )
+
+    constraint_file = root / "constraints.txt"
+    constraint_file.write_text("\n".join(constraint_lines) + "\n", encoding="utf-8")
+    return links, requirements, constraint_file, excluded
+
+
+def _build_solve_failure(
+    *,
+    unsolvable: str,
+    incomplete: bool,
+    timed_out: Sequence[str],
+    targets: Sequence[str],
+    constraints: Sequence[str],
+    dependencies: Sequence[str],
+    partial: bool,
+) -> CoreCompat:
+    """汇总失败原因：无确定无解时抛未完成错误，否则提取冲突包名并返回 CoreCompat。"""
+    if incomplete and not unsolvable:
+        if timed_out:
+            raise PluginPrecheckError(
+                "兼容性检查未完成：镜像 "
+                + "、".join(timed_out)
+                + " 响应超时，其余镜像也没有给出结论，请检查网络或稍后重试"
+            )
+        raise PluginPrecheckError("兼容性检查未完成，请检查网络或稍后重试")
+    host = {
+        name
+        for item in (*constraints, *dependencies)
+        if (name := _requirement_name(item)) is not None
+    }
+    plugins = {
+        name for item in targets if (name := _requirement_name(item)) is not None
+    }
+    core = canonicalize_name(CORE_DISTRIBUTION_NAME)
+    conflicts = _conflict_names(unsolvable, (plugins | host) - {core})
+    result = CoreCompat(
+        ok=False,
+        required="shared-environment",
+        detail="目标主程序与插件的依赖无法同时满足，请调整插件版本后重试",
+        conflicts=conflicts,
+        host_conflicts=tuple(name for name in conflicts if name in host - plugins),
+        incomplete=incomplete,
+    )
+    if incomplete and not partial:
+        # 镜像可能只是还没同步；只有全部镜像都判定无解才算确定无解。
+        raise PluginPrecheckError(incomplete_message(result))
+    return result
+
+
 async def resolve_environment(
     *,
     targets: Sequence[str],
@@ -820,139 +774,21 @@ async def resolve_environment(
     ``retry_note``：调用方预期可能无解、无解后会换一组目标再求解时给出（写进日志）；
     这时镜像判定无解只记 INFO，别的失败照旧 WARNING。
     """
-    version = to_pep440(core_version)
     only_binary = not is_development_environment()
     with tempfile.TemporaryDirectory(prefix="auto-mas-resolve-") as temporary:
         root = Path(temporary)
-        links = root / "links"
-        links.mkdir()
-        sdk = write_core_metadata(links, version, dependencies)
-        requirements = root / "requirements.in"
-        checked_targets = []
-        for target in targets:
-            if Path(target).is_dir():
-                checked_targets.append(target)
-                continue
-            requirement = Requirement(target)
-            requirement.specifier = without_yanked_pin_exemption(requirement.specifier)
-            checked_targets.append(str(requirement))
-        requirements.write_text(
-            "\n".join(
-                [
-                    f"{CORE_DISTRIBUTION_NAME} @ {sdk.as_uri()}",
-                    *constraints,
-                    *checked_targets,
-                ]
-            ),
-            encoding="utf-8",
-        )
-        cache_key = _resolution_cache_key(
-            version=version,
-            targets=checked_targets,
+        links, requirements, constraint_file, excluded = _stage_constraints(
+            root,
+            core_version=core_version,
             dependencies=dependencies,
             constraints=constraints,
-            python_version=python_version,
-            preserved_dists=preserved_dists,
             host_metadata=host_metadata,
-            only_binary=only_binary,
+            preserved_dists=preserved_dists,
+            python_version=python_version,
+            targets=targets,
         )
-        cached_requirements = _read_resolution_cache(cache_key)
-        if cached_requirements is not None:
-            cached = root / "cached-requirements.txt"
-            cached.write_text(cached_requirements, encoding="utf-8")
-            cached_names = _resolved_names(cached)
-            if destination is None:
-                logger.info("插件依赖解析命中缓存")
-                return CoreCompat(ok=True, resolved=cached_names)
-            destination.mkdir(parents=True, exist_ok=True)
-            if not cached_names:
-                logger.info("插件依赖解析命中缓存")
-                return CoreCompat(ok=True, resolved=())
-            installed = False
-            # 同一锁定方案最多快速重试一次；缓存版本若已撤回或缺文件，
-            # 仍失败就删掉该条缓存，继续用原始输入重新解析。
-            for mirror in list(candidates())[:2]:
-                installed, _ = await _install_resolved(
-                    cached, destination, mirror=mirror, only_binary=only_binary
-                )
-                if installed:
-                    break
-            if installed:
-                logger.info("插件依赖解析命中缓存")
-                return CoreCompat(ok=True, resolved=cached_names)
-            logger.warning("缓存的依赖解析结果安装失败，重新解析依赖")
-            shutil.rmtree(destination, ignore_errors=True)
-            _drop_resolution_cache(cache_key)
-        excluded = [
-            CORE_DISTRIBUTION_NAME,
-            *(Requirement(dep).name for dep in constraints),
-        ]
-        # 优先使用目标发行物（uv.lock）的受信宿主依赖元数据，否则在当前 Runtime 版本一致时
-        # 复用 Runtime 已安装并验证过的宿主依赖，避免 PyAutoGUI 等仅发 sdist 的宿主依赖卡死求解，
-        written_links: set[str] = {canonicalize_name(CORE_DISTRIBUTION_NAME)}
-        if host_metadata:
-            for pkg_name, (pkg_ver, raw_meta) in sorted(host_metadata.items()):
-                canon = canonicalize_name(pkg_name)
-                if canon in written_links:
-                    continue
-                try:
-                    write_raw_metadata_wheel(links, canon, pkg_ver, raw_meta)
-                    written_links.add(canon)
-                except (OSError, InvalidVersion):
-                    continue
-        elif constraints and (
-            python_version is None or python_version == platform.python_version()
-        ):
-            runtime_dists: dict[str, importlib_metadata.Distribution] = {}
-            for dist in importlib_metadata.distributions(path=site.getsitepackages()):
-                name = _distribution_name(dist)
-                if name is not None:
-                    runtime_dists[name] = dist
-            for raw_pin in constraints:
-                try:
-                    req = Requirement(raw_pin)
-                except InvalidRequirement:
-                    continue
-                canon = canonicalize_name(req.name)
-                if canon in written_links:
-                    continue
-                dist = runtime_dists.get(canon)
-                if dist is None:
-                    continue
-                try:
-                    if req.specifier and not req.specifier.contains(
-                        dist.version, prereleases=True
-                    ):
-                        continue
-                    _write_distribution_metadata(links, canon, dist)
-                    written_links.add(canon)
-                except (OSError, UnicodeError, InvalidVersion):
-                    continue
-        preserved_constraint_file: Path | None = None
-        if preserved_dists:
-            preserved_lines: list[str] = []
-            for pkg_name, dist in sorted(preserved_dists.items()):
-                canon = canonicalize_name(pkg_name)
-                if canon not in written_links:
-                    _write_distribution_metadata(links, canon, dist)
-                    written_links.add(canon)
-                preserved_lines.append(f"{canon}=={Version(dist.version)}")
-                excluded.append(canon)
-            preserved_constraint_file = root / "preserved-constraints.txt"
-            preserved_constraint_file.write_text(
-                "\n".join(preserved_lines) + "\n", encoding="utf-8"
-            )
-        for target in targets:
-            project = Path(target) / "pyproject.toml"
-            if project.is_file():
-                excluded.append(
-                    tomllib.loads(project.read_text(encoding="utf-8"))["project"][
-                        "name"
-                    ]
-                )
         incomplete = False
         unsolvable = ""
-        # 超时没给出结论的镜像，全部镜像都没结论时写进提示。
         timed_out: list[str] = []
         mirrors = list(candidates())
 
@@ -960,7 +796,6 @@ async def resolve_environment(
             if mirror not in timed_out:
                 timed_out.append(mirror)
 
-        # 插件安装在当前宿主，交给 uv 读取实际平台及系统版本。
         for index, mirror in enumerate(mirrors):
             # 每次求解都使用新的输出文件，避免 uv 把旧锁定结果当作版本偏好。
             resolved = root / f"requirements-{index + 1}.txt"
@@ -985,9 +820,9 @@ async def resolve_environment(
                 mirror,
                 "--prerelease",
                 "allow",
+                "--constraint",
+                str(constraint_file),
             ]
-            if preserved_constraint_file is not None:
-                args.extend(["--constraint", str(preserved_constraint_file)])
             for package in excluded:
                 args.extend(["--no-emit-package", package])
             try:
@@ -995,13 +830,11 @@ async def resolve_environment(
                     *args, timeout=600, kill_tree_on_cancel=True
                 )
             except TimeoutError:
-                # 单个镜像卡住只算它没给出结论，换下一个镜像。
                 logger.warning("插件依赖解析超时（{}），换下一个镜像", mirror)
                 incomplete = True
                 record_timeout(mirror)
                 continue
             if result.returncode != 0:
-                # 镜像未收录目标版本时继续尝试，不能提前判定永久冲突。
                 detail = str(result.stderr or result.stdout or "")
                 no_solution = result.returncode == 1 and "No solution found" in detail
                 if no_solution and retry_note:
@@ -1013,25 +846,19 @@ async def resolve_environment(
                     )
                 else:
                     logger.warning("插件依赖解析失败（{}）：{}", mirror, detail[-2000:])
-                # uv 的无解诊断与执行错误分开；任一来源未完成时不能确认全体来源均无解。
                 if no_solution:
                     unsolvable = detail
                 else:
                     incomplete = True
                 continue
             resolved_names = _resolved_names(resolved)
-            resolved_text = (
-                resolved.read_text(encoding="utf-8") if resolved.is_file() else ""
-            )
             if destination is None:
                 await mark_ok(mirror)
-                _store_resolution_cache(cache_key, resolved_text)
                 return CoreCompat(ok=True, resolved=resolved_names)
 
             destination.mkdir(parents=True, exist_ok=True)
             if not resolved_names:
                 await mark_ok(mirror)
-                _store_resolution_cache(cache_key, resolved_text)
                 return CoreCompat(ok=True, resolved=())
 
             installed_ok, install_timed_out = await _install_resolved(
@@ -1043,7 +870,6 @@ async def resolve_environment(
             if install_timed_out:
                 record_timeout(mirror)
             if installed_ok:
-                _store_resolution_cache(cache_key, resolved_text)
                 return CoreCompat(ok=True, resolved=resolved_names)
             # 同一锁定方案可换下一个源快速重试一次下载；仍失败就继续用其余源重新求解。
             if index + 1 < len(mirrors):
@@ -1060,47 +886,17 @@ async def resolve_environment(
                 if retry_timed_out:
                     record_timeout(retry_mirror)
                 if retry_ok:
-                    _store_resolution_cache(cache_key, resolved_text)
                     return CoreCompat(ok=True, resolved=resolved_names)
             incomplete = True
-        if incomplete and not unsolvable:
-            if timed_out:
-                raise PluginPrecheckError(
-                    "兼容性检查未完成：镜像 "
-                    + "、".join(timed_out)
-                    + " 响应超时，其余镜像也没有给出结论，请检查网络或稍后重试"
-                )
-            raise PluginPrecheckError("兼容性检查未完成，请检查网络或稍后重试")
-        host = {
-            name
-            for item in (*constraints, *dependencies)
-            if (name := _requirement_name(item)) is not None
-        }
-        plugins = {
-            name for item in targets if (name := _requirement_name(item)) is not None
-        }
-        core = canonicalize_name(CORE_DISTRIBUTION_NAME)
-        conflicts = _conflict_names(unsolvable, (plugins | host) - {core})
-        result = CoreCompat(
-            ok=False,
-            required="shared-environment",
-            detail="目标主程序与插件的依赖无法同时满足，请调整插件版本后重试",
-            conflicts=conflicts,
-            host_conflicts=tuple(name for name in conflicts if name in host - plugins),
+        return _build_solve_failure(
+            unsolvable=unsolvable,
             incomplete=incomplete,
+            timed_out=timed_out,
+            targets=targets,
+            constraints=constraints,
+            dependencies=dependencies,
+            partial=partial,
         )
-        if incomplete and not partial:
-            # 镜像可能只是还没同步；只有全部镜像都判定无解才算确定无解。
-            raise PluginPrecheckError(incomplete_message(result))
-        return result
-
-
-@dataclass(frozen=True)
-class StartupConflictDiagnosis:
-    """启动联合求解失败的归因结果。"""
-
-    conflicts: frozenset[str] = frozenset()
-    unreinstallable: frozenset[str] = frozenset()
 
 
 def active_requirements(
@@ -1416,171 +1212,212 @@ def audit_installed_package(
     return InstalledPackageAudit(status="compatible", closure=closure)
 
 
-def installed_package_closure(
-    package: str,
-    installed_target: Mapping[str, importlib_metadata.Distribution],
+@dataclass(frozen=True)
+class MountResolution:
+    """纯版本运算结果：哪些插件允许挂载，以及未通过插件的精确原因。"""
+
+    allowed: frozenset[str]
+    blocked: dict[str, tuple[str, ...]]
+
+
+def resolve_mountable_plugins(
     *,
     core_version: str,
-    constraints: Sequence[str],
-) -> set[str] | None:
-    """核对在线目录中已安装版本及其完整依赖闭包（含显式请求的 extras）是否仍兼容当前宿主。
+    plugins: Mapping[str, tuple[str, Sequence[str]]],
+    fixed_versions: Mapping[str, str] = (),
+    python_version: str | None = None,
+) -> MountResolution:
+    """自顶向下「欠条名单」BFS 求解允许挂载的插件集合（零联网、零 uv）。
 
-    验证通过时返回属于 ``installed_target`` 的完整闭包包名集合；任意环节缺失、
-    文件清单不可读或版本不兼容时返回 ``None``。
+    1. 先用固定常数（``core_version`` 与宿主锁定包 ``fixed_versions``）淘汰不兼容插件。
+    2. 对候选插件间依赖按 ``(parent, child)`` 合并要求，记录每个下游「还欠哪些父插件」。
+    3. 从欠条为空的插件出发逐层放行；仅当 ``parent`` 满足 ``child`` 的全部要求时才
+       划掉欠条，归空才入队。环与级联失效都会自然留在 ``blocked`` 中。
     """
-    return audit_installed_package(
-        package,
-        installed_target,
-        core_version=core_version,
-        constraints=constraints,
-    ).closure
-
-
-def installed_package_compatible(
-    package: str,
-    installed_target: Mapping[str, importlib_metadata.Distribution],
-    *,
-    core_version: str,
-    constraints: Sequence[str],
-) -> bool:
-    """核对在线目录中已安装版本及其完整依赖闭包是否仍兼容当前宿主。"""
-    return (
-        audit_installed_package(
-            package,
-            installed_target,
-            core_version=core_version,
-            constraints=constraints,
-        ).status
-        == "compatible"
-    )
-
-
-async def startup_conflicts(
-    result: CoreCompat,
-    targets: Sequence[str],
-    packages: set[str],
-    *,
-    installed_target: Mapping[str, importlib_metadata.Distribution],
-    retrying: set[str],
-    core_version: str,
-    constraints: Sequence[str],
-    preserved_dists: Mapping[str, importlib_metadata.Distribution] | None = None,
-) -> StartupConflictDiagnosis:
-    """归因启动联合求解失败：区分单包不兼容、已装健康包源缺失与多包互冲。"""
-    if result.incomplete:
-        return StartupConflictDiagnosis()
-
-    specs = {
-        name: item
-        for item in targets
-        if not Path(item).is_dir()
-        and (name := _requirement_name(item)) is not None
-        and name in packages
-    }
-    other_targets = [
-        item
-        for item in targets
-        if Path(item).is_dir()
-        or (name := _requirement_name(item)) is None
-        or name not in specs
-    ]
-    hinted = [name for name in result.conflicts if name in specs]
-
-    def _is_protected_installed(name: str) -> bool:
-        return name not in retrying and installed_package_compatible(
-            name,
-            installed_target,
-            core_version=core_version,
-            constraints=constraints,
+    core_ver = Version(to_pep440(core_version))
+    core_pkg = canonicalize_name(CORE_DISTRIBUTION_NAME)
+    fixed = {canonicalize_name(name): ver for name, ver in fixed_versions.items()}
+    marker_env = cast(dict[str, str], default_environment())
+    if python_version is not None:
+        marker_env = dict(marker_env)
+        marker_env.update(
+            python_full_version=python_version,
+            python_version=".".join(python_version.split(".")[:2]),
+            implementation_version=python_version,
         )
 
-    # 快路径：uv 明确只指向单个非宿主插件且未涉及其他插件。
-    if len(hinted) == 1 and set(result.conflicts) <= {*hinted, *result.host_conflicts}:
-        only = hinted[0]
-        if _is_protected_installed(only):
-            return StartupConflictDiagnosis(unreinstallable=frozenset({only}))
-        return StartupConflictDiagnosis(conflicts=frozenset({only}))
+    candidates_map = {canonicalize_name(name): info for name, info in plugins.items()}
+    blocked: dict[str, tuple[str, ...]] = {}
+    missing: dict[str, set[str]] = {}
+    edge_specs: dict[tuple[str, str], list[SpecifierSet]] = {}
+    dependents: dict[str, set[str]] = {}
 
-    from app.plugin.runtime.discover import local_libraries
-
-    libraries = [str(path) for path in local_libraries()]
-
-    async def _probe(probe_targets: Sequence[str], note: str) -> CoreCompat | None:
+    for child, (raw_version, requires) in candidates_map.items():
         try:
-            return await resolve_environment(
-                targets=list(dict.fromkeys([*probe_targets, *libraries])),
-                core_version=core_version,
-                dependencies=host_dependencies(),
-                constraints=constraints,
-                preserved_dists=preserved_dists,
-                destination=None,
-                partial=True,
-                retry_note=note,
-            )
-        except PluginPrecheckError:
-            return None
+            Version(raw_version)
+        except InvalidVersion:
+            blocked[child] = (f"插件版本号无效：{raw_version!r}",)
+            continue
 
-    # 阶段 1：单包探测，同时收齐「真正不兼容」与「在线已兼容但仓库暂缺 wheel」。
-    solo_conflicts: set[str] = set()
-    unreinstallable: set[str] = set()
-    for name in dict.fromkeys([*hinted, *specs]):
-        probe = await _probe([specs[name]], "正在定位启动时无法单独满足依赖的插件")
-        if probe is not None and not probe.ok and not probe.incomplete:
-            if _is_protected_installed(name):
-                unreinstallable.add(name)
+        reasons: list[str] = []
+        child_missing: set[str] = set()
+        for raw in requires:
+            try:
+                req = Requirement(raw)
+            except InvalidRequirement:
+                reasons.append(f"依赖声明无效：{raw}")
+                continue
+            if req.marker and not req.marker.evaluate(marker_env):
+                continue
+            dep = canonicalize_name(req.name)
+            if dep == core_pkg:
+                if req.specifier and not req.specifier.contains(
+                    core_ver, prereleases=True
+                ):
+                    reasons.append(
+                        f"要求 {CORE_DISTRIBUTION_NAME}{req.specifier}，当前为 {core_ver}"
+                    )
+                continue
+            if dep in fixed:
+                try:
+                    fixed_ver = Version(fixed[dep])
+                except InvalidVersion:
+                    continue
+                if req.specifier and not req.specifier.contains(
+                    fixed_ver, prereleases=True
+                ):
+                    reasons.append(f"要求 {dep}{req.specifier}，宿主固定为 {fixed_ver}")
+                continue
+            if dep == child:
+                reasons.append(f"存在自环依赖：{child}")
+                continue
+            if dep in candidates_map:
+                edge_specs.setdefault((dep, child), []).append(req.specifier)
+                dependents.setdefault(dep, set()).add(child)
+                child_missing.add(dep)
             else:
-                solo_conflicts.add(name)
+                # 既不是 core、也不在固定版本表（目标宿主 + 插件目录已装依赖）、
+                # 也不是候选插件 → 依赖缺失（例如宿主已移除该依赖且插件目录未自带）。
+                reasons.append(f"缺少依赖 {dep}{req.specifier}")
 
-    if solo_conflicts or unreinstallable:
-        return StartupConflictDiagnosis(
-            conflicts=frozenset(solo_conflicts),
-            unreinstallable=frozenset(unreinstallable),
-        )
+        if reasons:
+            blocked[child] = tuple(reasons)
+        else:
+            missing[child] = child_missing
 
-    # 阶段 2：所有候选单独均可解但联合无解 → 定位互冲冲突组（不牵连无关插件）。
-    if len(specs) < 2:
-        return StartupConflictDiagnosis()
-
-    pool = hinted if len(hinted) >= 2 else list(specs)
-    conflict_members: set[str] = set()
-    for name in pool:
-        without = [specs[other] for other in specs if other != name]
-        probe = await _probe(
-            [*without, *other_targets], "正在定位启动时相互冲突的插件组"
-        )
-        if probe is not None and probe.ok:
-            conflict_members.add(name)
-
-    if not conflict_members and len(hinted) >= 2:
-        conflict_members = set(hinted)
-
-    if not conflict_members:
-        return StartupConflictDiagnosis()
-
-    # 优先保留已验证兼容的在线组合；无法安全选边时仅暂停冲突组，放行其余无关插件。
-    already_ok = {name for name in conflict_members if _is_protected_installed(name)}
-    challengers = conflict_members - already_ok
-    if already_ok and challengers:
-        return StartupConflictDiagnosis(conflicts=frozenset(challengers))
-    return StartupConflictDiagnosis(conflicts=frozenset(conflict_members))
-
-
-async def check_core(
-    *,
-    package=None,
-    version=None,
-    path=None,
-    core_version: str,
-    dependencies: Sequence[str] | None = None,
-) -> CoreCompat:
-    """将指定包版本或本地源码与目标 core 依赖一起解析，返回安装或升级的兼容性结论。"""
-    target = str(path.resolve()) if path is not None else f"{package}=={version}"
-    return await resolve_environment(
-        targets=[target],
-        core_version=core_version,
-        dependencies=dependencies if dependencies is not None else host_dependencies(),
-        constraints=host_constraints(),
+    queue: deque[str] = deque(
+        sorted(name for name, deps in missing.items() if not deps)
     )
+    allowed: set[str] = set()
+    while queue:
+        parent = queue.popleft()
+        if parent in allowed:
+            continue
+        allowed.add(parent)
+        parent_ver = Version(candidates_map[parent][0])
+        for child in sorted(dependents.get(parent, ())):
+            if child in blocked or child in allowed or parent not in missing[child]:
+                continue
+            specs = edge_specs.get((parent, child), ())
+            if all(
+                not spec or spec.contains(parent_ver, prereleases=True)
+                for spec in specs
+            ):
+                missing[child].discard(parent)
+                if not missing[child]:
+                    queue.append(child)
+
+    for child, remaining in missing.items():
+        if child in allowed or child in blocked:
+            continue
+        details = []
+        for parent in sorted(remaining):
+            if parent in blocked:
+                details.append(f"上游插件 {parent} 不兼容")
+            elif parent not in allowed:
+                details.append(f"上游插件 {parent} 未通过或存在循环依赖")
+            else:
+                parent_ver = candidates_map[parent][0]
+                specs = "".join(
+                    str(s) for s in edge_specs.get((parent, child), ()) if s
+                )
+                details.append(f"要求 {parent}{specs}，当前为 {parent_ver}")
+        blocked[child] = tuple(details) or ("依赖未满足",)
+
+    return MountResolution(allowed=frozenset(allowed), blocked=blocked)
+
+
+def _fixed_versions_from_requirements(items: Sequence[str]) -> dict[str, str]:
+    """从锁定依赖声明（``name==version``）中提取只读版本表。"""
+    fixed: dict[str, str] = {}
+    for raw in items:
+        try:
+            req = Requirement(raw)
+        except InvalidRequirement:
+            continue
+        specifiers = list(req.specifier)
+        if len(specifiers) == 1 and specifiers[0].operator == "==":
+            fixed[canonicalize_name(req.name)] = specifiers[0].version
+    return fixed
+
+
+def _collect_plugin_specs(
+    plugins: Iterable,
+) -> tuple[dict[str, tuple[str, Sequence[str]]], dict[str, str], dict[str, str]]:
+    """读取待评估插件的 ``(version, requires)``、包名→插件 ID 映射及插件目录第三方依赖表。
+
+    只读目标宿主声明之外的 ``site-packages`` 已装非插件包（供插件私有/共享依赖核验）；
+    不读取旧宿主 venv，避免误把目标宿主已移除的包当作仍可用。
+    """
+    from .environment import scan_distributions
+    from .ops import site_dir
+
+    valid_installed, _ = scan_distributions(site_dir(activate=False))
+    specs: dict[str, tuple[str, Sequence[str]]] = {}
+    plugin_ids: dict[str, str] = {}
+
+    for record in plugins:
+        if record.info.plugin_name == CORE_PLUGIN_NAME:
+            continue
+        pkg = record.info.package_name
+        if not pkg:
+            continue
+        canon = canonicalize_name(pkg)
+        plugin_ids[canon] = record.info.plugin_name or canon
+        if record.info.source == "local" and record._project_dir is not None:
+            pyproject = Path(record._project_dir) / "pyproject.toml"
+            if pyproject.is_file():
+                try:
+                    project = tomllib.loads(pyproject.read_text(encoding="utf-8"))[
+                        "project"
+                    ]
+                    specs[canon] = (
+                        str(project.get("version") or record.info.version or ""),
+                        list(project.get("dependencies") or ()),
+                    )
+                    continue
+                except (OSError, KeyError, ValueError, TypeError):
+                    pass
+        dist = valid_installed.get(canon)
+        if dist is None:
+            try:
+                dist = importlib_metadata.distribution(pkg)
+            except importlib_metadata.PackageNotFoundError:
+                dist = None
+        if dist is not None:
+            specs[canon] = (str(dist.version), list(dist.requires or ()))
+        elif record.info.version:
+            specs[canon] = (
+                str(record.info.version),
+                list(record.info.requires_dist or ()),
+            )
+
+    plugin_libs = {
+        name: str(dist.version)
+        for name, dist in valid_installed.items()
+        if name not in specs
+    }
+    return specs, plugin_ids, plugin_libs
 
 
 async def precheck_core_bump(
@@ -1591,40 +1428,30 @@ async def precheck_core_bump(
     python_version: str,
     lockfile: str | None = None,
 ) -> list[VersionConflict]:
-    """联合解析目标 core 与插件，只将确定无解转换为冲突列表，检查故障交由调用方报告。"""
-    targets = plugin_targets(plugins, upgrade=True)
-    if not targets and lockfile is None:
+    """纯本地版本求解：判断现有插件集在目标 core 与宿主依赖下是否需要升级。
+
+    零联网、零 uv、只返回不兼容（需升级、缺依赖或存在冲突）的插件清单；
+    不承担“去哪下新版”。
+    """
+    del lockfile
+    plugin_specs, plugin_ids, plugin_libs = _collect_plugin_specs(plugins)
+    if not plugin_specs:
         return []
-    host_meta = (
-        locked_host_metadata(lockfile, dependencies=dependencies)
-        if lockfile is not None
-        else None
-    )
-    result = await resolve_environment(
-        targets=targets,
+    # 目标宿主依赖优先级高于插件目录副本，覆盖升级后的宿主包版本。
+    fixed_versions = {**plugin_libs, **_fixed_versions_from_requirements(dependencies)}
+    resolution = resolve_mountable_plugins(
         core_version=new_version,
-        dependencies=dependencies,
-        constraints=dependencies,
-        host_metadata=host_meta,
+        plugins=plugin_specs,
+        fixed_versions=fixed_versions,
         python_version=python_version,
     )
-    if result.ok:
-        return []
-    # 未提供目标 lockfile 且仅因宿主锁定依赖在目标 Python 下缺少 wheel 失败时，
-    # 属于目标宿主元数据缺失而非插件冲突，交由调用方按预检未完成处理。
-    if (
-        host_meta is None
-        and result.host_conflicts
-        and set(result.conflicts) <= set(result.host_conflicts)
-    ):
-        raise PluginPrecheckError(
-            f"目标宿主依赖元数据缺失，无法确认兼容：{'、'.join(result.host_conflicts)}",
-            payload={"hostConflicts": list(result.host_conflicts)},
-        )
-    summary = conflict_summary(result)
-    message = f"{result.detail}（涉及 {summary}）" if summary else result.detail
     return [
         VersionConflict(
-            "", CORE_DISTRIBUTION_NAME, result.required, new_version, message
+            plugin_ids.get(pkg, pkg),
+            pkg,
+            "；".join(reasons),
+            new_version,
+            f"插件 {plugin_ids.get(pkg, pkg)} 与目标版本 {new_version} 不兼容，需要升级：{'；'.join(reasons)}",
         )
+        for pkg, reasons in sorted(resolution.blocked.items())
     ]

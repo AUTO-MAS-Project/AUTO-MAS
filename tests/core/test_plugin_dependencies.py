@@ -146,68 +146,6 @@ def test_official_pypi_is_always_last_candidate(monkeypatch):
     assert candidates.count(ops._OFFICIAL_MIRROR) == 1
 
 
-@pytest.mark.asyncio
-async def test_resolution_cache_reuses_result_and_skips_compile(tmp_path, monkeypatch):
-    """相同输入第二次直接复用缓存，不再启动 uv 编译。"""
-    cache_file = tmp_path / "cache.json"
-    calls = []
-
-    async def execute(*args, **kwargs):
-        calls.append(args)
-        output = precheck.Path(args[args.index("--output-file") + 1])
-        output.write_text("plugin-a==1.0\n", encoding="utf-8")
-        return SimpleNamespace(returncode=0, stderr="", stdout="")
-
-    monkeypatch.setattr(precheck, "_resolution_cache_enabled", lambda: True)
-    monkeypatch.setattr(precheck, "_resolution_cache_path", lambda: cache_file)
-    monkeypatch.setattr(
-        precheck, "_install_resolved", AsyncMock(return_value=(True, False))
-    )
-    monkeypatch.setattr(precheck.ProcessRunner, "run_process", execute)
-    monkeypatch.setattr(precheck, "ensure", lambda: "uv")
-    monkeypatch.setattr(precheck, "candidates", lambda: ["https://mirror.test/simple"])
-    monkeypatch.setattr(precheck, "mark_ok", AsyncMock())
-
-    kwargs = {
-        "targets": ["plugin-a==1.0"],
-        "core_version": "v5.9.0-beta.1",
-        "dependencies": ["shared-lib==2"],
-    }
-    first = await precheck.resolve_environment(**kwargs)
-    second = await precheck.resolve_environment(**kwargs)
-
-    assert first.ok and first.resolved == ("plugin-a",)
-    assert second.ok and second.resolved == ("plugin-a",)
-    assert len(calls) == 1
-    assert cache_file.is_file()
-
-
-def test_resolution_cache_key_changes_with_local_manifest(tmp_path):
-    """本地插件 pyproject 内容变化时缓存键失效，不能沿用旧解析结果。"""
-    project = tmp_path / "plugin"
-    project.mkdir()
-    manifest = project / "pyproject.toml"
-    manifest.write_text(
-        '[project]\nname = "plugin-a"\nversion = "1.0"\n', encoding="utf-8"
-    )
-    kwargs = {
-        "version": "5.9.0b1",
-        "targets": [str(project)],
-        "dependencies": ["shared-lib==2"],
-        "constraints": [],
-        "python_version": "3.12.13",
-        "preserved_dists": None,
-        "host_metadata": None,
-        "only_binary": True,
-    }
-    first = precheck._resolution_cache_key(**kwargs)
-    manifest.write_text(
-        '[project]\nname = "plugin-a"\nversion = "1.1"\n', encoding="utf-8"
-    )
-    second = precheck._resolution_cache_key(**kwargs)
-    assert first != second
-
-
 def _fake_distribution(target, name, version):
     """在候选目录写入最小可读的发行元数据，供安装结果版本核对。"""
     info = target / f"{name.replace('-', '_')}-{version}.dist-info"
@@ -225,11 +163,8 @@ def _install_bounds(text):
 
 
 @pytest.mark.asyncio
-async def test_empty_resolution_creates_destination_for_cold_and_cached(
-    tmp_path, monkeypatch
-):
-    """空解（冷解与缓存命中）也必须创建候选目录，供环境替换使用。"""
-    cache_file = tmp_path / "cache.json"
+async def test_empty_resolution_creates_destination(tmp_path, monkeypatch):
+    """空解也必须创建候选目录，供环境替换使用。"""
     compile_calls = []
 
     async def execute(*args, **kwargs):
@@ -238,8 +173,6 @@ async def test_empty_resolution_creates_destination_for_cold_and_cached(
         output.write_text("", encoding="utf-8")
         return SimpleNamespace(returncode=0, stderr="", stdout="")
 
-    monkeypatch.setattr(precheck, "_resolution_cache_enabled", lambda: True)
-    monkeypatch.setattr(precheck, "_resolution_cache_path", lambda: cache_file)
     monkeypatch.setattr(precheck.ProcessRunner, "run_process", execute)
     monkeypatch.setattr(precheck, "ensure", lambda: "uv")
     monkeypatch.setattr(precheck, "candidates", lambda: ["https://mirror.test/simple"])
@@ -254,12 +187,6 @@ async def test_empty_resolution_creates_destination_for_cold_and_cached(
     first = await precheck.resolve_environment(**kwargs, destination=cold)
     assert first.ok and first.resolved == ()
     assert cold.is_dir()
-    assert len(compile_calls) == 1
-
-    cached = tmp_path / "cached-site-packages"
-    second = await precheck.resolve_environment(**kwargs, destination=cached)
-    assert second.ok and second.resolved == ()
-    assert cached.is_dir()
     assert len(compile_calls) == 1
 
 
@@ -323,76 +250,14 @@ async def test_install_failure_retries_same_lock_then_reparses_with_next_mirror(
 
 
 @pytest.mark.asyncio
-async def test_cached_resolution_rechecks_availability_and_reparses_after_failure(
-    tmp_path, monkeypatch
-):
-    """缓存版本当前不可安装（如已撤回）时删缓存，用全新输出文件重新求解。"""
-    cache_file = tmp_path / "cache.json"
-    mirrors = ["https://first.test/simple", "https://second.test/simple"]
-    compiles = []
-    installs = []
-
-    async def execute(*args, **kwargs):
-        mirror = args[args.index("--index-url") + 1]
-        if "compile" in args:
-            output = precheck.Path(args[args.index("--output-file") + 1])
-            assert not output.exists(), "重算不能沿用上一轮写出的锁定文件"
-            compiles.append((mirror, output))
-            output.write_text(
-                "plugin-a==1.0\n" if len(compiles) == 1 else "plugin-a==2.0\n",
-                encoding="utf-8",
-            )
-            return SimpleNamespace(returncode=0, stderr="", stdout="")
-        requirement_file = precheck.Path(args[args.index("--requirements") + 1])
-        text = requirement_file.read_text(encoding="utf-8")
-        installs.append(_install_bounds(text))
-        if installs[-1] == ("plugin-a", {">=1.0", "<=1.0"}):
-            return SimpleNamespace(returncode=1, stderr="install failed", stdout="")
-        assert installs[-1] == ("plugin-a", {">=2.0", "<=2.0"})
-        target = precheck.Path(args[args.index("--target") + 1])
-        _fake_distribution(target, "plugin-a", "2.0")
-        return SimpleNamespace(returncode=0, stderr="", stdout="")
-
-    monkeypatch.setattr(precheck, "_resolution_cache_enabled", lambda: True)
-    monkeypatch.setattr(precheck, "_resolution_cache_path", lambda: cache_file)
-    monkeypatch.setattr(precheck.ProcessRunner, "run_process", execute)
-    monkeypatch.setattr(precheck, "ensure", lambda: "uv")
-    monkeypatch.setattr(precheck, "candidates", lambda: mirrors)
-    monkeypatch.setattr(precheck, "mark_ok", AsyncMock())
-    kwargs = {
-        "targets": ["plugin-a>=1"],
-        "core_version": "v5.9.0-beta.1",
-        "dependencies": [],
-    }
-    warm = await precheck.resolve_environment(**kwargs)
-    assert warm.ok and warm.resolved == ("plugin-a",)
-    assert "plugin-a==1.0" in cache_file.read_text(encoding="utf-8")
-
-    destination = tmp_path / "site-packages"
-    result = await precheck.resolve_environment(**kwargs, destination=destination)
-
-    assert result.ok and result.resolved == ("plugin-a",)
-    assert len(compiles) == 2
-    assert compiles[0][1] != compiles[1][1]
-    assert installs == [
-        ("plugin-a", {">=1.0", "<=1.0"}),
-        ("plugin-a", {">=1.0", "<=1.0"}),
-        ("plugin-a", {">=2.0", "<=2.0"}),
-    ]
-    assert "plugin-a==2.0" in cache_file.read_text(encoding="utf-8")
-    assert (destination / "plugin_a-2.0.dist-info" / "METADATA").is_file()
-
-
-@pytest.mark.asyncio
-async def test_blank_data_root_cached_empty_resolution_replaces_environment(
+async def test_blank_data_root_empty_resolution_replaces_environment(
     isolated_app_paths, monkeypatch
 ):
-    """空白数据根冷解与缓存命中空解都能替换候选目录、写指纹并完成后端初始化。"""
+    """空白数据根启动时不调用全员求解，直接完成后端初始化并启用 core。"""
     from app.config import ConfigCollection
     from app.core.plugin.manager import _PluginManager
     from app.models.config import PluginMeta, PluginRecord, PluginRegistryCollection
     from app.plugin.types import PluginState
-    from app.plugin.uv import ops
 
     config = isolated_app_paths
     registry = PluginRegistryCollection.build([PluginRecord])
@@ -401,7 +266,6 @@ async def test_blank_data_root_cached_empty_resolution_replaces_environment(
     await catalog.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
     monkeypatch.setattr(config, "plugin_catalog", catalog)
-    monkeypatch.setattr(config.setting.uv, "resolution_cache", True)
     monkeypatch.syspath_prepend(
         str(config.source_path / "plugins" / "auto_mas_core" / "src")
     )
@@ -420,38 +284,16 @@ async def test_blank_data_root_cached_empty_resolution_replaces_environment(
     try:
         await manager.initialize()
         assert manager.initialized is True
-        site = ops.site_dir(activate=False)
-        marker = site.parent / "environment.json"
-        assert site.is_dir()
-        assert marker.is_file()
         core = registry.by_name("auto_mas_core")
         assert core is not None and core.info.state == PluginState.ENABLED
-        assert len(compilations) >= 1
-        assert (config.data_path / precheck._RESOLUTION_CACHE_FILE).is_file()
+        assert compilations == []
     finally:
         await manager.shutdown()
 
-    # 环境记录丢失触发重建，此时解析缓存命中空解，候选目录必须仍被创建并完成替换。
-    marker.unlink()
-    before = len(compilations)
-    restarted = _PluginManager()
-    try:
-        await restarted.initialize()
-        assert restarted.initialized is True
-        assert site.is_dir()
-        assert marker.is_file()
-        core = registry.by_name("auto_mas_core")
-        assert core is not None and core.info.state == PluginState.ENABLED
-        assert len(compilations) == before
-    finally:
-        await restarted.shutdown()
-
 
 @pytest.mark.asyncio
-async def test_cached_yanked_release_is_rejected_and_reparsed_with_real_uv(
-    tmp_path, monkeypatch
-):
-    """真实 uv：缓存里的版本被撤回后，安装阶段拒绝它并重新选出可装候选。"""
+async def test_yanked_release_is_rejected_with_real_uv(tmp_path, monkeypatch):
+    """真实 uv：版本被撤回后重新求解选出可装候选。"""
     import functools
     import http.server
     import threading
@@ -503,13 +345,10 @@ async def test_cached_yanked_release_is_rejected_and_reparsed_with_real_uv(
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    cache_file = tmp_path / "cache.json"
     try:
         monkeypatch.delenv("UV_DEFAULT_INDEX", raising=False)
         monkeypatch.delenv("UV_INDEX_URL", raising=False)
         monkeypatch.setenv("UV_NO_CACHE", "1")
-        monkeypatch.setattr(precheck, "_resolution_cache_enabled", lambda: True)
-        monkeypatch.setattr(precheck, "_resolution_cache_path", lambda: cache_file)
         monkeypatch.setattr(
             precheck,
             "candidates",
@@ -523,7 +362,6 @@ async def test_cached_yanked_release_is_rejected_and_reparsed_with_real_uv(
         }
         warm = await precheck.resolve_environment(**kwargs)
         assert warm.ok and warm.resolved == ("demo",)
-        assert "demo==1.0" in cache_file.read_text(encoding="utf-8")
 
         write_wheel("2.0")
         write_page(True)
@@ -532,7 +370,6 @@ async def test_cached_yanked_release_is_rejected_and_reparsed_with_real_uv(
         assert result.ok and result.resolved == ("demo",)
         assert (destination / "demo-2.0.dist-info").is_dir()
         assert not (destination / "demo-1.0.dist-info").exists()
-        assert "demo==2.0" in cache_file.read_text(encoding="utf-8")
     finally:
         server.shutdown()
         server.server_close()
@@ -581,3 +418,32 @@ async def test_removed_local_plugin_stays_visible_without_becoming_remote_depend
     assert record._project_dir is None
     assert precheck.plugin_targets(registry.values()) == []
     assert registry.by_name("unpublished-local") is record
+
+
+def test_resolve_mountable_plugins_top_down_missing_set():
+    """自顶向下欠条名单 BFS：单点常数、双亲依赖、重复边合并、环与自环均一次结算。"""
+    resolution = precheck.resolve_mountable_plugins(
+        core_version="5.10.0b2.dev6",
+        fixed_versions={"pydantic": "2.11.0"},
+        plugins={
+            "ok-a": ("1.0.0", ["auto-mas-core>=5.9,<6", "pydantic>=2"]),
+            "bad-core": ("1.0.0", ["auto-mas-core>=5.10.0b2,<6"]),
+            "bad-host": ("1.0.0", ["auto-mas-core>=5,<6", "pydantic<2"]),
+            "child-blocked": ("1.0.0", ["ok-a>=1.0", "bad-core>=1.0"]),
+            "dup-edge-fail": ("1.0.0", ["ok-a>=1.0", "ok-a>=2.0"]),
+            "dup-edge-ok": ("1.0.0", ["ok-a>=1.0", "ok-a<2.0"]),
+            "missing-dep": ("1.0.0", ["auto-mas-core>=5,<6", "removed-by-host>=1.0"]),
+            "cycle-x": ("1.0.0", ["cycle-y>=1.0"]),
+            "cycle-y": ("1.0.0", ["cycle-x>=1.0"]),
+            "self-loop": ("1.0.0", ["self-loop>=1.0"]),
+        },
+    )
+    assert resolution.allowed == frozenset({"ok-a", "dup-edge-ok"})
+    assert "bad-core" in resolution.blocked
+    assert "auto_mas_core" in resolution.blocked["bad-core"][0]
+    assert "pydantic" in resolution.blocked["bad-host"][0]
+    assert "removed-by-host" in resolution.blocked["missing-dep"][0]
+    assert "bad-core" in resolution.blocked["child-blocked"][0]
+    assert "ok-a" in resolution.blocked["dup-edge-fail"][0]
+    assert "cycle-x" in resolution.blocked and "cycle-y" in resolution.blocked
+    assert "self-loop" in resolution.blocked

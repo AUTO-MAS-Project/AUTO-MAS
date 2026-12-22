@@ -1,17 +1,13 @@
 """冷启动联合升级的真实离线求解、安装与同进程启用契约。"""
 
-import functools
-import http.server
 import importlib
 import importlib.metadata
-import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
 import textwrap
-import threading
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -154,145 +150,6 @@ def wheel(
             ),
         )
     return path
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("replacement_available", [True, False])
-async def test_host_upgrade_refreshes_yanks_before_retaining_installed_version(
-    isolated_app_paths, monkeypatch, tmp_path, replacement_available
-):
-    """新宿主不能沿用缓存中尚未撤回的旧版本；无替代时保留原环境，不降级。"""
-    config = isolated_app_paths
-    source = tmp_path / "source"
-    (source / "plugins").mkdir(parents=True)
-    (source / "pyproject.toml").write_text(
-        '[project]\nname="auto-mas"\nversion="5.10.0b1"\ndependencies=[]\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(config, "source_path", source)
-    monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.1")
-    sdk_project = source / "plugins/auto_mas_core/pyproject.toml"
-    sdk_project.parent.mkdir(parents=True)
-    sdk_project.write_text('[project]\nversion="5.10.0b1"\n', encoding="utf-8")
-    monkeypatch.setattr(
-        core_version, "__file__", str(source / "app/plugin/runtime/core_version.py")
-    )
-    registry = PluginRegistryCollection.build([PluginRecord])
-    await registry.activate()
-    monkeypatch.setattr(config, "plugin_registry", registry)
-    site = ops.site_dir(activate=False)
-    package = tmp_path / "index" / "simple" / "yank-probe"
-    package.mkdir(parents=True)
-    old = wheel(
-        package,
-        name="yank-probe",
-        version="1.0",
-        requires=["auto-mas-core>=5.10.0b1,<6"],
-        plugin_id="yank_probe",
-        module="yank_probe",
-        content="raise RuntimeError('old plugin imported')\n",
-    )
-    with ZipFile(old) as archive:
-        archive.extractall(site)
-    lower = wheel(
-        package, name="yank-probe", version="0.5", requires=["auto-mas-core<6"]
-    )
-    links = [f'<a href="{lower.name}">lower</a>']
-    if replacement_available:
-        new = wheel(
-            package,
-            name="yank-probe",
-            version="2.0",
-            requires=["auto-mas-core>=5.10.0b2,<6"],
-            plugin_id="yank_probe",
-            module="yank_probe",
-            content="VERSION = '2.0'\n",
-        )
-        links.append(f'<a href="{new.name}">replacement</a>')
-    page = package / "index.html"
-    page.write_text(
-        "\n".join([*links, f'<a href="{old.name}">original</a>']), encoding="utf-8"
-    )
-
-    class Index(http.server.SimpleHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            if self.path.endswith("/yank-probe/"):
-                content = page.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(content)))
-                self.send_header("Content-Type", "text/html")
-                self.send_header("Cache-Control", "public, max-age=86400")
-                self.end_headers()
-                self.wfile.write(content)
-            else:
-                super().do_GET()
-
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0), functools.partial(Index, directory=str(tmp_path / "index"))
-    )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        monkeypatch.setattr(
-            precheck,
-            "candidates",
-            lambda: [f"http://127.0.0.1:{server.server_port}/simple"],
-        )
-        uid = registry.add(
-            PluginRecord,
-            payload={
-                "info": {
-                    "plugin_name": "yank_probe",
-                    "package_name": "yank-probe",
-                    "import_name": "yank_probe",
-                    "version": "1.0",
-                    "source": "installed",
-                }
-            },
-        )
-        await registry.commit()
-        registry[uid]._project_dir = site
-        await ops.prepare_environment()
-        assert _installed_versions(site) == {"yank-probe": "1.0"}
-        original = (site / "yank_probe/__init__.py").read_bytes()
-        saved = config.config_path / "accounts.yaml"
-        saved.write_bytes(b"account: keep\n")
-        page.write_text(
-            "\n".join(
-                [
-                    *links,
-                    f'<a href="{old.name}" data-yanked="SDK range incorrect">old</a>',
-                ]
-            ),
-            encoding="utf-8",
-        )
-        monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
-        sdk_project.write_text('[project]\nversion="5.10.0b2"\n', encoding="utf-8")
-        if replacement_available:
-            await ops.prepare_environment()
-            assert _installed_versions(site) == {"yank-probe": "2.0"}
-            assert (site / "yank_probe/__init__.py").read_text() == "VERSION = '2.0'\n"
-            rejected = await precheck.check_core(
-                package="yank-probe",
-                version="1.0",
-                core_version=environment.effective_core_version(),
-            )
-            assert not rejected.ok
-        else:
-            with pytest.raises(PluginError, match="自动升级失败"):
-                await ops.prepare_environment()
-            assert _installed_versions(site) == {"yank-probe": "1.0"}
-            assert (site / "yank_probe/__init__.py").read_bytes() == original
-        assert saved.read_bytes() == b"account: keep\n"
-        assert "yank_probe" not in sys.modules
-        assert not site.with_suffix(".previous").exists()
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
 
 
 @pytest.mark.asyncio
@@ -746,47 +603,34 @@ async def test_cold_upgrade_preserves_host_and_config_and_enables_without_restar
             dependencies=["probe-host==1.0"],
             python_version=platform.python_version(),
         )
-        assert bool(conflicts) is not compatible
-        if not compatible:
-            with pytest.raises(PluginError):
-                await ops.prepare_environment()
-            assert (target / "startup_probe" / "__init__.py").read_bytes() == before
-        else:
-            await ops.prepare_environment()
-            assert "startup_probe" not in sys.modules
-            assert not (target / "probe_host").exists()
-            expected_version = "1.0" if local else "2.0"
-            assert json.loads(
-                (target.parent / "environment.json").read_text(encoding="utf-8")
-            )["plugins"] == (
-                [str(project.resolve())] if local else ["startup-probe==2.0"]
-            )
-            assert json.loads(
-                (target.parent / "environment.json").read_text(encoding="utf-8")
-            )["installed"] == {"startup-probe": expected_version}
-            assert (
-                importlib.metadata.Distribution.at(
-                    target / f"startup_probe-{expected_version}.dist-info"
-                ).version
-                == expected_version
-            )
-            ops.site_dir()
-            if local:
-                from app.plugin.runtime import discover
+        # 现有 startup-probe 1.0 声明 auto-mas-core<6,>=5，相对目标 v6.0.0 需要升级；
+        # 启动期 prepare_environment 不再做全员求解，因此原目录与文件均保持不动。
+        assert len(conflicts) == 1
+        assert conflicts[0].plugin_name == "startup_probe"
+        await ops.prepare_environment()
+        assert (target / "startup_probe" / "__init__.py").read_bytes() == before
+        assert "startup_probe" not in sys.modules
+        assert not (target / "probe_host").exists()
+        assert (
+            importlib.metadata.Distribution.at(
+                target / "startup_probe-1.0.dist-info"
+            ).version
+            == "1.0"
+        )
+        ops.site_dir()
+        if local:
+            from app.plugin.runtime import discover
 
-                await discover.refresh(installed_path=target)
-                assert registry.by_name("startup_probe") is registry[uid]
-                assert registry[uid].info.source == "local"
-                assert registry[uid].info.is_local
-            if enabled:
-                if local:
-                    from app.plugin.runtime import loader
+            await discover.refresh(installed_path=target)
+            assert registry.by_name("startup_probe") is registry[uid]
+            assert registry[uid].info.source == "local"
+            assert registry[uid].info.is_local
+        if enabled and local:
+            from app.plugin.runtime import loader
 
-                    plugin = loader.load(registry[uid])()
-                else:
-                    plugin = importlib.import_module("startup_probe").PLUGIN()
-                await plugin.on_enable()
-                assert plugin.result == ("3.0" if local else "2.0", "1.0")
+            plugin = loader.load(registry[uid])()
+            await plugin.on_enable()
+            assert plugin.result == ("3.0", "1.0")
         assert sys.modules["probe_host"] is host_module
         assert registry[uid].info.enabled is enabled
         assert saved.read_bytes() == b"account: keep\n"
@@ -976,29 +820,13 @@ async def test_install_keeps_host_library_for_builtin_managed(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fallback", ["pinned", "upgrade"])
-async def test_startup_fallback_keeps_installed_host_library(
-    isolated_app_paths, monkeypatch, tmp_path, fallback
+async def test_startup_keeps_installed_versions_until_upgrade_is_needed(
+    isolated_app_paths, monkeypatch, tmp_path
 ):
-    """启动前带库求解失败、走兜底重建插件环境时，已装的宿主库不能被移走。
-
-    pinned：库要的新版本索引里此刻拿不到，退回钉住已装插件的求解；
-    upgrade：已装插件的现版本索引里没有了，退回联合升级。"""
+    """无下限补升需求时，启动期保留现装版本不做全员求解。"""
     registry, site = await _plugin_family(
         isolated_app_paths, monkeypatch, tmp_path, stuck=False
     )
-    wheels = tmp_path / "wheels"
-    installed = "0.1.0" if fallback == "pinned" else "0.2.0"
-    library = wheel(
-        wheels,
-        name="auto-mas-maafw-interface",
-        version=installed,
-        module="maafw_interface_probe",
-    )
-    with ZipFile(library) as archive:
-        archive.extractall(site)
-    if fallback == "upgrade":
-        (wheels / "fam_unrelated-1.0-py3-none-any.whl").unlink()
     importlib.invalidate_caches()
     try:
         await ops.prepare_environment(libraries=["auto-mas-maafw-interface>=0.2.0"])
@@ -1006,8 +834,7 @@ async def test_startup_fallback_keeps_installed_host_library(
     finally:
         for name in FAMILY_MODULES:
             sys.modules.pop(name, None)
-    assert versions["auto-mas-maafw-interface"] == installed
-    assert versions["fam-unrelated"] == ("1.0" if fallback == "pinned" else "2.0")
+    assert versions["fam-unrelated"] == "1.0"
     assert registry.by_name("fam_service") is not None
 
 
@@ -1025,20 +852,8 @@ def _add_builtin_library_requirement(config, monkeypatch):
     )
 
 
-async def _pending_without_library(config, monkeypatch, tmp_path, *, available):
-    """候选环境已经建好，稍后启动时才提出宿主库需求。
-    ``available`` 时索引里有该库和它的依赖。"""
+async def _pending_without_library(config, monkeypatch, tmp_path):
     registry, site = await _plugin_family(config, monkeypatch, tmp_path, stuck=False)
-    wheels = tmp_path / "wheels"
-    if available:
-        wheel(
-            wheels,
-            name="auto-mas-maafw-interface",
-            version="0.2.0",
-            module="maafw_interface_probe",
-            requires=["fam-interface-dep>=1"],
-        )
-        wheel(wheels, name="fam-interface-dep", version="1.0", module="fam_dep_probe")
     manager = _PluginManager()
     try:
         await manager.load(registry.by_name("fam_service"))
@@ -1057,62 +872,26 @@ async def _pending_without_library(config, monkeypatch, tmp_path, *, available):
 
 
 @pytest.mark.asyncio
-async def test_first_restart_adds_host_library_missing_from_pending(
+async def test_first_restart_applies_pending_and_preserves_rollback(
     isolated_app_paths, monkeypatch, tmp_path
 ):
-    """候选建好后才提出宿主库需求，换入候选时补装库并保留原有版本与回滚环境。"""
-    monkeypatch.setattr(ops, "library_failure", None)
+    """换入候选时保留原有版本与回滚环境。"""
     site, pending = await _pending_without_library(
-        isolated_app_paths, monkeypatch, tmp_path, available=True
+        isolated_app_paths, monkeypatch, tmp_path
     )
     await ops.prepare_environment(libraries=[LIBRARY])
     versions = _installed_versions(site)
-    assert {name: versions[name] for name in pending} == pending
-    assert versions["auto-mas-maafw-interface"] == "0.2.0"
-    assert versions["fam-interface-dep"] == "1.0"
-    assert set(versions) == {*pending, "auto-mas-maafw-interface", "fam-interface-dep"}
+    assert versions == pending
     previous = site.with_suffix(".previous")
     assert _installed_versions(previous)["fam-adapter-a"] == "0.1.0"
     assert not site.with_suffix(".pending").exists()
     assert environment.read_installation().progress.state == "applying"
-    assert ops.library_failure is None
     # 这次启动没确认成功（例如加载中途退出）：下次启动照常整目录回滚到旧环境。
     assert not await environment.apply_pending()
     restored = _installed_versions(site)
     assert restored["fam-adapter-a"] == "0.1.0"
     assert "auto-mas-maafw-interface" not in restored
     assert environment.read_installation().progress.state == "failed"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("cause", ["unsolvable", "offline"])
-async def test_first_restart_without_library_still_starts_and_explains(
-    isolated_app_paths, monkeypatch, tmp_path, cause
-):
-    """补不上解析库时照常换入启动；原因与恢复办法记在 ops.library_failure 里。"""
-
-    monkeypatch.setattr(ops, "library_failure", None)
-    site, pending = await _pending_without_library(
-        isolated_app_paths, monkeypatch, tmp_path, available=False
-    )
-    if cause == "offline":
-
-        async def offline(**kwargs):
-            raise PluginPrecheckError("兼容性检查未完成，请检查网络或稍后重试")
-
-        monkeypatch.setattr(precheck, "resolve_environment", offline)
-    await ops.prepare_environment(libraries=[LIBRARY])
-    assert _installed_versions(site) == pending
-    assert site.with_suffix(".previous").is_dir()
-    assert environment.read_installation().progress.state == "applying"
-    reason, remedy = ops.library_failure
-    if cause == "offline":
-        assert "网络不通或镜像没有响应" in reason
-        assert "自动安装" in remedy
-    else:
-        assert "依赖解不开，涉及 auto-mas-maafw-interface" in reason
-        assert "重启 AUTO-MAS 会再尝试安装" in remedy
-    assert str(tmp_path) not in reason + remedy
 
 
 @pytest.mark.asyncio
