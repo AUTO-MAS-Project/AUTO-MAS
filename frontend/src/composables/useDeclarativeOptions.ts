@@ -164,6 +164,7 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
   }
   function stateFor(group: string, hint: DeclarativeHint) {
     const query = queryFor(group, hint)
+    const sessionOptions = hint.endpoint?.startsWith('/api/execution-session/options?')
     return (
       query && {
         error: {
@@ -171,7 +172,13 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
             ? apiErrorMessage(query.error, t('core.scripts.optionsLoadFailed'))
             : null,
         },
-        loading: { value: query.isFetching },
+        // Keep an already-open select usable during a background admission refresh.
+        loading: { value: sessionOptions ? query.isPending : query.isFetching },
+        refreshOnOpen: sessionOptions
+          ? () => {
+              void query.refetch({ cancelRefetch: false })
+            }
+          : undefined,
         execute: () => query.refetch(),
       }
     )
@@ -180,7 +187,7 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
     if (hint.endpoint?.startsWith('/api/execution-session/options?'))
       return (queryFor(group, hint)?.data ?? []).map(({ disabled_reason, ...option }) => ({
         ...option,
-        label: executionSessionOptionLabel(option.label, disabled_reason, t),
+        label: executionSessionOptionLabel(option.label, { ...option, disabled_reason }, t),
       }))
     if (hint.option_source) return queryFor(group, hint)?.data ?? []
     if (hint.endpoint)

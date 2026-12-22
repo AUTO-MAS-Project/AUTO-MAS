@@ -862,6 +862,10 @@ async def test_desktop_batch_keeps_first_admission_and_allows_preview(
         headers={local_control_auth.CONTROL_HEADER: "test"},
     ) as client:
         path = "/internal/execution-session/temporary"
+        initial = (await client.post(path, json={**body, "preview": True})).json()
+        body["expectedRevisions"] = {
+            row["queueId"]: row["planRevision"] for row in initial["results"]
+        }
         accepted, rejected = (await client.post(path, json=body)).json()["results"]
         assert accepted["taskId"] and rejected["reason"] == "environment_change_pending"
         preview = (await client.post(path, json={**body, "preview": True})).json()[

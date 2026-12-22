@@ -22,6 +22,14 @@ const busy = ref(false)
 const picker = ref(false)
 const restoring = ref(false)
 const error = ref<'task' | 'control' | 'close'>()
+const taskErrorCode = ref('')
+const taskErrorText = computed(() => {
+  const labels = state.value?.labels
+  if (!labels) return ''
+  return Object.prototype.hasOwnProperty.call(labels.taskErrors, taskErrorCode.value)
+    ? labels.taskErrors[taskErrorCode.value]
+    : labels.taskFailed
+})
 const showMasHint = ref(false)
 let hintTimer: ReturnType<typeof setTimeout> | undefined
 const prompt = shallowRef<PreviewPrompt>()
@@ -134,10 +142,12 @@ async function act(action: () => Promise<void>, kind: 'task' | 'control' = 'task
   busy.value = true
   stateRequest++
   error.value = undefined
+  taskErrorCode.value = ''
   showMasHint.value = false
   try {
     await action()
-  } catch {
+  } catch (cause) {
+    if (kind === 'task') taskErrorCode.value = String(cause).split(': ').at(-1) ?? ''
     error.value = kind
   } finally {
     await refresh()
@@ -256,7 +266,7 @@ onBeforeUnmount(() => {
               ? state.labels.controlFailed
               : error === 'close'
                 ? state.labels.dialog.failed
-                : state.labels.taskFailed
+                : taskErrorText
           "
         />
         <Alert
@@ -279,7 +289,7 @@ onBeforeUnmount(() => {
       :after-close="restorePreview"
       @ok="runOnce"
     >
-      <Alert v-if="error" type="warning" show-icon :message="state.labels.taskFailed" />
+      <Alert v-if="error" type="warning" show-icon :message="taskErrorText" />
       <Select
         v-model:value="target"
         class="task-target"

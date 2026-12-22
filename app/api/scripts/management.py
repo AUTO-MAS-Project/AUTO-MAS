@@ -280,7 +280,7 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
         reason = None
         desktop_session_supported = None
         if script.scriptId and index:
-            from app.execution_session.temporary import query_task_reason
+            from app.execution_session.admission import query_task_reason
 
             entry = Config.ScriptConfig[script.scriptId]
             editor = config_editor_context(entry)

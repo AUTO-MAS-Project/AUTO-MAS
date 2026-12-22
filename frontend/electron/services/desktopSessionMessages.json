@@ -259,7 +259,10 @@
       "plugin_unavailable": "托管插件当前不可用。"
     },
     "dispatchReasons": {
-      "environment_change_pending": "后端正在准备重启或变更环境，请稍后再派发任务。"
+      "environment_change_pending": "后端正在准备重启或变更环境，请稍后再派发任务。",
+      "no_runnable_tasks": "本轮没有可执行的项目，未启动任务。",
+      "temporary_plan_changed": "预览后任务范围或运行条件已改变。请重新启动并确认。",
+      "temporary_preview_unsupported": "后端不支持核对临时任务预览，请更新后端再试。"
     },
     "pendingReboot": {
       "waitingTitle": "已保留设置，等待 Windows 重启",
@@ -271,7 +274,8 @@
       "interruptedTitle": "上次修复或撤销未完成",
       "undoServiceLimited": "如果想撤销，请在重启前先点「撤销本轮修复」。本轮修改且之后未改动的远程桌面、分身设置和服务启动类型可先还原；无法确认归属的远程桌面服务 (TermService) 不会自动停止。若仍有未还原项，请在服务停止或 Windows 重启后重试撤销。",
       "undoConfirm": "需要管理员权限。只还原本轮修复后未被改动的设置，不覆盖你之后的修改。"
-    }
+    },
+    "runtimeCheckHint": "启动时复核"
   },
   "en-US": {
     "optionDisabledReason": {
@@ -533,7 +537,10 @@
       "plugin_unavailable": "The script adapter is currently unavailable."
     },
     "dispatchReasons": {
-      "environment_change_pending": "The backend is preparing to restart or change its environment. Try starting the task again later."
+      "environment_change_pending": "The backend is preparing to restart or change its environment. Try starting the task again later.",
+      "no_runnable_tasks": "No items are scheduled to run this time. No task was started.",
+      "temporary_plan_changed": "The selection or its requirements changed after preview. Start again to review it.",
+      "temporary_preview_unsupported": "Update the backend before starting a task: it cannot verify this preview."
     },
     "pendingReboot": {
       "waitingTitle": "Settings kept, awaiting a Windows restart",
@@ -545,7 +552,8 @@
       "interruptedTitle": "Repair or undo incomplete",
       "undoServiceLimited": "If you want to undo, select Undo this repair before restarting. This can restore unchanged Remote Desktop settings, desktop session settings, and the service startup type. MAS will not stop Remote Desktop Services (TermService) unless it can identify the instance. If any changes remain, retry the undo after the service stops or Windows restarts.",
       "undoConfirm": "Administrator permission is required. Only settings that still match this repair will be restored. Later changes are kept."
-    }
+    },
+    "runtimeCheckHint": "Checked again at launch"
   },
   "ja-JP": {
     "optionDisabledReason": {
@@ -807,7 +815,10 @@
       "plugin_unavailable": "現在、スクリプトプラグインを利用できません。"
     },
     "dispatchReasons": {
-      "environment_change_pending": "バックエンドの再起動または環境変更を準備しています。しばらくしてからタスクを開始してください。"
+      "environment_change_pending": "バックエンドの再起動または環境変更を準備しています。しばらくしてからタスクを開始してください。",
+      "no_runnable_tasks": "今回は実行可能な項目がないため、タスクを開始しませんでした。",
+      "temporary_plan_changed": "プレビュー後に実行対象または条件が変わりました。もう一度開始して確認してください。",
+      "temporary_preview_unsupported": "このバックエンドではプレビューを検証できません。更新してから再試行してください。"
     },
     "pendingReboot": {
       "waitingTitle": "設定を保持しました。Windows の再起動待ち",
@@ -819,7 +830,8 @@
       "interruptedTitle": "前回の修復または取り消しが未完了です",
       "undoServiceLimited": "取り消す場合は、再起動の前に「今回の修復を元に戻す」を選んでください。修復後に変更していないリモート デスクトップと分身の設定やサービスのスタートアップの種類は元に戻せますが、実行中のリモート デスクトップ サービス (TermService) を特定できない場合は停止しません。残った項目は、サービスの停止後または Windows の再起動後にもう一度取り消してください。",
       "undoConfirm": "管理者権限が必要です。今回の修復後に変更されていない設定だけを元に戻します。"
-    }
+    },
+    "runtimeCheckHint": "開始時に再確認"
   },
   "zh-TW": {
     "optionDisabledReason": {
@@ -1081,7 +1093,10 @@
       "plugin_unavailable": "託管外掛當前不可用。"
     },
     "dispatchReasons": {
-      "environment_change_pending": "後端正在準備重啟或變更環境，請稍後再派發任務。"
+      "environment_change_pending": "後端正在準備重啟或變更環境，請稍後再派發任務。",
+      "no_runnable_tasks": "本輪沒有可執行的項目，未啟動任務。",
+      "temporary_plan_changed": "預覽後任務範圍或執行條件已改變。請重新啟動並確認。",
+      "temporary_preview_unsupported": "後端不支援核對臨時任務預覽，請更新後端再試。"
     },
     "pendingReboot": {
       "waitingTitle": "已保留設定，等待 Windows 重新啟動",
@@ -1093,7 +1108,8 @@
       "interruptedTitle": "上次修復或復原尚未完成",
       "undoServiceLimited": "若要復原，請在重新啟動前先點「復原本次修復」。本次修復修改且之後未變更的遠端桌面、分身設定和服務啟動類型可以先還原；無法確認歸屬的遠端桌面服務 (TermService) 不會自動停止。若仍有項目未還原，請在服務停止或 Windows 重新啟動後重試復原。",
       "undoConfirm": "需要系統管理員權限。只會還原本次修復後未變更的設定，不會覆蓋你後來的變更。"
-    }
+    },
+    "runtimeCheckHint": "啟動時複核"
   },
   "de-DE": {
     "optionDisabledReason": {
@@ -1355,7 +1371,10 @@
       "plugin_unavailable": "Der Script-Adapter ist derzeit nicht verfügbar."
     },
     "dispatchReasons": {
-      "environment_change_pending": "Das Backend bereitet sich darauf vor, seine Umgebung neu zu starten oder zu ändern. Versuchen Sie die Aufgabe später erneut zu starten."
+      "environment_change_pending": "Das Backend bereitet sich darauf vor, seine Umgebung neu zu starten oder zu ändern. Versuchen Sie die Aufgabe später erneut zu starten.",
+      "no_runnable_tasks": "Für diesen Lauf stehen keine Einträge an. Es wurde keine Aufgabe gestartet.",
+      "temporary_plan_changed": "Die Auswahl oder ihre Voraussetzungen haben sich nach der Vorschau geändert. Bitte erneut starten und prüfen.",
+      "temporary_preview_unsupported": "Das Backend kann diese Vorschau nicht prüfen. Bitte aktualisieren und erneut versuchen."
     },
     "pendingReboot": {
       "waitingTitle": "Einstellungen beibehalten. Windows-Neustart ausstehend",
@@ -1367,7 +1386,8 @@
       "interruptedTitle": "Reparatur oder Wiederherstellung nicht abgeschlossen",
       "undoServiceLimited": "Wenn Sie die Reparatur rückgängig machen möchten, wählen Sie vor dem Neustart „Diese Reparatur rückgängig machen“. Unveränderte Einstellungen für Remotedesktop und die Desktop-Sitzung sowie der Dienststarttyp lassen sich wiederherstellen. Die Remotedesktopdienste (TermService) werden nur gestoppt, wenn ihre laufende Instanz eindeutig erkannt wird. Sind noch Änderungen offen, versuchen Sie es erneut, sobald der Dienst beendet oder Windows neu gestartet wurde.",
       "undoConfirm": "Administratorrechte sind erforderlich. Nur Einstellungen, die noch dieser Reparatur entsprechen, werden zurückgesetzt. Spätere Änderungen bleiben erhalten."
-    }
+    },
+    "runtimeCheckHint": "Beim Start erneut geprüft"
   },
   "sv-SE": {
     "optionDisabledReason": {
@@ -1629,7 +1649,10 @@
       "plugin_unavailable": "Skript adaptern är för närvarande inte tillgänglig."
     },
     "dispatchReasons": {
-      "environment_change_pending": "Backend förbereder sig för att starta om eller ändra sin miljö. Försök att starta uppgiften igen senare."
+      "environment_change_pending": "Backend förbereder sig för att starta om eller ändra sin miljö. Försök att starta uppgiften igen senare.",
+      "no_runnable_tasks": "Det finns inget att köra den här gången. Ingen uppgift startades.",
+      "temporary_plan_changed": "Urvalet eller villkoren ändrades efter förhandsvisningen. Starta igen och kontrollera urvalet.",
+      "temporary_preview_unsupported": "Uppdatera backend innan du startar en uppgift. Den kan inte verifiera förhandsvisningen."
     },
     "pendingReboot": {
       "waitingTitle": "Inställningarna har sparats. Väntar på omstart av Windows",
@@ -1641,6 +1664,7 @@
       "interruptedTitle": "Reparationen eller återställningen slutfördes inte",
       "undoServiceLimited": "Om du vill ångra reparationen, välj Ångra den här reparationen före omstarten. Inställningar för fjärrskrivbord, skrivbordssessionen och tjänstens starttyp kan återställas om de inte har ändrats sedan reparationen. Fjärrskrivbordstjänsten (TermService) stoppas inte om instansen inte kan identifieras. Om något återstår, försök ångra igen när tjänsten har stoppats eller Windows har startats om.",
       "undoConfirm": "Administratörsbehörighet krävs. Bara inställningar som fortfarande motsvarar reparationen återställs. Senare ändringar behålls."
-    }
+    },
+    "runtimeCheckHint": "Kontrolleras igen vid start"
   }
 }

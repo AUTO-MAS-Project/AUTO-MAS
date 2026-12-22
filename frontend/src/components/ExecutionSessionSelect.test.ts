@@ -93,8 +93,12 @@ describe('ExecutionSessionSelect', () => {
       selectProps.onDropdownVisibleChange?.(true)
       await flush()
       expect(fetchOptions).toHaveBeenCalledTimes(2)
-      expect(selectProps.options?.find(item => item.value === 'local_user:user3')?.disabled).toBe(
-        false
+      expect(selectProps.options?.find(item => item.value === 'local_user:user3')).toMatchObject({
+        disabled: false,
+        label: 'user3 会话 · bootstrap.desktopSession.runtimeCheckHint',
+      })
+      expect(selectProps.options?.find(item => item.value === 'main')?.label).toBe(
+        'bootstrap.desktopSession.mainFallbackMainGroup'
       )
     } finally {
       view.app.unmount()

@@ -169,6 +169,7 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
     loading: actionBusy(group, hint) || state?.loading.value,
     error: props.errors[key] || validationErrors.value[key] || state?.error.value || undefined,
     retry: state?.error.value ? state.execute : undefined,
+    onOptionsOpen: state?.refreshOnOpen,
     onCommit: () => emit('commit', group, field),
     onBlur: () => emit('commit', group, field),
     onAction: () => emit('action', group, hint),
