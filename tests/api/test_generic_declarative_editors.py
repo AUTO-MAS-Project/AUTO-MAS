@@ -625,7 +625,13 @@ async def test_cross_base_restore_keeps_original_files_on_failure(
         set_base=set_base,
         restore=restore,
     )
-    monkeypatch.setattr(Config, "_restore_pool_resolver", lambda _: [pool])
+    from dataclasses import replace
+
+    from app.task.general.adapter import GeneralAdapter
+
+    monkeypatch.setattr(
+        GeneralAdapter, "decl", replace(GeneralAdapter.decl, restore_pools=(pool,))
+    )
     response = await post(
         "scripts/backup/restore",
         scriptId=str(script_uid),

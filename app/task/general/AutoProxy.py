@@ -24,8 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional, Protocol
 
-from app.config import ConfigCollection
-from app.core import Config, History, Notify, Publisher
+from app.core import Config, GameManager, History, Notify, Publisher
 from app.core.config.universal_plan import plan_directory, save_plan_config
 from app.core.history import HistorySaveError, aggregate_data
 from app.core.notify.localization import read_notification_text
@@ -33,7 +32,6 @@ from app.core.notify.task_content import (
     build_script_statistics_payload as build_script_statistics_payload,
 )
 from app.core.ws import protocol
-from app.models.config import GeneralConfig, GeneralUserConfig
 from app.models.emulator import DeviceBase
 from app.models.notification import LocalNotice
 from app.models.schema import (
@@ -42,10 +40,11 @@ from app.models.schema import (
     HistoryWrite,
     WSTaskNoticeData,
 )
-from app.models.task import LogRecord, ScriptItem
-from app.task.base import ScriptAutoProxyBase
-from app.task.client import client_executable_path
-from app.task.game import game_device_id
+from app.models.task import LogRecord
+from app.services import execute_script_task
+from app.task.client import ClientProcess, client_executable_path
+from app.task.game import game_device_id, game_target_id
+from app.task.mode_worker import AutoProxyWorker
 from app.task.proxy_helpers import (
     CONFIG_BASE_NATIVE,
     push_dispatch_log,
@@ -73,6 +72,7 @@ from app.utils.common.process.manager import (
     has_process_window,
     wait_process_window_ready,
 )
+from app.utils.common.process.scope import current_process_scope
 
 from .log_protocol import parse_marker
 
@@ -156,31 +156,35 @@ async def _failure_replay() -> HistoryAttachmentInput | None:
     return None
 
 
-class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
+class AutoProxyTask(AutoProxyWorker):
     """自动代理模式"""
 
-    def __init__(
-        self,
-        script_info: ScriptItem,
-        script_config: GeneralConfig,
-        user_config: ConfigCollection[GeneralUserConfig],
-        game_manager: ProcessManager | DeviceBase | None,
-    ):
-        super().__init__()
-
-        if script_info.task_info is None:
-            raise RuntimeError("ScriptItem 未绑定到 TaskItem")
-
-        self.task_info = script_info.task_info
+    def __init__(self, expander, user, config, *, device=None):
+        super().__init__(expander, user, config, device=device)
+        self.script_config = expander.script_config
+        self.cur_user_item = user
+        self.cur_user_uid = uuid.UUID(user.user_id)
+        self.cur_user_config = config
+        self.game_manager = None
         self._attempt_started = False
-        self._replay: asyncio.Task[HistoryAttachmentInput | None] | None = None
-        self.script_info = script_info
-        self.script_config = script_config
-        self.user_config = user_config
-        self.game_manager = game_manager
-        self.cur_user_item = self.script_info.user_list[self.script_info.current_index]
-        self.cur_user_uid = uuid.UUID(self.cur_user_item.user_id)
-        self.cur_user_config = self.user_config[self.cur_user_uid]
+        self._replay = None
+        self._user_scripts_started = False
+        self._log_progress = {}
+        self.run_complete = False
+        self.check_result = "-"
+        self.use_mas_config = True
+        self._plan = None
+        self._ticket = None
+
+    async def prepare(self):
+        game = self.script_config.Game
+        if game.Enabled:
+            if game.Type == "Emulator":
+                self.game_manager = await GameManager.get_emulator_instance(
+                    game_target_id(self.script_config), device=self.device
+                )
+            else:
+                self.game_manager = ClientProcess(self.device)
         script_config_path = self.script_config.Script.ConfigPath
         if script_config_path is None:
             raise ValueError("ConfigPath未配置，请检查路径设置")
@@ -195,6 +199,10 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             )
         else:
             plan = Config.PlanConfig[plan_id]
+            self._plan = plan
+            self._ticket = await plan.lock_s()
+            if Config.PlanConfig.get(plan_id) is not plan or plan.deleted:
+                raise ValueError("通用计划已删除或替换")
             self.plan_template_dir = plan_directory(
                 data_path=Config.data_path, plan=plan, script_id=script_id
             )
@@ -223,7 +231,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         self._push_log_processed = 0
         self._process_seen = False
 
-    async def check(self) -> str:
+    async def _check_account(self) -> str:
         if self.plan_template_dir is not None:
             ready = (
                 (self.plan_template_dir / self.script_config_path.name).is_file()
@@ -261,7 +269,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             )
         return "Pass"
 
-    async def prepare(self):
+    async def _prepare_attempts(self):
 
         self.general_process_manager = ProcessManager()
         self.wait_event = asyncio.Event()
@@ -395,7 +403,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         if arguments:
             logger.info(f"检测到游戏已在运行，本轮不会应用启动参数（{arguments}）")
 
-    async def main_task(self):
+    async def _run_attempts(self):
         """自动代理模式主逻辑"""
 
         # 初始化每日代理状态
@@ -406,7 +414,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             self.cur_user_config.Data.ProxyTimes = 0
             await self.cur_user_config.commit()
 
-        self.check_result = await self.check()
+        self.check_result = await self._check_account()
         if self.check_result != "Pass":
             if self.cur_user_item.status == "异常":
                 await Publisher.send(
@@ -428,7 +436,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                 await self.send_notice(level="info", message=line)
             return
 
-        await self.prepare()
+        await self._prepare_attempts()
         # 任务前脚本每账号一次，先于全部重试；后置脚本由收尾阶段成对执行
         await self.run_user_scripts_before()
 
@@ -713,7 +721,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
 
         # 回写的源是脚本跑完后的现场，只可能有两种真实情况：脚本按自己的逻辑写
         # 出了配置（存在且类型正确），或压根没写（不存在）。类型与模式不符已被
-        # GeneralManager.check() 在任务开始前拦掉；运行期间脚本若把这个路径换
+        # GeneralExpander.check() 在任务开始前拦掉；运行期间脚本若把这个路径换
         # 成另一种类型，那是不属于受支持契约的现场，跳过并如实记一条警告即可。
         if config_path_mode == "Folder":
             if not self.script_config_path.is_dir():
@@ -804,7 +812,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
 
         # MAS 侧还没为这个账号存过配置时（新建账号后直接跑自动代理）跳过下发、
         # 让脚本用它自己的配置 —— 与 ScriptConfig.set_general 同口径。路径模式
-        # 与目标类型的匹配已由 GeneralManager.check() 在任务开始前断言过。
+        # 与目标类型的匹配已由 GeneralExpander.check() 在任务开始前断言过。
         if config_path_mode == "Folder":
             if not mas_config_dir.is_dir():
                 logger.warning("MAS 中尚无该账号的配置, 跳过配置下发")
@@ -949,9 +957,15 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         """正常失败在关进程前采集，异常中止在收尾补发。"""
         if self._attempt_started and self._replay is None and not self.stopped_manually:
             self._replay = tasks.create_task(_failure_replay())
+            if scope := current_process_scope.get():
+
+                async def cancel_replay():
+                    self._replay.cancel()
+
+                scope.add_check("通用脚本失败回放", cancel_replay, timeout=1)
             await asyncio.sleep(0)
 
-    async def final_task(self):
+    async def _save_result(self):
 
         if self.check_result != "Pass":
             return
@@ -1044,7 +1058,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                 )
 
         # 将本次采集的推送日志回写到账号项，供调度器聚合到推送报告
-        self.user_state(self.cur_user_item).push_log = list(self.push_log_buffer)
+        self.expander.push_logs[self.cur_user_item.uid] = list(self.push_log_buffer)
 
         if capture is not None and history_records:
             # 回放被取消时仍要写历史。只等待任务结束，让收尾自身的取消正常传播。
@@ -1126,3 +1140,89 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             type=protocol.TASK_NOTICE,
             data=WSTaskNoticeData(level="error", message=f"自动代理任务出现异常: {e}"),
         )
+
+    @property
+    def stopped_manually(self):
+        return self.cancelled or self.task_info.info.status == "cancelled"
+
+    async def finish(self):
+        try:
+            try:
+                await self._save_result()
+            finally:
+                await self.run_user_scripts_after()
+        finally:
+            if self._ticket is not None:
+                await self._plan.unlock(self._ticket)
+
+    async def send_notice(self, *, level, message):
+        await Publisher.send(
+            id=self.task_info.task_id,
+            type=protocol.TASK_NOTICE,
+            data=WSTaskNoticeData(level=level, message=message),
+        )
+
+    @property
+    def run_timeout_seconds(self) -> float:
+        return self.script_config.Run.HardTimeLimit * 60
+
+    async def run_user_scripts_before(self) -> None:
+        """执行账号级任务前脚本；每账号一次，先于全部重试。"""
+
+        self._user_scripts_started = True
+        if getattr(self.cur_user_config.Info, "IfScriptBeforeTask", False):
+            await execute_script_task(
+                getattr(self.cur_user_config.Info, "ScriptBeforeTask", None),
+                "脚本前任务",
+            )
+
+    async def run_user_scripts_after(self) -> None:
+        """执行账号级任务后脚本；前置未执行过时跳过，保证成对且只一次。"""
+
+        if not self._user_scripts_started:
+            return
+        self._user_scripts_started = False
+        if getattr(self.cur_user_config.Info, "IfScriptAfterTask", False):
+            try:
+                await execute_script_task(
+                    getattr(self.cur_user_config.Info, "ScriptAfterTask", None),
+                    "脚本后任务",
+                )
+            except Exception as error:
+                message = f"账号任务后脚本执行失败：{error}"
+                logger.opt(exception=True).warning(message)
+                logs = self.cur_user_item.iter_history_logs()
+                if logs:
+                    await logs[-1][1].append_content(message + "\n")
+
+    async def main_logic(self):
+        timeout = asyncio.timeout(self.run_timeout_seconds)
+        try:
+            async with timeout:
+                await self._run_attempts()
+        except TimeoutError:
+            # 脚本内部的 TimeoutError 仍交给原异常流程处理。
+            if not timeout.expired():
+                raise
+
+            message = f"运行超过 {self.run_timeout_seconds / 60:g} 分钟，已终止"
+            user = self.cur_user_item
+            await user.set_state(status="异常")
+            if user.log_record:
+                record = user.log_record[max(user.log_record)]
+            else:
+                record = LogRecord()
+                record = await user.add_log_record(datetime.now().astimezone(), record)
+            await record.set_state(status=message)
+            await record.append_content(message)
+            await self.script_info.set_log(f"{message}\n正在中止相关程序")
+            logger.warning(f"{self.script_info.name} - {user.name}: {message}")
+
+    def is_log_stalled(self, latest_time, minutes, key="default"):
+        """以单调时钟计算日志停滞时长，独立于账号总时限。"""
+        now = time.monotonic()
+        previous, since = self._log_progress.get(key, (None, now))
+        if previous != latest_time:
+            since = now
+        self._log_progress[key] = (latest_time, since)
+        return now - since > minutes * 60

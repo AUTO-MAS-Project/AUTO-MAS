@@ -63,7 +63,6 @@ from app.models.config import (
     CLASS_BOOK,
     PLAN_BOOK,
     EmulatorConfig,
-    GameSignAccountGroup,
     GeneralConfig,
     GeneralUserConfig,
     GlobalConfig,
@@ -590,7 +589,7 @@ class AppConfig:
                     payload = source.model_dump(context={"audience": "persist"})
                     if isinstance(source, GeneralConfig):
                         # 日配置属于原脚本和原用户，复制托管后先沿用固定配置。
-                        for user in payload["UserData"]["data"].values():
+                        for user in payload["users"]["data"].values():
                             user.setdefault("Info", {})["PlanMode"] = "Fixed"
                 uid = self.ScriptConfig.add(
                     entry_type,
@@ -704,8 +703,6 @@ class AppConfig:
 
     def _native_user_defaults(self, script: ConfigEntry) -> dict[str, Any] | None:
         """返回常规建号的初始来源，不修改配置模型的存量缺省值。"""
-        if isinstance(script, GeneralConfig):
-            return {"Info": {"Base": _utils_constants.BASE_NATIVE}}
 
         if isinstance(script, ScriptEntry):
             from app.core import Plugin
@@ -737,7 +734,7 @@ class AppConfig:
         first_only: bool = False,
     ) -> tuple[
         uuid.UUID,
-        UserEntry | GeneralUserConfig,
+        UserEntry,
     ]:
         """添加账号配置"""
 
@@ -935,7 +932,11 @@ class AppConfig:
         user_config = script_users(script_config)[user_uid]
 
         with _script_config_access(type(script_config)):
-            if isinstance(user_config, UserEntry) and precondition is None:
+            if (
+                isinstance(user_config, UserEntry)
+                and not isinstance(user_config, GeneralUserConfig)
+                and precondition is None
+            ):
                 await _update_config_entry(user_config, data)
                 return True
             async with config_manager.execution_gate():
@@ -986,11 +987,8 @@ class AppConfig:
         if isinstance(script, ScriptEntry):
             from app.core import Plugin
 
-            return next(
-                d.supports_mod_avd
-                for d in Plugin.script_types.values()
-                if type(script) is d.script_type
-            )
+            decl = Plugin.script_decl(script)
+            return decl is not None and decl.supports_mod_avd
         handler = self._get_script_config_handler(script)
         return handler is not None and handler.supports_mod_avd
 
@@ -1041,7 +1039,7 @@ class AppConfig:
         user_config_dir = self.data_path / f"{script_id}/{user_id}"
         handler = self._get_script_config_handler(script_config)
         user = script_users(script_config)[user_uid]
-        if isinstance(user, UserEntry):
+        if isinstance(user, UserEntry) and not isinstance(user, GeneralUserConfig):
             directory = user.info.config_path
             if not directory:
                 raise ValueError("账号尚未提供可用的配置目录")

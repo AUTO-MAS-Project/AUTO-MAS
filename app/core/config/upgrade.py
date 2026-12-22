@@ -129,6 +129,14 @@ async def upgrade_data(
         await asyncio.to_thread(
             preserve_pre_upgrade, config.config_path, database_path=config.database_path
         )
+    # General 随宿主升级，已有 v2.4 档案也可能仍用 UserData。
+    await asyncio.to_thread(
+        backup_legacy_adapter_users,
+        config.config_path,
+        "general",
+        "GeneralConfig",
+        legacy_only=True,
+    )
     # 插件化升级一次性补齐存量配置所需实现，正常启动不自动补装。
     required = (
         required_adapter_plugins(config.config_path) if needs_plugin_upgrade else {}
@@ -776,23 +784,18 @@ async def upgrade_legacy_data(config: AppConfig) -> None:
 
 async def migrate_execution_sessions(config: AppConfig) -> None:
     """切换到逐项派发时调用。旧调度仍读取队列设置期间不能提前消费迁移。"""
-    from app.models.config import GeneralConfig, QueueItem
+    from app.models.config import QueueItem
 
     group = config.setting.DesktopSession
     if group.QueueSessionsMigrated and not group.Targets:
         return
-    changed: set[str] = set()
     pending: list[str] = []
     async with config_manager.transaction():
         if not group.QueueSessionsMigrated:
             for queue in config.QueueConfig.values():
                 desktop = queue.Info.ExecutionSession == "desktop"
                 for item in queue.QueueItem.values():
-                    script = config.ScriptConfig.get(item.Info.ScriptId)
                     target = "child_session" if desktop else "main"
-                    if desktop and isinstance(script, GeneralConfig):
-                        changed.add(script.Info.Name)
-                        target = "main"
                     await item.update(
                         QueueItem.model_validate(
                             {"Info": {"ExecutionSession": target}}
@@ -801,9 +804,7 @@ async def migrate_execution_sessions(config: AppConfig) -> None:
                     )
         for uid in group.Targets:
             entry = config.ScriptConfig.get(uid)
-            if isinstance(entry, GeneralConfig):
-                changed.add(entry.Info.Name)
-            elif isinstance(entry, ScriptEntry):
+            if isinstance(entry, ScriptEntry):
                 await entry.update(
                     type(entry).model_validate(
                         {"execution_session": {"target": "child_session"}}
@@ -826,17 +827,6 @@ async def migrate_execution_sessions(config: AppConfig) -> None:
         ),
         check_visibility=False,
     )
-    if changed:
-        config.startup_notices.append(
-            {
-                "level": "warning",
-                "title": "通用托管已改为在主桌面运行",
-                "lines": [
-                    "通用托管暂不支持桌面分身，单独启动和队列执行都将使用主桌面。",
-                    *sorted(changed),
-                ],
-            }
-        )
 
 
 async def _absorb_legacy_execution_session(config: AppConfig) -> None:
@@ -1827,7 +1817,7 @@ def _backup_legacy_adapter(
 
 
 def backup_legacy_adapter_users(
-    config_path: Path, adapter: str, config_type: str
+    config_path: Path, adapter: str, config_type: str, *, legacy_only: bool = False
 ) -> None:
     """首次接手内置托管索引时备份原文件，正文的加载和校验交给配置集合。"""
     for name in ("scripts.yaml", "ScriptConfig.json"):
@@ -1837,7 +1827,12 @@ def backup_legacy_adapter_users(
             continue
         document = _utils_io.read_dict_file(path)
         index = document.get("order", document.get("instances", []))
-        if any(item["type"] == config_type for item in index):
+        entries = document.get("data", document)
+        if any(
+            item["type"] == config_type
+            and (not legacy_only or "users" not in entries.get(item["uid"], {}))
+            for item in index
+        ):
             backup.parent.mkdir(parents=True, exist_ok=True)
             _utils_io.atomic_write(backup, path.read_bytes())
 

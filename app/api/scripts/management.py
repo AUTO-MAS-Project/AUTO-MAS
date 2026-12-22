@@ -214,7 +214,9 @@ def _plugin_available(config: object) -> bool:
     from app.models.config import ScriptEntry
     from app.plugin.types import PluginState
 
-    if not isinstance(config, ScriptEntry):
+    if type(config) is _config_models.GeneralConfig or not isinstance(
+        config, ScriptEntry
+    ):
         return True
     for record in Plugin.list_plugins():
         decl = Plugin.script_types.get(record.uid)

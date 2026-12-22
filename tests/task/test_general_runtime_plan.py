@@ -8,10 +8,10 @@ import pytest_asyncio
 from app.config import ConfigCollection, config_manager
 from app.core.config import universal_plan
 from app.core.history import HistoryStore
-from app.models.config import GeneralConfig, UniversalPlanConfig
+from app.models.config import UniversalPlanConfig
 from app.models.task import TaskMode
 from app.task.general import AutoProxy
-from app.task.general.manager import GeneralManager
+from app.task.general.manager import GeneralExpander
 from app.utils import UTC4
 from tests.support.scheduler import create_runtime_tree
 from tests.support.scheduler import scheduler as scheduler
@@ -139,7 +139,7 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     monkeypatch.setattr("app.task.general.manager.Notify", AsyncMock())
     sleep = asyncio.sleep
     monkeypatch.setattr(asyncio, "sleep", lambda delay: sleep(min(delay, 0.01)))
-    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: GeneralManager})
+    monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
     start_day = datetime.now(UTC4).date()
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
@@ -190,7 +190,61 @@ async def test_missing_plan_day_explains_skip_in_account_report(
         script_id=str(sid), user_id=str(first.uid)
     )
     await info.set_current_index(0)
-    await AutoProxy.AutoProxyTask(info, script, script.UserData, None).execution.run()
+    await AutoProxy.AutoProxyTask(GeneralExpander(info, script), user, first).run()
     assert user.status == "跳过"
     assert "计划表尚未配置" in user.result
     assert first.Data.ProxyTimes == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode, action, expected",
+    [
+        (TaskMode.SCRIPT_CONFIG, "save", "edited"),
+        (TaskMode.SCRIPT_CONFIG, "close", "account"),
+        (TaskMode.SCRIPT_CONFIG, "timeout", "account"),
+        (TaskMode.SCRIPT_VIEW, "save", "account"),
+    ],
+)
+async def test_general_native_session_restores_external_config(
+    scheduler, isolated_app_paths, tmp_path_factory, monkeypatch, mode, action, expected
+):
+    from app.core import Plugin
+
+    manager, scripts, _, sid = scheduler
+    script = scripts[sid]
+    uid = next(iter(script.users.keys()))
+    monkeypatch.chdir(isolated_app_paths.work_path)
+    external = tmp_path_factory.mktemp("external")
+    exe = external / "settings.exe"
+    exe.touch()
+    native = external / "settings.ini"
+    native.write_text("original")
+    script.Script.ScriptPath = exe
+    script.Script.ConfigPath = native
+    script.Script.LogPath = external / "run.log"
+    await script.commit()
+    saved = (
+        isolated_app_paths.data_path / str(sid) / str(uid) / "ConfigFile" / native.name
+    )
+    saved.parent.mkdir(parents=True)
+    saved.write_text("account")
+    launched = asyncio.Event()
+
+    async def launch(*args, **kwargs):
+        assert native.read_text() == "account"
+        native.write_text("edited")
+        launched.set()
+
+    monkeypatch.setattr(AutoProxy.ProcessManager, "open_process", launch)
+    monkeypatch.setattr(AutoProxy.ProcessManager, "kill", AsyncMock())
+    monkeypatch.setattr(AutoProxy.process, "kill_process", AsyncMock())
+    monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
+    task = await manager.start(
+        mode, {0: {"uid": str(sid), "children": {0: {"uid": str(uid)}}}}
+    )
+    await asyncio.wait_for(launched.wait(), 4)
+    await asyncio.wait_for(manager.stop(task, native_config_action=action), 4)
+    assert native.read_text() == "original"
+    assert saved.read_text() == expected
+    assert not script.is_locked and not script.users[uid].is_locked

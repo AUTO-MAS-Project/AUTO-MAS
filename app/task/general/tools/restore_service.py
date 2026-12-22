@@ -63,7 +63,7 @@ logger = get_logger("通用脚本配置恢复")
 def _user_guard(ctx: _utils_config_restore.RestoreContext) -> None:
     """恢复守卫：目标账号必须存在，避免把配置恢复进孤儿目录。"""
 
-    if uuid.UUID(ctx.user_id) not in ctx.script_config.UserData:
+    if uuid.UUID(ctx.user_id) not in ctx.script_config.users:
         raise ValueError("通用脚本账号不存在，请刷新后重试")
 
 

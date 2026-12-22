@@ -16,16 +16,11 @@
 import asyncio
 import shlex
 import shutil
-import uuid
-from pathlib import Path
 
-from app.config import ConfigCollection
 from app.core import Publisher
 from app.core.ws import protocol
-from app.models.config import GeneralConfig, GeneralUserConfig
-from app.models.emulator import DeviceBase
 from app.models.schema import WSTaskNoticeData
-from app.models.task import ScriptItem, TaskExecuteBase
+from app.task.mode_worker import ScriptConfigWorker, ScriptViewWorker
 from app.task.proxy_helpers import (
     CONFIG_BASE_NATIVE,
     CONFIG_BASE_SHARED,
@@ -37,36 +32,25 @@ from app.utils import io as _utils_io
 logger = get_logger("通用脚本设置")
 
 
-class ScriptConfigTask(TaskExecuteBase):
+class ScriptConfigTask(ScriptConfigWorker):
     """脚本设置模式"""
 
-    def __init__(
-        self,
-        script_info: ScriptItem,
-        script_config: GeneralConfig,
-        user_config: ConfigCollection[GeneralUserConfig],
-        game_manager: ProcessManager | DeviceBase | None,
-    ):
-        super().__init__()
-
-        if script_info.task_info is None:
-            raise RuntimeError("ScriptItem 未绑定到 TaskItem")
-
-        self.task_info = script_info.task_info
-        self.script_info = script_info
-        self.script_config = script_config
-        self.user_config = user_config
-        self.game_manager = game_manager
-        self.cur_user_item = self.script_info.user_list[self.script_info.current_index]
-        self.config_base = CONFIG_BASE_SHARED
-        self.use_mas_config = True
-        if self.cur_user_item.user_id != "Default":
-            selected_user = self.user_config[uuid.UUID(self.cur_user_item.user_id)]
-            self.config_base = read_config_base(selected_user)
-            # 原生来源=不写；shared/independent 来源都写面板值（见 AutoProxy 同款说明）
-            self.use_mas_config = self.config_base != CONFIG_BASE_NATIVE
+    def __init__(self, expander, user, config, *, device=None):
+        super().__init__(expander, user, config, device=device)
+        self.script_config = expander.script_config
+        self.cur_user_item = user
+        self.config_base = (
+            CONFIG_BASE_SHARED if config is None else read_config_base(config)
+        )
+        self.use_mas_config = self.config_base != CONFIG_BASE_NATIVE
+        self._launched = False
 
     async def prepare(self):
+        from .tools.backup_archive import mas_config_dir
+
+        self.mas_dir = mas_config_dir(
+            self.script_info.script_id, self.user_info.user_id
+        )
 
         self.general_process_manager = ProcessManager()
         self.wait_event = asyncio.Event()
@@ -107,9 +91,7 @@ class ScriptConfigTask(TaskExecuteBase):
             raise ValueError("ConfigPath未配置，请检查路径设置")
         self.script_config_path = script_config_path
 
-    async def main_task(self):
-
-        await self.prepare()
+    async def main_logic(self):
 
         await self.set_general()
         # 创建通用脚本任务
@@ -121,7 +103,7 @@ class ScriptConfigTask(TaskExecuteBase):
         )
 
         # 等待用户完成配置
-        self.wait_event.clear()
+        self._launched = True
         await self.wait_event.wait()
 
     async def set_general(self) -> None:
@@ -150,57 +132,53 @@ class ScriptConfigTask(TaskExecuteBase):
             archive_mas_runtime_backup(
                 self.script_info.script_id,
                 self.cur_user_item.user_id,
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile",
+                self.mas_dir,
             )
 
         if (
             self.script_config.Script.ConfigPathMode == "Folder"
-            and (
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile"
-            ).exists()
+            and self.mas_dir.exists()
         ):
             _utils_io.swap_in_dir(
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile",
+                self.mas_dir,
                 self.script_config_path,
             )
             _utils_io.mark_native_config_injected(
-                Path.cwd() / f"data/{self.script_info.script_id}/Temp",
+                self.expander.temp_path,
                 self.script_config_path,
                 script_id=self.script_info.script_id,
             )
         elif (
             self.script_config.Script.ConfigPathMode == "File"
-            and (
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile"
-                / self.script_config_path.name
-            ).exists()
+            and (self.mas_dir / self.script_config_path.name).exists()
         ):
             shutil.copy(
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile"
-                / self.script_config_path.name,
+                self.mas_dir / self.script_config_path.name,
                 self.script_config_path,
             )
 
-        logger.success(f"MAA运行参数配置完成: 设置账号 {self.cur_user_item.user_id}")
+        logger.success(
+            f"通用脚本运行参数配置完成: 设置账号 {self.cur_user_item.user_id}"
+        )
 
-    async def final_task(self):
+    async def finish(self):
+        if not self._launched:
+            return
 
         await self.general_process_manager.kill()
         await process.kill_process(self.script_set_exe_path)
         del self.general_process_manager
+        await self.cur_user_item.set_state(status="完成")
 
         # 查看会话：只读预览，不把 GUI 内的改动回写 MAS 配置副本（原生配置
-        # 现场由 manager 的任务前快照还原）
+        # 现场由 L3 的任务前快照还原）
         if self.task_info.view_only:
             logger.success("通用脚本查看结束（只读，不回写配置）")
-            await self.cur_user_item.set_state(status="完成")
             return
 
+        # 老入口未附带操作时沿用原有保存行为。
+        if self.task_info.native_config_action in ("close", "timeout"):
+            return
         if not self.use_mas_config:
             logger.info("脚本原生来源配置：跳过回写独立配置")
             return
@@ -215,33 +193,24 @@ class ScriptConfigTask(TaskExecuteBase):
             return
 
         shutil.rmtree(
-            Path.cwd()
-            / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile",
+            self.mas_dir,
             ignore_errors=True,
         )
-        (
-            Path.cwd()
-            / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile"
-        ).mkdir(parents=True, exist_ok=True)
+        self.mas_dir.mkdir(parents=True, exist_ok=True)
         if self.script_config.Script.ConfigPathMode == "Folder":
             shutil.copytree(
                 self.script_config_path,
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile",
+                self.mas_dir,
                 dirs_exist_ok=True,
             )
-            logger.success(
-                f"通用脚本配置已保存到: {Path.cwd() / f'data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile'}"
-            )
+            logger.success(f"通用脚本配置已保存到: {self.mas_dir}")
         elif self.script_config.Script.ConfigPathMode == "File":
             shutil.copy(
                 self.script_config_path,
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile"
-                / self.script_config_path.name,
+                self.mas_dir / self.script_config_path.name,
             )
             logger.success(
-                f"通用脚本配置已保存到: {Path.cwd() / f'data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile' / self.script_config_path.name}"
+                f"通用脚本配置已保存到: {self.mas_dir / self.script_config_path.name}"
             )
 
     async def on_crash(self, e: Exception):
@@ -252,3 +221,7 @@ class ScriptConfigTask(TaskExecuteBase):
             type=protocol.TASK_NOTICE,
             data=WSTaskNoticeData(level="error", message=f"脚本设置任务出现异常: {e}"),
         )
+
+
+class ScriptViewTask(ScriptConfigTask, ScriptViewWorker):
+    mode = ScriptViewWorker.mode

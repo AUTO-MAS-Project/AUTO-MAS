@@ -14,12 +14,11 @@ from app.core import Config, Publisher
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.ws import protocol
 from app.models.config import (
-    GeneralConfig,
     QueueConfig,
     QueueItem,
 )
 from app.models.task import TaskMode, TaskTriggerReason
-from app.task.general.manager import GeneralManager
+from app.task.general.manager import GeneralExpander
 from app.utils.contracts.power import PowerSignal
 from tests.support.scheduler import Builtin
 from tests.support.scheduler import scheduler as scheduler
@@ -47,11 +46,7 @@ async def test_repeated_queue_items_run_in_order_with_independent_identity(
             calls.append(self.context.params["position"])
             await super().main_task()
 
-    monkeypatch.setattr(
-        manager,
-        "manager_factories",
-        {GeneralConfig: lambda script: ObservedBuiltin(script)},
-    )
+    monkeypatch.setattr(manager, "plugin_expander", ObservedBuiltin)
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": str(qid), "children": children}}
     )
@@ -199,12 +194,12 @@ async def test_queue_power_after_selected_account_deleted_during_pre_script(
         before_started.set()
         await before_finished.wait()
 
-    async def run_script_account(self, user, task):
-        await user.set_state(status="完成")
+    async def run_script_account(self, task):
+        await task.user_info.set_state(status="完成")
 
     monkeypatch.chdir(isolated_app_paths.work_path)
-    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: GeneralManager})
-    monkeypatch.setattr(GeneralManager, "run_user_task", run_script_account)
+    monkeypatch.setattr(manager, "plugin_expander", GeneralExpander)
+    monkeypatch.setattr(GeneralExpander, "spawn", run_script_account)
     monkeypatch.setattr("app.task.general.manager.Notify", AsyncMock())
     monkeypatch.setattr(
         "app.task.script_expander.execute_script_task", wait_in_pre_script
@@ -224,8 +219,9 @@ async def test_queue_power_after_selected_account_deleted_during_pre_script(
         before_finished.set()
         await asyncio.wait_for(run.accomplish.wait(), 4)
 
-    assert run.task_info.status == "success", run.task_info.script_list[0].log
-    assert not run.task_info.script_list[0].user_list
+    assert run.task_info.status == "error"
+    (missing,) = run.task_info.script_list[0].user_list
+    assert missing.user_id == str(first) and missing.status == "异常"
     if keep_valid_item:
         (user,) = run.task_info.script_list[1].user_list
         assert user.user_id == str(second)
@@ -275,7 +271,7 @@ async def test_general_queue_power_when_preparation_fails(
 
     subscribe_device = AsyncMock(side_effect=RuntimeError("模拟器已被占用"))
     monkeypatch.chdir(isolated_app_paths.work_path)
-    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: GeneralManager})
+    monkeypatch.setattr(manager, "plugin_expander", GeneralExpander)
     monkeypatch.setattr("app.task.general.manager.Notify", AsyncMock())
     monkeypatch.setattr(
         "app.task.script_expander.acquire_configured_device", subscribe_device
@@ -289,10 +285,8 @@ async def test_general_queue_power_when_preparation_fails(
         await asyncio.wait_for(run.accomplish.wait(), 4)
 
     (row,) = run.task_info.script_list
-    if failure == "device":
-        subscribe_device.assert_awaited_once()
-    else:
-        subscribe_device.assert_not_awaited()
+    subscribe_device.assert_awaited_once()
+    if failure == "missing_log":
         assert row.status == "异常"
     assert [user.user_id for user in row.user_list] == [str(first)]
     if expired:
@@ -495,7 +489,7 @@ async def test_logflow_nodes_reach_completed_task_result(
             LogFlowTaskReport(self.script_info).record(first, mode, summary)
             pre_completion_result.append(self.script_info.info.result)
 
-    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: WithLogFlowNodes})
+    monkeypatch.setattr(manager, "plugin_expander", WithLogFlowNodes)
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
     )
@@ -582,7 +576,6 @@ async def test_prefetch_dispatch_waits_for_real_download_cleanup(
 ):
     """通过真实调度验证预下载复查发生在配置锁内，任务结束或取消时等待下载停写并释放引用。"""
     from app.core.downloads import DownloadManager, download_method, download_observer
-    from app.core.notify.lifecycle import NotificationTaskBase
     from app.models.schema import DownloadRequest
     from app.task import prefetch
 
@@ -621,7 +614,7 @@ async def test_prefetch_dispatch_waits_for_real_download_cleanup(
     calls = []
     lock_checked = asyncio.Event()
 
-    class PrefetchBuiltin(Builtin, NotificationTaskBase):
+    class PrefetchBuiltin(Builtin):
         @staticmethod
         async def check_prefetch(config):
             """记录预下载检查时是否已取得配置锁，并返回固定需求供前后两次检查对照。"""
@@ -631,15 +624,14 @@ async def test_prefetch_dispatch_waits_for_real_download_cleanup(
             return [DownloadRequest(url="https://example.test/file")]
 
         async def main_task(self):
-            """取得旧专项配置锁，确认预下载路径已传入后执行既有测试任务，最后释放锁。"""
-            ticket = await NotificationTaskBase.lock_script_config(self, scripts[sid])
-            try:
-                assert self.script_info.info.params["prefetch_paths"]
-                await super().main_task()
-            finally:
-                await scripts[sid].unlock(ticket)
+            assert scripts[sid].is_locked
+            assert self.script_info.info.params["prefetch_paths"]
+            await super().main_task()
 
-    manager.manager_factories = {GeneralConfig: lambda script: PrefetchBuiltin(script)}
+    monkeypatch.setattr(
+        prefetch.Plugin, "check_prefetch", PrefetchBuiltin.check_prefetch
+    )
+    manager.plugin_expander = PrefetchBuiltin
     try:
         uid = await manager.start(
             TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
@@ -683,7 +675,6 @@ async def test_unconfirmed_prefetch_writer_blocks_following_scripts(
 ):
     """验证预下载无法确认停写时标记任务失败，并阻止后续专项继续运行。"""
     from app.core.downloads import DownloadManager
-    from app.core.notify.lifecycle import NotificationTaskBase
     from app.models.schema import DownloadRequest
     from app.task import prefetch
     from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
@@ -707,7 +698,7 @@ async def test_unconfirmed_prefetch_writer_blocks_following_scripts(
     monkeypatch.setattr(prefetch, "Downloads", downloads)
     entered = []
 
-    class UnsafeBuiltin(Builtin, NotificationTaskBase):
+    class UnsafeBuiltin(Builtin):
         @staticmethod
         async def check_prefetch(config):
             """为未确认停写场景声明固定预下载需求。"""
@@ -715,11 +706,10 @@ async def test_unconfirmed_prefetch_writer_blocks_following_scripts(
 
         async def main_task(self):
             """尝试取得专项锁并记录已进入执行，供断言不安全预下载是否阻止后续业务。"""
-            ticket = await NotificationTaskBase.lock_script_config(self, scripts[sid])
             entered.append(True)
-            await scripts[sid].unlock(ticket)
 
-    manager.manager_factories = {GeneralConfig: UnsafeBuiltin}
+    monkeypatch.setattr(prefetch.Plugin, "check_prefetch", UnsafeBuiltin.check_prefetch)
+    manager.plugin_expander = UnsafeBuiltin
     try:
         uid = await manager.start(
             TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
@@ -780,7 +770,7 @@ async def test_recovery_summary_reaches_current_task_completion(
             assert not any(message["type"] == protocol.TASK_NOTICE for message in sent)
             await super().main_task()
 
-    manager.manager_factories = {GeneralConfig: Recovering}
+    manager.plugin_expander = Recovering
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
     )
@@ -1079,9 +1069,9 @@ async def test_script_config_dispatch_uses_normal_task_tree(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy", [False, True], ids=["plugin", "legacy"])
+@pytest.mark.parametrize("builtin", [False, True], ids=["plugin", "builtin"])
 async def test_running_log_follows_latest_account_attempt(
-    scheduler, monkeypatch, legacy
+    scheduler, monkeypatch, builtin
 ):
     from app.config import collection
     from app.core import Plugin
@@ -1137,20 +1127,19 @@ async def test_running_log_follows_latest_account_attempt(
         await first.append_content("任务已开始\n")
         observe()
 
-        if not legacy:
-            retry = await user.add_log_record(
-                started_at + timedelta(seconds=1), LogRecord(content=[""])
-            )
-            observe()
-            script.current.log = "重试启动游戏\n"
-            await script.commit()
-            observe()
-            await retry.set_state(content=["重试账号已登录\n"])
-            observe()
-            await retry.set_state(content=[])
-            observe()
+        retry = await user.add_log_record(
+            started_at + timedelta(seconds=1), LogRecord(content=[""])
+        )
+        observe()
+        script.current.log = "重试启动游戏\n"
+        await script.commit()
+        observe()
+        await retry.set_state(content=["重试账号已登录\n"])
+        observe()
+        await retry.set_state(content=[])
+        observe()
 
-    if legacy:
+    if builtin:
 
         class LoggingBuiltin(Builtin):
             async def main_task(self):
@@ -1158,9 +1147,7 @@ async def test_running_log_follows_latest_account_attempt(
                 await write_logs(self.script_info, self.script_info.user_list[0])
                 await super().main_task()
 
-        monkeypatch.setattr(
-            manager, "manager_factories", {GeneralConfig: LoggingBuiltin}
-        )
+        monkeypatch.setattr(manager, "plugin_expander", LoggingBuiltin)
     else:
 
         class Account(UserEntry):
@@ -1208,37 +1195,34 @@ async def test_running_log_follows_latest_account_attempt(
 
     startup = "启动游戏\n切换账号\n"
     expected = [
-        ([("启动游戏\n", legacy, baseline + 1)], ("启动游戏\n", baseline + 1)),
+        ([("启动游戏\n", False, baseline + 1)], ("启动游戏\n", baseline + 1)),
         ([("切换账号\n", True, baseline + 2)], (startup, baseline + 2)),
     ]
-    if legacy:
-        expected.extend([([], (startup, baseline + 2))] * 2)
-    else:
-        expected.extend(
-            [
-                (
-                    [("账号已登录\n", False, baseline + 3)],
-                    ("账号已登录\n", baseline + 3),
-                ),
-                (
-                    [("任务已开始\n", True, baseline + 4)],
-                    ("账号已登录\n任务已开始\n", baseline + 4),
-                ),
-                ([(startup, False, baseline + 5)], (startup, baseline + 5)),
-                (
-                    [("重试启动游戏\n", False, baseline + 6)],
-                    ("重试启动游戏\n", baseline + 6),
-                ),
-                (
-                    [("重试账号已登录\n", False, baseline + 7)],
-                    ("重试账号已登录\n", baseline + 7),
-                ),
-                (
-                    [("重试启动游戏\n", False, baseline + 8)],
-                    ("重试启动游戏\n", baseline + 8),
-                ),
-            ]
-        )
+    expected.extend(
+        [
+            (
+                [("账号已登录\n", False, baseline + 3)],
+                ("账号已登录\n", baseline + 3),
+            ),
+            (
+                [("任务已开始\n", True, baseline + 4)],
+                ("账号已登录\n任务已开始\n", baseline + 4),
+            ),
+            ([(startup, False, baseline + 5)], (startup, baseline + 5)),
+            (
+                [("重试启动游戏\n", False, baseline + 6)],
+                ("重试启动游戏\n", baseline + 6),
+            ),
+            (
+                [("重试账号已登录\n", False, baseline + 7)],
+                ("重试账号已登录\n", baseline + 7),
+            ),
+            (
+                [("重试启动游戏\n", False, baseline + 8)],
+                ("重试启动游戏\n", baseline + 8),
+            ),
+        ]
+    )
     assert observed == expected
 
 
@@ -1328,7 +1312,7 @@ async def test_finished_runs_keep_final_log_for_late_clients(scheduler, monkeypa
             await self.script_info.set_log("第一行\n最后一行")
             await super().main_task()
 
-    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: LoggingBuiltin})
+    monkeypatch.setattr(manager, "plugin_expander", LoggingBuiltin)
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
     )

@@ -24,14 +24,7 @@ from app.models.script_contracts import ScriptConfigHandler
 from app.task.registration import ScriptRegistration
 
 if TYPE_CHECKING:
-    from app.models.task import ScriptItem, TaskExecuteBase
     from app.utils.common.config.restore import ConfigRestorePool
-
-
-def build_manager(script_item: ScriptItem) -> TaskExecuteBase:
-    from .manager import GeneralManager
-
-    return GeneralManager(script_item)
 
 
 def build_config_handler() -> ScriptConfigHandler:
@@ -48,8 +41,6 @@ def load_restore_pools() -> list[ConfigRestorePool]:
 
 REGISTRATION = ScriptRegistration(
     config_type=GeneralConfig,
-    run_types=(GeneralConfig,),
-    manager_factory=build_manager,
     create_config_handler=build_config_handler,
     load_restore_pools=load_restore_pools,
     config_priority=7,

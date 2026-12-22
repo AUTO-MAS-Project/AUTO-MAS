@@ -25,11 +25,11 @@ from importlib import import_module
 
 
 def __getattr__(name: str):
-    if name != "GeneralManager":
+    if name != "GeneralExpander":
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     value = getattr(import_module(".manager", __name__), name)
     globals()[name] = value
     return value
 
 
-__all__ = ["GeneralManager"]
+__all__ = ["GeneralExpander"]

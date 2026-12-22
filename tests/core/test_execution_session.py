@@ -516,7 +516,7 @@ async def test_close_drains_before_reopening():
 
 
 @pytest.mark.asyncio
-async def test_general_migration_moves_to_main_once(scheduler, monkeypatch):
+async def test_general_migration_preserves_child_session_once(scheduler, monkeypatch):
     from uuid import uuid4
 
     from app.core import Config
@@ -537,14 +537,14 @@ async def test_general_migration_moves_to_main_once(scheduler, monkeypatch):
     old = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
     await items.commit()
     await migrate_execution_sessions(Config)
-    assert items[old].Info.ExecutionSession == "main"
+    assert items[old].Info.ExecutionSession == "child_session"
     assert setting.DesktopSession.Targets == [missing]
-    assert "script" in Config.startup_notices[0]["lines"]
+    assert Config.ScriptConfig[sid].execution_session.target == "child_session"
     new = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
     await items.commit()
     await migrate_execution_sessions(Config)
     assert items[new].Info.ExecutionSession == "inherit"
-    assert len(Config.startup_notices) == 1
+    assert Config.startup_notices == []
 
 
 @pytest.mark.asyncio
@@ -615,6 +615,11 @@ class SamplePlugin(ScriptAdapterPlugin):
         expander_class=SampleExpander,
     )
 
+from app.task.general.adapter import GeneralAdapter
+from app.task.general import AutoProxy
+assert GeneralAdapter().script_type_key == "General"
+assert AutoProxy.History is services.history
+assert AutoProxy.Config is services.config
 assert issubclass(SamplePlugin.decl.script_type, ScriptEntry)
 assert auto_mas_core.Config is services.config is app.core.Config
 assert auto_mas_core.Publisher is services.publisher is app.core.Publisher
@@ -1315,8 +1320,15 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
         )
     await items.commit()
     decl = SimpleNamespace(execution_session_reason=AsyncMock(return_value=None))
+    real_adapter = Plugin.execution_adapter
     monkeypatch.setattr(
-        Plugin, "execution_adapter", lambda entry: nullcontext((decl, "test"))
+        Plugin,
+        "execution_adapter",
+        lambda entry: (
+            real_adapter(entry)
+            if isinstance(entry, GeneralConfig)
+            else nullcontext((decl, "test"))
+        ),
     )
     monkeypatch.setattr(ScriptExpander, "_run_script", AsyncMock())
     rows = await preview(qid)
@@ -2619,3 +2631,26 @@ async def test_worker_spawn_retries_when_task_exits_before_pipe(monkeypatch, tmp
     assert attempts == 2
     assert pipes[0].closed is True
     assert pipes[1].closed is False
+
+
+@pytest.mark.asyncio
+async def test_general_adapter_can_be_loaded_by_child_session(scheduler, tmp_path):
+    from app.core import Plugin
+    from app.execution_session.worker_entry import _import_plugin_class
+    from app.plugin.base.script import ExecutionSessionCheckContext
+
+    _, scripts, _, sid = scheduler
+    script = scripts[sid]
+    (tmp_path / "run.exe").touch()
+    script.Script.ScriptPath = tmp_path / "run.exe"
+    script.Script.ConfigPath = tmp_path / "config"
+    script.Script.LogPath = tmp_path / "run.log"
+    await script.commit()
+    with Plugin.execution_adapter(script) as (decl, module):
+        adapter = _import_plugin_class(module)
+        assert adapter().decl is decl
+        assert adapter.script_type_key == "General"
+        ctx = ExecutionSessionCheckContext(
+            session=ExecutionSessionSpec.resolve("child_session")
+        )
+        assert await decl.execution_session_reason(script, ctx) is None

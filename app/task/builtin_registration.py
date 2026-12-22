@@ -13,7 +13,7 @@
 #   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
 #   Contact: DLmaster_361@163.com
 
-"""宿主明确选择内置专项，构造当前宿主的三份能力索引。"""
+"""宿主明确选择内置专项，构造当前宿主的配置与恢复索引。"""
 
 from __future__ import annotations
 

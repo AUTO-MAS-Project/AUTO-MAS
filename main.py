@@ -382,8 +382,6 @@ def main():
         with startup_stage("后端/任务与定时器组件导入"):
             from app.core import Config, MainTimer, TaskManager
 
-        TaskManager.bind_manager_factories(script_capabilities.manager_factories)
-
         async def warm_ssl() -> None:
             with startup_stage("后端/SSL 上下文预热（后台）"):
                 await asyncio.to_thread(ssl.create_default_context)

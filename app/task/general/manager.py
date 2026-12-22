@@ -14,69 +14,43 @@
 #   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
 #   Contact: DLmaster_361@163.com
 import shutil
-import uuid
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 
 import app.core.notify.report as _node_report
-from app.config import LockTicket, config_manager
-from app.core import Config, GameManager, Notify, Publisher
+from app.config import config_manager
+from app.core import Config, Notify, Publisher
 from app.core.ws import protocol
-from app.models.config import GeneralConfig, PlanConfigType
-from app.models.emulator import DeviceProvider
+from app.models.config import GeneralConfig
 from app.models.notification.report import TaskResultReport, UserReportText
 from app.models.schema import WSTaskNoticeData
-from app.models.task import ScriptItem, UserItem
-from app.task.client import ClientProcess, client_executable_path
+from app.models.task import TaskMode
+from app.task.client import client_executable_path
 from app.task.game import game_device_id, game_target_id
-from app.task.manager_base import ScriptManagerBase
+from app.task.user_expander import UserExpander
 from app.utils import LOG_TYPE_ERROR, TASK_MODE_ZH, get_logger, log_box
 from app.utils import io as _utils_io
 
 from .AutoProxy import AutoProxyTask
-from .ScriptConfig import ScriptConfigTask
+from .ScriptConfig import ScriptConfigTask, ScriptViewTask
 
 logger = get_logger("通用调度器")
 
-METHOD_BOOK: dict[str, type[AutoProxyTask | ScriptConfigTask]] = {
-    "AutoProxy": AutoProxyTask,
-    "ScriptConfig": ScriptConfigTask,
-}
 
+class GeneralExpander(UserExpander[GeneralConfig]):
+    """托管只管理原生配置现场，账号清单、锁和生命周期由 L1 至 L4 负责。"""
 
-class GeneralManager(ScriptManagerBase):
-    """通用脚本控制器"""
-
-    def __init__(
-        self,
-        script_info: ScriptItem,
-        *,
-        device_provider: DeviceProvider | None = None,
-    ):
-        super().__init__()
-
-        if script_info.task_info is None:
-            raise RuntimeError("ScriptItem 未绑定到 TaskItem")
-
-        self.task_info = script_info.task_info
-        self.script_info = script_info
-        self.check_result = "-"
-        self.plan_locks: list[tuple[PlanConfigType, LockTicket]] = []
+    def __init__(self, script, config, *, device=None):
+        super().__init__(script, config, device=device)
+        self.restore_pending = False
         self.external_config_exists = False
         self.external_config_snapshot_ready = False
-        self._device_provider = device_provider
+        self.push_logs = {}
+        self.begin_time = ""
 
-    async def check(self) -> str:
-        """校验通用脚本配置是否可用"""
-        # TODO(插件迁移，#1845)：dev 新增的通用计划日期编辑会话暂不接入；
-        # 编辑参数、指定日期校验及模板换入后的保存结果待统一讨论。
-        # 同步时不能直接带入依赖 task_info.plan_id/plan_day 的旧执行分支。
-        if self.execution_mode not in METHOD_BOOK:
-            return "不支持的任务模式, 请检查任务配置！"
-        config = Config.ScriptConfig[uuid.UUID(self.script_info.script_id)]
-        if not isinstance(config, GeneralConfig):
-            return "托管配置类型错误, 不是通用托管类型"
+    async def check(self) -> str | None:
+        config = self.script_config
         script, game = config.Script, config.Game
         if not script.ScriptPath:
             return "未填写脚本路径, 请检查托管配置中的脚本路径设置！"
@@ -127,7 +101,7 @@ class GeneralManager(ScriptManagerBase):
             elif game.Type == "URL" and not (game.URL and game.ProcessName):
                 return "未完成URL配置, 请检查托管配置中的URL和进程名称设置！"
 
-        return "Pass"
+        return None
 
     def _remove_script_config(self) -> bool:
         """清理脚本当前配置路径，避免不同来源的目录文件互相残留。
@@ -191,7 +165,8 @@ class GeneralManager(ScriptManagerBase):
             # 任务前原生配置不存在: 现场内容只可能是本任务注入的 MAS 配置
             # (查看会话恢复的备份 / 非原生来源账号的下发), 删除即恢复「不存在」
             # 原状——混合账号时原生来源账号也因此拿到干净的原始现场
-            self._remove_script_config()
+            if not self._remove_script_config():
+                raise OSError("未能清理任务注入的配置，停止切换账号")
             logger.info("脚本任务前原生配置不存在, 已清理任务注入的配置")
             return
 
@@ -214,62 +189,13 @@ class GeneralManager(ScriptManagerBase):
         _utils_io.clear_native_config_snapshot(self.temp_path)
         self.external_config_snapshot_ready = False
 
-    async def prepare(self) -> GeneralConfig:
-        """运行前准备"""
-
-        # 锁定脚本配置并加载账号配置
-        config = Config.ScriptConfig[uuid.UUID(self.script_info.script_id)]
-        if not isinstance(config, GeneralConfig):
-            raise RuntimeError("托管配置类型错误, 不是通用托管类型")
-        self.config_locks[config.uid] = await self.lock_script_config(config)
-        self.script_config = config
-        self.user_config = self.script_config.UserData
-        logger.success(f"{self.script_info.script_id}已锁定, 通用托管配置提取完成")
-
+    async def prepare(self):
+        self.begin_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         script_config_path = self.script_config.Script.ConfigPath
         if script_config_path is None:
             raise ValueError("ConfigPath未配置，请检查路径设置")
         self.script_config_path = script_config_path
         self.temp_path = Path.cwd() / f"data/{self.script_info.script_id}/Temp"
-
-        if self.script_config.Game.Enabled:
-            if self.script_config.Game.Type == "Emulator":
-                if self._device_provider is not None:
-                    self.emulator_manager = await self._device_provider(
-                        game_target_id(self.script_config)
-                    )
-                else:
-                    self.emulator_manager = await GameManager.get_emulator_instance(
-                        game_target_id(self.script_config), device=self.device
-                    )
-            elif self.script_config.Game.Type in ["Client", "URL"]:
-                self.game_process_manager = ClientProcess(self.device)
-
-        # 构建账号列表
-        if self.execution_mode == "ScriptConfig":
-            await self.script_info.set_users(
-                [
-                    UserItem(
-                        user_id=self.task_info.user_id or "Default",
-                        name="",
-                        status="等待",
-                    )
-                ]
-            )
-        else:
-            await self.script_info.set_users(
-                self.build_proxy_user_list(self.user_config.items())
-            )
-            plan_ids = {
-                self.user_config[uuid.UUID(user.user_id)].Info.PlanMode
-                for user in self.script_info.user_list
-            }
-            for plan_id in plan_ids - {"Fixed"}:
-                plan = Config.PlanConfig[plan_id]
-                self.plan_locks.append((plan, await plan.lock_s()))
-        logger.info(
-            f"账号列表加载完成, 已筛选账号数: {len(self.script_info.user_list)}"
-        )
 
         logger.info(f"记录脚本原生来源配置: {self.script_config_path}")
         self._recover_previous_run()
@@ -286,133 +212,71 @@ class GeneralManager(ScriptManagerBase):
                 self.script_config_path,
                 self.script_config.Script.ConfigPathMode,
             )
-        return self.script_config
 
-    async def main_task(self):
+    def build_worker(self, user, config, *, device):
+        if self.task_info.mode == TaskMode.AUTO_PROXY:
+            return AutoProxyTask(self, user, config, device=device)
+        worker = (
+            ScriptViewTask
+            if self.task_info.mode == TaskMode.SCRIPT_VIEW
+            else ScriptConfigTask
+        )
+        return worker(self, user, config, device=device)
 
-        self.check_result = await self.check()
-        if self.check_result != "Pass":
-            logger.warning(f"未通过配置检查: {self.check_result}")
+    async def spawn(self, child):
+        # L3 已锁定当前账号，分身也已取回账号及关联计划的快照。
+        # 在下发下一份账号配置前恢复现场，不能让没有配置的账号继承上一个账号的改动。
+        try:
+            await super().spawn(child)
+        finally:
+            if (
+                not child.use_mas_config
+                and not self.task_info.view_only
+                and self.task_info.native_config_action not in ("close", "timeout")
+            ):
+                self._snapshot_external_config()
+            else:
+                self.restore_pending = True
+                self._restore_external_config()
+                self.restore_pending = False
+
+    async def finish(self):
+        if not self.external_config_snapshot_ready:
+            return
+        # 恢复失败时保留快照，以便下一次启动恢复。
+        if not self.restore_pending:
+            self._cleanup_external_config_snapshot()
+        if self.task_info.mode != TaskMode.AUTO_PROXY:
+            return
+        await config_manager.flush()
+        users = self.script_info.user_list
+        uncompleted = sum(u.status in ("异常", "等待") for u in users)
+        mode = TASK_MODE_ZH[self.task_info.mode]
+        title = f"{datetime.now():%m-%d} | {self.script_info.name or '空白'}的{mode}任务报告"
+        result = {
+            "title": f"{mode}任务报告",
+            "script_name": self.script_info.name or "空白",
+            "start_time": self.begin_time,
+            "end_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "completed_count": sum(u.status == "完成" for u in users),
+            "uncompleted_count": uncompleted,
+            "result": self._render_user_results(has_uncompleted=uncompleted > 0),
+        }
+        try:
+            await Notify.push_proxy_result(
+                title=title,
+                report=TaskResultReport.from_message(result),
+                task_info=self.task_info,
+            )
+        except Exception as e:
+            logger.opt(exception=True).warning(f"推送代理结果时出现异常: {e}")
             await Publisher.send(
                 id=self.task_info.task_id,
                 type=protocol.TASK_NOTICE,
-                data=WSTaskNoticeData(level="error", message=self.check_result),
+                data=WSTaskNoticeData(
+                    level="error", message=f"推送代理结果时出现异常: {e}"
+                ),
             )
-            return
-
-        self.begin_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        script_config = await self.prepare()
-
-        for _runtime_user_index in range(len(self.script_info.user_list)):
-            await self.script_info.set_current_index(_runtime_user_index)
-            current_user = self.script_info.user_list[self.script_info.current_index]
-            if (
-                self.execution_mode == "AutoProxy"
-                and not await self.check_user_before_run(
-                    current_user, self.user_config[uuid.UUID(current_user.user_id)]
-                )
-            ):
-                continue
-            task = METHOD_BOOK[self.execution_mode](
-                self.script_info,
-                script_config,
-                self.user_config,
-                (
-                    self.emulator_manager
-                    if script_config.Game.Type == "Emulator"
-                    else self.game_process_manager
-                )
-                if script_config.Game.Enabled
-                else None,
-            )
-            logger.info(
-                f"账号 {current_user.user_id} 配置来源: "
-                f"{'MAS 配置' if task.use_mas_config else '脚本原生来源配置'}"
-            )
-            # 没有独立配置的账号也从原生配置起步，不能继承前一账号的运行副本。
-            if _runtime_user_index > 0:
-                self._restore_external_config()
-            try:
-                await self.run_user_task(current_user, task)
-            finally:
-                # 查看会话（viewOnly）不重拍快照：账号级查看会把该账号
-                # ConfigFile 下发进原生配置（GUI 所见即备份），重拍会把被
-                # 污染的原生存成新快照、覆盖 prepare 时的真实原状，收尾
-                # 还原时原生就被固定成备份内容
-                if not task.use_mas_config and not self.task_info.view_only:
-                    self._snapshot_external_config()
-
-    async def final_task(self):
-        """运行结束后的收尾工作"""
-        try:
-            if self.check_result != "Pass":
-                await self.script_info.set_state(status="异常")
-                return self.check_result
-
-            logger.info("通用脚本任务已结束, 开始执行后续操作")
-
-            self._restore_external_config()
-            self._cleanup_external_config_snapshot()
-
-            if self.execution_mode == "AutoProxy":
-                await config_manager.flush()
-
-                summary = self.collect_user_results()
-
-                title = f"{datetime.now().strftime('%m-%d')} | {self.script_info.name or '空白'}的{TASK_MODE_ZH[self.execution_mode]}任务报告"
-                # 按账号交错组装「账号结果行 + 该账号进程信息」：
-                # 多账号任务时各账号信息归属清晰，不再全部平铺。
-                # 「失败」类型条目仅在本次任务存在未完成账号时纳入报告，
-                # 与 SendTaskResultTime 的「仅失败时」推送策略自然配合
-                has_uncompleted = summary.uncompleted_count > 0
-                user_result_text = self._render_user_results(
-                    has_uncompleted=has_uncompleted
-                )
-                result = self.build_proxy_report(result_text=user_result_text)
-
-                try:
-                    await Notify.push_proxy_result(
-                        title=title,
-                        report=TaskResultReport.from_message(result),
-                        task_info=self.task_info,
-                    )
-                except Exception as e:
-                    logger.opt(exception=True).warning(f"推送代理结果时出现异常: {e}")
-                    await Publisher.send(
-                        id=self.task_info.task_id,
-                        type=protocol.TASK_NOTICE,
-                        data=WSTaskNoticeData(
-                            level="error", message=f"推送代理结果时出现异常: {e}"
-                        ),
-                    )
-
-            await self.script_info.set_state(status="完成")
-        finally:
-            for plan, ticket in reversed(self.plan_locks):
-                await plan.unlock(ticket)
-            self.plan_locks.clear()
-            script_config = getattr(self, "script_config", None)
-            if script_config is not None:
-                ticket = self.config_locks.pop(script_config.uid, None)
-                if ticket is not None:
-                    await script_config.unlock(ticket)
-
-    async def on_crash(self, e: Exception):
-
-        await self.script_info.set_state(status="异常")
-        logger.opt(exception=True).warning(f"通用脚本任务出现异常: {e}")
-        try:
-            self._restore_external_config()
-            self._cleanup_external_config_snapshot()
-        except Exception as restore_error:
-            logger.opt(exception=True).warning(
-                f"恢复脚本原生来源配置失败: {restore_error}"
-            )
-        await Publisher.send(
-            id=self.task_info.task_id,
-            type=protocol.TASK_NOTICE,
-            data=WSTaskNoticeData(level="error", message=f"通用脚本任务出现异常: {e}"),
-        )
 
     def _render_user_results(self, *, has_uncompleted: bool) -> str:
         """本专项选择报告条目和展示模式，公共服务只负责排版。"""
@@ -422,18 +286,13 @@ class GeneralManager(ScriptManagerBase):
                 item
                 if isinstance(item, log_box.LogEntry)
                 else log_box.LogEntry.from_legacy(item)
-                for item in self.user_state(_report_user).push_log
+                for item in self.push_logs.get(_report_user.uid, ())
                 if (item.log_type if isinstance(item, log_box.LogEntry) else item[0])
                 != LOG_TYPE_ERROR
                 or has_uncompleted
             ]
-            _mode = self.user_state(_report_user).push_log_mode
-            if _mode == "关闭":
-                _details = []
-            elif _mode == "汇总":
-                _details = _node_report.render_aggregate_push_log(_entries)
-            else:
-                _details = _node_report.render_scatter_push_log(_entries)
+            _details = _node_report.render_aggregate_push_log(_entries)
+            _report_user.set_completion_details(tuple(_details))
             _report_rows.append(
                 UserReportText(
                     name=_report_user.name,
