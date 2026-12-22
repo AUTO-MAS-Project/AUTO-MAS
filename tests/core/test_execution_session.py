@@ -1349,8 +1349,14 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
     assert result == {"code": "local_channel_unavailable"}
 
     # 主桌面专用派发只运行确认过的项目，不会附带当前可在分身执行的项目。
+    planned = await temporary_start(TemporaryStart(targets=[qid], preview=True))
     batch = await temporary_start(
-        TemporaryStart(targets=[qid], confirmedMain=allowed, mainOnly=True)
+        TemporaryStart(
+            targets=[qid],
+            confirmedMain=allowed,
+            mainOnly=True,
+            expectedRevisions={qid: planned["results"][0]["planRevision"]},
+        )
     )
     result = batch["results"][0]
     assert result["executionSession"] == "main"

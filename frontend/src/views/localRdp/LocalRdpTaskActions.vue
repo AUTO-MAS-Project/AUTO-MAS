@@ -16,7 +16,7 @@ const props = defineProps<{
   systemBusy: boolean
 }>()
 defineEmits<{ preview: []; logoff: []; connection: [] }>()
-const { t } = useI18n()
+const { t, te } = useI18n()
 const text = (key: string) => t(`bootstrap.localRdp.${key}`)
 const open = ref(false)
 const targets = ref<TaskTarget[]>([])
@@ -87,15 +87,20 @@ async function start() {
     message.success(t('bootstrap.desktopSession.dispatched'))
   } catch (cause) {
     const code = String(cause).split(': ').at(-1)
-    error.value = text(
-      code === 'local_channel_unavailable'
-        ? 'taskChannelUnavailable'
-        : code === 'unsupported_target'
-          ? 'taskUnsupported'
-          : code === 'target_missing'
-            ? 'taskMissing'
-            : 'taskFailed'
-    )
+    const dispatchKey = `bootstrap.desktopSession.dispatchReasons.${code}`
+    if (code && te(dispatchKey)) error.value = t(dispatchKey)
+    else if (code === 'plugin_unavailable')
+      error.value = t('bootstrap.desktopSession.reasons.plugin_unavailable')
+    else
+      error.value = text(
+        code === 'local_channel_unavailable'
+          ? 'taskChannelUnavailable'
+          : code === 'unsupported_target'
+            ? 'taskUnsupported'
+            : code === 'target_missing'
+              ? 'taskMissing'
+              : 'taskFailed'
+      )
   } finally {
     starting.value = false
   }

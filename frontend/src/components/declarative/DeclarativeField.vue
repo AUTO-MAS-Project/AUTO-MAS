@@ -33,6 +33,7 @@ const props = withDefaults(
 )
 const emit = defineEmits<{
   'update:value': [value: unknown]
+  optionsOpen: []
   action: []
   blur: []
   commit: []
@@ -119,6 +120,7 @@ const pick = async () => {
         :multiple="hint.multiple"
         :options="options"
         @update:model-value="update"
+        @options-open="emit('optionsOpen')"
         @pick="pick"
         @blur="emit('blur')"
         @commit="emit('commit')"

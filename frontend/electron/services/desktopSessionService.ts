@@ -298,8 +298,8 @@ export class DesktopSessionService {
         if (signal.aborted) return { queues: [] }
         const desktop: DesktopQueueResult[] = []
         const main: DesktopQueueResult[] = []
-        const approvals: [string, string][] = []
         for (const row of results) {
+          if (row.code) continue
           for (const item of row.items ?? []) {
             const list = item.reason ? main : desktop
             list.push({
@@ -310,16 +310,53 @@ export class DesktopSessionService {
               code: item.reason ? 'unsupported_target' : '',
               taskId: '',
             })
-            if (item.reason) approvals.push([item.itemId, item.scriptId])
           }
         }
         const choice = main.length
           ? await prompts?.confirmTaskDispatch({ desktop, main })
           : 'desktop'
         if (!choice || choice === 'cancel' || signal.aborted) return { queues: [] }
-        targets = results.filter(row => row.items?.some(item => !item.reason || choice === 'split'))
+        targets = results.filter(
+          row => !row.code && row.items?.some(item => !item.reason || choice === 'split')
+        )
         if (!targets.length) return { queues: results.filter(row => row.code) }
-        if (choice === 'split') confirmedMain = approvals
+        if (
+          main.length &&
+          !this.snapshot.sessionId &&
+          targets.some(row => row.items?.some(item => !item.reason))
+        ) {
+          // A confirmation may stay open while the schedule/config changes. Do not open a
+          // new Windows session solely for a plan that is already stale. Final admission is
+          // still the backend's job; a change during login must be detected there as well.
+          const current = new Map(
+            (
+              await previewTargets(
+                command,
+                targets.map(row => row.queueId),
+                { signal }
+              )
+            ).map(row => [row.queueId, row])
+          )
+          if (signal.aborted) return { queues: [] }
+          const rejected = new Map<string, TemporaryPlan>()
+          targets = targets.filter(row => {
+            const next = current.get(row.queueId)
+            if (next && !next.code && next.planRevision === row.planRevision) return true
+            rejected.set(
+              row.queueId,
+              next?.code ? next : { ...row, code: 'temporary_plan_changed' }
+            )
+            return false
+          })
+          results = results.map(row => rejected.get(row.queueId) ?? row)
+          if (!targets.length) return { queues: results.filter(row => row.code) }
+        }
+        if (choice === 'split')
+          confirmedMain = targets.flatMap(row =>
+            (row.items ?? []).flatMap(item =>
+              item.reason ? [[item.itemId, item.scriptId] as [string, string]] : []
+            )
+          )
       }
 
       const mainOnly =
@@ -475,7 +512,11 @@ export class DesktopSessionService {
     if (this.applicationExiting || (start && kind !== 'dispatch')) return false
     try {
       if (sessionId) await this.view({ action: 'window', state: 'hidden' })
-      if (this.applicationExiting || start !== this.startAbort || sessionId !== this.snapshot.sessionId)
+      if (
+        this.applicationExiting ||
+        start !== this.startAbort ||
+        sessionId !== this.snapshot.sessionId
+      )
         return false
       this.patch({ windowState: 'hidden' })
       return true

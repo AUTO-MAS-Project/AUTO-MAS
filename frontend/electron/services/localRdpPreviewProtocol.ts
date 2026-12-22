@@ -39,6 +39,7 @@ export interface LocalRdpPreviewState {
     chooseTask: string
     cancel: string
     taskFailed: string
+    taskErrors: Record<string, string>
     channelConnected: string
     channelIdle: string
     detecting: string

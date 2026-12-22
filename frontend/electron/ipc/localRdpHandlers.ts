@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AppConfirmation } from '../services/desktopSessionProtocol'
 import messages from '../services/localRdpMessages.json'
+import desktopMessages from '../services/desktopSessionMessages.json'
 import { previewSurface } from '../services/localPreviewSurface'
 import { randomUUID } from 'node:crypto'
 import { getLocalApiEndpoint } from './initializationHandlers'
@@ -692,6 +693,13 @@ export function registerLocalRdp(
           chooseTask,
           cancel,
           taskFailed,
+          taskErrors: {
+            ...desktopMessages[key].dispatchReasons,
+            plugin_unavailable: desktopMessages[key].reasons.plugin_unavailable,
+            unsupported_target: messages[key].taskUnsupported,
+            target_missing: messages[key].taskMissing,
+            local_channel_unavailable: messages[key].taskChannelUnavailable,
+          },
           channelConnected: previewConnected,
           channelIdle,
           detecting,

@@ -752,7 +752,10 @@ describe('插件声明式表格与字段反馈', () => {
         },
       ],
     })
-    request.mockResolvedValueOnce(data(true)).mockResolvedValueOnce(data(false))
+    request
+      .mockResolvedValueOnce(data(true))
+      .mockResolvedValueOnce(data(false))
+      .mockResolvedValueOnce(data(true))
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const update = vi.fn()
     const view = mountForm(
@@ -789,11 +792,21 @@ describe('插件声明式表格与字段反馈', () => {
       await vi.waitFor(() =>
         expect(view.find('select')!.props.options).toContainEqual({
           value: selected,
-          label: 'User session',
+          label: 'User session · bootstrap.desktopSession.runtimeCheckHint',
+        })
+      )
+      // The binding/controller can change without changing the script ID.
+      await fire(view.find('select')!, 'onDropdownVisibleChange', true)
+      await vi.waitFor(() =>
+        expect(view.find('select')!.props.options).toContainEqual({
+          value: selected,
+          label: 'User session · bootstrap.desktopSession.optionDisabledReason.mode_mismatch',
+          disabled: true,
         })
       )
       expect(request.mock.calls).toEqual([
         ['queue_item', 'first'],
+        ['queue_item', 'second'],
         ['queue_item', 'second'],
       ])
       expect(update).not.toHaveBeenCalled()

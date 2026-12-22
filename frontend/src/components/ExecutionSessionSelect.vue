@@ -38,7 +38,7 @@ const options = computed(() =>
             : option.label
     return {
       value: option.value,
-      label: executionSessionOptionLabel(label, option.disabled_reason, t),
+      label: executionSessionOptionLabel(label, option, t),
       disabled: option.disabled,
     }
   })

@@ -106,6 +106,8 @@ function queueResultText(result: DesktopQueueResult) {
   }
   const dispatchReasonKey = `bootstrap.desktopSession.dispatchReasons.${result.reason}`
   if (result.reason && te(dispatchReasonKey)) return t(dispatchReasonKey)
+  const dispatchCodeKey = `bootstrap.desktopSession.dispatchReasons.${result.code}`
+  if (result.code && te(dispatchCodeKey)) return t(dispatchCodeKey)
   if (result.code === 'target_missing') return t('bootstrap.desktopSession.targetMissing')
   if (result.code === 'power_action') return t('bootstrap.desktopSession.powerAction')
   if (result.code === 'unsupported_target') {

@@ -7,7 +7,7 @@ type Candidate = {
   label: string
   reason?: DesktopQueueResult['reason']
 }
-export type TemporaryPlan = DesktopQueueResult & { items?: Candidate[] }
+export type TemporaryPlan = DesktopQueueResult & { items?: Candidate[]; planRevision?: string }
 
 type Command = <T extends object>(action: string, body: object, signal?: AbortSignal) => Promise<T>
 type Options = { channelId?: string; signal?: AbortSignal }
@@ -26,7 +26,13 @@ export async function previewTargets(post: Command, targets: string[], options: 
   // 旧版宿主可能忽略 channelId；拒绝这样的预览，不用未确认的目的地启动任务。
   if (options.channelId && channelId !== options.channelId)
     throw new Error('local_channel_unavailable')
-  return results
+  // A previous backend may ignore the submitted revision. Never connect or dispatch a
+  // temporary selection unless that backend included its own preview revision.
+  return results.map(row =>
+    row.code || (typeof row.planRevision === 'string' && row.planRevision)
+      ? row
+      : { ...row, code: 'temporary_preview_unsupported' }
+  )
 }
 
 export async function dispatchTargets(
@@ -43,6 +49,7 @@ export async function dispatchTargets(
       {
         targets: targets.map(row => row.queueId),
         confirmedMain,
+        expectedRevisions: Object.fromEntries(targets.map(row => [row.queueId, row.planRevision])),
         ...(options.channelId ? { channelId: options.channelId } : {}),
         ...(options.mainOnly ? { mainOnly: true } : {}),
       },
@@ -73,12 +80,16 @@ export async function startTemporaryChannelTask(
   const options = { channelId }
   const plan = await previewTargets(post, [target], options)
   const row = plan.find(item => item.queueId === target)
-  if (!row || row.code) throw new Error(row?.code || 'target_missing')
-  if (!row.items?.length || row.items.some(item => item.reason))
-    throw new Error('unsupported_target')
+  if (!row) throw new Error('target_missing')
+  if (row.code)
+    throw new Error(row.code === 'unsupported_target' ? row.reason || row.code : row.code)
+  if (!row.items?.length) throw new Error('no_runnable_tasks')
+  if (row.items.some(item => item.reason)) throw new Error('unsupported_target')
   if (!stillAllowed()) throw new Error('local_channel_unavailable')
   const [started] = await dispatchTargets(post, [row], [], options)
-  if (!started?.taskId || started.queueId !== target)
-    throw new Error(started?.code || 'dispatch_failed')
+  if (!started?.taskId || started.queueId !== target) {
+    const code = started?.code
+    throw new Error((code === 'unsupported_target' && started?.reason) || code || 'dispatch_failed')
+  }
   return started
 }

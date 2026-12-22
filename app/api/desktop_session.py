@@ -18,7 +18,13 @@ from app.execution_session.child_session.provider import ChildSessionProvider
 from app.execution_session.errors import SessionConflict, SessionUnavailable
 from app.execution_session.lifecycle_log import lifecycle_scope
 from app.execution_session.local_user_session.settings import LocalSessionMode
-from app.execution_session.temporary import CHILD, launch, preview
+from app.execution_session.temporary import (
+    CHILD,
+    TemporaryPlanChanged,
+    launch,
+    plan_revision,
+    preview,
+)
 from app.execution_session.types import (
     CloseResult,
     ExecutionSessionSpec,
@@ -275,6 +281,7 @@ class TemporaryStart(BaseModel):
     preview: bool = False
     confirmedMain: set[tuple[UUID, UUID]] = Field(default_factory=set)
     mainOnly: bool = False
+    expectedRevisions: dict[UUID, str] = Field(default_factory=dict, max_length=100)
 
 
 @router.post("/temporary")
@@ -317,6 +324,12 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
             continue
         try:
             if selection.preview:
+                items = await preview(uid, session)
+                row["planRevision"] = plan_revision(uid, session, items)
+                if not items:
+                    row["code"] = "no_runnable_tasks"
+                elif any(item.reason == "plugin_unavailable" for item in items):
+                    row.update(code="unsupported_target", reason="plugin_unavailable")
                 row["items"] = [
                     dict(
                         itemId=str(item.item_id),
@@ -326,15 +339,18 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
                         else item.label,
                         reason=item.reason,
                     )
-                    for item in await preview(uid, session)
+                    for item in items
                 ]
             else:
                 ChangeGate.check_accepting()
+                if uid not in selection.expectedRevisions:
+                    raise TemporaryPlanChanged()
                 task = await launch(
                     uid,
                     selection.confirmedMain,
                     session=session,
                     main_only=selection.mainOnly,
+                    expected_revision=selection.expectedRevisions[uid],
                 )
                 if task is None:
                     row["code"] = "unsupported_target"
@@ -342,6 +358,8 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
                     row["taskId"] = str(task)
                     if selection.mainOnly:
                         row["executionSession"] = "main"
+        except TemporaryPlanChanged:
+            row["code"] = "temporary_plan_changed"
         except TaskAdmissionClosed as e:
             row.update(code="dispatch_failed", reason=e.reason)
         except (ValueError, RuntimeError):
