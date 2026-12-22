@@ -552,13 +552,9 @@ def resolve_target_sdk(
 def _active_requirements(
     requirements: Iterable[str], marker_env: Mapping[str, str]
 ) -> Iterable[Requirement]:
-    for raw in requirements:
-        try:
-            req = Requirement(raw)
-        except InvalidRequirement:
-            continue
-        if req.marker is None or req.marker.evaluate(dict(marker_env)):
-            yield req
+    from app.plugin.requirements import active_requirements
+
+    return active_requirements(requirements, marker_env)
 
 
 def match_sdk_requirement(
@@ -1877,7 +1873,6 @@ def _merge_plugin_nodes(
     include_presets: bool,
     catalog_by_id: dict[str, CatalogPluginInput],
     catalog_by_pkg: dict[str, CatalogPluginInput],
-    affected_by_plugin: dict[str, dict[str, Any]],
     installed_records: Sequence[InstalledPluginRecord],
     catalog_display: Sequence[CatalogDisplayRecord],
     all_site_dists: dict[str, importlib_metadata.Distribution],
@@ -2528,7 +2523,6 @@ def build_solver_input(
         include_presets=resolved.include_presets,
         catalog_by_id=catalog_by_id,
         catalog_by_pkg=catalog_by_pkg,
-        affected_by_plugin=affected_by_plugin,
         installed_records=installed_records,
         catalog_display=catalog_display,
         all_site_dists=all_site_dists,

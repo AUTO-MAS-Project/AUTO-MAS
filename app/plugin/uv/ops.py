@@ -186,18 +186,12 @@ def _installed_requires(package: str, path: Path | None = None) -> set[str]:
 
 
 def _required_packages(requires: Iterable[str]) -> set[str]:
-    names = set()
-    for text in requires:
-        try:
-            requirement = Requirement(text)
-        except ValueError:
-            continue
-        if requirement.marker is not None and not requirement.marker.evaluate(
-            {"extra": ""}
-        ):
-            continue
-        names.add(canonicalize_name(requirement.name))
-    return names
+    from app.plugin.requirements import active_requirements
+
+    return {
+        canonicalize_name(requirement.name)
+        for requirement in active_requirements(requires)
+    }
 
 
 def _dependency_dependents(
@@ -273,14 +267,16 @@ async def _family_release(
     return {name: installed[name] for name in sorted(released)}
 
 
-def _release_pins(pinned: list[str], released: dict[str, str]) -> list[str]:
-    """把放开的插件从 ``==当前版本`` 改成 ``>=当前版本``（不许降级），其余原样保留。"""
+def _replace_minimum_pins(
+    targets: list[str], floors: Mapping[str, str | Version]
+) -> list[str]:
+    """把指定插件目标改写为 ``>=下限``（不许降级），其余原样保留。"""
     result = []
-    for item in pinned:
+    for item in targets:
         if not Path(item).is_dir():
             name = canonicalize_name(Requirement(item).name)
-            if name in released:
-                result.append(f"{name}>={released[name]}")
+            if name in floors:
+                result.append(f"{name}>={floors[name]}")
                 continue
         result.append(item)
     return result
@@ -436,7 +432,7 @@ async def install(
                 remove_tree(prepared, missing_ok=True)
                 result = await resolve_environment(
                     targets=[
-                        *_release_pins(pinned, released),
+                        *_replace_minimum_pins(pinned, released),
                         *libraries,
                         package_spec,
                     ],
@@ -637,19 +633,6 @@ def _below_minimum(
     return raised
 
 
-def _lift_minimums(targets: list[str], raised: Mapping[str, Version]) -> list[str]:
-    """把低于下限的插件目标换成 ``>=下限``，其余原样保留。"""
-    result = []
-    for item in targets:
-        if not Path(item).is_dir():
-            name = canonicalize_name(Requirement(item).name)
-            if name in raised:
-                result.append(f"{name}>={raised[name]}")
-                continue
-        result.append(item)
-    return result
-
-
 async def _solve_minimums(
     targets: list[str],
     raised: Mapping[str, Version],
@@ -676,7 +659,7 @@ async def _solve_minimums(
     try:
         # 同族插件之间写了次版本上限，别的插件钉住时这一次常常无解，属预期内的重试。
         result = await resolve_environment(
-            targets=_lift_minimums(targets, raised),
+            targets=_replace_minimum_pins(targets, raised),
             core_version=core_version,
             dependencies=host_dependencies(),
             constraints=pins,
@@ -708,8 +691,9 @@ async def _solve_minimums(
                     ),
                 )
                 remove_tree(prepared, missing_ok=True)
+                floors: dict[str, str | Version] = {**released, **raised}
                 result = await resolve_environment(
-                    targets=_lift_minimums(_release_pins(targets, released), raised),
+                    targets=_replace_minimum_pins(targets, floors),
                     core_version=core_version,
                     dependencies=host_dependencies(),
                     constraints=pins,

@@ -83,52 +83,61 @@ def _resolution_cache_path() -> Path:
     return Config.data_path / _RESOLUTION_CACHE_FILE
 
 
-def _read_resolution_cache(key: str) -> str | None:
-    """读取未过期的成功解析结果；关闭缓存或文件损坏时按未命中处理。"""
+def _load_resolution_cache() -> dict[str, dict] | None:
+    """读取缓存条目表；缓存关闭、缺失或格式损坏时返回 None。"""
     if not _resolution_cache_enabled():
         return None
-    path = _resolution_cache_path()
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(_resolution_cache_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(raw, dict) or raw.get("version") != _RESOLUTION_CACHE_VERSION:
         return None
     entries = raw.get("entries")
-    if not isinstance(entries, dict):
+    return entries if isinstance(entries, dict) else None
+
+
+def _write_resolution_cache(entries: dict[str, dict]) -> None:
+    path = _resolution_cache_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pending = path.with_suffix(path.suffix + ".tmp")
+        pending.write_text(
+            json.dumps(
+                {"version": _RESOLUTION_CACHE_VERSION, "entries": entries},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            encoding="utf-8",
+        )
+        pending.replace(path)
+    except OSError as error:
+        logger.warning("写入依赖解析缓存失败：{}", error)
+
+
+def _read_resolution_cache(key: str | None) -> str | None:
+    """读取未过期的成功解析结果；关闭缓存或文件损坏时按未命中处理。"""
+    if not key:
         return None
-    entry = entries.get(key)
+    entries = _load_resolution_cache()
+    entry = entries.get(key) if entries is not None else None
     if not isinstance(entry, dict):
         return None
     try:
-        created = float(entry.get("created", 0))
+        if time.time() - float(entry.get("created", 0)) > _RESOLUTION_CACHE_TTL:
+            return None
     except (TypeError, ValueError):
         return None
-    if time.time() - created > _RESOLUTION_CACHE_TTL:
-        return None
     requirements = entry.get("requirements")
-    if not isinstance(requirements, str):
-        return None
-    return requirements
+    return requirements if isinstance(requirements, str) else None
 
 
-def _store_resolution_cache(key: str, requirements: str) -> None:
+def _store_resolution_cache(key: str | None, requirements: str) -> None:
     """记录成功的解析结果，清理过期条目并限制总条数。"""
-    if not _resolution_cache_enabled():
+    if not key or not _resolution_cache_enabled():
         return
-    path = _resolution_cache_path()
     now = time.time()
-    entries: dict[str, dict] = {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if (
-            isinstance(raw, dict)
-            and raw.get("version") == _RESOLUTION_CACHE_VERSION
-            and isinstance(raw.get("entries"), dict)
-        ):
-            entries = raw["entries"]
-    except (OSError, ValueError):
-        pass
+    entries = _load_resolution_cache() or {}
     fresh: dict[str, dict] = {}
     for old_key, entry in entries.items():
         if not isinstance(entry, dict):
@@ -147,42 +156,17 @@ def _store_resolution_cache(key: str, requirements: str) -> None:
                 reverse=True,
             )[:_RESOLUTION_CACHE_MAX_ENTRIES]
         )
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        pending = path.with_suffix(path.suffix + ".tmp")
-        pending.write_text(
-            json.dumps(
-                {"version": _RESOLUTION_CACHE_VERSION, "entries": fresh},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ),
-            encoding="utf-8",
-        )
-        pending.replace(path)
-    except OSError as error:
-        logger.warning("写入依赖解析缓存失败：{}", error)
+    _write_resolution_cache(fresh)
 
 
-def _drop_resolution_cache(key: str) -> None:
-    if not _resolution_cache_enabled():
+def _drop_resolution_cache(key: str | None) -> None:
+    if not key:
         return
-    path = _resolution_cache_path()
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict) or raw.get("version") != _RESOLUTION_CACHE_VERSION:
-            return
-        entries = raw.get("entries")
-        if not isinstance(entries, dict) or key not in entries:
-            return
-        entries.pop(key, None)
-        pending = path.with_suffix(path.suffix + ".tmp")
-        pending.write_text(
-            json.dumps(raw, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        pending.replace(path)
-    except (OSError, ValueError):
+    entries = _load_resolution_cache()
+    if entries is None or key not in entries:
         return
+    entries.pop(key, None)
+    _write_resolution_cache(entries)
 
 
 def _resolution_cache_key(
@@ -830,15 +814,19 @@ async def resolve_environment(
             ),
             encoding="utf-8",
         )
-        cache_key = _resolution_cache_key(
-            version=version,
-            targets=checked_targets,
-            dependencies=dependencies,
-            constraints=constraints,
-            python_version=python_version,
-            preserved_dists=preserved_dists,
-            host_metadata=host_metadata,
-            only_binary=only_binary,
+        cache_key = (
+            _resolution_cache_key(
+                version=version,
+                targets=checked_targets,
+                dependencies=dependencies,
+                constraints=constraints,
+                python_version=python_version,
+                preserved_dists=preserved_dists,
+                host_metadata=host_metadata,
+                only_binary=only_binary,
+            )
+            if _resolution_cache_enabled()
+            else None
         )
         cached_requirements = _read_resolution_cache(cache_key)
         if cached_requirements is not None:
@@ -1092,17 +1080,9 @@ def active_requirements(
     extra: str = "",
 ) -> list[Requirement]:
     """返回指定 extra 上下文下生效的 PEP 508 依赖列表（extra="" 为基础依赖）。"""
-    env = {"extra": extra}
-    active: list[Requirement] = []
-    for raw in requires:
-        try:
-            req = Requirement(raw)
-        except InvalidRequirement:
-            continue
-        if req.marker is not None and not req.marker.evaluate(env):
-            continue
-        active.append(req)
-    return active
+    from app.plugin.requirements import active_requirements as _active_requirements
+
+    return _active_requirements(requires, {"extra": extra})
 
 
 def dependency_closure(
