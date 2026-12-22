@@ -79,6 +79,12 @@ def task_policy(entry: "ConfigEntry") -> dict[str, Any] | None:
     return _read(entry, "notify", _TASK)
 
 
+def account_report_mode(entry: "ConfigEntry") -> ReportMode | None:
+    """无账号快照的收尾只需要日志模式。"""
+    policy = _read(entry, "notify", {"push_log_mode": _TASK["push_log_mode"]})
+    return policy.get("push_log_mode") if policy else None
+
+
 def mount_task_policy(snapshot: dict, policy: object) -> dict:
     """挂成插件原来读取的配置形状；范围外的值不能借报告视图写进模型。"""
     mounted = without_sources(snapshot)

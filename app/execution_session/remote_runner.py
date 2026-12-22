@@ -4,8 +4,8 @@ import asyncio
 import os
 import secrets
 import sys
-from collections.abc import Iterable
-from contextlib import AsyncExitStack
+from collections.abc import Awaitable, Callable, Iterable
+from contextlib import AsyncExitStack, ExitStack
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -332,6 +332,11 @@ class RemoteL3Runner:
         self._download_owner = f"worker:{script.uid}:{secrets.token_hex(16)}"
         self._downloads: dict[str, DownloadRequest] = {}
         self._held: dict[str, tuple[UserEntry, LockTicket]] = {}
+        self._account_work = ExitStack()
+        self._prepare_accounts: (
+            Callable[[tuple["UserEntry", ...]], Awaitable[dict[str, int | str | bool]]]
+            | None
+        ) = None
         self._game_leases: set[str] = set()
         self._failed_game_leases: set[str] = set()
 
@@ -455,6 +460,73 @@ class RemoteL3Runner:
         if not await Downloads.release(key, owner=self._download_owner, scoped=True):
             raise FluxdownCancelUnconfirmed("执行器下载未确认停写")
 
+    def _end_account_work(self) -> None:
+        self._prepare_accounts = None
+        self._account_work.close()
+
+    async def _account_operation(self, method: str, data: Frame) -> object:
+        from app.core import Config, Plugin
+        from app.task.user_expander import resolve_task_user
+
+        if (
+            self._script_token is None
+            or self.entry._lock_x != self._script_token
+            or Config.ScriptConfig.get(self.script.info.script_id) is not self.entry
+        ):
+            raise SessionUnavailable("托管租约已失效")
+        if method == "account_report_mode":
+            user = self.script.users.get(data["uid"])
+            if (
+                user is None
+                or user.status not in ("异常", "已取消")
+                or user.log_analysis.close_reason is not None
+                or user.log_analysis.nodes
+            ):
+                return None
+            entry = resolve_task_user(self.entry.users, user)
+            return report_view.account_report_mode(entry) if entry is not None else None
+
+        if method == "begin_account_work":
+            if not self._held or self._prepare_accounts is not None:
+                raise SessionUnavailable("账号尚未持锁或仍在执行")
+            # L2 的调用门覆盖整个会话。这里的复核只在当前驱动协程内持有，
+            # 避免断连后由外层清理任务跨上下文释放调用门。
+            with Plugin.execution_adapter(self.entry) as (decl, _):
+                if decl.execution_session_account_work is None:
+                    raise SessionUnsupported("专项未声明账号准备流程")
+                self._prepare_accounts = self._account_work.enter_context(
+                    decl.execution_session_account_work(self.entry)
+                )
+            return None
+
+        uids = data["uids"]
+        if (
+            self._prepare_accounts is None
+            or not isinstance(uids, list)
+            or not uids
+            or not all(isinstance(uid, str) for uid in uids)
+            or len(set(uids)) != len(uids)
+        ):
+            raise SessionUnavailable("账号批次为空、重复或尚未开始")
+        entries = []
+        for uid in uids:
+            if uid not in self._held:
+                raise SessionUnavailable("账号租约已失效")
+            account, ticket = self._held[uid]
+            if (
+                account._lock_x != ticket.token
+                or resolve_task_user(self.entry.users, self.script.users[uid])
+                is not account
+            ):
+                raise SessionUnavailable("账号租约已失效")
+            entries.append(account)
+        result = await self._prepare_accounts(tuple(entries))
+        if result.keys() != {str(item.uid) for item in entries} or any(
+            type(value) not in (int, str, bool) for value in result.values()
+        ):
+            raise SessionUnavailable("专项准备结果超出本批账号范围")
+        return result
+
     async def dispatch(self, method: str, data: Frame) -> object:
         if method == "download":
             from app.core import Downloads
@@ -510,6 +582,11 @@ class RemoteL3Runner:
                         rows[key] = await self._snapshot_user(key)
                 partial.pop_all()
             return rows
+        if method == "end_account_work":
+            self._end_account_work()
+            return None
+        if method in {"begin_account_work", "prepare_accounts", "account_report_mode"}:
+            return await self._account_operation(method, data)
         if method == "used_slots":
             from app.core import Plugin
 
@@ -571,6 +648,8 @@ class RemoteL3Runner:
             await apply_patch(entry, data["patch"], self._user_paths[uid], ticket.token)
             return None
         if method == "release_user":
+            if self._prepare_accounts is not None:
+                raise SessionUnavailable("专项账号工作尚未结束")
             uid = data["uid"]
             if uid in self._failed_game_leases:
                 self._failed_game_leases.remove(uid)
@@ -832,6 +911,8 @@ class RemoteL3Runner:
             finally:
                 for uid in self._held:
                     self._cleanup.push_async_callback(self._release, uid)
+                # 执行器断开时也必须先结束专项资源占用，再释放账号。
+                self._cleanup.callback(self._end_account_work)
 
     async def _run_worker(
         self,

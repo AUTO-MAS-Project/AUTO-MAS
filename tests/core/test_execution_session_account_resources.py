@@ -463,7 +463,9 @@ async def test_first_resource_failure_persists_once_before_release(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("as_group", [False, True])
-async def test_worker_report_flags_survive_without_notification_channels(as_group):
+async def test_worker_report_flags_survive_without_notification_channels(
+    as_group, monkeypatch
+):
     import json
 
     from app.execution_session.remote_runner import project_worker_script
@@ -556,6 +558,96 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
                 },
             )
     assert account.notify.if_send_inventory
+
+    # 没有快照时按运行节点读取单项策略，禁止加载通知目标或重开账号。
+    ticket = await entry.lock_x(cascade=False)
+    monkeypatch.setattr(core.Config, "ScriptConfig", {str(entry.uid): entry})
+    try:
+        fallback = Accounts(Loopback(RemoteL3Runner(script, entry)), ReportUser)
+        assert await fallback.report_mode(first) is None
+        await first.set_state(status="已取消")
+        assert await fallback.report_mode(first) == "关闭"
+        assert not account.is_locked
+        await first.publish_log_analysis(nodes=(), close_reason="worker_error")
+        assert await fallback.report_mode(first) is None
+    finally:
+        await entry.unlock(ticket)
+
+
+@pytest.mark.asyncio
+async def test_account_work_requires_current_leases_and_bounds_results(
+    monkeypatch, tmp_path
+):
+    from app.plugin.base.script import ScriptTypeDecl
+
+    task, entry, script, _ = await make_runner()
+    first, second = script.users.values()
+    ticket = await entry.lock_x(cascade=False)
+    monkeypatch.setattr(core.Config, "ScriptConfig", {str(entry.uid): entry})
+    runner = RemoteL3Runner(script, entry)
+    accounts = Accounts(Loopback(runner), LeaseUser)
+    active = False
+
+    @contextmanager
+    def work(config):
+        nonlocal active
+        assert config is entry
+        active = True
+
+        async def prepare(entries):
+            return {str(account.uid): account.info.name for account in entries}
+
+        try:
+            yield prepare
+        finally:
+            active = False
+            assert entry.users[first.info.user_id].is_locked
+
+    decl = ScriptTypeDecl(
+        LeaseScript, LeaseUser, UserExpander, execution_session_account_work=work
+    )
+    monkeypatch.setattr(
+        core.Plugin, "execution_adapter", lambda _: nullcontext((decl, "test"))
+    )
+    try:
+        with pytest.raises(SessionUnavailable):
+            async with accounts.work():
+                pytest.fail("未持有账号租约")
+        async with accounts.open(first):
+            with pytest.raises(RuntimeError, match="stop"):
+                async with accounts.work() as prepare:
+                    assert active
+                    for invalid in ([], [str(second.uid)], [str(first.uid)] * 2):
+                        with pytest.raises(SessionUnavailable):
+                            await prepare(invalid)
+                    assert await prepare([str(first.uid)]) == {
+                        first.info.user_id: "账号 A"
+                    }
+                    raise RuntimeError("stop")
+            assert not active
+            with pytest.raises(SessionUnavailable):
+                await prepare([str(first.uid)])
+
+        async def disconnect(*args):
+            await runner.dispatch("try_user", {"uid": str(first.uid)})
+            await runner.dispatch("begin_account_work", {})
+            assert active
+            raise ConnectionError("disconnected")
+
+        monkeypatch.setattr(runner, "_run_worker", disconnect)
+        lease = SimpleNamespace(
+            session=SimpleNamespace(target=script.info.execution_session)
+        )
+        spec = WorkerLaunchSpec(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path)
+        with pytest.raises(ConnectionError):
+            await runner.run(lease, "test", spec)
+        assert not active
+    finally:
+        await entry.unlock(ticket)
+    assert not entry.users[first.info.user_id].is_locked
+    assert task.scripts[script.uid] is script
+    with pytest.raises(SessionUnavailable):
+        await accounts.report_mode(first)
 
 
 class ProjectionScript(LeaseScript):

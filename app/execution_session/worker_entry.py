@@ -272,6 +272,8 @@ async def execute(
         expander.account_group_scope = accounts.group
         expander.account_game_scope = accounts.game
         expander.used_slots = accounts.used_slots
+        expander.account_work = accounts.work
+        expander.account_report_mode = accounts.report_mode
         if log is not None:
             log("worker_task_started")
         run = asyncio.create_task(expander.run())

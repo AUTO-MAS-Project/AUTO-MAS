@@ -31,6 +31,7 @@ from app.utils.common.process.scope import process_finalizer_scope
 if TYPE_CHECKING:
     from app.task.history_core import TaskHistorySession
     from app.task.mode_worker import ModeWorker
+    from app.utils.common.log_flow.report import ReportMode
 
 
 class _UserLookup(Protocol):
@@ -123,6 +124,18 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         ) = None
         self.group_entries: dict[str, UserEntry] = {}
         self.used_slots: Callable[[list[str]], Awaitable[set[int]]] | None = None
+        self.account_work: (
+            Callable[
+                [],
+                AbstractAsyncContextManager[
+                    Callable[[list[str]], Awaitable[dict[str, int | str | bool]]]
+                ],
+            ]
+            | None
+        ) = None
+        self.account_report_mode: (
+            Callable[[TaskUserItem], Awaitable[ReportMode | None]] | None
+        ) = None
         self._user_ticket: LockTicket | None = None
         self.device = device
         self._user_device: DeviceHandle | None = None

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from base64 import b64decode, b64encode
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from dataclasses import asdict, replace
 from itertools import count
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         HistoryWrite,
     )
     from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
+    from app.utils.common.log_flow.report import ReportMode
 
 from .errors import SessionUnavailable, SessionUnsupported
 from .protocol import Frame, Reader, Writer, encode, receive
@@ -390,6 +391,32 @@ class Accounts:
                 if entry is not None:
                     entries[user.info.user_id] = entry
             yield entries
+
+    @asynccontextmanager
+    async def work(
+        self,
+    ) -> AsyncIterator[Callable[[list[str]], Awaitable[dict[str, int | str | bool]]]]:
+        from app.core.background_tasks import wait_until_settled
+
+        async def prepare(uids: list[str]) -> dict[str, int | str | bool]:
+            # 主端仍在操作共享资源时，执行器不能提前开始恢复。
+            return await wait_until_settled(
+                asyncio.create_task(self.bridge.call("prepare_accounts", uids=uids))
+            )
+
+        try:
+            await self.bridge.call("begin_account_work")
+        except asyncio.CancelledError:
+            # 开始请求已写入有序通道，即使取消等待应答也要归还资源。
+            await self.bridge.call("end_account_work")
+            raise
+        try:
+            yield prepare
+        finally:
+            await self.bridge.call("end_account_work")
+
+    async def report_mode(self, user: TaskUserItem) -> ReportMode | None:
+        return await self.bridge.call("account_report_mode", uid=str(user.uid))
 
     async def used_slots(self, users: list[str]) -> set[int]:
         return set(await self.bridge.call("used_slots", users=users))

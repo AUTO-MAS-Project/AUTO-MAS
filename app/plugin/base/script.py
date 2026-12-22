@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Coroutine
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, get_args
 
@@ -78,6 +79,19 @@ class ScriptTypeDecl:
     # 非主会话启动前，由持托管锁的主进程完成安装等本机准备；不跨进程传递回调。
     execution_session_prepare: (
         Callable[[TaskScriptItem, ScriptEntry], Awaitable[None]] | None
+    ) = None
+
+    # 分身 L4 持有资源期间，由主端插件在原账号租约上准备本批数据。
+    execution_session_account_work: (
+        Callable[
+            [ScriptEntry],
+            AbstractContextManager[
+                Callable[
+                    [tuple[UserEntry, ...]], Awaitable[dict[str, int | str | bool]]
+                ]
+            ],
+        ]
+        | None
     ) = None
 
     async def execution_session_reason(
