@@ -336,15 +336,7 @@ class _PluginManager:
                     await apply_pending()
                 # 只发现元数据；旧插件及其依赖在联合升级完成前不能进入导入环境。
                 await discover.refresh(installed_path=site)
-                libraries = self._host_libraries()
-                requirements: dict[str, Any] = {}
-                if minimums:
-                    # 存量配置要的专项低于下限时，在任何插件模块导入前连同同族一起升上来。
-                    requirements["minimums"] = minimums
-                if libraries:
-                    # 宿主内置托管要的库（例如 MaaEnd 用的 MFW 解析库）一起装进插件环境。
-                    requirements["libraries"] = libraries
-                await uv_tool.prepare_environment(**requirements)
+                await uv_tool.prepare_environment(minimums=minimums or None)
                 uv_tool.site_dir()
             from app.core.config import Config
 
@@ -1725,9 +1717,6 @@ class _PluginManager:
                 )
                 # 装包可能按 Requires-Dist 连带装上别的插件，记下装包前已登记的名字。
                 before = {r.info.plugin_name for r in Config.plugin_registry.values()}
-                if libraries := self._host_libraries():
-                    # 重建环境时留住宿主内置托管要的库（例如 MaaEnd 用的 MFW 解析库）。
-                    options["libraries"] = libraries
                 await LogFlowSession.retry_unconfirmed_workers()
                 restart_required = await uv_tool.install(
                     requirement,
@@ -2284,21 +2273,6 @@ class _PluginManager:
         except Exception:
             logger.exception("读取存量配置要求的插件版本下限失败，按无下限启动")
             return {}
-
-    @staticmethod
-    def _host_libraries() -> list[str]:
-        """配置里的宿主内置托管要留在插件环境里的库；读不了配置时按没有处理。
-
-        启动前准备环境和安装插件重建环境都从这里取，换入的候选环境是安装时建的。
-        """
-        from app.core.config import Config
-        from app.core.config.upgrade import required_host_libraries
-
-        try:
-            return required_host_libraries(Config.config_path)
-        except Exception:
-            logger.exception("读取宿主内置托管要的库失败，这次准备插件环境不带上它们")
-            return []
 
     def _below_minimum_family(self, minimums: dict[str, Version]) -> frozenset[str]:
         """已加载版本仍低于下限的插件，加上只为它们服务的上游，这一轮都不启用。

@@ -17,7 +17,6 @@ from app.core.config.upgrade import (
     migrate_account_webhooks,
     prepare_plugin_documents,
     required_adapter_plugins,
-    required_host_libraries,
     retire_baah_plans,
 )
 from app.utils import io as config_io
@@ -94,8 +93,6 @@ def test_upgrade_detects_only_collection_types(tmp_path, config_type, name, pack
     )
     config_io.write_file(path, {"order": [{"uid": str(uuid4()), "type": config_type}]})
     assert required_adapter_plugins(tmp_path) == {name: package}
-    if config_type in {"MaaEndConfig", "OkNteConfig"}:
-        assert required_host_libraries(tmp_path) == []
     config_io.write_file(path, {"order": [], "notes": config_type})
     assert required_adapter_plugins(tmp_path) == {}
 

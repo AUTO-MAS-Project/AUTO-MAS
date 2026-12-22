@@ -1422,9 +1422,6 @@ MAAFW_FAMILY_TYPE_NAMES = frozenset(
     {"MaaFWConfig", "M9AConfig", "MSSConfig", "MSSPlanConfig"}
 )
 MAAFW_FAMILY_PLUGINS = frozenset({"maafw_adapter", "m9a_adapter", "mss_adapter"})
-# 宿主内置托管要的库：托管类型 → 需求。它们不是插件，不进注册表，只随启动前的共享环境
-# 准备装进插件环境；只写下限，和依赖同一个库的插件按各自范围共存。
-_HOST_LIBRARIES: dict[str, str] = {}
 
 # 按 HSR 托管里填的路径推断的引擎插件：不接手托管类型，缺了不妨碍配置激活。
 HSR_ENGINE_PLUGINS = frozenset({"hsr_m7a", "hsr_sra"})
@@ -1541,14 +1538,6 @@ def required_minimum_versions(config_path: Path) -> dict[str, Version]:
         for name in sorted(names)
         if (minimum := _minimum_version(name)) is not None
     }
-
-
-def required_host_libraries(config_path: Path) -> list[str]:
-    """配置里的宿主内置托管要装进插件环境的库（需求串）；没有这类托管时为空。"""
-    types = {kind for kind, _ in _indexed_entries(config_path)}
-    return sorted(
-        {requirement for kind, requirement in _HOST_LIBRARIES.items() if kind in types}
-    )
 
 
 # 版本没达标、这一轮不接手配置时给用户看的原因。

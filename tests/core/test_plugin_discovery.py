@@ -634,7 +634,6 @@ async def test_incompatible_plugin_stays_unloaded_without_blocking_startup(
 
     monkeypatch.setattr(loader, "load", fake_loader)
     manager = manager_module._PluginManager()
-    monkeypatch.setattr(manager, "_host_libraries", lambda: [])
     monkeypatch.setattr(manager, "_startup_minimums", lambda: {})
     monkeypatch.setattr(manager, "enable", AsyncMock())
     try:
