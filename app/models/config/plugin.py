@@ -133,6 +133,11 @@ class PluginRecord(ConfigEntry):
             default=LifecycleContext.IDLE,
             description="生命周期语境（LifecycleContext；Manager 写入，非 Trigger）",
         )
+        pending_context: Annotated[dict[str, str], ui(visibility=UiVisibility.HIDE)] = (
+            Field(
+                default_factory=dict, description="仅同一批次验证启动可消费的重载语境"
+            )
+        )
         enabled: Annotated[bool, ui(visibility=UiVisibility.DISABLE)] = Field(
             default=False, description="是否启用（意图；Manager 回写）"
         )
@@ -281,8 +286,10 @@ class PluginRecord(ConfigEntry):
 
     @ui_visibility("info.uninstall")
     def _vis_uninstall(self) -> UiVisibility:
-        """已加载项可卸载；核心 / 本地 / ××中不可。"""
+        """受保护、核心、本地和过渡态的插件不可卸载。"""
         info = self.effective.info
+        if info.plugin_name in restricted_plugin_names():
+            return UiVisibility.DISABLE
         if info.is_core or info.is_local or self._lifecycle_busy():
             return UiVisibility.DISABLE
         if info.state in {

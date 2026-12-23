@@ -366,14 +366,14 @@ export class AppUpdateService {
       snapshot.conflictPreview?.operationId !== operationId
     )
       throw new Error('升级预检已失效，请重新检查')
+    if (uninstalls !== undefined)
+      throw new Error('升级只能按原方案重试，请在插件中心处理卸载项，再重新检查更新')
     if (this.fullUpgrade) {
-      if (uninstalls !== undefined && snapshot.conflictReport?.outcome !== 'unsolvable')
-        throw new Error('依赖冲突尚未查清，请先按原方案重试')
-      await this.runUpgrade(this.fullUpgrade, uninstalls)
+      await this.runUpgrade(this.fullUpgrade)
       return this.snapshot
     }
     if (!this.upgradePreview) throw new Error('升级预检已失效，请重新检查')
-    const preview = await this.upgradePreview.solve(operationId, uninstalls)
+    const preview = await this.upgradePreview.solve(operationId)
     if (this.snapshot === snapshot) {
       this.snapshot = {
         ...snapshot,

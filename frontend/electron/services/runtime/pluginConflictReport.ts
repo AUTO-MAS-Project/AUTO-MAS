@@ -1,12 +1,15 @@
+import { solveDiagnostics, type SolveDiagnostics } from './solveDiagnostics'
 import type { RuntimeResultEvent } from './protocol'
 
 export interface StartupRetry {
+  allowedCascade?: string[]
   operationId: string
   uninstalls: string[]
   restoreBackupId?: string
 }
 
 export interface ConflictPlugin {
+  protected?: boolean
   action?: string
   enabled?: boolean
   pluginName: string
@@ -20,7 +23,7 @@ export interface ConflictPlugin {
   requiresDist: readonly string[]
   dependents: readonly string[]
   /** 未提供配置快照时保留未知状态。 */
-  affectedData: { scripts: number; plans: number; games: number } | null
+  affectedData: { scripts: number; plans: number; games: number; tools?: number } | null
 }
 
 export interface PluginConflictRow {
@@ -39,6 +42,7 @@ export interface PluginConflictRow {
 }
 
 export interface PluginConflictReport {
+  diagnostics?: SolveDiagnostics
   operationId?: string
   /** 目录换入尚未确认，只允许续做原方案。 */
   retryOnly?: boolean
@@ -74,12 +78,46 @@ export interface PluginPreviewTarget {
   version: string
 }
 
+export interface LifecycleResult {
+  name: string
+  action: string
+  status: string
+  unloadHook?: string | null
+  version?: string | null
+  enabled?: boolean
+}
+
+export interface LifecyclePlan {
+  blockers?: { plugin: string; reason: string }[]
+  running?: Record<string, { package: string; version: string; uid: string }>
+  disabled?: string[]
+  operationId: string
+  instanceId: string
+  lock: string
+  targets: Record<string, string>
+  digest: string
+  enabled: Record<string, boolean>
+  items: {
+    name: string
+    version?: string | null
+    mounted: boolean
+    action: 'install' | 'restore' | 'reload' | 'cascade' | 'unload'
+    uid: string | null
+    cleanup: { type: string; uid: string; digest: string }[]
+  }[]
+}
+
 export interface PluginBatchSelection {
+  allowedCascade?: readonly string[]
   installs: readonly (PluginPreviewTarget & { uid: string })[]
   uninstalls: readonly string[]
 }
 
 export interface PluginBatchSnapshot {
+  transfer?: { item: string; percent?: number }
+  results?: LifecycleResult[]
+  cleanupPending?: boolean
+  cleanupErrors?: string[]
   operationId?: string
   selection?: PluginBatchSelection
   phase:
@@ -107,9 +145,13 @@ export type OnlinePluginPreview =
   | {
       operationId: string
       choices: readonly ConflictPlugin[]
+      appVersion?: string
+      originAppVersion?: string | null
+      lifecycle?: LifecyclePlan
       changes: {
         sourceCommit?: string
         lockSha256?: string
+        explicitUninstalls?: readonly string[]
         uninstalls: readonly string[]
         resolved: { packageName: string; version: string; installedVersion?: string }[]
         removed?: { packageName: string; version: string }[]
@@ -250,18 +292,15 @@ function confirmedOutput(evidence: unknown, operationId: string): string[] {
     !record.sourceAttempts.length
   )
     return []
-  const attempts = record.sourceAttempts
-  // 混合无解与查询失败时，不把任何来源的推断作为已确认缺包。
-  if (
-    !attempts.every(
-      attempt =>
-        attempt?.tool === 'uv' &&
-        attempt.status === 'unsolvable' &&
-        attempt.queryIncomplete === false
-    )
+  // 只采用本轮完整的无解诊断。官方索引可用时，避免把尚未同步的镜像误报为缺包。
+  const complete = record.sourceAttempts.filter(
+    a =>
+      a?.tool === 'uv' && a.status === 'unsolvable' && a.queryIncomplete === false && !a.httpStatus
   )
-    return []
-  return attempts.map(attempt =>
+  const official = complete
+    .reverse()
+    .find(a => a.source === 'pypi' && /^https:\/\/pypi\.org\/simple\/?$/.test(a.indexUrl))
+  return (official ? [official] : complete).map(attempt =>
     [attempt.stdout, attempt.stderr].filter(value => typeof value === 'string').join('\n')
   )
 }
@@ -272,7 +311,8 @@ export function candidateConflictReport(
   operationId: string,
   evidence?: unknown,
   plugins: readonly ConflictPlugin[] = [],
-  hostRequirements: readonly string[] = []
+  hostRequirements: readonly string[] = [],
+  excluded: readonly string[] = []
 ): PluginConflictReport | undefined {
   if (result.success || result.status === 'cancelled') return
   if (!['candidate.solve', 'candidate.prepare', 'candidate.verify'].includes(result.stage)) return
@@ -287,7 +327,14 @@ export function candidateConflictReport(
     message: result.message,
   }
   if (isSolveResult && outcome === 'query_incomplete') {
-    return { ...report, outcome: 'query_incomplete', retryable: true, conflicts: [] }
+    const diagnostics = solveDiagnostics(evidence, operationId)
+    return {
+      ...report,
+      outcome: 'query_incomplete',
+      retryable: true,
+      conflicts: [],
+      ...(diagnostics && { diagnostics }),
+    }
   }
   if (!isSolveResult || outcome !== 'unsolvable' || result.code !== 'DEPENDENCY_UNSOLVABLE') {
     return { ...report, outcome: 'failed', retryable: result.retryable, conflicts: [] }
@@ -356,11 +403,17 @@ export function candidateConflictReport(
     refs.requirements.add(requirement)
     refs.dependents.set('', 'AUTO-MAS')
   }
-  for (const packageName of new Set([...missing, ...references.keys()])) {
+  const blocked = new Set(excluded.map(canonicalPackage).filter(pkg => mentioned.has(pkg)))
+  for (const packageName of new Set([...missing, ...references.keys(), ...blocked])) {
     if (pluginPackages.has(packageName)) continue
     const refs = references.get(packageName)
     const absent = missing.includes(packageName)
-    if (!absent && (!refs || refs.dependents.size < 2 || refs.requirements.size < 2)) continue
+    if (
+      !absent &&
+      !blocked.has(packageName) &&
+      (!refs || refs.dependents.size < 2 || refs.requirements.size < 2)
+    )
+      continue
     conflicts.push({
       packageName,
       requirements: [...(refs?.requirements ?? [])],

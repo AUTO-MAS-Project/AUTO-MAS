@@ -2596,6 +2596,17 @@ def build_solver_input(
     effective_uninstalls, uninstall_conflicts = _uninstall_conflicts(
         nodes, edges, confirmed_uninstall_pkgs
     )
+    if request.onlineBatchApply and confirmed_uninstall_pkgs:
+        # 已安装版本的反向依赖只供展示，目标版本是否仍需要该包交由目标锁裁定。
+        mandatory = {
+            pkg
+            for pkg in confirmed_uninstall_pkgs
+            if nodes[pkg]["origins"] & {"migration", "preset"}
+        }
+        effective_uninstalls = confirmed_uninstall_pkgs - mandatory
+        uninstall_conflicts = [
+            item for item in uninstall_conflicts if item["packageName"] in mandatory
+        ]
     requirements, plugins_out = _format_plugins(
         nodes,
         edges,

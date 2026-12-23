@@ -1371,11 +1371,33 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
             assert blocked.status_code == 422
             assert blocked.json()["detail"]["code"] == "CATALOG_SELECTION_CHANGED"
 
+        with monkeypatch.context() as protected:
+            protected.setattr(
+                "app.core.plugin.solver_input.restricted_plugin_names",
+                lambda: {"fixture_tool"},
+            )
+            guarded = await client.post(path, json=payload)
+            assert any(
+                row["pluginName"] == "fixture_tool" and row.get("protected") is True
+                for row in guarded.json()["plugins"]
+            )
+            refused = await client.post(
+                path, json={**payload, "confirmedUninstalls": ["fixture_tool"]}
+            )
+            assert (
+                refused.status_code == 422
+                and refused.json()["detail"]["code"] == "UNINSTALL_SELECTION_CHANGED"
+            )
+
         in_use = await client.post(
             path, json={**payload, "confirmedUninstalls": ["fixture_tool"]}
         )
-        assert in_use.status_code == 422
-        assert in_use.json()["detail"]["code"] == "UNINSTALL_CONFIG_IN_USE"
+        # 预览不删工具配置，旧实例执行前再核对清理清单和授权。
+        assert in_use.status_code == 200
+        assert any(
+            item["pluginName"] == "fixture_tool" and item["action"] == "uninstall"
+            for item in in_use.json()["plugins"]
+        )
 
 
 def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Path):

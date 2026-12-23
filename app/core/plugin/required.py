@@ -61,13 +61,33 @@ class RequiredPlugin:
 
 def _selected_plugins(config_path: Path) -> list[RequiredPlugin]:
     """本次明确安装或升级的插件须按目标锁加载，市场展示版本仅标识原选择。"""
+    from app.core import Config
     from app.core.operation_restore import verifying_plugin_batch
 
     operation = verifying_plugin_batch(config_path.parent)
-    if not operation or not operation.get("pluginBatch"):
+    if not operation:
+        rollback = verifying_plugin_batch(config_path.parent, rollback=True)
+        running = (
+            (rollback or {})
+            .get("pluginBatch", {})
+            .get("lifecycle", {})
+            .get("running", {})
+        )
+        restored = []
+        for name, prior in running.items():
+            if prior.get("uid"):
+                record = Config.plugin_registry.by_name(name)
+                if record is None or str(record.uid) != prior["uid"]:
+                    raise ValueError(f"回退后原插件身份已变 {name}")
+            restored.append(
+                RequiredPlugin(name, prior["package"], None, Version(prior["version"]))
+            )
+        return restored
+    if not operation.get("pluginBatch"):
         return []
     selected = operation["pluginBatch"]["selection"]["installs"]
-    if not selected:
+    lifecycle = operation["pluginBatch"].get("lifecycle", {})
+    if not selected and not lifecycle:
         return []
     pins = {
         canonicalize_name(pin["packageName"]): Version(pin["version"])
@@ -78,6 +98,37 @@ def _selected_plugins(config_path: Path) -> list[RequiredPlugin]:
         for item in operation["failureEvidence"]["choices"]
         if item.get("enabled")
     }
+    if lifecycle:
+        enabled.update(name for name, wanted in lifecycle["enabled"].items() if wanted)
+        selected = list(selected)
+        names = {item["pluginName"] for item in selected}
+        changed = {
+            item["name"] for item in lifecycle["items"] if item["action"] != "unload"
+        }
+        for entry in operation["failureEvidence"]["choices"]:
+            name = entry["pluginName"]
+            if (
+                name not in names
+                and (name in enabled or name in changed)
+                and canonicalize_name(entry["packageName"]) in pins
+            ):
+                selected.append(entry)
+        for name in lifecycle.get("disabled", []):
+            record = Config.plugin_registry.by_name(name)
+            if record and (
+                record.info.enabled or record.info.state == PluginState.ENABLED
+            ):
+                raise ValueError(f"用户停用的插件被意外启用 {name}")
+        for action in lifecycle["items"]:
+            record = Config.plugin_registry.by_name(action["name"])
+            if action["action"] == "unload" and record is not None:
+                raise ValueError(f"卸载项仍有登记 {action['name']}")
+            if (
+                action["action"] in ("restore", "reload", "cascade")
+                and record
+                and str(record.uid) != action["uid"]
+            ):
+                raise ValueError(f"批次插件身份已变 {action['name']}")
     return [
         RequiredPlugin(
             item["pluginName"],
@@ -147,8 +198,8 @@ def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
         except Exception:
             logger.opt(exception=True).debug(f"读取已配置{label}的插件失败，跳过核对")
             continue
-        for name, package in owners.items():
-            add(name, package)
+        for name, owner_package in owners.items():
+            add(name, owner_package)
     return required
 
 

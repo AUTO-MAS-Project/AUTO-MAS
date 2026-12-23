@@ -720,6 +720,9 @@ def main():
                 )
             if session_error is not None:
                 raise session_error
+            from app.core.plugin.batch_lifecycle import finalize_batch
+
+            await asyncio.to_thread(finalize_batch, Config.work_path)
             logger.info("AUTO-MAS 后端服务清理完成")
 
         from app.core import ShutdownCoordinator

@@ -216,12 +216,15 @@ export function preflightFailure(
     retryable: error.retryable,
     outcome: outcome === 'unsolvable' || outcome === 'query_incomplete' ? outcome : 'failed',
     message: error.message,
+    ...(outcome === 'query_incomplete' &&
+      evidence?.diagnostics && { diagnostics: evidence.diagnostics }),
     conflicts: outcome === 'query_incomplete' ? [] : (evidence.conflicts ?? []),
     confirmedUninstalls: op.userDecisions.confirmedUninstalls,
   }
   return new PluginConflictError(report, {
     operationId,
-    choices: outcome === 'unsolvable' ? (evidence.choices ?? []) : [],
+    choices:
+      op.kind === 'online_plugin_batch' && outcome === 'unsolvable' ? (evidence.choices ?? []) : [],
     report,
   })
 }
@@ -270,7 +273,8 @@ export class FullUpgrade {
       signal.throwIfAborted()
       if (existsSync(activeManifest(appRoot))) throw new Error('已有待接管的操作，请先重启应用')
       actions.progress('正在核对目标版本和发行预置')
-      const selected = [...new Set(uninstalls ?? prior?.userDecisions.confirmedUninstalls)]
+      if (uninstalls?.length) throw new Error('请先在插件中心完成卸载，再重新检查更新')
+      const selected: string[] = []
       const { release, host } = await readUpgradeTarget(version, input, signal).catch(error => {
         if (!prior || signal.aborted) throw error
         // 同一编号重查上游失败，仍保留已知撤包排除和刚收到的选择。

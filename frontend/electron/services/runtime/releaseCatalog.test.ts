@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { fetchCatalog, releasePreview, checkReleaseYanks, sliceCatalog } from './releaseCatalog'
-import { readReleaseRegistry } from './releaseRegistry'
+import { readReleaseRegistry, retainedImpact } from './releaseRegistry'
 import { readSolverInputPreview } from './solverInputPreview'
 import type { RuntimeSolverInput } from './client'
 
@@ -226,6 +226,11 @@ it('无现役解释器时从保留登记和配置索引列出依赖者与受影�
     )
     document('scripts.yaml', ['Run', 'Run', 'Unrelated'])
     document('plans.yaml', ['Plan'])
+    document('games.yaml', ['MuMuGame', 'WinProcessGame', 'UnknownGame'])
+    const legacy = retainedImpact(dataRoot, [], [])
+    expect(legacy.counts.get('mumu_adapter')?.games).toBe(1)
+    expect(legacy.counts.get('win_process_adapter')?.games).toBe(1)
+    expect(legacy.unknownGame).toBe(true)
     document('games.yaml', ['Game'])
     const source = {
       kind: 'offline' as const,
@@ -277,4 +282,41 @@ it('清单保留合法版本前缀，拒绝无法作为约束的版本', () => {
     sliceCatalog({ ...table, presets: [{ ...table.presets[0], minVersion }] }, target)
   expect(withVersion('v1.2.3').status).toBe('ok')
   expect(() => withVersion('1..2')).toThrow()
+})
+
+it('已有缺包记录保留发行身份，只作为排除项，停用但有包的插件仍参与求解', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mas-missing-'))
+  try {
+    mkdirSync(join(root, 'config'))
+    const data = {
+      first: {
+        info: {
+          plugin_name: 'old',
+          package_name: 'Old_Pkg',
+          source: 'installed',
+          version: '1',
+          enabled: true,
+          code_drift: 'package_removed',
+        },
+      },
+      second: {
+        info: {
+          plugin_name: 'disabled',
+          package_name: 'disabled-pkg',
+          source: 'installed',
+          version: '1',
+          enabled: false,
+        },
+      },
+    }
+    writeFileSync(
+      join(root, 'config/plugin_registry.yaml'),
+      JSON.stringify({ order: Object.keys(data).map(uid => ({ type: 'PluginRecord', uid })), data })
+    )
+    const missing = new Map<string, string>()
+    expect((await readReleaseRegistry(root, missing))?.map(p => p.pluginName)).toEqual(['disabled'])
+    expect([...missing]).toEqual([['old', 'old-pkg']])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

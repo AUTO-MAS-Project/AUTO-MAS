@@ -196,16 +196,31 @@ export function registerAppUpdateHandlers(options: {
     const available = batchAvailable()
     return { available, snapshot: available ? batch.status() : batch.snapshot }
   })
+  let confirming: { key: string; result: Promise<void> } | undefined
   register('plugin-batch:preview', (selection: PluginBatchSelection, id?: string) => {
     requireBatch()
-    return batch.preview(selection, id)
-  })
-  register('plugin-batch:confirm', (id: string, lock: string, policy: UpgradePolicy) => {
-    requireBatch()
-    return options.runEnvironmentOperation(async () => {
-      await batch.confirm(id, lock, policy)
+    return batch.preview(selection, id).then(snapshot => {
+      if (snapshot.phase === 'confirm') confirming = undefined
+      return snapshot
     })
   })
+  register(
+    'plugin-batch:confirm',
+    async (id: string, lock: string, policy: UpgradePolicy, planDigest?: string) => {
+      requireBatch()
+      const key = JSON.stringify([id, lock, policy, planDigest])
+      if (confirming?.key === key) return confirming.result
+      if (confirming) throw new Error('插件预览已变化，请重新确认')
+      const result = options.runEnvironmentOperation(async () => {
+        await batch.confirm(id, lock, policy, planDigest)
+      })
+      confirming = { key, result }
+      void result.catch(() => {
+        if (confirming?.result === result) confirming = undefined
+      })
+      return result
+    }
+  )
   register('plugin-batch:cancel', (id?: string) => batch.cancel(id))
   register('plugin-preview:open', (target: PluginPreviewTarget) => {
     if (!options.ownsBackend())

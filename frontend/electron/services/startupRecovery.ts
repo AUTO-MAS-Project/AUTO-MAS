@@ -1,3 +1,4 @@
+import { readSolveDiagnostics } from './runtime/solveDiagnostics'
 import { lstat, readFile } from 'node:fs/promises'
 import { isProtocol, operationPattern } from './startupOperation'
 import { activeManifest } from './operationHandoffService'
@@ -135,6 +136,8 @@ export async function readStartupConflictReport(appRoot: string) {
       typeof evidence.lastSuccessfulStage === 'string' ? evidence.lastSuccessfulStage : undefined,
     code: evidence.code,
     startupOutcome: outcome,
+    ...(outcome === 'query_incomplete' &&
+      !!evidence.diagnostics && { diagnostics: readSolveDiagnostics(evidence.diagnostics) }),
     recovery:
       recovery === 'not_needed' ||
       recovery === 'restored_previous' ||
@@ -163,6 +166,8 @@ export async function readStartupConflictReport(appRoot: string) {
         ![item.pluginName, item.packageName, item.displayName, item.installedVersion].every(
           v => typeof v === 'string'
         ) ||
+        (item.affectedData?.tools !== undefined &&
+          (!Number.isSafeInteger(item.affectedData.tools) || item.affectedData.tools < 0)) ||
         (item.affectedData !== null &&
           !['scripts', 'plans', 'games'].every(
             k => Number.isSafeInteger(item.affectedData?.[k]) && item.affectedData[k] >= 0
@@ -180,9 +185,15 @@ export async function readStartupConflictReport(appRoot: string) {
             scripts: affectedData.scripts,
             plans: affectedData.plans,
             games: affectedData.games,
+            tools: affectedData.tools ?? 0,
           },
-          requiresDist: [],
-          dependents: [],
+          protected: item.protected === true,
+          requiresDist: Array.isArray(item.requiresDist)
+            ? item.requiresDist.filter((s: unknown) => typeof s === 'string')
+            : [],
+          dependents: Array.isArray(item.dependents)
+            ? item.dependents.filter((s: unknown) => typeof s === 'string')
+            : [],
           effectiveSpecifier: null,
         },
       ]

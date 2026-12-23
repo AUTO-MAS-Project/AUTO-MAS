@@ -1,3 +1,4 @@
+import { nextRemoval } from './runtime/pluginCascade'
 import { readFile } from 'node:fs/promises'
 import { parse } from 'smol-toml'
 import { readReleaseRegistry } from './runtime/releaseRegistry'
@@ -262,6 +263,9 @@ async function confirmChanges(
     plugins.filter(p => p.action === 'uninstall').map(p => canonicalPackage(p.packageName))
   )
   const changes = {
+    ...(op.userDecisions.explicitUninstalls?.length && {
+      explicitUninstalls: op.userDecisions.explicitUninstalls,
+    }),
     uninstalls,
     resolved: resolved
       .filter(p => versions.get(p.packageName) !== p.version)
@@ -289,13 +293,23 @@ async function confirmChanges(
         scripts: p.affectedData.scripts,
         plans: p.affectedData.plans,
         games: p.affectedData.games,
+        tools: p.affectedData.tools ?? 0,
       },
     })),
     changes,
     excluded: op.failureEvidence.excludedVersions,
   })
   if (prior === plan) return plan
-  const accepted = await confirm({ operationId: op.operationId, choices, changes }, signal)
+  const accepted = await confirm(
+    {
+      operationId: op.operationId,
+      appVersion: op.target.appVersion,
+      originAppVersion: op.target.originAppVersion,
+      choices,
+      changes,
+    },
+    signal
+  )
   signal.throwIfAborted()
   if (!accepted)
     throw new OperationFailure(
@@ -622,9 +636,10 @@ export async function planCandidate(
   progress: StartupProgress,
   confirm: ConfirmPlan,
   online?: OnlinePlan
-) {
+): Promise<false | (() => Promise<boolean>)> {
   const { appRoot } = config
   const { target, kind, userDecisions, failureEvidence } = op
+  delete failureEvidence.diagnostics
   let { operationId } = op
   const batch = online && 'requestedInstalls' in online ? online : undefined
   // 摘要失败时中止并行的只读预检和撤包查询，等它们退出后再向上报告原始故障。
@@ -728,6 +743,18 @@ export async function planCandidate(
       }
     }
   }
+  const missing = new Map<string, string>()
+  await readReleaseRegistry(config.dataRoot, missing)
+  // 补装节点只能新增未登记项。已临时移出的插件须由用户回到市场明确选择。
+  if (missing.size && catalog?.migrations) {
+    const migrations = catalog.migrations as Record<string, string[]>
+    catalog.migrations = Object.fromEntries(
+      Object.entries(migrations).map(([version, names]) => [
+        version,
+        names.filter(name => !missing.has(name)),
+      ])
+    )
+  }
   const inputSource = online ? { kind: 'online' as const, baseUrl: online.baseUrl } : source
   const request = {
     operationId,
@@ -773,6 +800,7 @@ export async function planCandidate(
     if (Object.keys(checked.excludedVersions).length)
       solverInput.excludedVersions = checked.excludedVersions
   }
+  op.rollbackPins = installedPlugins
   failureEvidence.choices = plugins.filter(item => item.installedVersion != null)
   op.replacedRevoked =
     !!op.previousParked ||
@@ -840,6 +868,28 @@ export async function planCandidate(
     revocationSnapshotDigest: digest(metadata.excludedVersions),
   }
   const input: RuntimeSolverInput = { ...solverInput, baseline, stagedSourceDir: staged }
+  for (const [name, pkg] of missing) {
+    if (
+      batch?.requestedInstalls.some(
+        p => p.pluginName === name && canonicalPackage(p.packageName) === pkg
+      )
+    )
+      missing.delete(name)
+    else if (plugins.some(p => p.pluginName === name && p.action !== 'uninstall'))
+      throw new OperationFailure(
+        'MISSING_PLUGIN_REQUIRED',
+        'candidate.input',
+        false,
+        name + ' 环境缺失，请在插件市场手动补装'
+      )
+  }
+  const forbidden = [
+    ...new Set([
+      ...missing.values(),
+      ...plugins.filter(p => p.action === 'uninstall').map(p => canonicalPackage(p.packageName)),
+    ]),
+  ].sort()
+  if (forbidden.length) input.excludedPackages = forbidden
   const unchanged = Object.entries(baseline).every(
     ([key, value]) => op.baseline[key as keyof typeof baseline] === value
   )
@@ -884,13 +934,55 @@ export async function planCandidate(
     })
     if (run.conflictReport) {
       const report = run.conflictReport
+      if (
+        report.outcome === 'unsolvable' &&
+        !userDecisions.confirmedAt &&
+        userDecisions.allowedCascade?.length
+      ) {
+        const next = nextRemoval(
+          plugins,
+          report.conflicts,
+          userDecisions.confirmedUninstalls,
+          userDecisions.allowedCascade,
+          batch?.requestedInstalls.map(item => item.pluginName) ?? []
+        )
+        if (next) {
+          userDecisions.confirmedUninstalls = [...userDecisions.confirmedUninstalls, next]
+          return planCandidate(
+            config,
+            client,
+            op,
+            release,
+            saved,
+            signal,
+            progress,
+            confirm,
+            online
+          )
+        }
+      }
       failureEvidence.outcome =
         report.outcome === 'uninstall_blocked'
           ? 'unsolvable'
           : report.outcome === 'failed'
             ? 'prepare_failed'
             : report.outcome
+      failureEvidence.diagnostics = report.diagnostics
       failureEvidence.conflicts = report.conflicts
+      if (report.outcome === 'unsolvable') {
+        const requiredMissing = [...missing].flatMap(([name, pkg]) => {
+          const conflict = report.conflicts.find(row => canonicalPackage(row.packageName) === pkg)
+          if (!conflict) return []
+          return [conflict.dependents.length ? conflict.dependents.join('、') + ' → ' + name : name]
+        })
+        if (requiredMissing.length)
+          throw new OperationFailure(
+            'MISSING_PLUGIN_REQUIRED',
+            report.stage,
+            false,
+            '依赖的插件环境缺失，请先到插件市场手动补装兼容版本：' + requiredMissing.join('、')
+          )
+      }
       failureEvidence.evidencePath = 'runtime-state/operations/' + operationId + '/evidence.json'
       throw new OperationFailure(
         report.code ?? run.code,
@@ -920,6 +1012,8 @@ export async function planCandidate(
       generatedAt: new Date().toISOString(),
     }
     const versions = wheelVersions(solved.wheels)
+    for (const [name, pkg] of missing)
+      if (versions.has(pkg)) throw new Error(name + ' 环境缺失，请在插件市场手动补装')
     // 移除根要求不保证包消失：目标宿主或新版本插件仍可能把它拉回原生锁。
     const stillRequired = plugins
       .filter(p => p.action === 'uninstall' && versions.has(canonicalPackage(p.packageName)))

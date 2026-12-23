@@ -812,33 +812,19 @@ const conflict = (outcome: 'unsolvable' | 'query_incomplete') => ({
   },
 })
 
-function acceptUninstallFixture() {
-  const read = io.input.getMockImplementation()!
-  io.input.mockImplementation(async (source, input) => {
-    const preview = await read(source, input)
-    if (input.confirmedUninstalls.includes('demo')) {
-      preview.plugins[0].action = 'uninstall'
-      preview.solverInput.requirements = []
-    }
-    return preview
-  })
-}
-
-it('已确认无解才允许改选；查询未完成时只能按原选择重查并保留撤包排除', async () => {
+it('整包无解只能在插件中心卸载，重试保留原撤包排除', async () => {
   solve.mockResolvedValueOnce(conflict('unsolvable'))
   await expect(start()).rejects.toThrow('测试冲突')
   const id = (await status()).conflictPreview!.operationId
-  expect((await status()).conflictPreview!.choices).toEqual([
-    expect.objectContaining({ pluginName: 'demo' }),
-  ])
-  acceptUninstallFixture()
+  expect((await status()).conflictPreview!.choices).toEqual([])
+  await expect(invoke('recalculate', id, ['demo'])).rejects.toThrow(/插件中心/)
   const query = io.query.getMockImplementation()!
   io.query.mockImplementationOnce(async (source, state, opts) => {
     state.excludedVersions.demo = ['1.1']
     return query(source, state, opts)
   })
   solve.mockResolvedValueOnce(conflict('query_incomplete'))
-  await expect(invoke('recalculate', id, ['demo'])).rejects.toThrow('镜像暂未查全')
+  await expect(invoke('recalculate', id)).rejects.toThrow('镜像暂未查全')
   expect((await status()).conflictReport).toMatchObject({
     outcome: 'query_incomplete',
     retryable: true,
@@ -846,15 +832,14 @@ it('已确认无解才允许改选；查询未完成时只能按原选择重查�
   expect((await status()).conflictPreview).toMatchObject({ operationId: id, choices: [] })
   await expect(invoke('recalculate', id, [])).rejects.toThrow(/原方案|查全/)
   expect(solve).toHaveBeenCalledTimes(2)
-  selectedWheels = []
   const retry = invoke('recalculate', id)
   await vi.waitFor(async () => expect((await status()).status).toBe('confirming'))
   expect((await status()).plan).toMatchObject({
     operationId: id,
-    changes: { uninstalls: ['demo'] },
+    changes: { uninstalls: [] },
   })
   expect(io.input.mock.lastCall?.[1]).toMatchObject({
-    confirmedUninstalls: ['demo'],
+    confirmedUninstalls: [],
     excludedVersions: { demo: ['1.1'] },
   })
   expect(gate.active).toBe(false)
@@ -862,7 +847,7 @@ it('已确认无解才允许改选；查询未完成时只能按原选择重查�
   await retry
 })
 
-it.each(['发行清单', '宿主依赖'])('%s 失联后仅重试同编号，保留原排除和刚选的卸载项', async part => {
+it.each(['发行清单', '宿主依赖'])('%s 失联后仅重试同编号，保留原排除且不隐式卸载', async part => {
   const query = io.query.getMockImplementation()!
   io.query.mockImplementationOnce(async (source, state, opts) => {
     state.excludedVersions.demo = ['1.1']
@@ -871,7 +856,6 @@ it.each(['发行清单', '宿主依赖'])('%s 失联后仅重试同编号，保�
   solve.mockResolvedValueOnce(conflict('unsolvable'))
   await expect(start()).rejects.toThrow('测试冲突')
   const id = (await status()).conflictPreview!.operationId
-  acceptUninstallFixture()
 
   const fetch = io.fetch.getMockImplementation()!
   io.fetch.mockImplementation(async (url: string) => {
@@ -881,7 +865,7 @@ it.each(['发行清单', '宿主依赖'])('%s 失联后仅重试同编号，保�
       return new Response('', { status: 503 })
     return fetch(url)
   })
-  await expect(invoke('recalculate', id, ['demo'])).rejects.toThrow(/清单|依赖/)
+  await expect(invoke('recalculate', id)).rejects.toThrow(/清单|依赖/)
   expect((await status()).conflictReport).toMatchObject({
     outcome: 'query_incomplete',
     retryable: true,
@@ -892,15 +876,14 @@ it.each(['发行清单', '宿主依赖'])('%s 失联后仅重试同编号，保�
   expect(solve).toHaveBeenCalledOnce()
 
   io.fetch.mockImplementation(fetch)
-  selectedWheels = []
   const retry = invoke('recalculate', id)
   await vi.waitFor(async () => expect((await status()).status).toBe('confirming'))
   expect((await status()).plan).toMatchObject({
     operationId: id,
-    changes: { uninstalls: ['demo'] },
+    changes: { uninstalls: [] },
   })
   expect(io.input.mock.lastCall?.[1]).toMatchObject({
-    confirmedUninstalls: ['demo'],
+    confirmedUninstalls: [],
     excludedVersions: { demo: ['1.1'] },
   })
   expect(active()).toBeUndefined()
@@ -908,47 +891,22 @@ it.each(['发行清单', '宿主依赖'])('%s 失联后仅重试同编号，保�
   await retry
 })
 
-it('原生锁仍包含已选卸载的包时保持原环境，并允许调整选项', async () => {
+it('冲突重试仍只预览，确认后沿用原编号且不携带旧卸载选择', async () => {
   solve.mockResolvedValueOnce(conflict('unsolvable'))
   await expect(start()).rejects.toThrow('测试冲突')
   const id = (await status()).conflictPreview!.operationId
-  acceptUninstallFixture()
-  selectedWheels = [{ package: 'DeMo', version: '2.0' }]
-  const retry = invoke('recalculate', id, ['demo']).catch(error => error)
-  await vi.waitFor(async () => expect(['confirming', 'failed']).toContain((await status()).status))
-  expect((await status()).status).toBe('failed')
-  expect(await retry).toBeInstanceOf(Error)
-  expect((await status()).conflictReport).toMatchObject({
-    outcome: 'unsolvable',
-    code: 'UNINSTALL_BLOCKED',
-    message: expect.stringContaining('锁仍包含'),
-    conflicts: [{ packageName: 'demo', reason: 'uninstall_still_referenced', dependents: [] }],
-  })
-  expect((await status()).conflictPreview).toMatchObject({ operationId: id })
-  expect(gate.active).toBe(false)
+  await expect(invoke('recalculate', id, ['demo'])).rejects.toThrow(/插件中心/)
   expect(active()).toBeUndefined()
+  expect(gate.active).toBe(false)
   expect(prepare).not.toHaveBeenCalled()
   expect(io.spawn).not.toHaveBeenCalled()
-})
-
-it('冲突改选后只预览，确认编号与卸载清单保存到同一次交接', async () => {
-  solve.mockResolvedValueOnce(conflict('unsolvable'))
-  await expect(start()).rejects.toThrow('测试冲突')
-  const id = (await status()).conflictPreview!.operationId
-  acceptUninstallFixture()
-  selectedWheels = []
-  const recalculate = invoke('recalculate', id, ['demo'])
+  const recalculate = invoke('recalculate', id)
   await vi.waitFor(async () => expect((await status()).status).toBe('confirming'))
-  expect((await status()).plan).toMatchObject({
-    operationId: id,
-    changes: { uninstalls: ['demo'] },
-  })
-  expect(active()).toBeUndefined()
-  expect(gate.active).toBe(false)
+  expect((await status()).plan).toMatchObject({ operationId: id, changes: { uninstalls: [] } })
   gate.isDrained = true
   await invoke('confirm', id, 'wait')
   await recalculate
-  expect(active()?.userDecisions.confirmedUninstalls).toEqual(['demo'])
+  expect(active()?.userDecisions.confirmedUninstalls).toEqual([])
   expect(active()?.operationId).toBe(id)
 })
 it('后端明确拒绝且本轮封口仍有效，恢复接单，不锁死安装按钮', async () => {

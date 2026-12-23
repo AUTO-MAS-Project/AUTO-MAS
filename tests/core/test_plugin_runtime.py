@@ -469,7 +469,7 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
 async def test_uninstall_retains_failed_package_for_retry(
     isolated_app_paths, monkeypatch, source_state
 ):
-    """已安装插件即使缺失或导入失败也能卸载，包删除失败时保留配置和登记供再次操作。"""
+    """缺包仅允许手动补装。已有包卸载失败时保留配置和登记供重试。"""
     from types import SimpleNamespace
 
     from app.core import plugin
@@ -532,6 +532,16 @@ async def test_uninstall_retains_failed_package_for_retry(
 
     monkeypatch.setattr(ops, "ensure", lambda: "uv")
     monkeypatch.setattr(ops.ProcessRunner, "run_process", execute)
+    if source_state == "missing":
+        for action in (manager.enable, manager.reload, manager.unload):
+            with pytest.raises(PluginError, match="手动补装"):
+                await action(record)
+        with pytest.raises(PluginError, match="手动补装"):
+            await record.on_uninstall()
+        assert not attempts
+        assert registry[uid] is record
+        assert settings.read_text(encoding="utf-8") == "saved: value\n"
+        return
     with pytest.raises(PluginError, match="uv"):
         await record.on_uninstall()
     assert registry[uid] is record

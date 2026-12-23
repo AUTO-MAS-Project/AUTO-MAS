@@ -186,6 +186,10 @@ export function localPluginEntries(
   }
   let impact: ReturnType<typeof retainedImpact> | undefined
   if (dataRoot) impact = retainedImpact(dataRoot, retained, available)
+  if (dataRoot)
+    for (const [name, counts] of impact?.counts ?? []) {
+      if (counts.scripts || counts.plans || counts.games || counts.tools) required.add(name)
+    }
   // 登记中的依赖用于展示，实际能否卸载由本轮目标锁裁定。
   const dependents = new Map<string, Set<string>>()
   for (const plugin of retained) {
@@ -217,6 +221,9 @@ export function localPluginEntries(
       minimums && Object.hasOwn(minimums, item.pluginName) ? minimums[item.pluginName] : undefined,
       ...(hostFloors.get(packageName) ?? []),
     ])
+    // 类型不明时无法证明无引用，禁止临时移出，其他保留或升级仍可继续。
+    const unknown = !!old && impact?.unknownGame && !old.gameType
+    if (unknown) required.add(item.pluginName)
     const remove = !!old && uninstalls.has(item.pluginName)
     plugins.push({
       pluginName: item.pluginName,
@@ -224,14 +231,16 @@ export function localPluginEntries(
       displayName: old?.displayNameI18n?.zh_CN || item.pluginName,
       displayNameI18n: old?.displayNameI18n,
       enabled: old?.enabled ?? false,
+      protected: required.has(item.pluginName),
       action: remove ? 'uninstall' : old ? 'keep' : 'install',
       installedVersion: old?.version ?? null,
       effectiveSpecifier: remove ? null : packageName + floor,
       requiresDist: old?.requiresDist ?? [],
       dependents: [...(dependents.get(canonicalPackage(item.packageName)) ?? [])].sort(),
-      affectedData:
-        impact?.get(item.pluginName) ??
-        (old && !impact ? null : { scripts: 0, plans: 0, games: 0 }),
+      affectedData: unknown
+        ? null
+        : (impact?.counts.get(item.pluginName) ??
+          (old && !impact ? null : { scripts: 0, plans: 0, games: 0 })),
     })
   }
   return { plugins, required, available }

@@ -103,7 +103,8 @@ export type InstalledReleasePlugin = {
 
 // 与 registry_read.registry_infos 一致。停用项仍属于已装发行包，未登记和登记损坏必须区分。
 export async function readReleaseRegistry(
-  dataRoot: string
+  dataRoot: string,
+  missing?: Map<string, string>
 ): Promise<InstalledReleasePlugin[] | undefined> {
   const raw = await readFile(join(dataRoot, 'config/plugin_registry.yaml'), 'utf8').catch(
     (err: NodeJS.ErrnoException) => {
@@ -135,13 +136,7 @@ export async function readReleaseRegistry(
       throw invalid()
     const info = document.data[row.uid]?.info
     if (!info || typeof info !== 'object' || Array.isArray(info)) throw invalid()
-    if (
-      info.code_drift === 'package_removed' ||
-      info.source === undefined ||
-      info.source === '' ||
-      info.source === 'local'
-    )
-      continue
+    if (info.source === undefined || info.source === '' || info.source === 'local') continue
     if (
       info.source !== 'installed' ||
       typeof info.package_name !== 'string' ||
@@ -153,10 +148,14 @@ export async function readReleaseRegistry(
     if ((packageName === 'auto-mas-core') !== (info.plugin_name === 'auto_mas_core'))
       throw invalid()
     if (packageName === 'auto-mas-core') continue
-    if (!validVersion(info.version) || ids.has(info.plugin_name) || packages.has(packageName))
-      throw invalid()
+    if (ids.has(info.plugin_name) || packages.has(packageName)) throw invalid()
     ids.add(info.plugin_name)
     packages.add(packageName)
+    if (info.code_drift === 'package_removed') {
+      missing?.set(info.plugin_name, packageName)
+      continue
+    }
+    if (!validVersion(info.version)) throw invalid()
     const types = info.config_types
     const names = types && typeof types === 'object' ? Object.values(types) : []
     result.push({
@@ -254,13 +253,31 @@ export function retainedImpact(
     for (const kind of plugin.configTypes ?? [])
       if (!owners.has(kind)) owners.set(kind, plugin.pluginName)
   }
-  const counts = new Map<string, { scripts: number; plans: number; games: number }>()
+  // 与 Python game_config_owners 一致，已登记类型优先于旧版游戏映射。
+  for (const [kind, name] of Object.entries({
+    MuMuGame: 'mumu_adapter',
+    LDPlayerGame: 'ldplayer_adapter',
+    ModAvdGame: 'mod_avd_adapter',
+    GeneralGame: 'general_emulator_adapter',
+    WinProcessGame: 'win_process_adapter',
+  }))
+    if (!games.has(kind)) games.set(kind, name)
+  let unknownGame = false
+  const counts = new Map<
+    string,
+    { scripts: number; plans: number; games: number; tools?: number }
+  >()
   for (const [bucket, legacy] of [
     ['scripts', 'ScriptConfig.json'],
     ['plans', 'PlanConfig.json'],
     ['games', undefined],
+    ['tools', undefined],
   ] as const) {
-    const doc = readBackendDocumentStrict(dataRoot, bucket + '.yaml', legacy)
+    const doc = readBackendDocumentStrict(
+      dataRoot,
+      bucket === 'tools' ? 'plugin_tools.yaml' : bucket + '.yaml',
+      legacy
+    )
     if (doc === undefined) continue
     if (!isRecord(doc) || !Array.isArray(doc.order) || !isRecord(doc.data))
       throw new Error('配置集合索引无效')
@@ -273,11 +290,14 @@ export function retainedImpact(
       )
         throw new Error('配置集合缺少登记项或正文')
       const owner = (bucket === 'games' ? games : owners).get(item.type)
-      if (!owner) continue
+      if (!owner) {
+        if (bucket === 'games') unknownGame = true
+        continue
+      }
       const count = counts.get(owner) ?? { scripts: 0, plans: 0, games: 0 }
-      count[bucket]++
+      count[bucket] = (count[bucket] ?? 0) + 1
       counts.set(owner, count)
     }
   }
-  return counts
+  return { counts, unknownGame }
 }

@@ -14,12 +14,18 @@ import {
 import { createRuntimeClient, type RuntimeLaunchConfig } from './runtime'
 import {
   canonicalPackage,
+  type LifecyclePlan,
   type PluginBatchSelection,
   type PluginBatchSnapshot,
   type StartupPlan,
 } from './runtime/pluginConflictReport'
 import { mergeExcludedVersions } from './runtime/solverInputPreview'
-import { planCandidate, queryOnlineBatchYanks, startupSource } from './startupCandidate'
+import {
+  planCandidate,
+  queryOnlineBatchYanks,
+  startupSource,
+  type StartupProgress,
+} from './startupCandidate'
 import { StartupHandoff } from './startupHandoff'
 import {
   archive,
@@ -29,6 +35,7 @@ import {
   operationPattern,
   readJson,
   readOperation,
+  readLifecycleReceipt,
   tag,
   writeJson,
   type StartupConfig,
@@ -56,6 +63,7 @@ type Batch = {
   controller: AbortController
   approve?: (policy: UpgradePolicy) => void
   task?: Promise<void>
+  decision?: { id: string; lock: string; policy: UpgradePolicy; digest?: string }
   started: boolean
   closing: boolean
 }
@@ -66,6 +74,9 @@ function selectionOf(input: PluginBatchSelection): PluginBatchSelection {
   if (
     !Array.isArray(input?.installs) ||
     !Array.isArray(input?.uninstalls) ||
+    (input.allowedCascade !== undefined &&
+      (!Array.isArray(input.allowedCascade) ||
+        input.allowedCascade.some(n => typeof n !== 'string' || !name.test(n)))) ||
     (!input.installs.length && !input.uninstalls.length) ||
     input.installs.some(
       p =>
@@ -92,7 +103,13 @@ function selectionOf(input: PluginBatchSelection): PluginBatchSelection {
       throw new Error('同一插件不能选择多个发行版本')
     installs.set(key, item)
   }
-  return { installs: [...installs.values()], uninstalls }
+  if ([...installs.values()].some(p => uninstalls.includes(p.pluginName)))
+    throw new Error('同一插件不能同时安装和卸载')
+  return {
+    installs: [...installs.values()],
+    uninstalls,
+    ...(input.allowedCascade?.length && { allowedCascade: [...new Set(input.allowedCascade)] }),
+  }
 }
 
 function archivedBatch(root: string, id: string) {
@@ -100,16 +117,49 @@ function archivedBatch(root: string, id: string) {
 }
 
 function settledBatch(op: StartupOperation): PluginBatchSnapshot {
+  const batch = op.pluginBatch
+  const rolledBack = op.status === 'rolled_back'
+  // 版本来自候选实测并经新后端核验的锁定包，不能采用市场展示版本。
+  const pins = new Map(
+    op.candidate?.pluginPins?.map(pin => [canonicalPackage(pin.packageName), pin.version])
+  )
+  const packages = new Map(
+    [...(op.failureEvidence.choices ?? []), ...(batch?.selection.installs ?? [])].map(p => [
+      p.pluginName,
+      canonicalPackage(p.packageName),
+    ])
+  )
+  const results = batch?.lifecycle?.items.map(step => {
+    const old = batch.results?.find(row => row.name === step.name)
+    return {
+      name: step.name,
+      action: step.action,
+      unloadHook: old?.unloadHook,
+      status: rolledBack ? (old?.status === 'failed' ? 'failed' : 'rolled_back') : 'done',
+      version: rolledBack
+        ? step.version
+        : step.action === 'unload'
+          ? null
+          : pins.get(packages.get(step.name) ?? ''),
+    }
+  })
+  const outcome = {
+    ...(results?.length && { results }),
+    ...(batch?.cleanupErrors?.length && { cleanupErrors: batch.cleanupErrors }),
+    ...(batch?.cleanupPending && { cleanupPending: true }),
+  }
   if (op.status === 'rolled_back') {
     const { initialFailure, dataRestored, missingPackages } = op.failureEvidence
     const code = initialFailure?.code ?? op.failureEvidence.code
     const failedStage = initialFailure?.stage ?? op.failureEvidence.failedStage
     const stage =
-      failedStage === 'plugin_load'
-        ? '插件加载未完成'
-        : failedStage === 'config_migration'
-          ? '配置迁移未完成'
-          : '新版业务后端未能就绪'
+      failedStage === 'lifecycle'
+        ? '旧插件拆卸未完成'
+        : failedStage === 'plugin_load'
+          ? '插件加载未完成'
+          : failedStage === 'config_migration'
+            ? '配置迁移未完成'
+            : '新版业务后端未能就绪'
     const diagnostic = code && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? `（${code}）` : ''
     const packages = (Array.isArray(missingPackages) ? missingPackages : []).flatMap(item => {
       const name = (item as { packageName?: unknown } | null)?.packageName
@@ -118,12 +168,13 @@ function settledBatch(op: StartupOperation): PluginBatchSnapshot {
     const affected = packages.length ? `；相关包：${[...new Set(packages)].join('、')}` : ''
     const data = dataRestored ? '配置、数据和历史记录已还原' : '没有数据还原的确认记录'
     return {
+      ...outcome,
       phase: 'rolled_back',
       operationId: op.operationId,
-      message: `${stage}${diagnostic}${affected}；${data}。`,
+      message: `${batch?.lifecycleError || stage}${diagnostic}${affected}；${data}。`,
     }
   }
-  return { phase: 'done', operationId: op.operationId }
+  return { ...outcome, phase: 'done', operationId: op.operationId }
 }
 
 export class PluginBatchService {
@@ -222,7 +273,11 @@ export class PluginBatchService {
       active?.operationId === pointer.operationId
         ? active
         : archivedBatch(appRoot, pointer.operationId)
-    if (!op?.pluginBatch || op.operationId !== pointer.operationId || op.status === 'cancelled')
+    if (
+      !op?.pluginBatch ||
+      op.operationId !== pointer.operationId ||
+      (op.status === 'cancelled' && !pointer.repreview)
+    )
       return
     if (op.activationPending)
       return {
@@ -278,17 +333,27 @@ export class PluginBatchService {
     return displayed
   }
 
-  confirm(operationId: string, lockSha256: string, policy: UpgradePolicy) {
+  confirm(operationId: string, lockSha256: string, policy: UpgradePolicy, planDigest?: string) {
     const batch = this.current
+    if (
+      batch?.decision &&
+      batch.decision.id === operationId &&
+      batch.decision.lock === lockSha256 &&
+      batch.decision.policy === policy &&
+      batch.decision.digest === planDigest
+    )
+      return batch.task
     if (
       !batch?.approve ||
       batch.started ||
       (policy !== 'wait' && policy !== 'stop') ||
       this.snapshot.phase !== 'confirm' ||
       this.snapshot.operationId !== operationId ||
-      this.snapshot.plan?.changes.lockSha256 !== lockSha256
+      this.snapshot.plan?.changes.lockSha256 !== lockSha256 ||
+      this.snapshot.plan?.lifecycle?.digest !== planDigest
     )
       throw new Error('插件预览已变化，请重新确认')
+    batch.decision = { id: operationId, lock: lockSha256, policy, digest: planDigest }
     batch.started = true
     const approve = batch.approve
     batch.approve = undefined
@@ -344,7 +409,7 @@ export class PluginBatchService {
     const capabilities = await client.run(['version'])
     if (
       !capabilities.success ||
-      !['candidate.solve.v1', 'operation.handoff.v1'].every(capability =>
+      !['candidate.solve.v1', 'operation.handoff.v1', 'operation.lifecycle.v1'].every(capability =>
         capabilities.hello.capabilities.some(value => value === capability)
       )
     )
@@ -364,12 +429,16 @@ export class PluginBatchService {
     let id = existingId ?? newId
     op.operationId = id
     let ownerId!: string
-    const progress = (message: string) => this.set({ ...this.snapshot, operationId: id, message })
+    const progress: StartupProgress = (message, event) => {
+      const transfer = event?.item ? { item: event.item, percent: event.percent } : undefined
+      this.set({ ...this.snapshot, operationId: id, message, transfer })
+    }
     let instanceId: string | undefined
     let leaseId: string | undefined
     let policy: UpgradePolicy | undefined
     let gatePolicy: UpgradePolicy = 'wait'
     let revalidate: (() => Promise<void>) | undefined
+    let backupUnconfirmed = false
     let began = false
     let recorded = false
     const checked = (state: Awaited<ReturnType<typeof drainStatus>>) =>
@@ -381,12 +450,68 @@ export class PluginBatchService {
       )
     const inspect = async () =>
       checked(await drainStatus(backend, 'change-drain', undefined, signal))
+    const lifecycle = async (action: 'preview' | 'check' | 'execute', plan: StartupPlan) => {
+      const targets = new Map(
+        plan.choices
+          .filter(p => p.action !== 'uninstall' && p.installedVersion)
+          .map(p => [canonicalPackage(p.packageName), p.installedVersion!])
+      )
+      for (const p of plan.changes.resolved) targets.set(canonicalPackage(p.packageName), p.version)
+      const response = await backend.requestHandoffControl('change-drain/lifecycle', {
+        operationId: id,
+        ownerId,
+        instanceId,
+        leaseId,
+        action,
+        lock: plan.changes.lockSha256,
+        targets: Object.fromEntries(targets),
+        removals: plan.changes.uninstalls,
+        installs: Object.fromEntries(
+          batch.selection.installs.map(p => [p.pluginName, p.packageName])
+        ),
+        digest: plan.lifecycle?.digest,
+      })
+      const data = await response.json()
+      if (
+        !response.ok ||
+        !data?.digest ||
+        (action !== 'preview' && data.digest !== plan.lifecycle?.digest)
+      )
+        throw new OperationFailure(
+          data?.detail?.code ?? 'LIFECYCLE_UNCONFIRMED',
+          'lifecycle',
+          true,
+          data?.detail?.message ??
+            (typeof data?.detail === 'string' ? data.detail : '后端未确认插件生命周期计划')
+        )
+      return data
+    }
+    let confirmed: StartupPlan | undefined
     const confirm = async (plan: StartupPlan) => {
       op.pluginBatch = { selection: batch.selection }
       const state = await drainStatus(backend, 'change-drain', undefined, signal)
       if (state.active || backend.upgradeBackendPid !== pid)
         throw new Error('后端正在处理其他环境变更')
       instanceId = state.instanceId
+      const details: LifecyclePlan = await lifecycle('preview', plan)
+      if (
+        details.operationId !== id ||
+        details.instanceId !== instanceId ||
+        details.lock !== op.lock?.sha256 ||
+        !Array.isArray(details.items) ||
+        !/^sha256:[a-f0-9]{64}$/.test(details.digest)
+      )
+        throw new Error('插件生命周期计划与本批不匹配')
+      if (
+        !plan.changes.uninstalls.length &&
+        !plan.changes.resolved.length &&
+        !plan.changes.removed?.length &&
+        !details.items.length
+      )
+        throw new Error('当前环境无需变更')
+      plan.lifecycle = details
+      op.pluginBatch.lifecycle = details
+      confirmed = plan
       const counts = [state.creatingCount, state.runningCount, state.finishingCount]
       const taskCount = counts.every(n => Number.isSafeInteger(n) && n >= 0)
         ? counts.reduce((sum, n) => sum + n, 0)
@@ -421,6 +546,7 @@ export class PluginBatchService {
       if (
         pending?.kind === 'online_plugin_batch' &&
         pending.stage === 'completed' &&
+        !pending.activationPending &&
         (pending.status === 'cancelled' ||
           (pending.pluginBatch && (pending.status === 'ready' || pending.status === 'rolled_back')))
       ) {
@@ -428,6 +554,10 @@ export class PluginBatchService {
         const cleanup = new OperationHandoff(client, dataRoot, pending.operationId)
         if (await cleanup.settle()) throw new Error('上次插件操作尚未清理完，请稍后重试')
         signal.throwIfAborted()
+        if (pending.pluginBatch?.cleanupPending) {
+          delete pending.pluginBatch.cleanupPending
+          checkpoint(appRoot, pending, 'completed', pending.status)
+        }
         archive(appRoot, pending)
       }
       if (existsSync(activeManifest(appRoot))) throw new Error('已有未结案的操作，请先恢复')
@@ -440,6 +570,10 @@ export class PluginBatchService {
       if (
         prior &&
         (!isDeepStrictEqual(new Set(prior.installs), new Set(batch.selection.installs)) ||
+          !isDeepStrictEqual(
+            new Set(prior.allowedCascade),
+            new Set(batch.selection.allowedCascade)
+          ) ||
           !isDeepStrictEqual(new Set(prior.uninstalls), new Set(batch.selection.uninstalls)))
       )
         id = newId
@@ -466,6 +600,8 @@ export class PluginBatchService {
       this.lastPreview = { operationId: id, selection: batch.selection }
       this.set({ ...this.snapshot, operationId: id })
       op.userDecisions.confirmedUninstalls = [...batch.selection.uninstalls]
+      op.userDecisions.allowedCascade = [...(batch.selection.allowedCascade ?? [])]
+      op.userDecisions.explicitUninstalls = [...batch.selection.uninstalls]
       const prepare = await planCandidate(
         config,
         client,
@@ -509,6 +645,8 @@ export class PluginBatchService {
       signal.throwIfAborted()
       // 先只关准入，不能在用户确认的预览失效时停掉其原有任务或执行会话。
       await revalidate()
+      if (!confirmed?.lifecycle) throw new Error('未确认生命周期方案')
+      await lifecycle('check', confirmed)
       signal.throwIfAborted()
       if (repreview?.repreview) {
         const file = join(dataRoot, 'config/frontend_config.json')
@@ -533,7 +671,13 @@ export class PluginBatchService {
         )
       }
       signal.throwIfAborted()
-      const tasks = [prepare(), waitForDrain(inspect, signal)]
+      // 并行准备先完成时，不让最后一个文件的下载进度覆盖等待任务的阶段。
+      const tasks = [
+        prepare().then(() => {
+          if (!signal.aborted) progress('已准备好插件环境，正在确认运行中的任务已结束')
+        }),
+        waitForDrain(inspect, signal),
+      ]
       await Promise.all(tasks).catch(async error => {
         branchAbort.abort(error)
         await Promise.allSettled(tasks)
@@ -551,27 +695,72 @@ export class PluginBatchService {
         timedResumeFrom: ready.timedResumeFrom ?? undefined,
       }
       signal.throwIfAborted()
-      // 在线备份会先刷盘。未知结果、flush 失败都不能由普通取消解封。
-      batch.closing = true
-      this.set({ ...this.snapshot, phase: 'handoff', message: '正在刷盘并保存本批数据备份' })
+
+      // 发出的归档请求须等到明确结果，期间可登记取消，禁止提前解封。
+      backupUnconfirmed = true
+      progress('正在刷盘并保存本批数据备份')
       checkpoint(appRoot, op, 'backing_up')
       op.failureEvidence.lastSuccessfulStage = 'candidate_verify'
       op.backup = await onlineBackup({ operationId: id, ownerId, instanceId }, (endpoint, body) =>
-        backend.requestHandoffControl(endpoint, body)
+        backend.requestHandoffControl(endpoint, {
+          ...body,
+          leaseId,
+          planDigest: confirmed?.lifecycle?.digest,
+        })
       )
+      backupUnconfirmed = false
       signal.throwIfAborted()
+      if (
+        typeof op.backup.beforeDigest !== 'string' ||
+        !/^sha256:[a-f0-9]{64}$/.test(op.backup.beforeDigest)
+      )
+        throw new OperationFailure(
+          'BACKUP_INVALID',
+          'change-drain/backup',
+          true,
+          '未取得稳定备份，请重试',
+          true
+        )
+      op.backup.lifecycle = true
       checkpoint(appRoot, op, 'handoff_pending', 'waiting_handoff')
+      batch.closing = true
+      this.set({ ...this.snapshot, phase: 'handoff' })
+      progress('正在按依赖顺序执行已确认的插件变更')
+      let lifecycleError: unknown
+      try {
+        const result = await lifecycle('execute', confirmed)
+        if (!result.success) lifecycleError = new Error(result.error || '插件生命周期执行失败')
+      } catch (error) {
+        lifecycleError = error
+      }
       progress('正在受控停止旧后端')
       op.failureEvidence.lastSuccessfulStage = 'change_drain_backup'
       await backend.stopForUpgrade(pid, leaseId)
       signal.throwIfAborted()
       await handoff.verifyTakeover()
       op.processHandoff.oldBackend.exitedAt = new Date().toISOString()
+      const receipt = readLifecycleReceipt(appRoot, op)
+      if (receipt.phase === 'prepared' || !receipt.postDigest)
+        throw new Error('未取得同批退出清单，禁止换入')
+      op.pluginBatch!.lifecycleError = receipt.error
+      op.pluginBatch!.cleanupErrors = receipt.cleanupErrors
+      op.backup.postDigest = receipt.postDigest
+      op.pluginBatch!.results = receipt.items
       checkpoint(appRoot, op, 'backing_up')
       progress('正在核对关停前的最后写入与备份')
       op.failureEvidence.lastSuccessfulStage = 'verify_takeover'
       op.backup = await handoff.quiescentBackup(op.kind)
       op.failureEvidence.lastSuccessfulStage = 'backup_quiescent'
+      if (receipt.success !== true || receipt.items.some(i => i.status !== 'done')) {
+        if (!op.pluginBatch!.lifecycleError && lifecycleError instanceof Error)
+          op.pluginBatch!.lifecycleError = lifecycleError.message
+        op.failureEvidence.code = 'PLUGIN_LIFECYCLE_FAILED'
+        op.failureEvidence.failedStage = 'lifecycle'
+        checkpoint(appRoot, op, 'rolling_back')
+        await startup.completeOnline(op, client, version, progress)
+        this.set(settledBatch(op))
+        return
+      }
       // 检查停机期间已确认撤回的候选版本；Runtime 会在换入时核对磁盘与快照。
       const earlierExclusions = digest(op.failureEvidence.excludedVersions)
       await queryOnlineBatchYanks(startupSource(config, id), op, signal, op.candidate.pluginPins)
@@ -589,7 +778,9 @@ export class PluginBatchService {
     } catch (error) {
       let issues = error
       let repair =
-        lost || (batch.closing && !(error instanceof OperationFailure && error.canSafelyResume))
+        lost ||
+        batch.closing ||
+        (backupUnconfirmed && !(error instanceof OperationFailure && error.canSafelyResume))
       if (began && !repair && instanceId) {
         try {
           await resume(backend, ownerId, instanceId, leaseId)

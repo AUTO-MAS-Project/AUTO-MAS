@@ -366,6 +366,7 @@ export class BackendService {
       | 'change-drain/begin'
       | 'change-drain/abort'
       | 'change-drain/prepare-update-exit'
+      | 'change-drain/lifecycle'
       | 'change-drain/backup',
     body?: object,
     signal?: AbortSignal
@@ -376,7 +377,7 @@ export class BackendService {
       throw new Error('受控后端地址不是本机')
     // 分身可能逐个注销；只延长撤销回执预算，不把超过普通请求的 30 秒误报成取消失败。
     const timeout = AbortSignal.timeout(
-      endpoint === 'change-drain/backup'
+      endpoint === 'change-drain/backup' || endpoint === 'change-drain/lifecycle'
         ? 30 * 60_000
         : endpoint === 'change-drain/abort'
           ? 5 * 60_000
@@ -466,7 +467,19 @@ export class BackendService {
     return this.enqueueOperation(async () => {
       if (this.activationPending !== 'handoff' || !this.runtimeHandle)
         throw new Error('没有等待结算放行的后端')
-      await this.confirmAutomaticWork(this.runtimeHandle, 'activate')
+      const handle = this.runtimeHandle
+      try {
+        await this.confirmAutomaticWork(handle, 'activate')
+      } catch (error) {
+        if (
+          this.runtimeHandle !== handle ||
+          this.runtimeStopping ||
+          !handle.capabilities.includes('stdin.status')
+        )
+          throw error
+        // 只重查原监督实例。确认仍在等待时，status 路径才会再发送一次放行。
+        await this.confirmAutomaticWork(handle, 'status')
+      }
       this.activationPending = false
       scheduledWakeupBackendReady()
     })

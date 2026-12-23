@@ -80,7 +80,9 @@ export async function onlineBackup(
       detail.canSafelyResume === true
     )
   }
-  return checkedBackup(payload.backup, request.operationId, 'online_plugin_batch', true)
+  const result = checkedBackup(payload.backup, request.operationId, 'online_plugin_batch', true)
+  if (typeof payload.sourceDigest === 'string') result.beforeDigest = payload.sourceDigest
+  return result
 }
 
 /** The caller persists checkpoints between these primitives and owns the operation lock. */

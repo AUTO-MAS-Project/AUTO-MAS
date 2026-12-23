@@ -84,6 +84,7 @@ let states: PluginBatchSnapshot[]
 let backend: ReturnType<typeof makeBackend>
 let work: (() => Promise<void>) | undefined
 let recoverBoot: boolean
+let failLifecycle = false
 let failCommand: 'swap' | 'recover' | 'settle' | undefined
 const validate = vi.fn()
 const prepare = vi.fn()
@@ -91,7 +92,11 @@ const environmentOperation = vi.fn((action: () => Promise<void>) => action())
 const ownsBackend = vi.fn(() => true)
 const useHttp = vi.fn()
 const invoke = (channel: string, ...args: unknown[]) =>
-  io.commands.get('plugin-batch:' + channel)!({}, ...args)
+  io.commands.get('plugin-batch:' + channel)!(
+    {},
+    ...args,
+    ...(channel === 'confirm' && args.length === 3 ? [sha] : [])
+  )
 const current = async () => ((await invoke('status')) as { snapshot: PluginBatchSnapshot }).snapshot
 const opfile = () => readJson<StartupOperation>(activeManifest(root))
 const receipt = () => ({
@@ -119,6 +124,7 @@ function makeBackend() {
       async (
         action: string,
         body?: {
+          action?: string
           operationId: string
           ownerId: string
           policy: 'wait' | 'stop'
@@ -127,6 +133,31 @@ function makeBackend() {
         }
       ) => {
         trace.push(action)
+        if (action === 'change-drain/lifecycle') {
+          const result = {
+            operationId: body!.operationId,
+            instanceId: 'same-backend',
+            digest: sha,
+            items: [],
+            enabled: {},
+            targets: {},
+            lock: hash,
+          }
+          if (body!.action === 'execute') {
+            const dir = join(root, 'runtime-state', 'operations', body!.operationId)
+            mkdirSync(dir, { recursive: true })
+            writeJson(join(dir, 'lifecycle.json'), {
+              ...result,
+              success: !failLifecycle,
+              postDigest: sha,
+            })
+          }
+          return Response.json({
+            ...result,
+            success: !failLifecycle,
+            error: failLifecycle ? '卸载失败' : undefined,
+          })
+        }
         if (action === 'change-drain/begin') {
           if (body!.policy === 'stop') {
             expect(body!.ownerId).toBe(gateOwner)
@@ -147,7 +178,7 @@ function makeBackend() {
           })
         }
         if (action === 'change-drain/backup')
-          return Response.json({ backup: backup(body!.operationId) })
+          return Response.json({ backup: backup(body!.operationId), sourceDigest: sha })
         return Response.json(receipt())
       }
     ),
@@ -194,6 +225,7 @@ beforeEach(() => {
   parked = false
   cleanupBlocked = false
   failAbort = false
+  failLifecycle = false
   drained = true
   recoverBoot = false
   failCommand = undefined
@@ -215,7 +247,9 @@ beforeEach(() => {
   io.runtime.mockImplementation(() => ({
     run: async () => ({
       success: true,
-      hello: { capabilities: ['candidate.solve.v1', 'operation.handoff.v1'] },
+      hello: {
+        capabilities: ['candidate.solve.v1', 'operation.handoff.v1', 'operation.lifecycle.v1'],
+      },
     }),
     acquireOperationLock: async () => async () => {
       trace.push('unlock')
@@ -236,7 +270,10 @@ beforeEach(() => {
       }
       const details =
         command === 'backup-quiescent'
-          ? { oldBackendExited: true, backup: backup(id, 'rebacked_up') }
+          ? {
+              oldBackendExited: true,
+              backup: { ...backup(id, 'reused'), lifecycle: true, postDigest: sha },
+            }
           : command === 'verify-takeover'
             ? {
                 oldBackendExited: true,
@@ -463,11 +500,14 @@ it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳�
   expect(await current()).toEqual({ phase: 'done', operationId: id })
   expect(environmentOperation).toHaveBeenCalledOnce()
   expect(trace.filter(stage => stage !== 'change-drain')).toEqual([
+    'change-drain/lifecycle',
     'change-drain/begin',
     'revalidate',
+    'change-drain/lifecycle',
     'prepare',
     'revalidate',
     'change-drain/backup',
+    'change-drain/lifecycle',
     'stop:old',
     'verify-takeover',
     'backup-quiescent',
@@ -484,7 +524,7 @@ it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳�
   ).toMatchObject({
     operationId: id,
     status: 'ready',
-    backup: { verifiedAtStop: 'rebacked_up' },
+    backup: { verifiedAtStop: 'reused', lifecycle: true, postDigest: sha },
     pluginBatch: { selection },
   })
   const afterRestart = new PluginBatchService(
@@ -496,7 +536,7 @@ it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳�
   expect(afterRestart.status()).toEqual(await current())
   const history = join(root, 'runtime-state/operations/history', id + '.json')
   const saved = readJson<StartupOperation>(history)!
-  expect(saved.pluginBatch).toEqual({ selection })
+  expect(saved.pluginBatch).toMatchObject({ selection, lifecycle: { digest: sha }, results: [] })
   const legacy = {
     ...saved,
     pluginBatch: { selection, targets: [{ pluginName: 'alpha' }], items: [{ status: 'failed' }] },
@@ -690,7 +730,9 @@ it.each(['ready', 'rolled_back'] as const)(
     expect(next.operationId).not.toBe(id)
     expect(settleIds).toEqual([id, id, id])
     expect(opfile()).toBeUndefined()
-    expect(readJson(history)).toEqual(original)
+    expect(original.pluginBatch?.cleanupPending).toBe(true)
+    delete original.pluginBatch!.cleanupPending
+    expect(readJson(history)).toEqual({ ...original, updatedAt: expect.any(String) })
     expect(
       trace
         .slice(before)
@@ -736,6 +778,7 @@ it('旧预览选择立即停止也不停止任务：只封口、验出基线变�
     report: { code: 'BASELINE_CHANGED' },
   })
   expect(trace.filter(stage => stage !== 'change-drain')).toEqual([
+    'change-drain/lifecycle',
     'change-drain/begin',
     'revalidate',
     'change-drain/abort',
@@ -755,9 +798,11 @@ it('旧预览选择立即停止也不停止任务：只封口、验出基线变�
 it('验过才沿用原租约停任务，候选和排空结束后再次核验才备份', async () => {
   const id = await preview()
   await invoke('confirm', id, hash, 'stop')
-  expect(trace.filter(stage => stage !== 'change-drain').slice(0, 7)).toEqual([
+  expect(trace.filter(stage => stage !== 'change-drain').slice(0, 9)).toEqual([
+    'change-drain/lifecycle',
     'change-drain/begin',
     'revalidate',
+    'change-drain/lifecycle',
     'change-drain/begin',
     'stop:tasks',
     'prepare',
@@ -1021,4 +1066,142 @@ it('结案后放行失败保留待确认状态，重启放行后才从同号记�
   })
   expect(states.at(-1)).toMatchObject({ phase: 'done', operationId: id })
   expect(backend.startForHandoff).toHaveBeenCalledOnce()
+})
+
+it('相同操作号与锁不能替换已预览的清理清单', async () => {
+  const id = await preview()
+  await expect(invoke('confirm', id, hash, 'stop', 'sha256:' + '0'.repeat(64))).rejects.toThrow(
+    '插件预览已变化'
+  )
+  expect(trace).not.toContain('change-drain/begin')
+  await invoke('cancel', id)
+})
+it('旧实例清理失败时整批回滚，绝不换入候选', async () => {
+  const id = await preview()
+  failLifecycle = true
+  await invoke('confirm', id, hash, 'wait')
+  expect(trace).not.toContain('swap')
+  expect(trace).toContain('recover')
+  expect(trace).toContain('boot:old')
+  expect(await current()).toMatchObject({ phase: 'rolled_back', operationId: id })
+})
+
+it('确认重送共用环境操作，退出预留拒绝后仍不能解封或按取消结案', async () => {
+  const id = await preview()
+  backend.stopForUpgrade.mockRejectedValueOnce(
+    new OperationFailure('CLOSE_REFUSED', 'close', true, 'change_not_drained', true)
+  )
+  environmentOperation.mockClear()
+  const first = invoke('confirm', id, hash, 'wait')
+  await Promise.all([first, invoke('confirm', id, hash, 'wait')])
+  await invoke('confirm', id, hash, 'wait')
+  await expect(invoke('confirm', id, hash, 'stop')).rejects.toThrow('插件预览已变化')
+  expect(environmentOperation).toHaveBeenCalledOnce()
+  expect(backend.stopForUpgrade).toHaveBeenCalledOnce()
+  expect((await current()).phase).toBe('repair')
+  expect(trace).not.toContain('change-drain/abort')
+  expect(opfile()).toMatchObject({ status: 'needs_repair', stage: 'handoff_pending' })
+})
+
+it('归档期间登记取消，等确认备份结束才解封，绝不执行拆卸', async () => {
+  const id = await preview()
+  const control = backend.requestHandoffControl.getMockImplementation()!
+  let finish!: () => void
+  const response = new Promise<void>(resolve => {
+    finish = resolve
+  })
+  backend.requestHandoffControl.mockImplementation(async (action, body) => {
+    const result = await control(action, body)
+    if (action === 'change-drain/backup') await response
+    return result
+  })
+  const first = invoke('confirm', id, hash, 'wait')
+  await vi.waitFor(() => expect(trace).toContain('change-drain/backup'))
+  expect((await current()).phase).toBe('applying')
+  const cancelled = invoke('cancel', id)
+  expect(trace).not.toContain('change-drain/abort')
+  finish()
+  await Promise.all([first, cancelled])
+  expect((await current()).phase).toBe('cancelled')
+  expect(trace).toContain('change-drain/abort')
+  expect(
+    backend.requestHandoffControl.mock.calls.some(([, body]) => body?.action === 'execute')
+  ).toBe(false)
+  expect(backend.stopForUpgrade).not.toHaveBeenCalled()
+})
+
+it('聚合刷盘失败需要修复，不能以准备失败解封', async () => {
+  const id = await preview()
+  const control = backend.requestHandoffControl.getMockImplementation()!
+  backend.requestHandoffControl.mockImplementation(async (action, body) =>
+    action === 'change-drain/backup'
+      ? Response.json(
+          { detail: { code: 'CONFIG_FLUSH_FAILED', canSafelyResume: false } },
+          { status: 409 }
+        )
+      : control(action, body)
+  )
+  await invoke('confirm', id, hash, 'wait')
+  expect((await current()).phase).toBe('repair')
+  expect(opfile()).toMatchObject({
+    status: 'needs_repair',
+    failureEvidence: { code: 'CONFIG_FLUSH_FAILED' },
+  })
+  expect(trace).not.toContain('change-drain/abort')
+})
+
+it('混合批次合并卸载回执和验证后的实际版本，重新打开仍能看到同一结果', async () => {
+  const control = backend.requestHandoffControl.getMockImplementation()!
+  const items = [
+    { name: 'alpha', action: 'install', mounted: false, cleanup: [], uid: null },
+    { name: 'beta', action: 'reload', mounted: true, cleanup: [], uid: 'b', version: '1.0' },
+    { name: 'gamma', action: 'unload', mounted: false, cleanup: [], uid: 'g', version: '1.0' },
+  ]
+  backend.requestHandoffControl.mockImplementation(async (action, body) => {
+    const response = await control(action, body)
+    if (action !== 'change-drain/lifecycle') return response
+    const data = await response.json()
+    if (body?.action === 'execute') {
+      data.items = [
+        { name: 'beta', action: 'reload', status: 'done' },
+        { name: 'gamma', action: 'unload', status: 'done', unloadHook: 'not_mounted' },
+      ]
+      writeJson(join(root, 'runtime-state', 'operations', body.operationId, 'lifecycle.json'), {
+        ...data,
+        postDigest: sha,
+      })
+    } else data.items = items
+    return Response.json(data)
+  })
+  const plan = io.plan.getMockImplementation()!
+  io.plan.mockImplementationOnce(async (...args) => {
+    const prepareCandidate = await plan(...args)
+    return async () => {
+      await prepareCandidate()
+      args[2].candidate.pluginPins = [
+        { packageName: 'alpha-pkg', version: '1.0' },
+        { packageName: 'beta-pkg', version: '1.9' },
+      ]
+      return true
+    }
+  })
+  const id = await preview()
+  await invoke('confirm', id, hash, 'wait')
+  const expected = {
+    phase: 'done',
+    operationId: id,
+    results: [
+      { name: 'alpha', action: 'install', version: '1.0', status: 'done' },
+      { name: 'beta', action: 'reload', version: '1.9', status: 'done' },
+      { name: 'gamma', action: 'unload', version: null, status: 'done', unloadHook: 'not_mounted' },
+    ],
+  }
+  expect(await current()).toMatchObject(expected)
+  const reopened = new PluginBatchService(
+    io.launch,
+    () => backend,
+    () => version,
+    vi.fn()
+  )
+  expect(reopened.status()).toMatchObject(expected)
 })

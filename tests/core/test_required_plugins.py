@@ -126,6 +126,16 @@ def test_online_batch_checks_selected_wheel_before_ready(tmp_path, monkeypatch):
     batch["stage"] = "rolling_back"
     active.write_text(json.dumps(batch))
     ensure_required_plugins(config)
+    batch["pluginBatch"]["lifecycle"] = {
+        "running": {name: {"package": package, "version": "0.2.1"}}
+    }
+    active.write_text(json.dumps(batch))
+    with pytest.raises(BusinessStartupError) as failure:
+        ensure_required_plugins(config)
+    assert failure.value.missing[0].plugin_name == name
+    target.info.enabled = True
+    target.info.state = PluginState.ENABLED
+    ensure_required_plugins(config)
 
 
 def test_collects_core_and_config_requirements(tmp_path):

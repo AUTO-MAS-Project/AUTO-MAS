@@ -134,6 +134,8 @@ function rejected(error: unknown, op?: StartupOperation): OnlineHotUpdateResult 
             retryable: failure.retryable,
             outcome,
             message,
+            ...(outcome === 'query_incomplete' &&
+              evidence?.diagnostics && { diagnostics: evidence.diagnostics }),
             conflicts: outcome === 'query_incomplete' ? [] : (evidence?.conflicts ?? []),
             confirmedUninstalls: op.userDecisions.confirmedUninstalls,
           }
