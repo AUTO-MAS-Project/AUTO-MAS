@@ -93,7 +93,10 @@ jobs:
       - name: Run host pytest suite
         if: steps.scope.outputs.run_python == 'true'
         # 真实专项另用已分号宿主和同一批 wheel 验收。框架测试保留真实加载器和临时插件。
-        run: uv run --no-sync python scripts/ci_checks.py run BACKEND-TEST ${{ matrix.os == 'windows-latest' && '-- -n 4' || '' }}
+        env:
+          # 保留清单中的 -n auto，只在 Windows runner 上覆盖自动进程数。
+          PYTEST_XDIST_AUTO_NUM_WORKERS: ${{ runner.os == 'Windows' && '4' || '' }}
+        run: uv run --no-sync python scripts/ci_checks.py run BACKEND-TEST
 
       - name: Check platform contracts for Windows, Linux and macOS
         if: steps.scope.outputs.run_python == 'true' && matrix.os == 'ubuntu-latest'
