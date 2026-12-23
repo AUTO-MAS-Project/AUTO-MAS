@@ -172,6 +172,7 @@ export interface RuntimeDoctorCheck {
 export interface RuntimeFailureFields {
   recoveryKind?: 'hot' | 'plugins'
   installCheckFailed?: boolean
+  installLaunchFailed?: boolean
   recoveryMessage?: string
   runtimeFailure?: {
     conflictReport?: import('../../electron/services/runtime/pluginConflictReport').PluginConflictReport
@@ -213,6 +214,7 @@ export interface LogIncrement {
 
 /** 与主进程 electron/services/backendService.ts 的 BackendStatus 一致 */
 export interface BackendStatus {
+  currentCommit?: string
   isRunning: boolean
   pid?: number
   startTime?: Date
@@ -234,8 +236,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   appUpdateStatus(): Promise<import('../../electron/services/appUpdateTypes').AppUpdateSnapshot>
   appUpdateCancelPreview(operationId: string): Promise<void>
   appUpdateRecalculate(
-    operationId: string,
-    uninstalls?: readonly string[]
+    operationId: string
   ): Promise<import('../../electron/services/appUpdateTypes').AppUpdateSnapshot>
   pluginBatchStatus(): Promise<{
     available: boolean
@@ -245,7 +246,12 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     selection: import('../../electron/services/runtime/pluginConflictReport').PluginBatchSelection,
     operationId?: string
   ): Promise<import('../../electron/services/runtime/pluginConflictReport').PluginBatchSnapshot>
-  pluginBatchConfirm(id: string, lockSha256: string, policy: 'wait' | 'stop'): Promise<void>
+  pluginBatchConfirm(
+    id: string,
+    lockSha256: string,
+    policy: 'wait' | 'stop',
+    planDigest?: string
+  ): Promise<void>
   pluginBatchCancel(id?: string): Promise<void>
   onPluginBatch(
     callback: (

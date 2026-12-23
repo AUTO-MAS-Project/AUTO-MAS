@@ -112,7 +112,7 @@ describe('前端版本检查的发行契约', () => {
 })
 
 describe('前端应用升级编排', () => {
-  it('整包更新用目标发行环境求解，改选后只预览，不进入下载或安装', async () => {
+  it('整包更新预检拒绝卸载选择，只能按原方案重试', async () => {
     const root = await mkdtemp(join(tmpdir(), 'mas-app-upgrade-preview-'))
     const report = {
       operationId: 'operation',
@@ -137,7 +137,7 @@ describe('前端应用升级编排', () => {
       operationId: 'operation',
       choices: [],
       changes: {
-        uninstalls: ['old'],
+        uninstalls: [],
         resolved: [{ packageName: 'shared-companion', version: '2.0' }],
       },
     }
@@ -175,7 +175,9 @@ describe('前端应用升级编排', () => {
         }),
         expect.any(AbortSignal)
       )
-      await expect(service.recalculate('operation', ['old'])).resolves.toMatchObject({
+      await expect(service.recalculate('operation', ['old'])).rejects.toThrow('插件中心')
+      expect(previewController.solve).not.toHaveBeenCalled()
+      await expect(service.recalculate('operation')).resolves.toMatchObject({
         status: 'failed',
         file: null,
         conflictPreview: preview,

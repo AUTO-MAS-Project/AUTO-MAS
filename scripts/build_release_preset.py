@@ -127,7 +127,7 @@ def release_input(
     solver = result["solverInput"]
     required = {canonicalize_name(item["packageName"]) for item in catalog["presets"]}
     if not required or not required.issubset(solver["sdkPinnedPackages"]):
-        raise ValueError("预置插件未纳入精确 SDK 核验")
+        raise ValueError("预置插件未纳入 SDK 兼容性核验")
     solver["baseline"] = {
         "appVersion": tag,
         "sdkVersion": str(sdk),
@@ -199,46 +199,8 @@ def build(app: Path, tag: str, root: Path) -> None:
 
     # 只交付发行证据，构建机上的 venv 不会成为用户的已验证候选。
     out = copy_preset_files(app, work, table)
-    subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "PyInstaller",
-            "--onedir",
-            # SDK 的类型提示会让静态分析收录整个业务宿主与图像处理依赖。
-            "--exclude-module",
-            "app.plugin.base",
-            "--exclude-module",
-            "app.core",
-            "--exclude-module",
-            "app.api",
-            "--exclude-module",
-            "cv2",
-            "--exclude-module",
-            "PIL",
-            "--exclude-module",
-            "numpy",
-            "--noconfirm",
-            "--paths",
-            str(ROOT),
-            "--distpath",
-            str(out),
-            "--workpath",
-            str(root / "preflight-build"),
-            "--specpath",
-            str(root),
-            str(ROOT / "scripts/startup_preflight.py"),
-        ],
-        cwd=ROOT,
-        check=True,
-    )
     paths = [
         "AUTO-MAS.exe",
-        *(
-            p.relative_to(app).as_posix()
-            for p in sorted((out / "startup_preflight").rglob("*"))
-            if p.is_file()
-        ),
         RUNTIME,
         *(f"resources/preset/{p}" for p in (*FILES, "version-plugins.json")),
     ]
@@ -263,6 +225,5 @@ if __name__ == "__main__":
     parser.add_argument("--app", required=True, type=Path)
     parser.add_argument("--version", required=True)
     options = parser.parse_args()
-    # PyInstaller 需要脚本和 spec 位于同一盘符，系统临时目录未必与检出目录同盘。
     with tempfile.TemporaryDirectory(prefix="mas-preset-", dir=ROOT) as temp:
         build(options.app.resolve(), options.version, Path(temp))

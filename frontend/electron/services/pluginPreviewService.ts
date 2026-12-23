@@ -4,7 +4,7 @@ import {
   createRuntimeClient,
   readSolverInputPreview,
   readReleaseMetadata,
-  resolveSolverPython,
+  localReleaseSource,
   solvePluginPreview,
   type ReleaseMetadata,
   type RuntimeLaunchConfig,
@@ -155,6 +155,7 @@ export class PluginPreviewService {
         outcome: input.queryIncomplete ? 'query_incomplete' : 'failed',
         stage: 'candidate.input',
         message: input.message,
+        ...(input.queryIssues && { queryIssues: input.queryIssues }),
         retryable: input.retryable === true,
         conflicts: [],
       })
@@ -185,7 +186,7 @@ export class PluginPreviewService {
       if (!session.supportsSolve) return unsupported()
 
       const metadataError = await readReleaseMetadata(
-        resolveSolverPython(config),
+        localReleaseSource(config),
         session.release,
         {
           catalogTarget: request.target,

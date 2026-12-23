@@ -66,6 +66,7 @@ const FAIL_SETTLE_GRACE_MS = 2_000
 /** 诊断只记录命令类型，不把版本、路径或任意参数写入阶段记录。 */
 const DIAGNOSTIC_COMMANDS = new Set([
   'operation lease',
+  'operation identity',
   'operation latest-backup',
   'operation restore-backup',
   'operation discard-candidate',
@@ -257,7 +258,9 @@ export interface RuntimeSolverInput {
   hostDependencies: string[]
   hostConstraints?: string[]
   requirements: string[]
+  allowSdkRanges?: boolean
   sdkPinnedPackages?: string[]
+  excludedPackages?: string[]
   excludedVersions?: Record<string, string[]>
   stagedSourceDir?: string
   sources?: RuntimeSolverSource[]
@@ -1235,7 +1238,7 @@ export class RuntimeClient extends EventEmitter {
       options
     )
     const evidence =
-      run.code === 'DEPENDENCY_UNSOLVABLE'
+      run.code === 'DEPENDENCY_UNSOLVABLE' || run.result.details.outcome === 'query_incomplete'
         ? await readSolveEvidence(this.options.appRoot, options.operationId)
         : undefined
     const conflictReport = candidateConflictReport(
@@ -1247,7 +1250,8 @@ export class RuntimeClient extends EventEmitter {
         `auto-mas-core==${options.solverInput.target.sdkVersion}`,
         ...options.solverInput.hostDependencies,
         ...(options.solverInput.hostConstraints ?? []),
-      ]
+      ],
+      options.solverInput?.excludedPackages
     )
     return conflictReport ? { ...run, conflictReport } : run
   }

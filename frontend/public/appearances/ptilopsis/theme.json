@@ -6,7 +6,7 @@
     "light": {
       "name": "晓岚",
       "tokens": {
-        "colorPrimary": "#62618f",
+        "colorPrimary": "#5146ac",
         "colorSecondary": "#373b56",
         "colorPageTitle": "#373b56",
         "colorBgLayout": "#ececf5",
@@ -42,7 +42,7 @@
     "dark": {
       "name": "夜澜",
       "tokens": {
-        "colorPrimary": "#7a80be",
+        "colorPrimary": "#bac8ff",
         "colorSecondary": "#f1d3a1",
         "colorPageTitle": "#f1d3a1",
         "colorBgLayout": "#131629",

@@ -25,7 +25,7 @@ from app.plugin.runtime.solver_input import (
     SolverInputRequest,
     build_solver_input,
 )
-from app.plugin.types import PluginCodeDrift
+from app.plugin.types import PluginCodeDrift, restricted_plugin_names
 
 
 async def build_online_solver_input(request: SolverInputRequest) -> dict[str, Any]:
@@ -86,17 +86,23 @@ async def build_online_solver_input(request: SolverInputRequest) -> dict[str, An
         preferred_mirror=preferred_mirror,
     )
     if request.onlineBatchApply:
+        protected = restricted_plugin_names()
         for plugin in result.get("plugins", ()):
+            if plugin["pluginName"] in protected:
+                plugin["protected"] = True
             if plugin.get("action") == "uninstall" and any(
-                plugin["affectedData"].get(key, 0)
-                for key in ("scripts", "plans", "games")
+                plugin["affectedData"].get(key, 0) for key in ("scripts", "plans")
             ):
                 raise SolverInputError(
                     "UNINSTALL_CONFIG_IN_USE",
-                    f"{plugin['displayName']} 仍被现有托管、计划或游戏使用，不能只移除插件包",
+                    f"{plugin['displayName']} 仍被现有托管或计划使用，不能只移除插件包",
                 )
-    if request.onlineBatchApply:
-        result["baselineSdkVersion"] = Plugin.core_sdk_version
+    # 受管环境直接加载源码里的 Core，热更和整包升级也可能没有 dist-info。
+    loaded_sdk = Plugin.core_sdk_version
+    if request.onlineBatchApply or (
+        request.operationKind in ("same_sdk_hot_update", "full_upgrade") and loaded_sdk
+    ):
+        result["baselineSdkVersion"] = loaded_sdk
     else:
         try:
             result["baselineSdkVersion"] = version("auto-mas-core")
@@ -106,8 +112,6 @@ async def build_online_solver_input(request: SolverInputRequest) -> dict[str, An
 
 
 def _check_batch_selection(request: SolverInputRequest) -> None:
-    from app.core.config.upgrade import configured_tool_plugins
-    from app.models.config.plugin import restricted_plugin_names
     from app.mystery.gate import is_unlocked
 
     if request.operationKind != "online_plugin_batch":
@@ -124,7 +128,10 @@ def _check_batch_selection(request: SolverInputRequest) -> None:
             != canonicalize_name(change.packageName)
             or entry.info.version != change.version
             or entry._vis_install() != UiVisibility.SHOW
-            or (entry.info.plugin_name in restricted_plugin_names() and not is_unlocked())
+            or (
+                entry.info.plugin_name in restricted_plugin_names()
+                and not is_unlocked()
+            )
         ):
             raise SolverInputError(
                 "CATALOG_SELECTION_CHANGED",
@@ -133,11 +140,11 @@ def _check_batch_selection(request: SolverInputRequest) -> None:
         change.requiresDist = list(entry.info.requires_dist)
     if not request.confirmedUninstalls:
         return
-    configured_tools = configured_tool_plugins(Config.config_path)
     for name in request.confirmedUninstalls:
         record = Config.plugin_registry.by_name(name)
         if (
             record is None
+            or name in restricted_plugin_names()
             or record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
             or record._vis_uninstall() != UiVisibility.SHOW
         ):
@@ -148,10 +155,8 @@ def _check_batch_selection(request: SolverInputRequest) -> None:
         collections = (
             ("script", Config.ScriptConfig),
             ("plan", Config.PlanConfig),
-            ("game", Config.GameConfig),
-            ("tool", Config.ToolConfig),
         )
-        if name in configured_tools or any(
+        if any(
             kinds.get(kind) == type(item).__name__
             for kind, collection in collections
             for item in collection.values()

@@ -714,10 +714,20 @@ class RemoteL3Runner:
                                 ),
                             )
                         )
+                    elif target["scope"] == "failure":
+                        targets.extend(Notify.failure_targets())
+                    elif target["scope"] == "user_statistic":
+                        targets.extend(
+                            Notify.user_statistic_targets(held_account(target["uid"]))
+                        )
                     elif target["scope"] == "user":
                         targets.append(Notify.user_target(held_account(target["uid"])))
                     else:
                         raise SessionUnavailable("未授权的通知目标")
+                if not targets:
+                    from app.models.notification.channel import DispatchResult
+
+                    return asdict(DispatchResult())
                 result = await Notify.dispatch_task_notification(
                     unpack_payload(data["payload"]), targets, task_info=task
                 )

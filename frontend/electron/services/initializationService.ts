@@ -3,6 +3,7 @@
  * 协调 Runtime 准备与后端启动
  */
 
+import { app } from 'electron'
 import { BackendService, BackendStartResult } from './backendService'
 import { getBackendOwnership } from './instanceConfig'
 import type { ApplicationExitReason, OwnedAutomaticApplicationExit } from './applicationExit'
@@ -77,6 +78,7 @@ export type InitializationProgressCallback = (progress: InitializationProgress) 
 
 export interface InitializationResult {
   installCheckFailed?: boolean
+  installLaunchFailed?: boolean
   recoveryMessage?: string
   recoveryKind?: 'hot' | 'plugins'
   success: boolean
@@ -150,7 +152,8 @@ export class InitializationService {
     this.startupPreferences = preferences
     const config = resolveRuntimeLaunchConfig(this.appRoot)
     const runtimeMode = config.mode
-    const takeover = runtimeMode === 'managed' && hasStartupOperation(config.appRoot)
+    const takeover =
+      runtimeMode === 'managed' && hasStartupOperation(config.appRoot, app?.isPackaged)
     const fullInitialization =
       runtimeMode === 'managed' &&
       (takeover || preferences.autoUpdate || preferences.initializedVersion !== preferences.version)
@@ -179,6 +182,7 @@ export class InitializationService {
       .then(async () => {
         if (this.closing) return this.cancelledStartup()
         if (runtimeMode === 'managed') {
+          let currentHandoff: StartupHandoff | undefined
           try {
             checkStartupVersion(preferences.version, preferences.initializedVersion)
             if (takeover) {
@@ -223,6 +227,7 @@ export class InitializationService {
                   })
                 }
               )
+              currentHandoff = handoff
               this.handoff = handoff
               const startedAt = performance.now()
               // 只有完成结案尝试并放行业务后才通知页面成功。
@@ -248,6 +253,7 @@ export class InitializationService {
               completedStages: [],
               failedStage: 'python',
               code: 'STARTUP_BLOCKED',
+              ...currentHandoff?.installNotice,
               error: this.startupInstallBlock,
               retryable: false,
             }

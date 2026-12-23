@@ -345,7 +345,6 @@ const applySelection = async () => {
   border: 1px solid var(--ant-color-border);
   border-radius: 8px;
   padding: 16px;
-  background: var(--ant-color-bg-container);
 }
 
 .log-preview-header {
@@ -364,14 +363,13 @@ const applySelection = async () => {
   border: 1px solid var(--ant-color-border);
   border-radius: 6px;
   padding: 8px;
-  background-color: var(--ant-color-bg-layout);
   font-family: monospace;
   user-select: text; /* 启用文本选择 */
   transition:
     border-color 0.2s ease,
     background-color 0.2s ease;
   scrollbar-width: thin;
-  scrollbar-color: var(--ant-color-border) var(--ant-color-bg-layout);
+  scrollbar-color: var(--ant-color-border) transparent;
 }
 
 .log-preview-area::-webkit-scrollbar {
@@ -381,7 +379,7 @@ const applySelection = async () => {
 }
 
 .log-preview-area::-webkit-scrollbar-track {
-  background: var(--ant-color-bg-layout) !important;
+  background: transparent !important;
   border-radius: 8px;
 }
 

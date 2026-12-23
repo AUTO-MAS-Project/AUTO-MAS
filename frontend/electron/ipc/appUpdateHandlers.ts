@@ -83,7 +83,7 @@ export function registerAppUpdateHandlers(options: {
       upgrade: (version, input) => {
         const config = resolveLaunch()
         // 与启动接管使用同一分界。已托管组合缺发行预置时必须阻断，不能回落到旧下载器。
-        if (config.mode === 'managed' && hasStartupOperation(config.appRoot))
+        if (config.mode === 'managed' && hasStartupOperation(config.appRoot, app.isPackaged))
           return new FullUpgrade(version, input, config, options.backend())
       },
       quit: options.quit,
@@ -183,7 +183,11 @@ export function registerAppUpdateHandlers(options: {
   pluginBatch = batch
   const batchAvailable = () => {
     const config = resolveLaunch()
-    return options.ownsBackend() && config.mode === 'managed' && hasStartupOperation(config.appRoot)
+    return (
+      options.ownsBackend() &&
+      config.mode === 'managed' &&
+      hasStartupOperation(config.appRoot, app.isPackaged)
+    )
   }
   const requireBatch = () => {
     if (!batchAvailable()) throw new Error('当前应用不支持受管的插件批次')
@@ -192,16 +196,31 @@ export function registerAppUpdateHandlers(options: {
     const available = batchAvailable()
     return { available, snapshot: available ? batch.status() : batch.snapshot }
   })
+  let confirming: { key: string; result: Promise<void> } | undefined
   register('plugin-batch:preview', (selection: PluginBatchSelection, id?: string) => {
     requireBatch()
-    return batch.preview(selection, id)
-  })
-  register('plugin-batch:confirm', (id: string, lock: string, policy: UpgradePolicy) => {
-    requireBatch()
-    return options.runEnvironmentOperation(async () => {
-      await batch.confirm(id, lock, policy)
+    return batch.preview(selection, id).then(snapshot => {
+      if (snapshot.phase === 'confirm') confirming = undefined
+      return snapshot
     })
   })
+  register(
+    'plugin-batch:confirm',
+    async (id: string, lock: string, policy: UpgradePolicy, planDigest?: string) => {
+      requireBatch()
+      const key = JSON.stringify([id, lock, policy, planDigest])
+      if (confirming?.key === key) return confirming.result
+      if (confirming) throw new Error('插件预览已变化，请重新确认')
+      const result = options.runEnvironmentOperation(async () => {
+        await batch.confirm(id, lock, policy, planDigest)
+      })
+      confirming = { key, result }
+      void result.catch(() => {
+        if (confirming?.result === result) confirming = undefined
+      })
+      return result
+    }
+  )
   register('plugin-batch:cancel', (id?: string) => batch.cancel(id))
   register('plugin-preview:open', (target: PluginPreviewTarget) => {
     if (!options.ownsBackend())
