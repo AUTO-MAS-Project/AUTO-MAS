@@ -2349,24 +2349,27 @@ def _client_info(kind, script, path):
             executable = wuthering_waves.resolve_wuthering_waves_process_path(
                 Path(launcher)
             )
-    elif kind == "OkNteConfig" and executable.name.casefold() != "htgame.exe":
-        launcher = str(executable)
-        # 官方安装把 Client 与 NTELauncher 放在同一安装根下，不按全盘或进程名猜测。
-        install = (
-            executable.parent.parent
-            if executable.parent.name.casefold() == "ntelauncher"
-            else executable.parent
-        )
-        candidates = (
-            list((install / "Client").rglob("HTGame.exe"))
-            if (install / "Client").is_dir()
-            else []
-        )
-        if len(candidates) != 1:
-            raise ValueError(
-                "无法从异环启动器确定唯一客户端路径，请在游戏管理中重新选择客户端"
+    elif kind == "OkNteConfig":
+        # 仅用真实目标识别客户端和安装布局，保留用户选择的链接路径。
+        target = executable.resolve()
+        if target.name.casefold() != "htgame.exe":
+            launcher = str(executable)
+            # 官方安装把 Client 与 NTELauncher 放在同一安装根下，不按全盘或进程名猜测。
+            install = (
+                target.parent.parent
+                if target.parent.name.casefold() == "ntelauncher"
+                else target.parent
             )
-        executable = candidates[0]
+            candidates = (
+                list((install / "Client").rglob("HTGame.exe"))
+                if (install / "Client").is_dir()
+                else []
+            )
+            if len(candidates) != 1:
+                raise ValueError(
+                    "无法从异环启动器确定唯一客户端路径，请在游戏管理中重新选择客户端"
+                )
+            executable = candidates[0]
     arguments = game.get("Arguments") or ""
     return {
         "name": executable.stem,
@@ -2385,7 +2388,7 @@ def _identity(path: str) -> str:
     resolved = normalize_path_input(path)
     if resolved is None:
         raise ValueError("原路径无法解析，请重新选择游戏目标")
-    return os.path.normcase(str(resolved))
+    return os.path.normcase(str(resolved.resolve()))
 
 
 def _client_launch_identity(info: dict) -> tuple[list[str], bool | None, str | None]:
@@ -2393,7 +2396,7 @@ def _client_launch_identity(info: dict) -> tuple[list[str], bool | None, str | N
     return (
         info.get("arguments", []),
         info.get("launch_with_launcher"),
-        os.path.normcase(str(launcher)) if launcher is not None else None,
+        os.path.normcase(str(launcher.resolve())) if launcher is not None else None,
     )
 
 
