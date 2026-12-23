@@ -9,6 +9,9 @@ import pytest
 
 from app.utils.common.log.flow_monitor import LogFlowMonitor
 from app.utils.common.log.monitor import LogMonitor
+from app.utils.common.log_flow.analysis import analyze_logs
+from app.utils.common.log_flow.contracts import LineRule
+from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
 
 
 async def _noop_callback(_lines: list[str], _latest_time: datetime) -> None:
@@ -79,7 +82,7 @@ async def test_multiline_same_header_dedup_and_body_shape_changes():
         await monitor.update_latest_timestamp("\r\n")
     assert monitor.latest_time == datetime(2026, 12, 22, 4, 8, 10)
 
-    # 两行堆栈重复不推进，改第二行、追加第三行、变短遇空行均推进
+    # 两行堆栈重复不推进，改第二行、变短遇空行均推进
     err_header = "[{ts}] [ERR] BetterGenshinImpact.GameTask.AutoBoss\r\n"
     for ts in ("04:09:00.000", "04:09:10.000"):
         await monitor.update_latest_timestamp(err_header.format(ts=ts))
@@ -132,7 +135,6 @@ async def test_single_line_dedup_and_except_logs():
     await single.update_latest_timestamp("2026-12-22 04:05:30 Entered\r\n")
     assert single.latest_time == datetime(2026, 12, 22, 4, 5, 30)
 
-    # except_logs 命中头行或同头全部正文时，不推进也不覆盖上一条正文基线
     filtered = LogMonitor(
         (1, 13),
         "%H:%M:%S.%f",
@@ -219,24 +221,35 @@ async def test_monitor_file_multiline_progress_and_dedup(tmp_path, monitor_cls):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("monitor_cls", [LogMonitor, LogFlowMonitor])
-async def test_monitor_file_chunked_writes_and_unterminated_final_line(
-    tmp_path, monitor_cls
+@pytest.mark.parametrize(
+    ("monitor_cls", "with_raw"),
+    [(LogMonitor, False), (LogFlowMonitor, False), (LogFlowMonitor, True)],
+)
+async def test_unterminated_changed_header_updates_live_while_ambiguous_chunks_wait(
+    tmp_path, monitor_cls, with_raw
 ):
-    """跨块半行重复正文不误推进；未换行末行 DONE 实时可见且 stop() 结算其时间。"""
+    """未换行但已可解析且换头的短末行须在运行中立即刷新时间；不确定半行继续等待补全。"""
     base = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
     t1 = base + timedelta(seconds=10)
     t2 = base + timedelta(seconds=20)
-    t3 = base + timedelta(seconds=30)
-    s1, s2, s3 = (t.strftime("%H:%M:%S.%f")[:-3] for t in (t1, t2, t3))
+    t3 = base + timedelta(seconds=361)
+    t4 = base + timedelta(seconds=380)
+    s1, s2, s3, s4 = (t.strftime("%H:%M:%S.%f")[:-3] for t in (t1, t2, t3, t4))
 
-    # 分块写入重复的 UTF-8 中文正文：不得误推进或破坏去重基线
+    # 1. 不确定的跨块半行正文与相同头前缀不得误推进
     chunk_path = tmp_path / "chunked.log"
     body_dup = "你好abc\r\n".encode("utf-8")
-    chunk_path.write_bytes(f"[{s1}] [INF] Worker\r\n".encode("utf-8") + body_dup)
+    chunk_path.write_bytes(f"[{s1}] [ERR] OldStep\r\n".encode("utf-8") + body_dup)
 
     log_contents: list[str] = []
-    monitor = monitor_cls((1, 13), "%H:%M:%S.%f", _noop_callback)
+    raw_lines: list[str] = []
+    monitor = (
+        monitor_cls(
+            (1, 13), "%H:%M:%S.%f", _noop_callback, on_raw_line=raw_lines.append
+        )
+        if with_raw
+        else monitor_cls((1, 13), "%H:%M:%S.%f", _noop_callback)
+    )
     monitor.last_callback_time = base
     await monitor.update_latest_timestamp("", if_init=True)
 
@@ -255,102 +268,239 @@ async def test_monitor_file_chunked_writes_and_unterminated_final_line(
     offset, started = await poll(0, False)
     assert monitor.latest_time == t1
 
+    # 相同头部的未写完前缀（OldSt）仍不确定，必须等待补全
     with chunk_path.open("ab") as handle:
-        handle.write(f"[{s2}] [INF] Worker\r\n".encode("utf-8") + body_dup[:2])
+        handle.write(f"[{s2}] [ERR] OldSt".encode("utf-8"))
+    offset, started = await poll(offset, started)
+    assert monitor.latest_time == t1
+
+    # 补全头部与半个 UTF-8 字符的重复正文，仍不得推进
+    with chunk_path.open("ab") as handle:
+        handle.write(b"ep\r\n" + body_dup[:2])
     offset, started = await poll(offset, started)
     assert monitor.latest_time == t1
 
     with chunk_path.open("ab") as handle:
-        handle.write(
-            body_dup[2:] + f"[{s3}] [INF] Worker\r\n".encode("utf-8") + body_dup
-        )
+        handle.write(body_dup[2:])
     offset, started = await poll(offset, started)
     assert monitor.latest_time == t1
 
-    # 未换行末行 DONE 必须在 stop() 前就出现在回调中，且 stop() 后结算时间戳
-    done_path = tmp_path / "done.log"
-    done_path.write_bytes(f"[{s1}] [INF] start\r\n[{s2}] [INF] DONE".encode("utf-8"))
-    saw_done = asyncio.Event()
+    # 2. 真实文件轮询：写入无 LF 的新头部 `[s3] [INF] NewStep`，必须在 stop() 前即时刷新 latest_time
+    live_path = tmp_path / "live_unterminated.log"
+    live_path.write_bytes(f"[{s1}] [ERR] OldStep\r\nerror detail\r\n".encode("utf-8"))
+    saw_initial = asyncio.Event()
+    saw_t3_live = asyncio.Event()
     observed: list[tuple[list[str], datetime]] = []
 
     async def on_log(lines: list[str], latest_time: datetime) -> None:
         observed.append((list(lines), latest_time))
-        if any("DONE" in line for line in lines):
-            saw_done.set()
+        if any("error detail" in line for line in lines):
+            saw_initial.set()
+        if latest_time == t3:
+            saw_t3_live.set()
 
-    live = monitor_cls((1, 13), "%H:%M:%S.%f", on_log)
-    await live.start_monitor_file(lambda: done_path, base)
+    live = (
+        monitor_cls((1, 13), "%H:%M:%S.%f", on_log, on_raw_line=lambda _: None)
+        if with_raw
+        else monitor_cls((1, 13), "%H:%M:%S.%f", on_log)
+    )
+    await live.start_monitor_file(lambda: live_path, base)
     try:
-        await asyncio.wait_for(saw_done.wait(), timeout=5)
+        await asyncio.wait_for(saw_initial.wait(), timeout=5)
+        assert observed[-1][1] == t1
+
+        with live_path.open("ab") as handle:
+            handle.write(f"[{s3}] [INF] NewStep".encode("utf-8"))
+        await asyncio.wait_for(saw_t3_live.wait(), timeout=5)
+        assert observed[-1][1] == t3
+
+        # 随后追加同头前缀的未完成半行 `[s4] [INF] NewSt`，不应误推进到 t4
+        with live_path.open("ab") as handle:
+            handle.write(f"\r\n[{s4}] [INF] NewSt".encode("utf-8"))
+        await asyncio.sleep(1.2)
+        assert observed[-1][1] == t3
     finally:
         await live.stop()
-    assert observed[-1][1] == t2
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("monitor_cls", [LogMonitor, LogFlowMonitor])
-async def test_monitor_file_stop_and_rollover_finalize_tail(tmp_path, monitor_cls):
-    """stop() 结算末条较短正文；日期切换完整排空未换行重复尾行且不误推进。"""
+async def test_oversized_physical_line_fingerprint_is_chunk_boundary_invariant(
+    tmp_path, monitor_cls
+):
+    """超过 64 KiB 的单行正文：整行写入与分块写入指纹一致，仅末字节变化也能检出。"""
+    log_path = tmp_path / "oversized.log"
     base = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
     t1 = base + timedelta(seconds=1)
     t2 = base + timedelta(seconds=2)
     t3 = base + timedelta(seconds=3)
     s1, s2, s3 = (t.strftime("%H:%M:%S.%f")[:-3] for t in (t1, t2, t3))
 
-    # 场景 1：stop() 结算无空行结尾的较短多行正文
-    shorter = tmp_path / "shorter.log"
-    shorter.write_bytes(
+    body_x = b"a" * 65536 + b"x"
+    body_y = b"a" * 65536 + b"y"
+    log_path.write_bytes(f"[{s1}] [INF] Worker\r\n".encode("utf-8") + body_x + b"\r\n")
+
+    log_contents: list[str] = []
+    monitor = monitor_cls((1, 13), "%H:%M:%S.%f", _noop_callback)
+    monitor.last_callback_time = base
+    await monitor.update_latest_timestamp("", if_init=True)
+
+    async def poll(offset: int, started: bool) -> tuple[int, bool]:
+        if isinstance(monitor, LogFlowMonitor):
+            new_off, new_started, err = await monitor._consume_stream_lines(
+                log_path, offset, log_contents, started, base
+            )
+        else:
+            new_off, new_started, err = await monitor._consume_new_lines(
+                log_path, offset, log_contents, started, base
+            )
+        assert err is None
+        return new_off, new_started
+
+    # 第 1 条：65,537 字节整行写入
+    offset, started = await poll(0, False)
+    assert monitor.latest_time == t1
+
+    # 第 2 条：完全相同的 65,537 字节拆成两轮写入，不得误推进
+    with log_path.open("ab") as handle:
+        handle.write(f"[{s2}] [INF] Worker\r\n".encode("utf-8") + body_x[:30000])
+    offset, started = await poll(offset, started)
+    assert monitor.latest_time == t1
+
+    with log_path.open("ab") as handle:
+        handle.write(body_x[30000:] + b"\r\n")
+    offset, started = await poll(offset, started)
+    assert monitor.latest_time == t1
+
+    # 第 3 条：同样拆成两轮写入，仅第 65,537 字节由 x 改为 y，补齐后必须推进到 t3
+    with log_path.open("ab") as handle:
+        handle.write(f"[{s3}] [INF] Worker\r\n".encode("utf-8") + body_y[:30000])
+    offset, started = await poll(offset, started)
+    assert monitor.latest_time == t1
+
+    with log_path.open("ab") as handle:
+        handle.write(body_y[30000:] + b"\r\n")
+    offset, started = await poll(offset, started)
+    assert monitor.latest_time == t3
+
+
+@pytest.mark.asyncio
+async def test_temporary_path_switch_and_revisit_preserves_incomplete_raw_line(
+    tmp_path,
+):
+    """写半行 → 临时切换到新日期路径 → 回访旧路径补齐时，原始订阅与解析只收到完整行。"""
+    day1 = tmp_path / "log-day1.log"
+    day2 = tmp_path / "log-day2.log"
+    base = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    t1 = base + timedelta(seconds=1)
+    t2 = base + timedelta(seconds=2)
+    s1 = t1.strftime("%Y-%m-%d %H:%M:%S")
+    s2 = t2.strftime("%Y-%m-%d %H:%M:%S")
+
+    day1.write_bytes(f"{s1} done:first\n{s2} done:par".encode("utf-8"))
+    day2.write_bytes(b"")
+
+    current_target = day1
+    saw_first = asyncio.Event()
+    visited_day2 = asyncio.Event()
+    saw_complete = asyncio.Event()
+    raw_lines: list[str] = []
+
+    def resolve_path():
+        if current_target == day2:
+            visited_day2.set()
+        return current_target
+
+    async def on_log(lines: list[str], _latest_time: datetime) -> None:
+        if any("done:first" in line for line in lines):
+            saw_first.set()
+        if any("done:partial" in line for line in lines):
+            saw_complete.set()
+
+    monitor = LogFlowMonitor((0, 19), "%Y-%m-%d %H:%M:%S", on_log)
+    declaration = SimpleFlowDeclaration(
+        rules=(LineRule(match="done:", extract=r"$(done:(\w+))", node_type="普通"),)
+    )
+    async with analyze_logs(declaration, monitor=monitor) as flow:
+        # analyze_logs 会串连 monitor.on_raw_line，外层也用列表镜像核对原始行不分裂
+        chained = monitor.on_raw_line
+        assert chained is not None
+
+        def tee_raw(line: str) -> None:
+            raw_lines.append(line)
+            chained(line)
+
+        monitor.on_raw_line = tee_raw
+        await monitor.start_monitor_file(resolve_path, base)
+        try:
+            await asyncio.wait_for(saw_first.wait(), timeout=5)
+            assert raw_lines == [f"{s1} done:first\n"]
+
+            current_target = day2
+            await asyncio.wait_for(visited_day2.wait(), timeout=5)
+            await asyncio.sleep(0.2)
+            # 非最终切换不得把未闭合的 done:par 提前拆出
+            assert raw_lines == [f"{s1} done:first\n"]
+
+            current_target = day1
+            with day1.open("ab") as handle:
+                handle.write(b"tial\n")
+            await asyncio.wait_for(saw_complete.wait(), timeout=5)
+        finally:
+            await monitor.stop()
+
+    assert raw_lines == [f"{s1} done:first\n", f"{s2} done:partial\n"]
+    observation = flow._observation
+    assert observation is not None
+    assert [node.text for node in observation.snapshot()] == ["first", "partial"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("monitor_cls", [LogMonitor, LogFlowMonitor])
+async def test_monitor_file_stop_finalizes_state_without_overwriting_decided_verdict(
+    tmp_path, monitor_cls
+):
+    """消费者因卡死置位终止事件后调用 stop()：监控器完成末轮结算，但不覆盖已决异常状态。"""
+    log_path = tmp_path / "stop_verdict.log"
+    base = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    t1 = base + timedelta(seconds=1)
+    t2 = base + timedelta(seconds=310)
+    s1, s2 = (t.strftime("%H:%M:%S.%f")[:-3] for t in (t1, t2))
+
+    # 同头正文由 A+B 缩短为 A（带 LF，无后续头行或空行）
+    log_path.write_bytes(
         (f"[{s1}] [ERR] Worker\r\nA\r\nB\r\n\r\n[{s2}] [ERR] Worker\r\nA\r\n").encode(
             "utf-8"
         )
     )
-    saw_s2 = asyncio.Event()
-    times_1: list[datetime] = []
 
-    async def on_log_1(lines: list[str], latest_time: datetime) -> None:
-        times_1.append(latest_time)
-        if any(line.startswith(f"[{s2}]") for line in lines):
-            saw_s2.set()
+    terminated = asyncio.Event()
+    status = "正常运行中"
 
-    m1 = monitor_cls((1, 13), "%H:%M:%S.%f", on_log_1)
-    await m1.start_monitor_file(lambda: shorter, base)
-    try:
-        await asyncio.wait_for(saw_s2.wait(), timeout=5)
-        assert times_1[-1] == t1
-    finally:
-        await m1.stop()
-    assert times_1[-1] == t2
-
-    # 场景 2：日期路径切换时旧文件末尾未换行重复正文不丢失、不误推进
-    day1 = tmp_path / "day1.log"
-    day2 = tmp_path / "day2.log"
-    day1.write_bytes(
-        f"[{s1}] [INF] Worker\r\nA\r\n[{s2}] [INF] Worker\r\nA".encode("utf-8")
-    )
-    day2.write_bytes(f"[{s3}] [INF] Worker\r\nA\r\n".encode("utf-8"))
-    target = day1
-    saw_day1 = asyncio.Event()
-    saw_day2 = asyncio.Event()
-    observed_2: list[tuple[list[str], datetime]] = []
-
-    async def on_log_2(lines: list[str], latest_time: datetime) -> None:
-        observed_2.append((list(lines), latest_time))
-        if any(line.startswith(f"[{s2}]") for line in lines):
-            saw_day1.set()
-        if any(line.startswith(f"[{s3}]") for line in lines) and (
-            sum(line.strip() == "A" for line in lines) >= 3
+    async def consumer_check_log(lines: list[str], latest_time: datetime) -> None:
+        nonlocal status
+        log = "".join(lines)
+        # 模拟 BetterGI check_log（无终态锁存）：若 stop() 重入回调并送入 t2，会把已决卡死改回正常运行中
+        if (
+            "[ERR]" in log
+            and latest_time == t1
+            and any(line.startswith(f"[{s2}]") for line in lines)
         ):
-            saw_day2.set()
+            status = "出现 [ERR] 后 5 分钟无进展"
+            terminated.set()
+        else:
+            status = "正常运行中"
 
-    m2 = monitor_cls((1, 13), "%H:%M:%S.%f", on_log_2)
-    await m2.start_monitor_file(lambda: target, base)
-    try:
-        await asyncio.wait_for(saw_day1.wait(), timeout=5)
-        target = day2
-        await asyncio.wait_for(saw_day2.wait(), timeout=5)
-    finally:
-        await m2.stop()
-    assert observed_2[-1][1] == t1
+    monitor = monitor_cls((1, 13), "%H:%M:%S.%f", consumer_check_log)
+    await monitor.start_monitor_file(lambda: log_path, base)
+    await asyncio.wait_for(terminated.wait(), timeout=5)
+    assert status == "出现 [ERR] 后 5 分钟无进展"
+
+    await monitor.stop()
+    # 监控器自身的末轮状态与日志收尾保留，而消费端已决终态不被改写
+    assert monitor.latest_time == t2
+    assert len(monitor.log_contents) == 6
+    assert status == "出现 [ERR] 后 5 分钟无进展"
 
 
 @pytest.mark.asyncio
