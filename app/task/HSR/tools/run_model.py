@@ -36,7 +36,7 @@ HSRScriptRunner = Literal["M7A", "SRA"]
 # 云浏览器、起本账号的（每个账号一份 profile，登录态就在里面）。
 HSRLoginMode = Literal["sra_switch", "sra_remembered", "m7a_fallback", "cloud"]
 HSRModuleResultStatus = Literal[
-    "completed", "failed", "incomplete", "skipped", "not_run"
+    "completed", "failed", "incomplete", "skipped", "not_run", "retry_not_started"
 ]
 
 
@@ -201,6 +201,7 @@ class HSRRuntimeState:
             "incomplete": "未完成",
             "skipped": "跳过",
             "not_run": "未执行",
+            "retry_not_started": "上次尝试失败，补跑未执行",
         }
         lines = ["模块执行情况："]
         for item in items:

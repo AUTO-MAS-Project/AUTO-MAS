@@ -526,7 +526,7 @@ class HSRAutoProxyTask(TaskExecuteBase):
             )
         )
         # 登录步骤在队列执行处已有自己的任务点；从未调用的模块没有执行事件。
-        if module_key == "StartGame" or status == "not_run":
+        if module_key == "StartGame" or status in ("not_run", "retry_not_started"):
             return
         point(
             self,
@@ -538,6 +538,32 @@ class HSRAutoProxyTask(TaskExecuteBase):
             if status == "skipped"
             else "failed",
         )
+
+    def _record_outstanding_results(
+        self, outstanding: list[HSRRunItem], *, retry_blocked: bool = False
+    ) -> None:
+        """记录最后一次实际结果；补跑准备失败时不把环境异常当作模块报错。"""
+        # 同一账号的日常和周常可有同名登录项，只用实际尝试过的结果结算它。
+        attempted_keys = {item.module_key for item in outstanding if item.attempts}
+        for failed_item in outstanding:
+            if not failed_item.attempts and failed_item.module_key in attempted_keys:
+                continue
+            status: HSRModuleResultStatus = "not_run"
+            if failed_item.attempts:
+                status = (
+                    "retry_not_started"
+                    if retry_blocked and failed_item.retryable
+                    else "failed"
+                )
+            self._record_module_result(
+                user_id=failed_item.user_id,
+                user_name=failed_item.user_name,
+                module_key=failed_item.module_key,
+                module_name=failed_item.module_name,
+                script=failed_item.script,
+                status=status,
+                reason=failed_item.last_error or "任务未完成",
+            )
 
     async def _push_user_statistics_notification(self) -> None:
         """推送当前账号的 HSR 统计通知。"""
@@ -1959,6 +1985,7 @@ class HSRAutoProxyTask(TaskExecuteBase):
             return
 
         permanent_failures: list[HSRRunItem] = []
+        outstanding: list[HSRRunItem] = []
         pending_daily = {
             id(item)
             for item in full_queue
@@ -1988,7 +2015,13 @@ class HSRAutoProxyTask(TaskExecuteBase):
                         login_plan=login_plan,
                     )
                 else:
-                    await self._prepare_before_retry_attempt(user_name)
+                    try:
+                        await self._prepare_before_retry_attempt(user_name)
+                    except Exception:
+                        self._record_outstanding_results(
+                            outstanding, retry_blocked=True
+                        )
+                        raise
 
                 point(self, "run")
                 failed_items = await self._run_queue_items(current_items)
@@ -2056,25 +2089,7 @@ class HSRAutoProxyTask(TaskExecuteBase):
                 )
             else:
                 await self._finish_current_user_log(status, user_status="异常")
-                # 同一账号的日常和周常可有同名登录项，只用实际尝试过的结果结算它。
-                attempted_keys = {
-                    item.module_key for item in outstanding if item.attempts
-                }
-                for failed_item in outstanding:
-                    if (
-                        not failed_item.attempts
-                        and failed_item.module_key in attempted_keys
-                    ):
-                        continue
-                    self._record_module_result(
-                        user_id=failed_item.user_id,
-                        user_name=failed_item.user_name,
-                        module_key=failed_item.module_key,
-                        module_name=failed_item.module_name,
-                        script=failed_item.script,
-                        status="failed" if failed_item.attempts else "not_run",
-                        reason=failed_item.last_error or "任务未完成",
-                    )
+                self._record_outstanding_results(outstanding)
                 raise RuntimeError(self._format_queue_failures(outstanding))
 
     async def final_task(self):

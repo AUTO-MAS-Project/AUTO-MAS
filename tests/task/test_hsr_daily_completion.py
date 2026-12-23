@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -32,6 +33,7 @@ from tests.support.scheduler import create_runtime_tree
             ("failed", "success"), (), "delayed", "完成", 1, id="delayed-game-stop"
         ),
         pytest.param(("failed",), (), "blocked", "异常", 0, id="blocked-game-stop"),
+        pytest.param(("failed",), (), "cancelled", "异常", 0, id="cancel-before-retry"),
     ],
 )
 async def test_hsr_daily_count_and_account_status_after_retries(
@@ -70,6 +72,8 @@ async def test_hsr_daily_count_and_account_status_after_retries(
 
         async def stop_game():
             nonlocal old_process_running, window_visible
+            if game_stop == "cancelled":
+                raise asyncio.CancelledError
             if window_visible or game_stop == "blocked":
                 # 退出期间窗口先消失，绑定适配器仍能找到旧进程。
                 window_visible = False
@@ -150,7 +154,10 @@ async def test_hsr_daily_count_and_account_status_after_retries(
 
     failure = None
     try:
-        if expected_status == "异常":
+        if game_stop == "cancelled":
+            with pytest.raises(asyncio.CancelledError):
+                await task.main_task()
+        elif expected_status == "异常":
             with pytest.raises(RuntimeError) as failure:
                 await task.main_task()
         else:
@@ -175,14 +182,29 @@ async def test_hsr_daily_count_and_account_status_after_retries(
         start_process.assert_not_awaited()
 
     manager.finalize_completion_details(script)
-    await root.set_state(status="success" if expected_status == "完成" else "error")
+    await root.set_state(
+        status="cancelled"
+        if game_stop == "cancelled"
+        else "success"
+        if expected_status == "完成"
+        else "error"
+    )
     summary = root.compute_result()
     assert "Daily（三月七）：完成" in summary
     if game_stop == "blocked":
         # 环境故障中断了补跑。显示上次失败的模块和中断原因，不捏造最终状态。
         assert "HSR 账号任务部分失败：ReceiveRewards" in summary
         assert "无法确认游戏进程已经关闭" in summary
+        assert queue[1].attempts == 1
+        assert (
+            "ReceiveRewards（三月七）：上次尝试失败，补跑未执行，外部脚本执行失败"
+            in summary
+        )
+    elif game_stop == "cancelled":
+        assert "任务被用户手动中止" in summary
         assert "ReceiveRewards（三月七）：" not in summary
+        assert queue[1].attempts == 1
+        start_process.assert_not_awaited()
     else:
         assert summary.count("ReceiveRewards（三月七）：") == 1
     if rewards_outcomes == ("bad_config",):
@@ -200,6 +222,15 @@ async def test_hsr_daily_count_and_account_status_after_retries(
     await task._push_user_statistics_notification()
     text = notify.await_args.kwargs["payload"].text
     assert "模块执行情况：" in text
+    if game_stop == "blocked":
+        assert "无法确认游戏进程已经关闭" in text
+        assert (
+            "ReceiveRewards（三月七）：上次尝试失败，补跑未执行，外部脚本执行失败"
+            in text
+        )
+    if game_stop == "cancelled":
+        assert "任务被用户手动中止" in text
+        assert "ReceiveRewards（三月七）：" not in text
     for detail in user._completion_details:
         assert detail in text
 
