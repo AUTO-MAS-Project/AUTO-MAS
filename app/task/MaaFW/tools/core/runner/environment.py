@@ -970,7 +970,7 @@ def _newest_runtime(candidates: list[Path]) -> Path:
 
 
 def _read_runtime_maafw_version(runtime_path: Path) -> str | None:
-    """原生库里内嵌的版本串，规范化成 PEP 440；不是恰好一个或解析不了时 None。"""
+    """按 PEP 440 解析原生库内嵌的版本串，只采信唯一的有效版本。"""
 
     try:
         data = (runtime_path / PROJECT_MAAFW_DLL_NAME).read_bytes()
@@ -981,12 +981,16 @@ def _read_runtime_maafw_version(runtime_path: Path) -> str | None:
         match.group(1).decode("ascii", errors="ignore")
         for match in _MAAFW_DLL_VERSION_RE.finditer(data)
     }
-    if len(found) != 1:
+    # 编译器拆分字符串后，完整版本旁可能还有 v6.1.0-bH 这样的残片。
+    versions = set()
+    for raw in found:
+        try:
+            versions.add(str(Version(raw)))
+        except InvalidVersion:
+            continue
+    if len(versions) != 1:
         return None
-    try:
-        return str(Version(found.pop()))
-    except InvalidVersion:
-        return None
+    return versions.pop()
 
 
 def _runtime_loadable_on_host(runtime_path: Path) -> bool:
@@ -1410,8 +1414,7 @@ def probe_bundled_maafw_version(project_path: Path) -> str | None:
     """读出项目自带原生库的版本，规范化成 PEP 440。
 
     ``v5.13.0-beta.2`` -> ``5.13.0b2``，正好对得上 PyPI 上的预发布版本号。
-    只在原生库里恰好存在唯一一个版本串时才采信——多于一个说明这个提取方式
-    对该构建不成立，宁可返回 None 走原有兜底。
+    忽略无法解析的残片，仍有多个不同的有效版本时返回 None 走原有兜底。
     """
 
     runtime_path = project_maafw_runtime_path(project_path)
