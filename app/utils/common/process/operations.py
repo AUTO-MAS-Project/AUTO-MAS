@@ -207,6 +207,30 @@ async def kill_process_by_pid(pid: int, *, kill_tree: bool = True) -> bool:
     return True
 
 
+def _resolve_path_for_scan(path: Path) -> Path:
+    """优先严格解析路径以暴露权限等错误；仅对不存在的可选路径降级非严格解析。"""
+    try:
+        return path.resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        return path.resolve(strict=False)
+
+
+def _path_variants(path: Path) -> tuple[Path, ...]:
+    """同时保留原始路径与解析符号链接/Junction 后的路径。"""
+    try:
+        resolved = path.resolve(strict=False)
+    except OSError:
+        return (path,)
+    return (path,) if resolved == path else (path, resolved)
+
+
+def same_executable_path(left: Path, right: Path) -> bool:
+    """按平台原生 Path 语义判断原始或解析后路径是否指向同一可执行文件。"""
+    if left == right:
+        return True
+    return bool(set(_path_variants(left)) & set(_path_variants(right)))
+
+
 async def _scan_processes_by_path(
     path: Path | str, *, all_sessions: bool = False
 ) -> _ProcessPathScan:
@@ -215,39 +239,51 @@ async def _scan_processes_by_path(
     path = Path(path)
     pids: list[int] = []
     uncertain_pids: list[int] = []
-    target_name = path.name.casefold()
 
     def _scan() -> bool:
         try:
-            target_path = str(path.resolve() if all_sessions else path).casefold()
+            target_paths: set[Path] = {path}
+            target_resolve_failed = False
+            try:
+                target_paths.add(_resolve_path_for_scan(path))
+            except OSError:
+                target_resolve_failed = True
+            target_names = {p.name.casefold() for p in target_paths}
             session_id = None if all_sessions else restricted_session()
             for proc, info in iter_process_info(["name", "exe"]):
                 process_path = info.get("exe")
                 if process_path:
                     candidate = Path(process_path)
-                    if all_sessions and candidate.name.casefold() == target_name:
-                        try:
-                            candidate = candidate.resolve()
-                        except OSError:
-                            uncertain_pids.append(proc.pid)
-                            continue
-                    if str(candidate).casefold() == target_path and matches_session(
-                        proc.pid, session_id
-                    ):
+                    if candidate.name.casefold() not in target_names:
+                        continue
+                    if not matches_session(proc.pid, session_id):
+                        continue
+                    if candidate in target_paths:
+                        pids.append(proc.pid)
+                        continue
+                    if target_resolve_failed:
+                        uncertain_pids.append(proc.pid)
+                        continue
+                    try:
+                        resolved_candidate = _resolve_path_for_scan(candidate)
+                    except OSError:
+                        uncertain_pids.append(proc.pid)
+                        continue
+                    if resolved_candidate in target_paths:
                         pids.append(proc.pid)
                     continue
 
                 process_name = info.get("name")
                 if (
                     process_name
-                    and str(process_name).casefold() == target_name
+                    and str(process_name).casefold() in target_names
                     and matches_session(proc.pid, session_id)
                 ):
                     uncertain_pids.append(proc.pid)
         except (psutil.AccessDenied, OSError) as e:
             logger.warning(f"扫描进程路径失败: {e}")
             return False
-        return True
+        return not target_resolve_failed
 
     complete = await asyncio.to_thread(_scan)
 

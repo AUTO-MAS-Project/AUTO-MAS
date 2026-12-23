@@ -37,7 +37,7 @@ from app.utils import (
     window,
 )
 
-from .operations import iter_process_info
+from .operations import iter_process_info, same_executable_path
 from .runner import create_subprocess
 from .scope import current_process_scope
 from .session import process_in_scope
@@ -86,7 +86,7 @@ def match_process(
         return False
     if target.exe is not None:
         exe = info.get("exe") or _read_field(proc, "exe")
-        if not exe or Path(exe) != Path(target.exe):
+        if not exe or not same_executable_path(Path(exe), Path(target.exe)):
             return False
     if (
         target.cmdline is not None
