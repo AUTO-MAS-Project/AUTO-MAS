@@ -1,7 +1,8 @@
-import { execFile } from 'node:child_process'
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
-import { readBackendDocument } from '../backendConfig'
+import type { InstalledReleasePlugin } from './releaseRegistry'
+import { localPreview, readLocalPackages } from './startupPreview'
+import { fetchCatalog, checkReleaseYanks } from './releaseCatalog'
 import { getLogger } from '../logger'
 import type { RuntimeClient, RuntimeSolverInput } from './client'
 import type { RuntimeLaunchConfig } from './launchConfig'
@@ -14,25 +15,28 @@ import {
   type PluginPreviewTarget,
   type SolverInputUninstallConflict,
 } from './pluginConflictReport'
-import { buildRuntimeEnv } from './runtimeEnv'
 
 const logger = getLogger('候选环境预检')
 
-export function resolveSolverPython(config: RuntimeLaunchConfig) {
-  const repoRoot = config.repo ?? join(config.appRoot, 'repo')
-  const venv =
-    config.mode === 'managed' || config.reuseManagedEnvironment
-      ? join(config.appRoot, 'runtime', 'environment', 'venv')
-      : join(repoRoot, '.venv')
+export function localReleaseSource(config: RuntimeLaunchConfig) {
   return {
     kind: 'offline' as const,
-    repoRoot,
+    appRoot: config.appRoot,
+    repoRoot: config.repo ?? join(config.appRoot, 'repo'),
     dataRoot: config.dataRoot,
-    python:
-      process.platform === 'win32'
-        ? join(venv, 'Scripts', 'python.exe')
-        : join(venv, 'bin', 'python'),
   }
+}
+
+export type LocalSource = ReturnType<typeof localReleaseSource> & {
+  stagedSourceRoot?: string
+  hostSite?: string
+  releaseInput?: RuntimeSolverInput
+  retained?: InstalledReleasePlugin[]
+  snapshot?: { installed: InstalledReleasePlugin[]; packages: Record<string, string> }
+  onlinePlugins?: ReleaseMetadata['packages']
+  baselineSdkVersion?: string
+  hostOperationId?: string
+  hostDigest?: string
 }
 
 export type SolverInputPreview =
@@ -53,17 +57,7 @@ export type SolverInputPreview =
       retryable?: boolean
     }
 
-export type SolverInputSource =
-  | { kind: 'online'; baseUrl: string }
-  | {
-      kind: 'offline'
-      python: string
-      repoRoot: string
-      dataRoot: string
-      stagedSourceRoot?: string
-      hostSite?: string
-      preflight?: boolean
-    }
+export type SolverInputSource = { kind: 'online'; baseUrl: string } | LocalSource
 
 const INPUT_TIMEOUT = 30_000
 
@@ -75,7 +69,7 @@ function previewError(
   return { status: 'error', code, message, queryIncomplete, retryable: queryIncomplete }
 }
 
-/** HTTP 的 422 detail 和 CLI 的 status=error 携带同一份 T06 诊断。 */
+/** 解析在线 T06 的正常响应或 HTTP 422 诊断。 */
 function decodePreview(value: unknown, failed: boolean): SolverInputPreview {
   if (value && typeof value === 'object') {
     const result = value as Record<string, unknown>
@@ -97,14 +91,13 @@ function decodePreview(value: unknown, failed: boolean): SolverInputPreview {
   return previewError('SOLVER_INPUT_INVALID_RESPONSE', '插件预检返回的数据无法识别')
 }
 
-/** 从本机业务后端，或从停机时仍可用的只读 CLI，取得本轮求解输入。 */
+/** 在线读取业务快照，启动时只读本地材料，不执行待检查环境中的代码。 */
 export async function readSolverInputPreview(
   source: SolverInputSource,
   request: Readonly<Record<string, unknown>>,
   signal?: AbortSignal
 ): Promise<SolverInputPreview> {
   signal?.throwIfAborted()
-  const body = JSON.stringify(request)
   if (source.kind === 'online') {
     const timeout = AbortSignal.timeout(INPUT_TIMEOUT)
     try {
@@ -112,7 +105,7 @@ export async function readSolverInputPreview(
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body,
+        body: JSON.stringify(request),
         redirect: 'error',
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       })
@@ -136,51 +129,7 @@ export async function readSolverInputPreview(
     }
   }
 
-  const args = [
-    '-B',
-    '-m',
-    'app.plugin.solver_input',
-    '--repo-root',
-    source.repoRoot,
-    '--data-root',
-    source.dataRoot,
-    '--request',
-    '-',
-  ]
-  if (source.hostSite) args.push('--host-site', source.hostSite)
-  if (source.stagedSourceRoot) args.push('--staged-source', source.stagedSourceRoot)
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      source.python,
-      source.preflight ? ['solver-input', ...args.slice(3)] : args,
-      {
-        cwd: source.repoRoot,
-        windowsHide: true,
-        encoding: 'utf8',
-        timeout: INPUT_TIMEOUT,
-        maxBuffer: 4 * 1024 * 1024,
-        signal,
-      },
-      (error, stdout) => {
-        if (signal?.aborted) return reject(signal.reason)
-        if (error && error.code !== 1) {
-          return resolve(
-            previewError('SOLVER_INPUT_CLI_FAILED', '本地插件预检未能完成', error.killed)
-          )
-        }
-        let value: unknown
-        try {
-          value = JSON.parse(stdout)
-        } catch {
-          // 包含启动错误的退出信息留在本机，界面只显示结构化结果。
-        }
-        resolve(decodePreview(value, error !== null))
-      }
-    )
-    // CLI 可在开始读取前退出，最终退出结果由 execFile 回调统一处理。
-    child.stdin?.on('error', () => {})
-    child.stdin?.end(body, 'utf8')
-  })
+  return localPreview(source, request, signal)
 }
 
 export interface ReleaseMetadata {
@@ -197,42 +146,6 @@ export function mergeExcludedVersions(
 ) {
   for (const [name, versions] of confirmed)
     target[name] = [...new Set([...(target[name] ?? []), ...versions])]
-}
-
-function releaseQuery(
-  source: ReturnType<typeof resolveSolverPython> & { preflight?: boolean },
-  args: string[],
-  signal: AbortSignal
-): Promise<Record<string, unknown> | undefined> {
-  signal.throwIfAborted()
-  return new Promise((resolve, reject) => {
-    execFile(
-      source.python,
-      source.preflight ? args : ['-B', '-m', 'app.plugin.release_query', ...args],
-      {
-        cwd: source.repoRoot,
-        env: { ...process.env, ...buildRuntimeEnv(source.dataRoot) },
-        windowsHide: true,
-        encoding: 'utf8',
-        timeout: 70_000,
-        maxBuffer: 4 * 1024 * 1024,
-        signal,
-      },
-      (error, output) => {
-        if (signal.aborted) return reject(signal.reason)
-        if (error && error.code !== 1)
-          return resolve({ reason: error.killed ? 'timeout' : 'query_failed' })
-        try {
-          const result = JSON.parse(output)
-          resolve(
-            result && typeof result === 'object' && !Array.isArray(result) ? result : undefined
-          )
-        } catch {
-          resolve(undefined)
-        }
-      }
-    )
-  })
 }
 
 // 查询结果只投影白名单原因、HTTP 状态与发行包名。原始 URL、异常和代理信息不进界面。
@@ -278,7 +191,8 @@ function queryFailure(stage: string, result?: Record<string, unknown>) {
           typeof item.packageName === 'string' &&
           /^[\w.-]{1,160}$/.test(item.packageName)
         ) {
-          if (!item.attempts?.length) messages.add(item.packageName + ' 查询未完成')
+          if (!item.attempts?.length && !reasons.has(item.reason))
+            messages.add(item.packageName + ' 查询未完成')
           else collect(item, item.packageName + ' ')
         }
       }
@@ -286,9 +200,9 @@ function queryFailure(stage: string, result?: Record<string, unknown>) {
   return stage + '查询未完成（' + ([...messages].join('，') || '响应格式无效') + '），请重试'
 }
 
-/** 发行元数据只从 T02 取得；T06 在线和停机入口只接收本轮快照。 */
+/** 并发核对数据站字典和撤包状态，后续求解只使用本轮快照。 */
 export async function readReleaseMetadata(
-  source: ReturnType<typeof resolveSolverPython> & { preflight?: boolean },
+  source: LocalSource,
   state: ReleaseMetadata,
   options: {
     catalogTarget?: { appVersion: string; originAppVersion?: string }
@@ -300,46 +214,29 @@ export async function readReleaseMetadata(
 ): Promise<Extract<SolverInputPreview, { status: 'error' }> | undefined> {
   const target = options.catalogTarget
   const checkYanks = options.checkYanks && !state.yanksChecked
-  const combined =
-    source.preflight && target && !state.catalog && checkYanks && !options.requestedInstalls?.length
-  const registry = join(source.dataRoot, 'config', 'plugin_registry.yaml')
-  const excludedArgs = ['--excluded', JSON.stringify(state.excludedVersions)]
-  let catalogRequest: ReturnType<typeof releaseQuery> | undefined
-  let yanksRequest: ReturnType<typeof releaseQuery> | undefined
-  if (target && !state.catalog) {
-    const settings = readBackendDocument(source.dataRoot, 'setting.yaml', 'Config.json') as
-      | { Update?: { Source?: string } }
-      | undefined
-    const args = ['catalog', '--target', target.appVersion]
-    if (target.originAppVersion) args.push('--origin', target.originAppVersion)
-    const configuredSource = settings?.Update?.Source
-    const preferred =
-      typeof configuredSource === 'string' ? configuredSource.toLowerCase() : undefined
-    if (preferred === 'github' || preferred === 'cnb') args.push('--prefer', preferred)
-    // 发行文件的哈希在接管前校验，本轮补装和预置要求仍向数据站查询。
-    if (combined) {
-      args[0] = 'snapshot'
-      args.push('--registry', registry, ...excludedArgs)
+  const catalogRequest =
+    target && !state.catalog ? fetchCatalog(source.appRoot, target, signal) : undefined
+  const queryYanks = async (): Promise<Record<string, unknown> | undefined> => {
+    const pins = options.requestedInstalls ?? []
+    let installed = source.onlinePlugins
+    if (!options.pinsOnly && !installed) {
+      try {
+        // 首次查询和求解输入共用同一份只读快照。换入或回退后用新 source 重读。
+        installed = (await readLocalPackages(source, signal)).installed
+      } catch {
+        signal.throwIfAborted()
+        return { status: 'incomplete', reason: 'invalid_registry' }
+      }
     }
-    catalogRequest = releaseQuery(source, args, signal)
+    return checkReleaseYanks([...(options.pinsOnly ? [] : (installed ?? [])), ...pins], signal)
   }
-  if (checkYanks && !combined) {
-    const args = ['yanks', ...excludedArgs]
-    if (!options.pinsOnly || !options.requestedInstalls?.length) args.push('--registry', registry)
-    for (const item of options.requestedInstalls ?? [])
-      args.push('--package', `${item.packageName}==${item.version}`)
-    yanksRequest = releaseQuery(source, args, signal)
-  }
-  const [snapshot, separate] = await Promise.all([catalogRequest, yanksRequest])
-  const catalog = combined ? (snapshot?.catalog as Record<string, unknown> | undefined) : snapshot
-  const yanks = combined ? (snapshot?.yanks as Record<string, unknown> | undefined) : separate
+  const [catalog, yanks] = await Promise.all([
+    catalogRequest,
+    checkYanks ? queryYanks() : undefined,
+  ])
   const catalogError =
     catalogRequest && catalog?.status !== 'ok'
-      ? previewError(
-          'RELEASE_CATALOG_UNAVAILABLE',
-          queryFailure('插件发行清单', catalog ?? snapshot),
-          true
-        )
+      ? previewError('RELEASE_CATALOG_UNAVAILABLE', queryFailure('插件发行清单', catalog), true)
       : undefined
   if (catalog?.status === 'ok') state.catalog = catalog
   if (checkYanks) {

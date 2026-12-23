@@ -14,7 +14,7 @@ vi.mock('./runtime', () => ({
   createCommandId: () => '01K9T7E000A1B2C3D4E5F6G7H8',
   readSolverInputPreview: boundary.read,
   readReleaseMetadata: boundary.release,
-  resolveSolverPython: () => ({}),
+  localReleaseSource: () => ({}),
   solvePluginPreview: boundary.solve,
   createRuntimeClient: () => ({
     run: boundary.version,

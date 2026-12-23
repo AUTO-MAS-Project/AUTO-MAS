@@ -102,6 +102,7 @@ function pushBoundedLine(lines: string[], message: string, limit: number): void 
 // ==================== 类型定义 ====================
 
 export interface BackendStatus {
+  currentCommit?: string
   isRunning: boolean
   pid?: number
   startTime?: Date
@@ -217,6 +218,7 @@ export class BackendService {
   private automaticExitObserver?: (request: OwnedAutomaticApplicationExit) => Promise<boolean>
   private managedBackend?: ManagedBackendObservation
   private activationPending: false | 'normal' | 'handoff' = false
+  private runtimeCommit?: string
   private runtimeBaseUrl: string | null = null
   private startingRuntimeHandle: RuntimeSuperviseHandle | null = null
   private startingRuntimeStop: Promise<BackendStopResult> | null = null
@@ -364,6 +366,7 @@ export class BackendService {
       | 'change-drain/begin'
       | 'change-drain/abort'
       | 'change-drain/prepare-update-exit'
+      | 'change-drain/lifecycle'
       | 'change-drain/backup',
     body?: object,
     signal?: AbortSignal
@@ -374,7 +377,7 @@ export class BackendService {
       throw new Error('受控后端地址不是本机')
     // 分身可能逐个注销；只延长撤销回执预算，不把超过普通请求的 30 秒误报成取消失败。
     const timeout = AbortSignal.timeout(
-      endpoint === 'change-drain/backup'
+      endpoint === 'change-drain/backup' || endpoint === 'change-drain/lifecycle'
         ? 30 * 60_000
         : endpoint === 'change-drain/abort'
           ? 5 * 60_000
@@ -464,7 +467,19 @@ export class BackendService {
     return this.enqueueOperation(async () => {
       if (this.activationPending !== 'handoff' || !this.runtimeHandle)
         throw new Error('没有等待结算放行的后端')
-      await this.confirmAutomaticWork(this.runtimeHandle, 'activate')
+      const handle = this.runtimeHandle
+      try {
+        await this.confirmAutomaticWork(handle, 'activate')
+      } catch (error) {
+        if (
+          this.runtimeHandle !== handle ||
+          this.runtimeStopping ||
+          !handle.capabilities.includes('stdin.status')
+        )
+          throw error
+        // 只重查原监督实例。确认仍在等待时，status 路径才会再发送一次放行。
+        await this.confirmAutomaticWork(handle, 'status')
+      }
       this.activationPending = false
       scheduledWakeupBackendReady()
     })
@@ -906,8 +921,8 @@ export class BackendService {
       const warnVersion = development
         ? (ready: StartupHealth) => this.warnDevelopmentBackendVersion(ready)
         : undefined
+      let health: StartupHealth | undefined
       try {
-        let health: StartupHealth | undefined
         // 发行链路确认后端版本（issue #30）。源码开发、显式复用环境，以及安装版接开发者
         // 后端仓库都按开发环境处理：后端自报版本随提交变化，不能拿发行通道的期望值拦截启动。
         if (!development && !config.reuseManagedEnvironment) {
@@ -974,6 +989,7 @@ export class BackendService {
         }
       }
       this.adoptRuntimeHandle(handle, generation, outcome.baseUrl, child)
+      this.runtimeCommit = options?.expectedCommit ?? health?.commit
       if (outcome.deferred) {
         this.activationPending = operationEnv ? 'handoff' : 'normal'
         if (operationEnv) {
@@ -1362,6 +1378,7 @@ export class BackendService {
     this.managedBackend = undefined
     this.activationPending = false
     this.runtimeBaseUrl = null
+    this.runtimeCommit = undefined
     this.startTime = null
     this.notifyStatusChange()
   }
@@ -1803,6 +1820,7 @@ export class BackendService {
   getStatus(): BackendStatus {
     return {
       isRunning: this.runtimeHandle !== null,
+      currentCommit: this.runtimeCommit,
       pid: this.runtimeHandle?.pid,
       startTime: this.startTime || undefined,
       runtimeSupervised: true,
@@ -1890,7 +1908,7 @@ export class BackendService {
           }
         }
         const pid = supervisedPid()
-        const startedAt = pid ? await processStart(pid) : undefined
+        const startedAt = pid ? await processStart(pid, client) : undefined
         // 读取创建时间期间后端可能已重启，PID 变了就不能作为交接依据。
         if (!pid || !startedAt || supervisedPid() !== pid)
           return {
@@ -1907,6 +1925,7 @@ export class BackendService {
         let hot: OnlineHotUpdateResult
         try {
           hot = await prepareOnlineHotUpdate(config, client, {
+            baseUrl: this.runtimeBaseUrl,
             appVersion: app.getVersion(),
             releaseVersion: version,
             remoteCommit,

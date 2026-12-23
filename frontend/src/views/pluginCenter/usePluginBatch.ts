@@ -9,7 +9,13 @@ import type {
   PluginBatchSnapshot,
 } from '../../../electron/services/runtime/pluginConflictReport'
 
-export function usePluginBatch(reload: () => Promise<unknown>) {
+import { linkedRemovals, remainingCascade } from '../../../electron/services/runtime/pluginCascade'
+import { actionEditable, type InstalledPluginView } from './pluginCenterModel'
+
+export function usePluginBatch(
+  reload: () => Promise<unknown>,
+  installed: () => readonly InstalledPluginView[] = () => []
+) {
   const { t } = useI18n()
   const api = typeof window === 'undefined' ? undefined : window.electronAPI
   const available = ref(false)
@@ -21,6 +27,28 @@ export function usePluginBatch(reload: () => Promise<unknown>) {
     ['planning', 'applying', 'handoff', 'repair'].includes(state.value.phase)
   )
   const count = computed(() => draft.value.installs.length + draft.value.uninstalls.length)
+  const graph = computed(
+    () =>
+      state.value.plan?.choices ??
+      state.value.report?.choices ??
+      installed().map(view => ({
+        pluginName: view.pluginId ?? '',
+        dependents: view.document.uninstallCascade ?? [],
+        protected: !actionEditable(view, 'uninstall'),
+      }))
+  )
+  const linked = computed(() => linkedRemovals(graph.value, draft.value.uninstalls))
+  function updateDraft(next: PluginBatchSelection) {
+    const allowed = remainingCascade(
+      graph.value,
+      next.uninstalls,
+      next.installs,
+      draft.value.allowedCascade
+    )
+    draft.value = allowed.length
+      ? { ...next, allowedCascade: allowed }
+      : { installs: next.installs, uninstalls: next.uninstalls }
+  }
   const initial = api?.pluginBatchStatus?.().then(result => {
     available.value = result.available
     if (result.snapshot.selection && !count.value) {
@@ -85,10 +113,10 @@ export function usePluginBatch(reload: () => Promise<unknown>) {
     }
     const all = new Map(draft.value.installs.map(item => [item.pluginName, item]))
     for (const item of added) all.set(item.pluginName, item)
-    draft.value = {
+    updateDraft({
       installs: [...all.values()],
       uninstalls: draft.value.uninstalls.filter(name => !all.has(name)),
-    }
+    })
     message.success(t('bootstrap.pluginBatch.added'))
     return true
   }
@@ -99,19 +127,19 @@ export function usePluginBatch(reload: () => Promise<unknown>) {
       state.value = { phase: 'idle' }
       operationId.value = undefined
     }
-    draft.value = {
+    updateDraft({
       installs: draft.value.installs.filter(p => p.pluginName !== name),
       uninstalls: [...new Set([...draft.value.uninstalls, name])],
-    }
+    })
     message.success(t('bootstrap.pluginBatch.added'))
     return true
   }
 
   function remove(name: string) {
-    draft.value = {
+    updateDraft({
       installs: draft.value.installs.filter(p => p.pluginName !== name),
       uninstalls: draft.value.uninstalls.filter(p => p !== name),
-    }
+    })
   }
 
   function edit() {
@@ -138,6 +166,9 @@ export function usePluginBatch(reload: () => Promise<unknown>) {
         {
           installs: draft.value.installs.map(item => ({ ...item })),
           uninstalls: [...draft.value.uninstalls],
+          ...(draft.value.allowedCascade?.length && {
+            allowedCascade: [...draft.value.allowedCascade],
+          }),
         },
         operationId.value
       )
@@ -150,7 +181,12 @@ export function usePluginBatch(reload: () => Promise<unknown>) {
     const plan = state.value.plan
     if (!api || state.value.phase !== 'confirm' || !plan?.changes.lockSha256) return
     try {
-      await api.pluginBatchConfirm(plan.operationId, plan.changes.lockSha256, policy)
+      await api.pluginBatchConfirm(
+        plan.operationId,
+        plan.changes.lockSha256,
+        policy,
+        plan.lifecycle?.digest
+      )
     } catch (error) {
       message.error(apiErrorMessage(error, t('core.plugins.actionFailed')))
     }
@@ -165,6 +201,9 @@ export function usePluginBatch(reload: () => Promise<unknown>) {
   }
 
   return {
+    graph,
+    linked,
+    updateDraft,
     available,
     draft,
     state,

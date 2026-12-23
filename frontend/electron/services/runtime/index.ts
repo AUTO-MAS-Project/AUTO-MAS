@@ -82,10 +82,11 @@ export { RUNTIME_APP_ENV, RUNTIME_TELEMETRY_ENV, buildRuntimeEnv } from './runti
 export { type CreateRuntimeClientOptions, createRuntimeClient } from './runtimeClientFactory'
 export {
   type SolverInputPreview,
+  type LocalSource,
   type ReleaseMetadata,
   readReleaseMetadata,
   readSolverInputPreview,
-  resolveSolverPython,
+  localReleaseSource,
   solvePluginPreview,
 } from './solverInputPreview'
 

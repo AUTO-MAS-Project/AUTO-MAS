@@ -11,6 +11,7 @@ import zhCN from '../../../../res/i18n/zh_CN.json'
 import { ExecutionSessionService, PathKind, Service, TriggerUiState } from '@/api'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
 import { usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
+import { pathFilters } from '@/utils/scriptFileFilters'
 import { requestApi } from '@/utils/apiResult'
 import { declarativeTables, declarativeGroups, visibleGroups } from './declarativeLayout'
 import DeclarativeForm from './DeclarativeForm.vue'
@@ -417,6 +418,11 @@ describe('插件声明式表格与字段反馈', () => {
     }
   })
 
+  it('响应式扩展名生成的文件筛选器可通过 Electron IPC 结构化克隆', () => {
+    const filters = pathFilters('配置', reactive(['json', 'toml']))
+    expect(structuredClone(filters)).toEqual([{ name: '配置', extensions: ['json', 'toml'] }])
+  })
+
   it('系统目录和文件选择保留筛选器，取消后保留草稿', async () => {
     const selectFolder = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce('D:/folder')
     const selectFile = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(['D:/demo.exe'])
@@ -631,6 +637,12 @@ describe('插件声明式表格与字段反馈', () => {
       const failed = pending.get('C')
       await fire(view.find('button', 'core.common.retry')!, 'onClick')
       await vi.waitFor(() => expect(pending.get('C')).not.toBe(failed))
+      const configurationError = pending.get('C')!
+      const detail = 'Save a PlayCover instance in MaaEnd first.'
+      configurationError.resolve({ status: 400, data: { detail } } as AxiosResponse)
+      await vi.waitFor(() => expect(view.find('p', detail)?.props.role).toBe('alert'))
+      await fire(view.find('button', 'core.common.retry')!, 'onClick')
+      await vi.waitFor(() => expect(pending.get('C')).not.toBe(configurationError))
       complete('C', [true])
       await vi.waitFor(() => expect(submit().props.disabled).toBe(false))
     } finally {

@@ -332,8 +332,12 @@ const electronAPI = {
     selection: import('./services/runtime/pluginConflictReport').PluginBatchSelection,
     operationId?: string
   ) => ipcRenderer.invoke('plugin-batch:preview', selection, operationId),
-  pluginBatchConfirm: (operationId: string, lockSha256: string, policy: 'wait' | 'stop') =>
-    ipcRenderer.invoke('plugin-batch:confirm', operationId, lockSha256, policy),
+  pluginBatchConfirm: (
+    operationId: string,
+    lockSha256: string,
+    policy: 'wait' | 'stop',
+    planDigest?: string
+  ) => ipcRenderer.invoke('plugin-batch:confirm', operationId, lockSha256, policy, planDigest),
   pluginBatchCancel: (operationId?: string) =>
     ipcRenderer.invoke('plugin-batch:cancel', operationId),
   onPluginBatch: (
@@ -354,8 +358,8 @@ const electronAPI = {
   pluginPreviewCancel: () => ipcRenderer.invoke('plugin-preview:cancel'),
   appUpdateCancelPreview: (operationId: string) =>
     ipcRenderer.invoke('app-update:cancel-preview', operationId),
-  appUpdateRecalculate: (operationId: string, uninstalls?: readonly string[]) =>
-    ipcRenderer.invoke('app-update:recalculate', operationId, uninstalls),
+  appUpdateRecalculate: (operationId: string) =>
+    ipcRenderer.invoke('app-update:recalculate', operationId),
   appUpdateStart: (
     version: string,
     input: import('./services/appUpdateTypes').AppUpdateSettings,

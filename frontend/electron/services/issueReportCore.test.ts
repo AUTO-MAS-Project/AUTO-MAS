@@ -441,7 +441,7 @@ describe('OK-WW 启动器日志问题包', () => {
       'config/scripts.yaml',
       JSON.stringify({
         order: [{ uid: '1', type: 'OkwwConfig' }],
-        data: { '1': { Info: { RootPath: installation } } },
+        data: { '1': { info: { root_path: installation }, Info: { RootPath: 'ignored' } } },
       })
     )
     write('installation/logs/app.2026-11-05', `Python: ${os.homedir()}${path.sep}python.exe\n`)

@@ -140,7 +140,7 @@ async def _select_without_evidence(
     client: httpx.AsyncClient,
     staging: Path,
 ) -> tuple[WheelMetadata | None, Path | None, str | None]:
-    """无证据摘要时，按版本新到旧选第一个精确匹配目标 SDK 的兼容 wheel。"""
+    """无证据摘要时，按版本新到旧选第一个兼容目标 SDK 的 wheel。"""
     library = package in ctx.selection.libraries
     expected_id = ctx.selection.expected_ids.get(package)
     require_plugin = not library and expected_id is None

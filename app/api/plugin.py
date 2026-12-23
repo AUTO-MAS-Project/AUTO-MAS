@@ -69,6 +69,7 @@ from app.config.wire import (
     config_group_contract,
 )
 from app.core import Config
+from app.core.game_calendar import plugin_activity_game
 from app.core.i18n import AppLocale, PluginResources
 from app.core.local_control_auth import (
     CONTROL_HEADER,
@@ -330,7 +331,7 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         block_surfaces.append("plan")
     return PluginProvidedScriptType(
         scriptKey=script_key,
-        activityGame=decl.activity_game,
+        activityGame=plugin_activity_game(decl),
         firstAccountMode=decl.first_account_mode,
         scriptConfigType=decl.script_type.__name__,
         userConfigType=decl.user_type.__name__,

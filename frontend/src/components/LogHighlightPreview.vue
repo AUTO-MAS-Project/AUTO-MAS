@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useTheme } from '@/composables/useTheme'
 import { useLogHighlight } from '@/composables/useLogHighlight'
 import { useDownloadLogStyle, sampleDownload } from '@/composables/useDownloadLogStyle'
 import DownloadLogLine from './DownloadLogLine.vue'
 
 const props = defineProps<{ editingTheme: 'light' | 'dark' }>()
 const { t } = useI18n()
+const { isDark } = useTheme()
 const { lightColors, darkColors, styles, editorConfig } = useLogHighlight()
 const currentColors = computed(() =>
   props.editingTheme === 'dark' ? darkColors.value : lightColors.value
@@ -19,7 +21,7 @@ const { downloadClasses, downloadVariables } = useDownloadLogStyle(
 <template>
   <div
     class="preview-content"
-    :class="downloadClasses"
+    :class="[downloadClasses, { 'preview-standalone': (editingTheme === 'dark') !== isDark }]"
     :style="{
       ...downloadVariables,
       '--download-background': downloadVariables['--download-background'],
@@ -159,6 +161,8 @@ const { downloadClasses, downloadVariables } = useDownloadLogStyle(
 <style scoped>
 .preview-content {
   padding: 12px;
+  color: var(--ant-color-text);
+  border: 1px solid var(--ant-color-border-secondary);
   border-radius: 6px;
   overflow-x: auto;
   font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, Courier, monospace;
@@ -168,7 +172,7 @@ const { downloadClasses, downloadVariables } = useDownloadLogStyle(
   white-space: nowrap;
 }
 
-.preview-content {
+.preview-standalone {
   background: var(--download-background);
   color: var(--download-foreground);
 }

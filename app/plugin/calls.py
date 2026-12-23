@@ -54,6 +54,7 @@ class CallGate:
         """初始化线程安全的准入和调用计数；排空事件只由所属事件循环操作。"""
         self._accepting = True
         self._lock = Lock()
+        self._cleanup_owner: object | None = None
         self._active: dict[object, int] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._changed = asyncio.Event()
@@ -70,10 +71,21 @@ class CallGate:
         with self._lock:
             self._accepting = value
 
-    def _enter(self, owner: object) -> None:
+    @contextmanager
+    def allow_cleanup(self) -> Iterator[None]:
+        """仅批次拆卸协程可以调用尚未释放的上游服务，外部请求和派生任务仍被拒绝。"""
+        with call_context() as owner:
+            previous = self._cleanup_owner
+            self._cleanup_owner = owner
+            try:
+                yield
+            finally:
+                self._cleanup_owner = previous
+
+    def _enter(self, owner: object, *, service: bool = False) -> None:
         """在同一临界区检查准入并登记调用，业务本身不持锁。"""
         with self._lock:
-            if not self._accepting:
+            if not self._accepting and not (service and owner is self._cleanup_owner):
                 raise PluginBusyError("插件正在释放，不再受理调用")
             self._active[owner] = self._active.get(owner, 0) + 1
 
@@ -88,23 +100,25 @@ class CallGate:
             loop.call_soon_threadsafe(self._changed.set)
 
     @contextmanager
-    def active_call(self) -> Iterator[None]:
+    def active_call(self, *, service: bool = False) -> Iterator[None]:
         """持有准入直至整个业务操作退出，停用时等待在途调用。"""
         with call_context() as owner:
-            self._enter(owner)
+            self._enter(owner, service=service)
             try:
                 yield
             finally:
                 self._leave(owner)
 
-    def wrap(self, method: Callable[..., Any]) -> Callable[..., Any]:
+    def wrap(
+        self, method: Callable[..., Any], *, service: bool = False
+    ) -> Callable[..., Any]:
         """为同步、异步或返回可等待对象的方法添加准入和在途计数，使卸载能等待真实调用结束。"""
         if inspect.iscoroutinefunction(method):
 
             @wraps(method)
             async def asynchronous(*args, **kwargs):
                 """在异步方法执行前登记调用，无论成功、异常或取消都在结束后释放登记。"""
-                with self.active_call():
+                with self.active_call(service=service):
                     return await method(*args, **kwargs)
 
             return asynchronous
@@ -113,7 +127,7 @@ class CallGate:
         def synchronous(*args, **kwargs):
             """登记同步调用并执行原方法；返回可等待对象时将登记保留到异步结果收尾。"""
             with call_context() as owner:
-                self._enter(owner)
+                self._enter(owner, service=service)
                 try:
                     result = method(*args, **kwargs)
                 except BaseException:

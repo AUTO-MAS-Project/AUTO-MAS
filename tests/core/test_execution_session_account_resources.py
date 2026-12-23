@@ -558,6 +558,72 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
     assert account.notify.if_send_inventory
 
 
+@pytest.mark.asyncio
+async def test_worker_signal_targets_follow_policy_and_account_lease(monkeypatch):
+    from app.core.notify.manager import NotificationManager
+    from app.execution_session.rpc_bridge import Notifications
+    from app.models.config import GlobalConfig
+    from app.models.notification import NotifyPayload
+    from app.models.notification.channel import DispatchResult, NotifyTarget
+
+    class Reports(UserEntry.Notify):
+        if_send_statistic: bool = True
+
+    class ReportUser(UserEntry):
+        notify: Reports = Field(default_factory=Reports)
+
+    class ReportScript(ScriptEntry):
+        users: ConfigCollection[ReportUser] = collection(ReportUser)
+
+    task, entry, script, runner = await make_runner(ReportScript, ReportUser)
+    first, second = script.users.values()
+    account = entry.users[first.info.user_id]
+    account.notify.enabled = True
+    await account.commit()
+    setting = GlobalConfig.build()
+    await setting.activate()
+    monkeypatch.setattr(core.Config, "setting", setting)
+    host = NotificationManager()
+    monkeypatch.setattr(core, "Notify", host)
+    personal = NotifyTarget()
+    global_target = NotifyTarget()
+    monkeypatch.setattr(host, "user_target", Mock(return_value=personal))
+    monkeypatch.setattr(host, "global_target", Mock(return_value=global_target))
+    delivery = AsyncMock(return_value=DispatchResult(queued=True))
+    monkeypatch.setattr(host, "dispatch_task_notification", delivery)
+    bridge = Loopback(runner)
+    accounts = Accounts(bridge, ReportUser)
+    notify = Notifications(bridge, global_statistics=False)
+    payload = NotifyPayload(title="维护", text="跳过")
+    setting.Notify.SendTaskResultTime = "不推送"
+    await setting.commit()
+    assert not notify.failure_targets()
+    async with accounts.open(first) as mounted:
+        targets = notify.user_statistic_targets(mounted)
+        assert targets
+        assert (await notify.dispatch_task_notification(payload, targets)).queued
+        delivery.assert_awaited_once_with(payload, [personal], task_info=task)
+        host.user_target.assert_called_with(account)
+    assert not notify.user_statistic_targets(mounted)
+    async with accounts.open(second) as other:
+        assert not notify.user_statistic_targets(other)
+        with pytest.raises(SessionUnavailable, match="账号租约已失效"):
+            await notify.dispatch_task_notification(payload, targets)
+    setting.Notify.SendTaskResultTime = "仅失败时"
+    await setting.commit()
+    failure = notify.failure_targets()
+    assert failure
+    await notify.dispatch_task_notification(payload, failure)
+    host.global_target.assert_called_once_with(
+        include_system=True, system_timeout_seconds=10
+    )
+    delivery.assert_awaited_with(payload, [global_target], task_info=task)
+    setting.Notify.SendTaskResultTime = "不推送"
+    await setting.commit()
+    assert await notify.dispatch_task_notification(payload, failure) == DispatchResult()
+    assert delivery.await_count == 2
+
+
 class ProjectionScript(LeaseScript):
     class UnsafeReports(ConfigGroup):
         enabled: bool = False

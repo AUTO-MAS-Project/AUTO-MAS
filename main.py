@@ -720,6 +720,9 @@ def main():
                 )
             if session_error is not None:
                 raise session_error
+            from app.core.plugin.batch_lifecycle import finalize_batch
+
+            await asyncio.to_thread(finalize_batch, Config.work_path)
             logger.info("AUTO-MAS 后端服务清理完成")
 
         from app.core import ShutdownCoordinator
@@ -891,7 +894,10 @@ def main():
             app,
             host=(
                 "127.0.0.1"
-                if remote_web_enabled or (supervised and sys.platform == "darwin")
+                if remote_web_enabled
+                or (
+                    sys.platform == "darwin" and (supervised or development_environment)
+                )
                 else "0.0.0.0"
             ),
             port=http_port,

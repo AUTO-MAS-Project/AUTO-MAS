@@ -283,13 +283,33 @@ jobs:
 
       - name: 构建未签名安装程序
         id: setup
-        uses: AUTO-MAS-Project/AUTO-MAS-Setup@822de462a17d35a4bb5385a609f129c91ccb02c6
-        with:
-          version-tag: ${{ steps.metadata.outputs.version_tag }}
-          source-dir: frontend/dist/win-unpacked
-          output-path: AUTO-MAS-Setup.exe
-          install-mode: full
-          zstd-level: '9'
+        shell: pwsh
+        env:
+          VERSION_TAG: ${{ steps.metadata.outputs.version_tag }}
+          # 同时更新 Release 标签与该版本 SHA256SUMS.txt 中记录的 ZIP 摘要。
+          TOOLKIT_TAG: v0.1.0
+          TOOLKIT_SHA256: e18dbfdc359039ea49be823b8410c988ab5e54f5ebb61fb683a5a3ff9887bb29
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -cne 'X64') { throw 'Setup 工具包仅支持 Windows x64' }
+          $name = 'AUTO-MAS-Setup-Toolkit-windows-x64.zip'
+          $url = "https://github.com/AUTO-MAS-Project/AUTO-MAS-Setup/releases/download/$env:TOOLKIT_TAG/$name"
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          $dir = Join-Path $env:RUNNER_TEMP 'setup-toolkit'
+          Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 60 -MaximumRetryCount 2
+          $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cne $env:TOOLKIT_SHA256) { throw 'Setup 工具包 SHA-256 不匹配' }
+          Write-Host "Verified Setup $env:TOOLKIT_TAG SHA-256 $digest"
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+          $packer = Join-Path $dir 'mas-pack.exe'
+          $stub = Join-Path $dir 'auto-mas-setup.exe'
+          & $packer --stub $stub --source frontend/dist/win-unpacked --output AUTO-MAS-Setup.exe `
+            --version $env:VERSION_TAG --mode full --zstd-level 9
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath 'AUTO-MAS-Setup.exe' -PathType Leaf)) {
+            throw 'Setup 打包失败'
+          }
+          "packer=$packer" >> $env:GITHUB_OUTPUT
+          "stub=$stub" >> $env:GITHUB_OUTPUT
 
       - name: 验证安装程序静默安装、覆盖更新与卸载
         shell: pwsh
