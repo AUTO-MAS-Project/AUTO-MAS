@@ -17,6 +17,7 @@ import asyncio
 import re
 import shlex
 import shutil
+import sys
 import time
 import uuid
 from contextlib import suppress
@@ -74,6 +75,7 @@ from app.utils.common.process.manager import (
     wait_process_window_ready,
 )
 
+from .launch import launch_script, stop_previous_script
 from .log_protocol import parse_marker
 
 logger = get_logger("通用脚本自动代理")
@@ -303,7 +305,8 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                 name=self.script_config.Script.TrackProcessName or None,
                 exe=self.script_config.Script.TrackProcessExe or None,
                 cmdline=shlex.split(
-                    self.script_config.Script.TrackProcessCmdline, posix=False
+                    self.script_config.Script.TrackProcessCmdline,
+                    posix=sys.platform == "darwin",
                 )
                 or None,
             )
@@ -533,10 +536,11 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             self.wait_event.clear()
             t = datetime.now()
             with operation(self, "start_script"):
-                await self.general_process_manager.open_process(
+                await launch_script(
+                    self.general_process_manager,
                     self.script_exe_path,
-                    *self.script_arguments,
-                    target_process=self.script_target_process_info,
+                    self.script_arguments,
+                    self.script_target_process_info,
                 )
 
             self._attempt_started = True
@@ -745,7 +749,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             logger.info(f"中止通用脚本进程: {self.script_exe_path}")
             point(self, "stop_script")
             await self.general_process_manager.kill()
-            await process.kill_process(self.script_exe_path)
+            await stop_previous_script(self.script_exe_path)
         except Exception as e:
             logger.opt(exception=True).warning(f"中止通用脚本进程失败: {e}")
         if self.game_manager is not None:
@@ -785,7 +789,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         logger.info("开始配置脚本运行参数: 自动代理")
 
         # 配置前关闭可能未正常退出的脚本进程
-        await process.kill_process(self.script_exe_path)
+        await stop_previous_script(self.script_exe_path)
 
         if not self.use_mas_config:
             logger.info("脚本原生来源配置：跳过写入脚本配置")

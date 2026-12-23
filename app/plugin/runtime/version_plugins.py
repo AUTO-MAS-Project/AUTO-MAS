@@ -1,9 +1,11 @@
-"""随发行标签交付的插件表，供安装、升级预检与宿主配置迁移共用。"""
+"""数据站全版本字典和发行包内置副本，供安装、升级与宿主配置迁移共用。"""
 
 from __future__ import annotations
 
 import asyncio
 import re
+import tomllib
+from collections.abc import Iterable, Mapping
 from functools import cache
 from pathlib import Path
 from typing import Literal, Self
@@ -17,10 +19,44 @@ from app.plugin.types import PLUGIN_ID_PATTERN
 
 MANIFEST = Path(__file__).resolve().parents[3] / "res/version-plugins.json"
 _RELEASE = re.compile(r"v\d+\.\d+\.\d+(?:-beta\.\d+)?")
-_REPOSITORIES = (
-    "https://raw.githubusercontent.com/AUTO-MAS-Project/AUTO-MAS",
-    "https://cnb.cool/AUTO-MAS-Project/AUTO-MAS/-/git/raw",
+CATALOG_URL = (
+    "https://data.auto-mas.top/api/v1/files/auto-mas/Client/version-plugins/download"
 )
+
+
+def config_signal_minimums(project: str) -> dict[str, Version]:
+    """迁移下限随宿主提交发布，不能用当前进程的下限推断另一提交。"""
+    tool = tomllib.loads(project).get("tool", {})
+    host = tool.get("auto-mas", {}) if isinstance(tool, dict) else None
+    values = host.get("config-signal-minimums", {}) if isinstance(host, dict) else None
+    if not isinstance(values, dict) or any(
+        not PLUGIN_ID_PATTERN.fullmatch(name) or not isinstance(value, str)
+        for name, value in values.items()
+    ):
+        raise ValueError("宿主配置迁移下限无效")
+    return {name: Version(value) for name, value in values.items()}
+
+
+@cache
+def _active_minimums() -> dict[str, Version]:
+    project = Path(__file__).resolve().parents[3] / "pyproject.toml"
+    return config_signal_minimums(project.read_text(encoding="utf-8"))
+
+
+def config_signal_adapter_minimum(name: str) -> Version | None:
+    """求解与加载使用同一份配置迁移下限，离线预检无需导入业务后端。"""
+    return _active_minimums().get(name)
+
+
+def config_signal_constraints(
+    plugins: Iterable[tuple[str, str]], minimums: Mapping[str, Version]
+) -> set[str]:
+    """随包下限只约束实际入选的插件，不能把它们当作宿主锁中的依赖。"""
+    return {
+        f"{canonicalize_name(package)}>={minimum}"
+        for name, package in plugins
+        if (minimum := minimums.get(name)) is not None
+    }
 
 
 def release_version(tag: str) -> Version:
@@ -77,11 +113,19 @@ class VersionPlugins(BaseModel):
                 raise ValueError("补装节点包含重复或未知的插件")
         return self
 
-    def upgrade_plan(self, target: str, origin: str | None) -> dict:
+    def upgrade_plan(
+        self, target: str, origin: str | None, *, rolling: bool = False
+    ) -> dict:
         """新装只取预置清单，升级取最初已装版本之后的每个节点。"""
         end = release_version(target)
         start = release_version(origin) if origin is not None else None
         if (
+            rolling
+            and self.targetVersion is not None
+            and release_version(self.targetVersion) < end
+        ):
+            raise ValueError("插件表未覆盖目标版本")
+        if not rolling and (
             self.targetVersion != target
             or self.pending
             or any(release_version(tag) > end for tag in self.migrations)
@@ -115,7 +159,7 @@ async def query_version_plugins(
     preferred_source: Literal["github", "cnb"] | None = None,
     fallback: bool = False,
 ) -> dict:
-    """在目标标签读取清单，返回 (原升级起点, 目标] 的全部补装节点。"""
+    """从数据站读取已发布节点，连接失败才使用内置副本。显式清单用于发行校验。"""
     end = release_version(target)
     start = release_version(origin) if origin is not None else None
     if start is not None and start > end:
@@ -125,14 +169,18 @@ async def query_version_plugins(
     def parse(content: bytes, source: str) -> dict:
         try:
             table = VersionPlugins.model_validate_json(content)
-            if table.targetVersion != target:
+            if source == "local" and table.targetVersion != target:
                 return {"source": source, "reason": "target_mismatch"}
-            return dict(result, status="ok", **table.upgrade_plan(target, origin))
+            return dict(
+                result,
+                status="ok",
+                **table.upgrade_plan(target, origin, rolling=source != "local"),
+            )
         except ValueError:
             return {"source": source, "reason": "invalid_manifest"}
 
-    async def fetch(repository: str) -> dict:
-        url = f"{repository}/{target}/res/version-plugins.json"
+    async def fetch() -> dict:
+        url = CATALOG_URL
         try:
             async with asyncio.timeout(10):
                 response = await client.get(url, timeout=10, follow_redirects=True)
@@ -150,11 +198,20 @@ async def query_version_plugins(
         except httpx.HTTPError:
             return {"source": url, "reason": "connection_error"}
 
+    # 旧调用方仍会传 preferred_source。数据站的地址不跟随安装包下载源。
     attempts = []
-    # 指定发行源时必须重新确认，显式的纯本地检查仅供构建和校验使用。
-    if manifest is not None and not fallback:
+    if manifest is None or fallback:
+        outcome = await fetch()
+        if outcome.get("status") == "ok":
+            return outcome
+        attempts.append(outcome)
+    if (
+        not attempts
+        or attempts[0]["reason"] in {"timeout", "connection_error"}
+        or attempts[0].get("httpStatus", 0) >= 500
+    ):
         try:
-            outcome = parse(manifest.read_bytes(), "local")
+            outcome = parse((manifest or MANIFEST).read_bytes(), "local")
         except FileNotFoundError:
             outcome = {"source": "local", "reason": "not_found"}
         except OSError:
@@ -162,27 +219,6 @@ async def query_version_plugins(
         if outcome.get("status") == "ok":
             return outcome
         attempts.append(outcome)
-    if (manifest is None or fallback) and preferred_source is not None:
-        repositories = (
-            _REPOSITORIES if preferred_source == "github" else _REPOSITORIES[::-1]
-        )
-        for repository in repositories:
-            outcome = await fetch(repository)
-            if outcome.get("status") == "ok":
-                return outcome
-            attempts.append(outcome)
-    elif manifest is None or fallback:
-        async with asyncio.TaskGroup() as group:
-            tasks = [
-                group.create_task(fetch(repository)) for repository in _REPOSITORIES
-            ]
-            for completed in asyncio.as_completed(tasks):
-                outcome = await completed
-                if outcome.get("status") == "ok":
-                    for task in tasks:
-                        task.cancel()
-                    return outcome
-                attempts.append(outcome)
     reason = next(
         (a["reason"] for a in attempts if a["reason"] != "not_found"), "not_found"
     )

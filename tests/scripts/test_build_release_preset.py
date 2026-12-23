@@ -4,6 +4,7 @@ import importlib
 import json
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -17,12 +18,25 @@ def preset(monkeypatch):
     return importlib.import_module("build_release_preset")
 
 
-def test_release_input_from_target_commit(preset, tmp_path, monkeypatch):
+@pytest.mark.parametrize("local_commit", [False, True])
+def test_release_input_from_target_commit(preset, tmp_path, monkeypatch, local_commit):
     repo = tmp_path / "target"
     repo.mkdir()
     tag = "v5.10.0-beta.2"
     for name in (".python-version", "uv.lock", "pyproject.toml"):
         shutil.copyfile(ROOT / name, repo / name)
+    # 仅目标提交声明迁移下限，覆盖旧宿主尚未取到目标提交的交接。
+    host = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf8"))
+    current = host["project"]["version"]
+    for filename in ("pyproject.toml", "uv.lock"):
+        path = repo / filename
+        text = path.read_text(encoding="utf8").replace(
+            f'name = "auto-mas"\nversion = "{current}"',
+            'name = "auto-mas"\nversion = "5.10.0b2"',
+        )
+        if filename == "pyproject.toml":
+            text += '\n[tool.auto-mas.config-signal-minimums]\nmaa_adapter = "0.1.20"\n'
+        path.write_text(text, encoding="utf8")
     core = repo / "plugins/auto_mas_core/pyproject.toml"
     core.parent.mkdir(parents=True)
     core.write_text('[project]\nname = "auto_mas_core"\nversion = "5.10.0b2"\n')
@@ -54,11 +68,58 @@ def test_release_input_from_target_commit(preset, tmp_path, monkeypatch):
     )
     assert solver["target"]["sdkVersion"] == "5.10.0b2"
     assert solver["hostDependencies"]
+    assert solver["allowSdkRanges"] is True
+    assert "auto-mas-maa-adapter>=0.1.20" in solver["hostConstraints"]
+    assert not any(
+        req.startswith("auto-mas-maa-adapter") for req in solver["requirements"]
+    )
     assert set(solver["sdkPinnedPackages"]) == {
         item["packageName"] for item in table["presets"]
     }
     with pytest.raises(ValueError):
         preset.release_input(tmp_path, "v5.10.0", git("rev-parse", "HEAD"), catalog)
+
+    # 升级前读取目标的项目与锁，重启后改读随包宿主约束。两份输入必须能复用同一候选。
+    from app.plugin.runtime.solver_input import (
+        SolverInputRequest,
+        build_offline_solver_input,
+        build_solver_input,
+    )
+
+    origin = "v5.9.0"
+    upgrade = dict(
+        operationId=solver["operationId"],
+        operationKind="full_upgrade",
+        target={**solver["target"], "originAppVersion": origin},
+        sources=solver["sources"],
+        catalog={
+            **catalog,
+            "originVersion": origin,
+            "migrations": {tag: ["maa_adapter"]},
+        },
+    )
+    preview = build_solver_input(
+        SolverInputRequest(
+            **upgrade,
+            pyprojectToml=(repo / "pyproject.toml").read_text(encoding="utf8"),
+            uvLock=(repo / "uv.lock").read_text(encoding="utf8"),
+        ),
+        repo_root=repo if local_commit else ROOT,
+        installed_records=[],
+    )
+    assert "auto-mas-maa-adapter>=0.1.20" in preview["solverInput"]["requirements"]
+    takeover = build_offline_solver_input(
+        SolverInputRequest(
+            **upgrade,
+            hostDependencies=solver["hostDependencies"],
+            hostConstraints=solver["hostConstraints"],
+        ),
+        data_root=tmp_path / "data",
+        repo_root=repo if local_commit else ROOT,
+        host_site_dirs=[],
+    )
+    assert preview["solverInput"] == takeover["solverInput"]
+    assert preview["inputDigest"] == takeover["inputDigest"]
 
 
 def test_preset_wheels_require_complete_coverage_and_hashes(preset):

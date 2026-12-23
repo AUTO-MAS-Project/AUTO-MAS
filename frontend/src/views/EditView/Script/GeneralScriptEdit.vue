@@ -514,6 +514,7 @@
 </template>
 
 <script setup lang="ts">
+import { executableFilters } from '@/utils/scriptFileFilters'
 import { SectionCard, SwitchTile } from '@/components/ui'
 import BoundGamePathField from '@/components/BoundGamePathField.vue'
 
@@ -1137,10 +1138,7 @@ const selectGamePath = async () => {
       return
     }
 
-    const paths = await window.electronAPI.selectFile([
-      { name: t('core.edit.executables'), extensions: ['exe'] },
-      { name: t('core.edit.allFiles'), extensions: ['*'] },
-    ])
+    const paths = await window.electronAPI.selectFile(executableFilters(t, ['exe']))
     if (paths && paths.length > 0) {
       generalConfig.Game.Path = paths[0]
       // 保存游戏路径
@@ -1161,10 +1159,7 @@ const selectScriptPath = async () => {
       return
     }
 
-    const paths = await window.electronAPI.selectFile([
-      { name: t('core.edit.executables'), extensions: ['exe', 'bat'] },
-      { name: t('core.edit.allFiles'), extensions: ['*'] },
-    ])
+    const paths = await window.electronAPI.selectFile(executableFilters(t, ['exe', 'bat']))
     if (paths && paths.length > 0) {
       const path = paths[0]
       // 验证路径是否在根目录下
@@ -1192,10 +1187,7 @@ const selectTrackProcessExe = async () => {
       return
     }
 
-    const paths = await window.electronAPI.selectFile([
-      { name: t('core.edit.executables'), extensions: ['exe'] },
-      { name: t('core.edit.allFiles'), extensions: ['*'] },
-    ])
+    const paths = await window.electronAPI.selectFile(executableFilters(t, ['exe']))
     if (paths && paths.length > 0) {
       const path = paths[0]
       // 验证路径是否在根目录下（可选）

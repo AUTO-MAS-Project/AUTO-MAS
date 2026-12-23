@@ -99,22 +99,27 @@ original = script_file.read_bytes()
 installed_marker = Path.cwd() / "adapter-installed"
 installed_before = installed_marker.exists()
 with sqlite3.connect(Config.database_path) as db:
-    pending = db.execute("SELECT v FROM version").fetchone()[0] not in {"v2.2", "v2.3", "v2.4"}
+    pending = db.execute("SELECT v FROM version").fetchone()[0] == "v2.1"
 installs = []
 fixtures = source / ".test-plugins"
 distribution = next(
     item for item in metadata.distributions(path=[str(fixtures)])
     if item.metadata["Name"] == "auto-mas-maa-adapter"
 )
+signflow = next(
+    item for item in metadata.distributions(path=[str(fixtures)])
+    if item.metadata["Name"] == "signflow"
+)
 
 async def install(spec, *, plugin_name, meta_id, dry_run=False, minimum=None, has_shared_environment_readers=None):
-    assert spec == "auto-mas-maa-adapter>=0.1.10"
+    assert spec == "auto-mas-maa-adapter>=0.1.4"
     installs.append(spec)
     if failure == "install":
         raise OSError("installation unavailable")
     site = uv.site_dir()
     info = f"auto_mas_maa_adapter-{distribution.version}.dist-info"
-    for name in ("maa_adapter", info):
+    # 真实安装会连同 MAA 声明的 SignFlow 服务提供方一起落盘。
+    for name in ("maa_adapter", info, "signflow", f"signflow-{signflow.version}.dist-info"):
         shutil.copytree(
             fixtures / name, site / name, dirs_exist_ok=True,
             ignore=shutil.ignore_patterns("__pycache__"),
@@ -158,7 +163,7 @@ async def run():
                 assert (backup / "scripts.yaml").is_file()
                 with sqlite3.connect(backup / Config.database_path.name) as db:
                     assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.1"
-            assert installs == ([] if installed_before else ["auto-mas-maa-adapter>=0.1.10"])
+            assert installs == ([] if installed_before else ["auto-mas-maa-adapter>=0.1.4"])
             script = Config.ScriptConfig[sid]
             assert script.info.name == "原托管"
             assert list(map(str, script.users.keys())) == [uid]
@@ -173,7 +178,7 @@ async def run():
             assert info.source == "installed"
             assert info.version == distribution.version
             with sqlite3.connect(Config.database_path) as db:
-                assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.4"
+                assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.5"
             await script.update(type(script).model_validate({"updates": {"takeover_enabled": False, "channel": "stable"}}))
             await config_manager.flush()
         finally:
@@ -289,7 +294,7 @@ async def recover():
     calls = []
 
     async def install(spec, *, plugin_name, **kwargs):
-        assert (spec, plugin_name) == ("auto-mas-oknte-adapter>=0.1.1", "oknte_adapter")
+        assert (spec, plugin_name) == ("auto-mas-oknte-adapter", "oknte_adapter")
         calls.append(spec)
         site = uv.site_dir()
         for name in (
@@ -306,24 +311,24 @@ async def recover():
     ):
         try:
             await Config.check_data(prepare_plugins=Plugin.initialize)
-            assert calls == ["auto-mas-oknte-adapter>=0.1.1"]
+            assert calls == ["auto-mas-oknte-adapter"]
             record = Config.plugin_registry.by_name("oknte_adapter")
             assert record.info.version == distribution.version
             assert Config.ScriptConfig[general].Info.Name == "原通用托管"
             adapter = Config.ScriptConfig[script]
-            account = adapter.UserData[user]
+            account = adapter.users[user]
             assert type(adapter).__module__.startswith("auto_mas_oknte_adapter.")
-            assert account.Info.Name == "旧 OkNte 账号"
-            assert str(account.Info.PlanMode) == plan
+            assert account.info.name == "旧 OkNte 账号"
+            assert str(account.info.plan_mode) == plan
             migrated_plan = Config.PlanConfig[plan]
-            assert migrated_plan.Info.Name == "旧 OkNte 计划"
-            assert migrated_plan.Info.Mode == "Weekly"
-            assert migrated_plan.Monday.Key.Configs["DailyRoutineTaskConfigs.json"]["daily_anomaly"]["目标消耗体力"] == 200
+            assert migrated_plan.info.name == "旧 OkNte 计划"
+            assert migrated_plan.info.mode == "Weekly"
+            assert migrated_plan.monday.key.configs["DailyRoutineTaskConfigs.json"]["daily_anomaly"]["目标消耗体力"] == 200
             assert [str(item.Info.ScriptId) for item in Config.QueueConfig[queue].QueueItem.values()] == [script, general]
-            await Config.update_plan(plan, {"Info": {"Name": "恢复后的计划"}})
+            await Config.update_plan(plan, {"info": {"name": "恢复后的计划"}})
             await config_manager.flush()
             saved = io.read_dict_file(Config.config_path / "plans.yaml")
-            assert saved["data"][plan]["Info"]["Name"] == "恢复后的计划"
+            assert saved["data"][plan]["info"]["name"] == "恢复后的计划"
         finally:
             await Plugin.shutdown()
 
@@ -396,7 +401,7 @@ async def run():
     except BusinessStartupError as error:
         # 补装失败并入缺包清单，原异常留在原因链里。
         assert "installation unavailable" in str(error.__cause__), repr(error.__cause__)
-        assert attempted == ["auto-mas-oknte-adapter>=0.1.1"]
+        assert attempted == ["auto-mas-oknte-adapter"]
         assert {name: (Config.config_path / name).read_bytes() for name in originals} == originals
         with sqlite3.connect(Config.database_path) as db:
             assert db.execute("SELECT v FROM version").fetchone()[0] == version

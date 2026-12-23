@@ -132,6 +132,16 @@ it('确认页直接展示插件，依赖安装与移除归入默认折叠的列�
         h(PluginConflictPanel, {
           uninstallChoices: [
             {
+              pluginName: 'maaend_adapter',
+              packageName: 'auto-mas-maaend-adapter',
+              displayName: 'maaend_adapter',
+              installedVersion: null,
+              effectiveSpecifier: null,
+              requiresDist: [],
+              dependents: [],
+              affectedData: { scripts: 3, plans: 1, games: 0 },
+            },
+            {
               pluginName: 'test',
               packageName: 'auto_mas_test',
               displayName: '示例插件',
@@ -144,8 +154,11 @@ it('确认页直接展示插件，依赖安装与移除归入默认折叠的列�
           ],
           changes: {
             uninstalls: [],
+            sourceCommit: 'hidden-commit',
+            lockSha256: 'hidden-lock',
             resolved: [
               { packageName: 'auto-mas-test', version: '2.0' },
+              { packageName: 'auto-mas-maaend-adapter', version: '1.0' },
               { packageName: 'dep', version: '1.0' },
             ],
             removed: [{ packageName: 'old', version: '1.0' }],
@@ -165,7 +178,52 @@ it('确认页直接展示插件，依赖安装与移除归入默认折叠的列�
     expect(view.text(details)).toContain('dep==1.0')
     expect(view.text(details)).toContain('old==1.0')
     expect(view.text(details)).not.toContain('auto-mas-test')
-    expect(view.text()).toContain('auto-mas-test==2.0')
+    expect(view.text()).toContain('示例插件')
+    expect(view.text()).toContain('MaaEnd 专项')
+    expect(view.text()).toContain('3 个托管配置 · 1 个计划')
+    expect(view.text()).toContain('2.0')
+    expect(view.text()).not.toContain('hidden-commit')
+    expect(view.text()).not.toContain('hidden-lock')
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('全部查询失败展示访问错误，技术信息折叠，不产生卸载选项', () => {
+  const view = testView(
+    defineComponent(
+      () => () =>
+        h(PluginConflictPanel, {
+          batch: true,
+          report: {
+            code: 'UV_METADATA_READ_FAILED',
+            outcome: 'query_incomplete',
+            stage: 'candidate.solve',
+            retryable: true,
+            message: 'original diagnostic',
+            conflicts: [],
+            diagnostics: {
+              sources: [
+                { source: 'tsinghua', httpStatus: 403, reason: 'access' },
+                { source: 'pypi', reason: 'network' },
+              ],
+              references: [],
+            },
+          },
+        })
+    )
+  )
+  view.app.use(
+    createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
+  )
+  view.mount()
+  try {
+    expect(view.text()).toContain('下载源拒绝访问')
+    expect(view.text()).toContain('HTTP 403')
+    expect(view.text()).not.toContain('仅用 PyPI 重新预览')
+    expect(view.text()).toContain('本次变更尚未应用')
+    expect(view.find('input')).toBeFalsy()
+    expect(view.all().filter(node => node.tag === 'details' && node.props.open)).toHaveLength(0)
   } finally {
     view.app.unmount()
   }

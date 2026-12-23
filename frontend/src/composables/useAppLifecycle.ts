@@ -4,6 +4,7 @@
 // 连接层（services/websocket）只负责连接与分发，后端进程管理与退出决策集中在这里。
 
 import { translate as t } from '@/i18n'
+import { pluginBatchHandoff } from '@/services/pluginHandoff'
 import { ref, type Ref } from 'vue'
 import { Modal, notification } from 'ant-design-vue'
 import { Service } from '@/api'
@@ -112,7 +113,6 @@ let closeDisconnectModal: (() => void) | null = null
 
 // 有意重启后端状态：标题栏「更新后端」先关后端，再由初始化流程重新拉起
 let intentionalRestartActive = false
-let pluginBatchHandoff: string | undefined
 let intentionalRestartTimer: number | undefined
 
 // HTTP 快照与同时到达的 WS 事件使用单调序号协调：HTTP 是连接建立时的初始权威状态，
@@ -134,7 +134,7 @@ const delay = (ms: number): Promise<void> => new Promise(resolve => window.setTi
 const isClosing = (): boolean => backendClosing
 
 // 计划内的后端重启窗口期：断开是预期的，既不提示也不自行恢复
-const isIntentionalRestart = (): boolean => intentionalRestartActive || !!pluginBatchHandoff
+const isIntentionalRestart = (): boolean => intentionalRestartActive || !!pluginBatchHandoff.value
 
 // ==================== 常驻订阅 ====================
 
@@ -826,11 +826,11 @@ export function initializeAppLifecycle(): void {
   const observePluginBatch = (state: { phase: string; operationId?: string }) => {
     if (!state.operationId) return
     if (state.phase === 'handoff' || state.phase === 'repair') {
-      pluginBatchHandoff = state.operationId
+      pluginBatchHandoff.value = state.operationId
       return
     }
-    if (pluginBatchHandoff !== state.operationId) return
-    pluginBatchHandoff = undefined
+    if (pluginBatchHandoff.value !== state.operationId) return
+    pluginBatchHandoff.value = undefined
     if (!isClosing() && connectionState().value !== 'open') void reconnectNow('插件变更交接结束')
   }
   let receivedPluginBatchEvent = false
@@ -847,7 +847,7 @@ export function initializeAppLifecycle(): void {
       .catch(() => {})
     lifecycleDisposers.push(() => {
       disposePluginBatch()
-      pluginBatchHandoff = undefined
+      pluginBatchHandoff.value = undefined
     })
   }
 

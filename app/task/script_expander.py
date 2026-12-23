@@ -39,6 +39,7 @@ from app.task.lifecycle import TaskBase
 from app.task.script_update import ScriptRecoverySession
 from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+from app.utils.common.power import task_idle_hold
 from app.utils.contracts.power import PowerSignal
 
 if TYPE_CHECKING:
@@ -100,6 +101,13 @@ class ScriptExpander(TaskBase):
         if self._release_session_work is not None:
             self._release_session_work()
             self._release_session_work = None
+
+    async def run(self) -> None:
+        if self.task_info.info.mode == TaskMode.AUTO_PROXY:
+            with task_idle_hold():
+                await super().run()
+        else:
+            await super().run()
 
     async def stop(self) -> None:
         """先确认插件更新停写及原生配置保存，再取消任务并等待级联收尾。"""
