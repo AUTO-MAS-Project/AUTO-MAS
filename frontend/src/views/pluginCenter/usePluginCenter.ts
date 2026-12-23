@@ -19,6 +19,7 @@ import {
   type PluginOperationLock,
 } from './pluginOperationLock'
 import { usePluginCenterData, type PluginCenterData } from './usePluginCenterData'
+import { usePluginBatch, type PluginBatchController } from './usePluginBatch'
 import { usePluginInstallation, type PluginInstallationController } from './usePluginInstallation'
 
 export type PluginCenterTab = 'installed' | 'market' | 'updates'
@@ -27,6 +28,7 @@ export interface PluginCenterContext {
   data: PluginCenterData
   installation: PluginInstallationController
   lock: PluginOperationLock
+  batch: PluginBatchController
   /** 外壳工具条的搜索与筛选，按页签分开保存。 */
   installedQuery: Ref<string>
   installedFilter: Ref<InstalledFilter>
@@ -60,7 +62,12 @@ export function providePluginCenter(): PluginCenterContext {
       )
     )
   )
-  const lock = createPluginOperationLock(() => activePluginTriggers.value[0] ?? null)
+  const batch = usePluginBatch(data.reload, () => data.installed.value)
+  const lock = createPluginOperationLock(() =>
+    batch.running.value || batch.state.value.phase === 'confirm'
+      ? { uid: batch.draft.value.installs[0]?.uid ?? '', action: 'install' }
+      : (activePluginTriggers.value[0] ?? null)
+  )
   watch(activePluginTriggers, (next, previous) => {
     if (
       previous.some(
@@ -72,6 +79,7 @@ export function providePluginCenter(): PluginCenterContext {
   })
   const installation = usePluginInstallation(lock, {
     onInstalled: data.reload,
+    queueBatch: batch.queueInstalls,
     activeInstalls: () =>
       activePluginTriggers.value.flatMap(trigger =>
         trigger.action === 'install' ? [trigger.uid] : []
@@ -98,6 +106,7 @@ export function providePluginCenter(): PluginCenterContext {
     data,
     installation,
     lock,
+    batch,
     installedQuery: ref(''),
     installedFilter: ref<InstalledFilter>('all'),
     installedCategory: ref<InstalledCategoryFilter>('all'),

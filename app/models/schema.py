@@ -1035,15 +1035,6 @@ class WSPowerSignData(BaseModel):
     signal: PowerSignal = Field(..., description="电源操作信号")
 
 
-class WSGameSignResultData(BaseModel):
-    """游戏签到结果广播数据 (id=GameSign, type=gamesign.result.updated)
-
-    result 为 JSON 序列化后的签到结果合并数据, 与 GET 快照接口返回一致。
-    """
-
-    result: str = Field(..., description="JSON 序列化的签到结果数据")
-
-
 class WSUpdateProgressData(BaseModel):
     """更新下载进度数据 (id=Update, type=update.progress)"""
 
@@ -1747,7 +1738,6 @@ __all__ = [
     "WSFrontendCloseRequestedData",
     "PowerCountdownSnapshot",
     "WSPowerSignData",
-    "WSGameSignResultData",
     "WSUpdateProgressData",
     "WSMaaFWEnvPrepareProgressData",
     "WSMaaFWProjectUpdateProgressData",

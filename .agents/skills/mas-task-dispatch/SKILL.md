@@ -1,6 +1,6 @@
 ---
 name: mas-task-dispatch
-description: "Use when changing task acceptance, runtime trees, L1–L4 dispatch, queue triggers, TaskBase cancellation and finalization, or desktop dispatch. Don't use for plan registration, adapter-owned subprocess details, or generic configuration fields."
+description: "Use for changes to task acceptance, runtime trees, L1–L4 scheduling, queue triggers, TaskBase cancellation or finalization, and desktop dispatch. Skip ordinary async calls, plan registration, and adapter-owned subprocesses."
 ---
 
 # 任务派发与生命周期

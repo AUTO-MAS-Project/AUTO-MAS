@@ -342,6 +342,33 @@ describe('运行时专项', () => {
     })
   })
 
+  it('通用托管列表显示内置配置的托管名称', async () => {
+    vi.stubGlobal('window', { electronAPI: { getLogger: () => ({}) } })
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+      code: 200,
+      index: [{ uid: 's', type: 'GeneralConfig' }],
+      data: { s: { Info: { Name: '日常托管' } } },
+    })
+    const { useScriptApi } = await import('@/composables/useScriptApi')
+    const [script] = await useScriptApi().getScripts()
+    expect(toScriptListItem(script!, [])).toMatchObject({ type: 'General', name: '日常托管' })
+  })
+
+  it('通用账号列表显示名称、启用状态、配置来源与标签', () => {
+    const tags = [{ text: '已完成', color: 'green' }]
+    const user = toScriptListUser(
+      's',
+      { uid: 'u', type: 'GeneralUserConfig' },
+      { Info: { Name: '夜间方案', Status: false, Base: 'native', Tag: JSON.stringify(tags) } }
+    )
+    expect(user).toMatchObject({
+      name: '夜间方案',
+      showAccount: false,
+      statusBinding: { group: 'Info', field: 'Status' },
+      info: { name: '夜间方案', enabled: false, mode: 'native', tags },
+    })
+  })
+
   it('声明式插件账号按声明字段名读取名称与启用状态', () => {
     const index = { uid: 'u', type: 'Demo15LoginConfig' }
     const user = toScriptListUser(
@@ -352,6 +379,7 @@ describe('运行时专项', () => {
     )
     expect(user).toMatchObject({
       name: '夜间方案',
+      statusBinding: { group: 'info', field: 'enabled' },
       info: { name: '夜间方案', enabled: false },
     })
     expect(

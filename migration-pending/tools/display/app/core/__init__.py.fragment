@@ -1,5 +1,0 @@
-    from .desktop_guard import DesktopGuard as DesktopGuard
-
-    "DesktopGuard": (".desktop_guard", "DesktopGuard"),
-
-    "DesktopGuard",

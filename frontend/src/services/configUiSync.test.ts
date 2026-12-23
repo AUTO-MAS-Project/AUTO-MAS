@@ -1,6 +1,7 @@
 import { QueryObserver } from '@tanstack/vue-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { queryClient } from './queryClient'
+import { pluginBatchHandoff } from './pluginHandoff'
 import { bootstrapConfigUiSync, disposeConfigUiSync } from './configUiSync'
 
 const socket = vi.hoisted(() => ({
@@ -59,6 +60,7 @@ describe('configuration snapshot synchronization', () => {
   })
 
   afterEach(() => {
+    pluginBatchHandoff.value = undefined
     disposeConfigUiSync()
     for (const dispose of observers.splice(0)) dispose()
     queryClient.clear()
@@ -105,6 +107,27 @@ describe('configuration snapshot synchronization', () => {
     socket.connect?.()
     await vi.advanceTimersByTimeAsync(10000)
     expect(second.request).toHaveBeenCalledTimes(3)
+  })
+
+  it('插件交接停机期间不回读配置，重连后刷新，普通断线仍轮询', async () => {
+    const { observer, request } = watchSnapshot('plugins', 'registry')
+    await observer.refetch()
+    pluginBatchHandoff.value = 'switch'
+    socket.push?.({ data: { nodeUids: ['registry'] } })
+    socket.state.value = 'closed'
+    socket.disconnect?.()
+    await vi.advanceTimersByTimeAsync(12000)
+    expect(request).toHaveBeenCalledTimes(1)
+
+    pluginBatchHandoff.value = undefined
+    socket.state.value = 'open'
+    socket.connect?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(request).toHaveBeenCalledTimes(2)
+    socket.state.value = 'closed'
+    socket.disconnect?.()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(request).toHaveBeenCalledTimes(3)
   })
 
   it('rechecks dependencies discovered by a response after a concurrent notification', async () => {

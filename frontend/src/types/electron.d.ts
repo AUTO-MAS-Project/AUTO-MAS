@@ -3,6 +3,7 @@ import type { AnalyticsContext, RendererAnalyticsEvent } from '@/types/analytics
 import type { FrontendCloseRequest } from '@/types/appLifecycle'
 import type { UpgradeBackupDirectory, UpgradeBackupSelection } from '@/types/upgradeBackup'
 import type {
+  DesktopRdpStatus,
   DesktopSessionPendingRequest,
   DesktopSessionPrompt,
   DesktopSessionPromptAction,
@@ -23,6 +24,7 @@ import type {
 } from '@/types/desktopMascot'
 import type {
   AppearanceCleanupResult,
+  AppearanceSummary,
   AppearanceImportResult,
   InstalledAppearance,
   LocalAppearanceInspectResult,
@@ -170,6 +172,7 @@ export interface RuntimeDoctorCheck {
 export interface RuntimeFailureFields {
   recoveryKind?: 'hot' | 'plugins'
   installCheckFailed?: boolean
+  installLaunchFailed?: boolean
   recoveryMessage?: string
   runtimeFailure?: {
     conflictReport?: import('../../electron/services/runtime/pluginConflictReport').PluginConflictReport
@@ -211,6 +214,7 @@ export interface LogIncrement {
 
 /** 与主进程 electron/services/backendService.ts 的 BackendStatus 一致 */
 export interface BackendStatus {
+  currentCommit?: string
   isRunning: boolean
   pid?: number
   startTime?: Date
@@ -232,9 +236,28 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   appUpdateStatus(): Promise<import('../../electron/services/appUpdateTypes').AppUpdateSnapshot>
   appUpdateCancelPreview(operationId: string): Promise<void>
   appUpdateRecalculate(
-    operationId: string,
-    uninstalls?: readonly string[]
+    operationId: string
   ): Promise<import('../../electron/services/appUpdateTypes').AppUpdateSnapshot>
+  pluginBatchStatus(): Promise<{
+    available: boolean
+    snapshot: import('../../electron/services/runtime/pluginConflictReport').PluginBatchSnapshot
+  }>
+  pluginBatchPreview(
+    selection: import('../../electron/services/runtime/pluginConflictReport').PluginBatchSelection,
+    operationId?: string
+  ): Promise<import('../../electron/services/runtime/pluginConflictReport').PluginBatchSnapshot>
+  pluginBatchConfirm(
+    id: string,
+    lockSha256: string,
+    policy: 'wait' | 'stop',
+    planDigest?: string
+  ): Promise<void>
+  pluginBatchCancel(id?: string): Promise<void>
+  onPluginBatch(
+    callback: (
+      state: import('../../electron/services/runtime/pluginConflictReport').PluginBatchSnapshot
+    ) => void
+  ): () => void
   pluginPreviewOpen(
     target: import('../../electron/services/runtime/pluginConflictReport').PluginPreviewTarget
   ): Promise<import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview>
@@ -304,7 +327,8 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   powerWarningStart?: () => Promise<void>
   /** 倒计时结束或取消：撤回置顶 */
   powerWarningEnd?: () => Promise<void>
-  appQuit: () => Promise<void>
+  appQuit: () => Promise<boolean>
+  appStopBackendForQuit?: () => Promise<{ success: boolean; error?: string }>
   appObserveBackendClose?: (request?: FrontendCloseRequest) => void
   /** 等待用户确认期间暂停退出兜底，保留关闭请求锁。 */
   appWaitForQuitConfirmation?: () => Promise<boolean>
@@ -433,7 +457,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   verifyMysteryAccessCode: (accessCode: string, context: MysteryAccessContext) => Promise<boolean>
 
   // 自定义外观包
-  listAppearances?: () => Promise<InstalledAppearance[]>
+  listAppearances?: () => Promise<AppearanceSummary[]>
   getAppearance?: (id: string) => Promise<InstalledAppearance | null>
   importAppearance?: (zipPath: string, replace?: boolean) => Promise<AppearanceImportResult>
   removeAppearance?: (id: string) => Promise<{ success: boolean; error?: string }>
@@ -498,8 +522,13 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
 
   // API 端点获取
   getApiEndpoint: (key: ElectronApiEndpointKey) => Promise<string>
+  localRdp?: import('../../electron/services/localRdpProtocol').LocalRdpInvoke
+  localRdpWaitIdle?: () => Promise<void>
+  localRdpOpenForTask?: (channelId: string, options?: { silent?: boolean }) => Promise<void>
   desktopSessionSupported?: () => Promise<boolean>
+  desktopReadRdpStatus?: () => Promise<DesktopRdpStatus>
   desktopSessionOpen?: (input: DesktopSessionRequest) => Promise<void>
+  desktopSessionAttachForTask?: (options?: { silent?: boolean }) => Promise<void>
   desktopSessionLogout?: () => Promise<string>
   desktopSessionConnectForTask?: () => Promise<DesktopSessionConnectResult>
   desktopSessionCancelTaskConnect?: (id: number) => Promise<void>
@@ -507,7 +536,11 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   desktopSessionGetPrompt?: () => Promise<DesktopSessionPrompt | null>
   desktopSessionRespondToPrompt?: (id: number, action: DesktopSessionPromptAction) => Promise<void>
   onDesktopSessionPrompt?: (callback: () => void) => () => void
-  desktopSessionRepair?: (plan: DesktopSessionRepair[]) => Promise<string | undefined>
+  desktopSessionRepair?: (
+    plan: DesktopSessionRepair[],
+    allowPreservePendingReboot?: boolean
+  ) => Promise<string | undefined>
+  desktopSessionUndoRepair?: (recordId: string) => Promise<string | undefined>
   desktopSessionPending?: () => Promise<DesktopSessionPendingRequest | null>
   desktopSessionStart?: (request: DesktopSessionStartRequest) => Promise<DesktopSessionStartResult>
   desktopSessionSetControlMode?: (
@@ -570,6 +603,12 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   checkRuntimeBackendUpdate: () => Promise<{
     updateAvailable: boolean
     precheckError?: string
+    /** 目标后端改变了插件 SDK，不能热更，只能下载完整安装包。 */
+    requiresFullUpgrade?: boolean
+    /** 候选已备好，但包版本有变化，下次启动换入前需确认方案。 */
+    confirmAtStartup?: boolean
+    /** 热更求解无解或查询未完成时的结构化冲突明细。 */
+    conflictReport?: import('../../electron/services/runtime/pluginConflictReport').PluginConflictReport
     staged?: boolean
     currentCommit?: string
     remoteCommit?: string

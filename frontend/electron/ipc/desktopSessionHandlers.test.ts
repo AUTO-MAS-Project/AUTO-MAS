@@ -1,27 +1,39 @@
 import { EventEmitter } from 'node:events'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { BrowserWindow } from 'electron'
+import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import { beforeEach, expect, it, vi } from 'vite-plus/test'
-import type { DesktopSessionControlMode } from '../services/desktopSessionProtocol'
+import type {
+  DesktopSessionControlMode,
+  DesktopSessionSnapshot,
+} from '../services/desktopSessionProtocol'
+import { promptLowPageZoom } from '../services/pageZoomPrompt'
 import { registerDesktopSession } from './desktopSessionHandlers'
 
+vi.mock('../services/logger', () => ({ getLogger: () => ({ info: vi.fn() }) }))
 vi.mock('./initializationHandlers', () => ({ getLocalApiEndpoint: () => 'http://127.0.0.1:1' }))
 
 const mocks = vi.hoisted(() => ({
   handle: vi.fn(),
   on: vi.fn(),
   start: vi.fn(),
+  waitForStart: vi.fn(async () => {}),
+  cancelStart: vi.fn(),
+  repair: vi.fn(),
+  undoRepair: vi.fn(),
   close: vi.fn(async () => {}),
   closeRisk: vi.fn(async () => ({
     adopted: false,
     controlMode: 'mas' as DesktopSessionControlMode,
+    sessionToken: null as string | null,
     unmanagedProcesses: [] as string[],
     active: false,
+    ...({} as { localSessionsActive?: boolean }),
     activeTasks: false,
     unmanagedPrograms: false,
   })),
   detach: vi.fn(async () => {}),
+  finalize: vi.fn(),
   changeWindow: vi.fn(),
   park: vi.fn(async () => true),
   messageBox: vi.fn(),
@@ -76,6 +88,7 @@ class TestWindow extends EventEmitter {
 }
 
 let preview: TestWindow | undefined
+let emitState: ((snapshot: DesktopSessionSnapshot) => void) | undefined
 const snapshot = { state: 'connecting' }
 const serviceState = { active: true, adopted: true }
 
@@ -95,6 +108,9 @@ vi.mock('../services/startupHardware/monitor', () => ({}))
 vi.mock('../services/featureAnalytics', () => ({}))
 vi.mock('../services/desktopSessionService', () => ({
   DesktopSessionService: class {
+    constructor(changed: (snapshot: DesktopSessionSnapshot) => void) {
+      emitState = changed
+    }
     get active() {
       return serviceState.active
     }
@@ -105,10 +121,13 @@ vi.mock('../services/desktopSessionService', () => ({
     closeRisk = mocks.closeRisk
     position = vi.fn()
     start = mocks.start
-    waitForStart = async () => {}
-    cancelPreviewStart = vi.fn()
+    repair = mocks.repair
+    undoRepair = mocks.undoRepair
+    waitForStart = mocks.waitForStart
+    cancelPreviewStart = mocks.cancelStart
     close = mocks.close
     detach = mocks.detach
+    finalizeForApplicationExit = mocks.finalize
     changeWindow = mocks.changeWindow
     parkForPrompt = mocks.park
   },
@@ -117,12 +136,15 @@ vi.mock('../services/desktopSessionService', () => ({
 beforeEach(() => {
   vi.clearAllMocks()
   preview = undefined
+  emitState = undefined
   snapshot.state = 'connecting'
   serviceState.active = true
   serviceState.adopted = true
   mocks.closeRisk.mockResolvedValue({
+    localSessionsActive: false,
     adopted: false,
     controlMode: 'mas',
+    sessionToken: null,
     unmanagedProcesses: [],
     active: false,
     activeTasks: false,
@@ -149,6 +171,27 @@ function openPreview(preferences = { minimizeToTray: false }, refresh = vi.fn(()
   invoke(main, 'open', { queueIds: [], resolution: 'primary' })
   return { bridge, main, window: preview! }
 }
+
+it('只允许已登记分身预览的当前顶层诊断页作为日志保存对话框的父窗口', () => {
+  const bridge = registerDesktopSession(
+    () => null,
+    '',
+    () => 'en-US'
+  )
+  bridge.showPreview()
+  const current = preview!
+  const eventFor = (win: TestWindow, frame = win.webContents.mainFrame) =>
+    ({ sender: win.webContents, senderFrame: frame }) as unknown as IpcMainInvokeEvent
+  const frame = current.webContents.mainFrame
+
+  expect(bridge.getPreviewOwner(eventFor(current))).toBe(current)
+  expect(bridge.getPreviewOwner(eventFor(new TestWindow()))).toBeNull()
+  expect(bridge.getPreviewOwner(eventFor(current, { url: frame.url }))).toBeNull()
+  frame.url = pathToFileURL(resolve('test-app/dist/index.html')).href + '#/settings'
+  expect(bridge.getPreviewOwner(eventFor(current))).toBeNull()
+  current.destroy()
+  expect(bridge.getPreviewOwner(eventFor(current))).toBeNull()
+})
 
 it.runIf(process.platform === 'win32' && process.arch === 'x64').each([false, true])(
   '未连接的预览直接关闭 (crashed=%s)',
@@ -179,6 +222,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
       activeTasks,
       adopted: false,
       controlMode,
+      sessionToken: 'original-slot',
       unmanagedPrograms: true,
       unmanagedProcesses: ['app.exe'],
     })
@@ -190,6 +234,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
           risk: { unmanagedProcesses: ['app.exe'] },
         })
       )
+      expect(invoke(window, 'prompt:get').risk).not.toHaveProperty('sessionToken')
       invoke(window, 'prompt:respond', invoke(window, 'prompt:get').id, choice)
     }
     close()
@@ -207,8 +252,45 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
       expect(mocks.close).not.toHaveBeenCalled()
     } else {
       expect(mocks.detach).not.toHaveBeenCalled()
-      expect(mocks.close).toHaveBeenCalledWith({ logoff: true, onlyIfIdle: false })
+      expect(mocks.close).toHaveBeenCalledWith({
+        logoff: true,
+        source: 'window',
+        sessionToken: 'original-slot',
+      })
     }
+  }
+)
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  'MAS 管理的分身在确认期间被替换，旧窗口决定不能注销新分身',
+  async () => {
+    const { window } = openPreview()
+    snapshot.state = 'connected'
+    mocks.closeRisk.mockResolvedValueOnce({
+      adopted: false,
+      active: true,
+      activeTasks: true,
+      controlMode: 'mas',
+      unmanagedPrograms: false,
+      unmanagedProcesses: [],
+      sessionToken: 'old-slot',
+    })
+    mocks.close.mockRejectedValueOnce(new Error('session_changed'))
+    window.emit('close', { preventDefault() {} })
+    await vi.waitFor(() =>
+      expect(invoke(window, 'prompt:get')).toMatchObject({ kind: 'close-running' })
+    )
+    invoke(window, 'prompt:respond', invoke(window, 'prompt:get').id, 'logoff')
+    await vi.waitFor(() =>
+      expect(invoke(window, 'prompt:get')).toMatchObject({ kind: 'close-failed' })
+    )
+    expect(mocks.close).toHaveBeenCalledExactlyOnceWith({
+      logoff: true,
+      source: 'window',
+      sessionToken: 'old-slot',
+    })
+    expect(window.destroyed).toBe(false)
+    invoke(window, 'prompt:respond', invoke(window, 'prompt:get').id, 'acknowledge')
   }
 )
 
@@ -262,7 +344,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
   const start = Promise.withResolvers<{ queues: [] }>()
   mocks.start.mockReturnValue(start.promise)
   const connecting = invoke(window, 'start', invoke(window, 'pending'))
-  const quitting = bridge.closeForAppQuit()
+  const quitting = bridge.confirmAppQuit()
   await vi.waitFor(() => expect(invoke(main, 'prompt:get')).toMatchObject({ kind: 'quit' }))
   snapshot.state = 'connected'
   start.resolve({ queues: [] })
@@ -286,7 +368,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     bridge.setRendererResponsive(main, false)
     mocks.messageBox.mockResolvedValueOnce({ response: 1 })
 
-    await expect(bridge.closeForAppQuit()).resolves.toBe(false)
+    await expect(bridge.confirmAppQuit()).resolves.toBe(false)
     expect(mocks.messageBox).toHaveBeenCalledWith(
       main,
       expect.objectContaining({ defaultId: 1, cancelId: 1 })
@@ -307,7 +389,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     const first = invoke(main, 'connect-for-task')
     const window = preview!
     const request = invoke(window, 'pending')
-    const quitting = bridge.closeForAppQuit()
+    const quitting = bridge.confirmAppQuit()
     await vi.waitFor(() => expect(invoke(main, 'prompt:get')).toMatchObject({ kind: 'quit' }))
 
     await invoke(window, 'start', request)
@@ -481,7 +563,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
       '',
       () => 'en-US'
     )
-    await expect(bridge.closeForAppQuit()).resolves.toBe(true)
+    await expect(bridge.confirmAppQuit()).resolves.toBe(true)
     expect(mocks.close).not.toHaveBeenCalled()
     expect(mocks.messageBox).not.toHaveBeenCalled()
   }
@@ -503,6 +585,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
     mocks.closeRisk.mockResolvedValueOnce({
       adopted: false,
       controlMode,
+      sessionToken: 'existing-slot',
       active: true,
       activeTasks: false,
       unmanagedPrograms: true,
@@ -517,7 +600,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
     )
     invoke(main, 'prompt:respond', invoke(main, 'prompt:get').id, action)
     await expect(closing).resolves.toBe('closed')
-    expect(mocks.close).toHaveBeenCalledWith({ logoff, onlyIfIdle: false })
+    expect(mocks.close).toHaveBeenCalledWith({ logoff })
     expect(mocks.detach).not.toHaveBeenCalled()
   }
 )
@@ -537,3 +620,399 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     expect(mocks.close).not.toHaveBeenCalled()
   }
 )
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  '后端确认退出后，只清理本地预览，不查询风险、不重复关闭会话',
+  async () => {
+    snapshot.state = 'connected'
+    const { bridge, main, window } = openPreview()
+    const destroy = vi.spyOn(window, 'destroy')
+    bridge.finalizePreviewForQuit()
+    bridge.finalizePreviewForQuit()
+
+    expect(mocks.finalize).toHaveBeenCalledOnce()
+    expect(destroy).toHaveBeenCalledOnce()
+    expect(mocks.closeRisk).not.toHaveBeenCalled()
+    expect(mocks.close).not.toHaveBeenCalled()
+    expect(mocks.detach).not.toHaveBeenCalled()
+    await expect(invoke(main, 'connect-for-task')).resolves.toBe('cancelled')
+    expect(preview).toBe(window)
+  }
+)
+
+it('只关本地窗口的原生确认默认取消，不查询预览或结束远端会话', async () => {
+  const main = new TestWindow()
+  const bridge = registerDesktopSession(
+    () => main as unknown as BrowserWindow,
+    '',
+    () => 'en-US'
+  )
+  mocks.messageBox.mockResolvedValueOnce({ response: 0 }).mockResolvedValueOnce({ response: 1 })
+  await expect(bridge.confirmLocalWindowExit()).resolves.toBe(false)
+  expect(mocks.messageBox).toHaveBeenCalledWith(
+    main,
+    expect.objectContaining({
+      defaultId: 0,
+      cancelId: 0,
+      buttons: ['Cancel', 'Close local windows only'],
+      message: expect.stringContaining('cleanup could not be confirmed'),
+    })
+  )
+  await expect(bridge.confirmLocalWindowExit()).resolves.toBe(true)
+  expect(mocks.closeRisk).not.toHaveBeenCalled()
+  expect(mocks.close).not.toHaveBeenCalled()
+  expect(mocks.detach).not.toHaveBeenCalled()
+})
+
+it('拒绝非预览窗口调用环境修复和撤销', () => {
+  const main = new TestWindow()
+  registerDesktopSession(
+    () => main as unknown as BrowserWindow,
+    '',
+    () => 'en-US'
+  )
+  expect(invoke(main, 'repair', ['rdp_local_disabled'], true)).toBe('invalid_request')
+  expect(invoke(main, 'undo-repair', 'repair-record')).toBe('invalid_request')
+  expect(mocks.repair).not.toHaveBeenCalled()
+  expect(mocks.undoRepair).not.toHaveBeenCalled()
+})
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  '只在验证后的预览窗口内透传本次同意和当前撤销编号',
+  () => {
+    const { window } = openPreview()
+    invoke(window, 'repair', ['rdp_local_disabled'], true)
+    invoke(window, 'undo-repair', 'repair-record')
+    expect(mocks.repair).toHaveBeenCalledExactlyOnceWith(['rdp_local_disabled'], true)
+    expect(mocks.undoRepair).toHaveBeenCalledExactlyOnceWith('repair-record')
+  }
+)
+
+it('应用退出正在确认时拒绝环境修复与撤销，取消后恢复准入', async () => {
+  // Only the platform predicate changes; the preview, service and dialogs are test doubles.
+  vi.stubGlobal(
+    'process',
+    Object.create(process, { platform: { value: 'win32' }, arch: { value: 'x64' } })
+  )
+  const risk = {
+    adopted: false,
+    controlMode: 'mas' as const,
+    sessionToken: null,
+    unmanagedProcesses: [],
+    active: true,
+    activeTasks: false,
+    unmanagedPrograms: false,
+  }
+  const pendingRisk = Promise.withResolvers<typeof risk>()
+  let quitting: Promise<boolean> | undefined
+  try {
+    const { bridge, main, window } = openPreview()
+    bridge.setRendererResponsive(main as unknown as BrowserWindow, false)
+    mocks.messageBox.mockResolvedValueOnce({ response: 1 })
+    mocks.closeRisk.mockReturnValueOnce(pendingRisk.promise)
+    quitting = bridge.confirmAppQuit()
+    expect(mocks.closeRisk).toHaveBeenCalledOnce()
+
+    expect(invoke(window, 'repair', ['rdp_local_disabled'], true)).toBe('busy')
+    expect(invoke(window, 'undo-repair', 'repair-record')).toBe('busy')
+    expect(mocks.repair).not.toHaveBeenCalled()
+    expect(mocks.undoRepair).not.toHaveBeenCalled()
+
+    pendingRisk.resolve(risk)
+    await expect(quitting).resolves.toBe(false)
+    invoke(window, 'repair', ['rdp_local_disabled'], true)
+    invoke(window, 'undo-repair', 'repair-record')
+    expect(mocks.repair).toHaveBeenCalledExactlyOnceWith(['rdp_local_disabled'], true)
+    expect(mocks.undoRepair).toHaveBeenCalledExactlyOnceWith('repair-record')
+  } finally {
+    pendingRisk.resolve(risk)
+    await quitting
+    vi.unstubAllGlobals()
+  }
+})
+
+it.each(['cancel', 'accept', 'unavailable', 'fallback'])(
+  'requires quit consent for local sessions (%s)',
+  async decision => {
+    vi.stubGlobal(
+      'process',
+      Object.create(process, { platform: { value: 'win32' }, arch: { value: 'x64' } })
+    )
+    try {
+      const main = new TestWindow()
+      const bridge = registerDesktopSession(
+        () => main as unknown as BrowserWindow,
+        '',
+        () => 'en-US'
+      )
+      serviceState.active = false
+      mocks.closeRisk.mockResolvedValueOnce({
+        active: true,
+        activeTasks: false,
+        adopted: false,
+        controlMode: 'mas',
+        sessionToken: null,
+        unmanagedProcesses: [],
+        unmanagedPrograms: false,
+        localSessionsActive: true,
+      })
+      const fallback = decision === 'unavailable' || decision === 'fallback'
+      if (fallback) {
+        main.crashed = true
+        if (decision === 'unavailable')
+          mocks.messageBox.mockRejectedValueOnce(new Error('native dialog unavailable'))
+        else mocks.messageBox.mockResolvedValueOnce({ response: 1 })
+      }
+      const result = bridge.confirmAppQuit()
+      if (!fallback) {
+        await vi.waitFor(() =>
+          expect(invoke(main, 'prompt:get')).toMatchObject({
+            kind: 'confirmation',
+            danger: true,
+            detail: expect.stringContaining('MAS-managed sessions will sign out'),
+          })
+        )
+        const { id } = invoke(main, 'prompt:get')
+        invoke(main, 'prompt:respond', id, 'logoff')
+        expect(invoke(main, 'prompt:get').id).toBe(id)
+        invoke(main, 'prompt:respond', id, decision === 'accept' ? 'confirm' : 'cancel')
+        expect(mocks.messageBox).not.toHaveBeenCalled()
+      }
+      await expect(result).resolves.toBe(decision === 'accept' || decision === 'fallback')
+      expect(mocks.closeRisk).toHaveBeenCalledWith('app')
+      if (fallback)
+        expect(mocks.messageBox).toHaveBeenCalledWith(
+          main,
+          expect.objectContaining({
+            cancelId: 0,
+            defaultId: 0,
+            message: expect.stringContaining('MAS-managed sessions will sign out'),
+          })
+        )
+      expect(mocks.close).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+)
+
+it('只在旧预览取消启动并完成收尾后允许新预览启动', async () => {
+  const main = new TestWindow()
+  const bridge = registerDesktopSession(
+    () => main as unknown as BrowserWindow,
+    '',
+    () => 'en-US'
+  )
+  // Open only a mocked renderer. No native session, platform override or network.
+  bridge.showPreview()
+  const before = preview!
+  const settle = Promise.withResolvers<void>()
+  mocks.waitForStart.mockReturnValueOnce(settle.promise)
+  before.emit('close', { preventDefault() {} })
+  const request = { queueIds: [], resolution: 'primary' }
+  expect(mocks.cancelStart).toHaveBeenCalledOnce()
+  expect(before.destroyed).toBe(false)
+  await expect(invoke(before, 'start', request)).resolves.toMatchObject({
+    code: 'session_preview_closing',
+  })
+  expect(mocks.start).not.toHaveBeenCalled()
+
+  settle.resolve()
+  await vi.waitFor(() => expect(before.destroyed).toBe(true))
+  bridge.showPreview()
+  const after = preview!
+  const [, bounds] = mocks.on.mock.calls.find(([name]) => name === 'desktop-session:bounds')!
+  bounds(
+    { sender: after.webContents, senderFrame: after.webContents.mainFrame },
+    { x: 0, y: 0, width: 500, height: 300 }
+  )
+  mocks.start.mockResolvedValueOnce({ queues: [] })
+  await expect(invoke(after, 'start', request)).resolves.toEqual({ queues: [] })
+  expect(mocks.start).toHaveBeenCalledOnce()
+  expect(mocks.close).not.toHaveBeenCalled()
+})
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  'keeps the native preview parked while main-window quit consent is waiting or visible',
+  async () => {
+    const { bridge, main, window } = openPreview()
+    const parked = Promise.withResolvers<boolean>()
+    mocks.park.mockReturnValueOnce(parked.promise)
+    const quitting = bridge.confirmAppQuit()
+    await vi.waitFor(() => expect(mocks.park).toHaveBeenCalledOnce())
+    expect(invoke(main, 'prompt:get')).toBeNull()
+    window.emit('restore')
+    expect(mocks.changeWindow).toHaveBeenLastCalledWith('hidden')
+    bridge.showPreview()
+    expect(window.focus).not.toHaveBeenCalled()
+    parked.resolve(true)
+    await vi.waitFor(() => expect(invoke(main, 'prompt:get')).toMatchObject({ kind: 'quit' }))
+    window.emit('restore')
+    expect(mocks.changeWindow).toHaveBeenLastCalledWith('hidden')
+    invoke(main, 'prompt:respond', invoke(main, 'prompt:get').id, 'cancel')
+    await expect(quitting).resolves.toBe(false)
+    expect(mocks.changeWindow).toHaveBeenLastCalledWith('visible')
+    expect(mocks.close).not.toHaveBeenCalled()
+    expect(mocks.detach).not.toHaveBeenCalled()
+  }
+)
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  'falls back to an owned native dialog on park failure and never resumes over that dialog',
+  async () => {
+    const { bridge, main, window } = openPreview()
+    mocks.park.mockResolvedValueOnce(false)
+    const answer = Promise.withResolvers<{ response: number }>()
+    mocks.messageBox.mockReturnValueOnce(answer.promise)
+    const quitting = bridge.confirmAppQuit()
+    await vi.waitFor(() =>
+      expect(mocks.messageBox).toHaveBeenCalledWith(main, expect.objectContaining({ cancelId: 1 }))
+    )
+    expect(invoke(main, 'prompt:get')).toBeNull()
+    window.emit('restore')
+    expect(mocks.changeWindow).toHaveBeenLastCalledWith('hidden')
+    answer.resolve({ response: 1 })
+    await expect(quitting).resolves.toBe(false)
+    expect(mocks.changeWindow).toHaveBeenLastCalledWith('visible')
+    expect(mocks.close).not.toHaveBeenCalled()
+  }
+)
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  'parks an in-flight preview that attaches during native quit consent',
+  async () => {
+    const { bridge, main, window } = openPreview()
+    const [, bounds] = mocks.on.mock.calls.find(([name]) => name === 'desktop-session:bounds')!
+    bounds(
+      { sender: window.webContents, senderFrame: window.webContents.mainFrame },
+      { x: 0, y: 0, width: 500, height: 300 }
+    )
+    const attach = Promise.withResolvers<{ queues: [] }>()
+    mocks.start.mockReturnValueOnce(attach.promise)
+    const connecting = invoke(window, 'start', invoke(window, 'pending'))
+    expect(mocks.start).toHaveBeenCalledOnce()
+
+    mocks.park.mockResolvedValueOnce(false)
+    const answer = Promise.withResolvers<{ response: number }>()
+    mocks.messageBox.mockReturnValueOnce(answer.promise)
+    const quitting = bridge.confirmAppQuit()
+    await vi.waitFor(() =>
+      expect(mocks.messageBox).toHaveBeenCalledWith(main, expect.objectContaining({ cancelId: 1 }))
+    )
+    expect(mocks.park).toHaveBeenCalledWith('confirmation')
+    expect(invoke(main, 'prompt:get')).toBeNull()
+    window.emit('ready-to-show')
+    expect(window.show).not.toHaveBeenCalled()
+    mocks.changeWindow.mockClear()
+    snapshot.state = 'connected'
+    const state: DesktopSessionSnapshot = {
+      state: 'connected',
+      windowState: 'visible',
+      sessionId: 7,
+      checks: [],
+      busy: false,
+      executing: false,
+    }
+    emitState?.(state)
+    expect(mocks.changeWindow).toHaveBeenLastCalledWith('hidden')
+    // Re-embedding the same native session also needs to park again.
+    emitState?.(state)
+    expect(mocks.changeWindow).toHaveBeenCalledTimes(2)
+    attach.resolve({ queues: [] })
+    await connecting
+
+    answer.resolve({ response: 1 })
+    await expect(quitting).resolves.toBe(false)
+    expect(window.show).toHaveBeenCalledOnce()
+    expect(mocks.changeWindow).toHaveBeenLastCalledWith('visible')
+    expect(mocks.close).not.toHaveBeenCalled()
+  }
+)
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64')(
+  'keeps the preview parked for a native-only local-window exit and respects minimization',
+  async () => {
+    const { bridge, window } = openPreview()
+    const answer = Promise.withResolvers<{ response: number }>()
+    mocks.messageBox.mockReturnValueOnce(answer.promise)
+    const confirming = bridge.confirmLocalWindowExit()
+    window.emit('restore')
+    expect(mocks.changeWindow).toHaveBeenLastCalledWith('hidden')
+    window.minimize()
+    answer.resolve({ response: 0 })
+    await expect(confirming).resolves.toBe(false)
+    expect(mocks.changeWindow).toHaveBeenLastCalledWith('minimized')
+    expect(mocks.close).not.toHaveBeenCalled()
+  }
+)
+
+it.each(['confirm', 'cancel', 'threshold', 'unresponsive', 'undelivered'])(
+  '低缩放提示只在确认后恢复默认比例 (%s)',
+  async scenario => {
+    const main = new TestWindow()
+    const owner = main as unknown as BrowserWindow
+    const setZoomFactor = vi.fn()
+    Object.assign(main.webContents, {
+      getZoomFactor: () => (scenario === 'threshold' ? 0.75 : 0.65),
+      setZoomFactor,
+    })
+    const bridge = registerDesktopSession(
+      () => owner,
+      '',
+      () => 'zh-CN'
+    )
+    const fallback = scenario === 'unresponsive' || scenario === 'undelivered'
+    if (fallback) mocks.messageBox.mockResolvedValueOnce({ response: 0 })
+    vi.useFakeTimers()
+    try {
+      const result = promptLowPageZoom(owner, 'zh-CN', bridge.confirmInApp)
+      if (scenario === 'unresponsive') main.emit('unresponsive')
+      else if (scenario === 'undelivered') await vi.advanceTimersByTimeAsync(6000)
+      else if (scenario !== 'threshold') {
+        const prompt = invoke(main, 'prompt:get')
+        expect(prompt).toMatchObject({
+          kind: 'confirmation',
+          confirm: '恢复到 100%',
+          cancel: '保持当前缩放',
+          danger: false,
+        })
+        await vi.advanceTimersByTimeAsync(6000)
+        invoke(main, 'prompt:respond', prompt.id, scenario)
+      }
+      await result
+      expect(invoke(main, 'prompt:get')).toBeNull()
+      expect(mocks.messageBox).toHaveBeenCalledTimes(fallback ? 1 : 0)
+      if (scenario === 'confirm' || fallback) expect(setZoomFactor).toHaveBeenCalledWith(1)
+      else expect(setZoomFactor).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+)
+
+it('静默模式启动桌面分身任务时最小化主窗口并隐藏至托盘不占任务栏', async () => {
+  const main = new TestWindow()
+  const refresh = vi.fn(() => true)
+  const bridge = registerDesktopSession(
+    () => main as unknown as BrowserWindow,
+    '',
+    () => 'zh-CN',
+    () => ({ minimizeToTray: false, resolution: '1080p' }),
+    { refresh }
+  )
+  bridge.attachForTask({ silent: true })
+  expect(main.isMinimized()).toBe(true)
+  expect(preview).toBeDefined()
+  expect(preview!.setSkipTaskbar).toHaveBeenCalledWith(true)
+  expect(refresh).toHaveBeenCalledWith(true)
+  preview!.emit('ready-to-show')
+  expect(preview!.show).not.toHaveBeenCalled()
+  expect(bridge.hiddenToTray).toBe(true)
+  expect(bridge.canShowPreview).toBe(true)
+
+  // 非静默模式再次触发时恢复显示预览窗口并取消隐藏任务栏。
+  bridge.attachForTask({ silent: false })
+  expect(preview!.setSkipTaskbar).toHaveBeenCalledWith(false)
+  expect(preview!.show).toHaveBeenCalled()
+  expect(bridge.hiddenToTray).toBe(false)
+})

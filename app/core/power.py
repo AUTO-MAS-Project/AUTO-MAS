@@ -41,7 +41,7 @@ class _PowerManager:
         """设置待执行意图及倒计时秒数；已有电源任务不覆盖，非强制仅填补空意图。"""
         if overwrite:
             ChangeGate.check_accepting()
-        elif ChangeGate.active:
+        elif not ChangeGate.accepting:
             return False
         if self.power_task is not None or (
             not overwrite and self.signal != PowerSignal.NO_ACTION
@@ -66,7 +66,7 @@ class _PowerManager:
     async def start_power_task(self) -> bool:
         """消费待执行意图并启动唯一倒计时；重复触发直接跳过。"""
         if (
-            ChangeGate.active
+            not ChangeGate.accepting
             or self.power_task is not None
             or self.signal == PowerSignal.NO_ACTION
         ):
@@ -112,19 +112,38 @@ class _PowerManager:
 
         if mode == PowerSignal.NO_ACTION:
             return
-        if mode not in {PowerSignal.KILL_SELF, PowerSignal.RESTART_SELF}:
-            if mode not in power.supported_actions:
-                raise RuntimeError(f"当前平台不支持电源操作: {mode}")
-            if mode in {PowerSignal.SHUTDOWN, PowerSignal.REBOOT, PowerSignal.LOGOFF}:
-                from app.core import GameManager
-
-                await GameManager.close_devices()
-            # TODO(退出时序优化)：本轮保留先发系统动作再请求应用退出的顺序。
-            # /t 0、/f 可能先终止本进程，不能保证后台收尾及时完成。
+        app_only = mode in {PowerSignal.KILL_SELF, PowerSignal.RESTART_SELF}
+        if not app_only and mode not in power.supported_actions:
+            raise RuntimeError(f"当前平台不支持电源操作: {mode}")
+        if mode in {PowerSignal.SLEEP, PowerSignal.HIBERNATE}:
+            # 睡眠／休眠恢复后继续运行，不停止宿主和会话。
             await power.execute(mode)
-        # 睡眠／休眠恢复后继续运行，不触发 teardown 停止调度和后台任务。
-        if mode not in {PowerSignal.SLEEP, PowerSignal.HIBERNATE}:
-            ShutdownCoordinator.request_exit(restart=mode == PowerSignal.RESTART_SELF)
+            return
+
+        prepared = await ShutdownCoordinator.prepare_quit(
+            "restart" if mode == PowerSignal.RESTART_SELF else "normal",
+            keep_power=asyncio.current_task() is self.power_task,
+            backend_initiated=True,
+        )
+        try:
+            if not app_only:
+                if mode in {
+                    PowerSignal.SHUTDOWN,
+                    PowerSignal.REBOOT,
+                    PowerSignal.LOGOFF,
+                }:
+                    from app.core import GameManager
+
+                    await GameManager.close_devices()
+                # /t 0、/f 可能立即终止本进程，先确认分身收尾再交给系统。
+                ShutdownCoordinator.check_prepared(prepared)
+                await power.execute(mode)
+            await ShutdownCoordinator.finish_prepared_exit(prepared)
+        except BaseException:
+            ShutdownCoordinator.abort_quit(
+                prepared.reason, prepared.instance_id, prepared.preparation_id
+            )
+            raise
 
     def get_power_countdown_snapshot(self) -> PowerCountdownSnapshot:
         active = bool(

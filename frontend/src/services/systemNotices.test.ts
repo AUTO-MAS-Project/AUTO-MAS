@@ -1,7 +1,11 @@
 import { renderToString } from '@vue/server-renderer'
 import { createSSRApp, type VNode } from 'vue'
 import { expect, it, vi } from 'vite-plus/test'
-import { WS_EXECUTION_SESSION_PROMPT, WS_PLUGIN_MESSAGE } from './websocket/types'
+import {
+  WS_EXECUTION_SESSION_PREVIEW,
+  WS_EXECUTION_SESSION_PROMPT,
+  WS_PLUGIN_MESSAGE,
+} from './websocket/types'
 
 interface Notice {
   message: string
@@ -36,6 +40,38 @@ it('重连重投复用同一会话提示，宿主结束等待时清除', async (
     await vi.waitFor(() => expect(sessionPrompt.value).toBeUndefined())
   } finally {
     dispose()
+  }
+})
+
+it('执行会话预览通知按会话类型与静默模式转发到 Electron', async () => {
+  const desktopSessionAttachForTask = vi.fn()
+  const localRdpOpenForTask = vi.fn()
+  vi.stubGlobal('window', {
+    electronAPI: {
+      getLogger: () => ({ warn: vi.fn() }),
+      desktopSessionAttachForTask,
+      localRdpOpenForTask,
+    },
+  })
+  const { bootstrapSystemNotices, disposeSystemNotices } = await import('./systemNotices')
+  const { dispatchMessage } = await import('./websocket/subscriptions')
+  bootstrapSystemNotices()
+  try {
+    dispatchMessage({
+      id: 'child_session',
+      type: WS_EXECUTION_SESSION_PREVIEW,
+      data: { target: 'child_session', kind: 'child_session', silent: true },
+    })
+    dispatchMessage({
+      id: 'local_user',
+      type: WS_EXECUTION_SESSION_PREVIEW,
+      data: { target: 'local_user:u3', kind: 'local_user', channelId: 'u3', silent: false },
+    })
+    expect(desktopSessionAttachForTask).toHaveBeenCalledWith({ silent: true })
+    expect(localRdpOpenForTask).toHaveBeenCalledWith('u3', { silent: false })
+  } finally {
+    disposeSystemNotices()
+    vi.unstubAllGlobals()
   }
 })
 

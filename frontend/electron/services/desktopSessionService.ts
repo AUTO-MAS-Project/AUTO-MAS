@@ -1,14 +1,19 @@
+import { desktopSessionBlock } from './desktopSessionBlock'
 import { getLocalApiEndpoint } from '../ipc/initializationHandlers'
 import { beginMainFeature } from './featureAnalytics'
+import { previewTargets, dispatchTargets, type TemporaryPlan } from './temporarySessionTasks'
 import { desktopSessionControlToken } from './desktopSessionControl'
-import type {
-  DesktopQueueResult,
-  DesktopSessionCloseRisk,
-  DesktopSessionControlMode,
-  DesktopSessionStatus,
-  DesktopSessionRequest,
-  DesktopSessionSnapshot,
-  DesktopSessionStartResult,
+import {
+  desktopSessionRebootCode,
+  type DesktopQueueResult,
+  type DesktopSessionCloseRisk,
+  type DesktopSessionControlMode,
+  type DesktopSessionPendingReboot,
+  type DesktopSessionRepair,
+  type DesktopSessionStatus,
+  type DesktopSessionRequest,
+  type DesktopSessionSnapshot,
+  type DesktopSessionStartResult,
 } from './desktopSessionProtocol'
 
 export type DesktopSessionCloseOutcome = 'closed' | 'blocked' | 'unverified'
@@ -18,13 +23,10 @@ type StartPrompts = {
     main: DesktopQueueResult[]
   }) => Promise<'split' | 'desktop' | 'cancel' | null>
 }
-type Candidate = {
-  itemId: string
-  scriptId: string
-  label: string
-  reason?: DesktopQueueResult['reason']
-}
-type Plan = DesktopQueueResult & { items?: Candidate[] }
+type EnvironmentChange =
+  | { repairs: DesktopSessionRepair[]; allowPreservePendingReboot: boolean }
+  | { undoRepair: string }
+type EnvironmentResult = { code?: string; pendingReboot?: DesktopSessionPendingReboot }
 
 async function command<T>(action: string, body: object = {}, abort?: AbortSignal): Promise<T> {
   const timeout = AbortSignal.timeout(135000)
@@ -54,7 +56,10 @@ export class DesktopSessionService {
   private views = Promise.resolve()
   private startAbort?: AbortController
   private statusTimer?: NodeJS.Timeout
+  private applicationExiting = false
   private statusRevision = 0
+  private diagnosticsRevision = 0
+  private changingEnvironment = false
   constructor(
     private readonly changed: (snapshot: DesktopSessionSnapshot) => void,
     private readonly tasksStarted: (tasks: DesktopQueueResult[]) => void
@@ -64,6 +69,7 @@ export class DesktopSessionService {
     return this.snapshot.busy || this.snapshot.state === 'connected'
   }
   private patch(patch: Partial<DesktopSessionSnapshot>) {
+    if (this.applicationExiting) return
     const sessionId = this.snapshot.sessionId
     this.snapshot = { ...this.snapshot, ...patch }
     if (this.snapshot.sessionId !== sessionId) this.statusRevision++
@@ -76,8 +82,9 @@ export class DesktopSessionService {
   }
 
   private watchStatus(sessionId: number) {
-    if (this.statusTimer) return
+    if (this.applicationExiting || this.statusTimer) return
     this.statusTimer = setTimeout(async () => {
+      if (this.applicationExiting) return
       const revision = this.statusRevision
       try {
         const state = await command<DesktopSessionStatus>('status', {}, AbortSignal.timeout(5000))
@@ -100,17 +107,14 @@ export class DesktopSessionService {
         state: 'idle',
         sessionId: undefined,
         controlMode: undefined,
-        idleClosePolicy: undefined,
         executing: false,
       })
     } else if (
       this.snapshot.controlMode !== state.controlMode ||
-      this.snapshot.idleClosePolicy !== state.idleClosePolicy ||
       this.snapshot.executing !== state.activeTasks
     ) {
       this.patch({
         controlMode: state.controlMode ?? undefined,
-        idleClosePolicy: state.idleClosePolicy,
         executing: state.activeTasks,
       })
     }
@@ -134,46 +138,102 @@ export class DesktopSessionService {
   }
 
   async check() {
+    return this.changingEnvironment ? this.snapshot : this.refreshDiagnostics()
+  }
+
+  private async refreshDiagnostics() {
+    const revision = ++this.diagnosticsRevision
     try {
       const data = await command<
-        Pick<DesktopSessionSnapshot, 'checks' | 'repairPlan'> & { logFolder: string }
+        Pick<DesktopSessionSnapshot, 'checks' | 'repairPlan' | 'pendingReboot' | 'code'> & {
+          logFolder: string
+        }
       >('diagnostics')
+      if (revision !== this.diagnosticsRevision) return this.snapshot
       this.logFolder = data.logFolder
-      const blocked = data.checks.some(c => c.required && !c.ok)
+      // A failed record lookup isn't evidence that Windows has rebooted or that
+      // the record was cleared. Only a successful check can clear a known record.
+      const pendingReboot =
+        data.pendingReboot ?? (data.code ? this.snapshot.pendingReboot : undefined)
+      const blocked = data.code || pendingReboot || data.checks.some(c => c.required && !c.ok)
       this.patch({
         checks: data.checks,
-        repairPlan: data.repairPlan,
-        state: blocked ? 'blocked' : this.active ? 'connected' : 'idle',
-        code: undefined,
+        repairPlan: data.code || pendingReboot ? [] : data.repairPlan,
+        pendingReboot,
+        state: this.snapshot.sessionId ? 'connected' : blocked ? 'blocked' : 'idle',
+        code: data.code,
       })
     } catch {
-      this.patch({ state: 'blocked', code: 'host_unavailable' })
+      if (revision === this.diagnosticsRevision)
+        this.patch({ state: 'blocked', code: 'host_unavailable' })
     }
     return this.snapshot
   }
 
-  async repair(approved: unknown) {
-    const plan = this.snapshot.repairPlan
+  async repair(approved: unknown, allowPreservePendingReboot: unknown = false) {
+    const { repairPlan: plan, pendingReboot } = this.snapshot
     if (
       this.active ||
+      pendingReboot ||
       !plan?.length ||
       !Array.isArray(approved) ||
       approved.length !== plan.length ||
-      !plan.every(item => approved.includes(item))
+      !plan.every(item => approved.includes(item)) ||
+      typeof allowPreservePendingReboot !== 'boolean'
     )
       return 'environment_changed'
-    const operation = beginMainFeature('desktop_session_environment_repair_finished')
+    return this.changeEnvironment({ repairs: plan, allowPreservePendingReboot })
+  }
+
+  async undoRepair(recordId: unknown) {
+    const pending = this.snapshot.pendingReboot
+    if (
+      this.active ||
+      !pending?.canUndo ||
+      typeof recordId !== 'string' ||
+      pending.recordId !== recordId
+    )
+      return 'environment_changed'
+    return this.changeEnvironment({ undoRepair: recordId })
+  }
+
+  private async changeEnvironment(body: EnvironmentChange) {
+    const operation =
+      'repairs' in body
+        ? beginMainFeature('desktop_session_environment_repair_finished')
+        : undefined
+    this.changingEnvironment = true
+    // A check that started before this mutation cannot supersede its result.
+    this.diagnosticsRevision++
     this.patch({ busy: true })
     try {
-      const result = await command<{ code?: string }>('diagnostics', { repairs: plan })
-      operation.finish({ outcome: result.code ? 'failure' : 'success' })
+      const result = await command<EnvironmentResult>('diagnostics', body)
+      operation?.finish({
+        outcome:
+          result.code === 'environment_repair_cancelled'
+            ? 'cancelled'
+            : result.code
+              ? 'failure'
+              : result.pendingReboot
+                ? 'partial'
+                : 'success',
+      })
+      if (result.pendingReboot) {
+        this.patch({ pendingReboot: result.pendingReboot, repairPlan: [], state: 'blocked' })
+      } else if ('undoRepair' in body && !result.code) {
+        this.patch({ pendingReboot: undefined })
+      }
       return result.code
     } catch {
-      operation.finish({ outcome: 'failure' })
+      operation?.finish({ outcome: 'failure' })
       return 'host_unavailable'
     } finally {
-      this.patch({ busy: false })
-      await this.check()
+      try {
+        await this.refreshDiagnostics()
+      } finally {
+        this.changingEnvironment = false
+        this.patch({ busy: false })
+      }
     }
   }
 
@@ -184,7 +244,22 @@ export class DesktopSessionService {
     prompts?: StartPrompts,
     forTask = false
   ): Promise<DesktopSessionStartResult> {
-    if (this.starting) return Promise.resolve({ code: 'busy', queues: [] })
+    if (this.applicationExiting || this.starting || this.snapshot.busy) {
+      const reason = this.applicationExiting
+        ? 'quit'
+        : this.starting
+          ? 'start'
+          : this.changingEnvironment
+            ? 'environment'
+            : 'unknown'
+      return Promise.resolve({ code: desktopSessionBlock('service', reason), queues: [] })
+    }
+    if (this.snapshot.pendingReboot && !this.snapshot.sessionId) {
+      return Promise.resolve({
+        code: desktopSessionRebootCode(this.snapshot.pendingReboot.status),
+        queues: [],
+      })
+    }
     this.patch({ busy: true, code: undefined })
     const controller = new AbortController()
     this.startAbort = controller
@@ -213,26 +288,18 @@ export class DesktopSessionService {
     let attached = false
     try {
       const { queueIds, ...options } = input
-      let results: Plan[] = []
-      let targets: Plan[] = []
+      let results: TemporaryPlan[] = []
+      let targets: TemporaryPlan[] = []
       let confirmedMain: [string, string][] = []
       if (signal.aborted) return { queues: [] }
       if (queueIds.length) {
         // 预览派发只读取配置。确认后才连接，避免闲置计时器在用户选择时开始。
-        const plan = await command<{ results: Plan[] }>(
-          'temporary',
-          {
-            targets: queueIds,
-            preview: true,
-          },
-          signal
-        )
-        results = plan.results
+        results = await previewTargets(command, queueIds, { signal })
         if (signal.aborted) return { queues: [] }
         const desktop: DesktopQueueResult[] = []
         const main: DesktopQueueResult[] = []
-        const approvals: [string, string][] = []
         for (const row of results) {
+          if (row.code) continue
           for (const item of row.items ?? []) {
             const list = item.reason ? main : desktop
             list.push({
@@ -243,20 +310,57 @@ export class DesktopSessionService {
               code: item.reason ? 'unsupported_target' : '',
               taskId: '',
             })
-            if (item.reason) approvals.push([item.itemId, item.scriptId])
           }
         }
         const choice = main.length
           ? await prompts?.confirmTaskDispatch({ desktop, main })
           : 'desktop'
         if (!choice || choice === 'cancel' || signal.aborted) return { queues: [] }
-        targets = results.filter(row => row.items?.some(item => !item.reason || choice === 'split'))
+        targets = results.filter(
+          row => !row.code && row.items?.some(item => !item.reason || choice === 'split')
+        )
         if (!targets.length) return { queues: results.filter(row => row.code) }
-        if (choice === 'split') confirmedMain = approvals
+        if (
+          main.length &&
+          !this.snapshot.sessionId &&
+          targets.some(row => row.items?.some(item => !item.reason))
+        ) {
+          // A confirmation may stay open while the schedule/config changes. Do not open a
+          // new Windows session solely for a plan that is already stale. Final admission is
+          // still the backend's job; a change during login must be detected there as well.
+          const current = new Map(
+            (
+              await previewTargets(
+                command,
+                targets.map(row => row.queueId),
+                { signal }
+              )
+            ).map(row => [row.queueId, row])
+          )
+          if (signal.aborted) return { queues: [] }
+          const rejected = new Map<string, TemporaryPlan>()
+          targets = targets.filter(row => {
+            const next = current.get(row.queueId)
+            if (next && !next.code && next.planRevision === row.planRevision) return true
+            rejected.set(
+              row.queueId,
+              next?.code ? next : { ...row, code: 'temporary_plan_changed' }
+            )
+            return false
+          })
+          results = results.map(row => rejected.get(row.queueId) ?? row)
+          if (!targets.length) return { queues: results.filter(row => row.code) }
+        }
+        if (choice === 'split')
+          confirmedMain = targets.flatMap(row =>
+            (row.items ?? []).flatMap(item =>
+              item.reason ? [[item.itemId, item.scriptId] as [string, string]] : []
+            )
+          )
       }
 
-      const mainOnly =
-        queueIds.length > 0 && !targets.some(row => row.items?.some(item => !item.reason))
+      const desktopTargets = targets.filter(row => row.items?.some(item => !item.reason))
+      const mainOnly = queueIds.length > 0 && !desktopTargets.length
       if (!mainOnly) {
         const previousSession = this.snapshot.sessionId
         connecting = true
@@ -265,50 +369,64 @@ export class DesktopSessionService {
           sessionId: number
           size: [number, number]
           controlMode: DesktopSessionControlMode
-          idleClosePolicy: DesktopSessionStatus['idleClosePolicy']
           code?: string
-        }>('attach', { ...options, owner: owner.toString(), bounds, forTask }, signal)
+        }>(
+          'attach',
+          {
+            ...options,
+            owner: owner.toString(),
+            bounds,
+            forTask,
+            ...(desktopTargets.length
+              ? {
+                  expectedRevisions: Object.fromEntries(
+                    desktopTargets.map(row => [row.queueId, row.planRevision])
+                  ),
+                }
+              : {}),
+          },
+          signal
+        )
         if (signal.aborted) {
-          if (!view.code && view.sessionId !== previousSession)
+          if (!this.applicationExiting && !view.code && view.sessionId !== previousSession)
             await this.view({ action: 'detach' })
           throw signal.reason
         }
-        if (view.code) throw new Error(view.code)
+        if (view.code === 'temporary_plan_changed') {
+          operation?.finish({ outcome: 'failure', reason_kind: 'connection' })
+          return {
+            queues: results.map(row =>
+              row.code ? row : { ...row, code: 'temporary_plan_changed' }
+            ),
+          }
+        }
+        if (view.code) {
+          // Only these fixed host admission codes are logged. Never log provider details.
+          const hostBlocks = {
+            session_app_transition: 'admission',
+            session_preview_closing: 'close',
+            session_mode_unavailable: 'mode',
+            busy: 'unknown',
+          } as const
+          const entry = Object.entries(hostBlocks).find(([code]) => code === view.code)
+          if (entry) desktopSessionBlock('host', entry[1])
+          throw new Error(view.code)
+        }
         attached = true
         this.patch({
           state: 'connected',
           sessionId: view.sessionId,
           size: view.size,
           controlMode: view.controlMode,
-          idleClosePolicy: view.idleClosePolicy,
           windowState: 'visible',
         })
         operation?.finish({ outcome: 'success', reason_kind: 'none' })
       }
       if (!queueIds.length) return { queues: [] }
       if (signal.aborted) return { queues: [] }
-      const operations = targets.map(() => beginMainFeature('task_start_result'))
-      let queues: DesktopQueueResult[] = []
-      try {
-        queues = (
-          await command<{ results: DesktopQueueResult[] }>('temporary', {
-            targets: targets.map(row => row.queueId),
-            confirmedMain,
-            ...(mainOnly ? { mainOnly } : {}),
-          })
-        ).results
-      } finally {
-        targets.forEach((row, i) =>
-          operations[i].finish({
-            source: 'desktop_session',
-            mode: 'AutoProxy',
-            target_kind: row.targetKind,
-            outcome: queues[i]?.taskId ? 'accepted' : 'failure',
-          })
-        )
-      }
+      const queues = await dispatchTargets(command, targets, confirmedMain, { mainOnly, signal })
       const accepted = queues.filter(row => row.taskId)
-      if (accepted.length) this.tasksStarted(accepted)
+      if (accepted.length && !this.applicationExiting) this.tasksStarted(accepted)
       return { queues: [...queues, ...results.filter(row => row.code)] }
     } catch (error) {
       if (signal.aborted && !connecting) return { queues: [] }
@@ -318,14 +436,31 @@ export class DesktopSessionService {
           ? error.message
           : 'desktop_session_failed'
       if (connecting && !attached) {
+        const needsRecheck =
+          code === 'environment_reboot_required' ||
+          code === 'environment_reboot_recheck_failed' ||
+          code === 'environment_repair_interrupted'
         operation?.finish({
           outcome: signal.aborted ? 'cancelled' : 'failure',
-          reason_kind: signal.aborted ? 'none' : 'connection',
+          reason_kind: signal.aborted ? 'none' : needsRecheck ? 'environment' : 'connection',
         })
-        if (!this.snapshot.sessionId) this.patch({ state: 'disconnected', code })
+        if (!this.snapshot.sessionId) {
+          if (needsRecheck) await this.check()
+          if (!this.snapshot.pendingReboot) this.patch({ state: 'disconnected', code })
+        }
       }
       return { code, queues: [] }
     }
+  }
+
+  // 只收本地等待；Windows 会话已由后端按控制权处理。
+  finalizeForApplicationExit() {
+    if (this.applicationExiting) return
+    this.applicationExiting = true
+    this.cancelPreviewStart()
+    if (this.statusTimer) clearTimeout(this.statusTimer)
+    this.statusTimer = undefined
+    this.statusRevision++
   }
 
   cancelPreviewStart() {
@@ -335,11 +470,19 @@ export class DesktopSessionService {
   async waitForStart() {
     await this.starting
   }
-  async closeRisk(): Promise<DesktopSessionCloseRisk & { active: boolean }> {
-    return command<DesktopSessionCloseRisk & { active: boolean }>('risk')
+  async closeRisk(scope: 'preview' | 'app' = 'preview') {
+    return command<
+      DesktopSessionCloseRisk & {
+        active: boolean
+        sessionToken?: string | null
+        localSessionsActive?: boolean
+      }
+    >(scope === 'app' ? 'risk?scope=app' : 'risk')
   }
   private view(body: object) {
-    const result = this.views.then(() => command<void>('view', body))
+    const result = this.views.then(() => {
+      if (!this.applicationExiting) return command<void>('view', body)
+    })
     this.views = result.catch(() => this.patch({ code: 'host_unavailable' }))
     return result
   }
@@ -350,7 +493,6 @@ export class DesktopSessionService {
       state: 'idle',
       sessionId: undefined,
       controlMode: undefined,
-      idleClosePolicy: undefined,
       executing: false,
       windowState: 'hidden',
     })
@@ -358,21 +500,22 @@ export class DesktopSessionService {
   clearCredentials() {
     return command<{ cleared?: boolean; code?: string }>('credentials/clear')
   }
-  async close(options?: {
-    logoff?: boolean
-    onlyIfIdle?: boolean
-  }): Promise<DesktopSessionCloseOutcome> {
-    if (options?.onlyIfIdle) {
-      await this.detach()
-      return 'closed'
+  async close(
+    options?:
+      | { logoff?: boolean; source?: never; sessionToken?: never }
+      | { logoff: true; source: 'window'; sessionToken: string }
+  ): Promise<DesktopSessionCloseOutcome> {
+    const query = new URLSearchParams({ logoff: String(Boolean(options?.logoff)) })
+    if (options?.source === 'window') {
+      query.set('source', 'window')
+      query.set('sessionToken', options.sessionToken)
     }
-    const result = await command<{ closed: boolean }>('shutdown?logoff=' + Boolean(options?.logoff))
+    const result = await command<{ closed: boolean }>(`shutdown?${query}`)
     if (!result.closed) throw new Error('close_failed')
     this.patch({
       state: 'idle',
       sessionId: undefined,
       controlMode: undefined,
-      idleClosePolicy: undefined,
       executing: false,
     })
     return 'closed'
@@ -385,9 +528,20 @@ export class DesktopSessionService {
     this.patch({ windowState: state })
     void this.view({ action: 'window', state })
   }
-  async parkForPrompt(_id: number) {
+  async parkForPrompt(kind: 'dispatch' | 'confirmation') {
+    const start = this.startAbort
+    const sessionId = this.snapshot.sessionId
+    // Starting may still attach a native child, even with no current session to park.
+    // Dispatch is the start's own pre-attach choice; it must not wait on itself.
+    if (this.applicationExiting || (start && kind !== 'dispatch')) return false
     try {
-      if (this.snapshot.sessionId) await this.view({ action: 'window', state: 'hidden' })
+      if (sessionId) await this.view({ action: 'window', state: 'hidden' })
+      if (
+        this.applicationExiting ||
+        start !== this.startAbort ||
+        sessionId !== this.snapshot.sessionId
+      )
+        return false
       this.patch({ windowState: 'hidden' })
       return true
     } catch {

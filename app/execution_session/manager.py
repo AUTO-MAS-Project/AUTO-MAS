@@ -1,25 +1,36 @@
 """在后端事件循环内仲裁执行会话，所有占位和计数变更均不跨 await。"""
 
 import asyncio
-from collections.abc import Callable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import count
 from typing import Self
+from uuid import uuid4
 
 from .errors import (
+    SessionCleanupUnconfirmed,
     SessionConflict,
+    SessionOpeningCleanupRequired,
     SessionReadyTimeout,
     SessionUnavailable,
     SessionUnsupported,
+)
+from .lifecycle_log import close_reason, lifecycle_event, lifecycle_scope
+from .local_user_session.settings import (
+    LocalChannel,
+    LocalSessionConfig,
+    LocalSessionMode,
+    LocalSessionSettings,
 )
 from .provider import ExecutionSessionProvider, WorkerHandle
 from .types import (
     CloseMode,
     CloseResult,
+    ExecutionSessionDisabledReason,
     ExecutionSessionOption,
     ExecutionSessionTarget,
-    IdleClosePolicy,
     ReadySession,
     SessionControlMode,
     SessionOrigin,
@@ -33,16 +44,21 @@ class _Slot:
     provider: ExecutionSessionProvider
     ready: asyncio.Task[ReadySession]
     cancel: asyncio.Event
+    close_token: str = field(default_factory=lambda: uuid4().hex)
     drained: asyncio.Event = field(default_factory=asyncio.Event)
     task_holders: int = 0
     manual_pins: int = 0
     preview_attached: bool = False
+    lease_issued: bool = False
     origin: SessionOrigin = "task_created"
     control_mode: SessionControlMode = "mas"
-    explicit_mas: bool = False
+    task_finished: bool = False
+    unavailable: bool = False
     control_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     idle: asyncio.TimerHandle | None = None
     closing: asyncio.Task[CloseResult] | None = None
+    closing_for_idle: bool = False
+    recheck: asyncio.Task[None] | None = None
 
 
 class SessionLease:
@@ -82,6 +98,9 @@ class SessionLease:
             self._released
             or slot is not self._slot
             or slot.generation != self.generation
+            or slot.unavailable
+            or slot.closing
+            or self._manager._quitting
         ):
             raise SessionUnavailable("执行会话租约已失效")
         return await slot.provider.spawn_worker(self.session, worker_spec=spec)
@@ -91,15 +110,24 @@ class ExecutionSessionManager:
     def __init__(
         self,
         *,
-        grace: float = 20,
-        policy: Callable[[], IdleClosePolicy] = lambda: "logoff",
+        grace: float = 60,
+        local_config: LocalSessionConfig | None = None,
+        recheck_interval: float = 1.0,
+        recheck_timeout: float = 60.0,
+        on_task_session_ready: Callable[[ReadySession], None] | None = None,
     ) -> None:
         self._grace = grace
-        self._policy = policy
+        self._local_config = local_config
+        self._recheck_interval = recheck_interval
+        self._recheck_timeout = recheck_timeout
+        self._on_task_session_ready = on_task_session_ready
+        self._rdp_environment_busy = False
         self._sealed: set[ExecutionSessionTarget] = set()
         self._providers: dict[str, ExecutionSessionProvider] = {}
         self._slots: dict[ExecutionSessionTarget, _Slot] = {}
+        self._planned: Counter[ExecutionSessionTarget] = Counter()
         self._generations = count(1)
+        self._quitting = False
 
     def register(self, provider: ExecutionSessionProvider) -> None:
         if provider.kind in self._providers:
@@ -110,13 +138,200 @@ class ExecutionSessionManager:
         options = [ExecutionSessionOption("main", "主桌面")]
         if queue_item:
             options.insert(0, ExecutionSessionOption("inherit", "跟随托管设置"))
+        # 列表是配置目录，不是准入凭证。忙、模式不符或本次不可用时不隐藏已保存目标。
+        settings = self.configured_settings()
+        catalog = {"child_session": "桌面分身"}
+        if settings is not None:
+            catalog.update(
+                (f"local_user:{channel.id}", f"{channel.username} 会话")
+                for channel in settings.channels
+            )
+        listed: set[str] = set()
         for provider in self._providers.values():
-            options.extend(provider.list_targets())
+            if self._available_kind(provider.kind):
+                for option in provider.list_targets():
+                    if settings is None:
+                        catalog.setdefault(option.value, option.label)
+                    listed.add(option.value)
+        for value, label in catalog.items():
+            target = ExecutionSessionTarget.resolve(value)
+            reason: ExecutionSessionDisabledReason | None = None
+            if settings is not None and settings.mode_stale(target):
+                reason = "mode_mismatch"
+            elif target.kind not in self._providers:
+                reason = "unsupported"
+            elif value not in listed:
+                reason = "unavailable"
+            else:
+                try:
+                    self._admission_provider(target, allow_idle_wait=True)
+                except SessionUnavailable:
+                    reason = "unavailable"
+            options.append(
+                ExecutionSessionOption(value, label, reason is not None, reason)
+            )
         return options
+
+    def _available_kind(self, kind: str) -> bool:
+        if self._quitting or self._rdp_environment_busy:
+            return False
+        if self._local_config is None:
+            return True
+        mode = self.local_mode()
+        if kind == "child_session":
+            return mode == "desktop-session" and not self._kind_occupied("local_user")
+        if kind == "local_user":
+            return mode == "local-rdp" and not self._kind_occupied("child_session")
+        return True
+
+    def _require_kind(self, target: ExecutionSessionTarget) -> None:
+        if target.kind == "main":
+            return
+        if target in self._sealed:
+            raise SessionConflict("session_closing")
+        if not self._available_kind(target.kind):
+            raise SessionConflict("local_session_mode_busy")
+        if target.kind == "local_user" and self._local_config is not None:
+            if not any(
+                row.id == target.channel_id for row in self.local_settings().channels
+            ):
+                raise SessionUnavailable("local_channel_missing")
 
     def in_use(self, target: ExecutionSessionTarget) -> bool:
         slot = self._slots.get(target)
         return bool(slot and slot.task_holders)
+
+    def has_work(self, target: ExecutionSessionTarget) -> bool:
+        """Whether this target has admitted work, including work still queued."""
+        return bool(self._planned[target]) or self.in_use(target)
+
+    def reserve_work(
+        self, targets: Iterable[ExecutionSessionTarget]
+    ) -> Callable[[], None]:
+        """已受理但尚未轮到的任务沿用会话；登记本身不启动分身。"""
+        pending = {target for target in targets if target.kind != "main"}
+        for target in pending:
+            self.check_work_admission(target)
+        if len({target.kind for target in pending}) > 1:
+            raise SessionConflict("local_session_modes_conflict")
+        self._planned.update(pending)
+        for target in pending:
+            if (slot := self._slots.get(target)) and slot.idle:
+                slot.idle.cancel()
+                slot.idle = None
+
+        def release() -> None:
+            while pending:
+                target = pending.pop()
+                self._planned[target] -= 1
+                if self._planned[target]:
+                    continue
+                del self._planned[target]
+                if slot := self._slots.get(target):
+                    self._reschedule(target, slot)
+
+        return release
+
+    def _kind_occupied(self, kind: str) -> bool:
+        provider = self._providers.get(kind)
+        return (
+            any(target.kind == kind for target in self._slots)
+            or any(target.kind == kind for target in self._sealed)
+            or any(target.kind == kind for target in self._planned)
+            or (provider is not None and provider.is_active())
+        )
+
+    def local_mode(self) -> LocalSessionMode:
+        return self.local_settings().mode
+
+    def configured_settings(self) -> LocalSessionSettings | None:
+        """未启用模式配置的平台不把运行错误解释为用户已切换模式。"""
+        return self._local_config.read() if self._local_config is not None else None
+
+    def local_settings(self) -> LocalSessionSettings:
+        return self.configured_settings() or LocalSessionSettings(
+            mode="desktop-session", channels=[]
+        )
+
+    def local_mode_busy(self) -> bool:
+        return (
+            self._rdp_environment_busy
+            or self._quitting
+            or self._kind_occupied("child_session")
+            or self._kind_occupied("local_user")
+        )
+
+    @contextmanager
+    def rdp_environment_operation(
+        self, *, expected_mode: LocalSessionMode | None = None
+    ) -> Iterator[None]:
+        if self.local_mode_busy():
+            raise SessionConflict("local_session_mode_busy")
+        if expected_mode is not None and self.local_mode() != expected_mode:
+            raise SessionConflict("local_session_mode_busy")
+        self._rdp_environment_busy = True
+        try:
+            yield
+        finally:
+            self._rdp_environment_busy = False
+
+    async def set_local_mode(
+        self,
+        mode: LocalSessionMode,
+        *,
+        expected: LocalSessionMode,
+        feature_enabled: Callable[[LocalSessionMode], bool | None],
+        check_only: bool = False,
+    ) -> None:
+        if self._local_config is None:
+            raise SessionUnsupported("local_preview_unavailable")
+        if self.local_mode() != expected:
+            raise SessionConflict("session_mode_changed")
+        if expected == mode:
+            return
+        # 与新任务、预览和其他环境操作共用占位；预检与提交各自重新查询，不缓存许可。
+        with self.rdp_environment_operation():
+            try:
+                enabled = await asyncio.to_thread(feature_enabled, expected)
+            except Exception as error:
+                raise SessionConflict("session_mode_unknown") from error
+            if enabled is None:
+                raise SessionConflict("session_mode_unknown")
+            if enabled:
+                raise SessionConflict("session_mode_enabled")
+            if self._quitting or any(
+                self._kind_occupied(kind) for kind in ("child_session", "local_user")
+            ):
+                raise SessionConflict("local_session_mode_busy")
+            settings = self._local_config.read()
+            if settings.mode != expected:
+                raise SessionConflict("session_mode_changed")
+            if not check_only:
+                settings.mode = mode
+                self._local_config.write(settings)
+
+    def bind_local_channel(
+        self, bind: Callable[[list[LocalChannel]], LocalChannel]
+    ) -> None:
+        if self._local_config is None:
+            raise SessionUnsupported("local_preview_unavailable")
+        settings = self._local_config.read()
+        if settings.mode != "local-rdp" or self.local_mode_busy():
+            raise SessionConflict("local_session_mode_busy")
+        channel = bind(settings.channels)
+        settings.channels = [
+            item for item in settings.channels if item.id != channel.id
+        ]
+        settings.channels.append(channel)
+        self._local_config.write(settings)
+
+    def quit_activity(self, kind: str) -> tuple[bool, bool]:
+        """Report provider occupancy and admitted tasks; do not change either."""
+        active_tasks = any(target.kind == kind for target in self._planned) or any(
+            target.kind == kind and slot.task_holders
+            for target, slot in self._slots.items()
+        )
+        return self._kind_occupied(kind), active_tasks
 
     @property
     def active(self) -> bool:
@@ -128,6 +343,8 @@ class ExecutionSessionManager:
 
     @contextmanager
     def seal(self, target: ExecutionSessionTarget) -> Iterator[None]:
+        if self._rdp_environment_busy:
+            raise SessionConflict("local_session_mode_busy")
         if target in self._sealed:
             raise SessionConflict("session_closing")
         self._sealed.add(target)
@@ -144,22 +361,39 @@ class ExecutionSessionManager:
         slot = self._slots.get(target)
         return slot.control_mode if slot else None
 
-    def idle_close_policy(self, target: ExecutionSessionTarget) -> IdleClosePolicy:
+    def cleanup_pending(self, target: ExecutionSessionTarget) -> bool:
         slot = self._slots.get(target)
-        if not slot or slot.control_mode == "manual":
-            return "keep"
-        return "logoff" if slot.explicit_mas else self._policy()
+        return slot is not None and (slot.unavailable or slot.closing is not None)
+
+    def close_token(self, target: ExecutionSessionTarget) -> str | None:
+        slot = self._slots.get(target)
+        if (
+            slot
+            and not slot.unavailable
+            and not slot.closing
+            and slot.ready.done()
+            and not slot.ready.cancelled()
+            and slot.ready.exception() is None
+        ):
+            return slot.close_token
+        return None
 
     async def set_control_mode(
         self, target: ExecutionSessionTarget, mode: SessionControlMode
     ) -> None:
+        if self._quitting:
+            raise SessionConflict("session_closing")
         slot = self._slots.get(target)
         if slot is None:
             raise SessionUnavailable("session_closed")
         async with slot.control_lock:
-            if self._slots.get(target) is not slot or not slot.ready.done():
+            if (
+                self._slots.get(target) is not slot
+                or not slot.ready.done()
+                or slot.unavailable
+            ):
                 raise SessionUnavailable("session_closed")
-            if slot.closing or target in self._sealed:
+            if self._quitting or slot.closing or target in self._sealed:
                 raise SessionConflict("session_closing")
             # 在宿主确认新输入模式前保持会话，不能让旧的闲置计时器抢先关闭。
             slot.manual_pins += 1
@@ -171,42 +405,76 @@ class ExecutionSessionManager:
             if mode == "manual":
                 # 若宿主已解锁输入但回执丢失，停机仍须保护用户的应用。
                 slot.control_mode = "manual"
-                slot.explicit_mas = False
+                slot.task_finished = False
             try:
                 await slot.provider.set_control_mode(mode)
                 if mode == "mas" and previous != mode:
                     slot.control_mode = "mas"
-                    slot.explicit_mas = True
             finally:
                 self._release(target, slot, preview=True)
 
     def invalidate(self, target: ExecutionSessionTarget) -> None:
         slot = self._slots.get(target)
-        if slot and slot.ready.done() and not slot.closing:
-            slot.closing = asyncio.create_task(
-                self._close(target, slot, False, "disconnect")
-            )
+        if slot and slot.ready.done():
+            # 宿主消失不等于登录消失。由原控制权收尾，仍以原登录身份为准。
+            slot.unavailable = True
+            if not slot.closing:
+                self._begin_close(target, slot, True, None)
 
-    def _reserve(self, target: ExecutionSessionTarget, origin: SessionOrigin) -> _Slot:
-        if target in self._sealed:
-            raise SessionConflict("session_closing")
-        if slot := self._slots.get(target):
-            if slot.closing:
-                raise SessionConflict("执行会话正在关闭")
-            if slot.idle:
-                slot.idle.cancel()
-                slot.idle = None
-            return slot
+    def _admission_provider(
+        self, target: ExecutionSessionTarget, *, allow_idle_wait: bool
+    ) -> ExecutionSessionProvider:
+        self._require_kind(target)
         provider = self._providers.get(target.kind)
         if provider is None:
             raise SessionUnsupported(f"未注册执行会话：{target.kind}")
+        if slot := self._slots.get(target):
+            if slot.unavailable or (
+                slot.ready.done()
+                and (slot.ready.cancelled() or slot.ready.exception() is not None)
+            ):
+                raise SessionUnavailable("session_closed")
+            # 正常闲置回收可以排队等下一代次；用户显式关闭或失败收尾不能接单。
+            if slot.cancel.is_set() or (
+                slot.closing is not None
+                and not (allow_idle_wait and slot.closing_for_idle)
+            ):
+                raise SessionConflict("session_closing")
+            return provider
         for other in self._providers.values():
             if (
                 other.kind in provider.conflicts_with()
                 or provider.kind in other.conflicts_with()
             ):
-                if any(t.kind == other.kind for t in self._slots) or other.is_active():
+                if self._kind_occupied(other.kind):
                     raise SessionConflict(f"与 {other.kind} 会话冲突")
+        return provider
+
+    def check_work_admission(
+        self, target: ExecutionSessionTarget, *, require_listed: bool = False
+    ) -> None:
+        """只检查是否能接单；不占位，不启动或重开 Windows 会话。"""
+        if target.kind == "main":
+            return
+        provider = self._admission_provider(target, allow_idle_wait=True)
+        if (
+            require_listed
+            or (target.kind == "local_user" and self._local_config is not None)
+        ) and not any(option.value == target.ref for option in provider.list_targets()):
+            raise SessionUnsupported("local_session_interactive_launcher_unavailable")
+
+    def _reserve(self, target: ExecutionSessionTarget, origin: SessionOrigin) -> _Slot:
+        provider = self._admission_provider(target, allow_idle_wait=False)
+        if slot := self._slots.get(target):
+            if slot.idle:
+                slot.idle.cancel()
+                slot.idle = None
+            return slot
+        # A catalog may bind one equivalent provider adapter to each channel.
+        # The slot then never applies another channel's control or close action.
+        bind = getattr(provider, "bind_target", None)
+        if bind is not None:
+            provider = bind(target)
         cancel = asyncio.Event()
         mode: SessionControlMode = "mas" if origin == "task_created" else "manual"
         slot = _Slot(
@@ -257,29 +525,63 @@ class ExecutionSessionManager:
     ) -> SessionLease:
         if cancel_event and cancel_event.is_set():
             raise asyncio.CancelledError
-        slot = self._reserve(
-            target, "manual_opened" if preview and not for_task else "task_created"
-        )
-        if preview:
-            slot.manual_pins += 1
-        else:
-            slot.task_holders += 1
-        slot.drained.clear()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
         stop = asyncio.create_task(cancel_event.wait()) if cancel_event else None
-        try:
-            # wait 不会把调用方的取消传播给共享拉起任务。
+        slot: _Slot | None = None
+
+        async def wait_for(task: asyncio.Task) -> None:
             done, _ = await asyncio.wait(
-                [slot.ready, stop] if stop else [slot.ready],
-                timeout=timeout,
+                [task, stop] if stop else [task],
+                timeout=max(0, deadline - loop.time()),
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if cancel_event and cancel_event.is_set():
                 raise asyncio.CancelledError
-            if slot.ready not in done:
+            if task not in done:
                 raise SessionReadyTimeout("等待执行会话就绪超时")
-            return SessionLease(self, slot, slot.ready.result(), preview)
+
+        try:
+            # 自动收尾已开始时允许后到的任务等待旧登录结束；显式关闭仍由封口处理。
+            while (
+                not self._quitting
+                and target not in self._sealed
+                and (previous := self._slots.get(target)) is not None
+                and not previous.unavailable
+                and previous.closing_for_idle
+                and previous.closing is not None
+            ):
+                await wait_for(previous.closing)
+            slot = self._reserve(
+                target, "manual_opened" if preview and not for_task else "task_created"
+            )
+            if preview:
+                slot.manual_pins += 1
+            else:
+                slot.task_holders += 1
+            slot.drained.clear()
+            # wait 不会把调用方的取消传播给共享拉起或自动收尾。
+            await wait_for(slot.ready)
+            session = slot.ready.result()
+            slot.lease_issued = True
+            if (
+                not preview
+                and session.target.kind != "main"
+                and self._on_task_session_ready is not None
+            ):
+                try:
+                    self._on_task_session_ready(session)
+                except Exception:
+                    from app.utils import get_logger
+
+                    get_logger("执行会话").exception("通知前端同步会话画面失败")
+            return SessionLease(self, slot, session, preview)
         except BaseException:
-            self._release(target, slot, abandoned=True, preview=preview)
+            if slot is not None:
+                # 等待者取消不撤销已交付过的会话；只收回没有交付成功的拉起。
+                self._release(
+                    target, slot, abandoned=not slot.lease_issued, preview=preview
+                )
             raise
         finally:
             if stop:
@@ -297,18 +599,32 @@ class ExecutionSessionManager:
             slot.manual_pins -= 1
         else:
             slot.task_holders -= 1
+            if not abandoned and slot.control_mode == "mas":
+                slot.task_finished = True
         if slot.task_holders or slot.manual_pins:
             return
         slot.drained.set()
         if not slot.ready.done():
             slot.cancel.set()
-        if abandoned and not slot.closing and not slot.preview_attached:
-            if slot.ready.done() and (slot.ready.cancelled() or slot.ready.exception()):
-                del self._slots[target]
-            else:
-                slot.closing = asyncio.create_task(
-                    self._close(target, slot, True, None)
-                )
+        if (
+            abandoned
+            and not slot.closing
+            and not slot.preview_attached
+            and not (
+                self._planned[target]
+                and slot.ready.done()
+                and not slot.ready.cancelled()
+                and slot.ready.exception() is None
+            )
+        ):
+            self._begin_close(target, slot, True, None)
+        else:
+            self._reschedule(target, slot)
+
+    def _reschedule(self, target: ExecutionSessionTarget, slot: _Slot) -> None:
+        if slot.task_finished and not self._planned[target]:
+            # 最后一个任务在资源收尾后归还租约；不把只读预览当作保活授权。
+            self._expire(target, slot)
         else:
             self._schedule(target, slot)
 
@@ -325,7 +641,11 @@ class ExecutionSessionManager:
         if slot.idle:
             slot.idle.cancel()
             slot.idle = None
-        if slot.control_mode == "mas" and self._idle(slot):
+        if (
+            slot.control_mode == "mas"
+            and not self._planned[target]
+            and self._idle(slot)
+        ):
             slot.idle = asyncio.get_running_loop().call_later(
                 self._grace, self._expire, target, slot
             )
@@ -336,28 +656,133 @@ class ExecutionSessionManager:
             or slot.control_mode != "mas"
             or not self._idle(slot)
             or target in self._sealed
+            or self._planned[target]
         ):
             return
-        mode = self.idle_close_policy(target)
-        if mode != "keep":
-            slot.closing = asyncio.create_task(self._close(target, slot, False, mode))
+        self._begin_close(target, slot, True, "logoff", for_idle=True)
+
+    def _begin_close(
+        self,
+        target: ExecutionSessionTarget,
+        slot: _Slot,
+        force: bool,
+        mode: CloseMode | None,
+        *,
+        for_idle: bool = False,
+    ) -> None:
+        slot.closing_for_idle = for_idle
+        with lifecycle_scope("idle_reclaim" if for_idle else "session_close"):
+            slot.closing = asyncio.create_task(self._close(target, slot, force, mode))
 
     async def settle_idle(self) -> None:
         for target, slot in list(self._slots.items()):
-            if slot.control_mode == "mas" and self._idle(slot):
+            # 其他任务的完成动作不能提前结束只读预览的交接缓冲期。
+            if slot.control_mode == "mas" and slot.task_finished and self._idle(slot):
                 self._expire(target, slot)
             if slot.closing:
-                await asyncio.shield(slot.closing)
+                result = await asyncio.shield(slot.closing)
+                if (
+                    not result.closed
+                    and result.reason != "work_pending"
+                    and slot.control_mode == "mas"
+                ):
+                    raise SessionCleanupUnconfirmed(result.reason)
 
-    async def shutdown(self) -> None:
+    def cancel_openings(self) -> None:
         for slot in self._slots.values():
             if not slot.ready.done():
                 slot.cancel.set()
-        for target, slot in list(self._slots.items()):
+
+    def _cancel_recheck(self, slot: _Slot) -> None:
+        task = slot.recheck
+        if task is not None:
+            slot.recheck = None
+            if task is not asyncio.current_task() and not task.done():
+                task.cancel()
+
+    def _start_recheck(
+        self,
+        target: ExecutionSessionTarget,
+        slot: _Slot,
+        session: ReadySession,
+    ) -> None:
+        verify = getattr(slot.provider, "verify_closed", None)
+        if not callable(verify) or self._recheck_timeout <= 0:
+            return
+        self._cancel_recheck(slot)
+        slot.recheck = asyncio.create_task(
+            self._recheck_closed(target, slot, session, verify)
+        )
+
+    async def _recheck_closed(
+        self,
+        target: ExecutionSessionTarget,
+        slot: _Slot,
+        session: ReadySession,
+        verify: Callable[[ReadySession], object],
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._recheck_timeout
+        try:
+            while (
+                self._slots.get(target) is slot
+                and slot.unavailable
+                and slot.closing is None
+                and not self._quitting
+            ):
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return
+                await asyncio.sleep(min(self._recheck_interval, remaining))
+                if (
+                    self._slots.get(target) is not slot
+                    or not slot.unavailable
+                    or slot.closing is not None
+                    or self._quitting
+                ):
+                    return
+                try:
+                    closed = bool(await verify(session))  # type: ignore[misc]
+                except Exception:
+                    closed = False
+                if closed:
+                    if self._slots.get(target) is slot and slot.closing is None:
+                        del self._slots[target]
+                        with lifecycle_scope("close_recheck"):
+                            lifecycle_event(
+                                "session_close_result",
+                                generation=slot.generation,
+                                sessionId=session.session_id,
+                                mode="logoff",
+                                outcome="closed",
+                                reason="",
+                            )
+                    return
+        except asyncio.CancelledError:
+            return
+        finally:
+            if slot.recheck is asyncio.current_task():
+                slot.recheck = None
+
+    def prepare_quit(self) -> None:
+        self._quitting = True
+        self.cancel_openings()
+        for slot in self._slots.values():
+            self._cancel_recheck(slot)
+
+    def abort_quit(self) -> None:
+        self._quitting = False
+
+    async def shutdown(self) -> None:
+        self.cancel_openings()
+        failure = None
+        for target in list(self._slots):
             # 在已有切换完成后（或连接确认是否接管后）再读取控制权。
             result = await self.request_close(target, mode=None, force=True)
             if not result.closed:
-                raise SessionUnavailable(result.reason)
+                failure = failure or result.reason or "close_unverified"
+        if failure:
+            raise SessionCleanupUnconfirmed(failure)
 
     async def request_close(
         self,
@@ -377,7 +802,8 @@ class ExecutionSessionManager:
             if result.closed or not force or self._slots.get(target) is not slot:
                 return result
         if not slot.closing:
-            slot.closing = asyncio.create_task(self._close(target, slot, force, mode))
+            self._begin_close(target, slot, force, mode)
+        assert slot.closing is not None
         return await asyncio.shield(slot.closing)
 
     async def _close(
@@ -387,22 +813,92 @@ class ExecutionSessionManager:
         force: bool,
         mode: CloseMode | None,
     ) -> CloseResult:
-        if slot.idle:
-            slot.idle.cancel()
-        await slot.drained.wait()
+        # 此包也由 pythonw 执行器导入；日志只能在宿主实际收尾时初始化。
+        from app.utils import get_logger
+
+        phase = "wait_for_idle"
+        recheck_session: ReadySession | None = None
         try:
-            session = await slot.ready
-        except (Exception, asyncio.CancelledError):
-            del self._slots[target]
-            return CloseResult(True)
-        try:
+            lifecycle_event(
+                "session_close_begin",
+                target=target.kind,
+                generation=slot.generation,
+                taskHolders=slot.task_holders,
+            )
+            if slot.idle:
+                slot.idle.cancel()
+                slot.idle = None
+            self._cancel_recheck(slot)
+            await slot.drained.wait()
+            phase = "resolve_session"
+            try:
+                session = await slot.ready
+            except SessionOpeningCleanupRequired as error:
+                # 拉起没有交付租约，但已确认是本次 MAS 新建的登录。复用正常的
+                # provider 身份核对、注销及重试，不把预览进程退出当成登录已结束。
+                slot.unavailable = True
+                session = error.session
+                if (
+                    session.target != target
+                    or session.adopted
+                    or slot.origin != "task_created"
+                    or slot.control_mode != "mas"
+                ):
+                    return CloseResult(False, "close_unverified")
+                force, mode = True, "logoff"
+            except SessionCleanupUnconfirmed as error:
+                slot.unavailable = True
+                if error.is_gone and await asyncio.to_thread(error.is_gone):
+                    del self._slots[target]
+                    lifecycle_event("session_close_result", outcome="opening_gone")
+                    return CloseResult(True)
+                lifecycle_event("session_close_result", outcome="opening_unverified")
+                return CloseResult(False, str(error) or "close_unverified")
+            except (Exception, asyncio.CancelledError):
+                del self._slots[target]
+                lifecycle_event("session_close_result", outcome="opening_ended")
+                return CloseResult(True)
+            if slot.closing_for_idle and self._planned[target]:
+                lifecycle_event("session_close_result", outcome="work_pending")
+                return CloseResult(False, "work_pending")
             if mode is None:
                 mode = "logoff" if slot.control_mode == "mas" else "disconnect"
-            result = await slot.provider.request_close(
-                session.session_id, mode=mode, force=force
+            phase = "close_provider"
+            lifecycle_event(
+                "session_close_plan",
+                target=target.kind,
+                generation=slot.generation,
+                sessionId=session.session_id,
+                controlMode=slot.control_mode,
+                mode=mode,
+                force=force,
+                adopted=session.adopted,
             )
+            result = await slot.provider.request_close(session, mode=mode, force=force)
             if result.closed:
                 del self._slots[target]
+            elif force and mode == "logoff":
+                # 保留此登录以便退出时重新核对；不把新任务派回收尾失败的会话。
+                slot.unavailable = True
+                get_logger("执行会话").warning("执行会话注销未确认：{}", result.reason)
+                if result.reason == "logoff_unconfirmed" and not self._quitting:
+                    recheck_session = session
+            lifecycle_event(
+                "session_close_result",
+                generation=slot.generation,
+                sessionId=session.session_id,
+                mode=mode,
+                outcome="closed" if result.closed else "unconfirmed",
+                reason=close_reason(result.reason),
+            )
             return result
+        except Exception:
+            slot.unavailable = True
+            lifecycle_event("session_close_result", outcome="error", phase=phase)
+            get_logger("执行会话").exception("关闭执行会话失败")
+            return CloseResult(False, "close_unverified")
         finally:
             slot.closing = None
+            slot.closing_for_idle = False
+            if recheck_session is not None and not self._quitting:
+                self._start_recheck(target, slot, recheck_session)

@@ -34,7 +34,9 @@ from app.config import (
 )
 from app.config.signals import ConfigEvent, FieldChangeEvent
 from app.execution_session import ExecutionSessionSpec
+from app.execution_session.types import ExecutionSessionFallback
 from app.models.notification.report import TaskNotificationState
+from app.task.selection import current_schedule_day, runs_on_day
 from app.utils.common.log_flow.observation import (
     CloseReason,
     Node,
@@ -311,6 +313,7 @@ class TaskScriptItem(RuntimeEntry):
         execution_session: ExecutionSessionSpec = Field(
             default_factory=ExecutionSessionSpec
         )
+        execution_session_fallback: ExecutionSessionFallback | None = None
         script_id: str = ""
         script_type: str = ""
         name: str = ""
@@ -485,9 +488,7 @@ class TaskItem(RuntimeEntry):
     execution: Execution = Field(default_factory=Execution)
     current: Current = Field(default_factory=Current)
     scripts: ConfigCollection[TaskScriptItem] = collection(TaskScriptItem)
-    _schedule_day: str = PrivateAttr(
-        default_factory=lambda: datetime.now().astimezone().strftime("%A")
-    )
+    _schedule_day: str = PrivateAttr(default_factory=current_schedule_day)
 
     _notification_state: TaskNotificationState = PrivateAttr(
         default_factory=TaskNotificationState
@@ -524,7 +525,7 @@ class TaskItem(RuntimeEntry):
 
     def scheduled_this_run(self, script: TaskScriptItem) -> bool:
         """预下载与派发均使用队列受理时的星期。"""
-        return script._run_days is None or self._schedule_day in script._run_days
+        return runs_on_day(script._run_days, self._schedule_day)
 
     def clear_log_cursor(self) -> None:
         """清理已发送日志的私有基线，运行树正文继续保留。"""

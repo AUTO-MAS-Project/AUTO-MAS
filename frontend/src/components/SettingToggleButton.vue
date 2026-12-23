@@ -39,12 +39,22 @@ const toggle = () => {
 
 <style scoped>
 .setting-toggle-button {
+  --toggle-off-bg: var(--ant-color-fill-secondary);
+  --toggle-on-bg: var(--ant-color-primary-bg);
+  --toggle-on-text: var(--ant-color-primary);
+
   min-width: 60px;
   border-radius: 6px;
   border-color: var(--ant-color-border);
   color: var(--ant-color-text-secondary);
-  background: var(--ant-color-fill-secondary);
+  background: var(--toggle-off-bg);
   font-weight: var(--config-control-font-weight, 600);
+}
+
+html.appearance-ptilopsis .setting-toggle-button {
+  --toggle-off-bg: var(--ant-color-bg-container);
+  --toggle-on-bg: var(--ant-color-primary);
+  --toggle-on-text: var(--app-on-primary);
 }
 
 .setting-toggle-button.ant-btn-lg {
@@ -57,19 +67,14 @@ const toggle = () => {
   ) {
   border-color: var(--ant-color-border);
   color: var(--ant-color-text-secondary);
-  background: var(--ant-color-fill-secondary);
+  background: var(--toggle-off-bg);
 }
 
-.setting-toggle-button--on {
-  border-color: var(--ant-color-primary);
-  color: var(--ant-color-primary);
-  background: var(--ant-color-primary-bg);
-}
-
+.setting-toggle-button--on,
 .setting-toggle-button.ant-btn.setting-toggle-button--on:not(:disabled):is(:hover, :focus-visible) {
   border-color: var(--ant-color-primary);
-  color: var(--ant-color-primary);
-  background: var(--ant-color-primary-bg);
+  color: var(--toggle-on-text);
+  background: var(--toggle-on-bg);
 }
 
 .setting-toggle-button.ant-btn:disabled {

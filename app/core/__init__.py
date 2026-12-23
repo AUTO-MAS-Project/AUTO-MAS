@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from .background_tasks import BackgroundTaskManager as BackgroundTaskManager
     from .change_drain import ChangeGate as ChangeGate
     from .change_drain import TaskAdmissionClosed as TaskAdmissionClosed
-    from .community import Community as Community
+
     from .config import Config as Config
     from .downloads import Downloads as Downloads
     from .game_calendar import GameCalendar as GameCalendar
@@ -71,7 +71,6 @@ _LAZY_EXPORTS = {
     "History": (".history", "History"),
     "I18n": (".i18n", "I18n"),
     "ShutdownCoordinator": (".lifecycle", "ShutdownCoordinator"),
-    "Community": (".community", "Community"),
     "Taskboard": (".taskboard", "Taskboard"),
     "MainConnection": (".ws", "MainConnection"),
     "Commands": (".ws", "Commands"),
@@ -112,7 +111,6 @@ __all__ = [
     "History",
     "I18n",
     "ShutdownCoordinator",
-    "Community",
     "Taskboard",
     "MainConnection",
     "Commands",

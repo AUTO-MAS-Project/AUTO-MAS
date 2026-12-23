@@ -4,7 +4,7 @@ import { EyeOutlined, SkinOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import type { OnlineAppearancePreview } from '@/types/appearance'
 import type { AppearanceCategory } from '@/types/mascotPack'
-import { formatAppearanceFileSize } from '../useOnlineAppearance'
+import { formatAppearanceModes, formatAppearanceFileSize } from '../useOnlineAppearance'
 import type { UploadPrecheckResult } from '../uploadPrecheck'
 import UploadPrecheckPanel from './UploadPrecheckPanel.vue'
 
@@ -112,11 +112,7 @@ const resolvedMode = computed(() => props.appearance.mode ?? props.appearance.tr
             />
           </div>
           <span v-if="resolvedMode" class="preview-mode-text">
-            {{
-              resolvedMode === 'dark'
-                ? t('core.setting.themeMode.dark')
-                : t('core.setting.themeMode.light')
-            }}
+            {{ formatAppearanceModes(appearance) }}
           </span>
         </div>
       </div>

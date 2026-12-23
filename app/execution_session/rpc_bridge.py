@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from base64 import b64decode, b64encode
 from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from dataclasses import asdict, replace
 from itertools import count
 from typing import TYPE_CHECKING, Any
@@ -161,6 +161,18 @@ class Notifications:
     def user_target(self, user_config: UserEntry) -> Frame:
         return {"scope": "user", "uid": str(user_config.uid)}
 
+    def failure_targets(self) -> list[Frame]:
+        from app.core import Config
+
+        if Config.setting.Notify.SendTaskResultTime == "不推送":
+            return []
+        return [{"scope": "failure"}]
+
+    def user_statistic_targets(self, user_config: UserEntry | None) -> list[Frame]:
+        if user_config is None or str(user_config.uid) not in self.bridge.statistics:
+            return []
+        return [{"scope": "user_statistic", "uid": str(user_config.uid)}]
+
     def statistic_targets(
         self,
         user_config: UserEntry | None,
@@ -173,8 +185,7 @@ class Notifications:
             if self.global_statistics
             else []
         )
-        if user_config is not None and str(user_config.uid) in self.bridge.statistics:
-            targets.append(self.user_target(user_config))
+        targets.extend(self.user_statistic_targets(user_config))
         return targets
 
     async def send_notice(self, notice: LocalNotice) -> None:
@@ -408,9 +419,10 @@ class Accounts:
         result = await self.bridge.call("acquire_user_game", uid=uid)
         if "unsupported" in result:
             raise SessionUnsupported(result["unsupported"])
+        scope = ExitStack()
         try:
             game = result["game"]
-            await mount_client(game)
+            await mount_client(game, scope=scope)
             if game is not None and (
                 str(entry.game.game_id) != game["uid"]
                 or str(entry.game.device_id) != game["device_id"]
@@ -425,6 +437,7 @@ class Accounts:
                         await entry.commit()
             yield
         finally:
+            scope.close()
             await self.bridge.call("release_user_game", uid=uid)
 
     @asynccontextmanager

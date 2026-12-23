@@ -9,9 +9,10 @@ import { navigateTo } from '@/router'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import VoiceSettings from './components/VoiceSettings.vue'
-import DesktopSessionSettings from '../desktopSession/DesktopSessionSettings.vue'
+import ExecutionSessionSettings from './components/ExecutionSessionSettings.vue'
 
 const { t } = useI18n()
+const taskPreventsIdleSleep = window.electronAPI?.isMacOS === true
 
 const { settings, handleSettingChange, handleSettingGroupChange } = defineProps<{
   active: boolean
@@ -134,6 +135,12 @@ const handleHistoryOrderChange = (value: unknown) => {
       </SettingRow>
 
       <SettingRow
+        v-if="taskPreventsIdleSleep"
+        :label="t('core.setting.func.taskIdleSleep')"
+        :description="t('core.setting.func.taskIdleSleepTip')"
+      />
+      <SettingRow
+        v-else
         :label="t('core.setting.func.preventSleep')"
         :hint="t('core.setting.func.preventSleepTip')"
       >
@@ -176,8 +183,7 @@ const handleHistoryOrderChange = (value: unknown) => {
       </SettingRow>
     </SectionCard>
 
-    <!-- 双列时卡片按序号轮流放左右列：分身排第二张独占右列（清单会变长），功能与语音提示在左列 -->
-    <DesktopSessionSettings
+    <ExecutionSessionSettings
       :active="active"
       :settings="settings"
       :handle-setting-group-change="handleSettingGroupChange"

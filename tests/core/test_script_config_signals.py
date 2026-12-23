@@ -7,11 +7,18 @@ from typing import Annotated
 from uuid import uuid4
 
 import pytest
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    Field,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from app.config import (
     ConfigCollection,
     ConfigGroup,
+    ExportContext,
     UiVisibility,
     config_manager,
     ui,
@@ -408,7 +415,100 @@ async def test_add_arguments_preserve_the_actual_input():
     assert scripts[uid].Info.Name == "before"
 
 
-@pytest.mark.parametrize("entry_type", [GeneralConfig, ScriptEntry])
+class LegacyPayloadScript(ScriptEntry):
+    """模拟 MaaEnd 在磁盘上保留 UserData、运行时使用 users 的兼容约定。"""
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler, info):
+        document = super()._serialize(handler, info)
+        if (
+            info.mode == "json"
+            and ExportContext.from_dump(info.context).audience == "persist"
+        ):
+            document["UserData"] = document.pop("users")
+        return document
+
+    async def _activate_from_payload(self, payload, *, regenerate_uuids=False):
+        if "UserData" in payload:
+            payload = payload.copy()
+            payload["users"] = payload.pop("UserData")
+        await super()._activate_from_payload(payload, regenerate_uuids=regenerate_uuids)
+
+
+@pytest.mark.parametrize("directory", ["missing", "empty", "populated"])
+async def test_copy_script_with_legacy_user_data(tmp_path, monkeypatch, directory):
+    monkeypatch.setattr(Config, "data_path", tmp_path)
+    scripts = ScriptConfigCollection.build(LegacyPayloadScript)
+    await scripts.activate()
+    source_uid = scripts.add(LegacyPayloadScript)
+    await scripts.commit()
+    source = scripts[source_uid]
+    old_users = [source.users.add(UserEntry) for _ in range(2)]
+    await source.users.commit()
+    root = tmp_path / str(source_uid)
+    if directory != "missing":
+        root.mkdir()
+    if directory == "populated":
+        (root / "shared.txt").write_bytes(b"shared")
+        for index, uid in enumerate(old_users):
+            account = root / str(uid)
+            account.mkdir()
+            (account / "save.txt").write_bytes(bytes([index]))
+
+    payload = source.model_dump(context={"audience": "persist"})
+    assert "UserData" in payload and "users" not in payload
+    copied_uid = scripts.add(
+        LegacyPayloadScript,
+        payload=payload,
+        source_uid=source_uid,
+        regenerate_uuids=True,
+    )
+    await scripts.commit()
+    target = tmp_path / str(copied_uid)
+    new_users = list(scripts[copied_uid].users.keys())
+    assert len(new_users) == 2 and set(new_users).isdisjoint(old_users)
+    if directory == "missing":
+        assert not target.exists()
+    elif directory == "empty":
+        assert not list(target.iterdir())
+    else:
+        assert (target / "shared.txt").read_bytes() == b"shared"
+        for index, uid in enumerate(new_users):
+            assert (target / str(uid) / "save.txt").read_bytes() == bytes([index])
+            assert not (target / str(old_users[index])).exists()
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+async def test_copy_rejects_invalid_user_collection(tmp_path, monkeypatch, ambiguous):
+    monkeypatch.setattr(Config, "data_path", tmp_path)
+    scripts = ScriptConfigCollection.build(LegacyPayloadScript)
+    await scripts.activate()
+    source_uid = scripts.add(LegacyPayloadScript)
+    await scripts.commit()
+    root = tmp_path / str(source_uid)
+    root.mkdir()
+    payload = scripts[source_uid].model_dump(context={"audience": "persist"})
+    if ambiguous:
+        payload["users"] = payload["UserData"].copy()
+    else:
+        del payload["UserData"]["order"]
+    uid = scripts.add(
+        LegacyPayloadScript,
+        payload=payload,
+        source_uid=source_uid,
+        regenerate_uuids=True,
+    )
+    with pytest.raises(
+        ConfigAggregateError, match="同时包含" if ambiguous else "order"
+    ):
+        await scripts.commit()
+    assert uid not in scripts
+    assert list(tmp_path.iterdir()) == [root]
+
+
+@pytest.mark.parametrize(
+    "entry_type", [GeneralConfig, ScriptEntry, LegacyPayloadScript]
+)
 async def test_script_copy_and_remove_restore_data_on_rollback(
     tmp_path, monkeypatch, entry_type
 ):

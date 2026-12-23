@@ -24,10 +24,6 @@ name: 构建并发布应用程序
 on:
   workflow_dispatch:
     inputs:
-      include_verified_preset:
-        description: 用随包 Runtime 求解并验收目标 SDK 的预置插件锁（需支持 candidate）
-        type: boolean
-        default: false
       datacenter_upload_mode:
         description: 自建源上传方式
         type: choice
@@ -205,6 +201,9 @@ jobs:
           Move-Item -Path "dist\win-unpacked\AUTO-MAS.exe" -Destination "..\AUTO-MAS.exe"
         shell: pwsh
 
+      - name: 放入本地 RDP 预览客户端
+        uses: ./.github/actions/stage-local-rdp-client
+
       - name: 放入 Runtime 可执行文件
         run: |
           $target = 'frontend\dist\win-unpacked\resources'
@@ -232,25 +231,23 @@ jobs:
           output-artifact-directory: 'frontend\dist\win-unpacked'
 
       - name: 准备发行预置锁工具
-        if: inputs.include_verified_preset
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.13.13"
           python-version: "3.12"
 
       - name: 用随包 Runtime 验证预置 wheel 并写入发行锁
-        if: inputs.include_verified_preset
         env:
           VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
         run: |
           uv sync --locked --no-dev
           if ($LASTEXITCODE -ne 0) { throw "准备发行查询环境失败" }
-          uv run --no-sync --with pyinstaller==6.16.0 python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $env:VERSION_TAG
+          uv run --no-sync python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $env:VERSION_TAG
           if ($LASTEXITCODE -ne 0) { throw "预置锁核验失败，停止打包" }
         shell: pwsh
 
       - name: 构建安装包
-        uses: ./.github/actions/build-windows-installer
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@6e3a1544b1ff54c560942a00db766231a1cb27d8
         with:
           version-tag: ${{ steps.generate_version_info.outputs.version_tag }}
           source-dir: frontend/dist/win-unpacked
@@ -295,7 +292,6 @@ jobs:
         shell: pwsh
 
       - name: 将已核验的发行预置绑定到最终安装包
-        if: inputs.include_verified_preset
         shell: pwsh
         env:
           VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}

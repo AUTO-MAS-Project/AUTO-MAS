@@ -21,7 +21,6 @@ export function useToolConfig(configUid: string) {
   const locale = i18n.global.locale
   const query = useConfigQuery({
     queryKey: () => ['config', 'tool', configUid, locale.value],
-    enabled: !!configUid,
     queryFn: () =>
       requestApi(
         () => Service.getToolConfigApiToolConfigGetPost({ configUid }, locale.value),

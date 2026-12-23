@@ -6,11 +6,15 @@ import { loadAllOutdatedOnlineAppearances } from './appearanceCatalog'
 const {
   saveConfigMock,
   setAppearanceMock,
+  loadAppearanceMock,
+  startTryOnMock,
   installOnlineThemeMock,
   messageSuccessMock,
   modalConfirmMock,
 } = vi.hoisted(() => ({
   saveConfigMock: vi.fn(async (_patch?: { desktopMascotId?: string }) => undefined),
+  loadAppearanceMock: vi.fn(),
+  startTryOnMock: vi.fn(),
   setAppearanceMock: vi.fn(async (_id?: string) => undefined),
   installOnlineThemeMock: vi.fn(async (_token: string, _replace?: boolean) => ({
     success: true as boolean,
@@ -71,7 +75,7 @@ vi.mock('@/stores/appearanceTryOn', () => ({
   useAppearanceTryOnStore: () => ({
     active: false,
     session: null,
-    start: vi.fn(),
+    start: startTryOnMock,
   }),
 }))
 
@@ -81,6 +85,7 @@ vi.mock('@/composables/useTheme', () => ({
     themeColor: { value: 'blue' },
     themeColors: {},
     appearances: { value: [] },
+    loadAppearance: loadAppearanceMock,
     appearanceId: { value: 'theme-a' },
     activeAppearance: { value: null },
     setThemeMode: vi.fn(),
@@ -125,6 +130,25 @@ describe('资源商店全量待更新扫描与批量更新边界', () => {
         discardOnlineAppearance: vi.fn(async () => ({ success: true })),
       },
     }
+  })
+
+  it('试穿已安装的同版本主题按 ID 读取完整本地资源，不重复下载', async () => {
+    const { useOnlineAppearance } = await import('./useOnlineAppearance')
+    const online = useOnlineAppearance({ install: vi.fn() })
+    const installed = { appearanceId: 'local', versionNo: 2 }
+    const local = {
+      id: 'local',
+      name: '本地',
+      backgroundUrl: 'image.webp',
+      tokens: { colorPrimary: '#334455' },
+    }
+    loadAppearanceMock.mockResolvedValueOnce(local)
+    await online.tryOnItem(makeItem({ fileKey: 'remote', installed }))
+    expect(loadAppearanceMock).toHaveBeenCalledWith('local')
+    expect(startTryOnMock).toHaveBeenCalledWith(
+      expect.objectContaining({ source: 'installed', appearance: local })
+    )
+    expect(window.electronAPI.prepareOnlineAppearance).not.toHaveBeenCalled()
   })
 
   it('全量扫描跨分类、跨分页收集全部待更新项，不受搜索词和首屏每页条数限制', async () => {

@@ -1,12 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { BlockOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import type { GlobalConfig } from '@/api'
-import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
-import { openConfirm } from '@/composables/useConfirm'
 import { getConfig, saveConfig } from '@/utils/config'
 import type { SettingGroupChangeHandler } from '@/views/setting/settingTypes'
 import { useDesktopSessionTargets } from './useDesktopSessionTargets'
@@ -59,33 +56,6 @@ const rows = computed(() =>
     issueText: row.issue ? text(row.issue).replace(/[。.]$/, '') : undefined,
   }))
 )
-
-const desktop = computed(() => props.settings.DesktopSession)
-const policy = computed(() => desktop.value?.IdleClosePolicy ?? 'logoff')
-function saveDesktop(patch: NonNullable<GlobalConfig['DesktopSession']>) {
-  return props.handleSettingGroupChange('DesktopSession', patch)
-}
-const confirmingPolicy = ref(false)
-async function changePolicy(value: unknown) {
-  if (value !== 'keep' && value !== 'disconnect' && value !== 'logoff') return
-  if (value === policy.value || confirmingPolicy.value) return
-  if (policy.value === 'logoff') {
-    confirmingPolicy.value = true
-    try {
-      const confirmed = await openConfirm({
-        tone: 'warning',
-        title: text('idleConfirmTitle'),
-        description: text('idleWarning'),
-        okText: text('idleConfirmContinue'),
-        cancelText: text('cancel'),
-      })
-      if (!confirmed) return
-    } finally {
-      confirmingPolicy.value = false
-    }
-  }
-  void saveDesktop({ IdleClosePolicy: value })
-}
 
 const loggingOut = ref(false)
 async function logout() {
@@ -172,8 +142,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <SectionCard :title="text('title')" :icon="BlockOutlined">
-    <a-alert type="warning" show-icon class="card-alert" :message="text('experimental')" />
+  <div>
     <a-alert
       v-if="supported === false"
       type="info"
@@ -263,52 +232,37 @@ onMounted(async () => {
       </div>
     </SettingRow>
 
-    <SettingRow :label="text('idlePolicy')">
-      <a-select
-        class="row-select"
-        :value="policy"
-        :aria-label="text('idlePolicy')"
-        :options="
-          ['logoff', 'disconnect', 'keep'].map(value => ({ value, label: text('idle_' + value) }))
-        "
-        @change="changePolicy"
-      />
-    </SettingRow>
-    <a-alert v-if="policy !== 'logoff'" type="warning" show-icon :message="text('idleWarning')" />
-
-    <template #footer>
-      <div class="footer-actions">
-        <a-button
-          :disabled="supported !== true"
-          :loading="clearingCredentials"
-          @click="clearCredentials"
-          >{{ text('clearCredentials') }}</a-button
-        >
-        <a-button
-          danger
-          :disabled="supported !== true || starting !== null || loggingOut"
-          :loading="loggingOut"
-          @click="logout"
-          >{{ text('closeLogoff') }}</a-button
-        >
-        <a-button
-          :disabled="supported !== true || starting !== null"
-          :loading="starting === 'open'"
-          @click="open([], 'open')"
-        >
-          {{ text('open') }}
-        </a-button>
-        <a-button
-          type="primary"
-          :disabled="supported !== true || starting !== null || !launchIds.length"
-          :loading="starting === 'all'"
-          @click="open(launchIds, 'all')"
-        >
-          {{ text('openWithTasks') }}
-        </a-button>
-      </div>
-    </template>
-  </SectionCard>
+    <footer class="footer-actions">
+      <a-button
+        :disabled="supported !== true"
+        :loading="clearingCredentials"
+        @click="clearCredentials"
+        >{{ text('clearCredentials') }}</a-button
+      >
+      <a-button
+        danger
+        :disabled="supported !== true || starting !== null || loggingOut"
+        :loading="loggingOut"
+        @click="logout"
+        >{{ text('closeLogoff') }}</a-button
+      >
+      <a-button
+        :disabled="supported !== true || starting !== null"
+        :loading="starting === 'open'"
+        @click="open([], 'open')"
+      >
+        {{ text('open') }}
+      </a-button>
+      <a-button
+        type="primary"
+        :disabled="supported !== true || starting !== null || !launchIds.length"
+        :loading="starting === 'all'"
+        @click="open(launchIds, 'all')"
+      >
+        {{ text('openWithTasks') }}
+      </a-button>
+    </footer>
+  </div>
 </template>
 
 <style scoped>

@@ -137,12 +137,20 @@ it('PID 探测被拒绝时核对创建时间，无法确认则保留旧操作', 
   })
   vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
   try {
-    native.processes.mockReturnValueOnce('2026-12-02T00:00:00Z')
-    await expect(isOperationOwnerAlive(owner)).resolves.toBe(false)
-    native.processes.mockImplementationOnce(() => {
-      throw new Error('denied')
-    })
-    await expect(isOperationOwnerAlive(owner)).resolves.toBe(true)
+    const client = {
+      run: vi
+        .fn()
+        .mockResolvedValueOnce({
+          success: true,
+          exitCode: 0,
+          protocolErrors: [],
+          result: { details: { pid: owner.pid, startedAt: '2026-12-02T00:00:00Z' } },
+        })
+        .mockRejectedValueOnce(new Error('denied')),
+    }
+    await expect(isOperationOwnerAlive(owner, client)).resolves.toBe(false)
+    expect(client.run).toHaveBeenCalledWith(['operation', 'identity', '--pid', String(owner.pid)])
+    await expect(isOperationOwnerAlive(owner, client)).resolves.toBe(true)
   } finally {
     vi.unstubAllGlobals()
     kill.mockRestore()

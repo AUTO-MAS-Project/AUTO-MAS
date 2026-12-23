@@ -78,7 +78,6 @@ async def scheduler(monkeypatch):
     import app.core as core_module
     from app.core import task_manager as task_manager_module
     from app.core.power import _PowerManager
-    from app.core.timer import MainTimer
     from app.core.ws import Publisher
     from app.task import prefetch as prefetch_module
     from app.task import script_expander as script_expander_module
@@ -95,7 +94,6 @@ async def scheduler(monkeypatch):
     monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
     monkeypatch.setattr(script_expander_module, "Notify", notify)
     monkeypatch.setattr(Publisher, "send", AsyncMock(return_value=True))
-    monkeypatch.setattr(MainTimer, "schedule_community_for_task", MagicMock())
     try:
         yield manager, scripts, queues, sid
     finally:

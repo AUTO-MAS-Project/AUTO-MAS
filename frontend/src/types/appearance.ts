@@ -1,93 +1,10 @@
-import type {
-  AppearanceCategory,
-  ResourcePackageFailureCode,
-  MascotAssets,
-  MascotDefinition,
-  MascotSummary,
-} from './mascotPack'
+import type { AppearanceCategory, ResourcePackageFailureCode, MascotSummary } from './mascotPack'
+import type { AppearanceMode, AppearanceTokens, InstalledAppearance } from './appearancePackage'
 
-export type AppearanceMode = 'light' | 'dark'
+export type * from './appearancePackage'
 
-export const APPEARANCE_MENU_ICON_KEYS = [
-  'home',
-  'scripts',
-  'plugins',
-  'plans',
-  'emulators',
-  'queue',
-  'scheduler',
-  'gameSign',
-  'history',
-  'tools',
-  'themeStore',
-  'settings',
-  'testRouter',
-  'ocrDev',
-  'overlayMaskDev',
-  'updateDownloadDev',
-] as const
-
-export type AppearanceMenuIconKey = (typeof APPEARANCE_MENU_ICON_KEYS)[number]
-
-export const APPEARANCE_CURSOR_KEYS = ['default', 'pointer', 'text'] as const
-
-export type AppearanceCursorKey = (typeof APPEARANCE_CURSOR_KEYS)[number]
-
-export interface AppearanceTokens {
-  colorPrimary: string
-  /** 第二主题色：带背景图时页头的标题和文档链接用它；不填时取主题色往正文色靠一半。 */
-  colorSecondary?: string
-  /** 页面大标题的颜色。带背景图时页头在表面上，标题先取 colorSecondary，没有才取它。 */
-  colorPageTitle?: string
-  colorBgLayout?: string
-  colorBgContainer?: string
-  colorBgElevated?: string
-  colorText?: string
-  colorTextSecondary?: string
-  colorBorder?: string
-  colorBorderSecondary?: string
-  borderRadius?: number
-}
-
-export interface AppearanceBackground {
-  path: string
-  opacity?: number
-  surfaceOpacity?: number
-  position?: string
-  size?: 'cover' | 'contain' | 'auto'
-}
-
-export type AppearanceMascot = MascotDefinition
-
-export type AppearanceMenuIcons = Partial<Record<AppearanceMenuIconKey | 'default', string>>
-
-export interface AppearanceCursor {
-  path: string
-  hotspotX?: number
-  hotspotY?: number
-}
-
-export type AppearanceCursors = Partial<Record<AppearanceCursorKey, AppearanceCursor>>
-
-export interface AppearanceManifest {
-  formatVersion: 1
-  id: string
-  name: string
-  description?: string
-  mode: AppearanceMode
-  tokens: AppearanceTokens
-  background?: AppearanceBackground
-  mascot?: AppearanceMascot
-  preview?: string
-  menuIcons?: AppearanceMenuIcons
-  cursors?: AppearanceCursors
-}
-
-export interface InstalledAppearance extends AppearanceManifest, MascotAssets {
-  previewUrl?: string
-  backgroundUrl?: string
-  menuIconUrls?: AppearanceMenuIcons
-  cursorUrls?: Partial<Record<AppearanceCursorKey, string>>
+export function supportsBothModes(pack?: InstalledAppearance | null): boolean {
+  return Boolean(pack?.variants?.light && pack.variants.dark)
 }
 
 export interface AppearanceImportResult {

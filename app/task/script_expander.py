@@ -14,6 +14,12 @@ from app.core import ChangeGate, Config, Notify, Publisher
 from app.core.background_tasks import wait_until_settled
 from app.core.ws import protocol
 from app.execution_session import WorkerLaunchSpec, run_remote_script, sessions
+from app.execution_session.admission import (
+    check_declared_reason,
+    query_task_reason,
+    reason_message,
+)
+from app.execution_session.errors import SessionCleanupUnconfirmed
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
 from app.models.script_access import script_users
@@ -21,11 +27,9 @@ from app.models.task import (
     TaskItem,
     TaskMode,
     TaskScriptItem,
-    TaskTriggerReason,
     current_task_info,
 )
 from app.plugin.base.game import DeviceHandle
-from app.plugin.base.script import ExecutionSessionCheckContext
 from app.services import execute_script_task
 from app.services.common.custom_script import custom_script_scope
 from app.task.context import TaskContext
@@ -35,10 +39,12 @@ from app.task.lifecycle import TaskBase
 from app.task.script_update import ScriptRecoverySession
 from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+from app.utils.common.power import task_idle_hold
 from app.utils.contracts.power import PowerSignal
 
 if TYPE_CHECKING:
-    from app.core.community.scheduling import CommunityTriggerSource
+    from collections.abc import Callable, Iterator
+
     from app.core.notify.coordinator import TaskReportCoordinator
     from app.core.task_manager import _TaskManager
     from app.models.config import ScriptConfigType
@@ -73,9 +79,35 @@ class ScriptExpander(TaskBase):
         self.report_coordinator: TaskReportCoordinator | None = None
         self._callback_failed = False
         self._queue_accounts_unavailable = False
+        self._release_session_work: Callable[[], None] | None = None
         from app.task.prefetch import PrefetchSession
 
         self._prefetch = PrefetchSession(info, dispatcher.manager_factories)
+
+    def session_scripts(self) -> Iterator[TaskScriptItem]:
+        return (
+            script
+            for script in self.task_info.script_list
+            if self.task_info.scheduled_this_run(script)
+            and not (script._missing_queue_users and not script.users)
+        )
+
+    def reserve_session_work(self) -> None:
+        self._release_session_work = sessions.reserve_work(
+            script.info.execution_session for script in self.session_scripts()
+        )
+
+    def release_session_work(self) -> None:
+        if self._release_session_work is not None:
+            self._release_session_work()
+            self._release_session_work = None
+
+    async def run(self) -> None:
+        if self.task_info.info.mode == TaskMode.AUTO_PROXY:
+            with task_idle_hold():
+                await super().run()
+        else:
+            await super().run()
 
     async def stop(self) -> None:
         """先确认插件更新停写及原生配置保存，再取消任务并等待级联收尾。"""
@@ -139,25 +171,9 @@ class ScriptExpander(TaskBase):
                         message="队列前后脚本仍在主桌面运行，请确认设置。",
                     ),
                 )
-            from app.core.notify.task_report import receive_task_community_results
-            from app.core.timer import MainTimer
 
             coordinator = Notify.create_task_report_coordinator(info)
             self.report_coordinator = coordinator
-            community_source: CommunityTriggerSource = (
-                "task_scheduled"
-                if info.info.trigger
-                in (TaskTriggerReason.TIMED, TaskTriggerReason.CYCLE)
-                else "task_startup"
-                if info.info.trigger == TaskTriggerReason.STARTUP
-                else "task_manual"
-            )
-            MainTimer.schedule_community_for_task(
-                source=community_source,
-                on_completed=lambda results: receive_task_community_results(
-                    coordinator, results
-                ),
-            )
         await self._run_extra_script(info.execution.script_before, "队列运行前脚本")
         await self._prefetch.start()
         skipped_invalid_scope = False
@@ -278,25 +294,14 @@ class ScriptExpander(TaskBase):
                 plugin = None
                 target = script.info.execution_session
                 if target.kind != "main":
-                    from app.core import Plugin
-
                     pre_dispatch_failed = True
                     if (
                         not isinstance(entry, ScriptEntry)
                         or self.dispatcher.plugin_expander is None
                     ):
                         raise ValueError("该托管仅支持主桌面")
-                    check = ExecutionSessionCheckContext(target)
-                    with _automatic_task_config(
-                        entry, self.task_info.mode, read_only=True
-                    ):
-                        with Plugin.execution_adapter(entry) as (decl, _):
-                            if reason := await decl.execution_session_reason(
-                                entry, check
-                            ):
-                                raise ValueError(
-                                    f"当前配置不支持目标执行会话（{reason}）"
-                                )
+                    if reason := await query_task_reason(entry, target):
+                        raise ValueError(reason_message(reason))
                     # 会话登录可能需人工确认，等待期间不持托管 X 锁。
                     lease = await sessions.acquire_session_lease(target)
                 if self.dispatcher.plugin_expander is not None:
@@ -342,12 +347,10 @@ class ScriptExpander(TaskBase):
 
                     if lease is not None:
                         with Plugin.execution_adapter(entry) as (decl, module):
-                            if reason := await decl.execution_session_reason(
-                                entry, check
+                            if reason := await check_declared_reason(
+                                entry, target, decl
                             ):
-                                raise ValueError(
-                                    f"当前配置不支持目标执行会话（{reason}）"
-                                )
+                                raise ValueError(reason_message(reason))
                             paths = await self._prefetch.prepare(script, entry)
                             spec = WorkerLaunchSpec(
                                 python=Path(sys.executable),
@@ -629,11 +632,12 @@ class ScriptExpander(TaskBase):
         await self._recovery.publish_recovery_summary()
         if self.report_coordinator is not None:
             self.report_coordinator.finish()
+        self.release_session_work()
         if (
             not self.cancelled
             and self.error is None
             and info.mode == TaskMode.AUTO_PROXY
-            and not ChangeGate.active
+            and ChangeGate.accepting
             and info.execution.after_accomplish != PowerSignal.NO_ACTION
         ):
             if self._queue_accounts_unavailable:
@@ -649,12 +653,26 @@ class ScriptExpander(TaskBase):
                 from app.core import Power
 
                 # 封口时丢弃本轮电源意图，撤销变更后也不应补发。
-                await sessions.settle_idle()
-                await Power.set_signal(
-                    info.execution.after_accomplish,
-                    overwrite=False,
-                    delay=info.execution.after_accomplish_delay * 60,
-                )
+                try:
+                    await sessions.settle_idle()
+                except SessionCleanupUnconfirmed as error:
+                    # 不能跳过 TASK_COMPLETED 和运行耗时登记；仅阻止电源动作。
+                    self.error = error
+                    await info.set_state(status="error")
+                    await Publisher.send(
+                        id=info.task_id,
+                        type=protocol.TASK_NOTICE,
+                        data=WSTaskNoticeData(
+                            level="error",
+                            message="未能确认桌面分身已注销，已跳过任务完成后的电源操作。",
+                        ),
+                    )
+                else:
+                    await Power.set_signal(
+                        info.execution.after_accomplish,
+                        overwrite=False,
+                        delay=info.execution.after_accomplish_delay * 60,
+                    )
 
         await Publisher.send(
             id=info.task_id,

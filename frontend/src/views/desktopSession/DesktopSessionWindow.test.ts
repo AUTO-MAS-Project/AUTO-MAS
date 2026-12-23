@@ -39,7 +39,7 @@ function mountWindow() {
   return view
 }
 
-it('分身连接后可在工具栏切换控制方式，保留音量与注销按钮', async () => {
+it('分身连接后可在工具栏切换控制方式，保留音量并通过关闭窗口注销', async () => {
   const changeVolume = vi.fn()
   let listener: ((value: DesktopSessionSnapshot) => void) | undefined
   const snapshot: DesktopSessionSnapshot = {
@@ -49,10 +49,9 @@ it('分身连接后可在工具栏切换控制方式，保留音量与注销按�
     busy: false,
     executing: false,
     controlMode: 'manual',
-    idleClosePolicy: 'keep',
   }
   const changeControl = vi.fn(async () => {
-    listener?.({ ...snapshot, controlMode: 'mas', idleClosePolicy: 'logoff' })
+    listener?.({ ...snapshot, controlMode: 'mas' })
     return { controlMode: 'mas' }
   })
   vi.stubGlobal('window', {
@@ -73,7 +72,8 @@ it('分身连接后可在工具栏切换控制方式，保留音量与注销按�
     expect(view.all(header)).toContain(view.find('slider'))
     expect(view.text(header)).toContain('bootstrap.desktopSession.volume')
     expect(view.text(header)).not.toMatch(/desktopSession\.(show|hide)\b/)
-    expect(view.find('button', 'bootstrap.desktopSession.closeLogoff')).toBeDefined()
+    expect(view.find('button', 'bootstrap.desktopSession.closeLogoff')).toBeUndefined()
+    expect(view.find('button', 'bootstrap.desktopSession.viewLogs')).toBeDefined()
     const sliderChange = view.find('slider')?.props.onChange as (volume: number) => void
     sliderChange(30)
     expect(changeVolume).toHaveBeenCalledWith(30)
@@ -87,7 +87,7 @@ it('分身连接后可在工具栏切换控制方式，保留音量与注销按�
     await vi.waitFor(() => expect(mas.props['aria-pressed']).toBe(true))
     expect(mas.props.title).toBe('bootstrap.desktopSession.controlMasHintLogoff')
     expect(manual.props['aria-pressed']).toBe(false)
-    expect(messageInfo).toHaveBeenCalledWith('bootstrap.desktopSession.controlMasIdle')
+    expect(messageInfo).toHaveBeenCalledWith('bootstrap.desktopSession.controlMasHintLogoff')
   } finally {
     view.app.unmount()
     vi.unstubAllGlobals()
@@ -153,9 +153,49 @@ it.each(['cancel', 'main-only', 'split'] as const)(
         expect(connect.props.loading).toBe(false)
         expect(connect.props.disabled).toBe(false)
       } else {
-        expect(view.find('button', 'bootstrap.desktopSession.closeLogoff')).toBeDefined()
+        expect(view.find('button', 'bootstrap.desktopSession.closeLogoff')).toBeUndefined()
+        expect(view.find('button', 'bootstrap.desktopSession.viewLogs')).toBeDefined()
       }
       if (variant !== 'cancel') expect(view.text(view.find('main')!)).toContain('selected queue')
+    } finally {
+      view.app.unmount()
+      vi.unstubAllGlobals()
+    }
+  }
+)
+
+it.each(['pending_reboot', 'reboot_recheck_failed'] as const)(
+  '%s 阻止当前预览自动启动，即使单项检测都通过',
+  async status => {
+    const start = vi.fn()
+    const state: DesktopSessionSnapshot = {
+      state: 'idle',
+      windowState: 'visible',
+      checks: [{ code: 'ready', required: true, ok: true, value: null }],
+      busy: false,
+      executing: false,
+      pendingReboot: {
+        status,
+        recordId: 'repair',
+        reason: 'lsm_access_denied',
+        changes: ['rdp_local_disabled'],
+        canUndo: true,
+        createdAt: '2026-12-15T07:00:00Z',
+      },
+    }
+    vi.stubGlobal('window', {
+      electronAPI: { desktopSessionCheck: async () => state, desktopSessionStart: start },
+    })
+    const view = mountWindow()
+    try {
+      const title = status === 'pending_reboot' ? 'waitingTitle' : 'failedTitle'
+      await vi.waitFor(() =>
+        expect(view.find('badge')?.props.text).toBe(
+          'bootstrap.desktopSession.pendingReboot.' + title
+        )
+      )
+      expect(view.find('button', 'bootstrap.desktopSession.start')).toBeUndefined()
+      expect(start).not.toHaveBeenCalled()
     } finally {
       view.app.unmount()
       vi.unstubAllGlobals()

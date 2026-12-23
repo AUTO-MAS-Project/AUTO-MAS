@@ -53,7 +53,6 @@ class ConfigRoundtripTest(unittest.IsolatedAsyncioTestCase):
             RuntimeGlobalConfig.model_validate(
                 {
                     "Function": {
-                        "IfEnableMCP": True,
                         "IfAllowSleep": True,
                         "HistoryRetentionTime": 30,
                         "IfSilence": False,
@@ -68,13 +67,8 @@ class ConfigRoundtripTest(unittest.IsolatedAsyncioTestCase):
                         "ToAddress": "seed@example.com",
                     },
                     "History": {"VideoStorageLimitMiB": 4456},
-                    "Display": {
-                        "IfEnableVirtualDisplay": True,
-                        "VirtualDisplayMode": "1920x1080@30",
-                    },
                 }
-            ),
-            check_visibility=False,  # 模拟已有旧档，暂停的工具偏好不允许从设置页写入。
+            )
         )
 
         self._original_router_config = setting_api.Config
@@ -139,9 +133,6 @@ class ConfigRoundtripTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(disk["Function"]["HistoryRetentionTime"], 30)
         self.assertEqual(disk["Notify"]["ToAddress"], "seed@example.com")
         self.assertEqual(disk["History"]["VideoStorageLimitMiB"], 4456)
-        self.assertTrue(disk["Function"]["IfEnableMCP"])
-        self.assertTrue(disk["Display"]["IfEnableVirtualDisplay"])
-        self.assertEqual(disk["Display"]["VirtualDisplayMode"], "1920x1080@30")
         self.assertNotIn("Replay", disk)
         await self._update({"History": {"VideoStorageLimitMiB": 4457}})
         expected["History"] = {"VideoStorageLimitMiB": 4457}
@@ -152,16 +143,25 @@ class ConfigRoundtripTest(unittest.IsolatedAsyncioTestCase):
 
     def test_only_legacy_video_quota_is_adopted(self):
         old = {
+            "Function": {"IfEnableMCP": True, "HistoryRetentionTime": 30},
+            "Display": {
+                "IfEnableVirtualDisplay": True,
+                "VirtualDisplayMode": "1920x1080@30",
+            },
             "Replay": {
                 "Enabled": True,
                 "Password": "old",
                 "Port": 5555,
                 "VideoStorageLimitMiB": 37,
-            }
+            },
         }
         config = RuntimeGlobalConfig.model_validate(old)
         self.assertEqual(config.History.VideoStorageLimitMiB, 37)
-        self.assertNotIn("Replay", config.model_dump())
+        saved = config.model_dump()
+        self.assertEqual(saved["Function"]["HistoryRetentionTime"], 30)
+        self.assertNotIn("IfEnableMCP", saved["Function"])
+        self.assertNotIn("Display", saved)
+        self.assertNotIn("Replay", saved)
         new = RuntimeGlobalConfig.model_validate(
             old | {"History": {"VideoStorageLimitMiB": 55}}
         )

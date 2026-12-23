@@ -239,6 +239,54 @@ async def test_incremental_refresh_rejects_conflict_with_unchanged_plugin(discov
 
 
 @pytest.mark.asyncio
+async def test_unreadable_local_project_aborts_refresh(discovery, monkeypatch):
+    """读不到工程标记时不能用不完整的候选更新注册表。"""
+    write_plugin(
+        discovery.source / "healthy",
+        package="healthy-probe",
+        identity="healthy_probe",
+        module="healthy_probe",
+    )
+    bad = write_plugin(
+        discovery.source / "bad",
+        package="bad-probe",
+        identity="bad_probe",
+        module="bad_probe",
+    )
+    original = Path.read_text
+
+    def fail_bad(path, *args, **kwargs):
+        if path == bad / "pyproject.toml":
+            raise PermissionError("locked")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_bad)
+    with pytest.raises(PluginPrecheckError, match="无法读取本地插件工程.*locked"):
+        await discover.refresh()
+    assert not list(discovery.registry.values())
+
+
+@pytest.mark.asyncio
+async def test_new_conflicting_plugins_abort_refresh(discovery):
+    """新候选使用相同导入名时整批拒绝，不按扫描顺序选取。"""
+    write_plugin(
+        discovery.source / "a",
+        package="a-probe",
+        identity="a_probe",
+        module="shared_module",
+    )
+    write_plugin(
+        discovery.source / "b",
+        package="b-probe",
+        identity="b_probe",
+        module="shared_module",
+    )
+    with pytest.raises(PluginPrecheckError, match="相同的导入名 `shared_module`"):
+        await discover.refresh()
+    assert not list(discovery.registry.values())
+
+
+@pytest.mark.asyncio
 async def test_unique_local_override_and_removal_preserve_identity_and_intent(
     discovery,
 ):
@@ -441,3 +489,81 @@ async def test_watcher_maps_monorepo_member_under_plugins(tmp_path, monkeypatch)
     finally:
         watch.sources_changed.disconnect(collect, sender=watcher)
         await watcher.stop()
+
+
+def test_local_libraries_skips_ignored_dirs(discovery):
+    plugins = discovery.config.plugins_path
+    good = plugins / "good_lib"
+    for project in (good, plugins / "node_modules" / "fake_lib"):
+        package = project / "src" / project.name
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        (project / "pyproject.toml").write_text(
+            tomli_w.dumps(
+                {"project": {"name": project.name, "keywords": ["auto-mas-library"]}}
+            ),
+            encoding="utf-8",
+        )
+    assert discover.local_libraries() == [good.resolve()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_reinstall_missing_distribution_keeps_registration(
+    discovery, enabled, tmp_path
+):
+    """发行包被临时移出后，保留登记和配置，手动补装同名包后恢复启用意图。"""
+    from app.core.plugin.batch_lifecycle import plan_batch
+    from app.core.plugin.manager import _PluginManager
+
+    state = discovery
+    name = "discovery_probe"
+    write_plugin(state.site, installed=True)
+    await discover.refresh()
+    record = state.registry.by_name(name)
+    uid = record.uid
+    record.info.enabled = enabled
+    record.info.auto_registered = False
+    await record.commit()
+    config = state.config.config_path / "plugins" / (name + ".yaml")
+    config.parent.mkdir(exist_ok=True)
+    config.write_bytes(b"probe: unchanged\n")
+    state.site.rename(tmp_path / "parked")
+    state.site.mkdir()
+    await discover.refresh()
+    manager = _PluginManager()
+    assert record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
+    for operation in (manager.enable, manager.unload):
+        with pytest.raises(PluginPrecheckError, match="补装"):
+            await operation(record)
+    assert state.registry.by_name(name).uid == uid and record.info.enabled is enabled
+    plan = plan_batch(
+        "01K9T1B000A1B2C3D4E5F6G7H8",
+        "instance",
+        "a" * 64,
+        {"discovery-probe": "2.0"},
+        [],
+        {name: "discovery-probe"},
+    )
+    assert [(i["action"], i["uid"]) for i in plan["items"]] == [("restore", str(uid))]
+    write_plugin(state.site, installed=True, version="2.0")
+    (state.site / name / "__init__.py").write_text(
+        "from app.plugin.base import BasePlugin\nclass Adapter(BasePlugin): pass\nPLUGIN=Adapter\n",
+        encoding="utf-8",
+    )
+    await discover.refresh()
+    try:
+        await manager.load(record)
+        if record.info.enabled:
+            await manager.enable(record)
+        assert state.registry.by_name(name).uid == uid
+        assert (
+            record.info.version == "2.0"
+            and record.info.code_drift == PluginCodeDrift.NORMAL
+        )
+        assert record.info.enabled is enabled
+        assert (record.info.state == PluginState.ENABLED) is enabled
+        assert config.read_bytes() == b"probe: unchanged\n"
+    finally:
+        await manager.shutdown()
+        loader.clear(record)

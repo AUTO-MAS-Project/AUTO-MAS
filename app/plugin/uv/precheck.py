@@ -673,7 +673,7 @@ def plugin_targets(
     return targets
 
 
-def _write_core_metadata(
+def write_core_metadata(
     directory: Path, version: str, dependencies: Sequence[str]
 ) -> Path:
     """生成仅携带目标 core 版本和依赖声明的临时 wheel，供解析器联合求解而不安装实际程序。"""
@@ -703,7 +703,7 @@ def _write_core_metadata(
     return path
 
 
-def _write_raw_metadata_wheel(
+def write_raw_metadata_wheel(
     directory: Path, name: str, version: str, raw_meta: str
 ) -> Path:
     """将已验证的包元数据写成纯元数据 wheel，供 uv 按目标版本参与求解。"""
@@ -728,7 +728,7 @@ def _write_distribution_metadata(
     raw_meta = distribution.read_text("METADATA")
     if not raw_meta:
         raw_meta = str(distribution.metadata)
-    return _write_raw_metadata_wheel(directory, name, distribution.version, raw_meta)
+    return write_raw_metadata_wheel(directory, name, distribution.version, raw_meta)
 
 
 def locked_host_metadata(
@@ -826,7 +826,7 @@ async def resolve_environment(
         root = Path(temporary)
         links = root / "links"
         links.mkdir()
-        sdk = _write_core_metadata(links, version, dependencies)
+        sdk = write_core_metadata(links, version, dependencies)
         requirements = root / "requirements.in"
         checked_targets = []
         for target in targets:
@@ -896,7 +896,7 @@ async def resolve_environment(
                 if canon in written_links:
                     continue
                 try:
-                    _write_raw_metadata_wheel(links, canon, pkg_ver, raw_meta)
+                    write_raw_metadata_wheel(links, canon, pkg_ver, raw_meta)
                     written_links.add(canon)
                 except (OSError, InvalidVersion):
                     continue

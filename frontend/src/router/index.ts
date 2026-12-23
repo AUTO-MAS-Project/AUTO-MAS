@@ -181,27 +181,6 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '任务台' },
   },
   {
-    path: '/gamesign',
-    name: 'GameSign',
-    component: () => import('../views/gamesign/index.vue'),
-    meta: { title: '游戏社区' },
-  },
-  {
-    path: '/gamesign/sign',
-    name: 'CommunityToolSign',
-    redirect: '/gamesign',
-    meta: { title: '游戏社区' },
-  },
-  {
-    path: '/gamesign/activity',
-    name: 'CommunityToolActivity',
-    redirect: {
-      path: '/gamesign',
-      query: { tab: 'activity' },
-    },
-    meta: { title: '游戏社区' },
-  },
-  {
     path: '/theme-store',
     name: 'ThemeStore',
     component: () => import('../views/themeStore/index.vue'),
@@ -218,14 +197,6 @@ const routes: RouteRecordRaw[] = [
     name: 'Mystery',
     component: () => import('../views/mystery/index.vue'),
     meta: { title: '神秘入口' },
-    children: [
-      {
-        path: 'tokens',
-        name: 'MysteryTokens',
-        component: () => import('../views/mystery/tokens/index.vue'),
-        meta: { title: 'Token 获取', mysteryTitleKey: 'core.mystery.tokens.title' },
-      },
-    ],
   },
   {
     path: '/logs',
@@ -264,7 +235,7 @@ router.beforeEach(async (to, from, next) => {
   }
 
   if (to.path === '/initialization') {
-    if (!isInitialized.value && !isBootstrapping.value) {
+    if (!to.query.pluginBatchRepair && !isInitialized.value && !isBootstrapping.value) {
       const decision = await measureStartup('初始化决策', getInitializationDecision)
       if (decision.mode === 'skip-home') {
         needInitLanding = false

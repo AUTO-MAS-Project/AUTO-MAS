@@ -223,7 +223,7 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 - **独立全屏子页**：在 `bindings` 中声明 `surface: "extra"`，宿主经 `ConfigEditorContext.extraPages` 下发并通过通用路由按需加载挂载（不阻塞主编辑页首屏）：
   - 托管子页：`/scripts/:scriptId/edit/plugin/:scriptType/page/:pageId`
   - 账号子页：`/scripts/:scriptId/users/:userId/edit/plugin/:scriptType/page/:pageId`
-- **工具页插件**：声明 `{"surface": "tools", "page": "overview"}`，可通过 `panel.requestLocal("POST", "/frame", body)` 请求本机工具端点，并支持 `showDesktopSession` / `onDesktopSessionChange`。
+- **工具页插件**：仅 `ToolPlugin` 可绑定工具页。纯自定义面板可直接使用 `ToolDecl(tool_class=ToolEntry)`。在清单中声明 `{"surface": "tools", "page": "overview"}`，可通过 `panel.requestLocal("POST", "/frame", body)` 请求本机工具端点，并支持 `showDesktopSession` / `onDesktopSessionChange`。
 - **多客户端演进（如 Qt Quick / QML）**：`pages.<pageId>` 按客户端键分发（`app/plugin/frontend.py` 已校验 `"qt-quick": ".qml"`）。未提供对应客户端入口的插件在对应客户端自动整页降级为声明式表单，支持双端长期共存、逐个插件平滑迁移。
 
 ---
@@ -268,6 +268,7 @@ globalThis.__AUTO_MAS_HOST__ = {
 | `registerBeforeLeave?.(guard)` | 在切换账号、离开配置编辑页或正常关闭应用前执行，返回 `false` 拦截，返回 `true` 放行 |
 | `runAction(group, field)` | 触发后端配置动作 |
 | `request(method, path, body?)` | 调用当前插件 `/api/plugin/<id><path>` 私有接口 |
+| `requestLocal(method, path, body?)` | 仅工具页提供：调用本机工具端点（后端 `@plugin_route(..., local_tool=True)`），宿主校验签名证明；远程网页不可用 |
 | `pickPath(options)` / `confirm(options)` / `notify(severity, message)` | 调用宿主原生路径选择器、统一确认弹窗、全局提示消息 |
 | `openPage(pageId, query?)` / `back()` | 宿主检查并保存当前草稿后，打开托管或账号的独立全屏子页或返回主编辑页 |
 | `openExternal(url)` | 用系统默认应用打开 `http://`、`https://` 或 `mailto:` 链接 |

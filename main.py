@@ -689,10 +689,12 @@ def main():
                         await StartupMute.restore()
             from app.execution_session import sessions
 
+            session_error: Exception | None = None
             try:
                 await sessions.shutdown()
-            except Exception:
-                # 单个执行会话收尾失败不能跳过插件、下载停写和配置落盘。
+            except Exception as error:
+                # 单个执行会话收尾失败不能跳过显示守卫、插件、下载停写和配置落盘。
+                session_error = error
                 logger.exception("关闭执行会话失败，继续完成其余服务收尾")
             # 任务 final_task 可能在收尾时重新安排电源操作，停止后再次兜底取消。
             with suppress(RuntimeError):
@@ -716,6 +718,11 @@ def main():
                 raise FluxdownCancelUnconfirmed(
                     "下载尚未确认停写，不能宣告退出清理完成"
                 )
+            if session_error is not None:
+                raise session_error
+            from app.core.plugin.batch_lifecycle import finalize_batch
+
+            await asyncio.to_thread(finalize_batch, Config.work_path)
             logger.info("AUTO-MAS 后端服务清理完成")
 
         from app.core import ShutdownCoordinator
@@ -742,7 +749,6 @@ def main():
 
         from app.api import (
             background_tasks_router,
-            community_router,
             core_router,
             dispatch_router,
             downloads_router,
@@ -776,10 +782,9 @@ def main():
         Plugin.http.bind_app(app)
         bind_openapi(app)
 
-        if IS_WINDOWS:
-            from app.api.desktop_session import install_control
+        from app.api.desktop_session import install_control
 
-            install_control(app)
+        install_control(app, include_preview=IS_WINDOWS)
 
         app.add_middleware(
             CORSMiddleware,
@@ -800,6 +805,10 @@ def main():
             ) != "ready" and request.url.path not in (
                 "/api/core/health",
                 "/api/core/close",
+                "/internal/execution-session/quit/prepare",
+                "/internal/execution-session/quit/abort",
+                "/internal/execution-session/quit/pending",
+                "/internal/execution-session/quit/claim",
                 "/api/core/startup/activate",
                 "/api/plugin/installation/get",
                 "/openapi.json",
@@ -845,7 +854,6 @@ def main():
         app.include_router(dispatch_router)
         app.include_router(history_router)
         app.include_router(i18n_router)
-        app.include_router(community_router)
         app.include_router(setting_router)
         app.include_router(share_router)
         app.include_router(update_router)
@@ -886,7 +894,10 @@ def main():
             app,
             host=(
                 "127.0.0.1"
-                if remote_web_enabled or (supervised and sys.platform == "darwin")
+                if remote_web_enabled
+                or (
+                    sys.platform == "darwin" and (supervised or development_environment)
+                )
                 else "0.0.0.0"
             ),
             port=http_port,

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
 import type { RendererAnalyticsEvent } from '../src/types/analytics'
 import type { FrontendCloseRequest } from '../src/types/appLifecycle'
@@ -114,6 +114,7 @@ const electronAPI = {
   powerWarningStart: () => ipcRenderer.invoke('power-warning:start'),
   powerWarningEnd: () => ipcRenderer.invoke('power-warning:end'),
   appQuit: () => ipcRenderer.invoke('app-quit'),
+  appStopBackendForQuit: () => ipcRenderer.invoke('app-stop-backend-for-quit'),
   appObserveBackendClose: (request?: FrontendCloseRequest) =>
     ipcRenderer.send('app-backend-close-observed', request),
   appWaitForQuitConfirmation: () => ipcRenderer.invoke('app-wait-for-quit-confirmation'),
@@ -326,6 +327,29 @@ const electronAPI = {
     ),
   appUpdateStatus: () =>
     /* 向主进程读取当前应用更新快照，用于恢复界面状态。 */ ipcRenderer.invoke('app-update:status'),
+  pluginBatchStatus: () => ipcRenderer.invoke('plugin-batch:status'),
+  pluginBatchPreview: (
+    selection: import('./services/runtime/pluginConflictReport').PluginBatchSelection,
+    operationId?: string
+  ) => ipcRenderer.invoke('plugin-batch:preview', selection, operationId),
+  pluginBatchConfirm: (
+    operationId: string,
+    lockSha256: string,
+    policy: 'wait' | 'stop',
+    planDigest?: string
+  ) => ipcRenderer.invoke('plugin-batch:confirm', operationId, lockSha256, policy, planDigest),
+  pluginBatchCancel: (operationId?: string) =>
+    ipcRenderer.invoke('plugin-batch:cancel', operationId),
+  onPluginBatch: (
+    callback: (state: import('./services/runtime/pluginConflictReport').PluginBatchSnapshot) => void
+  ) => {
+    const listener = (
+      _event: IpcRendererEvent,
+      state: import('./services/runtime/pluginConflictReport').PluginBatchSnapshot
+    ) => callback(state)
+    ipcRenderer.on('plugin-batch:event', listener)
+    return () => ipcRenderer.removeListener('plugin-batch:event', listener)
+  },
   pluginPreviewOpen: (
     target: import('./services/runtime/pluginConflictReport').PluginPreviewTarget
   ) => ipcRenderer.invoke('plugin-preview:open', target),
@@ -334,8 +358,8 @@ const electronAPI = {
   pluginPreviewCancel: () => ipcRenderer.invoke('plugin-preview:cancel'),
   appUpdateCancelPreview: (operationId: string) =>
     ipcRenderer.invoke('app-update:cancel-preview', operationId),
-  appUpdateRecalculate: (operationId: string, uninstalls?: readonly string[]) =>
-    ipcRenderer.invoke('app-update:recalculate', operationId, uninstalls),
+  appUpdateRecalculate: (operationId: string) =>
+    ipcRenderer.invoke('app-update:recalculate', operationId),
   appUpdateStart: (
     version: string,
     input: import('./services/appUpdateTypes').AppUpdateSettings,
@@ -381,9 +405,21 @@ const electronAPI = {
 
   // API 端点获取
   getApiEndpoint: (key: string) => ipcRenderer.invoke('get-api-endpoint', key),
+  localRdp: ((action, ...input) =>
+    ipcRenderer.invoke(
+      'local-rdp:invoke',
+      action,
+      input[0]
+    )) as import('./services/localRdpProtocol').LocalRdpInvoke,
+  localRdpWaitIdle: () => ipcRenderer.invoke('local-rdp:wait-idle'),
+  localRdpOpenForTask: (channelId: string, options?: { silent?: boolean }) =>
+    ipcRenderer.invoke('local-rdp:open-for-task', channelId, options),
   desktopSessionSupported: () => ipcRenderer.invoke('desktop-session:supported'),
+  desktopReadRdpStatus: () => ipcRenderer.invoke('desktop-session:rdp-status'),
   desktopSessionOpen: (input: import('./services/desktopSessionProtocol').DesktopSessionRequest) =>
     ipcRenderer.invoke('desktop-session:open', input),
+  desktopSessionAttachForTask: (options?: { silent?: boolean }) =>
+    ipcRenderer.invoke('desktop-session:attach-for-task', options),
   desktopSessionLogout: () => ipcRenderer.invoke('desktop-session:logout'),
   desktopSessionConnectForTask: () => ipcRenderer.invoke('desktop-session:connect-for-task'),
   desktopSessionCancelTaskConnect: (id: number) =>
@@ -400,8 +436,11 @@ const electronAPI = {
     return () => ipcRenderer.removeListener('desktop-session:prompt', listener)
   },
   desktopSessionRepair: (
-    plan: import('./services/desktopSessionProtocol').DesktopSessionRepair[]
-  ) => ipcRenderer.invoke('desktop-session:repair', plan),
+    plan: import('./services/desktopSessionProtocol').DesktopSessionRepair[],
+    allowPreservePendingReboot = false
+  ) => ipcRenderer.invoke('desktop-session:repair', plan, allowPreservePendingReboot),
+  desktopSessionUndoRepair: (recordId: string) =>
+    ipcRenderer.invoke('desktop-session:undo-repair', recordId),
   desktopSessionPending: () => ipcRenderer.invoke('desktop-session:pending'),
   desktopSessionStart: (
     input: import('./services/desktopSessionProtocol').DesktopSessionStartRequest

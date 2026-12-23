@@ -29,14 +29,6 @@ python scripts/ci_checks.py check --skip-changelog                 # 纯文档/�
 python scripts/ci_checks.py check --all --dry-run                  # 查看全部本地门禁
 ```
 
-如需在每次 `git push` 时自动做快速把关，可自愿启用仓库内置钩子（默认执行 `--fast` 并在失败时拦截推送，自动串联本机既有的 `.git/hooks/`、跳过纯删分支推送，且在精简 worktree 中复用已有环境而不自动建出空 `.venv`）：
-
-```powershell
-git config core.hooksPath .githooks
-```
-
-紧急放行可设环境变量 `MAS_SKIP_PR_CHECK=1` 仅跳过本次预检（仍保留本机 `git-guard`）；需要跑全量门禁时手动执行 `python scripts/ci_checks.py check`。
-
 ## 本地打包与 Runtime 验证
 
 在仓库根目录使用 PowerShell 7 运行：

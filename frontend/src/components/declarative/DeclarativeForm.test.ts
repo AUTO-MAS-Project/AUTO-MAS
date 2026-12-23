@@ -8,9 +8,10 @@ import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import Antd, { InputNumber } from 'ant-design-vue'
 import zhCN from '../../../../res/i18n/zh_CN.json'
-import { PathKind, Service, TriggerUiState } from '@/api'
+import { ExecutionSessionService, PathKind, Service, TriggerUiState } from '@/api'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
 import { usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
+import { pathFilters } from '@/utils/scriptFileFilters'
 import { requestApi } from '@/utils/apiResult'
 import { declarativeTables, declarativeGroups, visibleGroups } from './declarativeLayout'
 import DeclarativeForm from './DeclarativeForm.vue'
@@ -417,6 +418,11 @@ describe('插件声明式表格与字段反馈', () => {
     }
   })
 
+  it('响应式扩展名生成的文件筛选器可通过 Electron IPC 结构化克隆', () => {
+    const filters = pathFilters('配置', reactive(['json', 'toml']))
+    expect(structuredClone(filters)).toEqual([{ name: '配置', extensions: ['json', 'toml'] }])
+  })
+
   it('系统目录和文件选择保留筛选器，取消后保留草稿', async () => {
     const selectFolder = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce('D:/folder')
     const selectFile = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(['D:/demo.exe'])
@@ -631,6 +637,12 @@ describe('插件声明式表格与字段反馈', () => {
       const failed = pending.get('C')
       await fire(view.find('button', 'core.common.retry')!, 'onClick')
       await vi.waitFor(() => expect(pending.get('C')).not.toBe(failed))
+      const configurationError = pending.get('C')!
+      const detail = 'Save a PlayCover instance in MaaEnd first.'
+      configurationError.resolve({ status: 400, data: { detail } } as AxiosResponse)
+      await vi.waitFor(() => expect(view.find('p', detail)?.props.role).toBe('alert'))
+      await fire(view.find('button', 'core.common.retry')!, 'onClick')
+      await vi.waitFor(() => expect(pending.get('C')).not.toBe(configurationError))
       complete('C', [true])
       await vi.waitFor(() => expect(submit().props.disabled).toBe(false))
     } finally {
@@ -728,6 +740,90 @@ describe('插件声明式表格与字段反馈', () => {
         undefined,
       ])
     } finally {
+      request.mockRestore()
+      client.clear()
+    }
+  })
+
+  it('队列托管改变时重新读取会话目录，不隐藏或改写当前不可用的保存选择', async () => {
+    const script = ref('first')
+    const selected = 'local_user:persisted-channel'
+    const request = vi.spyOn(
+      ExecutionSessionService,
+      'executionSessionOptionsApiExecutionSessionOptionsGet'
+    )
+    const data = (disabled: boolean) => ({
+      code: 200,
+      data: [
+        { value: 'main', label: 'Main' },
+        {
+          value: selected,
+          label: 'User session',
+          disabled,
+          disabled_reason: disabled ? ('mode_mismatch' as const) : null,
+        },
+      ],
+    })
+    request
+      .mockResolvedValueOnce(data(true))
+      .mockResolvedValueOnce(data(false))
+      .mockResolvedValueOnce(data(true))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const update = vi.fn()
+    const view = mountForm(
+      () => ({
+        uid: 'same-queue-item',
+        scope: 'script',
+        namespace: 'demo',
+        groups: [
+          {
+            name: 'Info',
+            hints: [
+              {
+                field: 'ExecutionSession',
+                component: 'select',
+                endpoint: '/api/execution-session/options?scope=queue_item',
+              },
+            ],
+          },
+        ],
+        values: { Info: { ScriptId: script.value, ExecutionSession: selected } },
+        'onUpdate:value': update,
+      }),
+      client
+    )
+    try {
+      await vi.waitFor(() =>
+        expect(view.find('select')!.props.options).toContainEqual({
+          value: selected,
+          label: 'User session · bootstrap.desktopSession.optionDisabledReason.mode_mismatch',
+          disabled: true,
+        })
+      )
+      script.value = 'second'
+      await vi.waitFor(() =>
+        expect(view.find('select')!.props.options).toContainEqual({
+          value: selected,
+          label: 'User session · bootstrap.desktopSession.runtimeCheckHint',
+        })
+      )
+      // The binding/controller can change without changing the script ID.
+      await fire(view.find('select')!, 'onDropdownVisibleChange', true)
+      await vi.waitFor(() =>
+        expect(view.find('select')!.props.options).toContainEqual({
+          value: selected,
+          label: 'User session · bootstrap.desktopSession.optionDisabledReason.mode_mismatch',
+          disabled: true,
+        })
+      )
+      expect(request.mock.calls).toEqual([
+        ['queue_item', 'first'],
+        ['queue_item', 'second'],
+        ['queue_item', 'second'],
+      ])
+      expect(update).not.toHaveBeenCalled()
+    } finally {
+      view.app.unmount()
       request.mockRestore()
       client.clear()
     }

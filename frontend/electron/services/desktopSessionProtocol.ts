@@ -5,6 +5,12 @@ export interface DesktopSessionCheck {
   value: string | number | boolean | null
 }
 
+export interface DesktopRdpStatus {
+  ownership: 'windows' | 'external' | 'unknown'
+  service: 'running' | 'stopped' | 'unknown'
+  listener: 'listening' | 'not-listening' | 'unknown'
+}
+
 export const MAX_DESKTOP_SESSION_TARGETS = 100
 
 export const DESKTOP_SESSION_CREDENTIAL_ERRORS: ReadonlySet<string> = new Set([
@@ -35,6 +41,28 @@ export const DESKTOP_SESSION_REPAIRS = [
 
 export type DesktopSessionRepair = (typeof DESKTOP_SESSION_REPAIRS)[number]
 
+export interface DesktopSessionPendingReboot {
+  status: 'pending_reboot' | 'reboot_recheck_failed' | 'repair_interrupted'
+  recordId: string
+  reason:
+    | 'lsm_access_denied'
+    | 'windows_pending_reboot'
+    | 'term_service_pending'
+    | 'repair_interrupted'
+  changes: DesktopSessionRepair[]
+  createdAt: string
+  // Undo is offered even if finishing it may require the service to stop.
+  canUndo: boolean
+  undoNeedsServiceStop?: true
+}
+
+export function desktopSessionRebootCode(status: DesktopSessionPendingReboot['status']) {
+  if (status === 'repair_interrupted') return 'environment_repair_interrupted'
+  return status === 'pending_reboot'
+    ? 'environment_reboot_required'
+    : 'environment_reboot_recheck_failed'
+}
+
 export interface DesktopSessionRequest {
   queueIds: string[]
   resolution: '1080p' | '1440p' | 'primary'
@@ -48,12 +76,10 @@ export type DesktopSessionPendingRequest = DesktopSessionRequest & {
 export type DesktopSessionStartRequest = DesktopSessionRequest & { taskConnectId?: number }
 
 export type DesktopSessionControlMode = 'mas' | 'manual'
-export type DesktopSessionIdlePolicy = 'logoff' | 'disconnect' | 'keep'
 
 export interface DesktopSessionStatus {
   sessionId: number | null
   controlMode: DesktopSessionControlMode | null
-  idleClosePolicy: DesktopSessionIdlePolicy
   activeTasks: boolean
 }
 
@@ -62,9 +88,9 @@ export interface DesktopSessionSnapshot {
   windowState: 'visible' | 'hidden' | 'minimized'
   checks: DesktopSessionCheck[]
   repairPlan?: DesktopSessionRepair[]
+  pendingReboot?: DesktopSessionPendingReboot
   sessionId?: number
   controlMode?: DesktopSessionControlMode
-  idleClosePolicy?: DesktopSessionIdlePolicy
   size?: [number, number]
   code?: string
   credentialWarning?: 'credential_save_failed'
@@ -93,18 +119,24 @@ export interface DesktopSessionCloseRisk {
   unmanagedProcesses?: string[]
   adopted?: boolean
   controlMode: DesktopSessionControlMode | null
-  idleClosePolicy: DesktopSessionIdlePolicy
 }
 
 export function desktopSessionDetachLabel(risk: DesktopSessionCloseRisk) {
-  if (risk.activeTasks) return 'closePreviewRunning'
   if (risk.controlMode !== 'mas') return 'closePreviewKeep'
-  if (risk.idleClosePolicy === 'logoff') return 'closePreviewAutoLogoff'
-  if (risk.idleClosePolicy === 'disconnect') return 'closePreviewAutoDisconnect'
-  return 'closePreviewKeep'
+  return risk.activeTasks ? 'closePreviewRunning' : 'closePreviewAutoLogoff'
+}
+
+export interface AppConfirmation {
+  title: string
+  message: string
+  detail?: string
+  cancel: string
+  confirm: string
+  danger: boolean
 }
 
 export type DesktopSessionPromptContent =
+  | ({ kind: 'confirmation' } & AppConfirmation)
   | { kind: 'dispatch'; main: DesktopSessionPromptTarget[]; desktop: DesktopSessionPromptTarget[] }
   | {
       kind: 'close' | 'close-running' | 'close-idle' | 'close-adopted' | 'quit'
@@ -115,6 +147,7 @@ export type DesktopSessionPromptContent =
 export type DesktopSessionPrompt = DesktopSessionPromptContent & { id: number }
 
 export type DesktopSessionPromptAction =
+  | 'confirm'
   | 'cancel'
   | 'acknowledge'
   | 'split'

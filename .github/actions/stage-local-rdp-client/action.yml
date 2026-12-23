@@ -1,0 +1,20 @@
+name: 放入 Windows x64 本地 RDP 预览客户端
+description: 仅构建 AUTO-MAS 预览宿主，并校验、放入锁定版本的客户端文件。
+
+runs:
+  using: composite
+  steps:
+    - name: 设置客户端校验工具所需 Python
+      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      with:
+        python-version: '3.12'
+
+    - name: 把预览客户端放入已构建的 Electron 资源目录
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $resources = Join-Path $env:GITHUB_WORKSPACE 'frontend/dist/win-unpacked/resources'
+        if (-not (Test-Path -LiteralPath $resources -PathType Container)) {
+          throw 'Electron unpacked resources 目录不存在'
+        }
+        & (Join-Path $env:GITHUB_WORKSPACE 'native/local-rdp/build.ps1') -OutputDirectory (Join-Path $resources 'local-rdp') -WorkDirectory $env:RUNNER_TEMP
