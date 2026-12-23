@@ -133,6 +133,7 @@ jobs:
       cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
     permissions:
       contents: read
+      actions: read # 只读取固定的 Setup 工作流和制品。
 
     steps:
       - name: 签出代码
@@ -283,8 +284,12 @@ jobs:
 
       - name: 构建未签名安装程序
         id: setup
-        uses: AUTO-MAS-Project/AUTO-MAS-Setup@822de462a17d35a4bb5385a609f129c91ccb02c6
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@2c02fdb2f7e2a51bfeada80c7b654e5687daad4f
         with:
+          # 仅更新 Action 入口。工具包及回退源码仍锁定原版本，来源为 Setup 主干运行 50370652767。
+          toolkit-revision: 822de462a17d35a4bb5385a609f129c91ccb02c6
+          toolkit-artifact-id: '17259866393'
+          toolkit-digest: sha256:f0ac02e4ab03f7638de9bc1b448e5d94e80cce9606513d07e078138e4783be07
           version-tag: ${{ steps.metadata.outputs.version_tag }}
           source-dir: frontend/dist/win-unpacked
           output-path: AUTO-MAS-Setup.exe
