@@ -77,3 +77,13 @@ class TestWorkflowScope(unittest.TestCase):
         self.assertEqual(enabled("app/a.py"), {"run_python", "run_backend"})
         self.assertEqual(enabled("unknown.file"), {"run_backend"})
         self.assertEqual(enabled("scripts/ci_checks.py"), enabled())
+
+    def test_markdown_in_backend_directories(self):
+        manifest = load_manifest()
+        docs = ["plugins/auto_mas_core/README.md", "app/README.md", "tests/AGENTS.md"]
+        self.assertFalse(any(workflow_scope(docs, manifest).values()))
+        with_ui_test = docs + ["frontend/src/host/a.test.ts"]
+        self.assertFalse(workflow_scope(with_ui_test, manifest)["run_backend"])
+        self.assertTrue(workflow_scope(docs + ["app/a.py"], manifest)["run_backend"])
+        host_doc = ["frontend/src/host/README.md"]
+        self.assertTrue(workflow_scope(host_doc, manifest)["run_backend"])

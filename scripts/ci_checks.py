@@ -275,10 +275,10 @@ def workflow_paths(
 def workflow_scope(paths: list[str], manifest: Manifest) -> dict[str, bool]:
     """前端和 lint 沿用清单；后端对未识别的路径默认执行。"""
 
-    def selected(check_id: str) -> bool:
+    def selected(check_id: str, candidates: list[str]) -> bool:
         return not paths or matches_check(
             manifest.get(check_id),
-            paths,
+            candidates,
             manifest_trigger_files=manifest.manifest_trigger_files,
         )
 
@@ -290,12 +290,16 @@ def workflow_scope(paths: list[str], manifest: Manifest) -> dict[str, bool]:
         ".vscode/",
         ".github/ISSUE_TEMPLATE/",
     )
+    # 原工作流跳过普通 Markdown，但仍检查 frontend/src/host 下的契约输入。
+    backend_paths = [
+        p for p in paths if not p.endswith(".md") or p.startswith("frontend/src/host/")
+    ]
     return {
-        "run_python": selected("RUFF-F821"),
-        "run_frontend": selected("FRONTEND-TEST"),
-        "run_vue_typecheck": selected("VUE-TYPECHECK"),
-        "run_backend": selected("BACKEND-TEST")
-        or any(not p.startswith(ignored) and not p.endswith(".md") for p in paths),
+        "run_python": selected("RUFF-F821", paths),
+        "run_frontend": selected("FRONTEND-TEST", paths),
+        "run_vue_typecheck": selected("VUE-TYPECHECK", paths),
+        "run_backend": selected("BACKEND-TEST", backend_paths)
+        or any(not p.startswith(ignored) for p in backend_paths),
     }
 
 
