@@ -268,7 +268,12 @@ class _GameCalendar:
                     continue
                 source, label = _tool_game_calendar.CALENDAR_GAMES[game]
                 if game == "bluearchive":
-                    server = BAAH_CALENDAR_SERVERS[user.Info.ActivityLineType]
+                    line_type = (
+                        user.info.activity_line_type
+                        if "info" in type(user).model_fields
+                        else user.Info.ActivityLineType
+                    )
+                    server = BAAH_CALENDAR_SERVERS[line_type]
                     source, server_label = _tool_game_calendar.BLUEARCHIVE_SERVERS[
                         server
                     ]
