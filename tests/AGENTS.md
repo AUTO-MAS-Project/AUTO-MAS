@@ -47,6 +47,7 @@ OK-NTE 的调度日志汇总由 [OK-NTE 适配器](https://github.com/AUTO-MAS-P
 
 - **隔离外部状态**：断言用户可观察行为或公共契约，不依赖真实账号、游戏、模拟器或外网（真实流程按 `docs/testing/e2e.md` 在本机运行）。
 - **常用测试夹具**：
+  - `isolated_startup` 自动隔离 Windows 自启项，拦截真实注册表写入和计划任务调用。独立 Python 子进程不会继承夹具，启动后端或模拟分身时用 `tests.support.windows_startup.isolated_windows_startup()` 包住整个启动和退出流程。
   - `activate_config`（`tests/config_support.py`）与自动夹具 `isolated_config_roots`：激活并隔离配置持久化根。
   - `isolated_app_paths`：将工作、配置、数据目录重定向至 `tmp_path`（仅 `chdir` 不会改变已创建的 Config 路径）。
   - 激活含 `ref` 的配置前须显式登记并激活目标引用集合，结束后恢复。

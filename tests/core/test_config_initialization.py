@@ -47,6 +47,7 @@ from app.config import NodeState
 from app.core import Config
 from app.utils import power, startup as startup_tool
 from app.services import telemetry
+from tests.support.windows_startup import isolated_windows_startup
 
 root = Path.cwd()
 assert Config.work_path == root
@@ -68,6 +69,7 @@ os.chdir(root)
 
 async def run():
     with (
+        isolated_windows_startup(),
         patch.object(startup_tool, 'set_enabled', new_callable=AsyncMock) as startup,
         patch.object(power, 'supported', __POWER_SUPPORTED__),
         patch.object(power, 'set_sleep_prevention', new_callable=AsyncMock) as sleep,
@@ -111,6 +113,7 @@ from app.plugin.errors import PluginError
 from app.plugin.runtime import discover
 from app.utils import power
 from app.plugin.uv import precheck
+from tests.support.windows_startup import isolated_windows_startup
 
 attempted = set()
 
@@ -121,6 +124,7 @@ async def unavailable(spec, **kwargs):
 async def run():
     core = Config.source_path / "plugins" / "auto_mas_core"
     with (
+        isolated_windows_startup(),
         # 此用例验证首次安装及重启语义；仅有随包 SDK 的测试宿主可从本地完整求解。
         patch.object(precheck, "host_dependencies", return_value=[]),
         patch.object(precheck, "candidates", return_value=[Config.work_path.as_uri()]),

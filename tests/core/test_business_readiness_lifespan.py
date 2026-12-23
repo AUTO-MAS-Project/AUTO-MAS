@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import sys
 import zipfile
 from contextlib import closing
 from pathlib import Path
@@ -59,7 +60,38 @@ def test_lifespan_settles_through_health(tmp_path, sdk, case, stage, code):
     elif case == "history":
         # 配置与插件都就绪，历史库路径被目录占住：失败在配置之后，归业务启动阶段。
         (root / "data/history.db").mkdir()
-    failure = expect(start_main(root, case, sdk=sdk), stage, code, (str(root),))
+    setup = ""
+    if sys.platform == "win32" and sdk == "production":
+        # 空配置会关闭自启，启动时还会恢复分身备份。后台任务会捕获异常，
+        # 因此在子进程内拦截并留下标记，不能只断言健康接口就绪。
+        setup = """
+import winreg
+from pathlib import Path
+from app.execution_session.child_session import startup_guard
+from app.utils.common.process.runner import ProcessRunner
+
+open_key = winreg.OpenKey
+run_process = ProcessRunner.run_process
+
+def check_key(key, path, *args, **kwargs):
+    if path == startup_guard._JOURNAL:
+        Path("system-access").write_text("StartupGuard")
+        raise PermissionError
+    return open_key(key, path, *args, **kwargs)
+
+async def check_process(program, *args, **kwargs):
+    if Path(program).stem.lower() == "schtasks":
+        Path("system-access").write_text("schtasks")
+        raise PermissionError
+    return await run_process(program, *args, **kwargs)
+
+winreg.OpenKey = check_key
+ProcessRunner.run_process = staticmethod(check_process)
+"""
+    result = start_main(root, case, sdk=sdk, setup=setup)
+    marker = root / "system-access"
+    assert not marker.exists(), marker.read_text()
+    failure = expect(result, stage, code, (str(root),))
     if failure is not None:
         assert failure["missingPackages"] == [], failure
 

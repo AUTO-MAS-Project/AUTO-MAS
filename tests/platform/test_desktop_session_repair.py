@@ -452,7 +452,21 @@ def test_retired_record_does_not_allow_connection_but_can_start_a_new_repair(
 def test_home_connection_failure_keeps_only_verified_credentials(
     tmp_path, monkeypatch, password_valid
 ):
-    from app.execution_session.child_session import host
+    import winreg
+
+    import win32com.client
+
+    from app.execution_session.child_session import host, startup_guard
+
+    # 连接失败不会收到正常关闭命令。强制走提权且已过登录保护期的路径，
+    # 即使测试隔离被移除，也要在接触真实系统之前失败。
+    def forbidden(*args, **kwargs):
+        pytest.fail("模拟分身连接不应访问系统自启项")
+
+    monkeypatch.setattr(host, "IS_ELEVATED", True)
+    monkeypatch.setattr(startup_guard, "login_time", lambda: 0)
+    monkeypatch.setattr(winreg, "CreateKeyEx", forbidden)
+    monkeypatch.setattr(win32com.client, "Dispatch", forbidden)
 
     reports = []
     saved = []
@@ -470,7 +484,7 @@ def test_home_connection_failure_keeps_only_verified_credentials(
                 nativeCodes=(516, 0),
             )
 
-        return SimpleNamespace(parent_session=1, open=open_viewer)
+        return SimpleNamespace(parent_session=1, open=open_viewer, close=lambda: None)
 
     monkeypatch.setattr(
         host,
@@ -509,6 +523,7 @@ def test_home_connection_failure_keeps_only_verified_credentials(
             ("account", host.credentials.LoginChoice("password", "test-password"))
         ]
         assert reports[-1][1]["code"] == "rdp_home_compatibility"
+        instance.command({"action": "close"})
     else:
         with pytest.raises(host.credentials.CredentialError, match="password_invalid"):
             instance.command(command)
@@ -545,7 +560,7 @@ def test_automatic_connection_keeps_password_prompt_available(
                 nativeCodes=(8455, 0),  # SSL_ERR_FRESH_CRED_REQUIRED_BY_SERVER
             )
 
-        return SimpleNamespace(parent_session=1, open=open_viewer)
+        return SimpleNamespace(parent_session=1, open=open_viewer, close=lambda: None)
 
     reports = []
     instance = host.Host(tmp_path)
@@ -574,6 +589,7 @@ def test_automatic_connection_keeps_password_prompt_available(
     )
 
     assert reports[-1][1]["code"] == "rdp_authentication_failed"
+    instance.command({"action": "close"})
     if saved_password:
         assert credential_path.read_text() == '{"account": "AA=="}'
     else:
