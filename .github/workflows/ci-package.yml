@@ -300,7 +300,7 @@ jobs:
           $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($digest -cne $env:TOOLKIT_SHA256) { throw 'Setup 工具包 SHA-256 不匹配' }
           Write-Host "Verified Setup $env:TOOLKIT_TAG SHA-256 $digest"
-          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
           $packer = Join-Path $dir 'mas-pack.exe'
           $stub = Join-Path $dir 'auto-mas-setup.exe'
           & $packer --stub $stub --source frontend/dist/win-unpacked --output AUTO-MAS-Setup.exe `
