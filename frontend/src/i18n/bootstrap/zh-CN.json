@@ -127,6 +127,8 @@
       "cascade": "联动重载"
     },
     "resultStatus": {
+      "pending": "未执行",
+      "unconfirmed": "执行情况未确认",
       "done": "已完成",
       "failed": "失败",
       "rolled_back": "已回退"

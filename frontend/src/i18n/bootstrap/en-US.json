@@ -127,6 +127,8 @@
       "cascade": "Dependent reload"
     },
     "resultStatus": {
+      "pending": "Not executed",
+      "unconfirmed": "Execution unconfirmed",
       "done": "Done",
       "failed": "Failed",
       "rolled_back": "Rolled back"

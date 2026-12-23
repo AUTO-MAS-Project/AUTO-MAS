@@ -127,6 +127,8 @@
       "cascade": "Läs in beroende tillägg igen"
     },
     "resultStatus": {
+      "pending": "Inte utförd",
+      "unconfirmed": "Körningen är inte bekräftad",
       "done": "Klar",
       "failed": "Misslyckades",
       "rolled_back": "Återställd"

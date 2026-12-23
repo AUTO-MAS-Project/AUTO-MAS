@@ -127,6 +127,8 @@
       "cascade": "依存側の再読み込み"
     },
     "resultStatus": {
+      "pending": "未実行",
+      "unconfirmed": "実行状況を確認できません",
       "done": "完了",
       "failed": "失敗",
       "rolled_back": "ロールバック済み"

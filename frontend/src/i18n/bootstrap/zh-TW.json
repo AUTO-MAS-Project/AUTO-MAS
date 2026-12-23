@@ -127,6 +127,8 @@
       "cascade": "連動重新載入"
     },
     "resultStatus": {
+      "pending": "未執行",
+      "unconfirmed": "執行情況未確認",
       "done": "已完成",
       "failed": "失敗",
       "rolled_back": "已還原"

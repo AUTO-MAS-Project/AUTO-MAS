@@ -116,9 +116,20 @@ function archivedBatch(root: string, id: string) {
   return readOperation(readJson(join(root, 'runtime-state/operations/history', id + '.json')))
 }
 
+function rollbackStatus(action: string, receipt: string | undefined, failedStage?: string) {
+  if (receipt === 'done') return 'rolled_back'
+  if (receipt === 'failed' || receipt === 'pending') return receipt
+  // 安装、补装不经过旧端拆卸。若在拆卸阶段失败，尚未换入候选。
+  if (failedStage === 'lifecycle' && (action === 'install' || action === 'restore'))
+    return 'pending'
+  return 'unconfirmed'
+}
+
 function settledBatch(op: StartupOperation): PluginBatchSnapshot {
   const batch = op.pluginBatch
   const rolledBack = op.status === 'rolled_back'
+  const { initialFailure, dataRestored, missingPackages } = op.failureEvidence
+  const failedStage = initialFailure?.stage ?? op.failureEvidence.failedStage
   // 版本来自候选实测并经新后端核验的锁定包，不能采用市场展示版本。
   const pins = new Map(
     op.candidate?.pluginPins?.map(pin => [canonicalPackage(pin.packageName), pin.version])
@@ -130,12 +141,12 @@ function settledBatch(op: StartupOperation): PluginBatchSnapshot {
     ])
   )
   const results = batch?.lifecycle?.items.map(step => {
-    const old = batch.results?.find(row => row.name === step.name)
+    const old = batch.results?.find(row => row.name === step.name && row.action === step.action)
     return {
       name: step.name,
       action: step.action,
-      unloadHook: old?.unloadHook,
-      status: rolledBack ? (old?.status === 'failed' ? 'failed' : 'rolled_back') : 'done',
+      unloadHook: old?.status === 'done' ? old.unloadHook : undefined,
+      status: rolledBack ? rollbackStatus(step.action, old?.status, failedStage) : 'done',
       version: rolledBack
         ? step.version
         : step.action === 'unload'
@@ -148,10 +159,8 @@ function settledBatch(op: StartupOperation): PluginBatchSnapshot {
     ...(batch?.cleanupErrors?.length && { cleanupErrors: batch.cleanupErrors }),
     ...(batch?.cleanupPending && { cleanupPending: true }),
   }
-  if (op.status === 'rolled_back') {
-    const { initialFailure, dataRestored, missingPackages } = op.failureEvidence
+  if (rolledBack) {
     const code = initialFailure?.code ?? op.failureEvidence.code
-    const failedStage = initialFailure?.stage ?? op.failureEvidence.failedStage
     const stage =
       failedStage === 'lifecycle'
         ? '旧插件拆卸未完成'
@@ -457,21 +466,29 @@ export class PluginBatchService {
           .map(p => [canonicalPackage(p.packageName), p.installedVersion!])
       )
       for (const p of plan.changes.resolved) targets.set(canonicalPackage(p.packageName), p.version)
-      const response = await backend.requestHandoffControl('change-drain/lifecycle', {
-        operationId: id,
-        ownerId,
-        instanceId,
-        leaseId,
-        action,
-        lock: plan.changes.lockSha256,
-        targets: Object.fromEntries(targets),
-        removals: plan.changes.uninstalls,
-        installs: Object.fromEntries(
-          batch.selection.installs.map(p => [p.pluginName, p.packageName])
-        ),
-        digest: plan.lifecycle?.digest,
-      })
+      // 只读请求可中断。执行请求发出后必须等回执，不能把断开连接当作未执行。
+      const readSignal = action === 'execute' ? undefined : signal
+      readSignal?.throwIfAborted()
+      const response = await backend.requestHandoffControl(
+        'change-drain/lifecycle',
+        {
+          operationId: id,
+          ownerId,
+          instanceId,
+          leaseId,
+          action,
+          lock: plan.changes.lockSha256,
+          targets: Object.fromEntries(targets),
+          removals: plan.changes.uninstalls,
+          installs: Object.fromEntries(
+            batch.selection.installs.map(p => [p.pluginName, p.packageName])
+          ),
+          digest: plan.lifecycle?.digest,
+        },
+        readSignal
+      )
       const data = await response.json()
+      readSignal?.throwIfAborted()
       if (
         !response.ok ||
         !data?.digest ||

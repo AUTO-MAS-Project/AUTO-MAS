@@ -130,7 +130,8 @@ function makeBackend() {
           policy: 'wait' | 'stop'
           leaseId?: string
           deferSessionClose?: boolean
-        }
+        },
+        _signal?: AbortSignal
       ) => {
         trace.push(action)
         if (action === 'change-drain/lifecycle') {
@@ -1076,6 +1077,36 @@ it('相同操作号与锁不能替换已预览的清理清单', async () => {
   expect(trace).not.toContain('change-drain/begin')
   await invoke('cancel', id)
 })
+it.each(['preview', 'check'] as const)(
+  '取消挂起的只读 %s 请求，释放操作锁且不再推进',
+  async blocked => {
+    const control = backend.requestHandoffControl.getMockImplementation()!
+    const waiting = vi.fn()
+    backend.requestHandoffControl.mockImplementation(async (endpoint, body, signal) => {
+      if (endpoint !== 'change-drain/lifecycle' || body?.action !== blocked)
+        return control(endpoint, body, signal)
+      waiting()
+      if (!signal) throw new Error('缺少取消信号')
+      return new Promise<Response>((_, reject) => {
+        signal.throwIfAborted()
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    })
+    const id = blocked === 'check' ? await preview() : undefined
+    const running = id ? invoke('confirm', id, hash, 'wait') : invoke('preview', selection)
+    await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce())
+    await Promise.all([running, invoke('cancel', id)])
+    expect((await current()).phase).toBe('cancelled')
+    expect(states.filter(s => s.phase === 'confirm')).toHaveLength(id ? 1 : 0)
+    expect(trace.includes('change-drain/abort')).toBe(!!id)
+    expect(gateOwner).toBeNull()
+    expect(trace).toContain('unlock')
+    expect(prepare).not.toHaveBeenCalled()
+    expect(trace).not.toContain('change-drain/backup')
+    expect(backend.stopForUpgrade).not.toHaveBeenCalled()
+  }
+)
+
 it('旧实例清理失败时整批回滚，绝不换入候选', async () => {
   const id = await preview()
   failLifecycle = true
@@ -1148,6 +1179,68 @@ it('聚合刷盘失败需要修复，不能以准备失败解封', async () => {
     failureEvidence: { code: 'CONFIG_FLUSH_FAILED' },
   })
   expect(trace).not.toContain('change-drain/abort')
+})
+
+it('整批回退后按回执区分已回退、失败和未执行，重开结果一致', async () => {
+  const control = backend.requestHandoffControl.getMockImplementation()!
+  const items = [
+    { name: 'first', action: 'cascade', mounted: true, cleanup: [], uid: 'f' },
+    { name: 'beta', action: 'reload', mounted: true, cleanup: [], uid: 'b' },
+    { name: 'gamma', action: 'unload', mounted: false, cleanup: [], uid: 'g' },
+    { name: 'alpha', action: 'install', mounted: false, cleanup: [], uid: null },
+  ]
+  backend.requestHandoffControl.mockImplementation(async (endpoint, body, signal) => {
+    const response = await control(endpoint, body, signal)
+    if (endpoint !== 'change-drain/lifecycle') return response
+    const data = await response.json()
+    if (body?.action !== 'execute') return Response.json({ ...data, items })
+    data.items = [
+      { name: 'first', action: 'cascade', status: 'done' },
+      { name: 'beta', action: 'reload', status: 'failed' },
+      { name: 'gamma', action: 'unload', status: 'pending', unloadHook: 'not_mounted' },
+    ]
+    writeJson(join(root, 'runtime-state', 'operations', body.operationId, 'lifecycle.json'), {
+      ...data,
+      postDigest: sha,
+    })
+    return Response.json(data)
+  })
+  const id = await preview()
+  failLifecycle = true
+  await invoke('confirm', id, hash, 'wait')
+  const settled = await current()
+  expect(settled).toMatchObject({
+    phase: 'rolled_back',
+    results: [
+      { name: 'first', status: 'rolled_back' },
+      { name: 'beta', status: 'failed' },
+      { name: 'gamma', status: 'pending' },
+      { name: 'alpha', status: 'pending' },
+    ],
+  })
+  expect(settled.results?.[2]?.unloadHook).toBeUndefined()
+  expect(
+    backend.requestHandoffControl.mock.calls.find(([, body]) => body?.action === 'execute')?.[2]
+  ).toBeUndefined()
+  const reopen = () =>
+    new PluginBatchService(
+      io.launch,
+      () => backend,
+      () => version,
+      vi.fn()
+    ).status()
+  expect(reopen()).toEqual(settled)
+  // 中断或旧归档缺少执行回执时不能把未知状态当成已执行、未执行或已回退。
+  const file = join(root, 'runtime-state', 'operations/history', id + '.json')
+  const archived = readJson<StartupOperation>(file)!
+  archived.pluginBatch!.results = [{ name: 'first', action: 'cascade', status: 'started' }]
+  writeJson(file, archived)
+  expect(reopen().results?.map(row => row.status)).toEqual([
+    'unconfirmed',
+    'unconfirmed',
+    'unconfirmed',
+    'pending',
+  ])
 })
 
 it('混合批次合并卸载回执和验证后的实际版本，重新打开仍能看到同一结果', async () => {

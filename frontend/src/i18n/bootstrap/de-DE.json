@@ -127,6 +127,8 @@
       "cascade": "Abhängige neu laden"
     },
     "resultStatus": {
+      "pending": "Nicht ausgeführt",
+      "unconfirmed": "Ausführung unbestätigt",
       "done": "Erledigt",
       "failed": "Fehlgeschlagen",
       "rolled_back": "Zurückgesetzt"
