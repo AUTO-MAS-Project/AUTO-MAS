@@ -204,8 +204,9 @@ command = [
 ]
 env = "python"
 tier = "full"
-# 宿主契约是显式输入。其余路径默认执行，仅下列文档、纯前端及无关配置可跳过。
-globs = ["frontend/src/host/**"]
+# 宿主契约和插件包元数据是显式输入。其余路径默认执行，仅跳过下列文档和配置。
+# 工作流与清单的双向契约由 tests/scripts/test_pr_check.py 校验，工作流变更不得跳过。
+globs = ["frontend/src/host/**", "plugins/*/README.md"]
 exclude_globs = ["frontend/src/host/**/*.test.ts"]
 fallback_exclude_globs = [
   "**/*.md",
@@ -215,7 +216,6 @@ fallback_exclude_globs = [
   ".agents/**",
   ".vscode/**",
   ".github/ISSUE_TEMPLATE/**",
-  ".github/workflows/format-check.yml",
 ]
 forbid = "禁止用 -k 只跑自己关心的用例充当全量结论，也不要改动无关测试来消错。"
 fix = "按失败用例修复实现后在仓库根目录重跑上述命令。"

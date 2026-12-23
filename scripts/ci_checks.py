@@ -122,6 +122,8 @@ def load_manifest(manifest_path: Path = MANIFEST_PATH) -> Manifest:
             raise ValueError("检查项缺少有效 id")
         if check_id in seen_ids:
             raise ValueError(f"检查项 id 重复：{check_id}")
+        if "fallback_exclude_globs" in entry and check_id != "BACKEND-TEST":
+            raise ValueError(f"{check_id} 不支持 fallback_exclude_globs")
         seen_ids.add(check_id)
 
         title = entry.get("title")
