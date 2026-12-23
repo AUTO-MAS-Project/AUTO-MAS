@@ -239,6 +239,66 @@ def matches_check(
     return bool(_matching_paths(check, changed_files))
 
 
+def workflow_paths(
+    event: str, head: str, base: str, repo_root: Path = REPO_ROOT
+) -> list[str]:
+    """按实际合并结果计算差异。基线不可靠时返回空列表，让调用方全量检查。"""
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(["git", *args], cwd=repo_root)
+
+    try:
+        if event == "pull_request":
+            # 排队期间目标分支可能前进。确认合并提交的第二父节点属于本次 PR。
+            parents = git("show", "-s", "--format=%P", "HEAD").decode("ascii").split()
+            if len(parents) != 2 or parents[1] != head:
+                return []
+            base = parents[0]
+        elif event == "merge_group" and re.fullmatch(r"[a-f0-9]{40}", base):
+            # 队列可能包含多个 PR，必须覆盖整个队列的差异。
+            git("fetch", "--no-tags", "--depth=1", "origin", base)
+        else:
+            return []
+
+        raw = git("diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--")
+        paths = raw.decode("utf-8").split("\0")
+        if paths.pop() or any(
+            not p or p != p.strip() or "\n" in p or "\r" in p or "\\" in p
+            for p in paths
+        ):
+            return []
+        return paths
+    except (OSError, subprocess.CalledProcessError, UnicodeError):
+        return []
+
+
+def workflow_scope(paths: list[str], manifest: Manifest) -> dict[str, bool]:
+    """前端和 lint 沿用清单；后端对未识别的路径默认执行。"""
+
+    def selected(check_id: str) -> bool:
+        return not paths or matches_check(
+            manifest.get(check_id),
+            paths,
+            manifest_trigger_files=manifest.manifest_trigger_files,
+        )
+
+    ignored = (
+        "frontend/",
+        "docs/",
+        "changelog.d/",
+        ".agents/",
+        ".vscode/",
+        ".github/ISSUE_TEMPLATE/",
+    )
+    return {
+        "run_python": selected("RUFF-F821"),
+        "run_frontend": selected("FRONTEND-TEST"),
+        "run_vue_typecheck": selected("VUE-TYPECHECK"),
+        "run_backend": selected("BACKEND-TEST")
+        or any(not p.startswith(ignored) and not p.endswith(".md") for p in paths),
+    }
+
+
 def resolve_executable(command: tuple[str, ...]) -> tuple[str, ...]:
     """解析首个可执行文件；`python` 复用当前解释器以抹平 python/python3 差异。"""
     exe = command[0]
@@ -665,6 +725,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     _add_check_arguments(check_parser)
 
+    sub.add_parser("scope", help="计算 PR 或合并队列的检查范围")
     sub.add_parser("list", help="列出 .github/ci-checks.toml 中所有检查项")
 
     args = parser.parse_args(argv)
@@ -673,6 +734,21 @@ def main(argv: list[str] | None = None) -> int:
         return _execute_check_args(args)
 
     manifest = load_manifest()
+
+    if args.action == "scope":
+        paths = workflow_paths(
+            os.environ["GITHUB_EVENT_NAME"],
+            os.environ.get("PR_HEAD_SHA", ""),
+            os.environ.get("QUEUE_BASE_SHA", ""),
+        )
+        if not paths:
+            print("无法确认非空差异，运行完整检查。")
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+            for key, enabled in workflow_scope(paths, manifest).items():
+                line = f"{key}={str(enabled).lower()}"
+                print(line)
+                print(line, file=out)
+        return 0
 
     if args.action == "list":
         for check in manifest.checks:

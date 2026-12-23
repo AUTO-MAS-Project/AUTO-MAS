@@ -1,0 +1,74 @@
+"""用本地 Git 合并提交验证 PR 和合并队列取差异的边界。"""
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.ci_checks import load_manifest, workflow_paths, workflow_scope
+
+
+class TestWorkflowScope(unittest.TestCase):
+    def test_moving_base_and_queue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "commit.gpgsign=false", *args], cwd=root
+                ).decode("ascii").strip()
+
+            git("init", "-q", "-b", "dev")
+            git("config", "user.name", "Scope Test")
+            git("config", "user.email", "test@example.invalid")
+            git("remote", "add", "origin", root.as_uri())
+            git("commit", "-qm", "base", "--allow-empty")
+            old = git("rev-parse", "HEAD")
+            git("switch", "-qc", "topic")
+            (root / "AGENTS.md").write_text("skill", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-qm", "docs")
+            topic = git("rev-parse", "HEAD")
+            git("switch", "-q", "dev")
+            (root / "frontend/src").mkdir(parents=True)
+            (root / "frontend/src/main.vue").touch()
+            git("add", ".")
+            git("commit", "-qm", "base advances")
+            git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+
+            paths = workflow_paths("pull_request", topic, old, root)
+            self.assertEqual(paths, ["AGENTS.md"])
+            self.assertFalse(any(workflow_scope(paths, load_manifest()).values()))
+            self.assertEqual(workflow_paths("pull_request", old, old, root), [])
+            self.assertEqual(
+                workflow_paths("merge_group", "", old, root),
+                ["AGENTS.md", "frontend/src/main.vue"],
+            )
+            git("switch", "-qc", "move")
+            git("mv", "frontend/src/main.vue", "notes.md")
+            git("commit", "-qm", "move out of frontend")
+            moved = git("rev-parse", "HEAD")
+            git("switch", "-q", "dev")
+            git("merge", "-q", "--no-ff", "-m", "merge move", "move")
+            self.assertEqual(
+                workflow_paths("pull_request", moved, old, root),
+                ["frontend/src/main.vue", "notes.md"],
+            )
+
+    def test_scope_boundaries(self):
+        def enabled(*paths):
+            flags = workflow_scope(list(paths), load_manifest())
+            return {name for name, value in flags.items() if value}
+
+        self.assertEqual(
+            enabled(),
+            {"run_python", "run_frontend", "run_vue_typecheck", "run_backend"},
+        )
+        self.assertEqual(enabled("frontend/src/host/foo.test.ts"), {"run_frontend"})
+        self.assertEqual(
+            enabled("frontend/src/host/目录/foo.ts"),
+            {"run_frontend", "run_vue_typecheck", "run_backend"},
+        )
+        self.assertEqual(enabled("app/a.py"), {"run_python", "run_backend"})
+        self.assertEqual(enabled("unknown.file"), {"run_backend"})
+        self.assertEqual(enabled("scripts/ci_checks.py"), enabled())
