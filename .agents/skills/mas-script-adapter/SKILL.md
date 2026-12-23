@@ -1,6 +1,6 @@
 ---
 name: mas-script-adapter
-description: "Use when adding or maintaining a script adapter, SDK declaration, private API and panel, config recovery, desktop capability, or plan type. Don't use for the shared host bridge, queue dispatch, or community sign-in."
+description: "Use for changes to script adapters, their SDK declarations, private APIs or panels, config recovery, desktop capabilities, or plan registration. Skip shared host mechanisms, queue dispatch, and community sign-in."
 ---
 
 # 专项适配与计划声明

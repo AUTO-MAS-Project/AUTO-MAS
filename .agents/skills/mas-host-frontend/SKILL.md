@@ -1,6 +1,6 @@
 ---
 name: mas-host-frontend
-description: "Use when changing host Vue or Electron UI, routing, API composables, queued saves, the shared native plugin host runtime, or anonymous analytics. Don't use for adapter-owned panel implementation, community-specific behavior, or verification-only work."
+description: "Use for changes to host Vue or Electron UI, routing, API composables, queued saves, the shared plugin panel bridge, or anonymous analytics. Skip read-only walkthroughs, adapter-owned panels, and community-specific logic."
 ---
 
 # 宿主前端与遥测

@@ -1,6 +1,6 @@
 ---
 name: mas-verify-and-ci
-description: "Use when selecting verification, modifying or reviewing tests, reproducing CI or PR checks, running Playwright or real E2E, or capturing a user tutorial. Don't use for implementing the behavior under test or simply rerunning a selected test."
+description: "Use for test design, test changes or review, CI failure diagnosis, Playwright or real E2E workflows, release acceptance, or tutorial capture. Skip routine verification, running selected unit tests, lint, type checks, and normal PR preflight."
 ---
 
 # 验证、CI 与教程取证
