@@ -1,7 +1,9 @@
 """后端测试的配置持久化与应用目录隔离。"""
 
+import hashlib
 import os
 import sys
+from collections import Counter
 from pathlib import Path
 
 # 默认只收集宿主测试。真实配套批次必须显式指定 tests/plugin_acceptance。
@@ -13,6 +15,32 @@ sys.path.insert(0, str(root / "plugins/auto_mas_core/src"))
 import pytest  # noqa: E402 - 插件源码路径须在加载测试依赖前登记。
 
 from app.config import config_manager  # noqa: E402
+
+
+def pytest_terminal_summary(terminalreporter):
+    """CI 只记录用例集合的指纹与各进程耗时，不输出参数值或测试数据。"""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    started = []
+    workers = Counter()
+    files = Counter()
+    for reports in terminalreporter.stats.values():
+        for report in reports:
+            if not hasattr(report, "worker_id"):
+                continue
+            if report.when == "setup":
+                started.append(report.nodeid)
+            workers[report.worker_id] += report.duration
+            files[report.nodeid.split("::", 1)[0]] += report.duration
+    if not started:
+        return
+    digest = hashlib.sha256("\0".join(sorted(started)).encode()).hexdigest()
+    terminalreporter.write_sep("-", "CI pytest")
+    terminalreporter.write_line(f"started={len(started)} sha256={digest}")
+    for worker, seconds in sorted(workers.items()):
+        terminalreporter.write_line(f"{worker} busy={seconds:.2f}s")
+    for path, seconds in files.most_common(15):
+        terminalreporter.write_line(f"{seconds:.2f}s {path}")
 
 
 @pytest.fixture(scope="session", autouse=True)
