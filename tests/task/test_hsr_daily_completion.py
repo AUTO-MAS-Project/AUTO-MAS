@@ -33,6 +33,17 @@ from tests.support.scheduler import create_runtime_tree
             ("failed", "success"), (), "delayed", "完成", 1, id="delayed-game-stop"
         ),
         pytest.param(("failed",), (), "blocked", "异常", 0, id="blocked-game-stop"),
+        pytest.param(
+            ("failed",), (), "before_next", "异常", 0, id="blocked-before-next-daily"
+        ),
+        pytest.param(
+            ("failed",),
+            ("success",),
+            "before_weekly",
+            "异常",
+            0,
+            id="blocked-before-weekly",
+        ),
         pytest.param(("failed",), (), "cancelled", "异常", 0, id="cancel-before-retry"),
     ],
 )
@@ -74,7 +85,11 @@ async def test_hsr_daily_count_and_account_status_after_retries(
             nonlocal old_process_running, window_visible
             if game_stop == "cancelled":
                 raise asyncio.CancelledError
-            if window_visible or game_stop == "blocked":
+            if window_visible or game_stop in (
+                "blocked",
+                "before_next",
+                "before_weekly",
+            ):
                 # 退出期间窗口先消失，绑定适配器仍能找到旧进程。
                 window_visible = False
                 raise RuntimeError("无法确认游戏进程已经关闭")
@@ -144,6 +159,8 @@ async def test_hsr_daily_count_and_account_status_after_retries(
         scripted_module(phase="daily", key="Daily", outcomes=("success",)),
         scripted_module(phase="daily", key="ReceiveRewards", outcomes=rewards_outcomes),
     ]
+    if game_stop == "before_next":
+        queue.append(scripted_module(phase="daily", key="Rerun", outcomes=("success",)))
     if weekly_outcomes:
         queue.append(
             scripted_module(
@@ -228,6 +245,12 @@ async def test_hsr_daily_count_and_account_status_after_retries(
             "ReceiveRewards（三月七）：上次尝试失败，补跑未执行，外部脚本执行失败"
             in text
         )
+    if game_stop in ("before_next", "before_weekly"):
+        assert [item.attempts for item in queue] == [1, 1, 0]
+        for report in (summary, text):
+            assert "无法确认游戏进程已经关闭" in report
+            assert "ReceiveRewards（三月七）：失败，外部脚本执行失败" in report
+            assert f"{queue[-1].module_key}（三月七）：未执行" in report
     if game_stop == "cancelled":
         assert "任务被用户手动中止" in text
         assert "ReceiveRewards（三月七）：" not in text

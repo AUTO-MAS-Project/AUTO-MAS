@@ -540,19 +540,21 @@ class HSRAutoProxyTask(TaskExecuteBase):
         )
 
     def _record_outstanding_results(
-        self, outstanding: list[HSRRunItem], *, retry_blocked: bool = False
+        self, outstanding: list[HSRRunItem], *, not_started: tuple[HSRRunItem, ...] = ()
     ) -> None:
         """记录最后一次实际结果；补跑准备失败时不把环境异常当作模块报错。"""
         # 同一账号的日常和周常可有同名登录项，只用实际尝试过的结果结算它。
-        attempted_keys = {item.module_key for item in outstanding if item.attempts}
-        for failed_item in outstanding:
+        waiting_ids = {id(item) for item in not_started}
+        items = (*not_started, *outstanding)
+        attempted_keys = {item.module_key for item in items if item.attempts}
+        for failed_item in items:
             if not failed_item.attempts and failed_item.module_key in attempted_keys:
                 continue
             status: HSRModuleResultStatus = "not_run"
             if failed_item.attempts:
                 status = (
                     "retry_not_started"
-                    if retry_blocked and failed_item.retryable
+                    if id(failed_item) in waiting_ids and failed_item.retryable
                     else "failed"
                 )
             self._record_module_result(
@@ -562,7 +564,7 @@ class HSRAutoProxyTask(TaskExecuteBase):
                 module_name=failed_item.module_name,
                 script=failed_item.script,
                 status=status,
-                reason=failed_item.last_error or "任务未完成",
+                reason=failed_item.last_error,
             )
 
     async def _push_user_statistics_notification(self) -> None:
@@ -1576,10 +1578,10 @@ class HSRAutoProxyTask(TaskExecuteBase):
     async def _run_queue_items(
         self,
         items: list[HSRRunItem],
-    ) -> list[HSRRunItem]:
-        """执行一组队列项并返回失败项。"""
+        failures: list[HSRRunItem],
+    ) -> None:
+        """执行一组队列项，随执行登记失败项，转场中断时也能结算。"""
 
-        failures: list[HSRRunItem] = []
         completed_phases: set[HSRPhase] = set()
         # 模块失败（超时被终止、报错、判定失败）后画面停在哪里不可知，下一个模块
         # 直接接着跑只会在脏画面上再失败一次：先由 MAS 重启游戏再继续。补跑同样
@@ -1661,7 +1663,7 @@ class HSRAutoProxyTask(TaskExecuteBase):
                         f"HSR 账号「{item.user_name}」{item.module_name}失败，"
                         f"本轮不再补跑：{item.last_error}",
                     )
-                    return failures
+                    return
                 except HSRRetryableTaskError as e:
                     item.last_error = str(e)
                     failures.append(item)
@@ -1691,7 +1693,7 @@ class HSRAutoProxyTask(TaskExecuteBase):
                                 f"（共 {len(remaining)} 项）"
                             )
                         failures.extend(remaining)
-                        return failures
+                        return
                     restart_reason = f"模块「{item.module_name}」失败后"
                     continue
                 except Exception as e:  # noqa: BLE001
@@ -1726,7 +1728,7 @@ class HSRAutoProxyTask(TaskExecuteBase):
                                 f"（共 {len(remaining)} 项）"
                             )
                         failures.extend(remaining)
-                        return failures
+                        return
                     restart_reason = f"模块「{item.module_name}」异常后"
                     continue
 
@@ -1788,10 +1790,8 @@ class HSRAutoProxyTask(TaskExecuteBase):
                         reason=HSR_ABORT_REASON_LOGIN_FAILED,
                     )
                     failures.extend(remaining)
-                    return failures
+                    return
                 restart_reason = f"模块「{item.module_name}」失败后"
-
-        return failures
 
     async def _run_item_with_game_guard(self, item: HSRRunItem) -> object:
         """执行外部模块；启用游戏管理时监测游戏进程并及时中止脚本。"""
@@ -1985,7 +1985,7 @@ class HSRAutoProxyTask(TaskExecuteBase):
             return
 
         permanent_failures: list[HSRRunItem] = []
-        outstanding: list[HSRRunItem] = []
+        retryable_failures: list[HSRRunItem] = []
         pending_daily = {
             id(item)
             for item in full_queue
@@ -1996,6 +1996,8 @@ class HSRAutoProxyTask(TaskExecuteBase):
             if not current_items:
                 break
 
+            failed_items: list[HSRRunItem] = []
+            attempts_before: dict[int, int] = {}
             begin_attempt(self, attempt)
             await self._start_user_log(
                 user_item,
@@ -2015,16 +2017,11 @@ class HSRAutoProxyTask(TaskExecuteBase):
                         login_plan=login_plan,
                     )
                 else:
-                    try:
-                        await self._prepare_before_retry_attempt(user_name)
-                    except Exception:
-                        self._record_outstanding_results(
-                            outstanding, retry_blocked=True
-                        )
-                        raise
+                    await self._prepare_before_retry_attempt(user_name)
 
                 point(self, "run")
-                failed_items = await self._run_queue_items(current_items)
+                attempts_before = {id(item): item.attempts for item in current_items}
+                await self._run_queue_items(current_items, failed_items)
                 point(
                     self,
                     "run",
@@ -2036,6 +2033,21 @@ class HSRAutoProxyTask(TaskExecuteBase):
                 await self._mark_current_user_abnormal("任务被用户手动中止")
                 raise
             except Exception as e:  # noqa: BLE001
+                # 未轮到的项可能此前已尝试过；不能将转场异常冒充模块的执行结果。
+                failed_ids = {id(item) for item in failed_items}
+                if attempts_before:
+                    not_started = tuple(
+                        item
+                        for item in current_items
+                        if item.attempts == attempts_before[id(item)]
+                        and id(item) not in failed_ids
+                    )
+                else:
+                    # 准备阶段还没执行新队列。保留真正的上轮失败，不用重建的登录项替代。
+                    not_started = tuple(retryable_failures or current_items)
+                self._record_outstanding_results(
+                    permanent_failures + failed_items, not_started=not_started
+                )
                 await self._mark_current_user_abnormal(f"HSR 运行异常: {e}")
                 raise
 
