@@ -521,10 +521,17 @@ it.each(['wait', 'stop'])('%s：两支都成功，Runtime 确认退出后只交�
 })
 
 it('补装区间未查全可重试，重算后仍须再次确认', async () => {
-  io.query.mockResolvedValueOnce({ code: 'RELEASE_CATALOG_UNAVAILABLE', message: '补装查询失败' })
+  const queryIssues = [{ reason: 'target_mismatch' }]
+  io.query.mockResolvedValueOnce({
+    code: 'RELEASE_CATALOG_UNAVAILABLE',
+    message: '补装查询失败',
+    queryIssues,
+  })
   await expect(start()).rejects.toThrow('补装查询失败')
   const initial = (await status()).conflictPreview!.operationId
   expect((await status()).conflictReport).toMatchObject({
+    code: 'RELEASE_CATALOG_UNAVAILABLE',
+    queryIssues,
     outcome: 'query_incomplete',
     retryable: true,
   })

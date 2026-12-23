@@ -69,12 +69,46 @@ it('部分撤包失败保留已确认的排除项和受影响包名，隐藏地�
     queryIncomplete: true,
     retryable: true,
     message: expect.stringMatching(/撤包.*plugin-x.*503/),
+    queryIssues: [
+      { packageName: 'plugin-x', version: '2.0', reason: 'http_error', httpStatus: 503 },
+    ],
   })
   expect(error?.message).not.toContain('secret')
   expect(state).toMatchObject({
     excludedVersions: { installed: ['0.9', '1.0'] },
     yanksStatus: 'incomplete',
   })
+})
+
+it('撤包超时、无法连接和无效响应分别标识版本，不传递原始异常', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException('secret', 'TimeoutError'))
+      .mockRejectedValueOnce(new TypeError('secret'))
+      .mockResolvedValueOnce(new Response('secret'))
+      .mockResolvedValueOnce(
+        Response.json({ info: { name: 'other', version: '4' }, urls: [{ yanked: true }] })
+      )
+  )
+  const requestedInstalls = ['1.0.0b4', '2', '3', '4'].map(version => ({
+    packageName: 'plugin-x',
+    version,
+  }))
+  const error = await readReleaseMetadata(
+    source,
+    { excludedVersions: {} },
+    { checkYanks: true, pinsOnly: true, requestedInstalls },
+    new AbortController().signal
+  )
+  expect(error?.queryIssues).toEqual(
+    requestedInstalls.map((pin, i) => ({
+      ...pin,
+      reason: ['timeout', 'connection_error', 'invalid_response', 'invalid_response'][i],
+    }))
+  )
+  expect(JSON.stringify(error)).not.toContain('secret')
 })
 
 it('发行预检一次并发查询，清单失败仍保留已知撤包', async () => {
@@ -89,6 +123,7 @@ it('发行预检一次并发查询，清单失败仍保留已知撤包', async (
     new AbortController().signal
   )
   expect(error?.code).toBe('RELEASE_CATALOG_UNAVAILABLE')
+  expect(error?.queryIssues).toEqual([{ reason: 'invalid_manifest' }])
   expect(exec).not.toHaveBeenCalled()
   expect(state.excludedVersions).toEqual({ installed: ['1.0'] })
 })

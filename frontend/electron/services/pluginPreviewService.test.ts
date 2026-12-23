@@ -96,6 +96,7 @@ describe('在线插件预检', () => {
         state.excludedVersions = retainedExclusions
         return {
           code: 'YANK_QUERY_INCOMPLETE',
+          queryIssues: [{ reason: 'timeout' }],
           message: '查询未完成',
           queryIncomplete: true,
           retryable: true,
@@ -113,7 +114,11 @@ describe('在线插件预检', () => {
     })
     await expect(controller.solve(operationId, ['new_adapter'])).rejects.toThrow('请选择')
     await expect(controller.solve(operationId, ['old_adapter'])).resolves.toMatchObject({
-      report: { outcome: 'query_incomplete', retryable: true },
+      report: {
+        outcome: 'query_incomplete',
+        retryable: true,
+        queryIssues: [{ reason: 'timeout' }],
+      },
     })
     expect(boundary.solve).toHaveBeenCalledOnce()
     await expect(controller.solve(operationId)).resolves.toMatchObject({

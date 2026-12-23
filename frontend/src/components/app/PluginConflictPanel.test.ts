@@ -189,6 +189,58 @@ it('确认页直接展示插件，依赖安装与移除归入默认折叠的列�
   }
 })
 
+it.each([
+  {
+    code: 'YANK_QUERY_INCOMPLETE',
+    queryIssues: [{ packageName: 'plugin-x', version: '1.0.0b4', reason: 'timeout' as const }],
+    title: '未能核实插件撤包状态',
+    detail: 'plugin-x 1.0.0b4 · 请求超时',
+    hint: '查询失败不代表插件已撤包',
+    unrelated: '数据站',
+  },
+  {
+    code: 'RELEASE_CATALOG_UNAVAILABLE',
+    queryIssues: [{ reason: 'target_mismatch' as const }],
+    title: '未能核实插件清单',
+    detail: '清单与目标版本不符',
+    hint: '检查数据站连接',
+    unrelated: 'PyPI',
+  },
+])(
+  '预检 $code 只显示对应的查询原因与重试建议',
+  ({ code, queryIssues, title, detail, hint, unrelated }) => {
+    const view = testView(
+      defineComponent(
+        () => () =>
+          h(PluginConflictPanel, {
+            report: {
+              code,
+              queryIssues,
+              outcome: 'query_incomplete',
+              stage: 'candidate.input',
+              retryable: true,
+              message: '',
+              conflicts: [],
+            },
+          })
+      )
+    )
+    view.app.use(
+      createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
+    )
+    view.mount()
+    try {
+      expect(view.text()).toContain(title)
+      expect(view.text()).toContain(detail)
+      expect(view.text()).toContain(hint)
+      expect(view.text()).not.toContain(unrelated)
+      expect(view.find('input')).toBeFalsy()
+    } finally {
+      view.app.unmount()
+    }
+  }
+)
+
 it('全部查询失败展示访问错误，技术信息折叠，不产生卸载选项', () => {
   const view = testView(
     defineComponent(
