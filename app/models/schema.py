@@ -96,18 +96,6 @@ class DownloadRequest(BaseModel):
         return ("null", None)
 
 
-class PluginInstallation(BaseModel):
-    """插件安装的跨进程结果；准备完成仍须等待新进程加载确认。"""
-
-    installationId: UUID
-    metaId: UUID
-    packageName: str
-    pluginName: str
-    version: str
-    state: Literal["waiting_restart", "applying", "succeeded", "failed"]
-    message: str | None = None
-
-
 class DownloadSnapshot(BaseModel):
     """下载中心的可重复读取快照，不消费背景结果。"""
 
@@ -1670,7 +1658,6 @@ __all__ = [
     "ConfigBackupEnsureOut",
     "ConfigBackupPreviewOut",
     "ConfigBackupFileOut",
-    "PluginInstallation",
     "DownloadRequest",
     "DownloadSnapshot",
     "ScriptDeleteIn",

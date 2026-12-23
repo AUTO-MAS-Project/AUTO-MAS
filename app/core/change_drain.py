@@ -11,7 +11,7 @@ from app.config import config_manager
 from app.utils import get_logger
 
 ChangePolicy = Literal["wait", "stop"]
-ChangeSource = Literal["change", "legacy_plugin"]
+ChangeSource = Literal["change"]
 logger = get_logger("环境变更")
 
 

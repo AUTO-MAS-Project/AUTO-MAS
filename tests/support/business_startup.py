@@ -47,7 +47,6 @@ if os.getenv("T11_MANAGED_SITE"):
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError, settle_business_failure
 from app.models.config import GeneralConfig
-from app.plugin import uv
 from app.plugin.types import PluginState
 from app.task.general.registration import build_config_handler
 from app.utils import io
@@ -89,10 +88,8 @@ def no_install(unavailable=False):
         raise AssertionError("不得在进程内装包")
 
     stack = ExitStack()
-    stack.enter_context(patch.object(uv, "install", forbidden))
     if not unavailable:
         stack.enter_context(patch.object(Plugin, "install", forbidden))
-    stack.enter_context(patch.object(uv, "prepare_environment", AsyncMock()))
     return stack
 
 
@@ -149,30 +146,27 @@ import uvicorn
 
 
 async def serve(self, sockets=None):
-    from app.plugin import uv
-
     exec(setup, {"__name__": "t11_setup"})
     app = self.config.app
-    with patch.object(uv, "prepare_environment", AsyncMock()):
-        async with app.router.lifespan_context(app):
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://t11"
-            ) as client:
-                deadline = time.monotonic() + wait
-                while True:
-                    response = await client.get("/api/core/health")
-                    health = response.json()
-                    # 每轮记下业务状态：子进程超时或崩溃时，用例的失败信息能带上它。
-                    progress.write_text(json.dumps({
-                        key: health.get(key)
-                        for key in ("businessStatus", "businessMessage", "backgroundError")
-                    }, ensure_ascii=False), encoding="utf-8")
-                    if health["businessStatus"] not in ("starting", "running"):
-                        break
-                    if time.monotonic() > deadline:
-                        break
-                    await asyncio.sleep(0.2)
-            result = {
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://t11"
+        ) as client:
+            deadline = time.monotonic() + wait
+            while True:
+                response = await client.get("/api/core/health")
+                health = response.json()
+                # 每轮记下业务状态：子进程超时或崩溃时，用例的失败信息能带上它。
+                progress.write_text(json.dumps({
+                    key: health.get(key)
+                    for key in ("businessStatus", "businessMessage", "backgroundError")
+                }, ensure_ascii=False), encoding="utf-8")
+                if health["businessStatus"] not in ("starting", "running"):
+                    break
+                if time.monotonic() > deadline:
+                    break
+                await asyncio.sleep(0.2)
+        result = {
                 "health": health,
                 "size": len(response.content),
                 "seen": seen,

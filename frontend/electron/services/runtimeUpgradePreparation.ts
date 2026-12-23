@@ -16,6 +16,7 @@ import {
 import { resolveRuntimeReleaseChannel } from './runtimeReleaseService'
 import { createRuntimeClient, type RuntimeLaunchConfig } from './runtime'
 import { precheckAppVersion } from './appUpdateService'
+import { PluginPreviewService, type UpgradePreviewTarget } from './pluginPreviewService'
 import { UpdateMaterial } from './updateStaging'
 
 export interface PreparedRuntimeAlignment {
@@ -139,9 +140,10 @@ export async function prepareCoreUpgrade(
   config: RuntimeLaunchConfig,
   baseUrl: string,
   version: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  previewOverride?: Parameters<typeof precheckAppVersion>[4]
 ): Promise<PreparedRuntimeAlignment> {
-  // 通过 Runtime 客户端读取目标 core 信息，调用后端兼容性预检并准备二进制对齐，结束时释放客户端。
+  // 通过 Runtime 客户端读取目标 core 信息，走受管升级预检并准备二进制对齐，结束时释放客户端。
   const client = createRuntimeClient({
     runtimePath: config.runtimePath!,
     appRoot: config.appRoot,
@@ -153,12 +155,27 @@ export async function prepareCoreUpgrade(
   }
   signal?.addEventListener('abort', stop, { once: true })
   let prepared: PreparedRuntimeAlignment | undefined
+  let previewService: PluginPreviewService | undefined
   try {
     const current = await client.run(['workspace', 'check'])
     if (!current.success) throw new Error(current.result.message)
-    const sameVersion =
-      typeof current.result.details.version === 'string' &&
-      compareVersions(current.result.details.version, version) === 0
+    const originVersion =
+      typeof current.result.details.version === 'string'
+        ? current.result.details.version
+        : undefined
+    const preview =
+      previewOverride ??
+      (originVersion
+        ? (() => {
+            previewService = new PluginPreviewService(() => config, () => baseUrl)
+            return {
+              originVersion,
+              solve: (target: UpgradePreviewTarget, control?: AbortSignal) =>
+                previewService!.openUpgrade(target, control),
+            }
+          })()
+        : undefined)
+    const sameVersion = originVersion !== undefined && compareVersions(originVersion, version) === 0
     if (sameVersion) {
       // 同版本热更也可能改变依赖，必须检查远端候选提交，不能复用当前安装版本的依赖。
       const remote = await client.run(['workspace', 'check', '--remote'])
@@ -166,15 +183,16 @@ export async function prepareCoreUpgrade(
       const commit = remote.result.details.remoteCommit
       if (typeof commit !== 'string' || !/^[a-f0-9]{40}$/i.test(commit))
         throw new Error('Runtime 未返回有效的更新提交，无法检查插件兼容性')
-      await precheckAppVersion(baseUrl, version, commit, signal)
+      await precheckAppVersion(baseUrl, version, commit, signal, preview)
       // TODO(plugin-migration): Runtime 支持固定目标提交后，对齐预检与实际更新对象。
     } else {
-      await precheckAppVersion(baseUrl, version, undefined, signal)
+      await precheckAppVersion(baseUrl, version, undefined, signal, preview)
     }
     signal?.throwIfAborted()
     prepared = await prepareRuntimeBinary(config, baseUrl, version, signal)
   } finally {
     signal?.removeEventListener('abort', stop)
+    await previewService?.cancel().catch(() => {})
     await client.stop().catch(async error => {
       // 客户端未能收尾或准备末尾收到取消时，材料不能脱离返回对象而泄漏。
       await prepared?.dispose()

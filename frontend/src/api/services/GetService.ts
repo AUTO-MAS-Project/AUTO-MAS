@@ -12,8 +12,6 @@ import type { CheckImageAnyIn } from '../models/CheckImageAnyIn';
 import type { CheckImageIn } from '../models/CheckImageIn';
 import type { CheckImageOut } from '../models/CheckImageOut';
 import type { ComboBoxOut } from '../models/ComboBoxOut';
-import type { CoreUpgradePrecheckIn } from '../models/CoreUpgradePrecheckIn';
-import type { CoreUpgradePrecheckOut } from '../models/CoreUpgradePrecheckOut';
 import type { FluxdownDetectOut } from '../models/FluxdownDetectOut';
 import type { FluxdownInstallIn } from '../models/FluxdownInstallIn';
 import type { FluxdownInstallOut } from '../models/FluxdownInstallOut';
@@ -43,8 +41,6 @@ import type { PluginCatalogGetIn } from '../models/PluginCatalogGetIn';
 import type { PluginCatalogGetOut } from '../models/PluginCatalogGetOut';
 import type { PluginConfigGetIn } from '../models/PluginConfigGetIn';
 import type { PluginConfigGetOut } from '../models/PluginConfigGetOut';
-import type { PluginInstallationGetIn } from '../models/PluginInstallationGetIn';
-import type { PluginInstallationOut } from '../models/PluginInstallationOut';
 import type { PluginRegistryGetIn } from '../models/PluginRegistryGetIn';
 import type { PluginRegistryGetOut } from '../models/PluginRegistryGetOut';
 import type { PluginRuntimeListOut } from '../models/PluginRuntimeListOut';
@@ -233,31 +229,6 @@ export class GetService {
             query: {
                 'locale': locale,
             },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Plugin Installation
-     * 读取本次市场安装的持久结果，后端业务初始化失败时也允许查询。
-     * @param requestBody
-     * @param locale
-     * @returns PluginInstallationOut Successful Response
-     * @throws ApiError
-     */
-    public static getPluginInstallationApiPluginInstallationGetPost(
-        requestBody: PluginInstallationGetIn,
-        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
-    ): CancelablePromise<PluginInstallationOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/installation/get',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
             errors: {
                 422: `Validation Error`,
             },
@@ -1163,26 +1134,6 @@ export class GetService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/share/appearance/cover',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Precheck Core Upgrade
-     * 在插件状态锁内检查目标 core 版本与插件依赖是否兼容，返回准入结论和冲突明细供前端决策。
-     * @param requestBody
-     * @returns CoreUpgradePrecheckOut Successful Response
-     * @throws ApiError
-     */
-    public static precheckCoreUpgradeApiUpdatePrecheckPost(
-        requestBody: CoreUpgradePrecheckIn,
-    ): CancelablePromise<CoreUpgradePrecheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/update/precheck',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

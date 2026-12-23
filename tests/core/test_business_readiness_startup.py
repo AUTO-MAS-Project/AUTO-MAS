@@ -253,7 +253,7 @@ async def run():
         assert missing_of(error) == [
             ("maaend_adapter", "auto-mas-maaend-adapter", "not_installed")
         ], failure.missing
-        assert installs == ([] if managed else ["install"]), installs
+        assert installs == [], installs
 
 asyncio.run(main(run))
 """
@@ -262,7 +262,7 @@ asyncio.run(main(run))
     assert data_version(root) == "v2.2"
 
 
-@MODES
+@pytest.mark.parametrize("managed", [True], ids=["managed"])
 def test_reinstall_after_registry_loses_record_is_enabled(tmp_path, managed):
     """补包就绪 → 撤包 → 注册表也没有了记录再补包：按存量配置要求启用，照常就绪。
 
@@ -439,8 +439,9 @@ asyncio.run(main(run))
 
 def test_failed_tool_reload_cleans_config_before_disable(tmp_path):
     """预检拒绝时保留数据，重载失败后立即清理，停用后可正常重启。"""
+    site = site_of(tmp_path, True)
     install_plugin(
-        site_of(tmp_path, False),
+        site,
         "auto-mas-probe-tool",
         "probe_tool",
         "1.0.0",
@@ -480,7 +481,7 @@ async def run():
 
 asyncio.run(main(run))
 """
-    run_startup(tmp_path, setup)
+    run_startup(tmp_path, setup, managed=True, managed_site=site)
     health = start_main(tmp_path, "restart")["health"]
     assert health["businessStatus"] == "ready", health
 
@@ -617,7 +618,7 @@ asyncio.run(main(run))
     run_startup(tmp_path, check, managed=True, managed_site=site)
 
 
-@MODES
+@pytest.mark.parametrize("managed", [True], ids=["managed"])
 def test_stale_package_then_compliant_package_is_taken_over(tmp_path, managed):
     """先补到低于下限的旧包失败、正常退出 → 换合规包重启：应就绪并启用。
 
@@ -681,7 +682,7 @@ asyncio.run(main(run))
 def test_user_disabled_discovered_adapter_stays_disabled(tmp_path):
     """自动登记的记录被用户点过停用：换合规包重启也不替用户启用，照报 disabled。"""
     root = game_root(tmp_path / "user", "MuMuGame")
-    site = site_of(root, managed=False)
+    site = site_of(root, managed=True)
     baseline = game_snapshot(root)
     install_plugin(
         site,
@@ -710,7 +711,7 @@ async def run():
 
 asyncio.run(main(run))
 """
-    run_startup(root, stale)
+    run_startup(root, stale, managed=True, managed_site=site)
     assert game_snapshot(root) == baseline
 
     install_plugin(
@@ -733,7 +734,7 @@ async def run():
 
 asyncio.run(main(run))
 """
-    run_startup(root, disabled)
+    run_startup(root, disabled, managed=True, managed_site=site)
     assert game_snapshot(root) == baseline
 
 

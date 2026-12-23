@@ -13,27 +13,21 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import importlib.metadata as importlib_metadata
-import re
 import sys
 import weakref
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
-from pathlib import Path
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID, uuid4
 
-import httpx
 from blinker import Namespace
-from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from app.config import NodeState, PluginBlock, config_manager
+from app.config import PluginBlock, config_manager
 from app.core.ws import Publisher
 from app.core.ws.protocol import ID_PLUGIN, PLUGIN_CAPABILITIES_UPDATED
 from app.mystery.gate import is_unlocked
-from app.plugin import uv as uv_tool
 from app.plugin.base.extension import ExtensionPlugin
 from app.plugin.base.game import GameAdapterPlugin, GameTypeDecl
 from app.plugin.base.plugin import BasePlugin
@@ -52,9 +46,9 @@ from app.plugin.errors import (
     PluginStateError,
 )
 from app.plugin.http import HttpRegistry, collect_route_decls
-from app.plugin.runtime import discover, loader, market_index
+from app.plugin.runtime import discover, loader
 from app.plugin.runtime import market as plugin_market
-from app.plugin.runtime.metadata import validate_install_metadata
+from app.plugin.runtime.core_version import current_core_version
 from app.plugin.runtime.watch import SourceWatcher
 from app.plugin.services import ServiceRegistry
 from app.plugin.signals import (
@@ -63,11 +57,8 @@ from app.plugin.signals import (
     sources_changed,
 )
 from app.plugin.types import (
-    CORE_DISTRIBUTION_NAME,
     CORE_PLUGIN_NAME,
-    MARKET_GATE_TAG,
     PLUGIN_ID_PATTERN,
-    PLUGIN_ID_TAG_PREFIX,
     LifecycleContext,
     PluginCodeDrift,
     PluginState,
@@ -75,11 +66,8 @@ from app.plugin.types import (
     SourcesChangedPayload,
     restricted_plugin_names,
 )
-from app.plugin.uv.precheck import host_dependencies
 from app.plugin.ws_relay import PluginWsRelay
 from app.utils import get_logger
-from app.utils.common.environment import is_development_environment
-from app.utils.common.log_flow.session import LogFlowSession
 from app.utils.common.tools import to_pep440
 
 from .extensions import (
@@ -128,53 +116,6 @@ def _has_retired_config_hook(plugin_cls: type | None) -> bool:
 
 
 _BUSY_MESSAGE = "插件系统忙，请稍后重试"
-
-
-@dataclass(frozen=True)
-class _InstalledLoadContext:
-    distributions: dict[str, importlib_metadata.Distribution]
-    unreadable: dict[str, str]
-    constraints: list[str]
-    core_version: str
-
-    @classmethod
-    def scan(cls, site: Path) -> _InstalledLoadContext:
-        """扫描一次在线发行元数据，供同一次启动的各插件复用。"""
-        from app.plugin.uv.environment import effective_core_version, scan_distributions
-        from app.plugin.uv.precheck import host_constraints
-
-        distributions, unreadable = scan_distributions(site)
-        return cls(
-            distributions, unreadable, host_constraints(), effective_core_version()
-        )
-
-
-def _requirement_closure(package: str) -> set[str]:
-    """已装发行包按 Requires-Dist 展开的依赖闭包（规范化包名，含自身）；读不到的包跳过。"""
-    from packaging.requirements import InvalidRequirement, Requirement
-
-    seen: set[str] = set()
-    pending = [canonicalize_name(package)]
-    while pending:
-        name = pending.pop()
-        if name in seen:
-            continue
-        seen.add(name)
-        try:
-            requires = importlib_metadata.distribution(name).requires or []
-        except importlib_metadata.PackageNotFoundError:
-            continue
-        for text in requires:
-            try:
-                requirement = Requirement(text)
-            except InvalidRequirement:
-                continue
-            if requirement.marker is not None and not requirement.marker.evaluate(
-                {"extra": ""}
-            ):
-                continue
-            pending.append(canonicalize_name(requirement.name))
-    return seen
 
 
 def _mount_local_libraries() -> None:
@@ -340,37 +281,7 @@ class _PluginManager:
     async def initialize(self) -> None:
         """登记 core → discover.refresh → load → 按 ``enabled`` DFS 启用。"""
         async with self._hold():
-            site = uv_tool.site_dir(activate=False)
-            from app.plugin.uv.environment import (
-                active_plugin_discovery_mode,
-                apply_pending,
-                read_installation,
-                read_quarantine,
-            )
-
-            managed = active_plugin_discovery_mode() == "managed_venv"
             minimums = self._startup_minimums()
-            if not managed:
-                uv_tool.ensure()
-                installation = read_installation()
-                if installation is not None and installation.progress.state in {
-                    "applying",
-                    "failed",
-                }:
-                    # 未完成发布可能留下部分元数据，先恢复文件再执行发现。
-                    await apply_pending()
-                # 只发现元数据；旧插件及其依赖在联合升级完成前不能进入导入环境。
-                await discover.refresh(installed_path=site)
-                libraries = self._host_libraries()
-                requirements: dict[str, Any] = {}
-                if minimums:
-                    # 存量配置要的专项低于下限时，在任何插件模块导入前连同同族一起升上来。
-                    requirements["minimums"] = minimums
-                if libraries:
-                    # 宿主内置托管要的库（例如 MaaEnd 用的 MFW 解析库）一起装进插件环境。
-                    requirements["libraries"] = libraries
-                await uv_tool.prepare_environment(**requirements)
-                uv_tool.site_dir()
             from app.core.config import Config
 
             src = Config.source_path / "plugins" / "auto_mas_core" / "src"
@@ -380,37 +291,9 @@ class _PluginManager:
                 sys.path.insert(0, core_src)
             _mount_local_libraries()
 
-            # ── 登记合成 auto-mas-core ──
-            from app.plugin.uv.environment import effective_core_version
-
-            pep = to_pep440(effective_core_version())
+            # ── 登记合成 auto-mas-core 版本 ──
+            pep = to_pep440(current_core_version())
             self._core_pep440 = pep
-            if not managed:
-                safe_name = CORE_DISTRIBUTION_NAME.replace("-", "_")
-                for child in site.glob(f"{safe_name}-*.dist-info"):
-                    if child.is_dir() and (child / "AUTO_MAS_SYNTHETIC").is_file():
-                        for f in child.iterdir():
-                            f.unlink(missing_ok=True)
-                        child.rmdir()
-                dist_dir = site / f"{safe_name}-{pep}.dist-info"
-                dist_dir.mkdir(parents=True, exist_ok=True)
-                # 合成 METADATA：keywords 门禁供已装视角发现；不再写 entry_points
-                (dist_dir / "METADATA").write_text(
-                    "\n".join(
-                        [
-                            "Metadata-Version: 2.1",
-                            f"Name: {CORE_DISTRIBUTION_NAME}",
-                            f"Version: {pep}",
-                            *(f"Requires-Dist: {dep}" for dep in host_dependencies()),
-                            "Summary: AUTO-MAS core protocol (synthetic)",
-                            f"Keywords: {MARKET_GATE_TAG},{PLUGIN_ID_TAG_PREFIX}{CORE_PLUGIN_NAME}",
-                            "",
-                        ]
-                    ),
-                    encoding="utf-8",
-                )
-                (dist_dir / "INSTALLER").write_text("auto-mas\n", encoding="utf-8")
-                (dist_dir / "AUTO_MAS_SYNTHETIC").write_text("1\n", encoding="utf-8")
             if not src.is_dir():
                 raise PluginError(
                     "核心包源码缺失，无法登记 auto-mas-core",
@@ -421,16 +304,10 @@ class _PluginManager:
             core_record = self._record_by_plugin_id(CORE_PLUGIN_NAME)
             if core_record is None:
                 raise PluginError(
-                    "核心包登记后未被发现（检查合成 dist-info / plugins/auto_mas_core）",
-                    payload={"pep": pep, "site": str(site)},
+                    "核心包登记后未被发现（检查 plugins/auto_mas_core）",
+                    payload={"pep": pep},
                 )
 
-            quarantined = set() if managed else read_quarantine(site) or set()
-            installed_context = (
-                _InstalledLoadContext.scan(site)
-                if not managed and not is_development_environment()
-                else None
-            )
             # 现有配置仍依赖旧声明时，须在导入前确认升级就绪；否则中止并保留原配置。
             # 低于下限的专项连同其他缺包一并列进缺包清单，修复页一次拿到全部插件。
             below: list[tuple[PluginRecord, PluginPrecheckError]] = []
@@ -472,20 +349,15 @@ class _PluginManager:
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
             ):
-                # 来源缺失的已禁用或隔离插件只保留登记，隔离不改变用户的启用意图。
+                # 来源缺失的已禁用插件只保留登记，不改变用户的启用意图。
                 if (
                     record._project_dir is None
                     and record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
-                    and (
-                        not record.info.enabled
-                        or canonicalize_name(record.info.package_name) in quarantined
-                    )
+                    and not record.info.enabled
                 ):
                     continue
                 try:
-                    await self.load(
-                        record, held=True, _installed_context=installed_context
-                    )
+                    await self.load(record, held=True)
                 except Exception as error:
                     logger.exception(f"启动时加载插件失败: {record.info.plugin_name}")
                     self._remember_startup_error(record, error)
@@ -516,9 +388,6 @@ class _PluginManager:
                     self._remember_startup_error(record, error)
                     continue
 
-            from app.plugin.uv.environment import finish_installation
-
-            finish_installation(held_back=self._held_back)
             self._initialized = True
 
             # ── 源码监视：plugins/*/ 代码变更 → sources_changed → 增量 refresh ──
@@ -645,85 +514,11 @@ class _PluginManager:
 
     # ==================== 对外生命周期 ====================
 
-    async def prepare_installation_restart(self, installation_id: UUID) -> bool:
-        """确认候选身份，等待业务空闲后封闭新任务和命令，交由前端立即重启。"""
-        from app.core import ChangeGate
-        from app.core.change_drain import ChangeConflict
-        from app.plugin.uv.environment import read_installation
-
-        record = read_installation()
-        if (
-            record is None
-            or record.progress.installationId != installation_id
-            or record.progress.state != "waiting_restart"
-        ):
-            raise PluginPrecheckError("等待重启的插件安装已变化，请重新查询")
-        owner = f"plugin:{installation_id}"
-        reentering = (
-            ChangeGate.active is not None
-            and ChangeGate.active.owner_id == owner
-            and ChangeGate.active.source == "legacy_plugin"
-        )
-        try:
-            async with contextlib.nullcontext() if reentering else self._hold():
-                return bool(
-                    ChangeGate.begin(
-                        owner, "wait", require_idle=True, source="legacy_plugin"
-                    )
-                )
-        except ChangeConflict:
-            return False
-
-    def cancel_installation_restart(self, installation_id: UUID) -> None:
-        """旧客户端只可撤销本次安装取得的封口。"""
-        from app.core import ChangeGate
-
-        owner = f"plugin:{installation_id}"
-        if ChangeGate.active is not None and ChangeGate.active.owner_id == owner:
-            ChangeGate.abort(owner, source="legacy_plugin")
-
-    def _verify_installed_environment(
-        self, record: PluginRecord, context: _InstalledLoadContext | None = None
-    ) -> None:
-        """旧共享环境导入前核对发行元数据、文件清单及依赖闭包。"""
-        from app.plugin.uv.environment import active_plugin_discovery_mode
-        from app.plugin.uv.precheck import audit_installed_package
-
-        if (
-            is_development_environment()
-            or active_plugin_discovery_mode() == "managed_venv"
-            or record.info.is_core
-            or record.info.source != "installed"
-            or not record.info.package_name
-        ):
-            return
-        if context is None:
-            context = _InstalledLoadContext.scan(uv_tool.site_dir(activate=False))
-        package = canonicalize_name(record.info.package_name)
-        if package in context.unreadable:
-            detail = context.unreadable[package]
-        else:
-            audit = audit_installed_package(
-                package,
-                context.distributions,
-                core_version=context.core_version,
-                constraints=context.constraints,
-            )
-            if audit.status == "compatible":
-                return
-            detail = audit.error or "在线版本与当前主程序或依赖约束不兼容"
-        name = record.info.plugin_name
-        raise PluginPrecheckError(
-            f"插件 {name} 的发行环境核验失败：{detail}",
-            payload={"name": name, "package": package},
-        )
-
     async def load(
         self,
         record: PluginRecord,
         *,
         held: bool = False,
-        _installed_context: _InstalledLoadContext | None = None,
     ) -> dict[str, Any]:
         """加载 → 禁用；返回依赖字典（恒空）。"""
         if not held:
@@ -745,7 +540,6 @@ class _PluginManager:
         try:
             if record.info.source == "installed":
                 self._check_config_signal_adapter_version(name, record.info.version)
-            self._verify_installed_environment(record, _installed_context)
         except PluginPrecheckError as exc:
             record.info.last_error = str(exc)
             await record.commit()
@@ -1365,7 +1159,6 @@ class _PluginManager:
         path_list = list(dep_path or [])
         name = record.info.plugin_name
         uid_s = str(record.uid)
-        self._verify_installed_environment(record)
         if record._plugin_cls is None:
             raise PluginNotFoundError(f"插件不在列表中: {name}", payload={"name": name})
         if record.info.is_core:
@@ -1574,282 +1367,12 @@ class _PluginManager:
     async def install(
         self, meta: PluginMeta, *, minimum_version: Version | None = None
     ) -> dict[str, Any]:
-        """确认只读目录的安装目标及发行元数据，联合装包后核对实际身份，再发现并加载插件。"""
-        async with self._hold():
-            from app.core.config import Config
-            from app.plugin.uv.environment import finish_installation, read_installation
-
-            pending = read_installation()
-            if pending is not None and pending.progress.state == "waiting_restart":
-                if (
-                    pending.progress.metaId == meta.uid
-                    and canonicalize_name(pending.progress.packageName)
-                    == canonicalize_name(meta.info.package_name)
-                    and pending.progress.pluginName == meta.info.plugin_name
-                    and (
-                        minimum_version is None
-                        or Version(pending.progress.version) >= minimum_version
-                    )
-                    and (
-                        not meta.info.version
-                        or Version(pending.progress.version)
-                        == Version(meta.info.version)
-                    )
-                ):
-                    return {"restart_required": True}
-                # 主程序升级补装同族插件：前一个补装已把它一起升到满足下限的版本，
-                # 重启后生效；不能当成另一轮安装拒掉，否则会中断配置升级。
-                upgraded = pending.co_upgraded.get(
-                    canonicalize_name(meta.info.package_name or "")
-                )
-                if (
-                    upgraded is not None
-                    and minimum_version is not None
-                    and not meta.info.version
-                    and Version(upgraded) >= minimum_version
-                ):
-                    return {"restart_required": True}
-                raise PluginPrecheckError("已有插件安装等待重启，请先完成该操作")
-
-            package = (meta.info.package_name or "").strip()
-            plugin_id = (meta.info.plugin_name or "").strip()
-            version = meta.info.version.strip()
-            # 包名仅接受发行身份，不能夹带 URL、路径或任意依赖表达式。
-            if (
-                not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", package)
-                or canonicalize_name(package)
-                == canonicalize_name(CORE_DISTRIBUTION_NAME)
-                or plugin_id.casefold() == CORE_PLUGIN_NAME.casefold()
-                or not PLUGIN_ID_PATTERN.fullmatch(plugin_id)
-            ):
-                raise PluginPrecheckError("无效的插件安装目标")
-            await discover.refresh()
-            existing = self._record_by_plugin_id(plugin_id)
-            if existing is not None and existing._project_dir is not None:
-                if existing.info.source == "local":
-                    raise PluginPrecheckError(
-                        f"插件 `{plugin_id}` 正在使用本地源码，请先移除该工程后再安装发行包"
-                    )
-                if canonicalize_name(existing.info.package_name) != canonicalize_name(
-                    package
-                ):
-                    raise PluginPrecheckError(
-                        f"插件身份 `{plugin_id}` 已由其他发行包占用"
-                    )
-            if version:
-                version = str(Version(version))
-                self._check_config_signal_adapter_version(plugin_id, version)
-                # 市场安装固定条目版本；镜像未同步时只换源，不放宽版本或插件身份。
-                last_error: Exception | None = None
-                async with httpx.AsyncClient(
-                    timeout=15, follow_redirects=True, proxy=Config.proxy
-                ) as client:
-                    for source in uv_tool.candidates():
-                        try:
-                            metadata = await market_index.fetch_metadata(
-                                client,
-                                source,
-                                package,
-                                proxy=Config.proxy,
-                                version=version,
-                            )
-                        except (httpx.HTTPError, OSError, ValueError) as error:
-                            last_error = error
-                            continue
-                        if metadata is not None:
-                            validate_install_metadata(
-                                metadata,
-                                package_name=package,
-                                plugin_name=plugin_id,
-                                version=version,
-                            )
-                            await uv_tool.mark_ok(source)
-                            break
-                    else:
-                        # 源码包也可安装；Simple 没有 wheel 时从官方精确版本 JSON 核验声明。
-                        try:
-                            response = await client.get(
-                                f"https://pypi.org/pypi/{package}/{version}/json"
-                            )
-                            response.raise_for_status()
-                            payload = response.json()
-                            if not isinstance(payload, dict):
-                                raise ValueError("发行元数据必须是对象")
-                        except (httpx.HTTPError, ValueError) as error:
-                            raise PluginPrecheckError(
-                                f"无法取得插件目标版本的发行元数据：{package}=={version}"
-                            ) from (last_error or error)
-                        validate_install_metadata(
-                            payload,
-                            package_name=package,
-                            plugin_name=plugin_id,
-                            version=version,
-                        )
-            elif meta.activation_state != NodeState.INACTIVE:
-                raise PluginPrecheckError("市场条目缺少版本，请刷新目录后重试")
-            # 主程序升级可从内部声明自动求解版本；同样须通过装包后的实际元数据校验。
-            requirement = package
-            options: dict[str, Any] = {}
-            if version:
-                requirement += f"=={version}"
-            elif minimum_version is not None:
-                requirement += f">={minimum_version}"
-                # 装不成时按下限说原因（要的下限、现装版本、索引里拿不拿得到）。
-                options["minimum"] = minimum_version
-            pause = (
-                self._pause_activity(existing)
-                if existing is not None and existing._plugin_cls is not None
-                else contextlib.nullcontext(set())
-            )
-            if existing is not None and existing._plugin_cls is not None:
-                # 升级已加载的插件同样先在不关调用门时预检，暂停之后再预检一次（同停用）。
-                await self._precheck_teardown(
-                    [
-                        Config.plugin_registry[uid]
-                        for uid in self._activity_owners(existing)
-                    ]
-                )
-            async with pause as owners:
-                await self._precheck_teardown(
-                    [Config.plugin_registry[uid] for uid in owners]
-                )
-                # 装包可能按 Requires-Dist 连带装上别的插件，记下装包前已登记的名字。
-                before = {r.info.plugin_name for r in Config.plugin_registry.values()}
-                if libraries := self._host_libraries():
-                    # 重建环境时留住宿主内置托管要的库（例如 MaaEnd 用的 MFW 解析库）。
-                    options["libraries"] = libraries
-                await LogFlowSession.retry_unconfirmed_workers()
-                restart_required = await uv_tool.install(
-                    requirement,
-                    plugin_name=plugin_id,
-                    meta_id=meta.uid,
-                    has_shared_environment_readers=LogFlowSession.has_shared_environment_readers,
-                    **options,
-                )
-                if restart_required:
-                    return {"restart_required": True}
-                try:
-                    distribution = importlib_metadata.distribution(package)
-                    installed_version = validate_install_metadata(
-                        distribution.metadata,
-                        package_name=package,
-                        plugin_name=plugin_id,
-                        version=version,
-                    )
-                    await discover.refresh()
-                    record = self._record_by_plugin_id(plugin_id)
-                    if (
-                        record is None
-                        or record.info.source != "installed"
-                        or canonicalize_name(record.info.package_name)
-                        != canonicalize_name(package)
-                        or Version(record.info.version) != Version(installed_version)
-                        or record._project_dir is None
-                        or record._project_dir.resolve()
-                        != Path(str(distribution.locate_file(""))).resolve()
-                    ):
-                        raise PluginPrecheckError(
-                            "发现的插件与已验证的安装发行包不一致"
-                        )
-                    # 先加载本次新出现的依赖插件（只加载不启用），目标启用时才找得到上游提供者；
-                    # 否则装完直接启用会报「所需服务无提供者」，要重启后端才行。
-                    created = [
-                        r
-                        for r in Config.plugin_registry.values()
-                        if r.info.plugin_name not in before
-                        and r.uid != record.uid
-                        and r._project_dir is not None
-                        and r._plugin_cls is None
-                    ]
-                    for dep in sorted(created, key=lambda r: r.info.plugin_name):
-                        await self.load(dep, held=True)
-                    # 早已登记、这次随装包换了一份的依赖插件（来源丢失后重装、从本地源码换成
-                    # 发行包）也停在未加载：只要它是本插件发行包依赖链上的包，同启动时一样
-                    # 加载；单个失败只记日志，目标启用时缺哪个上游会按「所需服务无提供者」报出来。
-                    required = _requirement_closure(package)
-                    for other in sorted(
-                        Config.plugin_registry.values(),
-                        key=lambda r: r.info.plugin_name or "",
-                    ):
-                        if (
-                            other.uid == record.uid
-                            or other._plugin_cls is not None
-                            or other.info.source != "installed"
-                            or other._project_dir is None
-                            or canonicalize_name(other.info.package_name or "")
-                            not in required
-                        ):
-                            continue
-                        try:
-                            await self.load(other, held=True)
-                        except Exception:
-                            logger.exception(
-                                f"加载随安装带入的插件失败: {other.info.plugin_name}"
-                            )
-                    if record._plugin_cls is not None:
-                        result = await self.reload(record, held=True)
-                    else:
-                        result = await self.load(record, held=True)
-                        # 登记里留着启用意图（重装、换来源）：同启动时一样按意图启用，
-                        # 否则安装确认会把「意图启用、实际停用」判成失败，下次启动回滚。
-                        if record.info.enabled:
-                            await self.enable(record, held=True)
-                    finish_installation(held_back=self._held_back)
-                except BaseException:
-                    from app.plugin.uv.environment import write_installation
-
-                    installation = read_installation()
-                    if (
-                        installation is not None
-                        and installation.progress.state == "applying"
-                    ):
-                        installation.progress.state = "failed"
-                        installation.progress.message = (
-                            "插件安装验证或加载失败，重启后将恢复原环境"
-                        )
-                        write_installation(installation)
-                    raise
-                return result
+        """受管环境的插件装卸统一经由 Runtime 插件批次执行，业务进程不再直接装包。"""
+        raise PluginError("受管环境的装卸须通过插件批次执行")
 
     async def uninstall(self, record: PluginRecord) -> dict[str, Any]:
-        """取得互斥并等待完整下游后卸包；外部删除失败时保留登记和故障状态供重试。"""
-        from app.plugin.uv.environment import ensure_writable
-
-        ensure_writable()
-        async with self._hold():
-            # 先在不关调用门时预检，暂停之后再预检一次（同停用）。
-            tree = self._teardown_tree(record, enabled_only=False)
-            self._precheck_cascade_data(tree)
-            await self._precheck_teardown(tree)
-            async with self._pause_activity(record):
-                name = record.info.plugin_name
-                package = record.info.package_name or name
-                tree = self._teardown_tree(record, enabled_only=False)
-                self._precheck_cascade_data(tree)
-                await self._precheck_teardown(tree)
-                await LogFlowSession.retry_unconfirmed_workers()
-                with LogFlowSession.block_new_shared_environment_readers():
-                    if LogFlowSession.has_shared_environment_readers():
-                        raise PluginBusyError("仍有独立进程使用插件环境，请稍后重试")
-                    from app.core.config import Config
-
-                    deps = await self.unload(record, held=True, remove_record=False)
-                    try:
-                        await uv_tool.uninstall(package)
-                        (Config.config_path / "plugins" / f"{name}.yaml").unlink(
-                            missing_ok=True
-                        )
-                    except Exception as exc:
-                        record.info.state = PluginState.FAULT_LOAD
-                        record.info.last_error = str(exc)
-                        await record.commit()
-                        raise
-                    from app.core.i18n import PluginResources
-
-                    Config.plugin_registry.remove(record.uid)
-                    await Config.plugin_registry.commit()
-                    await PluginResources.remove_package(name)
-                    return deps
+        """受管环境的插件装卸统一经由 Runtime 插件批次执行，业务进程不再直接卸包。"""
+        raise PluginError("受管环境的装卸须通过插件批次执行")
 
     async def refresh_market(self) -> None:
         """全量刷新市场目录（写 ``Config.plugin_catalog``）。"""

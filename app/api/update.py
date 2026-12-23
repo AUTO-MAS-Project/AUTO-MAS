@@ -24,7 +24,6 @@
 import asyncio
 import os
 import secrets
-import tomllib
 from ipaddress import ip_address
 from typing import (
     List,
@@ -43,31 +42,6 @@ from app.models.schema import OutBase
 from app.services.common.update import fluxdown_install as _fluxdown_install
 from app.utils import fluxdown_cli as _utils_fluxdown_cli
 from app.utils import get_logger
-
-
-class CoreUpgradePrecheckIn(BaseModel):
-    version: str
-    project: str = Field(min_length=1, description="目标版本的完整 pyproject.toml")
-    lockfile: str = Field(min_length=1, description="同一目标版本的 uv.lock")
-    python_version: str = Field(
-        pattern=r"^\d+\.\d+\.\d+$",
-        description="目标版本 .python-version 中的精确 Python 版本",
-    )
-
-
-class CoreUpgradeConflict(BaseModel):
-    plugin_name: str
-    distribution: str
-    required: str
-    proposed: str
-    message: str
-
-
-class CoreUpgradePrecheckOut(OutBase):
-    compatible: bool | None = Field(
-        description="true 表示兼容，false 表示依赖无解，null 表示检查未完成"
-    )
-    conflicts: list[CoreUpgradeConflict] = Field(default_factory=list)
 
 
 class FluxdownCandidateOut(BaseModel):
@@ -132,68 +106,6 @@ class FluxdownInstallOut(OutBase):
 
 router = APIRouter(prefix="/api/update", tags=["软件更新"])
 logger = get_logger("软件更新 API")
-
-
-@router.post("/precheck", response_model=CoreUpgradePrecheckOut, tags=["Get"])
-async def precheck_core_upgrade(
-    body: CoreUpgradePrecheckIn, request: Request
-) -> CoreUpgradePrecheckOut:
-    """在插件状态锁内检查目标 core 版本与插件依赖是否兼容，返回准入结论和冲突明细供前端决策。"""
-    from dataclasses import asdict
-
-    from packaging.specifiers import SpecifierSet
-
-    from app.core import Plugin
-    from app.plugin.errors import PluginError
-    from app.plugin.uv import precheck_core_bump
-    from app.plugin.uv.precheck import locked_dependencies
-    from app.utils.common.tools import to_pep440
-
-    owner = asyncio.current_task()
-    assert owner is not None
-
-    async def cancel_on_disconnect() -> None:
-        """请求断开时取消所属预检，让锁等待和解析进程沿原调用栈完成回收。"""
-        while not await request.is_disconnected():
-            await asyncio.sleep(0.1)
-        owner.cancel()
-
-    watcher = asyncio.create_task(cancel_on_disconnect())
-    try:
-        async with Plugin._hold():
-            project = tomllib.loads(body.project)["project"]
-            if project["version"] != to_pep440(body.version) or not SpecifierSet(
-                project["requires-python"]
-            ).contains(body.python_version):
-                raise ValueError("目标版本或 Python 声明不一致")
-            dependencies = await locked_dependencies(
-                project=body.project,
-                lockfile=body.lockfile,
-                python_version=body.python_version,
-            )
-            # 导入失败的包仍保留在共享环境中，预检不能只使用成功加载的运行时列表。
-            conflicts = await precheck_core_bump(
-                body.version,
-                plugins=Config.plugin_registry.values(),
-                dependencies=dependencies,
-                python_version=body.python_version,
-                lockfile=body.lockfile,
-            )
-    except (PluginError, ValueError, KeyError, TypeError, OSError):
-        logger.exception("目标运行环境兼容性检查未完成")
-        return CoreUpgradePrecheckOut(
-            code=503,
-            status="error",
-            message="兼容性检查未完成，请检查网络、插件文件及目标版本信息后重试",
-            compatible=None,
-        )
-    finally:
-        watcher.cancel()
-        await asyncio.gather(watcher, return_exceptions=True)
-    return CoreUpgradePrecheckOut(
-        compatible=not conflicts,
-        conflicts=[CoreUpgradeConflict(**asdict(item)) for item in conflicts],
-    )
 
 
 @router.get(

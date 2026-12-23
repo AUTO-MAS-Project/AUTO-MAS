@@ -18,8 +18,8 @@ import httpx
 from app.config import config_manager
 from app.core.config import Config
 from app.models.config import PluginMeta
+from app.plugin.package_indexes import candidates
 from app.plugin.runtime.metadata import parse_to_plugin_meta
-from app.plugin.uv.ops import candidates
 from app.utils import get_logger
 
 from . import catalog, market_index

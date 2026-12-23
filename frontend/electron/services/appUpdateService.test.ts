@@ -79,6 +79,29 @@ afterEach(() => {
   resetLatestRuntimeVersionCache()
 })
 
+const makePreview = (
+  openUpgrade: (target: unknown, signal?: AbortSignal) => Promise<unknown>
+) => ({
+  openUpgrade: vi.fn(openUpgrade),
+  solve: vi.fn(),
+  cancel: vi.fn(async () => {}),
+})
+
+const conflictPreview = (message: string, retryable = false) => ({
+  operationId: 'op',
+  choices: [],
+  report: {
+    operationId: 'op',
+    outcome: retryable ? ('query_incomplete' as const) : ('unsolvable' as const),
+    stage: 'candidate.solve' as const,
+    retryable,
+    message,
+    conflicts: retryable
+      ? []
+      : [{ packageName: 'plugin-a', requirements: [], dependents: [] }],
+  },
+})
+
 describe('前端版本检查的发行契约', () => {
   // 组织应用版本号与公告过滤的公共契约测试。
   it('按 beta 序号而非字符串顺序筛选更新说明，坏段不妨碍其他版本', () => {
@@ -214,18 +237,6 @@ describe('前端应用升级编排', () => {
               code: 200,
               data: { Update: { ProxyAddress: 'http://127.0.0.1:7890' } },
             })
-          case '/api/update/precheck':
-            expect(JSON.parse(options.body as string)).toMatchObject({
-              version,
-              python_version: '3.13.2',
-              lockfile: 'version=1\n',
-            })
-            checks++
-            return Response.json({
-              code: 200,
-              compatible,
-              conflicts: compatible ? [] : [{ message: 'plugin version conflict' }],
-            })
           case '/api/download/request':
             return Response.json({ code: 200, accepted: true })
           case '/api/download/query':
@@ -244,7 +255,18 @@ describe('前端应用升级编排', () => {
       event => {
         // 记录下载完成事件中的前端副本路径，供验证停机后的安装材料归属。
         if (event.type === 'completed') copied = event.snapshot.file
-      }
+      },
+      makePreview(async target => {
+        expect(target).toMatchObject({
+          appVersion: version,
+          pythonVersion: '3.13.2',
+          uvLock: 'version=1\n',
+        })
+        checks++
+        return compatible
+          ? { operationId: 'op', choices: [] }
+          : conflictPreview('plugin version conflict')
+      })
     )
     const stopBackendForApplicationExit = vi.fn(async () => {
       // 在模拟后端停止前确认预检次数与复制文件完整，再移除后端缓存模拟进程退出清理。
@@ -280,7 +302,7 @@ describe('前端应用升级编排', () => {
       expect(service.snapshot).toMatchObject({
         status: 'failed',
         conflictReport: { outcome: 'unsolvable' },
-        conflictPreview: undefined,
+        conflictPreview: { operationId: 'op', report: { outcome: 'unsolvable' } },
       })
       compatible = true
       // 强停虽然已确认进程消失，仍不能据此启动安装器。
@@ -335,12 +357,6 @@ it('手动同版本更新按远端提交预检，冲突在停机和材料准备�
     vi.fn(async (url: URL) => {
       if (url.pathname === '/api/setting/get')
         return Response.json({ code: 200, data: { Update: {} } })
-      if (url.pathname === '/api/update/precheck')
-        return Response.json({
-          code: 200,
-          compatible: false,
-          conflicts: [{ message: 'plugin conflict' }],
-        })
       throw new Error(`Unexpected endpoint: ${url.pathname}`)
     })
   )
@@ -348,7 +364,12 @@ it('手动同版本更新按远端提交预检，冲突在停机和材料准备�
     prepareCoreUpgrade(
       { runtimePath: 'runtime.exe', appRoot: 'test-root', dataRoot: 'test-root', mode: 'managed' },
       'http://127.0.0.1:36163',
-      'v5.9.0'
+      'v5.9.0',
+      undefined,
+      {
+        originVersion: 'v5.8.0',
+        solve: async () => conflictPreview('plugin conflict'),
+      }
     )
   ).rejects.toThrow('plugin conflict')
   expect(native.runtimeStop).toHaveBeenCalledTimes(1)
@@ -381,21 +402,28 @@ it.each([
     native.fetch.mockImplementation(
       stage === 'metadata' ? pending : async (url: string) => targetFile(url)
     )
+    const solvePending = (_target: unknown, signal?: AbortSignal) => {
+      entered.resolve()
+      return new Promise<never>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    }
     const endpoints: string[] = []
     vi.stubGlobal(
       'fetch',
-      vi.fn((url: URL, options?: RequestInit) => {
+      vi.fn((url: URL) => {
         endpoints.push(url.pathname)
         if (url.pathname === '/api/setting/get')
           return Promise.resolve(Response.json({ code: 200, data: { Update: {} } }))
-        if (url.pathname === '/api/update/precheck') return pending(url, options)
         throw new Error(`Unexpected endpoint: ${url.pathname}`)
       })
     )
+    const previewController = makePreview(solvePending)
     const service = new AppUpdateService(
       'test-root',
       () => 'http://127.0.0.1:36163',
-      () => {}
+      () => {},
+      previewController
     )
     const preparation =
       entry === 'manual'
@@ -408,7 +436,8 @@ it.each([
             },
             'http://127.0.0.1:36163',
             'v5.9.0',
-            controller.signal
+            controller.signal,
+            { originVersion: 'v5.8.0', solve: solvePending }
           )
         : service.start('v5.9.0', { currentVersion: 'v5.8.0', settings: { Source: 'CNB' } })
     const cancelled = expect(preparation).rejects.toMatchObject({ name: 'AbortError' })
@@ -417,9 +446,7 @@ it.each([
     else await service.cancel()
     await cancelled
     if (entry === 'application') expect(service.snapshot.status).toBe('cancelled')
-    expect(endpoints).toEqual(
-      stage === 'metadata' ? ['/api/setting/get'] : ['/api/setting/get', '/api/update/precheck']
-    )
+    expect(endpoints).toEqual(['/api/setting/get'])
     expect(native.fetch).toHaveBeenCalledTimes(3)
     expect(native.runtimeRun).toHaveBeenCalledTimes(entry === 'manual' ? 1 : 0)
   },
@@ -443,14 +470,13 @@ it('等待创建下载目录时取消，不发布已开始下载也不向下载�
     requests.push(url.pathname)
     if (url.pathname === '/api/setting/get')
       return Response.json({ code: 200, data: { Update: { Source: 'CNB' } } })
-    if (url.pathname === '/api/update/precheck')
-      return Response.json({ code: 200, compatible: true })
     throw Error('Unexpected request: ' + url.pathname)
   })
   const service = new AppUpdateService(
     root,
     () => 'http://127.0.0.1:1',
-    event => states.push(event.snapshot.status)
+    event => states.push(event.snapshot.status),
+    makePreview(async () => ({ operationId: 'op', choices: [] }))
   )
   const started = service
     .start('v5.9.0', { currentVersion: 'v5.8.0', settings: { Source: 'CNB' } })
@@ -502,15 +528,6 @@ it.each(['success', 'settings', 'precheck', 'unconfirmed', 'release-offline', 'c
           source = body.data.Update.Source
           return Response.json({ code: 200 })
         }
-        if (url.pathname === '/api/update/precheck') {
-          checks++
-          const compatible = outcome !== 'precheck' || checks === 1
-          return Response.json({
-            code: 200,
-            compatible,
-            conflicts: compatible ? [] : [{ message: 'incompatible plugin' }],
-          })
-        }
         if (url.pathname === '/api/download/request') {
           requests.push(body.request.url)
           return Response.json({ code: 200, accepted: true })
@@ -544,7 +561,14 @@ it.each(['success', 'settings', 'precheck', 'unconfirmed', 'release-offline', 'c
       event => {
         // 切源只有中间进度，整个更新下载只产生一次完成、失败或用户取消终态。
         if (event.type !== 'progress') terminals.push(event.type)
-      }
+      },
+      makePreview(async () => {
+        checks++
+        const compatible = outcome !== 'precheck' || checks === 1
+        return compatible
+          ? { operationId: 'op', choices: [] }
+          : conflictPreview('incompatible plugin')
+      })
     )
     const original = service
       .start('v5.9.0', { currentVersion: 'v5.8.0', settings: { Source: 'GitHub' } })
@@ -677,8 +701,6 @@ it('已完成的更新包被外部移除时要求重新下载，不停止后端�
     vi.fn(async (url: URL) => {
       if (url.pathname === '/api/setting/get')
         return Response.json({ code: 200, data: { Update: {} } })
-      if (url.pathname === '/api/update/precheck')
-        return Response.json({ code: 200, compatible: true })
       if (url.pathname === '/api/download/request')
         return Response.json({ code: 200, accepted: true })
       if (url.pathname === '/api/download/query')
@@ -690,7 +712,8 @@ it('已完成的更新包被外部移除时要求重新下载，不停止后端�
   const service = new AppUpdateService(
     root,
     () => 'http://127.0.0.1:36163',
-    () => {}
+    () => {},
+    makePreview(async () => ({ operationId: 'op', choices: [] }))
   )
   const stopBackendForApplicationExit = vi.fn()
   try {
@@ -736,18 +759,6 @@ it.each([null, false])(
         requests.push(url.pathname)
         if (url.pathname === '/api/setting/get')
           return Response.json({ code: 200, data: { Update: {} } })
-        if (url.pathname === '/api/update/precheck')
-          return Response.json(
-            resolved
-              ? { code: 200, compatible: true }
-              : {
-                  code: compatible === null ? 503 : 200,
-                  status: compatible === null ? 'error' : 'success',
-                  message,
-                  compatible,
-                  conflicts: compatible === null ? [] : [{ message }],
-                }
-          )
         if (url.pathname === '/api/download/request')
           return Response.json({ code: 200, accepted: true })
         if (url.pathname === '/api/download/query')
@@ -759,7 +770,12 @@ it.each([null, false])(
     const service = new AppUpdateService(
       root,
       () => 'http://127.0.0.1:36163',
-      () => {}
+      () => {},
+      makePreview(async () =>
+        resolved
+          ? { operationId: 'op', choices: [] }
+          : conflictPreview(message, compatible === null)
+      )
     )
     const input = { currentVersion: 'v5.8.0', settings: { Source: 'CNB' } } as const
     try {
@@ -769,7 +785,7 @@ it.each([null, false])(
         outcome: compatible === null ? 'query_incomplete' : 'unsolvable',
         retryable: compatible === null,
       })
-      expect(requests).toEqual(['/api/setting/get', '/api/update/precheck'])
+      expect(requests).toEqual(['/api/setting/get'])
       resolved = true
       await service.start('v5.9.0', input)
       expect(service.snapshot.status).toBe('completed')

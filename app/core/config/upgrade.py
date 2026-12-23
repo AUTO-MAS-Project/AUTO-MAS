@@ -1572,11 +1572,6 @@ def required_host_libraries(config_path: Path) -> list[str]:
     )
 
 
-# 版本没达标、这一轮不接手配置时给用户看的原因。
-BELOW_MINIMUM_RESTART = "新版本已准备好，重启后生效"
-BELOW_MINIMUM_FAILED = "插件版本过低，升级没有完成"
-
-
 class RequiredPluginUnavailable(Exception):
     """进程内补装必需插件没能就绪：携带要汇总的缺包项与可选提示。"""
 
@@ -1663,9 +1658,7 @@ async def install_adapter_plugin(name: str, package: str) -> None:
     from app.core.plugin.required import (
         build_missing_plugin,
         installed_version,
-        managed_plugin_environment,
     )
-    from app.models.config import PluginMeta
 
     if name in {MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME}:
         from app.plugin.runtime import discover
@@ -1704,8 +1697,6 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         )
     except InvalidVersion:
         needs_upgrade = False
-    # 专项的旧版本不能接手配置，要等新版代码就绪。
-    hold = bool(needs_upgrade) and bool(adapter_plugin_types(name))
     if (
         record is None
         or needs_upgrade
@@ -1713,23 +1704,7 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         or record._project_dir is None
         or not (record._project_dir / record.info.import_name).is_dir()
     ):
-        if managed_plugin_environment():
-            # 受管环境的插件集合只由 Runtime 批次换入，缺包交修复页补齐后重启。
-            raise unavailable("version_mismatch" if needs_upgrade else "not_installed")
-        try:
-            result = await Plugin.install(
-                PluginMeta.build(info={"plugin_name": name, "package_name": package}),
-                minimum_version=minimum,
-            )
-        except Exception as error:
-            if hold:
-                logger.opt(exception=True).warning(f"{BELOW_MINIMUM_FAILED}：{error}")
-                raise unavailable("version_mismatch", error) from error
-            raise
-        if hold and (result or {}).get("restart_required"):
-            # 新版本只在候选目录里，进程里加载的仍是旧版本：不启用、不接手，等重启。
-            raise unavailable("version_mismatch", note=BELOW_MINIMUM_RESTART)
-        record = Config.plugin_registry.by_name(name)
+        raise unavailable("version_mismatch" if needs_upgrade else "not_installed")
     if record is None:
         raise RuntimeError(f"适配插件安装后未登记：{name}")
     if record._plugin_cls is None:

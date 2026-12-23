@@ -841,15 +841,6 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
     ).status_code == 403
     url = asset_url(record, frontend["revision"], "settings.js")
     assert (await host.get(url)).content == b"settings"
-
-    from app.plugin import uv as uv_tool
-
-    monkeypatch.setattr(uv_tool, "uninstall", AsyncMock())
-    monkeypatch.setattr(Config, "setting", type(Config.setting).build())
-    await Plugin.uninstall(record)
-    assert (await host.get(url)).status_code == 404
-    messages, _ = await I18n.get_messages("en-US")
-    assert "panel_probe" not in cast(dict[str, object], messages["plugins"])
     assert (await registry_document(host, owner))["frontend"]["pages"]["plan"]
 
 

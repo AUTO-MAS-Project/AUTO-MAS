@@ -40,8 +40,6 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
-from packaging.utils import canonicalize_name
-from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -88,12 +86,11 @@ from app.models.schema import (
     OutBase,
     PanelArtifactInfo,
     PanelBinding,
-    PluginInstallation,
 )
 from app.models.task import TaskMode
 from app.mystery.gate import is_unlocked
 from app.plugin.base.script import FirstAccountMode
-from app.plugin.errors import PluginBusyError, PluginPrecheckError
+from app.plugin.errors import PluginBusyError
 from app.plugin.http import PLUGIN_GATEWAY_PATH, PLUGIN_UI_PATH
 from app.plugin.runtime.issue_report import installed_issue_report_rules
 from app.plugin.runtime.solver_input import (
@@ -127,19 +124,6 @@ class SegmentedIssueReportOut(OutBase):
     directories: list[str]
     needsDirectory: bool
     incompleteCount: int
-
-
-class PluginInstallationGetIn(BaseModel):
-    metaId: UUID
-
-
-class PluginInstallationRestartIn(BaseModel):
-    installationId: UUID
-
-
-class PluginInstallationOut(OutBase):
-    data: PluginInstallation | None = None
-    ready: bool = False
 
 
 class PluginGameDevicesIn(BaseModel):
@@ -959,79 +943,10 @@ async def _locale_scope(locale: AppLocale = Query("zh-CN")):
         plugin_locale.reset(token)
 
 
-_installation = APIRouter(prefix="/api/plugin/installation", tags=["插件安装"])
-
-
-@_installation.post("/get", response_model=PluginInstallationOut, tags=["Get"])
-async def get_plugin_installation(
-    body: PluginInstallationGetIn,
-    request: Request,
-) -> PluginInstallationOut:
-    """读取本次市场安装的持久结果，后端业务初始化失败时也允许查询。"""
-    from app.plugin.uv.environment import read_installation
-
-    record = read_installation()
-    if (
-        record is not None
-        and record.progress.metaId == body.metaId
-        and record.progress.state == "waiting_restart"
-        and getattr(request.app.state, "background_status", None) == "ready"
-    ):
-        meta = Config.plugin_catalog.get(body.metaId)
-        if meta is not None and (
-            canonicalize_name(meta.info.package_name)
-            != canonicalize_name(record.progress.packageName)
-            or meta.info.plugin_name != record.progress.pluginName
-            or (
-                meta.info.version
-                and Version(meta.info.version) != Version(record.progress.version)
-            )
-        ):
-            return PluginInstallationOut(
-                code=409,
-                status="error",
-                message="市场条目已变化，请先重启后端完成此前安装",
-            )
-    return PluginInstallationOut(
-        data=record.progress
-        if record is not None and record.progress.metaId == body.metaId
-        else None
-    )
-
-
-@_installation.post("/restart", response_model=PluginInstallationOut, tags=["Action"])
-async def prepare_plugin_installation_restart(
-    body: PluginInstallationRestartIn,
-) -> PluginInstallationOut:
-    """业务忙时保持等待；空闲后取得重启资格并暂停新任务和插件命令。"""
-    try:
-        ready = await Plugin.prepare_installation_restart(body.installationId)
-    except PluginBusyError:
-        return PluginInstallationOut(ready=False)
-    except PluginPrecheckError as error:
-        return PluginInstallationOut(code=409, status="error", message=str(error))
-    return PluginInstallationOut(ready=ready)
-
-
-@_installation.post("/resume", response_model=OutBase, tags=["Action"])
-async def resume_after_plugin_installation_restart(
-    body: PluginInstallationRestartIn,
-) -> OutBase:
-    """前端未能重启后端时归还资格，候选环境继续保留。"""
-    from app.core.change_drain import ChangeConflict
-
-    try:
-        Plugin.cancel_installation_restart(body.installationId)
-    except ChangeConflict as error:
-        return OutBase(code=409, status="error", message=str(error))
-    return OutBase()
-
-
 router = APIRouter(dependencies=[Depends(_locale_scope)])
 router.include_router(_registry)
 router.include_router(_catalog)
 router.include_router(_config)
 router.include_router(tool_config_router)
 router.include_router(_runtime)
-router.include_router(_installation)
 router.include_router(_gateway)

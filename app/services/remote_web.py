@@ -93,8 +93,6 @@ REMOTE_API_GROUPS = {
 REMOTE_BLOCKED_PREFIXES = (
     "/api/setting/backup",
     "/api/plugin/issue-report-",
-    "/api/plugin/installation/restart",
-    "/api/plugin/installation/resume",
     "/api/plugin_catalog/update",
 )
 

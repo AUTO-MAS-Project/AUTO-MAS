@@ -91,7 +91,7 @@ async def _parse_source_package(path: Path, marker: PluginMarker) -> PluginRecor
     if not isinstance(data, dict):
         raise ValueError("pyproject 不是表")
     if path.resolve() == (Config.source_path / "plugins" / "auto_mas_core").resolve():
-        from app.plugin.uv.precheck import host_dependencies
+        from .host_metadata import host_dependencies
 
         data["project"]["dependencies"] = host_dependencies()
         data["project"].pop("dynamic", None)
@@ -159,7 +159,7 @@ async def refresh(
         registry = Config.plugin_registry
         candidates: list[PluginRecord] = []
         seen: set[Path] = set()
-        from ..uv.environment import active_plugin_discovery_mode
+        from .host_metadata import active_plugin_discovery_mode
 
         managed = active_plugin_discovery_mode() == "managed_venv"
         distributions = (
