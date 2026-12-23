@@ -23,6 +23,7 @@ from typing import Awaitable, Callable, Literal
 from app.task.client import ClientProcess
 from app.utils import ProcessManager
 
+from ..task_mapping import engine_label
 from .cloud_browser import CloudBrowser
 from .game_resolution import HSRGameResolutionOverride
 from .log_detect import select_failure_summary_lines
@@ -34,7 +35,9 @@ HSRScriptRunner = Literal["M7A", "SRA"]
 # cloud：云·星穹铁道。不走 SRA StartGame，按「切号」处理——关上一个账号的
 # 云浏览器、起本账号的（每个账号一份 profile，登录态就在里面）。
 HSRLoginMode = Literal["sra_switch", "sra_remembered", "m7a_fallback", "cloud"]
-HSRModuleResultStatus = Literal["completed", "failed", "incomplete", "skipped"]
+HSRModuleResultStatus = Literal[
+    "completed", "failed", "incomplete", "skipped", "not_run"
+]
 
 
 @dataclass(frozen=True)
@@ -184,6 +187,32 @@ class HSRRuntimeState:
             )
         ]
         self.module_results.append(result)
+
+    def user_module_details(self, user_id: str) -> tuple[str, ...]:
+        """格式化同一账号的最终模块记录，供通知和调度台共用。"""
+
+        items = [item for item in self.module_results if item.user_id == user_id]
+        if not items:
+            return ()
+
+        status_label = {
+            "completed": "完成",
+            "failed": "失败",
+            "incomplete": "未完成",
+            "skipped": "跳过",
+            "not_run": "未执行",
+        }
+        lines = ["模块执行情况："]
+        for item in items:
+            label = status_label.get(item.status, item.status)
+            text = (
+                f"{item.module_name}（{engine_label(item.script, left=False, right=False)}）"
+                f"：{label}"
+            )
+            if item.reason and item.status != "completed":
+                text = f"{text}，{item.reason}"
+            lines.append(text)
+        return tuple(lines)
 
 
 def external_result_failure_summary(result: object) -> str:

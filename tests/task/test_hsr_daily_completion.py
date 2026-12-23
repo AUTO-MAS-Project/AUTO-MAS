@@ -8,7 +8,7 @@ from app.core import Config
 from app.models.config import HSRConfig, HSRUserConfig
 from app.task.HSR.AutoProxy import HSRAutoProxyTask
 from app.task.HSR.manager import HSRManager
-from app.task.HSR.tools.run_model import HSRRunItem
+from app.task.HSR.tools.run_model import HSRModuleResult, HSRRunItem
 from tests.config_support import activate_config
 from tests.support.scheduler import create_runtime_tree
 
@@ -27,6 +27,10 @@ from tests.support.scheduler import create_runtime_tree
         (("bad_config",), ("failed", "success"), None, "异常", 0),
         (("failed", "success"), ("success",), None, "完成", 1),
         (("success",), ("failed", "failed"), None, "异常", 1),
+        (("silent", "silent"), (), None, "异常", 0),
+        pytest.param(
+            ("login_blocked",), (), None, "异常", 0, id="login-fails-before-daily"
+        ),
         pytest.param(
             ("failed", "success"), (), "delayed", "完成", 1, id="delayed-game-stop"
         ),
@@ -43,8 +47,12 @@ async def test_hsr_daily_count_and_account_status_after_retries(
     expected_status,
     expected_proxy_times,
 ):
+    login_blocked = rewards_outcomes == ("login_blocked",)
     script_config = await activate_config(
-        HSRConfig(Game={"Enabled": game_stop is not None}, Run={"RunTimesLimit": 2})
+        HSRConfig(
+            Game={"Enabled": game_stop is not None},
+            Run={"RunTimesLimit": 1 if login_blocked else 2},
+        )
     )
     user_id = script_config.UserData.add(
         HSRUserConfig, payload={"Info": {"Name": "Test user", "RemainedDay": -1}}
@@ -54,7 +62,7 @@ async def test_hsr_daily_count_and_account_status_after_retries(
     original_date = user_config.Data.LastProxyDate
     script_id = uuid.uuid4()
     monkeypatch.setattr(Config, "ScriptConfig", {script_id: script_config})
-    _, script, user = await create_runtime_tree(
+    root, script, user = await create_runtime_tree(
         script_id=str(script_id), user_id=str(user_id)
     )
     manager = HSRManager(script)
@@ -117,7 +125,8 @@ async def test_hsr_daily_count_and_account_status_after_retries(
             if outcome == "bad_config":
                 raise FileNotFoundError("三月七 config.yaml 不存在")
             return SimpleNamespace(
-                success=outcome == "success", error="外部脚本执行失败"
+                success=outcome == "success",
+                error="" if outcome == "silent" else "外部脚本执行失败",
             )
 
         return HSRRunItem(
@@ -141,6 +150,14 @@ async def test_hsr_daily_count_and_account_status_after_retries(
                 phase="weekly", key="DivergentUniverse", outcomes=weekly_outcomes
             )
         )
+    if login_blocked:
+        login = scripted_module(phase="daily", key="StartGame", outcomes=())
+        login.module_name = "启动并登录"
+        login.script = "SRA"
+        login.run = AsyncMock(
+            return_value=SimpleNamespace(success=False, error="登录界面未出现")
+        )
+        queue.insert(0, login)
     monkeypatch.setattr(task, "_build_user_queue", lambda **_kwargs: queue)
 
     failure = None
@@ -168,3 +185,67 @@ async def test_hsr_daily_count_and_account_status_after_retries(
         assert failure is not None
         assert "无法确认游戏进程已经关闭" in str(failure.value)
         start_process.assert_not_awaited()
+
+    manager.finalize_completion_details(script)
+    await root.set_state(status="success" if expected_status == "完成" else "error")
+    summary = root.compute_result()
+    if login_blocked:
+        login.run.assert_awaited_once()
+        assert all(item.attempts == 0 for item in queue[1:])
+        assert "启动并登录（SRA）：失败，登录界面未出现" in summary
+        assert "Daily（三月七）：未执行，SRA 登录/切号失败" in summary
+        assert "ReceiveRewards（三月七）：未执行" in summary
+        assert "Daily（三月七）：失败" not in summary
+    else:
+        assert "Daily（三月七）：完成" in summary
+    if game_stop == "blocked":
+        # 环境故障中断了补跑。显示上次失败的模块和中断原因，不捏造最终状态。
+        assert "HSR 账号任务部分失败：ReceiveRewards" in summary
+        assert "无法确认游戏进程已经关闭" in summary
+        assert "ReceiveRewards（三月七）：" not in summary
+    else:
+        assert summary.count("ReceiveRewards（三月七）：") == 1
+    if rewards_outcomes == ("bad_config",):
+        assert "ReceiveRewards（三月七）：失败，三月七 config.yaml 不存在" in summary
+    elif rewards_outcomes[-1] == "success" and game_stop != "blocked":
+        assert "ReceiveRewards（三月七）：完成" in summary
+        assert "ReceiveRewards（三月七）：失败" not in summary
+    if rewards_outcomes == ("silent", "silent"):
+        assert "ReceiveRewards（三月七）：失败，未知错误" in summary
+    if weekly_outcomes == ("failed", "failed"):
+        assert "DivergentUniverse（三月七）：失败，外部脚本执行失败" in summary
+
+    notify = AsyncMock()
+    monkeypatch.setattr("app.task.HSR.AutoProxy.Notify.push_statistics_report", notify)
+    await task._push_user_statistics_notification()
+    text = notify.await_args.kwargs["payload"].text
+    assert "模块执行情况：" in text
+    for detail in user._completion_details:
+        assert detail in text
+
+
+@pytest.mark.asyncio
+async def test_hsr_summary_only_shows_recorded_outcomes_for_this_account():
+    root, script, user = await create_runtime_tree()
+    manager = HSRManager(script)
+    await root.set_state(status="cancelled")
+    await user.set_state(status="已取消")
+    manager.finalize_completion_details(script)
+    assert "模块执行情况：" not in root.compute_result()
+
+    for uid, key, outcome, reason in (
+        (user.user_id, "委托", "completed", ""),
+        (user.user_id, "本周奖励", "incomplete", "脚本未返回周奖励结果"),
+        (user.user_id, "活动", "skipped", "计划已关闭"),
+        ("another-account", "其他账号的模块", "failed", "不可串号"),
+    ):
+        manager._runtime.record_module_result(
+            HSRModuleResult(uid, uid, key, key, "SRA", outcome, reason)
+        )
+    manager.finalize_completion_details(script)
+    summary = root.compute_result()
+    assert "委托（SRA）：完成" in summary
+    assert "本周奖励（SRA）：未完成，脚本未返回周奖励结果" in summary
+    assert "活动（SRA）：跳过，计划已关闭" in summary
+    assert "其他账号" not in summary
+    assert "：失败" not in summary

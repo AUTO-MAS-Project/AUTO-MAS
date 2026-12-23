@@ -1656,6 +1656,14 @@ class HSRManager(NotificationTaskBase):
             await Config.ScriptConfig[script_id].unlock(_config_ticket)
         return True
 
+    def finalize_completion_details(self, script: ScriptItem) -> None:
+        """将 HSR 已记录的最终分项交给调度台，不从尝试次数推断成败。"""
+        super().finalize_completion_details(script)
+        for user in script.users.values():
+            details = self._runtime.user_module_details(user.user_id)
+            if details:
+                user._completion_details = details
+
     async def _push_result_notification(self) -> None:
         """推送 HSR 托管级任务结果。"""
 

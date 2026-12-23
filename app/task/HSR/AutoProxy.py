@@ -525,6 +525,9 @@ class HSRAutoProxyTask(TaskExecuteBase):
                 reason=reason,
             )
         )
+        # 登录步骤在队列执行处已有自己的任务点；从未调用的模块没有执行事件。
+        if module_key == "StartGame" or status == "not_run":
+            return
         point(
             self,
             "special",
@@ -536,41 +539,14 @@ class HSRAutoProxyTask(TaskExecuteBase):
             else "failed",
         )
 
-    def _format_current_user_module_results(self) -> str:
-        """格式化当前账号的模块完成情况。"""
-
-        items = [
-            item
-            for item in self.runtime.module_results
-            if item.user_id == self.cur_user_item.user_id
-        ]
-        if not items:
-            return ""
-
-        status_label = {
-            "completed": "完成",
-            "failed": "失败",
-            "incomplete": "未完成",
-            "skipped": "跳过",
-        }
-        lines = ["模块执行情况："]
-        for item in items:
-            label = status_label.get(item.status, item.status)
-            text = (
-                f"{item.module_name}（{engine_label(item.script, left=False, right=False)}）"
-                f"：{label}"
-            )
-            if item.reason and item.status != "completed":
-                text = f"{text}，{item.reason}"
-            lines.append(text)
-        return "\n".join(lines)
-
     async def _push_user_statistics_notification(self) -> None:
         """推送当前账号的 HSR 统计通知。"""
 
         started_at = self.user_start_time or datetime.now()
         user_result = self.cur_user_item.result
-        module_result = self._format_current_user_module_results()
+        module_result = "\n".join(
+            self.runtime.user_module_details(self.cur_user_item.user_id)
+        )
         if module_result:
             user_result = f"{user_result}\n\n{module_result}"
         cloud_remaining = self._format_cloud_remaining(self.cur_user_item.user_id)
@@ -1545,7 +1521,9 @@ class HSRAutoProxyTask(TaskExecuteBase):
             if all(candidate is not failed for failed in failures)
         ]
         for candidate in skipped:
-            candidate.last_error = reason
+            # 本轮没能补跑时保留该模块真正执行过的错误，而非把登录失败算在它头上。
+            if not candidate.attempts:
+                candidate.last_error = reason
         return skipped
 
     def _login_item_after_restart(self, item: HSRRunItem) -> HSRRunItem | None:
@@ -2050,6 +2028,10 @@ class HSRAutoProxyTask(TaskExecuteBase):
             status = (
                 "HSR 账号任务部分失败" if attempt == 1 else "HSR 补跑后仍有任务未完成"
             )
+            outstanding = permanent_failures + retryable_failures
+            status += "：" + "、".join(
+                dict.fromkeys(item.module_name for item in outstanding)
+            )
             if attempt < retry_limit and retryable_failures:
                 if is_cloud_platform(self.script_config):
                     retry_action = "云·星穹铁道保持浏览器，直接补跑"
@@ -2074,20 +2056,17 @@ class HSRAutoProxyTask(TaskExecuteBase):
                 )
             else:
                 await self._finish_current_user_log(status, user_status="异常")
-                failed_items = permanent_failures + retryable_failures
-                for failed_item in failed_items:
-                    if failed_item.module_key == "StartGame":
-                        continue
+                for failed_item in outstanding:
                     self._record_module_result(
                         user_id=failed_item.user_id,
                         user_name=failed_item.user_name,
                         module_key=failed_item.module_key,
                         module_name=failed_item.module_name,
                         script=failed_item.script,
-                        status="failed",
+                        status="failed" if failed_item.attempts else "not_run",
                         reason=failed_item.last_error or "任务未完成",
                     )
-                raise RuntimeError(self._format_queue_failures(failed_items))
+                raise RuntimeError(self._format_queue_failures(outstanding))
 
     async def final_task(self):
         """账号任务结束后清理临时配置；异常时停止外部脚本。"""
