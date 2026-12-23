@@ -104,9 +104,10 @@ export async function fetchCatalog(
 ): Promise<Record<string, unknown>> {
   let content: string
   let local = false
+  const timeout = AbortSignal.timeout(10000)
   try {
     const result = await fetch(url, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+      signal: AbortSignal.any([signal, timeout]),
     })
     if (!result.ok) {
       if (result.status < 500)
@@ -137,7 +138,7 @@ export async function fetchCatalog(
         return { status: 'incomplete', reason: 'invalid_manifest' }
       content = data.toString('utf8')
     } catch {
-      return { status: 'incomplete', reason: 'connection_error' }
+      return { status: 'incomplete', reason: timeout.aborted ? 'timeout' : 'connection_error' }
     }
   }
   try {
@@ -310,12 +311,14 @@ export async function checkReleaseYanks(
   const packages = await Promise.all(
     [...unique.values()].map(async pin => {
       const name = canonicalPackage(pin.packageName)
+      if (!packageName.test(name) || !validVersion(pin.version))
+        return { ...pin, status: 'incomplete', reason: 'invalid_input' }
+      const timeout = AbortSignal.timeout(10000)
       try {
-        if (!packageName.test(name) || !validVersion(pin.version)) throw new Error()
         const response = await fetch(
           'https://pypi.org/pypi/' + name + '/' + encodeURIComponent(pin.version) + '/json',
           {
-            signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+            signal: AbortSignal.any([signal, timeout]),
             redirect: 'error',
           }
         )
@@ -326,24 +329,31 @@ export async function checkReleaseYanks(
             reason: response.status === 404 ? 'not_found' : 'http_error',
             httpStatus: response.status,
           }
-        const { urls, info } = (await response.json()) as {
+        const { urls, info } = ((await response.json()) ?? {}) as {
           urls: { yanked: boolean }[]
           info: { name: string; version: string }
         }
         if (
+          typeof info?.name !== 'string' ||
           canonicalPackage(info.name) !== name ||
           info.version !== pin.version ||
           !Array.isArray(urls) ||
           !urls.length ||
-          urls.some(file => typeof file.yanked !== 'boolean')
+          urls.some(file => typeof file?.yanked !== 'boolean')
         )
-          throw new Error()
+          return { ...pin, status: 'incomplete', reason: 'invalid_response' }
         const yanked = urls.every(file => file.yanked)
         if (yanked) (excludedVersions[name] ??= []).push(pin.version)
         return { ...pin, status: yanked ? 'yanked' : 'ok' }
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
-        return { ...pin, status: 'incomplete' }
+        const reason =
+          timeout.aborted || (error instanceof Error && error.name === 'TimeoutError')
+            ? 'timeout'
+            : error instanceof SyntaxError
+              ? 'invalid_response'
+              : 'connection_error'
+        return { ...pin, status: 'incomplete', reason }
       }
     })
   )

@@ -155,6 +155,7 @@ export class PluginPreviewService {
         outcome: input.queryIncomplete ? 'query_incomplete' : 'failed',
         stage: 'candidate.input',
         message: input.message,
+        ...(input.queryIssues && { queryIssues: input.queryIssues }),
         retryable: input.retryable === true,
         conflicts: [],
       })

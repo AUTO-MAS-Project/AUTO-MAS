@@ -19,7 +19,9 @@ it('区分访问限制、请求过多、网络、文件和工具错误，查询�
       })
     ).toBe(reason)
   }
-  expect(failureKind({ ...report, stage: 'catalog', diagnostics: undefined })).toBe('catalog')
+  expect(failureKind({ ...report, stage: 'catalog' })).toBe('catalog')
+  expect(failureKind({ ...report, stage: 'yanks' })).toBe('yanks')
+  expect(failureKind({ ...report, stage: 'yanks', code: 'VERSION_REVOKED' })).toBe('revoked')
 })
 
 it('具体错误优先于阶段名，恢复期间不承诺尚未应用', () => {

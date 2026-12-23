@@ -57,6 +57,10 @@ export function failureKind(report: PluginConflictReport) {
       return 'missing'
     case 'SDK_VERSION_MISMATCH':
       return 'sdk'
+    case 'RELEASE_CATALOG_UNAVAILABLE':
+      return 'catalog'
+    case 'YANK_QUERY_INCOMPLETE':
+      return 'yanks'
     case 'VERSION_REVOKED':
       return 'revoked'
     case 'SOLVER_INPUT_HTTP_UNAVAILABLE':
@@ -68,7 +72,7 @@ export function failureKind(report: PluginConflictReport) {
   if (outcome === 'query_incomplete') {
     if (diagnostics?.sources.some(s => s.reason === 'access')) return 'access'
     if (diagnostics?.sources.some(s => s.reason === 'limited')) return 'limited'
-    if (stage === 'yanks' || stage === 'catalog') return 'catalog'
+    if (stage === 'yanks' || stage === 'catalog') return stage
     const sources = diagnostics?.sources
     if (sources?.length && sources.every(s => s.reason === 'tool')) return 'tool'
     if (sources?.length && sources.every(s => s.reason === 'artifact')) return 'artifact'
