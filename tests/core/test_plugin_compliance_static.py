@@ -1864,7 +1864,9 @@ def test_target_platform_validates_tags_and_conditional_markers(
         ("\u2003\r\nexport\nfunction f() {}", 1, "export\nfunction"),
         ("import('x');\nvoid 0;", None, None),
         ("const x = 'export const';\nfunction f(){\nexport const x=1;\n}", None, None),
-        ("\n \r\n" * 10_000 + "globalThis.x = 1;", None, None),
+        pytest.param(
+            "\n \r\n" * 10_000 + "globalThis.x = 1;", None, None, id="long-whitespace"
+        ),
     ],
 )
 def test_panel_esm_scan_preserves_top_level_offsets(source, line, actual):
