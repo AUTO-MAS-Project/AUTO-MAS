@@ -466,6 +466,24 @@ def test_agent_maafw_is_pinned_to_bundled_runtime(
     ]
 
 
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ("v6.1.0-bH", "maafw==6.1.0b2"),  # M9A v4.16.0 的 DLL 里还有这个残片。
+        ("v6.1.0-beta.1", None),  # 两个有效版本时不能猜。
+    ],
+)
+def test_bundled_maafw_requires_one_valid_version(
+    tmp_path: Path, extra: str, expected: str | None
+) -> None:
+    from app.task.MaaFW.tools.core.runner.environment import (
+        resolve_project_maafw_requirement,
+    )
+
+    project = _project_with_bundled_maafw(tmp_path, [], f"v6.1.0-beta.2\0{extra}")
+    assert resolve_project_maafw_requirement(project) == expected
+
+
 def test_agent_manifest_carries_the_pin(tmp_path: Path) -> None:
     """agent venv 的复用判据是 ``requirementsHash``；钉版不进哈希，已经装错的 venv
     会因为「依赖清单没变」被永远复用，修了也送不到用户那里。"""
