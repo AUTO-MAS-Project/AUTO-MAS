@@ -151,8 +151,9 @@
       "session_mode_enabled": "当前模式仍已启用。请先关闭该功能或卸载对应补丁，再切换。",
       "session_mode_unknown": "无法确认当前模式已关闭。请检查状态后重试。",
       "session_mode_changed": "会话模式已被其他操作修改，请关闭此对话框并重新选择。",
-      "session_in_use": "通道有运行中或排队的任务，请在任务结束后再注销。",
-      "session_changed": "通道会话已更换或已结束，请重新确认。"
+      "session_in_use": "此会话正在执行任务，无法注销。断开预览不会中断任务。",
+      "session_changed": "通道会话已更换或已结束，请重新确认。",
+      "session_preview_closing": "上次预览还未安全断开，已重试断开。请稍后重新打开。"
     },
     "unlockSucceeded": "RDP 已启用，请重新检测后连接通道用户。",
     "unlockTitle": "启用本地多用户 RDP",
@@ -191,8 +192,10 @@
       "takeover": "将已有登录交给 MAS 管理？",
       "takeoverHint": "此用户在连接前已登录。接管后，MAS 会按以下规则自动注销该会话，未保存的内容将丢失。",
       "confirm": "确认接管",
-      "failed": "未能关闭会话。请确认没有运行中或排队的任务后重试。"
-    }
+      "failed": "无法确认操作结果，请重试。"
+    },
+    "detachUnconfirmed": "预览断开未确认",
+    "retryDetach": "重试断开预览"
   },
   "en-US": {
     "recovery": {
@@ -346,8 +349,9 @@
       "session_mode_enabled": "The current mode is still enabled. Turn it off or remove its patch before switching.",
       "session_mode_unknown": "Unable to confirm that the current mode is off. Check its status and try again.",
       "session_mode_changed": "The mode has changed. Close this dialog and select it again.",
-      "session_in_use": "Wait for running and queued tasks to finish before signing out.",
-      "session_changed": "The session changed or ended. Check the channel again."
+      "session_in_use": "A task is using this session. You can disconnect the preview, but cannot sign out.",
+      "session_changed": "The session changed or ended. Check the channel again.",
+      "session_preview_closing": "The previous preview has not detached safely. Cleanup has been retried; try opening it again shortly."
     },
     "unlockSucceeded": "RDP is enabled. Check the environment again and connect a channel user.",
     "unlockTitle": "Enable local multi-user RDP",
@@ -386,8 +390,10 @@
       "takeover": "Let MAS manage this existing login?",
       "takeoverHint": "This user was already signed in. Automatic sign-out will close all programs and discard unsaved changes.",
       "confirm": "Take over",
-      "failed": "Could not close the session. Check running and queued tasks and try again."
-    }
+      "failed": "The operation could not be confirmed. Please retry."
+    },
+    "detachUnconfirmed": "Preview detach not confirmed",
+    "retryDetach": "Retry detaching preview"
   },
   "ja-JP": {
     "recovery": {
@@ -559,8 +565,9 @@
       "session_mode_enabled": "現在のモードがまだ有効です。対応する機能を無効にするかパッチを削除してから切り替えてください。",
       "session_mode_unknown": "現在のモードが無効であることを確認できません。状態を確認して再試行してください。",
       "session_mode_changed": "モードが変更されました。ダイアログを閉じてもう一度選択してください。",
-      "session_in_use": "実行中または待機中のタスクが終了してからサインアウトしてください。",
-      "session_changed": "セッションが変更または終了しました。もう一度確認してください。"
+      "session_in_use": "タスクがセッションを使用しています。プレビューは切断できますが、サインアウトはできません。",
+      "session_changed": "セッションが変更または終了しました。もう一度確認してください。",
+      "session_preview_closing": "前のプレビューの切断をまだ確認できません。切断を再試行したので、しばらくしてからもう一度開いてください。"
     },
     "sessionSettings": "実行セッション",
     "switchTitle": "セッションモードの切り替え",
@@ -581,7 +588,9 @@
       "takeover": "既存のログインを MAS に任せますか？",
       "takeoverHint": "このユーザーは接続前からログインしています。自動サインアウト時にすべてのプログラムが閉じられ、未保存の変更は失われます。",
       "confirm": "引き継ぐ",
-      "failed": "セッションを閉じられませんでした。実行中または待機中のタスクを確認してください。"
-    }
+      "failed": "操作結果を確認できません。もう一度お試しください。"
+    },
+    "detachUnconfirmed": "プレビューの切断は未確認です",
+    "retryDetach": "プレビューの切断を再試行"
   }
 }

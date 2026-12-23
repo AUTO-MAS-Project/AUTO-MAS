@@ -25,8 +25,10 @@ const loading = ref(false)
 const starting = ref(false)
 const error = ref('')
 const connectionAction = computed(() => localRdpConnectionAction(props.channel))
+const unconfirmed = computed(() => props.channel.previewState === 'unconfirmed')
 const show = computed(
   () =>
+    !unconfirmed.value &&
     props.channel.phase === 'connected' &&
     props.channel.previewState !== 'opening' &&
     props.channel.previewState !== 'closing'
@@ -34,6 +36,7 @@ const show = computed(
 const available = computed(
   () =>
     props.available &&
+    !unconfirmed.value &&
     !props.acting &&
     props.channel.previewState !== 'closing' &&
     (props.channel.phase === 'idle' ||
@@ -109,7 +112,7 @@ async function start() {
 
 <template>
   <a-button
-    v-if="channel.previewState !== 'attached'"
+    v-if="channel.previewState !== 'attached' && !unconfirmed"
     type="link"
     size="small"
     :disabled="!available || starting"
@@ -131,7 +134,8 @@ async function start() {
     type="link"
     size="small"
     danger
-    :disabled="!available || starting"
+    :title="channel.activeTasks ? t('bootstrap.desktopSession.previewClose.active') : undefined"
+    :disabled="!available || starting || channel.activeTasks"
     @click="$emit('logoff')"
   >
     {{ text('logoffChannel') }}

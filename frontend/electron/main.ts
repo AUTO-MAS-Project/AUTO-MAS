@@ -2481,6 +2481,10 @@ app.whenReady().then(async () => {
   startAnalytics()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
   if (getBackendOwnership() === 'owned') {
+    getBackendService().setPreviewOwnerExitObserver(() => {
+      desktopSession?.backendExited()
+      localRdp?.backendExited()
+    })
     getBackendService().setAutomaticExitObserver(finishAutomaticApplicationExit)
   }
   void startDesktopStartup(

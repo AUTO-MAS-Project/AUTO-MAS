@@ -5,7 +5,9 @@ import unittest
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app.execution_session.errors import SessionConflict
+import pytest
+
+from app.execution_session.errors import SessionCleanupUnconfirmed, SessionConflict
 from app.execution_session.local_user_session.settings import (
     LocalChannel,
     LocalSessionSettings,
@@ -19,6 +21,7 @@ from app.execution_session.types import (
     ReadySession,
     WorkerLaunchSpec,
 )
+from tests.support.scheduler import scheduler as scheduler
 
 
 @dataclass
@@ -182,6 +185,92 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
             await switching
         self.assertEqual(self.settings.mode, "desktop-session")
 
+    async def test_manual_logoff_orders_later_dispatch_per_target(self):
+        plan = self.manager.reserve_work([self.a, self.b, self.b])
+        plan.dequeue(self.a)
+        async with await self.manager.acquire_session_lease(self.a, task_name="A"):
+            async with await self.manager.acquire_session_lease(self.b, preview=True):
+                pass
+            old_token = self.manager.close_token(self.b)
+            old_id = self.local.bindings[-1].session_id
+            started, finish = asyncio.Event(), asyncio.Event()
+
+            async def close(*args, **kwargs):
+                started.set()
+                await finish.wait()
+                return CloseResult(True)
+
+            self.local.bindings[-1].request_close = close
+            closing = asyncio.create_task(self.manager.manual_logoff(self.b, old_token))
+            await asyncio.wait_for(started.wait(), 1)
+            arrivals = [
+                asyncio.create_task(
+                    self.manager.acquire_session_lease(self.b, task_name="B")
+                )
+                for _ in range(3)
+            ]
+            try:
+                await asyncio.sleep(0)
+                assert all(not job.done() for job in arrivals)
+                assert self.manager.in_use(self.a)
+                # 取消一个等待者不得取消已发送的注销或其他队列的等待者。
+                arrivals[0].cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await arrivals[0]
+            finally:
+                finish.set()
+            assert (await closing).closed
+            first, second = await asyncio.gather(*arrivals[1:])
+            try:
+                plan.dequeue(self.b)
+                assert self.manager.work_status(self.b)["pendingTasks"]
+                plan.dequeue(self.b)
+                assert not self.manager.work_status(self.b)["pendingTasks"]
+                assert self.manager.has_work(self.b)  # 整个队列仍保活。
+                assert first.session.session_id == second.session.session_id != old_id
+                assert first.session.target == self.b
+                assert self.manager.close_token(self.b) != old_token
+                first.release()
+                assert self.manager.work_status(self.b)["activeTaskNames"] == ["B"]
+                result = await self.manager.manual_logoff(
+                    self.b, self.manager.close_token(self.b)
+                )
+                assert not result.closed and result.reason == "session_in_use"
+            finally:
+                first.release()
+                second.release()
+        plan()
+        assert not self.manager.work_status(self.b)["activeTaskNames"]
+        await self.manager.shutdown()
+
+    async def test_failed_manual_logoff_never_reuses_the_unverified_login(self):
+        async with await self.manager.acquire_session_lease(self.b, preview=True):
+            pass
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def close(*args, **kwargs):
+            started.set()
+            await finish.wait()
+            return CloseResult(False, "close_unverified")
+
+        self.local.bindings[-1].request_close = close
+        closing = asyncio.create_task(
+            self.manager.manual_logoff(self.b, self.manager.close_token(self.b))
+        )
+        await asyncio.wait_for(started.wait(), 1)
+        applying = asyncio.create_task(self.manager.acquire_session_lease(self.b))
+        try:
+            await asyncio.sleep(0)
+            assert not applying.done()
+        finally:
+            finish.set()
+        assert not (await closing).closed
+        with self.assertRaisesRegex(SessionCleanupUnconfirmed, "close_unverified"):
+            await applying
+        with self.assertRaisesRegex(SessionCleanupUnconfirmed, "close_unverified"):
+            await self.manager.acquire_session_lease(self.b)
+        assert len(self.local.bindings) == 1
+
     async def test_reserved_without_login_blocks_mode_and_worker_is_reused(self):
         release = self.manager.reserve_work([self.a])
         self.assertEqual(self.history, [])
@@ -329,6 +418,10 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
             self.manager.acquire_session_lease(self.a, for_task=True, cancel_event=stop)
         )
         await asyncio.wait_for(self.local.blocking.wait(), 1)
+        self.assertTrue(self.manager.in_use(self.a))
+        self.assertEqual(
+            (await self.manager.manual_logoff(self.a, None)).reason, "session_in_use"
+        )
         stop.set()
         with self.assertRaises(asyncio.CancelledError):
             await acquire
@@ -356,3 +449,151 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
             self.history, [("ready", self.a.ref), ("close", self.a.ref, "logoff")]
         )
         self.assertFalse(self.manager.in_use(self.a))
+
+
+@pytest.mark.asyncio
+async def test_queue_dispatch_waits_for_the_next_local_login(monkeypatch, scheduler):
+    """真实 L2 顺序：A 运行、B 已排队；B 的旧预览注销与轮到 B 派发交错。"""
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock, Mock
+
+    from app.config import ConfigCollection, config_manager
+    from app.core import Config, Plugin
+    from app.models.config import ScriptEntry, UserEntry
+    from app.models.task import TaskScriptItem
+    from app.plugin.base.script import ScriptTypeDecl
+    from app.task.script_expander import ScriptExpander
+    from app.task.user_expander import UserExpander
+    from tests.support.scheduler import create_runtime_tree
+
+    task_manager = scheduler[0]
+    scripts = ConfigCollection.build([ScriptEntry])
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
+    await scripts.activate()
+    first_id, second_id = scripts.add(ScriptEntry), scripts.add(ScriptEntry)
+    await scripts.commit()
+    root, first, _ = await create_runtime_tree(script_id=str(first_id))
+    channel_a = ExecutionSessionTarget.resolve("local_user:a")
+    channel_b = ExecutionSessionTarget.resolve("local_user:b")
+    first.info.name = "A"
+    first.info.execution_session = channel_a
+    await first.commit()
+    second_uid = root.scripts.add(
+        TaskScriptItem,
+        payload={
+            "info": {
+                "name": "B",
+                "script_id": str(second_id),
+                "execution_session": channel_b,
+            }
+        },
+    )
+    await root.scripts.commit()
+    manager = ExecutionSessionManager(local_config=MemorySettings())
+    catalog = Catalog("local_user", [])
+    manager.register(catalog)
+    monkeypatch.setattr("app.task.script_expander.sessions", manager)
+    monkeypatch.setattr(task_manager, "plugin_expander", Mock())
+    decl = ScriptTypeDecl(
+        ScriptEntry, UserEntry, UserExpander, execution_session_check=lambda *_: None
+    )
+    monkeypatch.setattr(
+        Plugin, "execution_adapter", lambda _: nullcontext((decl, "fixture"))
+    )
+    work = ScriptExpander(root, task_manager)
+    monkeypatch.setattr(work._prefetch, "start", AsyncMock())
+    monkeypatch.setattr(work._prefetch, "prepare", AsyncMock(return_value={}))
+    a_running, a_done, b_arrived, closing, closed = (asyncio.Event() for _ in range(5))
+    b_login, allow_b_login = asyncio.Event(), asyncio.Event()
+    launches = []
+    original_ready = Bound.ensure_ready
+
+    async def pause_new_b(binding, *args, **kwargs):
+        if binding.target == channel_b and closing.is_set():
+            b_login.set()
+            await allow_b_login.wait()
+        return await original_ready(binding, *args, **kwargs)
+
+    monkeypatch.setattr(Bound, "ensure_ready", pause_new_b)
+
+    async def worker(lease, script, *_):
+        launches.append((script.name, lease.session.target, lease.session.session_id))
+        if script is first:
+            a_running.set()
+            await a_done.wait()
+
+    monkeypatch.setattr("app.task.script_expander.run_remote_script", worker)
+    acquire = manager.acquire_session_lease
+
+    async def observed_acquire(target, **options):
+        if target == channel_b and options.get("task_name") == "B":
+            b_arrived.set()
+        return await acquire(target, **options)
+
+    monkeypatch.setattr(manager, "acquire_session_lease", observed_acquire)
+
+    async def close_old_login(session, *, mode, force):
+        assert session.target == channel_b and mode == "logoff"
+        closing.set()
+        await closed.wait()
+        return CloseResult(True)
+
+    work.reserve_session_work()
+    queue_task = asyncio.create_task(work._run_task())
+    logout = None
+    try:
+        async with asyncio.timeout(10):
+            await a_running.wait()
+            assert manager.work_status(channel_a) == {
+                "activeTasks": True,
+                "pendingTasks": False,
+                "activeTaskNames": ["A"],
+            }
+            assert manager.work_status(channel_b) == {
+                "activeTasks": False,
+                "pendingTasks": True,
+                "activeTaskNames": [],
+            }
+            async with await acquire(channel_b, preview=True) as old:
+                pass
+            catalog.bindings[-1].request_close = close_old_login
+            logout = asyncio.create_task(
+                manager.manual_logoff(channel_b, manager.close_token(channel_b))
+            )
+            await closing.wait()
+            a_done.set()
+            await b_arrived.wait()
+            assert len(launches) == 1 and not scripts[second_id].is_locked
+            closed.set()
+            assert (await logout).closed
+            await b_login.wait()
+            # Actual B has won the new generation but is still in native login.
+            assert manager.work_status(channel_b) == {
+                "activeTasks": True,
+                "activeTaskNames": ["B"],
+                "pendingTasks": False,
+            }
+            assert len(launches) == 1 and not scripts[second_id].is_locked
+            allow_b_login.set()
+            await queue_task
+            assert [(name, target) for name, target, _ in launches] == [
+                ("A", channel_a),
+                ("B", channel_b),
+            ]
+            assert launches[1][2] != old.session.session_id
+            assert (
+                root.status == "success" and root.scripts[second_uid].info.name == "B"
+            )
+            assert not manager.work_status(channel_b)["pendingTasks"]
+    finally:
+        a_done.set()
+        closed.set()
+        allow_b_login.set()
+        if not queue_task.done():
+            queue_task.cancel()
+        await asyncio.gather(
+            queue_task, *([logout] if logout else []), return_exceptions=True
+        )
+        work.release_session_work()
+        await manager.shutdown()

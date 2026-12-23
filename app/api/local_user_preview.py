@@ -36,6 +36,7 @@ def _snapshot() -> dict[str, Any]:
         # 只回传公开字段，兼容配置中可能存在的其它字段。
         row = channel.model_dump(include={"id", "username", "sid"})
         target = ExecutionSessionTarget(kind="local_user", channel_id=channel.id)
+        row.update(sessions.work_status(target))
         if sessions.cleanup_pending(target):
             # A stopped preview process is not proof that Windows ended the login.
             row.update(phase="disconnecting", controlMode=sessions.control_mode(target))
@@ -367,7 +368,7 @@ async def attach(view: AttachPreview, request: Request) -> dict[str, Any]:
 async def detach(view: PreviewRequest) -> dict[str, Any]:
     try:
         await service.detach(view.id, view.requestId)
-        return _snapshot()
+        return {**_snapshot(), "detachedRequestId": str(view.requestId)}
     except SessionUnavailable as error:
         return _code(error)
 
@@ -386,10 +387,7 @@ async def close(view: PreviewClose) -> dict[str, Any]:
             if view.mode == "disconnect":
                 await service.detach(view.id, view.requestId)
             else:
-                # Preempting managed work must never happen from a view dialog.
-                if sessions.has_work(preview.target):
-                    return {"code": "session_in_use"}
-                await service.close(view.id, view.requestId, "logoff")
+                await service.logoff(view.id, view.requestId)
         return _snapshot()
     except (SessionUnavailable, TaskAdmissionClosed) as error:
         return _code(error)
@@ -404,7 +402,7 @@ class ChannelLogoff(ChannelLogoffTarget):
 
 
 @router.post("/logoff-target")
-async def logoff_target(view: ChannelLogoffTarget) -> dict[str, str]:
+async def logoff_target(view: ChannelLogoffTarget) -> dict[str, Any]:
     # 预览分离后通道仍可在线，确认目标绑定到会话本身。
     preview = service.connections.get(view.id)
     if not preview or preview.stop.is_set():
@@ -412,9 +410,13 @@ async def logoff_target(view: ChannelLogoffTarget) -> dict[str, str]:
     token = sessions.close_token(preview.target)
     if not token:
         return {"code": "session_changed"}
-    if sessions.has_work(preview.target):
+    if sessions.in_use(preview.target):
         return {"code": "session_in_use"}
-    return {"username": preview.channel.username, "sessionToken": token}
+    return {
+        "username": preview.channel.username,
+        "sessionToken": token,
+        **sessions.work_status(preview.target),
+    }
 
 
 @router.post("/logoff")
@@ -425,14 +427,9 @@ async def logoff_channel(view: ChannelLogoff) -> dict[str, Any]:
             if not preview or preview.stop.is_set():
                 return {"code": "session_changed"}
             target = preview.target
-            with sessions.seal(target):
-                if sessions.close_token(target) != view.sessionToken:
-                    return {"code": "session_changed"}
-                if sessions.has_work(target):
-                    return {"code": "session_in_use"}
-                result = await sessions.request_close(target, mode="logoff")
-                if not result.closed:
-                    return {"code": result.reason or "close_unverified"}
+            result = await sessions.manual_logoff(target, view.sessionToken)
+            if not result.closed:
+                return {"code": result.reason or "close_unverified"}
         return _snapshot()
     except (SessionUnavailable, TaskAdmissionClosed) as error:
         return _code(error)

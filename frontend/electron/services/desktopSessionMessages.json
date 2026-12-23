@@ -275,7 +275,16 @@
       "undoServiceLimited": "如果想撤销，请在重启前先点「撤销本轮修复」。本轮修改且之后未改动的远程桌面、分身设置和服务启动类型可先还原；无法确认归属的远程桌面服务 (TermService) 不会自动停止。若仍有未还原项，请在服务停止或 Windows 重启后重试撤销。",
       "undoConfirm": "需要管理员权限。只还原本轮修复后未被改动的设置，不覆盖你之后的修改。"
     },
-    "runtimeCheckHint": "启动时复核"
+    "runtimeCheckHint": "启动时复核",
+    "previewClose": {
+      "unavailable": "无法连接到 MAS 后端",
+      "forceDetail": "无法确认会话状态。强制关闭只释放此预览，不会发起 Windows 注销。",
+      "wait": "继续等待",
+      "force": "强制关闭预览",
+      "active": "此会话正在执行任务，无法注销。断开预览不会中断任务。",
+      "pending": "该会话仍有待执行任务，注销后将在任务执行时重新连接。注销会结束该会话中的所有程序。",
+      "temporaryCancelled": "预览已强制关闭，未提交的临时任务请求已取消。请在调度页查看已启动的任务。"
+    }
   },
   "en-US": {
     "optionDisabledReason": {
@@ -553,7 +562,16 @@
       "undoServiceLimited": "If you want to undo, select Undo this repair before restarting. This can restore unchanged Remote Desktop settings, desktop session settings, and the service startup type. MAS will not stop Remote Desktop Services (TermService) unless it can identify the instance. If any changes remain, retry the undo after the service stops or Windows restarts.",
       "undoConfirm": "Administrator permission is required. Only settings that still match this repair will be restored. Later changes are kept."
     },
-    "runtimeCheckHint": "Checked again at launch"
+    "runtimeCheckHint": "Checked again at launch",
+    "previewClose": {
+      "unavailable": "Cannot reach the MAS backend",
+      "forceDetail": "The session state is unknown. Force closing releases only this preview; it does not initiate Windows sign-out.",
+      "wait": "Keep waiting",
+      "force": "Force close preview",
+      "active": "A task is using this session. You can disconnect the preview, but cannot sign out.",
+      "pending": "Tasks are queued for this session. They will reconnect when they start. Signing out ends all programs in this session.",
+      "temporaryCancelled": "The preview was force-closed. Unsubmitted temporary task requests were cancelled. Check the scheduler for tasks already started."
+    }
   },
   "ja-JP": {
     "optionDisabledReason": {
@@ -831,7 +849,16 @@
       "undoServiceLimited": "取り消す場合は、再起動の前に「今回の修復を元に戻す」を選んでください。修復後に変更していないリモート デスクトップと分身の設定やサービスのスタートアップの種類は元に戻せますが、実行中のリモート デスクトップ サービス (TermService) を特定できない場合は停止しません。残った項目は、サービスの停止後または Windows の再起動後にもう一度取り消してください。",
       "undoConfirm": "管理者権限が必要です。今回の修復後に変更されていない設定だけを元に戻します。"
     },
-    "runtimeCheckHint": "開始時に再確認"
+    "runtimeCheckHint": "開始時に再確認",
+    "previewClose": {
+      "unavailable": "MAS バックエンドに接続できません",
+      "forceDetail": "セッションの状態を確認できません。強制終了はこのプレビューのみを閉じ、Windows のサインアウトは要求しません。",
+      "wait": "待機を続ける",
+      "force": "プレビューを強制終了",
+      "active": "タスクがセッションを使用しています。プレビューは切断できますが、サインアウトはできません。",
+      "pending": "待機中のタスクは開始時に再接続します。サインアウトすると、このセッション内のすべてのプログラムが終了します。",
+      "temporaryCancelled": "プレビューを強制的に閉じました。未送信の一時タスクは取り消されました。開始済みのタスクはスケジューラーで確認してください。"
+    }
   },
   "zh-TW": {
     "optionDisabledReason": {
@@ -1109,7 +1136,16 @@
       "undoServiceLimited": "若要復原，請在重新啟動前先點「復原本次修復」。本次修復修改且之後未變更的遠端桌面、分身設定和服務啟動類型可以先還原；無法確認歸屬的遠端桌面服務 (TermService) 不會自動停止。若仍有項目未還原，請在服務停止或 Windows 重新啟動後重試復原。",
       "undoConfirm": "需要系統管理員權限。只會還原本次修復後未變更的設定，不會覆蓋你後來的變更。"
     },
-    "runtimeCheckHint": "啟動時複核"
+    "runtimeCheckHint": "啟動時複核",
+    "previewClose": {
+      "unavailable": "無法連線至 MAS 後端",
+      "forceDetail": "無法確認工作階段狀態。強制關閉僅釋放此預覽，不會發起 Windows 登出。",
+      "wait": "繼續等待",
+      "force": "強制關閉預覽",
+      "active": "此工作階段正在執行工作，無法登出。中斷預覽不會中斷工作。",
+      "pending": "仍有工作待執行，登出後將於執行時重新連線。登出會結束此工作階段中的所有程式。",
+      "temporaryCancelled": "預覽已強制關閉，尚未提交的臨時任務請求已取消。請在排程頁查看已啟動的任務。"
+    }
   },
   "de-DE": {
     "optionDisabledReason": {
@@ -1387,7 +1423,16 @@
       "undoServiceLimited": "Wenn Sie die Reparatur rückgängig machen möchten, wählen Sie vor dem Neustart „Diese Reparatur rückgängig machen“. Unveränderte Einstellungen für Remotedesktop und die Desktop-Sitzung sowie der Dienststarttyp lassen sich wiederherstellen. Die Remotedesktopdienste (TermService) werden nur gestoppt, wenn ihre laufende Instanz eindeutig erkannt wird. Sind noch Änderungen offen, versuchen Sie es erneut, sobald der Dienst beendet oder Windows neu gestartet wurde.",
       "undoConfirm": "Administratorrechte sind erforderlich. Nur Einstellungen, die noch dieser Reparatur entsprechen, werden zurückgesetzt. Spätere Änderungen bleiben erhalten."
     },
-    "runtimeCheckHint": "Beim Start erneut geprüft"
+    "runtimeCheckHint": "Beim Start erneut geprüft",
+    "previewClose": {
+      "unavailable": "MAS-Backend nicht erreichbar",
+      "forceDetail": "Der Sitzungsstatus ist unbekannt. Das erzwungene Schließen betrifft nur diese Vorschau und meldet den Windows-Benutzer nicht ab.",
+      "wait": "Weiter warten",
+      "force": "Vorschau schließen erzwingen",
+      "active": "Eine Aufgabe verwendet diese Sitzung. Die Vorschau kann getrennt werden; Abmelden ist nicht möglich.",
+      "pending": "Aufgaben warten auf diese Sitzung. Beim Start stellen sie die Verbindung wieder her. Abmelden beendet alle Programme dieser Sitzung.",
+      "temporaryCancelled": "Die Vorschau wurde geschlossen. Noch nicht gesendete temporäre Aufgaben wurden verworfen. Bereits gestartete Aufgaben finden Sie im Zeitplaner."
+    }
   },
   "sv-SE": {
     "optionDisabledReason": {
@@ -1665,6 +1710,15 @@
       "undoServiceLimited": "Om du vill ångra reparationen, välj Ångra den här reparationen före omstarten. Inställningar för fjärrskrivbord, skrivbordssessionen och tjänstens starttyp kan återställas om de inte har ändrats sedan reparationen. Fjärrskrivbordstjänsten (TermService) stoppas inte om instansen inte kan identifieras. Om något återstår, försök ångra igen när tjänsten har stoppats eller Windows har startats om.",
       "undoConfirm": "Administratörsbehörighet krävs. Bara inställningar som fortfarande motsvarar reparationen återställs. Senare ändringar behålls."
     },
-    "runtimeCheckHint": "Kontrolleras igen vid start"
+    "runtimeCheckHint": "Kontrolleras igen vid start",
+    "previewClose": {
+      "unavailable": "MAS-servern kan inte nås",
+      "forceDetail": "Sessionens tillstånd är okänt. Tvångsstängning stänger bara den här förhandsvisningen och begär ingen utloggning från Windows.",
+      "wait": "Fortsätt vänta",
+      "force": "Tvångsstäng förhandsvisningen",
+      "active": "En uppgift använder sessionen. Förhandsvisningen kan kopplas från men utloggning är inte möjlig.",
+      "pending": "Uppgifter väntar på sessionen och återansluter när de startar. Utloggning avslutar alla program i sessionen.",
+      "temporaryCancelled": "Förhandsvisningen tvångsstängdes. Tillfälliga uppgifter som inte hade skickats avbröts. Redan startade uppgifter visas i schemaläggaren."
+    }
   }
 }

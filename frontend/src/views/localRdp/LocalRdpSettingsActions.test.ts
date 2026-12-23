@@ -617,3 +617,41 @@ it('绑定非管理员账户时弹出三个选项：取消、无管理员权限�
     vi.unstubAllGlobals()
   }
 })
+
+it('未确认的隐藏画面在设置里提供只针对原请求的重试，不显示临时执行或注销', async () => {
+  const row = {
+    id: 'one',
+    username: 'Test',
+    sid: 'fixture',
+    phase: 'connected' as const,
+    activeTasks: true,
+  }
+  const state: LocalRdpState = {
+    supported: true,
+    mode: 'local-rdp',
+    busy: true,
+    channels: [{ ...row, previewState: 'unconfirmed', retryRequestId: 'exact-id' }],
+  }
+  const invoke = vi.fn(async (action: string) => {
+    if (action === 'state') return state
+    if (action === 'detect') return { checks: [] }
+    if (action === 'retryDetach') return { ...state, channels: [{ ...row, previewState: 'none' }] }
+    throw new Error('unexpected')
+  })
+  const view = mountSettings(invoke)
+  try {
+    await vi.waitFor(() => expect(view.text()).toContain('预览断开未确认'))
+    expect(view.find('button', '运行任务')).toBeUndefined()
+    expect(view.find('button', '注销')).toBeUndefined()
+    const retry = view.find('button', '重试断开预览')!
+    expect(retry.props.disabled).toBe(false)
+    await fire(retry, 'onClick')
+    expect(invoke).toHaveBeenCalledWith('retryDetach', { id: 'one', requestId: 'exact-id' })
+    await vi.waitFor(() => expect(view.find('button', '重试断开预览')).toBeUndefined())
+    expect(invoke).not.toHaveBeenCalledWith('logoff', expect.anything())
+    expect(invoke).not.toHaveBeenCalledWith('connect', expect.anything())
+  } finally {
+    view.app.unmount()
+    vi.unstubAllGlobals()
+  }
+})

@@ -170,7 +170,7 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
       expect(request.headers).toMatchObject({ 'x-mas-desktop-session': 'test' })
       calls.push({ path, body: request.body ? JSON.parse(String(request.body)) : undefined })
       if (path.endsWith('/attach')) return new Promise<Response>(resolve => (approve = resolve))
-      return Response.json(state('idle'))
+      return Response.json({ ...state('idle'), detachedRequestId: calls.at(-1)?.body?.requestId })
     })
     registerLocalRdp(() => ({}) as Electron.BrowserWindow)
     const invoke = handle.mock.calls[0][1]
@@ -211,6 +211,7 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
         supported: true,
         mode: 'local-rdp',
         channels: [channel()],
+        detachedRequestId: calls.at(-1)?.body?.requestId,
       })
     })
     registerLocalRdp(() => ({}) as Electron.BrowserWindow)
@@ -225,7 +226,7 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
     const closeEvent = { defaultPrevented: false, preventDefault: vi.fn() }
     windows[0].emit('close', closeEvent)
     expect(closeEvent.preventDefault).toHaveBeenCalled()
-    expect(showMessageBox).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(showMessageBox).toHaveBeenCalledOnce())
     await Promise.resolve()
     expect(windows[0].isDestroyed()).toBe(false)
     expect(calls.some(call => call.path.endsWith('/detach'))).toBe(false)
@@ -313,8 +314,9 @@ it.each(['cancel', 'app-quit', 'detach'] as const)(
         arch: { value: 'x64' },
       })
     )
-    const fetch = vi.fn(async () =>
+    const fetch = vi.fn(async (_url: string, opts: RequestInit) =>
       Response.json({
+        detachedRequestId: opts.body && JSON.parse(String(opts.body)).requestId,
         channels: [{ id: 'one', username: 'Test', phase: 'connected' }],
       })
     )
@@ -338,14 +340,14 @@ it.each(['cancel', 'app-quit', 'detach'] as const)(
         windows[0].emit('close', event)
         expect(event.preventDefault).toHaveBeenCalledOnce()
       }
-      expect(showMessageBox).toHaveBeenCalledOnce()
-      expect(fetch).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => expect(showMessageBox).toHaveBeenCalledOnce())
+      expect(fetch).toHaveBeenCalledTimes(2)
       quitting = outcome === 'app-quit'
       answer({ response: outcome === 'cancel' ? 0 : quitting ? 2 : 1 })
       // Wait one event-loop turn for the native response and host ACK.
       await new Promise(resolve => setTimeout(resolve, 0))
       expect(windows[0].isDestroyed()).toBe(outcome === 'detach')
-      expect(fetch).toHaveBeenCalledTimes(outcome === 'detach' ? 2 : 1)
+      expect(fetch).toHaveBeenCalledTimes(outcome === 'detach' ? 3 : 2)
       if (outcome === 'detach') {
         expect(fetch).toHaveBeenLastCalledWith(
           expect.stringContaining('/detach'),
@@ -374,7 +376,12 @@ it('区分已有会话、挂载于当前 Electron 的窗口和分离后的后台
       },
     ],
   }
-  const fetch = vi.fn(async () => Response.json(snapshot))
+  const fetch = vi.fn(async (_url: string, opts: RequestInit) =>
+    Response.json({
+      ...snapshot,
+      detachedRequestId: opts.body && JSON.parse(String(opts.body)).requestId,
+    })
+  )
   vi.stubGlobal('fetch', fetch)
   const currentProcess = process
   const pretendWindows = Object.create(currentProcess)
@@ -497,6 +504,8 @@ it.each([false, true])(
       const path = new URL(url).pathname
       const body = opts.body ? JSON.parse(String(opts.body)) : undefined
       urls.push({ path, body })
+      if (path.endsWith('/detach'))
+        return Response.json({ ...snapshot, detachedRequestId: body.requestId })
       if (path.endsWith('/task-options')) return Response.json({ targets: [] })
       return Response.json(snapshot)
     })
@@ -527,6 +536,12 @@ it.each([false, true])(
       ).rejects.toThrow()
       expect((await toolbar(event, 'state')).mode).toBe('manual')
       win.emit('close', { preventDefault: vi.fn() } as unknown as Electron.Event)
+      await vi.waitFor(() =>
+        expect(sender.send).toHaveBeenCalledWith(
+          'local-rdp:prompt',
+          expect.objectContaining({ kind: 'close' })
+        )
+      )
       const prompt = vi.mocked(sender.send).mock.calls.at(-1)?.[1]
       expect(prompt).toMatchObject({ kind: 'close' })
       expect(showMessageBox).not.toHaveBeenCalled()
@@ -644,7 +659,9 @@ it('does not reveal a preview when its attach reply arrives during detach', asyn
   let detachReply!: (response: Response) => void
   const connection = { id: 'one', username: 'Test', phase: 'connected', controlMode: 'manual' }
   const status = { channels: [connection] }
-  const fetched = vi.fn(async (url: string) => {
+  let token: string | undefined
+  const fetched = vi.fn(async (url: string, opts: RequestInit) => {
+    if (opts.body) token = JSON.parse(String(opts.body)).requestId
     if (url.endsWith('/attach')) return new Promise<Response>(resolve => (attachReply = resolve))
     if (url.endsWith('/detach')) return new Promise<Response>(resolve => (detachReply = resolve))
     return Response.json(status)
@@ -660,7 +677,8 @@ it('does not reveal a preview when its attach reply arrives during detach', asyn
     attachReply(Response.json(status))
     await attached
     expect(windows[0].show).not.toHaveBeenCalled()
-    detachReply(Response.json({ channels: [] }))
+    expect(windows[0].isDestroyed()).toBe(false)
+    detachReply(Response.json({ channels: [], detachedRequestId: token }))
     await detached
     expect(windows[0].isDestroyed()).toBe(true)
   } finally {
@@ -711,6 +729,175 @@ it('local-rdp:open-for-task respects silent mode and saved resolution', async ()
       resolution: '1440p',
     })
   } finally {
+    service.finalizePreviewForQuit()
+  }
+})
+
+it.each(['force', 'confirmed-exit'] as const)(
+  'backend lost with two previews: %s never logs off or closes the wrong owner',
+  async choice => {
+    vi.stubGlobal(
+      'process',
+      Object.create(process, { platform: { value: 'win32' }, arch: { value: 'x64' } })
+    )
+    vi.useFakeTimers()
+    const calls: string[] = []
+    const silent = Promise.withResolvers<Response>()
+    const detached = Promise.withResolvers<Response>()
+    const snapshot = {
+      channels: ['A', 'B'].map(id => ({
+        id,
+        phase: 'connected',
+        username: id,
+        controlMode: 'mas',
+        activeTasks: true,
+      })),
+    }
+    let token: string | undefined
+    vi.stubGlobal('fetch', async (url: string, opts: RequestInit) => {
+      calls.push(url)
+      if (url.endsWith('/detach')) {
+        token = JSON.parse(String(opts.body)).requestId
+        return detached.promise
+      }
+      return url.endsWith('/state') ? silent.promise : Response.json(snapshot)
+    })
+    const service = registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+    const invoke = handle.mock.calls[0][1]
+    try {
+      await invoke({}, 'connect', { id: 'A' })
+      await invoke({}, 'connect', { id: 'B' })
+      windows[0].emit('close', { preventDefault: vi.fn() })
+      if (choice === 'confirmed-exit') service.backendExited()
+      else {
+        await vi.advanceTimersByTimeAsync(4999)
+        expect(showMessageBox).not.toHaveBeenCalled()
+        expect(windows.every(w => !w.isDestroyed())).toBe(true)
+        showMessageBox.mockResolvedValueOnce({ response: 1 })
+        await vi.advanceTimersByTimeAsync(1)
+        expect((windows[0] as unknown as { hide: () => void }).hide).toHaveBeenCalledOnce()
+        // The live transport is still parented to this HWND; do not destroy it
+        // until the exact detach is acknowledged, even for a MAS-owned task.
+        expect(windows[0].isDestroyed()).toBe(false)
+        expect(calls.filter(url => url.endsWith('/detach'))).toHaveLength(1)
+        detached.resolve(Response.json({ ...snapshot, detachedRequestId: token }))
+        await vi.advanceTimersByTimeAsync(1)
+      }
+      expect(windows[0].isDestroyed()).toBe(true)
+      expect(windows[1].isDestroyed()).toBe(choice === 'confirmed-exit')
+      silent.resolve(Response.json(snapshot))
+      await vi.advanceTimersByTimeAsync(1)
+      expect(calls.some(url => /\/(close|logoff|shutdown)$/.test(url))).toBe(false)
+    } finally {
+      service.finalizePreviewForQuit()
+    }
+  }
+)
+
+it.each([true, false])(
+  'checks live occupancy before window logout: active=%s, follow-up queued',
+  async activeTasks => {
+    vi.stubGlobal(
+      'process',
+      Object.create(process, { platform: { value: 'win32' }, arch: { value: 'x64' } })
+    )
+    const urls: string[] = []
+    const service = registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+    const row = {
+      id: 'one',
+      phase: 'connected',
+      username: 'A',
+      activeTasks,
+      pendingTasks: true,
+      activeTaskNames: activeTasks ? ['A task'] : [],
+    }
+    vi.stubGlobal('fetch', async (url: string, opts: RequestInit) => {
+      urls.push(url)
+      return Response.json({
+        channels: [row],
+        detachedRequestId: opts.body && JSON.parse(String(opts.body)).requestId,
+      })
+    })
+    try {
+      await handle.mock.calls[0][1]({}, 'connect', { id: 'one' })
+      showMessageBox.mockResolvedValueOnce({ response: activeTasks ? 1 : 2 })
+      windows[0].emit('close', { preventDefault: vi.fn() })
+      await vi.waitFor(() => expect(windows[0].isDestroyed()).toBe(true))
+      expect(showMessageBox).toHaveBeenCalledWith(
+        windows[0],
+        expect.objectContaining({
+          buttons: activeTasks ? ['取消', '仅断开预览'] : ['取消', '仅断开预览', '注销通道'],
+          detail: expect.stringContaining('待执行任务'),
+        })
+      )
+      expect(urls.some(url => url.endsWith('/close'))).toBe(!activeTasks)
+      expect(urls.some(url => url.endsWith('/detach'))).toBe(activeTasks)
+    } finally {
+      service.finalizePreviewForQuit()
+    }
+  }
+)
+
+it('settings can retry only the exact hidden preview after four failed detaches, without signing out', async () => {
+  vi.stubGlobal(
+    'process',
+    Object.create(process, { platform: { value: 'win32' }, arch: { value: 'x64' } })
+  )
+  vi.useFakeTimers()
+  const calls: string[] = []
+  const ids: string[] = []
+  const silent = Promise.withResolvers<Response>()
+  const snapshot = {
+    supported: true,
+    mode: 'local-rdp',
+    busy: true,
+    channels: [
+      { id: 'A', phase: 'connected', username: 'A', controlMode: 'mas', activeTasks: true },
+    ],
+  }
+  let online = false
+  vi.stubGlobal('fetch', async (url: string, opts: RequestInit) => {
+    calls.push(url)
+    if (url.endsWith('/detach')) {
+      const { requestId } = JSON.parse(String(opts.body))
+      ids.push(requestId)
+      return Response.json(online ? { ...snapshot, detachedRequestId: requestId } : snapshot)
+    }
+    if (url.endsWith('/state') && !online) return silent.promise
+    return Response.json(snapshot)
+  })
+  const service = registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+  const invoke = handle.mock.calls[0][1]
+  try {
+    await invoke({}, 'connect', { id: 'A' })
+    showMessageBox.mockResolvedValueOnce({ response: 1 })
+    windows[0].emit('close', { preventDefault: vi.fn() })
+    await vi.advanceTimersByTimeAsync(24000)
+    expect(ids).toHaveLength(4)
+    expect(windows[0].isDestroyed()).toBe(false)
+    online = true
+    const waiting = (await invoke({}, 'state')).channels[0]
+    expect(waiting).toMatchObject({
+      previewState: 'unconfirmed',
+      retryRequestId: ids[0],
+      activeTasks: true,
+    })
+    await expect(invoke({}, 'logoff', { id: 'A' })).rejects.toThrow('session_preview_closing')
+    await invoke({}, 'retryDetach', { id: 'A', requestId: 'wrong' })
+    expect(ids).toHaveLength(4)
+    await invoke({}, 'retryDetach', { id: 'A', requestId: waiting.retryRequestId })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(ids).toEqual(Array(5).fill(waiting.retryRequestId))
+    expect(windows[0].isDestroyed()).toBe(true)
+    expect((await invoke({}, 'state')).channels[0]).toMatchObject({
+      previewState: 'none',
+      activeTasks: true,
+    })
+    expect(calls.filter(url => url.endsWith('/attach'))).toHaveLength(1)
+    expect(calls.some(url => /\/(close|logoff|shutdown)$/.test(url))).toBe(false)
+  } finally {
+    // The original read started before force-close; a late state reply is not permission to log off.
+    silent.resolve(Response.json(snapshot))
     service.finalizePreviewForQuit()
   }
 })

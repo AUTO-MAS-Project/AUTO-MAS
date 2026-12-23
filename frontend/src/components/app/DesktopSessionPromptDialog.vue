@@ -144,8 +144,19 @@ onScopeDispose(() => {
       <template v-if="closePrompt">
         <a-flex v-if="closePrompt.risk.activeTasks" vertical>
           <a-typography-text strong>{{ text('closeActiveTasks') }}</a-typography-text>
-          <a-typography-text type="secondary">{{ text('closeActiveTasksHint') }}</a-typography-text>
+          <a-typography-text type="secondary">{{
+            text(closePrompt.kind === 'quit' ? 'closeActiveTasksHint' : 'previewClose.active')
+          }}</a-typography-text>
         </a-flex>
+        <a-typography-text
+          v-if="closePrompt.kind !== 'quit' && closePrompt.risk.activeTaskNames?.length"
+          >{{ closePrompt.risk.activeTaskNames.join(', ') }}</a-typography-text
+        >
+        <a-typography-text
+          v-if="closePrompt.kind !== 'quit' && closePrompt.risk.pendingTasks"
+          type="secondary"
+          >{{ text('previewClose.pending') }}</a-typography-text
+        >
         <a-flex v-if="closePrompt.risk.unmanagedPrograms === true" vertical>
           <a-typography-text strong>{{ text('closeUnmanagedPrograms') }}</a-typography-text>
           <a-typography-text>{{
@@ -204,6 +215,7 @@ onScopeDispose(() => {
           v-if="closePrompt"
           :type="closePrompt.kind === 'close-running' ? 'default' : 'primary'"
           danger
+          :disabled="closePrompt.kind !== 'quit' && closePrompt.risk.activeTasks"
           @click="respond('logoff')"
         >
           {{
@@ -212,9 +224,7 @@ onScopeDispose(() => {
                 ? closePrompt.risk.controlMode !== 'mas'
                   ? 'quitAdoptedContinue'
                   : 'quitWithDesktopContinue'
-                : closePrompt.kind === 'close-running'
-                  ? 'stopTasksLogoff'
-                  : 'closeLogoff'
+                : 'closeLogoff'
             )
           }}
         </a-button>

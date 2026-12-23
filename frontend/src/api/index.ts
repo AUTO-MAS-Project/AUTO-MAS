@@ -545,6 +545,8 @@ export type { QueueItemUpdateIn } from './models/QueueItemUpdateIn';
 export type { QueueSetInBase } from './models/QueueSetInBase';
 export type { QueueUpdateIn } from './models/QueueUpdateIn';
 export type { ReuseProjectIn } from './models/ReuseProjectIn';
+export type { SchedulerSessionHint } from './models/SchedulerSessionHint';
+export type { SchedulerTaskTree } from './models/SchedulerTaskTree';
 export type { ScriptCreateIn } from './models/ScriptCreateIn';
 export type { ScriptCreateOut } from './models/ScriptCreateOut';
 export type { ScriptDeleteIn } from './models/ScriptDeleteIn';

@@ -23,11 +23,16 @@ export interface LocalRdpChannel {
   phase: 'idle' | 'connecting' | 'connected' | 'disconnecting' | 'error'
   detail?: string
   /** 仅由 Electron 补充：会话就绪不代表这扇预览已经附加。 */
-  previewState?: 'none' | 'opening' | 'attached' | 'closing'
+  previewState?: 'none' | 'opening' | 'attached' | 'closing' | 'unconfirmed'
+  retryRequestId?: string
+  activeTasks?: boolean
+  pendingTasks?: boolean
+  activeTaskNames?: string[]
   controlMode?: LocalRdpControlMode
 }
 
 export function localRdpConnectionAction(channel: LocalRdpChannel) {
+  if (channel.previewState === 'unconfirmed') return 'retryDetach'
   if (channel.phase === 'disconnecting' || channel.previewState === 'closing') return
   if (channel.previewState === 'opening') return 'cancel'
   if (channel.phase === 'connected' && channel.previewState === 'attached') return 'disconnect'
@@ -115,6 +120,7 @@ export interface LocalRdpRequest {
   connect: [{ id: string; resolution: LocalRdpResolution }, LocalRdpState]
   startTask: [{ id: string; target: string }, DesktopQueueResult]
   disconnect: [{ id: string }, LocalRdpState]
+  retryDetach: [{ id: string; requestId: string }, LocalRdpState]
   logoff: [{ id: string }, LocalRdpState]
   show: [{ id: string }, LocalRdpState]
   control: [{ id: string; mode: LocalRdpControlMode }, LocalRdpState]

@@ -212,6 +212,7 @@ export class BackendService {
   private runtimeGeneration: symbol | null = null
   private latestSuperviseAttempt?: symbol
   private superviseLogSequence = 0
+  private previewOwnerExited?: () => void
   private reapedBackendAttempt?: symbol
   private localWindowExit = false
   private automaticExitCancellation?: AbortController
@@ -795,6 +796,15 @@ export class BackendService {
               child.observedLaunch = true
               child.restartingFromPid =
                 restarting && Object.keys(event.details).length === 0 ? child.pid : undefined
+              if (
+                child.restartingFromPid !== undefined &&
+                this.runtimeGeneration === generation &&
+                this.runtimeHandle?.hello.operationId === event.operationId &&
+                /^v?0\.1\.31$/.test(this.runtimeHandle.hello.runtimeVersion)
+              ) {
+                // The pinned Runtime emits spontaneous restarting only after reaping its old child.
+                this.previewOwnerExited?.()
+              }
               child.pid =
                 running && typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0
                   ? pid
@@ -857,8 +867,13 @@ export class BackendService {
     } finally {
       if (!client.hasActiveSessions) this.runtimeClients.delete(client)
     }
-    if (config.mode === 'managed')
-      this.observeManagedBackendExit(handle, generation, child, previousProof)
+    this.observeManagedBackendExit(
+      handle,
+      generation,
+      child,
+      config.mode === 'managed',
+      previousProof
+    )
 
     // supervise 独立于一次性准备命令：即使仍在等待就绪，也只能通过 shutdown 请求收尾。
     const releaseStartup = () => {
@@ -1185,6 +1200,10 @@ export class BackendService {
     return null
   }
 
+  setPreviewOwnerExitObserver(observer: () => void): void {
+    this.previewOwnerExited = observer
+  }
+
   setAutomaticExitObserver(
     observer: (request: OwnedAutomaticApplicationExit) => Promise<boolean>
   ): void {
@@ -1294,6 +1313,7 @@ export class BackendService {
     handle: RuntimeSuperviseHandle,
     generation: symbol,
     child: Readonly<ManagedBackendObservation>,
+    managed: boolean,
     previous?: symbol
   ): void {
     void handle.completion
@@ -1344,6 +1364,8 @@ export class BackendService {
           Number.isSafeInteger(exitCode)
         ) {
           // Runtime 已等待本次最新子进程退出；新代次必须重新询问用户。
+          this.previewOwnerExited?.()
+          if (!managed) return
           this.reapedBackendAttempt = generation
           this.runtimeLifecycle.record('backend_exit_verified', {
             runtimePid: handle.pid,
@@ -1353,6 +1375,7 @@ export class BackendService {
             runtimeExitCode: outcome.exitCode,
           })
         } else if (
+          managed &&
           !child.observedLaunch &&
           pid === undefined &&
           outcome.result.stage === 'backend.spawn' &&

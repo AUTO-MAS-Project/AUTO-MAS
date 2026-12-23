@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
     unmanagedPrograms: false,
   })),
   detach: vi.fn(async () => {}),
+  exactDetach: vi.fn(async () => {}),
   finalize: vi.fn(),
   changeWindow: vi.fn(),
   park: vi.fn(async () => true),
@@ -87,6 +88,9 @@ class TestWindow extends EventEmitter {
   }
 }
 
+let actualService:
+  | typeof import('../services/desktopSessionService').DesktopSessionService
+  | undefined
 let preview: TestWindow | undefined
 let emitState: ((snapshot: DesktopSessionSnapshot) => void) | undefined
 const snapshot = { state: 'connecting' }
@@ -105,10 +109,11 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../services/analyticsService', () => ({ analyticsService: {} }))
 vi.mock('../services/startupHardware/monitor', () => ({}))
-vi.mock('../services/featureAnalytics', () => ({}))
+vi.mock('../services/featureAnalytics', () => ({ beginMainFeature: () => ({ finish() {} }) }))
 vi.mock('../services/desktopSessionService', () => ({
   DesktopSessionService: class {
-    constructor(changed: (snapshot: DesktopSessionSnapshot) => void) {
+    constructor(changed: (snapshot: DesktopSessionSnapshot) => void, tasks: () => void) {
+      if (actualService) return new actualService(changed, tasks) as unknown as this
       emitState = changed
     }
     get active() {
@@ -118,6 +123,7 @@ vi.mock('../services/desktopSessionService', () => ({
       return serviceState.adopted
     }
     snapshot = snapshot
+    forgetPreview = vi.fn()
     closeRisk = mocks.closeRisk
     position = vi.fn()
     start = mocks.start
@@ -127,6 +133,7 @@ vi.mock('../services/desktopSessionService', () => ({
     cancelPreviewStart = mocks.cancelStart
     close = mocks.close
     detach = mocks.detach
+    detachRetiringPreview = mocks.exactDetach
     finalizeForApplicationExit = mocks.finalize
     changeWindow = mocks.changeWindow
     parkForPrompt = mocks.park
@@ -136,6 +143,7 @@ vi.mock('../services/desktopSessionService', () => ({
 beforeEach(() => {
   vi.clearAllMocks()
   preview = undefined
+  actualService = undefined
   emitState = undefined
   snapshot.state = 'connecting'
   serviceState.active = true
@@ -200,7 +208,8 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([false, tr
     window.crashed = crashed
     window.emit('close', { preventDefault() {} })
     await vi.waitFor(() => expect(window.destroyed).toBe(true))
-    expect(mocks.detach).not.toHaveBeenCalled()
+    expect(mocks.detach).toHaveBeenCalledOnce()
+    expect(mocks.exactDetach).not.toHaveBeenCalled()
     expect(mocks.closeRisk).not.toHaveBeenCalled()
     expect(mocks.close).not.toHaveBeenCalled()
     expect(mocks.messageBox).not.toHaveBeenCalled()
@@ -209,7 +218,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([false, tr
 
 it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
   { activeTasks: true, controlMode: 'mas', kind: 'close-running', action: 'detach' },
-  { activeTasks: true, controlMode: 'manual', kind: 'close-running', action: 'logoff' },
+  { activeTasks: true, controlMode: 'manual', kind: 'close-running', action: 'detach' },
   { activeTasks: false, controlMode: 'mas', kind: 'close-idle', action: 'logoff' },
   { activeTasks: false, controlMode: 'manual', kind: 'close-idle', action: 'detach' },
 ] as const)(
@@ -244,6 +253,10 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
     expect(mocks.close).not.toHaveBeenCalled()
     expect(mocks.detach).not.toHaveBeenCalled()
     close()
+    if (activeTasks) {
+      await respond('logoff') // renderer cannot bypass the disabled button
+      expect(mocks.close).not.toHaveBeenCalled()
+    }
     await respond(action)
     await vi.waitFor(() => expect(window.destroyed).toBe(true))
     expect(mocks.park).toHaveBeenCalled()
@@ -269,7 +282,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     mocks.closeRisk.mockResolvedValueOnce({
       adopted: false,
       active: true,
-      activeTasks: true,
+      activeTasks: false,
       controlMode: 'mas',
       unmanagedPrograms: false,
       unmanagedProcesses: [],
@@ -278,7 +291,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     mocks.close.mockRejectedValueOnce(new Error('session_changed'))
     window.emit('close', { preventDefault() {} })
     await vi.waitFor(() =>
-      expect(invoke(window, 'prompt:get')).toMatchObject({ kind: 'close-running' })
+      expect(invoke(window, 'prompt:get')).toMatchObject({ kind: 'close-idle' })
     )
     invoke(window, 'prompt:respond', invoke(window, 'prompt:get').id, 'logoff')
     await vi.waitFor(() =>
@@ -600,8 +613,16 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
     )
     invoke(main, 'prompt:respond', invoke(main, 'prompt:get').id, action)
     await expect(closing).resolves.toBe('closed')
-    expect(mocks.close).toHaveBeenCalledWith({ logoff })
-    expect(mocks.detach).not.toHaveBeenCalled()
+    if (logoff)
+      expect(mocks.close).toHaveBeenCalledWith({
+        logoff,
+        source: 'manual',
+        sessionToken: 'existing-slot',
+      })
+    else {
+      expect(mocks.close).not.toHaveBeenCalled()
+      expect(mocks.detach).toHaveBeenCalledOnce()
+    }
   }
 )
 
@@ -1016,3 +1037,130 @@ it('静默模式启动桌面分身任务时最小化主窗口并隐藏至托盘�
   expect(preview!.show).toHaveBeenCalled()
   expect(bridge.hiddenToTray).toBe(false)
 })
+
+it('parked carrier refuses open/automatic queue without minimizing or losing a queued request', async () => {
+  vi.useFakeTimers()
+  const processRef = process
+  vi.stubGlobal(
+    'process',
+    Object.create(processRef, { platform: { value: 'win32' }, arch: { value: 'x64' } })
+  )
+  const never = Promise.withResolvers<void>()
+  try {
+    const { main, window } = openPreview()
+    // Main already accepted a temporary request before the old renderer got to it.
+    const accepted = { queueIds: ['87f03bf2-6a4d-4423-847e-01877142e38d'], resolution: 'primary' }
+    invoke(main, 'open', accepted)
+    mocks.waitForStart.mockReturnValueOnce(never.promise)
+    mocks.exactDetach.mockReturnValueOnce(never.promise)
+    mocks.messageBox.mockResolvedValueOnce({ response: 1 })
+    window.emit('close', { preventDefault: vi.fn() })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(window.visible).toBe(false)
+    expect(window.destroyed).toBe(false)
+    expect(invoke(window, 'pending')).toBeNull()
+    await expect(invoke(window, 'start', accepted)).resolves.toEqual({
+      code: 'preview_unavailable',
+      queues: [],
+    })
+    expect(mocks.start).not.toHaveBeenCalled()
+    expect(mocks.messageBox).toHaveBeenCalledWith(
+      main,
+      expect.objectContaining({
+        message: expect.stringContaining('Unsubmitted temporary task requests were cancelled'),
+      })
+    )
+    expect(invoke(window, 'control-mode', 'manual')).toEqual({ code: 'busy' })
+    expect(() => invoke(main, 'open', { queueIds: [], resolution: 'primary' })).toThrow(
+      'session_preview_closing'
+    )
+    expect(() => invoke(main, 'attach-for-task', { silent: true })).toThrow(
+      'session_preview_closing'
+    )
+    await expect(invoke(main, 'connect-for-task')).resolves.toBe('preview_unavailable')
+    expect(main.minimized).toBe(false)
+    never.resolve()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(window.destroyed).toBe(true)
+    expect(mocks.close).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  }
+})
+
+it.each([false, true])(
+  'normal close permits an actual subsequent attach (first carrier connected=%s)',
+  async connected => {
+    const original = process
+    vi.stubGlobal(
+      'process',
+      Object.create(original, { platform: { value: 'win32' }, arch: { value: 'x64' } })
+    )
+    const calls: { path: string; action?: string; attachmentId?: string }[] = []
+    const actual = await vi.importActual<typeof import('../services/desktopSessionService')>(
+      '../services/desktopSessionService'
+    )
+    actualService = actual.DesktopSessionService
+    const request = { queueIds: [], resolution: 'primary' }
+    const firstDetach = Promise.withResolvers<void>()
+    const ack = Promise.withResolvers<void>()
+    vi.stubGlobal('fetch', async (url: string, opts: RequestInit) => {
+      const path = new URL(url).pathname.split('/').at(-1)!
+      const { action, attachmentId } = JSON.parse(String(opts.body))
+      calls.push({ path, action, attachmentId })
+      if (path === 'risk') return Response.json({ active: false, activeTasks: false })
+      if (path === 'attach')
+        return Response.json({
+          sessionId: 11,
+          size: [600, 400],
+          controlMode: 'manual',
+          attachmentId,
+        })
+      if (path === 'view') {
+        if (action === 'detach') {
+          firstDetach.resolve()
+          await ack.promise
+        }
+        return Response.json({ outcome: 'applied', attachmentId })
+      }
+      throw Error('unexpected request: ' + path)
+    })
+    function setBounds(win: TestWindow) {
+      const fn = mocks.on.mock.calls.find(([name]) => name === 'desktop-session:bounds')![1]
+      fn(
+        { sender: win.webContents, senderFrame: win.webContents.mainFrame },
+        { x: 0, y: 0, width: 600, height: 400 }
+      )
+    }
+    try {
+      const { main, window, bridge } = openPreview()
+      setBounds(window)
+      if (connected) await expect(invoke(window, 'start', request)).resolves.toEqual({ queues: [] })
+      window.emit('close', { preventDefault() {} })
+      if (connected) {
+        await firstDetach.promise
+        expect(window.destroyed).toBe(false)
+        expect(() => invoke(main, 'open', request)).toThrow('busy')
+        ack.resolve()
+      }
+      await vi.waitFor(() => expect(window.destroyed).toBe(true))
+      invoke(main, 'open', request)
+      const next = preview!
+      expect(next).not.toBe(window)
+      setBounds(next)
+      await expect(invoke(next, 'start', request)).resolves.toEqual({ queues: [] })
+      const tokens = calls.filter(row => row.path === 'attach').map(row => row.attachmentId)
+      expect(new Set(tokens).size).toBe(connected ? 2 : 1)
+      expect(calls.filter(row => row.action === 'detach').map(row => row.attachmentId)).toEqual(
+        connected ? [tokens[0]] : []
+      )
+      expect(calls.some(row => row.path === 'shutdown')).toBe(false)
+      bridge.finalizePreviewForQuit()
+    } finally {
+      ack.resolve()
+      actualService = undefined
+      vi.unstubAllGlobals()
+    }
+  }
+)

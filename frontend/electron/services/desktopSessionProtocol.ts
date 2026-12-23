@@ -114,6 +114,8 @@ export interface DesktopQueueResult {
 export type DesktopSessionPromptTarget = Pick<DesktopQueueResult, 'label' | 'targetKind' | 'reason'>
 
 export interface DesktopSessionCloseRisk {
+  pendingTasks?: boolean
+  activeTaskNames?: string[]
   activeTasks: boolean
   unmanagedPrograms: boolean | null
   unmanagedProcesses?: string[]
