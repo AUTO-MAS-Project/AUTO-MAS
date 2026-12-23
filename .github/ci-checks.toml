@@ -204,19 +204,18 @@ command = [
 ]
 env = "python"
 tier = "full"
-globs = [
-  "app/**",
-  "tests/**",
-  "scripts/**",
-  "plugins/**",
-  "main.py",
-  "pyproject.toml",
-  "uv.lock",
-  "frontend/src/host/**",
-  ".github/workflows/python-tests.yml",
-]
-exclude_globs = [
-  "frontend/src/host/**/*.test.ts",
+# 宿主契约是显式输入。其余路径默认执行，仅下列文档、纯前端及无关配置可跳过。
+globs = ["frontend/src/host/**"]
+exclude_globs = ["frontend/src/host/**/*.test.ts"]
+fallback_exclude_globs = [
+  "**/*.md",
+  "frontend/**",
+  "docs/**",
+  "changelog.d/**",
+  ".agents/**",
+  ".vscode/**",
+  ".github/ISSUE_TEMPLATE/**",
+  ".github/workflows/format-check.yml",
 ]
 forbid = "禁止用 -k 只跑自己关心的用例充当全量结论，也不要改动无关测试来消错。"
 fix = "按失败用例修复实现后在仓库根目录重跑上述命令。"
@@ -238,6 +237,7 @@ globs = [
   "uv.lock",
   ".github/workflows/python-tests.yml",
 ]
+exclude_globs = ["**/*.md"]
 forbid = "禁止用 type: ignore 掩盖跨平台契约类型不兼容。"
 fix = "修复报错处的平台类型声明后重跑 uv run --no-sync mypy --config-file mypy-platform.ini --platform win32。"
 
@@ -258,6 +258,7 @@ globs = [
   "uv.lock",
   ".github/workflows/python-tests.yml",
 ]
+exclude_globs = ["**/*.md"]
 forbid = "禁止用 type: ignore 掩盖跨平台契约类型不兼容。"
 fix = "修复报错处的平台类型声明后重跑 uv run --no-sync mypy --config-file mypy-platform.ini --platform linux。"
 
@@ -278,6 +279,7 @@ globs = [
   "uv.lock",
   ".github/workflows/python-tests.yml",
 ]
+exclude_globs = ["**/*.md"]
 forbid = "禁止用 type: ignore 掩盖跨平台契约类型不兼容。"
 fix = "修复报错处的平台类型声明后重跑 uv run --no-sync mypy --config-file mypy-platform.ini --platform darwin。"
 

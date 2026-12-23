@@ -46,9 +46,8 @@ jobs:
 
       - name: Detect backend changes
         id: scope
-        shell: bash
         env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: python scripts/ci_checks.py scope
 

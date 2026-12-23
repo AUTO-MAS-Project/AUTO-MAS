@@ -43,6 +43,7 @@ class CheckSpec:
     pass_changed_files: bool = False
     globs: tuple[str, ...] = ()
     exclude_globs: tuple[str, ...] = ()
+    fallback_exclude_globs: tuple[str, ...] = ()
     local_args: tuple[str, ...] = ()
     forbid: str = ""
     fix: str = ""
@@ -167,6 +168,11 @@ def load_manifest(manifest_path: Path = MANIFEST_PATH) -> Manifest:
                 exclude_globs=_as_str_tuple(
                     entry.get("exclude_globs"), field="exclude_globs", check_id=check_id
                 ),
+                fallback_exclude_globs=_as_str_tuple(
+                    entry.get("fallback_exclude_globs"),
+                    field="fallback_exclude_globs",
+                    check_id=check_id,
+                ),
                 local_args=_as_str_tuple(
                     entry.get("local_args"), field="local_args", check_id=check_id
                 ),
@@ -214,12 +220,17 @@ def match_glob(path: str, pattern: str) -> bool:
 
 
 def _matching_paths(check: CheckSpec, changed_files: list[str]) -> list[str]:
-    return [
-        path
-        for path in changed_files
-        if any(match_glob(path, pattern) for pattern in check.globs)
-        and not any(match_glob(path, pattern) for pattern in check.exclude_globs)
-    ]
+    def matches(path: str) -> bool:
+        if any(match_glob(path, pattern) for pattern in check.exclude_globs):
+            return False
+        if any(match_glob(path, pattern) for pattern in check.globs):
+            return True
+        # 显式启用保守兜底的检查还覆盖未命中排除列表的其余文件。
+        return bool(check.fallback_exclude_globs) and not any(
+            match_glob(path, pattern) for pattern in check.fallback_exclude_globs
+        )
+
+    return [path for path in changed_files if matches(path)]
 
 
 def matches_check(
@@ -255,6 +266,8 @@ def workflow_paths(
                 return []
             base = parents[0]
         elif event == "merge_group" and re.fullmatch(r"[a-f0-9]{40}", base):
+            if git("rev-parse", "HEAD").decode("ascii").strip() != head:
+                return []
             # 队列可能包含多个 PR，必须覆盖整个队列的差异。
             git("fetch", "--no-tags", "--depth=1", "origin", base)
         else:
@@ -273,33 +286,22 @@ def workflow_paths(
 
 
 def workflow_scope(paths: list[str], manifest: Manifest) -> dict[str, bool]:
-    """前端和 lint 沿用清单；后端对未识别的路径默认执行。"""
+    """按本地预检的同一份清单选择整组检查，空差异保留完整验证。"""
 
-    def selected(check_id: str, candidates: list[str]) -> bool:
+    def selected(check: CheckSpec) -> bool:
         return not paths or matches_check(
-            manifest.get(check_id),
-            candidates,
-            manifest_trigger_files=manifest.manifest_trigger_files,
+            check, paths, manifest_trigger_files=manifest.manifest_trigger_files
         )
 
-    ignored = (
-        "frontend/",
-        "docs/",
-        "changelog.d/",
-        ".agents/",
-        ".vscode/",
-        ".github/ISSUE_TEMPLATE/",
-    )
-    # 原工作流跳过普通 Markdown，但仍检查 frontend/src/host 下的契约输入。
-    backend_paths = [
-        p for p in paths if not p.endswith(".md") or p.startswith("frontend/src/host/")
-    ]
     return {
-        "run_python": selected("RUFF-F821", paths),
-        "run_frontend": selected("FRONTEND-TEST", paths),
-        "run_vue_typecheck": selected("VUE-TYPECHECK", paths),
-        "run_backend": selected("BACKEND-TEST", backend_paths)
-        or any(not p.startswith(ignored) for p in backend_paths),
+        "run_python": any(map(selected, manifest.by_suite("format-python"))),
+        "run_frontend": any(
+            selected(check)
+            for check in manifest.by_suite("frontend")
+            if check.id != "VUE-TYPECHECK"
+        ),
+        "run_vue_typecheck": selected(manifest.get("VUE-TYPECHECK")),
+        "run_backend": any(map(selected, manifest.by_suite("backend"))),
     }
 
 
@@ -742,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "scope":
         paths = workflow_paths(
             os.environ["GITHUB_EVENT_NAME"],
-            os.environ.get("PR_HEAD_SHA", ""),
+            os.environ.get("EXPECTED_HEAD_SHA", ""),
             os.environ.get("QUEUE_BASE_SHA", ""),
         )
         if not paths:
