@@ -29,9 +29,6 @@ from tests.support.scheduler import create_runtime_tree
         (("success",), ("failed", "failed"), None, "异常", 1),
         (("silent", "silent"), (), None, "异常", 0),
         pytest.param(
-            ("login_blocked",), (), None, "异常", 0, id="login-fails-before-daily"
-        ),
-        pytest.param(
             ("failed", "success"), (), "delayed", "完成", 1, id="delayed-game-stop"
         ),
         pytest.param(("failed",), (), "blocked", "异常", 0, id="blocked-game-stop"),
@@ -47,11 +44,10 @@ async def test_hsr_daily_count_and_account_status_after_retries(
     expected_status,
     expected_proxy_times,
 ):
-    login_blocked = rewards_outcomes == ("login_blocked",)
     script_config = await activate_config(
         HSRConfig(
             Game={"Enabled": game_stop is not None},
-            Run={"RunTimesLimit": 1 if login_blocked else 2},
+            Run={"RunTimesLimit": 2},
         )
     )
     user_id = script_config.UserData.add(
@@ -150,14 +146,6 @@ async def test_hsr_daily_count_and_account_status_after_retries(
                 phase="weekly", key="DivergentUniverse", outcomes=weekly_outcomes
             )
         )
-    if login_blocked:
-        login = scripted_module(phase="daily", key="StartGame", outcomes=())
-        login.module_name = "启动并登录"
-        login.script = "SRA"
-        login.run = AsyncMock(
-            return_value=SimpleNamespace(success=False, error="登录界面未出现")
-        )
-        queue.insert(0, login)
     monkeypatch.setattr(task, "_build_user_queue", lambda **_kwargs: queue)
 
     failure = None
@@ -189,15 +177,7 @@ async def test_hsr_daily_count_and_account_status_after_retries(
     manager.finalize_completion_details(script)
     await root.set_state(status="success" if expected_status == "完成" else "error")
     summary = root.compute_result()
-    if login_blocked:
-        login.run.assert_awaited_once()
-        assert all(item.attempts == 0 for item in queue[1:])
-        assert "启动并登录（SRA）：失败，登录界面未出现" in summary
-        assert "Daily（三月七）：未执行，SRA 登录/切号失败" in summary
-        assert "ReceiveRewards（三月七）：未执行" in summary
-        assert "Daily（三月七）：失败" not in summary
-    else:
-        assert "Daily（三月七）：完成" in summary
+    assert "Daily（三月七）：完成" in summary
     if game_stop == "blocked":
         # 环境故障中断了补跑。显示上次失败的模块和中断原因，不捏造最终状态。
         assert "HSR 账号任务部分失败：ReceiveRewards" in summary
@@ -222,6 +202,108 @@ async def test_hsr_daily_count_and_account_status_after_retries(
     assert "模块执行情况：" in text
     for detail in user._completion_details:
         assert detail in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("daily_errors", "weekly_error"),
+    [
+        (["登录界面未出现"], None),
+        (["登录界面未出现", "登录超时"], None),
+        (["登录界面未出现", ""], "周常登录失败"),
+        (["登录界面未出现", ""], ""),
+    ],
+)
+async def test_hsr_two_phase_login_summary(
+    monkeypatch, isolated_app_paths, tmp_path, daily_errors, weekly_error
+):
+    config = await activate_config(
+        HSRConfig(Game={"Enabled": False}, Run={"RunTimesLimit": len(daily_errors)})
+    )
+    uid = config.UserData.add(
+        HSRUserConfig, payload={"Info": {"Name": "Test user", "RemainedDay": -1}}
+    )
+    await config.UserData.commit()
+    script_id = uuid.uuid4()
+    monkeypatch.setattr(Config, "ScriptConfig", {script_id: config})
+    root, script, user = await create_runtime_tree(
+        script_id=str(script_id), user_id=str(uid)
+    )
+    manager = HSRManager(script)
+    task = HSRAutoProxyTask(
+        script_info=script,
+        script_config=config,
+        user_config=config.UserData,
+        user_item=user,
+        runtime=manager._runtime,
+        prepare_m7a_config=AsyncMock(),
+    )
+
+    # 使用真实队列构建与重试逻辑，分别在日常和到期周常之前创建 StartGame。
+    (tmp_path / "SRA-cli.exe").touch()
+    monkeypatch.setattr(
+        "app.task.HSR.AutoProxy.resolve_script_path",
+        lambda _config, engine: str(tmp_path) if engine == "SRA" else "",
+    )
+    monkeypatch.setattr(
+        task, "_resolve_weekly_skip", lambda *_a, **_k: (False, "", True)
+    )
+    errors = [*daily_errors, *([] if weekly_error is None else [weekly_error])]
+    login = AsyncMock(
+        side_effect=[SimpleNamespace(success=not err, error=err) for err in errors]
+    )
+    monkeypatch.setattr(task._account_switcher, "run_start_game", login)
+    external = {
+        phase: AsyncMock(return_value=SimpleNamespace(success=True))
+        for phase in ("daily", "weekly")
+    }
+
+    def phase_items(*, phase, **_kwargs):
+        return [
+            HSRRunItem(
+                user_name=user.name,
+                user_id=str(uid),
+                phase=phase,
+                module_key=phase,
+                module_name=phase,
+                script="M7A",
+                description=phase,
+                run=external[phase],
+            )
+        ]
+
+    monkeypatch.setattr(task, "_build_phase_items", phase_items)
+    try:
+        if errors[-1]:
+            with pytest.raises(RuntimeError, match=errors[-1]):
+                await task.main_task()
+        else:
+            await task.main_task()
+    finally:
+        await task.callbacks.drain()
+
+    assert [call.kwargs["module_key"] for call in login.await_args_list] == [
+        *["daily_StartGame"] * len(daily_errors),
+        *(["weekly_StartGame"] if weekly_error is not None else []),
+    ]
+    manager.finalize_completion_details(script)
+    await root.set_state(status="error" if errors[-1] else "success")
+    summary = root.compute_result()
+    notify = AsyncMock()
+    monkeypatch.setattr("app.task.HSR.AutoProxy.Notify.push_statistics_report", notify)
+    await task._push_user_statistics_notification()
+    for report in (summary, notify.await_args.kwargs["payload"].text):
+        if errors[-1]:
+            assert f"SRA 登录/切号（SRA）：失败，{errors[-1]}" in report
+        assert "SRA 登录/切号（SRA）：未执行" not in report
+        for phase, ran in (
+            ("daily", weekly_error is not None),
+            ("weekly", weekly_error == ""),
+        ):
+            assert external[phase].await_count == int(ran)
+            assert f"{phase}（三月七）：{'完成' if ran else '未执行'}" in report
+        if len(daily_errors) > 1:
+            assert daily_errors[0] not in report
 
 
 @pytest.mark.asyncio

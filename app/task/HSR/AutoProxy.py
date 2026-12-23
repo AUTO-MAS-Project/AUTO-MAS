@@ -2056,7 +2056,16 @@ class HSRAutoProxyTask(TaskExecuteBase):
                 )
             else:
                 await self._finish_current_user_log(status, user_status="异常")
+                # 同一账号的日常和周常可有同名登录项，只用实际尝试过的结果结算它。
+                attempted_keys = {
+                    item.module_key for item in outstanding if item.attempts
+                }
                 for failed_item in outstanding:
+                    if (
+                        not failed_item.attempts
+                        and failed_item.module_key in attempted_keys
+                    ):
+                        continue
                     self._record_module_result(
                         user_id=failed_item.user_id,
                         user_name=failed_item.user_name,
