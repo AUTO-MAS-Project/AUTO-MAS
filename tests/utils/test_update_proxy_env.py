@@ -7,10 +7,14 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import httpx
+
 from app import update_proxy_env
+from app.utils.common.proxy_env import proxy_environment
 
 _MARKER = "AUTO_MAS_UPDATE_PROXY_BASELINE"
 _UPDATE_PROXY = "http://127.0.0.1:12450"
+_BYPASS = "127.0.0.1,localhost,::1"
 
 
 def _child_proxy(env: dict[str, str] | None = None) -> dict[str, str | None]:
@@ -19,7 +23,7 @@ def _child_proxy(env: dict[str, str] | None = None) -> dict[str, str | None]:
             sys.executable,
             "-c",
             "import json, os; print(json.dumps({k: os.getenv(k) for k in "
-            "('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'AUTO_MAS_UPDATE_PROXY_BASELINE')}))",
+            "('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'AUTO_MAS_UPDATE_PROXY_BASELINE')}))",
         ],
         env=env,
         text=True,
@@ -29,44 +33,54 @@ def _child_proxy(env: dict[str, str] | None = None) -> dict[str, str | None]:
 
 class UpdateProxyIsolationTests(unittest.TestCase):
     def test_only_update_child_retains_mas_proxy(self):
-        inherited = {key: os.environ[key] for key in ("SYSTEMROOT", "PATH") if key in os.environ}
-        for baseline in (
-            {},
-            {"HTTPS_PROXY": "http://ambient.example", "NO_PROXY": "internal"},
+        inherited = {
+            key: os.environ[key] for key in ("SYSTEMROOT", "PATH") if key in os.environ
+        }
+        for baseline, bypass in (
+            ({}, _BYPASS),
+            (
+                {"HTTPS_PROXY": "http://ambient.example", "NO_PROXY": "internal"},
+                f"internal,{_BYPASS}",
+            ),
+            ({"NO_PROXY": "*"}, "*"),
+            (
+                {"no_proxy": "internal,localhost"},
+                "internal,localhost,127.0.0.1,::1",
+            ),
         ):
             with (
                 self.subTest(baseline=baseline),
                 patch.dict(os.environ, inherited, clear=True),
-                patch.object(update_proxy_env, "_update_proxy", {}),
             ):
                 os.environ.update(
                     {
                         "HTTP_PROXY": _UPDATE_PROXY,
                         "HTTPS_PROXY": _UPDATE_PROXY,
-                        "NO_PROXY": "127.0.0.1,localhost,::1",
+                        "NO_PROXY": _BYPASS,
                         _MARKER: json.dumps(baseline),
                     }
                 )
                 update_proxy_env.isolate_runtime_update_proxy()
                 game = _child_proxy()
-                dependency_env = update_proxy_env.update_dependency_environment()
-                self.assertIsNotNone(dependency_env)
-                update = _child_proxy(dependency_env)
+                for proxy_url in (_UPDATE_PROXY, "http://127.0.0.1:12451"):
+                    update = _child_proxy(proxy_environment(httpx.Proxy(proxy_url)))
+                    self.assertEqual(update["http_proxy"], proxy_url)
+                    self.assertEqual(update["https_proxy"], proxy_url)
+                    self.assertIsNone(update[_MARKER])
                 self.assertEqual(game["HTTPS_PROXY"], baseline.get("HTTPS_PROXY"))
-                self.assertEqual(game["NO_PROXY"], baseline.get("NO_PROXY"))
+                self.assertEqual(game["NO_PROXY"], bypass)
                 self.assertIsNone(game["HTTP_PROXY"])
-                self.assertEqual(update["HTTP_PROXY"], _UPDATE_PROXY)
-                self.assertEqual(update["HTTPS_PROXY"], _UPDATE_PROXY)
-                self.assertEqual(update["NO_PROXY"], "127.0.0.1,localhost,::1")
+                if "no_proxy" in baseline:
+                    self.assertEqual(game["no_proxy"], bypass)
                 self.assertIsNone(game[_MARKER])
-                self.assertIsNone(update[_MARKER])
                 self.assertEqual(os.environ.get("PATH"), inherited.get("PATH"))
+                self.assertEqual(_child_proxy(), game)
 
     def test_standalone_keeps_system_proxy(self):
         with patch.dict(os.environ, {"HTTP_PROXY": "http://ambient.example"}, clear=True):
             update_proxy_env.isolate_runtime_update_proxy()
             self.assertEqual(os.environ["HTTP_PROXY"], "http://ambient.example")
-            self.assertIsNone(update_proxy_env.update_dependency_environment())
+            self.assertIsNone(proxy_environment(None))
 
 
 if __name__ == "__main__":

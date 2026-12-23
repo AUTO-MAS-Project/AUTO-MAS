@@ -1,11 +1,11 @@
-"""隔离 Runtime 注入的更新代理，只给宿主自己的依赖下载复用。"""
+"""隔离 Runtime 注入的更新代理，保留原始代理与回环直连。"""
 
 import json
 import os
 
 _BASELINE_KEY = "AUTO_MAS_UPDATE_PROXY_BASELINE"
 _PROXY_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"})
-_update_proxy: dict[str, str] = {}
+_LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
 def isolate_runtime_update_proxy() -> None:
@@ -24,19 +24,16 @@ def isolate_runtime_update_proxy() -> None:
         return
     for key in list(os.environ):
         if key.upper() in _PROXY_KEYS:
-            _update_proxy[key] = os.environ.pop(key)
+            os.environ.pop(key)
     os.environ.update(baseline)
-
-
-def update_dependency_environment() -> dict[str, str] | None:
-    """仅供宿主 uv 安装/解析插件依赖；不改后端或其他子进程的环境。"""
-    if not _update_proxy:
-        return None
-    return {
-        **{
-            key: value
-            for key, value in os.environ.items()
-            if key.upper() not in _PROXY_KEYS
-        },
-        **_update_proxy,
-    }
+    # Runtime 的回环直连约定也适用于系统代理。Linux 上 urllib/HTTPX
+    # 优先读取小写变量，因此已有别名都要同步，不能只补大写 NO_PROXY。
+    keys = [key for key in os.environ if key.upper() == "NO_PROXY"]
+    value = os.environ.get("no_proxy", os.environ.get("NO_PROXY", ""))
+    entries = [item.strip() for item in value.split(",") if item.strip()]
+    bypass = ",".join(
+        dict.fromkeys(entries if "*" in entries else [*entries, *_LOOPBACK])
+    )
+    os.environ["NO_PROXY"] = bypass
+    for key in keys:
+        os.environ[key] = bypass

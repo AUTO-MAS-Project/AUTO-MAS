@@ -2287,7 +2287,7 @@
   "core.setting.others.pauseUpdatesTip": "Välj ett slutdatum för att pausa automatiska uppdateringskontroller (1-35 dagar); kontrollera för uppdateringar manuellt återupptas omedelbart.",
   "core.setting.others.proxy": "Nätverk proxy",
   "core.setting.others.proxyPlaceholder": "Ange proxy-adressen",
-  "core.setting.others.proxyTip": "Om du använder en proxy och stöter på anslutningsproblem, ange proxy-adressen här. Det gäller överallt.",
+  "core.setting.others.proxyTip": "Används för MAS egna uppdateringar, hämtningar och relaterade nätverksanrop. Överförs inte till spel eller skript som MAS startar.",
   "core.setting.others.qq": "QQ grupp",
   "core.setting.others.qqDesc": "Gå med i gemenskapen för hjälp och diskussion",
   "core.setting.others.repo": "GitHub lager",

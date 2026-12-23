@@ -26,9 +26,9 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from app.plugin.requirements import without_yanked_pin_exemption
-from app.update_proxy_env import update_dependency_environment
 from app.utils import ProcessRunner, get_logger
 from app.utils.common.environment import is_development_environment
+from app.utils.common.proxy_env import proxy_environment
 from app.utils.common.tools import to_pep440
 
 from ..errors import PluginError, PluginPrecheckError, VersionConflict
@@ -63,6 +63,16 @@ _RESOLUTION_CACHE_VERSION = 1
 _RESOLUTION_CACHE_TTL = 24 * 60 * 60
 _RESOLUTION_CACHE_MAX_ENTRIES = 64
 _RESOLUTION_CACHE_FILE = "plugin-dependencies-cache.json"
+
+
+def _dependency_proxy_environment() -> dict[str, str] | None:
+    """uv 的联网操作使用当前配置，而非后端启动时的代理快照。"""
+    from app.core import Config
+
+    environment = proxy_environment(Config.proxy)
+    if environment is not None:
+        environment["no_proxy"] = "127.0.0.1,localhost,::1"
+    return environment
 
 
 def _resolution_cache_enabled() -> bool:
@@ -297,7 +307,7 @@ async def _install_resolved(
             "--prerelease",
             "allow",
             timeout=600,
-            env=update_dependency_environment(),
+            env=_dependency_proxy_environment(),
             kill_tree_on_cancel=True,
         )
     except TimeoutError:
@@ -996,7 +1006,7 @@ async def resolve_environment(
                 result = await ProcessRunner.run_process(
                     *args,
                     timeout=600,
-                    env=update_dependency_environment(),
+                    env=_dependency_proxy_environment(),
                     kill_tree_on_cancel=True,
                 )
             except TimeoutError:

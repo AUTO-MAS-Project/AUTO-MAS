@@ -284,7 +284,9 @@ class _GameCalendar:
         for (game, source), label in games.items():
             try:
                 # 取数在日程锁外，到点的已登记日程不受慢请求或断网影响。
-                activities = await _tool_game_calendar.fetch_calendar_activities(source)
+                activities = await _tool_game_calendar.fetch_calendar_activities(
+                    source, proxy=Config.proxy if not source else None
+                )
                 if activities is None:
                     continue
                 now = datetime.now(tz=UTC8)

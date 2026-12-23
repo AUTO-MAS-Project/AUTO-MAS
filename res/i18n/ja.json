@@ -2287,7 +2287,7 @@
   "core.setting.others.pauseUpdatesTip": "終了日を選ぶと自動更新チェックが一時停止します（1〜35日間）。手動で更新を確認すると即座に再開します。",
   "core.setting.others.proxy": "ネットワークプロキシ",
   "core.setting.others.proxyPlaceholder": "プロキシアドレスを入力してください",
-  "core.setting.others.proxyTip": "プロキシを使っていて接続に問題がある場合は、ここにプロキシアドレスを設定してください。全体に適用されます。",
+  "core.setting.others.proxyTip": "MAS の更新、ダウンロードおよび関連通信に使用します。MAS が起動するゲームやスクリプトには引き継がれません。",
   "core.setting.others.qq": "QQ グループ",
   "core.setting.others.qqDesc": "コミュニティに参加して質問や交流ができます",
   "core.setting.others.repo": "GitHub リポジトリ",
