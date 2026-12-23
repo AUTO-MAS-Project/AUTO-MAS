@@ -200,7 +200,6 @@ command = [
   "auto",
   "--dist",
   "loadscope",
-  "--durations=15",
   "-q",
 ]
 env = "python"
