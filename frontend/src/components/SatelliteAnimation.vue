@@ -85,7 +85,7 @@ const hoveredModule = shallowRef<OrbitModule | null>(null)
 
 /** 实时场景；低性能模式下为 null，所有动画、交互、彩蛋都跟着它一起没有 */
 let scene: SatelliteScene | null = null
-let liveLoading = false
+let pendingScene: SatelliteScene | null = null
 /** 上轨道的卫星：挂载时按插件声明的游戏构建。 */
 let visibleModules: OrbitModule[] | null = null
 const updateAvailable = ref(false)
@@ -310,7 +310,7 @@ async function applyMode(): Promise<void> {
   }
 
   clearStill()
-  if (!scene && !liveLoading) {
+  if (!scene && !pendingScene) {
     await startLive()
   }
 }
@@ -318,15 +318,13 @@ async function applyMode(): Promise<void> {
 async function startLive(): Promise<void> {
   if (!container.value || !visibleModules) return
 
-  liveLoading = true
   const created = new SatelliteScene(container.value, { isDark: isDark.value })
+  pendingScene = created
   try {
-    const loaded = await created.load(
-      centerIconUrl,
-      visibleModules,
-      () => isUnmounted || performanceStore.lowPerformanceMode
-    )
-    if (!loaded) {
+    const loaded = await created.load(centerIconUrl, visibleModules, {
+      onTextureRecovered: requestRender,
+    })
+    if (!loaded || pendingScene !== created) {
       created.dispose()
       return
     }
@@ -334,7 +332,7 @@ async function startLive(): Promise<void> {
     created.dispose()
     throw err
   } finally {
-    liveLoading = false
+    if (pendingScene === created) pendingScene = null
   }
 
   scene = created
@@ -367,6 +365,8 @@ function teardownLive(): void {
   setHovered(null)
   eggs.dispose()
   floatLayer.value?.clear()
+  pendingScene?.dispose()
+  pendingScene = null
   scene?.dispose()
   scene = null
 }
