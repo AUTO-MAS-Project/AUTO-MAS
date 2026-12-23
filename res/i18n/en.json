@@ -672,6 +672,7 @@
   "core.edit.logFilePath": "Log file path",
   "core.edit.logHooks": "Log preprocessing",
   "core.edit.logHooksOffRules": "Log preprocessing is off; the rules will not run.",
+  "core.edit.logPathAllowedRoots": "The log file must be inside the script directory, %APPDATA%, or %LOCALAPPDATA%.",
   "core.edit.logPathSelected": "Log path selected",
   "core.edit.logTimestampFormat": "Log timestamp format",
   "core.edit.mainProgramPath": "Main program path",

@@ -672,6 +672,7 @@
   "core.edit.logFilePath": "日誌檔案路徑",
   "core.edit.logHooks": "日誌預處理",
   "core.edit.logHooksOffRules": "日誌預處理已停用，規則不會參與日誌處理。",
+  "core.edit.logPathAllowedRoots": "日誌檔案必須位於指令碼目錄、%APPDATA% 或 %LOCALAPPDATA% 內",
   "core.edit.logPathSelected": "日誌路徑選擇成功",
   "core.edit.logTimestampFormat": "日誌時間戳格式",
   "core.edit.mainProgramPath": "主程式路徑",

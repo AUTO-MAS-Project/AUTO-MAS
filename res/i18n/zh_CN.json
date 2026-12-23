@@ -672,6 +672,7 @@
   "core.edit.logFilePath": "日志文件路径",
   "core.edit.logHooks": "日志预处理",
   "core.edit.logHooksOffRules": "日志预处理已停用，规则不会参与日志处理。",
+  "core.edit.logPathAllowedRoots": "日志文件必须位于脚本目录、%APPDATA% 或 %LOCALAPPDATA% 内",
   "core.edit.logPathSelected": "日志路径选择成功",
   "core.edit.logTimestampFormat": "日志时间戳格式",
   "core.edit.mainProgramPath": "主程序路径",

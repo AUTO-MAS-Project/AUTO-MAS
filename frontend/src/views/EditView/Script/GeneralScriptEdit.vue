@@ -538,7 +538,12 @@ import LogTimestampSelector from '@/components/LogTimestampSelector.vue'
 import LogHookConfig from './components/LogHookConfig.vue'
 import PushLogConfig from './components/PushLogConfig.vue'
 import { validateRegexPattern } from './logRegex'
-import { pathUtils } from './generalScriptPaths'
+import {
+  generalLogPathRelation,
+  generalPathLocation,
+  pathUtils,
+  pickGeneralLogFile,
+} from './generalScriptPaths'
 import MfwProjectHint from './components/MfwProjectHint.vue'
 const mfwHint = ref<InstanceType<typeof MfwProjectHint> | null>(null)
 
@@ -570,22 +575,12 @@ const appDataPath = ref('')
 
 // 路径验证函数
 const validatePath = (rootPath: string | null, targetPath: string, pathName: string): boolean => {
-  if (!targetPath || targetPath === '.') return true
-  if (!rootPath || rootPath === '.') {
+  const location = generalPathLocation(rootPath, appDataPath.value, targetPath)
+  if (location === 'missing-root') {
     message.warning(t('core.edit.setScriptRootDirectory', { p0: pathName }))
     return false
   }
-
-  // 检查是否在根目录下
-  const isUnderRoot = pathUtils.isSubPath(rootPath, targetPath)
-
-  // 检查是否在 AppData 下
-  let isUnderAppData = false
-  if (appDataPath.value) {
-    isUnderAppData = pathUtils.isSubPath(appDataPath.value, targetPath)
-  }
-
-  if (!isUnderRoot && !isUnderAppData) {
+  if (location === 'outside') {
     message.error(t('core.edit.p0MustSitUnder', { p0: pathName }))
     return false
   }
@@ -626,12 +621,7 @@ const updatePathRelations = () => {
     )
   }
 
-  if (generalConfig.Script.LogPath && generalConfig.Script.LogPath !== '.') {
-    pathRelations.logPathRelative = pathUtils.getRelativePath(
-      rootPath,
-      generalConfig.Script.LogPath
-    )
-  }
+  pathRelations.logPathRelative = generalLogPathRelation(rootPath, generalConfig.Script.LogPath)
 
   if (generalConfig.Script.TrackProcessExe && generalConfig.Script.TrackProcessExe !== '.') {
     pathRelations.trackProcessExeRelative = pathUtils.getRelativePath(
@@ -1271,19 +1261,21 @@ const selectLogPath = async () => {
       return
     }
 
-    const paths = await window.electronAPI.selectFile()
-    if (paths && paths.length > 0) {
-      const path = paths[0]
-      // 验证路径是否在根目录下
-      if (validatePath(generalConfig.Info.RootPath, path, '日志文件路径')) {
-        const normalizedPath = pathUtils.normalizePath(path)
-        generalConfig.Script.LogPath = normalizedPath
-        // 更新相对路径关系
-        updatePathRelations()
-        // 保存日志路径
-        await handleChange('Script', 'LogPath', normalizedPath)
-        message.success(t('core.edit.logPathSelected'))
-      }
+    const result = await pickGeneralLogFile(
+      window.electronAPI,
+      generalConfig.Info.RootPath,
+      appDataPath.value
+    )
+    const p0 = t('core.edit.logFilePath')
+    if (result.status === 'missing-root')
+      message.warning(t('core.edit.setScriptRootDirectory', { p0 }))
+    else if (result.status === 'outside') message.error(t('core.edit.p0MustSitUnder', { p0 }))
+    else if (result.status === 'outside-local') message.error(t('core.edit.logPathAllowedRoots'))
+    else if (result.status === 'selected') {
+      generalConfig.Script.LogPath = result.path
+      updatePathRelations()
+      await handleChange('Script', 'LogPath', result.path)
+      message.success(t('core.edit.logPathSelected'))
     }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
