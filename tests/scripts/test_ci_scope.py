@@ -1,11 +1,16 @@
 """用本地 Git 合并提交验证 PR 和合并队列取差异的边界。"""
 
+import runpy
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.ci_checks import load_manifest, workflow_paths, workflow_scope
+# Windows 上依赖也可能提供同名 scripts 包，直接加载当前工作树里的脚本。
+ci = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/ci_checks.py"))
+load_manifest = ci["load_manifest"]
+workflow_paths = ci["workflow_paths"]
+workflow_scope = ci["workflow_scope"]
 
 
 class TestWorkflowScope(unittest.TestCase):
