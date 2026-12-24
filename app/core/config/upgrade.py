@@ -40,12 +40,6 @@ from app.config.fields.encrypted import EncryptedValue
 from app.config.fields.hints import migrate_legacy_collections, migrate_legacy_fields
 from app.config.types import TzMarker, normalize_path_input
 from app.core.business_readiness import business_stage
-from app.core.config.hsr_upgrade import (
-    has_migrated_hsr,
-    hsr_json_payload,
-    migrate_hsr,
-    target_types,
-)
 from app.models.config import BAAHConfig, GlobalConfig, ScriptEntry
 from app.models.config.setting import DESKTOP_SESSION_TARGET_LIMIT
 from app.models.config.shared import local_timezone
@@ -182,11 +176,6 @@ async def upgrade_data(
     required = (
         required_adapter_plugins(config.config_path) if needs_plugin_upgrade else {}
     )
-    # 拆分前保留原托管、账号、队列和数据库，重试不覆盖。
-    if needs_plugin_upgrade:
-        await asyncio.to_thread(
-            backup_legacy_hsr, config.config_path, config.database_path
-        )
     if "baah_adapter" in required and version == "v2.2":
         # 首次由插件接手前保留该专项的原始文件。
         await asyncio.to_thread(
@@ -377,6 +366,19 @@ async def upgrade_data(
     # 上面的旧 JSON 转换也需要这些类型；YAML 存量在激活前完成同样的准备。
     # 中断的 JSON→YAML 迁移已按原摘要结账，旧计划退役必须早于集合激活。
     await asyncio.to_thread(retire_baah_plans, config.config_path)
+    retired_hsr = await asyncio.to_thread(retire_legacy_hsr_configs, config.config_path)
+    if retired_hsr:
+        config.startup_notices.append(
+            {
+                "level": "warning",
+                "title": "旧版星铁托管已移除",
+                "lines": [
+                    "旧星铁托管及其账号、关联队列项已移除。",
+                    "请在插件中心安装 SRA / 三月七插件后重新创建托管。",
+                    f"原配置备份保存在 config/retired-hsr-configs（{', '.join(retired_hsr)}）。",
+                ],
+            }
+        )
     for _old, new, key in CONFIG_FILES:
         if key == "EmulatorConfig":
             continue
@@ -410,25 +412,6 @@ async def upgrade_data(
         )
     if needs_plugin_upgrade:
         await migrate_games()
-
-    if needs_plugin_upgrade:
-        await asyncio.to_thread(
-            migrate_hsr, config.config_path, set(config.ScriptConfig.entry_types)
-        )
-    # 拆分写入后其他集合仍有可能启动失败。升级重试时按原件核对，不重复拆分。
-    if needs_plugin_upgrade and await asyncio.to_thread(
-        has_migrated_hsr, config.config_path
-    ):
-        config.startup_notices.append(
-            {
-                "level": "warning",
-                "title": "星铁托管已按脚本拆分，迁移账号已停用",
-                "lines": [
-                    "请核对 SRA 方案和三月七任务、流程及账号后再启用。原有队列已同步调整。",
-                    "旧登录凭据和玩法设置未写入上游，原配置保存在 config/legacy-hsr-plugin。",
-                ],
-            }
-        )
 
     # 先结算旧版隐式继承。此后账号迁移产生的未选择不能再变成继承托管。
     await asyncio.to_thread(migrate_game_parent_bindings, config.config_path)
@@ -1247,6 +1230,126 @@ def retire_baah_plans(config_path: Path) -> None:
     _utils_io.write_file(path, document)
 
 
+def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
+    """归档并移除已退役的旧统一星铁托管及其队列引用。
+
+    返回值是被移除的托管名称；没有可移除项时返回空列表，不改写任何文件。
+    原 ``scripts.yaml`` / ``queues.yaml`` 按字节归档到
+    ``config/retired-hsr-configs/<sha256>/``，备份失败时不修改活动配置。
+    """
+    scripts_path = config_path / "scripts.yaml"
+    queues_path = config_path / "queues.yaml"
+    marker = config_path / "retired-hsr-configs" / ".completed"
+    if marker.is_file():
+        return []
+    scripts: dict[str, Any] = {}
+    if scripts_path.is_file() and not is_blank_file(scripts_path):
+        scripts = _utils_io.read_dict_file(scripts_path, allow_empty=True)
+    retired = {
+        str(item["uid"]): scripts.get("data", {}).get(str(item["uid"]), {})
+        for item in scripts.get("order", [])
+        if item.get("type") == "HSRConfig"
+    }
+    # 旧 JSON 转换会跳过 HSRConfig；从原件补出其身份，确保没有 YAML 条目时也能清理队列。
+    legacy_json = config_path / "legacy-json" / "ScriptConfig.json"
+    if legacy_json.is_file() and not is_blank_file(legacy_json):
+        legacy = _utils_io.read_dict_file(legacy_json, allow_empty=True)
+        for item in legacy.get("instances", []):
+            if item.get("type") != "HSRConfig":
+                continue
+            uid = str(item["uid"])
+            if uid not in retired:
+                retired[uid] = legacy.get(uid, {})
+    if not retired:
+        return []
+
+    original_scripts = (
+        scripts_path.read_bytes()
+        if scripts_path.is_file() and not is_blank_file(scripts_path)
+        else None
+    )
+    original_queues = (
+        queues_path.read_bytes()
+        if queues_path.is_file() and not is_blank_file(queues_path)
+        else None
+    )
+    digest = hashlib.sha256()
+    digest.update(original_scripts or b"")
+    digest.update(b"\0")
+    digest.update(original_queues or b"")
+    backup_dir = config_path / "retired-hsr-configs" / digest.hexdigest()
+
+    def archive_if_needed(path: Path, data: bytes | None) -> None:
+        if data is None:
+            return
+        target = backup_dir / path.name
+        if not target.exists():
+            _utils_io.atomic_write(target, data)
+
+    archive_if_needed(scripts_path, original_scripts)
+    archive_if_needed(queues_path, original_queues)
+
+    if original_scripts is not None:
+        scripts["order"] = [
+            item
+            for item in scripts.get("order", [])
+            if str(item.get("uid")) not in retired
+        ]
+        for uid in retired:
+            scripts.get("data", {}).pop(uid, None)
+        _utils_io.write_file(scripts_path, scripts)
+
+    if original_queues is not None:
+        queues = _utils_io.read_dict_file(queues_path, allow_empty=True)
+        queues_changed = False
+        for _, _, queue in _entries(queues):
+            items = queue.get("QueueItem")
+            if not isinstance(items, dict):
+                continue
+            order = items.get("order", [])
+            kept = []
+            queue_changed = False
+            for ref in order:
+                uid = str(ref.get("uid"))
+                body = items.get("data", {}).get(uid, {})
+                script_id = str((body.get("Info") or {}).get("ScriptId", "-"))
+                if script_id in retired:
+                    items.get("data", {}).pop(uid, None)
+                    queue_changed = True
+                    continue
+                kept.append(ref)
+            if queue_changed:
+                items["order"] = kept
+                queues_changed = True
+        if queues_changed:
+            _utils_io.write_file(queues_path, queues)
+
+    setting_path = config_path / "setting.yaml"
+    if setting_path.is_file() and not is_blank_file(setting_path):
+        setting = _utils_io.read_dict_file(setting_path, allow_empty=True)
+        desktop = setting.get("DesktopSession")
+        if isinstance(desktop, dict):
+            changed = False
+            for key in ("StartOnOpen", "Targets"):
+                values = desktop.get(key)
+                if isinstance(values, list):
+                    kept = [value for value in values if str(value) not in retired]
+                    if kept != values:
+                        desktop[key] = kept
+                        changed = True
+            if changed:
+                _utils_io.write_file(setting_path, setting)
+
+    _utils_io.atomic_write(
+        marker,
+        json.dumps({"retired": sorted(retired)}, ensure_ascii=False).encode("utf-8"),
+    )
+    return [
+        str((body.get("Info") or {}).get("Name") or uid)
+        for uid, body in retired.items()
+    ]
+
+
 def convert_legacy(
     document: dict[str, Any],
     node: ConfigEntry | ConfigCollection,
@@ -1267,13 +1370,12 @@ def convert_legacy(
             # 旧 JSON 会由升级管道完整归档；不再导入重复的 BAAH 计划。
             if item["type"] == "BAAHPlanConfig":
                 continue
+            # 旧统一星铁托管已退役，升级时直接丢弃，旧文件留在归档中。
+            if script_collection and item["type"] == "HSRConfig":
+                continue
             uid = str(UUID(item["uid"]))
             if uid in data or not isinstance(document.get(uid), dict):
                 raise ValueError("旧集合成员缺失或身份重复")
-            if script_collection and item["type"] == "HSRConfig":
-                order.append({"uid": uid, "type": "HSRConfig"})
-                data[uid] = hsr_json_payload(document[uid])
-                continue
             entry_type = node.entry_types.get(item["type"])
             if entry_type is None:
                 raise ValueError(f"尚未迁移的配置类型：{item['type']}")
@@ -1697,20 +1799,14 @@ def adapter_plugin_types(name: str) -> set[str]:
 
 
 def _indexed_types(config_path: Path) -> Iterator[str]:
-    """按活动集合登记类型匹配，旧星铁托管按账号的生效计划展开。"""
+    """按活动集合登记类型匹配；已退役的旧星铁托管不再要求任何插件。"""
     for name in ("ScriptConfig.json", "PlanConfig.json", "scripts.yaml", "plans.yaml"):
         path = config_path / name
         if not path.is_file() or is_blank_file(path):
             continue
         document = _utils_io.read_dict_file(path, allow_empty=True)
         for item in document.get("order", document.get("instances", [])):
-            if (
-                name in ("scripts.yaml", "ScriptConfig.json")
-                and item["type"] == "HSRConfig"
-            ):
-                yield from target_types(document.get("data", document)[item["uid"]])
-            else:
-                yield item["type"]
+            yield item["type"]
 
 
 def required_adapter_plugins(config_path: Path) -> dict[str, str]:
@@ -1936,7 +2032,7 @@ def _has_legacy_adapter_entry(collection: dict[str, Any], kind: str) -> bool:
     """内置托管和账号只有 Info，插件保存后还会写入 SDK 的 info。"""
     order = collection.get("order", collection.get("instances"))
     if not isinstance(order, list):
-        return kind in {"BAAHUserConfig", "OkwwUserConfig", "HSRUserConfig"}
+        return kind in {"BAAHUserConfig", "OkwwUserConfig"}
     entries = collection.get("data", collection)
     for item in order:
         if not isinstance(item, dict) or "type" not in item:
@@ -1948,7 +2044,7 @@ def _has_legacy_adapter_entry(collection: dict[str, Any], kind: str) -> bool:
             isinstance(body.get(key), dict) for key in ("Info", "info")
         ):
             return True
-        if kind in {"BAAHConfig", "OkwwConfig", "HSRConfig"}:
+        if kind in {"BAAHConfig", "OkwwConfig"}:
             users = body.get("UserData", body.get("users"))
             if not isinstance(users, dict) or _has_legacy_adapter_entry(
                 users, kind.removesuffix("Config") + "UserConfig"
@@ -1964,16 +2060,6 @@ def backup_legacy_baah(config_path: Path, database_path: Path) -> None:
         database_path,
         "legacy-baah-plugin",
         {"scripts.yaml": "BAAHConfig", "ScriptConfig.json": "BAAHConfig"},
-    )
-
-
-def backup_legacy_hsr(config_path: Path, database_path: Path) -> None:
-    """升级旧 HSR 托管时保存原托管、账号和同一时点的数据库。"""
-    _backup_legacy_adapter(
-        config_path,
-        database_path,
-        "legacy-hsr-plugin",
-        {"scripts.yaml": "HSRConfig", "ScriptConfig.json": "HSRConfig"},
     )
 
 
@@ -2339,9 +2425,7 @@ def _client_info(kind, script, path):
     if executable is None:
         raise ValueError("原游戏路径无法解析，请重新选择游戏目标")
     launcher = game.get("LauncherPath")
-    if kind == "HSRConfig" and executable.suffix.casefold() != ".exe":
-        executable /= "StarRail.exe"
-    elif kind == "OkwwConfig":
+    if kind == "OkwwConfig":
         launcher = game.get("Path")
         if not game.get("ClientPath") and launcher:
             from app.services import wuthering_waves
