@@ -1,0 +1,105 @@
+import { PLAN_CONFIG_TYPES } from '@/host/plans/planTypes'
+import { defineAsyncComponent, type Component } from 'vue'
+import type { PlanCreateIn, PlanGetOut } from '@/api'
+import { translate as t } from '@/host/i18n'
+import type { PluginScriptTypes } from '../../host/plugins/pluginScriptTypes'
+
+// ==================== 类型定义 ====================
+
+export type PlanConfigData = PlanGetOut['data'][string]
+
+type BuiltinPlanConfigType = typeof PLAN_CONFIG_TYPES.UNIVERSAL
+
+export interface PlanChangeOptions {
+  /** 批量编辑由外层汇总一次，内部逐日写入不重复计数。 */
+  analyticsBatch?: boolean
+  refresh?: boolean
+  forceCustomStages?: boolean
+  /** 弹出编辑保留草稿时，展示服务端提供的保存失败原因。 */
+  onError?: (_reason: string) => void
+}
+
+export type PlanChangeHandler = (
+  _path: string,
+  _value: unknown,
+  _reloadOrOptions?: boolean | PlanChangeOptions
+) => Promise<boolean>
+
+interface PlanTypeDescriptor {
+  configType: BuiltinPlanConfigType
+  createType: PlanCreateIn['type']
+  /** 词表 key；defaultName 刻意不走词表，见下方注释 */
+  displayNameKey: string
+  defaultName: string
+  selectorTag: string
+  reloadAfterSave: boolean
+  /** 是否提供「简化视图」；没提供的类型隐藏视图切换，避免留下点了没反应的控件 */
+  supportsSimpleView: boolean
+  tableComponent: Component
+}
+
+// ==================== 注册表 ====================
+
+const PLAN_TYPE_REGISTRY: Record<BuiltinPlanConfigType, PlanTypeDescriptor> = {
+  [PLAN_CONFIG_TYPES.UNIVERSAL]: {
+    configType: PLAN_CONFIG_TYPES.UNIVERSAL,
+    createType: 'UniversalPlan',
+    displayNameKey: 'core.plan.type.universal',
+    defaultName: '新通用脚本计划表',
+    selectorTag: '通用',
+    reloadAfterSave: false,
+    supportsSimpleView: false,
+    tableComponent: defineAsyncComponent(
+      () => import('@/modules/plan/tables/UniversalPlanTable.vue')
+    ),
+  },
+}
+
+// ==================== 查询方法 ====================
+
+const isKnownPlanType = (planType: string): planType is BuiltinPlanConfigType =>
+  Object.prototype.hasOwnProperty.call(PLAN_TYPE_REGISTRY, planType)
+
+export const getPlanTypeDescriptor = (planType?: string | null): PlanTypeDescriptor | null => {
+  if (!planType || !isKnownPlanType(planType)) {
+    return null
+  }
+
+  return PLAN_TYPE_REGISTRY[planType]
+}
+
+export function getPlanTypeOption(configType: string, plugins: PluginScriptTypes) {
+  const stored = getPlanTypeDescriptor(configType)
+  if (stored) {
+    return {
+      configType,
+      createType: stored.createType,
+      displayName: t(stored.displayNameKey),
+      selectorTag: stored.selectorTag,
+      defaultName: stored.defaultName,
+    }
+  }
+  const plugin = plugins.byPlanConfigType.get(configType)
+  if (plugin) {
+    const name = plugin.displayName
+    return {
+      configType,
+      createType: configType,
+      displayName: name,
+      selectorTag: name,
+      defaultName: name,
+    }
+  }
+}
+
+export type PlanTypeOption = NonNullable<ReturnType<typeof getPlanTypeOption>>
+
+export function getAvailablePlanTypes(scriptTypes: readonly string[], plugins: PluginScriptTypes) {
+  const types = new Set([...Object.keys(PLAN_TYPE_REGISTRY), ...plugins.byPlanConfigType.keys()])
+  const available: PlanTypeOption[] = []
+  for (const type of types) {
+    const owner = plugins.byPlanConfigType.get(type)?.scriptKey
+    if (!owner || scriptTypes.includes(owner)) available.push(getPlanTypeOption(type, plugins)!)
+  }
+  return available
+}

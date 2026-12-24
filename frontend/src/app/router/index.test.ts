@@ -9,9 +9,9 @@ import {
   resolveScriptEditorAccountReturn,
   scriptEditorAccountReturnState,
   useScriptEditorNavigation,
-} from './scriptEditorRoutes'
+} from '../../modules/scripts/scriptEditorRoutes'
 
-vi.mock('@/shared/composables/useAudioPlayer', () => ({
+vi.mock('@/host/services/useAudioPlayer', () => ({
   useAudioPlayer: () => ({ playSound: vi.fn() }),
 }))
 vi.mock('vue-router', async importOriginal => {
@@ -77,11 +77,11 @@ describe('应用路由', () => {
   it('重新载入在线修复地址不跳首页或启动后端', async () => {
     const { default: router } = await import('./index')
     const decision = vi.spyOn(
-      await import('@/shared/utils/initializationDecision'),
+      await import('@/app/bootstrap/initializationDecision'),
       'getInitializationDecision'
     )
     const skip = vi.spyOn(
-      await import('@/shared/utils/skippedInitializationStartup'),
+      await import('@/app/bootstrap/skippedInitializationStartup'),
       'startSkippedInitializationStartup'
     )
     vi.stubGlobal('sessionStorage', { removeItem: vi.fn() })
@@ -280,7 +280,7 @@ describe('应用路由', () => {
     '新增账号在插件接管账号界面时跳过旧页面（%s）',
     async kind => {
       const { default: router } = await import('./index')
-      const { genericEditorRoutes } = await import('./scriptEditorRoutes')
+      const { genericEditorRoutes } = await import('../../modules/scripts/scriptEditorRoutes')
       const component = { render: () => null }
       const add = genericEditorRoutes.find(route => route.name === 'GenericUserAdd')!
       router.addRoute({ ...add, meta: { ...add.meta, skipGuard: true } })

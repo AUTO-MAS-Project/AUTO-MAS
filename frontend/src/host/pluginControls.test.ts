@@ -10,15 +10,15 @@ import {
   createCustomControl,
 } from './pluginControls'
 
-vi.mock('@/components/blocks', () => ({
+vi.mock('@/host/blocks', () => ({
   BasicInfoBlock: {},
 }))
-vi.mock('@/shared/services/websocket/connection', () => ({
+vi.mock('@/host/websocket/connection', () => ({
   connectionState: () => ({ value: 'open' }),
   onConnected: () => () => {},
   onDisconnected: () => () => {},
 }))
-vi.mock('@/shared/services/websocket/subscriptions', () => ({
+vi.mock('@/host/websocket/subscriptions', () => ({
   subscribe: vi.fn(),
   unsubscribe: vi.fn(),
 }))

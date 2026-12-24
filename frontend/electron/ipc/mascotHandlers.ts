@@ -9,7 +9,7 @@ import type {
   DesktopMascotMenuResult,
   DesktopMascotSelection,
   DesktopMascotTaskMenu,
-} from '../../src/types/desktopMascot'
+} from '../../src/host/types/desktopMascot'
 import * as fs from 'fs'
 import * as path from 'path'
 import { getAppRoot } from '../services/environmentService'

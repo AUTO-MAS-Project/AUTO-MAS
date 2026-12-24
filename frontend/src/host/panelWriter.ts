@@ -1,5 +1,5 @@
 import { ref, type Ref } from 'vue'
-import { useSaveQueue } from '@/shared/composables/useSaveQueue'
+import { useSaveQueue } from '@/host/config/useSaveQueue'
 import type { PluginPanelContext, PluginUiSaveResult } from './usePluginUiRuntime'
 
 type SaveConfig = PluginPanelContext['saveConfig']

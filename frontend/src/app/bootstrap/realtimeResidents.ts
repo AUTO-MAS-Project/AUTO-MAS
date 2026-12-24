@@ -1,21 +1,21 @@
 import {
   bootstrapUpdateDownloadSubscriptions,
   disposeUpdateDownloadSubscriptions,
-} from '@/shared/composables/useUpdateDownload'
+} from '@/modules/update/public/useUpdateDownload'
 import {
   bootstrapResidentResources,
   registerResidentResource,
-} from '@/shared/services/websocket/residentResources'
+} from '@/host/websocket/residentResources'
 import {
   bootstrapTaskRuntimeState,
   disposeTaskRuntimeState,
-} from '@/shared/composables/useTaskRuntimeState'
-import { bootstrapSchedulerTabs, disposeSchedulerTabs } from '@/app/stores/scheduler'
-import { bootstrapTaskFeedback, disposeTaskFeedback } from '@/shared/composables/useTaskFeedback'
-import { bootstrapSystemNotices, disposeSystemNotices } from '@/shared/services/systemNotices'
-import { bootstrapTaskAnalytics, disposeTaskAnalytics } from '@/shared/services/taskAnalytics'
-import { useBackendI18nStore } from '@/app/stores/backendI18n'
-import { bootstrapConfigUiSync, disposeConfigUiSync } from '@/shared/services/configUiSync'
+} from '@/host/tasks/useTaskRuntimeState'
+import { bootstrapSchedulerTabs, disposeSchedulerTabs } from '@/modules/scheduler/public/store'
+import { bootstrapTaskFeedback, disposeTaskFeedback } from '@/modules/tasks/useTaskFeedback'
+import { bootstrapSystemNotices, disposeSystemNotices } from '@/host/services/systemNotices'
+import { bootstrapTaskAnalytics, disposeTaskAnalytics } from '@/modules/tasks/taskAnalytics'
+import { useBackendI18nStore } from '@/host/i18n/backendI18n'
+import { bootstrapConfigUiSync, disposeConfigUiSync } from '@/host/config/configUiSync'
 
 let registered = false
 

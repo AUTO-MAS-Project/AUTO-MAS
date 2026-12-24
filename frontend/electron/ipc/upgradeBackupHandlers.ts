@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { isApplicationWindowSender } from './analyticsHandlers'
-import type { UpgradeBackupDirectory, UpgradeBackupSelection } from '../../src/types/upgradeBackup'
+import type {
+  UpgradeBackupDirectory,
+  UpgradeBackupSelection,
+} from '../../src/host/types/upgradeBackup'
 
 export const upgradeBackupToken = randomUUID()
 

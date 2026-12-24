@@ -1,6 +1,6 @@
 import { analyticsService } from './analyticsService'
 import { analyticsDuration } from './analyticsPolicy'
-import type { AnalyticsEvent, AnalyticsEventProps } from '../../src/types/analytics'
+import type { AnalyticsEvent, AnalyticsEventProps } from '../../src/host/telemetry/analyticsTypes'
 import type { FeatureAnalyticsEventName } from './analyticsFeaturePolicy'
 
 /** 主进程操作先捕获代次；退出、关闭遥测和旧回调不能补造结果。 */

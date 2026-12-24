@@ -4,8 +4,8 @@ import { defineComponent, h, nextTick, shallowRef, type Component, type PropType
 import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { OpenAPI, TriggerUiState } from '@/api'
-import { useSaveQueue } from '@/shared/composables/useSaveQueue'
-import BasicInfoBlock from '@/components/blocks/BasicInfoBlock.vue'
+import { useSaveQueue } from '@/host/config/useSaveQueue'
+import BasicInfoBlock from '@/host/blocks/BasicInfoBlock.vue'
 import type {
   PluginPanelContext,
   PluginUiEditor,
@@ -17,7 +17,7 @@ import { installPluginHostRuntime } from './installHostRuntime'
 import { createCustomControl } from './pluginControls'
 import PluginUiMount from './PluginUiMount.vue'
 
-vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/host/ui/DocLink.vue', () => ({ default: { render: () => null } }))
 
 const socket = vi.hoisted(() => ({
   disconnected: vi.fn(),
@@ -36,12 +36,12 @@ const analytics = vi.hoisted(() => {
     beginAnalyticsOperation: vi.fn(() => ({ finish })),
   }
 })
-vi.mock('@/shared/services/websocket/connection', () => ({
+vi.mock('@/host/websocket/connection', () => ({
   connectionState: () => ({ value: 'open' }),
   onConnected: () => () => {},
   onDisconnected: socket.disconnected,
 }))
-vi.mock('@/shared/services/websocket/subscriptions', () => ({
+vi.mock('@/host/websocket/subscriptions', () => ({
   subscribe: socket.capabilities,
   unsubscribe: socket.unsubscribe,
 }))
@@ -50,12 +50,12 @@ vi.mock('@/host/hostRuntime', () => ({
   acquirePluginStyles: runtimeLoader.acquireStyles,
 }))
 // 宿主整块组件依赖 Electron，挂载探针只使用插件上下文。
-vi.mock('@/components/blocks', () => ({}))
+vi.mock('@/host/blocks', () => ({}))
 const confirm = vi.hoisted(() => vi.fn())
 vi.mock('@/shared/composables/useConfirm', () => ({ useConfirm: () => ({ confirm }) }))
 
-vi.mock('@/shared/utils/analytics', async importOriginal => ({
-  ...(await importOriginal<typeof import('@/shared/utils/analytics')>()),
+vi.mock('@/host/telemetry/analytics', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/host/telemetry/analytics')>()),
   beginAnalyticsOperation: analytics.beginAnalyticsOperation,
 }))
 

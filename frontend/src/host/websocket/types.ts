@@ -1,0 +1,363 @@
+export type { WSTaskPrefetchData } from '@/api'
+import type { PowerSignal, TaskItemDocument, TaskTriggerReason } from '@/api'
+// WebSocket 统一消息协议类型
+import type { FrontendCloseRequest } from '../lifecycle/appLifecycle'
+// 与后端 app/core/ws/protocol.py、app/models/schema.py 保持一致
+
+// ==================== 信封 ====================
+
+type WSJsonValue = string | number | boolean | null | WSJsonValue[] | WSJsonObject
+export interface WSJsonObject {
+  [key: string]: WSJsonValue
+}
+
+/** 主 WebSocket 统一消息信封，前后端均按 id + type 路由 */
+export interface WSEnvelope<T = WSJsonObject> {
+  /** 路由ID，标识任务、请求或业务会话，如 Main、TaskManager、任务UUID */
+  id: string
+  /** 消息类别，点分小写命名，如 task.info.updated、backend.shutdown.ready */
+  type: string
+  /** 消息数据 */
+  data: T
+}
+
+// ==================== 固定路由 ID ====================
+
+export const WS_ID_MAIN = 'Main'
+export const WS_ID_CONFIG = 'Config'
+export const WS_CONFIG_UI_CHANGED = 'config.ui.changed'
+export const WS_ID_PLUGIN = 'Plugin'
+export const WS_PLUGIN_CAPABILITIES_UPDATED = 'plugin.capabilities.updated'
+export const WS_PLUGIN_MESSAGE = 'plugin.message'
+export const WS_PLUGIN_EVENT = 'plugin.event'
+export const WS_ID_I18N = 'I18n'
+export const WS_I18N_UPDATED = 'i18n.updated'
+export const WS_ID_TASK_MANAGER = 'TaskManager'
+export const WS_ID_UPDATE = 'Update'
+export const WS_ID_EMULATOR_MANAGER = 'EmulatorManager'
+
+// ==================== 消息类别 ====================
+
+// 任务消息（id 为任务 UUID）
+export const WS_TASK_INFO_UPDATED = 'task.info.updated'
+export const WS_TASK_LOG_UPDATED = 'task.log.updated'
+export const WS_TASK_NOTICE = 'task.notice'
+export const WS_TASK_COMPLETED = 'task.completed'
+/** 配置会话结束、本次改动被丢弃（id 为任务 UUID） */
+export const WS_TASK_CONFIG_DISCARDED = 'task.config.discarded'
+
+// 任务创建通知（id=TaskManager）
+export const WS_TASK_CREATED = 'task.created'
+// 每次脚本执行（含循环中的每轮），不随快照重放（id=TaskManager）。
+export const WS_TASK_SCRIPT_STARTED = 'task.script.started'
+export const WS_TASK_SCRIPT_FINISHED = 'task.script.finished'
+
+// 应用生命周期与电源（id=Main）
+export const WS_BACKEND_SHUTDOWN_READY = 'backend.shutdown.ready'
+export const WS_FRONTEND_CLOSE_REQUESTED = 'frontend.close.requested'
+// 与上一条同理，只是收尾后由 Electron 重新拉起：队列的「完成后操作」选了重启软件
+export const WS_FRONTEND_RESTART_REQUESTED = 'frontend.restart.requested'
+export const WS_POWER_COUNTDOWN_UPDATED = 'power.countdown.updated'
+export const WS_POWER_COUNTDOWN_CANCELLED = 'power.countdown.cancelled'
+export const WS_POWER_SIGN_UPDATED = 'power.sign.updated'
+
+// 更新下载（id=Update）
+export const WS_UPDATE_PROGRESS = 'update.progress'
+export const WS_FLUXDOWN_INSTALL_PROGRESS = 'fluxdown.install.progress'
+export const WS_UPDATE_COMPLETED = 'update.completed'
+export const WS_UPDATE_FAILED = 'update.failed'
+export const WS_UPDATE_CANCELLED = 'update.cancelled'
+
+// MFW 运行环境准备（id=<scriptId>）
+export const WS_MAAFW_ENV_PREPARE_PROGRESS = 'maafw.env-prepare.progress'
+// MFW 项目手动更新过程：检查 / 下载 / 覆盖 / 校验与逐行日志（id=<scriptId>）
+
+// 通用错误提示（id=EmulatorManager）
+export const WS_EMULATOR_NOTICE = 'emulator.notice'
+
+// 模拟器启动 / 关闭 / 显示 / 隐藏这类后台操作结束（id=EmulatorManager）
+export const WS_EMULATOR_OPERATION_FINISHED = 'emulator.operation.finished'
+
+// 系统通知（id=Main）：后端启动期攒下的通知（如 M9A 配置迁移结果），主连接建立后发一次
+export const WS_SYSTEM_NOTICE = 'system.notice'
+export const WS_EXECUTION_SESSION_PROMPT = 'execution_session.prompt'
+export const WS_EXECUTION_SESSION_PREVIEW = 'execution_session.preview'
+export interface SessionPreviewEvent {
+  target: string
+  kind: 'child_session' | 'local_user'
+  channelId?: string
+  silent: boolean
+}
+export type SessionAccountSource =
+  | 'local'
+  | 'microsoft'
+  | 'active_directory'
+  | 'entra'
+  | 'other'
+  | 'unknown'
+
+export type SessionPrompt = {
+  state: 'waiting_auth' | 'waiting_takeover'
+  id: string
+  reason: string
+  expiresAt: number
+  readonly accountSource?: SessionAccountSource
+  readonly helloOnly?: boolean
+  readonly limitBlankPassword?: boolean
+  readonly credsspReady?: boolean
+}
+
+// ==================== 关键消息数据类型 ====================
+
+/** 任务提示消息数据 (type=task.notice) */
+export interface WSTaskNoticeData {
+  sourceScriptType?: string | null
+  level: 'info' | 'warning' | 'error'
+  message: string
+  messageKey?: string | null
+}
+
+/** 配置会话改动被丢弃的数据 (type=task.config.discarded)：正文由前端按语言本地化 */
+export interface WSTaskConfigDiscardedData {
+  reason: 'structure' | 'unreadable' | 'not_written' | 'timeout' | 'closed'
+}
+
+/** 用户正在跑的任务进度（目前只有 MFW 给） */
+export interface WSTaskUserInfoData {
+  config_id?: string
+  user_id: string
+  name: string
+  status: string
+}
+
+/** 任务树在前端的展示投影；不作为后端传输载荷。 */
+export interface WSTaskScriptInfoData {
+  config_id?: string
+  script_id: string
+  name: string
+  status: string
+  userList: WSTaskUserInfoData[]
+}
+
+export type WSTaskMode = 'AutoProxy' | 'ScriptConfig' | 'ScriptView'
+
+export interface WSTaskScriptIdentityData {
+  scriptId: string
+  scriptType: string
+}
+
+/** 任务信息快照 (type=task.info.updated) */
+export type WSTaskInfoUpdatedData = TaskItemDocument
+
+/** 当前日志全文，每条消息整体替换。 */
+export interface WSTaskLogUpdatedData {
+  log: string
+  seq: number
+  append: boolean
+  firstLine: number
+}
+
+/** 任务完成消息数据 (type=task.completed) */
+export interface WSTaskCompletedData {
+  task: TaskItemDocument
+  result: string
+  outcome: 'success' | 'error' | 'cancelled'
+  error?: string | null
+}
+
+/** 一次脚本执行边界，关联字段仅用于本机订阅 (id=TaskManager)。 */
+export interface WSTaskScriptStartedData {
+  taskId: string
+  runId: string
+  scriptType: string
+  mode: 'AutoProxy' | 'CycleRun'
+}
+
+export interface WSTaskScriptFinishedData extends WSTaskScriptStartedData {
+  outcome: 'success' | 'failed' | 'skipped' | 'no_user' | 'incomplete' | 'error' | 'cancelled'
+  partialFailure?: 'yes' | 'no' | 'unknown'
+}
+
+/** 新任务创建通知数据 (id=TaskManager, type=task.created) */
+export interface WSTaskCreatedData {
+  backgroundTaskId?: string | null
+  targetId?: string | null
+  trigger?: TaskTriggerReason
+  taskId: string
+  mode: WSTaskMode
+  scripts: WSTaskScriptIdentityData[]
+  taskName?: string | null
+  taskType?: string | null
+}
+
+/** 电源倒计时更新数据 (id=Main, type=power.countdown.updated) */
+export interface WSPowerCountdownData {
+  operation: PowerSignal
+  remaining: number
+}
+
+/** 电源标志更新数据 (id=Main, type=power.sign.updated) */
+interface WSPowerSignData {
+  signal: PowerSignal
+}
+
+/** MFW 运行环境准备进度 (id=<scriptId>, type=maafw.env-prepare.progress) */
+interface WSMaaFWEnvPrepareProgressData {
+  /** resolving / installing_python / creating_runtime / installing_runtime / runtime_ready / reused / log / ready / failed */
+  stage: string
+  /** running / success / failed */
+  status: string
+  message: string
+  percent?: number | null
+  /** 本次事件附带的新增日志行 */
+  log?: string | null
+}
+
+/** 更新下载进度数据 (id=Update, type=update.progress) */
+export interface WSUpdateProgressData {
+  downloaded_size: number
+  file_size: number
+  speed: number
+  source: string
+}
+
+export interface WSFluxdownInstallProgressData {
+  stage: 'check' | 'download' | 'verify' | 'extract' | 'install' | 'save' | 'done' | 'failed'
+  name: string
+  downloaded: number
+  total: number
+  speed: number
+}
+
+interface WSUpdateCompletedData {
+  file: string
+}
+
+interface WSUpdateFailedData {
+  message: string
+}
+
+/**
+ * 模拟器操作结束 (type=emulator.operation.finished)
+ *
+ * 启动 / 关闭是后台任务，接口一调用就返回；界面靠这条消息知道那一次操作什么时候真正结束。
+ */
+export interface WSEmulatorOperationData {
+  emulatorId: string
+  /** 设备索引；Emulator 2.0 下是设备号 */
+  index: string
+  operate: 'open' | 'close' | 'show' | 'hide'
+  ok: boolean
+  /** 失败原因，成功时为空 */
+  message: string
+}
+
+/** 系统通知数据 (type=system.notice, id=Main) */
+export interface WSSystemNoticeData {
+  level: 'info' | 'warning' | 'error'
+  title: string
+  /** 正文，每项一行 */
+  lines: string[]
+  titleKey?: string | null
+  lineKeys?: string[]
+}
+
+export interface WSPluginMessageImageData {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+  dataUrl: string
+  alt?: string | null
+}
+
+/** 插件完成、失败或错误通知 (type=plugin.message, id=Plugin) */
+export interface WSPluginMessageData {
+  pluginId: string
+  projectName: string
+  kind: 'completed' | 'failed' | 'error'
+  date: string
+  content: string
+  image?: WSPluginMessageImageData | null
+}
+
+type WSEmptyData = Record<string, never>
+
+/** 已知关键消息的 type → data 映射。未知消息回退到 WSJsonObject。 */
+interface WSMessageDataMap {
+  [WS_CONFIG_UI_CHANGED]: { nodeUids: string[] }
+  [WS_PLUGIN_MESSAGE]: WSPluginMessageData
+  [WS_PLUGIN_EVENT]: {
+    pluginName: string
+    activationId: string
+    configUid: string | null
+    event: string
+    payload: WSJsonObject
+  }
+  [WS_I18N_UPDATED]: { revision: string }
+  [WS_TASK_INFO_UPDATED]: WSTaskInfoUpdatedData
+  [WS_TASK_LOG_UPDATED]: WSTaskLogUpdatedData
+  [WS_TASK_NOTICE]: WSTaskNoticeData
+  [WS_TASK_COMPLETED]: WSTaskCompletedData
+  [WS_TASK_CONFIG_DISCARDED]: WSTaskConfigDiscardedData
+  [WS_TASK_CREATED]: WSTaskCreatedData
+  [WS_TASK_SCRIPT_STARTED]: WSTaskScriptStartedData
+  [WS_TASK_SCRIPT_FINISHED]: WSTaskScriptFinishedData
+  [WS_BACKEND_SHUTDOWN_READY]: WSEmptyData
+  [WS_FRONTEND_CLOSE_REQUESTED]: FrontendCloseRequest
+  [WS_FRONTEND_RESTART_REQUESTED]: FrontendCloseRequest
+  [WS_POWER_COUNTDOWN_UPDATED]: WSPowerCountdownData
+  [WS_POWER_COUNTDOWN_CANCELLED]: WSEmptyData
+  [WS_POWER_SIGN_UPDATED]: WSPowerSignData
+  [WS_UPDATE_PROGRESS]: WSUpdateProgressData
+  [WS_FLUXDOWN_INSTALL_PROGRESS]: WSFluxdownInstallProgressData
+  [WS_UPDATE_COMPLETED]: WSUpdateCompletedData
+  [WS_UPDATE_FAILED]: WSUpdateFailedData
+  [WS_UPDATE_CANCELLED]: WSEmptyData
+  [WS_MAAFW_ENV_PREPARE_PROGRESS]: WSMaaFWEnvPrepareProgressData
+  [WS_EMULATOR_NOTICE]: WSTaskNoticeData
+  [WS_EMULATOR_OPERATION_FINISHED]: WSEmulatorOperationData
+  [WS_SYSTEM_NOTICE]: WSSystemNoticeData
+  [WS_EXECUTION_SESSION_PROMPT]: SessionPrompt | { state: 'idle' }
+  [WS_EXECUTION_SESSION_PREVIEW]: SessionPreviewEvent
+}
+
+type WSKnownMessageType = keyof WSMessageDataMap
+export type WSDataForType<TType extends string> = TType extends WSKnownMessageType
+  ? WSMessageDataMap[TType]
+  : WSJsonObject
+
+// ==================== 连接层类型 ====================
+
+/**
+ * 后端应用级关闭码：本连接已被另一条新主连接替换（与 app/core/ws/protocol.py 保持一致）。
+ * 收到后连接层停止自动重连并进入 superseded，否则两个前端会互相把对方踢下线。
+ */
+export const WS_CLOSE_CODE_REPLACED = 4001
+
+/**
+ * 连接状态机。
+ * closed 是退出流程终态；superseded 是"被另一个前端接管"的终态：不再自动重连，
+ * 但仍允许显式 connect / reconnectNow 重新接管。
+ */
+export type WSConnectionState =
+  | 'idle'
+  | 'connecting'
+  | 'open'
+  | 'reconnecting'
+  | 'closed'
+  | 'superseded'
+
+/** 订阅键：只允许按 id + type 精确路由。 */
+export interface WSSubscriptionKey<TType extends string = string> {
+  id: string
+  type: TType
+}
+
+/** 订阅处理器 */
+export type WSMessageHandler<TData = WSJsonObject> = (
+  message: WSEnvelope<TData>
+) => void | Promise<void>
+
+/** 断开事件（通知生命周期协调器） */
+export interface WSDisconnectEvent {
+  code: number
+  reason: string
+}

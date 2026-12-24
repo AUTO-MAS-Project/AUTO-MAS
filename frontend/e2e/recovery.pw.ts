@@ -1,8 +1,8 @@
 import { expect, test } from './fixtures'
 import type { Page, WebSocket, WebSocketRoute } from '@playwright/test'
-import type { WSTaskCompletedData } from '../src/shared/services/websocket/types'
+import type { WSTaskCompletedData } from '../src/host/websocket/types'
 import { observeMainConnection } from './socket-recovery'
-import { projectTaskTree } from '../src/shared/composables/taskTreeProjection'
+import { projectTaskTree } from '../src/host/tasks/taskTreeProjection'
 
 // 后端端口由环境变量注入，保持与 init.pw.ts / real-integration.pw.ts 一致
 const backendUrl = `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? '36174'}`

@@ -1,229 +1,19 @@
+import router from './instance'
+import { managesBackendProcess } from '@/host/runtime/environment'
 import {
-  isDevelopmentEnvironment as isDev,
-  managesBackendProcess,
-} from '@/shared/utils/environment'
-import {
-  createRouter,
-  createWebHashHistory,
-  type LocationQueryRaw,
-  type RouteRecordRaw,
-  type RouteLocation,
-} from 'vue-router'
-import { useAppInitialization } from '@/shared/composables/useAppInitialization'
-import { getInitializationDecision } from '@/shared/utils/initializationDecision'
-import { startSkippedInitializationStartup } from '@/shared/utils/skippedInitializationStartup'
-import {
-  buildScriptEditorRoutes,
-  genericEditorRoutes,
   hasBuiltinScriptEditor,
-  pluginEditorRedirects,
   resolveScriptPanelRoute,
-} from './scriptEditorRoutes'
+} from '@/modules/scripts/scriptEditorRoutes'
+import { useAppInitialization } from '@/host/lifecycle/useAppInitialization'
+import { getInitializationDecision } from '@/app/bootstrap/initializationDecision'
+import { startSkippedInitializationStartup } from '@/app/bootstrap/skippedInitializationStartup'
 import { registerRouterAnalytics } from './analytics'
-import { registerEditorNavigation } from './editorNavigation'
-import { measureStartup } from '@/shared/utils/startupTiming'
-import { translate as t } from '@/i18n'
-import { fetchScriptCapabilities } from '@/shared/composables/useScriptCapabilities'
+import { registerEditorNavigation } from '../../host/navigation/editorNavigation'
+import { measureStartup } from '@/host/telemetry/startupTiming'
+import { fetchScriptCapabilities } from '@/host/plugins/useScriptCapabilities'
 const logger = window.electronAPI.getLogger('路由管理')
 
-// 异步按需加载调度中心，避免弹窗窗口提前执行相关逻辑
-const SchedulerView = () => import('../../views/scheduler/index.vue')
-
 let needInitLanding = true
-
-// 调试页仅在开发环境注册。import.meta.env.DEV 是编译期常量，
-// 生产构建时整个数组会被判定为死代码，这几个页面不会进入产物。
-const devRoutes =
-  import.meta.env.DEV && isDev
-    ? [
-        {
-          path: '/TestRouter',
-          name: 'TestRouter',
-          component: () => import('../../views/TestRouter.vue'),
-          meta: { title: '测试路由' },
-        },
-        {
-          path: '/OCRdev',
-          name: 'OCRdev',
-          component: () => import('../../views/OCRdev.vue'),
-          meta: { title: 'OCR测试' },
-        },
-        {
-          path: '/OverlayMaskDev',
-          name: 'OverlayMaskDev',
-          component: () => import('../../views/OverlayMaskDev.vue'),
-          meta: { title: '遮罩彩蛋测试' },
-        },
-      ]
-    : []
-
-// 插件中心三个页签共用一个外壳；viewKey 相同，切换页签时外壳实例与进行中的安装不被重建。
-const PluginCenterView = () => import('@/views/pluginCenter/PluginsView.vue')
-const PLUGIN_CENTER_VIEW_KEY = 'plugin-center'
-
-declare module 'vue-router' {
-  interface RouteMeta {
-    /** 内容区复用标识，配置编辑页还按配置区分，缺省按路径区分。 */
-    viewKey?: string
-  }
-}
-
-const routes: RouteRecordRaw[] = [
-  {
-    path: '/plugins',
-    name: 'Plugins',
-    component: PluginCenterView,
-    meta: { title: '插件', viewKey: PLUGIN_CENTER_VIEW_KEY },
-  },
-  {
-    path: '/plugins/market',
-    name: 'PluginMarket',
-    component: PluginCenterView,
-    meta: { title: '插件市场', viewKey: PLUGIN_CENTER_VIEW_KEY },
-  },
-  {
-    path: '/plugins/updates',
-    name: 'PluginUpdates',
-    component: PluginCenterView,
-    meta: { title: '插件更新', viewKey: PLUGIN_CENTER_VIEW_KEY },
-  },
-  {
-    path: '/plugins/:pluginId/settings',
-    name: 'PluginSettings',
-    component: () =>
-      /* 进入插件配置路由时按需加载声明式设置页面。 */ import('@/views/pluginCenter/PluginSettingsPage.vue'),
-    meta: { title: '插件设置' },
-  },
-  {
-    path: '/tools',
-    name: 'Tools',
-    component: () => import('@/views/tools/index.vue'),
-    meta: { title: '工具' },
-  },
-  {
-    path: '/',
-    redirect: () => '/initialization',
-  },
-  {
-    path: '/initialization',
-    name: 'Initialization',
-    component: () => import('../../views/Initialization/index.vue'),
-    meta: { title: 'AUTO-MAS 初始化' },
-  },
-  {
-    path: '/home',
-    name: 'Home',
-    component: () => measureStartup('首页模块加载', () => import('../../views/Home.vue')),
-    meta: { title: '主页' },
-  },
-  {
-    path: '/scripts',
-    name: 'Scripts',
-    component: () => import('../../views/Scripts.vue'),
-    meta: { title: '脚本管理' },
-  },
-  ...buildScriptEditorRoutes(),
-  ...genericEditorRoutes,
-  ...pluginEditorRedirects,
-  {
-    path: '/plans/:planId/oknte/:day',
-    redirect: to => ({
-      name: 'Plans',
-      params: {},
-      query: { ...to.query, planId: to.params.planId, day: to.params.day },
-    }),
-  },
-  {
-    path: '/plans/:planId/okww/:day',
-    name: 'OkwwPlanDetail',
-    redirect: (to: RouteLocation) => ({
-      name: 'Plans',
-      params: {},
-      query: { ...to.query, planId: to.params.planId, day: to.params.day },
-    }),
-    meta: { title: '计划管理' },
-  },
-  {
-    path: '/plans',
-    name: 'Plans',
-    component: () => import('../../views/plan/index.vue'),
-    meta: { title: '计划管理' },
-  },
-  {
-    path: '/games',
-    name: 'Games',
-    component: () => import('../../views/games/index.vue'),
-    meta: { title: '游戏管理' },
-  },
-  {
-    path: '/queue',
-    name: 'Queue',
-    component: () => import('../../views/queue/index.vue'),
-    meta: { title: '调度队列' },
-  },
-  {
-    path: '/scheduler',
-    name: 'Scheduler',
-    component: SchedulerView,
-    meta: {
-      title: '调度中心',
-      keepAlive: true, // 启用 keep-alive，保持组件存活
-    },
-  },
-  ...devRoutes,
-  {
-    path: '/history',
-    name: 'History',
-    component: () => import('../../views/history/index.vue'),
-    meta: { title: '历史记录' },
-  },
-  {
-    path: '/taskboard',
-    name: 'Taskboard',
-    component: () => import('@/views/taskboard/index.vue'),
-    meta: { title: '任务台' },
-  },
-  {
-    path: '/theme-store',
-    name: 'ThemeStore',
-    component: () => import('../../views/themeStore/index.vue'),
-    meta: { title: '主题商店' },
-  },
-  {
-    path: '/settings',
-    name: 'Settings',
-    component: () => import('../../views/setting/index.vue'),
-    meta: { title: '设置' },
-  },
-  {
-    path: '/settings/mystery',
-    name: 'Mystery',
-    component: () => import('../../views/mystery/index.vue'),
-    meta: { title: '神秘入口' },
-  },
-  {
-    path: '/logs',
-    name: 'Logs',
-    component: () => import('../../views/Logs.vue'),
-    meta: { title: '日志查看', skipGuard: true },
-  },
-  {
-    path: '/desktop-session',
-    name: 'DesktopSession',
-    component: () => import('../../views/desktopSession/DesktopSessionWindow.vue'),
-    meta: {
-      get title() {
-        return t('bootstrap.desktopSession.title')
-      },
-      skipGuard: true,
-    },
-  },
-]
-
-const router = createRouter({
-  history: createWebHashHistory(),
-  routes,
-})
 
 registerEditorNavigation(router)
 router.beforeEach(async (to, from, next) => {
@@ -264,14 +54,14 @@ router.beforeEach(async (to, from, next) => {
       beginBootstrap()
       void (async () => {
         try {
-          const { connectWithRetry } = await import('@/shared/composables/useAppLifecycle')
+          const { connectWithRetry } = await import('@/host/lifecycle/useAppLifecycle')
           await measureStartup('主 WebSocket 连接', connectWithRetry)
         } catch (error) {
           const errorMsg = error instanceof Error ? error.message : String(error)
           logger.error(`开发模式直达内页启动失败: ${errorMsg}`)
         } finally {
           // 开发模式仍须准备界面词表；失败时由本地资源恢复界面承接。
-          const { useBackendI18nStore } = await import('@/app/stores/backendI18n')
+          const { useBackendI18nStore } = await import('@/host/i18n/backendI18n')
           if (await measureStartup('业务词表加载', () => useBackendI18nStore().ensure())) {
             markAsInitialized()
           }
@@ -331,15 +121,7 @@ router.beforeEach(async to => {
   return { path: '/plugins/market' }
 })
 
-export function navigateTo(
-  path: string,
-  options?: { replace?: boolean; query?: LocationQueryRaw }
-) {
-  const { replace = false, query } = options || {}
-  if (replace) return router.replace({ path, query })
-  return router.push({ path, query })
-}
-
 registerRouterAnalytics(router)
 
+export { navigateTo } from './instance'
 export default router

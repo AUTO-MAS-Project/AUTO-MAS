@@ -1,19 +1,15 @@
 <script setup lang="ts">
 import { onErrorCaptured, onMounted, onScopeDispose, watch } from 'vue'
-import { StateView } from '@/components/ui'
+import { StateView } from '@/shared/ui'
 import {
   usePluginUiRuntime,
   type PluginUiEditor,
   type PluginUiTarget,
   type WheelMount,
 } from '@/host/usePluginUiRuntime'
-import {
-  connectionState,
-  onConnected,
-  onDisconnected,
-} from '@/shared/services/websocket/connection'
-import { subscribe, unsubscribe } from '@/shared/services/websocket/subscriptions'
-import { WS_ID_PLUGIN, WS_PLUGIN_CAPABILITIES_UPDATED } from '@/shared/services/websocket/types'
+import { connectionState, onConnected, onDisconnected } from '@/host/websocket/connection'
+import { subscribe, unsubscribe } from '@/host/websocket/subscriptions'
+import { WS_ID_PLUGIN, WS_PLUGIN_CAPABILITIES_UPDATED } from '@/host/websocket/types'
 
 const props = defineProps<{
   mount: WheelMount

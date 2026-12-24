@@ -1,6 +1,6 @@
-import { subscribe, unsubscribe } from '@/shared/services/websocket/subscriptions'
-import { WS_ID_PLUGIN, WS_PLUGIN_EVENT } from '@/shared/services/websocket/types'
-import type { ConfigOperation } from '@/shared/composables/scriptConfig'
+import { subscribe, unsubscribe } from '@/host/websocket/subscriptions'
+import { WS_ID_PLUGIN, WS_PLUGIN_EVENT } from '@/host/websocket/types'
+import type { ConfigOperation } from '@/host/config/scriptConfig'
 import {
   computed,
   getCurrentScope,
@@ -13,21 +13,21 @@ import {
   type ComputedRef,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { adapterUpdateOutcome } from '@/shared/utils/adapterAnalytics'
+import { adapterUpdateOutcome } from '@/host/telemetry/adapterAnalytics'
 import {
   analyticsScriptType,
   beginAnalyticsOperation,
   getAnalyticsScriptType,
-} from '@/shared/utils/analytics'
-import { apiOutcome } from '@/shared/utils/featureAnalytics'
+} from '@/host/telemetry/analytics'
+import { apiOutcome } from '@/host/telemetry/featureAnalytics'
 import { useConfirm } from '@/shared/composables/useConfirm'
 import { registerPanelWriter, type EnqueuePanelWrite } from './panelWriter'
-import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
-import { i18nRevision } from '@/i18n'
-import { isBrowserDevelopment } from '@/shared/utils/environment'
+import { createDeclarativeI18n } from '@/host/declarative/declarativeI18n'
+import { i18nRevision } from '@/host/i18n'
+import { isBrowserDevelopment } from '@/host/runtime/environment'
 import { OpenAPI, TriggerUiState, type ComponentHint, type FrontendSurfaceMount } from '@/api'
-import { sameValue, type SettingsValues } from '@/shared/composables/usePluginSettingsDraft'
-import { openExternalUrl } from '@/shared/utils/openExternal'
+import { sameValue, type SettingsValues } from '@/host/plugins/usePluginSettingsDraft'
+import { openExternalUrl } from '@/host/runtime/openExternal'
 import { acquirePluginStyles, loadPluginPanelComponent } from '@/host/hostRuntime'
 
 export interface PluginUiTarget {

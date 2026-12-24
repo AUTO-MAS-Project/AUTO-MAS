@@ -6,7 +6,7 @@ import type {
   DesktopMascotMenuAction,
   DesktopMascotMenuData,
   DesktopMascotMenuResult,
-} from '../../src/types/desktopMascot'
+} from '../../src/host/types/desktopMascot'
 
 export interface DesktopMascotMenuOptions {
   execute(action: DesktopMascotMenuAction): Promise<DesktopMascotMenuResult>

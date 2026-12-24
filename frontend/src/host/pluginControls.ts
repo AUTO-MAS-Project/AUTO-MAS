@@ -8,7 +8,7 @@ import {
   type Component,
   type PropType,
 } from 'vue'
-import DeclarativeControl from '@/components/declarative/DeclarativeControl.vue'
+import DeclarativeControl from '@/host/declarative/DeclarativeControl.vue'
 import type { PluginPanelContext, PluginUiSaveResult } from './usePluginUiRuntime'
 import { getPanelWriter } from './panelWriter'
 import {

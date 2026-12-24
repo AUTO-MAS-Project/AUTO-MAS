@@ -52,7 +52,7 @@ import { getLogger } from './logger'
 import { observeMainOperation, recordMainCount, recordMainDuration } from './sentry'
 import { analyticsService, refreshAnalyticsPreference } from './analyticsService'
 import { analyticsDuration } from './analyticsPolicy'
-import type { AnalyticsRuntimeMode } from '../../src/types/analytics'
+import type { AnalyticsRuntimeMode } from '../../src/host/telemetry/analyticsTypes'
 import { runtimeFailureContext, type StartupFailureContext } from './startupRecovery'
 import {
   HEALTH_POLL_INTERVAL_MS,
