@@ -216,6 +216,7 @@ export function preflightFailure(
     retryable: error.retryable,
     outcome: outcome === 'unsolvable' || outcome === 'query_incomplete' ? outcome : 'failed',
     message: error.message,
+    ...(error.queryIssues && { queryIssues: error.queryIssues }),
     ...(outcome === 'query_incomplete' &&
       evidence?.diagnostics && { diagnostics: evidence.diagnostics }),
     conflicts: outcome === 'query_incomplete' ? [] : (evidence.conflicts ?? []),
