@@ -93,3 +93,25 @@ def test_preview_retries_rotation_once(tmp_path, monkeypatch):
 
     monkeypatch.setattr(type(original), "open", rotate)
     assert preview_log(original, "%Y-%m-%d", "tail", 1) == (latest.name, ["new"], False)
+
+
+def test_latest_prefers_non_future_candidates_for_partial_formats(tmp_path):
+    cross_year = tmp_path / "year"
+    cross_year.mkdir()
+    for name in ("12-30.log", "12-31.log", "01-02.log"):
+        (cross_year / name).touch()
+    locator = LogLocator(cross_year / "12-30.log", "%m-%d")
+    now = datetime(2027, 1, 2, 10)
+    assert locator.latest(now) == cross_year / "01-02.log"
+    (cross_year / "01-02.log").unlink()
+    assert locator.latest(now) == cross_year / "12-31.log"
+
+    cross_midnight = tmp_path / "time"
+    cross_midnight.mkdir()
+    for name in ("23-30-00.log", "07-50-00.log"):
+        (cross_midnight / name).touch()
+    time_locator = LogLocator(cross_midnight / "23-30-00.log", "%H-%M-%S")
+    assert (
+        time_locator.latest(datetime(2026, 12, 24, 8, 0, 0))
+        == cross_midnight / "07-50-00.log"
+    )

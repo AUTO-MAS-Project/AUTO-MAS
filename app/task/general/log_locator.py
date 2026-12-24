@@ -122,7 +122,9 @@ class LogLocator:
     def latest(self, reference: datetime) -> Path | None:
         item = max(
             self.candidates(reference, preview=True),
+            # 缺年/缺日格式按 reference 补齐后会把跨年/昨夜旧日志落到未来，优先未超过当前的候选。
             key=lambda item: (
+                item.time <= reference,
                 item.time,
                 item.number,
                 item.path.stat().st_mtime_ns,
