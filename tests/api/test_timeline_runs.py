@@ -104,8 +104,8 @@ async def test_queue_with_only_a_script_file_is_one_block(
     scheduler, post, tmp_path, code, status
 ):
     manager, _, queues, _ = scheduler
-    path = tmp_path / "备份.bat"
-    path.write_text(f"@echo hello\n@exit /b {code}\n")
+    path = tmp_path / "备份.py"
+    path.write_text(f"print('hello')\nraise SystemExit({code})\n")
     qid, _ = await Config.create_queue(
         {"Info": {"IfScriptBeforeTask": True, "ScriptBeforeTask": str(path)}}
     )
@@ -124,8 +124,10 @@ async def test_queue_scripts_are_blocks_around_the_items(
     manager, _, _, sid = scheduler
     paths = {}
     for name, code in (("前", 0), ("后", 3)):
-        paths[name] = tmp_path / f"{name}.bat"
-        paths[name].write_text(f"@echo from-{name == '前'}\n@exit /b {code}\n")
+        paths[name] = tmp_path / f"{name}.py"
+        paths[name].write_text(
+            f"print('from-{name == '前'}')\nraise SystemExit({code})\n"
+        )
 
     async def run_script(self, script):
         await script.set_state(status="运行")
