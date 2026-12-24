@@ -13,6 +13,7 @@ import {
   addSkippedEntry,
   discoverInstallations,
   resolveDataRoots,
+  writeReportArchive,
   type CollectorState,
 } from './issueReportCore'
 import { addRecentInstallationFiles } from './issueReportFileSelection'
@@ -26,6 +27,7 @@ const yieldToEventLoop = () => new Promise<void>(resolve => setImmediate(resolve
 
 type InstallationRule = Extract<SpecialtyIssueReportRule, { kind: 'installation' }>
 type SourceDirectory = { root: string; relative: string; archiveDir: string }
+type ImageDirectory = SourceDirectory & { limit: number }
 
 function resolveSource(
   state: CollectorState,
@@ -43,34 +45,37 @@ function resolveSource(
   }
 }
 
-/** 一个来源组只保留最新截图，并保留原归档相对路径。 */
-function addLatestImage(state: CollectorState, directories: SourceDirectory[]): void {
-  let latest: { sourcePath: string; archivePath: string; mtimeMs: number } | undefined
-  for (const { root, relative, archiveDir } of directories) {
+/**
+ * 按目录收集最近的截图：目录内按修改时间新→旧排序，最多取 limit 张，
+ * 并保留原归档相对路径。多个目录各自遵守自己的 limit。
+ */
+function addRecentImages(state: CollectorState, directories: ImageDirectory[]): void {
+  for (const { root, relative, archiveDir, limit } of directories) {
     const sourceDir = resolveSource(state, root, relative, archiveDir)
     if (!sourceDir) continue
+    const candidates: Array<{ sourcePath: string; archivePath: string; mtimeMs: number }> = []
     addDirectory(state, sourceDir, archiveDir, {
       includeFile: isImage,
       addFile: (_, sourcePath, archivePath) => {
         try {
-          const mtimeMs = fs.statSync(sourcePath).mtimeMs
-          if (
-            !latest ||
-            mtimeMs > latest.mtimeMs ||
-            (mtimeMs === latest.mtimeMs && archivePath < latest.archivePath)
-          )
-            latest = { sourcePath, archivePath, mtimeMs }
+          candidates.push({ sourcePath, archivePath, mtimeMs: fs.statSync(sourcePath).mtimeMs })
         } catch {
           addSkippedEntry(state, archivePath, 0, '截图已消失或无法读取')
         }
       },
     })
+    candidates.sort(
+      (left, right) =>
+        right.mtimeMs - left.mtimeMs ||
+        (left.archivePath < right.archivePath ? -1 : left.archivePath > right.archivePath ? 1 : 0)
+    )
+    for (const candidate of candidates.slice(0, limit)) {
+      const count = state.entries.length
+      addDiagnosticFile(state, candidate.sourcePath, candidate.archivePath)
+      if (state.entries.length === count)
+        addSkippedEntry(state, candidate.archivePath, 0, '截图已消失或无法读取')
+    }
   }
-  if (!latest) return
-  const count = state.entries.length
-  addDiagnosticFile(state, latest.sourcePath, latest.archivePath)
-  if (state.entries.length === count)
-    addSkippedEntry(state, latest.archivePath, 0, '截图已消失或无法读取')
 }
 
 function listSnapshotDirectories(state: CollectorState, directory: string, archivePath: string) {
@@ -182,6 +187,7 @@ export async function createInstallationIssueReport(
   if (rule.requireInstallation && !installations.length)
     return { success: false, errorCode: 'no-installation' } as const
 
+  // —— 文字类优先：核心日志、历史、MAS 调试日志、配置与版本信息 ——
   for (const relative of rule.installationFiles) {
     if (!rule.preserveInstallationPaths) {
       addPerInstallationFile(state, installations, relative, archivePrefix)
@@ -221,48 +227,24 @@ export async function createInstallationIssueReport(
     })
     if (sourceDir) debugDirectories.push({ sourceDir, archiveDir: 'logs/frontend-runtime' })
   }
+  const ownDiagnosticDirectories = diagnosticImageDirectory
+    ? [...rule.diagnosticDirectories, diagnosticImageDirectory]
+    : rule.diagnosticDirectories
 
   for (const { sourceDir, archiveDir } of debugDirectories) {
     addDebugDirectory(
       state,
       sourceDir,
       archiveDir,
-      diagnosticImageDirectory
-        ? [...rule.diagnosticDirectories, diagnosticImageDirectory]
-        : rule.diagnosticDirectories,
-      file =>
-        (!rule.logOnly || /\.log(?:\.zip)?$/i.test(file) || isImage(file)) &&
-        !(
-          diagnosticImageDirectory &&
-          isImage(file) &&
-          path.relative(sourceDir, file).split(path.sep)[0] === diagnosticImageDirectory
-        )
+      ownDiagnosticDirectories,
+      file => (!rule.logOnly || /\.log(?:\.zip)?$/i.test(file)) && !isImage(file)
     )
     await yieldToEventLoop()
   }
 
-  if (diagnosticImageDirectory)
-    addLatestImage(
-      state,
-      debugDirectories.map(({ sourceDir, archiveDir }) => ({
-        root: sourceDir,
-        relative: diagnosticImageDirectory,
-        archiveDir: path.posix.join(archiveDir, diagnosticImageDirectory),
-      }))
-    )
-
+  addEngineLogs(state, dataRoots, rule)
   for (const installation of installations) {
     const archiveRoot = path.posix.join(archivePrefix, installation.label)
-    addLatestImage(
-      state,
-      rule.installationImageDirectories.map(relative => ({
-        root: installation.rootPath,
-        relative,
-        archiveDir: path.posix.join(archiveRoot, relative),
-      }))
-    )
-    for (const recent of rule.recentInstallationFiles)
-      addRecentInstallationFiles(state, installation, archivePrefix, recent)
     const conditional = rule.conditionalInstallationFile
     if (conditional) {
       const direct = conditional.directMarkers.every(marker =>
@@ -294,7 +276,6 @@ export async function createInstallationIssueReport(
     }
     await yieldToEventLoop()
   }
-  addEngineLogs(state, dataRoots, rule)
   if (rule.latestConfigurationSnapshot)
     addLatestConfigurationSnapshot(
       state,
@@ -303,11 +284,70 @@ export async function createInstallationIssueReport(
       rule.latestConfigurationSnapshot
     )
 
+  // —— 图片类其次：各目录按修改时间新→旧，只留自己的最近 N 张 ——
+  for (const { sourceDir, archiveDir } of debugDirectories) {
+    addDebugDirectory(state, sourceDir, archiveDir, ownDiagnosticDirectories, file => {
+      if (!isImage(file)) return false
+      return !(
+        diagnosticImageDirectory &&
+        path.relative(sourceDir, file).split(path.sep)[0] === diagnosticImageDirectory
+      )
+    })
+    await yieldToEventLoop()
+  }
+
+  if (diagnosticImageDirectory)
+    addRecentImages(
+      state,
+      debugDirectories.map(({ sourceDir, archiveDir }) => ({
+        root: sourceDir,
+        relative: diagnosticImageDirectory,
+        archiveDir: path.posix.join(archiveDir, diagnosticImageDirectory),
+        limit: 1,
+      }))
+    )
+
+  for (const installation of installations) {
+    const archiveRoot = path.posix.join(archivePrefix, installation.label)
+    addRecentImages(
+      state,
+      rule.installationImageDirectories.map(({ directory, limit }) => ({
+        root: installation.rootPath,
+        relative: directory,
+        archiveDir: path.posix.join(archiveRoot, directory),
+        limit,
+      }))
+    )
+    await yieldToEventLoop()
+  }
+
+  // —— 重型文件垫底：滚动日志、可能的崩溃转储 ——
+  for (const installation of installations) {
+    for (const recent of rule.recentInstallationFiles)
+      addRecentInstallationFiles(state, installation, archivePrefix, recent)
+    await yieldToEventLoop()
+  }
+
   const collectedCount = state.entries.filter(entry => entry.status !== 'skipped').length
   const incompleteCount = state.entries.filter(entry => entry.status !== 'included').length
   if (rule.requireInstallation && !collectedCount)
     return { success: false, errorCode: 'no-files' } as const
-  fs.mkdirSync(path.dirname(zipPath), { recursive: true })
-  await state.zip.writeZipPromise(zipPath)
-  return { success: true, collectedCount, incompleteCount, zipPath } as const
+  const volumes = await writeReportArchive(state, zipPath, {
+    splitVolumes: rule.splitVolumes,
+    manifest: rule.splitVolumes
+      ? {
+          report: 'installation',
+          configType: rule.configType,
+          archivePrefix: rule.archivePrefix,
+          displayName: rule.displayName,
+        }
+      : undefined,
+  })
+  return {
+    success: true,
+    collectedCount,
+    incompleteCount,
+    zipPath: volumes[0] ?? zipPath,
+    volumes,
+  } as const
 }

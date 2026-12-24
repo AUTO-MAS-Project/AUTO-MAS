@@ -62,11 +62,14 @@ function parseRecentInstallationFiles(value: unknown): RecentInstallationFiles[]
       !(reportDirectoryErrors === undefined || reportDirectoryErrors === true)
     )
       throw new Error('专项问题包滚动日志规则无效')
+    const normalizedExtension = extension?.toLowerCase()
+    // 崩溃转储按“最新一份”收录，不允许多份占满问题包
+    if (normalizedExtension === '.dmp' && limit !== 1) throw new Error('专项问题包滚动日志规则无效')
     return {
       directory,
       archiveDirectory,
       prefix,
-      extension: extension?.toLowerCase(),
+      extension: normalizedExtension,
       dateSuffix,
       order,
       limit,

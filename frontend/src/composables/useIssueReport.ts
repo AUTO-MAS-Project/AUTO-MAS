@@ -15,6 +15,8 @@ interface IssueReportResult {
   message?: string
   zipPath?: string
   directoryPaths?: string[]
+  /** 自动分卷后的全部 ZIP 路径，单卷时等于 [zipPath] */
+  volumes?: string[]
   error?: string
   incompleteCount?: number
 }

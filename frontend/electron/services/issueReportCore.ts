@@ -10,6 +10,7 @@ import { resolveReportSource } from './issueReportRules'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
+import * as zlib from 'zlib'
 import AdmZip = require('adm-zip')
 
 import { getLogger } from './logger'
@@ -18,6 +19,9 @@ const logger = getLogger('问题包')
 
 const MAX_ENTRY_BYTES = 25 * 1024 * 1024
 const MAX_ARCHIVE_BYTES = 95 * 1024 * 1024
+/** 分卷导出时的单卷上限：略低于 25 MB，保证压缩包可直接上传 GitHub Issue。 */
+export const MAX_VOLUME_BYTES = 24_500_000
+const REPORT_MANIFEST_FILE = 'manifest.json'
 const TEXT_EXTENSIONS = new Set([
   '.cfg',
   '.csv',
@@ -97,6 +101,8 @@ export interface CollectorState {
   /** 单个文件、整包的原始字节上限，不填按 25 MB / 95 MB */
   maxEntryBytes?: number
   maxArchiveBytes?: number
+  /** 开启分卷时单个分卷 ZIP 的字节上限，不填按 24.5 MB */
+  maxVolumeBytes?: number
 }
 
 function entryLimit(state: CollectorState): number {
@@ -934,6 +940,201 @@ export function addReportManifest(
 ): void {
   const manifest = { ...details, entries: state.entries }
   state.zip.addFile(archivePath, Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf-8'))
+}
+
+interface ArchiveMember {
+  name: string
+  data: Buffer
+}
+
+export interface ReportArchiveOptions {
+  /** 压缩后超过单卷上限时按条目顺序拆成多个分卷 */
+  splitVolumes?: boolean
+  /** 写入 manifest.json 的附加字段（清单会记录总卷数、各卷条目与跳过/截断说明） */
+  manifest?: Record<string, unknown>
+}
+
+/** 估算一个 ZIP 条目实际的字节上界：压缩后数据 + 头、目录与文件名开销。 */
+function zipMemberSizeBound(name: string, data: Buffer): number {
+  const nameBytes = Buffer.byteLength(name, 'utf8')
+  return zlib.deflateRawSync(data).byteLength + 30 + nameBytes + 46 + nameBytes + 22 + 64
+}
+
+function archiveMembers(state: CollectorState): ArchiveMember[] {
+  // AdmZip 内部按条目名排序，读回时不再保留收集顺序；这里按收集记录
+  // （state.entries）的顺序还原，分卷才能做到文字/配置优先落入第一卷。
+  const entries = new Map(
+    state.zip
+      .getEntries()
+      .filter(entry => !entry.isDirectory)
+      .map(entry => [entry.entryName, entry])
+  )
+  const used = new Set<string>()
+  const members: ArchiveMember[] = []
+  for (const item of state.entries) {
+    if (item.status === 'skipped' || used.has(item.path)) continue
+    const entry = entries.get(item.path)
+    if (!entry) continue
+    used.add(item.path)
+    members.push({ name: item.path, data: entry.getData() })
+  }
+  for (const [name, entry] of entries)
+    if (!used.has(name)) members.push({ name, data: entry.getData() })
+  return members
+}
+
+function buildReportManifest(
+  state: CollectorState,
+  details: Record<string, unknown>,
+  files: string[],
+  groups: ArchiveMember[][]
+): Buffer {
+  const manifest = {
+    ...details,
+    volumeCount: files.length,
+    volumes: files.map((file, index) => ({
+      file: path.basename(file),
+      entries: (groups[index] ?? []).map(member => member.name),
+    })),
+    entries: state.entries,
+  }
+  return Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf-8')
+}
+
+function volumeFileNames(zipPath: string, count: number): string[] {
+  if (count <= 1) return [zipPath]
+  const extension = path.extname(zipPath)
+  const base = extension ? zipPath.slice(0, -extension.length) : zipPath
+  const width = Math.max(2, String(count).length)
+  return Array.from(
+    { length: count },
+    (_, index) => `${base}-part${String(index + 1).padStart(width, '0')}${extension || '.zip'}`
+  )
+}
+
+/** 按条目顺序装入各分卷，首卷预留 manifest 体积；单个条目超限时仍独占一卷。 */
+function packArchiveMembers(
+  members: ArchiveMember[],
+  volumeLimit: number,
+  firstReserve: number
+): ArchiveMember[][] {
+  const bounds = members.map(member => zipMemberSizeBound(member.name, member.data))
+  const groups: ArchiveMember[][] = []
+  let current: ArchiveMember[] = []
+  let used = 0
+  let capacity = Math.max(1, volumeLimit - firstReserve)
+  for (const [index, member] of members.entries()) {
+    const bound = bounds[index]!
+    if (current.length && used + bound > capacity) {
+      groups.push(current)
+      current = []
+      used = 0
+      capacity = volumeLimit
+    }
+    current.push(member)
+    used += bound
+  }
+  groups.push(current)
+  return groups
+}
+
+function buildVolumeBuffers(groups: ArchiveMember[][], manifest?: Buffer): Buffer[] {
+  return groups.map((group, index) => {
+    const zip = new AdmZip()
+    for (const member of group) zip.addFile(member.name, member.data)
+    if (index === 0 && manifest) zip.addFile(REPORT_MANIFEST_FILE, manifest)
+    return zip.toBuffer()
+  })
+}
+
+/** 逐卷先写 `.tmp` 再原子重命名；任一卷失败时清理本次写出的分卷与临时文件。 */
+function writeArchiveVolumes(files: string[], buffers: Buffer[]): void {
+  const written: string[] = []
+  try {
+    for (const [index, buffer] of buffers.entries()) {
+      const target = files[index]!
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      const temporary = `${target}.tmp`
+      fs.writeFileSync(temporary, buffer)
+      fs.renameSync(temporary, target)
+      written.push(target)
+    }
+  } catch (error) {
+    for (const [index, target] of files.entries()) {
+      try {
+        if (index < written.length) fs.rmSync(target, { force: true })
+        fs.rmSync(`${target}.tmp`, { force: true })
+      } catch {
+        // 清理失败不覆盖原始写入错误
+      }
+    }
+    throw error
+  }
+}
+
+/**
+ * 把已收集并脱敏的条目写入磁盘。未开启分卷时写单个 zipPath；
+ * 开启分卷且压缩后超过单卷上限时按条目顺序切成 `<name>-part01.zip`、`-part02.zip`…，
+ * manifest.json 放在第一卷并记录各卷清单。返回实际写入的卷路径（单卷为 `[zipPath]`）。
+ */
+export async function writeReportArchive(
+  state: CollectorState,
+  zipPath: string,
+  options: ReportArchiveOptions = {}
+): Promise<string[]> {
+  const members = archiveMembers(state)
+  if (options.splitVolumes !== true) {
+    const buffer = options.manifest
+      ? buildVolumeBuffers(
+          [members],
+          buildReportManifest(state, options.manifest, [zipPath], [members])
+        )[0]!
+      : state.zip.toBuffer()
+    writeArchiveVolumes([zipPath], [buffer])
+    return [zipPath]
+  }
+
+  const volumeLimit = Math.max(1, state.maxVolumeBytes ?? MAX_VOLUME_BYTES)
+  const singleBuffer = buildVolumeBuffers(
+    [members],
+    buildReportManifest(state, options.manifest ?? {}, [zipPath], [members])
+  )[0]!
+  if (singleBuffer.byteLength <= volumeLimit) {
+    writeArchiveVolumes([zipPath], [singleBuffer])
+    return [zipPath]
+  }
+
+  let capacity = volumeLimit
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const initialGroups = packArchiveMembers(members, capacity, 0)
+    const initialNames = volumeFileNames(zipPath, initialGroups.length)
+    let reserve = zipMemberSizeBound(
+      REPORT_MANIFEST_FILE,
+      buildReportManifest(state, options.manifest ?? {}, initialNames, initialGroups)
+    )
+    let groups = packArchiveMembers(members, capacity, reserve)
+    let names = volumeFileNames(zipPath, groups.length)
+    let manifest = buildReportManifest(state, options.manifest ?? {}, names, groups)
+    const manifestBound = zipMemberSizeBound(REPORT_MANIFEST_FILE, manifest)
+    if (manifestBound > reserve) {
+      reserve = manifestBound
+      groups = packArchiveMembers(members, capacity, reserve)
+      names = volumeFileNames(zipPath, groups.length)
+      manifest = buildReportManifest(state, options.manifest ?? {}, names, groups)
+    }
+    const buffers = buildVolumeBuffers(groups, manifest)
+    const overflow = buffers.reduce(
+      (largest, buffer) => Math.max(largest, buffer.byteLength - volumeLimit),
+      0
+    )
+    if (overflow <= 0) {
+      writeArchiveVolumes(names, buffers)
+      return names
+    }
+    // 估算偏差兜底：收紧每卷容量后重新切分
+    capacity = Math.max(1, capacity - overflow - 4096)
+  }
+  throw new Error('问题包分卷失败：分卷仍超过单卷大小限制')
 }
 
 /** 诊断包保留其它证据，历史读取故障明确记入清单；历史读取本身仍抛出异常。 */

@@ -1,4 +1,5 @@
 import * as fs from 'fs'
+import { randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import * as os from 'os'
 import * as path from 'path'
@@ -12,8 +13,10 @@ import { parseSpecialtyIssueReportRule } from './specialtyIssueReportRules'
 import {
   addDebugDirectory,
   addDiagnosticFile,
+  addDiagnosticText,
   CollectorState,
   maskVerbatimJsonText,
+  writeReportArchive,
 } from './issueReportCore'
 
 vi.mock('fs', { spy: true })
@@ -613,5 +616,206 @@ describe('ZZZ-OD 插件配置的问题包', () => {
     expect(registry).toContain('instance_list')
     expect(registry).not.toContain('CONFIG_SECRET')
     expect(pathsOf(zip.getEntries())).not.toContain('zzzod/zzzod-1/config/01/game_account.yml')
+  })
+})
+
+describe('问题包自动分卷与多截图目录', () => {
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'issue-report-split-'))
+  })
+
+  afterEach(() => {
+    vi.mocked(fs.renameSync).mockRestore()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('安装截图目录按各自张数收集并按修改时间优先保留较新的文件', async () => {
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: [{ uid: '1', type: 'MaaConfig' }],
+        data: { '1': { Info: { Path: path.join(root, 'installation') } } },
+      })
+    )
+    write('installation/debug/interface/old.png', 'old')
+    write('installation/debug/interface/middle.png', 'middle')
+    write('installation/debug/interface/new.png', 'new')
+    write('installation/debug/on_error/error-old.png', 'error-old')
+    write('installation/debug/on_error/error-new.png', 'error-new')
+    fs.utimesSync(path.join(root, 'installation/debug/interface/old.png'), 100, 100)
+    fs.utimesSync(path.join(root, 'installation/debug/interface/middle.png'), 200, 200)
+    fs.utimesSync(path.join(root, 'installation/debug/interface/new.png'), 300, 300)
+    fs.utimesSync(path.join(root, 'installation/debug/on_error/error-old.png'), 100, 100)
+    fs.utimesSync(path.join(root, 'installation/debug/on_error/error-new.png'), 200, 200)
+
+    const output = path.join(root, 'report.zip')
+    const rule = installationRule('maa_adapter', 'MaaConfig', 'maa', {
+      installationPathField: 'Path',
+      installationImageDirectories: [
+        { directory: 'debug/interface', limit: 2 },
+        { directory: 'debug/on_error', limit: 1 },
+      ],
+    })
+    expect((await createInstallationIssueReport(root, output, rule)).success).toBe(true)
+
+    const names = pathsOf(new AdmZip(output).getEntries())
+    expect(names).toContain('maa/maa-1/debug/interface/new.png')
+    expect(names).toContain('maa/maa-1/debug/interface/middle.png')
+    expect(names).toContain('maa/maa-1/debug/on_error/error-new.png')
+    expect(names).not.toContain('maa/maa-1/debug/interface/old.png')
+    expect(names).not.toContain('maa/maa-1/debug/on_error/error-old.png')
+  })
+
+  it('校验截图目录与分卷规则，字符串目录默认为一张', () => {
+    expect(() =>
+      installationRule('maa_adapter', 'MaaConfig', 'maa', {
+        installationPathField: 'Path',
+        installationImageDirectories: [{ directory: 'debug/interface', limit: 0 }],
+      })
+    ).toThrow('截图目录规则无效')
+    expect(() =>
+      installationRule('maa_adapter', 'MaaConfig', 'maa', {
+        installationPathField: 'Path',
+        installationImageDirectories: [{ directory: 'debug/interface', limit: 21 }],
+      })
+    ).toThrow('截图目录规则无效')
+    expect(() =>
+      installationRule('maa_adapter', 'MaaConfig', 'maa', {
+        installationPathField: 'Path',
+        splitVolumes: 'yes',
+      })
+    ).toThrow('收集选项无效')
+    const rule = installationRule('maa_adapter', 'MaaConfig', 'maa', {
+      installationPathField: 'Path',
+      installationImageDirectories: ['debug/interface'],
+      splitVolumes: true,
+    })
+    expect(rule.installationImageDirectories).toEqual([{ directory: 'debug/interface', limit: 1 }])
+    expect(rule.splitVolumes).toBe(true)
+  })
+
+  it('开启分卷但未超限时写单个 ZIP 并由 manifest 记录卷清单', async () => {
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: [{ uid: '1', type: 'MaaConfig' }],
+        data: { '1': { Info: { Path: path.join(root, 'installation') } } },
+      })
+    )
+    write('installation/debug/gui.log', 'password=split-private\n')
+    const output = path.join(root, 'report.zip')
+    const rule = installationRule('maa_adapter', 'MaaConfig', 'maa', {
+      installationPathField: 'Path',
+      installationFiles: ['debug/gui.log'],
+      splitVolumes: true,
+    })
+    await expect(createInstallationIssueReport(root, output, rule)).resolves.toMatchObject({
+      success: true,
+      zipPath: output,
+      volumes: [output],
+    })
+
+    const zip = new AdmZip(output)
+    expect(JSON.parse(zip.readAsText('manifest.json'))).toMatchObject({
+      report: 'installation',
+      configType: 'MaaConfig',
+      volumeCount: 1,
+      volumes: [{ file: path.basename(output), entries: ['maa/maa-1/gui.log'] }],
+    })
+    const log = zip.readAsText('maa/maa-1/gui.log')
+    expect(log).toContain('password=***')
+    expect(log).not.toContain('split-private')
+  })
+
+  it('按收集顺序分卷时文字与脱敏配置优先落入第一卷', async () => {
+    const state: CollectorState = {
+      zip: new AdmZip(),
+      entries: [],
+      archiveBytes: 0,
+      maxVolumeBytes: 2000,
+    }
+    addDiagnosticText(state, 'password=split-secret\n', 'logs/auto-mas/core.log')
+    const imagePath = path.join(root, 'big.png')
+    fs.writeFileSync(imagePath, randomBytes(1500))
+    addDiagnosticFile(state, imagePath, 'maa/maa-1/debug/interface/big.png')
+
+    const output = path.join(root, 'report.zip')
+    const volumes = await writeReportArchive(state, output, {
+      splitVolumes: true,
+      manifest: { report: 'installation', configType: 'MaaConfig' },
+    })
+    expect(volumes).toEqual([
+      path.join(root, 'report-part01.zip'),
+      path.join(root, 'report-part02.zip'),
+    ])
+    expect(fs.existsSync(output)).toBe(false)
+
+    const first = new AdmZip(volumes[0])
+    const second = new AdmZip(volumes[1])
+    expect(JSON.parse(first.readAsText('manifest.json'))).toMatchObject({
+      report: 'installation',
+      configType: 'MaaConfig',
+      volumeCount: 2,
+      volumes: [
+        { file: 'report-part01.zip', entries: ['logs/auto-mas/core.log'] },
+        { file: 'report-part02.zip', entries: ['maa/maa-1/debug/interface/big.png'] },
+      ],
+    })
+    const log = first.readAsText('logs/auto-mas/core.log')
+    expect(log).toBe('password=***\n')
+    expect(second.getEntry('maa/maa-1/debug/interface/big.png')).not.toBeNull()
+    for (const volume of volumes) expect(fs.statSync(volume).size).toBeLessThanOrEqual(2000)
+    expect(fs.readdirSync(root).filter(name => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('分卷写入失败时清理 .tmp 与已写出的残片', async () => {
+    const state: CollectorState = {
+      zip: new AdmZip(),
+      entries: [],
+      archiveBytes: 0,
+      maxVolumeBytes: 2000,
+    }
+    for (const index of [1, 2, 3]) {
+      const imagePath = path.join(root, `big-${index}.png`)
+      fs.writeFileSync(imagePath, randomBytes(900))
+      addDiagnosticFile(state, imagePath, `maa/maa-1/debug/interface/big-${index}.png`)
+    }
+    const nativeRename = fs.renameSync
+    let renames = 0
+    vi.mocked(fs.renameSync).mockImplementation((...args) => {
+      renames += 1
+      if (renames === 2) throw new Error('rename failed')
+      return Reflect.apply(nativeRename, fs, args)
+    })
+    const output = path.join(root, 'report.zip')
+    await expect(writeReportArchive(state, output, { splitVolumes: true })).rejects.toThrow(
+      'rename failed'
+    )
+    expect(fs.readdirSync(root).filter(name => name.startsWith('report'))).toEqual([])
+  })
+
+  it('滚动日志规则只允许保留一份崩溃转储', () => {
+    const recentInstallationFiles = (limit: number) => [
+      {
+        directory: 'debug/dumps',
+        archiveDirectory: 'dumps',
+        prefix: 'crash-',
+        extension: '.dmp',
+        order: 'modified',
+        limit,
+      },
+    ]
+    expect(() =>
+      installationRule('maa_adapter', 'MaaConfig', 'maa', {
+        installationPathField: 'Path',
+        recentInstallationFiles: recentInstallationFiles(2),
+      })
+    ).toThrow('滚动日志规则无效')
+    expect(
+      installationRule('maa_adapter', 'MaaConfig', 'maa', {
+        installationPathField: 'Path',
+        recentInstallationFiles: recentInstallationFiles(1),
+      }).recentInstallationFiles[0].limit
+    ).toBe(1)
   })
 })
