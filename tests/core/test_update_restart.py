@@ -6,7 +6,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -15,14 +15,12 @@ from fastapi import FastAPI
 from app import core
 from app.api import core as core_api
 from app.config import config_manager
-from app.core import ChangeGate, timer
+from app.core import ChangeGate, local_control_auth, timer
 from app.core.change_drain import ChangeConflict, TaskAdmissionClosed
-from app.core.desktop_session import lifecycle as desktop_lifecycle
 from app.core.lifecycle import _ShutdownCoordinator
 from app.core.startup import StartupActivation
 from app.core.ws import protocol
-from app.models.config import QueueConfig
-from app.models.schema import WSEnvelope
+from app.execution_session import sessions
 from app.models.task import TaskMode, TaskTriggerReason
 from tests.support.queue import make_queue
 from tests.support.scheduler import Builtin
@@ -41,14 +39,16 @@ def environment(monkeypatch):
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(ChangeGate, "_active", None)
+    monkeypatch.setattr(ChangeGate, "_quitting", False)
+    monkeypatch.setattr(sessions, "_quitting", False)
     monkeypatch.setattr(config_manager, "_change_pending", False)
 
 
 @pytest.fixture
 def desktop_control_headers(monkeypatch):
     token = "test-desktop-control-token"
-    monkeypatch.setattr(desktop_lifecycle, "_control_token", token)
-    return {desktop_lifecycle.CONTROL_HEADER: token}
+    monkeypatch.setattr(local_control_auth, "_control_token", token)
+    return {local_control_auth.CONTROL_HEADER: token}
 
 
 def _setup_coordinator(
@@ -82,6 +82,46 @@ def _local_client(app, headers=None):
 
 
 @pytest.mark.asyncio
+async def test_exit_waits_for_accepted_session_operation_before_teardown(monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    coordinator, server, _, teardown, _ = _setup_coordinator(monkeypatch)
+    quitting = asyncio.Event()
+    begin_quit = ChangeGate.begin_quit
+
+    def begin_observed_quit():
+        begin_quit()
+        quitting.set()
+
+    monkeypatch.setattr(ChangeGate, "begin_quit", begin_observed_quit)
+
+    async def operation():
+        async with ChangeGate.session_operation():
+            entered.set()
+            await release.wait()
+
+    task = asyncio.create_task(operation())
+    await asyncio.wait_for(entered.wait(), 2)
+    request = asyncio.create_task(coordinator.request_exit(reason="restart"))
+    try:
+        await asyncio.wait_for(quitting.wait(), 2)
+        assert not request.done()
+        teardown.assert_not_awaited()
+        with pytest.raises(TaskAdmissionClosed):
+            async with ChangeGate.session_operation():
+                pass
+        release.set()
+        await task
+        assert await asyncio.wait_for(request, 2)
+        assert coordinator._exit_task is not None
+        await asyncio.wait_for(coordinator._exit_task, 2)
+    finally:
+        release.set()
+        await asyncio.gather(task, request, return_exceptions=True)
+    teardown.assert_awaited_once()
+    assert server.should_exit
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("reason", "internal"),
     [
@@ -108,7 +148,7 @@ async def test_exit_reasons_notices_and_first_reason_lock(
     ChangeGate.begin("owner", "wait")
     async with _local_client(app, desktop_control_headers) as client:
         if internal:
-            assert coordinator.request_exit(reason=reason)
+            assert await coordinator.request_exit(reason=reason)
         else:
             assert (
                 await client.post("/api/core/close", json={"reason": reason})
@@ -237,9 +277,9 @@ async def test_development_close_preserves_backend_and_lease(
         core.TaskManager, "stop_task", AsyncMock(side_effect=stop_tasks)
     )
     monkeypatch.setattr(core.Power, "cancel_power_task", AsyncMock())
-    assert coordinator.request_close("normal", preserve_backend=True)
+    assert await coordinator.request_close("normal", preserve_backend=True)
     with pytest.raises(ChangeConflict, match="正在清理"):
-        coordinator.request_close("update_restart", preserve_backend=False)
+        await coordinator.request_close("update_restart", preserve_backend=False)
     await coordinator._exit_task
     assert coordinator.exit_reason is None and not server.should_exit
     teardown.assert_not_awaited()
@@ -334,16 +374,15 @@ async def test_update_restart_skips_startup_and_dedups_due_slots(
 
     seen = []
 
-    async def record(node, *, trigger, require_desktop):
+    async def record(mode, tasks, *, trigger):
+        node = tasks[0]
         seen.append((node.uid, trigger))
         if trigger == TaskTriggerReason.CYCLE:
             queues[node.uid].Cycle.LastRunAt = now
             await queues[node.uid].commit()
 
-    monkeypatch.setattr(timer.DesktopSessionLifecycle, "start_configured_task", record)
+    monkeypatch.setattr(core.TaskManager, "start", record)
     clock = timer._MainTimer()
-    sign = Mock()
-    monkeypatch.setattr(clock, "schedule_community_for_startup", sign)
     for name in ("second_task", "wakeup_task", "hour_task", "calendar_task"):
         monkeypatch.setattr(clock, name, AsyncMock())
     first = asyncio.create_task(clock._start_automatic_work())
@@ -358,7 +397,6 @@ async def test_update_restart_skips_startup_and_dedups_due_slots(
     assert seen == [(uid, TaskTriggerReason.TIMED) for uid in due_ids] + [
         (str(cycle_id), TaskTriggerReason.CYCLE)
     ]
-    sign.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -379,13 +417,13 @@ async def test_update_restart_keeps_exact_cursor_unless_explicit_wakeup(
         monkeypatch.setenv("AUTO_MAS_SCHEDULED_WAKEUP", "1")
     uid, _ = await make_queue(queues, sid, now=now, timed=True, cycle=False)
     accept = AsyncMock()
-    monkeypatch.setattr(timer.DesktopSessionLifecycle, "start_configured_task", accept)
+    monkeypatch.setattr(core.TaskManager, "start", accept)
     clock = timer._MainTimer()
     if not wakeup:
         assert clock.timed_resume_from == cursor
     await clock.timed_start()
     await clock.timed_start()
-    assert [call.args[0].uid for call in accept.await_args_list] == (
+    assert [call.args[1][0].uid for call in accept.await_args_list] == (
         [str(uid)] if wakeup else []
     )
 
@@ -415,14 +453,15 @@ async def test_seal_during_first_and_partial_timer_scan(scheduler, monkeypatch):
     # 2. 半轮扫描时被封口：只保留未受理队列重试，不重复触发已受理队列
     seen = []
 
-    async def accept(node, *, trigger, require_desktop):
+    async def accept(mode, tasks, *, trigger):
+        node = tasks[0]
         if node.uid == str(second) and (node.uid, "blocked") not in seen:
             ChangeGate.begin("update", "wait")
             seen.append((node.uid, "blocked"))
             raise TaskAdmissionClosed()
         seen.append((node.uid, trigger.value))
 
-    monkeypatch.setattr(timer.DesktopSessionLifecycle, "start_configured_task", accept)
+    monkeypatch.setattr(core.TaskManager, "start", accept)
     await clock.timed_start(startup=True)
     assert ChangeGate.snapshot()["timedResumeFrom"] == expected_cursor
     ChangeGate.abort("update")
@@ -439,7 +478,7 @@ async def test_seal_during_first_and_partial_timer_scan(scheduler, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_snapshot_handoff_and_desktop_login_recovery(
+async def test_snapshot_handoff_keeps_timed_admission(
     scheduler, monkeypatch, desktop_control_headers
 ):
     _, _, queues, sid = scheduler
@@ -455,9 +494,7 @@ async def test_snapshot_handoff_and_desktop_login_recovery(
     old_timer = timer._MainTimer()
     monkeypatch.setattr(core, "MainTimer", old_timer)
     old_accept = AsyncMock()
-    monkeypatch.setattr(
-        timer.DesktopSessionLifecycle, "start_configured_task", old_accept
-    )
+    monkeypatch.setattr(core.TaskManager, "start", old_accept)
     await old_timer.timed_start()
 
     app = FastAPI()
@@ -490,12 +527,11 @@ async def test_snapshot_handoff_and_desktop_login_recovery(
     main_module.prepare_startup_activation()
     new_seen = []
 
-    async def new_accept(node, *, trigger, require_desktop):
+    async def new_accept(mode, tasks, *, trigger):
+        node = tasks[0]
         new_seen.append((node.uid, trigger))
 
-    monkeypatch.setattr(
-        timer.DesktopSessionLifecycle, "start_configured_task", new_accept
-    )
+    monkeypatch.setattr(core.TaskManager, "start", new_accept)
     new_timer = timer._MainTimer()
     monkeypatch.setattr(core, "MainTimer", new_timer)
     for name in ("second_task", "wakeup_task", "hour_task", "calendar_task"):
@@ -512,71 +548,72 @@ async def test_snapshot_handoff_and_desktop_login_recovery(
 
 
 @pytest.mark.asyncio
-async def test_undelivered_timed_login_survives_next_minute(scheduler, monkeypatch):
-    _, _, queues, sid = scheduler
-    now = datetime(2026, 12, 6, 12, 5, 30).astimezone()
-    monkeypatch.setattr(timer, "_local_now", lambda: now)
-    _, queue = await make_queue(queues, sid, now=now, timed=True, cycle=False)
-    queue.Info.ExecutionSession = "desktop"
-    await queue.commit()
-    clock = timer._MainTimer()
-    clock.ensure_timed_cursor(now - timedelta(minutes=1))
-    monkeypatch.setattr(
-        timer.DesktopSessionLifecycle,
-        "start_configured_task",
-        AsyncMock(side_effect=desktop_lifecycle.DesktopSessionDisconnected("未连接")),
-    )
-    send = core.Publisher.send
-    send.return_value = False
-    await clock.timed_start()
-    notice = send.await_args
-    assert notice.kwargs["type"] == protocol.DESKTOP_SESSION_LOGIN_NEEDED
-    now += timedelta(minutes=1)
-    await clock.timed_start()
-    send.reset_mock()
-    send.return_value = True
-    await clock.send_pending_desktop_login()
-    await clock.timed_start()
-    await clock.send_pending_desktop_login()
-    assert send.await_args_list == [notice]
+async def test_update_close_checks_same_lease_after_last_snapshot(
+    scheduler, monkeypatch, desktop_control_headers
+):
+    coordinator, _, _, teardown, app = _setup_coordinator(monkeypatch)
+    monkeypatch.setattr(core, "TaskManager", scheduler[0])
+    owner = {"ownerId": "operation:upgrade"}
+    begin = owner | {"policy": "wait", "instanceId": ChangeGate.instance_id}
+    path = "/api/core/change-drain"
+    async with _local_client(app, desktop_control_headers) as client:
+        stale = await client.post(path + "/begin", json=begin | {"instanceId": "old"})
+        assert stale.status_code == 409 and ChangeGate.active is None
+        lease = (await client.post(path + "/begin", json=begin)).json()["leaseId"]
+        assert (await client.post(path + "/abort", json=owner)).status_code == 200
+        renewed = (await client.post(path + "/begin", json=begin)).json()["leaseId"]
+        assert lease and renewed and lease != renewed
+        stale = await client.post(path + "/abort", json=owner | {"leaseId": lease})
+        assert stale.status_code == 409
+        for token, expected in ((lease, 409), (renewed, 200)):
+            reply = await client.post(
+                "/api/core/close",
+                headers={"X-Mas-Change-Lease": token},
+                json={"reason": "update_restart"},
+            )
+            assert reply.status_code == expected
+            if expected == 409:
+                teardown.assert_not_awaited()
+                assert coordinator.exit_reason is None
+        await coordinator._exit_task
+        teardown.assert_awaited_once()
+        assert coordinator.exit_reason == "update_restart"
 
 
 @pytest.mark.asyncio
-async def test_desktop_reconnect_during_change_resumes_after_abort(
-    scheduler, monkeypatch
+@pytest.mark.parametrize("supervised", [False, True])
+async def test_supervised_upgrade_starts_teardown_only_on_runtime_close(
+    scheduler, monkeypatch, desktop_control_headers, supervised
 ):
-    _, _, queues, _ = scheduler
-    desktop_qid = queues.add(
-        QueueConfig,
-        payload={"Info": {"StartUpMode": "Always", "ExecutionSession": "desktop"}},
-    )
-    await queues.commit()
-    clock = timer._MainTimer()
-    start = AsyncMock(
-        side_effect=desktop_lifecycle.DesktopSessionDisconnected("未连接")
-    )
-    monkeypatch.setattr(timer.DesktopSessionLifecycle, "start_configured_task", start)
-    await clock.timed_start(startup=True)
-    notices = [
-        c
-        for c in core.Publisher.send.await_args_list
-        if c.kwargs["type"] == protocol.DESKTOP_SESSION_LOGIN_NEEDED
-    ]
-    assert len(notices) == 1
-    reply = WSEnvelope(
-        id=protocol.ID_MAIN,
-        type=protocol.DESKTOP_SESSION_LOGIN_FINISHED,
-        data={**notices[0].kwargs["data"], "retryStartup": True},
-    )
-    ChangeGate.begin("update", "wait")
-    core.Publisher.send.reset_mock()
-    await clock.send_pending_desktop_login()
-    core.Publisher.send.assert_not_awaited()
-    clock.finish_desktop_login(reply)
-    start.reset_mock()
-    start.side_effect = None
-    await clock.timed_start()
-    start.assert_not_awaited()
-    ChangeGate.abort("update")
-    await clock.timed_start()
-    assert [c.args[0].uid for c in start.await_args_list] == [str(desktop_qid)]
+    coordinator, server, send, teardown, app = _setup_coordinator(monkeypatch)
+    monkeypatch.setattr(core, "TaskManager", scheduler[0])
+    monkeypatch.setattr("app.core.lifecycle.is_supervised", lambda: supervised)
+    close_sessions = AsyncMock()
+    monkeypatch.setattr(sessions, "shutdown", close_sessions)
+    async with _local_client(app, desktop_control_headers) as client:
+        base = "/api/core/change-drain"
+        owner = {"ownerId": "operation:test"}
+        lease = (
+            await client.post(base + "/begin", json=owner | {"policy": "wait"})
+        ).json()["leaseId"]
+        assert (
+            await client.post(base + "/prepare-update-exit", json={"leaseId": "stale"})
+        ).status_code == 409
+        assert (
+            await client.post(base + "/prepare-update-exit", json={"leaseId": lease})
+        ).status_code == 200
+        assert close_sessions.await_count == int(supervised)
+        assert coordinator.exit_reason is None and not server.should_exit
+        teardown.assert_not_awaited()
+        denied = await client.post(
+            base + "/abort",
+            json=owner | {"leaseId": lease, "instanceId": ChangeGate.instance_id},
+        )
+        assert (
+            denied.status_code == 409
+            and denied.json()["detail"]["reason"] == "exit_pending"
+        )
+        assert (await client.post("/api/core/close")).status_code == 200
+        await coordinator._exit_task
+        teardown.assert_awaited_once()
+        assert server.should_exit and coordinator.exit_reason == "update_restart"

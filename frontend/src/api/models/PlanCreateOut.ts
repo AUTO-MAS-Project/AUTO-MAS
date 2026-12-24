@@ -25,4 +25,3 @@ export type PlanCreateOut = {
      */
     data: PlanConfigData;
 };
-

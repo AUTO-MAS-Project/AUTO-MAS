@@ -435,8 +435,8 @@ def test_dot_negative_case_type_checking_vs_runtime_sdk_exports(tmp_path: Path) 
             "types_only.py": (
                 "from typing import TYPE_CHECKING\n"
                 "if TYPE_CHECKING:\n"
-                "    from auto_mas_core import CollectionChangeEvent\n\n"
-                "def ok_hint(ev: 'CollectionChangeEvent') -> None:\n"
+                "    from auto_mas_core import NonExistentTypeSymbol\n\n"
+                "def ok_hint(ev: 'NonExistentTypeSymbol') -> None:\n"
                 "    return None\n"
             ),
             "runtime_bad.py": "from auto_mas_core import NonExistentRuntimeSymbol\n",
@@ -469,6 +469,31 @@ def test_dot_negative_case_core_version_mismatch_and_reserved_id(
     cats = {(f.rule, f.category) for f in findings}
     assert ("BASE-S01", "PACKAGING_METADATA_VIOLATION") in cats
     assert ("BASE-S03", "CORE_VERSION_MISMATCH") in cats
+
+
+def test_type_only_imports_are_exempt_from_base_s05(tmp_path: Path) -> None:
+    """TYPE_CHECKING 分支的导入不进入运行期，不触发 app.* / 跨插件导入拦截。"""
+    peer = _write_plugin(
+        tmp_path, plugin_id="peer_type_only", pkg_name="peer_type_only"
+    )
+    proj = _write_plugin(
+        tmp_path,
+        plugin_id="type_only_imports",
+        pkg_name="type_only_imports",
+        init_code=(
+            "from typing import TYPE_CHECKING\n"
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n\n"
+            "if TYPE_CHECKING:\n"
+            "    from app.core import config\n"
+            "    import peer_type_only\n\n"
+            "class TypeOnlyPlugin(BasePlugin):\n"
+            "    pass\n\n"
+            "PLUGIN = TypeOnlyPlugin\n"
+            'PLUGIN_API_VERSION = "6"\n'
+        ),
+    )
+    findings = run_compliance_check([peer, proj]).findings
+    assert not [f for f in findings if f.rule == "BASE-S05"]
 
 
 def test_base_and_game_static_boundaries(tmp_path: Path) -> None:
@@ -729,7 +754,7 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
             "from typing import TYPE_CHECKING\n"
             "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
             "if TYPE_CHECKING:\n"
-            "    from auto_mas_core import CollectionChangeEvent\n"
+            "    from auto_mas_core import NonExistentTypeSymbol\n"
             "class P(BasePlugin):\n"
             "    pass\n"
             "PLUGIN = P\n",
@@ -743,7 +768,7 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
         plugin_id="wheel_bad",
         rule="BASE-S06",
         category="SDK_TYPE_EXPORT_MISSING",
-        symbol="auto_mas_core.CollectionChangeEvent",
+        symbol="auto_mas_core.NonExistentTypeSymbol",
         expires_at=date.today() + timedelta(days=30),
         reason="transition",
     )
@@ -811,73 +836,34 @@ def test_regression_5_non_table_project_does_not_abort_batch(tmp_path: Path) -> 
     assert not any("batch_good" in f.file for f in report.findings)
 
 
-def test_regression_6_dev_core_version_matches_effective_core_version(
+def test_dev_and_release_checks_use_actual_sdk_without_environment_override(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """回归 #6：开发预检对齐 #2322 effective_core_version() 与 AUTO_MAS_DEV_CORE_VERSION，生产模式严格用实际版本。"""
+    """开发、发行校验都使用同一 SDK 声明，不被环境变量伪装成兼容版本。"""
+    from app.plugin.uv.environment import effective_core_version
+
+    actual = effective_core_version()
     proj = _write_plugin(
         tmp_path,
         plugin_id="beta2_plugin",
         pkg_name="beta2_plugin",
-        deps=["auto-mas-core>=5.10.0b2"],
+        deps=[f"auto-mas-core=={actual}"],
     )
-    monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "v5.10.0-beta.2")
+    monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "99.0")
     dev_report = run_compliance_check([proj], release_mode=False)
     assert not any(f.category == "CORE_VERSION_MISMATCH" for f in dev_report.findings)
-    assert dev_report.host_core_version == "5.10.0b2"
+    assert dev_report.host_core_version == actual
 
     monkeypatch.delenv("AUTO_MAS_DEV_CORE_VERSION", raising=False)
     prod_report = run_compliance_check([proj], release_mode=True)
-    assert any(f.category == "CORE_VERSION_MISMATCH" for f in prod_report.findings)
+    assert not any(f.category == "CORE_VERSION_MISMATCH" for f in prod_report.findings)
+    assert prod_report.host_core_version == actual
 
 
-def test_regression_4_and_5_shared_dev_allowlist_and_loader_quarantine(
+def test_loader_dev_quarantine_blocks_bad_candidate_without_executing(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """回归 #4 & #5：开发白名单供预检与宿主 discover 共用；单候选违约仅拦自己不拖死健康插件。"""
-    from app.plugin.runtime.dev_selection import (
-        is_local_source_selected,
-        selected_dev_plugins,
-    )
-
-    p1 = _write_plugin(tmp_path, plugin_id="plug_one", pkg_name="plug_one")
-    p2 = _write_plugin(tmp_path, plugin_id="plug_two", pkg_name="plug_two")
-    core_dir = tmp_path / "auto_mas_core"
-    core_dir.mkdir()
-
-    monkeypatch.setenv("AUTO_MAS_DEV_PLUGINS", "plug_one")
-    selected = selected_dev_plugins(tmp_path)
-    assert selected is not None
-    assert is_local_source_selected(p1, selected) is True
-    assert is_local_source_selected(core_dir, selected) is True
-    assert is_local_source_selected(p2, selected) is False
-
-    # 未配置时保持默认全量扫描（返回 None）；配置语法错或 plugins 类型错时只保留核心，绝不回退全量扫描
-    monkeypatch.delenv("AUTO_MAS_DEV_PLUGINS", raising=False)
-    assert selected_dev_plugins(tmp_path) is None
-
-    toml_file = tmp_path / ".automas-dev-plugins.toml"
-    toml_file.write_text("plugins = [\n", encoding="utf-8")
-    bad_syntax = selected_dev_plugins(tmp_path)
-    assert bad_syntax == {"auto_mas_core"}
-    assert is_local_source_selected(core_dir, bad_syntax) is True
-    assert is_local_source_selected(p1, bad_syntax) is False
-    assert is_local_source_selected(p2, bad_syntax) is False
-
-    for invalid_toml in ('plugins = "plug_one"\n', "plugins = [123]\n", "other = 1\n"):
-        toml_file.write_text(invalid_toml, encoding="utf-8")
-        bad_type = selected_dev_plugins(tmp_path)
-        assert bad_type == {"auto_mas_core"}
-        assert is_local_source_selected(p1, bad_type) is False
-        assert is_local_source_selected(p2, bad_type) is False
-
-    toml_file.write_text('plugins = ["plug_two"]\n', encoding="utf-8")
-    valid_toml = selected_dev_plugins(tmp_path)
-    assert valid_toml == {"auto_mas_core", "plug_two"}
-    assert is_local_source_selected(p1, valid_toml) is False
-    assert is_local_source_selected(p2, valid_toml) is True
-    toml_file.unlink()
-
+    """单候选违约仅拦自己不拖死健康插件，且不执行其顶层代码。"""
     # 验证 loader 开发期合规门禁仅拦截单个坏候选，不执行其顶层代码
     marker = tmp_path / "bad_executed.txt"
     bad = _write_plugin(
@@ -982,6 +968,8 @@ def test_blocker_2_uninstallable_wheel_rejected_and_exact_sha_uv_install_passes(
     )
     rep_plat = run_compliance_check(
         [wrong_plat],
+        # 固定目标，避免在 Apple Silicon 本机将兼容的 wheel 判作反例。
+        target_platform="win_amd64",
         install_deps=True,
         no_index=True,
         enforcement="enforce-strict",
@@ -1573,6 +1561,7 @@ def test_uv_failure_storage_priority_plugin_id_and_bad_pyproject() -> None:
 
 def test_target_platform_validates_tags_and_conditional_markers(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """显式 target_platform 统一对齐选包、标签、条件依赖、离线 uv 求解与安装。"""
 
@@ -1817,6 +1806,29 @@ def test_target_platform_validates_tags_and_conditional_markers(
         )
         assert rep_miss_v2.blocked is True and rep_miss_v2.tool_error is False
         assert any(f.rule == "BASE-S03" for f in rep_miss_v2.findings)
+
+    # 在非 Windows 运行器上检查 Windows x64 时，不能依赖本机解释器的架构标记。
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "app.plugin.compliance.static_packaging.current_runner_platform",
+            lambda: "linux_x86_64",
+        )
+        for links, blocked in ((only_v1_links, False), (only_v2_links, True)):
+            for check in ("verify_index_with_uv", "install_deps"):
+                report = run_compliance_check(
+                    [win_mutex_whl],
+                    find_links=[links],
+                    no_index=True,
+                    target_python_version="3.12",
+                    target_platform="win_amd64",
+                    enforcement="enforce-strict",
+                    **{check: True},
+                )
+                assert report.blocked is blocked and not report.tool_error, (
+                    check,
+                    links,
+                    report.findings,
+                )
 
     # 5. select_platform_wheels 指定 target_platform 时必须按目标平台（与 uv glibc 2.28 同基线）挑包
     multi_win = build_whl("multi-demo", "multi_demo", wheel_tag="cp312-cp312-win_amd64")

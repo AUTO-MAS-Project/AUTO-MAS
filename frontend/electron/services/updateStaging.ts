@@ -1,5 +1,6 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
+import type { RuntimeClient } from './runtime/client'
 import { execFile } from 'node:child_process'
 import { getLogger } from './logger'
 
@@ -74,6 +75,40 @@ async function listProcesses(): Promise<UpdateProcess[]> {
   return records
 }
 
+export async function isOperationOwnerAlive(
+  owner: { pid: number; startedAt: string },
+  client: Pick<RuntimeClient, 'run'>
+) {
+  if (owner.pid === process.pid || process.platform !== 'win32') return false
+  try {
+    process.kill(owner.pid, 0)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+  }
+  // 仅在旧 PID 仍存在时核对创建时间，排除 PID 复用。
+  const started = await processStart(owner.pid, client)
+  return started === undefined || Date.parse(started) <= Date.parse(owner.startedAt)
+}
+
+/** 与 Runtime 的 PID 复用检查使用同一精度的系统创建时间，不拿进程就绪时间代替。 */
+export async function processStart(pid: number, client: Pick<RuntimeClient, 'run'>) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return
+  try {
+    const result = await client.run(['operation', 'identity', '--pid', String(pid)])
+    if (!result.success || result.exitCode !== 0 || result.protocolErrors.length) return
+    const details = result.result.details
+    if (
+      details.pid === pid &&
+      typeof details.startedAt === 'string' &&
+      Number.isFinite(Date.parse(details.startedAt))
+    )
+      return details.startedAt
+  } catch {
+    // 无法确认身份时，上层必须保留现场，不能把查询失败解释为进程已退出。
+  }
+}
+
 function validIdentity(value: unknown): value is ProcessIdentity {
   // 校验落盘的进程身份；缺失启动时间意味着身份未确认，恢复时采取保留策略。
   if (!value || typeof value !== 'object') return false
@@ -91,7 +126,11 @@ function isAlive(identity: ProcessIdentity, processes: UpdateProcess[]): boolean
   const found = processes.find(item => item.pid === identity.pid)
   if (!found) return false
   if (!identity.started || !found.started) return true
-  if (found.started !== identity.started) return false
+  if (
+    found.started !== identity.started &&
+    Date.parse(found.started) !== Date.parse(identity.started)
+  )
+    return false
   return (
     !identity.executable ||
     !found.executable ||
@@ -152,10 +191,13 @@ export class UpdateMaterial {
   static async create(
     dataRoot: string,
     kind: MaterialState['kind'],
-    version: string
+    version: string,
+    ownerStartedAt?: string
   ): Promise<UpdateMaterial> {
     // 创建独立操作目录并记录当前前端身份，写入失败时立即回收尚未交付的目录。
-    const owner = (await listProcesses()).find(item => item.pid === process.pid)
+    const owner = ownerStartedAt
+      ? { pid: process.pid, started: ownerStartedAt, executable: process.execPath }
+      : (await listProcesses()).find(item => item.pid === process.pid)
     if (!owner?.started || !owner.executable) throw new Error('无法确认当前前端进程身份')
     const root = path.join(dataRoot, '.frontend-updates')
     await fs.mkdir(root, { recursive: true })

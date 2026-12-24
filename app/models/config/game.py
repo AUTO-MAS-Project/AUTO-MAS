@@ -27,6 +27,7 @@ from app.config import (
 )
 from app.config.fields.hints import TriggerUiState, UiHintsMap
 from app.config.shortcuts import collection
+from app.models.config.tag import TagItem
 from app.models.emulator import DeviceStatus as DeviceStatus
 
 if TYPE_CHECKING:
@@ -110,28 +111,15 @@ class GameDeviceEntry(DualKeyEntry):
 
     @virtual_field("ui.recovery_pending")
     def _get_recovery_pending(self) -> bool:
-        game = self._game
-        return bool(
-            not is_deleted_device(self)
-            and game is not None
-            and game._game_control is not None
-            and game._control.recovery_pending(self.uid)
-        )
+        return False
 
     @virtual_field("ui.hints")
     def _get_ui_hints(self) -> UiHintsMap:
         hints = super()._get_ui_hints()
-        game = self._game
-        if game is None or game._game_control is None:
-            return hints
         hints["action"] = [
             hint
             for hint in hints.get("action", [])
-            if hint.get("state") == TriggerUiState.BUSY
-            or (
-                not is_deleted_device(self)
-                and hint.get("field") in game._control.capabilities
-            )
+            if hint.get("state") == TriggerUiState.BUSY or (not is_deleted_device(self))
         ]
         return hints
 
@@ -213,17 +201,20 @@ class GameEntry(ConfigEntry):
     """游戏主配置上界。插件继承后加自己的字段，并注册进 GameConfig。"""
 
     class Ui(ConfigEntry.Ui):
+        tag: Virtual[TagItem] = None
         in_use: Virtual[bool] = Field(default=None, description="游戏是否正在使用")
         maintenance: Virtual[dict[str, JsonValue]] = Field(
             default=None, description="组件维护状态"
         )
 
     class Info(ConfigGroup):
-        name: str = Field(default="新游戏", description="实例命名")
+        name: Annotated[str, ui_hint(span=16)] = Field(
+            default="新游戏", description="实例命名"
+        )
         type: Annotated[
             Literal["emulator", "client"], ui_hint(visibility=UiVisibility.HIDE)
         ] = Field(default="emulator", description="模拟器或客户端")
-        concurrent_execution: bool = Field(
+        concurrent_execution: Annotated[bool, ui_hint(span=8)] = Field(
             default=False, description="是否允许并发运行"
         )
 
@@ -272,6 +263,11 @@ class GameEntry(ConfigEntry):
     @virtual_field("ui.in_use")
     def _get_in_use(self) -> bool:
         return self.is_locked or self.operations_busy
+
+    @virtual_field("ui.tag")
+    def compute_tag(self) -> TagItem | None:
+        """游戏侧栏的可选状态。插件按现有快照计算，不在读取时发起检查。"""
+        return None
 
     @virtual_field("ui.maintenance")
     def _get_maintenance(self) -> dict[str, JsonValue]:

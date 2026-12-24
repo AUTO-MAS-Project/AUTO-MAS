@@ -27,7 +27,6 @@ const pluginRecord = (scriptType: string, surface = PanelBinding.surface.SCRIPT)
     userConfigType: 'User',
     hasPasswordField: false,
     hasAccountField: false,
-    supportsGameBinding: false,
     supportsDesktopSession: false,
     blockSurfaces: [] as NonNullable<PluginProvidedScriptType['blockSurfaces']>,
   },
@@ -72,6 +71,23 @@ describe('应用路由', () => {
     expect(resolveScriptEditorAccountReturn(router, 's')).toEqual(returnTarget)
     expect(resolveScriptEditorAccountReturn(router, 'another')).toBeUndefined()
   })
+
+  it('重新载入在线修复地址不跳首页或启动后端', async () => {
+    const { default: router } = await import('./index')
+    const decision = vi.spyOn(
+      await import('@/utils/initializationDecision'),
+      'getInitializationDecision'
+    )
+    const skip = vi.spyOn(
+      await import('@/utils/skippedInitializationStartup'),
+      'startSkippedInitializationStartup'
+    )
+    vi.stubGlobal('sessionStorage', { removeItem: vi.fn() })
+    await router.push('/initialization?pluginBatchRepair=same-batch')
+    expect(router.currentRoute.value.name).toBe('Initialization')
+    expect(decision).not.toHaveBeenCalled()
+    expect(skip).not.toHaveBeenCalled()
+  }, 15000)
 
   it('安全忽略畸形账号来源', () => {
     const history = createMemoryHistory()

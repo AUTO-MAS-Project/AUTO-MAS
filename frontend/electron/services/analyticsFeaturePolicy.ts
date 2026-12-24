@@ -98,7 +98,6 @@ export const featureAnalyticsSchemas = {
   plugin_action_finished: finished({
     action: ['enable', 'disable', 'reload', 'uninstall', 'install', 'refresh', 'config'] as const,
   }),
-  mcp_retry_requested: finished({}),
   backend_restart_finished: finished({ reason_kind: ['manual', 'recovery', 'update'] as const }),
   runtime_alignment_finished: finished({
     operation: ['align', 'manual_update'] as const,
@@ -135,12 +134,10 @@ export const featureAnalyticsSchemas = {
   stop_all_requested: finished({
     source: ['shortcut', 'tray', 'scheduler', 'home', 'mascot', 'unknown'] as const,
   }),
-  virtual_display_action_finished: finished({ action: ['check', 'remove'] as const }),
   desktop_session_connection_finished: finished({
     reason_kind: ['none', 'environment', 'credentials', 'connection', 'process'] as const,
   }),
   desktop_session_environment_repair_finished: finished({}),
-  virtual_display_prompt_answered: finished({ choice: ['remove', 'cancel', 'keep'] as const }),
   system_resume_recovery_finished: finished({
     recovery_kind: ['reconnect', 'backend_restart', 'skipped'] as const,
   }),
@@ -188,29 +185,9 @@ export const featureAnalyticsSchemas = {
     emulator_family: family,
     operation: ['open', 'close', 'show', 'hide', 'unknown'] as const,
   }),
-  emulator_instance_manage_finished: finished({
-    emulator_family: family,
-    action: ['create', 'delete', 'settings', 'batch_settings'] as const,
-    scope: ['single', 'batch'] as const,
-    count_bucket: count,
-  }),
   emulator_guard_changed: finished({
     guard_kind: ['stable', 'config'] as const,
     action: ['enable', 'disable', 'capture', 'apply'] as const,
-  }),
-  avd_root_added: finished({ reason_kind: ['validated', 'invalid', 'unknown'] as const }),
-  game_sign_requested: finished({ trigger_kind: ['manual'] as const }),
-  community_account_manage_finished: finished({
-    action: ['create', 'save', 'delete', 'enable', 'disable', 'reorder'] as const,
-  }),
-  community_activity_requested: finished({
-    operation_kind: ['refresh', 'sign', 'reward', 'action'] as const,
-  }),
-  // 附属插件（SignFlow）的三类用户操作：抽卡查询、抽卡读取、凭据刷新。
-  // 单独建事件而不复用 community_activity_requested：它们的成败由插件端点决定，
-  // 与宿主社区活动接口不是同一条链路，混在一起会让失败率互相污染。
-  signflow_requested: finished({
-    action: ['gacha_query', 'gacha_fetch', 'token_refresh'] as const,
   }),
   settings_change_finished: finished({
     setting_key: [
@@ -218,6 +195,7 @@ export const featureAnalyticsSchemas = {
       'scheduled_wakeup',
       'start_minimized',
       'silent_start',
+      'mute_on_start',
       'show_tray',
       'close_to_tray',
       'hide_close',
@@ -227,8 +205,6 @@ export const featureAnalyticsSchemas = {
       'block_ads',
       'silent',
       'mss_personal',
-      'virtual_display',
-      'virtual_display_mode',
       'replay_enabled',
       'replay_retention',
       'replay_connection',
@@ -265,8 +241,11 @@ export const featureAnalyticsSchemas = {
       'dark',
       'auto',
       'zh-CN',
+      'zh-TW',
       'en-US',
       'ja-JP',
+      'de-DE',
+      'sv-SE',
       'low',
       'normal',
       'custom',
@@ -369,7 +348,6 @@ export const mainOnlyFeatureEvents = [
   'renderer_recovery_finished',
   'renderer_responsiveness_changed',
   'tray_action_requested',
-  'virtual_display_prompt_answered',
   'desktop_session_connection_finished',
   'desktop_session_environment_repair_finished',
   'diagnostic_export_finished',

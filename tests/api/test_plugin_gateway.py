@@ -60,19 +60,27 @@ async def test_handler_error_is_never_retried(monkeypatch, asynchronous, excepti
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "installed,version,available,editable",
+    "installed,version,minimum,available,editable",
     [
-        (None, "1.0", False, True),
-        ({"version": "0.1.9"}, "0.1.10", True, True),
-        ({"version": "1.0"}, "1.0.0", False, False),
-        ({"version": "2.0"}, "1.0", False, False),
-        ({"version": "1.0", "source": "local", "is_local": True}, "2.0", False, False),
-        ({"version": "1.0", "state": "reloading"}, "2.0", True, False),
-        ({"version": "1.0", "code_drift": "package_removed"}, "1.0", False, True),
+        (None, "1.0", None, False, True),
+        ({"version": "0.1.9"}, "0.1.10", None, True, True),
+        ({"version": "0.1.9"}, "0.1.9", None, False, False),
+        ({"version": "0.1.9"}, "0.1.9", "0.1.10", True, True),
+        ({"version": "1.0"}, "1.0.0", None, False, False),
+        ({"version": "2.0"}, "1.0", None, False, False),
+        (
+            {"version": "1.0", "source": "local", "is_local": True},
+            "2.0",
+            None,
+            False,
+            False,
+        ),
+        ({"version": "1.0", "state": "reloading"}, "2.0", None, True, False),
+        ({"version": "1.0", "code_drift": "package_removed"}, "1.0", None, False, True),
     ],
 )
 async def test_catalog_reports_upgrade_and_field_permission(
-    isolated_app_paths, monkeypatch, installed, version, available, editable
+    isolated_app_paths, monkeypatch, installed, version, minimum, available, editable
 ):
     """公共目录投影按发行版本与实现归属开放安装，防止页面错判版本或覆盖本地源码。"""
     from fastapi import FastAPI
@@ -81,6 +89,15 @@ async def test_catalog_reports_upgrade_and_field_permission(
     from app.api.plugin import router
     from app.config import ConfigCollection
     from app.models.config import PluginMeta, PluginRecord, PluginRegistryCollection
+    from app.plugin.runtime import version_plugins
+
+    if minimum:
+        project = f'[tool.auto-mas.config-signal-minimums]\nmaa_adapter = "{minimum}"\n'
+        monkeypatch.setattr(
+            version_plugins,
+            "_active_minimums",
+            lambda: version_plugins.config_signal_minimums(project),
+        )
 
     config = isolated_app_paths
     registry = PluginRegistryCollection.build([PluginRecord])
@@ -89,7 +106,7 @@ async def test_catalog_reports_upgrade_and_field_permission(
     await catalog.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
     monkeypatch.setattr(config, "plugin_catalog", catalog)
-    identity = {"plugin_name": "example", "package_name": "auto-mas-example"}
+    identity = {"plugin_name": "maa_adapter", "package_name": "auto-mas-maa-adapter"}
     if installed is not None:
         registry.add(
             PluginRecord,
@@ -279,3 +296,36 @@ async def test_cancelled_sync_http_keeps_admission_until_worker_exits():
         finally:
             release.set()
             await asyncio.gather(request, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_plugin_typed_async_route_drains_without_losing_response():
+    """停用等待进行中的异步专项请求，请求仍能返回完整结果。"""
+    import httpx
+    from fastapi import APIRouter, FastAPI
+
+    app, router = FastAPI(), APIRouter()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    @router.post("/plugin-owned")
+    async def owned():
+        """保持请求在途，供测试确认调用门的真实等待边界。"""
+        started.set()
+        await release.wait()
+        return {"done": True}
+
+    registry, gate = HttpRegistry(), CallGate()
+    registry.bind_app(app)
+    registry.mount("probe", [], router=router, gate=gate)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        pending = asyncio.create_task(client.post("/plugin-owned"))
+        await asyncio.wait_for(started.wait(), 2)
+        gate.accepting = False
+        drain = asyncio.create_task(gate.drain())
+        await asyncio.sleep(0)
+        assert not drain.done()
+        release.set()
+        assert (await pending).json() == {"done": True}
+        await asyncio.wait_for(drain, 2)

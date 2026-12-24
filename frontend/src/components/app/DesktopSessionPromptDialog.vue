@@ -3,10 +3,11 @@ import { computed, nextTick, onMounted, onScopeDispose, shallowRef, watch } from
 import { useI18n } from 'vue-i18n'
 import { ExclamationCircleOutlined, WarningOutlined } from '@ant-design/icons-vue'
 import AppModal, { type AppModalSize } from '@/components/ui/AppModal.vue'
-import type {
-  DesktopSessionPrompt,
-  DesktopSessionPromptAction,
-  DesktopSessionPromptTarget,
+import {
+  desktopSessionDetachLabel,
+  type DesktopSessionPrompt,
+  type DesktopSessionPromptAction,
+  type DesktopSessionPromptTarget,
 } from '../../../electron/services/desktopSessionProtocol'
 
 const { t } = useI18n()
@@ -25,41 +26,63 @@ const copy = {
   dispatch: ['mainFallbackTitle', 'mainFallbackConfirm'],
   takeover: ['takeoverTitle', 'takeoverConfirm'],
   close: ['closeTitle', 'closeQuestion'],
+  'close-running': ['closeTitle', 'closeRunningQuestion'],
+  'close-idle': ['closeTitle', 'closeQuestion'],
   'close-adopted': ['closeTitle', 'closeAdoptedQuestion'],
   quit: ['quitWithDesktopTitle', 'quitWithDesktopQuestion'],
   'close-failed': ['closeFailedTitle', 'closeFailed'],
 } as const
 // 尺寸档位与图标对齐 useConfirm：带列表或三个按钮的用 md，其余 sm；注销类按危险操作处理。
 const look = {
+  confirmation: { size: 'sm', icon: ExclamationCircleOutlined },
   dispatch: { size: 'md', icon: WarningOutlined },
   takeover: { size: 'sm', icon: WarningOutlined },
   close: { size: 'sm', icon: ExclamationCircleOutlined },
+  'close-running': { size: 'md', icon: ExclamationCircleOutlined },
+  'close-idle': { size: 'md', icon: ExclamationCircleOutlined },
   'close-adopted': { size: 'md', icon: ExclamationCircleOutlined },
   quit: { size: 'sm', icon: ExclamationCircleOutlined },
   'close-failed': { size: 'sm', icon: ExclamationCircleOutlined },
 } as const satisfies Record<DesktopSessionPrompt['kind'], { size: AppModalSize; icon: unknown }>
 const size = computed<AppModalSize>(() => (prompt.value ? look[prompt.value.kind].size : 'sm'))
 const icon = computed(() => (prompt.value ? look[prompt.value.kind].icon : undefined))
-const title = computed(() => (prompt.value ? text(copy[prompt.value.kind][0]) : ''))
-const description = computed(() => (prompt.value ? text(copy[prompt.value.kind][1]) : ''))
+const confirmation = computed(() => (prompt.value?.kind === 'confirmation' ? prompt.value : null))
+const title = computed(() => {
+  const current = prompt.value
+  if (!current) return ''
+  return current.kind === 'confirmation' ? current.title : text(copy[current.kind][0])
+})
+const description = computed(() =>
+  prompt.value?.kind === 'confirmation'
+    ? prompt.value.message
+    : prompt.value
+      ? text(
+          prompt.value.kind === 'quit'
+            ? prompt.value.risk.localSessionsActive
+              ? 'quitWithLocalSessionsQuestion'
+              : prompt.value.risk.controlMode !== 'mas'
+                ? 'quitAdoptedQuestion'
+                : 'quitWithDesktopQuestion'
+            : copy[prompt.value.kind][1]
+        )
+      : ''
+)
 const notice = computed(() => prompt.value?.kind === 'close-failed')
 const closePrompt = computed(() => {
   const current = prompt.value
-  return current?.kind === 'close' || current?.kind === 'close-adopted' || current?.kind === 'quit'
-    ? current
-    : undefined
+  return current && 'risk' in current ? current : undefined
 })
 
 // 注销类与 useConfirm 的 danger 一致，默认聚焦取消；先于弹窗自身的聚焦落到按钮上，弹窗就不再抢焦点。
 const cancelButton = shallowRef<{ $el?: HTMLElement } | null>(null)
 watch(
-  () => closePrompt.value?.id,
+  () => (confirmation.value ?? closePrompt.value)?.id,
   async id => {
     if (id === undefined) return
     await nextTick()
     // 弹窗首次打开时内容在下一帧才挂上，等一帧再聚焦。
     requestAnimationFrame(() => {
-      if (closePrompt.value?.id === id) cancelButton.value?.$el?.focus?.()
+      if ((confirmation.value ?? closePrompt.value)?.id === id) cancelButton.value?.$el?.focus?.()
     })
   },
   { flush: 'post' }
@@ -109,6 +132,7 @@ onScopeDispose(() => {
     v-model:open="modalOpen"
     :title="title"
     :size="size"
+    :layer="confirmation ? 'nested' : 'default'"
     :icon="icon"
     footer="custom"
     :closable="false"
@@ -118,13 +142,30 @@ onScopeDispose(() => {
   >
     <a-flex v-if="prompt" vertical gap="middle">
       <a-typography-text>{{ description }}</a-typography-text>
+      <a-typography-text v-if="confirmation?.detail" type="secondary">{{
+        confirmation.detail
+      }}</a-typography-text>
       <template v-if="closePrompt">
         <a-flex v-if="closePrompt.risk.activeTasks" vertical>
           <a-typography-text strong>{{ text('closeActiveTasks') }}</a-typography-text>
-          <a-typography-text type="secondary">{{ text('closeActiveTasksHint') }}</a-typography-text>
+          <a-typography-text type="secondary">{{
+            text(closePrompt.kind === 'quit' ? 'closeActiveTasksHint' : 'previewClose.active')
+          }}</a-typography-text>
         </a-flex>
+        <a-typography-text
+          v-if="closePrompt.kind !== 'quit' && closePrompt.risk.activeTaskNames?.length"
+          >{{ closePrompt.risk.activeTaskNames.join(', ') }}</a-typography-text
+        >
+        <a-typography-text
+          v-if="closePrompt.kind !== 'quit' && closePrompt.risk.pendingTasks"
+          type="secondary"
+          >{{ text('previewClose.pending') }}</a-typography-text
+        >
         <a-flex v-if="closePrompt.risk.unmanagedPrograms === true" vertical>
           <a-typography-text strong>{{ text('closeUnmanagedPrograms') }}</a-typography-text>
+          <a-typography-text>{{
+            closePrompt.risk.unmanagedProcesses?.join(', ')
+          }}</a-typography-text>
           <a-typography-text type="secondary">{{
             text('closeUnmanagedProgramsHint')
           }}</a-typography-text>
@@ -149,8 +190,16 @@ onScopeDispose(() => {
     <template #footer>
       <a-space v-if="prompt" wrap>
         <a-button v-if="!notice" ref="cancelButton" @click="respond('cancel')">{{
-          text('cancel')
+          confirmation?.cancel ?? text('cancel')
         }}</a-button>
+        <a-button
+          v-if="confirmation"
+          type="primary"
+          :danger="confirmation.danger"
+          @click="respond('confirm')"
+        >
+          {{ confirmation.confirm }}
+        </a-button>
         <template v-if="prompt.kind === 'dispatch'">
           <a-button @click="respond('desktop')">{{ text('mainFallbackDesktopOnly') }}</a-button>
           <a-button type="primary" @click="respond('split')">{{
@@ -160,11 +209,26 @@ onScopeDispose(() => {
         <a-button v-if="prompt.kind === 'takeover'" type="primary" @click="respond('takeover')">
           {{ text('takeoverContinue') }}
         </a-button>
-        <a-button v-if="prompt.kind === 'close-adopted'" @click="respond('disconnect')">
+        <a-button v-if="prompt.kind === 'close-adopted'" @click="respond('detach')">
           {{ text('disconnectOnly') }}
         </a-button>
-        <a-button v-if="closePrompt" type="primary" danger @click="respond('logoff')">
+        <a-button v-if="prompt.kind === 'close-idle'" @click="respond('detach')">
+          {{ text(desktopSessionDetachLabel(prompt.risk)) }}
+        </a-button>
+        <a-button v-if="prompt.kind === 'quit'" @click="respond('exit-only')">
+          {{ text('quitOnlyContinue') }}
+        </a-button>
+        <a-button
+          v-if="closePrompt"
+          :type="closePrompt.kind === 'close-running' ? 'default' : 'primary'"
+          danger
+          :disabled="closePrompt.kind !== 'quit' && closePrompt.risk.activeTasks"
+          @click="respond('logoff')"
+        >
           {{ text(closePrompt.kind === 'quit' ? 'quitWithDesktopContinue' : 'closeLogoff') }}
+        </a-button>
+        <a-button v-if="prompt.kind === 'close-running'" type="primary" @click="respond('detach')">
+          {{ text(desktopSessionDetachLabel(prompt.risk)) }}
         </a-button>
         <a-button v-if="notice" type="primary" @click="respond('acknowledge')">
           {{ text('acknowledge') }}

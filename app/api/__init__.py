@@ -23,8 +23,6 @@
 
 from app.utils.common.startup_timing import startup_stage
 
-with startup_stage("后端/API 导入/community"):
-    from .community import router as community_router
 with startup_stage("后端/API 导入/core"):
     from .core import router as core_router
 with startup_stage("后端/API 导入/dispatch"):
@@ -55,15 +53,16 @@ with startup_stage("后端/API 导入/share"):
     from .share import router as share_router
 with startup_stage("后端/API 导入/update"):
     from .update import router as update_router
-from .config_triggers import router as config_triggers_router
+from .background_tasks import router as background_tasks_router
 from .downloads import router as downloads_router
+from .execution_session import router as execution_session_router
 from .plugin import router as plugin_router
 
 __all__ = [
+    "execution_session_router",
     "plugin_router",
-    "config_triggers_router",
+    "background_tasks_router",
     "downloads_router",
-    "community_router",
     "core_router",
     "info_router",
     "mystery_router",

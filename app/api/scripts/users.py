@@ -39,6 +39,7 @@ from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
     config_update_data,
+    config_update_result,
     require_frontend_activation,
 )
 from app.api._error_codes import config_error_code
@@ -209,6 +210,7 @@ async def get_user(user: UserGetIn = Body(...)) -> UserGetOut:
     status_code=200,
 )
 async def get_user_config_dir(user: UserConfigDirIn = Body(...)) -> UserConfigDirOut:
+    """[兼容旧前端，待移除] 新编辑器通过专项声明的通用触发器打开目录。"""
 
     try:
         user_config_dir = await Config.get_user_config_dir(user.scriptId, user.userId)
@@ -279,7 +281,11 @@ async def update_user(
         if guard is not None:
             guard(entry)
         data = config_update_data(entry, user.data)
-        await Config.update_user(user.scriptId, user.userId, data=data)
+        return await config_update_result(
+            entry,
+            Config.update_user(user.scriptId, user.userId, data=data),
+            ConfigUpdateOut(),
+        )
     except HTTPException:
         raise
     except (ValidationError, ConfigAggregateError) as e:
@@ -291,7 +297,6 @@ async def update_user(
             status="error",
             message=f"{type(e).__name__}: {str(e)}",
         )
-    return ConfigUpdateOut()
 
 
 @router.post(

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
+import { type RouteLocationNormalized, useRoute, useRouter } from 'vue-router'
+import { routeViewKey, useEditorNavigation } from '@/router/editorNavigation'
 import { ConfigEditShell, StateView } from '@/components/ui'
 import { DeclarativeForm } from '@/components/declarative'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
@@ -10,11 +11,10 @@ import PluginUiMount from '@/host/PluginUiMount.vue'
 import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import ConfigRestoreSection from '@/components/shared/ConfigRestoreSection.vue'
 import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
-import OpenUserConfigFolderButton from '@/components/OpenUserConfigFolderButton.vue'
-import ScriptEditHeader from '@/components/ScriptEditHeader.vue'
+import { gameBindingDraftKey } from '@/composables/useGameBinding'
+import { commitAccountFieldKey } from '@/components/blocks/internal/saveBlockField'
 import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
-import { SCRIPT_LOGOS } from '@/utils/scriptLogos'
 import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
 import {
   resolveScriptEditorAccountReturn,
@@ -24,32 +24,34 @@ import {
 } from '@/router/scriptEditorRoutes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import ConfigBlockList from './ConfigBlockList.vue'
-import ConfigEditorHeading from './ConfigEditorHeading.vue'
+import { isPageAction, pageActionsKey } from '@/components/declarative/declarativeLayout'
+import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
+import ConfigEditorHeader from './ConfigEditorHeader.vue'
+import ConfigSaveStatus from './ConfigSaveStatus.vue'
 import NativeGuiSessionModal from './NativeGuiSessionModal.vue'
+import { supportsSharedConfig } from '@/composables/scriptConfig'
 import { useDeclarativeConfigEditor, type ConfigEditorTarget } from './useDeclarativeConfigEditor'
 
 const props = defineProps<
   ({ mode: 'script' | 'user'; planId?: never } | { mode: 'plan'; planId: string }) & {
     setup?: boolean
     subPage?: string
+    saveTarget?: HTMLElement | null
   }
 >()
-const { t } = useI18n()
+const { t, te, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const openEditor = useScriptEditorNavigation()
 const returnFromEditor = useScriptEditorReturn()
 const scriptType = computed(() => String(route.params.scriptType))
 const pluginRegistry = usePluginRegistry(computed(() => props.mode !== 'plan'))
-const scriptLogo = computed(
-  () =>
-    indexPluginScriptTypes(pluginRegistry.data.value?.data).byScriptKey.get(scriptType.value)
-      ?.iconSrc ??
-    SCRIPT_LOGOS[scriptType.value as keyof typeof SCRIPT_LOGOS] ??
-    SCRIPT_METADATA.General.logo
+const scriptPlugin = computed(() =>
+  indexPluginScriptTypes(pluginRegistry.data.value?.data).byScriptKey.get(scriptType.value)
 )
+const scriptLogo = computed(() => scriptPlugin.value?.iconSrc ?? SCRIPT_METADATA.General.logo)
 const headingTitle = computed(() => {
-  const name = draft.values.Info?.Name
+  const name = draft.values.info?.name
   if (typeof name === 'string' && name.trim()) return name.trim()
   return props.mode === 'user' ? t('core.comp.editUser') : t('core.comp.editScript')
 })
@@ -64,7 +66,10 @@ const target = computed<ConfigEditorTarget>(() => {
   if (props.mode === 'user') return { mode: 'user', scriptId: scriptId.value, id: userId.value }
   return { mode: setupMode.value ? 'setup' : 'script', id: scriptId.value }
 })
-const editor = useDeclarativeConfigEditor(target)
+const editor = useDeclarativeConfigEditor(
+  target,
+  computed(() => supportsSharedConfig(scriptPlugin.value))
+)
 const {
   draft,
   ui,
@@ -80,6 +85,9 @@ const {
   wheelEditor,
   tables,
   saving,
+  saveError,
+  saveControlsDisabled: disabled,
+  exclusive,
   canSave,
   canSubmit,
   optionsInvalid,
@@ -87,9 +95,9 @@ const {
   finishSetup,
   backupTargets,
   restoreApi,
-  onRestored,
   native,
   nativeStopError,
+  nativeActions,
   startNative,
   stopNative,
   busy,
@@ -99,10 +107,56 @@ const {
   runningKey,
   runAction,
   beforeLeave,
-  commitField,
+  beforePageChange,
   reload,
   save,
 } = editor
+if (props.mode !== 'plan') provide(gameBindingDraftKey, editor.gameBinding)
+if (props.mode === 'user') provide(commitAccountFieldKey, editor.commitAccountField)
+// 自定义页面可能只渲染 info，触发器仍按整个编辑器的可见字段解析。
+const pageGroups = computed(() =>
+  groups.value.map(({ name, hints }) => [name, hints.filter(isPageAction)] as const)
+)
+const configI18n = computed(() =>
+  createDeclarativeI18n(t, te, locale.value, context.value?.i18nNamespace ?? '', props.mode)
+)
+// 自定义面板可能没有渲染出错的分区，保存栏也需要展示字段说明和错误。
+const panelErrors = computed(() => {
+  const errors = draft.errors.value
+  const keys = new Set([...draft.review, ...Object.keys(errors)])
+  return [...keys].map(key => {
+    const [group = '', field = ''] = key.split('.')
+    const hint = ui.value?.hints?.[group]?.find(item => item.field === field)
+    const label =
+      configI18n.value.config(key + '.label') ||
+      hint?.description ||
+      configI18n.value.config(group + '.label') ||
+      field
+    return { key, label, group, field, error: errors[key] }
+  })
+})
+provide(
+  pageActionsKey,
+  computed(() => {
+    const i18n = configI18n.value
+    return pageGroups.value.flatMap(([group, hints]) =>
+      hints.map(hint => {
+        const key = group + '.' + hint.field
+        return {
+          key,
+          position: hint.action_ref,
+          control: {
+            component: hint.component,
+            label: i18n.config(key + '.label') ?? hint.description ?? hint.field,
+            disabled: hint.editable !== true,
+            loading: activeFields.value.includes(key) || runningKey.value === key,
+          },
+          run: () => runAction(group, hint),
+        }
+      })
+    )
+  })
+)
 const nativeSessionMode = computed<'config' | 'view' | null>(() => {
   if (native.showViewMask.value) return 'view'
   if (native.showConfigMask.value) return 'config'
@@ -114,11 +168,17 @@ const nativeSessionSubtitle = computed(() => {
   if (!title || title === type) return type || undefined
   return type ? `${type} · ${title}` : title
 })
+const [DefineSave, SaveStatus] = createReusableTemplate()
+const [DefineErrors, SaveErrors] = createReusableTemplate()
 const [DefineForm, EditorForm] = createReusableTemplate<{ locked: boolean }>()
 const [DefineFallback, EditorFallback] = createReusableTemplate<{ locked: boolean }>()
-const [DefineRestore, RestoreModal] = createReusableTemplate<{ locked: boolean }>()
+const [DefineRestore, RestoreModal] = createReusableTemplate<{
+  locked: boolean
+  embedded?: boolean
+}>()
+const restoreGroup = ref<HTMLElement | null>(null)
 const restoreOpen = ref(false)
-watch(configUid, () => {
+watch([configUid, userId, scriptId, () => props.subPage], () => {
   restoreOpen.value = false
 })
 function finish(activation?: PluginUiActivation) {
@@ -192,55 +252,129 @@ function makePanelEditor(locked: boolean, resolveMount = () => wheel.value) {
     openPage: openSubPage,
     back: backFromSubPage,
     openScriptSettings,
-    startNativeSession: async () => {
-      await startNative()
+    startNativeSession: async (operation = 'config') => {
+      if (!locked) await startNative(operation)
     },
-    openRestoreModal: () => {
+    openRestoreModal: async () => {
       restoreOpen.value = true
+      if (!subPageId.value) {
+        await nextTick()
+        restoreGroup.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
     },
   })
 }
 
-if (props.mode !== 'plan') {
-  onBeforeRouteLeave(beforeLeave)
-  onBeforeRouteUpdate(
-    (to, from) =>
-      (to.params.scriptId === from.params.scriptId &&
-        to.params.userId === from.params.userId &&
-        to.params.pageId === from.params.pageId) ||
-      beforeLeave()
+// 立即拦截交互，超过 200 ms 才改变外观。inert 会移走焦点，解除后回到原控件。
+const showSaving = ref(false)
+const failed = computed(
+  () => !!draft.dirtyCount.value && (!!saveError.value || !!panelErrors.value.length)
+)
+// 显式提交不闪出未保存提示，已确认写入的字段则立即从计数中移除。
+const displayedDirtyCount = computed<number>(previous => {
+  const count = draft.dirtyCount.value
+  return exclusive.value ? Math.min(previous ?? 0, count) : count
+})
+watch(exclusive, (locked, _, onCleanup) => {
+  if (!locked) return
+  const focus = typeof document !== 'undefined' ? document.activeElement : null
+  const timer = setTimeout(() => {
+    showSaving.value = true
+  }, 200)
+  onCleanup(() => {
+    clearTimeout(timer)
+    showSaving.value = false
+    if (focus && typeof HTMLElement !== 'undefined' && focus instanceof HTMLElement) {
+      void nextTick(() => {
+        if (focus.isConnected && document.activeElement === document.body)
+          focus.focus({ preventScroll: true })
+      })
+    }
+  })
+})
+
+function onSaveShortcut(event: KeyboardEvent) {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    !(event.ctrlKey || event.metaKey) ||
+    event.key.toLowerCase() !== 's'
   )
+    return
+  event.preventDefault()
+  if (!event.repeat) void save()
 }
-defineExpose({ beforeLeave })
+onMounted(() => window.addEventListener('keydown', onSaveShortcut))
+onUnmounted(() => window.removeEventListener('keydown', onSaveShortcut))
+
+const canNavigate = useEditorNavigation(router, () => editor.invalidations)
+if (props.mode !== 'plan') {
+  // 等目标页的插件能力检查完成再保存，避免漏掉等待期间的输入。
+  const removeGuard = router.beforeResolve((to, from) => {
+    if (!canNavigate(to)) return false
+    if (!to.meta.viewKey || routeViewKey(to) !== routeViewKey(from)) return beforeLeave()
+    return to.params.pageId === from.params.pageId || beforePageChange()
+  })
+  onUnmounted(removeGuard)
+}
+defineExpose({
+  beforeLeave: (to?: RouteLocationNormalized) => (!to || canNavigate(to)) && beforeLeave(),
+})
 </script>
 
 <template>
+  <DefineSave>
+    <ConfigSaveStatus
+      v-if="configUid || displayedDirtyCount || showSaving"
+      :count="displayedDirtyCount"
+      :saving="showSaving"
+      :failed="failed"
+      :disabled="disabled"
+      :can-save="canSave"
+      @discard="draft.discard"
+      @save="save()"
+    />
+  </DefineSave>
+  <DefineErrors>
+    <div v-if="failed" class="save-errors" role="alert">
+      <div class="save-reason">
+        <strong>{{ saveError || t('core.plugins.saveFailed') }}</strong>
+        <ul v-if="panelErrors.length" class="panel-errors">
+          <li v-for="{ key, label, group, field, error } in panelErrors" :key="key">
+            <strong v-if="label">{{ label }}</strong>
+            <template v-if="draft.review.has(key)">
+              {{ t('core.plugins.reviewSavedField') }}
+              <a-button size="small" :disabled="disabled" @click="draft.discardField(group, field)">
+                {{ t('core.plugins.useSavedValue') }}
+              </a-button>
+              <a-button size="small" :disabled="disabled" @click="draft.review.delete(key)">
+                {{ t('core.plugins.keepDraftValue') }}
+              </a-button>
+            </template>
+            <template v-else>{{ error }}</template>
+          </li>
+        </ul>
+      </div>
+      <a-button danger :disabled="disabled" @click="draft.discard">{{
+        t('core.edit.discardChanges')
+      }}</a-button>
+      <a-button type="primary" :disabled="disabled || !canSave" @click="save()">{{
+        t('core.common.retry')
+      }}</a-button>
+    </div>
+  </DefineErrors>
   <DefineFallback v-slot="{ locked }">
     <a-alert
       v-if="surface"
       class="panel-fallback-notice"
       type="info"
       show-icon
-      :message="
-        t('bootstrap.apiErrors.pluginPanelFallback', '插件界面不可用，已切换到内置编辑器。')
-      "
+      :message="t('bootstrap.apiErrors.pluginPanelFallback', '插件界面不可用，已切换到预设界面。')"
     />
-    <a-space v-if="mode !== 'plan' && context?.nativeSession && !native.taskId.value">
-      <a-button
-        :disabled="locked || busy || loading || !!activeFields.length"
-        :loading="native.configLoading.value"
-        @click="startNative"
-      >
-        {{
-          context.nativeSession === 'view'
-            ? t('core.scheduler.mode.scriptView')
-            : t('core.edit.openConfigWindow', { script: scriptType })
-        }}
-      </a-button>
-    </a-space>
     <slot name="fallback">
       <DeclarativeForm
         v-if="groups.length || setupMode"
+        :user-info-preset="mode === 'user'"
         :groups="groups"
         :tables="tables"
         :steps="ui?.steps ?? []"
@@ -258,26 +392,17 @@ defineExpose({ beforeLeave })
         :active-fields="activeFields"
         :running-key="runningKey"
         @update:value="draft.update"
-        @commit="commitField"
+        @commit="editor.commitAccountField"
         @update:options-invalid="optionsInvalid = $event"
         @action="runAction"
         @finish="finish()"
       >
-        <template #actions="{ wizard }">
-          <span v-if="draft.dirtyCount.value">{{
-            t('core.plugins.unsavedCount', { count: draft.dirtyCount.value })
-          }}</span>
-          <a-button :loading="loading" :disabled="busy" @click="reload">{{
-            t('core.plugins.reload')
-          }}</a-button>
-          <a-button
-            v-if="!wizard"
-            type="primary"
-            :loading="saving"
-            :disabled="!canSave"
-            @click="save()"
-            >{{ t('core.plugins.save') }}</a-button
-          >
+        <template v-if="mode !== 'plan'" #group-game>
+          <GameBindingFields
+            variant="section"
+            :script-id="scriptId"
+            :namespace="context?.i18nNamespace ?? undefined"
+          />
         </template>
       </DeclarativeForm>
     </slot>
@@ -295,7 +420,7 @@ defineExpose({ beforeLeave })
           !setupMode &&
           !hasWebhooks &&
           !backupTargets.length &&
-          !context?.nativeSession)
+          !nativeActions.length)
       "
       :empty-description="t('core.plugins.noConfigFields')"
       overlay-loading
@@ -306,7 +431,6 @@ defineExpose({ beforeLeave })
         :editor="editor"
         :mode="mode"
         :script-id="scriptId"
-        :script-type="scriptType"
         :user-id="userId"
         :locked="locked"
         :setup-mode="setupMode"
@@ -333,30 +457,41 @@ defineExpose({ beforeLeave })
       <EditorFallback v-else :locked="locked" />
     </StateView>
   </DefineForm>
-  <DefineRestore v-slot="{ locked }">
+  <DefineRestore v-slot="{ locked, embedded }">
     <ConfigRestoreSection
       v-if="backupTargets.length"
       v-model:open="restoreOpen"
+      :embedded="embedded"
       :targets="backupTargets"
       :api="restoreApi"
-      :on-restored="onRestored"
-      :on-native-view="
-        owner => native.startSession(owner === 'user' ? userId : scriptId, true, owner)
-      "
+      :on-native-view="nativeActions.includes('view') ? () => startNative('view') : undefined"
       :dirty="draft.dirtyCount.value > 0"
-      :disabled="locked || busy || loading"
+      :disabled="locked || busy || loading || saving"
       :script-name="scriptType"
       :script-id="scriptId"
       :user-id="mode === 'user' ? userId : null"
     />
   </DefineRestore>
-  <EditorForm v-if="mode === 'plan'" :locked="context?.locked ?? false" />
-  <ConfigEditShell v-else-if="subPageId" :surface="false">
+  <template v-if="mode === 'plan'">
+    <Teleport v-if="saveTarget" :to="saveTarget"><SaveStatus /></Teleport>
+    <SaveStatus v-else />
+    <SaveErrors />
+    <div :inert="exclusive" :aria-busy="exclusive">
+      <EditorForm :locked="context?.locked ?? false" />
+    </div>
+  </template>
+  <ConfigEditShell v-else-if="subPageId" class="editor-with-header" :surface="false">
+    <template #header>
+      <div class="subpage-status"><SaveStatus /></div>
+      <SaveErrors />
+    </template>
     <ConfigLockPanel
       v-slot="{ locked }"
       :script-id="scriptId"
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-subpage"
+      :disabled="busy"
+      :saving="exclusive"
     >
       <RestoreModal :locked="locked || !!context?.locked" />
       <StateView
@@ -378,9 +513,7 @@ defineExpose({ beforeLeave })
             <a-alert
               type="warning"
               show-icon
-              :message="
-                t('bootstrap.apiErrors.pluginPanelFallback', '插件界面不可用，已切换到内置编辑器。')
-              "
+              :message="t('bootstrap.apiErrors.pluginPanelUnavailable', '插件界面不可用。')"
             >
               <template #action>
                 <a-button size="small" @click="backFromSubPage">{{
@@ -390,7 +523,7 @@ defineExpose({ beforeLeave })
             </a-alert>
           </template>
         </PluginUiMount>
-        <a-result v-else status="warning" :title="t('bootstrap.apiErrors.pluginPanelFallback')">
+        <a-result v-else status="warning" :title="t('bootstrap.apiErrors.pluginPanelUnavailable')">
           <template #extra>
             <a-button type="primary" @click="backFromSubPage">{{
               t('core.plugins.back')
@@ -409,57 +542,31 @@ defineExpose({ beforeLeave })
       />
     </template>
   </ConfigEditShell>
-  <ConfigEditShell v-else :surface="true">
+  <ConfigEditShell v-else class="editor-with-header">
     <template #header>
-      <ScriptEditHeader
-        :script-type="scriptType"
+      <ConfigEditorHeader
+        :editor="editor"
+        :mode="mode"
+        :script-id="scriptId"
+        :user-id="userId"
+        :title="headingTitle"
+        :script-type="scriptPlugin?.displayName ?? scriptType"
         :logo-src="scriptLogo"
-        :logo-fallback-src="SCRIPT_METADATA.General.logo"
-        :logo-alt="scriptType"
-        :title="mode === 'user' ? t('core.comp.editUser') : t('core.comp.editScript')"
-        @cancel="handleCancel"
+        @back="handleCancel"
       >
-        <template #extra-actions>
-          <a-button
-            v-if="backupTargets.length"
-            :disabled="busy || loading"
-            @click="restoreOpen = true"
-          >
-            {{ t('core.edit.configRestoreTitle') }}
-          </a-button>
-          <a-button v-if="mode === 'user'" @click="openScriptSettings">
-            {{ t('core.edit.editScriptSettings') }}
-          </a-button>
-          <OpenUserConfigFolderButton v-if="mode === 'user'" v-bind="{ scriptId, userId }" />
-          <router-link
-            v-if="mode === 'user' && editor.linkedPlanId.value"
-            :to="{ name: 'Plans', query: { planId: editor.linkedPlanId.value } }"
-          >
-            {{ t('core.edit.goPlan') }}
-          </router-link>
-        </template>
-      </ScriptEditHeader>
+        <SaveStatus />
+      </ConfigEditorHeader>
+      <SaveErrors />
     </template>
     <ConfigLockPanel
       v-slot="{ locked }"
       :script-id="scriptId"
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-content"
+      game-binding="none"
+      :disabled="busy"
+      :saving="exclusive"
     >
-      <ConfigEditorHeading
-        v-if="!loading && configUid"
-        :title="headingTitle"
-        :script-type="scriptType"
-        :logo-src="scriptLogo"
-        :show-auto-save-hint="mode === 'user'"
-        :saving="saving"
-      />
-      <GameBindingFields
-        v-if="context?.blocks == null && !wheel && mode === 'script'"
-        variant="section"
-        :script-id="scriptId"
-      />
-      <RestoreModal :locked="locked" />
       <EditorForm :locked="locked || !!context?.locked" />
       <WebhookManager
         v-if="context?.blocks == null && hasWebhooks"
@@ -468,6 +575,9 @@ defineExpose({ beforeLeave })
         :script-id="scriptId"
         :user-id="userId"
       />
+      <div v-if="backupTargets.length" ref="restoreGroup">
+        <RestoreModal :locked="locked || !!context?.locked" :embedded="true" />
+      </div>
     </ConfigLockPanel>
     <template #overlay>
       <NativeGuiSessionModal
@@ -482,14 +592,68 @@ defineExpose({ beforeLeave })
 </template>
 
 <style scoped>
+/* 页头和错误提示按实际高度排布，只有表单滚动。 */
+.editor-with-header {
+  height: 100%;
+}
+.editor-with-header :deep(.config-edit-shell__surface),
+.editor-with-header :deep(.config-edit-shell__body) {
+  overflow: auto;
+}
+/* 子页标题由插件绘制，保存入口放在宿主页头，避免遮挡插件工具栏。 */
+.subpage-status {
+  margin-block: -12px 12px;
+}
+.save-errors {
+  position: sticky;
+  top: var(--plan-editor-header-height, 0px);
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--ant-color-error-border);
+  border-radius: var(--ant-border-radius-lg);
+  background: var(--ant-color-error-bg);
+  color: color-mix(in srgb, var(--ant-color-error) 65%, var(--ant-color-text));
+  font-size: 14px;
+  line-height: 1.55;
+}
+.save-reason {
+  flex: 1 1 220px;
+  overflow-wrap: anywhere;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .config-editor-content {
   padding-inline: 8px;
+}
+
+.panel-errors {
+  max-height: 25vh;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+  color: inherit;
+}
+
+.panel-errors li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .panel-fallback-notice {
   margin-bottom: 8px;
 }
-
 @media (max-width: 768px) {
   .config-editor-content {
     padding-inline: 0;

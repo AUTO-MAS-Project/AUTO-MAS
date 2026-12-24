@@ -39,13 +39,14 @@ from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
     config_update_data,
+    config_update_result,
     require_frontend_activation,
 )
 from app.api._error_codes import config_error_code
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config
-from app.core.game_calendar import SCRIPT_CALENDAR_GAMES
+from app.core.game_calendar import calendar_script_games
 from app.models.config.script import reject_invalid_log_formats
 from app.models.schema import (
     ConfigSnapshotOut,
@@ -56,7 +57,7 @@ from app.models.schema import (
     UserInBase,
 )
 from app.models.script_access import script_users
-from app.plugin.base.script import DesktopSessionReason
+from app.plugin.base.script import ExecutionSessionReason
 from app.utils import get_logger
 
 BAAHConfig = ConfigPayload[_config_models.BAAHConfig]
@@ -108,7 +109,7 @@ class ScriptIndexItem(BaseModel):
         description="所属插件当前是否可用；插件托管的插件不在已启用状态时为 false",
     )
 
-    desktopSessionReason: DesktopSessionReason | None = None
+    desktopSessionReason: ExecutionSessionReason | None = None
     desktopSessionSupported: bool | None = Field(
         default=None, description="查询单个托管时返回当前配置是否支持桌面分身"
     )
@@ -191,17 +192,11 @@ class ScriptReorderIn(BaseModel):
     indexList: List[str] = Field(..., description="托管ID列表, 按新顺序排列")
 
 
-class ScriptConfigImportIn(UserInBase):
-    userId: Optional[str] = Field(
-        default=None, description="账号ID, 未携带时导入到托管级配置文件"
-    )
+class ScriptTypesOut(OutBase):
+    types: list[str] = Field(default_factory=list)
 
 
 router = APIRouter()
-
-
-class ScriptTypesOut(OutBase):
-    types: list[str] = Field(default_factory=list)
 
 
 @router.get("/types", tags=["Get"], response_model=ScriptTypesOut)
@@ -270,22 +265,12 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
 
     try:
         index, data = await Config.get_script(script.scriptId)
-        activity_games: dict[str, str | None] = {
-            config.__name__: game for config, game in SCRIPT_CALENDAR_GAMES.items()
-        }
-        from app.core.plugin import Plugin
-
-        activity_games.update(
-            {
-                decl.script_type.__name__: decl.activity_game
-                for decl in Plugin.script_types.values()
-            }
-        )
+        activity_games = calendar_script_games()
         editor = None
         reason = None
         desktop_session_supported = None
         if script.scriptId and index:
-            from app.core.desktop_session.lifecycle import query_task_reason
+            from app.execution_session.admission import query_task_reason
 
             entry = Config.ScriptConfig[script.scriptId]
             editor = config_editor_context(entry)
@@ -294,7 +279,9 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
         index = [
             ScriptIndexItem(
                 **item,
-                activityGame=activity_games.get(item["type"]),
+                activityGame=activity_games.get(
+                    type(Config.ScriptConfig[uuid.UUID(item["uid"])])
+                ),
                 desktopSessionReason=reason,
                 pluginAvailable=_plugin_available(
                     Config.ScriptConfig[uuid.UUID(item["uid"])]
@@ -365,10 +352,9 @@ async def update_script(
         invalid_format = reject_invalid_log_formats(data)
         if invalid_format:
             return ConfigUpdateOut(code=500, status="error", message=invalid_format)
-        # 设备绑定不受支持时拦截保存，避免先提交配置。
-        refusal = await Config.update_script_settings(script.scriptId, data)
-        if refusal:
-            return ConfigUpdateOut(code=500, status="error", message=refusal)
+        return await config_update_result(
+            entry, Config.update_script(script.scriptId, data), ConfigUpdateOut()
+        )
 
     except HTTPException:
         raise
@@ -383,7 +369,6 @@ async def update_script(
             status="error",
             message=f"{type(e).__name__}: {str(e)}",
         )
-    return ConfigUpdateOut()
 
 
 @router.post(
@@ -426,26 +411,3 @@ async def reorder_script(script: ScriptReorderIn = Body(...)) -> OutBase:
             code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
         )
     return OutBase()
-
-
-@router.post(
-    "/config/import",
-    tags=["Action"],
-    summary="从脚本目录导入配置文件",
-    response_model=OutBase,
-    status_code=200,
-)
-async def import_script_config_file(
-    config: ScriptConfigImportIn = Body(...),
-) -> OutBase:
-
-    try:
-        await Config.import_script_config_file(config.scriptId, config.userId)
-    except Exception as e:
-        logger.opt(exception=True).warning(
-            f"import_script_config_file失败: {type(e).__name__}: {e}"
-        )
-        return OutBase(
-            code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
-        )
-    return OutBase(message="脚本配置文件已导入")

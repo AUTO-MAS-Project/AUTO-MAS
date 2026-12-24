@@ -10,8 +10,9 @@
       @retry="handleLocalEnterApp(true)"
       @recover="recoverInitialization"
     />
+    <StartupPlanReview v-else-if="startupPlan" :plan="startupPlan" :respond="respondStartupPlan" />
     <RuntimeBackendStartPanel
-      v-else-if="isBackendStep"
+      v-else-if="isBackendStep && !(hasFailed && failureProps.startupBlocked)"
       :retrying="flowKind === 'startup'"
       :runtime-mode="runtimeMode"
       :show-skip-button="currentStep.canSkip"
@@ -44,6 +45,8 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
+import StartupPlanReview from './components/StartupPlanReview.vue'
 import LaunchStatus from '@/components/app/LaunchStatus.vue'
 import { openLaunchLogWindow } from '@/utils/launch'
 import LaunchFailure from './components/LaunchFailure.vue'
@@ -59,6 +62,7 @@ defineOptions({ name: 'RuntimeInitializationPage' })
 
 const { t } = useI18n()
 const resources = useBackendI18nStore()
+const pluginBatchRepair = useRoute().query.pluginBatchRepair
 const recoverInitialization = async () => {
   cancelAppEntry()
   resources.cancelEntry()
@@ -67,6 +71,8 @@ const recoverInitialization = async () => {
 const {
   currentStep,
   failureProps,
+  startupPlan,
+  respondStartupPlan,
   flowKind,
   handleBackendComplete,
   handleBackendError,
@@ -84,7 +90,7 @@ const {
   statusHint,
   statusProgress,
   statusTitle,
-} = useInitializationFlow()
+} = useInitializationFlow(typeof pluginBatchRepair === 'string' ? pluginBatchRepair : undefined)
 </script>
 
 <style scoped>

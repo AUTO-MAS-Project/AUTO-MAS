@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pathFilters } from '@/utils/scriptFileFilters'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
@@ -19,22 +20,22 @@ const props = withDefaults(
     loading?: boolean
     disabled?: boolean
     error?: string
-    disabledReason?: string
     tableCell?: boolean
+    hideLabel?: boolean
     retry?: () => void
     inlineAction?: {
       group: string
       hint: DeclarativeHint
-      options: Required<DeclarativeOption>[]
       loading: boolean
-      run: (value: unknown) => void
+      run: () => void
     }
   }>(),
-  { error: undefined, disabledReason: undefined, retry: undefined, inlineAction: undefined }
+  { error: undefined, retry: undefined, inlineAction: undefined }
 )
 const emit = defineEmits<{
   'update:value': [value: unknown]
-  action: [value: unknown]
+  optionsOpen: []
+  action: []
   blur: []
   commit: []
 }>()
@@ -48,45 +49,34 @@ function fieldLabel(group: string, hint: DeclarativeHint) {
 }
 const label = computed(() => fieldLabel(props.group, props.hint))
 const tip = computed(() => i18n.value.tip(props.group, props.hint))
+const warning = computed(() => i18n.value.config(`${props.group}.${props.hint.field}.warning`))
 const stepper = computed(() => {
-  if (props.tableCell || props.scope !== 'script' || props.group !== 'Run') return undefined
-  switch (props.hint.field) {
-    case 'GameUpdateTimeLimit':
-    case 'HardTimeLimit':
-    case 'RunTimeLimit':
-      return { unit: t('core.edit.stepperUnitTimeout'), step: 5 }
-    case 'ProxyTimesLimit':
-      return {
-        unit: t('core.edit.stepperUnitDaily'),
-        zeroLabel: t('core.edit.stepperUnlimited'),
-        step: 1,
-      }
-    case 'RunTimesLimit':
-      return { unit: t('core.edit.stepperUnitRetry'), step: 1 }
-    default:
-      return undefined
+  if (props.tableCell || props.hint.component !== 'number') return undefined
+  const path = `${props.group}.${props.hint.field}`
+  const unit = i18n.value.config(`${path}.unit`)
+  const value = props.value
+  if (typeof value !== 'number') return { unit }
+  const labelPath = `${path}.valueLabels.${value}`
+  return {
+    unit,
+    // 旧版 zeroLabel 即将移除，仅在零值没有新词条时兼容读取。
+    valueLabel: i18n.value.config(value === 0 ? [labelPath, `${path}.zeroLabel`] : labelPath),
   }
 })
-const pathHint = computed(() =>
-  props.hint.component === 'path' && props.hint.path_must_exist
-    ? t('core.plugins.pathMustExistHint')
-    : ''
-)
 const isAction = computed(() =>
-  /* 判断当前控件是否为按钮类动作，以区分触发操作和普通编辑。 */ [
-    'button',
-    'dropdown-button',
-  ].includes(props.hint.component || '')
+  /* 判断当前控件是否为按钮类动作，以区分触发操作和普通编辑。 */ ['button'].includes(
+    props.hint.component || ''
+  )
 )
 const update = (value: unknown) =>
   /* 按控件语义发送动作事件或字段值变更事件，由上层决定执行或保存。 */ isAction.value
-    ? emit('action', value)
+    ? emit('action')
     : emit('update:value', value)
 const pick = async () => {
   // 按路径类型打开文件或目录选择器，将选中路径提交给表单，并展示选择失败原因。
   try {
     const extensions = props.hint.path_extensions
-    const filters = extensions?.length ? [{ name: label.value, extensions }] : undefined
+    const filters = pathFilters(label.value, extensions)
     const selected =
       props.hint.path_kind === 'folder'
         ? await window.electronAPI.selectFolder()
@@ -107,7 +97,7 @@ const pick = async () => {
     :aria-label="label"
     :title="tableCell ? tip || undefined : undefined"
   >
-    <FieldLabelWithHint v-if="!tableCell" :text="label" :hint="tip" variant="form" />
+    <FieldLabelWithHint v-if="!tableCell && !hideLabel" :text="label" :hint="tip" variant="form" />
     <div class="declarative-field-body" :class="{ 'with-action': inlineAction }">
       <DeclarativeControl
         :compact="tableCell"
@@ -125,12 +115,13 @@ const pick = async () => {
         :min="hint.min"
         :max="hint.max"
         :precision="hint.precision"
-        :step="stepper?.step ?? hint.step"
+        :step="hint.step"
         :unit="stepper?.unit"
-        :zero-label="stepper?.zeroLabel"
+        :value-label="stepper?.valueLabel"
         :multiple="hint.multiple"
         :options="options"
         @update:model-value="update"
+        @options-open="emit('optionsOpen')"
         @pick="pick"
         @blur="emit('blur')"
         @commit="emit('commit')"
@@ -140,15 +131,13 @@ const pick = async () => {
         :compact="tableCell"
         :component="inlineAction.hint.component"
         :label="fieldLabel(inlineAction.group, inlineAction.hint)"
-        :options="inlineAction.options"
         :loading="inlineAction.loading"
         :disabled="disabled || inlineAction.loading || inlineAction.hint.editable !== true"
         @update:model-value="inlineAction.run"
       />
     </div>
     <p v-if="error" class="field-error" role="alert">{{ error }}</p>
-    <p v-else-if="disabledReason" class="field-reason">{{ disabledReason }}</p>
-    <p v-else-if="pathHint" class="field-reason">{{ pathHint }}</p>
+    <p v-else-if="warning" class="field-error">{{ warning }}</p>
     <a-button v-if="retry" size="small" type="link" :loading="loading" @click="retry">
       {{ t('core.common.retry') }}
     </a-button>
@@ -164,14 +153,7 @@ const pick = async () => {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.declarative-field:has(> .field-label + .declarative-field-body > .declarative-control--switch) {
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 12px;
-  min-height: 36px;
-  padding-block: 4px;
-}
-.declarative-field > :is(.field-error, .field-reason, .ant-btn) {
+.declarative-field > :is(.field-error, .ant-btn) {
   grid-column: 1 / -1;
 }
 .declarative-field > .ant-btn {
@@ -181,14 +163,10 @@ const pick = async () => {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
 }
-.field-error,
-.field-reason {
+.field-error {
   margin: 0;
-  color: var(--ant-color-text-secondary);
+  color: var(--ant-color-error);
   font-size: 12px;
   line-height: 20px;
-}
-.field-error {
-  color: var(--ant-color-error);
 }
 </style>

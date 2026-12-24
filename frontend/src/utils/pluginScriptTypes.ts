@@ -37,7 +37,9 @@ type PluginScriptType = PluginProvidedScriptType & {
   firstAccountMode: PluginProvidedScriptType.firstAccountMode
   displayName: string
   description: string
+  keywords?: string[]
   iconSrc?: string
+  i18nNamespace?: string
 }
 
 export function compatibleWheel(mount?: FrontendSurfaceMount | null) {
@@ -60,7 +62,7 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
   const blockSurfacesByScriptKey = new Map<string, Set<string>>()
   const blockPlanConfigTypes = new Set<string>()
 
-  const toolsPanels = new Map<string, { title: string; mount: FrontendSurfaceMount }>()
+  const gamePanels = new Map<string, FrontendSurfaceMount>()
   const settingsPanels = new Map<string, FrontendSurfaceMount>()
   const notificationPanels = new Map<string, FrontendSurfaceMount>()
   for (const document of Object.values(documents)) {
@@ -76,8 +78,7 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
           activationId: frontend.activationId,
           artifacts,
         }
-        if (surface === 'tools')
-          toolsPanels.set(uid, { title: info.display_name || info.plugin_name, mount })
+        if (surface === 'game') gamePanels.set(info.plugin_name, mount)
         if (surface === 'settings') settingsPanels.set(uid, mount)
         if (surface === 'notification' && channel === info.plugin_name)
           notificationPanels.set(channel, mount)
@@ -103,7 +104,11 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
         providedScript.firstAccountMode ?? PluginProvidedScriptType.firstAccountMode.DIRECT,
       displayName: info?.display_name || info?.plugin_name || providedScript.scriptKey,
       description: info?.description ?? '',
+      keywords: [providedScript.scriptKey, info?.plugin_name ?? '', ...(info?.tags ?? [])].filter(
+        Boolean
+      ),
       iconSrc: adapter?.logo,
+      i18nNamespace: info?.plugin_name ? `plugins.${info.plugin_name}.config` : undefined,
     }
     byScriptKey.set(script.scriptKey, script)
     byScriptConfigType.set(script.scriptConfigType, script)
@@ -115,8 +120,8 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
     byScriptConfigType,
     byUserConfigType,
     byPlanConfigType,
-    toolsPanels,
     settingsPanels,
+    gamePanels,
     notificationPanels,
     frontendByScriptKey,
     frontendByPlanConfigType,

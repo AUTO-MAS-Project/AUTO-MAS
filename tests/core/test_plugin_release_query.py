@@ -11,6 +11,7 @@ import httpx
 import pytest
 from packaging.version import Version
 
+from app.plugin.release_query import main as release_query
 from app.plugin.runtime.version_plugins import MANIFEST, query_version_plugins
 from app.plugin.runtime.yank_query import query_package_yanks, query_yanks
 
@@ -26,7 +27,7 @@ def test_release_and_resume_across_versions(tmp_path):
     table.update(
         targetVersion="v5.10.0-beta.1",
         migrations={"v5.10.0-beta.1": ["maa_adapter"]},
-        pending=["maafw_adapter"],
+        pending=["maafw_project_update", "maafw_adapter", "m9a_adapter", "mss_adapter"],
     )
     manifest.write_text(json.dumps(table), encoding="utf-8")
     manifest.write_text(release(manifest, "v5.10.0-beta.2"), encoding="utf-8")
@@ -58,7 +59,12 @@ def test_release_and_resume_across_versions(tmp_path):
     assert plan["targetVersion"] == target
     assert list(plan["migrations"]) == ["v5.10.0-beta.1", "v5.10.0-beta.2"]
     assert "maa_adapter" in plan["migrations"]["v5.10.0-beta.1"]
-    assert "maafw_adapter" in plan["migrations"]["v5.10.0-beta.2"]
+    assert {
+        "maafw_adapter",
+        "maafw_project_update",
+        "m9a_adapter",
+        "mss_adapter",
+    } <= set(plan["migrations"]["v5.10.0-beta.2"])
     assert "maa_adapter" not in plan["migrations"]["v5.10.0-beta.2"]
     assert {p["pluginName"] for p in plan["presets"]} == {
         "mumu_adapter",
@@ -99,14 +105,93 @@ async def test_yank_http_failure_contract(code, reason, expected_calls):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
         result = await query_package_yanks(
-            client, {("probe", Version("1"))}, {"old": ["2"]}
+            client, {("Probe", Version("1")), ("probe", Version("2"))}, {"old": ["2"]}
         )
     assert len(calls) == expected_calls
     assert result["reason"] == reason and result["status"] == "incomplete"
     assert result["excludedVersions"] == {"old": ["2"]}
-    assert result["packages"][0]["attempts"] == [
-        {"source": "https://pypi.org/simple/", "reason": reason, "httpStatus": code}
+    assert [row["version"] for row in result["packages"]] == ["1", "2"]
+    for row in result["packages"]:
+        assert row["status"] == "incomplete"
+        assert row["attempts"] == [
+            {"source": "https://pypi.org/simple/", "reason": reason, "httpStatus": code}
+        ]
+
+
+@pytest.mark.asyncio
+async def test_yank_cli_shares_index_within_round_and_refetches_next_round(
+    tmp_path, monkeypatch, capsys
+):
+    registry = tmp_path / "plugin_registry.yaml"
+    registry.write_text(
+        json.dumps(
+            {
+                "order": [{"uid": "probe", "type": "PluginRecord"}],
+                "data": {
+                    "probe": {
+                        "info": {
+                            "plugin_name": "probe",
+                            "package_name": "Probe_Pkg",
+                            "source": "installed",
+                            "version": "1",
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls = []
+    pages = iter(
+        [
+            '<a href="probe_pkg-1.tar.gz" data-yanked>old</a>'
+            '<a href="probe_pkg-2-py3-none-any.whl">new</a>',
+            '<a href="probe_pkg-1.tar.gz">old</a>',
+        ]
+    )
+
+    def serve(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, text=next(pages))
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: client(transport=httpx.MockTransport(serve), **kwargs),
+    )
+    args = [
+        "release_query",
+        "yanks",
+        "--registry",
+        str(registry),
+        "--package",
+        "probe.pkg==2",
     ]
+    monkeypatch.setattr(sys, "argv", args)
+    assert await release_query() == 1
+    first = json.loads(capsys.readouterr().out)
+    assert first["status"] == "yanked"
+    assert [(row["version"], row["status"]) for row in first["packages"]] == [
+        ("1", "yanked"),
+        ("2", "ok"),
+    ]
+    assert first["excludedVersions"] == {"probe-pkg": ["1"]}
+    assert calls == ["https://pypi.org/simple/probe-pkg/"]
+
+    monkeypatch.setattr(
+        sys, "argv", [*args, "--excluded", json.dumps(first["excludedVersions"])]
+    )
+    assert await release_query() == 1
+    second = json.loads(capsys.readouterr().out)
+    assert second["status"] == "incomplete"
+    assert second["reason"] == "version_missing"
+    assert [(row["version"], row["status"]) for row in second["packages"]] == [
+        ("1", "ok"),
+        ("2", "incomplete"),
+    ]
+    assert second["excludedVersions"] == first["excludedVersions"]
+    assert calls == ["https://pypi.org/simple/probe-pkg/"] * 2
 
 
 @pytest.mark.asyncio
@@ -156,7 +241,9 @@ async def test_target_table_status(response, status):
         result = await query_version_plugins(client, "v5.10.0-beta.2", "v5.9.0")
     reason = {404: "not_found", 429: "http_error", 200: "invalid_manifest"}[response]
     attempts = result.pop("attempts")
-    assert len({a["source"] for a in attempts}) == 2
+    assert len(attempts) == 1 and attempts[0]["source"].startswith(
+        "https://data.auto-mas.top/"
+    )
     assert all(a["reason"] == reason for a in attempts)
     assert result == {
         "reason": reason,
@@ -177,29 +264,134 @@ def test_release_rejects_unknown_pending_id(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_catalog_uses_valid_mirror_while_primary_is_waiting():
+async def test_rolling_catalog_ignores_unreleased_and_future_nodes():
     table = json.loads(MANIFEST.read_bytes())
-    target = "v9.0.0"
-    table.update(targetVersion=target, pending=[])
-    table["presets"].append(
-        dict(table["presets"][0], pluginName="new_plugin", packageName="new-plugin")
+    table.update(
+        targetVersion=None,
+        pending=["maafw_adapter"],
+        migrations={
+            "v5.10.0-beta.1": ["maa_adapter"],
+            "v5.10.0-beta.10": ["src_adapter"],
+            "v5.10.0": ["maafw_adapter"],
+        },
     )
-    waiting = asyncio.Event()
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json=table))
+    ) as client:
+        result = await query_version_plugins(
+            client, "v5.10.0-beta.10", "v5.10.0-beta.2"
+        )
+    assert result["migrations"] == {"v5.10.0-beta.10": ["src_adapter"]}
 
-    async def serve(request):
-        if request.url.host == "cnb.cool":
-            return httpx.Response(
-                302, headers={"Location": "https://example.org/table"}
-            )
-        if request.url.host == "example.org":
-            await waiting.wait()
-            return httpx.Response(200, json=table)
-        waiting.set()
-        await asyncio.Future()
+
+@pytest.mark.asyncio
+async def test_offline_dictionary_uses_matching_bundle_only(tmp_path):
+    table = json.loads(MANIFEST.read_bytes())
+    target = "v5.10.0-beta.10"
+    table.update(targetVersion=target, pending=[], migrations={target: ["maa_adapter"]})
+    local = tmp_path / "version-plugins.json"
+    local.write_text(json.dumps(table), encoding="utf8")
+
+    def offline(request):
+        raise httpx.ConnectError("offline")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(offline)) as client:
+        result = await query_version_plugins(
+            client, target, "v5.9.0", manifest=local, fallback=True
+        )
+        missing = await query_version_plugins(
+            client, "v6.0.0", manifest=local, fallback=True
+        )
+    assert result["migrations"] == {target: ["maa_adapter"]}
+    assert missing["status"] == "incomplete"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("online", [True, False])
+async def test_refresh_bypasses_valid_local_catalog(tmp_path, online):
+    target = "v9.0.0"
+    table = json.loads(MANIFEST.read_bytes())
+    table.update(targetVersion=target, pending=[])
+    local = tmp_path / "manifest.json"
+    local.write_text(json.dumps(table), encoding="utf8")
+    table["presets"][0]["minVersion"] = "9.9.9"
+    calls = []
+
+    def serve(request):
+        calls.append(request.url.host)
+        return (
+            httpx.Response(404)
+            if not online or request.url.host == "cnb.cool"
+            else httpx.Response(200, json=table)
+        )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
-        result = await asyncio.wait_for(query_version_plugins(client, target), 2)
-    assert result["status"] == "ok" and len(result["presets"]) == 5
+        result = await query_version_plugins(
+            client,
+            target,
+            manifest=local,
+            preferred_source="cnb",
+            fallback=True,
+        )
+    if online:
+        assert result["status"] == "ok"
+        assert result["presets"][0]["minVersion"] == "9.9.9"
+    else:
+        assert result["status"] == "missing"
+    assert calls == ["data.auto-mas.top"]
+
+
+@pytest.mark.asyncio
+async def test_yanks_includes_requested_installs_and_filters_deleted_registry_entries(
+    tmp_path,
+):
+    registry = tmp_path / "registry.yaml"
+    removed = dict(
+        plugin_name="old",
+        package_name="old",
+        source="installed",
+        version="1.0",
+        code_drift="package_removed",
+    )
+    installed = dict(
+        plugin_name="active", package_name="active", source="installed", version="1.1"
+    )
+    registry.write_text(
+        json.dumps(
+            {
+                "order": [
+                    {"uid": row["plugin_name"], "type": "PluginRecord"}
+                    for row in (removed, installed)
+                ],
+                "data": {
+                    row["plugin_name"]: {"info": row} for row in (removed, installed)
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls = []
+
+    def serve(request):
+        package = request.url.path.split("/")[-2]
+        calls.append(package)
+        version = "1.1" if package == "active" else "2.0"
+        yanked = ' data-yanked="fixture"' if package == "active" else ""
+        return httpx.Response(
+            200,
+            text=f'<a href="{package}-{version}-py3-none-any.whl"{yanked}>wheel</a>',
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        result = await query_yanks(
+            client,
+            registry,
+            {},
+            {("ACTIVE", Version("1.1")), ("new", Version("2.0"))},
+        )
+    assert sorted(calls) == ["active", "new"]
+    assert result["status"] == "yanked"
+    assert result["excludedVersions"] == {"active": ["1.1"]}
 
 
 @pytest.mark.asyncio
@@ -363,3 +555,60 @@ def test_release_snapshot_gate(mode, tmp_path):
     path.write_text(json.dumps(table), encoding="utf-8")
     with pytest.raises(release["ChangelogError"]):
         release["read_plugin_table"](path, target)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("catalog_status", "yanks_status", "expected_status", "exit_code"),
+    [
+        ("ok", "ok", "ok", 0),
+        ("ok", "yanked", "yanked", 1),
+        ("ok", "incomplete", "incomplete", 1),
+        ("missing", "ok", "missing", 1),
+        ("incomplete", "yanked", "incomplete", 1),
+    ],
+)
+async def test_snapshot_starts_catalog_and_yanks_together(
+    tmp_path,
+    monkeypatch,
+    capsys,
+    catalog_status,
+    yanks_status,
+    expected_status,
+    exit_code,
+):
+    from app.plugin import release_query
+    from app.plugin.runtime import version_plugins
+
+    started = asyncio.Event()
+
+    async def table(client, target, origin, **opts):
+        assert target == "v5.10.0"
+        await asyncio.wait_for(started.wait(), timeout=2)
+        return {"status": catalog_status}
+
+    async def yanks(client, registry, excluded, packages):
+        assert registry == tmp_path / "registry.yaml"
+        started.set()
+        return {"status": yanks_status, "excludedVersions": {"test": ["1.0"]}}
+
+    monkeypatch.setattr(version_plugins, "query_version_plugins", table)
+    monkeypatch.setattr(release_query, "query_yanks", yanks)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "app.plugin.release_query",
+            "snapshot",
+            "--target",
+            "v5.10.0",
+            "--registry",
+            str(tmp_path / "registry.yaml"),
+        ],
+    )
+    assert await release_query.main() == exit_code
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == expected_status
+    assert data["catalog"]["status"] == catalog_status
+    assert data["yanks"]["status"] == yanks_status
+    assert data["yanks"]["excludedVersions"] == {"test": ["1.0"]}

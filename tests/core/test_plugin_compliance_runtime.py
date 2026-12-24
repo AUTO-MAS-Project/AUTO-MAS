@@ -17,17 +17,6 @@ from app.plugin.frontend import MountedFrontend
 from tests.wheel_support import write_record
 
 
-@pytest.fixture(autouse=True)
-def isolated_installed_plugins():
-    """合规运行期用例只发现其临时发行包，避免加载并卸载 .test-plugins 污染后续专项测试。"""
-    test_plugins = Path(__file__).resolve().parents[2] / ".test-plugins"
-    with pytest.MonkeyPatch.context() as isolated:
-        isolated.setattr(
-            sys, "path", [item for item in sys.path if item != str(test_plugins)]
-        )
-        yield
-
-
 def _make_plugin(
     root: Path,
     *,
@@ -285,6 +274,9 @@ def test_runtime_compliant_base_and_game_plugins_pass_in_subprocess(
             "        control_class=DemoControl,\n"
             "        search=search_demo,\n"
             "    )\n\n"
+            "    async def on_enable(self):\n"
+            "        tuple(self.instances())\n"
+            "        self.lifecycle_context\n\n"
             "PLUGIN = OkGamePlugin\n"
         ),
     )
@@ -458,7 +450,7 @@ def test_regression_8_static_error_blocks_runtime_and_community_gate(
             "from typing import TYPE_CHECKING\n"
             "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
             "if TYPE_CHECKING:\n"
-            "    from auto_mas_core import CollectionChangeEvent\n"
+            "    from auto_mas_core import NonExistentTypeSymbol\n"
             "class E(BasePlugin): pass\n"
             "PLUGIN = E\n"
         ),
@@ -565,7 +557,7 @@ def test_regression_9_game_r05_catches_side_effect_before_check_subscription(
         for f in report.findings
         if f.rule == "GAME-R07"
     )
-    assert report.rule_coverage["GAME-R04"] == "PASS"
+    assert report.rule_coverage["GAME-R04"] == "NOT_VERIFIED"
 
 
 @pytest.mark.asyncio
@@ -1254,6 +1246,15 @@ async def test_startup_preserves_explicit_extras_during_quarantine_retry(
     monkeypatch.setattr(config, "plugin_registry", registry)
     monkeypatch.setenv("AUTO_MAS_ENV", "production")
     monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+    from app.plugin.runtime import core_version
+
+    source = tmp_path / "sdk-source"
+    sdk_project = source / "plugins/auto_mas_core/pyproject.toml"
+    sdk_project.parent.mkdir(parents=True)
+    sdk_project.write_text('[project]\nversion="5.10.0b2"\n', encoding="utf-8")
+    monkeypatch.setattr(
+        core_version, "__file__", str(source / "app/plugin/runtime/core_version.py")
+    )
     monkeypatch.setattr(precheck, "host_constraints", lambda: [])
     monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
     monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
@@ -1413,6 +1414,7 @@ async def test_startup_preserves_explicit_extras_during_quarantine_retry(
     make_plugin_wheel("good_u", version="0.3.0", core=">=5.10.0b3,<6")
     monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.3")
     environment.write_quarantine(site, {"automas-good-u"})
+    sdk_project.write_text('[project]\nversion="5.10.0b3"\n', encoding="utf-8")
     mgr2 = _PluginManager()
     try:
         await mgr2.initialize()
@@ -2401,7 +2403,6 @@ async def test_corrupt_local_source_fallback_wheel_cancels_rebuild_and_enables_s
         pkg_name="fb_local_a",
         init_code=src_a_code,
     )
-    monkeypatch.setenv("AUTO_MAS_DEV_PLUGINS", "fb_local_a")
 
     reg = PluginRegistryCollection.build([PluginRecord])
     await reg.activate()
@@ -2515,7 +2516,6 @@ async def test_startup_respects_local_source_library_version_and_priority(
         monkeypatch.setattr(config, "config_path", run_root / "config")
         monkeypatch.setattr(config, "plugins_path", plugins_dir)
         monkeypatch.setattr(sys, "path", list(base_sys_path))
-        monkeypatch.delenv("AUTO_MAS_DEV_PLUGINS", raising=False)
 
         lib_dir = plugins_dir / "local_shared_iface"
         (lib_dir / "src" / "local_shared_iface").mkdir(parents=True)
@@ -2584,8 +2584,22 @@ async def test_startup_respects_local_source_library_version_and_priority(
                 sys.modules.pop(mod, None)
 
 
-@pytest.mark.parametrize("env", ["development", "production"])
-def test_local_source_compliance_is_development_only(tmp_path, monkeypatch, env):
+@pytest.mark.parametrize(
+    ("env", "switch", "should_block"),
+    [
+        ("development", None, True),
+        ("development", "1", True),
+        ("development", "0", False),
+        ("development", "false", False),
+        ("development", "off", False),
+        ("development", "no", False),
+        ("production", None, False),
+        ("production", "1", False),
+    ],
+)
+def test_local_source_compliance_is_development_only(
+    tmp_path, monkeypatch, env, switch, should_block
+):
     from app.models.config import PluginRecord
     from app.plugin.errors import PluginPrecheckError
     from app.plugin.runtime import loader
@@ -2593,20 +2607,47 @@ def test_local_source_compliance_is_development_only(tmp_path, monkeypatch, env)
     name = "preload_bad"
     _write_preload_wheel(tmp_path, name, forbidden_import=True)
     monkeypatch.setenv("AUTO_MAS_ENV", env)
-    monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "1")
+    if switch is None:
+        monkeypatch.delenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", raising=False)
+    else:
+        monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", switch)
     record = PluginRecord()
     record.info.plugin_name = record.info.import_name = name
     record.info.package_name = "automas-preload-bad"
     record.info.source = "local"
     record._project_dir = tmp_path / name / "src"
     try:
-        if env == "development":
+        if should_block:
             with pytest.raises(PluginPrecheckError, match="BASE-S05"):
                 loader.load(record)
         else:
             assert loader.load(record).__name__ == "Demo"
     finally:
         loader.clear(record)
+
+
+def test_local_source_compliance_aligns_with_current_core_version(
+    tmp_path, monkeypatch
+):
+    from app.plugin.runtime import core_version
+    from app.plugin.runtime.dev_selection import check_local_source_compliance
+
+    proj = _make_plugin(tmp_path, plugin_id="sdk_ver_probe", pkg_name="sdk_ver_probe")
+    pyproject = proj / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace(
+            'dependencies = ["auto-mas-core>=0.1.0"]',
+            'dependencies = ["auto-mas-core>=5.10.0b2,<6"]',
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(core_version, "current_core_version", lambda: "5.10.0b2.dev1")
+    dev_findings = check_local_source_compliance(proj)
+    assert any(item.rule == "BASE-S03" for item in dev_findings)
+
+    monkeypatch.setattr(core_version, "current_core_version", lambda: "5.10.0b2")
+    assert check_local_source_compliance(proj) == []
 
 
 @pytest.mark.asyncio

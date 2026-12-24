@@ -18,14 +18,14 @@
 
 from fastapi import APIRouter
 
-from . import backup, management, operations, projects, sharing, users, webhooks
+from . import backup, log_preview, management, projects, sharing, users, webhooks
 from .users import UserUpdateIn as UserUpdateIn
 
 router = APIRouter(prefix="/api/scripts", tags=["脚本管理"])
 
 router.include_router(management.router)
+router.include_router(log_preview.router)
 router.include_router(projects.router)
-router.include_router(operations.router)
 router.include_router(users.router)
 router.include_router(webhooks.router)
 router.include_router(sharing.router)

@@ -12,4 +12,3 @@ export type SettingMirrorCdkData = {
      */
     expiredTime?: (number | null);
 };
-

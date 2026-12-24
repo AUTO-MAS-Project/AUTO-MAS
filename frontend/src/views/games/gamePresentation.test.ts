@@ -1,9 +1,12 @@
+import { TriggerUiState } from '@/api'
 import { describe, expect, it } from 'vite-plus/test'
-import { gameDevices, type GameRow } from '@/types/games'
+import { gameActionHint, gameDevices, type GameRow } from '@/types/games'
 import {
   deviceReadOnlyFields,
   filterGameTargetRows,
   formatTargetConfigSummary,
+  getTargetPriorityBadge,
+  gameGroups,
   supportsConfigGuard,
   resolveEditableDeviceTarget,
   resolveEditableGameTarget,
@@ -17,6 +20,9 @@ function makeRow(uid: string, name: string, overrides?: Partial<GameRow>): GameR
       type: 'mumu',
       name: 'MuMu 模拟器',
       configType: 'MuMuGameConfig',
+      pluginName: 'mumu_adapter',
+      defaults: {},
+      hints: [],
       kind: 'emulator',
     },
     document: {
@@ -41,6 +47,73 @@ function makeRow(uid: string, name: string, overrides?: Partial<GameRow>): GameR
 }
 
 describe('gamePresentation', () => {
+  it('扩展分组按声明顺序排列，固定操作、行内触发器和写入提示不重复出现在操作栏', () => {
+    const trigger = (field: string) => ({ field, component: 'button', state: TriggerUiState.IDLE })
+    const row = makeRow('game', '模拟器', {
+      document: {
+        ui: {
+          hints: {
+            extra: [{ field: 'folder', action_ref: 'action.choose' }],
+            info: [{ field: 'name' }],
+            creation: [{ field: 'name' }],
+            advanced: [{ field: 'option' }],
+            action: [
+              trigger('refresh'),
+              trigger('create_instance'),
+              trigger('choose'),
+              trigger('check'),
+              { field: 'save', component: 'button' },
+            ],
+          },
+        },
+      },
+    })
+    const { buttons, configGroups } = gameGroups(row)
+    expect(buttons.map(hint => hint.field)).toEqual(['check'])
+    expect(configGroups.map(group => group.name)).toEqual(['info', 'extra', 'advanced'])
+    expect(configGroups[1]?.actions.map(hint => hint.field)).toEqual(['choose'])
+  })
+
+  it('侧栏宿主状态不读取插件私有的更新数据', () => {
+    const row = makeRow('game', '模拟器', {
+      document: { ui: { maintenance: { update: { updateAvailable: true } } } },
+    })
+    expect(getTargetPriorityBadge(row, [])).toBeNull()
+  })
+
+  it('安装 APK 需要设备声明路径字段，路径和触发器都可编辑时才允许执行', () => {
+    const row = makeRow('game', '模拟器')
+    const { uid, document } = gameDevices(row)[0]!
+    const action = { field: 'install_app', editable: true }
+    const path = { field: 'path', editable: true }
+    const hints = { action: [action], installation: [path] }
+    const hint = () => gameActionHint(row, uid, 'install_app')
+    const target = () => resolveEditableDeviceTarget([row], row.uid, uid, 'install_app')
+    document.ui = { hints }
+    Object.assign(document, { action: { install_app: null }, installation: {} })
+    expect(hint()).toBeUndefined()
+
+    // 首次选择文件前 path 的值允许为空。
+    Object.assign(document, { installation: { path: null } })
+    expect(target()).toBe(row)
+    path.editable = false
+    expect(hint()?.editable).toBe(false)
+    expect(target()).toBeUndefined()
+    path.editable = true
+    action.editable = false
+    expect(hint()?.editable).toBe(false)
+    expect(target()).toBeUndefined()
+    action.editable = true
+    hints.installation = []
+    expect(hint()).toBeUndefined()
+    hints.installation = [path]
+    hints.action = []
+    expect(hint()).toBeUndefined()
+    hints.action = [action]
+    document.action = {}
+    expect(hint()).toBeUndefined()
+  })
+
   it('按设备配置与 UI 提示展示扩展信息，隐藏秘密及已有基础列', () => {
     const row = makeRow('game-a', '目标 A')
     const device = gameDevices(row)[0]!
@@ -103,9 +176,34 @@ describe('gamePresentation', () => {
     ])
   })
 
+  it('配置摘要保留基类信息，只翻译插件声明的扩展项', () => {
+    const target = makeRow('game', '游戏')
+    target.document.info = { concurrent_execution: false }
+    Object.assign(target.document.ui!, {
+      summary: { limit: { seconds: 45 }, missing: {}, mode: {} },
+    })
+    const summary = formatTargetConfigSummary(
+      target,
+      key => (key === 'core.games.summary.serial' ? '串行' : key),
+      (key, params) => {
+        if (key === 'summary.limit') return `${params.seconds}s`
+        if (key === 'summary.mode') return '自定义模式'
+      }
+    )
+    expect(summary).toBe('串行 · 45s · 自定义模式')
+  })
+
   it('配置守卫跟着插件是否下发记录基准提示走，不按 ModAVD 类型隐藏', () => {
     const target = makeRow('game-a', '目标 A', {
-      type: { type: 'avd', name: 'ModAVD', configType: 'ModAvdGame', kind: 'emulator' },
+      type: {
+        type: 'avd',
+        name: 'ModAVD',
+        configType: 'ModAvdGame',
+        kind: 'emulator',
+        pluginName: 'mod_avd_adapter',
+        defaults: {},
+        hints: [],
+      },
     })
     target.document.info = {
       ...target.document.info,
@@ -115,7 +213,7 @@ describe('gamePresentation', () => {
 
     // 已去掉守卫的插件（ModAVD 适配 0.1.2 起）不下发 capture
     expect(supportsConfigGuard(target)).toBe(false)
-    expect(formatTargetConfigSummary(target, t)).not.toContain('core.games.summary.configGuard')
+    expect(formatTargetConfigSummary(target, t, t)).not.toContain('core.games.summary.configGuard')
 
     // 仍带守卫的旧插件（0.1.1）下发 capture，开关和摘要都要留着
     target.document.ui!.hints!.action!.push({
@@ -124,6 +222,6 @@ describe('gamePresentation', () => {
       editable: true,
     })
     expect(supportsConfigGuard(target)).toBe(true)
-    expect(formatTargetConfigSummary(target, t)).toContain('core.games.summary.configGuard')
+    expect(formatTargetConfigSummary(target, t, t)).toContain('core.games.summary.configGuard')
   })
 })

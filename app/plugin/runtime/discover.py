@@ -19,7 +19,6 @@ from app.core.config import Config
 from app.models.config import PluginRecord
 from app.utils import get_logger
 from app.utils.common.io import read_file
-from app.utils.common.tools import to_pep440
 
 from ..errors import PluginPrecheckError
 from ..types import (
@@ -29,6 +28,8 @@ from ..types import (
     PluginCodeDrift,
     SourceChange,
 )
+from .dev_selection import is_ignored_plugin_dir, iter_local_project_dirs
+from .markers import PluginMarker, detect_plugin_marker
 from .metadata import distribution_import_name, parse_to_plugin_record
 
 logger = get_logger("插件发现")
@@ -64,23 +65,9 @@ class RefreshScope:
 
 async def _parse_installed_package(
     dist: importlib_metadata.Distribution,
-) -> PluginRecord | None:
-    # 先检查发行包门禁，避免遍历所有普通依赖的文件列表。
-    """筛选带插件标记的已安装发行包，解析元数据并定位导入根目录，生成待加载注册记录。"""
-    metadata = dist.metadata
-    if hasattr(metadata, "get"):
-        keywords = metadata.get("Keywords")
-        if MARKET_GATE_TAG not in str(keywords or ""):
-            return None
-    elif hasattr(metadata, "Keywords"):
-        keywords = getattr(metadata, "Keywords")
-        if MARKET_GATE_TAG not in str(keywords or ""):
-            return None
-    else:
-        # 非标准 Distribution 测试替身可能没有 metadata 映射；继续按文件结构解析。
-        keywords = ""
-    if keywords is None:
-        return None
+    marker: PluginMarker,
+) -> PluginRecord:
+    """按已安装发行包定位导入根目录，生成待加载注册记录。"""
     import_name = distribution_import_name(dist)
     if not import_name:
         raise ValueError("发行版缺少 top-level 导入名")
@@ -88,18 +75,15 @@ async def _parse_installed_package(
     package_dir = load_search_root / import_name
     if not load_search_root.is_dir() or not (package_dir / "__init__.py").is_file():
         raise ValueError(f"无法定位普通插件包: {package_dir}")
-    draft_record = parse_to_plugin_record(
-        dist.metadata, import_name=import_name, source="installed"
+    record = parse_to_plugin_record(
+        dist.metadata, import_name=import_name, marker=marker
     )
-    if draft_record is not None:
-        draft_record._project_dir = load_search_root
-    return draft_record
+    record._project_dir = load_search_root
+    return record
 
 
-async def _parse_source_package(path: Path) -> PluginRecord | None:
-    """检查本地插件目录结构，将项目元数据转换为插件记录；core SDK 源码版本随宿主版本同步。"""
-    if not path.is_dir() or path.name.startswith(".") or path.name == "pypi":
-        return None
+async def _parse_source_package(path: Path, marker: PluginMarker) -> PluginRecord:
+    """检查本地插件目录结构，按项目声明的实际版本生成待加载记录。"""
     pyproject, src = path / "pyproject.toml", path / "src"
     if not pyproject.is_file() or not src.is_dir():
         raise ValueError("缺少 pyproject.toml 或 src/")
@@ -107,7 +91,6 @@ async def _parse_source_package(path: Path) -> PluginRecord | None:
     if not isinstance(data, dict):
         raise ValueError("pyproject 不是表")
     if path.resolve() == (Config.source_path / "plugins" / "auto_mas_core").resolve():
-        data["project"]["version"] = to_pep440(Config.VERSION)
         from app.plugin.uv.precheck import host_dependencies
 
         data["project"]["dependencies"] = host_dependencies()
@@ -122,27 +105,18 @@ async def _parse_source_package(path: Path) -> PluginRecord | None:
     if metadata.version is None:
         raise ValueError("pyproject 缺少 version")
     record = parse_to_plugin_record(
-        metadata.as_rfc822(), import_name=tops[0], source="local"
+        metadata.as_rfc822(), import_name=tops[0], marker=marker
     )
-    if record is not None:
-        record._project_dir = src.resolve()
+    record._project_dir = src.resolve()
     return record
 
 
 def _source_projects() -> set[Path]:
-    from .dev_selection import (
-        is_local_source_selected,
-        iter_local_project_dirs,
-        selected_dev_plugins,
-    )
-
-    selected = selected_dev_plugins(Config.source_path)
     return {
         project.resolve()
         for project in iter_local_project_dirs(
             (Config.plugins_path, Config.source_path / "plugins")
         )
-        if is_local_source_selected(project, selected)
     }
 
 
@@ -153,7 +127,7 @@ def local_libraries() -> list[Path]:
     """
     libraries: list[Path] = []
     for child in sorted(_source_projects()):
-        if not child.is_dir() or child.name.startswith(".") or child.name == "pypi":
+        if not child.is_dir() or is_ignored_plugin_dir(child.name):
             continue
         pyproject, src = child / "pyproject.toml", child / "src"
         if not pyproject.is_file() or not src.is_dir():
@@ -184,7 +158,7 @@ async def refresh(
     async with refresh_lock:
         registry = Config.plugin_registry
         candidates: list[PluginRecord] = []
-        seen: set[tuple[Path | None, str, str, str | None]] = set()
+        seen: set[Path] = set()
         from ..uv.environment import active_plugin_discovery_mode
 
         managed = active_plugin_discovery_mode() == "managed_venv"
@@ -204,28 +178,28 @@ async def refresh(
                     and canonicalize_name(dist.name or "") == CORE_DISTRIBUTION_NAME
                 ):
                     continue  # Load the host SDK plugin from the source project.
-                draft = await _parse_installed_package(dist)
+                dist_path = getattr(dist, "_path", None)
+                if dist_path is None:
+                    continue
+                marker = detect_plugin_marker(Path(dist_path))
+                if marker is None or marker.source != "installed":
+                    continue
+                origin = marker.path.resolve()
+                if origin in seen:
+                    continue
+                seen.add(origin)
+                draft = await _parse_installed_package(dist, marker)
             except Exception as exc:
                 logger.debug(f"扫描已安装发行版失败: {exc}")
                 continue
-            if draft is None:
-                continue
-            # 使用原始声明区分候选。已解析的邮件头可能含多行许可证，不能重新序列化。
-            origin = (
-                draft._project_dir,
-                canonicalize_name(draft.info.package_name),
-                draft.info.version,
-                dist.read_text("METADATA")
-                or dist.read_text("PKG-INFO")
-                or dist.read_text(""),
-            )
-            if origin not in seen:
-                seen.add(origin)
-                candidates.append(draft)
+            candidates.append(draft)
 
         for child in sorted(_source_projects()):
             try:
-                draft = await _parse_source_package(child)
+                marker = detect_plugin_marker(child)
+                if marker is None:
+                    continue
+                draft = await _parse_source_package(child, marker)
             except OSError as exc:
                 if isinstance(exc, FileNotFoundError) and not child.is_dir():
                     continue
@@ -236,8 +210,7 @@ async def refresh(
             except Exception as exc:
                 logger.debug(f"解析本地插件失败: {child}: {exc}")
                 continue
-            if draft is not None:
-                candidates.append(draft)
+            candidates.append(draft)
 
         # 先检查整次发现结果，不让后扫描来源覆盖先扫描来源。
         grouped: dict[str, list[PluginRecord]] = {}
@@ -327,6 +300,8 @@ async def refresh(
                                 **info,
                                 "code_drift": PluginCodeDrift.NORMAL,
                                 "enabled": draft.info.enabled,
+                                # 系统自动登记的停用记录不代表用户的停用意图。
+                                "auto_registered": not draft.info.enabled,
                             }
                         },
                     )
@@ -352,6 +327,27 @@ async def refresh(
                     or source_changed
                 ):
                     drift = PluginCodeDrift.NEEDS_RELOAD
+                    if existing.info.code_drift != PluginCodeDrift.NEEDS_RELOAD:
+                        reasons = [
+                            label
+                            for flag, label in (
+                                (
+                                    existing.info.code_drift
+                                    == PluginCodeDrift.PACKAGE_REMOVED,
+                                    "existing_removed",
+                                ),
+                                (
+                                    draft_drift == PluginCodeDrift.NEEDS_RELOAD,
+                                    "draft_needs_reload",
+                                ),
+                                (code_touched, "code_touched"),
+                                (source_changed, "source_changed"),
+                            )
+                            if flag
+                        ]
+                        logger.debug(
+                            f"插件 `{name}` 标记为 needs_reload，原因: {','.join(reasons)}"
+                        )
                 else:
                     drift = PluginCodeDrift.NORMAL
                 # 发现负责维护元数据，包括界面不允许编辑的多语言字段。

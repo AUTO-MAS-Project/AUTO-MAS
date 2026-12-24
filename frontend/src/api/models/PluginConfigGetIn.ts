@@ -8,4 +8,3 @@ export type PluginConfigGetIn = {
      */
     recordId: string;
 };
-

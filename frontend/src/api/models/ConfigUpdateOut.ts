@@ -16,8 +16,12 @@ export type ConfigUpdateOut = {
      */
     message?: string;
     /**
+     * 本次实际受理的 group.field 与后台任务 UUID
+     */
+    triggerTasks?: Record<string, string>;
+    reason?: (string | null);
+    /**
      * 按 group.field 定位的校验错误
      */
     fieldErrors?: Record<string, string>;
 };
-

@@ -46,11 +46,16 @@ if TYPE_CHECKING:
     from .game import (
         GameTypeDecl as GameTypeDecl,
     )
+    from .managed_emulator import ManagedEmulatorControl as ManagedEmulatorControl
     from .plugin import BasePlugin as BasePlugin
     from .script import ScriptAdapterPlugin as ScriptAdapterPlugin
     from .script import ScriptTypeDecl as ScriptTypeDecl
+    from .tool import ToolDecl as ToolDecl
+    from .tool import ToolPlugin as ToolPlugin
 
 _EXPORTS = {
+    "ToolDecl": (".tool", "ToolDecl"),
+    "ToolPlugin": (".tool", "ToolPlugin"),
     "BasePlugin": (".plugin", "BasePlugin"),
     "ExtensionPlugin": (".extension", "ExtensionPlugin"),
     "GameAdapterPlugin": (".game", "GameAdapterPlugin"),
@@ -61,6 +66,7 @@ _EXPORTS = {
     "DeviceSubscribeError": (".game", "DeviceSubscribeError"),
     "EmulatorControl": (".emulator", "EmulatorControl"),
     "EmulatorExpect": (".emulator", "EmulatorExpect"),
+    "ManagedEmulatorControl": (".managed_emulator", "ManagedEmulatorControl"),
     "ScriptAdapterPlugin": (".script", "ScriptAdapterPlugin"),
     "ScriptTypeDecl": (".script", "ScriptTypeDecl"),
     "DeviceStatus": ("app.models.config.game", "DeviceStatus"),
@@ -87,6 +93,8 @@ def __getattr__(name: str):
 __all__ = [
     "BasePlugin",
     "ExtensionPlugin",
+    "ToolDecl",
+    "ToolPlugin",
     "GameAdapterPlugin",
     "GameControl",
     "GameTypeDecl",
@@ -94,6 +102,7 @@ __all__ = [
     "DeviceSubscription",
     "DeviceSubscribeError",
     "EmulatorControl",
+    "ManagedEmulatorControl",
     "EmulatorExpect",
     "ScriptAdapterPlugin",
     "ScriptTypeDecl",

@@ -205,6 +205,14 @@ def apply_policy(
     return adjusted, blocked
 
 
+def platform_tag() -> str:
+    """当前解释器与运行平台的规范标签，供验收脚本与合规报告共用。"""
+    return (
+        f"{platform.python_version()}-{platform.system().lower()}-"
+        f"{platform.machine().lower()}"
+    )
+
+
 def detect_host_commit(repo_root: Path) -> str:
     """只读读取当前宿主的完整提交 SHA。"""
     try:
@@ -272,13 +280,8 @@ class ComplianceReport:
     blocked: bool = False
     host_commit: str = "unknown"
     host_core_version: str | None = None
-    platform_tag: str = field(
-        default_factory=lambda: (
-            f"{platform.python_version()}-{platform.system().lower()}-{platform.machine().lower()}"
-        )
-    )
+    platform_tag: str = field(default_factory=platform_tag)
     deferred_slots: dict[str, StageStatus] = field(default_factory=dict)
-    excluded_local_sources: list[str] = field(default_factory=list)
     runtime_note: str | None = None
     market_credential: None = None
 
@@ -308,7 +311,6 @@ class ComplianceReport:
             "host_core_version": self.host_core_version,
             "platform": self.platform_tag,
             "deferred_slots": dict(self.deferred_slots),
-            "excluded_local_sources": list(self.excluded_local_sources),
             "runtime_note": self.runtime_note,
             "market_credential": None,
         }

@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: weekly-format-dev
@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: dev
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: 设置 uv
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
@@ -69,16 +69,30 @@ jobs:
         working-directory: frontend
         run: yarn lint:md:fix
 
-      - name: 提交格式化结果
+      # dev 要求 PR 和合并队列。仅导出已跟踪文件的差异，不直接写入分支。
+      - name: 生成格式化补丁
+        id: patch
         run: |
-          git add --update
-          if git diff --cached --quiet; then
-            echo "没有需要提交的格式化变更。"
+          patch="$RUNNER_TEMP/weekly-format.patch"
+          git diff --binary --no-color --no-ext-diff --no-textconv HEAD -- > "$patch"
+          if [ ! -s "$patch" ]; then
+            echo "没有需要提交的格式化变更。" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "style: 自动格式化代码"
-          git pull --rebase origin dev
-          git push origin HEAD:dev
+          git apply --check --cached "$patch"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "格式化基线：dev $(git rev-parse HEAD)"
+            echo
+            echo '下载并解压补丁，在对应基线的新分支上运行 `git apply --check weekly-format.patch`，再运行 `git apply weekly-format.patch`。检查差异后通过 PR 进入合并队列。'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传格式化补丁
+        if: steps.patch.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: weekly-format-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/weekly-format.patch
+          if-no-files-found: error
+          retention-days: 7

@@ -132,8 +132,7 @@ async def test_user_plugin_survives_source_tree_replacement(discovery):
     write_plugin(project)
     entry = project / "src/discovery_probe/__init__.py"
     entry.write_text(
-        "from app.plugin.base import BasePlugin\n"
-        "PLUGIN_API_VERSION = '1'\n"
+        "from auto_mas_core import BasePlugin\n"
         "class Plugin(BasePlugin):\n"
         "    def value(self): return 42\n"
         "PLUGIN = Plugin\n",
@@ -240,6 +239,54 @@ async def test_incremental_refresh_rejects_conflict_with_unchanged_plugin(discov
 
 
 @pytest.mark.asyncio
+async def test_unreadable_local_project_aborts_refresh(discovery, monkeypatch):
+    """读不到工程标记时不能用不完整的候选更新注册表。"""
+    write_plugin(
+        discovery.source / "healthy",
+        package="healthy-probe",
+        identity="healthy_probe",
+        module="healthy_probe",
+    )
+    bad = write_plugin(
+        discovery.source / "bad",
+        package="bad-probe",
+        identity="bad_probe",
+        module="bad_probe",
+    )
+    original = Path.read_text
+
+    def fail_bad(path, *args, **kwargs):
+        if path == bad / "pyproject.toml":
+            raise PermissionError("locked")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_bad)
+    with pytest.raises(PluginPrecheckError, match="无法读取本地插件工程.*locked"):
+        await discover.refresh()
+    assert not list(discovery.registry.values())
+
+
+@pytest.mark.asyncio
+async def test_new_conflicting_plugins_abort_refresh(discovery):
+    """新候选使用相同导入名时整批拒绝，不按扫描顺序选取。"""
+    write_plugin(
+        discovery.source / "a",
+        package="a-probe",
+        identity="a_probe",
+        module="shared_module",
+    )
+    write_plugin(
+        discovery.source / "b",
+        package="b-probe",
+        identity="b_probe",
+        module="shared_module",
+    )
+    with pytest.raises(PluginPrecheckError, match="相同的导入名 `shared_module`"):
+        await discover.refresh()
+    assert not list(discovery.registry.values())
+
+
+@pytest.mark.asyncio
 async def test_unique_local_override_and_removal_preserve_identity_and_intent(
     discovery,
 ):
@@ -314,7 +361,7 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
     state = discovery
     local = write_plugin(state.source / "original")
     (local / "src/discovery_probe/__init__.py").write_text(
-        "from app.plugin.base import BasePlugin\nPLUGIN=BasePlugin\n", encoding="utf-8"
+        "from auto_mas_core import BasePlugin\nPLUGIN=BasePlugin\n", encoding="utf-8"
     )
     await discover.refresh()
     record = state.registry.by_name("discovery_probe")
@@ -366,7 +413,7 @@ async def test_reloading_local_override_replaces_installed_submodules(discovery)
     state = discovery
     write_plugin(state.site, installed=True)
     package = state.site / "discovery_probe"
-    code = "from app.plugin.base import BasePlugin\nfrom .payload import VALUE\nclass Implementation(BasePlugin):\n    marker = VALUE\nPLUGIN = Implementation\n"
+    code = "from auto_mas_core import BasePlugin\nfrom .payload import VALUE\nclass Implementation(BasePlugin):\n    marker = VALUE\nPLUGIN = Implementation\n"
     (package / "__init__.py").write_text(code, encoding="utf-8")
     (package / "payload.py").write_text('VALUE="installed"\n', encoding="utf-8")
     record_file = state.site / "discovery_probe-1.0.dist-info/RECORD"
@@ -424,7 +471,7 @@ async def test_watcher_maps_monorepo_member_under_plugins(tmp_path, monkeypatch)
     plugins_dir = tmp_path / "plugins"
     member = write_plugin(plugins_dir / "group" / "packages" / "member")
     observer = Mock()
-    monkeypatch.setattr(watch, "Observer", lambda: observer)
+    monkeypatch.setattr(watch, "_create_observer", lambda: observer)
     watcher = watch.SourceWatcher(plugins_dir=plugins_dir, debounce=0)
     received = asyncio.get_running_loop().create_future()
 
@@ -442,3 +489,211 @@ async def test_watcher_maps_monorepo_member_under_plugins(tmp_path, monkeypatch)
     finally:
         watch.sources_changed.disconnect(collect, sender=watcher)
         await watcher.stop()
+
+
+@pytest.mark.asyncio
+async def test_watcher_ignores_attrib_and_open_close_events(tmp_path, monkeypatch):
+    """watchdog 7.x 新增的 attrib 以及打开/关闭事件不触发源码变更或 needs_reload。"""
+    from watchdog.events import (
+        DirAttribEvent,
+        FileAttribEvent,
+        FileClosedEvent,
+        FileClosedNoWriteEvent,
+        FileModifiedEvent,
+        FileOpenedEvent,
+    )
+
+    from app.plugin.runtime import watch
+
+    plugins_dir = tmp_path / "plugins"
+    project = write_plugin(plugins_dir / "probe")
+    py_file = project / "src" / "discovery_probe" / "__init__.py"
+    observer = Mock()
+    monkeypatch.setattr(watch, "_create_observer", lambda: observer)
+    watcher = watch.SourceWatcher(plugins_dir=plugins_dir, debounce=0.02)
+    handler = watch._Handler(watcher)
+    received: list[object] = []
+
+    def collect(sender, payload):
+        received.append(payload)
+
+    watch.sources_changed.connect(collect, sender=watcher)
+    try:
+        watcher.start()
+        for event in (
+            FileAttribEvent(str(py_file)),
+            DirAttribEvent(str(py_file.parent)),
+            FileOpenedEvent(str(py_file)),
+            FileClosedEvent(str(py_file)),
+            FileClosedNoWriteEvent(str(py_file)),
+        ):
+            handler.on_any_event(event)
+        await asyncio.sleep(0.08)
+        assert received == []
+
+        handler.on_any_event(FileModifiedEvent(str(py_file)))
+        await asyncio.sleep(0.08)
+        assert len(received) == 1
+        assert [
+            (change.local_dir, change.code_touched) for change in received[0].changes
+        ] == [(str(project.resolve()), True)]
+    finally:
+        watch.sources_changed.disconnect(collect, sender=watcher)
+        await watcher.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 原生通知掩码实测")
+async def test_watcher_windows_notify_filter_and_real_events(tmp_path):
+    """Windows 下仅订阅四类通知：忽略只读/atime/chmod，捕获原地保存、原子替换、重命名与删除。"""
+    import os
+    import stat
+
+    from watchdog.observers.read_directory_changes import WindowsApiObserver
+
+    from app.plugin.runtime import watch
+
+    observer = watch._create_observer()
+    assert isinstance(observer, WindowsApiObserver)
+
+    plugins_dir = tmp_path / "plugins"
+    project = write_plugin(plugins_dir / "probe")
+    pkg_dir = project / "src" / "discovery_probe"
+    py_file = pkg_dir / "__init__.py"
+    watcher = watch.SourceWatcher(plugins_dir=plugins_dir, debounce=0.05)
+    received: list[object] = []
+
+    def collect(sender, payload):
+        received.append(payload)
+
+    watch.sources_changed.connect(collect, sender=watcher)
+    try:
+        watcher.start()
+        await asyncio.sleep(0.2)
+
+        async def wait_no_code_event() -> None:
+            await asyncio.sleep(1.2)
+            assert not any(
+                change.code_touched
+                for payload in received
+                for change in payload.changes
+            )
+            received.clear()
+
+        async def wait_code_event() -> None:
+            deadline = asyncio.get_running_loop().time() + 3.0
+            while not received and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.05)
+            assert len(received) >= 1
+            assert any(
+                change.local_dir == str(project.resolve()) and change.code_touched
+                for payload in received
+                for change in payload.changes
+            )
+            received.clear()
+
+        py_file.read_text(encoding="utf-8")
+        st = py_file.stat()
+        os.utime(py_file, (st.st_atime + 10, st.st_mtime))
+        os.chmod(py_file, stat.S_IREAD)
+        os.chmod(py_file, stat.S_IWRITE | stat.S_IREAD)
+        await wait_no_code_event()
+
+        py_file.write_text("VALUE = 123456\n", encoding="utf-8")
+        await wait_code_event()
+
+        py_file.write_text("VALUE = 654321\n", encoding="utf-8")
+        await wait_code_event()
+
+        tmp_file = pkg_dir / "__init__.py.tmp"
+        tmp_file.write_text("VALUE = 999\n", encoding="utf-8")
+        os.replace(tmp_file, py_file)
+        await wait_code_event()
+
+        renamed = pkg_dir / "renamed.py"
+        py_file.rename(renamed)
+        await wait_code_event()
+
+        renamed.unlink()
+        await wait_code_event()
+    finally:
+        watch.sources_changed.disconnect(collect, sender=watcher)
+        await watcher.stop()
+
+
+def test_local_libraries_skips_ignored_dirs(discovery):
+    plugins = discovery.config.plugins_path
+    good = plugins / "good_lib"
+    for project in (good, plugins / "node_modules" / "fake_lib"):
+        package = project / "src" / project.name
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        (project / "pyproject.toml").write_text(
+            tomli_w.dumps(
+                {"project": {"name": project.name, "keywords": ["auto-mas-library"]}}
+            ),
+            encoding="utf-8",
+        )
+    assert discover.local_libraries() == [good.resolve()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_reinstall_missing_distribution_keeps_registration(
+    discovery, enabled, tmp_path
+):
+    """发行包被临时移出后，保留登记和配置，手动补装同名包后恢复启用意图。"""
+    from app.core.plugin.batch_lifecycle import plan_batch
+    from app.core.plugin.manager import _PluginManager
+
+    state = discovery
+    name = "discovery_probe"
+    write_plugin(state.site, installed=True)
+    await discover.refresh()
+    record = state.registry.by_name(name)
+    uid = record.uid
+    record.info.enabled = enabled
+    record.info.auto_registered = False
+    await record.commit()
+    config = state.config.config_path / "plugins" / (name + ".yaml")
+    config.parent.mkdir(exist_ok=True)
+    config.write_bytes(b"probe: unchanged\n")
+    state.site.rename(tmp_path / "parked")
+    state.site.mkdir()
+    await discover.refresh()
+    manager = _PluginManager()
+    assert record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
+    for operation in (manager.enable, manager.unload):
+        with pytest.raises(PluginPrecheckError, match="补装"):
+            await operation(record)
+    assert state.registry.by_name(name).uid == uid and record.info.enabled is enabled
+    plan = plan_batch(
+        "01K9T1B000A1B2C3D4E5F6G7H8",
+        "instance",
+        "a" * 64,
+        {"discovery-probe": "2.0"},
+        [],
+        {name: "discovery-probe"},
+    )
+    assert [(i["action"], i["uid"]) for i in plan["items"]] == [("restore", str(uid))]
+    write_plugin(state.site, installed=True, version="2.0")
+    (state.site / name / "__init__.py").write_text(
+        "from app.plugin.base import BasePlugin\nclass Adapter(BasePlugin): pass\nPLUGIN=Adapter\n",
+        encoding="utf-8",
+    )
+    await discover.refresh()
+    try:
+        await manager.load(record)
+        if record.info.enabled:
+            await manager.enable(record)
+        assert state.registry.by_name(name).uid == uid
+        assert (
+            record.info.version == "2.0"
+            and record.info.code_drift == PluginCodeDrift.NORMAL
+        )
+        assert record.info.enabled is enabled
+        assert (record.info.state == PluginState.ENABLED) is enabled
+        assert config.read_bytes() == b"probe: unchanged\n"
+    finally:
+        await manager.shutdown()
+        loader.clear(record)

@@ -62,7 +62,6 @@ from app.models.hsr_compat_schema import (
     HSRUpdateData,
 )
 from app.models.task import (
-    MaintenanceTargets,
     TaskItem,
     TaskMode,
     TaskParams,
@@ -165,32 +164,6 @@ else:
 
 
 type HistoryCounterValue = int | float | dict[str, HistoryCounterValue]
-
-
-class McpStatusData(BaseModel):
-    """MCP 的 HTTP 快照与 WS 进度共用契约；revision 在同一进程内单调递增。"""
-
-    enabled: bool
-    environmentEnabled: bool = Field(description="启动环境是否允许启用 MCP")
-    state: Literal["skipped", "pending", "running", "ready", "failed", "cancelled"]
-    stage: Literal["importing", "building", "validating", "mounting"] | None
-    startedAt: AwareDatetime | None
-    finishedAt: AwareDatetime | None
-    elapsedMs: int = Field(ge=0)
-    toolCount: int = Field(ge=0)
-    error: (
-        Literal[
-            "import_failed",
-            "build_failed",
-            "validation_failed",
-            "mount_failed",
-            "cleanup_failed",
-        ]
-        | None
-    )
-    instanceId: str = Field(description="后端进程标识；重启后 revision 重新开始")
-    runId: str = Field(description="加载尝试标识，显式重试时更换")
-    revision: int = Field(ge=0)
 
 
 class HistoryCounterStatistic(BaseModel):
@@ -409,10 +382,14 @@ def _config_update_issues(
         ):
             yield field_path or issue["loc"], issue["msg"]
     else:
-        yield (), str(error)
+        yield field_path or (), str(error)
 
 
 class ConfigUpdateOut(OutBase):
+    triggerTasks: dict[str, UUID] = Field(
+        default_factory=dict, description="本次实际受理的 group.field 与后台任务 UUID"
+    )
+    reason: str | None = None
     fieldErrors: dict[str, str] = Field(
         default_factory=dict, description="按 group.field 定位的校验错误"
     )
@@ -456,7 +433,15 @@ class PanelBinding(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     surface: Literal[
-        "script", "setup", "user", "plan", "settings", "notification", "extra", "tools"
+        "script",
+        "setup",
+        "user",
+        "plan",
+        "settings",
+        "notification",
+        "extra",
+        "tools",
+        "game",
     ]
     page: str
     scriptType: str | None = None
@@ -475,14 +460,6 @@ class FrontendSurfaceMount(BaseModel):
 class HostBlockOut(BaseModel):
     kind: Literal["host"] = "host"
     name: HostBlockName
-    maintenanceTargets: MaintenanceTargets | None = None
-
-    @model_serializer(mode="wrap")
-    def _serialize(self, handler):
-        document = handler(self)
-        if self.maintenanceTargets is None:
-            document.pop("maintenanceTargets", None)
-        return document
 
 
 class DeclarativeBlockOut(BaseModel):
@@ -506,14 +483,17 @@ ConfigBlockOut = Annotated[
 class ConfigEditorContext(BaseModel):
     """单项编辑的身份及宿主能力；字段提示由配置节点的 ui 提供。"""
 
-    autoSave: bool = False
+    autoSave: bool = Field(
+        default=True,
+        deprecated=True,
+        description="[已弃用，待移除] 兼容旧前端，固定为 true；动态 UI 统一自动保存，自定义页面自行提交。",
+    )
 
     configUid: str
     locked: bool = False
     i18nNamespace: str | None = None
     pluginName: str | None = None
     backupTargets: list[BackupTargetHint] = Field(default_factory=list)
-    nativeSession: Literal["view", "config"] | None = None
     frontendSurfaces: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
     extraPages: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
     blocks: list[ConfigBlockOut] | None = None
@@ -641,24 +621,6 @@ class ComboBoxItem(BaseModel):
 
 class ComboBoxOut(OutBase):
     data: List[ComboBoxItem] = Field(..., description="下拉框选项")
-
-
-class VirtualDisplayCheckResultItem(BaseModel):
-    """检测的三段之一。分开报是有意的：给用户的下一步动作完全不同。"""
-
-    stage: Literal["installed", "openable", "effective"] = Field(description="检测阶段")
-    passed: bool = Field(description="该阶段是否通过")
-    message: str = Field(description="面向用户的说明")
-
-
-class VirtualDisplayCheckOut(OutBase):
-    driverVersion: Optional[int] = Field(default=None, description="驱动次版本号")
-    monitors: str = Field(default="", description="检测时的显示器概况")
-    holding: Optional[str] = Field(
-        default=None,
-        description="守卫此刻挂着的虚拟显示器（设备名与模式），没挂时为空；设置页据此显示当前挂着哪块",
-    )
-    results: list[VirtualDisplayCheckResultItem] = Field(default_factory=list)
 
 
 class DeviceInfo(BaseModel):
@@ -851,6 +813,18 @@ class WSPluginMessageImageData(BaseModel):
         return self
 
 
+class WSPluginEventData(BaseModel):
+    """面板业务事件。路由身份由宿主填充，业务数据由所属插件定义。"""
+
+    model_config = ConfigDict(strict=True, allow_inf_nan=False)
+
+    pluginName: str
+    activationId: str
+    configUid: str | None
+    event: Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
+    payload: dict[str, JsonValue]
+
+
 class WSPluginMessageData(BaseModel):
     """插件完成、失败或错误通知 (type=plugin.message, id=Plugin)。"""
 
@@ -886,34 +860,29 @@ class WSEmulatorOperationData(BaseModel):
     message: str = Field(default="", description="失败原因; 成功时为空")
 
 
-class WSAvdUpdateProgressData(BaseModel):
-    """ModAVD 更新进度 (type=emulator2.avd-update.progress, id=EmulatorManager)
+class SchedulerSessionHint(BaseModel, frozen=True):
+    """宿主调度界面的补充信息。实际执行目标和模式切换回退仍只读取运行树。"""
 
-    下载、解包、核对、换上共用；``status`` 为 success / failed / idle 时这一次操作结束，
-    界面据此重新取一次状态快照。
-    """
+    username: str | None = None
+    temporaryKind: Literal["main", "child_session", "local_user"] | None = None
 
-    root: str = Field(..., description="ModAVD 根目录")
-    stage: str = Field(
-        ...,
-        description=(
-            "阶段: downloading / extracting / verifying / staged / installing / "
-            "installed / failed"
-        ),
-    )
-    status: str = Field(..., description="running / success / failed / idle")
-    message: str = Field(default="", description="当前阶段的用户可读描述")
-    percent: Optional[float] = Field(default=None, description="当前阶段进度百分比")
-    downloadedBytes: Optional[int] = Field(
-        default=None, description="已处理字节数（下载 / 解包 / 核对）"
-    )
-    totalBytes: Optional[int] = Field(default=None, description="本阶段总字节数")
-    speedBytesPerSec: Optional[float] = Field(
-        default=None, description="下载速度 (B/s)，首个采样点为 null"
+
+class SchedulerTaskTree(TaskTreeData):
+    """只扩展调度 HTTP/WS 的输出，不扩展插件可以读取或构造的 TaskScriptItem。"""
+
+    sessionHints: dict[str, SchedulerSessionHint] = Field(default_factory=dict)
+
+
+def scheduler_tree(task: TaskItem, tree: dict[str, Any]) -> dict[str, Any]:
+    """用本轮托管运行 UUID 附加稀疏提示，普通主桌面任务保留原始载荷。"""
+    return (
+        {**tree, "sessionHints": task._scheduler_session_hints}
+        if task._scheduler_session_hints
+        else tree
     )
 
 
-WSTaskInfoUpdatedData = TaskTreeData
+WSTaskInfoUpdatedData = SchedulerTaskTree
 
 
 class WSTaskLogUpdatedData(BaseModel):
@@ -935,8 +904,11 @@ class WSTaskScriptIdentityData(BaseModel):
 class TaskRuntimeSnapshotItem(BaseModel):
     """一个运行中任务的 HTTP 初始快照。"""
 
-    task: TaskTreeData
+    task: SchedulerTaskTree
     taskId: str = Field(..., description="任务 ID")
+    backgroundTaskId: str | None = Field(
+        default=None, description="发起本任务的配置触发器后台任务 UUID"
+    )
     targetId: str | None = Field(default=None, description="可重跑的队列或单个托管 ID")
     mode: TaskMode = Field(
         ..., description="脚本执行模式; 循环运行的脚本同样按 AutoProxy 执行"
@@ -1014,7 +986,7 @@ class TaskStatusOut(OutBase):
 class WSTaskCompletedData(BaseModel):
     """任务完成消息数据 (type=task.completed)"""
 
-    task: TaskTreeData
+    task: SchedulerTaskTree
     result: str = Field(..., description="任务结果描述")
     outcome: Literal["success", "error", "cancelled"] = Field(
         ..., description="机器可读的任务结果"
@@ -1043,6 +1015,9 @@ class WSTaskCreatedData(BaseModel):
 
     trigger: TaskTriggerReason = TaskTriggerReason.MANUAL
     taskId: str = Field(..., description="新任务ID")
+    backgroundTaskId: str | None = Field(
+        default=None, description="发起本任务的配置触发器后台任务 UUID"
+    )
     targetId: str | None = Field(default=None, description="可重跑的队列或单个托管 ID")
     mode: TaskMode = Field(..., description="任务模式, 与创建请求一致")
     scripts: List[WSTaskScriptIdentityData] = Field(
@@ -1080,38 +1055,6 @@ class WSPowerSignData(BaseModel):
     """电源标志更新数据 (id=Main, type=power.sign.updated)"""
 
     signal: PowerSignal = Field(..., description="电源操作信号")
-
-
-class WSDisplayMonitorRectData(BaseModel):
-    """一块显示器的工作区（去掉任务栏），物理像素、桌面坐标。"""
-
-    left: int = Field(..., description="左边界")
-    top: int = Field(..., description="上边界")
-    right: int = Field(..., description="右边界")
-    bottom: int = Field(..., description="下边界")
-
-
-class WSDisplayDetachPromptData(BaseModel):
-    """真实显示器回来了但有任务在跑, 问用户要不要拆虚拟屏 (id=Main, type=display.detach.prompt)
-
-    虚拟屏是主显示器, 回来的真实屏只是第二块, 任务栏和主窗口都留在看不见的那块上,
-    所以弹窗必须放到 `monitor` 指的那块屏上, 前端据此把它摆到该屏右下角。
-    """
-
-    returned: list[str] = Field(..., description="回来的真实显示设备名列表")
-    monitor: Optional[WSDisplayMonitorRectData] = Field(
-        default=None,
-        description="回来那块屏的工作区; 读不到时为空, 前端自行挑一块非主显示器",
-    )
-
-
-class WSGameSignResultData(BaseModel):
-    """游戏签到结果广播数据 (id=GameSign, type=gamesign.result.updated)
-
-    result 为 JSON 序列化后的签到结果合并数据, 与 GET 快照接口返回一致。
-    """
-
-    result: str = Field(..., description="JSON 序列化的签到结果数据")
 
 
 class WSUpdateProgressData(BaseModel):
@@ -1660,13 +1603,6 @@ class WebhookIndexItem(BaseModel):
     type: Literal["Webhook"] = Field(..., description="配置类型")
 
 
-class ObsReplayCheckOut(OutBase):
-    connected: bool = False
-    replayActive: bool = False
-    version: str = ""
-    directory: str = ""
-
-
 class WebhookInBase(BaseModel):
     scriptId: Optional[str] = Field(
         default=None, description="所属托管ID, 获取全局设置的Webhook数据时无需携带"
@@ -1793,8 +1729,6 @@ __all__ = [
     "TagItem",
     "ComboBoxItem",
     "ComboBoxOut",
-    "VirtualDisplayCheckResultItem",
-    "VirtualDisplayCheckOut",
     "DeviceInfo",
     "UpdateDownloadSnapshot",
     "EmulatorDeleteIn",
@@ -1808,7 +1742,6 @@ __all__ = [
     "WSSystemNoticeData",
     "WSPluginMessageData",
     "WSPluginMessageImageData",
-    "WSAvdUpdateProgressData",
     "WSEmulatorOperationData",
     "WSTaskInfoUpdatedData",
     "WSTaskLogUpdatedData",
@@ -1827,9 +1760,6 @@ __all__ = [
     "WSFrontendCloseRequestedData",
     "PowerCountdownSnapshot",
     "WSPowerSignData",
-    "WSDisplayMonitorRectData",
-    "WSDisplayDetachPromptData",
-    "WSGameSignResultData",
     "WSUpdateProgressData",
     "WSMaaFWEnvPrepareProgressData",
     "WSMaaFWProjectUpdateProgressData",
@@ -1879,7 +1809,6 @@ __all__ = [
     "MaaFWAgentEnvInfo",
     "MaaFWAgentEnvPrepareData",
     "WebhookIndexItem",
-    "ObsReplayCheckOut",
     "WebhookInBase",
     "WebhookGetIn",
     "ConfigDataT",

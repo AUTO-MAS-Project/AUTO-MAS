@@ -8,7 +8,7 @@ export const MAS_DOC_URLS = {
   plans: 'https://doc.auto-mas.top/docs/task-scheduler.html',
   emulator: 'https://doc.auto-mas.top/docs/advanced-features/emulator.html',
   scripts: 'https://doc.auto-mas.top/docs/script-guide/',
-  gameSign: 'https://doc.auto-mas.top/docs/advanced-features/game-sign.html',
+  notification: 'https://doc.auto-mas.top/docs/advanced-features/notification.html',
   appearance: 'https://doc.auto-mas.top/docs/advanced-features/appearance.html',
   /** 通用脚本「转为 MFW」提示里的说明链接（MFW 编辑页由插件提供，不走 scriptTypes） */
   maafw: 'https://doc.auto-mas.top/docs/script-guide/maafw.html',

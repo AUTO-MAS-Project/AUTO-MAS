@@ -48,6 +48,7 @@ function bridge(updateTarget: DesktopUpdateTarget, updatesEnabled = true) {
     backendUrl: () => 'http://127.0.0.1:36164',
     backend: () => ({}) as BackendService,
     ownsBackend: () => true,
+    runEnvironmentOperation: operation => operation(),
     quit,
   })
   return {

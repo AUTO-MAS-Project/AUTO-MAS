@@ -1,5 +1,4 @@
 import { finishAssetPackageJobs } from './services/assetPackageProcess'
-import { detachPromptVirtualDisplay } from './services/virtualDisplayPromptActions'
 import {
   diagnosticScriptType,
   observeDiagnosticExport,
@@ -37,9 +36,13 @@ import {
 import * as fs from 'fs'
 import * as path from 'path'
 import { getAppRoot } from './services/environmentService'
+import type { DesktopSessionQuitPolicy } from './services/desktopSessionProtocol'
 import {
   registerInitializationHandlers,
   getBackendService,
+  runDesktopEnvironmentOperation,
+  localWindowExitProof,
+  reserveLocalWindowExit,
   startDesktopStartup,
   stopDesktopStartup,
   checkCriticalFilesViaRuntime,
@@ -47,7 +50,12 @@ import {
   resolveRuntimeInitContext,
 } from './ipc/initializationHandlers'
 import { registerFileHandlers } from './ipc/fileHandlers'
-import { registerAppUpdateHandlers, stopAppUpdateForShutdown } from './ipc/appUpdateHandlers'
+import {
+  canReserveLocalWindowExit,
+  registerAppUpdateHandlers,
+  reserveLocalWindowUpdateAdmission,
+  stopAppUpdateForShutdown,
+} from './ipc/appUpdateHandlers'
 import { registerUpgradeBackupHandlers } from './ipc/upgradeBackupHandlers'
 import { recoverUpdateMaterials } from './services/updateStaging'
 import { registerFluxdownInstallHandlers } from './ipc/fluxdownInstallHandlers'
@@ -58,8 +66,9 @@ import {
 } from './ipc/analyticsHandlers'
 import {
   analyticsService,
+  checkDailyActivity,
   disposeAnalytics,
-  refreshAnalyticsPreference,
+  startAnalytics,
   syncAnalyticsPreference,
 } from './services/analyticsService'
 import { registerAppearanceHandlers } from './ipc/appearanceHandlers'
@@ -76,8 +85,10 @@ import { getAppearance } from './services/appearanceService'
 import { getMascot } from './services/mascotPackageService'
 import { registerMysteryHandlers } from './ipc/mysteryHandlers'
 import { registerDesktopSession } from './ipc/desktopSessionHandlers'
+import { registerLocalRdp } from './ipc/localRdpHandlers'
 import {
   canElectronExitImmediately,
+  canRequestApplicationRestart,
   canRequestRendererClose,
   markForceQuitFailed,
 } from './quitCoordinationState'
@@ -86,13 +97,14 @@ import { promptLowPageZoom } from './services/pageZoomPrompt'
 import { patchConfigFile } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
+import { checkGeneralLocalLogFile } from './services/generalLocalLogFile'
 import { readLogContent, readLogIncrement } from './services/logFileReader'
 import {
-  CollectorState,
-  addDirectory,
   findCurrentIssueReportScript,
   resolveIssueReportScriptType,
 } from './services/issueReportCore'
+import { writeMasLogBundle } from './services/masLogBundle'
+import { resolveRuntimeDirectories } from './services/runtime/launchConfig'
 import { createInstallationIssueReport } from './services/installationIssueReportService'
 import { openSegmentedIssueReport } from './services/maaEndIssueReportService'
 import { resolveFrameworkIssueReport } from './services/maafwIssueReportService'
@@ -108,7 +120,6 @@ import {
   resolveStopAllTasksShortcut,
   isDevelopmentEnvironment,
   getDevelopmentServerUrl,
-  getDeveloperBackendRepo,
   getRendererEnvironmentArguments,
   getBackendOwnership,
   isPackagedApplication,
@@ -116,9 +127,9 @@ import {
 } from './services/instanceConfig'
 import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
+import type { OwnedAutomaticApplicationExit } from './services/applicationExit'
 import { setupStartupHardware, localStartupAttempt } from './services/startupHardware/monitor'
 import { startupProbeConfig, flushStartupHardwareLog } from './services/startupHardware/config'
-import AdmZip = require('adm-zip')
 import { migrateUserData, selectUserDataLock } from './services/userDataMigration'
 import { recordDesktopStartup } from './services/startupTiming'
 
@@ -264,7 +275,7 @@ let forceKillPromise: Promise<void> | null = null
 async function forceKillRelatedProcesses(): Promise<void> {
   if (forceKillPromise) return forceKillPromise
   forceKillPromise = (async () => {
-    await stopDesktopStartup(true)
+    await stopDesktopStartup(true, undefined, undefined, true)
     logger.info('本次桌面启动的后端资源已释放')
   })().finally(() => {
     forceKillPromise = null
@@ -301,8 +312,14 @@ let closeTelemetry: ReturnType<typeof beginMainFeature<'app_close_finished'>> | 
 let closeTelemetryKind: 'user' | 'backend' = 'user'
 let quitRequestInFlight = false
 let quitConfirmationPending = false
+let quitPreviewConsent = false
+let quitSessionPolicy: DesktopSessionQuitPolicy = 'default'
+let quitBackendFlight: Promise<void> | null = null
+let quitBackendStopped = false
 let relaunchAfterQuit = false
 let quitFallbackTimer: NodeJS.Timeout | null = null
+let localWindowExitConfirmation: Promise<void> | null = null
+let localWindowExitAccepted = false
 let quitPreparationSequence = 0
 let activeQuitPreparation: number | null = null
 let quitPreparationExpired = false
@@ -317,6 +334,8 @@ const isAutoStart = process.argv.includes('--auto-start') || isScheduledWakeup
 // 配置接口
 interface AppConfig extends DesktopMascotHostPreferences {
   confirmBeforeClose: boolean
+  desktopSessionMinimizeToTray?: boolean
+  desktopSessionResolution?: unknown
   upgradeBackup?: { enabled?: boolean; directory?: string | null }
   lastCloseAction: 'quit' | 'tray'
   UI: {
@@ -344,6 +363,7 @@ interface AppConfig extends DesktopMascotHostPreferences {
 // 默认配置
 const defaultConfig: AppConfig = {
   confirmBeforeClose: true,
+  desktopSessionMinimizeToTray: false,
   lastCloseAction: 'quit',
   UI: {
     IfShowTray: false,
@@ -486,6 +506,8 @@ function createTray(): boolean {
   return true
 }
 
+let startupPlanRequested = false
+
 // 显示主窗口
 function showMainWindow(): void {
   if (!mainWindow) return
@@ -542,6 +564,12 @@ function rebuildTrayMenu(items: TrayItem[]): void {
     })
   })
 
+  if (desktopSession?.canShowPreview) {
+    menuItems.unshift({
+      label: desktopSession.showPreviewLabel,
+      click: desktopSession.showPreview,
+    })
+  }
   tray.setContextMenu(Menu.buildFromTemplate(menuItems))
 }
 
@@ -609,7 +637,14 @@ function clearQuitFallback(): void {
 }
 
 function cancelQuitRequest(token?: number): void {
-  if (coordinatedQuit || forceQuitInProgress) return
+  if (
+    coordinatedQuit ||
+    forceQuitInProgress ||
+    quitBackendFlight ||
+    quitBackendStopped ||
+    localWindowExitAccepted
+  )
+    return
   if (token !== undefined && token !== activeQuitPreparation) return
   clearQuitFallback()
   closeTelemetry?.finish({ close_kind: closeTelemetryKind, outcome: 'cancelled' })
@@ -617,6 +652,8 @@ function cancelQuitRequest(token?: number): void {
   closeTelemetryKind = 'user'
   activeQuitPreparation = null
   quitConfirmationPending = false
+  quitPreviewConsent = false
+  quitSessionPolicy = 'default'
   quitPreparationExpired = false
   quitRequestInFlight = false
   relaunchAfterQuit = false
@@ -634,6 +671,11 @@ async function finishCoordinatedQuit(): Promise<void> {
     outcome: 'accepted',
   })
   closeTelemetry = null
+  finalizeElectronWindows()
+}
+
+function finalizeElectronWindows(): void {
+  if (coordinatedQuit) return
   coordinatedQuit = true
   quitRequestInFlight = false
   clearQuitFallback()
@@ -641,8 +683,62 @@ async function finishCoordinatedQuit(): Promise<void> {
     clearTimeout(saveWindowStateTimeout)
     saveWindowStateTimeout = null
   }
+  desktopSession?.finalizePreviewForQuit()
+  localRdp?.finalizePreviewForQuit()
   destroyTray()
   app.quit()
+}
+
+// 主进程的所有退出兜底共享同一次受控停止，不以强杀代替分身预检。
+function stopOwnedBackendForQuit(automatic?: OwnedAutomaticApplicationExit): Promise<void> {
+  if (getBackendOwnership() !== 'owned' || quitBackendStopped) return Promise.resolve()
+  if (quitBackendFlight) return quitBackendFlight
+  const reason = automatic?.receipt.reason ?? (relaunchAfterQuit ? 'restart' : 'normal')
+  const sessionPolicy: DesktopSessionQuitPolicy = automatic ? 'default' : quitSessionPolicy
+  quitBackendFlight = stopDesktopStartup(true, reason, automatic, false, sessionPolicy)
+    .then(() => {
+      if (automatic) {
+        relaunchAfterQuit = reason === 'restart'
+        observeScheduledWakeupQuit({ automatic: true })
+      }
+      quitBackendStopped = true
+    })
+    .finally(() => {
+      quitBackendFlight = null
+    })
+  return quitBackendFlight
+}
+
+/** 后端主动退出由当前监督器的真实交接触发，不等 renderer 发送关闭请求。 */
+async function finishAutomaticApplicationExit(
+  request: OwnedAutomaticApplicationExit
+): Promise<boolean> {
+  if (getBackendOwnership() !== 'owned') return false
+  if (coordinatedQuit || quitBackendStopped) return true
+  if (quitBackendFlight || forceQuitInProgress) return false
+  clearQuitFallback()
+  activeQuitPreparation = null
+  quitConfirmationPending = false
+  quitRequestInFlight = true
+  closeTelemetry ??= beginMainFeature('app_close_finished')
+  closeTelemetryKind = 'backend'
+
+  try {
+    await stopOwnedBackendForQuit(request)
+    await finishCoordinatedQuit()
+  } catch (error) {
+    logger.warn('自动退出交接未完成', error)
+    if (!quitBackendStopped) {
+      cancelQuitRequest()
+      // 认领的回复可能暂时丢失；仍有效的同一轮交接允许下次轮询重试。
+      return false
+    }
+    // 后端已确认退出；这里重试的是本地收尾，不再执行后端操作。
+    quitFallbackTimer = setTimeout(() => {
+      void forceQuitAfterRendererTimeout('自动退出的本地收尾重试')
+    }, RENDERER_QUIT_FALLBACK_MS)
+  }
+  return true
 }
 
 async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
@@ -653,7 +749,7 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
   logger.error(`renderer 未完成协调退出，执行最终强制清理: ${reason}`)
 
   try {
-    await forceKillRelatedProcesses()
+    await stopOwnedBackendForQuit()
     // Runtime 终态确认后才允许 Electron 退出。
     await finishCoordinatedQuit()
   } catch (error) {
@@ -670,6 +766,8 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
     forceQuitInProgress = retryableState.forceQuitInProgress
     quitRequestInFlight = retryableState.quitRequestInFlight
     relaunchAfterQuit = retryableState.relaunchAfterQuit
+    quitPreviewConsent = false
+    quitSessionPolicy = 'default'
     cancelScheduledWakeupQuit()
     if (mainWindow && !mainWindow.isDestroyed()) {
       showMainWindow()
@@ -689,12 +787,67 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
   }
 }
 
-function requestRendererClose(reason: string, confirmRunningTasks = false): void {
+// 非正常停机只可确认关闭本地 UI；绝不冒用正常退出的分身凭证。
+function offerProvenLocalWindowExit(): Promise<void> | null {
+  if (localWindowExitConfirmation) return localWindowExitConfirmation
+  if (
+    !desktopSession ||
+    getBackendOwnership() !== 'owned' ||
+    relaunchAfterQuit ||
+    quitBackendFlight
+  )
+    return null
+  const proof = localWindowExitProof()
+  if (!proof || !canReserveLocalWindowExit()) return null
+  const windows = desktopSession
+  clearQuitFallback()
+  quitRequestInFlight = true
+  localWindowExitConfirmation = (async () => {
+    const confirmed = await windows.confirmLocalWindowExit()
+    if (!confirmed || !canReserveLocalWindowExit() || !reserveLocalWindowExit(proof)) {
+      cancelQuitRequest()
+      return
+    }
+    localWindowExitAccepted = true
+    reserveLocalWindowUpdateAdmission()
+    cancelScheduledWakeupQuit()
+    closeTelemetry?.finish({ close_kind: closeTelemetryKind, outcome: 'failure' })
+    closeTelemetry = null
+    logger.warn('后端进程已停止，仅关闭本地窗口；未核实分身状态')
+    // 本地资源写入可以收束；不再尝试下载释放、后端停止或分身风险查询。
+    await finishAssetPackageJobs()
+    finalizeElectronWindows()
+  })()
+    .catch(error => {
+      logger.warn('仅关闭本地窗口未完成', error)
+      cancelQuitRequest()
+    })
+    .finally(() => {
+      localWindowExitConfirmation = null
+    })
+  return localWindowExitConfirmation
+}
+
+function requestRendererClose(
+  reason: string,
+  confirmRunningTasks = false,
+  checkedSession = false
+): void {
   if (!canRequestRendererClose({ coordinatedQuit, forceQuitInProgress, quitRequestInFlight }))
     return
-  if (desktopSession?.active) {
-    void desktopSession.closeForAppQuit().then(confirmed => {
-      if (confirmed) requestRendererClose(reason, confirmRunningTasks)
+  if (!checkedSession && offerProvenLocalWindowExit()) return
+  if (desktopSession && !checkedSession) {
+    quitRequestInFlight = true
+    void desktopSession.confirmAppQuit().then(consent => {
+      if (quitBackendFlight || quitBackendStopped || coordinatedQuit || forceQuitInProgress) return
+      quitRequestInFlight = false
+      if (consent.proceed) {
+        quitPreviewConsent = true
+        quitSessionPolicy = consent.sessionPolicy
+        requestRendererClose(reason, confirmRunningTasks, true)
+      } else {
+        cancelQuitRequest()
+      }
     })
     return
   }
@@ -722,6 +875,7 @@ function updateTrayVisibility(config: AppConfig) {
   // 普通最小化保留任务栏入口；隐藏到托盘后必须保留托盘恢复入口。
   const shouldShowTray =
     config.UI.IfShowTray ||
+    desktopSession?.hiddenToTray ||
     forceTrayVisibleUntilWindowShown ||
     !mainWindow ||
     (!mainWindow.isVisible() && !mainWindow.isMinimized())
@@ -736,9 +890,9 @@ function updateTrayVisibility(config: AppConfig) {
 
 let mainWindow: Electron.BrowserWindow | null = null
 let desktopSession: ReturnType<typeof registerDesktopSession> | undefined
+let localRdp: ReturnType<typeof registerLocalRdp> | undefined
 const mainWindowIcon = path.join(__dirname, '../public/AUTO-MAS.ico')
 let logWindow: Electron.BrowserWindow | null = null
-let virtualDisplayPromptWindow: Electron.BrowserWindow | null = null
 const saveMascotPreferences = (patch: Partial<DesktopMascotHostPreferences>): void => {
   patchConfigFile(path.join(getAppRoot(), 'config', 'frontend_config.json'), patch, defaultConfig)
 }
@@ -757,12 +911,24 @@ const desktopMascot = createDesktopMascotHost({
   readPreferences: loadConfig,
   savePreferences: saveMascotPreferences,
   getMainWindow: () => mainWindow,
-  resolveAssets: ({ desktopMascotId, appearanceId }) =>
-    desktopMascotId
-      ? getMascot(app.getPath('userData'), desktopMascotId)
-      : appearanceId
-        ? getAppearance(app.getPath('userData'), appearanceId)
-        : null,
+  resolveAssets: ({ desktopMascotId, appearanceId, themeMode }) => {
+    if (desktopMascotId) return getMascot(app.getPath('userData'), desktopMascotId)
+    if (!appearanceId) return null
+    const pack = getAppearance(app.getPath('userData'), appearanceId)
+    if (!pack?.variants) return pack
+    const mode =
+      themeMode === 'dark' || themeMode === 'light'
+        ? themeMode
+        : nativeTheme.shouldUseDarkColors
+          ? 'dark'
+          : 'light'
+    return pack.variants[mode] ?? pack
+  },
+})
+nativeTheme.on('updated', () => {
+  const { appearanceId, desktopMascotId, themeMode } = loadConfig()
+  if (appearanceId && !desktopMascotId && (!themeMode || themeMode === 'system'))
+    desktopMascot.sync()
 })
 /** 日志窗打开时选中的那一份：后端的 app.log 或主进程的 frontend.log。 */
 type LogWindowFile = 'app' | 'frontend'
@@ -1018,6 +1184,7 @@ function createWindow() {
       isAutoStart &&
       isInitialStartup &&
       config.Start.IfMinimizeDirectly &&
+      !startupPlanRequested &&
       hideMainWindowToTray()
     ) {
       notifyWindowActivity('background')
@@ -1105,7 +1272,7 @@ function createWindow() {
   win.webContents.once('did-finish-load', () => {
     recordDesktopStartup('页面加载完成', pageLoadStartedAt)
     const checkPageZoom = () => {
-      void promptLowPageZoom(win, config.language).catch(error =>
+      void promptLowPageZoom(win, config.language, desktopSession?.confirmInApp).catch(error =>
         logger.warn('检查或恢复界面缩放失败', error)
       )
     }
@@ -1171,7 +1338,6 @@ function createWindow() {
     logger.info('主窗口已关闭')
     mainRendererRecovery = null
     nativeCloseHandlerReady = false
-    closeVirtualDisplayPrompt()
     // 清理监听（可选）
     screen.removeListener('display-metrics-changed', handleDisplayConfigurationChanged)
     screen.removeListener('display-removed', handleDisplayConfigurationChanged)
@@ -1310,191 +1476,6 @@ function createLogWindow(file?: LogWindowFile) {
   })
 }
 
-// ==================== 虚拟显示器询问弹窗 ====================
-// 真实显示器回来了但有任务在跑，后端不拆虚拟屏、改为问用户。此时虚拟屏是主显示器，
-// 主窗口和任务栏都留在看不见的那块上，所以这个弹窗必须另开窗口、放到回来的那块屏
-// 右下角，而不是画在主窗口里。它只是一个壳：数据由主窗口渲染进程从后端消息转来，
-// 用户选择由弹窗发出，拆除请求由主进程持有直到接口返回。
-
-interface VirtualDisplayPromptPayload {
-  /** 回来的真实显示设备名 */
-  returned: string[]
-  /** 回来那块屏的工作区，物理像素；后端读不到时为空 */
-  monitor?: { left: number; top: number; right: number; bottom: number } | null
-}
-
-let virtualDisplayPromptPayload: VirtualDisplayPromptPayload | null = null
-let virtualPromptAnalytics: ReturnType<
-  typeof beginMainFeature<'virtual_display_prompt_answered'>
-> | null = null
-ipcMain.on('vdd-prompt:observe', (event, choice: unknown) => {
-  if (!isApplicationWindowSender(event, virtualDisplayPromptWindow, { allowDevelopment: true }))
-    return
-  if (choice !== 'keep') return
-  virtualPromptAnalytics?.finish({ choice: 'keep', outcome: 'success' })
-  virtualPromptAnalytics = null
-})
-
-// 拆除会先广播关闭弹窗再返回 HTTP；请求与终态由主进程持有，避免窗口销毁后漏记。
-ipcMain.handle('vdd-prompt:detach', async event => {
-  if (!isApplicationWindowSender(event, virtualDisplayPromptWindow, { allowDevelopment: true }))
-    return null
-  virtualPromptAnalytics?.finish({ choice: 'remove', outcome: 'accepted' })
-  virtualPromptAnalytics = null
-  return detachPromptVirtualDisplay(getLocalApiEndpoint())
-})
-
-const VDD_PROMPT_WIDTH = 460
-const VDD_PROMPT_HEIGHT = 240
-const VDD_PROMPT_MARGIN = 16
-
-function isVirtualDisplayPromptPayload(value: unknown): value is VirtualDisplayPromptPayload {
-  if (!value || typeof value !== 'object') return false
-  const candidate = value as Partial<VirtualDisplayPromptPayload>
-  if (!Array.isArray(candidate.returned)) return false
-  const monitor = candidate.monitor
-  if (monitor == null) return true
-  return (
-    typeof monitor === 'object' &&
-    ['left', 'top', 'right', 'bottom'].every(
-      key => typeof (monitor as Record<string, unknown>)[key] === 'number'
-    )
-  )
-}
-
-/**
- * 弹窗该落在哪块屏。
- * 后端给的矩形是物理像素，Electron 的屏幕坐标是 DIP，Windows 上要先换算再找屏；
- * 没给矩形就挑一块非主显示器——虚拟屏是在无输出时挂上的，此刻一定是主显示器。
- */
-function resolveVirtualDisplayPromptDisplay(payload: VirtualDisplayPromptPayload): Display {
-  const rect = payload.monitor
-  if (rect) {
-    const physicalCenter = {
-      x: Math.round((rect.left + rect.right) / 2),
-      y: Math.round((rect.top + rect.bottom) / 2),
-    }
-    const dipCenter =
-      process.platform === 'win32' && typeof screen.screenToDipPoint === 'function'
-        ? screen.screenToDipPoint(physicalCenter)
-        : physicalCenter
-    return screen.getDisplayNearestPoint(dipCenter)
-  }
-  const primary = screen.getPrimaryDisplay()
-  return screen.getAllDisplays().find(display => display.id !== primary.id) ?? primary
-}
-
-function virtualDisplayPromptBounds(display: Display): Rectangle {
-  const area = display.workArea
-  return {
-    x: area.x + area.width - VDD_PROMPT_WIDTH - VDD_PROMPT_MARGIN,
-    y: area.y + area.height - VDD_PROMPT_HEIGHT - VDD_PROMPT_MARGIN,
-    width: VDD_PROMPT_WIDTH,
-    height: VDD_PROMPT_HEIGHT,
-  }
-}
-
-function showVirtualDisplayPrompt(payload: VirtualDisplayPromptPayload): void {
-  virtualDisplayPromptPayload = payload
-  const display = resolveVirtualDisplayPromptDisplay(payload)
-  const bounds = virtualDisplayPromptBounds(display)
-
-  if (virtualDisplayPromptWindow && !virtualDisplayPromptWindow.isDestroyed()) {
-    virtualDisplayPromptWindow.setBounds(bounds)
-    virtualDisplayPromptWindow.webContents.send('vdd-prompt:data', payload)
-    virtualDisplayPromptWindow.showInactive()
-    return
-  }
-
-  logger.info(
-    `创建虚拟显示器询问弹窗：回来的显示器 ${payload.returned.join(', ')}，落在显示器 ${display.id} 的 ${JSON.stringify(bounds)}`
-  )
-
-  virtualPromptAnalytics = beginMainFeature('virtual_display_prompt_answered')
-  const win = new BrowserWindow({
-    ...bounds,
-    frame: false,
-    resizable: false,
-    minimizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    show: false,
-    title: '虚拟显示器 - AUTO-MAS',
-    webPreferences: {
-      additionalArguments: getRendererEnvironmentArguments(),
-      nodeIntegration: false,
-      nodeIntegrationInSubFrames: false,
-      sandbox: true,
-      contextIsolation: true,
-      preload: path.join(__dirname, 'preload.js'),
-    },
-    autoHideMenuBar: true,
-  })
-  virtualDisplayPromptWindow = win
-  win.setMenuBarVisibility(false)
-
-  const hash = '/vdd-prompt'
-  const devServer = getDevelopmentServerUrl()
-  if (devServer) {
-    win.loadURL(`${devServer}#${hash}`)
-  } else {
-    win.loadFile(path.join(app.getAppPath(), 'dist', 'index.html'), { hash })
-  }
-
-  win.once('ready-to-show', () => {
-    if (win.isDestroyed()) return
-    // 创建时给的 bounds 可能被 DPI 折算挪动，显示前再摆一次
-    win.setBounds(bounds)
-    // 不抢焦点：正在跑的脚本可能靠键盘操作游戏，焦点一走就打断
-    win.showInactive()
-  })
-
-  win.on('closed', () => {
-    if (virtualDisplayPromptWindow === win) {
-      virtualDisplayPromptWindow = null
-      virtualDisplayPromptPayload = null
-      virtualPromptAnalytics = null
-    }
-    logger.info('虚拟显示器询问弹窗已关闭')
-  })
-}
-
-function closeVirtualDisplayPrompt(): void {
-  const win = virtualDisplayPromptWindow
-  virtualDisplayPromptWindow = null
-  virtualDisplayPromptPayload = null
-  virtualPromptAnalytics = null
-  if (win && !win.isDestroyed()) {
-    win.close()
-  }
-}
-
-ipcMain.handle('vdd-prompt:show', (_event, payload: unknown) => {
-  if (!isVirtualDisplayPromptPayload(payload)) {
-    logger.warn(`虚拟显示器询问弹窗收到无法识别的数据: ${JSON.stringify(payload)}`)
-    return { success: false, error: 'invalid payload' }
-  }
-  try {
-    showVirtualDisplayPrompt(payload)
-    return { success: true }
-  } catch (error) {
-    logger.error('打开虚拟显示器询问弹窗失败:', error)
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : String(error),
-    }
-  }
-})
-
-ipcMain.handle('vdd-prompt:close', () => {
-  closeVirtualDisplayPrompt()
-})
-
-// 弹窗页面挂载后自己来取：主进程在 did-finish-load 时推送会早于 Vue 组件注册监听
-ipcMain.handle('vdd-prompt:get', () => virtualDisplayPromptPayload)
-
 // 日志系统 IPC 处理器
 ipcMain.handle(
   'log:write',
@@ -1527,25 +1508,20 @@ ipcMain.handle(
   }
 )
 
-ipcMain.handle('log:export', async (_event, rawDialogLabels?: unknown) => {
+ipcMain.handle('log:export', async (event, rawDialogLabels?: unknown) => {
   return observeDiagnosticExport('none', async () => {
     try {
-      if (!mainWindow)
-        return { success: false, error: '窗口未初始化', errorCode: 'window-unavailable' }
+      const owner = isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })
+        ? mainWindow
+        : desktopSession?.getPreviewOwner(event)
+      if (!owner) return { success: false, error: '窗口未初始化', errorCode: 'window-unavailable' }
 
       const dialogLabels =
         rawDialogLabels && typeof rawDialogLabels === 'object'
           ? (rawDialogLabels as { title?: unknown; zipFilterName?: unknown })
           : undefined
-      const appRoot = getAppRoot()
-      const debugDir = path.join(appRoot, 'debug')
-
-      if (!fs.existsSync(debugDir)) {
-        return { success: false, error: '日志目录不存在', errorCode: 'directory-missing' }
-      }
-
       // 选择保存位置
-      const result = await dialog.showSaveDialog(mainWindow, {
+      const result = await dialog.showSaveDialog(owner, {
         title: typeof dialogLabels?.title === 'string' ? dialogLabels.title : '导出日志',
         defaultPath: `logs-${new Date().toISOString().slice(0, 10)}.zip`,
         filters: [
@@ -1566,53 +1542,26 @@ ipcMain.handle('log:export', async (_event, rawDialogLabels?: unknown) => {
       const zipPath = result.filePath
       await flushStartupHardwareLog()
 
-      // 与问题包同一套脱敏（日志里的推送密钥、家目录等），但不设大小上限：这里要的就是全部日志
-      const zip = new AdmZip()
-      const state: CollectorState = {
-        zip,
-        entries: [],
-        archiveBytes: 0,
-        maxEntryBytes: Number.POSITIVE_INFINITY,
-        maxArchiveBytes: Number.POSITIVE_INFINITY,
+      // 启动异常时也使用同一个主进程入口，不需要后端提供日志路径。
+      const application = getAppRoot()
+      const { appRoot: runtime } = resolveRuntimeDirectories(application)
+      const exported = await writeMasLogBundle({ application, runtime }, zipPath)
+      if (!exported.success) {
+        const error =
+          exported.errorCode === 'directory-missing'
+            ? '日志目录不存在'
+            : '日志目录为空，没有可导出的文件'
+        return { ...exported, error }
       }
+      const { skippedPaths } = exported
+      if (skippedPaths.length) logger.warn('部分日志未能导出', skippedPaths)
+      logger.info('日志压缩包已导出')
 
-      // 递归收集 debug 目录，沿用脱敏并跳过符号链接；覆盖已有压缩包时不把自身再装进去。
-      const hasFiles = addDirectory(state, debugDir, '', {
-        includeFile: sourcePath => path.relative(sourcePath, zipPath) !== '',
-      })
-      if (!hasFiles) {
-        return { success: false, error: '日志目录为空，没有可导出的文件', errorCode: 'no-files' }
-      }
-
-      // 读不出来、解不开的文件不会原样放进包（那样就把没打码的内容发出去了），要让人知道少了哪些
-      const skipped = state.entries.filter(entry => entry.status === 'skipped')
-      for (const entry of state.entries) {
-        if (entry.status === 'skipped') {
-          logger.warn(`未能导出: ${entry.path}（${entry.reason}）`)
-        } else {
-          logger.info(`添加文件到压缩包: ${entry.path}`)
-        }
-      }
-
-      // 保存 ZIP 文件
-      zip.writeZip(zipPath)
-      logger.info(`日志压缩包已导出: ${zipPath}`)
-
-      return {
-        success: true,
-        message:
-          skipped.length > 0
-            ? `日志压缩包导出成功，${skipped.map(entry => entry.path).join('、')} 未能导出`
-            : '日志压缩包导出成功',
-        skippedPaths: skipped.map(entry => entry.path),
-        zipPath: zipPath,
-      }
+      return { success: true, skippedPaths, zipPath }
     } catch (error) {
-      logger.error('导出日志失败:', error)
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-      }
+      const code = (error as NodeJS.ErrnoException)?.code
+      logger.error('导出日志失败', typeof code === 'string' && /^[A-Z_]+$/.test(code) ? code : '')
+      return { success: false }
     }
   })
 })
@@ -1908,7 +1857,18 @@ ipcMain.handle('power-warning:end', () => {
 })
 
 // 添加应用重启处理器
-ipcMain.handle('app-restart', () => {
+ipcMain.handle('app-restart', event => {
+  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return
+  if (
+    !canRequestApplicationRestart({
+      coordinatedQuit,
+      forceQuitInProgress,
+      quitRequestInFlight,
+      backendStopInFlight: quitBackendFlight !== null,
+      backendStopped: quitBackendStopped,
+    })
+  )
+    return
   logger.info('重启应用程序...')
   relaunchAfterQuit = true
   requestRendererClose('应用重启')
@@ -1917,7 +1877,12 @@ ipcMain.handle('app-restart', () => {
 // 后端请求的重启：只置「这次退出后重新拉起」，退出本身仍走 app-quit 那条已协调好的路。
 // 这里不调 requestRendererClose：调用它的收尾流程已经把连接关了，再发一次窗口关闭请求
 // 只会等渲染进程确认，等不到就落进强制退出兜底，反而把重启变成超时。
-ipcMain.handle('app-restart-on-quit', () => {
+ipcMain.handle('app-restart-on-quit', event => {
+  if (
+    getBackendOwnership() === 'owned' ||
+    !isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })
+  )
+    return
   logger.info('已标记退出后重新启动应用')
   relaunchAfterQuit = true
 })
@@ -1930,7 +1895,37 @@ ipcMain.on('app-backend-close-observed', (event, request: unknown) => {
   closeTelemetryKind = 'backend'
 })
 
-ipcMain.handle('app-quit', () => finishCoordinatedQuit())
+ipcMain.handle('app-stop-backend-for-quit', async event => {
+  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true }))
+    return { success: false, error: '无效的应用退出请求' }
+  if (localWindowExitConfirmation || localWindowExitAccepted)
+    return { success: false, error: '正在确认仅关闭本地窗口' }
+  if (getBackendOwnership() !== 'owned') return { success: true }
+  quitRequestInFlight = true
+  clearQuitFallback()
+  try {
+    await stopOwnedBackendForQuit()
+    if (!coordinatedQuit) {
+      // 已确认后端收尾，renderer 无响应时也只需关闭本地窗口。
+      clearQuitFallback()
+      quitFallbackTimer = setTimeout(() => {
+        void forceQuitAfterRendererTimeout('后端已停止，等待窗口关闭超时')
+      }, RENDERER_QUIT_FALLBACK_MS)
+    }
+    return { success: true }
+  } catch (error) {
+    logger.warn('受控退出未完成', error)
+    cancelQuitRequest()
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
+  }
+})
+
+ipcMain.handle('app-quit', async event => {
+  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return false
+  if (getBackendOwnership() === 'owned' && !quitBackendStopped) return false
+  await finishCoordinatedQuit()
+  return true
+})
 
 // renderer 已响应关闭请求，但用户尚未批准退出；保留请求锁，暂停强制清理。
 ipcMain.handle('app-wait-for-quit-confirmation', () => {
@@ -1946,10 +1941,25 @@ ipcMain.handle('app-wait-for-quit-confirmation', () => {
   return true
 })
 
-ipcMain.handle('app-prepare-quit', async () => {
-  if (coordinatedQuit || forceQuitInProgress) return null
+ipcMain.handle('app-prepare-quit', async event => {
+  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return null
+  if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
   if (activeQuitPreparation !== null) return activeQuitPreparation
-  if (desktopSession?.active && !(await desktopSession.closeForAppQuit())) return null
+  const localOnly = offerProvenLocalWindowExit()
+  if (localOnly) {
+    await localOnly
+    return null
+  }
+  clearQuitFallback()
+  await localRdp?.waitForSystemOperations()
+  if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
+  if (!quitPreviewConsent && desktopSession) {
+    const consent = await desktopSession.confirmAppQuit()
+    if (!consent.proceed) return null
+    quitSessionPolicy = consent.sessionPolicy
+  }
+  if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
+  quitPreviewConsent = true
   observeScheduledWakeupQuit({ automatic: false })
   closeTelemetry ??= beginMainFeature('app_close_finished')
   clearQuitFallback()
@@ -1968,7 +1978,8 @@ ipcMain.handle('app-prepare-quit', async () => {
   return token
 })
 
-ipcMain.handle('app-confirm-quit', (_event, token: number) => {
+ipcMain.handle('app-confirm-quit', (event, token: number) => {
+  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return false
   if (
     activeQuitPreparation === null ||
     token !== activeQuitPreparation ||
@@ -1986,8 +1997,9 @@ ipcMain.handle('app-confirm-quit', (_event, token: number) => {
 })
 
 // 页面尚未保存时，后端还未进入关闭流程，允许取消主进程发出的退出请求。
-ipcMain.handle('app-cancel-quit', (_event, token?: number) => {
-  cancelQuitRequest(token)
+ipcMain.handle('app-cancel-quit', (event, token?: number) => {
+  if (isApplicationWindowSender(event, mainWindow, { allowDevelopment: true }))
+    cancelQuitRequest(token)
 })
 
 // 添加进程管理相关的 IPC 处理器
@@ -2034,6 +2046,12 @@ ipcMain.handle('select-file', async (_event, filters = [], options = {}) => {
     filters: filters.length > 0 ? filters : [{ name: '所有文件', extensions: ['*'] }],
   })
   return result.canceled ? [] : result.filePaths
+})
+
+// 仅主应用的通用日志选择器查询，不向渲染层暴露环境变量或文件系统内容。
+ipcMain.handle('check-general-local-log-file', (event, target: unknown) => {
+  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return null
+  return checkGeneralLocalLogFile(target)
 })
 
 // 保存文本内容到用户选择的位置（用于导出下载日志等小体积文本）
@@ -2173,6 +2191,7 @@ ipcMain.handle('save-config', (event, patch, defaults) => {
     desktopMascot.configChanged(patch)
 
     if (patch && typeof patch === 'object') {
+      if ('desktopSessionMinimizeToTray' in patch) desktopSession?.refreshMinimizePreference()
       const themeChanged = [
         'themeMode',
         'themeColor',
@@ -2247,10 +2266,10 @@ ipcMain.handle('update-tray-config', async (_event, trayItems: TrayItem[]) => {
     saved = saveConfig(currentConfig)
     if (!saved) return false
 
-    // 销毁并重建托盘，强制右键菜单即时刷新为新配置；刷新失败不应导致配置保存失败
+    // 原地刷新菜单，保留已隐藏窗口的恢复入口。
     try {
-      if (tray) destroyTray()
       updateTrayVisibility(currentConfig)
+      rebuildTrayMenu(currentConfig.UI.TrayItems ?? DEFAULT_TRAY_ITEMS)
     } catch (refreshError) {
       logger.error('刷新托盘菜单失败', refreshError)
     }
@@ -2364,9 +2383,14 @@ ipcMain.handle('get-initialized-version', async () => {
 
 ipcMain.handle('set-initialized-version', async (_event, version: string) => {
   try {
+    if (resolveRuntimeLaunchModeDetail().mode === 'managed') {
+      if (!getBackendService().getStatus().isRunning) return false
+      version = app.getVersion()
+    }
     const config = loadConfig()
+    if (config.initializedVersion === version) return true
     config.initializedVersion = version
-    saveConfig(config)
+    if (!saveConfig(config)) return false
     logger.info(`初始化版本已保存: ${version}`)
     return true
   } catch (error) {
@@ -2427,21 +2451,41 @@ if (process.platform === 'win32') {
 
 app.whenReady().then(async () => {
   // 在 Electron 就绪后启动桌面运行能力、注册各业务 IPC 与更新服务，并创建应用窗口。
+  localRdp = registerLocalRdp(
+    () => mainWindow,
+    () => coordinatedQuit || forceQuitInProgress || quitRequestInFlight,
+    () => {
+      const { language, themeMode, themeColor, localRdpResolution } = loadConfig()
+      return { language, themeMode, themeColor, resolution: localRdpResolution }
+    },
+    mainWindowIcon,
+    (owner, copy) => desktopSession?.confirmInApp(owner, copy) ?? Promise.resolve(null)
+  )
   desktopSession = registerDesktopSession(
     () => mainWindow,
     mainWindowIcon,
     () => loadConfig().language,
-    {
-      completed: () => loadConfig().desktopSessionLoginCompleted === true,
-      markCompleted: () => {
-        patchConfigFile(path.join(getAppRoot(), 'config', 'frontend_config.json'), {
-          desktopSessionLoginCompleted: true,
-        })
-      },
-    },
     () => {
       const config = loadConfig()
-      return { mode: config.desktopSessionMode, resolution: config.desktopSessionResolution }
+      return {
+        minimizeToTray: config.desktopSessionMinimizeToTray,
+        resolution: config.desktopSessionResolution,
+      }
+    },
+    {
+      refresh(ensureVisible = false) {
+        try {
+          const config = loadConfig()
+          if (ensureVisible && !createTray()) return false
+          updateTrayVisibility(config)
+          if (!tray || tray.isDestroyed()) return false
+          rebuildTrayMenu(config.UI.TrayItems ?? DEFAULT_TRAY_ITEMS)
+          return true
+        } catch (error) {
+          logger.error('刷新桌面分身托盘入口失败', error)
+          return false
+        }
+      },
     }
   )
   keepAwakeForScheduledWakeup(process.argv)
@@ -2449,20 +2493,33 @@ app.whenReady().then(async () => {
   const startupConfig = loadConfig()
   // 只有安装版的安装目录能承接正式升级；源码启动与安装版切开发后端都关闭桌面更新。
   const desktopUpdateTarget = resolveDesktopUpdateTarget()
-  const desktopUpdatesEnabled =
-    process.platform !== 'darwin' && desktopUpdateTarget === 'install'
+  const desktopUpdatesEnabled = process.platform !== 'darwin' && desktopUpdateTarget === 'install'
   const updateRoot = path.dirname(app.getPath('exe'))
-  refreshAnalyticsPreference()
+  startAnalytics()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  if (desktopUpdatesEnabled) await recoverUpdateMaterials(updateRoot)
-  void startDesktopStartup({
-    version: app.getVersion(),
-    initializedVersion:
-      typeof startupConfig.initializedVersion === 'string'
-        ? startupConfig.initializedVersion
-        : undefined,
-    autoUpdate: startupConfig.Update.IfAutoUpdate,
-  }).then(result => {
+  if (getBackendOwnership() === 'owned') {
+    getBackendService().setPreviewOwnerExitObserver(() => {
+      desktopSession?.backendExited()
+      localRdp?.backendExited()
+    })
+    getBackendService().setAutomaticExitObserver(finishAutomaticApplicationExit)
+  }
+  void startDesktopStartup(
+    {
+      version: app.getVersion(),
+      initializedVersion:
+        typeof startupConfig.initializedVersion === 'string'
+          ? startupConfig.initializedVersion
+          : undefined,
+      autoUpdate: startupConfig.Update.IfAutoUpdate,
+    },
+    () => {
+      // 确认可能早于窗口加载结束，页面就绪后也不能再次藏到托盘。
+      startupPlanRequested = true
+      showMainWindow()
+    }
+  ).then(result => {
+    if (result.success && desktopUpdatesEnabled) void recoverUpdateMaterials(updateRoot)
     if (!result.success) {
       const attempt = localStartupAttempt()
       attempt?.logResult(
@@ -2493,6 +2550,7 @@ app.whenReady().then(async () => {
       /* 向更新服务报告当前应用是否拥有后端进程，以限制需要停机的更新操作。 */ getBackendOwnership() ===
       'owned',
     quit: finishCoordinatedQuit,
+    runEnvironmentOperation: runDesktopEnvironmentOperation,
   })
   analyticsService.recordAppStarted({
     launch_kind: isScheduledWakeup ? 'scheduled_wakeup' : isAutoStart ? 'auto_start' : 'manual',
@@ -2528,6 +2586,7 @@ app.whenReady().then(async () => {
   }
 
   powerMonitor.on('resume', () => {
+    checkDailyActivity()
     prepareSystemResumeRecovery()
     logger.info('主进程检测到系统恢复，通知 renderer 检查后端连接')
     if (mainWindow && !mainWindow.isDestroyed()) {

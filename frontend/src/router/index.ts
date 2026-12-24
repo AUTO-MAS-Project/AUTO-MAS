@@ -17,6 +17,7 @@ import {
   resolveScriptPanelRoute,
 } from './scriptEditorRoutes'
 import { registerRouterAnalytics } from './analytics'
+import { registerEditorNavigation } from './editorNavigation'
 import { measureStartup } from '@/utils/startupTiming'
 import { translate as t } from '@/i18n'
 import { fetchScriptCapabilities } from '@/composables/useScriptCapabilities'
@@ -59,7 +60,7 @@ const PLUGIN_CENTER_VIEW_KEY = 'plugin-center'
 
 declare module 'vue-router' {
   interface RouteMeta {
-    /** 同值的路由在内容区复用同一页面实例；缺省按路径区分。 */
+    /** 内容区复用标识，配置编辑页还按配置区分，缺省按路径区分。 */
     viewKey?: string
   }
 }
@@ -180,27 +181,6 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '任务台' },
   },
   {
-    path: '/gamesign',
-    name: 'GameSign',
-    component: () => import('../views/gamesign/index.vue'),
-    meta: { title: '游戏社区' },
-  },
-  {
-    path: '/gamesign/sign',
-    name: 'CommunityToolSign',
-    redirect: '/gamesign',
-    meta: { title: '游戏社区' },
-  },
-  {
-    path: '/gamesign/activity',
-    name: 'CommunityToolActivity',
-    redirect: {
-      path: '/gamesign',
-      query: { tab: 'activity' },
-    },
-    meta: { title: '游戏社区' },
-  },
-  {
     path: '/theme-store',
     name: 'ThemeStore',
     component: () => import('../views/themeStore/index.vue'),
@@ -217,27 +197,12 @@ const routes: RouteRecordRaw[] = [
     name: 'Mystery',
     component: () => import('../views/mystery/index.vue'),
     meta: { title: '神秘入口' },
-    children: [
-      {
-        path: 'tokens',
-        name: 'MysteryTokens',
-        component: () => import('../views/mystery/tokens/index.vue'),
-        meta: { title: 'Token 获取', mysteryTitleKey: 'core.mystery.tokens.title' },
-      },
-    ],
   },
   {
     path: '/logs',
     name: 'Logs',
     component: () => import('../views/Logs.vue'),
     meta: { title: '日志查看', skipGuard: true },
-  },
-  {
-    // 主进程另开的小窗口：真实显示器回来了但有任务在跑，问用户要不要拆虚拟屏
-    path: '/vdd-prompt',
-    name: 'VirtualDisplayPrompt',
-    component: () => import('../views/VirtualDisplayPrompt.vue'),
-    meta: { title: '虚拟显示器', skipGuard: true },
   },
   {
     path: '/desktop-session',
@@ -257,6 +222,7 @@ const router = createRouter({
   routes,
 })
 
+registerEditorNavigation(router)
 router.beforeEach(async (to, from, next) => {
   logger.info(`路由守卫：${JSON.stringify({ to: to.path, from: from.path })}`)
 
@@ -269,7 +235,7 @@ router.beforeEach(async (to, from, next) => {
   }
 
   if (to.path === '/initialization') {
-    if (!isInitialized.value && !isBootstrapping.value) {
+    if (!to.query.pluginBatchRepair && !isInitialized.value && !isBootstrapping.value) {
       const decision = await measureStartup('初始化决策', getInitializationDecision)
       if (decision.mode === 'skip-home') {
         needInitLanding = false

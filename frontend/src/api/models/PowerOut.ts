@@ -21,4 +21,3 @@ export type PowerOut = {
      */
     signal: PowerSignal;
 };
-

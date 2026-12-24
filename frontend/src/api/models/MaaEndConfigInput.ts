@@ -17,4 +17,3 @@ export type MaaEndConfigInput = {
     Run?: (MaaEndConfig_RunInput | null);
     Update?: (MaaEndConfig_UpdateInput | null);
 };
-

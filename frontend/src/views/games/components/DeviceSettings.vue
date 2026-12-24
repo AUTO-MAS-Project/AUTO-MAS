@@ -2,7 +2,9 @@
   <AppModal
     :open="open"
     size="md"
-    :title="t(kind === 'connection' ? 'core.games.connection' : 'core.games.settings')"
+    :title="
+      actionText(kind, kind === 'connection' ? 'core.games.connection' : 'core.games.settings')
+    "
     footer="confirm"
     :submitting="saving"
     :ok-disabled="saveBlocked"
@@ -16,14 +18,13 @@
   >
     <a-spin :spinning="loading">
       <a-alert v-if="error" type="error" :message="error" show-icon />
-      <a-form v-if="kind === 'connection'" layout="vertical">
-        <a-form-item :label="t('core.games.adbAddress')" required
-          ><a-input v-model:value="connection.address"
-        /></a-form-item>
-        <a-form-item :label="t('core.games.arguments')" :extra="t('core.games.oneArgumentPerLine')"
-          ><a-textarea v-model:value="connection.arguments" :rows="4"
-        /></a-form-item>
-      </a-form>
+      <DeclarativeForm
+        v-if="kind === 'connection'"
+        class="connection-fields"
+        v-bind="form"
+        @update:value="changeField"
+        @update:options-invalid="optionsInvalid = $event"
+      />
       <a-form v-else layout="vertical">
         <a-row :gutter="16">
           <a-col v-for="field in fields" :key="field.key" :span="12">
@@ -53,7 +54,10 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { AppModal } from '@/components/ui'
 import { Service } from '@/api'
+import DeclarativeForm from '@/components/declarative/DeclarativeForm.vue'
 import { gameActionHint, type GameRow, type GameDeviceRow } from '@/types/games'
+import { useGameConfigForm } from '../useGameConfigForm'
+import { useGameActionText } from '../useGameActionText'
 import { checkedGameResponse, useGamesApi } from '@/composables/useGamesApi'
 
 const props = defineProps<{
@@ -65,7 +69,8 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const api = useGamesApi()
-const saveBlocked = computed(
+const actionText = useGameActionText('device', () => props.game)
+const locked = computed(
   () => gameActionHint(props.game, props.device.uid, props.kind)?.editable !== true
 )
 const fields = [
@@ -84,53 +89,63 @@ const loading = ref(false),
 const draft = reactive<Record<string, number | null>>({})
 const original = ref<Record<string, number | null>>({})
 const states = reactive<Record<string, string>>({})
-const connection = reactive({ address: '', arguments: '' })
-const initialConnection = ref('')
+const {
+  form,
+  dirty: edited,
+  optionsInvalid,
+  changeField,
+  resetDraft,
+  collectFields,
+} = useGameConfigForm('device', 'info', () => ({
+  uid: props.device.uid,
+  pluginName: props.game.type.pluginName,
+  hints: props.device.document.ui?.hints?.info?.filter(hint => hint.editable),
+  data: props.device.document.info,
+  disabled: locked.value || saving.value,
+}))
+const saveBlocked = computed(
+  () => locked.value || loading.value || saving.value || optionsInvalid.value
+)
 watch(
-  () => [props.open, props.device.uid] as const,
+  [() => props.open, () => props.device.uid, () => props.kind],
   async ([open]) => {
     if (!open) return
     error.value = ''
     result.value = ''
     batch.value = false
+    resetDraft()
+    if (props.kind === 'connection') return
     loading.value = true
     try {
-      if (props.kind === 'connection') {
-        const info = props.device.document.info
-        connection.address = info && 'adb_address' in info ? (info.adb_address ?? '') : ''
-        connection.arguments = info && 'arguments' in info ? (info.arguments ?? []).join('\n') : ''
-        initialConnection.value = JSON.stringify(connection)
-      } else {
-        const data =
-          checkedGameResponse(
-            await Service.gameDeviceSettingsApiGamesSettingsGetPost({
-              gameId: props.game.uid,
-              deviceId: props.device.uid,
-            })
-          ).data ?? {}
-        for (const field of fields) {
-          const item: unknown = data[field.key]
-          const value =
-            typeof item === 'object' &&
-            item !== null &&
-            'value' in item &&
-            typeof item.value === 'number'
-              ? item.value
-              : null
-          const state =
-            typeof item === 'object' &&
-            item !== null &&
-            'state' in item &&
-            typeof item.state === 'string'
-              ? item.state
-              : 'unreadable'
-          draft[field.key] = value
-          states[field.key] = ['saved', 'default', 'unset', 'unreadable'].includes(state)
-            ? state
+      const data =
+        checkedGameResponse(
+          await Service.gameDeviceSettingsApiGamesSettingsGetPost({
+            gameId: props.game.uid,
+            deviceId: props.device.uid,
+          })
+        ).data ?? {}
+      for (const field of fields) {
+        const item: unknown = data[field.key]
+        const value =
+          typeof item === 'object' &&
+          item !== null &&
+          'value' in item &&
+          typeof item.value === 'number'
+            ? item.value
+            : null
+        const state =
+          typeof item === 'object' &&
+          item !== null &&
+          'state' in item &&
+          typeof item.state === 'string'
+            ? item.state
             : 'unreadable'
-        }
-        original.value = { ...draft }
+        draft[field.key] = value
+        states[field.key] = ['saved', 'default', 'unset', 'unreadable'].includes(state)
+          ? state
+          : 'unreadable'
       }
+      original.value = { ...draft }
     } catch (e) {
       error.value = String(e)
     } finally {
@@ -151,12 +166,8 @@ async function save() {
   error.value = ''
   try {
     if (props.kind === 'connection') {
-      await api.updateDevice(props.game, props.device.uid, {
-        info: {
-          adb_address: connection.address.trim(),
-          arguments: connection.arguments.split('\n').filter(Boolean),
-        },
-      })
+      const info = collectFields()
+      if (Object.keys(info).length) await api.updateDevice(props.game, props.device.uid, { info })
     } else {
       const patch = changes()
       if (!Object.keys(patch).length) {
@@ -164,7 +175,7 @@ async function save() {
         return
       }
       if (batch.value) {
-        const response = await api.change(props.game.type.type, 'batch_settings', () =>
+        const response = await api.change(props.game, 'batch_settings', () =>
           Service.batchGameSettingsApiGamesSettingsBatchPost({
             gameId: props.game.uid,
             changes: patch,
@@ -179,7 +190,7 @@ async function save() {
           return
         }
       } else
-        await api.change(props.game.type.type, 'settings', () =>
+        await api.change(props.game, 'settings', () =>
           Service.updateGameSettingsApiGamesSettingsUpdatePost({
             gameId: props.game.uid,
             deviceId: props.device.uid,
@@ -199,13 +210,17 @@ async function save() {
   }
 }
 const dirty = computed(() =>
-  props.kind === 'connection'
-    ? initialConnection.value !== JSON.stringify(connection)
-    : props.kind === 'settings' && Object.keys(changes()).length > 0
+  props.kind === 'connection' ? edited.value : Object.keys(changes()).length > 0
 )
 </script>
 
 <style scoped>
+.connection-fields {
+  overflow-x: clip;
+}
+.connection-fields :deep(textarea) {
+  min-height: calc(4lh + 16px);
+}
 .settings-result {
   margin-top: 16px;
 }

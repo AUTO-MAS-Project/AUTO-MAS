@@ -25,8 +25,6 @@ numpy==2.3.4
 opencv-python==4.10.0.84
 maafw>=5.12,<6.0
 mss==9.0.2
-fastapi-mcp==0.4.0
-mcp==1.30.0
 json5==0.14.0
 protobuf==7.36.1
 pyyaml==6.0.3
@@ -38,4 +36,4 @@ pyzipper==0.4.0
 blinker>=1.9.0
 python-socks[asyncio]==3.1.1
 pyproject-metadata==0.12.1
-watchdog==6.0.0
+watchdog==7.1.1

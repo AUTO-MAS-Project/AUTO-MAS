@@ -19,4 +19,3 @@ export type GeneralConfig = {
     Run?: (GeneralConfig_Run | null);
     Script?: (GeneralConfig_Script | null);
 };
-

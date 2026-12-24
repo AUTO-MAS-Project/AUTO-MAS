@@ -28,9 +28,8 @@ if TYPE_CHECKING:
     from .background_tasks import BackgroundTaskManager as BackgroundTaskManager
     from .change_drain import ChangeGate as ChangeGate
     from .change_drain import TaskAdmissionClosed as TaskAdmissionClosed
-    from .community import Community as Community
+
     from .config import Config as Config
-    from .desktop_guard import DesktopGuard as DesktopGuard
     from .downloads import Downloads as Downloads
     from .game_calendar import GameCalendar as GameCalendar
     from .game_maintenance import GameMaintenance as GameMaintenance
@@ -39,11 +38,11 @@ if TYPE_CHECKING:
     from .i18n import I18n as I18n
     from .lifecycle import ShutdownCoordinator as ShutdownCoordinator
     from .maa_manager import MaaFWManager as MaaFWManager
-    from .mcp import MCP as MCP
     from .notify import Notify as Notify
     from .plugin import Plugin as Plugin
     from .power import Power as Power
     from .startup import Startup as Startup
+    from .startup_mute import StartupMute as StartupMute
     from .task_manager import TaskManager as TaskManager
     from .taskboard import Taskboard as Taskboard
     from .timer import MainTimer as MainTimer
@@ -62,18 +61,16 @@ _LAZY_EXPORTS = {
     "Config": (".config", "Config"),
     "Notify": (".notify", "Notify"),
     "BackgroundTaskManager": (".background_tasks", "BackgroundTaskManager"),
-    "MCP": (".mcp", "MCP"),
     "TaskManager": (".task_manager", "TaskManager"),
     "MainTimer": (".timer", "MainTimer"),
     "Startup": (".startup", "Startup"),
+    "StartupMute": (".startup_mute", "StartupMute"),
     "MaaFWManager": (".maa_manager", "MaaFWManager"),
-    "DesktopGuard": (".desktop_guard", "DesktopGuard"),
     "GameCalendar": (".game_calendar", "GameCalendar"),
     "GameMaintenance": (".game_maintenance", "GameMaintenance"),
     "History": (".history", "History"),
     "I18n": (".i18n", "I18n"),
     "ShutdownCoordinator": (".lifecycle", "ShutdownCoordinator"),
-    "Community": (".community", "Community"),
     "Taskboard": (".taskboard", "Taskboard"),
     "MainConnection": (".ws", "MainConnection"),
     "Commands": (".ws", "Commands"),
@@ -85,6 +82,9 @@ _LAZY_EXPORTS = {
 def __getattr__(name: str):
     if name not in _LAZY_EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from app.execution_session.services import require_service
+
+    require_service(name)
     module_name, attribute_name = _LAZY_EXPORTS[name]
     value = getattr(import_module(module_name, __name__), attribute_name)
     globals()[name] = value
@@ -101,18 +101,16 @@ __all__ = [
     "Config",
     "Notify",
     "BackgroundTaskManager",
-    "MCP",
     "TaskManager",
     "MainTimer",
     "Startup",
+    "StartupMute",
     "MaaFWManager",
-    "DesktopGuard",
     "GameCalendar",
     "GameMaintenance",
     "History",
     "I18n",
     "ShutdownCoordinator",
-    "Community",
     "Taskboard",
     "MainConnection",
     "Commands",

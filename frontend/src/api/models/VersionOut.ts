@@ -28,4 +28,3 @@ export type VersionOut = {
      */
     current_hash: string;
 };
-

@@ -8,4 +8,3 @@ export type QueueConfigInput = {
     Info?: (QueueConfig_InfoInput | null);
     Cycle?: (QueueConfig_CycleInput | null);
 };
-

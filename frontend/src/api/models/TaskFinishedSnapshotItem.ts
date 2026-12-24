@@ -2,7 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { TaskItemDocument } from './TaskItemDocument';
+import type { SchedulerTaskTree } from './SchedulerTaskTree';
 import type { TaskMode } from './TaskMode';
 import type { TaskTriggerReason } from './TaskTriggerReason';
 import type { WSTaskScriptIdentityData } from './WSTaskScriptIdentityData';
@@ -10,11 +10,15 @@ import type { WSTaskScriptIdentityData } from './WSTaskScriptIdentityData';
  * 一次已结束运行的最终日志，供运行时未连接的客户端补看。
  */
 export type TaskFinishedSnapshotItem = {
-    task: TaskItemDocument;
+    task: SchedulerTaskTree;
     /**
      * 任务 ID
      */
     taskId: string;
+    /**
+     * 发起本任务的配置触发器后台任务 UUID
+     */
+    backgroundTaskId?: (string | null);
     /**
      * 可重跑的队列或单个托管 ID
      */

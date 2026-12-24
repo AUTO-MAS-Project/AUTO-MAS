@@ -6,13 +6,41 @@
         {{ t('bootstrap.init.step.failed', { title }) }}
       </h2>
 
-      <p v-if="message" class="failure-message">{{ message }}</p>
+      <PluginConflictPanel
+        temporary
+        v-if="conflictReport"
+        :report="conflictReport"
+        :uninstall-choices="storedReport?.choices"
+        :request-preview="storedReport?.choices?.length ? submitSelection : undefined"
+        :busy="updating"
+        :allow-empty-retry="canRetryQuery"
+        allow-cleared-selection
+        @selection-change="selection = $event"
+      />
+      <p v-else-if="message" class="failure-message">{{ message }}</p>
       <p v-if="noticeText" class="failure-notice">{{ noticeText }}</p>
       <p v-if="updateHint" class="failure-message">{{ updateHint }}</p>
 
       <div class="failure-actions">
+        <a-button v-if="storedReport?.backup" :disabled="updating" @click="restoreBackup">
+          {{
+            t('bootstrap.pluginConflict.restoreBackup', {
+              time: new Date(storedReport.backup.completedAt).toLocaleString(),
+            })
+          }}
+        </a-button>
+        <a-button v-if="storedReport || startupBlocked" :loading="exiting" @click="exitRepair">
+          {{ t('bootstrap.pluginConflict.exitRepair') }}
+        </a-button>
         <a-button
-          v-for="(action, index) in failureActions"
+          v-if="canRetryQuery && !storedReport?.choices?.length"
+          :disabled="updating"
+          @click="submitSelection([])"
+        >
+          {{ t('bootstrap.pluginConflict.retryQuery') }}
+        </a-button>
+        <a-button
+          v-for="(action, index) in availableActions"
           :key="action.kind"
           :type="index === 0 ? 'primary' : 'text'"
           :loading="action.kind === 'run-doctor' && doctorRunning"
@@ -79,7 +107,7 @@
         </a-space>
       </div>
 
-      <p v-if="showSkipButton" class="failure-skip">
+      <p v-if="showSkipButton && !storedReport" class="failure-skip">
         <button type="button" :disabled="updating" @click="emit('skip')">
           {{ t('bootstrap.init.step.skip') }}
         </button>
@@ -92,10 +120,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { message as feedback } from 'ant-design-vue'
+import { message as feedback, Modal } from 'ant-design-vue'
 import { FileZipOutlined, TeamOutlined } from '@ant-design/icons-vue'
 import { useLogExport } from '@/composables/useLogExport'
-import type { RuntimeDoctorCheck, RuntimeInitMode } from '@/types/electron'
+import PluginConflictPanel, {
+  type UninstallSelection,
+} from '@/components/app/PluginConflictPanel.vue'
+import { canPreviewStartup } from '../../../../electron/services/runtime/pluginConflictReport'
+import type { StartupRetry } from '../../../../electron/services/runtime/pluginConflictReport'
+import type { RuntimeDoctorCheck, RuntimeFailureFields, RuntimeInitMode } from '@/types/electron'
 import { useRuntimeBinaryUpdate } from '../useRuntimeBinaryUpdate'
 import type {
   FailureAction,
@@ -110,12 +143,14 @@ interface Props {
   title: string
   /** 失败原因原文，来自 Runtime 或安装器。 */
   message?: string
+  conflictReport?: NonNullable<RuntimeFailureFields['runtimeFailure']>['conflictReport']
   failureActions?: FailureAction[]
   failureNotice?: FailureNoticeKind | null
   failureLogs?: string
   doctorChecks?: RuntimeDoctorCheck[] | null
   doctorRunning?: boolean
   runtimeMode?: RuntimeInitMode
+  startupBlocked?: boolean
   showSkipButton?: boolean
   /** 有排障文档可看时给出链接，目前只有后端启动段有。 */
   docsUrl?: string
@@ -123,6 +158,7 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   message: '',
+  conflictReport: undefined,
   failureActions: () => [],
   failureNotice: null,
   failureLogs: '',
@@ -134,13 +170,71 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<{
-  action: [kind: FailureActionKind]
+  action: [kind: FailureActionKind, repair?: StartupRetry]
   skip: []
   'open-docs': []
   'runtime-updated': []
 }>()
 
 const { t } = useI18n()
+const storedReport = computed(() =>
+  props.conflictReport?.startupOutcome ? props.conflictReport : undefined
+)
+const selection = ref<UninstallSelection>('empty')
+const canRetryQuery = computed(
+  () => storedReport.value?.outcome === 'query_incomplete' && canPreviewStartup(storedReport.value)
+)
+const availableActions = computed(() =>
+  !storedReport.value
+    ? props.failureActions
+    : props.failureActions.filter(
+        action =>
+          action.kind === 'open-log' ||
+          (action.kind === 'retry' &&
+            selection.value === 'empty' &&
+            !storedReport.value?.confirmedUninstalls?.length &&
+            !canRetryQuery.value &&
+            (storedReport.value?.outcome !== 'unsolvable' || !storedReport.value.choices?.length))
+      )
+)
+function submitSelection(uninstalls: string[], allowedCascade?: string[]) {
+  const id = storedReport.value?.operationId
+  if (id)
+    emit('action', 'retry', {
+      operationId: id,
+      uninstalls,
+      ...(allowedCascade?.length && { allowedCascade }),
+    })
+}
+function restoreBackup() {
+  const { operationId, backup } = storedReport.value ?? {}
+  if (!operationId || !backup) return
+  Modal.confirm({
+    title: t('bootstrap.pluginConflict.restoreConfirm'),
+    onOk: () => {
+      if (
+        storedReport.value?.operationId === operationId &&
+        storedReport.value.backup?.id === backup.id
+      )
+        emit('action', 'retry', { operationId, uninstalls: [], restoreBackupId: backup.id })
+    },
+  })
+}
+const exiting = ref(false)
+async function exitRepair() {
+  if (exiting.value) return
+  exiting.value = true
+  try {
+    // 启动操作清场与后端退出凭证都由主进程协同，不能直接绕过预检。
+    const result = await window.electronAPI.appStopBackendForQuit?.()
+    if (result?.success) await window.electronAPI.appQuit()
+    else feedback.warning(t('bootstrap.desktopSession.closeFailed'))
+  } catch (error) {
+    feedback.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    exiting.value = false
+  }
+}
 const { exportingLogs, packageLogs } = useLogExport()
 const {
   updating,

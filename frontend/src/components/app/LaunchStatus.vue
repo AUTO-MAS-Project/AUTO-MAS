@@ -2,18 +2,7 @@
   <div class="launch-status" aria-live="polite">
     <p class="launch-title">{{ title }}</p>
 
-    <div
-      class="launch-rail"
-      :class="{ determinate: hasProgress }"
-      role="progressbar"
-      :aria-valuenow="hasProgress ? clampedProgress : undefined"
-      :aria-valuemin="hasProgress ? 0 : undefined"
-      :aria-valuemax="hasProgress ? 100 : undefined"
-      :aria-label="title"
-    >
-      <span :style="hasProgress ? { width: `${clampedProgress}%` } : undefined"></span>
-    </div>
-
+    <OperationProgress :title="title" :progress="progress" class="launch-progress" />
     <ul v-if="details" class="launch-details" aria-live="off">
       <li v-for="(line, index) in details" :key="index" class="launch-detail">{{ line }}</li>
     </ul>
@@ -44,7 +33,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import OperationProgress from './OperationProgress.vue'
 import { CheckOutlined } from '@ant-design/icons-vue'
 import type { LaunchStep } from '@/types/launch'
 
@@ -69,7 +58,7 @@ interface Props {
   actionLabel?: string
 }
 
-const props = withDefaults(defineProps<Props>(), {
+withDefaults(defineProps<Props>(), {
   hint: '',
   progress: undefined,
   details: undefined,
@@ -78,9 +67,6 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<{ action: [] }>()
-
-const hasProgress = computed(() => props.progress !== undefined)
-const clampedProgress = computed(() => Math.min(100, Math.max(0, Math.round(props.progress ?? 0))))
 </script>
 
 <style scoped>
@@ -96,30 +82,10 @@ const clampedProgress = computed(() => Math.min(100, Math.max(0, Math.round(prop
   line-height: 1.5;
 }
 
-.launch-rail {
+.launch-progress {
   height: 2px;
   margin-top: 18px;
-  border-radius: 2px;
-  background: var(--ant-color-fill-secondary);
-  overflow: hidden;
 }
-
-.launch-rail span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--ant-color-primary);
-}
-
-.launch-rail:not(.determinate) span {
-  width: 36%;
-  animation: launch-sweep 1.6s cubic-bezier(0.6, 0, 0.35, 1) infinite;
-}
-
-.launch-rail.determinate span {
-  transition: width 0.4s ease;
-}
-
 .launch-details {
   /* 两行的位置固定留出来，细节出现和消失时下面的步骤条不会上下跳。 */
   min-height: calc(2 * 12px * 1.7);
@@ -134,16 +100,6 @@ const clampedProgress = computed(() => Math.min(100, Math.max(0, Math.round(prop
 .launch-detail {
   /* 文件名没有空格可断，让它在任意位置折行而不是撑宽整块。 */
   overflow-wrap: anywhere;
-}
-
-@keyframes launch-sweep {
-  from {
-    transform: translateX(-105%);
-  }
-
-  to {
-    transform: translateX(385%);
-  }
 }
 
 .launch-track {
@@ -220,16 +176,5 @@ const clampedProgress = computed(() => Math.min(100, Math.max(0, Math.round(prop
 
 .launch-action:hover {
   color: var(--ant-color-primary-hover);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .launch-rail:not(.determinate) span {
-    width: 100%;
-    animation: none;
-  }
-
-  .launch-rail.determinate span {
-    transition: none;
-  }
 }
 </style>

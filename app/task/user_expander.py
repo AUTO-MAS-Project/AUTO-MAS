@@ -4,23 +4,31 @@ from __future__ import annotations
 
 import asyncio
 from abc import abstractmethod
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import Awaitable, Callable
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    nullcontext,
+)
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, AsyncIterator, Protocol
 from uuid import UUID
 
-from app.config import LockTicket
+from app.config import LockTicket, UiVisibility
+from app.core.background_tasks import wait_until_settled
 from app.models.config import ScriptConfigType, ScriptEntry, UserConfigType, UserEntry
+from app.models.config.shared import AccountNameFields
 from app.models.task import LogRecord, TaskMode, TaskScriptItem, TaskUserItem
+from app.plugin.base.game import DeviceHandle
 from app.task.context import TaskContext
+from app.task.game import BoundEmulator, acquire_configured_device
+from app.task.history_core import record_resource_failure
 from app.task.lifecycle import TaskBase
 from app.utils.common.process.scope import process_finalizer_scope
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-
-    from app.task.game import BoundEmulator, GameSession
     from app.task.history_core import TaskHistorySession
     from app.task.mode_worker import ModeWorker
 
@@ -31,6 +39,29 @@ class _UserLookup(Protocol):
         ...
 
 
+def resolve_task_user(
+    users: _UserLookup, user: TaskUserItem
+) -> UserConfigType | UserEntry | None:
+    """从当前托管重新查找受理的账号，排除已删除或替换的配置。"""
+    entry = users.get(user.info.user_id)
+    if entry is not None and (user._config_ref is None or user._config_ref() is entry):
+        return entry
+    return None
+
+
+def can_run_task_user(entry: UserConfigType | UserEntry, mode: TaskMode) -> bool:
+    """按运行模式及新旧用户配置的启用条件判断默认准入。"""
+    if mode != TaskMode.AUTO_PROXY:
+        return True
+    if isinstance(entry, UserEntry):
+        # 兼容仍保留 SDK 旧账号字段的 UserEntry 专项（如 MaaFW）。
+        legacy_info = entry.Info
+        if isinstance(legacy_info, AccountNameFields):
+            return legacy_info.Status and legacy_info.RemainedDay != 0
+        return entry.info.enabled
+    return entry.Info.Status and entry.Info.RemainedDay != 0
+
+
 @dataclass(frozen=True)
 class ScriptSkip:
     """``check()`` 返回它表示整个托管良性跳过：托管记「跳过」、发 warning，不算异常。"""
@@ -38,13 +69,32 @@ class ScriptSkip:
     reason: str
 
 
+def _automatic_task_config(entry: object, mode: TaskMode, *, read_only: bool = False):
+    from app.config.task_fields import _task_writes
+
+    if mode == TaskMode.AUTO_PROXY and isinstance(entry, ScriptEntry):
+        return _task_writes(entry, accounts=entry.users, read_only=read_only)
+    return nullcontext()
+
+
+async def _run_with_task_config(
+    expander: UserExpander, run: Callable[[], Awaitable[None]]
+) -> None:
+    """主桌面与分身使用相同的绑定配置语义；设置和配置模式仍走原流程。"""
+    with _automatic_task_config(expander.script_config, expander.task_info.mode):
+        await run()
+
+
 class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
     history: TaskHistorySession
-    # 为真时 L2 不在派发本层之前选定托管级游戏会话，改由本层确认有可运行账号之后
-    # 调 ``select_game_session()``（同旧专项的 after_config_lock）；没有账号就不占游戏、不排队。
-    defer_game_session: ClassVar[bool] = False
 
-    def __init__(self, script: TaskScriptItem, config: ScriptConfigT) -> None:
+    def __init__(
+        self,
+        script: TaskScriptItem,
+        config: ScriptConfigT,
+        *,
+        device: DeviceHandle | None = None,
+    ) -> None:
         """绑定托管运行节点及已锁脚本配置，建立 L3 参数上下文并初始化用户锁和准备阶段状态。"""
         super().__init__()
         self.script_info = script
@@ -55,18 +105,44 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         self.context = TaskContext().with_params(script.info.params)
         self.script_config = config
         self._user_config: UserConfigType | UserEntry | None = None
+        # 跨进程时在主机锁内获取最新账号，本地执行沿用原集合。
+        self.account_scope: (
+            Callable[[TaskUserItem], AbstractAsyncContextManager[UserEntry | None]]
+            | None
+        ) = None
+        self._account_snapshot: UserEntry | None = None
+        self.account_group_scope: (
+            Callable[
+                [tuple[TaskUserItem, ...]],
+                AbstractAsyncContextManager[dict[str, UserEntry]],
+            ]
+            | None
+        ) = None
+        self.account_game_scope: (
+            Callable[[TaskUserItem], AbstractAsyncContextManager[None]] | None
+        ) = None
+        self.group_entries: dict[str, UserEntry] = {}
+        self.used_slots: Callable[[list[str]], Awaitable[set[int]]] | None = None
         self._user_ticket: LockTicket | None = None
-        self.game_session: GameSession | None = None
-        self._emulator_override: BoundEmulator | None = None
+        self.device = device
+        self._user_device: DeviceHandle | None = None
+        self._user_game_ticket: LockTicket | None = None
+        self._device_scope = AsyncExitStack()
+        self._cleanup_failed = False
         self._entered = False
         self._skipped: str | None = None
 
     @property
     def emulator(self) -> BoundEmulator | None:
-        """借用 L2 持有的当前账号设备；不签发或释放游戏票据。"""
-        if self.game_session is not None and self.game_session.control is not None:
-            return self.game_session.emulator
-        return self._emulator_override
+        """[即将移除][兼容旧专项] 从明确的本层或当前账号 handle 提供旧调用面。"""
+        from app.plugin.base.emulator import EmulatorControl
+
+        device = self._user_device if self._user_config is not None else self.device
+        return (
+            BoundEmulator(device)
+            if device is not None and isinstance(device.control, EmulatorControl)
+            else None
+        )
 
     def user_collection(self, script: ScriptConfigT) -> _UserLookup:
         # 插件配置接入位置：由真实插件声明提供公开配置访问，不推断私有格式。
@@ -75,38 +151,13 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
 
     def resolve_user(self, user: TaskUserItem) -> UserConfigType | UserEntry | None:
         """从当前脚本中重新查找用户，并核对任务创建时的配置身份，删除或替换后返回 None。"""
-        entry = self.user_collection(self.script_config).get(user.info.user_id)
-        return (
-            entry
-            if entry is not None
-            and (user._config_ref is None or user._config_ref() is entry)
-            else None
-        )
+        if self.account_scope is not None:
+            return self.group_entries.get(user.info.user_id, self._account_snapshot)
+        return resolve_task_user(self.user_collection(self.script_config), user)
 
     def can_run_user(self, entry: UserConfigType | UserEntry) -> bool:
         """按运行模式及新旧用户配置的启用条件，判断当前用户是否应进入实际执行。"""
-        if isinstance(entry, UserEntry):
-            return self.task_info.mode != TaskMode.AUTO_PROXY or entry.info.enabled
-        return self.task_info.mode != TaskMode.AUTO_PROXY or (
-            entry.Info.Status and entry.Info.RemainedDay != 0
-        )
-
-    async def select_game_session(self, config: Any = None) -> None:
-        """选定 L2 交来的托管级游戏会话（游戏 / 模拟器），可能要等串行游戏或设备。
-
-        供声明了 ``defer_game_session`` 的插件在确认有可运行账号之后调用；``config``
-        不使用，只为能直接当旧专项管理器的 ``after_config_lock`` 回调。已选定时不重复订阅。
-        失败照原样抛出，由调用方按托管级检查失败处理（交回锁、账号记「异常」、说明原因）。
-        """
-        if self.game_session is not None:
-            await self.game_session.select()
-
-    def on_stop_requested(self) -> None:
-        """用户停止本次任务时由 L2 同步调用，早于取消送达本层；默认什么都不做。
-
-        受保护的收尾（``finish()`` 等）收不到取消，需要提前结束的（运行后更新、
-        环境确认）在这里置停止标记。只做同步的轻量动作，不得抛出；可能被调用多次。
-        """
+        return can_run_task_user(entry, self.task_info.mode)
 
     async def record_user_state(
         self, user: TaskUserItem, *, status: str, reason: str
@@ -131,8 +182,46 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         await self.prepare()
         await self.dispatch_users(tuple(self.script_info.users.values()))
 
+    def report_account_admission(self, admitted: bool) -> None:
+        """自行派发的插件在实际筛号后上报准入结果，包括零账号的提前返回。
+
+        本轮任一批次有账号准入，后续跳过或运行失败都不撤销这一结果。
+        """
+        self.script_info._plugin_has_admitted_user = (
+            admitted or self.script_info._plugin_has_admitted_user is True
+        )
+
     async def dispatch_users(self, users: tuple[TaskUserItem, ...]) -> None:
-        """默认逐个派发用户，支持专项在同一托管内划分分组。"""
+        """逐账号取得锁和独立设备，构造 L4 并等待其完整收尾。"""
+        self.report_account_admission(False)
+        try:
+            await self._dispatch_batch(users)
+        except asyncio.CancelledError:
+            # 交接期间也可能收到停止；收尾要先知道退出原因。
+            self.cancelled = True
+            raise
+        finally:
+            await self._finish_dispatch_device()
+
+    async def _dispatch_batch(self, users: tuple[TaskUserItem, ...]) -> None:
+        if self.account_scope is None or self.group_entries:
+            await self._dispatch_locked_users(users)
+            return
+        from app.execution_session.errors import SessionUnsupported
+
+        for user in users:
+            try:
+                async with self.account_scope(user) as entry:
+                    self._account_snapshot = entry
+                    try:
+                        await self._dispatch_locked_users((user,))
+                    finally:
+                        self._account_snapshot = None
+            except SessionUnsupported as error:
+                await self.record_user_state(user, status="异常", reason=str(error))
+
+    async def _dispatch_locked_users(self, users: tuple[TaskUserItem, ...]) -> None:
+
         for user in users:
             if self.task_info.info.status == "cancelled":
                 raise asyncio.CancelledError
@@ -189,29 +278,106 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                             user, status="跳过", reason="用户已禁用或剩余天数不足"
                         )
                         continue
-                if self.game_session is not None:
+                self.report_account_admission(True)
+                await self._dispatch_user(user)
+            finally:
+                await wait_until_settled(asyncio.create_task(self._release_user_lock()))
+
+    async def _dispatch_user(self, user: TaskUserItem) -> None:
+        if await self._prepare_dispatch_device(user):
+            await self._run_locked_user(user, self._user_device)
+
+    async def _prepare_dispatch_device(self, user: TaskUserItem) -> bool:
+        """为已准入的当前账号交接设备。失败已在派发层结算。"""
+        from app.execution_session.errors import SessionUnsupported
+
+        if (
+            self.task_info.mode != TaskMode.AUTO_PROXY
+            or self._user_config is None
+            or self._user_config._ui_visibility("game", "game_id") == UiVisibility.HIDE
+        ):
+            if self._user_device is not None:
+                await self._finish_dispatch_device()
+            return True
+
+        binding = self._user_config.game
+        if binding.game_id == "@parent":
+            if self._user_device is not self.device:
+                await self._finish_dispatch_device()
+            self._user_device = self.device
+            return True
+        if self._matches_dispatch_device(binding):
+            return True
+
+        # 先归还旧独立设备，避免边占用边等待下一个目标。
+        await self._finish_dispatch_device()
+        try:
+            async with AsyncExitStack() as pending:
+                if self.account_game_scope is not None:
                     try:
-                        await self.game_session.select(self._user_config)
-                    except Exception as error:
-                        await self.game_session.release()
+                        await pending.enter_async_context(self.account_game_scope(user))
+                    except SessionUnsupported as error:
+                        # 宿主已结算失败历史并撤销账号租约。
                         await self.record_user_state(
                             user, status="异常", reason=str(error)
                         )
-                        continue
-                worker = self.build_worker(user, self._user_config)
-                if (
-                    worker.expander is not self
-                    or worker.user_info is not user
-                    or worker.user_config is not self._user_config
-                ):
-                    raise ValueError("插件执行器未绑定当前用户及已锁配置")
-                await self.spawn(worker)
-            finally:
-                try:
-                    if self.game_session is not None:
-                        await self.game_session.release_account()
-                finally:
-                    await self._release_user_lock()
+                        return False
+                ticket, device = await acquire_configured_device(
+                    self._user_config,
+                    subscriber_id=self.task_info.uid,
+                    usage=f"{self.script_info.info.name} / {user.info.name}",
+                )
+                # 只有本地订阅成功才能跨账号持有宿主预约。
+                if device is not None:
+                    self._device_scope = pending.pop_all()
+                    self._user_game_ticket, self._user_device = ticket, device
+        except Exception as error:
+            await self.record_user_state(user, status="异常", reason=str(error))
+            await record_resource_failure(
+                self.script_info,
+                user,
+                stage="账号",
+                error=error,
+                history=getattr(self, "history", None),
+            )
+            return False
+        return True
+
+    async def _run_locked_user(
+        self, user: TaskUserItem, device: DeviceHandle | None
+    ) -> None:
+        worker = self.build_worker(user, self._user_config, device=device)
+        if (
+            worker.expander is not self
+            or worker.user_info is not user
+            or worker.user_config is not self._user_config
+        ):
+            raise ValueError("插件执行器未绑定当前用户及已锁配置")
+        from app.execution_session.services import history_user_uid
+
+        token = history_user_uid.set(str(user.uid))
+        try:
+            await self.spawn(worker)
+        finally:
+            history_user_uid.reset(token)
+
+    def _matches_dispatch_device(self, binding) -> bool:
+        """仅复用本轮仍持有的独立实例。继承设备始终由托管持有。"""
+        handle = self._user_device
+        if (
+            self._user_game_ticket is None
+            or handle is None
+            or handle is self.device
+            or handle._released
+            or str(handle.control.config.uid) != str(binding.game_id)
+            or str(handle.device_uid) != str(binding.device_id)
+        ):
+            return False
+        try:
+            return bool(handle.control._matches_device_expect(handle, binding.expect))
+        except Exception:
+            # 插件期望可能不支持值比较，交给正常订阅流程重新校验。
+            return False
 
     @asynccontextmanager
     async def lock_user_group(
@@ -221,6 +387,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         remaining = dict.fromkeys(user.info.user_id for user in users)
         if len(remaining) != len(users) or "default" in remaining:
             raise ValueError("成组执行需要不同的真实用户配置")
+        self.report_account_admission(False)
         last_wait_message = None
         while True:
             if self.task_info.info.status == "cancelled":
@@ -256,6 +423,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                         continue
                     locked.append((user, entry))
                 else:
+                    self.report_account_admission(bool(locked))
                     yield tuple(locked)
                     return
             message = f"等待成组运行的用户配置「{waiting.info.name}」释放锁。"
@@ -263,6 +431,30 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                 await self.script_info.append_log(message + "\n")
                 last_wait_message = message
             await asyncio.sleep(1)
+
+    async def _finish_dispatch_device(self) -> None:
+        """换设备和派发结束都要等专项收尾、品牌恢复和宿主归还完成后再传播取消。"""
+        await wait_until_settled(asyncio.create_task(self._release_dispatch_device()))
+
+    async def _release_dispatch_device(self) -> None:
+        """结束一段连续设备占用，账号锁和分身账号授权已逐个独立归还。"""
+        from app.core import GameManager
+
+        ticket = self._user_game_ticket
+        self._user_game_ticket = None
+        self._user_device = None
+        try:
+            if ticket is not None:
+                try:
+                    await GameManager.unsubscribe(ticket)
+                except Exception as error:
+                    self._cleanup_failed = True
+                    await self.script_info.append_log(
+                        f"账号游戏资源收尾失败：{error}\n"
+                    )
+        finally:
+            scope, self._device_scope = self._device_scope, AsyncExitStack()
+            await scope.aclose()
 
     async def _release_user_lock(self) -> None:
         if self._user_ticket is not None:
@@ -297,7 +489,11 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
 
     @abstractmethod
     def build_worker(
-        self, user: TaskUserItem, config: UserConfigType | UserEntry | None
+        self,
+        user: TaskUserItem,
+        config: UserConfigType | UserEntry | None,
+        *,
+        device: DeviceHandle | None,
     ) -> ModeWorker:
         """按真实插件能力与当前模式构造 L4。"""
         raise NotImplementedError
@@ -309,6 +505,9 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         try:
             await self.script_info.set_log(str(exc))
             await self.script_info.set_state(status="异常")
+            for user in self.script_info.user_list:
+                if user.status == "等待":
+                    await self.record_user_state(user, status="异常", reason=str(exc))
         except Exception as failure:
             await super().on_crash(failure)
         await super().on_crash(exc)
@@ -330,7 +529,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                 if self.cancelled
                 else "异常"
                 if self.error
-                or (self.game_session is not None and self.game_session.cleanup_failed)
+                or self._cleanup_failed
                 or any("异常" in u.status for u in self.script_info.users.values())
                 else "跳过"
                 if self._skipped is not None

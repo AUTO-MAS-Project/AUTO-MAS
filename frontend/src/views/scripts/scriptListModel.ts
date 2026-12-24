@@ -1,8 +1,12 @@
-import type { PluginProvidedScriptType } from '@/api'
-import { UserIndexItem } from '@/api'
-import type { MaaUserConfig_Info, UserGetOut } from '@/api'
+import {
+  configOperations,
+  supportsSharedConfig,
+  type ConfigOperation,
+} from '@/composables/scriptConfig'
+import type { ComponentHint, GeneralUserConfig, PluginProvidedScriptType, UserGetOut } from '@/api'
+import { parseStatusTagList } from '@/composables/useStatusTag'
 import type { ScriptDetail, ScriptType } from '@/types/script'
-import { isMaaFWFamily, maafwUserConfigTypes } from '@/plugins/maafwFamily'
+import { isMaaFWFamily } from '@/plugins/maafwFamily'
 
 /** 列表只读投影；用户操作用 scriptId / id 定位，不能作为配置整体回写。 */
 export interface ScriptListUser {
@@ -10,17 +14,18 @@ export interface ScriptListUser {
   scriptId: string
   showAccount: boolean
   name: string
-  Info: Pick<
-    MaaUserConfig_Info,
-    'Name' | 'Id' | 'Password' | 'Status' | 'Tag' | 'IfQuickConfig'
-  > & {
-    Base?: string | null
-    Server?: string | null
-    Resource?: string | null
-  }
-  Game?: {
-    GameRegion?: string | null
-    BilibiliAccountName?: string | null
+  namespace?: string
+  hints?: ComponentHint[]
+  statusBinding?: { group: string; field: string }
+  info: {
+    name?: string | null
+    enabled?: boolean | null
+    id?: string | null
+    password?: string | null
+    mode?: string | null
+    server?: string | null
+    if_quick_config?: boolean | null
+    tags?: ReturnType<typeof parseStatusTagList> | null
   }
 }
 
@@ -30,155 +35,96 @@ export interface ScriptListItem {
   type: ScriptType
   name: string
   iconSrc?: string
+  typeLabel?: string
   projectLabel?: string | null
-  controllerType?: string | null
+  configActions?: ConfigOperation[]
   users: ScriptListUser[]
   /** null 表示读取成功；失败原因与真正的空账号列表分开。 */
   usersLoadError: string | null
 }
 
-const ACCOUNT_CONFIG_TYPES = new Set([
-  'MaaUserConfig',
-  'SrcUserConfig',
-  'MaaEndUserConfig',
-  'OkwwUserConfig',
-  'OkNteUserConfig',
-  'HSRUserConfig',
-  'BetterGIUserConfig',
-])
-
-const PASSWORD_CONFIG_TYPES = new Set(['MaaUserConfig', 'SrcUserConfig', 'MaaEndUserConfig'])
-
-const BASE_DEFAULTS: Partial<Record<string, string>> = {
-  MaaUserConfig: 'shared',
-  SrcUserConfig: 'shared',
-  MaaEndUserConfig: 'shared',
-  OkwwUserConfig: 'shared',
-  OkNteUserConfig: 'shared',
-  WhimboxUserConfig: 'shared',
-  ZzzOdUserConfig: 'independent',
+type Provided = PluginProvidedScriptType & {
+  i18nNamespace?: string
+  displayName?: string
+  iconSrc?: string
 }
 
-const SERVER_DEFAULTS: Partial<Record<string, string>> = {
-  MaaUserConfig: 'Official',
-  SrcUserConfig: 'CN-Official',
-}
-
-const USER_CONFIG_TYPES: ReadonlySet<string> = new Set([
-  ...Object.values(UserIndexItem.type),
-  ...maafwUserConfigTypes(),
-])
-
-// 老列表对普通专项只补 undefined，MaaFW 的名称则把 null / 空串也当作缺省。
-const defaultIfMissing = <T>(value: T | undefined, fallback: T): T =>
-  value === undefined ? fallback : value
-
-/** 声明式插件账号按声明字段名返回（info.name / info.enabled），原生专项仍是 Info.Name / Info.Status。 */
-interface ContractUserInfo {
-  name?: string | null
-  enabled?: boolean | null
-  if_quick_config?: boolean | null
-}
-
-const readUserInfo = (config: UserGetOut['data'][string]) => {
-  const legacy = (config as { Info?: Record<string, unknown> }).Info ?? {}
-  const declared = (config as { info?: ContractUserInfo }).info ?? {}
-  return {
-    name: (legacy.Name ?? declared.name) as string | null | undefined,
-    status: (legacy.Status ?? declared.enabled) as boolean | null | undefined,
-    quickConfig: legacy.IfQuickConfig ?? declared.if_quick_config,
-  }
-}
+// 账号基本信息允许专项在公共字段之外声明自己的字段。
+type UserDocument = UserGetOut['data'][string] & { info?: Record<string, unknown> | null }
 
 export function toScriptListUser(
   scriptId: string,
   index: { uid: string; type: string },
-  config: UserGetOut['data'][string] | undefined,
-  provided?: PluginProvidedScriptType
+  document: UserDocument | undefined,
+  provided?: Provided
 ): ScriptListUser | null {
-  if (!config || (!provided && !USER_CONFIG_TYPES.has(index.type))) return null
-  const info = config.Info
-  const declaredInfo = readUserInfo(config)
-  const fallbackName = `账号${index.uid}`
-  const isMaaFW = maafwUserConfigTypes().has(index.type)
-  const hasAccount = provided?.hasAccountField ?? ACCOUNT_CONFIG_TYPES.has(index.type)
-  const hasPassword = provided?.hasPasswordField ?? PASSWORD_CONFIG_TYPES.has(index.type)
-  const baseDefault = BASE_DEFAULTS[index.type]
-  const serverDefault = SERVER_DEFAULTS[index.type]
-  const quickConfig =
-    info && 'IfQuickConfig' in info ? info.IfQuickConfig : declaredInfo.quickConfig
-  const game =
-    index.type === 'ZzzOdUserConfig' && 'Game' in config
-      ? (config.Game as ScriptListUser['Game'])
+  if (!document) return null
+  const general =
+    index.type === 'GeneralUserConfig' && !document.info
+      ? (document as GeneralUserConfig).Info
       : undefined
-
+  if (general) {
+    const { Name, Status, Base, Tag } = general
+    const name = Name ?? `账号${index.uid}`
+    return {
+      id: index.uid,
+      scriptId,
+      name,
+      showAccount: false,
+      statusBinding: { group: 'Info', field: 'Status' },
+      info: { name, enabled: Status ?? true, mode: Base, tags: parseStatusTagList(Tag) },
+    }
+  }
+  const info = document.info ?? {}
+  const name = (info.name ?? `账号${index.uid}`) as string
+  const hints = document.ui?.hints?.info ?? []
   return {
     id: index.uid,
     scriptId,
-    // 旧宿主只在账密专项展示账号标签，其余 Id 仍参与搜索。
-    showAccount: provided?.hasAccountField ?? hasPassword,
-    name: declaredInfo.name || fallbackName,
-    Info: {
-      Name: isMaaFW
-        ? declaredInfo.name || fallbackName
-        : defaultIfMissing(declaredInfo.name, fallbackName),
-      Status: isMaaFW ? (declaredInfo.status ?? true) : defaultIfMissing(declaredInfo.status, true),
-      Id: hasAccount ? defaultIfMissing(info && 'Id' in info ? info.Id : undefined, '') : undefined,
-      Password: hasPassword
-        ? defaultIfMissing(info && 'Password' in info ? info.Password : undefined, '')
-        : undefined,
-      // 账号配置里的配置来源：有该字段的专项取真实值，没有的按列表默认展示
-      Base: 'Base' in (info ?? {}) ? (info as { Base?: string }).Base : baseDefault,
-      Server:
-        serverDefault === undefined
-          ? undefined
-          : defaultIfMissing(info && 'Server' in info ? info.Server : undefined, serverDefault),
-      Resource:
-        index.type === 'MaaEndUserConfig'
-          ? defaultIfMissing(info && 'Resource' in info ? info.Resource : undefined, '')
-          : undefined,
-      IfQuickConfig:
-        typeof quickConfig === 'boolean'
-          ? quickConfig
-          : quickConfig === undefined && index.type === 'OkwwUserConfig'
-            ? true
-            : undefined,
-      Tag: defaultIfMissing(info?.Tag, null),
+    name,
+    showAccount:
+      provided?.hasAccountField !== false && Object.prototype.hasOwnProperty.call(info, 'id'),
+    namespace: provided?.i18nNamespace,
+    hints,
+    statusBinding: Object.prototype.hasOwnProperty.call(info, 'enabled')
+      ? { group: 'info', field: 'enabled' }
+      : undefined,
+    info: {
+      name,
+      enabled: (info.enabled ?? true) as boolean,
+      id: provided?.hasAccountField === false ? undefined : (info.id as string | undefined),
+      password:
+        provided?.hasPasswordField === false ? undefined : (info.password as string | undefined),
+      mode: info.mode as string | undefined,
+      server: info.server as string | undefined,
+      if_quick_config: info.if_quick_config as boolean | undefined,
+      tags: parseStatusTagList(info.tags),
     },
-    ...(index.type === 'ZzzOdUserConfig'
-      ? {
-          Game: {
-            GameRegion: defaultIfMissing(game?.GameRegion, 'cn'),
-            BilibiliAccountName: defaultIfMissing(game?.BilibiliAccountName, ''),
-          },
-        }
-      : {}),
   }
 }
 
 export function toScriptListItem(
   script: ScriptDetail,
   users: ScriptListUser[],
-  usersLoadError: string | null = null
+  usersLoadError: string | null = null,
+  provided?: Provided
 ): ScriptListItem {
-  const config = script.config
+  const shared = supportsSharedConfig(provided)
+  const config = script.config as Record<string, unknown>
+  const info = config?.info as Record<string, unknown> | undefined
   return {
     id: script.uid,
     scriptConfigType: script.scriptConfigType,
     type: script.type,
     name: script.name,
+    typeLabel: provided?.displayName,
+    iconSrc: provided?.iconSrc,
     projectLabel:
-      isMaaFWFamily(script.type) && config?.Info && 'ProjectLabel' in config.Info
-        ? config.Info.ProjectLabel
+      isMaaFWFamily(script.type) && typeof info?.project_label === 'string'
+        ? info.project_label
         : undefined,
-    controllerType:
-      script.type === 'MaaEnd' &&
-      config &&
-      'Game' in config &&
-      config.Game &&
-      'ControllerType' in config.Game
-        ? config.Game.ControllerType
-        : undefined,
+    // 能力取自账号类型声明，与是否已经创建账号、当前选了哪个来源无关。
+    configActions: shared ? configOperations(info) : [],
     users,
     usersLoadError,
   }

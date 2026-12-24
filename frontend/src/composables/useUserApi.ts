@@ -11,6 +11,7 @@ import type {
   UserUpdateIn,
   UserDeleteIn,
   UserGetIn,
+  UserGetOut,
   UserReorderIn,
   UserConfigDirIn,
 } from '@/api'
@@ -23,6 +24,13 @@ import {
 } from '@/utils/analytics'
 
 const logger = window.electronAPI.getLogger('用户API')
+
+function userAnalyticsInfo(user: UserUpdateIn['data'] | UserGetOut['data'][string]) {
+  if ('info' in user) return { enabled: user.info?.enabled, mode: user.info?.mode }
+  if ('Info' in user && user.Info) {
+    return { enabled: user.Info.Status, mode: 'Base' in user.Info ? user.Info.Base : undefined }
+  }
+}
 
 interface AddUserOptions {
   firstOnly?: boolean
@@ -93,7 +101,7 @@ export function useUserApi() {
       scriptId,
       userId,
       getAnalyticsScriptType(scriptId),
-      userData.Info
+      userAnalyticsInfo(userData)
     )
     const operation = beginAnalyticsOperation('config_write_finished')
     const dimensions = {
@@ -156,7 +164,7 @@ export function useUserApi() {
       }
 
       for (const [id, user] of Object.entries(response.data))
-        rememberUserAnalytics(scriptId, id, user.Info)
+        rememberUserAnalytics(scriptId, id, userAnalyticsInfo(user))
       return response
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, t('core.apiErrors.userListFailed'))

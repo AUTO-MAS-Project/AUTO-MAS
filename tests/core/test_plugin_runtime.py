@@ -3,7 +3,6 @@
 import asyncio
 import json
 import sys
-from pathlib import Path
 from typing import cast
 
 import pytest
@@ -17,10 +16,15 @@ from app.models.config import (
     PluginRecord,
     PluginRegistryCollection,
 )
-from app.plugin.base import BasePlugin
+from app.plugin.base import BasePlugin, ScriptAdapterPlugin
 from app.plugin.base.game import GameAdapterPlugin
 from app.plugin.calls import CallGate
-from app.plugin.errors import PluginBusyError, PluginError, PluginOperationError
+from app.plugin.errors import (
+    PluginBusyError,
+    PluginError,
+    PluginOperationError,
+    PluginPrecheckError,
+)
 from app.plugin.types import PluginState
 
 
@@ -59,13 +63,8 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
     await catalog.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
     monkeypatch.setattr(config, "plugin_catalog", catalog)
-    # 此场景验证仅有 core 的用户环境；测试发行包留给各专项集成夹具装配，避免引导重载污染已收集的配置类型。
-    test_plugins = Path(__file__).resolve().parents[2] / ".test-plugins"
-    core_source = config.source_path / "plugins" / "auto_mas_core" / "src"
-    monkeypatch.setattr(
-        sys,
-        "path",
-        [str(core_source), *(item for item in sys.path if item != str(test_plugins))],
+    monkeypatch.syspath_prepend(
+        str(config.source_path / "plugins" / "auto_mas_core" / "src")
     )
     if managed:
         app_root = tmp_path / "runtime-root"
@@ -98,6 +97,73 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         assert core.info.enabled
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("plugin_name", "version", "minimum"),
+    [
+        ("maa_adapter", "0.1.9", "0.1.10"),
+        ("whimbox_adapter", "0.1.2", "0.1.3"),
+        ("okww_adapter", "0.1.0", "0.1.2"),
+    ],
+)
+async def test_declared_adapter_minimum_blocks_load_and_enable_without_configs(
+    plugin_name, version, minimum, monkeypatch
+):
+    from app.plugin.runtime import loader, version_plugins
+
+    # 只模拟声明了迁移下限的宿主，不依赖当前版本是否仍处于迁移期。
+    project = f'[tool.auto-mas.config-signal-minimums]\n{plugin_name} = "{minimum}"\n'
+    monkeypatch.setattr(
+        version_plugins,
+        "_active_minimums",
+        lambda: version_plugins.config_signal_minimums(project),
+    )
+
+    def unexpected_load(_record):
+        pytest.fail("旧插件在版本检查前被导入")
+
+    monkeypatch.setattr(loader, "load", unexpected_load)
+    record = PluginRecord.build(
+        info={
+            "plugin_name": plugin_name,
+            "import_name": plugin_name,
+            "state": "disabled",
+            "source": "installed",
+            "version": version,
+        }
+    )
+    await record.activate()
+    manager = _PluginManager()
+    with pytest.raises(PluginPrecheckError) as load_error:
+        await manager.load(record)
+    assert load_error.value.payload["minimum"] == minimum
+
+    record._plugin_cls = ScriptAdapterPlugin
+    with pytest.raises(PluginPrecheckError) as enable_error:
+        await manager.enable(record)
+    assert enable_error.value.payload["minimum"] == minimum
+    assert record.info.state == PluginState.DISABLED
+    assert record._plugin is None
+
+
+@pytest.mark.asyncio
+async def test_unlisted_adapter_with_retired_config_hook_cannot_enable():
+    class ThirdPartyAdapter(ScriptAdapterPlugin):
+        async def on_user_added(self, script, user):
+            raise AssertionError("旧钩子不再被宿主调用")
+
+    record = PluginRecord.build(
+        info={"plugin_name": "third_party", "state": "disabled", "source": "local"}
+    )
+    await record.activate()
+    record._plugin_cls = ThirdPartyAdapter
+
+    with pytest.raises(PluginPrecheckError, match="仍使用已停用的托管配置钩子"):
+        await _PluginManager().enable(record)
+    assert record.info.state == PluginState.DISABLED
+    assert record._plugin is None
 
 
 @pytest.mark.asyncio
@@ -252,6 +318,7 @@ async def test_i18n_sources_keep_disabled_resources_and_remove_full_namespace(tm
     import json
 
     from app.core.i18n import LOCALE_FILES, I18nManager
+    from app.plugin.types import plugin_locale
 
     core = tmp_path / "core"
     plugin = tmp_path / "plugin"
@@ -270,12 +337,18 @@ async def test_i18n_sources_keep_disabled_resources_and_remove_full_namespace(tm
         cast(dict[str, dict[str, str]], first["plugins"])["example"]["title"]
         == "Plugin"
     )
+    token = plugin_locale.set("ja-JP")
+    try:
+        assert manager.plugin_text("example", "title") == "Plugin"
+    finally:
+        plugin_locale.reset(token)
     # 禁用不移除可读来源；卸载或代码来源移除才改变 source 集合。
     assert (await manager.get_messages("en-US"))[1] == revision
     manager.set_plugin_sources({})
     removed, second_revision = await manager.get_messages("en-US")
     assert second_revision != revision
     assert "plugins" not in removed
+    assert manager.plugin_text("example", "title") == "plugins.example.title"
     assert cast(dict[str, str], removed["core"])["label"] == "Host"
 
 
@@ -286,7 +359,8 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
     from app.config import DualKeyCollection, collection
     from app.core import Config
     from app.core.game_manager import GameManager
-    from app.core.plugin.adapters import GameAdapterRuntime
+    from app.core.plugin import Plugin
+    from app.core.plugin.extensions import GameAdapterRuntime
     from app.models.config import GameDeviceEntry, GameEntry, ScriptEntry
     from app.plugin.base.game import GameControl, GameTypeDecl
     from app.plugin.types import LifecycleContext
@@ -360,6 +434,9 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
 
     plugin = Adapter(record=record)
     monkeypatch.setattr(Config, "GameConfig", games)
+    monkeypatch.setitem(
+        Plugin.game_types, record.uid, GameTypeDecl(Game, Device, Control, search)
+    )
     received = []
 
     async def removed(sender, event):
@@ -385,9 +462,6 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
         assert received == [device_uid]
     finally:
         type(old.devices).disconnect(removed, kind="remove")
-        from app.core.plugin import Plugin
-
-        Plugin.game_types.pop(record.uid, None)
 
 
 @pytest.mark.asyncio
@@ -395,7 +469,7 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
 async def test_uninstall_retains_failed_package_for_retry(
     isolated_app_paths, monkeypatch, source_state
 ):
-    """已安装插件即使缺失或导入失败也能卸载，包删除失败时保留配置和登记供再次操作。"""
+    """缺包仅允许手动补装。已有包卸载失败时保留配置和登记供重试。"""
     from types import SimpleNamespace
 
     from app.core import plugin
@@ -458,6 +532,16 @@ async def test_uninstall_retains_failed_package_for_retry(
 
     monkeypatch.setattr(ops, "ensure", lambda: "uv")
     monkeypatch.setattr(ops.ProcessRunner, "run_process", execute)
+    if source_state == "missing":
+        for action in (manager.enable, manager.reload, manager.unload):
+            with pytest.raises(PluginError, match="手动补装"):
+                await action(record)
+        with pytest.raises(PluginError, match="手动补装"):
+            await record.on_uninstall()
+        assert not attempts
+        assert registry[uid] is record
+        assert settings.read_text(encoding="utf-8") == "saved: value\n"
+        return
     with pytest.raises(PluginError, match="uv"):
         await record.on_uninstall()
     assert registry[uid] is record

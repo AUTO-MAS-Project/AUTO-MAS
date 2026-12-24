@@ -138,7 +138,7 @@ const alignStub = {
   },
 }
 
-function createService(overrides: Partial<RuntimeLaunchConfig> = {}) {
+function createService(overrides: Partial<RuntimeLaunchConfig> = {}, targetVersion?: string) {
   const launchConfig: RuntimeLaunchConfig = {
     mode: 'managed',
     runtimePath: RUNTIME_PATH,
@@ -148,6 +148,7 @@ function createService(overrides: Partial<RuntimeLaunchConfig> = {}) {
   }
   return new RuntimeInitializationService({
     launchConfig,
+    targetVersion,
     createClient: options => new FakeRuntimeClient(options) as never,
     alignRuntimeBinary: options => alignStub.run(options),
   })
@@ -287,7 +288,7 @@ describe('第 0 步：bootstrap 之前先对齐 Runtime', () => {
             ? {
                 status: 'failed',
                 code: RUNTIME_LATEST_UNAVAILABLE,
-                error: '无法确认线上最新的 Runtime 版本：CNB 与 GitHub 都没有给出结果',
+                error: '无法确认线上最新的 Runtime 版本：CNB 超时；GitHub HTTP 403',
                 ...(scenario === 'offline' ? { networkUnavailable: true as const } : {}),
               }
             : { status: 'upgraded', target: { version: 'v0.1.10' } }
@@ -313,13 +314,10 @@ describe('第 0 步：bootstrap 之前先对齐 Runtime', () => {
             runtimePath,
             appRoot: APP_ROOT,
           })
-          if (scenario === 'exception' || scenario === 'unavailable') {
+          if (scenario === 'exception') {
             expect(outcome).toMatchObject({
               success: false,
-              code:
-                scenario === 'exception'
-                  ? 'RUNTIME_BINARY_ALIGN_ERROR'
-                  : RUNTIME_LATEST_UNAVAILABLE,
+              code: 'RUNTIME_BINARY_ALIGN_ERROR',
               retryable: true,
               remediation: ['retry', 'open-log'],
               failedStage: 'python',
@@ -338,7 +336,7 @@ describe('第 0 步：bootstrap 之前先对齐 Runtime', () => {
                 'bootstrap',
                 '--version',
                 'v5.5.0-beta.3',
-                ...(scenario === 'offline' ? ['--if-needed'] : []),
+                ...(scenario === 'offline' || scenario === 'unavailable' ? ['--if-needed'] : []),
               ],
             },
           ])
@@ -351,6 +349,21 @@ describe('第 0 步：bootstrap 之前先对齐 Runtime', () => {
       })
     }
   )
+
+  it('显式切换版本时，最新版查询失败仍须阻止 bootstrap', async () => {
+    alignStub.result = {
+      status: 'failed',
+      code: RUNTIME_LATEST_UNAVAILABLE,
+      error: '无法确认线上最新的 Runtime 版本',
+    }
+    const outcome = await createService({}, 'v5.5.0-beta.4').bootstrap(() => undefined)
+    expect(outcome).toMatchObject({
+      success: false,
+      code: RUNTIME_LATEST_UNAVAILABLE,
+      failureOrigin: 'runtime_binary',
+    })
+    expect(FakeRuntimeClient.calls).toHaveLength(0)
+  })
 
   describe.each([
     { status: 'cancelled', code: RUNTIME_BINARY_CANCELLED },

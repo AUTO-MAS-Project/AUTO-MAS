@@ -9,4 +9,3 @@ export type PluginReleaseNote = {
     version: string;
     body: string;
 };
-

@@ -487,7 +487,7 @@ def resolve_package_log_bundles(
         ):
             skipped_installations += 1
             continue
-        # 旁挂配置未创建适配器模型，需要经过同一目录校验。
+        # 分卷规则接收宿主导出的字段，在读取现场日志前复核安装目录。
         root = _INSTALLATION_PATH.validate_python(saved_installation)
         if root is None:
             skipped_installations += 1

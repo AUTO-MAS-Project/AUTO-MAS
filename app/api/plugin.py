@@ -48,16 +48,38 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api._config_editors import (
     FrontendWriteGuard,
     config_update_data,
+    config_update_result,
     require_frontend_activation,
 )
-from app.config import CollectionOrderItem, ConfigEntry, config_manager
+from app.api._local_change import require_local_change_client
+from app.api.tool_config import router as tool_config_router
+from app.config import (
+    CollectionOrderItem,
+    ConfigEntry,
+    UiHintsMap,
+    UiVisibility,
+    config_manager,
+)
 from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
-from app.config.wire import ConfigInput, ConfigPayload, config_group_contract
+from app.config.wire import (
+    ConfigInput,
+    ConfigPayload,
+    StrictConfigInput,
+    config_group_contract,
+)
 from app.core import Config
-from app.core.desktop_session.lifecycle import CONTROL_HEADER, authenticated
+from app.core.game_calendar import plugin_activity_game
 from app.core.i18n import AppLocale, PluginResources
+from app.core.local_control_auth import (
+    CONTROL_HEADER,
+    authenticated,
+    authenticated_local_tool,
+)
 from app.core.plugin import Plugin
+from app.core.plugin.solver_input import (
+    build_online_solver_input as build_online_solver_input_snapshot,
+)
 from app.models.config import PluginMeta, PluginRecord
 from app.models.schema import (
     ComboBoxItem,
@@ -75,10 +97,14 @@ from app.plugin.base.script import FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginPrecheckError
 from app.plugin.http import PLUGIN_GATEWAY_PATH, PLUGIN_UI_PATH
 from app.plugin.runtime.issue_report import installed_issue_report_rules
+from app.plugin.runtime.solver_input import (
+    SolverInputError,
+    SolverInputRequest,
+)
 from app.plugin.types import (
-    RESTRICTED_PLUGIN_NAMES,
     PluginState,
     plugin_locale,
+    restricted_plugin_names,
 )
 from app.services.maaend_issue_report import (
     parse_segmented_issue_report_rule,
@@ -127,6 +153,11 @@ class PluginRegistryGetIn(BaseModel):
     )
 
 
+class PluginRegistryUpdateIn(BaseModel):
+    recordId: UUID
+    data: StrictConfigInput[PluginRecord]
+
+
 class PluginProvidedScriptType(BaseModel):
     """已启用专项在宿主登记的配置类型及能力。"""
 
@@ -134,12 +165,18 @@ class PluginProvidedScriptType(BaseModel):
     scriptConfigType: str
     userConfigType: str
     planConfigType: str | None = None
-    supportsGameBinding: bool
+    activityGame: str | None = Field(
+        default=None, description="专项声明的游戏标识，供首页活动与卫星展示使用"
+    )
     supportsDesktopSession: bool = Field(
         description="是否支持自动代理桌面分身，单个托管的可用性由运行时检查决定"
     )
-    hasAccountField: bool = Field(description="用户配置是否声明 Info.Id")
-    hasPasswordField: bool = Field(description="用户配置是否声明 Info.Password")
+    hasAccountField: bool = Field(description="用户配置是否声明 info.id")
+    hasPasswordField: bool = Field(description="用户配置是否声明 info.password")
+    userConfigHints: UiHintsMap = Field(
+        default_factory=dict,
+        description="账号配置的字段定义底板；空账号列表也可查询可选来源",
+    )
     firstAccountMode: FirstAccountMode = "direct"
     blockSurfaces: list[Literal["script", "setup", "user", "plan"]] = Field(
         default_factory=list
@@ -162,7 +199,7 @@ class PluginRegistryDocument(ConfigPayload[PluginRecord]):
     iconPng: str | None = Field(default=None, description="已安装插件的 PNG 头像")
     providedScript: PluginProvidedScriptType | None = None
     frontend: PluginFrontendInfo | None = None
-    disableImpact: list[Literal["scripts", "games", "plans"]] = Field(
+    disableImpact: list[Literal["scripts", "games", "plans", "tools"]] = Field(
         default_factory=list,
         description="停用本插件及其级联下游时会删除的配置领域",
     )
@@ -283,7 +320,7 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
     if registration is None:
         return None
     script_key, decl = registration
-    info = decl.user_type.model_fields.get("Info")
+    info = decl.user_type.model_fields.get("info")
     info_fields = getattr(info.annotation, "model_fields", {}) if info else {}
     block_surfaces: list[Literal["script", "setup", "user", "plan"]] = []
     if decl.script_type.ui_blocks:
@@ -294,17 +331,25 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         block_surfaces.append("plan")
     return PluginProvidedScriptType(
         scriptKey=script_key,
+        activityGame=plugin_activity_game(decl),
         firstAccountMode=decl.first_account_mode,
         scriptConfigType=decl.script_type.__name__,
         userConfigType=decl.user_type.__name__,
         planConfigType=decl.plan_type.__name__ if decl.plan_type else None,
-        supportsGameBinding=decl.supports_game_binding is not False,
         supportsDesktopSession=TaskMode.AUTO_PROXY in decl.supported_modes
-        and (
-            decl.desktop_session_check is not None or decl.desktop_session is not None
-        ),
-        hasAccountField="Id" in info_fields,
-        hasPasswordField="Password" in info_fields,
+        and decl.execution_session_check is not None,
+        hasAccountField="id" in info_fields,
+        hasPasswordField="password" in info_fields,
+        userConfigHints={
+            group: [
+                hint
+                for hint in hints
+                if decl.user_type._cfg_ui_visibility.get((group, hint.get("field")))
+                != UiVisibility.HIDE
+            ]
+            for group, hints in decl.user_type._cfg_ui_hints.items()
+            if decl.user_type._cfg_ui_visibility.get((group, None)) != UiVisibility.HIDE
+        },
         blockSurfaces=block_surfaces,
     )
 
@@ -379,13 +424,31 @@ async def get_plugin_registry(
         )
 
 
+@_registry.post("/update", tags=["Update"], response_model=ConfigUpdateOut)
+async def update_plugin_registry(
+    body: PluginRegistryUpdateIn,
+    guard: FrontendWriteGuard | None = Depends(
+        require_frontend_activation, scope="function"
+    ),
+) -> ConfigUpdateOut:
+    """仅允许通过注册表配置的触发器操作插件生命周期。"""
+    try:
+        entry = Config.plugin_registry[body.recordId]
+    except KeyError:
+        return ConfigUpdateOut(code=404, status="error", message="未找到插件记录")
+    if guard is not None:
+        guard(entry)
+    patch = PluginRecord.model_validate(body.data.model_dump(exclude_unset=True))
+    return await config_update_result(entry, entry.update(patch), ConfigUpdateOut())
+
+
 # ==================== 目录 plugin_catalog ====================
 
 
 def _market_visible(meta: PluginMeta) -> bool:
     """受控插件仅在神秘入口当日已解锁时进入市场，其余插件始终可见。"""
     info = meta.effective.info
-    if info.plugin_name not in RESTRICTED_PLUGIN_NAMES:
+    if info.plugin_name not in restricted_plugin_names():
         return True
     return is_unlocked()
 
@@ -432,23 +495,25 @@ async def get_plugin_catalog(
     "/update",
     tags=["Update"],
     summary="提交目录项的安装触发器",
-    response_model=OutBase,
+    response_model=ConfigUpdateOut,
 )
 async def update_plugin_catalog(
     body: PluginCatalogUpdateIn = Body(...),
-) -> OutBase:
-    """按目录配置类型校验并保存局部补丁，命令身份由独立操作入口提供。"""
+    guard: FrontendWriteGuard | None = Depends(
+        require_frontend_activation, scope="function"
+    ),
+) -> ConfigUpdateOut:
+    """只接受可见目录项的安装命令。"""
     try:
-        await Config.plugin_catalog[UUID(body.metaId)].update(
-            PluginMeta.model_validate(body.data.model_dump(exclude_unset=True))
-        )
-    except TriggerChangePending as error:
-        return OutBase(code=409, status="error", message=error.message)
-    except ConfigAggregateError as e:
-        return OutBase(code=500, status="error", message=str(e))
-    except Exception as e:
-        return OutBase(code=500, status="error", message=f"{type(e).__name__}: {e}")
-    return OutBase()
+        entry = Config.plugin_catalog[UUID(body.metaId)]
+    except (KeyError, ValueError):
+        return ConfigUpdateOut(code=404, status="error", message="未找到插件目录项")
+    if not _market_visible(entry):
+        return ConfigUpdateOut(code=404, status="error", message="未找到插件目录项")
+    if guard is not None:
+        guard(entry)
+    patch = PluginMeta.model_validate(body.data.model_dump(exclude_unset=True))
+    return await config_update_result(entry, entry.update(patch), ConfigUpdateOut())
 
 
 @_catalog.post(
@@ -538,8 +603,12 @@ async def update_plugin_config(
             guard(cfg)
         data = config_update_data(cfg, body.data, extra="forbid")
         patch = type(cfg).model_validate(data)
-        async with config_manager.transaction():
-            await cfg.update(patch)
+
+        async def update() -> None:
+            async with config_manager.transaction():
+                await cfg.update(patch)
+
+        return await config_update_result(cfg, update(), PluginConfigUpdateOut())
     except HTTPException:
         raise
     except TriggerChangePending as error:
@@ -556,7 +625,6 @@ async def update_plugin_config(
         return PluginConfigUpdateOut(
             code=500, status="error", message=f"{type(e).__name__}: {e}"
         )
-    return PluginConfigUpdateOut()
 
 
 # ==================== 运行时列表 /api/plugin/list ====================
@@ -651,87 +719,26 @@ async def export_segmented_issue_report(
     )
 
 
-@_runtime.post("/solver-input", include_in_schema=False)
+@_runtime.post(
+    "/solver-input",
+    dependencies=[Depends(require_local_change_client)],
+    include_in_schema=False,
+)
 async def build_online_solver_input(
-    request: Request,
     body: dict[str, Any] = Body(default_factory=dict),
 ) -> JSONResponse:
     """在线构造与启动修复等价的联合求解输入及可展示插件条目（只读、仅本机客户端）。"""
-    import site as std_site
-
-    from app.api.core import _require_local_change_client
-    from app.plugin.runtime.solver_input import (
-        CatalogDisplayRecord,
-        InstalledPluginRecord,
-        SolverInputError,
-        SolverInputRequest,
-        build_solver_input,
-    )
-
-    await _require_local_change_client(request)
     try:
         solver_req = SolverInputRequest.model_validate(body)
     except ValidationError as exc:
+        logger.warning(f"求解输入请求参数无效，校验错误数：{exc.error_count()}")
         raise HTTPException(
             status_code=422,
-            detail={"code": "INVALID_INPUT", "message": str(exc)},
+            detail={"code": "INVALID_INPUT", "message": "求解输入请求参数无效"},
         ) from exc
 
-    # 在事件循环内原子快照内存状态，避免读取期间写锁阻塞或并发修改。
-    installed_records = [
-        InstalledPluginRecord(
-            plugin_name=rec.info.plugin_name,
-            package_name=canonicalize_name(rec.info.package_name)
-            if rec.info.package_name
-            else "",
-            version=rec.info.version,
-            source=rec.info.source,
-            enabled=rec.info.enabled,
-            code_drift=rec.info.code_drift.value,
-            import_name=rec.info.import_name,
-            requires_dist=tuple(rec.info.requires_dist),
-            requires=tuple(rec.info.requires),
-            display_name_i18n=dict(rec.info.display_name_i18n),
-            description_i18n=dict(rec.info.description_i18n),
-            tags_i18n={k: tuple(v) for k, v in rec.info.tags_i18n.items()},
-            config_types=tuple(sorted(v for v in rec.info.config_types.values() if v)),
-        )
-        for rec in Config.plugin_registry.values()
-    ]
-    catalog_display = [
-        CatalogDisplayRecord(
-            plugin_name=meta.info.plugin_name,
-            package_name=canonicalize_name(meta.info.package_name)
-            if meta.info.package_name
-            else "",
-            version=meta.info.version,
-            requires_dist=tuple(meta.info.requires_dist),
-            display_name_i18n=dict(meta.info.display_name_i18n),
-            description_i18n=dict(meta.info.description_i18n),
-            tags_i18n={k: tuple(v) for k, v in meta.info.tags_i18n.items()},
-        )
-        for meta in Config.plugin_catalog.values()
-    ]
-    preferred_mirror = (
-        None
-        if solver_req.sources is not None
-        else (Config.setting.uv.preferred_mirror or "")
-    )
-    legacy_plugins_site = Config.plugins_path / "pypi" / "site-packages"
-    host_sites = tuple(Path(p) for p in std_site.getsitepackages())
-
     try:
-        result = await asyncio.to_thread(
-            build_solver_input,
-            solver_req,
-            installed_records=installed_records,
-            catalog_display=catalog_display,
-            config_dir=Config.config_path,
-            legacy_plugins_site_dir=legacy_plugins_site,
-            repo_root=Config.source_path,
-            host_site_dirs=host_sites,
-            preferred_mirror=preferred_mirror,
-        )
+        result = await build_online_solver_input_snapshot(solver_req)
     except SolverInputError as exc:
         raise HTTPException(
             status_code=422,
@@ -881,10 +888,6 @@ async def dispatch_plugin_http(
             decl_path = decl_path.rstrip("/") or "/"
             if decl_path == rel and method in decl.methods:
                 if decl.local_tool:
-                    from app.core.desktop_session.lifecycle import (
-                        authenticated_local_tool,
-                    )
-
                     frontend = mount.frontend
                     page = request.headers.get("x-plugin-ui-page", "")
                     if (
@@ -1029,6 +1032,7 @@ router = APIRouter(dependencies=[Depends(_locale_scope)])
 router.include_router(_registry)
 router.include_router(_catalog)
 router.include_router(_config)
+router.include_router(tool_config_router)
 router.include_router(_runtime)
 router.include_router(_installation)
 router.include_router(_gateway)

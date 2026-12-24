@@ -1,5 +1,6 @@
 """远程网页网关的安全边界：接口裁剪、远程来源标记、出站限制与登录退避。"""
 
+import asyncio
 import secrets
 
 import pytest
@@ -8,10 +9,15 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 from starlette.testclient import TestClient
 
-from app.api import config_triggers as triggers_api
+from app.api import background_tasks
 from app.api import dispatch as dispatch_api
+from app.api import plugin as plugin_api
 from app.api import queue as queue_api
+from app.config import config_manager
+from app.core.background_tasks import BackgroundTaskRegistry
+from app.models.config import QueueConfig
 from app.models.config.plugin import PluginMeta, PluginRecord
+from app.plugin.types import PluginState
 from app.services.remote_web import (
     LOGIN_FAILURE_LIMIT,
     RemoteSettings,
@@ -50,7 +56,6 @@ def remote(tmp_path):
         "/api/update/fluxdown/install",
         "/api/setting/backup",
         "/api/setting/backup/directory",
-        "/api/setting/virtual-display/check",
         "/api/plugin/issue-report-rules",
         "/api/download/request",
         "/api/plugin/installation/restart",
@@ -63,8 +68,6 @@ def remote(tmp_path):
             methods=["GET", "POST"],
         )
 
-    backend.include_router(triggers_api.router)
-
     # 插件自己的路由与查询类接口：网关应照常转发
     for path in (
         "/api/plugin/schedule_planner/apply",
@@ -74,9 +77,12 @@ def remote(tmp_path):
         "/api/plugin_catalog/refresh",
         "/api/plugin_registry/get",
         "/api/plugin_config/update",
+        "/api/tool_config/update",
     ):
         backend.add_api_route(path, lambda: {"reached": True}, methods=["GET", "POST"])
 
+    backend.include_router(plugin_api.router)
+    backend.include_router(background_tasks.router)
     reports: list[str] = []
     gateway = RemoteWeb(
         backend,
@@ -100,12 +106,10 @@ def sign_in(client, key):
         "/api/update/fluxdown/install",
         "/api/setting/backup",
         "/api/setting/backup/directory",
-        "/api/setting/virtual-display/check",
         "/api/plugin/issue-report-rules",
         "/api/setting//backup",
         "/api/queue/../setting/backup",
         "/api/./ocr/screenshot/adb",
-        "/api/setting/virtual-display",
         # 通用下载由下载器直接出站，远程网页不需要也不放行
         "/api/download/request",
         # 插件环境只读：安装后的重启交接与目录项写安装触发器不转发
@@ -203,6 +207,8 @@ def test_unsupervised_remote_queue_cannot_save_restart_after_completion(
     async def update_queue(queue_id, data):
         saved.append(data["Info"]["AfterAccomplish"])
 
+    queue = QueueConfig.build()
+    monkeypatch.setattr(queue_api.Config, "QueueConfig", {queue.uid: queue})
     monkeypatch.setattr(queue_api.Config, "update_queue", update_queue)
     monkeypatch.setattr(SUPERVISED, lambda: False)
 
@@ -210,7 +216,10 @@ def test_unsupervised_remote_queue_cannot_save_restart_after_completion(
         return client.post(
             "/api/queue/update",
             headers=HEADERS,
-            json={"queueId": "q", "data": {"Info": {"AfterAccomplish": signal}}},
+            json={
+                "queueId": str(queue.uid),
+                "data": {"Info": {"AfterAccomplish": signal}},
+            },
         ).json()
 
     # 队列跑完后同样会触发重启，未托管时与即时电源设置一并拒绝
@@ -282,6 +291,7 @@ async def test_remote_outbound_keeps_lan_targets():
         "/api/plugin_catalog/refresh",
         "/api/plugin_registry/get",
         "/api/plugin_config/update",
+        "/api/tool_config/update",
     ],
 )
 def test_plugin_queries_and_plugin_owned_routes_stay_available(remote, path):
@@ -291,32 +301,47 @@ def test_plugin_queries_and_plugin_owned_routes_stay_available(remote, path):
     assert client.post(path, headers=HEADERS).json() == {"reached": True}
 
 
-def plugin_entry(cls):
-    # 只用于类型判断，不经配置框架激活
-    return object.__new__(cls)
-
-
 @pytest.fixture
 def triggers(monkeypatch):
-    submitted: list[tuple[str, str]] = []
-    target: list[object] = []
+    async def setup():
+        record = PluginRecord.build()
+        meta = PluginMeta.build()
+        await record.activate()
+        await meta.activate()
+        return record, meta
+
+    record, meta = asyncio.run(setup())
+    monkeypatch.setattr(plugin_api.Config, "plugin_registry", {record.uid: record})
+    monkeypatch.setattr(plugin_api.Config, "plugin_catalog", {meta.uid: meta})
+    monkeypatch.setattr(PluginMeta, "_installed_record", lambda _: None)
+    submitted = []
+
+    def handler(field):
+        async def run(self):
+            submitted.append(field)
+
+        return run
+
+    for field in ("enable", "disable", "reload", "uninstall"):
+        monkeypatch.setattr(PluginRecord, "on_" + field, handler(field))
+    monkeypatch.setattr(PluginMeta, "on_install", handler("install"))
+    background = BackgroundTaskRegistry()
     monkeypatch.setattr(
-        triggers_api.config_manager, "trigger_target", lambda _uid: target[0]
+        config_manager,
+        "_trigger_group",
+        background.register_group(
+            "test-plugins", max_running=1, max_retained=1, public_capacity=1
+        ),
     )
-
-    def submit(entry, *, group, field, value, option=None):
-        submitted.append((group, field))
-        return "00000000-0000-4000-8000-000000000001"
-
-    monkeypatch.setattr(triggers_api.config_manager, "submit_trigger", submit)
-    return target, submitted
+    monkeypatch.setattr(background_tasks, "BackgroundTaskManager", background)
+    return record, meta, submitted
 
 
 @pytest.mark.parametrize(
     ("cls", "field"), [(PluginMeta, "install"), (PluginRecord, "uninstall")]
 )
 def test_trigger_submission_rejects_remote_plugin_changes(cls, field):
-    """触发器写入接口之外的路径（配置更新落到触发器字段）也在受理处拒绝。"""
+    """即使绕过 HTTP 入口，配置触发器受理时仍拒绝远程安装和卸载。"""
     from app.config.core.manager import TriggerUnavailable, config_manager
 
     entry = object.__new__(cls)
@@ -324,55 +349,71 @@ def test_trigger_submission_rejects_remote_plugin_changes(cls, field):
         config_manager.submit_trigger(entry, group="info", field=field, value=True)
 
 
-def write_trigger(client, field, headers=HEADERS):
+def write_trigger(client, triggers, field, headers=HEADERS):
+    record, meta, _ = triggers
+    if field == "install":
+        target, ids = "plugin_catalog", {"metaId": str(meta.uid)}
+    else:
+
+        async def prepare():
+            record.info.state = (
+                PluginState.DISABLED if field == "enable" else PluginState.ENABLED
+            )
+            await record.commit()
+
+        asyncio.run(prepare())
+        target, ids = "plugin_registry", {"recordId": str(record.uid)}
     return client.post(
-        "/api/config/triggers/write",
+        f"/api/{target}/update",
         headers=headers,
-        json={
-            "configUid": "00000000-0000-4000-8000-000000000002",
-            "group": "info",
-            "field": field,
-            "value": True,
-        },
+        json={**ids, "data": {"info": {field: True}}},
     ).json()
 
 
-@pytest.mark.parametrize(
-    ("cls", "field"),
-    [(PluginMeta, "install"), (PluginRecord, "uninstall")],
-)
-def test_remote_cannot_install_upgrade_or_uninstall_plugins(
-    remote, triggers, cls, field
-):
+def test_registry_rejects_writes_to_read_only_state(triggers):
+    """写注册表只能提交生命周期命令，不能随命令伪造插件状态。"""
+    record, _, submitted = triggers
+    desktop = FastAPI()
+    desktop.include_router(plugin_api.router)
+    with TestClient(desktop) as client:
+        response = client.post(
+            "/api/plugin_registry/update",
+            json={
+                "recordId": str(record.uid),
+                "data": {"info": {"enabled": True, "enable": True}},
+            },
+        )
+    assert response.status_code == 422
+    assert not submitted
+
+
+def test_remote_cannot_uninstall_plugin(remote, triggers):
     client, key, _ = remote
     sign_in(client, key)
-    target, submitted = triggers
-    target.append(plugin_entry(cls))
-    out = write_trigger(client, field)
+    out = write_trigger(client, triggers, "uninstall")
     assert out["code"] == 409 and "主机桌面" in out["message"]
-    # 受理前拒绝：没有提交触发器，也就不会写出等待重启的安装候选
-    assert submitted == []
+    assert triggers[2] == []
 
 
 @pytest.mark.parametrize("field", ["enable", "disable", "reload"])
 def test_remote_can_still_switch_installed_plugins(remote, triggers, field):
     client, key, _ = remote
     sign_in(client, key)
-    target, submitted = triggers
-    target.append(plugin_entry(PluginRecord))
-    assert write_trigger(client, field)["code"] == 200
-    assert submitted == [("info", field)]
+    result = write_trigger(client, triggers, field)
+    assert result["code"] == 200, result
+    task = result["triggerTasks"]["info." + field]
+    response = client.post(
+        "/api/background_tasks/get", headers=HEADERS, json={"taskId": task}
+    )
+    assert response.json()["data"]["state"] == "succeeded"
+    assert triggers[2] == [field]
 
 
-@pytest.mark.parametrize(
-    ("cls", "field"),
-    [(PluginMeta, "install"), (PluginRecord, "uninstall")],
-)
-def test_desktop_plugin_changes_are_unchanged(triggers, cls, field):
-    target, submitted = triggers
-    target.append(plugin_entry(cls))
+@pytest.mark.parametrize("field", ["install", "uninstall"])
+def test_desktop_plugin_changes_are_unchanged(triggers, field):
     desktop = FastAPI()
-    desktop.include_router(triggers_api.router)
+    desktop.include_router(plugin_api.router)
     with TestClient(desktop) as client:
-        assert write_trigger(client, field, headers={})["code"] == 200
-    assert submitted == [("info", field)]
+        result = write_trigger(client, triggers, field, headers={})
+        assert result["code"] == 200, result
+    assert triggers[2] == [field]

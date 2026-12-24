@@ -24,4 +24,3 @@ export type CheckImageAnyIn = {
      */
     threshold?: number;
 };
-

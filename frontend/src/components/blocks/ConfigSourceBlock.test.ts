@@ -1,6 +1,8 @@
 // @vitest-environment vue-client
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { computed, defineComponent, h, ref } from 'vue'
+import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
+import type { ComponentHint } from '@/api'
 import type {
   PluginPanelContext,
   PluginUiChange,
@@ -9,9 +11,10 @@ import type {
 import { fire, testView } from '../../../tests/vueRenderer'
 import ConfigSourceBlock from './ConfigSourceBlock.vue'
 
-vi.mock('vue-i18n', () => ({
-  useI18n: () => ({ t: (key: string) => key }),
-}))
+vi.mock('vue-i18n', async () => {
+  const { ref } = await import('vue')
+  return { useI18n: () => ({ t: (key: string) => key, locale: ref('zh-CN') }) }
+})
 
 vi.mock('@/components/blocks/internal/GeneralConfigModeSelector.vue', async () => {
   const { defineComponent, h } = await import('vue')
@@ -60,16 +63,6 @@ vi.mock('@/components/blocks/internal/GeneralConfigModeSelector.vue', async () =
   }
 })
 
-vi.mock('./internal/ConfigSourceActions.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'ConfigSourceActions',
-      setup: () => () => h('div', { class: 'config-actions-stub' }),
-    }),
-  }
-})
-
 vi.mock('@/components/ui', async () => {
   const { defineComponent, h } = await import('vue')
   return {
@@ -85,7 +78,7 @@ vi.mock('@/components/ui', async () => {
 
 interface MockPanelGroup {
   name: string
-  hints: Array<{ field: string; editable?: boolean }>
+  hints: ComponentHint[]
 }
 
 function createMockPanel(initial: {
@@ -149,6 +142,7 @@ function mountBlock(props: Props) {
       setup: () => () => h(ConfigSourceBlock, props),
     })
   )
+  view.app.use(VueQueryPlugin, { queryClient: new QueryClient() })
   view.app.component(
     'AForm',
     defineComponent({
@@ -171,12 +165,24 @@ function selector(view: ReturnType<typeof mountBlock>) {
 describe('ConfigSourceBlock 绑定驱动的字段读写', () => {
   it('a) 绑定到非默认 group/field：change 后按绑定调用 saveConfig commit', async () => {
     const { panel, saveConfig } = createMockPanel({
-      values: { Settings: { Mode: 'shared', Overlay: false } },
-      groups: [{ name: 'Settings', hints: [{ field: 'Mode' }, { field: 'Overlay' }] }],
+      values: { Settings: { mode: 'shared', Overlay: false } },
+      groups: [
+        {
+          name: 'Settings',
+          hints: [
+            {
+              field: 'mode',
+              component: 'select',
+              options: [{ value: 'shared' }, { value: 'independent' }],
+            },
+            { field: 'Overlay', component: 'switch' },
+          ],
+        },
+      ],
     })
     const view = mountBlock({
       panel,
-      baseBinding: { group: 'Settings', field: 'Mode' },
+      baseBinding: { group: 'Settings', field: 'mode' },
       quickConfigBinding: { group: 'Settings', field: 'Overlay' },
     })
     const node = selector(view)
@@ -189,32 +195,47 @@ describe('ConfigSourceBlock 绑定驱动的字段读写', () => {
     )
     expect(saveConfig).toHaveBeenCalledTimes(1)
     expect(saveConfig).toHaveBeenCalledWith(
-      [{ group: 'Settings', field: 'Mode', value: 'independent' }],
+      [{ group: 'Settings', field: 'mode', value: 'independent' }],
       'commit'
     )
   })
 
   it('b) 不传绑定：即使存在旧字段也不读取、不写入、不显示快速配置', async () => {
     const { panel, saveConfig } = createMockPanel({
-      values: { Info: { Base: 'native', IfQuickConfig: true } },
-      groups: [{ name: 'Info', hints: [{ field: 'IfQuickConfig' }] }],
+      values: { info: { mode: 'native', if_quick_config: true } },
+      groups: [{ name: 'info', hints: [{ field: 'if_quick_config' }] }],
     })
     const view = mountBlock({ panel })
-    const node = selector(view)
-    const modelValue = view.text(view.all().find(el => el.props.class === 'model-value')!)
-    expect(modelValue).not.toBe('native')
-    expect(modelValue).not.toBe('shared')
-    expect(view.text(view.all().find(el => el.props.class === 'quick-config')!)).toBe('none')
-
-    await fire(
-      node.children.find(child => child.props.class === 'emit-change')!,
-      'onClick'
-    )
-    await fire(
-      node.children.find(child => child.props.class === 'emit-quick-config-change')!,
-      'onClick'
-    )
+    expect(view.all().find(el => el.props.class === 'mode-selector-stub')).toBeUndefined()
     expect(saveConfig).not.toHaveBeenCalled()
   })
 
+  it('即时切换来源失败时显示返回的原因', async () => {
+    const { panel, saveConfig } = createMockPanel({
+      values: { info: { mode: 'shared' } },
+      groups: [
+        {
+          name: 'info',
+          hints: [
+            {
+              field: 'mode',
+              component: 'select',
+              options: [{ value: 'shared' }, { value: 'independent' }],
+            },
+          ],
+        },
+      ],
+    })
+    saveConfig.mockResolvedValueOnce({ ok: false, code: 'stale_config', message: '配置已刷新' })
+    const view = mountBlock({ panel, baseBinding: { group: 'info', field: 'mode' } })
+    try {
+      await fire(
+        selector(view).children.find(child => child.props.class === 'emit-change')!,
+        'onClick'
+      )
+      expect(panel.notify).toHaveBeenCalledExactlyOnceWith('error', '配置已刷新')
+    } finally {
+      view.app.unmount()
+    }
+  })
 })

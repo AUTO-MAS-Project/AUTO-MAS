@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from app.core import BackgroundTaskManager
 from app.core.background_tasks import BackgroundTaskGroup, BackgroundTaskHandle
+from app.core.notify.localization import channel_names, read_notification_text
 from app.models.notification.channel import DispatchResult
 from app.utils import get_logger
 
@@ -52,19 +53,10 @@ class NotificationTasks:
             f"task-notifications:{uuid4()}", max_running=128, max_retained=128
         )
 
-    @cached_property
-    def community_group(self) -> BackgroundTaskGroup:
-        # 快速等待窗口结束后仍可发送；无人提取的渠道结果保留五分钟。
-        return BackgroundTaskManager.register_group(
-            f"community-notifications:{uuid4()}", max_running=32, max_retained=64
-        )
-
     async def close(self) -> None:
         """注销已申请的组，完整等待投递收尾后才能关闭渠道资源。"""
         if "group" in self.__dict__:
             await BackgroundTaskManager.unregister_group(self.group)
-        if "community_group" in self.__dict__:
-            await BackgroundTaskManager.unregister_group(self.community_group)
 
     def spawn_notification(
         self,
@@ -87,16 +79,23 @@ class NotificationTasks:
             return
         failed_channels = tuple(dict.fromkeys(result.failed))
         logger.warning(f"任务通知未送达: {'、'.join(failed_channels)}")
-        title = "部分通知发送失败" if result.succeeded else "通知发送失败"
         try:
             if system_notice:
                 from app.core import Notify
 
+                # 最后的失败提示在通知任务收尾时也必须能直接送出，不提前让出调度。
+                text = read_notification_text()
                 # 后台发送可晚于 task.completed；系统常驻订阅不会随任务标签页退订。
                 await Notify.push_system_notice(
                     level="warning",
-                    title=title,
-                    lines=[f"发送失败的渠道：{'、'.join(failed_channels)}"],
+                    title=text.notice_partial
+                    if result.succeeded
+                    else text.notice_failed,
+                    lines=[
+                        text.notice_channels.format(
+                            channels=channel_names(failed_channels, text)
+                        )
+                    ],
                 )
         except Exception as exc:
             logger.warning(f"发送通知失败提示到前端时出现异常: {type(exc).__name__}")

@@ -86,7 +86,7 @@ async def verify(version: str | None) -> None:
             else:
                 await check_installed(version)
         with closing(sqlite3.connect("data/data.db")) as db:
-            expected = "v2.3" if version else "v2.2"
+            expected = "v2.4" if version else "v2.2"
             assert db.execute("SELECT v FROM version").fetchone() == (expected,)
     finally:
         await Plugin.shutdown()
@@ -97,7 +97,7 @@ def run_sample(root: Path, version: str | None) -> None:
     for key in list(os.environ):
         if key.startswith("AUTO_MAS_"):
             del os.environ[key]
-    os.environ.update(AUTO_MAS_ENV="development", AUTO_MAS_DEV_PLUGINS="auto_mas_core")
+    os.environ.update(AUTO_MAS_ENV="development")
     sys.path.insert(0, str(HERE.parents[2]))
     with chdir(root):
         asyncio.run(verify(version))

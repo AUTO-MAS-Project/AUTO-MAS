@@ -18,6 +18,7 @@ import type {
 
 export interface DesktopMascotHostPreferences extends DesktopMascotPreferences {
   appearanceId?: string | null
+  themeMode?: 'light' | 'dark' | 'system'
   /** 为空时跟随主题；有值时使用独立安装的桌宠。 */
   desktopMascotId?: string | null
 }
@@ -27,7 +28,7 @@ interface DesktopMascotHostOptions {
   savePreferences(patch: Partial<DesktopMascotHostPreferences>): void
   getMainWindow(): BrowserWindow | null
   resolveAssets(
-    selection: Pick<DesktopMascotHostPreferences, 'appearanceId' | 'desktopMascotId'>
+    selection: Pick<DesktopMascotHostPreferences, 'appearanceId' | 'desktopMascotId' | 'themeMode'>
   ): MascotAssets | null
   capabilities: DesktopMascotCapabilities
   defaultMenu: MascotMenuDefinition
@@ -76,8 +77,8 @@ export function createDesktopMascotHost(options: DesktopMascotHostOptions) {
     resolveAssets: () => {
       menu?.close()
       capabilities.close()
-      const { appearanceId, desktopMascotId } = options.readPreferences()
-      const assets = options.resolveAssets({ appearanceId, desktopMascotId })
+      const { appearanceId, desktopMascotId, themeMode } = options.readPreferences()
+      const assets = options.resolveAssets({ appearanceId, desktopMascotId, themeMode })
       presentation = assets?.mascot?.menu ?? options.defaultMenu
       return assets
     },
@@ -193,7 +194,11 @@ export function createDesktopMascotHost(options: DesktopMascotHostOptions) {
     },
     configChanged(patch: unknown): void {
       if (disposed || !patch || typeof patch !== 'object') return
-      if (['appearanceId', 'desktopMascotId', 'desktopMascotEnabled'].some(key => key in patch)) {
+      if (
+        ['appearanceId', 'themeMode', 'desktopMascotId', 'desktopMascotEnabled'].some(
+          key => key in patch
+        )
+      ) {
         sync()
         if (['desktopMascotId', 'desktopMascotEnabled'].some(key => key in patch)) {
           const preferences = options.readPreferences()

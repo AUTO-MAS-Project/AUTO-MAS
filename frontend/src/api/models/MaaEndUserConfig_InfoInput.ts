@@ -68,4 +68,3 @@ export type MaaEndUserConfig_InfoInput = {
      */
     AutoEssenceMode?: (string | null);
 };
-

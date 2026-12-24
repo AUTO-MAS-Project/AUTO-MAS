@@ -36,10 +36,19 @@ on:
   # Actions 页面手动跑一次，用来给漏同步的历史版本补分支。
   workflow_dispatch:
 
+# git-sync 每次推送所有分支与标签。不同触发分支也可能同时写 CNB 上的同一个 ref，
+# 因此按镜像目标串行，而非按 github.ref 分组。保留排队的手动发行同步，不中断在途推送。
+concurrency:
+  group: sync-cnb-mirror
+  queue: max
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: ubuntu-latest
-    if: github.repository_owner == 'AUTO-MAS-Project' && github.ref != 'refs/ci/sdk-scan/dev'
+    if: >-
+      github.repository_owner == 'AUTO-MAS-Project' && github.ref != 'refs/ci/sdk-scan/dev' &&
+      !startsWith(github.ref, 'refs/tags/sdk/')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

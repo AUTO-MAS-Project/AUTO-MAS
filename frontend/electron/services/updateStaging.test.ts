@@ -2,7 +2,7 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
-import { UpdateMaterial, recoverUpdateMaterials } from './updateStaging'
+import { UpdateMaterial, recoverUpdateMaterials, isOperationOwnerAlive } from './updateStaging'
 
 const native = vi.hoisted(() => ({ processes: vi.fn(), warn: vi.fn() }))
 vi.mock('./logger', () => ({ getLogger: () => ({ warn: native.warn }) }))
@@ -15,7 +15,8 @@ vi.mock('node:child_process', () => ({
   ) => {
     // 仅控制系统进程清单，记录读写与目录回收均执行生产实现。
     try {
-      callback(null, JSON.stringify(native.processes()))
+      const result = native.processes()
+      callback(null, typeof result === 'string' ? result : JSON.stringify(result))
     } catch (error) {
       callback(error as Error)
     }
@@ -52,10 +53,12 @@ async function expectReleased(directory: string, cleanup: () => Promise<void>): 
   const [, warnedPath, failure] = native.warn.mock.lastCall ?? []
   expect(warnedPath).toBe(directory)
   expect(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']).toContain(failure?.code)
-  await expect.poll(async () => {
-    await cleanup()
-    return outcome()
-  }).toBe('ENOENT')
+  await expect
+    .poll(async () => {
+      await cleanup()
+      return outcome()
+    })
+    .toBe('ENOENT')
 }
 
 it('可用材料在原前端存活时保留，进程退出或 PID 被复用后回收', async () => {
@@ -125,4 +128,31 @@ it('进程查询失败或安装进程命令不可读时保留材料，后续可�
   await expect(access(material.directory)).resolves.toBeUndefined()
   native.processes.mockReturnValue([])
   await expectReleased(material.directory, () => recoverUpdateMaterials(root))
+})
+
+it('PID 探测被拒绝时核对创建时间，无法确认则保留旧操作', async () => {
+  const owner = { pid: 1234567, startedAt: '2026-12-01T00:00:00Z' }
+  const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('denied'), { code: 'EPERM' })
+  })
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+  try {
+    const client = {
+      run: vi
+        .fn()
+        .mockResolvedValueOnce({
+          success: true,
+          exitCode: 0,
+          protocolErrors: [],
+          result: { details: { pid: owner.pid, startedAt: '2026-12-02T00:00:00Z' } },
+        })
+        .mockRejectedValueOnce(new Error('denied')),
+    }
+    await expect(isOperationOwnerAlive(owner, client)).resolves.toBe(false)
+    expect(client.run).toHaveBeenCalledWith(['operation', 'identity', '--pid', String(owner.pid)])
+    await expect(isOperationOwnerAlive(owner, client)).resolves.toBe(true)
+  } finally {
+    vi.unstubAllGlobals()
+    kill.mockRestore()
+  }
 })

@@ -12,4 +12,3 @@ export type QueueItemDeleteIn = {
      */
     queueItemId: string;
 };
-

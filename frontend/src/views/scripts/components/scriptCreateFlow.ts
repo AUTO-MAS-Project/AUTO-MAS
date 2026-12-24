@@ -4,7 +4,7 @@ import { fallbackLocales, i18n } from '@/i18n'
 import { isMaaFWFamily, type MaaFWFamilyType } from '@/plugins/maafwFamily'
 import type { ScriptType } from '@/types/script'
 import type { PluginScriptTypes } from '@/utils/pluginScriptTypes'
-import { isBuiltinScriptType, SCRIPT_METADATA } from '@/utils/scriptMetadata'
+import { SCRIPT_METADATA, type ScriptMetadata } from '@/utils/scriptMetadata'
 
 export type ConfigMode = 'template' | 'custom'
 /** MFW 家族新建时项目从哪来：进引导页选目录导入，还是直接复用已有脚本的副本 */
@@ -51,10 +51,10 @@ export type ScriptCreateRequest =
   | { kind: 'general-custom' }
   | { kind: 'general-template'; template: ShareTemplateItem }
 
-// 全部类型（含 MaaFW 家族）按各自 metadata.createOrder 排
-const builtinOptions = Object.entries(SCRIPT_METADATA).sort(
-  ([, left], [, right]) => left.createOrder - right.createOrder
-)
+// 尚未插件化的类型继续沿用宿主资料；已登记插件的卡片完全取注册表。
+const builtinOptions = (
+  Object.entries(SCRIPT_METADATA) as Array<[string, Omit<ScriptMetadata, 'routeTitles'>]>
+).sort(([, left], [, right]) => (left.createOrder ?? Infinity) - (right.createOrder ?? Infinity))
 
 export function getScriptTypeOptions(
   enabled: readonly string[],
@@ -66,7 +66,7 @@ export function getScriptTypeOptions(
   const translateIfPresent = (key: string) =>
     locales.some(loc => te(key, loc)) ? t(key) : undefined
   const options = builtinOptions.flatMap(([value, { create, label, logo }]) =>
-    enabled.includes(value)
+    create && enabled.includes(value) && !plugins.byScriptKey.has(value)
       ? [
           {
             value,
@@ -79,13 +79,19 @@ export function getScriptTypeOptions(
         ]
       : []
   )
-  for (const { scriptKey, displayName, description, iconSrc } of plugins.byScriptKey.values()) {
-    if (isBuiltinScriptType(scriptKey) || !enabled.includes(scriptKey)) continue
+  for (const {
+    scriptKey,
+    displayName,
+    description,
+    iconSrc,
+    keywords,
+  } of plugins.byScriptKey.values()) {
+    if (!enabled.includes(scriptKey)) continue
     options.push({
       value: scriptKey,
       title: displayName,
       description,
-      keywords: [scriptKey],
+      keywords: keywords ?? [scriptKey],
       group: 'specialized',
       icon: iconSrc ?? SCRIPT_METADATA.General.logo,
     })

@@ -84,4 +84,3 @@ export type OkNtePlanConfigInput = {
     Day31?: (OkNtePlanConfig_Day31Input | null);
     Info?: (OkNtePlanConfig_InfoInput | null);
 };
-

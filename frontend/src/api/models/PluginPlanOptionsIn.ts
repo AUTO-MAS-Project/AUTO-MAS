@@ -8,4 +8,3 @@ export type PluginPlanOptionsIn = {
      */
     type?: (string | null);
 };
-

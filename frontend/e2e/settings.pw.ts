@@ -21,23 +21,35 @@ const settingsResponse = (page: Page, action: 'get' | 'update') =>
   )
 
 test.describe('@settings user preferences', () => {
-  test('opens first desktop sign-in from the Features card', async ({ app, page }) => {
+  test('warns when keeping a task session in the background', async ({ app, page }) => {
     await app.goto('/settings')
-    await page.evaluate(() => {
-      window.electronAPI.desktopSessionSupported = async () => true
-      window.electronAPI.desktopSessionOpen = async () => 'setup_required'
-      window.electronAPI.desktopSessionConnectForTask = async login =>
-        login?.password === '' && !login.forTask ? 'connected' : 'failed'
-    })
     await page.getByRole('tab', { name: 'Features', exact: true }).click()
-    const open = page.getByRole('button', { name: 'Open desktop session', exact: true })
-    await open.click()
-    const dialog = page.getByRole('dialog', { name: 'Verify Windows password' })
+    const select = page.locator('.ant-select').filter({ hasText: 'Sign out (default)' })
+    await chooseOption(page, select, 'Stay connected')
+    const dialog = page.getByRole('dialog', { name: 'Keep background desktop session?' })
     await expect(dialog).toBeVisible()
-    await dialog.getByRole('checkbox', { name: 'Connect without a password' }).check()
-    await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
+    await expect(dialog.getByText(/UU Remote/)).toBeVisible()
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(dialog).toBeHidden()
-    await expect(open).toBeVisible()
+    await expect(select).toBeVisible()
+
+    await chooseOption(page, select, 'Stay connected')
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: 'Change anyway', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await expect(page.getByText(/UU Remote/)).toBeVisible()
+    await chooseOption(
+      page,
+      page.locator('.ant-select').filter({ hasText: 'Stay connected' }),
+      'Disconnect and keep the session'
+    )
+    await expect(page.getByText(/UU Remote/)).toBeVisible()
+    await chooseOption(
+      page,
+      page.locator('.ant-select').filter({ hasText: 'Disconnect and keep the session' }),
+      'Sign out (default)'
+    )
+    await expect(page.getByText(/UU Remote/)).toBeHidden()
   })
 
   test('saves scheduled wake-up independently of login startup', async ({ app, page }) => {
@@ -141,7 +153,7 @@ test.describe('@settings user preferences', () => {
         set: (base: ElectronAPI) => {
           bridge = {
             ...base,
-            listAppearances: async () => appearances,
+            listAppearances: async () => appearances.map(({ id, name }) => ({ id, name })),
             getAppearance: async id => appearances.find(appearance => appearance.id === id) ?? null,
           }
         },

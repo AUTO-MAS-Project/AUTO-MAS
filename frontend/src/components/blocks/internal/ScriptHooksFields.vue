@@ -1,45 +1,59 @@
 <script setup lang="ts">
+import { pathFilters } from '@/utils/scriptFileFilters'
 import { computed } from 'vue'
+import '@/components/declarative/declarativeTypography.css'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
-import PathPickerField from '@/components/ui/PathPickerField.vue'
 import { SectionCard } from '@/components/ui'
+import DeclarativeControl from '@/components/declarative/DeclarativeControl.vue'
+import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { apiErrorMessage } from '@/utils/apiResult'
+import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
 
 const props = defineProps<{
   values: Record<string, unknown>
   errors: Record<string, string>
   disabled?: boolean
+  hints?: DeclarativeHint[]
+  namespace?: string
 }>()
-
 const emit = defineEmits<{
   'update:value': [group: string, field: string, value: unknown]
   commit: [group: string, field: string]
 }>()
-
-const { t } = useI18n()
-
-const beforeEnabled = computed(() => Boolean(props.values.IfScriptBeforeTask))
-const afterEnabled = computed(() => Boolean(props.values.IfScriptAfterTask))
-const beforePath = computed(() => String(props.values.ScriptBeforeTask ?? ''))
-const afterPath = computed(() => String(props.values.ScriptAfterTask ?? ''))
-
-function toggle(field: 'IfScriptBeforeTask' | 'IfScriptAfterTask', checked: unknown) {
-  emit('update:value', 'Info', field, Boolean(checked))
-  emit('commit', 'Info', field)
+const { t, te, locale } = useI18n()
+const i18n = computed(() =>
+  createDeclarativeI18n(t, te, locale.value, props.namespace ?? '', 'user')
+)
+const pairs = computed(() =>
+  ['before', 'after'].flatMap(side => {
+    const toggle = props.hints?.find(hint => hint.field === `if_script_${side}_task`)
+    const path = props.hints?.find(hint => hint.field === `script_${side}_task`)
+    const labelHint = toggle ?? path
+    return labelHint ? [{ side, toggle, path, labelHint }] : []
+  })
+)
+const label = (hint: DeclarativeHint) =>
+  i18n.value.config(`info.${hint.field}.label`) ?? hint.field ?? ''
+const readonly = (hint: DeclarativeHint) => props.disabled || hint.editable === false
+function update(hint: DeclarativeHint, value: unknown) {
+  if (hint.field && !readonly(hint)) emit('update:value', 'info', hint.field, value)
 }
-
-async function pickScript(field: 'ScriptBeforeTask' | 'ScriptAfterTask') {
+function commit(hint: DeclarativeHint) {
+  if (hint.field && !readonly(hint)) emit('commit', 'info', hint.field)
+}
+async function pickPath(hint: DeclarativeHint) {
+  if (!hint.field || readonly(hint)) return
   try {
-    const selected = await window.electronAPI?.selectFile([
-      { name: t('core.comp.executables'), extensions: ['exe', 'bat', 'cmd', 'ps1'] },
-      { name: t('core.comp.scriptFiles'), extensions: ['py', 'js', 'sh'] },
-      { name: t('core.comp.allFiles'), extensions: ['*'] },
-    ])
-    if (selected?.length) {
-      emit('update:value', 'Info', field, selected[0])
-      emit('commit', 'Info', field)
+    const filters = pathFilters(label(hint), hint.path_extensions)
+    const selected =
+      hint.path_kind === 'folder'
+        ? await window.electronAPI.selectFolder()
+        : (await window.electronAPI.selectFile(filters))?.[0]
+    if (selected) {
+      update(hint, selected)
+      commit(hint)
     }
   } catch (error) {
     message.error(apiErrorMessage(error, t('core.comp.couldNotPickFile')))
@@ -48,64 +62,49 @@ async function pickScript(field: 'ScriptBeforeTask' | 'ScriptAfterTask') {
 </script>
 
 <template>
-  <SectionCard variant="plain" :title="t('core.comp.extraScripts')">
+  <SectionCard
+    v-if="pairs.length"
+    variant="plain"
+    :title="i18n.config('info.script_hooks.label')"
+    class="config-script-hooks"
+  >
     <a-form layout="vertical" class="user-script-hooks">
       <a-form-item
-        :validate-status="errors['Info.ScriptBeforeTask'] ? 'error' : undefined"
-        :help="errors['Info.ScriptBeforeTask']"
+        v-for="pair in pairs"
+        :key="pair.side"
+        :validate-status="errors[`info.${pair.path?.field}`] ? 'error' : undefined"
+        :help="errors[`info.${pair.path?.field}`]"
       >
         <template #label>
           <FieldLabelWithHint
             variant="form"
-            :text="t('core.comp.runScriptBeforeTask')"
-            :hint="t('core.comp.runCustomScriptBefore')"
+            :text="label(pair.labelHint)"
+            :hint="i18n.tip('info', pair.labelHint)"
           />
         </template>
         <div class="hook-row">
-          <a-switch
-            :checked="beforeEnabled"
-            :disabled="disabled"
-            @change="(checked: unknown) => toggle('IfScriptBeforeTask', checked)"
+          <DeclarativeControl
+            v-if="pair.toggle"
+            :component="pair.toggle.component"
+            :label="label(pair.toggle)"
+            :model-value="values[pair.toggle.field!]"
+            :disabled="readonly(pair.toggle)"
+            @update:model-value="update(pair.toggle, $event)"
+            @commit="commit(pair.toggle)"
+            @blur="commit(pair.toggle)"
           />
-          <PathPickerField
-            :model-value="beforePath"
-            mode="file"
-            size="large"
-            :placeholder="t('core.comp.pickScriptFile')"
-            :pick-label="t('core.comp.pickFile')"
-            :disabled="disabled || !beforeEnabled"
+          <DeclarativeControl
+            v-if="pair.path"
             class="hook-picker"
-            @pick="pickScript('ScriptBeforeTask')"
-          />
-        </div>
-      </a-form-item>
-
-      <a-form-item
-        :validate-status="errors['Info.ScriptAfterTask'] ? 'error' : undefined"
-        :help="errors['Info.ScriptAfterTask']"
-      >
-        <template #label>
-          <FieldLabelWithHint
-            variant="form"
-            :text="t('core.comp.runScriptAfterTask')"
-            :hint="t('core.comp.runCustomScriptAfter')"
-          />
-        </template>
-        <div class="hook-row">
-          <a-switch
-            :checked="afterEnabled"
-            :disabled="disabled"
-            @change="(checked: unknown) => toggle('IfScriptAfterTask', checked)"
-          />
-          <PathPickerField
-            :model-value="afterPath"
-            mode="file"
-            size="large"
-            :placeholder="t('core.comp.pickScriptFile')"
-            :pick-label="t('core.comp.pickFile')"
-            :disabled="disabled || !afterEnabled"
-            class="hook-picker"
-            @pick="pickScript('ScriptAfterTask')"
+            :component="pair.path.component"
+            :label="label(pair.path)"
+            :path-kind="pair.path.path_kind"
+            :model-value="values[pair.path.field!]"
+            :disabled="readonly(pair.path)"
+            @update:model-value="update(pair.path, $event)"
+            @commit="commit(pair.path)"
+            @blur="commit(pair.path)"
+            @pick="pickPath(pair.path)"
           />
         </div>
       </a-form-item>
@@ -117,13 +116,11 @@ async function pickScript(field: 'ScriptBeforeTask' | 'ScriptAfterTask') {
 .user-script-hooks :deep(.ant-form-item:last-child) {
   margin-bottom: 0;
 }
-
 .hook-row {
   display: flex;
   align-items: center;
   gap: 16px;
 }
-
 .hook-picker {
   flex: 1;
   min-width: 0;

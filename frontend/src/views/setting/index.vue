@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
-import { pendingDesktopLogin } from '@/composables/useDesktopSessionLogin'
 import { message } from 'ant-design-vue'
 import { openConfirm } from '@/composables/useConfirm'
 import type { SelectValue } from 'ant-design-vue/es/select'
@@ -14,7 +13,8 @@ import { useCursorEffectStore } from '@/stores/cursorEffect'
 import { usePerformanceStore } from '@/stores/performance'
 import { useHomeSatelliteStore } from '@/stores/homeSatellite'
 import type { HomeSatelliteStyle } from '@/types/homeSatellite'
-import { Service, type VersionOut } from '@/api'
+import { getBackendVersion, backendUpdateInfo } from '@/composables/useVersionService'
+import { supportsBothModes } from '@/types/appearance'
 import { useAppearanceSettings } from './useAppearanceSettings'
 import { useSettingPersistence } from './useSettingPersistence'
 import { useNotificationTest } from './useNotificationTest'
@@ -35,8 +35,6 @@ const { t } = useI18n()
 const {
   themeMode,
   themeColor,
-  appearances,
-  appearanceId,
   activeAppearance,
   modalContextHolder,
   appearanceBusy,
@@ -68,14 +66,13 @@ const {
 const route = useRoute()
 const activeKey = ref('basic')
 watch(
-  [() => route.query.tab, pendingDesktopLogin],
-  ([tab, login]) => {
-    if (login || tab === 'function' || tab === 'desktop-session') activeKey.value = 'function'
+  () => route.query.tab,
+  tab => {
+    if (tab === 'function' || tab === 'desktop-session') activeKey.value = 'function'
   },
   { immediate: true }
 )
 const version = computed(() => import.meta.env.VITE_APP_VERSION || t('core.setting.versionFailed'))
-const backendUpdateInfo = ref<VersionOut | null>(null)
 
 // 设置数据 - 从API获取，不再使用硬编码初值
 const settings = reactive<GlobalConfig>({})
@@ -194,16 +191,6 @@ const checkUpdate = async () => {
 
 // onUpdateConfirmed 不再需要，由全局UpdateModal管理
 
-// 后端版本
-const getBackendVersion = async () => {
-  try {
-    backendUpdateInfo.value = await Service.getGitVersionApiInfoVersionPost()
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`获取后端版本失败: ${errorMsg}`)
-  }
-}
-
 const { testingNotify, testNotify } = useNotificationTest(logger)
 
 onMounted(() => {
@@ -228,6 +215,7 @@ onMounted(() => {
         <TabBasic
           :settings="settings"
           :theme-mode="themeMode"
+          :fixed-mode="supportsBothModes(activeAppearance) ? undefined : activeAppearance?.mode"
           :appearance-value="appearanceValue"
           :appearance-options="appearanceOptions"
           :theme-color="themeColor"

@@ -1,6 +1,8 @@
+import { readSolverInputPreview, solvePluginPreview } from './solverInputPreview'
 import { spawn } from 'child_process'
 import { EventEmitter, once } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +12,10 @@ import { RuntimeClient } from './client'
 import { RuntimeClientError } from './protocol'
 
 vi.mock('child_process', () => ({ spawn: vi.fn() }))
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, rm: vi.fn(fs.rm) }
+})
 // logger 会拉起 electron-log，与本模块逻辑无关，直接替换掉；共用一个实例以便断言日志调用。
 const loggerMock = vi.hoisted(() => ({
   error: vi.fn(),
@@ -487,6 +493,218 @@ describe('RuntimeClient.run', () => {
 })
 
 describe('RuntimeClient candidate 命令（T07）', () => {
+  it('在线输入构造使用当前操作编号，并保留 HTTP 422 的查询未完成原因', async () => {
+    const operationId = '01K9T7E000A1B2C3D4E5F6G7H8'
+    const fetchPreview = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json(
+        {
+          detail: {
+            code: 'TARGET_HOST_METADATA_MISSING',
+            message: '目标依赖元数据缺失',
+            queryIncomplete: true,
+            retryable: true,
+          },
+        },
+        { status: 422 }
+      )
+    )
+    try {
+      await expect(
+        readSolverInputPreview(
+          { kind: 'online', baseUrl: 'http://127.0.0.1:1' },
+          { confirmedUninstalls: ['adapter_a'], operationId }
+        )
+      ).resolves.toMatchObject({
+        status: 'error',
+        code: 'TARGET_HOST_METADATA_MISSING',
+        queryIncomplete: true,
+        retryable: true,
+      })
+      expect(fetchPreview).toHaveBeenCalledWith(
+        new URL('http://127.0.0.1:1/api/plugin/solver-input'),
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ confirmedUninstalls: ['adapter_a'], operationId }),
+        })
+      )
+      expect(spawnMock).not.toHaveBeenCalled()
+    } finally {
+      fetchPreview.mockRestore()
+    }
+  })
+
+  it.each(['removed', 'locked', 'running'])('preview cleanup: %s', async cleanup => {
+    const appRoot = mkdtempSync(join(tmpdir(), 'mas-preview-cleanup-'))
+    try {
+      const attemptId = '01K9T7E000A1B2C3D4E5F6G7H8'
+      const operationId = '01K9T1S000B2C3D4E5F6G7H8J9'
+      const operations = join(appRoot, 'runtime-state', 'operations')
+      const active = join(operations, operationId)
+      mkdirSync(active, { recursive: true })
+      const client = createClient({ appRoot })
+      const child = mockSpawn()
+      const baseline = { appVersion: 'v5.10.0-beta.1', sdkVersion: '5.10.0b1' }
+      const pending = solvePluginPreview(
+        client,
+        {
+          status: 'ok',
+          readyToSolve: true,
+          solverInput: {
+            schemaVersion: 1,
+            operationId: attemptId,
+            target: { ...baseline, pythonVersion: '3.12.13', platform: 'win32-x64' },
+            hostDependencies: [],
+            requirements: [],
+          },
+          plugins: [],
+          uninstallConflicts: [],
+        },
+        {
+          operationId,
+          attemptId,
+          baseline,
+          uninstalls: ['old-adapter'],
+          targetPackage: 'new-adapter',
+          signal: new AbortController().signal,
+        }
+      )
+      await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledOnce())
+      expect(existsSync(join(operations, attemptId, 'solver-input.json'))).toBe(true)
+      child.stdout.feed(
+        line({
+          protocol: 1,
+          type: 'hello',
+          operationId: attemptId,
+          sequence: 1,
+          timestamp: '2026-12-08T02:00:00Z',
+          runtimeVersion: 'dev',
+          command: 'candidate solve',
+          capabilities: ['stdin.cancel', 'candidate.solve.v1'],
+        }) +
+          line({
+            protocol: 1,
+            type: 'result',
+            operationId: attemptId,
+            sequence: 2,
+            timestamp: '2026-12-08T02:00:01Z',
+            success: true,
+            code: 'OK',
+            stage: 'candidate.solve',
+            status: 'succeeded',
+            message: '联合求解完成',
+            retryable: false,
+            remediation: [],
+            details: {
+              operationId: attemptId,
+              wheels: [{ package: 'New_Adapter', version: '2.0' }],
+            },
+          })
+      )
+      if (cleanup === 'locked')
+        vi.mocked(rm).mockRejectedValueOnce(
+          Object.assign(new Error('Windows locked'), { code: 'EBUSY' })
+        )
+      if (cleanup === 'running') {
+        vi.spyOn(client, 'hasActiveSessions', 'get').mockReturnValue(true)
+        vi.spyOn(client, 'stop').mockRejectedValue(new Error('Runtime exit unconfirmed'))
+      }
+      child.close(0)
+      await expect(pending).resolves.toEqual({
+        operationId,
+        changes: {
+          uninstalls: ['old-adapter'],
+          resolved: [{ packageName: 'new-adapter', version: '2.0' }],
+        },
+      })
+      expect(existsSync(join(operations, attemptId))).toBe(cleanup !== 'removed')
+      expect(existsSync(active)).toBe(true)
+      if (cleanup !== 'removed')
+        expect(loggerMock.warn).toHaveBeenCalledWith(
+          expect.stringContaining('预检暂存目录清理未完成')
+        )
+    } finally {
+      rmSync(appRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('从本轮求解的本地证据生成报告，调用过程无需业务后端', async () => {
+    const appRoot = mkdtempSync(join(tmpdir(), 'mas-candidate-conflict-'))
+    try {
+      const operationId = '01K9T7E000A1B2C3D4E5F6G7H8'
+      const operationDir = join(appRoot, 'runtime-state', 'operations', operationId)
+      mkdirSync(operationDir, { recursive: true })
+      writeFileSync(
+        join(operationDir, 'evidence.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          operationId,
+          outcome: 'unsolvable',
+          sourceAttempts: [
+            {
+              tool: 'uv',
+              status: 'unsolvable',
+              queryIncomplete: false,
+              stderr: 'Because auto-mas-adapter-test was not found in the package registry.',
+            },
+          ],
+        })
+      )
+      const child = mockSpawn()
+      const pending = createClient({ appRoot }).solveCandidate({
+        operationId,
+        plugins: [
+          {
+            pluginName: 'adapter_test',
+            packageName: 'auto-mas-adapter-test',
+            displayName: '测试插件',
+            installedVersion: '1.0',
+            effectiveSpecifier: 'auto-mas-adapter-test>=1.0',
+            requiresDist: [],
+            dependents: [],
+            affectedData: { scripts: 2, plans: 0, games: 0 },
+          },
+        ],
+      })
+      child.stdout.feed(
+        line({
+          protocol: 1,
+          type: 'hello',
+          operationId,
+          sequence: 1,
+          timestamp: '2026-12-08T02:00:00Z',
+          runtimeVersion: 'dev',
+          command: 'candidate solve',
+          capabilities: ['candidate.solve.v1'],
+        }) +
+          line({
+            protocol: 1,
+            type: 'result',
+            operationId,
+            sequence: 2,
+            timestamp: '2026-12-08T02:00:01Z',
+            success: false,
+            code: 'DEPENDENCY_UNSOLVABLE',
+            stage: 'candidate.solve',
+            status: 'failed',
+            message: '当前依赖组合无可行解',
+            retryable: false,
+            remediation: [],
+            details: { operationId, outcome: 'unsolvable' },
+          })
+      )
+      child.close(1)
+      const run = await pending
+      expect(run.conflictReport).toMatchObject({
+        operationId,
+        outcome: 'unsolvable',
+        conflicts: [{ displayName: '测试插件', reason: 'missing_version' }],
+      })
+      expect(JSON.stringify(run.conflictReport)).not.toContain('package registry')
+    } finally {
+      rmSync(appRoot, { recursive: true, force: true })
+    }
+  })
+
   it('solveCandidate 落盘 solver-input.json 并以准确参数调用 candidate solve/prepare/verify', async () => {
     const appRoot = mkdtempSync(join(tmpdir(), 'auto-mas-t07-client-'))
     try {
@@ -494,32 +712,101 @@ describe('RuntimeClient candidate 命令（T07）', () => {
       const lockSha = '5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec'
       const client = createClient({ appRoot })
 
-      // 1. solveCandidate 落盘 solver-input.json 并消费成功结果
-      const solveChild = mockSpawn()
-      const solvePending = client.solveCandidate({
+      // 1. 拒绝有依赖冲突的卸载预检，改选并重建输入后才落盘和求解。
+      const baseline = {
+        appVersion: 'v5.10.0-beta.1',
+        sdkVersion: '5.10.0b1',
+      }
+      const solverInput = {
+        schemaVersion: 1,
         operationId: opId,
+        target: { ...baseline, pythonVersion: '3.12.13', platform: 'win32-x64' },
+        hostDependencies: ['pydantic>=2.0'],
+        requirements: ['auto-mas-maa-adapter==0.1.4'],
+        sdkPinnedPackages: ['auto-mas-maa-adapter'],
+      } as const
+      const preview = {
+        status: 'ok',
         solverInput: {
-          schemaVersion: 1,
+          ...solverInput,
+          hostDependencies: [...solverInput.hostDependencies],
+          requirements: [...solverInput.requirements],
+          sdkPinnedPackages: [...solverInput.sdkPinnedPackages],
+        },
+        plugins: [
+          {
+            pluginName: 'adapter_core',
+            packageName: 'auto-mas-adapter-core',
+            displayName: '配套插件',
+            installedVersion: '1.0',
+            effectiveSpecifier: 'auto-mas-adapter-core>=1.0',
+            requiresDist: [],
+            dependents: ['adapter_a'],
+            affectedData: { scripts: 2, plans: 1, games: 0 },
+          },
+        ],
+      } as const
+      await expect(
+        solvePluginPreview(
+          client,
+          {
+            ...preview,
+            solverInput: {
+              ...preview.solverInput,
+              requirements: [...preview.solverInput.requirements, 'auto-mas-adapter-core>=1.0'],
+            },
+            readyToSolve: false,
+            uninstallConflicts: [
+              {
+                pluginName: 'adapter_core',
+                packageName: 'auto-mas-adapter-core',
+                dependents: [
+                  {
+                    pluginName: 'adapter_a',
+                    requirement: 'auto-mas-adapter-core>=1.0',
+                    path: ['adapter_a', 'adapter_bridge', 'adapter_core'],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            operationId: opId,
+            attemptId: opId,
+            baseline,
+            uninstalls: ['adapter_core'],
+            signal: new AbortController().signal,
+          }
+        )
+      ).resolves.toMatchObject({
+        report: {
           operationId: opId,
-          target: {
-            appVersion: 'v5.10.0-beta.1',
-            sdkVersion: '5.10.0b1',
-            pythonVersion: '3.12.13',
-            platform: 'win32-x64',
-          },
-          baseline: {
-            appVersion: 'v5.10.0-beta.1',
-            sdkVersion: '5.10.0b1',
-          },
-          hostDependencies: ['pydantic>=2.0'],
-          requirements: ['auto-mas-maa-adapter==0.1.4'],
-          sdkPinnedPackages: ['auto-mas-maa-adapter'],
+          outcome: 'uninstall_blocked',
+          conflicts: [
+            {
+              displayName: '配套插件',
+              dependents: ['adapter_a'],
+              dependencyPaths: [['adapter_a', 'adapter_bridge', '配套插件']],
+              requirements: ['auto-mas-adapter-core>=1.0'],
+              affectedData: { scripts: 2, plans: 1, games: 0 },
+            },
+          ],
         },
       })
       const writtenPath = join(appRoot, 'runtime-state', 'operations', opId, 'solver-input.json')
+      expect(spawnMock).not.toHaveBeenCalled()
+      expect(existsSync(writtenPath)).toBe(false)
+
+      const solveChild = mockSpawn()
+      const solvePending = client.solveCandidate({
+        operationId: opId,
+        solverInput: { ...preview.solverInput, baseline },
+        plugins: preview.plugins,
+      })
       expect(JSON.parse(readFileSync(writtenPath, 'utf8'))).toMatchObject({
         schemaVersion: 1,
         operationId: opId,
+        baseline,
         requirements: ['auto-mas-maa-adapter==0.1.4'],
       })
       expect(spawnMock).toHaveBeenLastCalledWith(

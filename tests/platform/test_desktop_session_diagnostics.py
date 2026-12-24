@@ -7,7 +7,7 @@ import pytest
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows 事件日志")
 def test_logon_summary_excludes_other_accounts_and_private_event_data():
-    from app.utils.windows.desktop_session.system_diagnostics import event_summary
+    from app.execution_session.child_session.system_diagnostics import event_summary
 
     xml = """<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
       <System><EventID>4625</EventID><Level>0</Level><EventRecordID>123</EventRecordID>

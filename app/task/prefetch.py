@@ -3,28 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 from uuid import UUID
 
 from app.core import BackgroundTaskManager, Config, Downloads, Plugin
 from app.core.background_tasks import BackgroundTaskGroup
 from app.models.schema import DownloadRequest
 from app.models.task import TaskMode, WSTaskPrefetchData
+from app.services.common.update.prefetch import PREFETCH_PATHS_KEY
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
-from app.utils.common.process.session import desktop_process_target
 
-PREFETCH_PATHS_KEY = "prefetch_paths"
 _ACTIVE_STATES = {"pending", "running", "retrying", "cancelling"}
-
-
-@asynccontextmanager
-async def _main_desktop():
-    """下载由主后端共享，检查、申请和释放都不能继承分身的进程范围。"""
-    token = desktop_process_target.set(None)
-    try:
-        yield
-    finally:
-        desktop_process_target.reset(token)
 
 
 class PrefetchSession:
@@ -143,11 +131,12 @@ class PrefetchSession:
                 )
                 self._progress_group.spawn(self._report_progress, retain_result=False)
 
-    @_main_desktop()
     async def start(self) -> None:
         """在获取专项配置锁前检查本次可执行脚本的预下载需求，收集完成后统一提交下载申请。"""
         collected: list[tuple[str, list[DownloadRequest]]] = []
         for script in self.task.script_list:
+            if script._missing_queue_users and not script.users:
+                continue
             if not self.task.scheduled_this_run(script):
                 continue
             entry = Config.ScriptConfig.get(UUID(script.script_id))
@@ -160,7 +149,6 @@ class PrefetchSession:
         for target, requests in collected:
             await self._acquire(target, requests)
 
-    @_main_desktop()
     async def prepare(self, script, entry) -> dict[str, str]:
         """在调用者已取得 X 锁后复查并等待需求；不再需要的资源引用留到 L2 final 释放。"""
         requirements = await self._requirements(script, entry)
@@ -187,7 +175,6 @@ class PrefetchSession:
             await script.commit()
         return paths
 
-    @_main_desktop()
     async def close(self) -> None:
         """停止进度汇总并清空显示，按资源键释放本 L2 的全部引用，停写未确认时保留错误。"""
         if self._progress_group is not None:

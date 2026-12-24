@@ -17,4 +17,3 @@ export type GameSettingsOut = {
     message?: string;
     data?: Record<string, any>;
 };
-

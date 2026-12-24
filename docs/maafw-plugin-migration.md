@@ -21,7 +21,7 @@
 
 数据版本尚未到 v2.3 的用户，在一次性升级中按下面的顺序走（`app/core/config/manager.py` 的 `check_data`）：
 
-1. 扫 `scripts.yaml`、`ScriptConfig.json`、`plans.yaml`、`PlanConfig.json` 的类型索引，类型命中 `MaaFWConfig`、`M9AConfig`、`MSSConfig`、`MSSPlanConfig` 就记下要装的插件（`app/core/config/plugin_upgrade.py`）。
+1. 扫 `scripts.yaml`、`ScriptConfig.json`、`plans.yaml`、`PlanConfig.json` 的类型索引，类型命中 `MaaFWConfig`、`M9AConfig`、`MSSConfig`、`MSSPlanConfig` 就记下要装的插件（`app/core/config/upgrade.py`）。
 2. 首次接手前把命中 MFW 类型的文件按字节备份到 `config/legacy-maafw-plugin/`；备份已存在就不覆盖，重试和后续启动都不改写第一次的备份。
 3. 准备插件运行环境、加载已装插件，再逐个补装并启用需要的专项插件；M9A 旧任务整理与配置集合激活在插件就绪后执行，全部成功后推进到数据版本 v2.3。
 

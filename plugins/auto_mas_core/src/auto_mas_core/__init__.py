@@ -8,9 +8,16 @@
 
 from __future__ import annotations
 
+import tomllib
+from importlib.metadata import version
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from packaging.version import Version
+
 from app.config import (
+    CollectionAddArguments,
+    CollectionChangeEvent,
     ConfigCollection,
     ConfigEntry,
     ConfigGroup,
@@ -56,9 +63,11 @@ from app.models.config import (
     PlanEntry,
     PluginConfig,
     ScriptEntry,
+    ToolEntry,
+    UserConfigMode,
     UserEntry,
 )
-from app.models.config.script import DesktopSessionRunFields
+from app.models.config.game_binding import AccountGameBinding, GameBinding
 from app.models.config.tag import TagItem
 from app.models.schema import (
     DownloadRequest,
@@ -85,12 +94,15 @@ from app.plugin.base import (
     GameAdapterPlugin,
     GameControl,
     GameTypeDecl,
+    ManagedEmulatorControl,
     ScriptAdapterPlugin,
     ScriptTypeDecl,
+    ToolDecl,
+    ToolPlugin,
 )
 from app.plugin.base.client import ClientControl
-from app.plugin.base.extension import AdapterRuntime
-from app.plugin.base.script import DesktopSessionCheckReason, FirstAccountMode
+from app.plugin.base.extension import ExtensionRuntime
+from app.plugin.base.script import ExecutionSessionCheckReason, FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginError, PluginPrecheckError
 from app.plugin.http import plugin_route
 from app.plugin.services import ServiceResolver
@@ -112,8 +124,19 @@ from app.task import (
 from app.task.user_expander import ScriptSkip
 from app.utils.common.config.restore import ConfigRestorePool, RestoreContext
 
-from ._version import __version__
 from .core_plugin import CorePlugin
+
+# 源码导入跟随本项目声明；wheel 导入读取自身发行元数据。
+_project = Path(__file__).resolve().parents[2] / "pyproject.toml"
+__version__ = (
+    str(
+        Version(
+            tomllib.loads(_project.read_text(encoding="utf-8"))["project"]["version"]
+        )
+    )
+    if _project.is_file()
+    else version("auto-mas-core")
+)
 
 if TYPE_CHECKING:
     from app.core.config import Config as Config
@@ -125,6 +148,7 @@ if TYPE_CHECKING:
 
 # 发现入口：核心插件类（非 Manager）
 PLUGIN = CorePlugin
+AdapterRuntime = ExtensionRuntime  # 兼容已发布插件的旧导入名。
 
 _LAZY = {
     "Config": ("app.core.config", "Config"),
@@ -132,7 +156,7 @@ _LAZY = {
     "Publisher": ("app.core.ws", "Publisher"),
     "protocol": ("app.core.ws", "protocol"),
     "WSTaskNoticeData": ("app.models.schema", "WSTaskNoticeData"),
-    "History": ("app.core.history", "History"),
+    "History": ("app.core", "History"),
 }
 
 
@@ -152,8 +176,9 @@ if not TYPE_CHECKING:
 
 
 __all__ = [
-    "DesktopSessionCheckReason",
-    "DesktopSessionRunFields",
+    "CollectionAddArguments",
+    "CollectionChangeEvent",
+    "ExecutionSessionCheckReason",
     "BackgroundTaskGroup",
     "BackgroundTaskHandle",
     "DownloadRequest",
@@ -163,6 +188,7 @@ __all__ = [
     "ModeWorker",
     "ScriptConfigWorker",
     "ScriptViewWorker",
+    "ExtensionRuntime",
     "AdapterRuntime",
     "ServiceResolver",
     "TRIGGER_TICKET",
@@ -175,6 +201,8 @@ __all__ = [
     "DualKeyEntry",
     "ConfigEntry",
     "ConfigGroup",
+    "GameBinding",
+    "AccountGameBinding",
     "ConfigRestorePool",
     "ConfigTableColumn",
     "CorePlugin",
@@ -183,6 +211,7 @@ __all__ = [
     "DeviceSubscribeError",
     "DeviceSubscription",
     "EmulatorControl",
+    "ManagedEmulatorControl",
     "EmulatorDeviceEntry",
     "EmulatorEntry",
     "EmulatorExpect",
@@ -227,10 +256,14 @@ __all__ = [
     "PluginWsRelay",
     "ScriptEntry",
     "TagItem",
+    "ToolDecl",
+    "ToolEntry",
+    "ToolPlugin",
     "TaskMode",
     "TaskScriptItem",
     "TaskUserItem",
     "UserEntry",
+    "UserConfigMode",
     "UserExpander",
     "ScriptSkip",
     "WSTaskNoticeData",

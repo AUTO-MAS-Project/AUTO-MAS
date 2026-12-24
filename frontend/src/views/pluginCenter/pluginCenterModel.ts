@@ -52,7 +52,7 @@ export const FEATURED_PLUGIN_IDS: readonly string[] = [
   'general_emulator_adapter',
   'win_process_adapter',
 ]
-export type DisableScope = 'scripts' | 'games' | 'plans'
+export type DisableScope = 'scripts' | 'games' | 'plans' | 'tools'
 export type LifecycleAction = 'enable' | 'disable' | 'reload' | 'uninstall'
 
 /** 启停、重载、卸载的按钮文案键。写成字面量而不是拼接，词条审计才查得出失效的 core.plugins.* 键。 */
@@ -295,6 +295,8 @@ const KNOWN_TRANSITIONS = new Set(['loading', 'enabling', 'reloading', 'disablin
 /** 状态不认识时显示原值、用中性颜色；缺失按未加载。 */
 export function pluginStatus(state: unknown, drift: PluginCodeDriftState = null): PluginStatus {
   const raw = firstText(state) ?? 'unloaded'
+  if (drift === 'package_removed')
+    return { labelKey: 'bootstrap.pluginBatch.removedKept', raw, tone: 'default' }
   if (raw === 'fault_load' || raw === 'fault_runtime')
     return { labelKey: 'core.plugins.status.fault', raw, tone: 'error' }
   if (KNOWN_TRANSITIONS.has(raw))
@@ -328,7 +330,7 @@ const disableScopes = (value: unknown): DisableScope[] =>
   Array.isArray(value)
     ? value.filter(
         (scope): scope is DisableScope =>
-          scope === 'scripts' || scope === 'games' || scope === 'plans'
+          scope === 'scripts' || scope === 'games' || scope === 'plans' || scope === 'tools'
       )
     : []
 

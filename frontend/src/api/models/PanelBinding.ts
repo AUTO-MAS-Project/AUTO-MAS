@@ -19,6 +19,6 @@ export namespace PanelBinding {
         NOTIFICATION = 'notification',
         EXTRA = 'extra',
         TOOLS = 'tools',
+        GAME = 'game',
     }
 }
-
